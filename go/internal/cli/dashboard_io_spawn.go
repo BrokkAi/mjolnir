@@ -1691,6 +1691,41 @@ func spawnCreateBundle(
 	)
 }
 
+// createProjectWait is longer than the daemon's own limit on the work, so the
+// daemon's answer arrives first.
+const createProjectWait = 90 * time.Second
+
+func spawnCreateProject(
+	request core.CreateProjectRequest,
+	updates *async.Unbounded[dashboardIoUpdate],
+	tracker client.CriticalOperationTracker,
+) {
+	spawnAsyncJob(
+		&tracker,
+		l10n.T("creating project"),
+		updates,
+		createProjectWait,
+		func(ctx context.Context) (core.CreatedProject, error) {
+			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (core.CreatedProject, error) {
+				return api.CreateGithubProject(ctx, request)
+			})
+		},
+		func(created core.CreatedProject, err error) dashboardIoUpdate {
+			switch {
+			case err != nil:
+				return dashboardIoUpdateCreatedProject{err: err}
+			case created.Project != nil:
+				return dashboardIoUpdateCreatedBundle{created: createdBundleUpdate{
+					bundle: created.Project.Project.Bundle, bundleID: created.Project.BundleID,
+				}}
+			case created.Directory != nil:
+				return dashboardIoUpdateCreatedProject{directory: *created.Directory}
+			}
+			return dashboardIoUpdateCreatedProject{err: errors.New("the created project names neither a project nor a directory")} //l10n:ignore internal invariant that never reaches a person
+		},
+	)
+}
+
 func spawnRemoveBundle(
 	bundleID string,
 	updates *async.Unbounded[dashboardIoUpdate],

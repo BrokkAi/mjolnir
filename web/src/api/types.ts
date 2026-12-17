@@ -1684,6 +1684,28 @@ export interface ProjectCatalogView {
   status: ProjectCatalogStatus;
 }
 
+/**
+ * `POST /api/v1/projects/create` body. `target_id` and `directory` come
+ * together, for a target that runs in a folder on a machine.
+ */
+export interface CreateProjectRequest {
+  repository: string;
+  public?: boolean;
+  use_existing?: boolean;
+  target_id?: string;
+  directory?: string;
+}
+
+export interface CreatedProject {
+  /** `owner/name`. */
+  repository: string;
+  project?: SavedProject | null;
+  directory?: string | null;
+}
+
+/** The refusal code for a repository that is already on GitHub. */
+export const GITHUB_REPOSITORY_EXISTS = 'github_repository_exists';
+
 /** `POST /api/v1/projects/discover` body; internally tagged on `kind`. */
 export type ProjectDiscoveryRequest =
   | { kind: 'github'; query: string }

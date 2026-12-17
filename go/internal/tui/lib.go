@@ -580,6 +580,11 @@ type DashboardActionCancelOperation struct {
 	Kind      SessionOperationKind
 }
 
+// DashboardActionCreateProject creates a GitHub repository for the draft.
+type DashboardActionCreateProject struct {
+	Request core.CreateProjectRequest
+}
+
 type DashboardActionCreateBundle struct {
 	Sources []string
 }
@@ -975,6 +980,7 @@ func (DashboardActionConfirmRawConversion) isDashboardAction()           {}
 func (DashboardActionReplaceResumeRepositoryOrigin) isDashboardAction()  {}
 func (DashboardActionCancelOperation) isDashboardAction()                {}
 func (DashboardActionCreateBundle) isDashboardAction()                   {}
+func (DashboardActionCreateProject) isDashboardAction()                  {}
 func (DashboardActionRemoveBundle) isDashboardAction()                   {}
 func (DashboardActionResolveSuspendBlockers) isDashboardAction()         {}
 func (DashboardActionPromptSession) isDashboardAction()                  {}

@@ -517,6 +517,85 @@ describe('new session wizard', () => {
     ]);
   });
 
+  it('creates a GitHub project for an isolated target, or takes the one that already has its name', async () => {
+    const requests: Record<string, unknown>[] = [];
+    const preflights: Record<string, unknown>[] = [];
+    mockFetch({
+      '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),
+      '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic' } }),
+      '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+      '/api/v1/preflight/new': (_url, init) => {
+        preflights.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return jsonResponse(preflight());
+      },
+      '/api/v1/projects/create': (_url, init) => {
+        const request = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        requests.push(request);
+        return request.use_existing
+          ? jsonResponse({
+              repository: 'me/fresh',
+              project: { bundle_id: 'fresh', name: 'fresh', project: PROJECT_BUNDLE },
+              directory: null,
+            })
+          : jsonResponse({ error: 'fresh already exists on GitHub.', code: 'github_repository_exists' }, { status: 409 });
+      },
+    });
+
+    render(<NewSessionView workspaceId="w1" />);
+    fireEvent.click(await screen.findByRole('button', { name: '+ Create a new GitHub repository' }));
+    fireEvent.change(screen.getByLabelText('GitHub repository name'), { target: { value: 'fresh' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create project' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('fresh already exists on GitHub.');
+    fireEvent.click(screen.getByRole('button', { name: 'Use the existing repository' }));
+
+    await waitFor(() => expect(preflights.at(-1)?.bundle_id).toBe('fresh'), { timeout: 3000 });
+    expect(requests).toEqual([
+      { repository: 'fresh', public: false, use_existing: false },
+      { repository: 'fresh', public: false, use_existing: true },
+    ]);
+    expect(screen.queryByLabelText('GitHub repository name')).not.toBeInTheDocument();
+  });
+
+  it('checks a folder again once a new repository was cloned into it', async () => {
+    useSessionStore.setState(state => ({
+      meta: state.meta && {
+        ...state.meta,
+        targets: [viewerTarget('t1', { kind: 'local-bare', requires_project_directory: true, recent_project_directories: [] })],
+      },
+    }));
+    const requests: Record<string, unknown>[] = [];
+    let exists = false;
+    mockFetch({
+      '/api/v1/options': () => jsonResponse({
+        ...LAUNCH_OPTIONS,
+        targets: [{ ...LAUNCH_OPTIONS.targets[0], kind: 'local-bare', requires_project_directory: true }],
+      }),
+      '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic' } }),
+      '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+      '/api/v1/paths/complete': () => jsonResponse({ candidates: [], truncated: false }),
+      '/api/v1/preflight/new': () => exists
+        ? jsonResponse(preflight({ project_directory: '/home/me/fresh' }))
+        : jsonResponse({ error: 'no such folder' }, { status: 409 }),
+      '/api/v1/projects/create': (_url, init) => {
+        requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        exists = true;
+        return jsonResponse({ repository: 'me/fresh', project: null, directory: '/home/me/fresh' });
+      },
+    });
+
+    render(<NewSessionView workspaceId="w1" />);
+    fireEvent.change(await screen.findByLabelText('Project directory'), { target: { value: '/home/me/fresh' } });
+    expect(await screen.findByText('no such folder', {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(launchButton()).toBeDisabled();
+    fireEvent.click(screen.getByLabelText('Create a new GitHub repository here'));
+    fireEvent.click(screen.getByRole('button', { name: 'Create project' }));
+
+    await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+    expect(requests).toEqual([
+      { repository: 'fresh', public: false, use_existing: false, target_id: 't1', directory: '/home/me/fresh' },
+    ]);
+  });
+
   it('gates launching a dirty project on acknowledging each repository', async () => {
     const bodies: Record<string, unknown>[] = [];
     mockFetch({

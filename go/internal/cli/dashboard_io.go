@@ -561,6 +561,14 @@ type dashboardIoUpdateReadReceipt struct {
 	err       error
 }
 
+// dashboardIoUpdateCreatedProject is the folder a new repository was cloned
+// into, or why the project could not be created. A project without a folder
+// arrives as a dashboardIoUpdateCreatedBundle.
+type dashboardIoUpdateCreatedProject struct {
+	directory string
+	err       error
+}
+
 type dashboardIoUpdateCreatedBundle struct {
 	created createdBundleUpdate
 	err     error
@@ -794,6 +802,7 @@ func (dashboardIoUpdateSpinnerStyleSaved) isDashboardIoUpdate()             {}
 func (dashboardIoUpdateTerminalDraft) isDashboardIoUpdate()                 {}
 func (dashboardIoUpdateReadReceipt) isDashboardIoUpdate()                   {}
 func (dashboardIoUpdateCreatedBundle) isDashboardIoUpdate()                 {}
+func (dashboardIoUpdateCreatedProject) isDashboardIoUpdate()                {}
 func (dashboardIoUpdateRemovedBundle) isDashboardIoUpdate()                 {}
 func (dashboardIoUpdateImportedSessionApplied) isDashboardIoUpdate()        {}
 func (dashboardIoUpdateLifecycleReloaded) isDashboardIoUpdate()             {}
@@ -1757,6 +1766,18 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			return
 		}
 		c.dashboard.ApplyCreatedBundle(c.controller.Config, update.created.bundleID)
+	case dashboardIoUpdateCreatedProject:
+		if update.err != nil {
+			reason, exists := update.err.Error(), false
+			var failure *client.HttpApiError
+			if errors.As(update.err, &failure) {
+				reason = failure.Message
+				exists = failure.Code != nil && *failure.Code == core.GithubRepositoryExistsCode
+			}
+			c.dashboard.FailProjectCreation(reason, exists)
+			return
+		}
+		c.dashboard.ApplyCreatedProjectDirectory(update.directory)
 	case dashboardIoUpdateRemovedBundle:
 		if update.err != nil {
 			c.dashboard.FailBundleRemoval(update.err.Error())

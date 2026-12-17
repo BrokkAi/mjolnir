@@ -13,6 +13,7 @@ import {
   serializeAdditionalMount,
   type AdditionalMount,
   type CreateBundleRequest,
+  type CreatedProject,
   type LaunchAvailability,
   type LaunchOptions,
   type LaunchTarget,
@@ -23,6 +24,7 @@ import {
   type ProjectCatalogView,
   type ProjectDiscovery,
   type ProjectEntry,
+  type SavedProject,
   type SessionReview,
   type SessionRow,
   type SubagentChoice,
@@ -38,6 +40,7 @@ import { useUiStore } from '../../stores/useUiStore';
 import { NoContainerEngine } from '../../components/NoContainerEngine';
 import { ProfilePicker, providerForProfile, useProfilePicker } from '../profile-picker/ProfilePicker';
 import { MountsEditor } from './MountsEditor';
+import { NewRepositoryForm } from './NewRepositoryForm';
 import { PathInput } from './PathInput';
 import { GIB, displayGiB, formatGiB, parseGiB } from '../gib';
 
@@ -242,6 +245,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const [creatingBundle, setCreatingBundle] = useState(false);
   const [createdBundles, setCreatedBundles] = useState<BundleChoice[]>([]);
   const [projectError, setProjectError] = useState('');
+  const [newRepositoryOpen, setNewRepositoryOpen] = useState(false);
 
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
   const [discoveryPath, setDiscoveryPath] = useState('');
@@ -658,6 +662,40 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     [bundleId],
   );
 
+  const addSavedProject = useCallback((saved: SavedProject) => {
+    setProjects(current =>
+      current
+        ? {
+            ...current,
+            projects: [saved, ...current.projects.filter(project => project.bundle_id !== saved.bundle_id)],
+          }
+        : current,
+    );
+  }, []);
+
+  const handleProjectCreated = useCallback((created: CreatedProject, createdOn?: string) => {
+    if (created.project) {
+      const id = created.project.bundle_id;
+      setCreatedBundles(current => [
+        ...current.filter(bundle => bundle.id !== id),
+        { id, label: created.repository, repositories: [created.repository], saved: true },
+      ]);
+      addSavedProject(created.project);
+      setBundleId(id);
+      setNewRepositoryOpen(false);
+      return;
+    }
+    // Another target may have been chosen while GitHub worked.
+    if (!created.directory || selectionRef.current.targetId !== createdOn) return;
+    setNewRepositoryOpen(false);
+    if (created.directory === selectionRef.current.projectDirectory.trim()) {
+      // The same folder, but it exists now.
+      void runPreflight([]);
+    } else {
+      setDirectory(created.directory);
+    }
+  }, [addSavedProject, runPreflight, setDirectory]);
+
   const handleCreateBundle = useCallback(async () => {
     const sources = newSource
       .split('\n')
@@ -686,25 +724,13 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       ]);
       setBundleId(result.bundle_id);
       setNewSource('');
-      if (result.project) {
-        setProjects(current =>
-          current
-            ? {
-                ...current,
-                projects: [
-                  result.project!,
-                  ...current.projects.filter(project => project.bundle_id !== result.bundle_id),
-                ],
-              }
-            : current,
-        );
-      }
+      if (result.project) addSavedProject(result.project);
     } catch (error) {
       setProjectError(describe(error));
     } finally {
       setCreatingBundle(false);
     }
-  }, [newSource, includeProject]);
+  }, [newSource, includeProject, addSavedProject]);
 
   const runDiscovery = useCallback(async (path: string) => {
     const directory = path.trim();
@@ -1103,8 +1129,23 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
               targetId={targetId}
               kind="directories"
               placeholder="~/projects/app" // l10n-ignore: an example path, not words
-              hint={t("The directory must exist on the selected target's host.")}
+              hint={
+                newRepositoryOpen
+                  ? t('Choose a folder that does not exist yet; it is created for you.')
+                  : t("The directory must exist on the selected target's host.")
+              }
             />
+            <Check
+              checked={newRepositoryOpen}
+              onChange={setNewRepositoryOpen}
+              label={t('Create a new GitHub repository here')}
+            />
+            {newRepositoryOpen && (
+              <NewRepositoryForm
+                place={{ targetId, directory: projectDirectory }}
+                onCreated={handleProjectCreated}
+              />
+            )}
           </>
         ) : (
           <>
@@ -1136,6 +1177,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
             </div>
             {(bundleSearch || bundleChoices.length > 5) && <p className="text-xs text-muted">{tn(bundleChoices.length, '%d of %d bundle', '%d of %d bundles', filteredBundles.length, bundleChoices.length)}</p>}
             <button type="button" aria-expanded={createOpen ?? bundleChoices.length === 0} onClick={() => setCreateOpen(!(createOpen ?? bundleChoices.length === 0))} className="text-left text-sm text-accent">{t('+ Create bundle from repository')}</button>
+            <button type="button" aria-expanded={newRepositoryOpen} onClick={() => setNewRepositoryOpen(open => !open)} className="text-left text-sm text-accent">{t('+ Create a new GitHub repository')}</button>
+            {newRepositoryOpen && <NewRepositoryForm onCreated={handleProjectCreated} />}
             {projectError && <p className="text-sm text-danger" role="alert">{projectError}</p>}
             {(createOpen ?? bundleChoices.length === 0) && (
             <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised p-3">

@@ -1022,6 +1022,9 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionCreateBundle:
 		c.dashboard.SetNotice(l10n.T("Preparing project…"))
 		spawnCreateBundle(action.Sources, c.dashboardIoTx, c.criticalOperations)
+	case tui.DashboardActionCreateProject:
+		c.dashboard.SetNotice(l10n.T("Creating project…"))
+		spawnCreateProject(action.Request, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionRemoveBundle:
 		spawnRemoveBundle(action.BundleID, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionDestroyStopped:

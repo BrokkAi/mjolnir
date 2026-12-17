@@ -138,6 +138,7 @@ func TestWorkspaceAndProjectMutationsRefuseUpgradeDraining(t *testing.T) {
 		{"POST", "/api/v1/workspaces/sample/close", ""},
 		{"POST", "/api/v1/bundles", `{"source":"owner/repo"}`},
 		{"DELETE", "/api/v1/bundles/sample", ""},
+		{"POST", "/api/v1/projects/create", `{"repository":"fresh"}`},
 		{"POST", "/api/v1/git-identity", `{"name":"A User","email":"a@example.com"}`},
 	} {
 		response := request(app, route.method, route.path, jsonAPIHeaders, route.body)

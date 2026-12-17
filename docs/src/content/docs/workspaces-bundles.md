@@ -171,6 +171,28 @@ You do not need to create or name a bundle first. The project picker offers:
   repository without typing its path. These folders also belong to the computer
   running Mjolnir. In the terminal, type the path in **URL or Path**; it
   completes folder names as you type.
+- **New** (terminal) or **Create a new GitHub repository** (browser): create a
+  repository that does not exist yet and start work in it.
+
+### Start a project from scratch
+
+Enter a name for the repository, or `owner/name` to create it in an
+organization. Mjolnir creates it with the GitHub CLI login of the computer
+running Mjolnir, so that login must be allowed to create repositories there. The
+repository is private unless you select **Public**, and starts with a README so
+that it has a default branch.
+
+On a target that runs directly on a machine, enter the project directory and
+select **Create a new GitHub repository here**. Choose a folder that does not
+exist yet; Mjolnir clones the new repository into it. Leave the name empty to use
+the folder's name. Over SSH, the clone uses that machine's own Git and GitHub
+access.
+
+If the name is already taken, or the repository was created but a later step
+failed, choose **Use the existing repository** to continue with it. Mjolnir never
+deletes a repository.
+
+### Choose an existing project
 
 Choose a repository to continue directly to the session review. Mjolnir saves
 it for next time. In the terminal, **Use several repositories together** lets you

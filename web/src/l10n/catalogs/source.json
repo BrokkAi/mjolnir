@@ -1086,6 +1086,11 @@
         "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
+    "+ Create a new GitHub repository": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "+ Create bundle from repository": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -1819,6 +1824,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Choose a folder that does not exist yet; it is created for you.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Choose a profile and a compatible target.": {
       "in": [
         "web/src/features/resume/SuspendedSessions.tsx"
@@ -2457,6 +2467,11 @@
         "web/src/features/usage/UsageView.tsx"
       ]
     },
+    "Create a new GitHub repository here": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Create an isolated managed checkout": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -2467,10 +2482,25 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Create project": {
+      "in": [
+        "web/src/features/new-session/NewRepositoryForm.tsx"
+      ]
+    },
     "Created": {
       "in": [
         "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Creates the repository with a README and clones it into the project directory.": {
+      "in": [
+        "web/src/features/new-session/NewRepositoryForm.tsx"
+      ]
+    },
+    "Creates the repository with a README and uses it for this session.": {
+      "in": [
+        "web/src/features/new-session/NewRepositoryForm.tsx"
       ]
     },
     "Ctrl/Cmd+Enter submits.": {
@@ -3170,6 +3200,11 @@
     "Git tracking needs repair before this project can launch.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "GitHub repository name": {
+      "in": [
+        "web/src/features/new-session/NewRepositoryForm.tsx"
       ]
     },
     "Give the daemon a name and an address.": {
@@ -5045,6 +5080,11 @@
     "Provider unavailable · retrying in %s": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Public (anyone can see it; otherwise private)": {
+      "in": [
+        "web/src/features/new-session/NewRepositoryForm.tsx"
       ]
     },
     "Publication": {
@@ -7499,6 +7539,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Use the existing repository": {
+      "in": [
+        "web/src/features/new-session/NewRepositoryForm.tsx"
+      ]
+    },
     "Use the launch default": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -7804,6 +7849,11 @@
     "less than a minute": {
       "in": [
         "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
+    "name or owner/name": {
+      "in": [
+        "web/src/features/new-session/NewRepositoryForm.tsx"
       ]
     },
     "new": {

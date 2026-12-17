@@ -21,6 +21,8 @@ import type {
   ControllerAction,
   CreateBundleRequest,
   CreateBundleResponse,
+  CreatedProject,
+  CreateProjectRequest,
   GitIdentity,
   GuardianStatsResponse,
   HistoryPage,
@@ -538,6 +540,9 @@ export const refreshProjects = (retry = false) =>
 
 export const discoverProjects = (request: ProjectDiscoveryRequest, signal?: AbortSignal) =>
   apiFetch<ProjectDiscovery>('/api/v1/projects/discover', { method: 'POST', json: request, signal });
+
+export const createProject = (request: CreateProjectRequest) =>
+  apiFetch<CreatedProject>('/api/v1/projects/create', { method: 'POST', json: request });
 
 export const completePath = (request: CompletePathRequest, signal?: AbortSignal) =>
   apiFetch<PathCompletion>('/api/v1/paths/complete', { method: 'POST', json: request, signal });

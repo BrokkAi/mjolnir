@@ -37,7 +37,7 @@ action: LoadMountHistory
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   ●Recent     GitHub     URL or Path                                     │
+  │   ●Recent     GitHub     URL or Path     New                             │
   │                                                                          │
   │ Pick up a recent project, or find another on GitHub or by URL or path.   │
   │                                                                          │
@@ -159,7 +159,7 @@ action: None
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
-│                 │   ●Recent     GitHub     URL or Path                                             │                 │
+│                 │   ●Recent     GitHub     URL or Path     New                                     │                 │
 │  Priority — no  │                                                                                  │                 │
 │                 │ Pick up a recent project, or find another on GitHub or by URL or path.           │                 │
 │No sessions yet  │                                                                                  │                 │
@@ -256,7 +256,7 @@ action: None
 ╰─────                                                                                             │
 ╭ Sess  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
 │ Crea  │                                                                                  │       │
-│       │   Recent     GitHub     ●URL or Path                                             │       │
+│       │   Recent     GitHub     ●URL or Path     New                                     │       │
 │  Pri  │                                                                                  │       │
 │       │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed.         │       │
 │No se  │                                                                                  │       │
@@ -287,7 +287,7 @@ action: None
 ╰─────                                                                                             │
 ╭ Sess  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
 │ Crea  │                                                                                  │       │
-│       │   Recent     GitHub     ●URL or Path                                             │       │
+│       │   Recent     GitHub     ●URL or Path     New                                     │       │
 │  Pri  │                                                                                  │       │
 │       │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed.         │       │
 │No se  │                                                                                  │       │
@@ -323,7 +323,7 @@ project request: Github { query: "owner/app" }
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   Recent     ●GitHub     URL or Path                                     │
+  │   Recent     ●GitHub     URL or Path     New                             │
   │                                                                          │
   │ Your GitHub repositories. Search by name or owner/repository.            │
   │                                                                          │
@@ -352,7 +352,7 @@ project request: Github { query: "" }
 ╰─────                                                                                             │
 ╭ Sess  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
 │ Crea  │                                                                                  │       │
-│       │   Recent     ●GitHub     URL or Path                                             │       │
+│       │   Recent     ●GitHub     URL or Path     New                                     │       │
 │  Pri  │                                                                                  │       │
 │       │ Your GitHub repositories. Search by name or owner/repository.                    │       │
 │No se  │                                                                                  │       │
@@ -383,7 +383,7 @@ project request: Github { query: "" }
 ╰─────                                                                                             │
 ╭ Sess  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
 │ Crea  │                                                                                  │       │
-│       │   Recent     ●GitHub     URL or Path                                             │       │
+│       │   Recent     ●GitHub     URL or Path     New                                     │       │
 │  Pri  │                                                                                  │       │
 │       │ Your GitHub repositories. Search by name or owner/repository.                    │       │
 │No se  │                                                                                  │       │
@@ -415,7 +415,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   ●Recent     GitHub     URL or Path                                     │
+  │   ●Recent     GitHub     URL or Path     New                             │
   │                                                                          │
   │ Pick up a recent project, or find another on GitHub or by URL or path.   │
   │                                                                          │
@@ -440,7 +440,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   ●Recent     GitHub     URL or Path                                     │
+  │   ●Recent     GitHub     URL or Path     New                             │
   │                                                                          │
   │ Pick up a recent project, or find another on GitHub or by URL or path.   │
   │                                                                          │
@@ -465,7 +465,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   Recent     ●GitHub     URL or Path                                     │
+  │   Recent     ●GitHub     URL or Path     New                             │
   │                                                                          │
   │ Your GitHub repositories. Search by name or owner/repository.            │
   │                                                                          │
@@ -491,7 +491,7 @@ project request: Github { query: "" }
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   Recent     ●GitHub     URL or Path                                     │
+  │   Recent     ●GitHub     URL or Path     New                             │
   │                                                                          │
   │ Your GitHub repositories. Search by name or owner/repository.            │
   │                                                                          │
@@ -516,7 +516,7 @@ project request: Github { query: "" }
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   Recent     ●GitHub     URL or Path                                     │
+  │   Recent     ●GitHub     URL or Path     New                             │
   │                                                                          │
   │ Your GitHub repositories. Search by name or owner/repository.            │
   │                                                                          │
@@ -541,7 +541,7 @@ project request: Github { query: "" }
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   Recent     ●GitHub     URL or Path                                     │
+  │   Recent     ●GitHub     URL or Path     New                             │
   │                                                                          │
   │ Your GitHub repositories. Search by name or owner/repository.            │
   │                                                                          │
@@ -566,7 +566,7 @@ project request: Github { query: "" }
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   Recent     ●GitHub     URL or Path                                     │
+  │   Recent     ●GitHub     URL or Path     New                             │
   │                                                                          │
   │ Your GitHub repositories. Search by name or owner/repository.            │
   │                                                                          │
@@ -593,7 +593,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────╮
   │                                                      │
-  │   ●Recent     GitHub     URL or Path                 │
+  │   ●Recent     GitHub     URL or Path     New         │
   │                                                      │
   │ Pick up a recent project, or find another on GitHub  │
   │ or by URL or path.                                   │
@@ -614,7 +614,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────╮
   │                                                      │
-  │   ●Recent     GitHub     URL or Path                 │
+  │   ●Recent     GitHub     URL or Path     New         │
   │                                                      │
   │ Pick up a recent project, or find another on GitHub  │
   │ or by URL or path.                                   │
@@ -635,7 +635,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────╮
   │                                                      │
-  │   Recent     ●GitHub     URL or Path                 │
+  │   Recent     ●GitHub     URL or Path     New         │
   │                                                      │
   │ Your GitHub repositories. Search by name or          │
   │ owner/repository.                                    │
@@ -657,7 +657,7 @@ project request: Github { query: "" }
 
   ╭ × Choose a project ──────────────────────────────────╮
   │                                                      │
-  │   Recent     ●GitHub     URL or Path                 │
+  │   Recent     ●GitHub     URL or Path     New         │
   │                                                      │
   │ Your GitHub repositories. Search by name or          │
   │ owner/repository.                                    │
@@ -678,7 +678,7 @@ project request: Github { query: "" }
 
   ╭ × Choose a project ──────────────────────────────────╮
   │                                                      │
-  │   Recent     ●GitHub     URL or Path                 │
+  │   Recent     ●GitHub     URL or Path     New         │
   │                                                      │
   │ Your GitHub repositories. Search by name or          │
   │ owner/repository.                                    │
@@ -699,7 +699,7 @@ project request: Github { query: "" }
 
   ╭ × Choose a project ──────────────────────────────────╮
   │                                                      │
-  │   Recent     ●GitHub     URL or Path                 │
+  │   Recent     ●GitHub     URL or Path     New         │
   │                                                      │
   │ Your GitHub repositories. Search by name or          │
   │ owner/repository.                                    │
@@ -720,7 +720,7 @@ project request: Github { query: "" }
 
   ╭ × Choose a project ──────────────────────────────────╮
   │                                                      │
-  │   Recent     ●GitHub     URL or Path                 │
+  │   Recent     ●GitHub     URL or Path     New         │
   │                                                      │
   │ Your GitHub repositories. Search by name or          │
   │ owner/repository.                                    │
@@ -746,7 +746,7 @@ project request: Github { query: "" }
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   Recent     ●GitHub     URL or Path                                     │
+  │   Recent     ●GitHub     URL or Path     New                             │
   │                                                                          │
   │ Your GitHub repositories. Search by name or owner/repository.            │
   │                                                                          │
@@ -797,7 +797,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   ●Recent     GitHub     URL or Path                                     │
+  │   ●Recent     GitHub     URL or Path     New                             │
   │                                                                          │
   │ Pick up a recent project, or find another on GitHub or by URL or path.   │
   │                                                                          │
@@ -822,7 +822,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   ●Recent     GitHub     URL or Path                                     │
+  │   ●Recent     GitHub     URL or Path     New                             │
   │                                                                          │
   │ Pick up a recent project, or find another on GitHub or by URL or path.   │
   │                                                                          │
@@ -847,7 +847,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   Recent     GitHub     ●URL or Path                                     │
+  │   Recent     GitHub     ●URL or Path     New                             │
   │                                                                          │
   │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed. │
   │                                                                          │
@@ -872,7 +872,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   Recent     GitHub     ●URL or Path                                     │
+  │   Recent     GitHub     ●URL or Path     New                             │
   │                                                                          │
   │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed. │
   │                                                                          │
@@ -897,7 +897,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   Recent     GitHub     ●URL or Path                                     │
+  │   Recent     GitHub     ●URL or Path     New                             │
   │                                                                          │
   │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed. │
   │                                                                          │
@@ -922,7 +922,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   Recent     GitHub     ●URL or Path                                     │
+  │   Recent     GitHub     ●URL or Path     New                             │
   │                                                                          │
   │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed. │
   │                                                                          │
@@ -947,7 +947,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   Recent     GitHub     ●URL or Path                                     │
+  │   Recent     GitHub     ●URL or Path     New                             │
   │                                                                          │
   │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed. │
   │                                                                          │
@@ -972,7 +972,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   Recent     GitHub     ●URL or Path                                     │
+  │   Recent     GitHub     ●URL or Path     New                             │
   │                                                                          │
   │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed. │
   │                                                                          │
@@ -997,7 +997,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   Recent     GitHub     ●URL or Path                                     │
+  │   Recent     GitHub     ●URL or Path     New                             │
   │                                                                          │
   │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed. │
   │                                                                          │
@@ -1022,7 +1022,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   Recent     GitHub     ●URL or Path                                     │
+  │   Recent     GitHub     ●URL or Path     New                             │
   │                                                                          │
   │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed. │
   │                                                                          │
@@ -1047,7 +1047,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   Recent     GitHub     ●URL or Path                                     │
+  │   Recent     GitHub     ●URL or Path     New                             │
   │                                                                          │
   │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed. │
   │                                                                          │
@@ -1072,7 +1072,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   Recent     GitHub     ●URL or Path                                     │
+  │   Recent     GitHub     ●URL or Path     New                             │
   │                                                                          │
   │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed. │
   │                                                                          │
@@ -1097,7 +1097,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   Recent     GitHub     ●URL or Path                                     │
+  │   Recent     GitHub     ●URL or Path     New                             │
   │                                                                          │
   │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed. │
   │                                                                          │
@@ -1122,7 +1122,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────────────────────────╮
   │                                                                          │
-  │   Recent     GitHub     ●URL or Path                                     │
+  │   Recent     GitHub     ●URL or Path     New                             │
   │                                                                          │
   │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed. │
   │                                                                          │
@@ -1147,7 +1147,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────╮
   │                                                      │
-  │   ●Recent     GitHub     URL or Path                 │
+  │   ●Recent     GitHub     URL or Path     New         │
   │                                                      │
   │ Pick up a recent project, or find another on GitHub  │
   │ or by URL or path.                                   │
@@ -1168,7 +1168,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────╮
   │                                                      │
-  │   ●Recent     GitHub     URL or Path                 │
+  │   ●Recent     GitHub     URL or Path     New         │
   │                                                      │
   │ Pick up a recent project, or find another on GitHub  │
   │ or by URL or path.                                   │
@@ -1189,7 +1189,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────╮
   │                                                      │
-  │   Recent     GitHub     ●URL or Path                 │
+  │   Recent     GitHub     ●URL or Path     New         │
   │                                                      │
   │ Git URL, GitHub owner/repo, or local path. HTTP      │
   │ credentials are removed.                             │
@@ -1210,7 +1210,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────╮
   │                                                      │
-  │   Recent     GitHub     ●URL or Path                 │
+  │   Recent     GitHub     ●URL or Path     New         │
   │                                                      │
   │ Git URL, GitHub owner/repo, or local path. HTTP      │
   │ credentials are removed.                             │
@@ -1231,7 +1231,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────╮
   │                                                      │
-  │   Recent     GitHub     ●URL or Path                 │
+  │   Recent     GitHub     ●URL or Path     New         │
   │                                                      │
   │ Git URL, GitHub owner/repo, or local path. HTTP      │
   │ credentials are removed.                             │
@@ -1252,7 +1252,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────╮
   │                                                      │
-  │   Recent     GitHub     ●URL or Path                 │
+  │   Recent     GitHub     ●URL or Path     New         │
   │                                                      │
   │ Git URL, GitHub owner/repo, or local path. HTTP      │
   │ credentials are removed.                             │
@@ -1273,28 +1273,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────╮
   │                                                      │
-  │   Recent     GitHub     ●URL or Path                 │
-  │                                                      │
-  │ Git URL, GitHub owner/repo, or local path. HTTP      │
-  │ credentials are removed.                             │
-  │                                                      │
-  │ owner/visible                                        │
-  │                                                      │
-  │ ☒ Use several repositories together                  │
-  │                                                      │
-  │   Add repository     Make main     Remove            │
-  │                                                      │
-  │                                                      │
-  │   Cancel     Back     Use project                    │
-  ╰──────────────────────────────────────────────────────╯
-
-
-=== project_picker_mouse_multiple_toggle_and_url_add_keep_input_above_actions (60x20) ===
-
-
-  ╭ × Choose a project ──────────────────────────────────╮
-  │                                                      │
-  │   Recent     GitHub     ●URL or Path                 │
+  │   Recent     GitHub     ●URL or Path     New         │
   │                                                      │
   │ Git URL, GitHub owner/repo, or local path. HTTP      │
   │ credentials are removed.                             │
@@ -1315,7 +1294,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────╮
   │                                                      │
-  │   Recent     GitHub     ●URL or Path                 │
+  │   Recent     GitHub     ●URL or Path     New         │
   │                                                      │
   │ Git URL, GitHub owner/repo, or local path. HTTP      │
   │ credentials are removed.                             │
@@ -1336,7 +1315,28 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────╮
   │                                                      │
-  │   Recent     GitHub     ●URL or Path                 │
+  │   Recent     GitHub     ●URL or Path     New         │
+  │                                                      │
+  │ Git URL, GitHub owner/repo, or local path. HTTP      │
+  │ credentials are removed.                             │
+  │                                                      │
+  │ owner/visible                                        │
+  │                                                      │
+  │ ☒ Use several repositories together                  │
+  │                                                      │
+  │   Add repository     Make main     Remove            │
+  │                                                      │
+  │                                                      │
+  │   Cancel     Back     Use project                    │
+  ╰──────────────────────────────────────────────────────╯
+
+
+=== project_picker_mouse_multiple_toggle_and_url_add_keep_input_above_actions (60x20) ===
+
+
+  ╭ × Choose a project ──────────────────────────────────╮
+  │                                                      │
+  │   Recent     GitHub     ●URL or Path     New         │
   │                                                      │
   │ Git URL, GitHub owner/repo, or local path. HTTP      │
   │ credentials are removed.                             │
@@ -1357,7 +1357,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────╮
   │                                                      │
-  │   Recent     GitHub     ●URL or Path                 │
+  │   Recent     GitHub     ●URL or Path     New         │
   │                                                      │
   │ Git URL, GitHub owner/repo, or local path. HTTP      │
   │ credentials are removed.                             │
@@ -1378,7 +1378,7 @@ action: None
 
   ╭ × Choose a project ──────────────────────────────────╮
   │                                                      │
-  │   Recent     GitHub     ●URL or Path                 │
+  │   Recent     GitHub     ●URL or Path     New         │
   │                                                      │
   │ Git URL, GitHub owner/repo, or local path. HTTP      │
   │ credentials are removed.                             │
@@ -1515,6 +1515,8 @@ action: None
 │                           │                                                                                  │                           │
 │                           │ /work/newer                                                                      │                           │
 │                           │                                                                                  │                           │
+│                           │ ☐ Create a new GitHub repository here                                            │                           │
+│                           │                                                                                  │                           │
 │                           │ Error: previous path was invalid                                                 │                           │
 │                           │                                                                                  │                           │
 │                           │ Recent on this host:                                                             │                           │
@@ -1524,8 +1526,6 @@ action: None
 │                           │                                                                                  │                           │
 │                           │ Runs on localhost, the only runtime available. Choose Add machine… to run        │                           │
 │                           │ sessions on another computer.                                                    │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
 │                           │                                                                                  │  ─────────────────────────╯
 │                           │                                                                                  │  ─────────────────────────╮
 │                           │                                                                                  │                           │
@@ -1556,6 +1556,8 @@ action: None
 │                           │                                                                                  │                           │
 │                           │ /work/newer                                                                      │                           │
 │                           │                                                                                  │                           │
+│                           │ ☐ Create a new GitHub repository here                                            │                           │
+│                           │                                                                                  │                           │
 │                           │ Error: previous path was invalid                                                 │                           │
 │                           │                                                                                  │                           │
 │                           │ Recent on this host:                                                             │                           │
@@ -1565,8 +1567,6 @@ action: None
 │                           │                                                                                  │                           │
 │                           │ Runs on localhost, the only runtime available. Choose Add machine… to run        │                           │
 │                           │ sessions on another computer.                                                    │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
 │                           │                                                                                  │  ─────────────────────────╯
 │                           │                                                                                  │  ─────────────────────────╮
 │                           │                                                                                  │                           │
@@ -1597,6 +1597,8 @@ action: None
 │                           │                                                                                  │                           │
 │                           │ /work/older                                                                      │                           │
 │                           │                                                                                  │                           │
+│                           │ ☐ Create a new GitHub repository here                                            │                           │
+│                           │                                                                                  │                           │
 │                           │ Recent on this host:                                                             │                           │
 │                           │                                                                                  │                           │
 │                           │   /work/newer                                                                    │                           │
@@ -1604,8 +1606,6 @@ action: None
 │                           │                                                                                  │                           │
 │                           │ Runs on localhost, the only runtime available. Choose Add machine… to run        │                           │
 │                           │ sessions on another computer.                                                    │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │  ─────────────────────────╯
@@ -1624,3 +1624,181 @@ action: None
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 action: ValidateProjectDirectory { target_template_id: "localhost", directory: "/work/older" }
+action: None
+=== new_tab_creates_a_repository_or_takes_the_existing_one (80x24) ===
+
+
+  ╭ × Choose a project ──────────────────────────────────────────────────────╮
+  │                                                                          │
+  │   Recent     GitHub     URL or Path     ●New                             │
+  │                                                                          │
+  │ Creates a GitHub repository with a README and uses it. Write owner/name  │
+  │ for an organization.                                                     │
+  │                                                                          │
+  │ acme/fresh                                                               │
+  │                                                                          │
+  │ ☒ Public (anyone can see it; otherwise private)                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │   Cancel     Back     Create project                                     │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+
+action: tui.DashboardActionCreateProject{Request:{Repository:acme/fresh Public:true UseExisting:false TargetID: Directory:}}
+action: None
+=== new_tab_creates_a_repository_or_takes_the_existing_one (80x24) ===
+
+
+  ╭ × Choose a project ──────────────────────────────────────────────────────╮
+  │                                                                          │
+  │   Recent     GitHub     URL or Path     ●New                             │
+  │                                                                          │
+  │ Creates a GitHub repository with a README and uses it. Write owner/name  │
+  │ for an organization.                                                     │
+  │                                                                          │
+  │ acme/fresh                                                               │
+  │                                                                          │
+  │ ☒ Public (anyone can see it; otherwise private)                          │
+  │                                                                          │
+  │ acme/fresh already exists on GitHub.                                     │
+  │                                                                          │
+  │   Use the existing repository                                            │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │   Cancel     Back     Create project                                     │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+
+=== new_tab_creates_a_repository_or_takes_the_existing_one (60x20) ===
+
+
+  ╭ × Choose a project ──────────────────────────────────╮
+  │                                                      │
+  │                                                      │
+  │ Creates a GitHub repository with a README and uses   │
+  │ it. Write owner/name for an organization.            │
+  │                                                      │
+  │ acme/fresh                                           │
+  │                                                      │
+  │ ☒ Public (anyone can see it; otherwise private)      │
+  │                                                      │
+  │ acme/fresh already exists on GitHub.                 │
+  │                                                      │
+  │   Use the existing repository                        │
+  │                                                      │
+  │   Cancel     Back     Create project                 │
+  ╰──────────────────────────────────────────────────────╯
+
+
+action: tui.DashboardActionCreateProject{Request:{Repository:acme/fresh Public:true UseExisting:true TargetID: Directory:}}
+=== directory_step_creates_a_repository_in_a_new_folder (80x24) ===
+
+
+  ╭ × New session · 1/1 local project ───────────────────────────────────────╮
+  │                                                                          │
+  │ Absolute project directory on this machine:                              │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │ ☐ Create a new GitHub repository here                                    │
+  │                                                                          │
+  │ Runs on local, the only runtime available. Choose Add machine… to run    │
+  │ sessions on another computer.                                            │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │   Cancel     Add machine…     Create                                     │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+
+action: None
+=== directory_step_creates_a_repository_in_a_new_folder (80x24) ===
+
+
+  ╭ × New session · 1/1 local project ───────────────────────────────────────╮
+  │                                                                          │
+  │ Absolute project directory on this machine:                              │
+  │                                                                          │
+  │ /work/fresh                                                              │
+  │                                                                          │
+  │ ☒ Create a new GitHub repository here                                    │
+  │                                                                          │
+  │ Repository name or owner/name; empty uses the folder's name:             │
+  │                                                                          │
+  │                                                                          │
+  │ ☐ Public (anyone can see it; otherwise private)                          │
+  │                                                                          │
+  │ Runs on local, the only runtime available. Choose Add machine… to run    │
+  │ sessions on another computer.                                            │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  │   Cancel     Add machine…     Create project                             │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+
+action: tui.DashboardActionCreateProject{Request:{Repository:fresh Public:false UseExisting:false TargetID:local Directory:/work/fresh}}
+=== directory_step_creates_a_repository_in_a_new_folder (80x24) ===
+
+
+  ╭ × New session · 1/1 local project ───────────────────────────────────────╮
+  │                                                                          │
+  │ Absolute project directory on this machine:                              │
+  │                                                                          │
+  │ /work/fresh                                                              │
+  │                                                                          │
+  │ ☒ Create a new GitHub repository here                                    │
+  │                                                                          │
+  │ Repository name or owner/name; empty uses the folder's name:             │
+  │                                                                          │
+  │                                                                          │
+  │ ☐ Public (anyone can see it; otherwise private)                          │
+  │                                                                          │
+  │ Creating project…                                                        │
+  │                                                                          │
+  │ Runs on local, the only runtime available. Choose Add machine… to run    │
+  │ sessions on another computer.                                            │
+  │                                                                          │
+  │   Cancel     Add machine…     Create project                             │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+
+=== directory_step_creates_a_repository_in_a_new_folder (80x24) ===
+
+
+  ╭ × New session · 1/1 local project ───────────────────────────────────────╮
+  │                                                                          │
+  │ Absolute project directory on this machine:                              │
+  │                                                                          │
+  │ /work/fresh                                                              │
+  │                                                                          │
+  │ ☒ Create a new GitHub repository here                                    │
+  │                                                                          │
+  │ Repository name or owner/name; empty uses the folder's name:             │
+  │                                                                          │
+  │                                                                          │
+  │ ☐ Public (anyone can see it; otherwise private)                          │
+  │                                                                          │
+  │   Use the existing repository                                            │
+  │                                                                          │
+  │ Error: me/fresh is on GitHub, but it could not be cloned into            │
+  │ /work/fresh: no route to host                                            │
+  │                                                                          │
+  │   Cancel     Add machine…     Create project                             │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+
+action: tui.DashboardActionCreateProject{Request:{Repository:fresh Public:false UseExisting:true TargetID:local Directory:/work/fresh}}
