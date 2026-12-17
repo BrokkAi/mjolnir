@@ -241,19 +241,23 @@ containers, SSH hosts, macOS and Windows have not been tested yet. Please
 report what you find in
 [issue #1511](https://github.com/BrokkAi/mjolnir/issues/1511).
 
-Mjolnir pins GitHub Copilot CLI 1.0.128 and runs it as `copilot --acp`. The
-worker downloads the release archive for the target's platform from GitHub,
-checks it against the SHA-256 digest Mjolnir ships, and installs it in its own
-cache; it needs no Node.js. A `copilot` already installed on the target is not
-used, because Mjolnir's approval handling depends on the pinned version. Every
-launch sets `COPILOT_AUTO_UPDATE=false`, so Copilot does not replace it.
+Mjolnir runs Copilot CLI as `copilot --acp`. An ambient installation on PATH
+or at `~/.local/bin/copilot` on the target (where GitHub's install script puts
+it) is used as it is. Otherwise Mjolnir uses its managed runtime, pinned to
+GitHub Copilot CLI 1.0.128: the worker downloads the release archive for the
+target's platform from GitHub, checks it against the SHA-256 digest Mjolnir
+ships, and installs it in its own cache; it needs no Node.js. A managed launch
+sets `COPILOT_AUTO_UPDATE=false`, so Copilot does not replace it. Mjolnir was
+tested against 1.0.128; an older `copilot` may not start Mjolnir's MCP servers
+(1.0.105 refused them), and a newer one's new slash commands are refused under
+configured approvals until Mjolnir knows them.
 
 A profile needs a GitHub account with a Copilot subscription. It can sign in
 either way:
 
-- Copilot's own login. `mj login --profile <profile>` runs the pinned
-  `copilot login` against the profile home (on Windows, the `copilot` on
-  `PATH`, as for every harness there). Mjolnir copies `config.json` into each session's
+- Copilot's own login. `mj login --profile <profile>` runs `copilot login`
+  against the profile home, with the same `copilot` a session would run
+  (`--cli` uses the one on PATH). Mjolnir copies `config.json` into each session's
   home, so the login must be stored there in plain text rather than in an OS
   credential store such as the macOS Keychain. Before running `copilot
   login`, Mjolnir sets `"storeTokenPlaintext": true` in the profile's

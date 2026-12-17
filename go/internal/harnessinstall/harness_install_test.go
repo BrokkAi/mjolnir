@@ -911,11 +911,11 @@ func TestChecksumFailureRemovesTheDownloadedArtifact(t *testing.T) {
 func TestAmbientNativeLaunchesUseTargetToolsAndKeepCustomCommands(t *testing.T) {
 	skipHarnessInstallOnWindows(t)
 	tools := t.TempDir()
-	for _, command := range []string{"kimi", "grok", "opencode", "muse"} {
+	for _, command := range []string{"kimi", "grok", "opencode", "muse", "copilot"} {
 		core.InstallFakeCommand(tools, command, "#!/bin/sh\nexit 0\n")
 	}
 	environment := map[string]string{"PATH": tools}
-	for _, harness := range []core.HarnessKind{core.HarnessKindKimi, core.HarnessKindGrok, core.HarnessKindOpenCode, core.HarnessKindMuseNative} {
+	for _, harness := range []core.HarnessKind{core.HarnessKindKimi, core.HarnessKindGrok, core.HarnessKindOpenCode, core.HarnessKindMuseNative, core.HarnessKindCopilot} {
 		if ok, err := targetNativeHarnessIsAvailable(harness, environment); err != nil || !ok {
 			t.Fatalf("%s should reuse its target-provided executable: %v", harness.DisplayName(), err)
 		}
