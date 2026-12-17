@@ -515,7 +515,7 @@ const (
 	StandInRelayStarts = "MJ_TEST_STAND_IN_RELAY_STARTS"
 	// StandInRelayStartHold names a file. A child that starts while the file
 	// exists creates <file>.reached and waits for <file>.release before it
-	// reads a request.
+	// answers a request, or exits if the client closes its stdin first.
 	StandInRelayStartHold = "MJ_TEST_STAND_IN_RELAY_START_HOLD"
 	// StandInRelayServesWhile names a file. A child that starts while the file
 	// is missing is a worker that is not there: it reads the first request
