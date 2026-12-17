@@ -2462,18 +2462,29 @@ func TestLaunchDiagnosticsDoesNotMatchOldRecordsOrLogsByReusedWaiterPid(t *testi
 	}
 }
 
-func TestHostDaemonForwardsTelemetryEnvironment(t *testing.T) {
+// The daemon has to look for the sessions where the client does, also when a
+// login script names another database and when the client names it by a path
+// relative to its own directory.
+func TestHostDaemonForwardsWhatTheClientDecides(t *testing.T) {
+	directory := t.TempDir()
+	t.Chdir(directory)
+	t.Setenv("MJ_DATABASE_URL_FILE", "address")
+	t.Setenv("MJ_DATABASE_URL", "")
+	check(t, os.Unsetenv("MJ_DATABASE_URL"))
 	t.Setenv("MJ_CONFIG_DIR", filepath.Join(t.TempDir(), "config"))
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	t.Setenv("DO_NOT_TRACK", "1")
 	t.Setenv("CI", "true")
 	command := exec.Command("unused")
-	if err := configureHostDaemonEnvironment(command, map[string]string{"DO_NOT_TRACK": "stale", "CI": "stale"}, true); err != nil {
+	if err := configureHostDaemonEnvironment(command, map[string]string{"DO_NOT_TRACK": "stale", "CI": "stale", "MJ_DATABASE_URL": "stale"}, true); err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"DO_NOT_TRACK=1", "CI=true"} {
+	for _, value := range []string{"DO_NOT_TRACK=1", "CI=true", "MJ_DATABASE_URL_FILE=" + filepath.Join(directory, "address")} {
 		if !slices.Contains(command.Env, value) {
 			t.Fatalf("missing %s: %v", value, command.Env)
 		}
+	}
+	if slices.Contains(command.Env, "MJ_DATABASE_URL=stale") {
+		t.Fatalf("the login environment chose the database: %v", command.Env)
 	}
 }

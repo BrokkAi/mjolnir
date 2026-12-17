@@ -202,6 +202,9 @@ func errUnlessLocked(locked bool) error {
 	return errors.New("another process holds the lock")
 }
 
+// Program is the path of one of the programs that came with the server.
+func (s *Server) Program(name string) string { return s.programs.Program(name) }
+
 // URL is how to connect to it. It holds the password.
 func (s *Server) URL() (string, error) {
 	address := url.URL{Scheme: "postgres", User: url.UserPassword(role, s.password), Path: "/postgres"}

@@ -4,6 +4,7 @@ Usage: mj database [OPTIONS] <COMMAND>
 
 Commands:
   status  Show which PostgreSQL database holds the sessions, and the daemon that uses it
+  psql    Open the sessions' database with psql, which can read it and not change it
   move    Copy the sessions to another PostgreSQL database and use that one from then on. Stops the daemon meanwhile, and leaves the old database as it is, marked as moved
   help    Print this message or the help of the given subcommand(s)
 

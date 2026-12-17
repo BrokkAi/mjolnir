@@ -4637,6 +4637,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Arguments for psql, such as `-c 'SELECT count(*) FROM sessions'`": {
+      "in": [
+        "internal/cli/database.go"
+      ]
+    },
     "Arguments passed to the command, one per entry.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -12207,6 +12212,11 @@
     "Open the selected target's filesystems, free space, and status. Clicking the Disks cell does the same.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Open the sessions' database with psql, which can read it and not change it": {
+      "in": [
+        "internal/cli/database.go"
       ]
     },
     "Open the sub-agents of this session in their own list. Esc or the X on the workspace strip returns to the parent.": {
@@ -24104,6 +24114,11 @@
         "internal/cli/ec2_create.go"
       ]
     },
+    "psql is not on this computer. Install PostgreSQL's client programs.": {
+      "in": [
+        "internal/store/psql.go"
+      ]
+    },
     "publish daemon metadata %s: %w": {
       "in": [
         "internal/cli/daemon.go"
@@ -24771,6 +24786,11 @@
     "run `mj doctor --json --smoke` to verify a disposable sandbox": {
       "in": [
         "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "run psql: %w": {
+      "in": [
+        "internal/cli/database.go"
       ]
     },
     "running, %s": {
@@ -25740,6 +25760,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "the address of the database is not a URL such as postgres://user@host:5432/database, which psql needs here": {
+      "in": [
+        "internal/store/psql.go"
+      ]
+    },
     "the answer does not match this elicitation request": {
       "in": [
         "internal/server/server_validation.go"
@@ -26092,6 +26117,11 @@
     "the workspace name \"default\" is reserved: it holds sessions made before Mjolnir had workspaces; choose another name": {
       "in": [
         "internal/server/server_api_workspaces.go"
+      ]
+    },
+    "there is no PostgreSQL store yet; the Mjolnir daemon makes one when it starts": {
+      "in": [
+        "internal/store/psql.go"
       ]
     },
     "there is no other workspace": {

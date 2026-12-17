@@ -1143,7 +1143,7 @@ func configureHostDaemonEnvironment(command *exec.Cmd, loginEnvironment map[stri
 			case "MJ_CONFIG_DIR", "MJ_DATA_DIR", "MJ_INSTANCE", "MJ_DAEMON_PPROF_ADDR":
 				continue
 			}
-			if slices.Contains(daemonTelemetryEnvironment, name) {
+			if slices.Contains(daemonClientEnvironment, name) {
 				continue
 			}
 			environment = append(environment, name+"="+value)
@@ -1165,8 +1165,13 @@ func configureHostDaemonEnvironment(command *exec.Cmd, loginEnvironment map[stri
 	}
 	command.Env = setCommandEnv(command.Env, "MJ_CONFIG_DIR", config)
 	command.Env = setCommandEnv(command.Env, "MJ_DATA_DIR", data)
-	for _, name := range daemonTelemetryEnvironment {
+	for _, name := range daemonClientEnvironment {
 		if value, ok := os.LookupEnv(name); ok {
+			if name == store.DatabaseURLFileVariable && value != "" {
+				if value, err = core.AbsolutePath(value); err != nil {
+					return err
+				}
+			}
 			command.Env = setCommandEnv(command.Env, name, value)
 		} else {
 			command.Env = removeCommandEnv(command.Env, name)
@@ -1529,9 +1534,14 @@ func scopeWithLiveManager(loginEnvironment map[string]string, found bool, scope 
 
 // daemonTelemetryEnvironment is what the client forwards to the daemon it
 // launches, in every launch mode, for the daemon's telemetry decision: the
-// opt-outs, and a development build's destination. A login environment never
-// supplies them.
+// opt-outs, and a development build's destination.
 var daemonTelemetryEnvironment = []string{"DO_NOT_TRACK", "CI", "MJ_TELEMETRY_DSN"}
+
+// daemonClientEnvironment is what only the client decides for the daemon it
+// launches on this host. A login environment never supplies any of it: the
+// two would otherwise look for the sessions in different databases. A
+// daemon in a container has its own.
+var daemonClientEnvironment = slices.Concat(daemonTelemetryEnvironment, store.DatabaseVariables)
 
 // serviceEnvironment is the environment systemd tools run with: the login
 // environment, or this process's, with the user manager's runtime directory
@@ -1541,7 +1551,7 @@ func serviceEnvironment(loginEnvironment map[string]string, found bool, runtimeD
 	if found {
 		maps.Copy(environment, loginEnvironment)
 		delete(environment, "MJ_DAEMON_PPROF_ADDR")
-		for _, name := range daemonTelemetryEnvironment {
+		for _, name := range daemonClientEnvironment {
 			delete(environment, name)
 		}
 	} else {
@@ -1800,9 +1810,9 @@ func launchWaiterServiceWithTimeouts(waiter *exec.Cmd, loginEnvironment map[stri
 	})
 	environment["XDG_RUNTIME_DIR"] = runtimeDir
 	environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + runtimeDir + "/bus"
-	for _, name := range daemonTelemetryEnvironment {
-		if value, ok := os.LookupEnv(name); ok {
-			environment[name] = value
+	for _, name := range daemonClientEnvironment {
+		if index := slices.IndexFunc(waiter.Env, func(entry string) bool { return strings.HasPrefix(entry, name+"=") }); index >= 0 {
+			environment[name] = waiter.Env[index][len(name)+1:]
 		} else {
 			delete(environment, name)
 			removed = append(removed, name)

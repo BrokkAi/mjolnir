@@ -31,12 +31,16 @@ import (
 // URL, or a file holding one. A test process uses testDatabaseURLEnv alone,
 // so a shell that names a real server cannot send tests to it.
 const (
-	databaseURLEnv     = "MJ_DATABASE_URL"
-	databaseURLFileEnv = "MJ_DATABASE_URL_FILE"
+	databaseURLEnv          = "MJ_DATABASE_URL"
+	DatabaseURLFileVariable = "MJ_DATABASE_URL_FILE"
 	// databaseSchemaEnv goes with either.
 	databaseSchemaEnv  = "MJ_DATABASE_SCHEMA"
 	testDatabaseURLEnv = "MJ_TEST_DATABASE_URL"
 )
+
+// DatabaseVariables are the variables that choose the server, which a daemon
+// has to see as the client that starts it does.
+var DatabaseVariables = []string{databaseURLEnv, DatabaseURLFileVariable, databaseSchemaEnv}
 
 // inTestProcess reports a test binary or a process that tests started and
 // told so.
@@ -77,16 +81,16 @@ func serverFor(directory string) (server, error) {
 	if url := strings.TrimSpace(os.Getenv(databaseURLEnv)); url != "" {
 		return server{url: url, schema: os.Getenv(databaseSchemaEnv), setting: databaseURLEnv}, nil
 	}
-	if path := os.Getenv(databaseURLFileEnv); path != "" {
+	if path := os.Getenv(DatabaseURLFileVariable); path != "" {
 		contents, err := os.ReadFile(path)
 		if err != nil {
-			return server{}, fmt.Errorf("read the PostgreSQL connection named by %s: %w", databaseURLFileEnv, err)
+			return server{}, fmt.Errorf("read the PostgreSQL connection named by %s: %w", DatabaseURLFileVariable, err)
 		}
 		url := strings.TrimSpace(string(contents))
 		if url == "" {
-			return server{}, fmt.Errorf("the file named by %s is empty: %s", databaseURLFileEnv, path)
+			return server{}, fmt.Errorf("the file named by %s is empty: %s", DatabaseURLFileVariable, path)
 		}
-		return server{url: url, schema: os.Getenv(databaseSchemaEnv), setting: databaseURLFileEnv}, nil
+		return server{url: url, schema: os.Getenv(databaseSchemaEnv), setting: DatabaseURLFileVariable}, nil
 	}
 	config, err := core.DatabaseConfigLoad(core.ConfigPath())
 	if err != nil {

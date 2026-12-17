@@ -12,6 +12,8 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"os/exec"
+	"os/signal"
 	"strings"
 
 	"github.com/charmbracelet/x/term"
@@ -38,6 +40,15 @@ func (args *databaseArgs) bind(cmd *cobra.Command, run func() error) {
 		return run()
 	})
 
+	var psql databaseCommandPsql
+	psqlCmd := subcommand("psql", "Open the sessions' database with psql, which can read it and not change it")
+	meta.subcommand(psqlCmd)
+	clapOf(psqlCmd).positional("args", "Arguments for psql, such as `-c 'SELECT count(*) FROM sessions'`", appendString(&psql.arguments), multiple(), trailingHyphenValues())
+	leaf(psqlCmd, func() error {
+		args.command = psql
+		return run()
+	})
+
 	var move databaseCommandMove
 	moveCmd := subcommand("move", "Copy the sessions to another PostgreSQL database and use that one from then on. Stops the daemon meanwhile, and leaves the old database as it is, marked as moved")
 	meta.subcommand(moveCmd)
@@ -59,12 +70,15 @@ type databaseCommand interface{ isDatabaseCommand() }
 
 type databaseCommandStatus struct{ json bool }
 
+type databaseCommandPsql struct{ arguments []string }
+
 type databaseCommandMove struct {
 	to, schema    string
 	passwordStdin bool
 }
 
 func (databaseCommandStatus) isDatabaseCommand() {}
+func (databaseCommandPsql) isDatabaseCommand()   {}
 func (databaseCommandMove) isDatabaseCommand()   {}
 
 func runDatabaseCommand(ctx context.Context, args databaseArgs) error {
@@ -74,14 +88,17 @@ func runDatabaseCommand(ctx context.Context, args databaseArgs) error {
 		return l10n.Errorf("this instance runs its daemon in a container, so its store is in the container's volume " +
 			"and `mj database move` cannot reach it")
 	}
-	// A password may be asked for at the terminal.
-	forwarded, err := runWhereDaemonLives(ctx, daemonForwardedArgs(), moving && !move.passwordStdin)
+	// A password may be asked for at the terminal, and psql is used there.
+	_, shell := args.command.(databaseCommandPsql)
+	forwarded, err := runWhereDaemonLives(ctx, daemonForwardedArgs(), shell || moving && !move.passwordStdin)
 	if err != nil || forwarded {
 		return err
 	}
 	switch command := args.command.(type) {
 	case databaseCommandStatus:
 		return databaseStatus(ctx, command)
+	case databaseCommandPsql:
+		return runPsql(ctx, command)
 	case databaseCommandMove:
 		return moveDatabase(ctx, command)
 	default:
@@ -113,6 +130,30 @@ func databaseStatus(ctx context.Context, command databaseCommandStatus) error {
 	}
 	for _, line := range status.Lines() {
 		fmt.Println(line)
+	}
+	return nil
+}
+
+func runPsql(ctx context.Context, arguments databaseCommandPsql) error {
+	command, environment, err := store.Psql(ctx, arguments.arguments)
+	if err != nil {
+		return err
+	}
+	command.Env = append(os.Environ(), environment...)
+	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
+	// An interrupt at the terminal is for psql, which cancels a query with it.
+	// This process stays, since it may keep the server running.
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	defer signal.Stop(interrupts)
+	if err := core.SpawnChild(command); err != nil {
+		return l10n.Errorf("run psql: %w", err)
+	}
+	var failed *exec.ExitError
+	if err := command.Wait(); errors.As(err, &failed) {
+		return &exitStatus{code: max(failed.ExitCode(), 1)}
+	} else if err != nil {
+		return l10n.Errorf("run psql: %w", err)
 	}
 	return nil
 }

@@ -240,6 +240,11 @@ func TestScopeSelectionChecksManagerProgramAndLinger(t *testing.T) {
 
 func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) {
 	t.Setenv("MJ_TELEMETRY_DSN", "https://example.invalid/private-dsn")
+	t.Setenv("MJ_DATABASE_URL", "postgres://mj:private-dsn@example.invalid/mj")
+	for _, name := range []string{"MJ_DATABASE_URL_FILE", "MJ_DATABASE_SCHEMA"} {
+		t.Setenv(name, "")
+		check(t, os.Unsetenv(name))
+	}
 	t.Setenv("DO_NOT_TRACK", "1")
 	t.Setenv("CI", "true")
 	directory := t.TempDir()
@@ -339,7 +344,7 @@ func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) 
 	// runtime and bus, in key order; MJ_INSTANCE and MJ_DAEMON_PPROF_ADDR are
 	// explicitly unset when absent.
 	names := slices.Collect(maps.Keys(environment))
-	names = append(names, "MJ_CONFIG_DIR", "MJ_DATA_DIR", "DO_NOT_TRACK", "CI", "MJ_TELEMETRY_DSN")
+	names = append(names, "MJ_CONFIG_DIR", "MJ_DATA_DIR", "DO_NOT_TRACK", "CI", "MJ_TELEMETRY_DSN", "MJ_DATABASE_URL")
 	_, instanceSet := os.LookupEnv("MJ_INSTANCE")
 	if instanceSet {
 		names = append(names, "MJ_INSTANCE")
@@ -356,6 +361,8 @@ func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) 
 	for _, name := range names {
 		wantEnvironment = append(wantEnvironment, "--setenv="+name)
 	}
+	// Nor may the user manager choose another database than the client.
+	wantEnvironment = append(wantEnvironment, "-p", "UnsetEnvironment=MJ_DATABASE_URL_FILE", "-p", "UnsetEnvironment=MJ_DATABASE_SCHEMA")
 	if !instanceSet {
 		wantEnvironment = append(wantEnvironment, "-p", "UnsetEnvironment=MJ_INSTANCE")
 	}

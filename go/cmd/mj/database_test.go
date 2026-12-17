@@ -52,6 +52,13 @@ func TestDatabaseMoveSwitchesARunningDaemonThereAndBack(t *testing.T) {
 		return state
 	}
 	run("workspaces", "create", "Travelling")
+	if found := run("database", "psql", "-XAtc", "SELECT name FROM workspaces"); !strings.Contains(found, "Travelling\n") {
+		t.Fatalf("psql found %q", found)
+	}
+	if refused := runCaptured(t, mj("database", "psql", "-XAtc", "DELETE FROM workspaces")); refused.Status.Success() ||
+		!strings.Contains(string(refused.Stderr), "read-only") {
+		t.Fatalf("psql changed the store: %s%s", refused.Stdout, refused.Stderr)
+	}
 	if state := status(); !state.Private || state.Daemon == "" || state.Bytes == 0 {
 		t.Fatalf("the first database: %+v", state)
 	}
