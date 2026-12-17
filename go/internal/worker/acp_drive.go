@@ -418,6 +418,7 @@ func permissionOutcomeDebug(response *schema.RequestPermissionResponse) string {
 }
 
 func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPermissionRequest) (any, error) {
+	turn := d.pending.approvals()
 	spec := d.spec
 	harness := spec.Harness
 	policy := spec.ExecutionPolicy
@@ -444,13 +445,13 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 		}
 		slog.Debug("selected automatic tool approval in YOLO mode", "harness", harness.DisplayName(),
 			"session_id", sessionID, "tool_call_id", toolCallID, "selected_option", permissionOutcomeDebug(response))
-		return d.automaticApproval(ctx, *response)
+		return d.automaticApproval(ctx, turn, *response)
 	}
 	if planPermission == nil {
 		if response := d.ownedMcp.response(&request); response != nil {
 			slog.Debug("selected automatic approval for a Mjolnir-owned MCP tool", "harness", harness.DisplayName(),
 				"session_id", sessionID, "tool_call_id", toolCallID, "selected_option", permissionOutcomeDebug(response))
-			return d.automaticApproval(ctx, *response)
+			return d.automaticApproval(ctx, turn, *response)
 		}
 	}
 	input, _ := permissionToolInput(&request.ToolCall, d.toolContent)
@@ -458,7 +459,7 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 		if response := ghPermissionResponse(&request, input); response != nil {
 			slog.Debug("selected automatic approval for a gh invocation", "harness", harness.DisplayName(),
 				"session_id", sessionID, "tool_call_id", toolCallID, "selected_option", permissionOutcomeDebug(response))
-			return d.automaticApproval(ctx, *response)
+			return d.automaticApproval(ctx, turn, *response)
 		}
 	}
 	// Review permissions that reached ACP after the existing native and
@@ -466,7 +467,7 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 	guardianPreface := ""
 	var escalated *guardianEscalation
 	if planPermission == nil && d.guardian != nil {
-		answer, preface, escalation, answered, err := d.guardianReview(ctx, &request, input)
+		answer, preface, escalation, answered, err := d.guardianReview(ctx, turn, &request, input)
 		if answered || err != nil {
 			return answer, err
 		}
@@ -488,7 +489,7 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 			return nil, acpInternalErrorWithoutData()
 		}
 		if _, planText := core.PermissionPlanText(value); *planPermission == PlanPermissionCodex || planText {
-			return d.planReview(ctx, &request, *planPermission, value)
+			return d.planReview(ctx, turn, &request, *planPermission, value)
 		}
 	}
 	// What the call would run with, as streamed by now.
@@ -564,15 +565,12 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 	if nativeChild {
 		requestingAgent = sessionID
 	}
-	answerRx := d.pending.register(form, requestingAgent, identity)
-	defer d.pending.finishPermissionWrite(answerRx)
-	var response PendingAnswer
-	if emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventElicitationRequested{Request: form}) == nil {
-		response = awaitElicitationResponse(ctx, d.pending, id, answerRx, ctx.Done())
-	} else {
-		d.pending.remove(id)
-		answerRx.Close()
+	answerRx, err := d.offerApproval(turn, form, requestingAgent, identity)
+	if answerRx == nil {
+		return cancelledPermissionResponse(), err
 	}
+	defer d.pending.finishPermissionWrite(answerRx)
+	response := awaitElicitationResponse(ctx, d.pending, id, answerRx, ctx.Done())
 	action := "closed"
 	var human *core.ElicitationResponse
 	if response != nil {
@@ -666,8 +664,23 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 	return harnessAnswer, nil
 }
 
-func (d *bridgeDriver) automaticApproval(ctx context.Context, answer schema.RequestPermissionResponse) (any, error) {
-	finish := d.pending.beginAutomaticApproval(ctx)
+// Only an admitted approval can request the user's attention.
+func (d *bridgeDriver) offerApproval(turn *approvalTurn, form core.ElicitationRequest, agent string, request AwayRequest) (*PendingAnswerReceiver, error) {
+	answer := turn.register(form, agent, request)
+	if answer == nil {
+		return nil, nil
+	}
+	if emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventElicitationRequested{Request: form}) != nil {
+		d.pending.remove(form.ID)
+		answer.Close()
+		d.pending.finishPermissionWrite(answer)
+		return nil, relayEventChannelError()
+	}
+	return answer, nil
+}
+
+func (d *bridgeDriver) automaticApproval(ctx context.Context, turn *approvalTurn, answer schema.RequestPermissionResponse) (any, error) {
+	finish := turn.beginAutomaticApproval(ctx)
 	if finish == nil {
 		return cancelledPermissionResponse(), nil
 	}
@@ -725,7 +738,7 @@ func trimmedTitle(title *string) string {
 // answered is true when the guardian's verdict (or the turn's withdrawal)
 // answers the request; otherwise preface heads the form the person gets, and
 // escalated is set when that form asks about a request the guardian flagged.
-func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.RequestPermissionRequest, input any) (answer any, preface string, escalated *guardianEscalation, answered bool, err error) {
+func (d *bridgeDriver) guardianReview(ctx context.Context, turn *approvalTurn, request *schema.RequestPermissionRequest, input any) (answer any, preface string, escalated *guardianEscalation, answered bool, err error) {
 	nativeChild := d.isChild(string(request.SessionID))
 	// The request this verdict counts on. Read before anything is written to
 	// the harness: one that reads the allow can finish the turn and start the
@@ -733,7 +746,7 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 	breakerEpoch := d.spec.TurnContext.GuardianBreakerEpoch()
 	// Registered like an open form, so withdrawing the turn reaches the
 	// review too; a turn already withdrawn answers `cancelled` without one.
-	ticket := d.pending.beginReview()
+	ticket := turn.beginReview()
 	if ticket == nil {
 		return cancelledPermissionResponse(), "", nil, true, nil
 	}
@@ -891,20 +904,18 @@ func respondToRequest(ctx context.Context, value any) error {
 
 // planReview shows a plan permission request as a plan review and answers
 // it as the person decides. value is the request as decoded JSON.
-func (d *bridgeDriver) planReview(ctx context.Context, request *schema.RequestPermissionRequest, plan PlanPermission, value any) (any, error) {
+func (d *bridgeDriver) planReview(ctx context.Context, turn *approvalTurn, request *schema.RequestPermissionRequest, plan PlanPermission, value any) (any, error) {
 	id := fmt.Sprintf("plan-review-%d", d.permissionReviewIDs.Add(1))
 	review := core.NormalizedPlanReview(id, value)
 	approvedPlan, _ := core.PlanReviewProposal(&review)
 	slot, unlock := d.planSlot.Lock()
 	implementation := *slot
 	unlock()
-	answerRx := d.pending.register(review, "", AwayRequestPlan{})
-	defer d.pending.finishPermissionWrite(answerRx)
-	if emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventElicitationRequested{Request: review}) != nil {
-		d.pending.remove(id)
-		answerRx.Close()
-		return nil, relayEventChannelError()
+	answerRx, err := d.offerApproval(turn, review, "", AwayRequestPlan{})
+	if answerRx == nil {
+		return cancelledPermissionResponse(), err
 	}
+	defer d.pending.finishPermissionWrite(answerRx)
 	response := awaitElicitationResponse(ctx, d.pending, id, answerRx, ctx.Done())
 	action := "cancel"
 	var human *core.ElicitationResponse
@@ -1154,7 +1165,7 @@ func (d *bridgeDriver) extRequest(ctx context.Context, method string, params jso
 			}
 			return jsonvalue.Object{{Key: "action", Value: "cancel"}}, nil
 		}
-		answerRx := d.pending.register(request, child, AwayRequestQuestion{})
+		answerRx := d.pending.registerQuestion(request, child)
 		if emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventElicitationRequested{Request: request}) != nil {
 			d.pending.remove(id)
 			answerRx.Close()
@@ -1181,19 +1192,18 @@ func (d *bridgeDriver) extRequest(ctx context.Context, method string, params jso
 		return json.RawMessage(encoded), nil
 	}
 	if core.GrokHandlesExitPlanMode(spec.Harness, method) {
+		turn := d.pending.approvals()
 		id := core.GrokPlanReviewID(d.bridgeElicitationID, d.extReviewIDs.Add(1))
 		var value any = jsonvalue.Object{}
 		if parsed, err := jsonvalue.Parse(params); err == nil {
 			value = parsed
 		}
 		review := core.NormalizedPlanReview(id, value)
-		answerRx := d.pending.register(review, child, AwayRequestPlan{})
-		defer d.pending.finishPermissionWrite(answerRx)
-		if emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventElicitationRequested{Request: review}) != nil {
-			d.pending.remove(id)
-			answerRx.Close()
-			return nil, relayEventChannelError()
+		answerRx, err := d.offerApproval(turn, review, child, AwayRequestPlan{})
+		if answerRx == nil {
+			return jsonvalue.Object{{Key: "outcome", Value: "cancelled"}}, err
 		}
+		defer d.pending.finishPermissionWrite(answerRx)
 		response := awaitElicitationResponse(ctx, d.pending, id, answerRx, ctx.Done())
 		action := "cancel"
 		var human *core.ElicitationResponse
@@ -1340,7 +1350,7 @@ func (d *bridgeDriver) sessionUpdate(notification RawSessionNotification) error 
 	err = goal.Apply(&update)
 	if harness == core.HarnessKindCodex && before.Running() && !sameRunningCodexTurn(&before, &goal.State) {
 		// The next request can arrive before the relay journals this boundary.
-		d.pending.endWithdrawal()
+		d.pending.endWithdrawal(&before)
 	}
 	unlockGoal()
 	if err != nil {
@@ -1730,8 +1740,8 @@ func permissionTitleWithCommand(title string, rawInput any) string {
 // tryBeginCancel commits the stop only after earlier approved replies have
 // been written. Otherwise the caller must wait off the relay writer and
 // retry while it still owns the turn.
-func (s *servedSession) tryBeginCancel(active ActivePrompt, permissionID string) (*approvalWithdrawal, <-chan struct{}, error) {
-	withdrawal, writing, err := s.pending.beginWithdrawal(active, permissionID)
+func (s *servedSession) tryBeginCancel(active ActivePrompt, permissionID string, execution *core.GoalExecution) (*approvalWithdrawal, <-chan struct{}, error) {
+	withdrawal, writing, err := s.pending.beginWithdrawal(active, permissionID, execution)
 	if err == nil && writing == nil {
 		s.terminals.KillLive()
 	}
@@ -1746,15 +1756,17 @@ func (s *servedSession) cancelPromptTurn(active ActivePrompt, permissionID strin
 	// A prompt reply can be queued while we wait. Codex may also announce
 	// a successor before the prompt RPC has delivered its answer.
 	attempt := func() (*approvalWithdrawal, <-chan struct{}, error) {
-		if active != nil && s.spec.Harness == core.HarnessKindCodex {
+		var execution *core.GoalExecution
+		if s.spec.Harness == core.HarnessKindCodex {
 			live, unlock := s.spec.GoalRecovery.Lock()
 			defer unlock()
 			first := core.GoalState{Execution: live.PromptExecution}
-			if (first.Running() || live.State.Running()) && !sameRunningCodexTurn(&first, &live.State) {
+			if active != nil && (first.Running() || live.State.Running()) && !sameRunningCodexTurn(&first, &live.State) {
 				return nil, nil, errPromptEnded
 			}
+			execution = live.State.Execution
 		}
-		return s.tryBeginCancel(active, permissionID)
+		return s.tryBeginCancel(active, permissionID, execution)
 	}
 	for {
 		withdrawal, writing, err := attempt()

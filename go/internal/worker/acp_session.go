@@ -1282,11 +1282,13 @@ func (s *servedSession) beginUnpromptedCancel(request CommandRequestCancelUnprom
 			if !relay.OwnsUnpromptedInterrupt(request.Target) {
 				return nil
 			}
+			var execution *core.GoalExecution
 			if s.spec.Harness == core.HarnessKindCodex {
 				// The bridge applies execution updates before forwarding them
 				// to the relay. Hold both owners through the stop decision.
 				live, unlock := s.spec.GoalRecovery.Lock()
 				defer unlock()
+				execution = live.State.Execution
 				if _, resume := request.Target.(core.TurnInterruptTargetGoalResume); resume {
 					// Once a turn starts, only its own interrupt can stop it.
 					if live.State.Running() {
@@ -1296,7 +1298,7 @@ func (s *servedSession) beginUnpromptedCancel(request CommandRequestCancelUnprom
 					return nil
 				}
 			}
-			withdrawal, wait, refusal := s.tryBeginCancel(nil, "")
+			withdrawal, wait, refusal := s.tryBeginCancel(nil, "", execution)
 			writing = wait
 			if refusal != nil || writing != nil {
 				return nil
@@ -1419,7 +1421,7 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 			return nil, true, err
 		}
 		// No prompt runs, so no turn stays withdrawn.
-		s.pending.endWithdrawal()
+		s.pending.endWithdrawal(nil)
 		return nil, false, nil
 	case CommandRequestResolveElicitation:
 		outcome, err := s.resolveIdle(request)
@@ -1643,7 +1645,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 	}
 	commandID := requestID
 	spec.TurnContext.Reset(&commandID, strings.Join(texts, "\n"))
-	s.pending.endWithdrawal()
+	s.pending.endWithdrawal(nil)
 	spec.StepClock.BeginTurn()
 	if harness == core.HarnessKindGrok {
 		s.grokUsage.Begin(string(s.sessionID))
@@ -1971,8 +1973,8 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				}
 			}
 			spec.StepClock.EndTurn()
-			// A cancelled turn is over once its prompt answers.
-			s.pending.endWithdrawal()
+			// A stopped native execution may still be running.
+			s.pending.endWithdrawal(nil)
 			if approvedPlan != nil && cancelDeadline == nil {
 				if answer.err == nil && (schema.StopReason(answer.value.StopReason) == schema.StopReasonEndTurn ||
 					schema.StopReason(answer.value.StopReason) == schema.StopReasonCancelled) {
@@ -2211,7 +2213,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 						return nil, true, err
 					}
 					// No turn runs, so none stays withdrawn.
-					s.pending.endWithdrawal()
+					s.pending.endWithdrawal(nil)
 					return nil, false, s.emit(core.RuntimeEventPromptFinished{RequestID: requestID, StopReason: "Cancelled"})
 				}
 				// Untargeted CancelTurn also covers a held Claude turn

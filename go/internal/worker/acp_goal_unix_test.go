@@ -845,7 +845,7 @@ func TestCodexInterruptChecksLiveExecutionAfterPermissionWrite(t *testing.T) {
 				})
 				rtEqual(t, len(claimed), 1)
 				request := acpCommand(&claimed[0]).(CommandRequestCancelUnpromptedTurn)
-				withdrawn, finish := pending.beginReview().settleAllow(t.Context())
+				withdrawn, finish := pending.approvals().beginReview().settleAllow(t.Context())
 				t.Cleanup(finish)
 				rtEqual(t, withdrawn, false)
 				releases := relay.Releases()
@@ -866,13 +866,13 @@ func TestCodexInterruptChecksLiveExecutionAfterPermissionWrite(t *testing.T) {
 					rtEqual(t, got != nil, next == "same")
 					if got != nil && origin != "resume" {
 						got.finish()
-						if pending.beginAutomaticApproval(t.Context()) != nil {
+						if pending.approvals().beginAutomaticApproval(t.Context()) != nil {
 							t.Fatal("Codex accepted an approval before the stopped goal turn ended")
 						}
 						update("running", "second")
 						event, _ := goalNext(t, queue.rx, 5*time.Second)
 						goalRecord(t, relay, map[string]core.RelayCommand{}, event)
-						nextWrite := pending.beginAutomaticApproval(t.Context())
+						nextWrite := pending.approvals().beginAutomaticApproval(t.Context())
 						if nextWrite == nil {
 							t.Fatal("Codex rejected an approval for the next goal turn")
 						}
@@ -882,7 +882,7 @@ func TestCodexInterruptChecksLiveExecutionAfterPermissionWrite(t *testing.T) {
 					t.Fatal("stop did not resume after the permission write")
 				}
 				if next != "same" {
-					ticket := pending.beginReview()
+					ticket := pending.approvals().beginReview()
 					if ticket == nil {
 						t.Fatal("a stale stop withdrew permissions")
 					}

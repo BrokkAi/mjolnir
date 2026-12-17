@@ -106,7 +106,7 @@ func guardianHandler(d *bridgeDriver, returned chan struct{}) acp.Handler {
 		if err := json.Unmarshal(params, &request); err != nil {
 			return nil, err
 		}
-		answer, _, _, _, err := d.guardianReview(ctx, &request, map[string]any{"command": "make deploy"})
+		answer, _, _, _, err := d.guardianReview(ctx, d.pending.approvals(), &request, map[string]any{"command": "make deploy"})
 		return answer, err
 	}
 }
@@ -152,7 +152,7 @@ func TestAGuardianAllowIsRecordedOnlyWhenItsAnswerIsWritten(t *testing.T) {
 				if err := json.Unmarshal(params, &request); err != nil {
 					return nil, err
 				}
-				answer, _, _, _, err := d.guardianReview(ctx, &request, map[string]any{"command": "make deploy"})
+				answer, _, _, _, err := d.guardianReview(ctx, d.pending.approvals(), &request, map[string]any{"command": "make deploy"})
 				return answer, err
 			}
 			serveRequest(t, handler, responderOutput{refuse: scenario.refuse}, "session/request_permission", guardianReservationRequest())
@@ -228,7 +228,7 @@ func TestPlanHandoffReportsWhetherTheAnswerWasWritten(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
-				return d.planReview(ctx, &request, *plan, value)
+				return d.planReview(ctx, d.pending.approvals(), &request, *plan, value)
 			}
 			params := planPermission(t, "The approved plan", []string{"exit-plan-auto", "reject"})
 			serveRequest(t, handler, responderOutput{refuse: scenario.refuse}, "session/request_permission", params)
@@ -288,7 +288,7 @@ func TestAGuardianAnswerStalledOnTheHarnessDoesNotHoldTheWithdrawalLock(t *testi
 	}
 	operations := make(chan string, 2)
 	go func() {
-		if _, writing, err := d.pending.beginWithdrawal(nil, ""); err != nil || writing == nil {
+		if _, writing, err := d.pending.beginWithdrawal(nil, "", nil); err != nil || writing == nil {
 			t.Errorf("expected a pending write, got %v, %v", writing, err)
 		}
 		operations <- "beginWithdrawal"
@@ -325,8 +325,7 @@ func TestAGuardianAnswerStalledOnTheHarnessDoesNotHoldTheWithdrawalLock(t *testi
 func turnWithdrawn(d *bridgeDriver) bool {
 	state := d.pending.bridge.owner.lockState()
 	defer d.pending.bridge.owner.mu.Unlock()
-	_, withdrawn := state.withdrawnTurns[d.pending.bridge.id]
-	return withdrawn
+	return state.bridges[d.pending.bridge.id].stop != nil
 }
 
 func TestDelayedPromptCancelLeavesTheSuccessorAlone(t *testing.T) {
@@ -337,13 +336,13 @@ func TestDelayedPromptCancelLeavesTheSuccessorAlone(t *testing.T) {
 				spec := acpDriveSpec("codex", core.HarnessKindCodex, core.ExecutionPolicyConfiguredApprovals, "/workspace")
 				s := servedSession{spec: &spec, pending: &pending}
 				active := make(chan asyncResult[promptAnswer], 1)
-				withdrawn, finish := pending.beginReview().settleAllow(t.Context())
+				withdrawn, finish := pending.approvals().beginReview().settleAllow(t.Context())
 				if withdrawn {
 					t.Fatal("the permission must be approved")
 				}
 				const id = toolPermissionIDPrefix + "delayed"
-				answer := pending.register(pendingTestQuestion(id), "", AwayRequestTool{Value: "command"})
-				plan := pending.register(pendingTestQuestion("plan-review-1"), "", AwayRequestPlan{})
+				answer := pending.approvals().register(pendingTestQuestion(id), "", AwayRequestTool{Value: "command"})
+				plan := pending.approvals().register(pendingTestQuestion("plan-review-1"), "", AwayRequestPlan{})
 				done := make(chan error, 1)
 				go func() {
 					_, err := s.cancelPromptTurn(active, id)
@@ -372,7 +371,7 @@ func TestDelayedPromptCancelLeavesTheSuccessorAlone(t *testing.T) {
 				if change == "prompt answered" && len(active) != 1 {
 					t.Fatal("Stop consumed the prompt response")
 				}
-				ticket := pending.beginReview()
+				ticket := pending.approvals().beginReview()
 				if ticket == nil {
 					t.Fatal("Stop withdrew the successor's permissions")
 				}
@@ -382,7 +381,7 @@ func TestDelayedPromptCancelLeavesTheSuccessorAlone(t *testing.T) {
 	}
 }
 
-func TestPermissionCancelWaitsForApprovalWrite(t *testing.T) {
+func TestPermissionCancelOrdersRepliesOnBothSidesOfStop(t *testing.T) {
 	codex, _, _ := bridgePlanRequest(t, core.HarnessKindCodex)
 	claude, _, _ := bridgePlanRequest(t, core.HarnessKindClaude)
 	allow := core.ElicitationResponse{Action: core.ElicitationResponseAccept,
@@ -436,7 +435,7 @@ func TestPermissionCancelWaitsForApprovalWrite(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				_, writing, err := d.pending.beginWithdrawal(nil, "")
+				_, writing, err := d.pending.beginWithdrawal(nil, "", nil)
 				if slot != nil {
 					slot.Release()
 				}
@@ -454,8 +453,31 @@ func TestPermissionCancelWaitsForApprovalWrite(t *testing.T) {
 				}
 				output.release()
 				<-writing
-				if _, waiting, err := d.pending.beginWithdrawal(nil, ""); err != nil || waiting != nil || !turnWithdrawn(d) {
+				stop, waiting, err := d.pending.beginWithdrawal(nil, "", nil)
+				if err != nil || waiting != nil || !turnWithdrawn(d) {
 					t.Fatalf("failed write did not release Stop: %v", err)
+				}
+				if !automatic {
+					events.rx.TryRecv() // resolution of the first form
+				}
+
+				// The same request arriving after Stop must wait, even if
+				// the next turn begins before the interrupt is sent.
+				late := &recordingOutput{}
+				connection := serveRequest(t, d.handle, late, tc.method, tc.request)
+				synctest.Wait()
+				stop.end()
+				synctest.Wait()
+				if late.index(`"result"`) >= 0 || events.rx.Len() != 0 {
+					t.Error("late request published a form or answered before the interrupt")
+				}
+				session := servedSession{ctx: t.Context(), connection: connection, sessionID: "session"}
+				if err := session.finishCancel(stop); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if late.index("session/cancel") != 0 || late.index(`"cancelled"`) != 1 || events.rx.Len() != 0 {
+					t.Fatalf("want only Stop followed by cancellation, got %q and %d events", late.frames, events.rx.Len())
 				}
 			})
 		})

@@ -1065,5 +1065,22 @@ func TestCodexInterruptCannotAdoptASuccessorBeforePromptReply(t *testing.T) {
 		finished, ok := event.(core.RuntimeEventPromptFinished)
 		return ok && finished.RequestID == "next-prompt"
 	})
+	// The prompt has answered but Codex still reports the stopped execution.
+	plan, _, _ := bridgePlanRequest(t, core.HarnessKindCodex)
+	requestPlan := func(id string) {
+		probe.send(map[string]any{"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": plan})
+	}
+	requestPlan("late-plan")
+	if reply := probe.message(); reply["id"] != "late-plan" || jsonAt(reply, "result", "outcome", "outcome") != "cancelled" {
+		t.Fatalf("late plan reply = %v", reply)
+	}
+	announce("running", "fourth")
+	requestPlan("new-plan")
+	if err := probe.answer(probe.elicitationRequested().ID); err != nil {
+		t.Fatal(err)
+	}
+	if reply := probe.message(); reply["id"] != "new-plan" || jsonAt(reply, "result", "outcome", "optionId") != "implement_plan" {
+		t.Fatalf("new plan reply = %v", reply)
+	}
 	probe.close()
 }

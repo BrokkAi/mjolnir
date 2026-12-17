@@ -134,7 +134,7 @@ func afkAsk(pending PendingElicitations, id, text string) <-chan PendingAnswer {
 
 func afkAskForm(pending PendingElicitations, question core.ElicitationRequest) <-chan PendingAnswer {
 	id := question.ID
-	answer := pending.register(question, "", AwayRequestQuestion{})
+	answer := pending.registerQuestion(question, "")
 	result := make(chan PendingAnswer, 1)
 	go func() {
 		result <- awaitElicitationResponse(context.Background(), &pending, id, answer, make(chan struct{}))
@@ -476,7 +476,7 @@ func TestAfkQuestionClassificationCannotOutliveHumanCancelReturnOrBridgeClose(t 
 		pending := owner.pendingForBridgeWithSource(classifier.source, nil)
 		owner.set(core.OperatorPresence{Away: true, Revision: 1})
 		afkAway(t, <-afkAsk(pending, "first", "First decision?"))
-		answer := pending.register(afkQuestion("racing", "Another decision?"), "", AwayRequestQuestion{})
+		answer := pending.registerQuestion(afkQuestion("racing", "Another decision?"), "")
 		cancel := make(chan struct{})
 		response := make(chan PendingAnswer, 1)
 		go func() {

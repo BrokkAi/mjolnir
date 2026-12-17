@@ -125,7 +125,7 @@ func (p *claudeRelayPeer) holdGuardianReply(t *testing.T) (PendingElicitations, 
 	if pending.bridge == nil {
 		t.Fatal("expected one live bridge")
 	}
-	ticket := pending.beginReview()
+	ticket := pending.approvals().beginReview()
 	if ticket == nil {
 		t.Fatal("the bridge refused a review before cancellation")
 	}
@@ -171,7 +171,7 @@ func TestAutonomousInterruptRechecksTheTurnInTheACPInbox(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if ticket := pending.beginReview(); ticket == nil {
+			if ticket := pending.approvals().beginReview(); ticket == nil {
 				t.Fatal("permissions withdrawn before the approved reply finished")
 			} else {
 				ticket.Close()
@@ -203,8 +203,8 @@ func TestAutonomousInterruptRechecksTheTurnInTheACPInbox(t *testing.T) {
 				t.Fatalf("message = %v", message)
 			}
 			if finish != nil {
-				late := pending.register(pendingTestQuestion("late"), "", AwayRequestPlan{})
-				if acpTestsAnswerState(late) != "closed" || pending.beginReview() != nil {
+				late := pending.approvals().register(pendingTestQuestion("late"), "", AwayRequestPlan{})
+				if late != nil || pending.approvals().beginReview() != nil {
 					t.Fatal("approved requests reopened before the stopped Claude cycle ended")
 				}
 			}
@@ -218,7 +218,7 @@ func TestAutonomousInterruptRechecksTheTurnInTheACPInbox(t *testing.T) {
 			})
 			rtEqual(t, last.(core.RelayObservationHarnessTurnSettled).Autonomous.StopReason, "cancelled")
 			if finish != nil {
-				ticket := pending.beginReview()
+				ticket := pending.approvals().beginReview()
 				if ticket == nil {
 					t.Fatal("approval withdrawal outlived the stopped Claude cycle")
 				}
@@ -253,7 +253,7 @@ func TestUnpromptedCancelLeavesTheRelayWriterFreeWhileTheHarnessStdinIsFull(t *t
 	}
 	pending, finish := peer.holdGuardianReply(t)
 	finish()
-	old := pending.register(pendingTestQuestion("old"), "", AwayRequestPlan{})
+	old := pending.approvals().register(pendingTestQuestion("old"), "", AwayRequestPlan{})
 	stdin := peer.probe.agentStream.in
 	stdin.hold(true)
 	t.Cleanup(func() { stdin.hold(false) })
@@ -284,7 +284,7 @@ func TestUnpromptedCancelLeavesTheRelayWriterFreeWhileTheHarnessStdinIsFull(t *t
 	if acpTestsAnswerState(old) != "empty" {
 		t.Fatal("old form was answered before the cancel write completed")
 	}
-	next := pending.register(pendingTestQuestion("next"), "", AwayRequestPlan{})
+	next := pending.approvals().register(pendingTestQuestion("next"), "", AwayRequestPlan{})
 	stdin.hold(false)
 	for {
 		event := peer.probe.event()
