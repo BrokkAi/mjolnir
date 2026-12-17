@@ -189,4 +189,14 @@ func TestUsageReportFollowsSelectedProfileHistoryAcrossLoginAndStatusChanges(t *
 		report.QuotaUsage[0].ConsumedBasisPoints != nil || report.ProfileProviders[id] != "" {
 		t.Fatalf("want an unmeasured removed profile, got %+v", report.QuotaUsage)
 	}
+
+	for _, selected := range []string{"never-polled", "stale"} {
+		report, err = backend.UsageReport(t.Context(), core.SessionUsageQuery{Profile: &selected, HourStartMs: &hour})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.QuotaUsage) != 1 || report.QuotaUsage[0].Profile != selected || report.QuotaUsage[0].ConsumedBasisPoints != nil {
+			t.Fatalf("want unmeasured %q in a quiet hour, got %+v", selected, report.QuotaUsage)
+		}
+	}
 }

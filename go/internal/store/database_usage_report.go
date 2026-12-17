@@ -260,7 +260,8 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 	for _, root := range roots {
 		profiles[root.profile] = struct{}{}
 	}
-	turnProfiles, err := committedStrings(tx, "SELECT DISTINCT profile FROM session_turn_selections WHERE profile IS NOT NULL")
+	turnProfiles, err := committedStrings(tx, `SELECT profile FROM session_turn_selections WHERE profile IS NOT NULL
+		UNION SELECT profile_id FROM internal_inference_usage`)
 	if err != nil {
 		return core.SessionUsageReport{}, err
 	}

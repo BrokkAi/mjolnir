@@ -139,6 +139,7 @@ it('weights plan changes by their measured consumption and time before pooling p
   changed.plan_weights = { price_basis_points: 12000, price_seconds: 483840 };
   r.quota_usage = [changed];
   expect(providerRows(r, 6048)[0].pace).toBe(150);
-  r.quota_usage.push(peer);
+  r.profile_providers!.unmeasured = 'OpenAI';
+  r.quota_usage.push(peer, { ...peer, profile: 'unmeasured', consumed_basis_points: null, monthly_price_usd: null });
   expect(providerRows(r, 6048)[0].pace).toBe(122);
 });

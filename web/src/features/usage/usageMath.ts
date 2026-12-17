@@ -116,7 +116,7 @@ export function providerRows(report: SessionUsageReport, duration: number, now =
       }
       return weight ? Math.round(sum / weight * 604800 / 100) : null;
     };
-    const pace = rate(measurable, usage.some(q => !q.monthly_price_usd && !q.plan_weights));
+    const pace = rate(measurable, measurable.some(q => !q.monthly_price_usd && !q.plan_weights));
     const partial = measurable.length > 0 && (measurable.some(q => q.partial
       || (q.covered_seconds !== undefined && q.covered_seconds < duration)) || usage.length > measurable.length);
     // Forecast only from subscriptions with both readings and a live balance.

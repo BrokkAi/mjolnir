@@ -1054,12 +1054,12 @@ func measuredSeconds(q core.ProfileQuotaUsage, duration uint64) uint64 {
 }
 
 // pace is the providers' weekly quota pace in percent of the sustainable
-// rate, weighted by plan price (equally when any price is unknown), and
+// rate, weighted by plan price (equally if a measured price is unknown), and
 // whether some of it rests on partial coverage.
 func pace(quota []core.ProfileQuotaUsage, duration uint64) (*uint64, bool) {
 	equal := false
 	for _, q := range quota {
-		if q.PlanWeights == nil && (q.MonthlyPriceUsd == nil || *q.MonthlyPriceUsd == 0) {
+		if measuredSeconds(q, duration) > 0 && q.PlanWeights == nil && (q.MonthlyPriceUsd == nil || *q.MonthlyPriceUsd == 0) {
 			equal = true
 		}
 	}

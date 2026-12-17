@@ -168,7 +168,7 @@ func TestUsageMixedPlanPace(t *testing.T) {
 	}
 	otherPoints, price := uint64(100), uint32(100)
 	peer := core.ProfileQuotaUsage{ConsumedBasisPoints: &otherPoints, MonthlyPriceUsd: &price}
-	got, _ = pace([]core.ProfileQuotaUsage{mixed, peer}, seconds)
+	got, _ = pace([]core.ProfileQuotaUsage{mixed, peer, {Profile: "unmeasured"}}, seconds)
 	if got == nil || *got != 122 {
 		t.Fatalf("want 122%% pooled pace, got %v", got)
 	}

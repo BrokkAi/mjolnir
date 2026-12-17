@@ -4969,9 +4969,9 @@ func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQue
 			if latest != nil {
 				usage.CurrentPrice = latest.MonthlyPriceUsd
 			}
-			// A retained turn or configured subscription can have no usable
-			// reading yet. An unrelated old cache entry alone cannot add a row.
-			usage.KeepUnmeasured = required[id] && (latest == nil || !latest.IsUsagePriced() && !latest.IsNotReported())
+			// An explicitly selected profile remains visible in quiet hours.
+			// In the pooled view, stale entries alone cannot add subscriptions.
+			usage.KeepUnmeasured = (required[id] || query.Profile != nil) && (latest == nil || !latest.IsUsagePriced() && !latest.IsNotReported())
 			profiles = append(profiles, usage)
 		}
 		report.QuotaUsage, report.LiveQuotaUsage = accounts.WeeklyQuotaUsage(profiles, query.SelectedIntervals(report.UntilMs), report.Hours)

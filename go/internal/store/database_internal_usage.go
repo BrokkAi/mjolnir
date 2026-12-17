@@ -139,7 +139,6 @@ func loadInternalUsageIntoReport(tx Queryer, query *core.SessionUsageQuery, inte
 		return err
 	}
 	groups := map[groupKey]*group{}
-	profiles := map[string]struct{}{}
 	for _, entry := range collected {
 		inRows := false
 		for _, interval := range intervals {
@@ -161,7 +160,6 @@ func loadInternalUsageIntoReport(tx Queryer, query *core.SessionUsageQuery, inte
 		default:
 			return fmt.Errorf("unknown internal inference purpose %q", entry.purpose)
 		}
-		profiles[profileID] = struct{}{}
 		key := groupKey{profile: profileID, purpose: purpose}
 		current := groups[key]
 		if current == nil {
@@ -182,12 +180,6 @@ func loadInternalUsageIntoReport(tx Queryer, query *core.SessionUsageQuery, inte
 			return err
 		}
 	}
-	for profile := range profiles {
-		if !slices.Contains(report.Profiles, profile) {
-			report.Profiles = append(report.Profiles, profile)
-		}
-	}
-	slices.Sort(report.Profiles)
 	keys := make([]groupKey, 0, len(groups))
 	for key := range groups {
 		keys = append(keys, key)
