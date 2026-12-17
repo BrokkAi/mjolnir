@@ -3740,6 +3740,18 @@ func prepareHarnessPrivateWithLoginTimeout(
 		return nil, err
 	}
 	setup, _ = freezeHandoff.take()
+	for _, notice := range preparedHarness.notices {
+		var recordErr error
+		relay.Write(func(guard *DurableRelay) {
+			// The line carries its words, so each reader sees it in their
+			// language.
+			_, recordErr = guard.RecordObservation(core.RelayObservationNotice{Message: notice.English(), Words: &notice})
+		})
+		if recordErr != nil {
+			preparedHarness.Release()
+			return nil, recordErr
+		}
+	}
 	if projectToolsRoots != nil && projectToolsApplied {
 		if err := projectToolsApplyEnvironment(preparedHarness.environment, *projectToolsRoots, nil); err != nil {
 			var recordErr error

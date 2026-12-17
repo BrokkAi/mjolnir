@@ -3823,6 +3823,7 @@
     "The automatic switch to profile %s after the quota stop failed: %s.": "Le passage automatique au profil %s après l'arrêt pour quota a échoué : %s.",
     "The automatic switch to profile %s after the quota stop failed: %s. %s": "Le passage automatique au profil %s après l'arrêt pour quota a échoué : %s. %s",
     "The bind source for %s is missing. Recreate the source to retry this replacement, or remove the mount before the next container creation.": "La source du montage lié pour %s est introuvable. Recréez la source pour relancer ce remplacement, ou retirez le montage avant la prochaine création du conteneur.",
+    "The build tool cache %s could not be created again (%s), so this session runs without it.": "Le cache des outils de compilation %s n'a pas pu être recréé (%s) ; cette session fonctionne donc sans lui.",
     "The cache directory reported by the machine's native mbx installation. Configure its location on that machine.": "Le répertoire du cache indiqué par l'installation mbx native de la machine. Configurez son emplacement sur cette machine.",
     "The cancel key to cancel %s": "Touche d'annulation pour annuler : %s",
     "The configured source does not contain checkpoint base %s.": "La source configurée ne contient pas la base du point de contrôle %s.",

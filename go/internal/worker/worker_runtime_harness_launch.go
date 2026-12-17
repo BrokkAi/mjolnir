@@ -23,6 +23,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/workerreview"
 )
 
@@ -123,6 +124,9 @@ type PreparedHarnessLaunch struct {
 	managed             *harnessinstall.ManagedHarness
 	managedNode         *harnessinstall.ManagedNodeRuntime
 	usesBridgeProviders bool
+	// notices are what the person should know about this launch's
+	// preparation, recorded by the session that launches it.
+	notices []l10n.Message
 }
 
 // harnessLaunch is the directory this launch's harness executables were
@@ -224,6 +228,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 	}
 	if supportsToolCache() {
 		before := maps.Clone(environment)
+		launch.notices = restoreToolCacheRoots(environment)
 		if err := toolCachePrepare(spec.Cwd, environment); err != nil {
 			launch.Release()
 			return nil, err
@@ -231,6 +236,13 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 		for name, value := range environment {
 			if previous, ok := before[name]; !ok || previous != value {
 				applyEnvOverrides(spec.Environment, map[string]string{name: value})
+			}
+		}
+		// A cache directory that could not be restored leaves the harness's
+		// environment too.
+		for name := range before {
+			if _, ok := environment[name]; !ok {
+				removeEnvKey(spec.Environment, name)
 			}
 		}
 	}

@@ -17357,6 +17357,11 @@
         "internal/targets/targets_container_upgrade.go"
       ]
     },
+    "The build tool cache %s could not be created again (%s), so this session runs without it.": {
+      "in": [
+        "internal/worker/worker_runtime_tool_cache.go"
+      ]
+    },
     "The cache directory reported by the machine's native mbx installation. Configure its location on that machine.": {
       "in": [
         "internal/client/settings_schema.go"
