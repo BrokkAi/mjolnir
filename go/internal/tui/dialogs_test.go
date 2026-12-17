@@ -1412,6 +1412,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	appendDialogRender(&output, "Usage unattributed and retained providers", 70, 17, drawn(usage, 70, 17))
 	now := int64(core.EpochSeconds())
 	forecastReport := report
+	forecastReport.QuotaUsage = append(slices.Clone(report.QuotaUsage), core.ProfileQuotaUsage{Profile: "codex4"})
 	resets, exhausts := now+54*3600+30, now+28*3600+30
 	observed, sustainable, pace := 1.0, 0.625, 1.6
 	forecastReport.QuotaProjections = []core.ProfileQuotaProjection{{

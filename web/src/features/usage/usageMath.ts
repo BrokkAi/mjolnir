@@ -77,7 +77,6 @@ export interface ProviderRow {
 export function providerRows(report: SessionUsageReport, duration: number, now = Date.now() / 1000): ProviderRow[] {
   const ids = new Set([
     ...(report.quota_usage ?? []).map(q => q.profile),
-    ...(report.quota_projections ?? []).map(q => q.profile_id),
     ...(report.profile_role_usage ?? []).flatMap(r => r.profile ? [r.profile] : []),
     ...(report.profile_usage ?? []).flatMap(r => r.profile ? [r.profile] : []),
     ...(report.internal_usage ?? []).map(u => u.profile),
@@ -91,13 +90,12 @@ export function providerRows(report: SessionUsageReport, duration: number, now =
   return [...groups].map(([key, members]) => {
     const name = key || t('Unknown');
     const usage = (report.quota_usage ?? []).filter(q => !q.no_allowance && members.includes(q.profile));
-    const projections = (report.quota_projections ?? []).filter(p => members.includes(p.profile_id)
-      && (p.is_weekly_window !== undefined ? p.is_weekly_window : !p.is_short_window && /^(week|weekly|7d)(\s|$)/i.test(p.window_label)));
-    const weekly = members.flatMap(id => {
-      const options = projections.filter(p => p.profile_id === id);
-      return options.length ? [options[0]] : [];
+    const quotaMembers = usage.map(q => q.profile);
+    const weekly = quotaMembers.flatMap(id => {
+      const projection = (report.quota_projections ?? []).find(p => p.profile_id === id
+        && (p.is_weekly_window !== undefined ? p.is_weekly_window : !p.is_short_window && /^(week|weekly|7d)(\s|$)/i.test(p.window_label)));
+      return projection ? [projection] : [];
     });
-    const quotaMembers = members.filter(id => usage.some(q => q.profile === id) || weekly.some(p => p.profile_id === id));
     const measured = (q: typeof usage[number]) => q.consumed_basis_points !== null && (q.covered_seconds ?? duration) >= 60;
     const measurable = usage.filter(measured);
     const rate = (samples: typeof usage, equal: boolean) => {

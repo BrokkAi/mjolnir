@@ -190,3 +190,18 @@ func TestUsageClearsRemovedProfileOutsideSelection(t *testing.T) {
 		t.Fatal("stale selection did not reload without the removed profile")
 	}
 }
+
+func TestUsageLiveBalanceDoesNotReclassifySelectedAPIHours(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	d.beginSessionUsageReport(nil)
+	first, _, _ := d.SessionUsageRequest()
+	d.ApplySessionUsageResult(first, core.SessionUsageReport{
+		ProfileProviders: map[string]string{"p": "OpenAI"},
+		QuotaUsage:       []core.ProfileQuotaUsage{{Profile: "p", NoAllowance: true}},
+		QuotaProjections: []core.ProfileQuotaProjection{{ProfileID: "p", WindowLabel: "Weekly", RemainingPercent: 90}},
+	}, nil)
+	screen := strings.Join(drawn(d, 120, 36), "\n")
+	if !strings.Contains(screen, "usage-billed") || strings.Contains(screen, "90% left") {
+		t.Fatal(screen)
+	}
+}

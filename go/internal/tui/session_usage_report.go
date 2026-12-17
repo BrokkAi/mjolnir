@@ -1338,11 +1338,6 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 		provider.profiles[q.Profile] = struct{}{}
 		provider.quota = append(provider.quota, q)
 	}
-	for index := range report.QuotaProjections {
-		if projection := &report.QuotaProjections[index]; isWeeklyProjection(projection) {
-			entry(label(projection.ProfileID)).profiles[projection.ProfileID] = struct{}{}
-		}
-	}
 	keyOf := func(profile *string) string {
 		if profile == nil {
 			return unattributed
@@ -1460,14 +1455,7 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 		index := len(keys)
 		providerName := name
 		keys = append(keys, &providerName)
-		profiles := slices.Sorted(maps.Keys(provider.profiles))
-		quota := slices.Clone(provider.quota)
-		for _, profile := range profiles {
-			if !slices.ContainsFunc(quota, func(q core.ProfileQuotaUsage) bool { return q.Profile == profile }) {
-				quota = append(quota, core.ProfileQuotaUsage{Profile: profile})
-			}
-		}
-		pct, partial := pace(quota, duration)
+		pct, partial := pace(provider.quota, duration)
 		// Historical pace includes retired subscriptions. Only forecast
 		// from accounts with both a live balance and measured consumption.
 		type weeklyProjection struct {
@@ -1477,7 +1465,7 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 		}
 		var weekly, measured []weeklyProjection
 		var liveQuota []core.ProfileQuotaUsage
-		for _, q := range quota {
+		for _, q := range provider.quota {
 			var projection *core.ProfileQuotaProjection
 			for candidate := range report.QuotaProjections {
 				p := &report.QuotaProjections[candidate]
@@ -1537,7 +1525,7 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 			}
 			live = append(live, usageForecastAccount{left: float64(entry.projection.RemainingPercent), reset: reset, weight: entry.weight})
 		}
-		billed := len(provider.quota) == 0 && len(weekly) == 0
+		billed := len(provider.quota) == 0
 		note, urgency := "", paceUrgencyCalm
 		switch {
 		case forecastPct != nil:
