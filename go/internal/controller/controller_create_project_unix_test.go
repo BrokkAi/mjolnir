@@ -214,8 +214,9 @@ func TestCreateProjectClonesANewRepositoryAndCanGoOnAfterAFailure(t *testing.T) 
 		// Opening the gate waits for the first clone to reach it.
 		opened, err := os.OpenFile(gate, os.O_WRONLY, 0)
 		requireNoError(t, err)
-		request.UseExisting = true
-		refused(request, "", "already being created")
+		second := request
+		second.UseExisting = true
+		refused(second, "", "already being created")
 		requireNoError(t, opened.Close())
 		requireNoError(t, <-first)
 		requireNoError(t, os.Remove(gate))
