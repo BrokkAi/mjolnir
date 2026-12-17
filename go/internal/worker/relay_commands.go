@@ -399,7 +399,11 @@ func (r *DurableRelay) cancellableHarnessTurn() *core.StoredHarnessTurn {
 	}
 	switch r.harnessTurns {
 	case HarnessTurnPolicyCodexAdapter:
-		return r.snapshot.HarnessTurn
+		turn := r.snapshot.HarnessTurn
+		if turn != nil && turn.FirstOrdinal == r.endedCodexTurn {
+			return nil
+		}
+		return turn
 	case HarnessTurnPolicyClaudeAdapter, HarnessTurnPolicyAntigravity:
 		return r.snapshot.AutonomousHarnessTurn()
 	default:

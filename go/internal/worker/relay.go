@@ -516,6 +516,9 @@ type DurableRelay struct {
 	// The last targeted stop that passed the ACP inbox's ownership check.
 	// Only relevant while that command is in flight on this worker.
 	acpStopID string
+	// The coordinator has seen this turn end, but may still be observing
+	// its work before journaling the result. Ordinals are never reused.
+	endedCodexTurn uint64
 	// backgroundWork is where commands the agent left running are read from.
 	backgroundWork BackgroundWorkPolicy
 	// foregroundTools are tool calls that still report pending or
@@ -551,7 +554,7 @@ type DurableRelay struct {
 	// task identity (airTaskKey).
 	airTasks map[string]*AirTaskEntry
 	// pendingSettleFacts are work facts the coordinator observed for the
-	// runtime event it is about to apply (see EventSettlesAutonomousTurn).
+	// runtime event it is about to apply (see beginAutonomousTurnCapture).
 	// Only a settlement of a turn the harness started on its own takes them;
 	// every event application replaces them, so a stale observation never
 	// reaches a later turn.
@@ -2642,13 +2645,10 @@ func (r *DurableRelay) claudeResultSettlesTurn() bool {
 		!r.announcedHarnessTurn()
 }
 
-// EventSettlesAutonomousTurn is whether applying event would end a turn the
-// harness started on its own. The coordinator asks before it applies the
-// event, so it can observe the worker's processes first and hand the facts
-// over with OfferSettleFacts: the same observation, taken at the same point,
-// as for a prompt that is finishing. Each arm names the condition its
-// settling site tests.
-func (r *DurableRelay) EventSettlesAutonomousTurn(event core.RuntimeEvent) bool {
+// An autonomous turn can supply work facts only when the harness stops
+// working. A Codex handoff settles the old turn and starts its successor
+// in a single writer operation. A scan would already see the successor.
+func (r *DurableRelay) beginAutonomousTurnCapture(event core.RuntimeEvent) bool {
 	if r.snapshot.ActivePrompt != nil || r.snapshot.AutonomousHarnessTurn() == nil {
 		return false
 	}
@@ -2667,7 +2667,11 @@ func (r *DurableRelay) EventSettlesAutonomousTurn(event core.RuntimeEvent) bool 
 		}
 		after := r.snapshot.Goal
 		_, err := after.Apply(&update)
-		return err == nil && r.codexTurnEnds(&after)
+		if err != nil || !r.codexTurnEnds(&after) {
+			return false
+		}
+		r.endedCodexTurn = r.snapshot.HarnessTurn.FirstOrdinal
+		return !after.Running()
 	default:
 	}
 	return false

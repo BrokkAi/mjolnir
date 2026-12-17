@@ -7313,6 +7313,11 @@ func TestCodexInterruptCannotFollowANewTurnBeforeTheOldIdleUpdate(t *testing.T) 
 	stop := relay.OperationalState().TurnControls.Interrupt
 	submitRelay(relay, "interrupt", stop)
 	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "interrupt")
+	successor := core.RuntimeEventSessionUpdate{Update: json.RawMessage(
+		`{"sessionUpdate":"session_info_update","_meta":{"execution":{"version":1,"status":"running","turnId":"second"}}}`)}
+	if relay.beginAutonomousTurnCapture(successor) || relay.OwnsUnpromptedInterrupt(stop.(core.RelayCommandCancelTurnTarget).Target) {
+		t.Fatal("the coordinator must retire the old target as soon as it sees the successor")
+	}
 	update("running", "second")
 	update("idle", "first")
 	if !slices.ContainsFunc(projectedTranscript(t, relay), func(item core.TranscriptItem) bool {
@@ -7817,7 +7822,7 @@ func TestAnAutonomousHarnessTurnSettlingRecordsWorkFactsAndLiveness(t *testing.T
 	relay := relayTestsClaudeRelay(t, temp)
 	rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
 	result := core.RuntimeEventClaudeTurnResult{ClaudeTurnResult: cycleResult(t, "task-notification")}
-	if !relay.EventSettlesAutonomousTurn(result) {
+	if !relay.beginAutonomousTurnCapture(result) {
 		t.Fatal("the cycle result settles the autonomous turn")
 	}
 	identity := core.ProcessIdentity{Pid: 4242, Start: "boot-1"}

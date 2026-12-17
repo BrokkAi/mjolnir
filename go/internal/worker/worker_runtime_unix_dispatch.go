@@ -1578,9 +1578,6 @@ func recordEventsInOrder(ctx context.Context, relay *RelayCell, inFlight map[str
 	return false, nil
 }
 
-// observeAndRecord applies one rule for "a managed child's turn ended": a
-// prompt of ours finishing, or the harness ending a turn it started on its
-// own. Such an event is observed before it is recorded.
 // settleAntigravityTurn records the queued ACP output ahead of the Stop's
 // durable turn boundary, then settles the turn the Stop ended.
 func settleAntigravityTurn(ctx context.Context, relay *RelayCell, inFlight map[string]core.RelayCommand, events *runtimeEventReceiver, sessionConfiguration *sessionConfiguration, userShells *UserShellRegistry, monitors *taskMonitors, capture *DispatchCapture, startup *harnessStartup, subagents *SubagentEndpoint) (bool, error) {
@@ -1628,14 +1625,16 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 	if toolCallFinished(event) && monitors.refMonitor != nil {
 		monitors.refMonitor.toolFinished()
 	}
-	_, finishingPrompt := event.(core.RuntimeEventPromptFinished)
-	if !finishingPrompt {
-		finishingPrompt = RelayReadValue(relay, func(guard *DurableRelay) bool {
-			return guard.EventSettlesAutonomousTurn(event)
+	_, observe := event.(core.RuntimeEventPromptFinished)
+	if capture != nil && !observe {
+		// Retire the outgoing Codex target in the same writer operation
+		// that recognizes the boundary, before any slow work can start.
+		observe = RelayWriteValue(relay, func(guard *DurableRelay) bool {
+			return guard.beginAutonomousTurnCapture(event)
 		})
 	}
 	var workFacts *core.WorkFacts
-	if capture != nil && finishingPrompt {
+	if capture != nil && observe {
 		// The coordinator cannot service its text timer while capturing facts.
 		if err := flushPendingTextChunkOnWriter(relay); err != nil {
 			return false, err

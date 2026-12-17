@@ -8981,6 +8981,37 @@ func runtimeRelayWaitForOutcome(relay *RelayCell) {
 	})
 }
 
+// A successor is already doing its own work. Observing it as the previous
+// turn's work would also leave the previous interrupt live during the scan.
+func TestCodexInterruptMovesToSuccessorWithoutWaitingForCapture(t *testing.T) {
+	durable := runtimeRelayOpen(t, t.TempDir(), "1.0.0")
+	durable.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
+	relay := newTestRelayCell(t, durable)
+	work := t.TempDir()
+	observer := captureObserver(relay, work, gatedGit(t, work, true))
+	runtimeRelayWriteFile(t, filepath.Join(work, "release"), nil)
+	capture := DispatchCapture{observer: &observer, wakes: newDispatchWakeChannel(), wakePending: new(bool)}
+	_, events := newRuntimeEventChannel(4)
+	configuration := sessionConfigurationReady
+	update := func(status, id string) core.RelayCommand {
+		t.Helper()
+		event := core.RuntimeEventSessionUpdate{Update: json.RawMessage(fmt.Sprintf(
+			`{"sessionUpdate":"session_info_update","_meta":{"execution":{"version":1,"status":%q,"turnId":%q}}}`, status, id))}
+		_, err := observeAndRecord(t.Context(), relay, map[string]core.RelayCommand{}, event, events,
+			&[]core.RuntimeEvent{}, &configuration, nil, &taskMonitors{}, &capture, nil, nil)
+		runtimeRelayMust(t, err)
+		return runtimeRelayOperationalState(relay).TurnControls.Interrupt
+	}
+	first := update("running", "first")
+	second := update("running", "second")
+	if first == nil || second == nil || first == second || runtimeRelayExists(filepath.Join(work, "status.started")) {
+		t.Fatalf("expected immediate handoff without a worktree scan, got %v then %v", first, second)
+	}
+	if update("idle", "second") != nil || !runtimeRelayExists(filepath.Join(work, "status.started")) {
+		t.Fatal("the final idle update must capture work and clear the interrupt")
+	}
+}
+
 // A sub-agent's prompt outcome is published with the facts its worker
 // observed, and the next prompt, which this task dispatches only after the
 // outcome is recorded, waits for the observation.
