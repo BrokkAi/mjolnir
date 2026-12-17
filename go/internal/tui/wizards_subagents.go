@@ -72,11 +72,14 @@ type delegationCheckbox struct {
 }
 
 func (d *SubagentDraft) boxes() []delegationCheckbox {
-	workers := d.supported() && d.workersConfigured
+	// A move to a less capable profile must still let the user clear any grant.
+	box := func(id WizardControl, label string, checked, available bool) delegationCheckbox {
+		return delegationCheckbox{id, label, checked, checked || d.supported() && available}
+	}
 	return []delegationCheckbox{
-		{WizardControlWorkers, l10n.T("Workers"), d.policy.WorkersEnabled(), workers || d.policy.WorkersEnabled()},
-		{WizardControlOrchestrators, l10n.T("Orchestrators"), d.policy.OrchestratorsEnabled(), workers && d.orchestratorsConfigured || d.policy.OrchestratorsEnabled()},
-		{WizardControlOracle, l10n.T("Oracle"), d.policy.OracleEnabled() && d.oracleConfigured, d.supported() && d.oracleConfigured},
+		box(WizardControlWorkers, l10n.T("Workers"), d.policy.WorkersEnabled(), d.workersConfigured),
+		box(WizardControlOrchestrators, l10n.T("Orchestrators"), d.policy.OrchestratorsEnabled(), d.workersConfigured && d.orchestratorsConfigured),
+		box(WizardControlOracle, l10n.T("Oracle"), d.policy.OracleEnabled() && d.oracleConfigured, d.oracleConfigured),
 	}
 }
 

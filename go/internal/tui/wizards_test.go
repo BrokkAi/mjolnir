@@ -6393,8 +6393,16 @@ func TestDelegationRejectsDisabledMjolnirOnCreateAndMove(t *testing.T) {
 	profile := configuration.Profiles["claude-1"]
 	profile.Kind = core.HarnessKindKimi
 	configuration.Profiles["claude-1"] = profile
+	draft = newSubagentDraft(core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: true})
 	draft.updateChoices("claude-1", &configuration)
-	if draft.toggle(WizardControlWorkers) || draft.toggle(WizardControlOracle) {
+	if !draft.toggle(WizardControlWorkers) || !draft.toggle(WizardControlOracle) {
+		t.Fatal("Move must let the user clear existing grants on an unsupported profile")
+	}
+	wzPolicyIs(t, draft.selected(), wzPolicyNone)
+	if reason, failed := draft.error(); failed {
+		t.Fatal(reason)
+	}
+	if draft.toggle(WizardControlWorkers) || draft.toggle(WizardControlOracle) || draft.toggle(WizardControlOrchestrators) {
 		t.Fatal("Kimi cannot use Mjolnir")
 	}
 }
