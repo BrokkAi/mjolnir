@@ -533,6 +533,7 @@ func windowUsedPct(window *wiretypes.QuotaWindow) (float64, bool) {
 }
 
 type samplePoint struct {
+	identity string
 	ts       int64
 	usedPct  float64
 	resetsAt *int64
@@ -755,14 +756,12 @@ func isCorruptedInterval(prevTs, curTs int64, prevUsed, curUsed float64, prevRes
 	return false
 }
 
-// QuotaUsageProfile is one configured account whose weekly consumption a
-// report asks for.
+// QuotaUsageProfile names the histories to measure for one profile.
+// Configured profiles use their current identity. Retired profiles can
+// have several successive identities in the same reporting period.
 type QuotaUsageProfile struct {
-	ProfileID string
-	// CacheIdentity is the identity the daemon's quota poller
-	// uses for this profile; nil before its first publication, when
-	// nothing is attributable.
-	CacheIdentity   *string
+	ProfileID       string
+	CacheIdentities []string
 	MonthlyPriceUsd *uint32
 }
 
@@ -784,8 +783,7 @@ func QuotaUsageProfileFor(profileID string, publication *QuotaReportPublication)
 	}
 	profile := QuotaUsageProfile{ProfileID: profileID}
 	if publication != nil {
-		identity := publication.CacheIdentity
-		profile.CacheIdentity = &identity
+		profile.CacheIdentities = []string{publication.CacheIdentity}
 	}
 	if report != nil && report.MonthlyPriceUsd != nil {
 		price := *report.MonthlyPriceUsd
@@ -813,38 +811,32 @@ func weeklyQuotaUsageWithLoader(profiles []QuotaUsageProfile, intervals [][2]int
 	}
 	usage := make([]core.ProfileQuotaUsage, 0, len(profiles))
 	for _, profile := range profiles {
-		var consumed, coveredSeconds *uint64
-		partial := false
-		record := func(consumption WeeklyConsumption, covered int64) {
-			points := consumption.BasisPoints
-			consumed = &points
-			partial = consumption.Partial
-			if covered >= 0 {
-				seconds := uint64(covered)
-				coveredSeconds = &seconds
-			}
-		}
+		row := core.ProfileQuotaUsage{Profile: profile.ProfileID, MonthlyPriceUsd: profile.MonthlyPriceUsd}
 		if len(spans) == 0 {
-			record(WeeklyConsumption{}, 0)
-		} else if profile.CacheIdentity != nil {
-			since, until := spans[0][0], spans[len(spans)-1][1]
-			if since >= 0 && until >= 0 {
-				history, err := load(*profile.CacheIdentity, profile.ProfileID, uint64(since), uint64(until))
+			row.ConsumedBasisPoints, row.CoveredSeconds = new(uint64), new(uint64)
+		} else if since, until := spans[0][0], spans[len(spans)-1][1]; since >= 0 && until >= 0 {
+			var readings []samplePoint
+			for _, identity := range profile.CacheIdentities {
+				history, err := load(identity, profile.ProfileID, uint64(since), uint64(until))
 				if err != nil {
 					slog.Warn("could not read the stored quota probes for the usage report",
-						"profile_id", profile.ProfileID, "error", err.Error())
-				} else if consumption, covered, ok := weeklyConsumptionWithCoverage(history, spans); ok {
-					record(consumption, covered)
+						"profile_id", profile.ProfileID, "error", err)
+					continue
+				}
+				for i := range history {
+					if point, ok := weeklyReading(&history[i]); ok {
+						point.identity = identity
+						readings = append(readings, point)
+					}
 				}
 			}
+			if consumption, covered, ok := summarizeConsumption(intervalsBetweenReadings(readings, spans), spans); ok {
+				seconds := uint64(covered)
+				row.ConsumedBasisPoints, row.CoveredSeconds = &consumption.BasisPoints, &seconds
+				row.Partial = consumption.Partial
+			}
 		}
-		usage = append(usage, core.ProfileQuotaUsage{
-			Profile:             profile.ProfileID,
-			ConsumedBasisPoints: consumed,
-			CoveredSeconds:      coveredSeconds,
-			Partial:             partial,
-			MonthlyPriceUsd:     profile.MonthlyPriceUsd,
-		})
+		usage = append(usage, row)
 	}
 	return usage
 }
@@ -1020,11 +1012,17 @@ func measuredIntervals(history []wiretypes.ProfileQuota, spans [][2]int64, readi
 			readings = append(readings, point)
 		}
 	}
+	return intervalsBetweenReadings(readings, spans)
+}
+
+func intervalsBetweenReadings(readings []samplePoint, spans [][2]int64) []measuredInterval {
 	slices.SortStableFunc(readings, func(a, b samplePoint) int { return cmp.Compare(a.ts, b.ts) })
 	var intervals []measuredInterval
 	for index := 1; index < len(readings); index++ {
 		prev, cur := &readings[index-1], &readings[index]
-		if cur.ts <= prev.ts || cur.ts-prev.ts > wiretypes.WeeklyPeriodSeconds {
+		// A login change breaks the interval, even if the earlier login
+		// is used again later.
+		if cur.identity != prev.identity || cur.ts <= prev.ts || cur.ts-prev.ts > wiretypes.WeeklyPeriodSeconds {
 			continue
 		}
 		var from int64
@@ -1065,6 +1063,10 @@ func measuredIntervals(history []wiretypes.ProfileQuota, spans [][2]int64, readi
 }
 
 func consumptionWithCoverage(history []wiretypes.ProfileQuota, spans [][2]int64, reading func(*wiretypes.ProfileQuota) (samplePoint, bool)) (WeeklyConsumption, int64, bool) {
+	return summarizeConsumption(measuredIntervals(history, spans, reading), spans)
+}
+
+func summarizeConsumption(intervals []measuredInterval, spans [][2]int64) (WeeklyConsumption, int64, bool) {
 	duration := int64(0)
 	for _, span := range spans {
 		duration += max(core.SaturatingSubInt64(span[1], span[0]), 0)
@@ -1072,7 +1074,6 @@ func consumptionWithCoverage(history []wiretypes.ProfileQuota, spans [][2]int64,
 	if duration == 0 {
 		return WeeklyConsumption{}, 0, false
 	}
-	intervals := measuredIntervals(history, spans, reading)
 	covered := int64(0)
 	for _, interval := range intervals {
 		covered += interval.end - interval.start

@@ -109,3 +109,16 @@ it('allocates subscription pace only to subscription roles', () => {
   r.profile_role_usage = r.profile_role_usage.slice(1);
   expect(providerRows(r, 6048)[0].roles.map(role => [role.name, role.pace])).toEqual([['Oracles', 0], ['External / untracked', 100]]);
 });
+
+it('shows every live balance but only forecasts accounts with measured usage', () => {
+  const r = report();
+  r.quota_usage![1].monthly_price_usd = 100;
+  r.quota_usage![1].consumed_basis_points = null;
+  r.quota_projections = r.profiles.map((profile_id, i) => ({
+    profile_id, remaining_percent: i * 100, window_label: 'Weekly', resets_at_epoch_seconds: null,
+    observed_pct_per_hour: null, sustainable_pct_per_hour: null, pace_ratio: null, projected_exhaustion_epoch_seconds: null,
+  }));
+  expect(providerRows(r, 6048)[0]).toMatchObject({ tank: 50, forecast: 'dry now' });
+  r.quota_projections = [];
+  expect(providerRows(r, 6048)[0]).toMatchObject({ pace: 100, tank: null, forecast: 'unavailable' });
+});

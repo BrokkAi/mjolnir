@@ -7892,11 +7892,6 @@
         "web/src/features/usage/usageMath.ts"
       ]
     },
-    "over pace": {
-      "in": [
-        "web/src/features/usage/usageMath.ts"
-      ]
-    },
     "p50 %s · avg %s": {
       "in": [
         "web/src/features/settings/GuardianStatsCard.tsx"

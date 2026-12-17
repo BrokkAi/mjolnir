@@ -1452,7 +1452,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	}
 	headerY := locate("▾ Weekly Pace")
 	pressAt(uv.Pos(slices.Index([]rune(screen[headerY]), '▾'), headerY))
-	if collapsed := drawn(usage, 120, 36); !hasLine(collapsed, "▸ Weekly Pace · Forecast: OpenAI over pace, Anthropic slack · ~53% unused") {
+	if collapsed := drawn(usage, 120, 36); !hasLine(collapsed, "▸ Weekly Pace · Forecast: Anthropic unmeasured, OpenAI unmeasured") {
 		t.Fatalf("provider pace did not collapse:\n%s", strings.Join(collapsed, "\n"))
 	}
 	usage.HandleKey(key(tea.KeyRight))
@@ -2575,7 +2575,7 @@ func TestUsageTimelineRangeAndProviderInteractions(t *testing.T) {
 	for _, kind := range []tea.MouseMsg{dialogsLeftDown, dialogsLeftUp} {
 		usage.HandleMouse(mouseAt(kind, uv.Pos(paceX, paceY)))
 	}
-	if collapsed := drawn(usage, 120, 36); !contains(collapsed, "▸ Weekly Pace · Forecast: OpenAI idle") {
+	if collapsed := drawn(usage, 120, 36); !contains(collapsed, "▸ Weekly Pace · Forecast: OpenAI unmeasured") {
 		t.Fatalf("provider pace did not collapse:\n%s", strings.Join(collapsed, "\n"))
 	}
 	usage.HandleKey(key(tea.KeyRight))

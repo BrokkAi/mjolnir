@@ -110,19 +110,24 @@ export function providerRows(report: SessionUsageReport, duration: number, now =
       || (q.covered_seconds !== undefined && q.covered_seconds < duration)) || usage.length > measurable.length);
     // Forecast only from subscriptions with both readings and a live balance.
     const live = measurable.filter(q => weekly.some(p => p.profile_id === q.profile));
-    const selected = live.length ? weekly.filter(p => live.some(q => q.profile === p.profile_id)) : weekly;
+    const selected = weekly.filter(p => live.some(q => q.profile === p.profile_id));
     const weights = new Map(usage.map(q => [q.profile, q.monthly_price_usd ?? 0]));
-    const equal = selected.some(p => !weights.get(p.profile_id));
-    const weight = (id: string) => equal ? 1 : weights.get(id)!;
-    const forecastPace = weekly.length ? rate(live, equal) : pace;
-    const totalWeight = selected.reduce((s, p) => s + weight(p.profile_id), 0);
-    const tank = totalWeight ? selected.reduce((s, p) => s + p.remaining_percent * weight(p.profile_id), 0) / totalWeight : null;
+    function balance(accounts: typeof weekly) {
+      const equal = accounts.some(p => !weights.get(p.profile_id));
+      const weight = (id: string) => equal ? 1 : weights.get(id)!;
+      const totalWeight = accounts.reduce((s, p) => s + weight(p.profile_id), 0);
+      const left = accounts.reduce((s, p) => s + p.remaining_percent * weight(p.profile_id), 0);
+      return { weight, totalWeight, equal, tank: totalWeight ? left / totalWeight : null };
+    }
+    const tank = balance(weekly).tank;
+    const { weight, totalWeight, equal, tank: forecastTank } = balance(selected);
+    const forecastPace = rate(live, equal);
     const hasQuota = quotaMembers.length > 0;
-    let forecast = forecastPace === null ? (hasQuota ? t('unavailable') : t('usage-billed')) : forecastPace === 0 ? tc('usage forecast', 'idle')
-      : forecastPace < 80 ? tf('slack · ~%d%% unused', 100 - forecastPace) : forecastPace <= 105 ? t('on pace · safe') : t('over pace');
+    let forecast = hasQuota ? t('unavailable') : t('usage-billed');
     let dryForecast = false;
-    if (forecastPace !== null && forecastPace > 0 && tank !== null && selected.length > 0) {
-      let remaining = tank;
+    if (forecastPace === 0) forecast = tc('usage forecast', 'idle');
+    if (forecastPace !== null && forecastPace > 0 && forecastTank !== null) {
+      let remaining = forecastTank;
       let last = 0;
       let dry: number | null = null;
       let actualUnused = 0;
@@ -176,7 +181,7 @@ export function providerRows(report: SessionUsageReport, duration: number, now =
         for (const p of selected) {
           if (!seenReset.has(p.profile_id)) actualUnused += balances.get(p.profile_id) ?? 0;
         }
-        const unused = Math.min(Math.round(actualUnused), Math.round(tank));
+        const unused = Math.min(Math.round(actualUnused), Math.round(forecastTank));
         forecast = forecastPace > 105 ? t('tight · safe 7d')
           : (unused >= 20 || (forecastPace < 80 && unused > 0)) ? tf('slack · ~%d%% unused', unused)
             : t('on pace · safe');

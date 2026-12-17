@@ -1491,21 +1491,19 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 				liveQuota = append(liveQuota, q)
 			}
 		}
-		forecastPct := pct
-		if len(weekly) > 0 {
-			forecastPct, _ = pace(liveQuota, duration)
-			if len(measured) > 0 {
-				weekly = measured
+		forecastPct, _ := pace(liveQuota, duration)
+		weightByPrice := func(entries []weeklyProjection) {
+			for _, entry := range entries {
+				if price := entry.usage.MonthlyPriceUsd; price == nil || *price == 0 {
+					return
+				}
+			}
+			for i := range entries {
+				entries[i].weight = float64(*entries[i].usage.MonthlyPriceUsd)
 			}
 		}
-		if !slices.ContainsFunc(weekly, func(entry weeklyProjection) bool {
-			price := entry.usage.MonthlyPriceUsd
-			return price == nil || *price == 0
-		}) {
-			for i := range weekly {
-				weekly[i].weight = float64(*weekly[i].usage.MonthlyPriceUsd)
-			}
-		}
+		weightByPrice(weekly)
+		weightByPrice(measured)
 		weight := 0.0
 		for _, entry := range weekly {
 			weight += entry.weight
@@ -1525,7 +1523,7 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 		}
 		now := int64(core.EpochSeconds())
 		var live []usageForecastAccount
-		for _, entry := range weekly {
+		for _, entry := range measured {
 			var reset *int64
 			if value := entry.projection.ResetsAtEpochSeconds; value != nil && *value > now {
 				reset = value

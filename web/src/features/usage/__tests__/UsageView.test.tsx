@@ -117,7 +117,7 @@ it('clears the last hour by toggle, pointer and keyboard click, and toggles role
   fireEvent.click(role); await waitFor(() => expect(vi.mocked(getUsageReport).mock.calls.at(-1)?.[0]?.hour_starts_ms).toBeUndefined());
 });
 
-it('orders sections and collapses provider pace into a sorted over-100 summary', async () => {
+it('orders sections and shows unavailable forecasts without live balances', async () => {
   vi.mocked(getUsageReport).mockResolvedValue({ ...report, profile_providers: { Zed: 'Zed', Alpha: 'Alpha', Low: 'Low' }, quota_usage: [
     { profile: 'Zed', consumed_basis_points: 115, covered_seconds: 6048, monthly_price_usd: 100, partial: true },
     { profile: 'Alpha', consumed_basis_points: 142, covered_seconds: 6048, monthly_price_usd: 100, partial: false },
@@ -135,14 +135,14 @@ it('orders sections and collapses provider pace into a sorted over-100 summary',
   fireEvent.click(pace);
   expect(pace).toHaveAttribute('aria-expanded', 'false');
   const summary = screen.getByText(/Forecast:/);
-  expect(summary).toHaveTextContent('Forecast: Alpha over pace, Zed over pace, Low on pace · safe');
+  expect(summary).toHaveTextContent('Forecast: Alpha unavailable, Low unavailable, Zed unavailable');
   expect(screen.queryByText('Tank / Share')).not.toBeInTheDocument();
 });
 
 it('shows a muted message when no providers exceed 100 percent', async () => {
   render(<UsageView />);
   fireEvent.click(await screen.findByRole('button', { name: /Weekly Pace/ }));
-  expect(screen.getByText('Forecast:').parentElement).toHaveTextContent('OpenAI on pace · safe');
+  expect(screen.getByText('Forecast:').parentElement).toHaveTextContent('OpenAI unavailable');
 });
 
 

@@ -61,4 +61,46 @@ func TestUsageReportReadsDisabledProfileHistoryWithoutPoller(t *testing.T) {
 		len(report.QuotaUsage) != 1 || report.QuotaUsage[0].ConsumedBasisPoints == nil || *report.QuotaUsage[0].ConsumedBasisPoints != 500 {
 		t.Fatalf("removed profile history = %+v", report)
 	}
+
+	other := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	previous := accounts.QuotaRefreshRequestForProfile(id, &other, currentDirectory())
+	for i, pct := range []uint8{80, 70} {
+		observation := wiretypes.ProfileQuota{
+			ProfileID: id, Harness: other.Kind, MonthlyPriceUsd: &price,
+			RefreshedAtEpochSeconds: uint64(now - 1800 + int64(i)*900),
+			Windows:                 []wiretypes.QuotaWindow{{Label: "weekly", RemainingPercent: &pct, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}},
+		}
+		if err := store.SaveQuotaReport(previous.CacheIdentity(), &observation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err = backend.UsageReport(t.Context(), core.SessionUsageQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.QuotaUsage) != 1 {
+		t.Fatalf("wanted one profile across logins, got %+v", report.QuotaUsage)
+	}
+	q = report.QuotaUsage[0]
+	if q.ConsumedBasisPoints == nil || *q.ConsumedBasisPoints != 1500 || q.CoveredSeconds == nil || *q.CoveredSeconds != 1200 {
+		t.Fatalf("want 15%% over 1200 seconds, got %+v", q)
+	}
+
+	single := accounts.QuotaRefreshRequestForProfile("single", &other, currentDirectory())
+	pct := uint8(50)
+	observation := wiretypes.ProfileQuota{
+		ProfileID: "single", Harness: other.Kind, RefreshedAtEpochSeconds: uint64(now - 60),
+		Windows: []wiretypes.QuotaWindow{{Label: "weekly", RemainingPercent: &pct, ResetsAtEpochSeconds: &reset, DurationSeconds: &duration}},
+	}
+	if err := store.SaveQuotaReport(single.CacheIdentity(), &observation); err != nil {
+		t.Fatal(err)
+	}
+	id = "single"
+	report, err = backend.UsageReport(t.Context(), core.SessionUsageQuery{Profile: &id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.QuotaUsage) != 1 || report.QuotaUsage[0].Profile != id || report.QuotaUsage[0].ConsumedBasisPoints != nil {
+		t.Fatalf("want one unmeasured subscription, got %+v", report.QuotaUsage)
+	}
 }
