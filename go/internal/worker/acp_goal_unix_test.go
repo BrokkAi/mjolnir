@@ -799,8 +799,12 @@ func TestGoalControlsWorkDuringPromptsAndPendingResumeWithLargeOutput(t *testing
 // The bridge sees execution updates before the relay journals them. Hold
 // the relay on the first turn while a permission answer delays Stop.
 func TestCodexInterruptChecksLiveExecutionAfterPermissionWrite(t *testing.T) {
-	for _, origin := range []string{"autonomous", "prompt"} {
-		for _, next := range []string{"same", "idle", "successor"} {
+	for _, origin := range []string{"autonomous", "prompt", "resume"} {
+		transitions := []string{"same", "successor"}
+		if origin != "resume" {
+			transitions = append(transitions, "idle")
+		}
+		for _, next := range transitions {
 			t.Run(origin+"/"+next, func(t *testing.T) {
 				durable := rtMust(openRelay(t, t.TempDir(), session, "test"))
 				durable.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
@@ -821,10 +825,18 @@ func TestCodexInterruptChecksLiveExecutionAfterPermissionWrite(t *testing.T) {
 						"execution": map[string]any{"version": 1, "status": status, "turnId": id},
 					}))
 				}
-				update("running", "first")
+				if origin == "resume" {
+					update("idle", "")
+				} else {
+					update("running", "first")
+				}
 				event, _ := goalNext(t, queue.rx, 5*time.Second)
 				goalRecord(t, relay, map[string]core.RelayCommand{}, event)
 				claimed := RelayWriteValue(relay, func(r *DurableRelay) []core.ClaimedRelayCommand {
+					if origin == "resume" {
+						submitRelay(r, "goal-resume-by-user", core.RelayCommandGoalControl{Action: core.GoalControlActionResume})
+						rtMust(r.ClaimPendingCommands(true))
+					}
 					if origin == "prompt" {
 						rtMust(r.RecordCommandCompleted("goal-prompt", rtPromptOutcome("end_turn")))
 					}

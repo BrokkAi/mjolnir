@@ -1282,12 +1282,17 @@ func (s *servedSession) beginUnpromptedCancel(request CommandRequestCancelUnprom
 			if !relay.OwnsUnpromptedInterrupt(request.Target) {
 				return false
 			}
-			if _, turn := request.Target.(core.TurnInterruptTargetAutonomous); turn && s.spec.Harness == core.HarnessKindCodex {
+			if s.spec.Harness == core.HarnessKindCodex {
 				// The bridge applies execution updates before forwarding them
 				// to the relay. Hold both owners through the stop decision.
 				live, unlock := s.spec.GoalRecovery.Lock()
 				defer unlock()
-				if !sameRunningCodexTurn(&relay.snapshot.Goal, &live.State) {
+				if _, resume := request.Target.(core.TurnInterruptTargetGoalResume); resume {
+					// Once a turn starts, only its own interrupt can stop it.
+					if live.State.Running() {
+						return false
+					}
+				} else if !sameRunningCodexTurn(&relay.snapshot.Goal, &live.State) {
 					return false
 				}
 			}

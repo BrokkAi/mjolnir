@@ -427,7 +427,7 @@ func (r *DurableRelay) OwnsUnpromptedInterrupt(target core.TurnInterruptTarget) 
 			stop != nil && stop.FirstOrdinal == target.StartOrdinal && !stop.Applied
 	case core.TurnInterruptTargetGoalResume:
 		dispatch, ok := r.snapshot.Dispatches[target.CommandID]
-		return ok && goalResumeInFlight(dispatch)
+		return ok && goalResumeInFlight(dispatch) && r.cancellableHarnessTurn() == nil
 	default:
 	}
 	return false
