@@ -27,7 +27,7 @@ func (p *CommandParser) CommandPatternKey(source string) (string, bool) {
 // quote. Accept only an executable outside the masked part of the command.
 func (p *CommandParser) executable(source, masked string) (string, bool) {
 	if p.parser == nil {
-		p.parser = syntax.NewParser(syntax.Variant(syntax.LangBash))
+		p.parser = syntax.NewParser(syntax.Variant(syntax.LangBash), syntax.KeepComments(true))
 	}
 	// The clipping marker is display text, never shell source.
 	source, clipped := strings.CutSuffix(source, "…")
@@ -36,9 +36,14 @@ func (p *CommandParser) executable(source, masked string) (string, bool) {
 		return "", false
 	}
 	stmt := file.Stmts[0]
-	// A separator at the cut may be only part of an operator such as &&.
 	if err != nil || clipped {
-		if !stmt.Semicolon.IsValid() || int(stmt.End().Offset()) >= len(source) {
+		// A trailing comment ends the command. A separator exactly at the
+		// cut could still be the first half of an operator such as &&.
+		end := stmt.End()
+		terminated := stmt.Semicolon.IsValid() && int(end.Offset()) < len(source)
+		comments := stmt.Comments
+		trailing := len(comments) > 0 && comments[len(comments)-1].Pos().After(end)
+		if !terminated && !trailing {
 			return "", false
 		}
 	}
