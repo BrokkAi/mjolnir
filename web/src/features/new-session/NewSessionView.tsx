@@ -863,8 +863,10 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     if (notificationsIgnored) action.notifications_ignored = true;
     if (title.trim()) action.title = title.trim();
     try {
-      await dispatchAction(action);
-      pushToast('success', t('Session launch requested.'));
+      const { notice } = await dispatchAction(action);
+      const message = t('Session launch requested.');
+      if (notice) pushToast('info', `${message} ${notice}`);
+      else pushToast('success', message);
       navigate({ name: 'workspace', workspaceId });
     } catch (error) {
       setLaunchError(describe(error));

@@ -25,6 +25,8 @@ The person creating or moving a session should be able to check Oracle alone and
 
 - [x] (2026-12-17 15:31Z) Prefer eligible Auto (Primary) profiles with delegation support. Display effective Oracle availability even on a locked retry without changing its saved selection.
 
+- [x] (2026-12-17 15:41Z) Send accepted launch notices to the web and desktop viewer and show them after New closes.
+
 ## Surprises & Discoveries
 
 The existing Mjolnir mode implies workers and any configured oracle. Four comparisons of that policy affect Move preparation, remembered choices and UI refresh. A missing flag in one could lose an edit.
@@ -48,7 +50,7 @@ The existing Mjolnir mode implies workers and any configured oracle. Four compar
 
 ## Outcomes & Retrospective
 
-The dialogs use the same three choices. Oracle-only sessions get the existing messaging tools plus ask_oracle. An owning child retains handback. The launch fields remain compatible. Relay 127 identifies workers that support Oracle alongside handback without worker spawning. Earlier workers must update before this particular in-place Move. The focused web tests (49), TUI suite, worker launch tests and policy checks passed.
+The dialogs use the same three choices. Oracle-only sessions get the existing messaging tools plus ask_oracle. An owning child retains handback. The launch fields remain compatible. Relay 127 identifies workers that support Oracle alongside handback without worker spawning. Earlier workers must update before this particular in-place Move. The focused web tests (51), TUI suite, worker launch tests and policy checks passed.
 
 ## Context and Orientation
 

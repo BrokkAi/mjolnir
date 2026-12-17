@@ -390,7 +390,8 @@ describe('new session wizard', () => {
     expect(actions[0]).toMatchObject({ subagents: { mode: 'mjolnir', no_oracle: true, straightforward: { harness: 'dsh', model: 'deepseek-flash', effort: 'high' } } });
   });
 
-  it('offers Auto (Primary) when primary models are configured and launches with an empty profile_id', async () => {
+  it('launches Auto (Primary) with an empty profile_id and shows the accepted launch notice', async () => {
+    const notice = 'This profile does not support Mjolnir delegation.';
     const preflightBodies: Record<string, unknown>[] = [];
     const actions: Record<string, unknown>[] = [];
     mockFetch({
@@ -404,7 +405,7 @@ describe('new session wizard', () => {
       },
       '/api/v1/actions': (_url, init) => {
         actions.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-        return new Response('', { status: 202 });
+        return jsonResponse({ notice }, { status: 202 });
       },
     });
 
@@ -419,6 +420,7 @@ describe('new session wizard', () => {
     expect(screen.getByLabelText('Oracle')).toBeChecked();
     expect(actions[0]).not.toHaveProperty('oracle');
     expect(actions[0]).not.toHaveProperty('oracle_choice');
+    await waitFor(() => expect(useUiStore.getState().toasts.at(-1)?.text).toContain(notice));
   });
 
   it('lazy-loads launch options and projects only when the view mounts', async () => {

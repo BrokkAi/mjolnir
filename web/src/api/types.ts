@@ -2168,8 +2168,12 @@ export type ControllerAction =
       response: ElicitationResponse;
     };
 
-/** Result of `POST /api/v1/actions`: empty 202, or a container preview. */
-export type ActionResult = { accepted: true; preview?: undefined } | { accepted: true; preview: ContainerUpgradePreview };
+/** Accepted actions can carry a launch notice or a container preview. */
+export interface ActionResult {
+  accepted: true;
+  notice?: string;
+  preview?: ContainerUpgradePreview;
+}
 
 /* -------------------------------------------------------------------------- */
 /* Mount normalization                                                        */
