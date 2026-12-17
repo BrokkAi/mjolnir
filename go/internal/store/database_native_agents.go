@@ -347,7 +347,7 @@ func applyNativeAgentEvent(connection Queryer, owner string, relay *core.RelayEv
 			toolID = &id
 		}
 		if toolID != nil {
-			stableID := "tool:" + *toolID
+			stableID := transcript.ToolItemID(*toolID)
 			present := false
 			for _, item := range view.Projection.Transcript {
 				if item.StableID == stableID {

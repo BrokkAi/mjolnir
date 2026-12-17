@@ -73,13 +73,17 @@ func TestDatabaseMoveSwitchesARunningDaemonThereAndBack(t *testing.T) {
 	password, _ := server.User.Password()
 	server.User = url.User(server.User.Username())
 	schema := store.TestSchema(data)
-	moved, err := core.RunWithInput(mj("database", "move", server.String(), "--schema", schema, "--password-stdin"), []byte(password+"\n"))
-	if err != nil {
-		t.Fatal(err)
+	moveThere := func(schema string) {
+		t.Helper()
+		moved, err := core.RunWithInput(mj("database", "move", server.String(), "--schema", schema, "--password-stdin"), []byte(password+"\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !moved.Status.Success() {
+			t.Fatalf("%s%s", moved.Stdout, moved.Stderr)
+		}
 	}
-	if !moved.Status.Success() {
-		t.Fatalf("%s%s", moved.Stdout, moved.Stderr)
-	}
+	moveThere(schema)
 	if state := status(); state.Private || state.Schema != schema || state.Daemon == "" {
 		t.Fatalf("the second database: %+v", state)
 	}
@@ -97,6 +101,24 @@ func TestDatabaseMoveSwitchesARunningDaemonThereAndBack(t *testing.T) {
 		t.Fatalf("config.toml:\n%s", written)
 	}
 	run("workspaces", "create", "Added there")
+
+	// Until the configuration names the next database it needs the password of
+	// this one, so the next one's does not take its place.
+	secrets := filepath.Join(config, "secrets.toml")
+	before, err := core.LoadSecrets(secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moveThere(schema + "_next")
+	after, err := core.LoadSecrets(secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range before {
+		if after[name] != value || len(after) != len(before)+1 {
+			t.Fatalf("the move to another database changed the password %s or added none", name)
+		}
+	}
 
 	run("database", "move", "private")
 	if state := status(); !state.Private || state.Fenced {

@@ -71,7 +71,7 @@ func Connect(t testing.TB, config store.PostgresConfig) *store.Database {
 func Open(t testing.TB) *store.Database {
 	t.Helper()
 	database := Connect(t, Config(t))
-	if err := database.Migrate(context.Background(), store.StoreIdentity{StoreID: "test-store"}); err != nil {
+	if err := database.Migrate(context.Background(), store.StoreIdentity{Owner: "test-store"}); err != nil {
 		t.Fatal(err)
 	}
 	return database

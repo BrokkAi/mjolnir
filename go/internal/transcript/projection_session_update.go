@@ -347,7 +347,7 @@ func projectSessionInfoUpdate(
 		if failure.Details != nil {
 			text = fmt.Sprintf("%s: %s", text, strings.TrimSpace(*failure.Details))
 		}
-		stableID := "session-failure:" + failure.ID
+		stableID := core.TranscriptItemID("session-failure:" + failure.ID)
 		var item core.TranscriptItem
 		if existing := index.get(stableID); existing != nil {
 			item = cloneTranscriptItem(existing)
@@ -456,7 +456,7 @@ func pushStreamChunk(
 	}
 	var existing *core.TranscriptItem
 	if chunk.MessageID != nil {
-		existing = index.get(prefix + string(*chunk.MessageID))
+		existing = index.get(core.TranscriptItemID(prefix + string(*chunk.MessageID)))
 	} else {
 		existing = index.latestOpenStream(agent)
 	}
@@ -528,7 +528,7 @@ func pushStreamChunk(
 	}
 	stableID := fmt.Sprintf("%s%d", prefix, event.Ordinal)
 	if chunk.MessageID != nil {
-		stableID = prefix + string(*chunk.MessageID)
+		stableID = core.TranscriptItemID(prefix + string(*chunk.MessageID))
 	}
 	item := core.TranscriptItem{
 		StableID:        stableID,

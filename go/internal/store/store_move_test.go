@@ -1,9 +1,11 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -104,11 +106,15 @@ func TestAStoreMovesWholeAndLeavesNoSecondOneRunning(t *testing.T) {
 	if moved.Identity() != owned.Identity() {
 		t.Fatalf("the moved store is %s, want %s", moved.Identity(), owned.Identity())
 	}
-	back, err := moved.CopyTo(context.Background(), store.MoveTarget{URL: target.URL, Schema: store.TestSchema(here)}, quiet)
-	if err != nil {
-		t.Fatal(err)
+	// A move that ended before the configuration named the new place is
+	// simply made again.
+	for range 2 {
+		back, err := moved.CopyTo(context.Background(), store.MoveTarget{URL: target.URL, Schema: store.TestSchema(here)}, quiet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		back.Release()
 	}
-	back.Release()
 	moved.Release()
 	owned, err = store.TakeStoreAt(context.Background(), path, quiet)
 	if err != nil {
@@ -119,4 +125,40 @@ func TestAStoreMovesWholeAndLeavesNoSecondOneRunning(t *testing.T) {
 	if _, err := owned.CopyTo(context.Background(), target, quiet); !errors.As(err, &inUse) {
 		t.Fatalf("a copy that a daemon has used was overwritten: %v", err)
 	}
+}
+
+func TestAnAbandonedMigrationLeavesTheDestinationUsable(t *testing.T) {
+	ctx := context.Background()
+	source, destination := core.DataLayoutAt(t.TempDir()).Database(), core.DataLayoutAt(t.TempDir()).Database()
+	seedSQLiteStore(t, source)
+	owned, err := convert(t, ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owned.Release()
+	fence := &store.StoreFenceRecord{Destination: "elsewhere", FencedAt: "2026-12-17T00:00:00Z", FencedHost: "here", FencedDataDir: filepath.Dir(source)}
+	if err := store.SetStoreFenceFile(source, fence); err != nil {
+		t.Fatal(err)
+	}
+	var copied bytes.Buffer
+	if err := store.WriteStoreCopy(ctx, source, &copied); err != nil {
+		t.Fatal(err)
+	}
+	// Twice: what the first attempt left does not stop the second.
+	for range 2 {
+		if err := store.LoadMigratedStore(ctx, destination, bytes.NewReader(copied.Bytes()), fence, func(int64) {}); err != nil {
+			t.Fatal(err)
+		}
+		if found, err := store.FindMigratedStore(ctx, destination, fence); err != nil || found != store.MigratedStoreWaiting {
+			t.Fatalf("after loading: %v, %v", found, err)
+		}
+		if err := store.DiscardMigratedStore(ctx, destination, fence); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fresh, err := store.TakeStoreAt(ctx, destination, nil)
+	if err != nil {
+		t.Fatalf("the destination does not start after its migration was given up: %v", err)
+	}
+	fresh.Release()
 }

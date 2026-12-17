@@ -78,8 +78,11 @@ func (e AdministratorNeeded) Words() l10n.Message {
 // StoreIdentity is what a new store records about itself. An existing store
 // keeps what it has.
 type StoreIdentity struct {
-	// StoreID is the ownership identity workers are stamped with.
-	StoreID core.InstanceIdentity
+	// Owner is the ownership identity workers are stamped with.
+	Owner core.InstanceIdentity
+	// StoreID names this store and no other; empty for a store that begins
+	// here, which gets a new one.
+	StoreID string
 	// Instance is the --instance name, empty for the default one.
 	Instance string
 	// Importing makes a new store that nobody can use before another store's
@@ -103,7 +106,7 @@ func (UnfinishedImport) Error() string {
 // all. A store newer than this build is left alone, and refused unless it
 // says this build may still use it.
 func (d *Database) Migrate(ctx context.Context, identity StoreIdentity) (err error) {
-	if err := core.ValidateID("instance identity", string(identity.StoreID)); err != nil {
+	if err := core.ValidateID("instance identity", string(identity.Owner)); err != nil {
 		return err
 	}
 	connection, err := d.pool.Conn(ctx)
@@ -337,8 +340,9 @@ func (d *Database) apply(ctx context.Context, connection *sql.Conn, migration po
 	}
 	if migration.revision == 1 {
 		if _, err := transaction.ExecContext(ctx, `INSERT INTO mj_metadata
-			(singleton, store_id, instance_name, revision, minimum_compatible_revision, importing) VALUES (1, $1, $2, 1, 1, $3)`,
-			string(identity.StoreID), identity.Instance, identity.Importing); err != nil {
+			(singleton, store_id, owner, instance_name, revision, minimum_compatible_revision, importing)
+			VALUES (1, coalesce(nullif($1, ''), gen_random_uuid()::text), $2, $3, 1, 1, $4)`,
+			identity.StoreID, string(identity.Owner), identity.Instance, identity.Importing); err != nil {
 			return err
 		}
 	} else if _, err := transaction.ExecContext(ctx, `UPDATE mj_metadata SET revision = $1, updated_at = now(),

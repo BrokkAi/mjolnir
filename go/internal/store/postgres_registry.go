@@ -148,6 +148,20 @@ func schemaAt(key string) string {
 	return "mj_dir_" + hex.EncodeToString(digest[:8])
 }
 
+// usualSchema is the schema, on a server that someone else runs, of the store
+// at location when nobody chose one: the one the store is in, because a data
+// directory may have been renamed since, and schemaAt for a new store.
+func usualSchema(location string) (string, error) {
+	record, err := readStoreRecord(dataDirFrom(location))
+	if err != nil {
+		return "", err
+	}
+	if record != nil && !record.Private {
+		return record.Schema, nil
+	}
+	return schemaAt(locationKey(location)), nil
+}
+
 // privateSchema is the schema in a private server. The server goes where its
 // data directory goes, so the name does not come from where that is.
 func privateSchema() string { return PostgresSchemaFor("") }
@@ -185,7 +199,7 @@ func databaseAtReporting(ctx context.Context, location string, migrate bool, pro
 	key := locationKey(location)
 	if inSynctestBubble() {
 		// A pool's goroutines belong to the bubble that started them.
-		database, err := connectTo(ctx, location, key, progress)
+		database, err := connectTo(ctx, location, progress)
 		if err != nil {
 			return nil, err
 		}
@@ -212,7 +226,7 @@ func databaseAtReporting(ctx context.Context, location string, migrate bool, pro
 	entry.opening.Lock()
 	defer entry.opening.Unlock()
 	if entry.database == nil {
-		database, err := connectTo(ctx, location, key, progress)
+		database, err := connectTo(ctx, location, progress)
 		if err != nil {
 			return nil, err
 		}
@@ -227,7 +241,7 @@ func databaseAtReporting(ctx context.Context, location string, migrate bool, pro
 	return entry.database, nil
 }
 
-func connectTo(ctx context.Context, location, key string, progress func(l10n.Message)) (_ *Database, err error) {
+func connectTo(ctx context.Context, location string, progress func(l10n.Message)) (_ *Database, err error) {
 	directory := dataDirFrom(location)
 	chosen, err := serverFor(directory)
 	if err != nil {
@@ -253,7 +267,9 @@ func connectTo(ctx context.Context, location, key string, progress func(l10n.Mes
 	}
 	schema := chosen.schema
 	if schema == "" {
-		schema = schemaAt(key)
+		if schema, err = usualSchema(location); err != nil {
+			return nil, err
+		}
 	}
 	database, err := OpenDatabase(ctx, PostgresConfig{URL: chosen.url, Schema: schema})
 	if err != nil {

@@ -126,7 +126,7 @@ func databaseStatus(ctx context.Context, command databaseCommandStatus) error {
 			Daemon   string `json:"daemon,omitempty"`
 			Fenced   bool   `json:"fenced"`
 		}{status.Address, status.Setting, status.Private, status.Schema, status.Version, status.Revision,
-			string(status.StoreID), status.Bytes, status.Connections, status.MaxConnections, status.Leader, status.Fence != nil})
+			status.StoreID, status.Bytes, status.Connections, status.MaxConnections, status.Leader, status.Fence != nil})
 	}
 	for _, line := range status.Lines() {
 		fmt.Println(line)
@@ -158,8 +158,10 @@ func runPsql(ctx context.Context, arguments databaseCommandPsql) error {
 	return nil
 }
 
-// databasePasswordSecret is the entry of secrets.toml for the password.
-const databasePasswordSecret = "MJ_DATABASE_PASSWORD"
+// databasePasswordSecrets are the entries of secrets.toml for the password.
+// The new one takes the name that the configuration does not use, so that the
+// configuration always finds the password of the database it names.
+var databasePasswordSecrets = [2]string{"MJ_DATABASE_PASSWORD", "MJ_DATABASE_PASSWORD_2"}
 
 // databaseDestination is where `mj database move` goes, and how the
 // configuration says so.
@@ -197,7 +199,6 @@ func newDatabaseDestination(command databaseCommandMove, password string) (datab
 	destination := databaseDestination{password: password,
 		config: core.DatabaseConfig{URL: parsed.String(), Schema: command.schema}}
 	if password != "" {
-		destination.config.Password = core.EnvironmentValueFromSecret{Value: databasePasswordSecret}
 		parsed.User = url.UserPassword(parsed.User.Username(), password)
 	}
 	destination.target = store.MoveTarget{URL: parsed.String(), Schema: command.schema}
@@ -207,9 +208,18 @@ func newDatabaseDestination(command databaseCommandMove, password string) (datab
 // configure makes the destination the configured database.
 func (d databaseDestination) configure() error {
 	if d.password != "" {
-		if err := core.SaveSecrets(core.SecretsPathBeside(core.ConfigPath()), map[string]string{databasePasswordSecret: d.password}); err != nil {
+		current, err := core.DatabaseConfigLoad(core.ConfigPath())
+		if err != nil {
 			return err
 		}
+		name := databasePasswordSecrets[0]
+		if current.Password == (core.EnvironmentValueFromSecret{Value: name}) {
+			name = databasePasswordSecrets[1]
+		}
+		if err := core.SaveSecrets(core.SecretsPathBeside(core.ConfigPath()), map[string]string{name: d.password}); err != nil {
+			return err
+		}
+		d.config.Password = core.EnvironmentValueFromSecret{Value: name}
 	}
 	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 		config.Database = d.config

@@ -993,6 +993,12 @@ func transcriptStorageMetadata(body core.TranscriptBody, position uint64, latest
 }
 
 func upsertTranscriptItem(tx *Transaction, sessionID string, item *core.TranscriptItem) error {
+	// An archive can be older than the limit on an identity's length.
+	if stableID := core.TranscriptItemID(item.StableID); stableID != item.StableID {
+		short := *item
+		short.StableID = stableID
+		item = &short
+	}
 	itemKind, settled, updateOrdinal := transcriptStorageMetadata(item.Body, item.Position, item.LatestContentEventOrdinal)
 	body, err := databaseMarshalJSON(item.Body)
 	if err != nil {

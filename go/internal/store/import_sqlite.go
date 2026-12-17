@@ -35,7 +35,8 @@ import (
 )
 
 // convertedStoreDestination is where the fence of a converted SQLite store
-// says that it went. An older release prints it.
+// says that it went. An older release prints it, and this one knows by it that
+// the fence is its own.
 const convertedStoreDestination = "PostgreSQL, by a newer version of Mjolnir on this computer"
 
 // importSQLite copies the SQLite store at path into this database, which has
@@ -47,7 +48,7 @@ func (d *Database) importSQLite(ctx context.Context, path string, identity Store
 	if err != nil {
 		return err
 	}
-	if fence != nil {
+	if fence != nil && fence.Destination != convertedStoreDestination {
 		// It was moved to another computer.
 		return fence.Refusal(dataDirFrom(path))
 	}
@@ -82,6 +83,12 @@ func (d *Database) importSQLite(ctx context.Context, path string, identity Store
 	}
 	if _, err := transaction.Exec(ctx,
 		"UPDATE mj_metadata SET importing = false, imported_from = $1, imported_at = now(), updated_at = now()", conversion); err != nil {
+		return err
+	}
+	// First the fence, then the commit: from here on an older release could
+	// write records that would stay behind. If the commit does not happen, the
+	// next start converts the file again.
+	if err := fenceConvertedSQLite(path); err != nil {
 		return err
 	}
 	if err := transaction.Commit(ctx); err != nil {
@@ -160,23 +167,29 @@ func sqliteFence(path string) (*StoreFenceRecord, error) {
 	return readStoreFence(old)
 }
 
-// fenceConvertedSQLite stops older releases from writing a converted store,
-// and folds its write-ahead log into the file that is kept.
+// fenceConvertedSQLite stops older releases from writing a converted store.
 func fenceConvertedSQLite(path string) error {
-	fence, err := sqliteFence(path)
-	if err != nil || fence != nil {
-		return err
-	}
 	old, err := sqlitedb.Open(path)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", path, err)
 	}
 	defer old.Close()
-	if _, err := old.Exec(`INSERT INTO store_fence(singleton, destination, fenced_at, fenced_host, fenced_data_dir, note)
+	if _, err := old.Exec(`INSERT OR IGNORE INTO store_fence(singleton, destination, fenced_at, fenced_host, fenced_data_dir, note)
 		VALUES (1, ?, ?, ?, ?, NULL)`, convertedStoreDestination, time.Now().UTC().Format(time.RFC3339),
 		core.LocalHostName(), pathToBlob(dataDirFrom(path))); err != nil {
 		return fmt.Errorf("fence the converted store %s: %w", path, err)
 	}
+	return nil
+}
+
+// foldConvertedSQLite puts the write-ahead log of a converted store into the
+// file that is kept.
+func foldConvertedSQLite(path string) error {
+	old, err := sqlitedb.Open(path)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", path, err)
+	}
+	defer old.Close()
 	if _, err := old.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
 		return fmt.Errorf("fold the write-ahead log of %s into it: %w", path, err)
 	}
@@ -263,7 +276,8 @@ func (c *sqliteCopy) run() error {
 // nextSequence is the default of a column that mj_next_sequence numbers.
 var nextSequence = regexp.MustCompile(`^mj_next_sequence\('([^']+)'::text\)$`)
 
-// tables is every table that holds the old store's records.
+// tables is every table that holds the old store's records. The fence is not
+// one: it can only be the old file's own (importSQLite).
 func (c *sqliteCopy) tables() ([]copiedTable, error) {
 	rows, err := c.to.Query(c.ctx, `
 		SELECT t.relname::text, a.attname::text, a.atttypid, a.attidentity::text,
@@ -272,7 +286,7 @@ func (c *sqliteCopy) tables() ([]copiedTable, error) {
 			LEFT JOIN pg_attrdef d ON d.adrelid = t.oid AND d.adnum = a.attnum
 		WHERE t.relnamespace = current_schema()::regnamespace AND t.relkind = 'r'
 			AND a.attnum > 0 AND NOT a.attisdropped
-			AND t.relname NOT LIKE 'mj\_%' AND t.relname <> 'history_message_words'
+			AND t.relname NOT LIKE 'mj\_%' AND t.relname NOT IN ('history_message_words', 'store_fence')
 		ORDER BY t.relname, a.attnum`)
 	if err != nil {
 		return nil, err
@@ -333,6 +347,10 @@ func (c *sqliteCopy) copy(table copiedTable) error {
 	return err
 }
 
+// namesTranscriptItem is the columns that hold the identity of a transcript
+// item. SQLite takes one of any length.
+var namesTranscriptItem = map[string]bool{"stable_id": true, "item_key": true, "tool_stable_id": true}
+
 // copiedRows reads one SQLite table for COPY.
 type copiedRows struct {
 	copy   *sqliteCopy
@@ -360,6 +378,8 @@ func (r *copiedRows) Values() ([]any, error) {
 		}
 		if text, ok := value.(string); ok && r.table.name == "prompt_history" && column.name == "folded_text" {
 			value = foldPrompt(text)
+		} else if ok && namesTranscriptItem[column.name] {
+			value = core.TranscriptItemID(text)
 		}
 		r.values[i] = value
 	}

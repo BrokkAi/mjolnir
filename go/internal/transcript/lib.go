@@ -10,6 +10,8 @@
 // testing.Testing() where core needs it.
 package transcript
 
+import "github.com/BrokkAi/mjolnir/go/internal/core"
+
 // ToolItemID is the stable transcript item identity for a raw ACP tool call
 // ID.
-func ToolItemID(callID string) string { return "tool:" + callID }
+func ToolItemID(callID string) string { return core.TranscriptItemID("tool:" + callID) }

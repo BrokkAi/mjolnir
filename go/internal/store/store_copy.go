@@ -33,7 +33,8 @@ const storeCopyFormat = "mjolnir store copy 1\n"
 type storeCopyHeader struct {
 	// Revision is the schema revision the rows have.
 	Revision int64                 `json:"revision"`
-	StoreID  core.InstanceIdentity `json:"store_id"`
+	StoreID  string                `json:"store_id"`
+	Owner    core.InstanceIdentity `json:"owner"`
 	Tables   []storeCopyTable      `json:"tables"`
 }
 
@@ -71,7 +72,7 @@ func (d *Database) writeCopy(ctx context.Context, out io.Writer) error {
 	}
 	defer transaction.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck // it only read
 	var header storeCopyHeader
-	if err := transaction.QueryRow(ctx, "SELECT revision, store_id FROM mj_metadata").Scan(&header.Revision, &header.StoreID); err != nil {
+	if err := transaction.QueryRow(ctx, "SELECT revision, store_id, owner FROM mj_metadata").Scan(&header.Revision, &header.StoreID, &header.Owner); err != nil {
 		return fmt.Errorf("read the store's identity: %w", err)
 	}
 	if header.Tables, err = tablesToCopy(ctx, transaction); err != nil {
@@ -236,7 +237,7 @@ func openCopy(in io.Reader) (*storeCopy, error) {
 // hears percentages.
 func (d *Database) load(ctx context.Context, copied *storeCopy, instance string, finish func(pgx.Tx) error, progress func(percent int64)) error {
 	started, header := time.Now(), copied.header
-	identity := StoreIdentity{StoreID: header.StoreID, Instance: instance, Importing: true, revision: header.Revision}
+	identity := StoreIdentity{StoreID: header.StoreID, Owner: header.Owner, Instance: instance, Importing: true, revision: header.Revision}
 	if err := d.Migrate(ctx, identity); err != nil {
 		return err
 	}
@@ -257,12 +258,18 @@ func (d *Database) load(ctx context.Context, copied *storeCopy, instance string,
 	// Another process may have filled it since, or a store with another
 	// identity may be waiting here.
 	tag, err := transaction.Exec(ctx,
-		"UPDATE mj_metadata SET importing = false, updated_at = now() WHERE importing AND store_id = $1", string(header.StoreID))
+		"UPDATE mj_metadata SET importing = false, updated_at = now() WHERE importing AND store_id = $1", header.StoreID)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() != 1 {
 		return errors.New("the database to copy into holds another store")
+	}
+	// Whoever led a store here before did not lead this one, and must not
+	// write it.
+	if _, err := transaction.Exec(ctx,
+		"UPDATE mj_leases SET owner = '', epoch = epoch + 1 WHERE kind = 'store' AND id = 'leader'"); err != nil {
+		return err
 	}
 	if finish != nil {
 		if err := finish(transaction); err != nil {

@@ -146,12 +146,12 @@ func entryBaseID(entry *core.ChatEntry) string {
 		return core.MessageItemID(entry.IncomingMessage.Key)
 	case core.ChatRoleAgent:
 		if entry.MessageID != nil {
-			return "agent:" + *entry.MessageID
+			return core.TranscriptItemID("agent:" + *entry.MessageID)
 		}
 		return fmt.Sprintf("agent:%d", entry.StartSeq)
 	case core.ChatRoleThought:
 		if entry.MessageID != nil {
-			return "thought:" + *entry.MessageID
+			return core.TranscriptItemID("thought:" + *entry.MessageID)
 		}
 		return fmt.Sprintf("thought:%d", entry.StartSeq)
 	case core.ChatRoleTool:

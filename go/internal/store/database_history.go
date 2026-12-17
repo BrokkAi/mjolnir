@@ -120,7 +120,7 @@ type HistoryAction struct {
 }
 
 func HistoryItem(item *core.TranscriptItem) (HistoryMessage, error) {
-	m := HistoryMessage{Key: item.StableID, Position: item.Position, Created: &item.CreatedAtMs, Role: "assistant"}
+	m := HistoryMessage{Key: core.TranscriptItemID(item.StableID), Position: item.Position, Created: &item.CreatedAtMs, Role: "assistant"}
 	switch b := item.Body.(type) {
 	case core.TranscriptBodyUser:
 		m.Role = "user"

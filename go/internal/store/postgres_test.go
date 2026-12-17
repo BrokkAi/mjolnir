@@ -71,7 +71,7 @@ func queryStrings(t *testing.T, on querier, query string, args ...any) []string 
 func migratedStore(t *testing.T) (store.PostgresConfig, *sql.DB) {
 	t.Helper()
 	config := storetest.Config(t)
-	if err := storetest.Connect(t, config).Migrate(context.Background(), store.StoreIdentity{StoreID: "test-store"}); err != nil {
+	if err := storetest.Connect(t, config).Migrate(context.Background(), store.StoreIdentity{Owner: "test-store"}); err != nil {
 		t.Fatal(err)
 	}
 	return config, rawStore(t, config)
@@ -98,7 +98,7 @@ func TestConcurrentMigrationsCreateOneStore(t *testing.T) {
 	for i, database := range databases {
 		wait.Go(func() {
 			failures[i] = database.Migrate(context.Background(),
-				store.StoreIdentity{StoreID: core.InstanceIdentity(fmt.Sprintf("store-%d", i))})
+				store.StoreIdentity{Owner: core.InstanceIdentity(fmt.Sprintf("store-%d", i))})
 		})
 	}
 	wait.Wait()
@@ -110,7 +110,7 @@ func TestConcurrentMigrationsCreateOneStore(t *testing.T) {
 		t.Errorf("applied revisions = %q, want one", got)
 	}
 	owner := queryStrings(t, raw, "SELECT store_id FROM mj_metadata")
-	if err := databases[0].Migrate(context.Background(), store.StoreIdentity{StoreID: "latecomer"}); err != nil {
+	if err := databases[0].Migrate(context.Background(), store.StoreIdentity{Owner: "latecomer"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := queryStrings(t, raw, "SELECT store_id FROM mj_metadata"); len(got) != 1 || !slices.Equal(got, owner) {
@@ -124,14 +124,14 @@ func TestStoreFromNewerBuildIsUsedOnlyWhenItSaysSo(t *testing.T) {
 	ctx := context.Background()
 
 	mustExec(t, raw, "UPDATE mj_metadata SET revision = 1000")
-	if err := errors.Join(database.CheckSchema(ctx), database.Migrate(ctx, store.StoreIdentity{StoreID: "x"})); err != nil {
+	if err := errors.Join(database.CheckSchema(ctx), database.Migrate(ctx, store.StoreIdentity{Owner: "x"})); err != nil {
 		t.Errorf("a newer store that still admits this build: %v", err)
 	}
 
 	mustExec(t, raw, "UPDATE mj_metadata SET minimum_compatible_revision = 1000")
 	for name, err := range map[string]error{
 		"CheckSchema": database.CheckSchema(ctx),
-		"Migrate":     database.Migrate(ctx, store.StoreIdentity{StoreID: "x"}),
+		"Migrate":     database.Migrate(ctx, store.StoreIdentity{Owner: "x"}),
 	} {
 		var mismatch core.StoreSchemaMismatch
 		if !errors.As(err, &mismatch) || mismatch.Reason != (core.StoreSchemaMismatchReasonIncompatible{MinimumCompatible: 1000}) {
@@ -148,7 +148,7 @@ func TestMigrateRefusesSchemaHoldingSomethingElse(t *testing.T) {
 	raw := rawStore(t, config)
 	mustExec(t, raw, "CREATE SCHEMA "+config.Schema)
 	mustExec(t, raw, "CREATE TABLE payroll (id BIGINT)")
-	err := storetest.Connect(t, config).Migrate(context.Background(), store.StoreIdentity{StoreID: "test-store"})
+	err := storetest.Connect(t, config).Migrate(context.Background(), store.StoreIdentity{Owner: "test-store"})
 	var foreign store.ForeignPostgresSchema
 	if !errors.As(err, &foreign) {
 		t.Fatalf("Migrate = %v, want ForeignPostgresSchema", err)
@@ -198,7 +198,7 @@ func TestWhatAnAdministratorIsAskedToRunIsEnough(t *testing.T) {
 				t.Fatalf("after %s: %v", needed.Statements, err)
 			}
 			limited := storetest.Connect(t, store.PostgresConfig{URL: target.URL, Schema: config.Schema})
-			if err := limited.Migrate(context.Background(), store.StoreIdentity{StoreID: "test-store"}); err != nil {
+			if err := limited.Migrate(context.Background(), store.StoreIdentity{Owner: "test-store"}); err != nil {
 				t.Fatalf("after %s: %v", needed.Statements, err)
 			}
 		})

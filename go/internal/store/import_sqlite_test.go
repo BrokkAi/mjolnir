@@ -3,6 +3,7 @@ package store_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/store/sqliteimport"
+	"github.com/BrokkAi/mjolnir/go/internal/store/storetest"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // seedSQLiteStore makes the store of an earlier release, with the kinds of
@@ -43,6 +46,9 @@ func seedSQLiteStore(t *testing.T, path string) {
 	// What a harness printed: a NUL, and bytes that are not UTF-8.
 	exec("INSERT INTO history_sessions(session_id,source,harness,tool,title) VALUES('first','mjolnir','codex','codex','t')")
 	exec("INSERT INTO history_messages(id,session_id,item_key,sort_pos,role,text) VALUES(40,'first','1',1,'user',CAST(x'6869006a756d70696e6720ff' AS TEXT))")
+	// A provider that keeps its state in the IDs of its tool calls.
+	exec(`INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json,item_kind,settled,update_ordinal)
+		VALUES('first',?,1,1,1,'{}','tool',1,1)`, "tool:"+longCallID())
 	// Numbers given out and deleted again are not given out twice.
 	exec("INSERT INTO api_events(seq,session_id,recorded_at_ms,body) VALUES(3,'first',1,'{}'),(90,'first',1,'{}')")
 	exec("DELETE FROM api_events WHERE seq=90")
@@ -51,9 +57,32 @@ func seedSQLiteStore(t *testing.T, path string) {
 	exec("INSERT INTO session_notices(command_id,session_id,text,created_at_ms) VALUES('lost','nobody','orphan',1)")
 }
 
+// longCallID is longer than an index entry can be, and does not compress.
+func longCallID() string {
+	var id strings.Builder
+	for i := range 100 {
+		fmt.Fprintf(&id, "%x", sha256.Sum256([]byte{byte(i)}))
+	}
+	return id.String()
+}
+
 func convert(t *testing.T, ctx context.Context, path string) (*store.Owned, error) {
 	t.Helper()
 	return store.TakeStoreAt(ctx, path, func(l10n.Message) {})
+}
+
+func sqliteStoreFence(t *testing.T, path string) *store.StoreFenceRecord {
+	t.Helper()
+	old, err := sqlitedb.OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	fence, err := store.ReadStoreFence(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fence
 }
 
 func TestASQLiteStoreConvertsWholeOrNotAtAll(t *testing.T) {
@@ -76,6 +105,26 @@ func TestASQLiteStoreConvertsWholeOrNotAtAll(t *testing.T) {
 	}
 	if _, err := store.OpenConnection(path); err == nil {
 		t.Fatal("a half-converted store opened")
+	}
+	// An old release may go on with the file until the conversion is certain.
+	if fence := sqliteStoreFence(t, path); fence != nil {
+		t.Fatalf("the stopped conversion fenced the old file: %+v", fence)
+	}
+
+	// Stopped just before it commits, it has fenced the old file, and is made
+	// again.
+	unused := storetest.Connect(t, store.PostgresConfig{URL: os.Getenv("MJ_TEST_DATABASE_URL"), Schema: store.TestSchema(directory)})
+	raw := rawStore(t, store.PostgresConfig{URL: os.Getenv("MJ_TEST_DATABASE_URL"), Schema: unused.Schema()})
+	mustExec(t, raw, `CREATE FUNCTION refuse_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE 'no commit'; END $$`)
+	mustExec(t, raw, `CREATE CONSTRAINT TRIGGER refuse_commit AFTER UPDATE ON mj_metadata DEFERRABLE INITIALLY DEFERRED
+		FOR EACH ROW EXECUTE FUNCTION refuse_commit()`)
+	if owned, err := convert(t, context.Background(), path); err == nil {
+		owned.Release()
+		t.Fatal("a conversion that did not commit reported success")
+	}
+	mustExec(t, raw, "DROP FUNCTION refuse_commit CASCADE")
+	if fence := sqliteStoreFence(t, path); fence == nil {
+		t.Fatal("the old file could still be written when the conversion committed")
 	}
 
 	owned, err := convert(t, context.Background(), path)
@@ -127,16 +176,22 @@ next prompt 8
 		t.Fatalf("converted store:\n%s\nwant:\n%s", got.String(), want)
 	}
 
+	// What the harness says of that tool call now still finds it.
+	var position int64
+	if err := database.QueryRow("SELECT position FROM materialized_transcript_items WHERE stable_id=$1",
+		transcript.ToolItemID(longCallID())).Scan(&position); err != nil || position != 1 {
+		t.Errorf("the tool call with a long ID: position %d, %v", position, err)
+	}
+
 	// The old file is kept, and an old release refuses it.
+	if fence := sqliteStoreFence(t, path); fence == nil {
+		t.Fatal("the converted file is not fenced")
+	}
 	old, err := sqlitedb.OpenReadOnly(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer old.Close()
-	fence, err := store.ReadStoreFence(old)
-	if err != nil || fence == nil {
-		t.Fatalf("fence of the converted file = %v, %v", fence, err)
-	}
 	var sessions int
 	if err := old.QueryRow("SELECT count(*) FROM sessions").Scan(&sessions); err != nil || sessions != 2 {
 		t.Fatalf("the kept file has %d sessions, %v", sessions, err)
@@ -174,9 +229,23 @@ func TestADataDirectoryRefusesAnotherStoresDatabase(t *testing.T) {
 	}
 	owned.Release()
 
-	// Files of one store with the database of another do not start.
-	record := core.DataLayoutAt(first).StoreRecord()
-	if err := os.WriteFile(record, []byte(`{"store_id":"somebody-else","schema":"mj","private":false}`), 0o600); err != nil {
+	// Files of one store with the database of another do not start, though
+	// both have the instance name that two computers gave them.
+	second := t.TempDir()
+	if err := os.WriteFile(core.DataLayoutAt(second).InstanceIdentity(), []byte(identity), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other, err := convert(t, context.Background(), core.DataLayoutAt(second).Database())
+	if err != nil || other.Identity() != identity {
+		t.Fatalf("a second store of one name = %v, %v; want %s", other, err, identity)
+	}
+	other.Release()
+	record, err := os.ReadFile(core.DataLayoutAt(second).StoreRecord())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pointed := strings.Replace(string(record), store.TestSchema(second), store.TestSchema(first), 1)
+	if err := os.WriteFile(layout.StoreRecord(), []byte(pointed), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, err = convert(t, context.Background(), path)

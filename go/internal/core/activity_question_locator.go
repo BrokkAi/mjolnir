@@ -54,7 +54,7 @@ func TranscriptStableID(id string) (string, bool) {
 		}
 		return id, true
 	}
-	return "agent:" + id, true
+	return TranscriptItemID("agent:" + id), true
 }
 
 func clip(text string, budget int) string {

@@ -77,8 +77,8 @@ func PrepareMigratedStore(ctx context.Context, location string, progress func(l1
 	if err != nil {
 		return err
 	}
-	found, importing, err := database.storedIdentity(ctx)
-	if err != nil || found == "" || importing {
+	found, err := database.storedStore(ctx)
+	if err != nil || found == nil || found.importing {
 		return err
 	}
 	fence, err := readStoreFenceAt(location)
@@ -90,7 +90,7 @@ func PrepareMigratedStore(ctx context.Context, location string, progress func(l1
 	if err != nil || presence == PresenceReady {
 		return err
 	}
-	return WrongStore{DataDir: dataDirFrom(location), Found: found}
+	return WrongStore{DataDir: dataDirFrom(location), Found: found.id}
 }
 
 // FindMigratedStore is what location holds of the store that was fenced as
@@ -103,8 +103,8 @@ func FindMigratedStore(ctx context.Context, location string, expected *StoreFenc
 	if err != nil {
 		return MigratedStoreAbsent, err
 	}
-	found, importing, err := database.storedIdentity(ctx)
-	if err != nil || found == "" || importing {
+	found, err := database.storedStore(ctx)
+	if err != nil || found == nil || found.importing {
 		return MigratedStoreAbsent, err
 	}
 	fence, err := readStoreFenceAt(location)
@@ -138,7 +138,7 @@ func LoadMigratedStore(ctx context.Context, location string, in io.Reader, expec
 	}
 	// What an attempt that failed left may be from another source.
 	if _, err := database.pool.ExecContext(ctx,
-		"UPDATE mj_metadata SET store_id = $1 WHERE importing", string(copied.header.StoreID)); err != nil && !postgresErrorIs(err, "42P01") {
+		"UPDATE mj_metadata SET store_id = $1, owner = $2 WHERE importing", copied.header.StoreID, string(copied.header.Owner)); err != nil && !postgresErrorIs(err, "42P01") {
 		return err
 	}
 	instance, _ := core.InstanceName()
@@ -159,7 +159,7 @@ func LoadMigratedStore(ctx context.Context, location string, in io.Reader, expec
 }
 
 // DiscardMigratedStore forgets the store that an earlier attempt loaded at
-// location and never activated. The next load replaces its records.
+// location and never activated. The database holds no store after it.
 func DiscardMigratedStore(ctx context.Context, location string, expected *StoreFenceRecord) error {
 	found, err := FindMigratedStore(ctx, location, expected)
 	if err != nil {
@@ -176,11 +176,29 @@ func DiscardMigratedStore(ctx context.Context, location string, expected *StoreF
 	if err != nil {
 		return err
 	}
-	if _, err := database.pool.ExecContext(ctx, "UPDATE mj_metadata SET importing = true, updated_at = now()"); err != nil {
-		return err
+	if err := database.dropStore(ctx); err != nil {
+		return fmt.Errorf("remove the store of the earlier migration: %w", err)
 	}
 	if err := os.Remove(core.DataLayoutAt(dataDirFrom(location)).StoreRecord()); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil
+}
+
+// dropStore removes everything the store's migrations made. The schema itself
+// stays: an administrator may have made it for a role that cannot.
+func (d *Database) dropStore(ctx context.Context) error {
+	_, err := d.pool.ExecContext(ctx, `DO $$
+DECLARE made text;
+BEGIN
+	FOR made IN SELECT oid::regclass::text FROM pg_class
+			WHERE relnamespace = current_schema()::regnamespace AND relkind = 'r' LOOP
+		EXECUTE 'DROP TABLE ' || made || ' CASCADE';
+	END LOOP;
+	FOR made IN SELECT oid::regprocedure::text FROM pg_proc
+			WHERE pronamespace = current_schema()::regnamespace LOOP
+		EXECUTE 'DROP ROUTINE ' || made || ' CASCADE';
+	END LOOP;
+END $$`)
+	return err
 }

@@ -24,9 +24,9 @@ import (
 // storeRecord is store.json. It holds no address and no password: those are
 // the configuration's.
 type storeRecord struct {
-	// StoreID is mj_metadata.store_id, and the directory's instance-identity.
-	StoreID core.InstanceIdentity `json:"store_id"`
-	Schema  string                `json:"schema"`
+	// StoreID is mj_metadata.store_id.
+	StoreID string `json:"store_id"`
+	Schema  string `json:"schema"`
 	// Private is whether the store is in Mjolnir's own server.
 	Private bool `json:"private"`
 }
@@ -45,7 +45,7 @@ func readStoreRecord(directory string) (*storeRecord, error) {
 	if err := json.Unmarshal(body, &record); err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
-	if err := core.ValidateID("store identity", string(record.StoreID)); err != nil {
+	if err := core.ValidateID("store identity", record.StoreID); err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	return &record, nil
@@ -106,7 +106,7 @@ type WrongStore struct {
 	// Wanted is the directory's store, and Found the database's. Wanted is
 	// empty for a directory whose own records are not in PostgreSQL yet, and
 	// Found for a database without a store.
-	Wanted, Found core.InstanceIdentity
+	Wanted, Found string
 }
 
 func (e WrongStore) Error() string { return e.Words().English() }
@@ -120,33 +120,47 @@ func (e WrongStore) Words() l10n.Message {
 			"`mj database move` moves them to another one.", e.DataDir)
 	case e.Wanted == "":
 		return l10n.Msg("The configured PostgreSQL database already holds the sessions of another Mjolnir (%s), "+
-			"and %s has sessions of its own. Choose an empty database for it.", string(e.Found), e.DataDir)
+			"and %s has sessions of its own. Choose an empty database for it.", e.Found, e.DataDir)
 	}
 	return l10n.Msg("The configured PostgreSQL database holds the sessions of another Mjolnir (%s), not those of %s (%s). "+
 		"Set [database] in config.toml, or MJ_DATABASE_URL, back to the database it used before.",
-		string(e.Found), e.DataDir, string(e.Wanted))
+		e.Found, e.DataDir, e.Wanted)
 }
 
-// storedIdentity is the identity of the store in the database and whether it
-// still waits for an import, or "" when there is no store.
-func (d *Database) storedIdentity(ctx context.Context) (identity core.InstanceIdentity, importing bool, err error) {
-	err = d.pool.QueryRowContext(ctx, "SELECT store_id, importing FROM mj_metadata").Scan(&identity, &importing)
+// storedStore is what a database says of the store in it.
+type storedStore struct {
+	id string
+	// owner is the ownership identity of the store's workers. Another store
+	// can have the same one.
+	owner core.InstanceIdentity
+	// importing is a store that still waits for its records.
+	importing bool
+}
+
+// storedStore is the store in the database, nil when there is none.
+func (d *Database) storedStore(ctx context.Context) (*storedStore, error) {
+	var found storedStore
+	err := d.pool.QueryRowContext(ctx, "SELECT store_id, owner, importing FROM mj_metadata").
+		Scan(&found.id, &found.owner, &found.importing)
 	switch {
 	case postgresErrorIs(err, "42P01"), errors.Is(err, sql.ErrNoRows):
 		// Migrate says what is wrong with a store that has no row.
-		return "", false, nil
+		return nil, nil
 	case err != nil:
-		return "", false, fmt.Errorf("read the store's identity: %w", err)
+		return nil, fmt.Errorf("read the store's identity: %w", err)
 	}
-	return identity, importing, nil
+	return &found, nil
 }
 
 // refuseOther refuses a database whose store, if any, is not directory's.
-func (r *storeRecord) refuseOther(directory string, found core.InstanceIdentity) error {
-	if r == nil || r.StoreID == found {
+func (r *storeRecord) refuseOther(directory string, found *storedStore) error {
+	switch {
+	case r == nil || found != nil && found.id == r.StoreID:
 		return nil
+	case found == nil:
+		return WrongStore{DataDir: directory, Wanted: r.StoreID}
 	}
-	return WrongStore{DataDir: directory, Wanted: r.StoreID, Found: found}
+	return WrongStore{DataDir: directory, Wanted: r.StoreID, Found: found.id}
 }
 
 // establish makes the database the store of directory: it creates or migrates
@@ -162,7 +176,7 @@ func (d *Database) establish(ctx context.Context, directory string, progress fun
 	if err != nil {
 		return "", err
 	}
-	found, importing, err := d.storedIdentity(ctx)
+	found, err := d.storedStore(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -172,34 +186,34 @@ func (d *Database) establish(ctx context.Context, directory string, progress fun
 			return "", err
 		}
 		if presence == PresenceOld {
-			return d.establishConverted(ctx, directory, instance, found, importing, progress)
+			return d.establishConverted(ctx, directory, instance, found, progress)
 		}
 	}
 	var identity core.InstanceIdentity
 	switch {
-	case record == nil && found == "":
+	case record == nil && found == nil:
 		if identity, err = core.EnsureInstanceIdentityAt(instance, directory); err != nil {
 			return "", err
 		}
-	case record == nil && importing && d.private != nil:
+	case record == nil && found.importing && d.private != nil:
 		if identity, err = d.reclaim(ctx, directory, instance); err != nil {
 			return "", err
 		}
 	case record == nil:
-		identity = found
-		if err := core.AdoptInstanceIdentityAt(directory, found); err != nil {
+		identity = found.owner
+		if err := core.AdoptInstanceIdentityAt(directory, identity); err != nil {
 			return "", err
 		}
 	default:
 		if err := record.refuseOther(directory, found); err != nil {
 			return "", err
 		}
-		identity = found
+		identity = found.owner
 	}
-	if err := d.Migrate(ctx, StoreIdentity{StoreID: identity, Instance: instance}); err != nil {
+	if err := d.Migrate(ctx, StoreIdentity{Owner: identity, Instance: instance}); err != nil {
 		return "", err
 	}
-	return identity, d.record(directory, record, identity)
+	return identity, d.record(ctx, directory, record)
 }
 
 // reclaim makes a new store for directory out of one in its private server that
@@ -210,7 +224,8 @@ func (d *Database) reclaim(ctx context.Context, directory, instance string) (cor
 	if err != nil {
 		return "", err
 	}
-	result, err := d.pool.ExecContext(ctx, `UPDATE mj_metadata SET store_id = $1, instance_name = $2, importing = false, updated_at = now()
+	result, err := d.pool.ExecContext(ctx, `UPDATE mj_metadata
+		SET store_id = gen_random_uuid()::text, owner = $1, instance_name = $2, importing = false, updated_at = now()
 		WHERE importing AND NOT EXISTS (SELECT 1 FROM sessions)`, string(identity), instance)
 	if err != nil {
 		return "", err
@@ -222,7 +237,7 @@ func (d *Database) reclaim(ctx context.Context, directory, instance string) (cor
 }
 
 // establishConverted is establish for a directory with a SQLite store.
-func (d *Database) establishConverted(ctx context.Context, directory, instance string, found core.InstanceIdentity, importing bool, progress func(l10n.Message)) (core.InstanceIdentity, error) {
+func (d *Database) establishConverted(ctx context.Context, directory, instance string, found *storedStore, progress func(l10n.Message)) (core.InstanceIdentity, error) {
 	if progress == nil {
 		return "", core.StoreSchemaMismatch{Supported: postgresRevision, Reason: core.StoreSchemaMismatchReasonNeedsMigration{}}
 	}
@@ -230,33 +245,40 @@ func (d *Database) establishConverted(ctx context.Context, directory, instance s
 	if err != nil {
 		return "", err
 	}
-	if found != "" && found != identity {
-		return "", WrongStore{DataDir: directory, Found: found}
+	if found != nil && found.owner != identity {
+		return "", WrongStore{DataDir: directory, Found: found.id}
 	}
 	old := core.DataLayoutAt(directory).Database()
-	if found == "" || importing {
-		if err := d.importSQLite(ctx, old, StoreIdentity{StoreID: identity, Instance: instance, Importing: true}, progress); err != nil {
+	if found == nil || found.importing {
+		if err := d.importSQLite(ctx, old, StoreIdentity{Owner: identity, Instance: instance, Importing: true}, progress); err != nil {
 			return "", fmt.Errorf("convert the store %s to PostgreSQL: %w", old, err)
 		}
 	} else if same, err := d.importedFrom(ctx, old); err != nil {
 		return "", err
 	} else if !same {
 		// Two computers can use one instance name, which is the identity.
-		return "", WrongStore{DataDir: directory, Found: found}
+		return "", WrongStore{DataDir: directory, Found: found.id}
 	}
 	// The conversion committed, now or before a crash.
-	if err := d.Migrate(ctx, StoreIdentity{StoreID: identity, Instance: instance}); err != nil {
+	if err := d.Migrate(ctx, StoreIdentity{Owner: identity, Instance: instance}); err != nil {
 		return "", err
 	}
-	if err := fenceConvertedSQLite(old); err != nil {
+	if err := foldConvertedSQLite(old); err != nil {
 		return "", err
 	}
-	return identity, d.record(directory, nil, identity)
+	return identity, d.record(ctx, directory, nil)
 }
 
 // record writes store.json unless it says the same already.
-func (d *Database) record(directory string, existing *storeRecord, identity core.InstanceIdentity) error {
-	record := storeRecord{StoreID: identity, Schema: d.schema, Private: d.private != nil}
+func (d *Database) record(ctx context.Context, directory string, existing *storeRecord) error {
+	found, err := d.storedStore(ctx)
+	if err != nil {
+		return err
+	}
+	if found == nil {
+		return errors.New("the store that was to be recorded is gone")
+	}
+	record := storeRecord{StoreID: found.id, Schema: d.schema, Private: d.private != nil}
 	if existing != nil && *existing == record {
 		return nil
 	}

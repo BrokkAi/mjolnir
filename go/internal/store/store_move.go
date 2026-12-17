@@ -3,7 +3,6 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -54,7 +53,13 @@ type Move struct {
 // CheckMoveTarget makes sure that the server of target answers and can hold a
 // store. It changes nothing.
 func CheckMoveTarget(ctx context.Context, target MoveTarget) (err error) {
-	database, err := OpenDatabase(ctx, PostgresConfig{URL: target.URL, Schema: cmp.Or(target.Schema, schemaAt(locationKey(DatabasePath())))})
+	schema := target.Schema
+	if schema == "" {
+		if schema, err = usualSchema(DatabasePath()); err != nil {
+			return err
+		}
+	}
+	database, err := OpenDatabase(ctx, PostgresConfig{URL: target.URL, Schema: schema})
 	if err != nil {
 		return err
 	}
@@ -105,22 +110,26 @@ func (o *Owned) CopyTo(ctx context.Context, target MoveTarget, progress func(l10
 		}
 	}()
 	move.Address = move.to.address()
+	here, err := from.storedStore(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if move.leadership, err = move.to.lead(ctx, nil); err != nil {
 		// Two addresses can name one database.
-		if same, sameErr := o.isIn(ctx, move.to); sameErr == nil && same {
+		if same, sameErr := o.isIn(ctx, move.to, here.id); sameErr == nil && same {
 			move.Already, err = true, nil
 			return move, nil
 		}
 		return nil, err
 	}
-	found, importing, err := move.to.storedIdentity(ctx)
+	found, err := move.to.storedStore(ctx)
 	if err != nil {
 		return nil, err
 	}
 	switch {
-	case found == "" || found == o.identity && importing:
-	case found != o.identity:
-		return nil, WrongStore{DataDir: directory, Found: found}
+	case found == nil || found.id == here.id && found.importing:
+	case found.id != here.id:
+		return nil, WrongStore{DataDir: directory, Found: found.id}
 	default:
 		if err := move.to.emptyForCopy(ctx); err != nil {
 			return nil, err
@@ -148,7 +157,9 @@ func openTarget(ctx context.Context, location string, target MoveTarget, progres
 		config.Schema = privateSchema()
 	}
 	if config.Schema == "" {
-		config.Schema = schemaAt(locationKey(location))
+		if config.Schema, err = usualSchema(location); err != nil {
+			return nil, err
+		}
 	}
 	database, err := OpenDatabase(ctx, config)
 	if err != nil {
@@ -159,16 +170,15 @@ func openTarget(ctx context.Context, location string, target MoveTarget, progres
 }
 
 // isIn reports whether database is the one this process runs the store in.
-func (o *Owned) isIn(ctx context.Context, database *Database) (bool, error) {
-	found, _, err := database.storedIdentity(ctx)
-	if err != nil || found != o.identity {
-		return false, err
+func (o *Owned) isIn(ctx context.Context, database *Database, storeID string) (bool, error) {
+	var same bool
+	err := database.pool.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM mj_metadata, mj_leases
+		WHERE store_id = $1 AND kind = 'store' AND id = 'leader' AND mj_leases.owner = $2 AND epoch = $3)`,
+		storeID, leaderName(), o.leadership.epoch).Scan(&same)
+	if postgresErrorIs(err, "42P01") {
+		return false, nil
 	}
-	var owner string
-	var epoch int64
-	err = database.pool.QueryRowContext(ctx,
-		"SELECT owner, epoch FROM mj_leases WHERE kind = 'store' AND id = 'leader'").Scan(&owner, &epoch)
-	return owner == leaderName() && epoch == o.leadership.epoch, err
+	return same, err
 }
 
 // emptyForCopy makes the store in the database one that waits for records,
@@ -186,7 +196,7 @@ func (d *Database) emptyForCopy(ctx context.Context) error {
 	// has led it.
 	var spare bool
 	if err := d.pool.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM store_fence)
-		OR NOT EXISTS (SELECT 1 FROM mj_leases WHERE kind = 'store' AND id = 'leader')`).Scan(&spare); err != nil {
+		OR NOT EXISTS (SELECT 1 FROM mj_leases WHERE kind = 'store' AND id = 'leader' AND owner <> '')`).Scan(&spare); err != nil {
 		return err
 	}
 	if !spare {
@@ -234,7 +244,7 @@ func (m *Move) Finish(configure func() error) error {
 		return configure()
 	}
 	directory := dataDirFrom(m.from.database.location)
-	record := func() error { return m.to.record(directory, nil, m.from.identity) }
+	record := func() error { return m.to.record(context.Background(), directory, nil) }
 	// A directory without a configured server uses the private one only if
 	// its record says so, and a record that says so is no hindrance to a
 	// configured one.
@@ -333,7 +343,7 @@ type DatabaseStatus struct {
 	Version string
 	// Revision is the store's schema revision, 0 when there is no store yet.
 	Revision int64
-	StoreID  core.InstanceIdentity
+	StoreID  string
 	// Bytes is how much the store takes on the server.
 	Bytes int64
 	// Connections is how many the server has open, for everybody, and
@@ -377,10 +387,14 @@ func ReadDatabaseStatus(ctx context.Context) (DatabaseStatus, error) {
 	if err != nil {
 		return status, err
 	}
-	if status.StoreID, _, err = database.storedIdentity(ctx); err != nil {
+	stored, err := database.storedStore(ctx)
+	if err != nil {
 		return status, err
 	}
-	if err := record.refuseOther(dataDirFrom(location), status.StoreID); err != nil {
+	if stored != nil {
+		status.StoreID = stored.id
+	}
+	if err := record.refuseOther(dataDirFrom(location), stored); err != nil {
 		return status, err
 	}
 	state, found, err := database.readRevision(ctx, database.pool)

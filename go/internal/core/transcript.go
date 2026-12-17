@@ -55,6 +55,23 @@ const TurnInterruptedItemPrefix = "system:turn-interrupted:"
 const HarnessTurnText = "Agent continued on its own"
 const HarnessTurnItemPrefix = "harness-turn:"
 
+// longestTranscriptItemID is how long an item's identity can be. Some
+// providers put kilobytes of their own state into the IDs of tool calls and
+// messages, and the store's index takes no entry over 2704 bytes.
+const longestTranscriptItemID = 1024
+
+// TranscriptItemID is the identity of the item that a harness's own ID names,
+// behind the prefix of its kind. Every identity made from such an ID comes
+// from here, and one that comes from an older record goes through it: an ID
+// that is too long keeps its beginning, and a digest of all of it.
+func TranscriptItemID(id string) string {
+	if len(id) <= longestTranscriptItemID {
+		return id
+	}
+	digest := sha256.Sum256([]byte(id))
+	return id[:agentFloorCharBoundary(id, 64)] + "~" + LowerHex(digest[:])
+}
+
 const UserShellItemPrefix = "shell:"
 const ClearContextQueuedItemPrefix = "clear-queued:"
 

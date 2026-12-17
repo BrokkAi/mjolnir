@@ -42,7 +42,12 @@ $$;
 -- The store's own records: which store this is, and which builds may use it.
 CREATE TABLE mj_metadata (
     singleton BIGINT PRIMARY KEY CHECK(singleton = 1),
+    -- Which store this is. No two stores have the same one, and a copy of a
+    -- store has the original's.
     store_id TEXT COLLATE "C" NOT NULL CHECK(length(store_id) > 0),
+    -- What the store's workers are stamped with. Two stores can have the same
+    -- one: it can be the instance's name.
+    owner TEXT COLLATE "C" NOT NULL CHECK(length(owner) > 0),
     instance_name TEXT COLLATE "C" NOT NULL,
     revision BIGINT NOT NULL CHECK(revision > 0),
     minimum_compatible_revision BIGINT NOT NULL
