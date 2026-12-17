@@ -373,3 +373,41 @@ func TestUtilMcpShutdownJoinsPersistentMonitorProcessGroups(t *testing.T) {
 		t.Fatalf("the monitor's process group %d outlived Shutdown: %v", group, err)
 	}
 }
+
+// Shutdown joins a monitor whose output delivery already passed its
+// cancellation check, so the worker can close the relay right after it.
+func TestUtilMcpShutdownWaitsForAnOutputDeliveryInFlight(t *testing.T) {
+	root := core.ShortTempDir(t)
+	relay := utilMCPTestRelay(t, root)
+	t.Cleanup(relay.Close)
+	guard := utilMCPTestService(t, root, relay, newDispatchWakeChannel())
+	defer guard.Shutdown()
+	gate := &utilMCPMonitorGate{reached: make(chan struct{}), release: make(chan struct{})}
+	guard.service.monitorBeforeOutputMu.Lock()
+	guard.service.monitorBeforeOutput = gate
+	guard.service.monitorBeforeOutputMu.Unlock()
+	utilMCPTestRPC(t, filepath.Join(root, UtilMCPSocket), "monitor", map[string]any{"description": "output", "command": "echo line; sleep 30"})
+	select {
+	case <-gate.reached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the monitor's output never reached its delivery")
+	}
+	stopped := make(chan struct{})
+	go func() {
+		guard.Shutdown()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+		t.Fatal("Shutdown returned while a monitor was still delivering output")
+	case <-time.After(500 * time.Millisecond):
+	}
+	close(gate.release)
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Shutdown did not finish after the delivery")
+	}
+	// A delivery still running would now write to a closed relay and panic.
+	relay.Close()
+}
