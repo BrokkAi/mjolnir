@@ -314,7 +314,22 @@ func TakeStoreAt(ctx context.Context, location string, progress func(l10n.Messag
 	if err := leadership.begin(ctx); err != nil {
 		return nil, err
 	}
-	return &Owned{database: database, leadership: leadership, identity: identity}, nil
+	owned = &Owned{database: database, leadership: leadership, identity: identity}
+	if database.private == nil || progress == nil {
+		return owned, nil
+	}
+	upgraded, err := owned.upgradeServer(ctx, progress)
+	if err != nil {
+		return nil, err
+	}
+	if upgraded {
+		leadership.release()
+		if err := forget(location, database); err != nil {
+			slog.Warn("could not stop the replaced PostgreSQL server", "error", err)
+		}
+		return TakeStoreAt(ctx, location, progress)
+	}
+	return owned, nil
 }
 
 // Identity is what the store's workers are stamped with.

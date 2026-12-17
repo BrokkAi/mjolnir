@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"golang.org/x/sys/windows"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -71,3 +73,16 @@ func (s *Server) launch(ctx context.Context, log string) error {
 const launchGrace = 60 * time.Second
 
 func programOf(context.Context, int) (string, bool) { return "", false }
+
+// freeSpace is how many bytes this user can still write in directory.
+func freeSpace(directory string) (uint64, error) {
+	path, err := windows.UTF16PtrFromString(directory)
+	if err != nil {
+		return 0, err
+	}
+	var free uint64
+	if err := windows.GetDiskFreeSpaceEx(path, &free, nil, nil); err != nil {
+		return 0, fmt.Errorf("ask how much space is free in %s: %w", directory, err)
+	}
+	return free, nil
+}

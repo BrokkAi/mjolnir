@@ -33,9 +33,20 @@ import (
 //go:embed assets/postgres/runtime.json
 var postgresRuntimeJSON []byte
 
+// postgresManifest is the pinned releases, the newest first: one for each
+// major version that a private server may still have.
 type postgresManifest struct {
+	Releases []postgresRelease `json:"releases"`
+}
+
+type postgresRelease struct {
 	Version   string                    `json:"version"`
 	Platforms map[string]speechDownload `json:"platforms"`
+}
+
+func (r *postgresRelease) major() (int, error) {
+	major, _, _ := strings.Cut(r.Version, ".")
+	return strconv.Atoi(major)
 }
 
 // PostgresPrograms is the directory of one PostgreSQL release's programs.
@@ -66,56 +77,66 @@ func postgresProgramFile(name string) string {
 	return name
 }
 
-func pinnedPostgresManifest() (postgresManifest, error) {
+// pinnedPostgresRelease is the pinned release of a major version, or the
+// newest one for 0; nil when none is pinned.
+func pinnedPostgresRelease(major int) (*postgresRelease, error) {
 	var manifest postgresManifest
 	if err := json.Unmarshal(postgresRuntimeJSON, &manifest); err != nil {
-		return manifest, fmt.Errorf("read the pinned PostgreSQL manifest: %w", err)
+		return nil, fmt.Errorf("read the pinned PostgreSQL releases: %w", err)
 	}
-	for _, download := range manifest.Platforms {
-		if err := ValidateSHA256(download.Sha256); err != nil {
-			return manifest, err
+	for index := range manifest.Releases {
+		release := &manifest.Releases[index]
+		for _, download := range release.Platforms {
+			if err := ValidateSHA256(download.Sha256); err != nil {
+				return nil, err
+			}
+		}
+		pinned, err := release.major()
+		if err != nil {
+			return nil, fmt.Errorf("read the pinned PostgreSQL releases: %w", err)
+		}
+		if major == 0 || major == pinned {
+			return release, nil
 		}
 	}
-	return manifest, nil
-}
-
-// PinnedPostgresMajor is the PostgreSQL major version a new private server
-// gets.
-func PinnedPostgresMajor() (int, error) {
-	manifest, err := pinnedPostgresManifest()
-	if err != nil {
-		return 0, err
-	}
-	major, _, _ := strings.Cut(manifest.Version, ".")
-	return strconv.Atoi(major)
+	return nil, nil
 }
 
 // EnsurePostgresPrograms is the programs of the given major version. The
 // pinned release is downloaded the first time, and progress hears of it; a
 // computer its build does not run on uses the programs its own packages
-// installed, and so does another major version. major 0 is whichever of the
-// two a new server can have.
+// installed, and so does a major version that is not pinned. major 0 is
+// whichever a new server gets.
 func EnsurePostgresPrograms(ctx context.Context, environment map[string]string, major int, progress func(l10n.Message)) (*PostgresPrograms, error) {
-	manifest, err := pinnedPostgresManifest()
+	release, err := pinnedPostgresRelease(major)
 	if err != nil {
 		return nil, err
 	}
-	pinned, err := PinnedPostgresMajor()
-	if err != nil {
-		return nil, err
-	}
-	if major == 0 || major == pinned {
-		programs, err := manifest.ensure(ctx, environment, pinned, progress)
+	if release != nil {
+		unusable, err := release.unusableMark(environment)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := os.Stat(unusable); err == nil {
+			// Without the system's programs it is tried again: the system may
+			// be newer than it was.
+			if installed := SystemPostgresPrograms(ctx, environment, major); installed != nil {
+				return installed, nil
+			}
+		}
+		programs, err := release.ensure(ctx, environment, progress)
 		if err == nil || !errors.Is(err, errPostgresDoesNotRun) {
 			return programs, err
 		}
-		if installed := SystemPostgresPrograms(ctx, environment, major); installed != nil {
-			return installed, nil
+		if err := os.WriteFile(unusable, nil, 0o600); err != nil {
+			slog.Warn("could not note that the pinned PostgreSQL build does not run here; the next start downloads it again", "error", err)
 		}
-		return nil, err
 	}
 	if installed := SystemPostgresPrograms(ctx, environment, major); installed != nil {
 		return installed, nil
+	}
+	if release != nil {
+		return nil, errPostgresDoesNotRun
 	}
 	return nil, l10n.NewError("The private database was made with PostgreSQL %d, and its programs are not on this computer. Install the PostgreSQL %d server package, then start Mjolnir again.", major, major)
 }
@@ -124,8 +145,19 @@ func EnsurePostgresPrograms(ctx context.Context, environment map[string]string, 
 // processor, or a C library it does not work with.
 var errPostgresDoesNotRun = l10n.NewError("Mjolnir's PostgreSQL server does not run on this computer: on Linux it needs glibc 2.34 or newer. Install PostgreSQL 16 or newer with the system's package manager, or name a PostgreSQL server under [database] in config.toml, then start Mjolnir again.")
 
-func (m *postgresManifest) ensure(ctx context.Context, environment map[string]string, major int, progress func(l10n.Message)) (*PostgresPrograms, error) {
-	download, ok := m.Platforms[harnessPlatformKey()]
+// unusableMark is the file that says the release did not run here, so that it
+// is not downloaded each time to find that out.
+func (r *postgresRelease) unusableMark(environment map[string]string) (string, error) {
+	root, err := core.PostgresRuntimeCacheRoot(environment)
+	return filepath.Join(root, r.Version+".does-not-run"), err
+}
+
+func (r *postgresRelease) ensure(ctx context.Context, environment map[string]string, progress func(l10n.Message)) (*PostgresPrograms, error) {
+	major, err := r.major()
+	if err != nil {
+		return nil, err
+	}
+	download, ok := r.Platforms[harnessPlatformKey()]
 	if !ok {
 		return nil, errPostgresDoesNotRun
 	}
@@ -155,7 +187,7 @@ func (m *postgresManifest) ensure(ctx context.Context, environment map[string]st
 	}
 	defer lock.Drop()
 
-	install := filepath.Join(root, fmt.Sprintf("postgresql-%s-%s", m.Version, download.Sha256[:12]))
+	install := filepath.Join(root, fmt.Sprintf("postgresql-%s-%s", r.Version, download.Sha256[:12]))
 	programs := &PostgresPrograms{Bin: filepath.Join(install, "bin"), Major: major}
 	if !programs.complete() {
 		if progress != nil {
@@ -166,7 +198,7 @@ func (m *postgresManifest) ensure(ctx context.Context, environment map[string]st
 			return nil, err
 		}
 		slog.Info("installed the private PostgreSQL server's programs",
-			"version", m.Version, "path", install, "elapsed", time.Since(started))
+			"version", r.Version, "path", install, "elapsed", time.Since(started))
 	}
 	leaseFile, err := openPublishedLease(filepath.Join(install, core.LeaseFile))
 	if err != nil {

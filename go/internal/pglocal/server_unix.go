@@ -20,6 +20,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"golang.org/x/sys/unix"
 )
 
 // serverUser is who runs the server's programs: this process's own user, or,
@@ -195,4 +196,13 @@ func programOf(ctx context.Context, pid int) (name string, known bool) {
 		return "", false
 	}
 	return strings.TrimSpace(string(output.Stdout)), true
+}
+
+// freeSpace is how many bytes this user can still write in directory.
+func freeSpace(directory string) (uint64, error) {
+	var stat unix.Statfs_t
+	if err := unix.Statfs(directory, &stat); err != nil {
+		return 0, fmt.Errorf("ask how much space is free in %s: %w", directory, err)
+	}
+	return stat.Bavail * uint64(stat.Bsize), nil
 }

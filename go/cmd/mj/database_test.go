@@ -6,10 +6,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"github.com/BrokkAi/mjolnir/go/internal/pglocal"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -97,5 +101,82 @@ func TestDatabaseMoveSwitchesARunningDaemonThereAndBack(t *testing.T) {
 	stale := setEnv(setEnv(mj("database", "status", "--json"), "MJ_DATABASE_URL", os.Getenv("MJ_TEST_DATABASE_URL")), "MJ_DATABASE_SCHEMA", schema)
 	if output := runCaptured(t, stale); !strings.Contains(string(output.Stdout), `"fenced":true`) {
 		t.Fatalf("the database left behind: %s%s", output.Stdout, output.Stderr)
+	}
+}
+
+// A private server of an earlier major version is replaced by one of the
+// pinned version when the daemon starts, and the store goes with it. A release
+// that failed to do that keeps the old server.
+func TestADaemonBringsThePrivateServerToThePinnedMajorVersion(t *testing.T) {
+	t.Parallel()
+	manifest, err := os.ReadFile("../../internal/harnessinstall/assets/postgres/runtime.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pinned struct {
+		Releases []struct{ Version string }
+	}
+	if err := json.Unmarshal(manifest, &pinned); err != nil {
+		t.Fatal(err)
+	}
+	newest, _, _ := strings.Cut(pinned.Releases[0].Version, ".")
+	installed := harnessinstall.SystemPostgresPrograms(t.Context(), map[string]string{"PATH": os.Getenv("PATH")}, 0)
+	if installed == nil || strconv.Itoa(installed.Major) >= newest {
+		t.Skip("no earlier PostgreSQL is installed")
+	}
+	old := strconv.Itoa(installed.Major)
+
+	storage := upgradeStorage(t)
+	storage.privateServer = true
+	data := filepath.Join(storage.path(), "data")
+	servers := core.DataLayoutAt(data).Postgres()
+	run := func(args ...string) string {
+		t.Helper()
+		output := runCaptured(t, unsetEnv(upgradeCommand(t, storage, args...), "MJ_DATABASE_URL"))
+		if !output.Status.Success() {
+			t.Fatalf("mj %s: %s%s", strings.Join(args, " "), output.Stdout, output.Stderr)
+		}
+		return string(output.Stdout)
+	}
+	earlier, err := pglocal.OpenMajor(t.Context(), data, installed.Major, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := earlier.Close(); err != nil {
+		t.Fatal(err)
+	}
+	failed := filepath.Join(servers, newest+".failed")
+	if err := os.WriteFile(failed, []byte(core.PackageVersion), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run("workspaces", "create", "Kept")
+	if _, err := os.Stat(filepath.Join(servers, newest)); err == nil {
+		t.Fatal("the upgrade that failed was tried again")
+	}
+	run("daemon", "stop")
+	if err := os.Remove(failed); err != nil {
+		t.Fatal(err)
+	}
+
+	if listed := run("workspaces", "list"); !strings.Contains(listed, "Kept") {
+		t.Fatalf("workspaces after the upgrade: %s", listed)
+	}
+	if status := run("database", "status", "--json"); !strings.Contains(status, `"server_version":"`+newest+".") || !strings.Contains(status, `"fenced":false`) {
+		t.Fatalf("the database after the upgrade: %s", status)
+	}
+	// The daemon's next start finds nothing to do, and the old database
+	// stays for a week.
+	run("daemon", "stop")
+	week := time.Now().Add(-8 * 24 * time.Hour)
+	mark := filepath.Join(servers, old, "replaced")
+	if err := os.Chtimes(mark, week, week); err != nil {
+		t.Fatal(err)
+	}
+	run("workspaces", "create", "Added after")
+	if _, err := os.Stat(filepath.Join(servers, old)); err == nil {
+		t.Fatal("the replaced database is still there")
+	}
+	if listed := run("workspaces", "list"); !strings.Contains(listed, "Kept") {
+		t.Fatalf("workspaces after the next start: %s", listed)
 	}
 }

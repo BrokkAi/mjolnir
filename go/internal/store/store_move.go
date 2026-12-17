@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -242,18 +243,54 @@ func (m *Move) Finish(configure func() error) error {
 			return err
 		}
 	}
+	return m.from.fence(m.Address)
+}
+
+// fence makes the database of this store refuse to start: the store is at
+// destination now.
+func (o *Owned) fence(destination string) error {
 	// Not through the registry, which would check the directory's record.
-	connection, err := m.from.database.newWriter()
+	connection, err := o.database.newWriter()
 	if err != nil {
 		return err
 	}
 	defer connection.Close()
 	return setStoreFence(connection, &StoreFenceRecord{
-		Destination:   m.Address,
+		Destination:   destination,
 		FencedAt:      time.Now().UTC().Format(time.RFC3339),
 		FencedHost:    core.LocalHostName(),
-		FencedDataDir: directory,
+		FencedDataDir: dataDirFrom(o.database.location),
 	})
+}
+
+// upgradeServer moves the store to a private server of a newer major version
+// when this release of Mjolnir has one. Without it the store works as before,
+// so a failure is only reported, and err is the end of ctx.
+func (o *Owned) upgradeServer(ctx context.Context, progress func(l10n.Message)) (upgraded bool, err error) {
+	private := o.database.private
+	upgraded, err = private.Upgrade(ctx, progress, func(address string) error {
+		to, err := OpenDatabase(ctx, PostgresConfig{URL: address, Schema: o.database.schema})
+		if err != nil {
+			return err
+		}
+		return errors.Join(copyStore(ctx, o.database, to, progress), to.Close())
+	})
+	switch {
+	case upgraded:
+		if err := o.fence(o.database.address()); err != nil {
+			slog.Warn("could not mark the replaced PostgreSQL database as unused", "error", err)
+		}
+		return true, nil
+	case ctx.Err() != nil:
+		return false, ctx.Err()
+	case err != nil:
+		slog.Warn("could not upgrade the private PostgreSQL server; the sessions stay in the older one", "error", err)
+		return false, nil
+	}
+	if err := private.RemoveReplaced(); err != nil {
+		slog.Warn("could not remove a replaced PostgreSQL database; the next start tries again", "error", err)
+	}
+	return false, nil
 }
 
 // Release lets go of the new database.

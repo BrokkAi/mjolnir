@@ -259,6 +259,22 @@ func CloseAll(wait bool) error {
 	return errors.Join(failures...)
 }
 
+// forget closes the store at location, which database is, so that the next
+// use of it connects again.
+func forget(location string, database *Database) error {
+	registry.Lock()
+	entry := registry.byKey[locationKey(location)]
+	registry.Unlock()
+	if entry != nil {
+		entry.opening.Lock()
+		defer entry.opening.Unlock()
+		if entry.database == database {
+			entry.database, entry.migrated = nil, false
+		}
+	}
+	return database.Close()
+}
+
 // hasStore reports whether the store at location may exist, so that merely
 // looking for one does not create a private server.
 func hasStore(location string) (bool, error) {

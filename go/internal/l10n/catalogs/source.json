@@ -18877,6 +18877,11 @@
         "internal/tui/setup_previews.go"
       ]
     },
+    "Upgrading the database server from PostgreSQL %d to %d.": {
+      "in": [
+        "internal/pglocal/upgrade.go"
+      ]
+    },
     "Uploading archive…": {
       "in": [
         "internal/tui/dialogs.go"
@@ -25905,6 +25910,11 @@
     "there is no such setting": {
       "in": [
         "internal/client/settings_edit.go"
+      ]
+    },
+    "there is too little free space in %s: the upgrade needs %s": {
+      "in": [
+        "internal/pglocal/upgrade.go"
       ]
     },
     "these settings would not save: %v": {

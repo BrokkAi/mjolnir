@@ -16,6 +16,7 @@ package pglocal
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -93,8 +94,14 @@ func Exists(dataDir string) (bool, error) {
 // after creating it the first time, and uses it until Close. progress hears
 // what takes long.
 func Open(ctx context.Context, dataDir string, progress func(l10n.Message)) (*Server, error) {
+	return OpenMajor(ctx, dataDir, 0, progress)
+}
+
+// OpenMajor is Open that creates a server of the given major version, as an
+// earlier release of Mjolnir did.
+func OpenMajor(ctx context.Context, dataDir string, create int, progress func(l10n.Message)) (*Server, error) {
 	return open(ctx, dataDir, progress, func(major int) (*harnessinstall.PostgresPrograms, error) {
-		return harnessinstall.EnsurePostgresPrograms(ctx, installEnvironment(), major, progress)
+		return harnessinstall.EnsurePostgresPrograms(ctx, installEnvironment(), cmp.Or(major, create), progress)
 	})
 }
 
