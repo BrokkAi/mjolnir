@@ -134,7 +134,14 @@ func Defaults(path []string, value any) any {
 	case first == "telemetry" && len(path) == 1:
 		return jsonvalue.Object{{Key: "enabled", Value: core.DefaultTelemetryEnabled}}
 	case first == "jev" && len(path) == 1:
-		return jsonvalue.Object{{Key: "enabled", Value: true}, {Key: "fastino_key", Value: nil}}
+		return jsonvalue.Object{
+			{Key: "enabled", Value: true},
+			{Key: "provider", Value: string(core.JevProviderHosted)},
+			{Key: "fastino_key", Value: nil},
+			{Key: "endpoint", Value: nil},
+			{Key: "model", Value: nil},
+			{Key: "api_key", Value: nil},
+		}
 	case first == "daemon":
 		return jsonvalue.Object{{Key: "runtime", Value: "host"}, {Key: "image", Value: nil}, {Key: "mounts", Value: []any{}}}
 	case first == "sessionwiki":
@@ -451,7 +458,7 @@ var settingsLabels = map[string]l10n.Text{
 	"phone":                              "Web Access",
 	"review":                             "Code Review",
 	"watch":                              "Watcher",
-	"jev":                                "Jev (hosted service)",
+	"jev":                                "Jev classifier",
 	"telemetry":                          "Telemetry",
 	"fastino_key":                        "Fastino key",
 	"daemon":                             "Daemon",
@@ -560,6 +567,12 @@ func (s SettingsText) FieldLabel(path []string) string {
 		return s.loc.T("GPU device")
 	case settingsPathIs(path, "guardian", "container_permissions"):
 		return s.loc.T("Containerized sessions")
+	case settingsPathIs(path, "jev", "provider"):
+		return s.loc.T("Provider")
+	case settingsPathIs(path, "jev", "endpoint"):
+		return s.loc.T("Endpoint")
+	case settingsPathIs(path, "jev", "api_key"):
+		return s.loc.T("API key")
 	case settingsPathIs(path, "machines", "*", "build_cache", "scheduler", "cpus"):
 		return s.loc.T("Concurrent compile permits")
 	case settingsPathIs(path, "machines", "*", "build_cache", "scheduler", "memory"):
@@ -624,6 +637,21 @@ func (s SettingsText) NullLabel(path []string, draft any) string {
 		return s.loc.T("Never")
 	case settingsPathIs(path, "jev", "fastino_key"):
 		return s.loc.T("Shared proxy key")
+	case settingsPathIs(path, "jev", "endpoint"):
+		if jevProviderOf(draft) == core.JevProviderOpenAI {
+			return core.OpenAIDecisionsEndpoint
+		}
+		return s.loc.T("Required")
+	case settingsPathIs(path, "jev", "model"):
+		if jevProviderOf(draft) == core.JevProviderOpenAI {
+			return core.OpenAIDecisionsModel
+		}
+		return s.loc.T("Required")
+	case settingsPathIs(path, "jev", "api_key"):
+		if jevProviderOf(draft) == core.JevProviderOpenAI {
+			return s.loc.T("Required")
+		}
+		return s.loc.Tc("key", "None")
 	// A cleared number takes the setting's own default.
 	case settingsPathIs(path, "notify", "delay_seconds"):
 		return s.loc.F("%d (default)", core.DefaultNotifyConfig().DelaySeconds)
@@ -823,6 +851,9 @@ func (s SettingsText) SectionSummary(key string, draft any, theme func(value, dr
 		if wiretypes.SettingsEqual(settingsGet(section, "enabled"), false) {
 			return s.loc.T("Off · new sessions send nothing"), true
 		}
+		if jevProviderOf(draft).IsOwn() {
+			return s.loc.T("On · sends turn text to your own provider"), true
+		}
 		return s.loc.T("On · sends turn text for classification"), true
 	case "subagents":
 		// A cleared limit is the default one, which still applies. The
@@ -906,6 +937,16 @@ func (s SettingsText) ChoiceLabel(path []string, value, draft any) string {
 	if _, _, subagent := SubagentOptionsPath(path); text == "" && last == "model" &&
 		(subagent || (len(path) == 4 && path[0] == "review" && path[1] == "reviewers")) {
 		return s.loc.T("Select a model")
+	}
+	if settingsPathIs(path, "jev", "provider") {
+		switch core.JevProvider(text) {
+		case core.JevProviderHosted:
+			return s.loc.T("Brokk's hosted proxy (Fastino GLiDE)")
+		case core.JevProviderSystemOne:
+			return s.loc.T("System One API (Clef, Jev, GLiDE)")
+		case core.JevProviderOpenAI:
+			return s.loc.T("OpenAI Decisions API")
+		}
 	}
 	if settingsPathIs(path, "subagents", "oracle_mode") {
 		switch text {
@@ -1111,6 +1152,8 @@ func Choices(path []string, draft any) []any {
 		values = []string{"host", "podman", "docker"}
 	case key == "oracle_mode" && slices.Equal(path, []string{"subagents", "oracle_mode"}):
 		values = []string{"balance", "pool"}
+	case slices.Equal(path, []string{"jev", "provider"}):
+		values = []string{string(core.JevProviderHosted), string(core.JevProviderSystemOne), string(core.JevProviderOpenAI)}
 	case key == "mode" && len(path) > 0 && path[0] == "notify":
 		values = []string{"off", "terminal", "system"}
 	case key == "spinner":
@@ -1356,9 +1399,17 @@ func (s SettingsText) SpecificHelp(path []string) (string, bool) {
 	case last == "mounts" && first == "daemon":
 		return s.loc.T("Directories the daemon container sees, beside your home, Mjolnir's data and settings, and /tmp. Add local projects kept elsewhere."), true
 	case last == "jev":
-		return s.loc.T("Sends turn text to a hosted classifier; quota recovery needs it. Off stops both; sessions follow on resume or restart."), true
+		return s.loc.T("Sends turn text to a classifier, Brokk's hosted one unless you choose your own; quota recovery needs it. Off stops both; sessions follow on resume or restart."), true
 	case last == "fastino_key" && first == "jev":
 		return s.loc.T("Optional. Use your own Fastino quota instead of the shared Jev limits. Enter a key, { from_secret = \"NAME\" }, or { from_env = \"NAME\" }. Sessions use it when started or resumed after saving."), true
+	case last == "provider" && first == "jev":
+		return s.loc.T("Who answers the classifier's questions. Your own provider receives the same turn text the hosted proxy would. Changing it clears the endpoint, model and API key."), true
+	case last == "endpoint" && first == "jev":
+		return s.loc.T("The full URL requests are posted to, such as http://localhost:8000/v1/systemone. Each session's worker sends them, so a container session needs an address it can reach."), true
+	case last == "model" && first == "jev":
+		return s.loc.T("The model each request names, such as clef-2."), true
+	case last == "api_key" && first == "jev":
+		return s.loc.T("Sent as a bearer token. Enter a key, { from_secret = \"NAME\" }, or { from_env = \"NAME\" }. Sessions use it when started or resumed after saving."), true
 	case last == "sessionwiki":
 		return s.loc.T("Sessions are always indexed for search. Archiving drops old checkpoints while keeping transcripts."), true
 	case last == "archive_after_days":
@@ -1462,3 +1513,9 @@ func PathKindOf(path []string) (PathKind, bool) {
 // ReviewWithoutOracleWarning explains that default before-push review will
 // skip the advisory oracle check-in until a [[subagents.oracle]] model is set.
 const ReviewWithoutOracleWarning l10n.Text = "Before-push review is enabled by default without a [[subagents.oracle]] model, so review check-in pauses will skip the oracle second opinion (individual sessions can override either setting)."
+
+// jevProviderOf is the classifier provider a draft chooses.
+func jevProviderOf(draft any) core.JevProvider {
+	provider, _ := settingsString(settingsPath(draft, "jev", "provider"))
+	return core.JevProvider(provider)
+}

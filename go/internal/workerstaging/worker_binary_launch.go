@@ -154,7 +154,7 @@ func comparePathOrder(a, b string) int {
 }
 
 // ApplyJevSettings carries the Jev settings to the worker's launch
-// environment. The harness supervisor excludes the worker's Fastino key.
+// environment. The harness supervisor excludes the worker's keys.
 func ApplyJevSettings(launch *core.WorkerLaunchConfig, config *core.JevConfig) {
 	target := core.SshHostOsPosix
 	if runtime.GOOS == "windows" {
@@ -171,10 +171,38 @@ func ApplyJevSettingsForTarget(launch *core.WorkerLaunchConfig, config *core.Jev
 		launch.Environment = map[string]string{}
 	}
 	for _, environment := range []map[string]string{launch.TargetEnvironment, launch.Environment} {
-		core.RemoveEnvironmentForTarget(environment, core.FastinoKeyEnvironment, target)
+		for _, name := range core.JevPrivateEnvironment {
+			core.RemoveEnvironmentForTarget(environment, name, target)
+		}
 		if !config.Enabled {
 			core.SetEnvironmentForTarget(environment, core.DisabledEnvironment, "1", target)
 		}
+	}
+	if config.Enabled && config.Provider.IsOwn() {
+		provider, err := config.ResolveProvider()
+		if err != nil {
+			// Turn text goes only where the user sent it: a provider that
+			// cannot be used turns the classifier off for this session
+			// instead of falling back to the hosted proxy.
+			slog.Warn("Jev is off for this session: its own provider cannot be used", "provider", string(config.Provider), "error", err.Error())
+			for _, environment := range []map[string]string{launch.TargetEnvironment, launch.Environment} {
+				core.SetEnvironmentForTarget(environment, core.DisabledEnvironment, "1", target)
+			}
+			return
+		}
+		encoded, err := json.Marshal(provider)
+		if err != nil {
+			panic("a Jev provider serializes: " + err.Error())
+		}
+		// The worker takes the provider from its target launch environment.
+		core.SetEnvironmentForTarget(launch.TargetEnvironment, core.JevProviderEnvironment, string(encoded), target)
+		// A worker that predates the variable does not consume it, but every
+		// worker removes the excluded names from its harness, so the key
+		// cannot reach the agent while such a worker reloads this launch.
+		if !slices.Contains(launch.ExcludedEnvironment, core.JevProviderEnvironment) {
+			launch.ExcludedEnvironment = append(slices.Clone(launch.ExcludedEnvironment), core.JevProviderEnvironment)
+		}
+		return
 	}
 	key, err := config.ResolveFastinoKey()
 	switch {

@@ -28,7 +28,7 @@
 │                     │   Advanced                        All off                                                    │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │   Privacy                                                                                    │  ───────────────────╮
-│                     │   Jev (hosted service)            On · sends turn text for classification                    │                     │
+│                     │   Jev classifier                  On · sends turn text for classification                    │                     │
 │                     │   Telemetry                       1 setting  ›                                               │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │   Other                                                                                      │  ──────────── ▁   ▄ ╮

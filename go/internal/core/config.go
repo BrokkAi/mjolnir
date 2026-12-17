@@ -1145,28 +1145,42 @@ func (t *TelemetryConfig) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// JevConfig is the settings for the hosted Jev service. When it is off,
-// Mjolnir sends nothing to Jev: no turn or GitHub-item classification and no
-// quota recovery. `[jev] enabled = false`.
+// JevConfig is the settings for the Jev classifier. When it is off, Mjolnir
+// sends nothing to Jev: no turn or GitHub-item classification and no quota
+// recovery. `[jev] enabled = false`.
 type JevConfig struct {
 	Enabled bool `json:"enabled" toml:"enabled"`
 	// FastinoKey is the user's own Fastino key, used in place of the shared
-	// Jev limits. Nil when absent.
+	// Jev limits. Nil when absent. Only the hosted provider uses it.
 	FastinoKey EnvironmentValue `json:"fastino_key,omitempty" toml:"fastino_key,omitempty"`
+	// Provider is who answers the classifier's questions. Endpoint, Model and
+	// APIKey describe a provider of the user's own (ResolveProvider).
+	Provider JevProvider `json:"provider,omitempty" toml:"provider,omitempty"`
+	// Endpoint is the full URL requests are posted to; empty when unset.
+	Endpoint string `json:"endpoint,omitempty" toml:"endpoint,omitempty"`
+	// Model is the model each request names; empty when unset.
+	Model string `json:"model,omitempty" toml:"model,omitempty"`
+	// APIKey is sent as a bearer token. Nil when absent.
+	APIKey EnvironmentValue `json:"api_key,omitempty" toml:"api_key,omitempty"`
 }
 
 // DefaultJevConfig is JevConfig's Default.
-func DefaultJevConfig() JevConfig { return JevConfig{Enabled: true} }
+func DefaultJevConfig() JevConfig { return JevConfig{Enabled: true, Provider: JevProviderHosted} }
 
-// String is Rust's Debug for JevConfig, which never shows the key.
+// String is Rust's Debug for JevConfig, which never shows a key.
 func (j JevConfig) String() string { //l10n:ignore debug form for logs and test failures
-	return fmt.Sprintf("JevConfig { enabled: %t, fastino_key_set: %t }", j.Enabled, j.FastinoKey != nil)
+	return fmt.Sprintf("JevConfig { enabled: %t, fastino_key_set: %t, provider: %s, endpoint: %q, model: %q, api_key_set: %t }",
+		j.Enabled, j.FastinoKey != nil, j.Provider, j.Endpoint, j.Model, j.APIKey != nil)
 }
 
 func (j JevConfig) MarshalJSON() ([]byte, error) {
 	var object serdeObject
 	object.fieldUnless(isTrue(j.Enabled), "enabled", j.Enabled)
 	object.fieldUnless(j.FastinoKey == nil, "fastino_key", j.FastinoKey)
+	object.fieldUnless(!j.Provider.IsOwn(), "provider", j.Provider)
+	object.fieldUnless(j.Endpoint == "", "endpoint", j.Endpoint)
+	object.fieldUnless(j.Model == "", "model", j.Model)
+	object.fieldUnless(j.APIKey == nil, "api_key", j.APIKey)
 	return object.finish()
 }
 
@@ -1176,17 +1190,23 @@ func (j *JevConfig) UnmarshalJSON(data []byte) error {
 	aux := struct {
 		*plain
 		FastinoKey json.RawMessage `json:"fastino_key"`
+		APIKey     json.RawMessage `json:"api_key"`
 	}{plain: &value}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
-	value.FastinoKey = nil
-	if len(aux.FastinoKey) > 0 && string(bytes.TrimSpace(aux.FastinoKey)) != "null" {
-		key, err := UnmarshalEnvironmentValueJSON(aux.FastinoKey)
-		if err != nil {
-			return err
+	for _, key := range []struct {
+		raw   json.RawMessage
+		value *EnvironmentValue
+	}{{aux.FastinoKey, &value.FastinoKey}, {aux.APIKey, &value.APIKey}} {
+		*key.value = nil
+		if len(key.raw) > 0 && string(bytes.TrimSpace(key.raw)) != "null" {
+			decoded, err := UnmarshalEnvironmentValueJSON(key.raw)
+			if err != nil {
+				return err
+			}
+			*key.value = decoded
 		}
-		value.FastinoKey = key
 	}
 	*j = JevConfig(value)
 	return nil
@@ -1211,9 +1231,10 @@ func JevConfigValidateFastinoKey(key string) error {
 }
 
 // ResolveFastinoKey resolves the optional key on the host, before creating
-// the caller. Nil when Jev is off, no key is set, or the key is empty.
+// the caller. Nil when Jev is off, the user's own provider answers instead, no
+// key is set, or the key is empty.
 func (j JevConfig) ResolveFastinoKey() (*string, error) {
-	if j.FastinoKey == nil || !j.Enabled {
+	if j.FastinoKey == nil || !j.Enabled || j.Provider.IsOwn() {
 		return nil, nil
 	}
 	key, err := resolveActive("jev.fastino_key", j.FastinoKey)
@@ -1403,9 +1424,9 @@ func (c Config) SubagentDiscoveryInputs() map[string]ProfileDiscoveryInputs {
 }
 
 // QuotaRecoveryEnabled: quota recovery resumes a session after a provider
-// quota resets. It depends on the turn classifier, so the Privacy switch owns
-// it.
-func (c Config) QuotaRecoveryEnabled() bool { return c.Jev.Enabled }
+// quota resets. It depends on the turn classifier, so it is on exactly when
+// Jev is (JevConfig.Active).
+func (c Config) QuotaRecoveryEnabled() bool { return c.Jev.Active() }
 
 // GithubEventsEnabled: GitHub watching is independent of Jev.
 func (c Config) GithubEventsEnabled() bool { return c.Github.Watch.Enabled }

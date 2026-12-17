@@ -2518,6 +2518,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	updatedLaunch.InitialModel = &reloadedModel
 	updatedLaunch.TargetEnvironment["MJ_TARGET_MARKER"] = "from-target"
 	updatedLaunch.TargetEnvironment[core.FastinoKeyEnvironment] = "secret-fastino"
+	updatedLaunch.TargetEnvironment[core.JevProviderEnvironment] = `{"provider":"openai","endpoint":"https://api.openai.com/v1/decisions","model":"gpt-6-luna","api_key":"secret-provider"}`
 	updatedLaunch.ExcludedEnvironment = append(updatedLaunch.ExcludedEnvironment, "EXCLUDED_SECRET")
 	updatedLaunch.Environment["EXCLUDED_SECRET"] = "must-strip"
 	// Profile configurators now run after bridge retirement. Malformed
@@ -2588,8 +2589,10 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	if marker, ok := reloaded.environment["MJ_TARGET_MARKER"]; !ok || marker != "from-target" {
 		t.Fatalf("reloaded MJ_TARGET_MARKER = %q, %v", marker, ok)
 	}
-	if _, ok := reloaded.environment[core.FastinoKeyEnvironment]; ok {
-		t.Fatal("FASTINO_KEY must be stripped from reloaded environment")
+	for _, name := range core.JevPrivateEnvironment {
+		if _, ok := reloaded.environment[name]; ok {
+			t.Fatalf("%s must be stripped from reloaded environment", name)
+		}
 	}
 	canonicalRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
