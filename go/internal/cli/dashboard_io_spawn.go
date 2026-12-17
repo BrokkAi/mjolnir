@@ -326,7 +326,7 @@ func spawnAsyncJob[T any](
 			value, err = outcome.value, outcome.err
 		}
 		if err != nil && !dashboardExpectedRefusal(err) {
-			slog.Info("dashboard save was not confirmed", "operation", label, "error", err.Error())
+			slog.Error("dashboard save was not confirmed", "operation", label, "error", err.Error())
 		}
 		report(label, updates, toUpdate(value, err))
 	})
