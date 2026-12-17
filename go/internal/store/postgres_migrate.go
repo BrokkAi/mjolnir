@@ -1,0 +1,262 @@
+// The PostgreSQL store's schema revisions.
+//
+// A revision is never edited once a release has shipped it. The next change
+// is a new file and a new entry in postgresMigrations. These revisions have
+// nothing to do with the SQLite store's, which ended at schemaVersion.
+
+package store
+
+import (
+	"context"
+	"database/sql"
+	_ "embed"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+//go:embed data/postgres/0001_schema.sql
+var postgresSchemaV1 string
+
+type postgresMigration struct {
+	revision int64
+	name     string
+	// breaking is whether a build that knows only the previous revision can no
+	// longer read and write the store safely. State the reason beside it.
+	breaking bool
+	script   string
+}
+
+// postgresMigrations are the revisions in order, starting at 1 without gaps.
+var postgresMigrations = []postgresMigration{
+	// Breaking: there is no earlier revision.
+	{revision: 1, name: "schema", breaking: true, script: postgresSchemaV1},
+}
+
+// postgresRevision is the revision this build reads and writes.
+var postgresRevision = postgresMigrations[len(postgresMigrations)-1].revision
+
+// ForeignPostgresSchema is a schema that holds something other than a
+// Mjolnir store. Nothing in it was changed.
+type ForeignPostgresSchema struct {
+	Schema string
+	// Object is one of the things found there.
+	Object string
+}
+
+func (e ForeignPostgresSchema) Error() string {
+	return fmt.Sprintf("the PostgreSQL schema %q already holds %q, which is not part of a Mjolnir store; "+
+		"choose an empty schema or database", e.Schema, e.Object)
+}
+
+// MissingPostgresExtension is an extension the store needs and this role may
+// not install.
+type MissingPostgresExtension struct {
+	Extension string
+	cause     error
+}
+
+func (e MissingPostgresExtension) Error() string {
+	return fmt.Sprintf("Mjolnir's database needs the PostgreSQL extension %s; "+
+		"have an administrator run: CREATE EXTENSION %s;", e.Extension, e.Extension)
+}
+
+func (e MissingPostgresExtension) Unwrap() error { return e.cause }
+
+// StoreIdentity is what a new store records about itself. An existing store
+// keeps what it has.
+type StoreIdentity struct {
+	// StoreID is the ownership identity workers are stamped with.
+	StoreID core.InstanceIdentity
+	// Instance is the --instance name, empty for the default one.
+	Instance string
+}
+
+// Migrate brings the store to this build's revision, creating it when the
+// schema is empty. Any number of processes may call it at once: one does the
+// work and the others find it done. Each revision commits whole or not at
+// all. A store newer than this build is left alone, and refused unless it
+// says this build may still use it.
+func (d *Database) Migrate(ctx context.Context, identity StoreIdentity) (err error) {
+	if err := core.ValidateID("instance identity", string(identity.StoreID)); err != nil {
+		return err
+	}
+	connection, err := d.pool.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("connect to PostgreSQL to migrate the store: %w", err)
+	}
+	defer connection.Close()
+	// The lock belongs to the connection, so the server releases it when this
+	// process dies. Its key names the schema: stores in one database do not
+	// wait for each other.
+	if _, err := connection.ExecContext(ctx, "SELECT pg_advisory_lock(hashtextextended('mjolnir migrate ' || $1::text, 0))", d.schema); err != nil {
+		return fmt.Errorf("wait for another process to finish migrating the store: %w", err)
+	}
+	defer func() {
+		// The pool keeps the connection, so the lock must go even when ctx is
+		// cancelled.
+		_, unlockErr := connection.ExecContext(context.WithoutCancel(ctx),
+			"SELECT pg_advisory_unlock(hashtextextended('mjolnir migrate ' || $1::text, 0))", d.schema)
+		if unlockErr != nil && err == nil {
+			err = fmt.Errorf("release the store's migration lock: %w", unlockErr)
+		}
+	}()
+
+	state, found, err := d.readRevision(ctx, connection)
+	if err != nil {
+		return err
+	}
+	if !found {
+		if err := d.prepareEmptySchema(ctx, connection); err != nil {
+			return err
+		}
+	}
+	for _, migration := range postgresMigrations {
+		if migration.revision <= state.revision {
+			continue
+		}
+		started := time.Now()
+		if err := d.apply(ctx, connection, migration, identity); err != nil {
+			return fmt.Errorf("migrate the store to revision %d (%s): %w", migration.revision, migration.name, err)
+		}
+		slog.Info("store migrated", "revision", migration.revision, "elapsed", time.Since(started))
+	}
+	return d.checkRevision(ctx, connection)
+}
+
+// CheckSchema verifies, changing nothing, that this build can use the store.
+func (d *Database) CheckSchema(ctx context.Context) error {
+	return d.checkRevision(ctx, d.pool)
+}
+
+// postgresRow is what reading the revision needs of a pool or a connection.
+type postgresRow interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func (d *Database) checkRevision(ctx context.Context, from postgresRow) error {
+	state, found, err := d.readRevision(ctx, from)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return core.StoreSchemaMismatch{Supported: postgresRevision, Reason: core.StoreSchemaMismatchReasonNeedsMigration{}}
+	}
+	return state.ensureSupportedBy(postgresRevision)
+}
+
+// readRevision is the store's revision and compatibility floor, or false when
+// the schema holds no store.
+func (d *Database) readRevision(ctx context.Context, from postgresRow) (schemaState, bool, error) {
+	var exists bool
+	if err := from.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = $1 AND c.relname = 'mj_metadata')`, d.schema).Scan(&exists); err != nil {
+		return schemaState{}, false, fmt.Errorf("look for a store in PostgreSQL: %w", err)
+	}
+	if !exists {
+		return schemaState{}, false, nil
+	}
+	var state schemaState
+	if err := from.QueryRowContext(ctx,
+		"SELECT revision, minimum_compatible_revision FROM mj_metadata").Scan(&state.revision, &state.minimumCompatible); err != nil {
+		return schemaState{}, false, fmt.Errorf("read the store's revision: %w", err)
+	}
+	return state, true, nil
+}
+
+// prepareEmptySchema creates the schema unless it exists, refuses one that
+// holds anything, and makes sure of the extension the store needs.
+func (d *Database) prepareEmptySchema(ctx context.Context, connection *sql.Conn) error {
+	var exists bool
+	if err := connection.QueryRowContext(ctx,
+		"SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1)", d.schema).Scan(&exists); err != nil {
+		return fmt.Errorf("look for the PostgreSQL schema %q: %w", d.schema, err)
+	}
+	// An administrator may have made the schema for a role that cannot.
+	if !exists {
+		if _, err := connection.ExecContext(ctx, "CREATE SCHEMA "+pgx.Identifier{d.schema}.Sanitize()); err != nil {
+			return fmt.Errorf("create the PostgreSQL schema %q: %w", d.schema, err)
+		}
+	}
+	var object string
+	err := connection.QueryRowContext(ctx, `
+		SELECT name FROM (
+			SELECT c.relname::text AS name, c.relnamespace AS namespace FROM pg_catalog.pg_class c
+			UNION ALL SELECT p.proname::text, p.pronamespace FROM pg_catalog.pg_proc p
+			UNION ALL SELECT t.typname::text, t.typnamespace FROM pg_catalog.pg_type t
+		) AS objects JOIN pg_catalog.pg_namespace n ON n.oid = objects.namespace
+		WHERE n.nspname = $1 ORDER BY name LIMIT 1`, d.schema).Scan(&object)
+	switch {
+	case err == nil:
+		return ForeignPostgresSchema{Schema: d.schema, Object: object}
+	case !errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("check that the PostgreSQL schema %q is empty: %w", d.schema, err)
+	}
+	// The extension goes where the database's own extensions go, not into the
+	// store's schema: another store in this database shares it.
+	if _, err := d.trigramSchema(ctx, connection); !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	_, err = connection.ExecContext(ctx, "CREATE EXTENSION pg_trgm SCHEMA public")
+	switch {
+	case err == nil, postgresErrorIs(err, "42710", "23505"):
+		// Duplicate object or key: a store in another schema just added it.
+		return nil
+	case postgresErrorIs(err, "42501", "0A000", "58P01"):
+		// Insufficient privilege, or not available on this server.
+		return MissingPostgresExtension{Extension: "pg_trgm", cause: err}
+	}
+	return fmt.Errorf("install the PostgreSQL extension pg_trgm: %w", err)
+}
+
+// trigramSchema is the schema pg_trgm is installed in, or sql.ErrNoRows.
+func (d *Database) trigramSchema(ctx context.Context, connection *sql.Conn) (string, error) {
+	var schema string
+	err := connection.QueryRowContext(ctx, `SELECT n.nspname FROM pg_catalog.pg_extension e
+		JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm'`).Scan(&schema)
+	return schema, err
+}
+
+// apply runs one migration and records it, in one transaction.
+func (d *Database) apply(ctx context.Context, connection *sql.Conn, migration postgresMigration, identity StoreIdentity) error {
+	script := migration.script
+	if strings.Contains(script, "{{trgm}}") {
+		schema, err := d.trigramSchema(ctx, connection)
+		if err != nil {
+			return fmt.Errorf("find the PostgreSQL extension pg_trgm: %w", err)
+		}
+		script = strings.ReplaceAll(script, "{{trgm}}", pgx.Identifier{schema}.Sanitize())
+	}
+	transaction, err := connection.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer transaction.Rollback()
+	// The simple protocol takes a script of several statements.
+	if _, err := transaction.ExecContext(ctx, script, pgx.QueryExecModeSimpleProtocol); err != nil {
+		return err
+	}
+	if migration.revision == 1 {
+		if _, err := transaction.ExecContext(ctx, `INSERT INTO mj_metadata
+			(singleton, store_id, instance_name, revision, minimum_compatible_revision) VALUES (1, $1, $2, 1, 1)`,
+			string(identity.StoreID), identity.Instance); err != nil {
+			return err
+		}
+	} else if _, err := transaction.ExecContext(ctx, `UPDATE mj_metadata SET revision = $1, updated_at = now(),
+		minimum_compatible_revision = CASE WHEN $2 THEN $1 ELSE minimum_compatible_revision END`,
+		migration.revision, migration.breaking); err != nil {
+		return err
+	}
+	if _, err := transaction.ExecContext(ctx, "INSERT INTO mj_schema_migrations(revision, name) VALUES ($1, $2)",
+		migration.revision, migration.name); err != nil {
+		return err
+	}
+	return transaction.Commit()
+}

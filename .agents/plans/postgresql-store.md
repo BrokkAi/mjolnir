@@ -16,11 +16,13 @@ Scope boundaries:
 
 ## Progress
 
-- [ ] (2026-12-16, planned) Add the PostgreSQL test harness and CI/local test database support, including isolated schemas per test.
-- [ ] (planned) Add `pgx` dependency and PostgreSQL connection/config/secret plumbing (`[database]`, `MJ_DATABASE_URL`, `MJ_DATABASE_URL_FILE`).
-- [ ] (planned) Implement PostgreSQL schema v1, migration runner under advisory lock, schema compatibility metadata, and store identity in the database.
+- [x] (2026-12-17) Add the PostgreSQL test harness: `go/internal/store/storetest` gives each test its own schema, and `go/scripts/with-test-postgres.sh COMMAND` runs a command against a throwaway server.
+- [ ] (planned) Give the Linux, Windows and macOS CI lanes a PostgreSQL server (they can run the same script). Until then the new tests fail in CI, by design, because `MJ_TEST_DATABASE_URL` is unset.
+- [x] (2026-12-17) Add the `pgx` dependency, `store.PostgresConfig`, `store.OpenDatabase` and `store.PostgresSchemaFor` (`go/internal/store/postgres.go`).
+- [ ] (planned) Add the configuration plumbing (`[database]`, `MJ_DATABASE_URL`, `MJ_DATABASE_URL_FILE`).
+- [x] (2026-12-17) Implement PostgreSQL schema v1 (`go/internal/store/data/postgres/0001_schema.sql`), the migration runner under an advisory lock, compatibility metadata, and the store identity in `mj_metadata` (`go/internal/store/postgres_migrate.go`).
 - [ ] (planned) Replace the SQLite `Connection`/`reader`/writer-open implementation with a pooled PostgreSQL connection layer that preserves the `Connection`, `Transaction`, and `Queryer` interfaces used by the store.
-- [ ] (planned) Port schema tables, indexes, constraints, triggers, and types to PostgreSQL, including explicit ordering columns for every SQLite `rowid` dependency.
+- [x] (2026-12-17) Port schema tables, indexes, constraints, triggers, and types to PostgreSQL, including `row_seq` columns for the five tables read in `rowid` order. `TestPostgresSchemaHoldsEverythingTheSQLiteStoreHolds` compares 1,066 parts of the two schemas and fails when upstream adds one to SQLite alone. It does not compare triggers; `TestSchemaTriggers` exercises those.
 - [ ] (planned) Rewrite store SQL to PostgreSQL dialect and semantics (placeholders, upserts, JSON queries, `rowid`, sequences, `GLOB`/`typeof`, multi-statement batches, `api_events` and other monotonic cursors).
 - [ ] (planned) Replace FTS5 prompt/history search with PostgreSQL full-text and trigram search preserving query, ordering, snippet/highlight, and pagination behavior.
 - [ ] (planned) Replace SQLite temporary-trigger/hook committed-state observation with PostgreSQL transaction change capture, durable outbox/change feed, and multi-writer-safe mutation transactions.
@@ -46,7 +48,32 @@ Scope boundaries:
 - Existing tests are heavily coupled to SQLite files and internals: about 67 store test files and 38,800 lines, including schema dumps via `sqlite_schema`, migration rollback fixtures, `PRAGMA writable_schema`, and path-specific store helpers. Tests must move to real PostgreSQL fixtures; the old SQLite schema/migration tests are not meaningful for the new schema. Native harness/history importer tests may keep their SQLite fixtures.
 - Upstream products that bundle PostgreSQL in an appliance follow two consistent patterns: the database runs as a private Unix-socket-only process with no TCP exposure (GitLab Omnibus, Floppy’s bundled image, tamp-beacon-style single images), and upgrades are owned explicitly with backups, disk-space checks, `pg_upgrade` or dump/restore, and rollback/refusal of mismatched major versions. Development wrappers usually start a child server on loopback (often port 5432 or an automatic port) and are not suitable as a security model for an automatically provisioned database.
 
+- (2026-12-17) PostgreSQL extracts nothing from a JSON document that contains `\u0000` or half a surrogate pair anywhere, even when another key is read: `('{"a":"x\u0000y","b":5}'::json)->>'b'` fails with "unsupported Unicode escape sequence". Transcripts hold recorded tool output, so such documents exist. All SQL must read stored JSON through the function `mj_json(text)`, never by a cast.
+- (2026-12-17) PostgreSQL `TEXT` refuses NUL bytes and invalid UTF-8, which SQLite stored. The connection layer of Milestone 3 must replace them with U+FFFD in string arguments, in one place. JSON text is unaffected because it escapes them.
+- (2026-12-17) One `tsvector` holds at most 1 MB and stops telling word positions apart after 16383, so a long message would fail to insert or would break phrase search. Words are therefore stored in chunks in `history_message_words`. The default parser also keeps `go/internal/store/x.go` as one word where FTS5 split it, so the daemon must split text into words before handing it over.
+- (2026-12-17) `ILIKE` folds case by the server's locale. `prompt_history.folded_text` holds text the daemon folded, so prompt search does not depend on the server.
+- (2026-12-17) A B-tree index entry is limited to about 2.7 KB, so a longer value in an indexed column (a path, an event key, a `stable_id`) is refused. The importer must check for such values in real stores before cutover.
+- (2026-12-17) pgx discards a pooled connection that is returned inside a transaction. Begin transactions through `BeginTx`, never by executing `BEGIN`.
+- (2026-12-17) An error inside a PostgreSQL transaction aborts all of it, where SQLite lets the caller ignore a failed statement and go on. Milestone 3 must look for callers that do so and use `ON CONFLICT` or a savepoint. A second query also cannot run on a connection while the rows of the first are open.
+- (2026-12-17) The store changes daily upstream (456 commits touched `go/internal/store` in the two weeks before this date), and `nightly.yml` releases master by itself when its gates pass. A half-finished cutover on master would reach every user.
+
 ## Decision Log
+
+- Decision: Nothing of this plan goes to master until the cutover is whole, that is, until Milestones 3 to 6 work and an upgraded installation converts by itself. Merge upstream into the work often.
+  Rationale: A nightly release of a partial port would leave users with a daemon that has no store. Pushing only the unused foundation would already oblige every contributor to write each schema change twice and every CI lane to run PostgreSQL. Whether to use a shared branch meanwhile is the owner's choice.
+  Date/Author: 2026-12-17, implementation session.
+
+- Decision: Cursors that readers resume from (`api_events`, `alert_events`, `project_discovery_changes`, `activity_native_arrivals`, `mj_change_outbox`) default to `mj_next_sequence(name)`, which increments a row of `mj_sequences`. Other numbered tables use identity columns.
+  Rationale: The row lock makes numbers visible in commit order and returns a rolled-back number, and the default keeps the rule in the schema instead of at each insert. The cost, one writer per cursor at a time, is what the SQLite store had.
+  Date/Author: 2026-12-17, implementation session.
+
+- Decision: Every TEXT column is `COLLATE "C"`, and foreign keys are `DEFERRABLE INITIALLY IMMEDIATE`.
+  Rationale: The store's ordering must not depend on the operator's database locale. Deferrable keys let the importer load tables that refer to each other.
+  Date/Author: 2026-12-17, implementation session.
+
+- Decision: The minimum server is PostgreSQL 16, enforced by `minimumPostgresVersion`.
+  Rationale: The schema's JSON checks use `IS JSON`, which version 16 added.
+  Date/Author: 2026-12-17, implementation session.
 
 - Decision: The daemon/controller store is PostgreSQL-only. There is no dual SQLite/PostgreSQL mode and no automatic fallback to SQLite.
   Rationale: The owner chose PostgreSQL-only and to migrate SQLite off; dual backends would multiply query/test/packaging work and preserve the wrong abstraction.
@@ -86,7 +113,7 @@ Scope boundaries:
 
 ## Outcomes & Retrospective
 
-Planning is complete and implementation has not started. The expected outcome is a repository where:
+Milestones 1 and 2 are done except for configuration and CI (2026-12-17). The daemon still runs on SQLite; nothing but tests uses the PostgreSQL store yet. Next is Milestone 3, starting with the connection layer. The expected outcome is a repository where:
 
 - the daemon requires a PostgreSQL connection and has no SQLite daemon-store fallback;
 - an existing `mj.sqlite3` installation converts through an offline, verified importer and cannot be reopened by the old build after cutover;
@@ -227,15 +254,14 @@ Run the full validation sequence appropriate to the final change set, record out
 
 ## Concrete Steps
 
-Work from the repository root `/workspace/8f53cf98532673f59ea6dc6466575b4c/mjolnir`. Do not touch unrelated working-tree changes (there may be an existing modified `mise.lock`; stage only files changed for this work). Run Go tests outside the restricted sandbox because the suite uses sockets/loopback and real processes; use `go/scripts/go-dev` for fast inner-loop build/vet/test checks, and plain `go`/`golangci-lint`/release scripts for final checks. Clear `MJ_CONFIG_DIR`/`MJ_DATA_DIR`/`MJ_SESSION_ID` overrides when invoking an isolated `mj --instance <name>` so tests never hit a live default instance.
+Work from the repository root. Do not touch unrelated working-tree changes (there may be an existing modified `mise.lock`; stage only files changed for this work). Run Go tests outside the restricted sandbox because the suite uses sockets/loopback and real processes; use `go/scripts/go-dev` for fast inner-loop build/vet/test checks, and plain `go`/`golangci-lint`/release scripts for final checks. Clear `MJ_CONFIG_DIR`/`MJ_DATA_DIR`/`MJ_SESSION_ID` overrides when invoking an isolated `mj --instance <name>` so tests never hit a live default instance.
 
 1. Provision a local/CI PostgreSQL for development, for example via the host's PostgreSQL service or a disposable container, and set a URL in the environment for tests, such as `MJ_TEST_DATABASE_URL=postgres://mj:mj@127.0.0.1:5432/mj_test?sslmode=disable`. Create a dedicated test database/role; do not point tests at an important database. Add the test harness under `go/internal/store` (and its shared helper) before porting queries so each test owns an isolated schema.
 
 2. Add `pgx/v5` with `go get github.com/jackc/pgx/v5` from `go/`, verify `go mod tidy`, and run the fast package tests:
 
-    cd /workspace/8f53cf98532673f59ea6dc6466575b4c/mjolnir
     go/scripts/go-dev build ./...
-    MJ_TEST_DATABASE_URL=postgres://... go/scripts/go-dev test ./internal/store -count=1
+    go/scripts/with-test-postgres.sh go/scripts/go-dev test ./internal/store -count=1
 
    Expect compilation success and store tests actually executing against PostgreSQL (a missing database URL must fail clearly, not silently skip).
 
@@ -287,7 +313,7 @@ Schema migrations are idempotent per recorded revision and always run under a Po
 
 ## Artifacts and Notes
 
-No implementation outputs exist yet. When implemented, record concise evidence here: migration/import command transcripts, `mj doctor`/`daemon status` outputs, managed-local no-listener verification (for example socket listing and directory permissions), concurrent migration/change-feed test output, upgrade/rollback transcripts, and final validation command summaries. Keep the plan self-contained and update the sections above as decisions change.
+Milestones 1 and 2 (2026-12-17): ten PostgreSQL tests pass, nine of them five times over and under the race detector, against PostgreSQL 16.16. Continue to record concise evidence here: migration/import command transcripts, `mj doctor`/`daemon status` outputs, managed-local no-listener verification (for example socket listing and directory permissions), concurrent migration/change-feed test output, upgrade/rollback transcripts, and final validation command summaries. Keep the plan self-contained and update the sections above as decisions change.
 
 ## Interfaces and Dependencies
 
@@ -303,3 +329,5 @@ Configuration and setup interfaces (names may be finalized consistently during i
 - Release/CI interfaces: pinned PostgreSQL server artifacts/checksums/manifests per platform, install scripts placing/locating them, license/notice generation, and test/CI PostgreSQL services or managed-local integration provisioning.
 
 Repository rules that remain in force: pure-Go cross-platform builds (`mj`/`mj-worker`), forward database upgrades for every shipped revision, never automatically downgrade a newer store, preserve worker/relay compatibility and worker durability, keep l10n catalogs complete, keep startup migrations lock-safe, use isolated `--instance`/temp data directories for tests, run tests outside the restricted sandbox, and commit/push only validated coherent changes without unrelated working-tree files.
+
+Revision note (2026-12-17): recorded the finished foundation, what PostgreSQL's behaviour changed in the design of JSON access, search and cursors, and why the work stays off master until the cutover is whole.
