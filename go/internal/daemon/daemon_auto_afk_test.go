@@ -5,7 +5,6 @@ package daemon
 
 import (
 	"context"
-	"database/sql"
 	"math"
 	"os"
 	"reflect"
@@ -18,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/store/storetest"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -259,7 +259,7 @@ func TestAutoAfkExpiryReturnReconfigureAndRestartPreserveDurablePresence(t *test
 			t.Fatal("activity never dismisses AFK")
 		}
 
-		raw, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw&_pragma=busy_timeout(5000)")
+		raw, err := store.OpenConnection(store.DatabasePath())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -268,9 +268,7 @@ func TestAutoAfkExpiryReturnReconfigureAndRestartPreserveDurablePresence(t *test
 				t.Errorf("close the store database: %v", err)
 			}
 		}()
-		if _, err := raw.Exec("CREATE TRIGGER reject_afk_return BEFORE UPDATE ON operator_away BEGIN SELECT RAISE(ABORT, 'test commit failure'); END;"); err != nil {
-			t.Fatal(err)
-		}
+		allow := storetest.Refuse(t, raw, "UPDATE ON operator_away", "", "test commit failure")
 		beforeFailure := lastActivity(state)
 		if err := state.SetOperatorAway(ctx, false); err == nil {
 			t.Fatal("a return whose commit failed reported success")
@@ -278,9 +276,7 @@ func TestAutoAfkExpiryReturnReconfigureAndRestartPreserveDurablePresence(t *test
 		if got := lastActivity(state); !reflect.DeepEqual(got, beforeFailure) {
 			t.Fatalf("a failed return moved the clock: %v, was %v", got, beforeFailure)
 		}
-		if _, err := raw.Exec("DROP TRIGGER reject_afk_return"); err != nil {
-			t.Fatal(err)
-		}
+		allow()
 		held := make(chan struct{})
 		releaseLane := make(chan struct{})
 		holding := make(chan error, 1)

@@ -945,6 +945,7 @@ func TestRejectedServiceWithFailedFallbackReportsExitPromptly(t *testing.T) {
 		launched.isAlive,
 		func(context.Context) (struct{}, error) { return struct{}{}, errors.New("not ready") },
 		func(time.Duration) {},
+		func() string { return "" },
 	)
 	if ctx.Err() != nil {
 		t.Fatal("a rejected service must not wait for the readiness deadline")

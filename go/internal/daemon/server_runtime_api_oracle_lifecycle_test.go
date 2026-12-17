@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/store/storetest"
 )
 
 func TestTheFirstQuestionStartsOneOracleLikeASpawnAndALaterOneAsksTheSameOracle(t *testing.T) {
@@ -549,10 +550,8 @@ func TestOraclePoolRetryAfterPartialDispatchAndSettlementFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	trigger := fmt.Sprintf(`CREATE TRIGGER fail_pool_outcome BEFORE UPDATE OF outcome_json ON oracle_pool_members WHEN OLD.dispatch_key = '%s' BEGIN SELECT RAISE(ABORT, 'injected pool write failure'); END`, round.Members[1].DispatchKey)
-	if _, err := conn.Exec(trigger); err != nil {
-		t.Fatal(err)
-	}
+	allow := storetest.Refuse(t, conn, "UPDATE OF outcome_json ON oracle_pool_members",
+		fmt.Sprintf("OLD.dispatch_key = '%s'", round.Members[1].DispatchKey), "injected pool write failure")
 	_, err = backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, request, core.PeerEvidenceFromMailbox(false), nil)
 	var retryable *retryableDelegationError
 	if !errors.As(err, &retryable) {
@@ -565,9 +564,7 @@ func TestOraclePoolRetryAfterPartialDispatchAndSettlementFailure(t *testing.T) {
 	if len(exports.captured()) != 1 {
 		t.Fatalf("initial successful dispatches = %+v", exports.captured())
 	}
-	if _, err := conn.Exec("DROP TRIGGER fail_pool_outcome"); err != nil {
-		t.Fatal(err)
-	}
+	allow()
 	exports.failModel = ""
 	reply, err := backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, request, core.PeerEvidenceFromMailbox(false), nil)
 	if err != nil || reply.result.IsError {
@@ -751,14 +748,10 @@ func TestOraclePoolRoundStoreErrorsRetryButOpenRoundRefuses(t *testing.T) {
 	if err := store.SettleOraclePoolMember(first.Members[0].DispatchKey, core.OraclePoolOutcome{State: "completed", Output: "answer"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(`CREATE TRIGGER fail_pool_open BEFORE INSERT ON oracle_pool_rounds BEGIN SELECT RAISE(ABORT, 'injected pool open failure'); END`); err != nil {
-		t.Fatal(err)
-	}
+	allow := storetest.Refuse(t, conn, "INSERT ON oracle_pool_rounds", "", "injected pool open failure")
 	opening := askOracleRequest("open-failure", "Next?")
 	attempt(opening)
-	if _, err := conn.Exec("DROP TRIGGER fail_pool_open"); err != nil {
-		t.Fatal(err)
-	}
+	allow()
 	retry(opening)
 	refused := askOracleRequest("other-question", "Another?")
 	answer, err := backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, refused, core.PeerEvidenceFromMailbox(false), nil)
@@ -785,9 +778,7 @@ func TestOraclePoolBindingStoreFailureRetriesRegisteredChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if _, err := conn.Exec(`CREATE TRIGGER fail_pool_bind BEFORE UPDATE OF child_session_id ON oracle_pool_members BEGIN SELECT RAISE(ABORT, 'injected bind failure'); END`); err != nil {
-		t.Fatal(err)
-	}
+	allow := storetest.Refuse(t, conn, "UPDATE OF child_session_id ON oracle_pool_members", "", "injected bind failure")
 	request := askOracleRequest("bind-failure", "Question?")
 	_, err = backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, request, core.PeerEvidenceFromMailbox(false), nil)
 	var retryable *retryableDelegationError
@@ -798,9 +789,7 @@ func TestOraclePoolBindingStoreFailureRetriesRegisteredChild(t *testing.T) {
 	if err != nil || !found || round.Members[0].OutcomeJSON != nil || len(exports.captured()) != 1 {
 		t.Fatalf("bind failure settled or duplicated dispatch: %+v, %v", round, err)
 	}
-	if _, err := conn.Exec("DROP TRIGGER fail_pool_bind"); err != nil {
-		t.Fatal(err)
-	}
+	allow()
 	reply, err := backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, request, core.PeerEvidenceFromMailbox(false), nil)
 	if err != nil || reply.result.IsError || len(exports.captured()) != 1 {
 		t.Fatalf("replay = %+v, %v; requests=%+v", reply, err, exports.captured())

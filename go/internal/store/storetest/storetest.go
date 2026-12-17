@@ -76,3 +76,31 @@ func Open(t testing.TB) *store.Database {
 	}
 	return database
 }
+
+// Refuse makes the store reject a change, the way a failing server would, and
+// returns what lifts it. change is the trigger's event, such as "UPDATE OF
+// state ON sessions"; when is the condition on OLD and NEW, empty for every
+// row.
+func Refuse(t testing.TB, db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, change, when, message string) (allow func()) {
+	t.Helper()
+	var random [4]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		t.Fatal(err)
+	}
+	name := "test_refuse_" + hex.EncodeToString(random[:])
+	if when != "" {
+		when = " WHEN (" + when + ")"
+	}
+	if _, err := db.Exec("CREATE FUNCTION " + name + "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '" + message + "'; END $$;" +
+		"CREATE TRIGGER " + name + " BEFORE " + change + " FOR EACH ROW" + when + " EXECUTE FUNCTION " + name + "()"); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := db.Exec("DROP FUNCTION " + name + " CASCADE"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

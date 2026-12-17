@@ -29,6 +29,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/store/storetest"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -199,15 +200,20 @@ func feedAlertEventsSince(t *testing.T, after *uint64) (uint64, []wiretypes.Aler
 	return result.high, result.events
 }
 
-// feedExec serializes fixture writes with the notification observer.
-func feedExec(t *testing.T, writer *store.DatabaseWriter, statements string) {
+// feedRefuseAlerts makes the store refuse new alerts until allow.
+func feedRefuseAlerts(t *testing.T, message string) (allow func()) {
 	t.Helper()
-	feedBlocking(t, func() (struct{}, error) {
-		return store.DatabaseWriterExecute(writer, "feed test fixture", func(connection *store.Connection) (struct{}, error) {
-			_, err := connection.Exec(statements)
-			return struct{}{}, err
-		})
-	})
+	connection, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lift := storetest.Refuse(t, connection, "INSERT ON alert_events", "", message)
+	return func() {
+		lift()
+		if err := connection.Close(); err != nil {
+			t.Error(err)
+		}
+	}
 }
 
 // feedObserver is the `run_alerts` task the alert test spawns.
@@ -459,7 +465,7 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 				return struct{}{}, err
 			}
 			defer connection.Close()
-			_, err = connection.Exec(`INSERT OR IGNORE INTO materialized_sessions(session_id) VALUES('hidden');
+			_, err = connection.Exec(`INSERT INTO materialized_sessions(session_id) VALUES('hidden') ON CONFLICT DO NOTHING;
                 INSERT INTO materialized_transcript_items(session_id,stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,body_json)
                 VALUES('hidden','agent:corrupt',1,12,1,1,'not-json');`)
 			return struct{}{}, err
@@ -507,7 +513,7 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 			}
 			defer connection.Close()
 			var absent bool
-			err = connection.QueryRow("SELECT NOT EXISTS(SELECT 1 FROM alert_events WHERE identity=?1)",
+			err = connection.QueryRow("SELECT NOT EXISTS(SELECT 1 FROM alert_events WHERE identity=$1)",
 				`["message","hidden","agent:corrupt"]`).Scan(&absent)
 			return absent, err
 		})
@@ -527,7 +533,7 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 				if err != nil {
 					return struct{}{}, err
 				}
-				_, err = connection.Exec("UPDATE materialized_transcript_items SET body_json=?1 WHERE session_id='hidden' AND stable_id='agent:corrupt'", string(body))
+				_, err = connection.Exec("UPDATE materialized_transcript_items SET body_json=$1 WHERE session_id='hidden' AND stable_id='agent:corrupt'", string(body))
 				return struct{}{}, err
 			})
 		})
@@ -552,8 +558,7 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 		}
 		// A failed write retries on the backoff even when no revision follows.
 		highBeforeFailure, _ := feedAlertEventsSince(t, nil)
-		feedExec(t, writer.Writer(), "CREATE TRIGGER fail_retry_write BEFORE INSERT ON alert_events "+
-			"BEGIN SELECT RAISE(ABORT, 'retry write failure'); END;")
+		allow := feedRefuseAlerts(t, "retry write failure")
 		var retriedView wiretypes.RuntimeSessionView
 		feedWithOwner(state, func(owner *runtimeStateOwner) { retriedView = *owner.sessions.GetShared("hidden") })
 		retriedWorker := *retriedView.Operational.Get()
@@ -576,7 +581,7 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 				return strings.Contains(line, "retry write failure")
 			})
 		})
-		feedExec(t, writer.Writer(), "DROP TRIGGER fail_retry_write;")
+		allow()
 		// No further revision: only the backoff can commit the alert.
 		var committed []wiretypes.AlertEvent
 		feedEventually(t, 10*time.Second, 50*time.Millisecond, "the backoff retry commits without a new revision", func() bool {
@@ -642,8 +647,7 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 		// A failed write is reported and retried by the next observation.
 		failing := streaming
 		feedBumpFirstEntry(&failing, "hidden", 3)
-		feedExec(t, writer.Writer(), "CREATE TRIGGER fail_alert_write BEFORE INSERT ON alert_events "+
-			"BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;")
+		allow = feedRefuseAlerts(t, "injected write failure")
 		observation, err = observerInputs.reconcile(t.Context(), failing)
 		if err != nil || !feedObservationIs[notificationObservationFailed](observation) {
 			t.Fatalf("observation = %#v, %v; want Failed", observation, err)
@@ -653,7 +657,7 @@ func TestAlertEventsCrossTheProtocol109FeedAndResumeAfterRestart(t *testing.T) {
 		}) {
 			t.Fatalf("the failed write is logged at WARN: %v", log.At(slog.LevelWarn))
 		}
-		feedExec(t, writer.Writer(), "DROP TRIGGER fail_alert_write;")
+		allow()
 		observation, err = observerInputs.reconcile(t.Context(), failing)
 		if err != nil || !reflect.DeepEqual(observation, notificationObservation(notificationObservationObserved{value: true})) {
 			t.Fatalf("a failed observation is not recorded, so the retry commits it: %#v, %v", observation, err)

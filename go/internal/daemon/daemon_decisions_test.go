@@ -725,7 +725,7 @@ func TestOpenDecisionCardsAreReadIncrementallyFromTheStoreSequence(t *testing.T)
 	}
 
 	before = pointers(held, "dec_l1", "dec_l3")
-	movesRawExec(t, "DELETE FROM sessions WHERE session_id=?1", sessions["other"].ID)
+	movesRawExec(t, "DELETE FROM sessions WHERE session_id=$1", sessions["other"].ID)
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		owner.editSessions(func(m *core.SnapshotMap[string, core.SessionRecord]) any {
 			m.Remove(sessions["other"].ID)
@@ -789,7 +789,7 @@ func TestADecisionCardFollowsTheCapturedSessionRecord(t *testing.T) {
 
 	// The store already says running while the record the capture holds
 	// still says stopped.
-	movesRawExec(t, "UPDATE sessions SET state='running' WHERE session_id=?1", lead.ID)
+	movesRawExec(t, "UPDATE sessions SET state='running' WHERE session_id=$1", lead.ID)
 	proposal := core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}
 	if _, err := state.ProposeDecision(ctx, store.ProposeDecisionInput{SessionID: lead.ID, RequestID: "c1", Proposal: proposal}); err != nil {
 		t.Fatal(err)
@@ -857,7 +857,7 @@ func TestDestroyedSessionCardsAreNotHeldAfterTheStoreDeletesThem(t *testing.T) {
 		t.Fatalf("before: shown %d, raw %d, indexed %d", shown, raw, indexed)
 	}
 	// The store's trigger deletes the cards; the record stays, destroyed.
-	movesRawExec(t, "UPDATE sessions SET state='destroyed-with-data-loss' WHERE session_id=?1", lead.ID)
+	movesRawExec(t, "UPDATE sessions SET state='destroyed-with-data-loss' WHERE session_id=$1", lead.ID)
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		owner.editSessions(func(m *core.SnapshotMap[string, core.SessionRecord]) any {
 			m.GetMut(lead.ID).State = core.SessionStateDestroyedWithDataLoss

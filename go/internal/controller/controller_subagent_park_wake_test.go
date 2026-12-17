@@ -10,7 +10,6 @@ package controller
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -35,6 +34,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/store/storetest"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
@@ -1363,13 +1363,10 @@ func TestFailedWakePublicationRollsBackItsBootIntent(t *testing.T) {
 	skipWhenUnported(t, func() {
 		root := t.TempDir()
 		controller := wakingController(t, root, 0)
-		connection, err := sql.Open("sqlite", store.DatabasePath())
+		connection, err := store.OpenConnection(store.DatabasePath())
 		requireNoError(t, err)
 		defer connection.Close()
-		_, err = connection.Exec(`CREATE TRIGGER reject_wake BEFORE UPDATE OF state ON sessions
-             WHEN NEW.state='running' AND OLD.state='parked'
-             BEGIN SELECT RAISE(ABORT, 'wake publication failed'); END;`)
-		requireNoError(t, err)
+		storetest.Refuse(t, connection, "UPDATE OF state ON sessions", "NEW.state='running' AND OLD.state='parked'", "wake publication failed")
 		owner, err := store.WorkerTestPermit(context.Background(), core.LatchRelaySession, "test wake transaction")
 		requireNoError(t, err)
 		if owner == nil {

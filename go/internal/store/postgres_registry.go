@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,8 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/pglocal"
 )
 
 // Where the daemon and its clients find the PostgreSQL server: a connection
@@ -37,25 +40,66 @@ const (
 // told so.
 func inTestProcess() bool { return testing.Testing() || core.TestFixturesEnabled() }
 
-// configuredDatabaseURL is the connection this process was given.
-func configuredDatabaseURL() (string, error) {
+// server is the PostgreSQL server a data directory's store is on.
+type server struct {
+	// url is how to connect to a server that someone else runs, and empty for
+	// Mjolnir's private one.
+	url string
+	// setting names where url was read, for a person.
+	setting string
+}
+
+// AddressUnknown is a store on a PostgreSQL server that this process was not
+// told of: the daemon that made it was given the address in its environment.
+type AddressUnknown struct{ DataDir string }
+
+func (e AddressUnknown) Error() string { return e.Words().English() }
+
+// Words is the failure for a person, in any language.
+func (e AddressUnknown) Words() l10n.Message {
+	return l10n.Msg("The sessions of %s are on a PostgreSQL server whose address is not configured here. "+
+		"Set [database] in config.toml, or MJ_DATABASE_URL, to the database it used before.", e.DataDir)
+}
+
+// serverFor decides which server the store of a data directory is on: the one
+// this process was given, or else the private one.
+func serverFor(directory string) (server, error) {
 	if inTestProcess() {
 		if url := os.Getenv(testDatabaseURLEnv); url != "" {
-			return url, nil
+			return server{url: url, setting: testDatabaseURLEnv}, nil
 		}
-		return "", fmt.Errorf("%s is not set; run store tests through go/scripts/with-test-postgres.sh", testDatabaseURLEnv)
+		return server{}, fmt.Errorf("%s is not set; run store tests through go/scripts/with-test-postgres.sh", testDatabaseURLEnv)
 	}
 	if url := strings.TrimSpace(os.Getenv(databaseURLEnv)); url != "" {
-		return url, nil
+		return server{url: url, setting: databaseURLEnv}, nil
 	}
 	if path := os.Getenv(databaseURLFileEnv); path != "" {
-		url, err := os.ReadFile(path)
+		contents, err := os.ReadFile(path)
 		if err != nil {
-			return "", fmt.Errorf("read the PostgreSQL connection named by %s: %w", databaseURLFileEnv, err)
+			return server{}, fmt.Errorf("read the PostgreSQL connection named by %s: %w", databaseURLFileEnv, err)
 		}
-		return strings.TrimSpace(string(url)), nil
+		url := strings.TrimSpace(string(contents))
+		if url == "" {
+			return server{}, fmt.Errorf("the file named by %s is empty: %s", databaseURLFileEnv, path)
+		}
+		return server{url: url, setting: databaseURLFileEnv}, nil
 	}
-	return "", fmt.Errorf("no PostgreSQL connection is configured; set %s or %s", databaseURLEnv, databaseURLFileEnv)
+	config, err := core.DatabaseConfigLoad(core.ConfigPath())
+	if err != nil {
+		return server{}, err
+	}
+	if !config.IsDefault() {
+		url, err := config.ConnectionURL(core.ConfigPath())
+		return server{url: url, setting: "[database]"}, err
+	}
+	record, err := readStoreRecord(directory)
+	if err != nil {
+		return server{}, err
+	}
+	if record != nil && !record.Private {
+		return server{}, AddressUnknown{DataDir: directory}
+	}
+	return server{}, nil
 }
 
 // DatabasePath is the location of this process's own store.
@@ -93,14 +137,20 @@ var registry struct {
 // databaseAt is the open store at location, migrated when migrate is set. The
 // registry owns it.
 func databaseAt(location string, migrate bool) (*Database, error) {
+	return databaseAtReporting(context.Background(), location, migrate, nil)
+}
+
+// databaseAtReporting is databaseAt that tells progress, which may be nil,
+// what takes long.
+func databaseAtReporting(ctx context.Context, location string, migrate bool, progress func(l10n.Message)) (*Database, error) {
 	key := locationKey(location)
 	if inSynctestBubble() {
 		// A pool's goroutines belong to the bubble that started them.
-		database, err := connectTo(location, key)
+		database, err := connectTo(ctx, location, key, progress)
 		if err != nil {
 			return nil, err
 		}
-		database.private = true
+		database.single = true
 		if migrate {
 			if err := database.migrateAt(location); err != nil {
 				return nil, errors.Join(err, database.Close())
@@ -123,7 +173,7 @@ func databaseAt(location string, migrate bool) (*Database, error) {
 	entry.opening.Lock()
 	defer entry.opening.Unlock()
 	if entry.database == nil {
-		database, err := connectTo(location, key)
+		database, err := connectTo(ctx, location, key, progress)
 		if err != nil {
 			return nil, err
 		}
@@ -138,17 +188,68 @@ func databaseAt(location string, migrate bool) (*Database, error) {
 	return entry.database, nil
 }
 
-func connectTo(location, key string) (*Database, error) {
-	url, err := configuredDatabaseURL()
+func connectTo(ctx context.Context, location, key string, progress func(l10n.Message)) (_ *Database, err error) {
+	directory := dataDirFrom(location)
+	chosen, err := serverFor(directory)
 	if err != nil {
 		return nil, err
 	}
-	database, err := OpenDatabase(context.Background(), PostgresConfig{URL: url, Schema: schemaAt(key)})
+	var private *pglocal.Server
+	if chosen.url == "" {
+		if err := core.EnsureMayControlStore(directory, "run the private database server"); err != nil {
+			return nil, err
+		}
+		if private, err = pglocal.Open(ctx, directory, progress); err != nil {
+			return nil, err
+		}
+		defer func() {
+			if err != nil {
+				err = errors.Join(err, private.Close())
+			}
+		}()
+		if chosen.url, err = private.URL(); err != nil {
+			return nil, err
+		}
+	}
+	database, err := OpenDatabase(ctx, PostgresConfig{URL: chosen.url, Schema: schemaAt(key)})
 	if err != nil {
 		return nil, err
 	}
-	database.location = location
+	database.location, database.private = location, private
 	return database, nil
+}
+
+// CloseAll closes every store this process has open, and stops a private
+// server that nothing else uses. A process calls it last.
+func CloseAll() error {
+	registry.Lock()
+	entries := registry.byKey
+	registry.byKey = nil
+	registry.Unlock()
+	var failures []error
+	for _, entry := range entries {
+		entry.opening.Lock()
+		if entry.database != nil {
+			failures = append(failures, entry.database.Close())
+			entry.database = nil
+		}
+		entry.opening.Unlock()
+	}
+	return errors.Join(failures...)
+}
+
+// hasStore reports whether the store at location may exist, so that merely
+// looking for one does not create a private server.
+func hasStore(location string) (bool, error) {
+	if inTestProcess() {
+		return true, nil
+	}
+	directory := dataDirFrom(location)
+	chosen, err := serverFor(directory)
+	if err != nil || chosen.url != "" {
+		return true, err
+	}
+	return pglocal.Exists(directory)
 }
 
 // migrateAt migrates the store at location under the identity its data
@@ -161,12 +262,8 @@ func (d *Database) migrateAt(location string) error {
 	if err := os.MkdirAll(directory, 0o777); err != nil {
 		return fmt.Errorf("create Mjolnir data directory %s: %w", directory, err)
 	}
-	instance, _ := core.InstanceName()
-	identity, err := core.EnsureInstanceIdentityAt(instance, directory)
-	if err != nil {
-		return err
-	}
-	return d.Migrate(context.Background(), StoreIdentity{StoreID: identity, Instance: instance})
+	_, err := d.establish(context.Background(), directory, nil)
+	return err
 }
 
 // closeIdleConnections lets go of the connections to the store at location
@@ -193,7 +290,22 @@ func closeIdleConnections(location string) {
 // store without creating or migrating it. Startup must pass this gate before
 // handing out a connection, even when an older daemon happens to speak the
 // same wire protocol.
+//
+// A client that does not know the server's address leaves the check to the
+// daemon, which has it.
 func CheckReadCompatibility() error {
+	if !inTestProcess() {
+		presence, err := PresenceHere()
+		if err != nil {
+			return err
+		}
+		if presence != PresenceReady {
+			return core.StoreSchemaMismatch{Supported: postgresRevision, Reason: core.StoreSchemaMismatchReasonNeedsMigration{}}
+		}
+		if _, err := serverFor(core.CurrentDataLayout().Root()); errors.As(err, new(AddressUnknown)) {
+			return nil
+		}
+	}
 	database, err := databaseAt(DatabasePath(), false)
 	if err != nil {
 		return err
@@ -222,9 +334,17 @@ func openWritable(location string) (*Connection, error) {
 }
 
 // openWritableIgnoringFence is openWritable for `mj daemon fence` and
-// `unfence`, which write the fence itself and so must open a fenced store.
+// `unfence`, which write the fence itself and so must open a fenced store. No
+// daemon may be running the store, here or on another computer.
 func openWritableIgnoringFence(location string) (*Connection, error) {
-	return openWritableCheckingFence(location, false)
+	connection, err := openWritableCheckingFence(location, false)
+	if err != nil || connection.database.leader != nil {
+		return connection, err
+	}
+	if connection.held, err = connection.database.lead(context.Background(), nil); err != nil {
+		return nil, errors.Join(err, connection.Close())
+	}
+	return connection, nil
 }
 
 func openWritableCheckingFence(location string, refuseFenced bool) (*Connection, error) {
@@ -248,7 +368,7 @@ func openWritableCheckingFence(location string, refuseFenced bool) (*Connection,
 			return connection, nil
 		}
 		_ = connection.Close()
-	} else if database.private {
+	} else if database.single {
 		_ = database.Close()
 	}
 	return nil, err
@@ -257,6 +377,9 @@ func openWritableCheckingFence(location string, refuseFenced bool) (*Connection,
 // openReader is a connection that can only read the store at location. Each
 // time, it makes sure another build has not migrated the store past this one.
 func openReader(location string) (*reader, error) {
+	if exists, err := hasStore(location); err != nil || !exists {
+		return nil, errors.Join(err, fmt.Errorf("open the store of %s to read it: %w", dataDirFrom(location), fs.ErrNotExist))
+	}
 	// Tests read stores that nothing has created yet.
 	database, err := databaseAt(location, inTestProcess())
 	if err != nil {
@@ -274,6 +397,9 @@ func openReader(location string) (*reader, error) {
 // without creating, migrating, or writing anything. A missing store is
 // unfenced. There is no schema check, so any build can see a fence.
 func readStoreFenceAt(location string) (*StoreFenceRecord, error) {
+	if exists, err := hasStore(location); err != nil || !exists {
+		return nil, err
+	}
 	database, err := databaseAt(location, false)
 	if err != nil {
 		return nil, err

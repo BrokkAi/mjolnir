@@ -10,10 +10,12 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 // statements is what runs a statement: a pool, a connection taken out of it,
@@ -33,6 +35,9 @@ type Connection struct {
 	pinned *sql.Conn
 	// open is the transaction in progress, nil outside one.
 	open *Transaction
+	// held keeps daemons off the store while the connection is open; usually
+	// nil.
+	held *leadership
 }
 
 // Transaction is one transaction. Callers defer Rollback, which does nothing
@@ -213,8 +218,12 @@ func (c *Connection) Begin() (*Transaction, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := begun.Exec("SELECT pg_advisory_xact_lock($1)", c.database.writeLock); err != nil {
-		return nil, errors.Join(fmt.Errorf("wait for the store's other writers: %w", err), begun.Rollback())
+	var epoch *int64
+	if leader := c.database.leader; leader != nil {
+		epoch = &leader.epoch
+	}
+	if _, err := begun.Exec("SELECT mj_begin_write($1, $2)", c.database.writeLock, epoch); err != nil {
+		return nil, errors.Join(fmt.Errorf("start writing the store: %w", err), begun.Rollback())
 	}
 	c.open = &Transaction{Tx: begun, connection: c, operation: c.writerOperation()}
 	return c.open, nil
@@ -238,6 +247,28 @@ func (c *Connection) BeginSnapshot() (*Transaction, error) {
 	return c.open, nil
 }
 
+// lost reports whether the server, or the network, ended a writer's
+// connection.
+func (c *Connection) lost() bool {
+	return c.pinned.Raw(func(connection any) error {
+		if connection.(*stdlib.Conn).Conn().IsClosed() {
+			return driver.ErrBadConn
+		}
+		return nil
+	}) != nil
+}
+
+// reconnect replaces a writer's lost connection.
+func (c *Connection) reconnect() error {
+	_ = c.pinned.Close()
+	fresh, err := c.database.newWriter()
+	if err != nil {
+		return err
+	}
+	c.pinned, c.open = fresh.pinned, nil
+	return nil
+}
+
 // Close gives the connection back. A transaction still open on it is undone.
 func (c *Connection) Close() error {
 	var err error
@@ -247,7 +278,8 @@ func (c *Connection) Close() error {
 	if c.pinned != nil {
 		err = errors.Join(err, c.pinned.Close())
 	}
-	if c.database.private {
+	c.held.release()
+	if c.database.single {
 		err = errors.Join(err, c.database.Close())
 	}
 	return err

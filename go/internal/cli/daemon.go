@@ -50,6 +50,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/pglocal"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -167,6 +168,10 @@ const startNoticeDelay = 8 * time.Second
 // rebuild a table during an upgrade; this keeps startup bounded while
 // allowing those migrations to finish.
 const startTimeout = 300 * time.Second
+
+// startupStepInterval is how often a client looks at what a starting daemon
+// says it is doing.
+const startupStepInterval = 500 * time.Millisecond
 
 // terminalNoticeSink is where terminal notices go while a surface owns the
 // terminal: a splash's receiver, or the dashboard's notices bar.
@@ -797,6 +802,7 @@ func connectOrStartPrepared(ctx context.Context, startup startLockHeld, launch *
 		func(waited time.Duration) {
 			startupNotice(l10n.F("Mjolnir daemon %s has been starting for %ds; still waiting.", shown, int64(waited/time.Second)))
 		},
+		client.ReadDaemonStartup,
 	)
 	if admission != nil {
 		if err := admission.clear(); err != nil {
@@ -839,7 +845,7 @@ func connectOrStartPrepared(ctx context.Context, startup startLockHeld, launch *
 		// credentials.
 		reason = l10n.F("Mjolnir daemon %s exited before it was ready", shown)
 	case startupOutcomeStillStarting:
-		reason = startupWaitFailure(shown, outcome.lastError, outcome.probePending)
+		reason = startupWaitFailure(shown, outcome.step, outcome.lastError, outcome.probePending)
 	}
 	outputPath, output := launched.outputSinceLaunch(ctx, logPath)
 	return nil, launched.failure(reason, output, outputPath)
@@ -859,8 +865,11 @@ func (r readyLaunch) Close() {
 	}
 }
 
-func startupWaitFailure(label string, lastError error, probePending bool) string {
+func startupWaitFailure(label, step string, lastError error, probePending bool) string {
 	reason := l10n.F("Mjolnir daemon %s is still starting after %ds", label, int64(startTimeout/time.Second))
+	if step != "" {
+		reason += ". " + step
+	}
 	if probePending {
 		reason += ". " + l10n.T("A readiness probe is still pending")
 	}
@@ -2606,6 +2615,8 @@ func adoptContainerDaemon(ctx context.Context, record *client.ContainerDaemonRec
 			startupNotice(l10n.F("Mjolnir daemon container %s has been starting for %ds; still waiting.",
 				record.ContainerName, int64(waited/time.Second)))
 		},
+		// What it says is in its own volume.
+		func() string { return "" },
 	)
 	switch outcome.kind {
 	case startupOutcomeReady:
@@ -2632,7 +2643,7 @@ func adoptContainerDaemon(ctx context.Context, record *client.ContainerDaemonRec
 	case startupOutcomeExited:
 		return containerAdoptionExited, nil
 	case startupOutcomeStillStarting:
-		return 0, errors.New(startupWaitFailure(l10n.F("container %s", record.ContainerName), outcome.lastError, outcome.probePending))
+		return 0, errors.New(startupWaitFailure(l10n.F("container %s", record.ContainerName), outcome.step, outcome.lastError, outcome.probePending))
 	}
 	panic(fmt.Sprintf("unclassified startup outcome %v", outcome.kind))
 }
@@ -3212,6 +3223,8 @@ type startupOutcome[T any] struct {
 	ready        T
 	lastError    error
 	probePending bool
+	// step is what the daemon last said it was doing, or "".
+	step string
 }
 
 // waitForReadyDaemon waits for a launched daemon to answer a request.
@@ -3220,7 +3233,9 @@ type startupOutcome[T any] struct {
 // before it publishes its endpoint, so a slow start is not a failure and the
 // wait continues. Only the process leaving, or the hard startTimeout bound,
 // ends the wait without a client. notice is called once, startNoticeDelay
-// into the wait.
+// into the wait. step is what the daemon says it is doing, or "": a new step
+// is shown at once and starts the bound over, because a daemon that gets on
+// with its work is not stuck, however much there is of it.
 //
 // The probe and the liveness check run beside the clocks, as Rust's
 // select! polls them together; ending the wait cancels the context they
@@ -3233,6 +3248,7 @@ func waitForReadyDaemon[T any](
 	isAlive func(ctx context.Context) bool,
 	probe func(ctx context.Context) (T, error),
 	notice func(waited time.Duration),
+	step func() string,
 ) startupOutcome[T] {
 	started := time.Now()
 	waiting, cancel := context.WithCancel(ctx)
@@ -3301,6 +3317,9 @@ func waitForReadyDaemon[T any](
 	timeout := time.NewTimer(startTimeout)
 	defer timeout.Stop()
 	noticed := false
+	steps := time.NewTicker(startupStepInterval)
+	defer steps.Stop()
+	lastStep := ""
 	// The outcomes go through the readiness machine, which owns what each
 	// observation decides.
 	ended := func(observation core.Readiness, want core.ReadinessDecision) {
@@ -3319,7 +3338,7 @@ func waitForReadyDaemon[T any](
 	stillStarting := func() startupOutcome[T] {
 		state.Lock()
 		state.decided = true
-		outcome := startupOutcome[T]{kind: startupOutcomeStillStarting, lastError: state.lastError, probePending: state.pending}
+		outcome := startupOutcome[T]{kind: startupOutcomeStillStarting, lastError: state.lastError, probePending: state.pending, step: lastStep}
 		state.Unlock()
 		ended(core.ReadinessDeadlineExpired, core.ReadinessDecisionFailed)
 		return outcome
@@ -3362,6 +3381,15 @@ func waitForReadyDaemon[T any](
 		case <-noticeChannel:
 			noticed = true
 			notice(time.Since(started))
+		case <-steps.C:
+			if now := step(); now != lastStep {
+				lastStep = now
+				timeout.Reset(startTimeout)
+				if now != "" {
+					noticed = true
+					startupNotice(now)
+				}
+			}
 		case <-timeout.C:
 			// The other branches are checked again first: a probe that
 			// answered at the bound still wins.
@@ -4432,6 +4460,16 @@ func stopDaemon(ctx context.Context, startup startLockHeld, metadata *client.Dae
 		}
 	}
 	return stopped, nil
+}
+
+// stopInstanceAndServer is stopInstance for a person who wants nothing left
+// running: a daemon that was killed left its private database server behind.
+func stopInstanceAndServer(ctx context.Context, force bool) (bool, error) {
+	stopped, err := stopInstance(ctx, force)
+	if err != nil {
+		return stopped, err
+	}
+	return stopped, pglocal.StopUnused(ctx, core.CurrentDataLayout().Root())
 }
 
 // launchIdentityAnswer is a daemon's answer to LaunchIdentity: not answered

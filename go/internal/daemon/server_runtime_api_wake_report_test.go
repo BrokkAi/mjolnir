@@ -41,7 +41,7 @@ func projectedWakeFixture(t *testing.T, answered bool) (*store.ChildReportView, 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := conn.Exec(`INSERT INTO session_turn_usage VALUES (?1,?2,?3,?4,?5)`, "child", turn.CommandID, turn.CompletedOrdinal, turn.TurnStartPosition, string(body)); err != nil {
+		if _, err := conn.Exec(`INSERT INTO session_turn_usage VALUES ($1,$2,$3,$4,$5)`, "child", turn.CommandID, turn.CompletedOrdinal, turn.TurnStartPosition, string(body)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -50,7 +50,7 @@ func projectedWakeFixture(t *testing.T, answered bool) (*store.ChildReportView, 
 		t.Fatal(err)
 	}
 	body := string(bodyJSON)
-	if _, err := conn.Exec(`INSERT INTO materialized_transcript_items(session_id,stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,item_kind,body_json) VALUES ('child','answer',2,2,2,2,'agent',?1)`, body); err != nil {
+	if _, err := conn.Exec(`INSERT INTO materialized_transcript_items(session_id,stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,item_kind,body_json) VALUES ('child','answer',2,2,2,2,'agent',$1)`, body); err != nil {
 		t.Fatal(err)
 	}
 	peer := "peer"
@@ -59,7 +59,7 @@ func projectedWakeFixture(t *testing.T, answered bool) (*store.ChildReportView, 
 		parent bool
 		sender *string
 	}{{"parent-1", true, nil}, {"peer-1", false, &peer}} {
-		if _, err := conn.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,sender_session_id,delivery_path,carrier_command_id,updated_at_ms) VALUES ('child',?1,?2,?3,'wake','mailbox-wake-12345678',1)`, d.key, d.parent, d.sender); err != nil {
+		if _, err := conn.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,sender_session_id,delivery_path,carrier_command_id,updated_at_ms) VALUES ('child',$1,$2,$3,'wake','mailbox-wake-12345678',1)`, d.key, d.parent, d.sender); err != nil {
 			t.Fatal(err)
 		}
 	}

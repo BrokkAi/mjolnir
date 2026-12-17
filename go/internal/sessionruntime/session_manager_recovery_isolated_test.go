@@ -8,7 +8,6 @@ package sessionruntime
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -338,11 +337,11 @@ func TestStaleRecoveryChecksDurableStateUnderTargetOwnership(t *testing.T) {
 	}
 
 	// A storage failure also refuses recovery before touching the target.
-	connection, err := sql.Open("sqlite", store.DatabasePath())
+	connection, err := store.OpenConnection(store.DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := connection.Exec("DROP TABLE sessions"); err != nil {
+	if _, err := connection.Exec("DROP TABLE sessions CASCADE"); err != nil {
 		t.Fatal(err)
 	}
 	if err := connection.Close(); err != nil {

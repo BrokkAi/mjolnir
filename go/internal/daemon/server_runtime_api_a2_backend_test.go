@@ -701,7 +701,7 @@ func TestSubagentMessageResultReadsTheMailboxReceiptInEveryOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	if _, err := connection.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,updated_at_ms,discarded_reason) VALUES ('child-1',?1,1,?2)", receiptKey, store.MailboxClearedReason); err != nil {
+	if _, err := connection.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,updated_at_ms,discarded_reason) VALUES ('child-1',$1,1,$2)", receiptKey, store.MailboxClearedReason); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := resultOf(); err == nil || !strings.Contains(err.Error(), "message was discarded by /clear") {

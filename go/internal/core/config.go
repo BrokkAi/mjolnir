@@ -1774,7 +1774,9 @@ type Config struct {
 	Theme   ThemeChoice
 	Phone   PhoneConfig
 	// Daemon is where the daemon runs: on this computer or in a container.
-	Daemon        DaemonConfig
+	Daemon DaemonConfig
+	// Database is the PostgreSQL server of the daemon's store.
+	Database      DatabaseConfig
 	Github        GithubConfig
 	Guardian      GuardianConfig
 	Review        ReviewConfig
@@ -1858,6 +1860,7 @@ type storedConfig struct {
 	Theme               ThemeChoice    `json:"theme" toml:"theme"`
 	Phone               PhoneConfig    `json:"phone" toml:"phone"`
 	Daemon              DaemonConfig   `json:"daemon" toml:"daemon"`
+	Database            DatabaseConfig `json:"database" toml:"database"`
 	Github              GithubConfig   `json:"github" toml:"github"`
 	Guardian            GuardianConfig `json:"guardian" toml:"guardian"`
 	Review              ReviewConfig   `json:"review" toml:"review"`
@@ -1896,6 +1899,7 @@ func (s storedConfig) MarshalJSON() ([]byte, error) {
 	object.fieldUnless(themeChoiceIsDefault(s.Theme), "theme", s.Theme)
 	object.fieldUnless(s.Phone.isDefault(), "phone", s.Phone)
 	object.fieldUnless(s.Daemon.IsDefault(), "daemon", s.Daemon)
+	object.fieldUnless(s.Database.IsDefault(), "database", s.Database)
 	object.fieldUnless(s.Github.IsDefault(), "github", s.Github)
 	object.fieldUnless(s.Guardian.IsDefault(), "guardian", s.Guardian)
 	object.field("review", s.Review)
@@ -1958,6 +1962,7 @@ func (s *storedConfig) UnmarshalJSON(data []byte) error {
 		"spinner":               &value.Spinner,
 		"phone":                 &value.Phone,
 		"daemon":                &value.Daemon,
+		"database":              &value.Database,
 		"github":                &value.Github,
 		"guardian":              &value.Guardian,
 		"review":                &value.Review,
@@ -2308,7 +2313,7 @@ func configFromStored(stored storedConfig) (Config, error) {
 		}
 		resolved[id] = target
 	}
-	// Versions 1 through 26 acquire this build's defaults in memory and
+	// Versions 1 through 27 acquire this build's defaults in memory and
 	// upgrade on the next ordinary save. Version 12 splits machines from
 	// runtimes; version 13 added automatic continuation (since removed);
 	// version 14 moves the global cache opt-out onto machines; version 15
@@ -2321,9 +2326,10 @@ func configFromStored(stored storedConfig) (Config, error) {
 	// choices; 24 generalizes [subagents] into multi-pair category lists and
 	// drops [subagents.yolo.*]; 25 adds configured MCP servers under
 	// [mcp.servers]; 26 adds harness-qualified model choices; 27 adds
-	// explicit consent and model choice for Mjolnir's own inference.
+	// explicit consent and model choice for Mjolnir's own inference; 28
+	// adds `[database]`.
 	version := stored.Version
-	if version >= 1 && version <= 26 {
+	if version >= 1 && version <= 27 {
 		version = ConfigVersion
 	}
 	bundles := stored.Bundles
@@ -2341,6 +2347,7 @@ func configFromStored(stored storedConfig) (Config, error) {
 		Theme:           stored.Theme,
 		Phone:           stored.Phone,
 		Daemon:          stored.Daemon,
+		Database:        stored.Database,
 		Github:          github,
 		Guardian:        stored.Guardian,
 		Review:          stored.Review,
@@ -2418,6 +2425,7 @@ func storedConfigFrom(config Config) storedConfig {
 		Theme:        config.Theme,
 		Phone:        config.Phone,
 		Daemon:       config.Daemon,
+		Database:     config.Database,
 		Github:       config.Github,
 		Guardian:     config.Guardian,
 		Review:       config.Review,

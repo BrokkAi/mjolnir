@@ -5,7 +5,6 @@ package controller
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"testing"
 
@@ -40,14 +39,14 @@ func TestMirrorHandoffFailureKeepsReceiptsUntilProjectionRestoreCommits(t *testi
 	requireNoError(t, err)
 	command := core.MailboxCommandID(event.Key)
 	requireNoError(t, store.MarkMailboxEventAcceptedForAttempt(event.Key, command, 26, "peer"))
-	connection, err := sql.Open("sqlite", store.DatabasePath())
+	connection, err := store.OpenConnection(store.DatabasePath())
 	requireNoError(t, err)
 	defer connection.Close()
-	_, err = connection.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES (?1,?2,26,1)", id, event.Key)
+	_, err = connection.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES ($1,$2,26,1)", id, event.Key)
 	requireNoError(t, err)
 	receiptPresent := func() bool {
 		var present bool
-		requireNoError(t, connection.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_delivery_state WHERE session_id=?1 AND event_key=?2)", id, event.Key).Scan(&present))
+		requireNoError(t, connection.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_delivery_state WHERE session_id=$1 AND event_key=$2)", id, event.Key).Scan(&present))
 		return present
 	}
 	canonical := resumeOriginClaudePriorSnapshot()

@@ -527,7 +527,7 @@ func startDatabaseWriterWith(path string, installGlobally bool, identity *core.I
 						if prompt.abandoned {
 							label = "record_abandoned_prompt"
 						}
-						err := writerSchemaState(path, connection, label, &observedRevision)
+						err := writer.prepare(connection, label, &observedRevision)
 						if err == nil {
 							if prompt.abandoned {
 								err = recordPromptTextWithConn(connection, prompt.sessionID, prompt.bundleID, nil, prompt.text)
@@ -562,7 +562,7 @@ func startDatabaseWriterWith(path string, installGlobally bool, identity *core.I
 						jobStarted := time.Now()
 						// Recheck compatibility even after startup, and remember
 						// forward progress to detect rollback.
-						if err := writerSchemaState(path, connection, message.label, &observedRevision); err != nil {
+						if err := writer.prepare(connection, message.label, &observedRevision); err != nil {
 							message.job(nil, err)
 						} else {
 							message.job(connection, nil)
@@ -689,6 +689,40 @@ func FlushUserPrompts(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// prepare readies the writer's connection for a job: it replaces one that
+// the server ended, and checks the store's revision.
+//
+// Nothing of a lost connection carries over. A transaction that had not
+// committed is undone. One whose commit got no answer may have committed, so
+// the records published to readers are loaded again.
+func (w *DatabaseWriter) prepare(connection *Connection, label string, observedRevision *int64) error {
+	var err error
+	if !connection.lost() {
+		// An idle connection shows that it is gone only when it is used.
+		if err = writerSchemaState(w.path, connection, label, observedRevision); err == nil || !connection.lost() {
+			return err
+		}
+	}
+	started := time.Now()
+	if err := connection.reconnect(); err != nil {
+		return err
+	}
+	if err := writerSchemaState(w.path, connection, label, observedRevision); err != nil {
+		return err
+	}
+	state, err := committedStateBootstrap(connection, sessionsRootFor(w.path))
+	if err != nil {
+		return fmt.Errorf("load the store after reconnecting to PostgreSQL: %w", err)
+	}
+	if published, err := w.CommittedState(); err == nil {
+		state.Sequence = published.Sequence + 1
+	}
+	w.committed.SendReplace(CommittedPublication{State: state})
+	NotifySubagentQuestionsChanged()
+	slog.Info("reconnected the store's writer to PostgreSQL", "elapsed", time.Since(started))
+	return nil
 }
 
 // writerSchemaState refuses incompatible stores, rollback, and unreadable

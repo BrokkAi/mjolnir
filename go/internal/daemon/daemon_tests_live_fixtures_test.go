@@ -6,7 +6,6 @@
 package daemon
 
 import (
-	"database/sql"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -70,7 +69,7 @@ func relaySealed(t *testing.T, relayRoot string) bool {
 // for SQL NULL.
 func seedLegacyDetachedDraft(t *testing.T, workspaceID string, sessionID *string, source string, ownerPID *uint32, text string) {
 	t.Helper()
-	database, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+	database, err := store.OpenConnection(store.DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +88,7 @@ func seedLegacyDetachedDraft(t *testing.T, workspaceID string, sessionID *string
 	if _, err := database.Exec(
 		`INSERT INTO detached_drafts
             (draft_id, workspace_id, session_id, source, owner_pid, saved_at, text)
-         VALUES (lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?5)`,
+         VALUES (replace(gen_random_uuid()::text, '-', ''), $1, $2, $3, $4, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), $5)`,
 		workspaceID, session, source, owner, text,
 	); err != nil {
 		t.Fatalf("seed a legacy detached draft: %v", err)

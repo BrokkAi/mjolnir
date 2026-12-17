@@ -30,6 +30,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/store/storetest"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
@@ -363,9 +364,10 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 				movesMust(t, testRuntimeStateLoadingTheStore(t).PrepareSuspension(ctx, id))
 			}
 			if requestedClose && restart && hasPreparedDestination {
-				movesRawExec(t, `CREATE TRIGGER reject_move_settlement BEFORE UPDATE OF operation_json ON session_moves
-                WHEN json_extract(NEW.operation_json, '$.queue_admission_finished')=1
-                BEGIN SELECT RAISE(ABORT, 'injected Move resolution failure'); END;`)
+				raw, err := store.OpenConnection(store.DatabasePath())
+				movesMust(t, err)
+				allow := storetest.Refuse(t, raw, "UPDATE OF operation_json ON session_moves",
+					"mj_json(NEW.operation_json) ->> 'queue_admission_finished' = 'true'", "injected Move resolution failure")
 				sourceEnvironment, err := store.MoveSourceEnvironment(operation.OperationID)
 				movesMust(t, err)
 				if sourceEnvironment == nil {
@@ -387,14 +389,15 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 				if refused := movesLoadMove(t, id); refused.IsResolved() {
 					t.Fatal("the refused restore resolved the Move")
 				}
-				movesRawExec(t, "DROP TRIGGER reject_move_settlement")
+				allow()
+				movesMust(t, raw.Close())
 			}
 			if !requestedClose {
 				if movesContains(movesRecoveryCloses(t), operation.OperationID) {
 					t.Fatal("NULL grants no close authority")
 				}
 				if origin == supersededMoveStaleCancel {
-					movesRawExec(t, "UPDATE session_moves SET close_requested_operation_id='stale-other-operation' WHERE session_id=?1", id)
+					movesRawExec(t, "UPDATE session_moves SET close_requested_operation_id='stale-other-operation' WHERE session_id=$1", id)
 				}
 				operations, closeOperations, err := store.LoadMoveRecovery()
 				movesMust(t, err)
@@ -445,7 +448,7 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 				// Even with every archive gone, GC must retain the durable owner
 				// until close publishes its terminal outcome.
 				beforeGC := movesLoadMove(t, id)
-				movesRawExec(t, "UPDATE session_moves SET operation_json=json_set(operation_json, '$.checkpoint', NULL, '$.handoff', NULL, '$.prepared_destination', NULL) WHERE session_id=?1", id)
+				movesRawExec(t, "UPDATE session_moves SET operation_json=(mj_json(operation_json) || '{\"checkpoint\":null,\"prepared_destination\":null}')::text WHERE session_id=$1", id)
 				_, err := store.ReapFinishedMoveIntents()
 				movesMust(t, err)
 				retained, err := store.LoadMoveOperation(id)
@@ -719,7 +722,7 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 				if lifecycle == core.SessionStateProvisioning {
 					// An older writer can preserve a now-historical exact marker.
 					// It cannot authorize a rejected action to fail a new startup.
-					movesRawExec(t, "UPDATE session_moves SET close_requested_operation_id=operation_id WHERE session_id=?1", id)
+					movesRawExec(t, "UPDATE session_moves SET close_requested_operation_id=operation_id WHERE session_id=$1", id)
 					before := movesLoadSession(t, id)
 					cancelled := NewLifecycleControl()
 					cancelled.Cancelled.Store(true)
@@ -739,7 +742,7 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 					connection, err := store.OpenConnection(store.DatabasePath())
 					movesMust(t, err)
 					var marker string
-					movesMust(t, connection.QueryRow("SELECT close_requested_operation_id FROM session_moves WHERE session_id=?1", id).Scan(&marker))
+					movesMust(t, connection.QueryRow("SELECT close_requested_operation_id FROM session_moves WHERE session_id=$1", id).Scan(&marker))
 					connection.Close()
 					if marker != completed.OperationID {
 						t.Fatalf("close marker = %q, want %q", marker, completed.OperationID)
@@ -860,7 +863,7 @@ func TestStuckCancelledInPlaceMove(t *testing.T) {
 		operation.QueueAdmissionStarted = false
 		movesMust(t, store.SaveMoveOperation(&operation))
 		if scenario == "close" {
-			movesRawExec(t, "UPDATE session_moves SET close_requested_operation_id=operation_id WHERE session_id=?1", core.LatchRelaySession)
+			movesRawExec(t, "UPDATE session_moves SET close_requested_operation_id=operation_id WHERE session_id=$1", core.LatchRelaySession)
 		}
 		missingCwd := filepath.Join(parentDir, relation.WorkingDirectory)
 		if _, err := os.Stat(missingCwd); err == nil {

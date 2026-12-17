@@ -1921,7 +1921,7 @@ func TestRejudgingSettledChildDoesNotDuplicateReport(t *testing.T) {
 		}
 		defer conn.Close()
 		var count int
-		if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE target_session_id = ?", "parent").Scan(&count); err != nil {
+		if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE target_session_id = $1", "parent").Scan(&count); err != nil {
 			t.Fatal(err)
 		}
 		if count != 1 {
@@ -2010,7 +2010,7 @@ func TestCoordinatorReparksReobservedChild(t *testing.T) {
 		defer conn.Close()
 		count := func() int {
 			var n int
-			if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE target_session_id = ?", "parent").Scan(&n); err != nil {
+			if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE target_session_id = $1", "parent").Scan(&n); err != nil {
 				t.Fatal(err)
 			}
 			return n

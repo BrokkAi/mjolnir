@@ -227,10 +227,23 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		panic("admitted launch decision")
 	}
 	fence.Drop()
+	if err := takeStore(cancellation, guard); err != nil {
+		return err
+	}
 	databaseWriter, err := guard.StartDatabaseWriter()
 	if err != nil {
 		return err
 	}
+	// Once another computer's daemon has the store, nothing is left for this
+	// one to do: the server refuses its writes.
+	storeLost := guard.StoreLost()
+	go func() {
+		select {
+		case <-storeLost:
+			cancelToken(cancellation)
+		case <-cancellation.Done():
+		}
+	}()
 	// An interrupted config ID rename may rewrite config.toml. Complete it
 	// under startup admission before taking the single configuration snapshot.
 	startupWork, recoveryErr := core.UpgradeStartupRecovery()
@@ -352,11 +365,31 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		slog.Info("database writer shut down", "duration_ms", took.Milliseconds())
 	}
 	recordDaemonCleanup(&outcome, "shut down database writer", writerShutdown)
+	select {
+	case <-storeLost:
+		outcome.Err = errors.Join(errors.New("another Mjolnir daemon has taken over the store"), outcome.Err)
+	default:
+	}
 	if outcome.Err == nil && launchID != nil {
 		sidecar := core.CurrentDataLayout().DaemonLaunchSidecar()
 		maintainDaemonLaunchSidecar(sidecar, nil, nil)
 	}
 	return outcome.Err
+}
+
+// takeStore takes the store and tells waiting clients about what can keep
+// them: a daemon elsewhere that has it, or a conversion.
+func takeStore(ctx context.Context, guard *controller.ControllerStoreGuard) error {
+	reported := func(err error) {
+		if err != nil {
+			slog.Warn("could not tell waiting clients what startup is doing", "error", err)
+		}
+	}
+	// What an earlier start left is not about this one.
+	reported(client.ClearDaemonStartup())
+	err := guard.TakeStore(ctx, func(step l10n.Message) { reported(client.WriteDaemonStartup(step)) })
+	reported(client.ClearDaemonStartup())
+	return err
 }
 
 func imageRefreshFailureNotice(report daemonfeed.ImageRefreshReportFailed) string {

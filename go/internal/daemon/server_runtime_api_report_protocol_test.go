@@ -62,7 +62,7 @@ func TestReconcileCancelledChildReportDoesNotWakeParent(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				_, err = conn.Exec(`INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest) VALUES (?1,?2,8,'digest')`, child.id, id)
+				_, err = conn.Exec(`INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest) VALUES ($1,$2,8,'digest')`, child.id, id)
 				closeErr := conn.Close()
 				if err != nil || closeErr != nil {
 					t.Fatalf("insert receipt: %v; close: %v", err, closeErr)

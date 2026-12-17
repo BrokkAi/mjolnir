@@ -7,7 +7,6 @@ package controller
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -596,15 +595,15 @@ func taSubagentJSON(childID string, parentID string, taskName string, requestKey
 	return encoded
 }
 
-// taUpdateSubagentRecord is the `UPDATE subagent_sessions SET record_json=?2
-// WHERE child_session_id=?1` the Rust tests run through rusqlite.
+// taUpdateSubagentRecord is the `UPDATE subagent_sessions SET record_json=$2
+// WHERE child_session_id=$1` the Rust tests run through rusqlite.
 func taUpdateSubagentRecord(t *testing.T, childID string, record *core.SubagentRecord) {
 	t.Helper()
 	encoded, err := core.SerdeJSON(record)
 	requireNoError(t, err)
-	connection, err := sql.Open("sqlite", store.DatabasePath())
+	connection, err := store.OpenConnection(store.DatabasePath())
 	requireNoError(t, err)
-	_, err = connection.Exec("UPDATE subagent_sessions SET record_json=?2 WHERE child_session_id=?1", childID, string(encoded))
+	_, err = connection.Exec("UPDATE subagent_sessions SET record_json=$2 WHERE child_session_id=$1", childID, string(encoded))
 	requireNoError(t, err)
 	requireNoError(t, connection.Close())
 }

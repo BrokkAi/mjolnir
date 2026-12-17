@@ -288,7 +288,7 @@ func TestRawImportsOfferWorktreeChoiceAndReportDirtySourceChanges(t *testing.T) 
 		if record.ManagedWorktree != nil {
 			t.Fatalf("managed_worktree = %v, want none", record.ManagedWorktree)
 		}
-		database := filepath.Join(directory, "import-"+map[bool]string{false: "false", true: "true"}[choice]+".sqlite3")
+		database := filepath.Join(directory, "import-"+map[bool]string{false: "false", true: "true"}[choice], "mj.sqlite3")
 		if err := store.SaveStateTo(database, &imported.success.controller.State); err != nil {
 			t.Fatal(err)
 		}

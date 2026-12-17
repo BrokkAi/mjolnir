@@ -68,7 +68,7 @@ func TestReconcileRecordsLocalFinishMailAndHoldsParkingUntilParentTurnEnds(t *te
 	var acceptedAt *string
 	var acceptedOrdinal *int64
 	var eventJSON string
-	if err := conn.QueryRow(`SELECT accepted_at, accepted_ordinal, event_json FROM mailbox_outbox WHERE event_key=?1`, key).Scan(&acceptedAt, &acceptedOrdinal, &eventJSON); err != nil {
+	if err := conn.QueryRow(`SELECT accepted_at, accepted_ordinal, event_json FROM mailbox_outbox WHERE event_key=$1`, key).Scan(&acceptedAt, &acceptedOrdinal, &eventJSON); err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Close(); err != nil {
@@ -124,10 +124,10 @@ func TestReconcileUsesACorrectionKeyForARaceWindowPeerFinish(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := conn.Exec(`INSERT INTO session_turn_usage VALUES (?1,?2,?3,?4,?5)`, id, wake.CommandID, wake.CompletedOrdinal, wake.TurnStartPosition, string(encoded)); err != nil {
+		if _, err := conn.Exec(`INSERT INTO session_turn_usage VALUES ($1,$2,$3,$4,$5)`, id, wake.CommandID, wake.CompletedOrdinal, wake.TurnStartPosition, string(encoded)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := conn.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,carrier_command_id,updated_at_ms) VALUES (?1,'parent-mail-1',1,'wake','mailbox-wake-12345678',1)`, id); err != nil {
+		if _, err := conn.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,carrier_command_id,updated_at_ms) VALUES ($1,'parent-mail-1',1,'wake','mailbox-wake-12345678',1)`, id); err != nil {
 			t.Fatal(err)
 		}
 		if err := conn.Close(); err != nil {

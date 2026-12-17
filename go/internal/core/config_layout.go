@@ -74,6 +74,9 @@ const (
 	layoutDatabase               = "mj.sqlite3"
 	layoutDatabaseWAL            = "mj.sqlite3-wal"
 	layoutDatabaseSHM            = "mj.sqlite3-shm"
+	layoutStoreRecord            = "store.json"
+	layoutPostgres               = "postgres"
+	layoutDaemonStartup          = "daemon-startup.json"
 	layoutToolDetails            = "tool-details"
 	layoutSessions               = "sessions"
 	layoutSessionMirrors         = "session-mirrors"
@@ -161,6 +164,10 @@ var dataEntries = []layoutEntry{
 	{layoutDatabase, MigrateActionCopy},
 	{layoutDatabaseWAL, MigrateActionCopy},
 	{layoutDatabaseSHM, MigrateActionSkip},
+	// The receiver writes its own: both describe a store on this host.
+	{layoutStoreRecord, MigrateActionSkip},
+	{layoutPostgres, MigrateActionSkip},
+	{layoutDaemonStartup, MigrateActionSkip},
 	{layoutToolDetails, MigrateActionCopy},
 	{layoutProjects, MigrateActionCopy},
 	{layoutSessionMirrors, MigrateActionCopy},
@@ -391,10 +398,20 @@ func (l DataLayout) SessionMirrorBuildDir(sessionID string, buildDir string) str
 
 // MirrorArchiveTempDir holds the transient archives synthesized from session
 // mirrors; never carried to another host.
-func (l DataLayout) MirrorArchiveTempDir() string   { return l.entry(layoutMirrorArchiveTemp) }
-func (l DataLayout) ProjectsDir() string            { return l.entry(layoutProjects) }
-func (l DataLayout) ConfigRenameJournal() string    { return l.entry(layoutConfigRenameJournal) }
-func (l DataLayout) InstanceIdentity() string       { return l.entry(layoutInstanceIdentity) }
+func (l DataLayout) MirrorArchiveTempDir() string { return l.entry(layoutMirrorArchiveTemp) }
+func (l DataLayout) ProjectsDir() string          { return l.entry(layoutProjects) }
+func (l DataLayout) ConfigRenameJournal() string  { return l.entry(layoutConfigRenameJournal) }
+func (l DataLayout) InstanceIdentity() string     { return l.entry(layoutInstanceIdentity) }
+
+// StoreRecord says which PostgreSQL store this data directory belongs to. It
+// is there exactly when the directory has one.
+func (l DataLayout) StoreRecord() string { return l.entry(layoutStoreRecord) }
+
+// Postgres is the directory of the private PostgreSQL server.
+func (l DataLayout) Postgres() string { return l.entry(layoutPostgres) }
+
+// DaemonStartup is what a starting daemon is doing, for whoever waits for it.
+func (l DataLayout) DaemonStartup() string          { return l.entry(layoutDaemonStartup) }
 func (l DataLayout) APIToken() string               { return l.entry(layoutAPIToken) }
 func (l DataLayout) PhoneCookieKey() string         { return l.entry(layoutPhoneCookieKey) }
 func (l DataLayout) PhoneCookieRevocations() string { return l.entry(layoutPhoneCookieRevocations) }

@@ -15,11 +15,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/BrokkAi/mjolnir/go/internal/pglocal"
 )
 
 // minimumPostgresVersion is the oldest server the store's SQL runs on, as
@@ -83,13 +87,20 @@ type Database struct {
 	readers *sql.DB
 	schema  string
 	server  int
+	version string
+	// config is what every connection starts from.
+	config *pgx.ConnConfig
+	// private is Mjolnir's own server, nil when someone else runs the server.
+	private *pglocal.Server
+	// leader is this process's hold on the store while it runs it.
+	leader *leadership
 	// location is the data directory's database path the store belongs to,
 	// empty for a store opened by its configuration alone.
 	location string
 	// writeLock is the advisory lock a writing transaction holds.
 	writeLock int64
-	// private is a store opened for one connection, which closes it.
-	private bool
+	// single is a store opened for one connection, which closes it.
+	single bool
 }
 
 // UnsupportedPostgresVersion is a server too old for the store.
@@ -141,24 +152,42 @@ func OpenDatabase(ctx context.Context, config PostgresConfig) (*Database, error)
 			return err
 		})),
 		schema: config.Schema,
+		config: connection,
 	}
 	digest := sha256.Sum256([]byte("mjolnir write " + config.Schema))
 	database.writeLock = int64(binary.BigEndian.Uint64(digest[:8]))
 	// A connection costs the server a process and this one a handshake, so
 	// the ones readers use are kept for the next reader.
 	database.readers.SetMaxIdleConns(idleReadersPerStore)
-	var version string
-	if err := database.pool.QueryRowContext(ctx,
-		"SELECT current_setting('server_version_num')::int, current_setting('server_version')",
-	).Scan(&database.server, &version); err != nil {
+	if err := database.greet(ctx); err != nil {
 		_ = database.Close()
 		return nil, fmt.Errorf("connect to PostgreSQL at %s: %w", postgresAddress(connection), err)
 	}
 	if database.server < minimumPostgresVersion {
 		_ = database.Close()
-		return nil, UnsupportedPostgresVersion{Found: version}
+		return nil, UnsupportedPostgresVersion{Found: database.version}
 	}
 	return database, nil
+}
+
+// greet asks the server for its version. A server that says it is still
+// starting is asked again until it has: it is replaying its log, and only it
+// knows for how long.
+func (d *Database) greet(ctx context.Context) error {
+	for wait := 100 * time.Millisecond; ; wait = min(2*wait, time.Second) {
+		err := d.pool.QueryRowContext(ctx,
+			"SELECT current_setting('server_version_num')::int, current_setting('server_version')",
+		).Scan(&d.server, &d.version)
+		if !postgresErrorIs(err, "57P03") { // cannot_connect_now
+			return err
+		}
+		slog.Debug("the PostgreSQL server is starting", "error", err)
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+	}
 }
 
 // postgresAddress is where connection goes: what a person needs to find the
@@ -175,7 +204,11 @@ func (d *Database) Schema() string { return d.schema }
 
 // Close releases every connection.
 func (d *Database) Close() error {
-	return errors.Join(d.pool.Close(), d.writers.Close(), d.readers.Close())
+	err := errors.Join(d.pool.Close(), d.writers.Close(), d.readers.Close())
+	if d.private != nil {
+		err = errors.Join(err, d.private.Close())
+	}
+	return err
 }
 
 // idleReadersPerStore is the readers' connections kept open between reads.

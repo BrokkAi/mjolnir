@@ -97,7 +97,11 @@ func isFirstLaunch() (bool, error) {
 	if set {
 		return false, nil
 	}
-	return !pathExists(store.DatabasePath()) && !pathExists(client.MetadataPath()), nil
+	presence, err := store.PresenceHere()
+	if err != nil {
+		return false, err
+	}
+	return presence == store.PresenceNone && !pathExists(client.MetadataPath()), nil
 }
 
 // pathExists is Rust's Path::exists: false when the path cannot be read.

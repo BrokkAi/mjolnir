@@ -1682,7 +1682,7 @@ func TestSessionHandbackTurnOrderIncludesUnprojectedCurrentTurn(t *testing.T) {
 		{"late-unprojected", false, false},
 		{"late-completed", false, true},
 	} {
-		path := filepath.Join(directory, test.name+".sqlite3")
+		path := filepath.Join(directory, test.name, "mj.sqlite3")
 		_, child := subagentPair(t, path)
 		connection := dtOpen(t, path)
 		insert := func(id string, ordinal uint64) {

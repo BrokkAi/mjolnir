@@ -7,7 +7,6 @@ package sessionruntime
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -545,11 +544,11 @@ func TestMailboxDeliverySerializesClearCompletionAndRechecksStaleBatches(t *test
 	// rusqlite waits up to five seconds for a writer by default. A plain
 	// database/sql connection does not wait at all, and the actor's own write
 	// can be in flight when this one starts.
-	database, err := sql.Open("sqlite", store.DatabasePath()+"?_pragma=busy_timeout(5000)")
+	database, err := store.OpenConnection(store.DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Exec("INSERT INTO mailbox_delivery_attempts(event_key,attempt_id,command_id,uncertain_reason) VALUES (?1,'attempt','command','lost acknowledgement')", uncertain.Key); err != nil {
+	if _, err := database.Exec("INSERT INTO mailbox_delivery_attempts(event_key,attempt_id,command_id,uncertain_reason) VALUES ($1,'attempt','command','lost acknowledgement')", uncertain.Key); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.Close(); err != nil {

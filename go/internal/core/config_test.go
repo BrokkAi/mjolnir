@@ -4050,7 +4050,7 @@ func TestConfigVersion26UpgradesTo27OnSave(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	configTestWrite(t, path, "version = 26\n")
 	config := configTestLoad(t, path)
-	if config.Version != ConfigVersion || ConfigVersion != 27 {
+	if config.Version != ConfigVersion || ConfigVersion != 28 {
 		t.Fatalf("loaded version = %d, schema = %d", config.Version, ConfigVersion)
 	}
 	configTestSave(t, config, path)

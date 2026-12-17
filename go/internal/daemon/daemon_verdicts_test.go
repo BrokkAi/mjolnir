@@ -98,7 +98,7 @@ func verdQuietInterrupts(t *testing.T) map[string]string {
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	rows, err := connection.Query("SELECT command_id, turn_id FROM descendant_interrupts WHERE child_id = ?1", "child")
+	rows, err := connection.Query("SELECT command_id, turn_id FROM descendant_interrupts WHERE child_id = $1", "child")
 	if err != nil {
 		t.Fatal(err)
 	}

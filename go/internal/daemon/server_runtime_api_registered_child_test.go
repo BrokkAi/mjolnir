@@ -101,7 +101,7 @@ func TestSendToRegisteredChildBeforeAttachmentQueuesMailboxWithoutATurn(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,updated_at_ms,discarded_reason) VALUES ('child-1',?1,1,?2)`, queued["event_key"], store.MailboxClearedReason); err != nil {
+	if _, err := conn.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,updated_at_ms,discarded_reason) VALUES ('child-1',$1,1,$2)`, queued["event_key"], store.MailboxClearedReason); err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Close(); err != nil {

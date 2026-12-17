@@ -1,0 +1,35 @@
+{
+  "version": "18.7.0",
+  "platforms": {
+    "macos-aarch64": {
+      "url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/18.7.0/postgresql-18.7.0-aarch64-apple-darwin.tar.gz",
+      "sha256": "86456c0ed99d2466524eaa074db6580cf7d748b91042e252c83eaca9a9d216e7",
+      "bytes": 88965986
+    },
+    "macos-x86_64": {
+      "url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/18.7.0/postgresql-18.7.0-x86_64-apple-darwin.tar.gz",
+      "sha256": "9cd649259d6bf4af60a235e772c83853df215b63f4c1967c2eed7f9376aefb89",
+      "bytes": 92187545
+    },
+    "linux-aarch64": {
+      "url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/18.7.0/postgresql-18.7.0-aarch64-unknown-linux-gnu.tar.gz",
+      "sha256": "6fcf45163aa044fe58597885b0e27c4b1614c53ad088d4d0ebbbfdf5df510eaf",
+      "bytes": 39931153
+    },
+    "linux-x86_64": {
+      "url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/18.7.0/postgresql-18.7.0-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "53ca01952cb581145e4fb16b6b3b675da345a82879f350707b9f65863a0642f4",
+      "bytes": 40530262
+    },
+    "windows-aarch64": {
+      "url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/18.7.0/postgresql-18.7.0-aarch64-pc-windows-msvc.zip",
+      "sha256": "a48787ec67af74dccc7a8e589006e815668067912ab839aec0b61aa080926079",
+      "bytes": 48512646
+    },
+    "windows-x86_64": {
+      "url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/18.7.0/postgresql-18.7.0-x86_64-pc-windows-msvc.zip",
+      "sha256": "64948bd862b2f9c253067d3476e971b8b31291376fb004c5c7d5d016509401f7",
+      "bytes": 49797717
+    }
+  }
+}

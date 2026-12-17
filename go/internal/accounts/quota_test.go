@@ -726,7 +726,7 @@ func quotaFailureAndRecoveryAreLoggedOnce(t *testing.T, log *core.CapturedLog) {
 	// Probe outcomes cross the HTTP reader and real writer lane. Repeated
 	// failures and unchanged readings are retained, rather than
 	// deduplicated.
-	connection, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=ro")
+	connection, err := store.OpenConnection(store.DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1125,7 +1125,7 @@ func TestOnlyTheProcessWithTheDatabaseWriterKeepsQuotaResetTimes(t *testing.T) {
 	if !reflect.DeepEqual(*cached, outcome.Report) {
 		t.Fatalf("cache = %#v\nreport = %#v", *cached, outcome.Report)
 	}
-	connection, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=ro")
+	connection, err := store.OpenConnection(store.DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}

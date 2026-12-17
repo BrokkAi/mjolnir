@@ -6209,6 +6209,16 @@
         "internal/tui/resume.go"
       ]
     },
+    "Converting the session store to PostgreSQL: %d%%": {
+      "in": [
+        "internal/store/import_sqlite.go"
+      ]
+    },
+    "Converting the sessions of %s to PostgreSQL. The old file is kept.": {
+      "in": [
+        "internal/store/import_sqlite.go"
+      ]
+    },
     "Copied %d line": {
       "in": [
         "internal/cli/dashboard_surface.go"
@@ -7001,6 +7011,11 @@
     "Creating session": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Creating the database.": {
+      "in": [
+        "internal/pglocal/server.go"
       ]
     },
     "Credential sync for profile %s (session %s) failed: %s": {
@@ -7841,6 +7856,11 @@
     "Downloading image %s for %s…": {
       "in": [
         "internal/daemon/daemon_process_run.go"
+      ]
+    },
+    "Downloading the PostgreSQL database server (%d MB).": {
+      "in": [
+        "internal/harnessinstall/postgres_runtime.go"
       ]
     },
     "Draft discarded.": {
@@ -10799,6 +10819,11 @@
         "internal/daemon/daemon_internal_inference.go"
       ]
     },
+    "Mjolnir's PostgreSQL server does not run on this computer: on Linux it needs glibc 2.34 or newer. Install PostgreSQL 16 or newer with the system's package manager, or name a PostgreSQL server under [database] in config.toml, then start Mjolnir again.": {
+      "in": [
+        "internal/harnessinstall/postgres_runtime.go"
+      ]
+    },
     "Mjolnir's handoff summaries are using the %s profile (not this session's %s profile) with model %s. Change its internal-use permission under Agent Profiles in Settings.": {
       "in": [
         "internal/daemon/daemon_internal_inference.go"
@@ -12592,6 +12617,11 @@
     "Possible values:": {
       "in": [
         "internal/cli/clapstyle.go"
+      ]
+    },
+    "PostgreSQL does not run as root, and this computer has no user \"nobody\" to run it as. Run Mjolnir as another user, or name a PostgreSQL server under [database] in config.toml.": {
+      "in": [
+        "internal/pglocal/server_unix.go"
       ]
     },
     "Prefix key": {
@@ -17460,6 +17490,16 @@
         "internal/tui/combined.go"
       ]
     },
+    "The configured PostgreSQL database already holds the sessions of another Mjolnir (%s), and %s has sessions of its own. Choose an empty database for it.": {
+      "in": [
+        "internal/store/store_record.go"
+      ]
+    },
+    "The configured PostgreSQL database holds the sessions of another Mjolnir (%s), not those of %s (%s). Set [database] in config.toml, or MJ_DATABASE_URL, back to the database it used before.": {
+      "in": [
+        "internal/store/store_record.go"
+      ]
+    },
     "The configured source does not contain checkpoint base %s.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -17711,6 +17751,16 @@
         "internal/setup/doctor.go"
       ]
     },
+    "The private PostgreSQL server did not start: %s. Its log is %s.": {
+      "in": [
+        "internal/pglocal/server.go"
+      ]
+    },
+    "The private database was made with PostgreSQL %d, and its programs are not on this computer. Install the PostgreSQL %d server package, then start Mjolnir again.": {
+      "in": [
+        "internal/harnessinstall/postgres_runtime.go"
+      ]
+    },
     "The probe reported no filesystem.": {
       "in": [
         "internal/setup/doctor_ssh.go"
@@ -17885,6 +17935,16 @@
     "The session's workspace no longer exists, so this session starts in %s.": {
       "in": [
         "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "The sessions of %s are in another PostgreSQL database: the configured one is empty. Set [database] in config.toml, or MJ_DATABASE_URL, back to the database it used before. `mj database move` moves them to another one.": {
+      "in": [
+        "internal/store/store_record.go"
+      ]
+    },
+    "The sessions of %s are on a PostgreSQL server whose address is not configured here. Set [database] in config.toml, or MJ_DATABASE_URL, to the database it used before.": {
+      "in": [
+        "internal/store/postgres_registry.go"
       ]
     },
     "The settings themselves cannot be removed.": {
@@ -19023,6 +19083,11 @@
         "internal/core/notification_message.go"
       ]
     },
+    "Waiting: %s. This one takes over when it stops.": {
+      "in": [
+        "internal/store/leadership.go"
+      ]
+    },
     "Walk the sessions that need a person in the other direction.": {
       "in": [
         "internal/tui/actions.go"
@@ -20087,6 +20152,11 @@
         "internal/client/executable.go"
       ]
     },
+    "another Mjolnir daemon is running this store": {
+      "in": [
+        "internal/store/leadership.go"
+      ]
+    },
     "another container launch with different sizing or a different target is already in progress; wait for it to finish and retry": {
       "in": [
         "internal/daemon/daemon_capacity.go"
@@ -21071,6 +21141,21 @@
     "data lost": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "database.password holds the password itself; put it in %s and write password = { from_secret = \"NAME\" }": {
+      "in": [
+        "internal/core/config_database.go"
+      ]
+    },
+    "database.url holds a password; put it in %s and write password = { from_secret = \"NAME\" }": {
+      "in": [
+        "internal/core/config_database.go"
+      ]
+    },
+    "database.url is not a PostgreSQL URL such as postgres://user@host:5432/database": {
+      "in": [
+        "internal/core/config_database.go"
       ]
     },
     "decision not found": {
@@ -25298,6 +25383,11 @@
     "the Mjolnir API answered %s: %s Configure [subagents.straightforward] and optionally [subagents.subtle] in config.toml or TUI Settings → Sub-agents.": {
       "in": [
         "internal/cli/api_client.go"
+      ]
+    },
+    "the Mjolnir daemon %s is running this store": {
+      "in": [
+        "internal/store/leadership.go"
       ]
     },
     "the Mjolnir daemon is being replaced by an upgrade; ask again": {

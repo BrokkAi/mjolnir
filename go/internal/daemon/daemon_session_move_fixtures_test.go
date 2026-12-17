@@ -59,9 +59,6 @@ func movesRawExec(t *testing.T, statement string, args ...any) {
 	connection, err := store.OpenConnection(store.DatabasePath())
 	movesMust(t, err)
 	defer connection.Close()
-	if _, err := connection.Exec("PRAGMA busy_timeout = 5000;"); err != nil {
-		movesMust(t, err)
-	}
 	_, err = connection.Exec(statement, args...)
 	movesMust(t, err)
 }

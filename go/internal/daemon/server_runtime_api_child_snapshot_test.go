@@ -60,10 +60,10 @@ func TestChildSnapshotsReadsTurnAndReportFromOneStoreSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(`UPDATE materialized_sessions SET last_turn_outcome_json=?1 WHERE session_id='child-1'`, string(newerJSON)); err != nil {
+	if _, err := conn.Exec(`UPDATE materialized_sessions SET last_turn_outcome_json=$1 WHERE session_id='child-1'`, string(newerJSON)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(`INSERT INTO session_turn_usage VALUES ('child-1',?1,?2,?3,?4)`, wake.CommandID, wake.CompletedOrdinal, wake.TurnStartPosition, string(wakeJSON)); err != nil {
+	if _, err := conn.Exec(`INSERT INTO session_turn_usage VALUES ('child-1',$1,$2,$3,$4)`, wake.CommandID, wake.CompletedOrdinal, wake.TurnStartPosition, string(wakeJSON)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,carrier_command_id,updated_at_ms) VALUES ('child-1','new-mail',1,'wake','mailbox-wake-12345678',1)`); err != nil {
@@ -116,7 +116,7 @@ func TestAFailedTurnReadsItsReasonFromTheProjectedReportView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(`INSERT INTO materialized_transcript_items(session_id,stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,item_kind,body_json) VALUES ('child-1','answer',5,5,5,5,'agent',?1)`, string(body)); err != nil {
+	if _, err := conn.Exec(`INSERT INTO materialized_transcript_items(session_id,stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,item_kind,body_json) VALUES ('child-1','answer',5,5,5,5,'agent',$1)`, string(body)); err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Close(); err != nil {

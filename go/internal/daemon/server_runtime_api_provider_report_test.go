@@ -35,7 +35,7 @@ func TestProviderFailedChildReportNamesItsTurnProfileAndBackoff(t *testing.T) {
 	}
 	defer conn.Close()
 	const profile = "provider_failed_child_report_names_its_turn_profile_and_backoff"
-	if _, err := conn.Exec(`INSERT INTO session_turn_selections(session_id,command_id,profile,model) VALUES ('child-1','task',?1,'sol')`, profile); err != nil {
+	if _, err := conn.Exec(`INSERT INTO session_turn_selections(session_id,command_id,profile,model) VALUES ('child-1','task',$1,'sol')`, profile); err != nil {
 		t.Fatal(err)
 	}
 	backend, _ := activeReportBackend(nil)

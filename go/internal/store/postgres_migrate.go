@@ -80,6 +80,16 @@ type StoreIdentity struct {
 	StoreID core.InstanceIdentity
 	// Instance is the --instance name, empty for the default one.
 	Instance string
+	// Importing makes a new store that nobody can use before another store's
+	// records are in it.
+	Importing bool
+}
+
+// UnfinishedImport is a store whose records have not all arrived.
+type UnfinishedImport struct{}
+
+func (UnfinishedImport) Error() string { //l10n:ignore names a state for the log; a daemon finishes it before it serves
+	return "the PostgreSQL store is still waiting for the records of the store it replaces; start the Mjolnir daemon to finish the conversion"
 }
 
 // Migrate brings the store to this build's revision, creating it when the
@@ -131,6 +141,9 @@ func (d *Database) Migrate(ctx context.Context, identity StoreIdentity) (err err
 		}
 		slog.Info("store migrated", "revision", migration.revision, "elapsed", time.Since(started))
 	}
+	if identity.Importing {
+		return nil
+	}
 	return d.checkRevision(ctx, connection)
 }
 
@@ -143,6 +156,7 @@ func (d *Database) CheckSchema(ctx context.Context) error {
 type schemaState struct {
 	revision          int64
 	minimumCompatible *int64
+	importing         bool
 }
 
 func (s schemaState) ensureSupportedBy(supported int64) error {
@@ -174,6 +188,9 @@ func (d *Database) checkRevision(ctx context.Context, from postgresRow) error {
 	if !found {
 		return core.StoreSchemaMismatch{Supported: postgresRevision, Reason: core.StoreSchemaMismatchReasonNeedsMigration{}}
 	}
+	if state.importing {
+		return UnfinishedImport{}
+	}
 	return state.ensureSupportedBy(postgresRevision)
 }
 
@@ -191,7 +208,7 @@ func (c *Connection) schemaState() (schemaState, error) {
 func (d *Database) readRevision(ctx context.Context, from postgresRow) (schemaState, bool, error) {
 	var state schemaState
 	err := from.QueryRowContext(ctx,
-		"SELECT revision, minimum_compatible_revision FROM mj_metadata").Scan(&state.revision, &state.minimumCompatible)
+		"SELECT revision, minimum_compatible_revision, importing FROM mj_metadata").Scan(&state.revision, &state.minimumCompatible, &state.importing)
 	switch {
 	case postgresErrorIs(err, "42P01"):
 		// Undefined table: no store here yet.
@@ -278,8 +295,8 @@ func (d *Database) apply(ctx context.Context, connection *sql.Conn, migration po
 	}
 	if migration.revision == 1 {
 		if _, err := transaction.ExecContext(ctx, `INSERT INTO mj_metadata
-			(singleton, store_id, instance_name, revision, minimum_compatible_revision) VALUES (1, $1, $2, 1, 1)`,
-			string(identity.StoreID), identity.Instance); err != nil {
+			(singleton, store_id, instance_name, revision, minimum_compatible_revision, importing) VALUES (1, $1, $2, 1, 1, $3)`,
+			string(identity.StoreID), identity.Instance, identity.Importing); err != nil {
 			return err
 		}
 	} else if _, err := transaction.ExecContext(ctx, `UPDATE mj_metadata SET revision = $1, updated_at = now(),

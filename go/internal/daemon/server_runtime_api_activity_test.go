@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -60,29 +59,23 @@ func activitySnapshot(t *testing.T, sessions [][2]string) server.ViewerSnapshot 
 // writer, wrapped as the recorder wraps it.
 func busyActivityError(t *testing.T) error {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "busy.sqlite3")
-	holder, err := sql.Open("sqlite", "file:"+path)
-	if err != nil {
+	path := filepath.Join(t.TempDir(), "mj.sqlite3")
+	connect := func() *store.Connection {
+		connection, err := store.OpenConnection(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = connection.Close() })
+		return connection
+	}
+	holder, writer := connect(), connect()
+	if _, err := writer.Exec("SET lock_timeout = '1ms'"); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { holder.Close() })
-	holder.SetMaxOpenConns(1)
-	if _, err := holder.Exec("CREATE TABLE activity (id TEXT)"); err != nil {
+	if _, err := holder.Begin(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := holder.Exec("BEGIN EXCLUSIVE"); err != nil {
-		t.Fatal(err)
-	}
-	writer, err := sql.Open("sqlite", "file:"+path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { writer.Close() })
-	writer.SetMaxOpenConns(1)
-	if _, err := writer.Exec("PRAGMA busy_timeout = 0"); err != nil {
-		t.Fatal(err)
-	}
-	_, err = writer.Exec("INSERT INTO activity (id) VALUES ('x')")
+	_, err := writer.Begin()
 	if err == nil || !store.IsBusyError(err) {
 		t.Fatalf("the second writer meets a busy database: %v", err)
 	}

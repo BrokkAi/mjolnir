@@ -52,7 +52,7 @@ func TestWriteTraceInterleavesSessionHistoryAndLogs(t *testing.T) {
 	} {
 		body, err := core.MarshalApiEventData(core.ApiEventDataSessionFault{Reason: core.OutcomeReasonStartupFailed, Message: entry.message})
 		check(t, err)
-		_, err = db.Exec("INSERT INTO api_events(seq, session_id, recorded_at_ms, body) VALUES (?, ?, ?, ?)", i+1, entry.id, 4000, string(body))
+		_, err = db.Exec("INSERT INTO api_events(seq, session_id, recorded_at_ms, body) VALUES ($1, $2, $3, $4)", i+1, entry.id, 4000, string(body))
 		check(t, err)
 	}
 	_, err = db.Exec(`INSERT INTO session_notices(command_id, session_id, text, created_at_ms) VALUES
@@ -111,7 +111,7 @@ func TestWriteTraceTranslatesNoticeWords(t *testing.T) {
 	encoded, err := json.Marshal(words)
 	check(t, err)
 	_, err = db.Exec(`INSERT INTO session_notices(command_id, session_id, text, created_at_ms, words) VALUES
-		('translated', 'notice-session', ?1, 1, ?2),
+		('translated', 'notice-session', $1, 1, $2),
 		('missing', 'notice-session', 'English without words', 2, NULL),
 		('invalid', 'notice-session', 'English with invalid words', 3, 'not json')`, words.English(), string(encoded))
 	check(t, err)

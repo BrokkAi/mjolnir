@@ -9,7 +9,7 @@
 package controller
 
 import (
-	"database/sql"
+	"context"
 	"errors"
 	"maps"
 	"os"
@@ -1309,14 +1309,14 @@ func TestControllerLockIsFreeDoesNotCreateOrValidateIdentity(t *testing.T) {
 
 // A corrupt or unreadable ownership identity must stop the controller from
 // starting. Replacing it would orphan every worker stamped with the old value.
-func TestControllerStoreGuardFailsClosedOnACorruptInstanceIdentity(t *testing.T) {
+func TestTakingAStoreFailsClosedOnACorruptInstanceIdentity(t *testing.T) {
 	directory := t.TempDir()
 	identity := core.DataLayoutAt(directory).InstanceIdentity()
 	for _, corrupt := range [][]byte{[]byte("../escape"), {}, []byte("two words"), {0xff, 0xfe}} {
 		requireNoError(t, os.WriteFile(identity, corrupt, 0o666))
-		guard, err := controllerStoreGuardAcquireAt(directory)
+		guard, err := store.TakeStoreAt(context.Background(), core.DataLayoutAt(directory).Database(), nil)
 		if err == nil {
-			guard.Drop()
+			guard.Release()
 			t.Fatalf("a corrupt identity %q must fail the acquisition", corrupt)
 		}
 		if !strings.Contains(err.Error(), identity) {
@@ -1331,9 +1331,9 @@ func TestControllerStoreGuardFailsClosedOnACorruptInstanceIdentity(t *testing.T)
 	// A directory where the file belongs is unreadable, not absent.
 	requireNoError(t, os.Remove(identity))
 	requireNoError(t, os.Mkdir(identity, 0o777))
-	guard, err := controllerStoreGuardAcquireAt(directory)
+	guard, err := store.TakeStoreAt(context.Background(), core.DataLayoutAt(directory).Database(), nil)
 	if err == nil {
-		guard.Drop()
+		guard.Release()
 		t.Fatal("a directory in place of the identity was accepted")
 	}
 	requireErrorContains(t, err, "instance-identity")
@@ -1398,7 +1398,7 @@ func TestControllerStoreLockSubprocessProbe(t *testing.T) {
 // Rust tests do with a second rusqlite connection.
 func execDatabase(t *testing.T, statement string) {
 	t.Helper()
-	connection, err := sql.Open("sqlite", store.DatabasePath())
+	connection, err := store.OpenConnection(store.DatabasePath())
 	requireNoError(t, err)
 	defer connection.Close()
 	if _, err := connection.Exec(statement); err != nil {
@@ -1406,13 +1406,13 @@ func execDatabase(t *testing.T, statement string) {
 	}
 }
 
-// countSessionRows is `SELECT count(*) FROM sessions WHERE session_id = ?1`.
+// countSessionRows is `SELECT count(*) FROM sessions WHERE session_id = $1`.
 func countSessionRows(t *testing.T, sessionID string) int {
 	t.Helper()
-	connection, err := sql.Open("sqlite", store.DatabasePath())
+	connection, err := store.OpenConnection(store.DatabasePath())
 	requireNoError(t, err)
 	defer connection.Close()
 	var count int
-	requireNoError(t, connection.QueryRow("SELECT count(*) FROM sessions WHERE session_id = ?1", sessionID).Scan(&count))
+	requireNoError(t, connection.QueryRow("SELECT count(*) FROM sessions WHERE session_id = $1", sessionID).Scan(&count))
 	return count
 }

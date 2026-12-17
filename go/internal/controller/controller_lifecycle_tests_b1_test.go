@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/store/storetest"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -415,8 +416,7 @@ func TestSessionMirrorDestroyRemovesArchivesAndOnlyItsMirror(t *testing.T) {
 	db, err := store.OpenConnection(store.DatabasePath())
 	requireNoError(t, err)
 	defer db.Close()
-	_, err = db.Exec("CREATE TRIGGER reject_seed BEFORE INSERT ON history_sessions BEGIN SELECT RAISE(ABORT,'reject seed'); END")
-	requireNoError(t, err)
+	allow := storetest.Refuse(t, db, "INSERT ON history_sessions", "", "reject seed")
 	err = store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
 		return controller.DestroySessionControlled(ctx, sessionID, core.ProcessExecutor{})
 	})
@@ -433,8 +433,7 @@ func TestSessionMirrorDestroyRemovesArchivesAndOnlyItsMirror(t *testing.T) {
 	}
 	_, err = os.Stat(current.ArchivePath)
 	requireNoError(t, err)
-	_, err = db.Exec("DROP TRIGGER reject_seed")
-	requireNoError(t, err)
+	allow()
 	err = store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
 		_, err := controller.forceDestroySessionWith(ctx, sessionID, core.ProcessExecutor{}, BranchDispositionDelete, func(string) error { return nil })
 		return err

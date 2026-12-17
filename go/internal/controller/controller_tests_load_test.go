@@ -513,7 +513,7 @@ func TestLoadFillsPlacementMachinesFromSurvivingTemplatesOnly(t *testing.T) {
 		}
 	}
 	// The environment's worker leases follow the same rule as the sessions.
-	connection, err := sql.Open("sqlite", store.DatabasePath())
+	connection, err := store.OpenConnection(store.DatabasePath())
 	requireNoError(t, err)
 	defer connection.Close()
 	rows, err := connection.Query("SELECT worker_session_id, machine_id FROM environment_workers ORDER BY worker_session_id")

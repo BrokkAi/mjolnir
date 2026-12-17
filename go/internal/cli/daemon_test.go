@@ -259,6 +259,7 @@ func TestStartupAnnouncesWhileAPingIsStillPending(t *testing.T) {
 				return struct{}{}, pingDaemon(ctx, daemon)
 			},
 			func(waited time.Duration) { announced.Store(int64(waited)) },
+			func() string { return "" },
 		)
 		wait(time.Minute)
 		if outcome.kind != startupOutcomeReady {
@@ -1365,6 +1366,7 @@ func TestSlowStartupIsAwaitedRatherThanReportedAsAFailure(t *testing.T) {
 				return "", errors.New("connection refused")
 			},
 			func(time.Duration) { announced.Store(true) },
+			func() string { return "" },
 		)
 		if outcome.kind != startupOutcomeReady || outcome.ready != "client" {
 			t.Fatalf("outcome = %+v", outcome)
@@ -1455,6 +1457,29 @@ func TestAFailureBeforeLoggingStartsReportsDetachedStderr(t *testing.T) {
 	}
 }
 
+// A conversion of a large store takes longer than any bound that suits a
+// daemon that hangs.
+func TestADaemonThatReportsProgressIsAwaitedPastTheBound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := time.Now()
+		ready := func() bool { return time.Since(started) > 3*startTimeout }
+		outcome := waitForReadyDaemon(context.Background(),
+			func(context.Context) bool { return true },
+			func(context.Context) (struct{}, error) {
+				if !ready() {
+					return struct{}{}, errors.New("connection refused")
+				}
+				return struct{}{}, nil
+			},
+			func(time.Duration) { t.Error("the general notice replaced what the daemon said") },
+			func() string { return time.Since(started).Truncate(time.Minute).String() },
+		)
+		if outcome.kind != startupOutcomeReady {
+			t.Fatalf("outcome = %+v", outcome)
+		}
+	})
+}
+
 func TestADaemonThatExitsIsReportedAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var attempts atomic.Int64
@@ -1466,6 +1491,7 @@ func TestADaemonThatExitsIsReportedAtOnce(t *testing.T) {
 				return struct{}{}, errors.New("connection refused")
 			},
 			func(time.Duration) { t.Error("an exit must not wait long enough to announce itself") },
+			func() string { return "" },
 		)
 		if outcome.kind != startupOutcomeExited {
 			t.Fatalf("an exited daemon must be reported as exited: %+v", outcome)
@@ -1491,6 +1517,7 @@ func TestAnAliveDaemonThatNeverAnswersStopsAtTheBound(t *testing.T) {
 				return struct{}{}, ctx.Err()
 			},
 			func(time.Duration) {},
+			func() string { return "" },
 		)
 		if outcome.kind != startupOutcomeStillStarting || !outcome.probePending ||
 			outcome.lastError == nil || outcome.lastError.Error() != "connection refused" {
@@ -1985,7 +2012,8 @@ func TestStopPreservesFailureWhenDaemonStillRunning(t *testing.T) {
 	}
 	layout := core.CurrentDataLayout()
 	check(t, os.WriteFile(filepath.Join(layout.Root(), "daemon-run"), []byte("read line\n"), 0o644))
-	check(t, os.WriteFile(layout.InstanceIdentity(), []byte("invalid identity"), 0o644))
+	// A lock that cannot be opened does not say who owns the store.
+	check(t, os.Mkdir(layout.ControllerLock(), 0o755))
 	child := exec.Command("sh", "daemon-run")
 	child.Dir = layout.Root()
 	stdin, err := child.StdinPipe()

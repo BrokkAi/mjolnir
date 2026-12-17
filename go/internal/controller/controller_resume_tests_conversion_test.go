@@ -11,7 +11,6 @@ package controller
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"fmt"
 	"os"
 	"os/exec"
@@ -232,14 +231,14 @@ func TestAFailedRawConversionPreservesBundleContextAndCheckpoint(t *testing.T) {
 	requireNoError(t, store.SaveState(&controller.State))
 	historyBinding := func() (string, []string) {
 		t.Helper()
-		connection, err := sql.Open("sqlite", store.DatabasePath())
+		connection, err := store.OpenConnection(store.DatabasePath())
 		requireNoError(t, err)
 		defer connection.Close()
 		var bundleContext string
 		requireNoError(t, connection.QueryRow(
-			"SELECT bundle_id FROM session_contexts WHERE session_id = ?1", sessionID).Scan(&bundleContext))
+			"SELECT bundle_id FROM session_contexts WHERE session_id = $1", sessionID).Scan(&bundleContext))
 		rows, err := connection.Query(
-			"SELECT bundle_id FROM project_session_aliases WHERE session_id = ?1 ORDER BY bundle_id", sessionID)
+			"SELECT bundle_id FROM project_session_aliases WHERE session_id = $1 ORDER BY bundle_id", sessionID)
 		requireNoError(t, err)
 		defer rows.Close()
 		aliases := []string{}

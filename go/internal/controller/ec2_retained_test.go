@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -39,10 +38,10 @@ func TestRecordedEc2TombstoneRetainedMoveOnReusedIP(t *testing.T) {
 	}
 	body, err := json.Marshal(source)
 	requireNoError(t, err)
-	db, err := sql.Open("sqlite", store.DatabasePath())
+	db, err := store.OpenConnection(store.DatabasePath())
 	requireNoError(t, err)
 	defer db.Close()
-	_, err = db.Exec("INSERT INTO retained_move_sources(operation_id,session_id,source_json,exclusions_json,created_at,environment_id) VALUES ('move-one',?1,?2,'[]','now',?3)", source.ID, string(body), environment.ID)
+	_, err = db.Exec("INSERT INTO retained_move_sources(operation_id,session_id,source_json,exclusions_json,created_at,environment_id) VALUES ('move-one',$1,$2,'[]','now',$3)", source.ID, string(body), environment.ID)
 	requireNoError(t, err)
 	current := source
 	current.TargetRuntime = &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{IdentityFile: &newKey}}, ExecutionPolicy: core.ExecutionPolicyUnconstrained}

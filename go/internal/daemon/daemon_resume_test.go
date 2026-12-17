@@ -33,6 +33,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/store/storetest"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -1132,11 +1133,10 @@ func TestADestroyedSessionIsStillFoundByItsID(t *testing.T) {
 	}
 	// Rebuild daemon-owned state from durable records, with no cascade memory.
 	state = testRuntimeStateLoadingTheStore(t)
-	raw, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+	raw, err := store.OpenConnection(store.DatabasePath())
 	resumeMust(t, err)
 	defer raw.Close()
-	_, err = raw.Exec("CREATE TRIGGER reject_test_destroy BEFORE DELETE ON sessions WHEN OLD.session_id = '22222222222222222222222222222222' BEGIN SELECT RAISE(ABORT, 'test root deletion unavailable'); END;")
-	resumeMust(t, err)
+	allow := storetest.Refuse(t, raw, "DELETE ON sessions", "OLD.session_id = '22222222222222222222222222222222'", "test root deletion unavailable")
 	// Hard-won: 5b9868d0d: forgetting an unconfirmed child lost the evidence needed to protect its parent's shared checkout.
 	if err := state.ForceDestroySession(ctx, parentID, controller.BranchDispositionKeep); err == nil {
 		t.Fatal("destroying the parent succeeded although its record cannot be deleted")
@@ -1158,8 +1158,7 @@ func TestADestroyedSessionIsStillFoundByItsID(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(workerRoot, "keep")); err != nil {
 		t.Fatalf("the parent's worker evidence went with a failed destroy: %v", err)
 	}
-	_, err = raw.Exec("DROP TRIGGER reject_test_destroy;")
-	resumeMust(t, err)
+	allow()
 	resumeMust(t, state.ForceDestroySession(ctx, parentID, controller.BranchDispositionKeep))
 	removed, err := store.LoadState()
 	resumeMust(t, err)
@@ -2662,18 +2661,16 @@ func TestRepeatedErrorClosePreservesErrorAndResumeRepairs(t *testing.T) {
 	resumeSaveSession(t, &parent)
 	relation := runtimeTestSubagent(core.LatchRelaySession, parentID)
 	resumeMust(t, store.SaveSubagentSession(&session, &relation))
-	// rusqlite's `Connection::open` waits five seconds for a lock.
-	raw, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw&_pragma=busy_timeout(5000)")
+	raw, err := store.OpenConnection(store.DatabasePath())
 	resumeMust(t, err)
 	defer func() {
 		if err := raw.Close(); err != nil {
 			t.Errorf("close the store database: %v", err)
 		}
 	}()
-	_, err = raw.Exec("UPDATE session_moves SET close_requested_operation_id=operation_id WHERE session_id=?1", core.LatchRelaySession)
+	_, err = raw.Exec("UPDATE session_moves SET close_requested_operation_id=operation_id WHERE session_id=$1", core.LatchRelaySession)
 	resumeMust(t, err)
-	_, err = raw.Exec("CREATE TRIGGER forbid_error_to_closing BEFORE UPDATE OF state ON sessions WHEN OLD.state='error' AND NEW.state='closing' BEGIN SELECT RAISE(ABORT, 'error state changed to closing'); END;")
-	resumeMust(t, err)
+	allow := storetest.Refuse(t, raw, "UPDATE OF state ON sessions", "OLD.state='error' AND NEW.state='closing'", "error state changed to closing")
 	for _, inPlace := range []bool{false, true} {
 		operation.InPlace = inPlace
 		if inPlace {
@@ -2703,7 +2700,7 @@ func TestRepeatedErrorClosePreservesErrorAndResumeRepairs(t *testing.T) {
 				t.Fatalf("active children = %+v, want none", active)
 			}
 			var marker sql.NullString
-			resumeMust(t, raw.QueryRow("SELECT close_requested_operation_id FROM session_moves WHERE session_id=?1", core.LatchRelaySession).Scan(&marker))
+			resumeMust(t, raw.QueryRow("SELECT close_requested_operation_id FROM session_moves WHERE session_id=$1", core.LatchRelaySession).Scan(&marker))
 			if !marker.Valid || marker.String != operation.OperationID {
 				t.Fatalf("close marker = %+v, want %q", marker, operation.OperationID)
 			}
@@ -2712,8 +2709,7 @@ func TestRepeatedErrorClosePreservesErrorAndResumeRepairs(t *testing.T) {
 	operation.InPlace = false
 	operation.InPlaceState = core.InPlaceMoveState{Kind: core.InPlaceMoveStateUnfenced}
 	resumeMust(t, store.SaveMoveOperation(&operation))
-	_, err = raw.Exec("DROP TRIGGER forbid_error_to_closing")
-	resumeMust(t, err)
+	allow()
 	request := client.ResumeSessionRequest{
 		SessionID:           core.LatchRelaySession,
 		WorkspaceID:         session.WorkspaceID,

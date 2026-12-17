@@ -106,7 +106,7 @@ func TestListAgentsUsesCurrentSessionDetailsAndCountsOnlyLiveDirectChildren(t *t
 	}
 	defer connection.Close()
 	for _, statement := range []string{
-		`UPDATE subagent_sessions SET record_json = json_set(record_json, '$.model', 'spawn-model', '$.effort', 'low')
+		`UPDATE subagent_sessions SET record_json = (mj_json(record_json) || '{"model":"spawn-model","effort":"low"}')::text
          WHERE child_session_id = 'child-1'`,
 		`INSERT INTO session_turn_selections(session_id,command_id,profile,model,effort)
          VALUES ('child-1','earlier','helper','first-model','medium'),
@@ -211,7 +211,7 @@ func TestListAgentsChecksStoredSelectionAgainstTheDisplayedProfile(t *testing.T)
 		}
 	}()
 	if _, err := connection.Exec(`UPDATE subagent_sessions
-         SET record_json = json_set(record_json, '$.model', 'spawn-model', '$.effort', 'low')
+         SET record_json = (mj_json(record_json) || '{"model":"spawn-model","effort":"low"}')::text
          WHERE child_session_id = 'child-1'`); err != nil {
 		t.Fatal(err)
 	}

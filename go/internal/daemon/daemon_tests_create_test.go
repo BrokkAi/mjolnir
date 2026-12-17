@@ -6,7 +6,6 @@ package daemon
 
 import (
 	"context"
-	"database/sql"
 	"os"
 	"strings"
 	"testing"
@@ -223,12 +222,12 @@ func TestAReviewerCreateFailureSettlesItsOpenReview(t *testing.T) {
 		if err != nil || configure == nil {
 			t.Fatalf("the configure step: %v, %v", configure, err)
 		}
-		database, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+		database, err := store.OpenConnection(store.DatabasePath())
 		if err != nil {
 			t.Fatal(err)
 		}
 		_, err = database.Exec(
-			"UPDATE startup_steps SET phase='rejecting',error='provider refused the selected model' WHERE command_id=?1",
+			"UPDATE startup_steps SET phase='rejecting',error='provider refused the selected model' WHERE command_id=$1",
 			configure.CommandID)
 		if closeErr := database.Close(); closeErr != nil {
 			t.Fatal(closeErr)

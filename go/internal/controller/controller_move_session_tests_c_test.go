@@ -12,7 +12,6 @@ package controller
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +28,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/store/storetest"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -456,11 +456,10 @@ func TestInPlaceMoveDatabaseFailureAfterCommitKeepsFenceUntilRecovery(t *testing
 	defer fixture.Drop()
 	relayRoot := worker.SeedSourceRelay(fixture.WorkerRoot)
 	requireNoError(t, os.WriteFile(filepath.Join(relayRoot, "fail-in-place-after-commit"), []byte("test"), 0o666))
-	connection, err := sql.Open("sqlite", store.DatabasePath())
+	connection, err := store.OpenConnection(store.DatabasePath())
 	requireNoError(t, err)
 	defer connection.Close()
-	_, err = connection.Exec("CREATE TRIGGER reject_destination_session BEFORE UPDATE ON sessions WHEN NEW.last_profile = 'claude-destination' BEGIN SELECT RAISE(ABORT, 'injected destination write failure'); END;")
-	requireNoError(t, err)
+	allow := storetest.Refuse(t, connection, "UPDATE ON sessions", "NEW.last_profile = 'claude-destination'", "injected destination write failure")
 	operation := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
 
 	channels := StartSourceRelayManager(ctx, relayRoot)
@@ -491,8 +490,7 @@ func TestInPlaceMoveDatabaseFailureAfterCommitKeepsFenceUntilRecovery(t *testing
 	if _, fenced := interrupted.InPlaceState.ExpectedStoreIDOf(); !fenced {
 		t.Fatal("the interrupted Move must keep its expected store id")
 	}
-	_, err = connection.Exec("DROP TRIGGER reject_destination_session;")
-	requireNoError(t, err)
+	allow()
 	fixture.Controller.State, err = store.LoadState()
 	requireNoError(t, err)
 	channels = StartSourceRelayManager(ctx, relayRoot)

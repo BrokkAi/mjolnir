@@ -30,7 +30,7 @@ func TestOutboxMarksUnreadableEventFailedOnceAndStopsSelectingIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if _, err := conn.Exec(`INSERT INTO mailbox_outbox(event_key, target_session_id, event_json, wake, unpark, created_at) VALUES (?1, 'child-1', ?2, 1, 1, 'now')`, key, raw); err != nil {
+	if _, err := conn.Exec(`INSERT INTO mailbox_outbox(event_key, target_session_id, event_json, wake, unpark, created_at) VALUES ($1, 'child-1', $2, 1, 1, 'now')`, key, raw); err != nil {
 		t.Fatal(err)
 	}
 	deliverable, err := store.DeliverableMailboxEvents(10)
@@ -67,7 +67,7 @@ func TestOutboxMarksUnreadableEventFailedOnceAndStopsSelectingIt(t *testing.T) {
 	}
 	var storedJSON string
 	var acceptedAt, failure *string
-	if err := conn.QueryRow(`SELECT event_json, accepted_at, failure FROM mailbox_outbox WHERE event_key=?1`, key).
+	if err := conn.QueryRow(`SELECT event_json, accepted_at, failure FROM mailbox_outbox WHERE event_key=$1`, key).
 		Scan(&storedJSON, &acceptedAt, &failure); err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestMailboxDeliveryKeepsPeerAttemptsPendingForRecoverableError(t *testing.T
 			t.Fatalf("state = %#v", state)
 		}
 		var attempt bool
-		if err := conn.QueryRow(`SELECT EXISTS(SELECT 1 FROM mailbox_delivery_attempts WHERE event_key=?1)`, key).Scan(&attempt); err != nil {
+		if err := conn.QueryRow(`SELECT EXISTS(SELECT 1 FROM mailbox_delivery_attempts WHERE event_key=$1)`, key).Scan(&attempt); err != nil {
 			t.Fatal(err)
 		}
 		if !attempt {

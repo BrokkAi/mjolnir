@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"os"
 	"slices"
@@ -360,19 +359,15 @@ func TestPreparationFailureSettlementPreservesAdmissionAndLifecycle(t *testing.T
 		t.Fatalf("state = %v", got)
 	}
 
-	// Hold SQLite's real writer lock so settlement cannot finish. This
+	// Hold the store's real writer lock so settlement cannot finish. This
 	// exercises durable write ownership rather than a fake persistence call.
-	database, err := sql.Open("sqlite", store.DatabasePath())
+	database, err := store.OpenConnection(store.DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer database.Close()
-	lock, err := database.Conn(context.Background())
+	lock, err := database.Begin()
 	if err != nil {
-		t.Fatal(err)
-	}
-	defer lock.Close()
-	if _, err := lock.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
 		t.Fatal(err)
 	}
 	admission, refusal := gate.TryStart(session.ID, core.BackgroundWorkWorkerReplacement)
@@ -424,7 +419,7 @@ func TestPreparationFailureSettlementPreservesAdmissionAndLifecycle(t *testing.T
 		t.Fatalf("unrelated attempts remain concurrent: %v %v", completed, err)
 	}
 	independent.Release()
-	if _, err := lock.ExecContext(context.Background(), "COMMIT"); err != nil {
+	if err := lock.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	var result outcome

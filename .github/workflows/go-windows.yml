@@ -178,13 +178,22 @@ jobs:
           go/go.sum
           go/voice-worker/go.sum
     # The store's tests need a PostgreSQL server. The runner image carries one
-    # as a stopped service, with this documented account.
+    # as a stopped service, with this documented account. The settings are those
+    # of scripts/with-test-postgres.sh: packages that run together start many
+    # processes that each use the store.
     - name: start PostgreSQL
       run: |
         $service = Get-Service 'postgresql-x64-*' | Select-Object -Last 1
         if (-not $service) { throw 'the runner image has no PostgreSQL service' }
         Set-Service $service.Name -StartupType Manual
         Start-Service $service.Name
+        $env:PGPASSWORD = 'root'
+        $settings = @('max_connections = 500', 'fsync = off', 'synchronous_commit = off', 'full_page_writes = off')
+        foreach ($setting in $settings) {
+          & "$env:PGBIN\psql.exe" -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET $setting"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        Restart-Service $service.Name
         'MJ_TEST_DATABASE_URL=postgres://postgres:root@127.0.0.1:5432/postgres?sslmode=disable' >> $env:GITHUB_ENV
     - name: go test
       run: |

@@ -5,10 +5,8 @@
 package setup
 
 import (
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -476,13 +474,10 @@ func retiredHarnessSessionsCheck() (DoctorCheck, bool) {
 }
 
 // loadRetiredHarnessSessions is the sessions of retired harnesses, or none
-// when the session store does not exist yet. Rust: `try_exists`, then the
-// load, whose failure becomes an `io::Error`.
+// when the session store does not exist yet or a daemon has still to convert
+// it.
 func loadRetiredHarnessSessions() ([]store.RetiredHarnessSession, error) {
-	if _, err := os.Stat(store.DatabasePath()); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
-		}
+	if presence, err := store.PresenceHere(); err != nil || presence != store.PresenceReady {
 		return nil, err
 	}
 	return store.LoadRetiredHarnessSessions()

@@ -764,11 +764,11 @@ func TestAutoSuspendColdMailboxControls(t *testing.T) {
 		if tc.kind != "" {
 			kind = tc.kind
 		}
-		if _, err := conn.Exec("UPDATE sessions SET state=?2,close_kind=?3 WHERE session_id=?1", tc.id, tc.state, kind); err != nil {
+		if _, err := conn.Exec("UPDATE sessions SET state=$2,close_kind=$3 WHERE session_id=$1", tc.id, tc.state, kind); err != nil {
 			t.Fatal(err)
 		}
 		if tc.auto {
-			if _, err := conn.Exec("UPDATE subagent_sessions SET record_json=json_set(record_json,'$.auto_suspended',json('true')) WHERE child_session_id=?1", tc.id); err != nil {
+			if _, err := conn.Exec("UPDATE subagent_sessions SET record_json=jsonb_set(mj_json(record_json),'{auto_suspended}','true')::text WHERE child_session_id=$1", tc.id); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -908,7 +908,7 @@ func TestAutoSuspendListAgentsTransparency(t *testing.T) {
 	if _, err := conn.Exec("UPDATE sessions SET close_kind='suspend' WHERE session_id='finished-auto'"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec("UPDATE subagent_sessions SET record_json=json_set(record_json,'$.auto_suspended',json('true')) WHERE child_session_id='finished-auto'"); err != nil {
+	if _, err := conn.Exec("UPDATE subagent_sessions SET record_json=jsonb_set(mj_json(record_json),'{auto_suspended}','true')::text WHERE child_session_id='finished-auto'"); err != nil {
 		t.Fatal(err)
 	}
 	event := core.MailboxEvent{Key: core.ParentMessageEventKey("pending"), Source: "parent-1", Wake: true, Body: core.MailboxEventBodyParentMessage{Text: "continue"}}

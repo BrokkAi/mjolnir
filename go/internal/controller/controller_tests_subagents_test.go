@@ -5,7 +5,6 @@
 package controller
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -121,9 +120,9 @@ func TestASubagentOfAnIsolatedSessionSharesItsParentsProjectMemory(t *testing.T)
 	// A previous daemon could have committed registration but crashed before
 	// writing input. Recovery restores the same brief without rewriting a
 	// group that a retry already supplied, even if defaults changed meanwhile.
-	connection, err := sql.Open("sqlite", store.DatabasePath())
+	connection, err := store.OpenConnection(store.DatabasePath())
 	requireNoError(t, err)
-	_, err = connection.Exec("DELETE FROM startup_steps WHERE session_id=?1", childID)
+	_, err = connection.Exec("DELETE FROM startup_steps WHERE session_id=$1", childID)
 	requireNoError(t, err)
 	requireNoError(t, connection.Close())
 	requireNoError(t, RecoverRegisteredSubagentStartup(&child, false))
@@ -279,10 +278,10 @@ func TestALaunchDeliversAChildsAssignmentOnlyUntilItsHistoryShowsItStarted(t *te
 		} {
 			assignmentSurvivesALiveCut(t, controller, childID, &backend, promptID, step.name, step.delivered)
 		}
-		connection, err := sql.Open("sqlite", store.DatabasePath())
+		connection, err := store.OpenConnection(store.DatabasePath())
 		requireNoError(t, err)
 		_, err = connection.Exec(fmt.Sprintf(
-			"INSERT OR IGNORE INTO materialized_sessions(session_id) VALUES ('%[1]s');"+
+			"INSERT INTO materialized_sessions(session_id) VALUES ('%[1]s') ON CONFLICT DO NOTHING;"+
 				"INSERT INTO materialized_transcript_items(session_id, stable_id, position,"+
 				" created_at_ms, last_changed_at_ms, body_json)"+
 				" VALUES ('%[1]s', 'user:%[2]s', 1, 0, 0, '{\"kind\":\"user\",\"content\":[]}');", childID, promptID))

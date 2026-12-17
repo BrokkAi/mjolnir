@@ -16,7 +16,6 @@ package sessionruntime
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -131,12 +130,12 @@ func (a *smSubmissionActor) finish(t *testing.T) {
 
 func smSetCloseKind(t *testing.T, value any) {
 	t.Helper()
-	database, err := sql.Open("sqlite", store.DatabasePath())
+	database, err := store.OpenConnection(store.DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer database.Close()
-	if _, err := database.Exec("UPDATE sessions SET close_kind=?1 WHERE session_id=?2", value, core.LeasedRelaySession); err != nil {
+	if _, err := database.Exec("UPDATE sessions SET close_kind=$1 WHERE session_id=$2", value, core.LeasedRelaySession); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -765,15 +764,15 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { connection.Close(); <-peer }()
-	db, err := sql.Open("sqlite", store.DatabasePath())
+	db, err := store.OpenConnection(store.DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES (?1,'completed',1,'{"accepted_ordinal":1}')`, core.LeasedRelaySession); err != nil {
+	if _, err := db.Exec(`INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ($1,'completed',1,'{"accepted_ordinal":1}')`, core.LeasedRelaySession); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES (?1,'user:legacy',61,1,1,'{"kind":"user","content":[{"type":"text","text":"duplicate"}]}')`, core.LeasedRelaySession); err != nil {
+	if _, err := db.Exec(`INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ($1,'user:legacy',61,1,1,'{"kind":"user","content":[{"type":"text","text":"duplicate"}]}')`, core.LeasedRelaySession); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range []struct {
@@ -787,11 +786,11 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec(`INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest,terminal_ordinal) VALUES (?1,?2,?3,?4,72)`, core.LeasedRelaySession, row.id, row.ordinal, digest); err != nil {
+		if _, err := db.Exec(`INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest,terminal_ordinal) VALUES ($1,$2,$3,$4,72)`, core.LeasedRelaySession, row.id, row.ordinal, digest); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.Exec(`INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES (?1,'shell:old-shell',62,1,1,'{"kind":"system","text":"Shell · done\n$ old"}')`, core.LeasedRelaySession); err != nil {
+	if _, err := db.Exec(`INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ($1,'shell:old-shell',62,1,1,'{"kind":"system","text":"Shell · done\n$ old"}')`, core.LeasedRelaySession); err != nil {
 		t.Fatal(err)
 	}
 	latest := func() uint64 { relay.mu.Lock(); defer relay.mu.Unlock(); return relay.relay.LatestOrdinal() }

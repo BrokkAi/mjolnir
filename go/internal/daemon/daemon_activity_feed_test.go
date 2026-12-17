@@ -690,7 +690,7 @@ func TestActivityNativeArrivalBetweenCaptures(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err = store.DatabaseWriterExecute(writer.Writer(), "publish native input", func(c *store.Connection) (struct{}, error) {
-			_, err := c.Exec("INSERT INTO native_agents(owner,child,staging,body) VALUES('owner','child',0,?) ON CONFLICT(owner,child,staging) DO UPDATE SET body=excluded.body", string(body))
+			_, err := c.Exec("INSERT INTO native_agents(owner,child,staging,body) VALUES('owner','child',0,$1) ON CONFLICT(owner,child,staging) DO UPDATE SET body=excluded.body", string(body))
 			return struct{}{}, err
 		})
 		if err != nil {

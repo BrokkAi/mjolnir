@@ -735,8 +735,8 @@ func removeHostCacheFile(host hostCacheTarget, path string, executor core.Comman
 // be removed and a sweep could only retry the dead address. Returns the number
 // of rows deleted. A machine with no store has none.
 func RetireHostSnapshotCacheForSSHIdentity(identityFile string) (int, error) {
-	if _, err := os.Stat(store.DatabasePath()); err != nil {
-		return 0, nil
+	if presence, err := store.PresenceHere(); err != nil || presence != store.PresenceReady {
+		return 0, err
 	}
 	entries, err := store.ListAllHostSnapshotCacheEntries()
 	if err != nil {

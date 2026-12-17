@@ -23,7 +23,7 @@ import (
 )
 
 // ConfigVersion is the config.toml schema version this build reads and writes.
-const ConfigVersion = 27
+const ConfigVersion = 28
 
 // ProductDir is the directory name under the platform configuration and data roots.
 const ProductDir = "mjolnir"
@@ -734,6 +734,20 @@ func EnsureInstanceIdentityAt(instance, dataDir string) (InstanceIdentity, error
 		return "", fmt.Errorf("write %s: %w", path, err)
 	}
 	return InstanceIdentity(seed), nil
+}
+
+// AdoptInstanceIdentityAt makes identity the one of dataDir. A data directory
+// that has no store of its own takes the identity of the store it is given:
+// the workers of that store carry it.
+func AdoptInstanceIdentityAt(dataDir string, identity InstanceIdentity) error {
+	if err := ValidateID("instance identity", string(identity)); err != nil {
+		return err
+	}
+	path := DataLayoutAt(dataDir).InstanceIdentity()
+	if err := AtomicWrite(path, []byte(identity)); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
 }
 
 // pathExists is Rust's Path::exists: the path names something, following

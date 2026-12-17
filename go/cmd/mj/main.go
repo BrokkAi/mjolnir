@@ -2,11 +2,13 @@
 package main
 
 import (
+	"log/slog"
 	"os"
 
 	"github.com/BrokkAi/mjolnir/go/internal/cli"
 	"github.com/BrokkAi/mjolnir/go/internal/daemon"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -28,5 +30,11 @@ func main() {
 		// known.
 		cli.FollowConfiguredLanguage()
 	}
-	os.Exit(cli.Main(os.Args[1:], os.Stdout, os.Stderr, cli.DaemonHooks{RunDaemonProcess: daemon.RunDaemonProcess, SpawnRemoteDashboardWorkerPoller: daemon.SpawnRemoteDashboardWorkerPoller}))
+	status := cli.Main(os.Args[1:], os.Stdout, os.Stderr, cli.DaemonHooks{RunDaemonProcess: daemon.RunDaemonProcess, SpawnRemoteDashboardWorkerPoller: daemon.SpawnRemoteDashboardWorkerPoller})
+	// Stops the private database server when no other mj uses it. One that is
+	// left running does no harm: the next mj uses it, and stops it.
+	if err := store.CloseAll(); err != nil {
+		slog.Warn("could not close the store", "error", err)
+	}
+	os.Exit(status)
 }

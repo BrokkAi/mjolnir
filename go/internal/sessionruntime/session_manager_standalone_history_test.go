@@ -103,10 +103,10 @@ func seedHistory(t *testing.T, id, text string) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err = db.Exec("INSERT INTO history_sessions(session_id,source,tool) VALUES(?,'mjolnir','mjolnir')", id); err != nil {
+	if _, err = db.Exec("INSERT INTO history_sessions(session_id,source,tool) VALUES($1,'mjolnir','mjolnir')", id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec("INSERT INTO history_messages(session_id,item_key,sort_pos,role,text) VALUES(?,'1',1,'user',?)", id, text); err != nil {
+	if _, err = db.Exec("INSERT INTO history_messages(session_id,item_key,sort_pos,role,text) VALUES($1,'1',1,'user',$2)", id, text); err != nil {
 		t.Fatal(err)
 	}
 }

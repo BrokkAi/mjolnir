@@ -2570,16 +2570,24 @@ func listedWorkspacesWithoutStarting(ctx context.Context) (workspaces []core.Wor
 
 // storedWorkspacesOnThisComputer is the workspaces in a host daemon's store,
 // read while no daemon runs. Only a host placement has its store here; a
-// container's is in its volume. A store that does not exist yet has none;
-// one that cannot be read answers ok false.
+// container's is in its volume. A store that does not exist yet has none; one
+// that cannot be read, or that a daemon has still to convert, answers ok false.
 func storedWorkspacesOnThisComputer() (workspaces []core.WorkspaceRecord, ok bool) {
 	placement, err := core.DaemonConfigLoadPlacement(core.ConfigPath())
 	if err != nil || placement.Runtime != core.DaemonRuntimeHost {
 		return nil, false
 	}
-	// Rust's Path::exists: any metadata error reads as absent.
-	if _, err := os.Stat(store.DatabasePath()); err != nil {
+	presence, err := store.PresenceHere()
+	if err != nil {
+		slog.Warn("could not tell whether there is a store", "error", err.Error())
+		return nil, false
+	}
+	switch presence {
+	case store.PresenceNone:
 		return []core.WorkspaceRecord{}, true
+	case store.PresenceOld:
+		return nil, false
+	case store.PresenceReady:
 	}
 	workspaces, err = store.ListWorkspaces()
 	if err != nil {
@@ -2867,7 +2875,7 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 			if err != nil {
 				return err
 			}
-			if _, err := stopInstance(ctx, stop.force); err != nil {
+			if _, err := stopInstanceAndServer(ctx, stop.force); err != nil {
 				return err
 			}
 			switch stopped {
@@ -2880,7 +2888,7 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 			}
 			return nil
 		}
-		stopped, err := stopInstance(ctx, stop.force)
+		stopped, err := stopInstanceAndServer(ctx, stop.force)
 		if err != nil {
 			return err
 		}

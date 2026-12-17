@@ -25,7 +25,7 @@ func TestAReviewVerdictForAParkedSubAgentStartsItAndReachesItsRelay(t *testing.T
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if _, err := conn.Exec(`UPDATE subagent_sessions SET record_json=json_set(record_json,'$.handback_tool',json('false')) WHERE child_session_id='child-no-handback'`); err != nil {
+	if _, err := conn.Exec(`UPDATE subagent_sessions SET record_json=jsonb_set(mj_json(record_json),'{handback_tool}','false')::text WHERE child_session_id='child-no-handback'`); err != nil {
 		t.Fatal(err)
 	}
 	verdict := func(key string) core.MailboxEvent {

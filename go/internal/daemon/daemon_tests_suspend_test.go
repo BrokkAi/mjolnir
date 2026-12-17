@@ -11,7 +11,6 @@ package daemon
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -517,11 +516,11 @@ func deadBorrowerSuspendCase(t *testing.T, name string, initial core.SessionStat
 		}
 	}
 	if name == "suspend_recovery_preserves_durable_suspend" {
-		connection, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+		connection, err := store.OpenConnection(store.DatabasePath())
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, execErr := connection.Exec("UPDATE sessions SET close_kind='suspend' WHERE session_id=?1", id)
+		_, execErr := connection.Exec("UPDATE sessions SET close_kind='suspend' WHERE session_id=$1", id)
 		if closeErr := connection.Close(); execErr == nil {
 			execErr = closeErr
 		}
@@ -652,7 +651,7 @@ func TestCloseRecoveryWithPublishedGenerationPreservesPendingMail(t *testing.T) 
 	session := runtimeTestSession(id, workspace.ID, core.SessionStateClosing)
 	session.Target = nil
 	resumeSaveSession(t, &session)
-	connection, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+	connection, err := store.OpenConnection(store.DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -669,9 +668,9 @@ func TestCloseRecoveryWithPublishedGenerationPreservesPendingMail(t *testing.T) 
 		query string
 		args  []any
 	}{
-		{"UPDATE sessions SET closing_consent=?1 WHERE session_id=?2", []any{string(consent), id}},
-		{"INSERT INTO session_suspend_generations(session_id,generation) VALUES (?1,1)", []any{id}},
-		{"INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at) VALUES ('pending',?1,'{}',0,'now')", []any{id}},
+		{"UPDATE sessions SET closing_consent=$1 WHERE session_id=$2", []any{string(consent), id}},
+		{"INSERT INTO session_suspend_generations(session_id,generation) VALUES ($1,1)", []any{id}},
+		{"INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at) VALUES ('pending',$1,'{}',0,'now')", []any{id}},
 	} {
 		if _, err := connection.Exec(statement.query, statement.args...); err != nil {
 			t.Fatalf("%s: %v", statement.query, err)

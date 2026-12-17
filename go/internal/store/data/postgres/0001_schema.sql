@@ -47,6 +47,11 @@ CREATE TABLE mj_metadata (
     revision BIGINT NOT NULL CHECK(revision > 0),
     minimum_compatible_revision BIGINT NOT NULL
         CHECK(minimum_compatible_revision > 0 AND minimum_compatible_revision <= revision),
+    -- A store made to receive another one's records is unusable until they
+    -- are all there; the transaction that adds them clears this.
+    importing BOOLEAN NOT NULL,
+    imported_from TEXT COLLATE "C",
+    imported_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -68,6 +73,22 @@ CREATE TABLE mj_leases (
     expires_at TIMESTAMPTZ NOT NULL,
     PRIMARY KEY(kind, id)
 );
+
+-- Starts a writing transaction: waits for the store's other writers, then
+-- makes sure that the daemon writing is still the one the store belongs to.
+-- leader_epoch is the number of its term, NULL for a process that is not a
+-- daemon. Each statement in here sees what is committed when it starts, so the
+-- check sees a term that began during the wait.
+CREATE FUNCTION mj_begin_write(write_lock BIGINT, leader_epoch BIGINT) RETURNS void
+LANGUAGE plpgsql VOLATILE AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock(write_lock);
+    IF leader_epoch IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM mj_leases WHERE kind = 'store' AND id = 'leader' AND epoch = leader_epoch
+    ) THEN
+        RAISE EXCEPTION 'another daemon has taken over the store' USING ERRCODE = 'MJ001';
+    END IF;
+END $$;
 
 -- The last number given out for each cursor that readers resume from. An
 -- identity column numbers rows before they commit, so a reader can pass a row

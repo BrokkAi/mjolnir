@@ -12,6 +12,7 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -44,15 +46,16 @@ func IsArchiveRecoveryRefusal(error string) bool {
 }
 
 // ControllerStoreGuard is the machine-wide advisory lock for one controller
-// data store. This prevents a dashboard, server, or CLI lifecycle command
-// from concurrently acting as a second controller against the same SQLite
-// state and relay sessions.
+// data directory. This prevents a dashboard, server, or CLI lifecycle command
+// from concurrently acting as a second controller on the same files and relay
+// sessions. The store itself is in PostgreSQL, where other computers may reach
+// it too: the guard's holder takes it with TakeStore before using it.
 //
 // Rust releases it on drop; Go callers Release it (or defer Drop) on every
 // path.
 type ControllerStoreGuard struct {
-	file             *core.FileLock
-	instanceIdentity core.InstanceIdentity
+	file  *core.FileLock
+	owned *store.Owned
 }
 
 // StoreAlreadyOwnedError is returned when another controller owns the
@@ -122,7 +125,7 @@ func controllerStoreGuardLockIsFreeAt(directory string) (bool, error) {
 }
 
 func controllerStoreGuardTryAcquireAt(directory string) (*ControllerStoreGuard, error) {
-	// The lock holder starts the database writer, which migrates the store.
+	// The lock holder takes the store, which migrates it.
 	if err := core.EnsureMayControlStore(directory, "own this data store"); err != nil {
 		return nil, err
 	}
@@ -143,16 +146,7 @@ func controllerStoreGuardTryAcquireAt(directory string) (*ControllerStoreGuard, 
 		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, nil
 	}
-	lock := core.NewFileLock(file)
-	// Resolved once, under the lock that serializes every writer of the
-	// file. A corrupt identity fails the acquisition, naming the file.
-	instance, _ := core.InstanceName()
-	instanceIdentity, err := core.EnsureInstanceIdentityAt(instance, directory)
-	if err != nil {
-		lock.Drop()
-		return nil, err
-	}
-	return &ControllerStoreGuard{file: lock, instanceIdentity: instanceIdentity}, nil
+	return &ControllerStoreGuard{file: core.NewFileLock(file)}, nil
 }
 
 // AcquireMigrationLockAt takes `controller.lock` for a migration that
@@ -184,25 +178,45 @@ func AcquireMigrationLockAt(directory string) (*core.FileLock, error) {
 	return core.NewFileLock(file), nil
 }
 
-// InstanceIdentity is the ownership identity of this store, from
-// `<data_dir>/instance-identity`.
-func (g *ControllerStoreGuard) InstanceIdentity() core.InstanceIdentity {
-	return g.instanceIdentity
+// TakeStore makes this process the one that runs the PostgreSQL store, and
+// brings the store up to date (store.TakeStoreAt).
+func (g *ControllerStoreGuard) TakeStore(ctx context.Context, progress func(l10n.Message)) error {
+	owned, err := store.TakeStore(ctx, progress)
+	if err != nil {
+		return err
+	}
+	g.owned = owned
+	return nil
 }
 
-// StartDatabaseWriter starts the sole production SQLite writer after
-// controller exclusivity has been established by this guard.
+// StoreLost is closed when a daemon on another computer has taken the store.
+func (g *ControllerStoreGuard) StoreLost() <-chan struct{} { return g.owned.Lost() }
+
+// StartDatabaseWriter starts the sole production writer of the store that
+// TakeStore took.
 func (g *ControllerStoreGuard) StartDatabaseWriter() (*store.DatabaseWriterOwner, error) {
-	return store.StartDatabaseWriter(g.instanceIdentity)
+	if g.owned == nil {
+		return nil, errors.New("the store has not been taken")
+	}
+	return store.StartDatabaseWriter(g.owned.Identity())
+}
+
+func (g *ControllerStoreGuard) releaseStore() {
+	if g.owned != nil {
+		g.owned.Release()
+		g.owned = nil
+	}
 }
 
 // Release releases the store now and reports an unlock failure.
 func (g *ControllerStoreGuard) Release() error {
+	g.releaseStore()
 	return g.file.Release()
 }
 
 // Drop is Rust's Drop: release if still held, logging a failure.
 func (g *ControllerStoreGuard) Drop() {
+	g.releaseStore()
 	g.file.Drop()
 }
 

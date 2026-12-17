@@ -204,6 +204,22 @@ func SpeechRuntimeCacheRoot(environment map[string]string) (string, error) {
 	return filepath.Join(base, "speech"), nil
 }
 
+// PostgresRuntimeCacheRoot holds the private PostgreSQL server's programs. The
+// databases are in the data directory, not here.
+//
+// PostgreSQL does not run as root, and refuses programs its user cannot reach
+// on its own, as nobody can in root's home; root's are in the system's cache.
+func PostgresRuntimeCacheRoot(environment map[string]string) (string, error) {
+	if runtime.GOOS != "windows" && os.Geteuid() == 0 {
+		return "/var/cache/" + managedRuntimesDir + "/postgres", nil
+	}
+	base, err := legacyManagedCacheBase(environment)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "postgres"), nil
+}
+
 func legacyManagedCacheBase(environment map[string]string) (string, error) {
 	home, _ := LookupEnvironment(environment, "HOME")
 	base, _ := LookupEnvironment(environment, "XDG_CACHE_HOME")

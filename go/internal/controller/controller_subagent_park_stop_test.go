@@ -223,7 +223,7 @@ func TestParkingStopsAnIdleChildKeepsItsRecordAndTurnsAwayARacingPrompt(t *testi
 		for _, nativeSessionID := range []string{"pre-clear-thread", "post-clear-thread"} {
 			var owner string
 			err := store.WithHistoryReadTx(t.Context(), func(db store.Queryer) error {
-				return db.QueryRow("SELECT session_id FROM session_native_conversations WHERE native_session_id=?1 UNION SELECT session_id FROM sessions WHERE native_session_id=?1", nativeSessionID).Scan(&owner)
+				return db.QueryRow("SELECT session_id FROM session_native_conversations WHERE native_session_id=$1 UNION SELECT session_id FROM sessions WHERE native_session_id=$1", nativeSessionID).Scan(&owner)
 			})
 			requireNoError(t, err)
 			if owner != core.LatchRelaySession {

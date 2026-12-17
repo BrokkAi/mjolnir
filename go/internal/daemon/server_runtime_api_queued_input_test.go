@@ -59,16 +59,16 @@ func TestQueuedInputIsVisibleThroughWaitAndListAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(`INSERT INTO session_turn_usage VALUES ('child-1',?1,?2,?3,?4)`, wake.CommandID, wake.CompletedOrdinal, wake.TurnStartPosition, string(raw)); err != nil {
+	if _, err := conn.Exec(`INSERT INTO session_turn_usage VALUES ('child-1',$1,$2,$3,$4)`, wake.CommandID, wake.CompletedOrdinal, wake.TurnStartPosition, string(raw)); err != nil {
 		t.Fatal(err)
 	}
 	for _, key := range []string{"subagent-message-A", "subagent-message-B", "subagent-message-C"} {
-		if _, err := conn.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,carrier_command_id,updated_at_ms) VALUES ('child-1',?1,1,'wake','mailbox-wake-12345678',1)`, key); err != nil {
+		if _, err := conn.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,carrier_command_id,updated_at_ms) VALUES ('child-1',$1,1,'wake','mailbox-wake-12345678',1)`, key); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for i := 0; i < 4; i++ {
-		if _, err := conn.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,explicitly_acknowledged,updated_at_ms) VALUES ('child-1',?1,1,'tool_hook',1,1)`, fmt.Sprintf("subagent-message-projected-ack-%d", i)); err != nil {
+		if _, err := conn.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,explicitly_acknowledged,updated_at_ms) VALUES ('child-1',$1,1,'tool_hook',1,1)`, fmt.Sprintf("subagent-message-projected-ack-%d", i)); err != nil {
 			t.Fatal(err)
 		}
 	}

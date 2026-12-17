@@ -188,7 +188,7 @@ func TestSuspendedArchiveSerializesCompactToolAndTerminalBodies(t *testing.T) {
 	defer database.Close()
 	var bodyBytes uint64
 	requireNoError(t, database.QueryRow(
-		"SELECT sum(length(CAST(body_json AS BLOB))) FROM materialized_transcript_items WHERE session_id = ?1",
+		"SELECT sum(octet_length(body_json)) FROM materialized_transcript_items WHERE session_id = $1",
 		core.LatchRelaySession,
 	).Scan(&bodyBytes))
 	if bodyBytes*5 >= uint64(fullBodyBytes) {

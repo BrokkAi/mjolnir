@@ -175,12 +175,12 @@ func TestOlderParentAndPeerDeliveriesKeepOutboxTimestampsAndOrder(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := conn.Exec("INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at) VALUES (?1,'child',?2,1,?3)",
+		if _, err := conn.Exec("INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at) VALUES ($1,'child',$2,1,$3)",
 			event.Key, string(encoded), fmt.Sprintf("%02d", index)); err != nil {
 			t.Fatal(err)
 		}
 		if index < 2 {
-			if _, err := conn.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,updated_at_ms) VALUES ('child',?1,1)", event.Key); err != nil {
+			if _, err := conn.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,updated_at_ms) VALUES ('child',$1,1)", event.Key); err != nil {
 				t.Fatal(err)
 			}
 		} else {

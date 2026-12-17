@@ -7,7 +7,6 @@ package daemon
 
 import (
 	"context"
-	"database/sql"
 	"os"
 	"path/filepath"
 	"slices"
@@ -112,14 +111,14 @@ func TestReviewCleanupPreservesStoppedReviewersAndRemovesOtherFinishedReviewers(
 		if !stored.Sessions.ContainsKey(parentID) {
 			t.Fatal("the parent was removed")
 		}
-		database, err := sql.Open("sqlite", store.DatabasePath())
+		database, err := store.OpenConnection(store.DatabasePath())
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer database.Close()
 		var accounted int64
 		if err := database.QueryRow(
-			"SELECT COUNT(*) FROM subagent_accounting WHERE child_session_id=?1 AND task_name='review'", reviewerID,
+			"SELECT COUNT(*) FROM subagent_accounting WHERE child_session_id=$1 AND task_name='review'", reviewerID,
 		).Scan(&accounted); err != nil {
 			t.Fatal(err)
 		}

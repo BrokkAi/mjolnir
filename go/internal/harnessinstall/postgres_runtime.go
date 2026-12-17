@@ -1,0 +1,323 @@
+// The PostgreSQL server programs: what Mjolnir's private database server runs
+// (internal/pglocal) when the user has not named a server of their own.
+//
+// The programs are theseus-rs/postgresql-binaries builds of the PostgreSQL
+// release (PostgreSQL License), pinned by digest in
+// assets/postgres/runtime.json. They are not part of Mjolnir's archives: a
+// computer that uses a server of its own never downloads them.
+
+package harnessinstall
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+)
+
+//go:embed assets/postgres/runtime.json
+var postgresRuntimeJSON []byte
+
+type postgresManifest struct {
+	Version   string                    `json:"version"`
+	Platforms map[string]speechDownload `json:"platforms"`
+}
+
+// PostgresPrograms is the directory of one PostgreSQL release's programs.
+type PostgresPrograms struct {
+	Bin   string
+	Major int
+	// lease keeps an installation in the cache while this process uses it;
+	// nil for programs the system installed.
+	lease *core.FileLock
+}
+
+// Release lets a later release of Mjolnir remove the installation.
+func (p *PostgresPrograms) Release() {
+	if p.lease != nil {
+		p.lease.Drop()
+	}
+}
+
+// Program is the path of one of them, such as "initdb".
+func (p *PostgresPrograms) Program(name string) string {
+	return filepath.Join(p.Bin, postgresProgramFile(name))
+}
+
+func postgresProgramFile(name string) string {
+	if runtime.GOOS == "windows" {
+		return name + ".exe"
+	}
+	return name
+}
+
+func pinnedPostgresManifest() (postgresManifest, error) {
+	var manifest postgresManifest
+	if err := json.Unmarshal(postgresRuntimeJSON, &manifest); err != nil {
+		return manifest, fmt.Errorf("read the pinned PostgreSQL manifest: %w", err)
+	}
+	for _, download := range manifest.Platforms {
+		if err := ValidateSHA256(download.Sha256); err != nil {
+			return manifest, err
+		}
+	}
+	return manifest, nil
+}
+
+// PinnedPostgresMajor is the PostgreSQL major version a new private server
+// gets.
+func PinnedPostgresMajor() (int, error) {
+	manifest, err := pinnedPostgresManifest()
+	if err != nil {
+		return 0, err
+	}
+	major, _, _ := strings.Cut(manifest.Version, ".")
+	return strconv.Atoi(major)
+}
+
+// EnsurePostgresPrograms is the programs of the given major version. The
+// pinned release is downloaded the first time, and progress hears of it; a
+// computer its build does not run on uses the programs its own packages
+// installed, and so does another major version. major 0 is whichever of the
+// two a new server can have.
+func EnsurePostgresPrograms(ctx context.Context, environment map[string]string, major int, progress func(l10n.Message)) (*PostgresPrograms, error) {
+	manifest, err := pinnedPostgresManifest()
+	if err != nil {
+		return nil, err
+	}
+	pinned, err := PinnedPostgresMajor()
+	if err != nil {
+		return nil, err
+	}
+	if major == 0 || major == pinned {
+		programs, err := manifest.ensure(ctx, environment, pinned, progress)
+		if err == nil || !errors.Is(err, errPostgresDoesNotRun) {
+			return programs, err
+		}
+		if installed := SystemPostgresPrograms(ctx, environment, major); installed != nil {
+			return installed, nil
+		}
+		return nil, err
+	}
+	if installed := SystemPostgresPrograms(ctx, environment, major); installed != nil {
+		return installed, nil
+	}
+	return nil, l10n.NewError("The private database was made with PostgreSQL %d, and its programs are not on this computer. Install the PostgreSQL %d server package, then start Mjolnir again.", major, major)
+}
+
+// errPostgresDoesNotRun is a computer the pinned build is not for: another
+// processor, or a C library it does not work with.
+var errPostgresDoesNotRun = l10n.NewError("Mjolnir's PostgreSQL server does not run on this computer: on Linux it needs glibc 2.34 or newer. Install PostgreSQL 16 or newer with the system's package manager, or name a PostgreSQL server under [database] in config.toml, then start Mjolnir again.")
+
+func (m *postgresManifest) ensure(ctx context.Context, environment map[string]string, major int, progress func(l10n.Message)) (*PostgresPrograms, error) {
+	download, ok := m.Platforms[harnessPlatformKey()]
+	if !ok {
+		return nil, errPostgresDoesNotRun
+	}
+	ctx = core.WithPreparationCancellation(ctx, ctx)
+	root, err := core.PostgresRuntimeCacheRoot(environment)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(root, 0o777); err != nil {
+		return nil, err
+	}
+	if os.Geteuid() == 0 {
+		// Whatever this process's umask is, the server's user enters here.
+		for _, directory := range []string{filepath.Dir(root), root} {
+			if err := os.Chmod(directory, 0o755); err != nil {
+				return nil, err
+			}
+		}
+	}
+	lockHandle, err := openLock(filepath.Join(root, installLockFile))
+	if err != nil {
+		return nil, err
+	}
+	lock, err := lockFile(ctx, lockHandle, false, "PostgreSQL installer")
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Drop()
+
+	install := filepath.Join(root, fmt.Sprintf("postgresql-%s-%s", m.Version, download.Sha256[:12]))
+	programs := &PostgresPrograms{Bin: filepath.Join(install, "bin"), Major: major}
+	if !programs.complete() {
+		if progress != nil {
+			progress(l10n.Msg("Downloading the PostgreSQL database server (%d MB).", int(download.Bytes/1_000_000)))
+		}
+		started := time.Now()
+		if err := publishPostgres(ctx, root, install, download, environment); err != nil {
+			return nil, err
+		}
+		slog.Info("installed the private PostgreSQL server's programs",
+			"version", m.Version, "path", install, "elapsed", time.Since(started))
+	}
+	leaseFile, err := openPublishedLease(filepath.Join(install, core.LeaseFile))
+	if err != nil {
+		return nil, err
+	}
+	if programs.lease, err = lockFile(ctx, leaseFile, true, "PostgreSQL lease"); err != nil {
+		return nil, err
+	}
+	if err := gcLeasedDirectories(root, filepath.Base(install), "PostgreSQL"); err != nil {
+		slog.Warn("could not remove earlier PostgreSQL programs; the next start tries again", "path", root, "error", err)
+	}
+	return programs, nil
+}
+
+// complete reports whether the programs the server needs are all there.
+func (p *PostgresPrograms) complete() bool {
+	for _, name := range []string{"postgres", "initdb", "pg_ctl"} {
+		if info, err := os.Stat(p.Program(name)); err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
+}
+
+// publishPostgres installs the pinned build at install, which appears only
+// when it is whole and has run. The caller holds the install lock, so nothing
+// else writes in root.
+func publishPostgres(ctx context.Context, root, install string, download speechDownload, environment map[string]string) error {
+	if err := removeAbandonedStaging(root); err != nil {
+		return err
+	}
+	staging, err := os.MkdirTemp(root, ".install-")
+	if err != nil {
+		return err
+	}
+	defer core.RemoveAllLeftover(staging, core.LeftoverScratch)
+	archive := filepath.Join(staging, path.Base(download.URL))
+	if err := downloadLargeVerifiedAsync(ctx, download.URL, archive, download.Sha256, environment); err != nil {
+		return fmt.Errorf("download the PostgreSQL server: %w", err)
+	}
+	folder := strings.TrimSuffix(strings.TrimSuffix(path.Base(download.URL), ".zip"), ".tar.gz")
+	if err := extractNodeArchive(ctx, archive, staging, folder); err != nil {
+		return fmt.Errorf("unpack the PostgreSQL server: %w", err)
+	}
+	extracted := filepath.Join(staging, folder)
+	programs := PostgresPrograms{Bin: filepath.Join(extracted, "bin")}
+	if !programs.complete() {
+		return errors.New("the PostgreSQL archive lacks the server's programs")
+	}
+	if _, err := programs.version(ctx, environment); err != nil {
+		slog.Warn("the pinned PostgreSQL build does not run here", "error", err)
+		return errPostgresDoesNotRun
+	}
+	if os.Geteuid() == 0 {
+		if err := readableByAll(extracted); err != nil {
+			return err
+		}
+	}
+	lease, err := openLock(filepath.Join(extracted, core.LeaseFile))
+	if err != nil {
+		return err
+	}
+	if err := lease.Close(); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(install); err == nil {
+		if err := setAsideIncomplete(root, install, "PostgreSQL"); err != nil {
+			return err
+		}
+	}
+	if err := publishRename(ctx, extracted, install); err != nil {
+		return fmt.Errorf("publish the PostgreSQL server at %s: %w", install, err)
+	}
+	return nil
+}
+
+// readableByAll lets every user run the programs of an installation root
+// made.
+func readableByAll(install string) error {
+	return filepath.WalkDir(install, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.Type()&fs.ModeSymlink != 0 {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		mode := info.Mode().Perm() | 0o444
+		if entry.IsDir() || mode&0o100 != 0 {
+			mode |= 0o111
+		}
+		return os.Chmod(path, mode)
+	})
+}
+
+var postgresVersionText = regexp.MustCompile(`\(PostgreSQL\) (\d+)`)
+
+// version runs the server program for its major version.
+func (p *PostgresPrograms) version(ctx context.Context, environment map[string]string) (int, error) {
+	output, err := boundedCommandOutput(ctx, harnessCommand(p.Program("postgres"), []string{"--version"}, environment))
+	if err != nil {
+		return 0, err
+	}
+	if output.Status == nil || !output.Status.Success() {
+		return 0, fmt.Errorf("postgres --version failed: %s", outputSummary(output))
+	}
+	match := postgresVersionText.FindSubmatch(output.Stdout)
+	if match == nil {
+		return 0, fmt.Errorf("postgres --version printed %q", output.Stdout)
+	}
+	return strconv.Atoi(string(match[1]))
+}
+
+// oldestPostgresMajor is the oldest server the store runs on
+// (store.minimumPostgresVersion).
+const oldestPostgresMajor = 16
+
+// SystemPostgresPrograms is the programs of major that the system's packages
+// installed, or of the newest usable version when major is 0; nil without.
+func SystemPostgresPrograms(ctx context.Context, environment map[string]string, major int) *PostgresPrograms {
+	var directories []string
+	// The directories of the Debian and the PostgreSQL project's RPM
+	// packages, which are not on PATH.
+	for _, pattern := range []string{"/usr/lib/postgresql/*/bin", "/usr/pgsql-*/bin"} {
+		found, _ := filepath.Glob(pattern)
+		directories = append(directories, found...)
+	}
+	if onPath, ok, err := FindCommand("postgres", environment); err == nil && ok {
+		if resolved, err := core.EvalSymlinks(onPath); err == nil {
+			directories = append(directories, filepath.Dir(resolved))
+		}
+	}
+	var best *PostgresPrograms
+	for _, directory := range directories {
+		candidate := &PostgresPrograms{Bin: directory}
+		if !candidate.complete() {
+			continue
+		}
+		version, err := candidate.version(ctx, environment)
+		if err != nil || version < oldestPostgresMajor || major != 0 && version != major {
+			continue
+		}
+		candidate.Major = version
+		if best == nil || version > best.Major {
+			best = candidate
+		}
+	}
+	return best
+}
+
+// Command is one of the programs, ready to run with environment.
+func (p *PostgresPrograms) Command(name string, args []string, environment map[string]string) *exec.Cmd {
+	return harnessCommand(p.Program(name), args, environment)
+}
