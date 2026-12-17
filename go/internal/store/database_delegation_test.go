@@ -181,7 +181,7 @@ func TestFinishedReportOutboxAndMarkerCommitOrRollBackTogether(t *testing.T) {
 		delegationMust(t, err)
 		return entries
 	}
-	execute("inject report marker failure", "CREATE TEMP TRIGGER fail_report_marker BEFORE UPDATE ON subagent_sessions BEGIN SELECT RAISE(ABORT, 'report marker failed'); END;")
+	execute("inject report marker failure", "CREATE FUNCTION fail_report_marker() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'report marker failed'; END $$; CREATE TRIGGER fail_report_marker BEFORE UPDATE ON subagent_sessions FOR EACH ROW EXECUTE FUNCTION fail_report_marker()")
 	if EnqueueSubagentReports("parent", []SubagentFinishReport{{Identity: identity, Report: report}}, nil) == nil {
 		t.Fatal("the refused marker must fail the enqueue")
 	}
@@ -191,7 +191,7 @@ func TestFinishedReportOutboxAndMarkerCommitOrRollBackTogether(t *testing.T) {
 	if reportedFinish() != nil {
 		t.Fatal("a rolled back report must not move the marker")
 	}
-	execute("clear report marker failure", "DROP TRIGGER fail_report_marker;")
+	execute("clear report marker failure", "DROP TRIGGER fail_report_marker ON subagent_sessions;")
 	delegationMust(t, EnqueueSubagentReports("parent", []SubagentFinishReport{{Identity: identity, Report: report}}, nil))
 	delegationMust(t, EnqueueSubagentReports("parent", []SubagentFinishReport{{Identity: identity, Report: report}}, nil))
 	if len(pending()) != 1 {
@@ -293,7 +293,7 @@ func TestFinishReportLeavesOutOnlyFailuresAnAcceptedRowTold(t *testing.T) {
 		key := SubagentReportKey("parent", "child", &identity)
 		stored, err := submitDatabaseWrite("read finish report", func(connection *Connection) (string, error) {
 			var storedText string
-			err := connection.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key=?1", key).Scan(&storedText)
+			err := connection.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key=$1", key).Scan(&storedText)
 			return storedText, err
 		})
 		delegationMust(t, err)
@@ -359,8 +359,8 @@ func TestFinishReportLeavesOutOnlyFailuresAnAcceptedRowTold(t *testing.T) {
 	expect(kept, "req-b failed", "req-ok acknowledged")
 
 	// A failed or discarded row told nothing.
-	exec("UPDATE mailbox_outbox SET failure='the parent was destroyed' WHERE event_key=?1", first)
-	exec(`INSERT INTO mailbox_delivery_state(session_id, event_key, updated_at_ms, discarded_reason) VALUES ('parent', ?1, 1, ?2)
+	exec("UPDATE mailbox_outbox SET failure='the parent was destroyed' WHERE event_key=$1", first)
+	exec(`INSERT INTO mailbox_delivery_state(session_id, event_key, updated_at_ms, discarded_reason) VALUES ('parent', $1, 1, $2)
          ON CONFLICT(session_id, event_key) DO UPDATE SET discarded_reason=excluded.discarded_reason`, notice, MailboxClearedReason)
 	_, kept = finish(nil, failedA, failedC, acked)
 	expect(kept, "req-a failed", "req-c failed", "req-ok acknowledged")
@@ -368,11 +368,11 @@ func TestFinishReportLeavesOutOnlyFailuresAnAcceptedRowTold(t *testing.T) {
 	// An accepted row whose acceptance is uncertain told nothing either,
 	// until the uncertainty settles.
 	accept(second)
-	exec(`INSERT INTO mailbox_delivery_attempts(event_key, attempt_id, command_id, uncertain_reason) VALUES (?1, 'retry', 'retry', 'reply lost')
+	exec(`INSERT INTO mailbox_delivery_attempts(event_key, attempt_id, command_id, uncertain_reason) VALUES ($1, 'retry', 'retry', 'reply lost')
          ON CONFLICT(event_key) DO UPDATE SET uncertain_reason=excluded.uncertain_reason`, second)
 	_, kept = finish(nil, failedB, acked)
 	expect(kept, "req-b failed", "req-ok acknowledged")
-	exec("UPDATE mailbox_delivery_attempts SET uncertain_reason=NULL WHERE event_key=?1", second)
+	exec("UPDATE mailbox_delivery_attempts SET uncertain_reason=NULL WHERE event_key=$1", second)
 	_, kept = finish(nil, failedA, failedB, acked)
 	expect(kept, "req-ok acknowledged")
 }
@@ -452,7 +452,7 @@ func TestUnansweredKeysIgnoreFailedAndClearDiscardedFinishReports(t *testing.T) 
 			identity := seedIdentity(1)
 			key := SubagentReportKey("parent", seed.child, &identity)
 			if _, err := connection.Exec(`INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at,accepted_at,accepted_ordinal,failure)
-                     VALUES (?1,'parent',?2,1,0,'2026-08-12T00:00:00Z',?3,?4,?5)`,
+                     VALUES ($1,'parent',$2,1,0,'2026-08-12T00:00:00Z',$3,$4,$5)`,
 				key, event(key, report(seed.child, []string{"A", "B"}, false)), seed.acceptedAt, seed.acceptedOrdinal, seed.failure); err != nil {
 				return struct{}{}, err
 			}
@@ -462,7 +462,7 @@ func TestUnansweredKeysIgnoreFailedAndClearDiscardedFinishReports(t *testing.T) 
 					discarded = text(MailboxClearedReason)
 				}
 				if _, err := connection.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms,discarded_reason)
-                         VALUES ('parent',?1,?2,1,?3)`, key, seed.acceptedOrdinal, discarded); err != nil {
+                         VALUES ('parent',$1,$2,1,$3)`, key, seed.acceptedOrdinal, discarded); err != nil {
 					return struct{}{}, err
 				}
 			}
@@ -482,7 +482,7 @@ func TestUnansweredKeysIgnoreFailedAndClearDiscardedFinishReports(t *testing.T) 
 		key := SubagentReportKey("parent", child, &identity)
 		stored, err := submitDatabaseWrite("read advised report", func(connection *Connection) (string, error) {
 			var stored string
-			err := connection.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key=?1", key).Scan(&stored)
+			err := connection.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key=$1", key).Scan(&stored)
 			return stored, err
 		})
 		delegationMust(t, err)
@@ -554,10 +554,10 @@ func TestRetiringLegacyWaitTransfersReportsAtomically(t *testing.T) {
 	stored := fmt.Sprintf(`{"result":{"request_id":"old-wait","completed_at_ms":2,"is_error":false,"message":%s},"reported_finishes":[["child",%s]]}`,
 		message, encodedIdentity)
 	_, err = submitDatabaseWrite("seed old result", func(connection *Connection) (struct{}, error) {
-		if _, err := connection.Exec("UPDATE delegation_effects SET result_json=?1, phase='result'", stored); err != nil {
+		if _, err := connection.Exec("UPDATE delegation_effects SET result_json=$1, phase='result'", stored); err != nil {
 			return struct{}{}, err
 		}
-		_, err := connection.Exec("CREATE TEMP TRIGGER reject_retirement BEFORE UPDATE OF result_json ON delegation_effects BEGIN SELECT RAISE(ABORT, 'retirement failed'); END;")
+		_, err := connection.Exec("CREATE FUNCTION reject_retirement() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'retirement failed'; END $$; CREATE TRIGGER reject_retirement BEFORE UPDATE OF result_json ON delegation_effects FOR EACH ROW EXECUTE FUNCTION reject_retirement()")
 		return struct{}{}, err
 	})
 	delegationMust(t, err)
@@ -571,7 +571,7 @@ func TestRetiringLegacyWaitTransfersReportsAtomically(t *testing.T) {
 		t.Fatalf("the wait record must survive a failed retirement: %v", err)
 	}
 	_, err = submitDatabaseWrite("allow retirement", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec("DROP TRIGGER reject_retirement")
+		_, err := connection.Exec("DROP TRIGGER reject_retirement ON delegation_effects")
 		return struct{}{}, err
 	})
 	delegationMust(t, err)

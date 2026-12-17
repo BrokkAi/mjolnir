@@ -10,13 +10,45 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// checkHistoryWords compares the word index with the messages it indexes.
+func checkHistoryWords(t testing.TB, db *Connection) {
+	t.Helper()
+	rows, err := db.Query("SELECT id,text FROM history_messages ORDER BY id")
+	usageMust(t, err)
+	defer rows.Close()
+	want := map[int64][]string{}
+	total := 0
+	for rows.Next() {
+		var id int64
+		var text string
+		usageMust(t, rows.Scan(&id, &text))
+		want[id] = historyWordVectors(HistoryWords(text))
+		total += len(want[id])
+	}
+	usageMust(t, rows.Err())
+	for id, vectors := range want {
+		for chunk, words := range vectors {
+			var current bool
+			usageMust(t, db.QueryRow("SELECT EXISTS(SELECT 1 FROM history_message_words WHERE message_id=$1 AND chunk=$2 AND words=$3::tsvector)", id, chunk, words).Scan(&current))
+			if !current {
+				t.Fatalf("message %d is not indexed by its words", id)
+			}
+		}
+	}
+	var indexed int
+	usageMust(t, db.QueryRow("SELECT count(*) FROM history_message_words").Scan(&indexed))
+	if indexed != total {
+		t.Fatalf("%d index rows, not %d", indexed, total)
+	}
+}
+
 func TestHistoryRetainsOnlyRootSpawnAfterClearAndDestroy(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mj.sqlite3")
 	for _, id := range []string{"root", "child"} {
 		rec := TestSession(id, "proj")
 		usageMust(t, SaveSessionTo(path, &rec))
 	}
-	db, err := open(path)
+	db, err := openWritable(path)
 	usageMust(t, err)
 	defer db.Close()
 	_, err = db.Exec("INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name) VALUES ('child','root','task')")
@@ -48,16 +80,15 @@ func TestHistoryRetainsOnlyRootSpawnAfterClearAndDestroy(t *testing.T) {
 	}
 	var count int
 	var key, id, params string
-	usageMust(t, db.QueryRow("SELECT count(*),action_key,session_id,params_json FROM history_actions").Scan(&count, &key, &id, &params))
+	usageMust(t, db.QueryRow("SELECT count(*) OVER (),action_key,session_id,params_json FROM history_actions").Scan(&count, &key, &id, &params))
 	if count != 1 || id != "root" || key != action || !strings.Contains(params, "basic setup") || strings.Contains(params, "unsafe") {
 		t.Fatalf("actions %d %s %s %s", count, key, id, params)
 	}
-	usageMust(t, db.QueryRow("SELECT count(*) FROM history_messages_fts WHERE history_messages_fts MATCH 'spawn'").Scan(&count))
+	usageMust(t, db.QueryRow("SELECT count(*) FROM history_message_words WHERE words @@ 'spawn'").Scan(&count))
 	if count != 1 {
 		t.Fatalf("search hits %d", count)
 	}
-	_, err = db.Exec("INSERT INTO history_messages_fts(history_messages_fts,rank) VALUES('integrity-check',1)")
-	usageMust(t, err)
+	checkHistoryWords(t, db)
 }
 
 func TestHistoryBackfillDoesNotUndoConcurrentRemovalOrSettlement(t *testing.T) {
@@ -73,7 +104,7 @@ func TestHistoryBackfillDoesNotUndoConcurrentRemovalOrSettlement(t *testing.T) {
 	early, later := item("earlier", 10, "pending"), item("later", 11, "completed")
 	p.Transcript = []*core.TranscriptItem{&early, &later}
 	usageMust(t, SaveMaterializedSessionTo(path, &p))
-	db, err := open(path)
+	db, err := openWritable(path)
 	usageMust(t, err)
 	defer db.Close()
 	_, err = db.Exec("DELETE FROM history_sessions")
@@ -91,12 +122,11 @@ func TestHistoryBackfillDoesNotUndoConcurrentRemovalOrSettlement(t *testing.T) {
 	usageMust(t, err)
 	var key string
 	var count int
-	usageMust(t, db.QueryRow("SELECT count(*),stable_id FROM history_actions").Scan(&count, &key))
+	usageMust(t, db.QueryRow("SELECT count(*) OVER (),stable_id FROM history_actions").Scan(&count, &key))
 	if count != 1 || key != "earlier" {
 		t.Fatalf("count=%d key=%s", count, key)
 	}
-	_, err = db.Exec("INSERT INTO history_messages_fts(history_messages_fts,rank) VALUES('integrity-check',1)")
-	usageMust(t, err)
+	checkHistoryWords(t, db)
 }
 
 func TestHistoryBackfillHonorsLastClearBeforeFirstCommit(t *testing.T) {
@@ -116,7 +146,7 @@ func TestHistoryBackfillHonorsLastClearBeforeFirstCommit(t *testing.T) {
 		p.Transcript = append(p.Transcript, &core.TranscriptItem{StableID: key, Position: uint64(i), Body: body})
 	}
 	usageMust(t, SaveMaterializedSessionTo(path, &p))
-	db, err := open(path)
+	db, err := openWritable(path)
 	usageMust(t, err)
 	defer db.Close()
 	_, err = db.Exec("DELETE FROM history_sessions")
@@ -152,7 +182,7 @@ func TestHistoryBackfillPassesARemovedHarnessAndKeepsItsHistory(t *testing.T) {
 		p.Transcript = []*core.TranscriptItem{{StableID: "call", Position: 1, CreatedAtMs: 1, LastChangedAtMs: 1, Body: core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"call","title":"shell","status":"completed","rawInput":{"command":"pwd"}}`))}}}
 		usageMust(t, SaveMaterializedSessionTo(path, &p))
 	}
-	db, err := open(path)
+	db, err := openWritable(path)
 	usageMust(t, err)
 	defer db.Close()
 	// A store that an earlier release wrote, before history was indexed.
@@ -173,26 +203,9 @@ func TestHistoryBackfillPassesARemovedHarnessAndKeepsItsHistory(t *testing.T) {
 	}
 	usageMust(t, deleteSessionFrom(path, "a-retired"))
 	var kept string
-	usageMust(t, db.QueryRow(`SELECT group_concat(session_id||' '||harness||' '||backfill_state||' '||(archived_at_ms IS NOT NULL)||' '||
+	usageMust(t, db.QueryRow(`SELECT string_agg(session_id||' '||harness||' '||backfill_state||' '||(archived_at_ms IS NOT NULL)::int||' '||
  (SELECT count(*) FROM history_actions a WHERE a.session_id=h.session_id),', ') FROM (SELECT * FROM history_sessions ORDER BY session_id) h`).Scan(&kept))
 	if kept != "a-retired zcode complete 1 1, b-supported codex complete 0 1" {
 		t.Fatalf("history after the backfill and the destroy: %s", kept)
-	}
-}
-
-// FTS5 removes each merged segment with a range delete on its data table.
-// Check the equivalent read on the actual writer: a separate connection
-// would miss estimates that SQLite still caches on this handle.
-func TestHistorySegmentLookupAfterWriterStartup(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "mj.sqlite3")
-	owner := dtMust(startDatabaseWriterAt(path, false))
-	t.Cleanup(func() { dtOK(t, owner.Shutdown()) })
-	var plan string
-	dtOK(t, dtWrite(owner.writer, "check history segment lookup", func(c *Connection) error {
-		var id, parent, unused int
-		return c.QueryRow(`EXPLAIN QUERY PLAN SELECT block FROM history_messages_fts_data WHERE id>=? AND id<=?`, 1, 2).Scan(&id, &parent, &unused, &plan)
-	}))
-	if !strings.Contains(plan, "SEARCH history_messages_fts_data USING INTEGER PRIMARY KEY") {
-		t.Fatalf("history segment lookup will scan the full index as it grows: %s", plan)
 	}
 }

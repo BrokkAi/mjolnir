@@ -1,40 +1,12 @@
 package store
 
 import (
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
-
-func TestSessionKeepS3Schema(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "store.sqlite3")
-	db := schemaTestWriter(t, path)
-	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
-	if got := schemaTestInt(t, db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='ec2_keep_s3_bucket_setup'"); got != 1 {
-		t.Fatalf("fresh bucket setup table count = %d", got)
-	}
-	owner := session("keep-upgrade", "project")
-	schemaTestMust(t, SaveSessionTo(path, &owner))
-	schemaTestExec(t, db, "DROP TABLE session_keep_s3")
-	schemaTestExec(t, db, "DROP TABLE ec2_keep_s3_bucket_setup")
-	db.Close()
-	stampSchemaVersion(t, path, startupStepsMetadataIndexRevision)
-	db = schemaTestWriter(t, path)
-	defer db.Close()
-	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
-	if got := schemaTestInt(t, db, "SELECT count(*) FROM sessions WHERE session_id=?", owner.ID); got != 1 {
-		t.Fatalf("existing session count = %d", got)
-	}
-	if got := schemaTestInt(t, db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='ec2_keep_s3_bucket_setup'"); got != 1 {
-		t.Fatalf("bucket setup table count = %d", got)
-	}
-	if got := schemaTestInt(t, db, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='session_keep_s3'"); got != 1 {
-		t.Fatalf("table count = %d", got)
-	}
-}
 
 func TestSessionKeepS3Persistence(t *testing.T) {
 	if !delegationIsolated(t, "MJ_TEST_KEEP_S3", "keep-s3", "TestSessionKeepS3Persistence") {
@@ -74,7 +46,7 @@ func TestSessionKeepS3Persistence(t *testing.T) {
 	}
 	schemaTestMust(t, SaveSessionKeepS3(&record))
 	_, err = submitDatabaseWrite("delete keep owner", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec("DELETE FROM sessions WHERE session_id=?", owner.ID)
+		_, err := connection.Exec("DELETE FROM sessions WHERE session_id=$1", owner.ID)
 		return struct{}{}, err
 	})
 	schemaTestMust(t, err)
@@ -201,7 +173,8 @@ func TestSessionKeepS3SettlementRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := submitDatabaseWrite("inject keep failure", func(c *Connection) (struct{}, error) {
-		_, err := c.Exec(`CREATE TRIGGER fail_keep_retirement BEFORE UPDATE ON session_keep_s3 BEGIN SELECT RAISE(ABORT, 'injected'); END`)
+		_, err := c.Exec(`CREATE FUNCTION fail_keep_retirement() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$;
+CREATE TRIGGER fail_keep_retirement BEFORE UPDATE ON session_keep_s3 FOR EACH ROW EXECUTE FUNCTION fail_keep_retirement()`)
 		return struct{}{}, err
 	})
 	if err != nil {

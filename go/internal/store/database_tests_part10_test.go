@@ -195,7 +195,7 @@ func TestActorHistoryWindowKeepsOpenStreamsAndRehydratesOldTools(t *testing.T) {
 		// This valid JSON is not a TranscriptBody. Loading all history would fail.
 		connection := dtOpen(t, path)
 		dtExec(t, connection,
-			"UPDATE materialized_transcript_items SET body_json = ?2 WHERE session_id = ?1 AND stable_id = 'tool:50'",
+			"UPDATE materialized_transcript_items SET body_json = $2 WHERE session_id = $1 AND stable_id = 'tool:50'",
 			history.SessionID, `{"kind":"unknown-old-row"}`)
 		dtOK(t, connection.Close())
 		for range 2 {

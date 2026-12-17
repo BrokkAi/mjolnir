@@ -12,7 +12,7 @@ import (
 	"slices"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
-	"modernc.org/sqlite"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -171,7 +171,7 @@ func loadStartupStatusWith(conn Queryer, statement *sql.Stmt, sessionID string, 
 		return status, nil
 	}
 	var body string
-	if err := conn.QueryRow("SELECT step_json FROM startup_steps WHERE sequence=?1", done.sequence).Scan(&body); err != nil {
+	if err := conn.QueryRow("SELECT step_json FROM startup_steps WHERE sequence=$1", done.sequence).Scan(&body); err != nil {
 		return nil, err
 	}
 	decodeStartupLastDone(done, body)
@@ -205,7 +205,7 @@ func enqueueStartupDeliveriesWith(conn Queryer, deliveries []StartupDelivery) ([
 			}
 		}
 		type identity struct{ sessionID, commandID, stepJSON string }
-		existing, err := valuesQueryMap(conn, "SELECT session_id,command_id,step_json FROM startup_steps WHERE group_id=?1 ORDER BY sequence",
+		existing, err := valuesQueryMap(conn, "SELECT session_id,command_id,step_json FROM startup_steps WHERE group_id=$1 ORDER BY sequence",
 			[]any{groupID}, func(rows *sql.Rows) (identity, error) {
 				var row identity
 				err := rows.Scan(&row.sessionID, &row.commandID, &row.stepJSON)
@@ -227,7 +227,7 @@ func enqueueStartupDeliveriesWith(conn Queryer, deliveries []StartupDelivery) ([
 	}
 	inserted := []StartupDelivery{}
 	for _, delivery := range deliveries {
-		changed, err := startupRowsAffected(conn.Exec("INSERT INTO startup_steps(session_id,command_id,step_json,phase,group_id) VALUES(?1,?2,?3,'pending',?4) ON CONFLICT(command_id) DO NOTHING",
+		changed, err := startupRowsAffected(conn.Exec("INSERT INTO startup_steps(session_id,command_id,step_json,phase,group_id) VALUES($1,$2,$3,'pending',$4) ON CONFLICT(command_id) DO NOTHING",
 			delivery.SessionID, delivery.CommandID, delivery.StepJSON, delivery.GroupID))
 		if err != nil {
 			return nil, err
@@ -238,7 +238,7 @@ func enqueueStartupDeliveriesWith(conn Queryer, deliveries []StartupDelivery) ([
 		}
 		var sessionID, stepJSON string
 		var groupID *string
-		if err := conn.QueryRow("SELECT session_id,step_json,group_id FROM startup_steps WHERE command_id=?1", delivery.CommandID).
+		if err := conn.QueryRow("SELECT session_id,step_json,group_id FROM startup_steps WHERE command_id=$1", delivery.CommandID).
 			Scan(&sessionID, &stepJSON, &groupID); err != nil {
 			return nil, err
 		}
@@ -259,7 +259,7 @@ func LoadStartupDelivery(commandID string) (*StartupDelivery, error) {
 	}
 	defer connection.Close()
 	delivery, err := scanStartupDelivery(connection.QueryRow(`SELECT `+startupDeliveryColumns+`
-             FROM startup_steps WHERE command_id=?1`, commandID).Scan)
+             FROM startup_steps WHERE command_id=$1`, commandID).Scan)
 	if found, err := valuesOptional(err); err != nil || !found {
 		return nil, err
 	}
@@ -268,7 +268,7 @@ func LoadStartupDelivery(commandID string) (*StartupDelivery, error) {
 
 func PrepareStartupDelivery(commandID string, stepJSON string) error {
 	_, err := submitDatabaseWrite("prepare startup delivery", func(connection *Connection) (struct{}, error) {
-		changed, err := startupRowsAffected(connection.Exec("UPDATE startup_steps SET step_json=?2 WHERE command_id=?1 AND phase='pending'", commandID, stepJSON))
+		changed, err := startupRowsAffected(connection.Exec("UPDATE startup_steps SET step_json=$2 WHERE command_id=$1 AND phase='pending'", commandID, stepJSON))
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -299,11 +299,11 @@ func LoadStartupDeliveries() ([]StartupDelivery, error) {
 
 func SetStartupDeliveryPhase(commandID, phase string, err *string) error {
 	_, failure := submitDatabaseWrite("settle startup delivery", func(connection *Connection) (struct{}, error) {
-		changed, err := startupRowsAffected(connection.Exec(`UPDATE startup_steps SET phase=?2,error=?3 WHERE command_id=?1 AND (
-                    (?2='delivering' AND phase IN ('pending','delivering')) OR
-                    (?2='done' AND phase IN ('accepted','done')) OR
-                    (?2='failed' AND phase IN ('pending','delivering','rejecting','failed')) OR
-                    (?2='dismissed' AND phase IN ('cancelling','dismissed'))
+		changed, err := startupRowsAffected(connection.Exec(`UPDATE startup_steps SET phase=$2,error=$3 WHERE command_id=$1 AND (
+                    ($2='delivering' AND phase IN ('pending','delivering')) OR
+                    ($2='done' AND phase IN ('accepted','done')) OR
+                    ($2='failed' AND phase IN ('pending','delivering','rejecting','failed')) OR
+                    ($2='dismissed' AND phase IN ('cancelling','dismissed'))
                 )`, commandID, phase, err))
 		if err != nil {
 			return struct{}{}, err
@@ -314,9 +314,9 @@ func SetStartupDeliveryPhase(commandID, phase string, err *string) error {
 		// Legacy ungrouped work has no status reader. Structured user prompts
 		// retain terminal receipts for caller retries and preview
 		// reconciliation.
-		_, deleteErr := connection.Exec(`DELETE FROM startup_steps WHERE command_id=?1 AND group_id IS NULL
+		_, deleteErr := connection.Exec(`DELETE FROM startup_steps WHERE command_id=$1 AND group_id IS NULL
                AND phase IN ('done','failed','dismissed')
-               AND json_type(step_json, '$.Prompt.prompt') IS NOT 'array'`, commandID)
+               AND jsonb_typeof(mj_json(step_json)#>'{Prompt,prompt}') IS DISTINCT FROM 'array'`, commandID)
 		return struct{}{}, deleteErr
 	})
 	return failure
@@ -330,8 +330,8 @@ func SetStartupDeliveryPhase(commandID, phase string, err *string) error {
 // request is not sent again after startup has already failed.
 func FailRetainedStartupStep(commandID, err string) error {
 	_, failure := submitDatabaseWrite("retain failed session message", func(connection *Connection) (struct{}, error) {
-		changed, err := startupRowsAffected(connection.Exec(`UPDATE startup_steps SET phase='failed',error=?2
-                 WHERE command_id=?1
+		changed, err := startupRowsAffected(connection.Exec(`UPDATE startup_steps SET phase='failed',error=$2
+                 WHERE command_id=$1
                    AND phase IN ('pending','delivering','accepted','cancelling','rejecting','failed')`, commandID, err))
 		if err != nil {
 			return struct{}{}, err
@@ -349,7 +349,7 @@ func FailRetainedStartupStep(commandID, err string) error {
 // drain reads the queue again and settles it.
 func ClaimStartupDelivery(commandID string) (bool, error) {
 	return submitDatabaseWrite("claim startup delivery", func(connection *Connection) (bool, error) {
-		changed, err := startupRowsAffected(connection.Exec("UPDATE startup_steps SET phase='delivering',error=NULL WHERE command_id=?1 AND phase IN ('pending','delivering')", commandID))
+		changed, err := startupRowsAffected(connection.Exec("UPDATE startup_steps SET phase='delivering',error=NULL WHERE command_id=$1 AND phase IN ('pending','delivering')", commandID))
 		return changed == 1, err
 	})
 }
@@ -359,8 +359,8 @@ func ClaimStartupDelivery(commandID string) (bool, error) {
 func WithdrawStartupPrompt(sessionID, commandID string) (bool, error) {
 	return submitDatabaseWrite("withdraw startup prompt", func(connection *Connection) (bool, error) {
 		changed, err := startupRowsAffected(connection.Exec(`UPDATE startup_steps SET phase='cancelling',error=NULL
-             WHERE session_id=?1 AND command_id=?2 AND group_id IS NULL AND phase='pending'
-             AND json_type(step_json, '$.Prompt')='object'`, sessionID, commandID))
+             WHERE session_id=$1 AND command_id=$2 AND group_id IS NULL AND phase='pending'
+             AND jsonb_typeof(mj_json(step_json)->'Prompt')='object'`, sessionID, commandID))
 		return changed == 1, err
 	})
 }
@@ -370,7 +370,7 @@ func WithdrawStartupPrompt(sessionID, commandID string) (bool, error) {
 // together, so a crash never loses input or restores it twice.
 func RejectStartupPrompt(commandID, reason string) error {
 	_, err := submitDatabaseWrite("reject startup prompt", func(connection *Connection) (struct{}, error) {
-		changed, err := startupRowsAffected(connection.Exec("UPDATE startup_steps SET phase='rejecting',error=?2 WHERE command_id=?1 AND group_id IS NULL AND phase IN ('pending','delivering','rejecting')", commandID, reason))
+		changed, err := startupRowsAffected(connection.Exec("UPDATE startup_steps SET phase='rejecting',error=$2 WHERE command_id=$1 AND group_id IS NULL AND phase IN ('pending','delivering','rejecting')", commandID, reason))
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -399,7 +399,7 @@ func RecoverStartupPrompt(commandID, draft string) error {
 
 func recoverStartupPromptWith(conn Queryer, commandID, draft string) error {
 	var sessionID, existing, stepJSON string
-	if err := conn.QueryRow("SELECT startup_steps.session_id,sessions.draft_input,startup_steps.step_json FROM startup_steps JOIN sessions USING(session_id) WHERE command_id=?1 AND group_id IS NULL AND phase='rejecting'", commandID).
+	if err := conn.QueryRow("SELECT startup_steps.session_id,sessions.draft_input,startup_steps.step_json FROM startup_steps JOIN sessions USING(session_id) WHERE command_id=$1 AND group_id IS NULL AND phase='rejecting'", commandID).
 		Scan(&sessionID, &existing, &stepJSON); err != nil {
 		return err
 	}
@@ -424,21 +424,20 @@ func recoverStartupPromptWith(conn Queryer, commandID, draft string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := conn.Exec("UPDATE sessions SET draft_input=?2 WHERE session_id=?1", sessionID, merged); err != nil {
+	if _, err := conn.Exec("UPDATE sessions SET draft_input=$2 WHERE session_id=$1", sessionID, merged); err != nil {
 		return err
 	}
-	if _, err := conn.Exec("UPDATE startup_steps SET phase='failed' WHERE command_id=?1 AND phase='rejecting'", commandID); err != nil {
+	if _, err := conn.Exec("UPDATE startup_steps SET phase='failed' WHERE command_id=$1 AND phase='rejecting'", commandID); err != nil {
 		return err
 	}
-	_, err = conn.Exec("DELETE FROM startup_steps WHERE command_id=?1 AND phase='failed' AND json_type(step_json, '$.Prompt.prompt') IS NOT 'array'", commandID)
+	_, err = conn.Exec("DELETE FROM startup_steps WHERE command_id=$1 AND phase='failed' AND jsonb_typeof(mj_json(step_json)#>'{Prompt,prompt}') IS DISTINCT FROM 'array'", commandID)
 	return err
 }
 
-// startupIsDatabaseError is whether err came from SQLite or database/sql
-// (Rust: downcasting to rusqlite::Error), as opposed to a draft that could
+// startupIsDatabaseError is whether err came from the database, as opposed to a draft that could
 // not be read or merged.
 func startupIsDatabaseError(err error) bool {
-	var failure *sqlite.Error
+	var failure *pgconn.PgError
 	return errors.As(err, &failure) || errors.Is(err, sql.ErrNoRows) ||
 		errors.Is(err, sql.ErrTxDone) || errors.Is(err, sql.ErrConnDone)
 }
@@ -483,13 +482,13 @@ func rejectFailedMoveStartupPromptsWith(conn Queryer, sessionID string) (int, er
 }
 
 func rejectPendingMoveStartupPromptsWith(conn Queryer, sessionID, moveOperationID, reason string) (int, error) {
-	changed, err := startupRowsAffected(conn.Exec("UPDATE startup_steps SET phase='rejecting',error=?2 WHERE session_id=?1 AND group_id IS NULL AND phase='pending' AND json_type(step_json, '$.Prompt')='object' AND json_extract(step_json, '$.Prompt.move_operation_id')=?3",
+	changed, err := startupRowsAffected(conn.Exec("UPDATE startup_steps SET phase='rejecting',error=$2 WHERE session_id=$1 AND group_id IS NULL AND phase='pending' AND jsonb_typeof(mj_json(step_json)->'Prompt')='object' AND (mj_json(step_json)#>>'{Prompt,move_operation_id}')=$3",
 		sessionID, reason, moveOperationID))
 	if err != nil {
 		return 0, err
 	}
 	type rejected struct{ id, step string }
-	rows, err := valuesQueryMap(conn, "SELECT command_id,step_json FROM startup_steps WHERE session_id=?1 AND group_id IS NULL AND phase='rejecting' AND json_type(step_json, '$.Prompt')='object' AND json_extract(step_json, '$.Prompt.move_operation_id')=?2 ORDER BY sequence",
+	rows, err := valuesQueryMap(conn, "SELECT command_id,step_json FROM startup_steps WHERE session_id=$1 AND group_id IS NULL AND phase='rejecting' AND jsonb_typeof(mj_json(step_json)->'Prompt')='object' AND (mj_json(step_json)#>>'{Prompt,move_operation_id}')=$2 ORDER BY sequence",
 		[]any{sessionID, moveOperationID}, func(rows *sql.Rows) (rejected, error) {
 			var row rejected
 			err := rows.Scan(&row.id, &row.step)
@@ -559,7 +558,7 @@ func StartupPromptOutcomes(sessionID string, commandIDs []string) (map[string]wi
 		id, phase, step string
 		err             *string
 	}
-	rows, err := valuesQueryMap(connection, "SELECT command_id,phase,step_json,error FROM startup_steps WHERE session_id=?1 AND command_id IN (SELECT value FROM json_each(?2)) AND group_id IS NULL AND json_type(step_json, '$.Prompt')='object'",
+	rows, err := valuesQueryMap(connection, "SELECT command_id,phase,step_json,error FROM startup_steps WHERE session_id=$1 AND command_id IN (SELECT jsonb_array_elements_text(mj_json($2))) AND group_id IS NULL AND jsonb_typeof(mj_json(step_json)->'Prompt')='object'",
 		[]any{sessionID, string(encodedIDs)}, func(rows *sql.Rows) (outcomeRow, error) {
 			var row outcomeRow
 			err := rows.Scan(&row.id, &row.phase, &row.step, &row.err)
@@ -628,8 +627,8 @@ func loadLatestStartupGroupWith(conn Queryer, sessionID string) ([]StartupDelive
 	return loadStartupGroupWith(conn, sessionID, nil)
 }
 
-const startupGroupFrom = ` FROM startup_steps WHERE session_id=?1 AND group_id=coalesce(?2, (
-            SELECT group_id FROM startup_steps WHERE session_id=?1 AND group_id IS NOT NULL
+const startupGroupFrom = ` FROM startup_steps WHERE session_id=$1 AND group_id=coalesce($2, (
+            SELECT group_id FROM startup_steps WHERE session_id=$1 AND group_id IS NOT NULL
             ORDER BY sequence DESC LIMIT 1
          )) ORDER BY sequence`
 
@@ -649,7 +648,7 @@ func loadStartupGroupWith(conn Queryer, sessionID string, groupID *string) ([]St
 
 func SetStartupDeliveryAccepted(commandID string, ordinal *uint64) error {
 	_, err := submitDatabaseWrite("record startup acceptance", func(connection *Connection) (struct{}, error) {
-		changed, err := startupRowsAffected(connection.Exec("UPDATE startup_steps SET phase='accepted',accepted_ordinal=?2,error=NULL WHERE command_id=?1 AND phase IN ('delivering','accepted')",
+		changed, err := startupRowsAffected(connection.Exec("UPDATE startup_steps SET phase='accepted',accepted_ordinal=$2,error=NULL WHERE command_id=$1 AND phase IN ('delivering','accepted')",
 			commandID, startupOptionalOrdinal(ordinal)))
 		if err != nil {
 			return struct{}{}, err
@@ -664,8 +663,8 @@ func SetStartupDeliveryAccepted(commandID string, ordinal *uint64) error {
 
 func FailStartupGroup(sessionID, groupID, err string) error {
 	_, failure := submitDatabaseWrite("record startup rejection", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec(`UPDATE startup_steps SET phase='failed',error=?3
-             WHERE session_id=?1 AND group_id=?2
+		_, err := connection.Exec(`UPDATE startup_steps SET phase='failed',error=$3
+             WHERE session_id=$1 AND group_id=$2
                AND phase IN ('pending','delivering','accepted','rejecting')`,
 			sessionID, groupID, err)
 		return struct{}{}, err
@@ -675,7 +674,7 @@ func FailStartupGroup(sessionID, groupID, err string) error {
 
 func CancelStartupGroups(sessionID string) error {
 	_, err := submitDatabaseWrite("cancel API startup delivery", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec("UPDATE startup_steps SET phase=CASE WHEN phase IN ('pending','delivering','accepted','cancelling','rejecting') THEN 'cancelling' ELSE 'dismissed' END,error=NULL WHERE session_id=?1 AND group_id IS NOT NULL",
+		_, err := connection.Exec("UPDATE startup_steps SET phase=CASE WHEN phase IN ('pending','delivering','accepted','cancelling','rejecting') THEN 'cancelling' ELSE 'dismissed' END,error=NULL WHERE session_id=$1 AND group_id IS NOT NULL",
 			sessionID)
 		return struct{}{}, err
 	})
@@ -693,12 +692,12 @@ func dismissStartupGroupWith(conn Queryer, sessionID, groupID string) error {
 	// A group that is still being rejected settles through the drain; a
 	// finished group has been read by its API client and can go.
 	if _, err := conn.Exec(`UPDATE startup_steps SET phase='cancelling',error=NULL
-         WHERE session_id=?1 AND group_id=?2 AND phase='rejecting'`, sessionID, groupID); err != nil {
+         WHERE session_id=$1 AND group_id=$2 AND phase='rejecting'`, sessionID, groupID); err != nil {
 		return err
 	}
-	_, err := conn.Exec(`DELETE FROM startup_steps WHERE session_id=?1 AND group_id=?2
+	_, err := conn.Exec(`DELETE FROM startup_steps WHERE session_id=$1 AND group_id=$2
            AND phase IN ('done','failed','dismissed')
-           AND json_type(step_json, '$.Prompt.prompt') IS NOT 'array'`, sessionID, groupID)
+           AND jsonb_typeof(mj_json(step_json)#>'{Prompt,prompt}') IS DISTINCT FROM 'array'`, sessionID, groupID)
 	return err
 }
 
@@ -706,9 +705,9 @@ func dismissStartupGroupWith(conn Queryer, sessionID, groupID string) error {
 // retry. A group with even one unfinished step may still need to reconcile
 // with its original worker.
 func dismissFailedStartupGroupsWith(conn Queryer, sessionID string) error {
-	groups, err := valuesQueryMap(conn, `SELECT group_id FROM startup_steps WHERE session_id=?1 AND group_id IS NOT NULL
-             GROUP BY group_id HAVING sum(phase='failed') > 0
-                AND sum(phase NOT IN ('done','failed','dismissed')) = 0`, []any{sessionID},
+	groups, err := valuesQueryMap(conn, `SELECT group_id FROM startup_steps WHERE session_id=$1 AND group_id IS NOT NULL
+             GROUP BY group_id HAVING bool_or(phase='failed')
+                AND bool_and(phase IN ('done','failed','dismissed'))`, []any{sessionID},
 		func(rows *sql.Rows) (string, error) {
 			var group string
 			err := rows.Scan(&group)
@@ -725,15 +724,12 @@ func dismissFailedStartupGroupsWith(conn Queryer, sessionID string) error {
 	return nil
 }
 
-// SQLite otherwise scans the full table twice, including large prompt
-// payloads. The index contains every filter column except step_json,
-// which only the first delete's candidates need.
-const pruneLegacyStartupStepsSQL = `DELETE FROM startup_steps INDEXED BY startup_steps_session_sequence
+const pruneLegacyStartupStepsSQL = `DELETE FROM startup_steps
 WHERE (phase='dismissed' OR (group_id IS NULL AND phase IN ('done','failed')))
-  AND json_type(step_json, '$.Prompt.prompt') IS NOT 'array'
-  AND NOT (group_id IS NULL AND phase='failed' AND json_type(step_json, '$.SessionMessage') IS 'object')`
+  AND jsonb_typeof(mj_json(step_json)#>'{Prompt,prompt}') IS DISTINCT FROM 'array'
+  AND NOT (group_id IS NULL AND phase='failed' AND jsonb_typeof(mj_json(step_json)->'SessionMessage') IS NOT DISTINCT FROM 'object')`
 
-const pruneSupersededStartupStepsSQL = `DELETE FROM startup_steps AS old INDEXED BY startup_steps_session_sequence
+const pruneSupersededStartupStepsSQL = `DELETE FROM startup_steps AS old
 WHERE old.group_id IS NOT NULL AND old.phase IN ('done','failed')
   AND old.group_id <> (
       SELECT latest.group_id FROM startup_steps AS latest
@@ -766,9 +762,9 @@ func PruneSettledStartupDeliveries() (int, error) {
 // delivering rows may be accepted.
 func FailUnavailableStartupGroups(sessionID, err string) error {
 	_, failure := submitDatabaseWrite("reject unavailable API startup", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec(`UPDATE startup_steps SET phase='failed',error=?2
-             WHERE session_id=?1 AND group_id IS NOT NULL AND phase='pending'
-               AND NOT EXISTS (SELECT 1 FROM sessions WHERE session_id=?1
+		_, err := connection.Exec(`UPDATE startup_steps SET phase='failed',error=$2
+             WHERE session_id=$1 AND group_id IS NOT NULL AND phase='pending'
+               AND NOT EXISTS (SELECT 1 FROM sessions WHERE session_id=$1
                  AND state IN ('provisioning','startup-cleanup','running','disconnected',
                                'checkpointing','closing','destroying','parked'))`, sessionID, err)
 		return struct{}{}, err
@@ -780,7 +776,7 @@ func FailUnavailableStartupGroups(sessionID, err string) error {
 // the pending-session index.
 func hasPendingStartupDeliveryWith(connection Queryer, sessionID string) (bool, error) {
 	var pending bool
-	err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM startup_steps WHERE session_id=?1 AND phase IN ('pending','delivering','accepted','cancelling','rejecting'))", sessionID).Scan(&pending)
+	err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM startup_steps WHERE session_id=$1 AND phase IN ('pending','delivering','accepted','cancelling','rejecting'))", sessionID).Scan(&pending)
 	return pending, err
 }
 
@@ -792,7 +788,7 @@ func NextStartupDelivery(sessionID string) (*StartupDelivery, error) {
 		return nil, err
 	}
 	defer connection.Close()
-	delivery, err := scanStartupDelivery(connection.QueryRow("SELECT "+startupDeliveryColumns+" FROM startup_steps WHERE session_id=?1 AND phase IN ('pending','delivering','accepted','cancelling','rejecting') ORDER BY sequence LIMIT 1", sessionID).Scan)
+	delivery, err := scanStartupDelivery(connection.QueryRow("SELECT "+startupDeliveryColumns+" FROM startup_steps WHERE session_id=$1 AND phase IN ('pending','delivering','accepted','cancelling','rejecting') ORDER BY sequence LIMIT 1", sessionID).Scan)
 	if found, err := valuesOptional(err); err != nil || !found {
 		return nil, err
 	}

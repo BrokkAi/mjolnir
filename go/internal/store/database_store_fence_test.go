@@ -31,7 +31,7 @@ func TestAFenceCanBeSetReplacedAndCleared(t *testing.T) {
 	if fence, err := readStoreFence(connection); err != nil || fence == nil || !reflect.DeepEqual(*fence, record) {
 		t.Fatalf("fence %+v, %v", fence, err)
 	}
-	if _, err := openWriter(path); err == nil {
+	if _, err := openWritable(path); err == nil {
 		t.Fatal("a fenced store opens for writing")
 	}
 	if removed, err := clearStoreFence(connection); err != nil || !removed {
@@ -43,7 +43,7 @@ func TestAFenceCanBeSetReplacedAndCleared(t *testing.T) {
 	if err := connection.Close(); err != nil {
 		t.Fatal(err)
 	}
-	writer, err := openWriter(path)
+	writer, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}

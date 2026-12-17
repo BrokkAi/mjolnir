@@ -10,27 +10,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-func TestGuardianStatsMigrationRecordingSortAndLatency(t *testing.T) {
+func TestGuardianStatsRecordingSortAndLatency(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite")
-	db, err := open(path)
-	schemaTestMust(t, err)
-	restorePre185MaterializedSessions(t, db)
-	schemaTestExec(t, db, "DROP TABLE guardian_reviews; DELETE FROM schema_migrations WHERE version>=171; UPDATE schema_compatibility SET minimum_compatible_version=169; PRAGMA user_version=170;")
-	schemaTestMust(t, db.Close())
-	forgetVerifiedSchema(path)
-	db, err = open(path)
-	schemaTestMust(t, err)
-	var version int64
-	schemaTestRow(t, db, "PRAGMA user_version", nil, &version)
-	if version != schemaVersion {
-		t.Fatalf("user_version = %d", version)
-	}
-	var floor int64
-	schemaTestRow(t, db, "SELECT minimum_compatible_version FROM schema_compatibility WHERE singleton=1", nil, &floor)
-	if floor != minimumCompatibleVersion {
-		t.Fatalf("floor = %d", floor)
-	}
-	schemaTestMust(t, db.Close())
 	empty, err := LoadGuardianStatsFrom(path)
 	schemaTestMust(t, err)
 	if len(empty.Providers) != 0 {

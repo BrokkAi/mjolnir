@@ -267,7 +267,7 @@ func TestCompactTurnPublicationsAreCommittedAndSessionSpecific(t *testing.T) {
 	}
 	expectedResult := result
 	if err := committedExecute(owner.writer, "insert command result", func(connection *Connection) error {
-		_, err := connection.Exec("UPDATE materialized_sessions SET last_command_result_json=?1 WHERE session_id='first'", string(resultJSON))
+		_, err := connection.Exec("UPDATE materialized_sessions SET last_command_result_json=$1 WHERE session_id='first'", string(resultJSON))
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -364,7 +364,7 @@ func TestCompactTurnPublicationsAreCommittedAndSessionSpecific(t *testing.T) {
 	}
 	if err := committedExecute(owner.writer, "record interruption", func(connection *Connection) error {
 		_, err := connection.Exec(`UPDATE materialized_sessions
-                     SET execution_state='idle', running_started_at_ms=NULL, last_turn_outcome_json=?1
+                     SET execution_state='idle', running_started_at_ms=NULL, last_turn_outcome_json=$1
                      WHERE session_id='first'`, interruptedJSON)
 		return err
 	}); err != nil {
@@ -374,7 +374,7 @@ func TestCompactTurnPublicationsAreCommittedAndSessionSpecific(t *testing.T) {
 	if err := committedExecute(owner.writer, "queue continuation only", func(connection *Connection) error {
 		_, err := connection.Exec(`INSERT INTO materialized_queued_prompts
                      (session_id, ordinal, command_id, content_json, queued_at_ms, accepted_ordinal)
-                     VALUES ('first', 0, ?1, '[]', 11, 1)`, continuation)
+                     VALUES ('first', 0, $1, '[]', 11, 1)`, continuation)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -479,8 +479,8 @@ func TestCommittedFormTimeUsesTheRecordedRaiseAcrossUpdatesAndRestart(t *testing
 			if err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`UPDATE materialized_sessions SET pending_elicitations_json = ?1,
-                             last_activity_at_ms = ?2 WHERE session_id = 'session'`, string(encoded), raisedAt); err != nil {
+			if _, err := tx.Exec(`UPDATE materialized_sessions SET pending_elicitations_json = $1,
+                             last_activity_at_ms = $2 WHERE session_id = 'session'`, string(encoded), raisedAt); err != nil {
 				return err
 			}
 			if err := insertAPIEvent(tx, "session", raisedAt, core.ApiEventDataInputRequired{Request: &request}); err != nil {
@@ -507,7 +507,7 @@ func TestCommittedFormTimeUsesTheRecordedRaiseAcrossUpdatesAndRestart(t *testing
 // Hard-won: #1971: a write whose result the state check rejects was committed first, so it stopped the daemon and every later start refused the store.
 func TestAWriteTheStateCheckRejectsIsRolledBackAndTheWriterKeepsServing(t *testing.T) {
 	const invalidSession = "UPDATE sessions SET resource_allocation='[]'"
-	const invalidHistory = "INSERT INTO mount_history(host, source, ordinal) VALUES ('project:host', CAST('relative/path' AS BLOB), 0)"
+	const invalidHistory = "INSERT INTO mount_history(host, source, ordinal) VALUES ('project:host', 'relative/path', 0)"
 	inTransaction := func(connection *Connection, statement string) error {
 		transaction, err := connection.Begin()
 		if err != nil {
@@ -534,7 +534,7 @@ func TestAWriteTheStateCheckRejectsIsRolledBackAndTheWriterKeepsServing(t *testi
 			return inTransaction(connection, invalidHistory)
 		}, ""},
 		{"a connection the job opens", func(path string, _ *Connection) error {
-			connection, err := open(path)
+			connection, err := openWritable(path)
 			if err != nil {
 				return err
 			}
@@ -597,7 +597,7 @@ func committedRelate(t *testing.T, writer *DatabaseWriter, parent, child string,
 		t.Fatal(err)
 	}
 	if err := committedExecute(writer, "relate "+child, func(connection *Connection) error {
-		_, err := connection.Exec("INSERT INTO subagent_sessions(child_session_id, parent_session_id, request_key, record_json) VALUES (?1, ?2, ?3, ?4)",
+		_, err := connection.Exec("INSERT INTO subagent_sessions(child_session_id, parent_session_id, request_key, record_json) VALUES ($1, $2, $3, $4)",
 			child, parent, record.RequestKey, string(encoded))
 		return err
 	}); err != nil {
@@ -636,13 +636,11 @@ func TestAnOwnershipChangeIsCheckedAgainstTheSessionsChildren(t *testing.T) {
 func TestAParentThatBecomesReadableIsCheckedAgainstItsWholeSubtree(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "controller.sqlite")
 	committedSaveSessions(t, path, "root", "child", "grandchild")
-	setup, err := open(path)
+	setup, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := setup.Exec(`PRAGMA ignore_check_constraints=ON;
-             UPDATE sessions SET harness_kind='removed-harness' WHERE session_id='root';
-             PRAGMA ignore_check_constraints=OFF;`); err != nil {
+	if _, err := setup.Exec("UPDATE sessions SET harness_kind='removed-harness' WHERE session_id='root'"); err != nil {
 		t.Fatal(err)
 	}
 	if err := setup.Close(); err != nil {
@@ -668,7 +666,7 @@ func TestALaterTransactionRefreshesARecordTheJobAlreadyChanged(t *testing.T) {
 	owner := committedTestWriter(t, path)
 	committedRelate(t, owner.writer, "parent", "child", func(*core.SubagentRecord) {})
 	if err := committedExecute(owner.writer, "categorize", func(connection *Connection) error {
-		if _, err := connection.Exec("UPDATE subagent_sessions SET record_json=json_set(record_json, '$.task_name', 'renamed')"); err != nil {
+		if _, err := connection.Exec("UPDATE subagent_sessions SET record_json=jsonb_set(mj_json(record_json), '{task_name}', '\"renamed\"')::text"); err != nil {
 			return err
 		}
 		_, err := connection.Exec(`INSERT INTO subagent_accounting(child_session_id, parent_session_id, task_name, category)
@@ -691,7 +689,7 @@ func TestAWriteOutsideTheQueueIsNotRefusedWhenAJobStartsWhileItWaits(t *testing.
 	committedSaveSessions(t, path, "selected")
 	owner := committedTestWriter(t, path)
 	opened := func() *Connection {
-		connection, err := open(path)
+		connection, err := openWritable(path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -699,7 +697,7 @@ func TestAWriteOutsideTheQueueIsNotRefusedWhenAJobStartsWhileItWaits(t *testing.
 		return connection
 	}
 	outside := opened()
-	blocker, err := opened().BeginWith(TransactionImmediate)
+	blocker, err := opened().Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1074,7 +1072,7 @@ func TestStoppedAndParkedRuntimeStateExcludedAndReloaded(t *testing.T) {
 	setState := func(id string, state core.SessionState) {
 		t.Helper()
 		if err := committedExecute(owner.writer, "set session state", func(connection *Connection) error {
-			_, err := connection.Exec("UPDATE sessions SET state = ?1 WHERE session_id = ?2", string(state), id)
+			_, err := connection.Exec("UPDATE sessions SET state = $1 WHERE session_id = $2", string(state), id)
 			return err
 		}); err != nil {
 			t.Fatal(err)

@@ -17,7 +17,7 @@ func TestSessionMirrorPublicationAndCascade(t *testing.T) {
 	if err := saveNewSessionTo(path, &record, nil, false, false); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestLifecycleIntentFencesOrdinaryPublication(t *testing.T) {
 	if err := saveNewSessionTo(path, &record, nil, false, false); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestLifecycleGenerationSurvivesProvisioningAndRunningWrites(t *testing.T) {
 	if err := saveNewSessionTo(path, &record, nil, false, false); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestLifecycleGenerationSurvivesProvisioningAndRunningWrites(t *testing.T) {
 		if err := saveLifecycleSessionTo(path, &record); err != nil {
 			t.Fatal(err)
 		}
-		connection, err := open(path)
+		connection, err := openWritable(path)
 		if err != nil {
 			t.Fatal(err)
 		}

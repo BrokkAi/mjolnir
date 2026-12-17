@@ -52,7 +52,7 @@ func LoadSessionKeepS3(sessionID string) (*SessionKeepS3Record, error) {
 	defer done()
 	var record SessionKeepS3Record
 	var manifest string
-	found, err := valuesOptional(connection.QueryRow(`SELECT session_id, bucket, prefix, region, account, aws_profile, is_default_bucket, manifest_json, updated_at_ms FROM session_keep_s3 WHERE session_id=?1`, sessionID).Scan(&record.SessionID, &record.Bucket, &record.Prefix, &record.Region, &record.Account, &record.AwsProfile, &record.IsDefaultBucket, &manifest, &record.UpdatedAtMs))
+	found, err := valuesOptional(connection.QueryRow(`SELECT session_id, bucket, prefix, region, account, aws_profile, is_default_bucket, manifest_json, updated_at_ms FROM session_keep_s3 WHERE session_id=$1`, sessionID).Scan(&record.SessionID, &record.Bucket, &record.Prefix, &record.Region, &record.Account, &record.AwsProfile, &record.IsDefaultBucket, &manifest, &record.UpdatedAtMs))
 	if err != nil || !found {
 		return nil, err
 	}
@@ -87,7 +87,7 @@ func SaveSessionKeepS3(record *SessionKeepS3Record) error {
 	}
 	_, err = submitDatabaseWrite("save session keep S3", func(connection *Connection) (struct{}, error) {
 		_, err := connection.Exec(`INSERT INTO session_keep_s3 (session_id, bucket, prefix, region, account, aws_profile, is_default_bucket, manifest_json, updated_at_ms)
- VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
  ON CONFLICT(session_id) DO UPDATE SET bucket=excluded.bucket, prefix=excluded.prefix, region=excluded.region, account=excluded.account, aws_profile=excluded.aws_profile, is_default_bucket=excluded.is_default_bucket, manifest_json=excluded.manifest_json, updated_at_ms=excluded.updated_at_ms`, record.SessionID, record.Bucket, record.Prefix, record.Region, record.Account, record.AwsProfile, record.IsDefaultBucket, string(encoded), record.UpdatedAtMs)
 		return struct{}{}, err
 	})
@@ -96,7 +96,7 @@ func SaveSessionKeepS3(record *SessionKeepS3Record) error {
 
 func DeleteSessionKeepS3(sessionID string) error {
 	_, err := submitDatabaseWrite("delete session keep S3", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec(`DELETE FROM session_keep_s3 WHERE session_id=?1`, sessionID)
+		_, err := connection.Exec(`DELETE FROM session_keep_s3 WHERE session_id=$1`, sessionID)
 		return struct{}{}, err
 	})
 	return err
@@ -104,7 +104,7 @@ func DeleteSessionKeepS3(sessionID string) error {
 
 func retireSessionKeepS3InTx(tx *Transaction, sessionID string) error {
 	var raw string
-	err := tx.QueryRow("SELECT manifest_json FROM session_keep_s3 WHERE session_id=?1", sessionID).Scan(&raw)
+	err := tx.QueryRow("SELECT manifest_json FROM session_keep_s3 WHERE session_id=$1", sessionID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -125,7 +125,7 @@ func retireSessionKeepS3InTx(tx *Transaction, sessionID string) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec("UPDATE session_keep_s3 SET manifest_json=?1, updated_at_ms=?2 WHERE session_id=?3", string(encoded), time.Now().UnixMilli(), sessionID)
+	_, err = tx.Exec("UPDATE session_keep_s3 SET manifest_json=$1, updated_at_ms=$2 WHERE session_id=$3", string(encoded), time.Now().UnixMilli(), sessionID)
 	return err
 }
 
@@ -136,19 +136,19 @@ func HasPendingKeepS3BucketSetup(bucketKey string) (bool, error) {
 	}
 	defer done()
 	var found bool
-	err = connection.QueryRow("SELECT EXISTS(SELECT 1 FROM ec2_keep_s3_bucket_setup WHERE bucket_key=?1)", bucketKey).Scan(&found)
+	err = connection.QueryRow("SELECT EXISTS(SELECT 1 FROM ec2_keep_s3_bucket_setup WHERE bucket_key=$1)", bucketKey).Scan(&found)
 	return found, err
 }
 func MarkPendingKeepS3BucketSetup(bucketKey string, createdAtMs int64) error {
 	_, err := submitDatabaseWrite("mark keep S3 bucket setup", func(c *Connection) (struct{}, error) {
-		_, err := c.Exec("INSERT OR REPLACE INTO ec2_keep_s3_bucket_setup(bucket_key, created_at_ms) VALUES (?1,?2)", bucketKey, createdAtMs)
+		_, err := c.Exec("INSERT INTO ec2_keep_s3_bucket_setup(bucket_key, created_at_ms) VALUES ($1,$2) ON CONFLICT(bucket_key) DO UPDATE SET created_at_ms=excluded.created_at_ms", bucketKey, createdAtMs)
 		return struct{}{}, err
 	})
 	return err
 }
 func ClearPendingKeepS3BucketSetup(bucketKey string) error {
 	_, err := submitDatabaseWrite("clear keep S3 bucket setup", func(c *Connection) (struct{}, error) {
-		_, err := c.Exec("DELETE FROM ec2_keep_s3_bucket_setup WHERE bucket_key=?1", bucketKey)
+		_, err := c.Exec("DELETE FROM ec2_keep_s3_bucket_setup WHERE bucket_key=$1", bucketKey)
 		return struct{}{}, err
 	})
 	return err
@@ -162,7 +162,7 @@ func RetireSessionKeepS3(sessionID string) (bool, error) {
 		}
 		defer tx.Rollback()
 		var found bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM session_keep_s3 WHERE session_id=?1)", sessionID).Scan(&found); err != nil {
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM session_keep_s3 WHERE session_id=$1)", sessionID).Scan(&found); err != nil {
 			return false, err
 		}
 		if found {
@@ -208,7 +208,7 @@ func DeleteSessionKeepS3IfRetired(sessionID string) error {
 		}
 		defer tx.Rollback()
 		var raw string
-		err = tx.QueryRow("SELECT manifest_json FROM session_keep_s3 WHERE session_id=?1", sessionID).Scan(&raw)
+		err = tx.QueryRow("SELECT manifest_json FROM session_keep_s3 WHERE session_id=$1", sessionID).Scan(&raw)
 		if errors.Is(err, sql.ErrNoRows) {
 			return struct{}{}, tx.Commit()
 		}
@@ -220,7 +220,7 @@ func DeleteSessionKeepS3IfRetired(sessionID string) error {
 			return struct{}{}, err
 		}
 		if m.Retired {
-			if _, err := tx.Exec("DELETE FROM session_keep_s3 WHERE session_id=?1", sessionID); err != nil {
+			if _, err := tx.Exec("DELETE FROM session_keep_s3 WHERE session_id=$1", sessionID); err != nil {
 				return struct{}{}, err
 			}
 		}

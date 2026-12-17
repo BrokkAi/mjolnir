@@ -178,7 +178,7 @@ func TestMaterializedSummaryLoadsMessagesWithoutDeserializingFullHistory(t *test
 	connection = dtOpen(t, database)
 	dtExec(t, connection, `INSERT INTO materialized_transcript_items(session_id, stable_id, position,
                  created_at_ms, last_changed_at_ms, body_json)
-             VALUES ('session-1', ?1, 8, 1900, 1900, ?2)`,
+             VALUES ('session-1', $1, 8, 1900, 1900, $2)`,
 		core.ContextBoundaryPrefix+"clear-1",
 		string(dtMust(json.Marshal(core.TranscriptBody(core.TranscriptBodySystem{Text: "Context cleared"})))))
 	dtOK(t, connection.Close())

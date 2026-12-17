@@ -21,7 +21,7 @@ import (
 // registerTestSubagent writes a parent, a child, and the relation between
 // them, the way the controller writes them.
 func registerTestSubagent(path string, session *core.SessionRecord, relation *core.SubagentRecord) error {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return err
 	}
@@ -42,7 +42,7 @@ func registerTestSubagent(path string, session *core.SessionRecord, relation *co
 		return err
 	}
 	if _, err := tx.Exec(
-		"INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES (?1,?2,?3,?4)",
+		"INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ($1,$2,$3,$4)",
 		relation.ChildSessionID, relation.ParentSessionID, relation.Kind.RequestKey(relation.RequestKey), string(recordJSON),
 	); err != nil {
 		return err
@@ -85,7 +85,7 @@ func TestMetadataStateSavesPreserveCompleteSubagentLaunchIntent(t *testing.T) {
 	path := dtDatabase(t, "metadata-launch.sqlite3")
 	_, child := subagentPair(t, path)
 	connection := dtOpen(t, path)
-	stored := dtQuery[string](t, connection, "SELECT record_json FROM subagent_sessions WHERE child_session_id=?1", child.ID)
+	stored := dtQuery[string](t, connection, "SELECT record_json FROM subagent_sessions WHERE child_session_id=$1", child.ID)
 	var launch core.SubagentRecord
 	dtOK(t, json.Unmarshal([]byte(stored), &launch))
 	launch.Kind = core.SubagentKindReviewer
@@ -106,7 +106,7 @@ func TestMetadataStateSavesPreserveCompleteSubagentLaunchIntent(t *testing.T) {
 		Generation:          0,
 		MCPServers:          []core.ReviewMcpServer{},
 	}
-	dtExec(t, connection, "UPDATE subagent_sessions SET record_json=?2 WHERE child_session_id=?1",
+	dtExec(t, connection, "UPDATE subagent_sessions SET record_json=$2 WHERE child_session_id=$1",
 		child.ID, string(dtJSON(t, launch)))
 	dtOK(t, connection.Close())
 
@@ -122,7 +122,7 @@ func TestMetadataStateSavesPreserveCompleteSubagentLaunchIntent(t *testing.T) {
 	dtOK(t, SaveStateTo(path, &state))
 
 	reader := dtOpenReader(t, path)
-	stored = dtQuery[string](t, reader, "SELECT record_json FROM subagent_sessions WHERE child_session_id=?1", child.ID)
+	stored = dtQuery[string](t, reader, "SELECT record_json FROM subagent_sessions WHERE child_session_id=$1", child.ID)
 	var reloaded core.SubagentRecord
 	dtOK(t, json.Unmarshal([]byte(stored), &reloaded))
 	launch.NoticedTurn = dtPtr(uint64(42))
@@ -135,7 +135,7 @@ func TestStateReadsKeepSessionsAndSubagentsInOneSnapshotDuringConcurrentChanges(
 		path := filepath.Join(directory, "state.sqlite3")
 		_, child := subagentPair(t, path)
 		launchJSON := dtQuery[string](t, dtOpen(t, path),
-			"SELECT record_json FROM subagent_sessions WHERE child_session_id=?1", child.ID)
+			"SELECT record_json FROM subagent_sessions WHERE child_session_id=$1", child.ID)
 		var launch core.SubagentRecord
 		dtOK(t, json.Unmarshal([]byte(launchJSON), &launch))
 		withChild := dtMust(LoadStateFrom(path))
@@ -172,18 +172,6 @@ func TestStateReadsKeepSessionsAndSubagentsInOneSnapshotDuringConcurrentChanges(
 				}
 				if err := SaveStateTo(writerPath, &committed); err != nil {
 					return err
-				}
-				writer, err := open(writerPath)
-				if err != nil {
-					return err
-				}
-				defer writer.Close()
-				var violations int64
-				if err := writer.QueryRow("SELECT COUNT(*) FROM pragma_foreign_key_check").Scan(&violations); err != nil {
-					return err
-				}
-				if violations != 0 {
-					return fmt.Errorf("assertion failed: %d foreign key violations", violations)
 				}
 				return nil
 			}()
@@ -224,8 +212,8 @@ func TestASubagentRelationWithNoSessionDoesNotRefuseTheWholeState(t *testing.T) 
 	parent, child := subagentPair(t, path)
 
 	connection := dtOpen(t, path)
-	dtExec(t, connection, "PRAGMA foreign_keys = OFF;")
-	dtExec(t, connection, "DELETE FROM sessions WHERE session_id = ?1", child.ID)
+	schemaTestDropConstraints(t, connection, "subagent_sessions", "f")
+	dtExec(t, connection, "DELETE FROM sessions WHERE session_id = $1", child.ID)
 	dtOK(t, connection.Close())
 	dtEqual(t, countRows(t, path, "subagent_sessions"), int64(1), "the residue this test is about")
 
@@ -247,7 +235,7 @@ func TestASubagentRelationWithNoSessionDoesNotRefuseTheWholeState(t *testing.T) 
 
 func countRows(t testing.TB, path, table string) int64 {
 	t.Helper()
-	connection := dtMust(open(path))
+	connection := dtMust(openWritable(path))
 	defer connection.Close()
 	return dtQuery[int64](t, connection, fmt.Sprintf("SELECT count(*) FROM %s", table))
 }
@@ -302,15 +290,15 @@ func TestWorkspaceDeleteTransactionSeesSessionActivatedWhileWaiting(t *testing.T
 	record.WorkspaceID = workspace.ID
 	record.State = core.SessionStateStopped
 	dtOK(t, SaveSessionTo(database, &record))
-	connection := dtMust(open(database))
+	connection := dtMust(openWritable(database))
 	defer connection.Close()
-	tx := dtMust(connection.BeginWith(TransactionImmediate))
+	tx := dtMust(connection.Begin())
 	defer tx.Rollback()
 	requested := make(chan struct{})
 	result := make(chan error, 1)
 	go func() { close(requested); result <- CloseWorkspaceAt(database, workspace.ID) }()
 	<-requested
-	_, err := tx.Exec("UPDATE sessions SET state = 'running' WHERE session_id = ?1", record.ID)
+	_, err := tx.Exec("UPDATE sessions SET state = 'running' WHERE session_id = $1", record.ID)
 	dtOK(t, err)
 	dtOK(t, tx.Commit())
 	err = <-result
@@ -422,39 +410,7 @@ func TestContinuationReadsEarlierAuthorizationOutsideTheUiWindowAtOneFrontier(t 
 	dtTrue(t, err != nil)
 }
 
-func TestQuotaRecoveryMigrationAdvancesTheBreakingFloorAndPreservesCache(t *testing.T) {
-	path := dtDatabase(t, "isolated-quota-migration.sqlite3")
-	dtOK(t, dtMust(open(path)).Close())
-	forgetVerifiedSchema(path)
-	raw := dtMust(OpenConnection(path))
-	restoreGithubV84Schema(t, raw)
-	restorePre101SubagentPreference(t, raw)
-	restoreReviewStateSchema(t, raw, 43)
-	restoreGithubV166Schema(t, raw)
-	restorePre153TranscriptLayout(t, raw)
-	restorePre185MaterializedSessions(t, raw)
-	dtExec(t, raw, `DROP TABLE quota_reset_cache;
-        DELETE FROM schema_migrations WHERE version >= 44;
-        UPDATE schema_compatibility SET minimum_compatible_version = 43;
-        DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; DROP TABLE IF EXISTS subagent_accounting; DROP TABLE IF EXISTS session_turn_selections; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE mailbox_outbox DROP COLUMN failure; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql, '''startup-cleanup'',', '') WHERE type='table' AND name='sessions'; PRAGMA writable_schema=RESET; PRAGMA user_version = 43;`)
-	dtOK(t, raw.Close())
-	connection := dtMust(open(path))
-	state := dtMust(readSchemaState(connection))
-	dtEqual(t, state.revision, schemaVersion)
-	floor := dtQuery[int64](t, connection, "SELECT minimum_compatible_version FROM schema_compatibility")
-	dtTrue(t, floor >= 44, "older JSON readers must be refused")
-	dtExec(t, connection, "INSERT INTO quota_reset_cache VALUES ('account', '{}')")
-	dtOK(t, connection.Close())
-	forgetVerifiedSchema(path)
-	connection = dtOpen(t, path)
-	body := dtQuery[string](t, connection, "SELECT body FROM quota_reset_cache WHERE identity='account'")
-	dtEqual(t, body, "{}")
-}
-
-// A deferred transaction that has already read cannot wait for the WAL write
-// lock: SQLite only calls the busy handler when the connection holds no
-// transaction, so the upgrade returns `SQLITE_BUSY` at once. Writer-capable
-// connections therefore begin IMMEDIATE (issue 1117).
+// Two connections that write wait for each other's transaction (issue 1117).
 // Hard-won: 3c668c3d: an activity write returned SQLITE_BUSY and stopped the API
 func TestWriterConnectionsWaitForAConcurrentWriterInsteadOfFailing(t *testing.T) {
 	database := dtDatabase(t, "hel.sqlite3")
@@ -465,14 +421,13 @@ func TestWriterConnectionsWaitForAConcurrentWriterInsteadOfFailing(t *testing.T)
 	holding := make(chan struct{}, 1)
 	held := make(chan error, 1)
 	go func() {
-		transaction, err := holder.BeginWith(TransactionImmediate)
+		transaction, err := holder.Begin()
 		if err != nil {
 			held <- err
 			holding <- struct{}{}
 			return
 		}
 		holding <- struct{}{}
-		// Well under the writer's five-second busy timeout.
 		time.Sleep(300 * time.Millisecond)
 		held <- transaction.Commit()
 	}()
@@ -487,15 +442,15 @@ func TestWriterConnectionsWaitForAConcurrentWriterInsteadOfFailing(t *testing.T)
 	dtOK(t, recordAPIActivitiesWith(recorder, []APIActivityUpdate{{SessionID: "session-1", Activity: activity}}, 1_000))
 	dtOK(t, <-held)
 
-	body := dtQuery[string](t, recorder, "SELECT body FROM api_session_activity WHERE session_id = ?1", "session-1")
+	body := dtQuery[string](t, recorder, "SELECT body FROM api_session_activity WHERE session_id = $1", "session-1")
 	var stored core.ApiActivityState
 	dtOK(t, json.Unmarshal([]byte(body), &stored))
 	dtEqual(t, stored, activity)
 }
 
-// Reader transactions must stay DEFERRED: fixture reads may
-// not take the write lock, or a reader would block the writer under test.
-func TestTestReaderConnectionsKeepDeferredTransactions(t *testing.T) {
+// A reader's transaction must not take the write lock, or it would hold up
+// the writer.
+func TestReaderTransactionsDoNotBlockTheWriter(t *testing.T) {
 	database := dtDatabase(t, "hel.sqlite3")
 	record := session("session-1", "project-1")
 	dtOK(t, SaveSessionTo(database, &record))

@@ -24,7 +24,7 @@ func LoadQuotaCache(identity string) (*wiretypes.ProfileQuota, error) {
 // quota_cache::load).
 func quotaCacheLoad(conn Queryer, identity string) (*wiretypes.ProfileQuota, error) {
 	var body string
-	found, err := valuesOptional(conn.QueryRow("SELECT body FROM quota_reset_cache WHERE identity = ?1", identity).Scan(&body))
+	found, err := valuesOptional(conn.QueryRow("SELECT body FROM quota_reset_cache WHERE identity = $1", identity).Scan(&body))
 	if err != nil || !found {
 		return nil, err
 	}
@@ -52,7 +52,7 @@ func quotaCacheHistorySince(conn Queryer, identity, profileID string, since uint
 		return nil, fmt.Errorf("integer %d is too large to fit into an SQLite INTEGER", since)
 	}
 	bodies, err := valuesQueryMap(conn, `SELECT body FROM quota_history
-             WHERE profile_id = ?1 AND sampled_at_epoch_seconds >= ?2 AND identity = ?3
+             WHERE profile_id = $1 AND sampled_at_epoch_seconds >= $2 AND identity = $3
              ORDER BY sampled_at_epoch_seconds DESC, id DESC`, []any{profileID, int64(since), identity},
 		func(rows *sql.Rows) (string, error) {
 			var body string
@@ -119,7 +119,7 @@ func quotaCacheHistoryBracketing(conn Queryer, identity, profileID string, since
 			return nil, err
 		}
 		rows, err := conn.Query(fmt.Sprintf(`SELECT body FROM quota_history
-             WHERE profile_id = ?1 AND identity = ?2 AND %s
+             WHERE profile_id = $1 AND identity = $2 AND %s
              ORDER BY sampled_at_epoch_seconds %s, id %s`, span, order, order), profileID, identity, first, second)
 		if err != nil {
 			return nil, err
@@ -152,7 +152,7 @@ func quotaCacheHistoryBracketing(conn Queryer, identity, profileID string, since
 		}
 		return a + b
 	}
-	before, err := edge("sampled_at_epoch_seconds < ?3 AND sampled_at_epoch_seconds >= ?4", "DESC",
+	before, err := edge("sampled_at_epoch_seconds < $3 AND sampled_at_epoch_seconds >= $4", "DESC",
 		[2]uint64{since, saturatingSub(since, edgeReach)})
 	if err != nil {
 		return nil, err
@@ -166,8 +166,8 @@ func quotaCacheHistoryBracketing(conn Queryer, identity, profileID string, since
 		return nil, err
 	}
 	within, err := valuesQueryMap(conn, `SELECT body FROM quota_history
-             WHERE profile_id = ?1 AND identity = ?2
-               AND sampled_at_epoch_seconds >= ?3 AND sampled_at_epoch_seconds < ?4
+             WHERE profile_id = $1 AND identity = $2
+               AND sampled_at_epoch_seconds >= $3 AND sampled_at_epoch_seconds < $4
              ORDER BY sampled_at_epoch_seconds ASC, id ASC`, []any{profileID, identity, sinceValue, untilValue},
 		func(rows *sql.Rows) (string, error) {
 			var body string
@@ -177,7 +177,7 @@ func quotaCacheHistoryBracketing(conn Queryer, identity, profileID string, since
 	if err != nil {
 		return nil, err
 	}
-	after, err := edge("sampled_at_epoch_seconds >= ?3 AND sampled_at_epoch_seconds <= ?4", "ASC",
+	after, err := edge("sampled_at_epoch_seconds >= $3 AND sampled_at_epoch_seconds <= $4", "ASC",
 		[2]uint64{until, saturatingAdd(until, edgeReach)})
 	if err != nil {
 		return nil, err
@@ -234,9 +234,9 @@ func SetPreferredProfile(profileID string, preferred bool) error {
 
 // quotaCacheSetPreferred is Rust's quota_cache::set_preferred.
 func quotaCacheSetPreferred(conn Queryer, profileID string, preferred bool) error {
-	query := "DELETE FROM quota_preferred_profiles WHERE profile_id = ?1"
+	query := "DELETE FROM quota_preferred_profiles WHERE profile_id = $1"
 	if preferred {
-		query = "INSERT OR IGNORE INTO quota_preferred_profiles(profile_id) VALUES (?1)"
+		query = "INSERT INTO quota_preferred_profiles(profile_id) VALUES ($1) ON CONFLICT DO NOTHING"
 	}
 	_, err := conn.Exec(query, profileID)
 	return err
@@ -255,7 +255,7 @@ func SaveQuotaReport(identity string, report *wiretypes.ProfileQuota) error {
 
 // quotaCacheSaveReport is Rust's quota_cache::save_report.
 func quotaCacheSaveReport(conn *Connection, identity string, report *wiretypes.ProfileQuota) error {
-	transaction, err := conn.BeginWith(TransactionImmediate)
+	transaction, err := conn.Begin()
 	if err != nil {
 		return err
 	}
@@ -270,7 +270,7 @@ func quotaCacheSaveReport(conn *Connection, identity string, report *wiretypes.P
 	// Preserve the observation before the reset cache fills missing fields.
 	// Distinct probes can have identical values and timestamps.
 	if _, err := transaction.Exec(`INSERT INTO quota_history(identity, profile_id, harness, sampled_at_epoch_seconds, body)
-         VALUES (?1, ?2, ?3, ?4, ?5)`,
+         VALUES ($1, $2, $3, $4, $5)`,
 		identity, report.ProfileID, report.Harness.ID(), int64(report.RefreshedAtEpochSeconds), string(body)); err != nil {
 		return err
 	}
@@ -292,7 +292,7 @@ func quotaCacheSaveReport(conn *Connection, identity string, report *wiretypes.P
 	if err != nil {
 		return err
 	}
-	if _, err := transaction.Exec("INSERT INTO quota_reset_cache(identity, body) VALUES (?1, ?2) ON CONFLICT(identity) DO UPDATE SET body = excluded.body",
+	if _, err := transaction.Exec("INSERT INTO quota_reset_cache(identity, body) VALUES ($1, $2) ON CONFLICT(identity) DO UPDATE SET body = excluded.body",
 		identity, string(mergedBody)); err != nil {
 		return err
 	}

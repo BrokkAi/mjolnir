@@ -25,11 +25,11 @@ func forwardSubagentQuestionWith(tx *Transaction, child string, seq uint64, reco
 	var state, titleOverride, acpTitle, childKind, parentKind *string
 	var childAuto, parentAuto bool
 	found, err := valuesOptional(tx.QueryRow(`SELECT a.parent_session_id, p.state, c.state, c.title, c.session_title_override,
-                    c.acp_session_title, c.close_kind, `+safeAutoSuspendedSQL+`, p.close_kind, CASE WHEN json_valid(pa.record_json) THEN COALESCE(json_extract(pa.record_json, '$.auto_suspended'),0) ELSE 0 END FROM subagent_sessions a
+                    c.acp_session_title, c.close_kind, `+safeAutoSuspendedSQL+`, p.close_kind, mj_flag(pa.record_json,'auto_suspended') FROM subagent_sessions a
          JOIN sessions c ON c.session_id=a.child_session_id
          LEFT JOIN sessions p ON p.session_id=a.parent_session_id
          LEFT JOIN subagent_sessions pa ON pa.child_session_id=p.session_id
-         WHERE a.child_session_id=?1`, child).Scan(&parent, &state, &childState, &rawTitle, &titleOverride, &acpTitle, &childKind, &childAuto, &parentKind, &parentAuto))
+         WHERE a.child_session_id=$1`, child).Scan(&parent, &state, &childState, &rawTitle, &titleOverride, &acpTitle, &childKind, &childAuto, &parentKind, &parentAuto))
 	if err != nil {
 		return false, err
 	}
@@ -77,7 +77,7 @@ func forwardSubagentQuestionWith(tx *Transaction, child string, seq uint64, reco
 	// The first capture owns the name and payload even if the session is
 	// renamed.
 	var exists bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)", key).Scan(&exists); err != nil {
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=$1)", key).Scan(&exists); err != nil {
 		return false, err
 	}
 	if exists {
@@ -150,9 +150,9 @@ func reconcilePendingSubagentQuestionsWith(conn *Connection) (int, error) {
 			var seq uint64
 			var recordedAt int64
 			var body string
-			found, err := valuesOptional(tx.QueryRow(`SELECT seq, recorded_at_ms, body FROM api_events WHERE session_id=?1
-                     AND json_extract(body, '$.type')='input_required'
-                     AND json_extract(body, '$.data.request.id')=?2 ORDER BY seq DESC LIMIT 1`, row.child, request.ID).
+			found, err := valuesOptional(tx.QueryRow(`SELECT seq, recorded_at_ms, body FROM api_events WHERE session_id=$1
+                     AND (mj_json(body)->>'type')='input_required'
+                     AND (mj_json(body)#>>'{data,request,id}')=$2 ORDER BY seq DESC LIMIT 1`, row.child, request.ID).
 				Scan(&seq, &recordedAt, &body))
 			if err != nil {
 				return 0, err

@@ -1,6 +1,7 @@
 package history
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -8,17 +9,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-type scanner interface{ Scan(...any) error }
-
 const messageBody = `m.text,m.created_at_ms,a.action_key,a.tool_name,a.status,a.is_error,a.exit_code,a.duration_ms,a.command_preview,a.error_snippet`
 const messageSource = ` FROM history_messages m LEFT JOIN history_actions a ON a.message_id=m.id`
 
-func readMessage(row scanner, prefix ...any) (object, error) {
+func readMessage(row *sql.Row) (object, error) {
 	var text string
 	var at, exit, duration *int64
 	var key, name, status, preview, snippet *string
 	var bad *bool
-	if err := row.Scan(append(prefix, &text, &at, &key, &name, &status, &bad, &exit, &duration, &preview, &snippet)...); err != nil {
+	if err := row.Scan(&text, &at, &key, &name, &status, &bad, &exit, &duration, &preview, &snippet); err != nil {
 		return nil, err
 	}
 	msg := object{"created_at_ms": at, "text": text}
@@ -88,43 +87,40 @@ func (r reader) readCanonical(q core.HistoryQueryReadSession) (object, error) {
 	if q.Tail {
 		skip, order = n-hi, " ORDER BY m.sort_pos DESC,m.item_key DESC"
 	}
-	columns := "m.role," + messageBody
-	if q.Role != nil {
-		columns = "m.role,m.id,a.message_id IS NOT NULL"
+	type place struct {
+		i, mid int64
+		role   string
 	}
-	rows, err := r.db.Query("SELECT "+columns+messageSource+" WHERE m.session_id=?"+order+" LIMIT ? OFFSET ?", id, hi-lo, skip)
+	var places []place
+	rows, err := r.db.Query("SELECT m.role,m.id,a.message_id IS NOT NULL"+messageSource+" WHERE m.session_id=?"+order+" LIMIT ? OFFSET ?", id, hi-lo, skip)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	for k := int64(0); rows.Next(); k++ {
+		p := place{i: lo + k}
+		if q.Tail {
+			p.i = hi - k - 1
+		}
+		var action bool
+		if err := rows.Scan(&p.role, &p.mid, &action); err != nil {
+			return nil, err
+		}
+		p.role = historyRole(p.role, action)
+		if q.Role == nil || p.role == *q.Role || *q.Role == "dialogue" && (p.role == "user" || p.role == "assistant") {
+			places = append(places, p)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	messages := []object{}
 	budget := textBudget(q.MaxChars)
 	used := 0
 	var last int64
-	for k := int64(0); rows.Next(); k++ {
-		i := lo + k
-		if q.Tail {
-			i = hi - k - 1
-		}
-		var msg object
-		var role string
-		if q.Role == nil {
-			msg, err = readMessage(rows, &role)
-			if err == nil {
-				role = historyRole(role, msg["action_id"] != nil)
-			}
-		} else {
-			var mid int64
-			var action bool
-			if err := rows.Scan(&role, &mid, &action); err != nil {
-				return nil, err
-			}
-			role = historyRole(role, action)
-			if role != *q.Role && !(*q.Role == "dialogue" && (role == "user" || role == "assistant")) {
-				continue
-			}
-			msg, err = readMessage(r.db.QueryRow("SELECT "+messageBody+messageSource+" WHERE m.id=?", mid))
-		}
+	for _, p := range places {
+		i, role := p.i, p.role
+		msg, err := readMessage(r.db.QueryRow("SELECT "+messageBody+messageSource+" WHERE m.id=?", p.mid))
 		if err != nil {
 			return nil, err
 		}
@@ -183,5 +179,5 @@ func (r reader) readCanonical(q core.HistoryQueryReadSession) (object, error) {
 		slices.Reverse(messages)
 	}
 	out["messages"] = messages
-	return out, rows.Err()
+	return out, nil
 }

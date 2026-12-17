@@ -89,7 +89,7 @@ func TestALocalBareSessionRecordsThisMachinesOwnPaths(t *testing.T) {
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestAdoptionCutIsRejectedIfProjectionWasReplacedWhileWaiting(t *testing.T) 
 	if err := SaveMaterializedSessionTo(path, &projection); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,12 +165,12 @@ func TestAdoptionRebuildsAMissingProjectionRowForAnExistingSession(t *testing.T)
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	if _, err := connection.Exec("DELETE FROM materialized_sessions WHERE session_id = ?1", record.ID); err != nil {
+	if _, err := connection.Exec("DELETE FROM materialized_sessions WHERE session_id = $1", record.ID); err != nil {
 		t.Fatal(err)
 	}
 	snapshot := core.NewRelaySnapshot(record.ID)
@@ -191,7 +191,7 @@ func TestAdoptionRebuildsAMissingProjectionRowForAnExistingSession(t *testing.T)
 		t.Fatal(err)
 	}
 	var ordinal, generation uint64
-	if err := connection.QueryRow("SELECT applied_event_ordinal, projection_generation FROM materialized_sessions WHERE session_id = ?1", record.ID).
+	if err := connection.QueryRow("SELECT applied_event_ordinal, projection_generation FROM materialized_sessions WHERE session_id = $1", record.ID).
 		Scan(&ordinal, &generation); err != nil {
 		t.Fatal(err)
 	}
@@ -217,13 +217,13 @@ func TestAdoptionConnectionPublicationDoesNotResurrectAStoppedWorker(t *testing.
 	if err := SaveSessionTo(path, &stopped); err != nil {
 		t.Fatal(err)
 	}
-	opened, err := open(path)
+	opened, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stopped = loadedSession(loadSessionWith(opened, expected.ID, configuredSessionsRoot()))
 	opened.Close()
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestSessionMirrorLossWritersPreserveCheckpoints(t *testing.T) {
 		if err := SaveSessionTo(path, &record); err != nil {
 			t.Fatal(err)
 		}
-		connection, err := open(path)
+		connection, err := openWritable(path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -261,7 +261,7 @@ func TestSessionMirrorLossWritersPreserveCheckpoints(t *testing.T) {
 		if kind == "mirror" {
 			exec("INSERT INTO session_mirrors VALUES ('session', 1, 1, '2026-01-01T00:00:00Z', 'build', '{}')")
 		} else if kind == "legacy" {
-			exec("INSERT INTO session_checkpoints(session_id, archive_path, sha256, created_at, event_frontier) VALUES ('session', CAST('archive' AS BLOB), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'now', 1)")
+			exec("INSERT INTO session_checkpoints(session_id, archive_path, sha256, created_at, event_frontier) VALUES ('session', 'archive', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'now', 1)")
 		}
 		lost := record
 		lost.State = core.SessionStateLost
@@ -321,12 +321,12 @@ func TestLegacyAdoptionRefusalPreservesConcurrentEditsAndResourceOwnership(t *te
 	if err := SaveSessionTo(path, &expected); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	if _, err := connection.Exec("UPDATE sessions SET title='concurrent edit', notifications_ignored=1 WHERE session_id=?1", expected.ID); err != nil {
+	if _, err := connection.Exec("UPDATE sessions SET title='concurrent edit', notifications_ignored=1 WHERE session_id=$1", expected.ID); err != nil {
 		t.Fatal(err)
 	}
 	refused, err := refuseAdoptionWith(connection, &expected, "legacy refusal", "2030-01-01T00:00:00Z")
@@ -426,14 +426,14 @@ func TestResumeAndRollbackPreserveEditsCommittedAfterTheirSnapshot(t *testing.T)
 	if err := SaveSessionTo(path, &original); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer connection.Close()
 	if _, err := connection.Exec(`UPDATE sessions SET session_title_override = 'renamed during resume',
                  acp_session_title = 'new worker title', draft_input = 'new draft',
-                 archived = 1, viewed_through_event_ordinal = 99 WHERE session_id = ?1`, original.ID); err != nil {
+                 archived = 1, viewed_through_event_ordinal = 99 WHERE session_id = $1`, original.ID); err != nil {
 		t.Fatal(err)
 	}
 	provisioning := original
@@ -544,7 +544,7 @@ func markSessionTargetMissingTo(path string, sessionID string, detail string, up
 }
 
 func markSessionTargetMissingIfCurrentTo(path, sessionID, detail, updatedAt string, observedUpdatedAt *string, extraState core.SessionState) (core.SessionState, bool, error) {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return "", false, err
 	}

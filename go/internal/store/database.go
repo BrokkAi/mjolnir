@@ -8,67 +8,14 @@
 package store
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
-
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
-
-const mirrorSealRevision int64 = 173
-const spawnWorktreeRevision int64 = 176
-const historyOnlyIntentRevision int64 = 178
-const mailboxAttemptRevision int64 = 179
-const lifecycleMirrorIntentRevision int64 = 180
-const ProjectionGenerationRevision int64 = 181
-const turnSelectionStartRevision int64 = 182
-const nativeConversationLogRevision int64 = 183
-const interruptConsentRevision int64 = 184
-const commandResultsRevision int64 = 185
-const closeKindRevision int64 = 186
-const windowsSSHTargetRevision int64 = 187
-const githubQueryRevision int64 = 188
-const decisionCardsRevision int64 = 189
-const reviewCheckinCardsRevision int64 = 190
-const subagentReportMarksRevision int64 = 191
-const agentTextWatermarkRevision int64 = 192
-const finishedPinRevision int64 = 193
-const sessionNoticeWordsRevision int64 = 194
-const sessionFailureFactsRevision int64 = 195
-const sessionFailureWordsRevision int64 = 196
-const ec2HostReplacementsRevision int64 = 197
-const oraclePoolRevision int64 = 198
-const phoneEligibleRevision int64 = 199
-const acceptedCommandsRevision int64 = phoneEligibleRevision + 1
-const harnessScopedChoicesRevision int64 = acceptedCommandsRevision + 1
-const startupStepsMetadataIndexRevision int64 = harnessScopedChoicesRevision + 1
-const sessionKeepS3Revision int64 = startupStepsMetadataIndexRevision + 1
-const descendantInterruptsRevision int64 = sessionKeepS3Revision + 1
-const workCompleteRevision int64 = descendantInterruptsRevision + 1
-const reviewRunsRevision int64 = workCompleteRevision + 1
-const decisionCardQuestionsRevision int64 = reviewRunsRevision + 1
-const workCompleteIgnoredRevision int64 = decisionCardQuestionsRevision + 1
-const activityFrontierRevision int64 = workCompleteIgnoredRevision + 1
-const internalInferenceUsageRevision int64 = activityFrontierRevision + 1
-const historyStoreRevision int64 = internalInferenceUsageRevision + 1
-const activityLegacyRevision int64 = historyStoreRevision + 1
-const activityResponsesRevision int64 = activityLegacyRevision + 1
-const schemaVersion int64 = activityResponsesRevision
-
-// closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind
-// before reading it: migration fixtures load historical schemas that lack it.
-// Only tests set it (Rust's cfg(test) branch).
-var closeKindColumnMayBeMissing bool
-
-// StoreSchemaVersion is the schema revision this build reads and writes,
-// for migration peers to compare.
-const StoreSchemaVersion int64 = schemaVersion
 
 // TestSession is a fully populated stopped session record for tests.
 func TestSession(id, bundle string) core.SessionRecord {
@@ -109,19 +56,12 @@ func TestSession(id, bundle string) core.SessionRecord {
 	}
 }
 
-// IsBusyError reports whether a failure is SQLite reporting another writer,
-// which a later trigger simply retries.
+// IsBusyError reports whether a failure is PostgreSQL giving up on a lock or
+// an ordering that another transaction holds, which a later trigger simply
+// retries.
 func IsBusyError(err error) bool {
-	var failure *sqlite.Error
-	if !errors.As(err, &failure) {
-		return false
-	}
-	// rusqlite's DatabaseBusy and DatabaseLocked cover the extended codes.
-	switch failure.Code() & 0xff {
-	case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
-		return true
-	}
-	return false
+	// lock_not_available, deadlock_detected, serialization_failure.
+	return postgresErrorIs(err, "55P03", "40P01", "40001")
 }
 
 // databaseMarshalJSON is serde_json::to_vec: core.SerdeJSON, so stored JSON

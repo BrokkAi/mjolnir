@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,7 +29,7 @@ func seedHistoryBenchmark(b *testing.B, path string) {
 		m := core.MaterializedSessionEmpty(id)
 		check(SaveMaterializedSessionTo(path, &m))
 	}
-	c, err := open(path)
+	c, err := openWritable(path)
 	check(err)
 	defer c.Close()
 	body := core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue([]byte(`{"title":"shell","toolCallId":"benchmark","status":"completed","rawInput":{"command":"echo benchmark"},"rawOutput":"` + strings.Repeat("x", 300000) + `"}`))}
@@ -39,7 +38,7 @@ func seedHistoryBenchmark(b *testing.B, path string) {
 	kind, _, _ := transcriptStorageMetadata(body, 1, nil)
 	_, err = c.Exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<7500)
  INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json,item_kind,settled,update_ordinal)
- SELECT 'history0000','tool:'||n,n,n,n,?1,?2,1,n FROM seq`, string(raw), kind)
+ SELECT 'history0000','tool:'||n,n,n,n,$1,$2,1,n FROM seq`, string(raw), kind)
 	check(err)
 }
 
@@ -56,7 +55,7 @@ func runHistoryBenchmark(b *testing.B, path string, retained bool) {
 			b.Fatal(err)
 		}
 	}
-	c, err := open(path)
+	c, err := openWritable(path)
 	check(err)
 	defer c.Close()
 	if retained {
@@ -68,7 +67,6 @@ func runHistoryBenchmark(b *testing.B, path string, retained bool) {
 	defer writer.Shutdown()
 	body := core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue([]byte(`{"title":"shell","toolCallId":"live","status":"completed","rawInput":{"command":"echo live"}}`))}
 	var wait, commit []time.Duration
-	var peak int64
 	finished := make(chan error, 1)
 	b.ResetTimer()
 	if retained {
@@ -105,25 +103,15 @@ func runHistoryBenchmark(b *testing.B, path string, retained bool) {
 		commit = append(commit, time.Since(entered))
 		if retained {
 			var hits int
-			check(c.QueryRow("SELECT count(*) FROM history_messages_fts WHERE history_messages_fts MATCH 'live'").Scan(&hits))
-		}
-		if stat, err := os.Stat(path + "-wal"); err == nil {
-			peak = max(peak, stat.Size())
+			check(c.QueryRow("SELECT count(DISTINCT message_id) FROM history_message_words WHERE words @@ 'live'").Scan(&hits))
 		}
 	}
 	if retained {
 		check(<-finished)
-		_, err = c.Exec("INSERT INTO history_messages_fts(history_messages_fts,rank) VALUES('integrity-check',1)")
-		check(err)
+		checkHistoryWords(b, c)
 	}
 	b.StopTimer()
 	slices.Sort(wait)
 	slices.Sort(commit)
-	start := time.Now()
-	var busy, log, drained int
-	check(c.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &log, &drained))
-	if busy != 0 {
-		b.Fatal("WAL busy")
-	}
-	b.Logf("queue p95=%v p99=%v commit p95=%v p99=%v peak WAL=%d drain=%v", wait[237], wait[247], commit[237], commit[247], peak, time.Since(start))
+	b.Logf("queue p95=%v p99=%v commit p95=%v p99=%v", wait[237], wait[247], commit[237], commit[247])
 }

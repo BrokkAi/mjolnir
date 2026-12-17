@@ -255,7 +255,7 @@ func sweepOrphanedToolDetails(connection Queryer, dbPath string) error {
 			continue
 		}
 		var exists bool
-		if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1)", id).Scan(&exists); err != nil {
+		if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=$1)", id).Scan(&exists); err != nil {
 			return err
 		}
 		if !exists {

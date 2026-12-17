@@ -916,7 +916,7 @@ func (h *hooks[D]) Recheck(ctx context.Context, pinnedUserVersion int64) error {
 	if err := connection.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version != pinnedUserVersion || version != store.StoreSchemaVersion {
+	if version != pinnedUserVersion || version != store.StoreSchemaVersion() {
 		return errors.New("source store schema changed during migration")
 	}
 	inventory, err := store.InspectMigrationInventory(connection)

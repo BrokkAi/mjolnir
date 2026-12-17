@@ -20,6 +20,7 @@ go/internal/logfmt
 go/internal/microvm
 go/internal/review
 go/internal/serdejson
+go/internal/sqlitedb
 go/internal/store
 go/internal/targets
 go/internal/telemetry

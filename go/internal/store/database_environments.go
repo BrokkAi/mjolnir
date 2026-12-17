@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -200,36 +199,9 @@ func environmentRowValues(scan func(dest ...any) error, n int) ([]any, error) {
 }
 
 func readEnvironment(connection Queryer, id string) (*EnvironmentRecord, error) {
-	return readEnvironmentWith(connection, id, "machine_id")
-}
-
-// readEnvironmentBeforeMachineID is readEnvironment for the migrations
-// before revision 161, whose environment_workers has no machine_id column.
-func readEnvironmentBeforeMachineID(connection Queryer, id string) (*EnvironmentRecord, error) {
-	return readEnvironmentWith(connection, id, "NULL")
-}
-
-// environmentWorkersDataRoot is the environment_workers data_root column, or
-// NULL in a store from before revision 163.
-func environmentWorkersDataRoot(connection Queryer, column string) (string, error) {
-	present, err := tableHasColumn(connection, "environment_workers", "data_root")
-	if err != nil {
-		return "", err
-	}
-	if present {
-		return column, nil
-	}
-	return "NULL", nil
-}
-
-func readEnvironmentWith(connection Queryer, id, machineColumn string) (*EnvironmentRecord, error) {
-	extra, err := environmentWorkersDataRoot(connection, "data_root")
-	if err != nil {
-		return nil, err
-	}
 	var owner, phase, text string
 	var lease *string
-	err = connection.QueryRow("SELECT owner_session_id,phase,placement_json,target_lease_id FROM environments WHERE environment_id=?1", id).
+	err := connection.QueryRow("SELECT owner_session_id,phase,placement_json,target_lease_id FROM environments WHERE environment_id=$1", id).
 		Scan(&owner, &phase, &text, &lease)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -242,7 +214,7 @@ func readEnvironmentWith(connection Queryer, id, machineColumn string) (*Environ
 		return nil, fmt.Errorf("read environment placement: %w", err)
 	}
 	if lease != nil {
-		row, err := environmentRowValues(connection.QueryRow("SELECT worker_session_id,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,"+extra+","+machineColumn+" FROM environment_workers WHERE lease_id=?1", *lease).Scan, 11)
+		row, err := environmentRowValues(connection.QueryRow("SELECT worker_session_id,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,data_root,machine_id FROM environment_workers WHERE lease_id=$1", *lease).Scan, 11)
 		if err != nil {
 			return nil, err
 		}
@@ -286,7 +258,7 @@ func environmentOptionalString(connection Queryer, query string, args ...any) (*
 
 func environmentParent(connection Queryer, sessionID string) (*string, error) {
 	return environmentOptionalString(connection,
-		"SELECT parent_session_id FROM subagent_sessions WHERE child_session_id=?1", sessionID)
+		"SELECT parent_session_id FROM subagent_sessions WHERE child_session_id=$1", sessionID)
 }
 
 func SessionEnvironment(sessionID string) (*EnvironmentRecord, error) {
@@ -296,7 +268,7 @@ func SessionEnvironment(sessionID string) (*EnvironmentRecord, error) {
 	}
 	defer connection.Close()
 	id, err := environmentOptionalString(connection,
-		"SELECT environment_id FROM environment_bindings WHERE session_id=?1", sessionID)
+		"SELECT environment_id FROM environment_bindings WHERE session_id=$1", sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -317,7 +289,7 @@ func SessionEnvironmentOwner(sessionID string) (*string, error) {
 
 func sessionEnvironmentOwnerWith(connection Queryer, sessionID string) (*string, error) {
 	var owner string
-	err := connection.QueryRow(environmentOwnerQuery+" WHERE b.session_id = ?1", sessionID).Scan(new(string), &owner)
+	err := connection.QueryRow(environmentOwnerQuery+" WHERE b.session_id = $1", sessionID).Scan(new(string), &owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -352,7 +324,7 @@ func environmentQuiescenceSessionIDsWith(connection Queryer, ownerSessionID stri
 	rows, err := connection.Query(`WITH owned_environment AS (
              SELECT b.environment_id FROM environment_bindings b
              JOIN environments e USING (environment_id)
-             WHERE b.session_id = ?1 AND e.owner_session_id = ?1
+             WHERE b.session_id = $1 AND e.owner_session_id = $1
          ),
          members AS (
              SELECT b.session_id FROM environment_bindings b
@@ -363,7 +335,7 @@ func environmentQuiescenceSessionIDsWith(connection Queryer, ownerSessionID stri
              LEFT JOIN environment_bindings b ON b.session_id = w.worker_session_id
              WHERE b.environment_id IS NULL OR b.environment_id = e.environment_id
          )
-         SELECT session_id FROM members WHERE session_id <> ?1 ORDER BY session_id`, ownerSessionID)
+         SELECT session_id FROM members WHERE session_id <> $1 ORDER BY session_id`, ownerSessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -399,15 +371,7 @@ func environmentColumnText(row []any, index int, name string) (string, error) {
 }
 
 func readEnvironmentWorkers(connection Queryer, environmentID string) ([]EnvironmentWorker, error) {
-	return readEnvironmentWorkersWith(connection, environmentID, "machine_id")
-}
-
-func readEnvironmentWorkersWith(connection Queryer, environmentID, machineColumn string) ([]EnvironmentWorker, error) {
-	extra, err := environmentWorkersDataRoot(connection, "data_root")
-	if err != nil {
-		return nil, err
-	}
-	rows, err := connection.Query("SELECT worker_session_id,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,"+extra+",target_template_id,runtime_json,lease_id,"+machineColumn+" FROM environment_workers WHERE environment_id=?1 ORDER BY worker_session_id,lease_id", environmentID)
+	rows, err := connection.Query("SELECT worker_session_id,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,data_root,target_template_id,runtime_json,lease_id,machine_id FROM environment_workers WHERE environment_id=$1 ORDER BY worker_session_id,lease_id", environmentID)
 	if err != nil {
 		return nil, err
 	}
@@ -465,7 +429,7 @@ func readEnvironmentWorkersWith(connection Queryer, environmentID, machineColumn
 // or a new id.
 func workerLease(transaction *Transaction, environmentID, sessionID string, target core.TargetLocator) (string, error) {
 	// Also run by the revision-122 backfill, before `machine_id` exists.
-	workers, err := readEnvironmentWorkersWith(transaction, environmentID, "NULL")
+	workers, err := readEnvironmentWorkers(transaction, environmentID)
 	if err != nil {
 		return "", err
 	}
@@ -480,12 +444,12 @@ func workerLease(transaction *Transaction, environmentID, sessionID string, targ
 // pointEnvironmentAtLease publishes the environment's lease for target, when
 // this transaction owns it.
 func pointEnvironmentAtLease(transaction *Transaction, environmentID, sessionID, lease string) error {
-	owner, err := environmentOptionalString(transaction, "SELECT owner_session_id FROM environments WHERE environment_id=?1", environmentID)
+	owner, err := environmentOptionalString(transaction, "SELECT owner_session_id FROM environments WHERE environment_id=$1", environmentID)
 	if err != nil {
 		return err
 	}
 	if owner != nil && *owner == sessionID {
-		if _, err := transaction.Exec("UPDATE environments SET target_lease_id=?2 WHERE environment_id=?1", environmentID, lease); err != nil {
+		if _, err := transaction.Exec("UPDATE environments SET target_lease_id=$2 WHERE environment_id=$1", environmentID, lease); err != nil {
 			return err
 		}
 	}
@@ -536,42 +500,10 @@ func storeWorker(
 		text := machineID.String()
 		machine = &text
 	}
-	if _, err := transaction.Exec("INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,target_template_id,runtime_json,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,machine_id,data_root) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15) ON CONFLICT(lease_id) DO UPDATE SET address=excluded.address,workspace_storage=excluded.workspace_storage,runtime_json=coalesce(environment_workers.runtime_json,excluded.runtime_json),machine_id=coalesce(environment_workers.machine_id,excluded.machine_id)",
+	if _, err := transaction.Exec("INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,target_template_id,runtime_json,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from,machine_id,data_root) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT(lease_id) DO UPDATE SET address=excluded.address,workspace_storage=excluded.workspace_storage,runtime_json=coalesce(environment_workers.runtime_json,excluded.runtime_json),machine_id=coalesce(environment_workers.machine_id,excluded.machine_id)",
 		lease, environmentID, sessionID, targetTemplateID, runtimeJSON, fields.Kind, fields.Host, fields.Resource,
 		fields.Address, blobColumn(fields.Workspace), fields.WorkerID, fields.WorkspaceStorage, fields.BorrowedFrom, machine,
 		blobColumn(fields.DataRoot)); err != nil {
-		return "", err
-	}
-	if err := pointEnvironmentAtLease(transaction, environmentID, sessionID, lease); err != nil {
-		return "", err
-	}
-	return lease, nil
-}
-
-// storeWorkerBeforeMachineID is storeWorker as it was before revision 161
-// added `machine_id`. The environment backfills of revision 122 run against
-// that schema, so they cannot name the column.
-func storeWorkerBeforeMachineID(
-	transaction *Transaction,
-	environmentID, sessionID, targetTemplateID string,
-	runtime *core.TargetRuntimeSettings,
-	target core.TargetLocator,
-) (string, error) {
-	lease, err := workerLease(transaction, environmentID, sessionID, target)
-	if err != nil {
-		return "", err
-	}
-	fields, err := storedTargetValues(target)
-	if err != nil {
-		return "", err
-	}
-	runtimeJSON, err := workerRuntimeJSON(runtime)
-	if err != nil {
-		return "", err
-	}
-	if _, err := transaction.Exec("INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,target_template_id,runtime_json,kind,host,resource_id,address,workspace,worker_id,workspace_storage,borrowed_from) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(lease_id) DO UPDATE SET address=excluded.address,workspace_storage=excluded.workspace_storage,runtime_json=coalesce(environment_workers.runtime_json,excluded.runtime_json)",
-		lease, environmentID, sessionID, targetTemplateID, runtimeJSON, fields.Kind, fields.Host, fields.Resource,
-		fields.Address, fields.Workspace, fields.WorkerID, fields.WorkspaceStorage, fields.BorrowedFrom); err != nil {
 		return "", err
 	}
 	if err := pointEnvironmentAtLease(transaction, environmentID, sessionID, lease); err != nil {
@@ -586,7 +518,7 @@ func insertEnvironment(connection Queryer, id, owner string, placement *Environm
 	if err != nil {
 		return err
 	}
-	_, err = connection.Exec("INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES (?1,?2,'active',?3)",
+	_, err = connection.Exec("INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ($1,$2,'active',$3)",
 		id, owner, string(encoded))
 	return err
 }
@@ -614,7 +546,7 @@ func captureSessionEnvironment(transaction *Transaction, session *core.SessionRe
 	var boundID, boundOwner string
 	err := transaction.QueryRow(`SELECT b.environment_id, e.owner_session_id
              FROM environment_bindings b JOIN environments e USING (environment_id)
-             WHERE b.session_id=?1`, session.ID).Scan(&boundID, &boundOwner)
+             WHERE b.session_id=$1`, session.ID).Scan(&boundID, &boundOwner)
 	bound := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -635,7 +567,7 @@ func captureSessionEnvironment(transaction *Transaction, session *core.SessionRe
 		var inherited *string
 		if parent != nil {
 			if inherited, err = environmentOptionalString(transaction,
-				"SELECT environment_id FROM environment_bindings WHERE session_id=?1", *parent); err != nil {
+				"SELECT environment_id FROM environment_bindings WHERE session_id=$1", *parent); err != nil {
 				return err
 			}
 		}
@@ -660,7 +592,7 @@ func captureSessionEnvironment(transaction *Transaction, session *core.SessionRe
 		if environment == nil || environment.Phase != EnvironmentPhaseActive {
 			return errors.New("environment is retiring; child registration is closed")
 		}
-		if _, err := transaction.Exec("INSERT INTO environment_bindings(session_id,environment_id) VALUES (?1,?2)", session.ID, id); err != nil {
+		if _, err := transaction.Exec("INSERT INTO environment_bindings(session_id,environment_id) VALUES ($1,$2)", session.ID, id); err != nil {
 			return err
 		}
 	}
@@ -695,7 +627,7 @@ func captureSessionEnvironment(transaction *Transaction, session *core.SessionRe
 		if err := insertEnvironment(transaction, id, session.ID, &placement); err != nil {
 			return err
 		}
-		if _, err := transaction.Exec("UPDATE environment_bindings SET environment_id=?2 WHERE session_id=?1", session.ID, id); err != nil {
+		if _, err := transaction.Exec("UPDATE environment_bindings SET environment_id=$2 WHERE session_id=$1", session.ID, id); err != nil {
 			return err
 		}
 		if environment, err = readEnvironment(transaction, id); err != nil {
@@ -714,7 +646,7 @@ func captureSessionEnvironment(transaction *Transaction, session *core.SessionRe
 		if err != nil {
 			return err
 		}
-		if _, err := transaction.Exec("UPDATE environments SET placement_json=?2 WHERE environment_id=?1", id, string(encoded)); err != nil {
+		if _, err := transaction.Exec("UPDATE environments SET placement_json=$2 WHERE environment_id=$1", id, string(encoded)); err != nil {
 			return err
 		}
 	}
@@ -749,7 +681,7 @@ func rebindBorrower(transaction *Transaction, sessionID, boundID string) (string
 		return boundID, nil
 	}
 	var current string
-	if err := transaction.QueryRow("SELECT environment_id FROM environment_bindings WHERE session_id=?1", *parent).Scan(&current); err != nil {
+	if err := transaction.QueryRow("SELECT environment_id FROM environment_bindings WHERE session_id=$1", *parent).Scan(&current); err != nil {
 		return "", err
 	}
 	if current != boundID {
@@ -763,29 +695,11 @@ func rebindBorrower(transaction *Transaction, sessionID, boundID string) (string
 		if environment.Phase != EnvironmentPhaseActive {
 			return "", errors.New("parent environment is retiring; worker admission is closed")
 		}
-		if _, err := transaction.Exec("UPDATE environment_bindings SET environment_id=?2 WHERE session_id=?1", sessionID, current); err != nil {
+		if _, err := transaction.Exec("UPDATE environment_bindings SET environment_id=$2 WHERE session_id=$1", sessionID, current); err != nil {
 			return "", err
 		}
 	}
 	return current, nil
-}
-
-// environmentParents is every recorded sub-agent's parent, by child.
-func environmentParents(connection Queryer) (map[string]string, error) {
-	rows, err := connection.Query("SELECT child_session_id,parent_session_id FROM subagent_sessions")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	parents := map[string]string{}
-	for rows.Next() {
-		var child, parent string
-		if err := rows.Scan(&child, &parent); err != nil {
-			return nil, err
-		}
-		parents[child] = parent
-	}
-	return parents, rows.Err()
 }
 
 // BeginEnvironmentRetirement closes admission and selects the writers in one
@@ -811,7 +725,7 @@ func BeginEnvironmentRetirement(environmentID string) (EnvironmentRecord, []Envi
 		if environment.Phase == EnvironmentPhaseReclaimed {
 			return retirement{environment: *environment, workers: []EnvironmentWorker{}}, nil
 		}
-		if _, err := transaction.Exec("UPDATE environments SET phase='retiring' WHERE environment_id=?1", environmentID); err != nil {
+		if _, err := transaction.Exec("UPDATE environments SET phase='retiring' WHERE environment_id=$1", environmentID); err != nil {
 			return retirement{}, err
 		}
 		workers, err := readEnvironmentWorkers(transaction, environmentID)
@@ -885,7 +799,7 @@ func FinishEnvironmentRetirement(environmentID string) error {
 			return struct{}{}, err
 		}
 		defer transaction.Rollback()
-		result, err := transaction.Exec("UPDATE environments SET phase='reclaimed' WHERE environment_id=?1 AND phase='retiring'", environmentID)
+		result, err := transaction.Exec("UPDATE environments SET phase='reclaimed' WHERE environment_id=$1 AND phase='retiring'", environmentID)
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -898,7 +812,7 @@ func FinishEnvironmentRetirement(environmentID string) error {
 		}
 		// Keep reclaimed descriptors as tombstones while a logical record
 		// can still retry settlement. They are not admitted worker leases.
-		if _, err := transaction.Exec("DELETE FROM environment_reports WHERE environment_id=?1", environmentID); err != nil {
+		if _, err := transaction.Exec("DELETE FROM environment_reports WHERE environment_id=$1", environmentID); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, transaction.Commit()
@@ -928,22 +842,22 @@ func FinishEnvironmentRuntimeRemoval(environmentID string) error {
 			return struct{}{}, errors.New("environment no longer owns runtime removal")
 		}
 		environment.Placement.Target = nil
-		if _, err := transaction.Exec("DELETE FROM environment_workers WHERE environment_id=?1", environmentID); err != nil {
+		if _, err := transaction.Exec("DELETE FROM environment_workers WHERE environment_id=$1", environmentID); err != nil {
 			return struct{}{}, err
 		}
 		encoded, err := databaseMarshalJSON(&environment.Placement)
 		if err != nil {
 			return struct{}{}, err
 		}
-		if _, err := transaction.Exec("UPDATE environments SET phase='active',placement_json=?2 WHERE environment_id=?1", environmentID, string(encoded)); err != nil {
+		if _, err := transaction.Exec("UPDATE environments SET phase='active',placement_json=$2 WHERE environment_id=$1", environmentID, string(encoded)); err != nil {
 			return struct{}{}, err
 		}
-		archivedRecipients, err := committedStrings(transaction, "SELECT session_id FROM sessions WHERE session_id IN (SELECT session_id FROM environment_bindings WHERE environment_id=?1) AND session_id<>?2 AND state IN ('running','disconnected') AND archived=1",
+		archivedRecipients, err := committedStrings(transaction, "SELECT session_id FROM sessions WHERE session_id IN (SELECT session_id FROM environment_bindings WHERE environment_id=$1) AND session_id<>$2 AND state IN ('running','disconnected') AND archived=1",
 			environmentID, environment.OwnerSessionID)
 		if err != nil {
 			return struct{}{}, err
 		}
-		if _, err := transaction.Exec("UPDATE sessions SET state='error',last_error='The shared environment was stopped for recovery.' WHERE session_id IN (SELECT session_id FROM environment_bindings WHERE environment_id=?1) AND session_id<>?2 AND state IN ('running','disconnected')",
+		if _, err := transaction.Exec("UPDATE sessions SET state='error',last_error='The shared environment was stopped for recovery.' WHERE session_id IN (SELECT session_id FROM environment_bindings WHERE environment_id=$1) AND session_id<>$2 AND state IN ('running','disconnected')",
 			environmentID, environment.OwnerSessionID); err != nil {
 			return struct{}{}, err
 		}
@@ -955,137 +869,6 @@ func FinishEnvironmentRuntimeRemoval(environmentID string) error {
 		return struct{}{}, transaction.Commit()
 	})
 	return err
-}
-
-// backfillEnvironments: migration uses the existing target decoder,
-// including targets whose harness is no longer supported. Physical ownership
-// must not depend on that parser.
-func backfillEnvironments(transaction *Transaction) error {
-	targets, err := readTargets(transaction, nil)
-	if err != nil {
-		return err
-	}
-	parents, err := environmentParents(transaction)
-	if err != nil {
-		return err
-	}
-	records, err := environmentSessionPlacements(transaction, targets)
-	if err != nil {
-		return err
-	}
-	ids := slices.Sorted(maps.Keys(records))
-	owners := map[string]string{}
-	for _, id := range ids {
-		owner := id
-		visited := map[string]struct{}{}
-		for {
-			parent, ok := parents[owner]
-			if !ok {
-				break
-			}
-			if _, repeated := visited[owner]; repeated {
-				return errors.New("cyclic environment ownership in stored sub-agents")
-			}
-			visited[owner] = struct{}{}
-			owner = parent
-		}
-		if _, ok := records[owner]; !ok {
-			return fmt.Errorf("environment owner %s has no recorded placement", owner)
-		}
-		owners[id] = owner
-	}
-	distinctOwners := map[string]struct{}{}
-	for _, owner := range owners {
-		distinctOwners[owner] = struct{}{}
-	}
-	environmentIDs := map[string]string{}
-	for _, owner := range slices.Sorted(maps.Keys(distinctOwners)) {
-		id, err := core.NewSessionID()
-		if err != nil {
-			return err
-		}
-		placement := records[owner]
-		if err := insertEnvironment(transaction, id, owner, &placement); err != nil {
-			return err
-		}
-		environmentIDs[owner] = id
-	}
-	for _, worker := range ids {
-		placement := records[worker]
-		id := environmentIDs[owners[worker]]
-		if _, err := transaction.Exec("INSERT INTO environment_bindings(session_id,environment_id) VALUES (?1,?2)", worker, id); err != nil {
-			return err
-		}
-		if placement.Target != nil {
-			if _, err := storeWorkerBeforeMachineID(transaction, id, worker, placement.TargetTemplateID, placement.Runtime, placement.Target); err != nil {
-				return err
-			}
-		}
-	}
-	_, err = transaction.Exec("INSERT OR IGNORE INTO environment_reports SELECT b.environment_id,h.child_session_id,h.report_dir FROM subagent_handbacks h JOIN environment_bindings b ON b.session_id=h.child_session_id WHERE h.report_dir IS NOT NULL")
-	return err
-}
-
-// environmentSessionPlacements is each stored session's physical placement,
-// read the way backfillEnvironments needs it.
-func environmentSessionPlacements(transaction *Transaction, targets map[string]core.TargetLocator) (map[string]EnvironmentPlacement, error) {
-	rows, err := transaction.Query("SELECT s.session_id,s.target_template_id,s.target_runtime_json,s.managed_worktree,s.project_directory,s.container_workspace,s.build_cache_json,s.project_json,c.bundle_id FROM sessions s JOIN session_contexts c USING(session_id)")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	records := map[string]EnvironmentPlacement{}
-	for rows.Next() {
-		var id, templateID, bundleID string
-		var runtime, worktree, containerWorkspace, cache, project *string
-		var projectDirectory any
-		if err := rows.Scan(&id, &templateID, &runtime, &worktree, &projectDirectory, &containerWorkspace, &cache, &project, &bundleID); err != nil {
-			return nil, err
-		}
-		placement := EnvironmentPlacement{TargetTemplateID: templateID, BundleID: bundleID}
-		if target, ok := targets[id]; ok {
-			placement.Target = target
-		}
-		if runtime != nil {
-			var settings core.TargetRuntimeSettings
-			if err := json.Unmarshal([]byte(*runtime), &settings); err != nil {
-				return nil, err
-			}
-			placement.Runtime = &settings
-		}
-		if worktree != nil {
-			var managed core.ManagedWorktree
-			if err := json.Unmarshal([]byte(*worktree), &managed); err != nil {
-				return nil, err
-			}
-			placement.ManagedWorktree = &managed
-		}
-		blob, present, err := blobOrNull(projectDirectory)
-		if err != nil {
-			return nil, err
-		}
-		if present {
-			path := blobToPath(blob)
-			placement.ProjectDirectory = &path
-		}
-		placement.ContainerWorkspace = containerWorkspace
-		if cache != nil {
-			var buildCache core.SessionBuildCache
-			if err := json.Unmarshal([]byte(*cache), &buildCache); err != nil {
-				return nil, err
-			}
-			placement.BuildCache = &buildCache
-		}
-		if project != nil {
-			value, err := jsonvalue.Parse([]byte(*project))
-			if err != nil {
-				return nil, err
-			}
-			placement.Repositories = projectRepositories(value)
-		}
-		records[id] = placement
-	}
-	return records, rows.Err()
 }
 
 // environmentRecordsByID reads every environment ids names, in order; each
@@ -1113,7 +896,7 @@ func WorkerEnvironments(sessionID string) ([]EnvironmentRecord, error) {
 		return nil, err
 	}
 	defer connection.Close()
-	ids, err := committedStrings(connection, "SELECT environment_id FROM environments WHERE owner_session_id=?1 OR environment_id IN (SELECT environment_id FROM environment_workers WHERE worker_session_id=?1) ORDER BY rowid", sessionID)
+	ids, err := committedStrings(connection, "SELECT environment_id FROM environments WHERE owner_session_id=$1 OR environment_id IN (SELECT environment_id FROM environment_workers WHERE worker_session_id=$1) ORDER BY row_seq", sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -1125,7 +908,7 @@ func WorkerEnvironments(sessionID string) ([]EnvironmentRecord, error) {
 // finishes; retirement drains it.
 func AdmitEnvironmentWorker(sessionID string, target core.TargetLocator) error {
 	_, err := submitDatabaseWrite("admit environment worker", func(connection *Connection) (struct{}, error) {
-		id, err := environmentOptionalString(connection, "SELECT b.environment_id FROM environment_bindings b JOIN environments e USING(environment_id) WHERE b.session_id=?1 AND e.phase='active'", sessionID)
+		id, err := environmentOptionalString(connection, "SELECT b.environment_id FROM environment_bindings b JOIN environments e USING(environment_id) WHERE b.session_id=$1 AND e.phase='active'", sessionID)
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -1152,7 +935,7 @@ func CheckoutEnvironments(worktree *core.ManagedWorktree) ([]EnvironmentRecord, 
 		return nil, err
 	}
 	defer connection.Close()
-	ids, err := committedStrings(connection, "SELECT environment_id FROM environments ORDER BY rowid")
+	ids, err := committedStrings(connection, "SELECT environment_id FROM environments ORDER BY row_seq")
 	if err != nil {
 		return nil, err
 	}
@@ -1180,7 +963,7 @@ func EnvironmentReports(environmentID string) ([][2]string, error) {
 		return nil, err
 	}
 	defer connection.Close()
-	rows, err := connection.Query("SELECT child_session_id,report_dir FROM environment_reports WHERE environment_id=?1 ORDER BY child_session_id,report_dir", environmentID)
+	rows, err := connection.Query("SELECT child_session_id,report_dir FROM environment_reports WHERE environment_id=$1 ORDER BY child_session_id,report_dir", environmentID)
 	if err != nil {
 		return nil, err
 	}
@@ -1231,16 +1014,16 @@ func BeginSessionDestroy(sessionID string) ([]string, error) {
 			return nil, err
 		}
 		defer transaction.Rollback()
-		if _, err := transaction.Exec("UPDATE sessions SET state='destroying', close_kind='close' WHERE session_id=?1", sessionID); err != nil {
+		if _, err := transaction.Exec("UPDATE sessions SET state='destroying', close_kind='close' WHERE session_id=$1", sessionID); err != nil {
 			return nil, err
 		}
 		if _, err := settleRecipientMailboxWith(transaction, sessionID, "recipient destroyed before delivery was confirmed", core.UnattemptedDispositionKeep); err != nil {
 			return nil, err
 		}
-		if _, err := transaction.Exec("UPDATE environments SET phase='retiring' WHERE owner_session_id=?1 AND phase='active'", sessionID); err != nil {
+		if _, err := transaction.Exec("UPDATE environments SET phase='retiring' WHERE owner_session_id=$1 AND phase='active'", sessionID); err != nil {
 			return nil, err
 		}
-		children, err := committedStrings(transaction, "SELECT child_session_id FROM subagent_sessions WHERE parent_session_id=?1 ORDER BY child_session_id", sessionID)
+		children, err := committedStrings(transaction, "SELECT child_session_id FROM subagent_sessions WHERE parent_session_id=$1 ORDER BY child_session_id", sessionID)
 		if err != nil {
 			return nil, err
 		}
@@ -1292,111 +1075,6 @@ func jsonValueKind(value any) string {
 	return "map"
 }
 
-// historicalPlacement reads the physical fields from an old saved
-// SessionRecord, a JSON value in github.com/BrokkAi/acp-go/jsonvalue form.
-// Harness parsing must not erase an independently persisted Move source
-// during upgrade.
-func historicalPlacement(value any) (EnvironmentPlacement, error) {
-	metadata := jsonvalue.Object{}
-	for _, key := range []string{"target_template_id", "managed_worktree", "build_cache", "bundle_id"} {
-		member, ok := jsonValueGet(value, key)
-		if !ok {
-			if key == "target_template_id" || key == "bundle_id" {
-				member = ""
-			} else {
-				member = nil
-			}
-		}
-		metadata.Set(key, member)
-	}
-	project, _ := jsonValueGet(value, "project")
-	if repositories := projectRepositories(project); repositories != nil {
-		list := make([]any, len(*repositories))
-		for i, repository := range *repositories {
-			list[i] = repository
-		}
-		metadata.Set("repositories", list)
-	} else {
-		metadata.Set("repositories", nil)
-	}
-	runtime, _ := jsonValueGet(value, "target_runtime")
-	metadata.Set("runtime", runtime)
-	for _, key := range []string{"project_directory", "container_workspace"} {
-		member, _ := jsonValueGet(value, key)
-		switch path := member.(type) {
-		case nil:
-			metadata.Set(key, nil)
-		case string:
-			blob := pathToBlob(path)
-			numbers := make([]any, len(blob))
-			for i, b := range blob {
-				numbers[i] = int64(b)
-			}
-			metadata.Set(key, numbers)
-		default:
-			return EnvironmentPlacement{}, fmt.Errorf("invalid type: %s, expected path string", jsonValueKind(member))
-		}
-	}
-	var placement EnvironmentPlacement
-	if err := jsonValueDecode(metadata, &placement); err != nil {
-		return EnvironmentPlacement{}, err
-	}
-	if target, ok := jsonValueGet(value, "target"); ok && target != nil {
-		encoded, err := jsonvalue.Marshal(target)
-		if err != nil {
-			return EnvironmentPlacement{}, err
-		}
-		if placement.Target, err = core.UnmarshalTargetLocator(encoded); err != nil {
-			return EnvironmentPlacement{}, err
-		}
-	}
-	return placement, nil
-}
-
-func registerHistoricalEnvironment(transaction *Transaction, owner string, placement EnvironmentPlacement) (string, error) {
-	ids, err := committedStrings(transaction, "SELECT environment_id FROM environments WHERE owner_session_id=?1 ORDER BY rowid", owner)
-	if err != nil {
-		return "", err
-	}
-	for _, id := range ids {
-		candidate, err := readEnvironmentBeforeMachineID(transaction, id)
-		if err != nil {
-			return "", err
-		}
-		if candidate == nil {
-			return "", errors.New("historical environment disappeared")
-		}
-		var sameTarget bool
-		if left, right := candidate.Placement.Target, placement.Target; left != nil && right != nil {
-			sameTarget = left.SameResource(right)
-		} else {
-			sameTarget = left == nil && right == nil
-		}
-		var sameCheckout bool
-		if left, right := candidate.Placement.ManagedWorktree, placement.ManagedWorktree; left != nil && right != nil {
-			sameCheckout = left.WorktreeRoot == right.WorktreeRoot && left.Target.SameLocation(right.Target)
-		} else {
-			sameCheckout = left == nil && right == nil
-		}
-		if sameTarget && sameCheckout {
-			return id, nil
-		}
-	}
-	id, err := core.NewSessionID()
-	if err != nil {
-		return "", err
-	}
-	if err := insertEnvironment(transaction, id, owner, &placement); err != nil {
-		return "", err
-	}
-	if placement.Target != nil {
-		if _, err := storeWorkerBeforeMachineID(transaction, id, owner, placement.TargetTemplateID, placement.Runtime, placement.Target); err != nil {
-			return "", err
-		}
-	}
-	return id, nil
-}
-
 // environmentTextRows collects rows of text columns, as Rust collects a
 // query_map before reading anything else on the connection.
 func environmentTextRows(connection Queryer, columns int, query string, args ...any) ([][]string, error) {
@@ -1420,102 +1098,6 @@ func environmentTextRows(connection Queryer, columns int, query string, args ...
 	return collected, rows.Err()
 }
 
-func backfillMoveEnvironments(transaction *Transaction) error {
-	retained, err := environmentTextRows(transaction, 3, "SELECT operation_id,session_id,source_json FROM retained_move_sources")
-	if err != nil {
-		return err
-	}
-	for _, source := range retained {
-		operation, owner, text := source[0], source[1], source[2]
-		value, err := jsonvalue.Parse([]byte(text))
-		if err != nil {
-			return err
-		}
-		placement, err := historicalPlacement(value)
-		if err != nil {
-			return err
-		}
-		id, err := registerHistoricalEnvironment(transaction, owner, placement)
-		if err != nil {
-			return err
-		}
-		if _, err := transaction.Exec("UPDATE retained_move_sources SET environment_id=?2 WHERE operation_id=?1", operation, id); err != nil {
-			return err
-		}
-	}
-	moves, err := environmentTextRows(transaction, 2, "SELECT session_id,operation_json FROM session_moves")
-	if err != nil {
-		return err
-	}
-	for _, move := range moves {
-		owner, text := move[0], move[1]
-		value, err := jsonvalue.Parse([]byte(text))
-		if err != nil {
-			return err
-		}
-		if prepared, ok := jsonValueGet(value, "prepared_destination"); ok && prepared != nil {
-			var destination core.PreparedMoveDestination
-			if err := jsonValueDecode(prepared, &destination); err != nil {
-				return err
-			}
-			if adopted, ok := destination.State.(core.PreparedDestinationStateAdopted); ok {
-				runtime := destination.Runtime
-				if _, err := registerHistoricalEnvironment(transaction, owner, EnvironmentPlacement{
-					Target:  adopted.Target,
-					Runtime: &runtime,
-				}); err != nil {
-					return err
-				}
-			} else if destination.OwnsResource() {
-				member, _ := jsonValueGet(value, "operation_id")
-				operationID, ok := member.(string)
-				if !ok {
-					return errors.New("prepared Move has no operation ID")
-				}
-				placement := EnvironmentPlacement{PreparedDestination: &EnvironmentPreparedDestination{
-					OperationID: operationID,
-					Destination: destination,
-				}}
-				id, err := core.NewSessionID()
-				if err != nil {
-					return err
-				}
-				if err := insertEnvironment(transaction, id, owner, &placement); err != nil {
-					return err
-				}
-			}
-		}
-		// serde_json's pointer finds a member even when it is null; only an
-		// absent one falls back to the recovery snapshot.
-		var source any
-		found := false
-		if transfer, ok := jsonValueGet(value, "workspace_transfer"); ok {
-			source, found = jsonValueGet(transfer, "source")
-		}
-		if !found {
-			if recovery, ok := jsonValueGet(value, "recovery_session"); ok && recovery != nil {
-				source, found = recovery, true
-			}
-		}
-		var id string
-		if found {
-			placement, err := historicalPlacement(source)
-			if err != nil {
-				return err
-			}
-			if id, err = registerHistoricalEnvironment(transaction, owner, placement); err != nil {
-				return err
-			}
-		} else if err := transaction.QueryRow("SELECT environment_id FROM environment_bindings WHERE session_id=?1", owner).Scan(&id); err != nil {
-			return err
-		}
-		if _, err := transaction.Exec("UPDATE session_moves SET source_environment_id=?2 WHERE session_id=?1", owner, id); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // ReserveOwnedCheckout: a stopped owned checkout is reserved before Resume
 // materializes or mutates it. Its old reclaimed environment stays a
 // tombstone; the new reservation owns construction and can be reclaimed even
@@ -1528,7 +1110,7 @@ func ReserveOwnedCheckout(session *core.SessionRecord) (EnvironmentRecord, error
 		}
 		defer transaction.Rollback()
 		var currentID string
-		if err := transaction.QueryRow("SELECT environment_id FROM environment_bindings WHERE session_id=?1", session.ID).Scan(&currentID); err != nil {
+		if err := transaction.QueryRow("SELECT environment_id FROM environment_bindings WHERE session_id=$1", session.ID).Scan(&currentID); err != nil {
 			return EnvironmentRecord{}, err
 		}
 		current, err := readEnvironment(transaction, currentID)
@@ -1554,7 +1136,7 @@ func ReserveOwnedCheckout(session *core.SessionRecord) (EnvironmentRecord, error
 			if err := insertEnvironment(transaction, id, session.ID, &placement); err != nil {
 				return EnvironmentRecord{}, err
 			}
-			if _, err := transaction.Exec("UPDATE environment_bindings SET environment_id=?2 WHERE session_id=?1", session.ID, id); err != nil {
+			if _, err := transaction.Exec("UPDATE environment_bindings SET environment_id=$2 WHERE session_id=$1", session.ID, id); err != nil {
 				return EnvironmentRecord{}, err
 			}
 		}
@@ -1569,46 +1151,13 @@ func ReserveOwnedCheckout(session *core.SessionRecord) (EnvironmentRecord, error
 	})
 }
 
-// projectRepositories reads a stored project's repository destinations from
-// a jsonvalue-form value; nil when any is missing or unsafe.
-func projectRepositories(value any) *[]string {
-	bundle, ok := jsonValueGet(value, "bundle")
-	if !ok {
-		return nil
-	}
-	member, ok := jsonValueGet(bundle, "repositories")
-	if !ok {
-		return nil
-	}
-	list, ok := member.([]any)
-	if !ok {
-		return nil
-	}
-	repositories := make([]string, 0, len(list))
-	for _, repository := range list {
-		destination, ok := jsonValueGet(repository, "destination")
-		if !ok {
-			return nil
-		}
-		path, ok := destination.(string)
-		if !ok {
-			return nil
-		}
-		if core.ValidateRelativeDestination(path) != nil {
-			return nil
-		}
-		repositories = append(repositories, path)
-	}
-	return &repositories
-}
-
 func PreparedMoveEnvironment(operationID string) (*EnvironmentRecord, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, err
 	}
 	defer connection.Close()
-	id, err := environmentOptionalString(connection, "SELECT environment_id FROM environments WHERE json_extract(placement_json,'$.prepared_destination.operation_id')=?1", operationID)
+	id, err := environmentOptionalString(connection, "SELECT environment_id FROM environments WHERE (mj_json(placement_json)#>>'{prepared_destination,operation_id}')=$1", operationID)
 	if err != nil {
 		return nil, err
 	}
@@ -1623,7 +1172,7 @@ func recordPreparedMoveEnvironment(connection Queryer, operation *core.MoveOpera
 	if destination != nil {
 		if adopted, ok := destination.State.(core.PreparedDestinationStateAdopted); ok {
 			var id string
-			if err := connection.QueryRow("SELECT environment_id FROM environment_bindings WHERE session_id=?1", operation.Selection.SessionID).Scan(&id); err != nil {
+			if err := connection.QueryRow("SELECT environment_id FROM environment_bindings WHERE session_id=$1", operation.Selection.SessionID).Scan(&id); err != nil {
 				return err
 			}
 			owner, err := readEnvironment(connection, id)
@@ -1639,7 +1188,7 @@ func recordPreparedMoveEnvironment(connection Queryer, operation *core.MoveOpera
 			// Adoption transfers cleanup to the worker environment in this
 			// same publication transaction; the preparation must never
 			// terminate it.
-			_, err = connection.Exec("UPDATE environments SET phase='reclaimed' WHERE json_extract(placement_json,'$.prepared_destination.operation_id')=?1", operation.OperationID)
+			_, err = connection.Exec("UPDATE environments SET phase='reclaimed' WHERE (mj_json(placement_json)#>>'{prepared_destination,operation_id}')=$1", operation.OperationID)
 			return err
 		}
 	}
@@ -1647,7 +1196,7 @@ func recordPreparedMoveEnvironment(connection Queryer, operation *core.MoveOpera
 		return nil
 	}
 	var exists bool
-	if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM environments WHERE json_extract(placement_json,'$.prepared_destination.operation_id')=?1)", operation.OperationID).Scan(&exists); err != nil {
+	if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM environments WHERE (mj_json(placement_json)#>>'{prepared_destination,operation_id}')=$1)", operation.OperationID).Scan(&exists); err != nil {
 		return err
 	}
 	if !exists {
@@ -1693,7 +1242,7 @@ func RecordPreparedEnvironmentInstance(environmentID, instanceID string) error {
 		if err != nil {
 			return struct{}{}, err
 		}
-		if _, err := transaction.Exec("UPDATE environments SET placement_json=?2 WHERE environment_id=?1", environmentID, string(encoded)); err != nil {
+		if _, err := transaction.Exec("UPDATE environments SET placement_json=$2 WHERE environment_id=$1", environmentID, string(encoded)); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, transaction.Commit()

@@ -49,7 +49,7 @@ func clientReadFrontierAt(path, clientID, workspaceID, sessionID string) (uint64
 	var frontier uint64
 	found, err := valuesOptional(connection.QueryRow(`SELECT through_event_ordinal
                FROM client_read_frontiers
-              WHERE client_id = ?1 AND workspace_id = ?2 AND session_id = ?3`, clientID, workspaceID, sessionID).Scan(&frontier))
+              WHERE client_id = $1 AND workspace_id = $2 AND session_id = $3`, clientID, workspaceID, sessionID).Scan(&frontier))
 	if err != nil {
 		return 0, err
 	}
@@ -58,7 +58,7 @@ func clientReadFrontierAt(path, clientID, workspaceID, sessionID string) (uint64
 	}
 	if err := connection.QueryRow(`SELECT s.viewed_through_event_ordinal
                FROM sessions s JOIN session_contexts c USING(session_id)
-              WHERE s.session_id = ?1 AND c.workspace_id = ?2`, sessionID, workspaceID).Scan(&frontier); err != nil {
+              WHERE s.session_id = $1 AND c.workspace_id = $2`, sessionID, workspaceID).Scan(&frontier); err != nil {
 		return 0, fmt.Errorf("find session %s in workspace %s: %w", core.RustDebugString(sessionID), core.RustDebugString(workspaceID), err)
 	}
 	return frontier, nil
@@ -80,11 +80,11 @@ func ClientSessionState(clientID, workspaceID, sessionID string) (core.ClientSes
 	defer connection.Close()
 	var state core.ClientSessionState
 	if _, err := valuesOptional(connection.QueryRow(`SELECT draft FROM client_session_state
-              WHERE client_id = ?1 AND workspace_id = ?2 AND session_id = ?3`, clientID, workspaceID, sessionID).Scan(&state.Draft)); err != nil {
+              WHERE client_id = $1 AND workspace_id = $2 AND session_id = $3`, clientID, workspaceID, sessionID).Scan(&state.Draft)); err != nil {
 		return core.ClientSessionState{}, err
 	}
 	if _, err := valuesOptional(connection.QueryRow(`SELECT through_event_ordinal FROM client_read_frontiers
-              WHERE client_id = ?1 AND workspace_id = ?2 AND session_id = ?3`, clientID, workspaceID, sessionID).Scan(&state.ThroughEventOrdinal)); err != nil {
+              WHERE client_id = $1 AND workspace_id = $2 AND session_id = $3`, clientID, workspaceID, sessionID).Scan(&state.ThroughEventOrdinal)); err != nil {
 		return core.ClientSessionState{}, err
 	}
 	return state, nil
@@ -100,14 +100,14 @@ func PersistClientDraft(clientID, workspaceID, sessionID, draft string) error {
 		return errors.New("client id is empty")
 	}
 	_, err := submitDatabaseWrite("persist_client_draft", func(connection *Connection) (struct{}, error) {
-		transaction, err := connection.BeginWith(TransactionImmediate)
+		transaction, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
 		defer transaction.Rollback()
 		if draft == "" {
 			if _, err := transaction.Exec(`DELETE FROM client_session_state
-                  WHERE client_id = ?1 AND workspace_id = ?2 AND session_id = ?3`, clientID, workspaceID, sessionID); err != nil {
+                  WHERE client_id = $1 AND workspace_id = $2 AND session_id = $3`, clientID, workspaceID, sessionID); err != nil {
 				return struct{}{}, err
 			}
 			return struct{}{}, transaction.Commit()
@@ -116,10 +116,10 @@ func PersistClientDraft(clientID, workspaceID, sessionID, draft string) error {
 		changed, err := clientStateRowsAffected(transaction.Exec(`INSERT INTO client_session_state(
                  client_id, workspace_id, session_id, draft, updated_at
              )
-             SELECT ?1, ?2, ?3, ?4, ?5
+             SELECT $1, $2, $3, $4, $5
               WHERE EXISTS(
                   SELECT 1 FROM session_contexts
-                   WHERE session_id = ?3 AND workspace_id = ?2
+                   WHERE session_id = $3 AND workspace_id = $2
               )
              ON CONFLICT(client_id, workspace_id, session_id) DO UPDATE SET
                  draft = excluded.draft,
@@ -144,18 +144,18 @@ func PersistClientDraft(clientID, workspaceID, sessionID, draft string) error {
 func PrunePhoneClientState(olderThan time.Duration) (int, error) {
 	cutoff := time.Now().UTC().Add(-olderThan).Format("2006-01-02T15:04:05.000Z")
 	return submitDatabaseWrite("prune_phone_client_state", func(connection *Connection) (int, error) {
-		transaction, err := connection.BeginWith(TransactionImmediate)
+		transaction, err := connection.Begin()
 		if err != nil {
 			return 0, err
 		}
 		defer transaction.Rollback()
 		drafts, err := clientStateRowsAffected(transaction.Exec(`DELETE FROM client_session_state
-              WHERE client_id LIKE 'phone:%' AND updated_at < ?1`, cutoff))
+              WHERE client_id LIKE 'phone:%' AND updated_at < $1`, cutoff))
 		if err != nil {
 			return 0, err
 		}
 		frontiers, err := clientStateRowsAffected(transaction.Exec(`DELETE FROM client_read_frontiers
-              WHERE client_id LIKE 'phone:%' AND updated_at < ?1`, cutoff))
+              WHERE client_id LIKE 'phone:%' AND updated_at < $1`, cutoff))
 		if err != nil {
 			return 0, err
 		}
@@ -176,13 +176,13 @@ func persistReadReceiptWith(conn *Connection, clientID, workspaceID, sessionID s
 	if strings.TrimSpace(clientID) == "" {
 		return 0, errors.New("client id is empty")
 	}
-	transaction, err := conn.BeginWith(TransactionImmediate)
+	transaction, err := conn.Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer transaction.Rollback()
 	var applied uint64
-	found, err := valuesOptional(transaction.QueryRow("SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id = ?1", sessionID).Scan(&applied))
+	found, err := valuesOptional(transaction.QueryRow("SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id = $1", sessionID).Scan(&applied))
 	if err != nil {
 		return 0, err
 	}
@@ -199,16 +199,13 @@ func persistReadReceiptWith(conn *Connection, clientID, workspaceID, sessionID s
 	changed, err := clientStateRowsAffected(transaction.Exec(`INSERT INTO client_read_frontiers(
              client_id, workspace_id, session_id, through_event_ordinal, updated_at
          )
-         SELECT ?1, ?2, ?3, ?4, ?5
+         SELECT $1, $2, $3, $4, $5
           WHERE EXISTS(
               SELECT 1 FROM session_contexts
-               WHERE session_id = ?3 AND workspace_id = ?2
+               WHERE session_id = $3 AND workspace_id = $2
           )
          ON CONFLICT(client_id, workspace_id, session_id) DO UPDATE SET
-             through_event_ordinal = max(
-                 client_read_frontiers.through_event_ordinal,
-                 excluded.through_event_ordinal
-             ),
+             through_event_ordinal = GREATEST(client_read_frontiers.through_event_ordinal,excluded.through_event_ordinal),
              updated_at = excluded.updated_at`, clientID, workspaceID, sessionID, stored, workspacesNow()))
 	if err != nil {
 		return 0, err
@@ -217,8 +214,8 @@ func persistReadReceiptWith(conn *Connection, clientID, workspaceID, sessionID s
 		return 0, clientStateNotInWorkspace(sessionID, workspaceID)
 	}
 	changed, err = clientStateRowsAffected(transaction.Exec(`UPDATE sessions
-         SET viewed_through_event_ordinal = max(viewed_through_event_ordinal, ?2)
-         WHERE session_id = ?1`, sessionID, stored))
+         SET viewed_through_event_ordinal = GREATEST(viewed_through_event_ordinal,$2)
+         WHERE session_id = $1`, sessionID, stored))
 	if err != nil {
 		return 0, err
 	}
@@ -228,7 +225,7 @@ func persistReadReceiptWith(conn *Connection, clientID, workspaceID, sessionID s
 	var frontier uint64
 	if err := transaction.QueryRow(`SELECT through_event_ordinal
            FROM client_read_frontiers
-          WHERE client_id = ?1 AND workspace_id = ?2 AND session_id = ?3`, clientID, workspaceID, sessionID).Scan(&frontier); err != nil {
+          WHERE client_id = $1 AND workspace_id = $2 AND session_id = $3`, clientID, workspaceID, sessionID).Scan(&frontier); err != nil {
 		return 0, err
 	}
 	if err := transaction.Commit(); err != nil {
@@ -241,7 +238,7 @@ func advanceClientReadFrontierAt(path, clientID, workspaceID, sessionID string, 
 	if strings.TrimSpace(clientID) == "" {
 		return 0, errors.New("client id is empty")
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return 0, err
 	}
@@ -253,16 +250,13 @@ func advanceClientReadFrontierAt(path, clientID, workspaceID, sessionID string, 
 	changed, err := clientStateRowsAffected(connection.Exec(`INSERT INTO client_read_frontiers(
              client_id, workspace_id, session_id, through_event_ordinal, updated_at
          )
-         SELECT ?1, ?2, ?3, ?4, ?5
+         SELECT $1, $2, $3, $4, $5
           WHERE EXISTS(
               SELECT 1 FROM session_contexts
-               WHERE session_id = ?3 AND workspace_id = ?2
+               WHERE session_id = $3 AND workspace_id = $2
           )
          ON CONFLICT(client_id, workspace_id, session_id) DO UPDATE SET
-             through_event_ordinal = max(
-                 client_read_frontiers.through_event_ordinal,
-                 excluded.through_event_ordinal
-             ),
+             through_event_ordinal = GREATEST(client_read_frontiers.through_event_ordinal,excluded.through_event_ordinal),
              updated_at = excluded.updated_at`, clientID, workspaceID, sessionID, stored, workspacesNow()))
 	connection.Close()
 	if err != nil {
@@ -297,19 +291,19 @@ func saveTerminalDraftIn(conn *Connection, sessionID, source string, ownerPid ui
 	if strings.TrimSpace(source) == "" {
 		return errors.New("draft source is empty")
 	}
-	transaction, err := conn.BeginWith(TransactionImmediate)
+	transaction, err := conn.Begin()
 	if err != nil {
 		return err
 	}
 	defer transaction.Rollback()
 	var canonicalWorkspace string
-	if err := transaction.QueryRow("SELECT workspace_id FROM session_contexts WHERE session_id = ?1", sessionID).Scan(&canonicalWorkspace); err != nil {
+	if err := transaction.QueryRow("SELECT workspace_id FROM session_contexts WHERE session_id = $1", sessionID).Scan(&canonicalWorkspace); err != nil {
 		return fmt.Errorf("find managed session %s: %w", core.RustDebugString(sessionID), err)
 	}
 	var existingID string
 	var storedRevision int64
 	existing, err := valuesOptional(transaction.QueryRow(`SELECT draft_id, revision FROM detached_drafts
-              WHERE source = ?1 AND session_id = ?2
+              WHERE source = $1 AND session_id = $2
                 AND revision IS NOT NULL`, source, sessionID).Scan(&existingID, &storedRevision))
 	if err != nil {
 		return err
@@ -320,20 +314,20 @@ func saveTerminalDraftIn(conn *Connection, sessionID, source string, ownerPid ui
 	savedAt := workspacesNow()
 	if draft.InheritedInput != nil && !existing {
 		if _, err := transaction.Exec(`UPDATE sessions SET draft_input = ''
-              WHERE session_id = ?1 AND draft_input = ?2`, sessionID, *draft.InheritedInput); err != nil {
+              WHERE session_id = $1 AND draft_input = $2`, sessionID, *draft.InheritedInput); err != nil {
 			return err
 		}
 	}
 	var targetDraftID string
 	if existing {
 		if _, err := transaction.Exec(`UPDATE detached_drafts
-                SET workspace_id = ?2, owner_pid = ?3, saved_at = ?4,
-                    text = ?5, revision = ?6,
+                SET workspace_id = $2, owner_pid = $3, saved_at = $4,
+                    text = $5, revision = $6,
                     recovered_at = CASE
-                        WHEN ?5 <> '' AND (?7 OR text <> ?5) THEN NULL
+                        WHEN $5 <> '' AND ($7 OR text <> $5) THEN NULL
                         ELSE recovered_at
                     END
-              WHERE draft_id = ?1`, existingID, canonicalWorkspace, int64(ownerPid), savedAt, draft.Text, revision,
+              WHERE draft_id = $1`, existingID, canonicalWorkspace, int64(ownerPid), savedAt, draft.Text, revision,
 			len(draft.RetiredDrafts) > 0); err != nil {
 			return err
 		}
@@ -345,7 +339,7 @@ func saveTerminalDraftIn(conn *Connection, sessionID, source string, ownerPid ui
 		}
 		if _, err := transaction.Exec(`INSERT INTO detached_drafts(
                  draft_id, workspace_id, session_id, source, owner_pid, saved_at, text, revision
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
 			id, canonicalWorkspace, sessionID, source, int64(ownerPid), savedAt, draft.Text, revision); err != nil {
 			return err
 		}
@@ -358,14 +352,14 @@ func saveTerminalDraftIn(conn *Connection, sessionID, source string, ownerPid ui
 			continue
 		}
 		if retired.Revision != nil {
-			if _, err := transaction.Exec(`UPDATE detached_drafts SET recovered_at = ?2
-                  WHERE draft_id = ?1 AND session_id = ?3
-                    AND recovered_at IS NULL AND revision = ?4`, retired.DraftID, savedAt, sessionID, *retired.Revision); err != nil {
+			if _, err := transaction.Exec(`UPDATE detached_drafts SET recovered_at = $2
+                  WHERE draft_id = $1 AND session_id = $3
+                    AND recovered_at IS NULL AND revision = $4`, retired.DraftID, savedAt, sessionID, *retired.Revision); err != nil {
 				return err
 			}
 		} else {
 			if _, err := transaction.Exec(`DELETE FROM detached_drafts
-                  WHERE draft_id = ?1 AND session_id = ?2
+                  WHERE draft_id = $1 AND session_id = $2
                     AND recovered_at IS NULL AND revision IS NULL`, retired.DraftID, sessionID); err != nil {
 				return err
 			}
@@ -412,7 +406,7 @@ func listDetachedDraftsAt(path, workspaceID string) ([]core.DetachedDraft, error
 	drafts, err := valuesQueryMap(connection, `SELECT draft_id, workspace_id, session_id, source, owner_pid, saved_at, text,
                 recovered_at
            FROM detached_drafts
-          WHERE workspace_id = ?1 AND recovered_at IS NULL AND text <> ''
+          WHERE workspace_id = $1 AND recovered_at IS NULL AND text <> ''
           ORDER BY saved_at DESC, draft_id DESC`, []any{workspaceID}, func(rows *sql.Rows) (core.DetachedDraft, error) {
 		var draft core.DetachedDraft
 		err := rows.Scan(&draft.ID, &draft.WorkspaceID, &draft.SessionID, &draft.Source, &draft.OwnerPid, &draft.SavedAt, &draft.Text, &draft.RecoveredAt)
@@ -454,7 +448,7 @@ func readDetachedDraftAt(path, draftID string) (*RecoveredDraft, error) {
 	err = connection.QueryRow(`SELECT draft.session_id, draft.text, draft.revision
                FROM detached_drafts AS draft
                JOIN sessions AS session ON session.session_id = draft.session_id
-              WHERE draft.draft_id = ?1 AND draft.recovered_at IS NULL AND draft.text <> ''`, draftID).
+              WHERE draft.draft_id = $1 AND draft.recovered_at IS NULL AND draft.text <> ''`, draftID).
 		Scan(&draft.SessionID, &draft.Text, &draft.Revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -474,26 +468,26 @@ func DiscardDetachedDrafts(workspaceID string, draftID *string) (int, error) {
 }
 
 func discardDetachedDraftsAt(path, workspaceID string, draftID *string) (int, error) {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return 0, err
 	}
 	defer connection.Close()
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
 	now := workspacesNow()
 	// Keep revisioned rows as watermarks against out-of-order terminal saves.
-	retired, err := clientStateRowsAffected(tx.Exec(`UPDATE detached_drafts SET recovered_at = ?3
-          WHERE workspace_id = ?1 AND (?2 IS NULL OR draft_id = ?2)
+	retired, err := clientStateRowsAffected(tx.Exec(`UPDATE detached_drafts SET recovered_at = $3
+          WHERE workspace_id = $1 AND ($2::text IS NULL OR draft_id = $2)
             AND recovered_at IS NULL AND text <> '' AND revision IS NOT NULL`, workspaceID, draftID, now))
 	if err != nil {
 		return 0, err
 	}
 	deleted, err := clientStateRowsAffected(tx.Exec(`DELETE FROM detached_drafts
-          WHERE workspace_id = ?1 AND (?2 IS NULL OR draft_id = ?2)
+          WHERE workspace_id = $1 AND ($2::text IS NULL OR draft_id = $2)
             AND recovered_at IS NULL AND text <> '' AND revision IS NULL`, workspaceID, draftID))
 	if err != nil {
 		return 0, err

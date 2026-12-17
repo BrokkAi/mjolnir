@@ -407,7 +407,7 @@ func TestCaptureCollectsWhatATransactionChanges(t *testing.T) {
 	}
 	if got := changes((*sql.Tx).Commit,
 		"INSERT INTO project_locations VALUES ('h', '/a', '/a', '/a', '{}', '')",
-		"INSERT INTO operator_away(singleton, away) VALUES (1, 0)"); !slices.Equal(got, []string{"mount_history project:h", "operator_away 1"}) {
+		"UPDATE operator_away SET revision=revision+1"); !slices.Equal(got, []string{"mount_history project:h", "operator_away 1"}) {
 		t.Errorf("captured %q", got)
 	}
 	// Rows a foreign key removes count too.

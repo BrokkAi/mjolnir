@@ -55,7 +55,7 @@ func moveTestOperation(session *core.SessionRecord) core.MoveOperation {
 
 func moveTestOpen(t *testing.T, path string) *Connection {
 	t.Helper()
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,11 +162,11 @@ func TestRequestMoveCancellationCoversAFencedFailedMove(t *testing.T) {
 		pending.OperationID = "move-persisted-phase"
 		dtOK(t, SaveMoveOperation(&pending))
 		connection := dtRaw(t, DatabasePath())
-		dtMust(connection.Exec("UPDATE session_moves SET operation_json=json_set(operation_json, '$.phase', json(?2), '$.cancellation_requested', json('false')) WHERE session_id=?1",
+		dtMust(connection.Exec("UPDATE session_moves SET operation_json=(mj_json(operation_json) || jsonb_build_object('phase', mj_json($2), 'cancellation_requested', false))::text WHERE session_id=$1",
 			record.ID, entry.phase))
 		dtOK(t, RequestMoveCancellationForOperation(record.ID, pending.OperationID))
 		var cancelled bool
-		dtOK(t, connection.QueryRow("SELECT json_extract(operation_json, '$.cancellation_requested') FROM session_moves WHERE session_id=?1", record.ID).Scan(&cancelled))
+		dtOK(t, connection.QueryRow("SELECT (mj_json(operation_json)->>'cancellation_requested') FROM session_moves WHERE session_id=$1", record.ID).Scan(&cancelled))
 		dtEqual(t, cancelled, entry.expected, "phase "+entry.phase)
 	}
 
@@ -240,7 +240,7 @@ func TestMoveCancellationAndCloseIntentAreScopedToOneOperation(t *testing.T) {
 
 	connection := dtRaw(t, DatabasePath())
 	dtMust(connection.Exec(`UPDATE session_moves SET close_requested_operation_id='move-first'
-                 WHERE session_id=?1`, record.ID))
+                 WHERE session_id=$1`, record.ID))
 	dtTrue(t, dtMust(MoveHasCloseRequest(record.ID, "move-first")))
 	dtTrue(t, !dtMust(MoveHasCloseRequest(record.ID, "move-second")))
 
@@ -293,7 +293,7 @@ func TestMoveQueueAdmissionReleasesGenerationWithDiscard(t *testing.T) {
 	record := session("queue-boundary", "project")
 	dtOK(t, saveNewSessionTo(path, &record, nil, false, false))
 	connection := moveTestOpen(t, path)
-	dtMust(connection.Exec("INSERT INTO session_suspend_generations(session_id, generation) VALUES (?1, 1)", record.ID))
+	dtMust(connection.Exec("INSERT INTO session_suspend_generations(session_id, generation) VALUES ($1, 1)", record.ID))
 	queued := core.MaterializedQueuedPrompt{
 		CommandID:       "queued",
 		Kind:            core.QueuedCommandKindPrompt{},
@@ -313,7 +313,7 @@ func TestMoveQueueAdmissionReleasesGenerationWithDiscard(t *testing.T) {
 	dtOK(t, err)
 	dtEqual(t, len(remaining), 0)
 	var exists bool
-	dtOK(t, connection.QueryRow("SELECT EXISTS(SELECT 1 FROM session_suspend_generations WHERE session_id=?1)", record.ID).Scan(&exists))
+	dtOK(t, connection.QueryRow("SELECT EXISTS(SELECT 1 FROM session_suspend_generations WHERE session_id=$1)", record.ID).Scan(&exists))
 	dtTrue(t, !exists)
 	saved := moveTestLoad(t, connection, record.ID)
 	if saved == nil {
@@ -362,7 +362,7 @@ func TestSchemaPreservesLegacyMoveOrchestratorChoices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := connection.Exec("INSERT INTO session_moves(session_id, operation_id, operation_json) VALUES (?1, ?2, ?3)",
+	if _, err := connection.Exec("INSERT INTO session_moves(session_id, operation_id, operation_json) VALUES ($1, $2, $3)",
 		source.ID, operation.OperationID, string(text)); err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +391,7 @@ func TestSchemaPreservesLegacyMoveOrchestratorChoices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := connection.Exec("UPDATE session_moves SET operation_json=?2 WHERE session_id=?1", source.ID, string(text)); err != nil {
+	if _, err := connection.Exec("UPDATE session_moves SET operation_json=$2 WHERE session_id=$1", source.ID, string(text)); err != nil {
 		t.Fatal(err)
 	}
 	withoutSnapshot := moveTestLoad(t, connection, source.ID)
@@ -416,7 +416,7 @@ func TestMigrationPreconditionsCarryTerminalMovesAndBlockActiveOrOwnedMoves(t *t
 		schemaTestMust(t, err)
 		return string(encoded)
 	}
-	schemaTestExec(t, connection, "INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES (?1,?2,?3)",
+	schemaTestExec(t, connection, "INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES ($1,$2,$3)",
 		source.ID, intent.OperationID, encode(intent))
 	inspect := func() MigrationPreconditions {
 		t.Helper()
@@ -426,7 +426,7 @@ func TestMigrationPreconditionsCarryTerminalMovesAndBlockActiveOrOwnedMoves(t *t
 	}
 	update := func(text string) {
 		t.Helper()
-		schemaTestExec(t, connection, "UPDATE session_moves SET operation_json=?1", text)
+		schemaTestExec(t, connection, "UPDATE session_moves SET operation_json=$1", text)
 	}
 	carried := inspect()
 	if carried.CarriedMoves != 1 || len(carried.Blockers) != 0 {
@@ -605,10 +605,10 @@ func TestMoveDestinationFencePurgesOnlySourceAndHistoricalClosedBorrowers(t *tes
 	intent.Phase = core.MovePhaseDestinationOwns
 	intent.DestinationTarget = parent.Target
 	intent.QueueAdmissionStarted = true
-	connection := dtMust(open(DatabasePath()))
+	connection := dtMust(openWritable(DatabasePath()))
 	defer connection.Close()
-	dtMust(connection.Exec(`CREATE TRIGGER reject_purge BEFORE DELETE ON sessions
-            WHEN OLD.session_id='source' BEGIN SELECT RAISE(ABORT, 'injected purge failure'); END;`))
+	dtMust(connection.Exec(`CREATE FUNCTION reject_purge() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected purge failure'; END $$;
+CREATE TRIGGER reject_purge BEFORE DELETE ON sessions FOR EACH ROW WHEN (OLD.session_id='source') EXECUTE FUNCTION reject_purge()`))
 	err := CommitMoveDestinationOwns(&intent, &parent)
 	if err == nil || !strings.Contains(err.Error(), "injected purge failure") {
 		t.Fatalf("commit error = %v", err)
@@ -618,7 +618,7 @@ func TestMoveDestinationFencePurgesOnlySourceAndHistoricalClosedBorrowers(t *tes
 		t.Fatal("a failed purge must keep every borrower")
 	}
 
-	dtMust(connection.Exec("DROP TRIGGER reject_purge"))
+	dtMust(connection.Exec("DROP TRIGGER reject_purge ON sessions"))
 	dtOK(t, CommitMoveDestinationOwns(&intent, &parent))
 	dtEqual(t, dtMust(LoadMoveOperation("parent")).Phase, core.MovePhaseDestinationOwns)
 	for _, id := range []string{"old", "nested", "source"} {
@@ -651,7 +651,7 @@ func TestInPlaceMoveOutcomeDoesNotFailACloseOwnedRow(t *testing.T) {
 	intent.Phase = core.MovePhaseCancelled
 	intent.CancellationRequested = true
 	moveTestSave(t, connection, &intent)
-	if _, err := connection.Exec("UPDATE session_moves SET close_requested_operation_id=operation_id WHERE session_id=?1", record.ID); err != nil {
+	if _, err := connection.Exec("UPDATE session_moves SET close_requested_operation_id=operation_id WHERE session_id=$1", record.ID); err != nil {
 		t.Fatal(err)
 	}
 	failure := "failure"
@@ -673,7 +673,7 @@ func TestInPlaceMoveOutcomeDoesNotFailACloseOwnedRow(t *testing.T) {
 	if state := stateOf(); state != core.SessionStateClosing {
 		t.Fatalf("state %s", state)
 	}
-	if _, err := connection.Exec("UPDATE session_moves SET close_requested_operation_id=NULL WHERE session_id=?1", record.ID); err != nil {
+	if _, err := connection.Exec("UPDATE session_moves SET close_requested_operation_id=NULL WHERE session_id=$1", record.ID); err != nil {
 		t.Fatal(err)
 	}
 	failed, err = saveMoveOutcomeWith(connection, &intent, &failure, &core.KindedSessionFailure{Kind: core.SessionFailureMove, Text: failure}, true)
@@ -723,16 +723,16 @@ func TestInPlaceMoveOutcomeRequiresDurableCloseAuthority(t *testing.T) {
 		moveTestSave(t, connection, &intent)
 		switch test.marker {
 		case 1:
-			if _, err := connection.Exec("UPDATE session_moves SET close_requested_operation_id=operation_id WHERE session_id=?1", record.ID); err != nil {
+			if _, err := connection.Exec("UPDATE session_moves SET close_requested_operation_id=operation_id WHERE session_id=$1", record.ID); err != nil {
 				t.Fatal(err)
 			}
 		case 2:
-			if _, err := connection.Exec("UPDATE session_moves SET close_requested_operation_id='stale-operation' WHERE session_id=?1", record.ID); err != nil {
+			if _, err := connection.Exec("UPDATE session_moves SET close_requested_operation_id='stale-operation' WHERE session_id=$1", record.ID); err != nil {
 				t.Fatal(err)
 			}
 		}
 		if test.consent {
-			if _, err := connection.Exec("UPDATE sessions SET closing_consent='{}' WHERE session_id=?1", record.ID); err != nil {
+			if _, err := connection.Exec("UPDATE sessions SET closing_consent='{}' WHERE session_id=$1", record.ID); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -746,7 +746,7 @@ func TestInPlaceMoveOutcomeRequiresDurableCloseAuthority(t *testing.T) {
 		}
 		var state string
 		var savedConsent *string
-		if err := connection.QueryRow("SELECT state, closing_consent FROM sessions WHERE session_id=?1", record.ID).Scan(&state, &savedConsent); err != nil {
+		if err := connection.QueryRow("SELECT state, closing_consent FROM sessions WHERE session_id=$1", record.ID).Scan(&state, &savedConsent); err != nil {
 			t.Fatal(err)
 		}
 		wantState := "closing"
@@ -774,13 +774,13 @@ func TestMoveOutcomeCommitsTheMessageWithTheResultAndRollsBackBothOnFailure(t *t
 	record.DraftInput = "a concurrent draft"
 	moveTestSaveSession(t, path, &record)
 	connection := moveTestOpen(t, path)
-	if _, err := connection.Exec("UPDATE sessions SET close_kind='close' WHERE session_id=?1", record.ID); err != nil {
+	if _, err := connection.Exec("UPDATE sessions SET close_kind='close' WHERE session_id=$1", record.ID); err != nil {
 		t.Fatal(err)
 	}
 	intent := moveTestOperation(&record)
 	moveTestSave(t, connection, &intent)
-	if _, err := connection.Exec(`CREATE TRIGGER refuse_move_message BEFORE UPDATE OF last_error ON sessions
-             BEGIN SELECT RAISE(ABORT, 'message write failed'); END;`); err != nil {
+	if _, err := connection.Exec(`CREATE FUNCTION refuse_move_message() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'message write failed'; END $$;
+CREATE TRIGGER refuse_move_message BEFORE UPDATE OF last_error ON sessions FOR EACH ROW EXECUTE FUNCTION refuse_move_message()`); err != nil {
 		t.Fatal(err)
 	}
 	intent.Phase = core.MovePhaseFailed
@@ -799,14 +799,14 @@ func TestMoveOutcomeCommitsTheMessageWithTheResultAndRollsBackBothOnFailure(t *t
 	if stored := failedWrite.Sessions.Index(record.ID); stored.LastError != nil || stored.State != core.SessionStateClosing {
 		t.Fatalf("session after the failed outcome = %v, %s", stored.LastError, stored.State)
 	}
-	if _, err := connection.Exec("DROP TRIGGER refuse_move_message"); err != nil {
+	if _, err := connection.Exec("DROP TRIGGER refuse_move_message ON sessions"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := saveMoveOutcomeWith(connection, &intent, &message, &core.KindedSessionFailure{Kind: core.SessionFailureMove, Text: message}, true); err != nil {
 		t.Fatal(err)
 	}
 	var closeKind *string
-	if err := connection.QueryRow("SELECT close_kind FROM sessions WHERE session_id=?1", record.ID).Scan(&closeKind); err != nil {
+	if err := connection.QueryRow("SELECT close_kind FROM sessions WHERE session_id=$1", record.ID).Scan(&closeKind); err != nil {
 		t.Fatal(err)
 	}
 	if closeKind != nil {
@@ -952,7 +952,7 @@ func TestMoveBoundariesSurviveDatabaseReopenAndRetainTheSourceLocator(t *testing
 		if phase == core.MovePhaseCompleted {
 			intent.QueueAdmissionFinished = true
 		}
-		connection, err := open(path)
+		connection, err := openWritable(path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1033,7 +1033,7 @@ func TestInPlaceIntentRoundTripsAndALegacyRowWithoutItReadsAsAFreshEnvironment(t
 	intent.QuotaContinuation = &continuation
 	moveTestSave(t, connection, &intent)
 	var stored string
-	if err := connection.QueryRow("SELECT operation_json FROM session_moves WHERE session_id=?1", record.ID).Scan(&stored); err != nil {
+	if err := connection.QueryRow("SELECT operation_json FROM session_moves WHERE session_id=$1", record.ID).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(stored, `"in_place":true`) {
@@ -1078,7 +1078,7 @@ func TestInPlaceIntentRoundTripsAndALegacyRowWithoutItReadsAsAFreshEnvironment(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := connection.Exec("UPDATE session_moves SET operation_json=?2 WHERE session_id=?1", record.ID, string(newerText)); err != nil {
+	if _, err := connection.Exec("UPDATE session_moves SET operation_json=$2 WHERE session_id=$1", record.ID, string(newerText)); err != nil {
 		t.Fatal(err)
 	}
 	if moveTestLoad(t, connection, record.ID) != nil {
@@ -1092,7 +1092,7 @@ func TestInPlaceIntentRoundTripsAndALegacyRowWithoutItReadsAsAFreshEnvironment(t
 	// full fresh-environment move it was.
 	result, err := connection.Exec(`UPDATE session_moves
                  SET operation_json = replace(operation_json, '"in_place":true,', '')
-                 WHERE session_id = ?1`, record.ID)
+                 WHERE session_id = $1`, record.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1159,7 +1159,7 @@ func TestReapingDeletesAFinishedMoveOnlyOnceItsCheckpointArchiveIsGone(t *testin
 	for _, c := range cases {
 		record := session(c.sessionID, "project")
 		moveTestSaveSession(t, path, &record)
-		connection, err := open(path)
+		connection, err := openWritable(path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1280,7 +1280,7 @@ func TestDestinationRecordInstallKeepsDraftsAndTitlesEditedDuringMove(t *testing
 	connection := moveTestOpen(t, path)
 	operation := moveTestOperation(&stale)
 	moveTestSave(t, connection, &operation)
-	if _, err := connection.Exec("UPDATE sessions SET draft_input='keep this draft', session_title_override='new title' WHERE session_id=?1", stale.ID); err != nil {
+	if _, err := connection.Exec("UPDATE sessions SET draft_input='keep this draft', session_title_override='new title' WHERE session_id=$1", stale.ID); err != nil {
 		t.Fatal(err)
 	}
 	stale.LastProfile = "destination"

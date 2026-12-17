@@ -17,7 +17,7 @@ func TestProjectHistoryTreatsATrailingSlashAsTheCatalogCheckoutRoot(t *testing.T
 	connection := dtOpen(t, path)
 	identity := dtMust(databaseMarshalJSON(core.RepositoryIdentityGithub{Owner: "acme", Repository: "app"}))
 	dtExec(t, connection, `INSERT INTO project_locations(host,directory,checkout_root,repository_root,identity_json,seen_at)
-        VALUES('local',?1,?1,?1,?2,'now')`, pathToBlob("/work/proj"), string(identity))
+        VALUES('local',$1,$1,$1,$2,'now')`, pathToBlob("/work/proj"), string(identity))
 	history := dtMust(readMountHistory(connection))
 	if got := history["project:local"]; !slices.Equal(got, []string{"/work/proj/"}) {
 		t.Fatalf("project history = %q, want the one remembered directory", got)

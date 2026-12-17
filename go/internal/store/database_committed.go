@@ -2,9 +2,9 @@
 
 // The writer publishes immutable records before acknowledging an operation.
 //
-// Connection-local triggers collect affected keys, including cascading
-// deletes and writes made through another connection on the writer's
-// goroutine. Keys are hints, never commit receipts: before a transaction
+// The store's triggers collect affected keys, including cascading deletes and
+// writes made through another connection on the writer's goroutine. Keys are
+// hints, never commit receipts: before a transaction
 // commits we read the changed rows through it, refuse the commit if they do
 // not make a valid state, and publish only actual differences once the
 // operation returns. A rolled-back transaction therefore cannot publish a
@@ -14,25 +14,21 @@ package store
 
 import (
 	"database/sql"
-	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
 
-	"modernc.org/sqlite"
-
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// writerOperation is one accepted writer job: the (kind, key) pairs its
-// writes touched in the store at path, and what the job will publish.
+// writerOperation is one accepted writer job on the store at path: the
+// (kind, key) pairs its writes touched, and what the job will publish.
 //
 // Each transaction of the job computes the next publication from its own
 // uncommitted view of the store, so the state that is checked, the state
@@ -44,320 +40,94 @@ type writerOperation struct {
 	path         string
 	sessionsRoot string
 	previous     *CommittedState
-	// keys and unchecked are guarded by pending. unchecked holds the
-	// connections whose open transaction changed a published record since it
-	// was last checked.
-	keys      map[[2]string]struct{}
-	unchecked map[int64]struct{}
-	// committing covers one transaction's check, its commit and next, so two
-	// connections cannot record their results out of commit order. The
-	// holder already has SQLite's write lock.
+	// committing covers one transaction's check, its commit and what they
+	// leave here, so two connections cannot record their results out of
+	// commit order. The holder already holds the store's write lock.
 	committing sync.Mutex
+	keys       map[[2]string]struct{}
 	// next is what the job's commits so far publish, nil for no change.
 	next  *CommittedState
 	wakes committedMailboxWakes
 }
 
-// pending is Rust's thread-local PENDING. A writer runs one job at a time for
-// its store, so the job in progress is kept per store path.
+// pending is the writer job in progress on each store, by path. A writer runs
+// one job at a time for its store. A transaction that a connection to the same
+// store begins meanwhile belongs to that job.
 var pending = struct {
 	sync.Mutex
 	byPath map[string]*writerOperation
 }{byPath: map[string]*writerOperation{}}
 
-// changedRecordFunction is the SQL function the observer triggers call.
-//
-// Rust registers mj_changed_record(kind, key) on each connection as a
-// closure over that connection's store path. modernc.org/sqlite registers
-// functions for every connection the driver opens, so the Go function takes
-// the connection as a leading argument: each connection's temporary triggers
-// pass the number observeConnection gave it. The triggers and the function
-// exist only on the connection, never in the durable schema.
-const changedRecordFunction = "mj_changed_record"
-
-func init() {
-	sqlite.MustRegisterScalarFunction(changedRecordFunction, 3, changedRecord)
-}
-
-// observedConnection is what the triggers and hooks of one connection know
-// about it.
-type observedConnection struct {
-	id   int64
-	path string
-	// outside is set while a lone statement runs that began when no writer
-	// job was in progress. It belongs to no job, also when one starts while
-	// the statement waits for the write lock. Guarded by pending.
-	outside bool
-}
-
-// observedConnections finds a connection by the number its triggers pass. An
-// entry goes away with its connection.
-var observedConnections = struct {
-	sync.Mutex
-	last int64
-	byID map[int64]*observedConnection
-}{byID: map[int64]*observedConnection{}}
-
-// operation is the writer job the connection's writes belong to, nil outside
-// one. The caller holds pending.
-func (o *observedConnection) operation() *writerOperation {
-	if o.outside {
-		return nil
-	}
-	return pending.byPath[o.path]
-}
-
-// beginOutsideJobs decides, once for a lone statement, whether it belongs to
-// a writer job. It reports true when it does not; endOutsideJobs then ends
-// the statement.
-func (o *observedConnection) beginOutsideJobs() bool {
+// writerOperation is the job a transaction that begins now belongs to.
+func (c *Connection) writerOperation() *writerOperation {
 	pending.Lock()
 	defer pending.Unlock()
-	o.outside = o.operation() == nil
-	return o.outside
+	return pending.byPath[c.database.location]
 }
 
-func (o *observedConnection) endOutsideJobs() {
-	pending.Lock()
-	defer pending.Unlock()
-	o.outside = false
-}
-
-// changedRecord records one changed (kind, key) for the job in progress on
-// the store its trigger observes; outside a job it does nothing.
-func changedRecord(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-	id, ok := args[0].(int64)
-	if !ok {
-		return nil, fmt.Errorf("%s: invalid connection argument %T", changedRecordFunction, args[0])
-	}
-	kind, err := changedRecordText(args[1])
-	if err != nil {
-		return nil, err
-	}
-	key, err := changedRecordText(args[2])
-	if err != nil {
-		return nil, err
-	}
-	observedConnections.Lock()
-	observed := observedConnections.byID[id]
-	observedConnections.Unlock()
-	if observed == nil {
-		return int64(0), nil
-	}
-	pending.Lock()
-	defer pending.Unlock()
-	if operation := observed.operation(); operation != nil {
-		operation.keys[[2]string{kind, key}] = struct{}{}
-		operation.unchecked[id] = struct{}{}
-	}
-	return int64(0), nil
-}
-
-// changedRecordText is rusqlite's String conversion of a function argument.
-func changedRecordText(value driver.Value) (string, error) {
-	switch value := value.(type) {
-	case string:
-		return value, nil
-	case []byte:
-		return string(value), nil
-	case nil:
-		return "", errors.New("Invalid column type Null")
-	case int64:
-		return "", errors.New("Invalid column type Integer")
-	case float64:
-		return "", errors.New("Invalid column type Real")
-	}
-	return "", fmt.Errorf("Invalid column type %T", value)
-}
-
-// observedTables are the tables whose changes publish a record: table,
-// record kind, and the column holding the record key.
-var observedTables = [][3]string{
-	{"sessions", "session", "session_id"},
-	{"session_contexts", "session", "session_id"},
-	{"session_targets", "session", "session_id"},
-	{"session_mounts", "session", "session_id"},
-	{"session_mount_access", "session", "session_id"},
-	{"session_checkpoints", "session", "session_id"},
-	{"session_mirrors", "session", "session_id"},
-	{"session_suspend_generations", "session", "session_id"},
-	{"environment_bindings", "environment_owner", "session_id"},
-	{"environments", "environment", "owner_session_id"},
-	{"subagent_sessions", "relation", "child_session_id"},
-	{"subagent_preference", "preference", "profile_id"},
-	{"operator_away", "operator_away", "singleton"},
-	{"mount_history", "mount_history", "host"},
-	{"project_locations", "mount_history", "host"},
-	{"host_container_sizes", "container_size", "host"},
-	{"session_moves", "move", "session_id"},
-	{"native_agents", "native_agent", "owner"},
-	{"startup_steps", "startup", "session_id"},
-	{"subagent_handbacks", "report", "child_session_id"},
-	{"materialized_sessions", "turn", "session_id"},
-	{"materialized_queued_prompts", "turn", "session_id"},
-	{"api_events", "turn", "session_id"},
-}
-
-// observeConnection gives every writable connection the same observer. The
-// collector is active only inside an accepted writer job and only for that
-// job's database path.
-func observeConnection(connection *Connection, path string) error {
-	observedConnections.Lock()
-	observedConnections.last++
-	observed := &observedConnection{id: observedConnections.last, path: path}
-	observedConnections.byID[observed.id] = observed
-	observedConnections.Unlock()
-	runtime.AddCleanup(connection, func(id int64) {
-		observedConnections.Lock()
-		delete(observedConnections.byID, id)
-		observedConnections.Unlock()
-	}, observed.id)
-	for _, entry := range observedTables {
-		table, kind, column := entry[0], entry[1], entry[2]
-		// Observe tables that exist; opening a connection must not depend
-		// on an unrelated optional table. Its own read/write still reports
-		// damage.
-		var exists bool
-		if err := connection.QueryRow(
-			"SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=?1)",
-			table,
-		).Scan(&exists); err != nil {
-			return err
-		}
-		if !exists {
-			continue
-		}
-		for _, trigger := range []struct {
-			event      string
-			references []string
-		}{
-			{"INSERT", []string{"NEW"}},
-			{"DELETE", []string{"OLD"}},
-			{"UPDATE", []string{"OLD", "NEW"}},
-		} {
-			// A projection page can resolve a form and raise an identical
-			// form before committing, leaving the pending JSON unchanged.
-			if table == "api_events" && trigger.event != "INSERT" {
-				continue
-			}
-			var calls strings.Builder
-			for _, reference := range trigger.references {
-				var key string
-				switch {
-				case table == "project_locations":
-					key = fmt.Sprintf("'project:' || CAST(%s.host AS TEXT)", reference)
-				case kind == "native_agent":
-					key = fmt.Sprintf("json_array(%s.owner, %s.child)", reference, reference)
-				default:
-					key = fmt.Sprintf("CAST(%s.%s AS TEXT)", reference, column)
-				}
-				fmt.Fprintf(&calls, "SELECT %s(%d, '%s', %s);", changedRecordFunction, observed.id, kind, key)
-			}
-			condition := ""
-			switch {
-			case table == "api_events":
-				condition = " WHEN json_extract(NEW.body, '$.type') IN ('input_required', 'input_resolved')"
-			case table == "materialized_sessions" && trigger.event == "UPDATE":
-				condition = ` WHEN OLD.session_id IS NOT NEW.session_id
-                   OR OLD.execution_state IS NOT NEW.execution_state
-                   OR OLD.running_started_at_ms IS NOT NEW.running_started_at_ms
-                   OR OLD.active_turn_json IS NOT NEW.active_turn_json
-                   OR OLD.last_turn_outcome_json IS NOT NEW.last_turn_outcome_json
-                   OR OLD.last_command_result_json IS NOT NEW.last_command_result_json
-                   OR OLD.pending_elicitations_json IS NOT NEW.pending_elicitations_json`
-			}
-			if _, err := connection.Exec(fmt.Sprintf(
-				"CREATE TEMP TRIGGER mj_observe_%s_%s AFTER %s ON main.%s%s\n                 BEGIN %s END;",
-				table, trigger.event, trigger.event, table, condition, calls.String(),
-			)); err != nil {
-				return err
-			}
-		}
-	}
-	if err := connection.Raw(observed.hook); err != nil {
-		return err
-	}
-	connection.observed = observed
-	return nil
-}
-
-// hook makes SQLite itself refuse a commit that skipped the check, such as a
-// write run through Query outside a transaction. The hooks cannot check the
-// change themselves: SQLite forbids a commit hook to use its connection.
-func (o *observedConnection) hook(driverConn any) error {
-	hooks, ok := driverConn.(sqlite.HookRegisterer)
-	if !ok {
-		return fmt.Errorf("the SQLite driver connection %T has no commit hook", driverConn)
-	}
-	hooks.RegisterCommitHook(func() int32 {
-		pending.Lock()
-		operation := o.operation()
-		refused := false
-		if operation != nil {
-			_, refused = operation.unchecked[o.id]
-		}
-		pending.Unlock()
-		if !refused {
-			return 0
-		}
-		slog.Error("a database write tried to commit without its state check; it was rolled back", "operation", operation.label)
-		return 1
-	})
-	hooks.RegisterRollbackHook(func() {
-		pending.Lock()
-		defer pending.Unlock()
-		if operation := o.operation(); operation != nil {
-			delete(operation.unchecked, o.id)
-		}
-	})
-	return nil
-}
-
-// operationToCheck is the writer job transaction belongs to, nil when the
-// commit has nothing to check. Once a job has changed a published record,
-// every later transaction that holds the write lock is checked too: part of a
-// record can come from a table that has no trigger of its own.
-func (c *Connection) operationToCheck(transaction *Transaction) *writerOperation {
-	if c.observed == nil {
-		return nil
-	}
-	pending.Lock()
-	defer pending.Unlock()
-	operation := c.observed.operation()
-	if operation == nil || len(operation.keys) == 0 {
-		return nil
-	}
-	if _, unchecked := operation.unchecked[c.observed.id]; !unchecked && !transaction.immediate {
-		return nil
-	}
-	return operation
+// changedRecords is what the transaction has changed so far, which the
+// store's triggers collected (captureChanges).
+func changedRecords(transaction *Transaction) ([][2]string, error) {
+	return valuesQueryMap(transaction, "SELECT kind, key FROM pg_temp.mj_changed", nil,
+		func(rows *sql.Rows) (record [2]string, err error) {
+			err = rows.Scan(&record[0], &record[1])
+			return record, err
+		})
 }
 
 // commitChecked commits transaction once the state it leaves is known to be
-// valid, and keeps that state for the job's publication.
+// valid, keeps that state for the job's publication, and records in the same
+// transaction what changed, for whoever else follows this store.
 func (c *Connection) commitChecked(transaction *Transaction) error {
-	operation := c.operationToCheck(transaction)
-	if operation == nil {
+	if transaction.snapshot {
 		return transaction.Tx.Commit()
 	}
-	operation.committing.Lock()
-	defer operation.committing.Unlock()
-	next, wakes, err := operation.prepare(transaction)
-	if err != nil {
-		// Some callers drop the error of a best-effort write.
-		slog.Error("a database write was refused and rolled back", "operation", operation.label, "error", err)
-		return errors.Join(
-			fmt.Errorf("database refused %s and rolled its change back: %w", operation.label, err),
-			transaction.Tx.Rollback(),
-		)
+	fail := func(err error) error {
+		return errors.Join(err, transaction.Tx.Rollback())
 	}
-	pending.Lock()
-	delete(operation.unchecked, c.observed.id)
-	pending.Unlock()
+	changed, err := changedRecords(transaction)
+	if err != nil {
+		return fail(fmt.Errorf("read what the transaction changed: %w", err))
+	}
+	operation := transaction.operation
+	if operation != nil {
+		operation.committing.Lock()
+		defer operation.committing.Unlock()
+	}
+	// Once a job has changed a published record, every later transaction of
+	// it is checked too: part of a record can come from a table that has no
+	// trigger of its own.
+	var next *CommittedState
+	var wakes committedMailboxWakes
+	checked := operation != nil && len(operation.keys)+len(changed) > 0
+	if checked {
+		keys := maps.Clone(operation.keys)
+		for _, record := range changed {
+			keys[record] = struct{}{}
+		}
+		next, wakes, err = operation.prepare(transaction, keys)
+		if err != nil {
+			// Some callers drop the error of a best-effort write.
+			slog.Error("a database write was refused and rolled back", "operation", operation.label, "error", err)
+			return fail(fmt.Errorf("database refused %s and rolled its change back: %w", operation.label, err))
+		}
+	}
+	if len(changed) > 0 {
+		if _, err := transaction.Exec(`INSERT INTO mj_change_outbox(kind, key)
+			SELECT kind, key FROM pg_temp.mj_changed ORDER BY kind, key;
+			SET LOCAL mj.checked = on`); err != nil {
+			return fail(fmt.Errorf("record what the transaction changed: %w", err))
+		}
+	}
 	if err := transaction.Tx.Commit(); err != nil {
 		return err
 	}
-	operation.next, operation.wakes = next, wakes
+	if checked {
+		for _, record := range changed {
+			operation.keys[record] = struct{}{}
+		}
+		operation.next, operation.wakes = next, wakes
+	}
 	return nil
 }
 
@@ -373,7 +143,6 @@ func beginOperation(label, path string, previous *CommittedState) *writerOperati
 		sessionsRoot: sessionsRootFor(path),
 		previous:     previous,
 		keys:         map[[2]string]struct{}{},
-		unchecked:    map[int64]struct{}{},
 	}
 	pending.byPath[path] = operation
 	return operation
@@ -385,7 +154,7 @@ func (o *writerOperation) finish(connection *Connection) (*CommittedState, commi
 	pending.Lock()
 	delete(pending.byPath, o.path)
 	pending.Unlock()
-	if !connection.isAutocommit() {
+	if connection.open != nil {
 		return nil, committedMailboxWakes{}, errors.New("writer job left a transaction open")
 	}
 	o.committing.Lock()
@@ -508,9 +277,9 @@ func committedTurnRead(connection Queryer, id string, previous *CommittedTurn) (
 		}
 	}
 	requests, err := committedStrings(connection,
-		`SELECT json_extract(request.value, '$.id')
-             FROM materialized_sessions AS session, json_each(session.pending_elicitations_json) AS request
-             WHERE session.session_id = ?1`, id)
+		`SELECT request.value->>'id'
+             FROM materialized_sessions AS session, mj_elements(mj_json(session.pending_elicitations_json)) AS request(value)
+             WHERE session.session_id = $1`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -520,14 +289,14 @@ func committedTurnRead(connection Queryer, id string, previous *CommittedTurn) (
 		// request, later body updates preserve when it was raised.
 		var raised int64
 		err := connection.QueryRow(`SELECT recorded_at_ms FROM api_events
-                     WHERE session_id = ?1
-                       AND json_extract(body, '$.type') = 'input_required'
-                       AND json_extract(body, '$.data.request.id') = ?2
+                     WHERE session_id = $1
+                       AND (mj_json(body)->>'type') = 'input_required'
+                       AND (mj_json(body)#>>'{data,request,id}') = $2
                        AND seq > COALESCE((
                            SELECT MAX(seq) FROM api_events
-                           WHERE session_id = ?1
-                             AND json_extract(body, '$.type') = 'input_resolved'
-                             AND json_extract(body, '$.data.elicitation_id') = ?2
+                           WHERE session_id = $1
+                             AND (mj_json(body)->>'type') = 'input_resolved'
+                             AND (mj_json(body)#>>'{data,elicitation_id}') = $2
                        ), 0)
                      ORDER BY seq LIMIT 1`, id, request).Scan(&raised)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -601,7 +370,7 @@ func refreshRuntimeRecords[T any](
 // committedStateBootstrap is CommittedState::bootstrap: every published
 // record, read from one snapshot when the writer starts.
 func committedStateBootstrap(connection *Connection, sessionsRoot string) (*CommittedState, error) {
-	transaction, err := connection.BeginWith(TransactionDeferred)
+	transaction, err := connection.BeginSnapshot()
 	if err != nil {
 		return nil, err
 	}
@@ -722,15 +491,13 @@ func (w *committedMailboxWakes) emit() {
 // prepare reads every record the job has changed, as transaction would commit
 // it, and returns the state to publish: nil when nothing published changed.
 // The writer owns the sole write lane, so no later job can overtake it.
-func (o *writerOperation) prepare(transaction *Transaction) (*CommittedState, committedMailboxWakes, error) {
-	pending.Lock()
-	keys := slices.SortedFunc(maps.Keys(o.keys), func(a, b [2]string) int {
+func (o *writerOperation) prepare(transaction *Transaction, changed map[[2]string]struct{}) (*CommittedState, committedMailboxWakes, error) {
+	keys := slices.SortedFunc(maps.Keys(changed), func(a, b [2]string) int {
 		if order := strings.Compare(a[0], b[0]); order != 0 {
 			return order
 		}
 		return strings.Compare(a[1], b[1])
 	})
-	pending.Unlock()
 	var wakes committedMailboxWakes
 	next, err := changedCommittedState(transaction, o.previous, keys, o.sessionsRoot, &wakes)
 	return next, wakes, err
@@ -756,7 +523,7 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 	relations := map[string]struct{}{}
 	addChildren := func(parent string) error {
 		children, err := committedStrings(transaction,
-			"SELECT child_session_id FROM subagent_sessions WHERE parent_session_id=?1", parent)
+			"SELECT child_session_id FROM subagent_sessions WHERE parent_session_id=$1", parent)
 		for _, child := range children {
 			relations[child] = struct{}{}
 		}
@@ -802,7 +569,7 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 			owner, child := pair[0], pair[1]
 			var body *string
 			err := transaction.QueryRow(
-				"SELECT body FROM native_agents WHERE owner=?1 AND child=?2 AND staging=0",
+				"SELECT body FROM native_agents WHERE owner=$1 AND child=$2 AND staging=0",
 				owner, child,
 			).Scan(&body)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -843,7 +610,7 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 			}
 		case "session":
 			var storedKind *string
-			if _, err := valuesOptional(transaction.QueryRow("SELECT close_kind FROM sessions WHERE session_id=?1", key).Scan(&storedKind)); err != nil {
+			if _, err := valuesOptional(transaction.QueryRow("SELECT close_kind FROM sessions WHERE session_id=$1", key).Scan(&storedKind)); err != nil {
 				return nil, err
 			}
 			var closeKind *core.CloseKind
@@ -913,7 +680,7 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 			// Re-evaluate only its indexed relationships, not all history.
 			if membershipChanged {
 				children, err := committedStrings(transaction, `SELECT child_session_id FROM subagent_sessions
-                         WHERE parent_session_id=?1 OR child_session_id=?1`, key)
+                         WHERE parent_session_id=$1 OR child_session_id=$1`, key)
 				if err != nil {
 					return nil, err
 				}
@@ -957,7 +724,7 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 			}
 		case "preference":
 			var text *string
-			err := transaction.QueryRow("SELECT policy FROM subagent_preference WHERE profile_id=?1", key).Scan(&text)
+			err := transaction.QueryRow("SELECT policy FROM subagent_preference WHERE profile_id=$1", key).Scan(&text)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return nil, err
 			}
@@ -1013,7 +780,7 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 		case "container_size":
 			var cpus, memoryBytes int64
 			var size *core.HostContainerSize
-			err := transaction.QueryRow("SELECT cpus, memory_bytes FROM host_container_sizes WHERE host=?1", key).
+			err := transaction.QueryRow("SELECT cpus, memory_bytes FROM host_container_sizes WHERE host=$1", key).
 				Scan(&cpus, &memoryBytes)
 			switch {
 			case err == nil:
@@ -1063,7 +830,7 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 	for _, key := range slices.Sorted(maps.Keys(relations)) {
 		var text, category *string
 		err := transaction.QueryRow(`SELECT c.record_json, `+storedSubagentCategorySQL+`
-             FROM subagent_sessions c WHERE c.child_session_id=?1`, key).Scan(&text, &category)
+             FROM subagent_sessions c WHERE c.child_session_id=$1`, key).Scan(&text, &category)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}

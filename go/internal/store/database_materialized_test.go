@@ -14,51 +14,34 @@ import (
 
 func TestTranscriptPageAndOldUnsettledScanUseMetadataIndexes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mj.sqlite3")
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer connection.Close()
 	explain := func(query string, arguments ...any) string {
 		t.Helper()
-		rows, err := connection.Query("EXPLAIN QUERY PLAN "+query, arguments...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		var details []string
-		for rows.Next() {
-			var id, parent, unused any
-			var detail string
-			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
-				t.Fatal(err)
-			}
-			details = append(details, detail)
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatal(err)
-		}
-		return strings.Join(details, "\n")
+		return schemaTestPlan(t, connection, query, arguments...)
 	}
 	page := explain(filteredTranscriptPageSQL(), "session", 0, 10, "[]", 1, 20)
 	if !strings.Contains(page, "materialized_transcript_update_ordinal") {
 		t.Fatal(page)
 	}
-	if strings.Contains(page, "TEMP B-TREE") {
+	if strings.Contains(page, "Sort") {
 		t.Fatal(page)
 	}
 	unsettled := explain(actorUnsettledItemsSQL, "session", 20)
 	if !strings.Contains(unsettled, "materialized_transcript_unsettled") {
 		t.Fatal(unsettled)
 	}
-	if strings.Contains(unsettled, "SCAN") || strings.Contains(unsettled, "TEMP B-TREE") {
+	if strings.Contains(unsettled, "Sort") {
 		t.Fatal(unsettled)
 	}
 	ranges := explain(actorUnsettledTurnsSQL(), "session", 20)
 	if !strings.Contains(ranges, "materialized_transcript_unsettled") {
 		t.Fatal(ranges)
 	}
-	if strings.Contains(ranges, "TEMP B-TREE") {
+	if strings.Contains(ranges, "Sort") {
 		t.Fatal(ranges)
 	}
 }
@@ -144,7 +127,7 @@ func TestLoadToolCallDetailReadsInlineSpillsAndReportsMissingOrCorruptFrames(t *
 // at the generation the projection holds now.
 func applyProjectionPageTest[T any](path string, sessionID string, fill func(*ProjectionPage) (T, error)) (T, error) {
 	var zero T
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return zero, err
 	}
@@ -168,7 +151,7 @@ func applyProjectionPageWithTest[T any](connection *Connection, sessionID string
 
 // applyProjectionEventTest is Rust's apply_projection_event_test.
 func applyProjectionEventTest(path string, sessionID string, ordinal uint64, previous string, digest string, mutation *core.MaterializedSessionMutation) (core.ProjectionApplyOutcome, error) {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return 0, err
 	}
@@ -182,7 +165,7 @@ func applyProjectionEventTest(path string, sessionID string, ordinal uint64, pre
 
 // installLiveSessionBaselineTest is Rust's install_live_session_baseline_test.
 func installLiveSessionBaselineTest(path string, materialized *core.MaterializedSession, baseline *core.LiveSessionBaseline) (bool, error) {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return false, err
 	}
@@ -197,7 +180,7 @@ func installLiveSessionBaselineTest(path string, materialized *core.Materialized
 // repairMaterializedSessionIfCurrentTest is Rust's
 // repair_materialized_session_if_current_test.
 func repairMaterializedSessionIfCurrentTest(path string, materialized *core.MaterializedSession, ordinal uint64, digest string) (bool, error) {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return false, err
 	}
@@ -226,7 +209,7 @@ func TestProjectionRebuildPreservesMoveOwnedQueue(t *testing.T) {
 	if err := replaceMaterializedQueuedPromptsIn(path, "move-queue", []core.MaterializedQueuedPrompt{original}); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,13 +306,13 @@ func TestTurnSelectionIdentitySurvivesProjectionPageReload(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	db, err := open(path)
+	db, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
 	var model, identity string
-	if err := db.QueryRow(`SELECT model, model_identity FROM session_turn_selections WHERE session_id=?1 AND command_id='turn'`, id).Scan(&model, &identity); err != nil {
+	if err := db.QueryRow(`SELECT model, model_identity FROM session_turn_selections WHERE session_id=$1 AND command_id='turn'`, id).Scan(&model, &identity); err != nil {
 		t.Fatal(err)
 	}
 	if model != "opus" || identity != "claude-opus-5-5" {

@@ -28,7 +28,7 @@ func ReadPinnedMemoryKeyWith(connection Queryer, sessionID string) (*string, err
 
 func readPinnedMemoryKeyWith(connection Queryer, sessionID string) (*string, error) {
 	var key string
-	err := connection.QueryRow("SELECT memory_key FROM session_memory_keys WHERE session_id = ?1", sessionID).Scan(&key)
+	err := connection.QueryRow("SELECT memory_key FROM session_memory_keys WHERE session_id = $1", sessionID).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -45,7 +45,7 @@ func PinSessionMemoryKeyWith(connection Queryer, sessionID, memoryKey string) er
 }
 
 func pinSessionMemoryKeyWith(connection Queryer, sessionID, memoryKey string) error {
-	_, err := connection.Exec(`INSERT INTO session_memory_keys(session_id, memory_key) VALUES (?1, ?2)
+	_, err := connection.Exec(`INSERT INTO session_memory_keys(session_id, memory_key) VALUES ($1, $2)
          ON CONFLICT(session_id) DO UPDATE SET memory_key = excluded.memory_key`, sessionID, memoryKey)
 	return err
 }

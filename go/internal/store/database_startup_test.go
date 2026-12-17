@@ -91,7 +91,7 @@ func TestSettledStepsLeaveTheTableOnceNothingWillReadThem(t *testing.T) {
 
 	// A store upgraded from a build that kept settled rows is pruned at
 	// start.
-	connection, err := open(DatabasePath())
+	connection, err := openWritable(DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}

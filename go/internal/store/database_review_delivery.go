@@ -95,7 +95,7 @@ func DeliverReviewVerdict(sessionID, reviewID string, state *core.TurnReviewStat
 
 func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent, supportsCheckinCard bool, runs []core.ReviewRunRecord) (reviewDeliveryResult, error) {
 	var result reviewDeliveryResult
-	tx, err := conn.BeginWith(TransactionImmediate)
+	tx, err := conn.Begin()
 	if err != nil {
 		return result, err
 	}
@@ -109,7 +109,7 @@ func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, stat
 	result.chains = make(map[string]core.ReviewChainState)
 	for _, event := range events {
 		var existing bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1 AND target_session_id=?2)", event.Key, sessionID).Scan(&existing); err != nil {
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=$1 AND target_session_id=$2)", event.Key, sessionID).Scan(&existing); err != nil {
 			return result, err
 		}
 		if body, ok := event.Body.(core.MailboxEventBodyReviewVerdict); ok {
@@ -133,7 +133,7 @@ func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, stat
 						// A previously queued verdict is immutable. Keep its gate consistent
 						// with the instructions the worker may already have received.
 						var encoded string
-						if err := tx.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key=?1 AND target_session_id=?2", event.Key, sessionID).Scan(&encoded); err != nil {
+						if err := tx.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key=$1 AND target_session_id=$2", event.Key, sessionID).Scan(&encoded); err != nil {
 							return result, err
 						}
 						var prior core.MailboxEvent
@@ -183,7 +183,7 @@ func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, stat
 		armed := chain.IsArmed() || result.chains[run.Root].CheckinTarget != nil
 		if _, err := tx.Exec(`INSERT INTO review_runs(parent_session_id,review_id,root,chain_round,base_commit,head_commit,
  previous_head,current_tree,stacked,changed_files,changed_lines,verdict,complete,checkin_armed,finished_at_ms)
- VALUES (?,?,?,?,?,?,NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),?,?,?,?,?,?)
+ VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,''),NULLIF($8,''),NULLIF($9,''),$10,$11,$12,$13,$14,$15)
  ON CONFLICT(parent_session_id,review_id,root) DO NOTHING`, sessionID, reviewID, run.Root, run.ChainRound,
 			run.BaseCommit, run.HeadCommit, run.PreviousHead, run.CurrentTree, run.Stacked, run.ChangedFiles, run.ChangedLines,
 			run.Verdict, run.Complete, armed, finished); err != nil {
@@ -210,7 +210,7 @@ func CommitSupervisorCheckin(sessionID string, state *core.TurnReviewState) ([]s
 }
 
 func commitSupervisorCheckinWith(conn *Connection, sessionID string, state *core.TurnReviewState) ([]string, error) {
-	tx, err := conn.BeginWith(TransactionImmediate)
+	tx, err := conn.Begin()
 	if err != nil {
 		return nil, err
 	}

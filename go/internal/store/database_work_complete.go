@@ -1,9 +1,6 @@
 package store
 
 import (
-	"errors"
-	"os"
-
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -33,12 +30,7 @@ type WorkCompleteMutation struct {
 }
 
 func LoadWorkCompleteStates() (map[string]WorkCompleteRow, error) {
-	result := make(map[string]WorkCompleteRow)
-	path := DatabasePath()
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return result, nil
-	}
-	conn, err := openReader(path)
+	conn, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +77,7 @@ func ApplyWorkCompleteTransitions(mutations []WorkCompleteMutation) (bool, error
 // as dismissal, so no decision can overwrite a dismissal from an older read.
 func ReconcileWorkComplete(reconcile func(map[string]WorkCompleteRow) ([]WorkCompleteMutation, error)) (bool, error) {
 	return submitDatabaseWrite("work-complete transitions", func(conn *Connection) (bool, error) {
-		tx, err := conn.BeginWith(TransactionImmediate)
+		tx, err := conn.Begin()
 		if err != nil {
 			return false, err
 		}
@@ -102,10 +94,10 @@ func ReconcileWorkComplete(reconcile func(map[string]WorkCompleteRow) ([]WorkCom
 		for _, m := range mutations {
 			var resultResult interface{ RowsAffected() (int64, error) }
 			if m.Delete {
-				resultResult, err = tx.Exec(`DELETE FROM session_work_complete WHERE session_id=?`, m.SessionID)
+				resultResult, err = tx.Exec(`DELETE FROM session_work_complete WHERE session_id=$1`, m.SessionID)
 			} else {
 				r := m.Row
-				resultResult, err = tx.Exec(`INSERT INTO session_work_complete(session_id,state,episode_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET state=excluded.state,episode_id=excluded.episode_id,completed_ordinal=excluded.completed_ordinal,completed_at_ms=excluded.completed_at_ms,idle_since_ms=excluded.idle_since_ms,armed_at_ms=excluded.armed_at_ms,updated_at_ms=excluded.updated_at_ms WHERE (state,episode_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms) IS NOT (excluded.state,excluded.episode_id,excluded.completed_ordinal,excluded.completed_at_ms,excluded.idle_since_ms,excluded.armed_at_ms,excluded.updated_at_ms)`, r.SessionID, r.State, r.EpisodeID, r.CompletedOrdinal, r.CompletedAtMs, r.IdleSinceMs, r.ArmedAtMs, r.UpdatedAtMs)
+				resultResult, err = tx.Exec(`INSERT INTO session_work_complete(session_id,state,episode_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(session_id) DO UPDATE SET state=excluded.state,episode_id=excluded.episode_id,completed_ordinal=excluded.completed_ordinal,completed_at_ms=excluded.completed_at_ms,idle_since_ms=excluded.idle_since_ms,armed_at_ms=excluded.armed_at_ms,updated_at_ms=excluded.updated_at_ms WHERE (session_work_complete.state,session_work_complete.episode_id,session_work_complete.completed_ordinal,session_work_complete.completed_at_ms,session_work_complete.idle_since_ms,session_work_complete.armed_at_ms,session_work_complete.updated_at_ms) IS DISTINCT FROM (excluded.state,excluded.episode_id,excluded.completed_ordinal,excluded.completed_at_ms,excluded.idle_since_ms,excluded.armed_at_ms,excluded.updated_at_ms)`, r.SessionID, r.State, r.EpisodeID, r.CompletedOrdinal, r.CompletedAtMs, r.IdleSinceMs, r.ArmedAtMs, r.UpdatedAtMs)
 			}
 			if err != nil {
 				return false, err
@@ -128,7 +120,7 @@ func ReconcileWorkComplete(reconcile func(map[string]WorkCompleteRow) ([]WorkCom
 
 func DismissWorkComplete(sessionID, episodeID string, nowMs int64) (bool, error) {
 	return submitDatabaseWrite("dismiss work-complete", func(conn *Connection) (bool, error) {
-		result, err := conn.Exec(`UPDATE session_work_complete SET state='dismissed',updated_at_ms=? WHERE session_id=? AND episode_id=? AND state='open'`, nowMs, sessionID, episodeID)
+		result, err := conn.Exec(`UPDATE session_work_complete SET state='dismissed',updated_at_ms=$1 WHERE session_id=$2 AND episode_id=$3 AND state='open'`, nowMs, sessionID, episodeID)
 		if err != nil {
 			return false, err
 		}

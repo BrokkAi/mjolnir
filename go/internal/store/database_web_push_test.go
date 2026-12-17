@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -107,14 +106,14 @@ func pushTestSaveTurnHistory(t *testing.T, db *Connection, sessionID string, tur
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,turn_start_position,body)
-             VALUES(?1,?2,?3,?4,?5)`, sessionID, turn.CommandID, turn.CompletedOrdinal, turn.TurnStartPosition, body); err != nil {
+             VALUES($1,$2,$3,$4,$5)`, sessionID, turn.CommandID, turn.CompletedOrdinal, turn.TurnStartPosition, body); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func pushTestOpen(t *testing.T, path string) *Connection {
 	t.Helper()
-	db, err := open(path)
+	db, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +197,7 @@ func TestAlertIDLessEntryReadsOnlyItsOwnTurn(t *testing.T) {
 
 func TestAlertLocatorSettlesOnceAcrossWorkingRestartAndReclassification(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "push-test.sqlite3")
-	db, err := open(path)
+	db, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +330,7 @@ func pushTestPointer[T any](value T) *T { return &value }
 
 func TestAlertDecisionIsIndependentOfPresenceDevicesAndReusedFormIDs(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "alerts.sqlite3")
-	db, err := open(path)
+	db, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,7 +463,7 @@ func TestPushOrdersOneDeviceTagAcrossRetryAndWorkerUnavailability(t *testing.T) 
 		t.Fatal("availability recovery wakes deferred delivery")
 	}
 	var visible bool
-	if err := db.QueryRow("SELECT visible FROM push_entries WHERE identity=?1", `["form","child","form:1",1]`).Scan(&visible); err != nil {
+	if err := db.QueryRow("SELECT visible FROM push_entries WHERE identity=$1", `["form","child","form:1",1]`).Scan(&visible); err != nil {
 		t.Fatal(err)
 	}
 	if !visible {
@@ -491,183 +490,10 @@ func TestPushOrdersOneDeviceTagAcrossRetryAndWorkerUnavailability(t *testing.T) 
 	}
 }
 
-func TestPushUpgradeLeavesActivityRetriesOutOfDecisionsDelivery(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "push.sqlite3")
-	db := pushTestOpen(t, path)
-	subscription := pushTestSubscription()
-	if err := pushSubscribeWith(db, subscription); err != nil {
-		t.Fatal(err)
-	}
-	runtime := pushTestRuntime(true)
-	pushTestClaim(t, db, &runtime, 0)
-	const proseIdentity = `["completion","s",3]`
-	schemaTestExec(t, db, `ALTER TABLE push_entries DROP COLUMN phone_eligible;
-		ALTER TABLE session_turn_selections DROP COLUMN harness_kind; ALTER TABLE session_turn_selections DROP COLUMN model_identity;
-		UPDATE schema_compatibility SET minimum_compatible_version=193 WHERE singleton=1;
-		DROP TABLE materialized_accepted_commands;
-		DELETE FROM schema_migrations WHERE version>=199;
-		PRAGMA user_version=198;`)
-	_, err := db.Exec(`INSERT INTO push_entries(identity,session,completed_ordinal,visible,baseline,first_seen_at_ms)
-		VALUES(?1,'s',3,1,0,1000);
-		INSERT INTO push_entry_deliveries(endpoint,identity,retry_at) VALUES(?2,?1,10);`, proseIdentity, subscription.Endpoint)
-	schemaTestMust(t, err)
-	schemaTestMust(t, db.Close())
-	forgetVerifiedSchema(path)
-	db = pushTestOpen(t, path)
-	schemaTestIncompatible(t, schemaTestState(t, db).ensureSupportedBy(oraclePoolRevision), minimumCompatibleVersion)
-
-	pushTestShow(&runtime, "s", []core.NotificationStackEntry{pushTestCompletion(3, core.EntryMessageNone{})})
-	runtime.Metadata.NotificationCards.GetMut("s").Form = &wiretypes.CardForm{
-		Source: wiretypes.CardFormSourceElicitation, RaisedAtMs: 2, RequestID: "question", Message: "Choose?",
-	}
-	pushTestShow(&runtime, "native", nil)
-	native := wiretypes.CardFormNative("agent", 1, "request", 2, "Native input")
-	runtime.Metadata.NotificationCards.GetMut("native").Form = &native
-	runtime.DecisionCards.Insert("d1", core.DecisionCard{DecisionID: "d1", SessionID: "decision-session", Headline: "Decide"})
-	runtime.Records.Insert("muted", core.SessionRecord{NotificationsIgnored: true})
-	runtime.DecisionCards.Insert("hidden", core.DecisionCard{DecisionID: "hidden", SessionID: "muted", HiddenInPriority: true})
-	runtime.DecisionCards.Insert("checkin", core.DecisionCard{
-		DecisionID: "checkin", SessionID: "muted", Kind: core.DecisionCardKindReviewCheckin, Headline: "Review check-in",
-	})
-
-	due, next, err := pushReconcileWith(db, &runtime, 2, true)
-	schemaTestMust(t, err)
-	if len(due) != 3 || next != nil {
-		t.Fatalf("Decisions should send immediately, without scheduling an Activity retry: due=%+v next=%v", due, next)
-	}
-	expected := map[string]string{`["form","s","question",2]`: "Choose?", "decision:d1": "Decide", "decision:checkin": "Review check-in"}
-	for _, delivery := range due {
-		notice := pushTestNotice(t, &delivery)
-		if body, ok := expected[delivery.Identity]; !ok || notice.Body != body || notice.ObservedRevision != runtime.Revision {
-			t.Fatalf("unexpected delivery: %+v", notice)
-		}
-		delete(expected, delivery.Identity)
-		pushTestResult(t, db, &delivery, pushTestStatus(201), 2)
-	}
-	if due := pushTestClaim(t, db, &runtime, 10); len(due) != 0 {
-		t.Fatalf("Activity retry admitted: %+v", due)
-	}
-	_, alerts := pushTestAlerts(t, db, pushTestZero())
-	if len(alerts) != 4 {
-		t.Fatalf("Decisions and Activity should both retain their terminal alerts: %+v", alerts)
-	}
-}
-
-func TestPushCompatibleMigrationBaselinesFirstAuthoritativeMap(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "push-test.sqlite3")
-	db, err := open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	subscription := pushTestSubscription()
-	if err := pushSubscribeWith(db, subscription); err != nil {
-		t.Fatal(err)
-	}
-	restoreGithubV166Schema(t, db)
-	restorePre153TranscriptLayout(t, db)
-	restorePre185MaterializedSessions(t, db)
-	if _, err := db.Exec(`DROP TABLE push_entry_deliveries;
-             DROP TABLE push_entries;
-             DROP TABLE push_entry_cutover;
-             DROP TABLE alert_events;
-             DELETE FROM schema_migrations WHERE version>=138;
-             UPDATE schema_compatibility SET minimum_compatible_version=137 WHERE singleton=1;
-             PRAGMA user_version=137;
-             INSERT INTO push_episodes VALUES('s','legacy','{}','[]',1);
-             CREATE TRIGGER stop_before_alert_ledger BEFORE INSERT ON schema_migrations
-                 WHEN NEW.version=139 BEGIN SELECT RAISE(ABORT,'fixture boundary after push ledger'); END;
-             CREATE TRIGGER stop_before_mail_fence BEFORE INSERT ON schema_migrations
-                 WHEN NEW.version=142 BEGIN SELECT RAISE(ABORT,'fixture boundary before mail fence'); END;`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec("INSERT INTO push_deliveries(endpoint,episode,payload,accepted) VALUES(?1,'legacy','{}',0)", subscription.Endpoint); err != nil {
-		t.Fatal(err)
-	}
-	err = migrateSchema(db, nil)
-	if err == nil || !strings.Contains(err.Error(), "fixture boundary after push ledger") {
-		t.Fatalf("migration = %v", err)
-	}
-	if _, err := db.Exec("ROLLBACK; DROP TRIGGER stop_before_alert_ledger;"); err != nil {
-		t.Fatal(err)
-	}
-	pushed, err := readSchemaState(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pushed.revision != 138 {
-		t.Fatalf("revision = %d", pushed.revision)
-	}
-	if err := pushed.ensureSupportedBy(137); err != nil {
-		t.Fatal(err)
-	}
-
-	// Test the remaining compatible revisions before the separate fence for
-	// checkpoint mail.
-	err = migrateSchema(db, nil)
-	if err == nil || !strings.Contains(err.Error(), "fixture boundary before mail fence") {
-		t.Fatalf("migration = %v", err)
-	}
-	if _, err := db.Exec("ROLLBACK; DROP TRIGGER stop_before_mail_fence;"); err != nil {
-		t.Fatal(err)
-	}
-	beforeMail, err := readSchemaState(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if beforeMail.revision != 141 {
-		t.Fatalf("revision = %d", beforeMail.revision)
-	}
-	if err := beforeMail.ensureSupportedBy(137); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrateSchema(db, nil); err != nil {
-		t.Fatal(err)
-	}
-
-	runtime := pushTestRuntime(true)
-	runtime.Metadata.NotificationCards = nil
-	if due := pushTestClaim(t, db, &runtime, 0); len(due) != 0 {
-		t.Fatalf("an absent card map admitted %d", len(due))
-	}
-	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-	runtime.Metadata.NotificationCards = &cards
-	pushTestDecisions(&runtime, "s")
-	if due := pushTestClaim(t, db, &runtime, 0); len(due) != 0 {
-		t.Fatalf("the first authoritative map admitted %d", len(due))
-	}
-	var baseline bool
-	if err := db.QueryRow("SELECT baseline FROM push_entries WHERE session='s'").Scan(&baseline); err != nil {
-		t.Fatal(err)
-	}
-	if !baseline {
-		t.Fatal("the first authoritative map is the baseline")
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	db = pushTestOpen(t, path)
-	pushTestDecisions(&runtime)
-	if due := pushTestClaim(t, db, &runtime, 0); len(due) != 0 {
-		t.Fatalf("an empty map admitted %d", len(due))
-	}
-	pushTestDecisions(&runtime, "s", "new")
-	due := pushTestClaim(t, db, &runtime, 0)
-	if len(due) != 1 || due[0].Identity != "decision:new" {
-		t.Fatalf("due = %+v", due)
-	}
-	var accepted uint32
-	if err := db.QueryRow("SELECT q.accepted FROM push_deliveries q JOIN push_episodes e ON e.identity=q.episode WHERE q.episode='legacy'").Scan(&accepted); err != nil {
-		t.Fatal(err)
-	}
-	if accepted != 0 {
-		t.Fatalf("legacy delivery accepted = %d", accepted)
-	}
-}
-
 // Hard-won: c146a8a89: worker recovery must retain the pending question's identity.
 func TestPushRestartReceiptsEnrollmentAndExpiryAreDurable(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "push-test.sqlite3")
-	db, err := open(path)
+	db, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -880,7 +706,7 @@ func TestPushSubscribeAndOperatorAwayWakeAfterCommit(t *testing.T) {
 		t.Fatal("subscription did not wake delivery")
 	}
 	var exists bool
-	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM push_devices WHERE endpoint=?1)", subscription.Endpoint).Scan(&exists); err != nil {
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM push_devices WHERE endpoint=$1)", subscription.Endpoint).Scan(&exists); err != nil {
 		t.Fatal(err)
 	}
 	if !exists {

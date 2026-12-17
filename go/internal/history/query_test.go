@@ -2,6 +2,7 @@ package history
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,6 +38,52 @@ func isolatedHistory(t testing.TB) *store.Connection {
 	}
 	t.Cleanup(func() { db.Close() })
 	return db
+}
+
+// reindex fills the word index after a test has written messages with SQL.
+func reindex(t testing.TB, db *store.Connection) {
+	t.Helper()
+	rows, err := db.Query("SELECT DISTINCT session_id FROM history_messages")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if err := store.RebuildHistoryWords(db, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// indexedMatches counts the messages that the word index finds.
+func indexedMatches(t *testing.T, db *store.Connection, query string) (n int) {
+	t.Helper()
+	match, _ := compileMatch(parseQuery(query).groups)
+	where, args := match.where("m.id")
+	if err := (questionMarks{db}).QueryRow("SELECT count(*) FROM history_messages m WHERE "+where, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// failOn makes the store refuse a change that a test must not see, or must
+// survive.
+func failOn(t *testing.T, db *store.Connection, name, change, message string) {
+	t.Helper()
+	if _, err := db.Exec("CREATE FUNCTION " + name + "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '" + message + "'; END $$; CREATE TRIGGER " + name + " BEFORE " + change + " EXECUTE FUNCTION " + name + "()"); err != nil {
+		t.Fatal(err)
+	}
 }
 func queryHistory(t *testing.T, tool, args string) object {
 	t.Helper()
@@ -92,9 +139,8 @@ func TestHistoryBackfillReachesLiveActionAfterUnreadableSession(t *testing.T) {
 			break
 		}
 	}
-	var count int
-	if err := db.QueryRow("SELECT count(*) FROM history_messages_fts WHERE history_messages_fts MATCH 'readable'").Scan(&count); err != nil || count != 39 {
-		t.Fatalf("indexed %d readable messages: %v", count, err)
+	if count := indexedMatches(t, db, "readable"); count != 39 {
+		t.Fatalf("indexed %d readable messages", count)
 	}
 	var key string
 	if err := db.QueryRow("SELECT action_key FROM history_actions WHERE session_id='broken' AND stable_id='readable-call'").Scan(&key); err != nil {
@@ -146,7 +192,7 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 		}
 	}
 	for n, id := range []string{"first-session", "second-session"} {
-		exec("INSERT INTO history_sessions(session_id,source,tool,title,sort_at_ms,started_at_ms,ended_at_ms,archived_at_ms) VALUES(?,'mjolnir','mjolnir','sample',?2,?2,?2,10)", id, n)
+		exec("INSERT INTO history_sessions(session_id,source,tool,title,sort_at_ms,started_at_ms,ended_at_ms,archived_at_ms) VALUES($1,'mjolnir','mjolnir','sample',$2,$2,$2,10)", id, n)
 		for i := range 26 {
 			role, text := "user", fmt.Sprintf("item %d", i)
 			if i == 2 || i == 25 {
@@ -155,9 +201,10 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 			if i == 3 {
 				role, text = "tool", "spawn_worker"
 			}
-			exec("INSERT INTO history_messages(session_id,item_key,sort_pos,role,text) VALUES(?,?,?,?,?)", id, fmt.Sprint(i), i+1, role, text)
+			exec("INSERT INTO history_messages(session_id,item_key,sort_pos,role,text) VALUES($1,$2,$3,$4,$5)", id, fmt.Sprint(i), i+1, role, text)
 		}
 	}
+	reindex(t, db)
 	exec("INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES ('first-session','demo','2026-01-01'),('child','demo','2026-01-01')")
 	exec("INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name) VALUES ('child','first-session','build')")
 	exec(`INSERT INTO history_actions(action_key,session_id,message_id,tool_name,status,is_error,duration_ms,started_at_ms,params_json)
@@ -239,6 +286,7 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 	// A new matching session ahead of the boundary cannot repeat the last result.
 	exec("INSERT INTO history_sessions(session_id,source,tool,ended_at_ms,sort_at_ms) VALUES('newest','native','codex',10,10)")
 	exec("INSERT INTO history_messages(session_id,item_key,sort_pos,role,text) VALUES('newest','1',1,'user','retry inventory')")
+	reindex(t, db)
 	// Activity on the pending session and a timestamp correction on the
 	// returned one must neither skip nor repeat an original result.
 	exec("UPDATE history_sessions SET ended_at_ms=5 WHERE session_id='first-session'")
@@ -259,6 +307,7 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 	before := search(both)
 	exec("UPDATE history_sessions SET ended_at_ms=12 WHERE session_id='first-session'")
 	exec("INSERT INTO history_messages(session_id,item_key,sort_pos,role,text) VALUES('second-session','new',27,'user','retry inventory')")
+	reindex(t, db)
 	after := search(fmt.Sprintf(both+`,"cursor":%q`, before["next_cursor"]))
 	if row := after["sessions"].([]any)[0].(object); row["session_id"] != "second-session" || row["hits"].([]any)[0].(object)["i"] != float64(2) {
 		t.Fatalf("scoped continuation after appends %v", after)
@@ -310,7 +359,7 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 	}
 	add := func(key string, i, at int) {
 		exec(`INSERT INTO history_actions(action_key,session_id,message_id,tool_name,status,started_at_ms)
- SELECT ?,session_id,id,'shell','completed',? FROM history_messages WHERE session_id='first-session' AND item_key=?`, key, at, fmt.Sprint(i))
+ SELECT $1,session_id,id,'shell','completed',$2 FROM history_messages WHERE session_id='first-session' AND item_key=$3`, key, at, fmt.Sprint(i))
 	}
 	add("b", 4, 5)
 	add("c", 5, 5)
@@ -393,7 +442,7 @@ func TestHistoryLegacyArchiveImport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, err := store.OpenConnection(path)
+	old, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,11 +495,11 @@ func TestHistoryLegacyArchiveImport(t *testing.T) {
 	if count != 1004 || profile != "fixture" {
 		t.Fatalf("count=%d profile=%s", count, profile)
 	}
-	if err := db.QueryRow("SELECT count(*) FROM history_messages_fts WHERE history_messages_fts MATCH 'private*'").Scan(&count); err != nil || count != 0 {
-		t.Fatalf("protected legacy payloads indexed = %d: %v", count, err)
+	if count := indexedMatches(t, db, "private*"); count != 0 {
+		t.Fatalf("protected legacy payloads indexed = %d", count)
 	}
-	if err := db.QueryRow("SELECT count(*) FROM history_messages_fts WHERE history_messages_fts MATCH 'publiccmd'").Scan(&count); err != nil || count != 2 {
-		t.Fatalf("ordinary legacy summaries indexed = %d: %v", count, err)
+	if count := indexedMatches(t, db, "publiccmd"); count != 2 {
+		t.Fatalf("ordinary legacy summaries indexed = %d", count)
 	}
 	var moved int
 	if err := db.QueryRow("SELECT count(*) FROM history_messages WHERE session_id='moved'").Scan(&moved); err != nil || moved != 502 {
@@ -485,7 +534,7 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 	}
 	// The definitive header ID differs from the rollout filename. Codex
 	// also has a shorter copy and a database-only thread.
-	other, err := store.OpenConnection(filepath.Join(home, "thread_history_1.sqlite"))
+	other, err := sql.Open("sqlite", filepath.Join(home, "thread_history_1.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -527,7 +576,7 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 	}
 	run()
 	var count int
-	if err := db.QueryRow("SELECT count(*) FROM history_actions WHERE action_key=? OR command_preview LIKE '%cargo test%'", key).Scan(&count); err != nil || count != 2 {
+	if err := db.QueryRow("SELECT count(*) FROM history_actions WHERE action_key=$1 OR command_preview LIKE '%cargo test%'", key).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("native search count %d: %v", count, err)
 	}
 	// A partial last line is a failed refresh, not evidence that the
@@ -541,7 +590,7 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	incomplete(root)
-	if err := db.QueryRow("SELECT count(*) FROM history_sessions JOIN history_actions USING(session_id) WHERE action_key=? AND archived_at_ms IS NULL", key).Scan(&count); err != nil || count != 1 {
+	if err := db.QueryRow("SELECT count(*) FROM history_sessions JOIN history_actions USING(session_id) WHERE action_key=$1 AND archived_at_ms IS NULL", key).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("lost last complete action %d: %v", count, err)
 	}
 	if err := os.Rename(root+"-offline", root); err != nil {
@@ -557,12 +606,12 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 	}
 	adapters[1] = unreadableRoot{adapters[1]}
 	incomplete(archive)
-	if err := db.QueryRow("SELECT count(*) FROM history_sessions JOIN history_actions USING(session_id) WHERE action_key=? AND archived_at_ms IS NULL", key).Scan(&count); err != nil || count != 1 {
+	if err := db.QueryRow("SELECT count(*) FROM history_sessions JOIN history_actions USING(session_id) WHERE action_key=$1 AND archived_at_ms IS NULL", key).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("lost action on incomplete archive scan: %d %v", count, err)
 	}
 	adapters[1] = nativeparser.CodexArchivedIn(home)
 	incomplete(path2)
-	if err := db.QueryRow("SELECT count(*) FROM history_sessions JOIN history_actions USING(session_id) WHERE action_key=? AND archived_at_ms IS NULL", key).Scan(&count); err != nil || count != 1 {
+	if err := db.QueryRow("SELECT count(*) FROM history_sessions JOIN history_actions USING(session_id) WHERE action_key=$1 AND archived_at_ms IS NULL", key).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("lost action during interrupted move: %d %v", count, err)
 	}
 	// A torn header loses even the ID. Neither the filename suffix
@@ -572,7 +621,7 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 			t.Fatal(err)
 		}
 		incomplete(path2)
-		if err := db.QueryRow("SELECT count(*) FROM history_sessions JOIN history_actions USING(session_id) WHERE action_key=? AND archived_at_ms IS NULL", key).Scan(&count); err != nil || count != 1 {
+		if err := db.QueryRow("SELECT count(*) FROM history_sessions JOIN history_actions USING(session_id) WHERE action_key=$1 AND archived_at_ms IS NULL", key).Scan(&count); err != nil || count != 1 {
 			t.Fatalf("lost live action on unreadable move: %d %v", count, err)
 		}
 	}
@@ -582,10 +631,10 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	run()
-	if err := db.QueryRow("SELECT count(*) FROM history_actions WHERE action_key=?", key).Scan(&count); err != nil || count != 0 {
+	if err := db.QueryRow("SELECT count(*) FROM history_actions WHERE action_key=$1", key).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("reused action ID after replacement: %d %v", count, err)
 	}
-	if err := db.QueryRow("SELECT params_json FROM history_sessions JOIN history_actions USING(session_id) WHERE tool_name='spawn_agent' AND source_key=? AND archived_at_ms IS NULL", path2).Scan(&params); err != nil || !strings.Contains(params, "replacement brief") {
+	if err := db.QueryRow("SELECT params_json FROM history_sessions JOIN history_actions USING(session_id) WHERE tool_name='spawn_agent' AND source_key=$1 AND archived_at_ms IS NULL", path2).Scan(&params); err != nil || !strings.Contains(params, "replacement brief") {
 		t.Fatalf("lost action after completed move: %s %v", params, err)
 	}
 	// An individual disappearance in a complete inventory releases the
@@ -625,7 +674,7 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 	}
 	run()
 	run()
-	if err := db.QueryRow("SELECT count(*) FROM history_sessions WHERE source_key=? AND archived_at_ms IS NULL", path).Scan(&count); err != nil || count != 1 {
+	if err := db.QueryRow("SELECT count(*) FROM history_sessions WHERE source_key=$1 AND archived_at_ms IS NULL", path).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("reused path live rows %d: %v", count, err)
 	}
 	if err := db.QueryRow("SELECT count(*) FROM history_sessions WHERE native_id='new-native-id' AND archived_at_ms IS NULL").Scan(&count); err != nil || count != 1 {
@@ -729,12 +778,11 @@ func (r *historySharedReader) ParseKey(key string) (*nativeparser.Session, error
 
 func TestHistoryPollSkipsOwnedSourcesAndIsolatesWriteFailures(t *testing.T) {
 	db := isolatedHistory(t)
-	_, err := db.Exec(`INSERT INTO history_native_ownership VALUES('muse','managed','parent');
-        CREATE TRIGGER bad_source BEFORE INSERT ON history_sessions WHEN new.native_id='broken'
-        BEGIN SELECT RAISE(FAIL,'failed source'); END;`)
+	_, err := db.Exec("INSERT INTO history_native_ownership VALUES('muse','managed','parent')")
 	if err != nil {
 		t.Fatal(err)
 	}
+	failOn(t, db, "bad_source", "INSERT ON history_sessions FOR EACH ROW WHEN (new.native_id='broken')", "failed source")
 	owned := &historySharedReader{root: t.TempDir(), name: "muse", key: "managed"}
 	broken := &historySharedReader{root: t.TempDir(), name: "dsh", key: "broken"}
 	good := &historySharedReader{root: t.TempDir(), name: "opencode", key: "external"}
@@ -851,9 +899,9 @@ func TestHistoryDoesNotWriteReplacementUnderDiscoveredIdentity(t *testing.T) {
 
 func TestNativeHistoryAppendAndInterruptedReplacement(t *testing.T) {
 	db := isolatedHistory(t)
-	exec := func(sql string) {
+	exec := func(statement string) {
 		t.Helper()
-		if _, err := db.Exec(sql); err != nil {
+		if _, err := db.Exec(statement); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -861,7 +909,7 @@ func TestNativeHistoryAppendAndInterruptedReplacement(t *testing.T) {
 	for i := 0; i < 65; i++ {
 		s.Messages = append(s.Messages, store.HistoryMessage{Key: fmt.Sprint(i), Position: uint64(i + 1), Role: "tool", Text: "tool", Action: &store.HistoryAction{Name: "spawn_agent", Status: "completed", Params: json.RawMessage(`{"instructions":"do the work"}`)}})
 	}
-	// SQLite must preserve JSON scalars and distinguish absent parameters
+	// The store must preserve JSON scalars and distinguish absent parameters
 	// from explicit null when the action reader consumes the stored value.
 	s.Messages[0].Action.Params = json.RawMessage(`"brief"`)
 	s.Messages[1].Action.Params = json.RawMessage(`true`)
@@ -873,7 +921,7 @@ func TestNativeHistoryAppendAndInterruptedReplacement(t *testing.T) {
 	}
 	for i, want := range []any{"brief", true, nil, nil} {
 		var key string
-		if err := db.QueryRow("SELECT action_key FROM history_actions a JOIN history_messages m ON m.id=a.message_id WHERE m.sort_pos=?", i+1).Scan(&key); err != nil {
+		if err := db.QueryRow("SELECT action_key FROM history_actions a JOIN history_messages m ON m.id=a.message_id WHERE m.sort_pos=$1", i+1).Scan(&key); err != nil {
 			t.Fatal(err)
 		}
 		detail := queryHistory(t, "query_actions", fmt.Sprintf(`{"action_id":%q,"include_input":true}`, key))
@@ -881,16 +929,15 @@ func TestNativeHistoryAppendAndInterruptedReplacement(t *testing.T) {
 			t.Fatalf("position %d: %v", i+1, detail)
 		}
 	}
-	exec(`CREATE TRIGGER keep_messages BEFORE UPDATE ON history_messages BEGIN SELECT RAISE(ABORT,'rewrote message'); END;
- CREATE TRIGGER keep_actions BEFORE DELETE ON history_actions BEGIN SELECT RAISE(ABORT,'deleted action'); END`)
+	failOn(t, db, "keep_messages", "UPDATE ON history_messages FOR EACH ROW", "rewrote message")
+	failOn(t, db, "keep_actions", "DELETE ON history_actions FOR EACH ROW", "deleted action")
 	s.Messages = append(s.Messages, store.HistoryMessage{Key: "65", Position: 66, Role: "user", Text: "continue"})
 	s.Token = "second"
 	if err := refresh(); err != nil {
 		t.Fatal(err)
 	}
-	exec(`DROP TRIGGER keep_messages; DROP TRIGGER keep_actions;
- CREATE TRIGGER interrupt BEFORE INSERT ON history_actions WHEN new.is_error=1
- BEGIN SELECT RAISE(ABORT,'interrupted replacement'); END`)
+	exec("DROP TRIGGER keep_messages ON history_messages; DROP TRIGGER keep_actions ON history_actions")
+	failOn(t, db, "interrupt", "INSERT ON history_actions FOR EACH ROW WHEN (new.is_error=1)", "interrupted replacement")
 	s.Messages = s.Messages[:65]
 	for i := range s.Messages {
 		s.Messages[i].Action.Status = "failed"
@@ -910,7 +957,7 @@ func TestNativeHistoryAppendAndInterruptedReplacement(t *testing.T) {
 	if result := queryHistory(t, "query_actions", `{"summary_only":true}`); result["total"] != float64(65) || result["failed"] != float64(0) {
 		t.Fatalf("mixed snapshots: %v", result)
 	}
-	exec("DROP TRIGGER interrupt")
+	exec("DROP TRIGGER interrupt ON history_actions")
 	if err := refresh(); err != nil {
 		t.Fatal(err)
 	}

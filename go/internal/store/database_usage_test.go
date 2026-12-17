@@ -10,7 +10,6 @@ import (
 	"math"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -76,162 +75,10 @@ func usageApplyEvents(t testing.TB, path, sessionID string, events []core.Materi
 	}
 }
 
-// usageLegacyTurns is turn_outcome.rs's legacy_turns, which the usage
-// regressions share in Rust: one stored turn for every legacy outcome
-// shape, with and without a provider diagnostic. It is copied here because
-// the usage tests are ported apart from the turn outcome tests.
-func usageLegacyTurns(t testing.TB) []core.MaterializedTurnOutcome {
-	t.Helper()
-	var outcomes []core.TurnOutcomeKind
-	for _, stopReason := range []string{
-		"EndTurn",
-		"Cancelled",
-		"error",
-		"awaiting_input",
-		"QuotaLimit",
-		"prompt_unanswered",
-		"ModelCapacity",
-		"Refusal",
-	} {
-		outcomes = append(outcomes, core.TurnOutcomeKindCompleted{StopReason: stopReason})
-	}
-	reason := func(reason core.OutcomeReason) *core.OutcomeReason { return &reason }
-	for _, why := range []*core.OutcomeReason{
-		nil,
-		reason(core.OutcomeReasonLegacyUnclassified),
-		reason(core.OutcomeReasonRequestedCancellation),
-		reason(core.OutcomeReasonWorkerRestarted),
-	} {
-		outcomes = append(outcomes, core.TurnOutcomeKindInterrupted{Message: "original interruption", Reason: why})
-	}
-	for _, why := range []*core.OutcomeReason{
-		nil,
-		reason(core.OutcomeReasonAdmissionRejected),
-		reason(core.OutcomeReasonRuntimeFailure),
-	} {
-		outcomes = append(outcomes, core.TurnOutcomeKindRejected{Message: "original rejection", Reason: why})
-	}
-	var turns []core.MaterializedTurnOutcome
-	for index, outcome := range outcomes {
-		for _, diagnostic := range []bool{false, true} {
-			var diagnosticValue any
-			if diagnostic {
-				diagnosticValue = map[string]any{"message": "different provider diagnostic", "code": "service"}
-			}
-			encoded, err := json.Marshal(map[string]any{
-				"command_id":       fmt.Sprintf("turn-%d-%v", index, diagnostic),
-				"accepted_ordinal": index + 1, "turn_start_position": index + 1,
-				"completed_ordinal": index + 2, "completed_at_ms": 100,
-				"outcome":    outcome,
-				"diagnostic": diagnosticValue,
-				"usage":      map[string]any{"scope": "turn", "input_tokens": 42, "output_tokens": 10, "total_tokens": 52},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var turn core.MaterializedTurnOutcome
-			if err := json.Unmarshal(encoded, &turn); err != nil {
-				t.Fatal(err)
-			}
-			turns = append(turns, turn)
-		}
-	}
-	return turns
-}
-
 func usageMust(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestSemanticTurnMigrationPreservesAllBilledTurnsAndExactLastTurns(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "semantic-turns.sqlite3")
-	turns := usageLegacyTurns(t)
-	for i := range turns {
-		turn := turns[i]
-		record := session(turn.CommandID, "project")
-		usageMust(t, SaveSessionTo(path, &record))
-		materialized := core.MaterializedSessionEmpty(turn.CommandID)
-		materialized.LastTurnOutcome = &turn
-		usageMust(t, SaveMaterializedSessionTo(path, &materialized))
-	}
-	connection, err := OpenConnection(path)
-	usageMust(t, err)
-	for i := range turns {
-		body, err := serializeTurnOutcome(&turns[i])
-		usageMust(t, err)
-		_, err = connection.Exec("INSERT INTO session_turn_usage VALUES (?1,?1,?2,?3,?4)",
-			turns[i].CommandID, turns[i].CompletedOrdinal, turns[i].TurnStartPosition, body)
-		usageMust(t, err)
-	}
-	before := make([]core.UsageSummary, len(turns))
-	for i := range turns {
-		before[i], err = sessionSummary(connection, turns[i].CommandID)
-		usageMust(t, err)
-	}
-	for i := range turns {
-		body, err := json.Marshal(&turns[i])
-		usageMust(t, err)
-		_, err = connection.Exec("UPDATE session_turn_usage SET body=?2 WHERE session_id=?1", turns[i].CommandID, string(body))
-		usageMust(t, err)
-		_, err = connection.Exec("UPDATE materialized_sessions SET last_turn_outcome_json=?2 WHERE session_id=?1", turns[i].CommandID, string(body))
-		usageMust(t, err)
-	}
-	restoreGithubV84Schema(t, connection)
-	restorePre101SubagentPreference(t, connection)
-	restoreReviewStateSchema(t, connection, 81)
-	restorePre153TranscriptLayout(t, connection)
-	restorePre185MaterializedSessions(t, connection)
-	_, err = connection.Exec("DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE session_turn_selections DROP COLUMN profile; DELETE FROM schema_migrations WHERE version>=82; UPDATE schema_compatibility SET minimum_compatible_version=81; PRAGMA user_version=81;")
-	usageMust(t, err)
-	usageMust(t, connection.Close())
-	forgetVerifiedSchema(path)
-	connection, err = open(path)
-	usageMust(t, err)
-	defer connection.Close()
-	state, err := readSchemaState(connection)
-	usageMust(t, err)
-	if state.revision != schemaVersion {
-		t.Fatalf("revision = %d", state.revision)
-	}
-	if state.minimumCompatible == nil || *state.minimumCompatible != minimumCompatibleVersion {
-		t.Fatalf("minimum compatible = %v", state.minimumCompatible)
-	}
-	if state.ensureSupportedBy(81) == nil {
-		t.Fatal("revision 81 must not read the migrated store")
-	}
-	for i := range turns {
-		turn := turns[i]
-		summary, err := sessionSummary(connection, turn.CommandID)
-		usageMust(t, err)
-		if !reflect.DeepEqual(summary, before[i]) {
-			t.Fatalf("%s: summary changed by the migration", turn.CommandID)
-		}
-		page, err := loadSessionUsageFrom(path, turn.CommandID, 0, 100)
-		usageMust(t, err)
-		if page == nil || !reflect.DeepEqual(page.Turns, []core.MaterializedTurnOutcome{turn}) {
-			t.Fatalf("%s: page turns = %+v", turn.CommandID, page)
-		}
-		if page.Coverage.RecordedTurns != 1 {
-			t.Fatalf("%s: recorded turns = %d", turn.CommandID, page.Coverage.RecordedTurns)
-		}
-		if page.Totals["input_tokens"].Tokens != 42 {
-			t.Fatalf("%s: input tokens = %d", turn.CommandID, page.Totals["input_tokens"].Tokens)
-		}
-		projected, err := readMaterializedTurnState(connection, turn.CommandID)
-		usageMust(t, err)
-		if projected == nil || projected.LastTurnOutcome == nil || !reflect.DeepEqual(*projected.LastTurnOutcome, turn) {
-			t.Fatalf("%s: projected outcome = %+v", turn.CommandID, projected)
-		}
-		var body string
-		usageMust(t, connection.QueryRow("SELECT last_turn_outcome_json FROM materialized_sessions WHERE session_id=?1", turn.CommandID).Scan(&body))
-		var stored core.ApiTurnOutcome
-		usageMust(t, json.Unmarshal([]byte(body), &stored))
-		if !reflect.DeepEqual(stored, core.ApiTurnOutcomeFrom(&turn)) {
-			t.Fatalf("%s: stored outcome = %+v", turn.CommandID, stored)
-		}
 	}
 }
 
@@ -241,7 +88,7 @@ func TestTurnSelectionsFollowEventOrderAndSurviveCleanupAndReplay(t *testing.T) 
 		record := session(id, "project")
 		usageMust(t, SaveSessionTo(path, &record))
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	_, err = connection.Exec("INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name) VALUES ('child','root','investigate')")
 	usageMust(t, err)
@@ -338,13 +185,13 @@ func TestReviewerTurnSelectionsFallBackToTheRegisteredLaunchSettings(t *testing.
 		{ActiveTurn: usageActiveTurn("review-turn-1", 1)},
 		{Configuration: usageConfiguration(t, map[string]string{"model": "sol", "effort": "low"}), ActiveTurn: usageActiveTurn("review-turn-2", 3)},
 	})
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	selection := func(command string) [2]*string {
 		t.Helper()
 		var model, effort *string
 		usageMust(t, connection.QueryRow(`SELECT model, effort FROM session_turn_selections
-                 WHERE session_id=?1 AND command_id=?2`, child.ID, command).Scan(&model, &effort))
+                 WHERE session_id=$1 AND command_id=$2`, child.ID, command).Scan(&model, &effort))
 		return [2]*string{model, effort}
 	}
 	expect := func(got [2]*string, model, effort string) {
@@ -357,7 +204,7 @@ func TestReviewerTurnSelectionsFallBackToTheRegisteredLaunchSettings(t *testing.
 	expect(selection("review-turn-2"), "sol", "low")
 	usageMust(t, connection.Close())
 	usageMust(t, deleteSessionFrom(path, child.ID))
-	connection, err = open(path)
+	connection, err = openWritable(path)
 	usageMust(t, err)
 	defer connection.Close()
 	expect(selection("review-turn-1"), "gpt-6-terra", "xhigh")
@@ -384,7 +231,7 @@ func TestTreeKeepsRegisteredDescendantsWhenOperationalStateIsRemoved(t *testing.
 	usageMust(t, SaveStateTo(path, &state))
 	// Operational children cannot delegate today; retained accounting
 	// still traverses deeper historical/imported relationships.
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	_, err = connection.Exec("INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name) VALUES ('grandchild','child','nested')")
 	usageMust(t, err)
@@ -469,7 +316,7 @@ func TestProviderBreakdownsPartitionCountersWithoutDoubleCountingOrGuessing(t *t
 
 func TestUsageSurvivesReopeningAndReplayWithHonestCoverage(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "usage.sqlite")
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	// Use the same projection setup as the materialized database tests.
 	usageMust(t, connection.Close())
@@ -542,7 +389,7 @@ func TestUsageSurvivesReopeningAndReplayWithHonestCoverage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	connection, err = open(path)
+	connection, err = openWritable(path)
 	usageMust(t, err)
 	_, err = connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, effort, profile)
              VALUES ('usage', 'p0', 'deepseek-flash', NULL, 'deepseek')`)
@@ -616,7 +463,7 @@ func TestUsageSurvivesReopeningAndReplayWithHonestCoverage(t *testing.T) {
 
 func TestRecentPlacementsRebuildIdenticallyFromSqlite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "placements.sqlite3")
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	var workspace string
 	usageMust(t, connection.QueryRow("SELECT workspace_id FROM workspaces LIMIT 1").Scan(&workspace))
@@ -624,11 +471,11 @@ func TestRecentPlacementsRebuildIdenticallyFromSqlite(t *testing.T) {
 	insert := func(id, profile string, timestamp int64) {
 		t.Helper()
 		created := usageRFC3339Seconds(timestamp)
-		_, err := connection.Exec("INSERT INTO session_contexts(session_id, bundle_id, workspace_id, created_at, profile_id) VALUES (?1, 'b1', ?2, ?3, ?4)",
+		_, err := connection.Exec("INSERT INTO session_contexts(session_id, bundle_id, workspace_id, created_at, profile_id) VALUES ($1, 'b1', $2, $3, $4)",
 			id, workspace, created, profile)
 		usageMust(t, err)
 		_, err = connection.Exec(`INSERT INTO sessions(session_id, title, harness_kind, last_profile, target_template_id, state, updated_at)
-                 VALUES (?1, 't', 'codex', ?2, 'local', 'running', ?3)`, id, profile, created)
+                 VALUES ($1, 't', 'codex', $2, 'local', 'running', $3)`, id, profile, created)
 		usageMust(t, err)
 	}
 	insert("old-primary", "codex1", base-100)
@@ -654,7 +501,7 @@ func TestRecentPlacementsRebuildIdenticallyFromSqlite(t *testing.T) {
 	if !reflect.DeepEqual(rebuilt, expected) {
 		t.Fatalf("placements = %+v", rebuilt)
 	}
-	connection, err = open(path)
+	connection, err = openWritable(path)
 	usageMust(t, err)
 	_, err = connection.Exec("DELETE FROM sessions WHERE session_id='new-child'")
 	usageMust(t, err)
@@ -668,7 +515,7 @@ func TestRecentPlacementsRebuildIdenticallyFromSqlite(t *testing.T) {
 
 func TestCellCostObservationsPrefersProviderCostCapsPerCellAndHandlesEfforts(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cells.sqlite3")
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	var workspace string
 	usageMust(t, connection.QueryRow("SELECT workspace_id FROM workspaces LIMIT 1").Scan(&workspace))
@@ -700,21 +547,21 @@ func TestCellCostObservationsPrefersProviderCostCapsPerCellAndHandlesEfforts(t *
 	for i, c := range cases {
 		ts := fmt.Sprintf("2026-11-23T00:00:%02dZ", i)
 		_, err := connection.Exec(`INSERT INTO session_contexts(session_id, bundle_id, workspace_id, created_at, profile_id)
-                 VALUES (?1, 'b1', ?2, ?3, 'codex')`, c.id, workspace, ts)
+                 VALUES ($1, 'b1', $2, $3, 'codex')`, c.id, workspace, ts)
 		usageMust(t, err)
 		_, err = connection.Exec(`INSERT INTO sessions(session_id, title, harness_kind, last_profile, target_template_id, state, updated_at)
-                 VALUES (?1, 't', 'codex', 'codex', 'local', ?2, ?3)`, c.id, c.state, ts)
+                 VALUES ($1, 't', 'codex', 'codex', 'local', $2, $3)`, c.id, c.state, ts)
 		usageMust(t, err)
 		model := sol
 		if c.id == "claude-breakdown" {
 			model = opus
 		}
 		_, err = connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, effort, category, harness_kind)
-                 VALUES (?1, 'turn', ?2, ?3, ?4, 'codex')`, c.id, model, c.effort, c.category)
+                 VALUES ($1, 'turn', $2, $3, $4, 'codex')`, c.id, model, c.effort, c.category)
 		usageMust(t, err)
 		if c.followup != nil {
 			_, err = connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, effort, harness_kind)
-                     VALUES (?1, 'last', ?2, ?3, 'codex')`, c.id, c.followup.model, c.followup.effort)
+                     VALUES ($1, 'last', $2, $3, 'codex')`, c.id, c.followup.model, c.followup.effort)
 			usageMust(t, err)
 		}
 		usage := map[string]any{
@@ -743,7 +590,7 @@ func TestCellCostObservationsPrefersProviderCostCapsPerCellAndHandlesEfforts(t *
 		text, err := json.Marshal(body)
 		usageMust(t, err)
 		_, err = connection.Exec(`INSERT INTO session_turn_usage(session_id, command_id, completed_ordinal, turn_start_position, body)
-                 VALUES (?1, 'turn', 1, 0, ?2)`, c.id, string(text))
+                 VALUES ($1, 'turn', 1, 0, $2)`, c.id, string(text))
 		usageMust(t, err)
 
 		var secondBody *string
@@ -769,7 +616,7 @@ func TestCellCostObservationsPrefersProviderCostCapsPerCellAndHandlesEfforts(t *
 		}
 		if secondBody != nil {
 			_, err = connection.Exec(`INSERT INTO session_turn_usage(session_id, command_id, completed_ordinal, turn_start_position, body)
-                     VALUES (?1, 'last', 2, 0, ?2)`, c.id, *secondBody)
+                     VALUES ($1, 'last', 2, 0, $2)`, c.id, *secondBody)
 			usageMust(t, err)
 		}
 	}
@@ -810,12 +657,12 @@ func TestCellCostObservationsPrefersProviderCostCapsPerCellAndHandlesEfforts(t *
 // Hard-won: master 1ab4934ad: category_burn_observations divided 1e10 USD ticks by 1e9, inflating local mean_api_usd 10x.
 func TestCategoryBurnObservationsScalesUsdTicksByTenBillion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite3")
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	var workspace string
 	usageMust(t, connection.QueryRow("SELECT workspace_id FROM workspaces LIMIT 1").Scan(&workspace))
 	_, err = connection.Exec(`INSERT INTO session_contexts(session_id, bundle_id, workspace_id, created_at, profile_id)
-             VALUES ('s1', 'b1', ?1, '2026-11-23T00:00:00Z', 'codex3')`, workspace)
+             VALUES ('s1', 'b1', $1, '2026-11-23T00:00:00Z', 'codex3')`, workspace)
 	usageMust(t, err)
 	_, err = connection.Exec(`INSERT INTO sessions(session_id, title, harness_kind, last_profile, target_template_id, state, updated_at)
              VALUES ('s1', 't', 'codex', 'codex3', 'local', 'stopped', '2026-11-23T00:10:00Z')`)
@@ -833,7 +680,7 @@ func TestCategoryBurnObservationsScalesUsdTicksByTenBillion(t *testing.T) {
 	})
 	usageMust(t, err)
 	_, err = connection.Exec(`INSERT INTO session_turn_usage(session_id, command_id, completed_ordinal, turn_start_position, body)
-             VALUES ('s1', 'cmd-1', 1, 0, ?1)`, string(body))
+             VALUES ('s1', 'cmd-1', 1, 0, $1)`, string(body))
 	usageMust(t, err)
 	usageMust(t, connection.Close())
 
@@ -862,7 +709,7 @@ func insertDemandTurn(t *testing.T, connection Queryer, session, command string,
 	body, err := serializeTurnOutcome(&turn)
 	usageMust(t, err)
 	_, err = connection.Exec(`INSERT INTO session_turn_usage(session_id, command_id, completed_ordinal, turn_start_position, body)
-             VALUES (?1, ?2, ?3, 0, ?4)`, session, command, ordinal, body)
+             VALUES ($1, $2, $3, 0, $4)`, session, command, ordinal, body)
 	usageMust(t, err)
 }
 
@@ -875,7 +722,7 @@ func pricedDemandUsage() map[string]any {
 func insertDemandSelection(t *testing.T, connection Queryer, session, command string, model, profile *string) {
 	t.Helper()
 	_, err := connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, profile)
-             VALUES (?1, ?2, ?3, ?4)`, session, command, model, profile)
+             VALUES ($1, $2, $3, $4)`, session, command, model, profile)
 	usageMust(t, err)
 }
 
@@ -896,27 +743,12 @@ func demandText(value string) *string { return &value }
 
 func TestHourlyRoleDemandQueryUsesTheCompletedTimeIndex(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "demand-index.sqlite3")
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	defer connection.Close()
-	rows, err := connection.Query("EXPLAIN QUERY PLAN "+hourlyRoleDemandSQL, int64(0), int64(1))
-	usageMust(t, err)
-	var plan []string
-	for rows.Next() {
-		var id, parent, notUsed int64
-		var detail string
-		usageMust(t, rows.Scan(&id, &parent, &notUsed, &detail))
-		plan = append(plan, detail)
-	}
-	usageMust(t, rows.Err())
-	usageMust(t, rows.Close())
-	if !slices.ContainsFunc(plan, func(detail string) bool {
-		return strings.Contains(detail, "SEARCH u USING INDEX session_turn_usage_completed_time")
-	}) {
-		t.Fatalf("hourly demand query does not range-scan the completed-time index: %q", plan)
-	}
-	if slices.ContainsFunc(plan, func(detail string) bool { return strings.Contains(detail, "SCAN u") }) {
-		t.Fatalf("hourly demand query falls back to a full table scan: %q", plan)
+	plan := schemaTestPlan(t, connection, hourlyRoleDemandSQL, int64(0), int64(1))
+	if !strings.Contains(plan, "session_turn_usage_completed_time") {
+		t.Fatalf("hourly demand query does not range-scan the completed-time index: %s", plan)
 	}
 }
 
@@ -928,7 +760,7 @@ func TestHourlyRoleDemandBucketsClassifyPinPriceAndAggregate(t *testing.T) {
 		record := session(id, "project")
 		usageMust(t, SaveSessionTo(path, &record))
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	_, err = connection.Exec(`INSERT INTO subagent_accounting(child_session_id, parent_session_id, task_name, category, kind)
              VALUES ('orch','root','manage','supervisor',NULL),
@@ -984,7 +816,7 @@ func TestHourlyRoleDemandBucketsRecoverProfilesAndLeaveGhostsUnattributed(t *tes
 	withsel.LastProfile = "codex2"
 	usageMust(t, SaveSessionTo(path, &orphan))
 	usageMust(t, SaveSessionTo(path, &withsel))
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	var workspace string
 	usageMust(t, connection.QueryRow("SELECT workspace_id FROM workspaces LIMIT 1").Scan(&workspace))
@@ -992,7 +824,7 @@ func TestHourlyRoleDemandBucketsRecoverProfilesAndLeaveGhostsUnattributed(t *tes
 	// context satisfies the foreign key, but no `sessions` row is left to
 	// recover a profile from.
 	_, err = connection.Exec(`INSERT INTO session_contexts(session_id, bundle_id, workspace_id, created_at, profile_id)
-             VALUES ('ghost', 'b1', ?1, '2026-11-23T00:00:00Z', 'codex')`, workspace)
+             VALUES ('ghost', 'b1', $1, '2026-11-23T00:00:00Z', 'codex')`, workspace)
 	usageMust(t, err)
 	// No selection row at all: the session's last profile must carry the turn.
 	insertDemandTurn(t, connection, "orphan", "o1", 1, hour+100, pricedDemandUsage())
@@ -1025,7 +857,7 @@ func TestLegacySelectionReconciliationAndNewTurnFastPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "reconcile.sqlite")
 	record := session("root", "project")
 	usageMust(t, SaveSessionTo(path, &record))
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	defer connection.Close()
 	exec := func(query string, args ...any) {
@@ -1035,7 +867,7 @@ func TestLegacySelectionReconciliationAndNewTurnFastPath(t *testing.T) {
 	}
 	exec("INSERT INTO session_turn_selections(session_id,command_id,started_at_ms) VALUES ('root','new',123)")
 	invalidEvent := `{"type":"turn_started","data":{"turn":{"steered_into":"receiver","command_id":null}}}`
-	exec("INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('root',1,?1)", invalidEvent)
+	exec("INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('root',1,$1)", invalidEvent)
 	summary, err := sessionSummary(connection, "root")
 	usageMust(t, err)
 	if summary.Coverage.UnfinishedTurns != 1 {
@@ -1047,12 +879,12 @@ func TestLegacySelectionReconciliationAndNewTurnFastPath(t *testing.T) {
 		receiver *string
 		time     int64
 	}{{"old", nil, 10}, {"wake", usageText("old"), 20}} {
-		exec("INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root',?1)", turn.id)
+		exec("INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root',$1)", turn.id)
 		event, err := json.Marshal(map[string]any{"type": "turn_started", "data": map[string]any{"turn": map[string]any{
 			"command_id": turn.id, "turn_start_position": turn.time, "started_at_ms": turn.time, "steered_into": turn.receiver,
 		}}})
 		usageMust(t, err)
-		exec("INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('root',?1,?2)", turn.time, string(event))
+		exec("INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('root',$1,$2)", turn.time, string(event))
 	}
 	firstPage, err := nextLegacyTurnSelectionSessionWith(connection, "", nil, 1)
 	usageMust(t, err)
@@ -1156,7 +988,7 @@ func TestHistoricalSteeredSelectionsAreExcludedFromSessionAndTree(t *testing.T) 
 	path := filepath.Join(t.TempDir(), "historical-steering.sqlite")
 	record := session("root", "project")
 	usageMust(t, SaveSessionTo(path, &record))
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	exec := func(query string, args ...any) {
 		t.Helper()
@@ -1164,18 +996,18 @@ func TestHistoricalSteeredSelectionsAreExcludedFromSessionAndTree(t *testing.T) 
 		usageMust(t, err)
 	}
 	for _, id := range []string{"W1", "W2"} {
-		exec("INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root',?1)", id)
+		exec("INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root',$1)", id)
 		body, err := json.Marshal(map[string]any{"type": "turn_started", "data": map[string]any{"turn": map[string]any{
 			"command_id": id, "turn_start_position": 1, "started_at_ms": 1, "steered_into": "T0",
 		}}})
 		usageMust(t, err)
-		exec("INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('root',1,?1)", string(body))
+		exec("INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('root',1,$1)", string(body))
 	}
 	exec("INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root','T0')")
 	outcome := usageCompleted(t, "T0", 4, 42)
 	body, err := serializeTurnOutcome(&outcome)
 	usageMust(t, err)
-	exec("INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('root','T0',4,?1)", body)
+	exec("INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('root','T0',4,$1)", body)
 	usageMust(t, connection.Close())
 	page, err := loadSessionUsageFrom(path, "root", 0, 100)
 	usageMust(t, err)
@@ -1191,7 +1023,7 @@ func TestHistoricalSteeredSelectionsAreExcludedFromSessionAndTree(t *testing.T) 
 
 func TestCellCostObservationsCanonicalizeWithinHarnessAndRejectMixedHistory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "harness-cells.sqlite3")
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	var workspace string
 	usageMust(t, connection.QueryRow("SELECT workspace_id FROM workspaces LIMIT 1").Scan(&workspace))
@@ -1203,15 +1035,15 @@ func TestCellCostObservationsCanonicalizeWithinHarnessAndRejectMixedHistory(t *t
 		t.Helper()
 		created := "2026-11-23T00:00:00Z"
 		_, err := connection.Exec(`INSERT INTO session_contexts(session_id, bundle_id, workspace_id, created_at, profile_id)
-                 VALUES (?1, 'b1', ?2, ?3, 'profile')`, id, workspace, created)
+                 VALUES ($1, 'b1', $2, $3, 'profile')`, id, workspace, created)
 		usageMust(t, err)
 		_, err = connection.Exec(`INSERT INTO sessions(session_id, title, harness_kind, last_profile, target_template_id, state, updated_at)
-                 VALUES (?1, 't', ?2, 'profile', 'local', 'stopped', ?3)`, id, currentHarness, created)
+                 VALUES ($1, 't', $2, 'profile', 'local', 'stopped', $3)`, id, currentHarness, created)
 		usageMust(t, err)
 		for index, selection := range selections {
 			command := fmt.Sprintf("turn-%d", index)
 			_, err = connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, effort, profile, category, harness_kind)
-                         VALUES (?1, ?2, ?3, 'high', 'profile', 'reviewer', ?4)`, id, command, selection.model, selection.harness)
+                         VALUES ($1, $2, $3, 'high', 'profile', 'reviewer', $4)`, id, command, selection.model, selection.harness)
 			usageMust(t, err)
 		}
 		cost := core.ProviderTurnCostFromUsdTicks(dollars*core.UsdTicksPerDollar, false)
@@ -1229,7 +1061,7 @@ func TestCellCostObservationsCanonicalizeWithinHarnessAndRejectMixedHistory(t *t
 		serialized, err := serializeTurnOutcome(&turn)
 		usageMust(t, err)
 		_, err = connection.Exec(`INSERT INTO session_turn_usage(session_id, command_id, completed_ordinal, turn_start_position, body)
-                 VALUES (?1, 'turn-0', 1, 0, ?2)`, id, serialized)
+                 VALUES ($1, 'turn-0', 1, 0, $2)`, id, serialized)
 		usageMust(t, err)
 	}
 	claude, antigravity := demandText("claude"), demandText("antigravity")
@@ -1287,12 +1119,12 @@ func TestHourlyRoleDemandGroupsHarnessAndEffort(t *testing.T) {
 		record := session(id, "project")
 		usageMust(t, SaveSessionTo(path, &record))
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	insert := func(id, command, harness, effort string, ordinal uint64) {
 		t.Helper()
 		_, err := connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, effort, profile, category, harness_kind)
-                 VALUES (?1, ?2, 'gpt-6.2-sol', ?3, 'profile', 'reviewer', ?4)`, id, command, effort, harness)
+                 VALUES ($1, $2, 'gpt-6.2-sol', $3, 'profile', 'reviewer', $4)`, id, command, effort, harness)
 		usageMust(t, err)
 		insertDemandTurn(t, connection, id, command, ordinal, hour+100, pricedDemandUsage())
 	}
@@ -1323,12 +1155,12 @@ func TestHourlyRoleDemandSnapshotPricesAliasKeyedBreakdownAndKeepsOtherModels(t 
 	record := session("claude-breakdown", "project")
 	record.State = core.SessionStateStopped
 	usageMust(t, SaveSessionTo(path, &record))
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	var workspace string
 	usageMust(t, connection.QueryRow("SELECT workspace_id FROM workspaces LIMIT 1").Scan(&workspace))
-	_, err = connection.Exec(`INSERT OR IGNORE INTO session_contexts(session_id, bundle_id, workspace_id, created_at, profile_id)
-                 VALUES ('claude-breakdown', 'b1', ?1, '2026-11-23T00:00:00Z', 'profile')`, workspace)
+	_, err = connection.Exec(`INSERT INTO session_contexts(session_id, bundle_id, workspace_id, created_at, profile_id)
+                 VALUES ('claude-breakdown', 'b1', $1, '2026-11-23T00:00:00Z', 'profile') ON CONFLICT DO NOTHING`, workspace)
 	usageMust(t, err)
 	_, err = connection.Exec(`INSERT INTO session_turn_selections(session_id, command_id, model, model_identity, effort, profile, category, harness_kind)
                  VALUES ('claude-breakdown', 'turn-1', 'opus', 'claude-opus-5-5', 'high', 'profile', 'reviewer', 'claude')`)
@@ -1401,7 +1233,7 @@ func TestTurnSelectionCustomModelIdentityAfterReload(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "usage.sqlite")
 	record := session("root", "project")
 	usageMust(t, SaveSessionTo(path, &record))
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	usageMust(t, err)
 	defer conn.Close()
 	usageMust(t, recordTurnSelection(conn, "root", "turn", &restored))
@@ -1446,7 +1278,7 @@ func TestUsageTreeDoesNotPriceReusedProfileForDifferentHarness(t *testing.T) {
 			{ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn},
 		})
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	usageMust(t, err)
 	_, err = conn.Exec(`UPDATE session_turn_selections SET profile='reused', harness_kind='codex', model_identity=CASE WHEN session_id='snapshot' THEN 'claude-opus-5-5' ELSE NULL END`)
 	usageMust(t, err)

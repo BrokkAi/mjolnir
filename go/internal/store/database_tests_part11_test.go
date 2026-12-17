@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -65,7 +64,7 @@ func TestTargetAccessSurvivesLifecycleUpdatesAndChangesWithTheTarget(t *testing.
 	dtOK(t, SaveSessionTo(database, &record))
 	var storedProject, storedRuntime string
 	dtOK(t, dtOpenReader(t, database).QueryRow(
-		"SELECT project_json, target_runtime_json FROM sessions WHERE session_id=?1", record.ID,
+		"SELECT project_json, target_runtime_json FROM sessions WHERE session_id=$1", record.ID,
 	).Scan(&storedProject, &storedRuntime))
 	dtEqual(t, storedProject, projectJSON)
 	dtEqual(t, storedRuntime, runtimeJSON)
@@ -182,85 +181,6 @@ func TestASubagentPromptOrdinalIsKeptForChildrenAndOnlyMovesForward(t *testing.T
 		"a session that is not a child records nothing")
 }
 
-// Migration 53 rebuilds `sessions` so its state constraint admits a parked
-// sub-agent. The rebuild keeps every row, column and trigger of the table,
-// and raises the compatibility floor: an older build reads a session state it
-// does not know as a broken store, so it must refuse this one.
-func TestTheParkedStateMigrationKeepsEverySessionAndRefusesOlderBuilds(t *testing.T) {
-	// Other tests install subscribers that make tracing cache "no interest"
-	// in the migration event, so the log is checked alone, in a child with a
-	// global subscriber (the same shape as the worker-source pinning test).
-	const child = "MJ_PARKED_MIGRATION_LOG_TEST_CHILD"
-	if _, ok := os.LookupEnv(child); !ok {
-		root := t.TempDir()
-		targets.NewIsolatedTest(targets.TestName(
-			"mj_store::database::tests",
-			"TestTheParkedStateMigrationKeepsEverySessionAndRefusesOlderBuilds",
-		)).
-			Env(child, "1").
-			IsolatedStore(root).
-			Run()
-		return
-	}
-	database := dtDatabase(t, "parked-migration.sqlite3")
-	old := session("old-session", "project-1")
-	old.LaunchBranch = dtPtr("main")
-	dtOK(t, SaveSessionTo(database, &old))
-
-	// Put the store back at revision 52, whose constraint has no `parked`.
-	raw := dtMust(OpenConnection(database))
-	restoreGithubV84Schema(t, raw)
-	restorePre101SubagentPreference(t, raw)
-	restoreReviewStateSchema(t, raw, 52)
-	restoreGithubV166Schema(t, raw)
-	restorePre153TranscriptLayout(t, raw)
-	restorePre185MaterializedSessions(t, raw)
-	dtExec(t, raw, `PRAGMA writable_schema = ON;
-         UPDATE sqlite_schema
-            SET sql = replace(replace(sql, '''startup-cleanup'',', ''), '''stopped'',''parked'',''lost'',', '''stopped'',''lost'',')
-          WHERE type = 'table' AND name = 'sessions';
-         PRAGMA writable_schema = OFF;
-         DELETE FROM schema_migrations WHERE version >= 53;
-         UPDATE schema_compatibility SET minimum_compatible_version = 49;
-         DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; DROP TABLE IF EXISTS subagent_accounting; DROP TABLE IF EXISTS session_turn_selections; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE mailbox_outbox DROP COLUMN failure; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql, '''startup-cleanup'',', '') WHERE type='table' AND name='sessions'; PRAGMA writable_schema=RESET; PRAGMA user_version = 52;`)
-	dtOK(t, raw.Close())
-	raw = dtMust(OpenConnection(database))
-	_, err := raw.Exec("UPDATE sessions SET state = 'parked'")
-	dtTrue(t, err != nil, "the rolled-back store refuses the new state")
-	dtOK(t, raw.Close())
-	forgetVerifiedSchema(database)
-
-	log := core.NewCapturedLog()
-	slog.SetDefault(slog.New(log))
-	connection := dtOpen(t, database)
-	var logged []string
-	for _, event := range log.AtOrAbove(slog.LevelInfo) {
-		if strings.Contains(event, "database migrations applied") {
-			logged = append(logged, event)
-		}
-	}
-	dtEqual(t, len(logged), 1, logged)
-	dtTrue(t, strings.Contains(logged[0], "database migrations applied") &&
-		strings.Contains(logged[0], "from_revision=52") &&
-		strings.Contains(logged[0], fmt.Sprintf("to_revision=%d", schemaVersion)), logged)
-	state := dtMust(readSchemaState(connection))
-	dtEqual(t, state.revision, schemaVersion)
-	floor := dtQuery[int64](t, connection, "SELECT minimum_compatible_version FROM schema_compatibility")
-	dtTrue(t, floor >= 53, "builds predating parked sessions are refused")
-	triggers := dtQuery[int64](t, connection,
-		"SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND name IN ('api_session_error_updated','api_session_error_inserted')")
-	dtEqual(t, triggers, int64(0), "generic error triggers are retired by migration 57")
-	dtTrue(t, !dtHasRow(t, connection, "PRAGMA foreign_key_check"))
-	dtOK(t, connection.Close())
-
-	loaded := dtMust(LoadStateFrom(database))
-	dtEqual(t, dtSessionOf(loaded, "old-session").LaunchBranch, dtPtr("main"))
-	parked := dtSessionOf(loaded, "old-session")
-	parked.State = core.SessionStateParked
-	dtOK(t, saveLifecycleSessionTo(database, &parked))
-	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), "old-session").State, core.SessionStateParked)
-}
-
 func TestOracleChoiceSurvivesLegacyDisabledSessionAndRename(t *testing.T) {
 	path := dtDatabase(t, "oracle-choice.sqlite3")
 	record := session("advisor-parent", "project")
@@ -268,8 +188,8 @@ func TestOracleChoiceSurvivesLegacyDisabledSessionAndRename(t *testing.T) {
 	record.OracleChoice = &core.SubagentChoice{Model: "advisor", Effort: dtPtr("high")}
 	dtOK(t, saveNewSessionTo(path, &record, nil, true, false))
 	connection := dtOpen(t, path)
-	dtExec(t, connection, "UPDATE sessions SET oracle = 0 WHERE session_id = ?1", record.ID)
-	dtExec(t, connection, "INSERT INTO oracle_preference(profile_id, enabled) VALUES(?1, 0)", record.LastProfile)
+	dtExec(t, connection, "UPDATE sessions SET oracle = 0 WHERE session_id = $1", record.ID)
+	dtExec(t, connection, "INSERT INTO oracle_preference(profile_id, enabled) VALUES($1, 0)", record.LastProfile)
 	dtOK(t, connection.Close())
 	state := dtMust(LoadStateFrom(path))
 	loaded := dtSessionOf(state, record.ID)
@@ -324,7 +244,7 @@ func TestAcceptedSessionPolicySurvivesReopenAndOnlyCreationChangesTheDefault(t *
 	native := dtPolicy(core.SubagentPolicyNative)
 	none := dtPolicy(core.SubagentPolicyNone)
 	connection := dtOpen(t, path)
-	dtExec(t, connection, "INSERT INTO subagent_preference(profile_id, policy) VALUES('', ?1)", string(dtJSON(t, native)))
+	dtExec(t, connection, "INSERT INTO subagent_preference(profile_id, policy) VALUES('', $1)", string(dtJSON(t, native)))
 	dtOK(t, connection.Close())
 	parent := session("fixed-parent", "project")
 	fixed := core.SubagentPolicy{
@@ -408,8 +328,8 @@ func TestAcceptedSessionPolicySurvivesReopenAndOnlyCreationChangesTheDefault(t *
 		{"true", dtMjolnirPolicy(false)},
 		{"false", native},
 	} {
-		dtExec(t, connection, "UPDATE sessions SET subagents=?1 WHERE session_id=?2", entry.stored, parent.ID)
-		dtExec(t, connection, "UPDATE subagent_preference SET policy=?1 WHERE profile_id='codex'", entry.stored)
+		dtExec(t, connection, "UPDATE sessions SET subagents=$1 WHERE session_id=$2", entry.stored, parent.ID)
+		dtExec(t, connection, "UPDATE subagent_preference SET policy=$1 WHERE profile_id='codex'", entry.stored)
 		state := dtMust(LoadStateFrom(path))
 		dtEqual(t, dtSessionOf(state, parent.ID).Subagents, &entry.expected)
 		dtEqual(t, dtRememberedPolicy(state, "codex"), &entry.expected)
@@ -464,7 +384,7 @@ func TestCommittedProfilePreferencesTrackInsertOverwriteRenameRollbackAndDelete(
 		return state
 	}
 	dtMust(submitDatabaseWrite("seed_legacy_profile_preference", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec("INSERT INTO subagent_preference(profile_id, policy) VALUES('', ?1)", string(dtJSON(t, native)))
+		_, err := connection.Exec("INSERT INTO subagent_preference(profile_id, policy) VALUES('', $1)", string(dtJSON(t, native)))
 		return struct{}{}, err
 	}))
 	dtEqual(t, dtRememberedPolicy(committed().State, ""), &native)
@@ -538,65 +458,6 @@ func TestRebindingToAnAliasedBundleReportsTheCanonicalProject(t *testing.T) {
 	dtEqual(t, dtMust(rebindSessionBundleTo(database, "session-1", "import-project-3")), "project-2")
 	context := dtQuery[string](t, dtOpen(t, database), "SELECT bundle_id FROM session_contexts WHERE session_id = 'session-1'")
 	dtEqual(t, context, "project-2")
-}
-
-func TestObsoleteTurnReviewRowsAreRetiredBeforeRecovery(t *testing.T) {
-	database := dtDatabase(t, "hel.sqlite3")
-	for _, id := range []string{"turn", "forward", "push"} {
-		record := session(id, "project-1")
-		dtOK(t, SaveSessionTo(database, &record))
-	}
-	connection := dtMust(open(database))
-	restorePre145ReviewColumns(t, connection)
-	for _, row := range []struct {
-		id      string
-		group   string
-		forward *string
-	}{
-		{"turn", `{"scope":"turn_delta","driver":{"obsolete":"shape"}}`, nil},
-		{"forward", `{"scope":"pushable_commits"}`, dtPtr("obsolete handoff")},
-		{"push", `{"scope":"pushable_commits"}`, nil},
-	} {
-		dtExec(t, connection,
-			"INSERT INTO turn_review_state(session_id, baselines, reviewed_through_ordinal, active_group, pending_forward, pending_followup) VALUES (?1, '{}', 0, ?2, ?3, 1)",
-			row.id, row.group, row.forward)
-	}
-	dropEnvironmentSchema(t, connection)
-	restoreGithubV166Schema(t, connection)
-	restorePre153TranscriptLayout(t, connection)
-	restorePre185MaterializedSessions(t, connection)
-	dtExec(t, connection, `ALTER TABLE sessions DROP COLUMN no_github_credentials;
-             DELETE FROM schema_migrations WHERE version >= 115;
-             UPDATE schema_compatibility SET minimum_compatible_version = 114;
-             PRAGMA user_version = 114;`)
-	dtOK(t, connection.Close())
-	forgetVerifiedSchema(database)
-	connection = dtOpen(t, database)
-	type reviewRow struct {
-		sessionID string
-		group     bool
-		forward   bool
-		followup  bool
-	}
-	rows, err := connection.Query(`SELECT session_id,
-                EXISTS(SELECT 1 FROM json_each(open_reviews) WHERE json_extract(value, '$.group') IS NOT NULL),
-                pending_forward IS NOT NULL, pending_followup
-         FROM turn_review_state ORDER BY session_id`)
-	dtOK(t, err)
-	var groups []reviewRow
-	for rows.Next() {
-		var row reviewRow
-		dtOK(t, rows.Scan(&row.sessionID, &row.group, &row.forward, &row.followup))
-		groups = append(groups, row)
-	}
-	dtOK(t, rows.Err())
-	dtOK(t, rows.Close())
-	dtEqual(t, groups, []reviewRow{
-		{"forward", false, false, false},
-		{"push", true, false, false},
-		{"turn", false, false, false},
-	})
-	dtEqual(t, len(dtMust(turnReviewStateIn(database, "turn")).OpenReviews), 0)
 }
 
 // Hard-won: e13ed5c7c: page joins duplicated parked output across page boundaries
@@ -1044,9 +905,8 @@ func TestInterruptedSpillLeavesInlineBodyAndRetryCommitsDurableDetail(t *testing
 	projection.Transcript = []*core.TranscriptItem{item}
 	dtOK(t, SaveMaterializedSessionTo(path, &projection))
 	connection := dtOpen(t, path)
-	dtExec(t, connection, `CREATE TRIGGER stop_spill BEFORE UPDATE OF detail_offset ON materialized_transcript_items
-         WHEN NEW.detail_offset IS NOT NULL
-         BEGIN SELECT RAISE(ABORT, 'interrupted after append'); END;`)
+	dtExec(t, connection, `CREATE FUNCTION stop_spill() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'interrupted after append'; END $$;
+CREATE TRIGGER stop_spill BEFORE UPDATE OF detail_offset ON materialized_transcript_items FOR EACH ROW WHEN (NEW.detail_offset IS NOT NULL) EXECUTE FUNCTION stop_spill()`)
 
 	_, failure := SpillAndTrimSettledToolsThroughFrom(path, sessionID, 10)
 	failure = dtErr(t, failure)
@@ -1058,23 +918,23 @@ func TestInterruptedSpillLeavesInlineBodyAndRetryCommitsDurableDetail(t *testing
 	dtTrue(t, dtMust(ReadStoredToolDetailFrom(path, sessionID, item)) == nil)
 	dtEqual(t, dtMust(LoadMaterializedSessionFrom(path, sessionID)).Transcript, []*core.TranscriptItem{item})
 
-	dtExec(t, connection, "DROP TRIGGER stop_spill")
+	dtExec(t, connection, "DROP TRIGGER stop_spill ON materialized_transcript_items")
 	dtEqual(t, len(dtMust(SpillAndTrimSettledToolsThroughFrom(path, sessionID, 10))), 1)
 	dtEqual(t, dtMust(ReadStoredToolDetailFrom(path, sessionID, item)), item.Body)
 	offset := dtQuery[int64](t, connection,
-		"SELECT detail_offset FROM materialized_transcript_items WHERE session_id = ?1 AND stable_id = ?2",
+		"SELECT detail_offset FROM materialized_transcript_items WHERE session_id = $1 AND stable_id = $2",
 		sessionID, item.StableID)
 	dtEqual(t, uint64(offset), orphanLen)
 
 	compact := dtMust(LoadMaterializedSessionFrom(path, sessionID))
 	dtOK(t, SaveMaterializedSessionTo(path, compact))
 	dtEqual(t, dtMust(ReadStoredToolDetailFrom(path, sessionID, item)), item.Body)
-	dtExec(t, connection, `CREATE TRIGGER stop_delete BEFORE DELETE ON sessions
-         BEGIN SELECT RAISE(ABORT, 'interrupted delete'); END;`)
+	dtExec(t, connection, `CREATE FUNCTION stop_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'interrupted delete'; END $$;
+CREATE TRIGGER stop_delete BEFORE DELETE ON sessions FOR EACH ROW EXECUTE FUNCTION stop_delete()`)
 	dtTrue(t, deleteSessionFrom(path, sessionID) != nil)
 	stat, err := os.Stat(detailPath)
 	dtTrue(t, err == nil && stat.Mode().IsRegular())
-	dtExec(t, connection, "DROP TRIGGER stop_delete")
+	dtExec(t, connection, "DROP TRIGGER stop_delete ON sessions")
 	dtOK(t, deleteSessionFrom(path, sessionID))
 	_, err = os.Stat(detailPath)
 	dtTrue(t, os.IsNotExist(err))
@@ -1159,19 +1019,19 @@ func TestSaveMaterializedSessionPreservesSpillAcrossLegacyJSONEscaping(t *testin
 		return tool, legacyBody, reinstalled
 	}
 
-	connection := dtMust(open(path))
+	connection := dtMust(openWritable(path))
 	defer connection.Close()
 
 	// Exact baseline SetEscapeHTML(false) encoding preserves the spill pointer.
 	sessionID := "session-legacy-spill-escape"
 	tool, legacyBody, reinstalled := setupSpilled(sessionID)
 	dtExec(t, connection,
-		"UPDATE materialized_transcript_items SET body_json = ?3 WHERE session_id = ?1 AND stable_id = ?2",
+		"UPDATE materialized_transcript_items SET body_json = $3 WHERE session_id = $1 AND stable_id = $2",
 		sessionID, tool.StableID, string(legacyBody))
 	dtOK(t, SaveMaterializedSessionTo(path, reinstalled))
 	var offset sql.NullInt64
 	dtOK(t, connection.QueryRow(
-		"SELECT detail_offset FROM materialized_transcript_items WHERE session_id = ?1 AND stable_id = ?2",
+		"SELECT detail_offset FROM materialized_transcript_items WHERE session_id = $1 AND stable_id = $2",
 		sessionID, tool.StableID).Scan(&offset))
 	dtTrue(t, offset.Valid)
 	detail := dtMust(LoadToolCallDetailFrom(path, sessionID, tool.StableID))
@@ -1189,13 +1049,13 @@ func TestSaveMaterializedSessionPreservesSpillAcrossLegacyJSONEscaping(t *testin
 		damagedTool, damagedLegacy, damagedReinstall := setupSpilled(tc.id)
 		damaged := tc.damage(damagedLegacy)
 		dtExec(t, connection,
-			"UPDATE materialized_transcript_items SET body_json = ?3 WHERE session_id = ?1 AND stable_id = ?2",
+			"UPDATE materialized_transcript_items SET body_json = $3 WHERE session_id = $1 AND stable_id = $2",
 			tc.id, damagedTool.StableID, damaged)
 		dtOK(t, SaveMaterializedSessionTo(path, damagedReinstall))
 		var repairedBody string
 		var repairedOffset sql.NullInt64
 		dtOK(t, connection.QueryRow(
-			"SELECT body_json, detail_offset FROM materialized_transcript_items WHERE session_id = ?1 AND stable_id = ?2",
+			"SELECT body_json, detail_offset FROM materialized_transcript_items WHERE session_id = $1 AND stable_id = $2",
 			tc.id, damagedTool.StableID).Scan(&repairedBody, &repairedOffset))
 		dtTrue(t, repairedBody != damaged && json.Valid([]byte(repairedBody)) && !repairedOffset.Valid)
 	}
@@ -1272,7 +1132,7 @@ func TestWriterStartupSweepsToolDetailsForDeletedSessionsOnly(t *testing.T) {
 	frame := dtMust(AppendToolDetail(directory, "kept", "item", body))
 	dtMust(AppendToolDetail(directory, "deleted", "item", body))
 	// Model a crash immediately after SQL commit, before the file is unlinked.
-	connection := dtMust(open(path))
+	connection := dtMust(openWritable(path))
 	dtExec(t, connection, "DELETE FROM sessions WHERE session_id='deleted'")
 	dtOK(t, connection.Close())
 	owner := dtMust(startDatabaseWriterAt(path, false))
@@ -1322,10 +1182,10 @@ func TestSuspendSettlementRollsBackTranscriptDeletesAndTemporaryClosePreservesTh
 	parent.State = core.SessionStateDestroying
 	dtOK(t, SaveLifecycleSession(&parent))
 
-	connection := dtMust(open(DatabasePath()))
+	connection := dtMust(openWritable(DatabasePath()))
 	defer connection.Close()
-	dtMust(connection.Exec(`CREATE TRIGGER reject_child_delete BEFORE DELETE ON sessions
-        WHEN OLD.session_id='child' BEGIN SELECT RAISE(ABORT, 'injected child delete failure'); END;`))
+	dtMust(connection.Exec(`CREATE FUNCTION reject_child_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected child delete failure'; END $$;
+CREATE TRIGGER reject_child_delete BEFORE DELETE ON sessions FOR EACH ROW WHEN (OLD.session_id='child') EXECUTE FUNCTION reject_child_delete()`))
 	parent.State = core.SessionStateStopped
 	err := SaveClosedSession(&parent)
 	if err == nil || !strings.Contains(err.Error(), "injected child delete failure") {
@@ -1336,7 +1196,7 @@ func TestSuspendSettlementRollsBackTranscriptDeletesAndTemporaryClosePreservesTh
 		t.Fatal("a failed purge must keep the child and its details")
 	}
 
-	dtMust(connection.Exec("DROP TRIGGER reject_child_delete"))
+	dtMust(connection.Exec("DROP TRIGGER reject_child_delete ON sessions"))
 	dtOK(t, SaveClosedSession(&parent))
 	dtEqual(t, dtMust(LoadSessionRecord("parent")).State, core.SessionStateStopped)
 	if dtMust(LoadSessionRecord("child")) != nil || exists(detail) {
@@ -1348,7 +1208,7 @@ func seedLegacyDetachedDraft(path, workspaceID string, sessionID *string, source
 	if text == "" {
 		return nil, nil
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return nil, err
 	}
@@ -1363,7 +1223,7 @@ func seedLegacyDetachedDraft(path, workspaceID string, sessionID *string, source
 	}
 	if _, err := connection.Exec(`INSERT INTO detached_drafts(
              draft_id, workspace_id, session_id, source, owner_pid, saved_at, text
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`, id, workspaceID, sessionID, source, pid, workspacesNow(), text); err != nil {
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7)`, id, workspaceID, sessionID, source, pid, workspacesNow(), text); err != nil {
 		return nil, err
 	}
 	return &id, nil
@@ -1376,7 +1236,7 @@ func TestDetachedDraftDiscardRetiresRevisionedRowsAndDeletesLegacyRows(t *testin
 	record := session("session-1", "project-1")
 	record.WorkspaceID = workspace.ID
 	dtOK(t, SaveSessionTo(path, &record))
-	conn := dtMust(open(path))
+	conn := dtMust(openWritable(path))
 	defer conn.Close()
 	save := func(revision int64, text string) {
 		t.Helper()
@@ -1392,7 +1252,7 @@ func TestDetachedDraftDiscardRetiresRevisionedRowsAndDeletesLegacyRows(t *testin
 	save(3, "stale")
 	var revision int64
 	var retired bool
-	dtOK(t, conn.QueryRow("SELECT revision, recovered_at IS NOT NULL FROM detached_drafts WHERE draft_id = ?1", id).Scan(&revision, &retired))
+	dtOK(t, conn.QueryRow("SELECT revision, recovered_at IS NOT NULL FROM detached_drafts WHERE draft_id = $1", id).Scan(&revision, &retired))
 	dtEqual(t, revision, int64(4))
 	dtEqual(t, retired, true)
 	dtEqual(t, len(dtMust(listDetachedDraftsAt(path, workspace.ID))), 0)
@@ -1405,7 +1265,7 @@ func TestDetachedDraftDiscardRetiresRevisionedRowsAndDeletesLegacyRows(t *testin
 	dtEqual(t, len(dtMust(listDetachedDraftsAt(path, workspace.ID))), 0)
 	dtEqual(t, len(dtMust(listDetachedDraftsAt(path, other.ID))), 1)
 	var exists bool
-	dtOK(t, conn.QueryRow("SELECT EXISTS(SELECT 1 FROM detached_drafts WHERE draft_id = ?1)", *legacy).Scan(&exists))
+	dtOK(t, conn.QueryRow("SELECT EXISTS(SELECT 1 FROM detached_drafts WHERE draft_id = $1)", *legacy).Scan(&exists))
 	dtTrue(t, !exists)
 }
 
@@ -1415,7 +1275,7 @@ func TestTerminalDraftTransferRetiresSourcesOnlyWithACommittedNewRevision(t *tes
 	record := session("session-1", "project-1")
 	record.WorkspaceID = workspace.ID
 	dtOK(t, SaveSessionTo(path, &record))
-	connection := dtMust(open(path))
+	connection := dtMust(openWritable(path))
 	defer connection.Close()
 	save := func(connection *Connection, source string, revision int64, text string, retiredDrafts []core.RetiredDetachedDraft) error {
 		return saveTerminalDraftIn(connection, record.ID, source, 42, revision, &core.DetachedSessionDraft{
@@ -1451,8 +1311,8 @@ func TestTerminalDraftTransferRetiresSourcesOnlyWithACommittedNewRevision(t *tes
 		dtTrue(t, dtMust(readDetachedDraftAt(path, source.DraftID)) != nil)
 	}
 
-	_, err := connection.Exec(`CREATE TEMP TRIGGER refuse_legacy_retirement BEFORE DELETE ON detached_drafts
-         WHEN OLD.revision IS NULL BEGIN SELECT RAISE(ABORT, 'retirement failed'); END;`)
+	_, err := connection.Exec(`CREATE FUNCTION refuse_legacy_retirement() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'retirement failed'; END $$;
+CREATE TRIGGER refuse_legacy_retirement BEFORE DELETE ON detached_drafts FOR EACH ROW WHEN (OLD.revision IS NULL) EXECUTE FUNCTION refuse_legacy_retirement()`)
 	dtOK(t, err)
 	dtTrue(t, save(connection, "destination", 4, "merged", slices.Clone(sources)) != nil)
 	for _, source := range sources {
@@ -1462,9 +1322,9 @@ func TestTerminalDraftTransferRetiresSourcesOnlyWithACommittedNewRevision(t *tes
 		return draft.Source == "destination" && draft.Text == "old composer"
 	}))
 
-	_, err = connection.Exec("DROP TRIGGER refuse_legacy_retirement")
+	_, err = connection.Exec("DROP TRIGGER refuse_legacy_retirement ON detached_drafts")
 	dtOK(t, err)
-	otherTerminal := dtMust(open(path))
+	otherTerminal := dtMust(openWritable(path))
 	defer otherTerminal.Close()
 	dtOK(t, save(otherTerminal, "original", 3, "newer source edit", nil))
 	dtOK(t, save(connection, "destination", 4, "merged", sources))
@@ -1487,10 +1347,10 @@ func TestTerminalDraftTransferRetiresSourcesOnlyWithACommittedNewRevision(t *tes
 	dtEqual(t, len(visible), 1)
 	dtEqual(t, visible[0].Text, "merged with newer edit")
 	var revision int64
-	dtOK(t, connection.QueryRow("SELECT revision FROM detached_drafts WHERE draft_id = ?1 AND recovered_at IS NOT NULL", revisioned).Scan(&revision))
+	dtOK(t, connection.QueryRow("SELECT revision FROM detached_drafts WHERE draft_id = $1 AND recovered_at IS NOT NULL", revisioned).Scan(&revision))
 	dtEqual(t, revision, int64(3))
 	var exists bool
-	dtOK(t, connection.QueryRow("SELECT EXISTS(SELECT 1 FROM detached_drafts WHERE draft_id = ?1)", legacy).Scan(&exists))
+	dtOK(t, connection.QueryRow("SELECT EXISTS(SELECT 1 FROM detached_drafts WHERE draft_id = $1)", legacy).Scan(&exists))
 	dtTrue(t, !exists)
 }
 
@@ -1542,8 +1402,8 @@ func TestMaterializedForegroundToolSettlesAfterActorReload(t *testing.T) {
 		connection := dtRaw(t, path)
 		var stored row
 		dtOK(t, connection.QueryRow(
-			`SELECT settled, json_extract(body_json, '$.call.status')
-                 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?2`,
+			`SELECT settled, (mj_json(body_json)#>>'{call,status}')
+                 FROM materialized_transcript_items WHERE session_id=$1 AND stable_id=$2`,
 			sessionID, stableID,
 		).Scan(&stored.settled, &stored.status))
 		return stored
@@ -1571,9 +1431,11 @@ func mailboxTurn(id string, ordinal uint64, outcome core.TurnOutcomeKind) core.M
 
 // mailboxInsertTurn is the tests' `INSERT INTO session_turn_usage VALUES
 // (?1,?2,?3,?4,?5)` of a turn.
-func mailboxInsertTurn(t testing.TB, connection Queryer, verb, sessionID string, turn core.MaterializedTurnOutcome) {
+func mailboxInsertTurn(t testing.TB, connection Queryer, sessionID string, turn core.MaterializedTurnOutcome) {
 	t.Helper()
-	dtExec(t, connection, verb+" INTO session_turn_usage VALUES (?1,?2,?3,?4,?5)",
+	dtExec(t, connection, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,turn_start_position,body) VALUES ($1,$2,$3,$4,$5)
+		ON CONFLICT(session_id,command_id) DO UPDATE SET completed_ordinal=excluded.completed_ordinal,
+		turn_start_position=excluded.turn_start_position,body=excluded.body`,
 		sessionID, turn.CommandID, int64(turn.CompletedOrdinal), turn.TurnStartPosition, dtMust(serializeTurnOutcome(&turn)))
 }
 
@@ -1598,16 +1460,16 @@ func TestUnansweredWakeReadsPriorTurnAndAllMessageKeysFromTheStore(t *testing.T)
 		mailboxTurn("original", 3, core.TurnOutcomeKindCompleted{StopReason: "EndTurn"}),
 		mailboxTurn("mailbox-wake-12345678", 6, core.TurnOutcomeKindCompleted{StopReason: core.PromptUnansweredStopReason}),
 	} {
-		mailboxInsertTurn(t, connection, "INSERT", "session-1", turn)
+		mailboxInsertTurn(t, connection, "session-1", turn)
 	}
 	agent := core.TranscriptBodyAgent{
 		Chunks:    []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"earlier report"}}`)},
 		Streaming: false,
 	}
-	dtExec(t, connection, "INSERT INTO materialized_transcript_items(session_id,stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,item_kind,body_json) VALUES ('session-1','answer',3,3,3,3,'agent',?1)",
+	dtExec(t, connection, "INSERT INTO materialized_transcript_items(session_id,stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,item_kind,body_json) VALUES ('session-1','answer',3,3,3,3,'agent',$1)",
 		string(dtMust(databaseMarshalJSON(agent))))
 	for _, key := range []string{"parent-1", "parent-2"} {
-		dtExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,carrier_command_id,updated_at_ms) VALUES ('session-1',?1,1,'wake','mailbox-wake-12345678',1)", key)
+		dtExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,carrier_command_id,updated_at_ms) VALUES ('session-1',$1,1,'wake','mailbox-wake-12345678',1)", key)
 	}
 	report := dtMust(LoadChildReportView(connection, "session-1"))
 	if report == nil {
@@ -1672,11 +1534,11 @@ func TestMailboxDeliveryStateReplayReplacementAndLargeOutbox(t *testing.T) {
 		if i%2 == 0 {
 			acceptedAt = dtPtr("now")
 		}
-		dtExec(t, connection, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at,accepted_at) VALUES (?1,'session-1',?2,1,'now',?3)",
+		dtExec(t, connection, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at,accepted_at) VALUES ($1,'session-1',$2,1,'now',$3)",
 			event.Key, string(dtMust(databaseMarshalJSON(event))), acceptedAt)
 	}
 	for _, key := range []string{"outbox-0", "outbox-1", "outbox-3"} {
-		dtExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,updated_at_ms) VALUES ('session-1',?1,1,1)", key)
+		dtExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,updated_at_ms) VALUES ('session-1',$1,1,1)", key)
 	}
 	dtExec(t, connection, "UPDATE mailbox_outbox SET failure='fixture failure' WHERE event_key='outbox-3'")
 	deliveries := dtMust(LoadProjectedMailboxDeliveries(connection, "session-1"))
@@ -1699,7 +1561,7 @@ func TestMailboxDeliveryStateReplayReplacementAndLargeOutbox(t *testing.T) {
 	dtEqual(t, len(mailboxStatusKeys(deliveries, core.ProjectedMailboxStatusUnknown)), 35)
 	dtEqual(t, len(mailboxStatusKeys(deliveries, core.ProjectedMailboxStatusQueued)), 34)
 	// A create retry resets the projection frontier but retains its lineage.
-	dtExec(t, connection, "UPDATE materialized_sessions SET applied_event_ordinal=0, applied_event_digest=?2 WHERE session_id=?1", "session-1", core.RelayEventGenesisDigest)
+	dtExec(t, connection, "UPDATE materialized_sessions SET applied_event_ordinal=0, applied_event_digest=$2 WHERE session_id=$1", "session-1", core.RelayEventGenesisDigest)
 	connection.Close()
 	redelivery := core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
 		core.MaterializedMailboxDeliveryEventClaimedByCommand{
@@ -1732,7 +1594,7 @@ func TestMailboxDeliveryStateTurnHandbacksAndReportOrder(t *testing.T) {
 		mailboxTurn(wake, 4, completed(core.PromptUnansweredStopReason)),
 		mailboxTurn("newer-prompt", 6, completed("EndTurn")),
 	} {
-		mailboxInsertTurn(t, connection, "INSERT", child.ID, turn)
+		mailboxInsertTurn(t, connection, child.ID, turn)
 	}
 	connection.Close()
 	delivery := core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
@@ -1771,7 +1633,7 @@ func TestChildReportViewSkipsUnansweredAndInterruptedWakesButKeepsOrdinaryFailur
 	}
 	put := func(turn core.MaterializedTurnOutcome) {
 		t.Helper()
-		mailboxInsertTurn(t, connection, "INSERT OR REPLACE", "session-1", turn)
+		mailboxInsertTurn(t, connection, "session-1", turn)
 	}
 	view := func() *ChildReportView {
 		t.Helper()
@@ -1800,7 +1662,7 @@ func TestChildReportViewSkipsUnansweredAndInterruptedWakesButKeepsOrdinaryFailur
 		Chunks:    []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"thinking"}}`)},
 		Streaming: false,
 	}
-	dtExec(t, connection, "INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,item_kind,body_json) VALUES ('session-1','thought',10,10,10,'thought',?1)",
+	dtExec(t, connection, "INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,item_kind,body_json) VALUES ('session-1','thought',10,10,10,'thought',$1)",
 		string(dtMust(databaseMarshalJSON(thought))))
 	thoughtOnly := view()
 	dtEqual(t, thoughtOnly.CommandID, "thought-only")
@@ -1825,7 +1687,7 @@ func TestSessionHandbackTurnOrderIncludesUnprojectedCurrentTurn(t *testing.T) {
 		connection := dtOpen(t, path)
 		insert := func(id string, ordinal uint64) {
 			t.Helper()
-			mailboxInsertTurn(t, connection, "INSERT", child.ID, mailboxTurn(id, ordinal, core.TurnOutcomeKindCompleted{StopReason: "EndTurn"}))
+			mailboxInsertTurn(t, connection, child.ID, mailboxTurn(id, ordinal, core.TurnOutcomeKindCompleted{StopReason: "EndTurn"}))
 		}
 		insert("older-turn", 2)
 		if test.completeNewer {
@@ -1858,7 +1720,7 @@ func TestMailboxDeliveryStateDerivesTurnOutcomesAndExplicitAcknowledgements(t *t
 		mailboxTurn("failure", 6, core.TurnOutcomeKindRejected{Message: "provider failed", Reason: nil}),
 		mailboxTurn("interrupted", 8, core.TurnOutcomeKindInterrupted{Message: "worker lost", Reason: nil}),
 	} {
-		mailboxInsertTurn(t, connection, "INSERT", "session-1", turn)
+		mailboxInsertTurn(t, connection, "session-1", turn)
 	}
 	connection.Close()
 	facts := []core.MaterializedMailboxDeliveryEvent{
@@ -1968,12 +1830,12 @@ func TestSessionHandbackPreservesPre168AnswerWhenLatestIsReplaced(t *testing.T) 
 	path := dtDatabase(t, "store.sqlite3")
 	_, child := subagentPair(t, path)
 	connection := dtOpen(t, path)
-	dtExec(t, connection, "INSERT INTO subagent_handbacks(child_session_id,handback_command_id,handback_message,handback_recorded_at_ms) VALUES (?1,'mailbox-wake-12345678','legacy',1)", child.ID)
+	dtExec(t, connection, "INSERT INTO subagent_handbacks(child_session_id,handback_command_id,handback_message,handback_recorded_at_ms) VALUES ($1,'mailbox-wake-12345678','legacy',1)", child.ID)
 	connection.Close()
 	next := core.SubagentHandback{CommandID: "next-turn", Message: "new", RecordedAtMs: 2}
 	dtTrue(t, dtMust(recordSubagentHandbackTo(path, child.ID, &next)))
 	connection = dtOpen(t, path)
-	dtEqual(t, dtQuery[string](t, connection, "SELECT message FROM subagent_turn_handbacks WHERE session_id=?1 AND root_command_id='mailbox-wake-12345678'", child.ID), "legacy")
+	dtEqual(t, dtQuery[string](t, connection, "SELECT message FROM subagent_turn_handbacks WHERE session_id=$1 AND root_command_id='mailbox-wake-12345678'", child.ID), "legacy")
 	connection.Close()
 	duplicate := core.SubagentHandback{CommandID: "mailbox-wake-12345678", Message: "duplicate", RecordedAtMs: 3}
 	dtTrue(t, !dtMust(recordSubagentHandbackTo(path, child.ID, &duplicate)))
@@ -2031,7 +1893,7 @@ func TestMailboxDeliveryStateInterruptedWakeWithEmptyRestartIsUnknown(t *testing
 		mailboxTurn(unansweredEarlier3, 8, core.TurnOutcomeKindCompleted{StopReason: core.PromptUnansweredStopReason}),
 		mailboxTurn(unansweredContinuation, 10, core.TurnOutcomeKindCompleted{StopReason: core.PromptUnansweredStopReason}),
 	} {
-		mailboxInsertTurn(t, connection, "INSERT", "session-1", turn)
+		mailboxInsertTurn(t, connection, "session-1", turn)
 	}
 	connection.Close()
 	mutation := core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
@@ -2193,7 +2055,7 @@ func TestMailboxDeliveryStateClearDiscardsOnlyPendingAndAllowsNewClaims(t *testi
 	dtEqual(t, at("redelivered-claim").Status, core.ProjectedMailboxStatusSent)
 	dtEqual(t, at("redelivered-ack").Status, core.ProjectedMailboxStatusAcknowledged)
 	for _, key := range []string{"claimed", "acknowledged", "new", "redelivered-claim", "redelivered-ack"} {
-		reason := dtQuery[*string](t, connection, "SELECT discarded_reason FROM mailbox_delivery_state WHERE session_id='session-1' AND event_key=?1", key)
+		reason := dtQuery[*string](t, connection, "SELECT discarded_reason FROM mailbox_delivery_state WHERE session_id='session-1' AND event_key=$1", key)
 		if reason != nil {
 			t.Fatalf("%s: discarded %q", key, *reason)
 		}
@@ -2228,7 +2090,7 @@ func TestMailboxDeliveryStateRecoversPreUpgradeOutboxAttribution(t *testing.T) {
 				Text: "peer",
 			}
 		}
-		dtExec(t, connection, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at,accepted_at,accepted_ordinal) VALUES (?1,'session-1',?2,1,'now','now',7)",
+		dtExec(t, connection, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at,accepted_at,accepted_ordinal) VALUES ($1,'session-1',$2,1,'now','now',7)",
 			entry.key, string(dtMust(databaseMarshalJSON(event))))
 	}
 	connection.Close()
@@ -2348,7 +2210,7 @@ func TestReportMailFollowsTheCurrentFinishNotAnOlderCorrection(t *testing.T) {
 	var acceptedAt *string
 	var acceptedOrdinal *int64
 	var eventJSON string
-	dtOK(t, connection.QueryRow("SELECT accepted_at, accepted_ordinal, event_json FROM mailbox_outbox WHERE event_key=?1", turnTwoKey).
+	dtOK(t, connection.QueryRow("SELECT accepted_at, accepted_ordinal, event_json FROM mailbox_outbox WHERE event_key=$1", turnTwoKey).
 		Scan(&acceptedAt, &acceptedOrdinal, &eventJSON))
 	dtTrue(t, acceptedAt != nil, "the local finish is recorded as already accepted")
 	dtEqual(t, acceptedOrdinal, dtPtr(int64(99)))
@@ -2365,7 +2227,7 @@ func TestReportMailFollowsTheCurrentFinishNotAnOlderCorrection(t *testing.T) {
 	nextIdentity := identity(13)
 	dtMust(submitDatabaseWrite("advance reported finish without mail", func(connection *Connection) (unitResult, error) {
 		var stored string
-		if err := connection.QueryRow("SELECT record_json FROM subagent_sessions WHERE child_session_id=?1", child.ID).Scan(&stored); err != nil {
+		if err := connection.QueryRow("SELECT record_json FROM subagent_sessions WHERE child_session_id=$1", child.ID).Scan(&stored); err != nil {
 			return unitResult{}, err
 		}
 		var relation core.SubagentRecord
@@ -2377,7 +2239,7 @@ func TestReportMailFollowsTheCurrentFinishNotAnOlderCorrection(t *testing.T) {
 		if err != nil {
 			return unitResult{}, err
 		}
-		_, err = connection.Exec("UPDATE subagent_sessions SET record_json=?2 WHERE child_session_id=?1", child.ID, string(encoded))
+		_, err = connection.Exec("UPDATE subagent_sessions SET record_json=$2 WHERE child_session_id=$1", child.ID, string(encoded))
 		return unitResult{}, err
 	}))
 	dtEqual(t, dtMust(LoadReportMail(parent.ID, child.ID)), (*ReportMail)(nil))
@@ -2472,7 +2334,7 @@ func TestAStaleReconciliationNeverReinsertsAFinishAlreadyAdvisedByItsCorrection(
 func storedReportedFinish(t *testing.T, child string) *core.SubagentFinishIdentity {
 	t.Helper()
 	var stored string
-	dtOK(t, dtOpenReader(t, DatabasePath()).QueryRow("SELECT record_json FROM subagent_sessions WHERE child_session_id=?1", child).Scan(&stored))
+	dtOK(t, dtOpenReader(t, DatabasePath()).QueryRow("SELECT record_json FROM subagent_sessions WHERE child_session_id=$1", child).Scan(&stored))
 	var record core.SubagentRecord
 	dtOK(t, json.Unmarshal([]byte(stored), &record))
 	return record.ReportedFinish
@@ -2515,7 +2377,7 @@ func TestSyncSubagentHandbacksWritesOnlyMissingTurnsAndReadsFirst(t *testing.T) 
 	dtEqual(t, dtMust(syncSubagentHandbacksTo(path, child.ID, batch)), 2, "one row per carried turn")
 	rows := func() [][2]string {
 		connection := dtOpenReader(t, path)
-		return dtMust(valuesQueryMap(connection, "SELECT root_command_id, message FROM subagent_turn_handbacks WHERE session_id=?1 ORDER BY root_command_id",
+		return dtMust(valuesQueryMap(connection, "SELECT root_command_id, message FROM subagent_turn_handbacks WHERE session_id=$1 ORDER BY root_command_id",
 			[]any{child.ID}, func(rows *sql.Rows) ([2]string, error) {
 				var row [2]string
 				err := rows.Scan(&row[0], &row[1])
@@ -2524,14 +2386,13 @@ func TestSyncSubagentHandbacksWritesOnlyMissingTurnsAndReadsFirst(t *testing.T) 
 	}()
 	dtEqual(t, rows, [][2]string{{"turn-a", "a"}, {"turn-b", "b"}})
 
-	dataVersion := func(path string) int64 {
-		var version int64
-		dtOK(t, dtOpenReader(t, path).QueryRow("PRAGMA data_version").Scan(&version))
-		return version
+	// The server numbers a transaction when it first writes.
+	written := func() int64 {
+		return dtQuery[int64](t, dtOpenReader(t, path), "SELECT sum(xmin::text::bigint)::bigint FROM subagent_turn_handbacks")
 	}
-	before := dataVersion(path)
+	before := written()
 	dtEqual(t, dtMust(syncSubagentHandbacksTo(path, child.ID, batch)), 0, "an identical repeat records nothing")
-	dtEqual(t, dataVersion(path), before, "the steady-state repeat opens no write transaction")
+	dtEqual(t, written(), before, "the steady-state repeat writes nothing")
 
 	// Only the new turn is written; an already-known turn in the same batch
 	// is skipped.
@@ -2548,11 +2409,12 @@ func TestMirrorSubagentHandbacksAtomic(t *testing.T) {
 		t.Fatalf("seed: %v, %v", recorded, err)
 	}
 	connection := dtOpen(t, path)
-	_, err := connection.Exec(`CREATE TRIGGER reject_handback BEFORE INSERT ON subagent_turn_handbacks WHEN NEW.message='fail' BEGIN SELECT RAISE(ABORT,'test failure'); END`)
+	_, err := connection.Exec(`CREATE FUNCTION reject_handback() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test failure'; END $$;
+CREATE TRIGGER reject_handback BEFORE INSERT ON subagent_turn_handbacks FOR EACH ROW WHEN (NEW.message='fail') EXECUTE FUNCTION reject_handback()`)
 	dtOK(t, err)
 	winner := core.SubagentHandback{CommandID: "turn-a", Message: "winner", RecordedAtMs: 2}
 	failure := core.SubagentHandback{CommandID: "turn-b", Message: "fail", RecordedAtMs: 3}
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	dtOK(t, err)
 	if err := mirrorSubagentHandbacksIn(tx, child.ID, []core.SubagentHandback{winner, failure}); err == nil {
 		t.Fatal("batch should fail")
@@ -2563,10 +2425,10 @@ func TestMirrorSubagentHandbacksAtomic(t *testing.T) {
 	if len(stored) != 1 || stored["turn-a"] != old {
 		t.Fatalf("failed batch changed reports: %#v", stored)
 	}
-	_, err = connection.Exec("DROP TRIGGER reject_handback")
+	_, err = connection.Exec("DROP TRIGGER reject_handback ON subagent_turn_handbacks")
 	dtOK(t, err)
 	newer := core.SubagentHandback{CommandID: "turn-b", Message: "new", RecordedAtMs: 3}
-	tx, err = connection.BeginWith(TransactionImmediate)
+	tx, err = connection.Begin()
 	dtOK(t, err)
 	dtOK(t, mirrorSubagentHandbacksIn(tx, child.ID, []core.SubagentHandback{winner, newer}))
 	dtOK(t, tx.Commit())
@@ -2576,7 +2438,7 @@ func TestMirrorSubagentHandbacksAtomic(t *testing.T) {
 		t.Fatalf("committed reports: %#v", stored)
 	}
 	var latest core.SubagentHandback
-	dtOK(t, connection.QueryRow("SELECT handback_command_id,handback_message,handback_recorded_at_ms FROM subagent_handbacks WHERE child_session_id=?1", child.ID).Scan(&latest.CommandID, &latest.Message, &latest.RecordedAtMs))
+	dtOK(t, connection.QueryRow("SELECT handback_command_id,handback_message,handback_recorded_at_ms FROM subagent_handbacks WHERE child_session_id=$1", child.ID).Scan(&latest.CommandID, &latest.Message, &latest.RecordedAtMs))
 	if latest != newer {
 		t.Fatalf("latest = %#v, want %#v", latest, newer)
 	}
@@ -2587,9 +2449,9 @@ func TestLoadSubagentTurnHandbacksSelectsRequestedLegacyTurns(t *testing.T) {
 	_, child := subagentPair(t, path)
 	connection := dtOpen(t, path)
 	legacy := core.SubagentHandback{CommandID: "auto-continue-restart-2-turn-a", Message: "legacy", RecordedAtMs: 12}
-	_, err := connection.Exec(`INSERT INTO subagent_handbacks(child_session_id,handback_command_id,handback_message,handback_recorded_at_ms) VALUES (?1,?2,?3,?4)`, child.ID, legacy.CommandID, legacy.Message, legacy.RecordedAtMs)
+	_, err := connection.Exec(`INSERT INTO subagent_handbacks(child_session_id,handback_command_id,handback_message,handback_recorded_at_ms) VALUES ($1,$2,$3,$4)`, child.ID, legacy.CommandID, legacy.Message, legacy.RecordedAtMs)
 	dtOK(t, err)
-	_, err = connection.Exec(`INSERT INTO subagent_turn_handbacks(session_id,root_command_id,message,recorded_at_ms) VALUES (?1,'historical','history',1)`, child.ID)
+	_, err = connection.Exec(`INSERT INTO subagent_turn_handbacks(session_id,root_command_id,message,recorded_at_ms) VALUES ($1,'historical','history',1)`, child.ID)
 	dtOK(t, err)
 	load := func(ids ...string) map[string]core.SubagentHandback {
 		t.Helper()
@@ -2683,9 +2545,9 @@ func TestRecordPermanentChildCloseIntentPreservesLiveStatesAndParks(t *testing.T
 		relation.ResumeWithParent = true
 		encoded, err := json.Marshal(relation)
 		dtOK(t, err)
-		dtExec(t, connection, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES (?1,'parent',?1,?2)", step.id, string(encoded))
+		dtExec(t, connection, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ($1,'parent',$1,$2)", step.id, string(encoded))
 		if step.id == "borrower" {
-			dtExec(t, connection, "UPDATE environment_bindings SET environment_id=(SELECT environment_id FROM environment_bindings WHERE session_id='parent') WHERE session_id=?1", step.id)
+			dtExec(t, connection, "UPDATE environment_bindings SET environment_id=(SELECT environment_id FROM environment_bindings WHERE session_id='parent') WHERE session_id=$1", step.id)
 		}
 		dtOK(t, RecordPermanentChildCloseIntent(step.id))
 		var expectedKind *core.CloseKind
@@ -2719,8 +2581,8 @@ func TestChildProjectionSummariesAndMailboxMetadata(t *testing.T) {
 	connection := dtOpen(t, path)
 	original := mailboxTurn("original", 3, core.TurnOutcomeKindCompleted{StopReason: "EndTurn"})
 	wake := mailboxTurn("mailbox-wake-12345678", 6, core.TurnOutcomeKindCompleted{StopReason: core.PromptUnansweredStopReason})
-	mailboxInsertTurn(t, connection, "INSERT", record.ID, original)
-	mailboxInsertTurn(t, connection, "INSERT", record.ID, wake)
+	mailboxInsertTurn(t, connection, record.ID, original)
+	mailboxInsertTurn(t, connection, record.ID, wake)
 	view := dtMust(LoadChildReportView(connection, record.ID))
 	if view == nil || view.CommandID != original.CommandID {
 		t.Fatalf("unanswered wake selected: %#v", view)
@@ -2728,8 +2590,8 @@ func TestChildProjectionSummariesAndMailboxMetadata(t *testing.T) {
 	latest := original
 	latest.Outcome = core.TurnOutcomeKindCompleted{StopReason: "error"}
 	latest.Diagnostic = &core.TurnDiagnostic{Message: "provider failure"}
-	dtExec(t, connection, "UPDATE materialized_sessions SET last_turn_outcome_json=?2 WHERE session_id=?1", record.ID, dtMust(serializeTurnOutcome(&latest)))
-	dtExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,carrier_command_id,updated_at_ms) VALUES (?1,'parent',1,'original',1)", record.ID)
+	dtExec(t, connection, "UPDATE materialized_sessions SET last_turn_outcome_json=$2 WHERE session_id=$1", record.ID, dtMust(serializeTurnOutcome(&latest)))
+	dtExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,carrier_command_id,updated_at_ms) VALUES ($1,'parent',1,'original',1)", record.ID)
 	events := []core.MailboxEvent{
 		{Key: "parent", Source: "parent", Wake: true, CreatedAtMs: 0, Body: core.MailboxEventBodyParentMessage{Text: "hi"}},
 		{Key: "session", Source: "peer", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodySessionMessage{From: core.Sender{Type: core.SenderSession, ID: "sender", Title: "Sender"}, Text: "hi"}},
@@ -2737,9 +2599,9 @@ func TestChildProjectionSummariesAndMailboxMetadata(t *testing.T) {
 		{Key: "plain", Source: "source", Wake: true, CreatedAtMs: 3, Body: core.MailboxEventBodyPlainText{Text: "hi"}},
 	}
 	for _, event := range events {
-		dtExec(t, connection, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at) VALUES (?1,?2,?3,1,'now')", event.Key, record.ID, string(dtMust(json.Marshal(event))))
+		dtExec(t, connection, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at) VALUES ($1,$2,$3,1,'now')", event.Key, record.ID, string(dtMust(json.Marshal(event))))
 	}
-	dtExec(t, connection, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at) VALUES ('legacy',?1,?2,1,'now')", record.ID, `{"key":"legacy","source":"parent","wake":true,"text":"hi","created_at_ms":4}`)
+	dtExec(t, connection, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at) VALUES ('legacy',$1,$2,1,'now')", record.ID, `{"key":"legacy","source":"parent","wake":true,"text":"hi","created_at_ms":4}`)
 	check := func(view *ChildReportView, deliveries []ProjectedMailboxDelivery) {
 		t.Helper()
 		if view == nil || view.CommandID != "original" || view.Turn.Diagnostic == nil || view.Turn.Diagnostic.Message != "provider failure" {
@@ -2769,20 +2631,20 @@ func TestChildProjectionSummariesAndMailboxMetadata(t *testing.T) {
 	snapshots := dtMust(loadChildProgressSnapshotsFrom(path, []string{record.ID}, nil))
 	check(snapshots[record.ID].ReportView, snapshots[record.ID].MailboxDeliveries)
 	connection = dtOpen(t, path)
-	dtExec(t, connection, "UPDATE session_turn_usage SET body='{}' WHERE session_id=?1 AND command_id='original'", record.ID)
+	dtExec(t, connection, "UPDATE session_turn_usage SET body='{}' WHERE session_id=$1 AND command_id='original'", record.ID)
 	if _, err := LoadProjectedMailboxDeliveries(connection, record.ID); err == nil {
 		t.Fatal("missing raw_outcome accepted")
 	}
-	dtExec(t, connection, "UPDATE session_turn_usage SET body=?2 WHERE session_id=?1 AND command_id='original'", record.ID, `{"raw_outcome":{"command_id":"original","completed_ordinal":3,"completed_at_ms":3}}`)
+	dtExec(t, connection, "UPDATE session_turn_usage SET body=$2 WHERE session_id=$1 AND command_id='original'", record.ID, `{"raw_outcome":{"command_id":"original","completed_ordinal":3,"completed_at_ms":3}}`)
 	if _, err := LoadProjectedMailboxDeliveries(connection, record.ID); err == nil {
 		t.Fatal("missing outcome accepted")
 	}
-	dtExec(t, connection, "UPDATE session_turn_usage SET body=?2 WHERE session_id=?1 AND command_id='original'", record.ID, dtMust(serializeTurnOutcome(&original)))
-	dtExec(t, connection, "UPDATE mailbox_outbox SET event_json=?1 WHERE event_key='parent'", `{"key":"parent","source":"parent","wake":true,"body":{"type":"parent_message","text":"hi"}}`)
+	dtExec(t, connection, "UPDATE session_turn_usage SET body=$2 WHERE session_id=$1 AND command_id='original'", record.ID, dtMust(serializeTurnOutcome(&original)))
+	dtExec(t, connection, "UPDATE mailbox_outbox SET event_json=$1 WHERE event_key='parent'", `{"key":"parent","source":"parent","wake":true,"body":{"type":"parent_message","text":"hi"}}`)
 	if _, err := LoadProjectedMailboxDeliveries(connection, record.ID); err == nil {
 		t.Fatal("missing created_at_ms accepted")
 	}
-	dtExec(t, connection, "UPDATE mailbox_outbox SET event_json=?1 WHERE event_key='parent'", `{"key":"parent","source":"parent","wake":true,"created_at_ms":18446744073709551615,"body":{"type":"parent_message","text":"hi"}}`)
+	dtExec(t, connection, "UPDATE mailbox_outbox SET event_json=$1 WHERE event_key='parent'", `{"key":"parent","source":"parent","wake":true,"created_at_ms":18446744073709551615,"body":{"type":"parent_message","text":"hi"}}`)
 	large := dtMust(LoadProjectedMailboxDeliveries(connection, record.ID))
 	for _, d := range large {
 		if d.EventKey == "parent" && (d.CreatedAtMs == nil || *d.CreatedAtMs != ^uint64(0)) {

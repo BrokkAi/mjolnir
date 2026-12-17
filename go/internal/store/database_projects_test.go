@@ -83,7 +83,7 @@ func projectsTestPrompt(t *testing.T, path, sessionID, bundleID string, ordinal 
 
 func projectsTestCatalogSize(t *testing.T, path string) int {
 	t.Helper()
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestEquivalentProjectsMergeDurablyAndPreserveAcceptedRepositoryIDs(t *testi
 	if canonical := projectsTestStore(t, path, "duplicate", projectsTestClone(t, alias)); canonical != "canonical" {
 		t.Fatalf("duplicate stored as %s", canonical)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestEquivalentProjectsMergeDurablyAndPreserveAcceptedRepositoryIDs(t *testi
 	if canonical := projectsTestStore(t, path, "duplicate", edited); canonical != "duplicate" {
 		t.Fatalf("edited duplicate stored as %s", canonical)
 	}
-	connection, err = open(path)
+	connection, err = openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -34,7 +34,7 @@ func retiredReadSessions(connection Queryer, id *string) ([]RetiredHarnessSessio
 	suffix := "ORDER BY session_id"
 	var arguments []any
 	if id != nil {
-		suffix = "WHERE session_id=?1"
+		suffix = "WHERE session_id=$1"
 		arguments = append(arguments, *id)
 	}
 	rows, err := connection.Query(retiredSessionFields+" "+suffix, arguments...)
@@ -65,8 +65,8 @@ func retiredReadSessions(connection Queryer, id *string) ([]RetiredHarnessSessio
 	var retired []RetiredHarnessSession
 	for _, row := range candidates {
 		var ownedID string
-		err := connection.QueryRow(`SELECT environment_id FROM environments WHERE owner_session_id=?1
-                 ORDER BY phase='reclaimed', rowid DESC LIMIT 1`, row.sessionID).Scan(&ownedID)
+		err := connection.QueryRow(`SELECT environment_id FROM environments WHERE owner_session_id=$1
+                 ORDER BY phase='reclaimed', row_seq DESC LIMIT 1`, row.sessionID).Scan(&ownedID)
 		var ownedEnvironment *EnvironmentRecord
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -136,7 +136,7 @@ func LoadRetiredHarnessSession(sessionID string) (*RetiredHarnessSession, error)
 
 func retiredHarnessIsRetired(connection Queryer, id string) (bool, error) {
 	var harness string
-	err := connection.QueryRow("SELECT harness_kind FROM sessions WHERE session_id=?1", id).Scan(&harness)
+	err := connection.QueryRow("SELECT harness_kind FROM sessions WHERE session_id=$1", id).Scan(&harness)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -148,7 +148,7 @@ func retiredHarnessIsRetired(connection Queryer, id string) (bool, error) {
 }
 
 func retiredChildren(connection Queryer, id string) ([]string, error) {
-	return committedStrings(connection, "SELECT child_session_id FROM subagent_sessions WHERE parent_session_id=?1 ORDER BY child_session_id", id)
+	return committedStrings(connection, "SELECT child_session_id FROM subagent_sessions WHERE parent_session_id=$1 ORDER BY child_session_id", id)
 }
 
 // RetiredHarnessDestroyOrder checks the entire subtree before any teardown.
@@ -203,7 +203,7 @@ func retiredDestroyOrderWith(connection Queryer, sessionID string) ([]string, er
 func retiredOwnsUnreclaimedEnvironment(connection Queryer, id string) (bool, error) {
 	var owns bool
 	err := connection.QueryRow(
-		"SELECT EXISTS(SELECT 1 FROM environments WHERE owner_session_id=?1 AND phase<>'reclaimed')", id,
+		"SELECT EXISTS(SELECT 1 FROM environments WHERE owner_session_id=$1 AND phase<>'reclaimed')", id,
 	).Scan(&owns)
 	return owns, err
 }
@@ -237,8 +237,8 @@ func RetainStoppedRetiredBorrower(sessionID string) (bool, error) {
 			}
 		}
 		if retain {
-			if _, err := transaction.Exec(`DELETE FROM environment_bindings WHERE session_id=?1 AND environment_id IN
-                 (SELECT environment_id FROM environments WHERE owner_session_id<>?1)`, sessionID); err != nil {
+			if _, err := transaction.Exec(`DELETE FROM environment_bindings WHERE session_id=$1 AND environment_id IN
+                 (SELECT environment_id FROM environments WHERE owner_session_id<>$1)`, sessionID); err != nil {
 				return false, err
 			}
 		}
@@ -259,7 +259,7 @@ func retiredRemoveSessionWith(connection *Connection, path string, id string) (b
 	if err := core.ValidateID("session", id); err != nil {
 		return false, err
 	}
-	transaction, err := connection.BeginWith(TransactionImmediate)
+	transaction, err := connection.Begin()
 	if err != nil {
 		return false, err
 	}
@@ -310,18 +310,14 @@ func retiredContainerAllocationsWith(connection Queryer, sessionID string) (*ret
 		return nil, err
 	}
 	var stored *string
-	if err := connection.QueryRow("SELECT resource_allocation FROM sessions WHERE session_id=?1", sessionID).Scan(&stored); err != nil {
+	if err := connection.QueryRow("SELECT resource_allocation FROM sessions WHERE session_id=$1", sessionID).Scan(&stored); err != nil {
 		return nil, err
 	}
 	allocation := retiredResourceAllocation(sessionID, stored)
-	extra, err := environmentWorkersDataRoot(connection, "w.data_root")
-	if err != nil {
-		return nil, err
-	}
 	rows, err := connection.Query(`SELECT w.target_template_id, w.worker_session_id, w.kind, w.host, w.resource_id, w.address, w.workspace,
-                w.worker_id, w.workspace_storage, w.borrowed_from, `+extra+`
+                w.worker_id, w.workspace_storage, w.borrowed_from, w.data_root
          FROM environments e JOIN environment_workers w ON w.lease_id=e.target_lease_id
-         WHERE e.owner_session_id=?1 AND e.phase<>'reclaimed' ORDER BY e.environment_id`, sessionID)
+         WHERE e.owner_session_id=$1 AND e.phase<>'reclaimed' ORDER BY e.environment_id`, sessionID)
 	if err != nil {
 		return nil, err
 	}

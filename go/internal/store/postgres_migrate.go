@@ -42,6 +42,10 @@ var postgresMigrations = []postgresMigration{
 // postgresRevision is the revision this build reads and writes.
 var postgresRevision = postgresMigrations[len(postgresMigrations)-1].revision
 
+// StoreSchemaVersion is postgresRevision for callers that compare stores of
+// two hosts.
+func StoreSchemaVersion() int64 { return postgresRevision }
+
 // ForeignPostgresSchema is a schema that holds something other than a
 // Mjolnir store. Nothing in it was changed.
 type ForeignPostgresSchema struct {
@@ -135,6 +139,28 @@ func (d *Database) CheckSchema(ctx context.Context) error {
 	return d.checkRevision(ctx, d.pool)
 }
 
+// schemaState is which builds may use a store.
+type schemaState struct {
+	revision          int64
+	minimumCompatible *int64
+}
+
+func (s schemaState) ensureSupportedBy(supported int64) error {
+	var reason core.StoreSchemaMismatchReason
+	switch {
+	case s.revision < supported:
+		reason = core.StoreSchemaMismatchReasonNeedsMigration{}
+	case s.minimumCompatible != nil:
+		if *s.minimumCompatible <= supported {
+			return nil
+		}
+		reason = core.StoreSchemaMismatchReasonIncompatible{MinimumCompatible: *s.minimumCompatible}
+	default:
+		reason = core.StoreSchemaMismatchReasonInvalidCompatibilityMetadata{}
+	}
+	return core.StoreSchemaMismatch{Found: s.revision, Supported: supported, Reason: reason}
+}
+
 // postgresRow is what reading the revision needs of a pool or a connection.
 type postgresRow interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
@@ -151,21 +177,28 @@ func (d *Database) checkRevision(ctx context.Context, from postgresRow) error {
 	return state.ensureSupportedBy(postgresRevision)
 }
 
+// schemaState is the revision of the store the connection is to.
+func (c *Connection) schemaState() (schemaState, error) {
+	state, found, err := c.database.readRevision(context.Background(), c.current())
+	if err == nil && !found {
+		err = core.StoreSchemaMismatch{Supported: postgresRevision, Reason: core.StoreSchemaMismatchReasonNeedsMigration{}}
+	}
+	return state, err
+}
+
 // readRevision is the store's revision and compatibility floor, or false when
 // the schema holds no store.
 func (d *Database) readRevision(ctx context.Context, from postgresRow) (schemaState, bool, error) {
-	var exists bool
-	if err := from.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = $1 AND c.relname = 'mj_metadata')`, d.schema).Scan(&exists); err != nil {
-		return schemaState{}, false, fmt.Errorf("look for a store in PostgreSQL: %w", err)
-	}
-	if !exists {
-		return schemaState{}, false, nil
-	}
 	var state schemaState
-	if err := from.QueryRowContext(ctx,
-		"SELECT revision, minimum_compatible_revision FROM mj_metadata").Scan(&state.revision, &state.minimumCompatible); err != nil {
+	err := from.QueryRowContext(ctx,
+		"SELECT revision, minimum_compatible_revision FROM mj_metadata").Scan(&state.revision, &state.minimumCompatible)
+	switch {
+	case postgresErrorIs(err, "42P01"):
+		// Undefined table: no store here yet.
+		return schemaState{}, false, nil
+	case errors.Is(err, sql.ErrNoRows):
+		return schemaState{}, false, core.StoreSchemaMismatch{Supported: postgresRevision, Reason: core.StoreSchemaMismatchReasonInvalidCompatibilityMetadata{}}
+	case err != nil:
 		return schemaState{}, false, fmt.Errorf("read the store's revision: %w", err)
 	}
 	return state, true, nil

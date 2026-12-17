@@ -31,7 +31,7 @@ func IndexedWithMessages(ids []string) (map[string]struct{}, error) {
 	}
 	b, _ := json.Marshal(ids)
 	err := store.WithHistoryReadTx(context.Background(), func(q store.Queryer) error {
-		rows, err := q.Query(`SELECT session_id FROM history_sessions s WHERE session_id IN (SELECT value FROM json_each(?))
+		rows, err := q.Query(`SELECT session_id FROM history_sessions s WHERE session_id IN (SELECT jsonb_array_elements_text(mj_json($1)))
  AND archived_at_ms IS NULL AND backfill_state='complete' AND EXISTS(SELECT 1 FROM history_messages m WHERE m.session_id=s.session_id)`, string(b))
 		if err != nil {
 			return err

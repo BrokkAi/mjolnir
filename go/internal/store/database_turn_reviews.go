@@ -180,8 +180,8 @@ func activeReviewGroupsIn(path string) ([]ActiveReviewGroupState, error) {
 		return nil, err
 	}
 	ids, err := valuesQueryMap(connection, `SELECT session_id FROM turn_review_state
-             WHERE EXISTS(SELECT 1 FROM json_each(open_reviews)
-                          WHERE json_extract(value, '$.group') IS NOT NULL)
+             WHERE EXISTS(SELECT 1 FROM mj_elements(mj_json(open_reviews)) review(value)
+                          WHERE value->>'group' IS NOT NULL)
              ORDER BY session_id`, nil, func(rows *sql.Rows) (string, error) {
 		var id string
 		err := rows.Scan(&id)
@@ -210,7 +210,7 @@ func turnReviewStateIn(path, sessionID string) (core.TurnReviewState, error) {
 	defer connection.Close()
 	var openReviews string
 	var pushFindings, declinedFindings, reviewChains *string
-	found, err := valuesOptional(connection.QueryRow("SELECT open_reviews, push_findings, declined_findings, review_chains FROM turn_review_state WHERE session_id = ?1", sessionID).
+	found, err := valuesOptional(connection.QueryRow("SELECT open_reviews, push_findings, declined_findings, review_chains FROM turn_review_state WHERE session_id = $1", sessionID).
 		Scan(&openReviews, &pushFindings, &declinedFindings, &reviewChains))
 	if err != nil {
 		return core.TurnReviewState{}, err
@@ -311,7 +311,7 @@ type reviewClose struct {
 }
 
 func saveTurnReviewStateInWith(path, sessionID string, state *core.TurnReviewState, close *reviewClose, reports []AcceptedReport, update *core.ReviewRunOverrideUpdate) error {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return err
 	}
@@ -339,8 +339,8 @@ func saveTurnReviewStateTransaction(conn *Transaction, sessionID string, state *
 	if update != nil {
 		now := core.EpochMillis()
 		for _, root := range update.Roots {
-			if _, err := conn.Exec(`UPDATE review_runs SET override_count=?,overridden_at_ms=?
- WHERE parent_session_id=? AND review_id=? AND root=? AND overridden_at_ms IS NULL`, update.OverrideCount, now, sessionID, update.ReviewID, root); err != nil {
+			if _, err := conn.Exec(`UPDATE review_runs SET override_count=$1,overridden_at_ms=$2
+ WHERE parent_session_id=$3 AND review_id=$4 AND root=$5 AND overridden_at_ms IS NULL`, update.OverrideCount, now, sessionID, update.ReviewID, root); err != nil {
 				return false, err
 			}
 		}
@@ -373,7 +373,7 @@ func saveTurnReviewStateTransaction(conn *Transaction, sessionID string, state *
 	queued := false
 	if len(events) > 0 {
 		var unpark bool
-		if err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=?1)", sessionID).Scan(&unpark); err != nil {
+		if err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=$1)", sessionID).Scan(&unpark); err != nil {
 			return false, err
 		}
 		for _, event := range events {
@@ -397,7 +397,7 @@ func closeTurnReviewStateWith(tx *Transaction, sessionID, reviewID string, state
 
 func previousActiveGroups(conn Queryer, sessionID string) ([]core.ActiveReviewGroup, error) {
 	var previous string
-	found, err := valuesOptional(conn.QueryRow("SELECT open_reviews FROM turn_review_state WHERE session_id=?1", sessionID).Scan(&previous))
+	found, err := valuesOptional(conn.QueryRow("SELECT open_reviews FROM turn_review_state WHERE session_id=$1", sessionID).Scan(&previous))
 	if err != nil {
 		return nil, err
 	}
@@ -543,7 +543,7 @@ func syncReviewReport(conn Queryer, sessionID string, group *core.ActiveReviewGr
                  parent_session_id, review_id, role, ordinal, command_id,
                  child_session_id, profile, model, effort, handback, verdict,
                  updated_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
              ON CONFLICT(parent_session_id, review_id, role) DO UPDATE SET
                  ordinal = excluded.ordinal,
                  command_id = excluded.command_id,
@@ -566,8 +566,8 @@ func syncReviewReport(conn Queryer, sessionID string, group *core.ActiveReviewGr
 }
 
 func finalizeReviewReport(conn Queryer, sessionID string, group *core.ActiveReviewGroup, resolution core.FinishedReviewResolution) error {
-	_, err := conn.Exec(`UPDATE review_reports SET finished_at_ms=?3, resolution=?4
-         WHERE parent_session_id=?1 AND review_id=?2 AND finished_at_ms IS NULL`,
+	_, err := conn.Exec(`UPDATE review_reports SET finished_at_ms=$3, resolution=$4
+         WHERE parent_session_id=$1 AND review_id=$2 AND finished_at_ms IS NULL`,
 		sessionID, group.Driver.ReviewID, core.EpochMillis(), resolutionText(resolution))
 	return err
 }
@@ -610,13 +610,12 @@ func finishedReviewIn(path, sessionID string, reviewID *string) (*FinishedReview
 	defer connection.Close()
 	review := &FinishedReview{SessionID: sessionID}
 	var resolution string
-	found, err := valuesOptional(connection.QueryRow(`SELECT review_id, MAX(finished_at_ms), resolution
+	found, err := valuesOptional(connection.QueryRow(`SELECT review_id, finished_at_ms, resolution
              FROM review_reports
-             WHERE parent_session_id=?1
+             WHERE parent_session_id=$1
                AND finished_at_ms IS NOT NULL
-               AND (?2 IS NULL OR review_id=?2)
-             GROUP BY review_id
-             ORDER BY MAX(finished_at_ms) DESC, review_id DESC
+               AND ($2::text IS NULL OR review_id=$2)
+             ORDER BY finished_at_ms DESC NULLS LAST, review_id DESC
              LIMIT 1`, sessionID, reviewID).Scan(&review.ReviewID, &review.FinishedAtMs, &resolution))
 	if err != nil || !found {
 		return nil, err
@@ -629,7 +628,7 @@ func finishedReviewIn(path, sessionID string, reviewID *string) (*FinishedReview
 	rows, err := valuesQueryMap(connection, `SELECT role, ordinal, command_id, child_session_id, profile, model,
                 effort, handback, verdict
          FROM review_reports
-         WHERE parent_session_id=?1 AND review_id=?2
+         WHERE parent_session_id=$1 AND review_id=$2
          ORDER BY ordinal, role`, []any{sessionID, review.ReviewID}, func(rows *sql.Rows) (roleRow, error) {
 		var row roleRow
 		err := rows.Scan(&row.role, &row.ordinal, &row.commandID, &row.child, &row.profile, &row.model,
@@ -678,7 +677,7 @@ func reviewerTurn(conn Queryer, child *string) (*core.MaterializedTurnOutcome, e
 	}
 	var body string
 	found, err := valuesOptional(conn.QueryRow(`SELECT body FROM session_turn_usage
-             WHERE session_id=?1
+             WHERE session_id=$1
              ORDER BY completed_ordinal DESC
              LIMIT 1`, *child).Scan(&body))
 	if err != nil || !found {
@@ -726,7 +725,7 @@ func saveTurnReviewStateWith(conn Queryer, sessionID string, state *core.TurnRev
              session_id, baselines, reviewed_through_ordinal, open_reviews,
              pending_forward, child_session_id, push_findings, pending_followup, forward_attempts,
              declined_findings, review_chains
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          ON CONFLICT(session_id) DO UPDATE SET
              baselines = excluded.baselines,
              reviewed_through_ordinal = excluded.reviewed_through_ordinal,
@@ -754,15 +753,15 @@ func ClearInterruptedTurnReviews() ([]string, error) {
 }
 
 func clearInterruptedTurnReviewsIn(path string) ([]string, error) {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return nil, err
 	}
 	defer connection.Close()
 	interrupted, err := valuesQueryMap(connection, `SELECT session_id FROM turn_review_state
                  WHERE pending_forward IS NOT NULL
-                    OR EXISTS(SELECT 1 FROM json_each(open_reviews)
-                              WHERE json_extract(value, '$.group') IS NULL)`, nil, func(rows *sql.Rows) (string, error) {
+                    OR EXISTS(SELECT 1 FROM mj_elements(mj_json(open_reviews)) review(value)
+                              WHERE value->>'group' IS NULL)`, nil, func(rows *sql.Rows) (string, error) {
 		var id string
 		err := rows.Scan(&id)
 		return id, err
@@ -774,10 +773,10 @@ func clearInterruptedTurnReviewsIn(path string) ([]string, error) {
 		interrupted = []string{}
 	}
 	if _, err := connection.Exec(`UPDATE turn_review_state
-             SET open_reviews = (SELECT json_group_array(json(value)) FROM json_each(open_reviews)
-                                 WHERE json_extract(value, '$.group') IS NOT NULL)
-             WHERE EXISTS(SELECT 1 FROM json_each(open_reviews)
-                          WHERE json_extract(value, '$.group') IS NULL)`); err != nil {
+             SET open_reviews = (SELECT COALESCE(jsonb_agg(value), '[]')::text FROM mj_elements(mj_json(open_reviews)) review(value)
+                                 WHERE value->>'group' IS NOT NULL)
+             WHERE EXISTS(SELECT 1 FROM mj_elements(mj_json(open_reviews)) review(value)
+                          WHERE value->>'group' IS NULL)`); err != nil {
 		return nil, err
 	}
 	return interrupted, nil

@@ -21,7 +21,7 @@ const ec2ReplacementColumns = `target_name, replacement_id, old_operation, old_i
 // fenced session still belongs to the replacement attempt.
 func RecordEc2ReplacementResumeFailureIfUnchanged(sessionID, expectedUpdatedAt, failureText string, failureWords *l10n.Message) (bool, error) {
 	return submitDatabaseWrite("record EC2 replacement resume failure", func(c *Connection) (bool, error) {
-		tx, err := c.BeginWith(TransactionImmediate)
+		tx, err := c.Begin()
 		if err != nil {
 			return false, err
 		}
@@ -34,7 +34,7 @@ func RecordEc2ReplacementResumeFailureIfUnchanged(sessionID, expectedUpdatedAt, 
 			return false, nil
 		}
 		var targetCount int
-		if err := tx.QueryRow("SELECT count(*) FROM session_targets WHERE session_id=?", sessionID).Scan(&targetCount); err != nil {
+		if err := tx.QueryRow("SELECT count(*) FROM session_targets WHERE session_id=$1", sessionID).Scan(&targetCount); err != nil {
 			return false, err
 		}
 		if targetCount != 0 {
@@ -49,7 +49,7 @@ func RecordEc2ReplacementResumeFailureIfUnchanged(sessionID, expectedUpdatedAt, 
 		} else {
 			current.SetLastFailure("", failureText)
 		}
-		if _, err := tx.Exec("UPDATE sessions SET last_error=? WHERE session_id=?", current.LastError, sessionID); err != nil {
+		if _, err := tx.Exec("UPDATE sessions SET last_error=$1 WHERE session_id=$2", current.LastError, sessionID); err != nil {
 			return false, err
 		}
 		if err := saveFailureFact(tx, current); err != nil {
@@ -87,7 +87,7 @@ func scanEc2Replacement(row interface{ Scan(...any) error }) (core.Ec2HostReplac
 }
 
 func loadEc2Replacement(q Queryer, target string) (*core.Ec2HostReplacementRecord, error) {
-	r, err := scanEc2Replacement(q.QueryRow("SELECT "+ec2ReplacementColumns+" FROM ec2_host_replacements WHERE target_name=?", target))
+	r, err := scanEc2Replacement(q.QueryRow("SELECT "+ec2ReplacementColumns+" FROM ec2_host_replacements WHERE target_name=$1", target))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -147,7 +147,8 @@ func saveEc2Replacement(q Queryer, r core.Ec2HostReplacementRecord) error {
 		}
 		payloads = append(payloads, string(b))
 	}
-	_, err := q.Exec(`INSERT OR REPLACE INTO ec2_host_replacements (`+ec2ReplacementColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.TargetName, r.ReplacementID, r.OldOperation, r.OldInstanceID, r.Region, r.Account, r.AwsProfile, r.CompletedNewOperation, r.CurrentAttemptIndex, r.CurrentAttemptOperation, r.CurrentAttemptDisposition, r.Phase, r.StartedAt, r.UpdatedAt, payloads[0], payloads[1], payloads[2], payloads[3], r.LastError)
+	_, err := q.Exec(`INSERT INTO ec2_host_replacements (`+ec2ReplacementColumns+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+		ON CONFLICT(target_name) DO UPDATE SET `+setExcluded(ec2ReplacementColumns), r.TargetName, r.ReplacementID, r.OldOperation, r.OldInstanceID, r.Region, r.Account, r.AwsProfile, r.CompletedNewOperation, r.CurrentAttemptIndex, r.CurrentAttemptOperation, r.CurrentAttemptDisposition, r.Phase, r.StartedAt, r.UpdatedAt, payloads[0], payloads[1], payloads[2], payloads[3], r.LastError)
 	return err
 }
 
@@ -205,10 +206,10 @@ func UpdateEc2HostReplacementCAS(targetName, replacementID string, expectedPhase
 
 func pendingEc2AutoResume(q Queryer, sessionID, version string) (bool, error) {
 	var found bool
-	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM ec2_host_replacements r, json_each(r.sessions_to_resume_json) c
+	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM ec2_host_replacements r, mj_elements(mj_json(r.sessions_to_resume_json)) c(value)
  WHERE r.phase IN ('fencing','releasing_old_eip','provisioning','swapping_target','resuming_sessions')
- AND json_extract(c.value,'$.session_id')=?1 AND json_extract(c.value,'$.expected_updated_at')=?2
- AND COALESCE(json_extract(r.resumed_sessions_json, '$.' || json_quote(?1)), '') NOT IN ('failed','skipped'))`, sessionID, version).Scan(&found)
+ AND c.value->>'session_id'=$1 AND c.value->>'expected_updated_at'=$2
+ AND COALESCE(mj_json(r.resumed_sessions_json)->>$1, '') NOT IN ('failed','skipped'))`, sessionID, version).Scan(&found)
 	return found, err
 }
 
@@ -281,7 +282,7 @@ func HasActionableReferencesToEc2Identity(identityPath string) (bool, error) {
 			return true, nil
 		}
 		var envID sql.NullString
-		err = q.QueryRow("SELECT source_environment_id FROM session_moves WHERE session_id=?", move.Selection.SessionID).Scan(&envID)
+		err = q.QueryRow("SELECT source_environment_id FROM session_moves WHERE session_id=$1", move.Selection.SessionID).Scan(&envID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return false, err
 		}
@@ -325,7 +326,7 @@ type Ec2HostFenceGroupOutcome struct {
 func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOutcome, error) {
 	return submitDatabaseWrite("fence EC2 host environment", func(c *Connection) (Ec2HostFenceGroupOutcome, error) {
 		skip := Ec2HostFenceGroupOutcome{Skipped: true}
-		tx, err := c.BeginWith(TransactionImmediate)
+		tx, err := c.Begin()
 		if err != nil {
 			return skip, err
 		}
@@ -372,7 +373,7 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 			if !reflect.DeepEqual(workers, expected) {
 				return skip, nil
 			}
-			bindings, err := environmentTextRows(tx, 1, "SELECT session_id FROM environment_bindings WHERE environment_id=? ORDER BY session_id", input.EnvironmentID)
+			bindings, err := environmentTextRows(tx, 1, "SELECT session_id FROM environment_bindings WHERE environment_id=$1 ORDER BY session_id", input.EnvironmentID)
 			if err != nil {
 				return skip, err
 			}
@@ -408,7 +409,7 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 			}
 			if input.EnvironmentID == "" {
 				var bound bool
-				if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM environment_bindings WHERE session_id=?)", member.ID).Scan(&bound); err != nil {
+				if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM environment_bindings WHERE session_id=$1)", member.ID).Scan(&bound); err != nil {
 					return skip, err
 				}
 				if bound {
@@ -418,10 +419,10 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 			current = append(current, session)
 		}
 		if input.EnvironmentID != "" {
-			if _, err := tx.Exec("UPDATE environments SET phase='reclaimed' WHERE environment_id=?", input.EnvironmentID); err != nil {
+			if _, err := tx.Exec("UPDATE environments SET phase='reclaimed' WHERE environment_id=$1", input.EnvironmentID); err != nil {
 				return skip, err
 			}
-			if _, err := tx.Exec("DELETE FROM environment_reports WHERE environment_id=?", input.EnvironmentID); err != nil {
+			if _, err := tx.Exec("DELETE FROM environment_reports WHERE environment_id=$1", input.EnvironmentID); err != nil {
 				return skip, err
 			}
 		}
@@ -433,7 +434,7 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 				return skip, err
 			}
 			var kind sql.NullString
-			if err := tx.QueryRow("SELECT json_extract(record_json,'$.kind') FROM subagent_sessions WHERE child_session_id=?", session.ID).Scan(&kind); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			if err := tx.QueryRow("SELECT (mj_json(record_json)->>'kind') FROM subagent_sessions WHERE child_session_id=$1", session.ID).Scan(&kind); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return skip, err
 			}
 			decision := core.Ec2FenceMemberDecision(core.Ec2FenceMemberInput{HasTarget: true, Reviewer: kind.Valid && kind.String == string(core.SubagentKindReviewer), Parked: oldState == core.SessionStateParked, Borrowed: core.IsBorrowed(&backend) || (environmentOwner != "" && environmentOwner != session.ID), HasRecoveryCopy: session.HasRecoveryCopy(), AutoResumeEligible: (oldState == core.SessionStateRunning || oldState == core.SessionStateDisconnected) && session.PublishedMirrorAtMs != nil && len(session.AdditionalMounts) == 0})
@@ -458,11 +459,11 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 			}
 			session.SetLastFailureWords(core.SessionFailureKind(""), words)
 			session.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-			if _, err := tx.Exec("UPDATE sessions SET state=?, close_kind=NULL, last_error=?, updated_at=? WHERE session_id=?", session.State.AsStr(), session.LastError, session.UpdatedAt, session.ID); err != nil {
+			if _, err := tx.Exec("UPDATE sessions SET state=$1, close_kind=NULL, last_error=$2, updated_at=$3 WHERE session_id=$4", session.State.AsStr(), session.LastError, session.UpdatedAt, session.ID); err != nil {
 				return skip, err
 			}
 			if oldState == core.SessionStateParked {
-				if _, err := tx.Exec("UPDATE subagent_sessions SET parked_host_loss_suppressed=1 WHERE child_session_id=?", session.ID); err != nil {
+				if _, err := tx.Exec("UPDATE subagent_sessions SET parked_host_loss_suppressed=1 WHERE child_session_id=$1", session.ID); err != nil {
 					return skip, err
 				}
 			}
@@ -476,7 +477,7 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 				return skip, err
 			}
 			var restartTarget sql.NullString
-			err = tx.QueryRow("SELECT target_json FROM worker_restart_intents WHERE session_id=?", session.ID).Scan(&restartTarget)
+			err = tx.QueryRow("SELECT target_json FROM worker_restart_intents WHERE session_id=$1", session.ID).Scan(&restartTarget)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return skip, err
 			}
@@ -486,7 +487,7 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 					return skip, err
 				}
 				if targetLocatorsEqual(target, session.Target) {
-					if _, err := tx.Exec("DELETE FROM worker_restart_intents WHERE session_id=?", session.ID); err != nil {
+					if _, err := tx.Exec("DELETE FROM worker_restart_intents WHERE session_id=$1", session.ID); err != nil {
 						return skip, err
 					}
 				}

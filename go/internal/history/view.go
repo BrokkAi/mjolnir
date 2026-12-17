@@ -3,6 +3,7 @@ package history
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -47,55 +48,61 @@ func QueryRows(ctx context.Context, query string, limit int, hasSession func(str
 	return out, err
 }
 
-func wikiRows(q store.Queryer, query string, limit int, hasSession func(string) bool, live, active map[string]struct{}, includeToolMatches, userOnly, recent bool, tab client.WikiSearchTab, scope NativeScope) ([]client.WikiRow, error) {
+func wikiRows(tx store.Queryer, query string, limit int, hasSession func(string) bool, live, active map[string]struct{}, includeToolMatches, userOnly, recent bool, tab client.WikiSearchTab, scope NativeScope) ([]client.WikiRow, error) {
 	out := []client.WikiRow{}
 	var f filter
-	join, hit, order := "", "NULL", ""
-	match, ok := compileFTSMatch(parseQuery(query).groups)
+	join, hit, order := "", "NULL::bigint", ""
+	match, ok := compileMatch(parseQuery(query).groups)
 	if ok {
 		role := "m.role<>'tool'"
 		if includeToolMatches {
-			role = "1"
+			role = "true"
 		}
 		if userOnly {
 			role = "m.role='user'"
 		}
-		// SQLite takes m.id from the row with the minimum rank. Only render
-		// snippets for rows that pass the tab and visibility checks below.
-		join = ` LEFT JOIN (SELECT m.session_id,m.id,min(rank) AS best
- FROM history_messages_fts JOIN history_messages m ON m.id=history_messages_fts.rowid
- WHERE history_messages_fts MATCH ? AND ` + role + ` GROUP BY m.session_id) h ON h.session_id=s.session_id`
+		// The best message of each session. Only render snippets for rows
+		// that pass the tab and visibility checks below.
+		where, args := match.where("m.id")
+		join = ` LEFT JOIN (SELECT DISTINCT ON (m.session_id) m.session_id,m.id,ts_rank(w.words,?::tsquery,1) AS best
+ FROM history_messages m JOIN history_message_words w ON w.message_id=m.id
+ WHERE ` + where + ` AND w.words @@ ?::tsquery AND ` + role + ` ORDER BY m.session_id,best DESC,m.id) h ON h.session_id=s.session_id`
 		hit = "h.id"
-		f.args = append(f.args, match)
+		f.args = append(append(append(f.args, match.all()), args...), match.anyWord())
 		if !recent {
-			order = "h.best NULLS LAST,"
+			order = "h.best DESC NULLS LAST,"
 		}
 	}
+	var rank []any
 	if query != "" && userOnly {
 		f.add(hit + " IS NOT NULL")
 	} else if query != "" {
-		const sessionPos = "instr(lower(s.session_id),:term)"
-		const nativePos = "instr(lower(s.native_id),:term)"
-		f.add("(instr(lower(s.title),:term) OR instr(lower(s.project),:term) OR "+sessionPos+" OR "+nativePos+" OR "+hit+" IS NOT NULL)", sql.Named("term", core.ASCIILowercase(query)))
+		term := core.ASCIILowercase(query)
+		const inSession = "strpos(lower(s.session_id),?)"
+		const inNative = "strpos(lower(s.native_id),?)"
+		f.add("(strpos(lower(s.title),?)>0 OR strpos(lower(s.project),?)>0 OR "+inSession+">0 OR "+inNative+">0 OR "+hit+" IS NOT NULL)", term, term, term, term)
 		// In either sort mode, rank exact IDs before prefixes and prefixes before mentions.
-		order = `CASE WHEN s.session_id=:term COLLATE NOCASE THEN 0
- WHEN s.native_id=:term COLLATE NOCASE THEN 1
- WHEN ` + sessionPos + "=1 OR " + nativePos + "=1 THEN 2 ELSE 3 END," + order
+		order = `CASE WHEN lower(s.session_id)=? THEN 0
+ WHEN lower(s.native_id)=? THEN 1
+ WHEN ` + inSession + "=1 OR " + inNative + "=1 THEN 2 ELSE 3 END," + order
+		rank = []any{term, term, term, term}
 	}
+	q := questionMarks{tx}
 	rows, err := q.Query(`SELECT s.session_id,tool,title,project,source_key,started_at_ms,ended_at_ms,archived_at_ms IS NOT NULL,
- nullif(native_id,''),nullif(harness,''),nullif(profile,''),nullif(target,''),
- (SELECT count(*) FROM history_messages m WHERE m.session_id=s.session_id),
- (SELECT substr(text,1,200) FROM history_messages m WHERE m.session_id=s.session_id AND role='user' ORDER BY sort_pos,item_key LIMIT 1),`+hit+`
- FROM `+sessions+join+` WHERE EXISTS (SELECT 1 FROM history_messages m WHERE m.session_id=s.session_id)`+f.sql+" ORDER BY "+order+"s.ended_at_ms DESC,s.started_at_ms DESC,s.session_id", f.args...)
+ nullif(native_id,''),nullif(harness,''),nullif(profile,''),nullif(target,''),`+hit+`
+ FROM `+sessions+join+` WHERE EXISTS (SELECT 1 FROM history_messages m WHERE m.session_id=s.session_id)`+f.sql+" ORDER BY "+order+"s.ended_at_ms DESC NULLS LAST,s.started_at_ms DESC NULLS LAST,s.session_id", append(f.args, rank...)...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	for rows.Next() {
+	// The messages that rows matched by, for their snippets.
+	hits := map[int64]int{}
+	shown := map[string]int{}
+	for len(out) < limit && rows.Next() {
 		var row client.WikiRow
 		var path string
 		var start, end, messageID *int64
-		if err := rows.Scan(&row.ID, &row.Tool, &row.Title, &row.Project, &path, &start, &end, &row.Archived, &row.NativeID, &row.Harness, &row.Profile, &row.Target, &row.Msgs, &row.Preview, &messageID); err != nil {
+		if err := rows.Scan(&row.ID, &row.Tool, &row.Title, &row.Project, &path, &start, &end, &row.Archived, &row.NativeID, &row.Harness, &row.Profile, &row.Target, &messageID); err != nil {
 			return nil, err
 		}
 		row.Started, row.Ended = stamp(start), stamp(end)
@@ -130,17 +137,61 @@ func wikiRows(q store.Queryer, query string, limit int, hasSession func(string) 
 			}
 		}
 		if messageID != nil {
-			if err := q.QueryRow(`SELECT snippet(history_messages_fts,0,'','','…',20)
- FROM history_messages_fts WHERE rowid=? AND history_messages_fts MATCH ?`, *messageID, match).Scan(&row.Snippet); err != nil {
-				return nil, err
-			}
+			hits[*messageID] = len(out)
 		}
+		shown[row.ID] = len(out)
 		out = append(out, row)
-		if len(out) >= limit {
-			break
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	if err := eachOf(q, `SELECT s.value,(SELECT count(*) FROM history_messages m WHERE m.session_id=s.value),
+ (SELECT left(text,200) FROM history_messages m WHERE m.session_id=s.value AND role='user' ORDER BY sort_pos,item_key LIMIT 1)
+ FROM jsonb_array_elements_text(?::jsonb) s(value)`, slices.Collect(maps.Keys(shown)), func(rows *sql.Rows) error {
+		var id string
+		var messages int64
+		var preview *string
+		if err := rows.Scan(&id, &messages, &preview); err != nil {
+			return err
+		}
+		out[shown[id]].Msgs, out[shown[id]].Preview = messages, preview
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	err = eachOf(q, "SELECT id,text FROM history_messages WHERE id IN (SELECT value::bigint FROM jsonb_array_elements_text(?::jsonb) d(value))", slices.Collect(maps.Keys(hits)), func(rows *sql.Rows) error {
+		var id int64
+		var text string
+		if err := rows.Scan(&id, &text); err != nil {
+			return err
+		}
+		snippet := match.snippet(text)
+		out[hits[id]].Snippet = &snippet
+		return nil
+	})
+	return out, err
+}
+
+// eachOf runs query with ids as a JSON array and scans every row.
+func eachOf[T any](q questionMarks, query string, ids []T, scan func(*sql.Rows) error) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	rows, err := q.Query(query, string(list))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := scan(rows); err != nil {
+			return err
 		}
 	}
-	return out, rows.Err()
+	return rows.Err()
 }
 
 func (s NativeScope) canImport(key core.NativeIdentity, path, project string) bool {
@@ -162,13 +213,14 @@ func (s NativeScope) canImport(key core.NativeIdentity, path, project string) bo
 
 func SessionTextMatches(query string, live map[string]struct{}, userOnly bool) ([]client.SessionTextMatch, error) {
 	out := []client.SessionTextMatch{}
-	match, ok := compileFTSMatch(parseQuery(query).groups)
+	match, ok := compileMatch(parseQuery(query).groups)
 	if !ok {
 		return out, nil
 	}
-	err := store.WithHistoryReadTx(context.Background(), func(q store.Queryer) error {
-		rows, err := q.Query(`SELECT m.session_id,max(m.role='user') FROM history_messages_fts JOIN history_messages m ON m.id=history_messages_fts.rowid
- WHERE history_messages_fts MATCH ? AND m.role IN ('user','assistant') GROUP BY m.session_id`, match)
+	err := store.WithHistoryReadTx(context.Background(), func(tx store.Queryer) error {
+		where, args := match.where("m.id")
+		rows, err := questionMarks{tx}.Query(`SELECT m.session_id,bool_or(m.role='user') FROM history_messages m
+ WHERE `+where+` AND m.role IN ('user','assistant') GROUP BY m.session_id`, args...)
 		if err != nil {
 			return err
 		}
@@ -197,7 +249,7 @@ func WikiSession(id string, known func(string) bool) (*client.WikiSessionInfo, e
 	info := client.WikiSessionInfo{WikiID: id, Status: client.WikiSessionStatusNative}
 	var h string
 	err := store.WithHistoryReadTx(context.Background(), func(q store.Queryer) error {
-		return q.QueryRow(`SELECT tool,source_key,nullif(profile,''),nullif(target,''),harness,title,project,NOT EXISTS(SELECT 1 FROM history_messages WHERE session_id=?1 AND role='user') FROM `+sessions+` WHERE session_id=?1`, id).Scan(&info.Tool, &info.Path, &info.ProfileID, &info.TargetTemplateID, &h, &info.Title, &info.Project, &info.NothingToRestore)
+		return q.QueryRow(`SELECT tool,source_key,nullif(profile,''),nullif(target,''),harness,title,project,NOT EXISTS(SELECT 1 FROM history_messages WHERE session_id=$1 AND role='user') FROM `+sessions+` WHERE session_id=$1`, id).Scan(&info.Tool, &info.Path, &info.ProfileID, &info.TargetTemplateID, &h, &info.Title, &info.Project, &info.NothingToRestore)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -235,14 +287,14 @@ func loadSession(id string) (*nativeparser.Session, error) {
 func readSession(q store.Queryer, id string) (*nativeparser.Session, error) {
 	s := &nativeparser.Session{ID: id}
 	var start *int64
-	if err := q.QueryRow("SELECT tool,source_key,title,project,started_at_ms FROM "+sessions+" WHERE session_id=?", id).Scan(&s.Tool, &s.Path, &s.Title, &s.Project, &start); err != nil {
+	if err := q.QueryRow("SELECT tool,source_key,title,project,started_at_ms FROM "+sessions+" WHERE session_id=$1", id).Scan(&s.Tool, &s.Path, &s.Title, &s.Project, &start); err != nil {
 		return nil, err
 	}
 	if start != nil {
 		t := time.UnixMilli(*start)
 		s.Started = &t
 	}
-	rows, err := q.Query("SELECT role,text,created_at_ms FROM history_messages WHERE session_id=? ORDER BY sort_pos,item_key", id)
+	rows, err := q.Query("SELECT role,text,created_at_ms FROM history_messages WHERE session_id=$1 ORDER BY sort_pos,item_key", id)
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +355,7 @@ type indexedMessage struct {
 }
 
 func indexedMessagesLoad(q store.Queryer, id string) ([]indexedMessage, error) {
-	rows, err := q.Query("SELECT id,role,text FROM history_messages WHERE session_id=? ORDER BY sort_pos,item_key", id)
+	rows, err := q.Query("SELECT id,role,text FROM history_messages WHERE session_id=$1 ORDER BY sort_pos,item_key", id)
 	if err != nil {
 		return nil, err
 	}
@@ -328,25 +380,18 @@ func ftsHitTranscript(conn store.Queryer, id string, query string, contextMessag
 		indices[message.id] = message.i
 	}
 	spans := map[int][][2]int{}
-	if fts, ok := compileFTSMatch(parseQuery(query).groups); ok && len(messages) > 0 {
-		var low, high sql.NullInt64
-		if err := conn.QueryRow("SELECT MIN(id), MAX(id) FROM history_messages WHERE session_id = ?1", id).Scan(&low, &high); err != nil {
-			return client.WikiHitTranscript{}, err
-		}
-		if !low.Valid {
-			return client.WikiHitTranscript{Blocks: []client.WikiHitBlock{}, OmittedAfter: len(messages)}, nil
-		}
-		highlights, err := highlightedMessages(conn, fts, low.Int64, high.Int64, id, userOnly)
+	if match, ok := compileMatch(parseQuery(query).groups); ok && len(messages) > 0 {
+		matching, err := matchingMessages(conn, match, id, userOnly)
 		if err != nil {
 			return client.WikiHitTranscript{}, err
 		}
-		for _, highlighted := range highlights {
-			i, known := indices[highlighted.id]
+		for _, hit := range matching {
+			i, known := indices[hit]
 			if !known {
-				return client.WikiHitTranscript{}, fmt.Errorf("indexed message %d is not one of the session's messages", highlighted.id)
+				return client.WikiHitTranscript{}, fmt.Errorf("indexed message %d is not one of the session's messages", hit)
 			}
 			// Redact before removing highlight markers so offsets always refer to served text.
-			marked := nativeparser.Redact(highlighted.marked)
+			marked := nativeparser.Redact(match.marked(messages[i].text, "\u0002", "\u0003"))
 			var text strings.Builder
 			start := -1
 			var ranges [][2]int
@@ -408,37 +453,29 @@ func ftsHitTranscript(conn store.Queryer, id string, query string, contextMessag
 	return client.WikiHitTranscript{Blocks: blocks, OmittedAfter: omittedAfter}, nil
 }
 
-// highlightedMessage is one matching message with its highlight markers.
-type highlightedMessage struct {
-	id     int64
-	marked string
-}
-
-// highlightedMessages is the conversational messages of one session that fts
-// matches, between the message ids low and high, with FTS5's highlight
-// markers (U+0002 and U+0003) around each match.
-func highlightedMessages(conn store.Queryer, fts string, low, high int64, sessionID string, userOnly bool) ([]highlightedMessage, error) {
-	// Anchor roles only: context messages around a user anchor may still be
-	// any role, because blocks are built from the whole message list.
-	statement, err := conn.Prepare("SELECT m.id, highlight(history_messages_fts, 0, char(2), char(3)) FROM history_messages_fts CROSS JOIN history_messages m ON m.id = history_messages_fts.rowid WHERE history_messages_fts MATCH ?1 AND history_messages_fts.rowid BETWEEN ?2 AND ?3 AND m.session_id = ?4 AND m.role IN ('user', 'assistant') AND (?5 = 0 OR m.role = 'user')")
-	if err != nil {
-		return nil, err
+// matchingMessages is the conversational messages of one session that match.
+// Anchor roles only: context messages around a user anchor may still be any
+// role, because blocks are built from the whole message list.
+func matchingMessages(tx store.Queryer, match textMatch, sessionID string, userOnly bool) ([]int64, error) {
+	where, args := match.where("m.id")
+	roles := "m.role IN ('user','assistant')"
+	if userOnly {
+		roles = "m.role='user'"
 	}
-	defer statement.Close()
-	rows, err := statement.Query(fts, low, high, sessionID, userOnly)
+	rows, err := questionMarks{tx}.Query("SELECT m.id FROM history_messages m WHERE "+where+" AND m.session_id=? AND "+roles, append(args, sessionID)...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var highlights []highlightedMessage
+	var ids []int64
 	for rows.Next() {
-		var row highlightedMessage
-		if err := rows.Scan(&row.id, &row.marked); err != nil {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		highlights = append(highlights, row)
+		ids = append(ids, id)
 	}
-	return highlights, rows.Err()
+	return ids, rows.Err()
 }
 func excerpt(text string, hits [][2]int, chars int) (string, [][2]int, bool) {
 	total := utf8.RuneCountInString(text)

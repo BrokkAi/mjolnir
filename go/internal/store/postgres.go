@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -74,9 +75,21 @@ func PostgresSchemaFor(instance string) string {
 
 // Database is an open store. It is safe for concurrent use.
 type Database struct {
-	pool   *sql.DB
-	schema string
-	server int
+	// pool serves the store's own upkeep: migrations and locks.
+	pool *sql.DB
+	// writers hold connections that collect what they change (newWriter).
+	writers *sql.DB
+	// readers hold connections the server lets nothing be written on.
+	readers *sql.DB
+	schema  string
+	server  int
+	// location is the data directory's database path the store belongs to,
+	// empty for a store opened by its configuration alone.
+	location string
+	// writeLock is the advisory lock a writing transaction holds.
+	writeLock int64
+	// private is a store opened for one connection, which closes it.
+	private bool
 }
 
 // UnsupportedPostgresVersion is a server too old for the store.
@@ -111,16 +124,38 @@ func OpenDatabase(ctx context.Context, config PostgresConfig) (*Database, error)
 	connection.RuntimeParams["application_name"] = "mjolnir"
 	connection.RuntimeParams["timezone"] = "UTC"
 
-	database := &Database{pool: stdlib.OpenDB(*connection), schema: config.Schema}
+	prepare := func(_ context.Context, connection *pgx.Conn) error {
+		registerStoreTypes(connection.TypeMap())
+		return nil
+	}
+	reading := connection.Copy()
+	reading.RuntimeParams["default_transaction_read_only"] = "on"
+	database := &Database{
+		pool:    stdlib.OpenDB(*connection, stdlib.OptionAfterConnect(prepare)),
+		readers: stdlib.OpenDB(*reading, stdlib.OptionAfterConnect(prepare)),
+		writers: stdlib.OpenDB(*connection, stdlib.OptionAfterConnect(func(ctx context.Context, connection *pgx.Conn) error {
+			if err := prepare(ctx, connection); err != nil {
+				return err
+			}
+			_, err := connection.Exec(ctx, captureChanges, pgx.QueryExecModeSimpleProtocol)
+			return err
+		})),
+		schema: config.Schema,
+	}
+	digest := sha256.Sum256([]byte("mjolnir write " + config.Schema))
+	database.writeLock = int64(binary.BigEndian.Uint64(digest[:8]))
+	// A connection costs the server a process and this one a handshake, so
+	// the ones readers use are kept for the next reader.
+	database.readers.SetMaxIdleConns(idleReadersPerStore)
 	var version string
 	if err := database.pool.QueryRowContext(ctx,
 		"SELECT current_setting('server_version_num')::int, current_setting('server_version')",
 	).Scan(&database.server, &version); err != nil {
-		database.pool.Close()
+		_ = database.Close()
 		return nil, fmt.Errorf("connect to PostgreSQL at %s: %w", postgresAddress(connection), err)
 	}
 	if database.server < minimumPostgresVersion {
-		database.pool.Close()
+		_ = database.Close()
 		return nil, UnsupportedPostgresVersion{Found: version}
 	}
 	return database, nil
@@ -139,7 +174,35 @@ func postgresAddress(connection *pgx.ConnConfig) string {
 func (d *Database) Schema() string { return d.schema }
 
 // Close releases every connection.
-func (d *Database) Close() error { return d.pool.Close() }
+func (d *Database) Close() error {
+	return errors.Join(d.pool.Close(), d.writers.Close(), d.readers.Close())
+}
+
+// idleReadersPerStore is the readers' connections kept open between reads.
+const idleReadersPerStore = 8
+
+// captureChanges prepares a writer's connection: the triggers of the tables
+// that publish records put what changed into mj_changed (mj_capture_change in
+// the schema), and the server refuses a commit that did not look at it.
+const captureChanges = `
+CREATE TEMPORARY TABLE mj_changed (kind TEXT, key TEXT, PRIMARY KEY (kind, key)) ON COMMIT DELETE ROWS;
+CREATE CONSTRAINT TRIGGER mj_refuse_unchecked AFTER INSERT ON pg_temp.mj_changed
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION mj_refuse_unchecked();
+SET mj.capture = on`
+
+// newWriter is a connection that may write. Close gives it back.
+func (d *Database) newWriter() (*Connection, error) {
+	pinned, err := d.writers.Conn(context.Background())
+	if err != nil {
+		return nil, fmt.Errorf("connect to PostgreSQL to write the store: %w", err)
+	}
+	return &Connection{pinned: pinned, database: d}, nil
+}
+
+// newReader is a connection that only reads.
+func (d *Database) newReader() *reader {
+	return &reader{Connection: &Connection{database: d}}
+}
 
 // postgresErrorIs reports whether the server refused a statement with one of
 // the given SQLSTATE codes.

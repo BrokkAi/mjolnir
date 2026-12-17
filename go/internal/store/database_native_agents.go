@@ -68,7 +68,7 @@ func loadNativeAgentsFrom(connection Queryer, owner string, limit int) ([]core.N
 
 func loadNativeAgentsAt(connection Queryer, owner string, limit int, staging int64) ([]core.NativeAgentView, error) {
 	bodies, err := queryTextColumn(connection,
-		"SELECT body FROM native_agents WHERE owner=?1 AND staging=?2 ORDER BY child", owner, staging)
+		"SELECT body FROM native_agents WHERE owner=$1 AND staging=$2 ORDER BY child", owner, staging)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +92,7 @@ func loadNativeAgentsAt(connection Queryer, owner string, limit int, staging int
 // It is the newest limit items of a child's transcript, oldest first.
 func nativeAgentTranscript(connection Queryer, owner string, child string, staging int64, limit int) ([]*core.TranscriptItem, error) {
 	bodies, err := queryTextColumn(connection,
-		"SELECT body FROM (SELECT position, stable_id, body FROM native_agent_transcript WHERE owner=?1 AND child=?2 AND staging=?3 ORDER BY position DESC, stable_id DESC LIMIT ?4) ORDER BY position, stable_id",
+		"SELECT body FROM (SELECT position, stable_id, body FROM native_agent_transcript WHERE owner=$1 AND child=$2 AND staging=$3 ORDER BY position DESC, stable_id DESC LIMIT $4) ORDER BY position, stable_id",
 		owner, child, staging, int64(limit))
 	if err != nil {
 		return nil, err
@@ -164,7 +164,7 @@ func seedAdoptedNativeAgents(connection Queryer, owner string, agents []core.Nat
 // the staging generation (1) or the committed one (0).
 func nativeAgentReplayStaging(connection Queryer, owner string) (int64, error) {
 	var staging int64
-	err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM native_agent_replay WHERE owner=?1)", owner).Scan(&staging)
+	err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM native_agent_replay WHERE owner=$1)::int", owner).Scan(&staging)
 	return staging, err
 }
 
@@ -201,10 +201,10 @@ func applyNativeAgentEvent(connection Queryer, owner string, relay *core.RelayEv
 				return err
 			}
 		}
-		if _, err := connection.Exec("DELETE FROM native_agents WHERE owner=?1 AND staging=1", owner); err != nil {
+		if _, err := connection.Exec("DELETE FROM native_agents WHERE owner=$1 AND staging=1", owner); err != nil {
 			return err
 		}
-		_, err = connection.Exec("INSERT OR IGNORE INTO native_agent_replay(owner) VALUES (?1)", owner)
+		_, err = connection.Exec("INSERT INTO native_agent_replay(owner) VALUES ($1) ON CONFLICT DO NOTHING", owner)
 		return err
 	case core.NativeAgentEventReplayCommit:
 		staging, err := nativeAgentReplayStaging(connection, owner)
@@ -226,22 +226,22 @@ func applyNativeAgentEvent(connection Queryer, owner string, relay *core.RelayEv
 					return err
 				}
 			}
-			if _, err := connection.Exec("DELETE FROM native_agents WHERE owner=?1 AND staging=0 AND child IN (SELECT child FROM native_agents WHERE owner=?1 AND staging=1)", owner); err != nil {
+			if _, err := connection.Exec("DELETE FROM native_agents WHERE owner=$1 AND staging=0 AND child IN (SELECT child FROM native_agents WHERE owner=$1 AND staging=1)", owner); err != nil {
 				return err
 			}
-			if _, err := connection.Exec("UPDATE native_agents SET staging=0 WHERE owner=?1 AND staging=1", owner); err != nil {
+			if _, err := connection.Exec("UPDATE native_agents SET staging=0 WHERE owner=$1 AND staging=1", owner); err != nil {
 				return err
 			}
-			if _, err := connection.Exec("DELETE FROM native_agent_replay WHERE owner=?1", owner); err != nil {
+			if _, err := connection.Exec("DELETE FROM native_agent_replay WHERE owner=$1", owner); err != nil {
 				return err
 			}
 		}
 		return nil
 	case core.NativeAgentEventDisconnected:
-		if _, err := connection.Exec("DELETE FROM native_agents WHERE owner=?1 AND staging=1", owner); err != nil {
+		if _, err := connection.Exec("DELETE FROM native_agents WHERE owner=$1 AND staging=1", owner); err != nil {
 			return err
 		}
-		if _, err := connection.Exec("DELETE FROM native_agent_replay WHERE owner=?1", owner); err != nil {
+		if _, err := connection.Exec("DELETE FROM native_agent_replay WHERE owner=$1", owner); err != nil {
 			return err
 		}
 		views, err := loadNativeAgentsFrom(connection, owner, 0)
@@ -283,7 +283,7 @@ func applyNativeAgentEvent(connection Queryer, owner string, relay *core.RelayEv
 		panic("unreachable native agent event")
 	}
 	var stored *string
-	err = connection.QueryRow("SELECT body FROM native_agents WHERE owner=?1 AND child=?2 AND staging=?3",
+	err = connection.QueryRow("SELECT body FROM native_agents WHERE owner=$1 AND child=$2 AND staging=$3",
 		owner, child, staging).Scan(&stored)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -357,7 +357,7 @@ func applyNativeAgentEvent(connection Queryer, owner string, relay *core.RelayEv
 			}
 			if !present {
 				var body *string
-				err := connection.QueryRow("SELECT body FROM native_agent_transcript WHERE owner=?1 AND child=?2 AND staging=?3 AND stable_id=?4",
+				err := connection.QueryRow("SELECT body FROM native_agent_transcript WHERE owner=$1 AND child=$2 AND staging=$3 AND stable_id=$4",
 					owner, child, staging, stableID).Scan(&body)
 				if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return err
@@ -385,12 +385,12 @@ func applyNativeAgentEvent(connection Queryer, owner string, relay *core.RelayEv
 				if err != nil {
 					return err
 				}
-				if _, err := connection.Exec("INSERT INTO native_agent_transcript(owner,child,staging,stable_id,position,body) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(owner,child,staging,stable_id) DO UPDATE SET body=excluded.body",
+				if _, err := connection.Exec("INSERT INTO native_agent_transcript(owner,child,staging,stable_id,position,body) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(owner,child,staging,stable_id) DO UPDATE SET body=excluded.body",
 					owner, child, staging, item.StableID, item.Position, string(body)); err != nil {
 					return err
 				}
 			case core.TranscriptMutationRemove:
-				if _, err := connection.Exec("DELETE FROM native_agent_transcript WHERE owner=?1 AND child=?2 AND staging=?3 AND stable_id=?4",
+				if _, err := connection.Exec("DELETE FROM native_agent_transcript WHERE owner=$1 AND child=$2 AND staging=$3 AND stable_id=$4",
 					owner, child, staging, change.StableID); err != nil {
 					return err
 				}
@@ -406,7 +406,7 @@ func applyNativeAgentEvent(connection Queryer, owner string, relay *core.RelayEv
 }
 
 func finishStreaming(connection Queryer, owner string, child string, staging int64) error {
-	_, err := connection.Exec("UPDATE native_agent_transcript SET body=json_set(body,'$.body.streaming',json('false')) WHERE owner=?1 AND child=?2 AND staging=?3 AND json_extract(body,'$.body.kind') IN ('agent','thought')",
+	_, err := connection.Exec("UPDATE native_agent_transcript SET body=jsonb_set(mj_json(body),'{body,streaming}','false')::text WHERE owner=$1 AND child=$2 AND staging=$3 AND (mj_json(body)#>>'{body,kind}') IN ('agent','thought')",
 		owner, child, staging)
 	return err
 }
@@ -416,7 +416,7 @@ func save(connection Queryer, view *core.NativeAgentView, staging int64) error {
 	if err != nil {
 		return err
 	}
-	_, err = connection.Exec("INSERT INTO native_agents(owner,child,staging,body) VALUES (?1,?2,?3,?4) ON CONFLICT(owner,child,staging) DO UPDATE SET body=excluded.body",
+	_, err = connection.Exec("INSERT INTO native_agents(owner,child,staging,body) VALUES ($1,$2,$3,$4) ON CONFLICT(owner,child,staging) DO UPDATE SET body=excluded.body",
 		view.Agent.OwnerSessionID, view.Agent.SessionID, staging, string(body))
 	return err
 }
@@ -425,7 +425,7 @@ func save(connection Queryer, view *core.NativeAgentView, staging int64) error {
 // is none.
 func nativeAgentBody(connection Queryer, owner string, child string) (string, bool, error) {
 	var body string
-	err := connection.QueryRow("SELECT body FROM native_agents WHERE owner=?1 AND child=?2 AND staging=0",
+	err := connection.QueryRow("SELECT body FROM native_agents WHERE owner=$1 AND child=$2 AND staging=0",
 		owner, child).Scan(&body)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
@@ -458,7 +458,7 @@ func loadNativeAgentToolCallDetailFrom(connection Queryer, owner string, child s
 	}
 	var item string
 	err := connection.QueryRow(`SELECT body FROM native_agent_transcript
-         WHERE owner=?1 AND child=?2 AND staging=0 AND stable_id=?3`,
+         WHERE owner=$1 AND child=$2 AND staging=0 AND stable_id=$3`,
 		owner, child, stableID).Scan(&item)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -512,7 +512,7 @@ func nativeAgentHistoryFrom(connection Queryer, owner string, child string, befo
 		position, stableID = before.Position, before.StableID
 	}
 	bodies, err := queryTextColumn(connection,
-		"SELECT body FROM native_agent_transcript WHERE owner=?1 AND child=?2 AND staging=0 AND (position, stable_id) < (?3, ?4) ORDER BY position DESC, stable_id DESC LIMIT 201",
+		"SELECT body FROM native_agent_transcript WHERE owner=$1 AND child=$2 AND staging=0 AND (position, stable_id) < ($3, $4) ORDER BY position DESC, stable_id DESC LIMIT 201",
 		owner, child, position, stableID)
 	if err != nil {
 		return core.NativeAgentHistoryPage{}, err

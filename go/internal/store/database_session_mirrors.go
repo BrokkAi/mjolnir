@@ -59,7 +59,7 @@ func PublishGeneration(sessionID string, generation int64, captureOrdinal int64,
 }
 
 func publishWith(connection *Connection, sessionID string, generation int64, captureOrdinal int64, buildDir string, manifestJSON string, isFinal bool) (PublishOutcome, error) {
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +69,7 @@ func publishWith(connection *Connection, sessionID string, generation int64, cap
 	// retry the destination because no prompt is admitted before Running.
 	if !isFinal {
 		var intent bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM session_suspend_generations WHERE session_id=?1)", sessionID).Scan(&intent); err != nil {
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM session_suspend_generations WHERE session_id=$1)", sessionID).Scan(&intent); err != nil {
 			return nil, err
 		}
 		if intent {
@@ -78,7 +78,7 @@ func publishWith(connection *Connection, sessionID string, generation int64, cap
 	}
 	var oldGeneration int64
 	var oldBuildDir string
-	err = tx.QueryRow("SELECT generation, build_dir FROM session_mirrors WHERE session_id=?1", sessionID).
+	err = tx.QueryRow("SELECT generation, build_dir FROM session_mirrors WHERE session_id=$1", sessionID).
 		Scan(&oldGeneration, &oldBuildDir)
 	found := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -93,7 +93,7 @@ func publishWith(connection *Connection, sessionID string, generation int64, cap
 		return nil, errors.New("mirror publication timestamp out of range")
 	}
 	publishedAt := core.FormatChronoRFC3339(publishedAtTime)
-	if _, err := tx.Exec("INSERT INTO session_mirrors (session_id, generation, capture_ordinal, published_at, build_dir, manifest_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation, capture_ordinal=excluded.capture_ordinal, published_at=excluded.published_at, build_dir=excluded.build_dir, manifest_json=excluded.manifest_json WHERE excluded.generation > session_mirrors.generation",
+	if _, err := tx.Exec("INSERT INTO session_mirrors (session_id, generation, capture_ordinal, published_at, build_dir, manifest_json) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation, capture_ordinal=excluded.capture_ordinal, published_at=excluded.published_at, build_dir=excluded.build_dir, manifest_json=excluded.manifest_json WHERE excluded.generation > session_mirrors.generation",
 		sessionID, generation, captureOrdinal, publishedAt, buildDir, manifestJSON); err != nil {
 		return nil, err
 	}
@@ -111,7 +111,7 @@ func publishWith(connection *Connection, sessionID string, generation int64, cap
 // the lifecycle owner's transaction. False when generation is no longer the
 // published one.
 func SealPublishedGeneration(tx Queryer, sessionID string, generation int64) (bool, error) {
-	changed, err := changedRows(tx.Exec("INSERT INTO session_mirror_seals (session_id, generation) SELECT session_id, generation FROM session_mirrors WHERE session_id=?1 AND generation=?2 ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation", sessionID, generation))
+	changed, err := changedRows(tx.Exec("INSERT INTO session_mirror_seals (session_id, generation) SELECT session_id, generation FROM session_mirrors WHERE session_id=$1 AND generation=$2 ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation", sessionID, generation))
 	return changed != 0, err
 }
 
@@ -130,12 +130,12 @@ func RecordSuspendGeneration(sessionID string, generation int64, historyOnly boo
 		return errors.New("invalid suspend generation")
 	}
 	_, err := submitDatabaseWrite("record suspend generation", func(connection *Connection) (unitResult, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return unitResult{}, err
 		}
 		defer tx.Rollback()
-		changed, err := changedRows(tx.Exec("INSERT INTO session_suspend_generations (session_id, generation, history_only) SELECT s.session_id, m.generation, ?3 FROM sessions s JOIN session_mirrors m ON m.session_id=s.session_id WHERE s.session_id=?1 AND s.state IN ('closing','destroying') AND m.generation=?2 ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation, history_only=excluded.history_only", sessionID, generation, historyOnly))
+		changed, err := changedRows(tx.Exec("INSERT INTO session_suspend_generations (session_id, generation, history_only) SELECT s.session_id, m.generation, $3 FROM sessions s JOIN session_mirrors m ON m.session_id=s.session_id WHERE s.session_id=$1 AND s.state IN ('closing','destroying') AND m.generation=$2 ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation, history_only=excluded.history_only", sessionID, generation, historyOnly))
 		if err != nil {
 			return unitResult{}, err
 		}
@@ -157,7 +157,7 @@ func LoadSuspendGeneration(sessionID string) (*SuspendGeneration, error) {
 	defer connection.Close()
 	var generation int64
 	var historyOnly bool
-	err = connection.QueryRow("SELECT generation, history_only FROM session_suspend_generations WHERE session_id=?1", sessionID).Scan(&generation, &historyOnly)
+	err = connection.QueryRow("SELECT generation, history_only FROM session_suspend_generations WHERE session_id=$1", sessionID).Scan(&generation, &historyOnly)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -180,7 +180,7 @@ func LoadPublishedGeneration(sessionID string) (*SessionMirrorRecord, error) {
 	}
 	defer connection.Close()
 	var record SessionMirrorRecord
-	err = connection.QueryRow("SELECT m.session_id, m.generation, m.capture_ordinal, m.published_at, m.build_dir, m.manifest_json, EXISTS(SELECT 1 FROM session_mirror_seals s WHERE s.session_id=m.session_id AND s.generation=m.generation) FROM session_mirrors m WHERE m.session_id=?1", sessionID).
+	err = connection.QueryRow("SELECT m.session_id, m.generation, m.capture_ordinal, m.published_at, m.build_dir, m.manifest_json, EXISTS(SELECT 1 FROM session_mirror_seals s WHERE s.session_id=m.session_id AND s.generation=m.generation) FROM session_mirrors m WHERE m.session_id=$1", sessionID).
 		Scan(&record.SessionID, &record.Generation, &record.CaptureOrdinal, &record.PublishedAt, &record.BuildDir, &record.ManifestJSON, &record.IsSealed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -292,6 +292,6 @@ func ReadSessionMirrorSweepSnapshot() (SessionMirrorSweepSnapshot, error) {
 // a legacy archive or a published mirror.
 func hasCheckpointWith(connection Queryer, sessionID string) (bool, error) {
 	var exists bool
-	err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM session_checkpoints WHERE session_id=?1 UNION ALL SELECT 1 FROM session_mirrors WHERE session_id=?1)", sessionID).Scan(&exists)
+	err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM session_checkpoints WHERE session_id=$1 UNION ALL SELECT 1 FROM session_mirrors WHERE session_id=$1)", sessionID).Scan(&exists)
 	return exists, err
 }

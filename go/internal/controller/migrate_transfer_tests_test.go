@@ -282,7 +282,7 @@ func transferExchange(t *testing.T, config ReceiverConfig, requests []transferRe
 func transferHello() transferRequest {
 	return transferRequest{request: RequestHello{Value: Hello{
 		MjVersion:       "test",
-		SchemaVersion:   store.StoreSchemaVersion,
+		SchemaVersion:   store.StoreSchemaVersion(),
 		ProtocolVersion: ProtocolVersion,
 		OSFamily:        "unix",
 	}}}

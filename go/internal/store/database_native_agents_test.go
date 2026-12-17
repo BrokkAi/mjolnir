@@ -78,7 +78,7 @@ func TestLoadToolCallDetailResolvesNativeItemsByOwnerAndCommittedGeneration(t *t
 			t.Fatal(err)
 		}
 	}
-	connection := storeMust(open(path))
+	connection := storeMust(openWritable(path))
 	defer connection.Close()
 	apply := func(owner string, event *core.RelayEvent) {
 		t.Helper()
@@ -210,7 +210,7 @@ func TestCompletedChildrenRemainReusableButReplayDoesNotProveAvailability(t *tes
 	if err := SaveSessionTo(path, &owner); err != nil {
 		t.Fatal(err)
 	}
-	connection := storeMust(open(path))
+	connection := storeMust(openWritable(path))
 	defer connection.Close()
 	apply := func(ordinal uint64, update core.NativeAgentEvent) {
 		t.Helper()
@@ -273,7 +273,7 @@ func TestNativeReplayIsAtomicAndDoesNotDuplicateChildHistory(t *testing.T) {
 	if err := SaveSessionTo(path, &owner); err != nil {
 		t.Fatal(err)
 	}
-	connection := storeMust(open(path))
+	connection := storeMust(openWritable(path))
 	defer connection.Close()
 	apply := func(ordinal uint64, update core.NativeAgentEvent) {
 		t.Helper()
@@ -339,7 +339,7 @@ func TestNativeChildrenIsolateToolIDsAndPreserveNestingAndTerminalStates(t *test
 	if err := SaveSessionTo(path, &owner); err != nil {
 		t.Fatal(err)
 	}
-	connection := storeMust(open(path))
+	connection := storeMust(openWritable(path))
 	defer connection.Close()
 	parent := "child"
 	for ordinal, native := range []core.NativeAgentEvent{nativeTestSpawn("child", nil), nativeTestSpawn("nested", &parent)} {
@@ -380,7 +380,7 @@ func TestNativeHistoryPagesOlderMessagesWithoutDuplicates(t *testing.T) {
 	if err := SaveSessionTo(path, &owner); err != nil {
 		t.Fatal(err)
 	}
-	connection := storeMust(open(path))
+	connection := storeMust(openWritable(path))
 	defer connection.Close()
 	if err := applyNativeAgentEvent(connection, "owner", nativeTestEvent(t, 1, nativeTestSpawn("child", nil))); err != nil {
 		t.Fatal(err)

@@ -169,7 +169,7 @@ func TestReadReceiptsSurviveReopenWithANewTerminalIdentity(t *testing.T) {
 	dtOK(t, SaveMaterializedSessionTo(database, &materialized))
 	through := materialized.AppliedEventOrdinal
 	{
-		connection := dtMust(open(database))
+		connection := dtMust(openWritable(database))
 		dtMust(persistReadReceiptWith(connection, "tui-old", core.DefaultWorkspaceID, "session-1", through))
 		dtOK(t, connection.Close())
 	}
@@ -349,7 +349,7 @@ func TestGenerationAdvanceChecksFrontierBeforeMutating(t *testing.T) {
 	dtOK(t, SaveMaterializedSessionTo(path, &cut))
 	conn := dtOpen(t, path)
 	initial := dtMust(generationWith(conn, "session-1"))
-	tx := dtMust(conn.BeginWith(TransactionImmediate))
+	tx := dtMust(conn.Begin())
 	empty := []core.MaterializedQueuedPrompt{}
 	dtTrue(t, dtMust(advanceProjectionGenerationIfFrontierWith(tx, "session-1", 2, EventDigest(2), &empty)))
 	dtOK(t, tx.Commit())
@@ -357,9 +357,9 @@ func TestGenerationAdvanceChecksFrontierBeforeMutating(t *testing.T) {
 	dtEqual(t, len(dtMust(LoadMaterializedSessionFrom(path, "session-1")).QueuedPrompts), 0)
 	dtOK(t, SaveMaterializedSessionTo(path, &cut))
 	initial = dtMust(generationWith(conn, "session-1")) - 1
-	dtExec(t, conn, "UPDATE materialized_sessions SET applied_event_ordinal=3, applied_event_digest=?1 WHERE session_id='session-1'", EventDigest(3))
+	dtExec(t, conn, "UPDATE materialized_sessions SET applied_event_ordinal=3, applied_event_digest=$1 WHERE session_id='session-1'", EventDigest(3))
 	before := dtMust(LoadMaterializedSessionFrom(path, "session-1"))
-	tx = dtMust(conn.BeginWith(TransactionImmediate))
+	tx = dtMust(conn.Begin())
 	dtTrue(t, !dtMust(advanceProjectionGenerationIfFrontierWith(tx, "session-1", 2, EventDigest(2), &empty)))
 	dtOK(t, tx.Commit())
 	dtEqual(t, dtMust(generationWith(conn, "session-1")), initial+1)
@@ -383,7 +383,7 @@ func TestSupersededProjectionPageCannotMutateARestoredCut(t *testing.T) {
 		case 1:
 			dtOK(t, saveMoveMaterializedSessionWith(conn, &cut))
 		default:
-			tx := dtMust(conn.BeginWith(TransactionImmediate))
+			tx := dtMust(conn.Begin())
 			dtTrue(t, dtMust(advanceProjectionGenerationIfFrontierWith(tx, "session-1", 2, EventDigest(2), nil)))
 			dtOK(t, tx.Commit())
 		}
@@ -663,27 +663,6 @@ func TestProjectionPagePreservesRemoveThenReinsertIdentityBoundary(t *testing.T)
 	dtEqual(t, committed.Transcript[0].CreatedAtMs, int64(1_003))
 }
 
-// The process caches which databases it has migrated. A database that is
-// gone and recreated under the same path must still be migrated.
-func TestReopeningARecreatedDatabaseMigratesItAgain(t *testing.T) {
-	directory := t.TempDir()
-	database := filepath.Join(directory, "hel.sqlite3")
-	record := session("session-1", "project-1")
-	dtOK(t, SaveSessionTo(database, &record))
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		sidecar := filepath.Join(directory, "hel.sqlite3"+suffix)
-		if _, err := os.Stat(sidecar); err == nil {
-			dtOK(t, os.Remove(sidecar))
-		}
-	}
-
-	second := session("session-2", "project-1")
-	dtOK(t, SaveSessionTo(database, &second))
-	state := dtMust(LoadStateFrom(database))
-	dtTrue(t, state.Sessions.ContainsKey("session-2"))
-	dtTrue(t, !state.Sessions.ContainsKey("session-1"))
-}
-
 // Catch-up throughput: one durable commit per page instead of one per
 // event. Ignored by default because it measures wall-clock time (Rust:
 // #[ignore = "timing benchmark; run with --ignored --nocapture"]).
@@ -730,8 +709,8 @@ func TestDeletingAnOperationalSessionRemovesItsPromptsAndKeepsItsContext(t *test
 	state.Sessions.Insert(record.ID, record)
 	dtOK(t, SaveStateTo(database, &state))
 	connection := dtOpen(t, database)
-	dtExec(t, connection, `INSERT INTO prompt_history(session_id, event_ordinal, submitted_at, text)
-                 VALUES ('session-1', 8, '2026-08-12T02:00:00Z', 'remember this')`)
+	dtExec(t, connection, `INSERT INTO prompt_history(session_id, event_ordinal, submitted_at, text, folded_text)
+                 VALUES ('session-1', 8, '2026-08-12T02:00:00Z', 'remember this', 'remember this')`)
 
 	dtOK(t, deleteSessionFrom(database, "session-1"))
 	state.Sessions.Clear()

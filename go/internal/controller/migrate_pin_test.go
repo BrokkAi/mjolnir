@@ -216,8 +216,8 @@ func TestPinnedWalAndATornBaseCopiedAcrossProcessesRecoverExactState(t *testing.
 	ctx := context.Background()
 	pin, err := PinHandleSpawn(ctx, pinTestPinCommand(db))
 	requireNoError(t, err)
-	if pin.UserVersion() != store.StoreSchemaVersion {
-		t.Fatalf("user version = %d, want %d", pin.UserVersion(), store.StoreSchemaVersion)
+	if pin.UserVersion() != store.StoreSchemaVersion() {
+		t.Fatalf("user version = %d, want %d", pin.UserVersion(), store.StoreSchemaVersion())
 	}
 	initial, err := WalIdentityInspect(db)
 	requireNoError(t, err)

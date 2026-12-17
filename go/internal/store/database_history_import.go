@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 )
 
 type HistorySource struct {
@@ -28,7 +29,7 @@ func historyWrite(ctx context.Context, label string, fn func(Queryer) error) err
 		if err := ctx.Err(); err != nil {
 			return unitResult{}, err
 		}
-		tx, err := c.BeginWith(TransactionImmediate)
+		tx, err := c.Begin()
 		if err != nil {
 			return unitResult{}, err
 		}
@@ -42,7 +43,7 @@ func historyWrite(ctx context.Context, label string, fn func(Queryer) error) err
 }
 func importParent(q Queryer, s *HistorySource, source string) error {
 	_, err := q.Exec(`INSERT INTO history_sessions(session_id,source,tool,harness,root_key,source_key,change_token,native_id,title,project,target,profile,started_at_ms,ended_at_ms,archived_at_ms,sort_at_ms)
- VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,coalesce(?13,?14,0))
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,coalesce($13::bigint,$14::bigint,0))
  ON CONFLICT(session_id) DO UPDATE SET source=excluded.source,root_key=excluded.root_key,source_key=excluded.source_key,change_token=excluded.change_token,
  title=excluded.title,project=excluded.project,started_at_ms=excluded.started_at_ms,ended_at_ms=excluded.ended_at_ms,archived_at_ms=excluded.archived_at_ms
  WHERE history_sessions.source=excluded.source OR (history_sessions.source='legacy_wiki' AND excluded.source='native')`, s.ID, source, s.Tool, s.Harness, s.Root, s.Path, s.Token, s.Native, core.RedactHistorySecrets(s.Title), s.Project, s.Target, s.Profile, s.Start, s.End, s.Archived)
@@ -80,7 +81,7 @@ func NativeHistoryOwners(q Queryer) (map[string]bool, error) {
 
 func nativeOwned(q Queryer, s *HistorySource) (bool, error) {
 	var owned bool
-	err := q.QueryRow("SELECT EXISTS(SELECT 1 FROM ("+historyOwners+") WHERE kind=? AND native_id=?)", s.Harness, s.Native).Scan(&owned)
+	err := q.QueryRow("SELECT EXISTS(SELECT 1 FROM ("+historyOwners+") WHERE kind=$1 AND native_id=$2)", s.Harness, s.Native).Scan(&owned)
 	return owned, err
 }
 
@@ -94,7 +95,7 @@ func nativeChanges(ctx context.Context, s *HistorySource) (string, error) {
 		rows, err := q.Query(`SELECT m.item_key,m.sort_pos,m.role,m.created_at_ms,m.text,
  a.message_id IS NOT NULL,coalesce(a.stable_id,''),coalesce(a.tool_name,''),coalesce(a.status,''),a.exit_code,
  nullif(a.signal,''),a.duration_ms,coalesce(a.command_preview,''),coalesce(a.error_snippet,''),a.params_json
- FROM history_messages m LEFT JOIN history_actions a ON a.message_id=m.id WHERE m.session_id=?`, s.ID)
+ FROM history_messages m LEFT JOIN history_actions a ON a.message_id=m.id WHERE m.session_id=$1`, s.ID)
 		if err != nil {
 			return err
 		}
@@ -137,7 +138,21 @@ func nativeChanges(ctx context.Context, s *HistorySource) (string, error) {
 	if len(changes) == 0 {
 		return "", nil
 	}
-	raw, err := json.Marshal(changes)
+	// The parameters travel as text too: jsonb would reorder their keys and
+	// the next diff would find every action changed.
+	type change struct {
+		HistoryMessage
+		ParamsText *string `json:",omitempty"`
+	}
+	sent := make([]change, len(changes))
+	for i, m := range changes {
+		sent[i].HistoryMessage = m
+		if m.Action != nil && m.Action.Params != nil {
+			text := string(m.Action.Params)
+			sent[i].ParamsText = &text
+		}
+	}
+	raw, err := json.Marshal(sent)
 	return string(raw), err
 }
 
@@ -152,41 +167,67 @@ func UpsertPolledNativeSession(ctx context.Context, s *HistorySource) error {
 			return err
 		}
 		if owned {
-			_, err = q.Exec("DELETE FROM history_sessions WHERE session_id=? AND source='native'", s.ID)
+			_, err = q.Exec("DELETE FROM history_sessions WHERE session_id=$1 AND source='native'", s.ID)
 			return err
 		}
 		if err := importParent(q, s, "native"); err != nil || changes == "" {
 			return err
 		}
-		// Bulk statements keep SQLite from flushing the FTS5
-		// index at per-message statement savepoints. Publish the source token,
-		// messages and action identities atomically, even on replacement.
-		if _, err := q.Exec(`DELETE FROM history_messages WHERE session_id=?1 AND item_key IN
- (SELECT value->>'Key' FROM json_each(?2) WHERE value->>'Text'='')`, s.ID, changes); err != nil {
+		// Publish the source token, messages and action identities atomically,
+		// even on replacement.
+		if _, err := q.Exec(`DELETE FROM history_messages WHERE session_id=$1 AND item_key IN
+ (SELECT value->>'Key' FROM mj_elements(mj_json($2)) d(value) WHERE value->>'Text'='')`, s.ID, changes); err != nil {
 			return err
 		}
-		if _, err := q.Exec(`INSERT INTO history_messages(session_id,item_key,sort_pos,role,created_at_ms,text)
- SELECT ?1,value->>'Key',value->>'Position',value->>'Role',value->>'Created',value->>'Text'
- FROM json_each(?2) WHERE value->>'Text'<>''
- ON CONFLICT(session_id,item_key) DO UPDATE SET sort_pos=excluded.sort_pos,role=excluded.role,
- created_at_ms=excluded.created_at_ms,text=excluded.text`, s.ID, changes); err != nil {
+		if err := upsertNativeMessages(q, s.ID, changes); err != nil {
 			return err
 		}
 		// Native keys are positions. A changed position may be a new call.
 		if _, err := q.Exec(`DELETE FROM history_actions WHERE message_id IN (
- SELECT m.id FROM json_each(?2) d CROSS JOIN history_messages m
- WHERE m.session_id=?1 AND m.item_key=d.value->>'Key')`, s.ID, changes); err != nil {
+ SELECT m.id FROM mj_elements(mj_json($2)) d(value) CROSS JOIN history_messages m
+ WHERE m.session_id=$1 AND m.item_key=d.value->>'Key')`, s.ID, changes); err != nil {
 			return err
 		}
 		_, err = q.Exec(`INSERT INTO history_actions(action_key,session_id,message_id,stable_id,tool_name,status,is_error,exit_code,signal,duration_ms,started_at_ms,command_preview,error_snippet,params_json)
- SELECT lower(hex(randomblob(16))),?1,m.id,d.value->>'$.Action.StableID',d.value->>'$.Action.Name',
- d.value->>'$.Action.Status',(d.value->>'$.Action.Status')='failed',d.value->>'$.Action.Exit',
- coalesce(d.value->>'$.Action.Signal',''),d.value->>'$.Action.Duration',m.created_at_ms,
- d.value->>'$.Action.Preview',d.value->>'$.Action.Snippet',d.value->'$.Action.Params'
- FROM json_each(?2) d CROSS JOIN history_messages m WHERE m.session_id=?1 AND m.item_key=d.value->>'Key'
- AND json_type(d.value,'$.Action')='object'`, s.ID, changes)
+ SELECT replace(gen_random_uuid()::text,'-',''),$1,m.id,d.value#>>'{Action,StableID}',d.value#>>'{Action,Name}',
+ d.value#>>'{Action,Status}',(d.value#>>'{Action,Status}'='failed')::int,(d.value#>>'{Action,Exit}')::bigint,
+ coalesce(d.value#>>'{Action,Signal}',''),(d.value#>>'{Action,Duration}')::bigint,m.created_at_ms,
+ d.value#>>'{Action,Preview}',d.value#>>'{Action,Snippet}',d.value->>'ParamsText'
+ FROM mj_elements(mj_json($2)) d(value) CROSS JOIN history_messages m WHERE m.session_id=$1 AND m.item_key=d.value->>'Key'
+ AND jsonb_typeof(d.value->'Action')='object'`, s.ID, changes)
 		return err
 	})
+}
+
+func upsertNativeMessages(q Queryer, id, changes string) error {
+	rows, err := q.Query(`INSERT INTO history_messages(session_id,item_key,sort_pos,role,created_at_ms,text)
+ SELECT $1,value->>'Key',(value->>'Position')::bigint,value->>'Role',(value->>'Created')::bigint,value->>'Text'
+ FROM mj_elements(mj_json($2)) d(value) WHERE value->>'Text'<>''
+ ON CONFLICT(session_id,item_key) DO UPDATE SET sort_pos=excluded.sort_pos,role=excluded.role,
+ created_at_ms=excluded.created_at_ms,text=excluded.text RETURNING id,text`, id, changes)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var written []historyWordsRow
+	for rows.Next() {
+		var row historyWordsRow
+		if err := rows.Scan(&row.message, &row.text); err != nil {
+			return err
+		}
+		written = append(written, row)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	// In batches: one jsonb value holds at most 256 MB.
+	const batch = 1000
+	for first := 0; first < len(written); first += batch {
+		if err := writeHistoryWords(q, written[first:min(first+batch, len(written))]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ReconcileNativeSources acts on identities after all readers have
@@ -201,7 +242,7 @@ func ReconcileNativeSources(ctx context.Context, missing, ignored []string) erro
 			if err != nil {
 				return err
 			}
-			if _, err := q.Exec(`DELETE FROM history_sessions WHERE source='native' AND session_id IN (SELECT value FROM json_each(?))`, string(ids)); err != nil {
+			if _, err := q.Exec(`DELETE FROM history_sessions WHERE source='native' AND session_id IN (SELECT jsonb_array_elements_text(mj_json($1)))`, string(ids)); err != nil {
 				return err
 			}
 		}
@@ -212,7 +253,7 @@ func ReconcileNativeSources(ctx context.Context, missing, ignored []string) erro
 		if err != nil {
 			return err
 		}
-		_, err = q.Exec(`UPDATE history_sessions SET archived_at_ms=? WHERE source='native' AND archived_at_ms IS NULL AND session_id IN (SELECT value FROM json_each(?))`, time.Now().UnixMilli(), string(ids))
+		_, err = q.Exec(`UPDATE history_sessions SET archived_at_ms=$1 WHERE source='native' AND archived_at_ms IS NULL AND session_id IN (SELECT jsonb_array_elements_text(mj_json($2)))`, time.Now().UnixMilli(), string(ids))
 		return err
 	})
 }
@@ -249,7 +290,7 @@ func ImportLegacyHistory(ctx context.Context, resolve func(string, string, *stri
 	}
 	finish := func() error {
 		return historyWrite(ctx, "finish legacy history", func(q Queryer) error {
-			_, err := q.Exec("INSERT OR IGNORE INTO history_meta VALUES('legacy_complete','1')")
+			_, err := q.Exec("INSERT INTO history_meta VALUES('legacy_complete','1') ON CONFLICT DO NOTHING")
 			return err
 		})
 	}
@@ -258,12 +299,12 @@ func ImportLegacyHistory(ctx context.Context, resolve func(string, string, *stri
 	} else if err != nil {
 		return err
 	}
-	old, err := OpenConnectionReadOnly(path)
+	old, err := sqlitedb.OpenReadOnly(path)
 	if err != nil {
 		return err
 	}
 	defer old.Close()
-	rows, err := old.conn.QueryContext(ctx, `SELECT session_id,path,tool,project,title,started,ended,archived_at,transcript,
+	rows, err := old.Query(`SELECT session_id,path,tool,project,title,started,ended,archived_at,transcript,
  (SELECT group_concat(tag,char(10)) FROM tags t WHERE t.session_id=a.session_id)
  FROM archive a WHERE kind='main' AND session_id>? ORDER BY session_id`, after)
 	if err != nil {
@@ -284,7 +325,7 @@ func ImportLegacyHistory(ctx context.Context, resolve func(string, string, *stri
 				// still owns the archived session's context after destroy.
 				var local bool
 				err := WithHistoryReadTx(ctx, func(q Queryer) error {
-					return q.QueryRow("SELECT EXISTS(SELECT 1 FROM session_contexts WHERE session_id=?)", s.ID).Scan(&local)
+					return q.QueryRow("SELECT EXISTS(SELECT 1 FROM session_contexts WHERE session_id=$1)", s.ID).Scan(&local)
 				})
 				if err != nil {
 					return err
@@ -389,7 +430,7 @@ func importLegacyRecord(ctx context.Context, s *HistorySource, original string) 
 				}
 			}
 			var source string
-			err := q.QueryRow(`SELECT source FROM history_sessions WHERE session_id=?1 UNION ALL SELECT 'owned' FROM sessions WHERE session_id=?1 UNION ALL SELECT 'owned' FROM subagent_accounting WHERE child_session_id=?1`, s.ID).Scan(&source)
+			err := q.QueryRow(`SELECT source FROM history_sessions WHERE session_id=$1 UNION ALL SELECT 'owned' FROM sessions WHERE session_id=$1 UNION ALL SELECT 'owned' FROM subagent_accounting WHERE child_session_id=$1`, s.ID).Scan(&source)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
@@ -407,7 +448,7 @@ func importLegacyRecord(ctx context.Context, s *HistorySource, original string) 
 				}
 			}
 			if end == len(s.Messages) {
-				_, err := q.Exec("INSERT INTO history_meta VALUES('legacy_after',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", original)
+				_, err := q.Exec("INSERT INTO history_meta VALUES('legacy_after',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", original)
 				return err
 			}
 			return nil

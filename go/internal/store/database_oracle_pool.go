@@ -36,14 +36,14 @@ func (e OraclePoolRoundOpen) Error() string {
 
 func readOraclePoolRound(tx Queryer, owner, request string) (OraclePoolRound, bool, error) {
 	round := OraclePoolRound{OwnerSessionID: owner, RequestID: request}
-	err := tx.QueryRow("SELECT delivered_event_key FROM oracle_pool_rounds WHERE owner_session_id=?1 AND request_id=?2", owner, request).Scan(&round.DeliveredEventKey)
+	err := tx.QueryRow("SELECT delivered_event_key FROM oracle_pool_rounds WHERE owner_session_id=$1 AND request_id=$2", owner, request).Scan(&round.DeliveredEventKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return round, false, nil
 	}
 	if err != nil {
 		return round, false, err
 	}
-	rows, err := tx.Query("SELECT ordinal, choice_json, dispatch_key, child_session_id, outcome_json FROM oracle_pool_members WHERE owner_session_id=?1 AND request_id=?2 ORDER BY ordinal", owner, request)
+	rows, err := tx.Query("SELECT ordinal, choice_json, dispatch_key, child_session_id, outcome_json FROM oracle_pool_members WHERE owner_session_id=$1 AND request_id=$2 ORDER BY ordinal", owner, request)
 	if err != nil {
 		return round, false, err
 	}
@@ -70,7 +70,7 @@ type openedOraclePoolRound struct {
 
 func OpenOraclePoolRound(owner, request string, choices []core.SubagentChoice) (OraclePoolRound, bool, error) {
 	result, err := submitDatabaseWrite("open oracle pool round", func(connection *Connection) (openedOraclePoolRound, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return openedOraclePoolRound{}, err
 		}
@@ -106,7 +106,7 @@ func OpenOraclePoolRound(owner, request string, choices []core.SubagentChoice) (
 				return openedOraclePoolRound{}, OraclePoolRoundOpen{RequestID: open}
 			}
 		}
-		if _, err := tx.Exec("INSERT INTO oracle_pool_rounds(owner_session_id, request_id, created_at_ms) VALUES (?1, ?2, ?3)", owner, request, core.EpochMillis()); err != nil {
+		if _, err := tx.Exec("INSERT INTO oracle_pool_rounds(owner_session_id, request_id, created_at_ms) VALUES ($1, $2, $3)", owner, request, core.EpochMillis()); err != nil {
 			return openedOraclePoolRound{}, err
 		}
 		for i, choice := range choices {
@@ -114,7 +114,7 @@ func OpenOraclePoolRound(owner, request string, choices []core.SubagentChoice) (
 			if err != nil {
 				return openedOraclePoolRound{}, err
 			}
-			if _, err := tx.Exec("INSERT INTO oracle_pool_members(owner_session_id, request_id, ordinal, choice_json, dispatch_key) VALUES (?1, ?2, ?3, ?4, ?5)", owner, request, i+1, string(encoded), core.OraclePoolDispatchKey(owner, request, i+1)); err != nil {
+			if _, err := tx.Exec("INSERT INTO oracle_pool_members(owner_session_id, request_id, ordinal, choice_json, dispatch_key) VALUES ($1, $2, $3, $4, $5)", owner, request, i+1, string(encoded), core.OraclePoolDispatchKey(owner, request, i+1)); err != nil {
 				return openedOraclePoolRound{}, err
 			}
 		}
@@ -135,7 +135,7 @@ func OpenOraclePoolRound(owner, request string, choices []core.SubagentChoice) (
 
 func openOraclePoolRequestWith(tx Queryer, owner string) (string, bool, error) {
 	var open string
-	err := tx.QueryRow("SELECT request_id FROM oracle_pool_rounds WHERE owner_session_id=?1 AND delivered_event_key IS NULL", owner).Scan(&open)
+	err := tx.QueryRow("SELECT request_id FROM oracle_pool_rounds WHERE owner_session_id=$1 AND delivered_event_key IS NULL", owner).Scan(&open)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -152,7 +152,7 @@ func reconcileOraclePoolLossWith(tx Queryer, owner, request string) (bool, error
 	rows, err := tx.Query(`SELECT DISTINCT COALESCE(m.child_session_id, s.child_session_id)
 		FROM oracle_pool_members m
 		LEFT JOIN subagent_sessions s ON s.parent_session_id=m.owner_session_id AND s.request_key='oracle:' || m.dispatch_key
-		WHERE m.owner_session_id=?1 AND m.request_id=?2 AND m.outcome_json IS NULL`, owner, request)
+		WHERE m.owner_session_id=$1 AND m.request_id=$2 AND m.outcome_json IS NULL`, owner, request)
 	if err != nil {
 		return false, err
 	}
@@ -190,7 +190,7 @@ func reconcileOraclePoolLossWith(tx Queryer, owner, request string) (bool, error
 
 func oraclePoolChildLostWith(tx Queryer, childID string) (bool, error) {
 	var stored string
-	err := tx.QueryRow("SELECT state FROM sessions WHERE session_id=?1", childID).Scan(&stored)
+	err := tx.QueryRow("SELECT state FROM sessions WHERE session_id=$1", childID).Scan(&stored)
 	if errors.Is(err, sql.ErrNoRows) {
 		return true, nil
 	}
@@ -213,7 +213,7 @@ func oraclePoolChildLostWith(tx Queryer, childID string) (bool, error) {
 			return false, nil
 		}
 		var closeKind *string
-		if err := tx.QueryRow("SELECT close_kind FROM sessions WHERE session_id=?1", childID).Scan(&closeKind); err != nil {
+		if err := tx.QueryRow("SELECT close_kind FROM sessions WHERE session_id=$1", childID).Scan(&closeKind); err != nil {
 			return false, err
 		}
 		return closeKind == nil || *closeKind != string(core.CloseKindSuspend), nil
@@ -224,7 +224,7 @@ func oraclePoolChildLostWith(tx Queryer, childID string) (bool, error) {
 
 func BindOraclePoolMember(dispatchKey, childID string) error {
 	_, err := submitDatabaseWrite("bind oracle pool member", func(connection *Connection) (unitResult, error) {
-		result, err := connection.Exec("UPDATE oracle_pool_members SET child_session_id=?2 WHERE dispatch_key=?1 AND outcome_json IS NULL AND (child_session_id IS NULL OR child_session_id=?2) AND EXISTS (SELECT 1 FROM oracle_pool_rounds r WHERE r.owner_session_id=oracle_pool_members.owner_session_id AND r.request_id=oracle_pool_members.request_id AND r.delivered_event_key IS NULL)", dispatchKey, childID)
+		result, err := connection.Exec("UPDATE oracle_pool_members SET child_session_id=$2 WHERE dispatch_key=$1 AND outcome_json IS NULL AND (child_session_id IS NULL OR child_session_id=$2) AND EXISTS (SELECT 1 FROM oracle_pool_rounds r WHERE r.owner_session_id=oracle_pool_members.owner_session_id AND r.request_id=oracle_pool_members.request_id AND r.delivered_event_key IS NULL)", dispatchKey, childID)
 		if err != nil {
 			return unitResult{}, err
 		}
@@ -234,7 +234,7 @@ func BindOraclePoolMember(dispatchKey, childID string) error {
 		}
 		if count != 1 {
 			var settled bool
-			if err := connection.QueryRow("SELECT outcome_json IS NOT NULL FROM oracle_pool_members WHERE dispatch_key=?1", dispatchKey).Scan(&settled); err != nil {
+			if err := connection.QueryRow("SELECT outcome_json IS NOT NULL FROM oracle_pool_members WHERE dispatch_key=$1", dispatchKey).Scan(&settled); err != nil {
 				return unitResult{}, err
 			}
 			if settled {
@@ -261,12 +261,12 @@ type poolInterrupt struct {
 func quietOpenPoolMember(tx Queryer, childID, turnID string) (bool, error) {
 	var key string
 	var completed uint64
-	err := tx.QueryRow(`SELECT m.dispatch_key, json_extract(m.outcome_json,'$.cancelled_ordinal')
+	err := tx.QueryRow(`SELECT m.dispatch_key, (mj_json(m.outcome_json)->>'cancelled_ordinal')
 		FROM subagent_sessions s JOIN oracle_pool_rounds r ON r.owner_session_id=s.parent_session_id
 		JOIN oracle_pool_members m ON m.owner_session_id=r.owner_session_id AND m.request_id=r.request_id
-		WHERE s.child_session_id=?1 AND r.delivered_event_key IS NULL
-		  AND json_extract(m.outcome_json,'$.cancelled_child')=?1
-		  AND json_extract(m.outcome_json,'$.cancelled_turn')=?2`, childID, turnID).Scan(&key, &completed)
+		WHERE s.child_session_id=$1 AND r.delivered_event_key IS NULL
+		  AND (mj_json(m.outcome_json)->>'cancelled_child')=$1
+		  AND (mj_json(m.outcome_json)->>'cancelled_turn')=$2`, childID, turnID).Scan(&key, &completed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -275,8 +275,8 @@ func quietOpenPoolMember(tx Queryer, childID, turnID string) (bool, error) {
 	}
 	quiet, err := acceptedDescendantInterrupt(tx, childID, turnID, completed)
 	if err == nil && quiet {
-		_, err = tx.Exec(`UPDATE oracle_pool_members SET outcome_json=json_set(outcome_json,'$.quiet',json('true'))
-			WHERE dispatch_key=?1`, key)
+		_, err = tx.Exec(`UPDATE oracle_pool_members SET outcome_json=jsonb_set(mj_json(outcome_json),'{quiet}','true')::text
+			WHERE dispatch_key=$1`, key)
 	}
 	return true, err
 }
@@ -295,14 +295,14 @@ func settleOraclePoolMemberWith(tx Queryer, key string, outcome core.OraclePoolO
 		return "", false, err
 	}
 	var owner, request string
-	err = tx.QueryRow("SELECT owner_session_id, request_id FROM oracle_pool_members WHERE dispatch_key=?1", key).Scan(&owner, &request)
+	err = tx.QueryRow("SELECT owner_session_id, request_id FROM oracle_pool_members WHERE dispatch_key=$1", key).Scan(&owner, &request)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
 	if err != nil {
 		return "", false, err
 	}
-	if _, err := tx.Exec("UPDATE oracle_pool_members SET outcome_json=?2 WHERE dispatch_key=?1 AND outcome_json IS NULL", key, string(encoded)); err != nil {
+	if _, err := tx.Exec("UPDATE oracle_pool_members SET outcome_json=$2 WHERE dispatch_key=$1 AND outcome_json IS NULL", key, string(encoded)); err != nil {
 		return "", false, err
 	}
 	round, found, err := readOraclePoolRound(tx, owner, request)
@@ -344,7 +344,7 @@ func settleOraclePoolMemberWith(tx Queryer, key string, outcome core.OraclePoolO
 	default:
 		return "", false, fmt.Errorf("could not enqueue oracle pool answer: %T", result)
 	}
-	if _, err := tx.Exec("UPDATE oracle_pool_rounds SET delivered_event_key=?3 WHERE owner_session_id=?1 AND request_id=?2 AND delivered_event_key IS NULL", owner, request, eventKey); err != nil {
+	if _, err := tx.Exec("UPDATE oracle_pool_rounds SET delivered_event_key=$3 WHERE owner_session_id=$1 AND request_id=$2 AND delivered_event_key IS NULL", owner, request, eventKey); err != nil {
 		return "", false, err
 	}
 	return owner, result.Inserted(), nil
@@ -356,7 +356,7 @@ func SettleOraclePoolMember(key string, outcome core.OraclePoolOutcome) error {
 		inserted bool
 	}
 	result, err := submitDatabaseWrite("settle oracle pool member", func(connection *Connection) (settlement, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return settlement{}, err
 		}
@@ -401,10 +401,10 @@ func OraclePoolChildren(owner string) ([]OraclePoolChild, error) {
         WHERE prior.owner_session_id=m.owner_session_id
           AND (prior.child_session_id=s.child_session_id OR prior.dispatch_key=m.dispatch_key)
           AND prior.outcome_json IS NOT NULL
-          AND json_extract(prior.outcome_json, '$.state') <> 'completed')
+          AND (mj_json(prior.outcome_json)->>'state') <> 'completed')
  FROM subagent_sessions s JOIN oracle_pool_members m
  ON m.owner_session_id=s.parent_session_id AND s.request_key='oracle:' || m.dispatch_key
- WHERE s.parent_session_id=?1 ORDER BY m.rowid`, owner)
+ WHERE s.parent_session_id=$1 ORDER BY m.row_seq`, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -448,7 +448,7 @@ func oraclePoolHandbackAnswersWith(tx Queryer, childID, handbackCmd, expectedInp
 		visited[current] = struct{}{}
 		var next string
 		if ordinal, ok := core.GeneratedPromptQuotaRetry.RetryOrdinal(current); ok {
-			err := tx.QueryRow("SELECT command_id FROM session_turn_usage WHERE session_id=?1 AND completed_ordinal=?2", childID, ordinal).Scan(&next)
+			err := tx.QueryRow("SELECT command_id FROM session_turn_usage WHERE session_id=$1 AND completed_ordinal=$2", childID, ordinal).Scan(&next)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return false, err
 			}
@@ -471,9 +471,9 @@ func oraclePoolLossWith(tx Queryer, childID string) (bool, error) {
 	var key string
 	err := tx.QueryRow(`SELECT m.dispatch_key FROM oracle_pool_members m
 JOIN oracle_pool_rounds r ON r.owner_session_id=m.owner_session_id AND r.request_id=m.request_id
-LEFT JOIN subagent_sessions s ON s.parent_session_id=m.owner_session_id AND s.child_session_id=?1
+LEFT JOIN subagent_sessions s ON s.parent_session_id=m.owner_session_id AND s.child_session_id=$1
 WHERE r.delivered_event_key IS NULL AND m.outcome_json IS NULL
-AND (m.child_session_id=?1 OR s.request_key='oracle:' || m.dispatch_key)`, childID).Scan(&key)
+AND (m.child_session_id=$1 OR s.request_key='oracle:' || m.dispatch_key)`, childID).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -481,14 +481,14 @@ AND (m.child_session_id=?1 OR s.request_key='oracle:' || m.dispatch_key)`, child
 		return false, err
 	}
 	var command, message, reportDir *string
-	err = tx.QueryRow("SELECT handback_command_id, handback_message, report_dir FROM subagent_handbacks WHERE child_session_id=?1", childID).Scan(&command, &message, &reportDir)
+	err = tx.QueryRow("SELECT handback_command_id, handback_message, report_dir FROM subagent_handbacks WHERE child_session_id=$1", childID).Scan(&command, &message, &reportDir)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
 	current := false
 	if command != nil && message != nil {
 		var carrier *string
-		err := tx.QueryRow("SELECT carrier_command_id FROM mailbox_delivery_state WHERE session_id=?1 AND event_key=?2", childID, core.ParentMessageEventKey(key)).Scan(&carrier)
+		err := tx.QueryRow("SELECT carrier_command_id FROM mailbox_delivery_state WHERE session_id=$1 AND event_key=$2", childID, core.ParentMessageEventKey(key)).Scan(&carrier)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return false, err
 		}
@@ -498,7 +498,7 @@ AND (m.child_session_id=?1 OR s.request_key='oracle:' || m.dispatch_key)`, child
 		}
 		if !current {
 			var earlier bool
-			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM oracle_pool_members WHERE (child_session_id=?1 OR EXISTS (SELECT 1 FROM subagent_sessions s WHERE s.child_session_id=?1 AND s.parent_session_id=oracle_pool_members.owner_session_id AND s.request_key='oracle:' || oracle_pool_members.dispatch_key)) AND dispatch_key<>?2 AND outcome_json IS NOT NULL)`, childID, key).Scan(&earlier); err != nil {
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM oracle_pool_members WHERE (child_session_id=$1 OR EXISTS (SELECT 1 FROM subagent_sessions s WHERE s.child_session_id=$1 AND s.parent_session_id=oracle_pool_members.owner_session_id AND s.request_key='oracle:' || oracle_pool_members.dispatch_key)) AND dispatch_key<>$2 AND outcome_json IS NOT NULL)`, childID, key).Scan(&earlier); err != nil {
 				return false, err
 			}
 			current = !earlier
@@ -527,6 +527,6 @@ func HasBalanceOracle(owner string) (bool, error) {
 	}
 	defer connection.Close()
 	var found bool
-	err = connection.QueryRow(`SELECT EXISTS(SELECT 1 FROM subagent_sessions s WHERE s.parent_session_id=?1 AND `+balanceOraclePredicate+`)`, owner).Scan(&found)
+	err = connection.QueryRow(`SELECT EXISTS(SELECT 1 FROM subagent_sessions s WHERE s.parent_session_id=$1 AND `+balanceOraclePredicate+`)`, owner).Scan(&found)
 	return found, err
 }

@@ -52,7 +52,7 @@ func TestMailboxSuspendAdmissionTracksPendingAndUncertainRows(t *testing.T) {
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestSuspendIntentAtomicallyChecksMailboxAndStartup(t *testing.T) {
 	if err := SaveSession(&parent); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(DatabasePath())
+	connection, err := openWritable(DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,11 +126,11 @@ func TestSuspendIntentAtomicallyChecksMailboxAndStartup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mailboxTestExec(t, connection, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('target','parent','key',?1)", string(encoded))
+	mailboxTestExec(t, connection, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('target','parent','key',$1)", string(encoded))
 	resume := func() bool {
 		t.Helper()
 		var value *bool
-		if err := connection.QueryRow("SELECT json_extract(record_json, '$.resume_with_parent') FROM subagent_sessions WHERE child_session_id='target'").Scan(&value); err != nil {
+		if err := connection.QueryRow("SELECT (mj_json(record_json)->>'resume_with_parent') FROM subagent_sessions WHERE child_session_id='target'").Scan(&value); err != nil {
 			t.Fatal(err)
 		}
 		return value != nil && *value
@@ -246,7 +246,7 @@ func TestMailboxClosingRefusesNewMessagesButPreservesRetries(t *testing.T) {
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +279,7 @@ func TestMailboxClosingRefusesNewMessagesButPreservesRetries(t *testing.T) {
 			t.Fatalf("%s: a closing target accepted a new message", event.Key)
 		}
 		var exists bool
-		if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)", event.Key).Scan(&exists); err != nil {
+		if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=$1)", event.Key).Scan(&exists); err != nil {
 			t.Fatal(err)
 		}
 		if exists {
@@ -306,7 +306,7 @@ func TestStoppedChildPruningPreservesOutstandingAttemptForReceipt(t *testing.T) 
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,8 +320,8 @@ func TestStoppedChildPruningPreservesOutstandingAttemptForReceipt(t *testing.T) 
 	if started, err := beginMailboxAttemptWith(connection, "subagent-message-attempt", "command", "attempt"); err != nil || !started {
 		t.Fatalf("begin attempt = %v, %v", started, err)
 	}
-	mailboxTestExec(t, connection, "UPDATE sessions SET state='stopped',close_kind='close' WHERE session_id=?1", record.ID)
-	tx, err := connection.BeginWith(TransactionImmediate)
+	mailboxTestExec(t, connection, "UPDATE sessions SET state='stopped',close_kind='close' WHERE session_id=$1", record.ID)
+	tx, err := connection.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +352,7 @@ func TestStartupCleanupSkipsInvalidRowsAndSettlesValidParentMail(t *testing.T) {
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,11 +367,11 @@ func TestStartupCleanupSkipsInvalidRowsAndSettlesValidParentMail(t *testing.T) {
 		t.Fatal(err)
 	}
 	mailboxTestExec(t, connection, "UPDATE mailbox_outbox SET event_json='not json' WHERE event_key IN ('settled-invalid','pending-invalid')")
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
-	mailboxTestExec(t, tx, "UPDATE sessions SET state='error',archived=1,last_error='startup cancelled' WHERE session_id=?1", record.ID)
+	mailboxTestExec(t, tx, "UPDATE sessions SET state='error',archived=1,last_error='startup cancelled' WHERE session_id=$1", record.ID)
 	if err := settleFailedParentMessagesWith(tx, &record); err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +396,7 @@ func TestOutstandingAttemptIsUncertainAndRestoreFencesItsLateReceipt(t *testing.
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +405,7 @@ func TestOutstandingAttemptIsUncertainAndRestoreFencesItsLateReceipt(t *testing.
 	if _, err := EnqueueMailboxEventWith(connection, event.Key, record.ID, mailboxTestEventJSON(t, event), true, true); err != nil {
 		t.Fatal(err)
 	}
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,11 +415,11 @@ func TestOutstandingAttemptIsUncertainAndRestoreFencesItsLateReceipt(t *testing.
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	tx, err = connection.BeginWith(TransactionImmediate)
+	tx, err = connection.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
-	mailboxTestExec(t, tx, "UPDATE sessions SET state='error',archived=1,last_error='startup cancelled' WHERE session_id=?1", record.ID)
+	mailboxTestExec(t, tx, "UPDATE sessions SET state='error',archived=1,last_error='startup cancelled' WHERE session_id=$1", record.ID)
 	if err := settleFailedParentMessagesWith(tx, &record); err != nil {
 		t.Fatal(err)
 	}
@@ -445,7 +445,7 @@ func TestOutstandingAttemptIsUncertainAndRestoreFencesItsLateReceipt(t *testing.
 	if state := mailboxTestState(t, connection, record.ID, event.Key); state != (MailboxDeliveryStatePending{}) {
 		t.Fatalf("after the fenced receipt: %#v", state)
 	}
-	tx, err = connection.BeginWith(TransactionImmediate)
+	tx, err = connection.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -475,7 +475,7 @@ func TestFinalRefusalDistinguishesWorkerAnswerFromDaemonFinality(t *testing.T) {
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -487,7 +487,7 @@ func TestFinalRefusalDistinguishesWorkerAnswerFromDaemonFinality(t *testing.T) {
 	}{{"before-submit", nil}, {"after-submit", &attempt}} {
 		key := refusal.key
 		mailboxTestEnqueue(t, connection, record.ID, key)
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -539,13 +539,13 @@ func TestClearDiscardsUncertainMailAndRejectsLateReceipt(t *testing.T) {
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer connection.Close()
 	mailboxTestEnqueue(t, connection, record.ID, "uncertain")
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -578,7 +578,7 @@ func TestClearPreservesUncertainMailConsumedInProjection(t *testing.T) {
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -599,10 +599,10 @@ func TestClearPreservesUncertainMailConsumedInProjection(t *testing.T) {
 		if err := applyRowEvent(connection, entry.key, core.RowEventFailed{Reason: "unavailable"}); err != nil {
 			t.Fatal(err)
 		}
-		mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,carrier_command_id,explicitly_acknowledged,updated_at_ms) VALUES (?1,?2,?3,?4,1)",
+		mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,carrier_command_id,explicitly_acknowledged,updated_at_ms) VALUES ($1,$2,$3,$4,1)",
 			record.ID, entry.key, entry.carrier, entry.acknowledged)
 	}
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -621,7 +621,7 @@ func TestClearPreservesUncertainMailConsumedInProjection(t *testing.T) {
 			t.Fatalf("%s: %#v, %v", key, state, reason)
 		}
 		var discarded *string
-		if err := connection.QueryRow("SELECT discarded_reason FROM mailbox_delivery_state WHERE session_id=?1 AND event_key=?2", record.ID, key).Scan(&discarded); err != nil {
+		if err := connection.QueryRow("SELECT discarded_reason FROM mailbox_delivery_state WHERE session_id=$1 AND event_key=$2", record.ID, key).Scan(&discarded); err != nil {
 			t.Fatal(err)
 		}
 		if discarded != nil {
@@ -635,47 +635,6 @@ func TestClearPreservesUncertainMailConsumedInProjection(t *testing.T) {
 
 func mailboxTestPtr(value string) *string { return &value }
 
-func TestMailboxAttemptMigrationFencesPreviousRevisionAndPreservesRows(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "store.sqlite3")
-	record := session("child", "project")
-	if err := SaveSessionTo(path, &record); err != nil {
-		t.Fatal(err)
-	}
-	connection, err := open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mailboxTestEnqueue(t, connection, record.ID, "existing")
-	restorePre185MaterializedSessions(t, connection)
-	mailboxTestExec(t, connection, fmt.Sprintf("DROP TABLE mailbox_delivery_attempts; DELETE FROM schema_migrations WHERE version >= %d; UPDATE schema_compatibility SET minimum_compatible_version=%d WHERE singleton=1; PRAGMA user_version=%d;",
-		mailboxAttemptRevision, historyOnlyIntentRevision, historyOnlyIntentRevision))
-	if err := connection.Close(); err != nil {
-		t.Fatal(err)
-	}
-	forgetVerifiedSchema(path)
-	migrated, err := open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer migrated.Close()
-	schema, err := readSchemaState(migrated)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if schema.revision < mailboxAttemptRevision {
-		t.Fatalf("revision %d", schema.revision)
-	}
-	if schema.minimumCompatible == nil || *schema.minimumCompatible < mailboxAttemptRevision {
-		t.Fatalf("minimum compatible %v", schema.minimumCompatible)
-	}
-	if schema.ensureSupportedBy(historyOnlyIntentRevision) == nil {
-		t.Fatal("a revision-178 build can still open the store")
-	}
-	if state := mailboxTestState(t, migrated, record.ID, "existing"); state != (MailboxDeliveryStatePending{}) {
-		t.Fatalf("existing = %#v", state)
-	}
-}
-
 // Hard-won: b0a5dd7c0: final startup cleanup could mask an already accepted worker message while its receipt write waited.
 func TestWorkerReceiptWinsStartupArchiveInEitherTransactionOrder(t *testing.T) {
 	for _, archiveFirst := range []bool{true, false} {
@@ -685,7 +644,7 @@ func TestWorkerReceiptWinsStartupArchiveInEitherTransactionOrder(t *testing.T) {
 		if err := SaveSessionTo(path, &record); err != nil {
 			t.Fatal(err)
 		}
-		connection, err := open(path)
+		connection, err := openWritable(path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -710,11 +669,11 @@ func TestWorkerReceiptWinsStartupArchiveInEitherTransactionOrder(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			t.Fatal(err)
 		}
-		mailboxTestExec(t, tx, "UPDATE sessions SET state='error',archived=1,last_error='startup cancelled' WHERE session_id=?1", record.ID)
+		mailboxTestExec(t, tx, "UPDATE sessions SET state='error',archived=1,last_error='startup cancelled' WHERE session_id=$1", record.ID)
 		if err := settleFailedParentMessagesWith(tx, &record); err != nil {
 			t.Fatal(err)
 		}
@@ -743,7 +702,7 @@ func TestWorkerReceiptWinsStartupArchiveInEitherTransactionOrder(t *testing.T) {
 		var commandID *string
 		var ordinal *uint64
 		var failure *string
-		if err := connection.QueryRow("SELECT accepted_command_id,accepted_ordinal,failure FROM mailbox_outbox WHERE event_key=?1", event.Key).
+		if err := connection.QueryRow("SELECT accepted_command_id,accepted_ordinal,failure FROM mailbox_outbox WHERE event_key=$1", event.Key).
 			Scan(&commandID, &ordinal, &failure); err != nil {
 			t.Fatal(err)
 		}
@@ -775,7 +734,7 @@ func TestMirrorRestoreReoffersOnlyReceiptsAbsentFromSeed(t *testing.T) {
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -798,7 +757,7 @@ func TestMirrorRestoreReoffersOnlyReceiptsAbsentFromSeed(t *testing.T) {
 	mailboxTestExec(t, connection, "UPDATE mailbox_outbox SET failure='terminal' WHERE event_key='failed'")
 	mailboxTestExec(t, connection, "UPDATE mailbox_outbox SET accepted_ordinal=10 WHERE event_key IN ('aged-out-before-seed','discarded')")
 	mailboxTestExec(t, connection, "UPDATE mailbox_outbox SET accepted_ordinal=NULL WHERE event_key='legacy-null-ordinal'")
-	mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,updated_at_ms,discarded_reason) VALUES (?1,'discarded',1,?2),(?1,'discarded-after-seed',1,?2)",
+	mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,updated_at_ms,discarded_reason) VALUES ($1,'discarded',1,$2),($1,'discarded-after-seed',1,$2)",
 		record.ID, MailboxClearedReason)
 	retained := map[string]struct{}{"pending-in-seed": {}, "delivered-in-seed": {}}
 	if err := reofferMirrorMailboxEventsWith(connection, record.ID, retained, 20); err != nil {
@@ -818,7 +777,7 @@ func TestMirrorRestoreReoffersOnlyReceiptsAbsentFromSeed(t *testing.T) {
 	} {
 		var acceptedAt, commandID *string
 		var ordinal *uint64
-		if err := connection.QueryRow("SELECT accepted_at, accepted_command_id, accepted_ordinal FROM mailbox_outbox WHERE event_key=?1", expected.key).
+		if err := connection.QueryRow("SELECT accepted_at, accepted_command_id, accepted_ordinal FROM mailbox_outbox WHERE event_key=$1", expected.key).
 			Scan(&acceptedAt, &commandID, &ordinal); err != nil {
 			t.Fatal(err)
 		}
@@ -895,7 +854,7 @@ func TestStaleChildQuestionsArePrunedButLiveAndAcceptedOnesStay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -922,7 +881,7 @@ func TestStaleChildQuestionsArePrunedButLiveAndAcceptedOnesStay(t *testing.T) {
 	}
 	remaining := func(pattern string) uint64 {
 		var count uint64
-		if err := connection.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key LIKE ?1", pattern).Scan(&count); err != nil {
+		if err := connection.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key LIKE $1", pattern).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
 		return count
@@ -992,15 +951,15 @@ func TestRowsOfAGoneSessionCannotOutliveIt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer connection.Close()
 	for number, sessionID := range []string{"deleted", "destroyed", "kept"} {
 		mailboxTestEnqueue(t, connection, sessionID, "message-"+sessionID)
-		mailboxTestExec(t, connection, "INSERT INTO github_watch_items(owner,repo,number,kind,title,url,created_at) VALUES ('a','b',?1,'issue','t','u','c')", int64(number))
-		mailboxTestExec(t, connection, "INSERT INTO github_watch_subscriptions VALUES ('a','b',?1,?2,'creator','c')", int64(number), sessionID)
+		mailboxTestExec(t, connection, "INSERT INTO github_watch_items(owner,repo,number,kind,title,url,created_at) VALUES ('a','b',$1,'issue','t','u','c')", int64(number))
+		mailboxTestExec(t, connection, "INSERT INTO github_watch_subscriptions VALUES ('a','b',$1,$2,'creator','c')", int64(number), sessionID)
 	}
 	mailboxTestExec(t, connection, "DELETE FROM sessions WHERE session_id='deleted'")
 	mailboxTestExec(t, connection, "UPDATE sessions SET state='destroyed-with-data-loss' WHERE session_id='destroyed'")
@@ -1013,13 +972,13 @@ func TestRowsOfAGoneSessionCannotOutliveIt(t *testing.T) {
 			t.Fatalf("%s: state %#v reason %v", gone, state, reason)
 		}
 		var count int64
-		if err := connection.QueryRow("SELECT (SELECT count(*) FROM mailbox_outbox WHERE target_session_id=?1)+(SELECT count(*) FROM github_watch_subscriptions WHERE session_id=?1)", gone).Scan(&count); err != nil {
+		if err := connection.QueryRow("SELECT (SELECT count(*) FROM mailbox_outbox WHERE target_session_id=$1)+(SELECT count(*) FROM github_watch_subscriptions WHERE session_id=$1)", gone).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
 		if count != 0 {
 			t.Fatalf("%s: %d rows", gone, count)
 		}
-		result, err := connection.Exec("INSERT INTO github_watch_subscriptions VALUES ('a','b',5,?1,'participant','c')", gone)
+		result, err := connection.Exec("INSERT INTO github_watch_subscriptions VALUES ('a','b',5,$1,'participant','c')", gone)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1047,7 +1006,7 @@ func TestClearGithubSubscriptionsCommitsWithProjectionAndReplayPreservesNewerInt
 			t.Fatal(err)
 		}
 	}
-	c, err := open(path)
+	c, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1104,7 +1063,7 @@ func TestClearMailboxCommitsWithProjectionAndReplayPreservesNewerEvents(t *testi
 			t.Fatal(err)
 		}
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1164,7 +1123,7 @@ func TestClearMailboxCommitsWithProjectionAndReplayPreservesNewerEvents(t *testi
 	if err := mailboxCompleteClear(path, false); err != nil {
 		t.Fatal(err)
 	}
-	connection, err = open(path)
+	connection, err = openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1209,7 +1168,7 @@ func settleFailedParentMessagesWith(conn Queryer, record *core.SessionRecord) er
 // reofferMirrorMailboxEventsWith is Rust's test-only
 // reoffer_mirror_mailbox_events_with.
 func reofferMirrorMailboxEventsWith(connection *Connection, sessionID string, retained map[string]struct{}, fieldsOrdinal int64) error {
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return err
 	}
@@ -1248,7 +1207,7 @@ func mailboxTestSessionEvent(key, source string) core.MailboxEvent {
 
 func mailboxTestOpenDefault(t *testing.T) *Connection {
 	t.Helper()
-	connection, err := open(DatabasePath())
+	connection, err := openWritable(DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1373,7 +1332,7 @@ func TestMailboxProjectedPeerReceiptsConvergeInBothOrders(t *testing.T) {
 			project()
 		}
 		if order == "discard-first" {
-			mailboxTestExec(t, mailboxTestOpenDefault(t), "INSERT INTO mailbox_delivery_state(session_id,event_key,discarded_reason,updated_at_ms) VALUES (?1,?2,?3,1)", order, event.Key, MailboxClearedReason)
+			mailboxTestExec(t, mailboxTestOpenDefault(t), "INSERT INTO mailbox_delivery_state(session_id,event_key,discarded_reason,updated_at_ms) VALUES ($1,$2,$3,1)", order, event.Key, MailboxClearedReason)
 		}
 		if order == "catchup-first" {
 			mailboxTestEnqueuePeer(t, event, order, true, "peer")
@@ -1399,7 +1358,7 @@ func TestMailboxProjectedPeerReceiptsConvergeInBothOrders(t *testing.T) {
 		if pending, err := PendingMailboxEvents(10); err != nil || len(pending) != 0 {
 			t.Fatalf("%s: pending %v, %v", order, pending, err)
 		}
-		if attempts := mailboxTestCount(t, mailboxTestOpenDefault(t), "SELECT COUNT(*) FROM mailbox_delivery_attempts WHERE event_key=?1", event.Key); attempts != 0 {
+		if attempts := mailboxTestCount(t, mailboxTestOpenDefault(t), "SELECT COUNT(*) FROM mailbox_delivery_attempts WHERE event_key=$1", event.Key); attempts != 0 {
 			t.Fatalf("%s: attempts %d", order, attempts)
 		}
 	}
@@ -1469,7 +1428,7 @@ func TestMailboxClosureReconcilesLegacyProjectedReceipts(t *testing.T) {
 				}
 			}
 			connection := mailboxTestOpenDefault(t)
-			mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES (?1,?2,17,1)", id, event.Key)
+			mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES ($1,$2,17,1)", id, event.Key)
 			if method == "close" {
 				record.State = core.SessionStateStopped
 				mailboxTestMust(t, SaveClosedSessionWithCloseKind(&record, core.CloseKindClose))
@@ -1479,7 +1438,7 @@ func TestMailboxClosureReconcilesLegacyProjectedReceipts(t *testing.T) {
 					}
 				}
 			} else {
-				mailboxTestExec(t, connection, "UPDATE sessions SET state='stopped', close_kind='close' WHERE session_id=?1", id)
+				mailboxTestExec(t, connection, "UPDATE sessions SET state='stopped', close_kind='close' WHERE session_id=$1", id)
 				switch method {
 				case "single":
 					if settled, err := SettleMailboxEventIfClosed(id, event.Key, "closed"); err != nil || !settled {
@@ -1531,10 +1490,10 @@ func TestMailboxPeerCatchupRepairsLegacyFailedReceipts(t *testing.T) {
 			if mode == "cleared" {
 				reason = MailboxClearedReason
 			}
-			mailboxTestExec(t, mailboxTestOpenDefault(t), "UPDATE mailbox_outbox SET accepted_at='legacy', failure=?2 WHERE event_key=?1", event.Key, reason)
+			mailboxTestExec(t, mailboxTestOpenDefault(t), "UPDATE mailbox_outbox SET accepted_at='legacy', failure=$2 WHERE event_key=$1", event.Key, reason)
 		}
 		if mode == "projected-discard" {
-			mailboxTestExec(t, mailboxTestOpenDefault(t), "INSERT INTO mailbox_delivery_state(session_id,event_key,discarded_reason,updated_at_ms) VALUES (?1,?2,?3,1)", mode, event.Key, MailboxClearedReason)
+			mailboxTestExec(t, mailboxTestOpenDefault(t), "INSERT INTO mailbox_delivery_state(session_id,event_key,discarded_reason,updated_at_ms) VALUES ($1,$2,$3,1)", mode, event.Key, MailboxClearedReason)
 		}
 		if result := mailboxTestEnqueuePeer(t, event, mode, true, mode); result != (EnqueuedAlreadyQueued{}) {
 			t.Fatalf("%s: %#v", mode, result)
@@ -1635,7 +1594,7 @@ func TestMailboxAttemptAdmissionSerializesWithPermanentClose(t *testing.T) {
 			if _, failed := state.(MailboxDeliveryStateFailed); !failed || uncertain != nil {
 				t.Fatalf("%s: %#v %v", id, state, uncertain)
 			}
-			if count := mailboxTestCount(t, mailboxTestOpenDefault(t), "SELECT COUNT(*) FROM mailbox_delivery_attempts WHERE event_key=?1", event.Key); count != 0 {
+			if count := mailboxTestCount(t, mailboxTestOpenDefault(t), "SELECT COUNT(*) FROM mailbox_delivery_attempts WHERE event_key=$1", event.Key); count != 0 {
 				t.Fatalf("%s: attempts %d", id, count)
 			}
 		}
@@ -1669,7 +1628,7 @@ func TestMailboxPeerReplayAndCloseIntentTransactions(t *testing.T) {
 		t.Fatalf("replay: %#v, %v", result, err)
 	}
 	connection := mailboxTestOpenDefault(t)
-	if count := mailboxTestCount(t, connection, "SELECT COUNT(*) FROM mailbox_delivery_attempts WHERE event_key=?1", event.Key); count != 0 {
+	if count := mailboxTestCount(t, connection, "SELECT COUNT(*) FROM mailbox_delivery_attempts WHERE event_key=$1", event.Key); count != 0 {
 		t.Fatalf("attempts %d", count)
 	}
 	if state, err := MailboxDeliveryStateOf(record.ID, event.Key); err != nil || state != (MailboxDeliveryStateAccepted{Value: 42}) {
@@ -1764,7 +1723,7 @@ func TestMailboxPeerReplayAndCloseIntentTransactions(t *testing.T) {
 	}
 
 	missing, event, _ := create("target-missing")
-	mailboxTestExec(t, connection, "DELETE FROM session_checkpoints WHERE session_id=?1", missing.ID)
+	mailboxTestExec(t, connection, "DELETE FROM session_checkpoints WHERE session_id=$1", missing.ID)
 	if lost, changed, err := MarkSessionTargetMissing(missing.ID, "target lost", "2026-01-01T00:00:00Z"); err != nil || !changed || lost != core.SessionStateLost {
 		t.Fatalf("target missing: %v %v %v", lost, changed, err)
 	}
@@ -1799,7 +1758,7 @@ func TestMailboxSettlementHandlesAttemptedNonMessagesInFailAndPruneModes(t *test
 	record := session("settlement", "project")
 	record.State = core.SessionStateRunning
 	mailboxTestMust(t, SaveSessionTo(path, &record))
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	mailboxTestMust(t, err)
 	defer connection.Close()
 	for _, step := range []struct {
@@ -1812,7 +1771,7 @@ func TestMailboxSettlementHandlesAttemptedNonMessagesInFailAndPruneModes(t *test
 		{core.UnattemptedDispositionFail, "Fail", "error", nil, true},
 		{core.UnattemptedDispositionPrune, "Prune", "stopped", func() *string { kind := "close"; return &kind }(), false},
 	} {
-		mailboxTestExec(t, connection, "UPDATE sessions SET state='running',close_kind=NULL,archived=0 WHERE session_id=?1", record.ID)
+		mailboxTestExec(t, connection, "UPDATE sessions SET state='running',close_kind=NULL,archived=0 WHERE session_id=$1", record.ID)
 		attempted, pending := "attempted-"+step.name, "pending-"+step.name
 		mailboxTestEnqueue(t, connection, record.ID, attempted)
 		mailboxTestEnqueue(t, connection, record.ID, pending)
@@ -1820,7 +1779,7 @@ func TestMailboxSettlementHandlesAttemptedNonMessagesInFailAndPruneModes(t *test
 			t.Fatalf("begin attempt = %v, %v", started, err)
 		}
 		original := *mailboxTestRow(t, connection, pending)
-		mailboxTestExec(t, connection, "UPDATE sessions SET state=?2,close_kind=?3,archived=?4 WHERE session_id=?1", record.ID, step.state, step.kind, step.archived)
+		mailboxTestExec(t, connection, "UPDATE sessions SET state=$2,close_kind=$3,archived=$4 WHERE session_id=$1", record.ID, step.state, step.kind, step.archived)
 		if _, err := settleRecipientMailboxWith(connection, record.ID, "closed", step.mode); err != nil {
 			t.Fatal(err)
 		}
@@ -1839,7 +1798,7 @@ func TestMailboxSettlementPreservesHistoryAndResumableRows(t *testing.T) {
 	record := session("settlement", "project")
 	record.State = core.SessionStateRunning
 	mailboxTestMust(t, SaveSessionTo(path, &record))
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	mailboxTestMust(t, err)
 	defer connection.Close()
 	keys := []string{"accepted", "uncertain", "pending", "attempted"}
@@ -1871,14 +1830,14 @@ func TestMailboxSettlementPreservesHistoryAndResumableRows(t *testing.T) {
 	if settle() != 0 {
 		t.Fatal("a live recipient settles nothing")
 	}
-	mailboxTestExec(t, connection, "UPDATE sessions SET state='stopped',close_kind='suspend' WHERE session_id=?1", record.ID)
+	mailboxTestExec(t, connection, "UPDATE sessions SET state='stopped',close_kind='suspend' WHERE session_id=$1", record.ID)
 	if settle() != 0 {
 		t.Fatal("a resumable recipient settles nothing")
 	}
 	if !reflect.DeepEqual(before, snapshot()) {
 		t.Fatal("a resumable recipient's rows changed")
 	}
-	mailboxTestExec(t, connection, "UPDATE sessions SET close_kind='close' WHERE session_id=?1", record.ID)
+	mailboxTestExec(t, connection, "UPDATE sessions SET close_kind='close' WHERE session_id=$1", record.ID)
 	settle()
 	for index, key := range keys[:3] {
 		if !reflect.DeepEqual(*mailboxTestRow(t, connection, key), before[index]) {
@@ -1904,7 +1863,7 @@ func TestPermanentChildCloseSurvivesParentSuspendIntent(t *testing.T) {
 	relation.ResumeWithParent = true
 	encoded, err := json.Marshal(relation)
 	mailboxTestMust(t, err)
-	mailboxTestExec(t, connection, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','parent','key',?1)", string(encoded))
+	mailboxTestExec(t, connection, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','parent','key',$1)", string(encoded))
 	child.State = core.SessionStateDestroying
 	mailboxTestMust(t, SaveLifecycleSessionWithCloseKind(&child, core.CloseKindClose))
 	snapshot, err := ActorSubmissionCheck("child", nil)
@@ -2007,17 +1966,17 @@ func TestPeerCatchupAndRecipientTransitionCommute(t *testing.T) {
 				parent := session("parent", "project")
 				mailboxTestMust(t, SaveSessionTo(path, &parent))
 			}
-			connection, err := open(path)
+			connection, err := openWritable(path)
 			mailboxTestMust(t, err)
 			if step.child {
 				mailboxTestExec(t, connection, `INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','parent','request','{"resume_with_parent":true}')`)
 			}
 			event := mailboxTestParentEvent("subagent-message-peer")
-			tx, err := connection.BeginWith(TransactionImmediate)
+			tx, err := connection.Begin()
 			mailboxTestMust(t, err)
 			transition := func() {
 				t.Helper()
-				mailboxTestExec(t, tx, "UPDATE sessions SET state=?2,close_kind=?3,archived=?4 WHERE session_id=?1", record.ID, step.state, step.kind, step.archived)
+				mailboxTestExec(t, tx, "UPDATE sessions SET state=$2,close_kind=$3,archived=$4 WHERE session_id=$1", record.ID, step.state, step.kind, step.archived)
 				if _, err := settleRecipientMailboxWith(tx, record.ID, "closed", core.UnattemptedDispositionKeep); err != nil {
 					t.Fatal(err)
 				}
@@ -2072,7 +2031,7 @@ func TestMirrorRestoreProjectionAndMailboxCommitOrRollbackTogether(t *testing.T)
 		mailboxTestMust(t, SaveSession(&record))
 		connection := mailboxTestOpenDefault(t)
 		if mode == "replace-absent" {
-			mailboxTestExec(t, connection, "DELETE FROM materialized_sessions WHERE session_id=?1", mode)
+			mailboxTestExec(t, connection, "DELETE FROM materialized_sessions WHERE session_id=$1", mode)
 		} else {
 			empty := core.MaterializedSessionEmpty(mode)
 			mailboxTestMust(t, SaveMaterializedSession(&empty))
@@ -2082,7 +2041,7 @@ func TestMirrorRestoreProjectionAndMailboxCommitOrRollbackTogether(t *testing.T)
 		event := mailboxTestParentEvent("subagent-message-" + mode)
 		mailboxTestEnqueuePeer(t, event, mode, true, "peer")
 		mailboxTestMust(t, MarkMailboxEventAcceptedForAttempt(event.Key, core.MailboxCommandID(event.Key), 26, "peer"))
-		mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES (?1,?2,26,1)", mode, event.Key)
+		mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES ($1,$2,26,1)", mode, event.Key)
 		mailbox := core.CanonicalMailbox{}
 		projection := core.MaterializedSessionEmpty(mode)
 		if mode != "matching" {
@@ -2112,7 +2071,7 @@ func TestMirrorRestoreProjectionAndMailboxCommitOrRollbackTogether(t *testing.T)
 			}
 			accepted()
 		}
-		mailboxTestExec(t, connection, "CREATE TRIGGER test_fail_mail_restore BEFORE DELETE ON mailbox_delivery_state BEGIN SELECT RAISE(ABORT,'injected restore failure'); END")
+		mailboxTestExec(t, connection, "CREATE OR REPLACE FUNCTION test_fail_mail_restore() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected restore failure'; END $$; CREATE TRIGGER test_fail_mail_restore BEFORE DELETE ON mailbox_delivery_state FOR EACH ROW EXECUTE FUNCTION test_fail_mail_restore()")
 		if _, err := restore(); err == nil {
 			t.Fatalf("%s: the injected failure did not fail the restore", mode)
 		}
@@ -2125,7 +2084,7 @@ func TestMirrorRestoreProjectionAndMailboxCommitOrRollbackTogether(t *testing.T)
 		if !mailboxTestExistsReceipt(t, connection, mode, event.Key) {
 			t.Fatalf("%s: the rolled-back restore lost the receipt", mode)
 		}
-		mailboxTestExec(t, connection, "DROP TRIGGER test_fail_mail_restore")
+		mailboxTestExec(t, connection, "DROP TRIGGER test_fail_mail_restore ON mailbox_delivery_state")
 		if ok, err := restore(); err != nil || !ok {
 			t.Fatalf("%s: restore %v, %v", mode, ok, err)
 		}
@@ -2158,7 +2117,7 @@ func TestMirrorRestoreProjectionAndMailboxCommitOrRollbackTogether(t *testing.T)
 func mailboxTestExistsReceipt(t *testing.T, connection Queryer, session, key string) bool {
 	t.Helper()
 	var exists bool
-	mailboxTestMust(t, connection.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_delivery_state WHERE session_id=?1 AND event_key=?2)", session, key).Scan(&exists))
+	mailboxTestMust(t, connection.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_delivery_state WHERE session_id=$1 AND event_key=$2)", session, key).Scan(&exists))
 	return exists
 }
 
@@ -2175,9 +2134,9 @@ func TestMirrorRestoreFencesOldProjectionBeforeReofferingPeerMail(t *testing.T) 
 		record.State = core.SessionStateRunning
 		mailboxTestMust(t, SaveSession(&record))
 		connection := mailboxTestOpenDefault(t)
-		mailboxTestExec(t, connection, "DELETE FROM materialized_sessions WHERE session_id=?1", id)
+		mailboxTestExec(t, connection, "DELETE FROM materialized_sessions WHERE session_id=$1", id)
 		if existing {
-			mailboxTestExec(t, connection, "INSERT INTO materialized_sessions(session_id,projection_generation) VALUES (?1,4)", id)
+			mailboxTestExec(t, connection, "INSERT INTO materialized_sessions(session_id,projection_generation) VALUES ($1,4)", id)
 		}
 		stale, _, err := ReadProjectionGenerationIfPresent(id)
 		mailboxTestMust(t, err)
@@ -2230,9 +2189,9 @@ func TestMirrorRestoreRemovesUnretainedPostCutProjectedReceiptsBeforePeerCatchup
 		t.Fatal(err)
 	}
 	connection := mailboxTestOpenDefault(t)
-	mailboxTestExec(t, connection, "UPDATE mailbox_delivery_state SET discarded_reason=?2 WHERE session_id=?1 AND event_key IN ('pre-cut-discarded','post-cut-discarded')", record.ID, MailboxClearedReason)
+	mailboxTestExec(t, connection, "UPDATE mailbox_delivery_state SET discarded_reason=$2 WHERE session_id=$1 AND event_key IN ('pre-cut-discarded','post-cut-discarded')", record.ID, MailboxClearedReason)
 	mailboxTestMust(t, reofferMirrorMailboxEventsWith(connection, record.ID, map[string]struct{}{"post-cut-retained": {}}, 20))
-	preserved := mailboxTestColumn(t, connection, "SELECT event_key FROM mailbox_delivery_state WHERE session_id=?1 ORDER BY event_key", record.ID)
+	preserved := mailboxTestColumn(t, connection, "SELECT event_key FROM mailbox_delivery_state WHERE session_id=$1 ORDER BY event_key", record.ID)
 	if !reflect.DeepEqual(preserved, []string{"post-cut-retained", "pre-cut", "pre-cut-discarded"}) {
 		t.Fatalf("preserved %v", preserved)
 	}
@@ -2282,9 +2241,9 @@ func TestMirrorRestoreRemovesUnretainedPostCutProjectedReceiptsBeforePeerCatchup
 		event := mailboxTestParentEvent(tc.key)
 		mailboxTestEnqueuePeer(t, event, record.ID, true, "attempt-"+tc.key)
 		mailboxTestMust(t, MarkMailboxEventAcceptedForAttempt(tc.key, core.MailboxCommandID(tc.key), tc.ordinal, "attempt-"+tc.key))
-		mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms,discarded_reason) VALUES (?1,?2,?3,0,?4)", record.ID, tc.key, tc.ordinal, MailboxClearedReason)
+		mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms,discarded_reason) VALUES ($1,$2,$3,0,$4)", record.ID, tc.key, tc.ordinal, MailboxClearedReason)
 		if tc.clearFail {
-			mailboxTestExec(t, connection, "UPDATE mailbox_outbox SET failure=?2 WHERE event_key=?1", tc.key, MailboxClearedReason)
+			mailboxTestExec(t, connection, "UPDATE mailbox_outbox SET failure=$2 WHERE event_key=$1", tc.key, MailboxClearedReason)
 		}
 	}
 	mailboxTestMust(t, reofferMirrorMailboxEventsWith(connection, record.ID, map[string]struct{}{}, 20))
@@ -2313,19 +2272,19 @@ func TestMirrorRestoreRemovesUnretainedPostCutProjectedReceiptsBeforePeerCatchup
 	mailboxTestEnqueuePeer(t, postPending, record.ID, true, "attempt-post-pending")
 	postUncertain := mailboxTestParentEvent("uncertain-cleared-after-cut")
 	mailboxTestEnqueuePeer(t, postUncertain, record.ID, true, "attempt-post-uncertain")
-	mailboxTestExec(t, connection, "UPDATE mailbox_delivery_attempts SET uncertain_reason='lost reply' WHERE event_key=?1", postUncertain.Key)
+	mailboxTestExec(t, connection, "UPDATE mailbox_delivery_attempts SET uncertain_reason='lost reply' WHERE event_key=$1", postUncertain.Key)
 	preStillPendingAtS := mailboxTestParentEvent("pre-s-still-pending-cleared-after-cut")
 	mailboxTestEnqueuePeer(t, preStillPendingAtS, record.ID, true, "attempt-pre-still-pending")
 	mailboxTestMust(t, MarkMailboxEventAcceptedForAttempt(preStillPendingAtS.Key, core.MailboxCommandID(preStillPendingAtS.Key), 19, "attempt-pre-still-pending"))
-	mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES (?1,?2,19,0)", record.ID, preStillPendingAtS.Key)
+	mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES ($1,$2,19,0)", record.ID, preStillPendingAtS.Key)
 	prePendingClaimedAfterS := mailboxTestParentEvent("pre-s-pending-claimed-after-cut")
 	mailboxTestEnqueuePeer(t, prePendingClaimedAfterS, record.ID, true, "attempt-pre-pending-claimed")
 	mailboxTestMust(t, MarkMailboxEventAcceptedForAttempt(prePendingClaimedAfterS.Key, core.MailboxCommandID(prePendingClaimedAfterS.Key), 19, "attempt-pre-pending-claimed"))
-	mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,carrier_command_id,accepted_ordinal,claimed_ordinal,updated_at_ms) VALUES (?1,?2,'wake','mailbox-wake-25',19,25,0)", record.ID, prePendingClaimedAfterS.Key)
+	mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,carrier_command_id,accepted_ordinal,claimed_ordinal,updated_at_ms) VALUES ($1,$2,'wake','mailbox-wake-25',19,25,0)", record.ID, prePendingClaimedAfterS.Key)
 	prePendingAckedAfterS := mailboxTestParentEvent("pre-s-pending-acked-after-cut")
 	mailboxTestEnqueuePeer(t, prePendingAckedAfterS, record.ID, true, "attempt-pre-pending-acked")
 	mailboxTestMust(t, MarkMailboxEventAcceptedForAttempt(prePendingAckedAfterS.Key, core.MailboxCommandID(prePendingAckedAfterS.Key), 19, "attempt-pre-pending-acked"))
-	mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,explicitly_acknowledged,accepted_ordinal,claimed_ordinal,updated_at_ms) VALUES (?1,?2,'hook',1,19,26,0)", record.ID, prePendingAckedAfterS.Key)
+	mailboxTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,explicitly_acknowledged,accepted_ordinal,claimed_ordinal,updated_at_ms) VALUES ($1,$2,'hook',1,19,26,0)", record.ID, prePendingAckedAfterS.Key)
 	mailboxTestMust(t, clearMailboxWith(connection, record.ID, 28))
 
 	mailboxTestMust(t, ReofferMirrorMailboxEvents(record.ID, &core.CanonicalMailbox{
@@ -2352,7 +2311,7 @@ func TestMirrorRestoreRemovesUnretainedPostCutProjectedReceiptsBeforePeerCatchup
 		var acked int
 		var claimedOrdinal *int64
 		if err := connection.QueryRow(
-			"SELECT delivery_path, carrier_command_id, explicitly_acknowledged, claimed_ordinal, discarded_reason FROM mailbox_delivery_state WHERE session_id=?1 AND event_key=?2",
+			"SELECT delivery_path, carrier_command_id, explicitly_acknowledged, claimed_ordinal, discarded_reason FROM mailbox_delivery_state WHERE session_id=$1 AND event_key=$2",
 			record.ID, key,
 		).Scan(&deliveryPath, &carrier, &acked, &claimedOrdinal, &discarded); err != nil {
 			t.Fatalf("%s: %v", key, err)
@@ -2392,7 +2351,7 @@ func TestDeliverableMailboxEventsSkipsHeldRecipients(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2408,7 +2367,7 @@ func TestDeliverableMailboxEventsSkipsHeldRecipients(t *testing.T) {
 		{"live", "github_comment", 0}, {"suspended", "parent_message", 1},
 		{"closed", "parent_message", 0}, {"parked", "github_comment", 0},
 	} {
-		mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES (?1,?1,?2,0,?3,'now')`, row.id, `{"body":{"type":"`+row.kind+`"}}`, row.unpark)
+		mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ($1,$1,$2,0,$3,'now')`, row.id, `{"body":{"type":"`+row.kind+`"}}`, row.unpark)
 	}
 	entries, err := deliverableMailboxEventsWith(conn, nil, 10)
 	if err != nil {
@@ -2429,7 +2388,7 @@ func TestArchivePrimaryPrunesOnlyPendingGithubNotices(t *testing.T) {
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2440,14 +2399,14 @@ func TestArchivePrimaryPrunesOnlyPendingGithubNotices(t *testing.T) {
 	}{
 		{"pending", "github_comment", nil}, {"uncertain", "github_comment", "now"}, {"history", "github_review", "now"}, {"message", "session_message", nil},
 	} {
-		mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at,accepted_at) VALUES (?1,'primary',?2,0,0,'now',?3)`, row.key, `{"body":{"type":"`+row.kind+`"}}`, row.accepted)
+		mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at,accepted_at) VALUES ($1,'primary',$2,0,0,'now',$3)`, row.key, `{"body":{"type":"`+row.kind+`"}}`, row.accepted)
 	}
 	mailboxTestExec(t, conn, `INSERT INTO mailbox_delivery_attempts(event_key,attempt_id,command_id,uncertain_reason) VALUES ('uncertain','att-1','cmd-1','closed before ack')`)
 	if err := setSessionArchivedTo(path, "primary", true); err != nil {
 		t.Fatal(err)
 	}
 	var count int
-	if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key IN ('pending','uncertain') AND failure=?1", MailboxClearedReason).Scan(&count); err != nil || count != 2 {
+	if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key IN ('pending','uncertain') AND failure=$1", MailboxClearedReason).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("cleared count=%d err=%v, want 2", count, err)
 	}
 	if err := conn.QueryRow("SELECT count(*) FROM mailbox_delivery_attempts WHERE event_key='uncertain'").Scan(&count); err != nil || count != 0 {
@@ -2466,13 +2425,13 @@ func TestMailboxLifecycleTransitionPrunesChildWork(t *testing.T) {
 	child.State = core.SessionStateRunning
 	mailboxTestMust(t, SaveSessionTo(path, &parent))
 	mailboxTestMust(t, SaveSessionTo(path, &child))
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	mailboxTestMust(t, err)
 	defer conn.Close()
 	relation := testSubagent(parent.ID, child.ID)
 	encoded, err := json.Marshal(relation)
 	mailboxTestMust(t, err)
-	mailboxTestExec(t, conn, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','parent','key',?1)", string(encoded))
+	mailboxTestExec(t, conn, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','parent','key',$1)", string(encoded))
 	event := core.MailboxEvent{Key: "subagent-message-pending", Source: "parent", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyParentMessage{Text: "hello"}}
 	_, err = EnqueueMailboxEventWith(conn, event.Key, child.ID, mailboxTestEventJSON(t, event), true, true)
 	mailboxTestMust(t, err)
@@ -2523,7 +2482,7 @@ func TestDeliverableMailboxExcludesResumeWithParentAndArchivedPrimaryGithubEnque
 	child.State = core.SessionStateStopped
 	mailboxTestMust(t, SaveSessionTo(path, &parent))
 	mailboxTestMust(t, SaveSessionTo(path, &child))
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	mailboxTestMust(t, err)
 	defer conn.Close()
 
@@ -2531,9 +2490,9 @@ func TestDeliverableMailboxExcludesResumeWithParentAndArchivedPrimaryGithubEnque
 	relation.ResumeWithParent = true
 	encoded, err := json.Marshal(relation)
 	mailboxTestMust(t, err)
-	mailboxTestExec(t, conn, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','parent','key',?1)", string(encoded))
+	mailboxTestExec(t, conn, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','parent','key',$1)", string(encoded))
 	msg := core.MailboxEvent{Key: "subagent-message-rwp", Source: "parent", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyParentMessage{Text: "wait"}}
-	mailboxTestExec(t, conn, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES (?1,?2,?3,1,0,'now')",
+	mailboxTestExec(t, conn, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ($1,$2,$3,1,0,'now')",
 		msg.Key, child.ID, mailboxTestEventJSON(t, msg))
 	entries, err := deliverableMailboxEventsWith(conn, nil, 10)
 	mailboxTestMust(t, err)
@@ -2563,26 +2522,26 @@ func TestDeliverableMailboxHandlesMalformedJSONTargetFilterAndPerTargetLimit(t *
 	for _, record := range []*core.SessionRecord{&liveA, &liveB, &archived, &closedChild} {
 		mailboxTestMust(t, SaveSessionTo(path, record))
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	mailboxTestMust(t, err)
 	defer conn.Close()
 
 	relation, err := json.Marshal(testSubagent(liveA.ID, closedChild.ID))
 	mailboxTestMust(t, err)
 	// Malformed event_json rows must not abort reads or prunes.
-	mailboxTestExec(t, conn, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('closed-child','live-a','req',?1)", string(relation))
+	mailboxTestExec(t, conn, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('closed-child','live-a','req',$1)", string(relation))
 	mailboxTestExec(t, conn, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('bad-closed','closed-child','{broken',0,0,'2026-01-01T00:00:00Z')")
 	mailboxTestExec(t, conn, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('subagent-question-bad','live-a','{broken',0,0,'2026-01-01T00:00:00Z')")
 	mailboxTestExec(t, conn, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('bad-archived','archived-primary','{broken',0,0,'2026-01-01T00:00:00Z')")
 	mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('gh-archived','archived-primary','{"body":{"type":"github_comment"}}',0,0,'2026-01-01T00:00:01Z')`)
 	// Three non-refusable rows ahead of one parent_message on closed-child must not crowd it out of limit=2.
 	for i := 1; i <= 3; i++ {
-		mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES (?1,'closed-child','{"body":{"type":"github_comment"}}',0,0,?2)`,
+		mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ($1,'closed-child','{"body":{"type":"github_comment"}}',0,0,$2)`,
 			fmt.Sprintf("closed-note-%d", i), fmt.Sprintf("2026-01-01T00:00:0%dZ", i))
 	}
 	mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('closed-parent-msg','closed-child','{"body":{"type":"parent_message","text":"hi"}}',1,0,'2026-01-01T00:00:09Z')`)
 	for i := 1; i <= 3; i++ {
-		mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES (?1,'live-a','{"body":{"type":"plain_text","text":"a"}}',0,0,?2)`,
+		mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ($1,'live-a','{"body":{"type":"plain_text","text":"a"}}',0,0,$2)`,
 			fmt.Sprintf("a-%d", i), fmt.Sprintf("2026-01-01T00:00:0%dZ", i))
 	}
 	mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('b-1','live-b','{"body":{"type":"plain_text","text":"b"}}',0,0,'2026-01-01T00:00:01Z')`)
@@ -2622,12 +2581,12 @@ func TestForwardedChildQuestionBaselineWakesParentAndRollbackDiscardsTargets(t *
 	child.State = core.SessionStateRunning
 	mailboxTestMust(t, SaveSessionTo(path, &parent))
 	mailboxTestMust(t, SaveSessionTo(path, &child))
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	mailboxTestMust(t, err)
 	defer conn.Close()
 	relation, err := json.Marshal(testSubagent(parent.ID, child.ID))
 	mailboxTestMust(t, err)
-	mailboxTestExec(t, conn, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES (?1,?2,'req',?3)",
+	mailboxTestExec(t, conn, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ($1,$2,'req',$3)",
 		child.ID, parent.ID, string(relation))
 
 	_ = DrainChangedMailboxTargets()
@@ -2686,7 +2645,7 @@ func TestArchivedPrimaryQueryFollowsWithoutNoticeAndTimelineWakesTarget(t *testi
 	live.State = core.SessionStateRunning
 	mailboxTestMust(t, SaveSessionTo(path, &archived))
 	mailboxTestMust(t, SaveSessionTo(path, &live))
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	mailboxTestMust(t, err)
 	defer conn.Close()
 
@@ -2714,14 +2673,14 @@ func TestArchivedPrimaryQueryFollowsWithoutNoticeAndTimelineWakesTarget(t *testi
 
 	var watchCount int
 	var timelineAt string
-	mailboxTestMust(t, conn.QueryRow("SELECT COUNT(*) FROM github_watch_subscriptions WHERE owner='acme' AND repo='repo' AND number=99 AND session_id=?1", archived.ID).Scan(&watchCount))
+	mailboxTestMust(t, conn.QueryRow("SELECT COUNT(*) FROM github_watch_subscriptions WHERE owner='acme' AND repo='repo' AND number=99 AND session_id=$1", archived.ID).Scan(&watchCount))
 	mailboxTestMust(t, conn.QueryRow("SELECT timeline_at FROM github_watch_items WHERE owner='acme' AND repo='repo' AND number=99").Scan(&timelineAt))
 	if watchCount != 1 || timelineAt != "2026-01-02T00:00:00Z" {
 		t.Fatalf("watchCount=%d timelineAt=%s, want 1 and 2026-01-02T00:00:00Z", watchCount, timelineAt)
 	}
 	// Unarchiving and replaying item 99 (matched while archived) or item 98
 	// (cleared on archive) must not re-enqueue either query-match notice.
-	mailboxTestExec(t, conn, "UPDATE sessions SET archived=0 WHERE session_id=?1", archived.ID)
+	mailboxTestExec(t, conn, "UPDATE sessions SET archived=0 WHERE session_id=$1", archived.ID)
 	replayed, err := deliverQueryMatch(conn, sub, item)
 	mailboxTestMust(t, err)
 	if replayed {
@@ -2819,10 +2778,10 @@ func TestFinishedReceiptConvergenceAndRetirement(t *testing.T) {
 		uncertainKey := "subagent-finished-uncertain-" + order
 		for _, key := range []string{pendingKey, uncertainKey} {
 			mailboxTestEnqueueDefault(t, mailboxTestSessionEvent(key, "child"), order, false)
-			mailboxTestExec(t, conn, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES (?1,?2,17,1)", order, key)
+			mailboxTestExec(t, conn, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES ($1,$2,17,1)", order, key)
 		}
-		mailboxTestExec(t, conn, "UPDATE mailbox_outbox SET accepted_at='now' WHERE event_key=?1", uncertainKey)
-		mailboxTestExec(t, conn, "INSERT INTO mailbox_delivery_attempts(event_key,attempt_id,command_id,uncertain_reason) VALUES (?1,'attempt','command','unknown')", uncertainKey)
+		mailboxTestExec(t, conn, "UPDATE mailbox_outbox SET accepted_at='now' WHERE event_key=$1", uncertainKey)
+		mailboxTestExec(t, conn, "INSERT INTO mailbox_delivery_attempts(event_key,attempt_id,command_id,uncertain_reason) VALUES ($1,'attempt','command','unknown')", uncertainKey)
 		got, err := SettledFinishedKeys(order, []core.FinishedKeyPin{{EventKey: event.Key, PinID: "pin-1"}, {EventKey: event.Key, PinID: "wrong"}, {EventKey: event.Key, PinID: ""}, {EventKey: correction, PinID: "pin-2"}, {EventKey: noReceipt, PinID: "pin-3"}, {EventKey: pendingKey, PinID: "pin-4"}, {EventKey: uncertainKey, PinID: "pin-5"}, {EventKey: "other", PinID: "pin-6"}})
 		if err != nil || len(got) != 1 || got[0].EventKey != event.Key {
 			t.Fatalf("%s: settled %v: %v", order, got, err)
@@ -2840,17 +2799,17 @@ func TestFinishedPinMirrorCutRestoresExactToken(t *testing.T) {
 	event := mailboxTestSessionEvent("subagent-finished-pin-cut", "child")
 	mailboxTestEnqueueDefault(t, event, record.ID, false)
 	conn := mailboxTestOpenDefault(t)
-	mailboxTestExec(t, conn, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms,pin_id) VALUES (?1,?2,3,0,'pin-after')", record.ID, event.Key)
+	mailboxTestExec(t, conn, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms,pin_id) VALUES ($1,$2,3,0,'pin-after')", record.ID, event.Key)
 	t0 := core.CanonicalMailbox{PendingEvents: []core.MailboxEvent{event}}
 	mailboxTestMust(t, ReofferMirrorMailboxEvents(record.ID, &t0, 4))
 	var current sql.NullString
-	mailboxTestMust(t, conn.QueryRow("SELECT pin_id FROM mailbox_delivery_state WHERE session_id=?1 AND event_key=?2", record.ID, event.Key).Scan(&current))
+	mailboxTestMust(t, conn.QueryRow("SELECT pin_id FROM mailbox_delivery_state WHERE session_id=$1 AND event_key=$2", record.ID, event.Key).Scan(&current))
 	if current.Valid {
 		t.Fatalf("T0 retained %q", current.String)
 	}
 	t1 := core.CanonicalMailbox{DeliveredEventKeys: map[string]uint64{event.Key: 5}, FinishedKeyPins: map[string]string{event.Key: "pin-at-cut"}}
 	mailboxTestMust(t, ReofferMirrorMailboxEvents(record.ID, &t1, 5))
-	mailboxTestMust(t, conn.QueryRow("SELECT pin_id FROM mailbox_delivery_state WHERE session_id=?1 AND event_key=?2", record.ID, event.Key).Scan(&current))
+	mailboxTestMust(t, conn.QueryRow("SELECT pin_id FROM mailbox_delivery_state WHERE session_id=$1 AND event_key=$2", record.ID, event.Key).Scan(&current))
 	if !current.Valid || current.String != "pin-at-cut" {
 		t.Fatalf("T1 pin %v", current)
 	}
@@ -2872,7 +2831,7 @@ func TestAutoSuspendMailboxHoldsDuringTeardownAndWakesAfterward(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2938,7 +2897,7 @@ func TestAutoSuspendAtomicEligibilityAndRollback(t *testing.T) {
 	mailboxTestMust(t, SaveSubagentSession(&borrower, &borrowerRelation))
 	mailboxTestExec(t, conn, `UPDATE environment_bindings SET environment_id='auto-env' WHERE session_id='borrower'`)
 	for _, state := range []core.SessionState{core.SessionStateParked, core.SessionStateStartupCleanup, core.SessionStateError} {
-		mailboxTestExec(t, conn, `UPDATE sessions SET state=?1 WHERE session_id='borrower'`, state.AsStr())
+		mailboxTestExec(t, conn, `UPDATE sessions SET state=$1 WHERE session_id='borrower'`, state.AsStr())
 		if _, err := SaveIdleParkedSuspensionIntentWithCommit(&child, nil, nil, episode, func() error { return nil }); !errors.Is(err, ErrIdleParkedNotEligible) {
 			t.Fatalf("active borrower state %s: %v", state, err)
 		}
@@ -2997,13 +2956,13 @@ func TestEnqueueIdleAutoSuspendBlockedNotice(t *testing.T) {
 		t.Fatalf("duplicate: %v %v", got, err)
 	}
 	for _, state := range []string{"running", "stopped"} {
-		mailboxTestExec(t, conn, `UPDATE sessions SET state=?1 WHERE session_id='child'`, state)
+		mailboxTestExec(t, conn, `UPDATE sessions SET state=$1 WHERE session_id='child'`, state)
 		check("stale-"+state, IdleAutoSuspendNoticeStale)
 	}
 	mailboxTestExec(t, conn, `UPDATE sessions SET state='parked' WHERE session_id='child'`)
-	mailboxTestExec(t, conn, `UPDATE subagent_sessions SET record_json=json_set(record_json,'$.parked_at','2020-01-01T00:00:00Z') WHERE child_session_id='child'`)
+	mailboxTestExec(t, conn, `UPDATE subagent_sessions SET record_json=jsonb_set(mj_json(record_json),'{parked_at}','"2020-01-01T00:00:00Z"')::text WHERE child_session_id='child'`)
 	check("reparked", IdleAutoSuspendNoticeStale)
-	mailboxTestExec(t, conn, `UPDATE subagent_sessions SET record_json=json_set(record_json,'$.parked_at',?1) WHERE child_session_id='child'`, episode)
+	mailboxTestExec(t, conn, `UPDATE subagent_sessions SET record_json=jsonb_set(mj_json(record_json),'{parked_at}',to_jsonb($1::text))::text WHERE child_session_id='child'`, episode)
 	mailboxTestExec(t, conn, `UPDATE sessions SET state='stopped', close_kind='suspend' WHERE session_id='parent'`)
 	check("resume", IdleAutoSuspendNoticeParentSuspended)
 	mailboxTestExec(t, conn, `UPDATE sessions SET state='running', close_kind=NULL WHERE session_id='parent'`)
@@ -3032,8 +2991,8 @@ func TestAutoSuspendPreservesUnansweredChildQuestionsUntilPermanentClose(t *test
 		mailboxTestMust(t, SaveSubagentSession(&child, &relation))
 		episode := child.UpdatedAt
 		mailboxTestMust(t, SaveParkedSubagentSession(&child, episode))
-		mailboxTestExec(t, conn, `INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) SELECT ?1,?2,'active',placement_json FROM environments WHERE owner_session_id='parent' LIMIT 1`, "env-"+id, id)
-		mailboxTestExec(t, conn, `UPDATE environment_bindings SET environment_id=?1 WHERE session_id=?2`, "env-"+id, id)
+		mailboxTestExec(t, conn, `INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) SELECT $1,$2,'active',placement_json FROM environments WHERE owner_session_id='parent' LIMIT 1`, "env-"+id, id)
+		mailboxTestExec(t, conn, `UPDATE environment_bindings SET environment_id=$1 WHERE session_id=$2`, "env-"+id, id)
 		question := "subagent-question-" + id + "-1"
 		message := "subagent-message-" + id
 		mailboxTestEnqueueQuestion(t, conn, parent.ID, id, question)
@@ -3042,7 +3001,7 @@ func TestAutoSuspendPreservesUnansweredChildQuestionsUntilPermanentClose(t *test
 		assertCount := func(want int) {
 			t.Helper()
 			var count int
-			mailboxTestMust(t, conn.QueryRow(`SELECT count(*) FROM mailbox_outbox WHERE event_key IN (?1,?2)`, question, message).Scan(&count))
+			mailboxTestMust(t, conn.QueryRow(`SELECT count(*) FROM mailbox_outbox WHERE event_key IN ($1,$2)`, question, message).Scan(&count))
 			if count != want {
 				t.Fatalf("%s: got %d rows, want %d", id, count, want)
 			}
@@ -3065,17 +3024,17 @@ func TestAutoSuspendPreservesUnansweredChildQuestionsUntilPermanentClose(t *test
 			mailboxTestMust(t, insertAPIEvent(tx, id, 123, core.ApiEventDataInputRequired{Request: &request}))
 			mailboxTestMust(t, tx.Commit())
 			var forwarded int
-			mailboxTestMust(t, conn.QueryRow(`SELECT count(*) FROM mailbox_outbox WHERE event_key LIKE 'subagent-question-child1-%' AND event_key<>?1`, question).Scan(&forwarded))
+			mailboxTestMust(t, conn.QueryRow(`SELECT count(*) FROM mailbox_outbox WHERE event_key LIKE 'subagent-question-child1-%' AND event_key<>$1`, question).Scan(&forwarded))
 			if forwarded != 1 {
 				t.Fatalf("forwarded %d questions on auto-suspended child, want 1", forwarded)
 			}
-			mailboxTestExec(t, conn, `DELETE FROM mailbox_outbox WHERE event_key LIKE 'subagent-question-child1-%' AND event_key<>?1`, question)
+			mailboxTestExec(t, conn, `DELETE FROM mailbox_outbox WHERE event_key LIKE 'subagent-question-child1-%' AND event_key<>$1`, question)
 			n, err := ReconcilePendingSubagentQuestions()
 			mailboxTestMust(t, err)
 			if n != 1 {
 				t.Fatalf("reconciled %d questions", n)
 			}
-			mailboxTestExec(t, conn, `DELETE FROM mailbox_outbox WHERE event_key LIKE 'subagent-question-child1-%' AND event_key<>?1`, question)
+			mailboxTestExec(t, conn, `DELETE FROM mailbox_outbox WHERE event_key LIKE 'subagent-question-child1-%' AND event_key<>$1`, question)
 		}
 		_, err = PruneStaleSubagentQuestions()
 		mailboxTestMust(t, err)

@@ -21,10 +21,10 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strconv"
 	"strings"
 
@@ -334,8 +334,8 @@ var targetSecretsCopies = [4]runtimeCopies{
 			// selected, or to the source target for an in-place Move.
 			{"/prepared_destination/runtime", nil},
 		},
-		rowTemplate: `COALESCE(json_extract(operation_json,'$.selection.target_template_id'),
-                                json_extract(operation_json,'$.source_target_template_id'))`,
+		rowTemplate: `COALESCE((mj_json(operation_json)#>>'{selection,target_template_id}'),
+                                (mj_json(operation_json)->>'source_target_template_id'))`,
 	},
 	{
 		table:       "retained_move_sources",
@@ -353,10 +353,10 @@ var targetSecretsCopies = [4]runtimeCopies{
 			// A prepared destination names its Move, which names the target.
 			{"/prepared_destination/destination/runtime", nil},
 		},
-		rowTemplate: `(SELECT COALESCE(json_extract(m.operation_json,'$.selection.target_template_id'),
-                                        json_extract(m.operation_json,'$.source_target_template_id'))
+		rowTemplate: `(SELECT COALESCE((mj_json(m.operation_json)#>>'{selection,target_template_id}'),
+                                        (mj_json(m.operation_json)->>'source_target_template_id'))
                            FROM session_moves m
-                          WHERE m.operation_id=json_extract(placement_json,'$.prepared_destination.operation_id'))`,
+                          WHERE m.operation_id=(mj_json(placement_json)#>>'{prepared_destination,operation_id}'))`,
 	},
 	{
 		table:      "environment_workers",
@@ -379,55 +379,11 @@ func ScrubResolvedTargetSecrets(config *core.Config) (int, error) {
 	})
 }
 
-// secureDelete overwrites what an update or delete frees instead of
-// leaving it in the page, for as long as it lives. The setting belongs to
-// the connection, so restore puts the previous one back (Rust restores it
-// on drop).
-type secureDelete struct {
-	connection *Connection
-	previous   int64
-}
-
-func enableSecureDelete(connection *Connection) (*secureDelete, error) {
-	var previous int64
-	if err := connection.QueryRow("PRAGMA secure_delete").Scan(&previous); err != nil {
-		return nil, err
-	}
-	if _, err := connection.Exec("PRAGMA secure_delete = ON;"); err != nil {
-		return nil, err
-	}
-	return &secureDelete{connection: connection, previous: previous}, nil
-}
-
-func (s *secureDelete) restore() {
-	if _, err := s.connection.Exec(fmt.Sprintf("PRAGMA secure_delete = %d;", s.previous)); err != nil {
-		slog.Warn("could not restore the secure_delete setting", "error", err)
-	}
-}
-
-// truncateWAL folds the write-ahead log into the database file and
-// truncates it, so frames that held a page's earlier content are gone. It
-// returns whether every frame was written back; a reader that still holds
-// the log leaves it in place.
-func truncateWAL(connection Queryer, purpose string) (bool, error) {
-	var busy, log, checkpointed int64
-	if err := connection.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &log, &checkpointed); err != nil {
-		return false, err
-	}
-	if busy != 0 {
-		slog.Warn("could not truncate the write-ahead log; a reader holds it", "operation", purpose,
-			"log_frames", log, "checkpointed_frames", checkpointed)
-	}
-	return busy == 0, nil
-}
-
-// scrubResolvedTargetSecretsIn runs the repair in two steps so that no
-// secret outlives it on disk. The rewrite commits with secure_delete on,
-// which zeroes the bytes it frees, and the log is then truncated, which
-// drops the frames that still held the earlier page images. Only a
-// completed truncation clears the mark; a store whose log could not be
-// truncated is finished by the next start. Unlike a VACUUM, the cost is
-// proportional to the rows rewritten.
+// scrubResolvedTargetSecretsIn rewrites the records and then the files of the
+// tables that held them: an updated row's earlier version stays in its table's
+// file until then. The server's write-ahead log, and an archive of it, keep
+// what they recorded for as long as the server is told to. Only a completed
+// rewrite clears the mark, so the next start finishes an interrupted one.
 func scrubResolvedTargetSecretsIn(connection *Connection, references *TargetEnvironmentReferences) (int, error) {
 	pending := func() (bool, error) {
 		var pending bool
@@ -437,13 +393,8 @@ func scrubResolvedTargetSecretsIn(connection *Connection, references *TargetEnvi
 	if marked, err := pending(); err != nil || !marked {
 		return 0, err
 	}
-	secure, err := enableSecureDelete(connection)
-	if err != nil {
-		return 0, err
-	}
-	defer secure.restore()
 	changed, err := func() (int, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return 0, err
 		}
@@ -464,14 +415,16 @@ func scrubResolvedTargetSecretsIn(connection *Connection, references *TargetEnvi
 	if err != nil {
 		return 0, err
 	}
-	truncated, err := truncateWAL(connection, "removing resolved target secrets")
-	if err != nil {
-		return 0, err
+	tables := []string{"sessions"}
+	for _, copies := range targetSecretsCopies {
+		tables = append(tables, copies.table)
 	}
-	if truncated {
-		if _, err := connection.Exec("DELETE FROM target_secret_scrub_pending WHERE singleton=1"); err != nil {
-			return 0, err
-		}
+	// VACUUM is refused in a transaction, which Exec would begin.
+	if _, err := connection.pinned.ExecContext(context.Background(), "VACUUM (FULL) "+strings.Join(tables, ", ")); err != nil {
+		return 0, fmt.Errorf("rewrite the tables that held resolved target secrets: %w", err)
+	}
+	if _, err := connection.Exec("DELETE FROM target_secret_scrub_pending WHERE singleton=1"); err != nil {
+		return 0, err
 	}
 	return changed, nil
 }
@@ -507,7 +460,7 @@ func rewriteRuntimes(tx *Transaction, references *TargetEnvironmentReferences) (
 			if err != nil {
 				return 0, err
 			}
-			if _, err := tx.Exec("UPDATE sessions SET target_runtime_json=?2 WHERE session_id=?1", session.sessionID, string(encoded)); err != nil {
+			if _, err := tx.Exec("UPDATE sessions SET target_runtime_json=$2 WHERE session_id=$1", session.sessionID, string(encoded)); err != nil {
 				return 0, err
 			}
 			changed++
@@ -548,7 +501,7 @@ func rewriteRuntimes(tx *Transaction, references *TargetEnvironmentReferences) (
 				if err != nil {
 					return 0, err
 				}
-				if _, err := tx.Exec(fmt.Sprintf("UPDATE %s SET %s=?2 WHERE %s=?1", copies.table, copies.jsonColumn, copies.idColumn), row.id, string(encoded)); err != nil {
+				if _, err := tx.Exec(fmt.Sprintf("UPDATE %s SET %s=$2 WHERE %s=$1", copies.table, copies.jsonColumn, copies.idColumn), row.id, string(encoded)); err != nil {
 					return 0, err
 				}
 				changed++

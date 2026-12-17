@@ -195,7 +195,7 @@ func beginSessionRestartWith(sessionID, operationID string, cancelled *atomic.Bo
 			upgradeJSON = &text
 		}
 		if _, err := tx.Exec(`INSERT INTO session_restart_intents(session_id, operation_id, phase, updated_at, container_upgrade_json)
-             VALUES (?1, ?2, 'stopping', ?3, ?4)`, sessionID, operationID, sessionRestartNow(), upgradeJSON); err != nil {
+             VALUES ($1, $2, 'stopping', $3, $4)`, sessionID, operationID, sessionRestartNow(), upgradeJSON); err != nil {
 			return SessionRestartIntent{}, err
 		}
 		if err := tx.Commit(); err != nil {
@@ -308,8 +308,8 @@ func LoadSessionRestarts() ([]SessionRestartIntent, error) {
 
 func RecordSessionRestartCheckpoint(sessionID, operationID, checkpointSHA256 string) error {
 	_, err := submitDatabaseWrite("record_session_restart_checkpoint", func(connection *Connection) (struct{}, error) {
-		changed, err := sessionRestartRowsAffected(connection.Exec(`UPDATE session_restart_intents SET checkpoint_sha256=?3, updated_at=?4
-             WHERE session_id=?1 AND operation_id=?2`, sessionID, operationID, checkpointSHA256, sessionRestartNow()))
+		changed, err := sessionRestartRowsAffected(connection.Exec(`UPDATE session_restart_intents SET checkpoint_sha256=$3, updated_at=$4
+             WHERE session_id=$1 AND operation_id=$2`, sessionID, operationID, checkpointSHA256, sessionRestartNow()))
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -323,8 +323,8 @@ func RecordSessionRestartCheckpoint(sessionID, operationID, checkpointSHA256 str
 
 func MarkSessionRestartCheckpointStarted(sessionID, operationID string) error {
 	_, err := submitDatabaseWrite("mark_session_restart_checkpoint_started", func(connection *Connection) (struct{}, error) {
-		changed, err := sessionRestartRowsAffected(connection.Exec(`UPDATE session_restart_intents SET checkpoint_started=1, updated_at=?3
-             WHERE session_id=?1 AND operation_id=?2`, sessionID, operationID, sessionRestartNow()))
+		changed, err := sessionRestartRowsAffected(connection.Exec(`UPDATE session_restart_intents SET checkpoint_started=1, updated_at=$3
+             WHERE session_id=$1 AND operation_id=$2`, sessionID, operationID, sessionRestartNow()))
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -380,8 +380,8 @@ func AdvanceSessionRestart(sessionID, operationID string, phase SessionRestartPh
 				return struct{}{}, errors.New("Restart recreation cannot remove an unsealed live session")
 			}
 		}
-		if _, err := tx.Exec(`UPDATE session_restart_intents SET phase=?3, updated_at=?4
-             WHERE session_id=?1 AND operation_id=?2`, sessionID, operationID, phase.asStr(), sessionRestartNow()); err != nil {
+		if _, err := tx.Exec(`UPDATE session_restart_intents SET phase=$3, updated_at=$4
+             WHERE session_id=$1 AND operation_id=$2`, sessionID, operationID, phase.asStr(), sessionRestartNow()); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, tx.Commit()
@@ -402,7 +402,7 @@ func RequestSessionRestartCancel(sessionID, operationID string) error {
 			current.Phase == SessionRestartPhaseRecreatingContainer {
 			return struct{}{}, errors.New("container replacement already started and cannot be cancelled")
 		}
-		_, err = connection.Exec("UPDATE session_restart_intents SET phase='cancel_requested', updated_at=?3 WHERE session_id=?1 AND operation_id=?2",
+		_, err = connection.Exec("UPDATE session_restart_intents SET phase='cancel_requested', updated_at=$3 WHERE session_id=$1 AND operation_id=$2",
 			sessionID, operationID, sessionRestartNow())
 		return struct{}{}, err
 	})
@@ -437,10 +437,10 @@ func RecoverCancelledSessionRestart(sessionID, operationID string) error {
 					return struct{}{}, err
 				}
 			}
-			if _, err := tx.Exec("DELETE FROM session_restart_intents WHERE session_id=?1 AND operation_id=?2", sessionID, operationID); err != nil {
+			if _, err := tx.Exec("DELETE FROM session_restart_intents WHERE session_id=$1 AND operation_id=$2", sessionID, operationID); err != nil {
 				return struct{}{}, err
 			}
-			if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", sessionID); err != nil {
+			if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=$1", sessionID); err != nil {
 				return struct{}{}, err
 			}
 		}
@@ -451,17 +451,17 @@ func RecoverCancelledSessionRestart(sessionID, operationID string) error {
 
 func FinishSessionRestart(sessionID, operationID string) error {
 	_, err := submitDatabaseWrite("finish_session_restart", func(connection *Connection) (struct{}, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
 		defer tx.Rollback()
-		removed, err := changedRows(tx.Exec("DELETE FROM session_restart_intents WHERE session_id=?1 AND operation_id=?2", sessionID, operationID))
+		removed, err := changedRows(tx.Exec("DELETE FROM session_restart_intents WHERE session_id=$1 AND operation_id=$2", sessionID, operationID))
 		if err != nil {
 			return struct{}{}, err
 		}
 		if removed == 1 {
-			if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", sessionID); err != nil {
+			if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=$1", sessionID); err != nil {
 				return struct{}{}, err
 			}
 		}
@@ -474,19 +474,19 @@ func FinishSessionRestart(sessionID, operationID string) error {
 // final generation together.
 func CompleteSessionRestart(sessionID, operationID string) error {
 	_, err := submitDatabaseWrite("complete session restart", func(connection *Connection) (struct{}, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
 		defer tx.Rollback()
-		removed, err := changedRows(tx.Exec("DELETE FROM session_restart_intents WHERE session_id=?1 AND operation_id=?2", sessionID, operationID))
+		removed, err := changedRows(tx.Exec("DELETE FROM session_restart_intents WHERE session_id=$1 AND operation_id=$2", sessionID, operationID))
 		if err != nil {
 			return struct{}{}, err
 		}
 		if removed != 1 {
 			return struct{}{}, errors.New("Restart intent changed before completion")
 		}
-		if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", sessionID); err != nil {
+		if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=$1", sessionID); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, tx.Commit()
@@ -496,7 +496,7 @@ func CompleteSessionRestart(sessionID, operationID string) error {
 
 func CancelSessionRestart(sessionID string) error {
 	_, err := submitDatabaseWrite("cancel_session_restart", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec("DELETE FROM session_restart_intents WHERE session_id=?1", sessionID)
+		_, err := connection.Exec("DELETE FROM session_restart_intents WHERE session_id=$1", sessionID)
 		return struct{}{}, err
 	})
 	return err
@@ -504,7 +504,7 @@ func CancelSessionRestart(sessionID string) error {
 
 func loadSessionRestartWith(conn Queryer, sessionID string) (*SessionRestartIntent, error) {
 	row := conn.QueryRow(`SELECT operation_id, phase, checkpoint_sha256, checkpoint_started, container_recreation_acknowledged, automatic, container_upgrade_json, handoff_json
-         FROM session_restart_intents WHERE session_id=?1`, sessionID)
+         FROM session_restart_intents WHERE session_id=$1`, sessionID)
 	intent, err := sessionRestartScan(row.Scan, &sessionID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -523,7 +523,7 @@ func PrepareContainerUpgrade(sessionID, operationID string, plan targets.Retaine
 		if err != nil {
 			return struct{}{}, err
 		}
-		changed, err := sessionRestartRowsAffected(connection.Exec("UPDATE session_restart_intents SET container_upgrade_json=?3 WHERE session_id=?1 AND operation_id=?2 AND phase IN ('stopping','recreating_container') AND container_upgrade_json IS NOT NULL",
+		changed, err := sessionRestartRowsAffected(connection.Exec("UPDATE session_restart_intents SET container_upgrade_json=$3 WHERE session_id=$1 AND operation_id=$2 AND phase IN ('stopping','recreating_container') AND container_upgrade_json IS NOT NULL",
 			sessionID, operationID, string(encoded)))
 		if err != nil {
 			return struct{}{}, err
@@ -613,7 +613,7 @@ func BoundEnvironmentMemberIDs(member string) ([]string, error) {
 
 func environmentPeers(conn Queryer, member string) ([]environmentPeer, error) {
 	return valuesQueryMap(conn, `SELECT s.session_id, s.state, t.session_id IS NOT NULL,
-                json_extract(c.record_json, '$.kind'), r.phase, w.session_id IS NOT NULL
+                (mj_json(c.record_json)->>'kind'), r.phase, w.session_id IS NOT NULL
          FROM environment_bindings b
          JOIN environment_bindings p ON p.environment_id = b.environment_id
          JOIN sessions s ON s.session_id = p.session_id
@@ -622,7 +622,7 @@ func environmentPeers(conn Queryer, member string) ([]environmentPeer, error) {
          LEFT JOIN session_restart_intents r
              ON r.session_id = p.session_id AND r.container_upgrade_json IS NOT NULL
          LEFT JOIN worker_restart_intents w ON w.session_id = p.session_id
-         WHERE b.session_id = ?1
+         WHERE b.session_id = $1
          ORDER BY p.session_id`, []any{member}, func(rows *sql.Rows) (environmentPeer, error) {
 		var peer environmentPeer
 		var state string
@@ -704,7 +704,7 @@ func TryCommitContainerUpgrade(sessionID, operationID string) (ContainerUpgradeC
 		if len(blockers) > 0 {
 			return ContainerUpgradeCommitWaiting{Value: blockers}, nil
 		}
-		if _, err := tx.Exec("UPDATE session_restart_intents SET phase='recreating_container', updated_at=?3 WHERE session_id=?1 AND operation_id=?2",
+		if _, err := tx.Exec("UPDATE session_restart_intents SET phase='recreating_container', updated_at=$3 WHERE session_id=$1 AND operation_id=$2",
 			sessionID, operationID, sessionRestartNow()); err != nil {
 			return nil, err
 		}
@@ -749,7 +749,7 @@ func RecordSessionRestartHandoff(sessionID, operationID string, handoff *core.Ch
 		if err != nil {
 			return struct{}{}, err
 		}
-		changed, err := sessionRestartRowsAffected(connection.Exec("UPDATE session_restart_intents SET handoff_json=?3, checkpoint_sha256=?4, updated_at=?5 WHERE session_id=?1 AND operation_id=?2",
+		changed, err := sessionRestartRowsAffected(connection.Exec("UPDATE session_restart_intents SET handoff_json=$3, checkpoint_sha256=$4, updated_at=$5 WHERE session_id=$1 AND operation_id=$2",
 			sessionID, operationID, string(encoded), handoff.Sha256, sessionRestartNow()))
 		if err != nil {
 			return struct{}{}, err

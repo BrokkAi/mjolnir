@@ -25,19 +25,19 @@ const reportTurnsSQL = `SELECT u.session_id, u.body, s.model, s.effort, s.profil
     FROM session_turn_usage u
     LEFT JOIN session_turn_selections s USING(session_id, command_id)
     LEFT JOIN subagent_accounting a ON a.child_session_id=u.session_id
-    WHERE json_extract(u.body, '$.completed_at_ms') >= ?1
-    AND json_extract(u.body, '$.completed_at_ms') <= ?2`
+    WHERE (mj_json(u.body)->>'completed_at_ms')::bigint >= $1
+    AND (mj_json(u.body)->>'completed_at_ms')::bigint <= $2`
 
 const reportActiveSQL = `SELECT m.session_id, s.profile FROM materialized_sessions m
     LEFT JOIN session_turn_selections s ON s.session_id=m.session_id
-        AND s.command_id=COALESCE(json_extract(m.active_turn_json, '$.steered_into'),
-                                  json_extract(m.active_turn_json, '$.command_id'))
+        AND s.command_id=COALESCE((mj_json(m.active_turn_json)->>'steered_into'),
+                                  (mj_json(m.active_turn_json)->>'command_id'))
     WHERE m.active_turn_json IS NOT NULL
     AND COALESCE(s.started_at_ms,
-        CASE WHEN json_extract(m.active_turn_json, '$.steered_into') IS NOT NULL
+        CASE WHEN (mj_json(m.active_turn_json)->>'steered_into') IS NOT NULL
                   AND m.running_started_at_ms IS NOT NULL
-             THEN MIN(m.running_started_at_ms, json_extract(m.active_turn_json, '$.started_at_ms'))
-        END, json_extract(m.active_turn_json, '$.started_at_ms')) <= ?1`
+             THEN LEAST(m.running_started_at_ms,(mj_json(m.active_turn_json)->>'started_at_ms')::bigint)
+        END, (mj_json(m.active_turn_json)->>'started_at_ms')::bigint) <= $1`
 
 // LoadSessionUsageReport reads the report. models is each profile's newest
 // advertised model list, used to price model aliases.
@@ -289,7 +289,7 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 			continue
 		}
 		members, err := committedStrings(tx, `WITH RECURSIVE tree(id) AS (
-        SELECT ?1 UNION SELECT a.child_session_id FROM subagent_accounting a JOIN tree t ON a.parent_session_id=t.id)
+        SELECT $1::text COLLATE "C" UNION SELECT a.child_session_id FROM subagent_accounting a JOIN tree t ON a.parent_session_id=t.id)
         SELECT id FROM tree`, root.id)
 		if err != nil {
 			return core.SessionUsageReport{}, err

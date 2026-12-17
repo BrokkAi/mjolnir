@@ -78,7 +78,7 @@ func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *Worker
 			return struct{}{}, err
 		}
 		result, err := tx.Exec(`INSERT INTO worker_restart_intents(session_id,operation_id,target_json,desired_build,phase,staged_aws_profile)
-             VALUES (?1,?2,?3,?4,'prepared',?5) ON CONFLICT(session_id) DO NOTHING`,
+             VALUES ($1,$2,$3,$4,'prepared',$5) ON CONFLICT(session_id) DO NOTHING`,
 			sessionID, intent.OperationID, string(target), intent.DesiredBuild, staged)
 		if err != nil {
 			return struct{}{}, err
@@ -93,10 +93,10 @@ func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *Worker
 			if destination != nil {
 				profile = &destination.LastProfile
 			}
-			result, err := tx.Exec(`UPDATE sessions SET state='running', close_kind=NULL, last_error=NULL, updated_at=?2,
-                         last_profile=COALESCE(?3, last_profile)
-                     WHERE session_id=?1 AND state='parked'
-                       AND EXISTS (SELECT 1 FROM subagent_sessions WHERE child_session_id=?1)`,
+			result, err := tx.Exec(`UPDATE sessions SET state='running', close_kind=NULL, last_error=NULL, updated_at=$2,
+                         last_profile=COALESCE($3, last_profile)
+                     WHERE session_id=$1 AND state='parked'
+                       AND EXISTS (SELECT 1 FROM subagent_sessions WHERE child_session_id=$1)`,
 				sessionID, core.FormatChronoRFC3339(time.Now()), profile)
 			if err != nil {
 				return struct{}{}, err
@@ -129,8 +129,8 @@ func updateUnparkDestination(tx Queryer, record *core.SessionRecord) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`UPDATE sessions SET last_profile=?2, harness_kind=?3, target_template_id=?4,
-         native_session_id=?5, subagents=?6, oracle_choice=?7 WHERE session_id=?1`,
+	_, err = tx.Exec(`UPDATE sessions SET last_profile=$2, harness_kind=$3, target_template_id=$4,
+         native_session_id=$5, subagents=$6, oracle_choice=$7 WHERE session_id=$1`,
 		record.ID, record.LastProfile, record.HarnessKind.ID(), record.TargetTemplateID,
 		record.NativeSessionID, subagents, oracleChoice)
 	return err
@@ -155,7 +155,7 @@ func WorkerRestartPhaseOf(sessionID string) (*WorkerRestartPhase, error) {
 	}
 	defer connection.Close()
 	var stored string
-	found, err := valuesOptional(connection.QueryRow("SELECT phase FROM worker_restart_intents WHERE session_id=?1", sessionID).Scan(&stored))
+	found, err := valuesOptional(connection.QueryRow("SELECT phase FROM worker_restart_intents WHERE session_id=$1", sessionID).Scan(&stored))
 	if err != nil || !found {
 		return nil, err
 	}
@@ -179,7 +179,7 @@ func AdvanceWorkerRestart(ctx context.Context, sessionID, operationID string, ph
 	}
 	_, err := submitDatabaseWrite("advance_worker_restart", func(connection *Connection) (struct{}, error) {
 		previous, next := phase.Transition()
-		result, err := connection.Exec("UPDATE worker_restart_intents SET phase=?3 WHERE session_id=?1 AND operation_id=?2 AND phase=?4",
+		result, err := connection.Exec("UPDATE worker_restart_intents SET phase=$3 WHERE session_id=$1 AND operation_id=$2 AND phase=$4",
 			sessionID, operationID, next, previous)
 		if err != nil {
 			return struct{}{}, err
@@ -208,7 +208,7 @@ func LoadWorkerRestart(sessionID string) (*WorkerRestartIntent, error) {
 func loadWorkerRestartWith(conn Queryer, sessionID string) (*WorkerRestartIntent, error) {
 	var intent WorkerRestartIntent
 	var target string
-	found, err := valuesOptional(conn.QueryRow("SELECT operation_id,target_json,desired_build FROM worker_restart_intents WHERE session_id=?1", sessionID).
+	found, err := valuesOptional(conn.QueryRow("SELECT operation_id,target_json,desired_build FROM worker_restart_intents WHERE session_id=$1", sessionID).
 		Scan(&intent.OperationID, &target, &intent.DesiredBuild))
 	if err != nil || !found {
 		return nil, err
@@ -233,8 +233,8 @@ func RecordWorkerRestartBuild(ctx context.Context, sessionID, operationID, build
 		return errors.New("worker build ID is required")
 	}
 	_, err = submitDatabaseWrite("record_worker_restart_build", func(connection *Connection) (struct{}, error) {
-		result, err := connection.Exec(`UPDATE worker_restart_intents SET desired_build=?3
-             WHERE session_id=?1 AND operation_id=?2 AND (desired_build='' OR desired_build=?3)`,
+		result, err := connection.Exec(`UPDATE worker_restart_intents SET desired_build=$3
+             WHERE session_id=$1 AND operation_id=$2 AND (desired_build='' OR desired_build=$3)`,
 			sessionID, operationID, buildID)
 		if err != nil {
 			return struct{}{}, err
@@ -268,8 +268,8 @@ func RecordWorkerRestartAwsProfile(ctx context.Context, sessionID, operationID s
 		name = *profile
 	}
 	_, err = submitDatabaseWrite("record_worker_restart_aws_profile", func(connection *Connection) (struct{}, error) {
-		result, err := connection.Exec(`UPDATE worker_restart_intents SET staged_aws_profile=?3
-             WHERE session_id=?1 AND operation_id=?2 AND phase='swapping'`,
+		result, err := connection.Exec(`UPDATE worker_restart_intents SET staged_aws_profile=$3
+             WHERE session_id=$1 AND operation_id=$2 AND phase='swapping'`,
 			sessionID, operationID, name)
 		if err != nil {
 			return struct{}{}, err
@@ -312,10 +312,10 @@ func ActivateWorkerRestart(ctx context.Context, sessionID, operationID string) e
 func publishWorkerRestartAwsProfile(tx Queryer, sessionID, operationID string) error {
 	_, err := tx.Exec(`UPDATE sessions
          SET staged_aws_profile=(SELECT NULLIF(staged_aws_profile, '') FROM worker_restart_intents
-                                 WHERE session_id=?1 AND operation_id=?2)
-         WHERE session_id=?1 AND EXISTS (
+                                 WHERE session_id=$1 AND operation_id=$2)
+         WHERE session_id=$1 AND EXISTS (
              SELECT 1 FROM worker_restart_intents
-             WHERE session_id=?1 AND operation_id=?2 AND staged_aws_profile IS NOT NULL)`,
+             WHERE session_id=$1 AND operation_id=$2 AND staged_aws_profile IS NOT NULL)`,
 		sessionID, operationID)
 	return err
 }
@@ -331,7 +331,7 @@ func FinishWorkerRestart(ctx context.Context, sessionID, operationID string) err
 }
 
 func finishWorkerRestartWith(conn Queryer, sessionID, operationID string) error {
-	_, err := conn.Exec("DELETE FROM worker_restart_intents WHERE session_id=?1 AND operation_id=?2", sessionID, operationID)
+	_, err := conn.Exec("DELETE FROM worker_restart_intents WHERE session_id=$1 AND operation_id=$2", sessionID, operationID)
 	return err
 }
 
@@ -385,7 +385,7 @@ func FailSubagentUnparkWithRollback(ctx context.Context, sessionID, operationID 
 		state, detail = core.SessionStateError, failure.Value
 	}
 	_, err = submitDatabaseWrite("fail_subagent_unpark", func(connection *Connection) (struct{}, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -398,10 +398,10 @@ func FailSubagentUnparkWithRollback(ctx context.Context, sessionID, operationID 
 			}
 			archive = !hasCheckpoint
 		}
-		result, err := tx.Exec(`UPDATE sessions SET state=?5, last_error=?3, updated_at=?4, archived=CASE WHEN ?6 THEN 1 ELSE archived END
-             WHERE session_id=?1 AND state='running'
-             AND EXISTS (SELECT 1 FROM worker_restart_intents WHERE session_id=?1 AND operation_id=?2)
-             AND EXISTS (SELECT 1 FROM subagent_sessions WHERE child_session_id=?1)`,
+		result, err := tx.Exec(`UPDATE sessions SET state=$5, last_error=$3, updated_at=$4, archived=CASE WHEN $6 THEN 1 ELSE archived END
+             WHERE session_id=$1 AND state='running'
+             AND EXISTS (SELECT 1 FROM worker_restart_intents WHERE session_id=$1 AND operation_id=$2)
+             AND EXISTS (SELECT 1 FROM subagent_sessions WHERE child_session_id=$1)`,
 			sessionID, operationID, detail, core.FormatChronoRFC3339(time.Now()), state.AsStr(), archive)
 		if err != nil {
 			return struct{}{}, err

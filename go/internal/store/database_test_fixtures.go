@@ -122,7 +122,7 @@ func MaterializedSession(sessionID string) core.MaterializedSession {
 // support, as an earlier release could have written it.
 func RetireTestHarness(sessionID string) error {
 	_, err := submitDatabaseWrite("install retired harness fixture", func(connection *Connection) (unitResult, error) {
-		result, err := connection.Exec("UPDATE sessions SET harness_kind='legacy-test-harness' WHERE session_id=?1", sessionID)
+		result, err := connection.Exec("UPDATE sessions SET harness_kind='legacy-test-harness' WHERE session_id=$1", sessionID)
 		if err != nil {
 			return unitResult{}, err
 		}
@@ -325,17 +325,17 @@ func SeedSessionDraftInput(sessionID string, draft string) error {
 }
 
 func setSessionDraftInputAt(path string, sessionID string, draft string) error {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return err
 	}
 	defer connection.Close()
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err := updateOneSession(tx, sessionID, "UPDATE sessions SET draft_input = ?2 WHERE session_id = ?1", sessionID, draft); err != nil {
+	if err := updateOneSession(tx, sessionID, "UPDATE sessions SET draft_input = $2 WHERE session_id = $1", sessionID, draft); err != nil {
 		return err
 	}
 	return tx.Commit()

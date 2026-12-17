@@ -17,11 +17,10 @@ func TestWriterCompatibilityRefusalLogLevel(t *testing.T) {
 		alter func(*testing.T, string)
 	}{
 		{"incompatible", "INFO", func(t *testing.T, path string) {
-			advanceTestSchema(t, path, schemaVersion+1, schemaVersion+1)
+			advanceTestSchema(t, path, postgresRevision+1, postgresRevision+1)
 		}},
-		{"contradictory ledger", "ERROR", func(t *testing.T, path string) {
-			raw := dtRaw(t, path)
-			dtExec(t, raw, "DELETE FROM schema_migrations WHERE version = ?1", schemaVersion)
+		{"no revision", "ERROR", func(t *testing.T, path string) {
+			dtExec(t, dtRaw(t, path), "DELETE FROM mj_metadata")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

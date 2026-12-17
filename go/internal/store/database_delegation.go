@@ -142,7 +142,7 @@ func (s *PreparedSpawn) UnmarshalJSON(data []byte) error {
 func PrepareDelegationSpawn(parent, request string, spawn PreparedSpawn) (PreparedSpawn, error) {
 	return submitDatabaseWrite("prepare delegation spawn", func(connection *Connection) (PreparedSpawn, error) {
 		var stored string
-		if err := connection.QueryRow("SELECT prepared_json FROM delegation_effects WHERE parent_session_id=?1 AND request_id=?2",
+		if err := connection.QueryRow("SELECT prepared_json FROM delegation_effects WHERE parent_session_id=$1 AND request_id=$2",
 			parent, request).Scan(&stored); err != nil {
 			return PreparedSpawn{}, err
 		}
@@ -159,7 +159,7 @@ func PrepareDelegationSpawn(parent, request string, spawn PreparedSpawn) (Prepar
 		if err != nil {
 			return PreparedSpawn{}, err
 		}
-		if _, err := connection.Exec("UPDATE delegation_effects SET prepared_json=?3 WHERE parent_session_id=?1 AND request_id=?2",
+		if _, err := connection.Exec("UPDATE delegation_effects SET prepared_json=$3 WHERE parent_session_id=$1 AND request_id=$2",
 			parent, request, string(encoded)); err != nil {
 			return PreparedSpawn{}, err
 		}
@@ -177,7 +177,7 @@ func LoadDelegation(parent, request string) (*PreparedDelegation, *StoredDelegat
 	defer connection.Close()
 	var preparedText string
 	var resultText *string
-	err = connection.QueryRow("SELECT prepared_json, result_json FROM delegation_effects WHERE parent_session_id=?1 AND request_id=?2",
+	err = connection.QueryRow("SELECT prepared_json, result_json FROM delegation_effects WHERE parent_session_id=$1 AND request_id=$2",
 		parent, request).Scan(&preparedText, &resultText)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, nil
@@ -214,7 +214,7 @@ func HasPendingMutatingDelegations(parent string) (bool, error) {
 
 func hasPendingMutatingDelegationsWith(connection Queryer, parent string) (bool, error) {
 	rows, err := connection.Query(`SELECT prepared_json FROM delegation_effects
-         WHERE parent_session_id=?1 AND result_json IS NULL`, parent)
+         WHERE parent_session_id=$1 AND result_json IS NULL`, parent)
 	if err != nil {
 		return false, err
 	}
@@ -251,12 +251,12 @@ func PrepareDelegation(parent string, prepared PreparedDelegation) (PreparedDele
 		if err != nil {
 			return PreparedDelegation{}, err
 		}
-		if _, err := transaction.Exec("INSERT INTO delegation_effects(parent_session_id,request_id,phase,prepared_json,result_json) VALUES (?1,?2,'prepared',?3,NULL) ON CONFLICT(parent_session_id,request_id) DO NOTHING",
+		if _, err := transaction.Exec("INSERT INTO delegation_effects(parent_session_id,request_id,phase,prepared_json,result_json) VALUES ($1,$2,'prepared',$3,NULL) ON CONFLICT(parent_session_id,request_id) DO NOTHING",
 			parent, prepared.Request.RequestID, string(encoded)); err != nil {
 			return PreparedDelegation{}, err
 		}
 		var stored string
-		if err := transaction.QueryRow("SELECT prepared_json FROM delegation_effects WHERE parent_session_id=?1 AND request_id=?2",
+		if err := transaction.QueryRow("SELECT prepared_json FROM delegation_effects WHERE parent_session_id=$1 AND request_id=$2",
 			parent, prepared.Request.RequestID).Scan(&stored); err != nil {
 			return PreparedDelegation{}, err
 		}
@@ -282,7 +282,7 @@ func DelegationDelivering(parent, request string) (bool, error) {
 		}
 		defer transaction.Rollback()
 		var phase string
-		err = transaction.QueryRow("SELECT phase FROM delegation_effects WHERE parent_session_id=?1 AND request_id=?2 AND result_json IS NULL",
+		err = transaction.QueryRow("SELECT phase FROM delegation_effects WHERE parent_session_id=$1 AND request_id=$2 AND result_json IS NULL",
 			parent, request).Scan(&phase)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
@@ -290,7 +290,7 @@ func DelegationDelivering(parent, request string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if _, err := transaction.Exec("UPDATE delegation_effects SET phase='delivering' WHERE parent_session_id=?1 AND request_id=?2 AND result_json IS NULL",
+		if _, err := transaction.Exec("UPDATE delegation_effects SET phase='delivering' WHERE parent_session_id=$1 AND request_id=$2 AND result_json IS NULL",
 			parent, request); err != nil {
 			return false, err
 		}
@@ -310,7 +310,7 @@ func RecordDelegationResult(parent string, result core.SubagentToolResult) error
 func RecordStoredDelegationResult(parent string, storedResult StoredDelegationResult) error {
 	_, err := submitDatabaseWrite("record delegation result", func(connection *Connection) (struct{}, error) {
 		result := storedResult.Result
-		transaction, err := connection.BeginWith(TransactionImmediate)
+		transaction, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -322,7 +322,7 @@ func RecordStoredDelegationResult(parent string, storedResult StoredDelegationRe
 		if err != nil {
 			return struct{}{}, err
 		}
-		updated, err := transaction.Exec("UPDATE delegation_effects SET phase='result', result_json=?3 WHERE parent_session_id=?1 AND request_id=?2 AND result_json IS NULL",
+		updated, err := transaction.Exec("UPDATE delegation_effects SET phase='result', result_json=$3 WHERE parent_session_id=$1 AND request_id=$2 AND result_json IS NULL",
 			parent, result.RequestID, string(body))
 		if err != nil {
 			return struct{}{}, err
@@ -391,7 +391,7 @@ func untoldFailedDeliveriesWith(connection Queryer, parent string, notices []Fai
 			return nil, err
 		}
 		var exists bool
-		if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)", key).Scan(&exists); err != nil {
+		if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=$1)", key).Scan(&exists); err != nil {
 			return nil, err
 		}
 		if exists {
@@ -422,7 +422,7 @@ func untoldFailedDeliveriesWith(connection Queryer, parent string, notices []Fai
 // its messages to child.
 func failuresListedInReports(connection Queryer, parent, child string) (map[string]struct{}, bool, error) {
 	stored, err := environmentOptionalString(connection,
-		"SELECT record_json FROM subagent_sessions WHERE child_session_id=?1 AND parent_session_id=?2", child, parent)
+		"SELECT record_json FROM subagent_sessions WHERE child_session_id=$1 AND parent_session_id=$2", child, parent)
 	if err != nil {
 		return nil, false, err
 	}
@@ -436,14 +436,14 @@ func failuresListedInReports(connection Queryer, parent, child string) (map[stri
 	if relation.Kind == core.SubagentKindReviewer {
 		return nil, false, nil
 	}
-	rows, err := connection.Query(`SELECT DISTINCT json_extract(delivery.value, '$.request_id')
+	rows, err := connection.Query(`SELECT DISTINCT (delivery.value->>'request_id')
          FROM mailbox_outbox AS report,
-              json_each(report.event_json, '$.body.report.message_deliveries') AS delivery
-         WHERE report.target_session_id = ?1
+              mj_elements(mj_json(report.event_json)#>'{body,report,message_deliveries}') AS delivery(value)
+         WHERE report.target_session_id = $1
            AND report.event_key LIKE 'subagent-finished-%'
-           AND json_extract(report.event_json, '$.body.report.child_session_id') = ?2
-           AND IFNULL(json_extract(report.event_json, '$.body.report.oracle'), 0) = 0
-           AND json_extract(delivery.value, '$.status') = 'failed'`, parent, child)
+           AND (mj_json(report.event_json)#>>'{body,report,child_session_id}') = $2
+           AND mj_flag(report.event_json,'body','report','oracle') = 0
+           AND (delivery.value->>'status') = 'failed'`, parent, child)
 	if err != nil {
 		return nil, false, err
 	}
@@ -512,15 +512,15 @@ func failuresToldByAcceptedRows(connection Queryer, parent, child string, failed
 	// The oracle's report path never showed delivery lines, so an oracle
 	// report told no failure.
 	type listing struct{ key, request string }
-	listings, err := valuesQueryMap(connection, `SELECT DISTINCT report.event_key, json_extract(delivery.value, '$.request_id')
+	listings, err := valuesQueryMap(connection, `SELECT DISTINCT report.event_key, (delivery.value->>'request_id')
          FROM mailbox_outbox AS report,
-              json_each(report.event_json, '$.body.report.message_deliveries') AS delivery
-         WHERE report.target_session_id = ?1
+              mj_elements(mj_json(report.event_json)#>'{body,report,message_deliveries}') AS delivery(value)
+         WHERE report.target_session_id = $1
            AND report.event_key LIKE 'subagent-finished-%'
-           AND json_extract(report.event_json, '$.body.report.child_session_id') = ?2
-           AND IFNULL(json_extract(report.event_json, '$.body.report.oracle'), 0) = 0
-           AND json_extract(delivery.value, '$.status') = 'failed'
-           AND json_extract(delivery.value, '$.request_id') IN (SELECT value FROM json_each(?3))`,
+           AND (mj_json(report.event_json)#>>'{body,report,child_session_id}') = $2
+           AND mj_flag(report.event_json,'body','report','oracle') = 0
+           AND (delivery.value->>'status') = 'failed'
+           AND (delivery.value->>'request_id') IN (SELECT jsonb_array_elements_text(mj_json($3)))`,
 		[]any{parent, child, string(encoded)}, func(rows *sql.Rows) (listing, error) {
 			var row listing
 			err := rows.Scan(&row.key, &row.request)
@@ -598,7 +598,7 @@ func toldByFoldedMarker(connection Queryer, parent, child string, reported, fini
 		return false, nil
 	}
 	key := SubagentReportKey(parent, child, reported)
-	stored, err := environmentOptionalString(connection, "SELECT event_json FROM mailbox_outbox WHERE event_key=?1", key)
+	stored, err := environmentOptionalString(connection, "SELECT event_json FROM mailbox_outbox WHERE event_key=$1", key)
 	if err != nil || stored == nil {
 		return false, err
 	}
@@ -638,8 +638,8 @@ func acceptedDescendantInterrupt(tx Queryer, childID, turnID string, completed u
 	err := tx.QueryRow(`SELECT EXISTS(
 		SELECT 1 FROM descendant_interrupts i JOIN materialized_accepted_commands a
 		 ON a.session_id=i.child_id AND a.command_id=i.command_id
-		WHERE i.child_id=?1 AND i.turn_id=?2 AND a.discarded=0
-		  AND a.accepted_ordinal < ?3)`, childID, turnID, completed).Scan(&quiet)
+		WHERE i.child_id=$1 AND i.turn_id=$2 AND a.discarded=0
+		  AND a.accepted_ordinal < $3)`, childID, turnID, completed).Scan(&quiet)
 	return quiet, err
 }
 
@@ -648,13 +648,13 @@ func acceptedDescendantInterrupt(tx Queryer, childID, turnID string, completed u
 // cancellation may arrive too late to change its already issued report.
 func RecordDescendantInterrupt(childID, commandID, turnID string) error {
 	_, err := submitDatabaseWrite("record descendant interrupt", func(conn *Connection) (unitResult, error) {
-		tx, err := conn.BeginWith(TransactionImmediate)
+		tx, err := conn.Begin()
 		if err != nil {
 			return unitResult{}, err
 		}
 		defer tx.Rollback()
 		inserted, err := changedRows(tx.Exec(`INSERT INTO descendant_interrupts(child_id, turn_id, command_id)
-			VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING`, childID, turnID, commandID))
+			VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, childID, turnID, commandID))
 		if err != nil {
 			return unitResult{}, err
 		}
@@ -667,10 +667,10 @@ func RecordDescendantInterrupt(childID, commandID, turnID string) error {
 			var reported bool
 			if err := tx.QueryRow(`SELECT EXISTS(
 				SELECT 1 FROM subagent_sessions s JOIN materialized_sessions m ON m.session_id=s.child_session_id
-				WHERE s.child_session_id=?1 AND json_extract(m.last_turn_outcome_json,'$.command_id')=?2
-				  AND json_extract(m.last_turn_outcome_json,'$.completed_ordinal') =
-				      coalesce(json_extract(s.record_json,'$.reported_finish.completed_ordinal'),
-				               json_extract(s.record_json,'$.reported_finish.last_completed_ordinal')))`, childID, turnID).Scan(&reported); err != nil {
+				WHERE s.child_session_id=$1 AND (mj_json(m.last_turn_outcome_json)->>'command_id')=$2
+				  AND (mj_json(m.last_turn_outcome_json)->>'completed_ordinal') =
+				      coalesce((mj_json(s.record_json)#>>'{reported_finish,completed_ordinal}'),
+				               (mj_json(s.record_json)#>>'{reported_finish,last_completed_ordinal}')))`, childID, turnID).Scan(&reported); err != nil {
 				return unitResult{}, err
 			}
 			if reported {
@@ -700,15 +700,15 @@ func unansweredKeysListedInReports(connection Queryer, parent, child string) (ma
 	// report the parent later discarded did not tell the parent anything,
 	// so a later finish must still name those keys.
 	keys, err := valuesQueryMap(connection,
-		`SELECT DISTINCT keys.value
+		`SELECT DISTINCT keys.value#>>'{}'
          FROM mailbox_outbox AS report
          LEFT JOIN mailbox_delivery_state AS state
            ON state.session_id = report.target_session_id
           AND state.event_key = report.event_key
-         CROSS JOIN json_each(report.event_json, '$.body.report.unanswered_event_keys') AS keys
-         WHERE report.target_session_id=?1
+         CROSS JOIN mj_elements(mj_json(report.event_json)#>'{body,report,unanswered_event_keys}') AS keys(value)
+         WHERE report.target_session_id=$1
            AND report.event_key LIKE 'subagent-finished-%'
-           AND json_extract(report.event_json, '$.body.report.child_session_id')=?2
+           AND (mj_json(report.event_json)#>>'{body,report,child_session_id}')=$2
            AND report.failure IS NULL
            AND state.discarded_reason IS NULL`,
 		[]any{parent, child}, func(rows *sql.Rows) (string, error) {
@@ -791,7 +791,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 		}
 		for _, notice := range untold {
 			var pool bool
-			if err := transaction.QueryRow("SELECT EXISTS(SELECT 1 FROM oracle_pool_members WHERE owner_session_id=?1 AND dispatch_key=?2)", parent, notice.RequestID).Scan(&pool); err != nil {
+			if err := transaction.QueryRow("SELECT EXISTS(SELECT 1 FROM oracle_pool_members WHERE owner_session_id=$1 AND dispatch_key=$2)", parent, notice.RequestID).Scan(&pool); err != nil {
 				return false, err
 			}
 			if pool {
@@ -822,7 +822,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			childID := finished.Report.ChildSessionID
 			var stored string
 			var parkedSuppressed bool
-			if err := transaction.QueryRow("SELECT record_json, parked_host_loss_suppressed FROM subagent_sessions WHERE child_session_id=?1 AND parent_session_id=?2",
+			if err := transaction.QueryRow("SELECT record_json, parked_host_loss_suppressed FROM subagent_sessions WHERE child_session_id=$1 AND parent_session_id=$2",
 				childID, parent).Scan(&stored, &parkedSuppressed); err != nil {
 				return false, err
 			}
@@ -868,7 +868,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 				}
 			}
 			var pool bool
-			if err := transaction.QueryRow("SELECT EXISTS(SELECT 1 FROM oracle_pool_members WHERE owner_session_id=?1 AND dispatch_key=?2)", parent, relation.RequestKey).Scan(&pool); err != nil {
+			if err := transaction.QueryRow("SELECT EXISTS(SELECT 1 FROM oracle_pool_members WHERE owner_session_id=$1 AND dispatch_key=$2)", parent, relation.RequestKey).Scan(&pool); err != nil {
 				return false, err
 			}
 			if pool {
@@ -877,7 +877,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 					continue
 				}
 				var key string
-				err := transaction.QueryRow(`SELECT m.dispatch_key FROM oracle_pool_members m JOIN oracle_pool_rounds r ON r.owner_session_id=m.owner_session_id AND r.request_id=m.request_id WHERE m.owner_session_id=?1 AND r.delivered_event_key IS NULL AND m.outcome_json IS NULL AND (m.child_session_id=?2 OR m.dispatch_key=?3)`, parent, childID, relation.RequestKey).Scan(&key)
+				err := transaction.QueryRow(`SELECT m.dispatch_key FROM oracle_pool_members m JOIN oracle_pool_rounds r ON r.owner_session_id=m.owner_session_id AND r.request_id=m.request_id WHERE m.owner_session_id=$1 AND r.delivered_event_key IS NULL AND m.outcome_json IS NULL AND (m.child_session_id=$2 OR m.dispatch_key=$3)`, parent, childID, relation.RequestKey).Scan(&key)
 				if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return false, err
 				}
@@ -906,7 +906,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 					if err != nil {
 						return false, err
 					}
-					if _, err := transaction.Exec("UPDATE subagent_sessions SET record_json=?2 WHERE child_session_id=?1", childID, string(encoded)); err != nil {
+					if _, err := transaction.Exec("UPDATE subagent_sessions SET record_json=$2 WHERE child_session_id=$1", childID, string(encoded)); err != nil {
 						return false, err
 					}
 					continue
@@ -979,7 +979,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			plainKey := SubagentReportKey(parent, childID, &identity)
 			correctionKey := core.SubagentUnansweredCorrectionKey(parent, childID, &identity)
 			var plainExists, correctionExists bool
-			if err := transaction.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1), EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?2)",
+			if err := transaction.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=$1), EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=$2)",
 				plainKey, correctionKey).Scan(&plainExists, &correctionExists); err != nil {
 				return false, err
 			}
@@ -1026,7 +1026,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
                          event_key, target_session_id, event_json, wake, unpark,
                          created_at, accepted_at, accepted_command_id,
                          accepted_ordinal, failure
-                     ) VALUES (?1, ?2, ?3, 1, 0, ?4, ?4, ?5, ?6, NULL)
+                     ) VALUES ($1, $2, $3, 1, 0, $4, $4, $5, $6, NULL)
                      ON CONFLICT(event_key) DO NOTHING`,
 					key, parent, event, now, accepted.CommandID, int64(accepted.Ordinal)); err != nil {
 					return false, err
@@ -1036,7 +1036,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 				if err != nil {
 					return false, err
 				}
-				if _, err := transaction.Exec("UPDATE subagent_sessions SET record_json=?2 WHERE child_session_id=?1",
+				if _, err := transaction.Exec("UPDATE subagent_sessions SET record_json=$2 WHERE child_session_id=$1",
 					relation.ChildSessionID, string(encoded)); err != nil {
 					return false, err
 				}
@@ -1060,7 +1060,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			if err != nil {
 				return false, err
 			}
-			if _, err := transaction.Exec("UPDATE subagent_sessions SET record_json=?2 WHERE child_session_id=?1",
+			if _, err := transaction.Exec("UPDATE subagent_sessions SET record_json=$2 WHERE child_session_id=$1",
 				relation.ChildSessionID, string(encoded)); err != nil {
 				return false, err
 			}
@@ -1106,7 +1106,7 @@ func LoadReportMail(parent, child string) (*ReportMail, error) {
 		SubagentReportKey(parent, child, relation.ReportedFinish),
 	} {
 		var accepted *int64
-		err := connection.QueryRow("SELECT accepted_ordinal FROM mailbox_outbox WHERE event_key=?1", key).Scan(&accepted)
+		err := connection.QueryRow("SELECT accepted_ordinal FROM mailbox_outbox WHERE event_key=$1", key).Scan(&accepted)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -1136,7 +1136,7 @@ func ChildHasUndeliveredMail(child string) (bool, error) {
 	defer connection.Close()
 	var undelivered bool
 	err = connection.QueryRow(`SELECT EXISTS(SELECT 1 FROM mailbox_outbox
-         WHERE target_session_id=?1 AND accepted_at IS NULL
+         WHERE target_session_id=$1 AND accepted_at IS NULL
            AND (unpark=1 OR event_key LIKE 'subagent-message-%'))`, child).Scan(&undelivered)
 	return undelivered, err
 }
@@ -1164,7 +1164,7 @@ func RetireLegacyWait(parent, request string) (*StoredDelegationResult, error) {
 		defer transaction.Rollback()
 		var preparedText string
 		var resultText *string
-		err = transaction.QueryRow("SELECT prepared_json, result_json FROM delegation_effects WHERE parent_session_id=?1 AND request_id=?2",
+		err = transaction.QueryRow("SELECT prepared_json, result_json FROM delegation_effects WHERE parent_session_id=$1 AND request_id=$2",
 			parent, request).Scan(&preparedText, &resultText)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -1198,7 +1198,7 @@ func RetireLegacyWait(parent, request string) (*StoredDelegationResult, error) {
 			for _, finished := range finishes {
 				child, identity := finished.Child, finished.Identity
 				relationText, err := environmentOptionalString(transaction,
-					"SELECT record_json FROM subagent_sessions WHERE child_session_id=?1 AND parent_session_id=?2", child, parent)
+					"SELECT record_json FROM subagent_sessions WHERE child_session_id=$1 AND parent_session_id=$2", child, parent)
 				if err != nil {
 					return nil, err
 				}
@@ -1230,7 +1230,7 @@ func RetireLegacyWait(parent, request string) (*StoredDelegationResult, error) {
 				var title string
 				var titleOverride, acpTitle *string
 				err = transaction.QueryRow(`SELECT title, session_title_override, acp_session_title
-                             FROM sessions WHERE session_id=?1`, child).Scan(&title, &titleOverride, &acpTitle)
+                             FROM sessions WHERE session_id=$1`, child).Scan(&title, &titleOverride, &acpTitle)
 				switch {
 				case err == nil:
 					entry.Set("child_name", core.BoundedOneLine(
@@ -1245,7 +1245,7 @@ func RetireLegacyWait(parent, request string) (*StoredDelegationResult, error) {
 				}
 				key := SubagentReportKey(parent, child, &identity)
 				var exists bool
-				if err := transaction.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)", key).Scan(&exists); err != nil {
+				if err := transaction.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=$1)", key).Scan(&exists); err != nil {
 					return nil, err
 				}
 				if exists {
@@ -1276,7 +1276,7 @@ func RetireLegacyWait(parent, request string) (*StoredDelegationResult, error) {
 		if err != nil {
 			return nil, err
 		}
-		if _, err := transaction.Exec("UPDATE delegation_effects SET phase='result', result_json=?3 WHERE parent_session_id=?1 AND request_id=?2",
+		if _, err := transaction.Exec("UPDATE delegation_effects SET phase='result', result_json=$3 WHERE parent_session_id=$1 AND request_id=$2",
 			parent, request, string(encoded)); err != nil {
 			return nil, err
 		}
@@ -1299,7 +1299,7 @@ func RetireLegacyWait(parent, request string) (*StoredDelegationResult, error) {
 // running again.
 func AcknowledgeDelegation(parent, request string) error {
 	_, err := submitDatabaseWrite("acknowledge delegation", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec("DELETE FROM delegation_effects WHERE parent_session_id=?1 AND request_id=?2 AND result_json IS NOT NULL",
+		_, err := connection.Exec("DELETE FROM delegation_effects WHERE parent_session_id=$1 AND request_id=$2 AND result_json IS NOT NULL",
 			parent, request)
 		return struct{}{}, err
 	})

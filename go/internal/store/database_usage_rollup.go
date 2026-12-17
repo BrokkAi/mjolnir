@@ -83,7 +83,7 @@ func loadUsageRollupFrom(ctx context.Context, path string, query core.UsageRollu
 	}
 	ambiguity := ProjectAmbiguity(project)
 	err = func() error {
-		rows, err := db.Query(`SELECT c.session_id,c.bundle_id,c.workspace_id,w.name,s.session_id,s.title,s.session_title_override,s.acp_session_title,s.state,coalesce(CAST(s.project_directory AS TEXT),h.project),coalesce(s.target_template_id,h.target,''),h.title
+		rows, err := db.Query(`SELECT c.session_id,c.bundle_id,c.workspace_id,w.name,s.session_id,s.title,s.session_title_override,s.acp_session_title,s.state,coalesce(mj_path(s.project_directory),h.project),coalesce(s.target_template_id,h.target,''),h.title
    FROM session_contexts c LEFT JOIN subagent_accounting a ON a.child_session_id=c.session_id
    LEFT JOIN sessions s ON s.session_id=c.session_id LEFT JOIN history_sessions h ON h.session_id=c.session_id LEFT JOIN workspaces w ON w.workspace_id=c.workspace_id
    WHERE a.child_session_id IS NULL`)
@@ -329,7 +329,7 @@ func loadUsageRollupFrom(ctx context.Context, path string, query core.UsageRollu
 		err = func() error {
 			rows, err := db.Query(`SELECT s.session_id,s.profile,s.harness_kind FROM session_turn_selections s
         WHERE NOT EXISTS(SELECT 1 FROM session_turn_usage u WHERE u.session_id=s.session_id AND u.command_id=s.command_id)
-        AND (s.started_at_ms IS NOT NULL OR EXISTS (SELECT 1 FROM materialized_sessions m WHERE m.session_id=s.session_id AND COALESCE(json_extract(m.active_turn_json,'$.steered_into'),json_extract(m.active_turn_json,'$.command_id'))=s.command_id) OR NOT EXISTS (SELECT 1 FROM api_events e WHERE e.session_id=s.session_id AND json_extract(e.body,'$.type')='turn_started' AND json_extract(e.body,'$.data.turn.steered_into') IS NOT NULL AND json_extract(e.body,'$.data.turn.command_id')=s.command_id))`)
+        AND (s.started_at_ms IS NOT NULL OR EXISTS (SELECT 1 FROM materialized_sessions m WHERE m.session_id=s.session_id AND COALESCE((mj_json(m.active_turn_json)->>'steered_into'),(mj_json(m.active_turn_json)->>'command_id'))=s.command_id) OR NOT EXISTS (SELECT 1 FROM api_events e WHERE e.session_id=s.session_id AND (mj_json(e.body)->>'type')='turn_started' AND (mj_json(e.body)#>>'{data,turn,steered_into}') IS NOT NULL AND (mj_json(e.body)#>>'{data,turn,command_id}')=s.command_id))`)
 			if err != nil {
 				return err
 			}

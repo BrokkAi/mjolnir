@@ -39,7 +39,7 @@ func TestUsageRollupRetainsDestroyedTree(t *testing.T) {
 		record := session(id, "project")
 		usageMust(t, SaveSessionTo(path, &record))
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	usageMust(t, err)
 	_, err = conn.Exec(`INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name) VALUES ('child','root','one'),('grandchild','child','two')`)
 	usageMust(t, err)
@@ -114,17 +114,7 @@ func TestUsageRollupTimeIndex(t *testing.T) {
 	conn, err := openReader(path)
 	usageMust(t, err)
 	defer conn.Close()
-	rows, err := conn.Query("EXPLAIN QUERY PLAN "+reportTurnsSQL, int64(100), int64(200))
-	usageMust(t, err)
-	defer rows.Close()
-	var plan string
-	for rows.Next() {
-		var id, parent, unused int
-		var detail string
-		usageMust(t, rows.Scan(&id, &parent, &unused, &detail))
-		plan += detail + "\n"
-	}
-	usageMust(t, rows.Err())
+	plan := schemaTestPlan(t, conn.Connection, reportTurnsSQL, int64(100), int64(200))
 	if !strings.Contains(plan, "session_turn_usage_completed_time") {
 		t.Fatalf("completed-at index missing: %s", plan)
 	}
@@ -136,7 +126,7 @@ func TestUsageRollupFiltersDescendantTurnProfiles(t *testing.T) {
 		record := session(id, "project")
 		usageMust(t, SaveSessionTo(path, &record))
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	usageMust(t, err)
 	_, err = conn.Exec(`INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name) VALUES ('child','root','task')`)
 	usageMust(t, err)
@@ -145,7 +135,7 @@ func TestUsageRollupFiltersDescendantTurnProfiles(t *testing.T) {
 		turn := usageCompleted(t, "one", 2, 20)
 		usageApplyEvents(t, path, id, []core.MaterializedSessionMutation{{ActiveTurn: usageActiveTurn("one", 1)}, {ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn}})
 	}
-	conn, err = open(path)
+	conn, err = openWritable(path)
 	usageMust(t, err)
 	_, err = conn.Exec(`UPDATE session_turn_selections SET harness_kind=NULL, profile=CASE session_id WHEN 'root' THEN 'api' ELSE 'subscription' END`)
 	usageMust(t, err)
@@ -169,7 +159,7 @@ func TestUsageRollupProviderAttribution(t *testing.T) {
 			{ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn},
 		})
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	usageMust(t, err)
 	for _, row := range []struct{ id, profile, harness string }{
 		{"fixed", "reused", core.HarnessKindClaude.ID()},
@@ -184,9 +174,9 @@ func TestUsageRollupProviderAttribution(t *testing.T) {
 		if row.harness != "" {
 			harness = row.harness
 		}
-		_, err = conn.Exec(`UPDATE session_turn_selections SET profile=?2,harness_kind=?3,model_identity='claude-opus-5-5' WHERE session_id=?1`, row.id, row.profile, harness)
+		_, err = conn.Exec(`UPDATE session_turn_selections SET profile=$2,harness_kind=$3,model_identity='claude-opus-5-5' WHERE session_id=$1`, row.id, row.profile, harness)
 		usageMust(t, err)
-		_, err = conn.Exec(`INSERT INTO session_turn_selections(session_id,command_id,profile,harness_kind,started_at_ms) VALUES (?1,'pending',?2,?3,1)`, row.id, row.profile, harness)
+		_, err = conn.Exec(`INSERT INTO session_turn_selections(session_id,command_id,profile,harness_kind,started_at_ms) VALUES ($1,'pending',$2,$3,1)`, row.id, row.profile, harness)
 		usageMust(t, err)
 	}
 	usageMust(t, conn.Close())
@@ -236,9 +226,9 @@ func TestUsageRollupDoesNotMergeBundlesAtSameContainerPath(t *testing.T) {
 		turn := usageCompleted(t, "one", 2, 20)
 		usageApplyEvents(t, path, id, []core.MaterializedSessionMutation{{ActiveTurn: usageActiveTurn("one", 1)}, {ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn}})
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	usageMust(t, err)
-	_, err = conn.Exec(`UPDATE sessions SET project_directory=CAST('/workspace/repo' AS BLOB)`)
+	_, err = conn.Exec(`UPDATE sessions SET project_directory='/workspace/repo'`)
 	usageMust(t, err)
 	_, err = conn.Exec(`UPDATE session_contexts SET bundle_id=session_id`)
 	usageMust(t, err)
@@ -263,7 +253,7 @@ func TestUsageValuationPropagatesToPageAndTree(t *testing.T) {
 		record := session(id, "project")
 		usageMust(t, SaveSessionTo(path, &record))
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	usageMust(t, err)
 	_, err = conn.Exec(`INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name) VALUES ('child','root','task')`)
 	usageMust(t, err)
@@ -368,7 +358,7 @@ func TestUsageRollupFiltersDeletedWorkspaceByID(t *testing.T) {
 	usageMust(t, SaveSessionTo(path, &record))
 	turn := usageCompleted(t, "one", 2, 20)
 	usageApplyEvents(t, path, "root", []core.MaterializedSessionMutation{{ActiveTurn: usageActiveTurn("one", 1)}, {ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn}})
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	usageMust(t, err)
 	_, err = conn.Exec(`INSERT INTO workspaces(workspace_id,name,name_key,created_at,last_opened_at) VALUES ('deleted','Deleted','deleted','now','now')`)
 	usageMust(t, err)
@@ -403,7 +393,7 @@ func TestUsageRollupPricesHistoricalModelIdentity(t *testing.T) {
 			{ActiveTurn: usageClearedTurn(), LastTurnOutcome: &turn},
 		})
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	usageMust(t, err)
 	_, err = conn.Exec(`UPDATE session_turn_selections SET profile='claude', model_identity=CASE WHEN session_id='pre-snapshot' THEN NULL ELSE 'claude-opus-5-5' END`)
 	usageMust(t, err)
@@ -461,11 +451,11 @@ func TestUsageRollupContainerAmbiguityIncludesArchivedBundleAliases(t *testing.T
 		})
 		usageMust(t, deleteSessionFrom(path, id))
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	usageMust(t, err)
 	_, err = conn.Exec(`UPDATE session_contexts SET bundle_id=session_id`)
 	usageMust(t, err)
-	_, err = conn.Exec(`INSERT OR IGNORE INTO project_session_aliases(session_id,bundle_id) VALUES ('alpha','alias-alpha'),('beta','alias-beta')`)
+	_, err = conn.Exec(`INSERT INTO project_session_aliases(session_id,bundle_id) VALUES ('alpha','alias-alpha'),('beta','alias-beta') ON CONFLICT DO NOTHING`)
 	usageMust(t, err)
 	usageMust(t, conn.Close())
 	container := "/workspace/repo"
@@ -478,7 +468,7 @@ func TestUsageRollupContainerAmbiguityIncludesArchivedBundleAliases(t *testing.T
 	}
 
 	// Renamed aliases for one underlying project must still combine.
-	conn, err = open(path)
+	conn, err = openWritable(path)
 	usageMust(t, err)
 	_, err = conn.Exec(`UPDATE session_contexts SET bundle_id='same-project'`)
 	usageMust(t, err)

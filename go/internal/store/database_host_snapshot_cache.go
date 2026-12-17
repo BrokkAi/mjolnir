@@ -32,17 +32,22 @@ func entryFromRow(rows *sql.Rows) (HostSnapshotCacheEntry, error) {
 // RecordHostSnapshotCacheEntry records a host snapshot cache entry BEFORE
 // writing the archive file to disk.
 func RecordHostSnapshotCacheEntry(sessionID, host, sha256, path, writtenAt string) (int64, error) {
-	connection, err := open(DatabasePath())
+	connection, err := openWritable(DatabasePath())
 	if err != nil {
 		return 0, err
 	}
 	defer connection.Close()
-	result, err := connection.Exec(`INSERT INTO host_snapshot_cache (session_id, host, sha256, path, written_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)`, sessionID, host, sha256, path, writtenAt)
+	transaction, err := connection.Begin()
 	if err != nil {
+		return 0, err
+	}
+	defer transaction.Rollback()
+	var id int64
+	if err := transaction.QueryRow(`INSERT INTO host_snapshot_cache (session_id, host, sha256, path, written_at)
+             VALUES ($1, $2, $3, $4, $5) RETURNING id`, sessionID, host, sha256, path, writtenAt).Scan(&id); err != nil {
 		return 0, fmt.Errorf("insert host_snapshot_cache row: %w", err)
 	}
-	return result.LastInsertId()
+	return id, transaction.Commit()
 }
 
 // hostSnapshotCacheList is one of the list queries over the cache's rows,
@@ -82,7 +87,7 @@ func hostSnapshotCacheList(query string, args []any, prepare, run, collect strin
 func LookupHostSnapshotCacheEntries(host, sha256 string) ([]HostSnapshotCacheEntry, error) {
 	return hostSnapshotCacheList(`SELECT id, session_id, host, sha256, path, written_at
              FROM host_snapshot_cache
-             WHERE host = ?1 AND sha256 = ?2
+             WHERE host = $1 AND sha256 = $2
              ORDER BY written_at DESC, id DESC`, []any{host, sha256},
 		"prepare host_snapshot_cache lookup",
 		"query host_snapshot_cache by host and sha256",
@@ -94,7 +99,7 @@ func LookupHostSnapshotCacheEntries(host, sha256 string) ([]HostSnapshotCacheEnt
 func ListHostSnapshotCacheEntriesForSession(sessionID string) ([]HostSnapshotCacheEntry, error) {
 	return hostSnapshotCacheList(`SELECT id, session_id, host, sha256, path, written_at
              FROM host_snapshot_cache
-             WHERE session_id = ?1
+             WHERE session_id = $1
              ORDER BY written_at ASC, id ASC`, []any{sessionID},
 		"prepare host_snapshot_cache session list",
 		"query host_snapshot_cache by session_id",
@@ -117,7 +122,7 @@ func ListAllHostSnapshotCacheEntries() ([]HostSnapshotCacheEntry, error) {
 func ListOverdueHostSnapshotCacheEntries(cutoffRFC3339 string) ([]HostSnapshotCacheEntry, error) {
 	return hostSnapshotCacheList(`SELECT id, session_id, host, sha256, path, written_at
              FROM host_snapshot_cache
-             WHERE written_at <= ?1
+             WHERE written_at <= $1
              ORDER BY written_at ASC, id ASC`, []any{cutoffRFC3339},
 		"prepare host_snapshot_cache overdue list",
 		"query overdue host_snapshot_cache entries",
@@ -144,12 +149,12 @@ func EarliestHostSnapshotCacheWrittenAt() (*string, error) {
 // Callers must invoke this only after the underlying file is confirmed
 // removed or already absent.
 func DeleteHostSnapshotCacheEntry(id int64) (bool, error) {
-	connection, err := open(DatabasePath())
+	connection, err := openWritable(DatabasePath())
 	if err != nil {
 		return false, err
 	}
 	defer connection.Close()
-	result, err := connection.Exec("DELETE FROM host_snapshot_cache WHERE id = ?1", id)
+	result, err := connection.Exec("DELETE FROM host_snapshot_cache WHERE id = $1", id)
 	if err != nil {
 		return false, fmt.Errorf("delete host_snapshot_cache row: %w", err)
 	}

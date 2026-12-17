@@ -28,7 +28,7 @@ func RetainedMoveSources(sessionID string) ([]core.RetainedMoveSource, error) {
 		return nil, err
 	}
 	defer connection.Close()
-	rows, err := environmentTextRows(connection, 4, "SELECT operation_id, source_json, exclusions_json, created_at FROM retained_move_sources WHERE session_id=?1 ORDER BY created_at", sessionID)
+	rows, err := environmentTextRows(connection, 4, "SELECT operation_id, source_json, exclusions_json, created_at FROM retained_move_sources WHERE session_id=$1 ORDER BY created_at", sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +48,7 @@ func RetainedMoveSources(sessionID string) ([]core.RetainedMoveSource, error) {
 
 func ForgetRetainedMoveSource(operationID string) error {
 	_, err := submitDatabaseWrite("forget_retained_move_source", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec("DELETE FROM retained_move_sources WHERE operation_id=?1", operationID)
+		_, err := connection.Exec("DELETE FROM retained_move_sources WHERE operation_id=$1", operationID)
 		return struct{}{}, err
 	})
 	return err
@@ -64,7 +64,7 @@ func RemoveRevokedMoveGrantedKeys(sessionID string, revoked []core.GrantedMoveKe
 	}
 	revoked = slices.Clone(revoked)
 	_, err := submitDatabaseWrite("remove_revoked_move_granted_keys", func(connection *Connection) (struct{}, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -85,8 +85,8 @@ func RemoveRevokedMoveGrantedKeys(sessionID string, revoked []core.GrantedMoveKe
 				return struct{}{}, err
 			}
 			if _, err := tx.Exec(`UPDATE session_moves
-                 SET operation_json=json_set(operation_json, '$.granted_keys', json(?2), '$.updated_at', ?3)
-                 WHERE session_id=?1 AND operation_id=?4`,
+                 SET operation_json=(mj_json(operation_json) || jsonb_build_object('granted_keys', mj_json($2), 'updated_at', $3::text))::text
+                 WHERE session_id=$1 AND operation_id=$4`,
 				sessionID, string(encoded), updatedAt, current.OperationID); err != nil {
 				return struct{}{}, err
 			}
@@ -124,13 +124,13 @@ func CommitMoveSourceRetired(operation *core.MoveOperation) error {
 	}
 	operationCopy := *operation
 	_, err := submitDatabaseWrite("commit Move source retirement", func(connection *Connection) (struct{}, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
 		defer tx.Rollback()
 		var generation int64
-		err = tx.QueryRow("SELECT generation FROM session_suspend_generations WHERE session_id=?1", operationCopy.Selection.SessionID).Scan(&generation)
+		err = tx.QueryRow("SELECT generation FROM session_suspend_generations WHERE session_id=$1", operationCopy.Selection.SessionID).Scan(&generation)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return struct{}{}, err
 		}
@@ -152,7 +152,7 @@ func CommitMoveSourceRetired(operation *core.MoveOperation) error {
 }
 
 func finishMoveQueueAdmissionWith(connection *Connection, operation *core.MoveOperation) error {
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return err
 	}
@@ -165,7 +165,7 @@ func finishMoveQueueAdmissionWith(connection *Connection, operation *core.MoveOp
 			return err
 		}
 	}
-	if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", operation.Selection.SessionID); err != nil {
+	if _, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=$1", operation.Selection.SessionID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -238,7 +238,7 @@ func updateMoveRequests(tx *Transaction, selection *core.MoveSelection) error {
 // together, without changing client fields.
 func AdoptMoveDestination(operation *core.MoveOperation, session *core.SessionRecord) error {
 	_, err := submitDatabaseWrite("adopt_move_destination", func(connection *Connection) (struct{}, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -266,7 +266,7 @@ func SaveMoveOutcome(operation *core.MoveOperation, lastError *string, fact *cor
 }
 
 func saveMoveOutcomeWith(connection *Connection, operation *core.MoveOperation, lastError *string, fact *core.KindedSessionFailure, failClosingSource bool) (bool, error) {
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return false, err
 	}
@@ -274,7 +274,7 @@ func saveMoveOutcomeWith(connection *Connection, operation *core.MoveOperation, 
 	if err := saveMoveOperationWith(tx, operation); err != nil {
 		return false, err
 	}
-	result, err := tx.Exec("UPDATE sessions SET last_error=?2, updated_at=?3 WHERE session_id=?1",
+	result, err := tx.Exec("UPDATE sessions SET last_error=$2, updated_at=$3 WHERE session_id=$1",
 		operation.Selection.SessionID, lastError, operation.UpdatedAt)
 	if err != nil {
 		return false, err
@@ -294,7 +294,7 @@ func saveMoveOutcomeWith(connection *Connection, operation *core.MoveOperation, 
 	}
 	failedClosingSource := false
 	if failClosingSource {
-		result, err := tx.Exec("UPDATE sessions SET state='error', close_kind=NULL, closing_consent=NULL WHERE session_id=?1 AND state='closing' AND (?2=0 OR EXISTS (SELECT 1 FROM session_moves WHERE session_id=?1 AND operation_id=?3 AND close_requested_operation_id IS NOT operation_id))",
+		result, err := tx.Exec("UPDATE sessions SET state='error', close_kind=NULL, closing_consent=NULL WHERE session_id=$1 AND state='closing' AND ($2::bigint=0 OR EXISTS (SELECT 1 FROM session_moves WHERE session_id=$1 AND operation_id=$3 AND close_requested_operation_id IS DISTINCT FROM operation_id))",
 			operation.Selection.SessionID, operation.InPlace, operation.OperationID)
 		if err != nil {
 			return false, err
@@ -315,7 +315,7 @@ func saveMoveOutcomeWith(connection *Connection, operation *core.MoveOperation, 
 // its own when connection is a *Connection outside one (Rust checks
 // is_autocommit).
 func saveMoveOperationWith(connection Queryer, operation *core.MoveOperation) error {
-	if outer, ok := connection.(*Connection); ok && outer.isAutocommit() {
+	if outer, ok := connection.(*Connection); ok && outer.open == nil {
 		tx, err := outer.Begin()
 		if err != nil {
 			return err
@@ -334,12 +334,12 @@ func saveMoveOperationWith(connection Queryer, operation *core.MoveOperation) er
 		return err
 	}
 	if _, err := connection.Exec(`INSERT INTO session_moves(session_id, operation_id, operation_json,source_environment_id)
-         VALUES (?1, ?2, ?3,(SELECT environment_id FROM environment_bindings WHERE session_id=?1))
+         VALUES ($1, $2, $3,(SELECT environment_id FROM environment_bindings WHERE session_id=$1))
          ON CONFLICT(session_id) DO UPDATE SET source_environment_id=CASE WHEN session_moves.operation_id=excluded.operation_id THEN session_moves.source_environment_id ELSE excluded.source_environment_id END,
              operation_id=excluded.operation_id,
              operation_json=CASE WHEN session_moves.operation_id=excluded.operation_id
-                 AND json_extract(session_moves.operation_json, '$.cancellation_requested')=1
-                 THEN json_set(excluded.operation_json, '$.cancellation_requested', json('true'))
+                 AND mj_flag(session_moves.operation_json,'cancellation_requested')=1
+                 THEN jsonb_set(mj_json(excluded.operation_json),'{cancellation_requested}','true')::text
                  ELSE excluded.operation_json END`,
 		operation.Selection.SessionID, operation.OperationID, string(encoded)); err != nil {
 		return err
@@ -388,8 +388,8 @@ func LoadMoveGrantedKeys(sessionID string) (*MoveGrantedKeys, error) {
 func loadMoveGrantedKeysWith(connection Queryer, sessionID string) (*MoveGrantedKeys, error) {
 	var operationID string
 	var grants *string
-	err := connection.QueryRow(`SELECT operation_id, json_extract(operation_json, '$.granted_keys')
-             FROM session_moves WHERE session_id=?1`, sessionID).Scan(&operationID, &grants)
+	err := connection.QueryRow(`SELECT operation_id, (mj_json(operation_json)->>'granted_keys')
+             FROM session_moves WHERE session_id=$1`, sessionID).Scan(&operationID, &grants)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -424,7 +424,7 @@ func moveHoldsSubagentGate(operation *core.MoveOperation) bool {
 
 func loadMoveOperationWith(connection Queryer, sessionID string) (*core.MoveOperation, error) {
 	var text string
-	err := connection.QueryRow("SELECT operation_json FROM session_moves WHERE session_id=?1", sessionID).Scan(&text)
+	err := connection.QueryRow("SELECT operation_json FROM session_moves WHERE session_id=$1", sessionID).Scan(&text)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -454,7 +454,7 @@ func resolveCancelledMoveForCloseWith(connection Queryer, sessionID, operationID
 	if err != nil {
 		return err
 	}
-	_, err = connection.Exec("UPDATE session_moves SET operation_json=?2, close_requested_operation_id=NULL WHERE session_id=?1",
+	_, err = connection.Exec("UPDATE session_moves SET operation_json=$2, close_requested_operation_id=NULL WHERE session_id=$1",
 		sessionID, string(encoded))
 	return err
 }
@@ -518,7 +518,7 @@ func normalizeStoredMove(connection Queryer, sessionID, text string) (string, er
 	if policy, ok := jsonValueGet(recovery, "subagents"); ok && policy != nil {
 		sourcePolicy = policy
 	} else {
-		stored, err := environmentOptionalString(connection, "SELECT subagents FROM sessions WHERE session_id=?1", sessionID)
+		stored, err := environmentOptionalString(connection, "SELECT subagents FROM sessions WHERE session_id=$1", sessionID)
 		if err != nil {
 			return "", err
 		}
@@ -657,7 +657,7 @@ func LoadLegacyMoveOperations() ([]LegacyMoveOperationRow, error) {
 // startup recovery.
 func DeleteMoveOperation(sessionID string) error {
 	_, err := submitDatabaseWrite("delete_move_operation", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec("DELETE FROM session_moves WHERE session_id = ?1", sessionID)
+		_, err := connection.Exec("DELETE FROM session_moves WHERE session_id = $1", sessionID)
 		return struct{}{}, err
 	})
 	return err
@@ -688,7 +688,7 @@ func CommitMoveDestinationOwns(operation *core.MoveOperation, destinationSession
 		var purged []string
 		if !operation.InPlace {
 			var destinationEnvironment string
-			if err := tx.QueryRow("SELECT environment_id FROM environment_bindings WHERE session_id=?1",
+			if err := tx.QueryRow("SELECT environment_id FROM environment_bindings WHERE session_id=$1",
 				destinationSession.ID).Scan(&destinationEnvironment); err != nil {
 				return struct{}{}, err
 			}
@@ -871,7 +871,7 @@ func reapFinishedMoveIntentsWith(connection Queryer) (int, error) {
 	for i := range operations {
 		operation := &operations[i]
 		var state, closeID *string
-		if err := connection.QueryRow("SELECT s.state, m.close_requested_operation_id FROM session_moves m LEFT JOIN sessions s ON s.session_id=m.session_id WHERE m.session_id=?1 AND m.operation_id=?2",
+		if err := connection.QueryRow("SELECT s.state, m.close_requested_operation_id FROM session_moves m LEFT JOIN sessions s ON s.session_id=m.session_id WHERE m.session_id=$1 AND m.operation_id=$2",
 			operation.Selection.SessionID, operation.OperationID).Scan(&state, &closeID); err != nil {
 			return 0, err
 		}
@@ -893,7 +893,7 @@ func reapFinishedMoveIntentsWith(connection Queryer) (int, error) {
 		if ownsPrepared || operation.RetainsCheckpoint() || len(operation.GrantedKeys) > 0 || archivePresent {
 			continue
 		}
-		result, err := connection.Exec("DELETE FROM session_moves WHERE session_id=?1 AND operation_id=?2",
+		result, err := connection.Exec("DELETE FROM session_moves WHERE session_id=$1 AND operation_id=$2",
 			operation.Selection.SessionID, operation.OperationID)
 		if err != nil {
 			return 0, err
@@ -931,7 +931,7 @@ func requestMoveCancellationFor(sessionID string, operationID *string) error {
 	_, err := submitDatabaseWrite("request_move_cancellation", func(connection *Connection) (struct{}, error) {
 		// The read, decision, and update share one write transaction so the
 		// selected operation cannot be replaced between them.
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -940,20 +940,20 @@ func requestMoveCancellationFor(sessionID string, operationID *string) error {
 		var phase *string
 		var inPlace, fenced bool
 		err = tx.QueryRow(`SELECT operation_id,
-                    CASE WHEN typeof(json_extract(operation_json, '$.phase')) = 'text'
-                         THEN json_extract(operation_json, '$.phase') END,
-                    COALESCE(json_extract(operation_json, '$.in_place') = 1, 0),
-                    json_extract(operation_json, '$.in_place_expected_store_id') IS NOT NULL
+                    CASE WHEN jsonb_typeof(mj_json(operation_json)->'phase') = 'string'
+                         THEN (mj_json(operation_json)->>'phase') END,
+                    mj_flag(operation_json,'in_place'),
+                    (mj_json(operation_json)->>'in_place_expected_store_id') IS NOT NULL
              FROM session_moves
-             WHERE session_id=?1 AND (?2 IS NULL OR operation_id=?2)`, sessionID, operationID).
+             WHERE session_id=$1 AND ($2::text IS NULL OR operation_id=$2)`, sessionID, operationID).
 			Scan(&selectedID, &phase, &inPlace, &fenced)
 		found := err == nil
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return struct{}{}, err
 		}
 		if found && phase != nil && core.CancellationIsRecordable(*phase, inPlace, fenced) {
-			if _, err := tx.Exec(`UPDATE session_moves SET operation_json=json_set(operation_json, '$.cancellation_requested', json('true'))
-                 WHERE session_id=?1 AND operation_id=?2`, sessionID, selectedID); err != nil {
+			if _, err := tx.Exec(`UPDATE session_moves SET operation_json=jsonb_set(mj_json(operation_json),'{cancellation_requested}','true')::text
+                 WHERE session_id=$1 AND operation_id=$2`, sessionID, selectedID); err != nil {
 				return struct{}{}, err
 			}
 		}
@@ -971,21 +971,21 @@ func MoveHasCloseRequest(sessionID, operationID string) (bool, error) {
 		return false, err
 	}
 	defer connection.Close()
-	var requested int64
-	err = connection.QueryRow(`SELECT COALESCE(close_requested_operation_id = ?2, 0)
-             FROM session_moves WHERE session_id = ?1 AND operation_id = ?2`, sessionID, operationID).Scan(&requested)
+	var requested bool
+	err = connection.QueryRow(`SELECT COALESCE(close_requested_operation_id = $2, false)
+             FROM session_moves WHERE session_id = $1 AND operation_id = $2`, sessionID, operationID).Scan(&requested)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return requested != 0, nil
+	return requested, nil
 }
 
 func ClearMoveCancellationForRetry(sessionID string) error {
 	_, err := submitDatabaseWrite("clear_move_cancellation_for_retry", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec("UPDATE session_moves SET operation_json=json_set(operation_json, '$.cancellation_requested', json('false')) WHERE session_id=?1", sessionID)
+		_, err := connection.Exec("UPDATE session_moves SET operation_json=jsonb_set(mj_json(operation_json),'{cancellation_requested}','false')::text WHERE session_id=$1", sessionID)
 		return struct{}{}, err
 	})
 	return err
@@ -999,7 +999,7 @@ func MovePendingWork(sessionID string) (bool, []core.MaterializedQueuedPrompt, e
 		return false, nil, err
 	}
 	defer connection.Close()
-	running, err := environmentOptionalString(connection, "SELECT execution_state FROM materialized_sessions WHERE session_id=?1", sessionID)
+	running, err := environmentOptionalString(connection, "SELECT execution_state FROM materialized_sessions WHERE session_id=$1", sessionID)
 	if err != nil {
 		return false, nil, err
 	}
@@ -1018,7 +1018,7 @@ func MoveSourceEnvironment(operationID string) (*EnvironmentRecord, error) {
 		return nil, err
 	}
 	defer connection.Close()
-	id, err := environmentOptionalString(connection, "SELECT source_environment_id FROM session_moves WHERE operation_id=?1", operationID)
+	id, err := environmentOptionalString(connection, "SELECT source_environment_id FROM session_moves WHERE operation_id=$1", operationID)
 	if err != nil {
 		return nil, err
 	}
@@ -1031,7 +1031,7 @@ func RetainedMoveEnvironment(operationID string) (*EnvironmentRecord, error) {
 		return nil, err
 	}
 	defer connection.Close()
-	id, err := environmentOptionalString(connection, "SELECT environment_id FROM retained_move_sources WHERE operation_id=?1", operationID)
+	id, err := environmentOptionalString(connection, "SELECT environment_id FROM retained_move_sources WHERE operation_id=$1", operationID)
 	if err != nil {
 		return nil, err
 	}
@@ -1043,9 +1043,9 @@ func RetainedMoveEnvironment(operationID string) (*EnvironmentRecord, error) {
 func RecordPendingRetiredLogin(sessionID string, authorization *core.PendingRetiredLogin) error {
 	auth := *authorization
 	_, err := submitDatabaseWrite("record_pending_retired_login", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec(`INSERT OR IGNORE INTO pending_retired_logins
+		_, err := connection.Exec(`INSERT INTO pending_retired_logins
              (session_id, operation_id, source_profile_id, harness_kind, store_id)
-             VALUES (?1, ?2, ?3, ?4, ?5)`,
+             VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`,
 			sessionID, auth.OperationID, auth.SourceProfileID, auth.HarnessKind.ID(), auth.StoreID)
 		return struct{}{}, err
 	})
@@ -1062,7 +1062,7 @@ func PendingRetiredLogins(sessionID string) ([]core.PendingRetiredLogin, error) 
 	defer connection.Close()
 	type row struct{ operationID, sourceProfileID, harness, storeID string }
 	rows, err := valuesQueryMap(connection, `SELECT operation_id, source_profile_id, harness_kind, store_id
-         FROM pending_retired_logins WHERE session_id=?1 ORDER BY operation_id`, []any{sessionID},
+         FROM pending_retired_logins WHERE session_id=$1 ORDER BY operation_id`, []any{sessionID},
 		func(rows *sql.Rows) (row, error) {
 			var value row
 			err := rows.Scan(&value.operationID, &value.sourceProfileID, &value.harness, &value.storeID)
@@ -1089,7 +1089,7 @@ func PendingRetiredLogins(sessionID string) ([]core.PendingRetiredLogin, error) 
 
 func ClearPendingRetiredLogin(sessionID, operationID string) error {
 	_, err := submitDatabaseWrite("clear_pending_retired_login", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec("DELETE FROM pending_retired_logins WHERE session_id=?1 AND operation_id=?2", sessionID, operationID)
+		_, err := connection.Exec("DELETE FROM pending_retired_logins WHERE session_id=$1 AND operation_id=$2", sessionID, operationID)
 		return struct{}{}, err
 	})
 	return err

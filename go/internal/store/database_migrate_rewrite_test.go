@@ -38,7 +38,7 @@ func assertRecordedTarget(t *testing.T, connection Queryer, id, expectedKind str
 		t.Fatalf("no target for %s", id)
 	}
 	var runtime core.TargetRuntimeSettings
-	schemaTestMust(t, json.Unmarshal([]byte(rewriteTestText(t, connection, "SELECT target_runtime_json FROM sessions WHERE session_id=?1", id)), &runtime))
+	schemaTestMust(t, json.Unmarshal([]byte(rewriteTestText(t, connection, "SELECT target_runtime_json FROM sessions WHERE session_id=$1", id)), &runtime))
 	if runtime.Kind != expectedKind {
 		t.Fatalf("runtime kind %q, want %q", runtime.Kind, expectedKind)
 	}
@@ -116,9 +116,9 @@ func rewriteSaveSourceSession(t *testing.T, path string, record core.SessionReco
 	here.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.ToSlash(bare.WorkerRoot))}
 	schemaTestSaveSession(t, path, here)
 	connection := schemaTestOpen(t, path)
-	schemaTestExec(t, connection, "UPDATE session_targets SET workspace=?2 WHERE session_id=?1 AND kind='local-bare'", record.ID, pathToBlob(bare.WorkerRoot))
-	schemaTestExec(t, connection, "UPDATE environment_workers SET workspace=?2 WHERE worker_session_id=?1 AND kind='local-bare'", record.ID, pathToBlob(bare.WorkerRoot))
-	rows, err := connection.Query("SELECT environment_id,placement_json FROM environments WHERE owner_session_id=?1", record.ID)
+	schemaTestExec(t, connection, "UPDATE session_targets SET workspace=$2 WHERE session_id=$1 AND kind='local-bare'", record.ID, pathToBlob(bare.WorkerRoot))
+	schemaTestExec(t, connection, "UPDATE environment_workers SET workspace=$2 WHERE worker_session_id=$1 AND kind='local-bare'", record.ID, pathToBlob(bare.WorkerRoot))
+	rows, err := connection.Query("SELECT environment_id,placement_json FROM environments WHERE owner_session_id=$1", record.ID)
 	schemaTestMust(t, err)
 	placements := map[string]EnvironmentPlacement{}
 	for rows.Next() {
@@ -132,7 +132,7 @@ func rewriteSaveSourceSession(t *testing.T, path string, record core.SessionReco
 	schemaTestMust(t, rows.Close())
 	for id, placement := range placements {
 		placement.Target = record.Target
-		schemaTestExec(t, connection, "UPDATE environments SET placement_json=?2 WHERE environment_id=?1", id, rewriteTestJSON(t, placement))
+		schemaTestExec(t, connection, "UPDATE environments SET placement_json=$2 WHERE environment_id=$1", id, rewriteTestJSON(t, placement))
 	}
 	schemaTestMust(t, connection.Close())
 }
@@ -177,7 +177,7 @@ func TestMigrationRewriteIsFencedAndRollsBackMissingManagedCheckpoint(t *testing
 	if kind := readKind(); kind != "local-bare" {
 		t.Fatal(kind)
 	}
-	schemaTestExec(t, connection, "INSERT INTO session_checkpoints(session_id,archive_path,sha256,created_at,event_frontier) VALUES ('one',?1,?2,'now',0)",
+	schemaTestExec(t, connection, "INSERT INTO session_checkpoints(session_id,archive_path,sha256,created_at,event_frontier) VALUES ('one',$1,$2,'now',0)",
 		pathToBlob("archive.hel.zip"), strings.Repeat("a", 64))
 	if _, err := ApplyStoreMigration(path, &spec); err == nil {
 		t.Fatal("a store missing its managed checkpoint was rewritten")
@@ -242,7 +242,7 @@ func TestMigrationRewriteIsIdempotentWhenRetriedAfterCommit(t *testing.T) {
 		defer connection.Close()
 		var rows []string
 		for _, query := range []string{
-			"SELECT kind||host||machine_id||hex(data_root) FROM session_targets",
+			"SELECT kind||host||machine_id||encode(data_root,'hex') FROM session_targets",
 			"SELECT target_template_id||coalesce(target_runtime_json,'') FROM sessions",
 			"SELECT session_id||memory_key FROM session_memory_keys",
 			"SELECT sequence||target_template_id FROM project_discovery_changes",
@@ -276,15 +276,6 @@ func TestMigrationRewriteIsIdempotentWhenRetriedAfterCommit(t *testing.T) {
 	if got := snapshot(); !slices.Equal(got, afterFirst) {
 		t.Fatalf("%q, then %q", afterFirst, got)
 	}
-	// Truncation alone is repeatable and leaves an empty WAL.
-	schemaTestMust(t, CheckpointTruncateFencedStore(path))
-	schemaTestMust(t, CheckpointTruncateFencedStore(path))
-	wal := filepath.Join(filepath.Dir(path), "mj.sqlite3-wal")
-	if info, err := os.Stat(wal); err == nil && info.Size() != 0 {
-		t.Fatalf("the WAL holds %d bytes", info.Size())
-	} else if err != nil && !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
 }
 
 func TestMigrationPreconditionsDistinguishResolvedAndPendingAmbiguousTemplates(t *testing.T) {
@@ -300,26 +291,23 @@ func TestMigrationPreconditionsDistinguishResolvedAndPendingAmbiguousTemplates(t
 	rewriteSaveSourceSession(t, path, legacySession)
 	connection := schemaTestOpen(t, path)
 	placement := EnvironmentPlacementFromSession(&record)
-	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('env','one','reclaimed',?1)", rewriteTestJSON(t, placement))
+	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('env','one','reclaimed',$1)", rewriteTestJSON(t, placement))
 	schemaTestExec(t, connection, "INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,resource_id,target_template_id) VALUES ('old','env','one','local-docker','old-container','local')")
 	op := moveTestOperation(&record)
 	op.SourceTarget = nil
 	op.DestinationTarget = nil
 	op.RecoverySession = nil
 	op.Phase = core.MovePhaseCompleted
-	schemaTestExec(t, connection, "INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES ('one','move-one',?1)", rewriteTestJSON(t, op))
+	schemaTestExec(t, connection, "INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES ('one','move-one',$1)", rewriteTestJSON(t, op))
 	var legacy map[string]any
 	schemaTestMust(t, json.Unmarshal([]byte(rewriteTestJSON(t, moveTestOperation(&legacySession))), &legacy))
 	legacy["operation_id"] = "legacy-move"
 	legacy["phase"] = "completed"
 	legacy["source_target"] = nil
 	legacy["selection"] = nil
-	schemaTestExec(t, connection, "INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES ('legacy','legacy-move',?1)", rewriteTestJSON(t, legacy))
-	result, err := connection.Exec("INSERT INTO project_discovery_changes(session_id,target_template_id) VALUES ('gone','local')")
-	schemaTestMust(t, err)
-	first, err := result.LastInsertId()
-	schemaTestMust(t, err)
-	schemaTestExec(t, connection, "UPDATE project_discovery_progress SET sequence=?1 WHERE singleton=1", first)
+	schemaTestExec(t, connection, "INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES ('legacy','legacy-move',$1)", rewriteTestJSON(t, legacy))
+	first := schemaTestInt(t, connection, "INSERT INTO project_discovery_changes(session_id,target_template_id) VALUES ('gone','local') RETURNING sequence")
+	schemaTestExec(t, connection, "UPDATE project_discovery_progress SET sequence=$1 WHERE singleton=1", first)
 	inspect := func() MigrationPreconditions {
 		t.Helper()
 		result, err := InspectMigrationPreconditions(connection, spec.OldDataRoot)
@@ -335,7 +323,7 @@ func TestMigrationPreconditionsDistinguishResolvedAndPendingAmbiguousTemplates(t
 	}
 	schemaTestMust(t, setStoreFence(connection, &spec.ExpectedFence))
 	op.Phase = core.MovePhaseFailed
-	schemaTestExec(t, connection, "UPDATE session_moves SET operation_json=?1 WHERE session_id='one'", rewriteTestJSON(t, op))
+	schemaTestExec(t, connection, "UPDATE session_moves SET operation_json=$1 WHERE session_id='one'", rewriteTestJSON(t, op))
 	if blockers := inspect().Blockers; !slices.ContainsFunc(blockers, func(blocker string) bool {
 		return strings.Contains(blocker, "Move move-one") && strings.Contains(blocker, "ambiguous")
 	}) {
@@ -348,11 +336,8 @@ func TestMigrationPreconditionsDistinguishResolvedAndPendingAmbiguousTemplates(t
 		t.Fatal(kind)
 	}
 	op.Phase = core.MovePhaseCompleted
-	schemaTestExec(t, connection, "UPDATE session_moves SET operation_json=?1 WHERE session_id='one'", rewriteTestJSON(t, op))
-	result, err = connection.Exec("INSERT INTO project_discovery_changes(session_id,target_template_id) VALUES ('gone-again','local')")
-	schemaTestMust(t, err)
-	second, err := result.LastInsertId()
-	schemaTestMust(t, err)
+	schemaTestExec(t, connection, "UPDATE session_moves SET operation_json=$1 WHERE session_id='one'", rewriteTestJSON(t, op))
+	second := schemaTestInt(t, connection, "INSERT INTO project_discovery_changes(session_id,target_template_id) VALUES ('gone-again','local') RETURNING sequence")
 	pendingBlocked := func() bool {
 		return slices.ContainsFunc(inspect().Blockers, func(blocker string) bool {
 			return strings.Contains(blocker, fmt.Sprintf("change %d", second)) && strings.Contains(blocker, "ambiguous")
@@ -361,17 +346,17 @@ func TestMigrationPreconditionsDistinguishResolvedAndPendingAmbiguousTemplates(t
 	if !pendingBlocked() {
 		t.Fatal("an unprocessed change with an ambiguous template is not blocked")
 	}
-	schemaTestExec(t, connection, "UPDATE project_discovery_progress SET sequence=?1 WHERE singleton=1", second)
-	schemaTestExec(t, connection, "INSERT INTO project_discovery_failures(sequence,error) VALUES (?1,'retry')", second)
+	schemaTestExec(t, connection, "UPDATE project_discovery_progress SET sequence=$1 WHERE singleton=1", second)
+	schemaTestExec(t, connection, "INSERT INTO project_discovery_failures(sequence,error) VALUES ($1,'retry')", second)
 	if !pendingBlocked() {
 		t.Fatal("a failed change with an ambiguous template is not blocked")
 	}
-	schemaTestExec(t, connection, "DELETE FROM project_discovery_failures WHERE sequence=?1", second)
+	schemaTestExec(t, connection, "DELETE FROM project_discovery_failures WHERE sequence=$1", second)
 	if blockers := inspect().Blockers; len(blockers) != 0 {
 		t.Fatalf("%q", blockers)
 	}
 	schemaTestMust(t, connection.Close())
-	_, err = ApplyStoreMigration(path, &spec)
+	_, err := ApplyStoreMigration(path, &spec)
 	schemaTestMust(t, err)
 	connection = schemaTestOpen(t, path)
 	var rewritten core.MoveOperation
@@ -417,22 +402,18 @@ func TestMigrationRewriteDiscoveryPreservesHistoricalKindsAndRefusesAmbiguity(t 
 	other.Target = rewriteTestLocalBare(&spec, "other")
 	rewriteSaveSourceSession(t, path, other)
 	connection := schemaTestOpen(t, path)
-	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('old-env','other','reclaimed',?1)", rewriteTestJSON(t, EnvironmentPlacementFromSession(&other)))
+	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('old-env','other','reclaimed',$1)", rewriteTestJSON(t, EnvironmentPlacementFromSession(&other)))
 	schemaTestExec(t, connection, "INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,resource_id,target_template_id) VALUES ('old-lease','old-env','other','local-docker','old','local')")
 	schemaTestExec(t, connection, "DELETE FROM project_discovery_changes")
 	insertChange := func(session, template string) int64 {
 		t.Helper()
-		result, err := connection.Exec("INSERT INTO project_discovery_changes(session_id,target_template_id) VALUES (?1,?2)", session, template)
-		schemaTestMust(t, err)
-		id, err := result.LastInsertId()
-		schemaTestMust(t, err)
-		return id
+		return schemaTestInt(t, connection, "INSERT INTO project_discovery_changes(session_id,target_template_id) VALUES ($1,$2) RETURNING sequence", session, template)
 	}
 	var progress int64
 	for _, template := range []string{"localhost", "podman", "remote-ssh", "local"} {
 		progress = insertChange("one", template)
 	}
-	schemaTestExec(t, connection, "UPDATE project_discovery_progress SET sequence=?1 WHERE singleton=1", progress)
+	schemaTestExec(t, connection, "UPDATE project_discovery_progress SET sequence=$1 WHERE singleton=1", progress)
 	for _, template := range []string{"localhost", "podman", "remote-ssh"} {
 		insertChange("one", template)
 	}
@@ -453,7 +434,7 @@ func TestMigrationRewriteDiscoveryPreservesHistoricalKindsAndRefusesAmbiguity(t 
 	if _, err := ApplyStoreMigration(path, &spec); err == nil || !strings.Contains(err.Error(), "ambiguous") {
 		t.Fatalf("%v", err)
 	}
-	schemaTestExec(t, connection, "DELETE FROM project_discovery_changes WHERE sequence=?1", bad)
+	schemaTestExec(t, connection, "DELETE FROM project_discovery_changes WHERE sequence=$1", bad)
 	if blockers := inspect(); len(blockers) != 0 {
 		t.Fatalf("%q", blockers)
 	}
@@ -505,7 +486,7 @@ func TestMigrationRewritePreservesMixedRemoteDiscoveryHistory(t *testing.T) {
 			State:      core.PreparedDestinationStateLaunchPending{},
 		},
 	}
-	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('prepared-env','local','reclaimed',?1)", rewriteTestJSON(t, preparedPlacement))
+	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('prepared-env','local','reclaimed',$1)", rewriteTestJSON(t, preparedPlacement))
 	remoteIDs := func() map[string]struct{} {
 		t.Helper()
 		inventory, err := InspectMigrationInventory(connection)
@@ -515,18 +496,14 @@ func TestMigrationRewritePreservesMixedRemoteDiscoveryHistory(t *testing.T) {
 	if _, ok := remoteIDs()["prepared-remote"]; !ok {
 		t.Fatalf("%v", remoteIDs())
 	}
-	schemaTestExec(t, connection, "INSERT INTO retained_move_sources(operation_id,session_id,source_json,exclusions_json,created_at) VALUES ('old','remote',?1,'[]','now')", rewriteTestJSON(t, remote))
+	schemaTestExec(t, connection, "INSERT INTO retained_move_sources(operation_id,session_id,source_json,exclusions_json,created_at) VALUES ('old','remote',$1,'[]','now')", rewriteTestJSON(t, remote))
 	schemaTestExec(t, connection, "DELETE FROM project_discovery_changes")
 	insertChange := func(session string) int64 {
 		t.Helper()
-		result, err := connection.Exec("INSERT INTO project_discovery_changes(session_id,target_template_id) VALUES (?1,'mixed-ssh')", session)
-		schemaTestMust(t, err)
-		id, err := result.LastInsertId()
-		schemaTestMust(t, err)
-		return id
+		return schemaTestInt(t, connection, "INSERT INTO project_discovery_changes(session_id,target_template_id) VALUES ($1,'mixed-ssh') RETURNING sequence", session)
 	}
 	processed := insertChange("deleted")
-	schemaTestExec(t, connection, "UPDATE project_discovery_progress SET sequence=?1 WHERE singleton=1", processed)
+	schemaTestExec(t, connection, "UPDATE project_discovery_progress SET sequence=$1 WHERE singleton=1", processed)
 	pending := insertChange("deleted")
 	inspect := func() []string {
 		t.Helper()
@@ -546,7 +523,7 @@ func TestMigrationRewritePreservesMixedRemoteDiscoveryHistory(t *testing.T) {
 	if _, err := ApplyStoreMigration(path, &spec); err == nil || !strings.Contains(err.Error(), "ambiguous") {
 		t.Fatalf("%v", err)
 	}
-	schemaTestExec(t, connection, "DELETE FROM project_discovery_changes WHERE sequence=?1", pending)
+	schemaTestExec(t, connection, "DELETE FROM project_discovery_changes WHERE sequence=$1", pending)
 	op := moveTestOperation(&local)
 	op.Phase = core.MovePhaseFailed
 	op.SourceTarget = nil
@@ -554,14 +531,14 @@ func TestMigrationRewritePreservesMixedRemoteDiscoveryHistory(t *testing.T) {
 	op.PreparedDestination = nil
 	op.RecoverySession = nil
 	op.Selection.TargetTemplateID = nil
-	schemaTestExec(t, connection, "INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES ('local','move-mixed',?1)", rewriteTestJSON(t, op))
+	schemaTestExec(t, connection, "INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES ('local','move-mixed',$1)", rewriteTestJSON(t, op))
 	if blockers := inspect(); !slices.ContainsFunc(blockers, func(blocker string) bool {
 		return strings.Contains(blocker, "move-mixed") && strings.Contains(blocker, "ambiguous")
 	}) {
 		t.Fatalf("%q", blockers)
 	}
 	op.Phase = core.MovePhaseCompleted
-	schemaTestExec(t, connection, "UPDATE session_moves SET operation_json=?1 WHERE session_id='local'", rewriteTestJSON(t, op))
+	schemaTestExec(t, connection, "UPDATE session_moves SET operation_json=$1 WHERE session_id='local'", rewriteTestJSON(t, op))
 	schemaTestExec(t, connection, "INSERT INTO project_discovery_changes(session_id,target_template_id) VALUES ('remote','mixed-ssh'),('local','mixed-ssh')")
 	if blockers := inspect(); len(blockers) != 0 {
 		t.Fatalf("%q", blockers)
@@ -645,26 +622,26 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	}) {
 		t.Fatalf("%+v", inventory.UnidentifiedPlacements)
 	}
-	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('podman-env','podman','reclaimed',?1)", rewriteTestJSON(t, EnvironmentPlacementFromSession(&podman)))
+	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('podman-env','podman','reclaimed',$1)", rewriteTestJSON(t, EnvironmentPlacementFromSession(&podman)))
 	schemaTestExec(t, connection, "INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,resource_id,target_template_id,runtime_json) VALUES ('podman-lease','podman-env','podman','local-podman','podman-old','podman',NULL)")
 	placement := EnvironmentPlacementFromSession(&record)
-	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('env','one','active',?1)", rewriteTestJSON(t, placement))
-	schemaTestExec(t, connection, "INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,workspace,target_template_id,runtime_json) VALUES ('lease','env','one','local-bare',?1,'local',?2)",
+	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('env','one','active',$1)", rewriteTestJSON(t, placement))
+	schemaTestExec(t, connection, "INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,workspace,target_template_id,runtime_json) VALUES ('lease','env','one','local-bare',$1,'local',$2)",
 		pathToBlob(core.DataLayoutAt(spec.OldDataRoot).WorkerRoot("one")), rewriteTestJSON(t, record.TargetRuntime))
 	historicalRuntime := *record.TargetRuntime
 	historicalRuntime.Kind = "local-docker"
-	schemaTestExec(t, connection, "INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,resource_id,target_template_id,runtime_json) VALUES ('historical','env','one','local-docker','container-old','local',?1)", rewriteTestJSON(t, historicalRuntime))
+	schemaTestExec(t, connection, "INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,resource_id,target_template_id,runtime_json) VALUES ('historical','env','one','local-docker','container-old','local',$1)", rewriteTestJSON(t, historicalRuntime))
 	reclaimedPlacement := placement
 	reclaimedPlacement.Runtime = nil
-	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('reclaimed','one','reclaimed',?1)", rewriteTestJSON(t, reclaimedPlacement))
-	schemaTestExec(t, connection, "INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,workspace,target_template_id,runtime_json) VALUES ('reclaimed-lease','reclaimed','one','local-bare',?1,'local',NULL)",
+	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('reclaimed','one','reclaimed',$1)", rewriteTestJSON(t, reclaimedPlacement))
+	schemaTestExec(t, connection, "INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,workspace,target_template_id,runtime_json) VALUES ('reclaimed-lease','reclaimed','one','local-bare',$1,'local',NULL)",
 		pathToBlob(core.DataLayoutAt(spec.OldDataRoot).WorkerRoot("one")))
 	schemaTestExec(t, connection, "UPDATE environments SET target_lease_id='reclaimed-lease' WHERE environment_id='reclaimed'")
 	remotePlacement := EnvironmentPlacementFromSession(&remote)
 	remotePlacementRuntime := *remote.TargetRuntime
 	remotePlacement.Runtime = &remotePlacementRuntime
-	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('remote-env','remote','active',?1)", rewriteTestJSON(t, remotePlacement))
-	schemaTestExec(t, connection, "INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,host,workspace,target_template_id,runtime_json) VALUES ('remote-lease','remote-env','remote','ssh-bare','destination-b',?1,'remote-b',?2)",
+	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('remote-env','remote','active',$1)", rewriteTestJSON(t, remotePlacement))
+	schemaTestExec(t, connection, "INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,host,workspace,target_template_id,runtime_json) VALUES ('remote-lease','remote-env','remote','ssh-bare','destination-b',$1,'remote-b',$2)",
 		pathToBlob("/home/b/work/remote"), rewriteTestJSON(t, remote.TargetRuntime))
 	schemaTestExec(t, connection, "UPDATE environments SET target_lease_id='remote-lease' WHERE environment_id='remote-env'")
 	schemaTestExec(t, connection, "UPDATE environments SET target_lease_id='lease' WHERE environment_id='env'")
@@ -692,7 +669,7 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 		Mailbox:           nil,
 		UncertainSteering: nil,
 	}
-	schemaTestExec(t, connection, "INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES ('one','move-one',?1)", rewriteTestJSON(t, op))
+	schemaTestExec(t, connection, "INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES ('one','move-one',$1)", rewriteTestJSON(t, op))
 	var legacyOp map[string]any
 	schemaTestMust(t, json.Unmarshal([]byte(rewriteTestJSON(t, moveTestOperation(&legacySession))), &legacyOp))
 	legacyOp["operation_id"] = "legacy-move"
@@ -703,17 +680,17 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	if decoded.Legacy == nil {
 		t.Fatal("the edited intent does not decode as a legacy Move")
 	}
-	schemaTestExec(t, connection, "INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES ('legacy','legacy-move',?1)", rewriteTestJSON(t, legacyOp))
-	schemaTestExec(t, connection, "INSERT INTO worker_restart_intents(session_id,operation_id,target_json,desired_build,phase) VALUES ('one','restart',?1,'build','prepared')", rewriteTestJSON(t, record.Target))
-	schemaTestExec(t, connection, `INSERT INTO retained_move_sources(operation_id,session_id,source_json,exclusions_json,created_at) VALUES ('retained','one',?1,'["cache"]','now')`, rewriteTestJSON(t, record))
+	schemaTestExec(t, connection, "INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES ('legacy','legacy-move',$1)", rewriteTestJSON(t, legacyOp))
+	schemaTestExec(t, connection, "INSERT INTO worker_restart_intents(session_id,operation_id,target_json,desired_build,phase) VALUES ('one','restart',$1,'build','prepared')", rewriteTestJSON(t, record.Target))
+	schemaTestExec(t, connection, `INSERT INTO retained_move_sources(operation_id,session_id,source_json,exclusions_json,created_at) VALUES ('retained','one',$1,'["cache"]','now')`, rewriteTestJSON(t, record))
 	oldKey := filepath.Join(spec.OldHome, ".ssh/cache-key")
 	ssh := core.SshTarget{Destination: "ec2", SSHArgs: []string{"-i", oldKey}}
-	schemaTestExec(t, connection, "INSERT INTO host_snapshot_cache(session_id,host,sha256,path,written_at) VALUES ('one','local','a','/a','now'),('one',?1,'b','/b','now')", "ssh:"+rewriteTestJSON(t, ssh))
+	schemaTestExec(t, connection, "INSERT INTO host_snapshot_cache(session_id,host,sha256,path,written_at) VALUES ('one','local','a','/a','now'),('one',$1,'b','/b','now')", "ssh:"+rewriteTestJSON(t, ssh))
 	schemaTestExec(t, connection, "INSERT INTO host_container_sizes(host,cpus,memory_bytes) VALUES ('local',1,1),('source',2,2)")
-	schemaTestExec(t, connection, "INSERT INTO mount_history(host,source,ordinal) VALUES ('local',X'2F61',0),('source',X'2F62',0),('project:local',X'2F63',0)")
-	schemaTestExec(t, connection, "INSERT INTO project_locations(host,directory,checkout_root,repository_root,identity_json,seen_at) VALUES ('local',X'2F61',X'2F61',X'2F61','{}','old'),('source',X'2F61',X'2F61',X'2F61','{}','existing')")
-	schemaTestExec(t, connection, "INSERT INTO project_seed_homes(harness,home) VALUES ('codex',?1)", pathToBlob(filepath.Join(spec.OldHome, ".codex")))
-	schemaTestExec(t, connection, "INSERT INTO project_seed_failures(harness,home,directory,error,source_file) VALUES ('codex',?1,X'2F61','error',0)", pathToBlob(filepath.Join(spec.OldHome, ".codex")))
+	schemaTestExec(t, connection, "INSERT INTO mount_history(host,source,ordinal) VALUES ('local','\\x2F61',0),('source','\\x2F62',0),('project:local','\\x2F63',0)")
+	schemaTestExec(t, connection, "INSERT INTO project_locations(host,directory,checkout_root,repository_root,identity_json,seen_at) VALUES ('local','\\x2F61','\\x2F61','\\x2F61','{}','old'),('source','\\x2F61','\\x2F61','\\x2F61','{}','existing')")
+	schemaTestExec(t, connection, "INSERT INTO project_seed_homes(harness,home) VALUES ('codex',$1)", pathToBlob(filepath.Join(spec.OldHome, ".codex")))
+	schemaTestExec(t, connection, "INSERT INTO project_seed_failures(harness,home,directory,error,source_file) VALUES ('codex',$1,'\\x2F61','error',0)", pathToBlob(filepath.Join(spec.OldHome, ".codex")))
 	schemaTestExec(t, connection, "INSERT INTO detached_drafts(draft_id,workspace_id,session_id,source,owner_pid,saved_at,text,revision) VALUES ('draft','default','one','terminal',123,'now','draft',1)")
 	inventory, err = InspectMigrationInventory(connection)
 	schemaTestMust(t, err)

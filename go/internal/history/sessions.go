@@ -42,9 +42,13 @@ func (h sessionHeader) object() object {
 }
 
 const sessionColumns = `s.session_id,coalesce(l.session_title_override,l.acp_session_title,nullif(trim(l.title),''),s.title),
-coalesce(CAST(l.project_directory AS TEXT),nullif(s.project,''),c.bundle_id,''),
+coalesce(mj_path(l.project_directory),nullif(s.project,''),c.bundle_id,''),
 coalesce(l.harness_kind,s.harness),coalesce(l.last_profile,s.profile),s.started_at_ms,s.ended_at_ms,s.archived_at_ms IS NOT NULL`
 const sessionTables = ` FROM history_sessions s LEFT JOIN sessions l USING(session_id) LEFT JOIN session_contexts c USING(session_id)`
+
+// folded is a parameter in the form lower() gives a column: both fold ASCII
+// letters only.
+const folded = `lower(? COLLATE "C")`
 const sessionExists = "EXISTS(SELECT 1 FROM history_messages m WHERE m.session_id=s.session_id)"
 
 func (r reader) header(id string) (object, error) {
@@ -65,7 +69,7 @@ func (r reader) listSessions(q core.HistoryQueryListSessions) (object, error) {
 		return nil, err
 	}
 	if q.Harness != nil {
-		f.add("coalesce(l.harness_kind,s.harness)=? COLLATE NOCASE", *q.Harness)
+		f.add("lower(coalesce(l.harness_kind,s.harness))="+folded, *q.Harness)
 	}
 	if q.Archived != nil {
 		f.add("(s.archived_at_ms IS NOT NULL)=?", *q.Archived)
@@ -96,29 +100,41 @@ func (r reader) listSessions(q core.HistoryQueryListSessions) (object, error) {
 		return nil, err
 	}
 	defer rows.Close()
+	type listed struct {
+		header sessionHeader
+		at     position
+	}
+	var page []listed
+	for rows.Next() {
+		var l listed
+		if err := rows.Scan(append(l.header.fields(), &l.at.Time)...); err != nil {
+			return nil, err
+		}
+		l.at.ID = l.header.ID
+		page = append(page, l)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	out := []object{}
 	result := object{}
 	if len(f.unresolved) > 0 {
 		result["unresolved_sessions"] = f.unresolved
 	}
-	for rows.Next() {
+	for _, l := range page {
 		if uint64(len(out)) == q.Limit {
 			result["next_cursor"] = encode(pos)
 			break
 		}
-		var h sessionHeader
-		if err := rows.Scan(append(h.fields(), &pos.Time)...); err != nil {
-			return nil, err
-		}
-		pos.ID = h.ID
-		row := h.object()
-		if err := r.counts(row, h.ID, q.IncludeUsage); err != nil {
+		pos = l.at
+		row := l.header.object()
+		if err := r.counts(row, l.header.ID, q.IncludeUsage); err != nil {
 			return nil, err
 		}
 		out = append(out, row)
 	}
 	result["sessions"] = out
-	return result, rows.Err()
+	return result, nil
 }
 
 func historyRole(role string, action bool) string {
@@ -132,7 +148,7 @@ func historyRole(role string, action bool) string {
 }
 
 func (r reader) counts(row object, id string, usage bool) error {
-	rows, err := r.db.Query(`SELECT m.role,a.message_id IS NOT NULL,count(*),coalesce(sum(a.is_error),0)
+	rows, err := r.db.Query(`SELECT m.role,a.message_id IS NOT NULL,count(*),coalesce(sum(a.is_error),0)::bigint
  FROM history_messages m LEFT JOIN history_actions a ON a.message_id=m.id WHERE m.session_id=? GROUP BY m.role,a.message_id IS NOT NULL`, id)
 	if err != nil {
 		return err
@@ -156,7 +172,7 @@ func (r reader) counts(row object, id string, usage bool) error {
 	}
 	row["message_counts"], row["action_count"], row["failed_actions"] = counts, counts["tool"], failed
 	if usage {
-		tree, err := store.UsageTreeIn(r.ctx, r.db, id, r.pricing)
+		tree, err := store.UsageTreeIn(r.ctx, r.db.Queryer, id, r.pricing)
 		if err != nil {
 			return err
 		}

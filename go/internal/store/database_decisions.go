@@ -3,12 +3,11 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"os"
 	"strings"
 	"sync/atomic"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // decisionCardsWriteRevision moves every time a decision write commits, so a
@@ -60,7 +59,7 @@ func (e DecisionConflictError) Error() string { return "decision response confli
 func readDecision(q Queryer, session, id string) (core.DecisionCard, error) {
 	var c core.DecisionCard
 	var opts, ev, qa string
-	err := q.QueryRow(`SELECT decision_id,session_id,status,created_at_ms,resolved_at_ms,response_kind,chosen_option_id,response_note,headline,recommendation,summary,options_json,evidence_json,context_qa_json,kind,COALESCE(review_root,''),COALESCE(review_round,0),COALESCE(review_id,'') FROM decision_cards WHERE session_id=?1 AND decision_id=?2`, session, id).Scan(&c.DecisionID, &c.SessionID, &c.Status, &c.CreatedAtMs, &c.ResolvedAtMs, &c.ResponseKind, &c.ChosenOptionID, &c.ResponseNote, &c.Headline, &c.Recommendation, &c.Summary, &opts, &ev, &qa, &c.Kind, &c.ReviewRoot, &c.ReviewRound, &c.ReviewID)
+	err := q.QueryRow(`SELECT decision_id,session_id,status,created_at_ms,resolved_at_ms,response_kind,chosen_option_id,response_note,headline,recommendation,summary,options_json,evidence_json,context_qa_json,kind,COALESCE(review_root,''),COALESCE(review_round,0),COALESCE(review_id,'') FROM decision_cards WHERE session_id=$1 AND decision_id=$2`, session, id).Scan(&c.DecisionID, &c.SessionID, &c.Status, &c.CreatedAtMs, &c.ResolvedAtMs, &c.ResponseKind, &c.ChosenOptionID, &c.ResponseNote, &c.Headline, &c.Recommendation, &c.Summary, &opts, &ev, &qa, &c.Kind, &c.ReviewRoot, &c.ReviewRound, &c.ReviewID)
 	if err != nil {
 		return c, err
 	}
@@ -74,7 +73,7 @@ func readDecision(q Queryer, session, id string) (core.DecisionCard, error) {
 		return c, err
 	}
 	c.UpdatedAtMs = c.CreatedAtMs
-	rows, err := q.Query(`SELECT created_at_ms,evidence_json,context_qa_json,COALESCE(user_question,'') FROM decision_card_appends WHERE decision_id=?1 ORDER BY append_seq ASC`, id)
+	rows, err := q.Query(`SELECT created_at_ms,evidence_json,context_qa_json,COALESCE(user_question,'') FROM decision_card_appends WHERE decision_id=$1 ORDER BY append_seq ASC`, id)
 	if err != nil {
 		return c, err
 	}
@@ -112,7 +111,7 @@ func encode(v any) (string, error) {
 }
 func decisionTx[T any](conn *Connection, f func(*Transaction) (T, error)) (T, error) {
 	var zero T
-	tx, err := conn.BeginWith(TransactionImmediate)
+	tx, err := conn.Begin()
 	if err != nil {
 		return zero, err
 	}
@@ -158,7 +157,7 @@ func proposeDecisionWithGate(conn *Connection, in ProposeDecisionInput, root str
 		}
 		id := "dec_" + in.RequestID
 		var owner string
-		err = tx.QueryRow("SELECT session_id FROM decision_cards WHERE decision_id=?1", id).Scan(&owner)
+		err = tx.QueryRow("SELECT session_id FROM decision_cards WHERE decision_id=$1", id).Scan(&owner)
 		if err == nil {
 			if owner != in.SessionID {
 				return out, fmt.Errorf("decision belongs to another session")
@@ -169,7 +168,7 @@ func proposeDecisionWithGate(conn *Connection, in ProposeDecisionInput, root str
 			}
 		} else if err == sql.ErrNoRows {
 			var exists, child bool
-			if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1), EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=?1)", in.SessionID).Scan(&exists, &child); err != nil {
+			if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=$1), EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=$1)", in.SessionID).Scan(&exists, &child); err != nil {
 				return out, err
 			}
 			if !exists || child {
@@ -223,7 +222,7 @@ func proposeDecisionWithGate(conn *Connection, in ProposeDecisionInput, root str
 			if checkin {
 				reviewRoot, reviewRound = root, round
 			}
-			_, err = tx.Exec(`INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,change_seq,created_seq,headline,recommendation,summary,options_json,evidence_json,context_qa_json,proposed_away_period,kind,review_root,review_round,review_id) VALUES (?1,?2,'open',?3,?11,?11,?4,?5,?6,?7,?8,?9,?10,?14,?12,?13,NULLIF(?15,''))`, id, in.SessionID, now, p.Headline, p.Recommendation, p.Summary, opts, ev, qa, proposedAwayPeriod, seq, reviewRoot, reviewRound, out.Card.Kind, out.Card.ReviewID)
+			_, err = tx.Exec(`INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,change_seq,created_seq,headline,recommendation,summary,options_json,evidence_json,context_qa_json,proposed_away_period,kind,review_root,review_round,review_id) VALUES ($1,$2,'open',$3,$11,$11,$4,$5,$6,$7,$8,$9,$10,$14,$12,$13,NULLIF($15,''))`, id, in.SessionID, now, p.Headline, p.Recommendation, p.Summary, opts, ev, qa, proposedAwayPeriod, seq, reviewRoot, reviewRound, out.Card.Kind, out.Card.ReviewID)
 			if err != nil {
 				return out, err
 			}
@@ -265,7 +264,7 @@ func askDecisionQuestionWith(conn *Connection, in AskDecisionQuestionInput) (Ask
 		}
 		id = "ask:" + id
 		var previous string
-		err = tx.QueryRow(`SELECT COALESCE(user_question,'') FROM decision_card_appends WHERE decision_id=? AND request_id=?`, c.DecisionID, id).Scan(&previous)
+		err = tx.QueryRow(`SELECT COALESCE(user_question,'') FROM decision_card_appends WHERE decision_id=$1 AND request_id=$2`, c.DecisionID, id).Scan(&previous)
 		if err == nil {
 			if previous != question {
 				return out, DecisionConflictError{c}
@@ -297,7 +296,7 @@ func askDecisionQuestionWith(conn *Connection, in AskDecisionQuestionInput) (Ask
 		c.UserQuestions = append(c.UserQuestions, core.DecisionUserQuestion{Question: question, AskedAtMs: now})
 		c.UpdatedAtMs = max(c.UpdatedAtMs, now)
 		result, err := tx.Exec(`INSERT INTO decision_card_appends(decision_id,request_id,session_id,created_at_ms,append_seq,evidence_json,context_qa_json,user_question)
- VALUES(?,?,?,?,?,'[]','[]',?)`, c.DecisionID, id, c.SessionID, now, seq, question)
+ VALUES($1,$2,$3,$4,$5,'[]','[]',$6)`, c.DecisionID, id, c.SessionID, now, seq, question)
 		if err != nil {
 			return out, err
 		}
@@ -325,7 +324,7 @@ func askDecisionQuestionWith(conn *Connection, in AskDecisionQuestionInput) (Ask
 
 func nextDecisionAppendSeq(tx *Transaction, id string) (int64, error) {
 	var seq int64
-	err := tx.QueryRow("SELECT COALESCE(MAX(append_seq), 0) + 1 FROM decision_card_appends WHERE decision_id=?1", id).Scan(&seq)
+	err := tx.QueryRow("SELECT COALESCE(MAX(append_seq), 0) + 1 FROM decision_card_appends WHERE decision_id=$1", id).Scan(&seq)
 	return seq, err
 }
 
@@ -342,7 +341,7 @@ func appendDecisionContextWith(conn *Connection, in AppendDecisionContextInput) 
 			return c, err
 		}
 		var exists bool
-		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM decision_card_appends WHERE decision_id=?1 AND request_id=?2)", in.DecisionID, in.RequestID).Scan(&exists); err != nil || exists {
+		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM decision_card_appends WHERE decision_id=$1 AND request_id=$2)", in.DecisionID, in.RequestID).Scan(&exists); err != nil || exists {
 			return c, err
 		}
 		if c.Status != core.DecisionCardStatusOpen {
@@ -371,7 +370,7 @@ func appendDecisionContextWith(conn *Connection, in AppendDecisionContextInput) 
 		if err != nil {
 			return c, err
 		}
-		inserted, err := tx.Exec(`INSERT INTO decision_card_appends(decision_id,request_id,session_id,created_at_ms,append_seq,evidence_json,context_qa_json) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(decision_id,request_id) DO NOTHING`, in.DecisionID, in.RequestID, in.SessionID, now, nextSeq, ev, qa)
+		inserted, err := tx.Exec(`INSERT INTO decision_card_appends(decision_id,request_id,session_id,created_at_ms,append_seq,evidence_json,context_qa_json) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(decision_id,request_id) DO NOTHING`, in.DecisionID, in.RequestID, in.SessionID, now, nextSeq, ev, qa)
 		if err != nil {
 			return c, err
 		}
@@ -410,7 +409,7 @@ func withdrawDecisionWith(conn *Connection, session, id string) (WithdrawDecisio
 			if err != nil {
 				return out, err
 			}
-			_, err = tx.Exec("UPDATE decision_cards SET status='withdrawn',resolved_at_ms=?1,change_seq=?3 WHERE decision_id=?2", now, id, seq)
+			_, err = tx.Exec("UPDATE decision_cards SET status='withdrawn',resolved_at_ms=$1,change_seq=$3 WHERE decision_id=$2", now, id, seq)
 			if err != nil {
 				return out, err
 			}
@@ -446,7 +445,7 @@ func withdrawReviewCheckinDecisionWith(conn *Connection, sessionID, decisionID s
 			if err != nil {
 				return WithdrawDecisionOutcome{}, err
 			}
-			if _, err = tx.Exec("UPDATE decision_cards SET status='withdrawn',resolved_at_ms=?1,change_seq=?2 WHERE decision_id=?3", now, seq, decisionID); err != nil {
+			if _, err = tx.Exec("UPDATE decision_cards SET status='withdrawn',resolved_at_ms=$1,change_seq=$2 WHERE decision_id=$3", now, seq, decisionID); err != nil {
 				return WithdrawDecisionOutcome{}, err
 			}
 			if state != nil {
@@ -473,7 +472,7 @@ func respondDecisionWith(conn *Connection, in RespondDecisionInput) (RespondDeci
 
 func checkDecisionRecipient(tx *Transaction, c core.DecisionCard) error {
 	var archived bool
-	if err := tx.QueryRow("SELECT archived FROM sessions WHERE session_id=?1", c.SessionID).Scan(&archived); err != nil {
+	if err := tx.QueryRow("SELECT archived FROM sessions WHERE session_id=$1", c.SessionID).Scan(&archived); err != nil {
 		return err
 	}
 	if archived {
@@ -513,7 +512,7 @@ func respondDecisionInTx(tx *Transaction, in RespondDecisionInput) (RespondDecis
 	if err != nil {
 		return out, err
 	}
-	_, err = tx.Exec("UPDATE decision_cards SET status='answered',response_kind=?1,chosen_option_id=?2,response_note=?3,resolved_at_ms=?4,change_seq=?6 WHERE decision_id=?5", in.Kind, in.OptionID, in.Note, now, in.DecisionID, seq)
+	_, err = tx.Exec("UPDATE decision_cards SET status='answered',response_kind=$1,chosen_option_id=$2,response_note=$3,resolved_at_ms=$4,change_seq=$6 WHERE decision_id=$5", in.Kind, in.OptionID, in.Note, now, in.DecisionID, seq)
 	if err != nil {
 		return out, err
 	}
@@ -581,23 +580,19 @@ func stampDecisionChange(tx *Transaction, decisionID string) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec("UPDATE decision_cards SET change_seq=?1 WHERE decision_id=?2", seq, decisionID)
+	_, err = tx.Exec("UPDATE decision_cards SET change_seq=$1 WHERE decision_id=$2", seq, decisionID)
 	return err
 }
 
 // LoadOpenDecisionCards is the open cards shown now: those of the sessions
 // whose cards are shown, suspended while the session is stopped.
 func LoadOpenDecisionCards() ([]VisibleDecisionCard, error) {
-	path := DatabasePath()
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	conn, err := openReader(path)
+	conn, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
-	tx, err := conn.BeginWith(TransactionDeferred)
+	tx, err := conn.BeginSnapshot()
 	if err != nil {
 		return nil, err
 	}
@@ -624,16 +619,12 @@ func decisionChangeSeq(q Queryer) (int64, error) {
 // reader's to decide from its own record of the session, so that the two are
 // never read at different times.
 func LoadRawOpenDecisionCardsSnapshot() ([]core.DecisionCard, int64, error) {
-	path := DatabasePath()
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return nil, 0, nil
-	}
-	conn, err := openReader(path)
+	conn, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, 0, err
 	}
 	defer conn.Close()
-	tx, err := conn.BeginWith(TransactionDeferred)
+	tx, err := conn.BeginSnapshot()
 	if err != nil {
 		return nil, 0, err
 	}
@@ -699,16 +690,12 @@ type RawDecisionCardDelta struct {
 // LoadRawDecisionCardDelta reads, at one snapshot of the cards alone, the
 // cards written after afterSeq.
 func LoadRawDecisionCardDelta(afterSeq int64) (RawDecisionCardDelta, error) {
-	path := DatabasePath()
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return RawDecisionCardDelta{NeedFullReload: afterSeq > 0}, nil
-	}
-	conn, err := openReader(path)
+	conn, err := openReader(DatabasePath())
 	if err != nil {
 		return RawDecisionCardDelta{}, err
 	}
 	defer conn.Close()
-	tx, err := conn.BeginWith(TransactionDeferred)
+	tx, err := conn.BeginSnapshot()
 	if err != nil {
 		return RawDecisionCardDelta{}, err
 	}
@@ -728,7 +715,7 @@ func rawDecisionCardDeltaWith(q Queryer, afterSeq int64) (RawDecisionCardDelta, 
 	if seq == afterSeq {
 		return delta, nil
 	}
-	rows, err := q.Query("SELECT session_id,decision_id,status FROM decision_cards WHERE change_seq>?1 ORDER BY change_seq ASC", afterSeq)
+	rows, err := q.Query("SELECT session_id,decision_id,status FROM decision_cards WHERE change_seq>$1 ORDER BY change_seq ASC", afterSeq)
 	if err != nil {
 		return RawDecisionCardDelta{}, err
 	}
@@ -799,7 +786,7 @@ func LoadDecisionCard(sessionID, decisionID string) (core.DecisionCard, error) {
 		return core.DecisionCard{}, err
 	}
 	defer conn.Close()
-	tx, err := conn.BeginWith(TransactionDeferred)
+	tx, err := conn.BeginSnapshot()
 	if err != nil {
 		return core.DecisionCard{}, err
 	}
@@ -814,7 +801,7 @@ func LoadDecisionCard(sessionID, decisionID string) (core.DecisionCard, error) {
 func withdrawReviewCheckinCardsWith(tx *Transaction, sessionID string, roots []string) (int, error) {
 	count := 0
 	for _, root := range roots {
-		rows, err := tx.Query("SELECT decision_id FROM decision_cards WHERE session_id=?1 AND review_root=?2 AND kind='review_checkin' AND status='open'", sessionID, root)
+		rows, err := tx.Query("SELECT decision_id FROM decision_cards WHERE session_id=$1 AND review_root=$2 AND kind='review_checkin' AND status='open'", sessionID, root)
 		if err != nil {
 			return count, err
 		}
@@ -837,7 +824,7 @@ func withdrawReviewCheckinCardsWith(tx *Transaction, sessionID string, roots []s
 			if err != nil {
 				return count, err
 			}
-			_, err = tx.Exec("UPDATE decision_cards SET status='withdrawn',resolved_at_ms=?1,change_seq=?2 WHERE decision_id=?3", core.EpochMillis(), seq, id)
+			_, err = tx.Exec("UPDATE decision_cards SET status='withdrawn',resolved_at_ms=$1,change_seq=$2 WHERE decision_id=$3", core.EpochMillis(), seq, id)
 			if err != nil {
 				return count, err
 			}

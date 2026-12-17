@@ -4,58 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
-	"reflect"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
-
-func TestMigration197AddsEc2HostReplacementsCompatible(t *testing.T) {
-	c, err := openWriter(filepath.Join(t.TempDir(), "store.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	var floor int
-	if err := c.QueryRow("SELECT minimum_compatible_version FROM schema_compatibility").Scan(&floor); err != nil {
-		t.Fatal(err)
-	}
-	_, err = c.Exec(`DROP TABLE ec2_host_replacements; DROP TRIGGER clear_parked_host_loss_suppression; ALTER TABLE subagent_sessions DROP COLUMN parked_host_loss_suppressed; DROP TABLE oracle_pool_members; DROP TABLE oracle_pool_rounds; ALTER TABLE session_turn_selections DROP COLUMN harness_kind; ALTER TABLE session_turn_selections DROP COLUMN model_identity; UPDATE schema_compatibility SET minimum_compatible_version=193 WHERE singleton=1; DELETE FROM schema_migrations WHERE version>=197; PRAGMA user_version=196;`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = migrateSchema(c, nil); err != nil {
-		t.Fatal(err)
-	}
-	var version, after int
-	if err = c.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		t.Fatal(err)
-	}
-	if err = c.QueryRow("SELECT minimum_compatible_version FROM schema_compatibility").Scan(&after); err != nil {
-		t.Fatal(err)
-	}
-	if version != int(schemaVersion) || floor != after {
-		t.Fatalf("version %d, compatibility floor %d -> %d", version, floor, after)
-	}
-	present, err := tableHasColumn(c, "subagent_sessions", "parked_host_loss_suppressed")
-	if err != nil || !present {
-		t.Fatalf("suppression marker: %v, %v", present, err)
-	}
-	if _, err = c.Exec("SELECT " + ec2ReplacementColumns + " FROM ec2_host_replacements"); err != nil {
-		t.Fatal(err)
-	}
-	fresh, err := openWriter(filepath.Join(t.TempDir(), "fresh.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer fresh.Close()
-	if a, b := schemaTestObjects(t, c), schemaTestObjects(t, fresh); !reflect.DeepEqual(a, b) {
-		t.Fatalf("fresh and migrated schemas differ: migrated=%v fresh=%v", a, b)
-	}
-}
 
 func TestEc2HostReplacementClaimLineageAndCAS(t *testing.T) {
 	const child = "MJ_EC2_REPLACEMENT_STORE_TEST"
@@ -154,7 +108,7 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := submitDatabaseWrite("test publish mirror", func(c *Connection) (struct{}, error) {
-		_, err := c.Exec(`INSERT INTO session_mirrors(session_id,generation,capture_ordinal,published_at,build_dir,manifest_json) VALUES (?,1,1,'2026-08-12T01:00:00Z','build','{}')`, s.ID)
+		_, err := c.Exec(`INSERT INTO session_mirrors(session_id,generation,capture_ordinal,published_at,build_dir,manifest_json) VALUES ($1,1,1,'2026-08-12T01:00:00Z','build','{}')`, s.ID)
 		return struct{}{}, err
 	})
 	if err != nil {
@@ -241,7 +195,7 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err = submitDatabaseWrite("test parked relation", func(c *Connection) (struct{}, error) {
-				_, err := c.Exec("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES (?,?,?,?)", member.ID, parent.ID, member.ID, string(data))
+				_, err := c.Exec("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ($1,$2,$3,$4)", member.ID, parent.ID, member.ID, string(data))
 				return struct{}{}, err
 			})
 			if err != nil {
@@ -259,7 +213,8 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		group := Ec2HostFenceGroupCommit{TargetName: "host", ReplacementID: "r", IdentityPath: id, EnvironmentID: e.ID, Members: []core.SessionRecord{member}, Workers: leases, FailureWords: l10n.Msg("Host terminated"), MountSkipWords: l10n.Msg("Host mounts must be replaced")}
 		if tc.mount {
 			_, err := submitDatabaseWrite("inject fence failure", func(c *Connection) (struct{}, error) {
-				_, err := c.Exec(`CREATE TEMP TRIGGER test_fence_abort BEFORE INSERT ON session_notices BEGIN SELECT RAISE(ABORT,'notice failed'); END`)
+				_, err := c.Exec(`CREATE FUNCTION test_fence_abort() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'notice failed'; END $$;
+CREATE TRIGGER test_fence_abort BEFORE INSERT ON session_notices FOR EACH ROW EXECUTE FUNCTION test_fence_abort()`)
 				return struct{}{}, err
 			})
 			if err != nil {
@@ -277,7 +232,7 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 				t.Fatalf("failed fence changed session: %#v %v", current, err)
 			}
 			_, err = submitDatabaseWrite("remove fence failure", func(c *Connection) (struct{}, error) {
-				_, err := c.Exec("DROP TRIGGER test_fence_abort")
+				_, err := c.Exec("DROP TRIGGER test_fence_abort ON session_notices")
 				return struct{}{}, err
 			})
 			if err != nil {
@@ -308,7 +263,7 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 				t.Fatal(err)
 			}
 			var suppressed bool
-			err = c.QueryRow("SELECT parked_host_loss_suppressed FROM subagent_sessions WHERE child_session_id=?", member.ID).Scan(&suppressed)
+			err = c.QueryRow("SELECT parked_host_loss_suppressed FROM subagent_sessions WHERE child_session_id=$1", member.ID).Scan(&suppressed)
 			c.Close()
 			if err != nil || !suppressed {
 				t.Fatalf("parked marker: %v %v", suppressed, err)
@@ -397,7 +352,7 @@ func TestHasActionableReferencesToEc2Identity(t *testing.T) {
 		t.Fatalf("active environment: %v %v", got, err)
 	}
 	_, err = submitDatabaseWrite("test reclaim", func(c *Connection) (struct{}, error) {
-		_, err := c.Exec("UPDATE environments SET phase='reclaimed' WHERE environment_id=?", env.ID)
+		_, err := c.Exec("UPDATE environments SET phase='reclaimed' WHERE environment_id=$1", env.ID)
 		return struct{}{}, err
 	})
 	if err != nil {
@@ -415,7 +370,7 @@ func TestHasActionableReferencesToEc2Identity(t *testing.T) {
 		t.Fatalf("unresolved move: %v %v", got, err)
 	}
 	_, err = submitDatabaseWrite("test remove move", func(c *Connection) (struct{}, error) {
-		_, err := c.Exec("DELETE FROM session_moves WHERE session_id=?", s.ID)
+		_, err := c.Exec("DELETE FROM session_moves WHERE session_id=$1", s.ID)
 		return struct{}{}, err
 	})
 	if err != nil {
@@ -508,7 +463,7 @@ func TestEc2DelegationFinishSuppressionAndStaleVersionRejection(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := submitDatabaseWrite("mark parked host loss", func(c *Connection) (struct{}, error) {
-		_, err := c.Exec("UPDATE subagent_sessions SET parked_host_loss_suppressed=1 WHERE child_session_id=?", parked.ID)
+		_, err := c.Exec("UPDATE subagent_sessions SET parked_host_loss_suppressed=1 WHERE child_session_id=$1", parked.ID)
 		return struct{}{}, err
 	})
 	if err != nil {
@@ -542,7 +497,7 @@ func TestEc2DelegationFinishSuppressionAndStaleVersionRejection(t *testing.T) {
 	}
 	defer c.Close()
 	var suppressed bool
-	if err := c.QueryRow("SELECT parked_host_loss_suppressed FROM subagent_sessions WHERE child_session_id=?", parked.ID).Scan(&suppressed); err != nil {
+	if err := c.QueryRow("SELECT parked_host_loss_suppressed FROM subagent_sessions WHERE child_session_id=$1", parked.ID).Scan(&suppressed); err != nil {
 		t.Fatal(err)
 	}
 	if suppressed {

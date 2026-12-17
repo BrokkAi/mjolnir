@@ -50,12 +50,12 @@ func workspacesUnknown(workspaceID string) error {
 // workspacesImmediate runs body in an immediate transaction on a new
 // connection to path, committing when body succeeds.
 func workspacesImmediate(path string, body func(tx *Transaction) error) error {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return err
 	}
 	defer connection.Close()
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return err
 	}
@@ -99,7 +99,7 @@ func refuseLegacyDefaultName(conn Queryer, nameKey string) error {
 	var hidden bool
 	if err := conn.QueryRow(`SELECT EXISTS(
              SELECT 1 FROM workspaces w
-              WHERE w.workspace_id = ?1 AND w.name_key = ?2
+              WHERE w.workspace_id = $1 AND w.name_key = $2
                 AND NOT EXISTS(
                     SELECT 1 FROM session_contexts c JOIN sessions s USING(session_id)
                      WHERE c.workspace_id = w.workspace_id))`, core.DefaultWorkspaceID, nameKey).Scan(&hidden); err != nil {
@@ -166,7 +166,7 @@ func LoadWorkspacePaneSizesFrom(path, workspaceID string) (core.PaneSizes, error
 	found, err := valuesOptional(connection.QueryRow(`SELECT coalesce(p.sessions, 'standard'), coalesce(p.targets, 'standard'),
                     coalesce(p.quota, 'standard')
              FROM workspaces w LEFT JOIN workspace_pane_sizes p USING(workspace_id)
-             WHERE w.workspace_id = ?1`, workspaceID).Scan(&sessions, &targets, &quota))
+             WHERE w.workspace_id = $1`, workspaceID).Scan(&sessions, &targets, &quota))
 	if err != nil {
 		return core.PaneSizes{}, err
 	}
@@ -190,13 +190,13 @@ func SaveWorkspacePaneSizesTo(path, workspaceID string, sizes core.PaneSizes) er
 	if err := sizes.Validate(); err != nil {
 		return err
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return err
 	}
 	defer connection.Close()
 	if _, err := connection.Exec(`INSERT INTO workspace_pane_sizes(workspace_id, sessions, targets, quota)
-         VALUES (?1, ?2, ?3, ?4)
+         VALUES ($1, $2, $3, $4)
          ON CONFLICT(workspace_id) DO UPDATE SET
              sessions = excluded.sessions, targets = excluded.targets, quota = excluded.quota`,
 		workspaceID, dbPaneSize{sizes.Sessions}, dbPaneSize{sizes.Targets}, dbPaneSize{sizes.Quota}); err != nil {
@@ -218,7 +218,7 @@ func LoadWorkspaceLayoutFrom(path, workspaceID string) (core.ConversationLayout,
 	var stored *string
 	found, err := valuesOptional(connection.QueryRow(`SELECT l.layout
              FROM workspaces w LEFT JOIN workspace_layouts l USING(workspace_id)
-             WHERE w.workspace_id = ?1`, workspaceID).Scan(&stored))
+             WHERE w.workspace_id = $1`, workspaceID).Scan(&stored))
 	if err != nil {
 		return core.ConversationLayout{}, err
 	}
@@ -252,13 +252,13 @@ func SaveWorkspaceLayoutTo(path, workspaceID string, layout *core.ConversationLa
 	if err != nil {
 		return err
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return err
 	}
 	defer connection.Close()
 	if _, err := connection.Exec(`INSERT INTO workspace_layouts(workspace_id, layout)
-         VALUES (?1, ?2)
+         VALUES ($1, $2)
          ON CONFLICT(workspace_id) DO UPDATE SET layout = excluded.layout`, workspaceID, string(encoded)); err != nil {
 		return fmt.Errorf("save layout for workspace %s: %w", core.RustDebugString(workspaceID), err)
 	}
@@ -295,7 +295,7 @@ func ListWorkspacesListingFrom(path string) (WorkspaceListing, error) {
 		return WorkspaceListing{}, err
 	}
 	var defaultExists bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM workspaces WHERE workspace_id = ?1)", core.DefaultWorkspaceID).Scan(&defaultExists); err != nil {
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM workspaces WHERE workspace_id = $1)", core.DefaultWorkspaceID).Scan(&defaultExists); err != nil {
 		return WorkspaceListing{}, err
 	}
 	return WorkspaceListing{Workspaces: workspaces, DefaultWorkspaceExists: defaultExists}, nil
@@ -304,7 +304,7 @@ func ListWorkspacesListingFrom(path string) (WorkspaceListing, error) {
 // WorkspaceRecord is one listed workspace, read without aggregating every
 // other workspace's sessions. nil means the list would not contain it.
 func WorkspaceRecord(workspaceID string) (*core.WorkspaceRecord, error) {
-	records, err := queryWorkspaces(DatabasePath(), "WHERE w.workspace_id = ?1", workspaceID)
+	records, err := queryWorkspaces(DatabasePath(), "WHERE w.workspace_id = $1", workspaceID)
 	if err != nil || len(records) == 0 {
 		return nil, err
 	}
@@ -371,7 +371,7 @@ func activeWorkspaceSessionCount(conn Queryer, workspaceID string) (uint64, erro
 	counts, err := valuesQueryMap(conn, `SELECT s.harness_kind, s.state, count(*)
            FROM session_contexts c
            JOIN sessions s USING(session_id)
-          WHERE c.workspace_id = ?1
+          WHERE c.workspace_id = $1
           GROUP BY s.harness_kind, s.state`, []any{workspaceID}, func(rows *sql.Rows) (uint64, error) {
 		var harness, state *string
 		var count uint64
@@ -410,7 +410,7 @@ func CreateOrGetWorkspace(name string) (core.WorkspaceRecord, error) {
 }
 
 func CreateOrGetWorkspaceAt(path, name string) (core.WorkspaceRecord, error) {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return core.WorkspaceRecord{}, err
 	}
@@ -444,7 +444,7 @@ func createOrGetWorkspaceWith(conn Queryer, name string) (core.WorkspaceRecord, 
 		return core.WorkspaceRecord{}, err
 	}
 	if _, err := conn.Exec(`INSERT INTO workspaces(workspace_id, name, name_key, created_at, last_opened_at)
-             VALUES (?1, ?2, ?3, ?4, ?4)
+             VALUES ($1, $2, $3, $4, $4)
              ON CONFLICT(name_key) DO NOTHING`, id, name, nameKey, now); err != nil {
 		return core.WorkspaceRecord{}, fmt.Errorf("create or find workspace %s: %w", core.RustDebugString(name), err)
 	}
@@ -456,7 +456,7 @@ func createOrGetWorkspaceWith(conn Queryer, name string) (core.WorkspaceRecord, 
            FROM workspaces w
            LEFT JOIN session_contexts c USING(workspace_id)
            LEFT JOIN sessions s USING(session_id)
-          WHERE w.name_key = ?1
+          WHERE w.name_key = $1
           GROUP BY w.workspace_id`, nameKey).
 		Scan(&workspace.ID, &workspace.Name, &workspace.CreatedAt, &workspace.LastOpenedAt, &workspace.SessionCount); err != nil {
 		return core.WorkspaceRecord{}, err
@@ -474,7 +474,7 @@ func CreateWorkspaceAt(path, name string) (core.WorkspaceRecord, error) {
 		return core.WorkspaceRecord{}, err
 	}
 	now := workspacesNow()
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return core.WorkspaceRecord{}, err
 	}
@@ -483,7 +483,7 @@ func CreateWorkspaceAt(path, name string) (core.WorkspaceRecord, error) {
 		return core.WorkspaceRecord{}, err
 	}
 	if _, err := connection.Exec(`INSERT INTO workspaces(workspace_id, name, name_key, created_at, last_opened_at)
-             VALUES (?1, ?2, ?3, ?4, ?4)`, id, name, nameKey, now); err != nil {
+             VALUES ($1, $2, $3, $4, $4)`, id, name, nameKey, now); err != nil {
 		return core.WorkspaceRecord{}, fmt.Errorf("create workspace %s: %w", core.RustDebugString(name), err)
 	}
 	return core.WorkspaceRecord{ID: id, Name: name, CreatedAt: now, LastOpenedAt: now}, nil
@@ -500,12 +500,12 @@ func RenameWorkspaceAt(path, workspaceID, name string) error {
 	if err != nil {
 		return err
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return err
 	}
 	defer connection.Close()
-	changed, err := workspacesRowsAffected(connection.Exec("UPDATE workspaces SET name = ?2, name_key = ?3 WHERE workspace_id = ?1", workspaceID, name, nameKey))
+	changed, err := workspacesRowsAffected(connection.Exec("UPDATE workspaces SET name = $2, name_key = $3 WHERE workspace_id = $1", workspaceID, name, nameKey))
 	if err != nil {
 		return fmt.Errorf("rename workspace to %s: %w", core.RustDebugString(name), err)
 	}
@@ -522,12 +522,12 @@ func TouchWorkspace(workspaceID string) error {
 }
 
 func TouchWorkspaceAt(path, workspaceID string) error {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return err
 	}
 	defer connection.Close()
-	changed, err := workspacesRowsAffected(connection.Exec("UPDATE workspaces SET last_opened_at = ?2 WHERE workspace_id = ?1", workspaceID, workspacesNow()))
+	changed, err := workspacesRowsAffected(connection.Exec("UPDATE workspaces SET last_opened_at = $2 WHERE workspace_id = $1", workspaceID, workspacesNow()))
 	if err != nil {
 		return err
 	}
@@ -555,13 +555,13 @@ func DeleteWorkspaceAt(path, workspaceID string) error {
 			return err
 		}
 		var draftCount uint64
-		if err := tx.QueryRow("SELECT count(*) FROM detached_drafts WHERE workspace_id = ?1", workspaceID).Scan(&draftCount); err != nil {
+		if err := tx.QueryRow("SELECT count(*) FROM detached_drafts WHERE workspace_id = $1", workspaceID).Scan(&draftCount); err != nil {
 			return err
 		}
 		if activeCount != 0 || draftCount != 0 {
 			return fmt.Errorf("workspace is not empty (%d active sessions, %d drafts)", activeCount, draftCount)
 		}
-		changed, err := workspacesRowsAffected(tx.Exec("DELETE FROM workspaces WHERE workspace_id = ?1", workspaceID))
+		changed, err := workspacesRowsAffected(tx.Exec("DELETE FROM workspaces WHERE workspace_id = $1", workspaceID))
 		if err != nil {
 			return err
 		}
@@ -584,7 +584,7 @@ func (e *WorkspaceOpenSessionsError) Error() string {
 func activeWorkspaceSessionIDs(conn Queryer, workspaceID string) ([]string, error) {
 	ids, err := valuesQueryMap(conn, `SELECT s.session_id, s.harness_kind, s.state
  FROM session_contexts c JOIN sessions s USING(session_id)
- WHERE c.workspace_id = ?1 ORDER BY s.session_id`, []any{workspaceID}, func(rows *sql.Rows) (string, error) {
+ WHERE c.workspace_id = $1 ORDER BY s.session_id`, []any{workspaceID}, func(rows *sql.Rows) (string, error) {
 		var id string
 		var harness, state *string
 		if err := rows.Scan(&id, &harness, &state); err != nil {
@@ -624,14 +624,14 @@ func removeInactiveWorkspaceAt(path, workspaceID string, discardSessionDrafts bo
 		}
 		if discardSessionDrafts {
 			if _, err := tx.Exec(`UPDATE sessions SET draft_input = '' WHERE session_id IN
-             (SELECT session_id FROM session_contexts WHERE workspace_id = ?1)`, workspaceID); err != nil {
+             (SELECT session_id FROM session_contexts WHERE workspace_id = $1)`, workspaceID); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.Exec("DELETE FROM detached_drafts WHERE workspace_id = ?1", workspaceID); err != nil {
+		if _, err := tx.Exec("DELETE FROM detached_drafts WHERE workspace_id = $1", workspaceID); err != nil {
 			return err
 		}
-		changed, err := workspacesRowsAffected(tx.Exec("DELETE FROM workspaces WHERE workspace_id = ?1", workspaceID))
+		changed, err := workspacesRowsAffected(tx.Exec("DELETE FROM workspaces WHERE workspace_id = $1", workspaceID))
 		if err != nil {
 			return err
 		}
@@ -677,7 +677,7 @@ func validateResumableSessionWorkspaceAssignment(conn Queryer, sessionID, worksp
 	if err := conn.QueryRow(`SELECT c.workspace_id, s.state
                FROM session_contexts c
                JOIN sessions s USING(session_id)
-              WHERE c.session_id = ?1`, sessionID).Scan(&currentWorkspace, &state); err != nil {
+              WHERE c.session_id = $1`, sessionID).Scan(&currentWorkspace, &state); err != nil {
 		return false, fmt.Errorf("find resumable session %s: %w", core.RustDebugString(sessionID), err)
 	}
 	if requireResumable {
@@ -688,7 +688,7 @@ func validateResumableSessionWorkspaceAssignment(conn Queryer, sessionID, worksp
 		}
 	}
 	var destinationExists bool
-	if err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM workspaces WHERE workspace_id = ?1)", workspaceID).Scan(&destinationExists); err != nil {
+	if err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM workspaces WHERE workspace_id = $1)", workspaceID).Scan(&destinationExists); err != nil {
 		return false, err
 	}
 	if !destinationExists {
@@ -705,11 +705,11 @@ func reassignResumableSessionWorkspaceTx(conn Queryer, sessionID, workspaceID st
 	if !changed {
 		return nil
 	}
-	if _, err := conn.Exec(`UPDATE detached_drafts SET workspace_id = ?2
-              WHERE session_id = ?1 AND revision IS NOT NULL`, sessionID, workspaceID); err != nil {
+	if _, err := conn.Exec(`UPDATE detached_drafts SET workspace_id = $2
+              WHERE session_id = $1 AND revision IS NOT NULL`, sessionID, workspaceID); err != nil {
 		return err
 	}
-	if _, err := conn.Exec("UPDATE session_contexts SET workspace_id = ?2 WHERE session_id = ?1", sessionID, workspaceID); err != nil {
+	if _, err := conn.Exec("UPDATE session_contexts SET workspace_id = $2 WHERE session_id = $1", sessionID, workspaceID); err != nil {
 		return err
 	}
 	return nil
@@ -730,18 +730,18 @@ func SetSessionsWorkspace(sessionIDs []string, workspaceID string) error {
 func SetSessionsWorkspaceAt(path string, sessionIDs []string, workspaceID string) error {
 	return workspacesImmediate(path, func(tx *Transaction) error {
 		var destinationExists bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM workspaces WHERE workspace_id = ?1)", workspaceID).Scan(&destinationExists); err != nil {
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM workspaces WHERE workspace_id = $1)", workspaceID).Scan(&destinationExists); err != nil {
 			return err
 		}
 		if !destinationExists {
 			return workspacesUnknown(workspaceID)
 		}
 		for _, sessionID := range sessionIDs {
-			if _, err := tx.Exec(`UPDATE detached_drafts SET workspace_id = ?2
-              WHERE session_id = ?1 AND revision IS NOT NULL`, sessionID, workspaceID); err != nil {
+			if _, err := tx.Exec(`UPDATE detached_drafts SET workspace_id = $2
+              WHERE session_id = $1 AND revision IS NOT NULL`, sessionID, workspaceID); err != nil {
 				return err
 			}
-			changed, err := workspacesRowsAffected(tx.Exec("UPDATE session_contexts SET workspace_id = ?2 WHERE session_id = ?1", sessionID, workspaceID))
+			changed, err := workspacesRowsAffected(tx.Exec("UPDATE session_contexts SET workspace_id = $2 WHERE session_id = $1", sessionID, workspaceID))
 			if err != nil {
 				return err
 			}
@@ -760,7 +760,7 @@ func WorkspaceForSessionAt(path, sessionID string) (*string, error) {
 	}
 	defer connection.Close()
 	var workspace string
-	found, err := valuesOptional(connection.QueryRow("SELECT workspace_id FROM session_contexts WHERE session_id = ?1", sessionID).Scan(&workspace))
+	found, err := valuesOptional(connection.QueryRow("SELECT workspace_id FROM session_contexts WHERE session_id = $1", sessionID).Scan(&workspace))
 	if err != nil || !found {
 		return nil, err
 	}
@@ -783,7 +783,7 @@ func SessionIDsForWorkspaceAt(path, workspaceID string) ([]string, error) {
 	ids, err := valuesQueryMap(connection, `SELECT c.session_id
            FROM session_contexts c
            JOIN sessions s USING(session_id)
-          WHERE c.workspace_id = ?1
+          WHERE c.workspace_id = $1
           ORDER BY c.created_at, c.session_id`, []any{workspaceID}, func(rows *sql.Rows) (string, error) {
 		var id string
 		err := rows.Scan(&id)
@@ -811,7 +811,7 @@ func AssignNewSessionWorkspaceAt(path, sessionID, workspaceID string) error {
 	errUnchanged := errors.New("session already in the workspace")
 	err := workspacesImmediate(path, func(tx *Transaction) error {
 		var current string
-		if err := tx.QueryRow("SELECT workspace_id FROM session_contexts WHERE session_id = ?1", sessionID).Scan(&current); err != nil {
+		if err := tx.QueryRow("SELECT workspace_id FROM session_contexts WHERE session_id = $1", sessionID).Scan(&current); err != nil {
 			return fmt.Errorf("find session context %s: %w", core.RustDebugString(sessionID), err)
 		}
 		if current == workspaceID {
@@ -822,17 +822,17 @@ func AssignNewSessionWorkspaceAt(path, sessionID, workspaceID string) error {
 			return fmt.Errorf("session %s already belongs to workspace %s", sessionID, current)
 		}
 		var exists bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM workspaces WHERE workspace_id = ?1)", workspaceID).Scan(&exists); err != nil {
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM workspaces WHERE workspace_id = $1)", workspaceID).Scan(&exists); err != nil {
 			return err
 		}
 		if !exists {
 			return workspacesUnknown(workspaceID)
 		}
-		if _, err := tx.Exec(`UPDATE detached_drafts SET workspace_id = ?2
-          WHERE session_id = ?1 AND revision IS NOT NULL`, sessionID, workspaceID); err != nil {
+		if _, err := tx.Exec(`UPDATE detached_drafts SET workspace_id = $2
+          WHERE session_id = $1 AND revision IS NOT NULL`, sessionID, workspaceID); err != nil {
 			return err
 		}
-		_, err := tx.Exec("UPDATE session_contexts SET workspace_id = ?2 WHERE session_id = ?1", sessionID, workspaceID)
+		_, err := tx.Exec("UPDATE session_contexts SET workspace_id = $2 WHERE session_id = $1", sessionID, workspaceID)
 		return err
 	})
 	if errors.Is(err, errUnchanged) {

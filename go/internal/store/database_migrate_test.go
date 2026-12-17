@@ -17,7 +17,7 @@ func TestPreconditionsAllowWaitingWorkerRestartButBlockTransitionsAndBadRoots(t 
 	schemaTestSaveSession(t, path, session("one", "project"))
 	connection := schemaTestOpen(t, path)
 	workerRoot := core.DataLayoutAt(root).WorkerRoot("one")
-	schemaTestExec(t, connection, "INSERT OR REPLACE INTO session_targets(session_id,kind,workspace) VALUES ('one','local-bare',?1)", pathToBlob(workerRoot))
+	schemaTestExec(t, connection, "INSERT INTO session_targets(session_id,kind,workspace) VALUES ('one','local-bare',$1) ON CONFLICT(session_id) DO UPDATE SET kind=excluded.kind,workspace=excluded.workspace", pathToBlob(workerRoot))
 	schemaTestExec(t, connection, "INSERT INTO worker_restart_intents(session_id,operation_id,target_json,desired_build,phase) VALUES ('one','restart','{}','build','prepared')")
 	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('retired','one','retiring','{}')")
 	ready, err := InspectMigrationPreconditions(connection, root)
@@ -39,13 +39,12 @@ func TestPreconditionsAllowWaitingWorkerRestartButBlockTransitionsAndBadRoots(t 
 		t.Fatalf("%+v", inventory.UnidentifiedPlacements)
 	}
 	schemaTestExec(t, connection, "UPDATE sessions SET state='checkpointing' WHERE session_id='one'")
-	schemaTestExec(t, connection, "UPDATE session_targets SET workspace=?1 WHERE session_id='one'", pathToBlob("/wrong"))
+	schemaTestExec(t, connection, "UPDATE session_targets SET workspace=$1 WHERE session_id='one'", pathToBlob("/wrong"))
 	schemaTestExec(t, connection, "INSERT INTO session_create_intents(session_id,operation_id,remember_launch_choices,created_at) VALUES ('one','create',0,'now')")
 	// The current schema cannot store `provisioning`; the precondition query
 	// still guards it so a row from an older revision blocks.
-	schemaTestExec(t, connection, "PRAGMA ignore_check_constraints=ON")
+	schemaTestDropConstraints(t, connection, "environments", "c")
 	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('provisioning','one','provisioning','{}')")
-	schemaTestExec(t, connection, "PRAGMA ignore_check_constraints=OFF")
 	blocked, err := InspectMigrationPreconditions(connection, root)
 	schemaTestMust(t, err)
 	if len(blocked.Blockers) != 4 {

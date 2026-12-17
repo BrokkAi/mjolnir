@@ -66,7 +66,7 @@ func projectEvent(tx *Transaction, session string, seq uint64, atMs int64, event
 	// approvals wait for a person, so AFK answers and notices apply to them
 	// as to any session's.
 	var subagent bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=?1)", session).Scan(&subagent); err != nil {
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=$1)", session).Scan(&subagent); err != nil {
 		return err
 	}
 	if subagent && required != nil && required.GoesToParent() {
@@ -80,15 +80,15 @@ func projectEvent(tx *Transaction, session string, seq uint64, atMs int64, event
 	if required != nil {
 		// Captures survive API-event retention and page boundaries.
 		_, err := tx.Exec(`INSERT INTO operator_away_requests(session_id,requested_seq,elicitation_id,request,period)
-                VALUES (?1,?2,?3,?4,?5)`,
+                VALUES ($1,$2,$3,$4,$5)`,
 			session, int64(seq), required.ID, boundedRequest(required.QuestionText()), period)
 		return err
 	}
 	// Match the most recent still-open capture, not a runtime-local id alone.
 	var requested uint64
 	var request string
-	found, err := valuesOptional(tx.QueryRow(`SELECT requested_seq,request FROM operator_away_requests WHERE session_id=?1 AND requested_seq < ?2
-                AND elicitation_id=?3 AND resolved_seq IS NULL ORDER BY requested_seq DESC LIMIT 1`,
+	found, err := valuesOptional(tx.QueryRow(`SELECT requested_seq,request FROM operator_away_requests WHERE session_id=$1 AND requested_seq < $2
+                AND elicitation_id=$3 AND resolved_seq IS NULL ORDER BY requested_seq DESC LIMIT 1`,
 		session, int64(seq), resolved.ElicitationID).Scan(&requested, &request))
 	if err != nil {
 		return err
@@ -101,7 +101,7 @@ func projectEvent(tx *Transaction, session string, seq uint64, atMs int64, event
 		}
 		return nil
 	}
-	if _, err := tx.Exec("UPDATE operator_away_requests SET resolved_seq=?3,action=?4 WHERE session_id=?1 AND requested_seq=?2",
+	if _, err := tx.Exec("UPDATE operator_away_requests SET resolved_seq=$3,action=$4 WHERE session_id=$1 AND requested_seq=$2",
 		session, int64(requested), int64(seq), resolved.Action); err != nil {
 		return err
 	}
@@ -110,7 +110,7 @@ func projectEvent(tx *Transaction, session string, seq uint64, atMs int64, event
 		// agent the operator is still away.
 		var body core.MailboxEventBody
 		if away {
-			if _, err := tx.Exec("UPDATE operator_away_requests SET period=?3 WHERE session_id=?1 AND requested_seq=?2",
+			if _, err := tx.Exec("UPDATE operator_away_requests SET period=$3 WHERE session_id=$1 AND requested_seq=$2",
 				session, int64(requested), period); err != nil {
 				return err
 			}
@@ -123,7 +123,7 @@ func projectEvent(tx *Transaction, session string, seq uint64, atMs int64, event
 		}
 	}
 	if !away && resolved.Action != core.OperatorAwayAction {
-		if _, err := tx.Exec("DELETE FROM operator_away_requests WHERE session_id=?1 AND requested_seq=?2",
+		if _, err := tx.Exec("DELETE FROM operator_away_requests WHERE session_id=$1 AND requested_seq=$2",
 			session, int64(requested)); err != nil {
 			return err
 		}
@@ -137,7 +137,7 @@ func pruneCardNotices(tx *Transaction, pattern, reason string) (map[string]strin
 		key, session string
 		row          core.OutboxRow
 	}
-	rows, err := valuesQueryMap(tx, `SELECT o.event_key,o.target_session_id,o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key LIKE ?1 AND o.accepted_at IS NULL AND o.failure IS NULL`, []any{pattern}, func(rows *sql.Rows) (candidate, error) {
+	rows, err := valuesQueryMap(tx, `SELECT o.event_key,o.target_session_id,o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key LIKE $1 AND o.accepted_at IS NULL AND o.failure IS NULL`, []any{pattern}, func(rows *sql.Rows) (candidate, error) {
 		var c candidate
 		err := rows.Scan(append([]any{&c.key, &c.session}, outboxRowDests(&c.row)...)...)
 		return c, err
@@ -160,7 +160,7 @@ func pruneCardNotices(tx *Transaction, pattern, reason string) (map[string]strin
 
 // setWith records operator presence; false when it did not change.
 func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, error) {
-	tx, err := conn.BeginWith(TransactionImmediate)
+	tx, err := conn.Begin()
 	if err != nil {
 		return false, err
 	}
@@ -184,7 +184,7 @@ func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, er
 		if _, err := pruneCardNotices(tx, "operator-back-cards-%", "operator went away before return notice was delivered"); err != nil {
 			return false, err
 		}
-		if _, err := tx.Exec("UPDATE operator_away SET away=1,revision=?1,changed_at_ms=?2 WHERE singleton=1", nextRevision, now); err != nil {
+		if _, err := tx.Exec("UPDATE operator_away SET away=1,revision=$1,changed_at_ms=$2 WHERE singleton=1", nextRevision, now); err != nil {
 			return false, err
 		}
 		recipients, err := valuesQueryMap(tx, `SELECT DISTINCT d.session_id FROM decision_cards d JOIN sessions s ON s.session_id=d.session_id
@@ -198,7 +198,7 @@ func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, er
 			return false, err
 		}
 		for _, session := range recipients {
-			headlines, err := valuesQueryMap(tx, `SELECT headline FROM decision_cards WHERE session_id=?1 AND status='open' AND kind != 'review_checkin' ORDER BY created_at_ms DESC,decision_id LIMIT 8`, []any{session}, func(rows *sql.Rows) (string, error) { var h string; err := rows.Scan(&h); return h, err })
+			headlines, err := valuesQueryMap(tx, `SELECT headline FROM decision_cards WHERE session_id=$1 AND status='open' AND kind != 'review_checkin' ORDER BY created_at_ms DESC,decision_id LIMIT 8`, []any{session}, func(rows *sql.Rows) (string, error) { var h string; err := rows.Scan(&h); return h, err })
 			if err != nil {
 				return false, err
 			}
@@ -225,7 +225,7 @@ func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, er
 				notified[session] = true
 			}
 		}
-		sessions, err := valuesQueryMap(tx, `SELECT target_session_id FROM mailbox_outbox WHERE accepted_at IS NOT NULL AND failure IS NULL AND event_key = 'operator-away-cards-' || target_session_id || '-' || ?1 UNION SELECT session_id FROM decision_cards WHERE status='open' AND kind != 'review_checkin' AND proposed_away_period=?1`, []any{period}, func(rows *sql.Rows) (string, error) { var id string; err := rows.Scan(&id); return id, err })
+		sessions, err := valuesQueryMap(tx, `SELECT target_session_id FROM mailbox_outbox WHERE accepted_at IS NOT NULL AND failure IS NULL AND event_key = 'operator-away-cards-' || target_session_id || '-' || $1::bigint UNION SELECT session_id FROM decision_cards WHERE status='open' AND kind != 'review_checkin' AND proposed_away_period=$1`, []any{period}, func(rows *sql.Rows) (string, error) { var id string; err := rows.Scan(&id); return id, err })
 		if err != nil {
 			return false, err
 		}
@@ -235,13 +235,13 @@ func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, er
 		cardSessions := make(map[string][]string)
 		for session := range notified {
 			var eligible bool
-			if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions s WHERE s.session_id=?1 AND s.archived=0 AND s.state IN ('running','disconnected','provisioning','checkpointing','parked') AND NOT EXISTS (SELECT 1 FROM subagent_sessions a WHERE a.child_session_id=s.session_id))`, session).Scan(&eligible); err != nil {
+			if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions s WHERE s.session_id=$1 AND s.archived=0 AND s.state IN ('running','disconnected','provisioning','checkpointing','parked') AND NOT EXISTS (SELECT 1 FROM subagent_sessions a WHERE a.child_session_id=s.session_id))`, session).Scan(&eligible); err != nil {
 				return false, err
 			}
 			if !eligible {
 				continue
 			}
-			headlines, e := valuesQueryMap(tx, `SELECT headline FROM decision_cards WHERE session_id=?1 AND status='open' AND kind != 'review_checkin' ORDER BY created_at_ms DESC,decision_id LIMIT 8`, []any{session}, func(rows *sql.Rows) (string, error) { var h string; err := rows.Scan(&h); return h, err })
+			headlines, e := valuesQueryMap(tx, `SELECT headline FROM decision_cards WHERE session_id=$1 AND status='open' AND kind != 'review_checkin' ORDER BY created_at_ms DESC,decision_id LIMIT 8`, []any{session}, func(rows *sql.Rows) (string, error) { var h string; err := rows.Scan(&h); return h, err })
 			if e != nil {
 				return false, e
 			}
@@ -254,7 +254,7 @@ func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, er
 			lastAway uint64
 		}
 		recipients, err := valuesQueryMap(tx, `SELECT r.session_id, max(r.resolved_seq) FROM operator_away_requests r JOIN sessions s ON s.session_id=r.session_id
-            WHERE r.period=?1 AND r.action=?2 AND s.state IN ('running','disconnected','provisioning','checkpointing','parked')
+            WHERE r.period=$1 AND r.action=$2 AND s.state IN ('running','disconnected','provisioning','checkpointing','parked')
             GROUP BY r.session_id`, []any{period, core.OperatorAwayAction}, func(rows *sql.Rows) (recipient, error) {
 			var row recipient
 			err := rows.Scan(&row.session, &row.lastAway)
@@ -279,7 +279,7 @@ func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, er
 		}
 		for _, recipient := range recipients {
 			var protocol uint32
-			known, err := valuesOptional(tx.QueryRow("SELECT protocol FROM operator_away_workers WHERE session_id=?1", recipient.session).Scan(&protocol))
+			known, err := valuesOptional(tx.QueryRow("SELECT protocol FROM operator_away_workers WHERE session_id=$1", recipient.session).Scan(&protocol))
 			if err != nil {
 				return false, err
 			}
@@ -289,7 +289,7 @@ func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, er
 			// A captured away resolution itself proves protocol >=45 when no
 			// later connection has published a negotiated version yet.
 			var blocked bool
-			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM operator_away_requests WHERE session_id=?1 AND period=?2 AND requested_seq > ?3 AND (action IS NULL OR action != ?4))",
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM operator_away_requests WHERE session_id=$1 AND period=$2 AND requested_seq > $3 AND (action IS NULL OR action != $4))",
 				recipient.session, period, int64(recipient.lastAway), core.OperatorAwayAction).Scan(&blocked); err != nil {
 				return false, err
 			}
@@ -298,10 +298,10 @@ func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, er
 			}
 			if answeredThreshold != nil {
 				var answered bool
-				if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM api_events WHERE session_id=?1
-                        AND json_extract(body,'$.type')='input_resolved'
-                        AND json_extract(body,'$.data.action') != ?2
-                        AND recorded_at_ms >= ?3)`,
+				if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM api_events WHERE session_id=$1
+                        AND (mj_json(body)->>'type')='input_resolved'
+                        AND (mj_json(body)#>>'{data,action}') != $2
+                        AND recorded_at_ms >= $3)`,
 					recipient.session, core.OperatorAwayAction, *answeredThreshold).Scan(&answered); err != nil {
 					return false, err
 				}
@@ -309,7 +309,7 @@ func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, er
 					continue
 				}
 			}
-			requests, err := valuesQueryMap(tx, "SELECT request FROM operator_away_requests WHERE session_id=?1 AND period=?2 AND action=?3 ORDER BY requested_seq LIMIT 8",
+			requests, err := valuesQueryMap(tx, "SELECT request FROM operator_away_requests WHERE session_id=$1 AND period=$2 AND action=$3 ORDER BY requested_seq LIMIT 8",
 				[]any{recipient.session, period, core.OperatorAwayAction}, func(rows *sql.Rows) (string, error) {
 					var request string
 					err := rows.Scan(&request)
@@ -341,7 +341,7 @@ func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, er
 				return false, e
 			}
 		}
-		if _, err := tx.Exec("UPDATE operator_away SET away=0,revision=?1,changed_at_ms=?2 WHERE singleton=1", nextRevision, now); err != nil {
+		if _, err := tx.Exec("UPDATE operator_away SET away=0,revision=$1,changed_at_ms=$2 WHERE singleton=1", nextRevision, now); err != nil {
 			return false, err
 		}
 	}

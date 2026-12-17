@@ -248,6 +248,15 @@ func scanSQLRow(rows *sql.Rows, columns int) ([]any, error) {
 	if err := rows.Scan(targets...); err != nil {
 		return nil, err
 	}
+	for i, value := range values {
+		// A condition in the select list is read like a stored flag.
+		if condition, ok := value.(bool); ok {
+			values[i] = int64(0)
+			if condition {
+				values[i] = int64(1)
+			}
+		}
+	}
 	return values, nil
 }
 
@@ -417,27 +426,18 @@ func loadStateWith(connection Queryer, sessionsRoot string, retainedIDs *[]strin
 	if err != nil {
 		return core.StateState{}, err
 	}
-	// Migration fixtures load historical schemas before this column exists.
-	hasCloseKind := true
-	if closeKindColumnMayBeMissing {
-		if hasCloseKind, err = tableHasColumn(connection, "sessions", "close_kind"); err != nil {
-			return core.StateState{}, err
-		}
+	kinds, err := valuesQueryMap(connection, "SELECT session_id, close_kind FROM sessions WHERE close_kind IS NOT NULL", nil,
+		func(rows *sql.Rows) ([2]string, error) {
+			var pair [2]string
+			err := rows.Scan(&pair[0], &pair[1])
+			return pair, err
+		})
+	if err != nil {
+		return core.StateState{}, err
 	}
-	if hasCloseKind {
-		kinds, err := valuesQueryMap(connection, "SELECT session_id, close_kind FROM sessions WHERE close_kind IS NOT NULL", nil,
-			func(rows *sql.Rows) ([2]string, error) {
-				var pair [2]string
-				err := rows.Scan(&pair[0], &pair[1])
-				return pair, err
-			})
-		if err != nil {
-			return core.StateState{}, err
-		}
-		for _, pair := range kinds {
-			if kind, ok := core.CloseKindFromStored(pair[1]); ok {
-				state.CloseKinds.Insert(pair[0], kind)
-			}
+	for _, pair := range kinds {
+		if kind, ok := core.CloseKindFromStored(pair[1]); ok {
+			state.CloseKinds.Insert(pair[0], kind)
 		}
 	}
 	// Rust's cfg(test) hook between the two reads.
@@ -612,12 +612,12 @@ func SaveStateTo(path string, state *core.StateState) error {
 	if err := state.Validate(); err != nil {
 		return err
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return err
 	}
 	defer connection.Close()
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return err
 	}
@@ -653,7 +653,7 @@ func SaveStateTo(path string, state *core.StateState) error {
 	}
 	for _, r := range existingSubagents {
 		if state.Sessions.ContainsKey(r.child) && state.Sessions.ContainsKey(r.parent) && !state.Subagents.ContainsKey(r.child) {
-			if _, err := tx.Exec("DELETE FROM subagent_sessions WHERE child_session_id = ?1", r.child); err != nil {
+			if _, err := tx.Exec("DELETE FROM subagent_sessions WHERE child_session_id = $1", r.child); err != nil {
 				return err
 			}
 		}
@@ -693,7 +693,7 @@ func SaveStateTo(path string, state *core.StateState) error {
 		// State contains metadata only. New launches must be registered with
 		// their complete intent; metadata saves preserve those stored fields.
 		var storedJSON string
-		if err := tx.QueryRow("SELECT record_json FROM subagent_sessions WHERE child_session_id=?1", subagent.ChildSessionID).Scan(&storedJSON); err != nil {
+		if err := tx.QueryRow("SELECT record_json FROM subagent_sessions WHERE child_session_id=$1", subagent.ChildSessionID).Scan(&storedJSON); err != nil {
 			return fmt.Errorf("sub-agent %s must be registered with its launch intent before saving metadata: %w", subagent.ChildSessionID, err)
 		}
 		var stored core.SubagentRecord
@@ -710,7 +710,7 @@ func SaveStateTo(path string, state *core.StateState) error {
 		}
 		if _, err := tx.Exec(`INSERT INTO subagent_sessions(
                  child_session_id, parent_session_id, request_key, record_json
-             ) VALUES (?1, ?2, ?3, ?4)
+             ) VALUES ($1, $2, $3, $4)
              ON CONFLICT(child_session_id) DO UPDATE SET
                  parent_session_id = excluded.parent_session_id,
                  request_key = excluded.request_key,
@@ -721,7 +721,7 @@ func SaveStateTo(path string, state *core.StateState) error {
 	}
 	for host, sources := range state.MountHistory.All() {
 		for ordinal, source := range *sources {
-			if _, err := tx.Exec("INSERT INTO mount_history(host, source, ordinal) VALUES (?1, ?2, ?3)",
+			if _, err := tx.Exec("INSERT INTO mount_history(host, source, ordinal) VALUES ($1, $2, $3)",
 				host, pathToBlob(source), int64(ordinal)); err != nil {
 				return err
 			}
@@ -762,7 +762,7 @@ func existingContexts(tx *Transaction) (map[string]storedSessionContext, error) 
 
 func sessionExists(tx *Transaction, sessionID string) (bool, error) {
 	var one int64
-	err := tx.QueryRow("SELECT 1 FROM sessions WHERE session_id = ?1", sessionID).Scan(&one)
+	err := tx.QueryRow("SELECT 1 FROM sessions WHERE session_id = $1", sessionID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -813,11 +813,10 @@ func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.M
              running_started_at_ms, session_title, configuration_json, last_activity_at_ms,
              pending_elicitations_json, active_turn_json, last_turn_outcome_json, last_command_result_json,
              input_required_event_frontier, last_agent_text_at_ms
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?13,?2,?14)
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$13,$2,$14)
          ON CONFLICT(session_id) DO UPDATE SET
-             projection_generation = materialized_sessions.projection_generation + ?12,
-             input_required_event_frontier = max(materialized_sessions.input_required_event_frontier,
-                 materialized_sessions.applied_event_ordinal, excluded.applied_event_ordinal),
+             projection_generation = materialized_sessions.projection_generation + $12,
+             input_required_event_frontier = GREATEST(materialized_sessions.input_required_event_frontier,materialized_sessions.applied_event_ordinal,excluded.applied_event_ordinal),
              applied_event_ordinal = excluded.applied_event_ordinal,
              applied_event_digest = excluded.applied_event_digest,
              execution_state = excluded.execution_state,
@@ -849,7 +848,7 @@ func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.M
 	}
 	// A full replacement invalidates the steering state projected with the old
 	// rows; a later page writes the new frontier's state.
-	if _, err := tx.Exec("DELETE FROM session_steering WHERE session_id = ?1", materialized.SessionID); err != nil {
+	if _, err := tx.Exec("DELETE FROM session_steering WHERE session_id = $1", materialized.SessionID); err != nil {
 		return err
 	}
 	// Repair and restore can reinstall the exact compact summary from an
@@ -859,14 +858,14 @@ func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.M
 	sessionID := materialized.SessionID
 	var containsSpills bool
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM materialized_transcript_items
-         WHERE session_id = ?1 AND detail_offset IS NOT NULL)`, sessionID).Scan(&containsSpills); err != nil {
+         WHERE session_id = $1 AND detail_offset IS NOT NULL)`, sessionID).Scan(&containsSpills); err != nil {
 		return err
 	}
 	if containsSpills {
 		matchesSpill, err := tx.Prepare(`SELECT body_json FROM materialized_transcript_items
-             WHERE session_id = ?1 AND stable_id = ?2 AND detail_offset IS NOT NULL
-               AND position = ?3 AND latest_content_event_ordinal IS ?4
-               AND created_at_ms = ?5 AND last_changed_at_ms = ?6`)
+             WHERE session_id = $1 AND stable_id = $2 AND detail_offset IS NOT NULL
+               AND position = $3 AND latest_content_event_ordinal IS NOT DISTINCT FROM $4
+               AND created_at_ms = $5 AND last_changed_at_ms = $6`)
 		if err != nil {
 			return err
 		}
@@ -903,8 +902,8 @@ func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.M
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM materialized_transcript_items WHERE session_id = ?1
-         AND stable_id NOT IN (SELECT value FROM json_each(?2))`, sessionID, string(matchedJSON)); err != nil {
+	if _, err := tx.Exec(`DELETE FROM materialized_transcript_items WHERE session_id = $1
+         AND stable_id NOT IN (SELECT jsonb_array_elements_text(mj_json($2)))`, sessionID, string(matchedJSON)); err != nil {
 		return err
 	}
 	for _, item := range materialized.Transcript {
@@ -915,14 +914,14 @@ func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.M
 		}
 	}
 	replaceHistory(tx, sessionID, materialized.Transcript)
-	if _, err := tx.Exec(`DELETE FROM api_config_results WHERE session_id = ?1 AND command_id IN (
- SELECT command_id FROM materialized_accepted_commands WHERE session_id = ?1 AND discarded = 0 AND (accepted_ordinal > ?2 OR terminal_ordinal > ?2))`, sessionID, materialized.AppliedEventOrdinal); err != nil {
+	if _, err := tx.Exec(`DELETE FROM api_config_results WHERE session_id = $1 AND command_id IN (
+ SELECT command_id FROM materialized_accepted_commands WHERE session_id = $1 AND discarded = 0 AND (accepted_ordinal > $2 OR terminal_ordinal > $2))`, sessionID, materialized.AppliedEventOrdinal); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("DELETE FROM materialized_accepted_commands WHERE session_id = ?1 AND discarded = 0 AND accepted_ordinal > ?2", sessionID, materialized.AppliedEventOrdinal); err != nil {
+	if _, err := tx.Exec("DELETE FROM materialized_accepted_commands WHERE session_id = $1 AND discarded = 0 AND accepted_ordinal > $2", sessionID, materialized.AppliedEventOrdinal); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("UPDATE materialized_accepted_commands SET terminal_ordinal = NULL WHERE session_id = ?1 AND discarded = 0 AND terminal_ordinal > ?2", sessionID, materialized.AppliedEventOrdinal); err != nil {
+	if _, err := tx.Exec("UPDATE materialized_accepted_commands SET terminal_ordinal = NULL WHERE session_id = $1 AND discarded = 0 AND terminal_ordinal > $2", sessionID, materialized.AppliedEventOrdinal); err != nil {
 		return err
 	}
 	if !preserveQueue {
@@ -933,7 +932,7 @@ func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.M
 		} else {
 			for i := range materialized.QueuedPrompts {
 				if _, isConfig := materialized.QueuedPrompts[i].Kind.(core.QueuedCommandKindSetConfig); isConfig {
-					if _, err := tx.Exec("DELETE FROM api_config_results WHERE session_id = ?1 AND command_id = ?2", sessionID, materialized.QueuedPrompts[i].CommandID); err != nil {
+					if _, err := tx.Exec("DELETE FROM api_config_results WHERE session_id = $1 AND command_id = $2", sessionID, materialized.QueuedPrompts[i].CommandID); err != nil {
 						return err
 					}
 				}
@@ -945,8 +944,8 @@ func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.M
 	}
 	// Retain obsolete usage for accounting without masking restored live input.
 	if _, err := tx.Exec(`INSERT INTO materialized_accepted_commands(session_id, command_id, accepted_ordinal, command_digest, terminal_ordinal, discarded)
- SELECT u.session_id, u.command_id, max(u.completed_ordinal, 1), '', NULL, 1 FROM session_turn_usage u
- WHERE u.session_id = ?1 AND u.completed_ordinal > ?2 AND (json_extract(u.body, '$.accepted_ordinal') IS NULL OR json_extract(u.body, '$.accepted_ordinal') > ?2)
+ SELECT u.session_id, u.command_id, GREATEST(u.completed_ordinal,1), '', NULL, 1 FROM session_turn_usage u
+ WHERE u.session_id = $1 AND u.completed_ordinal > $2 AND ((mj_json(u.body)->>'accepted_ordinal') IS NULL OR (mj_json(u.body)->>'accepted_ordinal')::bigint > $2)
  AND NOT EXISTS (SELECT 1 FROM materialized_queued_prompts q WHERE q.session_id = u.session_id AND q.command_id = u.command_id)
  AND NOT EXISTS (SELECT 1 FROM materialized_transcript_items t WHERE t.session_id = u.session_id AND (t.stable_id IN ('user:' || u.command_id, 'context-cleared:' || u.command_id) OR (t.stable_id = 'harness-turn:' || u.command_id AND t.stable_id <> 'harness-turn:' || CAST(t.position AS TEXT))))
  ON CONFLICT(session_id, command_id) DO NOTHING`, sessionID, materialized.AppliedEventOrdinal); err != nil {
@@ -1004,7 +1003,7 @@ func upsertTranscriptItem(tx *Transaction, sessionID string, item *core.Transcri
 	var createdAtMs, lastChangedAtMs int64
 	err = tx.QueryRow(`SELECT position, latest_content_event_ordinal, created_at_ms, last_changed_at_ms
              FROM materialized_transcript_items
-             WHERE session_id = ?1 AND stable_id = ?2`, sessionID, item.StableID).
+             WHERE session_id = $1 AND stable_id = $2`, sessionID, item.StableID).
 		Scan(&position, &latestContentEventOrdinal, &createdAtMs, &lastChangedAtMs)
 	switch {
 	case err == nil:
@@ -1019,10 +1018,10 @@ func upsertTranscriptItem(tx *Transaction, sessionID string, item *core.Transcri
 			return core.ProjectionIntegrityError(fmt.Sprintf("transcript item %s moved its latest content ordinal backwards", core.RustDebugString(item.StableID)))
 		}
 		_, err = tx.Exec(`UPDATE materialized_transcript_items
-             SET latest_content_event_ordinal = ?3, last_changed_at_ms = ?4, body_json = ?5,
-                 item_kind = ?6, settled = ?7, update_ordinal = ?8,
+             SET latest_content_event_ordinal = $3, last_changed_at_ms = $4, body_json = $5,
+                 item_kind = $6, settled = $7, update_ordinal = $8,
                  detail_offset = NULL, detail_len = NULL
-             WHERE session_id = ?1 AND stable_id = ?2`,
+             WHERE session_id = $1 AND stable_id = $2`,
 			sessionID, item.StableID, item.LatestContentEventOrdinal, item.LastChangedAtMs, string(body),
 			itemKind, settled, updateOrdinal)
 		return err
@@ -1030,7 +1029,7 @@ func upsertTranscriptItem(tx *Transaction, sessionID string, item *core.Transcri
 		_, err = tx.Exec(`INSERT INTO materialized_transcript_items(
                  session_id, stable_id, position, latest_content_event_ordinal,
                  created_at_ms, last_changed_at_ms, body_json, item_kind, settled, update_ordinal
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)`,
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
 			sessionID, item.StableID, item.Position, item.LatestContentEventOrdinal,
 			item.CreatedAtMs, item.LastChangedAtMs, string(body), itemKind, settled, updateOrdinal)
 		return err
@@ -1070,7 +1069,7 @@ func replaceRestoredMaterializedQueue(tx *Transaction, sessionID string, nextQue
 			}
 		}
 		if _, isConfig := updated[i].Kind.(core.QueuedCommandKindSetConfig); isConfig {
-			if _, err := tx.Exec("DELETE FROM api_config_results WHERE session_id = ?1 AND command_id = ?2", sessionID, updated[i].CommandID); err != nil {
+			if _, err := tx.Exec("DELETE FROM api_config_results WHERE session_id = $1 AND command_id = $2", sessionID, updated[i].CommandID); err != nil {
 				return err
 			}
 		}
@@ -1079,7 +1078,7 @@ func replaceRestoredMaterializedQueue(tx *Transaction, sessionID string, nextQue
 		for i := range existing {
 			if _, stillKept := kept[existing[i].CommandID]; !stillKept {
 				if _, err := tx.Exec(
-					"DELETE FROM materialized_accepted_commands WHERE session_id = ?1 AND command_id = ?2 AND discarded = 0 AND terminal_ordinal IS NULL AND accepted_ordinal > ?3",
+					"DELETE FROM materialized_accepted_commands WHERE session_id = $1 AND command_id = $2 AND discarded = 0 AND terminal_ordinal IS NULL AND accepted_ordinal > $3",
 					sessionID, existing[i].CommandID, *mirrorCutOrdinal,
 				); err != nil {
 					return err
@@ -1101,7 +1100,7 @@ func replaceMaterializedQueue(tx *Transaction, sessionID string, queuedPrompts [
 		}
 		commandIDs[prompt.CommandID] = struct{}{}
 	}
-	if _, err := tx.Exec("DELETE FROM materialized_queued_prompts WHERE session_id = ?1", sessionID); err != nil {
+	if _, err := tx.Exec("DELETE FROM materialized_queued_prompts WHERE session_id = $1", sessionID); err != nil {
 		return err
 	}
 	for ordinal, prompt := range queuedPrompts {
@@ -1120,7 +1119,7 @@ func replaceMaterializedQueue(tx *Transaction, sessionID string, queuedPrompts [
 		if _, err := tx.Exec(`INSERT INTO materialized_queued_prompts(
                  session_id, ordinal, command_id, kind_json, content_json, queued_at_ms,
                  accepted_ordinal
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7)`,
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
 			sessionID, int64(ordinal), prompt.CommandID, string(kind), string(content), prompt.QueuedAtMs, prompt.AcceptedOrdinal); err != nil {
 			return err
 		}
@@ -1195,13 +1194,13 @@ func insertSessionWithParent(tx *Transaction, session *core.SessionRecord, paren
 		return err
 	}
 	if _, err := tx.Exec(`INSERT INTO session_contexts(session_id, bundle_id, created_at, workspace_id)
-         VALUES (?1, ?2, ?3, ?4)
+         VALUES ($1, $2, $3, $4)
          ON CONFLICT(session_id) DO NOTHING`,
 		session.ID, canonicalBundle, session.CreatedAt, session.WorkspaceID); err != nil {
 		return err
 	}
 	var storedBundle, storedWorkspace string
-	if err := tx.QueryRow("SELECT bundle_id, workspace_id FROM session_contexts WHERE session_id = ?1", session.ID).
+	if err := tx.QueryRow("SELECT bundle_id, workspace_id FROM session_contexts WHERE session_id = $1", session.ID).
 		Scan(&storedBundle, &storedWorkspace); err != nil {
 		return err
 	}
@@ -1265,7 +1264,7 @@ func insertSessionWithParent(tx *Transaction, session *core.SessionRecord, paren
              target_runtime_json, launch_branch, publication_json, checkout_json, project_json,
              review_json, no_project_memory, no_mailbox, oracle_choice, no_github_credentials,
              notifications_ignored, staged_aws_profile, work_complete_ignored
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36)
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36)
          ON CONFLICT(session_id) DO UPDATE SET
              title = excluded.title,
              harness_kind = excluded.harness_kind,
@@ -1277,10 +1276,7 @@ func insertSessionWithParent(tx *Transaction, session *core.SessionRecord, paren
              acp_session_title = excluded.acp_session_title,
              session_title_override = excluded.session_title_override,
              updated_at = excluded.updated_at,
-             viewed_through_event_ordinal = max(
-                 sessions.viewed_through_event_ordinal,
-                 excluded.viewed_through_event_ordinal
-             ),
+             viewed_through_event_ordinal = GREATEST(sessions.viewed_through_event_ordinal,excluded.viewed_through_event_ordinal),
              last_error = excluded.last_error,
              resource_allocation = excluded.resource_allocation,
              last_checkpoint_error = excluded.last_checkpoint_error,
@@ -1343,10 +1339,10 @@ func insertSessionWithParent(tx *Transaction, session *core.SessionRecord, paren
 	); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("UPDATE session_contexts SET profile_id = ?2 WHERE session_id = ?1", session.ID, session.LastProfile); err != nil {
+	if _, err := tx.Exec("UPDATE session_contexts SET profile_id = $2 WHERE session_id = $1", session.ID, session.LastProfile); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO materialized_sessions(session_id) VALUES (?1)
+	if _, err := tx.Exec(`INSERT INTO materialized_sessions(session_id) VALUES ($1)
          ON CONFLICT(session_id) DO NOTHING`, session.ID); err != nil {
 		return err
 	}
@@ -1415,26 +1411,26 @@ func updateLifecycleFields(tx *Transaction, session *core.SessionRecord) error {
 	// The detach ordinal only ever moves forward, so a transition that
 	// started before a detach receipt cannot rewind it.
 	result, err := tx.Exec(`UPDATE sessions
-         SET title = ?2,
-             harness_kind = ?3,
-             last_profile = ?4,
-             target_template_id = ?5,
-             state = ?6,
-             updated_at = ?7,
-             viewed_through_event_ordinal = max(viewed_through_event_ordinal, ?8),
-             last_error = ?9,
-             last_checkpoint_error = ?10,
-             project_directory = ?11,
-             managed_worktree = ?12,
-             build_cache_json = ?13,
-             target_runtime_json = ?14,
-             subagents = ?15,
-             project_json = coalesce(?16,project_json),
-             oracle_choice = ?17,
-             staged_aws_profile = ?18,
-             close_kind = CASE WHEN ?6 IN ('destroying', 'stopped') THEN close_kind ELSE NULL END,
-             closing_consent = CASE WHEN ?6 = 'closing' THEN closing_consent ELSE NULL END
-         WHERE session_id = ?1`,
+         SET title = $2,
+             harness_kind = $3,
+             last_profile = $4,
+             target_template_id = $5,
+             state = $6,
+             updated_at = $7,
+             viewed_through_event_ordinal = GREATEST(viewed_through_event_ordinal,$8),
+             last_error = $9,
+             last_checkpoint_error = $10,
+             project_directory = $11,
+             managed_worktree = $12,
+             build_cache_json = $13,
+             target_runtime_json = $14,
+             subagents = $15,
+             project_json = coalesce($16,project_json),
+             oracle_choice = $17,
+             staged_aws_profile = $18,
+             close_kind = CASE WHEN $6 IN ('destroying', 'stopped') THEN close_kind ELSE NULL END,
+             closing_consent = CASE WHEN $6 = 'closing' THEN closing_consent ELSE NULL END
+         WHERE session_id = $1`,
 		session.ID,
 		session.Title,
 		session.HarnessKind.ID(),
@@ -1465,7 +1461,7 @@ func updateLifecycleFields(tx *Transaction, session *core.SessionRecord) error {
 	if err := pruneChildMailboxAfterStateWith(tx, session); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("UPDATE session_contexts SET profile_id = ?2 WHERE session_id = ?1", session.ID, session.LastProfile); err != nil {
+	if _, err := tx.Exec("UPDATE session_contexts SET profile_id = $2 WHERE session_id = $1", session.ID, session.LastProfile); err != nil {
 		return err
 	}
 	if err := saveFailureFact(tx, session); err != nil {
@@ -1488,7 +1484,7 @@ func replaceTargetsWithParent(tx *Transaction, session *core.SessionRecord, pare
 	if err := captureSessionEnvironment(tx, session, parent); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("DELETE FROM session_targets WHERE session_id = ?1", session.ID); err != nil {
+	if _, err := tx.Exec("DELETE FROM session_targets WHERE session_id = $1", session.ID); err != nil {
 		return err
 	}
 	if session.Target != nil {
@@ -1544,78 +1540,14 @@ func checkpointArchiveBlob(path, sessionsRoot string) []byte {
 	return pathToBlob(encodeCheckpointArchivePath(path, sessionsRoot))
 }
 
-// relativizeCheckpointArchivePaths is migration 160: rewrite managed
-// absolute archive paths to bare file names. The table holds one small row
-// per suspended session. Rows outside `sessions/` are left alone.
-//
-// Writers stored the lexical `sessions_dir()` join, but the store may now be
-// opened through another spelling of the same directory (a symlink, `..`).
-// A row that misses the lexical match is also compared by canonical parent
-// directory, so it is not left absolute while the revision advances. A
-// parent that cannot be canonicalized leaves the row unchanged.
-func relativizeCheckpointArchivePaths(connection Queryer, sessionsRoot string) error {
-	type storedRow struct {
-		sessionID string
-		stored    string
-	}
-	rows, err := connection.Query("SELECT session_id, archive_path FROM session_checkpoints")
-	if err != nil {
-		return err
-	}
-	var stored []storedRow
-	for rows.Next() {
-		var row storedRow
-		var blob []byte
-		if err := rows.Scan(&row.sessionID, &blob); err != nil {
-			rows.Close()
-			return err
-		}
-		row.stored = blobToPath(blob)
-		stored = append(stored, row)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
-	canonicalRoot, rootErr := core.Canonicalize(sessionsRoot)
-	// Rows share a parent, so each distinct parent is canonicalized once.
-	managedParents := map[string]bool{}
-	for _, row := range stored {
-		encoded := encodeCheckpointArchivePath(row.stored, sessionsRoot)
-		if encoded == row.stored && filepath.IsAbs(row.stored) && rootErr == nil {
-			parent, hasParent := core.HostPathParent(row.stored)
-			name, hasName := core.HostPathFileName(row.stored)
-			if hasParent && hasName {
-				managed, seen := managedParents[parent]
-				if !seen {
-					real, err := core.Canonicalize(parent)
-					managed = err == nil && core.HostPathEqual(real, canonicalRoot)
-					managedParents[parent] = managed
-				}
-				if managed {
-					encoded = name
-				}
-			}
-		}
-		if encoded != row.stored {
-			if _, err := connection.Exec("UPDATE session_checkpoints SET archive_path = ?2 WHERE session_id = ?1",
-				row.sessionID, pathToBlob(encoded)); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 func replaceCheckpoint(tx *Transaction, session *core.SessionRecord, sessionsRoot string) error {
-	if _, err := tx.Exec("DELETE FROM session_checkpoints WHERE session_id = ?1", session.ID); err != nil {
+	if _, err := tx.Exec("DELETE FROM session_checkpoints WHERE session_id = $1", session.ID); err != nil {
 		return err
 	}
 	if checkpoint := session.Checkpoint; checkpoint != nil {
 		archive := checkpointArchiveBlob(checkpoint.ArchivePath, sessionsRoot)
 		if _, err := tx.Exec(`INSERT INTO session_checkpoints(session_id, archive_path, sha256, created_at, event_frontier)
-             VALUES (?1, ?2, ?3, ?4, ?5)`,
+             VALUES ($1, $2, $3, $4, $5)`,
 			session.ID, archive, checkpoint.Sha256, checkpoint.CreatedAt, checkpoint.EventFrontier); err != nil {
 			return err
 		}
@@ -1744,7 +1676,7 @@ func insertTarget(tx *Transaction, sessionID string, target core.TargetLocator, 
 		machine = machineID.String()
 	}
 	_, err = tx.Exec(`INSERT INTO session_targets(session_id, kind, host, resource_id, address, workspace, worker_id, workspace_storage, borrowed_from, machine_id, data_root)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)`,
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
 		sessionID, values.Kind, values.Host, values.Resource, values.Address, blobColumn(values.Workspace), values.WorkerID,
 		values.WorkspaceStorage, values.BorrowedFrom, machine, blobColumn(values.DataRoot))
 	return err
@@ -1795,7 +1727,7 @@ func readTargetMachines(connection Queryer, id *string) (map[string]core.Machine
 	predicate := ""
 	var arguments []any
 	if id != nil {
-		predicate = " AND session_id=?1"
+		predicate = " AND session_id=$1"
 		arguments = append(arguments, *id)
 	}
 	rows, err := connection.Query("SELECT session_id, machine_id FROM session_targets WHERE machine_id IS NOT NULL"+predicate, arguments...)
@@ -1822,16 +1754,10 @@ func readTargets(connection Queryer, id *string) (map[string]core.TargetLocator,
 	predicate := ""
 	var arguments []any
 	if id != nil {
-		predicate = " WHERE session_id=?1"
+		predicate = " WHERE session_id=$1"
 		arguments = append(arguments, *id)
 	}
-	extra := "NULL"
-	if present, err := tableHasColumn(connection, "session_targets", "data_root"); err != nil {
-		return nil, err
-	} else if present {
-		extra = "data_root"
-	}
-	rows, err := connection.Query(`SELECT session_id, kind, host, resource_id, address, workspace, worker_id, workspace_storage, borrowed_from, `+extra+`
+	rows, err := connection.Query(`SELECT session_id, kind, host, resource_id, address, workspace, worker_id, workspace_storage, borrowed_from, data_root
          FROM session_targets`+predicate, arguments...)
 	if err != nil {
 		return nil, err
@@ -2013,21 +1939,21 @@ func decodeTargetInner(row []any, start int, sessionID string) (core.TargetLocat
 // session_mount_access. Older builds rewrite session_mounts without touching
 // that table, which is what keeps the read-write choice.
 func replaceMounts(tx *Transaction, sessionID string, mounts []core.AdditionalMount) error {
-	if _, err := tx.Exec("DELETE FROM session_mounts WHERE session_id = ?1", sessionID); err != nil {
+	if _, err := tx.Exec("DELETE FROM session_mounts WHERE session_id = $1", sessionID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("DELETE FROM session_mount_access WHERE session_id = ?1", sessionID); err != nil {
+	if _, err := tx.Exec("DELETE FROM session_mount_access WHERE session_id = $1", sessionID); err != nil {
 		return err
 	}
 	for ordinal, mount := range mounts {
 		if _, err := tx.Exec(`INSERT INTO session_mounts(session_id, ordinal, source, destination, read_only)
-             VALUES (?1, ?2, ?3, ?4, ?5)`,
+             VALUES ($1, $2, $3, $4, $5)`,
 			sessionID, int64(ordinal), pathToBlob(mount.Source), pathToBlob(mount.Destination), mount.Access == core.MountAccessRo); err != nil {
 			return err
 		}
 		if mount.Access == core.MountAccessRw {
 			if _, err := tx.Exec(`INSERT INTO session_mount_access(session_id, source, destination, access)
-                 VALUES (?1, ?2, ?3, 'rw')`,
+                 VALUES ($1, $2, $3, 'rw')`,
 				sessionID, pathToBlob(mount.Source), pathToBlob(mount.Destination)); err != nil {
 				return err
 			}
@@ -2044,7 +1970,7 @@ func loadMountsSelected(connection Queryer, state *core.StateState, id *string) 
 	predicate := ""
 	var arguments []any
 	if id != nil {
-		predicate = " WHERE m.session_id=?1"
+		predicate = " WHERE m.session_id=$1"
 		arguments = append(arguments, *id)
 	}
 	rows, err := connection.Query(`SELECT m.session_id, m.source, m.destination, m.read_only, a.access IS NOT NULL
@@ -2184,7 +2110,7 @@ func readCheckpoints(connection Queryer, id *string, sessionsRoot string) ([]Ses
 	predicate := ""
 	var arguments []any
 	if id != nil {
-		predicate = " WHERE session_id=?1"
+		predicate = " WHERE session_id=$1"
 		arguments = append(arguments, *id)
 	}
 	rows, err := connection.Query("SELECT session_id, archive_path, sha256, created_at, event_frontier FROM session_checkpoints"+predicate, arguments...)
@@ -2254,12 +2180,12 @@ const remoteTargetKinds = "'ssh-bare','ssh-host-bare','ssh-podman','ssh-docker',
 func BackfillMachineIDs(templates map[string]TemplateMachine) (map[string]core.MachineID, error) {
 	templates = maps.Clone(templates)
 	return submitDatabaseWrite("backfill_machine_ids", func(*Connection) (map[string]core.MachineID, error) {
-		connection, err := open(DatabasePath())
+		connection, err := openWritable(DatabasePath())
 		if err != nil {
 			return nil, err
 		}
 		defer connection.Close()
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return nil, err
 		}
@@ -2336,7 +2262,7 @@ func BackfillMachineIDs(templates map[string]TemplateMachine) (map[string]core.M
 			}
 		}
 		for _, sessionID := range slices.Sorted(maps.Keys(filled)) {
-			if _, err := tx.Exec("UPDATE session_targets SET machine_id = ?2 WHERE session_id = ?1 AND machine_id IS NULL",
+			if _, err := tx.Exec("UPDATE session_targets SET machine_id = $2 WHERE session_id = $1 AND machine_id IS NULL",
 				sessionID, filled[sessionID].String()); err != nil {
 				return nil, err
 			}
@@ -2355,7 +2281,7 @@ func BackfillMachineIDs(templates map[string]TemplateMachine) (map[string]core.M
 				return nil, err
 			}
 			if machineID != nil {
-				if _, err := tx.Exec("UPDATE environment_workers SET machine_id = ?2 WHERE lease_id = ?1 AND machine_id IS NULL",
+				if _, err := tx.Exec("UPDATE environment_workers SET machine_id = $2 WHERE lease_id = $1 AND machine_id IS NULL",
 					row.key, machineID.String()); err != nil {
 					return nil, err
 				}
@@ -2378,23 +2304,23 @@ func BackfillTargetRuntime(sessionID string, targetTemplateID string, runtime *c
 		return nil, err
 	}
 	return submitDatabaseWrite("backfill_target_runtime", func(*Connection) (*core.TargetRuntimeSettings, error) {
-		connection, err := open(DatabasePath())
+		connection, err := openWritable(DatabasePath())
 		if err != nil {
 			return nil, err
 		}
 		defer connection.Close()
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return nil, err
 		}
 		defer tx.Rollback()
-		if _, err := tx.Exec("UPDATE sessions SET target_runtime_json = ?2 WHERE session_id = ?1 AND target_template_id = ?3 AND target_runtime_json IS NULL",
+		if _, err := tx.Exec("UPDATE sessions SET target_runtime_json = $2 WHERE session_id = $1 AND target_template_id = $3 AND target_runtime_json IS NULL",
 			sessionID, string(encoded), targetTemplateID); err != nil {
 			return nil, err
 		}
 		// Concurrent backfills must all use the winning durable value.
 		var stored *string
-		err = tx.QueryRow("SELECT target_runtime_json FROM sessions WHERE session_id = ?1 AND target_template_id = ?2",
+		err = tx.QueryRow("SELECT target_runtime_json FROM sessions WHERE session_id = $1 AND target_template_id = $2",
 			sessionID, targetTemplateID).Scan(&stored)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
@@ -2426,8 +2352,8 @@ const sessionQuery = `SELECT s.session_id, s.title, s.harness_kind, s.last_profi
                 s.no_github_credentials, s.notifications_ignored, s.dismissed_failure_json, s.failure_generation,
                 s.staged_aws_profile, (SELECT m.published_at FROM session_mirrors m WHERE m.session_id=s.session_id) AS published_mirror_at,
                 EXISTS(SELECT 1 FROM session_suspend_generations g WHERE g.session_id=s.session_id AND g.generation>0) AS lifecycle_generation_pinned,
-                (SELECT f.kind FROM session_failure_facts f WHERE f.session_id=s.session_id AND f.text IS s.last_error) AS last_error_kind,
-                (SELECT f.words FROM session_failure_facts f WHERE f.session_id=s.session_id AND f.text IS s.last_error) AS last_error_words, s.work_complete_ignored
+                (SELECT f.kind FROM session_failure_facts f WHERE f.session_id=s.session_id AND f.text IS NOT DISTINCT FROM s.last_error) AS last_error_kind,
+                (SELECT f.words FROM session_failure_facts f WHERE f.session_id=s.session_id AND f.text IS NOT DISTINCT FROM s.last_error) AS last_error_words, s.work_complete_ignored
          FROM sessions s JOIN session_contexts c USING(session_id)`
 
 // sessionQueryColumns is the number of columns sessionQuery selects.
@@ -2446,7 +2372,7 @@ func saveFailureFact(connection Queryer, session *core.SessionRecord) error {
 	if err != nil {
 		return err
 	}
-	_, err = connection.Exec(`INSERT INTO session_failure_facts(session_id, kind, text, words) VALUES (?1, ?2, ?3, ?4)
+	_, err = connection.Exec(`INSERT INTO session_failure_facts(session_id, kind, text, words) VALUES ($1, $2, $3, $4)
          ON CONFLICT(session_id) DO UPDATE SET kind = excluded.kind, text = excluded.text, words = excluded.words`,
 		session.ID, string(fact.Kind), fact.Text, words)
 	return err
@@ -2720,7 +2646,7 @@ func loadSessionWith(connection Queryer, id string, sessionsRoot string) (*core.
 
 func loadSessionInternedWith(connection Queryer, id string, interns *sessionInterns, sessionsRoot string) (*core.SessionRecord, error) {
 	record, err := func() (*core.SessionRecord, error) {
-		rows, err := connection.Query(sessionQuery+" WHERE s.session_id=?1", id)
+		rows, err := connection.Query(sessionQuery+" WHERE s.session_id=$1", id)
 		if err != nil {
 			return nil, err
 		}
@@ -2810,7 +2736,7 @@ func SetOperatorAway(away bool, autoAfkWindow time.Duration) (bool, error) {
 // worker after a restart.
 func RecordOperatorAwayWorkerProtocol(session string, expectedGeneration uint64, protocol uint32) error {
 	_, err := submitDatabaseWrite("operator away worker protocol", func(connection *Connection) (struct{}, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -2826,7 +2752,7 @@ func RecordOperatorAwayWorkerProtocol(session string, expectedGeneration uint64,
 				DurableGeneration:  durable,
 			}
 		}
-		if _, err := tx.Exec("INSERT INTO operator_away_workers(session_id,protocol) VALUES(?1,?2) ON CONFLICT(session_id) DO UPDATE SET protocol=excluded.protocol WHERE protocol != excluded.protocol",
+		if _, err := tx.Exec("INSERT INTO operator_away_workers(session_id,protocol) VALUES($1,$2) ON CONFLICT(session_id) DO UPDATE SET protocol=excluded.protocol WHERE operator_away_workers.protocol != excluded.protocol",
 			session, protocol); err != nil {
 			return struct{}{}, err
 		}
@@ -2848,7 +2774,7 @@ func updateContainerRequests(tx *Transaction, sessionID string, allocation *core
 			}
 			encoded = string(value)
 		}
-		if _, err := tx.Exec("UPDATE sessions SET resource_allocation=?2 WHERE session_id=?1", sessionID, encoded); err != nil {
+		if _, err := tx.Exec("UPDATE sessions SET resource_allocation=$2 WHERE session_id=$1", sessionID, encoded); err != nil {
 			return err
 		}
 	}
@@ -2885,7 +2811,7 @@ const storedSubagentCategorySQL = `COALESCE(
     (SELECT category FROM subagent_accounting WHERE child_session_id=c.child_session_id),
     (SELECT category FROM session_turn_selections
      WHERE session_id=c.child_session_id AND category IS NOT NULL
-     ORDER BY rowid DESC LIMIT 1))`
+     ORDER BY row_seq DESC LIMIT 1))`
 
 // subagentMetadataWithCategory is the record's published metadata. A record
 // from before it carried its task type takes the category accounting stored

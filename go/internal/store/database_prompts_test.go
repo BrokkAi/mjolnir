@@ -21,12 +21,12 @@ func recordPromptTo(path, sessionID, bundleID string, eventOrdinal uint64, submi
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return err
 	}
 	defer connection.Close()
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return err
 	}
@@ -39,12 +39,12 @@ func recordPromptTo(path, sessionID, bundleID string, eventOrdinal uint64, submi
 	if submittedAt != nil {
 		contextCreated = *submittedAt
 	}
-	if _, err := tx.Exec(`INSERT INTO session_contexts(session_id, bundle_id, created_at) VALUES (?1, ?2, ?3)
+	if _, err := tx.Exec(`INSERT INTO session_contexts(session_id, bundle_id, created_at) VALUES ($1, $2, $3)
          ON CONFLICT(session_id) DO NOTHING`, sessionID, canonicalBundle, contextCreated); err != nil {
 		return err
 	}
 	var actualBundle string
-	if err := tx.QueryRow("SELECT bundle_id FROM session_contexts WHERE session_id = ?1", sessionID).Scan(&actualBundle); err != nil {
+	if err := tx.QueryRow("SELECT bundle_id FROM session_contexts WHERE session_id = $1", sessionID).Scan(&actualBundle); err != nil {
 		return err
 	}
 	if actualBundle != canonicalBundle {
@@ -54,9 +54,9 @@ func recordPromptTo(path, sessionID, bundleID string, eventOrdinal uint64, submi
 	if submittedAt != nil {
 		stamp = *submittedAt
 	}
-	if _, err := tx.Exec(`INSERT INTO prompt_history(session_id, event_ordinal, submitted_at, text)
-         VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(session_id, event_ordinal) DO NOTHING`, sessionID, int64(eventOrdinal), stamp, text); err != nil {
+	if _, err := tx.Exec(`INSERT INTO prompt_history(session_id, event_ordinal, submitted_at, text, folded_text)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT(session_id, event_ordinal) DO NOTHING`, sessionID, int64(eventOrdinal), stamp, text, foldPrompt(text)); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -254,7 +254,7 @@ func TestPromptQueuePreservesOrderWithAbandonedPrompts(t *testing.T) {
 		t.Helper()
 		conn := dtMust(openReader(database))
 		defer conn.Close()
-		rows := dtMust(conn.Query("SELECT text, command_id FROM prompt_history WHERE session_id = ?1 ORDER BY history_id", "session-1"))
+		rows := dtMust(conn.Query("SELECT text, command_id FROM prompt_history WHERE session_id = $1 ORDER BY history_id", "session-1"))
 		defer rows.Close()
 		var texts []string
 		var commands []sql.NullString

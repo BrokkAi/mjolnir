@@ -149,7 +149,7 @@ func StoreProjectLocation(location *core.ProjectLocation) error {
 	_, err := projectsWrite("store_project_location", func() (*core.UpgradeWork, error) {
 		return core.UpgradeActivityUnlessDraining("project location catalog")
 	}, func() (struct{}, error) {
-		connection, err := open(DatabasePath())
+		connection, err := openWritable(DatabasePath())
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -159,9 +159,9 @@ func StoreProjectLocation(location *core.ProjectLocation) error {
 			return struct{}{}, err
 		}
 		_, err = connection.Exec(`INSERT INTO project_locations(host,directory,checkout_root,repository_root,identity_json,seen_at)
-            VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(host,directory) DO UPDATE SET
+            VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(host,directory) DO UPDATE SET
             checkout_root=excluded.checkout_root,repository_root=excluded.repository_root,
-            identity_json=excluded.identity_json,seen_at=max(project_locations.seen_at,excluded.seen_at)`,
+            identity_json=excluded.identity_json,seen_at=GREATEST(project_locations.seen_at,excluded.seen_at)`,
 			stored.Host, pathToBlob(stored.Directory), pathToBlob(stored.CheckoutRoot), pathToBlob(stored.RepositoryRoot), string(identity), stored.SeenAt)
 		return struct{}{}, err
 	})
@@ -180,12 +180,12 @@ func StoreCatalogProject(bundleID string, project *core.ProjectBundleSnapshot, c
 }
 
 func storeCatalogProjectAt(path, bundleID string, project *core.ProjectBundleSnapshot, configured bool) (string, error) {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return "", err
 	}
 	defer connection.Close()
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return "", err
 	}
@@ -203,7 +203,7 @@ func storeCatalogProjectAt(path, bundleID string, project *core.ProjectBundleSna
 	// newly created sessions to the old project. Existing workers already
 	// have session-scoped aliases and retain their original context.
 	var previousAlias string
-	found, err := valuesOptional(tx.QueryRow("SELECT snapshot_json FROM project_aliases WHERE bundle_id=?1", bundleID).Scan(&previousAlias))
+	found, err := valuesOptional(tx.QueryRow("SELECT snapshot_json FROM project_aliases WHERE bundle_id=$1", bundleID).Scan(&previousAlias))
 	if err != nil {
 		return "", err
 	}
@@ -217,7 +217,7 @@ func storeCatalogProjectAt(path, bundleID string, project *core.ProjectBundleSna
 			return "", err
 		}
 		if previousKey != key {
-			if _, err := tx.Exec("DELETE FROM project_aliases WHERE bundle_id=?1", bundleID); err != nil {
+			if _, err := tx.Exec("DELETE FROM project_aliases WHERE bundle_id=$1", bundleID); err != nil {
 				return "", err
 			}
 		}
@@ -226,47 +226,47 @@ func storeCatalogProjectAt(path, bundleID string, project *core.ProjectBundleSna
 		return "", err
 	}
 	canonical := bundleID
-	if _, err := valuesOptional(tx.QueryRow("SELECT bundle_id FROM project_catalog WHERE project_key=?1", key).Scan(&canonical)); err != nil {
+	if _, err := valuesOptional(tx.QueryRow("SELECT bundle_id FROM project_catalog WHERE project_key=$1", key).Scan(&canonical)); err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(`INSERT INTO project_catalog(bundle_id,project_key,snapshot_json) VALUES(?1,?2,?3)
+	if _, err := tx.Exec(`INSERT INTO project_catalog(bundle_id,project_key,snapshot_json) VALUES($1,$2,$3)
         ON CONFLICT(bundle_id) DO UPDATE SET snapshot_json=excluded.snapshot_json,hidden=0
-        WHERE project_catalog.project_key=excluded.project_key AND project_catalog.bundle_id=?4`,
+        WHERE project_catalog.project_key=excluded.project_key AND project_catalog.bundle_id=$4`,
 		canonical, key, snapshot, bundleID); err != nil {
 		return "", err
 	}
 	var storedKey string
-	if err := tx.QueryRow("SELECT project_key FROM project_catalog WHERE bundle_id=?1", canonical).Scan(&storedKey); err != nil {
+	if err := tx.QueryRow("SELECT project_key FROM project_catalog WHERE bundle_id=$1", canonical).Scan(&storedKey); err != nil {
 		return "", err
 	}
 	if storedKey != key {
 		return "", fmt.Errorf("project %s changed repository membership; save it with a new project ID", core.RustDebugString(canonical))
 	}
 	if canonical != bundleID {
-		if _, err := tx.Exec(`INSERT INTO project_aliases(bundle_id,canonical_id,snapshot_json,config_pending) VALUES(?1,?2,?3,?4)
+		if _, err := tx.Exec(`INSERT INTO project_aliases(bundle_id,canonical_id,snapshot_json,config_pending) VALUES($1,$2,$3,$4)
             ON CONFLICT(bundle_id) DO UPDATE SET canonical_id=excluded.canonical_id,
-            snapshot_json=excluded.snapshot_json,config_pending=max(project_aliases.config_pending,excluded.config_pending)`,
+            snapshot_json=excluded.snapshot_json,config_pending=GREATEST(project_aliases.config_pending,excluded.config_pending)`,
 			bundleID, canonical, snapshot, configured); err != nil {
 			return "", err
 		}
 	}
 	if configured {
-		if _, err := tx.Exec("UPDATE project_catalog SET hidden=0 WHERE bundle_id=?1", canonical); err != nil {
+		if _, err := tx.Exec("UPDATE project_catalog SET hidden=0 WHERE bundle_id=$1", canonical); err != nil {
 			return "", err
 		}
 	}
 	// Capture the old accepted definition before rebinding its context.
 	// Active workers retain their own replica and repository IDs across this
 	// update.
-	if _, err := tx.Exec(`UPDATE sessions SET project_json=?2 WHERE project_json IS NULL AND project_directory IS NULL AND managed_worktree IS NULL
-        AND session_id IN (SELECT session_id FROM session_contexts WHERE bundle_id=?1)`, bundleID, snapshot); err != nil {
+	if _, err := tx.Exec(`UPDATE sessions SET project_json=$2 WHERE project_json IS NULL AND project_directory IS NULL AND managed_worktree IS NULL
+        AND session_id IN (SELECT session_id FROM session_contexts WHERE bundle_id=$1)`, bundleID, snapshot); err != nil {
 		return "", err
 	}
 	if canonical != bundleID {
-		if _, err := tx.Exec("INSERT OR IGNORE INTO project_session_aliases(session_id,bundle_id) SELECT session_id,bundle_id FROM session_contexts WHERE bundle_id=?1", bundleID); err != nil {
+		if _, err := tx.Exec("INSERT INTO project_session_aliases(session_id,bundle_id) SELECT session_id,bundle_id FROM session_contexts WHERE bundle_id=$1 ON CONFLICT DO NOTHING", bundleID); err != nil {
 			return "", err
 		}
-		if _, err := tx.Exec("UPDATE session_contexts SET bundle_id=?2 WHERE bundle_id=?1", bundleID, canonical); err != nil {
+		if _, err := tx.Exec("UPDATE session_contexts SET bundle_id=$2 WHERE bundle_id=$1", bundleID, canonical); err != nil {
 			return "", err
 		}
 	}
@@ -282,7 +282,7 @@ func storeCatalogProjectAt(path, bundleID string, project *core.ProjectBundleSna
 // history.
 func retireChangedProject(tx *Transaction, id, newKey string) error {
 	var key, snapshot string
-	found, err := valuesOptional(tx.QueryRow("SELECT project_key,snapshot_json FROM project_catalog WHERE bundle_id=?1", id).Scan(&key, &snapshot))
+	found, err := valuesOptional(tx.QueryRow("SELECT project_key,snapshot_json FROM project_catalog WHERE bundle_id=$1", id).Scan(&key, &snapshot))
 	if err != nil {
 		return err
 	}
@@ -293,7 +293,7 @@ func retireChangedProject(tx *Transaction, id, newKey string) error {
 	retired := base
 	for suffix := uint32(2); ; suffix++ {
 		var exists bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM project_catalog WHERE bundle_id=?1 UNION SELECT 1 FROM project_aliases WHERE bundle_id=?1)", retired).Scan(&exists); err != nil {
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM project_catalog WHERE bundle_id=$1 UNION SELECT 1 FROM project_aliases WHERE bundle_id=$1)", retired).Scan(&exists); err != nil {
 			return err
 		}
 		if !exists {
@@ -305,13 +305,13 @@ func retireChangedProject(tx *Transaction, id, newKey string) error {
 		query string
 		args  []any
 	}{
-		{"INSERT INTO project_catalog(bundle_id,project_key,snapshot_json,hidden) VALUES(?1,?2,?3,1)", []any{retired, "retiring:" + retired, snapshot}},
-		{"UPDATE sessions SET project_json=?2 WHERE project_json IS NULL AND project_directory IS NULL AND managed_worktree IS NULL AND session_id IN (SELECT session_id FROM session_contexts WHERE bundle_id=?1)", []any{id, snapshot}},
-		{"INSERT OR IGNORE INTO project_session_aliases(session_id,bundle_id) SELECT session_id,bundle_id FROM session_contexts WHERE bundle_id=?1", []any{id}},
-		{"UPDATE session_contexts SET bundle_id=?2 WHERE bundle_id=?1", []any{id, retired}},
-		{"UPDATE project_aliases SET canonical_id=?2 WHERE canonical_id=?1", []any{id, retired}},
-		{"DELETE FROM project_catalog WHERE bundle_id=?1", []any{id}},
-		{"UPDATE project_catalog SET project_key=?2 WHERE bundle_id=?1", []any{retired, key}},
+		{"INSERT INTO project_catalog(bundle_id,project_key,snapshot_json,hidden) VALUES($1,$2,$3,1)", []any{retired, "retiring:" + retired, snapshot}},
+		{"UPDATE sessions SET project_json=$2 WHERE project_json IS NULL AND project_directory IS NULL AND managed_worktree IS NULL AND session_id IN (SELECT session_id FROM session_contexts WHERE bundle_id=$1)", []any{id, snapshot}},
+		{"INSERT INTO project_session_aliases(session_id,bundle_id) SELECT session_id,bundle_id FROM session_contexts WHERE bundle_id=$1 ON CONFLICT DO NOTHING", []any{id}},
+		{"UPDATE session_contexts SET bundle_id=$2 WHERE bundle_id=$1", []any{id, retired}},
+		{"UPDATE project_aliases SET canonical_id=$2 WHERE canonical_id=$1", []any{id, retired}},
+		{"DELETE FROM project_catalog WHERE bundle_id=$1", []any{id}},
+		{"UPDATE project_catalog SET project_key=$2 WHERE bundle_id=$1", []any{retired, key}},
 	}
 	for _, statement := range statements {
 		if _, err := tx.Exec(statement.query, statement.args...); err != nil {
@@ -360,12 +360,12 @@ func FinishProjectAlias(bundleID string) error {
 	_, err := projectsWrite("finish_project_alias", func() (*core.UpgradeWork, error) {
 		return core.UpgradeActivityUnlessDraining("project alias completion")
 	}, func() (struct{}, error) {
-		connection, err := open(DatabasePath())
+		connection, err := openWritable(DatabasePath())
 		if err != nil {
 			return struct{}{}, err
 		}
 		defer connection.Close()
-		_, err = connection.Exec("UPDATE project_aliases SET config_pending=0 WHERE bundle_id=?1", bundleID)
+		_, err = connection.Exec("UPDATE project_aliases SET config_pending=0 WHERE bundle_id=$1", bundleID)
 		return struct{}{}, err
 	})
 	return err
@@ -373,7 +373,7 @@ func FinishProjectAlias(bundleID string) error {
 
 func sessionProjectID(conn Queryer, sessionID, bundleID string) (string, error) {
 	var scoped string
-	found, err := valuesOptional(conn.QueryRow("SELECT c.bundle_id FROM session_contexts c JOIN project_session_aliases a ON a.session_id=c.session_id WHERE c.session_id=?1 AND a.bundle_id=?2", sessionID, bundleID).Scan(&scoped))
+	found, err := valuesOptional(conn.QueryRow("SELECT c.bundle_id FROM session_contexts c JOIN project_session_aliases a ON a.session_id=c.session_id WHERE c.session_id=$1 AND a.bundle_id=$2", sessionID, bundleID).Scan(&scoped))
 	if err != nil {
 		return "", err
 	}
@@ -385,7 +385,7 @@ func sessionProjectID(conn Queryer, sessionID, bundleID string) (string, error) 
 
 func canonicalProjectID(conn Queryer, bundleID string) (string, error) {
 	canonical := bundleID
-	if _, err := valuesOptional(conn.QueryRow("SELECT canonical_id FROM project_aliases WHERE bundle_id=?1", bundleID).Scan(&canonical)); err != nil {
+	if _, err := valuesOptional(conn.QueryRow("SELECT canonical_id FROM project_aliases WHERE bundle_id=$1", bundleID).Scan(&canonical)); err != nil {
 		return "", err
 	}
 	return canonical, nil
@@ -398,7 +398,7 @@ func ProjectSeeded(harness string, home string) (bool, error) {
 	}
 	defer connection.Close()
 	var seeded bool
-	err = connection.QueryRow("SELECT EXISTS(SELECT 1 FROM project_seed_homes WHERE harness=?1 AND home=?2)", harness, pathToBlob(home)).Scan(&seeded)
+	err = connection.QueryRow("SELECT EXISTS(SELECT 1 FROM project_seed_homes WHERE harness=$1 AND home=$2)", harness, pathToBlob(home)).Scan(&seeded)
 	return seeded, err
 }
 
@@ -406,12 +406,12 @@ func FinishProjectSeed(harness string, home string) error {
 	_, err := projectsWrite("finish_project_seed", func() (*core.UpgradeWork, error) {
 		return core.UpgradeActivityUnlessDraining("project seed completion")
 	}, func() (struct{}, error) {
-		connection, err := open(DatabasePath())
+		connection, err := openWritable(DatabasePath())
 		if err != nil {
 			return struct{}{}, err
 		}
 		defer connection.Close()
-		_, err = connection.Exec("INSERT OR IGNORE INTO project_seed_homes(harness,home) VALUES(?1,?2)", harness, pathToBlob(home))
+		_, err = connection.Exec("INSERT INTO project_seed_homes(harness,home) VALUES($1,$2) ON CONFLICT DO NOTHING", harness, pathToBlob(home))
 		return struct{}{}, err
 	})
 	return err
@@ -425,7 +425,7 @@ func ProjectDiscoveryChanges(retry bool) ([]ProjectDiscoveryChange, error) {
 	defer connection.Close()
 	changes, err := valuesQueryMap(connection, `SELECT sequence,session_id,directory,managed_worktree,target_template_id
         FROM project_discovery_changes WHERE sequence>(SELECT sequence FROM project_discovery_progress WHERE singleton=1)
-        OR (?1 AND sequence IN (SELECT sequence FROM project_discovery_failures)) ORDER BY sequence LIMIT CASE WHEN ?1 THEN -1 ELSE 128 END`,
+        OR ($1 AND sequence IN (SELECT sequence FROM project_discovery_failures)) ORDER BY sequence LIMIT CASE WHEN $1 THEN NULL ELSE 128 END`,
 		[]any{retry}, func(rows *sql.Rows) (ProjectDiscoveryChange, error) {
 			var change ProjectDiscoveryChange
 			var directory []byte
@@ -460,25 +460,25 @@ func FinishProjectDiscovery(sequence int64, err *string) error {
 	_, writeErr := projectsWrite("finish_project_discovery", func() (*core.UpgradeWork, error) {
 		return core.UpgradeActivityUnlessDraining("project discovery progress")
 	}, func() (struct{}, error) {
-		connection, err := open(DatabasePath())
+		connection, err := openWritable(DatabasePath())
 		if err != nil {
 			return struct{}{}, err
 		}
 		defer connection.Close()
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
 		defer tx.Rollback()
 		if failure != nil {
-			_, err = tx.Exec("INSERT INTO project_discovery_failures(sequence,error) VALUES(?1,?2) ON CONFLICT(sequence) DO UPDATE SET error=excluded.error", sequence, *failure)
+			_, err = tx.Exec("INSERT INTO project_discovery_failures(sequence,error) VALUES($1,$2) ON CONFLICT(sequence) DO UPDATE SET error=excluded.error", sequence, *failure)
 		} else {
-			_, err = tx.Exec("DELETE FROM project_discovery_failures WHERE sequence=?1", sequence)
+			_, err = tx.Exec("DELETE FROM project_discovery_failures WHERE sequence=$1", sequence)
 		}
 		if err != nil {
 			return struct{}{}, err
 		}
-		if _, err := tx.Exec("UPDATE project_discovery_progress SET sequence=max(sequence,?1) WHERE singleton=1", sequence); err != nil {
+		if _, err := tx.Exec("UPDATE project_discovery_progress SET sequence=GREATEST(sequence,$1) WHERE singleton=1", sequence); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, tx.Commit()
@@ -492,7 +492,7 @@ func StoreDirectoryProject(project *core.ProjectBundleSnapshot) (string, error) 
 	return projectsWrite("store_directory_project", func() (*core.UpgradeWork, error) {
 		return core.UpgradeActivityUnlessDraining("directory project catalog")
 	}, func() (string, error) {
-		connection, err := open(DatabasePath())
+		connection, err := openWritable(DatabasePath())
 		if err != nil {
 			return "", err
 		}
@@ -502,13 +502,13 @@ func StoreDirectoryProject(project *core.ProjectBundleSnapshot) (string, error) 
 			return "", err
 		}
 		var existing string
-		found, err := valuesOptional(connection.QueryRow("SELECT bundle_id FROM project_catalog WHERE project_key=?1", key).Scan(&existing))
+		found, err := valuesOptional(connection.QueryRow("SELECT bundle_id FROM project_catalog WHERE project_key=$1", key).Scan(&existing))
 		if err != nil {
 			connection.Close()
 			return "", err
 		}
 		if found {
-			_, err := connection.Exec("UPDATE project_catalog SET hidden=0 WHERE bundle_id=?1", existing)
+			_, err := connection.Exec("UPDATE project_catalog SET hidden=0 WHERE bundle_id=$1", existing)
 			connection.Close()
 			if err != nil {
 				return "", err
@@ -519,7 +519,7 @@ func StoreDirectoryProject(project *core.ProjectBundleSnapshot) (string, error) 
 		id := base
 		for suffix := uint32(2); ; suffix++ {
 			var used bool
-			if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM project_catalog WHERE bundle_id=?1 UNION SELECT 1 FROM project_aliases WHERE bundle_id=?1)", id).Scan(&used); err != nil {
+			if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM project_catalog WHERE bundle_id=$1 UNION SELECT 1 FROM project_aliases WHERE bundle_id=$1)", id).Scan(&used); err != nil {
 				connection.Close()
 				return "", err
 			}
@@ -537,12 +537,12 @@ func BindSessionProject(sessionID, bundleID string, project *core.ProjectBundleS
 	_, err := projectsWrite("bind_session_project", func() (*core.UpgradeWork, error) {
 		return core.UpgradeActivityUnlessDraining("session project catalog")
 	}, func() (struct{}, error) {
-		connection, err := open(DatabasePath())
+		connection, err := openWritable(DatabasePath())
 		if err != nil {
 			return struct{}{}, err
 		}
 		defer connection.Close()
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -552,15 +552,15 @@ func BindSessionProject(sessionID, bundleID string, project *core.ProjectBundleS
 			return struct{}{}, err
 		}
 		// Discovery backfills identity; it never changes an accepted shape.
-		updated, err := projectsRowsAffected(tx.Exec("UPDATE sessions SET project_json=?2 WHERE session_id=?1 AND project_json IS NULL", sessionID, string(encoded)))
+		updated, err := projectsRowsAffected(tx.Exec("UPDATE sessions SET project_json=$2 WHERE session_id=$1 AND project_json IS NULL", sessionID, string(encoded)))
 		if err != nil {
 			return struct{}{}, err
 		}
 		if updated != 0 {
-			if _, err := tx.Exec("INSERT OR IGNORE INTO project_session_aliases(session_id,bundle_id) SELECT session_id,bundle_id FROM session_contexts WHERE session_id=?1", sessionID); err != nil {
+			if _, err := tx.Exec("INSERT INTO project_session_aliases(session_id,bundle_id) SELECT session_id,bundle_id FROM session_contexts WHERE session_id=$1 ON CONFLICT DO NOTHING", sessionID); err != nil {
 				return struct{}{}, err
 			}
-			if _, err := tx.Exec("UPDATE session_contexts SET bundle_id=?2 WHERE session_id=?1", sessionID, bundleID); err != nil {
+			if _, err := tx.Exec("UPDATE session_contexts SET bundle_id=$2 WHERE session_id=$1", sessionID, bundleID); err != nil {
 				return struct{}{}, err
 			}
 		}
@@ -573,17 +573,17 @@ func SeedFailure(harness string, home string, directory string, sourceFile bool,
 	_, failure := projectsWrite("project_seed_failure", func() (*core.UpgradeWork, error) {
 		return core.UpgradeActivityUnlessDraining("project seed retry catalog")
 	}, func() (struct{}, error) {
-		connection, openErr := open(DatabasePath())
+		connection, openErr := openWritable(DatabasePath())
 		if openErr != nil {
 			return struct{}{}, openErr
 		}
 		defer connection.Close()
 		if err != nil {
-			_, execErr := connection.Exec("INSERT INTO project_seed_failures(harness,home,directory,error,source_file) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(harness,home,directory) DO UPDATE SET error=excluded.error,source_file=excluded.source_file",
+			_, execErr := connection.Exec("INSERT INTO project_seed_failures(harness,home,directory,error,source_file) VALUES($1,$2,$3,$4,$5) ON CONFLICT(harness,home,directory) DO UPDATE SET error=excluded.error,source_file=excluded.source_file",
 				harness, pathToBlob(home), pathToBlob(directory), *err, sourceFile)
 			return struct{}{}, execErr
 		}
-		_, execErr := connection.Exec("DELETE FROM project_seed_failures WHERE harness=?1 AND home=?2 AND directory=?3",
+		_, execErr := connection.Exec("DELETE FROM project_seed_failures WHERE harness=$1 AND home=$2 AND directory=$3",
 			harness, pathToBlob(home), pathToBlob(directory))
 		return struct{}{}, execErr
 	})
@@ -675,7 +675,7 @@ func SavedProject(bundleID string) (canonical string, project core.ProjectBundle
 		return "", core.ProjectBundleSnapshot{}, false, err
 	}
 	var snapshot string
-	found, err := valuesOptional(connection.QueryRow("SELECT snapshot_json FROM project_aliases WHERE bundle_id=?1 UNION ALL SELECT snapshot_json FROM project_catalog WHERE bundle_id=?1 LIMIT 1", bundleID).Scan(&snapshot))
+	found, err := valuesOptional(connection.QueryRow("SELECT snapshot_json FROM project_aliases WHERE bundle_id=$1 UNION ALL SELECT snapshot_json FROM project_catalog WHERE bundle_id=$1 LIMIT 1", bundleID).Scan(&snapshot))
 	if err != nil || !found {
 		return "", core.ProjectBundleSnapshot{}, false, err
 	}
@@ -689,12 +689,12 @@ func HideCatalogProject(bundleID string) error {
 	_, err := projectsWrite("hide_catalog_project", func() (*core.UpgradeWork, error) {
 		return core.UpgradeActivity("remove project catalog entry")
 	}, func() (struct{}, error) {
-		connection, err := open(DatabasePath())
+		connection, err := openWritable(DatabasePath())
 		if err != nil {
 			return struct{}{}, err
 		}
 		defer connection.Close()
-		_, err = connection.Exec("UPDATE project_catalog SET hidden=1 WHERE bundle_id=?1", bundleID)
+		_, err = connection.Exec("UPDATE project_catalog SET hidden=1 WHERE bundle_id=$1", bundleID)
 		return struct{}{}, err
 	})
 	return err

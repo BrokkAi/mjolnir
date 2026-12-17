@@ -1,9 +1,8 @@
 // Port of mj-store/src/database/schema.rs.
 
-package store
+package sqliteimport
 
 import (
-	"context"
 	"database/sql"
 	_ "embed"
 	"encoding/json"
@@ -13,12 +12,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"runtime"
-	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf16"
@@ -29,258 +24,20 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 )
 
-// --- rusqlite's Connection and Transaction on database/sql ---
-//
-// Rust's store runs on rusqlite, whose Connection is one SQLite connection:
-// pragmas, the busy timeout and the transaction behaviour belong to it, and
-// a statement run on it while a transaction is open runs inside that
-// transaction. A *sql.DB is a pool, so the Go store wraps one pinned
-// *sql.Conn instead. Every function of the Rust store that takes
-// `&Connection` and begins a transaction takes *Connection; one that only
-// runs statements takes a Queryer, which *Connection, *Transaction and the
-// readers openReader returns all satisfy, as Rust's Transaction and Reader
-// deref to Connection.
-
-// Connection is one SQLite connection, rusqlite's Connection. Its methods
-// have the shape of *sql.DB's, without contexts, and all run on the same
-// underlying connection.
-type Connection struct {
-	db   *sql.DB
-	conn *sql.Conn
-	// immediate is rusqlite's transaction behaviour for Begin: true for
-	// TransactionBehavior::Immediate, false for the Deferred default.
-	immediate bool
-	// open is the transaction in progress, nil outside one.
-	open *Transaction
-	// observed is set once the connection's writes report what they change
-	// (observeConnection).
-	observed *observedConnection
-}
-
-// Transaction is rusqlite's Transaction. Dropping a Rust transaction rolls
-// it back; Go callers defer Rollback, which does nothing after Commit.
-type Transaction struct {
-	*sql.Tx
-	connection *Connection
-	// immediate is whether the transaction took the write lock when it
-	// began.
-	immediate bool
-}
-
-// Commit commits the transaction. Inside a writer job it first checks the
-// state the job would publish, and rolls back when that state is invalid.
-func (t *Transaction) Commit() error {
-	defer t.ended()
-	return t.connection.commitChecked(t)
-}
-
-// Rollback undoes the transaction; after Commit it does nothing.
-func (t *Transaction) Rollback() error {
-	defer t.ended()
-	return t.Tx.Rollback()
-}
-
-func (t *Transaction) ended() {
-	if t.connection.open == t {
-		t.connection.open = nil
-	}
-}
-
-// Queryer is what a function that takes Rust's `&Connection` needs when it
-// only runs statements: *Connection, *Transaction and the store's readers
-// all provide it.
-type Queryer interface {
-	Exec(query string, args ...any) (sql.Result, error)
-	Query(query string, args ...any) (*sql.Rows, error)
-	QueryRow(query string, args ...any) *sql.Row
-	Prepare(query string) (*sql.Stmt, error)
-}
-
-// WithContext binds statements in this transaction to ctx.
-// Prepared statements must still be executed with a context.
-func (t *Transaction) WithContext(ctx context.Context) Queryer {
-	return contextQueryer{transaction: t, ctx: ctx}
-}
-
-type contextQueryer struct {
-	transaction *Transaction
-	ctx         context.Context
-}
-
-func (q contextQueryer) Exec(query string, args ...any) (sql.Result, error) {
-	return q.transaction.ExecContext(q.ctx, query, args...)
-}
-func (q contextQueryer) Query(query string, args ...any) (*sql.Rows, error) {
-	return q.transaction.QueryContext(q.ctx, query, args...)
-}
-func (q contextQueryer) QueryRow(query string, args ...any) *sql.Row {
-	return q.transaction.QueryRowContext(q.ctx, query, args...)
-}
-func (q contextQueryer) Prepare(query string) (*sql.Stmt, error) {
-	return q.transaction.PrepareContext(q.ctx, query)
-}
-func (q contextQueryer) ExecContext(_ context.Context, query string, args ...any) (sql.Result, error) {
-	return q.Exec(query, args...)
-}
-func (q contextQueryer) QueryContext(_ context.Context, query string, args ...any) (*sql.Rows, error) {
-	return q.Query(query, args...)
-}
-func (q contextQueryer) QueryRowContext(_ context.Context, query string, args ...any) *sql.Row {
-	return q.QueryRow(query, args...)
-}
-func (q contextQueryer) PrepareContext(_ context.Context, query string) (*sql.Stmt, error) {
-	return q.Prepare(query)
-}
-
-// TransactionBehavior is rusqlite's TransactionBehavior: how a transaction
-// begins.
-type TransactionBehavior int
+// The ladder runs on one plain SQLite connection.
+type (
+	Connection  = sqlitedb.Connection
+	Transaction = sqlitedb.Transaction
+	Queryer     = sqlitedb.Queryer
+)
 
 const (
-	// TransactionDeferred begins with a plain BEGIN, SQLite's default.
-	TransactionDeferred TransactionBehavior = iota
-	// TransactionImmediate begins with BEGIN IMMEDIATE, taking the write
-	// lock at once, where the busy handler applies.
-	TransactionImmediate
+	TransactionDeferred  = sqlitedb.TransactionDeferred
+	TransactionImmediate = sqlitedb.TransactionImmediate
 )
-
-// OpenConnection is rusqlite's Connection::open: path read-write, created
-// when missing, with the defaults of Rust's bundled SQLite (deferred
-// transactions, no busy timeout, foreign keys enforced).
-func OpenConnection(path string) (*Connection, error) {
-	return openConnectionWith(path, "mode=rwc")
-}
-
-// OpenConnectionReadOnly is rusqlite's Connection::open_with_flags with
-// SQLITE_OPEN_READ_ONLY: an existing database, never written or created.
-func OpenConnectionReadOnly(path string) (*Connection, error) {
-	return openConnectionWith(path, "mode=ro")
-}
-
-// OpenConnectionReadWrite is rusqlite's Connection::open_with_flags with
-// SQLITE_OPEN_READ_WRITE and no SQLITE_OPEN_CREATE: an existing database.
-func OpenConnectionReadWrite(path string) (*Connection, error) {
-	return openConnectionWith(path, "mode=rw")
-}
-
-// openConnectionWith opens path on one pinned connection. query holds
-// SQLite URI parameters (mode=ro, mode=rwc). Every connection is opened with
-// modernc.org/sqlite's `_txlock=immediate`, under which a transaction begun
-// with sql.TxOptions{ReadOnly: true} still issues a plain BEGIN, so Begin
-// and BeginWith choose the behaviour per transaction as rusqlite does. Every
-// connection enforces foreign keys from the start: Rust's bundled SQLite is
-// compiled with SQLITE_DEFAULT_FOREIGN_KEYS=1 (libsqlite3-sys 0.40.0
-// build.rs:171), so every rusqlite connection does.
-func openConnectionWith(path string, query string) (*Connection, error) {
-	db, err := sql.Open("sqlite", core.SQLiteFileURI(path, query+"&_txlock=immediate&_pragma=foreign_keys(1)"))
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(1)
-	conn, err := db.Conn(context.Background())
-	if err != nil {
-		db.Close()
-		return nil, err
-	}
-	return &Connection{db: db, conn: conn}, nil
-}
-
-// Exec runs one or more statements without results: rusqlite's execute and
-// execute_batch. A statement outside a transaction commits itself, so in a
-// writer job it gets a transaction, whose Commit can check it first. Any
-// other statement runs as it is given: BEGIN, VACUUM and some pragmas fail,
-// or do nothing, inside a transaction.
-func (c *Connection) Exec(query string, args ...any) (sql.Result, error) {
-	if c.open != nil || c.observed == nil {
-		return c.conn.ExecContext(context.Background(), query, args...)
-	}
-	if c.observed.beginOutsideJobs() {
-		defer c.observed.endOutsideJobs()
-		return c.conn.ExecContext(context.Background(), query, args...)
-	}
-	transaction, err := c.BeginWith(TransactionImmediate)
-	if err != nil {
-		return nil, err
-	}
-	defer transaction.Rollback()
-	result, err := transaction.Exec(query, args...)
-	if err != nil {
-		return nil, err
-	}
-	if err := transaction.Commit(); err != nil {
-		return nil, err
-	}
-	return result, nil
-}
-
-// Query runs a statement returning rows.
-func (c *Connection) Query(query string, args ...any) (*sql.Rows, error) {
-	return c.conn.QueryContext(context.Background(), query, args...)
-}
-
-// QueryRow runs a statement returning at most one row: rusqlite's
-// query_row, whose missing row is sql.ErrNoRows from Scan.
-func (c *Connection) QueryRow(query string, args ...any) *sql.Row {
-	return c.conn.QueryRowContext(context.Background(), query, args...)
-}
-
-// Prepare compiles a statement on this connection.
-func (c *Connection) Prepare(query string) (*sql.Stmt, error) {
-	return c.conn.PrepareContext(context.Background(), query)
-}
-
-// Begin starts a transaction with the connection's behaviour: rusqlite's
-// transaction and unchecked_transaction.
-func (c *Connection) Begin() (*Transaction, error) {
-	behavior := TransactionDeferred
-	if c.immediate {
-		behavior = TransactionImmediate
-	}
-	return c.BeginWith(behavior)
-}
-
-// BeginWith starts a transaction with behavior: rusqlite's
-// transaction_with_behavior.
-func (c *Connection) BeginWith(behavior TransactionBehavior) (*Transaction, error) {
-	transaction, err := c.conn.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: behavior == TransactionDeferred})
-	if err != nil {
-		return nil, err
-	}
-	c.open = &Transaction{Tx: transaction, connection: c, immediate: behavior == TransactionImmediate}
-	return c.open, nil
-}
-
-// SetTransactionBehavior is rusqlite's set_transaction_behavior: the
-// behaviour of later Begin calls.
-func (c *Connection) SetTransactionBehavior(behavior TransactionBehavior) {
-	c.immediate = behavior == TransactionImmediate
-}
-
-// Raw runs f with the driver's connection, for modernc.org/sqlite features
-// database/sql does not expose.
-func (c *Connection) Raw(f func(driverConn any) error) error {
-	return c.conn.Raw(f)
-}
-
-// Close closes the connection. Every transaction and result set begun on it
-// must be finished first.
-func (c *Connection) Close() error {
-	return errors.Join(c.conn.Close(), c.db.Close())
-}
-
-// isAutocommit is rusqlite's is_autocommit: whether the connection is
-// outside any transaction. database/sql does not expose
-// sqlite3_get_autocommit, so it asks SQLite: BEGIN fails inside a
-// transaction and is rolled back at once outside one.
-func (c *Connection) isAutocommit() bool {
-	if _, err := c.conn.ExecContext(context.Background(), "BEGIN"); err != nil {
-		return false
-	}
-	_, err := c.conn.ExecContext(context.Background(), "ROLLBACK")
-	return err == nil
-}
 
 // --- schema.rs ---
 
@@ -481,578 +238,34 @@ func readSchemaState(connection *Connection, dataVersion ...*int64) (schemaState
 	return schemaState{revision: revision, minimumCompatible: minimumCompatible}, nil
 }
 
-func DatabasePath() string {
-	return core.CurrentDataLayout().Database()
-}
+// storeBusyTimeout is how long a statement waits for another connection.
+const storeBusyTimeout = "PRAGMA busy_timeout = 5000;"
 
-// CheckReadCompatibility verifies that this client can read the daemon's
-// store without creating or migrating it. Startup must pass this gate before
-// handing out a connection, even when an older daemon happens to speak the
-// same wire protocol.
-func CheckReadCompatibility() error {
-	reader, err := openReaderStrict(DatabasePath())
-	if err != nil {
-		return err
-	}
-	reader.Close()
-	return nil
-}
-
-// openWriter is a writer-capable connection whose transactions take the WAL
-// write lock at `BEGIN`, where the busy handler applies. A DEFERRED
-// transaction that has already read cannot wait: SQLite only calls the busy
-// handler when the connection holds no transaction, so the upgrade to a
-// write returns `SQLITE_BUSY` at once (issue 1117).
-func openWriter(path string) (*Connection, error) {
-	connection, err := openWritable(path)
-	if err != nil {
+// Open opens the SQLite store at path, creating one that is not there,
+// and migrates it to the last revision a SQLite store reached. The caller
+// owns the store: no daemon writes it.
+func Open(path string) (*Connection, error) {
+	if err := core.EnsureMayControlStore(dataDirFrom(path), "open this database for writing"); err != nil {
 		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+		return nil, fmt.Errorf("create Mjolnir data directory for %s: %w", path, err)
+	}
+	connection, err := sqlitedb.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open Mjolnir database %s: %w", path, err)
+	}
+	if err := migrateStore(path, connection); err != nil {
+		return nil, errors.Join(err, connection.Close())
 	}
 	connection.SetTransactionBehavior(TransactionImmediate)
 	return connection, nil
 }
 
-// schemaPathParent is Rust's Path::parent: the path without its last
-// component, "" for a bare file name, and false for a root or empty path.
-func schemaPathParent(path string) (string, bool) {
-	trimmed := strings.TrimRight(path, string(filepath.Separator)+"/") //nolint:staticcheck // SA1024: distinct on Windows
-	volume := filepath.VolumeName(path)
-	if trimmed == "" || trimmed == volume {
-		return "", false
-	}
-	directory, _ := filepath.Split(trimmed)
-	if directory == "" {
-		return "", true
-	}
-	return filepath.Clean(directory), true
-}
-
-// storeBusyTimeout is rusqlite's busy_timeout(Duration::from_secs(5)).
-const storeBusyTimeout = "PRAGMA busy_timeout = 5000;"
-
-// readStoreFenceAt is the fence recorded in the store at path, read without
-// creating, migrating, or writing anything. A missing database is unfenced.
-// This reads the table directly, with no schema check, so any build can see
-// a fence.
-func readStoreFenceAt(path string) (*StoreFenceRecord, error) {
-	if _, err := os.Stat(path); err != nil {
-		return nil, nil
-	}
-	connection, err := openConnectionWith(path, "mode=ro")
-	if err != nil {
-		return nil, fmt.Errorf("open Mjolnir database read-only %s: %w", path, err)
-	}
-	defer connection.Close()
-	if _, err := connection.Exec(storeBusyTimeout); err != nil {
-		return nil, err
-	}
-	if _, err := connection.Exec("PRAGMA query_only = ON;"); err != nil {
-		return nil, err
-	}
-	return readStoreFence(connection)
-}
-
-func openWritable(path string) (*Connection, error) {
-	return openWritableCheckingFence(path, true)
-}
-
-// openWritableIgnoringFence is openWritable for `mj daemon fence` and
-// `unfence`, which write the fence itself and so must open a fenced store.
-// Migrates it like any writable open.
-func openWritableIgnoringFence(path string) (*Connection, error) {
-	return openWritableCheckingFence(path, false)
-}
-
-func openWritableCheckingFence(path string, refuseFenced bool) (*Connection, error) {
-	// A writable open migrates the store, so this is where the decision
-	// belongs: test binaries reach it without the controller lock.
-	if store, ok := schemaPathParent(path); ok {
-		if err := core.EnsureMayControlStore(store, "open this database for writing"); err != nil {
-			return nil, err
-		}
-		if store != "" {
-			if err := os.MkdirAll(store, 0o777); err != nil {
-				return nil, fmt.Errorf("create Mjolnir data directory %s: %w", store, err)
-			}
-		}
-	}
-	connection, err := OpenConnection(path)
-	if err != nil {
-		return nil, fmt.Errorf("open Mjolnir database %s: %w", path, err)
-	}
-	if err := func() error {
-		if err := verifySchemaOnce(path, connection, refuseFenced); err != nil {
-			return err
-		}
-		return observeConnection(connection, path)
-	}(); err != nil {
-		_ = connection.Close()
-		return nil, err
-	}
-	return connection, nil
-}
-
-func open(path string) (*Connection, error) {
-	return openWriter(path)
-}
-
-// openReader opens an existing database without permitting schema or data
-// mutation. Client processes use this path so an accidental write fails
-// locally instead of competing with the daemon's writer. Callers Close the
-// reader when done, as Rust drops it.
-func openReader(path string) (*reader, error) {
-	r, err := openReadOnlyReader(path)
-	if err == nil || !core.TestFixturesEnabled() || !shouldBootstrapTestReader(err) {
-		return r, err
-	}
-	// Downstream test fixtures routinely call store readers on a fresh or
-	// replaced TempDir store before any writer has created or migrated
-	// mj.sqlite3 (matching Rust's open_reader when test_fixtures_enabled() is
-	// true). Bootstrap once with openWritable (which coordinates WAL
-	// conversion and migration under verifiedSchemas.Lock(), with home nil so
-	// Close closes the writable handle cleanly); every later read on the
-	// initialized store succeeds on the read-only path above.
-	connection, writeErr := openWritable(path)
-	if writeErr != nil {
-		return nil, writeErr
-	}
-	return &reader{Connection: connection}, nil
-}
-
-// openReadOnlyReader opens a read-only reader on an existing store, pooling
-// everywhere except inside synctest bubbles and Windows test fixtures.
-func openReadOnlyReader(path string) (*reader, error) {
-	if inSynctestBubble() || (runtime.GOOS == "windows" && core.TestFixturesEnabled()) {
-		// Test-only unpooled reads: inside a synctest bubble a pooled
-		// connection's database/sql opener goroutine would be stranded at
-		// bubble exit, and on Windows an idle pooled handle blocks
-		// t.TempDir() cleanup. Production (fixtures disabled) always
-		// pools, on every OS. Home is nil, so Close closes the connection
-		// instead of parking it in idleReaders.
-		connection, err := openReadOnlyConnection(path)
-		if err != nil {
-			return nil, err
-		}
-		return &reader{Connection: connection}, nil
-	}
-	return openReaderStrict(path)
-}
-
-// shouldBootstrapTestReader reports whether a failed read-only open under
-// test fixtures only lacked an initialized store (missing file or pre-migration
-// schema), decided strictly from the open error itself rather than a separate
-// stat. Future-incompatible or corrupted stores are never masked.
-func shouldBootstrapTestReader(err error) bool {
-	var failure *sqlite.Error
-	if errors.As(err, &failure) && failure.Code()&0xff == sqlite3.SQLITE_CANTOPEN {
-		return true
-	}
-	var mismatch core.StoreSchemaMismatch
-	if errors.As(err, &mismatch) {
-		_, needsMigration := mismatch.Reason.(core.StoreSchemaMismatchReasonNeedsMigration)
-		return needsMigration
-	}
-	return false
-}
-
-// idleReadersPerStore is the idle read-only connections kept per database
-// file. Each new connection parses the whole schema on its first query,
-// which cost about 8 ms of CPU; a daemon serving many readers spent most of
-// its time doing that.
-const idleReadersPerStore = 8
-
-// storeIdentity is which file a connection was opened on. A pooled
-// connection is handed out again only while the path still names that file,
-// so a store that was removed and created again under the same path is never
-// read through a connection to the old one. The idle connection keeps the
-// old file open, so a new file cannot be given its inode. Elsewhere than
-// Unix, SQLite's own sharing mode keeps an open store from being replaced, so
-// the path alone identifies it and both fields stay zero.
-type storeIdentity struct {
-	device uint64
-	inode  uint64
-}
-
-type idleReader struct {
-	connection  *Connection
-	identity    storeIdentity
-	dataVersion int64
-}
-
-// idleReaders is the one owner of this process's read-only store
-// connections.
-var idleReaders struct {
-	sync.Mutex
-	byPath map[string][]idleReader
-}
-
-// openedReaders counts the read-only connections this process opened rather
-// than reused. Rust keeps it per test thread; Go tests that read it must not
-// run in parallel.
-var openedReaders atomic.Uint64
-
-// reader is a read-only store connection. Close returns the connection to
-// the idle set for its store, unless it is still inside a transaction.
-type reader struct {
-	*Connection
-	home *readerHome
-}
-
-type readerHome struct {
-	path        string
-	identity    storeIdentity
-	dataVersion int64
-}
-
-func (r *reader) String() string { //l10n:ignore debug form for logs and test failures
-	if r.home == nil {
-		return "Reader { home: None, .. }"
-	}
-	return fmt.Sprintf("Reader { home: Some((%q, %+v)), .. }", r.home.path, r.home.identity)
-}
-
-// Close is Rust's Drop for Reader: it returns the connection to its store's
-// idle set, or closes it when it has no home, is inside a transaction, or
-// the set is full. The reader is unusable afterwards.
-func (r *reader) Close() {
-	connection, home := r.Connection, r.home
-	r.Connection, r.home = nil, nil
-	if connection == nil {
-		return
-	}
-	if home == nil || !connection.isAutocommit() {
-		_ = connection.Close()
-		return
-	}
-	type sweepCandidate struct {
-		path       string
-		identities []storeIdentity
-	}
-	var candidates []sweepCandidate
-	idleReaders.Lock()
-	if idleReaders.byPath == nil {
-		idleReaders.byPath = map[string][]idleReader{}
-	}
-	readers, existed := idleReaders.byPath[home.path]
-	if !existed {
-		// Snapshot other pooled paths so filesystem probes run outside
-		// idleReaders.Lock() and a slow filesystem cannot stall other stores.
-		for otherPath, otherReaders := range idleReaders.byPath {
-			if len(otherReaders) == 0 {
-				delete(idleReaders.byPath, otherPath)
-				continue
-			}
-			ids := make([]storeIdentity, 0, len(otherReaders))
-			for _, idle := range otherReaders {
-				if !slices.Contains(ids, idle.identity) {
-					ids = append(ids, idle.identity)
-				}
-			}
-			candidates = append(candidates, sweepCandidate{path: otherPath, identities: ids})
-		}
-	}
-	if len(readers) >= idleReadersPerStore {
-		idleReaders.Unlock()
-		_ = connection.Close()
-	} else {
-		idleReaders.byPath[home.path] = append(readers, idleReader{connection: connection, identity: home.identity, dataVersion: home.dataVersion})
-		idleReaders.Unlock()
-	}
-	if len(candidates) == 0 {
-		return
-	}
-	// Probe outside the lock, then evict only the specific observed stale
-	// identities so a newly recreated file at the same path is never touched.
-	type evictedIdentity struct {
-		path     string
-		identity storeIdentity
-	}
-	var evicted []evictedIdentity
-	for _, candidate := range candidates {
-		current, ok := storeIdentityOf(candidate.path)
-		for _, id := range candidate.identities {
-			if !ok || current != id {
-				evicted = append(evicted, evictedIdentity{path: candidate.path, identity: id})
-			}
-		}
-	}
-	if len(evicted) == 0 {
-		return
-	}
-	var stale []*Connection
-	idleReaders.Lock()
-	for _, target := range evicted {
-		otherReaders, present := idleReaders.byPath[target.path]
-		if !present {
-			continue
-		}
-		kept := otherReaders[:0]
-		for _, idle := range otherReaders {
-			if idle.identity == target.identity {
-				stale = append(stale, idle.connection)
-			} else {
-				kept = append(kept, idle)
-			}
-		}
-		if len(kept) == 0 {
-			delete(idleReaders.byPath, target.path)
-		} else {
-			idleReaders.byPath[target.path] = kept
-		}
-	}
-	idleReaders.Unlock()
-	for _, conn := range stale {
-		_ = conn.Close()
-	}
-}
-
-// reuseIdleReader takes an idle connection to the file path names now, and
-// closes the ones to a file it no longer names.
-func reuseIdleReader(path string, identity storeIdentity) *idleReader {
-	idleReaders.Lock()
-	defer idleReaders.Unlock()
-	readers, ok := idleReaders.byPath[path]
-	if !ok {
-		return nil
-	}
-	// A connection to a file the path no longer names is dropped here.
-	kept := readers[:0]
-	for _, idle := range readers {
-		if idle.identity == identity {
-			kept = append(kept, idle)
-		} else {
-			_ = idle.connection.Close()
-		}
-	}
-	if len(kept) == 0 {
-		idleReaders.byPath[path] = kept
-		return nil
-	}
-	reused := kept[len(kept)-1]
-	idleReaders.byPath[path] = kept[:len(kept)-1]
-	return &reused
-}
-
-// discardIdleReaders closes and drops every idle pooled reader for path.
-// DatabaseWriterOwner.Shutdown calls this so stopping a store releases all
-// open read-only handles to its file.
-func discardIdleReaders(path string) {
-	idleReaders.Lock()
-	readers := idleReaders.byPath[path]
-	delete(idleReaders.byPath, path)
-	idleReaders.Unlock()
-	for _, idle := range readers {
-		_ = idle.connection.Close()
-	}
-}
-
-// inSynctestBubble reports whether the caller runs inside a
-// testing/synctest bubble. Go's synctest initializes every bubble's fake
-// clock at 2000-01-01T00:00:00Z, so gating on core.TestFixturesEnabled()
-// keeps production at zero cost while deterministically isolating bubbles
-// from the global reader pool (no stranded database/sql opener goroutine).
-func inSynctestBubble() bool {
-	return core.TestFixturesEnabled() && time.Now().Year() < 2020
-}
-
-// checkSchemaSupported is readSchemaState + ensureSupported: a checkout
-// refuses a store another build migrated, new connection or reused alike.
-func checkSchemaSupported(connection *Connection, dataVersion ...*int64) error {
-	state, err := readSchemaState(connection, dataVersion...)
-	if err == nil {
-		err = state.ensureSupported()
-	}
-	return err
-}
-
-// openReadOnlyConnection opens a new read-only connection to path with the
-// strict readers' pragmas and verifies its schema. Holding the per-store init
-// read lock coordinates the initial schema probe with verifySchemaOnce's WAL
-// conversion on the same database without stalling independent stores. The one
-// setup for both openReaderStrict's misses and openReader's unpooled test
-// reads; callers own the connection (pooled or closed on return, by home).
-func openReadOnlyConnection(path string, dataVersion ...*int64) (*Connection, error) {
-	initMu, release := acquireStoreInitLock(schemaCacheKey(path))
-	defer release()
-	initMu.RLock()
-	defer initMu.RUnlock()
-	connection, err := openConnectionWith(path, "mode=ro")
-	if err != nil {
-		return nil, fmt.Errorf("open Mjolnir database read-only %s: %w", path, err)
-	}
-	if _, err := connection.Exec(storeBusyTimeout); err != nil {
-		_ = connection.Close()
-		return nil, err
-	}
-	if _, err := connection.Exec(`PRAGMA foreign_keys = ON;
-                 PRAGMA query_only = ON;`); err != nil {
-		_ = connection.Close()
-		return nil, err
-	}
-	if err := checkSchemaSupported(connection, dataVersion...); err != nil {
-		_ = connection.Close()
-		return nil, err
-	}
-	return connection, nil
-}
-
-// openReaderStrict pools read-only connections while their store identity
-// remains the same. A changed data version triggers a full schema check.
-func openReaderStrict(path string) (*reader, error) {
-	identity, known := storeIdentityOf(path)
-	var connection *Connection
-	var dataVersion int64 = -1
-	var idle *idleReader
-	if known {
-		idle = reuseIdleReader(path, identity)
-	}
-	if idle == nil {
-		opened, err := openReadOnlyConnection(path, &dataVersion)
-		if err != nil {
-			return nil, err
-		}
-		openedReaders.Add(1)
-		connection = opened
-	} else {
-		connection = idle.connection
-		var current int64
-		if err := connection.QueryRow("PRAGMA data_version").Scan(&current); err != nil {
-			_ = connection.Close()
-			return nil, err
-		}
-		dataVersion = idle.dataVersion
-		if current != dataVersion {
-			state, err := readSchemaState(connection, &dataVersion)
-			if err == nil {
-				err = state.ensureSupported()
-			}
-			if err != nil {
-				_ = connection.Close()
-				return nil, err
-			}
-		}
-	}
-	reader := &reader{Connection: connection}
-	if known {
-		reader.home = &readerHome{path: path, identity: identity, dataVersion: dataVersion}
-	}
-	return reader, nil
-}
-
-type storeInitEntry struct {
-	mu   sync.RWMutex
-	refs int
-}
-
-// verifiedSchemas is the databases this process has already migrated. A
-// controller owns its store exclusively (`ControllerStoreGuard`), so a
-// schema verified once stays verified and later connections skip the
-// migration probes entirely. Its mutex guards only the in-memory maps; per-path
-// WAL conversion and read-only probe coordination uses the refcounted RWMutex
-// in locks so independent stores never block one another.
-var verifiedSchemas struct {
-	sync.Mutex
-	paths map[string]struct{}
-	locks map[string]*storeInitEntry
-}
-
-// acquireStoreInitLock returns the per-database RWMutex coordinating
-// verifySchemaOnce (write lock) with fresh openReadOnlyConnection probes (read
-// lock). Callers must invoke release after unlocking the returned RWMutex.
-func acquireStoreInitLock(key string) (*sync.RWMutex, func()) {
-	verifiedSchemas.Lock()
-	if verifiedSchemas.locks == nil {
-		verifiedSchemas.locks = map[string]*storeInitEntry{}
-	}
-	entry := verifiedSchemas.locks[key]
-	if entry == nil {
-		entry = &storeInitEntry{}
-		verifiedSchemas.locks[key] = entry
-	}
-	entry.refs++
-	verifiedSchemas.Unlock()
-	return &entry.mu, func() {
-		verifiedSchemas.Lock()
-		entry.refs--
-		if entry.refs == 0 && verifiedSchemas.locks[key] == entry {
-			delete(verifiedSchemas.locks, key)
-		}
-		verifiedSchemas.Unlock()
-	}
-}
-
-// schemaCacheKey is the stable cache identity for a database. The file and
-// immediate parent directory may not exist yet, so canonicalize the nearest
-// existing ancestor and reattach any missing trailing segments; symlinked
-// temp roots (such as /var -> /private/var on macOS) then resolve to the same
-// key before and after directory creation.
-func schemaCacheKey(path string) string {
-	parent, ok := schemaPathParent(path)
-	name := filepath.Base(path)
-	if !ok || parent == "" || name == ".." || name == "." || name == string(filepath.Separator) {
-		return path
-	}
-	canonical, err := canonicalizeThroughMissing(parent)
-	if err != nil {
-		return path
-	}
-	return filepath.Join(canonical, name)
-}
-
-func canonicalizeThroughMissing(dir string) (string, error) {
-	clean := filepath.Clean(dir)
-	var tail []string
-	for {
-		if canonical, err := core.Canonicalize(clean); err == nil {
-			parts := make([]string, 0, len(tail)+1)
-			parts = append(parts, canonical)
-			for i := len(tail) - 1; i >= 0; i-- {
-				parts = append(parts, tail[i])
-			}
-			return filepath.Join(parts...), nil
-		}
-		parent := filepath.Dir(clean)
-		if parent == clean {
-			return "", os.ErrNotExist
-		}
-		tail = append(tail, filepath.Base(clean))
-		clean = parent
-	}
-}
-
-// verifySchemaOnce runs the migration ladder the first time this process
-// opens a database. Later opens confirm compatibility without repeating
-// schema repairs. A database behind this build is migrated again, so a
-// recreated file under a reused path still converges. Compatible future
-// stores are never repaired.
-func verifySchemaOnce(path string, connection *Connection, refuseFenced bool) error {
-	key := schemaCacheKey(path)
-	initMu, release := acquireStoreInitLock(key)
-	defer release()
-	initMu.Lock()
-	defer initMu.Unlock()
-	// Run every connection pragma, fence probe, and WAL conversion under this
-	// store's init lock so no connection holds a shared rollback-journal lock
-	// (for instance from PRAGMA synchronous = FULL or readStoreFence) while
-	// another connection on the same store executes PRAGMA journal_mode = WAL.
+func migrateStore(path string, connection *Connection) error {
 	if _, err := connection.Exec(storeBusyTimeout); err != nil {
 		return err
 	}
-	if refuseFenced {
-		fence, err := readStoreFence(connection)
-		if err != nil {
-			return err
-		}
-		if fence != nil {
-			dataDir, _ := schemaPathParent(path)
-			return fence.Refusal(dataDir)
-		}
-	}
-	// Converting a fresh file to WAL fails at once with SQLITE_BUSY, without
-	// the busy handler, while another connection is migrating it. This lock
-	// is what keeps first opens of the same store from overlapping, so the
-	// conversion belongs under it. Once the file is WAL the pragma only reads
-	// the mode.
 	if _, err := connection.Exec("PRAGMA journal_mode = WAL;"); err != nil {
 		return err
 	}
@@ -1064,33 +277,17 @@ func verifySchemaOnce(path string, connection *Connection, refuseFenced bool) er
 	if err != nil {
 		return err
 	}
-	verifiedSchemas.Lock()
-	_, verified := verifiedSchemas.paths[key]
-	verifiedSchemas.Unlock()
-	if state.revision > schemaVersion || (state.revision == schemaVersion && verified) {
-		// An older build must never run its repairs against a newer schema.
-		return state.ensureSupported()
+	if state.revision <= schemaVersion {
+		root := sessionsRootFor(path)
+		if err := migrateSchema(connection, &root); err != nil {
+			return err
+		}
+		if state, err = readSchemaState(connection); err != nil {
+			return err
+		}
 	}
-	// Holding the per-store lock across the ladder keeps two first opens of the
-	// same database from running the additive migration steps against each other.
-	root := sessionsRootFor(path)
-	if err := migrateSchema(connection, &root); err != nil {
-		return err
-	}
-	state, err = readSchemaState(connection)
-	if err != nil {
-		return err
-	}
-	if err := state.ensureSupported(); err != nil {
-		return err
-	}
-	verifiedSchemas.Lock()
-	if verifiedSchemas.paths == nil {
-		verifiedSchemas.paths = map[string]struct{}{}
-	}
-	verifiedSchemas.paths[key] = struct{}{}
-	verifiedSchemas.Unlock()
-	return nil
+	// A newer build's store is refused, never repaired.
+	return state.ensureSupported()
 }
 
 // migrateOriginDeltaArchives: new stores start at the revision Mjolnir 2.7.2
@@ -1164,15 +361,15 @@ const accountingMigrationSQL = `
 // The SQL files schema.rs includes with include_str!, copied from
 // mj-store/src/database/.
 var (
-	//go:embed data/database/baseline.sql
+	//go:embed data/baseline.sql
 	baselineSQL string
-	//go:embed data/database/environments.sql
+	//go:embed data/environments.sql
 	environmentsSQL string
-	//go:embed data/database/web_push.sql
+	//go:embed data/web_push.sql
 	webPushSQL string
-	//go:embed data/database/web_push_entries.sql
+	//go:embed data/web_push_entries.sql
 	webPushEntriesSQL string
-	//go:embed data/database/alert_events.sql
+	//go:embed data/alert_events.sql
 	alertEventsSQL string
 )
 
@@ -1246,6 +443,16 @@ func schemaPragmaValue(connection Queryer, name string, value any) (found bool, 
 	return err == nil, err
 }
 
+// isAutocommit is whether the connection is outside any transaction. BEGIN
+// fails inside one, and is rolled back at once outside.
+func isAutocommit(connection *Connection) bool {
+	if _, err := connection.Exec("BEGIN"); err != nil {
+		return false
+	}
+	_, err := connection.Exec("ROLLBACK")
+	return err == nil
+}
+
 func enterMigrationTuning(connection *Connection) (*migrationTuningGuard, error) {
 	var journalMode string
 	if _, err := schemaPragmaValue(connection, "journal_mode", &journalMode); err != nil {
@@ -1275,7 +482,7 @@ func enterMigrationTuning(connection *Connection) (*migrationTuningGuard, error)
 		return nil, err
 	}
 
-	autocommit := connection.isAutocommit()
+	autocommit := isAutocommit(connection)
 	relaxSynchronous := strings.EqualFold(journalMode, "wal") && guard.previousSynchronous >= 2 && autocommit
 	batch := fmt.Sprintf("PRAGMA cache_size = %d;", migrationCacheSizeKiB)
 	if guard.previousMmapSize != nil {
@@ -1305,7 +512,7 @@ func (g *migrationTuningGuard) restorePragmas() error {
 	if g.previousThreads != nil {
 		batch += fmt.Sprintf(" PRAGMA threads = %d;", *g.previousThreads)
 	}
-	if g.connection.isAutocommit() {
+	if isAutocommit(g.connection) {
 		batch += fmt.Sprintf(" PRAGMA temp_store = %d;", g.previousTempStore)
 		if g.relaxedSynchronous {
 			batch += fmt.Sprintf(" PRAGMA synchronous = %d;", g.previousSynchronous)
@@ -1320,7 +527,7 @@ func (g *migrationTuningGuard) finish() error {
 	if err := g.restorePragmas(); err != nil {
 		return err
 	}
-	if g.relaxedSynchronous && g.connection.isAutocommit() {
+	if g.relaxedSynchronous && isAutocommit(g.connection) {
 		// One tiny WAL commit under the restored synchronous=FULL flushes
 		// every migration frame in `-wal` to disk without blocking startup
 		// on a full WAL-to-main checkpoint copy.

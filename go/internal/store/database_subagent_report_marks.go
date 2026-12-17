@@ -1,100 +1,6 @@
 package store
 
-import (
-	"database/sql"
-	"fmt"
-	"strings"
-)
-
-// subagentReportMarkSources are the tables whose rows the daemon's report
-// reconcile reads for a child, and the column of each that names the child.
-// A write to any of them moves the child's `input_seq` (see
-// subagentReportMarksSQL), so a reconcile that recorded a check at an
-// `input_seq` knows nothing it reads has changed while the counter still has
-// that value.
-//
-// `materialized_transcript_items` is deliberately absent. The reconcile reads
-// a child's answer from it, but every writer of that table (a projection page
-// and a full replacement) also updates the child's `materialized_sessions` row
-// in the same transaction, which this list does cover.
-var subagentReportMarkSources = []struct{ table, column string }{
-	{"materialized_sessions", "session_id"},
-	{"materialized_queued_prompts", "session_id"},
-	{"session_turn_usage", "session_id"},
-	{"subagent_handbacks", "child_session_id"},
-	{"subagent_turn_handbacks", "session_id"},
-	{"mailbox_outbox", "target_session_id"},
-	{"mailbox_delivery_state", "session_id"},
-	{"startup_steps", "session_id"},
-}
-
-// subagentReportMarkTriggerNames is every trigger subagentReportMarksSQL
-// creates, for tests that rewind the revision.
-func subagentReportMarkTriggerNames() []string {
-	names := []string{
-		"subagent_report_marks_subagent_sessions_insert",
-		"subagent_report_marks_subagent_sessions_update",
-		"subagent_report_marks_sessions_update",
-	}
-	for _, source := range subagentReportMarkSources {
-		for _, event := range []string{"insert", "update", "delete"} {
-			names = append(names, fmt.Sprintf("subagent_report_marks_%s_%s", source.table, event))
-		}
-	}
-	return names
-}
-
-// subagentReportMarksSQL creates the report marks of revision 191.
-//
-// One row per sub-agent child holds two counters. `input_seq` moves, in the
-// transaction that makes the change, on every write to a row the report
-// reconcile reads for that child. `checked_seq` is the `input_seq` at which a
-// reconcile last reached a conclusion that rests on stored rows alone. A child
-// whose counters differ has changed since it was last checked.
-//
-// The counters live beside `subagent_sessions`, not in it: the daemon's
-// committed-state observer publishes a change of that table as a relation
-// change, and a counter that moves on every projected event must not.
-func subagentReportMarksSQL() string {
-	var sql strings.Builder
-	sql.WriteString(`
-CREATE TABLE IF NOT EXISTS subagent_report_marks (
-    child_session_id TEXT PRIMARY KEY REFERENCES subagent_sessions(child_session_id) ON DELETE CASCADE,
-    input_seq INTEGER NOT NULL DEFAULT 1,
-    checked_seq INTEGER NOT NULL DEFAULT 0
-) STRICT;
-CREATE INDEX IF NOT EXISTS subagent_report_marks_unchecked
-    ON subagent_report_marks(child_session_id) WHERE input_seq <> checked_seq;
-INSERT OR IGNORE INTO subagent_report_marks(child_session_id) SELECT child_session_id FROM subagent_sessions;
-CREATE TRIGGER IF NOT EXISTS subagent_report_marks_subagent_sessions_insert
-AFTER INSERT ON subagent_sessions BEGIN
-    INSERT OR IGNORE INTO subagent_report_marks(child_session_id) VALUES (NEW.child_session_id);
-END;
-CREATE TRIGGER IF NOT EXISTS subagent_report_marks_subagent_sessions_update
-AFTER UPDATE OF record_json, parent_session_id ON subagent_sessions BEGIN
-    UPDATE subagent_report_marks SET input_seq = input_seq + 1 WHERE child_session_id = NEW.child_session_id;
-END;
-CREATE TRIGGER IF NOT EXISTS subagent_report_marks_sessions_update
-AFTER UPDATE ON sessions BEGIN
-    UPDATE subagent_report_marks SET input_seq = input_seq + 1 WHERE child_session_id IN (OLD.session_id, NEW.session_id);
-END;
-`)
-	for _, source := range subagentReportMarkSources {
-		table, column := source.table, source.column
-		fmt.Fprintf(&sql, `
-CREATE TRIGGER IF NOT EXISTS subagent_report_marks_%[1]s_insert AFTER INSERT ON %[1]s BEGIN
-    UPDATE subagent_report_marks SET input_seq = input_seq + 1 WHERE child_session_id = NEW.%[2]s;
-END;
-CREATE TRIGGER IF NOT EXISTS subagent_report_marks_%[1]s_update AFTER UPDATE ON %[1]s BEGIN
-    UPDATE subagent_report_marks SET input_seq = input_seq + 1 WHERE child_session_id IN (OLD.%[2]s, NEW.%[2]s);
-END;
-CREATE TRIGGER IF NOT EXISTS subagent_report_marks_%[1]s_delete AFTER DELETE ON %[1]s BEGIN
-    UPDATE subagent_report_marks SET input_seq = input_seq + 1 WHERE child_session_id = OLD.%[2]s;
-END;
-`, table, column)
-	}
-	return sql.String()
-}
+import "database/sql"
 
 // SubagentReportMark is one child's report counter as read from the store.
 type SubagentReportMark struct {
@@ -119,7 +25,7 @@ func uncheckedSubagentReportParentsFrom(path string) ([]string, error) {
 	}
 	defer connection.Close()
 	parents, err := queryTextColumn(connection, `SELECT DISTINCT s.parent_session_id
-         FROM subagent_report_marks m INDEXED BY subagent_report_marks_unchecked
+         FROM subagent_report_marks m
          JOIN subagent_sessions s ON s.child_session_id = m.child_session_id
          WHERE m.input_seq <> m.checked_seq
          ORDER BY s.parent_session_id`)
@@ -146,9 +52,9 @@ func readSubagentReportMarksFrom(path string, parent string, also []string) ([]S
 	}
 	rows, err := connection.Query(`SELECT m.child_session_id, m.input_seq
          FROM subagent_report_marks m JOIN subagent_sessions s ON s.child_session_id = m.child_session_id
-         WHERE s.parent_session_id = ?1
-           AND (m.input_seq <> m.checked_seq OR m.child_session_id IN (SELECT value FROM json_each(?2)))
-         ORDER BY s.rowid`, parent, string(encoded))
+         WHERE s.parent_session_id = $1
+           AND (m.input_seq <> m.checked_seq OR m.child_session_id IN (SELECT jsonb_array_elements_text(mj_json($2))))
+         ORDER BY s.row_seq`, parent, string(encoded))
 	if err != nil {
 		return nil, err
 	}
@@ -180,8 +86,8 @@ func ReadSubagentReportMarksForChildren(parent string, children []string) ([]Sub
 	}
 	rows, err := connection.Query(`SELECT m.child_session_id, m.input_seq
  FROM subagent_report_marks m JOIN subagent_sessions s ON s.child_session_id = m.child_session_id
- WHERE s.parent_session_id = ?1 AND m.child_session_id IN (SELECT value FROM json_each(?2))
- ORDER BY s.rowid`, parent, string(encoded))
+ WHERE s.parent_session_id = $1 AND m.child_session_id IN (SELECT jsonb_array_elements_text(mj_json($2)))
+ ORDER BY s.row_seq`, parent, string(encoded))
 	if err != nil {
 		return nil, err
 	}
@@ -213,14 +119,14 @@ func RecordSubagentReportChecks(checks []SubagentReportMark) error {
 }
 
 func recordSubagentReportChecks(connection *Connection, checks []SubagentReportMark) error {
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	for _, check := range checks {
-		if _, err := tx.Exec(`UPDATE subagent_report_marks SET checked_seq = ?2
-             WHERE child_session_id = ?1 AND input_seq = ?2`, check.ChildSessionID, check.InputSeq); err != nil {
+		if _, err := tx.Exec(`UPDATE subagent_report_marks SET checked_seq = $2
+             WHERE child_session_id = $1 AND input_seq = $2`, check.ChildSessionID, check.InputSeq); err != nil {
 			return err
 		}
 	}
@@ -229,7 +135,7 @@ func recordSubagentReportChecks(connection *Connection, checks []SubagentReportM
 
 // subagentReportMarkRow is a child's stored counters, for tests.
 func subagentReportMarkRow(connection Queryer, child string) (input, checked int64, found bool, err error) {
-	err = connection.QueryRow("SELECT input_seq, checked_seq FROM subagent_report_marks WHERE child_session_id = ?1", child).Scan(&input, &checked)
+	err = connection.QueryRow("SELECT input_seq, checked_seq FROM subagent_report_marks WHERE child_session_id = $1", child).Scan(&input, &checked)
 	if err == sql.ErrNoRows {
 		return 0, 0, false, nil
 	}

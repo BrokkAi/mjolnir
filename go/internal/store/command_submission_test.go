@@ -25,7 +25,7 @@ func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The historical rows below are all within this projected frontier.
-	db, err := open(DatabasePath())
+	db, err := openWritable(DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 	mailboxTestExec(t, db, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('session','config-history',30,'{}')`)
 	mailboxTestExec(t, db, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('session','mixed',31,'{"accepted_ordinal":19}'), ('session','usage-legacy',32,'{}')`)
 	for i, id := range []string{"user:legacy", core.HarnessTurnItemPrefix + "steered", core.ClearContextQueuedItemPrefix + "clear", core.ContextBoundaryPrefix + "oldclear", core.UserShellItemPrefix + "shell"} {
-		mailboxTestExec(t, db, `INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ('session',?1,?2,1,1,'{}')`, id, i+40)
+		mailboxTestExec(t, db, `INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ('session',$1,$2,1,1,'{}')`, id, i+40)
 	}
 	mailboxTestExec(t, db, `UPDATE materialized_transcript_items SET body_json='{"kind":"user","content":[]}' WHERE stable_id='user:legacy'`)
 	mailboxTestExec(t, db, `UPDATE materialized_transcript_items SET body_json='{"kind":"system","text":"Shell · queued\n$ "}' WHERE stable_id='shell:shell'`)
@@ -48,13 +48,13 @@ func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mailboxTestExec(t, db, `INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ('session','shell:words',45,1,1,?1), ('session','shell:old',46,1,1,?2)`, string(body), `{"kind":"system","text":"Shell · done\n$ echo old\n\nstdout:\nhello\n\nstderr:\nnoise"}`)
+	mailboxTestExec(t, db, `INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ('session','shell:words',45,1,1,$1), ('session','shell:old',46,1,1,$2)`, string(body), `{"kind":"system","text":"Shell · done\n$ echo old\n\nstdout:\nhello\n\nstderr:\nnoise"}`)
 	heredoc := "cat <<'EOF'\n\nstdout:\ninside\nEOF"
 	heredocBody, err := json.Marshal(core.TranscriptBodySystem{Text: "Shell · done\n$ " + heredoc + "\n\nstdout:\nactual"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mailboxTestExec(t, db, `INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ('session','shell:heredoc',47,1,1,?1)`, string(heredocBody))
+	mailboxTestExec(t, db, `INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ('session','shell:heredoc',47,1,1,$1)`, string(heredocBody))
 	mailboxTestExec(t, db, `INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json) VALUES ('session','harness-turn:42',42,1,1,'{}')`)
 	prompt := core.RelayCommandPrompt{}
 	textPrompt := func(text string) core.RelayCommandPrompt {
@@ -72,7 +72,7 @@ func TestCommandSubmissionDurableAcceptance(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		mailboxTestExec(t, db, `INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest) VALUES ('session',?1,?2,?3)`, row.id, row.ordinal, digest)
+		mailboxTestExec(t, db, `INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest) VALUES ('session',$1,$2,$3)`, row.id, row.ordinal, digest)
 	}
 	mailboxTestExec(t, db, `UPDATE materialized_accepted_commands SET terminal_ordinal=55 WHERE command_id='clear-all'`)
 	mailboxTestExec(t, db, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('session','old-prompt',60,'{"accepted_ordinal":59}')`)
@@ -179,7 +179,7 @@ func TestAcceptedCommandsSurviveQueueRemoval(t *testing.T) {
 	if _, err := applyProjectionEventTest(database, "acceptance", 2, EventDigest(1), EventDigest(2), &second); err != nil {
 		t.Fatal(err)
 	}
-	db, err := open(database)
+	db, err := openWritable(database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestProjectedPromptAcceptanceSurvivesQueueRemoval(t *testing.T) {
 	if _, err := applyProjectionEventTest(database, "projected", 2, event.Digest, EventDigest(2), &removal); err != nil {
 		t.Fatal(err)
 	}
-	db, err := open(database)
+	db, err := openWritable(database)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,7 @@ func TestAcceptedCommandRollbackAndReplay(t *testing.T) {
 	if err != nil || !found || ordinal != 2 {
 		t.Fatalf("replayed prompt load = %d, %v, %v", ordinal, found, err)
 	}
-	db, err := open(DatabasePath())
+	db, err := openWritable(DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +288,7 @@ func TestAcceptedCommandRollbackAndReplay(t *testing.T) {
 	if err := SaveMaterializedSession(cut); err != nil {
 		t.Fatal(err)
 	}
-	unchanged, err := open(DatabasePath())
+	unchanged, err := openWritable(DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +323,7 @@ func TestAcceptedCommandRollbackAndReplay(t *testing.T) {
 	if _, found, err := LoadPromptAcceptance("rollback", "prompt-ordinal-late"); found || err == nil {
 		t.Errorf("future acceptance with earlier completion: found %v, err %v", found, err)
 	}
-	checkDB, err := open(DatabasePath())
+	checkDB, err := openWritable(DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +346,7 @@ func TestAcceptedCommandRollbackAndReplay(t *testing.T) {
 		if err != nil || snapshot.Command != tc.want {
 			t.Errorf("%s: %#v %v", tc.id, snapshot.Command, err)
 		}
-		if err := checkDB.QueryRow(`SELECT count(*) FROM api_config_results WHERE session_id='rollback' AND command_id=?1`, tc.id).Scan(&count); err != nil || count != tc.retained {
+		if err := checkDB.QueryRow(`SELECT count(*) FROM api_config_results WHERE session_id='rollback' AND command_id=$1`, tc.id).Scan(&count); err != nil || count != tc.retained {
 			t.Errorf("%s result count = %d %v", tc.id, count, err)
 		}
 	}
@@ -406,7 +406,7 @@ func TestRolledBackTurnStaysDiscardedUntilReplayed(t *testing.T) {
 		}
 		advance(i, mutation)
 	}
-	db, err := open(DatabasePath())
+	db, err := openWritable(DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,7 +434,7 @@ func TestRolledBackTurnStaysDiscardedUntilReplayed(t *testing.T) {
 	if err != nil || found {
 		t.Fatalf("discarded prompt: %d %v %v", ordinal, found, err)
 	}
-	db, err = open(DatabasePath())
+	db, err = openWritable(DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,12 +474,12 @@ func TestRestoredQueueWinsOverDiscardedUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := open(DatabasePath())
+	db, err := openWritable(DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}
-	mailboxTestExec(t, db, `UPDATE materialized_sessions SET applied_event_ordinal=30, applied_event_digest=?1 WHERE session_id='queue-restore'`, EventDigest(30))
-	mailboxTestExec(t, db, `INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest,terminal_ordinal) VALUES ('queue-restore','Q',25,?1,30), ('queue-restore','suffix',25,?1,30)`, digest)
+	mailboxTestExec(t, db, `UPDATE materialized_sessions SET applied_event_ordinal=30, applied_event_digest=$1 WHERE session_id='queue-restore'`, EventDigest(30))
+	mailboxTestExec(t, db, `INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest,terminal_ordinal) VALUES ('queue-restore','Q',25,$1,30), ('queue-restore','suffix',25,$1,30)`, digest)
 	mailboxTestExec(t, db, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('queue-restore','Q',30,'{"accepted_ordinal":25}'), ('queue-restore','suffix',30,'{"accepted_ordinal":25}')`)
 	mailboxTestExec(t, db, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('queue-restore','live-user',30,'{"accepted_ordinal":25}'), ('queue-restore','live-clear',30,'{"accepted_ordinal":25}'), ('queue-restore','live-steer',30,'{"accepted_ordinal":25}'), ('queue-restore','10',30,'{"accepted_ordinal":25}')`)
 	db.Close()
@@ -506,7 +506,7 @@ func TestRestoredQueueWinsOverDiscardedUsage(t *testing.T) {
 	}
 	check(original, CommandSubmissionStateAccepted{Value: 19})
 	check(text("different"), CommandSubmissionStateConflict{})
-	db, err = open(DatabasePath())
+	db, err = openWritable(DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +515,7 @@ func TestRestoredQueueWinsOverDiscardedUsage(t *testing.T) {
 		t.Fatalf("restored queued tombstone: %d %v", count, err)
 	}
 	for _, id := range []string{"live-user", "live-clear", "live-steer"} {
-		if err := db.QueryRow(`SELECT count(*) FROM materialized_accepted_commands WHERE session_id='queue-restore' AND command_id=?1 AND discarded=1`, id).Scan(&count); err != nil || count != 0 {
+		if err := db.QueryRow(`SELECT count(*) FROM materialized_accepted_commands WHERE session_id='queue-restore' AND command_id=$1 AND discarded=1`, id).Scan(&count); err != nil || count != 0 {
 			t.Fatalf("restored transcript %s tombstone: %d %v", id, count, err)
 		}
 	}
@@ -556,7 +556,7 @@ func TestRestoredQueueWinsOverDiscardedUsage(t *testing.T) {
 	apply(core.RelayObservationCommandCompleted{CommandID: "Q", Outcome: core.RelayCommandOutcomePrompt{StopReason: "end_turn"}})
 	check(original, CommandSubmissionStateAccepted{Value: 19})
 	check(text("different"), CommandSubmissionStateConflict{})
-	db, err = open(DatabasePath())
+	db, err = openWritable(DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -601,7 +601,7 @@ func TestRestoredQueuedConfigsClearOnlyTheirResults(t *testing.T) {
 	if err := SaveSession(&record); err != nil {
 		t.Fatal(err)
 	}
-	db, err := open(DatabasePath())
+	db, err := openWritable(DatabasePath())
 	if err != nil {
 		t.Fatal(err)
 	}

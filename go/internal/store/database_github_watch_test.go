@@ -21,7 +21,7 @@ func TestSelfActionExactIDIsScopedToEventKind(t *testing.T) {
 	if err := SaveSessionTo(path, &creator); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := openWriter(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestSteeredWakeKeepsTheReceivingTurnWindow(t *testing.T) {
 	if err := SaveMaterializedSessionTo(path, &empty); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,12 +143,12 @@ func TestSteeredWakeKeepsTheReceivingTurnWindow(t *testing.T) {
 		time int64
 		body string
 	}{{100, start}, {200, wake}} {
-		if _, err := connection.Exec("INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('session-1',?1,?2)", event.time, event.body); err != nil {
+		if _, err := connection.Exec("INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('session-1',$1,$2)", event.time, event.body); err != nil {
 			t.Fatal(err)
 		}
 	}
 	active := `{"command_id":"W1","turn_start_position":2,"started_at_ms":200,"steered_into":"T0"}`
-	if _, err := connection.Exec("UPDATE materialized_sessions SET active_turn_json=?1, execution_state='running', running_started_at_ms=100 WHERE session_id='session-1'", active); err != nil {
+	if _, err := connection.Exec("UPDATE materialized_sessions SET active_turn_json=$1, execution_state='running', running_started_at_ms=100 WHERE session_id='session-1'", active); err != nil {
 		t.Fatal(err)
 	}
 	windows, err := loadGithubSessionTurnWindowsFrom(path, "session-1")
@@ -159,7 +159,7 @@ func TestSteeredWakeKeepsTheReceivingTurnWindow(t *testing.T) {
 		t.Fatalf("turn windows = %+v, want %+v", windows, want)
 	}
 	end := `{"type":"turn_ended","data":{"turn":{"command_id":"T0","completed_ordinal":3,"completed_at_ms":300,"outcome":{"kind":"completed"}}}}`
-	if _, err := connection.Exec("INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('session-1',300,?1)", end); err != nil {
+	if _, err := connection.Exec("INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('session-1',300,$1)", end); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := connection.Exec("UPDATE materialized_sessions SET active_turn_json=NULL, execution_state='idle', running_started_at_ms=NULL WHERE session_id='session-1'"); err != nil {

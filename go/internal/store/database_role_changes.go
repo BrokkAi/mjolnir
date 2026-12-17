@@ -22,7 +22,7 @@ func SyncRoleAssignmentSnapshot(snapshot *core.RoleAssignmentSnapshot, nowMs int
 }
 
 func syncRoleAssignmentSnapshotOn(connection *Connection, snapshot *core.RoleAssignmentSnapshot, nowMs int64) (*core.RoleAssignmentChange, error) {
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return nil, err
 	}
@@ -52,18 +52,14 @@ func syncRoleAssignmentSnapshotOn(connection *Connection, snapshot *core.RoleAss
 		if err != nil {
 			return nil, err
 		}
-		if _, err := tx.Exec("INSERT INTO role_assignment_state(id, snapshot_json, updated_at_ms) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET snapshot_json=excluded.snapshot_json, updated_at_ms=excluded.updated_at_ms", string(encoded), nowMs); err != nil {
+		if _, err := tx.Exec("INSERT INTO role_assignment_state(id, snapshot_json, updated_at_ms) VALUES (1, $1, $2) ON CONFLICT(id) DO UPDATE SET snapshot_json=excluded.snapshot_json, updated_at_ms=excluded.updated_at_ms", string(encoded), nowMs); err != nil {
 			return nil, err
 		}
 	}
 	var change *core.RoleAssignmentChange
 	if changed {
-		result, err := tx.Exec("INSERT INTO role_assignment_changes(changed_at_ms, summary) VALUES (?1, ?2)", nowMs, summary)
-		if err != nil {
-			return nil, err
-		}
-		id, err := result.LastInsertId()
-		if err != nil {
+		var id int64
+		if err := tx.QueryRow("INSERT INTO role_assignment_changes(changed_at_ms, summary) VALUES ($1, $2) RETURNING id", nowMs, summary).Scan(&id); err != nil {
 			return nil, err
 		}
 		change = &core.RoleAssignmentChange{ID: id, ChangedAtMs: nowMs, Summary: summary}
@@ -95,7 +91,7 @@ func LoadRoleAssignmentChangesAt(path string, sinceMs, untilMs int64) ([]core.Ro
 }
 
 func loadRoleAssignmentChangesTx(tx *Transaction, sinceMs, untilMs int64) ([]core.RoleAssignmentChange, error) {
-	return valuesQueryMap(tx, "SELECT id, changed_at_ms, summary FROM role_assignment_changes WHERE changed_at_ms BETWEEN ?1 AND ?2 ORDER BY changed_at_ms, id",
+	return valuesQueryMap(tx, "SELECT id, changed_at_ms, summary FROM role_assignment_changes WHERE changed_at_ms BETWEEN $1 AND $2 ORDER BY changed_at_ms, id",
 		[]any{sinceMs, untilMs}, func(rows *sql.Rows) (core.RoleAssignmentChange, error) {
 			var change core.RoleAssignmentChange
 			err := rows.Scan(&change.ID, &change.ChangedAtMs, &change.Summary)

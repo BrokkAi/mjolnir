@@ -243,7 +243,7 @@ func TestOperatorAwayMailIsAtomicAndReturnNoticeSkipsLaterBlockingRequests(t *te
 	// A question already open when AFK starts must be captured into that AFK period
 	// when the worker's away resolution arrives.
 	schemaTestMust(t, eventsTestPageFor(t, path, "pre-away", []core.RelayObservation{requested()}, false))
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	schemaTestMust(t, err)
 	if changed, err := setWith(connection, true, 0); err != nil || !changed {
 		t.Fatalf("away: %v, %v", changed, err)
@@ -254,14 +254,15 @@ func TestOperatorAwayMailIsAtomicAndReturnNoticeSkipsLaterBlockingRequests(t *te
 	if presence := schemaTestLoadState(t, path).OperatorPresence; presence != (core.OperatorPresence{Away: true, Revision: 1}) {
 		t.Fatalf("presence %#v", presence)
 	}
-	schemaTestExec(t, connection, `CREATE TRIGGER fail_away BEFORE INSERT ON mailbox_outbox BEGIN SELECT RAISE(ABORT,'away rollback'); END;`)
+	schemaTestExec(t, connection, `CREATE FUNCTION fail_away() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'away rollback'; END $$;
+CREATE TRIGGER fail_away BEFORE INSERT ON mailbox_outbox FOR EACH ROW EXECUTE FUNCTION fail_away()`)
 	if eventsTestPage(t, path, []core.RelayObservation{requested(), resolved()}, false) == nil {
 		t.Fatal("the away resolution committed despite the failing outbox")
 	}
 	if count := schemaTestInt(t, connection, "SELECT count(*) FROM api_events"); count != 1 {
 		t.Fatalf("the pre-AFK request remains while the failed away resolution rolls back: %d", count)
 	}
-	schemaTestExec(t, connection, "DROP TRIGGER fail_away")
+	schemaTestExec(t, connection, "DROP TRIGGER fail_away ON mailbox_outbox")
 	schemaTestMust(t, connection.Close())
 	for _, id := range []string{"session-1", "session-2", "legacy"} {
 		// Capture and resolution cross a transaction/restart boundary.
@@ -269,7 +270,7 @@ func TestOperatorAwayMailIsAtomicAndReturnNoticeSkipsLaterBlockingRequests(t *te
 		schemaTestMust(t, eventsTestPageFor(t, path, id, []core.RelayObservation{resolved()}, false))
 	}
 	schemaTestMust(t, eventsTestPageFor(t, path, "pre-away", []core.RelayObservation{resolved()}, false))
-	connection, err = open(path)
+	connection, err = openWritable(path)
 	schemaTestMust(t, err)
 	schemaTestExec(t, connection, `INSERT INTO operator_away_workers(session_id,protocol) VALUES('legacy',44)`)
 	schemaTestMust(t, connection.Close())
@@ -299,7 +300,7 @@ func TestOperatorAwayMailIsAtomicAndReturnNoticeSkipsLaterBlockingRequests(t *te
 	}
 	// This request was refused before AFK-off, but its resolution arrives later.
 	schemaTestMust(t, eventsTestPageFor(t, path, "late", []core.RelayObservation{requested()}, false))
-	connection, err = open(path)
+	connection, err = openWritable(path)
 	schemaTestMust(t, err)
 	schemaTestExec(t, connection, "DELETE FROM api_events WHERE session_id='late'")
 	if changed, err := setWith(connection, false, 0); err != nil || !changed {
@@ -324,7 +325,7 @@ func TestOperatorAwayMailIsAtomicAndReturnNoticeSkipsLaterBlockingRequests(t *te
 	schemaTestMust(t, SaveMaterializedSessionTo(path, &empty))
 	schemaTestMust(t, eventsTestPageFor(t, path, "session-2",
 		[]core.RelayObservation{requested(), resolved(), requested(), resolved()}, false))
-	connection, err = open(path)
+	connection, err = openWritable(path)
 	schemaTestMust(t, err)
 	defer connection.Close()
 	awayCount, backCount := 0, 0
@@ -389,21 +390,21 @@ func TestAChildQuestionNamesTheChildAsTheSessionListDoes(t *testing.T) {
 		child.ACPSessionTitle = c.acpTitle
 		schemaTestSaveSession(t, path, child)
 		func() {
-			connection, err := open(path)
+			connection, err := openWritable(path)
 			schemaTestMust(t, err)
 			defer connection.Close()
-			schemaTestExec(t, connection, `INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES (?1,'parent',?1,'{}')`, c.id)
+			schemaTestExec(t, connection, `INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ($1,'parent',$1,'{}')`, c.id)
 		}()
 		schemaTestMust(t, eventsTestPageFor(t, path, c.id, []core.RelayObservation{
 			core.RelayObservationElicitationRequested{Request: question},
 		}, false))
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	schemaTestMust(t, err)
 	defer connection.Close()
 	senderTitle := func(child string) string {
 		t.Helper()
-		body := schemaTestText(t, connection, `SELECT event_json FROM mailbox_outbox WHERE event_key LIKE ?1`, "subagent-question-"+child+"-%")
+		body := schemaTestText(t, connection, `SELECT event_json FROM mailbox_outbox WHERE event_key LIKE $1`, "subagent-question-"+child+"-%")
 		var event core.MailboxEvent
 		schemaTestMust(t, json.Unmarshal([]byte(body), &event))
 		message, ok := event.Body.(core.MailboxEventBodySessionMessage)
@@ -477,20 +478,21 @@ func TestChildQuestionOutboxSurvivesCancellationReplayAndReusedIdsAndSkipsApprov
 	}
 	// A top-level form remains local.
 	schemaTestMust(t, eventsTestPage(t, path, observations(), false))
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	schemaTestMust(t, err)
 	if count := schemaTestInt(t, connection, "SELECT count(*) FROM mailbox_outbox"); count != 0 {
 		t.Fatalf("outbox %d", count)
 	}
 	schemaTestExec(t, connection, `INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('session-1','parent','session-1','{}')`)
-	schemaTestExec(t, connection, `CREATE TRIGGER fail_question_mail BEFORE INSERT ON mailbox_outbox BEGIN SELECT RAISE(ABORT, 'question mail failed'); END;`)
+	schemaTestExec(t, connection, `CREATE FUNCTION fail_question_mail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'question mail failed'; END $$;
+CREATE TRIGGER fail_question_mail BEFORE INSERT ON mailbox_outbox FOR EACH ROW EXECUTE FUNCTION fail_question_mail()`)
 	if err := eventsTestPage(t, path, observations(), false); err == nil || !strings.Contains(err.Error(), "question mail failed") {
 		t.Fatalf("page error %v", err)
 	}
 	if page := eventsTestLoad(t, path, core.ApiEventFilter{}, eventsTestSeq(0), 100); len(page.Events) != 10 {
 		t.Fatalf("outbox failure rolls back its API events too: %d", len(page.Events))
 	}
-	schemaTestExec(t, connection, "DROP TRIGGER fail_question_mail")
+	schemaTestExec(t, connection, "DROP TRIGGER fail_question_mail ON mailbox_outbox")
 	schemaTestMust(t, connection.Close())
 	schemaTestMust(t, eventsTestPage(t, path, observations(), false))
 	current := eventsTestMaterialized(t, path, "session-1")
@@ -499,7 +501,7 @@ func TestChildQuestionOutboxSurvivesCancellationReplayAndReusedIdsAndSkipsApprov
 	}
 	_, err = applyProjectionEventTest(path, "session-1", current.AppliedEventOrdinal, "", current.AppliedEventDigest, &core.MaterializedSessionMutation{})
 	schemaTestMust(t, err)
-	connection, err = open(path)
+	connection, err = openWritable(path)
 	schemaTestMust(t, err)
 	messages := eventsTestOutbox(t, connection)
 	if len(messages) != 2 {
@@ -549,9 +551,9 @@ func TestChildQuestionOutboxSurvivesCancellationReplayAndReusedIdsAndSkipsApprov
 	empty := core.MaterializedSessionEmpty("session-1")
 	schemaTestMust(t, SaveMaterializedSessionTo(path, &empty))
 	schemaTestMust(t, eventsTestPage(t, path, append(observations(), observations()...), false))
-	connection, err = open(path)
+	connection, err = openWritable(path)
 	schemaTestMust(t, err)
-	if count := schemaTestInt(t, connection, `SELECT count(*) FROM api_events WHERE json_extract(body,'$.type')='input_required'`); count != 10 {
+	if count := schemaTestInt(t, connection, `SELECT count(*) FROM api_events WHERE (mj_json(body)->>'type')='input_required'`); count != 10 {
 		t.Fatalf("input events %d", count)
 	}
 	if count := schemaTestInt(t, connection, "SELECT count(*) FROM mailbox_outbox"); count != 2 {
@@ -564,7 +566,7 @@ func TestChildQuestionOutboxSurvivesCancellationReplayAndReusedIdsAndSkipsApprov
 	}, false))
 	schemaTestExec(t, connection, `DELETE FROM mailbox_outbox WHERE event_key=(SELECT 'subagent-question-session-1-' || max(seq) FROM api_events)`)
 	schemaTestMust(t, connection.Close())
-	reopened, err := open(path)
+	reopened, err := openWritable(path)
 	schemaTestMust(t, err)
 	defer reopened.Close()
 	if reconciled, err := reconcilePendingSubagentQuestionsWith(reopened); err != nil || reconciled != 1 {
@@ -588,7 +590,7 @@ func TestAChildThatCannotReceiveWorkGetsNoForwardedQuestion(t *testing.T) {
 	child.State = core.SessionStateStopped
 	schemaTestSaveSession(t, path, child)
 	func() {
-		connection, err := open(path)
+		connection, err := openWritable(path)
 		schemaTestMust(t, err)
 		defer connection.Close()
 		schemaTestExec(t, connection, `INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('session-1','parent','session-1','{}')`)
@@ -604,7 +606,7 @@ func TestAChildThatCannotReceiveWorkGetsNoForwardedQuestion(t *testing.T) {
 		return schemaTestInt(t, connection, "SELECT count(*) FROM mailbox_outbox")
 	}
 	func() {
-		connection, err := open(path)
+		connection, err := openWritable(path)
 		schemaTestMust(t, err)
 		defer connection.Close()
 		if mail := count(connection); mail != 0 {
@@ -613,7 +615,7 @@ func TestAChildThatCannotReceiveWorkGetsNoForwardedQuestion(t *testing.T) {
 	}()
 	// The question stays pending for the stopped child, but reconciliation
 	// must not forward it either.
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	schemaTestMust(t, err)
 	defer connection.Close()
 	if reconciled, err := reconcilePendingSubagentQuestionsWith(connection); err != nil || reconciled != 0 {
@@ -788,7 +790,7 @@ func TestAPIActivityUpdatesOnlyCurrentStateWithoutRevivingForgottenSessions(t *t
 	dir := t.TempDir()
 	path := filepath.Join(dir, "events.sqlite")
 	schemaTestSaveSession(t, path, session("session-1", "project-1"))
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	schemaTestMust(t, err)
 	idleSince := int64(100)
 	idle := core.ApiActivityState{
@@ -835,7 +837,7 @@ func TestAPIActivityUpdatesOnlyCurrentStateWithoutRevivingForgottenSessions(t *t
 	if page := eventsTestLoad(t, path, core.ApiEventFilter{}, eventsTestSeq(0), 100); len(page.Events) != 0 {
 		t.Fatalf("activity became events: %v", eventsTestKinds(page))
 	}
-	connection, err = open(path)
+	connection, err = openWritable(path)
 	schemaTestMust(t, err)
 	body := schemaTestText(t, connection, `SELECT body FROM api_session_activity WHERE session_id='session-1'`)
 	schemaTestMust(t, connection.Close())
@@ -845,7 +847,7 @@ func TestAPIActivityUpdatesOnlyCurrentStateWithoutRevivingForgottenSessions(t *t
 		t.Fatalf("stored %#v", stored)
 	}
 	schemaTestMust(t, deleteSessionFrom(path, "session-1"))
-	connection, err = open(path)
+	connection, err = openWritable(path)
 	schemaTestMust(t, err)
 	schemaTestMust(t, recordAPIActivitiesWith(connection, []APIActivityUpdate{{SessionID: "session-1", Activity: idle}}, 500))
 	schemaTestMust(t, connection.Close())
@@ -859,7 +861,7 @@ func TestAPIActivityCleanupIsBoundedRestartableAndKeepsReplayCursors(t *testing.
 	dir := t.TempDir()
 	path := filepath.Join(dir, "events.sqlite")
 	schemaTestSaveSession(t, path, session("session-1", "project-1"))
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	schemaTestMust(t, err)
 	activity := core.ApiEventDataActivityChanged{
 		Activity: core.ApiActivityState{
@@ -917,7 +919,7 @@ func TestAPIActivityCleanupIsBoundedRestartableAndKeepsReplayCursors(t *testing.
 
 	// Simulate restarting cleanup with only its committed deletes, then
 	// append a durable event while later batches are still running.
-	connection, err = open(path)
+	connection, err = openWritable(path)
 	schemaTestMust(t, err)
 	defer connection.Close()
 	expectPrune(0, 2_000, 999)
@@ -1125,7 +1127,7 @@ func TestCheckpointRecoveryConsumesAttemptIdentityOnceAndPreservesCorrelation(t 
 	record.State = core.SessionStateRunning
 	schemaTestSaveSession(t, path, record)
 	record.State = core.SessionStateCheckpointing
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	schemaTestMust(t, err)
 	func() {
 		tx, err := connection.Begin()
@@ -1157,54 +1159,6 @@ func TestCheckpointRecoveryConsumesAttemptIdentityOnceAndPreservesCorrelation(t 
 	}
 }
 
-func TestEventMigrationPreservesCursorsAndKeepsUnknownHistoryExplicit(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "events.sqlite")
-	schemaTestSaveSession(t, path, session("session-1", "project-1"))
-	schemaTestMust(t, eventsTestPage(t, path, eventsTestTurn(), false))
-	turn := eventsTestMaterialized(t, path, "session-1").LastTurnOutcome
-	if turn == nil {
-		t.Fatal("no turn outcome")
-	}
-	connection := schemaTestOpen(t, path)
-	legacyTurn := schemaTestJSON(t, turn)
-	schemaTestExec(t, connection, "UPDATE api_events SET body = ?1 WHERE seq = 2",
-		`{"type":"turn_ended","data":{"turn":`+legacyTurn+`}}`)
-	schemaTestExec(t, connection, "INSERT INTO api_events(seq, session_id, recorded_at_ms, body) VALUES (8, 'session-1', 1234, ?1)", `{"type":"error","data":{"command_id":"arbitrary","message":"old diagnostic"}}`)
-	// This fixture predates semantic persisted turns as well as typed events.
-	schemaTestExec(t, connection, "UPDATE session_turn_usage SET body=?1", legacyTurn)
-	schemaTestExec(t, connection, `UPDATE materialized_sessions SET last_turn_outcome_json=?1 WHERE session_id='session-1'`, legacyTurn)
-	restoreGithubV84Schema(t, connection)
-	restorePre101SubagentPreference(t, connection)
-	restoreReviewStateSchema(t, connection, 56)
-	restorePre153TranscriptLayout(t, connection)
-	restorePre185MaterializedSessions(t, connection)
-	schemaTestExec(t, connection, `DROP TABLE checkpoint_operations; DELETE FROM schema_migrations WHERE version >= 57; UPDATE schema_compatibility SET minimum_compatible_version = 56; DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; DROP TABLE IF EXISTS subagent_accounting; DROP TABLE IF EXISTS session_turn_selections; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE mailbox_outbox DROP COLUMN failure; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql, '''startup-cleanup'',', '') WHERE type='table' AND name='sessions'; PRAGMA writable_schema=RESET; PRAGMA user_version = 56;`)
-	schemaTestMust(t, connection.Close())
-	forgetVerifiedSchema(path)
-	page := eventsTestLoad(t, path, core.ApiEventFilter{}, eventsTestSeq(0), 100)
-	if page.LatestSeq != 8 || page.NextAfterSeq != 8 {
-		t.Fatalf("page cursors (%d, %d)", page.LatestSeq, page.NextAfterSeq)
-	}
-	seqs := []uint64{}
-	for _, event := range page.Events {
-		seqs = append(seqs, event.Seq)
-	}
-	if !slices.Equal(seqs, []uint64{1, 2, 8}) {
-		t.Fatalf("seqs %v", seqs)
-	}
-	if page.Events[2].RecordedAtMs != 1234 {
-		t.Fatalf("recorded at %d", page.Events[2].RecordedAtMs)
-	}
-	notice, ok := page.Events[2].Event.(core.ApiEventDataLegacyNotice)
-	if !ok || notice.OriginalType != "error" || notice.CommandID == nil || *notice.CommandID != "arbitrary" || notice.Message != "old diagnostic" {
-		t.Fatalf("notice %#v", page.Events[2].Event)
-	}
-	if ended, ok := page.Events[1].Event.(core.ApiEventDataTurnEnded); !ok || ended.Turn.Outcome.Kind != core.TurnResultKindCompleted {
-		t.Fatalf("turn ended %#v", page.Events[1].Event)
-	}
-}
-
 func TestRequestedCheckpointResultCommitsWithMetadataAndOnlyForItsOwner(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "events.sqlite")
@@ -1212,7 +1166,7 @@ func TestRequestedCheckpointResultCommitsWithMetadataAndOnlyForItsOwner(t *testi
 	record.State = core.SessionStateRunning
 	previousCheckpoint := record.Checkpoint
 	schemaTestSaveSession(t, path, record)
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	schemaTestMust(t, err)
 	defer connection.Close()
 	record.State = core.SessionStateCheckpointing
@@ -1285,7 +1239,7 @@ func TestCheckpointFailureAndDeferralAreDistinctAndPreservePreviousArchive(t *te
 		schemaTestSaveSession(t, path, record)
 		previous := record.Checkpoint
 		previousWarning := record.LastCheckpointError
-		connection, err := open(path)
+		connection, err := openWritable(path)
 		schemaTestMust(t, err)
 		tx, err := connection.Begin()
 		schemaTestMust(t, err)

@@ -8,14 +8,14 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
-const actionTables = " FROM history_actions a JOIN history_sessions s USING(session_id) WHERE 1"
+const actionTables = " FROM history_actions a JOIN history_sessions s USING(session_id) WHERE true"
 
 func (r reader) actionScope(q core.HistoryQueryListActions, result object) (filter, error) {
 	var f filter
 	if q.ActionIDs != nil {
 		b, _ := json.Marshal(*q.ActionIDs)
 		ids := string(b)
-		rows, err := r.db.Query("SELECT value FROM json_each(?) WHERE NOT EXISTS(SELECT 1 FROM history_actions WHERE action_key=value)", ids)
+		rows, err := r.db.Query("SELECT value FROM jsonb_array_elements_text(mj_json(?)) d(value) WHERE NOT EXISTS(SELECT 1 FROM history_actions WHERE action_key=value)", ids)
 		if err != nil {
 			return f, err
 		}
@@ -35,7 +35,7 @@ func (r reader) actionScope(q core.HistoryQueryListActions, result object) (filt
 			result["unresolved_action_ids"] = missing
 		}
 		if q.Project != nil {
-			f.add("s.session_id IN (SELECT session_id FROM history_actions WHERE action_key IN (SELECT value FROM json_each(?)))", ids)
+			f.add("s.session_id IN (SELECT session_id FROM history_actions WHERE action_key IN (SELECT jsonb_array_elements_text(mj_json(?))))", ids)
 		}
 	} else if q.SessionIDs == nil && !q.IncludeSelf && r.caller != nil {
 		f.add("s.session_id<>?", *r.caller)
@@ -48,16 +48,16 @@ func (r reader) actionScope(q core.HistoryQueryListActions, result object) (filt
 	}
 	if q.ActionIDs != nil {
 		b, _ := json.Marshal(*q.ActionIDs)
-		f.add("a.action_key IN (SELECT value FROM json_each(?))", string(b))
+		f.add("a.action_key IN (SELECT jsonb_array_elements_text(mj_json(?)))", string(b))
 	}
 	if err := f.bounds(q.Since, q.Until, "coalesce(a.started_at_ms,s.started_at_ms,s.ended_at_ms)", "coalesce(a.started_at_ms,s.ended_at_ms,s.started_at_ms)"); err != nil {
 		return f, err
 	}
 	if q.Tool != nil {
-		f.add("a.tool_name = ? COLLATE NOCASE", *q.Tool)
+		f.add("lower(a.tool_name)="+folded, *q.Tool)
 	}
 	if q.Text != nil {
-		f.add("instr(lower(a.tool_name||' '||a.command_preview||' '||a.error_snippet||' '||coalesce(a.params_json,'')),lower(?))>0", *q.Text)
+		f.add("strpos(lower(a.tool_name||' '||a.command_preview||' '||a.error_snippet||' '||coalesce(a.params_json,'')),"+folded+")>0", *q.Text)
 	}
 	if q.FailedOnly {
 		f.add("a.is_error=1")
@@ -76,7 +76,7 @@ type actionPosition struct {
 	Key               string
 }
 
-// SQLite orders NULL last for DESC. Keep the default ordering identical
+// Undated actions come last in either order. Keep the default ordering identical
 // to idx_history_actions_started and seek through its undated tail by key.
 func actionOrder(f *filter, sort *string, pos actionPosition) string {
 	if sort != nil && *sort == "slowest" {
@@ -100,10 +100,10 @@ func slowestFirst(f *filter, pos actionPosition) string {
 	const duration = "a.duration_ms IS NOT NULL"
 	const started = "a.started_at_ms IS NOT NULL"
 	if pos.Key != "" {
-		f.add("("+duration+",coalesce(a.duration_ms,0),"+started+",coalesce(a.started_at_ms,0),a.action_key)<(?,coalesce(?,0),?,coalesce(?,0),?)",
+		f.add("("+duration+",coalesce(a.duration_ms,0),"+started+",coalesce(a.started_at_ms,0),a.action_key)<(?,coalesce(?::bigint,0),?,coalesce(?::bigint,0),?)",
 			pos.Duration != nil, pos.Duration, pos.Started != nil, pos.Started, pos.Key)
 	}
-	return " ORDER BY a.duration_ms DESC,a.started_at_ms DESC,a.action_key DESC"
+	return " ORDER BY a.duration_ms DESC NULLS LAST,a.started_at_ms DESC NULLS LAST,a.action_key DESC"
 }
 
 const actionFields = `a.action_key,a.session_id,a.message_id,a.tool_name,a.status,a.is_error,a.exit_code,a.signal,a.duration_ms,a.started_at_ms,a.command_preview,a.error_snippet`
@@ -149,19 +149,30 @@ func (r reader) listActions(q core.HistoryQueryListActions) (object, error) {
 		return nil, err
 	}
 	defer rows.Close()
+	type listed struct {
+		actionRow
+		stable         string
+		retained, warm bool
+	}
+	var page []listed
+	for rows.Next() {
+		var l listed
+		if err := rows.Scan(append(l.fields(), &l.stable, &l.retained, &l.warm)...); err != nil {
+			return nil, err
+		}
+		page = append(page, l)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	actions := []object{}
 	budget, used := int(q.MaxChars), 0
-	for rows.Next() {
+	for _, l := range page {
 		if uint64(len(actions)) == q.Limit || budget == 0 {
 			out["next_cursor"] = encode(pos)
 			break
 		}
-		var a actionRow
-		var stable string
-		var retained, warm bool
-		if err := rows.Scan(append(a.fields(), &stable, &retained, &warm)...); err != nil {
-			return nil, err
-		}
+		a, retained, warm := l.actionRow, l.retained, l.warm
 		item, err := r.actionObject(a)
 		if err != nil {
 			return nil, err
@@ -169,7 +180,7 @@ func (r reader) listActions(q core.HistoryQueryListActions) (object, error) {
 		availability(item, retained, warm)
 		var detail actionDetail
 		if q.IncludeInput || q.IncludeOutput {
-			detail, err = r.detail(a, stable, warm, retained, q.IncludeInput, q.IncludeOutput)
+			detail, err = r.detail(a, l.stable, warm, retained, q.IncludeInput, q.IncludeOutput)
 			if err != nil {
 				return nil, err
 			}
@@ -213,7 +224,7 @@ func (r reader) listActions(q core.HistoryQueryListActions) (object, error) {
 		}
 	}
 	out["actions"] = actions
-	return out, rows.Err()
+	return out, nil
 }
 
 type actionDetail struct {
@@ -236,7 +247,7 @@ func (r reader) detail(a actionRow, stable string, warm, retained, input, output
 	if retained && !output {
 		return d, nil
 	}
-	detail, err := store.LoadToolCallDetailIn(r.db, store.DataDir(), a.session, stable)
+	detail, err := store.LoadToolCallDetailIn(r.db.Queryer, store.DataDir(), a.session, stable)
 	if err != nil {
 		return d, err
 	}

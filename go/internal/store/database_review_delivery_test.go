@@ -25,7 +25,7 @@ func TestDeliverReviewVerdictAtomicAndRouting(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			conn, err := open(path)
+			conn, err := openWritable(path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -39,12 +39,13 @@ func TestDeliverReviewVerdictAtomicAndRouting(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err = conn.Exec("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('lead','parent','task',?1)", string(data)); err != nil {
+				if _, err = conn.Exec("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('lead','parent','task',$1)", string(data)); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if tc.fail {
-				if _, err = conn.Exec(`CREATE TRIGGER fail_review_delivery BEFORE INSERT ON turn_review_state BEGIN SELECT RAISE(ABORT,'injected failure'); END`); err != nil {
+				if _, err = conn.Exec(`CREATE FUNCTION fail_review_delivery() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected failure'; END $$;
+CREATE TRIGGER fail_review_delivery BEFORE INSERT ON turn_review_state FOR EACH ROW EXECUTE FUNCTION fail_review_delivery()`); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -136,7 +137,7 @@ func TestSupervisorCheckinSkipsOpenCardRoots(t *testing.T) {
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +177,7 @@ func TestSupervisorCheckinIgnoresLeftoverCardFromOlderChain(t *testing.T) {
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +212,7 @@ func TestDeliverReviewVerdictReconcilesLegacyOutbox(t *testing.T) {
 			if err := SaveSessionTo(path, &r); err != nil {
 				t.Fatal(err)
 			}
-			conn, err := open(path)
+			conn, err := openWritable(path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -242,11 +243,11 @@ func TestDeliverReviewVerdictReconcilesLegacyOutbox(t *testing.T) {
 			}
 			switch mode {
 			case "accepted":
-				_, err = conn.Exec("UPDATE mailbox_outbox SET accepted_at='2026-01-01T00:00:00Z' WHERE event_key=?1", event.Key)
+				_, err = conn.Exec("UPDATE mailbox_outbox SET accepted_at='2026-01-01T00:00:00Z' WHERE event_key=$1", event.Key)
 			case "leased":
-				_, err = conn.Exec("INSERT INTO mailbox_delivery_attempts(event_key,attempt_id,command_id) VALUES (?1,'attempt','command')", event.Key)
+				_, err = conn.Exec("INSERT INTO mailbox_delivery_attempts(event_key,attempt_id,command_id) VALUES ($1,'attempt','command')", event.Key)
 			case "projected":
-				_, err = conn.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,carrier_command_id,updated_at_ms) VALUES ('lead',?1,'command',1)", event.Key)
+				_, err = conn.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,carrier_command_id,updated_at_ms) VALUES ('lead',$1,'command',1)", event.Key)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -255,7 +256,7 @@ func TestDeliverReviewVerdictReconcilesLegacyOutbox(t *testing.T) {
 				t.Fatal(err)
 			}
 			var stored string
-			if err = conn.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key=?1", event.Key).Scan(&stored); err != nil {
+			if err = conn.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key=$1", event.Key).Scan(&stored); err != nil {
 				t.Fatal(err)
 			}
 			if stored != string(encoded) {
@@ -290,7 +291,7 @@ func TestReviewVerdictArmsWithoutCreatingCardAtEveryCheckin(t *testing.T) {
 			if err := SaveSessionTo(path, &record); err != nil {
 				t.Fatal(err)
 			}
-			conn, err := open(path)
+			conn, err := openWritable(path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -329,7 +330,7 @@ func TestReplayedLegacyVerdictPreservesCurrentCardGate(t *testing.T) {
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +364,7 @@ func TestReviewRunsAtomicDeliveryAndOverrideRetry(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	record := session("lead", "project")
 	schemaTestMust(t, SaveSessionTo(path, &record))
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	schemaTestMust(t, err)
 	defer conn.Close()
 	var state core.TurnReviewState
@@ -375,25 +376,27 @@ func TestReviewRunsAtomicDeliveryAndOverrideRetry(t *testing.T) {
 		_, err := deliverReviewVerdictWith(conn, "lead", "3", &state, core.FinishedReviewResolutionCompleted, nil, true, runs)
 		return err
 	}
-	schemaTestExec(t, conn, `CREATE TRIGGER fail_runs BEFORE INSERT ON review_runs WHEN NEW.root='b' BEGIN SELECT RAISE(ABORT,'injected');END`)
+	schemaTestExec(t, conn, `CREATE FUNCTION fail_runs() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$;
+CREATE TRIGGER fail_runs BEFORE INSERT ON review_runs FOR EACH ROW WHEN (NEW.root='b') EXECUTE FUNCTION fail_runs()`)
 	if err := deliver(); err == nil || schemaTestInt(t, conn, "SELECT count(*) FROM review_runs") != 0 {
 		t.Fatal("partial delivery")
 	}
-	schemaTestExec(t, conn, "DROP TRIGGER fail_runs")
+	schemaTestExec(t, conn, "DROP TRIGGER fail_runs ON review_runs")
 	schemaTestMust(t, deliver())
 	runs[0].ChangedLines = 0
 	schemaTestMust(t, deliver())
 	update := &core.ReviewRunOverrideUpdate{ReviewID: "3", Roots: []string{"a", "legacy"}, OverrideCount: 2}
 	save := func() error { return saveTurnReviewStateInWith(path, "lead", &state, nil, nil, update) }
-	schemaTestExec(t, conn, `CREATE TRIGGER fail_save BEFORE INSERT ON turn_review_state BEGIN SELECT RAISE(ABORT,'injected');END`)
+	schemaTestExec(t, conn, `CREATE FUNCTION fail_save() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$;
+CREATE TRIGGER fail_save BEFORE INSERT ON turn_review_state FOR EACH ROW EXECUTE FUNCTION fail_save()`)
 	if err := save(); err == nil || schemaTestInt(t, conn, "SELECT count(overridden_at_ms) FROM review_runs") != 0 {
 		t.Fatal("partial override")
 	}
-	schemaTestExec(t, conn, "DROP TRIGGER fail_save")
+	schemaTestExec(t, conn, "DROP TRIGGER fail_save ON turn_review_state")
 	schemaTestMust(t, save())
 	update.OverrideCount = 4
 	schemaTestMust(t, save())
-	if schemaTestInt(t, conn, `SELECT count(*) FROM review_runs WHERE chain_round=3 AND checkin_armed AND complete AND
+	if schemaTestInt(t, conn, `SELECT count(*) FROM review_runs WHERE chain_round=3 AND checkin_armed=1 AND complete=1 AND
  ((root='a' AND changed_lines=13 AND override_count=2 AND overridden_at_ms IS NOT NULL) OR
  (root='b' AND override_count=0 AND overridden_at_ms IS NULL))`) != 2 {
 		t.Fatal("lost original facts or marked superseded root")

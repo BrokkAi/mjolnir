@@ -138,16 +138,16 @@ func (r reader) summarizeActions(q core.HistoryQuerySummarizeActions) (object, e
 	if by == "command" || q.Samples > 0 && order == "count" {
 		fields += ",a.command_preview"
 	} else {
-		fields += ",''"
+		fields += ",''::text"
 	}
 	if by == "error" {
 		fields += ",a.exit_code,a.signal,a.error_snippet"
 	} else {
-		fields += ",NULL,'',''"
+		fields += ",NULL::bigint,''::text,''::text"
 	}
 	sql := "SELECT " + fields + actionTables + f.sql
 	if q.Samples > 0 {
-		sql += " ORDER BY a.started_at_ms DESC,a.action_key DESC"
+		sql += " ORDER BY a.started_at_ms DESC NULLS LAST,a.action_key DESC"
 	}
 	rows, err := r.db.Query(sql, f.args...)
 	if err != nil {

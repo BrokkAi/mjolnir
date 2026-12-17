@@ -23,12 +23,12 @@ func recordChildAccounting(connection Queryer, child *core.SubagentRecord, categ
 	// and does not clear a value this build already stored.
 	if _, err := connection.Exec(`INSERT INTO subagent_accounting(
             child_session_id, parent_session_id, task_name, category
-        ) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(child_session_id) DO NOTHING`,
+        ) VALUES ($1, $2, $3, $4) ON CONFLICT(child_session_id) DO NOTHING`,
 		child.ChildSessionID, child.ParentSessionID, child.TaskName, category); err != nil {
 		return err
 	}
 	var parent, task string
-	if err := connection.QueryRow("SELECT parent_session_id, task_name FROM subagent_accounting WHERE child_session_id=?1",
+	if err := connection.QueryRow("SELECT parent_session_id, task_name FROM subagent_accounting WHERE child_session_id=$1",
 		child.ChildSessionID).Scan(&parent, &task); err != nil {
 		return err
 	}
@@ -45,9 +45,9 @@ func recordTurnSelectionAt(connection Queryer, session, command string, configur
 	// harness was started with, so read the registered child's selection as
 	// the fallback. The relation still exists while the reviewer runs.
 	var storedModel, storedEffort *string
-	err := connection.QueryRow(`SELECT json_extract(record_json, '$.model'),
-                    json_extract(record_json, '$.effort')
-             FROM subagent_sessions WHERE child_session_id=?1`, session).Scan(&storedModel, &storedEffort)
+	err := connection.QueryRow(`SELECT (mj_json(record_json)->>'model'),
+                    (mj_json(record_json)->>'effort')
+             FROM subagent_sessions WHERE child_session_id=$1`, session).Scan(&storedModel, &storedEffort)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -71,19 +71,19 @@ func recordTurnSelectionAt(connection Queryer, session, command string, configur
 	_, err = connection.Exec(`INSERT INTO session_turn_selections(
             session_id, command_id, model, effort, profile, harness_kind, model_identity, category, started_at_ms
         ) VALUES (
-            ?1, ?2, ?3, ?4,
-            (SELECT last_profile FROM sessions WHERE session_id=?1),
-            (SELECT harness_kind FROM sessions WHERE session_id=?1),
-            ?6,
+            $1, $2, $3, $4,
+            (SELECT last_profile FROM sessions WHERE session_id=$1),
+            (SELECT harness_kind FROM sessions WHERE session_id=$1),
+            $6,
             CASE
                 WHEN EXISTS (
-                    SELECT 1 FROM subagent_accounting WHERE child_session_id=?1
+                    SELECT 1 FROM subagent_accounting WHERE child_session_id=$1
                 )
                 THEN (
-                    SELECT category FROM subagent_accounting WHERE child_session_id=?1
+                    SELECT category FROM subagent_accounting WHERE child_session_id=$1
                 )
                 ELSE 'primary'
-            END, ?5
+            END, $5
         )
         ON CONFLICT(session_id, command_id) DO NOTHING`, session, command, model, effort, startedAtMs, modelIdentity)
 	return err
@@ -141,15 +141,15 @@ func nextLegacyTurnSelectionSessionWith(connection Queryer, sessionAfter string,
 		if commandAfter != nil {
 			queried, err = connection.Query(`SELECT session_id, command_id, started_at_ms
                  FROM session_turn_selections
-                 WHERE (session_id, command_id) > (?1, ?2)
+                 WHERE (session_id, command_id) > ($1, $2)
                  ORDER BY session_id, command_id
-                 LIMIT ?3`, sessionAfter, *commandAfter, int64(limit))
+                 LIMIT $3`, sessionAfter, *commandAfter, int64(limit))
 		} else {
 			queried, err = connection.Query(`SELECT session_id, command_id, started_at_ms
                  FROM session_turn_selections
-                 WHERE session_id > ?1
+                 WHERE session_id > $1
                  ORDER BY session_id, command_id
-                 LIMIT ?2`, sessionAfter, int64(limit))
+                 LIMIT $2`, sessionAfter, int64(limit))
 		}
 		if err != nil {
 			return err
@@ -172,13 +172,13 @@ func nextLegacyTurnSelectionSessionWith(connection Queryer, sessionAfter string,
 			continue
 		}
 		var hasUsage bool
-		if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM session_turn_usage WHERE session_id=?1 AND command_id=?2)",
+		if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM session_turn_usage WHERE session_id=$1 AND command_id=$2)",
 			row.sessionID, row.commandID).Scan(&hasUsage); err != nil {
 			return nil, err
 		}
 		if !hasUsage {
 			var frontier int64
-			if err := connection.QueryRow("SELECT COALESCE((SELECT MAX(seq) FROM api_events WHERE session_id=?1), 0)",
+			if err := connection.QueryRow("SELECT COALESCE((SELECT MAX(seq) FROM api_events WHERE session_id=$1), 0)",
 				row.sessionID).Scan(&frontier); err != nil {
 				return nil, err
 			}
@@ -213,8 +213,8 @@ func reconcileLegacyTurnSelectionsWith(connection *Connection, session string, a
 	}
 	var events []eventRow
 	err = func() error {
-		rows, err := tx.Query(`SELECT seq, CASE WHEN json_extract(body, '$.type')='turn_started' THEN body END
-             FROM api_events WHERE session_id=?1 AND seq>?2 AND seq<=?3 ORDER BY seq LIMIT 128`, session, after, frontier)
+		rows, err := tx.Query(`SELECT seq, CASE WHEN (mj_json(body)->>'type')='turn_started' THEN body END
+             FROM api_events WHERE session_id=$1 AND seq>$2 AND seq<=$3 ORDER BY seq LIMIT 128`, session, after, frontier)
 		if err != nil {
 			return err
 		}
@@ -245,12 +245,12 @@ func reconcileLegacyTurnSelectionsWith(connection *Connection, session string, a
 		}
 		turn := started.Turn
 		if turn.SteeredInto != nil {
-			if _, err := tx.Exec("DELETE FROM session_turn_selections WHERE session_id=?1 AND command_id=?2 AND started_at_ms IS NULL AND NOT EXISTS (SELECT 1 FROM session_turn_usage u WHERE u.session_id=?1 AND u.command_id=?2)",
+			if _, err := tx.Exec("DELETE FROM session_turn_selections WHERE session_id=$1 AND command_id=$2 AND started_at_ms IS NULL AND NOT EXISTS (SELECT 1 FROM session_turn_usage u WHERE u.session_id=$1 AND u.command_id=$2)",
 				session, turn.CommandID); err != nil {
 				return nil, err
 			}
 		} else {
-			if _, err := tx.Exec("UPDATE session_turn_selections SET started_at_ms=?3 WHERE session_id=?1 AND command_id=?2 AND started_at_ms IS NULL AND NOT EXISTS (SELECT 1 FROM session_turn_usage u WHERE u.session_id=?1 AND u.command_id=?2)",
+			if _, err := tx.Exec("UPDATE session_turn_selections SET started_at_ms=$3 WHERE session_id=$1 AND command_id=$2 AND started_at_ms IS NULL AND NOT EXISTS (SELECT 1 FROM session_turn_usage u WHERE u.session_id=$1 AND u.command_id=$2)",
 				session, turn.CommandID, turn.StartedAtMs); err != nil {
 				return nil, err
 			}
@@ -277,7 +277,7 @@ func LoadSessionUsageWithPricing(sessionID string, afterSeq uint64, limit int, p
 
 func contextExists(connection Queryer, session string) (bool, error) {
 	var exists bool
-	err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM session_contexts WHERE session_id=?1)", session).Scan(&exists)
+	err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM session_contexts WHERE session_id=$1)", session).Scan(&exists)
 	return exists, err
 }
 
@@ -301,11 +301,11 @@ func loadSessionUsageFrom(path, sessionID string, afterSeq uint64, limit int, co
 		return nil, err
 	}
 	var latestSeq uint64
-	if err := tx.QueryRow("SELECT COALESCE(MAX(completed_ordinal), 0) FROM session_turn_usage WHERE session_id=?1",
+	if err := tx.QueryRow("SELECT COALESCE(MAX(completed_ordinal), 0) FROM session_turn_usage WHERE session_id=$1",
 		sessionID).Scan(&latestSeq); err != nil {
 		return nil, err
 	}
-	bodies, err := committedStrings(tx, "SELECT body FROM session_turn_usage WHERE session_id=?1 AND completed_ordinal > ?2 ORDER BY completed_ordinal LIMIT ?3",
+	bodies, err := committedStrings(tx, "SELECT body FROM session_turn_usage WHERE session_id=$1 AND completed_ordinal > $2 ORDER BY completed_ordinal LIMIT $3",
 		sessionID, afterSeq, int64(min(max(limit, 1), 1000)))
 	if err != nil {
 		return nil, err
@@ -351,7 +351,7 @@ func loadSessionUsageFrom(path, sessionID string, afterSeq uint64, limit int, co
 
 func selectionFor(connection Queryer, session, command string) (core.UsageSelection, error) {
 	var selection core.UsageSelection
-	err := connection.QueryRow("SELECT model, effort FROM session_turn_selections WHERE session_id=?1 AND command_id=?2",
+	err := connection.QueryRow("SELECT model, effort FROM session_turn_selections WHERE session_id=$1 AND command_id=$2",
 		session, command).Scan(&selection.Model, &selection.Effort)
 	if errors.Is(err, sql.ErrNoRows) {
 		return core.UsageSelection{}, nil
@@ -372,8 +372,8 @@ func LoadSessionTurnProfileModel(session, command string) (string, *string, bool
 	var profile string
 	var model *string
 	err = connection.QueryRow(`SELECT COALESCE(t.profile, s.last_profile), t.model FROM sessions s
-             LEFT JOIN session_turn_selections t ON t.session_id=s.session_id AND t.command_id=?2
-             WHERE s.session_id=?1`, session, command).Scan(&profile, &model)
+             LEFT JOIN session_turn_selections t ON t.session_id=s.session_id AND t.command_id=$2
+             WHERE s.session_id=$1`, session, command).Scan(&profile, &model)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil, false, nil
 	}
@@ -394,7 +394,7 @@ func LoadSubagentCategory(childSessionID string) (*string, error) {
 	}
 	defer connection.Close()
 	var category *string
-	err = connection.QueryRow(`SELECT `+storedSubagentCategorySQL+` FROM (SELECT ?1 AS child_session_id) c`, childSessionID).Scan(&category)
+	err = connection.QueryRow(`SELECT `+storedSubagentCategorySQL+` FROM (SELECT $1 AS child_session_id) c`, childSessionID).Scan(&category)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -415,8 +415,8 @@ func LoadSessionTurnProfileCurrent(session, command string) (string, string, boo
 	defer connection.Close()
 	var recorded, current string
 	err = connection.QueryRow(`SELECT COALESCE(t.profile, s.last_profile), s.last_profile FROM sessions s
-         LEFT JOIN session_turn_selections t ON t.session_id=s.session_id AND t.command_id=?2
-         WHERE s.session_id=?1`, session, command).Scan(&recorded, &current)
+         LEFT JOIN session_turn_selections t ON t.session_id=s.session_id AND t.command_id=$2
+         WHERE s.session_id=$1`, session, command).Scan(&recorded, &current)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", false, nil
 	}
@@ -646,7 +646,7 @@ func sessionSummary(connection Queryer, session string, contexts ...UsagePricing
 	var groups usageGroups
 	err := func() error {
 		rows, err := connection.Query(`SELECT u.body, s.model, s.effort, s.profile, s.model_identity, s.harness_kind FROM session_turn_usage u
-        LEFT JOIN session_turn_selections s USING(session_id, command_id) WHERE u.session_id=?1 ORDER BY u.completed_ordinal`, session)
+        LEFT JOIN session_turn_selections s USING(session_id, command_id) WHERE u.session_id=$1 ORDER BY u.completed_ordinal`, session)
 		if err != nil {
 			return err
 		}
@@ -692,7 +692,7 @@ func sessionSummary(connection Queryer, session string, contexts ...UsagePricing
 	legacy := map[string]struct{}{}
 	err = func() error {
 		rows, err := connection.Query(`SELECT command_id, started_at_ms FROM session_turn_selections s
-        WHERE session_id=?1 AND NOT EXISTS(SELECT 1 FROM session_turn_usage u WHERE u.session_id=s.session_id AND u.command_id=s.command_id)`, session)
+        WHERE session_id=$1 AND NOT EXISTS(SELECT 1 FROM session_turn_usage u WHERE u.session_id=s.session_id AND u.command_id=s.command_id)`, session)
 		if err != nil {
 			return err
 		}
@@ -716,7 +716,7 @@ func sessionSummary(connection Queryer, session string, contexts ...UsagePricing
 	}
 	if len(legacy) != 0 {
 		var active *string
-		err := connection.QueryRow("SELECT COALESCE(json_extract(active_turn_json, '$.steered_into'), json_extract(active_turn_json, '$.command_id')) FROM materialized_sessions WHERE session_id=?1",
+		err := connection.QueryRow("SELECT COALESCE((mj_json(active_turn_json)->>'steered_into'), (mj_json(active_turn_json)->>'command_id')) FROM materialized_sessions WHERE session_id=$1",
 			session).Scan(&active)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return core.UsageSummary{}, err
@@ -730,9 +730,9 @@ func sessionSummary(connection Queryer, session string, contexts ...UsagePricing
 	}
 	if len(legacy) != 0 {
 		err := func() error {
-			rows, err := connection.Query(`SELECT json_extract(body, '$.data.turn.command_id') FROM api_events
-            WHERE session_id=?1 AND json_extract(body, '$.type')='turn_started'
-              AND json_extract(body, '$.data.turn.steered_into') IS NOT NULL`, session)
+			rows, err := connection.Query(`SELECT (mj_json(body)#>>'{data,turn,command_id}') FROM api_events
+            WHERE session_id=$1 AND (mj_json(body)->>'type')='turn_started'
+              AND (mj_json(body)#>>'{data,turn,steered_into}') IS NOT NULL`, session)
 			if err != nil {
 				return err
 			}
@@ -753,7 +753,7 @@ func sessionSummary(connection Queryer, session string, contexts ...UsagePricing
 	summary.Coverage.UnfinishedTurns += uint64(len(legacy))
 	summary.Valuation.CostSources.IncompleteReportTurns = summary.Coverage.RecordedTurns - summary.Coverage.FullTurnReports
 	summary.ByModel = groups.modelTotals()
-	cost, err := environmentOptionalString(connection, "SELECT body FROM session_provider_cost WHERE session_id=?1", session)
+	cost, err := environmentOptionalString(connection, "SELECT body FROM session_provider_cost WHERE session_id=$1", session)
 	if err != nil {
 		return core.UsageSummary{}, err
 	}
@@ -815,7 +815,7 @@ func UsageTreeIn(ctx context.Context, query Queryer, parent string, pricing Usag
 	var identities []identity
 	err = func() error {
 		rows, err := query.Query(`WITH RECURSIVE tree(id) AS (
-        SELECT ?1 UNION SELECT a.child_session_id FROM subagent_accounting a JOIN tree t ON a.parent_session_id=t.id)
+        SELECT $1::text COLLATE "C" UNION SELECT a.child_session_id FROM subagent_accounting a JOIN tree t ON a.parent_session_id=t.id)
         SELECT t.id, a.parent_session_id, a.task_name, EXISTS(SELECT 1 FROM sessions s WHERE s.session_id=t.id)
         FROM tree t LEFT JOIN subagent_accounting a ON a.child_session_id=t.id ORDER BY t.id`, parent)
 		if err != nil {
@@ -1117,7 +1117,7 @@ nextSession:
 		var sessionHarness *core.HarnessKind
 		harnessUnknown := false
 		err := func() error {
-			rows, err := connection.Query("SELECT category, model, model_identity, effort, harness_kind FROM session_turn_selections WHERE session_id = ?1", sessionID)
+			rows, err := connection.Query("SELECT category, model, model_identity, effort, harness_kind FROM session_turn_selections WHERE session_id = $1", sessionID)
 			if err != nil {
 				return err
 			}
@@ -1189,7 +1189,7 @@ nextSession:
 			continue
 		}
 
-		bodies, err := environmentTextRows(connection, 1, "SELECT body FROM session_turn_usage WHERE session_id = ?1", sessionID)
+		bodies, err := environmentTextRows(connection, 1, "SELECT body FROM session_turn_usage WHERE session_id = $1", sessionID)
 		if err != nil {
 			return nil, err
 		}
@@ -1295,12 +1295,12 @@ func recentPlacementsSince(connection Queryer, sinceEpochSeconds int64) ([]Recen
          FROM session_contexts sc
          LEFT JOIN sessions s ON s.session_id = sc.session_id
          LEFT JOIN subagent_accounting sa ON sa.child_session_id = sc.session_id
-         LEFT JOIN session_turn_selections sts ON sts.rowid = (
-             SELECT rowid FROM session_turn_selections
+         LEFT JOIN session_turn_selections sts ON sts.row_seq = (
+             SELECT row_seq FROM session_turn_selections
              WHERE session_id = sc.session_id AND model IS NOT NULL
-             ORDER BY rowid DESC LIMIT 1
+             ORDER BY row_seq DESC LIMIT 1
          )
-         WHERE sc.created_at >= ?1
+         WHERE sc.created_at >= $1
            AND COALESCE(s.last_profile, sc.profile_id) IS NOT NULL
          ORDER BY sc.created_at ASC`, usageRFC3339Seconds(sinceEpochSeconds))
 		if err != nil {
@@ -1384,8 +1384,8 @@ const hourlyRoleDemandSQL = `SELECT u.session_id, u.body, s.model, s.model_ident
     LEFT JOIN session_turn_selections s USING(session_id, command_id)
     LEFT JOIN subagent_accounting a ON a.child_session_id=u.session_id
     LEFT JOIN sessions sess ON sess.session_id=u.session_id
-    WHERE json_extract(u.body, '$.completed_at_ms') >= ?1
-    AND json_extract(u.body, '$.completed_at_ms') <= ?2`
+    WHERE (mj_json(u.body)->>'completed_at_ms')::bigint >= $1
+    AND (mj_json(u.body)->>'completed_at_ms')::bigint <= $2`
 
 // hourlyDemandRole is the canonical demand role of one completed turn,
 // mirroring the usage report's category-first precedence and
@@ -1629,10 +1629,10 @@ func categoryBurnObservations(connection Queryer, minSamples, maxPerCategory int
            AND EXISTS (
                SELECT 1 FROM session_turn_selections sts
                WHERE sts.session_id = s.session_id
-                 AND (sts.category = ?1 OR (?1 = 'orchestrator' AND sts.category = 'supervisor'))
+                 AND (sts.category = $1 OR ($1 = 'orchestrator' AND sts.category = 'supervisor'))
            )
          ORDER BY sc.created_at DESC
-         LIMIT ?2`, category, limit)
+         LIMIT $2`, category, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -1660,7 +1660,7 @@ func categoryBurnObservations(connection Queryer, minSamples, maxPerCategory int
          FROM session_turn_usage u
          LEFT JOIN session_turn_selections sts
            ON sts.session_id = u.session_id AND sts.command_id = u.command_id
-         WHERE u.session_id = ?1`, sessionID)
+         WHERE u.session_id = $1`, sessionID)
 				if err != nil {
 					return err
 				}

@@ -19,7 +19,7 @@ func TestOldReviewRowsLoadWithoutFindingsAndRecoveryKeepsNewFindings(t *testing.
 	dtOK(t, SaveSessionTo(database, &record))
 	connection := dtOpen(t, database)
 	dtExec(t, connection,
-		"INSERT INTO turn_review_state(session_id, baselines, reviewed_through_ordinal) VALUES (?1, ?2, 0)",
+		"INSERT INTO turn_review_state(session_id, baselines, reviewed_through_ordinal) VALUES ($1, $2, 0)",
 		"session-1", "{}")
 	dtOK(t, connection.Close())
 	state := dtMust(turnReviewStateIn(database, "session-1"))
@@ -100,9 +100,14 @@ func TestReviewPartialsCommitWithOutcomesAndAreNotRepeatedAfterReload(t *testing
 		return events
 	}
 	dtEqual(t, len(outbox()), 0, "clean outcomes do not send partials")
-	dtExec(t, connection, `CREATE TRIGGER fail_second_review_partial BEFORE INSERT ON mailbox_outbox
-             WHEN (SELECT COUNT(*) FROM mailbox_outbox) > 0
-             BEGIN SELECT RAISE(ABORT, 'outbox unavailable'); END;`)
+	dtExec(t, connection, `CREATE FUNCTION fail_second_review_partial() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	IF EXISTS (SELECT 1 FROM mailbox_outbox) THEN
+		RAISE EXCEPTION 'outbox unavailable';
+	END IF;
+	RETURN NEW;
+END $$;
+CREATE TRIGGER fail_second_review_partial BEFORE INSERT ON mailbox_outbox FOR EACH ROW EXECUTE FUNCTION fail_second_review_partial()`)
 	command = driver.Snapshot().Roles[1].CommandID
 	driver.RoleTurnCompleted(command, "review-child-2", "The parser drops queued input.")
 	state.OpenReviews[0].ActiveGroup.Driver = driver.Snapshot()
@@ -110,7 +115,7 @@ func TestReviewPartialsCommitWithOutcomesAndAreNotRepeatedAfterReload(t *testing
 	dtTrue(t, strings.Contains(err.Error(), "outbox unavailable"), err)
 	dtEqual(t, dtMust(turnReviewStateIn(database, owner)), beforeFindings)
 	dtEqual(t, len(outbox()), 0, "the first repository's message rolls back too")
-	dtExec(t, connection, "DROP TRIGGER fail_second_review_partial")
+	dtExec(t, connection, "DROP TRIGGER fail_second_review_partial ON mailbox_outbox")
 	dtOK(t, saveTurnReviewStateIn(database, owner, &state))
 	messages := outbox()
 	dtEqual(t, len(messages), 2, "one partial per reviewed repository")
@@ -155,75 +160,10 @@ func TestTurnReviewStateOldWriterPreservesReviewChains(t *testing.T) {
 	dtOK(t, saveTurnReviewStateIn(database, "session-chain", &state))
 	connection := dtOpen(t, database)
 	dtExec(t, connection, `INSERT INTO turn_review_state(session_id, baselines, reviewed_through_ordinal, open_reviews, pending_forward, child_session_id, push_findings, pending_followup, forward_attempts, declined_findings)
-         VALUES (?1, '{}', 0, '[]', NULL, NULL, NULL, 0, 0, NULL)
+         VALUES ($1, '{}', 0, '[]', NULL, NULL, NULL, 0, 0, NULL)
          ON CONFLICT(session_id) DO UPDATE SET baselines=excluded.baselines, reviewed_through_ordinal=excluded.reviewed_through_ordinal, open_reviews=excluded.open_reviews, pending_forward=excluded.pending_forward, child_session_id=excluded.child_session_id, push_findings=excluded.push_findings, pending_followup=0, forward_attempts=excluded.forward_attempts, declined_findings=excluded.declined_findings`,
 		"session-chain")
 	dtEqual(t, dtMust(turnReviewStateIn(database, "session-chain")).ReviewChains, state.ReviewChains)
-}
-
-// Revision 145 moves a session's open review and findings record into lists.
-// A store an older build left with a restored review group, a findings record
-// and an interrupted marker must keep all three, with the marker still
-// cleared through its own path, and refuse that older build afterwards.
-func TestReviewStateMigrationMovesTheOpenReviewAndFindingsIntoLists(t *testing.T) {
-	database := dtDatabase(t, "hel.sqlite3")
-	for _, id := range []string{"session-group", "session-interrupted"} {
-		record := session(id, "project-1")
-		dtOK(t, SaveSessionTo(database, &record))
-	}
-	driver, _ := review.TurnReviewDriverStart(dtReviewSeed(), "group-1", 1)
-	state := core.TurnReviewState{
-		PushFindings: []core.PushFindingsRecord{{
-			ReviewID:  "earlier",
-			Trees:     map[string][2]string{"/workspace": {"tree", "head"}},
-			Synthesis: "a finding",
-		}},
-		OpenReviews: []core.OpenReview{{
-			Active: dtPtr("group-1"),
-			ActiveGroup: &core.ActiveReviewGroup{
-				Driver:    driver.Snapshot(),
-				Reviewers: make([]core.ResolvedReviewSettings, 1),
-				Registrations: []core.ReviewerRegistration{{
-					Role:           "reviewer-1",
-					RequestKey:     "key-1",
-					ChildSessionID: dtPtr("child-1"),
-				}},
-			},
-		}},
-	}
-	state.DeclineFindings([]core.ReviewOverride{{Finding: "F", Reason: "R"}}, []string{"/workspace"})
-	dtOK(t, saveTurnReviewStateIn(database, "session-group", &state))
-	interrupted := core.TurnReviewState{
-		OpenReviews: []core.OpenReview{{Active: dtPtr("review-preparing")}},
-	}
-	dtOK(t, saveTurnReviewStateIn(database, "session-interrupted", &interrupted))
-
-	connection := dtMust(OpenConnection(database))
-	restorePre145ReviewColumns(t, connection)
-	restoreGithubV166Schema(t, connection)
-	restorePre153TranscriptLayout(t, connection)
-	restorePre185MaterializedSessions(t, connection)
-	dtExec(t, connection, `DELETE FROM schema_migrations WHERE version >= 145;
-             UPDATE schema_compatibility SET minimum_compatible_version = 144 WHERE singleton = 1;
-             PRAGMA user_version = 144;`)
-	var active, group, findings *string
-	dtOK(t, connection.QueryRow(
-		"SELECT active, active_group, push_findings FROM turn_review_state WHERE session_id='session-group'",
-	).Scan(&active, &group, &findings))
-	dtEqual(t, active, dtPtr("group-1"))
-	dtTrue(t, group != nil && strings.HasPrefix(*group, "{"), "an older build stored one group object")
-	dtTrue(t, findings != nil && strings.HasPrefix(*findings, "{"), "an older build stored one findings object")
-	dtOK(t, connection.Close())
-	forgetVerifiedSchema(database)
-
-	dtEqual(t, dtMust(turnReviewStateIn(database, "session-group")), state)
-	dtEqual(t, dtMust(activeReviewGroupsIn(database)), []ActiveReviewGroupState{{SessionID: "session-group", State: state}})
-	dtEqual(t, dtMust(clearInterruptedTurnReviewsIn(database)), []string{"session-interrupted"})
-	dtEqual(t, dtMust(turnReviewStateIn(database, "session-interrupted")), core.TurnReviewState{})
-	dtEqual(t, dtMust(turnReviewStateIn(database, "session-group")), state)
-	schema := dtMust(readSchemaState(dtOpen(t, database)))
-	dtEqual(t, schema.minimumCompatible, dtPtr(minimumCompatibleVersion))
-	dtTrue(t, schema.ensureSupportedBy(144) != nil)
 }
 
 func TestActiveReviewGroupSurvivesInterruptedSweepWithRegisteredChildren(t *testing.T) {
@@ -334,7 +274,7 @@ func TestAFinishedReviewKeepsEachReviewersOutputAfterItsSessionIsDestroyed(t *te
 	connection := dtOpen(t, database)
 	dtExec(t, connection, `INSERT INTO session_turn_usage(
                  session_id, command_id, completed_ordinal, turn_start_position, body
-             ) VALUES (?1, ?2, ?3, ?4, ?5)`,
+             ) VALUES ($1, $2, $3, $4, $5)`,
 		children[0], turn.CommandID, int64(turn.CompletedOrdinal), int64(*turn.TurnStartPosition),
 		dtMust(serializeTurnOutcome(&turn)))
 	dtOK(t, connection.Close())

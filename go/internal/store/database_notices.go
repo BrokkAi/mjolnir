@@ -58,7 +58,7 @@ func insertSessionNotice(connection Queryer, sessionID, text string, words *l10n
 	}
 	var commandID string
 	err := connection.QueryRow(`INSERT INTO session_notices(command_id, session_id, text, created_at_ms, words)
-         VALUES ('action-notice-' || lower(hex(randomblob(16))), ?1, ?2, ?3, ?4)
+         VALUES ('action-notice-' || replace(gen_random_uuid()::text,'-',''), $1, $2, $3, $4)
          RETURNING command_id`, sessionID, text, uint64(max(core.EpochMillis(), 0)), stored).Scan(&commandID)
 	if err != nil {
 		return SessionNotice{}, err
@@ -107,13 +107,13 @@ func decodeSessionNoticeWords(words sql.NullString) *l10n.Message {
 
 func loadAllSessionNoticesFrom(connection Queryer) ([]SessionNotice, error) {
 	return valuesQueryMap(connection, `SELECT command_id, session_id, text, words
-         FROM session_notices ORDER BY session_id, created_at_ms, rowid`, nil, scanSessionNotices)
+         FROM session_notices ORDER BY session_id, created_at_ms, row_seq`, nil, scanSessionNotices)
 }
 
 func loadSessionNoticesFrom(connection Queryer, sessionID string) ([]SessionNotice, error) {
 	return valuesQueryMap(connection, `SELECT command_id, session_id, text, words
-         FROM session_notices WHERE session_id = ?1
-         ORDER BY created_at_ms, rowid`, []any{sessionID}, scanSessionNotices)
+         FROM session_notices WHERE session_id = $1
+         ORDER BY created_at_ms, row_seq`, []any{sessionID}, scanSessionNotices)
 }
 
 func DeleteSessionNotice(commandID string) error {
@@ -124,6 +124,6 @@ func DeleteSessionNotice(commandID string) error {
 }
 
 func deleteSessionNoticeWith(connection Queryer, commandID string) error {
-	_, err := connection.Exec("DELETE FROM session_notices WHERE command_id = ?1", commandID)
+	_, err := connection.Exec("DELETE FROM session_notices WHERE command_id = $1", commandID)
 	return err
 }

@@ -324,7 +324,7 @@ func dropPins(pins []pin) {
 func hello[R any, W any](ctx context.Context, link *link[R, W]) (HelloAck, error) {
 	reply, _, err := link.request(ctx, RequestHello{Value: Hello{
 		MjVersion:       core.PackageVersion,
-		SchemaVersion:   store.StoreSchemaVersion,
+		SchemaVersion:   store.StoreSchemaVersion(),
 		ProtocolVersion: ProtocolVersion,
 		OSFamily:        "unix",
 	}})
@@ -346,8 +346,8 @@ func hello[R any, W any](ctx context.Context, link *link[R, W]) (HelloAck, error
 	if !(ack.OSFamily == "unix" && ack.ProtocolVersion == ProtocolVersion) {
 		return HelloAck{}, fmt.Errorf("the destination speaks another migration protocol (protocol %d, %s)", ack.ProtocolVersion, ack.OSFamily)
 	}
-	if ack.SchemaVersion != store.StoreSchemaVersion {
-		return HelloAck{}, fmt.Errorf("the destination's store schema is %d but this host's is %d; run the same Mjolnir version on both", ack.SchemaVersion, store.StoreSchemaVersion)
+	if ack.SchemaVersion != store.StoreSchemaVersion() {
+		return HelloAck{}, fmt.Errorf("the destination's store schema is %d but this host's is %d; run the same Mjolnir version on both", ack.SchemaVersion, store.StoreSchemaVersion())
 	}
 	return *ack, nil
 }

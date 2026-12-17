@@ -20,6 +20,7 @@ func TestSnapshotCoordinatesAcrossProtocols(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	reindex(t, db)
 	q, err := core.DecodeHistoryQuery([]byte(`{"tool":"read_session","arguments":{"session_id":"s","role":"assistant","slice_begin":1,"slice_end":2}}`))
 	if err != nil {
 		t.Fatal(err)
@@ -177,22 +178,24 @@ func BenchmarkHistoryV4Queries(b *testing.B) {
  WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<50000)
  INSERT INTO history_messages(session_id,item_key,sort_pos,role,text) SELECT 's'||CASE WHEN i<=25000 THEN 1 ELSE i%1000+1 END,'k'||i,i,'tool','example' FROM ids;
  INSERT INTO history_actions(action_key,session_id,message_id,tool_name,status,is_error,started_at_ms,duration_ms,command_preview,error_snippet)
- SELECT item_key,session_id,id,CASE WHEN id%997=0 THEN 'read' ELSE 'run_command' END,CASE WHEN id%5=0 THEN 'failed' ELSE 'completed' END,id%5=0,nullif(id%7,0),nullif(id%13,0),'git status',CASE WHEN id%5=0 THEN item_key ELSE '' END FROM history_messages`)
+ SELECT item_key,session_id,id,CASE WHEN id%997=0 THEN 'read' ELSE 'run_command' END,CASE WHEN id%5=0 THEN 'failed' ELSE 'completed' END,(id%5=0)::int,nullif(id%7,0),nullif(id%13,0),'git status',CASE WHEN id%5=0 THEN item_key ELSE '' END FROM history_messages`)
 	if err != nil {
+		b.Fatal(err)
+	}
+	if _, err := db.Exec("ANALYZE"); err != nil {
 		b.Fatal(err)
 	}
 	checkPlan := func(query, index string, args ...any) {
 		b.Helper()
-		rows, err := db.Query("EXPLAIN QUERY PLAN "+query, args...)
+		rows, err := questionMarks{db}.Query("EXPLAIN "+query, args...)
 		if err != nil {
 			b.Fatal(err)
 		}
 		defer rows.Close()
 		var plan string
 		for rows.Next() {
-			var i, j, k int
 			var detail string
-			if err := rows.Scan(&i, &j, &k, &detail); err != nil {
+			if err := rows.Scan(&detail); err != nil {
 				b.Fatal(err)
 			}
 			plan += detail + "\n"
@@ -201,7 +204,7 @@ func BenchmarkHistoryV4Queries(b *testing.B) {
 			b.Fatal(err)
 		}
 		b.Log(plan)
-		if strings.Contains(plan, "TEMP B-TREE") || !strings.Contains(plan, index) {
+		if strings.Contains(plan, "Sort Key") || !strings.Contains(plan, index) {
 			b.Fatal(plan)
 		}
 	}

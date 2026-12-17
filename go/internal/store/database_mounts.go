@@ -37,12 +37,12 @@ func ReplaceMountHistory(host string, sources []string) error {
 }
 
 func replaceMountHistoryIn(path, host string, sources []string) error {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return err
 	}
 	defer connection.Close()
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return err
 	}
@@ -54,7 +54,7 @@ func replaceMountHistoryIn(path, host string, sources []string) error {
 }
 
 func writeMountHistory(tx *Transaction, host string, sources []string) error {
-	if _, err := tx.Exec("DELETE FROM mount_history WHERE host = ?1", host); err != nil {
+	if _, err := tx.Exec("DELETE FROM mount_history WHERE host = $1", host); err != nil {
 		return err
 	}
 	var written []string
@@ -62,7 +62,7 @@ func writeMountHistory(tx *Transaction, host string, sources []string) error {
 		if slices.ContainsFunc(written, func(existing string) bool { return core.HostPathEqual(existing, source) }) {
 			continue
 		}
-		if _, err := tx.Exec("INSERT INTO mount_history(host, source, ordinal) VALUES (?1, ?2, ?3)",
+		if _, err := tx.Exec("INSERT INTO mount_history(host, source, ordinal) VALUES ($1, $2, $3)",
 			host, pathToBlob(source), int64(len(written))); err != nil {
 			return err
 		}
@@ -86,7 +86,7 @@ func writeHostContainerSize(tx *Transaction, host string, size core.HostContaine
 		return errors.New("container size values must be positive")
 	}
 	_, err := tx.Exec(`INSERT INTO host_container_sizes(host, cpus, memory_bytes)
-         VALUES (?1, ?2, ?3)
+         VALUES ($1, $2, $3)
          ON CONFLICT(host) DO UPDATE SET cpus = excluded.cpus, memory_bytes = excluded.memory_bytes`,
 		host, cpus, memory)
 	return err
@@ -101,17 +101,17 @@ func RememberProjectDirectory(host string, directory string) error {
 }
 
 func rememberSources(path, host string, newSources []string) error {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return err
 	}
 	defer connection.Close()
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	sources, err := valuesQueryMap(tx, "SELECT source FROM mount_history WHERE host = ?1 ORDER BY ordinal", []any{host},
+	sources, err := valuesQueryMap(tx, "SELECT source FROM mount_history WHERE host = $1 ORDER BY ordinal", []any{host},
 		func(rows *sql.Rows) (string, error) {
 			var blob any
 			if err := rows.Scan(&blob); err != nil {

@@ -46,7 +46,7 @@ func pushSubscribeIn(db Queryer, subscription Subscription) error {
 		return err
 	}
 	var old, previousEnrollment string
-	err = db.QueryRow("SELECT subscription,enrollment FROM push_devices WHERE endpoint=?1", subscription.Endpoint).
+	err = db.QueryRow("SELECT subscription,enrollment FROM push_devices WHERE endpoint=$1", subscription.Endpoint).
 		Scan(&old, &previousEnrollment)
 	previous := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -68,7 +68,7 @@ func pushSubscribeIn(db Queryer, subscription Subscription) error {
 		// Replacement releases the old owner's reservations in the same
 		// transaction. An opaque ID also prevents ABA after
 		// delete/recreate.
-		if _, err := db.Exec("UPDATE push_entry_deliveries SET accepted=0,flight_session=NULL,retry_at=0,failures=0,error=NULL WHERE endpoint=?1 AND accepted IN (0,3)",
+		if _, err := db.Exec("UPDATE push_entry_deliveries SET accepted=0,flight_session=NULL,retry_at=0,failures=0,error=NULL WHERE endpoint=$1 AND accepted IN (0,3)",
 			subscription.Endpoint); err != nil {
 			return err
 		}
@@ -76,7 +76,7 @@ func pushSubscribeIn(db Queryer, subscription Subscription) error {
 			return fmt.Errorf("generate Web Push enrollment identifier: %w", err)
 		}
 	}
-	_, err = db.Exec("INSERT INTO push_devices(endpoint,subscription,enrollment) VALUES(?1,?2,?3) ON CONFLICT(endpoint) DO UPDATE SET subscription=excluded.subscription,enrollment=excluded.enrollment",
+	_, err = db.Exec("INSERT INTO push_devices(endpoint,subscription,enrollment) VALUES($1,$2,$3) ON CONFLICT(endpoint) DO UPDATE SET subscription=excluded.subscription,enrollment=excluded.enrollment",
 		subscription.Endpoint, string(encoded), enrollment)
 	// Routine device reconciliation must preserve retry deadlines and
 	// errors.
@@ -108,18 +108,18 @@ func pushRenewWith(db *Connection, oldEndpoint string, subscription Subscription
 	// Preserve known receipts across native endpoint rotation. Old
 	// in-flight attempts become uncertain queued work under the new
 	// encryption owner.
-	if _, err := tx.Exec("UPDATE push_devices SET retry_at=max(retry_at,coalesce((SELECT retry_at FROM push_devices WHERE endpoint=?1),0)) WHERE endpoint=?2",
+	if _, err := tx.Exec("UPDATE push_devices SET retry_at=GREATEST(retry_at,coalesce((SELECT retry_at FROM push_devices WHERE endpoint=$1),0)) WHERE endpoint=$2",
 		oldEndpoint, subscription.Endpoint); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`INSERT INTO push_entry_deliveries(endpoint,identity,accepted,retry_at,failures,error)
-        SELECT ?2,q.identity,CASE WHEN q.accepted=3 THEN 0 ELSE q.accepted END,q.retry_at,q.failures,q.error
-        FROM push_entry_deliveries q WHERE q.endpoint=?1
+        SELECT $2,q.identity,CASE WHEN q.accepted=3 THEN 0 ELSE q.accepted END,q.retry_at,q.failures,q.error
+        FROM push_entry_deliveries q WHERE q.endpoint=$1
         ON CONFLICT(endpoint,identity) DO UPDATE SET accepted=CASE WHEN push_entry_deliveries.accepted=3 THEN 3 WHEN push_entry_deliveries.accepted=1 OR excluded.accepted=1 THEN 1 ELSE push_entry_deliveries.accepted END`,
 		oldEndpoint, subscription.Endpoint); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("DELETE FROM push_devices WHERE endpoint=?1", oldEndpoint); err != nil {
+	if _, err := tx.Exec("DELETE FROM push_devices WHERE endpoint=$1", oldEndpoint); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -136,7 +136,7 @@ func PushUnsubscribe(endpoint string) error {
 }
 
 func pushUnsubscribeWith(db Queryer, endpoint string) error {
-	_, err := db.Exec("DELETE FROM push_devices WHERE endpoint=?1", endpoint)
+	_, err := db.Exec("DELETE FROM push_devices WHERE endpoint=$1", endpoint)
 	return err
 }
 
@@ -159,7 +159,7 @@ func alertEventsSinceWith(db *Connection, after *uint64) (uint64, []wiretypes.Al
 	}
 	defer tx.Rollback()
 	var high uint64
-	if err := tx.QueryRow("SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='alert_events'),0)").Scan(&high); err != nil {
+	if err := tx.QueryRow("SELECT coalesce((SELECT value FROM mj_sequences WHERE name='alert_events'),0)").Scan(&high); err != nil {
 		return 0, nil, err
 	}
 	lower := high
@@ -168,7 +168,7 @@ func alertEventsSinceWith(db *Connection, after *uint64) (uint64, []wiretypes.Al
 	}
 	events := []wiretypes.AlertEvent{}
 	err = func() error {
-		rows, err := tx.Query("SELECT sequence,destination,session_title,text,kind,identity FROM alert_events WHERE sequence>?1 AND sequence<=?2 ORDER BY sequence",
+		rows, err := tx.Query("SELECT sequence,destination,session_title,text,kind,identity FROM alert_events WHERE sequence>$1 AND sequence<=$2 ORDER BY sequence",
 			lower, high)
 		if err != nil {
 			return err
@@ -354,7 +354,7 @@ func pushReconcileStateWith(db *Connection, runtime *wiretypes.RuntimeProjection
 	// Ready entries absent from this snapshot await the observer's wake,
 	// rather than spinning on an already-expired delivery deadline.
 	var next *int64
-	if err := tx.QueryRow(readyPush+" SELECT min(due) FROM ranked WHERE rank=1 AND due>?2", automatic, now).Scan(&next); err != nil {
+	if err := tx.QueryRow(readyPush+" SELECT min(due) FROM ranked WHERE rank=1 AND due>$2", automatic, now).Scan(&next); err != nil {
 		return nil, nil, err
 	}
 	if active != nil {
@@ -374,7 +374,7 @@ func pushObserveIn(tx *Transaction, runtime *wiretypes.RuntimeProjection, entrie
 	// The cutover baseline applies even to devices enrolled later. An absent
 	// card map cannot consume it, and a locator still in flight has no
 	// identity.
-	result, err := tx.Exec("INSERT OR IGNORE INTO push_entry_cutover VALUES(1)")
+	result, err := tx.Exec("INSERT INTO push_entry_cutover VALUES(1) ON CONFLICT DO NOTHING")
 	if err != nil {
 		return false, err
 	}
@@ -389,7 +389,7 @@ func pushObserveIn(tx *Transaction, runtime *wiretypes.RuntimeProjection, entrie
 	}
 	for _, id := range visible {
 		if _, shown := entries[id]; !shown {
-			if _, err := tx.Exec("UPDATE push_entries SET visible=0 WHERE identity=?1", id); err != nil {
+			if _, err := tx.Exec("UPDATE push_entries SET visible=0 WHERE identity=$1", id); err != nil {
 				return false, err
 			}
 		}
@@ -398,11 +398,11 @@ func pushObserveIn(tx *Transaction, runtime *wiretypes.RuntimeProjection, entrie
 	for _, identity := range identities {
 		entry := entries[identity]
 		if _, err := tx.Exec(`INSERT INTO push_entries(identity,session,completed_ordinal,visible,baseline,first_seen_at_ms,phone_eligible)
-         VALUES(?1,?2,?3,?4,?5,?6,?7)
+         VALUES($1,$2,$3,$4,$5,$6,$7)
          ON CONFLICT(identity) DO UPDATE SET session=excluded.session,
              completed_ordinal=excluded.completed_ordinal,visible=excluded.visible,phone_eligible=excluded.phone_eligible
-         WHERE session IS NOT excluded.session OR completed_ordinal IS NOT excluded.completed_ordinal
-             OR visible IS NOT excluded.visible OR phone_eligible IS NOT excluded.phone_eligible`,
+         WHERE (push_entries.session,push_entries.completed_ordinal,push_entries.visible,push_entries.phone_eligible)
+             IS DISTINCT FROM (excluded.session,excluded.completed_ordinal,excluded.visible,excluded.phone_eligible)`,
 			identity, entry.Session, entry.CompletedOrdinal, !entry.Paused, baseline, core.SaturatingMulInt64(now, 1_000), entry.PhoneEligible); err != nil {
 			return false, err
 		}
@@ -416,7 +416,7 @@ func pushObserveIn(tx *Transaction, runtime *wiretypes.RuntimeProjection, entrie
 			continue
 		}
 		var eligible bool
-		if err := tx.QueryRow("SELECT baseline=0 AND NOT EXISTS(SELECT 1 FROM alert_baseline WHERE identity=?1) AND NOT EXISTS(SELECT 1 FROM alert_events WHERE identity=?1) FROM push_entries WHERE identity=?1",
+		if err := tx.QueryRow("SELECT baseline=0 AND NOT EXISTS(SELECT 1 FROM alert_baseline WHERE identity=$1) AND NOT EXISTS(SELECT 1 FROM alert_events WHERE identity=$1) FROM push_entries WHERE identity=$1",
 			identity).Scan(&eligible); err != nil {
 			return false, err
 		}
@@ -435,7 +435,7 @@ func pushObserveIn(tx *Transaction, runtime *wiretypes.RuntimeProjection, entrie
 		if err != nil {
 			return false, err
 		}
-		if _, err := tx.Exec("INSERT INTO alert_events(identity,destination,session_title,text,kind) VALUES(?1,?2,?3,?4,?5)",
+		if _, err := tx.Exec("INSERT INTO alert_events(identity,destination,session_title,text,kind) VALUES($1,$2,$3,$4,$5)",
 			identity, entry.Holder, notice.Title, notice.Body, string(kind)); err != nil {
 			return false, err
 		}
@@ -460,7 +460,7 @@ func pushTestWith(db *Connection, endpoint string) error {
 	}
 	defer tx.Rollback()
 	var subscribed bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM push_devices WHERE endpoint=?1)", endpoint).Scan(&subscribed); err != nil {
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM push_devices WHERE endpoint=$1)", endpoint).Scan(&subscribed); err != nil {
 		return err
 	}
 	if !subscribed {
@@ -468,11 +468,11 @@ func pushTestWith(db *Connection, endpoint string) error {
 	}
 	now := time.Now()
 	identity := fmt.Sprintf("test:%d", now.UnixNano())
-	if _, err := tx.Exec("INSERT OR IGNORE INTO push_entries(identity,visible,baseline,first_seen_at_ms) VALUES(?1,1,0,?2)",
+	if _, err := tx.Exec("INSERT INTO push_entries(identity,visible,baseline,first_seen_at_ms) VALUES($1,1,0,$2) ON CONFLICT DO NOTHING",
 		identity, now.UnixMilli()); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("INSERT OR IGNORE INTO push_entry_deliveries(endpoint,identity) VALUES(?1,?2)", endpoint, identity); err != nil {
+	if _, err := tx.Exec("INSERT INTO push_entry_deliveries(endpoint,identity) VALUES($1,$2) ON CONFLICT DO NOTHING", endpoint, identity); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -492,18 +492,18 @@ type PushDelivery struct {
 // moves to another card.
 const readyPush = `WITH ranked AS (
  SELECT d.subscription,d.enrollment,q.identity,q.failures,e.session,
-        max(q.retry_at,d.retry_at) AS due,
+        GREATEST(q.retry_at,d.retry_at) AS due,
         row_number() OVER (
             PARTITION BY q.endpoint,e.session
             ORDER BY e.completed_ordinal IS NULL,e.completed_ordinal,e.identity
         ) AS rank
  FROM push_entry_deliveries q JOIN push_devices d USING(endpoint) JOIN push_entries e USING(identity)
  WHERE q.accepted=0 AND q.retry_at<9223372036854775807
-   AND e.visible=1 AND (e.session IS NULL OR (?1 AND e.phone_eligible=1))
+   AND e.visible=1 AND (e.session IS NULL OR ($1::boolean AND e.phone_eligible=1))
    AND NOT EXISTS(
        SELECT 1 FROM push_entry_deliveries flight
        WHERE flight.endpoint=q.endpoint AND flight.accepted=3
-         AND flight.flight_session IS e.session
+         AND flight.flight_session IS NOT DISTINCT FROM e.session
    )
 )`
 
@@ -511,9 +511,9 @@ const readyPush = `WITH ranked AS (
 // card map.
 func pushClaimIn(tx *Transaction, runtime *wiretypes.RuntimeProjection, entries map[string]PushEntry, automatic bool, now int64) ([]PushDelivery, bool, error) {
 	if automatic {
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO push_entry_deliveries(endpoint,identity)
+		if _, err := tx.Exec(`INSERT INTO push_entry_deliveries(endpoint,identity)
              SELECT d.endpoint,e.identity FROM push_entries e CROSS JOIN push_devices d
-             WHERE e.visible=1 AND e.phone_eligible=1 AND e.session IS NOT NULL AND e.baseline=0`); err != nil {
+             WHERE e.visible=1 AND e.phone_eligible=1 AND e.session IS NOT NULL AND e.baseline=0 ON CONFLICT DO NOTHING`); err != nil {
 			return nil, false, err
 		}
 	}
@@ -525,7 +525,7 @@ func pushClaimIn(tx *Transaction, runtime *wiretypes.RuntimeProjection, entries 
 	var due []dueRow
 	err := func() error {
 		rows, err := tx.Query(readyPush+` SELECT subscription,enrollment,identity,failures,session
-         FROM ranked WHERE rank=1 AND due<=?2`, automatic, now)
+         FROM ranked WHERE rank=1 AND due<=$2`, automatic, now)
 		if err != nil {
 			return err
 		}
@@ -589,7 +589,7 @@ func pushClaimIn(tx *Transaction, runtime *wiretypes.RuntimeProjection, entries 
 			}
 			payload = string(encoded)
 		}
-		if _, err := tx.Exec("UPDATE push_entry_deliveries SET accepted=3,flight_session=?3 WHERE endpoint=?1 AND identity=?2",
+		if _, err := tx.Exec("UPDATE push_entry_deliveries SET accepted=3,flight_session=$3 WHERE endpoint=$1 AND identity=$2",
 			subscription.Endpoint, row.identity, row.session); err != nil {
 			return nil, false, err
 		}
@@ -689,7 +689,7 @@ func applyPushResultWith(db *Connection, subscription Subscription, enrollment, 
 		return err
 	}
 	defer tx.Rollback()
-	current, err := environmentOptionalString(tx, "SELECT enrollment FROM push_devices WHERE endpoint=?1", subscription.Endpoint)
+	current, err := environmentOptionalString(tx, "SELECT enrollment FROM push_devices WHERE endpoint=$1", subscription.Endpoint)
 	if err != nil {
 		return err
 	}
@@ -699,13 +699,13 @@ func applyPushResultWith(db *Connection, subscription Subscription, enrollment, 
 	if status != nil && (*status == 404 || *status == 410) {
 		// A response from an older enrollment cannot delete its
 		// replacement.
-		if _, err := tx.Exec("DELETE FROM push_devices WHERE endpoint=?1 AND enrollment=?2", subscription.Endpoint, enrollment); err != nil {
+		if _, err := tx.Exec("DELETE FROM push_devices WHERE endpoint=$1 AND enrollment=$2", subscription.Endpoint, enrollment); err != nil {
 			return err
 		}
 		return tx.Commit()
 	}
 	var ownsFlight bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM push_entry_deliveries WHERE endpoint=?1 AND identity=?2 AND accepted=3)",
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM push_entry_deliveries WHERE endpoint=$1 AND identity=$2 AND accepted=3)",
 		subscription.Endpoint, identity).Scan(&ownsFlight); err != nil {
 		return err
 	}
@@ -717,7 +717,7 @@ func applyPushResultWith(db *Connection, subscription Subscription, enrollment, 
 	if status == nil || *status == 429 || *status >= 500 {
 		// Retry-After constrains follow-up requests to this endpoint,
 		// including newly queued entries, not just the rejected intent.
-		if _, err := tx.Exec("UPDATE push_devices SET retry_at=max(retry_at,?2) WHERE endpoint=?1", subscription.Endpoint, retryAt); err != nil {
+		if _, err := tx.Exec("UPDATE push_devices SET retry_at=GREATEST(retry_at,$2) WHERE endpoint=$1", subscription.Endpoint, retryAt); err != nil {
 			return err
 		}
 	}
@@ -729,7 +729,7 @@ func applyPushResultWith(db *Connection, subscription Subscription, enrollment, 
 }
 
 func pushResultWith(db Queryer, endpoint, identity string, accepted bool, retryAt int64, failure *string) error {
-	_, err := db.Exec("UPDATE push_entry_deliveries SET accepted=?3,flight_session=NULL,retry_at=?4,failures=failures+1,error=?5 WHERE endpoint=?1 AND identity=?2 AND accepted IN (0,3)",
+	_, err := db.Exec("UPDATE push_entry_deliveries SET accepted=$3,flight_session=NULL,retry_at=$4,failures=failures+1,error=$5 WHERE endpoint=$1 AND identity=$2 AND accepted IN (0,3)",
 		endpoint, identity, accepted, retryAt, failure)
 	return err
 }
@@ -743,10 +743,10 @@ func PushDeviceStatus(endpoint string) (json.RawMessage, error) {
 	}
 	defer db.Close()
 	var subscribed bool
-	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM push_devices WHERE endpoint=?1)", endpoint).Scan(&subscribed); err != nil {
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM push_devices WHERE endpoint=$1)", endpoint).Scan(&subscribed); err != nil {
 		return nil, err
 	}
-	failure, err := environmentOptionalString(db, "SELECT error FROM push_entry_deliveries WHERE endpoint=?1 AND accepted IN (0,3) AND error IS NOT NULL ORDER BY retry_at DESC LIMIT 1", endpoint)
+	failure, err := environmentOptionalString(db, "SELECT error FROM push_entry_deliveries WHERE endpoint=$1 AND accepted IN (0,3) AND error IS NOT NULL ORDER BY retry_at DESC LIMIT 1", endpoint)
 	if err != nil {
 		return nil, err
 	}

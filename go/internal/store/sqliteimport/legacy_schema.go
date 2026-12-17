@@ -8,7 +8,7 @@
 // Every step that runs its own BEGIN IMMEDIATE ... COMMIT batch, or opens a
 // transaction, takes the *Connection it must stay on.
 
-package store
+package sqliteimport
 
 import (
 	"errors"

@@ -83,7 +83,7 @@ func DaemonInstanceID() (string, error) {
 		}
 		now := core.FormatChronoRFC3339(time.Now())
 		if _, err := tx.Exec(`INSERT INTO daemon_instance_metadata(singleton, instance_id, created_at)
-             VALUES (1, ?1, ?2)`, id, now); err != nil {
+             VALUES (1, $1, $2)`, id, now); err != nil {
 			return "", err
 		}
 		if err := tx.Commit(); err != nil {
@@ -174,7 +174,7 @@ func WithEc2MoveGrantsTransaction[R any](f func(records map[Ec2MoveGrantKeyRow]*
 		for _, key := range beforeKeys {
 			if _, kept := records[key]; !kept {
 				if _, err := tx.Exec(`DELETE FROM ec2_move_grants
-                     WHERE security_group_id = ?1 AND cidr_ip = ?2 AND port = ?3`,
+                     WHERE security_group_id = $1 AND cidr_ip = $2 AND port = $3`,
 					key.SecurityGroupID, key.CidrIP, int64(key.Port)); err != nil {
 					return zero, err
 				}
@@ -202,7 +202,7 @@ func WithEc2MoveGrantsTransaction[R any](f func(records map[Ec2MoveGrantKeyRow]*
 			if _, err := tx.Exec(`INSERT INTO ec2_move_grants(
                      security_group_id, cidr_ip, port, state, users_json, absent_checks, attempt_id, updated_at,
                      region, aws_profile
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                  ON CONFLICT(security_group_id, cidr_ip, port) DO UPDATE SET
                      state = excluded.state,
                      users_json = excluded.users_json,

@@ -5,9 +5,13 @@ package store
 import (
 	"database/sql"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
+	"strconv"
+	"strings"
 	"unicode/utf16"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -73,6 +77,53 @@ func blobOrNull(value any) ([]byte, bool, error) {
 // valuesQueryMap runs query and decodes every row with scan, collecting the
 // results: rusqlite's prepare(..).query_map(..).collect(). The rows are
 // closed before it returns, so the caller may write on the same connection.
+// storedScalar scans a column holding the JSON text of one value: a string, a
+// whole number as int64, and nil for null or no value. Anything else is kept
+// as a value of no expected type.
+type storedScalar struct{ value any }
+
+// Scan reads the column.
+func (s *storedScalar) Scan(source any) error {
+	var text []byte
+	switch source := source.(type) {
+	case nil:
+		s.value = nil
+		return nil
+	case []byte:
+		text = source
+	case string:
+		text = []byte(source)
+	default:
+		return fmt.Errorf("a JSON value arrived as %T", source)
+	}
+	if number, err := strconv.ParseInt(string(text), 10, 64); err == nil {
+		s.value = number
+		return nil
+	}
+	var decoded any
+	if err := json.Unmarshal(text, &decoded); err != nil {
+		return err
+	}
+	switch decoded := decoded.(type) {
+	case nil, string:
+		s.value = decoded
+	default:
+		s.value = json.RawMessage(slices.Clone(text))
+	}
+	return nil
+}
+
+// setExcluded is the assignments of an ON CONFLICT DO UPDATE that replaces
+// the whole row: columns is the comma-separated list the INSERT names.
+func setExcluded(columns string) string {
+	var assignments []string
+	for column := range strings.SplitSeq(columns, ",") {
+		column = strings.TrimSpace(column)
+		assignments = append(assignments, column+"=excluded."+column)
+	}
+	return strings.Join(assignments, ",")
+}
+
 func valuesQueryMap[T any](conn Queryer, query string, args []any, scan func(rows *sql.Rows) (T, error)) ([]T, error) {
 	rows, err := conn.Query(query, args...)
 	if err != nil {

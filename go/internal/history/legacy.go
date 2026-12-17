@@ -18,7 +18,7 @@ func (r reader) legacySession(key string) (*nativeparser.Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	return readSession(r.db, id)
+	return readSession(r.db.Queryer, id)
 }
 
 func (r reader) legacyBrief(q core.HistoryQueryGetSessionBrief) (object, error) {
@@ -140,7 +140,7 @@ func (r reader) legacyWindow(id string, q core.HistoryQueryReadSession, filtered
 	if q.Role != nil && pos > 0 {
 		var f filter
 		f.role(q.Role)
-		err = r.db.QueryRow(`SELECT count(*) FROM (SELECT role FROM history_messages WHERE session_id=? ORDER BY sort_pos,item_key LIMIT ?) m WHERE 1`+f.sql, append([]any{id, pos}, f.args...)...).Scan(&pos)
+		err = r.db.QueryRow(`SELECT count(*) FROM (SELECT role FROM history_messages WHERE session_id=? ORDER BY sort_pos,item_key LIMIT ?) m WHERE true`+f.sql, append([]any{id, pos}, f.args...)...).Scan(&pos)
 	}
 	if q.Before != nil {
 		return result, 0, pos, err

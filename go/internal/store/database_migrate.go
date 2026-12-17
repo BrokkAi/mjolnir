@@ -287,7 +287,7 @@ func InspectMigrationInventory(connection Queryer) (StoreMigrationInventory, err
 	}); err != nil {
 		return inventory, err
 	}
-	if err := migrateQueryRows(connection, "SELECT w.kind,e.phase,coalesce(e.target_lease_id=w.lease_id,0),count(*) FROM environment_workers w JOIN environments e ON e.environment_id=w.environment_id GROUP BY w.kind,e.phase,3", nil, func(scan func(...any) error) error {
+	if err := migrateQueryRows(connection, "SELECT w.kind,e.phase,coalesce(e.target_lease_id=w.lease_id,false),count(*) FROM environment_workers w JOIN environments e ON e.environment_id=w.environment_id GROUP BY w.kind,e.phase,3", nil, func(scan func(...any) error) error {
 		var key EnvironmentWorkerKey
 		var count int
 		if err := scan(&key.Kind, &key.Phase, &key.Current, &count); err != nil {
@@ -483,8 +483,8 @@ func InspectMigrationPreconditionsWithTemplates(connection Queryer, oldDataRoot 
 	// Inventory and ownership must describe the same snapshot. A caller may
 	// already hold the cutover transaction, in which case it owns that
 	// snapshot.
-	if plain, ok := connection.(*Connection); ok && plain.isAutocommit() {
-		snapshot, err := plain.BeginWith(TransactionDeferred)
+	if plain, ok := connection.(*Connection); ok && plain.open == nil {
+		snapshot, err := plain.BeginSnapshot()
 		if err != nil {
 			return MigrationPreconditions{}, err
 		}

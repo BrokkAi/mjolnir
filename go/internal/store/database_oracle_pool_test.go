@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -51,7 +50,7 @@ func TestOraclePoolRoundRetryAndAtomicSettlement(t *testing.T) {
 	}
 	defer connection.Close()
 	var count int
-	if err := connection.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE target_session_id=?1", owner.ID).Scan(&count); err != nil || count != 0 {
+	if err := connection.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE target_session_id=$1", owner.ID).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("partial delivery: %d %v", count, err)
 	}
 	if err := SettleOraclePoolMember(round.Members[1].DispatchKey, core.OraclePoolOutcome{State: "failed", Failure: "stopped"}); err != nil {
@@ -65,7 +64,7 @@ func TestOraclePoolRoundRetryAndAtomicSettlement(t *testing.T) {
 		t.Fatalf("settled member was bound: %v", err)
 	}
 	var event string
-	if err := connection.QueryRow("SELECT count(*), max(event_json) FROM mailbox_outbox WHERE target_session_id=?1", owner.ID).Scan(&count, &event); err != nil || count != 1 || !strings.Contains(event, "stopped") || strings.Contains(event, "late") {
+	if err := connection.QueryRow("SELECT count(*), max(event_json) FROM mailbox_outbox WHERE target_session_id=$1", owner.ID).Scan(&count, &event); err != nil || count != 1 || !strings.Contains(event, "stopped") || strings.Contains(event, "late") {
 		t.Fatalf("final delivery: %d %q %v", count, event, err)
 	}
 }
@@ -96,7 +95,7 @@ func TestOraclePoolQuietSettlementPersistsAcrossMembers(t *testing.T) {
 			settle := func(index int, quiet bool) {
 				t.Helper()
 				_, err := submitDatabaseWrite("test oracle pool settlement", func(connection *Connection) (unitResult, error) {
-					tx, err := connection.BeginWith(TransactionImmediate)
+					tx, err := connection.Begin()
 					if err != nil {
 						return unitResult{}, err
 					}
@@ -124,7 +123,7 @@ func TestOraclePoolQuietSettlementPersistsAcrossMembers(t *testing.T) {
 			defer connection.Close()
 			var encoded string
 			var wake bool
-			if err := connection.QueryRow("SELECT event_json, wake FROM mailbox_outbox WHERE event_key=?1", *loaded.DeliveredEventKey).Scan(&encoded, &wake); err != nil {
+			if err := connection.QueryRow("SELECT event_json, wake FROM mailbox_outbox WHERE event_key=$1", *loaded.DeliveredEventKey).Scan(&encoded, &wake); err != nil {
 				t.Fatal(err)
 			}
 			var event core.MailboxEvent
@@ -168,7 +167,7 @@ func TestOraclePoolLateInterruptAllJoinBeforeAggregate(t *testing.T) {
 			delegationMust(t, err)
 			conn, err := OpenConnection(DatabasePath())
 			delegationMust(t, err)
-			_, err = conn.Exec(`INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest) VALUES (?1,?2,8,'digest')`, childID, cancelID)
+			_, err = conn.Exec(`INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest) VALUES ($1,$2,8,'digest')`, childID, cancelID)
 			delegationMust(t, err)
 			delegationMust(t, conn.Close())
 			start, accepted := uint64(3), uint64(2)
@@ -192,7 +191,7 @@ func TestOraclePoolLateInterruptAllJoinBeforeAggregate(t *testing.T) {
 				delegationMust(t, DeleteSession(childID))
 			}
 			_, err = submitDatabaseWrite("test quiet pool settlement", func(connection *Connection) (unitResult, error) {
-				tx, err := connection.BeginWith(TransactionImmediate)
+				tx, err := connection.Begin()
 				if err != nil {
 					return unitResult{}, err
 				}
@@ -348,7 +347,7 @@ func TestOraclePoolNextQuestionReconcilesMissedChildLoss(t *testing.T) {
 	// A direct fault-state writer (EC2 fencing, environment recovery, and
 	// others) can skip pruneChildMailboxAfterStateWith.
 	_, err = submitDatabaseWrite("simulate direct child loss", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec("UPDATE sessions SET state=?2, close_kind=NULL WHERE session_id=?1", child.ID, core.SessionStateLost.AsStr())
+		_, err := connection.Exec("UPDATE sessions SET state=$2, close_kind=NULL WHERE session_id=$1", child.ID, core.SessionStateLost.AsStr())
 		return struct{}{}, err
 	})
 	delegationMust(t, err)
@@ -402,10 +401,10 @@ func TestOraclePoolReconciliationClosesRoundWithHandbackAndMissingRelation(t *te
 	_, err = RecordSubagentHandback("pool-advice", &core.SubagentHandback{CommandID: core.GeneratedPromptSubagentInputID(round.Members[0].DispatchKey), Message: "saved advice", RecordedAtMs: 1})
 	delegationMust(t, err)
 	_, err = submitDatabaseWrite("simulate direct child losses", func(connection *Connection) (struct{}, error) {
-		if _, err := connection.Exec("UPDATE sessions SET state=?3, close_kind=NULL WHERE session_id IN (?1, ?2)", "pool-advice", "pool-orphan", core.SessionStateLost.AsStr()); err != nil {
+		if _, err := connection.Exec("UPDATE sessions SET state=$3, close_kind=NULL WHERE session_id IN ($1, $2)", "pool-advice", "pool-orphan", core.SessionStateLost.AsStr()); err != nil {
 			return struct{}{}, err
 		}
-		_, err := connection.Exec("DELETE FROM subagent_sessions WHERE child_session_id=?1", "pool-orphan")
+		_, err := connection.Exec("DELETE FROM subagent_sessions WHERE child_session_id=$1", "pool-orphan")
 		return struct{}{}, err
 	})
 	delegationMust(t, err)
@@ -451,21 +450,6 @@ func TestOraclePoolLateAnswerAfterFailureUsesOrdinaryDelivery(t *testing.T) {
 	if len(entries) != 2 {
 		t.Fatalf("expected combined failure and late singular answer: %+v", entries)
 	}
-}
-
-func TestOraclePoolMigrationFromRevision197(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "store.sqlite")
-	db, err := open(path)
-	schemaTestMust(t, err)
-	schemaTestExec(t, db, "DROP TABLE oracle_pool_members; DROP TABLE oracle_pool_rounds; ALTER TABLE session_turn_selections DROP COLUMN harness_kind; ALTER TABLE session_turn_selections DROP COLUMN model_identity; UPDATE schema_compatibility SET minimum_compatible_version=193 WHERE singleton=1; DELETE FROM schema_migrations WHERE version>=198; PRAGMA user_version=197;")
-	schemaTestMust(t, db.Close())
-	forgetVerifiedSchema(path)
-	db, err = open(path)
-	schemaTestMust(t, err)
-	defer db.Close()
-	state := schemaTestState(t, db)
-	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
-	schemaTestIncompatible(t, state.ensureSupportedBy(ec2HostReplacementsRevision), minimumCompatibleVersion)
 }
 
 func TestOraclePoolStoppedAfterHandbackDeliversAndAllowsNextQuestion(t *testing.T) {
@@ -568,7 +552,7 @@ func TestOraclePoolLossCorrelatesQuotaRetryHandbacks(t *testing.T) {
 			recordTurn := func(commandID string, ordinal uint64) {
 				t.Helper()
 				_, err := submitDatabaseWrite("record pooled oracle turn", func(connection *Connection) (struct{}, error) {
-					_, err := connection.Exec("INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES (?1,?2,?3,'{}')", child.ID, commandID, ordinal)
+					_, err := connection.Exec("INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ($1,$2,$3,'{}')", child.ID, commandID, ordinal)
 					return struct{}{}, err
 				})
 				delegationMust(t, err)
@@ -588,7 +572,7 @@ func TestOraclePoolLossCorrelatesQuotaRetryHandbacks(t *testing.T) {
 				retry := core.GeneratedPromptQuotaRetry.CommandID(uint64(100))
 				recordTurn(carrier, 100)
 				_, err := submitDatabaseWrite("record pooled oracle mailbox carrier", func(connection *Connection) (struct{}, error) {
-					_, err := connection.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,carrier_command_id,updated_at_ms) VALUES (?1,?2,?3,1)", child.ID, core.ParentMessageEventKey(second.Members[0].DispatchKey), carrier)
+					_, err := connection.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,carrier_command_id,updated_at_ms) VALUES ($1,$2,$3,1)", child.ID, core.ParentMessageEventKey(second.Members[0].DispatchKey), carrier)
 					return struct{}{}, err
 				})
 				delegationMust(t, err)

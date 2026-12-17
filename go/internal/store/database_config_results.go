@@ -20,7 +20,7 @@ func LoadConfigResult(sessionID, commandID string) (rejection *string, done bool
 	defer reader.Close()
 	var stored sql.NullString
 	err = reader.QueryRow(
-		"SELECT error FROM api_config_results WHERE session_id = ?1 AND command_id = ?2",
+		"SELECT error FROM api_config_results WHERE session_id = $1 AND command_id = $2",
 		sessionID, commandID,
 	).Scan(&stored)
 	if errors.Is(err, sql.ErrNoRows) {

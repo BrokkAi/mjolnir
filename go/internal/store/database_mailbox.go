@@ -99,7 +99,7 @@ func ActorSubmissionCheckForCommand(sessionID string, mailboxEventKey *string, c
 	defer tx.Rollback()
 	var storedState string
 	var storedKind *string
-	found, err := valuesOptional(tx.QueryRow("SELECT state, close_kind, archived FROM sessions WHERE session_id=?1", sessionID).
+	found, err := valuesOptional(tx.QueryRow("SELECT state, close_kind, archived FROM sessions WHERE session_id=$1", sessionID).
 		Scan(&storedState, &storedKind, &snapshot.Archived))
 	if err != nil {
 		return snapshot, err
@@ -119,7 +119,7 @@ func ActorSubmissionCheckForCommand(sessionID string, mailboxEventKey *string, c
 		}
 	}
 	var resume bool
-	isSubagent, err := valuesOptional(tx.QueryRow("SELECT COALESCE(json_extract(record_json, '$.resume_with_parent'), 0), COALESCE(json_extract(record_json, '$.auto_suspended'), 0) FROM subagent_sessions WHERE child_session_id=?1", sessionID).Scan(&resume, &snapshot.AutoSuspended))
+	isSubagent, err := valuesOptional(tx.QueryRow("SELECT mj_flag(record_json,'resume_with_parent'), mj_flag(record_json,'auto_suspended') FROM subagent_sessions WHERE child_session_id=$1", sessionID).Scan(&resume, &snapshot.AutoSuspended))
 	if err != nil {
 		return snapshot, err
 	}
@@ -171,7 +171,7 @@ func SessionHasUndeliveredMailboxEvents(sessionID string) (bool, error) {
 
 func sessionHasUndeliveredMailboxEventsWith(conn Queryer, sessionID string) (bool, error) {
 	var undelivered bool
-	err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox o WHERE o.target_session_id = ?1 AND o.failure IS NULL AND (o.accepted_at IS NULL OR EXISTS (SELECT 1 FROM mailbox_delivery_attempts a WHERE a.event_key = o.event_key AND a.uncertain_reason IS NOT NULL)))",
+	err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox o WHERE o.target_session_id = $1 AND o.failure IS NULL AND (o.accepted_at IS NULL OR EXISTS (SELECT 1 FROM mailbox_delivery_attempts a WHERE a.event_key = o.event_key AND a.uncertain_reason IS NOT NULL)))",
 		sessionID).Scan(&undelivered)
 	return undelivered, err
 }
@@ -244,7 +244,7 @@ const mailboxDeliveryRowColumns = `o.accepted_at IS NOT NULL, o.accepted_ordinal
 func mailboxDeliveryRowWith(conn Queryer, sessionID, eventKey string) (*mailboxDeliveryRow, error) {
 	var row mailboxDeliveryRow
 	found, err := valuesOptional(conn.QueryRow(`SELECT `+mailboxDeliveryRowColumns+`
-         WHERE o.event_key=?1 AND o.target_session_id=?2`, eventKey, sessionID).Scan(&row.accepted, &row.ordinal, &row.failure, &row.uncertainty))
+         WHERE o.event_key=$1 AND o.target_session_id=$2`, eventKey, sessionID).Scan(&row.accepted, &row.ordinal, &row.failure, &row.uncertainty))
 	if err != nil {
 		return nil, fmt.Errorf("read mailbox delivery %s for session %s: %w", eventKey, sessionID, err)
 	}
@@ -272,7 +272,7 @@ func mailboxAcceptedKeysWith(conn Queryer, sessionID string, keys []string) (map
 		row mailboxDeliveryRow
 	}
 	rows, err := valuesQueryMap(conn, `SELECT o.event_key, `+mailboxDeliveryRowColumns+`
-         WHERE o.target_session_id=?1 AND o.event_key IN (SELECT value FROM json_each(?2))`,
+         WHERE o.target_session_id=$1 AND o.event_key IN (SELECT jsonb_array_elements_text(mj_json($2)))`,
 		[]any{sessionID, string(encoded)}, func(rows *sql.Rows) (keyedRow, error) {
 			var keyed keyedRow
 			err := rows.Scan(&keyed.key, &keyed.row.accepted, &keyed.row.ordinal, &keyed.row.failure, &keyed.row.uncertainty)
@@ -338,14 +338,14 @@ func (row *mailboxDeliveryRow) state() (MailboxDeliveryState, *string, error) {
 // historical replay cannot discard newer mail or GitHub subscriptions.
 func clearMailboxWith(conn Queryer, sessionID string, ordinal uint64) error {
 	var frontier *uint64
-	err := conn.QueryRow("SELECT through_ordinal FROM mailbox_reset_frontiers WHERE session_id=?1", sessionID).Scan(&frontier)
+	err := conn.QueryRow("SELECT through_ordinal FROM mailbox_reset_frontiers WHERE session_id=$1", sessionID).Scan(&frontier)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if !core.AdvanceClearFrontier(frontier, ordinal) {
 		return nil
 	}
-	if _, err := conn.Exec(`INSERT INTO mailbox_reset_frontiers(session_id, through_ordinal) VALUES (?1, ?2)
+	if _, err := conn.Exec(`INSERT INTO mailbox_reset_frontiers(session_id, through_ordinal) VALUES ($1, $2)
          ON CONFLICT(session_id) DO UPDATE SET through_ordinal=excluded.through_ordinal`, sessionID, int64(ordinal)); err != nil {
 		return err
 	}
@@ -356,7 +356,7 @@ func clearMailboxWith(conn Queryer, sessionID string, ordinal uint64) error {
 		key                   string
 		carrier, acknowledged bool
 	}
-	projection, err := valuesQueryMap(conn, "SELECT event_key, carrier_command_id IS NOT NULL, explicitly_acknowledged FROM mailbox_delivery_state WHERE session_id=?1 AND discarded_reason IS NULL",
+	projection, err := valuesQueryMap(conn, "SELECT event_key, carrier_command_id IS NOT NULL, explicitly_acknowledged FROM mailbox_delivery_state WHERE session_id=$1 AND discarded_reason IS NULL",
 		[]any{sessionID}, func(rows *sql.Rows) (projectionRow, error) {
 			var row projectionRow
 			err := rows.Scan(&row.key, &row.carrier, &row.acknowledged)
@@ -376,7 +376,7 @@ func clearMailboxWith(conn Queryer, sessionID string, ordinal uint64) error {
 		if err != nil {
 			return err
 		}
-		if _, err := conn.Exec("UPDATE mailbox_delivery_state SET discarded_reason=?2 WHERE session_id=?1 AND event_key IN (SELECT value FROM json_each(?3))",
+		if _, err := conn.Exec("UPDATE mailbox_delivery_state SET discarded_reason=$2 WHERE session_id=$1 AND event_key IN (SELECT jsonb_array_elements_text(mj_json($3)))",
 			sessionID, MailboxClearedReason, string(encoded)); err != nil {
 			return err
 		}
@@ -387,7 +387,7 @@ func clearMailboxWith(conn Queryer, sessionID string, ordinal uint64) error {
 		carrierPresent         bool
 		explicitlyAcknowledged bool
 	}
-	candidates, err := valuesQueryMap(conn, "SELECT o.event_key, o.accepted_at IS NOT NULL, o.failure, o.accepted_command_id, o.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason, d.carrier_command_id IS NOT NULL, COALESCE(d.explicitly_acknowledged,0) FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key LEFT JOIN mailbox_delivery_state d ON d.session_id=o.target_session_id AND d.event_key=o.event_key WHERE o.target_session_id=?1 AND o.accepted_at IS NULL UNION ALL SELECT o.event_key, 1, o.failure, o.accepted_command_id, o.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason, d.carrier_command_id IS NOT NULL, COALESCE(d.explicitly_acknowledged,0) FROM mailbox_delivery_attempts a JOIN mailbox_outbox o ON o.event_key=a.event_key LEFT JOIN mailbox_delivery_state d ON d.session_id=o.target_session_id AND d.event_key=o.event_key WHERE o.target_session_id=?1 AND a.uncertain_reason IS NOT NULL AND o.accepted_at IS NOT NULL",
+	candidates, err := valuesQueryMap(conn, "SELECT o.event_key, o.accepted_at IS NOT NULL, o.failure, o.accepted_command_id, o.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason, d.carrier_command_id IS NOT NULL, COALESCE(d.explicitly_acknowledged,0) FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key LEFT JOIN mailbox_delivery_state d ON d.session_id=o.target_session_id AND d.event_key=o.event_key WHERE o.target_session_id=$1 AND o.accepted_at IS NULL UNION ALL SELECT o.event_key, true, o.failure, o.accepted_command_id, o.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason, d.carrier_command_id IS NOT NULL, COALESCE(d.explicitly_acknowledged,0) FROM mailbox_delivery_attempts a JOIN mailbox_outbox o ON o.event_key=a.event_key LEFT JOIN mailbox_delivery_state d ON d.session_id=o.target_session_id AND d.event_key=o.event_key WHERE o.target_session_id=$1 AND a.uncertain_reason IS NOT NULL AND o.accepted_at IS NOT NULL",
 		[]any{sessionID}, func(rows *sql.Rows) (candidate, error) {
 			var row candidate
 			dests := append([]any{&row.key}, outboxRowDests(&row.row)...)
@@ -412,7 +412,7 @@ func clearMailboxWith(conn Queryer, sessionID string, ordinal uint64) error {
 			// so restoring to a mirror cut S < clearOrdinal can distinguish and
 			// re-offer post-S cleared mail while preserving pre-S /clear discards.
 			if _, err := conn.Exec(`INSERT INTO mailbox_delivery_state(session_id, event_key, accepted_ordinal, updated_at_ms, discarded_reason)
- VALUES (?1, ?2, ?3, ?4, ?5)
+ VALUES ($1, $2, $3, $4, $5)
  ON CONFLICT(session_id, event_key) DO UPDATE SET
   discarded_reason = excluded.discarded_reason,
   accepted_ordinal = COALESCE(mailbox_delivery_state.accepted_ordinal, excluded.accepted_ordinal),
@@ -493,7 +493,7 @@ const (
 
 func EnqueueIdleAutoSuspendBlockedNotice(childSessionID, parentSessionID, episode, eventKey, eventJSON string) (IdleAutoSuspendNoticeResult, error) {
 	return submitDatabaseWrite("enqueue idle auto-suspend notice", func(conn *Connection) (IdleAutoSuspendNoticeResult, error) {
-		tx, err := conn.BeginWith(TransactionImmediate)
+		tx, err := conn.Begin()
 		if err != nil {
 			return IdleAutoSuspendNoticeStale, err
 		}
@@ -508,7 +508,7 @@ func EnqueueIdleAutoSuspendBlockedNotice(childSessionID, parentSessionID, episod
 			return IdleAutoSuspendNoticeStale, nil
 		}
 		var exists bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)", eventKey).Scan(&exists); err != nil {
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=$1)", eventKey).Scan(&exists); err != nil {
 			return IdleAutoSuspendNoticeStale, err
 		}
 		if exists {
@@ -562,7 +562,7 @@ func EnqueuePeerMailboxEvent(eventKey, targetSessionID, eventJSON string, wake, 
 
 func enqueueMailboxEventFromRoute(eventKey, targetSessionID, eventJSON string, wake, unpark bool, peerRequestID *string) (Enqueued, error) {
 	inserted, err := submitDatabaseWrite("enqueue_mailbox_event", func(connection *Connection) (Enqueued, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return nil, err
 		}
@@ -604,7 +604,7 @@ func enqueueMailboxEventWithAttempt(conn Queryer, eventKey, targetSessionID, eve
 		return nil, errors.New("mailbox event JSON does not match its outbox key and wake value")
 	}
 	var exists bool
-	if err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)", eventKey).Scan(&exists); err != nil {
+	if err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=$1)", eventKey).Scan(&exists); err != nil {
 		return nil, err
 	}
 	if peerRequestID == nil && !exists && isSessionOrParentMessage(event.Body) {
@@ -647,7 +647,7 @@ func enqueueMailboxEventWithAttempt(conn Queryer, eventKey, targetSessionID, eve
 			if reason != "" && unpark && state != nil && (!isSession || strings.HasPrefix(eventKey, "subagent-question-")) {
 				var kind *string
 				var auto bool
-				err := conn.QueryRow(`SELECT s.close_kind, `+safeAutoSuspendedSQL+` FROM sessions s LEFT JOIN subagent_sessions a ON a.child_session_id=s.session_id WHERE s.session_id=?1`, targetSessionID).Scan(&kind, &auto)
+				err := conn.QueryRow(`SELECT s.close_kind, `+safeAutoSuspendedSQL+` FROM sessions s LEFT JOIN subagent_sessions a ON a.child_session_id=s.session_id WHERE s.session_id=$1`, targetSessionID).Scan(&kind, &auto)
 				if err != nil {
 					return nil, err
 				}
@@ -667,7 +667,7 @@ func enqueueMailboxEventWithAttempt(conn Queryer, eventKey, targetSessionID, eve
 		var state string
 		var lastError *string
 		var archived bool
-		found, err := valuesOptional(conn.QueryRow("SELECT state, last_error, archived FROM sessions WHERE session_id=?1", targetSessionID).
+		found, err := valuesOptional(conn.QueryRow("SELECT state, last_error, archived FROM sessions WHERE session_id=$1", targetSessionID).
 			Scan(&state, &lastError, &archived))
 		if err != nil {
 			return nil, err
@@ -684,7 +684,7 @@ func enqueueMailboxEventWithAttempt(conn Queryer, eventKey, targetSessionID, eve
 		acceptedAt = &now
 	}
 	result, err := conn.Exec(`INSERT INTO mailbox_outbox(event_key, target_session_id, event_json, wake, unpark, created_at, accepted_at, failure)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          ON CONFLICT(event_key) DO NOTHING`,
 		eventKey, targetSessionID, eventJSON, wake, unpark, now, acceptedAt, failure)
 	if err != nil {
@@ -701,7 +701,7 @@ func enqueueMailboxEventWithAttempt(conn Queryer, eventKey, targetSessionID, eve
 	var existingTarget, existingJSON string
 	var existingWake bool
 	var existingFailure *string
-	found, err := valuesOptional(conn.QueryRow("SELECT target_session_id, event_json, wake, failure FROM mailbox_outbox WHERE event_key=?1", eventKey).
+	found, err := valuesOptional(conn.QueryRow("SELECT target_session_id, event_json, wake, failure FROM mailbox_outbox WHERE event_key=$1", eventKey).
 		Scan(&existingTarget, &existingJSON, &existingWake, &existingFailure))
 	if err != nil {
 		return nil, err
@@ -741,7 +741,7 @@ func enqueueMailboxEventWithAttempt(conn Queryer, eventKey, targetSessionID, eve
 				legacyFailed := row.Failure != nil && *row.Failure != MailboxClearedReason &&
 					row.AcceptedOrdinal == nil && row.AcceptedCommandID == nil && row.AttemptID == nil
 				if legacyFailed {
-					if _, err := conn.Exec("UPDATE mailbox_outbox SET accepted_at=NULL, failure=NULL WHERE event_key=?1", eventKey); err != nil {
+					if _, err := conn.Exec("UPDATE mailbox_outbox SET accepted_at=NULL, failure=NULL WHERE event_key=$1", eventKey); err != nil {
 						return nil, err
 					}
 					existingFail = nil
@@ -799,7 +799,7 @@ func MailboxSessionsWithPendingEvents(sessionIDs []string) (map[string]struct{},
 	found, err := valuesQueryMap(connection, `SELECT DISTINCT target_session_id
          FROM mailbox_outbox
          WHERE accepted_at IS NULL
-           AND target_session_id IN (SELECT value FROM json_each(?1))`, []any{string(encoded)},
+           AND target_session_id IN (SELECT jsonb_array_elements_text(mj_json($1)))`, []any{string(encoded)},
 		func(rows *sql.Rows) (string, error) {
 			var sessionID string
 			err := rows.Scan(&sessionID)
@@ -827,7 +827,7 @@ func PendingMailboxEvents(limit int) ([]MailboxOutboxEntry, error) {
              SELECT event_key, target_session_id, event_json, unpark, created_at,
                     ROW_NUMBER() OVER (PARTITION BY target_session_id ORDER BY created_at, event_key) AS position
              FROM mailbox_outbox WHERE accepted_at IS NULL
-         ) WHERE position <= ?1
+         ) WHERE position <= $1
          ORDER BY target_session_id, created_at, event_key`, []any{int64(min(uint64(limit), math.MaxInt64))},
 		func(rows *sql.Rows) (MailboxOutboxEntry, error) {
 			var entry MailboxOutboxEntry
@@ -837,9 +837,9 @@ func PendingMailboxEvents(limit int) ([]MailboxOutboxEntry, error) {
 }
 
 const (
-	safeOutboxBodyTypeSQL   = `CASE WHEN typeof(o.event_json)='text' AND json_valid(o.event_json) AND json_type(o.event_json, '$.body.type')='text' THEN json_extract(o.event_json, '$.body.type') END`
-	safeAutoSuspendedSQL    = `CASE WHEN typeof(a.record_json)='text' AND json_valid(a.record_json) AND json_type(a.record_json, '$.auto_suspended') IN ('true', 'integer') THEN json_extract(a.record_json, '$.auto_suspended') <> 0 ELSE 0 END`
-	safeResumeWithParentSQL = `CASE WHEN typeof(a.record_json)='text' AND json_valid(a.record_json) AND json_type(a.record_json, '$.resume_with_parent') IN ('true', 'integer') THEN json_extract(a.record_json, '$.resume_with_parent') <> 0 ELSE 0 END`
+	safeOutboxBodyTypeSQL   = `CASE WHEN o.event_json IS JSON AND jsonb_typeof(mj_json(o.event_json)#>'{body,type}')='string' THEN (mj_json(o.event_json)#>>'{body,type}') END`
+	safeAutoSuspendedSQL    = `mj_flag(a.record_json,'auto_suspended')`
+	safeResumeWithParentSQL = `mj_flag(a.record_json,'resume_with_parent')`
 	// Only extract body.type for unpark=0 rows whose recipient can be closed for
 	// good; live and resumable rows ignore body.type, and CASE guards malformed JSON.
 	closedCandidateOutboxBodyTypeSQL = `CASE WHEN o.unpark=0 AND (
@@ -850,7 +850,7 @@ const (
 		OR (s.state='stopped' AND s.close_kind IS NULL AND a.child_session_id IS NOT NULL AND ` + safeResumeWithParentSQL + `=0)
 		OR (s.state='destroying' AND COALESCE(s.close_kind, '') <> 'suspend')
 	) THEN ` + safeOutboxBodyTypeSQL + ` END`
-	safeSubagentFromIDSQL = `CASE WHEN typeof(mailbox_outbox.event_json)='text' AND json_valid(mailbox_outbox.event_json) THEN json_extract(mailbox_outbox.event_json, '$.body.from.id') END`
+	safeSubagentFromIDSQL = `CASE WHEN mailbox_outbox.event_json IS JSON THEN (mj_json(mailbox_outbox.event_json)#>>'{body,from,id}') END`
 )
 
 // DeliverableMailboxEvents omits held recipients while retaining up to limit
@@ -891,7 +891,7 @@ func deliverableMailboxEventsWith(connection Queryer, targets []string, limit in
 		if err != nil {
 			return nil, err
 		}
-		targetFilter = "AND o.target_session_id IN (SELECT value FROM json_each(?2))"
+		targetFilter = "AND o.target_session_id IN (SELECT jsonb_array_elements_text(mj_json($2)))"
 		args = append(args, string(encoded))
 	}
 	// Pre-filter non-actionable rows and enforce the per-target limit in SQL so
@@ -934,7 +934,7 @@ func deliverableMailboxEventsWith(connection Queryer, targets []string, limit in
                   AND NOT (s.state='startup-cleanup' AND COALESCE(s.archived, 0) <> 0)
                 )
               )
-        ) WHERE position <= ?1
+        ) WHERE position <= $1
         ORDER BY target_session_id, created_at, event_key`, args...)
 	if err != nil {
 		return nil, err
@@ -989,7 +989,7 @@ func deliverableMailboxEventsWith(connection Queryer, targets []string, limit in
 }
 
 const archivedPrimaryGithubNoticeTargetFilter = `
-    AND CASE WHEN typeof(o.event_json)='text' AND json_valid(o.event_json) THEN json_extract(o.event_json, '$.body.type') END IN ('new_github_item','github_comment','github_review','github_review_comment','github_pull_request_lifecycle','github_query_match')
+    AND CASE WHEN o.event_json IS JSON THEN (mj_json(o.event_json)#>>'{body,type}') END IN ('new_github_item','github_comment','github_review','github_review_comment','github_pull_request_lifecycle','github_query_match')
     AND o.target_session_id IN (SELECT s.session_id FROM sessions s
         WHERE s.archived=1 AND NOT EXISTS (SELECT 1 FROM subagent_sessions a WHERE a.child_session_id=s.session_id))`
 
@@ -997,7 +997,7 @@ func prunePendingGithubNoticesForArchivedPrimariesWith(tx Queryer, sessionID *st
 	sessionFilter := ""
 	var args []any
 	if sessionID != nil {
-		sessionFilter = ` AND o.target_session_id=?1`
+		sessionFilter = ` AND o.target_session_id=$1`
 		args = append(args, *sessionID)
 	}
 	// Union the partial pending index with uncertain delivery attempts so
@@ -1032,7 +1032,7 @@ func prunePendingGithubNoticesForArchivedPrimariesWith(tx Queryer, sessionID *st
 // PrunePendingGithubNoticesForArchivedPrimaries removes legacy queued notices.
 func PrunePendingGithubNoticesForArchivedPrimaries() (int, error) {
 	return submitDatabaseWrite("prune archived primary github notices", func(conn *Connection) (int, error) {
-		tx, err := conn.BeginWith(TransactionImmediate)
+		tx, err := conn.Begin()
 		if err != nil {
 			return 0, err
 		}
@@ -1054,7 +1054,7 @@ func ReofferMirrorMailboxEvents(sessionID string, mailbox *core.CanonicalMailbox
 		return err
 	}
 	_, err = submitDatabaseWrite("re-offer mirror mailbox", func(connection *Connection) (struct{}, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -1098,7 +1098,7 @@ func buildMirrorMailboxCut(mailbox *core.CanonicalMailbox, fieldsOrdinal uint64)
 
 func reofferMirrorMailboxEventsInTx(tx *Transaction, sessionID string, cut *mirrorMailboxCut, advanceGeneration bool) error {
 	fieldsOrdinal := cut.fieldsOrdinal
-	if _, err := tx.Exec("UPDATE mailbox_delivery_state SET pin_id=NULL WHERE session_id=?1 AND pin_id IS NOT NULL", sessionID); err != nil {
+	if _, err := tx.Exec("UPDATE mailbox_delivery_state SET pin_id=NULL WHERE session_id=$1 AND pin_id IS NOT NULL", sessionID); err != nil {
 		return err
 	}
 	for key, pin := range cut.pins {
@@ -1106,7 +1106,7 @@ func reofferMirrorMailboxEventsInTx(tx *Transaction, sessionID string, cut *mirr
 		if pin == "" || !delivered || ordinal > math.MaxInt64 {
 			continue
 		}
-		if _, err := tx.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms,pin_id) VALUES (?1,?2,?3,0,?4)
+		if _, err := tx.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms,pin_id) VALUES ($1,$2,$3,0,$4)
  ON CONFLICT(session_id,event_key) DO UPDATE SET pin_id=excluded.pin_id, accepted_ordinal=excluded.accepted_ordinal`, sessionID, key, int64(ordinal), pin); err != nil {
 			return err
 		}
@@ -1114,8 +1114,8 @@ func reofferMirrorMailboxEventsInTx(tx *Transaction, sessionID string, cut *mirr
 
 	retained := cut.retained
 	if advanceGeneration {
-		if _, err := tx.Exec(`INSERT INTO materialized_sessions(session_id, projection_generation) VALUES (?1, 1)
-             ON CONFLICT(session_id) DO UPDATE SET projection_generation = projection_generation + 1`, sessionID); err != nil {
+		if _, err := tx.Exec(`INSERT INTO materialized_sessions(session_id, projection_generation) VALUES ($1, 1)
+             ON CONFLICT(session_id) DO UPDATE SET projection_generation = materialized_sessions.projection_generation + 1`, sessionID); err != nil {
 			return err
 		}
 	}
@@ -1127,17 +1127,17 @@ func reofferMirrorMailboxEventsInTx(tx *Transaction, sessionID string, cut *mirr
 	keys, err := valuesQueryMap(tx, `SELECT o.event_key, o.accepted_at IS NOT NULL, o.failure, o.accepted_command_id, o.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason, d.discarded_reason
              FROM mailbox_outbox AS o JOIN mailbox_delivery_attempts AS a ON a.event_key=o.event_key
              LEFT JOIN mailbox_delivery_state AS d ON d.session_id=o.target_session_id AND d.event_key=o.event_key
-             WHERE o.target_session_id=?1 AND o.failure IS NULL AND o.accepted_at IS NULL
+             WHERE o.target_session_id=$1 AND o.failure IS NULL AND o.accepted_at IS NULL
              UNION ALL
-             SELECT o.event_key, 1, o.failure, o.accepted_command_id, o.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason, d.discarded_reason
+             SELECT o.event_key, true, o.failure, o.accepted_command_id, o.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason, d.discarded_reason
              FROM mailbox_delivery_attempts AS a JOIN mailbox_outbox AS o ON o.event_key=a.event_key
              LEFT JOIN mailbox_delivery_state AS d ON d.session_id=o.target_session_id AND d.event_key=o.event_key
-             WHERE o.target_session_id=?1 AND o.failure IS NULL AND o.accepted_at IS NOT NULL AND a.uncertain_reason IS NOT NULL
+             WHERE o.target_session_id=$1 AND o.failure IS NULL AND o.accepted_at IS NOT NULL AND a.uncertain_reason IS NOT NULL
              UNION ALL
-             SELECT o.event_key, 1, o.failure, o.accepted_command_id, COALESCE(o.accepted_ordinal, d.accepted_ordinal), a.attempt_id, a.command_id, a.uncertain_reason, d.discarded_reason
+             SELECT o.event_key, true, o.failure, o.accepted_command_id, COALESCE(o.accepted_ordinal, d.accepted_ordinal), a.attempt_id, a.command_id, a.uncertain_reason, d.discarded_reason
              FROM mailbox_outbox AS o LEFT JOIN mailbox_delivery_attempts AS a ON a.event_key=o.event_key
              LEFT JOIN mailbox_delivery_state AS d ON d.session_id=o.target_session_id AND d.event_key=o.event_key
-             WHERE o.target_session_id=?1 AND (o.failure IS NULL OR o.failure=?3) AND o.accepted_at IS NOT NULL AND COALESCE(o.accepted_ordinal, d.accepted_ordinal)>?2 AND a.uncertain_reason IS NULL`,
+             WHERE o.target_session_id=$1 AND (o.failure IS NULL OR o.failure=$3) AND o.accepted_at IS NOT NULL AND COALESCE(o.accepted_ordinal, d.accepted_ordinal)>$2 AND a.uncertain_reason IS NULL`,
 		[]any{sessionID, fieldsOrdinal, MailboxClearedReason}, func(rows *sql.Rows) (candidate, error) {
 			var row candidate
 			dests := append([]any{&row.key}, outboxRowDests(&row.row)...)
@@ -1186,7 +1186,7 @@ func reofferMirrorMailboxEventsInTx(tx *Transaction, sessionID string, cut *mirr
 			}
 		}
 	}
-	rolledBackKeys, err := valuesQueryMap(tx, "SELECT event_key FROM mailbox_delivery_state WHERE session_id=?1 AND (discarded_reason IS NULL OR discarded_reason=?3) AND accepted_ordinal>?2",
+	rolledBackKeys, err := valuesQueryMap(tx, "SELECT event_key FROM mailbox_delivery_state WHERE session_id=$1 AND (discarded_reason IS NULL OR discarded_reason=$3) AND accepted_ordinal>$2",
 		[]any{sessionID, fieldsOrdinal, MailboxClearedReason}, func(rows *sql.Rows) (string, error) {
 			var key string
 			err := rows.Scan(&key)
@@ -1205,7 +1205,7 @@ func reofferMirrorMailboxEventsInTx(tx *Transaction, sessionID string, cut *mirr
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec("DELETE FROM mailbox_delivery_state WHERE session_id=?1 AND event_key IN (SELECT value FROM json_each(?2))", sessionID, string(encoded)); err != nil {
+		if _, err := tx.Exec("DELETE FROM mailbox_delivery_state WHERE session_id=$1 AND event_key IN (SELECT jsonb_array_elements_text(mj_json($2)))", sessionID, string(encoded)); err != nil {
 			return err
 		}
 	}
@@ -1223,12 +1223,12 @@ func reofferMirrorMailboxEventsInTx(tx *Transaction, sessionID string, cut *mirr
      carrier_command_id=NULL,
      explicitly_acknowledged=0,
      claimed_ordinal=NULL,
-     discarded_reason=CASE WHEN discarded_reason=?2 THEN NULL ELSE discarded_reason END
- WHERE session_id=?1 AND event_key IN (SELECT value FROM json_each(?3))`,
+     discarded_reason=CASE WHEN discarded_reason=$2 THEN NULL ELSE discarded_reason END
+ WHERE session_id=$1 AND event_key IN (SELECT jsonb_array_elements_text(mj_json($3)))`,
 			sessionID, MailboxClearedReason, string(encoded)); err != nil {
 			return err
 		}
-		if _, err := tx.Exec("UPDATE mailbox_outbox SET failure=NULL WHERE target_session_id=?1 AND failure=?2 AND accepted_at IS NOT NULL AND event_key IN (SELECT value FROM json_each(?3))",
+		if _, err := tx.Exec("UPDATE mailbox_outbox SET failure=NULL WHERE target_session_id=$1 AND failure=$2 AND accepted_at IS NOT NULL AND event_key IN (SELECT jsonb_array_elements_text(mj_json($3)))",
 			sessionID, MailboxClearedReason, string(encoded)); err != nil {
 			return err
 		}
@@ -1252,7 +1252,7 @@ func MailboxEventExists(eventKey string) (bool, error) {
 	}
 	defer connection.Close()
 	var exists bool
-	err = connection.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)", eventKey).Scan(&exists)
+	err = connection.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=$1)", eventKey).Scan(&exists)
 	return exists, err
 }
 
@@ -1267,7 +1267,7 @@ func PendingSubagentFinishedChildren(parentSessionID string) (map[string]struct{
 	defer connection.Close()
 	events, err := valuesQueryMap(connection, `SELECT event_json
          FROM mailbox_outbox
-         WHERE target_session_id = ?1
+         WHERE target_session_id = $1
            AND accepted_at IS NULL
            AND failure IS NULL`, []any{parentSessionID}, func(rows *sql.Rows) (string, error) {
 		var event string
@@ -1307,7 +1307,7 @@ func SubagentMailboxMessages(parentSessionID string) ([]SubagentMailboxMessage, 
          FROM mailbox_outbox
          JOIN subagent_sessions
            ON subagent_sessions.child_session_id = mailbox_outbox.target_session_id
-         WHERE subagent_sessions.parent_session_id = ?1
+         WHERE subagent_sessions.parent_session_id = $1
            AND mailbox_outbox.event_key LIKE 'subagent-message-%'
          ORDER BY mailbox_outbox.created_at DESC, mailbox_outbox.event_key DESC
          LIMIT 64`, []any{parentSessionID}, func(rows *sql.Rows) (SubagentMailboxMessage, error) {
@@ -1345,7 +1345,7 @@ func recipientDispositionWith(conn Queryer, sessionID string) (core.RecipientDis
 	var state string
 	var kind, lastError *string
 	var archived, child, resume bool
-	found, err := valuesOptional(conn.QueryRow("SELECT state,close_kind,archived,last_error,EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=sessions.session_id),COALESCE((SELECT json_extract(record_json,'$.resume_with_parent') FROM subagent_sessions WHERE child_session_id=sessions.session_id),0) FROM sessions WHERE session_id=?1", sessionID).
+	found, err := valuesOptional(conn.QueryRow("SELECT state,close_kind,archived,last_error,EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=sessions.session_id),COALESCE((SELECT mj_flag(record_json,'resume_with_parent') FROM subagent_sessions WHERE child_session_id=sessions.session_id),0) FROM sessions WHERE session_id=$1", sessionID).
 		Scan(&state, &kind, &archived, &lastError, &child, &resume))
 	if err != nil {
 		return 0, nil, nil, err
@@ -1388,7 +1388,7 @@ func settleRecipientMailboxWith(conn Queryer, sessionID, reason string, unattemp
 		}
 		return 0
 	}
-	rows, err := valuesQueryMap(conn, "SELECT o.event_key,o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.target_session_id=?1 AND o.accepted_at IS NULL AND o.failure IS NULL AND o.accepted_command_id IS NULL AND o.accepted_ordinal IS NULL AND a.uncertain_reason IS NULL AND (?4=0 OR a.attempt_id IS NOT NULL) AND (?2=0 OR a.attempt_id IS NOT NULL OR (o.unpark=1 AND o.event_key LIKE 'subagent-message-%')) AND (?3=0 OR a.attempt_id IS NOT NULL OR CASE WHEN json_valid(o.event_json) THEN COALESCE(json_extract(o.event_json,'$.body.type') IN ('parent_message','session_message'),0) ELSE 0 END)",
+	rows, err := valuesQueryMap(conn, "SELECT o.event_key,o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.target_session_id=$1 AND o.accepted_at IS NULL AND o.failure IS NULL AND o.accepted_command_id IS NULL AND o.accepted_ordinal IS NULL AND a.uncertain_reason IS NULL AND ($4::bigint=0 OR a.attempt_id IS NOT NULL) AND ($2::bigint=0 OR a.attempt_id IS NOT NULL OR (o.unpark=1 AND o.event_key LIKE 'subagent-message-%')) AND ($3::bigint=0 OR a.attempt_id IS NOT NULL OR CASE WHEN o.event_json IS JSON THEN COALESCE((mj_json(o.event_json)#>>'{body,type}') IN ('parent_message','session_message'),false) ELSE false END)",
 		[]any{sessionID, flag(core.UnattemptedDispositionPrune), flag(core.UnattemptedDispositionFail), flag(core.UnattemptedDispositionKeep)},
 		func(rows *sql.Rows) (candidate, error) {
 			var row candidate
@@ -1433,7 +1433,7 @@ func settleRecipientRow(row *core.OutboxRow, disposition core.RecipientDispositi
 // is still permanently closed.
 func SettleMailboxEventIfClosed(sessionID, eventKey, reason string) (bool, error) {
 	return submitDatabaseWrite("settle mailbox event if closed", func(connection *Connection) (bool, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return false, err
 		}
@@ -1451,7 +1451,7 @@ func SettleMailboxEventIfClosed(sessionID, eventKey, reason string) (bool, error
 		}
 		if !reconciled {
 			var row core.OutboxRow
-			found, err := valuesOptional(tx.QueryRow("SELECT o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key=?1 AND o.target_session_id=?2", eventKey, sessionID).
+			found, err := valuesOptional(tx.QueryRow("SELECT o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key=$1 AND o.target_session_id=$2", eventKey, sessionID).
 				Scan(outboxRowDests(&row)...))
 			if err != nil {
 				return false, err
@@ -1477,7 +1477,7 @@ func SettleMailboxEventIfClosed(sessionID, eventKey, reason string) (bool, error
 // through failure.
 func MarkMailboxEventFailed(eventKey, failure string) error {
 	_, err := submitDatabaseWrite("mark_mailbox_event_failed", func(connection *Connection) (struct{}, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -1486,7 +1486,7 @@ func MarkMailboxEventFailed(eventKey, failure string) error {
 			return struct{}{}, err
 		}
 		var target string
-		found, err := valuesOptional(tx.QueryRow("SELECT target_session_id FROM mailbox_outbox WHERE event_key=?1", eventKey).Scan(&target))
+		found, err := valuesOptional(tx.QueryRow("SELECT target_session_id FROM mailbox_outbox WHERE event_key=$1", eventKey).Scan(&target))
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -1505,7 +1505,7 @@ func MarkMailboxEventFailed(eventKey, failure string) error {
 // delivery attempt attemptID.
 func MarkMailboxEventFailedForAttempt(eventKey, failure, attemptID string) error {
 	_, err := submitDatabaseWrite("mark_mailbox_event_failed_for_attempt", func(connection *Connection) (struct{}, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -1514,7 +1514,7 @@ func MarkMailboxEventFailedForAttempt(eventKey, failure, attemptID string) error
 			return struct{}{}, err
 		}
 		var target string
-		found, err := valuesOptional(tx.QueryRow("SELECT target_session_id FROM mailbox_outbox WHERE event_key=?1", eventKey).Scan(&target))
+		found, err := valuesOptional(tx.QueryRow("SELECT target_session_id FROM mailbox_outbox WHERE event_key=$1", eventKey).Scan(&target))
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -1533,13 +1533,13 @@ func MarkMailboxEventFailedForAttempt(eventKey, failure, attemptID string) error
 // is whether the attempt began.
 func BeginMailboxAttempt(eventKey, commandID, attemptID string) (bool, error) {
 	return submitDatabaseWrite("begin_mailbox_attempt", func(connection *Connection) (bool, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return false, err
 		}
 		defer tx.Rollback()
 		var target string
-		found, err := valuesOptional(tx.QueryRow("SELECT target_session_id FROM mailbox_outbox WHERE event_key=?1", eventKey).Scan(&target))
+		found, err := valuesOptional(tx.QueryRow("SELECT target_session_id FROM mailbox_outbox WHERE event_key=$1", eventKey).Scan(&target))
 		if err != nil {
 			return false, err
 		}
@@ -1581,7 +1581,7 @@ func beginMailboxAttemptWith(conn Queryer, eventKey, commandID, attemptID string
 // delivery attempt attemptID.
 func MarkMailboxEventAcceptedForAttempt(eventKey, commandID string, ordinal uint64, attemptID string) error {
 	_, err := submitDatabaseWrite("mark_mailbox_event_accepted_for_attempt", func(connection *Connection) (struct{}, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -1590,7 +1590,7 @@ func MarkMailboxEventAcceptedForAttempt(eventKey, commandID string, ordinal uint
 			return struct{}{}, err
 		}
 		var target string
-		found, err := valuesOptional(tx.QueryRow("SELECT target_session_id FROM mailbox_outbox WHERE event_key=?1", eventKey).Scan(&target))
+		found, err := valuesOptional(tx.QueryRow("SELECT target_session_id FROM mailbox_outbox WHERE event_key=$1", eventKey).Scan(&target))
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -1617,7 +1617,7 @@ func applyRowEvent(conn Queryer, key string, event core.RowEvent) error {
 // when the row is gone.
 func readOutboxRow(conn Queryer, key string) (*core.OutboxRow, error) {
 	var row core.OutboxRow
-	err := conn.QueryRow("SELECT o.accepted_at IS NOT NULL, o.failure, o.accepted_command_id, o.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key=?1", key).
+	err := conn.QueryRow("SELECT o.accepted_at IS NOT NULL, o.failure, o.accepted_command_id, o.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key=$1", key).
 		Scan(outboxRowDests(&row)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -1633,12 +1633,12 @@ func readOutboxRow(conn Queryer, key string) (*core.OutboxRow, error) {
 func reconcileProjectedReceiptWith(conn Queryer, sessionID, eventKey string) (bool, error) {
 	var accepted *int64
 	var discarded *string
-	found, err := valuesOptional(conn.QueryRow("SELECT accepted_ordinal,discarded_reason FROM mailbox_delivery_state WHERE session_id=?1 AND event_key=?2", sessionID, eventKey).Scan(&accepted, &discarded))
+	found, err := valuesOptional(conn.QueryRow("SELECT accepted_ordinal,discarded_reason FROM mailbox_delivery_state WHERE session_id=$1 AND event_key=$2", sessionID, eventKey).Scan(&accepted, &discarded))
 	if err != nil || !found {
 		return false, err
 	}
 	var row core.OutboxRow
-	found, err = valuesOptional(conn.QueryRow("SELECT o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key=?1 AND o.target_session_id=?2", eventKey, sessionID).
+	found, err = valuesOptional(conn.QueryRow("SELECT o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key=$1 AND o.target_session_id=$2", eventKey, sessionID).
 		Scan(outboxRowDests(&row)...))
 	if err != nil || !found {
 		return false, err
@@ -1677,47 +1677,47 @@ func writeRowDecision(conn Queryer, key string, decision core.RowDecision) error
 	switch decision := decision.(type) {
 	case core.RowDecisionUnchanged:
 	case core.RowDecisionPruned:
-		if _, err := conn.Exec("DELETE FROM mailbox_outbox WHERE event_key=?1", key); err != nil {
+		if _, err := conn.Exec("DELETE FROM mailbox_outbox WHERE event_key=$1", key); err != nil {
 			return err
 		}
 	case core.RowDecisionAccepted:
-		if _, err := conn.Exec("UPDATE mailbox_outbox SET accepted_at=?2, accepted_command_id=?3, accepted_ordinal=?4, failure=NULL WHERE event_key=?1",
+		if _, err := conn.Exec("UPDATE mailbox_outbox SET accepted_at=$2, accepted_command_id=$3, accepted_ordinal=$4, failure=NULL WHERE event_key=$1",
 			key, core.FormatChronoRFC3339(time.Now()), decision.CommandID, int64(min(decision.Ordinal, math.MaxInt64))); err != nil {
 			return err
 		}
-		if _, err := conn.Exec("DELETE FROM mailbox_delivery_attempts WHERE event_key=?1", key); err != nil {
+		if _, err := conn.Exec("DELETE FROM mailbox_delivery_attempts WHERE event_key=$1", key); err != nil {
 			return err
 		}
 	case core.RowDecisionFailed:
-		if _, err := conn.Exec("UPDATE mailbox_outbox SET accepted_at=?2, failure=?3 WHERE event_key=?1",
+		if _, err := conn.Exec("UPDATE mailbox_outbox SET accepted_at=$2, failure=$3 WHERE event_key=$1",
 			key, core.FormatChronoRFC3339(time.Now()), decision.Reason); err != nil {
 			return err
 		}
 	case core.RowDecisionDiscarded:
-		if _, err := conn.Exec("UPDATE mailbox_outbox SET accepted_at=?2, failure=?3 WHERE event_key=?1",
+		if _, err := conn.Exec("UPDATE mailbox_outbox SET accepted_at=$2, failure=$3 WHERE event_key=$1",
 			key, core.FormatChronoRFC3339(time.Now()), MailboxClearedReason); err != nil {
 			return err
 		}
-		if _, err := conn.Exec("DELETE FROM mailbox_delivery_attempts WHERE event_key=?1", key); err != nil {
+		if _, err := conn.Exec("DELETE FROM mailbox_delivery_attempts WHERE event_key=$1", key); err != nil {
 			return err
 		}
 	case core.RowDecisionReoffer:
-		if _, err := conn.Exec("UPDATE mailbox_outbox SET accepted_at=NULL, accepted_command_id=NULL, accepted_ordinal=NULL, failure=NULL WHERE event_key=?1", key); err != nil {
+		if _, err := conn.Exec("UPDATE mailbox_outbox SET accepted_at=NULL, accepted_command_id=NULL, accepted_ordinal=NULL, failure=NULL WHERE event_key=$1", key); err != nil {
 			return err
 		}
-		if _, err := conn.Exec("DELETE FROM mailbox_delivery_attempts WHERE event_key=?1", key); err != nil {
+		if _, err := conn.Exec("DELETE FROM mailbox_delivery_attempts WHERE event_key=$1", key); err != nil {
 			return err
 		}
 	case core.RowDecisionBeginAttempt:
-		if _, err := conn.Exec("INSERT INTO mailbox_delivery_attempts(event_key,attempt_id,command_id,uncertain_reason) VALUES (?1,?2,?3,NULL) ON CONFLICT(event_key) DO UPDATE SET attempt_id=excluded.attempt_id,command_id=excluded.command_id,uncertain_reason=NULL",
+		if _, err := conn.Exec("INSERT INTO mailbox_delivery_attempts(event_key,attempt_id,command_id,uncertain_reason) VALUES ($1,$2,$3,NULL) ON CONFLICT(event_key) DO UPDATE SET attempt_id=excluded.attempt_id,command_id=excluded.command_id,uncertain_reason=NULL",
 			key, decision.AttemptID, decision.CommandID); err != nil {
 			return err
 		}
 	case core.RowDecisionUncertain:
-		if _, err := conn.Exec("UPDATE mailbox_outbox SET accepted_at=?2 WHERE event_key=?1", key, core.FormatChronoRFC3339(time.Now())); err != nil {
+		if _, err := conn.Exec("UPDATE mailbox_outbox SET accepted_at=$2 WHERE event_key=$1", key, core.FormatChronoRFC3339(time.Now())); err != nil {
 			return err
 		}
-		if _, err := conn.Exec("UPDATE mailbox_delivery_attempts SET uncertain_reason=?2 WHERE event_key=?1", key, decision.Reason); err != nil {
+		if _, err := conn.Exec("UPDATE mailbox_delivery_attempts SET uncertain_reason=$2 WHERE event_key=$1", key, decision.Reason); err != nil {
 			return err
 		}
 	default:
@@ -1732,7 +1732,7 @@ func writeRowDecision(conn Queryer, key string, decision core.RowDecision) error
 // history and events addressed to stopped primary sessions.
 func PrunePendingMessagesForStoppedChildren() (int, error) {
 	return submitDatabaseWrite("prune pending messages for stopped children", func(connection *Connection) (int, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return 0, err
 		}
@@ -1769,7 +1769,7 @@ func pruneStoppedChildrenWith(tx Queryer) (int, error) {
 func sessionCanReceiveChildWorkWith(conn Queryer, sessionID string, state core.SessionState) (bool, error) {
 	var stored *string
 	var auto bool
-	if err := conn.QueryRow(`SELECT s.close_kind, `+safeAutoSuspendedSQL+` FROM sessions s LEFT JOIN subagent_sessions a ON a.child_session_id=s.session_id WHERE s.session_id=?1`, sessionID).Scan(&stored, &auto); err != nil {
+	if err := conn.QueryRow(`SELECT s.close_kind, `+safeAutoSuspendedSQL+` FROM sessions s LEFT JOIN subagent_sessions a ON a.child_session_id=s.session_id WHERE s.session_id=$1`, sessionID).Scan(&stored, &auto); err != nil {
 		return false, err
 	}
 	return canReceiveChildWork(state, stored, auto), nil
@@ -1793,7 +1793,7 @@ func pruneChildMailboxAfterStateWith(tx Queryer, session *core.SessionRecord) er
 		}
 	}
 	var parentID string
-	found, err := valuesOptional(tx.QueryRow("SELECT parent_session_id FROM subagent_sessions WHERE child_session_id=?1", session.ID).Scan(&parentID))
+	found, err := valuesOptional(tx.QueryRow("SELECT parent_session_id FROM subagent_sessions WHERE child_session_id=$1", session.ID).Scan(&parentID))
 	if err != nil {
 		return err
 	}
@@ -1806,7 +1806,7 @@ func pruneChildMailboxAfterStateWith(tx Queryer, session *core.SessionRecord) er
 	}
 	if session.State == core.SessionStateStopped && !receivable {
 		var closeKind *string
-		if err := tx.QueryRow("SELECT close_kind FROM sessions WHERE session_id=?1", session.ID).Scan(&closeKind); err != nil {
+		if err := tx.QueryRow("SELECT close_kind FROM sessions WHERE session_id=$1", session.ID).Scan(&closeKind); err != nil {
 			return err
 		}
 		if closeKind == nil || *closeKind != string(core.CloseKindSuspend) {
@@ -1828,7 +1828,7 @@ func pruneChildMailboxAfterStateWith(tx Queryer, session *core.SessionRecord) er
 
 func PruneStaleSubagentQuestions() (int, error) {
 	return submitDatabaseWrite("prune stale subagent questions", func(connection *Connection) (int, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return 0, err
 		}
@@ -1853,7 +1853,7 @@ func pruneStaleSubagentQuestionsForChildWith(conn Queryer, child, parent *string
 		auto  bool
 		row   core.OutboxRow
 	}
-	query := `SELECT mailbox_outbox.event_key, sessions.state, sessions.close_kind, COALESCE(CASE WHEN json_valid(sa.record_json) THEN json_extract(sa.record_json, '$.auto_suspended') END, 0), mailbox_outbox.accepted_at IS NOT NULL, mailbox_outbox.failure, mailbox_outbox.accepted_command_id, mailbox_outbox.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason
+	query := `SELECT mailbox_outbox.event_key, sessions.state, sessions.close_kind, mj_flag(sa.record_json,'auto_suspended'), mailbox_outbox.accepted_at IS NOT NULL, mailbox_outbox.failure, mailbox_outbox.accepted_command_id, mailbox_outbox.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason
                  FROM mailbox_outbox
                  LEFT JOIN mailbox_delivery_attempts a ON a.event_key=mailbox_outbox.event_key
                  LEFT JOIN sessions
@@ -1864,11 +1864,11 @@ func pruneStaleSubagentQuestionsForChildWith(conn Queryer, child, parent *string
 `
 	args := []any{}
 	if parent != nil {
-		query += " AND mailbox_outbox.target_session_id=?1"
+		query += " AND mailbox_outbox.target_session_id=$1"
 		args = append(args, *parent)
 	}
 	if child != nil {
-		query += fmt.Sprintf(" AND %s=?%d", safeSubagentFromIDSQL, len(args)+1)
+		query += fmt.Sprintf(" AND %s=$%d", safeSubagentFromIDSQL, len(args)+1)
 		args = append(args, *child)
 	}
 	questions, err := valuesQueryMap(conn, query, args,
@@ -1925,10 +1925,10 @@ func SettledFinishedKeys(parentSessionID string, pins []core.FinishedKeyPin) ([]
 		return nil, err
 	}
 	defer conn.Close()
-	rows, err := conn.Query(`SELECT d.event_key, d.pin_id FROM json_each(?2) k JOIN mailbox_delivery_state d ON d.session_id=?1 AND d.event_key=json_extract(k.value, '$.event_key') AND d.pin_id=json_extract(k.value, '$.pin_id')
+	rows, err := conn.Query(`SELECT d.event_key, d.pin_id FROM mj_elements(mj_json($2)) k(value) JOIN mailbox_delivery_state d ON d.session_id=$1 AND d.event_key=(k.value->>'event_key') AND d.pin_id=(k.value->>'pin_id')
  WHERE d.pin_id IS NOT NULL AND d.pin_id<>'' AND d.accepted_ordinal IS NOT NULL AND d.accepted_ordinal>=0 AND NOT EXISTS (
  SELECT 1 FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key
- WHERE o.target_session_id=?1 AND o.event_key=d.event_key AND ((o.failure IS NULL AND o.accepted_at IS NULL) OR a.uncertain_reason IS NOT NULL))`, parentSessionID, string(encoded))
+ WHERE o.target_session_id=$1 AND o.event_key=d.event_key AND ((o.failure IS NULL AND o.accepted_at IS NULL) OR a.uncertain_reason IS NOT NULL))`, parentSessionID, string(encoded))
 	if err != nil {
 		return nil, err
 	}

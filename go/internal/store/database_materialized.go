@@ -58,7 +58,7 @@ func generationWith(connection Queryer, sessionID string) (uint64, error) {
 
 func generationIfPresentWith(connection Queryer, sessionID string) (uint64, bool, error) {
 	var generation uint64
-	err := connection.QueryRow("SELECT projection_generation FROM materialized_sessions WHERE session_id=?1", sessionID).Scan(&generation)
+	err := connection.QueryRow("SELECT projection_generation FROM materialized_sessions WHERE session_id=$1", sessionID).Scan(&generation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -147,7 +147,7 @@ func AdvanceProjectionGenerationIfFrontierWithMirror(sessionID string, expectedO
 		cut = &built
 	}
 	return submitDatabaseWrite("restore projection frontier with mirror mail", func(connection *Connection) (bool, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return false, err
 		}
@@ -178,7 +178,7 @@ func advanceProjectionGenerationIfFrontierWith(tx *Transaction, sessionID string
 }
 
 func advanceProjectionGenerationIfFrontierWithMirrorCut(tx *Transaction, sessionID string, expectedOrdinal uint64, expectedDigest string, replaceQueue *[]core.MaterializedQueuedPrompt, mirrorCutOrdinal *uint64) (bool, error) {
-	result, err := tx.Exec("UPDATE materialized_sessions SET projection_generation = projection_generation + 1 WHERE session_id=?1 AND applied_event_ordinal=?2 AND applied_event_digest=?3",
+	result, err := tx.Exec("UPDATE materialized_sessions SET projection_generation = projection_generation + 1 WHERE session_id=$1 AND applied_event_ordinal=$2 AND applied_event_digest=$3",
 		sessionID, expectedOrdinal, expectedDigest)
 	if err != nil {
 		return false, err
@@ -227,7 +227,7 @@ func readSessionSteering(connection Queryer, sessionID string) (*ProjectedSteeri
 	var throughOrdinal uint64
 	var throughDigest, steeringJSON string
 	err := connection.QueryRow(`SELECT through_ordinal, through_digest, steering_json
-             FROM session_steering WHERE session_id = ?1`, sessionID).Scan(&throughOrdinal, &throughDigest, &steeringJSON)
+             FROM session_steering WHERE session_id = $1`, sessionID).Scan(&throughOrdinal, &throughDigest, &steeringJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -342,7 +342,7 @@ func loadMaterializedSessionSummaryFrom(path string, sessionID string) (*core.Ma
 	var sessionTitle *string
 	err = connection.QueryRow(`SELECT applied_event_ordinal, last_activity_at_ms, execution_state,
                     running_started_at_ms, session_title
-             FROM materialized_sessions WHERE session_id = ?1`, sessionID).
+             FROM materialized_sessions WHERE session_id = $1`, sessionID).
 		Scan(&appliedEventOrdinal, &lastActivityAtMs, &execution, &runningStartedAtMs, &sessionTitle)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -425,16 +425,13 @@ func queryUnsignedColumn(connection Queryer, query string, args ...any) ([]uint6
 func readMaterializedUnreadOrdinals(connection Queryer, sessionID string) ([]uint64, []uint64, error) {
 	agentOrdinals, err := queryUnsignedColumn(connection, `SELECT latest_content_event_ordinal
          FROM materialized_transcript_items
-         WHERE session_id = ?1
+         WHERE session_id = $1
            AND latest_content_event_ordinal IS NOT NULL
            AND EXISTS (
-               SELECT 1 FROM json_each(
-                   CASE WHEN latest_content_event_ordinal IS NOT NULL AND json_valid(body_json)
-                        THEN body_json ELSE '{}' END, '$.chunks'
-               ) AS chunk
-               WHERE json_extract(chunk.value, '$.content.type') IS NOT NULL
-                 AND (json_extract(chunk.value, '$.content.type') <> 'text'
-                      OR trim(coalesce(json_extract(chunk.value, '$.content.text'), '')) <> '')
+               SELECT 1 FROM mj_elements(mj_json(CASE WHEN body_json IS JSON THEN body_json END)->'chunks') AS chunk(value)
+               WHERE chunk.value#>>'{content,type}' IS NOT NULL
+                 AND (chunk.value#>>'{content,type}' <> 'text'
+                      OR trim(coalesce(chunk.value#>>'{content,text}', '')) <> '')
            )
          ORDER BY position, stable_id`, sessionID)
 	if err != nil {
@@ -442,13 +439,13 @@ func readMaterializedUnreadOrdinals(connection Queryer, sessionID string) ([]uin
 	}
 	interruptions, err := queryUnsignedColumn(connection, `SELECT position
          FROM materialized_transcript_items
-         WHERE session_id = ?1 AND stable_id GLOB ?2
-         ORDER BY position, stable_id`, sessionID, core.WorkInterruptedItemPrefix+"*")
+         WHERE session_id = $1 AND starts_with(stable_id, $2)
+         ORDER BY position, stable_id`, sessionID, core.WorkInterruptedItemPrefix)
 	if err != nil {
 		return nil, nil, err
 	}
 	var outcome *string
-	if err := connection.QueryRow("SELECT last_turn_outcome_json FROM materialized_sessions WHERE session_id = ?1", sessionID).Scan(&outcome); err != nil {
+	if err := connection.QueryRow("SELECT last_turn_outcome_json FROM materialized_sessions WHERE session_id = $1", sessionID).Scan(&outcome); err != nil {
 		return nil, nil, err
 	}
 	if outcome != nil {
@@ -499,15 +496,12 @@ func materializedUserMessage(connection Queryer, sessionID string, oldestFirst b
 	}
 	rows, err := connection.Query(`SELECT position, body_json
          FROM materialized_transcript_items
-         WHERE session_id = ?1
-           AND json_extract(
-               CASE
-                   WHEN stable_id GLOB 'user:*' OR stable_id GLOB 'user-*'
+         WHERE session_id = $1
+           AND (mj_json(CASE
+                   WHEN stable_id LIKE 'user:%' OR stable_id LIKE 'user-%'
                    THEN body_json
                    ELSE '{}'
-               END,
-               '$.kind'
-           ) = 'user'
+               END)->>'kind') = 'user'
          `+order, sessionID)
 	if err != nil {
 		return 0, "", false, err
@@ -540,7 +534,7 @@ func materializedUserMessage(connection Queryer, sessionID string, oldestFirst b
 func lastMaterializedContextBoundary(connection Queryer, sessionID string) (*uint64, error) {
 	var position *uint64
 	err := connection.QueryRow(`SELECT MAX(position) FROM materialized_transcript_items
-         WHERE session_id = ?1 AND stable_id GLOB ?2`, sessionID, core.ContextBoundaryPrefix+"*").Scan(&position)
+         WHERE session_id = $1 AND starts_with(stable_id, $2)`, sessionID, core.ContextBoundaryPrefix).Scan(&position)
 	return position, err
 }
 
@@ -550,7 +544,7 @@ func lastMaterializedContextBoundary(connection Queryer, sessionID string) (*uin
 // loaded windows agree with ProjectionWindow::trim.
 func turnStartSQL() string {
 	return fmt.Sprintf(
-		"(stable_id GLOB '%s*' OR (stable_id NOT GLOB '%s*' AND item_kind='user'))",
+		"(starts_with(stable_id, '%s') OR (NOT starts_with(stable_id, '%s') AND item_kind='user'))",
 		core.HarnessTurnItemPrefix,
 		core.ElicitationReplyItemPrefix,
 	)
@@ -563,7 +557,7 @@ func turnStartSQL() string {
 func lastMaterializedTurnStart(connection Queryer, sessionID string) (*uint64, error) {
 	var position uint64
 	err := connection.QueryRow(fmt.Sprintf(`SELECT position FROM materialized_transcript_items
-                 WHERE session_id = ?1 AND %s
+                 WHERE session_id = $1 AND %s
                  ORDER BY position DESC, stable_id DESC
                  LIMIT 1`, turnStartSQL()), sessionID).Scan(&position)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -646,25 +640,17 @@ func queryStoredTranscriptItems(connection Queryer, sessionID string, query stri
 func lastMaterializedAgentItemIn(connection Queryer, sessionID string, afterPosition uint64, throughPosition *uint64, throughOrdinal *uint64) (*core.TranscriptItem, error) {
 	item, err := scanStoredTranscriptItem(connection.QueryRow(`SELECT stable_id, position, latest_content_event_ordinal, created_at_ms, last_changed_at_ms, body_json
              FROM materialized_transcript_items
-             WHERE session_id = ?1
-               AND position > ?2
-               AND (?3 IS NULL OR position <= ?3)
-               AND (?4 IS NULL OR latest_content_event_ordinal <= ?4)
+             WHERE session_id = $1
+               AND position > $2
+               AND ($3::bigint IS NULL OR position <= $3)
+               AND ($4::bigint IS NULL OR latest_content_event_ordinal <= $4)
                AND latest_content_event_ordinal IS NOT NULL
                AND EXISTS (
-                   SELECT 1 FROM json_each(
-                       CASE
-                           WHEN latest_content_event_ordinal IS NOT NULL
-                               AND json_valid(body_json)
-                           THEN body_json
-                           ELSE '{}'
-                       END,
-                       '$.chunks'
-                   ) AS chunk
-                   WHERE json_extract(chunk.value, '$.content.type') IS NOT NULL
+                   SELECT 1 FROM mj_elements(mj_json(CASE WHEN body_json IS JSON THEN body_json END)->'chunks') AS chunk(value)
+                   WHERE chunk.value#>>'{content,type}' IS NOT NULL
                      AND (
-                         json_extract(chunk.value, '$.content.type') <> 'text'
-                         OR trim(coalesce(json_extract(chunk.value, '$.content.text'), '')) <> ''
+                         chunk.value#>>'{content,type}' <> 'text'
+                         OR trim(coalesce(chunk.value#>>'{content,text}', '')) <> ''
                      )
                )
              ORDER BY position DESC, stable_id DESC
@@ -753,7 +739,7 @@ func LoadPromptAcceptance(sessionID string, commandID string) (uint64, bool, err
 func loadPromptAcceptanceStateWith(connection Queryer, sessionID, commandID string) (CommandSubmissionState, error) {
 	var acceptedOrdinal uint64
 	var discarded bool
-	err := connection.QueryRow("SELECT accepted_ordinal, discarded FROM materialized_accepted_commands WHERE session_id=?1 AND command_id=?2", sessionID, commandID).Scan(&acceptedOrdinal, &discarded)
+	err := connection.QueryRow("SELECT accepted_ordinal, discarded FROM materialized_accepted_commands WHERE session_id=$1 AND command_id=$2", sessionID, commandID).Scan(&acceptedOrdinal, &discarded)
 	if err == nil {
 		if discarded {
 			return loadLegacyPromptAcceptanceStateWith(connection, sessionID, commandID, true)
@@ -791,9 +777,9 @@ func loadLegacyPromptAcceptanceStateWith(connection Queryer, sessionID, commandI
 		frontier = int64(fields.appliedEventOrdinal)
 	}
 	var ordinal uint64
-	err = connection.QueryRow(`SELECT accepted_ordinal FROM materialized_queued_prompts WHERE session_id=?1 AND command_id=?2 AND accepted_ordinal IS NOT NULL
-		UNION ALL SELECT json_extract(body, '$.accepted_ordinal') FROM session_turn_usage WHERE session_id=?1 AND command_id=?2 AND NOT ?5 AND completed_ordinal <= ?4 AND json_extract(body, '$.accepted_ordinal') IS NOT NULL AND json_extract(body, '$.accepted_ordinal') <= ?4
-		UNION ALL SELECT position FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?3 LIMIT 1`, sessionID, commandID, core.ClearContextQueuedItemPrefix+commandID, frontier, ignoreUsage).Scan(&ordinal)
+	err = connection.QueryRow(`SELECT accepted_ordinal FROM materialized_queued_prompts WHERE session_id=$1 AND command_id=$2 AND accepted_ordinal IS NOT NULL
+		UNION ALL SELECT (mj_json(body)->>'accepted_ordinal')::bigint FROM session_turn_usage WHERE session_id=$1 AND command_id=$2 AND NOT $5::boolean AND completed_ordinal <= $4 AND (mj_json(body)->>'accepted_ordinal')::bigint IS NOT NULL AND (mj_json(body)->>'accepted_ordinal')::bigint <= $4
+		UNION ALL SELECT position FROM materialized_transcript_items WHERE session_id=$1 AND stable_id=$3 LIMIT 1`, sessionID, commandID, core.ClearContextQueuedItemPrefix+commandID, frontier, ignoreUsage).Scan(&ordinal)
 	if err == nil {
 		return CommandSubmissionStateAccepted{Value: ordinal}, nil
 	}
@@ -801,9 +787,9 @@ func loadLegacyPromptAcceptanceStateWith(connection Queryer, sessionID, commandI
 		return nil, err
 	}
 	var delivered bool
-	err = connection.QueryRow(`SELECT EXISTS(SELECT 1 FROM materialized_queued_prompts WHERE session_id=?1 AND command_id=?2
-		UNION ALL SELECT 1 FROM session_turn_usage WHERE session_id=?1 AND command_id=?2 AND NOT ?7 AND completed_ordinal <= ?6
-		UNION ALL SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND (stable_id IN (?3, ?5) OR (stable_id = ?4 AND stable_id <> 'harness-turn:' || CAST(position AS TEXT))))`, sessionID, commandID, "user:"+commandID, core.HarnessTurnItemPrefix+commandID, core.ContextBoundaryPrefix+commandID, frontier, ignoreUsage).Scan(&delivered)
+	err = connection.QueryRow(`SELECT EXISTS(SELECT 1 FROM materialized_queued_prompts WHERE session_id=$1 AND command_id=$2
+		UNION ALL SELECT 1 FROM session_turn_usage WHERE session_id=$1 AND command_id=$2 AND NOT $7::boolean AND completed_ordinal <= $6
+		UNION ALL SELECT 1 FROM materialized_transcript_items WHERE session_id=$1 AND (stable_id IN ($3, $5) OR (stable_id = $4 AND stable_id <> 'harness-turn:' || CAST(position AS TEXT))))`, sessionID, commandID, "user:"+commandID, core.HarnessTurnItemPrefix+commandID, core.ContextBoundaryPrefix+commandID, frontier, ignoreUsage).Scan(&delivered)
 	if err != nil {
 		return nil, err
 	}
@@ -819,14 +805,14 @@ func legacyCommandEvidence(connection Queryer, sessionID, commandID string, comm
 	var queued, queuedKind, userBody, shellBody *string
 	var clear, hasConfigResult, hasLegacyTurn bool
 	err := connection.QueryRow(`SELECT
-  (SELECT content_json FROM materialized_queued_prompts WHERE session_id=?1 AND command_id=?2),
-  (SELECT kind_json FROM materialized_queued_prompts WHERE session_id=?1 AND command_id=?2),
-  (SELECT body_json FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?3),
-  EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id IN (?4,?5)),
-  (SELECT body_json FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?6),
-  EXISTS(SELECT 1 FROM api_config_results WHERE session_id=?1 AND command_id=?2),
-  EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?7 AND stable_id <> 'harness-turn:' || CAST(position AS TEXT))
-   OR EXISTS(SELECT 1 FROM session_turn_usage WHERE session_id=?1 AND command_id=?2 AND NOT ?8 AND completed_ordinal <= COALESCE((SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=?1), 9223372036854775807))`, sessionID, commandID, "user:"+commandID, core.ClearContextQueuedItemPrefix+commandID, core.ContextBoundaryPrefix+commandID, core.UserShellItemPrefix+commandID, core.HarnessTurnItemPrefix+commandID, ignoreUsage).Scan(&queued, &queuedKind, &userBody, &clear, &shellBody, &hasConfigResult, &hasLegacyTurn)
+  (SELECT content_json FROM materialized_queued_prompts WHERE session_id=$1 AND command_id=$2),
+  (SELECT kind_json FROM materialized_queued_prompts WHERE session_id=$1 AND command_id=$2),
+  (SELECT body_json FROM materialized_transcript_items WHERE session_id=$1 AND stable_id=$3),
+  EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=$1 AND stable_id IN ($4,$5)),
+  (SELECT body_json FROM materialized_transcript_items WHERE session_id=$1 AND stable_id=$6),
+  EXISTS(SELECT 1 FROM api_config_results WHERE session_id=$1 AND command_id=$2),
+  EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=$1 AND stable_id=$7 AND stable_id <> 'harness-turn:' || CAST(position AS TEXT))
+   OR EXISTS(SELECT 1 FROM session_turn_usage WHERE session_id=$1 AND command_id=$2 AND NOT $8::boolean AND completed_ordinal <= COALESCE((SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=$1), 9223372036854775807))`, sessionID, commandID, "user:"+commandID, core.ClearContextQueuedItemPrefix+commandID, core.ContextBoundaryPrefix+commandID, core.UserShellItemPrefix+commandID, core.HarnessTurnItemPrefix+commandID, ignoreUsage).Scan(&queued, &queuedKind, &userBody, &clear, &shellBody, &hasConfigResult, &hasLegacyTurn)
 	if err != nil {
 		return nil, err
 	}
@@ -952,7 +938,7 @@ func loadCommandAcceptanceStateWith(connection Queryer, sessionID, commandID str
 	var storedDigest string
 	var terminalOrdinal *uint64
 	var discarded bool
-	err := connection.QueryRow("SELECT accepted_ordinal, command_digest, terminal_ordinal, discarded FROM materialized_accepted_commands WHERE session_id=?1 AND command_id=?2", sessionID, commandID).Scan(&acceptedOrdinal, &storedDigest, &terminalOrdinal, &discarded)
+	err := connection.QueryRow("SELECT accepted_ordinal, command_digest, terminal_ordinal, discarded FROM materialized_accepted_commands WHERE session_id=$1 AND command_id=$2", sessionID, commandID).Scan(&acceptedOrdinal, &storedDigest, &terminalOrdinal, &discarded)
 	if err == nil {
 		if !discarded {
 			digest, err := core.RelayCommandIdentityDigest(command)
@@ -992,7 +978,7 @@ func loadCommandAcceptanceStateWith(connection Queryer, sessionID, commandID str
 		return CommandSubmissionStatePending{}, nil
 	}
 	var ordinal uint64
-	err = connection.QueryRow("SELECT position FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?2", sessionID, id).Scan(&ordinal)
+	err = connection.QueryRow("SELECT position FROM materialized_transcript_items WHERE session_id=$1 AND stable_id=$2", sessionID, id).Scan(&ordinal)
 	if err == nil {
 		return CommandSubmissionStateAccepted{Value: ordinal}, nil
 	}
@@ -1001,7 +987,7 @@ func loadCommandAcceptanceStateWith(connection Queryer, sessionID, commandID str
 	}
 	if clear {
 		var delivered bool
-		if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?2)", sessionID, core.ContextBoundaryPrefix+commandID).Scan(&delivered); err != nil {
+		if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=$1 AND stable_id=$2)", sessionID, core.ContextBoundaryPrefix+commandID).Scan(&delivered); err != nil {
 			return nil, err
 		}
 		if delivered {
@@ -1041,7 +1027,7 @@ func LoadMaterializedAgentItemThrough(sessionID string, through uint64) (*core.T
 func MaterializedAgentItemThrough(connection Queryer, sessionID string, through uint64) (*core.TranscriptItem, error) {
 	var historicalStart *uint64
 	err := connection.QueryRow(`SELECT turn_start_position FROM session_turn_usage
-             WHERE session_id = ?1 AND completed_ordinal = ?2`, sessionID, through).Scan(&historicalStart)
+             WHERE session_id = $1 AND completed_ordinal = $2`, sessionID, through).Scan(&historicalStart)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
@@ -1077,7 +1063,7 @@ func LoadMaterializedTranscriptItem(sessionID string, stableID string) (*core.Tr
 	item := &core.TranscriptItem{StableID: stableID}
 	var body string
 	err = connection.QueryRow(`SELECT position, latest_content_event_ordinal, created_at_ms, last_changed_at_ms, body_json
-         FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?2`, sessionID, stableID).
+         FROM materialized_transcript_items WHERE session_id=$1 AND stable_id=$2`, sessionID, stableID).
 		Scan(&item.Position, &item.LatestContentEventOrdinal, &item.CreatedAtMs, &item.LastChangedAtMs, &body)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -1098,7 +1084,7 @@ func MaterializedTranscriptItemExists(sessionID string, stableID string) (bool, 
 	}
 	defer connection.Close()
 	var exists bool
-	err = connection.QueryRow("SELECT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?2)",
+	err = connection.QueryRow("SELECT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=$1 AND stable_id=$2)",
 		sessionID, stableID).Scan(&exists)
 	return exists, err
 }
@@ -1145,7 +1131,7 @@ func readMaterializedTurnState(connection Queryer, sessionID string) (*Materiali
 	var started *int64
 	var active, last *string
 	err := connection.QueryRow(`SELECT execution_state, running_started_at_ms, active_turn_json, last_turn_outcome_json
-         FROM materialized_sessions WHERE session_id=?1`, sessionID).Scan(&execution, &started, &active, &last)
+         FROM materialized_sessions WHERE session_id=$1`, sessionID).Scan(&execution, &started, &active, &last)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -1172,7 +1158,7 @@ func readMaterializedTurnAndCommandResult(connection Queryer, sessionID string) 
 	var started *int64
 	var active, last, command *string
 	err := connection.QueryRow(`SELECT execution_state, running_started_at_ms, active_turn_json, last_turn_outcome_json, last_command_result_json
-         FROM materialized_sessions WHERE session_id=?1`, sessionID).Scan(&execution, &started, &active, &last, &command)
+         FROM materialized_sessions WHERE session_id=$1`, sessionID).Scan(&execution, &started, &active, &last, &command)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, nil
 	}
@@ -1285,24 +1271,21 @@ func loadMaterializedTurnSummaryFrom(path string, sessionID string, turnStartPos
 	var summary core.TurnSummary
 	if err := connection.QueryRow(`SELECT COUNT(*)
          FROM materialized_transcript_items
-         WHERE session_id = ?1
-           AND position <= ?3
+         WHERE session_id = $1
+           AND position <= $3
            AND (
-               stable_id GLOB ?2
-               OR json_extract(
-                   CASE
-                       WHEN stable_id GLOB 'user:*' OR stable_id GLOB 'user-*'
+               starts_with(stable_id, $2)
+               OR (mj_json(CASE
+                       WHEN stable_id LIKE 'user:%' OR stable_id LIKE 'user-%'
                        THEN body_json
                        ELSE '{}'
-                   END,
-                   '$.kind'
-               ) = 'user'
-           )`, sessionID, core.HarnessTurnItemPrefix+"*", turnStartPosition).Scan(&summary.TurnNumber); err != nil {
+                   END)->>'kind') = 'user'
+           )`, sessionID, core.HarnessTurnItemPrefix, turnStartPosition).Scan(&summary.TurnNumber); err != nil {
 		return core.TurnSummary{}, err
 	}
 	if err := connection.QueryRow(`SELECT COALESCE(MIN(created_at_ms), 0), COALESCE(MAX(last_changed_at_ms), 0)
          FROM materialized_transcript_items
-         WHERE session_id = ?1 AND position >= ?2 AND position <= ?3`,
+         WHERE session_id = $1 AND position >= $2 AND position <= $3`,
 		sessionID, turnStartPosition, turnCompletedPosition).Scan(&summary.TurnStartedAtMs, &summary.LastChangedAtMs); err != nil {
 		return core.TurnSummary{}, err
 	}
@@ -1311,7 +1294,7 @@ func loadMaterializedTurnSummaryFrom(path string, sessionID string, turnStartPos
 	}
 	if err := connection.QueryRow(`SELECT COUNT(*)
          FROM materialized_transcript_items
-         WHERE session_id = ?1 AND position >= ?2 AND position <= ?3
+         WHERE session_id = $1 AND position >= $2 AND position <= $3
            AND item_kind = 'tool'`, sessionID, turnStartPosition, turnCompletedPosition).Scan(&summary.ToolCalls); err != nil {
 		return core.TurnSummary{}, err
 	}
@@ -1334,7 +1317,7 @@ func hydrateTerminalOutputs(connection Queryer, sessionID string, items []*core.
 	if len(idSet) == 0 {
 		return nil
 	}
-	statement, err := connection.Prepare("SELECT body_json FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?2")
+	statement, err := connection.Prepare("SELECT body_json FROM materialized_transcript_items WHERE session_id=$1 AND stable_id=$2")
 	if err != nil {
 		return err
 	}
@@ -1375,9 +1358,9 @@ func applyTerminalOutputs(items []*core.TranscriptItem, outputs *core.TerminalOu
 	}
 }
 
-const filteredTranscriptMatch = `session_id = ?1 AND update_ordinal > ?2
-    AND (json_array_length(?4) = 0 OR item_kind IN (SELECT value FROM json_each(?4)))
-    AND (?5 = 0 OR (settled = 1 AND (?6 IS NULL OR update_ordinal < ?6)))`
+const filteredTranscriptMatch = `session_id = $1 AND update_ordinal > $2
+    AND ($4::text = '[]' OR item_kind IN (SELECT jsonb_array_elements_text(mj_json($4))))
+    AND ($5::bigint = 0 OR (settled = 1 AND ($6::bigint IS NULL OR update_ordinal < $6)))`
 
 func filteredTranscriptPageSQL() string {
 	return `SELECT stable_id, position, latest_content_event_ordinal, created_at_ms,
@@ -1388,7 +1371,7 @@ func filteredTranscriptPageSQL() string {
                SELECT MAX(update_ordinal) FROM (
                    SELECT update_ordinal FROM materialized_transcript_items
                    WHERE ` + filteredTranscriptMatch + `
-                   ORDER BY update_ordinal, position, stable_id LIMIT ?3
+                   ORDER BY update_ordinal, position, stable_id LIMIT $3
                )
            )
          ORDER BY update_ordinal, position, stable_id`
@@ -1423,7 +1406,7 @@ func loadMaterializedTranscriptFilteredFrom(path string, sessionID string, after
 	var openAgentSeq *uint64
 	if finishedOnly {
 		if err := connection.QueryRow(`SELECT MIN(update_ordinal) FROM materialized_transcript_items
-             WHERE session_id = ?1 AND update_ordinal > ?2 AND item_kind = 'agent' AND settled = 0`,
+             WHERE session_id = $1 AND update_ordinal > $2 AND item_kind = 'agent' AND settled = 0`,
 			sessionID, afterSeq).Scan(&openAgentSeq); err != nil {
 			return nil, err
 		}
@@ -1447,7 +1430,7 @@ func loadMaterializedTranscriptFilteredFrom(path string, sessionID string, after
 	})
 	var latestSeq uint64
 	if err := connection.QueryRow(`SELECT COALESCE(MAX(update_ordinal), 0)
-         FROM materialized_transcript_items WHERE session_id = ?1`, sessionID).Scan(&latestSeq); err != nil {
+         FROM materialized_transcript_items WHERE session_id = $1`, sessionID).Scan(&latestSeq); err != nil {
 		return nil, err
 	}
 	lastSeq := afterSeq
@@ -1456,7 +1439,7 @@ func loadMaterializedTranscriptFilteredFrom(path string, sessionID string, after
 	}
 	var more bool
 	if err := connection.QueryRow(`SELECT EXISTS(SELECT 1 FROM materialized_transcript_items
-                  WHERE `+filteredTranscriptMatch+`)`,
+                  WHERE `+filteredTranscriptMatch+` AND $3::bigint IS NULL)`,
 		sessionID, lastSeq, nil, string(roleKindsJSON), finished, openAgentSeq).Scan(&more); err != nil {
 		return nil, err
 	}
@@ -1511,7 +1494,7 @@ func SpillAndTrimSettledToolsThrough(sessionID string, frontierOrdinal uint64) (
 }
 
 func SpillAndTrimSettledToolsThroughFrom(path string, sessionID string, frontierOrdinal uint64) ([]SpilledToolBody, error) {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return nil, err
 	}
@@ -1568,7 +1551,7 @@ func CompactMaterializedTranscriptAllThrough(sessionID string, eventFrontier uin
 
 // compactMaterializedTranscriptIn is test-only in Rust.
 func compactMaterializedTranscriptIn(path string, sessionID string, eventFrontier uint64) (core.TranscriptRetention, error) {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return core.TranscriptRetention{}, err
 	}
@@ -1582,7 +1565,7 @@ func compactMaterializedTranscriptIn(path string, sessionID string, eventFrontie
 
 // compactMaterializedTranscriptAllIn is test-only in Rust.
 func compactMaterializedTranscriptAllIn(path string, sessionID string, eventFrontier uint64, batchSize int) (core.TranscriptRetention, error) {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return core.TranscriptRetention{}, err
 	}
@@ -1657,9 +1640,9 @@ func NextToolDetailBackfillSession(after string) (string, uint64, bool, error) {
 	var sessionID string
 	var frontier uint64
 	err = connection.QueryRow(`SELECT session_id, applied_event_ordinal FROM materialized_sessions AS s
-         WHERE session_id > ?1 AND EXISTS (
+         WHERE session_id > $1 AND EXISTS (
              SELECT 1 FROM materialized_transcript_items AS i
-             WHERE i.session_id = s.session_id AND `+spillableTools+` AND length(body_json) > ?2
+             WHERE i.session_id = s.session_id AND `+spillableTools+` AND octet_length(body_json) > $2::bigint
          )
          ORDER BY session_id LIMIT 1`, after, retentionBodyFloorBytes).Scan(&sessionID, &frontier)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1684,7 +1667,7 @@ func BackfillToolDetailsBatch(sessionID string, frontier uint64, after *ToolDeta
 func spillToolDetailBatch(connection *Connection, dataDir string, sessionID string, expectedGeneration *uint64, frontier uint64, after *ToolDetailCursor, batchSize int) (spilledToolBatch, error) {
 	// Hold the SQLite write reservation across selection and append even when
 	// working against an explicit database without the daemon's writer queue.
-	transaction, err := connection.BeginWith(TransactionImmediate)
+	transaction, err := connection.Begin()
 	if err != nil {
 		return spilledToolBatch{}, err
 	}
@@ -1696,7 +1679,7 @@ func spillToolDetailBatch(connection *Connection, dataDir string, sessionID stri
 	}
 	var unsettledTool bool
 	if err := transaction.QueryRow(`SELECT EXISTS(SELECT 1 FROM materialized_transcript_items
-         WHERE session_id = ?1 AND settled = 0 AND item_kind = 'tool')`, sessionID).Scan(&unsettledTool); err != nil {
+         WHERE session_id = $1 AND settled = 0 AND item_kind = 'tool')`, sessionID).Scan(&unsettledTool); err != nil {
 		return spilledToolBatch{}, err
 	}
 	// A still-open fallback terminal tool (`tool:hel-terminal:...`) may yet be
@@ -1705,7 +1688,7 @@ func spillToolDetailBatch(connection *Connection, dataDir string, sessionID stri
 	if unsettledTool {
 		var fallbackOpen bool
 		if err := transaction.QueryRow(`SELECT EXISTS(SELECT 1 FROM materialized_transcript_items
-             WHERE session_id = ?1 AND settled = 0 AND item_kind = 'tool'
+             WHERE session_id = $1 AND settled = 0 AND item_kind = 'tool'
                AND stable_id LIKE 'tool:hel-terminal:%')`, sessionID).Scan(&fallbackOpen); err != nil {
 			return spilledToolBatch{}, err
 		}
@@ -1726,10 +1709,10 @@ func spillToolDetailBatch(connection *Connection, dataDir string, sessionID stri
 		rows, err := transaction.Query(`SELECT stable_id, position, latest_content_event_ordinal, created_at_ms,
                     last_changed_at_ms, body_json
              FROM materialized_transcript_items
-             WHERE session_id = ?1 AND position <= ?2 AND update_ordinal <= ?2
-               AND `+spillableTools+` AND length(body_json) > ?3 AND (?4 = 0 OR item_kind = 'tool')
-               AND (position, stable_id) > (?5, ?6)
-             ORDER BY position, stable_id LIMIT ?7`,
+             WHERE session_id = $1 AND position <= $2 AND update_ordinal <= $2
+               AND `+spillableTools+` AND octet_length(body_json) > $3::bigint AND ($4::bigint = 0 OR item_kind = 'tool')
+               AND (position, stable_id) > ($5, $6)
+             ORDER BY position, stable_id LIMIT $7`,
 			sessionID, frontier, retentionBodyFloorBytes, unsettledTool, afterPosition, afterID, int64(batchSize+1))
 		if err != nil {
 			return err
@@ -1793,9 +1776,9 @@ func spillToolDetailBatch(connection *Connection, dataDir string, sessionID stri
 			break
 		}
 		frame := frames[i]
-		changed, err := changedRows(transaction.Exec(`UPDATE materialized_transcript_items SET body_json = ?1, detail_offset = ?2, detail_len = ?3
-             WHERE session_id = ?4 AND stable_id = ?5 AND last_changed_at_ms = ?6
-               AND latest_content_event_ordinal IS ?7`,
+		changed, err := changedRows(transaction.Exec(`UPDATE materialized_transcript_items SET body_json = $1, detail_offset = $2, detail_len = $3
+             WHERE session_id = $4 AND stable_id = $5 AND last_changed_at_ms = $6
+               AND latest_content_event_ordinal IS NOT DISTINCT FROM $7`,
 			spill.compacted, frame.Offset, frame.Len, sessionID, spill.item.StableID,
 			spill.item.LastChangedAtMs, spill.item.LatestContentEventOrdinal))
 		if err != nil {
@@ -1834,7 +1817,7 @@ func LoadToolCallDetailIn(connection Queryer, dataDir, sessionID, stableID strin
 	var offset *uint64
 	var length *uint32
 	err := connection.QueryRow(`SELECT body_json, detail_offset, detail_len FROM materialized_transcript_items
-             WHERE session_id = ?1 AND stable_id = ?2`, sessionID, stableID).Scan(&summaryJSON, &offset, &length)
+             WHERE session_id = $1 AND stable_id = $2`, sessionID, stableID).Scan(&summaryJSON, &offset, &length)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -1888,7 +1871,7 @@ func hydrateFullToolTerminalOutputs(connection Queryer, dataDir string, sessionI
 		return nil, nil
 	}
 	statement, err := connection.Prepare(`SELECT body_json, detail_offset, detail_len FROM materialized_transcript_items
-         WHERE session_id = ?1 AND stable_id = ?2`)
+         WHERE session_id = $1 AND stable_id = $2`)
 	if err != nil {
 		return nil, err
 	}
@@ -1947,8 +1930,8 @@ func ReadStoredToolDetailFrom(path string, sessionID string, item *core.Transcri
 	var offset uint64
 	var length uint32
 	err = connection.QueryRow(`SELECT detail_offset, detail_len FROM materialized_transcript_items
-         WHERE session_id = ?1 AND stable_id = ?2 AND last_changed_at_ms = ?3
-           AND latest_content_event_ordinal IS ?4 AND detail_offset IS NOT NULL`,
+         WHERE session_id = $1 AND stable_id = $2 AND last_changed_at_ms = $3
+           AND latest_content_event_ordinal IS NOT DISTINCT FROM $4 AND detail_offset IS NOT NULL`,
 		sessionID, item.StableID, item.LastChangedAtMs, item.LatestContentEventOrdinal).Scan(&offset, &length)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -1959,20 +1942,20 @@ func ReadStoredToolDetailFrom(path string, sessionID string, item *core.Transcri
 	return ReadToolDetail(dataDirFrom(path), sessionID, item.StableID, offset, length)
 }
 
-const actorUnsettledItemsSQL = `SELECT position FROM materialized_transcript_items INDEXED BY materialized_transcript_unsettled
-     WHERE session_id = ?1 AND position < ?2 AND settled = 0`
+const actorUnsettledItemsSQL = `SELECT position FROM materialized_transcript_items
+     WHERE session_id = $1 AND position < $2 AND settled = 0`
 
 func actorUnsettledTurnsSQL() string {
 	turnStart := turnStartSQL()
 	return `WITH unsettled AS (` + actorUnsettledItemsSQL + `)
          SELECT COALESCE((
                     SELECT MAX(position) FROM materialized_transcript_items
-                    WHERE session_id = ?1 AND position <= u.position AND ` + turnStart + `
+                    WHERE session_id = $1 AND position <= u.position AND ` + turnStart + `
                 ), 0),
                 COALESCE((
                     SELECT MIN(position) FROM materialized_transcript_items
-                    WHERE session_id = ?1 AND position > u.position AND ` + turnStart + `
-                ), ?2)
+                    WHERE session_id = $1 AND position > u.position AND ` + turnStart + `
+                ), $2)
          FROM unsettled u`
 }
 
@@ -2057,8 +2040,8 @@ func loadMaterializedActorProjectionWithGenerationFrom(path string, sessionID st
 		return nil, nil, 0, err
 	}
 	var desired uint64
-	err = connection.QueryRow(`SELECT position FROM materialized_transcript_items WHERE session_id=?1
-         ORDER BY position DESC, stable_id DESC LIMIT 1 OFFSET ?2`, sessionID, ProjectionTailItems-1).Scan(&desired)
+	err = connection.QueryRow(`SELECT position FROM materialized_transcript_items WHERE session_id=$1
+         ORDER BY position DESC, stable_id DESC LIMIT 1 OFFSET $2`, sessionID, ProjectionTailItems-1).Scan(&desired)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, 0, err
 	}
@@ -2070,7 +2053,7 @@ func loadMaterializedActorProjectionWithGenerationFrom(path string, sessionID st
 	}
 	var start uint64
 	if err := connection.QueryRow(fmt.Sprintf(`SELECT COALESCE(MAX(position),0) FROM materialized_transcript_items
-             WHERE session_id=?1 AND position<=?2 AND %s`, turnStartSQL()), sessionID, boundary).Scan(&start); err != nil {
+             WHERE session_id=$1 AND position<=$2 AND %s`, turnStartSQL()), sessionID, boundary).Scan(&start); err != nil {
 		return nil, nil, 0, err
 	}
 	// Find old unsettled turns, then read only their distinct ranges.
@@ -2124,7 +2107,7 @@ func loadMaterializedActorProjectionWithGenerationFrom(path string, sessionID st
 	}
 	transcriptItems = append(transcriptItems, tail...)
 	var total int
-	if err := connection.QueryRow("SELECT COUNT(*) FROM materialized_transcript_items WHERE session_id=?1", sessionID).Scan(&total); err != nil {
+	if err := connection.QueryRow("SELECT COUNT(*) FROM materialized_transcript_items WHERE session_id=$1", sessionID).Scan(&total); err != nil {
 		return nil, nil, 0, err
 	}
 	window := &core.ProjectionWindow{
@@ -2185,15 +2168,11 @@ func readTranscriptRange(connection Queryer, sessionID string, start uint64, bef
 	if before != nil {
 		position, stableID = before.Position, before.StableID
 	}
-	rowLimit := int64(-1)
-	if limit != nil {
-		rowLimit = int64(*limit)
-	}
 	items, err := queryStoredTranscriptItems(connection, sessionID, `SELECT stable_id, position, latest_content_event_ordinal, created_at_ms,
                 last_changed_at_ms, body_json FROM materialized_transcript_items
-         WHERE session_id=?1 AND position>=?2
-           AND (position,stable_id)<(?3,?4)
-         ORDER BY position DESC, stable_id DESC LIMIT ?5`, sessionID, start, position, stableID, rowLimit)
+         WHERE session_id=$1 AND position>=$2
+           AND (position,stable_id)<($3,$4)
+         ORDER BY position DESC, stable_id DESC LIMIT $5`, sessionID, start, position, stableID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -2240,7 +2219,7 @@ func loadProjectionReferencesFrom(path string, projection *core.MaterializedSess
 	}
 	return queryStoredTranscriptItems(connection, projection.SessionID, `SELECT stable_id, position, latest_content_event_ordinal, created_at_ms,
                 last_changed_at_ms, body_json FROM materialized_transcript_items
-         WHERE session_id=?1 AND stable_id IN (SELECT value FROM json_each(?2))
+         WHERE session_id=$1 AND stable_id IN (SELECT jsonb_array_elements_text(mj_json($2)))
          ORDER BY position,stable_id`, projection.SessionID, string(encoded))
 }
 
@@ -2276,7 +2255,7 @@ func loadMaterializedProjectionTailFrom(path string, sessionID string, transcrip
 		return nil, nil, err
 	}
 	var totalItems int
-	if err := connection.QueryRow("SELECT COUNT(*) FROM materialized_transcript_items WHERE session_id = ?1", sessionID).Scan(&totalItems); err != nil {
+	if err := connection.QueryRow("SELECT COUNT(*) FROM materialized_transcript_items WHERE session_id = $1", sessionID).Scan(&totalItems); err != nil {
 		return nil, nil, err
 	}
 	window := &core.ProjectionWindow{OmittedItems: max(totalItems-len(transcriptItems), 0)}
@@ -2317,7 +2296,7 @@ func materializedEventFrontierFrom(path string, sessionID string) (uint64, strin
 	var ordinal uint64
 	var digest string
 	err = connection.QueryRow(`SELECT applied_event_ordinal, applied_event_digest
-             FROM materialized_sessions WHERE session_id = ?1`, sessionID).Scan(&ordinal, &digest)
+             FROM materialized_sessions WHERE session_id = $1`, sessionID).Scan(&ordinal, &digest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, "", false, nil
 	}
@@ -2340,12 +2319,12 @@ func ReplaceMaterializedQueuedPrompts(sessionID string, queuedPrompts []core.Mat
 }
 
 func replaceMaterializedQueuedPromptsIn(path string, sessionID string, queuedPrompts []core.MaterializedQueuedPrompt) error {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return err
 	}
 	defer connection.Close()
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return err
 	}
@@ -2551,17 +2530,14 @@ func LoadMaterializedRecentTurnsFrom(path string, sessionID string, turns int) (
 		var stableID string
 		err := connection.QueryRow(`SELECT position, stable_id
                  FROM materialized_transcript_items
-                 WHERE session_id = ?1
-                   AND json_extract(
-                       CASE
-                           WHEN stable_id GLOB 'user:*' OR stable_id GLOB 'user-*'
+                 WHERE session_id = $1
+                   AND (mj_json(CASE
+                           WHEN stable_id LIKE 'user:%' OR stable_id LIKE 'user-%'
                            THEN body_json
                            ELSE '{}'
-                       END,
-                       '$.kind'
-                   ) = 'user'
+                       END)->>'kind') = 'user'
                  ORDER BY position DESC, stable_id DESC
-                 LIMIT 1 OFFSET ?2`, sessionID, int64(turns-1)).Scan(&position, &stableID)
+                 LIMIT 1 OFFSET $2`, sessionID, int64(turns-1)).Scan(&position, &stableID)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 		case err != nil:
@@ -2572,8 +2548,8 @@ func LoadMaterializedRecentTurnsFrom(path string, sessionID string, turns int) (
 			var count int
 			if err := connection.QueryRow(`SELECT COUNT(*)
              FROM materialized_transcript_items
-             WHERE session_id = ?1
-               AND (position > ?2 OR (position = ?2 AND stable_id >= ?3))`,
+             WHERE session_id = $1
+               AND (position > $2 OR (position = $2 AND stable_id >= $3))`,
 				sessionID, int64(position), stableID).Scan(&count); err != nil {
 				return nil, err
 			}
@@ -2627,7 +2603,7 @@ func readMaterializedSessionFields(connection Queryer, sessionID string) (*mater
 	err := connection.QueryRow(`SELECT applied_event_ordinal, applied_event_digest, last_activity_at_ms, last_agent_text_at_ms,
                     execution_state, running_started_at_ms, session_title, configuration_json,
                     pending_elicitations_json, active_turn_json, last_turn_outcome_json, last_command_result_json
-             FROM materialized_sessions WHERE session_id = ?1`, sessionID).
+             FROM materialized_sessions WHERE session_id = $1`, sessionID).
 		Scan(&fields.appliedEventOrdinal, &fields.appliedEventDigest, &fields.lastActivityAtMs, &fields.lastAgentTextAtMs, &execution,
 			&runningStartedAtMs, &fields.sessionTitle, &configurationJSON, &pendingElicitationsJSON,
 			&activeTurnJSON, &lastTurnOutcomeJSON, &lastCommandResultJSON)
@@ -2672,15 +2648,15 @@ func readMaterializedTranscript(connection Queryer, sessionID string, limit *int
 		return queryStoredTranscriptItems(connection, sessionID, `SELECT stable_id, position, latest_content_event_ordinal, created_at_ms,
                     last_changed_at_ms, body_json
              FROM materialized_transcript_items
-             WHERE session_id = ?1
+             WHERE session_id = $1
              ORDER BY position, stable_id`, sessionID)
 	}
 	items, err := queryStoredTranscriptItems(connection, sessionID, `SELECT stable_id, position, latest_content_event_ordinal, created_at_ms,
                     last_changed_at_ms, body_json
              FROM materialized_transcript_items
-             WHERE session_id = ?1
+             WHERE session_id = $1
              ORDER BY position DESC, stable_id DESC
-             LIMIT ?2`, sessionID, int64(*limit))
+             LIMIT $2`, sessionID, int64(*limit))
 	if err != nil {
 		return nil, err
 	}
@@ -2731,7 +2707,7 @@ func LoadMaterializedTranscriptTailFrom(path string, sessionID string, from uint
 	}
 	defer done()
 	tail := &MaterializedTranscriptTail{}
-	err = connection.QueryRow("SELECT session_title FROM materialized_sessions WHERE session_id = ?1", sessionID).Scan(&tail.SessionTitle)
+	err = connection.QueryRow("SELECT session_title FROM materialized_sessions WHERE session_id = $1", sessionID).Scan(&tail.SessionTitle)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -2739,9 +2715,9 @@ func LoadMaterializedTranscriptTailFrom(path string, sessionID string, from uint
 		return nil, err
 	}
 	rows, err := connection.Query(`SELECT stable_id, position, latest_content_event_ordinal, last_changed_at_ms,
-                typeof(detail_offset) <> 'null'
+                detail_offset IS NOT NULL
          FROM materialized_transcript_items
-         WHERE session_id = ?1
+         WHERE session_id = $1
          ORDER BY position, stable_id`, sessionID)
 	if err != nil {
 		return nil, err
@@ -2763,7 +2739,7 @@ func LoadMaterializedTranscriptTailFrom(path string, sessionID string, from uint
 	tail.Items, err = queryStoredTranscriptItems(connection, sessionID, `SELECT stable_id, position, latest_content_event_ordinal, created_at_ms,
                 last_changed_at_ms, body_json
          FROM materialized_transcript_items
-         WHERE session_id = ?1 AND position >= ?2
+         WHERE session_id = $1 AND position >= $2
          ORDER BY position, stable_id`, sessionID, from)
 	if err != nil {
 		return nil, err
@@ -2773,13 +2749,13 @@ func LoadMaterializedTranscriptTailFrom(path string, sessionID string, from uint
 
 func readMaterializedQueuedCommandIDs(connection Queryer, sessionID string) ([]string, error) {
 	return committedStrings(connection,
-		"SELECT command_id FROM materialized_queued_prompts WHERE session_id = ?1 ORDER BY ordinal", sessionID)
+		"SELECT command_id FROM materialized_queued_prompts WHERE session_id = $1 ORDER BY ordinal", sessionID)
 }
 
 func readMaterializedQueuedPrompts(connection Queryer, sessionID string) ([]core.MaterializedQueuedPrompt, error) {
 	rows, err := connection.Query(`SELECT command_id, kind_json, content_json, queued_at_ms, accepted_ordinal
          FROM materialized_queued_prompts
-         WHERE session_id = ?1
+         WHERE session_id = $1
          ORDER BY ordinal`, sessionID)
 	if err != nil {
 		return nil, err
@@ -2849,7 +2825,7 @@ func SaveRestoredMaterializedSession(materialized *core.MaterializedSession, pre
 		cut = &built
 	}
 	_, err := submitDatabaseWrite("save restored projection with mirror mail", func(connection *Connection) (unitResult, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return unitResult{}, err
 		}
@@ -2862,7 +2838,7 @@ func SaveRestoredMaterializedSession(materialized *core.MaterializedSession, pre
 			return unitResult{}, fmt.Errorf("unknown session %s", materializedCopy.SessionID)
 		}
 		// The replacement must fence generation zero even without a prior row.
-		if _, err := tx.Exec("INSERT INTO materialized_sessions(session_id,projection_generation) VALUES (?1,0) ON CONFLICT(session_id) DO NOTHING", materializedCopy.SessionID); err != nil {
+		if _, err := tx.Exec("INSERT INTO materialized_sessions(session_id,projection_generation) VALUES ($1,0) ON CONFLICT(session_id) DO NOTHING", materializedCopy.SessionID); err != nil {
 			return unitResult{}, err
 		}
 		var mirrorCutOrdinal *uint64
@@ -2897,7 +2873,7 @@ func saveMoveMaterializedSessionWith(connection *Connection, materialized *core.
 	if err := materialized.Validate(); err != nil {
 		return err
 	}
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return err
 	}
@@ -2929,12 +2905,12 @@ func repairMaterializedSessionIfCurrentTo(path string, materialized *core.Materi
 	if err := materialized.Validate(); err != nil {
 		return false, err
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return false, err
 	}
 	defer connection.Close()
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return false, err
 	}
@@ -2943,7 +2919,7 @@ func repairMaterializedSessionIfCurrentTo(path string, materialized *core.Materi
 		return false, err
 	}
 	currentOrdinal, currentDigest := uint64(0), core.RelayEventGenesisDigest
-	err = tx.QueryRow("SELECT applied_event_ordinal, applied_event_digest FROM materialized_sessions WHERE session_id=?1",
+	err = tx.QueryRow("SELECT applied_event_ordinal, applied_event_digest FROM materialized_sessions WHERE session_id=$1",
 		materialized.SessionID).Scan(&currentOrdinal, &currentDigest)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
@@ -2981,12 +2957,12 @@ func SaveMaterializedSessionTo(path string, materialized *core.MaterializedSessi
 	if err := materialized.Validate(); err != nil {
 		return err
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return err
 	}
 	defer connection.Close()
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return err
 	}
@@ -3015,12 +2991,12 @@ func InstallLiveSessionBaseline(materialized *core.MaterializedSession, baseline
 }
 
 func installLiveSessionBaselineTo(path string, materialized *core.MaterializedSession, baseline *core.LiveSessionBaseline, expectedGeneration uint64) (bool, error) {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return false, err
 	}
 	defer connection.Close()
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return false, err
 	}
@@ -3066,7 +3042,7 @@ func installLiveSessionBaselineWith(tx *Transaction, materialized *core.Material
 		return false, fmt.Errorf("unknown session %s", materialized.SessionID)
 	}
 	var frontier uint64
-	err = tx.QueryRow("SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=?1", materialized.SessionID).Scan(&frontier)
+	err = tx.QueryRow("SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=$1", materialized.SessionID).Scan(&frontier)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
@@ -3078,7 +3054,7 @@ func installLiveSessionBaselineWith(tx *Transaction, materialized *core.Material
 		return false, err
 	}
 	if staged := baseline.NativeAgentReplay; staged != nil {
-		if _, err := tx.Exec("INSERT OR IGNORE INTO native_agent_replay(owner) VALUES (?1)", materialized.SessionID); err != nil {
+		if _, err := tx.Exec("INSERT INTO native_agent_replay(owner) VALUES ($1) ON CONFLICT DO NOTHING", materialized.SessionID); err != nil {
 			return false, err
 		}
 		if err := seedAdoptedNativeAgents(tx, materialized.SessionID, *staged, &cursor, 1); err != nil {
@@ -3092,7 +3068,7 @@ func installLiveSessionBaselineWith(tx *Transaction, materialized *core.Material
 		if pin.PinID == "" || !core.IsSubagentFinishedKey(pin.EventKey) {
 			continue
 		}
-		if _, err := tx.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms,pin_id) VALUES (?1,?2,?3,0,?4)
+		if _, err := tx.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms,pin_id) VALUES ($1,$2,$3,0,$4)
  ON CONFLICT(session_id,event_key) DO UPDATE SET pin_id=excluded.pin_id, accepted_ordinal=COALESCE(mailbox_delivery_state.accepted_ordinal,excluded.accepted_ordinal)`, materialized.SessionID, pin.EventKey, baseline.State.LatestOrdinal, pin.PinID); err != nil {
 			return false, err
 		}
@@ -3107,7 +3083,7 @@ func installLiveSessionBaselineWith(tx *Transaction, materialized *core.Material
 		return false, err
 	}
 	if _, err := tx.Exec(`INSERT INTO session_steering(session_id, through_ordinal, through_digest, steering_json)
-         VALUES (?1, ?2, ?3, ?4)
+         VALUES ($1, $2, $3, $4)
          ON CONFLICT(session_id) DO UPDATE SET
              through_ordinal = excluded.through_ordinal,
              through_digest = excluded.through_digest,
@@ -3239,7 +3215,7 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 		}
 		switch delivery := delivery.(type) {
 		case core.MaterializedMailboxDeliveryEventAccepted:
-			if _, err := p.transaction.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,sender_session_id,from_parent,accepted_ordinal,updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,event_key) DO UPDATE SET sender_session_id=COALESCE(mailbox_delivery_state.sender_session_id,excluded.sender_session_id), from_parent=MAX(mailbox_delivery_state.from_parent,excluded.from_parent), accepted_ordinal=COALESCE(mailbox_delivery_state.accepted_ordinal,excluded.accepted_ordinal), updated_at_ms=excluded.updated_at_ms",
+			if _, err := p.transaction.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,sender_session_id,from_parent,accepted_ordinal,updated_at_ms) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(session_id,event_key) DO UPDATE SET sender_session_id=COALESCE(mailbox_delivery_state.sender_session_id,excluded.sender_session_id), from_parent=GREATEST(mailbox_delivery_state.from_parent,excluded.from_parent), accepted_ordinal=COALESCE(mailbox_delivery_state.accepted_ordinal,excluded.accepted_ordinal), updated_at_ms=excluded.updated_at_ms",
 				sessionID, delivery.EventKey, delivery.SenderSessionID, delivery.FromParent, int64(delivery.Ordinal), now); err != nil {
 				return 0, err
 			}
@@ -3248,14 +3224,14 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 			}
 		case core.MaterializedMailboxDeliveryEventClaimedByCommand:
 			for _, key := range delivery.EventKeys {
-				if _, err := p.transaction.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,carrier_command_id,claimed_ordinal,updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,event_key) DO UPDATE SET delivery_path=excluded.delivery_path, carrier_command_id=excluded.carrier_command_id, claimed_ordinal=excluded.claimed_ordinal, discarded_reason=NULL, updated_at_ms=excluded.updated_at_ms",
+				if _, err := p.transaction.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,carrier_command_id,claimed_ordinal,updated_at_ms) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(session_id,event_key) DO UPDATE SET delivery_path=excluded.delivery_path, carrier_command_id=excluded.carrier_command_id, claimed_ordinal=excluded.claimed_ordinal, discarded_reason=NULL, updated_at_ms=excluded.updated_at_ms",
 					sessionID, key, mailboxPath(delivery.Path), delivery.CarrierCommandID, int64(delivery.Ordinal), now); err != nil {
 					return 0, err
 				}
 			}
 		case core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged:
 			for _, key := range delivery.EventKeys {
-				if _, err := p.transaction.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,explicitly_acknowledged,claimed_ordinal,updated_at_ms) VALUES (?1,?2,?3,1,?4,?5) ON CONFLICT(session_id,event_key) DO UPDATE SET delivery_path=excluded.delivery_path, explicitly_acknowledged=1, claimed_ordinal=excluded.claimed_ordinal, discarded_reason=NULL, updated_at_ms=excluded.updated_at_ms",
+				if _, err := p.transaction.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,explicitly_acknowledged,claimed_ordinal,updated_at_ms) VALUES ($1,$2,$3,1,$4,$5) ON CONFLICT(session_id,event_key) DO UPDATE SET delivery_path=excluded.delivery_path, explicitly_acknowledged=1, claimed_ordinal=excluded.claimed_ordinal, discarded_reason=NULL, updated_at_ms=excluded.updated_at_ms",
 					sessionID, key, mailboxPath(delivery.Path), int64(delivery.Ordinal), now); err != nil {
 					return 0, err
 				}
@@ -3266,7 +3242,7 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 		if pin.PinID == "" || !core.IsSubagentFinishedKey(pin.EventKey) {
 			continue
 		}
-		if _, err := p.transaction.Exec("UPDATE mailbox_delivery_state SET pin_id=?3 WHERE session_id=?1 AND event_key=?2", sessionID, pin.EventKey, pin.PinID); err != nil {
+		if _, err := p.transaction.Exec("UPDATE mailbox_delivery_state SET pin_id=$3 WHERE session_id=$1 AND event_key=$2", sessionID, pin.EventKey, pin.PinID); err != nil {
 			return 0, err
 		}
 	}
@@ -3441,8 +3417,8 @@ func (p *ProjectionPage) ApplySteering(transition core.SteeringEvent) {
 // its relay page. A checkpoint can retire the actor immediately after this
 // commit.
 func (p *ProjectionPage) SetResolvedTitle(title *string) error {
-	_, err := p.transaction.Exec(`UPDATE sessions SET acp_session_title = ?2
-             WHERE session_id = ?1 AND acp_session_title IS NOT ?2`,
+	_, err := p.transaction.Exec(`UPDATE sessions SET acp_session_title = $2
+             WHERE session_id = $1 AND acp_session_title IS DISTINCT FROM $2`,
 		p.sessionID, title)
 	return err
 }
@@ -3459,13 +3435,13 @@ func (p *ProjectionPage) Flush() error {
 	if p.pending.Execution != nil {
 		state, startedAtMs := materializedExecutionColumns(*p.pending.Execution)
 		if _, err := tx.Exec(`UPDATE materialized_sessions
-                 SET execution_state = ?2, running_started_at_ms = ?3
-                 WHERE session_id = ?1`, sessionID, state, startedAtMs); err != nil {
+                 SET execution_state = $2, running_started_at_ms = $3
+                 WHERE session_id = $1`, sessionID, state, startedAtMs); err != nil {
 			return err
 		}
 	}
 	if p.pending.SessionTitle != nil {
-		if _, err := tx.Exec("UPDATE materialized_sessions SET session_title = ?2 WHERE session_id = ?1", sessionID, *p.pending.SessionTitle); err != nil {
+		if _, err := tx.Exec("UPDATE materialized_sessions SET session_title = $2 WHERE session_id = $1", sessionID, *p.pending.SessionTitle); err != nil {
 			return err
 		}
 	}
@@ -3474,7 +3450,7 @@ func (p *ProjectionPage) Flush() error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec("UPDATE materialized_sessions SET configuration_json = ?2 WHERE session_id = ?1", sessionID, string(configuration)); err != nil {
+		if _, err := tx.Exec("UPDATE materialized_sessions SET configuration_json = $2 WHERE session_id = $1", sessionID, string(configuration)); err != nil {
 			return err
 		}
 	}
@@ -3487,7 +3463,7 @@ func (p *ProjectionPage) Flush() error {
 			// updates are coalesced to one write.
 			if pending.removeBeforeUpsert {
 				if _, err := tx.Exec(`DELETE FROM materialized_transcript_items
-                             WHERE session_id = ?1 AND stable_id = ?2`, sessionID, change.Item.StableID); err != nil {
+                             WHERE session_id = $1 AND stable_id = $2`, sessionID, change.Item.StableID); err != nil {
 					return err
 				}
 			}
@@ -3497,7 +3473,7 @@ func (p *ProjectionPage) Flush() error {
 			}
 		case core.TranscriptMutationRemove:
 			if _, err := tx.Exec(`DELETE FROM materialized_transcript_items
-                         WHERE session_id = ?1 AND stable_id = ?2`, sessionID, change.StableID); err != nil {
+                         WHERE session_id = $1 AND stable_id = $2`, sessionID, change.StableID); err != nil {
 				return err
 			}
 		}
@@ -3515,7 +3491,7 @@ func (p *ProjectionPage) Flush() error {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE materialized_sessions
-                 SET pending_elicitations_json = ?2 WHERE session_id = ?1`, sessionID, string(pending)); err != nil {
+                 SET pending_elicitations_json = $2 WHERE session_id = $1`, sessionID, string(pending)); err != nil {
 			return err
 		}
 	}
@@ -3529,14 +3505,14 @@ func (p *ProjectionPage) Flush() error {
 	}
 	for i := range p.pendingTurns {
 		turn := &p.pendingTurns[i]
-		if _, err := tx.Exec("DELETE FROM materialized_accepted_commands WHERE session_id = ?1 AND command_id = ?2 AND discarded = 1", sessionID, turn.CommandID); err != nil {
+		if _, err := tx.Exec("DELETE FROM materialized_accepted_commands WHERE session_id = $1 AND command_id = $2 AND discarded = 1", sessionID, turn.CommandID); err != nil {
 			return err
 		}
 		body, err := serializeTurnOutcome(turn)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec("INSERT OR REPLACE INTO session_turn_usage(session_id, command_id, completed_ordinal, turn_start_position, body) VALUES (?1, ?2, ?3, ?4, ?5)",
+		if _, err := tx.Exec("INSERT INTO session_turn_usage(session_id, command_id, completed_ordinal, turn_start_position, body) VALUES ($1, $2, $3, $4, $5) ON CONFLICT(session_id, command_id) DO UPDATE SET completed_ordinal=excluded.completed_ordinal, turn_start_position=excluded.turn_start_position, body=excluded.body",
 			sessionID, turn.CommandID, turn.CompletedOrdinal, turn.TurnStartPosition, body); err != nil {
 			return err
 		}
@@ -3546,23 +3522,23 @@ func (p *ProjectionPage) Flush() error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec("INSERT OR REPLACE INTO session_provider_cost(session_id, body) VALUES (?1, ?2)", sessionID, string(cost)); err != nil {
+		if _, err := tx.Exec("INSERT INTO session_provider_cost(session_id, body) VALUES ($1, $2) ON CONFLICT(session_id) DO UPDATE SET body=excluded.body", sessionID, string(cost)); err != nil {
 			return err
 		}
 	}
 	for _, accepted := range p.pending.AcceptedCommands {
-		if _, err := tx.Exec("INSERT INTO materialized_accepted_commands(session_id, command_id, accepted_ordinal, command_digest, terminal_ordinal, discarded) VALUES (?1, ?2, ?3, ?4, NULL, 0) ON CONFLICT(session_id, command_id) DO UPDATE SET accepted_ordinal=excluded.accepted_ordinal, command_digest=excluded.command_digest, terminal_ordinal=NULL, discarded=0", sessionID, accepted.CommandID, accepted.AcceptedOrdinal, accepted.CommandDigest); err != nil {
+		if _, err := tx.Exec("INSERT INTO materialized_accepted_commands(session_id, command_id, accepted_ordinal, command_digest, terminal_ordinal, discarded) VALUES ($1, $2, $3, $4, NULL, 0) ON CONFLICT(session_id, command_id) DO UPDATE SET accepted_ordinal=excluded.accepted_ordinal, command_digest=excluded.command_digest, terminal_ordinal=NULL, discarded=0", sessionID, accepted.CommandID, accepted.AcceptedOrdinal, accepted.CommandDigest); err != nil {
 			return err
 		}
 	}
 	// A replay can queue the same ID after its earlier completion in this page.
 	for _, completed := range p.pending.CompletedCommands {
-		if _, err := tx.Exec("UPDATE materialized_accepted_commands SET terminal_ordinal = ?3 WHERE session_id = ?1 AND command_id = ?2 AND discarded = 0 AND accepted_ordinal <= ?3", sessionID, completed.CommandID, completed.TerminalOrdinal); err != nil {
+		if _, err := tx.Exec("UPDATE materialized_accepted_commands SET terminal_ordinal = $3 WHERE session_id = $1 AND command_id = $2 AND discarded = 0 AND accepted_ordinal <= $3", sessionID, completed.CommandID, completed.TerminalOrdinal); err != nil {
 			return err
 		}
 	}
 	for _, result := range p.pending.ConfigResults {
-		if _, err := tx.Exec("INSERT OR REPLACE INTO api_config_results(session_id, command_id, error) VALUES (?1, ?2, ?3)",
+		if _, err := tx.Exec("INSERT INTO api_config_results(session_id, command_id, error) VALUES ($1, $2, $3) ON CONFLICT(session_id, command_id) DO UPDATE SET error=excluded.error",
 			sessionID, result.ConfigID, result.Value); err != nil {
 			return err
 		}
@@ -3572,12 +3548,12 @@ func (p *ProjectionPage) Flush() error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec("UPDATE materialized_sessions SET active_turn_json = ?2 WHERE session_id = ?1", sessionID, activeTurn); err != nil {
+		if _, err := tx.Exec("UPDATE materialized_sessions SET active_turn_json = $2 WHERE session_id = $1", sessionID, activeTurn); err != nil {
 			return err
 		}
 	}
 	if p.pending.ClearTurnOutcome {
-		if _, err := tx.Exec("UPDATE materialized_sessions SET last_turn_outcome_json = NULL WHERE session_id = ?1", sessionID); err != nil {
+		if _, err := tx.Exec("UPDATE materialized_sessions SET last_turn_outcome_json = NULL WHERE session_id = $1", sessionID); err != nil {
 			return err
 		}
 	}
@@ -3587,7 +3563,7 @@ func (p *ProjectionPage) Flush() error {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE materialized_sessions
-                 SET last_turn_outcome_json = ?2 WHERE session_id = ?1`, sessionID, body); err != nil {
+                 SET last_turn_outcome_json = $2 WHERE session_id = $1`, sessionID, body); err != nil {
 			return err
 		}
 	}
@@ -3596,7 +3572,7 @@ func (p *ProjectionPage) Flush() error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec("UPDATE materialized_sessions SET last_command_result_json = ?2 WHERE session_id = ?1", sessionID, string(result)); err != nil {
+		if _, err := tx.Exec("UPDATE materialized_sessions SET last_command_result_json = $2 WHERE session_id = $1", sessionID, string(result)); err != nil {
 			return err
 		}
 	}
@@ -3606,7 +3582,7 @@ func (p *ProjectionPage) Flush() error {
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO session_steering(session_id, through_ordinal, through_digest, steering_json)
-                 VALUES (?1, ?2, ?3, ?4)
+                 VALUES ($1, $2, $3, $4)
                  ON CONFLICT(session_id) DO UPDATE SET
                      through_ordinal = excluded.through_ordinal,
                      through_digest = excluded.through_digest,
@@ -3617,16 +3593,16 @@ func (p *ProjectionPage) Flush() error {
 	}
 	_, err := tx.Exec(`UPDATE materialized_sessions
              SET last_activity_at_ms = CASE
-                     WHEN ?2 IS NULL THEN last_activity_at_ms
-                     WHEN last_activity_at_ms IS NULL OR last_activity_at_ms < ?2 THEN ?2
+                     WHEN $2::bigint IS NULL THEN last_activity_at_ms
+                     WHEN last_activity_at_ms IS NULL OR last_activity_at_ms < $2 THEN $2
                      ELSE last_activity_at_ms
                  END,
-                 last_agent_text_at_ms = CASE WHEN ?5 IS NULL THEN last_agent_text_at_ms WHEN last_agent_text_at_ms IS NULL OR last_agent_text_at_ms < ?5 THEN ?5 ELSE last_agent_text_at_ms END,
-                 applied_event_ordinal = ?3,
-                 applied_event_digest = ?4,
-                 input_required_event_frontier = max(input_required_event_frontier, ?3),
-                 operator_away_event_frontier = max(operator_away_event_frontier, ?3)
-             WHERE session_id = ?1`,
+                 last_agent_text_at_ms = CASE WHEN $5::bigint IS NULL THEN last_agent_text_at_ms WHEN last_agent_text_at_ms IS NULL OR last_agent_text_at_ms < $5 THEN $5 ELSE last_agent_text_at_ms END,
+                 applied_event_ordinal = $3,
+                 applied_event_digest = $4,
+                 input_required_event_frontier = GREATEST(input_required_event_frontier,$3),
+                 operator_away_event_frontier = GREATEST(operator_away_event_frontier,$3)
+             WHERE session_id = $1`,
 		sessionID, p.pending.LastActivityAtMs, p.appliedOrdinal, p.appliedDigest, p.pending.LastAgentTextAtMs)
 	return err
 }
@@ -3644,7 +3620,7 @@ func ApplyProjectionPage[T any](sessionID string, expectedGeneration uint64, fil
 
 // applyProjectionPageTo is test-only in Rust.
 func applyProjectionPageTo[T any](path string, sessionID string, expectedGeneration uint64, fill func(*ProjectionPage) (T, error)) (T, error) {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		var zero T
 		return zero, err
@@ -3655,7 +3631,7 @@ func applyProjectionPageTo[T any](path string, sessionID string, expectedGenerat
 
 func applyProjectionPageWith[T any](connection *Connection, sessionID string, expectedGeneration uint64, fill func(*ProjectionPage) (T, error)) (T, error) {
 	var zero T
-	transaction, err := connection.BeginWith(TransactionImmediate)
+	transaction, err := connection.Begin()
 	if err != nil {
 		return zero, err
 	}
@@ -3698,7 +3674,7 @@ func loadProjectionPage(transaction *Transaction, sessionID string, expectedGene
 	}
 	page := &ProjectionPage{sessionID: sessionID, transaction: transaction, pendingTranscript: map[string]*pendingTranscriptMutation{}}
 	err := transaction.QueryRow(`SELECT applied_event_ordinal, applied_event_digest, input_required_event_frontier, operator_away_event_frontier
-             FROM materialized_sessions WHERE session_id = ?1`, sessionID).
+             FROM materialized_sessions WHERE session_id = $1`, sessionID).
 		Scan(&page.appliedOrdinal, &page.appliedDigest, &page.inputRequiredEventFrontier, &page.operatorAwayEventFrontier)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("unknown session %s", sessionID)
@@ -3764,18 +3740,18 @@ func AdvanceViewedThroughEventOrdinal(sessionID string, through uint64) (uint64,
 }
 
 func advanceViewedThroughEventOrdinalTo(path string, sessionID string, through uint64) (uint64, error) {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return 0, err
 	}
 	defer connection.Close()
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
 	var applied uint64
-	err = tx.QueryRow("SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id = ?1", sessionID).Scan(&applied)
+	err = tx.QueryRow("SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id = $1", sessionID).Scan(&applied)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("unknown session %s", sessionID)
 	}
@@ -3786,12 +3762,12 @@ func advanceViewedThroughEventOrdinalTo(path string, sessionID string, through u
 		return 0, fmt.Errorf("cannot acknowledge event ordinal %d for session %s; projection is at %d", through, sessionID, applied)
 	}
 	if _, err := tx.Exec(`UPDATE sessions
-         SET viewed_through_event_ordinal = max(viewed_through_event_ordinal, ?2)
-         WHERE session_id = ?1`, sessionID, through); err != nil {
+         SET viewed_through_event_ordinal = GREATEST(viewed_through_event_ordinal,$2)
+         WHERE session_id = $1`, sessionID, through); err != nil {
 		return 0, err
 	}
 	var receipt uint64
-	if err := tx.QueryRow("SELECT viewed_through_event_ordinal FROM sessions WHERE session_id = ?1", sessionID).Scan(&receipt); err != nil {
+	if err := tx.QueryRow("SELECT viewed_through_event_ordinal FROM sessions WHERE session_id = $1", sessionID).Scan(&receipt); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -3850,8 +3826,8 @@ func loadContinuationEvidenceFrom(path string, sessionID string, ordinal uint64,
 	}
 	rows, err := connection.Query(`SELECT stable_id, position, latest_content_event_ordinal, created_at_ms,
                 last_changed_at_ms, body_json
-         FROM materialized_transcript_items WHERE session_id = ?1
-         AND (json_extract(body_json, '$.kind') IN ('user', 'agent')
+         FROM materialized_transcript_items WHERE session_id = $1
+         AND ((mj_json(body_json)->>'kind') IN ('user', 'agent')
               OR stable_id LIKE 'context-cleared:%')
          ORDER BY position DESC, stable_id DESC`, sessionID)
 	if err != nil {
@@ -3948,20 +3924,13 @@ type projectedTurnSummary struct {
 	usageKey   string
 }
 
-const projectedTurnQuery = `SELECT command_id,
- CASE json_type(body, '$.raw_outcome.command_id') WHEN 'text' THEN json_extract(body, '$.raw_outcome.command_id') ELSE 1 END,
- CASE COALESCE(json_type(body, '$.raw_outcome.accepted_ordinal'), 'null') WHEN 'integer' THEN json_extract(body, '$.raw_outcome.accepted_ordinal') WHEN 'null' THEN NULL ELSE 'invalid' END,
- CASE COALESCE(json_type(body, '$.raw_outcome.turn_start_position'), 'null') WHEN 'integer' THEN json_extract(body, '$.raw_outcome.turn_start_position') WHEN 'null' THEN NULL ELSE 'invalid' END,
- CASE json_type(body, '$.raw_outcome.completed_ordinal') WHEN 'integer' THEN json_extract(body, '$.raw_outcome.completed_ordinal') ELSE 'invalid' END,
- CASE json_type(body, '$.raw_outcome.completed_at_ms') WHEN 'integer' THEN json_extract(body, '$.raw_outcome.completed_at_ms') ELSE 'invalid' END,
- CASE json_type(body, '$.raw_outcome.outcome.kind') WHEN 'text' THEN json_extract(body, '$.raw_outcome.outcome.kind') ELSE 1 END,
- CASE COALESCE(json_type(body, '$.raw_outcome.outcome.stop_reason'), 'null') WHEN 'text' THEN json_extract(body, '$.raw_outcome.outcome.stop_reason') WHEN 'null' THEN NULL ELSE 1 END,
- CASE COALESCE(json_type(body, '$.raw_outcome.outcome.message'), 'null') WHEN 'text' THEN json_extract(body, '$.raw_outcome.outcome.message') WHEN 'null' THEN NULL ELSE 1 END,
- CASE COALESCE(json_type(body, '$.raw_outcome.outcome.reason'), 'null') WHEN 'text' THEN json_extract(body, '$.raw_outcome.outcome.reason') WHEN 'null' THEN NULL ELSE 1 END,
- json_type(body, '$.raw_outcome.diagnostic'),
- CASE COALESCE(json_type(body, '$.raw_outcome.diagnostic.message'), 'null') WHEN 'text' THEN json_extract(body, '$.raw_outcome.diagnostic.message') WHEN 'null' THEN NULL ELSE 1 END
-FROM session_turn_usage
-WHERE session_id=?1
+// projectedTurnQuery reads each value as its own JSON text (storedScalar).
+// OFFSET 0 keeps the planner from parsing the body again for every column.
+const projectedTurnQuery = `SELECT command_id, r->'command_id', r->'accepted_ordinal', r->'turn_start_position',
+ r->'completed_ordinal', r->'completed_at_ms', r#>'{outcome,kind}', r#>'{outcome,stop_reason}', r#>'{outcome,message}',
+ r#>'{outcome,reason}', to_jsonb(jsonb_typeof(r->'diagnostic')), r#>'{diagnostic,message}'
+FROM session_turn_usage CROSS JOIN LATERAL (SELECT mj_json(body)->'raw_outcome' AS r OFFSET 0) parsed
+WHERE session_id=$1
 ORDER BY completed_ordinal DESC`
 
 // summaryFromColumns returns false for unusual values so the original decoder
@@ -4053,10 +4022,18 @@ func projectedTurnSummaries(connection Queryer, sessionID string) ([]projectedTu
 	var fallbackIdx []int
 	for rows.Next() {
 		var key string
-		var v [11]any
-		if err := rows.Scan(&key, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &v[9], &v[10]); err != nil {
+		var scalars [11]storedScalar
+		dests := []any{&key}
+		for i := range scalars {
+			dests = append(dests, &scalars[i])
+		}
+		if err := rows.Scan(dests...); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		var v [11]any
+		for i, scalar := range scalars {
+			v[i] = scalar.value
 		}
 		turn, ok := summaryFromColumns(v)
 		turn.usageKey = key
@@ -4070,7 +4047,7 @@ func projectedTurnSummaries(connection Queryer, sessionID string) ([]projectedTu
 	}
 	for _, idx := range fallbackIdx {
 		var body string
-		if err := connection.QueryRow("SELECT body FROM session_turn_usage WHERE session_id=?1 AND command_id=?2", sessionID, turns[idx].usageKey).Scan(&body); err != nil {
+		if err := connection.QueryRow("SELECT body FROM session_turn_usage WHERE session_id=$1 AND command_id=$2", sessionID, turns[idx].usageKey).Scan(&body); err != nil {
 			return nil, err
 		}
 		full, err := deserializeTurnOutcome(body)
@@ -4082,7 +4059,7 @@ func projectedTurnSummaries(connection Queryer, sessionID string) ([]projectedTu
 	// A restored or seeded projection may contain its latest turn without a
 	// usage row. Its own latest turn precedes retained historical usage.
 	var latest *string
-	err = connection.QueryRow("SELECT last_turn_outcome_json FROM materialized_sessions WHERE session_id=?1", sessionID).Scan(&latest)
+	err = connection.QueryRow("SELECT last_turn_outcome_json FROM materialized_sessions WHERE session_id=$1", sessionID).Scan(&latest)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
@@ -4101,10 +4078,10 @@ func projectedTurnSummaries(connection Queryer, sessionID string) ([]projectedTu
 func turnHandbacks(connection Queryer, sessionID string) (map[string]core.SubagentHandback, error) {
 	reports := map[string]core.SubagentHandback{}
 	rows, err := connection.Query(`SELECT command_id,message,recorded_at_ms FROM (
-		SELECT root_command_id AS command_id,message,recorded_at_ms,0 AS priority FROM subagent_turn_handbacks WHERE session_id=?1
+		SELECT root_command_id AS command_id,message,recorded_at_ms,0 AS priority FROM subagent_turn_handbacks WHERE session_id=$1
 		UNION ALL
 		SELECT handback_command_id,handback_message,handback_recorded_at_ms,1 FROM subagent_handbacks
-		WHERE child_session_id=?1 AND handback_command_id IS NOT NULL AND handback_message IS NOT NULL AND handback_recorded_at_ms IS NOT NULL
+		WHERE child_session_id=$1 AND handback_command_id IS NOT NULL AND handback_message IS NOT NULL AND handback_recorded_at_ms IS NOT NULL
 	) ORDER BY priority`, sessionID)
 	if err != nil {
 		return nil, err
@@ -4142,7 +4119,7 @@ func LoadProjectedMailboxDeliveries(connection Queryer, sessionID string) ([]Pro
 
 func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID string, turns []projectedTurnSummary, reports map[string]core.SubagentHandback) ([]ProjectedMailboxDelivery, error) {
 	var activeJSON *string
-	err := connection.QueryRow("SELECT active_turn_json FROM materialized_sessions WHERE session_id=?1", sessionID).Scan(&activeJSON)
+	err := connection.QueryRow("SELECT active_turn_json FROM materialized_sessions WHERE session_id=$1", sessionID).Scan(&activeJSON)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
@@ -4197,7 +4174,7 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 		discarded       *string
 	}
 	stateRows, err := valuesQueryMap(connection,
-		"SELECT event_key,sender_session_id,from_parent,delivery_path,carrier_command_id,explicitly_acknowledged,accepted_ordinal,discarded_reason FROM mailbox_delivery_state WHERE session_id=?1 ORDER BY event_key",
+		"SELECT event_key,sender_session_id,from_parent,delivery_path,carrier_command_id,explicitly_acknowledged,accepted_ordinal,discarded_reason FROM mailbox_delivery_state WHERE session_id=$1 ORDER BY event_key",
 		[]any{sessionID}, func(rows *sql.Rows) (stateRow, error) {
 			var row stateRow
 			err := rows.Scan(&row.eventKey, &row.senderSessionID, &row.fromParent, &row.path, &row.carrier, &row.acknowledged, &row.acceptedOrdinal, &row.discarded)
@@ -4297,17 +4274,13 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 		accepted                                bool
 		failure                                 *string
 		acceptedOrdinal                         *uint64
-		created, bodyType, senderType, senderID any
+		created, bodyType, senderType, senderID storedScalar
 	}
 	outboxRows, err := valuesQueryMap(connection,
 		`SELECT event_key, accepted_at IS NOT NULL, failure, accepted_ordinal,
-		 CASE json_type(event_json, '$.created_at_ms') WHEN 'integer' THEN json_extract(event_json, '$.created_at_ms') ELSE 'invalid' END,
-		 CASE json_type(event_json, '$.body')
-		      WHEN 'object' THEN CASE json_type(event_json, '$.body.type') WHEN 'text' THEN json_extract(event_json, '$.body.type') ELSE 1 END
-		      ELSE CASE WHEN json_type(event_json, '$.body') IS NULL THEN NULL ELSE 1 END END,
-		 CASE json_type(event_json, '$.body.from.type') WHEN 'text' THEN json_extract(event_json, '$.body.from.type') END,
-		 CASE json_type(event_json, '$.body.from.id') WHEN 'text' THEN json_extract(event_json, '$.body.from.id') END
-		FROM mailbox_outbox WHERE target_session_id=?1`,
+		 e->'created_at_ms', CASE WHEN jsonb_typeof(e->'body') = 'object' THEN COALESCE(e#>'{body,type}', '0') ELSE e->'body' END,
+		 e#>'{body,from,type}', e#>'{body,from,id}'
+		FROM mailbox_outbox CROSS JOIN LATERAL (SELECT mj_json(event_json) AS e OFFSET 0) parsed WHERE target_session_id=$1`,
 		[]any{sessionID}, func(rows *sql.Rows) (outboxRow, error) {
 			var row outboxRow
 			err := rows.Scan(&row.eventKey, &row.accepted, &row.failure, &row.acceptedOrdinal, &row.created, &row.bodyType, &row.senderType, &row.senderID)
@@ -4317,18 +4290,18 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 		return nil, err
 	}
 	for _, row := range outboxRows {
-		created, valid := row.created.(int64)
+		created, valid := row.created.value.(int64)
 		valid = valid && created >= 0
-		bodyType, hasBody := row.bodyType.(string)
-		if !hasBody && row.bodyType != nil {
+		bodyType, hasBody := row.bodyType.value.(string)
+		if !hasBody && row.bodyType.value != nil {
 			valid = false
 		}
 		fromParent := bodyType == "parent_message"
 		var senderSessionID *string
 		if bodyType == "session_message" {
-			switch row.senderType {
+			switch row.senderType.value {
 			case string(core.SenderSession):
-				id, ok := row.senderID.(string)
+				id, ok := row.senderID.value.(string)
 				valid = valid && ok
 				if ok {
 					senderSessionID = &id
@@ -4343,7 +4316,7 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 			createdAtMs = uint64(created)
 		} else {
 			var body string
-			if err := connection.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key=?1", row.eventKey).Scan(&body); err != nil {
+			if err := connection.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key=$1", row.eventKey).Scan(&body); err != nil {
 				return nil, err
 			}
 			var event core.MailboxEvent
@@ -4462,7 +4435,7 @@ func loadChildReportViewFromParts(connection Queryer, sessionID string, turns []
 			}
 			if kind := turn.Outcome.Result().Kind; kind == core.TurnResultKindInterrupted || kind == core.TurnResultKindCancelled {
 				var output bool
-				if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND position>?2 AND position<=?3 AND item_kind IN ('agent','thought','tool'))",
+				if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=$1 AND position>$2 AND position<=$3 AND item_kind IN ('agent','thought','tool'))",
 					sessionID, int64(start), int64(turn.CompletedOrdinal)).Scan(&output); err != nil {
 					return nil, err
 				}
@@ -4483,7 +4456,7 @@ func loadChildReportViewFromParts(connection Queryer, sessionID string, turns []
 			full = *turn.latestFull
 		} else {
 			var body string
-			if err := connection.QueryRow("SELECT body FROM session_turn_usage WHERE session_id=?1 AND command_id=?2", sessionID, turn.usageKey).Scan(&body); err != nil {
+			if err := connection.QueryRow("SELECT body FROM session_turn_usage WHERE session_id=$1 AND command_id=$2", sessionID, turn.usageKey).Scan(&body); err != nil {
 				return nil, err
 			}
 			full, err = deserializeTurnOutcome(body)

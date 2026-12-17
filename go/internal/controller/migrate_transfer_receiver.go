@@ -1076,10 +1076,10 @@ func (r *receiver) hello(ctx context.Context, hello Hello) (reply, error) {
 	}
 	if refusal == nil &&
 		(hello.ProtocolVersion != ProtocolVersion ||
-			hello.SchemaVersion != store.StoreSchemaVersion ||
+			hello.SchemaVersion != store.StoreSchemaVersion() ||
 			hello.OSFamily != "unix") {
 		text := fmt.Sprintf("the source (protocol %d, schema %d, %s) does not match this destination (protocol %d, schema %d, unix); run the same Mjolnir version on both",
-			hello.ProtocolVersion, hello.SchemaVersion, hello.OSFamily, ProtocolVersion, store.StoreSchemaVersion)
+			hello.ProtocolVersion, hello.SchemaVersion, hello.OSFamily, ProtocolVersion, store.StoreSchemaVersion())
 		refusal = &text
 	}
 	// Nothing is created here: Hello, probes and dry runs leave no staging.
@@ -1093,7 +1093,7 @@ func (r *receiver) hello(ctx context.Context, hello Hello) (reply, error) {
 	helloAck := &HelloAck{
 		StageID:                   joined.stageID,
 		MjVersion:                 core.PackageVersion,
-		SchemaVersion:             store.StoreSchemaVersion,
+		SchemaVersion:             store.StoreSchemaVersion(),
 		ProtocolVersion:           ProtocolVersion,
 		OSFamily:                  "unix",
 		HomeDir:                   config.HomeDir,

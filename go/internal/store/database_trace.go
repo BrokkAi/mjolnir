@@ -42,7 +42,7 @@ func LoadSessionTrace(path, sessionID string) (SessionTrace, error) {
 
 	var trace SessionTrace
 	var created string
-	err = tx.QueryRow(`SELECT created_at FROM session_contexts WHERE session_id = ?1`, sessionID).Scan(&created)
+	err = tx.QueryRow(`SELECT created_at FROM session_contexts WHERE session_id = $1`, sessionID).Scan(&created)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return SessionTrace{}, err
 	}
@@ -55,7 +55,7 @@ func LoadSessionTrace(path, sessionID string) (SessionTrace, error) {
 	}
 
 	trace.Events, err = valuesQueryMap(tx, `SELECT seq, session_id, recorded_at_ms, body
-		FROM api_events WHERE session_id = ?1 ORDER BY seq`, []any{sessionID}, func(rows *sql.Rows) (core.ApiEvent, error) {
+		FROM api_events WHERE session_id = $1 ORDER BY seq`, []any{sessionID}, func(rows *sql.Rows) (core.ApiEvent, error) {
 		var event core.ApiEvent
 		var body string
 		if err := rows.Scan(&event.Seq, &event.SessionID, &event.RecordedAtMs, &body); err != nil {
@@ -71,7 +71,7 @@ func LoadSessionTrace(path, sessionID string) (SessionTrace, error) {
 
 	trace.Transcript, err = valuesQueryMap(tx, `SELECT stable_id, position, latest_content_event_ordinal,
 		created_at_ms, last_changed_at_ms, body_json, detail_offset, detail_len
-		FROM materialized_transcript_items WHERE session_id = ?1 ORDER BY position, stable_id`, []any{sessionID}, func(rows *sql.Rows) (TraceItem, error) {
+		FROM materialized_transcript_items WHERE session_id = $1 ORDER BY position, stable_id`, []any{sessionID}, func(rows *sql.Rows) (TraceItem, error) {
 		var offset *uint64
 		var length *uint32
 		item, err := scanStoredTranscriptItem(func(dest ...any) error {
@@ -94,7 +94,7 @@ func LoadSessionTrace(path, sessionID string) (SessionTrace, error) {
 	}
 
 	trace.Notices, err = valuesQueryMap(tx, `SELECT created_at_ms, command_id, text, words
-		FROM session_notices WHERE session_id = ?1 ORDER BY created_at_ms, rowid`, []any{sessionID}, func(rows *sql.Rows) (TraceNotice, error) {
+		FROM session_notices WHERE session_id = $1 ORDER BY created_at_ms, row_seq`, []any{sessionID}, func(rows *sql.Rows) (TraceNotice, error) {
 		var notice TraceNotice
 		var words sql.NullString
 		err := rows.Scan(&notice.CreatedAtMs, &notice.CommandID, &notice.Text, &words)

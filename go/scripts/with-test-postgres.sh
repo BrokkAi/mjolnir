@@ -61,6 +61,11 @@ as_server "$bindir/initdb" -D "$root/data" -U mj -A trust -E UTF8 --locale=C --n
 port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 options="-c listen_addresses=127.0.0.1 -c port=$port -c unix_socket_directories= -c max_connections=500"
 options="$options -c fsync=off -c synchronous_commit=off -c full_page_writes=off"
+# Thousands of test schemas fill a container's 64 MB /dev/shm, and the server
+# then crashes. Plain files have room.
+if [ "$(uname -s)" = Linux ]; then
+  options="$options -c dynamic_shared_memory_type=mmap"
+fi
 if ! as_server "$bindir/pg_ctl" -D "$root/data" -l "$root/log" -o "$options" -w start >/dev/null; then
   cat "$root/log" >&2
   exit 1

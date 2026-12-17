@@ -28,7 +28,7 @@ func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
 		f.add("a.action_key=?", *q.ActionID)
 	}
 	if q.Tool != nil {
-		f.add("a.tool_name=? COLLATE NOCASE", *q.Tool)
+		f.add("lower(a.tool_name)="+folded, *q.Tool)
 	}
 	if q.FailedOnly {
 		f.add("a.is_error=1")
@@ -40,14 +40,14 @@ func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
 		f.add("a.duration_ms>=?", *q.MinDurationMs)
 	}
 	if q.Command != nil {
-		f.add("instr(lower(a.command_preview||' '||coalesce(a.params_json,'')),lower(?))>0", *q.Command)
+		f.add("strpos(lower(a.command_preview||' '||coalesce(a.params_json,'')),"+folded+")>0", *q.Command)
 	}
 	if q.Search != nil {
-		f.add("instr(lower(a.tool_name||' '||a.command_preview||' '||a.error_snippet),lower(?))>0", *q.Search)
+		f.add("strpos(lower(a.tool_name||' '||a.command_preview||' '||a.error_snippet),"+folded+")>0", *q.Search)
 	}
-	from := " FROM history_actions a JOIN history_sessions s USING(session_id) WHERE 1" + f.sql
+	from := " FROM history_actions a JOIN history_sessions s USING(session_id) WHERE true" + f.sql
 	if q.SummaryOnly {
-		rows, err := r.db.Query("SELECT tool_name,count(*),sum(is_error),sum(duration_ms),max(duration_ms)"+from+" GROUP BY tool_name ORDER BY count(*) DESC,tool_name", f.args...)
+		rows, err := r.db.Query("SELECT tool_name,count(*),sum(is_error)::bigint,sum(duration_ms)::bigint,max(duration_ms)"+from+" GROUP BY tool_name ORDER BY count(*) DESC,tool_name", f.args...)
 		if err != nil {
 			return nil, err
 		}
@@ -78,7 +78,7 @@ func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
 		if !ok || key == "" {
 			return nil, errors.New("invalid action cursor")
 		}
-		// SQLite sorts undated actions last. An empty stamp marks that group.
+		// Undated actions come last. An empty stamp marks that group.
 		if stamp == "" {
 			from += " AND a.started_at_ms IS NULL AND a.action_key<?"
 			f.args = append(f.args, key)
@@ -94,50 +94,57 @@ func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
 	result := object{}
 	actions := []object{}
 	rows, err := r.db.Query(`SELECT action_key,session_id,stable_id,tool_name,status,is_error,exit_code,signal,duration_ms,a.started_at_ms,
- command_preview,error_snippet,params_json IS NOT NULL,CASE WHEN ? THEN params_json END,s.archived_at_ms IS NULL AND s.source='mjolnir'`+from+
-		" ORDER BY a.started_at_ms DESC,action_key DESC LIMIT ?", append(append([]any{q.IncludeInput}, f.args...), q.Limit+1)...)
+ command_preview,error_snippet,params_json IS NOT NULL,CASE WHEN ?::boolean THEN params_json END,s.archived_at_ms IS NULL AND s.source='mjolnir'`+from+
+		" ORDER BY a.started_at_ms DESC NULLS LAST,action_key DESC LIMIT ?", append(append([]any{q.IncludeInput}, f.args...), q.Limit+1)...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var key string
-	var at *int64
+	type listed struct {
+		key, id, stable, name, status, signal, preview, snippet string
+		exit, duration, at                                      *int64
+		bad, retained, warm                                     bool
+		params                                                  *string
+	}
+	var page []listed
 	for rows.Next() {
-		if q.ActionID == nil && len(actions) >= int(q.Limit) {
-			stamp := ""
-			if at != nil {
-				stamp = strconv.FormatInt(*at, 10)
-			}
-			result["next_cursor"] = encode(stamp + "." + key)
-			break
-		}
-		var id, stable, name, status, signal, preview, snippet string
-		var exit, duration *int64
-		var bad, retained, warm bool
-		var params *string
-		if err := rows.Scan(&key, &id, &stable, &name, &status, &bad, &exit, &signal, &duration, &at, &preview, &snippet, &retained, &params, &warm); err != nil {
+		var l listed
+		if err := rows.Scan(&l.key, &l.id, &l.stable, &l.name, &l.status, &l.bad, &l.exit, &l.signal, &l.duration, &l.at, &l.preview, &l.snippet, &l.retained, &l.params, &l.warm); err != nil {
 			return nil, err
 		}
-		action := object{"action_id": key, "session_id": id, "tool_name": name, "status": status, "is_error": bad, "exit_code": exit, "signal": signal, "duration_ms": duration, "started_at_ms": at, "command_preview": preview, "error_snippet": snippet}
-		if retained {
+		page = append(page, l)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var last listed
+	for _, l := range page {
+		if q.ActionID == nil && len(actions) >= int(q.Limit) {
+			stamp := ""
+			if last.at != nil {
+				stamp = strconv.FormatInt(*last.at, 10)
+			}
+			result["next_cursor"] = encode(stamp + "." + last.key)
+			break
+		}
+		last = l
+		action := object{"action_id": l.key, "session_id": l.id, "tool_name": l.name, "status": l.status, "is_error": l.bad, "exit_code": l.exit, "signal": l.signal, "duration_ms": l.duration, "started_at_ms": l.at, "command_preview": l.preview, "error_snippet": l.snippet}
+		if l.retained {
 			action["has_retained_params"] = true
 		}
 		if q.ActionID != nil {
-			action["detail_available"] = retained
-			if params != nil {
-				action["input"] = json.RawMessage(*params)
+			action["detail_available"] = l.retained
+			if l.params != nil {
+				action["input"] = json.RawMessage(*l.params)
 			}
-			if warm && (!retained || q.IncludeOutput) {
-				if err := r.loadDetail(action, id, stable, q); err != nil {
+			if l.warm && (!l.retained || q.IncludeOutput) {
+				if err := r.loadDetail(action, l.id, l.stable, q); err != nil {
 					return nil, err
 				}
 			}
 			return action, nil
 		}
 		actions = append(actions, action)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	if q.ActionID != nil {
 		return nil, errors.New("action not found")
@@ -146,7 +153,7 @@ func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
 	return result, nil
 }
 func (r reader) loadDetail(action object, id, stable string, q core.HistoryQueryQueryActions) error {
-	detail, err := store.LoadToolCallDetailIn(r.db, store.DataDir(), id, stable)
+	detail, err := store.LoadToolCallDetailIn(r.db.Queryer, store.DataDir(), id, stable)
 	if err != nil {
 		return err
 	}

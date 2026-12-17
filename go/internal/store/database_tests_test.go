@@ -35,9 +35,7 @@ import (
 // (Rust: tempfile::tempdir().unwrap().path().join(name)).
 func dtDatabase(t testing.TB, name string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), name)
-	t.Cleanup(func() { discardIdleReaders(path) })
-	return path
+	return filepath.Join(t.TempDir(), name)
 }
 
 // dtMust is Rust's unwrap() on a Result: it panics on an error, which fails
@@ -293,10 +291,11 @@ func dtLooseEqual(left, right reflect.Value) bool {
 	}
 }
 
-// dtRaw is rusqlite's Connection::open, closed when the test ends.
+// dtRaw is a writer of a store this build may not be able to use, closed when
+// the test ends.
 func dtRaw(t testing.TB, path string) *Connection {
 	t.Helper()
-	connection := dtMust(OpenConnection(path))
+	connection := dtMust(dtMust(databaseAt(path, true)).newWriter())
 	t.Cleanup(func() { connection.Close() })
 	return connection
 }
@@ -304,7 +303,7 @@ func dtRaw(t testing.TB, path string) *Connection {
 // dtOpen is the store's open, closed when the test ends.
 func dtOpen(t testing.TB, path string) *Connection {
 	t.Helper()
-	connection := dtMust(open(path))
+	connection := dtMust(openWritable(path))
 	t.Cleanup(func() { connection.Close() })
 	return connection
 }
@@ -373,22 +372,6 @@ func dtQueryColumn[T any](t testing.TB, connection Queryer, query string, args .
 		t.Fatalf("%s: %v", query, err)
 	}
 	return values
-}
-
-// dtHasRow is whether query returns any row (query_row(..).optional() with a
-// unit mapping).
-func dtHasRow(t testing.TB, connection Queryer, query string, args ...any) bool {
-	t.Helper()
-	rows, err := connection.Query(query, args...)
-	if err != nil {
-		t.Fatalf("%s: %v", query, err)
-	}
-	defer rows.Close()
-	found := rows.Next()
-	if err := rows.Err(); err != nil {
-		t.Fatalf("%s: %v", query, err)
-	}
-	return found
 }
 
 // dtBegin is connection.transaction(), unwrapped; the test commits it.
@@ -507,14 +490,14 @@ func TestABoundedPromptSearchReportsThatItStoppedEarly(t *testing.T) {
 // Nothing plumbs it; this pins that nothing has to.
 func TestStoreSchemaMismatchSurvivesTheControllerLoadErrorChain(t *testing.T) {
 	database := dtDatabase(t, "hel.sqlite3")
-	dtOK(t, dtMust(openWriter(database)).Close())
+	dtOK(t, dtMust(openWritable(database)).Close())
 	migrateStoreUnderneath(t, database)
 
 	_, err := LoadStateFrom(database)
 	mismatch, ok := dtSchemaMismatch(dtErr(t, err))
 	dtTrue(t, ok, "the mismatch survives every hop to the caller")
-	dtEqual(t, mismatch.Found, schemaVersion+1)
-	dtEqual(t, mismatch.Supported, schemaVersion)
+	dtEqual(t, mismatch.Found, postgresRevision+1)
+	dtEqual(t, mismatch.Supported, postgresRevision)
 }
 
 // The writer verifies the schema once, when it opens. Issue #24 is what
@@ -570,7 +553,7 @@ func TestWriterRefusesAReadReceiptAfterTheStoreMoves(t *testing.T) {
 // another build's ladder would, under a writer that has already opened it.
 func migrateStoreUnderneath(t testing.TB, path string) {
 	t.Helper()
-	advanceTestSchema(t, path, schemaVersion+1, schemaVersion+1)
+	advanceTestSchema(t, path, postgresRevision+1, postgresRevision+1)
 }
 
 func assertMismatch(t testing.TB, failure error) {
@@ -579,10 +562,10 @@ func assertMismatch(t testing.TB, failure error) {
 	if !ok {
 		t.Fatalf("the refusal names the divergence, got %v", failure)
 	}
-	dtEqual(t, mismatch.Found, schemaVersion+1)
-	dtEqual(t, mismatch.Supported, schemaVersion)
+	dtEqual(t, mismatch.Found, postgresRevision+1)
+	dtEqual(t, mismatch.Supported, postgresRevision)
 	dtEqual(t, mismatch.Reason, core.StoreSchemaMismatchReason(core.StoreSchemaMismatchReasonIncompatible{
-		MinimumCompatible: schemaVersion + 1,
+		MinimumCompatible: postgresRevision + 1,
 	}))
 }
 
@@ -596,7 +579,7 @@ func TestCompatibleMigrationPreservesNewDataThroughExistingSessionWrites(t *test
          UPDATE sessions SET future_note = 'new feature data';
          CREATE TABLE future_feature(value TEXT NOT NULL);
          INSERT INTO future_feature VALUES ('keep');`)
-	advanceTestSchema(t, database, schemaVersion+1, schemaVersion)
+	advanceTestSchema(t, database, postgresRevision+1, postgresRevision)
 
 	// The real generic upsert, as a writer that knows nothing of the log runs
 	// it: an older daemon, or this build against a newer store.
@@ -655,7 +638,7 @@ func TestCompatibleMigrationPreservesNewDataThroughExistingSessionWrites(t *test
 	// even though the value it replaces is logged: an upsert's ABORT policy
 	// overrides OR IGNORE inside a trigger.
 	dtExec(t, raw, `INSERT INTO session_native_conversations(session_id, harness_kind, native_session_id, released_seq)
-         VALUES (?1, ?2, ?3, 0)`, record.ID, core.HarnessKindCodex.ID(), "native-1")
+         VALUES ($1, $2, $3, 0)`, record.ID, core.HarnessKindCodex.ID(), "native-1")
 	nativeTwo := "native-2"
 	record.NativeSessionID = &nativeTwo
 	upsert("replace native session", record)
@@ -714,29 +697,28 @@ func TestCompatibleMigrationPreservesNewDataThroughExistingSessionWrites(t *test
 	dtOK(t, SaveSessionTo(database, &record))
 	dtTrue(t, releasedSeq(core.HarnessKindCodex, "native-2") > before,
 		"releasing a conversation again raises its sequence")
-	dtEqual(t, dtQuery[int64](t, raw, "PRAGMA user_version"), schemaVersion+1)
-	dtEqual(t, dtQuery[int64](t, raw, "SELECT max(version) FROM schema_migrations"), schemaVersion+1)
+	dtEqual(t, dtQuery[int64](t, raw, "SELECT revision FROM mj_metadata"), postgresRevision+1)
+	dtEqual(t, dtQuery[int64](t, raw, "SELECT max(revision) FROM mj_schema_migrations"), postgresRevision+1)
 }
 
 func TestWriterRefusesRollbackAfterObservingACompatibleMigration(t *testing.T) {
 	for _, reopen := range []bool{false, true} {
 		database := dtDatabase(t, "mj.sqlite3")
 		owner := dtMust(startDatabaseWriterAt(database, false))
-		advanceTestSchema(t, database, schemaVersion+1, schemaVersion)
+		advanceTestSchema(t, database, postgresRevision+1, postgresRevision)
 		if reopen {
 			dtOK(t, owner.Shutdown())
 			owner = dtMust(startDatabaseWriterAt(database, false))
 		}
 		dtOK(t, dtWrite(owner.writer, "observe compatible revision", func(connection *Connection) error {
 			_, err := connection.Exec(
-				"INSERT INTO mount_history(host, source, ordinal) VALUES ('test', ?1, 0)",
+				"INSERT INTO mount_history(host, source, ordinal) VALUES ('test', $1, 0)",
 				pathToBlob("/first"),
 			)
 			return err
 		}))
 		raw := dtRaw(t, database)
-		dtExec(t, raw, "DELETE FROM schema_migrations WHERE version > ?1", schemaVersion)
-		dtExec(t, raw, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion))
+		dtExec(t, raw, "UPDATE mj_metadata SET revision = $1", postgresRevision)
 		err := dtErr(t, dtWrite(owner.writer, "write after rollback", func(connection *Connection) error {
 			_, err := connection.Exec("DELETE FROM mount_history")
 			return err
@@ -744,7 +726,7 @@ func TestWriterRefusesRollbackAfterObservingACompatibleMigration(t *testing.T) {
 		var mismatch core.StoreSchemaMismatch
 		dtTrue(t, errors.As(err, &mismatch), err)
 		dtEqual(t, mismatch.Reason, core.StoreSchemaMismatchReason(core.StoreSchemaMismatchReasonRollback{
-			Previous: schemaVersion + 1,
+			Previous: postgresRevision + 1,
 		}))
 		dtEqual(t, dtQuery[int64](t, raw, "SELECT count(*) FROM mount_history"), int64(1))
 		dtOK(t, owner.Shutdown())
@@ -757,7 +739,7 @@ func TestWriterRefusesMissingCompatibilityMetadataInsteadOfRunningTheJob(t *test
 	dtOK(t, SaveSessionTo(database, &record))
 	owner := dtMust(startDatabaseWriterAt(database, false))
 	raw := dtRaw(t, database)
-	dtExec(t, raw, "DROP TABLE schema_compatibility")
+	dtExec(t, raw, "DELETE FROM mj_metadata")
 	err := dtErr(t, dtWrite(owner.writer, "delete sessions", func(connection *Connection) error {
 		_, err := connection.Exec("DELETE FROM sessions")
 		return err
@@ -776,9 +758,9 @@ func TestDatabaseWriterOrdersJobsAndSurvivesAnOperationError(t *testing.T) {
 
 	dtOK(t, dtWrite(writer, "create_test_log", func(connection *Connection) error {
 		_, err := connection.Exec(`CREATE TABLE writer_test_log (
-                    sequence INTEGER PRIMARY KEY,
+                    sequence BIGINT PRIMARY KEY,
                     value TEXT NOT NULL
-                 ) STRICT;`)
+                 )`)
 		return err
 	}))
 	for _, entry := range []struct {
@@ -787,7 +769,7 @@ func TestDatabaseWriterOrdersJobsAndSurvivesAnOperationError(t *testing.T) {
 	}{{1, "first"}, {2, "second"}, {3, "third"}} {
 		dtOK(t, dtWrite(writer, "append_test_log", func(connection *Connection) error {
 			_, err := connection.Exec(
-				"INSERT INTO writer_test_log(sequence, value) VALUES (?1, ?2)",
+				"INSERT INTO writer_test_log(sequence, value) VALUES ($1, $2)",
 				entry.sequence, entry.value,
 			)
 			return err
@@ -920,125 +902,6 @@ func TestNormalizedStateRoundTripPreservesChildrenAndOrder(t *testing.T) {
 	dtOK(t, SaveStateTo(database, &state))
 
 	dtEqual(t, dtMust(LoadStateFrom(database)), state)
-	connection := dtOpen(t, database)
-	dtEqual(t, dtQuery[int64](t, connection, "PRAGMA user_version"), schemaVersion)
-	dtTrue(t, !dtHasRow(t, connection, "PRAGMA foreign_key_check"))
-}
-
-func TestRemovingRuntimeIdentityUpgradesExistingSessionsAndPreservesReceiptHistory(t *testing.T) {
-	path := dtDatabase(t, "runtime-removal.sqlite3")
-	record := session("old-session", "project-1")
-	dtOK(t, SaveSessionTo(path, &record))
-	receipt := json.RawMessage(`{"data":{"receipt":{"components":[{"name":"acp_bridge","sha256":null,"version":"old"}],` +
-		`"event_ordinal":7,"harness":"codex","id":"mj-runtime-v1:saved","observed_at_ms":123,"platform":"linux-x86_64",` +
-		`"provenance":"managed_installation","unavailable_reason":null}},"type":"runtime_resolved"}`)
-	connection := dtMust(OpenConnection(path))
-	restoreGithubV84Schema(t, connection)
-	restorePre101SubagentPreference(t, connection)
-	restoreReviewStateSchema(t, connection, 65)
-	restoreGithubV166Schema(t, connection)
-	restorePre153TranscriptLayout(t, connection)
-	restorePre185MaterializedSessions(t, connection)
-	dtExec(t, connection, `ALTER TABLE sessions ADD COLUMN expected_runtime_identity TEXT;
-        UPDATE sessions SET expected_runtime_identity = 'mj-runtime-v1:saved';
-        ALTER TABLE sessions DROP COLUMN project_json;
-        DROP TRIGGER project_discovery_insert;
-        DROP TRIGGER project_discovery_update;
-        DROP TABLE project_discovery_failures;
-        DROP TABLE project_discovery_changes;
-        DROP TABLE project_discovery_progress;
-        DROP TABLE project_session_aliases;
-        DROP TABLE project_aliases;
-        DROP TABLE project_catalog;
-        DROP TABLE project_locations;
-        DROP TABLE project_seed_homes;
-        DROP TABLE project_seed_failures;
-        DELETE FROM schema_migrations WHERE version >= 66;
-        UPDATE schema_compatibility SET minimum_compatible_version = 65;
-        DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; DROP TABLE IF EXISTS subagent_accounting; DROP TABLE IF EXISTS session_turn_selections; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE mailbox_outbox DROP COLUMN failure; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql, '''startup-cleanup'',', '') WHERE type='table' AND name='sessions'; PRAGMA writable_schema=RESET; PRAGMA user_version = 65;`)
-	dtExec(t, connection, "INSERT INTO api_events(session_id, recorded_at_ms, body) VALUES (?1, 123, ?2)", record.ID, string(receipt))
-	dtOK(t, connection.Close())
-	forgetVerifiedSchema(path)
-
-	// The upgrade records `local` on a local placement.
-	local := core.MachineID(core.LocalMachineID)
-	record.MachineID = &local
-	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(path)), "old-session"), record)
-	opened := dtOpen(t, path)
-	dtTrue(t, !dtMust(tableHasColumn(opened, "sessions", "expected_runtime_identity")))
-	dtEqual(t, dtQuery[int64](t, opened, "SELECT minimum_compatible_version FROM schema_compatibility"), minimumCompatibleVersion)
-	events := dtMust(loadAPIEventsFrom(path, &core.ApiEventFilter{}, dtPtr(uint64(0)), 100)).Events
-	dtEqual(t, len(events), 1)
-	// serde_json::to_value writes the adjacently tagged envelope.
-	dtEqual(t, json.RawMessage(dtMust(core.MarshalApiEventData(events[0].Event))), receipt)
-	// Saving/resuming the old session no longer requires the removed column.
-	dtOK(t, SaveSessionTo(path, &record))
-	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(path)), "old-session"), record)
-}
-
-func TestExactCheckoutMigrationPreservesHistoryAndLifecycleUpdatesPreserveSelection(t *testing.T) {
-	path := dtDatabase(t, "exact-checkout.sqlite3")
-	record := session("old-session", "project-1")
-	dtOK(t, SaveSessionTo(path, &record))
-	connection := dtMust(OpenConnection(path))
-	restoreGithubV84Schema(t, connection)
-	restorePre101SubagentPreference(t, connection)
-	restoreReviewStateSchema(t, connection, 53)
-	restoreGithubV166Schema(t, connection)
-	restorePre153TranscriptLayout(t, connection)
-	restorePre185MaterializedSessions(t, connection)
-	dtExec(t, connection, `ALTER TABLE sessions DROP COLUMN checkout_json;
-        ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic;
-        DELETE FROM schema_migrations WHERE version >= 54;
-        UPDATE schema_compatibility SET minimum_compatible_version = 53;
-        DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; DROP TABLE IF EXISTS subagent_accounting;
-        DROP TABLE IF EXISTS session_turn_selections;
-        DROP TABLE IF EXISTS github_seen_items;
-        DROP TABLE IF EXISTS github_watch_cursors;
-        DROP TABLE IF EXISTS github_watch_classifications;
-        DROP TABLE IF EXISTS github_watch_items;
-        DROP TABLE IF EXISTS mailbox_outbox;
-        PRAGMA writable_schema=ON;
-        UPDATE sqlite_schema SET sql=replace(sql, '''startup-cleanup'',', '') WHERE type='table' AND name='sessions';
-        PRAGMA writable_schema=RESET;
-        PRAGMA user_version = 53;`)
-	dtOK(t, connection.Close())
-	forgetVerifiedSchema(path)
-	opened := dtOpen(t, path)
-	dtEqual(t, dtQuery[int64](t, opened, "PRAGMA user_version"), schemaVersion)
-	for _, table := range []string{
-		"github_watch_cursors",
-		"github_watch_subscriptions",
-		"github_watch_items",
-		"mailbox_outbox",
-	} {
-		dtTrue(t, dtQuery[bool](t, opened, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", table),
-			"migration 75 creates ", table)
-	}
-	watchColumns := dtQueryColumn[string](t, opened, "SELECT name FROM pragma_table_info('github_watch_items')")
-	dtTrue(t, dtContains(watchColumns, "timeline_at"))
-	dtTrue(t, dtContains(watchColumns, "processed_at"))
-	dtEqual(t, dtQuery[int64](t, opened, "SELECT minimum_compatible_version FROM schema_compatibility"), minimumCompatibleVersion)
-	// The upgrade records `local` on a local placement.
-	local := core.MachineID(core.LocalMachineID)
-	record.MachineID = &local
-	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(path)), "old-session"), record)
-	record.Checkout = &core.ExactCheckout{
-		RepositoryID: "project",
-		Commit:       strings.Repeat("a", 40),
-		Branch:       dtPtr("town/run-123"),
-	}
-	dtOK(t, SaveSessionTo(path, &record))
-	writer := dtOpen(t, path)
-	tx := dtBegin(t, writer)
-	stale := record
-	stale.Checkout = nil
-	stale.State = core.SessionStateError
-	dtOK(t, updateLifecycleFields(tx, &stale))
-	dtOK(t, tx.Commit())
-	loaded := dtMust(LoadStateFrom(path))
-	dtEqual(t, dtSessionOf(loaded, "old-session").Checkout, record.Checkout)
-	dtEqual(t, dtSessionOf(loaded, "old-session").State, core.SessionStateError)
 }
 
 func dtContains[T comparable](values []T, wanted T) bool {
@@ -1048,59 +911,6 @@ func dtContains[T comparable](values []T, wanted T) bool {
 		}
 	}
 	return false
-}
-
-func TestClonePublicationEvidenceRoundTripsAndMigrationPreservesOldRows(t *testing.T) {
-	database := dtDatabase(t, "publication.sqlite3")
-	old := session("old-session", "project-1")
-	old.LaunchBranch = dtPtr("main")
-	dtOK(t, SaveSessionTo(database, &old))
-
-	connection := dtMust(OpenConnection(database))
-	restoreGithubV84Schema(t, connection)
-	restorePre101SubagentPreference(t, connection)
-	restoreReviewStateSchema(t, connection, 46)
-	restoreGithubV166Schema(t, connection)
-	restorePre153TranscriptLayout(t, connection)
-	restorePre185MaterializedSessions(t, connection)
-	dtExec(t, connection, `ALTER TABLE sessions DROP COLUMN publication_json;
-         ALTER TABLE sessions DROP COLUMN launch_branch;
-         DELETE FROM schema_migrations WHERE version >= 47;
-         UPDATE schema_compatibility SET minimum_compatible_version = 46;
-         DROP TABLE IF EXISTS operator_away_requests; DROP TABLE IF EXISTS operator_away_workers; DROP TABLE IF EXISTS operator_away; DROP TABLE IF EXISTS subagent_accounting; DROP TABLE IF EXISTS session_turn_selections; ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic; ALTER TABLE mailbox_outbox DROP COLUMN failure; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql, '''startup-cleanup'',', '') WHERE type='table' AND name='sessions'; PRAGMA writable_schema=RESET; PRAGMA user_version = 46;`)
-	dtOK(t, connection.Close())
-	forgetVerifiedSchema(database)
-	dtOK(t, dtMust(openWriter(database)).Close())
-	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), "old-session").Title, old.Title)
-
-	clone := session("clone-session", "project-1")
-	sourceRepository := core.LocalPathFixture("/srv/project")
-	root := core.Join(sourceRepository, ".mj/clones/clone-session")
-	clone.ProjectDirectory = dtPtr(root)
-	clone.Target = nil
-	clone.ManagedWorktree = &core.ManagedWorktree{
-		Kind:                   core.ManagedCheckoutKindClone,
-		SourceProjectDirectory: sourceRepository,
-		SourceRepository:       sourceRepository,
-		WorktreeRoot:           root,
-		Branch:                 "main",
-		Target:                 core.ManagedWorktreeTargetLocal{},
-		BaseCommit:             dtPtr(strings.Repeat("1", 40)),
-	}
-	clone.Publication = &core.PublicationAssessment{
-		CheckpointSha256: strings.Repeat("a", 64),
-		State:            core.PublicationStatePublished,
-		SavedCommits:     []string{strings.Repeat("1", 40)},
-		Destinations:     []string{"https://example.test/repository.git"},
-		CheckedAt:        "2026-08-12T01:00:00Z",
-	}
-	dtOK(t, SaveSessionTo(database, &clone))
-	loaded := dtMust(LoadStateFrom(database))
-	loadedClone := dtSessionOf(loaded, "clone-session")
-	dtEqual(t, loadedClone.Publication, clone.Publication)
-	publication, ok := loadedClone.PublicationState()
-	dtTrue(t, ok)
-	dtEqual(t, publication, core.PublicationStatePublished)
 }
 
 func TestLocalDockerLocatorRoundTripsThroughTheNormalizedTargetTable(t *testing.T) {

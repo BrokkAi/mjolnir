@@ -8,254 +8,15 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
-	"unsafe"
-
-	"modernc.org/libc"
-	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
-
-// usageReportVMSteps runs query once on its own connection to path and
-// returns the text of column in each row with the statement's virtual
-// machine step count: rusqlite's get_status(StatementStatus::VmStep), which
-// database/sql does not expose. A nil argument binds NULL.
-func usageReportVMSteps(t *testing.T, path, query string, column int32, args ...*int64) ([]string, int32) {
-	t.Helper()
-	tls := libc.NewTLS()
-	defer tls.Close()
-	name, err := libc.CString(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer libc.Xfree(tls, name)
-	text, err := libc.CString(query)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer libc.Xfree(tls, text)
-	slotSize := int(unsafe.Sizeof(uintptr(0)))
-	slot := tls.Alloc(slotSize)
-	defer tls.Free(slotSize)
-	if rc := sqlite3.Xsqlite3_open_v2(tls, name, slot, sqlite3.SQLITE_OPEN_READWRITE, 0); rc != sqlite3.SQLITE_OK {
-		t.Fatalf("open %s: result %d", path, rc)
-	}
-	db := libc.AtomicLoadPUintptr(slot)
-	defer sqlite3.Xsqlite3_close(tls, db)
-	failure := func(step string) {
-		t.Helper()
-		t.Fatalf("%s: %s", step, libc.GoString(sqlite3.Xsqlite3_errmsg(tls, db)))
-	}
-	if sqlite3.Xsqlite3_prepare_v2(tls, db, text, -1, slot, 0) != sqlite3.SQLITE_OK {
-		failure("prepare")
-	}
-	statement := libc.AtomicLoadPUintptr(slot)
-	defer sqlite3.Xsqlite3_finalize(tls, statement)
-	for i, arg := range args {
-		rc := sqlite3.Xsqlite3_bind_null(tls, statement, int32(i+1))
-		if arg != nil {
-			rc = sqlite3.Xsqlite3_bind_int64(tls, statement, int32(i+1), *arg)
-		}
-		if rc != sqlite3.SQLITE_OK {
-			failure("bind")
-		}
-	}
-	var values []string
-	for {
-		switch sqlite3.Xsqlite3_step(tls, statement) {
-		case sqlite3.SQLITE_ROW:
-			values = append(values, libc.GoString(sqlite3.Xsqlite3_column_text(tls, statement, column)))
-		case sqlite3.SQLITE_DONE:
-			return values, sqlite3.Xsqlite3_stmt_status(tls, statement, sqlite3.SQLITE_STMTSTATUS_VM_STEP, 0)
-		default:
-			failure("step")
-		}
-	}
-}
-
-func usageReportInt(value int64) *int64 { return &value }
 
 func usageReportExec(t *testing.T, connection Queryer, query string, args ...any) {
 	t.Helper()
 	if _, err := connection.Exec(query, args...); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// Hard-won: 1f8ff4afc: an hourly read scanned every historical turn body.
-func TestUsageReportTimeIndexMigrationKeepsOldWritesAndSkipsHistory(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "usage-index.sqlite")
-	root := session("root", "project")
-	usageMust(t, SaveSessionTo(path, &root))
-	connection, err := open(path)
-	usageMust(t, err)
-	defer connection.Close()
-	// Reconstruct the previous revision, with a turn written before the
-	// index.
-	usageMust(t, ensureSessionContainerOverrideColumns(connection))
-	restoreGithubV166Schema(t, connection)
-	restorePre153TranscriptLayout(t, connection)
-	restorePre185MaterializedSessions(t, connection)
-	usageReportExec(t, connection, `DROP INDEX session_turn_usage_completed_time;
-             DROP INDEX materialized_sessions_active_usage;
-             DELETE FROM schema_migrations WHERE version>=125;
-             UPDATE schema_compatibility SET minimum_compatible_version=124;
-             PRAGMA user_version=124;`)
-	turn := usageLegacyTurns(t)[0]
-	turn.CommandID = "recent"
-	turn.CompletedAtMs = 1_000
-	body, err := serializeTurnOutcome(&turn)
-	usageMust(t, err)
-	usageReportExec(t, connection, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body)
-             VALUES ('root','recent',1,?1)`, body)
-	usageMust(t, migrateSchema(connection, nil))
-	state, err := readSchemaState(connection)
-	usageMust(t, err)
-	usageMust(t, state.ensureSupportedBy(schemaVersion))
-
-	read := func() ([]string, int32) {
-		return usageReportVMSteps(t, path, reportTurnsSQL, 1, usageReportInt(1_000), usageReportInt(2_000))
-	}
-	before, stepsBefore := read()
-	if !slices.Equal(before, []string{body}) {
-		t.Fatalf("window rows = %v", before)
-	}
-	readActive := func() ([]string, int32) {
-		return usageReportVMSteps(t, path, reportActiveSQL, 0, usageReportInt(2_000))
-	}
-	activeBefore, activeStepsBefore := readActive()
-	// Previous writers still use the same columns. SQLite maintains the
-	// expression index for their inserts and updates without a new writer.
-	usageReportExec(t, connection, `WITH RECURSIVE history(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM history WHERE n<4096)
-             INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body)
-             SELECT 'root','old-' || n,n+1,json_set(?1,'$.completed_at_ms',0) FROM history`, body)
-	after, stepsAfter := read()
-	if !slices.Equal(after, before) {
-		t.Fatalf("window rows after history = %v", after)
-	}
-	if stepsAfter != stepsBefore {
-		t.Fatalf("hourly query work grew with old turns: %d -> %d", stepsBefore, stepsAfter)
-	}
-	usageReportExec(t, connection, `CREATE TEMP TABLE idle_members AS
-                 WITH RECURSIVE history(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM history WHERE n<4096)
-                 SELECT 'idle-' || n AS id FROM history;
-             INSERT INTO session_contexts(session_id,bundle_id,created_at)
-                 SELECT id,'project','now' FROM idle_members;
-             INSERT INTO sessions(session_id,title,harness_kind,last_profile,target_template_id,state,updated_at)
-                 SELECT id,id,'codex','codex','local','stopped','now' FROM idle_members;
-             INSERT INTO materialized_sessions(session_id) SELECT id FROM idle_members;`)
-	activeAfter, activeStepsAfter := readActive()
-	if !slices.Equal(activeAfter, activeBefore) || activeStepsAfter != activeStepsBefore {
-		t.Fatalf("active-turn query work grew with inactive sessions: %d -> %d", activeStepsBefore, activeStepsAfter)
-	}
-	usageReportExec(t, connection, `UPDATE session_turn_usage SET body=json_set(body,'$.completed_at_ms',1500)
-             WHERE session_id='root' AND command_id='old-1'`)
-	if rows, _ := read(); len(rows) != 2 {
-		t.Fatalf("window rows after an old update = %d", len(rows))
-	}
-	usageReportExec(t, connection, `UPDATE materialized_sessions SET active_turn_json=
-                 json_object('command_id','recent','started_at_ms',1500)
-             WHERE session_id='root'`)
-	if members, _ := readActive(); !slices.Equal(members, []string{"root"}) {
-		t.Fatalf("active members = %v", members)
-	}
-}
-
-// Hard-won: #1559: the accounting schema lost reviewer kinds on destruction.
-func TestUsageKindMigrationBackfillsLiveChildrenAndPreservesLegacyWrites(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "usage-kind.sqlite")
-	for _, id := range []string{"root", "reviewer", "worker", "oracle", "destroyed", "legacy"} {
-		record := session(id, "project")
-		usageMust(t, SaveSessionTo(path, &record))
-	}
-	connection, err := open(path)
-	usageMust(t, err)
-	restoreGithubV166Schema(t, connection)
-	restorePre153TranscriptLayout(t, connection)
-	restorePre185MaterializedSessions(t, connection)
-	usageReportExec(t, connection, `DROP TRIGGER subagent_accounting_kind_insert;
-             DROP TRIGGER subagent_accounting_kind_update;
-             ALTER TABLE subagent_accounting DROP COLUMN kind;
-             DELETE FROM schema_migrations WHERE version>134;
-             UPDATE schema_compatibility SET minimum_compatible_version=132 WHERE singleton=1;
-             PRAGMA user_version=134;
-             CREATE TRIGGER stop_before_brief_fence BEFORE INSERT ON schema_migrations
-                 WHEN NEW.version=136 BEGIN SELECT RAISE(ABORT,'fixture boundary before brief fence'); END;
-             INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name)
-                 VALUES ('reviewer','root','review'),('worker','root','work'),
-                     ('oracle','root','consult'),('destroyed','root','old');
-             INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json)
-                 VALUES ('reviewer','root','review','{"kind":"reviewer"}'),
-                     ('worker','root','work','{}'),
-                     ('oracle','root','consult','{"kind":"oracle"}');`)
-	initial, err := readSchemaState(connection)
-	usageMust(t, err)
-	floor := initial.minimumCompatible
-	// Test revision 135's compatibility before the separate brief fence.
-	err = migrateSchema(connection, nil)
-	if err == nil || !strings.Contains(err.Error(), "fixture boundary before brief fence") {
-		t.Fatalf("migration = %v", err)
-	}
-	usageReportExec(t, connection, "ROLLBACK;")
-	at135, err := readSchemaState(connection)
-	usageMust(t, err)
-	if at135.revision != 135 {
-		t.Fatalf("revision = %d", at135.revision)
-	}
-	if !committedOptionalEqual(at135.minimumCompatible, floor) {
-		t.Fatalf("floor moved from %v to %v", floor, at135.minimumCompatible)
-	}
-	usageMust(t, at135.ensureSupportedBy(134))
-	// An old daemon's conflict path must not erase the new accounting fact.
-	usageReportExec(t, connection, `INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name)
-                 VALUES ('reviewer','root','review') ON CONFLICT(child_session_id) DO NOTHING;
-             INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name)
-                 VALUES ('legacy','root','legacy');
-             INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json)
-                 VALUES ('legacy','root','legacy','{"kind":"reviewer"}');
-             UPDATE subagent_sessions
-                 SET record_json=json_set(record_json, '$.noticed_turn', 3)
-                 WHERE child_session_id='reviewer';`)
-	usageReportExec(t, connection, "DROP TRIGGER stop_before_brief_fence;")
-	usageMust(t, connection.Close())
-	usageMust(t, deleteSessionFrom(path, "reviewer"))
-	usageMust(t, deleteSessionFrom(path, "legacy"))
-	connection, err = open(path)
-	usageMust(t, err)
-	defer connection.Close()
-	latest, err := readSchemaState(connection)
-	usageMust(t, err)
-	if latest.revision != schemaVersion {
-		t.Fatalf("revision = %d", latest.revision)
-	}
-	if latest.minimumCompatible == nil || *latest.minimumCompatible != minimumCompatibleVersion {
-		t.Fatalf("minimum compatible = %v", latest.minimumCompatible)
-	}
-	if latest.ensureSupportedBy(135) == nil {
-		t.Fatal("revision 135 must not read the migrated store")
-	}
-	rows, err := connection.Query("SELECT child_session_id,kind FROM subagent_accounting ORDER BY child_session_id")
-	usageMust(t, err)
-	var retained []string
-	for rows.Next() {
-		var child string
-		var kind *string
-		usageMust(t, rows.Scan(&child, &kind))
-		entry := child + "="
-		if kind != nil {
-			entry += *kind
-		} else {
-			entry += "<none>"
-		}
-		retained = append(retained, entry)
-	}
-	usageMust(t, rows.Err())
-	rows.Close()
-	expected := []string{"destroyed=<none>", "legacy=reviewer", "oracle=oracle", "reviewer=reviewer", "worker=worker"}
-	if !slices.Equal(retained, expected) {
-		t.Fatalf("retained kinds = %v", retained)
 	}
 }
 
@@ -269,7 +30,7 @@ func usageReportInsertTurn(t *testing.T, connection Queryer, sessionID string, s
                 "outcome":{"kind":"completed","stop_reason":"EndTurn"},"usage":%s}`, command, seq, timestamp, usage)), &turn))
 	body, err := serializeTurnOutcome(&turn)
 	usageMust(t, err)
-	usageReportExec(t, connection, "INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES (?1,?2,?3,?4)",
+	usageReportExec(t, connection, "INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ($1,$2,$3,$4)",
 		sessionID, command, seq, body)
 	values := map[string]string{"model": model}
 	if effort != "" {
@@ -320,13 +81,13 @@ func TestActiveSteeredTurnUsesReceivingStartInHourlyReport(t *testing.T) {
 	usageMust(t, SaveSessionTo(path, &record))
 	empty := core.MaterializedSessionEmpty("root")
 	usageMust(t, SaveMaterializedSessionTo(path, &empty))
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	defer connection.Close()
 	start := hour - core.HourMs + 100
 	wake := fmt.Sprintf(`{"command_id":"W1","turn_start_position":2,"started_at_ms":%d,"steered_into":"T0"}`, hour+500)
-	usageReportExec(t, connection, "INSERT INTO session_turn_selections(session_id,command_id,profile,started_at_ms) VALUES ('root','T0','codex',?1)", start)
-	usageReportExec(t, connection, "UPDATE materialized_sessions SET execution_state='running', running_started_at_ms=?1, active_turn_json=?2 WHERE session_id='root'", start, wake)
+	usageReportExec(t, connection, "INSERT INTO session_turn_selections(session_id,command_id,profile,started_at_ms) VALUES ('root','T0','codex',$1)", start)
+	usageReportExec(t, connection, "UPDATE materialized_sessions SET execution_state='running', running_started_at_ms=$1, active_turn_json=$2 WHERE session_id='root'", start, wake)
 	hourStart := hour - core.HourMs
 	query := core.SessionUsageQuery{HourStartMs: &hourStart}
 	for _, legacy := range []bool{false, true} {
@@ -373,7 +134,7 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 		state.Sessions.Insert(id, record)
 	}
 	usageMust(t, SaveStateTo(path, &state))
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	usageReportExec(t, connection, "INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name) VALUES ('child','root','child'),('grandchild','child','grandchild')")
 	for _, relation := range []struct {
@@ -397,7 +158,7 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 		encoded, err := json.Marshal(&record)
 		usageMust(t, err)
 		usageReportExec(t, connection, `INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json)
-                 VALUES (?1,?2,?3,?4)`, relation.child, relation.parent, relation.kind.RequestKey(relation.child), string(encoded))
+                 VALUES ($1,$2,$3,$4)`, relation.child, relation.parent, relation.kind.RequestKey(relation.child), string(encoded))
 	}
 	const inclusive = `{"scope":"turn","total_tokens":1100000,"input_tokens":1000000,"output_tokens":100000,"cached_read_tokens":500000,"cached_write_tokens":0}`
 	insert := func(sessionID string, seq int64, timestamp int64, model string, usage string) {
@@ -423,15 +184,15 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 	usageMust(t, recordTurnSelection(connection, "root", "running", usageConfiguration(t, map[string]string{"model": "gpt-6-astra"})))
 	// Hard-won: #1763: a steered wake must retain its receiver's profile.
 	active := fmt.Sprintf(`{"command_id":"mailbox-wake-1","steered_into":"running","turn_start_position":9,"started_at_ms":%d}`, now-10)
-	result, err := connection.Exec("UPDATE materialized_sessions SET active_turn_json=?1 WHERE session_id='root'", active)
+	result, err := connection.Exec("UPDATE materialized_sessions SET active_turn_json=$1 WHERE session_id='root'", active)
 	usageMust(t, err)
 	if updated, _ := result.RowsAffected(); updated != 1 {
 		t.Fatalf("active turn rows = %d", updated)
 	}
 	usageMust(t, connection.Close())
-	changeConnection, err := open(path)
+	changeConnection, err := openWritable(path)
 	usageMust(t, err)
-	usageReportExec(t, changeConnection, "INSERT INTO role_assignment_changes(changed_at_ms, summary) VALUES (?1, 'earlier')", now-2*core.HourMs)
+	usageReportExec(t, changeConnection, "INSERT INTO role_assignment_changes(changed_at_ms, summary) VALUES ($1, 'earlier')", now-2*core.HourMs)
 	usageMust(t, changeConnection.Close())
 	hourStart := now
 	oneHour := usageReportLoad(t, path, core.SessionUsageQuery{HourStartMs: &hourStart}, now)
@@ -493,7 +254,7 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 	}
 	// Park/Close keep child records and their kind, even though the child
 	// itself is no longer active. Only the root controls this report filter.
-	connection, err = open(path)
+	connection, err = openWritable(path)
 	usageMust(t, err)
 	usageReportExec(t, connection, "UPDATE sessions SET state='stopped' WHERE session_id IN ('child','grandchild')")
 	usageMust(t, connection.Close())
@@ -855,7 +616,7 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 	}
 	// A child destroyed before kind retention cannot be classified from its
 	// task name. Keep its usage without guessing that it was a worker.
-	connection, err = open(path)
+	connection, err = openWritable(path)
 	usageMust(t, err)
 	usageReportExec(t, connection, "UPDATE subagent_accounting SET kind=NULL WHERE child_session_id='grandchild'")
 	usageMust(t, connection.Close())
@@ -881,14 +642,14 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 
 	// A turn that recorded no profile stays unattributed, never the
 	// parent's, and its missing report keeps the group partial.
-	connection, err = open(path)
+	connection, err = openWritable(path)
 	usageMust(t, err)
 	var unrecorded core.MaterializedTurnOutcome
 	usageMust(t, json.Unmarshal([]byte(fmt.Sprintf(`{"command_id":"unrecorded","completed_ordinal":9,"completed_at_ms":%d,
             "outcome":{"kind":"completed","stop_reason":"EndTurn"},"usage":null}`, now)), &unrecorded))
 	body, err := serializeTurnOutcome(&unrecorded)
 	usageMust(t, err)
-	usageReportExec(t, connection, "INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('root','unrecorded',9,?1)", body)
+	usageReportExec(t, connection, "INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('root','unrecorded',9,$1)", body)
 	usageMust(t, connection.Close())
 	unattributed := usageReportLoad(t, path, core.SessionUsageQuery{}, now)
 	none, ok := byProfile(&unattributed, nil)
@@ -910,7 +671,7 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 
 	// A turn and an active turn in a gap cannot affect any selected row,
 	// though the graph still shows the completed turn.
-	connection, err = open(path)
+	connection, err = openWritable(path)
 	usageMust(t, err)
 	gapTime := now - core.HourMs
 	var gap core.MaterializedTurnOutcome
@@ -918,7 +679,7 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
             "outcome":{"kind":"completed","stop_reason":"EndTurn"},"usage":{"scope":"turn","input_tokens":1000000,"output_tokens":100000,"total_tokens":1100000,"cached_read_tokens":500000,"cached_write_tokens":0}}`, gapTime)), &gap))
 	body, err = serializeTurnOutcome(&gap)
 	usageMust(t, err)
-	usageReportExec(t, connection, "INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('root','gap',10,?1)", body)
+	usageReportExec(t, connection, "INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('root','gap',10,$1)", body)
 	selection := usageConfiguration(t, map[string]string{"model": "global.openai.gpt-6-luna"})
 	usageMust(t, recordTurnSelection(connection, "root", "gap", selection))
 	second := gap
@@ -927,11 +688,11 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 	second.CompletedAtMs = now - 2*core.HourMs
 	body, err = serializeTurnOutcome(&second)
 	usageMust(t, err)
-	usageReportExec(t, connection, "INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('root','selected-second',11,?1)", body)
+	usageReportExec(t, connection, "INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('root','selected-second',11,$1)", body)
 	usageMust(t, recordTurnSelection(connection, "root", "selected-second", selection))
 	usageReportExec(t, connection, "UPDATE session_turn_selections SET profile='codex-two' WHERE session_id='root' AND command_id IN ('gap','running')")
 	activeGap := fmt.Sprintf(`{"command_id":"running","turn_start_position":9,"started_at_ms":%d}`, gapTime)
-	usageReportExec(t, connection, "UPDATE materialized_sessions SET active_turn_json=?1 WHERE session_id='root'", activeGap)
+	usageReportExec(t, connection, "UPDATE materialized_sessions SET active_turn_json=$1 WHERE session_id='root'", activeGap)
 	usageMust(t, connection.Close())
 	nowHour := now
 	selectedHours := core.NewUsageHours(now-23*core.HourMs, now-23*core.HourMs+5, now-2*core.HourMs)
@@ -996,7 +757,7 @@ func TestUsageReportClassifiesRecordedTurnsAndLegacyChildren(t *testing.T) {
 		usageMust(t, SaveSessionTo(path, &record))
 	}
 
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	usageReportExec(t, connection, `INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name,kind,category)
              VALUES ('orchestrator','root','orchestrator','worker','orchestrator'),
@@ -1038,9 +799,9 @@ func TestUsageReportClassifiesRecordedTurnsAndLegacyChildren(t *testing.T) {
 		body, err := serializeTurnOutcome(&outcome)
 		usageMust(t, err)
 		usageReportExec(t, connection, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body)
-                 VALUES (?1,?2,?3,?4)`, turn.session, command, ordinal, body)
+                 VALUES ($1,$2,$3,$4)`, turn.session, command, ordinal, body)
 		usageReportExec(t, connection, `INSERT INTO session_turn_selections(session_id,command_id,category)
-                 VALUES (?1,?2,?3)`, turn.session, command, turn.category)
+                 VALUES ($1,$2,$3)`, turn.session, command, turn.category)
 	}
 	usageMust(t, connection.Close())
 	usageMust(t, deleteSessionFrom(path, "destroyed"))
@@ -1103,7 +864,7 @@ func TestUsageReportPricesClaudeAliasesThroughTheProfileCatalog(t *testing.T) {
 		state.Sessions.Insert(id, record)
 	}
 	usageMust(t, SaveStateTo(path, &state))
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	var choices []core.SessionConfigChoice
 	usageMust(t, json.Unmarshal([]byte(`[
@@ -1175,7 +936,7 @@ func TestUsageReportPricesAntigravityAndGrokBuildTurns(t *testing.T) {
 		state.Sessions.Insert(entry.id, record)
 	}
 	usageMust(t, SaveStateTo(path, &state))
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	usageReportExec(t, connection, `INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name,kind)
              VALUES ('grok-child','neon-root','grok-worker','worker')`)
@@ -1269,7 +1030,7 @@ func TestUsageReportKeepsUnreportedChildModelWithoutPoisoningTotals(t *testing.T
 		state.Sessions.Insert(id, record)
 	}
 	usageMust(t, SaveStateTo(path, &state))
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	usageReportExec(t, connection, `INSERT INTO subagent_accounting(child_session_id,parent_session_id,task_name,kind,category)
              VALUES ('subtle-child','root','work','worker','subtle')`)
@@ -1325,7 +1086,7 @@ func TestUsageReportPricesUnreportedAliasTurnsAsTheCatalogModel(t *testing.T) {
 	root.LastProfile = "claude4"
 	root.State = core.SessionStateRunning
 	usageMust(t, SaveSessionTo(path, &root))
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	usageReportInsertTurn(t, connection, "root", 1, now, "sonnet", "",
 		`{"scope":"turn","total_tokens":1100000,"input_tokens":1000000,
@@ -1387,7 +1148,7 @@ func TestUsageReportDoesNotAddUnknownModelForUnreportedTurnsWithoutAModel(t *tes
 	root := session("root", "project")
 	root.State = core.SessionStateRunning
 	usageMust(t, SaveSessionTo(path, &root))
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	usageMust(t, err)
 	var turn core.MaterializedTurnOutcome
 	usageMust(t, json.Unmarshal([]byte(fmt.Sprintf(`{"command_id":"missing","completed_ordinal":1,"completed_at_ms":%d,
@@ -1395,7 +1156,7 @@ func TestUsageReportDoesNotAddUnknownModelForUnreportedTurnsWithoutAModel(t *tes
 	body, err := serializeTurnOutcome(&turn)
 	usageMust(t, err)
 	usageReportExec(t, connection, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body)
-             VALUES ('root','missing',1,?1)`, body)
+             VALUES ('root','missing',1,$1)`, body)
 	// The selection exists but names no model, as an internal turn does.
 	usageReportExec(t, connection, `INSERT INTO session_turn_selections(session_id,command_id,profile)
              VALUES ('root','missing','codex')`)

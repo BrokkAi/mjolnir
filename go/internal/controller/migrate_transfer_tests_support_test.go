@@ -411,8 +411,8 @@ func (h *transferHooks) StopAndLock(ctx context.Context) error {
 }
 
 func (h *transferHooks) Recheck(ctx context.Context, pinnedUserVersion int64) error {
-	if pinnedUserVersion != store.StoreSchemaVersion {
-		h.t.Fatalf("pinned user version = %d, want %d", pinnedUserVersion, store.StoreSchemaVersion)
+	if pinnedUserVersion != store.StoreSchemaVersion() {
+		h.t.Fatalf("pinned user version = %d, want %d", pinnedUserVersion, store.StoreSchemaVersion())
 	}
 	h.log = append(h.log, "recheck")
 	return nil

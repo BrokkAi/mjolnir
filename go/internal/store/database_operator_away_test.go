@@ -49,7 +49,7 @@ func TestChildOperatorAwayResolutionAdvancesAPIEventsWithoutAnAwayCapture(t *tes
 			t.Fatal(err)
 		}
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestOperatorBackSkipsSessionsAnsweredWithinTheAutoAfkWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,9 +169,9 @@ func TestOperatorBackSkipsSessionsAnsweredWithinTheAutoAfkWindow(t *testing.T) {
 		t.Fatalf("going away: %v, %v", changed, err)
 	}
 	for _, asked := range []struct{ session, id, text string }{
-		{"answered", "q-answered", "Continue with A?"},
-		{"stale", "q-stale", "Continue with A?"},
-		{"plain", "q-plain", "Continue with A?"},
+		{"answered", "q-answered", "Continue with A$1"},
+		{"stale", "q-stale", "Continue with A$1"},
+		{"plain", "q-plain", "Continue with A$1"},
 	} {
 		ask(asked.session, question(asked.id, asked.text))
 	}

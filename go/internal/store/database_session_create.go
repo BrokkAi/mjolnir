@@ -119,7 +119,7 @@ func HasSessionCreateIntent(sessionID string) (bool, error) {
 func hasCreateIntentWith(connection Queryer, sessionID string) (bool, error) {
 	var exists bool
 	err := connection.QueryRow(
-		"SELECT EXISTS(SELECT 1 FROM session_create_intents WHERE session_id = ?1)",
+		"SELECT EXISTS(SELECT 1 FROM session_create_intents WHERE session_id = $1)",
 		sessionID,
 	).Scan(&exists)
 	return exists, err
@@ -138,7 +138,7 @@ func insertCreateIntent(tx *Transaction, session *core.SessionRecord, rememberLa
 	}
 	var inserted string
 	err = tx.QueryRow(`INSERT INTO session_create_intents(session_id, operation_id, remember_launch_choices, created_at)
-         VALUES (?1, ?2, ?3, ?4)
+         VALUES ($1, $2, $3, $4)
          ON CONFLICT(session_id) DO NOTHING RETURNING operation_id`,
 		session.ID, operationID, rememberLaunchChoices, core.FormatChronoRFC3339(time.Now()),
 	).Scan(&inserted)
@@ -160,7 +160,7 @@ func settleCreateIntent(tx *Transaction, session *core.SessionRecord) error {
 
 func settleCreateIntentForState(tx *Transaction, sessionID string, state core.SessionState) error {
 	if !HoldsCreateIntent(state) {
-		if _, err := tx.Exec("DELETE FROM session_create_intents WHERE session_id = ?1", sessionID); err != nil {
+		if _, err := tx.Exec("DELETE FROM session_create_intents WHERE session_id = $1", sessionID); err != nil {
 			return err
 		}
 	}
@@ -195,7 +195,7 @@ func LoadSessionCreateIntents() ([]SessionCreateIntent, error) {
 func DiscardSessionCreateIntent(sessionID string, operationID string) error {
 	_, err := submitDatabaseWrite("discard_session_create_intent", func(connection *Connection) (struct{}, error) {
 		_, err := connection.Exec(
-			"DELETE FROM session_create_intents WHERE session_id = ?1 AND operation_id = ?2",
+			"DELETE FROM session_create_intents WHERE session_id = $1 AND operation_id = $2",
 			sessionID, operationID,
 		)
 		return struct{}{}, err
@@ -218,7 +218,7 @@ func restoreCreateIntentForRetry(tx *Transaction, session *core.SessionRecord) e
 // SaveStartupCleanupOutcome's retry branch after startup cleanup stopped
 // the worker.
 func deleteWorkerRestartIntentWith(tx Queryer, sessionID string) error {
-	_, err := tx.Exec("DELETE FROM worker_restart_intents WHERE session_id = ?1", sessionID)
+	_, err := tx.Exec("DELETE FROM worker_restart_intents WHERE session_id = $1", sessionID)
 	return err
 }
 
@@ -244,7 +244,7 @@ func failedLaunchRecordWith(connection Queryer, id string) (*core.SessionRecord,
 	}
 	var isSubagent bool
 	if err := connection.QueryRow(
-		"SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id = ?1)", id,
+		"SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id = $1)", id,
 	).Scan(&isSubagent); err != nil {
 		return nil, err
 	}
@@ -277,7 +277,7 @@ func ReadFailedLaunchRecord(id string) (*core.SessionRecord, error) {
 // nil when the session is no longer the failed launch expected describes.
 func BeginFailedLaunchRetry(expected core.SessionRecord) (*string, error) {
 	return submitDatabaseWrite("begin failed launch retry", func(connection *Connection) (*string, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return nil, err
 		}
@@ -322,7 +322,7 @@ func BeginFailedLaunchRetry(expected core.SessionRecord) (*string, error) {
 // more.
 func ResetSessionForCreateRetry(session *core.SessionRecord) error {
 	_, err := submitDatabaseWrite("reset_session_for_create_retry", func(connection *Connection) (struct{}, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
+		tx, err := connection.Begin()
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -350,14 +350,14 @@ func ResetSessionForCreateRetry(session *core.SessionRecord) error {
 		if err := deleteWorkerRestartIntentWith(tx, session.ID); err != nil {
 			return struct{}{}, err
 		}
-		if _, err := tx.Exec("DELETE FROM materialized_sessions WHERE session_id = ?1", session.ID); err != nil {
+		if _, err := tx.Exec("DELETE FROM materialized_sessions WHERE session_id = $1", session.ID); err != nil {
 			return struct{}{}, err
 		}
 		replaceHistory(tx, session.ID, nil)
-		if _, err := tx.Exec("INSERT INTO materialized_sessions(session_id, projection_generation) VALUES (?1, ?2)", session.ID, generation+1); err != nil {
+		if _, err := tx.Exec("INSERT INTO materialized_sessions(session_id, projection_generation) VALUES ($1, $2)", session.ID, generation+1); err != nil {
 			return struct{}{}, err
 		}
-		if _, err := tx.Exec("UPDATE sessions SET acp_session_title = NULL, native_session_id = NULL WHERE session_id = ?1", session.ID); err != nil {
+		if _, err := tx.Exec("UPDATE sessions SET acp_session_title = NULL, native_session_id = NULL WHERE session_id = $1", session.ID); err != nil {
 			return struct{}{}, err
 		}
 		if err := updateLifecycleFields(tx, session); err != nil {

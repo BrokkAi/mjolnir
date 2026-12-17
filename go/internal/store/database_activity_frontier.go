@@ -9,97 +9,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-func migrateActivityFeed(c *Connection) error {
-	tx, err := c.BeginWith(TransactionImmediate)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	_, err = tx.Exec(fmt.Sprintf(`
-CREATE TABLE IF NOT EXISTS activity_read_frontier (
- id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL,
- read_through_seq INTEGER NOT NULL, high_water_seq INTEGER NOT NULL, evicted_through_seq INTEGER NOT NULL
-) STRICT;
-INSERT OR IGNORE INTO activity_read_frontier(id,revision,read_through_seq,high_water_seq,evicted_through_seq) VALUES (1,1,0,0,0);
-CREATE TABLE IF NOT EXISTS session_activity_cutoffs (
- session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
- important_read_through_ordinal INTEGER NOT NULL
-) STRICT;
-INSERT OR IGNORE INTO session_activity_cutoffs(session_id,important_read_through_ordinal) SELECT session_id,viewed_through_event_ordinal FROM sessions WHERE viewed_through_event_ordinal>0;
-CREATE TABLE IF NOT EXISTS activity_feed_entries (
- seq INTEGER PRIMARY KEY, state TEXT NOT NULL, event_key TEXT NOT NULL UNIQUE, entry_json TEXT NOT NULL
-) STRICT;
-INSERT INTO schema_migrations(version,applied_at) VALUES (%[1]d,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now'));
-PRAGMA user_version=%[1]d;`, activityFrontierRevision))
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func migrateLegacyActivityReceipts(c *Connection) error {
-	tx, err := c.BeginWith(TransactionImmediate)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	present, err := tableHasColumn(tx, "session_activity_cutoffs", "legacy_important_ordinal")
-	if err != nil {
-		return err
-	}
-	if !present {
-		if _, err = tx.Exec(`ALTER TABLE session_activity_cutoffs ADD COLUMN legacy_important_ordinal INTEGER NOT NULL DEFAULT 0;
- UPDATE session_activity_cutoffs SET legacy_important_ordinal=(SELECT viewed_through_event_ordinal FROM sessions WHERE sessions.session_id=session_activity_cutoffs.session_id),important_read_through_ordinal=0;
- INSERT OR IGNORE INTO session_activity_cutoffs SELECT session_id,0,viewed_through_event_ordinal FROM sessions WHERE viewed_through_event_ordinal>0;`); err != nil {
-			return err
-		}
-	}
-	if _, err = tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version,applied_at) VALUES (%[1]d,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now'));
- PRAGMA user_version=%[1]d;`, activityLegacyRevision)); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-// Start with responses made after upgrade. A response is immutable, so
-// recording the card sequence with the feed avoids replay after eviction.
-func migrateActivityResponses(c *Connection) error {
-	tx, err := c.BeginWith(TransactionImmediate)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	present, err := tableHasColumn(tx, "decision_cards", "created_seq")
-	if err != nil {
-		return err
-	}
-	if !present {
-		if _, err = tx.Exec(`ALTER TABLE decision_cards ADD COLUMN created_seq INTEGER NOT NULL DEFAULT 0;
- CREATE INDEX idx_decision_created_seq ON decision_cards(created_seq);`); err != nil {
-			return err
-		}
-	}
-	present, err = tableHasColumn(tx, "activity_read_frontier", "decision_seq")
-	if err != nil {
-		return err
-	}
-	if !present {
-		if _, err = tx.Exec(`ALTER TABLE activity_read_frontier ADD COLUMN decision_seq INTEGER NOT NULL DEFAULT 0;
- UPDATE activity_read_frontier SET decision_seq=(SELECT seq FROM decision_card_sequence WHERE singleton=1);`); err != nil {
-			return err
-		}
-	}
-	if _, err = tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS activity_native_arrivals (
- seq INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, source TEXT NOT NULL,
- generation INTEGER NOT NULL, request TEXT NOT NULL, raised INTEGER, message TEXT
- ) STRICT;
- INSERT INTO schema_migrations(version,applied_at) VALUES (%[1]d,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now'));
- PRAGMA user_version=%[1]d;`, activityResponsesRevision)); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
 // The native store publishes complete snapshots, including on unrelated
 // changes. Emit each request when its ID first enters the pending set.
 // Closing the newest request cannot re-emit another one still pending.
@@ -117,7 +26,7 @@ func recordNativeArrivals(tx *Transaction, old, next *core.NativeAgentSummary, t
 		if held[input.ID] {
 			continue
 		}
-		if err := tx.QueryRow(`INSERT INTO activity_native_arrivals(owner,source,generation,request,raised,message) VALUES(?,?,?,?,?,?) RETURNING seq`,
+		if err := tx.QueryRow(`INSERT INTO activity_native_arrivals(owner,source,generation,request,raised,message) VALUES($1,$2,$3,$4,$5,$6) RETURNING seq`,
 			next.Agent.OwnerSessionID, next.Agent.ViewID(), next.GenerationOrdinal, input.ID, input.RaisedAtMs, input.Message).Scan(&through); err != nil {
 			return through, err
 		}
@@ -141,7 +50,7 @@ func LoadNativeArrivals(after, through int64) ([]NativeArrival, error) {
 }
 
 func nativeArrivals(q Queryer, after, through int64) ([]NativeArrival, error) {
-	rows, err := q.Query(`SELECT owner,source,generation,request,coalesce(raised,0),coalesce(message,'') FROM activity_native_arrivals WHERE seq>? AND seq<=? ORDER BY seq`, after, through)
+	rows, err := q.Query(`SELECT owner,source,generation,request,coalesce(raised,0),coalesce(message,'') FROM activity_native_arrivals WHERE seq>$1 AND seq<=$2 ORDER BY seq`, after, through)
 	if err != nil {
 		return nil, err
 	}
@@ -171,10 +80,10 @@ func decisionActivity(q Queryer, after, through int64) ([]core.ActivityFeedEntry
 	// in commit order, including cards already closed at the first capture.
 	rows, err := q.Query(`SELECT session_id,decision_id,at_ms,headline,card_kind,response_kind,choice,note,options FROM (
  SELECT session_id,decision_id,created_at_ms AS at_ms,headline,kind AS card_kind,'' AS response_kind,'' AS choice,'' AS note,'[]' AS options,created_seq AS seq
- FROM decision_cards WHERE created_seq>?1 AND created_seq<=?2
+ FROM decision_cards WHERE created_seq>$1 AND created_seq<=$2
  UNION ALL
  SELECT session_id,decision_id,resolved_at_ms,headline,kind,response_kind,chosen_option_id,response_note,options_json,change_seq
- FROM decision_cards WHERE change_seq>?1 AND change_seq<=?2 AND status='answered'
+ FROM decision_cards WHERE change_seq>$1 AND change_seq<=$2 AND status='answered'
  ) ORDER BY seq`, after, through)
 	if err != nil {
 		return nil, err
@@ -320,12 +229,12 @@ func CommitActivity(before, after *ActivityState) error {
 }
 
 func commitActivity(c *Connection, before, after *ActivityState) error {
-	tx, err := c.BeginWith(TransactionImmediate)
+	tx, err := c.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	result, err := tx.Exec(`UPDATE activity_read_frontier SET revision=revision+1,read_through_seq=?,high_water_seq=?,evicted_through_seq=?,decision_seq=? WHERE id=1 AND revision=?`, after.ReadThroughSeq, after.HighWaterSeq, after.EvictedThroughSeq, after.DecisionSeq, before.Revision)
+	result, err := tx.Exec(`UPDATE activity_read_frontier SET revision=revision+1,read_through_seq=$1,high_water_seq=$2,evicted_through_seq=$3,decision_seq=$4 WHERE id=1 AND revision=$5`, after.ReadThroughSeq, after.HighWaterSeq, after.EvictedThroughSeq, after.DecisionSeq, before.Revision)
 	if err != nil {
 		return err
 	}
@@ -337,7 +246,7 @@ func commitActivity(c *Connection, before, after *ActivityState) error {
 		return errors.New("stale Activity revision")
 	}
 	if after.NativeSeq > before.NativeSeq {
-		if _, err := tx.Exec("DELETE FROM activity_native_arrivals WHERE seq<=?", after.NativeSeq); err != nil {
+		if _, err := tx.Exec("DELETE FROM activity_native_arrivals WHERE seq<=$1", after.NativeSeq); err != nil {
 			return err
 		}
 	}
@@ -345,7 +254,7 @@ func commitActivity(c *Connection, before, after *ActivityState) error {
 	// same sequence. Free all changed slots before inserting either row.
 	for k, previous := range before.Rows {
 		if next, ok := after.Rows[k]; !ok || next.Seq != previous.Seq {
-			if _, err := tx.Exec("DELETE FROM activity_feed_entries WHERE event_key=?", k); err != nil {
+			if _, err := tx.Exec("DELETE FROM activity_feed_entries WHERE event_key=$1", k); err != nil {
 				return err
 			}
 		}
@@ -362,7 +271,7 @@ func commitActivity(c *Connection, before, after *ActivityState) error {
 		if err != nil {
 			return err
 		}
-		if _, err = tx.Exec(`INSERT INTO activity_feed_entries(seq,state,event_key,entry_json) VALUES (?,?,?,?)
+		if _, err = tx.Exec(`INSERT INTO activity_feed_entries(seq,state,event_key,entry_json) VALUES ($1,$2,$3,$4)
  ON CONFLICT(event_key) DO UPDATE SET seq=excluded.seq,state=excluded.state,entry_json=excluded.entry_json`, r.Seq, r.State, k, string(data)); err != nil {
 			return err
 		}
@@ -372,7 +281,7 @@ func commitActivity(c *Connection, before, after *ActivityState) error {
 			continue
 		}
 		// The session may have been removed since the runtime snapshot.
-		if _, err := tx.Exec(`INSERT INTO session_activity_cutoffs(session_id,important_read_through_ordinal) SELECT session_id,? FROM sessions WHERE session_id=?
+		if _, err := tx.Exec(`INSERT INTO session_activity_cutoffs(session_id,important_read_through_ordinal) SELECT session_id,$1 FROM sessions WHERE session_id=$2
  ON CONFLICT(session_id) DO UPDATE SET important_read_through_ordinal=excluded.important_read_through_ordinal`, ordinal, id); err != nil {
 			return err
 		}

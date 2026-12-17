@@ -80,7 +80,7 @@ func TestReadWriteMountsSurviveAnOlderWriterRewritingSessionMounts(t *testing.T)
 		readOnly int64
 	}{{0, record.AdditionalMounts[0], 0}, {1, record.AdditionalMounts[1], 1}} {
 		dtExec(t, connection, `INSERT INTO session_mounts(session_id, ordinal, source, destination, read_only)
-                 VALUES ('session-1', ?1, ?2, ?3, ?4)`,
+                 VALUES ('session-1', $1, $2, $3, $4)`,
 			row.ordinal, pathToBlob(row.mount.Source), pathToBlob(row.mount.Destination), row.readOnly)
 	}
 	dtOK(t, connection.Close())
@@ -154,7 +154,7 @@ func TestASessionStoredWithTurnReviewLoadsAsPushAndIsRewrittenAsPush(t *testing.
 		record := session("session-1", "project-1")
 		record.Review = expected
 		dtOK(t, SaveSessionTo(database, &record))
-		dtExec(t, dtRaw(t, database), "UPDATE sessions SET review_json = ?1 WHERE session_id = 'session-1'", reviewJSON)
+		dtExec(t, dtRaw(t, database), "UPDATE sessions SET review_json = $1 WHERE session_id = 'session-1'", reviewJSON)
 		loaded := dtMust(LoadStateFrom(database))
 		dtEqual(t, dtSessionOf(loaded, "session-1").Review, expected)
 		reloaded := dtSessionOf(loaded, "session-1")
@@ -598,11 +598,11 @@ func TestAFreshDatabaseAcceptsASessionForEveryHarnessKind(t *testing.T) {
 	for index, kind := range core.HarnessKindAll {
 		sessionID := fmt.Sprintf("session-%d", index)
 		dtExec(t, connection, `INSERT INTO session_contexts(session_id, bundle_id, created_at)
-                 VALUES (?1, 'project-1', 'now')`, sessionID)
+                 VALUES ($1, 'project-1', 'now')`, sessionID)
 		if _, err := connection.Exec(`INSERT INTO sessions(
                          session_id, title, harness_kind, last_profile, target_template_id,
                          state, updated_at
-                     ) VALUES (?1, ?2, ?3, 'profile-1', 'podman', 'running', 'now')`,
+                     ) VALUES ($1, $2, $3, 'profile-1', 'podman', 'running', 'now')`,
 			sessionID, fmt.Sprintf("%v session", kind), kind.ID()); err != nil {
 			t.Fatalf("the sessions harness_kind CHECK must admit %v (%q): %v", kind, kind.ID(), err)
 		}
@@ -622,10 +622,10 @@ func TestASessionForARemovedHarnessIsSkippedWithoutHidingTheOthers(t *testing.T)
 	}
 	connection := dtOpen(t, database)
 	for _, entry := range [][2]string{{"legacy-zcode", "zcode"}, {"legacy-deepseek", "deepseek"}} {
-		if _, err := connection.Exec("UPDATE sessions SET harness_kind=?2 WHERE session_id=?1", entry[0], entry[1]); err != nil {
+		if _, err := connection.Exec("UPDATE sessions SET harness_kind=$2 WHERE session_id=$1", entry[0], entry[1]); err != nil {
 			t.Fatalf("the CHECK constraint still tolerates the stored value: %v", err)
 		}
-		dtExec(t, connection, "INSERT INTO hidden_native_sessions VALUES (?1,?2,'now')", entry[1], "native-"+entry[1])
+		dtExec(t, connection, "INSERT INTO hidden_native_sessions VALUES ($1,$2,'now')", entry[1], "native-"+entry[1])
 	}
 	dtOK(t, connection.Close())
 
@@ -660,7 +660,7 @@ func TestWorkspaceRemovalIgnoresRemovedHarnessesAndPreservesTheirHistory(t *test
 			record.State = core.SessionStateRunning
 			dtOK(t, SaveSessionTo(database, &record))
 			connection := dtOpen(t, database)
-			dtExec(t, connection, "UPDATE sessions SET harness_kind=?2 WHERE session_id=?1", entry[0], entry[1])
+			dtExec(t, connection, "UPDATE sessions SET harness_kind=$2 WHERE session_id=$1", entry[0], entry[1])
 			dtOK(t, connection.Close())
 		}
 		materialized := MaterializedSession("legacy-zcode")
@@ -709,7 +709,7 @@ func TestQueueEntryKindsRoundTripAndDefaultToPrompt(t *testing.T) {
 	connection := dtOpen(t, database)
 	dtExec(t, connection, `INSERT INTO materialized_queued_prompts(
                      session_id, ordinal, command_id, content_json, queued_at_ms
-                 ) VALUES ('session-1', 9, 'legacy-1', ?1, 1700)`,
+                 ) VALUES ('session-1', 9, 'legacy-1', $1, 1700)`,
 		`[{"text":"older","type":"text"}]`)
 	dtOK(t, connection.Close())
 

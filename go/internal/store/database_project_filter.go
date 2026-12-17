@@ -13,7 +13,7 @@ func HistoryProjectFilter(db Queryer, query string, targets map[string]core.Targ
 		return nil, err
 	}
 	ids := map[string]bool{query: true}
-	rows, err := db.Query("SELECT bundle_id FROM project_catalog WHERE project_key=?1 UNION SELECT canonical_id FROM project_aliases WHERE bundle_id=?1", query)
+	rows, err := db.Query("SELECT bundle_id FROM project_catalog WHERE project_key=$1 UNION SELECT canonical_id FROM project_aliases WHERE bundle_id=$1", query)
 	if err != nil {
 		return nil, err
 	}

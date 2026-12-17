@@ -15,7 +15,7 @@ import (
 
 func workspacePaneSizeRowCount(t testing.TB, path, workspaceID string) int64 {
 	t.Helper()
-	return dtQuery[int64](t, dtRaw(t, path), "SELECT count(*) FROM workspace_pane_sizes WHERE workspace_id = ?1", workspaceID)
+	return dtQuery[int64](t, dtRaw(t, path), "SELECT count(*) FROM workspace_pane_sizes WHERE workspace_id = $1", workspaceID)
 }
 
 func TestWorkspacePaneSizesRoundTripAfterReopeningTheDatabase(t *testing.T) {
@@ -28,8 +28,7 @@ func TestWorkspacePaneSizesRoundTripAfterReopeningTheDatabase(t *testing.T) {
 	}
 
 	dtOK(t, SaveWorkspacePaneSizesTo(database, workspace.ID, sizes))
-	dtOK(t, dtMust(open(database)).Close())
-	forgetVerifiedSchema(database)
+	dtOK(t, dtMust(openWritable(database)).Close())
 
 	dtEqual(t, dtMust(LoadWorkspacePaneSizesFrom(database, workspace.ID)), sizes)
 }
@@ -114,9 +113,8 @@ func TestMalformedPersistedPaneSizeIsReportedOnRead(t *testing.T) {
 	}))
 
 	connection := dtRaw(t, database)
-	dtExec(t, connection, "PRAGMA ignore_check_constraints = ON;")
-	dtExec(t, connection, "UPDATE workspace_pane_sizes SET sessions = 'corrupt' WHERE workspace_id = ?1", workspace.ID)
-	dtExec(t, connection, "PRAGMA ignore_check_constraints = OFF;")
+	schemaTestDropConstraints(t, connection, "workspace_pane_sizes", "c")
+	dtExec(t, connection, "UPDATE workspace_pane_sizes SET sessions = 'corrupt' WHERE workspace_id = $1", workspace.ID)
 
 	_, err := LoadWorkspacePaneSizesFrom(database, workspace.ID)
 	dtTrue(t, err != nil && strings.Contains(err.Error(), "unknown pane size"), err)
@@ -124,7 +122,7 @@ func TestMalformedPersistedPaneSizeIsReportedOnRead(t *testing.T) {
 
 func workspaceLayoutRowCount(t testing.TB, path, workspaceID string) int64 {
 	t.Helper()
-	return dtQuery[int64](t, dtRaw(t, path), "SELECT count(*) FROM workspace_layouts WHERE workspace_id = ?1", workspaceID)
+	return dtQuery[int64](t, dtRaw(t, path), "SELECT count(*) FROM workspace_layouts WHERE workspace_id = $1", workspaceID)
 }
 
 func splitLayout(firstSession, secondSession string) core.ConversationLayout {
@@ -152,8 +150,7 @@ func TestWorkspaceLayoutRoundTripsAfterReopeningTheDatabase(t *testing.T) {
 	layout.Pins["session-1"] = 5
 
 	dtOK(t, SaveWorkspaceLayoutTo(database, workspace.ID, &layout))
-	dtOK(t, dtMust(open(database)).Close())
-	forgetVerifiedSchema(database)
+	dtOK(t, dtMust(openWritable(database)).Close())
 
 	dtEqual(t, dtMust(LoadWorkspaceLayoutFrom(database, workspace.ID)), layout)
 }
@@ -214,7 +211,7 @@ func TestMalformedPersistedLayoutIsReportedOnRead(t *testing.T) {
 	dtOK(t, SaveWorkspaceLayoutTo(database, workspace.ID, &layout))
 
 	dtExec(t, dtRaw(t, database),
-		`UPDATE workspace_layouts SET layout = '{"root":{"kind":"pane","id":1},"focus":9,"sessions":{}}' WHERE workspace_id = ?1`,
+		`UPDATE workspace_layouts SET layout = '{"root":{"kind":"pane","id":1},"focus":9,"sessions":{}}' WHERE workspace_id = $1`,
 		workspace.ID)
 
 	_, err := LoadWorkspaceLayoutFrom(database, workspace.ID)
@@ -313,7 +310,7 @@ func TestCloseWorkspaceRefusesRemainingActiveSessions(t *testing.T) {
 
 // dtSaveTerminalDraft is save_terminal_draft_in on a fresh writer connection.
 func dtSaveTerminalDraft(database, sessionID, source string, ownerPid uint32, revision int64, draft core.DetachedSessionDraft) error {
-	connection, err := open(database)
+	connection, err := openWritable(database)
 	if err != nil {
 		return err
 	}
@@ -644,7 +641,7 @@ func TestMovingSessionKeepsTerminalDraftCanonicalAcrossWorkspaceCloseAndLateSave
 	connection := dtOpen(t, database)
 	var revision int64
 	var workspaceID string
-	dtOK(t, connection.QueryRow("SELECT revision, workspace_id FROM detached_drafts WHERE draft_id = ?1", draftID).
+	dtOK(t, connection.QueryRow("SELECT revision, workspace_id FROM detached_drafts WHERE draft_id = $1", draftID).
 		Scan(&revision, &workspaceID))
 	dtEqual(t, revision, int64(3))
 	dtEqual(t, workspaceID, destination.ID)
@@ -676,7 +673,7 @@ func TestTerminalDraftRevisionsKeepOneRowAndIgnoreLateClearedWrites(t *testing.T
 	var id, text string
 	var revision int64
 	dtOK(t, connection.QueryRow(`SELECT draft_id, revision, text FROM detached_drafts
-              WHERE source='terminal-a' AND workspace_id=?1 AND session_id=?2`, workspace.ID, record.ID).
+              WHERE source='terminal-a' AND workspace_id=$1 AND session_id=$2`, workspace.ID, record.ID).
 		Scan(&id, &revision, &text))
 	dtEqual(t, id, rowID)
 	dtEqual(t, revision, int64(3))

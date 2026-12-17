@@ -9,6 +9,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -29,7 +30,7 @@ func RecordUserPrompt(sessionID, commandID, text string) error {
 }
 
 func recordUserPromptTo(path, sessionID, commandID, text string) error {
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		return err
 	}
@@ -41,13 +42,13 @@ func recordUserPromptWithConn(conn *Connection, sessionID, commandID, text strin
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
-	tx, err := conn.BeginWith(TransactionImmediate)
+	tx, err := conn.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	var bundleID string
-	found, err := valuesOptional(tx.QueryRow("SELECT bundle_id FROM session_contexts WHERE session_id = ?1", sessionID).Scan(&bundleID))
+	found, err := valuesOptional(tx.QueryRow("SELECT bundle_id FROM session_contexts WHERE session_id = $1", sessionID).Scan(&bundleID))
 	if err != nil {
 		return err
 	}
@@ -77,7 +78,7 @@ func RecordAbandonedPrompt(sessionID, bundleID, text string) error {
 // sent as a command is stored once per command; an abandoned draft, which
 // has no command, is stored unless it equals the session's newest prompt.
 func recordPromptTextTo(path, sessionID, bundleID string, commandID *string, text string) error {
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		return err
 	}
@@ -89,7 +90,7 @@ func recordPromptTextWithConn(conn *Connection, sessionID, bundleID string, comm
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
-	tx, err := conn.BeginWith(TransactionImmediate)
+	tx, err := conn.Begin()
 	if err != nil {
 		return err
 	}
@@ -106,34 +107,34 @@ func recordPromptTextInTransaction(tx *Transaction, sessionID, bundleID string, 
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO session_contexts(session_id, bundle_id, created_at) VALUES (?1, ?2, ?3)
+	if _, err := tx.Exec(`INSERT INTO session_contexts(session_id, bundle_id, created_at) VALUES ($1, $2, $3)
          ON CONFLICT(session_id) DO NOTHING`, sessionID, canonicalBundle, submittedAt); err != nil {
 		return err
 	}
 	var actualBundle string
-	if err := tx.QueryRow("SELECT bundle_id FROM session_contexts WHERE session_id = ?1", sessionID).Scan(&actualBundle); err != nil {
+	if err := tx.QueryRow("SELECT bundle_id FROM session_contexts WHERE session_id = $1", sessionID).Scan(&actualBundle); err != nil {
 		return err
 	}
 	if actualBundle != canonicalBundle {
 		return fmt.Errorf("session %s belongs to bundle %s, not %s", sessionID, actualBundle, bundleID)
 	}
 	if commandID != nil {
-		if _, err := tx.Exec(`INSERT INTO prompt_history(session_id, event_ordinal, submitted_at, text, command_id)
-             VALUES (?1, NULL, ?2, ?3, ?4)
+		if _, err := tx.Exec(`INSERT INTO prompt_history(session_id, event_ordinal, submitted_at, text, folded_text, command_id)
+             VALUES ($1, NULL, $2, $3, $5, $4)
              ON CONFLICT(session_id, command_id) WHERE command_id IS NOT NULL DO NOTHING`,
-			sessionID, submittedAt, text, *commandID); err != nil {
+			sessionID, submittedAt, text, *commandID, foldPrompt(text)); err != nil {
 			return err
 		}
 	} else {
 		var mostRecent string
-		found, err := valuesOptional(tx.QueryRow(`SELECT text FROM prompt_history WHERE session_id = ?1
+		found, err := valuesOptional(tx.QueryRow(`SELECT text FROM prompt_history WHERE session_id = $1
                  ORDER BY history_id DESC LIMIT 1`, sessionID).Scan(&mostRecent))
 		if err != nil {
 			return err
 		}
 		if !found || mostRecent != text {
-			if _, err := tx.Exec(`INSERT INTO prompt_history(session_id, event_ordinal, submitted_at, text)
-                 VALUES (?1, NULL, ?2, ?3)`, sessionID, submittedAt, text); err != nil {
+			if _, err := tx.Exec(`INSERT INTO prompt_history(session_id, event_ordinal, submitted_at, text, folded_text)
+                 VALUES ($1, NULL, $2, $3, $4)`, sessionID, submittedAt, text, foldPrompt(text)); err != nil {
 				return err
 			}
 		}
@@ -164,8 +165,10 @@ func sessionPromptsFrom(ctx context.Context, path, sessionID string) ([]core.Pro
 		return nil, err
 	}
 	defer connection.Close()
-	return queryHistoryPage(connection, `SELECT max(history_id) AS newest, session_id, text FROM prompt_history
-         WHERE session_id = ?1 GROUP BY text ORDER BY newest DESC`, sessionID)
+	return queryHistoryPage(connection, `SELECT * FROM (
+             SELECT DISTINCT ON (text) history_id AS newest, session_id, text FROM prompt_history
+             WHERE session_id = $1 ORDER BY text, history_id DESC) prompts
+         ORDER BY newest DESC`, sessionID)
 }
 
 // historyTier is where prompts come from, smallest scope first. The value is
@@ -202,59 +205,56 @@ func historyTierOfScope(scope core.HistoryScope) []historyTier {
 // out, so every text appears in one tier and on one page. The full-text
 // index drives each query, so the work follows the tier's matches, not its
 // rows.
-func (t historyTier) page(conn Queryer, phrase, sessionID, bundleID string, position core.HistoryCursor, count int) ([]core.PromptHistoryEntry, error) {
+func (t historyTier) page(conn Queryer, pattern, sessionID, bundleID string, position core.HistoryCursor, count int) ([]core.PromptHistoryEntry, error) {
 	before, through := position.Before, position.Through
 	limit := int64(count)
 	if uint64(count) > math.MaxInt64 {
 		limit = math.MaxInt64
 	}
+	var tier string
 	switch t {
 	case historyTierSession:
-		// The unary `+` keeps SQLite from driving this query from the
-		// session's history index and probing the full-text index once per
-		// row, which took 75 ms for a 291-prompt session instead of 6 ms.
-		return queryHistoryPage(conn, `SELECT max(p.history_id) AS newest, p.session_id, p.text
-                 FROM prompt_history_text f JOIN prompt_history p ON p.history_id = f.rowid
-                 WHERE prompt_history_text MATCH ?1 AND f.rowid <= ?5 AND +p.session_id = ?2
-                 GROUP BY p.text HAVING newest < ?3
-                 ORDER BY newest DESC LIMIT ?4`, phrase, sessionID, before, limit, through)
+		tier = `p.session_id = $1`
 	case historyTierProject:
-		return queryHistoryPage(conn, `SELECT max(p.history_id) AS newest, p.session_id, p.text
-                 FROM prompt_history_text f JOIN prompt_history p ON p.history_id = f.rowid
-                 WHERE prompt_history_text MATCH ?1 AND f.rowid <= ?6 AND p.session_id <> ?2
+		tier = `p.session_id <> $1
                    AND EXISTS (SELECT 1 FROM session_contexts c
-                               WHERE c.session_id = p.session_id AND c.bundle_id = ?3)
+                               WHERE c.session_id = p.session_id AND c.bundle_id = $2)
                    AND p.text NOT IN (SELECT text FROM prompt_history
-                                      WHERE session_id = ?2 AND history_id <= ?6)
-                 GROUP BY p.text HAVING newest < ?4
-                 ORDER BY newest DESC LIMIT ?5`, phrase, sessionID, bundleID, before, limit, through)
+                                      WHERE session_id = $1 AND history_id <= $3)`
 	default:
-		return queryHistoryPage(conn, `SELECT max(p.history_id) AS newest, p.session_id, p.text
-                 FROM prompt_history_text f JOIN prompt_history p ON p.history_id = f.rowid
-                 WHERE prompt_history_text MATCH ?1 AND f.rowid <= ?6 AND p.session_id <> ?2
+		tier = `p.session_id <> $1
                    AND NOT EXISTS (SELECT 1 FROM session_contexts c
-                                   WHERE c.session_id = p.session_id AND c.bundle_id = ?3)
+                                   WHERE c.session_id = p.session_id AND c.bundle_id = $2)
                    AND p.text NOT IN (
-                       SELECT h.text
-                       FROM prompt_history_text g JOIN prompt_history h ON h.history_id = g.rowid
-                       WHERE prompt_history_text MATCH ?1 AND g.rowid <= ?6
-                         AND (h.session_id = ?2
+                       SELECT h.text FROM prompt_history h
+                       WHERE h.folded_text LIKE $4 AND h.history_id <= $3
+                         AND (h.session_id = $1
                               OR EXISTS (SELECT 1 FROM session_contexts d
                                          WHERE d.session_id = h.session_id
-                                           AND d.bundle_id = ?3)))
-                 GROUP BY p.text HAVING newest < ?4
-                 ORDER BY newest DESC LIMIT ?5`, phrase, sessionID, bundleID, before, limit, through)
+                                           AND d.bundle_id = $2)))`
 	}
+	// The session's own tier takes no project; the cast gives the parameter
+	// its type there.
+	return queryHistoryPage(conn, `SELECT * FROM (
+             SELECT DISTINCT ON (p.text) p.history_id AS newest, p.session_id, p.text
+             FROM prompt_history p
+             WHERE p.folded_text LIKE $4 AND p.history_id <= $3 AND $2::text IS NOT NULL AND `+tier+`
+             ORDER BY p.text, p.history_id DESC) prompts
+         WHERE newest < $5 ORDER BY newest DESC LIMIT $6`, sessionID, bundleID, through, pattern, before, limit)
 }
 
-// fulltextPhrase is query as one full-text phrase, which the trigram index
-// matches as a substring ignoring case. false when it is too short for the
-// index.
-func fulltextPhrase(query string) (string, bool) {
+// foldPrompt is text as a prompt search compares it, ignoring case.
+func foldPrompt(text string) string {
+	return strings.Map(func(r rune) rune { return unicode.ToLower(unicode.ToUpper(r)) }, storableText(text))
+}
+
+// promptPattern is the LIKE pattern for query anywhere in a folded prompt.
+// false when query is too short for the trigram index.
+func promptPattern(query string) (string, bool) {
 	if utf8.RuneCountInString(query) < core.MinHistoryQueryChars {
 		return "", false
 	}
-	return `"` + strings.ReplaceAll(query, `"`, `""`) + `"`, true
+	return "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(foldPrompt(query)) + "%", true
 }
 
 // searchPromptPageFrom is the one prompt search behind the terminal composer
@@ -268,7 +268,7 @@ func searchPromptPageFrom(ctx context.Context, path, sessionID, bundleID string,
 	if err := FlushUserPrompts(ctx); err != nil {
 		return core.PromptHistoryPage{}, err
 	}
-	phrase, ok := fulltextPhrase(query)
+	pattern, ok := promptPattern(query)
 	if !ok {
 		return core.PromptHistoryPage{Entries: []core.PromptHistoryEntry{}}, nil
 	}
@@ -301,7 +301,7 @@ func searchPromptPageFrom(ctx context.Context, path, sessionID, bundleID string,
 		}
 		wanted := max(limit-len(entries), 0)
 		// One past what is still needed shows whether more exist.
-		rows, err := tier.page(connection, phrase, sessionID, canonicalBundle,
+		rows, err := tier.page(connection, pattern, sessionID, canonicalBundle,
 			core.HistoryCursor{Tier: uint8(tier), Before: before, Through: start.Through}, wanted+1)
 		if err != nil {
 			return core.PromptHistoryPage{}, err

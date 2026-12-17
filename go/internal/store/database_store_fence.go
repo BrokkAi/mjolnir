@@ -14,7 +14,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -78,17 +77,8 @@ func ReadStoreFence(connection Queryer) (*StoreFenceRecord, error) {
 	return readStoreFence(connection)
 }
 
-// readStoreFence is the fence row, or nil when the store is not fenced or
-// predates the store_fence table (a store without the table is unfenced).
+// readStoreFence is the fence row, or nil when the store is not fenced.
 func readStoreFence(connection Queryer) (*StoreFenceRecord, error) {
-	var tableExists bool
-	if err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'store_fence')").
-		Scan(&tableExists); err != nil {
-		return nil, err
-	}
-	if !tableExists {
-		return nil, nil
-	}
 	var record StoreFenceRecord
 	var dataDir []byte
 	err := connection.QueryRow(`SELECT destination, fenced_at, fenced_host, fenced_data_dir, note
@@ -117,7 +107,7 @@ func setStoreFence(connection Queryer, record *StoreFenceRecord) error {
 	}
 	if _, err := connection.Exec(`INSERT INTO store_fence
                  (singleton, destination, fenced_at, fenced_host, fenced_data_dir, note)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5)
+             VALUES (1, $1, $2, $3, $4, $5)
              ON CONFLICT(singleton) DO UPDATE SET
                  destination = excluded.destination,
                  fenced_at = excluded.fenced_at,
@@ -196,8 +186,7 @@ func SetStoreFenceFile(path string, record *StoreFenceRecord) error {
 }
 
 // ClearStoreFenceFile removes the fence from the store file at path in one
-// SQLite commit, only if it is exactly expected, then folds and truncates
-// the WAL (best effort). The commit is a migration's activation: once this
+// commit, only if it is exactly expected. The commit is a migration's activation: once this
 // returns nil or the commit returns, the store is unfenced.
 func ClearStoreFenceFile(path string, expected *StoreFenceRecord) error {
 	connection, err := openWritableIgnoringFence(path)
@@ -205,7 +194,7 @@ func ClearStoreFenceFile(path string, expected *StoreFenceRecord) error {
 		return err
 	}
 	defer connection.Close()
-	transaction, err := connection.BeginWith(TransactionImmediate)
+	transaction, err := connection.Begin()
 	if err != nil {
 		return err
 	}
@@ -225,12 +214,6 @@ func ClearStoreFenceFile(path string, expected *StoreFenceRecord) error {
 	}
 	if err := transaction.Commit(); err != nil {
 		return fmt.Errorf("commit store unfence: %w", err)
-	}
-	// The unfence is durable. Folding the WAL only tidies the file, so a
-	// failure must not look like a failed activation.
-	var busy int64
-	if err := connection.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, new(int64), new(int64)); err != nil {
-		slog.Warn("could not truncate store WAL after unfence", "error", err)
 	}
 	return nil
 }

@@ -21,20 +21,20 @@ import (
 )
 
 func clearGithubSubscriptionsWith(conn Queryer, sessionID string, ordinal uint64) error {
-	if _, err := conn.Exec("DELETE FROM github_watch_subscriptions WHERE session_id = ?1", sessionID); err != nil {
+	if _, err := conn.Exec("DELETE FROM github_watch_subscriptions WHERE session_id = $1", sessionID); err != nil {
 		return err
 	}
-	if _, err := conn.Exec("DELETE FROM github_query_subscriptions WHERE session_id = ?1", sessionID); err != nil {
+	if _, err := conn.Exec("DELETE FROM github_query_subscriptions WHERE session_id = $1", sessionID); err != nil {
 		return err
 	}
-	if _, err := conn.Exec("DELETE FROM github_watch_self_actions WHERE session_id = ?1", sessionID); err != nil {
+	if _, err := conn.Exec("DELETE FROM github_watch_self_actions WHERE session_id = $1", sessionID); err != nil {
 		return err
 	}
 	if _, err := conn.Exec("DELETE FROM github_watch_items WHERE NOT EXISTS (SELECT 1 FROM github_watch_subscriptions s WHERE s.owner = github_watch_items.owner AND s.repo = github_watch_items.repo AND s.number = github_watch_items.number)"); err != nil {
 		return err
 	}
 	_, err := conn.Exec(`INSERT INTO github_watch_tool_cursors(session_id, scanned_update_ordinal, clear_ordinal)
-         VALUES (?1, MAX(COALESCE((SELECT update_ordinal FROM materialized_transcript_items WHERE session_id = ?1 ORDER BY update_ordinal DESC LIMIT 1), -1), ?2), ?2)
+         VALUES ($1, GREATEST(COALESCE((SELECT update_ordinal FROM materialized_transcript_items WHERE session_id = $1 ORDER BY update_ordinal DESC LIMIT 1), -1),$2), $2)
          ON CONFLICT(session_id) DO UPDATE SET scanned_update_ordinal = excluded.scanned_update_ordinal, clear_ordinal = excluded.clear_ordinal`,
 		sessionID, int64(ordinal))
 	return err
@@ -44,8 +44,8 @@ func clearGithubSubscriptionsWith(conn Queryer, sessionID string, ordinal uint64
 // session whose projection is rebuilding behind its receipt.
 func githubClearFrontierWith(connection Queryer, sessionID string) (*uint64, error) {
 	var clearOrdinal, appliedOrdinal uint64
-	if err := connection.QueryRow(`SELECT COALESCE((SELECT through_ordinal FROM mailbox_reset_frontiers WHERE session_id=?1), 0),
-                COALESCE((SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=?1), 0)`,
+	if err := connection.QueryRow(`SELECT COALESCE((SELECT through_ordinal FROM mailbox_reset_frontiers WHERE session_id=$1), 0),
+                COALESCE((SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=$1), 0)`,
 		sessionID).Scan(&clearOrdinal, &appliedOrdinal); err != nil {
 		return nil, err
 	}
@@ -197,12 +197,12 @@ func GithubRepoCursorFor(owner string, repo string) (GithubRepoCursor, error) {
 	return submitDatabaseWrite("github_repo_cursor", func(connection *Connection) (GithubRepoCursor, error) {
 		now := core.FormatChronoRFC3339(time.Now())
 		if _, err := connection.Exec(`INSERT INTO github_watch_cursors(owner, repo, updated_at, watch_started_at, reconciled_through)
-             VALUES (?1, ?2, ?3, ?3, ?3) ON CONFLICT(owner, repo) DO NOTHING`,
+             VALUES ($1, $2, $3, $3, $3) ON CONFLICT(owner, repo) DO NOTHING`,
 			owner, repo, now); err != nil {
 			return GithubRepoCursor{}, err
 		}
 		var cursor GithubRepoCursor
-		err := connection.QueryRow("SELECT updated_at, watch_started_at, reconciled_through FROM github_watch_cursors WHERE owner=?1 AND repo=?2",
+		err := connection.QueryRow("SELECT updated_at, watch_started_at, reconciled_through FROM github_watch_cursors WHERE owner=$1 AND repo=$2",
 			owner, repo).Scan(&cursor.UpdatedAt, &cursor.WatchStartedAt, &cursor.ReconciledThrough)
 		return cursor, err
 	})
@@ -249,12 +249,12 @@ func RecordGithubPage(owner string, repo string, items []GithubSeenItem, progres
 		var query, through string
 		switch progress := progress.(type) {
 		case GithubFeedProgressMain:
-			query = `UPDATE github_watch_cursors SET updated_at=?3 WHERE owner=?1 AND repo=?2
-                 AND julianday(updated_at) <= julianday(?3)`
+			query = `UPDATE github_watch_cursors SET updated_at=$3 WHERE owner=$1 AND repo=$2
+                 AND mj_time(updated_at) <= mj_time($3)`
 			through = progress.Through
 		case GithubFeedProgressReconciled:
-			query = `UPDATE github_watch_cursors SET reconciled_through=?3 WHERE owner=?1 AND repo=?2
-                 AND julianday(reconciled_through) <= julianday(?3)`
+			query = `UPDATE github_watch_cursors SET reconciled_through=$3 WHERE owner=$1 AND repo=$2
+                 AND mj_time(reconciled_through) <= mj_time($3)`
 			through = progress.Through
 		default:
 			return struct{}{}, fmt.Errorf("unknown GitHub feed progress %T", progress)
@@ -273,7 +273,7 @@ func RecordGithubPage(owner string, repo string, items []GithubSeenItem, progres
 
 func querySubscriptionsForRepository(tx Queryer, owner, repo string) ([]GithubQuerySubscription, error) {
 	return valuesQueryMap(tx, `SELECT id, session_id, owner, repo, follow, created_at, query
-         FROM github_query_subscriptions WHERE owner=?1 AND repo=?2 ORDER BY id`, []any{owner, repo}, scanQuerySubscription)
+         FROM github_query_subscriptions WHERE owner=$1 AND repo=$2 ORDER BY id`, []any{owner, repo}, scanQuerySubscription)
 }
 
 func scanQuerySubscription(rows *sql.Rows) (GithubQuerySubscription, error) {
@@ -290,11 +290,11 @@ func scanQuerySubscription(rows *sql.Rows) (GithubQuerySubscription, error) {
 // is whether mail was queued.
 func writeSeenItem(tx Queryer, owner, repo string, item *GithubSeenItem, subscriptions []GithubQuerySubscription, matcher GithubQueryMatcher) (bool, error) {
 	changed, err := changedRows(tx.Exec(`INSERT INTO github_seen_items(owner, repo, number, kind, title, url, author, body, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          ON CONFLICT(owner, repo, number) DO UPDATE SET kind=excluded.kind, title=excluded.title,
             url=excluded.url, author=excluded.author, body=excluded.body,
             created_at=excluded.created_at, updated_at=excluded.updated_at
-         WHERE julianday(excluded.updated_at) >= julianday(github_seen_items.updated_at)`,
+         WHERE mj_time(excluded.updated_at) >= mj_time(github_seen_items.updated_at)`,
 		owner, repo, item.Number, item.Kind, item.Title, item.URL, item.Author, item.Body, item.CreatedAt, item.UpdatedAt))
 	if err != nil {
 		return false, err
@@ -433,7 +433,7 @@ func InsertGithubQuerySubscription(request NewGithubQuerySubscription) (GithubQu
 		}
 		defer tx.Rollback()
 		var replayed int64
-		found, err := valuesOptional(tx.QueryRow("SELECT subscription_id FROM github_query_requests WHERE session_id=?1 AND request_id=?2",
+		found, err := valuesOptional(tx.QueryRow("SELECT subscription_id FROM github_query_requests WHERE session_id=$1 AND request_id=$2",
 			request.SessionID, request.RequestID).Scan(&replayed))
 		if err != nil {
 			return nil, err
@@ -452,7 +452,7 @@ func InsertGithubQuerySubscription(request NewGithubQuerySubscription) (GithubQu
 			return GithubQuerySavedSessionCleared{}, nil
 		}
 		var live bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1 AND state <> 'destroyed-with-data-loss')", request.SessionID).Scan(&live); err != nil {
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=$1 AND state <> 'destroyed-with-data-loss')", request.SessionID).Scan(&live); err != nil {
 			return nil, err
 		}
 		if !live {
@@ -460,7 +460,7 @@ func InsertGithubQuerySubscription(request NewGithubQuerySubscription) (GithubQu
 		}
 		var existing int64
 		found, err = valuesOptional(tx.QueryRow(`SELECT id FROM github_query_subscriptions
-                 WHERE session_id=?1 AND owner=?2 AND repo=?3 AND query=?4 AND follow=?5`,
+                 WHERE session_id=$1 AND owner=$2 AND repo=$3 AND query=$4 AND follow=$5`,
 			request.SessionID, request.Owner, request.Repo, request.Query, request.Follow).Scan(&existing))
 		if err != nil {
 			return nil, err
@@ -476,11 +476,11 @@ func InsertGithubQuerySubscription(request NewGithubQuerySubscription) (GithubQu
 		}
 		now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
 		if _, err := tx.Exec(`INSERT INTO github_watch_cursors(owner, repo, updated_at, watch_started_at, reconciled_through)
-             VALUES (?1, ?2, ?3, ?3, ?3) ON CONFLICT(owner, repo) DO NOTHING`, request.Owner, request.Repo, now); err != nil {
+             VALUES ($1, $2, $3, $3, $3) ON CONFLICT(owner, repo) DO NOTHING`, request.Owner, request.Repo, now); err != nil {
 			return nil, err
 		}
 		var cursor string
-		if err := tx.QueryRow("SELECT updated_at FROM github_watch_cursors WHERE owner=?1 AND repo=?2", request.Owner, request.Repo).Scan(&cursor); err != nil {
+		if err := tx.QueryRow("SELECT updated_at FROM github_watch_cursors WHERE owner=$1 AND repo=$2", request.Owner, request.Repo).Scan(&cursor); err != nil {
 			return nil, err
 		}
 		// GitHub reports whole seconds, so compare whole seconds: a cursor the
@@ -499,14 +499,10 @@ func InsertGithubQuerySubscription(request NewGithubQuerySubscription) (GithubQu
 		if githubEarlier(now, cursor) {
 			cutoff = cursor
 		}
-		result, err := tx.Exec(`INSERT INTO github_query_subscriptions(session_id, owner, repo, follow, clear_ordinal, created_at, query)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
-			request.SessionID, request.Owner, request.Repo, request.Follow, int64(request.ClearOrdinal), cutoff, request.Query)
-		if err != nil {
-			return nil, err
-		}
-		id, err := result.LastInsertId()
-		if err != nil {
+		var id int64
+		if err := tx.QueryRow(`INSERT INTO github_query_subscriptions(session_id, owner, repo, follow, clear_ordinal, created_at, query)
+             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+			request.SessionID, request.Owner, request.Repo, request.Follow, int64(request.ClearOrdinal), cutoff, request.Query).Scan(&id); err != nil {
 			return nil, err
 		}
 		if err := recordQueryRequest(tx, &request, id); err != nil {
@@ -520,7 +516,7 @@ func InsertGithubQuerySubscription(request NewGithubQuerySubscription) (GithubQu
 }
 
 func recordQueryRequest(tx Queryer, request *NewGithubQuerySubscription, subscriptionID int64) error {
-	_, err := tx.Exec("INSERT OR IGNORE INTO github_query_requests(session_id, request_id, subscription_id) VALUES (?1, ?2, ?3)",
+	_, err := tx.Exec("INSERT INTO github_query_requests(session_id, request_id, subscription_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
 		request.SessionID, request.RequestID, subscriptionID)
 	return err
 }
@@ -534,7 +530,7 @@ func ListGithubQuerySubscriptions(sessionID string) ([]GithubQuerySubscription, 
 	}
 	defer connection.Close()
 	subscriptions, err := valuesQueryMap(connection, `SELECT id, session_id, owner, repo, follow, created_at, query
-         FROM github_query_subscriptions WHERE session_id=?1 ORDER BY id`, []any{sessionID}, scanQuerySubscription)
+         FROM github_query_subscriptions WHERE session_id=$1 ORDER BY id`, []any{sessionID}, scanQuerySubscription)
 	if subscriptions == nil {
 		subscriptions = []GithubQuerySubscription{}
 	}
@@ -554,18 +550,18 @@ func DeleteGithubQuerySubscription(sessionID string, id int64) (bool, error) {
 			return false, err
 		}
 		defer tx.Rollback()
-		deleted, err := changedRows(tx.Exec("DELETE FROM github_query_subscriptions WHERE id=?1 AND session_id=?2", id, sessionID))
+		deleted, err := changedRows(tx.Exec("DELETE FROM github_query_subscriptions WHERE id=$1 AND session_id=$2", id, sessionID))
 		if err != nil {
 			return false, err
 		}
 		if deleted > 0 {
-			if _, err := tx.Exec("INSERT OR IGNORE INTO github_query_cancellations(session_id, subscription_id) VALUES (?1, ?2)", sessionID, id); err != nil {
+			if _, err := tx.Exec("INSERT INTO github_query_cancellations(session_id, subscription_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", sessionID, id); err != nil {
 				return false, err
 			}
 		}
 		cancelled := deleted > 0
 		if !cancelled {
-			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM github_query_cancellations WHERE session_id=?1 AND subscription_id=?2)", sessionID, id).Scan(&cancelled); err != nil {
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM github_query_cancellations WHERE session_id=$1 AND subscription_id=$2)", sessionID, id).Scan(&cancelled); err != nil {
 				return false, err
 			}
 		}
@@ -577,8 +573,8 @@ func DeleteGithubQuerySubscription(sessionID string, id int64) (bool, error) {
 // restarts cannot exceed the hourly rate.
 func ClaimGithubReconciliation(owner string, repo string, nowMs int64) (bool, error) {
 	return submitDatabaseWrite("claim_github_reconciliation", func(connection *Connection) (bool, error) {
-		result, err := connection.Exec(`UPDATE github_watch_cursors SET last_reconciled_at_ms=?3
-             WHERE owner=?1 AND repo=?2 AND (last_reconciled_at_ms IS NULL OR last_reconciled_at_ms <= ?4)`,
+		result, err := connection.Exec(`UPDATE github_watch_cursors SET last_reconciled_at_ms=$3
+             WHERE owner=$1 AND repo=$2 AND (last_reconciled_at_ms IS NULL OR last_reconciled_at_ms <= $4)`,
 			owner, repo, nowMs, core.SaturatingAddInt64(nowMs, -3_600_000))
 		if err != nil {
 			return false, err
@@ -595,7 +591,7 @@ func LoadGithubSeenItems(owner string, repo string) ([]GithubSeenItem, error) {
 	}
 	defer connection.Close()
 	rows, err := connection.Query(`SELECT number, kind, title, url, author, body, created_at, updated_at FROM github_seen_items
-         WHERE owner=?1 AND repo=?2 ORDER BY created_at, number`, owner, repo)
+         WHERE owner=$1 AND repo=$2 ORDER BY created_at, number`, owner, repo)
 	if err != nil {
 		return nil, err
 	}
@@ -625,7 +621,7 @@ func enqueueGithubEventWithDedup(tx Queryer, key string, target string, eventJSO
 	var archivedPrimary bool
 	if err := tx.QueryRow(`SELECT EXISTS (
          SELECT 1 FROM sessions s
-         WHERE s.session_id = ?1 AND s.archived = 1
+         WHERE s.session_id = $1 AND s.archived = 1
            AND NOT EXISTS (SELECT 1 FROM subagent_sessions a WHERE a.child_session_id = s.session_id)
      )`, target).Scan(&archivedPrimary); err != nil {
 		return false, false, err
@@ -638,7 +634,7 @@ func enqueueGithubEventWithDedup(tx Queryer, key string, target string, eventJSO
 		failure = &cleared
 	}
 	result, err := tx.Exec(`INSERT INTO mailbox_outbox(event_key, target_session_id, event_json, wake, unpark, created_at, accepted_at, failure)
-         VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7)
+         VALUES ($1, $2, $3, $4, 0, $5, $6, $7)
          ON CONFLICT(event_key) DO NOTHING`,
 		key, target, eventJSON, wake, now, acceptedAt, failure)
 	if err != nil {
@@ -767,8 +763,8 @@ func ceilToSecond(timestampMs int64) int64 {
 // see harnessTurnWindows.
 func sessionTurnWindows(tx *Transaction, sessionID string) ([]GithubSessionTurnWindow, error) {
 	bodies, err := queryTextColumn(tx, `SELECT body FROM api_events
-             WHERE session_id=?1
-               AND json_extract(body, '$.type') IN ('turn_started', 'turn_ended')
+             WHERE session_id=$1
+               AND (mj_json(body)->>'type') IN ('turn_started', 'turn_ended')
              ORDER BY seq`, sessionID)
 	if err != nil {
 		return nil, err
@@ -798,7 +794,7 @@ func sessionTurnWindows(tx *Transaction, sessionID string) ([]GithubSessionTurnW
 	var running bool
 	var activeTurnJSON *string
 	err = tx.QueryRow(`SELECT execution_state='running', active_turn_json
-             FROM materialized_sessions WHERE session_id=?1`, sessionID).Scan(&running, &activeTurnJSON)
+             FROM materialized_sessions WHERE session_id=$1`, sessionID).Scan(&running, &activeTurnJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		running, activeTurnJSON = false, nil
 	} else if err != nil {
@@ -842,11 +838,11 @@ func harnessTurnWindows(tx *Transaction, sessionID string, promptTurnStarts map[
 		startsTurn  bool
 		startedAtMs int64
 	}
-	rows, err := tx.Query(`SELECT position, stable_id GLOB ?2, created_at_ms
+	rows, err := tx.Query(`SELECT position, starts_with(stable_id, $2), created_at_ms
              FROM materialized_transcript_items
-             WHERE session_id=?1 AND (stable_id GLOB ?2 OR stable_id GLOB ?3)
+             WHERE session_id=$1 AND (starts_with(stable_id, $2) OR starts_with(stable_id, $3))
              ORDER BY position`,
-		sessionID, core.HarnessTurnItemPrefix+"*", core.SessionRestartItemPrefix+"*")
+		sessionID, core.HarnessTurnItemPrefix, core.SessionRestartItemPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -877,9 +873,9 @@ func harnessTurnWindows(tx *Transaction, sessionID string, promptTurnStarts map[
 	}
 	slices.Sort(boundaries)
 	lastWork, err := tx.Prepare(`SELECT MAX(last_changed_at_ms) FROM materialized_transcript_items
-         WHERE session_id=?1 AND position > ?2 AND position < ?3
-           AND (stable_id GLOB 'agent:*' OR stable_id GLOB 'thought:*'
-                OR stable_id GLOB 'tool:*')`)
+         WHERE session_id=$1 AND position > $2 AND position < $3
+           AND (stable_id LIKE 'agent:%' OR stable_id LIKE 'thought:%'
+                OR stable_id LIKE 'tool:%')`)
 	if err != nil {
 		return nil, err
 	}
@@ -935,14 +931,14 @@ func SeedGithubTestTurns(sessionID string, completedStartMs int64, completedAtMs
 			{completedAtMs, completedEnd},
 			{activeStartMs, activeStart},
 		} {
-			if _, err := tx.Exec("INSERT INTO api_events(session_id, recorded_at_ms, body) VALUES (?1, ?2, ?3)",
+			if _, err := tx.Exec("INSERT INTO api_events(session_id, recorded_at_ms, body) VALUES ($1, $2, $3)",
 				sessionID, seeded.timestamp, seeded.event); err != nil {
 				return struct{}{}, err
 			}
 		}
 		if _, err := tx.Exec(`INSERT INTO materialized_sessions(session_id, execution_state,
                     running_started_at_ms, active_turn_json)
-             VALUES (?1, 'running', ?2, ?3)
+             VALUES ($1, 'running', $2, $3)
              ON CONFLICT(session_id) DO UPDATE SET execution_state='running',
                     running_started_at_ms=excluded.running_started_at_ms,
                     active_turn_json=excluded.active_turn_json`,
@@ -957,8 +953,8 @@ func SeedGithubTestTurns(sessionID string, completedStartMs int64, completedAtMs
 // SeedGithubRepoStart is a test fixture (doc(hidden) in Rust).
 func SeedGithubRepoStart(owner string, repo string, at string) error {
 	_, err := submitDatabaseWrite("seed_github_repo_start", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec(`UPDATE github_watch_cursors SET updated_at=?3, watch_started_at=?3,
-            reconciled_through=?3, last_reconciled_at_ms=NULL WHERE owner=?1 AND repo=?2`,
+		_, err := connection.Exec(`UPDATE github_watch_cursors SET updated_at=$3, watch_started_at=$3,
+            reconciled_through=$3, last_reconciled_at_ms=NULL WHERE owner=$1 AND repo=$2`,
 			owner, repo, at)
 		return struct{}{}, err
 	})
@@ -973,7 +969,7 @@ func LoadGithubSeenItem(owner string, repo string, number int64) (GithubSeenItem
 	}
 	defer connection.Close()
 	var item GithubSeenItem
-	err = connection.QueryRow("SELECT number,kind,title,url,author,body,created_at,updated_at FROM github_seen_items WHERE owner=?1 AND repo=?2 AND number=?3",
+	err = connection.QueryRow("SELECT number,kind,title,url,author,body,created_at,updated_at FROM github_seen_items WHERE owner=$1 AND repo=$2 AND number=$3",
 		owner, repo, number).Scan(&item.Number, &item.Kind, &item.Title, &item.URL, &item.Author, &item.Body, &item.CreatedAt, &item.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return GithubSeenItem{}, false, nil
@@ -986,7 +982,7 @@ func LoadGithubSeenItem(owner string, repo string, number int64) (GithubSeenItem
 
 func UpsertGithubSeenItem(owner string, repo string, item GithubSeenItem) error {
 	_, err := submitDatabaseWrite("upsert_github_seen_item", func(c *Connection) (struct{}, error) {
-		_, err := c.Exec("INSERT INTO github_seen_items(owner,repo,number,kind,title,url,author,body,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(owner,repo,number) DO UPDATE SET kind=excluded.kind,title=excluded.title,url=excluded.url,author=excluded.author,body=excluded.body,created_at=excluded.created_at,updated_at=excluded.updated_at WHERE julianday(excluded.updated_at)>=julianday(github_seen_items.updated_at)",
+		_, err := c.Exec("INSERT INTO github_seen_items(owner,repo,number,kind,title,url,author,body,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(owner,repo,number) DO UPDATE SET kind=excluded.kind,title=excluded.title,url=excluded.url,author=excluded.author,body=excluded.body,created_at=excluded.created_at,updated_at=excluded.updated_at WHERE mj_time(excluded.updated_at)>=mj_time(github_seen_items.updated_at)",
 			owner, repo, item.Number, item.Kind, item.Title, item.URL, item.Author, item.Body, item.CreatedAt, item.UpdatedAt)
 		return struct{}{}, err
 	})
@@ -999,7 +995,7 @@ func LoadGithubWatches(owner string, repo string) ([]GithubItemWatch, error) {
 		return nil, err
 	}
 	defer c.Close()
-	return valuesQueryMap(c, "SELECT w.owner,w.repo,w.number,w.kind,w.title,w.url,w.created_at,w.timeline_at,w.timeline_id,w.review_comments_at,w.review_comments_id,w.processed_at,s.updated_at FROM github_watch_items w LEFT JOIN github_seen_items s ON s.owner=w.owner AND s.repo=w.repo AND s.number=w.number WHERE w.owner=?1 AND w.repo=?2 ORDER BY w.number",
+	return valuesQueryMap(c, "SELECT w.owner,w.repo,w.number,w.kind,w.title,w.url,w.created_at,w.timeline_at,w.timeline_id,w.review_comments_at,w.review_comments_id,w.processed_at,s.updated_at FROM github_watch_items w LEFT JOIN github_seen_items s ON s.owner=w.owner AND s.repo=w.repo AND s.number=w.number WHERE w.owner=$1 AND w.repo=$2 ORDER BY w.number",
 		[]any{owner, repo}, func(r *sql.Rows) (GithubItemWatch, error) {
 			var w GithubItemWatch
 			err := r.Scan(&w.Owner, &w.Repo, &w.Number, &w.Kind, &w.Title, &w.URL, &w.CreatedAt, &w.TimelineAt, &w.TimelineID,
@@ -1038,7 +1034,7 @@ func FirstGithubWatchSubscribedSession(owner string, repo string) (string, bool,
 	}
 	defer c.Close()
 	var session string
-	err = c.QueryRow("SELECT session_id FROM github_watch_subscriptions WHERE owner=?1 AND repo=?2 ORDER BY session_id LIMIT 1", owner, repo).Scan(&session)
+	err = c.QueryRow("SELECT session_id FROM github_watch_subscriptions WHERE owner=$1 AND repo=$2 ORDER BY session_id LIMIT 1", owner, repo).Scan(&session)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -1056,7 +1052,7 @@ func LoadGithubWatchRepoSessions(owner string, repo string) ([]string, error) {
 		return nil, err
 	}
 	defer c.Close()
-	rows, err := c.Query("SELECT DISTINCT session_id FROM github_watch_subscriptions WHERE owner=?1 AND repo=?2 ORDER BY session_id", owner, repo)
+	rows, err := c.Query("SELECT DISTINCT session_id FROM github_watch_subscriptions WHERE owner=$1 AND repo=$2 ORDER BY session_id", owner, repo)
 	if err != nil {
 		return nil, err
 	}
@@ -1083,7 +1079,7 @@ func HasGithubCreatorSubscription(owner string, repo string, number int64) (bool
 	}
 	defer c.Close()
 	var exists bool
-	err = c.QueryRow("SELECT EXISTS(SELECT 1 FROM github_watch_subscriptions WHERE owner=?1 AND repo=?2 AND number=?3 AND role='creator')", owner, repo, number).Scan(&exists)
+	err = c.QueryRow("SELECT EXISTS(SELECT 1 FROM github_watch_subscriptions WHERE owner=$1 AND repo=$2 AND number=$3 AND role='creator')", owner, repo, number).Scan(&exists)
 	return exists, err
 }
 
@@ -1094,7 +1090,7 @@ func LoadGithubWatchSubscriptions(owner string, repo string, number int64) ([]Gi
 	}
 	defer c.Close()
 	type stored struct{ session, role, subscribedAt string }
-	rows, err := valuesQueryMap(c, "SELECT session_id,role,subscribed_at FROM github_watch_subscriptions WHERE owner=?1 AND repo=?2 AND number=?3 ORDER BY session_id",
+	rows, err := valuesQueryMap(c, "SELECT session_id,role,subscribed_at FROM github_watch_subscriptions WHERE owner=$1 AND repo=$2 AND number=$3 ORDER BY session_id",
 		[]any{owner, repo, number}, func(r *sql.Rows) (stored, error) {
 			var row stored
 			err := r.Scan(&row.session, &row.role, &row.subscribedAt)
@@ -1137,7 +1133,7 @@ func commitGithubWatchRegistrationWith(c *Connection, reg GithubWatchRegistratio
 		return false, nil
 	}
 	var live bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1 AND state <> 'destroyed-with-data-loss')", reg.SessionID).Scan(&live); err != nil {
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=$1 AND state <> 'destroyed-with-data-loss')", reg.SessionID).Scan(&live); err != nil {
 		return false, err
 	}
 	if !live {
@@ -1152,7 +1148,7 @@ func commitGithubWatchRegistrationWith(c *Connection, reg GithubWatchRegistratio
 			text := a.GithubEventKind.AsStr()
 			kind = &text
 		}
-		if _, err := tx.Exec("INSERT INTO github_watch_self_actions VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(owner,repo,number,session_id,tool_stable_id) DO UPDATE SET github_event_kind=CASE WHEN (excluded.github_event_id IS NOT NULL AND excluded.github_event_kind IS NOT NULL) OR (github_watch_self_actions.github_event_id IS NULL AND (excluded.github_event_id IS NOT NULL OR excluded.github_event_kind IS NOT NULL)) THEN excluded.github_event_kind ELSE github_watch_self_actions.github_event_kind END,github_event_id=CASE WHEN (excluded.github_event_id IS NOT NULL AND excluded.github_event_kind IS NOT NULL) OR (github_watch_self_actions.github_event_id IS NULL AND (excluded.github_event_id IS NOT NULL OR excluded.github_event_kind IS NOT NULL)) THEN excluded.github_event_id ELSE github_watch_self_actions.github_event_id END,started_at_ms=excluded.started_at_ms,completed_at_ms=excluded.completed_at_ms",
+		if _, err := tx.Exec("INSERT INTO github_watch_self_actions VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(owner,repo,number,session_id,tool_stable_id) DO UPDATE SET github_event_kind=CASE WHEN (excluded.github_event_id IS NOT NULL AND excluded.github_event_kind IS NOT NULL) OR (github_watch_self_actions.github_event_id IS NULL AND (excluded.github_event_id IS NOT NULL OR excluded.github_event_kind IS NOT NULL)) THEN excluded.github_event_kind ELSE github_watch_self_actions.github_event_kind END,github_event_id=CASE WHEN (excluded.github_event_id IS NOT NULL AND excluded.github_event_kind IS NOT NULL) OR (github_watch_self_actions.github_event_id IS NULL AND (excluded.github_event_id IS NOT NULL OR excluded.github_event_kind IS NOT NULL)) THEN excluded.github_event_id ELSE github_watch_self_actions.github_event_id END,started_at_ms=excluded.started_at_ms,completed_at_ms=excluded.completed_at_ms",
 			reg.Owner, reg.Repo, reg.Number, reg.SessionID, a.ToolStableID, kind, a.GithubEventID, a.StartedAtMs, a.CompletedAtMs); err != nil {
 			return false, err
 		}
@@ -1167,11 +1163,11 @@ func registerGithubWatch(tx Queryer, reg *GithubWatchRegistration) error {
 	if reg.Role == GithubSubscriptionRoleParticipant {
 		role = "participant"
 	}
-	if _, err := tx.Exec("INSERT INTO github_watch_subscriptions VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(owner,repo,number,session_id) DO UPDATE SET role=CASE WHEN excluded.role='creator' THEN 'creator' ELSE github_watch_subscriptions.role END, subscribed_at=CASE WHEN julianday(excluded.subscribed_at)<julianday(github_watch_subscriptions.subscribed_at) THEN excluded.subscribed_at ELSE github_watch_subscriptions.subscribed_at END",
+	if _, err := tx.Exec("INSERT INTO github_watch_subscriptions VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(owner,repo,number,session_id) DO UPDATE SET role=CASE WHEN excluded.role='creator' THEN 'creator' ELSE github_watch_subscriptions.role END, subscribed_at=CASE WHEN mj_time(excluded.subscribed_at)<mj_time(github_watch_subscriptions.subscribed_at) THEN excluded.subscribed_at ELSE github_watch_subscriptions.subscribed_at END",
 		reg.Owner, reg.Repo, reg.Number, reg.SessionID, role, reg.SubscribedAt); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("INSERT INTO github_watch_items(owner,repo,number,kind,title,url,created_at,timeline_at,timeline_id,review_comments_at,review_comments_id,processed_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0,?8,0,?8) ON CONFLICT(owner,repo,number) DO UPDATE SET kind=excluded.kind,title=excluded.title,url=excluded.url,timeline_id=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN 0 ELSE github_watch_items.timeline_id END,review_comments_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.review_comments_at END,review_comments_id=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN 0 ELSE github_watch_items.review_comments_id END,processed_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.processed_at END,timeline_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.timeline_at END",
+	if _, err := tx.Exec("INSERT INTO github_watch_items(owner,repo,number,kind,title,url,created_at,timeline_at,timeline_id,review_comments_at,review_comments_id,processed_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,$8,0,$8) ON CONFLICT(owner,repo,number) DO UPDATE SET kind=excluded.kind,title=excluded.title,url=excluded.url,timeline_id=CASE WHEN mj_time(excluded.timeline_at)<mj_time(github_watch_items.timeline_at) THEN 0 ELSE github_watch_items.timeline_id END,review_comments_at=CASE WHEN mj_time(excluded.timeline_at)<mj_time(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.review_comments_at END,review_comments_id=CASE WHEN mj_time(excluded.timeline_at)<mj_time(github_watch_items.timeline_at) THEN 0 ELSE github_watch_items.review_comments_id END,processed_at=CASE WHEN mj_time(excluded.timeline_at)<mj_time(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.processed_at END,timeline_at=CASE WHEN mj_time(excluded.timeline_at)<mj_time(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.timeline_at END",
 		reg.Owner, reg.Repo, reg.Number, reg.Kind, reg.Title, reg.URL, reg.CreatedAt, reg.SubscribedAt); err != nil {
 		return err
 	}
@@ -1242,7 +1238,7 @@ func minUnsettledWorkerTool(tx Queryer, workerID string) (*int64, error) {
 		return nil, err
 	}
 	var started *int64
-	err = tx.QueryRow("SELECT MIN(created_at_ms) FROM materialized_transcript_items WHERE session_id=?1 AND item_kind='tool' AND settled=0 AND (?2 IS NULL OR position>?2)",
+	err = tx.QueryRow("SELECT MIN(created_at_ms) FROM materialized_transcript_items WHERE session_id=$1 AND item_kind='tool' AND settled=0 AND ($2::bigint IS NULL OR position>$2)",
 		workerID, after).Scan(&started)
 	return started, err
 }
@@ -1275,7 +1271,7 @@ func commitGithubTimelineWith(c *Connection, watch GithubItemWatch, progress Git
 	committed := false
 	defer trackTxMailboxTargets(tx)(&committed)
 	type subscriber struct{ session, role, subscribedAt string }
-	subscribers, err := valuesQueryMap(tx, "SELECT session_id,role,subscribed_at FROM github_watch_subscriptions WHERE owner=?1 AND repo=?2 AND number=?3 ORDER BY session_id",
+	subscribers, err := valuesQueryMap(tx, "SELECT session_id,role,subscribed_at FROM github_watch_subscriptions WHERE owner=$1 AND repo=$2 AND number=$3 ORDER BY session_id",
 		[]any{watch.Owner, watch.Repo, watch.Number}, func(r *sql.Rows) (subscriber, error) {
 			var row subscriber
 			err := r.Scan(&row.session, &row.role, &row.subscribedAt)
@@ -1285,7 +1281,7 @@ func commitGithubTimelineWith(c *Connection, watch GithubItemWatch, progress Git
 		return outcome{}, err
 	}
 	if len(subscribers) == 0 {
-		if _, err := tx.Exec("DELETE FROM github_watch_items WHERE owner=?1 AND repo=?2 AND number=?3", watch.Owner, watch.Repo, watch.Number); err != nil {
+		if _, err := tx.Exec("DELETE FROM github_watch_items WHERE owner=$1 AND repo=$2 AND number=$3", watch.Owner, watch.Repo, watch.Number); err != nil {
 			return outcome{}, err
 		}
 		return outcome{}, tx.Commit()
@@ -1297,7 +1293,7 @@ func commitGithubTimelineWith(c *Connection, watch GithubItemWatch, progress Git
 		startedAtMs     int64
 		completedAtMs   int64
 	}
-	actions, err := valuesQueryMap(tx, "SELECT session_id,github_event_kind,github_event_id,started_at_ms,completed_at_ms FROM github_watch_self_actions WHERE owner=?1 AND repo=?2 AND number=?3",
+	actions, err := valuesQueryMap(tx, "SELECT session_id,github_event_kind,github_event_id,started_at_ms,completed_at_ms FROM github_watch_self_actions WHERE owner=$1 AND repo=$2 AND number=$3",
 		[]any{watch.Owner, watch.Repo, watch.Number}, func(r *sql.Rows) (selfAction, error) {
 			var row selfAction
 			err := r.Scan(&row.session, &row.githubEventKind, &row.githubEventID, &row.startedAtMs, &row.completedAtMs)
@@ -1372,7 +1368,7 @@ func commitGithubTimelineWith(c *Connection, watch GithubItemWatch, progress Git
 			}
 			if role == GithubSubscriptionRoleCreator {
 				var exists bool
-				if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1 AND target_session_id=?2)", event.Key, sub.session).Scan(&exists); err != nil {
+				if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=$1 AND target_session_id=$2)", event.Key, sub.session).Scan(&exists); err != nil {
 					return outcome{}, err
 				}
 				if exists {
@@ -1393,7 +1389,7 @@ func commitGithubTimelineWith(c *Connection, watch GithubItemWatch, progress Git
 		}
 	}
 	if !deferred {
-		if _, err := tx.Exec("UPDATE github_watch_items SET timeline_at=?4,timeline_id=?5,review_comments_at=?6,review_comments_id=?7,processed_at=?8 WHERE owner=?1 AND repo=?2 AND number=?3 AND timeline_at=?9 AND timeline_id=?10 AND review_comments_at=?11 AND review_comments_id=?12 AND processed_at=?13",
+		if _, err := tx.Exec("UPDATE github_watch_items SET timeline_at=$4,timeline_id=$5,review_comments_at=$6,review_comments_id=$7,processed_at=$8 WHERE owner=$1 AND repo=$2 AND number=$3 AND timeline_at=$9 AND timeline_id=$10 AND review_comments_at=$11 AND review_comments_id=$12 AND processed_at=$13",
 			watch.Owner, watch.Repo, watch.Number, progress.TimelineAt, progress.TimelineID, progress.ReviewCommentsAt, progress.ReviewCommentsID, progress.ProcessedAt,
 			watch.TimelineAt, watch.TimelineID, watch.ReviewCommentsAt, watch.ReviewCommentsID, watch.ProcessedAt); err != nil {
 			return outcome{}, err
@@ -1452,8 +1448,8 @@ func LoadSessionClearState(sessionID string) (SessionClearState, bool, error) {
 	}
 	state := SessionClearState{ClearOrdinal: *clearOrdinal}
 	var boundary int64
-	err = tx.QueryRow("SELECT created_at_ms FROM materialized_transcript_items WHERE session_id=?1 AND stable_id GLOB ?2 ORDER BY position DESC LIMIT 1",
-		sessionID, core.ContextBoundaryPrefix+"*").Scan(&boundary)
+	err = tx.QueryRow("SELECT created_at_ms FROM materialized_transcript_items WHERE session_id=$1 AND starts_with(stable_id, $2) ORDER BY position DESC LIMIT 1",
+		sessionID, core.ContextBoundaryPrefix).Scan(&boundary)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
@@ -1586,7 +1582,7 @@ func queryGithubScanEligibility(q Queryer, sessionID string) ([]githubScanEligib
 	if sessionID == "" {
 		rows, err = q.Query(prefix + suffix)
 	} else {
-		rows, err = q.Query(prefix+" AND m.session_id = ?1"+suffix, sessionID)
+		rows, err = q.Query(prefix+" AND m.session_id = $1"+suffix, sessionID)
 	}
 	if err != nil {
 		return nil, err
@@ -1657,7 +1653,7 @@ func LoadGithubSessionToolBatchSkipping(sessionID string, skip *GithubToolScanSk
 		return GithubToolScanBatch{}, false, err
 	}
 	var unsettled *int64
-	if err := tx.QueryRow("SELECT MIN(update_ordinal) FROM materialized_transcript_items WHERE session_id=?1 AND update_ordinal>?2 AND item_kind='tool' AND settled=0 AND (?3 IS NULL OR position>?3)",
+	if err := tx.QueryRow("SELECT MIN(update_ordinal) FROM materialized_transcript_items WHERE session_id=$1 AND update_ordinal>$2 AND item_kind='tool' AND settled=0 AND ($3::bigint IS NULL OR position>$3)",
 		sessionID, scanned, after).Scan(&unsettled); err != nil {
 		return GithubToolScanBatch{}, false, err
 	}
@@ -1669,13 +1665,13 @@ func LoadGithubSessionToolBatchSkipping(sessionID string, skip *GithubToolScanSk
 	hasSkipped := false
 	var maxSkipped int64
 	if activeSkip == nil {
-		rows, err = valuesQueryMap(tx, "SELECT stable_id,position,update_ordinal,created_at_ms,last_changed_at_ms,body_json,detail_offset,detail_len FROM materialized_transcript_items WHERE session_id=?1 AND item_kind='tool' AND settled=1 AND update_ordinal>?2 AND (?3 IS NULL OR position>?3) ORDER BY update_ordinal,position,stable_id",
+		rows, err = valuesQueryMap(tx, "SELECT stable_id,position,update_ordinal,created_at_ms,last_changed_at_ms,body_json,detail_offset,detail_len FROM materialized_transcript_items WHERE session_id=$1 AND item_kind='tool' AND settled=1 AND update_ordinal>$2 AND ($3::bigint IS NULL OR position>$3) ORDER BY update_ordinal,position,stable_id",
 			[]any{sessionID, scanned, after}, scanGithubToolRow)
 		if err != nil {
 			return GithubToolScanBatch{}, false, err
 		}
 	} else {
-		metaRows, err := tx.Query("SELECT stable_id,update_ordinal FROM materialized_transcript_items WHERE session_id=?1 AND item_kind='tool' AND settled=1 AND update_ordinal>?2 AND (?3 IS NULL OR position>?3) ORDER BY update_ordinal,position,stable_id",
+		metaRows, err := tx.Query("SELECT stable_id,update_ordinal FROM materialized_transcript_items WHERE session_id=$1 AND item_kind='tool' AND settled=1 AND update_ordinal>$2 AND ($3::bigint IS NULL OR position>$3) ORDER BY update_ordinal,position,stable_id",
 			sessionID, scanned, after)
 		if err != nil {
 			return GithubToolScanBatch{}, false, err
@@ -1707,7 +1703,7 @@ func LoadGithubSessionToolBatchSkipping(sessionID string, skip *GithubToolScanSk
 			if err != nil {
 				return GithubToolScanBatch{}, false, err
 			}
-			rows, err = valuesQueryMap(tx, "SELECT stable_id,position,update_ordinal,created_at_ms,last_changed_at_ms,body_json,detail_offset,detail_len FROM materialized_transcript_items WHERE session_id=?1 AND item_kind='tool' AND settled=1 AND update_ordinal>?2 AND (?3 IS NULL OR position>?3) AND stable_id IN (SELECT value FROM json_each(?4)) ORDER BY update_ordinal,position,stable_id",
+			rows, err = valuesQueryMap(tx, "SELECT stable_id,position,update_ordinal,created_at_ms,last_changed_at_ms,body_json,detail_offset,detail_len FROM materialized_transcript_items WHERE session_id=$1 AND item_kind='tool' AND settled=1 AND update_ordinal>$2 AND ($3::bigint IS NULL OR position>$3) AND stable_id IN (SELECT jsonb_array_elements_text(mj_json($4))) ORDER BY update_ordinal,position,stable_id",
 				[]any{sessionID, scanned, after, string(encodedIDs)}, scanGithubToolRow)
 			if err != nil {
 				return GithubToolScanBatch{}, false, err
@@ -1756,7 +1752,7 @@ func AdvanceGithubToolCursor(sessionID string, scannedUpdateOrdinal int64, clear
 			return struct{}{}, err
 		}
 		if frontier != nil && *frontier == clearOrdinal {
-			if _, err := tx.Exec("INSERT INTO github_watch_tool_cursors(session_id,scanned_update_ordinal,clear_ordinal) VALUES (?1,?2,?3) ON CONFLICT(session_id) DO UPDATE SET scanned_update_ordinal=MAX(github_watch_tool_cursors.scanned_update_ordinal,excluded.scanned_update_ordinal) WHERE github_watch_tool_cursors.clear_ordinal=excluded.clear_ordinal",
+			if _, err := tx.Exec("INSERT INTO github_watch_tool_cursors(session_id,scanned_update_ordinal,clear_ordinal) VALUES ($1,$2,$3) ON CONFLICT(session_id) DO UPDATE SET scanned_update_ordinal=GREATEST(github_watch_tool_cursors.scanned_update_ordinal,excluded.scanned_update_ordinal) WHERE github_watch_tool_cursors.clear_ordinal=excluded.clear_ordinal",
 				sessionID, scannedUpdateOrdinal, int64(clearOrdinal)); err != nil {
 				return struct{}{}, err
 			}
@@ -1779,7 +1775,7 @@ func HasUnsettledToolsBefore(sessionID string, cutoffMs int64) (bool, error) {
 		return false, err
 	}
 	var exists bool
-	err = c.QueryRow("SELECT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND item_kind='tool' AND settled=0 AND created_at_ms<=?2 AND (?3 IS NULL OR position>?3))",
+	err = c.QueryRow("SELECT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=$1 AND item_kind='tool' AND settled=0 AND created_at_ms<=$2 AND ($3::bigint IS NULL OR position>$3))",
 		sessionID, cutoffMs, after).Scan(&exists)
 	return exists, err
 }
@@ -1802,7 +1798,7 @@ func LoadGithubOverlappingToolItems(sessionID string, atMs int64) ([]GithubSettl
 	if err != nil {
 		return nil, err
 	}
-	rows, err := valuesQueryMap(tx, "SELECT stable_id,position,update_ordinal,created_at_ms,last_changed_at_ms,body_json,detail_offset,detail_len FROM materialized_transcript_items WHERE session_id=?1 AND item_kind='tool' AND settled=1 AND created_at_ms<=?2 AND last_changed_at_ms>=?3 AND (?4 IS NULL OR position>?4) ORDER BY update_ordinal,position,stable_id",
+	rows, err := valuesQueryMap(tx, "SELECT stable_id,position,update_ordinal,created_at_ms,last_changed_at_ms,body_json,detail_offset,detail_len FROM materialized_transcript_items WHERE session_id=$1 AND item_kind='tool' AND settled=1 AND created_at_ms<=$2 AND last_changed_at_ms>=$3 AND ($4::bigint IS NULL OR position>$4) ORDER BY update_ordinal,position,stable_id",
 		[]any{sessionID, core.SaturatingAddInt64(atMs, 1000), core.SaturatingSubInt64(atMs, 1000), after}, scanGithubToolRow)
 	if err != nil {
 		return nil, err

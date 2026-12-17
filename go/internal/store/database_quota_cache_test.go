@@ -34,13 +34,13 @@ func quotaTestClone(t *testing.T, report wiretypes.ProfileQuota) wiretypes.Profi
 
 func TestPreferredProfilesPersistIdempotentlyAndMergeOnRename(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferred.sqlite3")
-	connection := dtMust(open(path))
+	connection := dtMust(openWritable(path))
 	dtOK(t, quotaCacheSetPreferred(connection, "old", true))
 	dtOK(t, quotaCacheSetPreferred(connection, "old", true))
 	dtOK(t, quotaCacheSetPreferred(connection, "new", true))
 	dtOK(t, connection.Close())
 	dtMust(renameProfileReferencesAt(path, "old", "new"))
-	connection = dtMust(open(path))
+	connection = dtMust(openWritable(path))
 	dtEqual(t, dtMust(quotaCacheLoadPreferred(connection)), map[string]struct{}{"new": {}})
 	dtOK(t, quotaCacheSetPreferred(connection, "new", false))
 	dtOK(t, quotaCacheSetPreferred(connection, "new", false))
@@ -48,14 +48,14 @@ func TestPreferredProfilesPersistIdempotentlyAndMergeOnRename(t *testing.T) {
 	dtOK(t, quotaCacheSetPreferred(connection, "old", true))
 	dtOK(t, connection.Close())
 	dtMust(renameProfileReferencesAt(path, "old", "renamed"))
-	connection = dtMust(open(path))
+	connection = dtMust(openWritable(path))
 	defer connection.Close()
 	dtEqual(t, dtMust(quotaCacheLoadPreferred(connection)), map[string]struct{}{"renamed": {}})
 }
 
 func TestQuotaHistoryRetainsRawProbesWhileTheCachePreservesResetTimes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "quota.sqlite3")
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestQuotaHistoryRetainsRawProbesWhileTheCachePreservesResetTimes(t *testing
 	// Different configurations under the same profile stay distinguishable.
 	save("account-b")
 	_ = connection.Close()
-	connection, err = open(path)
+	connection, err = openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,8 +184,8 @@ func TestQuotaHistoryRetainsRawProbesWhileTheCachePreservesResetTimes(t *testing
 	// The history insert and cache upsert must either both commit or
 	// neither.
 	cached := load()
-	if _, err := connection.Exec(`CREATE TRIGGER fail_quota_cache BEFORE INSERT ON quota_reset_cache
-            BEGIN SELECT RAISE(ABORT, 'quota cache write failed'); END;`); err != nil {
+	if _, err := connection.Exec(`CREATE FUNCTION fail_quota_cache() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'quota cache write failed'; END $$;
+CREATE TRIGGER fail_quota_cache BEFORE INSERT ON quota_reset_cache FOR EACH ROW EXECUTE FUNCTION fail_quota_cache()`); err != nil {
 		t.Fatal(err)
 	}
 	report.RefreshedAtEpochSeconds += 600
@@ -205,7 +205,7 @@ func TestQuotaHistoryRetainsRawProbesWhileTheCachePreservesResetTimes(t *testing
 }
 
 func TestQuotaHistoryBracketingBracketsASpanWithReadableProbesOnly(t *testing.T) {
-	connection, err := open(filepath.Join(t.TempDir(), "quota.sqlite3"))
+	connection, err := openWritable(filepath.Join(t.TempDir(), "quota.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
 	}

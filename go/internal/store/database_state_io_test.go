@@ -25,7 +25,7 @@ func TestSingleSessionReadIncludesRelatedRowsAndIgnoresUnrelatedInvalidRecords(t
 	if err := SaveSessionTo(path, &unrelated); err != nil {
 		t.Fatal(err)
 	}
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestReadMountHistoryDeduplicatesLocationsPerHost(t *testing.T) {
 	identity := dtMust(databaseMarshalJSON(core.RepositoryIdentityGithub{Owner: "acme", Repository: "app"}))
 	for _, row := range [][3]string{{"local", "/one", "/work/a"}, {"local", "/two", "/work/b"}, {"local", "/three", "/work/b/."}, {"remote", "/four", "/work/a"}} {
 		dtExec(t, connection, `INSERT INTO project_locations(host,directory,checkout_root,repository_root,identity_json,seen_at)
-            VALUES(?1,?2,?3,?3,?4,'now')`, row[0], pathToBlob(row[1]), pathToBlob(row[2]), string(identity))
+            VALUES($1,$2,$3,$3,$4,'now')`, row[0], pathToBlob(row[1]), pathToBlob(row[2]), string(identity))
 	}
 	history := dtMust(readMountHistory(connection))
 	if got := history["project:local"]; len(got) != 2 || got[0] != "/work/a/" || !slices.Contains([]string{"/work/b", "/work/b/."}, got[1]) {
@@ -116,7 +116,7 @@ func TestWindowsProjectLocationSurvivesWriterPublicationAndReload(t *testing.T) 
 		}
 		connection := dtOpen(t, DatabasePath())
 		var stored []byte
-		if err := connection.QueryRow("SELECT directory FROM project_locations WHERE host = ?1", host).Scan(&stored); err != nil {
+		if err := connection.QueryRow("SELECT directory FROM project_locations WHERE host = $1", host).Scan(&stored); err != nil {
 			t.Fatal(err)
 		}
 		if !bytes.Equal(stored, pathToBlob(dir)) {

@@ -1,31 +1,14 @@
 package store
 
 import (
-	"fmt"
 	"path/filepath"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-func TestInternalInferenceUsageMigrationRecordsFirstCallPerSessionProfilePurpose(t *testing.T) {
+func TestInternalInferenceUsageRecordsFirstCallPerSessionProfilePurpose(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite")
-	db, err := open(path)
-	schemaTestMust(t, err)
-	schemaTestExec(t, db, fmt.Sprintf("DROP TABLE internal_inference_usage; DELETE FROM schema_migrations WHERE version>=%d; PRAGMA user_version=%d;",
-		internalInferenceUsageRevision, internalInferenceUsageRevision-1))
-	schemaTestExec(t, db, "UPDATE schema_compatibility SET minimum_compatible_version=?1", harnessScopedChoicesRevision)
-	schemaTestMust(t, db.Close())
-	forgetVerifiedSchema(path)
-	db, err = open(path)
-	schemaTestMust(t, err)
-	var version int64
-	schemaTestRow(t, db, "PRAGMA user_version", nil, &version)
-	if version != schemaVersion {
-		t.Fatalf("user_version = %d, want %d", version, schemaVersion)
-	}
-	schemaTestMust(t, db.Close())
-
 	sessionID := "session-1"
 	record := core.InternalInferenceUsage{
 		CreatedAtMs: 1000, Purpose: core.InternalUseGuardian, ProfileID: "muse", Model: "muse-ember-1.1",

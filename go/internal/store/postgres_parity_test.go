@@ -6,14 +6,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/store/sqliteimport"
 )
 
 // The importer copies the SQLite store's last revision into PostgreSQL's
-// first. Until it replaces the SQLite store, a table, column or key added
-// there must be added here too, or the import would lose it.
+// first, so anything missing there would be lost.
 func TestPostgresSchemaHoldsEverythingTheSQLiteStoreHolds(t *testing.T) {
-	sqlite, err := store.OpenSQLiteStoreForTest(filepath.Join(t.TempDir(), "mj.sqlite3"))
+	sqlite, err := sqliteimport.Open(filepath.Join(t.TempDir(), "mj.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
 	}

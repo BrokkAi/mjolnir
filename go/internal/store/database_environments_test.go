@@ -3,7 +3,6 @@
 package store
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,14 +11,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/BrokkAi/acp-go/jsonvalue"
-
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 func TestHostBareWorkerLeaseRoundTripsThroughLiveStore(t *testing.T) {
-	connection, err := openWriter(filepath.Join(t.TempDir(), "store.sqlite3"))
+	connection, err := openWritable(filepath.Join(t.TempDir(), "store.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +53,7 @@ func TestHostBareWorkerLeaseRoundTripsThroughLiveStore(t *testing.T) {
 		t.Fatalf("target %#v", workers[0].Target)
 	}
 	var workspace []byte
-	if err := connection.QueryRow("SELECT workspace FROM environment_workers WHERE lease_id=?1", lease).Scan(&workspace); err != nil {
+	if err := connection.QueryRow("SELECT workspace FROM environment_workers WHERE lease_id=$1", lease).Scan(&workspace); err != nil {
 		t.Fatal(err)
 	}
 	if workspace != nil {
@@ -173,10 +170,10 @@ func TestRegistrationAndPlacementKeepOwnedEnvironmentsSeparate(t *testing.T) {
 }
 
 // Hard-won: deleting an unreachable child erased the last evidence of a live shared-workspace writer.
-func TestMigrationAndLogicalDeletionPreservePhysicalWorkersIncludingUnknownHarnesses(t *testing.T) {
+func TestLogicalDeletionPreservesPhysicalWorkers(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "ownership.sqlite3")
-	connection, err := openWriter(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,102 +202,17 @@ func TestMigrationAndLogicalDeletionPreservePhysicalWorkersIncludingUnknownHarne
 	must(err)
 	must(insertSession(transaction, &parent, configuredSessionsRoot()))
 	must(insertSessionWithParent(transaction, &child, &parent.ID, configuredSessionsRoot()))
-	_, err = transaction.Exec("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES (?1,?2,'fixture','{}')", child.ID, parent.ID)
+	_, err = transaction.Exec("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ($1,$2,'fixture','{}')", child.ID, parent.ID)
 	must(err)
 	must(transaction.Commit())
-	source := child
-	source.ID = parent.ID
-	source.ProjectDirectory = nil
-	source.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(directory, "old-source")}
-	encodedSource, err := json.Marshal(&source)
-	must(err)
-	sourceValue, err := jsonvalue.Parse(encodedSource)
-	must(err)
-	sourceJSON := sourceValue.(jsonvalue.Object)
-	sourceJSON.Set("harness_kind", "removed-harness")
-	runtimeSettings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
-	runtimeSettings.Kind = "aws-ec2"
-	runtimeSettings.Connection = core.TargetConnectionAws{
-		Profile: "fixture",
-		Region:  "us-east-1",
-		SSHUser: "ubuntu",
-		SSHArgs: []string{},
-	}
-	prepared := core.PreparedMoveDestination{
-		LaunchArgs: []string{"--client-token", "fixture-token"},
-		Runtime:    runtimeSettings,
-		State:      core.PreparedDestinationStateCreated{InstanceID: "i-fixture"},
-	}
-	encodedPrepared, err := json.Marshal(&prepared)
-	must(err)
-	preparedValue, err := jsonvalue.Parse(encodedPrepared)
-	must(err)
-	operation := jsonvalue.Object{}
-	operation.Set("operation_id", "old-move")
-	operation.Set("workspace_transfer", jsonvalue.ObjectOf(map[string]any{"source": sourceJSON}))
-	operation.Set("prepared_destination", preparedValue)
-	operationText, err := jsonvalue.Marshal(operation)
-	must(err)
-	sourceText, err := jsonvalue.Marshal(sourceJSON)
-	must(err)
-	_, err = connection.Exec("INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES (?1,'old-move',?2)", parent.ID, string(operationText))
-	must(err)
-	_, err = connection.Exec("INSERT INTO retained_move_sources(operation_id,session_id,source_json,exclusions_json,created_at) VALUES ('old-move',?1,?2,'[]','now')", parent.ID, string(sourceText))
-	must(err)
-	_, err = connection.Exec(`PRAGMA ignore_check_constraints=ON; UPDATE sessions SET harness_kind='removed-harness' WHERE session_id='33333333333333333333333333333333';
-            PRAGMA ignore_check_constraints=OFF;`)
-	must(err)
-	dropEnvironmentSchema(t, connection)
-	restoreGithubV166Schema(t, connection)
-	restorePre153TranscriptLayout(t, connection)
-	restorePre185MaterializedSessions(t, connection)
-	_, err = connection.Exec(`DELETE FROM schema_migrations WHERE version>=122;
-            UPDATE schema_compatibility SET minimum_compatible_version=121;
-            PRAGMA user_version=121;
-            CREATE TRIGGER interrupt_ownership_migration BEFORE INSERT ON schema_migrations WHEN NEW.version=122 BEGIN SELECT RAISE(ABORT,'fixture interruption'); END;`)
-	must(err)
-	if migrateSchema(connection, nil) == nil {
-		t.Fatal("the interrupted ownership migration must fail")
-	}
-	queryInt := func(query string) int64 {
-		t.Helper()
-		var value int64
-		must(connection.QueryRow(query).Scan(&value))
-		return value
-	}
-	if got := queryInt("PRAGMA user_version"); got != 121 {
-		t.Fatalf("user_version = %d", got)
-	}
-	if got := queryInt("SELECT count(*) FROM sqlite_schema WHERE name='environments'"); got != 0 {
-		t.Fatalf("environments tables = %d", got)
-	}
-	if got := queryInt("SELECT minimum_compatible_version FROM schema_compatibility"); got != 121 {
-		t.Fatalf("minimum compatible = %d", got)
-	}
-	_, err = connection.Exec("DROP TRIGGER interrupt_ownership_migration")
-	must(err)
-	must(migrateSchema(connection, nil))
 	queryText := func(query string, args ...any) string {
 		t.Helper()
 		var value string
 		must(connection.QueryRow(query, args...).Scan(&value))
 		return value
 	}
-	environmentID := queryText("SELECT environment_id FROM environment_bindings WHERE session_id=?1", parent.ID)
-	sourceEnvironment := queryText("SELECT source_environment_id FROM session_moves WHERE operation_id='old-move'")
-	retainedEnvironment := queryText("SELECT environment_id FROM retained_move_sources WHERE operation_id='old-move'")
-	if environmentID == sourceEnvironment {
-		t.Fatal("the Move source keeps its own environment")
-	}
-	if sourceEnvironment != retainedEnvironment {
-		t.Fatal("the retained source and the Move share one environment")
-	}
-	sourceRecord, err := readEnvironment(connection, sourceEnvironment)
-	must(err)
-	if sourceRecord == nil || !reflect.DeepEqual(sourceRecord.Placement.Target, source.Target) {
-		t.Fatalf("source placement = %+v", sourceRecord)
-	}
-	childEnvironment := queryText("SELECT environment_id FROM environment_bindings WHERE session_id=?1", child.ID)
+	environmentID := queryText("SELECT environment_id FROM environment_bindings WHERE session_id=$1", parent.ID)
+	childEnvironment := queryText("SELECT environment_id FROM environment_bindings WHERE session_id=$1", child.ID)
 	if environmentID != childEnvironment {
 		t.Fatal("the child shares its parent's environment")
 	}
@@ -325,24 +237,17 @@ func TestMigrationAndLogicalDeletionPreservePhysicalWorkersIncludingUnknownHarne
 	if !slices.Equal(members, []string{child.ID}) {
 		t.Fatalf("quiescence members = %q", members)
 	}
-	_, err = connection.Exec("UPDATE environment_bindings SET environment_id=?2 WHERE session_id=?1", child.ID, sourceEnvironment)
-	must(err)
-	members, err = environmentQuiescenceSessionIDsWith(connection, parent.ID)
-	must(err)
-	if len(members) != 0 {
-		t.Fatalf("quiescence members after the child moved = %q", members)
-	}
-	_, err = connection.Exec("DELETE FROM sessions WHERE session_id=?1", child.ID)
+	_, err = connection.Exec("DELETE FROM sessions WHERE session_id=$1", child.ID)
 	must(err)
 	members, err = environmentQuiescenceSessionIDsWith(connection, parent.ID)
 	must(err)
 	if !slices.Equal(members, []string{child.ID}) {
 		t.Fatalf("quiescence members after the child was deleted = %q", members)
 	}
-	_, err = connection.Exec("DELETE FROM sessions WHERE session_id=?1", parent.ID)
+	_, err = connection.Exec("DELETE FROM sessions WHERE session_id=$1", parent.ID)
 	must(err)
 	must(connection.Close())
-	connection, err = openWriter(path)
+	connection, err = openWritable(path)
 	must(err)
 	workers, err = readEnvironmentWorkers(connection, environmentID)
 	must(err)
@@ -353,25 +258,6 @@ func TestMigrationAndLogicalDeletionPreservePhysicalWorkersIncludingUnknownHarne
 	must(err)
 	if retained == nil || retained.OwnerSessionID != parent.ID {
 		t.Fatalf("retained environment = %+v", retained)
-	}
-	preparedJSON := queryText("SELECT placement_json FROM environments WHERE json_extract(placement_json,'$.prepared_destination.operation_id')='old-move'")
-	var preparedOwner EnvironmentPlacement
-	must(json.Unmarshal([]byte(preparedJSON), &preparedOwner))
-	if preparedOwner.PreparedDestination == nil {
-		t.Fatal("the prepared destination lost its cleanup reservation")
-	}
-	if instance, ok := preparedOwner.PreparedDestination.Destination.InstanceID(); !ok || instance != "i-fixture" {
-		t.Fatalf("prepared instance = %q, %v", instance, ok)
-	}
-	workers, err = readEnvironmentWorkers(connection, sourceEnvironment)
-	must(err)
-	if len(workers) != 1 {
-		t.Fatalf("source workers = %d", len(workers))
-	}
-	state, err := readSchemaState(connection)
-	must(err)
-	if state.ensureSupportedBy(121) == nil {
-		t.Fatal("revision 121 must not read the migrated store")
 	}
 }
 
@@ -449,7 +335,7 @@ func TestMoveRollbackRestoresReportPointerWithoutChangingDestinationLedger(t *te
 	}
 	// With several source reports, restore the exact active source pointer.
 	_, err = submitDatabaseWrite("test_ambiguous_source_report", func(connection *Connection) (unitResult, error) {
-		_, err := connection.Exec("INSERT INTO environment_reports(environment_id, child_session_id, report_dir) VALUES (?1, ?2, ?3)", source.ID, owned.ID, "/source/other")
+		_, err := connection.Exec("INSERT INTO environment_reports(environment_id, child_session_id, report_dir) VALUES ($1, $2, $3)", source.ID, owned.ID, "/source/other")
 		return unitResult{}, err
 	})
 	must(err)
@@ -484,7 +370,7 @@ func TestMoveRollbackRestoresReportPointerWithoutChangingDestinationLedger(t *te
 		t.Fatalf("destination ledger after ambiguous rollback = %v", ledger)
 	}
 	_, err = submitDatabaseWrite("clear_source_report", func(connection *Connection) (unitResult, error) {
-		_, err := connection.Exec("UPDATE subagent_handbacks SET report_dir=NULL WHERE child_session_id=?1", owned.ID)
+		_, err := connection.Exec("UPDATE subagent_handbacks SET report_dir=NULL WHERE child_session_id=$1", owned.ID)
 		return unitResult{}, err
 	})
 	must(err)
@@ -561,15 +447,13 @@ func TestSupersededMoveRestoresExactSourceReport(t *testing.T) {
 }
 
 func TestRetirementWorkerOrderFollowsOnlyTheirAncestry(t *testing.T) {
-	connection, err := openWriter(filepath.Join(t.TempDir(), "store.sqlite3"))
+	connection, err := openWritable(filepath.Join(t.TempDir(), "store.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer connection.Close()
 	// Historical leases and ancestry may outlive their session records.
-	if _, err := connection.Exec("PRAGMA foreign_keys=OFF"); err != nil {
-		t.Fatal(err)
-	}
+	schemaTestDropConstraints(t, connection, "subagent_sessions", "f")
 	tx, err := connection.Begin()
 	if err != nil {
 		t.Fatal(err)
@@ -581,7 +465,7 @@ func TestRetirementWorkerOrderFollowsOnlyTheirAncestry(t *testing.T) {
 		{"unrelated-a", "unrelated-b"}, {"unrelated-b", "unrelated-a"},
 	} {
 		if _, err := tx.Exec(`INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json)
-			VALUES (?1,?2,?1,'{}')`, relation[0], relation[1]); err != nil {
+			VALUES ($1,$2,$1,'{}')`, relation[0], relation[1]); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -24,7 +24,7 @@ func RecordInternalInferenceUsage(record *core.InternalInferenceUsage) (bool, er
 // RecordInternalInferenceUsageAt is RecordInternalInferenceUsage for a store
 // path, used by tests.
 func RecordInternalInferenceUsageAt(path string, record *core.InternalInferenceUsage) (bool, error) {
-	connection, err := open(path)
+	connection, err := openWritable(path)
 	if err != nil {
 		return false, err
 	}
@@ -33,7 +33,7 @@ func RecordInternalInferenceUsageAt(path string, record *core.InternalInferenceU
 }
 
 func recordInternalInferenceUsageWith(connection *Connection, record *core.InternalInferenceUsage) (bool, error) {
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return false, err
 	}
@@ -42,7 +42,7 @@ func recordInternalInferenceUsageWith(connection *Connection, record *core.Inter
 	if record.SessionID != nil && *record.SessionID != "" {
 		var previous int64
 		if err := tx.QueryRow(`SELECT count(*) FROM internal_inference_usage
-            WHERE session_id = ?1 AND profile_id = ?2 AND purpose = ?3`,
+            WHERE session_id = $1 AND profile_id = $2 AND purpose = $3`,
 			*record.SessionID, record.ProfileID, string(record.Purpose)).Scan(&previous); err != nil {
 			return false, err
 		}
@@ -60,7 +60,7 @@ func recordInternalInferenceUsageWith(connection *Connection, record *core.Inter
         created_at_ms, purpose, profile_id, model, session_id,
         input_tokens, output_tokens, thought_tokens, cached_read_tokens,
         cached_write_tokens, elapsed_ms)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
 		record.CreatedAtMs, string(record.Purpose), record.ProfileID, record.Model, session,
 		record.InputTokens, record.OutputTokens, record.ThoughtTokens,
 		record.CachedReadTokens, record.CachedWriteTokens, elapsed); err != nil {
@@ -81,7 +81,7 @@ func LoadSessionProfile(sessionID string) (string, bool, error) {
 	}
 	defer done()
 	var profile string
-	err = connection.QueryRow(`SELECT last_profile FROM sessions WHERE session_id = ?1`, sessionID).Scan(&profile)
+	err = connection.QueryRow(`SELECT last_profile FROM sessions WHERE session_id = $1`, sessionID).Scan(&profile)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -116,7 +116,7 @@ func loadInternalUsageIntoReport(tx Queryer, query *core.SessionUsageQuery, inte
         input_tokens, output_tokens, thought_tokens, cached_read_tokens,
         cached_write_tokens
         FROM internal_inference_usage
-        WHERE created_at_ms >= ?1 AND created_at_ms <= ?2`,
+        WHERE created_at_ms >= $1 AND created_at_ms <= $2`,
 		min(sinceMs, graphStart), nowMs)
 	if err != nil {
 		return err

@@ -12,7 +12,7 @@ import (
 func TestRetiredHarnessDeletionRespectsChildrenAndOwnership(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "controller.sqlite")
 	parent, child := subagentPair(t, path)
-	connection := dtMust(open(path))
+	connection := dtMust(openWritable(path))
 	defer connection.Close()
 
 	if dtMust(retiredRemoveSessionWith(connection, path, child.ID)) {
@@ -21,12 +21,12 @@ func TestRetiredHarnessDeletionRespectsChildrenAndOwnership(t *testing.T) {
 	if retired := dtMust(retiredReadSessions(connection, nil)); len(retired) != 0 {
 		t.Fatalf("retired sessions = %+v", retired)
 	}
-	dtExec(t, connection, "UPDATE sessions SET harness_kind='retired-harness' WHERE session_id=?1", parent.ID)
+	dtExec(t, connection, "UPDATE sessions SET harness_kind='retired-harness' WHERE session_id=$1", parent.ID)
 	_, err := retiredDestroyOrderWith(connection, parent.ID)
 	if err == nil || !strings.Contains(err.Error(), child.ID) {
 		t.Fatalf("destroy order error = %v", err)
 	}
-	dtExec(t, connection, "UPDATE sessions SET harness_kind='retired-harness' WHERE session_id=?1", child.ID)
+	dtExec(t, connection, "UPDATE sessions SET harness_kind='retired-harness' WHERE session_id=$1", child.ID)
 	if order := dtMust(retiredDestroyOrderWith(connection, parent.ID)); !reflect.DeepEqual(order, []string{child.ID, parent.ID}) {
 		t.Fatalf("destroy order = %v", order)
 	}
@@ -70,7 +70,7 @@ func TestRetiredHarnessDeletionRespectsChildrenAndOwnership(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "unreclaimed environment") {
 		t.Fatalf("unreclaimed removal error = %v", err)
 	}
-	dtExec(t, connection, "UPDATE environments SET phase='reclaimed' WHERE environment_id=?1", environment.ID)
+	dtExec(t, connection, "UPDATE environments SET phase='reclaimed' WHERE environment_id=$1", environment.ID)
 	if !dtMust(retiredRemoveSessionWith(connection, path, parent.ID)) {
 		t.Fatal("the retired parent was not removed")
 	}

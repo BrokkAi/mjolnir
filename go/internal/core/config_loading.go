@@ -530,6 +530,11 @@ func dataDir() string {
 	if path, ok := EnvOverride("DATA_DIR"); ok {
 		return path
 	}
+	return UsualDataDir()
+}
+
+// UsualDataDir is the instance's data directory when nothing overrides it.
+func UsualDataDir() string {
 	instance, _ := InstanceName()
 	return withInstanceDir(defaultDataDir(), instance)
 }

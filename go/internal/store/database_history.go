@@ -46,8 +46,8 @@ func historyParent(q Queryer, id string) (bool, error) {
 	var managed []byte
 	var override, acp *string
 	err := q.QueryRow(`SELECT title,session_title_override,acp_session_title,harness_kind,last_profile,target_template_id,
- CAST(project_directory AS TEXT),managed_worktree,coalesce(native_session_id,'') FROM sessions s
- WHERE session_id=? AND NOT EXISTS(SELECT 1 FROM subagent_accounting WHERE child_session_id=s.session_id)`, id).Scan(&title, &override, &acp, &harness, &profile, &target, &record.ProjectDirectory, &managed, &native)
+ mj_path(project_directory),managed_worktree,coalesce(native_session_id,'') FROM sessions s
+ WHERE session_id=$1 AND NOT EXISTS(SELECT 1 FROM subagent_accounting WHERE child_session_id=s.session_id)`, id).Scan(&title, &override, &acp, &harness, &profile, &target, &record.ProjectDirectory, &managed, &native)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -61,16 +61,16 @@ func historyParent(q Queryer, id string) (bool, error) {
 	}
 	dir, _ := record.RecordCheckout().ProjectDirectory()
 	_, err = q.Exec(`INSERT INTO history_sessions(session_id,source,backfill_state,tool,harness,profile,target,project,title,native_id,sort_at_ms)
- VALUES(?,'mjolnir',CASE WHEN EXISTS(SELECT 1 FROM history_meta WHERE key='live_complete') THEN 'complete' ELSE 'partial' END,'mjolnir',?,?,?,?,?,?,
- coalesce((SELECT CAST(round(unixepoch(created_at,'subsec')*1000) AS INTEGER) FROM session_contexts WHERE session_id=?1),0))
+ VALUES($1,'mjolnir',CASE WHEN EXISTS(SELECT 1 FROM history_meta WHERE key='live_complete') THEN 'complete' ELSE 'partial' END,'mjolnir',$2,$3,$4,$5,$6,$7,
+ coalesce((SELECT round(extract(epoch FROM mj_time(created_at))*1000)::bigint FROM session_contexts WHERE session_id=$1),0))
  ON CONFLICT(session_id) DO UPDATE SET harness=excluded.harness,profile=excluded.profile,target=excluded.target,project=excluded.project,
  title=excluded.title,native_id=excluded.native_id,archived_at_ms=NULL`, id, harness, profile, target, dir, core.ListedSessionTitle(id, title, override, acp), native)
 	return true, err
 }
 
 func rememberHistoryOwnership(q Queryer, id string) error {
-	rows, err := q.Query(`SELECT harness_kind,native_session_id FROM sessions WHERE session_id=?1 AND native_session_id IS NOT NULL
- UNION SELECT harness_kind,native_session_id FROM session_native_conversations WHERE session_id=?1`, id)
+	rows, err := q.Query(`SELECT harness_kind,native_session_id FROM sessions WHERE session_id=$1 AND native_session_id IS NOT NULL
+ UNION SELECT harness_kind,native_session_id FROM session_native_conversations WHERE session_id=$1`, id)
 	if err != nil {
 		return err
 	}
@@ -96,10 +96,10 @@ func rememberHistoryOwnership(q Queryer, id string) error {
 		return err
 	}
 	for _, key := range keys {
-		if _, err = q.Exec(`INSERT INTO history_native_ownership VALUES(?,?,?) ON CONFLICT(harness,native_id) DO UPDATE SET session_id=excluded.session_id`, key.Harness.ID(), key.NativeSessionID, id); err != nil {
+		if _, err = q.Exec(`INSERT INTO history_native_ownership VALUES($1,$2,$3) ON CONFLICT(harness,native_id) DO UPDATE SET session_id=excluded.session_id`, key.Harness.ID(), key.NativeSessionID, id); err != nil {
 			return err
 		}
-		if _, err = q.Exec(`DELETE FROM history_sessions WHERE source='native' AND harness=? AND native_id=?`, key.Harness.ID(), key.NativeSessionID); err != nil {
+		if _, err = q.Exec(`DELETE FROM history_sessions WHERE source='native' AND harness=$1 AND native_id=$2`, key.Harness.ID(), key.NativeSessionID); err != nil {
 			return err
 		}
 	}
@@ -206,11 +206,11 @@ func HistoryItem(item *core.TranscriptItem) (HistoryMessage, error) {
 }
 
 func removeHistoryItem(q Queryer, id, key string) error {
-	_, err := q.Exec("DELETE FROM history_messages WHERE session_id=? AND item_key=?", id, key)
+	_, err := q.Exec("DELETE FROM history_messages WHERE session_id=$1 AND item_key=$2", id, key)
 	return err
 }
 
-// Compare native messages in the same form that reaches SQLite.
+// Compare native messages in the same form that reaches the store.
 func storedMessage(m HistoryMessage) HistoryMessage {
 	if m.Action == nil || m.Action.StableID == "" {
 		m.Text = core.RedactHistorySecrets(m.Text)
@@ -236,15 +236,23 @@ func writeHistoryMessage(q Queryer, id string, m HistoryMessage) error {
 	}
 	m = storedMessage(m)
 	var messageID int64
-	err := q.QueryRow(`INSERT INTO history_messages(session_id,item_key,sort_pos,role,created_at_ms,text)
- VALUES(?,?,?,?,?,?) ON CONFLICT(session_id,item_key) DO UPDATE SET sort_pos=excluded.sort_pos,role=excluded.role,
- created_at_ms=excluded.created_at_ms,text=excluded.text RETURNING id`, id, m.Key, m.Position, m.Role, m.Created, m.Text).Scan(&messageID)
+	var reindex bool
+	err := q.QueryRow(`WITH old AS (SELECT text FROM history_messages WHERE session_id=$1 AND item_key=$2)
+ INSERT INTO history_messages(session_id,item_key,sort_pos,role,created_at_ms,text)
+ VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(session_id,item_key) DO UPDATE SET sort_pos=excluded.sort_pos,role=excluded.role,
+ created_at_ms=excluded.created_at_ms,text=excluded.text RETURNING id,text IS DISTINCT FROM (SELECT text FROM old)`,
+		id, m.Key, m.Position, m.Role, m.Created, m.Text).Scan(&messageID, &reindex)
 	if err != nil {
 		return err
 	}
+	if reindex {
+		if err := writeHistoryWords(q, []historyWordsRow{{messageID, m.Text}}); err != nil {
+			return err
+		}
+	}
 	a := m.Action
 	if a == nil {
-		_, err = q.Exec("DELETE FROM history_actions WHERE message_id=?", messageID)
+		_, err = q.Exec("DELETE FROM history_actions WHERE message_id=$1", messageID)
 		return err
 	}
 	var params *string
@@ -253,7 +261,7 @@ func writeHistoryMessage(q Queryer, id string, m HistoryMessage) error {
 		params = &s
 	}
 	_, err = q.Exec(`INSERT INTO history_actions(action_key,session_id,message_id,stable_id,tool_name,status,is_error,exit_code,signal,duration_ms,started_at_ms,command_preview,error_snippet,params_json)
- VALUES(lower(hex(randomblob(16))),?,?,?,?,?,?,?,coalesce(?,''),?,?,?,?,?)
+ VALUES(replace(gen_random_uuid()::text,'-',''),$1,$2,$3,$4,$5,$6,$7,coalesce($8,''),$9,$10,$11,$12,$13)
  ON CONFLICT(message_id) DO UPDATE SET stable_id=excluded.stable_id,tool_name=excluded.tool_name,status=excluded.status,is_error=excluded.is_error,
  exit_code=excluded.exit_code,signal=excluded.signal,duration_ms=excluded.duration_ms,started_at_ms=excluded.started_at_ms,
  command_preview=excluded.command_preview,error_snippet=excluded.error_snippet,params_json=excluded.params_json`,
@@ -267,7 +275,7 @@ func projectHistoryItems(q Queryer, id string, items []*core.TranscriptItem, arc
 func writeHistoryItems(q Queryer, id string, items []*core.TranscriptItem, archive bool, prepared map[string]HistoryMessage) error {
 	var clear uint64
 	var initial bool
-	if err := q.QueryRow("SELECT clear_pos,backfill_state='partial' AND backfill_pos=0 FROM history_sessions WHERE session_id=?", id).Scan(&clear, &initial); err != nil {
+	if err := q.QueryRow("SELECT clear_pos,backfill_state='partial' AND backfill_pos=0 FROM history_sessions WHERE session_id=$1", id).Scan(&clear, &initial); err != nil {
 		return err
 	}
 	before := clear
@@ -288,10 +296,10 @@ func writeHistoryItems(q Queryer, id string, items []*core.TranscriptItem, archi
 		}
 	}
 	if clear > before {
-		if _, err := q.Exec("UPDATE history_sessions SET clear_pos=? WHERE session_id=?", clear, id); err != nil {
+		if _, err := q.Exec("UPDATE history_sessions SET clear_pos=$1 WHERE session_id=$2", clear, id); err != nil {
 			return err
 		}
-		if _, err := q.Exec("DELETE FROM history_messages WHERE session_id=? AND sort_pos<=?", id, clear); err != nil {
+		if _, err := q.Exec("DELETE FROM history_messages WHERE session_id=$1 AND sort_pos<=$2", id, clear); err != nil {
 			return err
 		}
 	}
@@ -324,7 +332,7 @@ func writeHistoryItems(q Queryer, id string, items []*core.TranscriptItem, archi
 	if start == nil {
 		return nil
 	}
-	_, err := q.Exec(`UPDATE history_sessions SET started_at_ms=min(coalesce(started_at_ms,?1),?1),ended_at_ms=max(coalesce(ended_at_ms,?2),?2) WHERE session_id=?3`, start, end, id)
+	_, err := q.Exec(`UPDATE history_sessions SET started_at_ms=LEAST(coalesce(started_at_ms,$1),$1),ended_at_ms=GREATEST(coalesce(ended_at_ms,$2),$2) WHERE session_id=$3`, start, end, id)
 	return err
 }
 
@@ -371,11 +379,11 @@ func replaceHistoryIn(q Queryer, id string, items []*core.TranscriptItem) error 
 	}
 	// The restored items are already in this transaction. Keep matching rows
 	// so the upsert preserves their action IDs across suspend and resume.
-	if _, err := q.Exec(`DELETE FROM history_messages WHERE session_id=?1 AND item_key NOT IN (
- SELECT stable_id FROM materialized_transcript_items WHERE session_id=?1 AND settled=1)`, id); err != nil {
+	if _, err := q.Exec(`DELETE FROM history_messages WHERE session_id=$1 AND item_key NOT IN (
+ SELECT stable_id FROM materialized_transcript_items WHERE session_id=$1 AND settled=1)`, id); err != nil {
 		return err
 	}
-	if _, err := q.Exec("UPDATE history_sessions SET clear_pos=0,started_at_ms=NULL,ended_at_ms=NULL,backfill_state='complete' WHERE session_id=?", id); err != nil {
+	if _, err := q.Exec("UPDATE history_sessions SET clear_pos=0,started_at_ms=NULL,ended_at_ms=NULL,backfill_state='complete' WHERE session_id=$1", id); err != nil {
 		return err
 	}
 	if err := rememberHistoryOwnership(q, id); err != nil {
@@ -390,7 +398,7 @@ func replaceHistoryIn(q Queryer, id string, items []*core.TranscriptItem) error 
 	return projectHistoryItems(q, id, items, false)
 }
 
-const historySelectItems = `SELECT stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,body_json FROM materialized_transcript_items WHERE session_id=?1 `
+const historySelectItems = `SELECT stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,body_json FROM materialized_transcript_items WHERE session_id=$1 `
 
 func archiveHistory(tx *Transaction, id string) {
 	historySavepoint(tx, id, func() error {
@@ -401,7 +409,7 @@ func archiveHistory(tx *Transaction, id string) {
 			return err
 		}
 		var complete bool
-		if err := tx.QueryRow("SELECT backfill_state='complete' FROM history_sessions WHERE session_id=?", id).Scan(&complete); err != nil {
+		if err := tx.QueryRow("SELECT backfill_state='complete' FROM history_sessions WHERE session_id=$1", id).Scan(&complete); err != nil {
 			return err
 		}
 		where := ""
@@ -418,10 +426,10 @@ func archiveHistory(tx *Transaction, id string) {
 		if err := projectHistoryItems(tx, id, items, true); err != nil {
 			return err
 		}
-		if _, err := tx.Exec("DELETE FROM history_sessions WHERE session_id=?1 AND NOT EXISTS(SELECT 1 FROM history_messages WHERE session_id=?1)", id); err != nil {
+		if _, err := tx.Exec("DELETE FROM history_sessions WHERE session_id=$1 AND NOT EXISTS(SELECT 1 FROM history_messages WHERE session_id=$1)", id); err != nil {
 			return err
 		}
-		_, err = tx.Exec("UPDATE history_sessions SET archived_at_ms=?,backfill_state='complete' WHERE session_id=?", time.Now().UnixMilli(), id)
+		_, err = tx.Exec("UPDATE history_sessions SET archived_at_ms=$1,backfill_state='complete' WHERE session_id=$2", time.Now().UnixMilli(), id)
 		return err
 	})
 }
@@ -479,7 +487,7 @@ func prepareHistoryBatch(ctx context.Context, path string) (historyBatch, error)
 			floor = *boundary
 		}
 	}
-	rows, err := q.Query(historySelectItems+"AND (position,stable_id)>(?2,?3) AND position>?4 ORDER BY position,stable_id LIMIT ?5", b.id, b.pos, b.key, floor, historyBatchSize)
+	rows, err := q.Query(historySelectItems+"AND (position,stable_id)>($2,$3) AND position>$4 ORDER BY position,stable_id LIMIT $5", b.id, b.pos, b.key, floor, historyBatchSize)
 	if err != nil {
 		return b, err
 	}
@@ -524,14 +532,14 @@ func prepareHistoryBatch(ctx context.Context, path string) (historyBatch, error)
 }
 
 func (b historyBatch) commit(ctx context.Context, c *Connection) (bool, error) {
-	tx, err := c.BeginWith(TransactionImmediate)
+	tx, err := c.Begin()
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
 	q := tx.WithContext(ctx)
 	if b.id == "" {
-		_, err = q.Exec("INSERT OR IGNORE INTO history_meta VALUES('live_complete','1')")
+		_, err = q.Exec("INSERT INTO history_meta VALUES('live_complete','1') ON CONFLICT DO NOTHING")
 		if err != nil {
 			return false, err
 		}
@@ -543,7 +551,7 @@ func (b historyBatch) commit(ctx context.Context, c *Connection) (bool, error) {
 	// A replacement or reset owns the whole transcript. Live mutations own
 	// every changed item, including removals on either side of our cursor.
 	var state string
-	err = q.QueryRow("SELECT backfill_state FROM history_sessions WHERE session_id=? AND backfill_pos=? AND backfill_key=?", b.id, b.pos, b.key).Scan(&state)
+	err = q.QueryRow("SELECT backfill_state FROM history_sessions WHERE session_id=$1 AND backfill_pos=$2 AND backfill_key=$3", b.id, b.pos, b.key).Scan(&state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -556,8 +564,8 @@ func (b historyBatch) commit(ctx context.Context, c *Connection) (bool, error) {
 			continue
 		}
 		var current bool
-		err = q.QueryRow(`SELECT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?2 AND position=?3 AND latest_content_event_ordinal IS ?4 AND last_changed_at_ms=?5 AND settled=1)
- AND NOT EXISTS(SELECT 1 FROM history_messages WHERE session_id=?1 AND item_key=?2)`, b.id, item.StableID, item.Position, item.LatestContentEventOrdinal, item.LastChangedAtMs).Scan(&current)
+		err = q.QueryRow(`SELECT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=$1 AND stable_id=$2 AND position=$3 AND latest_content_event_ordinal IS NOT DISTINCT FROM $4 AND last_changed_at_ms=$5 AND settled=1)
+ AND NOT EXISTS(SELECT 1 FROM history_messages WHERE session_id=$1 AND item_key=$2)`, b.id, item.StableID, item.Position, item.LatestContentEventOrdinal, item.LastChangedAtMs).Scan(&current)
 		if err != nil {
 			return false, err
 		}
@@ -586,7 +594,7 @@ func (b historyBatch) commit(ctx context.Context, c *Connection) (bool, error) {
 			state = "complete"
 		}
 	}
-	_, err = q.Exec("UPDATE history_sessions SET backfill_state=?,backfill_pos=?,backfill_key=? WHERE session_id=?", state, b.pos, b.key, b.id)
+	_, err = q.Exec("UPDATE history_sessions SET backfill_state=$1,backfill_pos=$2,backfill_key=$3 WHERE session_id=$4", state, b.pos, b.key, b.id)
 	if err != nil {
 		return false, err
 	}
@@ -595,10 +603,10 @@ func (b historyBatch) commit(ctx context.Context, c *Connection) (bool, error) {
 
 func needsCheckpointHistory(q Queryer, id, digest string) (bool, error) {
 	var need bool
-	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM session_checkpoints WHERE session_id=?1 AND sha256=?2)
- AND NOT EXISTS(SELECT 1 FROM subagent_accounting WHERE child_session_id=?1)
- AND NOT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1)
- AND NOT EXISTS(SELECT 1 FROM history_messages WHERE session_id=?1)`, id, digest).Scan(&need)
+	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM session_checkpoints WHERE session_id=$1 AND sha256=$2)
+ AND NOT EXISTS(SELECT 1 FROM subagent_accounting WHERE child_session_id=$1)
+ AND NOT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=$1)
+ AND NOT EXISTS(SELECT 1 FROM history_messages WHERE session_id=$1)`, id, digest).Scan(&need)
 	return need, err
 }
 
@@ -621,7 +629,7 @@ func SeedHistoryFromCheckpoint(id, digest string, read func() (*core.CanonicalSe
 		return err
 	}
 	_, err = submitDatabaseWrite("retain checkpoint history", func(c *Connection) (unitResult, error) {
-		tx, err := c.BeginWith(TransactionImmediate)
+		tx, err := c.Begin()
 		if err != nil {
 			return unitResult{}, err
 		}

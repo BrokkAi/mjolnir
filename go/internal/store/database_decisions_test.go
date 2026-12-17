@@ -3,11 +3,12 @@ package store
 import (
 	"errors"
 	"fmt"
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func TestDecisionReplayAndAdmission(t *testing.T) {
@@ -18,7 +19,7 @@ func TestDecisionReplayAndAdmission(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +33,7 @@ func TestDecisionReplayAndAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ordinaryRootNull, ordinaryRoundNull bool
-	if err = conn.QueryRow("SELECT review_root IS NULL, review_round IS NULL FROM decision_cards WHERE decision_id=?1", out.Card.DecisionID).Scan(&ordinaryRootNull, &ordinaryRoundNull); err != nil || !ordinaryRootNull || !ordinaryRoundNull {
+	if err = conn.QueryRow("SELECT review_root IS NULL, review_round IS NULL FROM decision_cards WHERE decision_id=$1", out.Card.DecisionID).Scan(&ordinaryRootNull, &ordinaryRoundNull); err != nil || !ordinaryRootNull || !ordinaryRoundNull {
 		t.Fatalf("ordinary review metadata must be NULL: %t %t %v", ordinaryRootNull, ordinaryRoundNull, err)
 	}
 	input.SessionID = "other"
@@ -84,7 +85,7 @@ func TestDecisionConcurrentResponse(t *testing.T) {
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +102,7 @@ func TestDecisionConcurrentResponse(t *testing.T) {
 	results := make(chan result, 2)
 	for _, choice := range []string{"a", "b"} {
 		go func(choice string) {
-			other, e := open(path)
+			other, e := openWritable(path)
 			if e != nil {
 				results <- result{e}
 				return
@@ -127,7 +128,7 @@ func TestDecisionAwayAndVisibility(t *testing.T) {
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +151,7 @@ func TestDecisionAwayAndVisibility(t *testing.T) {
 		t.Fatalf("away notice %s: %v", body, err)
 	}
 	for _, state := range []string{"lost", "error", "closing"} {
-		if _, err = conn.Exec("UPDATE sessions SET state=?1 WHERE session_id='lead'", state); err != nil {
+		if _, err = conn.Exec("UPDATE sessions SET state=$1 WHERE session_id='lead'", state); err != nil {
 			t.Fatal(err)
 		}
 		cards, e := loadOpenDecisionCardsWith(conn)
@@ -175,7 +176,7 @@ func TestDecisionSubagentAndAppendSize(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,35 +202,17 @@ func TestDecisionSubagentAndAppendSize(t *testing.T) {
 	}
 }
 
-func TestDecisionMigrationAndCleanup(t *testing.T) {
+func TestDecisionCardsGoWithTheirSession(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	r := session("lead", "project")
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
-	fresh, err := open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ledger string
-	if err = fresh.QueryRow("SELECT group_concat(version, ',') FROM (SELECT version FROM schema_migrations ORDER BY version)").Scan(&ledger); err != nil {
-		t.Fatal(err)
-	}
-	fresh.Close()
-	stampSchemaVersion(t, path, 188)
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	var migrated string
-	if err = conn.QueryRow("SELECT group_concat(version, ',') FROM (SELECT version FROM schema_migrations ORDER BY version)").Scan(&migrated); err != nil || migrated != ledger {
-		t.Fatalf("migration ledger differs: %s vs %s: %v", ledger, migrated, err)
-	}
-	var foreignKeys int
-	if err = conn.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
-		t.Fatalf("foreign keys %d: %v", foreignKeys, err)
-	}
 	input := ProposeDecisionInput{SessionID: "lead", RequestID: "cleanup", Proposal: core.DecisionProposalInput{Headline: "Question", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}}
 	out, err := proposeDecisionWith(conn, input)
 	if err != nil {
@@ -257,7 +240,7 @@ func TestDecisionMigrationAndCleanup(t *testing.T) {
 	if _, err = appendDecisionContextWith(conn, appendInput); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = conn.Exec("DROP TRIGGER session_rows_deleted"); err != nil {
+	if _, err = conn.Exec("DROP TRIGGER session_rows_deleted ON sessions"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = conn.Exec("DELETE FROM sessions WHERE session_id='lead'"); err != nil {
@@ -275,7 +258,7 @@ func TestDecisionParallelAppendReplay(t *testing.T) {
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +274,7 @@ func TestDecisionParallelAppendReplay(t *testing.T) {
 	results := make(chan error, 2)
 	for _, input := range inputs {
 		go func(input AppendDecisionContextInput) {
-			c, e := open(path)
+			c, e := openWritable(path)
 			if e == nil {
 				_, e = appendDecisionContextWith(c, input)
 				c.Close()
@@ -325,7 +308,7 @@ func TestDecisionAwayProposalRace(t *testing.T) {
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +323,7 @@ func TestDecisionAwayProposalRace(t *testing.T) {
 	proposed := make(chan result, 1)
 	changed := make(chan error, 1)
 	go func() {
-		c, e := open(path)
+		c, e := openWritable(path)
 		if e != nil {
 			proposed <- result{err: e}
 			return
@@ -350,7 +333,7 @@ func TestDecisionAwayProposalRace(t *testing.T) {
 		proposed <- result{out, e}
 	}()
 	go func() {
-		c, e := open(path)
+		c, e := openWritable(path)
 		if e == nil {
 			_, e = setWith(c, true, 0)
 			c.Close()
@@ -394,7 +377,7 @@ func TestDecisionRefusalVisibilityMatrix(t *testing.T) {
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +389,7 @@ func TestDecisionRefusalVisibilityMatrix(t *testing.T) {
 	input := RespondDecisionInput{SessionID: "lead", DecisionID: out.Card.DecisionID, Kind: core.DecisionResponseKindOption, OptionID: "a"}
 	for _, state := range []string{"stopped", "closing", "lost", "error", "destroying", "startup-cleanup"} {
 		t.Run(state, func(t *testing.T) {
-			if _, err = conn.Exec("UPDATE sessions SET state=?1 WHERE session_id='lead'", state); err != nil {
+			if _, err = conn.Exec("UPDATE sessions SET state=$1 WHERE session_id='lead'", state); err != nil {
 				t.Fatal(err)
 			}
 			_, e := respondDecisionWith(conn, input)
@@ -466,7 +449,7 @@ func TestDecisionReturnProposalRace(t *testing.T) {
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +464,7 @@ func TestDecisionReturnProposalRace(t *testing.T) {
 	proposal := make(chan result, 1)
 	returned := make(chan error, 1)
 	go func() {
-		c, e := open(path)
+		c, e := openWritable(path)
 		if e != nil {
 			proposal <- result{err: e}
 			return
@@ -491,7 +474,7 @@ func TestDecisionReturnProposalRace(t *testing.T) {
 		proposal <- result{v, e}
 	}()
 	go func() {
-		c, e := open(path)
+		c, e := openWritable(path)
 		if e == nil {
 			_, e = setWith(c, false, 0)
 			c.Close()
@@ -524,7 +507,7 @@ func TestDecisionQAIDsAndCommittedAppendOrder(t *testing.T) {
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -548,7 +531,7 @@ func TestDecisionQAIDsAndCommittedAppendOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Identical timestamps and reversed request IDs must preserve commit order.
-	if _, err = conn.Exec("UPDATE decision_card_appends SET created_at_ms=100 WHERE decision_id=?1", created.Card.DecisionID); err != nil {
+	if _, err = conn.Exec("UPDATE decision_card_appends SET created_at_ms=100 WHERE decision_id=$1", created.Card.DecisionID); err != nil {
 		t.Fatal(err)
 	}
 	assertOrder := func() {
@@ -562,7 +545,7 @@ func TestDecisionQAIDsAndCommittedAppendOrder(t *testing.T) {
 		}
 	}
 	assertOrder()
-	if _, err = conn.Exec("UPDATE decision_card_appends SET created_at_ms=99 WHERE decision_id=?1 AND request_id='req-a'", created.Card.DecisionID); err != nil {
+	if _, err = conn.Exec("UPDATE decision_card_appends SET created_at_ms=99 WHERE decision_id=$1 AND request_id='req-a'", created.Card.DecisionID); err != nil {
 		t.Fatal(err)
 	}
 	assertOrder()
@@ -594,7 +577,7 @@ func TestOperatorBackDecisionReconciliation(t *testing.T) {
 			if err := SaveSessionTo(path, &r); err != nil {
 				t.Fatal(err)
 			}
-			conn, err := open(path)
+			conn, err := openWritable(path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -625,12 +608,12 @@ func TestOperatorBackDecisionReconciliation(t *testing.T) {
 				}
 			}
 			if scenario == "accepted" || scenario == "withdrawn" || scenario == "answered" || scenario == "combined" || scenario == "back-pruned" || scenario == "old-period" {
-				if _, err = conn.Exec("UPDATE mailbox_outbox SET accepted_at='accepted' WHERE event_key=?1", awayKey); err != nil {
+				if _, err = conn.Exec("UPDATE mailbox_outbox SET accepted_at='accepted' WHERE event_key=$1", awayKey); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if scenario == "inflight" {
-				if _, err = conn.Exec("INSERT INTO mailbox_delivery_attempts(event_key,attempt_id,command_id) VALUES (?1,'attempt','command')", awayKey); err != nil {
+				if _, err = conn.Exec("INSERT INTO mailbox_delivery_attempts(event_key,attempt_id,command_id) VALUES ($1,'attempt','command')", awayKey); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -646,7 +629,7 @@ func TestOperatorBackDecisionReconciliation(t *testing.T) {
 				}
 			}
 			if scenario == "combined" {
-				if _, err = conn.Exec(`INSERT INTO operator_away_requests(session_id,requested_seq,elicitation_id,request,period,resolved_seq,action) VALUES ('lead',1,'form','form question',1,2,?1)`, core.OperatorAwayAction); err != nil {
+				if _, err = conn.Exec(`INSERT INTO operator_away_requests(session_id,requested_seq,elicitation_id,request,period,resolved_seq,action) VALUES ('lead',1,'form','form question',1,2,$1)`, core.OperatorAwayAction); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -655,7 +638,7 @@ func TestOperatorBackDecisionReconciliation(t *testing.T) {
 			}
 			var awayExists, awayAccepted bool
 			var reason *string
-			found, err := valuesOptional(conn.QueryRow("SELECT o.accepted_at IS NOT NULL,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key=?1", awayKey).Scan(&awayAccepted, &reason))
+			found, err := valuesOptional(conn.QueryRow("SELECT o.accepted_at IS NOT NULL,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key=$1", awayKey).Scan(&awayAccepted, &reason))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -732,7 +715,7 @@ func TestDecisionResponseMustFitTheWorkerMailboxBudget(t *testing.T) {
 			if err := SaveSessionTo(path, &r); err != nil {
 				t.Fatal(err)
 			}
-			conn, err := open(path)
+			conn, err := openWritable(path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -778,10 +761,10 @@ func TestDecisionResponseMustFitTheWorkerMailboxBudget(t *testing.T) {
 			var status string
 			var resolved *int64
 			var queued int
-			if err := conn.QueryRow("SELECT status,resolved_at_ms FROM decision_cards WHERE decision_id=?1", out.Card.DecisionID).Scan(&status, &resolved); err != nil || status != "open" || resolved != nil {
+			if err := conn.QueryRow("SELECT status,resolved_at_ms FROM decision_cards WHERE decision_id=$1", out.Card.DecisionID).Scan(&status, &resolved); err != nil || status != "open" || resolved != nil {
 				t.Fatalf("the card is %q resolved %v after a refused response: %v", status, resolved, err)
 			}
-			if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key=?1", "decision-response:"+out.Card.DecisionID).Scan(&queued); err != nil || queued != 0 {
+			if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key=$1", "decision-response:"+out.Card.DecisionID).Scan(&queued); err != nil || queued != 0 {
 				t.Fatalf("a refused response queued %d mailbox events: %v", queued, err)
 			}
 
@@ -789,7 +772,7 @@ func TestDecisionResponseMustFitTheWorkerMailboxBudget(t *testing.T) {
 			if err != nil || answered.Duplicate {
 				t.Fatalf("the largest response that fits was refused: %v", err)
 			}
-			if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key=?1", "decision-response:"+out.Card.DecisionID).Scan(&queued); err != nil || queued != 1 {
+			if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key=$1", "decision-response:"+out.Card.DecisionID).Scan(&queued); err != nil || queued != 1 {
 				t.Fatalf("the accepted response queued %d mailbox events: %v", queued, err)
 			}
 		})
@@ -819,7 +802,7 @@ func TestDecisionCardDeltaReadsOnlyTheCardsWrittenSinceASequence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -938,28 +921,14 @@ func TestDecisionCleanupBySessionUsesAnIndex(t *testing.T) {
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
 	for table, index := range map[string]string{"decision_cards": "idx_decision_cards_session", "decision_card_appends": "idx_decision_card_appends_session"} {
-		rows, err := conn.Query("EXPLAIN QUERY PLAN DELETE FROM "+table+" WHERE session_id=?1", "lead")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var plan []string
-		for rows.Next() {
-			var id, parent, unused int
-			var detail string
-			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
-				t.Fatal(err)
-			}
-			plan = append(plan, detail)
-		}
-		rows.Close()
-		joined := strings.Join(plan, "; ")
-		if strings.Contains(joined, "SCAN") || !strings.Contains(joined, "SEARCH "+table) || !strings.Contains(joined, "INDEX "+index) {
+		joined := schemaTestPlan(t, conn, "DELETE FROM "+table+" WHERE session_id=$1", "lead")
+		if !strings.Contains(joined, index) {
 			t.Fatalf("deleting %s by session plans as %q, want a search using %s", table, joined, index)
 		}
 	}
@@ -971,7 +940,7 @@ func TestReviewCheckinCardLifecycle(t *testing.T) {
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1029,7 +998,7 @@ func TestReviewCheckinNewChainSupersedesSameRound(t *testing.T) {
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1068,7 +1037,7 @@ func TestReviewCheckinExcludedFromAwayNotices(t *testing.T) {
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1097,7 +1066,7 @@ func TestReviewCheckinAtomicRollbackOnReviewSaveFailure(t *testing.T) {
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1109,7 +1078,8 @@ func TestReviewCheckinAtomicRollbackOnReviewSaveFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = conn.Exec(`CREATE TRIGGER fail_review_save BEFORE INSERT ON turn_review_state BEGIN SELECT RAISE(ABORT, 'injected save failure'); END`); err != nil {
+	if _, err = conn.Exec(`CREATE FUNCTION fail_review_save() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected save failure'; END $$;
+CREATE TRIGGER fail_review_save BEFORE INSERT ON turn_review_state FOR EACH ROW EXECUTE FUNCTION fail_review_save()`); err != nil {
 		t.Fatal(err)
 	}
 	var state core.TurnReviewState
@@ -1137,7 +1107,7 @@ func TestReviewCheckinAnswerAfterChainCleared(t *testing.T) {
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1172,7 +1142,7 @@ func TestProposeReviewCheckinDecisionReplayAndReplacement(t *testing.T) {
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1215,7 +1185,7 @@ func TestReviewCheckinProposalWithdrawalAtomicity(t *testing.T) {
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1229,7 +1199,8 @@ func TestReviewCheckinProposalWithdrawalAtomicity(t *testing.T) {
 	chain := state.ReviewChains["/repo"]
 	chain.CheckinDecisionID = &cardID
 	state.ReviewChains["/repo"] = chain
-	if _, err = conn.Exec(`CREATE TRIGGER fail_review_save BEFORE INSERT ON turn_review_state BEGIN SELECT RAISE(ABORT, 'injected save failure'); END`); err != nil {
+	if _, err = conn.Exec(`CREATE FUNCTION fail_review_save() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected save failure'; END $$;
+CREATE TRIGGER fail_review_save BEFORE INSERT ON turn_review_state FOR EACH ROW EXECUTE FUNCTION fail_review_save()`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = proposeDecisionWithGate(conn, in, "/repo", 3, &state, true); err == nil {
@@ -1239,7 +1210,7 @@ func TestReviewCheckinProposalWithdrawalAtomicity(t *testing.T) {
 	if err = conn.QueryRow("SELECT count(*) FROM decision_cards").Scan(&n); err != nil || n != 0 {
 		t.Fatalf("proposal leaked: %d %v", n, err)
 	}
-	if _, err = conn.Exec("DROP TRIGGER fail_review_save"); err != nil {
+	if _, err = conn.Exec("DROP TRIGGER fail_review_save ON turn_review_state"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = proposeDecisionWithGate(conn, in, "/repo", 3, &state, true); err != nil {
@@ -1247,7 +1218,8 @@ func TestReviewCheckinProposalWithdrawalAtomicity(t *testing.T) {
 	}
 	chain.CheckinDecisionID = nil
 	state.ReviewChains["/repo"] = chain
-	if _, err = conn.Exec(`CREATE TRIGGER fail_review_update BEFORE UPDATE ON turn_review_state BEGIN SELECT RAISE(ABORT, 'injected save failure'); END`); err != nil {
+	if _, err = conn.Exec(`CREATE FUNCTION fail_review_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected save failure'; END $$;
+CREATE TRIGGER fail_review_update BEFORE UPDATE ON turn_review_state FOR EACH ROW EXECUTE FUNCTION fail_review_update()`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = withdrawReviewCheckinDecisionWith(conn, "lead", cardID, &state); err == nil {
@@ -1257,7 +1229,7 @@ func TestReviewCheckinProposalWithdrawalAtomicity(t *testing.T) {
 	if err != nil || card.Status != core.DecisionCardStatusOpen {
 		t.Fatalf("withdrawal leaked: %#v %v", card, err)
 	}
-	if _, err = conn.Exec("DROP TRIGGER fail_review_update"); err != nil {
+	if _, err = conn.Exec("DROP TRIGGER fail_review_update ON turn_review_state"); err != nil {
 		t.Fatal(err)
 	}
 	out, err := withdrawReviewCheckinDecisionWith(conn, "lead", cardID, &state)
@@ -1278,7 +1250,7 @@ func TestDecisionQuestionsOnLargeCheckin(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	record := session("lead", "project")
 	schemaTestMust(t, SaveSessionTo(path, &record))
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	schemaTestMust(t, err)
 	defer conn.Close()
 	schemaTestExec(t, conn, "UPDATE sessions SET state='running'")
@@ -1302,18 +1274,19 @@ func TestDecisionQuestionRollbackAndResolutionOrder(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	record := session("lead", "project")
 	schemaTestMust(t, SaveSessionTo(path, &record))
-	conn, err := open(path)
+	conn, err := openWritable(path)
 	schemaTestMust(t, err)
 	defer conn.Close()
 	schemaTestExec(t, conn, "UPDATE sessions SET state='running'")
 	card, err := makeReviewCheckinCard(conn, "lead", "check", "/repo", 3, "finding")
 	schemaTestMust(t, err)
 	ask := AskDecisionQuestionInput{SessionID: "lead", DecisionID: card.DecisionID, RequestID: "same", Question: " Why? "}
-	schemaTestExec(t, conn, `CREATE TRIGGER refuse BEFORE INSERT ON mailbox_outbox BEGIN SELECT RAISE(ABORT,'injected');END`)
+	schemaTestExec(t, conn, `CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$;
+CREATE TRIGGER refuse BEFORE INSERT ON mailbox_outbox FOR EACH ROW EXECUTE FUNCTION refuse()`)
 	if _, err := askDecisionQuestionWith(conn, ask); err == nil || schemaTestInt(t, conn, "SELECT count(*) FROM decision_card_appends") != 0 {
 		t.Fatal("question survived mailbox failure")
 	}
-	schemaTestExec(t, conn, "DROP TRIGGER refuse;UPDATE sessions SET archived=1")
+	schemaTestExec(t, conn, "DROP TRIGGER refuse ON mailbox_outbox;UPDATE sessions SET archived=1")
 	if _, err := askDecisionQuestionWith(conn, ask); err == nil {
 		t.Fatal("archived ask")
 	}

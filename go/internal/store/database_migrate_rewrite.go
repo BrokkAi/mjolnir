@@ -547,7 +547,7 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 		return summary, err
 	}
 	defer connection.Close()
-	tx, err := connection.BeginWith(TransactionImmediate)
+	tx, err := connection.Begin()
 	if err != nil {
 		return summary, err
 	}
@@ -679,7 +679,7 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 		if err != nil {
 			return summary, err
 		}
-		if _, err := tx.Exec("UPDATE sessions SET target_template_id=?2,target_runtime_json=?3,managed_worktree=?4 WHERE session_id=?1",
+		if _, err := tx.Exec("UPDATE sessions SET target_template_id=$2,target_runtime_json=$3,managed_worktree=$4 WHERE session_id=$1",
 			row.id, template, runtimeText, worktreeText); err != nil {
 			return summary, err
 		}
@@ -696,7 +696,7 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 		if err != nil {
 			return summary, err
 		}
-		if _, err := tx.Exec("UPDATE session_targets SET kind=?2,host=?3,resource_id=?4,address=?5,workspace=?6,worker_id=?7,workspace_storage=?8,borrowed_from=?9,data_root=?10,machine_id=?11 WHERE session_id=?1",
+		if _, err := tx.Exec("UPDATE session_targets SET kind=$2,host=$3,resource_id=$4,address=$5,workspace=$6,worker_id=$7,workspace_storage=$8,borrowed_from=$9,data_root=$10,machine_id=$11 WHERE session_id=$1",
 			id, fields.Kind, fields.Host, fields.Resource, fields.Address, blobColumn(fields.Workspace), fields.WorkerID,
 			fields.WorkspaceStorage, fields.BorrowedFrom, blobColumn(fields.DataRoot), spec.SourceMachineID.String()); err != nil {
 			return summary, err
@@ -747,11 +747,11 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 			return summary, err
 		}
 		if kind, ok := rewrittenKind(row.kind); ok {
-			if _, err := tx.Exec("UPDATE environment_workers SET kind=?2,host=?3,workspace=CASE WHEN ?2='ssh-host-bare' THEN NULL ELSE workspace END,data_root=CASE WHEN ?2='ssh-host-bare' THEN ?4 ELSE data_root END,machine_id=?5,target_template_id=?6,runtime_json=?7 WHERE lease_id=?1",
+			if _, err := tx.Exec("UPDATE environment_workers SET kind=$2,host=$3,workspace=CASE WHEN $2='ssh-host-bare' THEN NULL ELSE workspace END,data_root=CASE WHEN $2='ssh-host-bare' THEN $4 ELSE data_root END,machine_id=$5,target_template_id=$6,runtime_json=$7 WHERE lease_id=$1",
 				row.lease, kind, spec.SourceSSH.Host, pathToBlob(spec.OldDataRoot), spec.SourceMachineID.String(), template, runtimeText); err != nil {
 				return summary, err
 			}
-		} else if _, err := tx.Exec("UPDATE environment_workers SET runtime_json=?2 WHERE lease_id=?1", row.lease, runtimeText); err != nil {
+		} else if _, err := tx.Exec("UPDATE environment_workers SET runtime_json=$2 WHERE lease_id=$1", row.lease, runtimeText); err != nil {
 			return summary, err
 		}
 		summary.EnvironmentWorkers++
@@ -806,7 +806,7 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 		if err != nil {
 			return summary, err
 		}
-		if _, err := tx.Exec("UPDATE environments SET placement_json=?2 WHERE environment_id=?1", row.id, string(encoded)); err != nil {
+		if _, err := tx.Exec("UPDATE environments SET placement_json=$2 WHERE environment_id=$1", row.id, string(encoded)); err != nil {
 			return summary, err
 		}
 		summary.Environments++
@@ -853,7 +853,7 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 		if err != nil {
 			return summary, err
 		}
-		if _, err := tx.Exec("UPDATE session_moves SET operation_json=?2 WHERE session_id=?1", row.id, string(encoded)); err != nil {
+		if _, err := tx.Exec("UPDATE session_moves SET operation_json=$2 WHERE session_id=$1", row.id, string(encoded)); err != nil {
 			return summary, err
 		}
 		summary.Moves++
@@ -877,7 +877,7 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 		if err != nil {
 			return summary, err
 		}
-		if _, err := tx.Exec("UPDATE worker_restart_intents SET target_json=?2 WHERE session_id=?1", row.id, string(encoded)); err != nil {
+		if _, err := tx.Exec("UPDATE worker_restart_intents SET target_json=$2 WHERE session_id=$1", row.id, string(encoded)); err != nil {
 			return summary, err
 		}
 	}
@@ -898,7 +898,7 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 		if err != nil {
 			return summary, err
 		}
-		if _, err := tx.Exec("UPDATE retained_move_sources SET source_json=?2 WHERE operation_id=?1", row.id, string(encoded)); err != nil {
+		if _, err := tx.Exec("UPDATE retained_move_sources SET source_json=$2 WHERE operation_id=$1", row.id, string(encoded)); err != nil {
 			return summary, err
 		}
 	}
@@ -935,12 +935,13 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 		if err != nil {
 			return summary, err
 		}
-		if _, err := tx.Exec("UPDATE host_snapshot_cache SET host=?2 WHERE id=?1", row.id, "ssh:"+string(encoded)); err != nil {
+		if _, err := tx.Exec("UPDATE host_snapshot_cache SET host=$2 WHERE id=$1", row.id, "ssh:"+string(encoded)); err != nil {
 			return summary, err
 		}
 	}
-	for _, table := range []string{"host_container_sizes", "project_locations"} {
-		if _, err := tx.Exec(fmt.Sprintf("UPDATE OR IGNORE %s SET host=?1 WHERE host='local'", table), spec.SourceSSH.Host); err != nil {
+	for table, sameKey := range map[string]string{"host_container_sizes": "true", "project_locations": "taken.directory=local.directory"} {
+		if _, err := tx.Exec(fmt.Sprintf(`UPDATE %[1]s AS local SET host=$1 WHERE host='local'
+             AND NOT EXISTS(SELECT 1 FROM %[1]s taken WHERE taken.host=$1 AND %[2]s)`, table, sameKey), spec.SourceSSH.Host); err != nil {
 			return summary, err
 		}
 		// A colliding destination row already owns this key. Keep it and
@@ -955,11 +956,8 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 		{"project:local", "project:" + spec.SourceSSH.Host},
 	} {
 		oldHost, newHost := hosts[0], hosts[1]
-		if _, err := tx.Exec("UPDATE OR IGNORE mount_history SET host=?2 WHERE host=?1", oldHost, newHost); err != nil {
-			return summary, err
-		}
 		var remaining [][]byte
-		if err := migrateQueryRows(tx, "SELECT source FROM mount_history WHERE host=?1 ORDER BY ordinal", []any{oldHost}, func(scan func(...any) error) error {
+		if err := migrateQueryRows(tx, "SELECT source FROM mount_history WHERE host=$1 ORDER BY ordinal", []any{oldHost}, func(scan func(...any) error) error {
 			var source []byte
 			if err := scan(&source); err != nil {
 				return err
@@ -970,11 +968,11 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 			return summary, err
 		}
 		for _, source := range remaining {
-			if _, err := tx.Exec("INSERT OR IGNORE INTO mount_history(host,source,ordinal) VALUES (?1,?2,(SELECT COALESCE(MAX(ordinal)+1,0) FROM mount_history WHERE host=?1))", newHost, source); err != nil {
+			if _, err := tx.Exec("INSERT INTO mount_history(host,source,ordinal) VALUES ($1,$2,(SELECT COALESCE(MAX(ordinal)+1,0) FROM mount_history WHERE host=$1)) ON CONFLICT DO NOTHING", newHost, source); err != nil {
 				return summary, err
 			}
 		}
-		if _, err := tx.Exec("DELETE FROM mount_history WHERE host=?1", oldHost); err != nil {
+		if _, err := tx.Exec("DELETE FROM mount_history WHERE host=$1", oldHost); err != nil {
 			return summary, err
 		}
 	}
@@ -985,7 +983,7 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 		processed    bool
 	}
 	var changes []changeRow
-	if err := migrateQueryRows(tx, "SELECT d.sequence,d.session_id,d.target_template_id,d.managed_worktree, d.sequence <= (SELECT sequence FROM project_discovery_progress WHERE singleton=1) AND NOT EXISTS(SELECT 1 FROM project_discovery_failures f WHERE f.sequence=d.sequence) FROM project_discovery_changes d WHERE d.sequence<=?1", []any{maxDiscoverySeq}, func(scan func(...any) error) error {
+	if err := migrateQueryRows(tx, "SELECT d.sequence,d.session_id,d.target_template_id,d.managed_worktree, d.sequence <= (SELECT sequence FROM project_discovery_progress WHERE singleton=1) AND NOT EXISTS(SELECT 1 FROM project_discovery_failures f WHERE f.sequence=d.sequence) FROM project_discovery_changes d WHERE d.sequence<=$1", []any{maxDiscoverySeq}, func(scan func(...any) error) error {
 		var row changeRow
 		if err := scan(&row.sequence, &row.id, &row.template, &row.worktree, &row.processed); err != nil {
 			return err
@@ -1035,11 +1033,11 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 		if err != nil {
 			return summary, err
 		}
-		if _, err := tx.Exec("UPDATE project_discovery_changes SET target_template_id=?2,managed_worktree=?3 WHERE sequence=?1", row.sequence, template, worktreeText); err != nil {
+		if _, err := tx.Exec("UPDATE project_discovery_changes SET target_template_id=$2,managed_worktree=$3 WHERE sequence=$1", row.sequence, template, worktreeText); err != nil {
 			return summary, err
 		}
 	}
-	if _, err := tx.Exec("DELETE FROM project_discovery_changes WHERE sequence>?1", maxDiscoverySeq); err != nil {
+	if _, err := tx.Exec("DELETE FROM project_discovery_changes WHERE sequence>$1", maxDiscoverySeq); err != nil {
 		return summary, err
 	}
 	for _, table := range []string{"project_seed_homes", "project_seed_failures"} {
@@ -1057,7 +1055,7 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 		for _, home := range homes {
 			path := blobToPath(home)
 			if core.PathStartsWith(path, spec.OldHome) || core.PathStartsWith(path, spec.OldConfigRoot) {
-				if _, err := tx.Exec(fmt.Sprintf("DELETE FROM %s WHERE home=?1", table), home); err != nil {
+				if _, err := tx.Exec(fmt.Sprintf("DELETE FROM %s WHERE home=$1", table), home); err != nil {
 					return summary, err
 				}
 			}
@@ -1096,40 +1094,5 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 			}
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return summary, err
-	}
-	connection.Close()
-	// The rewrite is committed; a crash or failure here leaves it durable,
-	// so the caller can repeat this function or only the truncation.
-	if err := CheckpointTruncateFencedStore(path); err != nil {
-		return summary, err
-	}
-	return summary, nil
-}
-
-// CheckpointTruncateFencedStore folds the staged store's WAL into its main
-// file and truncates it, so the file can be moved alone. The store stays
-// fenced. Safe to repeat.
-func CheckpointTruncateFencedStore(path string) error {
-	connection, err := openWritableIgnoringFence(path)
-	if err != nil {
-		return err
-	}
-	defer connection.Close()
-	fence, err := readStoreFence(connection)
-	if err != nil {
-		return err
-	}
-	if fence == nil {
-		return errors.New("staged store is not fenced")
-	}
-	var busy, logFrames, checkpointed int64
-	if err := connection.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
-		return err
-	}
-	if busy != 0 {
-		return errors.New("could not truncate staged store WAL: another connection holds it")
-	}
-	return nil
+	return summary, tx.Commit()
 }
