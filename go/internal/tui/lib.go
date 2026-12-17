@@ -526,7 +526,7 @@ type DashboardActionMoveSession struct {
 	// ExpectedProvider pins an automatic provider choice for preparation and confirmation.
 	ExpectedProvider        core.QuotaProvider
 	TargetTemplateID        string
-	AdditionalMounts        []core.AdditionalMount
+	AdditionalMounts        []core.AdditionalMount // nil inherits the destination, empty clears it
 	ResourceAllocation      core.SessionResourceAllocation
 	ClearResourceAllocation bool
 	// PreparationRequestID set requests asynchronous preparation; nil

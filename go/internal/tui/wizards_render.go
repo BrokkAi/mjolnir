@@ -822,6 +822,7 @@ type ReviewWizardView struct {
 	title              string
 	submitLabel        string
 	moving             bool
+	destinationLocked  bool
 	preparing          bool
 	preparationError   PreparationIssue
 	submitEnabled      bool
@@ -1039,7 +1040,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			lines = append(lines, blank)
 		}
 		lastControlRow = len(lines)
-		if reason, ok := subagents.unavailableReason(); ok {
+		if reason, ok := subagents.unavailableReason(); ok && !subagents.locked {
 			lines = append(lines, chat.RawLine(reason))
 		}
 	}
@@ -1126,7 +1127,11 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		for _, mount := range mounts.mounts {
 			rows = append(rows, chat.RawLine(fmt.Sprintf("%s → %s%s", mount.Source, mount.Destination, accessMarker(mount.Access))))
 		}
-		chat.ChoiceListRender(frame, listArea, rows, mounts.selectedMount, &form.Form, WizardControlReviewAttachments)
+		if view.destinationLocked {
+			frame.RenderWidget(dialogsParagraph(rows), listArea)
+		} else {
+			chat.ChoiceListRender(frame, listArea, rows, mounts.selectedMount, &form.Form, WizardControlReviewAttachments)
+		}
 	}
 	if queue := view.queue; queue != nil {
 		queueArea := viewport.Row(summaryHeight+listHeight, 1)
@@ -1199,9 +1204,11 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	_, ec2 := target.(core.TargetTemplateAwsEc2)
 	buttons := []chat.ButtonSpec[WizardControl]{
 		{ID: WizardControlCancel, Label: l10n.T("Cancel"), Enabled: true},
-		{ID: WizardControlBack, Label: l10n.T("Back"), Enabled: true},
 	}
-	if canAttach {
+	if !view.destinationLocked {
+		buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlBack, Label: l10n.T("Back"), Enabled: true})
+	}
+	if !view.destinationLocked && canAttach {
 		buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlAdd, Label: l10n.T("Add directory…"), Enabled: true})
 	}
 	if view.addMachineNote != "" {
@@ -1644,19 +1651,20 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 		area,
 		dashboard,
 		ReviewWizardView{
-			profileID:        profileID,
-			projectLabel:     projectLabel,
-			project:          project,
-			projectNote:      projectNote,
-			targetID:         targetID,
-			addMachineNote:   addMachineNote,
-			allocation:       wizard.resourceAllocation,
-			mounts:           &wizard.mounts,
-			title:            reviewTitle,
-			submitLabel:      submitLabel,
-			moving:           wizard.moving,
-			preparing:        wizard.preparing,
-			preparationError: wizard.preparationError,
+			profileID:         profileID,
+			projectLabel:      projectLabel,
+			project:           project,
+			projectNote:       projectNote,
+			targetID:          targetID,
+			addMachineNote:    addMachineNote,
+			allocation:        wizard.resourceAllocation,
+			mounts:            &wizard.mounts,
+			title:             reviewTitle,
+			submitLabel:       submitLabel,
+			moving:            wizard.moving,
+			destinationLocked: wizard.destinationLocked(),
+			preparing:         wizard.preparing,
+			preparationError:  wizard.preparationError,
 			submitEnabled: (wizard.subagentChange(dashboard) == nil || !subagentError) &&
 				(!wizard.moving || (wizard.picker.profileSelectionRequest == nil && wizard.picker.focusedProvider == nil && wizard.picker.moveAccountEligible(dashboard) && (preparation != nil || wizard.preparationError != nil))),
 			sourceUnavailable:  preparation != nil && preparation.SourceUnavailable,

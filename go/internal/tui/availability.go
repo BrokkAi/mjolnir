@@ -271,6 +271,13 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 	if !ok {
 		return
 	}
+	if mode.destinationLocked() {
+		// The retry owns a fixed destination. Never replace it with another offer.
+		if !mode.form.SubmissionPending() {
+			d.ensureMoveAccount(mode.ResumeWizard)
+		}
+		return
+	}
 	var profiles []string
 	for _, profile := range d.resumeWizardProfiles(mode.ResumeWizard) {
 		profiles = append(profiles, profile.ID)

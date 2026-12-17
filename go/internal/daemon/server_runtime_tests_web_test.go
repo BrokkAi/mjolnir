@@ -282,6 +282,9 @@ func TestDisablingDetectionKeepsTheViewerOnLoopback(t *testing.T) {
 func TestMoveRecoveryProjectionExposesSafeRetrySettingsOnly(t *testing.T) {
 	operation := moveRecoveryFixture()
 	operation.Selection.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, NoWorkers: true}
+	operation.Selection.SkipKeepPaths = []string{"cache"}
+	operation.InPlace = true
+	operation.RecoverySession = &core.SessionRecord{}
 	recovery := sessiontypes.ViewerMoveRecoveryFromOperation(&operation)
 	if recovery == nil {
 		t.Fatal("a cancelled move that is not resolved has no recovery projection")
@@ -314,6 +317,9 @@ func TestMoveRecoveryProjectionExposesSafeRetrySettingsOnly(t *testing.T) {
 	var decoded sessiontypes.ViewerMoveRecovery
 	if err := json.Unmarshal(encoded, &decoded); err != nil {
 		t.Fatal(err)
+	}
+	if !decoded.DestinationLocked || !decoded.DelegationLocked || len(decoded.SkipKeepPaths) != 1 || decoded.SkipKeepPaths[0] != "cache" {
+		t.Fatalf("lost retained destination: %+v", decoded)
 	}
 	if decoded.Subagents == nil || !decoded.Subagents.Equal(*operation.Selection.Subagents) {
 		t.Fatalf("lost destination delegation policy: %+v", decoded.Subagents)

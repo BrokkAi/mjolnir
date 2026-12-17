@@ -15,6 +15,8 @@ The person creating or moving a session should be able to check Oracle alone and
 - [x] (2026-12-17 05:09Z) Check that an unavailable Oracle stays off after setup and Move retries can restore the source grants.
 - [x] (2026-12-17 05:15Z) Check the Move destination, hidden Oracle grants and the relay capability for handback with Oracle.
 
+- [x] (2026-12-17 05:39Z) Show saved grants read-only on locked retries, reuse inherited settings and invalidate web previews if the displayed grants change.
+
 ## Surprises & Discoveries
 
 The existing Mjolnir mode implies workers and any configured oracle. Four comparisons of that policy affect Move preparation, remembered choices and UI refresh. A missing flag in one could lose an edit.
@@ -29,6 +31,8 @@ The existing Mjolnir mode implies workers and any configured oracle. Four compar
 - 2026-12-17, User. Send the displayed grants on every New request and use the saved destination policy when retrying Move on all surfaces.
 
 - 2026-12-17, Codex. Apply the same unchecked Oracle rule to Move. Restore the failed destination profile, target and resources in the web view. Omit editing where the daemon requires retrying an immutable destination.
+
+- 2026-12-17, User. Show locked settings read-only. A retained Move reuses the saved destination. Grants remain editable while only the source exists. The daemon restores inherited settings from the accepted selection.
 
 ## Outcomes & Retrospective
 

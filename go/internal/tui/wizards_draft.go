@@ -798,6 +798,9 @@ func (w *ResumeWizard) SelectionPending() bool {
 func (w *ResumeWizard) Target(_ *DashboardState) int           { return w.target }
 func (w *ResumeWizard) SetTarget(_ *DashboardState, index int) { w.target = index }
 func (w *ResumeWizard) TargetID(dashboard *DashboardState) string {
+	if w.destinationLocked() {
+		return *w.retry.Selection.TargetTemplateID
+	}
 	if w.moving {
 		if id, locked := dashboard.fixedMoveTargetID(w.sessionID); locked {
 			return id
@@ -830,12 +833,18 @@ func (w *ResumeWizard) Return(dashboard *DashboardState) wizardReturn {
 }
 func (w *ResumeWizard) ProfileStepSkipped() bool           { return w.profileStepSkipped }
 func (w *ResumeWizard) SetProfileStepSkipped(skipped bool) { w.profileStepSkipped = skipped }
-func (w *ResumeWizard) HasBack() bool                      { return draftHasBack(w) }
-func (w *ResumeWizard) TargetStepSkipped() bool            { return w.targetStepSkipped }
-func (w *ResumeWizard) SetTargetStepSkipped(skipped bool)  { w.targetStepSkipped = skipped }
-func (w *ResumeWizard) Mounts() *MountWizard               { return &w.mounts }
-func (w *ResumeWizard) MountsMut() *MountWizard            { return &w.mounts }
-func (w *ResumeWizard) Form() *chat.Dialog[WizardControl]  { return &w.form }
+func (w *ResumeWizard) destinationLocked() bool {
+	return w.retry != nil && w.retry.HoldsRetryState()
+}
+
+func (w *ResumeWizard) HasBack() bool {
+	return !w.destinationLocked() && draftHasBack(w)
+}
+func (w *ResumeWizard) TargetStepSkipped() bool           { return w.targetStepSkipped }
+func (w *ResumeWizard) SetTargetStepSkipped(skipped bool) { w.targetStepSkipped = skipped }
+func (w *ResumeWizard) Mounts() *MountWizard              { return &w.mounts }
+func (w *ResumeWizard) MountsMut() *MountWizard           { return &w.mounts }
+func (w *ResumeWizard) Form() *chat.Dialog[WizardControl] { return &w.form }
 func (w *ResumeWizard) FormMut() *chat.Dialog[WizardControl] {
 	return &w.form
 }
@@ -1060,7 +1069,7 @@ func (w *ResumeWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat
 	}
 	config := dashboard.config.Get()
 	target := config.Targets[w.TargetID(dashboard)]
-	if core.OffersAttachedDirectories(target) {
+	if !w.destinationLocked() && core.OffersAttachedDirectories(target) {
 		declareReviewAttachments(form, &w.mounts)
 	}
 	if w.hasQueuedWork(dashboard) {

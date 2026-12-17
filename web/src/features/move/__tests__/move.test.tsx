@@ -187,7 +187,25 @@ describe('move session', () => {
     await waitFor(() => expect(selections[0]?.subagents).toEqual({ mode: 'mjolnir', no_oracle: true }));
   });
 
-  it('starts a retry at the saved destination and can restore the source grants', async () => {
+  it('requires a fresh preparation when a metadata refresh unchecks Oracle', async () => {
+    const row = liveRow('s1', { ...SESSION, subagents: { mode: 'mjolnir' }, oracle_choice: undefined });
+    const refresh = (configured: boolean) => useSessionStore.getState().applySnapshot(snapshot([row], {
+      meta: { profiles: [viewerProfile('p1')], targets: [viewerTarget('t2', { oracle_configured: configured })], bundles: [] },
+    }));
+    refresh(true);
+    mockFetch({ '/api/v1/moves/prepare': () => jsonResponse({ ...preparation([]), active: false }) });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    expect(screen.getByLabelText('Oracle')).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    expect(await screen.findByRole('button', { name: 'Confirm move' })).toBeEnabled();
+    act(() => refresh(false));
+    expect(screen.getByLabelText('Oracle')).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Confirm move' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
+  });
+
+  it.each([true, false])('reuses the saved destination and shows its grants (delegation locked %s)', async locked => {
     const source = { mode: 'mjolnir' as const, straightforward: { model: 'pinned' } };
     const retained = { ...source, no_workers: true };
     const row = liveRow('s1', {
@@ -199,7 +217,8 @@ describe('move session', () => {
         source_resource_allocation: null, destination_resource_allocation: { kind: 'container', cpus: 3, memory_bytes: 10 * GIB },
         checkpoint_retained: true, environment_retained: true, destination_ready: false,
         queue_admission_started: false, queue_admission_finished: false,
-        subagents: retained, oracle_choice: { model: 'advisor' },
+        destination_locked: true, delegation_locked: locked, skip_keep_paths: ['out'],
+        subagents: retained, oracle_choice: locked ? undefined : { model: 'advisor' },
       },
     });
     useSessionStore.getState().applySnapshot(snapshot([row], {
@@ -216,11 +235,14 @@ describe('move session', () => {
     expect(screen.getByLabelText('Workers')).not.toBeChecked();
     expect(screen.getByLabelText('Oracle')).toBeChecked();
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
-    await waitFor(() => expect(selections[0]).toMatchObject({
-      profile_id: 'p2', target_template_id: 't2', additional_mounts: null,
-      resource_allocation: { kind: 'container', cpus: 3, memory_bytes: 10 * GIB },
-      subagents: retained,
+    await waitFor(() => expect(selections[0]).toEqual({
+      session_id: 's1', profile_id: 'p2', target_template_id: 't2', skip_keep_paths: ['out'],
     }));
+    expect(screen.getByText(/Container: 3 CPUs/)).toBeVisible();
+    if (locked) {
+      for (const label of ['Workers', 'Orchestrators', 'Oracle']) expect(screen.getByLabelText(label)).toBeDisabled();
+      return;
+    }
     fireEvent.click(screen.getByLabelText('Workers'));
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
     await waitFor(() => expect(selections[1]?.subagents).toEqual(source));

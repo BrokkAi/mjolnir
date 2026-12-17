@@ -125,6 +125,16 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 // ensureMoveAccount is shared by preparation, preparation replies and
 // confirmation so a changed provider cannot reuse an earlier decision.
 func (d *DashboardState) ensureMoveAccount(wizard *ResumeWizard) bool {
+	if wizard.destinationLocked() {
+		profile, target := wizard.destinationProfile(), wizard.TargetID(d)
+		_, configured := d.config.Get().Targets[target]
+		eligible := wizard.picker.moveAccountEligible(d)
+		if !configured || !eligible {
+			d.closeWizardWithoutChoices(&profile, target, !eligible)
+			return false
+		}
+		return true
+	}
 	if targetID, locked := d.fixedMoveTargetID(wizard.sessionID); locked {
 		target := slices.Index(slices.Sorted(maps.Keys(d.config.Get().Targets)), targetID)
 		if target < 0 {
@@ -164,8 +174,9 @@ func (d *DashboardState) startMovePreparation(wizard *ResumeWizard) DashboardAct
 		}
 	}
 	targets := d.config.Get().Targets
-	targetTemplateID := nthKey(targets, wizard.target)
-	mounts := slices.Clone(wizard.mounts.mounts)
+	targetTemplateID := wizard.TargetID(d)
+	// An empty list clears mounts. Nil inherits the sealed retry destination.
+	mounts := append([]core.AdditionalMount{}, wizard.mounts.mounts...)
 	clearResourceAllocation := false
 	if !d.state.Get().Subagents.ContainsKey(wizard.sessionID) {
 		switch targets[targetTemplateID].(type) {
@@ -197,6 +208,13 @@ func (d *DashboardState) startMovePreparation(wizard *ResumeWizard) DashboardAct
 		ClearResourceAllocation: clearResourceAllocation,
 		PreparationRequestID:    &requestID,
 		Queue:                   &queue,
+	}
+	if wizard.destinationLocked() {
+		action.AdditionalMounts = nil
+		action.ResourceAllocation = nil
+		action.ClearResourceAllocation = false
+		action.SkipKeepPaths = wizard.retry.Selection.SkipKeepPaths
+		action.Consent = wizard.retry.Selection.Consent
 	}
 	d.mode = ModeResume{wizard}
 	return action
@@ -494,6 +512,9 @@ func (d *DashboardState) TakeMovePreparation(sessionID string, expected *core.Mo
 		oldTarget = *selection.TargetTemplateID
 	}
 	currentTarget, locked := d.fixedMoveTargetID(sessionID)
+	if wizard.destinationLocked() {
+		currentTarget, locked = wizard.TargetID(d), true
+	}
 	validTarget := false
 	if locked {
 		_, configured := d.config.Get().Targets[currentTarget]

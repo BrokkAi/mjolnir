@@ -485,6 +485,11 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 		policy = *session.Subagents
 	}
 	delegation := newSubagentDraft(policy)
+	delegation.locked = operation.MoveDelegationLocked()
+	step := WizardStepProfile
+	if operation.HoldsRetryState() {
+		step = WizardStepReview
+	}
 	mounts := session.AdditionalMounts
 	if !isSubagent && operation.Selection.AdditionalMounts != nil {
 		mounts = *operation.Selection.AdditionalMounts
@@ -492,6 +497,10 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 	allocation := session.ResourceAllocation
 	if !isSubagent && operation.Selection.ResourceAllocation != nil {
 		allocation = operation.Selection.ResourceAllocation
+	}
+	if operation.HoldsRetryState() {
+		settings := operation.DestinationContainerSettings()
+		mounts, allocation = settings.AdditionalMounts, settings.ResourceAllocation
 	}
 	workspaceID := ""
 	if active := d.activeWorkspaceID.Get(); *active != nil {
@@ -504,13 +513,12 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 		title:              session.ListedTitle(),
 		workspaceID:        workspaceID,
 		moving:             true,
-		step:               WizardStepProfile,
+		step:               step,
 		picker:             profilePicker{moveSessionID: session.ID, profile: profileChoiceProfile(profileID)},
 		target:             target,
 		mounts:             mountWizardWithMounts(nil, slices.Clone(mounts)),
 		resourceAllocation: allocation,
-		retrySelection:     &operation.Selection,
-		delegationLocked:   operation.MoveDelegationLocked(),
+		retry:              &operation,
 		discardQueue:       operation.Queue == core.ResumeQueueDispositionDiscard,
 		form:               chat.NewDialog[WizardControl](),
 	}}

@@ -501,6 +501,8 @@ export interface NativeAgent {
 
 /** `go/internal/sessiontypes/viewer_move_recovery.go` `ViewerMoveRecovery`. */
 export interface ViewerMoveRecovery {
+  destination_locked?: boolean;
+  skip_keep_paths?: string[];
   delegation_locked?: boolean;
   subagents?: SubagentPolicy;
   failure_notice?: string;

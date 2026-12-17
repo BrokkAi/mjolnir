@@ -356,6 +356,38 @@ func TestIncompleteMoveResumeRowOpensSameDestinationRetryControls(t *testing.T) 
 	}
 }
 
+func TestMoveRecoveryShowsLockedDestinationWithoutResubmittingSettings(t *testing.T) {
+	session := runningSession()
+	session.AdditionalMounts = []core.AdditionalMount{{Source: "/src", Destination: "/dest", Access: core.MountAccessRo}}
+	state := resumeStateWith([]core.SessionRecord{session})
+	state.EnvironmentOwners.Insert(session.ID, session.ID)
+	dashboard := resumeNewDashboard(config(), state)
+	operation := resumeIncompleteMove()
+	operation.InPlace = true
+	operation.RecoverySession = &session
+	operation.CaptureContainerSettings(&session)
+	session.AdditionalMounts = nil
+	operation.QueueAdmissionStarted = false
+	operation.Selection.TargetTemplateID = wzPtr("podman")
+	operation.Selection.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, NoWorkers: true}
+	dashboard.BeginMoveRecovery(operation)
+	wizard := resumeWizard(dashboard)
+	if wizard.step != WizardStepReview || wizard.HasBack() || len(wizard.mounts.mounts) != 1 {
+		t.Fatalf("locked destination not displayed: %+v", wizard)
+	}
+	dashboard.takeSubagentDiscovery()
+	for _, box := range wizard.subagents.boxes() {
+		if box.enabled || box.checked != (box.id == WizardControlOracle) || wizard.subagents.toggle(box.id) {
+			t.Fatalf("expected read-only Oracle grant, got %+v", box)
+		}
+	}
+	wzContains(t, strings.Join(drawn(dashboard, 140, 40), "\n"), "Oracle")
+	move, ok := dashboard.startMovePreparation(wizard).(DashboardActionMoveSession)
+	if !ok || move.Subagents != nil || move.AdditionalMounts != nil || move.ResourceAllocation != nil || move.ClearResourceAllocation {
+		t.Fatalf("retry must inherit the saved destination, got %+v", move)
+	}
+}
+
 func TestMoveRecoveryUsesRecordedPolicyAndRetainedExplicitOverride(t *testing.T) {
 	effort := "max"
 	policy := core.SubagentPolicy{

@@ -10,6 +10,7 @@ import (
 
 // SubagentDraft keeps model overrides even when the last box is cleared.
 type SubagentDraft struct {
+	locked                  bool
 	policy                  core.SubagentPolicy
 	chosenPolicy            *core.SubagentPolicy
 	straightforward, subtle *core.SubagentChoice
@@ -39,7 +40,7 @@ func (d *SubagentDraft) selected() core.SubagentPolicy {
 }
 
 func (d *SubagentDraft) oracleChecked() bool {
-	return d.oracleConfigured && d.policy.OracleEnabled()
+	return (d.locked || d.oracleConfigured) && d.policy.OracleEnabled()
 }
 
 func (d *SubagentDraft) createSelection() *core.SubagentPolicy {
@@ -73,7 +74,7 @@ type delegationCheckbox struct {
 func (d *SubagentDraft) boxes() []delegationCheckbox {
 	// A move to a less capable profile must still let the user clear any grant.
 	box := func(id WizardControl, label string, checked, available bool) delegationCheckbox {
-		return delegationCheckbox{id, label, checked, checked || d.supported() && available}
+		return delegationCheckbox{id, label, checked, !d.locked && (checked || d.supported() && available)}
 	}
 	return []delegationCheckbox{
 		box(WizardControlWorkers, l10n.T("Workers"), d.policy.WorkersEnabled(), d.workersConfigured),
@@ -208,7 +209,7 @@ func (d *DashboardState) updateMoveChoices(mode *ResumeWizard) {
 	draft := mode.subagents
 	draft.updateChoices(mode.destinationProfile(), d.config.Get())
 	session := d.SessionRecord(mode.sessionID)
-	if (mode.retrySelection != nil && mode.retrySelection.OracleChoice != nil) || (session != nil && session.OracleChoice != nil) {
+	if (mode.retry != nil && mode.retry.Selection.OracleChoice != nil) || (session != nil && session.OracleChoice != nil) {
 		draft.oracleConfigured = true
 	}
 	if d.state.Get().Subagents.ContainsKey(mode.sessionID) {
@@ -222,7 +223,7 @@ func (d *DashboardState) updateMoveChoices(mode *ResumeWizard) {
 // subagentSelection is the displayed effective policy for comparison with a
 // prepared Move; nil when the choice does not apply.
 func (w *ResumeWizard) subagentSelection(dashboard *DashboardState) *core.SubagentPolicy {
-	if !w.subagentChoiceApplies(dashboard) {
+	if !w.subagentChoiceApplies(dashboard) || w.subagents.locked {
 		return nil
 	}
 	selected := w.subagents.selected()
@@ -233,14 +234,14 @@ func (w *ResumeWizard) subagentSelection(dashboard *DashboardState) *core.Subage
 // orchestrators. A plain resume keeps the session's own policy.
 func (w *ResumeWizard) subagentChoiceApplies(dashboard *DashboardState) bool {
 	child, isChild := dashboard.state.Get().Subagents.Get(w.sessionID)
-	return w.moving && !w.delegationLocked && !(isChild && !child.Orchestrator)
+	return w.moving && !(isChild && !child.Orchestrator)
 }
 
 // Keep an explicit retry selection explicit, even if the user changes it
 // back to the source policy. Omission can restore the failed destination.
 func (w *ResumeWizard) subagentChange(dashboard *DashboardState) *core.SubagentPolicy {
 	selected := w.subagentSelection(dashboard)
-	if selected == nil || (w.retrySelection != nil && w.retrySelection.Subagents != nil) {
+	if selected == nil || (w.retry != nil && w.retry.Selection.Subagents != nil) {
 		return selected
 	}
 	var stored core.SubagentPolicy

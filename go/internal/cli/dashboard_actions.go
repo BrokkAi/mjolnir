@@ -1297,9 +1297,11 @@ func startMovePreparation(c *dashboardContext, action tui.DashboardAction) {
 		SessionID:               sessionID,
 		ProfileID:               &profileID,
 		TargetTemplateID:        &targetTemplateID,
-		AdditionalMounts:        &additionalMounts,
 		ResourceAllocation:      move.ResourceAllocation,
 		ClearResourceAllocation: move.ClearResourceAllocation,
+	}
+	if additionalMounts != nil {
+		selection.AdditionalMounts = &additionalMounts
 	}
 	core.Spawn(func() struct{} {
 		ctx := context.Background()

@@ -1148,19 +1148,9 @@ func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core
 	// Provision from this attempt's admitted choices, not settings
 	// edited while the source was checkpointing or rolling back.
 	session := c.State.Sessions.IndexMut(id)
-	switch {
-	case operation.Selection.ClearResourceAllocation:
-		session.ResourceAllocation = nil
-	case operation.Selection.ResourceAllocation != nil:
-		session.ResourceAllocation = operation.Selection.ResourceAllocation
-	default:
-		session.ResourceAllocation = operation.InheritedResourceAllocation
-	}
-	if operation.Selection.AdditionalMounts != nil {
-		session.AdditionalMounts = slices.Clone(*operation.Selection.AdditionalMounts)
-	} else {
-		session.AdditionalMounts = slices.Clone(operation.InheritedAdditionalMounts)
-	}
+	settings := operation.DestinationContainerSettings()
+	session.ResourceAllocation = settings.ResourceAllocation
+	session.AdditionalMounts = settings.AdditionalMounts
 	// The destination worker reads its delegation policy from the
 	// record at launch. `recovery_session` above keeps the old one
 	// for a rollback.

@@ -21,6 +21,8 @@ type ViewerMoveRecovery struct {
 	// FailureNotice is the public diagnostic owned by this Move, without the
 	// raw error chain.
 	FailureNotice               *string              `json:"failure_notice,omitempty"`
+	DestinationLocked           bool                 `json:"destination_locked,omitempty"`
+	SkipKeepPaths               []string             `json:"skip_keep_paths,omitempty"`
 	DelegationLocked            bool                 `json:"delegation_locked,omitempty"`
 	Subagents                   *core.SubagentPolicy `json:"subagents,omitempty"`
 	OracleChoice                *core.SubagentChoice `json:"oracle_choice,omitempty"`
@@ -60,6 +62,8 @@ type ViewerMoveRecovery struct {
 // as serde's deny_unknown_fields error lists them.
 var viewerMoveRecoveryFields = []string{
 	"failure_notice",
+	"destination_locked",
+	"skip_keep_paths",
 	"delegation_locked",
 	"subagents",
 	"oracle_choice",
@@ -236,21 +240,11 @@ func ViewerMoveRecoveryFromOperation(operation *core.MoveOperation) *ViewerMoveR
 	if selection.TargetTemplateID != nil {
 		destinationTargetTemplateID = *selection.TargetTemplateID
 	}
-	var destinationAdditionalMounts []core.AdditionalMount
-	if selection.AdditionalMounts != nil {
-		destinationAdditionalMounts = slices.Clone(*selection.AdditionalMounts)
-	} else {
-		destinationAdditionalMounts = slices.Clone(operation.InheritedAdditionalMounts)
-	}
-	var destinationResourceAllocation core.SessionResourceAllocation
-	if !selection.ClearResourceAllocation {
-		destinationResourceAllocation = selection.ResourceAllocation
-		if destinationResourceAllocation == nil {
-			destinationResourceAllocation = operation.InheritedResourceAllocation
-		}
-	}
+	destination := operation.DestinationContainerSettings()
 	return &ViewerMoveRecovery{
 		FailureNotice:                 nil,
+		DestinationLocked:             operation.HoldsRetryState(),
+		SkipKeepPaths:                 slices.Clone(selection.SkipKeepPaths),
 		DelegationLocked:              operation.MoveDelegationLocked(),
 		Subagents:                     core.DeepClone(selection.Subagents),
 		OracleChoice:                  cloneSubagentChoicePointer(selection.OracleChoice),
@@ -264,8 +258,8 @@ func ViewerMoveRecoveryFromOperation(operation *core.MoveOperation) *ViewerMoveR
 		ClearResourceAllocation:       selection.ClearResourceAllocation,
 		SourceAdditionalMounts:        slices.Clone(operation.SourceAdditionalMounts),
 		SourceResourceAllocation:      operation.SourceResourceAllocation,
-		DestinationAdditionalMounts:   destinationAdditionalMounts,
-		DestinationResourceAllocation: destinationResourceAllocation,
+		DestinationAdditionalMounts:   destination.AdditionalMounts,
+		DestinationResourceAllocation: destination.ResourceAllocation,
 		CheckpointRetained:            operation.CheckpointRetained(),
 		EnvironmentRetained:           operation.HoldsSourceEnvironment(),
 		DestinationReady: operation.DestinationTarget != nil &&

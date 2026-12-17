@@ -1389,6 +1389,22 @@ func (o *MoveOperation) CaptureContainerSettings(source *SessionRecord) {
 	}
 }
 
+// DestinationContainerSettings returns the accepted settings for display
+// and provisioning. An inherited value remains omitted in a retry request.
+func (o *MoveOperation) DestinationContainerSettings() ContainerSettings {
+	mounts := o.InheritedAdditionalMounts
+	if o.Selection.AdditionalMounts != nil {
+		mounts = *o.Selection.AdditionalMounts
+	}
+	allocation := o.Selection.ResourceAllocation
+	if o.Selection.ClearResourceAllocation {
+		allocation = nil
+	} else if allocation == nil {
+		allocation = o.InheritedResourceAllocation
+	}
+	return ContainerSettings{AdditionalMounts: slices.Clone(mounts), ResourceAllocation: allocation}
+}
+
 // IsResolved: explicit Resume resolves a cancelled Move by finishing its
 // queue without ever admitting it. Its archives are then historical, just
 // as for a completed Move, and cannot make a later Move a retry.
