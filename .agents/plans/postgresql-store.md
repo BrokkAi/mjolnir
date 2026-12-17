@@ -25,7 +25,8 @@ All of this is on the remote branch `ci/postgresql-store`, not on master (see th
 - [x] (2026-12-17) Milestone 4, health: `mj daemon status`, `mj doctor` (`store.database`) and `mj database status` name the database, its size and its open connections; the daemon drops entries of `mj_change_outbox` after an hour; a connection waits up to 30 s while the server has none left (SQLSTATE 53300), instead of the daemon guessing a pool size.
 - [x] (2026-12-17) Milestone 4, docs: the configuration reference says that the API token, cookie key and VAPID key stay files in the data directory.
 - [x] (2026-12-17) Milestone 5: the importer (`import_sqlite.go`, `go/internal/store/sqliteimport`), run by the daemon's first start, with progress, verification and a fence in the old file.
-- [ ] Milestone 5, left: one more run over a large corpus of old stores before landing.
+- [x] (2026-12-17) Milestone 5, evidence: 1,593 SQLite stores that the old build's own tests left behind were converted. 1,515 arrived with every row equal (12,606 rows in 63 tables) and one was skipped; none differed. The other 77 were refused, by design (damaged or newer stores) or for tables that only a test invents. A store of 4.8 GB (1.2 million transcript rows, 1 million events) converts in 2 min 43 s with about 110 MB of memory and takes 3.3 GB afterwards.
+- [x] (2026-12-17) Two independent reviews, of the conversion with its fences and of the private server with the moves, found twenty defects. All are fixed; the Surprises and the Decision Log below say what they taught.
 - [x] (2026-12-17) Milestone 6: the private server (`go/internal/pglocal`), its pinned programs (`go/internal/harnessinstall/postgres_runtime.go`), its upgrade to another major version, `mj database status` and `mj database move`.
 - [x] (2026-12-17) Milestone 6, an existing server: `mj database move URL` names one, also before the first start; a role that may not create what the store needs gets the exact SQL for an administrator (`AdministratorNeeded`), and `mj doctor` and `mj database status` make the same check.
 - [x] (2026-12-17) `mj migrate` takes the store along as one copy (`store_migrate.go`), into a private server on the destination.
@@ -67,9 +68,38 @@ All of this is on the remote branch `ci/postgresql-store`, not on master (see th
 - (2026-12-17) The reliability lab creates an empty `mj.sqlite3` to look like a machine that has run Mjolnir, and its integrity check went on passing on that empty file after the cutover. It now reads every value of every table through `mj database psql`.
 - (2026-12-17) Go starts a child in the parent's memory (`CLONE_VM`) until the program runs. When the child changes its user, the kernel marks that memory, and with it the parent, as not dumpable. A daemon that runs as root starts PostgreSQL as `nobody`, so other processes without `CAP_SYS_PTRACE` could no longer read its executable or environment. `pglocal` sets the mark back after each start.
 - (2026-12-17) A session reads running up to half a second before its worker's first report. A prompt that arrived in between was refused, on master too (4 of 24 loaded runs of `origin_delta_suspend.py --case history-only`, 14 of 24 on this branch). The API now holds it.
+- (2026-12-17) A connection that breaks during `COMMIT` leaves the writer not knowing what the server did, which SQLite could not express. The store now notes the transaction's number before it commits, and asks with `pg_xact_status` once the old backend is gone.
+- (2026-12-17) The instance identity does not name a store: a copied data directory has the same one, so a daemon could take another store for its own.
+- (2026-12-17) Harnesses choose the IDs of transcript items, and some exceed what a PostgreSQL index entry holds.
+- (2026-12-17) `pg_ctl` and a connection attempt do not tell whether a private server runs: after a reboot the number in `postmaster.pid` can be another program's, and a starting server does not answer yet. The process's own arguments tell.
+- (2026-12-17) A test's store is about 500 files, made and removed once per test. That takes 0.2 s on Linux, up to 1 s on the hosted Windows runners, and seconds on the hosted Macs, where the `store` and `daemon` packages passed their limit of 45 minutes. Server settings do not change it. Renaming a used schema to use it again is no way out, because its functions have their `search_path` fixed.
 - (2026-12-17) These scripts fail in the same way on master (b6e3573fc4) and are not evidence about the store: `delegation.py`, `startup_failure_marker.py`, `session_move.py`, `tui_quit_persistence.py`, `tui_mouse_commands.py`, `tui_components_tmux.py`, `peer_mailbox_reconciliation.py`, `resume_shared_environment.py --bare-only`, and `origin_delta_suspend.py --case untracked`.
 
 ## Decision Log
+
+- Decision: A store has a random ID in `mj_metadata` besides its owner's identity. `store.json`, a move, a copy and an upgrade of the private server go by the ID; leadership and the workers go by the owner.
+  Rationale: The owner's identity is copied with a data directory, and the question "is this the store I had" needs an answer that a copy of another store cannot give.
+  Date/Author: 2026-12-17, implementation session.
+
+- Decision: The conversion fences the SQLite file just before PostgreSQL commits, not after.
+  Rationale: In between, both stores would accept work. A conversion that dies there finds its own fence and goes on.
+  Date/Author: 2026-12-17, implementation session.
+
+- Decision: A write whose outcome the server cannot tell within a minute fails with `CommitUnknown`, and a caller that would delete something afterwards keeps it. A write that has not begun waits for the server.
+  Rationale: Neither "failed" nor "done" would be true. The wait covers a restart of the server, which an operator does routinely.
+  Date/Author: 2026-12-17, implementation session.
+
+- Decision: An ID of a transcript item longer than 1,024 bytes is stored as its first 64 bytes and a SHA-256 digest, by `core.TranscriptItemID` alone.
+  Rationale: Every reader and writer must name the same row, and refusing the item would lose part of a conversation.
+  Date/Author: 2026-12-17, implementation session.
+
+- Decision: Root runs the private server as the owner of the data directory when that user has a name, and as `nobody` otherwise.
+  Rationale: A server's files that belong to somebody else lock the directory's owner out of their own store. `initdb` refuses a user without a name.
+  Date/Author: 2026-12-17, implementation session.
+
+- Decision: LZ4 for large columns was tried and left out.
+  Rationale: The conversion took 2 min 13 s instead of 2 min 43 s, but the store grew from 3.3 to 3.5 GB, and a server may be built without it.
+  Date/Author: 2026-12-17, implementation session.
 
 - Decision: `mj migrate` stops the source, fences its store and sends one copy of it, where it used to send a warm copy of `mj.sqlite3` while the source ran and only the write-ahead log after the stop. The files still go ahead of the stop. The destination loads the copy while it is fenced, puts the files in place, and rewrites and unfences the store in one transaction.
   Rationale: A PostgreSQL store has no file to copy from under a running server, and following its changes (logical replication) needs rights and settings that an existing server may not give. The cost is downtime: the source's daemon is stopped for the whole copy, which for a store of tens of gigabytes is many minutes instead of seconds. The command says so when it begins. If that hurts, the way out is to send the large append-only tables before the stop and their new rows after it.
