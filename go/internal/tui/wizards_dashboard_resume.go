@@ -176,22 +176,15 @@ func (d *DashboardState) startMovePreparation(wizard *ResumeWizard) DashboardAct
 	wizard.preparationRequestID = &pending
 	wizard.preparing = true
 	wizard.preparationError = nil
+	queue, _ := wizard.queueChoice()
 	action := DashboardActionMoveSession{
 		MoveSelection:        wizard.moveSelection(d),
 		ExpectedProvider:     wizard.picker.profile.ExpectedProvider,
 		PreparationRequestID: &requestID,
-		Queue:                wizard.moveQueue(),
+		Queue:                &queue,
 	}
 	d.mode = ModeResume{wizard}
 	return action
-}
-
-func (w *ResumeWizard) moveQueue() *core.ResumeQueueDisposition {
-	queue := core.ResumeQueueDispositionStart
-	if w.discardQueue {
-		queue = core.ResumeQueueDispositionDiscard
-	}
-	return &queue
 }
 
 func (w *ResumeWizard) moveSelection(d *DashboardState) core.MoveSelection {
@@ -255,9 +248,10 @@ func (d *DashboardState) requestMovePreparationForReview(wizard *ResumeWizard) D
 func (d *DashboardState) submitPreparedMove(wizard *ResumeWizard) DashboardAction {
 	prepared := *wizard.preparation
 	wizard.preparation = &prepared
+	queue, _ := wizard.queueChoice()
 	action := DashboardActionMoveSession{
 		MoveSelection:    prepared.Selection,
-		Queue:            wizard.moveQueue(),
+		Queue:            &queue,
 		PreparedMove:     wizard.preparation,
 		ExpectedProvider: wizard.picker.profile.ExpectedProvider,
 	}

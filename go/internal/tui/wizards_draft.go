@@ -964,8 +964,7 @@ func (w *ResumeWizard) ApplyExtraInteraction(dashboard *DashboardState, interact
 		}
 	}
 	if toggle, ok := interaction.(chat.InteractionToggle[WizardControl]); ok && toggle.ID == WizardControlDiscardQueue {
-		w.expireMoveHandoff()
-		w.discardQueue = !w.discardQueue
+		w.toggleQueue(dashboard)
 	}
 }
 
@@ -984,9 +983,8 @@ func (w *ResumeWizard) HandleExtraShortcut(dashboard *DashboardState, key tea.Ke
 		}
 	}
 	press, ok := key.(tea.KeyPressMsg)
-	if ok && chat.KeyPressCode(press) == 'q' && w.step == WizardStepReview && w.hasQueuedWork(dashboard) {
-		w.expireMoveHandoff()
-		w.discardQueue = !w.discardQueue
+	if ok && chat.KeyPressCode(press) == 'q' && w.step == WizardStepReview {
+		w.toggleQueue(dashboard)
 	}
 }
 
@@ -1072,8 +1070,8 @@ func (w *ResumeWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat
 	if !w.destinationLocked() && core.OffersAttachedDirectories(target) {
 		declareReviewAttachments(form, &w.mounts)
 	}
-	if w.hasQueuedWork(dashboard) {
-		form.DeclareWithEnabled(WizardControlDiscardQueue, chat.ControlKindCheckbox{}, true)
+	if queue := w.reviewQueue(dashboard); queue != nil {
+		form.DeclareWithEnabled(WizardControlDiscardQueue, chat.ControlKindCheckbox{}, !queue.locked)
 	}
 	return !w.invalidDelegation(dashboard) &&
 		(!w.moving || (w.picker.profileSelectionRequest == nil && w.picker.focusedProvider == nil && w.picker.moveAccountEligible(dashboard) && (w.preparation != nil || w.preparationError != nil)))

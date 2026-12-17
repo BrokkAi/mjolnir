@@ -864,12 +864,39 @@ func (w *ResumeWizard) prepareDialogState() {
 	}
 }
 
-func (w *ResumeWizard) hasQueuedWork(dashboard *DashboardState) bool {
-	if w.preparation != nil {
-		return len(w.preparation.QueuedCommands) > 0
+// The accepted queue choice owns both the review and the submitted Move.
+func (w *ResumeWizard) queueChoice() (choice core.ResumeQueueDisposition, locked bool) {
+	if w.preparation != nil && w.preparation.LockedQueue != nil {
+		return *w.preparation.LockedQueue, true
 	}
-	detail, ok := (*dashboard.sessionDetails.Get())[w.sessionID]
-	return ok && len(detail.queuedPrompts) > 0
+	if w.retry != nil && w.retry.QueueAdmissionIncomplete() {
+		return w.retry.Queue, true
+	}
+	if w.discardQueue {
+		return core.ResumeQueueDispositionDiscard, false
+	}
+	return core.ResumeQueueDispositionStart, false
+}
+
+func (w *ResumeWizard) reviewQueue(dashboard *DashboardState) *reviewWizardQueue {
+	count := 0
+	if w.preparation != nil {
+		count = len(w.preparation.QueuedCommands)
+	} else if detail := (*dashboard.sessionDetails.Get())[w.sessionID]; detail != nil {
+		count = len(detail.queuedPrompts)
+	}
+	if count == 0 {
+		return nil
+	}
+	choice, locked := w.queueChoice()
+	return &reviewWizardQueue{count: count, discard: choice == core.ResumeQueueDispositionDiscard, locked: locked}
+}
+
+func (w *ResumeWizard) toggleQueue(dashboard *DashboardState) {
+	if queue := w.reviewQueue(dashboard); queue != nil && !queue.locked {
+		w.expireMoveHandoff()
+		w.discardQueue = !w.discardQueue
+	}
 }
 
 // ResumeSource is what the resume wizard will start.

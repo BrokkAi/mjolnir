@@ -800,6 +800,7 @@ type reviewWizardWorktree struct {
 // reviewWizardQueue is Rust's `(usize, bool)` queue line of the review step:
 // how many commands are queued, and whether they are discarded.
 type reviewWizardQueue struct {
+	locked  bool
 	count   int
 	discard bool
 }
@@ -1151,7 +1152,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			queueArea,
 			label,
 			queue.discard,
-			true,
+			!queue.locked,
 			&form.Form,
 			WizardControlDiscardQueue,
 		)
@@ -1628,20 +1629,14 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			}
 		}
 	}
-	var queue *reviewWizardQueue
+	queue := wizard.reviewQueue(dashboard)
 	var queuedEntries []core.QueuedPrompt
 	var preparedEntries []core.MaterializedQueuedPrompt
 	var conversion *core.RawConversionPreview
 	if preparation != nil {
-		if len(preparation.QueuedCommands) > 0 {
-			queue = &reviewWizardQueue{count: len(preparation.QueuedCommands), discard: wizard.discardQueue}
-		}
 		preparedEntries = preparation.QueuedCommands
 		conversion = preparation.Conversion
 	} else if detail := (*dashboard.sessionDetails.Get())[wizard.sessionID]; detail != nil {
-		if count := len(detail.queuedPrompts); count > 0 {
-			queue = &reviewWizardQueue{count: count, discard: wizard.discardQueue}
-		}
 		queuedEntries = detail.queuedPrompts
 	}
 	addMachineNote, _ := dashboard.addMachineNote(wizard)

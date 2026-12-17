@@ -21,6 +21,8 @@ The person creating or moving a session should be able to check Oracle alone and
 
 - [x] (2026-12-17 15:15Z) Replay the accepted selection through Prepare Move, lock incomplete queue retries, and check worker configuration on Move.
 
+- [x] (2026-12-17 15:22Z) Use the prepared queue lock for both TUI controls and submission. Check Start and Discard against opposite drafts.
+
 ## Surprises & Discoveries
 
 The existing Mjolnir mode implies workers and any configured oracle. Four comparisons of that policy affect Move preparation, remembered choices and UI refresh. A missing flag in one could lose an edit.

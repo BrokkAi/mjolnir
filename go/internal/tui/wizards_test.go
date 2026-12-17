@@ -3777,6 +3777,39 @@ func TestQueueChoiceKeepsAReadyMoveConfirmationWhenOnlyPreparedQueueExists(t *te
 	}
 }
 
+func TestMoveReviewHonorsLockedQueueRegardlessOfDraft(t *testing.T) {
+	for _, locked := range []core.ResumeQueueDisposition{core.ResumeQueueDispositionStart, core.ResumeQueueDispositionDiscard} {
+		dashboard := dashboardWithSession(runningSession())
+		requestID := openMoveReview(t, dashboard)
+		wizard := resumeWizard(dashboard)
+		wizard.discardQueue = locked == core.ResumeQueueDispositionStart
+		preparation := movePreparation()
+		preparation.LockedQueue = &locked
+		preparation.QueuedCommands = []core.MaterializedQueuedPrompt{{CommandID: "queued-1", Kind: core.QueuedCommandKindPrompt{}}}
+		if !dashboard.ApplyMovePreparation(requestID, preparation) {
+			t.Fatal("the preparation applies")
+		}
+		label := "Start 1 queued command after move"
+		if locked == core.ResumeQueueDispositionDiscard {
+			label = "Discard 1 queued command after move"
+		}
+		wzContains(t, strings.Join(drawn(dashboard, 140, 40), "\n"), label)
+		before := wizard.discardQueue
+		readyKey(dashboard, key('q'))
+		if wizard.discardQueue != before {
+			t.Fatal("shortcut changed the locked queue")
+		}
+		wizard.ApplyExtraInteraction(dashboard, chat.InteractionToggle[WizardControl]{ID: WizardControlDiscardQueue})
+		if wizard.discardQueue != before {
+			t.Fatal("checkbox changed the locked queue")
+		}
+		move, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionMoveSession)
+		if !ok || move.Queue == nil || *move.Queue != locked {
+			t.Fatalf("submitted queue %v, want %v", move.Queue, locked)
+		}
+	}
+}
+
 func TestRemovingAMoveAttachmentInvalidatesAndRepreparesTheReview(t *testing.T) {
 	session := runningSession()
 	session.AdditionalMounts = []core.AdditionalMount{cacheMount()}
