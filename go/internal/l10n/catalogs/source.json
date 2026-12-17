@@ -2408,11 +2408,6 @@
         "internal/tui/render_sessions.go"
       ]
     },
-    "%s (unconfigured)": {
-      "in": [
-        "internal/tui/session_usage_report.go"
-      ]
-    },
     "%s +%d line": {
       "in": [
         "internal/chat/chat_transcript_render.go"
@@ -18718,6 +18713,7 @@
     "Unknown": {
       "in": [
         "internal/client/settings_schema.go",
+        "internal/tui/session_usage_report.go",
         "internal/tui/setup_previews.go"
       ]
     },

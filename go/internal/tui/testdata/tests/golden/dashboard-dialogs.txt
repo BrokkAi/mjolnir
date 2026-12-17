@@ -947,8 +947,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │▾ Weekly Pace                Pace      Tank    Est $   Forecast │
   │▸ Anthropic                   47%         ?  $8.200+  slack · ~5│
   │▸ OpenAI                     140%         ?        ?  over pace │
-  │▸ retired-account-with-l…    payg         ∞   $0.500  usage-bill│
-  │▸ retired-account-with-l…    payg         ∞   $0.500  usage-bill│
+  │▸ provider-with-long-nam…    payg         ∞   $0.500  usage-bill│
+  │▸ provider-with-long-nam…    payg         ∞   $0.500  usage-bill│
   │                                                                │
   │Primary agents                         $123459.800+   1,100,000+│
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Ent│
@@ -980,7 +980,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │▸ Anthropic               ━━━━━━······│············    47%         ?  $8.200+  slack · ~53% unused                │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │▸ Unattributed profile    ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄   payg         ∞        ?  usage-billed                       │
-  │▸ retired-account (uncon… ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄   payg         ∞   $0.500  usage-billed                       │
+  │▸ Unknown                 ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄   payg         ∞   $0.500  usage-billed                       │
   │                                                                                                                  │
   │Session / Model                                       Profile              Est $        Tokens  Coverage          │
   │Usage by Role                                                                                                     │
@@ -1036,7 +1036,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ Anthropic               ━━━━━━······│············    47%         ?  $8.200+  slack · ~53% unused                │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
-  │▸ codex4 (unconfigured)   ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄      ?  38% left   $0.000  unmeasured                         │
+  │▸ Unknown                 ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄      ?  38% left   $0.000  unmeasured                         │
   │                                                                                                                  │
   │Session / Model                                       Profile              Est $        Tokens  Coverage          │
   │Usage by Role                                                                                                     │

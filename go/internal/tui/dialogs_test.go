@@ -1392,7 +1392,8 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	appendDialogRender(&output, "Usage missing idle account reading", 70, 17, drawn(usage, 70, 17))
 	manyProviders := usageReportCopy(report)
 	for n := range 12 {
-		name := fmt.Sprintf("retired-account-with-long-profile-name-%02d", n)
+		name := fmt.Sprintf("provider-with-long-name-%02d", n)
+		manyProviders.ProfileProviders[name] = name
 		manyProviders.ProfileUsage = append(manyProviders.ProfileUsage, core.ProfileUsageEstimate{
 			Profile:      &name,
 			CostUsdTicks: core.KnownCost(5_000_000_000),

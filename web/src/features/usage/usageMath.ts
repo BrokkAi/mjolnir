@@ -1,4 +1,4 @@
-import type { CostUsdTicks, ModelUsageEstimate, SessionUsageReport, ViewerProfile } from '../../api/types';
+import type { CostUsdTicks, ModelUsageEstimate, SessionUsageReport } from '../../api/types';
 import { activeLocale, t, tc, tf } from '../../l10n';
 
 /** An amount in US dollars: the dollar sign first, then the active language's decimal mark (`$3.00`, `$3,00`). */
@@ -13,18 +13,6 @@ export function usd(dollars: number, digits = 2): string {
 
 export const ticks = (cost: CostUsdTicks) => 'Ok' in cost ? cost.Ok : 0;
 export const money = (cost: CostUsdTicks) => 'Ok' in cost ? usd(cost.Ok / 1e10) : t('Unknown');
-
-export function providerName(id: string, profiles: ViewerProfile[], profileProviders?: Record<string, string>): string {
-  const profile = profiles.find(p => p.id === id);
-  const provider = profileProviders?.[id]?.trim();
-  if (provider) return provider;
-  const kind = profile?.harness_kind.toLowerCase() ?? '';
-  const names: Record<string, string> = {
-    codex: 'OpenAI', claude: 'Anthropic', gemini: 'Google', antigravity: 'Google',
-    kimi: 'Kimi', grok: 'xAI', deepseek: 'DeepSeek',
-  };
-  return names[kind] ?? id;
-}
 
 function allocate(values: number[], total: number): number[] {
   const sum = values.reduce((a, b) => a + b, 0);
@@ -85,7 +73,7 @@ export interface ProviderRow {
   roles: { name: string; share: number; pace: number | null; cost: number; unknownCost: boolean; models: ModelUsageEstimate[] }[];
 }
 
-export function providerRows(report: SessionUsageReport, profiles: ViewerProfile[], duration: number, now = Date.now() / 1000): ProviderRow[] {
+export function providerRows(report: SessionUsageReport, duration: number, now = Date.now() / 1000): ProviderRow[] {
   const ids = new Set([
     ...(report.quota_usage ?? []).map(q => q.profile),
     ...(report.quota_projections ?? []).map(q => q.profile_id),
@@ -94,8 +82,9 @@ export function providerRows(report: SessionUsageReport, profiles: ViewerProfile
     ...(report.internal_usage ?? []).map(u => u.profile),
   ]);
   const groups = new Map<string, string[]>();
+  const providers = new Map(Object.entries(report.profile_providers ?? {}));
   for (const id of ids) {
-    const name = providerName(id, profiles, report.profile_providers);
+    const name = providers.get(id)?.trim() || t('Unknown');
     groups.set(name, [...(groups.get(name) ?? []), id]);
   }
   return [...groups].map(([name, members]) => {

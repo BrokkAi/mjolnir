@@ -2,7 +2,6 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { getUsageReport } from '../../api/client';
 import type { ModelUsageEstimate, SessionUsageReport } from '../../api/types';
-import { useSessionStore } from '../../stores/useSessionStore';
 import { internalPurposeLabels, money, providerRows, roleLabels, usd } from './usageMath';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
 
@@ -61,7 +60,6 @@ function Gauge({ pace, thin = false, payg = false }: { pace: number | null; thin
 }
 
 export default function UsageView() {
-  const profiles = useSessionStore(s => s.meta?.profiles) ?? [];
   const [report, setReport] = useState<SessionUsageReport | null>(null);
   const [provider, setProvider] = useState('');
   const [profile, setProfile] = useState('');
@@ -120,7 +118,7 @@ export default function UsageView() {
   const duration = !report ? 0 : appliedSelection === null
     ? Math.max(0, (report.until_ms - report.since_ms) / 1000)
     : appliedSelection.reduce((s, h) => s + Math.max(0, Math.min(h + HOUR - 1, report.until_ms) - h + 1) / 1000, 0);
-  const rows = useMemo(() => report ? providerRows(report, profiles, duration) : [], [report, profiles, duration]);
+  const rows = useMemo(() => report ? providerRows(report, duration) : [], [report, duration]);
   const selection = preview ?? selected;
   const reportPartial = report?.sessions.some(s => s.coverage.full_turn_reports < s.coverage.recorded_turns || (s.coverage.unfinished_turns ?? 0) > 0) ?? false;
   const forecasts = [...rows].sort((a, b) => (a.dry ? 0 : a.tight ? 1 : 2) - (b.dry ? 0 : b.tight ? 1 : 2) || a.name.localeCompare(b.name));

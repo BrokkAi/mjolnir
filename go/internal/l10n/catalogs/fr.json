@@ -765,7 +765,6 @@
     "%s (stale)": "%s (périmé)",
     "%s (timed out)": "%s (délai dépassé)",
     "%s (unavailable)": "%s (indisponible)",
-    "%s (unconfigured)": "%s (non configuré)",
     "%s +%d line": {
       "one": "%s +%d ligne",
       "other": "%s +%d lignes"

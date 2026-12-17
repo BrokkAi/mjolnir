@@ -4904,20 +4904,8 @@ func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQue
 	if err != nil {
 		return core.SessionUsageReport{}, err
 	}
-	var profiles []accounts.QuotaUsageProfile
-	{
-		reports := a.quotaReports.Lock()
-		for id := range config.EnabledProfiles() {
-			var publication *accounts.QuotaReportPublication
-			if found, ok := (*reports)[id]; ok {
-				publication = &found
-			}
-			if profile, ok := accounts.QuotaUsageProfileFor(id, publication); ok {
-				profiles = append(profiles, profile)
-			}
-		}
-		a.quotaReports.Unlock()
-	}
+	reports := maps.Clone(*a.quotaReports.Lock())
+	a.quotaReports.Unlock()
 	models := profilecatalog.AdvertisedModels()
 	projections := a.exports.PublishedQuotaProjections()
 	return joinBlocking(ctx, func() (core.SessionUsageReport, error) {
@@ -4938,9 +4926,27 @@ func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQue
 		}
 		// The store clipped the last selected interval to its snapshot time.
 		var included []accounts.QuotaUsageProfile
-		for _, profile := range profiles {
-			if includesProfile(profile.ProfileID) {
-				included = append(included, profile)
+		for _, id := range slices.Sorted(maps.Keys(config.Profiles)) {
+			if !includesProfile(id) {
+				continue
+			}
+			profile := config.Profiles[id]
+			var publication *accounts.QuotaReportPublication
+			if !profile.Enabled {
+				// Disabled profiles have no poller. Read the last successful
+				// observation under the same identity without starting a probe.
+				request := accounts.QuotaRefreshRequestForProfile(id, &profile, currentDirectory())
+				identity := request.CacheIdentity()
+				cached, err := store.LoadQuotaCache(identity)
+				if err != nil {
+					slog.Warn("could not read the stored quota report", "profile_id", id, "error", err)
+				}
+				publication = &accounts.QuotaReportPublication{CacheIdentity: identity, LastGood: cached}
+			} else if found, ok := reports[id]; ok {
+				publication = &found
+			}
+			if usage, ok := accounts.QuotaUsageProfileFor(id, publication); ok {
+				included = append(included, usage)
 			}
 		}
 		report.QuotaUsage = accounts.WeeklyQuotaUsage(included, query.SelectedIntervals(report.UntilMs))

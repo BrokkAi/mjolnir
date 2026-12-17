@@ -755,18 +755,18 @@ func isCorruptedInterval(prevTs, curTs int64, prevUsed, curUsed float64, prevRes
 	return false
 }
 
-// QuotaUsageProfile is one enabled account whose weekly consumption a
+// QuotaUsageProfile is one configured account whose weekly consumption a
 // report asks for.
 type QuotaUsageProfile struct {
 	ProfileID string
-	// CacheIdentity is the identity the daemon's quota poller currently
-	// probes this profile under; nil before its first publication, when
+	// CacheIdentity is the identity the daemon's quota poller
+	// uses for this profile; nil before its first publication, when
 	// nothing is attributable.
 	CacheIdentity   *string
 	MonthlyPriceUsd *uint32
 }
 
-// QuotaUsageProfileFor is the usage-report entry for one enabled profile,
+// QuotaUsageProfileFor is the usage-report entry for one configured profile,
 // from its poller publication (nil before its first). Profiles known to be
 // usage-priced or without any quota to report have no allowance to consume,
 // so they are left out (false) and never count as quota the user holds

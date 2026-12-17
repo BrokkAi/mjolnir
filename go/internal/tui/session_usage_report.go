@@ -1314,8 +1314,8 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 		if name, ok := report.ProfileProviders[id]; ok {
 			return name
 		}
-		key := id + " (unconfigured)"
-		names[key] = l10n.F("%s (unconfigured)", id)
+		const key = "Unknown"
+		names[key] = l10n.T(key)
 		return key
 	}
 	providers := map[string]*usageProvider{}
