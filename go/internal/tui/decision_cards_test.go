@@ -829,6 +829,30 @@ func TestDecisionContextShortcutDoesNotCrossBatchedReplacement(t *testing.T) {
 	}
 }
 
+func TestPriorityAskRevealsEditorWhenOnlyOneRowFits(t *testing.T) {
+	d := decisionFixtureDashboard()
+	card := decisionFixtureCard("first", "d1")
+	d.SetDecisionCards([]core.DecisionCard{card})
+	d.ShowPriority()
+	d.SetPriorityTab(PriorityTabDecisions)
+	d.focus = FocusNotifications
+	terminal := newRatatuiTestTerminal(80, 5)
+	typeDecisionText(d, "why?")
+	d.HandleKey(key(tea.KeyTab))
+	if lines := terminal.drawPriority(d, nil); !anyLineContains(lines, "Ask") || anyLineContains(lines, "Quick reply") {
+		t.Fatalf("expected only the button row: %v", lines)
+	}
+	ask, ok := d.HandleKey(key(tea.KeyEnter)).(DashboardActionAskDecisionQuestion)
+	if !ok || ask.Question != "why?" {
+		t.Fatalf("question %#v", ask)
+	}
+	terminal.drawPriority(d, nil)
+	d.DecisionResponseFinished(card.DecisionID, ask.CommandID, nil)
+	if lines := terminal.drawPriority(d, nil); d.Focus() != FocusNotifications || !anyLineContains(lines, "Quick reply:") {
+		t.Fatalf("Ask left the focused editor out of view: %v", lines)
+	}
+}
+
 func TestPriorityDecisionButtonFocusDoesNotFollowReplacement(t *testing.T) {
 	d := decisionFixtureDashboard()
 	card := decisionFixtureCard("first", "d1")

@@ -454,18 +454,30 @@ func (d *DashboardState) submitDecisionQuestion(card *core.DecisionCard) Dashboa
 	return DashboardActionAskDecisionQuestion{SessionID: card.SessionID, DecisionID: id, CommandID: cmd, RequestID: reply.askID, Question: text}
 }
 
-// activateDecisionControl runs a click on one of the card's own controls.
+// Returning from a button must reveal the editor even when the two
+// controls cannot fit together. Conversation drafts are already pinned.
+func (d *DashboardState) focusDecisionReply(conversation bool) {
+	if conversation {
+		d.focus = FocusDecisionReply
+		return
+	}
+	d.focus = FocusNotifications
+	d.revealPriorityInput()
+}
+
+// activateDecisionControl runs a card control by click or keyboard.
 func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision) DashboardAction {
 	card := d.decisionCard(control.DecisionID)
 	if card == nil {
 		return DashboardActionNone{}
 	}
+	replyAction := control.Kind == decisionControlAsk || control.Kind == decisionControlSteer || control.Kind == decisionControlConfirm
 	if control.Conversation {
 		if card != d.sessionDecision() {
 			return DashboardActionNone{}
 		}
 	} else {
-		if (control.Kind == decisionControlConfirm || control.Kind == decisionControlAsk || control.Kind == decisionControlSteer || control.Kind == decisionControlDismiss) && d.priorityScrollUnseen() {
+		if (replyAction || control.Kind == decisionControlDismiss) && d.priorityScrollUnseen() {
 			d.notifications.priority.current().reveal = true
 			return DashboardActionNone{}
 		}
@@ -474,6 +486,9 @@ func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision)
 		}
 		d.focus = FocusNotifications
 	}
+	if replyAction {
+		d.focusDecisionReply(control.Conversation)
+	}
 	switch control.Kind {
 	case decisionControlOption:
 		d.toggleDecisionOption(card, control.Index)
@@ -481,7 +496,7 @@ func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision)
 		d.toggleDecisionContext(card, control.Index)
 	case decisionControlReply:
 		if !d.decisionBlocked(card) {
-			d.focus = FocusDecisionReply
+			d.focusDecisionReply(control.Conversation)
 		}
 	case decisionControlSteer:
 		text := d.decisionReplyMut(card.DecisionID, card.SessionID).editor.SingleLinePromptText()
@@ -1025,7 +1040,6 @@ func (d *DashboardState) decisionReplyKey(pressed paneKey, repeat bool, card *co
 		if d.focus != button || pressed.modifiers != 0 || repeat || target.DecisionID != card.DecisionID {
 			return DashboardActionNone{}
 		}
-		d.focus = field
 		return d.activateDecisionControl(*target)
 	case tea.KeyTab:
 		next, ok := d.nextDecisionControl(card, pressed.backTab)
@@ -1033,22 +1047,19 @@ func (d *DashboardState) decisionReplyKey(pressed paneKey, repeat bool, card *co
 		case !ok:
 			d.CycleFocus(pressed.backTab)
 		case next == decisionControlReply:
-			d.focus = field
+			d.focusDecisionReply(conversation)
 		default:
 			d.focus = button
 			*target = SurfaceControlDecision{DecisionID: card.DecisionID, Conversation: conversation, Kind: next}
-		}
-		if !conversation && d.focus.tabStop() == FocusNotifications {
-			d.revealPriorityInput()
+			if !conversation {
+				d.revealPriorityInput()
+			}
 		}
 		return DashboardActionNone{}
 	default:
 		if d.focus == button {
-			d.focus = field
+			d.focusDecisionReply(conversation)
 			if pressed.code == tea.KeyEscape {
-				if !conversation {
-					d.revealPriorityInput()
-				}
 				return DashboardActionNone{}
 			}
 		}
