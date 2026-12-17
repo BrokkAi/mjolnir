@@ -109,25 +109,15 @@ func databaseStatus(ctx context.Context, command databaseCommandStatus) error {
 			Revision int64  `json:"revision"`
 			StoreID  string `json:"store_id"`
 			Bytes    int64  `json:"bytes"`
+			Open     int64  `json:"connections"`
+			Allowed  int64  `json:"max_connections"`
 			Daemon   string `json:"daemon,omitempty"`
 			Fenced   bool   `json:"fenced"`
 		}{status.Address, status.Setting, status.Private, status.Schema, status.Version, status.Revision,
-			string(status.StoreID), status.Bytes, status.Leader, status.Fence != nil})
+			string(status.StoreID), status.Bytes, status.Connections, status.MaxConnections, status.Leader, status.Fence != nil})
 	}
-	if status.Private {
-		fmt.Println(l10n.F("Mjolnir's own PostgreSQL server in %s", status.Address))
-	} else {
-		fmt.Println(l10n.F("PostgreSQL database %s, set by %s", status.Address, status.Setting))
-	}
-	fmt.Println(l10n.F("PostgreSQL %s; schema %s; store revision %d; %s",
-		status.Version, status.Schema, status.Revision, core.FormatBytes(uint64(status.Bytes))))
-	if status.Leader == "" {
-		fmt.Println(l10n.T("No daemon is using it."))
-	} else {
-		fmt.Println(l10n.F("Used by the Mjolnir daemon %s.", status.Leader))
-	}
-	if status.Fence != nil {
-		fmt.Println(l10n.F("The store is fenced. %s", status.Fence.Refusal(core.CurrentDataLayout().Root()).Error()))
+	for _, line := range status.Lines() {
+		fmt.Println(line)
 	}
 	return nil
 }

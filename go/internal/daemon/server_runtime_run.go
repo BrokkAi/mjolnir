@@ -247,6 +247,9 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		firstPrune <- time.Now()
 		pruneTick := (<-chan time.Time)(firstPrune)
 		clientStateRetention := optionsSessionTTL
+		// No daemon follows the changes yet; one that does looks every few
+		// seconds.
+		const changeOutboxRetention = time.Hour
 		actionDone := async.NewUnbounded[phoneActionDone]()
 		actionStarted := async.NewUnbounded[phoneActionStarted]()
 		archiveJobs := async.NewJoinSet[async.Result[int]]()
@@ -435,26 +438,30 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 				// Only rows whose client id names a phone are considered:
 				// a terminal client's place in a conversation is not the
 				// phone's to expire.
-				upgradeTask, err := core.UpgradeActivity("phone client pruning")
+				upgradeTask, err := core.UpgradeActivity("pruning expired records")
 				if err != nil {
 					continue
 				}
-				goLogged("phone client pruning", func() {
+				goLogged("pruning expired records", func() {
 					defer upgradeTask.Release()
 					upgradeBlocking := upgradeTask.Clone()
 					pruned, joinErr := core.SpawnBlocking(func() async.Result[int] {
 						defer upgradeBlocking.Release()
 						rows, err := store.PrunePhoneClientState(clientStateRetention)
-						return async.Result[int]{Value: rows, Err: err}
+						if err != nil {
+							return async.Result[int]{Err: err}
+						}
+						changes, err := store.PruneChangeOutbox(changeOutboxRetention)
+						return async.Result[int]{Value: rows + changes, Err: err}
 					}).Join(context.Background())
 					switch {
 					case joinErr != nil:
-						slog.Warn("phone viewer state pruning task failed", "error", joinErr)
+						slog.Warn("the task that prunes expired records failed", "error", joinErr)
 					case pruned.Err != nil:
-						slog.Warn("could not prune phone viewer state", "error", pruned.Err)
+						slog.Warn("could not prune expired records", "error", pruned.Err)
 					case pruned.Value == 0:
 					default:
-						slog.Debug("pruned expired phone viewer state", "rows", pruned.Value)
+						slog.Debug("pruned expired records", "rows", pruned.Value)
 					}
 				})
 			case <-archiveReady:

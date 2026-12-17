@@ -1954,6 +1954,11 @@
       ],
       "other": "%d mounts"
     },
+    "%d of the server's %d connections are open": {
+      "in": [
+        "internal/store/store_move.go"
+      ]
+    },
     "%d on": {
       "in": [
         "internal/client/settings_schema.go"
@@ -10968,7 +10973,7 @@
     },
     "Mjolnir's own PostgreSQL server in %s": {
       "in": [
-        "internal/cli/database.go"
+        "internal/store/store_move.go"
       ]
     },
     "Mjolnir's own server takes no --schema and no --password-stdin": {
@@ -11610,7 +11615,7 @@
     },
     "No daemon is using it.": {
       "in": [
-        "internal/cli/database.go"
+        "internal/store/store_move.go"
       ]
     },
     "No decisions or questions are waiting": {
@@ -12769,12 +12774,12 @@
     },
     "PostgreSQL %s; schema %s; store revision %d; %s": {
       "in": [
-        "internal/cli/database.go"
+        "internal/store/store_move.go"
       ]
     },
     "PostgreSQL database %s, set by %s": {
       "in": [
-        "internal/cli/database.go"
+        "internal/store/store_move.go"
       ]
     },
     "PostgreSQL does not run as root, and this computer has no user \"nobody\" to run it as. Run Mjolnir as another user, or name a PostgreSQL server under [database] in config.toml.": {
@@ -15735,6 +15740,11 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "Session database": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Session environment": {
       "in": [
         "internal/setup/doctor.go"
@@ -16606,6 +16616,11 @@
     "Start or stop dictating into the composer.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Start the PostgreSQL server, or correct [database] in config.toml. `mj database status` checks it again.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Start the dashboard without the animated startup splash, for example over a slow remote connection": {
@@ -17552,6 +17567,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "The Mjolnir daemon converts the sessions of an earlier release to PostgreSQL when it starts next.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "The Mjolnir daemon is being replaced by an upgrade; following the new daemon.": {
       "in": [
         "internal/cli/api_commands.go"
@@ -17591,6 +17611,11 @@
     "The Mjolnir daemon runs where Settings say.": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "The Mjolnir daemon sets up a private PostgreSQL server when it first starts.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "The Mjolnir daemon still owns its store and did not acknowledge the stop. Run `mj daemon stop --force` to stop it: %w": {
@@ -18101,6 +18126,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The session database does not answer: %s": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "The session id again, to confirm the destruction": {
       "in": [
         "internal/cli/main.go"
@@ -18203,8 +18233,8 @@
     },
     "The store is fenced. %s": {
       "in": [
-        "internal/cli/database.go",
-        "internal/cli/main.go"
+        "internal/cli/main.go",
+        "internal/store/store_move.go"
       ]
     },
     "The store is not fenced.": {
@@ -19145,7 +19175,7 @@
     },
     "Used by the Mjolnir daemon %s.": {
       "in": [
-        "internal/cli/database.go"
+        "internal/store/store_move.go"
       ]
     },
     "User messages only": {

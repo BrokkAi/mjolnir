@@ -5,6 +5,7 @@
 package setup
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"maps"
@@ -187,6 +188,9 @@ func RunWithConfigPath(configPath string, executor core.CommandExecutor, applePl
 	results = append(results, gitChecks(config, executor)...)
 	results = append(results, harnessDiscoveryCheck(config, executor))
 	if check, ok := sessionEnvironmentCheck(); ok {
+		results = append(results, check)
+	}
+	if check, ok := databaseCheck(config); ok {
 		results = append(results, check)
 	}
 	if check, ok := retiredHarnessSessionsCheck(); ok {
@@ -431,6 +435,41 @@ func buildCacheReleaseCheck(failures []buildcache.ReleaseFailure) (DoctorCheck, 
 		l10n.F("On %s, run: %s. mbx also removes this output once it reaches its target.max_age.",
 			latest.Host, latest.Remediation),
 	), true
+}
+
+// databaseCheck is whether the PostgreSQL database of the sessions answers.
+// The store of a daemon in a container or on another computer is there.
+func databaseCheck(config configStatus) (DoctorCheck, bool) {
+	const id = "store.database"
+	title := l10n.T("Session database")
+	if config.Err == nil {
+		if runtime := config.Value.Daemon.Runtime; runtime != "" && !runtime.IsDefault() {
+			return DoctorCheck{}, false
+		}
+	}
+	failed := func(err error) (DoctorCheck, bool) {
+		return DoctorCheckFixable(id, title, alternate(err),
+			l10n.T("Start the PostgreSQL server, or correct [database] in config.toml. `mj database status` checks it again.")), true
+	}
+	presence, err := store.PresenceHere()
+	if err != nil {
+		return failed(err)
+	}
+	if presence == store.PresenceOld {
+		return doctorCheckReady(id, title, l10n.T("The Mjolnir daemon converts the sessions of an earlier release to PostgreSQL when it starts next.")), true
+	}
+	private, err := store.UsesPrivateServer()
+	if err != nil {
+		return failed(err)
+	}
+	if presence == store.PresenceNone && private {
+		return doctorCheckReady(id, title, l10n.T("The Mjolnir daemon sets up a private PostgreSQL server when it first starts.")), true
+	}
+	status, err := store.ReadDatabaseStatus(context.Background())
+	if err != nil {
+		return failed(err)
+	}
+	return doctorCheckReady(id, title, strings.Join(status.Lines(), "; ")), true
 }
 
 func retiredHarnessSessionsCheck() (DoctorCheck, bool) {

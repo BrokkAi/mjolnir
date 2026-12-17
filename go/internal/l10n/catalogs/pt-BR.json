@@ -594,6 +594,7 @@
       "one": "%d montagem",
       "other": "%d montagens"
     },
+    "%d of the server's %d connections are open": "%d das %d conexões do servidor estão abertas",
     "%d on": {
       "one": "%d ativada",
       "other": "%d ativadas"
@@ -3463,6 +3464,7 @@
     "Session actions…": "Ações da sessão…",
     "Session configuration": "Configuração das sessões",
     "Session created on profile %s, but applying primary model %s failed (%s). Select the model manually in the session.": "Sessão criada com o perfil %s, mas a aplicação do modelo principal %s falhou (%s). Selecione o modelo manualmente na sessão.",
+    "Session database": "Banco de dados das sessões",
     "Session environment": "Ambiente das sessões",
     "Session failed": "Sessão com falha",
     "Session id of the worker, as `mj recover scan` lists it": "ID da sessão do worker, como o `mj recover scan` o lista",
@@ -3645,6 +3647,7 @@
     "Start after this sequence; use next_after_seq to resume after a page": "Começar após esta sequência; use next_after_seq para continuar após uma página",
     "Start index before role filtering, counting from the end if negative": "Índice inicial antes de filtrar por função, a partir do fim se negativo",
     "Start or stop dictating into the composer.": "Iniciar ou parar o ditado na caixa de mensagem.",
+    "Start the PostgreSQL server, or correct [database] in config.toml. `mj database status` checks it again.": "Inicie o servidor PostgreSQL ou corrija [database] em config.toml. `mj database status` verifica de novo.",
     "Start the dashboard without the animated startup splash, for example over a slow remote connection": "Iniciar o dashboard sem a tela de abertura animada, por exemplo em uma conexão remota lenta",
     "Start the workspace checked out at this full commit ID in the bundle's primary repository": "Iniciar o espaço de trabalho com checkout deste ID de commit completo no repositório principal do bundle",
     "Start this session with no project memory: nothing from the workspace's project memory is loaded into the harness, and the harness is offered no memory directory to write to. Sub-agents of the session get none either. Without this flag the session loads the workspace's project memory": "Iniciar esta sessão sem memória do projeto: nada da memória do projeto do espaço de trabalho é carregado no harness, e nenhum diretório de memória é oferecido ao harness para gravação. Os subagentes da sessão também não recebem nenhum. Sem este flag, a sessão carrega a memória do projeto do espaço de trabalho",
@@ -3860,6 +3863,7 @@
     "The Jev endpoint cannot contain a user name or password. Use the API key instead.": "O endpoint do Jev não pode conter nome de usuário nem senha. Use a chave de API no lugar.",
     "The Jev endpoint must be a full http:// or https:// URL, such as %s.": "O endpoint do Jev deve ser uma URL http:// ou https:// completa, como %s.",
     "The Mjolnir daemon at %s has not answered for %ds and is still running; waiting for it to answer or exit.": "O daemon do Mjolnir em %s não responde há %d s e continua em execução; aguardando que responda ou encerre.",
+    "The Mjolnir daemon converts the sessions of an earlier release to PostgreSQL when it starts next.": "O daemon do Mjolnir converte as sessões de uma versão anterior para PostgreSQL na próxima vez que iniciar.",
     "The Mjolnir daemon is being replaced by an upgrade; following the new daemon.": "O daemon do Mjolnir está sendo substituído por um upgrade; acompanhando o novo daemon.",
     "The Mjolnir daemon is being replaced by an upgrade; repeating the export on the new daemon.": "O daemon do Mjolnir está sendo substituído por um upgrade; repetindo a exportação no novo daemon.",
     "The Mjolnir daemon is being replaced by an upgrade; waiting on the new daemon.": "O daemon do Mjolnir está sendo substituído por um upgrade; aguardando o novo daemon.",
@@ -3871,6 +3875,7 @@
       "other": "O daemon do Mjolnir continua em execução, e %d sessões ativas continuam trabalhando; o Mjolnir se reconecta a elas na sua próxima invocação."
     },
     "The Mjolnir daemon runs where Settings say.": "O daemon do Mjolnir é executado onde as Configurações indicam.",
+    "The Mjolnir daemon sets up a private PostgreSQL server when it first starts.": "O daemon do Mjolnir prepara um servidor PostgreSQL privado ao iniciar pela primeira vez.",
     "The Mjolnir daemon still owns its store and did not acknowledge the stop. Run `mj daemon stop --force` to stop it: %w": "O daemon do Mjolnir ainda é dono do armazenamento dele e não confirmou a parada. Execute `mj daemon stop --force` para pará-lo: %w",
     "The Move's checkpoint archive is missing, so the Move cannot be retried and Resume cannot restore the session. The environment and checkout are retained; copy out anything you need, then destroy the session.": "O arquivo do ponto de controle da movimentação está ausente, então a movimentação não pode ser repetida e Retomar não consegue restaurar a sessão. O ambiente e a cópia de trabalho foram mantidos; copie o que precisar e destrua a sessão.",
     "The Move's checkpoint archive is missing, so the Move cannot be retried and Resume cannot restore the session. The environment and checkout in %s are retained; copy out anything you need, then destroy the session.": "O arquivo do ponto de controle da movimentação está ausente, então a movimentação não pode ser repetida e Retomar não consegue restaurar a sessão. O ambiente e a cópia de trabalho em %s foram mantidos; copie o que precisar e destrua a sessão.",
@@ -3972,6 +3977,7 @@
     "The session command queue is full; the command was not sent": "A fila de comandos da sessão está cheia; o comando não foi enviado",
     "The session could not start.": "A sessão não pôde ser iniciada.",
     "The session could not start. This message stays until you dismiss it.": "A sessão não pôde ser iniciada. Esta mensagem permanece até você dispensá-la.",
+    "The session database does not answer: %s": "O banco de dados das sessões não responde: %s",
     "The session id again, to confirm the destruction": "O ID da sessão novamente, para confirmar a destruição",
     "The session import failed.": "A importação da sessão falhou.",
     "The session placement changed during suspension preparation; retry the suspension.": "O local da sessão mudou durante a preparação da suspensão; tente suspendê-la novamente.",

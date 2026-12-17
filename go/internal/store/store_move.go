@@ -327,6 +327,9 @@ type DatabaseStatus struct {
 	StoreID  core.InstanceIdentity
 	// Bytes is how much the store takes on the server.
 	Bytes int64
+	// Connections is how many the server has open, for everybody, and
+	// MaxConnections how many it allows.
+	Connections, MaxConnections int64
 	// Leader is the daemon that runs the store, empty when none does.
 	Leader string
 	Fence  *StoreFenceRecord
@@ -350,6 +353,10 @@ func ReadDatabaseStatus(ctx context.Context) (DatabaseStatus, error) {
 	if err := database.pool.QueryRowContext(ctx, "SHOW server_version").Scan(&status.Version); err != nil {
 		return status, fmt.Errorf("ask the PostgreSQL server for its version: %w", err)
 	}
+	if err := database.pool.QueryRowContext(ctx, `SELECT current_setting('max_connections')::bigint, sum(numbackends)
+		FROM pg_stat_database`).Scan(&status.MaxConnections, &status.Connections); err != nil {
+		return status, fmt.Errorf("ask the PostgreSQL server for its connections: %w", err)
+	}
 	state, found, err := database.readRevision(ctx, database.pool)
 	if err != nil || !found {
 		return status, err
@@ -370,6 +377,36 @@ func ReadDatabaseStatus(ctx context.Context) (DatabaseStatus, error) {
 	}
 	status.Fence, err = readStoreFenceAt(location)
 	return status, err
+}
+
+// Lines is the status for a person.
+func (s DatabaseStatus) Lines() []string {
+	var lines []string
+	if s.Private {
+		lines = append(lines, l10n.F("Mjolnir's own PostgreSQL server in %s", s.Address))
+	} else {
+		lines = append(lines, l10n.F("PostgreSQL database %s, set by %s", s.Address, s.Setting))
+	}
+	lines = append(lines,
+		l10n.F("PostgreSQL %s; schema %s; store revision %d; %s",
+			s.Version, s.Schema, s.Revision, core.FormatBytes(uint64(s.Bytes))),
+		l10n.F("%d of the server's %d connections are open", s.Connections, s.MaxConnections))
+	if s.Leader == "" {
+		lines = append(lines, l10n.T("No daemon is using it."))
+	} else {
+		lines = append(lines, l10n.F("Used by the Mjolnir daemon %s.", s.Leader))
+	}
+	if s.Fence != nil {
+		lines = append(lines, l10n.F("The store is fenced. %s", s.Fence.Refusal(core.CurrentDataLayout().Root()).Error()))
+	}
+	return lines
+}
+
+// UsesPrivateServer is whether nobody named a PostgreSQL server for this
+// process, so that Mjolnir runs one of its own. It connects to nothing.
+func UsesPrivateServer() (bool, error) {
+	chosen, err := serverFor(dataDirFrom(DatabasePath()))
+	return err == nil && chosen.url == "", err
 }
 
 // bytes is how much the store takes on the server.

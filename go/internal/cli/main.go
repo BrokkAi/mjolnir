@@ -2836,6 +2836,13 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 			fmt.Println(l10n.F("Telemetry status is unavailable: %v", err))
 		}
 		if identity.Placement.Kind == client.DaemonPlacementKindHost {
+			if database, err := store.ReadDatabaseStatus(ctx); err != nil {
+				fmt.Println(l10n.F("The session database does not answer: %s", strings.Join(core.ErrorChain(err), ": ")))
+			} else {
+				for _, line := range database.Lines() {
+					fmt.Println(line)
+				}
+			}
 			if worker, ok := core.FindWorkerAncestor(status.Pid); ok {
 				fmt.Println(core.DaemonAncestryWarning(&worker))
 			}

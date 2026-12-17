@@ -166,6 +166,17 @@ func PrunePhoneClientState(olderThan time.Duration) (int, error) {
 	})
 }
 
+// PruneChangeOutbox forgets what transactions changed longer ago than
+// olderThan. A daemon that follows the changes reads everything again when it
+// has been away for that long.
+func PruneChangeOutbox(olderThan time.Duration) (int, error) {
+	return submitDatabaseWrite("prune_change_outbox", func(connection *Connection) (int, error) {
+		removed, err := clientStateRowsAffected(connection.Exec(
+			"DELETE FROM mj_change_outbox WHERE recorded_at < now() - $1 * interval '1 second'", olderThan.Seconds()))
+		return int(removed), err
+	})
+}
+
 func PersistReadReceipt(clientID, workspaceID, sessionID string, through uint64) (uint64, error) {
 	return submitDatabaseWrite("persist_read_receipt", func(connection *Connection) (uint64, error) {
 		return persistReadReceiptWith(connection, clientID, workspaceID, sessionID, through)

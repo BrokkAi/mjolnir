@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -142,15 +143,15 @@ func OpenDatabase(ctx context.Context, config PostgresConfig) (*Database, error)
 	reading := connection.Copy()
 	reading.RuntimeParams["default_transaction_read_only"] = "on"
 	database := &Database{
-		pool:    stdlib.OpenDB(*connection, stdlib.OptionAfterConnect(prepare)),
-		readers: stdlib.OpenDB(*reading, stdlib.OptionAfterConnect(prepare)),
-		writers: stdlib.OpenDB(*connection, stdlib.OptionAfterConnect(func(ctx context.Context, connection *pgx.Conn) error {
+		pool:    openPool(connection, prepare),
+		readers: openPool(reading, prepare),
+		writers: openPool(connection, func(ctx context.Context, connection *pgx.Conn) error {
 			if err := prepare(ctx, connection); err != nil {
 				return err
 			}
 			_, err := connection.Exec(ctx, captureChanges, pgx.QueryExecModeSimpleProtocol)
 			return err
-		})),
+		}),
 		schema: config.Schema,
 		config: connection,
 	}
@@ -168,6 +169,38 @@ func OpenDatabase(ctx context.Context, config PostgresConfig) (*Database, error)
 		return nil, UnsupportedPostgresVersion{Found: database.version}
 	}
 	return database, nil
+}
+
+func openPool(config *pgx.ConnConfig, prepare func(context.Context, *pgx.Conn) error) *sql.DB {
+	return sql.OpenDB(waitingConnector{stdlib.GetConnector(*config, stdlib.OptionAfterConnect(prepare))})
+}
+
+// waitingConnector asks a server again that has no connection to spare. The
+// limit is the server's, other programs use it up too, and what the daemon
+// does with a connection takes moments.
+type waitingConnector struct{ driver.Connector }
+
+// longestConnectionWait ends the wait. Everyone who has a connection may be
+// waiting here for a second one, and only a failure gets them out of that.
+const longestConnectionWait = 30 * time.Second
+
+func (c waitingConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	started := time.Now()
+	for wait := 20 * time.Millisecond; ; wait = min(2*wait, time.Second) {
+		connection, err := c.Connector.Connect(ctx)
+		// too_many_connections
+		if !postgresErrorIs(err, "53300") || time.Since(started) > longestConnectionWait {
+			if waited := time.Since(started); err == nil && waited > time.Second {
+				slog.Warn("waited for a connection because the PostgreSQL server had none left", "elapsed", waited)
+			}
+			return connection, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(wait):
+		}
+	}
 }
 
 // greet asks the server for its version. A server that says it is still
