@@ -501,14 +501,16 @@ func TestActorRetryFencedAfterReconnectKeepsConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	relay := &lockedRelay{relay: opened}
+	// Every worker this target starts holds as it starts until the test
+	// releases it.
+	startHold := filepath.Join(root, "start-hold")
+	if err := os.WriteFile(startHold, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	target := LeasedRelayTarget(root)
-	target.Spec.Args[1] = fmt.Sprintf(
-		`touch "$MJ_TEST_RECONNECT_READY"; while [ ! -e "$MJ_TEST_RECONNECT_RELEASE" ]; do sleep 0.01; done; %s`,
-		target.Spec.Args[1])
-	ready := filepath.Join(root, "ready")
-	release := filepath.Join(root, "release")
-	target.Spec.Env["MJ_TEST_RECONNECT_READY"] = ready
-	target.Spec.Env["MJ_TEST_RECONNECT_RELEASE"] = release
+	target.Spec.Env[core.StandInRelayStartHold] = startHold
+	ready := startHold + ".reached"
+	release := startHold + ".release"
 	relayClient, peer := relayAckRacePeer(t, relay, nil)
 	connection, err := connectStandaloneInner(ctx, &target, relayClient, nil)
 	if err != nil {

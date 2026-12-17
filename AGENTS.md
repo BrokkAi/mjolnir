@@ -134,6 +134,8 @@ one owner, `PackageVersion` in `go/internal/core/worker_build.go`;
 the tag. The release workflow checks that and generates license
 reports from that tagged commit instead of committing them.
 Do not add a new pre-tag checklist or repeat registry authorization audits.
+A successful `publish-npm.yml` run completes npm publication; do not query
+the registry (`npm view`, dist-tags) afterward.
 
 # Repository Guidelines
 
@@ -396,26 +398,29 @@ drive a built `mj`.
 
 ## macOS and Windows CI
 
-Check-ins run CI on Linux only: `go.yml` (the Go build's formatting, vet,
-cross-compilation and tests under the race detector; it also vets the test
-code for macOS and Windows) when `go/` changes, and `checks.yml` (script
-tests, npm packaging, the web viewer, the reliability smoke and a real
-`scripts/install.sh`) on every check-in.
+Check-ins run CI on Linux and Windows: `go.yml` (the Go build's formatting,
+vet, cross-compilation and tests under the race detector, on Linux; it also
+vets the test code for macOS and Windows) and `go-windows.yml` (the Windows
+lane) when `go/` changes, and `checks.yml` (script tests, npm packaging, the
+web viewer, the reliability smoke and a real `scripts/install.sh`) on every
+check-in. A change to `install.ps1` or its test also starts the Windows lane.
 
-The macOS lane is `go-macos.yml` and the Windows lane `go-windows.yml`. Each is
-one job on a native runner that builds and vets the module, builds and tests
-the dictation helper, and runs the module's tests without the race detector;
-the Windows lane also runs the installer test. They run nightly and on manual
-dispatch of `nightly.yml`, and `release.yml` runs both for the commit it
-releases. After a platform-sensitive change, dispatch `nightly.yml` on master
-to check it before the next night's run; `-f lanes=windows` or `-f lanes=macos`
-runs one lane. A lane can also be dispatched alone
-(`gh workflow run go-windows.yml --ref master`), with `-f isolate=<packages>`
-to run those packages one process per test. A failing nightly lane opens or
-reopens its tracking issue and its next passing run closes it. When both lanes
-pass on a scheduled night and `go.yml` and `checks.yml` are green for the
-newest change on master, the nightly bumps the minor version, tags it and
-dispatches the release.
+Both native lanes build and vet the module, build and test the dictation
+helper, and run the module's tests without the race detector. The Windows lane
+splits the tests into shards and also runs the installer test.
+
+macOS does not run on check-ins. Its lane, `go-macos.yml`, runs nightly and on
+manual dispatch of `nightly.yml`. After a change that can behave differently on
+macOS, dispatch `nightly.yml` on master (`gh workflow run nightly.yml --ref
+master`) to check it before the next night's run; a manual run never releases.
+`release.yml` runs both lanes for the commit it releases. Either lane can be
+dispatched alone (`gh workflow run go-windows.yml --ref master`), with
+`-f isolate=<packages>` to run those packages one process per test.
+
+A failing nightly macOS run opens or reopens its tracking issue and the next
+passing run closes it. When macOS passes on a scheduled night and `go.yml`,
+`go-windows.yml` and `checks.yml` are green for the newest change on master,
+the nightly bumps the minor version, tags it and dispatches the release.
 
 Keep the macOS lane one job: the organisation has a hard cap of five concurrent
 macOS runners across all repositories.
@@ -456,6 +461,9 @@ the corresponding managed-install assets, under
   `_meta.antigravity.eagerMcpServers`.
 - Muse: update `go/internal/harnessinstall/assets/muse/runtime.json`, which the
   managed installer uses to verify the native binary.
+- Copilot CLI: update `CopilotVersion` and
+  `go/internal/harnessinstall/assets/copilot/runtime.json` (digests from the
+  release's assets).
 - dsh-acp: update `DshACPVersion` and the `InstallID` of
   `Pin(HarnessKindDsh)` in `go/internal/core/harness_runtime.go`, then
   regenerate `go/internal/harnessinstall/assets/harnesses/dsh/{package.json,package-lock.json}`

@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -30,23 +31,60 @@ func (g versionGit) Run(root string, command *checkpoint.GitCommand) (checkpoint
 
 // pushTestRepository is push_tests::repository: a temporary directory
 // holding a bare origin.git and its clone, checkout, with one pushed commit
-// on main and origin's HEAD set.
+// on main and origin's HEAD set. It is a copy of pushTestTemplate.
 func pushTestRepository(t *testing.T) string {
 	t.Helper()
+	pushTestTemplate.once.Do(func() {
+		pushTestTemplate.dir, pushTestTemplate.err = pushTestNewRepository()
+	})
+	if pushTestTemplate.err != nil {
+		t.Fatal(pushTestTemplate.err)
+	}
 	temp := core.ShortTempDir(t)
+	// The host's Git template can hold symbolic links; CopyFS copies them as
+	// links.
+	if err := os.CopyFS(temp, os.DirFS(pushTestTemplate.dir)); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(temp, "checkout")
+	testsGit(root, "remote", "set-url", "origin", filepath.Join(temp, "origin.git"))
+	// The copies have new inodes and times, so the index's cached stat data
+	// no longer matches them until Git looks again.
+	testsGit(root, "update-index", "-q", "--refresh")
+	return temp
+}
+
+// pushTestTemplate is the repository every pushTestRepository copies. It is
+// made once per test process, because creating it starts eight Git processes
+// and dominated this package's test time; TestMain removes it.
+var pushTestTemplate struct {
+	once sync.Once
+	dir  string
+	err  error
+}
+
+func pushTestNewRepository() (string, error) {
+	temp, err := os.MkdirTemp("", "mj")
+	if err != nil {
+		return "", err
+	}
 	origin := filepath.Join(temp, "origin.git")
 	root := filepath.Join(temp, "checkout")
 	if err := os.Mkdir(origin, 0o777); err != nil {
-		t.Fatal(err)
+		return "", err
 	}
 	testsGit(origin, "init", "--bare", "-q", "-b", "main")
 	testsGit(temp, "clone", "-q", origin, root)
 	testsGit(root, "config", "user.name", "Review Test")
 	testsGit(root, "config", "user.email", "review@example.test")
-	pushTestCommit(t, root, "base")
+	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("base\n"), 0o666); err != nil {
+		return "", err
+	}
+	testsGit(root, "add", "tracked.txt")
+	testsGit(root, "commit", "-qm", "base")
 	testsGit(root, "push", "-q", "origin", "main")
 	testsGit(root, "remote", "set-head", "origin", "main")
-	return temp
+	return temp, nil
 }
 
 // pushTestCommit is push_tests::commit: it writes text to tracked.txt,

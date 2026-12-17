@@ -57,6 +57,7 @@ import (
 //	/preflight/resume => POST viewer::preflight_resume
 //	/paths/complete => POST viewer::complete_path
 //	/projects/discover => POST viewer::discover_projects
+//	/projects/create => POST createProject
 //	/projects => GET viewer::read_projects, POST viewer::refresh_projects
 //	/git-identity => GET viewer::read_git_identity, POST viewer::save_git_identity
 //	/moves/prepare => POST viewer::prepare_move
@@ -191,6 +192,7 @@ func router(state *serverState) *Router {
 		Route(post, "/preflight/resume", preflightResume).
 		Route(post, "/paths/complete", completePath).
 		Route(post, "/projects/discover", discoverProjects).
+		Route(post, "/projects/create", createProject).
 		Route(get, "/projects", readProjects).
 		Route(post, "/projects", refreshProjects).
 		Route(get, "/git-identity", readGitIdentity).

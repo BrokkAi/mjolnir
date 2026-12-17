@@ -274,9 +274,21 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 				if end || len(batch) >= 16384 || flush {
 					if chunk, ok := utilMCPTakeUTF8Chunk(&batch, end); ok {
 						text := fmt.Sprintf("[mj-util monitor %s: %s]\n%s", taskID, description, chunk)
+						// The retry runs every second until the relay takes
+						// the wake: report a failure when it is new and when
+						// it clears, not on every attempt.
+						failing := ""
 						for {
 							if ctx.Err() != nil {
 								return
+							}
+							s.monitorBeforeOutputMu.Lock()
+							gate := s.monitorBeforeOutput
+							s.monitorBeforeOutput = nil
+							s.monitorBeforeOutputMu.Unlock()
+							if gate != nil {
+								close(gate.reached)
+								<-gate.release
 							}
 							wakeKey := fmt.Sprintf("%s-%s", taskID, utilMCPID())
 							outcome, err := RelayWriteResult(s.relay, func(relay *DurableRelay) (MonitorFinishOutcome, error) {
@@ -286,6 +298,9 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 								return relay.deliverMonitorOutputWake(taskID, wakeKey, text)
 							})
 							if err == nil && outcome == MonitorFinishOutcomeDelivered {
+								if failing != "" {
+									slog.Info("monitor output wake delivered after failures", "task_id", taskID)
+								}
 								_ = s.dispatch.trySend()
 								break
 							}
@@ -293,7 +308,12 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 								return
 							}
 							if err != nil {
-								slog.Error("utility wake delivery failed", "error", err)
+								if reason := monitorWakeFailureReason(err); reason == failing {
+									slog.Debug("monitor output wake still not accepted", "task_id", taskID, "error", err)
+								} else {
+									failing = reason
+									slog.Warn("monitor output wake not accepted; retrying every second", "task_id", taskID, "error", err)
+								}
 							}
 							backoff := time.NewTimer(time.Second)
 							select {
@@ -388,6 +408,12 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 		if !drained {
 			closeReads()
 			tail = nil
+			// The output task writes to the relay. Shutdown waits for this
+			// supervisor before the relay closes, so the task must end first;
+			// it stops at the cancellation it observes.
+			if output != nil {
+				<-output
+			}
 		}
 		if !stopped && ctx.Err() == nil {
 			var exitErr *exec.ExitError
@@ -405,6 +431,9 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 			// Delivered under mailbox backpressure without holding up
 			// monitor_stop, which done has already released.
 			message := fmt.Sprintf("[mj-util monitor %s] %s%s", taskID, status, detail)
+			// Reported as the output wakes are: when a failure is new and
+			// when it clears.
+			failing := ""
 		delivery:
 			for {
 				if s.ctx.Err() != nil || ctx.Err() != nil {
@@ -418,6 +447,9 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 					return relay.finishMonitorWithWake(taskID, message)
 				})
 				if err == nil && outcome == MonitorFinishOutcomeDelivered {
+					if failing != "" {
+						slog.Info("monitor completion wake delivered after failures", "task_id", taskID)
+					}
 					_ = s.dispatch.trySend()
 					break
 				}
@@ -425,7 +457,12 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 					break
 				}
 				if err != nil {
-					slog.Error("monitor completion failed", "error", err)
+					if reason := monitorWakeFailureReason(err); reason == failing {
+						slog.Debug("monitor completion wake still not accepted", "task_id", taskID, "error", err)
+					} else {
+						failing = reason
+						slog.Warn("monitor completion wake not accepted; retrying every second", "task_id", taskID, "error", err)
+					}
 				}
 				backoff := time.NewTimer(time.Second)
 				select {
@@ -468,4 +505,16 @@ func utilMCPMonitorStop(ctx context.Context, s *utilMCPService, id string) (any,
 		return nil, errors.New("monitor already finished")
 	}
 	return jsonvalue.Object{{Key: "task_id", Value: id}, {Key: "stopped", Value: true}}, nil
+}
+
+// monitorWakeFailureReason is what a repeated wake failure is compared by: a
+// refusal's code and message, which unlike its text do not name the
+// attempt's key, or else the error's text. A refusal such as a full mailbox
+// or a quiesced relay clears by itself, so every failure is retried.
+func monitorWakeFailureReason(err error) string {
+	var refused *mailboxEventRefusal
+	if errors.As(err, &refused) {
+		return string(refused.refusal.Code) + ": " + refused.refusal.Message
+	}
+	return err.Error()
 }

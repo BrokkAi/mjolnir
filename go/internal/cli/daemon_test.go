@@ -668,6 +668,40 @@ func TestACorruptDaemonRecordIsAbsentOnlyWithAFreeHostStore(t *testing.T) {
 	}
 }
 
+// Hard-won: 5a400f817b: after a host restart a system process held the dead daemon's PID, and startup waited for it forever.
+func TestARecordedPidTakenBySystemProcessIsNotTheDaemon(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_DAEMON_PID_TAKEN") {
+		return
+	}
+	// A process that lives as long as the host and whose command line this
+	// user cannot read: System, launchd and kthreadd.
+	pid, known := map[string]uint32{"windows": 4, "darwin": 1, "linux": 2}[runtime.GOOS]
+	if command, readable := ProcessCommandLine(pid); !known || !client.ProcessIsAlive(pid) || readable && len(command) > 0 {
+		t.Skipf("PID %d is not an unreadable system process here: %q", pid, command)
+	}
+	listener, metadata := fakeDaemon(t, pid)
+	check(t, listener.Close())
+
+	// The process started before this record, so it may be the daemon exiting.
+	metadata.StartedAt = time.Now().UTC().Format(time.RFC3339)
+	writeMetadata(t, &metadata)
+	existing, err := decideExistingDaemon(context.Background())
+	check(t, err)
+	if _, waits := existing.(existingDaemonUnanswered); !waits {
+		t.Fatalf("a process older than the record: existing = %#v", existing)
+	}
+
+	metadata.StartedAt = "2001-01-01T00:00:00Z"
+	writeMetadata(t, &metadata)
+	existing, err = decideExistingDaemon(context.Background())
+	check(t, err)
+	if _, absent := existing.(existingDaemonAbsent); !absent {
+		t.Fatalf("a process newer than the record: existing = %#v", existing)
+	}
+	// Stopping that daemon must succeed and leave the process alone.
+	check(t, signalHostDaemon(&metadata))
+}
+
 // Hard-won: #1566: startup guessed a legacy identity after abandoning a supported daemon's request.
 func TestStartupPropagatesIdentityFailureInsteadOfGuessingPlacement(t *testing.T) {
 	if rerunInIsolatedChild(t, "MJ_TEST_STARTUP_IDENTITY_FAILURE") {

@@ -37,9 +37,9 @@ export interface ConnectionState {
 }
 
 export interface ConnectionProgress {
-  /** finding: looking for `mj`. daemon: `mj` is starting the daemon, or waiting for one to serve. signing-in: the daemon serves. */
-  step: 'finding' | 'daemon' | 'signing-in';
-  /** The last thing `mj` reported while it waited, if anything. */
+  /** finding: looking for `mj`. updating: `mj` is being brought to this app's release. daemon: `mj` is starting the daemon, or waiting for one to serve. signing-in: the daemon serves. */
+  step: 'finding' | 'updating' | 'daemon' | 'signing-in';
+  /** The last thing `mj` reported during the step, if anything. */
   detail: string | null;
   /** When this attempt began, in milliseconds since the epoch. */
   since: number;

@@ -123,11 +123,12 @@ func (c *ProxyChild) StartKill() error {
 	}
 	if err := c.kill(); err != nil {
 		if errors.Is(err, os.ErrProcessDone) {
-			// The operating system has reaped the child, but done is the one
-			// record of the exit that TryWait and Wait read, and the waiting
-			// goroutine publishes it a few instructions later. Answer from that
-			// record so a caller that asks TryWait next never sees the child
-			// still running.
+			// The child has ended: the operating system has reaped it, or on
+			// Windows it is terminating or terminated and Wait is about to
+			// reap it (killProxyProcess). done is the one record of the exit
+			// that TryWait and Wait read, and the waiting goroutine publishes
+			// it once Wait returns. Answer from that record so a caller that
+			// asks TryWait next never sees the child still running.
 			<-c.done
 			return errExitedProcess
 		}
@@ -301,7 +302,7 @@ func SpawnSessionProxy(ctx context.Context, spec *core.CommandSpec, lease *core.
 		return nil, fmt.Errorf("start session relay proxy for %s: %w", spec.Purpose, err)
 	}
 	child := &ProxyChild{
-		kill:     func() error { return command.Process.Kill() },
+		kill:     func() error { return killProxyProcess(command.Process) },
 		detaches: spec.Detaches,
 		done:     make(chan struct{}),
 	}

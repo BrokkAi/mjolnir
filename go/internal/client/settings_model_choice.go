@@ -92,15 +92,22 @@ func WriteModelSelection(draft *any, rowPath []string, incoming any) (bool, erro
 	}
 	return true, nil
 }
-func ModelSelectionChoices(draft any, rowPath []string) []any {
-	var options any
-	if len(rowPath) == 3 && rowPath[0] == "subagents" {
-		options = settingsPath(draft, "_subagent_options", rowPath[1], rowPath[2])
-	} else if len(rowPath) == 3 && rowPath[0] == "review" {
-		options = settingsPath(draft, "_reviewer_options", rowPath[2])
-	} else if len(rowPath) == 2 {
-		options = settingsPath(draft, "_reviewer_options", "brief_writer")
+
+// modelRowOptions is what discovery offers the model row at rowPath.
+func modelRowOptions(draft any, rowPath []string) any {
+	switch {
+	case len(rowPath) == 3 && rowPath[0] == "subagents":
+		return settingsPath(draft, "_subagent_options", rowPath[1], rowPath[2])
+	case len(rowPath) == 3 && rowPath[0] == "review":
+		return settingsPath(draft, "_reviewer_options", rowPath[2])
+	case len(rowPath) == 2:
+		return settingsPath(draft, "_reviewer_options", "brief_writer")
 	}
+	return nil
+}
+
+func ModelSelectionChoices(draft any, rowPath []string) []any {
+	options := modelRowOptions(draft, rowPath)
 	current := ReadModelSelection(draft, rowPath)
 	choices := []any{}
 	if wiretypes.SettingsEqual(current, "") {
@@ -133,6 +140,25 @@ func FormatModelSelectionLabel(loc l10n.Localizer, value any) string {
 	}
 	return core.FormatHarnessModelLabel(m, h)
 }
+
+// modelSelectionLabel is FormatModelSelectionLabel with the name the harness
+// advertises for the model, when discovery has reported it.
+func modelSelectionLabel(loc l10n.Localizer, value, draft any, rowPath []string) string {
+	harness, model, err := parseModelSelection(value)
+	if err == nil && harness != nil && model != "" {
+		models, _ := settingsArray(settingsGet(modelRowOptions(draft, rowPath), "models"))
+		for _, option := range models {
+			offered := settingsDraftHarness(option)
+			if text, _ := settingsString(settingsGet(option, "value")); text != model || offered == nil || *offered != *harness {
+				continue
+			}
+			name, _ := settingsString(settingsGet(option, "name"))
+			return core.FormatHarnessChoiceLabel(&core.SessionConfigChoice{Value: model, Name: name}, harness)
+		}
+	}
+	return FormatModelSelectionLabel(loc, value)
+}
+
 func ParseStagedModelSelection(draft any, rowPath []string, value any) (any, error) {
 	h, m, err := parseModelSelection(value)
 	if err != nil {

@@ -301,9 +301,9 @@ func (w *NewWizard) textInputFocused() bool {
 		case WizardStepTarget:
 			return id == WizardControlResourceCpu || id == WizardControlResourceMemory
 		case WizardStepProjectDirectory:
-			return id == WizardControlProjectDirectory
+			return id == WizardControlProjectDirectory || id == WizardControlNewRepositoryName
 		case WizardStepNewBundle:
-			return id == WizardControlNewBundleSource && !w.bundleCreationInFlight
+			return (id == WizardControlNewBundleSource || id == WizardControlNewRepositoryName) && !w.bundleCreationInFlight
 		case WizardStepMounts:
 			return id == WizardControlMountSource || id == WizardControlMountDestination
 		default:

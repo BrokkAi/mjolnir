@@ -514,21 +514,9 @@ type DashboardActionResumeSession struct {
 // stop/resume operation. The workspace is intentionally absent: it is fixed
 // by the session record and never offered as a move selector.
 type DashboardActionMoveSession struct {
-	// Subagents is the delegation policy for the destination; nil keeps the
-	// session's.
-	Subagents     *core.SubagentPolicy
-	Oracle        *bool
-	OracleChoice  *core.SubagentChoice
-	Consent       core.SuspendConsent
-	SkipKeepPaths []string
-	SessionID     string
-	ProfileID     string
+	core.MoveSelection
 	// ExpectedProvider pins an automatic provider choice for preparation and confirmation.
-	ExpectedProvider        core.QuotaProvider
-	TargetTemplateID        string
-	AdditionalMounts        []core.AdditionalMount
-	ResourceAllocation      core.SessionResourceAllocation
-	ClearResourceAllocation bool
+	ExpectedProvider core.QuotaProvider
 	// PreparationRequestID set requests asynchronous preparation; nil
 	// executes the preparation retained by the wizard.
 	PreparationRequestID *uint64
@@ -578,6 +566,11 @@ type DashboardActionReplaceResumeRepositoryOrigin struct {
 type DashboardActionCancelOperation struct {
 	SessionID string
 	Kind      SessionOperationKind
+}
+
+// DashboardActionCreateProject creates a GitHub repository for the draft.
+type DashboardActionCreateProject struct {
+	Request core.CreateProjectRequest
 }
 
 type DashboardActionCreateBundle struct {
@@ -975,6 +968,7 @@ func (DashboardActionConfirmRawConversion) isDashboardAction()           {}
 func (DashboardActionReplaceResumeRepositoryOrigin) isDashboardAction()  {}
 func (DashboardActionCancelOperation) isDashboardAction()                {}
 func (DashboardActionCreateBundle) isDashboardAction()                   {}
+func (DashboardActionCreateProject) isDashboardAction()                  {}
 func (DashboardActionRemoveBundle) isDashboardAction()                   {}
 func (DashboardActionResolveSuspendBlockers) isDashboardAction()         {}
 func (DashboardActionPromptSession) isDashboardAction()                  {}

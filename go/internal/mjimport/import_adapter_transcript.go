@@ -22,7 +22,7 @@ import (
 // importAdapter is the shared parser that reads a harness's native
 // sessions. home, when given, is the profile home the Antigravity CLI and
 // DSH adapters read; without it they read their default stores. nil for a
-// harness whose native sessions are not imported (MiniMax Code).
+// harness whose native sessions are not imported (MiniMax Code, Copilot CLI).
 func importAdapter(harness core.HarnessKind, home *string) nativeparser.Adapter {
 	switch harness {
 	case core.HarnessKindClaude:
@@ -51,7 +51,7 @@ func importAdapter(harness core.HarnessKind, home *string) nativeparser.Adapter 
 			panic("OpenCode parser missing")
 		}
 		return adapter
-	case core.HarnessKindMcode:
+	case core.HarnessKindMcode, core.HarnessKindCopilot:
 		return nil
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(harness)))

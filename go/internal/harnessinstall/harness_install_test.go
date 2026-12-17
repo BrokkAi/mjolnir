@@ -87,6 +87,16 @@ func TestMain(m *testing.M) {
 			if err := os.WriteFile(filepath.Join(pkg, "dist", "index.js"), []byte("fake bridge"), 0666); err != nil {
 				panic(err)
 			}
+			dsh := filepath.Join("node_modules", "@brokkai", "dsh-acp")
+			if err := os.MkdirAll(filepath.Join(dsh, "bin"), 0777); err != nil {
+				panic(err)
+			}
+			if err := os.WriteFile(filepath.Join(dsh, "package.json"), []byte(`{"bin":{"dsh-acp":"bin/dsh-acp.cjs"}}`), 0666); err != nil {
+				panic(err)
+			}
+			if err := os.WriteFile(filepath.Join(dsh, "bin", "dsh-acp.cjs"), []byte("#!/usr/bin/env node\n"), 0666); err != nil {
+				panic(err)
+			}
 			provider := windowsManagedProvider(".", core.HarnessKindCodex)
 			if err := os.MkdirAll(filepath.Dir(provider), 0777); err != nil {
 				panic(err)
@@ -911,11 +921,11 @@ func TestChecksumFailureRemovesTheDownloadedArtifact(t *testing.T) {
 func TestAmbientNativeLaunchesUseTargetToolsAndKeepCustomCommands(t *testing.T) {
 	skipHarnessInstallOnWindows(t)
 	tools := t.TempDir()
-	for _, command := range []string{"kimi", "grok", "opencode", "muse"} {
+	for _, command := range []string{"kimi", "grok", "opencode", "muse", "copilot"} {
 		core.InstallFakeCommand(tools, command, "#!/bin/sh\nexit 0\n")
 	}
 	environment := map[string]string{"PATH": tools}
-	for _, harness := range []core.HarnessKind{core.HarnessKindKimi, core.HarnessKindGrok, core.HarnessKindOpenCode, core.HarnessKindMuseNative} {
+	for _, harness := range []core.HarnessKind{core.HarnessKindKimi, core.HarnessKindGrok, core.HarnessKindOpenCode, core.HarnessKindMuseNative, core.HarnessKindCopilot} {
 		if ok, err := targetNativeHarnessIsAvailable(harness, environment); err != nil || !ok {
 			t.Fatalf("%s should reuse its target-provided executable: %v", harness.DisplayName(), err)
 		}

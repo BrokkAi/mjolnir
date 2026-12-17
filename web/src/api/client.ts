@@ -21,6 +21,8 @@ import type {
   ControllerAction,
   CreateBundleRequest,
   CreateBundleResponse,
+  CreatedProject,
+  CreateProjectRequest,
   GitIdentity,
   GuardianStatsResponse,
   HistoryPage,
@@ -494,12 +496,16 @@ export async function putOperatorAway(away: boolean, options?: ActionOptions): P
 }
 
 /**
- * `POST /api/v1/actions`. Accepted actions answer `202` with an empty body;
+ * `POST /api/v1/actions`. New can return a launch notice with its `202`;
  * `set-container-settings` may answer a `ContainerUpgradePreview` instead.
  */
 export function dispatchAction(action: ControllerAction, options?: ActionOptions): Promise<ActionResult> {
   return send('/api/v1/actions', { method: 'POST', json: action, headers: options?.headers, signal: options?.signal, retryOnUpgrade: options?.retryOnUpgrade }, async (response): Promise<ActionResult> => {
     if (!response.ok) throw await failure(response);
+    if (action.action === 'new' && response.status === 202) {
+      const body = await response.text();
+      return body ? { accepted: true, notice: JSON.parse(body).notice } : { accepted: true };
+    }
     if (response.status === 202 || response.status === 204) {
       await drain(response);
       return { accepted: true };
@@ -538,6 +544,9 @@ export const refreshProjects = (retry = false) =>
 
 export const discoverProjects = (request: ProjectDiscoveryRequest, signal?: AbortSignal) =>
   apiFetch<ProjectDiscovery>('/api/v1/projects/discover', { method: 'POST', json: request, signal });
+
+export const createProject = (request: CreateProjectRequest) =>
+  apiFetch<CreatedProject>('/api/v1/projects/create', { method: 'POST', json: request });
 
 export const completePath = (request: CompletePathRequest, signal?: AbortSignal) =>
   apiFetch<PathCompletion>('/api/v1/paths/complete', { method: 'POST', json: request, signal });
@@ -583,6 +592,10 @@ export const suspendPreflight = (
 
 export const searchWiki = (q?: string, limit?: number, signal?: AbortSignal) =>
   apiFetch<WikiSearchPage>('/api/v1/wiki/search', { query: { q, limit, archive_error: true }, signal });
+
+/** The startup archive import's status. Asking for it never starts a scan. */
+export const getWikiArchiveStatus = (signal?: AbortSignal) =>
+  apiFetch<WikiSyncStatus>('/api/v1/wiki/sync', { method: 'POST', signal });
 
 export const startWikiSync = () => apiFetch<WikiSyncStatus>('/api/v1/wiki/sync', { method: 'POST', query: { native: true } });
 

@@ -64,6 +64,11 @@ func TokenUsageFromACP(harness HarnessKind, usage acp.Usage) TokenUsage {
 		scope = UsageScopeUnspecified
 	case harness == HarnessKindClaude:
 		scope = UsageScopeTurn
+	// Copilot CLI reports the turn's model calls summed on the prompt
+	// response, as ACP defines the field (mgasca's 1.0.105 probe: a turn of
+	// two tool calls reported both requests' tokens).
+	case harness == HarnessKindCopilot:
+		scope = UsageScopeTurn
 	default:
 		scope = UsageScopeUnspecified
 	}

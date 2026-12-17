@@ -18,14 +18,16 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
-// ProjectTab is the project picker's source: recent projects, GitHub, or a
-// URL or path. The zero value is Recent.
+// ProjectTab is the project picker's source: recent projects, GitHub, a URL or
+// path, or a new repository. The zero value is Recent.
 type ProjectTab int
 
 const (
 	ProjectTabRecent ProjectTab = iota
 	ProjectTabGithub
 	ProjectTabUrl
+	// ProjectTabNew creates a GitHub repository.
+	ProjectTabNew
 )
 
 // ProjectPicker is the new-session wizard's project discovery state.
@@ -128,6 +130,9 @@ func (p *ProjectPicker) load(request core.ProjectDiscoveryRequest) {
 
 func (w *NewWizard) projectCanUse() bool {
 	picker := w.projectPicker
+	if picker.tab == ProjectTabNew {
+		return strings.TrimSpace(w.newRepository.name.Value()) != ""
+	}
 	return picker.githubQueryNeedsSearch() ||
 		len(w.newBundleRepositories) > 0 ||
 		(picker.tab == ProjectTabUrl && strings.TrimSpace(w.newBundleSource.Value()) != "") ||
@@ -159,6 +164,8 @@ func (w *NewWizard) chooseProjectTab(dashboard *DashboardState, tab ProjectTab) 
 	case ProjectTabGithub:
 		picker.load(core.ProjectDiscoveryRequestGithub{Query: strings.TrimSpace(picker.query.Value())})
 	case ProjectTabUrl:
+	case ProjectTabNew:
+		w.newRepository.exists = false
 	}
 	if tab == ProjectTabGithub {
 		picker.focusResults = false
@@ -167,6 +174,8 @@ func (w *NewWizard) chooseProjectTab(dashboard *DashboardState, tab ProjectTab) 
 	switch {
 	case tab == ProjectTabUrl:
 		initial = WizardControlNewBundleSource
+	case tab == ProjectTabNew:
+		initial = WizardControlNewRepositoryName
 	case tab == ProjectTabGithub:
 		initial = WizardControlProjectQuery
 	case len(picker.entries) > 0:
@@ -187,23 +196,33 @@ func (w *NewWizard) declareProjectControls(form *chat.Dialog[WizardControl]) {
 	for _, id := range []WizardControl{WizardControlProjectRecent, WizardControlProjectGithub, WizardControlProjectUrl} {
 		form.DeclareWithEnabled(id, chat.ControlKindButton{}, ready)
 	}
+	// Creating finishes with the one new repository, so it is not offered
+	// while several are being collected.
+	form.DeclareWithEnabled(WizardControlProjectNew, chat.ControlKindButton{}, ready && !picker.multiple)
+	if picker.tab == ProjectTabNew {
+		w.newRepository.declare(form, ready)
+	}
 	if picker.tab == ProjectTabGithub {
 		form.DeclareWithEnabled(WizardControlProjectQuery, chat.ControlKindTextField{}, ready)
 		form.DeclareWithEnabled(WizardControlProjectSearch, chat.ControlKindButton{}, ready)
 	}
-	if picker.error != nil || picker.creationError != nil {
+	if picker.tab != ProjectTabNew && (picker.error != nil || picker.creationError != nil) {
 		form.DeclareWithEnabled(WizardControlProjectRetry, chat.ControlKindButton{}, ready)
 	}
-	if picker.tab == ProjectTabUrl {
+	switch picker.tab {
+	case ProjectTabNew:
+	case ProjectTabUrl:
 		form.DeclareWithEnabled(WizardControlNewBundleSource, w.newBundleSource.ControlKind(), ready)
-	} else {
+	case ProjectTabRecent, ProjectTabGithub:
 		form.DeclareWithEnabled(
 			WizardControlProjectResults,
 			chat.ControlKindChoiceList{Len: len(picker.entries), Selected: picker.selected},
 			ready && !picker.loading && len(picker.entries) > 0,
 		)
 	}
-	form.DeclareWithEnabled(WizardControlProjectMultiple, chat.ControlKindCheckbox{}, ready)
+	if picker.tab != ProjectTabNew {
+		form.DeclareWithEnabled(WizardControlProjectMultiple, chat.ControlKindCheckbox{}, ready)
+	}
 	if picker.multiple {
 		form.DeclareWithEnabled(
 			WizardControlNewBundleRepositories,
@@ -337,6 +356,8 @@ func (d *DashboardState) activateProjectControl(wizard *NewWizard, id WizardCont
 		wizard.chooseProjectTab(d, ProjectTabGithub)
 	case WizardControlProjectUrl:
 		wizard.chooseProjectTab(d, ProjectTabUrl)
+	case WizardControlProjectNew:
+		wizard.chooseProjectTab(d, ProjectTabNew)
 	case WizardControlProjectQuery, WizardControlProjectSearch:
 		picker.load(core.ProjectDiscoveryRequestGithub{Query: strings.TrimSpace(picker.query.Value())})
 		wizard.form.Focus(WizardControlProjectResults)
@@ -361,6 +382,9 @@ func (d *DashboardState) activateProjectControl(wizard *NewWizard, id WizardCont
 			picker.error = nil
 		}
 	case WizardControlProjectResults, WizardControlNext:
+		if picker.tab == ProjectTabNew {
+			return d.submitNewRepository(wizard, false)
+		}
 		if id == WizardControlNext && len(wizard.newBundleRepositories) > 0 {
 			return d.submitNewBundle(wizard)
 		}
@@ -401,6 +425,8 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 		descriptionText = l10n.T("Pick up a recent project, or find another on GitHub or by URL or path.")
 	case ProjectTabGithub:
 		descriptionText = l10n.T("Your GitHub repositories. Search by name or owner/repository.")
+	case ProjectTabNew:
+		descriptionText = l10n.T("Creates a GitHub repository with a README and uses it. Write owner/name for an organization.")
 	default:
 		descriptionText = l10n.T("Git URL, GitHub owner/repo, or local path. HTTP credentials are removed.")
 	}
@@ -413,6 +439,8 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 		listRow = inputRow + 4
 	case ProjectTabUrl:
 		listRow = inputRow + 2
+	case ProjectTabNew:
+		listRow = inputRow + newRepositoryRows + 1
 	}
 	errorText := picker.creationError
 	if errorText == nil {
@@ -424,7 +452,7 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 		messageLines = []chat.Line{chat.RawLine(l10n.T("Loading projects…"))}
 	case errorText != nil:
 		messageLines = []chat.Line{chat.RawLine(*errorText)}
-	case len(picker.entries) == 0 && picker.tab != ProjectTabUrl:
+	case len(picker.entries) == 0 && picker.tab != ProjectTabUrl && picker.tab != ProjectTabNew:
 		empty := l10n.T("No projects found.")
 		switch picker.tab {
 		case ProjectTabRecent:
@@ -440,7 +468,7 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 	switch {
 	case len(message) > 0:
 		listHeight = len(message)
-	case picker.tab == ProjectTabUrl:
+	case picker.tab == ProjectTabUrl || picker.tab == ProjectTabNew:
 		listHeight = 0
 	default:
 		listHeight = min(max(len(picker.entries), 1), 5)
@@ -475,14 +503,21 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 	if picker.multiple {
 		height = repoActionsRow + 1
 	}
+	if picker.tab == ProjectTabNew {
+		height = multipleRow
+	}
 	var focusedRow *int
 	if focused, ok := form.Focused(); ok {
 		row := -1
 		switch focused {
-		case WizardControlProjectRecent, WizardControlProjectGithub, WizardControlProjectUrl:
+		case WizardControlProjectRecent, WizardControlProjectGithub, WizardControlProjectUrl, WizardControlProjectNew:
 			row = 0
-		case WizardControlProjectQuery, WizardControlNewBundleSource:
+		case WizardControlProjectQuery, WizardControlNewBundleSource, WizardControlNewRepositoryName:
 			row = inputRow
+		case WizardControlNewRepositoryPublic:
+			row = inputRow + newRepositoryRows - 1
+		case WizardControlNewRepositoryUseExisting:
+			row = retryRow
 		case WizardControlProjectSearch:
 			row = inputRow + 2
 		case WizardControlProjectResults:
@@ -515,6 +550,7 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 		{WizardControlProjectRecent, l10n.Tc("project source", "Recent"), ProjectTabRecent},
 		{WizardControlProjectGithub, "GitHub", ProjectTabGithub},
 		{WizardControlProjectUrl, l10n.T("URL or Path"), ProjectTabUrl},
+		{WizardControlProjectNew, l10n.Tc("project source", "New"), ProjectTabNew},
 	}
 	var actions []chat.ButtonSpec[WizardControl]
 	for _, tab := range tabs {
@@ -526,7 +562,7 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 			}
 			label = marker + label
 		}
-		actions = append(actions, chat.ButtonSpec[WizardControl]{ID: tab.id, Label: label, Enabled: ready})
+		actions = append(actions, chat.ButtonSpec[WizardControl]{ID: tab.id, Label: label, Enabled: ready && (tab.tab != ProjectTabNew || !picker.multiple)})
 	}
 	form.RenderActions(frame, row(0), actions)
 	// Render wrapped text one row at a time so partial viewport clipping
@@ -542,6 +578,8 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 		})
 	case ProjectTabUrl:
 		chat.PathFieldRenderWithin(frame, layout.Body, row(inputRow), &wizard.newBundleSource, &form.Form, WizardControlNewBundleSource)
+	case ProjectTabNew:
+		wizard.newRepository.render(frame, layout.Body, row, inputRow, form, ready)
 	case ProjectTabRecent:
 	}
 	listArea := viewport.Row(listRow, listHeight)
@@ -549,7 +587,7 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 		for index, line := range message {
 			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(line)), row(listRow+index))
 		}
-	} else if picker.tab != ProjectTabUrl {
+	} else if picker.tab == ProjectTabRecent || picker.tab == ProjectTabGithub {
 		rows := make([]chat.Line, 0, len(picker.entries))
 		for _, entry := range picker.entries {
 			marker := " "
@@ -572,7 +610,11 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 		}
 		chat.ChoiceListRender(frame, listArea, rows, picker.selected, &form.Form, WizardControlProjectResults)
 	}
-	if errorText != nil {
+	if picker.tab == ProjectTabNew {
+		if wizard.newRepository.exists {
+			form.RenderActions(frame, row(retryRow), useExistingRepositoryAction(ready))
+		}
+	} else if errorText != nil {
 		form.RenderActions(frame, row(retryRow), []chat.ButtonSpec[WizardControl]{
 			{ID: WizardControlProjectRetry, Label: l10n.T("Retry"), Enabled: ready},
 		})
@@ -580,7 +622,9 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 	for index, line := range status {
 		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(line)), row(statusRow+index))
 	}
-	chat.CheckboxRender(frame, row(multipleRow), l10n.T("Use several repositories together"), picker.multiple, ready, &form.Form, WizardControlProjectMultiple)
+	if picker.tab != ProjectTabNew {
+		chat.CheckboxRender(frame, row(multipleRow), l10n.T("Use several repositories together"), picker.multiple, ready, &form.Form, WizardControlProjectMultiple)
+	}
 	if picker.multiple {
 		// Both roles take the wider one's width, so the sources line up.
 		mainRole, alsoRole := l10n.Tc("repository role", "Main"), l10n.Tc("repository role", "Also")
@@ -609,6 +653,8 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 	switch {
 	case wizard.bundleCreationInFlight:
 		useLabel = l10n.T("Preparing…")
+	case picker.tab == ProjectTabNew:
+		useLabel = l10n.T("Create project")
 	case picker.multiple && len(wizard.newBundleRepositories) > 0:
 		count := len(wizard.newBundleRepositories)
 		useLabel = l10n.Count(count, "Use %d repository", "Use %d repositories", count)

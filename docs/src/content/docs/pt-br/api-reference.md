@@ -83,8 +83,8 @@ Uma falha é um objeto JSON com uma frase em `error`:
 
 Algumas recusas também trazem um `code` que indica o motivo, para que um
 cliente possa acrescentar uma orientação adequada à própria interface. A frase
-não menciona nenhuma interface. Hoje, o único código é
-`subagent_choice_unavailable`: uma nova sessão pediu um modelo ou um esforço de
+não menciona nenhuma interface. Por exemplo,
+`subagent_choice_unavailable` significa que uma nova sessão pediu um modelo ou um esforço de
 subagente global por tipo de tarefa que nenhum perfil ativado oferece.
 
 | Status | Significado |
@@ -1683,6 +1683,7 @@ Todos os caminhos abaixo são relativos a `/api/v1`. Estas rotas aceitam a auten
 | `GET /sessions/{id}/git-status` | Retorna o status Git da sessão. |
 | `DELETE /sessions/{id}/container-upgrade` | Cancela um upgrade de contêiner em andamento. |
 | `POST /checkpoints/purge-untracked` | O JSON seleciona exatamente um entre `session_id` ou `all`; `dry_run` mostra uma prévia. Retorna o relatório de limpeza. |
+| `POST /projects/create` | O JSON `{"repository":"owner/name","public":false}` cria um repositório no GitHub (privado por padrão) com o login do `gh` do computador do daemon e o salva como projeto; um simples `name` usa a conta desse login. Com `target_id` e `directory`, informados juntos para um destino bare, o repositório é clonado nessa pasta em vez disso. Retorna `repository`, `project` e `directory`; aquele dos dois últimos que não se aplica é null. Um 409 com o código `github_repository_exists` significa que o repositório já está no GitHub; repita a requisição com `use_existing` como `true` para continuar com ele. Consulte [espaços de trabalho e bundles](/pt-br/workspaces-bundles/). |
 | `PATCH /workspaces/{id}` | O JSON `{"name":"new name"}` renomeia o espaço de trabalho; retorna 204. |
 | `POST /workspaces/{id}/touch` | Marca o espaço de trabalho como usado recentemente; retorna 204. |
 | `POST /workspaces/{id}/close` | Suspende as sessões que fazem parte dele e fecha o espaço de trabalho, retornando 204 quando o fechamento termina (ou um erro se a suspensão de alguma sessão falhar). |

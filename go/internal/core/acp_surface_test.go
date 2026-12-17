@@ -135,21 +135,26 @@ func TestPlanExitSelectsEachHarnessOwnNormalMode(t *testing.T) {
 	for _, row := range []struct {
 		harness HarnessKind
 		normal  string
+		plan    string
 	}{
-		{HarnessKindOpenCode, "build"},
-		{HarnessKindDsh, "agent"},
+		{HarnessKindOpenCode, "build", "plan"},
+		{HarnessKindDsh, "agent", "plan"},
+		// Copilot CLI 1.0.128 names its modes by URL and also offers
+		// Autopilot, which Plan exit must never select.
+		{HarnessKindCopilot, CopilotAgentMode, CopilotPlanMode},
 	} {
 		var surface AcpSessionSurface
 		surface.SetHarnessKind(row.harness)
 		surface.SetConfigOptions([]schema.SessionConfigOption{surfaceSelect("mode", "Mode", row.normal,
 			surfaceChoice(row.normal, "Normal"),
-			surfaceChoice("plan", "Plan"),
+			surfaceChoice(row.plan, "Plan"),
+			surfaceChoice("https://agentclientprotocol.com/protocol/session-modes#autopilot", "Autopilot"),
 		)})
 
 		for _, step := range []struct {
 			active bool
 			value  string
-		}{{true, "plan"}, {false, row.normal}} {
+		}{{true, row.plan}, {false, row.normal}} {
 			control, failure := surface.PlanControl(step.active)
 			want := PlanControlSetConfig{Key: "mode", Value: step.value}
 			if failure != nil || control != want {

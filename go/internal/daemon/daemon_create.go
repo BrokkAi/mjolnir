@@ -57,7 +57,7 @@ type primarySelection struct {
 // without invoking catalog discovery. Inner creation still validates the
 // requested policy (including pinned overrides) and reports any downgrade.
 func copiedDrawPolicy(config *core.Config, requested *core.SubagentPolicy) *core.SubagentPolicy {
-	if requested != nil && requested.UsesMjolnir() && len(config.Subagents.EffectiveChoices(*requested, core.SubagentTaskTypeStraightforward)) == 0 {
+	if requested.WorkersEnabled() && len(config.Subagents.EffectiveChoices(*requested, core.SubagentTaskTypeStraightforward)) == 0 {
 		return &core.SubagentPolicy{Mode: core.SubagentPolicyNative}
 	}
 	return requested
@@ -143,7 +143,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			if !config.Subagents.PrimaryConfigured() {
 				return client.RegisteredSession{}, errors.New("Auto (Primary) requires at least one entry in [[subagents.primary]]")
 			}
-			selected, err := server.ResolvePrimarySessionSelection(ctx, backend, nil, config.Subagents.PrimaryChoices())
+			selected, err := server.ResolvePrimarySessionSelection(ctx, backend, nil, config.Subagents.PrimaryChoices(), request.Subagents)
 			if err != nil {
 				return client.RegisteredSession{}, errors.New(apiFailureMessage(err))
 			}
@@ -155,7 +155,8 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 	if primary != nil {
 		expectedHarness = core.CloneHarness(&primary.selected.SelectedHarness)
 	}
-	registered, _, warning, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, request.ProviderOfProfile != nil, expectedHarness)
+	allowFallback := request.ProviderOfProfile != nil || (primary != nil && primary.selected.DelegationFallback)
+	registered, _, warning, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, allowFallback, expectedHarness)
 	if err != nil {
 		return client.RegisteredSession{}, err
 	}
@@ -788,8 +789,8 @@ func (r *RuntimeState) startReviewerChild(ctx context.Context, child string) err
 	return err
 }
 
-func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], expectedHarness *core.HarnessKind) (client.RegisteredSession, *string, *string, error) {
-	return r.startCreateSessionInner(ctx, request, control, publication, createDefaultsInteractive, false, expectedHarness)
+func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], expectedHarness *core.HarnessKind, allowFallback bool) (client.RegisteredSession, *string, *string, error) {
+	return r.startCreateSessionInner(ctx, request, control, publication, createDefaultsInteractive, allowFallback, expectedHarness)
 }
 
 // What the registration step read before the session exists: the
@@ -879,6 +880,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	}
 	validation := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &config, request.ProfileID, &policy, request.OracleChoice)
 	validationTiming.End()
+	downgraded := false
 	var delegationNotice *string
 	if validation != nil {
 		refusal, refused := core.RefusalOf(validation)
@@ -886,6 +888,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		if (explicitPolicy && !downgradeDelegation) || !policy.UsesMjolnir() || !refused || !coded || code != core.ChoiceUnavailableCode {
 			return client.RegisteredSession{}, nil, nil, validation
 		}
+		downgraded = true
 		policy = core.SubagentPolicyDefaultFor(kind)
 		mode := "none"
 		if policy.IsNative() {
@@ -895,7 +898,12 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		if !kind.SupportsDelegationTools() {
 			notice = l10n.F("Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.", request.ProfileID, kind.DisplayName(), mode)
 		}
-		delegationNotice = &notice
+		// Where nobody set up Mjolnir delegation or asked for it, the
+		// harness's own mode is the ordinary default, and a notice would
+		// read as a failure.
+		if explicitPolicy || remembered != nil || request.OracleChoice != nil || config.Subagents.AnyRoleConfigured() {
+			delegationNotice = &notice
+		}
 	}
 	if request.ResourceAllocation != nil {
 		if err := validateMinimumContainerAllocation(request.ResourceAllocation); err != nil {
@@ -964,7 +972,7 @@ prepareDestination:
 	switch {
 	// A copied launch carries its source's policy (possibly downgraded for
 	// the drawn profile), which is nobody's choice for this provider.
-	case delegationNotice != nil || (remembered != nil && !reflect.DeepEqual(*remembered, policy)):
+	case downgraded || (remembered != nil && !reflect.DeepEqual(*remembered, policy)):
 		subagentPreference = store.SubagentPreferenceWriteSkip
 	case explicitPolicy:
 		subagentPreference = store.SubagentPreferenceWriteReplace

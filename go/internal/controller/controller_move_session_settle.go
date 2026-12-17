@@ -644,7 +644,7 @@ func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion 
 		return false, nil, "", err
 	}
 	useCapturedQueue := false
-	if operation != nil && operation.QueueAdmissionStarted && !operation.QueueAdmissionFinished {
+	if operation != nil && operation.QueueAdmissionIncomplete() {
 		if !core.MoveSelectionEqual(&operation.Selection, selection) {
 			return false, nil, "", errors.New("queue admission is incomplete on the live destination; retry that move before selecting another destination")
 		}

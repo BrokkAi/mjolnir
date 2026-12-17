@@ -105,10 +105,11 @@ Doctor checks configuration compatibility, harness authentication, worker binari
 
 ```text
 mj update
+mj update --to <version>
 mj update --json
 ```
 
-Installs the latest release of the channel this `mj` was installed from, without asking: the same upgrade the startup check offers. It restarts nothing; the next `mj` command that connects replaces the running daemon. `--json` prints one JSON object that says what happened. See [Keeping Mjolnir current](/install/#keeping-mjolnir-current).
+Installs the latest release of the channel this `mj` was installed from, without asking: the same upgrade the startup check offers. It restarts nothing; the next `mj` command that connects replaces the running daemon. `--to` installs that release instead of the latest, and changes nothing when this `mj` is already that release or a later one. `--json` prints one JSON object that says what happened. See [Keeping Mjolnir current](/install/#keeping-mjolnir-current).
 
 ## Authenticate a profile
 
@@ -452,7 +453,9 @@ mj new --workspace eval --bundle product --target builder \
 - `mj new --subagents native|mjolnir|none` selects delegation. When omitted,
   Mjolnir is the default. If Mjolnir delegation is unconfigured or unavailable,
   the session uses `native` on harnesses with native delegation and `none` on
-  Antigravity, with a notice on stderr. An explicit `--subagents mjolnir`
+  Antigravity. A notice on stderr reports the fallback when a sub-agent or
+  oracle model is configured or Mjolnir was chosen; with nothing set up, the
+  fallback is the ordinary default. An explicit `--subagents mjolnir`
   or `--orchestrators` requires Mjolnir delegation to be available.
   A named Antigravity profile refuses an explicit `native` choice.
   Every profile accepts `none`, which turns off delegation. Both `none` and

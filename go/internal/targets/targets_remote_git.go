@@ -36,6 +36,7 @@ func (e *RemoteGitExecutor) remote(command *core.CommandSpec) core.CommandSpec {
 	arguments = append(arguments, command.Program)
 	arguments = append(arguments, command.Args...)
 	remote := core.SSHCommand(core.SshTrafficClassControl, &e.SSH, arguments).WithPurpose(command.Purpose)
+	remote.SensitiveOutput = command.SensitiveOutput
 	if command.IsShutdownOnly() {
 		return remote.ShutdownOnly()
 	}

@@ -78,8 +78,8 @@ A failure is a JSON object with an `error` sentence:
 ```
 
 Some refusals also carry a `code` that names the reason, so a client can add
-advice that fits its own interface. The sentence names no interface. Today the
-only code is `subagent_choice_unavailable`: a new session asked for a
+advice that fits its own interface. The sentence names no interface. For
+example, `subagent_choice_unavailable` means that a new session asked for a
 global task-type sub-agent model or effort that no enabled profile offers.
 
 | Status | Meaning |
@@ -494,7 +494,8 @@ or `none` to turn off delegation, including `ask_oracle`. When omitted,
 Mjolnir is the default. If it is
 unconfigured or unavailable, the session uses `native` where supported and
 `none` on Antigravity. The response includes a `notice` describing the
-fallback. A named Antigravity profile refuses an explicit `native` choice. An explicit Mjolnir policy, including one with `"orchestrators": true`, requires Mjolnir
+fallback when a sub-agent or oracle model is configured or Mjolnir was chosen;
+with nothing set up, the fallback is the ordinary default. A named Antigravity profile refuses an explicit `native` choice. An explicit Mjolnir policy, including one with `"orchestrators": true`, requires Mjolnir
 delegation to be available. Mjolnir delegation supports Claude, Codex, DSH,
 OpenCode, and Antigravity parents and requires a straightforward choice, either
 global or a session override. A subtle choice is optional.
@@ -1555,6 +1556,7 @@ All paths below are relative to `/api/v1`. These routes accept the API authentic
 | `GET /sessions/{id}/git-status` | Returns the session's Git status. |
 | `DELETE /sessions/{id}/container-upgrade` | Cancels an in-progress container upgrade. |
 | `POST /checkpoints/purge-untracked` | JSON selects exactly one of `session_id` or `all`; `dry_run` previews. Returns the purge report. |
+| `POST /projects/create` | JSON `{"repository":"owner/name","public":false}` creates a GitHub repository (private by default) with the daemon computer's `gh` login and saves it as a project; a bare `name` uses that login's account. With `target_id` and `directory`, given together for a bare target, it is cloned into that folder instead. Returns `repository`, `project`, and `directory`; whichever of the last two does not apply is null. A 409 with code `github_repository_exists` means the repository is already on GitHub; repeat the request with `use_existing` set to `true` to continue with it. See [workspaces and bundles](/workspaces-bundles/). |
 | `PATCH /workspaces/{id}` | JSON `{"name":"new name"}` renames the workspace; returns 204. |
 | `POST /workspaces/{id}/touch` | Marks the workspace recently used; returns 204. |
 | `POST /workspaces/{id}/close` | Suspends member sessions and closes the workspace, returning 204 once closure finishes (or an error if member suspension fails). |

@@ -79,6 +79,8 @@ func runtimeManifest(kind string) (any, error) {
 		text, version, field = opencodeRuntimeJSON, core.OpencodeVersion, "version"
 	case "antigravity":
 		text, version, field = antigravityRuntimeJSON, core.AntigravityVersion, "version"
+	case "copilot":
+		text, version, field = copilotRuntimeJSON, core.CopilotVersion, "version"
 	default:
 		return nil, fmt.Errorf("unknown runtime manifest %s", kind)
 	}
@@ -163,7 +165,7 @@ func runtimeArtifactFromMetadata(kind string, metadata any, key string) (Runtime
 	var target string
 	var err error
 	switch kind {
-	case "kimi":
+	case "kimi", "copilot":
 		target, err = field("filename")
 	case "muse":
 		target, err = field("muse_target")
@@ -182,7 +184,7 @@ func runtimeArtifactFromMetadata(kind string, metadata any, key string) (Runtime
 			extension = "zip"
 		}
 		filename = fmt.Sprintf("node-v%s-%s.%s", core.NodeVersion, target, extension)
-	case "kimi":
+	case "kimi", "copilot":
 		filename = target
 	case "grok":
 		filename = fmt.Sprintf("grok-%s-%s.zst", core.GrokVersion, target)
@@ -207,6 +209,8 @@ func runtimeArtifactFromMetadata(kind string, metadata any, key string) (Runtime
 		url = fmt.Sprintf("%s/%s/%s", KimiPrimaryBase, core.KimiVersion, filename)
 	case "grok":
 		url = fmt.Sprintf("https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-%s-%s.zst", core.GrokVersion, target)
+	case "copilot":
+		url = fmt.Sprintf("https://github.com/github/copilot-cli/releases/download/v%s/%s", core.CopilotVersion, filename)
 	case "muse":
 		url = fmt.Sprintf("https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=%s&file=muse-%s", core.MuseVersion, target)
 	case "opencode":

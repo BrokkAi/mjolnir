@@ -44,7 +44,7 @@ function outdated(): string {
 /** No `mj` command exists on this computer, which the app can fix by installing it. */
 export class NotInstalledError extends DaemonError {}
 
-/** The `mj` on this computer is from before `mj update`, so it cannot update itself for the app. */
+/** The `mj` on this computer is from before `mj update --to`, so it cannot move itself to the app's release. */
 export class CannotUpdateError extends DaemonError {}
 
 const EXECUTABLE = process.platform === 'win32' ? 'mj.exe' : 'mj';
@@ -178,9 +178,9 @@ export async function discoverLocal(command: MjCommand, env: NodeJS.ProcessEnv =
 }
 
 /**
- * What `mj update --json` reports: `mj` is current, was replaced by `latest`,
- * can only be updated by the person running `command`, or is a development
- * build that its developer rebuilds.
+ * What `mj update --json` reports: `mj` needs no update, was replaced by
+ * `latest`, can only be updated by the person running `command`, or is a
+ * development build that its developer rebuilds.
  */
 export type MjUpdate =
   | { outcome: 'up_to_date' | 'development_build'; current: string }
@@ -205,19 +205,24 @@ export function parseUpdate(output: string): MjUpdate {
   throw unreadable();
 }
 
+/** What `mj` puts before each line that says what it is doing; a package manager it runs prints without it. */
+const MJ_PROGRESS = 'mj: ';
+
 /**
- * Have `mj` install the latest release of the channel it came from, without
- * asking: a release install replaces its own files, and an npm or Homebrew
- * install runs its package manager. It restarts nothing; `discoverLocal`
- * afterwards replaces the running daemon with the new build. What `mj`
- * prints while it works is passed to `onLine`.
+ * Have `mj` install `release` the way it was installed itself, unless it is
+ * that release or a later one already: a release install replaces its own
+ * files, and an npm or Homebrew install runs its package manager. It restarts
+ * nothing; `discoverLocal` afterwards replaces the running daemon with the
+ * new build. What `mj` says it is doing is passed to `onProgress`.
  */
-export async function updateMj(command: MjCommand, env: NodeJS.ProcessEnv = process.env, onLine?: (line: string) => void): Promise<MjUpdate> {
+export async function updateMj(command: MjCommand, release: string, env: NodeJS.ProcessEnv = process.env, onProgress: (line: string) => void = () => {}): Promise<MjUpdate> {
   let output: string;
   try {
-    output = await run(command, ['update', '--json'], env, onLine);
+    output = await run(command, ['update', '--to', release, '--json'], env, line => {
+      if (line.startsWith(MJ_PROGRESS)) onProgress(line.slice(MJ_PROGRESS.length));
+    });
   } catch (error) {
-    // Exit status 2 is an `mj` that does not know the command.
+    // Exit status 2 is an `mj` that does not know the command or `--to`.
     if (error instanceof OutdatedError) throw new CannotUpdateError(error.message);
     throw error;
   }

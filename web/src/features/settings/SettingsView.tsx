@@ -99,6 +99,9 @@ function optionsPending(options: JsonValue | undefined, entries: JsonValue | und
 
 function discoveryPending(page: SettingsPage, draft: JsonValue, subagents: JsonValue, reviewers: JsonValue): boolean {
   const data = object(draft);
+  // Profiles still loading add models to every reviewer's list, whichever harness the row selects.
+  const loading = object(object(reviewers).discovery).pending;
+  if (page.path[0] === 'review' && Array.isArray(loading) && loading.length > 0) return true;
   if (page.path[0] === 'review') return pageActions(page).some(action => action.disabled_reason === 'Checking reviewer models…') || optionsPending(reviewers, object(data.review).reviewers);
   if (page.path[0] === 'subagents') {
     const tasks = object(data.subagents);

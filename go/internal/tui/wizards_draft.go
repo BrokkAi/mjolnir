@@ -140,9 +140,6 @@ type WizardDraft interface {
 	// recompute the size at once. Creation always does; a resume only does
 	// for a target the session can use.
 	PreparesTargetOnSelect(dashboard *DashboardState) bool
-	// RouteExtraInteraction may take or rewrite an interaction first. nil
-	// is no interaction.
-	RouteExtraInteraction(interaction chat.Interaction[WizardControl]) chat.Interaction[WizardControl]
 	// ApplyExtraInteraction handles an interaction with a control that only
 	// one wizard has.
 	ApplyExtraInteraction(dashboard *DashboardState, interaction chat.Interaction[WizardControl])
@@ -331,6 +328,9 @@ func (w *NewWizard) NoteDraftChange(dashboard *DashboardState, change DraftChang
 	if change == DraftChangeBundleSelected {
 		w.bundleRemovalOutcome = nil
 	}
+	if change == DraftChangeTargetSelected {
+		w.newRepositoryChanged()
+	}
 	switch change {
 	case DraftChangeBundleSelected, DraftChangeResourcesAdjusted, DraftChangeTargetSelected,
 		DraftChangeAttachmentOpened, DraftChangeReviewLeft:
@@ -346,9 +346,6 @@ func (w *NewWizard) SubmitReview(dashboard *DashboardState) DashboardAction {
 // ActivateExtra: the bundle creator and the project directory belong to
 // creation alone. Back is handed back so the shared step machine runs it.
 func (w *NewWizard) ActivateExtra(dashboard *DashboardState, id WizardControl) (DashboardAction, bool) {
-	if w.step == WizardStepReview && w.subagents.activate(id) {
-		return dashboard.keep(w), true
-	}
 	if w.step == WizardStepNewBundle {
 		return dashboard.activateNewBundleControl(w, id), true
 	}
@@ -368,14 +365,20 @@ func (w *NewWizard) ActivateExtra(dashboard *DashboardState, id WizardControl) (
 		return nil, false
 	}
 	if w.step == WizardStepProjectDirectory {
+		if id == WizardControlNewRepositoryUseExisting {
+			return dashboard.submitNewRepository(w, true), true
+		}
 		if index, ok := id.RecentProjectIndex(); ok {
 			if index < len(w.projectHistory) {
 				w.projectHistoryIndex = index
 				w.projectDirectory = chat.PathInputFromValue(w.projectHistory[index])
-				w.projectDirectoryError = nil
+				w.newRepositoryChanged()
 				w.form.Focus(WizardControlProjectDirectory)
 			}
 			return dashboard.keep(w), true
+		}
+		if w.newRepository.enabled {
+			return dashboard.submitNewRepository(w, false), true
 		}
 		return dashboard.validateNewProject(w), true
 	}
@@ -405,12 +408,12 @@ func (w *NewWizard) ApplyExtraFieldEdit(dashboard *DashboardState, id WizardCont
 					w.projectHistoryIndex = (w.projectHistoryIndex + 1) % len(w.projectHistory)
 				}
 				w.projectDirectory = chat.PathInputFromValue(w.projectHistory[w.projectHistoryIndex])
-				w.projectDirectoryError = nil
+				w.newRepositoryChanged()
 				return true
 			}
 		}
 		if chat.PathFieldApply(&w.projectDirectory, edit) == chat.EditOutcomeChanged {
-			w.projectDirectoryError = nil
+			w.newRepositoryChanged()
 			dashboard.recordEventHandled()
 		}
 		return true
@@ -418,6 +421,12 @@ func (w *NewWizard) ApplyExtraFieldEdit(dashboard *DashboardState, id WizardCont
 		if chat.PathFieldApply(&w.projectPicker.query, edit) == chat.EditOutcomeChanged {
 			w.projectPicker.githubQueryChanged()
 			w.projectPicker.focusResults = false
+			dashboard.recordEventHandled()
+		}
+		return true
+	case WizardControlNewRepositoryName:
+		if chat.PathFieldApply(&w.newRepository.name, edit) == chat.EditOutcomeChanged {
+			w.newRepositoryChanged()
 			dashboard.recordEventHandled()
 		}
 		return true
@@ -442,10 +451,6 @@ func (w *NewWizard) PreparesTargetOnSelect(dashboard *DashboardState) bool {
 	return true
 }
 
-func (w *NewWizard) RouteExtraInteraction(interaction chat.Interaction[WizardControl]) chat.Interaction[WizardControl] {
-	return w.subagents.combo.Route(interaction)
-}
-
 func (w *NewWizard) ApplyExtraInteraction(dashboard *DashboardState, interaction chat.Interaction[WizardControl]) {
 	if w.step == WizardStepTarget {
 		if toggle, ok := interaction.(chat.InteractionToggle[WizardControl]); ok && toggle.ID == WizardControlRememberContainerSize {
@@ -455,7 +460,7 @@ func (w *NewWizard) ApplyExtraInteraction(dashboard *DashboardState, interaction
 		}
 	}
 	if w.step == WizardStepReview {
-		if _, applied := w.subagents.apply(interaction); applied {
+		if w.subagents.apply(interaction) {
 			dashboard.recordEventHandled()
 			return
 		}
@@ -479,6 +484,13 @@ func (w *NewWizard) ApplyExtraInteraction(dashboard *DashboardState, interaction
 				}
 				w.newBundleRepositories = nil
 			}
+			dashboard.recordEventHandled()
+		case WizardControlNewRepository:
+			w.newRepository.enabled = !w.newRepository.enabled
+			w.newRepositoryChanged()
+			dashboard.recordEventHandled()
+		case WizardControlNewRepositoryPublic:
+			w.newRepository.public = !w.newRepository.public
 			dashboard.recordEventHandled()
 		case WizardControlCreateManagedWorktree:
 			if options, ok := w.selectedWorktreeOptions(); ok && options.Available {
@@ -731,6 +743,10 @@ func (w *NewWizard) DeclareExtraStep(dashboard *DashboardState, form *chat.Dialo
 	case WizardStepProjectDirectory:
 		form.DeclareWithEnabled(WizardControlProjectDirectory, w.projectDirectory.ControlKind(), true)
 		form.SetFieldUsesVerticalKeys(WizardControlProjectDirectory, len(w.projectHistory) > 0)
+		form.DeclareWithEnabled(WizardControlNewRepository, chat.ControlKindCheckbox{}, !w.bundleCreationInFlight)
+		if w.newRepository.enabled {
+			w.newRepository.declare(form, !w.bundleCreationInFlight)
+		}
 		for index := range min(len(w.projectHistory), 5) {
 			form.DeclareWithEnabled(WizardControlRecentProject(index), chat.ControlKindButton{}, true)
 		}
@@ -808,6 +824,9 @@ func (w *ResumeWizard) SelectionPending() bool {
 func (w *ResumeWizard) Target(_ *DashboardState) int           { return w.target }
 func (w *ResumeWizard) SetTarget(_ *DashboardState, index int) { w.target = index }
 func (w *ResumeWizard) TargetID(dashboard *DashboardState) string {
+	if w.destinationLocked() {
+		return *w.retry.Selection.TargetTemplateID
+	}
 	if w.moving {
 		if id, locked := dashboard.fixedMoveTargetID(w.sessionID); locked {
 			return id
@@ -840,12 +859,18 @@ func (w *ResumeWizard) Return(dashboard *DashboardState) wizardReturn {
 }
 func (w *ResumeWizard) ProfileStepSkipped() bool           { return w.profileStepSkipped }
 func (w *ResumeWizard) SetProfileStepSkipped(skipped bool) { w.profileStepSkipped = skipped }
-func (w *ResumeWizard) HasBack() bool                      { return draftHasBack(w) }
-func (w *ResumeWizard) TargetStepSkipped() bool            { return w.targetStepSkipped }
-func (w *ResumeWizard) SetTargetStepSkipped(skipped bool)  { w.targetStepSkipped = skipped }
-func (w *ResumeWizard) Mounts() *MountWizard               { return &w.mounts }
-func (w *ResumeWizard) MountsMut() *MountWizard            { return &w.mounts }
-func (w *ResumeWizard) Form() *chat.Dialog[WizardControl]  { return &w.form }
+func (w *ResumeWizard) destinationLocked() bool {
+	return w.retry != nil && w.retry.MoveDestinationLocked()
+}
+
+func (w *ResumeWizard) HasBack() bool {
+	return !w.destinationLocked() && draftHasBack(w)
+}
+func (w *ResumeWizard) TargetStepSkipped() bool           { return w.targetStepSkipped }
+func (w *ResumeWizard) SetTargetStepSkipped(skipped bool) { w.targetStepSkipped = skipped }
+func (w *ResumeWizard) Mounts() *MountWizard              { return &w.mounts }
+func (w *ResumeWizard) MountsMut() *MountWizard           { return &w.mounts }
+func (w *ResumeWizard) Form() *chat.Dialog[WizardControl] { return &w.form }
 func (w *ResumeWizard) FormMut() *chat.Dialog[WizardControl] {
 	return &w.form
 }
@@ -935,9 +960,6 @@ func (w *ResumeWizard) SubmitReview(dashboard *DashboardState) DashboardAction {
 }
 
 func (w *ResumeWizard) ActivateExtra(dashboard *DashboardState, id WizardControl) (DashboardAction, bool) {
-	if w.step == WizardStepReview && w.subagents.activate(id) {
-		return dashboard.keep(w), true
-	}
 	return nil, false
 }
 
@@ -959,23 +981,16 @@ func (w *ResumeWizard) PreparesTargetOnSelect(dashboard *DashboardState) bool {
 	return !rejected
 }
 
-func (w *ResumeWizard) RouteExtraInteraction(interaction chat.Interaction[WizardControl]) chat.Interaction[WizardControl] {
-	return w.subagents.combo.Route(interaction)
-}
-
 func (w *ResumeWizard) ApplyExtraInteraction(dashboard *DashboardState, interaction chat.Interaction[WizardControl]) {
 	if w.subagentChoiceApplies(dashboard) {
-		if changed, applied := w.subagents.apply(interaction); applied {
-			if changed {
-				invalidateMovePreparation(w)
-			}
+		if w.subagents.apply(interaction) {
+			invalidateMovePreparation(w)
 			dashboard.recordEventHandled()
 			return
 		}
 	}
 	if toggle, ok := interaction.(chat.InteractionToggle[WizardControl]); ok && toggle.ID == WizardControlDiscardQueue {
-		w.expireMoveHandoff()
-		w.discardQueue = !w.discardQueue
+		w.toggleQueue(dashboard)
 	}
 }
 
@@ -994,9 +1009,8 @@ func (w *ResumeWizard) HandleExtraShortcut(dashboard *DashboardState, key tea.Ke
 		}
 	}
 	press, ok := key.(tea.KeyPressMsg)
-	if ok && chat.KeyPressCode(press) == 'q' && w.step == WizardStepReview && w.hasQueuedWork(dashboard) {
-		w.expireMoveHandoff()
-		w.discardQueue = !w.discardQueue
+	if ok && chat.KeyPressCode(press) == 'q' && w.step == WizardStepReview {
+		w.toggleQueue(dashboard)
 	}
 }
 
@@ -1079,14 +1093,13 @@ func (w *ResumeWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat
 	}
 	config := dashboard.config.Get()
 	target := config.Targets[w.TargetID(dashboard)]
-	if core.OffersAttachedDirectories(target) {
+	if !w.destinationLocked() && core.OffersAttachedDirectories(target) {
 		declareReviewAttachments(form, &w.mounts)
 	}
-	if w.hasQueuedWork(dashboard) {
-		form.DeclareWithEnabled(WizardControlDiscardQueue, chat.ControlKindCheckbox{}, true)
+	if queue := w.reviewQueue(dashboard); queue != nil {
+		form.DeclareWithEnabled(WizardControlDiscardQueue, chat.ControlKindCheckbox{}, !queue.locked)
 	}
-	_, subagentError := w.subagents.error()
-	return (w.subagentChange(dashboard) == nil || !subagentError) &&
+	return !w.invalidDelegation(dashboard) &&
 		(!w.moving || (w.picker.profileSelectionRequest == nil && w.picker.focusedProvider == nil && w.picker.moveAccountEligible(dashboard) && (w.preparation != nil || w.preparationError != nil)))
 }
 

@@ -71,7 +71,7 @@ func TestQuotaPrepareIgnoresStaleProfileForAllSessionKinds(t *testing.T) {
 		t.Fatalf("missing row obsolete: %#v", missing)
 	}
 	old := core.DeepClone(blocked)
-	version := core.RelayInPlaceMoveProtocol - 1
+	version := core.RelayIdleMoveProtocol - 1
 	old.Snapshot.Operational.Mut().RelayProtocolVersion = &version
 	readWait := func(v *client.ManagedSessionView) core.QuotaRecovery {
 		t.Helper()
@@ -86,7 +86,7 @@ func TestQuotaPrepareIgnoresStaleProfileForAllSessionKinds(t *testing.T) {
 		return w.value
 	}
 	wait := readWait(&old)
-	if !strings.Contains(wait.Notice, "worker predates credential-preserving in-place Move") || wait.RetryAtMs == nil {
+	if !strings.Contains(wait.Notice, "worker predates the final activity check for in-place Move") || wait.RetryAtMs == nil {
 		t.Fatalf("old worker = %#v", wait)
 	}
 	operation, err := store.LoadMoveOperation("one")
@@ -121,7 +121,7 @@ func TestQuotaPrepareIgnoresStaleProfileForAllSessionKinds(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait = readWait(&old)
-	if !strings.Contains(wait.Notice, "worker predates credential-preserving in-place Move") {
+	if !strings.Contains(wait.Notice, "worker predates the final activity check for in-place Move") {
 		t.Fatalf("different turn = %#v", wait)
 	}
 	if err := store.DeleteMoveOperation("one"); err != nil {

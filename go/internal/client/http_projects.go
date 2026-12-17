@@ -68,6 +68,11 @@ func (c *HttpDaemonClient) CreateProject(ctx context.Context, sources []string) 
 	return *created.Project, nil
 }
 
+// CreateGithubProject creates a GitHub repository and the project that uses it.
+func (c *HttpDaemonClient) CreateGithubProject(ctx context.Context, request core.CreateProjectRequest) (core.CreatedProject, error) {
+	return HttpPostJSON[core.CreatedProject](ctx, c, "/api/v1/projects/create", request)
+}
+
 func (c *HttpDaemonClient) RemoveProject(ctx context.Context, bundleID string) error {
 	segment, err := encodeSegment(bundleID)
 	if err != nil {

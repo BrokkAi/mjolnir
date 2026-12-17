@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, LoaderCircle, RefreshCw, Search } from 'lucide-react';
 import {
+  getWikiArchiveStatus,
   getWikiBrief,
   getWikiHits,
   getWikiSession,
@@ -94,6 +95,8 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState('');
   const [searchRan, setSearchRan] = useState(false);
+  const [archiveImport, setArchiveImport] = useState<WikiSyncStatus | null>(null);
+  const [archiveWatchError, setArchiveWatchError] = useState('');
 
   const [selectedId, setSelectedId] = useState(wikiId ?? '');
   const [selectedRow, setSelectedRow] = useState<WikiRow | null>(null);
@@ -155,7 +158,28 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
     if (wikiId) return undefined;
     const timer = window.setTimeout(() => void runSearch(query), 250);
     return () => window.clearTimeout(timer);
-  }, [query, wikiId, runSearch, lastScan]);
+  }, [query, wikiId, runSearch, lastScan, archiveImport]);
+
+  // The startup archive import can finish after the search that reported it.
+  // Follow its status, which never starts a scan, and then search again. A
+  // lost connection is reported as itself; the next search follows again.
+  useEffect(() => {
+    setArchiveWatchError('');
+    if (searchStatus?.state !== 'indexing' || searchStatus.error) return undefined;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        let status = await getWikiArchiveStatus(controller.signal);
+        while (!status.outcome) {
+          status = await watchWikiSync(status.epoch, status.version, controller.signal);
+        }
+        if (!controller.signal.aborted) setArchiveImport(status);
+      } catch (error) {
+        if (!controller.signal.aborted) setArchiveWatchError(describe(error));
+      }
+    })();
+    return () => controller.abort();
+  }, [searchStatus]);
 
   useEffect(() => () => {
     searchController.current?.abort();
@@ -379,9 +403,9 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
               {t('Searching the archive…')}
             </p>
           )}
-          {searchError && (
+          {(searchError || archiveWatchError) && (
             <p className="text-sm text-danger" role="alert">
-              {searchError}
+              {searchError || archiveWatchError}
             </p>
           )}
           <ul className="flex flex-col gap-1.5" aria-label={t('Session history results')}>

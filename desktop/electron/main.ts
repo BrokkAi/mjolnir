@@ -11,10 +11,10 @@ import { AppUpdateTracker, IDLE_APP_UPDATE } from './appUpdate.ts';
 import { Connections, type Persisted, type StoredConnection } from './connections.ts';
 import { findMj, installerDirectory, type Fetch } from './daemon.ts';
 import { parseDeepLink, type DeepLinkTarget } from './deeplink.ts';
-import { installerFor, installMjolnir } from './installer.ts';
+import { installerEnvironment, installerFor, installMjolnir } from './installer.ts';
 import { activeLanguage, setLanguage, t, tc, tf } from './l10n.ts';
 import { forward, isDaemonPath } from './proxy.ts';
-import { MjUpdater } from './updates.ts';
+import { MjSync, type Notice } from './updates.ts';
 import { DesktopPrefsStore } from './prefs.ts';
 import { WindowStateStore, resolveInitialBounds, clampZoomLevel, windowAppearanceFor, ZOOM_STEP } from './windowState.ts';
 import { buildContextMenuTemplate, isSafeHttpUrl } from './contextMenu.ts';
@@ -167,6 +167,7 @@ async function saveConnections(state: Persisted): Promise<void> {
 const connections = new Connections({
   fetch: daemonFetch,
   findLocal: async () => ({ path: await findMj(process.env), prefix: instanceArgument() }),
+  beforeDaemon: (command, onProgress) => mjSync.run(command, onProgress),
   env: process.env,
   load: loadConnections,
   save: saveConnections,
@@ -697,7 +698,7 @@ function registerIpc(): void {
     if (wasActive && generation === selectionGeneration) window?.webContents.reload();
   });
   ipcMain.handle('mj:install', async () => {
-    const failure = await runInstaller();
+    const failure = await runInstaller(line => send('mj:install-output', line));
     if (failure === null) {
       await changeSelection('local');
     }
@@ -732,6 +733,7 @@ function registerIpc(): void {
   ipcMain.handle('mj:take-pending-target', event => {
     if (!isPrimary(event) || !documentActive) return null;
     rendererReady = true;
+    if (pendingNotice) { send('mj:notice', pendingNotice); pendingNotice = null; }
     const target = pendingOpen.take(connections.selectedId);
     if (pendingCommand) { send('mj:command', pendingCommand); pendingCommand = null; }
     return target;
@@ -918,9 +920,16 @@ function registerAttentionIpc(): void {
 // One installation at a time: a second request joins the one that is running.
 let installing: Promise<string | null> | null = null;
 
-/** Run the project's installer. Resolves with what went wrong, or null. */
-function runInstaller(): Promise<string | null> {
-  installing ??= installMjolnir(daemonFetch, installerFor(process.platform), process.env, line => send('mj:install-output', line)).finally(() => {
+/**
+ * The release this app is from, which is also the release of `mj` it drives.
+ * Null for a build no release made: one run from a checkout, or packaged from
+ * one, which carries the version of desktop/package.json.
+ */
+const APP_RELEASE = app.isPackaged && app.getVersion() !== '0.0.0' ? app.getVersion() : null;
+
+/** Run the project's installer for the app's own release. Resolves with what went wrong, or null. */
+function runInstaller(onLine: (line: string) => void): Promise<string | null> {
+  installing ??= installMjolnir(daemonFetch, installerFor(process.platform), installerEnvironment(process.env, APP_RELEASE), onLine).finally(() => {
     installing = null;
   });
   return installing;
@@ -959,7 +968,7 @@ async function promptUpdateOnQuit(): Promise<'install' | 'quit' | 'cancel'> {
       type: 'question',
       title: app.name,
       message: tf('Install Mjolnir Desktop %s?', version),
-      detail: t('Mjolnir Desktop will install the update and reopen. Your sessions keep running in Mjolnir.'),
+      detail: t('Mjolnir Desktop will install the update, reopen, and update Mjolnir on this computer to the same version. Your sessions keep running.'),
       buttons: [t('Install and Restart'), t('Quit Without Installing'), t('Cancel')],
       defaultId: 0,
       cancelId: 2,
@@ -992,51 +1001,49 @@ async function offerUpdateOnQuit(): Promise<void> {
   }
 }
 
-const mjUpdater = new MjUpdater({
-  findLocal: async () => ({ path: await findMj(process.env), prefix: instanceArgument() }),
+/** What became of updating `mj`, until a window is ready to show it. */
+let pendingNotice: Notice | null = null;
+
+/** Brings the `mj` on this computer to the app's release as the app connects; see updates.ts. */
+const mjSync = new MjSync({
+  release: process.env.MJOLNIR_NO_UPDATE_CHECK === undefined ? APP_RELEASE : null,
   env: process.env,
   installerDirectory: installerDirectory(process.env),
   install: runInstaller,
-  // The window follows a daemon that restarts, so it needs no reload.
-  reconnect: () => connections.refreshLocal(),
-  notify: notice => send('mj:notice', notice),
+  notify: notice => {
+    if (rendererReady) send('mj:notice', notice);
+    else pendingNotice = notice;
+  },
 });
 
 /**
- * The app and the `mj` it drives both follow the GitHub release, at launch
- * and then hourly, so a window left open for days is not left behind.
+ * The app follows the GitHub release: it looks at launch and then hourly, so
+ * a window left open for days learns of a new version. An installed build
+ * downloads it in the background; the title bar shows the download and then
+ * offers "Restart to update". A downloaded update installs only when asked,
+ * including from the quit prompt, and the app reopens when the installer
+ * finishes. A build run from a checkout has nothing to update. A failed check
+ * (offline, or a macOS build that is not signed) is logged and never
+ * interrupts the person.
+ *
+ * Nothing here touches `mj` or the daemon: they move with the app, when it
+ * starts as the new version (`mjSync`).
+ *
  * `MJOLNIR_NO_UPDATE_CHECK` turns both off, as it does for `mj`.
- *
- * The app: an installed build downloads the new version in the background;
- * the title bar shows the download and then offers "Restart to update". A
- * downloaded update installs only when asked, including from the quit
- * prompt, and the app reopens when the installer finishes. A build run from
- * a checkout has nothing to update. A failed check (offline, or a macOS build
- * that is not signed) is logged and never interrupts the person.
- *
- * `mj`: see updates.ts. Only the `mj` on this computer, and only while the
- * window shows its daemon.
  */
 function keepUpdated(): void {
-  if (process.env.MJOLNIR_NO_UPDATE_CHECK !== undefined) return;
+  if (process.env.MJOLNIR_NO_UPDATE_CHECK !== undefined || !app.isPackaged) return;
   // A silent installer on ordinary quit gives no sign of when it is done,
   // and starting the app during it interrupts the installation.
   autoUpdater.autoInstallOnAppQuit = false;
-  if (app.isPackaged) {
-    autoUpdater.on('error', error => {
-      console.warn('Mjolnir update failed:', error.message);
-      appUpdate.failed(error.message);
-    });
-    autoUpdater.on('update-available', info => appUpdate.available(info.version));
-    autoUpdater.on('download-progress', progress => appUpdate.progress(progress.percent));
-    autoUpdater.on('update-downloaded', info => appUpdate.downloaded(info.version));
-  }
-  const check = () => {
-    if (app.isPackaged) void autoUpdater.checkForUpdates().catch(() => undefined);
-    // After the daemon is found with the `mj` that is here now: an update
-    // never delays the first connection, and replaces the daemon after it.
-    void connections.settled().then(() => (connections.activeIsLocal ? mjUpdater.check() : undefined));
-  };
+  autoUpdater.on('error', error => {
+    console.warn('Mjolnir update failed:', error.message);
+    appUpdate.failed(error.message);
+  });
+  autoUpdater.on('update-available', info => appUpdate.available(info.version));
+  autoUpdater.on('download-progress', progress => appUpdate.progress(progress.percent));
+  autoUpdater.on('update-downloaded', info => appUpdate.downloaded(info.version));
+  const check = () => void autoUpdater.checkForUpdates().catch(() => undefined);
   check();
   setInterval(check, UPDATE_CHECK_INTERVAL_MS);
 }

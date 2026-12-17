@@ -189,7 +189,8 @@ describe('new session wizard', () => {
     await waitFor(() => expect(preflights).toContainEqual(expect.objectContaining({ profile_id: 'p2', target_id: 't2' })));
     fireEvent.click(screen.getByRole('button', { name: 'p1 (claude)' }));
     expect(screen.getByRole('button', { name: 'p1 (claude)' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('option', { name: 'Use saved choice (none)' })).toHaveProperty('selected', true);
+    expect(screen.getByLabelText('Workers')).not.toBeChecked();
+    expect(screen.getByLabelText('Oracle')).not.toBeChecked();
     fireEvent.click(screen.getByRole('button', { name: 'Expand OpenAI accounts' }));
     fireEvent.click(screen.getByRole('button', { name: 'p3 (codex)' }));
   });
@@ -365,7 +366,8 @@ describe('new session wizard', () => {
     });
     render(<NewSessionView workspaceId="w1" />);
     await waitFor(() => expect(launchButton()).toBeEnabled());
-    fireEvent.change(screen.getByLabelText('Sub-agent policy'), { target: { value: 'mjolnir' } });
+    fireEvent.click(screen.getByLabelText('Oracle'));
+    fireEvent.click(screen.getByText('Worker models'));
     const model = screen.getByLabelText('Straightforward model');
     await within(model).findByRole('option', { name: 'claude-opus-5-5 [Claude Code]' });
     expect(within(model).getByRole('option', { name: 'claude-opus-5-5 [Antigravity]' })).toBeInTheDocument();
@@ -385,10 +387,11 @@ describe('new session wizard', () => {
     fireEvent.change(effort, { target: { value: 'high' } });
     fireEvent.click(launchButton());
     await waitFor(() => expect(actions).toHaveLength(1));
-    expect(actions[0]).toMatchObject({ subagents: { mode: 'mjolnir', straightforward: { harness: 'dsh', model: 'deepseek-flash', effort: 'high' } } });
+    expect(actions[0]).toMatchObject({ subagents: { mode: 'mjolnir', no_oracle: true, straightforward: { harness: 'dsh', model: 'deepseek-flash', effort: 'high' } } });
   });
 
-  it('offers Auto (Primary) when primary models are configured and launches with an empty profile_id', async () => {
+  it('launches Auto (Primary) with an empty profile_id and shows the accepted launch notice', async () => {
+    const notice = 'This profile does not support Mjolnir delegation.';
     const preflightBodies: Record<string, unknown>[] = [];
     const actions: Record<string, unknown>[] = [];
     mockFetch({
@@ -402,7 +405,7 @@ describe('new session wizard', () => {
       },
       '/api/v1/actions': (_url, init) => {
         actions.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-        return new Response('', { status: 202 });
+        return jsonResponse({ notice }, { status: 202 });
       },
     });
 
@@ -414,9 +417,10 @@ describe('new session wizard', () => {
     fireEvent.click(launchButton());
     await waitFor(() => expect(actions).toHaveLength(1));
     expect(actions[0]).toMatchObject({ action: 'new', profile_id: '', target_id: 't1' });
-    expect(screen.queryByRole('checkbox', { name: 'Enable the oracle tool' })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Oracle')).toBeChecked();
     expect(actions[0]).not.toHaveProperty('oracle');
     expect(actions[0]).not.toHaveProperty('oracle_choice');
+    await waitFor(() => expect(useUiStore.getState().toasts.at(-1)?.text).toContain(notice));
   });
 
   it('lazy-loads launch options and projects only when the view mounts', async () => {
@@ -474,6 +478,27 @@ describe('new session wizard', () => {
     ]);
   });
 
+  it('submits remembered delegation grants and worker models without a checkbox edit', async () => {
+    const policy = { mode: 'mjolnir' as const, no_oracle: true, orchestrators: true, straightforward: { model: 'pinned' } };
+    useSessionStore.setState(state => ({
+      meta: state.meta && { ...state.meta, orchestrators_configured: true, last_subagent_policies: { 'provider:"Anthropic"': policy } },
+    }));
+    const actions: Record<string, unknown>[] = [];
+    mockFetch({
+      '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),
+      '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic' } }),
+      '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+      '/api/v1/actions': (_url, init) => { actions.push(JSON.parse(String(init?.body))); return new Response('', { status: 202 }); },
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    await waitFor(() => expect(launchButton()).toBeEnabled());
+    expect(screen.getByLabelText('Orchestrators')).toBeChecked();
+    expect(screen.getByLabelText('Oracle')).not.toBeChecked();
+    fireEvent.click(launchButton());
+    await waitFor(() => expect(actions[0]?.subagents).toEqual(policy));
+  });
+
   it('submits the exact AdditionalMount wire payload on the new action', async () => {
     const bodies: Record<string, unknown>[] = [];
     mockFetch({
@@ -514,6 +539,106 @@ describe('new session wizard', () => {
       'source',
       'destination',
       'read_only',
+    ]);
+  });
+
+  it('creates a GitHub project for an isolated target, or takes the one that already has its name', async () => {
+    const requests: Record<string, unknown>[] = [];
+    const preflights: Record<string, unknown>[] = [];
+    mockFetch({
+      '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),
+      '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic' } }),
+      '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+      '/api/v1/preflight/new': (_url, init) => {
+        preflights.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return jsonResponse(preflight());
+      },
+      '/api/v1/projects/create': (_url, init) => {
+        const request = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        requests.push(request);
+        return request.use_existing
+          ? jsonResponse({
+              repository: 'me/fresh',
+              project: { bundle_id: 'fresh', name: 'fresh', project: PROJECT_BUNDLE },
+              directory: null,
+            })
+          : jsonResponse({ error: 'fresh already exists on GitHub.', code: 'github_repository_exists' }, { status: 409 });
+      },
+    });
+
+    render(<NewSessionView workspaceId="w1" />);
+    fireEvent.click(await screen.findByRole('button', { name: '+ Create a new GitHub repository' }));
+    fireEvent.change(screen.getByLabelText('GitHub repository name'), { target: { value: 'fresh' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create project' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('fresh already exists on GitHub.');
+    fireEvent.click(screen.getByRole('button', { name: 'Use the existing repository' }));
+
+    await waitFor(() => expect(preflights.at(-1)?.bundle_id).toBe('fresh'), { timeout: 3000 });
+    expect(requests).toEqual([
+      { repository: 'fresh', public: false, use_existing: false },
+      { repository: 'fresh', public: false, use_existing: true },
+    ]);
+    expect(screen.queryByLabelText('GitHub repository name')).not.toBeInTheDocument();
+  });
+
+  it('checks a folder again once a new repository was cloned into it', async () => {
+    useSessionStore.setState(state => ({
+      meta: state.meta && {
+        ...state.meta,
+        targets: [viewerTarget('t1', { kind: 'local-bare', requires_project_directory: true, recent_project_directories: [] })],
+      },
+    }));
+    const requests: Record<string, unknown>[] = [];
+    let exists = false;
+    let answer = () => {};
+    const answered = new Promise<void>(resolve => { answer = resolve; });
+    mockFetch({
+      '/api/v1/options': () => jsonResponse({
+        ...LAUNCH_OPTIONS,
+        targets: [{ ...LAUNCH_OPTIONS.targets[0], kind: 'local-bare', requires_project_directory: true }],
+      }),
+      '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic' } }),
+      '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+      '/api/v1/paths/complete': () => jsonResponse({ candidates: [], truncated: false }),
+      '/api/v1/preflight/new': () => exists
+        ? jsonResponse(preflight({ project_directory: '/home/me/fresh' }))
+        : jsonResponse({ error: 'no such folder' }, { status: 409 }),
+      '/api/v1/projects/create': (_url, init) => {
+        const request = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        requests.push(request);
+        if (request.repository === 'taken') {
+          return jsonResponse({ error: 'taken already exists on GitHub.', code: 'github_repository_exists' }, { status: 409 });
+        }
+        return answered.then(() => {
+          exists = true;
+          return jsonResponse({ repository: 'me/fresh', project: null, directory: '/home/me/fresh' });
+        });
+      },
+    });
+
+    render(<NewSessionView workspaceId="w1" />);
+    fireEvent.change(await screen.findByLabelText('Project directory'), { target: { value: '/home/me/taken' } });
+    expect(await screen.findByText('no such folder', {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(launchButton()).toBeDisabled();
+    fireEvent.click(screen.getByLabelText('Create a new GitHub repository here'));
+    fireEvent.click(screen.getByRole('button', { name: 'Create project' }));
+    expect(await screen.findByRole('button', { name: 'Use the existing repository' })).toBeEnabled();
+
+    // An unnamed repository is called after its folder, so the offer to use
+    // `taken` does not outlive the folder it was about.
+    fireEvent.change(screen.getByLabelText('Project directory'), { target: { value: '/home/me/fresh' } });
+    expect(screen.queryByRole('button', { name: 'Use the existing repository' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Create project' }));
+    // Nothing that decides where the repository goes can change meanwhile.
+    expect(screen.getByLabelText('Project directory')).toBeDisabled();
+    expect(screen.getByLabelText('Target')).toBeDisabled();
+    expect(screen.getByLabelText('Create a new GitHub repository here')).toBeDisabled();
+    answer();
+
+    await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+    expect(requests).toEqual([
+      { repository: 'taken', public: false, use_existing: false, target_id: 't1', directory: '/home/me/taken' },
+      { repository: 'fresh', public: false, use_existing: false, target_id: 't1', directory: '/home/me/fresh' },
     ]);
   });
 

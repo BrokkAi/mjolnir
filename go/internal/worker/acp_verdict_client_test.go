@@ -6,12 +6,16 @@ package worker
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -379,4 +383,245 @@ func TestLocatorSizeRefusalIsAFailureWithoutARetry(t *testing.T) {
 		t.Fatalf("error %v", err)
 	}
 	<-served
+}
+
+// ownProviderAnswer is one response from a provider of the user's own.
+type ownProviderAnswer struct {
+	status int
+	body   string
+}
+
+// ownProviderServer stands in for a provider of the user's own: it records
+// each request, with its Authorization header as headers, and gives the next
+// of answers.
+func ownProviderServer(t *testing.T, provider core.JevProvider, key string, answers ...ownProviderAnswer) (*VerdictClient, <-chan verdictRequest) {
+	t.Helper()
+	served := make(chan verdictRequest, len(answers))
+	var next atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+		}
+		index := int(next.Add(1)) - 1
+		if index >= len(answers) {
+			t.Errorf("unexpected request %d", index+1)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		served <- verdictRequest{path: r.URL.Path, headers: r.Header.Get("Authorization"), body: body}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(answers[index].status)
+		if _, err := io.WriteString(w, answers[index].body); err != nil {
+			t.Errorf("write response: %v", err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client, err := verdictClientNewWithKey(VerdictSourceProvider{Launch: core.JevProviderLaunch{
+		Provider: provider,
+		Endpoint: server.URL + "/v1/decide",
+		Model:    "test-model",
+		APIKey:   key,
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client, served
+}
+
+// openAIDecisionAnswers is System One's answers as a Decisions API response.
+func openAIDecisionAnswers(t *testing.T, answers any) string {
+	t.Helper()
+	items := []any{}
+	for _, answer := range answers.(jsonvalue.Object) {
+		distribution, _ := acpFeaturesGet(answer.Value, "probabilities")
+		probabilities := []any{}
+		for _, probability := range distribution.(jsonvalue.Object) {
+			probabilities = append(probabilities, jsonvalue.Object{
+				{Key: "value", Value: probability.Key},
+				{Key: "probability", Value: probability.Value},
+			})
+		}
+		choice, _ := acpFeaturesGet(answer.Value, "choice")
+		confidence, _ := acpFeaturesGet(answer.Value, "confidence")
+		items = append(items, jsonvalue.Object{
+			{Key: "type", Value: "choice"},
+			{Key: "name", Value: answer.Key},
+			{Key: "choice", Value: choice},
+			{Key: "confidence", Value: confidence},
+			{Key: "probabilities", Value: probabilities},
+		})
+	}
+	encoded, err := jsonvalue.Marshal(jsonvalue.Object{{Key: "model", Value: "test-model"}, {Key: "answers", Value: items}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
+
+// ownProviderState checks that body asks provider's wire format for the
+// questions and gives back the state it carries.
+func ownProviderState(t *testing.T, provider core.JevProvider, body []byte, questions json.RawMessage) any {
+	t.Helper()
+	sent := acpFeaturesJSON(t, string(body))
+	if model, _ := acpFeaturesGet(sent, "model"); model != "test-model" {
+		t.Fatalf("model %v: %s", model, body)
+	}
+	want := acpFeaturesJSON(t, string(questions))
+	asked, _ := acpFeaturesGet(sent, "questions")
+	switch provider {
+	case core.JevProviderSystemOne:
+		if !acpFeaturesJSONEqual(asked, want) {
+			t.Fatalf("questions %v, want %v", asked, want)
+		}
+		state, _ := acpFeaturesGet(sent, "state")
+		return state
+	case core.JevProviderOpenAI:
+		// The Decisions API takes a list of named questions, each with its
+		// choices, and the state as text.
+		list, _ := asked.([]any)
+		members := want.(jsonvalue.Object)
+		if len(list) != len(members) {
+			t.Fatalf("%d questions, want %d: %s", len(list), len(members), body)
+		}
+		for index, member := range members {
+			if name, _ := acpFeaturesGet(list[index], "name"); name != member.Key {
+				t.Fatalf("question %d is %v, want %s", index, name, member.Key)
+			}
+			criteria, _ := acpFeaturesGet(member.Value, "criteria")
+			choicesValue, _ := acpFeaturesGet(list[index], "choices")
+			choices, _ := choicesValue.([]any)
+			if len(choices) != len(criteria.(jsonvalue.Object)) {
+				t.Fatalf("question %s has %d choices: %s", member.Key, len(choices), body)
+			}
+			for position, criterion := range criteria.(jsonvalue.Object) {
+				if value, _ := acpFeaturesGet(choices[position], "value"); value != criterion.Key {
+					t.Fatalf("question %s choice %d is %v, want %s", member.Key, position, value, criterion.Key)
+				}
+			}
+		}
+		input, _ := acpFeaturesGet(sent, "input")
+		text, ok := input.(string)
+		if !ok {
+			t.Fatalf("input %v", input)
+		}
+		return acpFeaturesJSON(t, text)
+	case core.JevProviderHosted:
+	}
+	t.Fatalf("no wire format for %s", provider)
+	return nil
+}
+
+func TestOwnProvidersAreAskedAndAnswerInTheirOwnWireFormat(t *testing.T) {
+	sample := testSamples().([]any)[0]
+	turnAnswers, _ := acpFeaturesGet(sample, "answers")
+	want, err := core.ProbabilitiesParse(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locatorAnswers := acpFeaturesJSON(t, `{"request_reply":{"type":"choice","choice":"r1","confidence":0.7,"probabilities":{"r0":0.2,"r1":0.7,"none":0.1}}}`)
+	systemOne := func(answers any) string {
+		encoded, err := jsonvalue.Marshal(jsonvalue.Object{
+			{Key: "model", Value: "test-model"},
+			{Key: "answers", Value: answers},
+			{Key: "usage", Value: jsonvalue.Object{{Key: "input_tokens", Value: int64(10)}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	// Cloudflare's REST API wraps a model's output in `result`.
+	cloudflare := func(answers any) string {
+		return `{"result":` + systemOne(answers) + `,"success":true,"errors":[],"messages":[]}`
+	}
+	for _, test := range []struct {
+		name     string
+		provider core.JevProvider
+		answer   func(answers any) string
+	}{
+		{"System One", core.JevProviderSystemOne, systemOne},
+		{"System One through Cloudflare's REST API", core.JevProviderSystemOne, cloudflare},
+		{"OpenAI Decisions API", core.JevProviderOpenAI, func(answers any) string { return openAIDecisionAnswers(t, answers) }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const key = "test-provider-key"
+			client, served := ownProviderServer(t, test.provider, key,
+				ownProviderAnswer{http.StatusOK, test.answer(turnAnswers)},
+				ownProviderAnswer{http.StatusOK, test.answer(locatorAnswers)})
+
+			evidence := verdictEvidence()
+			evidence.Phase = core.TurnPhaseReplied
+			evidence.Authorization = verdictHistory(
+				core.EvidenceMessage{ID: "user:task", Role: "user", Text: "Implement the requested feature"},
+				core.EvidenceMessage{ID: "agent:report", Role: "assistant", Text: "Done; the tests pass."},
+			)
+			facts := core.DefaultActivityFacts()
+			got, err := client.askGlideTurn(context.Background(), &evidence, *evidence.Authorization, &facts, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("probabilities %+v, want %+v", got, want)
+			}
+			request := <-served
+			// The endpoint is the whole URL; no hosted route is added to it.
+			if request.path != "/v1/decide" || request.headers != "Bearer "+key {
+				t.Fatalf("path %s, authorization %q", request.path, request.headers)
+			}
+			projected, err := project(&evidence, *evidence.Authorization, &facts, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantState, err := acpFeaturesValue(projected)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state := ownProviderState(t, test.provider, request.body, json.RawMessage(core.Questions)); !acpFeaturesJSONEqual(state, wantState) {
+				t.Fatalf("state %v, want %v", state, wantState)
+			}
+
+			locate := core.Build(verdictHistory(
+				core.EvidenceMessage{ID: "user:task", Role: "user", Text: "Task"},
+				core.EvidenceMessage{ID: "agent:one", Role: "assistant", Text: "Pushed the branch."},
+				core.EvidenceMessage{ID: "agent:two", Role: "assistant", Text: "Choose?"},
+			))
+			index, ok, err := client.locateQuestion(context.Background(), "session", &locate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !ok || index != 1 {
+				t.Fatalf("located %d %v", index, ok)
+			}
+			request = <-served
+			state := ownProviderState(t, test.provider, request.body, core.QuestionLocatorQuestions(2))
+			if replies, _ := acpFeaturesGet(state, "replies"); len(replies.([]any)) != 2 {
+				t.Fatalf("state %v", state)
+			}
+		})
+	}
+}
+
+func TestOwnProviderShrinksAfterAContextRefusalAndKeepsItsKeyOutOfTheError(t *testing.T) {
+	const key = "test-provider-key-0123456789"
+	client, served := ownProviderServer(t, core.JevProviderOpenAI, key,
+		ownProviderAnswer{http.StatusBadRequest, `{"error":{"message":"Input exceeds the context window.","type":"invalid_request_error","param":"input","code":"context_length_exceeded"}}`},
+		ownProviderAnswer{http.StatusUnauthorized, `{"error":{"message":"Incorrect API key provided: ` + key + `.","type":"invalid_request_error","code":"invalid_api_key"}}`})
+	evidence := verdictEvidence()
+	evidence.Phase = core.TurnPhaseReplied
+	evidence.Authorization = verdictHistory(
+		core.EvidenceMessage{ID: "user:first", Role: "user", Text: "First instruction"},
+		core.EvidenceMessage{ID: "agent:progress", Role: "assistant", Text: strings.Repeat("Progress. ", 2000)},
+		core.EvidenceMessage{ID: "user:second", Role: "user", Text: "Second instruction"},
+		core.EvidenceMessage{ID: "agent:report", Role: "assistant", Text: "Report"},
+	)
+	facts := core.DefaultActivityFacts()
+	_, err := client.askGlideTurn(context.Background(), &evidence, *evidence.Authorization, &facts, 0)
+	if err == nil || !strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), key) {
+		t.Fatalf("error %v", err)
+	}
+	first, second := <-served, <-served
+	if len(second.body) >= len(first.body) {
+		t.Fatalf("retry of %d bytes after %d", len(second.body), len(first.body))
+	}
 }

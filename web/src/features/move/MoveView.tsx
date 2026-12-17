@@ -11,12 +11,12 @@ import {
   type MoveSelection,
   type ResumeQueueDisposition,
   type RoutePreview,
-  type SubagentPolicy,
   type SessionResourceAllocation,
 } from '../../api/types';
-import { t, tc, tf, tfc, tn } from '../../l10n';
+import { t, tf, tfc, tn } from '../../l10n';
 import { selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
+import { DelegationCheckboxes, delegation, delegationPolicy, type Delegation } from '../Delegation';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { ProfilePicker, useProfilePicker } from '../profile-picker/ProfilePicker';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
@@ -27,8 +27,6 @@ export type MoveViewProps = { workspaceId: string; sessionId: string };
 
 const MIN_CPUS = 2;
 const MIN_MEMORY = 4 * GIB;
-
-type SubagentMode = 'native' | 'mjolnir' | 'none';
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -80,8 +78,25 @@ function checkpointSummary(checkpoint: ExistingCheckpointSummary): string {
       );
 }
 
-function normalizeSubagents(policy: SubagentPolicy | undefined): SubagentMode {
-  return policy?.mode === 'mjolnir' ? 'mjolnir' : policy?.mode === 'none' ? 'none' : 'native';
+function allocationSummary(sourceAllocation?: SessionResourceAllocation | null) {
+  return sourceAllocation?.kind === 'container'
+    ? tn(
+        sourceAllocation.cpus,
+        'Container: %d CPU · %s GiB RAM',
+        'Container: %d CPUs · %s GiB RAM',
+        sourceAllocation.cpus,
+        displayGiB(sourceAllocation.memory_bytes),
+      )
+    : sourceAllocation?.kind === 'aws-ec2'
+      ? tn(
+          sourceAllocation.vcpus,
+          'EC2: %s (%d vCPU · %s GiB RAM)',
+          'EC2: %s (%d vCPUs · %s GiB RAM)',
+          sourceAllocation.instance_type,
+          sourceAllocation.vcpus,
+          displayGiB(sourceAllocation.memory_bytes),
+        )
+      : t('No container sizing recorded.');
 }
 
 export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
@@ -98,8 +113,12 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   // successful refresh clears it.
   useRetainedSessionDetail(sessionId);
 
-  const [profileId, setProfileId] = useState('');
-  const [targetId, setTargetId] = useState('');
+  const retry = detail?.move_recovery;
+  const retained = retry?.destination_locked ? retry : undefined;
+  const [chosenProfile, setProfileId] = useState('');
+  const [chosenTarget, setTargetId] = useState('');
+  const profileId = retained?.destination_profile_id ?? chosenProfile;
+  const targetId = retained?.destination_target_template_id ?? chosenTarget;
   const eligibleProfiles = useMemo(() => {
     const excluded = new Set(detail?.move_excluded_harnesses ?? []);
     return (meta?.profiles ?? []).filter(profile => !excluded.has(profile.harness_kind));
@@ -112,17 +131,17 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     .map(profile => [profile.id, profile.harness_kind, profile.capabilities_key])
     .sort((a, b) => a[0].localeCompare(b[0]))), [eligibleProfiles]);
   const picker = useProfilePicker(profiles, profileId, setProfileId, targetId, { sessionId, catalogRevision });
-  const { profileOffered, actionReady: profileValid } = picker;
-  const choiceKey = JSON.stringify([sessionId, targetId, profileId, catalogRevision, picker.autoProvider, profileValid]);
-  const currentChoice = useRef(choiceKey);
-  currentChoice.current = choiceKey;
+  const { profileOffered } = picker;
+  const profileValid = retained ? !!profileId : picker.actionReady;
+  const autoProvider = retained ? undefined : picker.autoProvider;
   const [clearAllocation, setClearAllocation] = useState(false);
   const [cpuText, setCpuText] = useState('');
   const [memoryText, setMemoryText] = useState('');
   const [mounts, setMounts] = useState<AdditionalMount[]>([]);
-  const [subagentMode, setSubagentMode] = useState<SubagentMode>('native');
+  const [delegationEdit, setDelegationEdit] = useState<Delegation>();
 
-  const [preparation, setPreparation] = useState<MovePreparation | null>(null);
+  const [preview, setPreview] = useState<{ preparation: MovePreparation; key: string } | null>(null);
+  const preparation = preview?.preparation;
   const [preparing, setPreparing] = useState(false);
   const [prepareError, setPrepareError] = useState('');
   const [skipKeepPaths, setSkipKeepPaths] = useState<string[]>([]);
@@ -131,8 +150,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const [acknowledge, setAcknowledge] = useState(false);
   const [moving, setMoving] = useState(false);
   const [moveError, setMoveError] = useState('');
-  const [reviewStale, setReviewStale] = useState(false);
+  const [invalidated, setReviewStale] = useState(false);
 
+  const destinationKey = JSON.stringify([sessionId, retry?.operation_id, retry?.destination_locked]);
   const initialized = useRef('');
   const allocationTarget = useRef('');
   const prepareController = useRef<AbortController | null>(null);
@@ -141,35 +161,58 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   useEffect(() => {
     initialized.current = '';
     allocationTarget.current = '';
-    setPreparation(null);
+    setPreview(null);
     setPrepareError('');
     setMoveError('');
     setReviewStale(false);
     setAcknowledge(false);
     setSkipKeepPaths([]);
-  }, [sessionId]);
+  }, [destinationKey]);
 
   useEffect(() => {
-    if (!detail || !meta || initialized.current === detail.id) return;
-    initialized.current = detail.id;
+    if (!detail || !meta || initialized.current === destinationKey) return;
+    initialized.current = destinationKey;
+    const retry = detail.move_recovery;
     const compatible = detail.compatible_resume_targets ?? [];
-    setTargetId(
-      compatible.includes(detail.target_id) ? detail.target_id : (compatible[0] ?? detail.target_id),
-    );
-    picker.chooseProfile(
-      profiles.some(profile => profile.id === detail.profile_id)
-        ? detail.profile_id
-        : (profiles[0]?.id ?? ''),
-    );
-    setMounts((detail.additional_mounts ?? []).map(normalizeMountAccess));
-    setSubagentMode(normalizeSubagents(detail.subagents));
-    setQueueChoice('discard');
-  }, [detail, meta, profiles]);
+    const target = retry?.destination_target_template_id || detail.target_id;
+    setTargetId(compatible.includes(target) ? target : (compatible[0] ?? detail.target_id));
+    const profile = retry?.destination_profile_id || detail.profile_id;
+    picker.chooseProfile(profiles.some(item => item.id === profile) ? profile : (profiles[0]?.id ?? ''));
+    setMounts((retry?.destination_additional_mounts ?? detail.additional_mounts ?? []).map(normalizeMountAccess));
+    setDelegationEdit(undefined);
+    setQueueChoice(retry?.queue === 'start' ? 'start' : 'discard');
+  }, [detail, meta, profiles, destinationKey]);
 
   const destinationTarget = useMemo(
     () => meta?.targets.find(target => target.id === targetId),
     [meta, targetId],
   );
+  // A retained profile ID can outlive its entry in the enabled list.
+  const canDelegate = !!meta?.profiles.some(profile => profile.id === profileId && !profile.delegation_unavailable);
+  const oracleConfigured = !detail?.borrowed_workspace && !!(retry?.selection.oracle_choice || detail?.oracle_choice ||
+    (destinationTarget?.oracle_configured ?? meta?.oracle_configured));
+  const policy = retry?.selection.subagents ?? detail?.subagents ?? { mode: 'none' as const };
+  const saved = delegation(policy);
+  const desired = retry?.delegation_locked ? saved : (delegationEdit ?? saved);
+  const draft = { ...desired, oracle: desired.oracle && oracleConfigured };
+  const showDelegation = !detail?.subagent_parent_id || detail.subagent_orchestrator;
+  const editableDelegation = showDelegation && !retry?.delegation_locked;
+  const workersConfigured = !!(draft.straightforward || (destinationTarget?.subagents_configured ?? meta?.subagents_configured));
+  const delegationError = !editableDelegation ? ''
+    : !canDelegate && (draft.workers || draft.oracle) ? t('This profile does not support Mjolnir delegation.')
+    : draft.workers && !workersConfigured ? t('Set up workers in Settings → Sub-agents.')
+    : '';
+  const changed = draft.workers !== saved.workers || draft.orchestrators !== saved.orchestrators ||
+    draft.oracle !== saved.oracle || policy.mode === 'native';
+  const subagents = editableDelegation && (changed || (!retained && retry?.selection.subagents))
+    ? delegationPolicy(draft) : undefined;
+  // Metadata can change the displayed grants even without a user edit.
+  const choiceKey = JSON.stringify([
+    sessionId, targetId, profileId, catalogRevision, autoProvider, profileValid, retry, policy, draft, subagents, delegationError,
+  ]);
+  const currentChoice = useRef(choiceKey);
+  currentChoice.current = choiceKey;
+  const reviewStale = invalidated || (!!preview && preview.key !== choiceKey);
   const destinationKind = destinationTarget?.resource_allocation_kind ?? 'fixed';
 
   useEffect(() => {
@@ -182,8 +225,10 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       setMemoryText('');
       return;
     }
-    setClearAllocation(false);
-    const current = detail?.resource_allocation?.kind === 'container' ? detail.resource_allocation : null;
+    const retained = retry?.destination_target_template_id === targetId ? retry : undefined;
+    setClearAllocation(retained?.clear_resource_allocation ?? false);
+    const size = retained ? retained.destination_resource_allocation : detail?.resource_allocation;
+    const current = size?.kind === 'container' ? size : null;
     const fallback = target.default_resource_allocation;
     const remembered = target.remembered_container_size;
     const cpus =
@@ -194,7 +239,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       (fallback?.kind === 'container' ? fallback.memory_bytes : MIN_MEMORY);
     setCpuText(String(cpus));
     setMemoryText(formatGiB(memory));
-  }, [targetId, meta, detail]);
+  }, [targetId, meta, detail, retry]);
 
   useEffect(() => () => prepareController.current?.abort(), []);
 
@@ -207,7 +252,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   }, [destinationKind, clearAllocation, cpuText, memoryText]);
 
   const allocationError = useMemo(() => {
-    if (destinationKind !== 'container' || clearAllocation) return '';
+    if (retained || destinationKind !== 'container' || clearAllocation) return '';
     const cpus = Number(cpuText);
     if (!Number.isInteger(cpus) || cpus < MIN_CPUS) {
       return tf('CPU must be a whole number of at least %d.', MIN_CPUS);
@@ -223,9 +268,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       return tf('Memory exceeds the %s GiB on this host.', displayGiB(limit.memory_bytes));
     }
     return '';
-  }, [destinationKind, clearAllocation, cpuText, memoryText, destinationTarget]);
+  }, [destinationKind, clearAllocation, cpuText, memoryText, destinationTarget, retained]);
 
-  const mountsIncomplete = mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
+  const mountsIncomplete = !retained && mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
 
   const invalidate = useCallback(() => {
     prepareController.current?.abort();
@@ -234,7 +279,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       return;
     }
     setReviewStale(false);
-    setPreparation(null);
+    setPreview(null);
     setPrepareError('');
     setSkipKeepPaths([]);
     setAcknowledge(false);
@@ -245,10 +290,10 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   }, [profileValid, invalidate]);
 
   const validateAutoSelection = useCallback(async (controller: AbortController, expectedChoice: string) => {
-    if (!picker.autoProvider) return;
+    if (!autoProvider) return;
     try {
       const selected = await selectProviderProfile({
-        provider: picker.autoProvider,
+        provider: autoProvider,
         profile_id: profileId,
         target_template_id: targetId,
         move_session_id: sessionId,
@@ -260,18 +305,21 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       }
       throw error;
     }
-  }, [picker.autoProvider, picker.rejectSelection, profileId, targetId, sessionId]);
+  }, [autoProvider, picker.rejectSelection, profileId, targetId, sessionId]);
 
   const buildSelection = useCallback(
     (skip: string[]): MoveSelection => {
+      // The display summary includes inherited values. Replay the original
+      // request, changing only an editable delegation choice.
+      if (retained) return subagents ? { ...retained.selection, subagents } : retained.selection;
       return {
         session_id: sessionId,
         profile_id: profileId || null,
         target_template_id: targetId || null,
+        ...(subagents ? { subagents } : {}),
         clear_resource_allocation: destinationKind !== 'container' || clearAllocation,
         additional_mounts: mounts.length ? mounts.map(serializeAdditionalMount) : null,
         resource_allocation: allocation,
-        ...(subagentMode !== normalizeSubagents(detail?.subagents) ? { subagents: { mode: subagentMode } } : {}),
         skip_keep_paths: skip,
       };
     },
@@ -283,14 +331,14 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       clearAllocation,
       mounts,
       allocation,
-      subagentMode,
-      detail,
+      subagents,
+      retained,
     ],
   );
 
   const runPrepare = useCallback(
     async (skip: string[]) => {
-      if (!detail || submitting.current) return;
+      if (!detail || submitting.current || delegationError) return;
       if (!targetId || !profileValid) {
         setPrepareError(t('Choose a destination profile and target.'));
         return;
@@ -315,7 +363,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         if (controller.signal.aborted || currentChoice.current !== expectedChoice) return;
         const next = await prepareMove(buildSelection(skip), controller.signal);
         if (controller.signal.aborted || currentChoice.current !== expectedChoice) return;
-        setPreparation(next);
+        setPreview({ preparation: next, key: expectedChoice });
         setReviewStale(false);
         setSkipKeepPaths(next.selection.skip_keep_paths ?? skip);
         setAcknowledge(false);
@@ -328,7 +376,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         }
       }
     },
-    [detail, targetId, profileValid, allocationError, mountsIncomplete, buildSelection, choiceKey, validateAutoSelection],
+    [detail, targetId, profileValid, delegationError, allocationError, mountsIncomplete, buildSelection, choiceKey, validateAutoSelection],
   );
 
   const toggleSkip = useCallback(
@@ -369,14 +417,14 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
           preparation,
           queue,
           acknowledge_interruption: preparation.active ? acknowledge : false,
-          ...(picker.autoProvider ? { expected_provider: picker.autoProvider } : {}),
+          ...(autoProvider ? { expected_provider: autoProvider } : {}),
         },
       });
       pushToast('success', tf('Moving %s.', detail?.title || sessionId));
       navigate({ name: 'conversation', sessionId });
     } catch (error) {
       if (error instanceof ApiError && error.code === 'move_provider_changed') {
-        setPreparation(null);
+        setPreview(null);
         setReviewStale(false);
         setAcknowledge(false);
         picker.rejectSelection(describe(error));
@@ -387,7 +435,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       setMoving(false);
     }
   }, [
-    preparation, preparing, profileValid, reviewStale, acknowledge, queueChoice, picker.autoProvider,
+    preparation, preparing, profileValid, reviewStale, acknowledge, queueChoice, autoProvider,
     picker.rejectSelection, dispatchAction, pushToast, detail, sessionId, navigate,
   ]);
 
@@ -397,6 +445,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     profileValid &&
     !preparing &&
     !moving &&
+    !delegationError &&
     !allocationError &&
     !mountsIncomplete;
   const canConfirm = Boolean(preparation) && profileValid && !reviewStale && !preparing && !moving && (!preparation?.active || acknowledge);
@@ -408,7 +457,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     ];
     return [...new Set(ids)];
   }, [detail]);
-  const sourceAllocation = detail?.resource_allocation;
   const suspend = preparation?.suspend_preflight;
 
   return (
@@ -447,24 +495,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
               {detail.profile_id} · {detail.target_id} · {detail.display_location || detail.lifecycle}
             </p>
             <p className="text-xs text-muted">
-              {sourceAllocation?.kind === 'container'
-                ? tn(
-                    sourceAllocation.cpus,
-                    'Container: %d CPU · %s GiB RAM',
-                    'Container: %d CPUs · %s GiB RAM',
-                    sourceAllocation.cpus,
-                    displayGiB(sourceAllocation.memory_bytes),
-                  )
-                : sourceAllocation?.kind === 'aws-ec2'
-                  ? tn(
-                      sourceAllocation.vcpus,
-                      'EC2: %s (%d vCPU · %s GiB RAM)',
-                      'EC2: %s (%d vCPUs · %s GiB RAM)',
-                      sourceAllocation.instance_type,
-                      sourceAllocation.vcpus,
-                      displayGiB(sourceAllocation.memory_bytes),
-                    )
-                  : t('No container sizing recorded.')}
+              {allocationSummary(detail.resource_allocation)}
               {(detail.additional_mounts?.length ?? 0) > 0
                 ? tn(
                     detail.additional_mounts?.length ?? 0,
@@ -485,150 +516,165 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
           <fieldset disabled={moving} className="flex min-w-0 flex-col gap-3 rounded-xl border border-line bg-surface p-4">
             <h2 className="text-sm font-semibold text-fg">{t('Destination')}</h2>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="flex flex-col gap-1 text-xs text-muted">
-                <span>{t('Profile')}</span>
-                {profiles.length === 0 && (
-                  <p>{meta?.profiles.length ? t('No eligible profiles available.') : t('No profiles configured')}</p>
-                )}
-                {!picker.autoProvider && profileId && picker.choiceInvalid && (
-                  <p role="alert" className="text-danger">
-                    {profileId}: {profileOffered ? t('Select this account again to continue.') : t('The selected account is no longer available.')}
-                  </p>
-                )}
-                <ProfilePicker picker={picker} profileId={profileId} onChange={invalidate} />
+            {retained ? (
+              <div className="text-xs text-muted">
+                <p>{t('Profile')} · {profileId}</p>
+                <p>{t('Target')} · {targetId}</p>
+                <p>{allocationSummary(retained.destination_resource_allocation)}</p>
+                {retained.selection.skip_keep_paths?.map(path => (
+                  <p key={path}>{t('Skip')} {path}</p>
+                ))}
+                {retained.destination_additional_mounts.map((mount, index) => (
+                  <p key={index}>{mount.source} → {mount.destination} ({normalizeMountAccess(mount).access})</p>
+                ))}
               </div>
-              <label className="flex flex-col gap-1 text-xs text-muted">
-                <span>{t('Target')}</span>
-                <select
-                  value={targetId}
-                  onChange={event => {
-                    picker.targetChanging();
-                    setTargetId(event.target.value);
-                    invalidate();
-                  }}
-                  className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
-                >
-                  {!compatibleTargets.length && <option value="">{t('No compatible targets')}</option>}
-                  {compatibleTargets.map(id => (
-                    <option key={id} value={id}>
-                      {id === detail.target_id ? tfc('target', '%s (current)', id) : id}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-
-            {destinationKind === 'container' ? (
-              <div className="flex flex-col gap-2 border-t border-line pt-3">
-                <label className="flex items-center gap-2 text-sm text-fg">
-                  <input
-                    type="checkbox"
-                    checked={clearAllocation}
+            ) : <>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="flex flex-col gap-1 text-xs text-muted">
+                  <span>{t('Profile')}</span>
+                  {profiles.length === 0 && (
+                    <p>{meta?.profiles.length ? t('No eligible profiles available.') : t('No profiles configured')}</p>
+                  )}
+                  {!autoProvider && profileId && picker.choiceInvalid && (
+                    <p role="alert" className="text-danger">
+                      {profileId}: {profileOffered ? t('Select this account again to continue.') : t('The selected account is no longer available.')}
+                    </p>
+                  )}
+                  <ProfilePicker picker={picker} profileId={profileId} onChange={invalidate} />
+                </div>
+                <label className="flex flex-col gap-1 text-xs text-muted">
+                  <span>{t('Target')}</span>
+                  <select
+                    value={targetId}
                     onChange={event => {
-                      setClearAllocation(event.target.checked);
+                      picker.targetChanging();
+                      setTargetId(event.target.value);
+                      invalidate();
+                    }}
+                    className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
+                  >
+                    {!compatibleTargets.length && <option value="">{t('No compatible targets')}</option>}
+                    {compatibleTargets.map(id => (
+                      <option key={id} value={id}>
+                        {id === detail.target_id ? tfc('target', '%s (current)', id) : id}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              {destinationKind === 'container' ? (
+                <div className="flex flex-col gap-2 border-t border-line pt-3">
+                  <label className="flex items-center gap-2 text-sm text-fg">
+                    <input
+                      type="checkbox"
+                      checked={clearAllocation}
+                      onChange={event => {
+                        setClearAllocation(event.target.checked);
+                        invalidate();
+                      }}
+                    />
+                    {t("Use the destination's default resource sizing")}
+                  </label>
+                  {!clearAllocation && (
+                    <>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <label className="flex flex-col gap-1 text-xs text-muted">
+                          <span>{t('CPU cores')}</span>
+                          <input
+                            type="number"
+                            min={MIN_CPUS}
+                            step={1}
+                            value={cpuText}
+                            onChange={event => {
+                              setCpuText(event.target.value);
+                              invalidate();
+                            }}
+                            className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs text-muted">
+                          <span>{t('Memory (GiB)')}</span>
+                          <input
+                            type="number"
+                            min={4}
+                            step="any"
+                            value={memoryText}
+                            onChange={event => {
+                              setMemoryText(event.target.value);
+                              invalidate();
+                            }}
+                            className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
+                          />
+                        </label>
+                      </div>
+                      {destinationTarget?.container_capacity?.complete && (
+                        <p className="text-xs text-muted">
+                          {tf(
+                            'Host: %s · left: %s.',
+                            tn(
+                              destinationTarget.container_capacity.total.cpus,
+                              '%d CPU and %s GiB RAM',
+                              '%d CPUs and %s GiB RAM',
+                              destinationTarget.container_capacity.total.cpus,
+                              displayGiB(destinationTarget.container_capacity.total.memory_bytes),
+                            ),
+                            tn(
+                              destinationTarget.container_capacity.remaining.cpus,
+                              '%d CPU and %s GiB RAM',
+                              '%d CPUs and %s GiB RAM',
+                              destinationTarget.container_capacity.remaining.cpus,
+                              displayGiB(destinationTarget.container_capacity.remaining.memory_bytes),
+                            ),
+                          )}
+                        </p>
+                      )}
+                      {allocationError && (
+                        <p className="text-sm text-danger" role="alert">
+                          {allocationError}
+                        </p>
+                      )}
+                    </>
+                  )}
+                </div>
+              ) : (
+                <p className="text-xs text-muted">
+                  {t("This target does not use container sizing; the session's allocation is cleared.")}
+                </p>
+              )}
+
+              <details className="border-t border-line pt-3" open>
+                <summary className="cursor-pointer text-xs font-semibold text-fg">{t('Attached directories')}</summary>
+                <div className="mt-2">
+                  <MountsEditor
+                    mounts={mounts}
+                    onChange={next => {
+                      setMounts(next);
                       invalidate();
                     }}
                   />
-                  {t("Use the destination's default resource sizing")}
-                </label>
-                {!clearAllocation && (
-                  <>
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      <label className="flex flex-col gap-1 text-xs text-muted">
-                        <span>{t('CPU cores')}</span>
-                        <input
-                          type="number"
-                          min={MIN_CPUS}
-                          step={1}
-                          value={cpuText}
-                          onChange={event => {
-                            setCpuText(event.target.value);
-                            invalidate();
-                          }}
-                          className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
-                        />
-                      </label>
-                      <label className="flex flex-col gap-1 text-xs text-muted">
-                        <span>{t('Memory (GiB)')}</span>
-                        <input
-                          type="number"
-                          min={4}
-                          step="any"
-                          value={memoryText}
-                          onChange={event => {
-                            setMemoryText(event.target.value);
-                            invalidate();
-                          }}
-                          className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
-                        />
-                      </label>
-                    </div>
-                    {destinationTarget?.container_capacity?.complete && (
-                      <p className="text-xs text-muted">
-                        {tf(
-                          'Host: %s · left: %s.',
-                          tn(
-                            destinationTarget.container_capacity.total.cpus,
-                            '%d CPU and %s GiB RAM',
-                            '%d CPUs and %s GiB RAM',
-                            destinationTarget.container_capacity.total.cpus,
-                            displayGiB(destinationTarget.container_capacity.total.memory_bytes),
-                          ),
-                          tn(
-                            destinationTarget.container_capacity.remaining.cpus,
-                            '%d CPU and %s GiB RAM',
-                            '%d CPUs and %s GiB RAM',
-                            destinationTarget.container_capacity.remaining.cpus,
-                            displayGiB(destinationTarget.container_capacity.remaining.memory_bytes),
-                          ),
-                        )}
-                      </p>
-                    )}
-                    {allocationError && (
-                      <p className="text-sm text-danger" role="alert">
-                        {allocationError}
-                      </p>
-                    )}
-                  </>
+                </div>
+              </details>
+            </>}
+
+            {showDelegation && (
+              <div className="border-t border-line pt-3">
+                <DelegationCheckboxes
+                  locked={retry?.delegation_locked}
+                  value={draft}
+                  onChange={next => {
+                    setDelegationEdit(next);
+                    invalidate();
+                  }}
+                  workers={canDelegate && workersConfigured}
+                  orchestrators={!detail.subagent_parent_id && !!meta?.orchestrators_configured}
+                  oracle={canDelegate && oracleConfigured}
+                />
+                {delegationError && (
+                  <p role="alert" className="text-sm text-danger">{delegationError}</p>
                 )}
               </div>
-            ) : (
-              <p className="text-xs text-muted">
-                {t("This target does not use container sizing; the session's allocation is cleared.")}
-              </p>
             )}
-
-            <details className="border-t border-line pt-3" open>
-              <summary className="cursor-pointer text-xs font-semibold text-fg">{t('Attached directories')}</summary>
-              <div className="mt-2">
-                <MountsEditor
-                  mounts={mounts}
-                  onChange={next => {
-                    setMounts(next);
-                    invalidate();
-                  }}
-                />
-              </div>
-            </details>
-
-            <div className="grid gap-2 border-t border-line pt-3 sm:grid-cols-2">
-              <label className="flex flex-col gap-1 text-xs text-muted">
-                <span>{t('Sub-agent policy')}</span>
-                <select
-                  value={subagentMode}
-                  onChange={event => {
-                    setSubagentMode(event.target.value as SubagentMode);
-                    invalidate();
-                  }}
-                  className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
-                >
-                  <option value="native">{tc('sub-agent policy', 'Native')}</option>
-                  <option value="mjolnir">Mjolnir</option> {/* l10n-ignore: the product name */}
-                  <option value="none">{tc('sub-agent policy', 'None')}</option>
-                </select>
-              </label>
-            </div>
 
             {prepareError && (
               <p className="text-sm text-danger" role="alert">
@@ -792,44 +838,46 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 </div>
               )}
 
-              <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised p-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">
-                  {t('Keep-directory transfer')}
-                </h3>
-                <p className="text-xs text-muted">
-                  {t(
-                    'Skip large .mj/keep paths that the destination should not copy. Changing this list prepares the move again.',
-                  )}
-                </p>
-                {(preparation.skip_keep_sizes ?? []).map(([path, bytes]) => (
-                  <label key={path} className="flex items-center gap-2 text-sm text-fg">
+              {!retained && (
+                <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised p-3">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">
+                    {t('Keep-directory transfer')}
+                  </h3>
+                  <p className="text-xs text-muted">
+                    {t(
+                      'Skip large .mj/keep paths that the destination should not copy. Changing this list prepares the move again.',
+                    )}
+                  </p>
+                  {(preparation.skip_keep_sizes ?? []).map(([path, bytes]) => (
+                    <label key={path} className="flex items-center gap-2 text-sm text-fg">
+                      <input
+                        type="checkbox"
+                        checked={skipKeepPaths.includes(path)}
+                        onChange={event => toggleSkip(path, event.target.checked)}
+                      />
+                      {t('Skip')} <span className="font-mono text-xs">{path}</span>
+                      <span className="text-xs text-muted">({formatBytes(bytes)})</span>
+                    </label>
+                  ))}
+                  <div className="flex flex-wrap items-center gap-2">
                     <input
-                      type="checkbox"
-                      checked={skipKeepPaths.includes(path)}
-                      onChange={event => toggleSkip(path, event.target.checked)}
+                      value={skipInput}
+                      onChange={event => setSkipInput(event.target.value)}
+                      placeholder={t('relative keep path to skip')}
+                      spellCheck={false}
+                      className="min-w-0 flex-1 rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-xs text-fg"
                     />
-                    {t('Skip')} <span className="font-mono text-xs">{path}</span>
-                    <span className="text-xs text-muted">({formatBytes(bytes)})</span>
-                  </label>
-                ))}
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    value={skipInput}
-                    onChange={event => setSkipInput(event.target.value)}
-                    placeholder={t('relative keep path to skip')}
-                    spellCheck={false}
-                    className="min-w-0 flex-1 rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-xs text-fg"
-                  />
-                  <button
-                    type="button"
-                    disabled={!skipInput.trim() || preparing}
-                    onClick={addSkip}
-                    className="inline-flex min-h-9 items-center rounded-md border border-line px-3 text-sm text-fg hover:bg-surface disabled:opacity-50"
-                  >
-                    {t('Skip path')}
-                  </button>
+                    <button
+                      type="button"
+                      disabled={!skipInput.trim() || preparing}
+                      onClick={addSkip}
+                      className="inline-flex min-h-9 items-center rounded-md border border-line px-3 text-sm text-fg hover:bg-surface disabled:opacity-50"
+                    >
+                      {t('Skip path')}
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {preparation.queued_commands.length > 0 && (
                 <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised p-3">

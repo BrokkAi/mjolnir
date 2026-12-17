@@ -1,7 +1,7 @@
 ---
 title: Espacios de trabajo y bundles
 description: Organizar las sesiones de Mjolnir, componer proyectos de varios repositorios, usar remotos de Git en red y comprender la memoria persistente del proyecto.
-sourceHash: "38d025d57f40"
+sourceHash: "efa0f473d8cd"
 ---
 
 Los espacios de trabajo y los bundles resuelven problemas distintos:
@@ -175,6 +175,29 @@ No necesitas crear ni nombrar un bundle primero. El selector de proyectos ofrece
   de Git sin escribir su ruta. Estas carpetas también pertenecen al equipo
   que ejecuta Mjolnir. En el terminal, escribe la ruta en **URL o ruta**; se
   completan los nombres de las carpetas mientras escribes.
+- **Nuevo** (terminal) o **Crear un nuevo repositorio de GitHub** (navegador): crea un
+  repositorio que todavía no existe y empieza a trabajar en él.
+
+### Empezar un proyecto desde cero
+
+Introduce un nombre para el repositorio, o `owner/name` para crearlo en una
+organización. Mjolnir lo crea con el inicio de sesión de GitHub CLI del equipo que
+ejecuta Mjolnir, así que esa cuenta debe tener permiso para crear repositorios allí. El
+repositorio es privado salvo que selecciones **Público**, y empieza con un README para
+tener una rama predeterminada.
+
+En un destino que se ejecuta directamente en una máquina, introduce el directorio del proyecto y
+selecciona **Crear aquí un nuevo repositorio de GitHub**. Elige una carpeta que todavía no
+exista; Mjolnir clona en ella el nuevo repositorio. Deja el nombre vacío para usar
+el de la carpeta. Por SSH, la clonación usa el Git propio de esa máquina, que necesita
+una clave SSH o un ayudante de credenciales para GitHub; Mjolnir lo comprueba antes de
+crear el repositorio.
+
+Si el nombre ya está en uso, o si el repositorio se creó pero falló un paso
+posterior, elige **Usar el repositorio existente** para continuar con él. Mjolnir nunca
+elimina un repositorio.
+
+### Elegir un proyecto existente
 
 Elige un repositorio para pasar directamente a la revisión de la sesión. Mjolnir lo guarda
 para la próxima vez. En el terminal, **Usar varios repositorios juntos** te permite

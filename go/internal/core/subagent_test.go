@@ -363,7 +363,11 @@ func TestPoliciesPreserveLegacyRecordsButPublicPolicyRejectsBooleans(t *testing.
 			t.Fatal(err)
 		}
 		// Keep existing serde round-trip check below for completeness.
-		for _, policy := range []SubagentPolicy{{Mode: SubagentPolicyNative}, {Mode: SubagentPolicyNone}} {
+		for _, policy := range []SubagentPolicy{
+			{Mode: SubagentPolicyNative}, {Mode: SubagentPolicyNone},
+			{Mode: SubagentPolicyMjolnir, NoWorkers: true},
+			{Mode: SubagentPolicyMjolnir, NoOracle: true, Orchestrators: true},
+		} {
 			var decoded SubagentPolicy
 			if err := json.Unmarshal(subagentTestEncode(t, policy), &decoded); err != nil {
 				t.Fatal(err)

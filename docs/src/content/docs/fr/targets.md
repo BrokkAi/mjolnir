@@ -1,7 +1,7 @@
 ---
 title: Cibles
 description: Comparer les cibles d'exécution locales, conteneur, SSH et AWS, et choisir le bon modèle d'isolation, de projet, de ressources et de cycle de vie.
-sourceHash: "b507a54ba503"
+sourceHash: "d8785739075f"
 ---
 
 Un environnement d'exécution est un modèle d'exécution nommé sous
@@ -127,7 +127,7 @@ conteneurs.
 
 | Environnement d'exécution | Machine | Périmètre d'isolation | Projet de nouvelle session | Répertoires supplémentaires | Choix des ressources | Cycle de vie de la cible |
 | --- | --- | --- | --- | --- | --- | --- |
-| `bare` | `local` (machine contrôleur Linux ou macOS) | aucun | Répertoire local existant, éventuellement un clone Git isolé | non | géré par l'hôte | La machine et le répertoire choisi par l'utilisateur persistent ; un clone géré est archivé et retiré lors de la suspension. |
+| `bare` | `local` (machine contrôleur Linux, macOS ou Windows natif) | aucun | Répertoire local existant, éventuellement un clone Git isolé | non | géré par l'hôte | La machine et le répertoire choisi par l'utilisateur persistent ; un clone géré est archivé et retiré lors de la suspension. |
 | `bare` | une machine `ssh` (hôte Linux distant nommé) | aucun au-delà de l'hôte et du compte | Répertoire Git distant existant, éventuellement un clone isolé | non | géré par l'hôte | L'hôte et le répertoire choisi par l'utilisateur persistent ; le clone géré et les zones de préparation sont retirés lors de la suspension. |
 | `podman` | `local` (Linux, WSL2 ou Windows natif avec une machine Podman) | conteneur sans root | Bundle | montages en copie sur écriture ou en lecture seule | CPU et mémoire | Le conteneur et le stockage de l'espace de travail sont supprimés après un arrêt vérifié. |
 | `podman` | une machine `ssh` Linux | conteneur sans root | Bundle | montages en copie sur écriture ou en lecture seule sur l'hôte distant | CPU et mémoire | Le conteneur distant et le stockage de l'espace de travail sont supprimés après un arrêt vérifié. |
@@ -206,6 +206,10 @@ simple dossier ; un environnement d'exécution bare SSH exige un projet Git. Les
 environnements d'exécution bare n'acceptent ni répertoires supplémentaires
 attachés ni dimensionnement des ressources de conteneur.
 
+Pour commencer un projet, saisissez un dossier qui n'existe pas encore et
+sélectionnez **Créer un nouveau dépôt GitHub ici**. Consultez
+[Démarrer un projet de zéro](/fr/workspaces-bundles/#démarrer-un-projet-de-zéro).
+
 Sur `local`, ce répertoire n'a pas besoin d'être une copie de travail Git, Git
 n'a pas besoin d'être installé, et un nouveau dépôt n'a pas besoin de son premier
 commit. Un tel dossier est un projet à part entière, identifié par son chemin, et
@@ -252,11 +256,14 @@ Décochez-la pour utiliser directement le répertoire choisi. Le choix survit à
 l'arrêt et à la reprise. Les dossiers simples sont utilisés directement, avec la
 case désactivée.
 
-L'environnement bare local s'exécute sur un contrôleur Linux ou macOS. Il
-utilise le `mj-worker` natif installé à côté de `mj` : sous macOS, aucun worker
-Linux n'est donc nécessaire pour lui. Les cibles conteneur et distantes ont
-toujours besoin d'un worker Linux statique ; consultez
-[Installer Mjolnir](/fr/install/).
+L'environnement bare local s'exécute sur un contrôleur Linux, macOS ou Windows
+natif. Il utilise le `mj-worker` natif installé à côté de `mj` (`mj-worker.exe`
+sous Windows) : aucun worker Linux n'est donc nécessaire pour lui. Les cibles
+conteneur et distantes ont toujours besoin d'un worker Linux statique ; consultez
+[Installer Mjolnir](/fr/install/). Une session bare locale sur un contrôleur
+Windows peut créer, suspendre, reprendre et retirer un clone géré sous
+`.mj/clones/<session id>` ; un hôte Windows joint par SSH s'exécute toujours
+uniquement dans la copie de travail sélectionnée.
 
 Il n'y a aucune isolation de processus, de système de fichiers ou de réseau
 entre le harness et votre compte sur le contrôleur. Le harness s'exécute à

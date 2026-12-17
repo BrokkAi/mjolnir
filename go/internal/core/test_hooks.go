@@ -502,3 +502,23 @@ const (
 	ClearMailboxControl    = "MJ_TEST_CLEAR_MAILBOX_CONTROL"
 	DropAdmissionOpenReply = "MJ_TEST_DROP_ADMISSION_OPEN_REPLY"
 )
+
+// Environment that steps a stand-in relay child, latch or leased, through the
+// start of its connection before it serves, for a test whose worker is slow
+// to start or not there. The child is the whole relay proxy, one process, so
+// these stand in for a shell script around it: a client that kills a proxy
+// while a script forks can leave the script's children holding the proxy's
+// pipes on Windows, where there are no process groups to kill (#2175).
+const (
+	// StandInRelayStarts names a file the child appends a line to as it
+	// starts, whether or not it then serves.
+	StandInRelayStarts = "MJ_TEST_STAND_IN_RELAY_STARTS"
+	// StandInRelayStartHold names a file. A child that starts while the file
+	// exists creates <file>.reached and waits for <file>.release before it
+	// answers a request, or exits if the client closes its stdin first.
+	StandInRelayStartHold = "MJ_TEST_STAND_IN_RELAY_START_HOLD"
+	// StandInRelayServesWhile names a file. A child that starts while the file
+	// is missing is a worker that is not there: it reads the first request
+	// line and exits without answering it.
+	StandInRelayServesWhile = "MJ_TEST_STAND_IN_RELAY_SERVES_WHILE"
+)

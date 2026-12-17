@@ -3555,7 +3555,7 @@ func (r *SessionRecord) EffectiveOracle(subagents *SubagentConfig) []SubagentCho
 		return nil
 	}
 	policy := r.Subagents.ForLaunch(r.HarnessKind, nil)
-	if !policy.UsesMjolnir() {
+	if !policy.OracleEnabled() {
 		return nil
 	}
 	if choice := r.OracleChoice; choice != nil && strings.TrimSpace(choice.Model) != "" {
@@ -3737,6 +3737,8 @@ func HarnessKindDebug(kind HarnessKind) string {
 		return "Antigravity"
 	case HarnessKindMcode:
 		return "Mcode"
+	case HarnessKindCopilot:
+		return "Copilot"
 	}
 	return string(kind)
 }
@@ -4546,6 +4548,15 @@ func (s *StateState) OwnsEnvironment(sessionID string) (owns, known bool) {
 		return false, false
 	}
 	return owner == sessionID, true
+}
+
+// MoveKeepsTarget reports whether a Move must leave sessionID on its current
+// target. A sub-agent that works in another session's environment moves with
+// that environment; a standalone orchestrator owns its own and can change
+// target like a top-level session.
+func (s *StateState) MoveKeepsTarget(sessionID string) bool {
+	child, ok := s.Subagents.Get(sessionID)
+	return ok && !(child.Orchestrator && s.ownsEnvironmentKnown(sessionID))
 }
 
 // ownsEnvironmentKnown is `owns_environment(id) == Some(true)`.

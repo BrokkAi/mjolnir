@@ -125,6 +125,16 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 // ensureMoveAccount is shared by preparation, preparation replies and
 // confirmation so a changed provider cannot reuse an earlier decision.
 func (d *DashboardState) ensureMoveAccount(wizard *ResumeWizard) bool {
+	if wizard.destinationLocked() {
+		profile, target := wizard.destinationProfile(), wizard.TargetID(d)
+		_, configured := d.config.Get().Targets[target]
+		eligible := wizard.picker.moveAccountEligible(d)
+		if !configured || !eligible {
+			d.closeWizardWithoutChoices(&profile, target, !eligible)
+			return false
+		}
+		return true
+	}
 	if targetID, locked := d.fixedMoveTargetID(wizard.sessionID); locked {
 		target := slices.Index(slices.Sorted(maps.Keys(d.config.Get().Targets)), targetID)
 		if target < 0 {
@@ -155,23 +165,10 @@ func (d *DashboardState) startMovePreparation(wizard *ResumeWizard) DashboardAct
 	if !d.ensureMoveAccount(wizard) {
 		return DashboardActionNone{}
 	}
-	profileID := wizard.destinationProfile()
-	if wizard.subagentChange(d) != nil {
-		if _, failed := wizard.subagents.error(); failed {
-			d.mode = ModeResume{wizard}
-			return DashboardActionNone{}
-		}
-	}
-	targets := d.config.Get().Targets
-	targetTemplateID := nthKey(targets, wizard.target)
-	mounts := slices.Clone(wizard.mounts.mounts)
-	clearResourceAllocation := false
-	if !d.state.Get().Subagents.ContainsKey(wizard.sessionID) {
-		switch targets[targetTemplateID].(type) {
-		case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
-			clearResourceAllocation = true
-		default:
-		}
+	d.updateMoveChoices(wizard)
+	if wizard.invalidDelegation(d) {
+		d.mode = ModeResume{wizard}
+		return DashboardActionNone{}
 	}
 	d.nextMovePreparationRequestID++
 	requestID := d.nextMovePreparationRequestID
@@ -179,26 +176,43 @@ func (d *DashboardState) startMovePreparation(wizard *ResumeWizard) DashboardAct
 	wizard.preparationRequestID = &pending
 	wizard.preparing = true
 	wizard.preparationError = nil
-	subagents := wizard.subagentChange(d)
-	queue := core.ResumeQueueDispositionStart
-	if wizard.discardQueue {
-		queue = core.ResumeQueueDispositionDiscard
-	}
+	queue, _ := wizard.queueChoice()
 	action := DashboardActionMoveSession{
-		Subagents:               subagents,
-		Consent:                 core.SuspendConsent{},
-		SessionID:               wizard.sessionID,
-		ProfileID:               profileID,
-		ExpectedProvider:        wizard.picker.profile.ExpectedProvider,
-		TargetTemplateID:        targetTemplateID,
-		AdditionalMounts:        mounts,
-		ResourceAllocation:      wizard.resourceAllocation,
-		ClearResourceAllocation: clearResourceAllocation,
-		PreparationRequestID:    &requestID,
-		Queue:                   &queue,
+		MoveSelection:        wizard.moveSelection(d),
+		ExpectedProvider:     wizard.picker.profile.ExpectedProvider,
+		PreparationRequestID: &requestID,
+		Queue:                &queue,
 	}
 	d.mode = ModeResume{wizard}
 	return action
+}
+
+func (w *ResumeWizard) moveSelection(d *DashboardState) core.MoveSelection {
+	if w.destinationLocked() {
+		selection := w.retry.Selection
+		if change := w.subagentChange(d); change != nil {
+			selection.Subagents = change
+		}
+		return selection
+	}
+	profile, target := w.destinationProfile(), w.TargetID(d)
+	mounts := append([]core.AdditionalMount{}, w.mounts.mounts...)
+	selection := core.MoveSelection{
+		SessionID:          w.sessionID,
+		ProfileID:          &profile,
+		TargetTemplateID:   &target,
+		Subagents:          w.subagentChange(d),
+		AdditionalMounts:   &mounts,
+		ResourceAllocation: w.resourceAllocation,
+	}
+	if !d.state.Get().MoveKeepsTarget(w.sessionID) {
+		switch d.config.Get().Targets[target].(type) {
+		case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
+			selection.ClearResourceAllocation = true
+		default:
+		}
+	}
+	return selection
 }
 
 // takeStaleMovePreparation prepares a Move again once an edit on its review
@@ -210,10 +224,9 @@ func (d *DashboardState) takeStaleMovePreparation() (DashboardAction, bool) {
 		return nil, false
 	}
 	wizard := mode.ResumeWizard
-	_, subagentsFailed := wizard.subagents.error()
 	if !wizard.moving ||
 		(wizard.step != WizardStepReview && wizard.step != WizardStepLaunching) ||
-		(wizard.subagentChange(d) != nil && subagentsFailed) ||
+		wizard.invalidDelegation(d) ||
 		wizard.preparing ||
 		wizard.preparation != nil ||
 		wizard.preparationError != nil {
@@ -235,29 +248,12 @@ func (d *DashboardState) requestMovePreparationForReview(wizard *ResumeWizard) D
 func (d *DashboardState) submitPreparedMove(wizard *ResumeWizard) DashboardAction {
 	prepared := *wizard.preparation
 	wizard.preparation = &prepared
-	selection := &prepared.Selection
-	queue := core.ResumeQueueDispositionStart
-	if wizard.discardQueue {
-		queue = core.ResumeQueueDispositionDiscard
-	}
-	additionalMounts := slices.Clone(wizard.mounts.mounts)
-	if selection.AdditionalMounts != nil {
-		additionalMounts = slices.Clone(*selection.AdditionalMounts)
-	}
+	queue, _ := wizard.queueChoice()
 	action := DashboardActionMoveSession{
-		Subagents:               selection.Subagents,
-		OracleChoice:            selection.OracleChoice,
-		Consent:                 selection.Consent,
-		SkipKeepPaths:           slices.Clone(selection.SkipKeepPaths),
-		SessionID:               selection.SessionID,
-		ProfileID:               *selection.ProfileID,
-		TargetTemplateID:        *selection.TargetTemplateID,
-		AdditionalMounts:        additionalMounts,
-		ResourceAllocation:      selection.ResourceAllocation,
-		ClearResourceAllocation: selection.ClearResourceAllocation,
-		Queue:                   &queue,
-		PreparedMove:            wizard.preparation,
-		ExpectedProvider:        wizard.picker.profile.ExpectedProvider,
+		MoveSelection:    prepared.Selection,
+		Queue:            &queue,
+		PreparedMove:     wizard.preparation,
+		ExpectedProvider: wizard.picker.profile.ExpectedProvider,
 	}
 	wizard.form.SetSubmissionPending(true)
 	d.mode = ModeResume{wizard}
@@ -287,7 +283,7 @@ func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) Dash
 			} else if record := d.SessionRecord(wizard.sessionID); record != nil && record.Subagents != nil {
 				prepared = *record.Subagents
 			}
-			if !wizardSubagentPolicyEqual(wizard.subagents.shown(&prepared), *drafted) {
+			if !prepared.Equal(*drafted) {
 				wizard.preparation = nil
 				return d.startMovePreparation(wizard)
 			}
@@ -493,6 +489,9 @@ func (d *DashboardState) TakeMovePreparation(sessionID string, expected *core.Mo
 		oldTarget = *selection.TargetTemplateID
 	}
 	currentTarget, locked := d.fixedMoveTargetID(sessionID)
+	if wizard.destinationLocked() {
+		currentTarget, locked = wizard.TargetID(d), true
+	}
 	validTarget := false
 	if locked {
 		_, configured := d.config.Get().Targets[currentTarget]

@@ -355,7 +355,7 @@ func (s *AcpSupervisorSpec) UnmarshalJSON(data []byte) error {
 // AcpSupervisorSpecFrom is Rust's `From<&WorkerLaunchConfig>`.
 func AcpSupervisorSpecFrom(config *core.WorkerLaunchConfig) AcpSupervisorSpec {
 	excluded := slices.Clone(config.ExcludedEnvironment)
-	excluded = append(excluded, core.FastinoKeyEnvironment, core.WorkerTelemetryCapture, core.WorkerTelemetryConsent)
+	excluded = append(excluded, core.FastinoKeyEnvironment, core.WorkerTelemetryCapture, core.WorkerTelemetryConsent, core.JevProviderEnvironment)
 	if config.NoGithubCredentials {
 		inherited := map[string]string{}
 		for _, entry := range os.Environ() {

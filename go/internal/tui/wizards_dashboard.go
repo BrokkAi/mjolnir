@@ -69,7 +69,7 @@ func declareWizardControls(dashboard *DashboardState, wizard WizardDraft) {
 	case WizardStepReview:
 		canAttach := core.OffersAttachedDirectories(targets[wizard.TargetID(dashboard)])
 		submitEnabled := wizard.DeclareReviewExtras(dashboard, form)
-		declareReviewControls(form, canAttach, dashboard.offersAddMachine(wizard), submitEnabled)
+		declareReviewControls(form, wizard.HasBack(), canAttach, dashboard.offersAddMachine(wizard), submitEnabled)
 	case WizardStepBundle, WizardStepNewBundle, WizardStepProjectDirectory:
 		wizard.DeclareExtraStep(dashboard, form)
 	}
@@ -135,13 +135,15 @@ func declareMountControls(form *chat.Dialog[WizardControl], mounts *MountWizard)
 	form.SetDefaultAction(WizardControlAdd)
 }
 
-func declareReviewControls(form *chat.Dialog[WizardControl], canAttach bool, addMachine bool, submitEnabled bool) {
+func declareReviewControls(form *chat.Dialog[WizardControl], editable, canAttach, addMachine, submitEnabled bool) {
 	form.DeclareWithEnabled(WizardControlCancel, chat.ControlKindButton{}, true)
-	form.DeclareWithEnabled(WizardControlBack, chat.ControlKindButton{}, true)
-	if canAttach {
+	if editable {
+		form.DeclareWithEnabled(WizardControlBack, chat.ControlKindButton{}, true)
+	}
+	if editable && canAttach {
 		form.DeclareWithEnabled(WizardControlAdd, chat.ControlKindButton{}, true)
 	}
-	if addMachine {
+	if editable && addMachine {
 		form.DeclareWithEnabled(WizardControlAddMachine, chat.ControlKindButton{}, true)
 	}
 	form.DeclareWithEnabled(WizardControlSubmit, chat.ControlKindButton{}, submitEnabled)
@@ -173,8 +175,7 @@ func (d *DashboardState) handleWizardEvent(event tea.Msg, wizard WizardDraft) Da
 		d.mode = wizard.IntoMode()
 		return action
 	}
-	interaction := wizard.RouteExtraInteraction(rest)
-	if interaction = wizard.MountsMut().accessCombo.Route(interaction); interaction != nil {
+	if interaction := wizard.MountsMut().accessCombo.Route(rest); interaction != nil {
 		toggleProvider := false
 		if release, ok := event.(tea.MouseReleaseMsg); ok && release.Button == tea.MouseLeft {
 			if area, ok := wizard.Form().ControlArea(WizardControlProfileList); ok && release.X < area.Min.X+4 {
@@ -376,6 +377,10 @@ func (d *DashboardState) activateNewBundleControl(wizard *NewWizard, id WizardCo
 		wizard.removeSelectedNewBundleRepository()
 		d.mode = ModeNew{wizard}
 		return DashboardActionNone{}
+	case WizardControlNewRepositoryUseExisting:
+		return d.submitNewRepository(wizard, true)
+	case WizardControlNewRepositoryName:
+		return d.submitNewRepository(wizard, false)
 	case WizardControlNext:
 		wizard.form.Focus(WizardControlNext)
 		return d.activateProjectControl(wizard, id)

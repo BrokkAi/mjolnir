@@ -125,7 +125,15 @@ func saveAt(path string, original, updated string, state *core.StateState, capab
 		if err := settingsFromValue(*merged, &next); err != nil {
 			return struct{}{}, err
 		}
-		if next.Jev != config.Jev && (next.Jev.Enabled || next.Jev.FastinoKey != config.Jev.FastinoKey) {
+		if next.Jev != config.Jev && next.Jev.Enabled && next.Jev.Provider.IsOwn() {
+			err := core.WithSecretResolver(core.SecretResolverBeside(path), func() error {
+				_, err := next.Jev.ResolveProvider()
+				return err
+			})
+			if err != nil {
+				return struct{}{}, err
+			}
+		} else if next.Jev != config.Jev && (next.Jev.Enabled || next.Jev.FastinoKey != config.Jev.FastinoKey) {
 			if literal, ok := next.Jev.FastinoKey.(core.EnvironmentValueLiteral); ok {
 				if err := core.JevConfigValidateFastinoKey(literal.Value); err != nil {
 					return struct{}{}, err

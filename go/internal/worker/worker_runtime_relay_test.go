@@ -6019,7 +6019,7 @@ func TestAWorkerPassesTheExcludedVariablesToItsBridge(t *testing.T) {
 
 	spec, err := AcpSupervisorSpecRead(filepath.Join(root, "acp-supervisor.json"))
 	runtimeRelayMust(t, err)
-	if want := []string{"CODEX_API_KEY", "OPENAI_API_KEY", core.FastinoKeyEnvironment, core.WorkerTelemetryCapture, core.WorkerTelemetryConsent, "MJ_REVIEW_GATE"}; !slices.Equal(spec.ExcludedEnvironment, want) {
+	if want := []string{"CODEX_API_KEY", "OPENAI_API_KEY", core.FastinoKeyEnvironment, core.WorkerTelemetryCapture, core.WorkerTelemetryConsent, core.JevProviderEnvironment, "MJ_REVIEW_GATE"}; !slices.Equal(spec.ExcludedEnvironment, want) {
 		t.Fatalf("excluded = %q, want %q", spec.ExcludedEnvironment, want)
 	}
 	for _, name := range []string{core.WorkerTelemetryCapture, core.WorkerTelemetryConsent} {

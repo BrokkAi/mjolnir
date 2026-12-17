@@ -1,7 +1,7 @@
 ---
 title: Mjolnir frente a Amp
 description: "Seis razones para elegir Mjolnir en lugar de Amp: el bucle del agente y su registro son tuyos, ejecutas los harness nativos en lugar de una reimplementación, agrupas todas tus suscripciones, mueves las sesiones entre cualquier host, tienes aislamiento en contenedores de forma predeterminada y la revisión es obligatoria antes del push."
-sourceHash: "8e73d42f6750"
+sourceHash: "a9b7354e2203"
 ---
 
 Amp es un agente de código alojado. Los servidores de Amp ejecutan el bucle del agente y envían las
@@ -63,7 +63,7 @@ Mjolnir es gratuito y de código abierto bajo GPL-3.0.
 Amp es un único agente con un selector de modelos.
 
 Mjolnir ejecuta Claude Code, Codex, Antigravity, Kimi Code, Grok Build, Muse Code,
-OpenCode y DSH tal como son, así que tus agentes obtienen las herramientas con las que se
+OpenCode, DSH y MiniMax Code tal como son, así que tus agentes obtienen las herramientas con las que se
 entrenaron para trabajar mejor. Después cubre los huecos entre ellos: [memoria de
 proyecto](/es/workspaces-bundles/) compartida entre todos los harness, el guardián de Mjolnir
 revisando las solicitudes de permiso en los hosts bare y herramientas de `mj-util` como `monitor`,
@@ -71,11 +71,12 @@ revisando las solicitudes de permiso en los hosts bare y herramientas de `mj-uti
 
 Como Mjolnir trabaja con sesiones nativas, tu historial va contigo:
 
-- **Historial de sesiones entre herramientas:** busca sesiones anteriores de los ocho
-  harness, incluidas las que ejecutaste fuera de Mjolnir. Los agentes también buscan en él,
-  a través del servidor MCP `mj-memory` ([Sesiones](/es/sessions/#historial-de-sesiones)).
-- **Importación:** `mj import` convierte una sesión que iniciaste directamente en cualquiera de los
-  ocho harness en una sesión de Mjolnir que puedes reanudar en cualquier destino
+- **Historial de sesiones entre herramientas:** busca sesiones anteriores de los nueve
+  harness, y las que ejecutaste fuera de Mjolnir en todos los harness salvo MiniMax Code.
+  Los agentes también buscan en él, a través del servidor MCP `mj-memory`
+  ([Sesiones](/es/sessions/#historial-de-sesiones)).
+- **Importación:** `mj import` convierte una sesión que iniciaste directamente en cualquier harness
+  salvo MiniMax Code en una sesión de Mjolnir que puedes reanudar en cualquier destino
   ([Importar](/es/sessions/#importar-una-sesión-nativa-de-un-harness)).
 
 ### 3. Pagas más de una suscripción
@@ -182,7 +183,7 @@ Mjolnir integra la revisión en el bucle del agente ([Revisión de código](/es/
 | **Colaboración en equipo** | Hilos compartidos, documentos, chat, llamadas, SSO, SCIM, registros de auditoría | Ninguna; hecho para un ingeniero que ejecuta muchos agentes |
 | **Dónde se ejecuta el agente** | En los servidores de Amp, para cada hilo; las herramientas se ejecutan en local, en un runner o en un orb | El harness nativo en tu host o contenedor; el controlador en una máquina que gestionas tú |
 | **Código fuente** | Código cerrado | GPL-3.0 |
-| **Harness** | El agente de Amp con un selector de modelos | Ocho harness nativos con sus propias herramientas y configuración, más memoria y herramientas compartidas |
+| **Harness** | El agente de Amp con un selector de modelos | Nueve harness nativos con sus propias herramientas y configuración, más memoria y herramientas compartidas |
 | **Historial** | Hilos de Amp | Historial de sesiones entre harness, incluidas las sesiones nativas ejecutadas fuera de Mjolnir; `mj import` |
 | **Varias suscripciones** | Orden de enrutamiento fijo; cambia a otra suscripción del mismo plan al llegar a su límite | Enrutamiento según la cuota, traslado automático en las paradas por cuota, funciones de subagente enrutadas según la cuota |
 | **Mover el trabajo** | Hilos de orb entre proveedores de orbs; conserva los cambios de Git y una carpeta de copia de seguridad | Cualquier sesión entre cualquiera de los hosts conectados; el cambio de perfil o de harness sin cambiar de host conserva las cachés; los turnos sobreviven a los reinicios del daemon |

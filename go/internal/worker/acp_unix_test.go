@@ -1410,6 +1410,7 @@ func (r *scriptedRuntime) stop(t *testing.T) {
 	case <-r.events:
 	case <-time.After(answerTimeout):
 		r.stopEvents()
+		<-r.events
 	}
 }
 
@@ -1479,7 +1480,11 @@ func startScriptedRuntimeWithPause(t *testing.T, terminalOwner *weak.Pointer[Rel
 				var value any
 				if json.Unmarshal(update.Update, &value) == nil && acpTestsGet(value, "sessionUpdate") == "agent_message_chunk" {
 					pause = false
-					pauseReached <- struct{}{}
+					select {
+					case pauseReached <- struct{}{}:
+					case <-stop:
+						return
+					}
 					select {
 					case <-pauseRelease:
 					case <-stop:
@@ -1499,6 +1504,18 @@ func startScriptedRuntimeWithPause(t *testing.T, terminalOwner *weak.Pointer[Rel
 			observed.mu.Unlock()
 		}
 	}()
+	stopEvents := func() { stopOnce.Do(func() { close(stop) }) }
+	// The runtime and the recorder write to the terminal owner. Join both on
+	// every exit, a failed test included, before the owner's cell closes: its
+	// cleanup was registered earlier, so it runs after this one.
+	t.Cleanup(func() {
+		requests.rx.Close()
+		bridgeStream.Close()
+		driver.cancel()
+		<-driver.finished
+		stopEvents()
+		<-recorded
+	})
 	return &scriptedRuntime{
 		agent: scriptedAgent{
 			scripted: scripted,
@@ -1510,7 +1527,7 @@ func startScriptedRuntimeWithPause(t *testing.T, terminalOwner *weak.Pointer[Rel
 		driver:     driver,
 		bridge:     bridgeStream,
 		events:     recorded,
-		stopEvents: func() { stopOnce.Do(func() { close(stop) }) },
+		stopEvents: stopEvents,
 	}
 }
 
@@ -1557,13 +1574,23 @@ func createTerminal(t *testing.T, agent *scriptedAgent, params any) string {
 }
 
 // acpTestsRelayCell is a relay cell over a fresh durable relay in root.
+// The cell's writer owns the relay, so the cell closes before openRelay's
+// cleanup shuts the relay down; a direct shutdown under a live writer panics
+// it. The cleanup holds the cell weakly, so a test can still drop it.
 func acpTestsRelayCell(t *testing.T, root, sessionID string) *RelayCell {
 	t.Helper()
 	relay, err := openRelay(t, root, sessionID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return NewRelayCell(relay)
+	cell := NewRelayCell(relay)
+	owner := weak.Make(cell)
+	t.Cleanup(func() {
+		if cell := owner.Value(); cell != nil {
+			cell.Close()
+		}
+	})
+	return cell
 }
 
 // Hard-won: 1f0ee89: synchronous terminal card admission overtook an earlier ACP chunk.

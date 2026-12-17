@@ -293,20 +293,6 @@
         ]
       }
     },
-    "sub-agent policy": {
-      "Native": {
-        "in": [
-          "web/src/features/move/MoveView.tsx",
-          "web/src/features/new-session/NewSessionView.tsx"
-        ]
-      },
-      "None": {
-        "in": [
-          "web/src/features/move/MoveView.tsx",
-          "web/src/features/new-session/NewSessionView.tsx"
-        ]
-      }
-    },
     "sub-agent state": {
       "cancelled": {
         "in": [
@@ -1086,6 +1072,11 @@
         "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
+    "+ Create a new GitHub repository": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "+ Create bundle from repository": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -1819,6 +1810,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Choose a folder that does not exist yet; it is created for you.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Choose a profile and a compatible target.": {
       "in": [
         "web/src/features/resume/SuspendedSessions.tsx"
@@ -1974,11 +1970,6 @@
     "Configuration": {
       "in": [
         "web/src/features/conversation/SessionInfoSheet.tsx"
-      ]
-    },
-    "Configure orchestrator models in mj's TUI Settings → Sub-agents.": {
-      "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Confirm": {
@@ -2217,6 +2208,11 @@
         "desktop/src/app/newSession.ts"
       ]
     },
+    "Could not create project: %s": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Could not dismiss the notification: %s": {
       "in": [
         "desktop/src/app/SessionMenu.tsx"
@@ -2441,7 +2437,7 @@
         "web/src/features/conversation/dictation.ts"
       ]
     },
-    "Could not update Mjolnir: %s": {
+    "Could not update Mjolnir to %s, the version of this app. The app tries again the next time it starts.\n%s": {
       "in": [
         "desktop/electron/updates.ts"
       ]
@@ -2457,6 +2453,11 @@
         "web/src/features/usage/UsageView.tsx"
       ]
     },
+    "Create a new GitHub repository here": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Create an isolated managed checkout": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -2467,10 +2468,30 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Create project": {
+      "in": [
+        "web/src/features/new-session/NewRepositoryForm.tsx"
+      ]
+    },
     "Created": {
       "in": [
         "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Created project %s.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Creates the repository with a README and clones it into the project directory.": {
+      "in": [
+        "web/src/features/new-session/NewRepositoryForm.tsx"
+      ]
+    },
+    "Creates the repository with a README and uses it for this session.": {
+      "in": [
+        "web/src/features/new-session/NewRepositoryForm.tsx"
       ]
     },
     "Ctrl/Cmd+Enter submits.": {
@@ -2539,7 +2560,7 @@
     },
     "Delegation": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/Delegation.tsx"
       ]
     },
     "Delete": {
@@ -2688,6 +2709,21 @@
     "Discard all untracked and suspend": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Discard and cancel": {
+      "in": [
+        "web/src/features/elicitation/ElicitationCard.tsx"
+      ]
+    },
+    "Discard and decline": {
+      "in": [
+        "web/src/features/elicitation/ElicitationCard.tsx"
+      ]
+    },
+    "Discard and dismiss": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
       ]
     },
     "Discard queued work and start idle": {
@@ -3157,6 +3193,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "GitHub repository name": {
+      "in": [
+        "web/src/features/new-session/NewRepositoryForm.tsx"
+      ]
+    },
     "Give the daemon a name and an address.": {
       "in": [
         "desktop/electron/main.ts"
@@ -3567,6 +3608,11 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Keep editing": {
+      "in": [
+        "web/src/components/ActionCard.tsx"
+      ]
+    },
     "Keep only commits reachable from At and Diff base": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -3940,7 +3986,7 @@
         "desktop/electron/updates.ts"
       ]
     },
-    "Mjolnir Desktop will install the update and reopen. Your sessions keep running in Mjolnir.": {
+    "Mjolnir Desktop will install the update, reopen, and update Mjolnir on this computer to the same version. Your sessions keep running.": {
       "in": [
         "desktop/electron/main.ts"
       ]
@@ -3995,7 +4041,7 @@
         "desktop/electron/daemon.ts"
       ]
     },
-    "Mjolnir on this computer is older than this app, so the app cannot sign in to it. Updating downloads the latest release from GitHub and replaces the %s command in your user account. It does not need administrator rights. Your sessions keep running.": {
+    "Mjolnir on this computer is older than this app, so the app cannot sign in to it. Updating downloads the release that matches this app from GitHub and replaces the %s command in your user account. It does not need administrator rights. Your sessions keep running.": {
       "in": [
         "desktop/src/app/App.tsx"
       ]
@@ -4021,11 +4067,6 @@
       ]
     },
     "Mjolnir was updated to %s.": {
-      "in": [
-        "desktop/electron/updates.ts"
-      ]
-    },
-    "Mjolnir was updated to the latest release.": {
       "in": [
         "desktop/electron/updates.ts"
       ]
@@ -4765,6 +4806,7 @@
     },
     "Oracle": {
       "in": [
+        "web/src/features/Delegation.tsx",
         "web/src/features/targets/TargetsView.tsx"
       ]
     },
@@ -4775,7 +4817,7 @@
     },
     "Orchestrators": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/Delegation.tsx",
         "web/src/features/usage/usageMath.ts"
       ]
     },
@@ -5030,6 +5072,11 @@
     "Provider unavailable · retrying in %s": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Public (anyone can see it; otherwise private)": {
+      "in": [
+        "web/src/features/new-session/NewRepositoryForm.tsx"
       ]
     },
     "Publication": {
@@ -5987,6 +6034,11 @@
         "web/src/features/settings/ManagedSetupDialog.tsx"
       ]
     },
+    "Set up workers in Settings → Sub-agents.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
     "Settings": {
       "in": [
         "web/src/components/shell/NavContent.tsx",
@@ -6406,12 +6458,6 @@
     "Sub-agent of %s": {
       "in": [
         "desktop/src/app/Conversation.tsx"
-      ]
-    },
-    "Sub-agent policy": {
-      "in": [
-        "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Sub-agents": {
@@ -6886,7 +6932,7 @@
         "web/src/features/conversation/TranscriptRow.tsx"
       ]
     },
-    "This app is a window onto Mjolnir, which runs your agent sessions. Mjolnir is not installed on this computer yet. Installing downloads the latest release from GitHub and places the %s command in your user account. It does not need administrator rights.": {
+    "This app is a window onto Mjolnir, which runs your agent sessions. Mjolnir is not installed on this computer yet. Installing downloads the release that matches this app from GitHub and places the %s command in your user account. It does not need administrator rights.": {
       "in": [
         "desktop/src/app/App.tsx"
       ]
@@ -6958,6 +7004,11 @@
       "in": [
         "desktop/electron/proxy.ts",
         "desktop/src/app/systemAttention.ts"
+      ]
+    },
+    "This profile does not support Mjolnir delegation.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
       ]
     },
     "This question is no longer waiting.": {
@@ -7422,6 +7473,11 @@
         "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
+    "Updating Mjolnir on this computer to match this app…": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
     "Updating…": {
       "in": [
         "desktop/src/app/App.tsx"
@@ -7469,19 +7525,14 @@
         "desktop/src/app/DesktopTriageSettings.tsx"
       ]
     },
-    "Use saved choice (%s)": {
-      "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
     "Use the destination's default resource sizing": {
       "in": [
         "web/src/features/move/MoveView.tsx"
       ]
     },
-    "Use the launch default": {
+    "Use the existing repository": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/new-session/NewRepositoryForm.tsx"
       ]
     },
     "Version %s is ready to install. Restart Mjolnir, or choose Install and Restart when you quit.": {
@@ -7489,7 +7540,7 @@
         "desktop/electron/main.ts"
       ]
     },
-    "Version %s of this app is downloaded. Restarting installs it and reopens Mjolnir. Your sessions keep running.": {
+    "Version %s of this app is downloaded. Restarting installs it, reopens the app, and updates Mjolnir on this computer to the same version. Your sessions keep running.": {
       "in": [
         "desktop/src/app/Chrome.tsx"
       ]
@@ -7572,6 +7623,16 @@
         "web/src/stores/activityFeed.ts"
       ]
     },
+    "Worker models": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Workers": {
+      "in": [
+        "web/src/features/Delegation.tsx"
+      ]
+    },
     "Working": {
       "in": [
         "desktop/src/app/model.ts",
@@ -7629,6 +7690,16 @@
     "Your decision": {
       "in": [
         "web/src/stores/activityFeed.ts"
+      ]
+    },
+    "Your sessions keep running.": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "Your typed answer will be lost.": {
+      "in": [
+        "web/src/components/ActionCard.tsx"
       ]
     },
     "Zoom": {
@@ -7774,6 +7845,11 @@
     "less than a minute": {
       "in": [
         "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
+    "name or owner/name": {
+      "in": [
+        "web/src/features/new-session/NewRepositoryForm.tsx"
       ]
     },
     "new": {

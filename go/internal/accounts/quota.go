@@ -1006,6 +1006,9 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 	// dsh-acp talks to DeepSeek's API, which bills by usage.
 	case core.HarnessKindDsh:
 		report = usagePriced()
+	// Copilot CLI's premium-request allowance is not read yet.
+	case core.HarnessKindCopilot:
+		report = notReported()
 	case core.HarnessKindMcode:
 		var windows []wiretypes.QuotaWindow
 		windows, err = MinimaxUsageQuery(ctx, environment)

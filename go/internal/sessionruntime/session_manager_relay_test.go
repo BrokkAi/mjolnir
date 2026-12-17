@@ -301,9 +301,9 @@ func TestADiscardedSessionRetiresItsRelayActor(t *testing.T) {
 }
 
 // A remote connect or catch-up can outlast the session manager's shutdown
-// grace by minutes. Retirement has to end it, so the actor stops in time and
-// answers the submissions it was holding; an abort after the grace would drop
-// their replies, which a caller must read as possibly delivered.
+// grace by minutes. Retirement has to end it, so the actor stops and answers
+// the submissions it was holding; an abort after the grace would drop their
+// replies, which a caller must read as possibly delivered.
 //
 // Hard-won: 8a895681: Daemon retirement must end an unanswered relay connect before shutdown aborts queued replies.
 func TestRetirementEndsAConnectThatNeverAnswers(t *testing.T) {
@@ -314,39 +314,57 @@ func TestRetirementEndsAConnectThatNeverAnswers(t *testing.T) {
 	}
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
-	smFailIfTheActorStalls(t, "a retired actor stayed in a connect that never answers")
 	// A proxy that starts and never says hello, as an SSH relay to a busy host
-	// can for the whole handshake timeout.
-	hung := smTarget("sleep")
-	hung.Spec = core.NewCommandSpec("sleep", []string{"600"})
+	// can for the whole handshake timeout. It reports when it has started.
+	root := smRelayRoot(t)
+	neverAnswers := filepath.Join(root, "never-answers")
+	if err := os.WriteFile(neverAnswers, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hung := sessiontypes.RelaySessionTarget{SessionID: "session-1", Spec: LeasedRelayTarget(root).Spec}
+	hung.Spec.Env[core.StandInRelayStartHold] = neverAnswers
 	actor := smStartActor(t, hung)
-	// The first sync starts at once and is now waiting on the proxy.
-	time.Sleep(300 * time.Millisecond)
+	// Once the proxy has started, the actor's first sync is waiting on it.
+	for {
+		if _, err := os.Stat(neverAnswers + ".reached"); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	response := smSubmit(t, actor.commands, smPrompt("hello"))
 	job, jobResult := smRelayJobPair(true)
 	if err := actor.commands.Send(context.Background(), ActorCommandRelayJob{Job: job}); err != nil {
 		t.Fatal(err)
 	}
 
+	// Only retirement can end this connect before relayHandshakeTimeout: the
+	// proxy never answers. A guard armed now, well inside that timeout, fails
+	// an actor that sat the connect out; nothing here bets on how quickly a
+	// correct actor stops.
+	smFailIfTheActorStallsAfter(t, relayHandshakeTimeout/2, "a retired actor stayed in a connect that never answers")
 	actor.retirement.SendReplace(true)
-	select {
-	case <-actor.done:
-	case <-time.After(sessionManagerShutdownGrace):
-		t.Fatal("the retired actor stopped within the shutdown grace")
+	<-actor.done
+	// Both were answered by the time the actor stopped, so an abort after the
+	// shutdown grace would have had nothing left to drop.
+	answer, pending, err := response.TryRecv()
+	if pending || err != nil {
+		t.Fatalf("the queued submission was not answered when the actor stopped: pending %v, error %v", pending, err)
 	}
-	answer := smMustRecv(t, response, time.Second, "the actor answered the queued submission")
 	if answer.Failure == nil {
 		t.Fatal("a retired actor must not deliver the prompt")
 	}
 	if !strings.Contains(answer.Failure.Failure.Message, "session manager stopped") {
 		t.Fatalf("unexpected rejection: %+v", answer.Failure)
 	}
-	err := smMustRecv(t, jobResult, time.Second, "the queued job was answered")
-	if err == nil || !RelayJobDeferredMarks(err) {
-		t.Fatalf("job error = %v, want a deferred job", err)
+	jobErr, pending, err := jobResult.TryRecv()
+	if pending || err != nil {
+		t.Fatalf("the queued job was not answered when the actor stopped: pending %v, error %v", pending, err)
 	}
-	if err.Error() != RelayJobActorStopped {
-		t.Fatalf("error = %q, want %q", err, RelayJobActorStopped)
+	if jobErr == nil || !RelayJobDeferredMarks(jobErr) {
+		t.Fatalf("job error = %v, want a deferred job", jobErr)
+	}
+	if jobErr.Error() != RelayJobActorStopped {
+		t.Fatalf("error = %q, want %q", jobErr, RelayJobActorStopped)
 	}
 }
 
@@ -802,23 +820,39 @@ func TestActorPublishesWorkerCpuAndRemovesItOnRetirement(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := SpawnSessionManagerForTest(t, context.Background(), nil, nil)
+	// The CPU is published by the actor's first sync, which starts the
+	// stand-in relay process and has it create its relay journal before it
+	// answers `status`. On a loaded runner that filesystem work alone took
+	// over ten seconds (the client allows it relayObservationTimeout), so
+	// the waits below follow the state itself, and only this guard turns a
+	// stuck actor into a failure. It is armed after the manager's cleanup,
+	// which reports its own failures, so it bounds this body alone.
+	smFailIfTheActorStalls(t, "the session's CPU was never published or never removed")
 	if err := manager.Targets.Send([]sessiontypes.RelaySessionTarget{LeasedRelayTarget(root)}); err != nil {
 		t.Fatal(err)
 	}
-	smEventually(t, 5*time.Second, "the session's CPU was published", func() bool {
-		table := manager.SessionCPU.Borrow()
+	// Judge the table that satisfied the wait: by a later read, a failed
+	// sync could already have withdrawn the entry.
+	table, err := manager.SessionCPU.WaitFor(context.Background(), func(table SessionCpuTable) bool {
 		return table.ContainsKey(core.LeasedRelaySession)
 	})
-	table := manager.SessionCPU.Borrow()
+	if err != nil {
+		t.Fatalf("wait for the session's CPU: %v", err)
+	}
 	got, _ := table.Get(core.LeasedRelaySession)
 	if want := (wiretypes.SessionCpuView{State: wiretypes.SessionCpuViewMeasured, Usage: usage}); got != want {
 		t.Fatalf("cpu = %+v, want %+v", got, want)
 	}
+	// The sub-agent queue observer opens its own relay connection as the CPU
+	// is published, so retiring now can kill its proxy while it starts. The
+	// manager's cleanup then checks that the kill ended the whole proxy
+	// (#2175).
 	manager.Targets.SendReplace(nil)
-	smEventually(t, 5*time.Second, "the session's CPU was removed", func() bool {
-		table := manager.SessionCPU.Borrow()
+	if _, err := manager.SessionCPU.WaitFor(context.Background(), func(table SessionCpuTable) bool {
 		return table.IsEmpty()
-	})
+	}); err != nil {
+		t.Fatalf("wait for the session's CPU to be removed: %v", err)
+	}
 	if err := manager.Shutdown.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}

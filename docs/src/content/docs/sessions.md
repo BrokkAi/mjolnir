@@ -60,7 +60,7 @@ A stopped session whose failure needs you stays in Sessions until you resume it,
 Press **Create**, `n`, `N`, or `prefix+c` anywhere in the terminal
 dashboard. The full wizard resolves four things:
 
-1. A [profile](/profiles/) selects Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, or Antigravity and the credentials to use.
+1. A [profile](/profiles/) selects Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, Antigravity, MiniMax Code, or Copilot CLI and the credentials to use.
 2. A [target](/targets/) selects the local, container, SSH, or EC2 environment.
 3. A project source supplies the working directory: a [bundle](/workspaces-bundles/) for a managed target, or an existing directory for a bare target. A local bare directory need not be a Git checkout; an SSH bare directory does.
 4. A final launch review, with optional attached directories and per-session container sizing where the target supports them.
@@ -112,7 +112,7 @@ If Mjolnir reports that the turn changed, check what’s running and interrupt a
 
 An adapter can occasionally write its final message and commit, then fail to send the reply that closes the turn. After a long silence, when nothing is still running and the last reply reads like a handback, the Jev classifier (see below) can end the tracked turn. The harness connection stays open, so a late reply may still appear in the transcript. The `MJ_TURN_STALL_TIMEOUT_MS` option fails a turn with reason `harness_inactive` after the configured silence. It is off by default because it also ends healthy turns that are merely slow.
 
-Mjolnir asks **Jev**, a hosted classifier, to read a few things that are hard to know from the harness alone: whether the agent is waiting for you, whether it is stopping, whether it asked the same question again while you are AFK, and whether a background process still matters. Jev is Fastino's GLiDE classifier, reached through a Brokk-run proxy, and it needs no key from you. It receives recent conversation text, so it can be switched off: clear **Settings → Privacy → Jev (hosted service)**, or set `enabled = false` under `[jev]` in `config.toml`. See [What leaves this machine](/security/#what-leaves-this-machine-by-default).
+Mjolnir asks **Jev**, a hosted classifier, to read a few things that are hard to know from the harness alone: whether the agent is waiting for you, whether it is stopping, whether it asked the same question again while you are AFK, and whether a background process still matters. Jev is Fastino's GLiDE classifier, reached through a Brokk-run proxy, and it needs no key from you; you can [use your own provider](/configuration/#your-own-provider) instead, such as OpenAI's Decisions API or a Clef model (experimental). It receives recent conversation text, so it can be switched off: clear **Settings → Privacy → Jev classifier**, or set `enabled = false` under `[jev]` in `config.toml`. See [What leaves this machine](/security/#what-leaves-this-machine-by-default).
 
 When Jev is confident that a running turn is waiting for you, the session is marked as waiting (`mj wait` returns `input_required`) even though the harness may still be running. When a finished reply leaves background tasks listed, Jev decides whether the agent is idle or expecting to continue. Low confidence, rate limits and failed requests change nothing: the session keeps its ordinary status, and failed requests are retried after a minute, backing off to five.
 
@@ -684,7 +684,7 @@ See [Usage and quota](/usage-and-quota/) for dashboard and scheduling details.
 
 When a turn ends at a subscription limit, Mjolnir resumes the session one minute after the limit resets, by sending a fixed prompt that asks the agent to continue the work you already requested. This also applies to turns the agent started on its own, and to sessions with background work still running. If the usage limit stopped a Codex goal, Mjolnir resumes the goal instead. A goal that has used up its own token budget is never resumed automatically; resume it yourself. New input from you or interrupting the session cancels a pending recovery.
 
-The session shows **Checking quota** while Mjolnir works out the reset time. Quota recovery relies on the Jev classifier to recognize a quota stop, so it follows the **Settings → Privacy → Jev (hosted service)** switch: with `[jev] enabled = false` it does not run. It skips child sessions. Workers older than relay protocol 25 are not recovered automatically until they are replaced.
+The session shows **Checking quota** while Mjolnir works out the reset time. Quota recovery relies on the Jev classifier to recognize a quota stop, so it follows the **Settings → Privacy → Jev classifier** switch: with `[jev] enabled = false` it does not run. It skips child sessions. Workers older than relay protocol 25 are not recovered automatically until they are replaced.
 
 The `set-container-settings` API action accepts `resource_allocation`, for example
 `{"kind":"container","cpus":4,"memory_bytes":8589934592}`, alongside `session_id`

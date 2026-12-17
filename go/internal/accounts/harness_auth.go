@@ -56,6 +56,19 @@ func HarnessIsAuthenticatedWith(profile *core.HarnessProfile, isDefaultHome bool
 	if envKey, ok := kind.APIKeyVariable(); ok {
 		return profile.SuppliesAPIKey(envKey)
 	}
+	// A token supplied in place of the harness's login proves it the same
+	// way (Copilot CLI's COPILOT_GITHUB_TOKEN).
+	if scheme, ok := profile.AuthScheme().(core.AuthSchemeApiKey); ok {
+		if envKey, optional := kind.OptionalTokenVariable(); optional && scheme.EnvKey == envKey {
+			return profile.SuppliesAPIKey(envKey)
+		}
+	}
+	// Copilot CLI writes its `config.json` from the first launch on; only
+	// its `authTokens` is a login.
+	if kind == core.HarnessKindCopilot {
+		body, err := os.ReadFile(profile.AuthenticationMarker())
+		return err == nil && core.CopilotConfigHasLogin(body)
+	}
 	// On a Mac the Keychain item is the only Claude login. A
 	// `.credentials.json` there (a profile home's, left by earlier releases,
 	// or Claude Code's plaintext fallback) is not one, so the marker proves

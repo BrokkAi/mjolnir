@@ -387,10 +387,14 @@ func harnessStage(base *ImageBase, platform string, harnesses []core.HarnessKind
 				fmt.Fprintf(&stage, "ADD --checksum=sha256:%s %s /tmp/mj-grok.zst\n", artifact.Sha256, artifact.URL)
 				command = fmt.Sprintf("mkdir -p %[1]s/bin && if command -v zstd >/dev/null 2>&1; then zstd -d -f /tmp/mj-grok.zst -o %[1]s/bin/grok; elif [ -x %[2]s/bin/node ]; then %[2]s/bin/node -e \"require('stream/promises').pipeline(require('fs').createReadStream('/tmp/mj-grok.zst'),require('zlib').createZstdDecompress(),require('fs').createWriteStream('%[1]s/bin/grok')).catch(e=>{console.error(e);process.exit(1)})\"; elif command -v apt-get >/dev/null 2>&1; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends zstd && zstd -d -f /tmp/mj-grok.zst -o %[1]s/bin/grok; elif command -v dnf >/dev/null 2>&1; then dnf install -y zstd && zstd -d -f /tmp/mj-grok.zst -o %[1]s/bin/grok; elif command -v apk >/dev/null 2>&1; then apk add --no-cache zstd && zstd -d -f /tmp/mj-grok.zst -o %[1]s/bin/grok; elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive install zstd && zstd -d -f /tmp/mj-grok.zst -o %[1]s/bin/grok; else echo 'zstd decompressor unavailable' >&2; exit 1; fi && chmod 0755 %[1]s/bin/grok && ln -s grok %[1]s/bin/agent && rm /tmp/mj-grok.zst",
 					dir, nodeDir)
-			case core.HarnessKindAntigravity, core.HarnessKindOpenCode:
+			case core.HarnessKindAntigravity, core.HarnessKindOpenCode, core.HarnessKindCopilot:
 				member, outputDir := "antigravity", dir+"/bin"
-				if kind == core.HarnessKindOpenCode {
+				switch kind {
+				case core.HarnessKindOpenCode:
 					member, outputDir = "package/bin/opencode", dir
+				case core.HarnessKindCopilot:
+					member = "copilot"
+				default:
 				}
 				fmt.Fprintf(&stage, "ADD --checksum=sha256:%s %s /tmp/mj-native.tar.gz\n", artifact.Sha256, artifact.URL)
 				command = fmt.Sprintf("mkdir -p %s && tar -xzOf /tmp/mj-native.tar.gz %s > %s/%s && chmod 0755 %s/%s && rm /tmp/mj-native.tar.gz",

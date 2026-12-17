@@ -4984,6 +4984,63 @@ func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSourc
 	return joinViewerTask(async.Result[server.InnerResult[server.CreateBundleResponse, server.BundleFailure]]{Value: joined, Err: joinErr})
 }
 
+// projectCreationTimeout covers a few GitHub requests and the clone of a
+// repository that holds one README. An upgrade can wait this long for it, and
+// longer only while a Windows SSH host gets its helper for the first time.
+const projectCreationTimeout = 60 * time.Second
+
+func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProjectRequest, admission *core.UpgradeWork) (server.InnerResult[core.CreatedProject, core.Refusal], error) {
+	type result = server.InnerResult[core.CreatedProject, core.Refusal]
+	projection, err := a.viewerProjection()
+	if err != nil {
+		admission.Release()
+		return result{}, err
+	}
+	config := projection.Metadata.InstalledConfig()
+	// A created repository cannot be taken back, so the work finishes even if
+	// the HTTP client disconnects.
+	detached := context.WithoutCancel(ctx)
+	joined, joinErr := core.Spawn(func() result {
+		defer admission.Release()
+		created, err := a.createProject(detached, controller.ConfigOnlyController(config), request)
+		if err == nil {
+			return server.InnerOk[core.CreatedProject, core.Refusal](created)
+		}
+		slog.Warn("project creation failed", "error", err)
+		refusal, ok := core.RefusalOf(err)
+		if !ok {
+			refusal = core.RefusalPreconditionf("The project could not be created: %s", err)
+		}
+		return server.InnerErr[core.CreatedProject, core.Refusal](refusal)
+	}).Join(ctx)
+	return joinViewerTask(async.Result[result]{Value: joined, Err: joinErr})
+}
+
+// createProject creates the repository and, unless it was cloned into a
+// folder, saves it as a project for isolated sessions.
+func (a *ApiBackend) createProject(ctx context.Context, configured controller.Controller, request core.CreateProjectRequest) (core.CreatedProject, error) {
+	executor := core.CancellableProcessExecutorWithTimeout(projectCreationTimeout)
+	created, err := configured.CreateProjectRepository(request, &executor)
+	if err != nil || created.Directory != nil {
+		return created, err
+	}
+	project, err := func() (core.SavedProject, error) {
+		// As a URL, because a folder on this computer can have the same
+		// relative path as `owner/name`.
+		bundle, err := a.exports.CreateViewerBundle(ctx, "https://github.com/"+created.Repository, nil, true)
+		if err != nil {
+			return core.SavedProject{}, err
+		}
+		return savedProject(ctx, &bundle)
+	}()
+	if err != nil {
+		return core.CreatedProject{}, core.RefusalPreconditionf("%s is on GitHub, but it could not be saved as a project: %s", created.Repository, err).
+			WithCode(core.GithubRepositoryExistsCode).Wrap(err)
+	}
+	created.Project = &project
+	return created, nil
+}
+
 // Rust: `SubagentBackend::preflight_new`.
 // Rust: `SubagentBackend::preflight_new`.
 func (a *ApiBackend) PreflightNew(ctx context.Context, request client.NewSessionPreflightRequest, direct bool, admission *core.UpgradeWork, shutdown context.Context) (server.InnerResult[client.PreflightNew, server.PreflightFailure], error) {

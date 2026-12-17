@@ -32,9 +32,9 @@ export interface ConnectionView {
 
 /** Where finding the local daemon has got to, while it is under way. */
 export interface ConnectionProgress {
-  /** finding: looking for `mj`. daemon: `mj` is starting the daemon, or waiting for one to serve. signing-in: the daemon serves. */
-  step: 'finding' | 'daemon' | 'signing-in';
-  /** The last thing `mj` reported while it waited, if anything. */
+  /** finding: looking for `mj`. updating: `mj` is being brought to this app's release. daemon: `mj` is starting the daemon, or waiting for one to serve. signing-in: the daemon serves. */
+  step: 'finding' | 'updating' | 'daemon' | 'signing-in';
+  /** The last thing `mj` reported during the step, if anything. */
   detail: string | null;
   /** When this attempt began, in milliseconds since the epoch. */
   since: number;
@@ -63,6 +63,8 @@ export interface ConnectionsOptions {
   fetch: Fetch;
   /** Resolves the local `mj`, or rejects with a DaemonError when none is installed. */
   findLocal: () => Promise<MjCommand>;
+  /** Told the `mj` that was found before it is asked for the daemon, which it may replace with another build until it resolves. `onProgress` is shown. */
+  beforeDaemon?: (command: MjCommand, onProgress: (line: string) => void) => Promise<void>;
   env: NodeJS.ProcessEnv;
   load: () => Promise<Persisted>;
   save: (state: Persisted) => Promise<void>;
@@ -179,6 +181,7 @@ export class Connections {
         this.report({ step: 'finding', detail: null, since });
         try {
           const command = await this.options.findLocal();
+          await this.options.beforeDaemon?.(command, line => this.report({ step: 'updating', detail: line, since }));
           this.report({ step: 'daemon', detail: null, since });
           const daemon = await discoverLocal(command, this.options.env, line => this.report({ step: 'daemon', detail: line, since }));
           this.report({ step: 'signing-in', detail: null, since });

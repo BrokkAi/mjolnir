@@ -40,7 +40,7 @@ Translate prose, headings, table cells, image `alt` text, `aria-label`s and figu
 
 - fenced code blocks and inline code, including commands, flags, paths, configuration keys and sections (`[review]`, `[keys]`), config values (`codex`, `bare`, `open-code`), environment variables and placeholders (`<profile-id>`);
 - URLs, external links and image paths;
-- product and proper names: Mjolnir, Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, Antigravity, ACP, GitHub, GitHub Watch, Podman, Docker, Apple container, SSH, EC2, AWS, WSL2, tmux, Tailscale, Node.js, Jev, SessionWiki;
+- product and proper names: Mjolnir, Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, Antigravity, MiniMax Code, ACP, GitHub, GitHub Watch, Podman, Docker, Apple container, SSH, EC2, AWS, WSL2, tmux, Tailscale, Node.js, Jev, SessionWiki;
 - key names and chords (`Enter`, `Esc`, `Tab`, `Shift+Tab`, `prefix+q`, `ctrl+b`);
 - numbers, versions and units;
 - HTML and MDX markup: tags, attributes, `class` names, `{expressions}`.

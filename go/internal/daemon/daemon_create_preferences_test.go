@@ -71,7 +71,7 @@ func TestOnlyInteractiveCreateRemembersDefaultRecentAndSubagents(t *testing.T) {
 		request := client.CreateSessionRequest{RememberLaunchChoices: remember, CreateManagedWorktree: &managed, Subagents: &policy, WorkspaceID: workspace.ID, ProfileID: "codex", BundleID: core.RawProjectContextID(project), ProjectDirectory: &project, TargetTemplateID: "localhost", AdditionalMounts: []core.AdditionalMount{}, Title: "launch choices"}
 		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 		control := NewLifecycleControl()
-		registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil)
+		registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil, false)
 		if err != nil {
 			publisher.Drop()
 			t.Fatal(err)
@@ -209,12 +209,20 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		effective        core.SubagentPolicy
 		fallback, reason string
 		remembered       *core.SubagentPolicy
+		neverSetUp       bool
 	}{
-		{"codex", "", nil, native, "native", "[subagents.straightforward]", nil}, {"dsh", "", nil, native, "native", "[subagents.straightforward]", nil}, {"kimi", "available-model", nil, native, "native", "Kimi", nil}, {"kimi", "available-model", &mjolnir, native, "native", "Kimi", nil}, {"antigravity", "", nil, none, "none", "ask_oracle", nil},
-		{"codex", "available-model", nil, mjolnir, "", "", &mjolnir}, {"codex", "unavailable-model", nil, mjolnir, "", "", &mjolnir}, {"codex", "available-model", &none, none, "", "", &none}, {"codex-second", "available-model", nil, none, "", "", &none}, {"codex-proxy", "available-model", nil, mjolnir, "", "", &mjolnir}, {"codex", "available-model", &native, native, "", "", &native}, {"codex-second", "available-model", nil, native, "", "", &native},
+		// Nobody set up or asked for Mjolnir delegation: no notice, and the
+		// fallback is still not remembered as a choice.
+		{"codex", "", nil, native, "", "", nil, true}, {"kimi", "", nil, native, "", "", nil, true}, {"antigravity", "", nil, none, "", "", nil, true},
+		{"codex", "", nil, native, "native", "[subagents.straightforward]", nil, false}, {"dsh", "", nil, native, "native", "[subagents.straightforward]", nil, false}, {"kimi", "available-model", nil, native, "native", "Kimi", nil, false}, {"kimi", "available-model", &mjolnir, native, "native", "Kimi", nil, false}, {"antigravity", "", nil, none, "none", "ask_oracle", nil, false},
+		{"codex", "available-model", nil, mjolnir, "", "", &mjolnir, false}, {"codex", "unavailable-model", nil, mjolnir, "", "", &mjolnir, false}, {"codex", "available-model", &none, none, "", "", &none, false}, {"codex-second", "available-model", nil, none, "", "", &none, false}, {"codex-proxy", "available-model", nil, mjolnir, "", "", &mjolnir, false}, {"codex", "available-model", &native, native, "", "", &native, false}, {"codex-second", "available-model", nil, native, "", "", &native, false},
 	}
 	for _, c := range cases {
 		config.Subagents.Straightforward = []core.SubagentChoice{}
+		config.Subagents.Oracle = []core.SubagentChoice{{Model: "available-model"}}
+		if c.neverSetUp {
+			config.Subagents.Oracle = nil
+		}
 		if c.model != "" {
 			config.Subagents.Straightforward = append(config.Subagents.Straightforward, core.SubagentChoice{Model: c.model})
 		}
@@ -224,11 +232,14 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 		control := NewLifecycleControl()
 		launch := request(c.profile, c.supplied, true)
-		explicitOracle := c.fallback == "" && !c.effective.UsesMjolnir()
+		explicitOracle := c.fallback == "" && !c.effective.UsesMjolnir() && !c.neverSetUp
 		if explicitOracle {
 			launch.OracleChoice = &core.SubagentChoice{Model: "available-model"}
 		}
-		registered, _, notice, err := state.startCreateSessionInner(t.Context(), launch, control, publication, createDefaultsInteractive, c.profile == "kimi" && c.supplied != nil, nil)
+		// Auto (Primary) selected the only eligible harness. Its fallback
+		// must be announced and must not replace the requested preferences.
+		expected := config.Profiles[c.profile].Kind
+		registered, _, notice, err := state.StartCreateSessionControlled(t.Context(), launch, control, publication, &expected, c.profile == "kimi" && c.supplied != nil)
 		if err != nil {
 			publisher.Drop()
 			t.Fatalf("%s %s: %v", c.profile, c.model, err)
@@ -562,7 +573,7 @@ func TestPrimaryCreateRejectsChangedHarness(t *testing.T) {
 	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 	defer publisher.Drop()
 	expected := core.HarnessKindClaude
-	_, _, _, err = state.StartCreateSessionControlled(t.Context(), request, NewLifecycleControl(), publication, &expected)
+	_, _, _, err = state.StartCreateSessionControlled(t.Context(), request, NewLifecycleControl(), publication, &expected, false)
 	if err == nil || !strings.Contains(err.Error(), "harness changed") {
 		t.Fatalf("expected harness mismatch, got %v", err)
 	}

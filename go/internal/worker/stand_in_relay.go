@@ -32,9 +32,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -702,11 +704,140 @@ func ServeLatchRelay() {
 	if runLatchRelayDaemonIfAsked(root) {
 		return
 	}
-	// With -test.v the test framework writes `=== RUN <name>` before the
-	// body runs. End that line first so it cannot glue itself onto the first
-	// protocol frame.
-	fmt.Println()
-	serveLatchRelayConnection(root, bufio.NewReader(os.Stdin), os.Stdout)
+	serveStandInStdio(func(stdin io.Reader, stdout io.Writer) {
+		serveLatchRelayConnection(root, bufio.NewReader(stdin), stdout)
+	})
+}
+
+// StandInRelayCommand is the command a parent test runs for one connection to
+// a stand-in relay: this test binary again, running only childTest, whose body
+// calls ServeLatchRelay or ServeLeasedRelay. The binary itself is the whole
+// proxy, so a client that kills the proxy ends all of it on every operating
+// system; a shell pipeline around it would leave processes behind on Windows,
+// which has no process groups (#2175).
+func StandInRelayCommand(childTest string) core.CommandSpec {
+	executable, err := os.Executable()
+	if err != nil {
+		panic(fmt.Sprintf("locate the test binary: %v", err))
+	}
+	return core.NewCommandSpec(executable, []string{"-test.run", "^" + childTest + "$"})
+}
+
+// serveStandInStdio runs one stand-in relay connection as the rest of this
+// process's life. serve answers requests from stdin with frames on stdout,
+// and the relay client parses every stdout line as a frame, so nothing else
+// may write there.
+//
+// StandInRelayCommand runs the child without -test.v, so the test framework
+// writes nothing before the child test's body. It writes its verdict when the
+// body returns (PASS, or --- FAIL after a panic), and the client can still be
+// reading then, waiting for the end of a connection the relay ended. So the
+// child never returns to the framework: it exits when serve does, and reports
+// a panic on stderr itself.
+func serveStandInStdio(serve func(stdin io.Reader, stdout io.Writer)) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			fmt.Fprintf(os.Stderr, "panic: %v\n\n%s", recovered, debug.Stack())
+			os.Exit(2)
+		}
+	}()
+	if stdin, serves := standInConnectionStarts(); serves {
+		serve(stdin, os.Stdout)
+	} else {
+		// A worker that is not there: its first request goes unanswered.
+		_, _ = bufio.NewReader(stdin).ReadString('\n')
+	}
+	os.Exit(0)
+}
+
+// standInConnectionStarts steps the child through the start of its
+// connection (see core.StandInRelayStarts and the settings beside it). It
+// returns the connection's input and whether the child serves it.
+func standInConnectionStarts() (stdin io.Reader, serves bool) {
+	stdin = os.Stdin
+	if starts, ok := os.LookupEnv(core.StandInRelayStarts); ok {
+		standInAppendLine(starts, strconv.Itoa(os.Getpid()), "record this stand-in relay start")
+	}
+	if hold, ok := os.LookupEnv(core.StandInRelayStartHold); ok && standInExists(hold) {
+		standInMust(os.WriteFile(standInWithExtension(hold, "reached"), []byte("held"), 0o666), "record the held stand-in relay start")
+		// No deadline: the hold lasts until the test releases it or the
+		// client goes. A client that drops the connection kills the child,
+		// but one that dies, as a test process does when it fails or a guard
+		// exits it, only closes stdin; without watching for that the child
+		// would hold for good.
+		ahead := readStandInStdinAhead(os.Stdin)
+		stdin = ahead
+		for release := standInWithExtension(hold, "release"); !standInExists(release); {
+			if ahead.ended() {
+				os.Exit(0)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if serves, ok := os.LookupEnv(core.StandInRelayServesWhile); ok {
+		return stdin, standInExists(serves)
+	}
+	return stdin, true
+}
+
+// standInStdinAhead is stdin read ahead into memory as it arrives, so a held
+// child sees it end without taking from the connection what the client sent.
+type standInStdinAhead struct {
+	mu       sync.Mutex
+	buffered []byte
+	// err is how stdin ended (io.EOF when the client closed it), nil while
+	// it is open.
+	err error
+	// changed is closed, and replaced, when data arrives or stdin ends.
+	changed chan struct{}
+}
+
+func readStandInStdinAhead(stdin io.Reader) *standInStdinAhead {
+	ahead := &standInStdinAhead{changed: make(chan struct{})}
+	go func() {
+		chunk := make([]byte, 32*1024)
+		for {
+			n, err := stdin.Read(chunk)
+			ahead.mu.Lock()
+			ahead.buffered = append(ahead.buffered, chunk[:n]...)
+			if err != nil {
+				ahead.err = err
+			}
+			close(ahead.changed)
+			ahead.changed = make(chan struct{})
+			ahead.mu.Unlock()
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return ahead
+}
+
+func (a *standInStdinAhead) Read(p []byte) (int, error) {
+	for {
+		a.mu.Lock()
+		if len(a.buffered) > 0 {
+			n := copy(p, a.buffered)
+			a.buffered = a.buffered[n:]
+			a.mu.Unlock()
+			return n, nil
+		}
+		if a.err != nil {
+			err := a.err
+			a.mu.Unlock()
+			return 0, err
+		}
+		changed := a.changed
+		a.mu.Unlock()
+		<-changed
+	}
+}
+
+func (a *standInStdinAhead) ended() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.err != nil
 }
 
 // recordLatchRelayStart records this start so a parent test can tell a
@@ -1052,11 +1183,9 @@ func ServeLeasedRelay() {
 	if _, ok := os.LookupEnv(core.LeasedRelayRoot); !ok {
 		return
 	}
-	// With -test.v the test framework writes `=== RUN <name>` before the
-	// body runs. End that line first so it cannot glue itself onto the first
-	// protocol frame.
-	fmt.Println()
-	ServeLeasedRelayOn(os.LookupEnv, os.Stdin, os.Stdout, nil)
+	serveStandInStdio(func(stdin io.Reader, stdout io.Writer) {
+		ServeLeasedRelayOn(os.LookupEnv, stdin, stdout, nil)
+	})
 }
 
 // ServeLeasedRelayOn serves one connection of the leased relay: requests

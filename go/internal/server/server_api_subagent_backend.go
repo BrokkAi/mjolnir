@@ -64,6 +64,9 @@ type SubagentBackend interface {
 	// DashboardBackend is nil when the backend has none.
 	DashboardBackend() DashboardBackend
 	CreateBundle(ctx context.Context, source string, exactSources *[]string, discovered, includeProject bool, admission *core.UpgradeWork) (InnerResult[CreateBundleResponse, BundleFailure], error)
+	// CreateProject releases admission when it is done. A refusal is worded
+	// for the person who asked.
+	CreateProject(ctx context.Context, request core.CreateProjectRequest, admission *core.UpgradeWork) (InnerResult[core.CreatedProject, core.Refusal], error)
 	PreflightNew(ctx context.Context, request client.NewSessionPreflightRequest, direct bool, admission *core.UpgradeWork, shutdown context.Context) (InnerResult[client.PreflightNew, PreflightFailure], error)
 	PreflightResume(ctx context.Context, sessionID, targetID string) (InnerResult[PreflightResume, PreflightFailure], error)
 	CompletePath(ctx context.Context, host core.CompletionHost, prefix string, kind core.CompletionKind) (InnerResult[core.PathCompletion, string], error)
@@ -316,6 +319,11 @@ func (SubagentBackendDefaults) DashboardBackend() DashboardBackend { return nil 
 
 func (SubagentBackendDefaults) CreateBundle(ctx context.Context, source string, exactSources *[]string, discovered, includeProject bool, admission *core.UpgradeWork) (InnerResult[CreateBundleResponse, BundleFailure], error) {
 	return InnerResult[CreateBundleResponse, BundleFailure]{}, controllerUnavailable()
+}
+
+func (SubagentBackendDefaults) CreateProject(ctx context.Context, request core.CreateProjectRequest, admission *core.UpgradeWork) (InnerResult[core.CreatedProject, core.Refusal], error) {
+	admission.Release()
+	return InnerResult[core.CreatedProject, core.Refusal]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) PreflightNew(ctx context.Context, request client.NewSessionPreflightRequest, direct bool, admission *core.UpgradeWork, shutdown context.Context) (InnerResult[client.PreflightNew, PreflightFailure], error) {

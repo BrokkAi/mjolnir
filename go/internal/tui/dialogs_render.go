@@ -1472,7 +1472,7 @@ func sessionLine(sessionID string, sessionName *string, width int) chat.Line {
 //
 // Split out so the wording a dialog shows can be asserted without rendering
 // a frame and reading cells back.
-func confirmationBody(confirmation Confirmation, sessionName *string, width int) (string, []chat.Line) {
+func (dashboard *DashboardState) confirmationBody(confirmation Confirmation, sessionName *string, width int) (string, []chat.Line) {
 	warning := dialogsWarningStyle()
 	switch c := confirmation.(type) {
 	case ConfirmationRepairRepositoryRemotes:
@@ -1720,6 +1720,13 @@ func confirmationBody(confirmation Confirmation, sessionName *string, width int)
 			chat.RawLine(""),
 			chat.StyledLine(outcome, warning),
 		}
+		review := dashboard.moveRecoveryReview(operation)
+		if review.subagentChoiceApplies(dashboard) {
+			review.subagents.locked = true
+			for _, box := range review.subagents.boxes() {
+				lines = append(lines, chat.RawLine(chat.CheckboxMarker(box.checked)+" "+box.label))
+			}
+		}
 		if operation.Error != nil {
 			lines = append(lines, chat.StyledLine(l10n.F("Error: %s", *operation.Error), warning))
 		}
@@ -1882,7 +1889,7 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 	return lines
 }
 
-func renderConfirmation(frame *chat.Frame, area uv.Rectangle, dialog *ConfirmDialog, surfaces *chat.FrameSurfaces) {
+func renderConfirmation(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, dialog *ConfirmDialog, surfaces *chat.FrameSurfaces) {
 	confirmation := dialog.confirmation
 	// Minimum height per dialog; popupHeight grows it to fit wrapped content.
 	var nominal int
@@ -1918,7 +1925,7 @@ func renderConfirmation(frame *chat.Frame, area uv.Rectangle, dialog *ConfirmDia
 		nominal = 11
 	}
 	bodyWidth := max(centeredRect(72, 1, area).Dx()-2, 0)
-	title, lines := confirmationBody(confirmation, dialog.sessionName, bodyWidth)
+	title, lines := dashboard.confirmationBody(confirmation, dialog.sessionName, bodyWidth)
 	buttons := confirmationButtons(confirmation)
 	lines = append(lines, chat.RawLine(""), confirmationKeyLine(buttons), chat.RawLine(""))
 	paragraph := dialogsParagraph(lines).WithWrap(chat.Wrap{Trim: false})

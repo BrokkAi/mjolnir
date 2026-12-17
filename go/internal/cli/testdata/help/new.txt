@@ -37,7 +37,7 @@ Options:
       --effort <EFFORT>
           Harness reasoning effort to select before the first prompt
       --subagents <SUBAGENTS>
-          Delegation policy: native, mjolnir, or none (no delegation tools, including ask_oracle). Defaults to mjolnir, with a notice when unavailable and native or none is used
+          Delegation policy: native, mjolnir, or none (no delegation tools, including ask_oracle). Defaults to mjolnir when available, otherwise native or none
       --orchestrators
           Enable orchestrators (requires Mjolnir delegation)
       --subagent-straightforward <SUBAGENT_STRAIGHTFORWARD>

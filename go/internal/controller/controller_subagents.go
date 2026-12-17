@@ -214,7 +214,7 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 		return core.SubagentRecord{}, fmt.Errorf("%s sessions cannot spawn Mjolnir sub-agents", parent.HarnessKind.DisplayName())
 	}
 	if !reviewer && !oracle {
-		if err := ensureParentMayDelegate(&parent); err != nil {
+		if err := ensureParentMayDelegate(&parent, request.Orchestrator); err != nil {
 			return core.SubagentRecord{}, err
 		}
 	}
@@ -232,11 +232,6 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 		request.Orchestrator,
 	); err != nil {
 		return core.SubagentRecord{}, err
-	}
-	if request.Orchestrator {
-		if parent.Subagents == nil || !parent.Subagents.OrchestratorsEnabled() {
-			return core.SubagentRecord{}, errors.New("orchestrators are not enabled for this session")
-		}
 	}
 	profile, ok := c.Config.EnabledProfile(request.ProfileID)
 	if !ok {
@@ -726,8 +721,11 @@ func childGetsHandbackTool(harness core.HarnessKind) bool {
 // says so; historical records without a policy use native delegation. A parent
 // using its harness's native delegation never received the Mjolnir tools, so
 // a request from it is stale.
-func ensureParentMayDelegate(parent *core.SessionRecord) error {
-	if parent.Subagents == nil || !parent.Subagents.UsesMjolnir() {
+func ensureParentMayDelegate(parent *core.SessionRecord, orchestrator bool) error {
+	if !parent.Subagents.AllowsSpawn(orchestrator) {
+		if orchestrator {
+			return errors.New("orchestrators are not enabled for this session")
+		}
 		return errors.New("this session does not allow Mjolnir sub-agents")
 	}
 	return nil

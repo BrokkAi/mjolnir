@@ -55,7 +55,13 @@ func rerunInIsolatedChildWith(t *testing.T, childVar string, configure func(comm
 	if !output.Status.Success() {
 		t.Fatalf("isolated run of %s failed\nstdout:\n%s\nstderr:\n%s", t.Name(), output.Stdout, output.Stderr)
 	}
-	// A pattern that matched nothing would pass without running the body.
+	// A child that skips for a reason of its environment (a container's
+	// PID namespace, say) skips here too, with its own explanation.
+	if strings.Contains(string(output.Stdout), "--- SKIP: "+t.Name()+" ") {
+		t.Skipf("isolated run of %s skipped\nstdout:\n%s", t.Name(), output.Stdout)
+	}
+	// A pattern that matched nothing would pass without running the body;
+	// it prints neither PASS nor SKIP.
 	if !strings.Contains(string(output.Stdout), "--- PASS: "+t.Name()+" ") {
 		t.Fatalf("isolated run of %s did not run it\nstdout:\n%s\nstderr:\n%s", t.Name(), output.Stdout, output.Stderr)
 	}

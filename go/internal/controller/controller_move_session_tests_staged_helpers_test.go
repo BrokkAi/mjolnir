@@ -136,7 +136,7 @@ proxy)
     unset LATCH_CHECKPOINT_ONLY
     %[3]s=%[4]s
     export %[3]s
-    %[5]s -test.run %[6]s -test.v | grep --line-buffered '^{'
+    %[5]s -test.run %[6]s
     ;;
 *) exit 0 ;;
 esac

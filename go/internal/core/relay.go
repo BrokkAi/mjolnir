@@ -376,7 +376,9 @@ const (
 	RelayIdleMoveProtocol uint32 = 125
 	// Canonical history coordinates and separate listing and summary queries.
 	RelayHistoryV4Protocol uint32 = 126
-	RelayProtocolVersion   uint32 = RelayHistoryV4Protocol
+	// A handback-enabled child can consult Oracle without spawning workers.
+	RelayChildOracleProtocol uint32 = 127
+	RelayProtocolVersion     uint32 = RelayChildOracleProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

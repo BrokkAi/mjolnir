@@ -7,7 +7,6 @@ package tui
 
 import (
 	"errors"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -740,16 +739,4 @@ func (d *DashboardState) FailBundleCreation(reason string) {
 		mode.projectPicker.creationError = &message
 	}
 	d.notices.Set(l10n.F("Could not use project: %s", reason))
-}
-
-// wizardSubagentPolicyEqual is SubagentPolicy's derived PartialEq, where the
-// zero mode and native are the same default policy.
-func wizardSubagentPolicyEqual(left, right core.SubagentPolicy) bool {
-	if left.Mode == "" {
-		left.Mode = core.SubagentPolicyNative
-	}
-	if right.Mode == "" {
-		right.Mode = core.SubagentPolicyNative
-	}
-	return reflect.DeepEqual(left, right)
 }
