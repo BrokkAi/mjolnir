@@ -9,14 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
-	"runtime"
 	"strconv"
-	"strings"
 	"syscall"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -25,15 +25,30 @@ import (
 
 // serverUser is who runs the server's programs: this process's own user, or,
 // because PostgreSQL refuses to run as root, an unprivileged one when that is
-// root. The other user owns the server's own files and nothing else.
+// root.
 type serverUser struct {
 	dropped  bool
 	uid, gid int
+	// owner is whether uid is the data directory's owner, who runs Mjolnir
+	// too. All of the server's files are then that user's. Otherwise the
+	// server's own files are and nothing else.
+	owner bool
 }
 
-func findServerUser() (serverUser, error) {
+func findServerUser(dataDir string) (serverUser, error) {
 	if os.Geteuid() != 0 {
 		return serverUser{}, nil
+	}
+	info, err := os.Stat(dataDir)
+	if err != nil {
+		return serverUser{}, err
+	}
+	if status, ok := info.Sys().(*syscall.Stat_t); ok && status.Uid != 0 {
+		// PostgreSQL wants a user that has a name. In a container the owner
+		// can be one that only the host knows.
+		if _, err := user.LookupId(strconv.FormatUint(uint64(status.Uid), 10)); err == nil {
+			return serverUser{dropped: true, uid: int(status.Uid), gid: int(status.Gid), owner: true}, nil
+		}
 	}
 	account, err := user.Lookup("nobody")
 	if err != nil {
@@ -83,6 +98,26 @@ func (u serverUser) own(path string) error {
 	return nil
 }
 
+// giveAll gives the owner of the data directory what this process made beside
+// the servers' own files in root.
+func (u serverUser) giveAll(root string) error {
+	if !u.owner {
+		return nil
+	}
+	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil {
+			err = u.own(path)
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err == nil && entry.IsDir() && entry.Name() == clusterDirectory {
+			return fs.SkipDir
+		}
+		return err
+	})
+}
+
 func (u serverUser) makeDirectory(path string) error {
 	if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
@@ -111,7 +146,11 @@ func (s *Server) socketDirectory() (string, error) {
 			return "", err
 		}
 		digest := sha256.Sum256([]byte(resolved))
-		directory = fmt.Sprintf("/tmp/mj-postgres-%d-%s", os.Geteuid(), hex.EncodeToString(digest[:8]))
+		uid := os.Geteuid()
+		if s.user.owner {
+			uid = s.user.uid
+		}
+		directory = fmt.Sprintf("/tmp/mj-postgres-%d-%s", uid, hex.EncodeToString(digest[:8]))
 	}
 	return directory, nil
 }
@@ -189,10 +228,35 @@ func (s *Server) launch(ctx context.Context, log string) error {
 		return err
 	}
 	// pg_ctl puts the server in a session of its own, so it outlives this
-	// process and its terminal.
-	output, err := s.run(ctx, "pg_ctl", "start", "--wait", "--silent", "--timeout="+noTimeout, "--pgdata="+s.cluster(), "--log="+log)
+	// process and its terminal. Ending pg_ctl would therefore leave a server
+	// behind: when ctx ends, the server is stopped, and pg_ctl sees that.
+	started, watched := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(watched)
+		select {
+		case <-started:
+			return
+		case <-ctx.Done():
+		}
+		for {
+			if err := s.stop(false); err != nil {
+				slog.Warn("could not stop the private PostgreSQL server while it was starting; trying again", "error", err)
+			}
+			select {
+			case <-started:
+				return
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}()
+	output, err := s.run(context.WithoutCancel(ctx), "pg_ctl", "start", "--wait", "--silent", "--timeout="+noTimeout, "--pgdata="+s.cluster(), "--log="+log)
+	close(started)
+	<-watched
 	if err != nil {
 		return err
+	}
+	if ctx.Err() != nil {
+		return errors.Join(ctx.Err(), s.stop(true))
 	}
 	if !output.Status.Success() {
 		return errors.New(programFailure(output))
@@ -200,19 +264,8 @@ func (s *Server) launch(ctx context.Context, log string) error {
 	return nil
 }
 
-// programOf is the name of the program a process runs, or known false when
-// there is no such process or no way to tell.
-func programOf(ctx context.Context, pid int) (name string, known bool) {
-	if runtime.GOOS == "linux" {
-		contents, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
-		return strings.TrimSpace(string(contents)), err == nil
-	}
-	output, err := core.Capture(ctx, exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm="))
-	if err != nil || !output.Status.Success() {
-		return "", false
-	}
-	return strings.TrimSpace(string(output.Stdout)), true
-}
+// processExists reports whether some process has the number.
+func processExists(pid int) bool { return !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) }
 
 // freeSpace is how many bytes this user can still write in directory.
 func freeSpace(directory string) (uint64, error) {

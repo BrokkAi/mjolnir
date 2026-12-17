@@ -15,7 +15,6 @@
 package pglocal
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -31,6 +30,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,6 +78,9 @@ type Server struct {
 	inUse           *core.FileLock
 	user            serverUser
 	password        string
+	// running keeps the programs of an older release in the cache while the
+	// server runs from them.
+	running *core.FileLock
 
 	// mu serializes this process's Ensure and Close.
 	mu     sync.Mutex
@@ -113,6 +116,11 @@ func open(ctx context.Context, dataDir string, progress func(l10n.Message), find
 	if err := core.CreateOwnerOnlyDirectory(root); err != nil {
 		return nil, err
 	}
+	user, err := findServerUser(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, user.giveAll(root)) }()
 	control, err := lockControl(ctx, root)
 	if err != nil {
 		return nil, err
@@ -126,16 +134,16 @@ func open(ctx context.Context, dataDir string, progress func(l10n.Message), find
 	if err != nil {
 		return nil, err
 	}
-	s, err := newServer(root, programs)
-	if err != nil {
-		programs.Release()
-		return nil, err
-	}
+	s := newServer(root, programs.Major, user)
+	s.programs = programs
 	defer func() {
 		if err != nil {
 			s.abandon()
 		}
 	}()
+	if err := s.stopOthers(ctx); err != nil {
+		return nil, err
+	}
 	if major == 0 {
 		if progress != nil {
 			progress(l10n.Msg("Creating the database."))
@@ -150,17 +158,53 @@ func open(ctx context.Context, dataDir string, progress func(l10n.Message), find
 	return s, nil
 }
 
-func newServer(root string, programs *harnessinstall.PostgresPrograms) (*Server, error) {
-	user, err := findServerUser()
-	return &Server{
-		root: root, directory: filepath.Join(root, strconv.Itoa(programs.Major)), programs: programs, user: user,
-	}, err
+func newServer(root string, major int, user serverUser) *Server {
+	return &Server{root: root, directory: filepath.Join(root, strconv.Itoa(major)), user: user}
+}
+
+// servers is the servers in root: the one in use, older ones that it has
+// replaced, and one that an upgrade was making.
+func servers(root string, user serverUser) ([]*Server, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	var found []*Server
+	for _, entry := range entries {
+		if _, err := strconv.Atoi(strings.TrimSuffix(entry.Name(), unfinished)); err == nil && entry.IsDir() {
+			found = append(found, &Server{root: root, directory: filepath.Join(root, entry.Name()), user: user})
+		}
+	}
+	return found, nil
+}
+
+// stopOthers stops the servers that an upgrade which was cut short left
+// running, unless their user is still there. The caller holds the control
+// lock.
+func (s *Server) stopOthers(ctx context.Context) error {
+	others, err := servers(s.root, s.user)
+	if err != nil {
+		return err
+	}
+	for _, other := range others {
+		if other.directory == s.directory || !other.runs(ctx) {
+			continue
+		}
+		other.programs = s.programs
+		if err := other.stopUnused(true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // abandon ends the use of a server that Open could not start.
 func (s *Server) abandon() {
 	if s.inUse != nil {
 		s.inUse.Drop()
+	}
+	if s.running != nil {
+		s.running.Drop()
 	}
 	s.programs.Release()
 }
@@ -234,7 +278,7 @@ func (s *Server) URL() (string, error) {
 func (s *Server) Ensure(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.answers(ctx) {
+	if s.closed || s.runs(ctx) && s.answers(ctx) {
 		return nil
 	}
 	control, err := lockControl(ctx, s.root)
@@ -242,7 +286,7 @@ func (s *Server) Ensure(ctx context.Context) error {
 		return err
 	}
 	defer control.Drop()
-	return s.start(ctx)
+	return errors.Join(s.start(ctx), s.user.giveAll(s.root))
 }
 
 // Close ends this process's use of the server and stops it when no other
@@ -260,15 +304,14 @@ func (s *Server) close(wait bool) error {
 		return nil
 	}
 	s.closed = true
-	defer s.programs.Release()
-	defer s.inUse.Drop()
+	defer s.abandon()
 	control, err := lockControl(context.Background(), s.root)
 	if err != nil {
 		return err
 	}
 	defer control.Drop()
 	s.inUse.Drop()
-	return s.stopUnused(wait)
+	return errors.Join(s.stopUnused(wait), s.user.giveAll(s.root))
 }
 
 // stopUnused stops the server unless a process uses it. The caller holds the
@@ -292,6 +335,9 @@ func (s *Server) stopUnused(wait bool) error {
 // out everything first, and how long that takes depends on how much there is:
 // a process that is done with the server does not have to stay for it.
 func (s *Server) stop(wait bool) error {
+	if !s.runs(context.Background()) {
+		return nil
+	}
 	started, waiting := time.Now(), "--no-wait"
 	if wait {
 		waiting = "--wait"
@@ -300,7 +346,7 @@ func (s *Server) stop(wait bool) error {
 	if err != nil {
 		return fmt.Errorf("stop the private PostgreSQL server: %w", err)
 	}
-	if !output.Status.Success() && s.answers(context.Background()) {
+	if !output.Status.Success() && s.runs(context.Background()) {
 		return fmt.Errorf("stop the private PostgreSQL server: %s", programFailure(output))
 	}
 	if wait {
@@ -386,6 +432,9 @@ func (s *Server) createAt(ctx context.Context, directory string) error {
 		return fmt.Errorf("remove an unfinished database: %w", err)
 	}
 	if err := core.CreateOwnerOnlyDirectory(directory); err != nil {
+		return err
+	}
+	if err := s.user.giveAll(s.root); err != nil {
 		return err
 	}
 	cluster := filepath.Join(directory, clusterDirectory)
@@ -498,11 +547,6 @@ func (s *Server) answers(ctx context.Context) bool {
 func (s *Server) start(ctx context.Context) error {
 	mark := filepath.Join(s.directory, stoppingMark)
 	if _, err := os.Stat(mark); err == nil {
-		// Its number may be another program's since, which must not be told
-		// to stop.
-		if err := s.removeStalePidFile(ctx); err != nil {
-			return err
-		}
 		if err := s.stop(true); err != nil {
 			return err
 		}
@@ -510,14 +554,24 @@ func (s *Server) start(ctx context.Context) error {
 			return err
 		}
 	}
-	if s.answers(ctx) {
-		if s.runsTheseFiles() {
+	if s.runs(ctx) {
+		if err := s.awaitAnswer(ctx); err != nil {
+			return err
+		}
+	}
+	if s.runs(ctx) {
+		programs := s.runningPrograms()
+		if programs == "" || programs == s.programs.Bin {
 			return nil
 		}
 		// A newer release of Mjolnir brought newer programs. A process of the
 		// older one that still uses the server keeps it for now.
 		unused, alone, err := s.soleUser()
-		if err != nil || !alone {
+		if err != nil {
+			return err
+		}
+		if !alone {
+			s.running, err = harnessinstall.LeasePostgresPrograms(programs)
 			return err
 		}
 		err = s.stop(true)
@@ -526,7 +580,7 @@ func (s *Server) start(ctx context.Context) error {
 		}
 	}
 	started := time.Now()
-	if err := s.removeStalePidFile(ctx); err != nil {
+	if err := s.removeStalePidFile(); err != nil {
 		return err
 	}
 	if runtime.GOOS == "windows" {
@@ -573,44 +627,119 @@ func (s *Server) soleUser() (back func() error, alone bool, err error) {
 	}, true, nil
 }
 
-// runsTheseFiles reports whether the running server is s.programs. The server
-// records its command line in postmaster.opts.
-func (s *Server) runsTheseFiles() bool {
+// runningPrograms is the directory of the programs that the running server was
+// started from, empty when it is not known. The server records its command
+// line in postmaster.opts.
+func (s *Server) runningPrograms() string {
 	options, err := os.ReadFile(filepath.Join(s.cluster(), "postmaster.opts"))
 	if err != nil {
-		return true
+		return ""
 	}
-	program, err := core.EvalSymlinks(s.programs.Program("postgres"))
+	program, _, _ := strings.Cut(string(options), ` "`)
+	directory := filepath.Dir(filepath.FromSlash(strings.TrimSpace(program)))
+	if resolved, err := core.EvalSymlinks(s.programs.Bin); err == nil && resolved == directory {
+		return s.programs.Bin
+	}
+	return directory
+}
+
+// postmaster is what is known of the process that postmaster.pid names.
+type postmaster int
+
+const (
+	// postmasterUnknown is a process that this one may not look at, or one
+	// that tells nothing.
+	postmasterUnknown postmaster = iota
+	// postmasterNone is no number, or one that no process has.
+	postmasterNone
+	// postmasterOther is a process that has the number now, as happens when a
+	// computer or a container starts again.
+	postmasterOther
+	// postmasterOurs is the server.
+	postmasterOurs
+)
+
+func (s *Server) postmaster() postmaster {
+	contents, err := os.ReadFile(filepath.Join(s.cluster(), "postmaster.pid"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return postmasterNone
+	}
 	if err != nil {
-		return true
+		return postmasterUnknown
 	}
-	return bytes.Contains(options, []byte(program)) || bytes.Contains(options, []byte(s.programs.Program("postgres")))
+	line, _, _ := strings.Cut(string(contents), "\n")
+	pid, err := strconv.ParseUint(strings.TrimSpace(line), 10, 32)
+	if err != nil || pid == 0 {
+		return postmasterUnknown
+	}
+	if !processExists(int(pid)) {
+		return postmasterNone
+	}
+	arguments, known := core.ProcessCommandLine(uint32(pid))
+	if !known {
+		return postmasterUnknown
+	}
+	// pg_ctl names the cluster in an argument: postgres -D <cluster>.
+	if len(arguments) == 0 || !strings.Contains(filepath.Base(arguments[0]), "postgres") {
+		return postmasterOther
+	}
+	at := slices.Index(arguments, "-D")
+	if at < 0 || at+1 == len(arguments) {
+		return postmasterOther
+	}
+	theirs, err := os.Stat(arguments[at+1])
+	if err != nil {
+		// Its directory was renamed, or is out of this process's sight.
+		return postmasterUnknown
+	}
+	ours, err := os.Stat(s.cluster())
+	switch {
+	case err != nil:
+		return postmasterUnknown
+	case os.SameFile(theirs, ours):
+		return postmasterOurs
+	}
+	return postmasterOther
+}
+
+// runs reports whether the server's process is there, whether it answers yet
+// or not.
+func (s *Server) runs(ctx context.Context) bool {
+	switch s.postmaster() {
+	case postmasterOurs:
+		return true
+	case postmasterUnknown:
+		return s.answers(ctx)
+	case postmasterNone, postmasterOther:
+	}
+	// The socket is in a directory that only this server uses, so whatever
+	// answers there is it, perhaps in another container. A port on Windows
+	// can be any program's.
+	return runtime.GOOS != "windows" && s.answers(ctx)
+}
+
+// awaitAnswer waits while the server's process is there and does not answer:
+// a start that nobody waited for goes on by itself.
+func (s *Server) awaitAnswer(ctx context.Context) error {
+	for s.runs(ctx) && !s.answers(ctx) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	return nil
 }
 
 // removeStalePidFile removes the mark of a server that ended without removing
 // it, if its process number now belongs to another program. PostgreSQL sees
-// only that some process has the number, as happens in a container that starts
-// again, and would refuse to start.
-func (s *Server) removeStalePidFile(ctx context.Context) error {
-	path := filepath.Join(s.cluster(), "postmaster.pid")
-	contents, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	line, _, _ := strings.Cut(string(contents), "\n")
-	pid, err := strconv.Atoi(strings.TrimSpace(line))
-	if err != nil || pid <= 0 {
-		return nil
-	}
-	name, known := programOf(ctx, pid)
-	if !known || strings.Contains(name, "postgres") {
+// only that some process has the number, and would refuse to start.
+func (s *Server) removeStalePidFile() error {
+	if s.postmaster() != postmasterOther {
 		return nil
 	}
 	slog.Info("the private PostgreSQL server had stopped without saying so; starting it again")
-	return os.Remove(path)
+	return os.Remove(filepath.Join(s.cluster(), "postmaster.pid"))
 }
 
 // run runs one of the server's programs to its end.
@@ -725,8 +854,15 @@ func StopUnused(ctx context.Context, dataDir string) error {
 	if err != nil || major == 0 {
 		return err
 	}
-	running := &Server{root: root, directory: filepath.Join(root, strconv.Itoa(major))}
-	if !running.answers(ctx) {
+	user, err := findServerUser(dataDir)
+	if err != nil {
+		return err
+	}
+	all, err := servers(root, user)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(all, func(s *Server) bool { return s.runs(ctx) }) {
 		return nil
 	}
 	programs, err := harnessinstall.EnsurePostgresPrograms(ctx, installEnvironment(), major, nil)
@@ -734,14 +870,16 @@ func StopUnused(ctx context.Context, dataDir string) error {
 		return err
 	}
 	defer programs.Release()
-	s, err := newServer(root, programs)
-	if err != nil {
-		return err
-	}
 	control, err := lockControl(ctx, root)
 	if err != nil {
 		return err
 	}
 	defer control.Drop()
-	return s.stopUnused(true)
+	for _, s := range all {
+		s.programs = programs
+		if s.runs(ctx) {
+			err = errors.Join(err, s.stopUnused(true))
+		}
+	}
+	return errors.Join(err, user.giveAll(root))
 }

@@ -677,7 +677,7 @@ func TestARecordedPidTakenBySystemProcessIsNotTheDaemon(t *testing.T) {
 	// A process that lives as long as the host and whose command line this
 	// user cannot read: System, launchd and kthreadd.
 	pid, known := map[string]uint32{"windows": 4, "darwin": 1, "linux": 2}[runtime.GOOS]
-	if command, readable := ProcessCommandLine(pid); !known || !client.ProcessIsAlive(pid) || readable && len(command) > 0 {
+	if command, readable := core.ProcessCommandLine(pid); !known || !client.ProcessIsAlive(pid) || readable && len(command) > 0 {
 		t.Skipf("PID %d is not an unreadable system process here: %q", pid, command)
 	}
 	listener, metadata := fakeDaemon(t, pid)
@@ -2466,8 +2466,10 @@ func TestLaunchDiagnosticsDoesNotMatchOldRecordsOrLogsByReusedWaiterPid(t *testi
 // login script names another database and when the client names it by a path
 // relative to its own directory.
 func TestHostDaemonForwardsWhatTheClientDecides(t *testing.T) {
-	directory := t.TempDir()
-	t.Chdir(directory)
+	t.Chdir(t.TempDir())
+	// The temporary directory may be behind a symlink, as it is on macOS.
+	directory, err := os.Getwd()
+	check(t, err)
 	t.Setenv("MJ_DATABASE_URL_FILE", "address")
 	t.Setenv("MJ_DATABASE_URL", "")
 	check(t, os.Unsetenv("MJ_DATABASE_URL"))

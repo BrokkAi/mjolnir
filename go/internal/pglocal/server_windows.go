@@ -18,11 +18,13 @@ import (
 // administrator's rights before it starts the server.
 type serverUser struct{}
 
-func findServerUser() (serverUser, error) { return serverUser{}, nil }
+func findServerUser(string) (serverUser, error) { return serverUser{}, nil }
 
 func (serverUser) apply(*exec.Cmd) error { return nil }
 
 func (serverUser) started() {}
+
+func (serverUser) giveAll(string) error { return nil }
 
 func (serverUser) makeDirectory(path string) error { return core.CreateOwnerOnlyDirectory(path) }
 
@@ -49,24 +51,21 @@ func (s *Server) launch(ctx context.Context, log string) error {
 	if _, err := core.SpawnDetached(command, output); err != nil {
 		return err
 	}
-	// Both leave postmaster.pid: a server that ended removes it, and one that
-	// has not begun has not written it. A failure before that shows in the
-	// log.
-	launched, seen := time.Now(), false
-	for !s.answers(ctx) {
-		_, err := os.Stat(filepath.Join(s.cluster(), "postmaster.pid"))
-		running := err == nil
+	// A server that failed before it could record its process shows only in
+	// the log.
+	background := context.WithoutCancel(ctx)
+	for launched, seen := time.Now(), false; ; time.Sleep(50 * time.Millisecond) {
+		running := s.runs(background)
 		seen = seen || running
-		if !running && (seen || time.Since(launched) > launchGrace) {
-			return fmt.Errorf("the server ended; see %s", output)
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(50 * time.Millisecond):
+		switch {
+		case running && ctx.Err() != nil:
+			return errors.Join(ctx.Err(), s.stop(true))
+		case running && s.answers(background):
+			return nil
+		case !running && (seen || time.Since(launched) > launchGrace):
+			return errors.Join(ctx.Err(), fmt.Errorf("the server ended; see %s", output))
 		}
 	}
-	return nil
 }
 
 // launchGrace is how long Windows may take from starting pg_ctl to the
@@ -74,7 +73,18 @@ func (s *Server) launch(ctx context.Context, log string) error {
 // default wait for a start is as long.
 const launchGrace = 60 * time.Second
 
-func programOf(context.Context, int) (string, bool) { return "", false }
+// processExists reports whether some process has the number.
+func processExists(pid int) bool {
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return !errors.Is(err, windows.ERROR_INVALID_PARAMETER)
+	}
+	defer windows.CloseHandle(handle) //nolint:errcheck // nothing to do about it
+	// A handle that somebody keeps lets a process that has ended be opened.
+	var code uint32
+	const stillActive = 259
+	return windows.GetExitCodeProcess(handle, &code) != nil || code == stillActive
+}
 
 // freeSpace is how many bytes this user can still write in directory.
 func freeSpace(directory string) (uint64, error) {

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -128,21 +129,91 @@ func TestThePrivateServerRunsWhileAnyProcessUsesItAndSurvivesACrash(t *testing.T
 }
 
 // A container that starts again gives the server's old process number to
-// another program, and PostgreSQL alone would refuse to start.
+// another program, and PostgreSQL alone would refuse to start. That program
+// can be another server, which goes on undisturbed.
 func TestAServerKilledWithItsMachineStartsAgain(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("PostgreSQL on Windows does not read the number of a process that ended")
+	neighbour := openForTest(t, t.TempDir())
+	before := query(t, neighbour, "SELECT pg_postmaster_start_time()::text")
+	contents, err := os.ReadFile(filepath.Join(neighbour.cluster(), "postmaster.pid"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	theirs, _, _ := strings.Cut(string(contents), "\n")
+	for name, number := range map[string]string{"this process": strconv.Itoa(os.Getpid()), "another server": theirs} {
+		for _, stopping := range []bool{false, true} {
+			t.Run(name+", told to stop "+strconv.FormatBool(stopping), func(t *testing.T) {
+				dataDir := t.TempDir()
+				server := openForTest(t, dataDir)
+				if err := server.Close(); err != nil {
+					t.Fatal(err)
+				}
+				mark := filepath.Join(server.directory, stoppingMark)
+				if err := os.Remove(mark); err != nil {
+					t.Fatal(err)
+				}
+				if stopping {
+					if err := os.WriteFile(mark, nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				path := filepath.Join(server.cluster(), "postmaster.pid")
+				if err := server.user.writeFile(path, number+"\n"+server.cluster()+"\n"); err != nil {
+					t.Fatal(err)
+				}
+				if got := query(t, openForTest(t, dataDir), "SELECT 'ready'"); got != "ready" {
+					t.Fatalf("got %q", got)
+				}
+			})
+		}
+	}
+	if after := query(t, neighbour, "SELECT pg_postmaster_start_time()::text"); after != before {
+		t.Fatal("the neighbouring server was started again")
+	}
+}
+
+// Whatever ends while a server runs or starts, nothing goes on without a user.
+func TestNoServerIsLeftWithoutAUser(t *testing.T) {
 	dataDir := t.TempDir()
 	server := openForTest(t, dataDir)
+	programs := server.programs
 	if err := server.Close(); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(server.cluster(), "postmaster.pid")
-	if err := server.user.writeFile(path, strconv.Itoa(os.Getpid())+"\n"+server.cluster()+"\n"); err != nil {
-		t.Fatal(err)
-	}
-	if got := query(t, openForTest(t, dataDir), "SELECT 'ready'"); got != "ready" {
-		t.Fatalf("got %q", got)
-	}
+
+	t.Run("a start that is cancelled", func(t *testing.T) {
+		for _, after := range []time.Duration{0, 5 * time.Millisecond, 20 * time.Millisecond, 60 * time.Millisecond} {
+			ctx, cancel := context.WithTimeout(t.Context(), after)
+			started, err := open(ctx, dataDir, nil, func(int) (*harnessinstall.PostgresPrograms, error) { return programs, nil })
+			cancel()
+			if err == nil {
+				if err := started.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if server.runs(context.Background()) {
+				t.Fatalf("cancelled after %s, it left a server: %v", after, err)
+			}
+		}
+	})
+
+	// The process that makes an upgrade ends without a word, and leaves the
+	// server it was filling.
+	t.Run("an upgrade that is cut short", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows does not rename the directory of a running server")
+		}
+		abandoned := openForTest(t, dataDir)
+		abandoned.inUse.Drop()
+		unfinishedOne := &Server{root: server.root, directory: server.directory + unfinished, user: server.user}
+		if err := os.Rename(server.directory, unfinishedOne.directory); err != nil {
+			t.Fatal(err)
+		}
+		next := openForTest(t, dataDir)
+		if unfinishedOne.runs(t.Context()) {
+			t.Error("the unfinished server still runs")
+		}
+		if got := query(t, next, "SELECT 'ready'"); got != "ready" {
+			t.Fatalf("got %q", got)
+		}
+	})
 }

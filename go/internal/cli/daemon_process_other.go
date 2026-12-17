@@ -6,6 +6,4 @@
 
 package cli
 
-func ProcessCommandLine(uint32) ([]string, bool) { return nil, false }
-
 func childProcessIDs(uint32) []uint32 { return nil }

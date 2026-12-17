@@ -19,7 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/cli"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -681,7 +680,7 @@ func TestDaemonStopRejectsStaleWaiters(t *testing.T) {
 	waiter := daemonWaiterPID(t, daemon.Pid)
 	// Rust read the waiter's arguments through sysinfo, on every Unix; the
 	// build's own reader does the same, where /proc exists on Linux only.
-	args, ok := cli.ProcessCommandLine(uint32(waiter))
+	args, ok := core.ProcessCommandLine(uint32(waiter))
 	if !ok {
 		t.Fatalf("the waiter %d has no readable command line", waiter)
 	}

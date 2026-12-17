@@ -128,6 +128,10 @@ func EnsurePostgresPrograms(ctx context.Context, environment map[string]string, 
 		programs, err := release.ensure(ctx, environment, progress)
 		var unavailable postgresDownloadFailed
 		if errors.As(err, &unavailable) && ctx.Err() == nil {
+			if earlier := release.earlier(environment); earlier != nil {
+				slog.Warn("could not download the PostgreSQL server; using an earlier one", "path", earlier.Bin, "error", err)
+				return earlier, nil
+			}
 			if installed := SystemPostgresPrograms(ctx, environment, major); installed != nil {
 				slog.Warn("could not download the PostgreSQL server; using the one this computer's packages installed", "path", installed.Bin, "error", err)
 				return installed, nil
@@ -229,6 +233,61 @@ func (r *postgresRelease) ensure(ctx context.Context, environment map[string]str
 		slog.Warn("could not remove earlier PostgreSQL programs; the next start tries again", "path", root, "error", err)
 	}
 	return programs, nil
+}
+
+// earlier is the programs of an earlier release of the same major version that
+// are still in the cache, nil when there are none. The next start tries the
+// pinned release again.
+func (r *postgresRelease) earlier(environment map[string]string) *PostgresPrograms {
+	major, err := r.major()
+	if err != nil {
+		return nil
+	}
+	root, err := core.PostgresRuntimeCacheRoot(environment)
+	if err != nil {
+		return nil
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	for _, entry := range entries {
+		name, _ := strings.CutPrefix(entry.Name(), "postgresql-")
+		if found, _, _ := strings.Cut(name, "."); found != strconv.Itoa(major) {
+			continue
+		}
+		programs := &PostgresPrograms{Bin: filepath.Join(root, entry.Name(), "bin"), Major: major}
+		if !programs.complete() {
+			continue
+		}
+		lease, err := LeasePostgresPrograms(programs.Bin)
+		if err != nil {
+			slog.Warn("could not use earlier PostgreSQL programs", "path", programs.Bin, "error", err)
+			continue
+		}
+		programs.lease = lease
+		return programs
+	}
+	return nil
+}
+
+// LeasePostgresPrograms keeps an installation in the cache while this process
+// uses it. The lease is nil for programs that the system installed.
+func LeasePostgresPrograms(bin string) (*core.FileLock, error) {
+	path := filepath.Join(filepath.Dir(bin), core.LeaseFile)
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	file, err := openPublishedLease(path)
+	if err != nil {
+		return nil, fmt.Errorf("keep the PostgreSQL programs in %s: %w", bin, err)
+	}
+	locked, err := harnessTryLock(file, true)
+	if err != nil || !locked {
+		_ = file.Close()
+		return nil, errors.Join(fmt.Errorf("the PostgreSQL programs in %s are being removed", bin), err)
+	}
+	return core.NewFileLock(file), nil
 }
 
 // complete reports whether the programs the server needs are all there.
