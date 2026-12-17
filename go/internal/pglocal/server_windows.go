@@ -22,6 +22,8 @@ func findServerUser() (serverUser, error) { return serverUser{}, nil }
 
 func (serverUser) apply(*exec.Cmd) error { return nil }
 
+func (serverUser) started() {}
+
 func (serverUser) makeDirectory(path string) error { return core.CreateOwnerOnlyDirectory(path) }
 
 func (serverUser) writeFile(path, contents string) error {

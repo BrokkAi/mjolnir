@@ -66,6 +66,13 @@ func (u serverUser) apply(command *exec.Cmd) error {
 	return nil
 }
 
+// started follows the start of a command that apply changed.
+func (u serverUser) started() {
+	if u.dropped {
+		staysReadable()
+	}
+}
+
 func (u serverUser) own(path string) error {
 	if !u.dropped {
 		return nil

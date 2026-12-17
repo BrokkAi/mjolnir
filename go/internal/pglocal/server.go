@@ -619,7 +619,7 @@ func (s *Server) run(ctx context.Context, name string, args ...string) (core.Pro
 	if err != nil {
 		return core.ProcessOutput{}, err
 	}
-	return core.RunBounded(ctx, command, programOutput, time.Duration(math.MaxInt64))
+	return core.RunBoundedObserved(ctx, command, programOutput, time.Duration(math.MaxInt64), func(int) { s.user.started() })
 }
 
 func (s *Server) command(name string, args ...string) (*exec.Cmd, error) {

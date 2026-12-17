@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -52,7 +53,7 @@ func TestDatabaseMoveSwitchesARunningDaemonThereAndBack(t *testing.T) {
 		return state
 	}
 	run("workspaces", "create", "Travelling")
-	if found := run("database", "psql", "-XAtc", "SELECT name FROM workspaces"); !strings.Contains(found, "Travelling\n") {
+	if found := run("database", "psql", "-XAtc", "SELECT name FROM workspaces"); !slices.Contains(strings.Fields(found), "Travelling") {
 		t.Fatalf("psql found %q", found)
 	}
 	if refused := runCaptured(t, mj("database", "psql", "-XAtc", "DELETE FROM workspaces")); refused.Status.Success() ||
