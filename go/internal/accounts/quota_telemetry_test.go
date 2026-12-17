@@ -1992,3 +1992,36 @@ func TestDrawAndReserveForSessionReviewerLegAndPinnedPrecedence(t *testing.T) {
 		})
 	}
 }
+
+// A short $20 plan interval and a longer $100 interval each use 1%.
+// The two intervals must contribute the same totals in either order.
+func TestWeeklyUsageWeightsEachLoginWithinSelectedHours(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		start := uint64(1_000_000)
+		histories := map[string][]wiretypes.ProfileQuota{}
+		names := []string{"short", "long"}
+		if reverse {
+			slices.Reverse(names)
+		}
+		for _, name := range names {
+			price, seconds := uint32(20), uint64(1512)
+			if name == "long" {
+				price, seconds = 100, 4536
+			}
+			for i, remaining := range []uint8{100, 99} {
+				q := telemetrySampleReport("p", start+uint64(i)*seconds, nil, &telemetryRemaining{remaining: remaining})
+				q.MonthlyPriceUsd = &price
+				histories[name] = append(histories[name], q)
+			}
+			start += seconds + 1
+		}
+		rows, _ := weeklyQuotaUsageWithLoader([]QuotaUsageProfile{{ProfileID: "p", CacheIdentities: names}},
+			[][2]int64{{1_000_000_000, 1_006_050_000}}, func(identity, _ string, _, _ uint64) ([]wiretypes.ProfileQuota, error) {
+				return histories[identity], nil
+			})
+		want := core.QuotaPlanWeights{PriceBasisPoints: 12000, PriceSeconds: 483840}
+		if len(rows) != 1 || rows[0].PlanWeights == nil || *rows[0].PlanWeights != want || rows[0].MonthlyPriceUsd != nil || *rows[0].CoveredSeconds != 6048 || *rows[0].ConsumedBasisPoints != 200 {
+			t.Fatalf("reverse=%t: want %+v for 200 basis points in 6048 seconds, got %+v", reverse, want, rows)
+		}
+	}
+}

@@ -101,12 +101,22 @@ export function providerRows(report: SessionUsageReport, duration: number, now =
     const measured = (q: typeof usage[number]) => q.consumed_basis_points !== null && (q.covered_seconds ?? duration) >= 60;
     const measurable = usage.filter(measured);
     const rate = (samples: typeof usage, equal: boolean) => {
-      const plan = (q: typeof usage[number]) => equal ? 1 : q.monthly_price_usd!;
-      return samples.length ? Math.round(samples.reduce((s, q) =>
-        s + plan(q) * q.consumed_basis_points! / 10000 * 604800 / (q.covered_seconds ?? duration) * 100, 0)
-        / samples.reduce((s, q) => s + plan(q), 0)) : null;
+      let weight = 0;
+      let sum = 0;
+      for (const q of samples) {
+        const seconds = q.covered_seconds ?? duration;
+        if (!equal && q.plan_weights) {
+          weight += q.plan_weights.price_seconds / seconds;
+          sum += q.plan_weights.price_basis_points / seconds;
+        } else {
+          const price = equal ? 1 : q.monthly_price_usd!;
+          weight += price;
+          sum += price * q.consumed_basis_points! / seconds;
+        }
+      }
+      return weight ? Math.round(sum / weight * 604800 / 100) : null;
     };
-    const pace = rate(measurable, usage.some(q => !q.monthly_price_usd));
+    const pace = rate(measurable, usage.some(q => !q.monthly_price_usd && !q.plan_weights));
     const partial = measurable.length > 0 && (measurable.some(q => q.partial
       || (q.covered_seconds !== undefined && q.covered_seconds < duration)) || usage.length > measurable.length);
     // Forecast only from subscriptions with both readings and a live balance.

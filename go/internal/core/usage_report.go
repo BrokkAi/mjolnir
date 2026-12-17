@@ -508,9 +508,19 @@ type ProfileQuotaUsage struct {
 	// interval that could not be read), so the figure covers only part of
 	// it.
 	Partial bool `json:"partial" serde:"default"`
-	// MonthlyPriceUsd is the profile's plan price, which weights profiles of
-	// one provider.
+	// MonthlyPriceUsd is the plan price when a single price applies.
 	MonthlyPriceUsd *uint32 `json:"monthly_price_usd"`
+	// PlanWeights preserves the interval prices when a profile changed
+	// plans during the selected hours. The raw counters above still apply
+	// when the provider has to use equal weights.
+	PlanWeights *QuotaPlanWeights `json:"plan_weights,omitempty" serde:"default"`
+}
+
+// QuotaPlanWeights sums monthly price times consumption and coverage.
+// Divide both by the profile's covered seconds before pooling profiles.
+type QuotaPlanWeights struct {
+	PriceBasisPoints float64 `json:"price_basis_points"`
+	PriceSeconds     float64 `json:"price_seconds"`
 }
 
 func (u *ProfileQuotaUsage) UnmarshalJSON(data []byte) error {

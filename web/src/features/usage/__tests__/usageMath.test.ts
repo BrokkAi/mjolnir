@@ -131,3 +131,14 @@ it('forecasts from the current login while showing the whole profile history', (
     observed_pct_per_hour: null, sustainable_pct_per_hour: null, pace_ratio: null, projected_exhaustion_epoch_seconds: null }];
   expect(providerRows(r, 6048)[0]).toMatchObject({ pace: 100, tank: 10, forecast: 'idle' });
 });
+
+it('weights plan changes by their measured consumption and time before pooling profiles', () => {
+  const r = report();
+  const [peer, changed] = r.quota_usage!;
+  changed.monthly_price_usd = null;
+  changed.plan_weights = { price_basis_points: 12000, price_seconds: 483840 };
+  r.quota_usage = [changed];
+  expect(providerRows(r, 6048)[0].pace).toBe(150);
+  r.quota_usage.push(peer);
+  expect(providerRows(r, 6048)[0].pace).toBe(122);
+});

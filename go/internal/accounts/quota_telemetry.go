@@ -830,9 +830,7 @@ func weeklyQuotaUsageWithLoader(profiles []QuotaUsageProfile, intervals [][2]int
 				observed, price = true, point.price
 			}
 		}
-		if len(measured) != 0 {
-			price = measured[len(measured)-1].price
-		} else if !observed {
+		if len(measured) == 0 && !observed {
 			if !profile.KeepUnmeasured {
 				continue
 			}
@@ -849,7 +847,11 @@ func weeklyQuotaUsageWithLoader(profiles []QuotaUsageProfile, intervals [][2]int
 			}
 			return q
 		}
-		usage = append(usage, row(measured, price))
+		historical := row(measured, price)
+		if len(measured) > 0 {
+			historical.MonthlyPriceUsd, historical.PlanWeights = quotaPlanWeights(measured)
+		}
+		usage = append(usage, historical)
 		if pub := profile.Current; pub != nil {
 			reading := pub.Report
 			if reading == nil {
@@ -861,6 +863,27 @@ func weeklyQuotaUsageWithLoader(profiles []QuotaUsageProfile, intervals [][2]int
 		}
 	}
 	return usage, live
+}
+
+// quotaPlanWeights uses the ending observation's price for each clipped
+// interval. A missing price leaves the profile eligible for equal weighting.
+func quotaPlanWeights(samples []measuredInterval) (*uint32, *core.QuotaPlanWeights) {
+	first := samples[0].price
+	var totals core.QuotaPlanWeights
+	mixed := false
+	for _, sample := range samples {
+		if sample.price == nil || *sample.price == 0 {
+			return nil, nil
+		}
+		mixed = mixed || *sample.price != *first
+		price := float64(*sample.price)
+		totals.PriceBasisPoints += price * sample.usedPct * 100
+		totals.PriceSeconds += price * float64(sample.end-sample.start)
+	}
+	if mixed {
+		return nil, &totals
+	}
+	return first, nil
 }
 
 // weeklyUsageSpan is a report span in whole seconds, since inclusive and

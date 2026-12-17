@@ -1059,7 +1059,7 @@ func measuredSeconds(q core.ProfileQuotaUsage, duration uint64) uint64 {
 func pace(quota []core.ProfileQuotaUsage, duration uint64) (*uint64, bool) {
 	equal := false
 	for _, q := range quota {
-		if q.MonthlyPriceUsd == nil || *q.MonthlyPriceUsd == 0 {
+		if q.PlanWeights == nil && (q.MonthlyPriceUsd == nil || *q.MonthlyPriceUsd == 0) {
 			equal = true
 		}
 	}
@@ -1071,22 +1071,26 @@ func pace(quota []core.ProfileQuotaUsage, duration uint64) (*uint64, bool) {
 			partial = true
 			continue
 		}
-		used := *q.ConsumedBasisPoints
-		w := 1.0
-		if !equal {
-			w = 0
-			if q.MonthlyPriceUsd != nil {
-				w = float64(*q.MonthlyPriceUsd)
-			}
+		seconds := float64(elapsed)
+		used := float64(*q.ConsumedBasisPoints)
+		switch {
+		case equal:
+			weight++
+			sum += used / seconds
+		case q.PlanWeights != nil:
+			weight += q.PlanWeights.PriceSeconds / seconds
+			sum += q.PlanWeights.PriceBasisPoints / seconds
+		default:
+			price := float64(*q.MonthlyPriceUsd)
+			weight += price
+			sum += price * used / seconds
 		}
-		weight += w
-		sum += float64(float64(w*float64(used))/10_000.0*604_800.0) / float64(elapsed)
 		partial = partial || q.Partial || elapsed < duration
 	}
 	if !(weight > 0.0) {
 		return nil, partial
 	}
-	value := usageF64ToU64(math.Round(float64(100.0*sum) / weight))
+	value := usageF64ToU64(math.Round(sum / weight * 604_800 / 100))
 	return &value, partial
 }
 

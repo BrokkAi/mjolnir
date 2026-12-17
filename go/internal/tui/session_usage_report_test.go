@@ -157,3 +157,19 @@ func TestUsageLargestRemainderKeepsRoleTotalsAndMeridianScale(t *testing.T) {
 		t.Fatalf("empty meridian = %q", got)
 	}
 }
+
+func TestUsageMixedPlanPace(t *testing.T) {
+	points, seconds := uint64(200), uint64(6048)
+	mixed := core.ProfileQuotaUsage{ConsumedBasisPoints: &points, CoveredSeconds: &seconds, PlanWeights: &core.QuotaPlanWeights{PriceBasisPoints: 12000, PriceSeconds: 483840}}
+	// The mixed profile has an $80 time-weighted price and 150% pace.
+	got, _ := pace([]core.ProfileQuotaUsage{mixed}, seconds)
+	if got == nil || *got != 150 {
+		t.Fatalf("want 150%% pace, got %v", got)
+	}
+	otherPoints, price := uint64(100), uint32(100)
+	peer := core.ProfileQuotaUsage{ConsumedBasisPoints: &otherPoints, MonthlyPriceUsd: &price}
+	got, _ = pace([]core.ProfileQuotaUsage{mixed, peer}, seconds)
+	if got == nil || *got != 122 {
+		t.Fatalf("want 122%% pooled pace, got %v", got)
+	}
+}
