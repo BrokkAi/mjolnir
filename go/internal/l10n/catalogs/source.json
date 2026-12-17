@@ -2803,11 +2803,6 @@
         "internal/setup/doctor.go"
       ]
     },
-    "%s has no PostgreSQL store yet; the Mjolnir daemon makes one when it starts": {
-      "in": [
-        "internal/cli/database.go"
-      ]
-    },
     "%s has no default subnet; trying the next placement": {
       "in": [
         "internal/controller/ec2_create.go"
@@ -9990,6 +9985,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "It holds no sessions yet. The Mjolnir daemon prepares it when it starts.": {
+      "in": [
+        "internal/store/store_move.go"
+      ]
+    },
     "Item %d": {
       "in": [
         "internal/client/settings_page.go"
@@ -12770,6 +12770,11 @@
     "Possible values:": {
       "in": [
         "internal/cli/clapstyle.go"
+      ]
+    },
+    "PostgreSQL %s; schema %s": {
+      "in": [
+        "internal/store/store_move.go"
       ]
     },
     "PostgreSQL %s; schema %s; store revision %d; %s": {
@@ -17569,7 +17574,7 @@
     },
     "The Mjolnir daemon converts the sessions of an earlier release to PostgreSQL when it starts next.": {
       "in": [
-        "internal/setup/doctor.go"
+        "internal/store/store_move.go"
       ]
     },
     "The Mjolnir daemon is being replaced by an upgrade; following the new daemon.": {
@@ -17615,7 +17620,7 @@
     },
     "The Mjolnir daemon sets up a private PostgreSQL server when it first starts.": {
       "in": [
-        "internal/setup/doctor.go"
+        "internal/store/store_move.go"
       ]
     },
     "The Mjolnir daemon still owns its store and did not acknowledge the stop. Run `mj daemon stop --force` to stop it: %w": {
@@ -17633,9 +17638,24 @@
         "internal/controller/controller_move_session.go"
       ]
     },
+    "The PostgreSQL role %s may not prepare the database %s for Mjolnir's sessions. Have an administrator run this in that database: %s": {
+      "in": [
+        "internal/store/postgres_migrate.go"
+      ]
+    },
+    "The PostgreSQL schema %s already holds %s, which is not part of a Mjolnir store. Choose an empty schema or database.": {
+      "in": [
+        "internal/store/postgres_migrate.go"
+      ]
+    },
     "The PostgreSQL schema to use there, when an administrator set one aside": {
       "in": [
         "internal/cli/database.go"
+      ]
+    },
+    "The PostgreSQL server does not offer the extension pg_trgm, which Mjolnir's sessions need. Install the server's contrib package.": {
+      "in": [
+        "internal/store/postgres_migrate.go"
       ]
     },
     "The `container` command is not installed: %s": {

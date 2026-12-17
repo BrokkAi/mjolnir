@@ -27,7 +27,7 @@ All of this is on the remote branch `ci/postgresql-store`, not on master (see th
 - [x] (2026-12-17) Milestone 5: the importer (`import_sqlite.go`, `go/internal/store/sqliteimport`), run by the daemon's first start, with progress, verification and a fence in the old file.
 - [ ] Milestone 5, left: one more run over a large corpus of old stores before landing.
 - [x] (2026-12-17) Milestone 6: the private server (`go/internal/pglocal`), its pinned programs (`go/internal/harnessinstall/postgres_runtime.go`), its upgrade to another major version, `mj database status` and `mj database move`.
-- [ ] Milestone 6, left: naming an existing server in `mj setup`, and its checks in `mj doctor`.
+- [x] (2026-12-17) Milestone 6, an existing server: `mj database move URL` names one, also before the first start; a role that may not create what the store needs gets the exact SQL for an administrator (`AdministratorNeeded`), and `mj doctor` and `mj database status` make the same check.
 - [x] (2026-12-17) `mj migrate` takes the store along as one copy (`store_migrate.go`), into a private server on the destination.
 - [ ] Milestone 7: what still says `mj.sqlite3` or SQLite (docs in four languages, the `mj` skill, `.agents/docs/schema-migrations.md`, `.agents/docs/migrate-hel-to-morannon.md`), PostgreSQL in the macOS lane, release packaging and licence notices for the PostgreSQL programs, `containers/Containerfile.daemon`, the reliability smoke, and a note on pinning PostgreSQL in `AGENTS.md`.
 - [ ] Milestone 8: merge master (and carry every SQLite revision above 213 into the importer's ladder and the PostgreSQL schema), final validation, and landing on master.
@@ -143,6 +143,10 @@ All of this is on the remote branch `ci/postgresql-store`, not on master (see th
 - Decision: Deployment configuration stores non-secret settings in `config.toml` and database credentials in a secret reference, `MJ_DATABASE_URL`, or `MJ_DATABASE_URL_FILE`. Logs and errors must redact DSNs/passwords.
   Rationale: Avoid writing database passwords into plaintext config and keep deployment/secret injection comparable to existing tokens.
   Date/Author: 2026-12-16, planning session.
+
+- Decision: The first run asks nothing about PostgreSQL, and `mj database move` is the only way to name an existing server besides editing the configuration.
+  Rationale: The private server needs no answer from anybody, and a second flow in the first-run screens would do what the command does already, including before there is a store. Discovery of local servers was left out: a server that happens to run is no sign that Mjolnir should use it.
+  Date/Author: 2026-12-17, implementing session.
 
 ## Outcomes & Retrospective
 

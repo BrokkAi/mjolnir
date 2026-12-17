@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 //go:embed data/postgres/0001_schema.sql
@@ -54,24 +55,25 @@ type ForeignPostgresSchema struct {
 	Object string
 }
 
-func (e ForeignPostgresSchema) Error() string {
-	return fmt.Sprintf("the PostgreSQL schema %q already holds %q, which is not part of a Mjolnir store; "+
-		"choose an empty schema or database", e.Schema, e.Object)
+func (e ForeignPostgresSchema) Error() string { return e.Words().English() }
+
+// Words is the refusal for a person, in any language.
+func (e ForeignPostgresSchema) Words() l10n.Message {
+	return l10n.Msg("The PostgreSQL schema %s already holds %s, which is not part of a Mjolnir store. "+
+		"Choose an empty schema or database.", e.Schema, e.Object)
 }
 
-// MissingPostgresExtension is an extension the store needs and this role may
-// not install.
-type MissingPostgresExtension struct {
-	Extension string
-	cause     error
-}
+// AdministratorNeeded is something the store needs on its server and the role
+// it connects as may not do. Statements do it, for someone who may.
+type AdministratorNeeded struct{ Role, Database, Statements string }
 
-func (e MissingPostgresExtension) Error() string {
-	return fmt.Sprintf("Mjolnir's database needs the PostgreSQL extension %s; "+
-		"have an administrator run: CREATE EXTENSION %s;", e.Extension, e.Extension)
-}
+func (e AdministratorNeeded) Error() string { return e.Words().English() }
 
-func (e MissingPostgresExtension) Unwrap() error { return e.cause }
+// Words is the refusal for a person, in any language.
+func (e AdministratorNeeded) Words() l10n.Message {
+	return l10n.Msg("The PostgreSQL role %s may not prepare the database %s for Mjolnir's sessions. "+
+		"Have an administrator run this in that database: %s", e.Role, e.Database, e.Statements)
+}
 
 // StoreIdentity is what a new store records about itself. An existing store
 // keeps what it has.
@@ -227,22 +229,29 @@ func (d *Database) readRevision(ctx context.Context, from postgresRow) (schemaSt
 	return state, true, nil
 }
 
-// prepareEmptySchema creates the schema unless it exists, refuses one that
-// holds anything, and makes sure of the extension the store needs.
-func (d *Database) prepareEmptySchema(ctx context.Context, connection *sql.Conn) error {
-	var exists bool
-	if err := connection.QueryRowContext(ctx,
-		"SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1)", d.schema).Scan(&exists); err != nil {
-		return fmt.Errorf("look for the PostgreSQL schema %q: %w", d.schema, err)
-	}
-	// An administrator may have made the schema for a role that cannot.
-	if !exists {
-		if _, err := connection.ExecContext(ctx, "CREATE SCHEMA "+pgx.Identifier{d.schema}.Sanitize()); err != nil {
-			return fmt.Errorf("create the PostgreSQL schema %q: %w", d.schema, err)
-		}
+// schemaNeeds is what has to be made before the store's first migration.
+type schemaNeeds struct{ schema, trigrams bool }
+
+// whatSchemaNeeds looks at a database without a store, and refuses it when
+// the store cannot be made there. It changes nothing.
+func (d *Database) whatSchemaNeeds(ctx context.Context, from postgresRow) (schemaNeeds, error) {
+	var role, name string
+	var exists, mayCreateSchema, maySchema, trigrams, trigramsOffered, mayTrigrams bool
+	if err := from.QueryRowContext(ctx, `
+		SELECT current_user, current_database(), n.oid IS NOT NULL,
+			has_database_privilege(current_database(), 'CREATE'),
+			coalesce(has_schema_privilege(n.oid, 'CREATE') AND has_schema_privilege(n.oid, 'USAGE'), false),
+			EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'pg_trgm'),
+			EXISTS (SELECT 1 FROM pg_catalog.pg_available_extensions WHERE name = 'pg_trgm'),
+			(SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user)
+				OR has_database_privilege(current_database(), 'CREATE') AND EXISTS (
+					SELECT 1 FROM pg_catalog.pg_available_extension_versions WHERE name = 'pg_trgm' AND trusted)
+		FROM (SELECT 1) AS one LEFT JOIN pg_catalog.pg_namespace n ON n.nspname = $1`, d.schema).Scan(
+		&role, &name, &exists, &mayCreateSchema, &maySchema, &trigrams, &trigramsOffered, &mayTrigrams); err != nil {
+		return schemaNeeds{}, fmt.Errorf("look for the PostgreSQL schema %q: %w", d.schema, err)
 	}
 	var object string
-	err := connection.QueryRowContext(ctx, `
+	err := from.QueryRowContext(ctx, `
 		SELECT name FROM (
 			SELECT c.relname::text AS name, c.relnamespace AS namespace FROM pg_catalog.pg_class c
 			UNION ALL SELECT p.proname::text, p.pronamespace FROM pg_catalog.pg_proc p
@@ -251,25 +260,52 @@ func (d *Database) prepareEmptySchema(ctx context.Context, connection *sql.Conn)
 		WHERE n.nspname = $1 ORDER BY name LIMIT 1`, d.schema).Scan(&object)
 	switch {
 	case err == nil:
-		return ForeignPostgresSchema{Schema: d.schema, Object: object}
+		return schemaNeeds{}, ForeignPostgresSchema{Schema: d.schema, Object: object}
 	case !errors.Is(err, sql.ErrNoRows):
-		return fmt.Errorf("check that the PostgreSQL schema %q is empty: %w", d.schema, err)
+		return schemaNeeds{}, fmt.Errorf("check that the PostgreSQL schema %q is empty: %w", d.schema, err)
+	case !trigrams && !trigramsOffered:
+		return schemaNeeds{}, l10n.Errorf("The PostgreSQL server does not offer the extension pg_trgm, which Mjolnir's sessions need. " +
+			"Install the server's contrib package.")
 	}
-	// The extension goes where the database's own extensions go, not into the
-	// store's schema: another store in this database shares it.
-	if _, err := d.trigramSchema(ctx, connection); !errors.Is(err, sql.ErrNoRows) {
+	// Someone who may do it does all of it at once. An administrator may also
+	// have made the schema beforehand, for a role that cannot.
+	var statements []string
+	schema, owner := pgx.Identifier{d.schema}.Sanitize(), pgx.Identifier{role}.Sanitize()
+	if !exists && !mayCreateSchema {
+		statements = append(statements, "CREATE SCHEMA "+schema+" AUTHORIZATION "+owner+";")
+	} else if exists && !maySchema {
+		statements = append(statements, "GRANT ALL ON SCHEMA "+schema+" TO "+owner+";")
+	}
+	if !trigrams && !mayTrigrams {
+		statements = append(statements, "CREATE EXTENSION pg_trgm SCHEMA public;")
+	}
+	if len(statements) > 0 {
+		return schemaNeeds{}, AdministratorNeeded{Role: role, Database: name, Statements: strings.Join(statements, " ")}
+	}
+	return schemaNeeds{schema: !exists, trigrams: !trigrams}, nil
+}
+
+// prepareEmptySchema makes the schema and the extension the store needs,
+// unless they are there.
+func (d *Database) prepareEmptySchema(ctx context.Context, connection *sql.Conn) error {
+	needs, err := d.whatSchemaNeeds(ctx, connection)
+	if err != nil {
 		return err
 	}
-	_, err = connection.ExecContext(ctx, "CREATE EXTENSION pg_trgm SCHEMA public")
-	switch {
-	case err == nil, postgresErrorIs(err, "42710", "23505"):
-		// Duplicate object or key: a store in another schema just added it.
-		return nil
-	case postgresErrorIs(err, "42501", "0A000", "58P01"):
-		// Insufficient privilege, or not available on this server.
-		return MissingPostgresExtension{Extension: "pg_trgm", cause: err}
+	if needs.schema {
+		if _, err := connection.ExecContext(ctx, "CREATE SCHEMA "+pgx.Identifier{d.schema}.Sanitize()); err != nil {
+			return fmt.Errorf("create the PostgreSQL schema %q: %w", d.schema, err)
+		}
 	}
-	return fmt.Errorf("install the PostgreSQL extension pg_trgm: %w", err)
+	if needs.trigrams {
+		// The extension goes where the database's own extensions go, not into
+		// the store's schema: another store in this database shares it, and
+		// may just have added it (duplicate object or key).
+		if _, err := connection.ExecContext(ctx, "CREATE EXTENSION pg_trgm SCHEMA public"); err != nil && !postgresErrorIs(err, "42710", "23505") {
+			return fmt.Errorf("install the PostgreSQL extension pg_trgm: %w", err)
+		}
+	}
+	return nil
 }
 
 // trigramSchema is the schema pg_trgm is installed in, or sql.ErrNoRows.

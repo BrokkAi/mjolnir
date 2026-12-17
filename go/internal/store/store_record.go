@@ -141,6 +141,14 @@ func (d *Database) storedIdentity(ctx context.Context) (identity core.InstanceId
 	return identity, importing, nil
 }
 
+// refuseOther refuses a database whose store, if any, is not directory's.
+func (r *storeRecord) refuseOther(directory string, found core.InstanceIdentity) error {
+	if r == nil || r.StoreID == found {
+		return nil
+	}
+	return WrongStore{DataDir: directory, Wanted: r.StoreID, Found: found}
+}
+
 // establish makes the database the store of directory: it creates or migrates
 // the store there, and checks first that it is this directory's. A directory
 // that has none takes over the one it finds, as a replacement computer or
@@ -182,9 +190,10 @@ func (d *Database) establish(ctx context.Context, directory string, progress fun
 		if err := core.AdoptInstanceIdentityAt(directory, found); err != nil {
 			return "", err
 		}
-	case record.StoreID != found:
-		return "", WrongStore{DataDir: directory, Wanted: record.StoreID, Found: found}
 	default:
+		if err := record.refuseOther(directory, found); err != nil {
+			return "", err
+		}
 		identity = found
 	}
 	if err := d.Migrate(ctx, StoreIdentity{StoreID: identity, Instance: instance}); err != nil {

@@ -90,11 +90,6 @@ func runDatabaseCommand(ctx context.Context, args databaseArgs) error {
 }
 
 func databaseStatus(ctx context.Context, command databaseCommandStatus) error {
-	if presence, err := store.PresenceHere(); err != nil {
-		return err
-	} else if presence != store.PresenceReady {
-		return l10n.Errorf("%s has no PostgreSQL store yet; the Mjolnir daemon makes one when it starts", core.CurrentDataLayout().Root())
-	}
 	status, err := store.ReadDatabaseStatus(ctx)
 	if err != nil {
 		return err

@@ -53,12 +53,17 @@ type Move struct {
 
 // CheckMoveTarget makes sure that the server of target answers and can hold a
 // store. It changes nothing.
-func CheckMoveTarget(ctx context.Context, target MoveTarget) error {
-	database, err := OpenDatabase(ctx, PostgresConfig{URL: target.URL, Schema: cmp.Or(target.Schema, privateSchema())})
+func CheckMoveTarget(ctx context.Context, target MoveTarget) (err error) {
+	database, err := OpenDatabase(ctx, PostgresConfig{URL: target.URL, Schema: cmp.Or(target.Schema, schemaAt(locationKey(DatabasePath())))})
 	if err != nil {
 		return err
 	}
-	return database.Close()
+	defer func() { err = errors.Join(err, database.Close()) }()
+	if _, found, err := database.readRevision(ctx, database.pool); err != nil || found {
+		return err
+	}
+	_, err = database.whatSchemaNeeds(ctx, database.pool)
+	return err
 }
 
 // NeedsPassword reports whether a server refused to connect without a
@@ -315,6 +320,9 @@ func (d *Database) address() string {
 
 // DatabaseStatus is what `mj database status` reports of the store.
 type DatabaseStatus struct {
+	// Presence is what the data directory has. Without PresenceReady there
+	// may be no server to say anything about, and then Version is empty.
+	Presence Presence
 	// Address names the database without a password, and Setting what chose
 	// it: a variable, "[database]", or nothing for the private server.
 	Address, Setting string
@@ -343,13 +351,20 @@ func ReadDatabaseStatus(ctx context.Context) (DatabaseStatus, error) {
 	if err != nil {
 		return DatabaseStatus{}, err
 	}
-	database, err := databaseAtReporting(ctx, location, false, nil)
+	presence, err := PresenceHere()
 	if err != nil {
 		return DatabaseStatus{}, err
 	}
-	status := DatabaseStatus{
-		Address: database.address(), Setting: chosen.setting, Private: database.private != nil, Schema: database.schema,
+	status := DatabaseStatus{Presence: presence, Setting: chosen.setting, Private: chosen.url == ""}
+	if status.Private && presence != PresenceReady {
+		// Looking would set the server up.
+		return status, nil
 	}
+	database, err := databaseAtReporting(ctx, location, false, nil)
+	if err != nil {
+		return status, err
+	}
+	status.Address, status.Schema = database.address(), database.schema
 	if err := database.pool.QueryRowContext(ctx, "SHOW server_version").Scan(&status.Version); err != nil {
 		return status, fmt.Errorf("ask the PostgreSQL server for its version: %w", err)
 	}
@@ -357,14 +372,24 @@ func ReadDatabaseStatus(ctx context.Context) (DatabaseStatus, error) {
 		FROM pg_stat_database`).Scan(&status.MaxConnections, &status.Connections); err != nil {
 		return status, fmt.Errorf("ask the PostgreSQL server for its connections: %w", err)
 	}
+	record, err := readStoreRecord(dataDirFrom(location))
+	if err != nil {
+		return status, err
+	}
+	if status.StoreID, _, err = database.storedIdentity(ctx); err != nil {
+		return status, err
+	}
+	if err := record.refuseOther(dataDirFrom(location), status.StoreID); err != nil {
+		return status, err
+	}
 	state, found, err := database.readRevision(ctx, database.pool)
+	if err == nil && !found {
+		_, err = database.whatSchemaNeeds(ctx, database.pool)
+	}
 	if err != nil || !found {
 		return status, err
 	}
 	status.Revision = state.revision
-	if status.StoreID, _, err = database.storedIdentity(ctx); err != nil {
-		return status, err
-	}
 	if status.Bytes, err = database.bytes(ctx); err != nil {
 		return status, err
 	}
@@ -382,15 +407,25 @@ func ReadDatabaseStatus(ctx context.Context) (DatabaseStatus, error) {
 // Lines is the status for a person.
 func (s DatabaseStatus) Lines() []string {
 	var lines []string
+	if s.Presence == PresenceOld {
+		lines = append(lines, l10n.T("The Mjolnir daemon converts the sessions of an earlier release to PostgreSQL when it starts next."))
+	}
+	if s.Private && s.Version == "" {
+		return append(lines, l10n.T("The Mjolnir daemon sets up a private PostgreSQL server when it first starts."))
+	}
 	if s.Private {
 		lines = append(lines, l10n.F("Mjolnir's own PostgreSQL server in %s", s.Address))
 	} else {
 		lines = append(lines, l10n.F("PostgreSQL database %s, set by %s", s.Address, s.Setting))
 	}
+	connections := l10n.F("%d of the server's %d connections are open", s.Connections, s.MaxConnections)
+	if s.Revision == 0 {
+		return append(lines, l10n.F("PostgreSQL %s; schema %s", s.Version, s.Schema), connections,
+			l10n.T("It holds no sessions yet. The Mjolnir daemon prepares it when it starts."))
+	}
 	lines = append(lines,
 		l10n.F("PostgreSQL %s; schema %s; store revision %d; %s",
-			s.Version, s.Schema, s.Revision, core.FormatBytes(uint64(s.Bytes))),
-		l10n.F("%d of the server's %d connections are open", s.Connections, s.MaxConnections))
+			s.Version, s.Schema, s.Revision, core.FormatBytes(uint64(s.Bytes))), connections)
 	if s.Leader == "" {
 		lines = append(lines, l10n.T("No daemon is using it."))
 	} else {
@@ -400,13 +435,6 @@ func (s DatabaseStatus) Lines() []string {
 		lines = append(lines, l10n.F("The store is fenced. %s", s.Fence.Refusal(core.CurrentDataLayout().Root()).Error()))
 	}
 	return lines
-}
-
-// UsesPrivateServer is whether nobody named a PostgreSQL server for this
-// process, so that Mjolnir runs one of its own. It connects to nothing.
-func UsesPrivateServer() (bool, error) {
-	chosen, err := serverFor(dataDirFrom(DatabasePath()))
-	return err == nil && chosen.url == "", err
 }
 
 // bytes is how much the store takes on the server.

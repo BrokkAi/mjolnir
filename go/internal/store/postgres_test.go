@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -154,6 +155,53 @@ func TestMigrateRefusesSchemaHoldingSomethingElse(t *testing.T) {
 	}
 	if got := queryStrings(t, raw, "SELECT tablename::text FROM pg_tables WHERE schemaname = $1", config.Schema); !slices.Equal(got, []string{"payroll"}) {
 		t.Errorf("tables = %q, want only the one that was there", got)
+	}
+}
+
+// On a server somebody else runs, the role Mjolnir gets often may not create
+// anything. What Mjolnir then asks an administrator to run has to be enough.
+func TestWhatAnAdministratorIsAskedToRunIsEnough(t *testing.T) {
+	for name, beforehand := range map[string]string{
+		"no schema":                       "",
+		"a schema the role may not write": "CREATE SCHEMA %s",
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := storetest.Config(t)
+			administrator := rawStore(t, config)
+			role := config.Schema + "_role"
+			if _, err := administrator.Exec("CREATE ROLE " + role + " NOLOGIN"); err != nil {
+				t.Skipf("the test database's role may not create roles: %v", err)
+			}
+			t.Cleanup(func() {
+				mustExec(t, administrator, "DROP OWNED BY "+role+" CASCADE")
+				mustExec(t, administrator, "DROP ROLE "+role)
+			})
+			mustExec(t, administrator, "GRANT "+role+" TO CURRENT_USER")
+			if beforehand != "" {
+				mustExec(t, administrator, fmt.Sprintf(beforehand, config.Schema))
+			}
+			address, err := url.Parse(config.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			query := address.Query()
+			query.Set("role", role)
+			address.RawQuery = query.Encode()
+			target := store.MoveTarget{URL: address.String(), Schema: config.Schema}
+
+			var needed store.AdministratorNeeded
+			if err := store.CheckMoveTarget(context.Background(), target); !errors.As(err, &needed) || needed.Role != role {
+				t.Fatalf("CheckMoveTarget = %v, want AdministratorNeeded", err)
+			}
+			mustExec(t, administrator, needed.Statements)
+			if err := store.CheckMoveTarget(context.Background(), target); err != nil {
+				t.Fatalf("after %s: %v", needed.Statements, err)
+			}
+			limited := storetest.Connect(t, store.PostgresConfig{URL: target.URL, Schema: config.Schema})
+			if err := limited.Migrate(context.Background(), store.StoreIdentity{StoreID: "test-store"}); err != nil {
+				t.Fatalf("after %s: %v", needed.Statements, err)
+			}
+		})
 	}
 }
 

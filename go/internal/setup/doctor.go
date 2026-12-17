@@ -447,27 +447,10 @@ func databaseCheck(config configStatus) (DoctorCheck, bool) {
 			return DoctorCheck{}, false
 		}
 	}
-	failed := func(err error) (DoctorCheck, bool) {
-		return DoctorCheckFixable(id, title, alternate(err),
-			l10n.T("Start the PostgreSQL server, or correct [database] in config.toml. `mj database status` checks it again.")), true
-	}
-	presence, err := store.PresenceHere()
-	if err != nil {
-		return failed(err)
-	}
-	if presence == store.PresenceOld {
-		return doctorCheckReady(id, title, l10n.T("The Mjolnir daemon converts the sessions of an earlier release to PostgreSQL when it starts next.")), true
-	}
-	private, err := store.UsesPrivateServer()
-	if err != nil {
-		return failed(err)
-	}
-	if presence == store.PresenceNone && private {
-		return doctorCheckReady(id, title, l10n.T("The Mjolnir daemon sets up a private PostgreSQL server when it first starts.")), true
-	}
 	status, err := store.ReadDatabaseStatus(context.Background())
 	if err != nil {
-		return failed(err)
+		return DoctorCheckFixable(id, title, alternate(err),
+			l10n.T("Start the PostgreSQL server, or correct [database] in config.toml. `mj database status` checks it again.")), true
 	}
 	return doctorCheckReady(id, title, strings.Join(status.Lines(), "; ")), true
 }
