@@ -35,9 +35,9 @@ ends it, so a turn that goes quiet while the agent waits for you stays
 recovery does not run. See
 [Configuration](/configuration/#hosted-jev-service-jev).
 
-With `[jev] provider` set to `"systemone"` or `"openai"`, the same requests go
-to the endpoint you configured and nothing goes to the hosted proxy; see
-[Your own provider](/configuration/#your-own-provider).
+With `[jev] provider` set to `"systemone"` or `"openai"` (experimental), the
+same requests go to the endpoint you configured and nothing goes to the hosted
+proxy; see [Your own provider](/configuration/#your-own-provider).
 
 The proxy source is in `services/jev-proxy/`. It does not write request bodies
 to logs, and it limits requests per client IP address. Mjolnir keeps a local
