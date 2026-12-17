@@ -1,7 +1,7 @@
 ---
 title: Mjolnir comparado ao Amp
 description: Seis motivos para escolher o Mjolnir em vez do Amp — você é dono do loop do agente e do registro dele, executa os harness nativos em vez de uma reimplementação, reúne todas as suas assinaturas, move sessões entre quaisquer hosts, tem isolamento em contêiner por padrão e a revisão é imposta antes do push.
-sourceHash: "8e73d42f6750"
+sourceHash: "a9b7354e2203"
 ---
 
 O Amp é um agente de código hospedado. Os servidores do Amp executam o loop do
@@ -68,7 +68,7 @@ O Mjolnir é gratuito e de código aberto sob a GPL-3.0.
 O Amp é um único agente com um seletor de modelos.
 
 O Mjolnir executa Claude Code, Codex, Antigravity, Kimi Code, Grok Build, Muse Code,
-OpenCode e DSH como eles são, portanto os seus agentes recebem as ferramentas que
+OpenCode, DSH e MiniMax Code como eles são, portanto os seus agentes recebem as ferramentas que
 foram treinados para usar com mais eficácia. Depois, ele preenche as lacunas entre
 eles: [memória de projeto](/pt-br/workspaces-bundles/) compartilhada entre todos os
 harness, o guardião do Mjolnir revisando as solicitações de permissão em hosts bare
@@ -77,11 +77,12 @@ worker.
 
 Como o Mjolnir trabalha com sessões nativas, o seu histórico vai com você:
 
-- **Histórico de sessões entre ferramentas:** pesquise sessões anteriores dos oito
-  harness, incluindo sessões que você executou fora do Mjolnir. Os agentes também
-  pesquisam nele, pelo servidor MCP `mj-memory` ([Sessões](/pt-br/sessions/#histórico-de-sessões)).
+- **Histórico de sessões entre ferramentas:** pesquise sessões anteriores dos nove
+  harness, e sessões que você executou fora do Mjolnir em todos os harness exceto o
+  MiniMax Code. Os agentes também pesquisam nele, pelo servidor MCP `mj-memory`
+  ([Sessões](/pt-br/sessions/#histórico-de-sessões)).
 - **Importação:** `mj import` transforma uma sessão que você iniciou diretamente em
-  qualquer um dos oito harness em uma sessão do Mjolnir que você pode retomar em
+  qualquer harness exceto o MiniMax Code em uma sessão do Mjolnir que você pode retomar em
   qualquer destino ([Importação](/pt-br/sessions/#importar-uma-sessão-nativa-de-harness)).
 
 ### 3. Você paga por mais de uma assinatura
@@ -191,7 +192,7 @@ O Mjolnir incorpora a revisão ao loop do agente ([Revisão de código](/pt-br/t
 | **Colaboração em equipe** | Threads compartilhadas, documentos, chat, chamadas, SSO, SCIM, logs de auditoria | Nenhuma; feito para um engenheiro que executa muitos agentes |
 | **Onde o agente é executado** | Nos servidores do Amp, para todas as threads; as ferramentas são executadas localmente, em um runner ou em um orb | Harness nativo no seu host ou contêiner; controlador em uma máquina que você executa |
 | **Código-fonte** | Código fechado | GPL-3.0 |
-| **Harness** | O agente do Amp com um seletor de modelos | Oito harness nativos com as próprias ferramentas e configurações, além de memória e ferramentas compartilhadas |
+| **Harness** | O agente do Amp com um seletor de modelos | Nove harness nativos com as próprias ferramentas e configurações, além de memória e ferramentas compartilhadas |
 | **Histórico** | Threads do Amp | Histórico de sessões entre harness, incluindo sessões nativas executadas fora do Mjolnir; `mj import` |
 | **Várias assinaturas** | Ordem de roteamento fixa; muda para outra assinatura do mesmo plano no limite | Roteamento que considera a cota, mudança automática em paradas por cota, papéis de subagente roteados pela cota |
 | **Mover trabalho** | Threads de orbs entre provedores de orbs; mantém as alterações do Git e uma pasta de backup | Qualquer sessão entre quaisquer hosts conectados; a troca de perfil ou de harness no lugar mantém os caches; os turnos sobrevivem a reinicializações do daemon |

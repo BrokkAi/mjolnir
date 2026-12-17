@@ -1,6 +1,6 @@
 ---
 title: Profiles and harnesses
-description: Configure Codex (including Amazon Bedrock and custom model providers), Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, and Antigravity accounts, credentials, skills, runtimes, and quota reporting.
+description: Configure Codex (including Amazon Bedrock and custom model providers), Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, Antigravity, and MiniMax Code accounts, credentials, skills, runtimes, and quota reporting.
 ---
 
 A profile connects Mjolnir to one installed coding-agent harness and one account.
@@ -169,6 +169,7 @@ the model mix and quota charging stay comparable.
 | OpenCode | `open-code` | `XDG_CONFIG_HOME` (parent of home) | `~/.config/opencode` | a login in `opencode.db`, or a provider key in the environment | yes (Mjolnir guardian) |
 | DSH | `dsh` | `DSH_ACP_DATA_DIR` | `~/.dsh` | `DEEPSEEK_API_KEY` saved in DSH, or in the environment | yes (Mjolnir guardian) |
 | Antigravity | `antigravity` | `MJ_ANTIGRAVITY_HOME` | `~/.gemini` | `antigravity-cli/antigravity-oauth-token` | yes (Antigravity guardian) |
+| MiniMax Code | `mcode` | `MINIMAX_DATA_DIR` | `~/.minimax` | `MINIMAX_API_KEY` in the profile environment | yes (Mjolnir guardian) |
 
 `muse` and `muse-native` both drive the same
 Muse Code installation, through the external `@brokkai/muse-acp` bridge and
@@ -958,6 +959,7 @@ that harness as an ACP agent. It reads the methods the bridge advertises:
 | Muse Code | Runs the ACP `terminal` method `muse-acp login` |
 | OpenCode | Runs the pinned `opencode auth login --standalone` |
 | DSH | none; `mj login` refuses the profile, which authenticates with `DEEPSEEK_API_KEY` |
+| MiniMax Code | none; `mj login` refuses the profile, which authenticates with `MINIMAX_API_KEY` |
 
 Use `--method <id>` when a bridge advertises several methods. Use `--cli` to
 skip ACP and run the harness command found on `PATH`, which is the behavior of
@@ -1036,6 +1038,7 @@ from the profile home:
 | OpenCode | `opencode.json`, `opencode.jsonc`, `AGENTS.md`, `skills/`, and the logins from `opencode.db`, as `.data/opencode/mjolnir-credentials.json` |
 | Antigravity | `antigravity-cli/antigravity-oauth-token`, `AGENTS.md`, `skills/` |
 | DSH | `AGENTS.md`, `skills/` (staged, but DSH does not read skills) |
+| MiniMax Code | `AGENTS.md`, `skills/`, and a generated `config.yaml` that reads `MINIMAX_API_KEY` |
 
 Staging follows symbolic links: a linked file or directory is copied with the
 contents of its target, even when the target is outside the harness home. A link
@@ -1375,6 +1378,7 @@ while the pane has focus. **Refresh** runs the same refresh as
 | Muse Code | Native subscription usage windows and reset times, when reported. The daemon refreshes the Muse login itself, so the reading does not depend on Muse having run. |
 | OpenCode | No published quota endpoint; the profile shows an unavailable reading. |
 | DSH | No quota endpoint; DeepSeek bills by usage, so the profile shows `API`. |
+| MiniMax Code | M Plan usage windows, read with the profile's `MINIMAX_API_KEY`. |
 
 `mj quota` prints the same readings in the shell (`--refresh` probes again; `--json` for scripts). When a session stops because its profile ran out, Mjolnir works out the reset time and resumes the session then, unless Jev is off ([Sessions](/sessions/)). You can also move the session to another profile with quota left.
 
