@@ -117,7 +117,7 @@ func applyWorkerPollUpdate(dashboard *tui.DashboardState, update daemonfeed.Work
 			update.SessionID[:min(len(update.SessionID), 8)],
 			failure.Message,
 		))
-	case failure == nil:
+	case failure == nil && update.View.Connected:
 		dashboard.ReportSessionReachable(update.SessionID)
 	}
 	if update.View.Snapshot == nil {

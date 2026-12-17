@@ -401,8 +401,9 @@ func sessionUnreachable(record *core.SessionRecord, view *wiretypes.RuntimeSessi
 		record.State == core.SessionStateCheckpointing || record.State == core.SessionStateParked {
 		return false
 	}
-	return record.State == core.SessionStateDisconnected || view == nil || !view.Connected ||
-		(view.Error != nil && view.Error.Kind == wiretypes.ViewErrorKindUnreachable)
+	// Adoption and provisioning both save Disconnected before the first
+	// handshake. Only the relay view can establish a connection failure.
+	return view != nil && client.RelayConnectivityOf(view.Connected, view.Operational != nil, view.Error) == client.RelayUnreachable
 }
 
 func ownDashboardIdle(runtimeArg *wiretypes.RuntimeProjection, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind, nowMs int64) core.DashboardIdleResult {

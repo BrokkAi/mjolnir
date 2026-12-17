@@ -34,6 +34,7 @@ type AttentionLevel int
 
 const (
 	AttentionLevelInactive AttentionLevel = iota
+	AttentionLevelUnknown
 	AttentionLevelIdle
 	AttentionLevelWorking
 	AttentionLevelUnread
@@ -162,11 +163,10 @@ func presentationAttention(dashboard *DashboardState, sessionID string) Attentio
 // A failure acknowledgement in flight cannot suppress another kind of
 // attention that the daemon has since published for the same session.
 func servedPresentationAttention(dashboard *DashboardState, sessionID string) AttentionLevel {
-	served, ok := dashboard.servedAttention.Get().Get(sessionID)
-	if !ok {
-		served = core.SessionAttentionUnknown
-	}
+	served, _ := dashboard.servedAttention.Get().Get(sessionID)
 	switch served {
+	case core.SessionAttentionUnknown:
+		return AttentionLevelUnknown
 	case core.SessionAttentionNeedsInput:
 		return AttentionLevelWaiting
 	case core.SessionAttentionImportant:

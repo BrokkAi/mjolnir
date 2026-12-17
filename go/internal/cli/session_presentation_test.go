@@ -175,6 +175,10 @@ func TestActivityProjectionCapturesCurrentStepAndConnectivity(t *testing.T) {
 	verdicts := core.NewSnapshotMap[string, wiretypes.SessionVerdict]()
 	verdicts.Insert("session-1", wiretypes.SessionVerdict{LiveDashboard: true, NeedsPerson: true})
 	dashboard.SetSessionVerdicts(verdicts)
+	applySessionActivity(dashboard, "session-1", &client.ManagedSessionView{Attention: core.SessionAttentionUnknown})
+	if text, _ := presentationDashboardText(dashboard); !strings.Contains(text, "Connecting") || strings.Contains(text, "Unreachable") {
+		t.Fatalf("awaiting first relay report: %s", text)
+	}
 	started := int64(1_700_000_000_000)
 	view := presentationManagedView(presentationOperational(core.RelayExecutionStateRunning, &started), false)
 

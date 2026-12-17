@@ -601,6 +601,11 @@ func TestAnOffScreenChatFollowsTheSessionView(t *testing.T) {
 func TestATransientErrorBeforeTheFirstSnapshotKeepsTheLoadingRow(t *testing.T) {
 	chat := activeTestSnapshotChat()
 	chat.setTranscriptLoading(true)
+	chat.SetHeaderSummary("host", "profile", "session")
+	applySessionView(chat, client.ManagedSessionView{}, nil)
+	if title := transcriptTitle(chat, 0).String(); !strings.Contains(title, "Connecting") {
+		t.Fatalf("initial title = %q", title)
+	}
 	view := client.ManagedSessionView{
 		Snapshot:             nil,
 		Connected:            false,
@@ -610,6 +615,9 @@ func TestATransientErrorBeforeTheFirstSnapshotKeepsTheLoadingRow(t *testing.T) {
 
 	if !applySessionView(chat, view, nil) {
 		t.Fatal("the view keeps the feed open")
+	}
+	if title := transcriptTitle(chat, 0).String(); !strings.Contains(title, "Unreachable") {
+		t.Fatalf("title after connection failure = %q", title)
 	}
 	if !chat.transcriptLoading {
 		t.Fatal("a transient error keeps the loading row")
@@ -1214,10 +1222,10 @@ func TestASameSessionContextRefreshUpdatesTheVisibleHeaderWithoutLosingChatState
 	rendered := activeBufferText(activeDraw(100, 24, func(frame *Frame) {
 		renderFullFrame(frame, chat.ChatState, false)
 	}))
-	if !strings.Contains(rendered, "podman  Idle  claude-2  Renamed session") {
+	if !strings.Contains(rendered, "podman  Connecting  claude-2  Renamed session") {
 		t.Fatalf("the refreshed target/profile must be visible in the conversation header: %q", rendered)
 	}
-	if strings.Contains(rendered, "localhost  Idle  codex-1") {
+	if strings.Contains(rendered, "localhost  Connecting  codex-1") {
 		t.Fatal(rendered)
 	}
 	if strings.Contains(rendered, "Original session title") {
@@ -2990,7 +2998,7 @@ func TestGoldenActiveChatRender(t *testing.T) {
 	chat = activeTestSnapshotChat()
 	chat.phase = core.WorkerPhaseRunning
 	chat.setPromptInFlight(true)
-	chat.activityReachable = false
+	chat.activityConnection = client.RelayUnreachable
 	chat.setConfigOptions(modelAndEffort)
 	appendActiveGoldenState(&output, "live model and effort during an in-flight prompt", activeGoldenBuffer(chat, 100, 24), nil)
 
@@ -3004,7 +3012,7 @@ func TestGoldenActiveChatRender(t *testing.T) {
 
 	interrupt := activeTestSnapshotChat()
 	interrupt.phase = core.WorkerPhaseRunning
-	interrupt.activityReachable = false
+	interrupt.activityConnection = client.RelayUnreachable
 	appendActiveGoldenState(&output, "running without our prompt", activeGoldenBuffer(interrupt, 80, 24), nil)
 	interrupt.setPromptInFlight(true)
 	appendActiveGoldenState(&output, "our prompt can be interrupted", activeGoldenBuffer(interrupt, 80, 24), nil)
@@ -3031,7 +3039,7 @@ func TestGoldenActiveChatRender(t *testing.T) {
 			Attachments: []core.Attachment{},
 		},
 	})
-	goal.activityReachable = false
+	goal.activityConnection = client.RelayUnreachable
 	appendActiveGoldenState(&output, "advertised active goal title", activeGoldenBuffer(goal, 100, 24), nil)
 	goal.applyEvent(&core.SequencedEvent{
 		Seq:          3,
@@ -3085,7 +3093,7 @@ func TestGoldenActiveChatRender(t *testing.T) {
 			}},
 			ActiveUserShells: []core.ActiveUserShell{},
 		})
-		controls.activityReachable = false
+		controls.activityConnection = client.RelayUnreachable
 		var neutral *uv.Buffer
 		WithTheme(uiTheme, func() { neutral = activeGoldenBuffer(controls, 100, 24) })
 		if controls.subagentControlArea == nil {

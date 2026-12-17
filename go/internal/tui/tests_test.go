@@ -1975,7 +1975,17 @@ func appendAttentionState(output *strings.Builder, label string, dashboard *Dash
 
 // attentionLevelName is AttentionLevel's Rust Debug name.
 func attentionLevelName(level AttentionLevel) string {
-	names := [...]string{"Inactive", "Idle", "Working", "Unread", "Important", "Waiting", "Unreachable", "Failed"}
+	names := [...]string{
+		AttentionLevelInactive:    "Inactive",
+		AttentionLevelUnknown:     "Unknown",
+		AttentionLevelIdle:        "Idle",
+		AttentionLevelWorking:     "Working",
+		AttentionLevelUnread:      "Unread",
+		AttentionLevelImportant:   "Important",
+		AttentionLevelWaiting:     "Waiting",
+		AttentionLevelUnreachable: "Unreachable",
+		AttentionLevelFailed:      "Failed",
+	}
 	if level < 0 || int(level) >= len(names) {
 		return fmt.Sprintf("AttentionLevel(%d)", int(level))
 	}
@@ -2492,7 +2502,6 @@ func TestGoldenAttentionNavigation(t *testing.T) {
 		Status: "the review failed",
 	}})
 	serveAttention(urgent, []string{"remote"}, core.SessionAttentionUnreachable)
-	urgent.SetSessionConnectivity("remote", false)
 	serveAttention(urgent, []string{"asks"}, core.SessionAttentionFailed)
 
 	appendAttentionState(&output, "failure, unreachable worker, and question", urgent, 140, 40)
@@ -2508,7 +2517,6 @@ func TestGoldenAttentionNavigation(t *testing.T) {
 	appendAttentionState(&output, "waiting badge counts only its level", badges, 120, 40)
 	fmt.Fprintf(&output, "workspace summary: %s\n", attentionSummaryDebug(badges.workspaceAttentionSummary("default")))
 	fmt.Fprintln(&output, renderedWorkspaceBadge(t, badges, "default", 120, 40))
-	badges.SetSessionConnectivity("done", false)
 	serveAttention(badges, []string{"done"}, core.SessionAttentionUnreachable)
 
 	appendAttentionState(&output, "unreachable badge replaces unread", badges, 120, 40)
