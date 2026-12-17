@@ -235,11 +235,15 @@ type mailboxDeliveryRow struct {
 	uncertainty *string
 }
 
+// mailboxDeliveryRowColumns selects a mailboxDeliveryRow's columns, in its
+// order, from outbox row o.
+const mailboxDeliveryRowColumns = `o.accepted_at IS NOT NULL, o.accepted_ordinal, COALESCE(o.failure, s.discarded_reason), a.uncertain_reason
+         FROM mailbox_outbox o LEFT JOIN mailbox_delivery_state s ON s.session_id=o.target_session_id AND s.event_key=o.event_key
+         LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key`
+
 func mailboxDeliveryRowWith(conn Queryer, sessionID, eventKey string) (*mailboxDeliveryRow, error) {
 	var row mailboxDeliveryRow
-	found, err := valuesOptional(conn.QueryRow(`SELECT o.accepted_at IS NOT NULL, o.accepted_ordinal, COALESCE(o.failure, s.discarded_reason), a.uncertain_reason
-         FROM mailbox_outbox o LEFT JOIN mailbox_delivery_state s ON s.session_id=o.target_session_id AND s.event_key=o.event_key
-         LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key
+	found, err := valuesOptional(conn.QueryRow(`SELECT `+mailboxDeliveryRowColumns+`
          WHERE o.event_key=?1 AND o.target_session_id=?2`, eventKey, sessionID).Scan(&row.accepted, &row.ordinal, &row.failure, &row.uncertainty))
 	if err != nil {
 		return nil, fmt.Errorf("read mailbox delivery %s for session %s: %w", eventKey, sessionID, err)
@@ -248,6 +252,45 @@ func mailboxDeliveryRowWith(conn Queryer, sessionID, eventKey string) (*mailboxD
 		return nil, nil
 	}
 	return &row, nil
+}
+
+// mailboxAcceptedKeysWith is the keys among keys whose delivery to sessionID
+// was accepted with no uncertainty, as mailboxDeliveryStateAndUncertaintyWith
+// reads each one, in one query for all of them. A key with no row for
+// sessionID was not accepted by it.
+func mailboxAcceptedKeysWith(conn Queryer, sessionID string, keys []string) (map[string]struct{}, error) {
+	accepted := map[string]struct{}{}
+	if len(keys) == 0 {
+		return accepted, nil
+	}
+	encoded, err := databaseMarshalJSON(keys)
+	if err != nil {
+		return nil, err
+	}
+	type keyedRow struct {
+		key string
+		row mailboxDeliveryRow
+	}
+	rows, err := valuesQueryMap(conn, `SELECT o.event_key, `+mailboxDeliveryRowColumns+`
+         WHERE o.target_session_id=?1 AND o.event_key IN (SELECT value FROM json_each(?2))`,
+		[]any{sessionID, string(encoded)}, func(rows *sql.Rows) (keyedRow, error) {
+			var keyed keyedRow
+			err := rows.Scan(&keyed.key, &keyed.row.accepted, &keyed.row.ordinal, &keyed.row.failure, &keyed.row.uncertainty)
+			return keyed, err
+		})
+	if err != nil {
+		return nil, fmt.Errorf("read mailbox deliveries for session %s: %w", sessionID, err)
+	}
+	for _, keyed := range rows {
+		state, uncertainty, err := keyed.row.state()
+		if err != nil {
+			return nil, fmt.Errorf("read mailbox delivery %s for session %s: %w", keyed.key, sessionID, err)
+		}
+		if _, ok := state.(MailboxDeliveryStateAccepted); ok && uncertainty == nil {
+			accepted[keyed.key] = struct{}{}
+		}
+	}
+	return accepted, nil
 }
 
 func mailboxDeliveryStateAndUncertaintyWith(conn Queryer, sessionID, eventKey string) (MailboxDeliveryState, *string, error) {
@@ -266,6 +309,12 @@ func mailboxDeliveryStateAndUncertaintyWith(conn Queryer, sessionID, eventKey st
 		}
 		return nil, nil, fmt.Errorf("read mailbox delivery %s for session %s: %w", eventKey, sessionID, sql.ErrNoRows)
 	}
+	return row.state()
+}
+
+// state is the row's delivery status and the reason its acceptance is
+// uncertain, if it is.
+func (row *mailboxDeliveryRow) state() (MailboxDeliveryState, *string, error) {
 	accepted, ordinal, failure, uncertainty := row.accepted, row.ordinal, row.failure, row.uncertainty
 	uncertainty = core.SettledUncertainty(accepted, uncertainty)
 	switch {

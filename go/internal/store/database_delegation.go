@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -460,6 +461,92 @@ func failuresListedInReports(connection Queryer, parent, child string) (map[stri
 	return listed, true, rows.Err()
 }
 
+// failuresToldByAcceptedRows is the requests among failed, the failed
+// deliveries a finish report from child is about to list, whose failure the
+// parent was already told of: by the failure's own notice, or by an earlier
+// finish report that listed it as failed. Only a row the parent accepted
+// counts, as the delivery-state owner reads it (mailboxAcceptedKeysWith). A
+// pending row may still fail or be discarded, and a failed or discarded row
+// told nothing, so none of them counts. A notice this transaction enqueued is
+// pending, so its failure is listed in this report once more: a repeat, never
+// a loss.
+//
+// This runs while the writer is held, so it reads only what can matter: the
+// notices by their keys first, then only the earlier reports that list a
+// failure the notices did not tell, with their states in one read.
+func failuresToldByAcceptedRows(connection Queryer, parent, child string, failed []string) (map[string]struct{}, error) {
+	told := map[string]struct{}{}
+	if len(failed) == 0 {
+		return told, nil
+	}
+	notices := make([]string, 0, len(failed))
+	requestOfNotice := make(map[string]string, len(failed))
+	for _, request := range failed {
+		key, err := failedDeliveryKey(parent, child, request)
+		if err != nil {
+			return nil, err
+		}
+		notices = append(notices, key)
+		requestOfNotice[key] = request
+	}
+	acceptedNotices, err := mailboxAcceptedKeysWith(connection, parent, notices)
+	if err != nil {
+		return nil, err
+	}
+	for key := range acceptedNotices {
+		told[requestOfNotice[key]] = struct{}{}
+	}
+	var untold []string
+	for _, request := range failed {
+		if _, ok := told[request]; !ok {
+			untold = append(untold, request)
+		}
+	}
+	if len(untold) == 0 {
+		return told, nil
+	}
+	encoded, err := databaseMarshalJSON(untold)
+	if err != nil {
+		return nil, err
+	}
+	// The oracle's report path never showed delivery lines, so an oracle
+	// report told no failure.
+	type listing struct{ key, request string }
+	listings, err := valuesQueryMap(connection, `SELECT DISTINCT report.event_key, json_extract(delivery.value, '$.request_id')
+         FROM mailbox_outbox AS report,
+              json_each(report.event_json, '$.body.report.message_deliveries') AS delivery
+         WHERE report.target_session_id = ?1
+           AND report.event_key LIKE 'subagent-finished-%'
+           AND json_extract(report.event_json, '$.body.report.child_session_id') = ?2
+           AND IFNULL(json_extract(report.event_json, '$.body.report.oracle'), 0) = 0
+           AND json_extract(delivery.value, '$.status') = 'failed'
+           AND json_extract(delivery.value, '$.request_id') IN (SELECT value FROM json_each(?3))`,
+		[]any{parent, child, string(encoded)}, func(rows *sql.Rows) (listing, error) {
+			var row listing
+			err := rows.Scan(&row.key, &row.request)
+			return row, err
+		})
+	if err != nil {
+		return nil, err
+	}
+	reports := make([]string, 0, len(listings))
+	for _, row := range listings {
+		if !slices.Contains(reports, row.key) {
+			reports = append(reports, row.key)
+		}
+	}
+	acceptedReports, err := mailboxAcceptedKeysWith(connection, parent, reports)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range listings {
+		if _, ok := acceptedReports[row.key]; ok {
+			told[row.request] = struct{}{}
+		}
+	}
+	return told, nil
+}
+
 // FoldedMarkerCandidate is one candidate of FinishesToldByFoldedMarkers: a
 // child, its stored report marker and its finish now.
 type FoldedMarkerCandidate struct {
@@ -673,7 +760,10 @@ type LocalFinishReconcile struct {
 // notice, keyed by its request, so a later delivery cannot hide it and a
 // stale or concurrent reconcile cannot tell it twice. Notices go first: a
 // finish enqueued here lists the same failures, and the notice's key, not
-// that listing, is what records them.
+// that listing, is what records them. A finish leaves out a failure only
+// once a notice or an earlier finish that told it was accepted
+// (failuresToldByAcceptedRows), so the notice enqueued beside it does not
+// hide it.
 func EnqueueSubagentReports(parent string, reports []SubagentFinishReport, failures []FailedDeliveryNotice) error {
 	return EnqueueSubagentReportsWithLocallyReported(parent, reports, failures, LocalFinishReconcile{})
 }
@@ -855,16 +945,36 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 					report.UnansweredEventKeys = append(report.UnansweredEventKeys, key)
 				}
 			}
+			// A child's delivery list is cumulative, so without this an old
+			// failure would be listed again in every later finish (#1924).
+			deliveries := make([]map[string]any, len(finished.Report.MessageDeliveries))
+			var failed []string
+			for i, delivery := range finished.Report.MessageDeliveries {
+				_ = json.Unmarshal(delivery, &deliveries[i])
+				status, _ := deliveries[i]["status"].(string)
+				request, isRequest := deliveries[i]["request_id"].(string)
+				if status == "failed" && isRequest && !slices.Contains(failed, request) {
+					failed = append(failed, request)
+				}
+			}
+			toldFailures, err := failuresToldByAcceptedRows(transaction, parent, childID, failed)
+			if err != nil {
+				return false, err
+			}
 			report.MessageDeliveries = nil
-			for _, delivery := range finished.Report.MessageDeliveries {
-				var object map[string]any
-				_ = json.Unmarshal(delivery, &object)
+			for i, delivery := range finished.Report.MessageDeliveries {
+				object := deliveries[i]
 				status, isStatus := object["status"].(string)
 				eventKey, isKey := object["event_key"].(string)
 				_, advised := previouslyAdvised[eventKey]
-				if !(isStatus && status == "unanswered") || !isKey || !advised {
-					report.MessageDeliveries = append(report.MessageDeliveries, delivery)
+				if isStatus && status == "unanswered" && isKey && advised {
+					continue
 				}
+				request, isRequest := object["request_id"].(string)
+				if _, told := toldFailures[request]; isStatus && status == "failed" && isRequest && told {
+					continue
+				}
+				report.MessageDeliveries = append(report.MessageDeliveries, delivery)
 			}
 			plainKey := SubagentReportKey(parent, childID, &identity)
 			correctionKey := core.SubagentUnansweredCorrectionKey(parent, childID, &identity)

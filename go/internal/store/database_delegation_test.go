@@ -250,6 +250,133 @@ func TestFinishedReportOutboxAndMarkerCommitOrRollBackTogether(t *testing.T) {
 	}
 }
 
+// Hard-won: #1924: a child's cumulative delivery list repeated a failure the
+// parent had already read in every later finish report.
+func TestFinishReportLeavesOutOnlyFailuresAnAcceptedRowTold(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_TOLD_FAILED_DELIVERIES", "told-failed-deliveries",
+		"TestFinishReportLeavesOutOnlyFailuresAnAcceptedRowTold") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer func() { delegationMust(t, writer.Shutdown()) }()
+	parent := CheckpointTestSession("parent")
+	delegationMust(t, SaveSession(&parent))
+	child := CheckpointTestSession("child")
+	relation := delegationDecode[core.SubagentRecord](t, `{
+            "child_session_id":"child", "parent_session_id":"parent", "task_name":"audit", "profile_id":"profile",
+            "working_directory":"", "initial_prompt":"audit", "request_key":"task", "created_at":"now"
+        }`)
+	delegationMust(t, SaveSubagentSession(&child, &relation))
+	report := func(output string, deliveries ...string) core.SubagentFinishedReport {
+		value := delegationDecode[core.SubagentFinishedReport](t, fmt.Sprintf(
+			`{"child_session_id":"child", "task_name":"audit", "state":"completed", "finished":true, "output":%q, "report_dir":"/reports/child"}`, output))
+		for _, delivery := range deliveries {
+			value.MessageDeliveries = append(value.MessageDeliveries, json.RawMessage(delivery))
+		}
+		return value
+	}
+	failedA := `{"request_id":"req-a","status":"failed","error":"You've hit your weekly limit"}`
+	failedB := `{"request_id":"req-b","status":"failed","error":"worker unavailable"}`
+	failedC := `{"request_id":"req-c","status":"failed","error":"child was not ready"}`
+	acked := `{"request_id":"req-ok","status":"acknowledged"}`
+	ordinal := uint64(0)
+	finishes := 0
+	// finish enqueues a finish report listing deliveries, with notices
+	// beside it, and returns its key and the deliveries it kept.
+	finish := func(notices []FailedDeliveryNotice, deliveries ...string) (string, []string) {
+		t.Helper()
+		finishes++
+		identity := delegationDecode[core.SubagentFinishIdentity](t, fmt.Sprintf(
+			`{"kind":"terminal", "state":"completed", "detail":"report %d", "last_completed_ordinal":%d}`, finishes, finishes))
+		delegationMust(t, EnqueueSubagentReports("parent",
+			[]SubagentFinishReport{{Identity: identity, Report: report(fmt.Sprintf("report %d", finishes), deliveries...)}}, notices))
+		key := SubagentReportKey("parent", "child", &identity)
+		stored, err := submitDatabaseWrite("read finish report", func(connection *Connection) (string, error) {
+			var storedText string
+			err := connection.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key=?1", key).Scan(&storedText)
+			return storedText, err
+		})
+		delegationMust(t, err)
+		finished, ok := delegationDecode[core.MailboxEvent](t, stored).Body.(core.MailboxEventBodySubagentFinished)
+		if !ok || finished.Report == nil {
+			t.Fatalf("finish %d stored no report", finishes)
+		}
+		var kept []string
+		for _, delivery := range finished.Report.MessageDeliveries {
+			var fields struct {
+				RequestID string `json:"request_id"`
+				Status    string `json:"status"`
+			}
+			delegationMust(t, json.Unmarshal(delivery, &fields))
+			kept = append(kept, fields.RequestID+" "+fields.Status)
+		}
+		return key, kept
+	}
+	accept := func(key string) {
+		t.Helper()
+		ordinal++
+		command := core.MailboxCommandID(key)
+		begun, err := BeginMailboxAttempt(key, command, "test-attempt")
+		delegationMust(t, err)
+		if !begun {
+			t.Fatalf("the attempt to deliver %s was not begun", key)
+		}
+		delegationMust(t, MarkMailboxEventAcceptedForAttempt(key, command, ordinal, "test-attempt"))
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		_, err := submitDatabaseWrite("edit a telling row", func(connection *Connection) (struct{}, error) {
+			_, err := connection.Exec(query, args...)
+			return struct{}{}, err
+		})
+		delegationMust(t, err)
+	}
+	expect := func(got []string, want ...string) {
+		t.Helper()
+		if !slices.Equal(got, want) {
+			t.Fatalf("report %d kept %q, want %q", finishes, got, want)
+		}
+	}
+
+	// Nothing has told req-a yet; then the first report, still pending,
+	// tells nothing either, and req-b is new.
+	first, kept := finish(nil, failedA, acked)
+	expect(kept, "req-a failed", "req-ok acknowledged")
+	second, kept := finish(nil, failedA, failedB, acked)
+	expect(kept, "req-a failed", "req-b failed", "req-ok acknowledged")
+
+	// The notice enqueued beside a report is pending, so the report
+	// repeats its failure.
+	notice, err := failedDeliveryKey("parent", "child", "req-c")
+	delegationMust(t, err)
+	_, kept = finish([]FailedDeliveryNotice{{RequestID: "req-c", Report: report("", failedC)}}, failedC, acked)
+	expect(kept, "req-c failed", "req-ok acknowledged")
+
+	// Accepted rows told: the first report told req-a, the notice req-c.
+	accept(first)
+	accept(notice)
+	_, kept = finish(nil, failedA, failedB, failedC, acked)
+	expect(kept, "req-b failed", "req-ok acknowledged")
+
+	// A failed or discarded row told nothing.
+	exec("UPDATE mailbox_outbox SET failure='the parent was destroyed' WHERE event_key=?1", first)
+	exec(`INSERT INTO mailbox_delivery_state(session_id, event_key, updated_at_ms, discarded_reason) VALUES ('parent', ?1, 1, ?2)
+         ON CONFLICT(session_id, event_key) DO UPDATE SET discarded_reason=excluded.discarded_reason`, notice, MailboxClearedReason)
+	_, kept = finish(nil, failedA, failedC, acked)
+	expect(kept, "req-a failed", "req-c failed", "req-ok acknowledged")
+
+	// An accepted row whose acceptance is uncertain told nothing either,
+	// until the uncertainty settles.
+	accept(second)
+	exec(`INSERT INTO mailbox_delivery_attempts(event_key, attempt_id, command_id, uncertain_reason) VALUES (?1, 'retry', 'retry', 'reply lost')
+         ON CONFLICT(event_key) DO UPDATE SET uncertain_reason=excluded.uncertain_reason`, second)
+	_, kept = finish(nil, failedB, acked)
+	expect(kept, "req-b failed", "req-ok acknowledged")
+	exec("UPDATE mailbox_delivery_attempts SET uncertain_reason=NULL WHERE event_key=?1", second)
+	_, kept = finish(nil, failedA, failedB, acked)
+	expect(kept, "req-ok acknowledged")
+}
+
 // Hard-won: #1725: a failed or /clear-discarded finish report never
 // reached the parent, so it must not suppress resend advice on a later
 // finish.
