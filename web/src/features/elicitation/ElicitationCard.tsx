@@ -1,4 +1,4 @@
-import { ActionCardBadge, ActionCardShell } from '../../components/ActionCard';
+import { ActionCardAbandonButton, ActionCardBadge, ActionCardShell } from '../../components/ActionCard';
 // In a conversation the whole card is one scrollport with its actions at the
 // end, so nothing covers the question and a short viewport still reaches every
 // control by scrolling.
@@ -14,6 +14,7 @@ import {
   FREE_TEXT_CHOICE,
   buildQuestions,
   firstInvalidStep,
+  hasTypedText,
   isAnswered,
   isCompanionVisible,
   mergeDraftValues,
@@ -213,6 +214,7 @@ export function ElicitationCard({
   };
 
   const disabled = busy || sent;
+  const typed = hasTypedText(request, draft.values);
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
     if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.altKey || disabled) return;
@@ -322,58 +324,60 @@ export function ElicitationCard({
       <div className={variant === 'inline' ? 'w-full' : 'mx-auto w-full max-w-2xl'}>
         {message}
         <div className="flex flex-wrap items-center gap-2">
-          {questions.length > 1 && <button
-            type="button"
-            onClick={goBack}
-            disabled={disabled || currentStep === 0 || questions.length === 0}
-            className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-line bg-raised px-3 text-sm font-semibold text-fg disabled:opacity-40"
-          >
-            <ChevronLeft className="size-4" aria-hidden />
-            {t('Back')}
-          </button>}
-          {!isLast && (
-            <button
-              type="button"
-              onClick={advance}
-              disabled={disabled}
-              className="inline-flex min-h-11 items-center gap-1 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50"
-            >
-              {t('Next')}
-              <ChevronRight className="size-4" aria-hidden />
-            </button>
-          )}
-          {isLast && (
-            <button
-              type="button"
-              onClick={() => void submitAccept()}
-              disabled={disabled || (questions.length === 1 && current?.field.kind === 'single_select' && current.field.required && !draft.values[current.field.id] && !(current.role === 'alongside' && current.companion && String(draft.values[current.companion.id] ?? '').trim()))}
-              className="inline-flex min-h-11 items-center gap-1 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50"
-            >
-              <Check className="size-4" aria-hidden />
-              {questions.length ? t('Confirm selection') : t('Confirm')}
-            </button>
-          )}
+          {/* Actions that abandon the question sit at the far end from the primary one. */}
+          <ActionCardAbandonButton
+            label={t('Decline')}
+            discardLabel={t('Discard and decline')}
+            danger={false}
+            tall
+            guard={typed}
+            onAbandon={() => void send({ action: 'decline' })}
+            disabled={disabled || !offersSkip}
+            title={offersSkip ? t('Refuse this request once') : t('This request offers no one-time rejection.')}
+          />
+          <ActionCardAbandonButton
+            label={t('Cancel')}
+            tall
+            discardLabel={t('Discard and cancel')}
+            guard={typed}
+            onAbandon={() => void send({ action: 'cancel' })}
+            disabled={disabled}
+            title={request.tool_permission ? t('Stops the current turn') : undefined}
+          />
           <div className="ms-auto flex flex-wrap items-center gap-2">
-            <button
+            {footerExtra}
+            {questions.length > 1 && <button
               type="button"
-              onClick={() => void send({ action: 'decline' })}
-              disabled={disabled || !offersSkip}
-              title={offersSkip ? t('Refuse this request once') : t('This request offers no one-time rejection.')}
-              className="min-h-11 rounded-lg border border-line bg-raised px-3 text-sm font-semibold text-fg disabled:opacity-40"
+              onClick={goBack}
+              disabled={disabled || currentStep === 0 || questions.length === 0}
+              className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-line bg-raised px-3 text-sm font-semibold text-fg disabled:opacity-40"
             >
-              {t('Decline')}
-            </button>
-            <button
-              type="button"
-              onClick={() => void send({ action: 'cancel' })}
-              title={request.tool_permission ? t('Stops the current turn') : undefined}
-              disabled={disabled}
-              className="min-h-11 rounded-lg border border-line bg-raised px-3 text-sm font-semibold text-fg disabled:opacity-40"
-            >
-              {t('Cancel')}
-            </button>
+              <ChevronLeft className="size-4" aria-hidden />
+              {t('Back')}
+            </button>}
+            {!isLast && (
+              <button
+                type="button"
+                onClick={advance}
+                disabled={disabled}
+                className="inline-flex min-h-11 items-center gap-1 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50"
+              >
+                {t('Next')}
+                <ChevronRight className="size-4" aria-hidden />
+              </button>
+            )}
+            {isLast && (
+              <button
+                type="button"
+                onClick={() => void submitAccept()}
+                disabled={disabled || (questions.length === 1 && current?.field.kind === 'single_select' && current.field.required && !draft.values[current.field.id] && !(current.role === 'alongside' && current.companion && String(draft.values[current.companion.id] ?? '').trim()))}
+                className="inline-flex min-h-11 items-center gap-1 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50"
+              >
+                <Check className="size-4" aria-hidden />
+                {questions.length ? t('Confirm selection') : t('Confirm')}
+              </button>
+            )}
           </div>
-          {footerExtra}
         </div>
       </div>
     </footer>

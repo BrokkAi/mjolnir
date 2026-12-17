@@ -109,6 +109,13 @@ export function initialValues(request: ElicitationRequest): DraftValues {
   return values;
 }
 
+/** Whether the person has typed into a text field; a seeded default is not typing. */
+export function hasTypedText(request: ElicitationRequest, values: DraftValues): boolean {
+  const initial = initialValues(request);
+  return (request.fields ?? []).some(field =>
+    field.kind === 'text' && textValue(values[field.id]).trim() !== '' && values[field.id] !== initial[field.id]);
+}
+
 /** Keep only values the request still has, then fill missing defaults. */
 export function mergeDraftValues(
   request: ElicitationRequest,

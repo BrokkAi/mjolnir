@@ -2690,6 +2690,21 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Discard and cancel": {
+      "in": [
+        "web/src/features/elicitation/ElicitationCard.tsx"
+      ]
+    },
+    "Discard and decline": {
+      "in": [
+        "web/src/features/elicitation/ElicitationCard.tsx"
+      ]
+    },
+    "Discard and dismiss": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
     "Discard queued work and start idle": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -3565,6 +3580,11 @@
     "Keep directory files": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Keep editing": {
+      "in": [
+        "web/src/components/ActionCard.tsx"
       ]
     },
     "Keep only commits reachable from At and Diff base": {
@@ -7634,6 +7654,11 @@
     "Your sessions keep running.": {
       "in": [
         "desktop/src/app/App.tsx"
+      ]
+    },
+    "Your typed answer will be lost.": {
+      "in": [
+        "web/src/components/ActionCard.tsx"
       ]
     },
     "Zoom": {

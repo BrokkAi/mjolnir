@@ -5,6 +5,29 @@ import { InlineMarkdown, MarkdownContent } from './MarkdownContent';
 export const CARD_BUTTON_CLASS = 'min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50';
 export const CARD_PRIMARY_BUTTON_CLASS = 'min-h-10 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50';
 
+/**
+ * A button that abandons its card (Cancel, Decline, Dismiss): red when it
+ * discards the question for good, and kept away from the primary button by the
+ * caller. When `guard` says the person has typed text the abandon would throw
+ * away, the first click asks in place; the safe choice comes first and takes
+ * the focus. The question replaces the button, so a double click lands on its
+ * text, not on the answer.
+ */
+export function ActionCardAbandonButton({ label, discardLabel, guard, danger = true, tall, disabled, title, onAbandon }: {
+  label: string; discardLabel: string; guard: boolean; danger?: boolean; tall?: boolean; disabled?: boolean; title?: string; onAbandon: () => void;
+}) {
+  const [asking, setAsking] = useState(false);
+  const base = `${tall ? 'min-h-11' : 'min-h-10'} rounded-lg px-3 text-sm disabled:opacity-50`;
+  if (asking && guard && !disabled) {
+    return <span role="alert" className="flex flex-wrap items-center gap-2" onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setAsking(false); } }}>
+      <span className="text-sm text-danger">{t('Your typed answer will be lost.')}</span>
+      <button type="button" autoFocus className={`${base} border border-line font-medium`} onClick={() => setAsking(false)}>{t('Keep editing')}</button>
+      <button type="button" className={`${base} bg-danger font-semibold text-accent-fg`} onClick={() => { setAsking(false); onAbandon(); }}>{discardLabel}</button>
+    </span>;
+  }
+  return <button type="button" disabled={disabled} title={title} className={`${base} border font-medium ${danger ? 'border-danger/50 text-danger' : 'border-line'}`} onClick={() => { if (guard) setAsking(true); else onAbandon(); }}>{label}</button>;
+}
+
 export function ActionCardShell({ active, bounded, className = '', children, ...props }: ComponentProps<'article'> & { active?: boolean; bounded?: boolean }) {
   return <article tabIndex={0} {...props} className={`min-w-0 rounded-2xl border bg-surface p-4 ${active ? 'border-accent/60 ring-1 ring-accent/40' : 'border-line'} ${bounded ? 'max-h-[70dvh] min-h-0 overflow-y-auto overscroll-contain [overflow-anchor:none]' : ''} ${className}`}>{children}</article>;
 }
