@@ -137,6 +137,49 @@ func TestHistoryBackfillHonorsLastClearBeforeFirstCommit(t *testing.T) {
 	}
 }
 
+// Hard-won: #2170: a session of a removed harness failed every backfill
+// batch, so no later session was ever indexed.
+func TestHistoryBackfillPassesARemovedHarnessAndKeepsItsHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mj.sqlite3")
+	for _, id := range []string{"a-retired", "b-supported"} {
+		rec := TestSession(id, "project")
+		native := "native-" + id
+		rec.NativeSessionID = &native
+		usageMust(t, SaveSessionTo(path, &rec))
+		p := core.MaterializedSessionEmpty(id)
+		p.AppliedEventOrdinal = 1
+		p.AppliedEventDigest = strings.Repeat("a", 64)
+		p.Transcript = []*core.TranscriptItem{{StableID: "call", Position: 1, CreatedAtMs: 1, LastChangedAtMs: 1, Body: core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"call","title":"shell","status":"completed","rawInput":{"command":"pwd"}}`))}}}
+		usageMust(t, SaveMaterializedSessionTo(path, &p))
+	}
+	db, err := open(path)
+	usageMust(t, err)
+	defer db.Close()
+	// A store that an earlier release wrote, before history was indexed.
+	for _, change := range []string{
+		"UPDATE sessions SET harness_kind='zcode' WHERE session_id='a-retired'",
+		"UPDATE session_native_conversations SET harness_kind='zcode' WHERE session_id='a-retired'",
+		"DELETE FROM history_sessions",
+		"DELETE FROM history_native_ownership",
+	} {
+		_, err = db.Exec(change)
+		usageMust(t, err)
+	}
+	for done := false; !done; {
+		batch, err := prepareHistoryBatch(t.Context(), path)
+		usageMust(t, err)
+		done, err = batch.commit(t.Context(), db)
+		usageMust(t, err)
+	}
+	usageMust(t, deleteSessionFrom(path, "a-retired"))
+	var kept string
+	usageMust(t, db.QueryRow(`SELECT group_concat(session_id||' '||harness||' '||backfill_state||' '||(archived_at_ms IS NOT NULL)||' '||
+ (SELECT count(*) FROM history_actions a WHERE a.session_id=h.session_id),', ') FROM (SELECT * FROM history_sessions ORDER BY session_id) h`).Scan(&kept))
+	if kept != "a-retired zcode complete 1 1, b-supported codex complete 0 1" {
+		t.Fatalf("history after the backfill and the destroy: %s", kept)
+	}
+}
+
 // FTS5 removes each merged segment with a range delete on its data table.
 // Check the equivalent read on the actual writer: a separate connection
 // would miss estimates that SQLite still caches on this handle.

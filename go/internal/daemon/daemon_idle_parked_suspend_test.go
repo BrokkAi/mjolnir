@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -1487,29 +1488,43 @@ func TestDeliverSubagentInputAppliesDeadlineWhileWaitingForAutoSuspend(t *testin
 		}
 	})
 
+	// The delivery reads the store (startup status, prior acceptance, the
+	// controller for the restart slot) before it asks for the wake. On the
+	// real clock those reads can outlast the window on a loaded machine, and
+	// the delivery then times out without ever calling UnparkSubagent. In a
+	// synctest bubble the clock moves only once every goroutine is blocked,
+	// so the window starts running down only when the wake stalls.
 	t.Run("stalled cold resume wake", func(t *testing.T) {
-		base := newParkingTestExports(core.SessionStateStopped, nil, false)
-		rec := apiParentRecord("child-1", "helper")
-		rec.State = core.SessionStateStopped
-		base.records["child-1"] = rec
-		unparkObservedDeadline := false
-		exports := &blockingAutoSuspendInputExports{
-			parkingTestExports: base,
-			life:               core.ChildLifeAutoSuspended,
-			unpark: func(ctx context.Context) error {
-				_, unparkObservedDeadline = ctx.Deadline()
-				<-ctx.Done()
-				return ctx.Err()
-			},
-		}
-		backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), func(string) (core.SessionState, bool) { return core.SessionStateStopped, true }, exports)
-		_, err := backend.deliverSubagentInputWithDeadline(t.Context(), "child-1", "follow up", &request, core.PeerEvidenceFromMailbox(false), 30*time.Millisecond)
-		if err == nil || !strings.Contains(err.Error(), "within 30 minutes") {
-			t.Fatalf("err = %v, want 30-minute readiness timeout", err)
-		}
-		if !unparkObservedDeadline {
-			t.Fatal("UnparkSubagent did not receive a deadline-bounded context")
-		}
+		synctest.Test(t, func(t *testing.T) {
+			base := newParkingTestExports(core.SessionStateStopped, nil, false)
+			rec := apiParentRecord("child-1", "helper")
+			rec.State = core.SessionStateStopped
+			base.records["child-1"] = rec
+			var unparkDeadline time.Time
+			unparkObservedDeadline := false
+			exports := &blockingAutoSuspendInputExports{
+				parkingTestExports: base,
+				life:               core.ChildLifeAutoSuspended,
+				unpark: func(ctx context.Context) error {
+					unparkDeadline, unparkObservedDeadline = ctx.Deadline()
+					<-ctx.Done()
+					return ctx.Err()
+				},
+			}
+			backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), func(string) (core.SessionState, bool) { return core.SessionStateStopped, true }, exports)
+			const window = 30 * time.Millisecond
+			pickedUp := time.Now()
+			_, err := backend.deliverSubagentInputWithDeadline(t.Context(), "child-1", "follow up", &request, core.PeerEvidenceFromMailbox(false), window)
+			if err == nil || !strings.Contains(err.Error(), "within 30 minutes") {
+				t.Fatalf("err = %v, want 30-minute readiness timeout", err)
+			}
+			if !unparkObservedDeadline {
+				t.Fatal("UnparkSubagent did not receive a deadline-bounded context")
+			}
+			if want := pickedUp.Add(window); !unparkDeadline.Equal(want) {
+				t.Fatalf("UnparkSubagent deadline = %v, want the delivery's own %v", unparkDeadline, want)
+			}
+		})
 	})
 }
 

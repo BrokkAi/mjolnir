@@ -268,7 +268,7 @@ func (args *newArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.option("model", "Load balance across usable profiles for this model and optional effort", storeOptional(&args.model), conflictsWith("profile"))
 	meta.option("harness", "Harness for the selected model", storeOptional(&args.harness), requires("model"), conflictsWith("profile"))
 	meta.option("effort", "Harness reasoning effort to select before the first prompt", storeOptional(&args.effort))
-	meta.option("subagents", "Delegation policy: native, mjolnir, or none (no delegation tools, including ask_oracle). Defaults to mjolnir, with a notice when unavailable and native or none is used", storeOptional(&args.subagents))
+	meta.option("subagents", "Delegation policy: native, mjolnir, or none (no delegation tools, including ask_oracle). Defaults to mjolnir when available, otherwise native or none", storeOptional(&args.subagents))
 	args.subagentArgs.bind(meta)
 	meta.option("reviewers", "Reviewer model and optional effort; final colon suffix is effort only when a known effort (minimal, low, medium, high, xhigh, max); trailing colon escapes it. Repeat up to three times", appendString(&args.reviewers), withLong("reviewer"), withValueName("[HARNESS:]MODEL[:EFFORT]"), multiple())
 	meta.option("review", "Whether this session is reviewed before push (`push`) or not (`off`). Omitted follows `[review]`: review runs when reviewers are configured", storeOptional(&args.review), withValueName("off|push"))

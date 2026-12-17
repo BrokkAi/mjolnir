@@ -4548,6 +4548,15 @@ func (s *StateState) OwnsEnvironment(sessionID string) (owns, known bool) {
 	return owner == sessionID, true
 }
 
+// MoveKeepsTarget reports whether a Move must leave sessionID on its current
+// target. A sub-agent that works in another session's environment moves with
+// that environment; a standalone orchestrator owns its own and can change
+// target like a top-level session.
+func (s *StateState) MoveKeepsTarget(sessionID string) bool {
+	child, ok := s.Subagents.Get(sessionID)
+	return ok && !(child.Orchestrator && s.ownsEnvironmentKnown(sessionID))
+}
+
 // ownsEnvironmentKnown is `owns_environment(id) == Some(true)`.
 func (s *StateState) ownsEnvironmentKnown(sessionID string) bool {
 	owns, known := s.OwnsEnvironment(sessionID)

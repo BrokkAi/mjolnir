@@ -1065,6 +1065,12 @@ func (s SubagentConfig) OracleConfigured() bool { return anyChoiceNamesAModel(s.
 // IsConfigured: straightforward is required; subtle is optional.
 func (s SubagentConfig) IsConfigured() bool { return anyChoiceNamesAModel(s.Straightforward) }
 
+// AnyRoleConfigured reports whether someone has started setting up Mjolnir
+// delegation: a model for either child task type or for the oracle.
+func (s SubagentConfig) AnyRoleConfigured() bool {
+	return s.IsConfigured() || anyChoiceNamesAModel(s.Subtle) || s.OracleConfigured()
+}
+
 func (s SubagentConfig) isDefault() bool {
 	return (s.OracleMode == "" || s.OracleMode == OracleModeBalance) && s.MaxConcurrent == defaultSubagentLimit() && len(s.Primary) == 0 &&
 		len(s.Straightforward) == 0 && len(s.Subtle) == 0 && len(s.Oracle) == 0

@@ -642,8 +642,9 @@ itself. Mjolnir chooses the enabled profile offering that task type's model
 and effort with the strongest quota headroom paced against its reset times.
 The agent cannot override the selection.
 Children cannot delegate. `mj new --subagents native|mjolnir|none` defaults to
-Mjolnir. If Mjolnir delegation is unconfigured or unavailable, Create reports
-a notice and uses `native` where supported or `none` on Antigravity.
+Mjolnir. If Mjolnir delegation is unconfigured or unavailable, Create uses
+`native` where supported or `none` on Antigravity. It reports a notice when a
+sub-agent or oracle model is configured or Mjolnir was chosen.
 An explicit `--subagents mjolnir` or `--orchestrators` requires Mjolnir
 delegation to be available. `mj move --subagents native|mjolnir|none` retains
 the recorded policy when omitted, including any session override.
