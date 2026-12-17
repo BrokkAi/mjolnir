@@ -533,11 +533,12 @@ func windowUsedPct(window *wiretypes.QuotaWindow) (float64, bool) {
 }
 
 type samplePoint struct {
-	price    *uint32
-	identity quotaLogin
-	ts       int64
-	usedPct  float64
-	resetsAt *int64
+	missingWeekly bool
+	price         *uint32
+	identity      quotaLogin
+	ts            int64
+	usedPct       float64
+	resetsAt      *int64
 }
 
 // ComputeWindowTelemetry computes WindowTelemetry entries for one
@@ -772,6 +773,10 @@ func loginForReading(source string, reading *wiretypes.ProfileQuota) quotaLogin 
 	return login
 }
 
+func sameQuotaPlan(a, b *uint32) bool {
+	return a == b || (a != nil && b != nil && *a == *b)
+}
+
 // QuotaUsageProfile groups successive logins by recorded profile name.
 // Current is set only for an enabled profile with a poller publication.
 type QuotaUsageProfile struct {
@@ -793,7 +798,7 @@ func WeeklyQuotaUsage(profiles []QuotaUsageProfile, intervals [][2]int64, hours 
 			start = min(start, uint64(hours[0].StartMs)/1000)
 			end = max(end, uint64(hours[len(hours)-1].StartMs)/1000+uint64(core.HourMs/1000))
 		}
-		return store.LoadQuotaHistoryBracketing(identity, profile, start, end, uint64(wiretypes.WeeklyPeriodSeconds), HasWeeklyReading)
+		return store.LoadQuotaHistoryBracketing(identity, profile, start, end, uint64(wiretypes.WeeklyPeriodSeconds), func(q *wiretypes.ProfileQuota) bool { return q.Error == nil })
 	})
 }
 
@@ -819,9 +824,14 @@ func weeklyQuotaUsageWithLoader(profiles []QuotaUsageProfile, intervals [][2]int
 				continue
 			}
 			for i := range history {
+				if history[i].Error != nil {
+					continue
+				}
+				// A successful probe can reveal a login switch even if the
+				// allowance is missing. Keep it in chronological order.
 				point, ok := weeklyReading(&history[i])
 				if !ok {
-					continue
+					point = samplePoint{ts: quotaRowTimestamp(&history[i]), missingWeekly: true}
 				}
 				point.identity = loginForReading(identity, &history[i])
 				point.price = history[i].MonthlyPriceUsd
@@ -832,7 +842,7 @@ func weeklyQuotaUsageWithLoader(profiles []QuotaUsageProfile, intervals [][2]int
 		// probe falls inside it. A lone probe only counts inside a span.
 		measured := intervalsBetweenReadings(readings, spans)
 		for _, point := range readings {
-			if slices.ContainsFunc(spans, func(span [2]int64) bool { return point.ts >= span[0] && point.ts < span[1] }) {
+			if !point.missingWeekly && slices.ContainsFunc(spans, func(span [2]int64) bool { return point.ts >= span[0] && point.ts < span[1] }) {
 				observed, price = true, point.price
 			}
 		}
@@ -863,9 +873,14 @@ func weeklyQuotaUsageWithLoader(profiles []QuotaUsageProfile, intervals [][2]int
 			if reading == nil {
 				reading = pub.LastGood
 			}
+			if reading == nil {
+				continue
+			}
 			login := loginForReading(pub.CacheIdentity, reading)
-			current := slices.DeleteFunc(measured, func(m measuredInterval) bool { return m.identity != login })
-			live[profile.ProfileID] = row(current, profile.CurrentPrice)
+			current := slices.DeleteFunc(measured, func(m measuredInterval) bool {
+				return m.identity != login || !sameQuotaPlan(m.price, reading.MonthlyPriceUsd)
+			})
+			live[profile.ProfileID] = row(current, reading.MonthlyPriceUsd)
 		}
 	}
 	return usage, live
@@ -1081,6 +1096,9 @@ func intervalsBetweenReadings(readings []samplePoint, spans [][2]int64) []measur
 	var intervals []measuredInterval
 	for index := 1; index < len(readings); index++ {
 		prev, cur := &readings[index-1], &readings[index]
+		if cur.missingWeekly || prev.missingWeekly {
+			continue
+		}
 		if cur.identity != prev.identity || (cur.identity.account == "" && identified[cur.identity.source]) {
 			continue
 		}
@@ -1100,7 +1118,7 @@ func intervalsBetweenReadings(readings []samplePoint, spans [][2]int64) []measur
 				continue
 			}
 			from, used = old, cur.usedPct
-		case prev.price != nil && cur.price != nil && *prev.price != *cur.price:
+		case !sameQuotaPlan(prev.price, cur.price):
 			// A new allowance changes the percentage even without usage.
 			// Only the independent reset above supplies a known baseline.
 			continue

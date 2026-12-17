@@ -2054,3 +2054,35 @@ func TestWeeklyUsageExcludesUnidentifiedIntervalsAndPlanJumps(t *testing.T) {
 		}
 	}
 }
+
+func TestWeeklyUsageRequiresContinuousAllowance(t *testing.T) {
+	// A's $200 plan, a login switch with no weekly reading, A's return,
+	// then A's new $20 plan. Only the first and last pairs are measurable.
+	a, b := schedulerText("a"), schedulerText("b")
+	var history []wiretypes.ProfileQuota
+	for i, left := range []uint8{95, 90, 0, 80, 70, 68} {
+		q := telemetrySampleReport("p", uint64(1000+i*300), nil, &telemetryRemaining{remaining: left})
+		q.AccountIdentityHash = a
+		if i == 2 {
+			q.AccountIdentityHash = b
+			q.Windows = nil
+		}
+		if i >= 4 {
+			q.MonthlyPriceUsd = schedulerU32(20)
+		}
+		history = append(history, q)
+	}
+	profile := QuotaUsageProfile{ProfileID: "p", CacheIdentities: []string{"home"}, Current: &QuotaReportPublication{CacheIdentity: "home", Report: &history[5]}}
+	load := func(string, string, uint64, uint64) ([]wiretypes.ProfileQuota, error) { return history, nil }
+	rows, live := weeklyQuotaUsageWithLoader([]QuotaUsageProfile{profile}, [][2]int64{{1000000, 2499999}}, load)
+	if len(rows) != 1 || rows[0].ConsumedBasisPoints == nil || *rows[0].ConsumedBasisPoints != 700 || *rows[0].CoveredSeconds != 600 {
+		t.Fatalf("want 7%% across two plans in 600 seconds, got %+v", rows)
+	}
+	if q := live["p"]; q.ConsumedBasisPoints == nil || *q.ConsumedBasisPoints != 200 || *q.CoveredSeconds != 300 {
+		t.Fatalf("want only the current plan in forecast, got %+v", q)
+	}
+	_, live = weeklyQuotaUsageWithLoader([]QuotaUsageProfile{profile}, [][2]int64{{1000000, 1299999}}, load)
+	if live["p"].ConsumedBasisPoints != nil {
+		t.Fatal("old plan supplied a live rate")
+	}
+}
