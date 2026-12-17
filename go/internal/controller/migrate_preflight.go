@@ -21,7 +21,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -64,7 +63,7 @@ type MigrationPreflight struct {
 // SSH connection). It must check the path itself, including dangling symlinks.
 // The caller must run this filesystem scan and remote probes in a supervised
 // background task, away from UI event and render loops.
-func InspectPreflight(connection *sqlitedb.Connection, config *core.Config, oldDataRoot string, oldConfigRoot string, oldHome string, newHome string, newDataRoot string, newConfigRoot string, sourceHost string, destinationExists func(string) (bool, error)) (MigrationPreflight, error) {
+func InspectPreflight(connection store.Queryer, config *core.Config, oldDataRoot string, oldConfigRoot string, oldHome string, newHome string, newDataRoot string, newConfigRoot string, sourceHost string, destinationExists func(string) (bool, error)) (MigrationPreflight, error) {
 	data := core.DataLayoutAt(oldDataRoot)
 	configLayout := core.ConfigLayoutAt(oldConfigRoot)
 	failed := func(err error) (MigrationPreflight, error) { return MigrationPreflight{}, err }
@@ -88,12 +87,14 @@ func InspectPreflight(connection *sqlitedb.Connection, config *core.Config, oldD
 	if sourceHost[strings.LastIndex(sourceHost, "@")+1:] == "local" {
 		return failed(errors.New("source host alias 'local' is reserved; choose another --source-host alias for host A"))
 	}
-	present, err := destinationExists(core.DataLayoutAt(newDataRoot).Database())
-	if err != nil {
-		return failed(err)
-	}
-	if present {
-		return failed(errors.New("destination already has an mj.sqlite3; clean it manually or choose --dest-instance"))
+	var present bool
+	for _, path := range []string{core.DataLayoutAt(newDataRoot).StoreRecord(), core.DataLayoutAt(newDataRoot).Database()} {
+		if present, err = destinationExists(path); err != nil {
+			return failed(err)
+		}
+		if present {
+			return failed(errors.New("destination already has sessions; clean it manually or choose --dest-instance"))
+		}
 	}
 	present, err = destinationExists(core.ConfigLayoutAt(newConfigRoot).ConfigTOML())
 	if err != nil {
@@ -1114,7 +1115,7 @@ func parseRustU32(text string) (uint32, error) {
 }
 
 // queryTextColumn is the first column of every row the query returns.
-func queryTextColumn(connection *sqlitedb.Connection, query string) ([]string, error) {
+func queryTextColumn(connection store.Queryer, query string) ([]string, error) {
 	rows, err := connection.Query(query)
 	if err != nil {
 		return nil, err

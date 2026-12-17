@@ -8,8 +8,9 @@
 // payload carries compressed file or block bytes, so file data is never
 // base64-encoded. A frame never exceeds [`MAX_FRAME_BYTES`].
 //
-// Only three requests move data: `PutFile` (start, chunks, end), `PatchBlocks`
-// (begin, blocks, end) and `RemoveFile`. Everything else is control.
+// Only two requests move data: `PutFile` (start, chunks, end) and
+// `RemoveFile`. Everything else is control. The store is a file too: a copy
+// that the source's PostgreSQL server writes while it is sent.
 
 package controller
 
@@ -33,12 +34,13 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-const ProtocolVersion uint32 = 1
+// Version 1 sent the store as blocks of a SQLite file.
+const ProtocolVersion uint32 = 2
 
 // The largest frame either side accepts, and the bound on what it allocates for one.
 const MaxFrameBytes int = 8 * 1024 * 1024
 
-// Database block and file chunk size. A compressed block never exceeds
+// File chunk size. A compressed chunk never exceeds
 // `MAX_FRAME_BYTES`: zstd's worst case is the input plus a small fraction.
 const BlockBytes int = 1024 * 1024
 
@@ -50,8 +52,8 @@ const ZstdLevel int32 = 1
 // one while the sender is blocked writing data.
 const AckWindow int = 64
 
-// Digests and entries per manifest page, chosen so a page stays well under
-// `MAX_FRAME_BYTES` (32-byte digests, short JSON entries).
+// Entries per manifest page, chosen so a page stays well under
+// `MAX_FRAME_BYTES` (short JSON entries).
 const ManifestPageItems int = 4096
 
 // serdeEnumVariantError is serde's message for a tag naming no variant of an
@@ -93,37 +95,19 @@ const (
 	TransferScopeData TransferScope = "data"
 	// Under the destination configuration directory.
 	TransferScopeConfig TransferScope = "config"
-	// Beside the destination SessionWiki index.
-	TransferScopeSessionWiki TransferScope = "session_wiki"
+	// The copy of the store, storeCopyName, which the destination loads into
+	// its own database.
+	TransferScopeStore TransferScope = "store"
 	// Under the destination user's home directory.
 	TransferScopeHome TransferScope = "home"
 )
 
 func (s *TransferScope) UnmarshalJSON(data []byte) error {
-	name, err := serdeUnitEnumUnmarshal(data, "data", "config", "session_wiki", "home")
+	name, err := serdeUnitEnumUnmarshal(data, "data", "config", "store", "home")
 	if err != nil {
 		return err
 	}
 	*s = TransferScope(name)
-	return nil
-}
-
-// Rust: #[serde(rename_all = "snake_case")]
-type DbTarget string
-
-const (
-	// `mj.sqlite3`
-	DbTargetMain DbTarget = "main"
-	// SessionWiki's `index.db`
-	DbTargetSessionWiki DbTarget = "session_wiki"
-)
-
-func (d *DbTarget) UnmarshalJSON(data []byte) error {
-	name, err := serdeUnitEnumUnmarshal(data, "main", "session_wiki")
-	if err != nil {
-		return err
-	}
-	*d = DbTarget(name)
 	return nil
 }
 
@@ -337,14 +321,16 @@ func (s *SessionWikiStatus) UnmarshalJSON(data []byte) error {
 
 // Rust derives: Debug, Clone, PartialEq, Eq, Serialize, Deserialize
 type HelloAck struct {
-	StageID                   *string           `json:"stage_id"` // serde(default)
-	MjVersion                 string            `json:"mj_version"`
-	SchemaVersion             int64             `json:"schema_version"`
-	ProtocolVersion           uint32            `json:"protocol_version"`
-	OSFamily                  string            `json:"os_family"`
-	HomeDir                   string            `json:"home_dir"`
-	DataDir                   string            `json:"data_dir"`
-	ConfigDir                 string            `json:"config_dir"`
+	StageID         *string `json:"stage_id"` // serde(default)
+	MjVersion       string  `json:"mj_version"`
+	SchemaVersion   int64   `json:"schema_version"`
+	ProtocolVersion uint32  `json:"protocol_version"`
+	OSFamily        string  `json:"os_family"`
+	HomeDir         string  `json:"home_dir"`
+	DataDir         string  `json:"data_dir"`
+	ConfigDir       string  `json:"config_dir"`
+	// The fields named for SessionWiki say nothing any more. A source of an
+	// earlier release requires them before it looks at the versions.
 	SessionwikiDb             string            `json:"sessionwiki_db"`
 	DestinationStatus         DestinationStatus `json:"destination_status"`
 	SessionwikiStatus         SessionWikiStatus `json:"sessionwiki_status"`
@@ -475,33 +461,18 @@ func (e *StagedEntry) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// One page of a staging manifest. Digests, when present, are the 32-byte
-// SHA-256 of consecutive 1 MiB blocks of `target` starting at `first_block`,
-// concatenated in the frame payload.
+// One page of a staging manifest.
 //
 // Rust derives: Debug, Clone, PartialEq, Eq, Serialize, Deserialize
 type ManifestPage struct {
 	StageID *string       `json:"stage_id"` // serde(default)
 	Entries []StagedEntry `json:"entries"`
-	Blocks  *BlockPage    `json:"blocks"`
 	Last    bool          `json:"last"`
 }
 
 func (m *ManifestPage) UnmarshalJSON(data []byte) error {
 	type plain ManifestPage
 	return core.SerdeDecodeStruct(data, (*plain)(m), false)
-}
-
-// Rust derives: Debug, Clone, PartialEq, Eq, Serialize, Deserialize
-type BlockPage struct {
-	Target     DbTarget `json:"target"`
-	TotalSize  uint64   `json:"total_size"`
-	FirstBlock uint64   `json:"first_block"`
-}
-
-func (b *BlockPage) UnmarshalJSON(data []byte) error {
-	type plain BlockPage
-	return core.SerdeDecodeStruct(data, (*plain)(b), false)
 }
 
 // Rust derives: Debug, Clone, PartialEq, Eq, Serialize, Deserialize
@@ -519,12 +490,10 @@ func (h *HomeTarget) UnmarshalJSON(data []byte) error {
 
 // Rust derives: Debug, Clone, Serialize, Deserialize
 type CommitPublication struct {
-	RewriteSpec          store.MigrationRewriteSpec `json:"rewrite_spec"`
-	ConfigRewriteSpec    StagedConfigRewriteSpec    `json:"config_rewrite_spec"`
-	HomeTargets          []HomeTarget               `json:"home_targets"`
-	MigrateSessionwiki   bool                       `json:"migrate_sessionwiki"`
-	OverwriteSessionwiki bool                       `json:"overwrite_sessionwiki"`
-	StartDaemon          bool                       `json:"start_daemon"`
+	RewriteSpec       store.MigrationRewriteSpec `json:"rewrite_spec"`
+	ConfigRewriteSpec StagedConfigRewriteSpec    `json:"config_rewrite_spec"`
+	HomeTargets       []HomeTarget               `json:"home_targets"`
+	StartDaemon       bool                       `json:"start_daemon"`
 }
 
 func (c *CommitPublication) UnmarshalJSON(data []byte) error {
@@ -537,7 +506,6 @@ type PublicationSummary struct {
 	Store       store.StoreRewriteSummary `json:"store"`
 	HomeTargets int                       `json:"home_targets"`
 	DataEntries int                       `json:"data_entries"`
-	Sessionwiki bool                      `json:"sessionwiki"`
 	Warnings    []string                  `json:"warnings"`
 }
 
@@ -617,8 +585,6 @@ type RequestStageManifest struct {
 	Files bool `json:"files"`
 	// Compute whole-file SHA-256 for staged regular files.
 	HashFiles bool `json:"hash_files"`
-	// Databases whose staged 1 MiB block digests are wanted.
-	Blocks []DbTarget `json:"blocks"`
 }
 
 // Regular files continue with `PutFileChunk` and `PutFileEnd`; symlinks
@@ -638,20 +604,6 @@ type RequestPutFileEnd struct {
 	SHA256 string `json:"sha256"`
 }
 
-type RequestPatchBlocksBegin struct {
-	Target    DbTarget `json:"target"`
-	TotalSize uint64   `json:"total_size"`
-}
-
-// The payload is the zstd-compressed block.
-type RequestPatchBlock struct {
-	Index  uint64 `json:"index"`
-	RawLen uint32 `json:"raw_len"`
-	SHA256 string `json:"sha256"`
-}
-
-type RequestPatchBlocksEnd struct{}
-
 type RequestRemoveFile struct {
 	Scope   TransferScope `json:"scope"`
 	RelPath string        `json:"rel_path"`
@@ -670,9 +622,6 @@ func (RequestStageManifest) isRequest()     {}
 func (RequestPutFileStart) isRequest()      {}
 func (RequestPutFileChunk) isRequest()      {}
 func (RequestPutFileEnd) isRequest()        {}
-func (RequestPatchBlocksBegin) isRequest()  {}
-func (RequestPatchBlock) isRequest()        {}
-func (RequestPatchBlocksEnd) isRequest()    {}
 func (RequestRemoveFile) isRequest()        {}
 func (RequestCommitPublication) isRequest() {}
 func (RequestDone) isRequest()              {}
@@ -706,20 +655,6 @@ func (r RequestPutFileChunk) MarshalJSON() ([]byte, error) {
 func (r RequestPutFileEnd) MarshalJSON() ([]byte, error) {
 	type plain RequestPutFileEnd
 	return serdeTagged("type", "put_file_end", plain(r))
-}
-
-func (r RequestPatchBlocksBegin) MarshalJSON() ([]byte, error) {
-	type plain RequestPatchBlocksBegin
-	return serdeTagged("type", "patch_blocks_begin", plain(r))
-}
-
-func (r RequestPatchBlock) MarshalJSON() ([]byte, error) {
-	type plain RequestPatchBlock
-	return serdeTagged("type", "patch_block", plain(r))
-}
-
-func (RequestPatchBlocksEnd) MarshalJSON() ([]byte, error) {
-	return serdeTagged("type", "patch_blocks_end", nil)
 }
 
 func (r RequestRemoveFile) MarshalJSON() ([]byte, error) {
@@ -787,16 +722,6 @@ func UnmarshalRequest(data []byte) (Request, error) {
 		var request RequestPutFileEnd
 		err = core.SerdeDecodeStruct(data, &request, false)
 		return request, err
-	case "patch_blocks_begin":
-		var request RequestPatchBlocksBegin
-		err = core.SerdeDecodeStruct(data, &request, false)
-		return request, err
-	case "patch_block":
-		var request RequestPatchBlock
-		err = core.SerdeDecodeStruct(data, &request, false)
-		return request, err
-	case "patch_blocks_end":
-		return RequestPatchBlocksEnd{}, nil
 	case "remove_file":
 		var request RequestRemoveFile
 		err = core.SerdeDecodeStruct(data, &request, false)
@@ -809,8 +734,7 @@ func UnmarshalRequest(data []byte) (Request, error) {
 		return RequestDone{}, nil
 	}
 	return nil, serdeEnumVariantError(name, "hello", "probe_paths", "probe_ssh", "stage_manifest",
-		"put_file_start", "put_file_chunk", "put_file_end", "patch_blocks_begin", "patch_block",
-		"patch_blocks_end", "remove_file", "commit_publication", "done")
+		"put_file_start", "put_file_chunk", "put_file_end", "remove_file", "commit_publication", "done")
 }
 
 // Rust: #[serde(tag = "type", rename_all = "snake_case")]

@@ -204,69 +204,79 @@ func cutShort(err error) error {
 	return err
 }
 
-// readCopy fills this database's store, which has none or one that still
-// waits for its records, from a copy that writeCopy made. finish runs in the
+// storeCopy is a copy that is being read.
+type storeCopy struct {
+	header storeCopyHeader
+	stream *bufio.Reader
+}
+
+// openCopy reads what a copy that writeCopy made says of itself.
+func openCopy(in io.Reader) (*storeCopy, error) {
+	copied := &storeCopy{stream: bufio.NewReaderSize(in, 256*1024)}
+	if format, err := copied.stream.ReadString('\n'); err != nil || format != storeCopyFormat {
+		return nil, errors.Join(errors.New("this is not a copy of a Mjolnir store that this version reads"), cutShort(err))
+	}
+	line, err := copied.stream.ReadBytes('\n')
+	if err != nil {
+		return nil, fmt.Errorf("read the copy of the store: %w", cutShort(err))
+	}
+	if err := json.Unmarshal(line, &copied.header); err != nil {
+		return nil, fmt.Errorf("read the copy of the store: %w", err)
+	}
+	if revision := copied.header.Revision; revision > postgresRevision {
+		return nil, core.StoreSchemaMismatch{Found: revision, Supported: postgresRevision,
+			Reason: core.StoreSchemaMismatchReasonIncompatible{MinimumCompatible: revision}}
+	}
+	return copied, nil
+}
+
+// load fills this database's store, which has none or one that still waits
+// for its records, from a copy. finish, which may be nil, runs in the
 // transaction that commits the records and makes the store usable; progress
 // hears percentages.
-func (d *Database) readCopy(ctx context.Context, in io.Reader, instance string, finish func(pgx.Tx) error, progress func(percent int64)) (core.InstanceIdentity, error) {
-	started := time.Now()
-	stream := bufio.NewReaderSize(in, 256*1024)
-	if format, err := stream.ReadString('\n'); err != nil || format != storeCopyFormat {
-		return "", errors.Join(errors.New("this is not a copy of a Mjolnir store that this version reads"), cutShort(err))
-	}
-	line, err := stream.ReadBytes('\n')
-	if err != nil {
-		return "", fmt.Errorf("read the copy of the store: %w", cutShort(err))
-	}
-	var header storeCopyHeader
-	if err := json.Unmarshal(line, &header); err != nil {
-		return "", fmt.Errorf("read the copy of the store: %w", err)
-	}
-	if header.Revision > postgresRevision {
-		return "", core.StoreSchemaMismatch{Found: header.Revision, Supported: postgresRevision,
-			Reason: core.StoreSchemaMismatchReasonIncompatible{MinimumCompatible: header.Revision}}
-	}
+func (d *Database) load(ctx context.Context, copied *storeCopy, instance string, finish func(pgx.Tx) error, progress func(percent int64)) error {
+	started, header := time.Now(), copied.header
 	identity := StoreIdentity{StoreID: header.StoreID, Instance: instance, Importing: true, revision: header.Revision}
 	if err := d.Migrate(ctx, identity); err != nil {
-		return "", err
+		return err
 	}
 	connection, err := pgx.ConnectConfig(ctx, d.config)
 	if err != nil {
-		return "", fmt.Errorf("connect to PostgreSQL at %s: %w", postgresAddress(d.config), err)
+		return fmt.Errorf("connect to PostgreSQL at %s: %w", postgresAddress(d.config), err)
 	}
 	defer closeConnection(connection)
 	transaction, err := connection.Begin(ctx)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer transaction.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck // nothing to undo after Commit
 	load := &bulkLoad{ctx: ctx, to: transaction, progress: progress}
-	if err := load.copied(stream, header); err != nil {
-		return "", err
+	if err := load.copied(copied.stream, header); err != nil {
+		return err
 	}
 	// Another process may have filled it since, or a store with another
 	// identity may be waiting here.
 	tag, err := transaction.Exec(ctx,
 		"UPDATE mj_metadata SET importing = false, updated_at = now() WHERE importing AND store_id = $1", string(header.StoreID))
 	if err != nil {
-		return "", err
+		return err
 	}
 	if tag.RowsAffected() != 1 {
-		return "", errors.New("the database to copy into holds another store")
+		return errors.New("the database to copy into holds another store")
 	}
 	if finish != nil {
 		if err := finish(transaction); err != nil {
-			return "", err
+			return err
 		}
 	}
 	if err := transaction.Commit(ctx); err != nil {
-		return "", err
+		return err
 	}
 	load.analyze(connection)
 	slog.Info("copied the store into another PostgreSQL database", "bytes", load.done, "elapsed", time.Since(started))
 	// The rows came at the revision the other store had.
 	identity.Importing, identity.revision = false, 0
-	return header.StoreID, d.Migrate(ctx, identity)
+	return d.Migrate(ctx, identity)
 }
 
 // copied fills the tables from the stream.

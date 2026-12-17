@@ -17,7 +17,6 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -88,25 +87,19 @@ func TestMigrationResumesOverSmallPipesAndPublishesOneActivation(t *testing.T) {
 	first := newTransferPipe()
 	receiver := spawnTransferReceiver(world.receiver(nil), first.receiver)
 	sender := NewSender(world.plan(), first.sender, first.writer())
-	phase1, err := sender.Phase1(ctx)
+	_, err := sender.Phase1(ctx)
 	requireNoError(t, err)
-	dropPins(phase1.pins)
 	requireNoError(t, first.sender.Close())
 	requireNoError(t, <-receiver)
 	firstBytes := first.bytes.Load()
-	if firstBytes <= 15*1024*1024 {
+	if firstBytes <= 4*1024*1024 {
 		t.Fatalf("first run sent %d bytes", firstBytes)
 	}
 	stage := core.DataLayoutAt(world.bData).MigrateStage()
-	// An idle source copies to an identical base.
-	transferRequireBytes(t, filepath.Join(stage, "raw/data/mj.sqlite3"), transferRead(t, aDb))
 
-	// The source moves on: a little database change, a changed file, a removed
-	// file and a new one.
-	scratch, err := sqlitedb.Open(aDb)
-	requireNoError(t, err)
-	transferInsertRows(t, scratch, 3000, 20)
-	transferDropDatabase(t, scratch)
+	// The source moves on: new records, a changed file, a removed file and a
+	// new one.
+	transferAddNotices(t, aDb, 300, 20)
 	transferWrite(t, filepath.Join(world.aData, "tool-details/a/keep.txt"), []byte("keep, changed"))
 	requireNoError(t, os.Remove(filepath.Join(world.aData, "tool-details/a/b.bin")))
 	transferWrite(t, filepath.Join(world.aData, "tool-details/new.txt"), []byte("new"))
@@ -115,7 +108,7 @@ func TestMigrationResumesOverSmallPipesAndPublishesOneActivation(t *testing.T) {
 	receiver = spawnTransferReceiver(world.receiver(nil), second.receiver)
 	hooks := newTransferHooks(t, world, world.fence("t1"))
 	sender = NewSender(world.plan(), second.sender, second.writer())
-	phase1, err = sender.Phase1(ctx)
+	phase1, err := sender.Phase1(ctx)
 	requireNoError(t, err)
 	resumed := second.bytes.Load()
 	if resumed*2 >= firstBytes {
@@ -128,7 +121,7 @@ func TestMigrationResumesOverSmallPipesAndPublishesOneActivation(t *testing.T) {
 	if outcome.DaemonStarted {
 		t.Fatal("the destination daemon was started")
 	}
-	transferRequireEntries(t, hooks.log, []string{"stop", "recheck", "fence", "build", "activated"})
+	transferRequireEntries(t, hooks.log, []string{"stop", "recheck", "fence", "build", "copy", "activated"})
 
 	// B: the activated store, rewritten, unfenced and writable.
 	bDb := core.DataLayoutAt(world.bData).Database()
@@ -136,17 +129,15 @@ func TestMigrationResumesOverSmallPipesAndPublishesOneActivation(t *testing.T) {
 	one := transferSession()
 	one.ID = "two"
 	requireNoError(t, store.SaveSessionTo(bDb, &one))
-	b, err := sqlitedb.Open(bDb)
+	b, err := store.OpenConnectionReadOnly(bDb)
 	requireNoError(t, err)
 	var kind string
 	requireNoError(t, b.QueryRow("SELECT kind FROM session_targets WHERE session_id='one'").Scan(&kind))
 	if kind != "ssh-host-bare" {
 		t.Fatalf("kind = %q, want ssh-host-bare", kind)
 	}
-	transferDropDatabase(t, b)
-	if rows := transferCountRows(t, bDb); rows != 3020 {
-		t.Fatalf("the WAL-only rows did not arrive: %d rows, want 3020", rows)
-	}
+	requireNoError(t, b.Close())
+	transferRequireNotices(t, bDb, 320)
 	want := world.fence("t1")
 	// The source stays fenced.
 	transferRequireFence(t, aDb, &want)
@@ -230,17 +221,6 @@ func TestMigrationResumesOverSmallPipesAndPublishesOneActivation(t *testing.T) {
 	}
 	if transferExists(filepath.Join(profile, "opencode.db-wal")) || transferExists(filepath.Join(profile, "opencode.db-shm")) {
 		t.Fatal("opencode.db arrived with WAL files")
-	}
-
-	// SessionWiki: one file, WAL folded in.
-	if rows := transferCountRows(t, world.bWiki); rows != 600 {
-		t.Fatalf("the session history index has %d rows, want 600", rows)
-	}
-	if transferExists(world.bWiki + "-wal") {
-		t.Fatal("index.db-wal arrived")
-	}
-	if transferExists(world.bWiki + "-shm") {
-		t.Fatal("index.db-shm arrived")
 	}
 }
 
@@ -346,26 +326,13 @@ func TestReceiverRejectsCorruptionEscapesAndFollowsNoStagedSymlink(t *testing.T)
 		t.Fatalf("staged mtime = %d, want 1700000000", info.ModTime().Unix())
 	}
 
-	// A corrupted file, a corrupted block, and a block past the announced size.
+	// A corrupted file.
 	corrupt := transferPut(t, TransferScopeData, "bad.bin", data)
 	corrupt[len(corrupt)-1].request = RequestPutFileEnd{SHA256: SHA256Hex([]byte("other"))}
-	block := transferBig(6, BlockBytes)
-	patch := func(sha string, index uint64) []transferRequest {
-		compressed, err := Compress(block)
-		requireNoError(t, err)
-		return []transferRequest{
-			transferHello(),
-			{request: RequestPatchBlocksBegin{Target: DbTargetMain, TotalSize: uint64(BlockBytes) + 10}},
-			{request: RequestPatchBlock{Index: index, RawLen: uint32(len(block)), SHA256: sha}, payload: compressed},
-			{request: RequestPatchBlocksEnd{}},
-		}
-	}
 	cases := [][]transferRequest{
 		append([]transferRequest{transferHello()}, corrupt...),
-		patch(SHA256Hex([]byte("other")), 0),
-		patch(SHA256Hex(block), 1),
 	}
-	// Paths that leave their directory, locks, and database files.
+	// Paths that leave their directory, locks, and what names a store.
 	for _, escape := range []struct {
 		scope TransferScope
 		rel   string
@@ -378,7 +345,9 @@ func TestReceiverRejectsCorruptionEscapesAndFollowsNoStagedSymlink(t *testing.T)
 		{TransferScopeData, "controller.lock"},
 		{TransferScopeData, "daemon-start.lock"},
 		{TransferScopeData, "mj.sqlite3"},
-		{TransferScopeSessionWiki, "other.db"},
+		{TransferScopeData, "store.json"},
+		{TransferScopeData, "postgres/17/PG_VERSION"},
+		{TransferScopeStore, "other"},
 	} {
 		cases = append(cases, append([]transferRequest{transferHello()}, transferPut(t, escape.scope, escape.rel, []byte("x"))...))
 	}
@@ -486,15 +455,9 @@ type transferAttemptResult struct {
 
 func transferAttempt(t *testing.T, world *transferWorld, fence string, hook PublicationHook) transferAttemptResult {
 	t.Helper()
-	return transferAttemptWith(t, world, fence, hook, false)
-}
-
-func transferAttemptWith(t *testing.T, world *transferWorld, fence string, hook PublicationHook, overwriteSessionwiki bool) transferAttemptResult {
-	t.Helper()
 	pipe := newTransferPipe()
 	receiver := spawnTransferReceiver(world.receiver(hook), pipe.receiver)
 	hooks := newTransferHooks(t, world, world.fence(fence))
-	hooks.overwriteSessionwiki = overwriteSessionwiki
 	outcome, err := RunMigrationSender(context.Background(), world.plan(), pipe.sender, pipe.writer(), hooks)
 	// The sender consumes its end of the stream.
 	_ = pipe.sender.Close()
@@ -520,28 +483,34 @@ func TestPublicationFailuresLeaveTheDestinationFencedAndARetryCompletes(t *testi
 	world := newTransferWorld(t)
 	aDb := core.DataLayoutAt(world.aData).Database()
 	bDb := core.DataLayoutAt(world.bData).Database()
-	rollbackLog := []string{"stop", "recheck", "fence", "build", "clear", "rollback"}
+	rollbackLog := []string{"stop", "recheck", "fence", "build", "copy", "clear", "rollback"}
 
-	// Before the rewritten store is set aside.
-	result := transferAttempt(t, world, "t1", transferFailingAt(PublicationStepBeforeStoreRename))
+	// Before the store is loaded.
+	result := transferAttempt(t, world, "t1", transferFailingAt(PublicationStepBeforeStoreLoad))
 	transferRequireContains(t, result.requireFailure(t), "injected failure")
 	transferRequireEntries(t, result.log, rollbackLog)
 	// The source is unfenced.
 	transferRequireFence(t, aDb, nil)
-	if transferExists(bDb) {
+	if transferStoreExists(t, world.bData) {
 		t.Fatal("the destination store exists")
 	}
 
-	// Dependencies are published, the store is not yet in place.
-	result = transferAttempt(t, world, "t1", transferFailingAt(PublicationStepBeforeStorePlacement))
+	// The store is loaded, and nothing it names is there yet.
+	result = transferAttempt(t, world, "t1", transferFailingAt(PublicationStepBeforeDependencies))
 	result.requireFailure(t)
-	if transferExists(bDb) {
-		t.Fatal("the destination store exists")
+	want := world.fence("t1")
+	transferRequireFence(t, bDb, &want)
+	if transferExists(filepath.Join(world.bHome, ".codex-personal")) {
+		t.Fatal("the dependencies were published")
 	}
+
+	// Everything is published, and the store is still fenced.
+	result = transferAttempt(t, world, "t1", transferFailingAt(PublicationStepBeforeActivation))
+	result.requireFailure(t)
+	transferRequireFence(t, bDb, &want)
 	if !transferExists(filepath.Join(world.bHome, ".codex-personal/auth.json")) {
 		t.Fatal("the dependencies were not published")
 	}
-
 	if !transferExists(filepath.Join(world.bData, "unknown-user-file")) {
 		t.Fatal("unknown-user-file was not published")
 	}
@@ -549,11 +518,14 @@ func TestPublicationFailuresLeaveTheDestinationFencedAndARetryCompletes(t *testi
 	// survive the next attempt.
 	requireNoError(t, os.Remove(filepath.Join(world.aData, "unknown-user-file")))
 
-	// The store is in place and still fenced; a new source fence replaces the
-	// rolled-back attempt, which was stale.
-	result = transferAttempt(t, world, "t2", transferFailingAt(PublicationStepBeforeUnfence))
+	// So must a record that the rolled-back attempt loaded, and not one that
+	// the source wrote since.
+	transferAddNotices(t, aDb, 300, 5)
+
+	// A new source fence replaces the rolled-back attempt, which was stale.
+	result = transferAttempt(t, world, "t2", transferFailingAt(PublicationStepBeforeActivation))
 	result.requireFailure(t)
-	want := world.fence("t2")
+	want = world.fence("t2")
 	transferRequireFence(t, bDb, &want)
 	session := transferSession()
 	refused := store.SaveSessionTo(bDb, &session)
@@ -563,18 +535,12 @@ func TestPublicationFailuresLeaveTheDestinationFencedAndARetryCompletes(t *testi
 	if !strings.Contains(strings.ToLower(refused.Error()), "fence") {
 		t.Fatalf("a normal open must refuse the fenced store: %v", refused)
 	}
-	if transferExists(world.bWiki) {
-		t.Fatal("the migrated session history index appears only at activation")
-	}
 
 	// Retry under the same fence resumes and activates.
 	result = transferAttempt(t, world, "t2", nil)
-	outcome := result.requireOK(t)
+	result.requireOK(t)
 	if result.log[len(result.log)-1] != "activated" {
 		t.Fatalf("log = %q", result.log)
-	}
-	if !outcome.Summary.Sessionwiki {
-		t.Fatal("the summary does not report the session history index")
 	}
 	transferRequireFence(t, bDb, nil)
 	two := transferSession()
@@ -583,15 +549,7 @@ func TestPublicationFailuresLeaveTheDestinationFencedAndARetryCompletes(t *testi
 	if transferExists(core.DataLayoutAt(world.bData).MigrateStage()) {
 		t.Fatal("staging is not removed")
 	}
-	if rows := transferCountRows(t, world.bWiki); rows != 600 {
-		t.Fatalf("the session history index has %d rows, want 600", rows)
-	}
-	if rows := transferCountRows(t, bDb); rows != 3000 {
-		t.Fatalf("the store has %d rows, want 3000", rows)
-	}
-	if transferExists(world.bWiki + ".mj-migrate-pending") {
-		t.Fatal("the pending index is left")
-	}
+	transferRequireNotices(t, bDb, 305)
 	if transferExists(filepath.Join(world.bData, "unknown-user-file")) {
 		t.Fatal("a file removed on the source survived")
 	}
@@ -633,7 +591,7 @@ func (l *transferLive) send(t *testing.T, request Request) Response {
 }
 
 func transferManifestRequest() transferRequest {
-	return transferRequest{request: RequestStageManifest{Files: true, HashFiles: false, Blocks: []DbTarget{}}}
+	return transferRequest{request: RequestStageManifest{Files: true, HashFiles: false}}
 }
 
 // transferWithoutMember is `serde_json::to_value`, `remove` of members, and
@@ -754,32 +712,31 @@ func TestHelloReportsStagedBytesWithoutFollowingSymlinks(t *testing.T) {
 		t.Fatalf("%+v", responses)
 	}
 	empty := emptyReply.Value
-	if empty.StagedBytesData != 0 || empty.StagedBytesConfig != 0 || empty.StagedBytesSessionwiki != 0 {
-		t.Fatalf("staged bytes = %d %d %d, want 0 0 0", empty.StagedBytesData, empty.StagedBytesConfig, empty.StagedBytesSessionwiki)
+	if empty.StagedBytesData != 0 || empty.StagedBytesConfig != 0 {
+		t.Fatalf("staged bytes = %d %d, want 0 0", empty.StagedBytesData, empty.StagedBytesConfig)
 	}
 	if transferExists(stage) {
 		t.Fatal("hello created staging")
 	}
 	var oldAck HelloAck
-	transferWithoutMember(t, empty, &oldAck, "staged_bytes_data", "staged_bytes_config", "staged_bytes_sessionwiki")
-	if oldAck.StagedBytesData != 0 || oldAck.StagedBytesConfig != 0 || oldAck.StagedBytesSessionwiki != 0 {
-		t.Fatalf("legacy staged bytes = %d %d %d, want 0 0 0", oldAck.StagedBytesData, oldAck.StagedBytesConfig, oldAck.StagedBytesSessionwiki)
+	transferWithoutMember(t, empty, &oldAck, "staged_bytes_data", "staged_bytes_config")
+	if oldAck.StagedBytesData != 0 || oldAck.StagedBytesConfig != 0 {
+		t.Fatalf("legacy staged bytes = %d %d, want 0 0", oldAck.StagedBytesData, oldAck.StagedBytesConfig)
 	}
 
 	data := transferBig(7, 1024*1024+17)
 	home := bytes.Repeat([]byte{1}, 123)
 	config := bytes.Repeat([]byte{2}, 211)
-	wiki := bytes.Repeat([]byte{3}, 333)
+	copied := bytes.Repeat([]byte{3}, 333)
 	requests := []transferRequest{transferHello()}
 	requests = append(requests, transferPut(t, TransferScopeData, "nested/data", data)...)
 	requests = append(requests, transferPut(t, TransferScopeHome, "profile/token", home)...)
 	requests = append(requests, transferPut(t, TransferScopeConfig, "keys/key", config)...)
-	requests = append(requests, transferPut(t, TransferScopeSessionWiki, "index.db", wiki)...)
+	requests = append(requests, transferPut(t, TransferScopeStore, storeCopyName, copied)...)
 	requests = append(requests, transferDone())
 	_, outcome = transferExchange(t, world.receiver(nil), requests)
 	requireNoError(t, outcome)
 	transferWrite(t, filepath.Join(stage, "rewritten/store"), bytes.Repeat([]byte{4}, 77))
-	transferWrite(t, world.bWiki+".mj-migrate-pending", bytes.Repeat([]byte{5}, 444))
 	outside := filepath.Join(world.root, "outside")
 	transferWrite(t, filepath.Join(outside, "large"), bytes.Repeat([]byte{9}, 2048))
 	requireNoError(t, os.Symlink(filepath.Join(outside, "large"), filepath.Join(stage, "raw/data/link-to-file")))
@@ -792,28 +749,24 @@ func TestHelloReportsStagedBytesWithoutFollowingSymlinks(t *testing.T) {
 		t.Fatalf("%+v", responses)
 	}
 	ack := reply.Value
-	if want := uint64(len(data) + len(home) + 77); ack.StagedBytesData != want {
+	if want := uint64(len(data) + len(home) + len(copied) + 77); ack.StagedBytesData != want {
 		t.Fatalf("staged data bytes = %d, want %d", ack.StagedBytesData, want)
 	}
 	if want := uint64(len(config)); ack.StagedBytesConfig != want {
 		t.Fatalf("staged config bytes = %d, want %d", ack.StagedBytesConfig, want)
 	}
-	if want := uint64(len(wiki) + 444); ack.StagedBytesSessionwiki != want {
-		t.Fatalf("staged session history bytes = %d, want %d", ack.StagedBytesSessionwiki, want)
-	}
 }
 
 func TestDestinationEntriesThatAlreadyExistAreRefusedAndNeverTouched(t *testing.T) {
 	world := newTransferWorld(t)
-	bDb := core.DataLayoutAt(world.bData).Database()
-	// Neither an mj.sqlite3 nor a config.toml, so only the entry check can refuse.
+	// Neither a store nor a config.toml, so only the entry check can refuse.
 	transferWrite(t, filepath.Join(world.bData, "sessions/unrelated"), []byte("mine"))
 	for _, attempt := range []struct {
 		fence string
 		hook  PublicationHook
 	}{
 		{"t1", nil},
-		{"t2", transferFailingAt(PublicationStepBeforeStoreRename)},
+		{"t2", transferFailingAt(PublicationStepBeforeStoreLoad)},
 	} {
 		result := transferAttempt(t, world, attempt.fence, attempt.hook)
 		transferRequireContains(t, result.requireFailure(t), "already exists")
@@ -821,7 +774,7 @@ func TestDestinationEntriesThatAlreadyExistAreRefusedAndNeverTouched(t *testing.
 			t.Fatalf("log = %q", result.log)
 		}
 		transferRequireBytes(t, filepath.Join(world.bData, "sessions/unrelated"), []byte("mine"))
-		if transferExists(bDb) {
+		if transferStoreExists(t, world.bData) {
 			t.Fatal("the destination store exists")
 		}
 	}
@@ -858,7 +811,7 @@ func TestAnEntryCreatedDuringPublicationIsNeitherReplacedNorDeletedOnRetry(t *te
 	requireNoError(t, os.RemoveAll(profile))
 	var created atomic.Bool
 	racing := func(step PublicationStep) error {
-		if step == PublicationStepBeforeStoreRename && !created.Swap(true) {
+		if step == PublicationStepBeforeStoreLoad && !created.Swap(true) {
 			if err := os.MkdirAll(filepath.Dir(token), 0o777); err != nil {
 				return err
 			}
@@ -869,9 +822,8 @@ func TestAnEntryCreatedDuringPublicationIsNeitherReplacedNorDeletedOnRetry(t *te
 	result := transferAttempt(t, world, "t2", racing)
 	transferRequireContains(t, result.requireFailure(t), "already exists")
 	transferRequireBytes(t, token, []byte("user token"))
-	if transferExists(bDb) {
-		t.Fatal("the destination store exists")
-	}
+	want := world.fence("t2")
+	transferRequireFence(t, bDb, &want)
 
 	// A retry with a new fence removes what the failed attempt created, and
 	// still refuses to touch the user's file.
@@ -889,28 +841,11 @@ func TestAnEntryCreatedDuringPublicationIsNeitherReplacedNorDeletedOnRetry(t *te
 	transferRequireFence(t, bDb, nil)
 }
 
-func TestAnExistingSessionwikiSurvivesFailuresBeforeItIsReplaced(t *testing.T) {
-	world := newTransferWorld(t)
-	transferDropDatabase(t, transferWalDatabase(t, world.bWiki, 5))
-	for _, fence := range []string{"t1", "t2"} {
-		result := transferAttemptWith(t, world, fence, transferFailingAt(PublicationStepBeforeStoreRename), true)
-		result.requireFailure(t)
-		if rows := transferCountRows(t, world.bWiki); rows != 5 {
-			t.Fatalf("%s: the existing index has %d rows, want 5", fence, rows)
-		}
-	}
-	result := transferAttemptWith(t, world, "t3", nil, true)
-	result.requireOK(t)
-	if rows := transferCountRows(t, world.bWiki); rows != 600 {
-		t.Fatalf("the replaced index has %d rows, want 600", rows)
-	}
-}
-
 func TestAnEntryReplacedBySomeoneElseIsNeverDeletedByARetry(t *testing.T) {
 	world := newTransferWorld(t)
 	bDb := core.DataLayoutAt(world.bData).Database()
 	configToml := filepath.Join(world.bConfig, "config.toml")
-	result := transferAttempt(t, world, "t1", transferFailingAt(PublicationStepBeforeStorePlacement))
+	result := transferAttempt(t, world, "t1", transferFailingAt(PublicationStepBeforeActivation))
 	result.requireFailure(t)
 	if !transferExists(configToml) {
 		t.Fatal("config.toml was not published")
@@ -930,31 +865,8 @@ func TestAnEntryReplacedBySomeoneElseIsNeverDeletedByARetry(t *testing.T) {
 	if !transferExists(filepath.Join(world.bData, "sessions")) {
 		t.Fatal("a refused cleanup removed the published data")
 	}
-	if transferExists(bDb) {
-		t.Fatal("the destination store exists")
-	}
-}
-
-func TestASessionwikiIndexInUseIsNotReplaced(t *testing.T) {
-	world := newTransferWorld(t)
-	// Another connection holds a read transaction on the destination's index.
-	held := transferWalDatabase(t, world.bWiki, 5)
-	_, err := held.Exec("BEGIN; SELECT count(*) FROM scratch")
-	requireNoError(t, err)
-	result := transferAttemptWith(t, world, "t1", nil, true)
-	transferRequireContains(t, result.requireFailure(t), "currently in use")
-	if rows := transferCountRows(t, world.bWiki); rows != 5 {
-		t.Fatalf("the destination's index has %d rows, want 5", rows)
-	}
-
-	_, err = held.Exec("COMMIT")
-	requireNoError(t, err)
-	transferDropDatabase(t, held)
-	result = transferAttemptWith(t, world, "t2", nil, true)
-	result.requireOK(t)
-	if rows := transferCountRows(t, world.bWiki); rows != 600 {
-		t.Fatalf("the replaced index has %d rows, want 600", rows)
-	}
+	want := world.fence("t1")
+	transferRequireFence(t, bDb, &want)
 }
 
 // transferRestoreWritable restores owner access to read-only test directories
@@ -981,71 +893,6 @@ func TestAReadOnlyDirectoryInACopiedProfileHomeArrivesWithItsFiles(t *testing.T)
 	// The source's mode is restored once the directory is filled.
 	if mode := transferMode(t, copied); mode != 0o555 {
 		t.Fatalf("%s has mode %o, want 555", copied, mode)
-	}
-}
-
-func TestAFreshSessionwikiIndexAppearsOnlyAtActivationAndStaleFilesAreRefused(t *testing.T) {
-	world := newTransferWorld(t)
-	pending := world.bWiki + ".mj-migrate-pending"
-	wal := world.bWiki + "-wal"
-	// The destination's own index, held open: overwriting it fails before
-	// anything is placed, so a retry's cleanup must leave it alone.
-	held := transferWalDatabase(t, world.bWiki, 5)
-	_, err := held.Exec("BEGIN; SELECT count(*) FROM scratch")
-	requireNoError(t, err)
-	for _, fence := range []string{"t1", "t2"} {
-		result := transferAttemptWith(t, world, fence, nil, true)
-		result.requireFailure(t)
-		if rows := transferCountRows(t, world.bWiki); rows != 5 {
-			t.Fatalf("%s: the destination's index has %d rows, want 5", fence, rows)
-		}
-	}
-	_, err = held.Exec("COMMIT")
-	requireNoError(t, err)
-	transferDropDatabase(t, held)
-	if transferExists(pending) {
-		t.Fatal("a pending index is left")
-	}
-
-	// A fresh destination stays without an index until activation, so no other
-	// process can open it and write what a rollback would then lose.
-	requireNoError(t, os.Remove(world.bWiki))
-	result := transferAttemptWith(t, world, "t3", transferFailingAt(PublicationStepBeforeStorePlacement), false)
-	result.requireFailure(t)
-	if transferExists(world.bWiki) {
-		t.Fatal("the index appeared before activation")
-	}
-	if !transferExists(pending) {
-		t.Fatal("the pending index is missing")
-	}
-	// Someone creates an index of their own before the retry: it is refused
-	// and kept, and the failed attempt's pending file is cleaned up.
-	transferDropDatabase(t, transferWalDatabase(t, world.bWiki, 7))
-	result = transferAttemptWith(t, world, "t4", nil, false)
-	transferRequireContains(t, result.requireFailure(t), "already has session history index files")
-	if rows := transferCountRows(t, world.bWiki); rows != 7 {
-		t.Fatalf("their index has %d rows, want 7", rows)
-	}
-	if transferExists(pending) {
-		t.Fatal("the failed attempt's pending file is not cleaned up")
-	}
-
-	// A stale journal file without an index is refused as well, and kept.
-	requireNoError(t, os.Remove(world.bWiki))
-	transferWrite(t, wal, []byte("stale"))
-	result = transferAttemptWith(t, world, "t5", nil, false)
-	transferRequireContains(t, result.requireFailure(t), "already has session history index files")
-	transferRequireBytes(t, wal, []byte("stale"))
-
-	// Once the destination is clean the migration completes.
-	requireNoError(t, os.Remove(wal))
-	result = transferAttemptWith(t, world, "t6", nil, false)
-	result.requireOK(t)
-	if rows := transferCountRows(t, world.bWiki); rows != 600 {
-		t.Fatalf("the migrated index has %d rows, want 600", rows)
-	}
-	if transferExists(pending) {
-		t.Fatal("a pending index is left")
 	}
 }
 
@@ -1085,51 +932,6 @@ func TestAPrivateDirectoryIsNeverVisibleWithWiderAccessWhileItIsFilled(t *testin
 	}
 }
 
-func TestAnOverwrittenSessionwikiIndexIsReplacedOnlyAfterTheActivationCommit(t *testing.T) {
-	world := newTransferWorld(t)
-	bDb := core.DataLayoutAt(world.bData).Database()
-	pending := world.bWiki + ".mj-migrate-pending"
-	transferDropDatabase(t, transferWalDatabase(t, world.bWiki, 5))
-
-	// Failing before the commit, even with the migrated index installed beside
-	// it, leaves the destination's own index as it was.
-	for _, attempt := range []struct {
-		fence string
-		step  PublicationStep
-	}{
-		{"t1", PublicationStepBeforeStorePlacement},
-		{"t1", PublicationStepBeforeUnfence},
-		{"t2", PublicationStepBeforeUnfence},
-	} {
-		result := transferAttemptWith(t, world, attempt.fence, transferFailingAt(attempt.step), true)
-		result.requireFailure(t)
-		if rows := transferCountRows(t, world.bWiki); rows != 5 {
-			t.Fatalf("%s %v: the destination's index has %d rows, want 5", attempt.fence, attempt.step, rows)
-		}
-		if !transferExists(pending) {
-			t.Fatalf("%s %v: the pending index is missing", attempt.fence, attempt.step)
-		}
-	}
-
-	// The commit happened and the process died before the rename: a retry under
-	// the same fence finishes the replacement.
-	result := transferAttemptWith(t, world, "t3", transferFailingAt(PublicationStepBeforeUnfence), true)
-	result.requireFailure(t)
-	if rows := transferCountRows(t, world.bWiki); rows != 5 {
-		t.Fatalf("the destination's index has %d rows, want 5", rows)
-	}
-	want := world.fence("t3")
-	requireNoError(t, store.ClearStoreFenceFile(bDb, &want))
-	result = transferAttemptWith(t, world, "t3", nil, true)
-	result.requireOK(t)
-	if rows := transferCountRows(t, world.bWiki); rows != 600 {
-		t.Fatalf("the replaced index has %d rows, want 600", rows)
-	}
-	if transferExists(pending) {
-		t.Fatal("a pending index is left")
-	}
-}
-
 func TestAStaleDirectoryModeIsNotAppliedThroughALinkThatReplacedTheDirectory(t *testing.T) {
 	world := newTransferWorld(t)
 	source := filepath.Join(world.aHome, ".codex-personal/readonly-dir")
@@ -1143,7 +945,7 @@ func TestAStaleDirectoryModeIsNotAppliedThroughALinkThatReplacedTheDirectory(t *
 	// is recorded as 0555, is replaced by a link to a directory elsewhere.
 	staged := filepath.Join(core.DataLayoutAt(world.bData).MigrateStage(), "raw/home/.codex-personal/readonly-dir")
 	swap := func(step PublicationStep) error {
-		if step == PublicationStepBeforeStoreRename {
+		if step == PublicationStepBeforeStoreLoad {
 			if err := os.RemoveAll(staged); err != nil {
 				return err
 			}
@@ -1151,7 +953,7 @@ func TestAStaleDirectoryModeIsNotAppliedThroughALinkThatReplacedTheDirectory(t *
 		}
 		return nil
 	}
-	result := transferAttemptWith(t, world, "t1", swap, false)
+	result := transferAttempt(t, world, "t1", swap)
 	result.requireOK(t)
 	published := filepath.Join(world.bHome, ".codex-personal/readonly-dir")
 	info, err := os.Lstat(published)
@@ -1165,46 +967,49 @@ func TestAStaleDirectoryModeIsNotAppliedThroughALinkThatReplacedTheDirectory(t *
 	}
 }
 
-func TestAnUnfencedStoreCountsAsActivatedOnlyIfThisPublicationPlacedIt(t *testing.T) {
+func TestAnUnfencedStoreCountsAsActivatedOnlyIfThisPublicationLoadedIt(t *testing.T) {
 	world := newTransferWorld(t)
 	bDb := core.DataLayoutAt(world.bData).Database()
 	stage := core.DataLayoutAt(world.bData).MigrateStage()
 
-	// Failed before the store was placed; a client then makes a store of its own.
-	result := transferAttempt(t, world, "t1", transferFailingAt(PublicationStepBeforeStorePlacement))
+	// Failed before the store was loaded; a client then makes a store of its own.
+	result := transferAttempt(t, world, "t1", transferFailingAt(PublicationStepBeforeStoreLoad))
 	result.requireFailure(t)
-	if transferExists(bDb) {
+	if transferStoreExists(t, world.bData) {
 		t.Fatal("the destination store exists")
 	}
 	theirs := transferSession()
 	theirs.ID = "theirs"
 	requireNoError(t, store.SaveSessionTo(bDb, &theirs))
 	result = transferAttempt(t, world, "t1", nil)
-	transferRequireContains(t, result.requireFailure(t), "unrelated active mj.sqlite3")
+	transferRequireContains(t, result.requireFailure(t), "already has sessions of its own")
 	if !transferExists(stage) {
 		t.Fatal("staging is not kept")
 	}
-	connection, err := sqlitedb.Open(bDb)
+	connection, err := store.OpenConnectionReadOnly(bDb)
 	requireNoError(t, err)
-	var count int64
-	requireNoError(t, connection.QueryRow("SELECT count(*) FROM sessions WHERE session_id='theirs'").Scan(&count))
+	var ids string
+	requireNoError(t, connection.QueryRow("SELECT string_agg(session_id, ',') FROM sessions").Scan(&ids))
 	requireNoError(t, connection.Close())
-	if count != 1 {
-		t.Fatalf("their session count = %d, want 1", count)
+	if ids != "theirs" {
+		t.Fatalf("their store has the sessions %q", ids)
 	}
-	requireNoError(t, os.Remove(bDb))
-	for _, suffix := range []string{"-wal", "-shm"} {
-		_ = os.Remove(bDb + suffix)
-	}
+}
 
-	// Placed and then unfenced, with the reply lost: the retry recognizes it.
-	result = transferAttempt(t, world, "t1", transferFailingAt(PublicationStepBeforeUnfence))
+func TestAnActivationWhoseReplyWasLostIsRecognized(t *testing.T) {
+	world := newTransferWorld(t)
+	bDb := core.DataLayoutAt(world.bData).Database()
+	stage := core.DataLayoutAt(world.bData).MigrateStage()
+	result := transferAttempt(t, world, "t1", transferFailingAt(PublicationStepBeforeActivation))
 	result.requireFailure(t)
 	want := world.fence("t1")
 	transferRequireFence(t, bDb, &want)
 	requireNoError(t, store.ClearStoreFenceFile(bDb, &want))
 	result = transferAttempt(t, world, "t1", nil)
 	outcome := result.requireOK(t)
+	if result.log[len(result.log)-1] != "activated" {
+		t.Fatalf("log = %q", result.log)
+	}
 	if !slices.ContainsFunc(outcome.Summary.Warnings, func(warning string) bool { return strings.Contains(warning, "already activated") }) {
 		t.Fatalf("warnings = %q", outcome.Summary.Warnings)
 	}
@@ -1214,116 +1019,6 @@ func TestAnUnfencedStoreCountsAsActivatedOnlyIfThisPublicationPlacedIt(t *testin
 	two := transferSession()
 	two.ID = "two"
 	requireNoError(t, store.SaveSessionTo(bDb, &two))
-}
-
-func TestAFailedSessionwikiInstallAfterActivationKeepsStagingForARetry(t *testing.T) {
-	world := newTransferWorld(t)
-	bDb := core.DataLayoutAt(world.bData).Database()
-	stage := core.DataLayoutAt(world.bData).MigrateStage()
-	pending := world.bWiki + ".mj-migrate-pending"
-	// Just before the commit, an index of someone else's appears at the path.
-	racing := func(step PublicationStep) error {
-		if step == PublicationStepBeforeUnfence && !transferExists(world.bWiki) {
-			connection, err := transferWalDatabaseErr(world.bWiki, 7)
-			if err != nil {
-				return err
-			}
-			return connection.Close()
-		}
-		return nil
-	}
-	result := transferAttempt(t, world, "t1", racing)
-	outcome := result.requireOK(t)
-	if !slices.ContainsFunc(outcome.Summary.Warnings, func(warning string) bool { return strings.Contains(warning, "waiting at") }) {
-		t.Fatalf("warnings = %q", outcome.Summary.Warnings)
-	}
-	transferRequireFence(t, bDb, nil)
-	// Their index is untouched.
-	if rows := transferCountRows(t, world.bWiki); rows != 7 {
-		t.Fatalf("their index has %d rows, want 7", rows)
-	}
-	if !transferExists(pending) || !transferExists(stage) {
-		t.Fatal("the pending index or the staging is not kept")
-	}
-
-	// Once the way is clear, a retry finishes the install from the kept staging.
-	for _, path := range []string{world.bWiki, world.bWiki + "-wal", world.bWiki + "-shm"} {
-		_ = os.Remove(path)
-	}
-	result = transferAttempt(t, world, "t1", nil)
-	result.requireOK(t)
-	if rows := transferCountRows(t, world.bWiki); rows != 600 {
-		t.Fatalf("the migrated index has %d rows, want 600", rows)
-	}
-	if transferExists(pending) || transferExists(stage) {
-		t.Fatal("the pending index or the staging is left")
-	}
-}
-
-func TestRecoveryAfterTheCommitNeverFailsThePublication(t *testing.T) {
-	world := newTransferWorld(t)
-	bDb := core.DataLayoutAt(world.bData).Database()
-	stage := core.DataLayoutAt(world.bData).MigrateStage()
-	pending := world.bWiki + ".mj-migrate-pending"
-	result := transferAttempt(t, world, "t1", transferFailingAt(PublicationStepBeforeUnfence))
-	result.requireFailure(t)
-	if !transferExists(pending) {
-		t.Fatal("the pending index is missing")
-	}
-	// The commit happened and the reply was lost; the pending index was then
-	// replaced by someone else.
-	want := world.fence("t1")
-	requireNoError(t, store.ClearStoreFenceFile(bDb, &want))
-	kept := filepath.Join(world.root, "old-pending")
-	requireNoError(t, os.Link(pending, kept))
-	requireNoError(t, os.Remove(pending))
-	transferWrite(t, pending, []byte("theirs"))
-
-	result = transferAttempt(t, world, "t1", nil)
-	// An activated destination must not report a failure.
-	outcome := result.requireOK(t)
-	if result.log[len(result.log)-1] != "activated" {
-		t.Fatalf("log = %q", result.log)
-	}
-	if !slices.ContainsFunc(outcome.Summary.Warnings, func(warning string) bool { return strings.Contains(warning, "already activated") }) {
-		t.Fatalf("warnings = %q", outcome.Summary.Warnings)
-	}
-	transferRequireBytes(t, pending, []byte("theirs"))
-	if transferExists(world.bWiki) {
-		t.Fatal("the index was put in place")
-	}
-	if !transferExists(stage) {
-		t.Fatal("staging is not kept for inspection")
-	}
-}
-
-func TestAnOverwriteNeverReplacesAnIndexItDoesNotHold(t *testing.T) {
-	world := newTransferWorld(t)
-	stage := core.DataLayoutAt(world.bData).MigrateStage()
-	pending := world.bWiki + ".mj-migrate-pending"
-	// Overwrite was asked for, but there was no index to lock; a rival index
-	// appears just before the commit.
-	rival := func(step PublicationStep) error {
-		if step == PublicationStepBeforeUnfence && !transferExists(world.bWiki) {
-			connection, err := transferWalDatabaseErr(world.bWiki, 7)
-			if err != nil {
-				return err
-			}
-			return connection.Close()
-		}
-		return nil
-	}
-	result := transferAttemptWith(t, world, "t1", rival, true)
-	outcome := result.requireOK(t)
-	if !slices.ContainsFunc(outcome.Summary.Warnings, func(warning string) bool { return strings.Contains(warning, "waiting at") }) {
-		t.Fatalf("warnings = %q", outcome.Summary.Warnings)
-	}
-	if rows := transferCountRows(t, world.bWiki); rows != 7 {
-		t.Fatalf("the rival index has %d rows, want 7", rows)
-	}
-	if !transferExists(pending) || !transferExists(stage) {
-		t.Fatal("the pending index or the staging is not kept")
-	}
 }
 
 func TestOrphanedPutTemporariesArePurgedAndUserLockFilesArePublished(t *testing.T) {

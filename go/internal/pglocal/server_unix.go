@@ -127,8 +127,17 @@ func (s *Server) prepareSockets() error {
 	if s.user.dropped {
 		owner = s.user.uid
 	}
+	mode := info.Mode().Perm()
+	if mode != 0o700 && info.IsDir() && filepath.Dir(directory) == s.directory {
+		// It is one of a data directory that was restored or copied, as in
+		// adoptCluster.
+		if err := os.Chmod(directory, 0o700); err != nil {
+			return err
+		}
+		mode = 0o700
+	}
 	status, ok := info.Sys().(*syscall.Stat_t)
-	if !info.IsDir() || info.Mode().Perm() != 0o700 || !ok || status.Uid != uint32(owner) {
+	if !info.IsDir() || mode != 0o700 || !ok || status.Uid != uint32(owner) {
 		return fmt.Errorf("%s does not belong to the private PostgreSQL server; remove it", directory)
 	}
 	return nil

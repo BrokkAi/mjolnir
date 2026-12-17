@@ -395,6 +395,9 @@ func RewriteStagedConfigAndFiles(sourceConfigPath string, outputConfigPath strin
 		config.Github.App = &app
 	}
 	config.Daemon = core.DefaultDaemonConfig()
+	// The database the source names is the source's: its store stays there,
+	// fenced, and this host's goes into a server of its own.
+	config.Database = core.DatabaseConfig{}
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}

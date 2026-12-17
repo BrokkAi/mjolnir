@@ -78,9 +78,10 @@ const (
 
 // PresenceHere is whether this process's data directory has a store. It
 // connects to nothing.
-func PresenceHere() (Presence, error) { return presenceIn(core.CurrentDataLayout().Root()) }
+func PresenceHere() (Presence, error) { return PresenceIn(core.CurrentDataLayout().Root()) }
 
-func presenceIn(directory string) (Presence, error) {
+// PresenceIn is PresenceHere for any data directory.
+func PresenceIn(directory string) (Presence, error) {
 	record, err := readStoreRecord(directory)
 	switch {
 	case err != nil:
@@ -158,7 +159,7 @@ func (d *Database) establish(ctx context.Context, directory string, progress fun
 		return "", err
 	}
 	if record == nil {
-		presence, err := presenceIn(directory)
+		presence, err := PresenceIn(directory)
 		if err != nil {
 			return "", err
 		}
@@ -170,6 +171,10 @@ func (d *Database) establish(ctx context.Context, directory string, progress fun
 	switch {
 	case record == nil && found == "":
 		if identity, err = core.EnsureInstanceIdentityAt(instance, directory); err != nil {
+			return "", err
+		}
+	case record == nil && importing && d.private != nil:
+		if identity, err = d.reclaim(ctx, directory, instance); err != nil {
 			return "", err
 		}
 	case record == nil:
@@ -186,6 +191,25 @@ func (d *Database) establish(ctx context.Context, directory string, progress fun
 		return "", err
 	}
 	return identity, d.record(directory, record, identity)
+}
+
+// reclaim makes a new store for directory out of one in its private server that
+// waits for records that will not come: a copy into it failed, and left it as
+// it was created. On another server that can be somebody else's copy.
+func (d *Database) reclaim(ctx context.Context, directory, instance string) (core.InstanceIdentity, error) {
+	identity, err := core.EnsureInstanceIdentityAt(instance, directory)
+	if err != nil {
+		return "", err
+	}
+	result, err := d.pool.ExecContext(ctx, `UPDATE mj_metadata SET store_id = $1, instance_name = $2, importing = false, updated_at = now()
+		WHERE importing AND NOT EXISTS (SELECT 1 FROM sessions)`, string(identity), instance)
+	if err != nil {
+		return "", err
+	}
+	if changed, err := result.RowsAffected(); err != nil || changed == 0 {
+		return "", errors.Join(err, UnfinishedImport{})
+	}
+	return identity, nil
 }
 
 // establishConverted is establish for a directory with a SQLite store.

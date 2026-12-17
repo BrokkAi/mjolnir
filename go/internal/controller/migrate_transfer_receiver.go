@@ -1,7 +1,7 @@
 // Port of mj-controller/src/migrate/transfer/receiver.rs.
 
 // The destination side of `mj migrate`: stage incoming files, then publish
-// them under B's locks with one SQLite commit as the activation.
+// them under B's locks with one commit in the store as the activation.
 
 package controller
 
@@ -25,7 +25,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -35,23 +35,23 @@ import (
 type PublicationStep int
 
 const (
-	// The rewritten store is complete in the raw staging directory.
-	PublicationStepBeforeStoreRename PublicationStep = iota
-	// Everything else is published; the store is still staged.
-	PublicationStepBeforeStorePlacement
-	// The fenced store is in its final place.
-	PublicationStepBeforeUnfence
+	// Everything is staged, and the destination has nothing of it yet.
+	PublicationStepBeforeStoreLoad PublicationStep = iota
+	// The whole store is loaded, still fenced, and nothing else is published.
+	PublicationStepBeforeDependencies
+	// Everything is published; the store is still fenced.
+	PublicationStepBeforeActivation
 )
 
 // String is the variant name Rust's derived Debug prints.
 func (s PublicationStep) String() string { //l10n:ignore debug form for logs and test failures
 	switch s {
-	case PublicationStepBeforeStoreRename:
-		return "BeforeStoreRename"
-	case PublicationStepBeforeStorePlacement:
-		return "BeforeStorePlacement"
-	case PublicationStepBeforeUnfence:
-		return "BeforeUnfence"
+	case PublicationStepBeforeStoreLoad:
+		return "BeforeStoreLoad"
+	case PublicationStepBeforeDependencies:
+		return "BeforeDependencies"
+	case PublicationStepBeforeActivation:
+		return "BeforeActivation"
 	}
 	return fmt.Sprintf("PublicationStep(%d)", int(s))
 }
@@ -61,28 +61,21 @@ type PublicationHook = func(PublicationStep) error
 type StartDaemon = func() error
 
 type ReceiverConfig struct {
-	DataDir       string
-	ConfigDir     string
-	HomeDir       string
-	SessionwikiDb string
+	DataDir   string
+	ConfigDir string
+	HomeDir   string
 	// Start B's daemon while the start lock is still held.
 	StartDaemon StartDaemon
 	Hook        PublicationHook
+	// Progress, which may be nil, hears what takes long.
+	Progress func(l10n.Message)
 }
 
 var forbiddenDataNames = []string{"controller.lock", "daemon-start.lock", ".mj-migrate-stage"}
 
-const mainDb = "mj.sqlite3"
-
-const mainWal = "mj.sqlite3-wal"
-
-const mainShm = "mj.sqlite3-shm"
-
-const wikiDb = "index.db"
-
-const wikiWal = "index.db-wal"
-
-const wikiShm = "index.db-shm"
+// The files of an earlier release's store, which an interrupted migration of
+// that release may have staged.
+var earlierStoreNames = []string{"mj.sqlite3", "mj.sqlite3-wal", "mj.sqlite3-shm"}
 
 const publicationFile = "publication.json"
 
@@ -129,16 +122,9 @@ type publicationRecord struct {
 	OwnedDataEntries []ownedEntry `json:"owned_data_entries" serde:"default"` // serde(default)
 	// Top-level entries created in the configuration directory.
 	OwnedConfigEntries []ownedEntry `json:"owned_config_entries" serde:"default"` // serde(default)
-	// The migrated SessionWiki index is installed beside the destination's
-	// index path and renamed into place only after the activation commit, so
-	// nothing can open it, and nothing of the destination's is touched, before.
-	SessionwikiPending         bool          `json:"sessionwiki_pending" serde:"default"` // serde(default)
-	SessionwikiPendingIdentity *fileIdentity `json:"sessionwiki_pending_identity"`        // serde(default)
-	// Set once the fenced store is in its final place.
-	FinalDbPlaced bool `json:"final_db_placed" serde:"default"` // serde(default)
-	// The inode of the store this publication placed. An unfenced
-	// `mj.sqlite3` is "already activated" only if it is this one.
-	FinalDbIdentity *fileIdentity `json:"final_db_identity"` // serde(default)
+	// Set once the whole store is in the destination's database. It is fenced
+	// there, so one found without a fence was activated by this publication.
+	StoreLoaded bool `json:"store_loaded" serde:"default"` // serde(default)
 }
 
 func (p *publicationRecord) UnmarshalJSON(data []byte) error {
@@ -262,7 +248,7 @@ func publishableNames(raw string, skip func(string) bool) ([]string, error) {
 }
 
 func skippedDataName(name string) bool {
-	return name == mainDb || name == mainWal || name == mainShm || slices.Contains(forbiddenDataNames, name)
+	return slices.Contains(earlierStoreNames, name) || slices.Contains(forbiddenDataNames, name)
 }
 
 func skippedConfigName(name string) bool {
@@ -302,7 +288,7 @@ type stage struct {
 }
 
 // Every scope, in the order the scopes are declared.
-var allTransferScopes = []TransferScope{TransferScopeData, TransferScopeConfig, TransferScopeSessionWiki, TransferScopeHome}
+var allTransferScopes = []TransferScope{TransferScopeData, TransferScopeConfig, TransferScopeStore, TransferScopeHome}
 
 // writeStageFile is `NamedTempFile::new_in(root)`, `write_all`, `sync_all`
 // and `persist(destination)`: the file appears at `destination` whole, and a
@@ -347,8 +333,8 @@ func (s *stage) raw(scope TransferScope) string {
 		name = "data"
 	case TransferScopeConfig:
 		name = "config"
-	case TransferScopeSessionWiki:
-		name = "sessionwiki"
+	case TransferScopeStore:
+		name = "store"
 	case TransferScopeHome:
 		name = "home"
 	}
@@ -357,6 +343,11 @@ func (s *stage) raw(scope TransferScope) string {
 
 func (s *stage) rewritten() string {
 	return filepath.Join(s.root, "rewritten")
+}
+
+// storeCopy is the copy of the store, when it has arrived.
+func (s *stage) storeCopy() string {
+	return filepath.Join(s.raw(TransferScopeStore), storeCopyName)
 }
 
 func (s *stage) publication() string {
@@ -533,18 +524,12 @@ func (p *putState) discard() {
 	_ = os.Remove(p.temporary.Name())
 }
 
-type patchState struct {
-	file      *os.File
-	totalSize uint64
-}
-
 type receiver struct {
 	config *ReceiverConfig
 	stage  stage
 	// Set by `Hello`; `None` until then, `Some(Err)` when the destination refuses.
 	ready *async.Result[struct{}]
 	put   *putState
-	patch *patchState
 	// Held from the first staging request until publication has removed the
 	// staging directory: one receiver at a time owns a destination's staging.
 	stageLock *core.FileLock
@@ -559,7 +544,7 @@ func dropFileLock(lock *core.FileLock) {
 }
 
 // finish is what dropping the receiver does: the staging lock is released, a
-// file still being received is removed, and an open patch target is closed.
+// file still being received is removed.
 func (r *receiver) finish() {
 	if r.stageLock != nil {
 		dropFileLock(r.stageLock)
@@ -568,10 +553,6 @@ func (r *receiver) finish() {
 	if r.put != nil {
 		r.put.discard()
 		r.put = nil
-	}
-	if r.patch != nil {
-		_ = r.patch.file.Close()
-		r.patch = nil
 	}
 }
 
@@ -672,17 +653,17 @@ func stagedFileBytes(path string) (uint64, error) {
 	return total, nil
 }
 
-func stagedSizes(config *ReceiverConfig, stage *stage) (uint64, uint64, uint64, error) {
+func stagedSizes(stage *stage) (dataBytes uint64, configBytes uint64, err error) {
 	root, err := symlinkMetadataOpt(stage.root)
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, err
 	}
 	if root == nil || !root.IsDir() {
-		return 0, 0, 0, nil
+		return 0, 0, nil
 	}
 	raw, err := symlinkMetadataOpt(filepath.Join(stage.root, "raw"))
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, err
 	}
 	rawIsDir := raw != nil && raw.IsDir()
 	size := func(scope TransferScope) (uint64, error) {
@@ -693,40 +674,30 @@ func stagedSizes(config *ReceiverConfig, stage *stage) (uint64, uint64, uint64, 
 	}
 	rewritten, err := stagedFileBytes(stage.rewritten())
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, err
 	}
 	dataSize, err := size(TransferScopeData)
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, err
 	}
 	homeSize, err := size(TransferScopeHome)
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, err
 	}
-	data, ok := checkedAdd(dataSize, homeSize)
-	if ok {
-		data, ok = checkedAdd(data, rewritten)
-	}
-	if !ok {
-		return 0, 0, 0, errors.New("staged data sizes exceed u64")
-	}
-	configBytes, err := size(TransferScopeConfig)
+	storeSize, err := size(TransferScopeStore)
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, err
 	}
-	wikiSize, err := size(TransferScopeSessionWiki)
-	if err != nil {
-		return 0, 0, 0, err
+	data := uint64(0)
+	for _, part := range []uint64{dataSize, homeSize, storeSize, rewritten} {
+		sum, ok := checkedAdd(data, part)
+		if !ok {
+			return 0, 0, errors.New("staged data sizes exceed u64")
+		}
+		data = sum
 	}
-	pending, err := stagedFileBytes(sessionwikiPendingPath(config.SessionwikiDb))
-	if err != nil {
-		return 0, 0, 0, err
-	}
-	wiki, ok := checkedAdd(wikiSize, pending)
-	if !ok {
-		return 0, 0, 0, errors.New("staged session history index sizes exceed u64")
-	}
-	return data, configBytes, wiki, nil
+	configBytes, err = size(TransferScopeConfig)
+	return data, configBytes, err
 }
 
 func (r *receiver) requireReady() error {
@@ -774,13 +745,17 @@ func (r *receiver) handle(ctx context.Context, request Request, payload []byte) 
 		if err := r.ensureStagingLocked(); err != nil {
 			return nil, err
 		}
+		// While the source still runs.
+		if err := store.PrepareMigratedStore(ctx, r.location(), r.config.Progress); err != nil {
+			return nil, fmt.Errorf("prepare the destination's database: %w", err)
+		}
 		stage := r.stage
 		type scanned struct {
 			reply reply
 			err   error
 		}
 		joined, err := core.SpawnBlockingIn(ctx, func() scanned {
-			manifest, err := stageManifest(&stage, request.Files, request.HashFiles, request.Blocks)
+			manifest, err := stageManifest(&stage, request.Files, request.HashFiles)
 			return scanned{reply: manifest, err: err}
 		}).Join(ctx)
 		if err != nil {
@@ -808,65 +783,6 @@ func (r *receiver) handle(ctx context.Context, request Request, payload []byte) 
 		return reply{}, nil
 	case RequestPutFileEnd:
 		return r.putEnd(request.SHA256)
-	case RequestPatchBlocksBegin:
-		if err := r.ensureStagingLocked(); err != nil {
-			return nil, err
-		}
-		if r.patch != nil {
-			return nil, errors.New("PatchBlocks is already open")
-		}
-		scope, name := TransferScopeData, mainDb
-		if request.Target == DbTargetSessionWiki {
-			scope, name = TransferScopeSessionWiki, wikiDb
-		}
-		path := filepath.Join(r.stage.raw(scope), name)
-		file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o666)
-		if err != nil {
-			return nil, fmt.Errorf("open %s: %w", path, err)
-		}
-		r.patch = &patchState{file: file, totalSize: request.TotalSize}
-		return reply{}, nil
-	case RequestPatchBlock:
-		state := r.patch
-		if state == nil {
-			return nil, errors.New("PatchBlock without PatchBlocksBegin")
-		}
-		raw, err := Decompress(payload, request.RawLen)
-		if err != nil {
-			return nil, err
-		}
-		if SHA256Hex(raw) != request.SHA256 {
-			return nil, fmt.Errorf("block %d failed its SHA-256 check", request.Index)
-		}
-		if request.Index > ^uint64(0)/uint64(BlockBytes) {
-			return nil, errors.New("block index overflows")
-		}
-		offset := request.Index * uint64(BlockBytes)
-		end, fits := checkedAdd(offset, uint64(len(raw)))
-		if !fits || end > state.totalSize {
-			return nil, fmt.Errorf("block %d lies beyond the announced size", request.Index)
-		}
-		if _, err := state.file.WriteAt(raw, int64(offset)); err != nil {
-			return nil, err
-		}
-		return reply{}, nil
-	case RequestPatchBlocksEnd:
-		state := r.patch
-		if state == nil {
-			return nil, errors.New("PatchBlocksEnd without PatchBlocksBegin")
-		}
-		r.patch = nil
-		err := state.file.Truncate(int64(state.totalSize))
-		if err == nil {
-			err = state.file.Sync()
-		}
-		if closeErr := state.file.Close(); err == nil && closeErr != nil {
-			err = fmt.Errorf("close %s: %w", state.file.Name(), closeErr)
-		}
-		if err != nil {
-			return nil, err
-		}
-		return ack(), nil
 	case RequestRemoveFile:
 		if err := r.ensureStagingLocked(); err != nil {
 			return nil, err
@@ -891,7 +807,7 @@ func (r *receiver) handle(ctx context.Context, request Request, payload []byte) 
 		if err := r.ensureStagingLocked(); err != nil {
 			return nil, err
 		}
-		if r.put != nil || r.patch != nil {
+		if r.put != nil {
 			return nil, errors.New("a transfer is still open")
 		}
 		commitAck, err := r.commit(ctx, *request.Value)
@@ -905,16 +821,18 @@ func (r *receiver) handle(ctx context.Context, request Request, payload []byte) 
 	return nil, fmt.Errorf("unhandled request %T", request)
 }
 
+// location is the destination store's (store.DatabasePath).
+func (r *receiver) location() string { return core.DataLayoutAt(r.config.DataDir).Database() }
+
 // pathIsOwned is whether a probed path is something this publication created
 // on the destination, so a retry does not count it as already there.
 func (r *receiver) pathIsOwned(record *publicationRecord, path string, metadata os.FileInfo) bool {
-	identity := identityOfMetadata(metadata)
-	if record.FinalDbPlaced &&
-		core.HostPathEqual(path, core.PathPush(r.config.DataDir, mainDb)) &&
-		identity != nil &&
-		optionalIdentityEqual(identity, record.FinalDbIdentity) {
+	if record.StoreLoaded && core.HostPathEqual(path, core.DataLayoutAt(r.config.DataDir).StoreRecord()) {
+		// The activation wrote it. Until then the store is fenced, so nobody
+		// else could.
 		return true
 	}
+	identity := identityOfMetadata(metadata)
 	for _, root := range []struct {
 		directory string
 		entries   []ownedEntry
@@ -1025,8 +943,7 @@ func (r *receiver) hello(ctx context.Context, hello Hello) (reply, error) {
 	stage := r.stage
 	type inspected struct {
 		status  DestinationStatus
-		wiki    SessionWikiStatus
-		staged  [3]uint64
+		staged  [2]uint64
 		stageID *string
 		err     error
 	}
@@ -1035,15 +952,7 @@ func (r *receiver) hello(ctx context.Context, hello Hello) (reply, error) {
 		if err != nil {
 			return inspected{err: err}
 		}
-		wikiExists, err := fsopsExists(config.SessionwikiDb)
-		if err != nil {
-			return inspected{err: err}
-		}
-		wiki := SessionWikiStatusAbsent
-		if wikiExists {
-			wiki = SessionWikiStatusExisting
-		}
-		data, configBytes, wikiBytes, err := stagedSizes(config, &stage)
+		data, configBytes, err := stagedSizes(&stage)
 		if err != nil {
 			return inspected{err: err}
 		}
@@ -1055,7 +964,7 @@ func (r *receiver) hello(ctx context.Context, hello Hello) (reply, error) {
 		if hasID {
 			stageID = &id
 		}
-		return inspected{status: status, wiki: wiki, staged: [3]uint64{data, configBytes, wikiBytes}, stageID: stageID}
+		return inspected{status: status, staged: [2]uint64{data, configBytes}, stageID: stageID}
 	}).Join(ctx)
 	if joinErr != nil {
 		return nil, fmt.Errorf("join destination inspection: %w", joinErr)
@@ -1068,7 +977,7 @@ func (r *receiver) hello(ctx context.Context, hello Hello) (reply, error) {
 	switch status.(type) {
 	case DestinationStatusEmpty, DestinationStatusResumablePublication:
 	case DestinationStatusExistingStore:
-		text := "the destination already has an mj.sqlite3 or config.toml; clean it manually or migrate into another instance with --dest-instance"
+		text := "the destination already has sessions or a config.toml; clean it manually or migrate into another instance with --dest-instance"
 		refusal = &text
 	case DestinationStatusContainerDaemon:
 		text := "the destination runs a container-hosted daemon, which migration does not support"
@@ -1091,23 +1000,20 @@ func (r *receiver) hello(ctx context.Context, hello Hello) (reply, error) {
 		return &bytesFree
 	}
 	helloAck := &HelloAck{
-		StageID:                   joined.stageID,
-		MjVersion:                 core.PackageVersion,
-		SchemaVersion:             store.StoreSchemaVersion(),
-		ProtocolVersion:           ProtocolVersion,
-		OSFamily:                  "unix",
-		HomeDir:                   config.HomeDir,
-		DataDir:                   config.DataDir,
-		ConfigDir:                 config.ConfigDir,
-		SessionwikiDb:             config.SessionwikiDb,
-		DestinationStatus:         status,
-		SessionwikiStatus:         joined.wiki,
-		AvailableBytesData:        optionalBytes(config.DataDir),
-		AvailableBytesConfig:      optionalBytes(config.ConfigDir),
-		AvailableBytesSessionwiki: optionalBytes(config.SessionwikiDb),
-		StagedBytesData:           joined.staged[0],
-		StagedBytesConfig:         joined.staged[1],
-		StagedBytesSessionwiki:    joined.staged[2],
+		StageID:              joined.stageID,
+		MjVersion:            core.PackageVersion,
+		SchemaVersion:        store.StoreSchemaVersion(),
+		ProtocolVersion:      ProtocolVersion,
+		OSFamily:             "unix",
+		HomeDir:              config.HomeDir,
+		DataDir:              config.DataDir,
+		ConfigDir:            config.ConfigDir,
+		DestinationStatus:    status,
+		SessionwikiStatus:    SessionWikiStatusAbsent,
+		AvailableBytesData:   optionalBytes(config.DataDir),
+		AvailableBytesConfig: optionalBytes(config.ConfigDir),
+		StagedBytesData:      joined.staged[0],
+		StagedBytesConfig:    joined.staged[1],
 	}
 	if refusal == nil {
 		r.ready = &async.Result[struct{}]{}
@@ -1123,11 +1029,6 @@ func (r *receiver) putStart(scope TransferScope, relPath string, kind FileKind) 
 	}
 	if err := validateScopePath(scope, relPath, true); err != nil {
 		return nil, err
-	}
-	if scope == TransferScopeData {
-		if core.HostPathEqual(relPath, mainDb) || core.HostPathEqual(relPath, mainShm) {
-			return nil, fmt.Errorf("%s is transferred with PatchBlocks, not PutFile", relPath)
-		}
 	}
 	destination, found, err := resolveInScope(r.stage.raw(scope), relPath, true)
 	if err != nil {
@@ -1252,8 +1153,8 @@ func (r *receiver) putEnd(sha256Arg string) (reply, error) {
 	return ack(), nil
 }
 
-// Which relative paths each scope accepts. Database base files and the
-// destination's locks are never written through the file transfer.
+// Which relative paths each scope accepts. The destination's locks and the
+// files of its own store are never written.
 func validateScopePath(scope TransferScope, relPath string, writing bool) error {
 	if err := ValidateRelativePath(relPath); err != nil {
 		return err
@@ -1264,16 +1165,24 @@ func validateScopePath(scope TransferScope, relPath string, writing bool) error 
 	}
 	switch scope {
 	case TransferScopeData:
-		if slices.Contains(forbiddenDataNames, first) {
+		if slices.Contains(forbiddenDataNames, first) || writing && skipsOwnStore(first) {
 			return fmt.Errorf("%s cannot be transferred into the data directory", first)
 		}
-	case TransferScopeSessionWiki:
-		if !(relPath == wikiDb || relPath == wikiWal || (!writing && core.HostPathEqual(relPath, wikiShm))) {
-			return fmt.Errorf("only the session history index and its WAL are transferred: %s", relPath)
+	case TransferScopeStore:
+		if relPath != storeCopyName {
+			return fmt.Errorf("only the copy of the store is transferred there: %s", relPath)
 		}
 	case TransferScopeConfig, TransferScopeHome:
 	}
 	return nil
+}
+
+// skipsOwnStore is whether a data directory's entry is one that says which
+// store the directory has.
+func skipsOwnStore(name string) bool {
+	layout := core.DataLayoutAt("")
+	return name == filepath.Base(layout.StoreRecord()) || name == filepath.Base(layout.Postgres()) ||
+		slices.Contains(earlierStoreNames, name)
 }
 
 func destinationStatus(config *ReceiverConfig, stage *stage) (DestinationStatus, error) {
@@ -1285,10 +1194,13 @@ func destinationStatus(config *ReceiverConfig, stage *stage) (DestinationStatus,
 	if container {
 		return DestinationStatusContainerDaemon{}, nil
 	}
-	hasDb, err := fsopsExists(data.Database())
+	// A private server without a store in it is not a store: an interrupted
+	// migration can leave one.
+	presence, err := store.PresenceIn(config.DataDir)
 	if err != nil {
 		return nil, err
 	}
+	hasDb := presence != store.PresenceNone
 	layout := core.ConfigLayoutAt(config.ConfigDir)
 	hasConfig, err := fsopsExists(layout.ConfigTOML())
 	if err != nil {
@@ -1422,106 +1334,35 @@ func hashFile(path string) (string, error) {
 	}
 }
 
-func blockDigests(path string) (uint64, []byte, bool, error) {
-	file, err := os.Open(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return 0, nil, false, nil
-	}
-	if err != nil {
-		return 0, nil, false, err
-	}
-	defer file.Close() //nolint:errcheck // read-only handle
-	metadata, err := file.Stat()
-	if err != nil {
-		return 0, nil, false, err
-	}
-	digests := []byte{}
-	buffer := make([]byte, BlockBytes)
-	for {
-		filled, err := io.ReadFull(file, buffer)
-		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-			return 0, nil, false, err
-		}
-		if filled == 0 {
-			break
-		}
-		digest := sha256.Sum256(buffer[:filled])
-		digests = append(digests, digest[:]...)
-		if filled < len(buffer) {
-			break
-		}
-	}
-	return uint64(metadata.Size()), digests, true, nil
-}
-
-func stageManifest(stage *stage, files bool, hashFiles bool, blocks []DbTarget) (reply, error) {
-	type page struct {
-		page    ManifestPage
-		payload []byte
-	}
-	pages := []page{}
+func stageManifest(stage *stage, files bool, hashFiles bool) (reply, error) {
+	pages := []ManifestPage{}
 	if files {
 		entries, err := stagedEntries(stage, hashFiles)
 		if err != nil {
 			return nil, err
 		}
 		for chunk := range slices.Chunk(entries, ManifestPageItems) {
-			pages = append(pages, page{page: ManifestPage{StageID: nil, Entries: slices.Clone(chunk), Blocks: nil, Last: false}})
-		}
-	}
-	for _, target := range blocks {
-		var path string
-		switch target {
-		case DbTargetMain:
-			path = filepath.Join(stage.raw(TransferScopeData), mainDb)
-		case DbTargetSessionWiki:
-			path = filepath.Join(stage.raw(TransferScopeSessionWiki), wikiDb)
-		}
-		totalSize, digests, found, err := blockDigests(path)
-		if err != nil {
-			return nil, err
-		}
-		if !found {
-			continue
-		}
-		if len(digests) == 0 {
-			pages = append(pages, page{page: ManifestPage{
-				Entries: []StagedEntry{},
-				Blocks:  &BlockPage{Target: target, TotalSize: totalSize, FirstBlock: 0},
-			}})
-		}
-		index := 0
-		for chunk := range slices.Chunk(digests, 32*ManifestPageItems) {
-			pages = append(pages, page{
-				page: ManifestPage{
-					Entries: []StagedEntry{},
-					Blocks:  &BlockPage{Target: target, TotalSize: totalSize, FirstBlock: uint64(index * ManifestPageItems)},
-				},
-				payload: slices.Clone(chunk),
-			})
-			index++
+			pages = append(pages, ManifestPage{Entries: slices.Clone(chunk)})
 		}
 	}
 	if len(pages) == 0 {
-		pages = append(pages, page{page: ManifestPage{Entries: []StagedEntry{}}})
+		pages = append(pages, ManifestPage{Entries: []StagedEntry{}})
 	}
 	last := &pages[len(pages)-1]
-	last.page.Last = true
+	last.Last = true
 	id, found, err := stage.readStageID()
 	if err != nil {
 		return nil, err
 	}
 	if found {
-		last.page.StageID = &id
-	} else {
-		last.page.StageID = nil
+		last.StageID = &id
 	}
 	answers := make(reply, 0, len(pages))
-	for _, entry := range pages {
+	for _, page := range pages {
 		answers = append(answers, struct {
 			V0 Response
 			V1 []byte
-		}{V0: ResponseStageManifestAck{Value: entry.page}, V1: entry.payload})
+		}{V0: ResponseStageManifestAck{Value: page}})
 	}
 	return answers, nil
 }
@@ -1551,7 +1392,7 @@ func (r *receiver) commit(ctx context.Context, request CommitPublication) (Commi
 		err       error
 	}
 	joined, joinErr := core.SpawnBlockingIn(ctx, func() outcome {
-		published, err := publish(config, &stage, &request)
+		published, err := publish(ctx, config, &stage, &request)
 		return outcome{published: published, err: err}
 	}).Join(ctx)
 	if joinErr != nil {
@@ -1589,10 +1430,10 @@ func (r *receiver) commit(ctx context.Context, request CommitPublication) (Commi
 	return CommitPublicationAckActivated{Summary: summary, DaemonStarted: daemonStarted}, nil
 }
 
-// Every step before the unfence commit runs while B's store is absent or
+// Every step before the activating commit runs while B's store is absent or
 // fenced, under B's start lock and controller lock, so no client can start a
 // daemon on a partial store. The last step is the commit.
-func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (result published, failure error) {
+func publish(ctx context.Context, config *ReceiverConfig, stage *stage, request *CommitPublication) (result published, failure error) {
 	hook := func(step PublicationStep) error {
 		if config.Hook == nil {
 			return nil
@@ -1614,7 +1455,7 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 	}
 	data := core.DataLayoutAt(config.DataDir)
 	layout := core.ConfigLayoutAt(config.ConfigDir)
-	finalDb := data.Database()
+	location := data.Database()
 
 	// 1. The start lock, on a stable inode inside the data directory.
 	if err := core.CreateOwnerOnlyDirectory(config.DataDir); err != nil {
@@ -1645,7 +1486,7 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 		// An earlier attempt was rolled back on the source, which then ran on
 		// and fenced again, so its fence is not this one. What it created is
 		// recorded, so it is provably ours and stale; remove exactly that.
-		if err := discardUnfinishedPublication(config, stage, &loaded); err != nil {
+		if err := discardUnfinishedPublication(ctx, config, stage, &loaded); err != nil {
 			return published{}, err
 		}
 		hasLoaded = false
@@ -1653,7 +1494,6 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 	resuming := hasLoaded
 	summary := PublicationSummary{
 		HomeTargets: len(request.HomeTargets),
-		Sessionwiki: request.MigrateSessionwiki,
 		Warnings:    []string{},
 	}
 	// Parents before children, and children a copied parent already contains.
@@ -1670,48 +1510,23 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 	}
 	rawData := stage.raw(TransferScopeData)
 	rawConfig := stage.raw(TransferScopeConfig)
-	finalDbExists, err := fsopsExists(finalDb)
+	found, err := store.FindMigratedStore(ctx, location, &spec.ExpectedFence)
 	if err != nil {
 		return published{}, err
 	}
-	if finalDbExists {
-		if !resuming {
-			return published{}, errors.New("the destination already has an mj.sqlite3; clean it manually or choose --dest-instance")
+	if found == store.MigratedStoreActive {
+		// Either the earlier run reached its commit and only its reply was
+		// lost, or a client made a store of its own.
+		if !resuming || !loaded.StoreLoaded {
+			return published{}, errors.New("the destination already has sessions of its own; clean it manually or choose --dest-instance")
 		}
-		fence, err := store.ReadStoreFenceFile(finalDb)
-		if err != nil {
-			return published{}, err
+		// From here nothing may return `Err`, which would tell the source to
+		// unfence and restart.
+		if err := removePath(stage.root); err != nil {
+			summary.Warnings = append(summary.Warnings, fmt.Sprintf("could not remove the staging directory: %v", err))
 		}
-		if fence != nil {
-			if !fence.MatchesSnapshot(&spec.ExpectedFence) {
-				return published{}, errors.New("the destination store carries a different fence than this migration")
-			}
-		} else {
-			// Unfenced: either the earlier run reached its commit and only
-			// its reply was lost, or a client made a store of its own.
-			// Only the inode this publication placed counts as ours.
-			found, err := symlinkMetadataOpt(finalDb)
-			if err != nil {
-				return published{}, err
-			}
-			current := identityOfMetadata(found)
-			placed := loaded.FinalDbPlaced && optionalIdentityEqual(loaded.FinalDbIdentity, current)
-			if !placed {
-				return published{}, errors.New("the destination already has an unrelated active mj.sqlite3; clean it manually or choose --dest-instance")
-			}
-			// The store is active: from here nothing may return `Err`, which
-			// would tell the source to unfence and restart. Whatever cannot be
-			// finished is a warning, and staging is kept for a retry.
-			if err := finishActivatedSessionwiki(config, request, &loaded); err == nil {
-				if err := removePath(stage.root); err != nil {
-					summary.Warnings = append(summary.Warnings, fmt.Sprintf("could not remove the staging directory: %v", err))
-				}
-				summary.Warnings = append(summary.Warnings, "the destination was already activated")
-			} else {
-				summary.Warnings = append(summary.Warnings, fmt.Sprintf("the destination was already activated; the migrated session history index could not be put in place and staging is kept for a retry: %v", err))
-			}
-			return published{startLock: startLock, summary: summary}, nil
-		}
+		summary.Warnings = append(summary.Warnings, "the destination was already activated")
+		return published{startLock: startLock, summary: summary}, nil
 	}
 	if !resuming {
 		// Nothing this migration will create may already exist: it creates
@@ -1771,11 +1586,6 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 				return published{}, fmt.Errorf("destination path already exists: %s; remove it or choose --dest-instance", path)
 			}
 		}
-		if request.MigrateSessionwiki && !request.OverwriteSessionwiki {
-			if err := ensureNoSessionwiki(config.SessionwikiDb); err != nil {
-				return published{}, err
-			}
-		}
 	}
 
 	// 3. The controller lock, again without creating an instance identity.
@@ -1809,53 +1619,27 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 		return published{}, fmt.Errorf("rewrite the staged configuration: %w", err)
 	}
 
-	// 6. The store, in one SQLite transaction, while it is still fenced.
-	stagedStore := filepath.Join(rawData, mainDb)
-	rewrittenStore := filepath.Join(stage.rewritten(), mainDb)
-	finalDbExists, err = fsopsExists(finalDb)
-	if err != nil {
+	// 6. The store, fenced: from here on no daemon starts on this directory
+	// until the last step.
+	if err := hook(PublicationStepBeforeStoreLoad); err != nil {
 		return published{}, err
 	}
-	rewrittenStoreExists := false
-	if !finalDbExists {
-		rewrittenStoreExists, err = fsopsExists(rewrittenStore)
-		if err != nil {
+	if found == store.MigratedStoreAbsent {
+		if err := loadStagedStore(ctx, config, stage, location, &spec.ExpectedFence); err != nil {
 			return published{}, err
 		}
 	}
-	if !finalDbExists && !rewrittenStoreExists {
-		stagedStoreExists, err := fsopsExists(stagedStore)
-		if err != nil {
+	if !record.StoreLoaded {
+		record.StoreLoaded = true
+		if err := stage.writePublication(&record); err != nil {
 			return published{}, err
 		}
-		if !stagedStoreExists {
-			return published{}, errors.New("the staged store is missing; the source must send it again")
-		}
-		if err := removePath(filepath.Join(rawData, mainShm)); err != nil {
-			return published{}, err
-		}
-		storeSpec := *spec
-		storeSpec.SourceTemplates = mapping
-		storeSpec.StagedSessionsDir = filepath.Join(rawData, "sessions")
-		summary.Store, err = store.ApplyStoreMigration(stagedStore, &storeSpec)
-		if err != nil {
-			return published{}, fmt.Errorf("rewrite the staged store: %w", err)
-		}
-		if err := removeEmptyFile(filepath.Join(rawData, mainWal)); err != nil {
-			return published{}, err
-		}
-		if err := removePath(filepath.Join(rawData, mainShm)); err != nil {
-			return published{}, err
-		}
-		if err := hook(PublicationStepBeforeStoreRename); err != nil {
-			return published{}, err
-		}
-		if err := os.Rename(stagedStore, rewrittenStore); err != nil {
-			return published{}, fmt.Errorf("move the rewritten store aside: %w", err)
-		}
+	}
+	if err := hook(PublicationStepBeforeDependencies); err != nil {
+		return published{}, err
 	}
 
-	// 7. Dependencies first. The final store is not in place yet.
+	// 7. What the store's records name.
 	for index := range targets {
 		target := &targets[index]
 		src := core.PathPush(stage.raw(TransferScopeHome), target.RelPath)
@@ -1911,26 +1695,6 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 		publishedData++
 	}
 	summary.DataEntries = publishedData
-	// An overwritten index stays untouched, and exclusively locked, until the
-	// activation commit below.
-	var pendingWiki *pendingSessionWiki
-	if request.MigrateSessionwiki {
-		pending, present, err := publishSessionwiki(config, stage, request, &record)
-		if err != nil {
-			return published{}, err
-		}
-		if present {
-			pendingWiki = &pending
-		}
-	}
-	// Dropping the pending index closes the hold on an existing destination
-	// index, on every way out.
-	defer func() {
-		if pendingWiki != nil {
-			pendingWiki.close()
-		}
-	}()
-
 	if err := installEntry(stage, &record, ownedConfig, "config.toml", rewrittenConfig, layout.ConfigTOML(), publishModeCopy); err != nil {
 		return published{}, err
 	}
@@ -1976,132 +1740,58 @@ func publish(config *ReceiverConfig, stage *stage, request *CommitPublication) (
 			}
 		}
 	}
-	if err := hook(PublicationStepBeforeStorePlacement); err != nil {
-		return published{}, err
-	}
-	finalDbExists, err = fsopsExists(finalDb)
-	if err != nil {
-		return published{}, err
-	}
-	if !finalDbExists {
-		// A stale WAL beside a database that is not ours would be replayed into it.
-		if err := removePath(data.DatabaseWAL()); err != nil {
-			return published{}, err
-		}
-		if err := removePath(data.DatabaseSHM()); err != nil {
-			return published{}, err
-		}
-		err := publishEntryNoReplace(rewrittenStore, finalDb, publishModeMove, func() error {
-			found, err := symlinkMetadataOpt(finalDb)
-			if err != nil {
-				return err
-			}
-			record.FinalDbIdentity = identityOfMetadata(found)
-			record.FinalDbPlaced = true
-			return stage.writePublication(&record)
-		})
-		if err != nil {
-			return published{}, err
-		}
-		if err := syncDirectory(config.DataDir); err != nil {
-			return published{}, err
-		}
-	}
-	if err := hook(PublicationStepBeforeUnfence); err != nil {
+	if err := hook(PublicationStepBeforeActivation); err != nil {
 		return published{}, err
 	}
 
 	// 8. The single commit point.
-	if err := store.ClearStoreFenceFile(finalDb, &spec.ExpectedFence); err != nil {
-		return published{}, fmt.Errorf("clear the destination store fence: %w", err)
-	}
-
-	// The SessionWiki index is put in place only now. The store is active, so
-	// a failure is reported, and staging is kept so a retry can finish it.
-	keepStage := false
-	if pendingWiki != nil {
-		if err := installPendingSessionwiki(config, pendingWiki.pendingPath, pendingWiki.inUse != nil); err != nil {
-			summary.Warnings = append(summary.Warnings, fmt.Sprintf("the migrated session history index is waiting at %s: %v", pendingWiki.pendingPath, err))
-			keepStage = true
-		}
-		pendingWiki.close()
-		pendingWiki = nil
+	storeSpec := *spec
+	storeSpec.SourceTemplates = mapping
+	storeSpec.StagedSessionsDir = data.SessionsDir()
+	summary.Store, err = store.ApplyStoreMigration(location, &storeSpec)
+	if err != nil {
+		return published{}, fmt.Errorf("activate the destination store: %w", err)
 	}
 
 	// 9. Cleanup is best effort: the destination is already activated.
-	if !keepStage {
-		if err := removePath(stage.root); err != nil {
-			summary.Warnings = append(summary.Warnings, fmt.Sprintf("could not remove the staging directory: %v", err))
-		}
+	if err := removePath(stage.root); err != nil {
+		summary.Warnings = append(summary.Warnings, fmt.Sprintf("could not remove the staging directory: %v", err))
 	}
 	return published{startLock: startLock, summary: summary}, nil
 }
 
-// finishActivatedSessionwiki is the part of an already activated destination
-// a crash right after the commit may have left undone: the migrated
-// SessionWiki index beside the old one.
-func finishActivatedSessionwiki(config *ReceiverConfig, request *CommitPublication, loaded *publicationRecord) error {
-	if !loaded.SessionwikiPending {
-		return nil
+// loadStagedStore puts the copy of the store into the destination's database.
+func loadStagedStore(ctx context.Context, config *ReceiverConfig, stage *stage, location string, fence *store.StoreFenceRecord) error {
+	copied, err := os.Open(stage.storeCopy())
+	if errors.Is(err, fs.ErrNotExist) {
+		return errors.New("the copy of the store is missing; the source must send it again")
 	}
-	pending := sessionwikiPendingPath(config.SessionwikiDb)
-	found, err := symlinkMetadataOpt(pending)
 	if err != nil {
 		return err
 	}
-	if found == nil {
-		return nil
-	}
-	if err := verifyOwned(pending, &ownedEntry{Path: pending, Identity: loaded.SessionwikiPendingIdentity}, found); err != nil {
-		return err
-	}
-	var inUse *sqlitedb.Connection
-	if request.OverwriteSessionwiki {
-		exists, err := fsopsExists(config.SessionwikiDb)
-		if err != nil {
-			return err
+	defer copied.Close() //nolint:errcheck // read-only handle
+	err = store.LoadMigratedStore(ctx, location, copied, fence, func(percent int64) {
+		if config.Progress != nil {
+			config.Progress(l10n.Msg("Copying the sessions to another PostgreSQL database: %d%%", percent))
 		}
-		if exists {
-			inUse, err = lockExistingSessionwiki(config.SessionwikiDb)
-			if err != nil {
-				return err
-			}
-			defer inUse.Close()
-		}
+	})
+	if err != nil {
+		return fmt.Errorf("load the copied store: %w", err)
 	}
-	return installPendingSessionwiki(config, pending, inUse != nil)
+	return nil
 }
 
 // Remove what a rolled-back publication created outside the staging
 // directory: its still-fenced store and the entries it recorded as created.
 // Anything it did not record was on the destination before it and stays.
-func discardUnfinishedPublication(config *ReceiverConfig, stage *stage, old *publicationRecord) error {
-	data := core.DataLayoutAt(config.DataDir)
-	finalDb := data.Database()
-	present, err := fsopsExists(finalDb)
-	if err != nil {
+func discardUnfinishedPublication(ctx context.Context, config *ReceiverConfig, stage *stage, old *publicationRecord) error {
+	// The store last: while it is there the directory is not free for another.
+	location := core.DataLayoutAt(config.DataDir).Database()
+	switch found, err := store.FindMigratedStore(ctx, location, &old.ExpectedFence); {
+	case err != nil:
 		return err
-	}
-	if present {
-		fence, err := store.ReadStoreFenceFile(finalDb)
-		if err != nil {
-			return err
-		}
-		switch {
-		case fence == nil:
-			return errors.New("the destination store is already active")
-		case !fence.MatchesSnapshot(&old.ExpectedFence):
-			return errors.New("the destination store is fenced by another migration")
-		}
-		if err := removePath(finalDb); err != nil {
-			return err
-		}
-		if err := removePath(data.DatabaseWAL()); err != nil {
-			return err
-		}
-		if err := removePath(data.DatabaseSHM()); err != nil {
-			return err
-		}
+	case found == store.MigratedStoreActive:
+		return errors.New("the destination store is already active")
 	}
 	// Check every recorded entry before removing any, so a path someone else
 	// replaced stops the cleanup with the rest still in place.
@@ -2139,19 +1829,6 @@ func discardUnfinishedPublication(config *ReceiverConfig, stage *stage, old *pub
 			}
 		}
 	}
-	if old.SessionwikiPending {
-		pending := sessionwikiPendingPath(config.SessionwikiDb)
-		found, err := symlinkMetadataOpt(pending)
-		if err != nil {
-			return err
-		}
-		if found != nil {
-			if err := verifyOwned(pending, &ownedEntry{Path: pending, Identity: old.SessionwikiPendingIdentity}, found); err != nil {
-				return err
-			}
-			doomed = append(doomed, pending)
-		}
-	}
 	for _, path := range doomed {
 		if err := removePath(path); err != nil {
 			return err
@@ -2161,6 +1838,9 @@ func discardUnfinishedPublication(config *ReceiverConfig, stage *stage, old *pub
 		return err
 	}
 	if err := createDirectories(stage.rewritten()); err != nil {
+		return err
+	}
+	if err := store.DiscardMigratedStore(ctx, location, &old.ExpectedFence); err != nil {
 		return err
 	}
 	return removePath(stage.publication())
@@ -2214,266 +1894,4 @@ func isRealDirectoryPath(base string, relPath string) (bool, error) {
 		}
 	}
 	return true, nil
-}
-
-func removeEmptyFile(path string) error {
-	metadata, err := symlinkMetadataOpt(path)
-	if err != nil {
-		return err
-	}
-	if metadata != nil && metadata.Size() == 0 {
-		return os.Remove(path)
-	}
-	return nil
-}
-
-// The migrated index waiting beside the destination's index path, and the
-// exclusive hold on an existing destination index that keeps anyone from
-// opening it until the rename.
-type pendingSessionWiki struct {
-	pendingPath string
-	inUse       *sqlitedb.Connection
-}
-
-// close lets go of the hold on the destination's existing index.
-func (p *pendingSessionWiki) close() {
-	if p.inUse != nil {
-		_ = p.inUse.Close()
-		p.inUse = nil
-	}
-}
-
-// Where the migrated index waits until the activation commit.
-func sessionwikiPendingPath(db string) string {
-	name, _ := core.HostPathFileName(db)
-	name += ".mj-migrate-pending"
-	parent, ok := core.HostPathParent(db)
-	if !ok {
-		return name
-	}
-	return core.PathPush(parent, name)
-}
-
-func sessionwikiSidecarPaths(db string) []string {
-	return []string{db + "-wal", db + "-shm"}
-}
-
-// A fresh destination must have no index and no journal files of one: a
-// stale `-wal` would be replayed into the index placed next to it.
-func ensureNoSessionwiki(db string) error {
-	for _, path := range append([]string{db}, sessionwikiSidecarPaths(db)...) {
-		exists, err := fsopsExists(path)
-		if err != nil {
-			return err
-		}
-		if exists {
-			return fmt.Errorf("the destination already has session history index files (%s); remove them or pass --overwrite-history to replace the index", path)
-		}
-	}
-	return nil
-}
-
-// Fold the staged index's WAL into it so the index moves as one file. The
-// staged `-shm` is never carried.
-func foldStagedSessionwiki(raw string, staged string) error {
-	if err := removePath(filepath.Join(raw, wikiShm)); err != nil {
-		return err
-	}
-	walExists, err := fsopsExists(filepath.Join(raw, wikiWal))
-	if err != nil {
-		return err
-	}
-	if walExists {
-		connection, err := sqlitedb.OpenReadWrite(staged)
-		if err != nil {
-			return fmt.Errorf("open the staged session history index: %w", err)
-		}
-		var busy, logFrames, checkpointed int64
-		err = connection.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed)
-		if err != nil {
-			_ = connection.Close()
-			return fmt.Errorf("fold the staged session history WAL: %w", err)
-		}
-		if busy != 0 {
-			_ = connection.Close()
-			return errors.New("the staged session history index is busy")
-		}
-		if err := connection.Close(); err != nil {
-			return err
-		}
-		if err := removePath(filepath.Join(raw, wikiWal)); err != nil {
-			return err
-		}
-		if err := removePath(filepath.Join(raw, wikiShm)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// Stage the migrated session history index beside its destination path, to be
-// renamed into place after the activation commit. Until then the destination
-// path is untouched: an index the user asked to overwrite stays as it is,
-// exclusively locked, and a fresh destination stays empty, so nothing can
-// open the migrated index and write to it only to lose those writes when a
-// failed attempt is rolled back.
-func publishSessionwiki(config *ReceiverConfig, stage *stage, request *CommitPublication, record *publicationRecord) (result pendingSessionWiki, present bool, failure error) {
-	raw := stage.raw(TransferScopeSessionWiki)
-	staged := filepath.Join(raw, wikiDb)
-	db := config.SessionwikiDb
-	parent, ok := core.HostPathParent(db)
-	if !ok {
-		return pendingSessionWiki{}, false, errors.New("the session history index has no directory")
-	}
-	var inUse *sqlitedb.Connection
-	if request.OverwriteSessionwiki {
-		exists, err := fsopsExists(db)
-		if err != nil {
-			return pendingSessionWiki{}, false, err
-		}
-		if exists {
-			inUse, err = lockExistingSessionwiki(db)
-			if err != nil {
-				return pendingSessionWiki{}, false, err
-			}
-		}
-	} else if err := ensureNoSessionwiki(db); err != nil {
-		return pendingSessionWiki{}, false, err
-	}
-	// The hold on an existing index goes with a failure.
-	defer func() {
-		if failure != nil && inUse != nil {
-			_ = inUse.Close()
-		}
-	}()
-	pending := sessionwikiPendingPath(db)
-	installed := false
-	if record.SessionwikiPending {
-		found, err := symlinkMetadataOpt(pending)
-		if err != nil {
-			return pendingSessionWiki{}, false, err
-		}
-		if found != nil {
-			if err := verifyOwned(pending, &ownedEntry{Path: pending, Identity: record.SessionwikiPendingIdentity}, found); err != nil {
-				return pendingSessionWiki{}, false, err
-			}
-			installed = true
-		} else {
-			record.SessionwikiPending = false
-		}
-	}
-	if !installed {
-		stagedExists, err := fsopsExists(staged)
-		if err != nil {
-			return pendingSessionWiki{}, false, err
-		}
-		if !stagedExists {
-			return pendingSessionWiki{}, false, errors.New("the staged session history index is missing")
-		}
-		if err := foldStagedSessionwiki(raw, staged); err != nil {
-			return pendingSessionWiki{}, false, err
-		}
-		if err := createDirectories(parent); err != nil {
-			return pendingSessionWiki{}, false, err
-		}
-		err = publishEntryNoReplace(staged, pending, publishModeMove, func() error {
-			record.SessionwikiPending = true
-			found, err := symlinkMetadataOpt(pending)
-			if err != nil {
-				return err
-			}
-			record.SessionwikiPendingIdentity = identityOfMetadata(found)
-			return stage.writePublication(record)
-		})
-		if err != nil {
-			return pendingSessionWiki{}, false, err
-		}
-		if err := syncDirectory(parent); err != nil {
-			return pendingSessionWiki{}, false, err
-		}
-	}
-	return pendingSessionWiki{pendingPath: pending, inUse: inUse}, true, nil
-}
-
-// Put the migrated index at its destination path. `replace_existing` is true
-// only when the caller holds the destination's existing index exclusively:
-// its leftover journal files are then dropped and the rename goes over it.
-// Otherwise nothing may be there, and the install is atomic and refuses an
-// index that appeared meanwhile, however the user asked to overwrite.
-func installPendingSessionwiki(config *ReceiverConfig, pending string, replaceExisting bool) error {
-	db := config.SessionwikiDb
-	if replaceExisting {
-		for _, path := range sessionwikiSidecarPaths(db) {
-			if err := removePath(path); err != nil {
-				return err
-			}
-		}
-		if err := os.Rename(pending, db); err != nil {
-			return fmt.Errorf("replace %s: %w", db, err)
-		}
-	} else {
-		for _, path := range sessionwikiSidecarPaths(db) {
-			exists, err := fsopsExists(path)
-			if err != nil {
-				return err
-			}
-			if exists {
-				return fmt.Errorf("stale session history index file at the destination: %s", path)
-			}
-		}
-		if err := publishEntryNoReplace(pending, db, publishModeMove, func() error { return nil }); err != nil {
-			return err
-		}
-	}
-	if parent, ok := core.HostPathParent(db); ok {
-		if err := syncDirectory(parent); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// Take the destination's SessionWiki index exclusively, or fail because
-// another process has it open. Switching a WAL database to rollback-journal
-// mode needs the lock that every other WAL connection prevents, so success
-// means no other connection exists.
-func lockExistingSessionwiki(path string) (*sqlitedb.Connection, error) {
-	inUse := func(cause error) error {
-		return fmt.Errorf("destination session history index is currently in use by another process; stop standalone sessionwiki or retry (%v)", cause)
-	}
-	connection, err := sqlitedb.OpenReadWrite(path)
-	if err != nil {
-		return nil, inUse(err)
-	}
-	// The connection goes with a failure, as dropping it does.
-	fail := func(err error) (*sqlitedb.Connection, error) {
-		_ = connection.Close()
-		return nil, err
-	}
-	if _, err := connection.Exec("PRAGMA busy_timeout = 200"); err != nil {
-		return fail(inUse(err))
-	}
-	if _, err := connection.Exec("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;"); err != nil {
-		return fail(inUse(err))
-	}
-	var mode string
-	if err := connection.QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil {
-		return fail(inUse(err))
-	}
-	if strings.EqualFold(mode, "wal") {
-		if _, err := connection.Exec("ROLLBACK;"); err != nil {
-			return fail(inUse(err))
-		}
-		var next string
-		if err := connection.QueryRow("PRAGMA journal_mode = DELETE").Scan(&next); err != nil {
-			return fail(inUse(err))
-		}
-		if strings.EqualFold(next, "wal") {
-			return fail(errors.New("destination session history index is currently in use by another process; stop standalone sessionwiki or retry"))
-		}
-		if _, err := connection.Exec("BEGIN EXCLUSIVE;"); err != nil {
-			return fail(inUse(err))
-		}
-	}
-	return connection, nil
 }

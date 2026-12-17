@@ -674,9 +674,6 @@ func runMain(parsed cli, hooks DaemonHooks) error {
 	if waitExit, ok := parsed.command.(commandDaemonWaitExit); ok {
 		return waitExitRun(waitExit.args)
 	}
-	if pin, ok := parsed.command.(commandMigratePin); ok {
-		return runMigratePin(pin.args)
-	}
 	if _, ok := parsed.command.(commandBuildInfo); ok {
 		return runBuildInfo()
 	}
@@ -1096,8 +1093,6 @@ func commandName(parsed command) string {
 		return "migrate"
 	case commandMigrateReceive:
 		return "migrate-receive"
-	case commandMigratePin:
-		return "migrate-pin"
 	case commandAcp:
 		return "acp"
 	case commandDoctor:
@@ -1268,7 +1263,7 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 		return runDatabaseCommand(ctx, parsed.args)
 	case commandDaemonRun:
 		return runDaemonRun(ctx, parsed.args, logFile, hooks)
-	case commandDaemonWaitExit, commandMigrateReceive, commandMigratePin, commandBuildInfo:
+	case commandDaemonWaitExit, commandMigrateReceive, commandBuildInfo:
 		panic("internal command runs before anything else starts")
 	case commandMigrate:
 		return runMigrate(ctx, parsed.args)

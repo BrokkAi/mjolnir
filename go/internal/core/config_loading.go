@@ -744,6 +744,11 @@ func AdoptInstanceIdentityAt(dataDir string, identity InstanceIdentity) error {
 		return err
 	}
 	path := DataLayoutAt(dataDir).InstanceIdentity()
+	// One that says so already stays the file it is: a migration that has put
+	// it there recognizes it by that.
+	if body, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(body)) == string(identity) {
+		return nil
+	}
 	if err := AtomicWrite(path, []byte(identity)); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}

@@ -4,13 +4,12 @@
 // package's clap layer, so they stay beside the commands in Go.
 //
 // Host migration commands and the source cutover owner. The commands' bodies
-// drive mj-controller's migrate modules (preflight, protocol, transfer, pin);
+// drive mj-controller's migrate modules (preflight, protocol, transfer);
 // the daemon operations the cutover needs are the ones in daemon.go.
 
 package cli
 
 import (
-	"bufio"
 	"context"
 	"os"
 	"runtime"
@@ -20,17 +19,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/spf13/cobra"
 )
-
-// migratePinArgs are the arguments of the hidden `mj migrate-pin`.
-type migratePinArgs struct {
-	db string
-}
-
-func (args *migratePinArgs) bind(cmd *cobra.Command, run func() error) {
-	meta := clapOf(cmd)
-	meta.option("db", "", storeString(&args.db), required(), pathValue())
-	leaf(cmd, run)
-}
 
 // migrateReceiveArgs are the arguments of the hidden `mj migrate-receive`.
 type migrateReceiveArgs struct {
@@ -103,9 +91,9 @@ func (args *migrateArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.option("remote_command", "Path to the mj executable on the destination", storeString(&args.remoteCommand), defaultValue("mj"))
 	meta.flag(&args.dryRun, "dry_run", "Inspect and report the migration without changing either host")
 	meta.flag(&args.includeLogs, "include_logs", "Copy logs, diagnostics, backups, and other optional data")
-	meta.flag(&args.includeHistory, "include_history", "Accepted for compatibility. History always travels in mj.sqlite3")
-	meta.flag(&args.skipHistory, "skip_history", "Accepted for compatibility. History always travels in mj.sqlite3", conflictsWith("include_history"))
-	meta.flag(&args.overwriteHistory, "overwrite_history", "Accepted for compatibility. History always travels in mj.sqlite3")
+	meta.flag(&args.includeHistory, "include_history", "Accepted for compatibility. History always travels with the sessions")
+	meta.flag(&args.skipHistory, "skip_history", "Accepted for compatibility. History always travels with the sessions", conflictsWith("include_history"))
+	meta.flag(&args.overwriteHistory, "overwrite_history", "Accepted for compatibility. History always travels with the sessions")
 	meta.flag(&args.disconnectLocal, "disconnect_local", "Skip source-host connectivity checks when retiring this host")
 	meta.flag(&args.noAWSModify, "no_aws_modify", "Report EC2 SSH ingress gaps without changing security groups")
 	meta.flag(&args.noStart, "no_start", "Do not start the destination daemon after activation")
@@ -115,16 +103,6 @@ func (args *migrateArgs) bind(cmd *cobra.Command, run func() error) {
 // errMigrateNotUnix is the refusal on a host that is not Unix. It is worded
 // when it is asked for, in the language of the moment.
 func errMigrateNotUnix() error { return l10n.Errorf("host migration only supports Unix hosts") }
-
-// runMigratePin runs the pin helper on the database args.db, reading
-// standard input and writing standard output (mj-controller's
-// migrate::pin::run_pin_helper).
-func runMigratePin(args migratePinArgs) error {
-	if runtime.GOOS == "windows" {
-		return errMigrateNotUnix()
-	}
-	return controller.RunPinHelper(args.db, bufio.NewReader(os.Stdin), os.Stdout)
-}
 
 // applyMigrateReceiveEnv points this process at the receiver's data and
 // configuration directories, then applies the instance flag. Called from

@@ -182,9 +182,17 @@ type world struct {
 	sshd     *sshd
 	// receivers supervises every receiver the destination's launcher runs.
 	receivers *receiverControl
+	// privateServers is whether each side keeps its store in a PostgreSQL
+	// server of its own, as installs do, and not in the tests' server.
+	privateServers bool
 }
 
 func newWorld(t *testing.T) *world {
+	t.Helper()
+	return newWorldWith(t, false)
+}
+
+func newWorldWith(t *testing.T, privateServers bool) *world {
 	t.Helper()
 	hooksDir := t.TempDir()
 	server := startSshd(t)
@@ -207,6 +215,7 @@ func newWorld(t *testing.T) *world {
 	}
 	a := newDaemonStorage(t, aroot, aconfig, adata)
 	b := newDaemonStorage(t, broot, bconfig, bdata)
+	a.privateServer, b.privateServer = privateServers, privateServers
 	// Every receiver the launcher runs is under the supervisor, this test binary
 	// in a mode of its own, which owns the process so the test can kill it
 	// without signalling a pid. The control server is created after the
@@ -217,10 +226,15 @@ func newWorld(t *testing.T) *world {
 		t.Fatal(err)
 	}
 	mj := quote(mjExecutable(t).executable)
+	// sshd passes none of the test's environment on.
+	database := ""
+	if !privateServers {
+		database = "MJ_DATABASE_URL=" + quote(os.Getenv("MJ_TEST_DATABASE_URL"))
+	}
 	mustWrite(t, filepath.Join(broot, "receive-mj.script"),
-		[]byte(fmt.Sprintf("export HOME=%s\nexport %s=%s %s=1 %s=%s\nexec %s \"$@\"\n",
-			quote(broot), receiverControlEnv, quote(receivers.address()), receiverSupervisorEnv, receiverMJEnv, mj, quote(testBinary))), 0o666)
-	return &world{t: t, a: a, b: b, hooksDir: hooksDir, sshd: server, receivers: receivers}
+		[]byte(fmt.Sprintf("export HOME=%s %s\nexport %s=%s %s=1 %s=%s\nexec %s \"$@\"\n",
+			quote(broot), database, receiverControlEnv, quote(receivers.address()), receiverSupervisorEnv, receiverMJEnv, mj, quote(testBinary))), 0o666)
+	return &world{t: t, a: a, b: b, hooksDir: hooksDir, sshd: server, receivers: receivers, privateServers: privateServers}
 }
 
 func (w *world) wikiDir(destination bool) string {
@@ -254,6 +268,9 @@ func (w *world) command(destination bool, args ...string) *exec.Cmd {
 	setEnv(command, "MJ_CONFIG_DIR", filepath.Join(root, "config"))
 	setEnv(command, "SESSIONWIKI_DATA", w.wikiDir(destination))
 	setEnv(command, "MJOLNIR_NO_UPDATE_CHECK", "1")
+	if w.privateServers {
+		unsetEnv(command, "MJ_DATABASE_URL")
+	}
 	return command
 }
 
@@ -310,6 +327,16 @@ func (w *world) migrationWithPaths(destination string, extra []string, hook stri
 
 func (w *world) migrate(extra ...string) core.ProcessOutput {
 	return run(w.t, w.migrationCommand(extra, ""))
+}
+
+// storeThere is whether the data directory has a store of its own.
+func storeThere(t testing.TB, directory string) bool {
+	t.Helper()
+	presence, err := store.PresenceIn(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return presence != store.PresenceNone
 }
 
 func isSymlink(t testing.TB, path string) bool {
@@ -381,7 +408,7 @@ func seedLocalSessions(t *testing.T, w *world) {
 			t.Fatal(err)
 		}
 	}
-	connection := openSQLite(t, filepath.Join(data, "mj.sqlite3"))
+	connection := openStore(t, data)
 	if err := store.PinSessionMemoryKeyWith(connection, "linked-auth", "pinned-project-key"); err != nil {
 		t.Fatal(err)
 	}
@@ -408,9 +435,9 @@ func seedRichStore(t *testing.T, w *world) {
 	if err := store.SaveSessionTo(dbPath, &podman); err != nil {
 		t.Fatal(err)
 	}
-	db := openSQLite(t, dbPath)
+	db := openStore(t, data)
 	placement := store.EnvironmentPlacementFromSession(&podman)
-	execSQL(t, db, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('fixture-env','podman','reclaimed',?1)", marshalString(t, placement))
+	execSQL(t, db, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('fixture-env','podman','reclaimed',$1)", marshalString(t, placement))
 	execSQL(t, db, "INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,resource_id,target_template_id) VALUES ('fixture-lease','fixture-env','podman','local-podman','fixture-container','podman')")
 	execSQL(t, db, "UPDATE environments SET target_lease_id='fixture-lease' WHERE environment_id='fixture-env'")
 	historicalRoot := filepath.Join(data, "workers/historical-worker")
@@ -418,7 +445,7 @@ func seedRichStore(t *testing.T, w *world) {
 	if err := os.Symlink(filepath.Join(w.a.path(), ".codex-shared/auth.json"), filepath.Join(historicalRoot, "profile/auth.json")); err != nil {
 		t.Fatal(err)
 	}
-	execSQL(t, db, "INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,workspace,target_template_id) VALUES ('historical-bare','fixture-env','historical-worker','local-bare',?1,'localhost')", []byte(historicalRoot))
+	execSQL(t, db, "INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,workspace,target_template_id) VALUES ('historical-bare','fixture-env','historical-worker','local-bare',$1,'localhost')", []byte(historicalRoot))
 	for _, entry := range [][2]string{{"linked-auth", "completed"}, {"linked-profile", "failed"}} {
 		id, phase := entry[0], entry[1]
 		target := core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(data, "workers", id)}
@@ -436,16 +463,16 @@ func seedRichStore(t *testing.T, w *world) {
 		if err := json.Unmarshal([]byte(encoded), &parsed); err != nil {
 			t.Fatalf("the move operation fixture is not a MoveOperation: %v", err)
 		}
-		execSQL(t, db, "INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES (?1,?2,?3)", id, "move-"+id, encoded)
+		execSQL(t, db, "INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES ($1,$2,$3)", id, "move-"+id, encoded)
 	}
 	target := core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(data, "workers/linked-auth")}
-	execSQL(t, db, "INSERT INTO worker_restart_intents(session_id,operation_id,target_json,desired_build,phase) VALUES ('linked-auth','fixture-restart',?1,'build','prepared')", marshalString(t, target))
+	execSQL(t, db, "INSERT INTO worker_restart_intents(session_id,operation_id,target_json,desired_build,phase) VALUES ('linked-auth','fixture-restart',$1,'build','prepared')", marshalString(t, target))
 	executeBatch(t, db, `INSERT INTO host_snapshot_cache(session_id,host,sha256,path,written_at) VALUES ('linked-auth','local','a','/a','now');
-        INSERT OR REPLACE INTO host_container_sizes(host,cpus,memory_bytes) VALUES ('local',1,1);
-        INSERT OR IGNORE INTO mount_history(host,source,ordinal) VALUES ('local',X'2F61',0);
+        INSERT INTO host_container_sizes(host,cpus,memory_bytes) VALUES ('local',1,1) ON CONFLICT (host) DO UPDATE SET cpus = 1, memory_bytes = 1;
+        INSERT INTO mount_history(host,source,ordinal) VALUES ('local','\x2F61',0) ON CONFLICT DO NOTHING;
         INSERT INTO detached_drafts(draft_id,workspace_id,session_id,source,owner_pid,saved_at,text,revision) VALUES ('fixture-draft','default','linked-auth','terminal',123,'now','draft',1);`)
 	identity := marshalString(t, core.RepositoryIdentityLocal{Root: "/a"})
-	execSQL(t, db, "INSERT OR REPLACE INTO project_locations(host,directory,checkout_root,repository_root,identity_json,seen_at) VALUES ('local',X'2F61',X'2F61',X'2F61',?1,'now')", identity)
+	execSQL(t, db, "INSERT INTO project_locations(host,directory,checkout_root,repository_root,identity_json,seen_at) VALUES ('local','\\x2F61','\\x2F61','\\x2F61',$1,'now')", identity)
 	ec2 := filepath.Join(w.a.path(), "config/ec2/fixture")
 	mustMkdirAll(t, ec2)
 	mustWrite(t, filepath.Join(ec2, "resources.json"), []byte(`{"state":"active","instance_id":"i-fixture","region":"test-region"}`), 0o666)
@@ -469,7 +496,7 @@ func seedMigrationHistory(t *testing.T, w *world) {
 
 func assertMigratedHistory(t *testing.T, w *world) {
 	t.Helper()
-	db := openSQLite(t, filepath.Join(w.b.path(), "data/mj.sqlite3"))
+	db := openStore(t, filepath.Join(w.b.path(), "data"))
 	if got := queryString(t, db, `SELECT text FROM history_messages WHERE session_id='retained'`); got != "migrated quokka" {
 		t.Fatalf("migrated history = %q", got)
 	}
@@ -612,7 +639,7 @@ func TestFullMigrationAndDryRunOverRealSshd(t *testing.T) {
 			t.Fatalf("destination config/ec2/fixture/%s is not a file: %v", name, err)
 		}
 	}
-	db := openSQLite(t, filepath.Join(w.b.path(), "data/mj.sqlite3"))
+	db := openStore(t, filepath.Join(w.b.path(), "data"))
 	if leaseKind := queryString(t, db, "SELECT kind FROM environment_workers WHERE lease_id='fixture-lease'"); leaseKind != "ssh-podman" {
 		t.Fatalf("lease kind = %q", leaseKind)
 	}
@@ -631,7 +658,7 @@ func TestFullMigrationAndDryRunOverRealSshd(t *testing.T) {
 	}
 	for _, id := range []string{"linked-auth", "linked-profile"} {
 		var operation core.MoveOperation
-		if err := json.Unmarshal([]byte(queryString(t, db, "SELECT operation_json FROM session_moves WHERE session_id=?1", id)), &operation); err != nil {
+		if err := json.Unmarshal([]byte(queryString(t, db, "SELECT operation_json FROM session_moves WHERE session_id=$1", id)), &operation); err != nil {
 			t.Fatal(err)
 		}
 		if operation.Checkpoint == nil || operation.Checkpoint.ArchivePath != filepath.Join(w.b.path(), "data/sessions/archive.hel.zip") {
@@ -682,6 +709,51 @@ func TestFullMigrationAndDryRunOverRealSshd(t *testing.T) {
 	}
 	if old := w.endpoint(false); old.Status.Success() {
 		t.Fatal("source must stay fenced")
+	}
+}
+
+// An install's sessions are in a PostgreSQL server that Mjolnir runs in the
+// data directory. The destination makes one of its own.
+func TestMigrationMovesTheSessionsBetweenPrivateServers(t *testing.T) {
+	w := newWorldWith(t, true)
+	success(t, run(t, w.command(false, "workspaces", "create", "Travelling")))
+
+	// A copy that does not load leaves a database that waits for one. The
+	// source goes on, and the other directory can have a store of its own.
+	other := filepath.Join(w.b.path(), "other-data")
+	otherStorage := newDaemonStorage(t, w.b.path(), filepath.Join(w.b.path(), "other-config"), other)
+	otherStorage.privateServer = true
+	log := filepath.Join(w.a.path(), "failed-load.log")
+	failing := startMigration(t, w.migrationWithPaths("127.0.0.1", nil, "migrate_before_store_load", true, "migration-other", other, otherStorage.config), log)
+	marker := filepath.Join(w.hooksDir, "migrate_before_store_load")
+	waitForHook(t, failing, marker+".reached", log, "migration exited before the load", "receiver did not reach the load")
+	if err := os.Truncate(filepath.Join(other, ".mj-migrate-stage/raw/store/copy"), 1000); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, marker+".continue", []byte("continue"), 0o666)
+	if waitChild(t, failing).Success() {
+		t.Fatal("half a copy was activated")
+	}
+	if logged, err := os.ReadFile(log); err != nil || !strings.Contains(string(logged), "load the copied store") {
+		t.Fatalf("the migration failed otherwise: %s, %v", logged, err)
+	}
+	success(t, w.endpoint(false))
+	own := setEnv(setEnv(w.command(true, "workspaces", "create", "Own"), "MJ_DATA_DIR", other), "MJ_CONFIG_DIR", otherStorage.config)
+	success(t, run(t, own))
+
+	success(t, w.migrate())
+	listed := run(t, w.command(true, "workspaces", "list"))
+	success(t, listed)
+	if !strings.Contains(string(listed.Stdout), "Travelling") {
+		t.Fatalf("workspaces of the destination: %s", listed.Stdout)
+	}
+	status := run(t, w.command(true, "database", "status", "--json"))
+	success(t, status)
+	if text := string(status.Stdout); !strings.Contains(text, `"private":true`) || !strings.Contains(text, `"fenced":false`) {
+		t.Fatalf("the destination's database: %s", text)
+	}
+	if w.endpoint(false).Status.Success() {
+		t.Fatal("the source is not fenced after the cutover")
 	}
 }
 
@@ -984,7 +1056,7 @@ func TestEmptyDestinationResumesOnlyMatchingMigrationFence(t *testing.T) {
 		if !after.MatchesSnapshot(fence) {
 			t.Fatal("the refusal changed the source fence")
 		}
-		if exists(filepath.Join(w.b.path(), "data/mj.sqlite3")) {
+		if storeThere(t, filepath.Join(w.b.path(), "data")) {
 			t.Fatal("the refusal created the destination database")
 		}
 	}
@@ -1049,7 +1121,7 @@ func TestEmptyDestinationResumesOnlyMatchingMigrationFence(t *testing.T) {
 	if got, err := os.ReadFile(otherID); err != nil || string(got) != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
 		t.Fatalf("the other stage id changed: %q, %v", got, err)
 	}
-	if exists(filepath.Join(otherData, "mj.sqlite3")) {
+	if storeThere(t, otherData) {
 		t.Fatal("the refused migration created the second database")
 	}
 	after, err := store.ReadStoreFenceFile(sourceDB)
@@ -1072,7 +1144,7 @@ func TestEmptyDestinationResumesOnlyMatchingMigrationFence(t *testing.T) {
 	if refusal := run(t, otherMigration()); refusal.Status.Success() {
 		t.Fatal("the activated source must not be migrated to a second destination")
 	}
-	if exists(filepath.Join(otherData, "mj.sqlite3")) {
+	if storeThere(t, otherData) {
 		t.Fatal("the refused migration created the second database")
 	}
 }
@@ -1083,8 +1155,8 @@ func TestActivatedPublicationResumesWithEmbeddedHistory(t *testing.T) {
 	success(t, w.endpoint(false))
 	hooks := w.hooksDir
 	log := filepath.Join(w.a.path(), "wiki-migration-test.log")
-	migration := startMigration(t, w.migrationCommand([]string{"--include-history"}, "migrate_before_unfence"), log)
-	marker := filepath.Join(hooks, "migrate_before_unfence.reached")
+	migration := startMigration(t, w.migrationCommand([]string{"--include-history"}, "migrate_before_activation"), log)
+	marker := filepath.Join(hooks, "migrate_before_activation.reached")
 	waitForHook(t, migration, marker, log, "migration exited before activation", "receiver did not reach activation")
 	w.receivers.kill(t)
 	if waitChild(t, migration).Success() {
@@ -1116,7 +1188,7 @@ func TestActivatedPublicationResumesWithEmbeddedHistory(t *testing.T) {
 }
 
 func TestCrashWindowsAndCompetingBAutostarter(t *testing.T) {
-	for _, hook := range []string{"migrate_before_store_placement", "migrate_before_unfence"} {
+	for _, hook := range []string{"migrate_before_store_load", "migrate_before_dependencies", "migrate_before_activation"} {
 		func() {
 			w := newWorld(t)
 			success(t, w.endpoint(false))
@@ -1126,7 +1198,7 @@ func TestCrashWindowsAndCompetingBAutostarter(t *testing.T) {
 			marker := filepath.Join(hooks, hook+".reached")
 			waitForHook(t, migration, marker, log, "migration exited before "+hook, "receiver did not reach "+hook)
 			var competing *groupChild
-			if hook == "migrate_before_unfence" {
+			if hook == "migrate_before_activation" {
 				command := w.command(true, "daemon", "endpoint", "--json")
 				competingLog := filepath.Join(w.a.path(), "competing-test.log")
 				competingStderr, err := os.Create(competingLog)
@@ -1140,8 +1212,11 @@ func TestCrashWindowsAndCompetingBAutostarter(t *testing.T) {
 				if exists(filepath.Join(w.b.path(), "data/daemon.json")) {
 					t.Fatal("B client published a daemon during the migration")
 				}
-			} else if exists(filepath.Join(w.b.path(), "data/mj.sqlite3")) {
-				t.Fatal("the destination database exists before store placement")
+			} else {
+				fence, err := store.ReadStoreFenceFile(filepath.Join(w.b.path(), "data/mj.sqlite3"))
+				if err != nil || (fence != nil) != (hook == "migrate_before_dependencies") {
+					t.Fatalf("%s: the destination's fence is %v, %v", hook, fence, err)
+				}
 			}
 			w.receivers.kill(t)
 			if waitChild(t, migration).Success() {
@@ -1158,7 +1233,7 @@ func TestCrashWindowsAndCompetingBAutostarter(t *testing.T) {
 			if w.endpoint(false).Status.Success() {
 				t.Fatal("A must stay fenced")
 			}
-			if hook == "migrate_before_store_placement" {
+			if hook == "migrate_before_activation" {
 				config := filepath.Join(w.b.path(), "config/config.toml")
 				saved := filepath.Join(w.b.path(), "original-config")
 				if err := os.Rename(config, saved); err != nil {
@@ -1304,8 +1379,8 @@ func TestDryRunSourceProbeKeepsDestinationUntouched(t *testing.T) {
 		command.Args = append(command.Args, "--source-ssh-arg", arg)
 	}
 	success(t, run(t, command))
-	if info, err := os.Stat(filepath.Join(w.b.path(), "data/mj.sqlite3")); err != nil || !info.Mode().IsRegular() {
-		t.Fatalf("the migration created no destination database: %v", err)
+	if !storeThere(t, filepath.Join(w.b.path(), "data")) {
+		t.Fatal("the migration created no destination database")
 	}
 	if exists(filepath.Join(w.b.path(), "data/daemon.json")) {
 		t.Fatal("--no-start started a destination daemon")
@@ -1339,7 +1414,7 @@ func TestConfigChangeDuringPresyncRollsBackSource(t *testing.T) {
 	if !strings.Contains(string(log), "config.toml changed during Phase 1 pre-sync") {
 		t.Fatal(string(log))
 	}
-	if exists(filepath.Join(w.b.path(), "data/mj.sqlite3")) {
+	if storeThere(t, filepath.Join(w.b.path(), "data")) {
 		t.Fatal("the rolled-back migration created the destination database")
 	}
 	if !isSymlink(t, filepath.Join(w.a.path(), "data/workers/linked-auth/profile/auth.json")) {
@@ -1384,11 +1459,11 @@ func TestLocalSessionAppearingDuringPresyncRequiresSourceProbe(t *testing.T) {
 	if !strings.Contains(string(log), "a local session or environment appeared during Phase 1 pre-sync") {
 		t.Fatal(string(log))
 	}
-	if exists(filepath.Join(w.b.path(), "data/mj.sqlite3")) {
+	if storeThere(t, filepath.Join(w.b.path(), "data")) {
 		t.Fatal("the rolled-back migration created the destination database")
 	}
 	success(t, w.endpoint(false))
-	db := openSQLite(t, filepath.Join(data, "mj.sqlite3"))
+	db := openStore(t, data)
 	if count := queryInt64(t, db, "SELECT count(*) FROM sessions WHERE session_id='appeared-local'"); count != 1 {
 		t.Fatalf("appeared-local rows = %d", count)
 	}
@@ -1423,9 +1498,9 @@ func TestLocalEngineAppearingDuringPresyncRequiresEngineProbe(t *testing.T) {
 	if err := store.SaveSessionTo(filepath.Join(data, "mj.sqlite3"), &owner); err != nil {
 		t.Fatal(err)
 	}
-	db := openSQLite(t, filepath.Join(data, "mj.sqlite3"))
+	db := openStore(t, data)
 	placement := store.EnvironmentPlacementFromSession(&owner)
-	execSQL(t, db, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('fixture-env','fixture-owner','reclaimed',?1)", marshalString(t, placement))
+	execSQL(t, db, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('fixture-env','fixture-owner','reclaimed',$1)", marshalString(t, placement))
 	execSQL(t, db, "INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,resource_id,target_template_id) VALUES ('fixture-lease','fixture-env','fixture-worker','local-podman','fixture-container','podman')")
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
@@ -1441,11 +1516,11 @@ func TestLocalEngineAppearingDuringPresyncRequiresEngineProbe(t *testing.T) {
 	if !strings.Contains(string(log), "a local podman session or environment appeared during Phase 1 pre-sync") {
 		t.Fatal(string(log))
 	}
-	if exists(filepath.Join(w.b.path(), "data/mj.sqlite3")) {
+	if storeThere(t, filepath.Join(w.b.path(), "data")) {
 		t.Fatal("the rolled-back migration created the destination database")
 	}
 	success(t, w.endpoint(false))
-	db = openSQLite(t, filepath.Join(data, "mj.sqlite3"))
+	db = openStore(t, data)
 	fence, err := store.ReadStoreFence(db)
 	if err != nil {
 		t.Fatal(err)

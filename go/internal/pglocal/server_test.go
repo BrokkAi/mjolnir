@@ -64,7 +64,7 @@ func TestThePrivateServerRunsWhileAnyProcessUsesItAndSurvivesACrash(t *testing.T
 	for name, directory := range map[string]string{
 		"a short path": "data",
 		// A socket's path holds about a hundred bytes.
-		"a path too long for a socket": strings.Repeat("long name with 'quotes' ", 5),
+		"a path too long for a socket": strings.Repeat("long name with 'quotes' ", 5) + "end",
 	} {
 		t.Run(name, func(t *testing.T) {
 			dataDir := filepath.Join(t.TempDir(), directory)

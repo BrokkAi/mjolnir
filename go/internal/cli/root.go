@@ -86,9 +86,6 @@ type commandMigrate struct{ args migrateArgs }
 // side of `mj migrate`.
 type commandMigrateReceive struct{ args migrateReceiveArgs }
 
-// commandMigratePin is the hidden `mj migrate-pin`.
-type commandMigratePin struct{ args migratePinArgs }
-
 // commandAcp is `mj acp`: serve the Agent Client Protocol on standard input
 // and output.
 type commandAcp struct{ args acpArgs }
@@ -272,7 +269,6 @@ func (commandDaemonWaitExit) isCommand()   {}
 func (commandBuildInfo) isCommand()        {}
 func (commandMigrate) isCommand()          {}
 func (commandMigrateReceive) isCommand()   {}
-func (commandMigratePin) isCommand()       {}
 func (commandAcp) isCommand()              {}
 func (commandDoctor) isCommand()           {}
 func (commandEc2) isCommand()              {}
@@ -438,12 +434,6 @@ func newCommandTree(onParsed func(cli) error) *cobra.Command {
 	migrateReceiveCmd.Hidden = true
 	add(migrateReceiveCmd)
 	migrateReceive.bind(migrateReceiveCmd, func() error { return done(commandMigrateReceive{migrateReceive})() })
-
-	var migratePin migratePinArgs
-	migratePinCmd := subcommand("migrate-pin", "")
-	migratePinCmd.Hidden = true
-	add(migratePinCmd)
-	migratePin.bind(migratePinCmd, func() error { return done(commandMigratePin{migratePin})() })
 
 	var acp acpArgs
 	acpCmd := subcommand("acp", "Serve the Agent Client Protocol on standard input and output, running each session it creates through this daemon")

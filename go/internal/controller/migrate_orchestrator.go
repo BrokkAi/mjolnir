@@ -27,8 +27,8 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport/nativeparser"
-	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -95,13 +95,14 @@ func RunReceive(startDaemon StartDaemon) error {
 	if core.TestHooksEnabled() {
 		hook = func(step PublicationStep) error {
 			switch step {
-			case PublicationStepBeforeStoreRename:
-				return core.ReachTestHook("migrate_before_store_rename")
-			case PublicationStepBeforeStorePlacement:
-				return core.ReachTestHook("migrate_before_store_placement")
-			default:
-				return core.ReachTestHook("migrate_before_unfence")
+			case PublicationStepBeforeStoreLoad:
+				return core.ReachTestHook("migrate_before_store_load")
+			case PublicationStepBeforeDependencies:
+				return core.ReachTestHook("migrate_before_dependencies")
+			case PublicationStepBeforeActivation:
+				return core.ReachTestHook("migrate_before_activation")
 			}
+			return fmt.Errorf("unhandled publication step %v", step)
 		}
 	}
 	data := core.CurrentDataLayout()
@@ -109,17 +110,14 @@ func RunReceive(startDaemon StartDaemon) error {
 	if !ok {
 		return errors.New("locate home directory")
 	}
-	sessionwikiDb, err := core.SessionIndexDBPath()
-	if err != nil {
-		return err
-	}
 	config := ReceiverConfig{
-		DataDir:       data.Root(),
-		ConfigDir:     core.CurrentConfigLayout().Root(),
-		HomeDir:       home,
-		SessionwikiDb: sessionwikiDb,
-		StartDaemon:   startDaemon,
-		Hook:          hook,
+		DataDir:     data.Root(),
+		ConfigDir:   core.CurrentConfigLayout().Root(),
+		HomeDir:     home,
+		StartDaemon: startDaemon,
+		Hook:        hook,
+		// The source shows this output when the receiver has ended.
+		Progress: func(message l10n.Message) { fmt.Fprintln(os.Stderr, message) },
 	}
 	return RunReceiver(context.Background(), config, os.Stdin, os.Stdout)
 }
@@ -129,10 +127,6 @@ func bytesToPath(bytesArg []byte) string {
 		return core.LossyUTF8(bytesArg)
 	}
 	return string(bytesArg)
-}
-
-func openDb(path string) (*sqlitedb.Connection, error) {
-	return sqlitedb.OpenReadOnly(path)
 }
 
 func configFingerprint(path string) ([]byte, bool, error) {
@@ -489,7 +483,7 @@ func runStream(ctx context.Context, args *MigrateOptions, source sourceSnapshot,
 		err       error
 	}
 	inspect := core.SpawnBlockingIn(ctx, func() inspected {
-		connection, err := openDb(core.PathPush(oldData, "mj.sqlite3"))
+		connection, err := store.OpenConnectionReadOnly(data.Database())
 		if err != nil {
 			return inspected{err: err}
 		}
@@ -558,8 +552,6 @@ wait:
 	if !(args.DisconnectLocal || args.SourceHost != nil || !(localPlacements || configuredLocalTemplates)) {
 		return errors.New("local sessions, environments or templates require --source-host; use --disconnect-local if retiring this host")
 	}
-	// History travels in the pinned Mjolnir WAL. Keep the legacy wire
-	// fields at their zero value for peers that still decode them.
 	var sourceUser *string
 	sourceName := sourceHost
 	if at := strings.LastIndex(sourceHost, "@"); at >= 0 {
@@ -714,15 +706,28 @@ wait:
 			configSize += entry.SizeBytes
 		}
 	}
+	storeSize, err := store.ConfiguredStoreBytes(ctx)
+	if err != nil {
+		return err
+	}
+	// The destination holds the copy until its database has it all.
+	dataSize += 2 * uint64(storeSize)
 	if err := checkMigrationSpace("data", hello.AvailableBytesData, hello.StagedBytesData, dataSize, resuming != nil); err != nil {
 		return err
 	}
 	if err := checkMigrationSpace("config", hello.AvailableBytesConfig, hello.StagedBytesConfig, configSize, resuming != nil); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "Destination data: %s\nDestination config: %s\nDestination home: %s\nSession history travels in mj.sqlite3. External indexes are left untouched.\n",
+	fmt.Fprintf(os.Stderr, "Destination data: %s\nDestination config: %s\nDestination home: %s\nSession history travels with the sessions. External indexes are left untouched.\n",
 		hello.DataDir, hello.ConfigDir, hello.HomeDir)
 	fmt.Fprintf(os.Stderr, "Estimated data: %d bytes; configuration: %d bytes\n", dataSize, configSize)
+	private, err := store.ConfiguredStoreIsPrivate()
+	if err != nil {
+		return err
+	}
+	if !private {
+		fmt.Fprintln(os.Stderr, "The sessions leave the configured PostgreSQL database: the destination keeps them in a server of its own. `mj database move` there changes that.")
+	}
 	for _, homeCopy := range preflight.HomeCopies {
 		fmt.Fprintf(os.Stderr, "Copy home path: %s -> %s\n", homeCopy.Source, homeCopy.Destination)
 	}
@@ -736,10 +741,6 @@ wait:
 		fmt.Fprintln(os.Stderr, "Dry run complete")
 		return nil
 	}
-	executable, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("locate migration pin helper: %w", err)
-	}
 	plan := SenderPlan{
 		DataDir:                data.Root(),
 		ConfigDir:              configLayout.Root(),
@@ -747,10 +748,6 @@ wait:
 		HomeCopies:             slices.Clone(preflight.HomeCopies),
 		DereferenceConfigPaths: preflight.DereferenceConfigPaths,
 		IncludeLogs:            args.IncludeLogs,
-		WarmBasePass:           true,
-		PinCommand: func(path string) *exec.Cmd {
-			return exec.Command(executable, "migrate-pin", "--db", path)
-		},
 	}
 	// Move the buffered stream out without rebuilding either buffer.
 	sender := stream.IntoSender(plan)
@@ -798,7 +795,7 @@ wait:
 	if outcome.DaemonStarted {
 		daemonStarted = "started"
 	}
-	fmt.Fprintf(os.Stderr, "Migration activated: %d sessions, %d environments, %d targets, %d environment workers, %d moves and %d pinned memory keys rewritten; %d home paths and %d data entries copied; session history included in mj.sqlite3; destination daemon %s\n",
+	fmt.Fprintf(os.Stderr, "Migration activated: %d sessions, %d environments, %d targets, %d environment workers, %d moves and %d pinned memory keys rewritten; %d home paths and %d data entries copied; session history included; destination daemon %s\n",
 		summary.Store.Sessions,
 		summary.Store.Environments,
 		summary.Store.SessionTargets,
@@ -896,7 +893,7 @@ func (h *hooks[D]) StopAndLock(ctx context.Context) error {
 }
 
 // Rust: `CutoverHooks::recheck`.
-func (h *hooks[D]) Recheck(ctx context.Context, pinnedUserVersion int64) error {
+func (h *hooks[D]) Recheck(ctx context.Context) error {
 	digest, present, err := configFingerprint(h.configLayout.ConfigTOML())
 	if err != nil {
 		return err
@@ -907,18 +904,11 @@ func (h *hooks[D]) Recheck(ctx context.Context, pinnedUserVersion int64) error {
 	if _, journaled := statExists(h.data.ConfigRenameJournal()); journaled {
 		return errors.New("finish the pending configuration rename before migrating")
 	}
-	connection, err := openDb(h.data.Database())
+	connection, err := store.OpenConnectionReadOnly(h.data.Database())
 	if err != nil {
 		return err
 	}
 	defer connection.Close()
-	var version int64
-	if err := connection.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		return err
-	}
-	if version != pinnedUserVersion || version != store.StoreSchemaVersion() {
-		return errors.New("source store schema changed during migration")
-	}
 	inventory, err := store.InspectMigrationInventory(connection)
 	if err != nil {
 		return err
@@ -1029,7 +1019,7 @@ func (h *hooks[D]) BuildCommit(ctx context.Context, fence *store.StoreFenceRecor
 	if err != nil {
 		return CommitPublication{}, err
 	}
-	connection, err := openDb(h.data.Database())
+	connection, err := store.OpenConnectionReadOnly(h.data.Database())
 	if err != nil {
 		return CommitPublication{}, err
 	}
@@ -1097,6 +1087,12 @@ func (h *hooks[D]) BuildCommit(ctx context.Context, fence *store.StoreFenceRecor
 		HomeTargets: append([]HomeTarget{}, homeTargets...),
 		StartDaemon: !h.noStart,
 	}, nil
+}
+
+// CopyStore writes the fenced store out for the destination.
+func (h *hooks[D]) CopyStore(ctx context.Context, out io.Writer) error {
+	fmt.Fprintln(os.Stderr, "Copying the sessions to the destination; this host's daemon is stopped meanwhile.")
+	return store.WriteConfiguredStoreCopy(ctx, out)
 }
 
 // Rust: `CutoverHooks::rollback`.

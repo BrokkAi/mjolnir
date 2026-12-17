@@ -8,23 +8,18 @@ import (
 	"errors"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sqlitedb"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // Capture legacy identities from the final fenced source snapshot.
 func CaptureFencedPinnedMemoryKeys(sourceDbPath string, expectedFence *store.StoreFenceRecord, config *core.Config) (map[string]string, error) {
-	connection, err := sqlitedb.OpenReadOnly(sourceDbPath)
+	// Nothing writes a fenced store, so every statement reads the same one.
+	connection, err := store.OpenConnectionReadOnly(sourceDbPath)
 	if err != nil {
 		return nil, err
 	}
 	defer connection.Close()
-	tx, err := connection.BeginWith(sqlitedb.TransactionDeferred)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	fence, err := store.ReadStoreFence(tx)
+	fence, err := store.ReadStoreFence(connection)
 	if err != nil {
 		return nil, err
 	}
@@ -38,7 +33,7 @@ func CaptureFencedPinnedMemoryKeys(sourceDbPath string, expectedFence *store.Sto
 	if !ok {
 		return nil, errors.New("source database has no parent directory")
 	}
-	state, err := store.LoadStateWith(tx, core.DataLayoutAt(root).SessionsDir())
+	state, err := store.LoadStateWith(connection, core.DataLayoutAt(root).SessionsDir())
 	if err != nil {
 		return nil, err
 	}
@@ -48,12 +43,12 @@ func CaptureFencedPinnedMemoryKeys(sourceDbPath string, expectedFence *store.Sto
 			continue
 		}
 		owner := state.ProjectIdentitySession(session)
-		pinned, err := store.ReadPinnedMemoryKeyWith(tx, session.ID)
+		pinned, err := store.ReadPinnedMemoryKeyWith(connection, session.ID)
 		if err != nil {
 			return nil, err
 		}
 		if pinned == nil && owner.ID != session.ID {
-			if pinned, err = store.ReadPinnedMemoryKeyWith(tx, owner.ID); err != nil {
+			if pinned, err = store.ReadPinnedMemoryKeyWith(connection, owner.ID); err != nil {
 				return nil, err
 			}
 		}

@@ -202,9 +202,12 @@ func copyStore(ctx context.Context, from, to *Database, progress func(l10n.Messa
 		_ = writer.CloseWithError(err)
 		written <- err
 	}()
-	_, err := to.readCopy(ctx, reader, instance, nil, func(percent int64) {
-		progress(l10n.Msg("Copying the sessions to another PostgreSQL database: %d%%", percent))
-	})
+	copied, err := openCopy(reader)
+	if err == nil {
+		err = to.load(ctx, copied, instance, nil, func(percent int64) {
+			progress(l10n.Msg("Copying the sessions to another PostgreSQL database: %d%%", percent))
+		})
+	}
 	// The writer is told too when the reader stopped first.
 	_ = reader.CloseWithError(errCopyStopped)
 	if failed := <-written; failed != nil && !errors.Is(failed, errCopyStopped) {
@@ -355,9 +358,8 @@ func ReadDatabaseStatus(ctx context.Context) (DatabaseStatus, error) {
 	if status.StoreID, _, err = database.storedIdentity(ctx); err != nil {
 		return status, err
 	}
-	if err := database.pool.QueryRowContext(ctx, `SELECT coalesce(sum(pg_total_relation_size(oid)), 0)::bigint
-		FROM pg_class WHERE relnamespace = current_schema()::regnamespace AND relkind = 'r'`).Scan(&status.Bytes); err != nil {
-		return status, fmt.Errorf("ask how large the store is: %w", err)
+	if status.Bytes, err = database.bytes(ctx); err != nil {
+		return status, err
 	}
 	led, err := database.isLed(ctx)
 	if err != nil {
@@ -368,6 +370,16 @@ func ReadDatabaseStatus(ctx context.Context) (DatabaseStatus, error) {
 	}
 	status.Fence, err = readStoreFenceAt(location)
 	return status, err
+}
+
+// bytes is how much the store takes on the server.
+func (d *Database) bytes(ctx context.Context) (size int64, err error) {
+	err = d.pool.QueryRowContext(ctx, `SELECT coalesce(sum(pg_total_relation_size(oid)), 0)::bigint
+		FROM pg_class WHERE relnamespace = current_schema()::regnamespace AND relkind = 'r'`).Scan(&size)
+	if err != nil {
+		return 0, fmt.Errorf("ask how large the store is: %w", err)
+	}
+	return size, nil
 }
 
 // isLed reports whether a daemon holds the store now.

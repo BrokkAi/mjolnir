@@ -4035,7 +4035,7 @@
         "internal/cli/root.go"
       ]
     },
-    "Accepted for compatibility. History always travels in mj.sqlite3": {
+    "Accepted for compatibility. History always travels with the sessions": {
       "in": [
         "internal/cli/migrate.go"
       ]
@@ -6285,6 +6285,7 @@
     },
     "Copying the sessions to another PostgreSQL database: %d%%": {
       "in": [
+        "internal/controller/migrate_transfer_receiver.go",
         "internal/store/store_move.go"
       ]
     },

@@ -1101,7 +1101,7 @@
     "Absolute project directory on this machine:": "Directorio absoluto del proyecto en esta máquina:",
     "Accept edits": "Aceptar las ediciones",
     "Accept loss of writable-layer state after reviewing the image preview": "Aceptar la pérdida del estado de la capa escribible tras revisar la vista previa de la imagen",
-    "Accepted for compatibility. History always travels in mj.sqlite3": "Se acepta por compatibilidad. El historial siempre se transfiere en mj.sqlite3",
+    "Accepted for compatibility. History always travels with the sessions": "Se acepta por compatibilidad. El historial siempre se transfiere con las sesiones",
     "Access:": "Acceso:",
     "Account directory": "Directorio de la cuenta",
     "Action ordering": "Orden de las acciones",

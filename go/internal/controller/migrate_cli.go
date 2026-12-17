@@ -8,11 +8,6 @@
 package controller
 
 // Rust derives: Debug, Args
-type MigratePinArgs struct {
-	Db string
-}
-
-// Rust derives: Debug, Args
 type MigrateReceiveArgs struct {
 	DataDir   *string
 	ConfigDir *string

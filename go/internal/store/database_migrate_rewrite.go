@@ -1,6 +1,7 @@
 // Port of mj-store/src/database/migrate/rewrite.rs.
 //
-// Rewrite a fenced staged store as one SQLite transaction.
+// Rewrite a fenced staged store for its new host, and activate it, in one
+// transaction.
 
 package store
 
@@ -37,9 +38,10 @@ type MigrationRewriteSpec struct {
 	SourceMachineID   core.MachineID     `json:"source_machine_id"`
 	// SourceTemplates is old template ID -> recorded local kind -> new SSH
 	// template ID.
-	SourceTemplates   SourceTemplateMap `json:"source_templates"`
-	PinnedMemoryKeys  map[string]string `json:"pinned_memory_keys"`
-	StagedSessionsDir string            `json:"staged_sessions_dir"`
+	SourceTemplates  SourceTemplateMap `json:"source_templates"`
+	PinnedMemoryKeys map[string]string `json:"pinned_memory_keys"`
+	// StagedSessionsDir is where the destination has the checkpoints.
+	StagedSessionsDir string `json:"staged_sessions_dir"`
 }
 
 // MarshalJSON writes the maps as serde writes a BTreeMap: sorted, and {}
@@ -535,8 +537,8 @@ func migrateJSONText[T any](value *T) (*string, error) {
 	return &text, nil
 }
 
-// ApplyStoreMigration rewrites the fenced destination copy. The source
-// fence is never cleared here.
+// ApplyStoreMigration rewrites the fenced destination copy and removes its
+// fence. Its commit is the migration's activation.
 func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteSummary, error) {
 	var summary StoreRewriteSummary
 	if spec.SourceSSH.Host == "local" {
@@ -1093,6 +1095,9 @@ func ApplyStoreMigration(path string, spec *MigrationRewriteSpec) (StoreRewriteS
 				return summary, fmt.Errorf("managed checkpoint for %s is missing: %s", row.id, staged)
 			}
 		}
+	}
+	if _, err := clearStoreFence(tx); err != nil {
+		return summary, err
 	}
 	return summary, tx.Commit()
 }

@@ -1,8 +1,7 @@
 // The fixtures of mj-controller/src/migrate/transfer/tests.rs: a source and a
 // destination host in one temporary directory, two ends of a 64 KiB pipe, and
 // the source's side of the cutover. Integration tests of the transfer engine
-// over small in-process pipes; the database pins are real helper processes
-// (the test binary re-run), because the pin only works across processes.
+// over small in-process pipes.
 
 //go:build unix
 
@@ -10,6 +9,8 @@ package controller
 
 import (
 	"context"
+	"encoding/hex"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -162,11 +163,9 @@ type transferWorld struct {
 	aData    string
 	aConfig  string
 	aHome    string
-	aWiki    string
 	bData    string
 	bConfig  string
 	bHome    string
-	bWiki    string
 	opencode *sqlitedb.Connection
 }
 
@@ -176,67 +175,46 @@ func transferWrite(t *testing.T, path string, contents []byte) {
 	requireNoError(t, os.WriteFile(path, contents, 0o666))
 }
 
+// transferRow is length bytes that do not compress.
+func transferRow(id int64, length int) []byte {
+	state := uint64(id)*0x9E3779B97F4A7C15 | 1
+	row := make([]byte, length)
+	for i := range row {
+		state ^= state << 13
+		state ^= state >> 7
+		state ^= state << 17
+		row[i] = byte(state >> 24)
+	}
+	return row
+}
+
 func transferBig(seed int64, length int) []byte {
 	contents := make([]byte, 0, length)
 	for id := seed; len(contents) < length; id++ {
-		contents = append(contents, pinTestRow(id, 4096)...)
+		contents = append(contents, transferRow(id, 4096)...)
 	}
 	return contents[:length]
 }
 
+// transferWalDatabase is another program's SQLite database whose rows are only
+// in its write-ahead log.
 func transferWalDatabase(t *testing.T, path string, rows int64) *sqlitedb.Connection {
 	t.Helper()
-	connection, err := transferWalDatabaseErr(path, rows)
-	requireNoError(t, err)
-	return connection
-}
-
-// transferWalDatabaseErr is `wal_database`, for a caller that is not the
-// test's own goroutine.
-func transferWalDatabaseErr(path string, rows int64) (*sqlitedb.Connection, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
-		return nil, err
-	}
+	requireNoError(t, os.MkdirAll(filepath.Dir(path), 0o777))
 	connection, err := sqlitedb.Open(path)
-	if err != nil {
-		return nil, err
-	}
+	requireNoError(t, err)
 	_, err = connection.Exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;" +
-		" CREATE TABLE IF NOT EXISTS scratch(id INTEGER PRIMARY KEY, v BLOB NOT NULL);")
-	if err != nil {
-		_ = connection.Close()
-		return nil, err
-	}
-	if err := transferInsertRowsErr(connection, 0, rows); err != nil {
-		_ = connection.Close()
-		return nil, err
-	}
-	return connection, nil
-}
-
-// transferDropDatabase closes a connection, as dropping it does.
-func transferDropDatabase(t *testing.T, connection *sqlitedb.Connection) {
-	t.Helper()
-	requireNoError(t, connection.Close())
-}
-
-func transferInsertRows(t *testing.T, connection *sqlitedb.Connection, from int64, count int64) {
-	t.Helper()
-	requireNoError(t, transferInsertRowsErr(connection, from, count))
-}
-
-func transferInsertRowsErr(connection *sqlitedb.Connection, from int64, count int64) error {
+		" CREATE TABLE scratch(id INTEGER PRIMARY KEY, v BLOB NOT NULL);")
+	requireNoError(t, err)
 	transaction, err := connection.Begin()
-	if err != nil {
-		return err
-	}
+	requireNoError(t, err)
 	defer transaction.Rollback()
-	for id := from; id < from+count; id++ {
-		if _, err := transaction.Exec("INSERT INTO scratch(id, v) VALUES (?1, ?2)", id, pinTestRow(id, 4096)); err != nil {
-			return err
-		}
+	for id := range rows {
+		_, err := transaction.Exec("INSERT INTO scratch(id, v) VALUES (?1, ?2)", id, transferRow(id, 4096))
+		requireNoError(t, err)
 	}
-	return transaction.Commit()
+	requireNoError(t, transaction.Commit())
+	return connection
 }
 
 func transferCountRows(t *testing.T, path string) int64 {
@@ -247,6 +225,57 @@ func transferCountRows(t *testing.T, path string) int64 {
 	var count int64
 	requireNoError(t, connection.QueryRow("SELECT count(*) FROM scratch").Scan(&count))
 	return count
+}
+
+// transferAddNotices puts count notices of 8 KiB into the store at location.
+func transferAddNotices(t *testing.T, location string, from int64, count int64) {
+	t.Helper()
+	connection, err := store.OpenConnection(location)
+	requireNoError(t, err)
+	defer connection.Close()
+	transaction, err := connection.Begin()
+	requireNoError(t, err)
+	defer transaction.Rollback()
+	for id := from; id < from+count; id++ {
+		_, err := transaction.Exec("INSERT INTO session_notices(command_id, session_id, text, created_at_ms) VALUES ($1, 'one', $2, $3)",
+			fmt.Sprintf("notice-%d", id), hex.EncodeToString(transferRow(id, 4096)), id)
+		requireNoError(t, err)
+	}
+	requireNoError(t, transaction.Commit())
+}
+
+// transferRequireNotices checks that the store at location has the first count
+// notices, each as it was written.
+func transferRequireNotices(t *testing.T, location string, count int64) {
+	t.Helper()
+	connection, err := store.OpenConnectionReadOnly(location)
+	requireNoError(t, err)
+	defer connection.Close()
+	rows, err := connection.Query("SELECT created_at_ms, text FROM session_notices ORDER BY created_at_ms")
+	requireNoError(t, err)
+	defer rows.Close()
+	next := int64(0)
+	for rows.Next() {
+		var id int64
+		var text string
+		requireNoError(t, rows.Scan(&id, &text))
+		if id != next || text != hex.EncodeToString(transferRow(id, 4096)) {
+			t.Fatalf("notice %d of %s is not as it was written", next, location)
+		}
+		next++
+	}
+	requireNoError(t, rows.Err())
+	if next != count {
+		t.Fatalf("%s has %d notices, want %d", location, next, count)
+	}
+}
+
+// transferStoreExists is whether the data directory has a store of its own.
+func transferStoreExists(t *testing.T, dataDir string) bool {
+	t.Helper()
+	presence, err := store.PresenceIn(dataDir)
+	requireNoError(t, err)
+	return presence != store.PresenceNone
 }
 
 func transferSession() core.SessionRecord {
@@ -266,12 +295,12 @@ func newTransferWorld(t *testing.T) *transferWorld {
 		aData:   filepath.Join(root, "a/data"),
 		aConfig: filepath.Join(root, "a/home/.config/mjolnir"),
 		aHome:   filepath.Join(root, "a/home"),
-		aWiki:   filepath.Join(root, "a/wiki/index.db"),
 		bData:   filepath.Join(root, "b/data"),
 		bConfig: filepath.Join(root, "b/home/.config/mjolnir"),
 		bHome:   filepath.Join(root, "b/home"),
-		bWiki:   filepath.Join(root, "b/wiki/index.db"),
 	}
+	// The store takes the directory's identity, so it is there first.
+	transferWrite(t, filepath.Join(world.aData, "instance-identity"), []byte("identity-a\n"))
 	db := core.DataLayoutAt(world.aData).Database()
 	one := transferSession()
 	one.Target = core.TargetLocatorLocalBare{WorkerRoot: core.DataLayoutAt(world.aData).WorkerRoot("one")}
@@ -279,18 +308,9 @@ func newTransferWorld(t *testing.T) *transferWorld {
 	one.ProjectDirectory = &project
 	requireNoError(t, os.MkdirAll(project, 0o777))
 	requireNoError(t, store.SaveSessionTo(db, &one))
-	connection, err := sqlitedb.Open(db)
-	requireNoError(t, err)
-	_, err = connection.Exec("PRAGMA journal_mode=WAL; CREATE TABLE scratch(id INTEGER PRIMARY KEY, v BLOB NOT NULL);")
-	requireNoError(t, err)
-	transferDropDatabase(t, connection)
-	// Three thousand 4 KiB rows: a database of about twelve 1 MiB blocks.
-	scratch, err := sqlitedb.Open(db)
-	requireNoError(t, err)
-	transferInsertRows(t, scratch, 0, 3000)
-	transferDropDatabase(t, scratch)
+	// More than the pipe holds, and more than one block.
+	transferAddNotices(t, db, 0, 300)
 
-	transferWrite(t, filepath.Join(world.aData, "instance-identity"), []byte("identity-a\n"))
 	transferWrite(t, filepath.Join(world.aData, "api-token"), []byte("token"))
 	transferWrite(t, filepath.Join(world.aData, "sessions/one/attachments/big.bin"), transferBig(1, 3*1024*1024+123))
 	transferWrite(t, filepath.Join(world.aData, "sessions/one/attachments.deleted"), []byte{})
@@ -325,8 +345,6 @@ func newTransferWorld(t *testing.T) *transferWorld {
 	// connection stays open for the whole test, as the leaked one does.
 	world.opencode = transferWalDatabase(t, filepath.Join(world.aHome, ".codex-personal/opencode.db"), 300)
 	t.Cleanup(func() { _ = world.opencode.Close() })
-
-	transferDropDatabase(t, transferWalDatabase(t, world.aWiki, 600))
 	return world
 }
 
@@ -334,7 +352,7 @@ func (w *transferWorld) plan() SenderPlan {
 	return SenderPlan{
 		DataDir:       w.aData,
 		ConfigDir:     w.aConfig,
-		SessionwikiDb: w.aWiki,
+		SessionwikiDb: filepath.Join(w.root, "a/wiki/index.db"),
 		HomeCopies: []HomeCopy{
 			{
 				Source:      filepath.Join(w.aHome, ".codex-personal"),
@@ -359,20 +377,16 @@ func (w *transferWorld) plan() SenderPlan {
 		},
 		DereferenceConfigPaths: map[string]struct{}{"keys/linked": {}},
 		IncludeLogs:            false,
-		MigrateSessionwiki:     true,
-		WarmBasePass:           true,
-		PinCommand:             pinTestPinCommand,
 	}
 }
 
 func (w *transferWorld) receiver(hook PublicationHook) ReceiverConfig {
 	return ReceiverConfig{
-		DataDir:       w.bData,
-		ConfigDir:     w.bConfig,
-		HomeDir:       w.bHome,
-		SessionwikiDb: w.bWiki,
-		StartDaemon:   nil,
-		Hook:          hook,
+		DataDir:     w.bData,
+		ConfigDir:   w.bConfig,
+		HomeDir:     w.bHome,
+		StartDaemon: nil,
+		Hook:        hook,
 	}
 }
 
@@ -388,12 +402,11 @@ func (w *transferWorld) fence(at string) store.StoreFenceRecord {
 
 // transferHooks is the source's side of the cutover as the tests run it.
 type transferHooks struct {
-	t                    *testing.T
-	aDb                  string
-	fenceRecord          store.StoreFenceRecord
-	world                *transferWorld
-	overwriteSessionwiki bool
-	log                  []string
+	t           *testing.T
+	aDb         string
+	fenceRecord store.StoreFenceRecord
+	world       *transferWorld
+	log         []string
 }
 
 func newTransferHooks(t *testing.T, world *transferWorld, fence store.StoreFenceRecord) *transferHooks {
@@ -410,10 +423,7 @@ func (h *transferHooks) StopAndLock(ctx context.Context) error {
 	return nil
 }
 
-func (h *transferHooks) Recheck(ctx context.Context, pinnedUserVersion int64) error {
-	if pinnedUserVersion != store.StoreSchemaVersion() {
-		h.t.Fatalf("pinned user version = %d, want %d", pinnedUserVersion, store.StoreSchemaVersion())
-	}
+func (h *transferHooks) Recheck(ctx context.Context) error {
 	h.log = append(h.log, "recheck")
 	return nil
 }
@@ -464,11 +474,14 @@ func (h *transferHooks) BuildCommit(ctx context.Context, fence *store.StoreFence
 			SourceSSH:                sourceSSH,
 			HistoricalLocalTemplates: map[string]map[string]struct{}{"localhost": {"local-bare": {}}},
 		},
-		HomeTargets:          append([]HomeTarget(nil), homeTargets...),
-		MigrateSessionwiki:   true,
-		OverwriteSessionwiki: h.overwriteSessionwiki,
-		StartDaemon:          false,
+		HomeTargets: append([]HomeTarget(nil), homeTargets...),
+		StartDaemon: false,
 	}, nil
+}
+
+func (h *transferHooks) CopyStore(ctx context.Context, out io.Writer) error {
+	h.log = append(h.log, "copy")
+	return store.WriteStoreCopy(ctx, h.aDb, out)
 }
 
 func (h *transferHooks) Rollback(ctx context.Context) error {

@@ -161,10 +161,12 @@ type layoutEntry struct {
 // dataEntries are the top-level data entries whose action does not depend on
 // a deeper name.
 var dataEntries = []layoutEntry{
-	{layoutDatabase, MigrateActionCopy},
-	{layoutDatabaseWAL, MigrateActionCopy},
+	// An earlier release's store, which was converted and is only a backup.
+	{layoutDatabase, MigrateActionSkip},
+	{layoutDatabaseWAL, MigrateActionSkip},
 	{layoutDatabaseSHM, MigrateActionSkip},
-	// The receiver writes its own: both describe a store on this host.
+	// The store goes as a copy that its server writes, and the receiver puts
+	// it into a server there.
 	{layoutStoreRecord, MigrateActionSkip},
 	{layoutPostgres, MigrateActionSkip},
 	{layoutDaemonStartup, MigrateActionSkip},

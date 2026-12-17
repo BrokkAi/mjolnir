@@ -559,7 +559,8 @@ func TestOldDaemonFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(client.MetadataPath(), body, 0o666); err != nil {
+	// Whoever sees the file reads it at once.
+	if err := core.AtomicWrite(client.MetadataPath(), body); err != nil {
 		t.Fatal(err)
 	}
 	stop := make(chan struct{})

@@ -16,26 +16,20 @@ Scope boundaries:
 
 ## Progress
 
-- [x] (2026-12-17) Add the PostgreSQL test harness: `go/internal/store/storetest` gives each test its own schema, and `go/scripts/with-test-postgres.sh COMMAND` runs a command against a throwaway server.
-- [x] (2026-12-17) Give the Linux and Windows CI lanes a PostgreSQL server.
-- [ ] (planned) Give the macOS lane (`go-macos.yml`, nightly and release only) one too, before this lands on master.
-- [x] (2026-12-17) Add the `pgx` dependency, `store.PostgresConfig`, `store.OpenDatabase` and `store.PostgresSchemaFor` (`go/internal/store/postgres.go`).
-- [ ] (planned) Add the configuration plumbing (`[database]`, `MJ_DATABASE_URL`, `MJ_DATABASE_URL_FILE`).
-- [x] (2026-12-17) Implement PostgreSQL schema v1 (`go/internal/store/data/postgres/0001_schema.sql`), the migration runner under an advisory lock, compatibility metadata, and the store identity in `mj_metadata` (`go/internal/store/postgres_migrate.go`).
-- [ ] (planned) Replace the SQLite `Connection`/`reader`/writer-open implementation with a pooled PostgreSQL connection layer that preserves the `Connection`, `Transaction`, and `Queryer` interfaces used by the store.
-- [x] (2026-12-17) Port schema tables, indexes, constraints, triggers, and types to PostgreSQL, including `row_seq` columns for the five tables read in `rowid` order. `TestPostgresSchemaHoldsEverythingTheSQLiteStoreHolds` compares 1,066 parts of the two schemas and fails when upstream adds one to SQLite alone. It does not compare triggers; `TestSchemaTriggers` exercises those.
-- [ ] (planned) Rewrite store SQL to PostgreSQL dialect and semantics (placeholders, upserts, JSON queries, `rowid`, sequences, `GLOB`/`typeof`, multi-statement batches, `api_events` and other monotonic cursors).
-  Measured on 2026-12-17 (see Surprises & Discoveries): 216 whole statements and 43 built from fragments need rewriting by hand; the other 890 need only their placeholders changed.
-- [ ] (planned) Replace FTS5 prompt/history search with PostgreSQL full-text and trigram search preserving query, ordering, snippet/highlight, and pagination behavior.
-- [ ] (planned) Replace SQLite temporary-trigger/hook committed-state observation with PostgreSQL transaction change capture, durable outbox/change feed, and multi-writer-safe mutation transactions.
-- [ ] (planned) Add PostgreSQL leader locking and daemon lease/readiness coordination; update daemon startup, upgrade handoff, instance identity, and store-fence/token/config behavior for PostgreSQL.
-- [ ] (planned) Implement the offline SQLite-to-PostgreSQL importer with legacy SQLite migration-ladder reading, data mapping, sequence preservation, verification, source migration marker, and backup.
-- [ ] (planned) Add the existing-PostgreSQL setup/Doctor flow: detect/accept DSN or connection fields, validate server version/extensions/permissions, create/select a dedicated schema, and refuse unrelated/nonempty schemas.
-- [ ] (planned) Add managed-local PostgreSQL: pinned per-platform server distribution, private Unix-socket/loopback-only cluster, generated credentials, supervisor lifecycle, and Mjolnir-owned minor/major upgrades with backups and rollback markers.
-- [ ] (planned) Add first-run/install/setup UI and CLI for the two onboarding cases (“set up automatically” default and “use existing PostgreSQL” advanced), localization catalogs, and non-interactive daemon behavior.
-- [ ] (planned) Remove the main SQLite store implementation and SQLite-specific store schema/migration tests/fixtures from the daemon store, retaining only the offline importer and worker/harness SQLite readers where required.
-- [ ] (planned) Update macOS/Windows/Linux build, CI, release packaging, checksums, and third-party license/notice generation for bundled PostgreSQL server artifacts.
-- [ ] (planned) Validate fresh install, external-PostgreSQL deploy, managed-local setup, SQLite import/cutover, daemon restart/failover, upgrade/rollback, and full test suites; update documentation and commit/push per repository rules.
+All of this is on the remote branch `ci/postgresql-store`, not on master (see the Decision Log).
+
+- [x] (2026-12-17) Milestone 1: the test harness (`go/internal/store/storetest`, `go/scripts/with-test-postgres.sh COMMAND`), PostgreSQL in the Linux and Windows CI lanes, `pgx`, `store.PostgresConfig`, `store.OpenDatabase`.
+- [x] (2026-12-17) Milestone 2: schema v1 (`go/internal/store/data/postgres/0001_schema.sql`), the migration runner under an advisory lock, compatibility metadata and the store identity in `mj_metadata` (`postgres_migrate.go`). `TestPostgresSchemaHoldsEverythingTheSQLiteStoreHolds` compares it with the SQLite ladder and fails when upstream adds something to SQLite alone.
+- [x] (2026-12-17) Milestone 3: the pooled connection layer, all store SQL, full-text and prompt search, transaction change capture with the durable outbox, and sequences in commit order.
+- [x] (2026-12-17) Milestone 4: `[database]`, `MJ_DATABASE_URL`, `MJ_DATABASE_URL_FILE` and `MJ_DATABASE_SCHEMA`; one leading daemon with an epoch (`leadership.go`); the directory's `store.json` (`store_record.go`); startup, handoff and fencing.
+- [ ] Milestone 4, left: database health in `mj daemon status` and `mj doctor`; pruning `mj_change_outbox`; how many connections a daemon uses against a server's limit; saying in the docs that the API token, cookie key and VAPID key stay files in the data directory.
+- [x] (2026-12-17) Milestone 5: the importer (`import_sqlite.go`, `go/internal/store/sqliteimport`), run by the daemon's first start, with progress, verification and a fence in the old file.
+- [ ] Milestone 5, left: one more run over a large corpus of old stores before landing.
+- [x] (2026-12-17) Milestone 6: the private server (`go/internal/pglocal`), its pinned programs (`go/internal/harnessinstall/postgres_runtime.go`), its upgrade to another major version, `mj database status` and `mj database move`.
+- [ ] Milestone 6, left: naming an existing server in `mj setup`, and its checks in `mj doctor`.
+- [x] (2026-12-17) `mj migrate` takes the store along as one copy (`store_migrate.go`), into a private server on the destination.
+- [ ] Milestone 7: what still says `mj.sqlite3` or SQLite (docs in four languages, the `mj` skill, `.agents/docs/schema-migrations.md`, `.agents/docs/migrate-hel-to-morannon.md`), PostgreSQL in the macOS lane, release packaging and licence notices for the PostgreSQL programs, `containers/Containerfile.daemon`, the reliability smoke, and a note on pinning PostgreSQL in `AGENTS.md`.
+- [ ] Milestone 8: merge master (and carry every SQLite revision above 213 into the importer's ladder and the PostgreSQL schema), final validation, and landing on master.
 
 ## Surprises & Discoveries
 
@@ -59,8 +53,43 @@ Scope boundaries:
 - (2026-12-17) An error inside a PostgreSQL transaction aborts all of it, where SQLite lets the caller ignore a failed statement and go on. Milestone 3 must look for callers that do so and use `ON CONFLICT` or a savepoint. A second query also cannot run on a connection while the rows of the first are open.
 - (2026-12-17) The store changes daily upstream (456 commits touched `go/internal/store` in the two weeks before this date), and `nightly.yml` releases master by itself when its gates pass. A half-finished cutover on master would reach every user.
 - (2026-12-17) Far fewer statements need rewriting than the count of call sites suggests. Every SQL string literal in the production code of `store`, `history`, `controller`, `server` and `daemon` (the SQLite migration files excluded) was given `$N` placeholders and prepared against schema v1 on PostgreSQL 16. Of 1,106 whole statements PostgreSQL accepted 890. The refused 216 are mostly `INSERT OR ...` and other syntax (61), JSON functions (about 60), `text = json` comparisons against `json_each` (17), columns used under an alias or created later (12) and two-argument `max` (14). They are concentrated in `database_sessions.go` (28), `database_materialized.go` (23), `database_github_watch.go` (22), `database_mailbox.go` (12) and `database_startup.go` (10). Acceptance does not prove the same result: booleans returned where Go scans an integer, a grouped query's bare columns, and rows read without an `ORDER BY` still need the ported tests.
+- (2026-12-17) A trigger can refuse what the committed-state check refused. Each write transaction collects its changed keys in a temporary table, and the writer reads them back before it commits.
+- (2026-12-17) PostgreSQL's parser and stemmer differ from FTS5's, so the daemon splits and stems text itself and stores finished word lists. Search results match the old ones, except that an emoji is no longer a word.
+- (2026-12-17) The secret scrub cannot be undone by `VACUUM` alone: the write-ahead log keeps old rows until it is recycled.
+- (2026-12-17) PostgreSQL refuses to run as root, and Mjolnir does run as root in containers. The private server then runs as `nobody`, with the right to pass through the data directory and nothing else. Its socket goes to `/tmp` when the directory's path is too long for one.
+- (2026-12-17) A private server that was killed with a shared-memory segment left behind, or whose data directory was copied, must start all the same. The mode and owner that PostgreSQL insists on are restored first; a copy made with another umask failed in CI and not for root.
+- (2026-12-17) The downloaded PostgreSQL programs need glibc 2.34. On an older system the programs that are installed there are used.
+- (2026-12-17) The worker links `pgx` through `buildcache`, which imports `store`.
 
 ## Decision Log
+
+- Decision: `mj migrate` stops the source, fences its store and sends one copy of it, where it used to send a warm copy of `mj.sqlite3` while the source ran and only the write-ahead log after the stop. The files still go ahead of the stop. The destination loads the copy while it is fenced, puts the files in place, and rewrites and unfences the store in one transaction.
+  Rationale: A PostgreSQL store has no file to copy from under a running server, and following its changes (logical replication) needs rights and settings that an existing server may not give. The cost is downtime: the source's daemon is stopped for the whole copy, which for a store of tens of gigabytes is many minutes instead of seconds. The command says so when it begins. If that hurts, the way out is to send the large append-only tables before the stop and their new rows after it.
+  Date/Author: 2026-12-17, implementation session.
+
+- Decision: A migrated store goes into the destination's private server, whatever the source used, and the migrated `config.toml` loses its `[database]`.
+  Rationale: The source's server may be unreachable from the destination, and the fenced original is still in it under the same schema. `mj database move` puts it elsewhere afterwards.
+  Date/Author: 2026-12-17, implementation session.
+
+- Decision: `mj database move` copies into the new database, then switches `[database]`, then fences the old one. A copy that was never led is replaced by the next attempt.
+  Rationale: At every moment one store is usable, and it is the one the configuration names.
+  Date/Author: 2026-12-17, implementation session.
+
+- Decision: Each major version of the private server has its own directory, `postgres/<major>`. A daemon that brings a newer one copies the store over and keeps the old directory for a week. An upgrade that fails leaves a marker and the old server in use until the next release of Mjolnir.
+  Rationale: A copy needs no programs of both versions side by side, as `pg_upgrade` does, and the old directory is the rollback.
+  Date/Author: 2026-12-17, implementation session.
+
+- Decision: The private server has no supervisor. Any process that needs it starts it, and the last one that uses it stops it.
+  Rationale: A daemon that is replaced and the one that replaces it use the server at the same time, and neither may depend on the other.
+  Date/Author: 2026-12-17, implementation session.
+
+- Decision: The store's directory records in `store.json` which store is its own, and the database records its identity. A daemon refuses a database that holds another store, and a directory without a record adopts the store it finds.
+  Rationale: A wrong address must not look like an empty installation, and a replacement computer must find its sessions.
+  Date/Author: 2026-12-17, implementation session.
+
+- Decision: The private server keeps its store in the schema `mj` whatever the instance's name. On a server that someone else runs, the schema is named for the instance or the directory, or set by `[database]`.
+  Rationale: The private server goes where its directory goes, so its name must not depend on where that is.
+  Date/Author: 2026-12-17, implementation session.
 
 - Decision: The work lives on the remote branch `ci/postgresql-store` and lands on master once, when the cutover is whole: Milestones 3 to 6 work and an upgraded installation converts by itself. Merge master into it often. CI runs on every push to `ci/*` branches. Push with `git push origin HEAD:ci/postgresql-store`, never to master.
   Rationale: A nightly release of a partial port would leave users with a daemon that has no store. Pushing only the unused foundation would already oblige every contributor to write each schema change twice and every CI lane to run PostgreSQL. The owner chose the branch.
@@ -116,7 +145,7 @@ Scope boundaries:
 
 ## Outcomes & Retrospective
 
-Milestones 1 and 2 are done except for configuration and CI (2026-12-17). The daemon still runs on SQLite; nothing but tests uses the PostgreSQL store yet. Next is Milestone 3, starting with the connection layer. The expected outcome is a repository where:
+The daemon runs on PostgreSQL, on a server of its own or on a given one, and converts an earlier release's store at its first start (2026-12-17). What is left is listed under Progress; nothing is on master yet. The expected outcome is a repository where:
 
 - the daemon requires a PostgreSQL connection and has no SQLite daemon-store fallback;
 - an existing `mj.sqlite3` installation converts through an offline, verified importer and cannot be reopened by the old build after cutover;

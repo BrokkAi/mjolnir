@@ -28,11 +28,10 @@ func TestProtocolHeadersAreWhatSerdeWrites(t *testing.T) {
 			`{"type":"hello","mj_version":"1.0","schema_version":7,"protocol_version":1,"os_family":"unix"}`},
 		{RequestProbePaths{Paths: []string{"a/b", "c"}}, `{"type":"probe_paths","paths":["a/b","c"]}`},
 		{RequestPutFileStart{
-			Scope:   TransferScopeSessionWiki,
+			Scope:   TransferScopeStore,
 			RelPath: "x/y",
 			Kind:    FileKindRegular{Size: 5, Mode: 0o644, MtimeNs: -3},
-		}, `{"type":"put_file_start","scope":"session_wiki","rel_path":"x/y","kind":{"kind":"regular","size":5,"mode":420,"mtime_ns":-3}}`},
-		{RequestPatchBlocksEnd{}, `{"type":"patch_blocks_end"}`},
+		}, `{"type":"put_file_start","scope":"store","rel_path":"x/y","kind":{"kind":"regular","size":5,"mode":420,"mtime_ns":-3}}`},
 		{RequestDone{}, `{"type":"done"}`},
 		{ResponseAck{}, `{"type":"ack"}`},
 		{ResponseError{Message: "bad <>&\u2028"}, "{\"type\":\"error\",\"message\":\"bad <>&\u2028\"}"},
@@ -40,7 +39,7 @@ func TestProtocolHeadersAreWhatSerdeWrites(t *testing.T) {
 			`{"type":"probe_paths_ack","exists":{"a/b":false,"a-b":true}}`},
 		{ResponseCommitPublicationAck{Value: CommitPublicationAckActivated{DaemonStarted: true, Summary: PublicationSummary{}}},
 			// serde writes the summary too; the member order is the one the struct declares.
-			`{"type":"commit_publication_ack","outcome":"activated","summary":{"store":{"session_targets":0,"environment_workers":0,"sessions":0,"environments":0,"moves":0,"pinned_memory_keys":0},"home_targets":0,"data_entries":0,"sessionwiki":false,"warnings":[]},"daemon_started":true}`},
+			`{"type":"commit_publication_ack","outcome":"activated","summary":{"store":{"session_targets":0,"environment_workers":0,"sessions":0,"environments":0,"moves":0,"pinned_memory_keys":0},"home_targets":0,"data_entries":0,"warnings":[]},"daemon_started":true}`},
 		{ResponseCommitPublicationAck{Value: CommitPublicationAckFailedBeforeCommit{Error: "e"}},
 			`{"type":"commit_publication_ack","outcome":"failed_before_commit","error":"e"}`},
 		{DestinationStatusEmpty{}, `{"status":"empty"}`},
@@ -60,7 +59,6 @@ func TestProtocolHeadersAreReadAsSerdeReadsThem(t *testing.T) {
 	// A unit variant ignores the members it does not name.
 	for text, want := range map[string]Request{
 		`{"type":"done","extra":1}`:                                      RequestDone{},
-		`{"type":"patch_blocks_end","x":1}`:                              RequestPatchBlocksEnd{},
 		`{"type":"probe_paths","paths":["a"]}`:                           RequestProbePaths{Paths: []string{"a"}},
 		`{"extra":0,"type":"remove_file","scope":"home","rel_path":"r"}`: RequestRemoveFile{Scope: TransferScopeHome, RelPath: "r"},
 	} {
@@ -71,7 +69,7 @@ func TestProtocolHeadersAreReadAsSerdeReadsThem(t *testing.T) {
 		}
 	}
 	for text, want := range map[string]string{
-		`{"type":"nope"}`:           "unknown variant `nope`, expected one of `hello`, `probe_paths`, `probe_ssh`, `stage_manifest`, `put_file_start`, `put_file_chunk`, `put_file_end`, `patch_blocks_begin`, `patch_block`, `patch_blocks_end`, `remove_file`, `commit_publication`, `done`",
+		`{"type":"nope"}`:           "unknown variant `nope`, expected one of `hello`, `probe_paths`, `probe_ssh`, `stage_manifest`, `put_file_start`, `put_file_chunk`, `put_file_end`, `remove_file`, `commit_publication`, `done`",
 		`{}`:                        "missing field `type`",
 		`{"type":"put_file_chunk"}`: "missing field `raw_len`",
 	} {
@@ -79,7 +77,7 @@ func TestProtocolHeadersAreReadAsSerdeReadsThem(t *testing.T) {
 			t.Errorf("%s: error = %v, want it to say %q", text, err, want)
 		}
 	}
-	response, err := UnmarshalResponse([]byte(`{"type":"commit_publication_ack","outcome":"activated","summary":{"store":{"session_targets":1,"environment_workers":2,"sessions":3,"environments":4,"moves":5,"pinned_memory_keys":6},"home_targets":7,"data_entries":8,"sessionwiki":true,"warnings":["w"]},"daemon_started":true}`))
+	response, err := UnmarshalResponse([]byte(`{"type":"commit_publication_ack","outcome":"activated","summary":{"store":{"session_targets":1,"environment_workers":2,"sessions":3,"environments":4,"moves":5,"pinned_memory_keys":6},"home_targets":7,"data_entries":8,"warnings":["w"]},"daemon_started":true}`))
 	requireNoError(t, err)
 	activated, ok := response.(ResponseCommitPublicationAck).Value.(CommitPublicationAckActivated)
 	if !ok || !activated.DaemonStarted || activated.Summary.Store.PinnedMemoryKeys != 6 || activated.Summary.Warnings[0] != "w" {

@@ -2,6 +2,8 @@
 
 Runbook for an external agent executing a live control-plane migration of the default Mjolnir instance from `hel` (`MinasMorgulWSL`) to `morannon` using `mj migrate`.
 
+> Written for the releases whose store was `mj.sqlite3`. Since the store moved to PostgreSQL, `mj migrate` sends the store as one copy after it has stopped the source's daemon, so the daemon is down for the whole copy of the store (about 30 GB here) and not for seconds. The files still go before the stop. There is no `mj.sqlite3` to check or to copy by hand on the destination; use `mj database status` there.
+
 ## Environment Snapshot
 
 | Property | Source (`hel` / `MinasMorgulWSL`) | Destination (`morannon`) |
