@@ -471,6 +471,13 @@ the corresponding managed-install assets, under
   `python3 tests/e2e/dsh_native_subagent_patch.py`: Mjolnir's DSH home patch
   disables native sub-agent plugin rows by id, and the script checks those ids
   still exist and still remove the root-agent identity.
+- PostgreSQL (the private database server): add the release to
+  `go/internal/harnessinstall/assets/postgres/runtime.json`, newest first. For a
+  new minor version replace the entry of its major version. For a new major
+  version keep the previous one's entry: a computer with a database of that
+  version needs its programs to move to the new one, which the daemon does by
+  itself at its next start. Run `go/internal/pglocal`'s tests and
+  `TestDatabaseMove` in `go/cmd/mj` against it.
 - OpenCode: regenerate `go/internal/core/assets/opencode-provider-environment.txt`
   with `scripts/generate-opencode-provider-environment.py` from a checkout of
   the new tag. The test
@@ -604,19 +611,32 @@ Session shells export `MJ_CONFIG_DIR` and `MJ_DATA_DIR` for the default
 instance, which override `--instance`/`MJ_INSTANCE` and can hit the live default
 daemon; run instance-scoped lifecycle commands with those overrides cleared
 directly on the `mj` invocation (for example `env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID mj --instance <name> ...`)
-and verify the target PID exited. Never run long `.backup` or `VACUUM INTO`
-against a write-active live store; for probes, copy only the needed tables plus
-`schema_migrations` and `user_version`. Manual live SQLite edits are invisible
-to a running daemon's committed-state cache; back up first, then restart and
-verify the daemon afterward.
+and verify the target PID exited. Look into a store with `mj database psql`, which
+only reads. Do not hold a transaction open on a live store: it keeps
+PostgreSQL from cleaning up every table. Manual edits of a live store are
+invisible to a running daemon's committed-state cache; back up first, stop the
+daemon, and verify it afterward.
 Keep automated tests' existing isolated configuration and data directories.
 
-Migrations live in `go/internal/store/database_schema.go`. Classify every new
-database migration as compatible or breaking, with a short reason beside it. Advance the migration revision for every change; raise the
-minimum compatible read/write revision only for breaking changes, in the same
-transaction. Compatibility includes older reads and writes, stored JSON and enum
-values, constraints, and preservation of new data by older updates. Additive SQL
-alone does not prove compatibility; treat uncertainty as breaking.
+The daemon's store is PostgreSQL (`.agents/docs/schema-migrations.md`). A
+schema change is a new SQL file in `go/internal/store/data/postgres/` and a new
+entry in `postgresMigrations` (`go/internal/store/postgres_migrate.go`).
+Classify every migration as compatible or breaking, with a short reason beside
+it. Compatibility includes older reads and writes, stored JSON and enum values,
+constraints, and preservation of new data by older updates. Additive SQL alone
+does not prove compatibility; treat uncertainty as breaking.
+
+The SQLite ladder in `go/internal/store/database_schema.go` only brings an
+earlier release's `mj.sqlite3` to its last revision so that
+`go/internal/store/import_sqlite.go` can convert it. Never add a revision to it.
+SQLite remains the format of the worker's relay store and of the harness and
+checkpoint files Mjolnir reads.
+
+Tests that use a store need PostgreSQL 16 or newer. Run them through
+`go/scripts/with-test-postgres.sh`, which starts a throwaway server, for example
+`go/scripts/with-test-postgres.sh go/scripts/go-dev test ./internal/store`, or
+set `MJ_TEST_DATABASE_URL`. `go/internal/store/storetest` gives each test its own
+schema.
 
 Test breaking migrations with isolated `MJ_CONFIG_DIR` and `MJ_DATA_DIR`. A
 feature request does not authorize an incompatible upgrade of the live store.
@@ -624,21 +644,13 @@ Keep existing isolated tests isolated even for compatible changes. Never rewrite
 an already-applied migration; give subsequent schema changes a new revision.
 
 Keep startup migrations O(1) on large tables (`materialized_transcript_items`,
-`api_events`, `native_agent_transcript`): never run a blocking full-table
-`UPDATE` or table rebuild over multi-GB blob tables during startup. Use a narrow
-sidecar table, an expression index or `VIRTUAL` generated column, or O(1) DDL
-plus a cancellable background backfill (as `BackfillToolDetailsBatch` does) with
-fallback reads for unbackfilled rows. Keep large `TEXT`/`BLOB` payload columns
-last on any new or rebuilt table, and do not append frequently indexed or
-filtered columns after a large blob column via `ALTER TABLE ADD COLUMN` (SQLite
-places trailing columns at the end of the overflow chain). Do not put evolving
-enums in SQLite `CHECK(col IN (...))` constraints; validate them in code instead
-so new values never force a table rebuild. When a rebuild with
-`PRAGMA foreign_keys = OFF` is unavoidable, check integrity with
-`hasForeignKeyViolationForTables` (scoped `PRAGMA foreign_key_check(<table>)`)
-instead of unscoped `PRAGMA foreign_key_check`, and if a JSON scan is
-unavoidable, parse each row once in code with a streaming zero-allocation
-visitor rather than repeating `json_valid`/`json_extract` in SQL. See
+`api_events`, `native_agent_transcript`): never run a full-table `UPDATE` or a
+statement that rewrites the table during startup. Add a nullable column or one
+with a constant default, or a narrow sidecar table, and fill it with a
+cancellable background backfill (as `BackfillToolDetailsBatch` does) with
+fallback reads for rows it has not reached. Do not put evolving enums in
+`CHECK(col IN (...))` constraints; validate them in code instead. Read stored
+JSON through `mj_json`, never by a bare cast. See
 `.agents/docs/schema-migrations.md` for details.
 
 The Go module is pure Go (`CGO_ENABLED=0`), so `mj` and `mj-worker` build for

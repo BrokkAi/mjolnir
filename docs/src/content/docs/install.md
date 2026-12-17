@@ -24,6 +24,13 @@ On Linux, `mj` and `mj-voice-worker` load the system's glibc through the
 standard GNU loader; only the session workers are static binaries. Alpine and
 other musl distributions are not controller release targets.
 
+Mjolnir keeps its sessions in PostgreSQL. The daemon downloads a server of its
+own the first time it starts, from GitHub and checked against a pinned digest,
+and runs it privately; there is nothing to install or to set up. On Linux that
+server needs glibc 2.34 or newer. On an older system, install PostgreSQL 16 or
+newer with the package manager and Mjolnir uses its programs. To use a server
+you already run, see [State database](/configuration/#state-database-database).
+
 Install Git 2.39.5 or later on the controller. Mjolnir uses Git on the host
 and on SSH targets; `mj doctor` checks the local Git version and configured
 SSH bare targets. Older versions cannot review merged work before push.
@@ -60,6 +67,12 @@ Two things that existed for the Rust build are gone:
 - **There is no choice of build.** v3.1.0 offered the Go build for Linux beside the Rust one, chosen with **Settings → Advanced → Implementation** (`advanced.implementation` in `config.toml`) or with `MJOLNIR_IMPLEMENTATION=go` for the installer. Both are gone: the setting no longer appears, and a value left in `config.toml` or on an installer command line is ignored. A v3.1.0 Go install upgrades like any other.
 
 In daemon-container mode (`daemon.runtime = "podman"` or `"docker"`) the daemon runs the release's container image, which is the Go build of the same release as the `mj` that starts it.
+
+## Moving to PostgreSQL
+
+Releases before the move to PostgreSQL kept the sessions in a SQLite file, `mj.sqlite3`, in the data directory. The first daemon of a newer release converts it when it starts, after checking that everything arrived. Clients show the progress; a large history can take several minutes, and sessions keep running meanwhile. If the conversion is interrupted, the next start begins it again.
+
+The old file stays where it is, marked so that no earlier release opens it. You can delete it once the sessions look right. As with every upgrade of the store, there is no way back to an earlier release, except from a backup of the data directory made before.
 
 ## Native Windows (preview)
 

@@ -10747,6 +10747,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Mjolnir could not download its PostgreSQL server. Without access to github.com, install PostgreSQL 16 or newer with the system's package manager, or name a PostgreSQL server under [database] in config.toml, then start Mjolnir again: %v": {
+      "in": [
+        "internal/harnessinstall/postgres_runtime.go"
+      ]
+    },
     "Mjolnir could not read this host's CPU and RAM capacity; check the target and retry": {
       "in": [
         "internal/daemon/daemon_capacity.go"

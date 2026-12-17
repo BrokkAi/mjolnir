@@ -142,7 +142,7 @@ independent of each other.
   build on `client` and know nothing of the daemon side.
 - The daemon side builds upward from `targets` (where a session's worker runs,
   and the commands that provision, control and clean it up) and `store` (the
-  SQLite schema and migrations, the records, the single writer). On those:
+  PostgreSQL schema and migrations, the records, the single writer). On those:
   `accounts` (profile logins, quota and usage), `mjimport` (importing other
   tools' sessions, compaction, handoff), `history` (session search, archive and
   native polling over the main store), `buildcache` (the mbx compiler cache, the clone
@@ -251,6 +251,11 @@ go/scripts/go-dev build ./...
 go/scripts/go-dev vet ./internal/<package>
 go/scripts/go-dev test ./internal/<package> -run <TestName> -count=1
 ```
+
+Tests that use the daemon's store need PostgreSQL 16 or newer on your computer
+(Debian: `apt install postgresql`; macOS: `brew install postgresql@16`). Put
+`go/scripts/with-test-postgres.sh` before the command: it starts a throwaway
+server for it and removes the server afterwards.
 
 Test code must compile for macOS and Windows too, which no check-in lane runs:
 `GOOS=darwin go vet ./...` and `GOOS=windows go vet ./...` in `go/`. Do not run

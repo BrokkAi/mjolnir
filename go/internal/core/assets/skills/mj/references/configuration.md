@@ -45,7 +45,10 @@ The default paths follow the operating system's configuration and data directori
 | File | Linux (default XDG directories) | macOS |
 | --- | --- | --- |
 | Configuration | `~/.config/mjolnir/config.toml` | `~/Library/Application Support/mjolnir/config.toml` |
-| State database | `~/.local/share/mjolnir/mj.sqlite3` | `~/Library/Application Support/mjolnir/mj.sqlite3` |
+| State database | `~/.local/share/mjolnir/postgres/` | `~/Library/Application Support/mjolnir/postgres/` |
+
+The state database is a PostgreSQL database. Mjolnir runs a private server for
+it unless [`[database]`](#state-database-database) names one of yours.
 
 Set `MJ_CONFIG_DIR` to replace the configuration directory; Mjolnir appends
 `config.toml` to it. `MJ_DATA_DIR` replaces the data directory.
@@ -57,7 +60,7 @@ isolated copy: configuration, database, daemon, and logs move under
 | File | Linux | macOS |
 | --- | --- | --- |
 | Configuration | `~/.config/mjolnir/instances/dev/config.toml` | `~/Library/Application Support/mjolnir/instances/dev/config.toml` |
-| State database | `~/.local/share/mjolnir/instances/dev/mj.sqlite3` | `~/Library/Application Support/mjolnir/instances/dev/mj.sqlite3` |
+| State database | `~/.local/share/mjolnir/instances/dev/postgres/` | `~/Library/Application Support/mjolnir/instances/dev/postgres/` |
 
 On macOS, configuration and data share the same instance directory under
 `Application Support`. Quote paths containing spaces when using them in a shell.
@@ -93,6 +96,7 @@ also accepted when reading and is saved under `[github.watch] enabled`.
 | `review` | table | no | default `[review]` values | Reviewer settings for push review. |
 | `jev` | table | no | enabled | Hosted turn classification and the quota recovery that depends on it. |
 | `daemon` | table | no | runs on the host | Where the daemon runs: on this computer, in a container, or on an SSH host. |
+| `database` | table | no | a private server | The PostgreSQL database that holds sessions and workspaces. |
 | `sessionwiki` | table | no | default `[sessionwiki]` values | Session History index and automatic archiving. |
 | `keys` | table | no | default `[keys]` values | The prefix key and every command's key bindings. |
 | `profiles` | table of named tables | no | empty | Named harness accounts and homes. |
@@ -428,6 +432,55 @@ Podman socket, which Mjolnir starts with `systemctl --user start podman.socket`
 when it is not running. A change of image or mounts gets a new container. The
 previous container is removed once no session runs in it.
 
+## State database `[database]`
+
+Sessions, workspaces, history and the rest of Mjolnir's state are in a
+PostgreSQL database. Without this table Mjolnir runs a PostgreSQL server of its
+own, and you need not know anything about it: the daemon downloads the server
+programs once (40 to 90 MB, checked against a pinned digest) into Mjolnir's
+cache, keeps the database under `postgres/` in the data directory, starts the
+server and stops it when no Mjolnir process uses it. On Linux and macOS other
+programs reach it only through a socket in a directory that is yours alone; on
+Windows it listens on the loopback address and asks for a generated password.
+
+To keep the state on a PostgreSQL server you run, let Mjolnir make the change:
+
+```console
+mj database move postgres://mjolnir@db.example.com:5432/mjolnir --password-stdin
+```
+
+The command copies what is there, checks the copy, writes this table and the
+password's entry in `secrets.toml`, and leaves the old database as it was,
+marked as moved. `mj database move private` goes back. Before the first
+start there is nothing to copy, and the command only writes the settings.
+
+```toml
+[database]
+url = "postgres://mjolnir@db.example.com:5432/mjolnir"
+password = { from_secret = "MJ_DATABASE_PASSWORD" }
+```
+
+| Field | TOML type | Required | Default | Validation and behavior |
+| --- | --- | --- | --- | --- |
+| `url` | string | yes | none | A `postgres://` URL. It takes the usual parameters, such as `sslmode=verify-full` and `sslrootcert`. A password in it is refused. |
+| `password` | reference | no | none | `{ from_secret = "NAME" }` or `{ from_env = "NAME" }`. Leave it out when the server identifies you another way, for example with a client certificate or `~/.pgpass`. |
+| `schema` | string | no | `mj`, or `mj_<instance>` | The PostgreSQL schema to use. Instances on one server each have their own. |
+
+The server must be PostgreSQL 16 or newer and offer the `pg_trgm` extension.
+When the role may not create the schema or the extension, Mjolnir prints the
+statements an administrator has to run. You keep the server up to date and
+backed up; Mjolnir does that for its private one only as far as new versions
+go.
+
+One daemon uses a database at a time. A second one that is started on it
+refuses and says which daemon has it.
+
+`mj database status` shows which database is in use, and `mj database psql`
+opens it, for reading, with `psql`. `MJ_DATABASE_URL`, or `MJ_DATABASE_URL_FILE`
+naming a file that holds the URL, overrides this table, for containers and
+other deployments that pass secrets that way. `MJ_DATABASE_SCHEMA` goes with
+either.
+
 ## Hosted Jev service `[jev]`
 
 ```toml
@@ -562,7 +615,7 @@ The watcher detects issues and pull requests created, commented on, or reviewed
 by top-level and orchestrator sessions (and by worker sub-agents on their
 owner's behalf), including in repositories outside the session's checkout.
 Watched items track independent timeline and pull-request review-comment
-cursors saved per item in SQLite, deduplicating repeated event IDs and
+cursors saved per item in the state database, deduplicating repeated event IDs and
 suppressing a session's own actions. Notices always include the repository
 name.
 
@@ -570,7 +623,7 @@ See [GitHub watch](/github-watch/) for event delivery.
 
 ## Session history `[sessionwiki]`
 
-Each daemon keeps session history in its own SQLite database. It imports older SessionWiki records once. Use `mj history sessions` to check the index. The setting below controls automatic archiving.
+Each daemon keeps session history in its state database. It imports older SessionWiki records once. Use `mj history sessions` to check the index. The setting below controls automatic archiving.
 
 ```toml
 [sessionwiki]
@@ -1472,7 +1525,9 @@ them in the environment that starts the daemon, then run `mj daemon restart`.
 | Variable | Purpose |
 | --- | --- |
 | `MJ_CONFIG_DIR` | Directory containing `config.toml`. |
-| `MJ_DATA_DIR` | Directory containing the SQLite store, recovery archives, logs, viewer state, diagnostics, and project memory. |
+| `MJ_DATABASE_URL`, `MJ_DATABASE_URL_FILE` | Connection URL of the PostgreSQL database that holds the sessions, or a file that contains it. Either overrides `[database]`. |
+| `MJ_DATABASE_SCHEMA` | PostgreSQL schema to use with either of those. |
+| `MJ_DATA_DIR` | Directory containing the private state database, recovery archives, logs, viewer state, diagnostics, and project memory. |
 | `MJ_WORKER_BINARY` | Exact worker binary; highest-priority worker override and must name a file. |
 | `MJ_WORKER_DIR` | Directory containing architecture-named portable Linux workers. |
 | `MJ_WORKER_URL` | Fallback worker URL template; `{target}` expands to the target triple. Requires `MJ_WORKER_SHA256`. |
@@ -1515,14 +1570,18 @@ The release installer separately accepts `MJOLNIR_INSTALL_DIR` (preferred over
 
 The platform data directory, or `MJ_DATA_DIR`, contains operational state:
 
-- `mj.sqlite3` for sessions, workspaces, drafts, read frontiers, remembered
-  resource choices, and prompt history;
+- `postgres/` for the private PostgreSQL server, which holds sessions,
+  workspaces, drafts, read frontiers, remembered resource choices, and prompt
+  history, unless `[database]` names another server;
+- `store.json` for which database belongs to this directory;
 - `sessions/` for recovery archives;
 - `projects/<project-key>/memory/` for canonical project memory;
 - `logs/` and `daemon.log` for logs;
 - `daemon.json` for daemon discovery;
-- `api-token`, `phone-cookie-key`, and `phone-cookie-revocations.json` for API
-  and viewer credentials and logout records; and
+- `api-token`, `phone-cookie-key`, `phone-cookie-revocations.json`, and
+  `web-push-vapid.pk8` for API, viewer and push notification credentials and
+  logout records. These stay files here, also when the database is on another
+  server; and
 - `diagnostics/` for diagnostic reports.
 
 Session replicas sync with canonical project memory at checkpoints using a

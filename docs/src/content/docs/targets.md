@@ -430,7 +430,7 @@ forces the attachment read-only, reporting the reason. Sources must be absolute
 directory paths, and destinations must be unique safe absolute paths without
 parent traversal.
 
-Attachments are per-session state in `mj.sqlite3`, not target fields in
+Attachments are per-session state in the state database, not target fields in
 `config.toml`. They can be changed for the next explicitly created environment through the
 command palette (**prefix+:**) → **Container settings** where supported. See [Session lifecycle](/sessions/).
 

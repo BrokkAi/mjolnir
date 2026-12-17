@@ -438,6 +438,25 @@ reported and the next dictation tries again. That engine needs the C++
 standard library (`libstdc++`) on a Linux daemon host. See
 [Voice dictation](/terminal-surface/#voice-dictation).
 
+## The session database does not answer
+
+`mj doctor` and `mj database status` say which PostgreSQL database holds the
+sessions and what is wrong with it.
+
+- **Mjolnir's private server did not start:** the message names its log, in
+  `postgres/` in the data directory. The next `mj` command tries again.
+- **The server cannot be downloaded:** the daemon gets it from GitHub once. With
+  no access to GitHub, install PostgreSQL 16 or newer with the system's package
+  manager, or name a server under
+  [`[database]`](/configuration/#state-database-database).
+- **The role may not prepare the database:** the message contains the SQL
+  statements an administrator has to run.
+- **The sessions are in another database:** `[database]` or `MJ_DATABASE_URL` no
+  longer names the database this data directory belongs to. Set it back.
+  `mj database move` is what changes databases.
+- **Another daemon has it:** one daemon uses a database at a time. Stop the one
+  the message names.
+
 ## Which build is running
 
 The client you type commands into and the daemon it talks to are separate

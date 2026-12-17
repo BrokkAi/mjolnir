@@ -104,8 +104,9 @@ func pinnedPostgresRelease(major int) (*postgresRelease, error) {
 
 // EnsurePostgresPrograms is the programs of the given major version. The
 // pinned release is downloaded the first time, and progress hears of it; a
-// computer its build does not run on uses the programs its own packages
-// installed, and so does a major version that is not pinned. major 0 is
+// computer its build does not run on, or that cannot fetch it, uses the
+// programs its own packages installed, and so does a major version that is not
+// pinned. major 0 is
 // whichever a new server gets.
 func EnsurePostgresPrograms(ctx context.Context, environment map[string]string, major int, progress func(l10n.Message)) (*PostgresPrograms, error) {
 	release, err := pinnedPostgresRelease(major)
@@ -125,6 +126,13 @@ func EnsurePostgresPrograms(ctx context.Context, environment map[string]string, 
 			}
 		}
 		programs, err := release.ensure(ctx, environment, progress)
+		var unavailable postgresDownloadFailed
+		if errors.As(err, &unavailable) && ctx.Err() == nil {
+			if installed := SystemPostgresPrograms(ctx, environment, major); installed != nil {
+				slog.Warn("could not download the PostgreSQL server; using the one this computer's packages installed", "path", installed.Bin, "error", err)
+				return installed, nil
+			}
+		}
 		if err == nil || !errors.Is(err, errPostgresDoesNotRun) {
 			return programs, err
 		}
@@ -140,6 +148,16 @@ func EnsurePostgresPrograms(ctx context.Context, environment map[string]string, 
 	}
 	return nil, l10n.NewError("The private database was made with PostgreSQL %d, and its programs are not on this computer. Install the PostgreSQL %d server package, then start Mjolnir again.", major, major)
 }
+
+// postgresDownloadFailed is a computer that could not fetch the pinned build.
+type postgresDownloadFailed struct{ cause error }
+
+func (e postgresDownloadFailed) Error() string {
+	return l10n.F("Mjolnir could not download its PostgreSQL server. Without access to github.com, install PostgreSQL 16 or newer "+
+		"with the system's package manager, or name a PostgreSQL server under [database] in config.toml, then start Mjolnir again: %v", e.cause)
+}
+
+func (e postgresDownloadFailed) Unwrap() error { return e.cause }
 
 // errPostgresDoesNotRun is a computer the pinned build is not for: another
 // processor, or a C library it does not work with.
@@ -237,7 +255,7 @@ func publishPostgres(ctx context.Context, root, install string, download speechD
 	defer core.RemoveAllLeftover(staging, core.LeftoverScratch)
 	archive := filepath.Join(staging, path.Base(download.URL))
 	if err := downloadLargeVerifiedAsync(ctx, download.URL, archive, download.Sha256, environment); err != nil {
-		return fmt.Errorf("download the PostgreSQL server: %w", err)
+		return postgresDownloadFailed{cause: err}
 	}
 	folder := strings.TrimSuffix(strings.TrimSuffix(path.Base(download.URL), ".zip"), ".tar.gz")
 	if err := extractNodeArchive(ctx, archive, staging, folder); err != nil {

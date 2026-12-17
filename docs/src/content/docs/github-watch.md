@@ -3,7 +3,7 @@ title: GitHub Watch
 description: Automatically watch issues and pull requests created or commented on by Mjolnir sessions.
 ---
 
-GitHub Watch is a daemon service that automatically subscribes top-level and orchestrator sessions to GitHub issues and pull requests they create, comment on, or review, and delivers subsequent activity through the durable session mailbox. When a worker sub-agent creates, comments on, or reviews an issue or pull request, the subscription attaches to its owning orchestrator or top-level session rather than to the worker. Repository cursors, subscriptions, tool-scan cursors, and event keys are stored in SQLite, so polling continues across daemon restarts without starting over.
+GitHub Watch is a daemon service that automatically subscribes top-level and orchestrator sessions to GitHub issues and pull requests they create, comment on, or review, and delivers subsequent activity through the durable session mailbox. When a worker sub-agent creates, comments on, or reviews an issue or pull request, the subscription attaches to its owning orchestrator or top-level session rather than to the worker. Repository cursors, subscriptions, tool-scan cursors, and event keys are stored in the state database, so polling continues across daemon restarts without starting over.
 
 GitHub Watch does not use Jev or any local or hosted relevance classifier, so it runs independently of `[jev] enabled`.
 

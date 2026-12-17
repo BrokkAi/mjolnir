@@ -1413,7 +1413,7 @@ activity updates may share that position. Do not deduplicate activity by `seq`.
 Only the latest activity per session is stored, without appending activity history.
 Historical `activity_changed` rows are omitted from replay and removed in bounded
 background batches. Cleanup preserves lifecycle events and sequence frontiers;
-freed pages are reusable by SQLite without compacting the database file.
+PostgreSQL reuses the freed space without compacting the database.
 Activity `details.kind` is `turn`, `step`, `background`, `idle`, or `lifecycle`,
 with available start/idle timestamps and a label. Unknown activity has no details.
 Idle uses the existing UI classification: no foreground or background work.

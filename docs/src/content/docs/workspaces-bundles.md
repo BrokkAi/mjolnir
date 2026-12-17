@@ -94,7 +94,7 @@ text. Retained session histories remain available in the global resume picker
 and can be resumed into another workspace. See
 [Durability and recovery](/durability/) for session-level recovery guarantees.
 
-Workspaces are stored in `mj.sqlite3`, not `config.toml`. Do not add a
+Workspaces are stored in the state database, not `config.toml`. Do not add a
 `[workspaces]` table to the configuration file.
 
 ## Bundles define managed projects
@@ -331,7 +331,7 @@ session-history and code-provenance tools.
 Use `list_sessions` to browse history. Use `summarize_actions` to find recurring commands and `list_actions` to inspect examples.
 
 `search_history` searches indexed top-level sessions across projects by default,
-not just the current project's persistent memory. It uses SQLite FTS5 with
+not just the current project's persistent memory. It uses full-text search with
 Porter stemming; use a trailing `*` for prefixes. Pass session IDs to narrow
 the search. `read_session` expands a hit and pages through indexed messages,
 including offsets for long messages. Indexed snapshots may lag live sessions;

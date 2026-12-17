@@ -54,11 +54,25 @@ mj daemon fence --to <destination> [--note <text>]
 mj daemon unfence
 ```
 
-- `status` prints the daemon PID, version, start time, connected-client count, viewer state, and telemetry decision (collection and upload, why either is off, spool path, and pending event count). When the viewer is ready it also prints the URL and six-digit access code; otherwise it reports disabled, starting, stopped, or error state.
+- `status` prints the daemon PID, version, start time, connected-client count, viewer state, the database that holds the sessions, and the telemetry decision (collection and upload, why either is off, spool path, and pending event count). When the viewer is ready it also prints the URL and six-digit access code; otherwise it reports disabled, starting, stopped, or error state.
 - `stop` gracefully stops the controller daemon. Detached workers keep running.
 - `endpoint --json` prints local control credentials; `--existing` refuses to start a daemon. `afk` sets or reports operator absence. `fence` stops the daemon and marks this instance store as moved; `unfence` clears that mark without starting it.
 - `stop --force` handles an unresponsive daemon; when the daemon runs in a container, forcing a stop also stops the workers inside that container. `--suspend-sessions` first suspends active sessions, and `--discard-untracked` permits discarding their untracked state.
 - `restart` gracefully replaces the daemon with the installed Mjolnir build and reconnects to existing workers. It refuses when the running daemon's build is newer than its own; to go back to an older build, run `mj daemon stop` first.
+
+## State database
+
+```text
+mj database status [--json]
+mj database psql [<psql arguments>...]
+mj database move <postgres-url>|private [--schema <name>] [--password-stdin]
+```
+
+- `status` names the PostgreSQL database that holds the sessions, its server's version and open connections, its size, and the daemon that uses it. It changes nothing.
+- `psql` opens that database with `psql`, with the right server, schema and password, for reading. For example, `mj database psql -c 'SELECT count(*) FROM sessions'`. With Mjolnir's private server the program comes with the server; for another server, install PostgreSQL's client programs.
+- `move` copies the sessions to another PostgreSQL database and uses that one from then on. It stops the daemon meanwhile, checks the copy, and leaves the old database as it is, marked as moved. `private` is the server Mjolnir runs itself. A copy that fails changes nothing.
+
+See [State database](/configuration/#state-database-database) for the settings.
 
 ## Hosts and images
 
@@ -81,7 +95,7 @@ mj ec2 tune <host>
 mj migrate <destination> [--dry-run]
 ```
 
-EC2 create provisions a managed host; `--spot` requests a one-time Spot host, and `--spot-max-price <USD/h>` optionally sets a maximum price. Without a maximum the On-Demand price is the cap. Spot capacity refusals fall through to the next type and zone in preference order; a maximum price below the Spot price stops the search, because AWS keeps that request open. Spot hosts cannot be stopped or started; AWS can reclaim them with approximately two minutes of best-effort notice, and an IMDSv2 watcher flushes the live checkpoint and, when enabled, the S3 keep copy. `--auto-replace` with `--spot` also provisions a replacement and resumes interrupted sessions. List shows managed hosts and unfinished operations, destroy terminates one and removes its resources, and tune reapplies host tuning. Create also accepts `--type` and `--zone`; run `mj ec2 create --help` for its full options. `migrate` moves the instance store to an SSH destination; `--dry-run` inspects without changing hosts.
+EC2 create provisions a managed host; `--spot` requests a one-time Spot host, and `--spot-max-price <USD/h>` optionally sets a maximum price. Without a maximum the On-Demand price is the cap. Spot capacity refusals fall through to the next type and zone in preference order; a maximum price below the Spot price stops the search, because AWS keeps that request open. Spot hosts cannot be stopped or started; AWS can reclaim them with approximately two minutes of best-effort notice, and an IMDSv2 watcher flushes the live checkpoint and, when enabled, the S3 keep copy. `--auto-replace` with `--spot` also provisions a replacement and resumes interrupted sessions. List shows managed hosts and unfinished operations, destroy terminates one and removes its resources, and tune reapplies host tuning. Create also accepts `--type` and `--zone`; run `mj ec2 create --help` for its full options. `migrate` moves the instance, with a copy of its sessions, to an SSH destination, where they go into a private PostgreSQL server; `--dry-run` inspects without changing hosts.
 
 `--keep-s3` enables `.mj/keep` S3 sync on non-Spot EC2 targets (it is enabled by default on Spot). `--keep-bucket s3://bucket[/prefix]` selects a bucket and prefix; `--keep-bucket off` disables sync. Resume after host loss restores and verifies the saved files before worker start. See [checkpoint contents and S3 recovery](/durability/#scratch-files-and-ec2-s3-recovery).
 
@@ -840,7 +854,9 @@ Most behavior belongs in [configuration](/configuration/). These environment var
 | Variable | Purpose |
 | --- | --- |
 | `MJ_CONFIG_DIR` | Directory containing `config.toml`; overrides the platform config directory. |
-| `MJ_DATA_DIR` | Root for Mjolnir's database, logs, archives, and other local state. |
+| `MJ_DATABASE_URL` / `MJ_DATABASE_URL_FILE` | Connection URL of the PostgreSQL database that holds the sessions, or a file that contains it; overrides `[database]`. |
+| `MJ_DATABASE_SCHEMA` | PostgreSQL schema to use with either of those. |
+| `MJ_DATA_DIR` | Root for Mjolnir's private database, logs, archives, and other local state. |
 | `MJ_WORKER_BINARY` | Explicit target-compatible worker binary. |
 | `MJ_WORKER_DIR` | Directory searched for bundled worker binaries. |
 | `MJ_WORKER_URL` | Remote worker URL fallback; it may contain `{target}` and requires `MJ_WORKER_SHA256`. |

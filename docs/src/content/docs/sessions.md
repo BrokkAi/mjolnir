@@ -572,7 +572,7 @@ Edited non-Git or scratch directories are omitted. An interactive CLI or dashboa
 
 ## Session history
 
-Mjolnir stores searchable history in this instance’s `mj.sqlite3`. It indexes
+Mjolnir stores searchable history in this instance’s [state database](/configuration/#state-database-database). It indexes
 top-level sessions as messages and tool calls finish. It keeps no child
 transcripts or child tool records. Usage totals include child sessions.
 

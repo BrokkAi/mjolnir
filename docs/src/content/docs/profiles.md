@@ -98,7 +98,7 @@ marks models or counters that cannot be priced from the recorded information.
 For the dashboard and quota selection, see [Usage and quota](/usage-and-quota/). The database details below are for advanced inspection.
 
 While the daemon is running, it records each quota refresh result in the
-`quota_history` table of its `mj.sqlite3` database. Profiles normally refresh
+`quota_history` table of its state database. Profiles normally refresh
 every ten minutes; provider rate limits can extend the interval. Manual and
 other requested probes also contribute. History starts with the first refresh
 after upgrading; earlier cached reports are not backfilled. Startup reuses of
@@ -122,25 +122,25 @@ unknown; API-billed and non-reporting profiles have no quota windows. A quota
 reader may reuse its own recent provider response; sampling is not a guarantee
 of a new provider measurement.
 
-For example, open the database with `sqlite3 -readonly /path/to/mj.sqlite3`
-and list windows for one profile:
+For example, open the database with `mj database psql` and list windows for one
+profile:
 
 ```sql
-SELECT h.id, datetime(h.sampled_at_epoch_seconds, 'unixepoch') AS sampled_utc,
-       h.identity, w.value ->> '$.label' AS window,
-       w.value ->> '$.model_scope' AS model_scope,
-       w.value ->> '$.remaining_percent' AS remaining_percent,
-       w.value ->> '$.used' AS used, w.value ->> '$.limit' AS allowance,
-       w.value ->> '$.duration_seconds' AS duration_seconds,
-       w.value ->> '$.resets_at_epoch_seconds' AS resets_at_epoch_seconds,
-       h.body ->> '$.banked_resets' AS banked_resets,
-       h.body ->> '$.error' AS error,
-       h.body ->> '$.extra' AS note,
-       h.body ->> '$.rate_limited_until_epoch_seconds' AS probe_held_until
+SELECT h.id, to_timestamp(h.sampled_at_epoch_seconds) AT TIME ZONE 'UTC' AS sampled_utc,
+       h.identity, w.value ->> 'label' AS "window",
+       w.value ->> 'model_scope' AS model_scope,
+       w.value ->> 'remaining_percent' AS remaining_percent,
+       w.value ->> 'used' AS used, w.value ->> 'limit' AS allowance,
+       w.value ->> 'duration_seconds' AS duration_seconds,
+       w.value ->> 'resets_at_epoch_seconds' AS resets_at_epoch_seconds,
+       mj_json(h.body) ->> 'banked_resets' AS banked_resets,
+       mj_json(h.body) ->> 'error' AS error,
+       mj_json(h.body) ->> 'extra' AS note,
+       mj_json(h.body) ->> 'rate_limited_until_epoch_seconds' AS probe_held_until
 FROM quota_history h
-LEFT JOIN json_each(h.body, '$.windows') w ON true
+LEFT JOIN jsonb_array_elements(mj_json(h.body) -> 'windows') WITH ORDINALITY AS w(value, position) ON true
 WHERE h.profile_id = 'codex'
-ORDER BY h.sampled_at_epoch_seconds, h.id, w.key;
+ORDER BY h.sampled_at_epoch_seconds, h.id, w.position;
 ```
 
 The left join includes failed probes and reports without windows. For cost

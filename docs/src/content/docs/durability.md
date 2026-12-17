@@ -245,6 +245,21 @@ because one connection failed. It distinguishes a dead worker, an unresponsive
 handshake, a worker still recovering its journal, and a live process whose
 transport is temporarily unavailable.
 
+## Back up the state database
+
+The controller's sessions, transcripts and settings of each session are in a
+PostgreSQL database, in the data directory unless
+[`[database]`](/configuration/#state-database-database) names another server.
+
+To back up a private database, stop the daemon with `mj daemon stop` and copy
+the whole data directory. Copying the files of a running server gives a copy
+that may not start. To go back, put the copy in the place of the data directory
+while the daemon is stopped. A database on your own server belongs in that
+server's backups; copy the data directory too, because recovery archives,
+project memory and the API and viewer keys are files there.
+
+## Find untracked resources
+
 To find untracked managed resources:
 
 ```console

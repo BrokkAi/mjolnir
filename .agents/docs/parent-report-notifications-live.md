@@ -151,10 +151,10 @@ exactly three parent turns: initial work, steering, and B's mailbox wake. There 
 ```sh
 "$MJ_BIN" --instance "$MJ_INSTANCE" transcript --session SESSION_ID --limit 1000 --json \
   > "$MJ_TEST_ROOT/parent-transcript.json"
-sqlite3 -readonly "$MJ_DATA_DIR/mj.sqlite3" \
-  'select command_id from session_turn_usage where session_id="SESSION_ID" order by completed_ordinal;'
-sqlite3 -readonly "$MJ_DATA_DIR/mj.sqlite3" \
-  'select event_key, wake, accepted_at, accepted_command_id, json_extract(event_json,"$.body.type"), json_extract(event_json,"$.body.report.child_session_id"), json_extract(event_json,"$.body.report.task_name"), json_extract(event_json,"$.body.report.state"), json_extract(event_json,"$.body.report.output"), json_extract(event_json,"$.body.report.report_dir") from mailbox_outbox where target_session_id="SESSION_ID" and event_key like "subagent-finished-%" order by created_at;'
+"$MJ_BIN" --instance "$MJ_INSTANCE" database psql -XAtc \
+  "select command_id from session_turn_usage where session_id='SESSION_ID' order by completed_ordinal"
+"$MJ_BIN" --instance "$MJ_INSTANCE" database psql -XAtc \
+  "select event_key, wake, accepted_at, accepted_command_id, mj_json(event_json) #>> '{body,type}', report ->> 'child_session_id', report ->> 'task_name', report ->> 'state', report ->> 'output', report ->> 'report_dir' from mailbox_outbox, lateral (select mj_json(event_json) #> '{body,report}') as body(report) where target_session_id='SESSION_ID' and event_key like 'subagent-finished-%' order by created_at"
 ```
 
 After recording evidence, release any gates still closed, suspend/destroy only
