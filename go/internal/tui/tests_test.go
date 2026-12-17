@@ -1975,7 +1975,17 @@ func appendAttentionState(output *strings.Builder, label string, dashboard *Dash
 
 // attentionLevelName is AttentionLevel's Rust Debug name.
 func attentionLevelName(level AttentionLevel) string {
-	names := [...]string{"Inactive", "Idle", "Working", "Unread", "Important", "Waiting", "Unreachable", "Failed"}
+	names := [...]string{
+		AttentionLevelInactive:    "Inactive",
+		AttentionLevelUnknown:     "Unknown",
+		AttentionLevelIdle:        "Idle",
+		AttentionLevelWorking:     "Working",
+		AttentionLevelUnread:      "Unread",
+		AttentionLevelImportant:   "Important",
+		AttentionLevelWaiting:     "Waiting",
+		AttentionLevelUnreachable: "Unreachable",
+		AttentionLevelFailed:      "Failed",
+	}
 	if level < 0 || int(level) >= len(names) {
 		return fmt.Sprintf("AttentionLevel(%d)", int(level))
 	}

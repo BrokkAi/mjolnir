@@ -1222,10 +1222,10 @@ func TestASameSessionContextRefreshUpdatesTheVisibleHeaderWithoutLosingChatState
 	rendered := activeBufferText(activeDraw(100, 24, func(frame *Frame) {
 		renderFullFrame(frame, chat.ChatState, false)
 	}))
-	if !strings.Contains(rendered, "podman  Idle  claude-2  Renamed session") {
+	if !strings.Contains(rendered, "podman  Connecting  claude-2  Renamed session") {
 		t.Fatalf("the refreshed target/profile must be visible in the conversation header: %q", rendered)
 	}
-	if strings.Contains(rendered, "localhost  Idle  codex-1") {
+	if strings.Contains(rendered, "localhost  Connecting  codex-1") {
 		t.Fatal(rendered)
 	}
 	if strings.Contains(rendered, "Original session title") {
