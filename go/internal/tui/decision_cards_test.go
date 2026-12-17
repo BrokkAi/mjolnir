@@ -829,6 +829,45 @@ func TestDecisionContextShortcutDoesNotCrossBatchedReplacement(t *testing.T) {
 	}
 }
 
+func TestDecisionCtrlCOnlyClearsTheFocusedReply(t *testing.T) {
+	session := runningSession()
+	d := dashboardWithSession(session)
+	card := decisionFixtureCard("clear", session.ID)
+	d.SetDecisionCards([]core.DecisionCard{card})
+	d.focus = FocusSessionDecisions
+	combinedDraw(80, 30, func(frame *chat.Frame) {
+		d.beginSurfaceFrame()
+		d.drawSessionDecisions(frame, uv.Rect(0, 0, 80, 30))
+		d.endSurfaceFrame()
+	})
+	editor := d.decisionReplyMut(card.DecisionID, session.ID).editor
+	editor.SetSingleLinePromptText("keep")
+	check := func(focus Focus, want string) {
+		t.Helper()
+		requireDashboardAction(t, d.HandleKey(ctrlKey('c')), DashboardActionNone{})
+		if got := editor.SingleLinePromptText(); got != want || d.Focus() != focus {
+			t.Fatalf("Ctrl+C left %q in focus %v, want %q in %v", got, d.Focus(), want, focus)
+		}
+	}
+	check(FocusSessionDecisions, "keep")
+	d.HandleKey(key(tea.KeyEnter))
+	d.HandleKey(key(tea.KeyTab))
+	check(FocusDecisionButton, "keep")
+	d.HandleKey(key(3)) // terminals that report the raw control character
+	d.HandleKey(key(tea.KeyTab))
+	check(FocusDecisionButton, "keep")
+	d.HandleKey(key(tea.KeyEscape))
+	check(FocusDecisionReply, "")
+
+	typeDecisionText(d, "shared")
+	d.ShowPriority()
+	d.SetPriorityTab(PriorityTabDecisions)
+	d.HandleKey(key(tea.KeyTab))
+	check(FocusPriorityButton, "shared")
+	d.HandleKey(key(tea.KeyEscape))
+	check(FocusNotifications, "")
+}
+
 func TestPriorityAskRevealsEditorWhenOnlyOneRowFits(t *testing.T) {
 	d := decisionFixtureDashboard()
 	card := decisionFixtureCard("first", "d1")

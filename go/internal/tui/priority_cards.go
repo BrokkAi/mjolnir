@@ -262,7 +262,7 @@ func (c *streamContext) addDecisionReply(stream *priorityStream, index int, entr
 			row.Min.X += labelWidth
 		}
 		editor := dashboard.decisionReplyMut(card.DecisionID, card.SessionID).editor
-		editing := dashboard.focus == FocusNotifications || dashboard.focus == FocusDecisionReply
+		editing := dashboard.focus.quickReplyField()
 		editor.DrawSingleLinePrompt(frame, row, editing && !blocked && active && c.focused && !dashboard.ModalOpen())
 	})
 	if card.Suspended {

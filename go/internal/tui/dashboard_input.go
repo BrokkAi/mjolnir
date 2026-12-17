@@ -110,15 +110,15 @@ func (d *DashboardState) HandleKeyAt(key tea.KeyMsg, now time.Time) DashboardAct
 		return DashboardActionPasteFromClipboard{}
 	}
 	textFocused := d.textInputFocused()
-	cancelShortcut := chat.KeyPressCode(press) == 'c' &&
-		(press.Mod.Contains(tea.ModCtrl) || dashboardAccelerator(press.Mod))
+	code, mod := chat.NormalizeKey(chat.KeyPressCode(press), press.Mod)
+	cancelShortcut := code == 'c' && (mod.Contains(tea.ModCtrl) || dashboardAccelerator(mod))
 	if textFocused && cancelShortcut && d.componentModalOpen() {
 		return d.handleComponentEvent(tea.KeyPressMsg{Code: tea.KeyEscape})
 	}
 	// Ctrl-C belongs to the prompt or a text field. Everywhere else it is
 	// intentionally inert, including modal controls that happen to use the
 	// letter `c` for another purpose.
-	if cancelShortcut && (d.focus != FocusNotifications || d.componentModalOpen()) {
+	if cancelShortcut && (!d.focus.quickReplyField() || d.componentModalOpen()) {
 		d.recordEventHandled()
 		return DashboardActionNone{}
 	}

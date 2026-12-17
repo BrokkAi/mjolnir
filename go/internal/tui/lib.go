@@ -1137,6 +1137,12 @@ const (
 	FocusPriorityButton
 )
 
+// Priority edits the active card directly. In conversation the card
+// has a separate navigation focus. Neither button focus owns text.
+func (f Focus) quickReplyField() bool {
+	return f == FocusNotifications || f == FocusDecisionReply
+}
+
 // Decision controls live inside their pane's place in the dashboard
 // Tab ring. Re-entering the pane never re-arms a reply button.
 func (f Focus) tabStop() Focus {
