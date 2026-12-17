@@ -171,7 +171,7 @@ func (s SettingsText) ApplyValue(draft *any, path []string, input SettingInput) 
 	if wiretypes.SettingsEqual(value, "") && settingsHasNull(defaults, key) {
 		value = nil
 	}
-	if text, ok := value.(string); ok && slices.Equal(path, []string{"jev", "fastino_key"}) {
+	if text, ok := value.(string); ok && isJevKey(path) {
 		reference, isReference, err := core.EnvironmentValueTypedReference(text)
 		if isReference {
 			if err != nil {
@@ -182,7 +182,12 @@ func (s SettingsText) ApplyValue(draft *any, path []string, input SettingInput) 
 				return nil, settingsError(s.loc.Reason(err))
 			}
 			value = encoded
-		} else if err := core.JevConfigValidateFastinoKey(text); err != nil {
+		} else if err := validateJevKey(path, text); err != nil {
+			return nil, settingsError(s.loc.Reason(err))
+		}
+	}
+	if text, ok := value.(string); ok && settingsPathIs(path, "jev", "endpoint") {
+		if err := core.JevConfigValidateEndpoint(strings.TrimSpace(text)); err != nil {
 			return nil, settingsError(s.loc.Reason(err))
 		}
 	}
@@ -228,6 +233,17 @@ func (s SettingsText) ApplyValue(draft *any, path []string, input SettingInput) 
 		settingsPointerMut(draft, Pointer(parentPath), func(target *any) { *target = replacement })
 	} else {
 		settingsPointerMut(draft, Pointer(path), func(target *any) { *target = value })
+	}
+	// An address, model or key belongs to the provider it was entered for,
+	// and a key to the address: keeping one across a change would send it
+	// somewhere else.
+	if changed && settingsPathIs(path, "jev", "provider") {
+		for _, field := range []string{"endpoint", "model", "api_key"} {
+			settingsPointerMut(draft, Pointer([]string{"jev", field}), func(target *any) { *target = nil })
+		}
+	}
+	if changed && settingsPathIs(path, "jev", "endpoint") {
+		settingsPointerMut(draft, Pointer([]string{"jev", "api_key"}), func(target *any) { *target = nil })
 	}
 	if changed && len(path) == 3 && path[0] == "targets" && (key == "machine" || key == "kind") {
 		refreshKeepS3Target(draft, path[1])
@@ -807,4 +823,12 @@ func (s SettingsText) RemoveEntry(draft *any, path []string) (Removal, error) {
 		notice = &text
 	}
 	return Removal{Removed: removed, ListIndex: listIndex, Notice: notice}, nil
+}
+
+// validateJevKey checks a classifier key typed as a literal.
+func validateJevKey(path []string, key string) error {
+	if settingsPathIs(path, "jev", "api_key") {
+		return core.JevConfigValidateAPIKey(key)
+	}
+	return core.JevConfigValidateFastinoKey(key)
 }

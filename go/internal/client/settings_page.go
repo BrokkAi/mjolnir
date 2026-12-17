@@ -237,6 +237,17 @@ func HiddenKey(path []string, value any, key string) bool {
 		case "utility_model":
 			return !harness.SupportsUtilityModel()
 		}
+	// The Fastino key belongs to the hosted proxy; the address, model and key
+	// to a provider of the user's own.
+	case settingsPathIs(path, "jev"):
+		provider, _ := settingsString(settingsGet(value, "provider"))
+		own := core.JevProvider(provider).IsOwn()
+		switch key {
+		case "fastino_key":
+			return own
+		case "endpoint", "model", "api_key":
+			return !own
+		}
 	// This machine is always this machine; its type is not a choice.
 	case settingsPathIs(path, "machines", core.LocalMachineID):
 		return key == "kind"
@@ -437,7 +448,7 @@ func TryRowKindOf(draft any, page []string, path []string) (RowKind, bool) {
 	if !found || len(path) == 0 {
 		return nil, false
 	}
-	if slices.Equal(path, []string{"jev", "fastino_key"}) {
+	if isJevKey(path) {
 		return RowKindField{}, true
 	}
 	current, pageFound := settingsPointer(draft, Pointer(page))
@@ -480,4 +491,10 @@ func settingsHasNull(value any, key string) bool {
 	}
 	member, found := object.Get(key)
 	return found && member == nil
+}
+
+// isJevKey is whether path is one of the classifier's keys: a value that is
+// typed and hidden like an environment entry, alone on its own page.
+func isJevKey(path []string) bool {
+	return slices.Equal(path, []string{"jev", "fastino_key"}) || slices.Equal(path, []string{"jev", "api_key"})
 }

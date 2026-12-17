@@ -187,6 +187,57 @@ func TestTheJevSwitchReachesTheWorkerAndRemovesTheKey(t *testing.T) {
 		t.Fatal("the harness got the Fastino key")
 	}
 
+	// A provider of the user's own replaces the hosted key, and only the
+	// worker sees it.
+	providerResolver := core.SecretResolverFixed(map[string]string{}, map[string]string{"CLEF": "provider-key"})
+	own := core.JevConfig{
+		Enabled:  true,
+		Provider: core.JevProviderSystemOne,
+		Endpoint: "http://192.168.1.20:8000/v1/systemone",
+		Model:    "clef-2",
+		APIKey:   core.EnvironmentValueFromSecret{Value: "CLEF"},
+	}
+	core.WithSecretResolver(providerResolver, func() struct{} {
+		ApplyJevSettings(&launch, &own)
+		return struct{}{}
+	})
+	var sent core.JevProviderLaunch
+	if err := json.Unmarshal([]byte(launch.TargetEnvironment[core.JevProviderEnvironment]), &sent); err != nil {
+		t.Fatalf("%v: %v", err, launch.TargetEnvironment)
+	}
+	if want := (core.JevProviderLaunch{Provider: core.JevProviderSystemOne, Endpoint: own.Endpoint, Model: "clef-2", APIKey: "provider-key"}); sent != want {
+		t.Fatalf("provider %+v, want %+v", sent, want)
+	}
+	for _, environment := range []map[string]string{launch.TargetEnvironment, launch.Environment} {
+		if _, ok := environment[core.FastinoKeyEnvironment]; ok {
+			t.Fatal("a provider of the user's own kept the Fastino key")
+		}
+		if _, ok := environment[core.DisabledEnvironment]; ok {
+			t.Fatalf("%v", environment)
+		}
+	}
+	if _, ok := launch.Environment[core.JevProviderEnvironment]; ok {
+		t.Fatal("the harness got the Jev provider")
+	}
+	// A worker that predates the variable reloads this launch too; only the
+	// exclusion list keeps the key from its harness.
+	if !slices.Contains(launch.ExcludedEnvironment, core.JevProviderEnvironment) {
+		t.Fatalf("excluded %v", launch.ExcludedEnvironment)
+	}
+
+	// A provider that cannot be used turns Jev off rather than sending turn
+	// text to the hosted proxy.
+	unusable := core.JevConfig{Enabled: true, Provider: core.JevProviderSystemOne, Model: "clef-2"}
+	ApplyJevSettings(&launch, &unusable)
+	for _, environment := range []map[string]string{launch.TargetEnvironment, launch.Environment} {
+		if _, ok := environment[core.JevProviderEnvironment]; ok {
+			t.Fatal("an unusable provider kept the previous one")
+		}
+		if environment[core.DisabledEnvironment] != "1" {
+			t.Fatalf("%v", environment)
+		}
+	}
+
 	jev.Enabled = false
 	ApplyJevSettings(&launch, &jev)
 	for _, environment := range []map[string]string{launch.TargetEnvironment, launch.Environment} {

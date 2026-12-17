@@ -123,11 +123,13 @@ func hiddenMarker() any { return jsonvalue.Object{{Key: markerKey, Value: true}}
 // Hide replaces literal credentials in a configuration or draft value with
 // the marker.
 func Hide(value *any) {
-	settingsPointerMut(value, "/jev/fastino_key", func(key *any) {
-		if _, ok := (*key).(string); ok {
-			*key = hiddenMarker()
-		}
-	})
+	for _, pointer := range jevKeyPointers {
+		settingsPointerMut(value, pointer, func(key *any) {
+			if _, ok := (*key).(string); ok {
+				*key = hiddenMarker()
+			}
+		})
+	}
 	for environment := range environments(value) {
 		for i := range environment.entries {
 			if _, ok := environment.entries[i].Value.(string); ok {
@@ -141,12 +143,14 @@ func Hide(value *any) {
 // incoming draft. Values newly entered by the user must survive a
 // server-side page action.
 func RehideRestored(value *any, incoming any) {
-	if IsMarker(settingsPath(incoming, "jev", "fastino_key")) {
-		settingsPointerMut(value, "/jev/fastino_key", func(key *any) {
-			if _, ok := (*key).(string); ok {
-				*key = hiddenMarker()
-			}
-		})
+	for _, pointer := range jevKeyPointers {
+		if incomingKey, _ := settingsPointer(incoming, pointer); IsMarker(incomingKey) {
+			settingsPointerMut(value, pointer, func(key *any) {
+				if _, ok := (*key).(string); ok {
+					*key = hiddenMarker()
+				}
+			})
+		}
 	}
 	for environment := range environments(value) {
 		for i := range environment.entries {
@@ -184,18 +188,21 @@ func (s SettingsText) Restore(value *any, stored any) ([]string, error) {
 		}
 	}
 	var failure error
-	settingsPointerMut(value, "/jev/fastino_key", func(key *any) {
-		if !IsMarker(*key) {
-			return
-		}
-		literal, ok := settingsString(settingsPath(stored, "jev", "fastino_key"))
-		if !ok {
-			failure = settingsError(s.loc.T("The hidden Fastino key was changed or removed in another client. Reopen Settings, then enter it again."))
-			return
-		}
-		restored = append(restored, literal)
-		*key = literal
-	})
+	for _, pointer := range jevKeyPointers {
+		settingsPointerMut(value, pointer, func(key *any) {
+			if !IsMarker(*key) || failure != nil {
+				return
+			}
+			storedKey, _ := settingsPointer(stored, pointer)
+			literal, ok := settingsString(storedKey)
+			if !ok {
+				failure = settingsError(s.loc.T("The hidden key was changed or removed in another client. Reopen Settings, then enter it again."))
+				return
+			}
+			restored = append(restored, literal)
+			*key = literal
+		})
+	}
 	if failure != nil {
 		return nil, failure
 	}
@@ -242,3 +249,6 @@ func containsMarker(value any) bool {
 	}
 	return false
 }
+
+// jevKeyPointers are the classifier's keys, hidden like environment values.
+var jevKeyPointers = []string{"/jev/fastino_key", "/jev/api_key"}

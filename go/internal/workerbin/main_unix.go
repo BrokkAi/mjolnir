@@ -130,7 +130,9 @@ func bootstrapLoginEnvironmentReexec(command workerCommand, needsLogin bool, own
 	}
 	// The worker consumes this setting from its launch map. It never enters
 	// the process environment where subprocesses could inherit it.
-	delete(environment, core.FastinoKeyEnvironment)
+	for _, name := range core.JevPrivateEnvironment {
+		delete(environment, name)
+	}
 	delete(environment, core.WorkerTelemetryCapture)
 	delete(environment, core.WorkerTelemetryConsent)
 	delete(environment, core.SessionGitConfigIncludePath)

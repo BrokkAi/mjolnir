@@ -192,3 +192,51 @@ func TestPageActionPreservesTypedEnvironmentValuesThroughSave(t *testing.T) {
 		t.Errorf("restore after removal: %v", err)
 	}
 }
+
+func TestJevAPIKeyIsHiddenAndAProviderChangeDropsItsAddressModelAndKey(t *testing.T) {
+	var config core.Config
+	if err := json.Unmarshal([]byte(fmt.Sprintf(`{"version": %d, "jev": {"provider": "systemone", "endpoint": "http://192.168.1.20:8000/v1/systemone", "model": "clef-2", "api_key": "provider-key"}}`, core.ConfigVersion)), &config); err != nil {
+		t.Fatal(err)
+	}
+	stored, shown := DraftOpen(&config)
+	Hide(&shown)
+	if !IsMarker(settingsPath(shown, "jev", "api_key")) {
+		t.Fatal("the key is not hidden")
+	}
+	restored := settingsClone(shown)
+	values, err := Restore(&restored, stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(values, []string{"provider-key"}) {
+		t.Fatalf("restored %v", values)
+	}
+
+	// The key was entered for the server at the old address; a new address
+	// or a new provider must not receive it.
+	moved := settingsClone(shown)
+	endpoint := []string{"jev", "endpoint"}
+	address := "http://192.168.1.30:8000/v1/systemone"
+	if _, err := Apply(&moved, endpoint, SettingsEditSet{Path: slices.Clone(endpoint), Text: &address}); err != nil {
+		t.Fatal(err)
+	}
+	movedConfig, err := ConfigFromDraft(moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if movedConfig.Jev.APIKey != nil || movedConfig.Jev.Endpoint != address || movedConfig.Jev.Model != "clef-2" {
+		t.Fatalf("jev %+v", movedConfig.Jev)
+	}
+	path := []string{"jev", "provider"}
+	openai := any(string(core.JevProviderOpenAI))
+	if _, err := Apply(&shown, path, SettingsEditSet{Path: slices.Clone(path), Choice: &openai}); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := ConfigFromDraft(shown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (core.JevConfig{Enabled: true, Provider: core.JevProviderOpenAI}); changed.Jev != want {
+		t.Fatalf("jev %+v, want %+v", changed.Jev, want)
+	}
+}
