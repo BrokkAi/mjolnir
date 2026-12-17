@@ -243,30 +243,40 @@ func TestAPromptWaitingForLifecycleWorkReportsItsTerminalResult(t *testing.T) {
 
 // Hard-won: a583fa10: new sessions returned prompt conflicts until their worker attached.
 func TestAPromptToASessionStillStartingIsTakenOnceItsWorkerAttaches(t *testing.T) {
-	// F-4: a new session refused prompts with 409 for the twenty seconds its
-	// worker took to attach, so every caller needed its own retry loop.
-	backend := &FakeBackend{promptOrdinal: 3}
-	app, server := apiApp(t, backend, waitingForItsWorker)
-	pendingPrompt := spawnRequest(func() *httptest.ResponseRecorder {
-		return postJSON(app, "/api/v1/sessions/session-1/prompt", apiBearer, `{"text":"first words"}`)
-	})
-	time.Sleep(50 * time.Millisecond)
-	// The handshake marks the record running a moment before the worker's
-	// first report makes the session promptable.
-	server.snapshotTx.SendModify(func(snapshot *ViewerSnapshot) { firstSession(snapshot).State = "running" })
-	time.Sleep(50 * time.Millisecond)
-	if pendingPrompt.Finished() || backend.prompts.Len() != 0 {
-		t.Fatal("nothing is submitted or refused before the worker attaches")
-	}
+	for name, state := range map[string]string{
+		// F-4: a new session refused prompts with 409 for the twenty seconds
+		// its worker took to attach, so every caller needed its own retry loop.
+		"before the launch finished": "disconnected",
+		// The handshake marks the record running a moment before the worker's
+		// first report makes the session promptable.
+		"before the first report": "running",
+	} {
+		t.Run(name, func(t *testing.T) {
+			backend := &FakeBackend{promptOrdinal: 3}
+			app, server := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
+				waitingForItsWorker(snapshot)
+				firstSession(snapshot).State = state
+			})
+			pendingPrompt := spawnRequest(func() *httptest.ResponseRecorder {
+				return postJSON(app, "/api/v1/sessions/session-1/prompt", apiBearer, `{"text":"first words"}`)
+			})
+			time.Sleep(50 * time.Millisecond)
+			server.snapshotTx.SendModify(func(snapshot *ViewerSnapshot) { firstSession(snapshot).State = "running" })
+			time.Sleep(50 * time.Millisecond)
+			if pendingPrompt.Finished() || backend.prompts.Len() != 0 {
+				t.Fatal("nothing is submitted or refused before the worker attaches")
+			}
 
-	server.snapshotTx.SendModify(func(snapshot *ViewerSnapshot) { firstSession(snapshot).Capabilities.Prompt = true })
-	response := pendingPrompt.Await(t)
+			server.snapshotTx.SendModify(func(snapshot *ViewerSnapshot) { firstSession(snapshot).Capabilities.Prompt = true })
+			response := pendingPrompt.Await(t)
 
-	if response.Code != http.StatusAccepted {
-		t.Fatalf("status = %d, want 202: %s", response.Code, response.Body.String())
-	}
-	if got := jsonBody(t, response)["turn_id"]; got != float64(3) {
-		t.Fatalf("turn_id = %v, want 3", got)
+			if response.Code != http.StatusAccepted {
+				t.Fatalf("status = %d, want 202: %s", response.Code, response.Body.String())
+			}
+			if got := jsonBody(t, response)["turn_id"]; got != float64(3) {
+				t.Fatalf("turn_id = %v, want 3", got)
+			}
+		})
 	}
 }
 

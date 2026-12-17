@@ -332,7 +332,6 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 	defer snapshotRx.Close()
 	deadline := time.NewTimer(promptReadinessWait)
 	defer deadline.Stop()
-	waiting := false
 	// While the prompt is held it has no turn, so an interrupt withdraws it
 	// instead; see interruptTurn. A hold dropped without being released (every
 	// refusal) gives itself up.
@@ -359,13 +358,10 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 				// The lifecycle owner decides the result: Move and Restart can
 				// pass through stopped or failed records before restoring them.
 				// A transition can also precede the operation's publication.
-				// After it finishes, keep waiting for the worker's first report
-				// unless the session stopped or failed.
-				waiting = session.Operation != nil ||
-					(session.Transitioning && !session.HasError) ||
-					(waiting && stillLive(session)) ||
-					(!waiting && isComingUp(session))
-				if !waiting {
+				// A session that reads running still waits for its worker's
+				// first report, whether the prompt came before or after the
+				// operation finished.
+				if session.Operation == nil && (!session.Transitioning || session.HasError) && !stillLive(session) {
 					return 0, ApiFailureConflict(promptRefusal(session))
 				}
 			}
@@ -587,19 +583,6 @@ func promptRefusal(session *ViewerSession) string {
 		refusal += " It failed with: " + *session.LaunchError
 	}
 	return refusal
-}
-
-// isComingUp reports whether a session is on its way to taking prompts:
-// provisioning, or provisioned and waiting for its worker to attach.
-func isComingUp(session *ViewerSession) bool {
-	if !stillLive(session) {
-		return false
-	}
-	if session.State == LaunchingState {
-		return true
-	}
-	stored, ok := core.SessionStateFromStored(session.State)
-	return ok && (stored == core.SessionStateProvisioning || stored == core.SessionStateDisconnected)
 }
 
 // stillLive reports whether a session is starting or running without a
