@@ -169,23 +169,41 @@ describe('move session', () => {
     expect(selections[2]).not.toHaveProperty('subagents');
   });
 
+  it('submits the unchecked Oracle box when its model is no longer configured', async () => {
+    const row = liveRow('s1', { ...SESSION, subagents: { mode: 'mjolnir' }, oracle_choice: undefined });
+    useSessionStore.getState().applySnapshot(snapshot([row], {
+      meta: { profiles: [viewerProfile('p1')], targets: [viewerTarget('t2', { oracle_configured: false })], bundles: [] },
+    }));
+    const selections: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/moves/prepare': (_url, init) => {
+        selections.push(JSON.parse(String(init?.body)));
+        return jsonResponse(preparation([]));
+      },
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    expect(screen.getByLabelText('Oracle')).not.toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    await waitFor(() => expect(selections[0]?.subagents).toEqual({ mode: 'mjolnir', no_oracle: true }));
+  });
+
   it('starts a retry at the saved destination and can restore the source grants', async () => {
     const source = { mode: 'mjolnir' as const, straightforward: { model: 'pinned' } };
     const retained = { ...source, no_workers: true };
     const row = liveRow('s1', {
-      ...SESSION, subagents: source, oracle_choice: undefined,
+      ...SESSION, subagents: source, oracle_choice: undefined, compatible_resume_targets: ['t1', 't2'],
       move_recovery: {
         operation_id: 'op', phase: 'failed', queue: 'discard',
-        source_profile_id: 'p1', source_target_template_id: 't1', destination_profile_id: 'p1', destination_target_template_id: 't2',
+        source_profile_id: 'p1', source_target_template_id: 't1', destination_profile_id: 'p2', destination_target_template_id: 't2',
         source_additional_mounts: [], destination_additional_mounts: [], clear_resource_allocation: false,
-        source_resource_allocation: null, destination_resource_allocation: null,
+        source_resource_allocation: null, destination_resource_allocation: { kind: 'container', cpus: 3, memory_bytes: 10 * GIB },
         checkpoint_retained: true, environment_retained: true, destination_ready: false,
         queue_admission_started: false, queue_admission_finished: false,
         subagents: retained, oracle_choice: { model: 'advisor' },
       },
     });
     useSessionStore.getState().applySnapshot(snapshot([row], {
-      meta: { profiles: [viewerProfile('p1')], targets: [viewerTarget('t2', { oracle_configured: false })], bundles: [] },
+      meta: { profiles: [viewerProfile('p1'), viewerProfile('p2')], targets: [viewerTarget('t1'), viewerTarget('t2', { oracle_configured: false })], bundles: [] },
     }));
     const selections: MoveSelection[] = [];
     mockFetch({
@@ -198,7 +216,11 @@ describe('move session', () => {
     expect(screen.getByLabelText('Workers')).not.toBeChecked();
     expect(screen.getByLabelText('Oracle')).toBeChecked();
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
-    await waitFor(() => expect(selections[0]?.subagents).toEqual(retained));
+    await waitFor(() => expect(selections[0]).toMatchObject({
+      profile_id: 'p2', target_template_id: 't2', additional_mounts: null,
+      resource_allocation: { kind: 'container', cpus: 3, memory_bytes: 10 * GIB },
+      subagents: retained,
+    }));
     fireEvent.click(screen.getByLabelText('Workers'));
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
     await waitFor(() => expect(selections[1]?.subagents).toEqual(source));

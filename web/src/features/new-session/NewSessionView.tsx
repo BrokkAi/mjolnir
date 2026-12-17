@@ -599,7 +599,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const workersConfigured = viewerTarget?.subagents_configured ?? meta?.subagents_configured ?? false;
   const oracleConfigured = viewerTarget?.oracle_configured ?? meta?.oracle_configured ?? false;
   const saved = rememberedDelegation ?? { mode: 'mjolnir' as const };
-  const initial = delegation(saved, oracleConfigured);
+  const initial = delegation(saved);
   const edited = delegationEdit?.profileId === profileId ? delegationEdit.value : undefined;
   const desired = edited ?? initial;
   const workers = canDelegate && desired.workers && (!!edited || workersConfigured || !!desired.straightforward);

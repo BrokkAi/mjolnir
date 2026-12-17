@@ -13,6 +13,7 @@ The person creating or moving a session should be able to check Oracle alone and
 - [x] (2026-12-17 04:50Z) Replace dialog controls and check request bodies, keyboard input, translations and builds.
 - [x] (2026-12-17 04:58Z) Verify the grant sent to older workers and the choices submitted by unchanged forms.
 - [x] (2026-12-17 05:09Z) Check that an unavailable Oracle stays off after setup and Move retries can restore the source grants.
+- [x] (2026-12-17 05:15Z) Check the Move destination, hidden Oracle grants and the relay capability for handback with Oracle.
 
 ## Surprises & Discoveries
 
@@ -27,9 +28,11 @@ The existing Mjolnir mode implies workers and any configured oracle. Four compar
 
 - 2026-12-17, User. Send the displayed grants on every New request and use the saved destination policy when retrying Move on all surfaces.
 
+- 2026-12-17, Codex. Apply the same unchecked Oracle rule to Move. Restore the failed destination profile, target and resources in the web view. Omit editing where the daemon requires retrying an immutable destination.
+
 ## Outcomes & Retrospective
 
-The dialogs use the same three choices. Oracle-only sessions get the existing messaging tools plus ask_oracle. An owning child retains handback. Workers receive the existing relay fields, so the two new preferences require no worker wire change. The focused web tests (41), TUI suite, worker launch tests and policy checks passed.
+The dialogs use the same three choices. Oracle-only sessions get the existing messaging tools plus ask_oracle. An owning child retains handback. The launch fields remain compatible. Relay 127 identifies workers that support Oracle alongside handback without worker spawning. Earlier workers must update before this particular in-place Move. The focused web tests (42), TUI suite, worker launch tests and policy checks passed.
 
 ## Context and Orientation
 

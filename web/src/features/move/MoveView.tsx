@@ -146,18 +146,15 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   useEffect(() => {
     if (!detail || !meta || initialized.current === detail.id) return;
     initialized.current = detail.id;
+    const retry = detail.move_recovery;
     const compatible = detail.compatible_resume_targets ?? [];
-    setTargetId(
-      compatible.includes(detail.target_id) ? detail.target_id : (compatible[0] ?? detail.target_id),
-    );
-    picker.chooseProfile(
-      profiles.some(profile => profile.id === detail.profile_id)
-        ? detail.profile_id
-        : (profiles[0]?.id ?? ''),
-    );
-    setMounts((detail.additional_mounts ?? []).map(normalizeMountAccess));
+    const target = retry?.destination_target_template_id || detail.target_id;
+    setTargetId(compatible.includes(target) ? target : (compatible[0] ?? detail.target_id));
+    const profile = retry?.destination_profile_id || detail.profile_id;
+    picker.chooseProfile(profiles.some(item => item.id === profile) ? profile : (profiles[0]?.id ?? ''));
+    setMounts((retry?.destination_additional_mounts ?? detail.additional_mounts ?? []).map(normalizeMountAccess));
     setDelegationEdit(undefined);
-    setQueueChoice('discard');
+    setQueueChoice(retry?.queue === 'start' ? 'start' : 'discard');
   }, [detail, meta, profiles]);
 
   const destinationTarget = useMemo(
@@ -169,13 +166,13 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const oracleConfigured = !detail?.borrowed_workspace && !!(retry?.oracle_choice || detail?.oracle_choice ||
     (destinationTarget?.oracle_configured ?? meta?.oracle_configured));
   const policy = retry?.subagents ?? detail?.subagents ?? { mode: 'none' as const };
-  const saved = delegation(policy, oracleConfigured);
-  const draft = delegationEdit ?? saved;
-  const showDelegation = !detail?.subagent_parent_id || detail.subagent_orchestrator;
+  const saved = delegation(policy);
+  const desired = delegationEdit ?? saved;
+  const draft = { ...desired, oracle: desired.oracle && oracleConfigured };
+  const showDelegation = !retry?.delegation_locked && (!detail?.subagent_parent_id || detail.subagent_orchestrator);
   const changed = draft.workers !== saved.workers || draft.orchestrators !== saved.orchestrators ||
-    draft.oracle !== saved.oracle || (policy.mode === 'native' && (!retry || !!delegationEdit));
-  // Reuse the exact accepted policy on an unchanged retry, including model overrides.
-  const subagents = showDelegation ? (changed ? delegationPolicy(draft) : retry?.subagents) : undefined;
+    draft.oracle !== saved.oracle || policy.mode === 'native';
+  const subagents = showDelegation && (changed || retry?.subagents) ? delegationPolicy(draft) : undefined;
   const destinationKind = destinationTarget?.resource_allocation_kind ?? 'fixed';
 
   useEffect(() => {
@@ -188,8 +185,10 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       setMemoryText('');
       return;
     }
-    setClearAllocation(false);
-    const current = detail?.resource_allocation?.kind === 'container' ? detail.resource_allocation : null;
+    const retained = retry?.destination_target_template_id === targetId ? retry : undefined;
+    setClearAllocation(retained?.clear_resource_allocation ?? false);
+    const size = retained ? retained.destination_resource_allocation : detail?.resource_allocation;
+    const current = size?.kind === 'container' ? size : null;
     const fallback = target.default_resource_allocation;
     const remembered = target.remembered_container_size;
     const cpus =
@@ -200,7 +199,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       (fallback?.kind === 'container' ? fallback.memory_bytes : MIN_MEMORY);
     setCpuText(String(cpus));
     setMemoryText(formatGiB(memory));
-  }, [targetId, meta, detail]);
+  }, [targetId, meta, detail, retry]);
 
   useEffect(() => () => prepareController.current?.abort(), []);
 

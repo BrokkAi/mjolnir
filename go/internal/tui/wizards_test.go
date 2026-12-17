@@ -5865,11 +5865,17 @@ func TestRawMoveSubmitsDisplayedPolicyWhenBothDestinationPickersAreSkipped(t *te
 			dashboard.config.Mut().Profiles["claude-1"] = profile
 			session := wzRawLocalSession(dashboard)
 			session.Subagents = wzPtr(stored)
+			dashboard.config.Mut().Subagents.Straightforward = []core.SubagentChoice{{Model: "worker"}}
 			want := stored
 			var change *core.SubagentPolicy
 			if stored.IsNative() {
 				want = wzPolicyNone
 				change = &want
+			} else if stored.Straightforward == nil {
+				want.NoOracle = true
+				change = &want
+			} else {
+				dashboard.config.Mut().Subagents.Oracle = []core.SubagentChoice{{Model: "advisor"}}
 			}
 
 			move, ok := dashboard.beginMove().(DashboardActionMoveSession)
@@ -5879,9 +5885,6 @@ func TestRawMoveSubmitsDisplayedPolicyWhenBothDestinationPickersAreSkipped(t *te
 			request := *move.PreparationRequestID
 			if step := resumeWizard(dashboard).step; step != WizardStepReview {
 				t.Fatalf("step %v, want Review", step)
-			}
-			if policy := resumeWizard(dashboard).subagents.policy; !wzEqual(policy, want) {
-				t.Fatalf("policy %s, want %s", wzDebugPolicy(policy), wzDebugPolicy(want))
 			}
 			dashboard.takeSubagentDiscovery()
 			if selected := resumeWizard(dashboard).subagents.selected(); !wzEqual(selected, want) {

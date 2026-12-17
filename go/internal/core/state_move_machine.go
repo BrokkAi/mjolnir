@@ -821,6 +821,11 @@ func MoveSelectionEqual(a, b *MoveSelection) bool {
 	return leftErr == nil && rightErr == nil && bytes.Equal(left, right)
 }
 
+// MoveDelegationLocked reports when a retry must keep the accepted grants.
+func (o *MoveOperation) MoveDelegationLocked() bool {
+	return o.HoldsRetryState() && !FailedMoveHasOnlyItsSource(o)
+}
+
 func MatchesMoveRetrySelection(operation *MoveOperation, requested *MoveSelection) bool {
 	if MoveSelectionEqual(&operation.Selection, requested) {
 		return true

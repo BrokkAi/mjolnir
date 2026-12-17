@@ -28,15 +28,18 @@ func (d *SubagentDraft) supported() bool {
 	return d.harness == nil || d.harness.SupportsDelegationTools()
 }
 
-func (d *SubagentDraft) shown(policy *core.SubagentPolicy) core.SubagentPolicy {
-	if d.harness != nil {
-		return policy.AsChoiceFor(*d.harness)
+// Derive the submitted policy from exactly the grants shown in both dialogs.
+func (d *SubagentDraft) selected() core.SubagentPolicy {
+	policy := d.policy
+	if !policy.WorkersEnabled() && !d.oracleChecked() {
+		return core.SubagentPolicy{Mode: core.SubagentPolicyNone}
 	}
-	return *policy
+	policy.NoOracle = !d.oracleChecked()
+	return policy
 }
 
-func (d *SubagentDraft) selected() core.SubagentPolicy {
-	return d.shown(&d.policy)
+func (d *SubagentDraft) oracleChecked() bool {
+	return d.oracleConfigured && d.policy.OracleEnabled()
 }
 
 func (d *SubagentDraft) createSelection() *core.SubagentPolicy {
@@ -75,7 +78,7 @@ func (d *SubagentDraft) boxes() []delegationCheckbox {
 	return []delegationCheckbox{
 		box(WizardControlWorkers, l10n.T("Workers"), d.policy.WorkersEnabled(), d.workersConfigured),
 		box(WizardControlOrchestrators, l10n.T("Orchestrators"), d.policy.OrchestratorsEnabled(), d.workersConfigured && d.orchestratorsConfigured),
-		box(WizardControlOracle, l10n.T("Oracle"), d.policy.OracleEnabled() && d.oracleConfigured, d.oracleConfigured),
+		box(WizardControlOracle, l10n.T("Oracle"), d.oracleChecked(), d.oracleConfigured),
 	}
 }
 
@@ -84,7 +87,7 @@ func (d *SubagentDraft) toggle(id WizardControl) bool {
 		if box.id != id || !box.enabled {
 			continue
 		}
-		workers, orchestrators, oracle := d.policy.WorkersEnabled(), d.policy.OrchestratorsEnabled(), d.policy.OracleEnabled() && d.oracleConfigured
+		workers, orchestrators, oracle := d.policy.WorkersEnabled(), d.policy.OrchestratorsEnabled(), d.oracleChecked()
 		switch id {
 		case WizardControlWorkers:
 			workers = !workers
@@ -197,6 +200,11 @@ func (d *DashboardState) takeSubagentDiscovery() DashboardAction {
 	if !ok || mode.step != WizardStepReview || !mode.subagentChoiceApplies(d) {
 		return nil
 	}
+	d.updateMoveChoices(mode.ResumeWizard)
+	return nil
+}
+
+func (d *DashboardState) updateMoveChoices(mode *ResumeWizard) {
 	draft := mode.subagents
 	draft.updateChoices(mode.destinationProfile(), d.config.Get())
 	session := d.SessionRecord(mode.sessionID)
@@ -209,7 +217,6 @@ func (d *DashboardState) takeSubagentDiscovery() DashboardAction {
 		draft.oracleConfigured = draft.oracleConfigured && owns
 		draft.orchestratorsConfigured = false
 	}
-	return nil
 }
 
 // subagentSelection is the displayed effective policy for comparison with a
@@ -226,7 +233,7 @@ func (w *ResumeWizard) subagentSelection(dashboard *DashboardState) *core.Subage
 // orchestrators. A plain resume keeps the session's own policy.
 func (w *ResumeWizard) subagentChoiceApplies(dashboard *DashboardState) bool {
 	child, isChild := dashboard.state.Get().Subagents.Get(w.sessionID)
-	return w.moving && !(isChild && !child.Orchestrator)
+	return w.moving && !w.delegationLocked && !(isChild && !child.Orchestrator)
 }
 
 // Keep an explicit retry selection explicit, even if the user changes it

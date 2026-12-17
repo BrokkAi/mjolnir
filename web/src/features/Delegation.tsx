@@ -10,12 +10,12 @@ export interface Delegation {
 }
 
 // Older Mjolnir policies grant workers and any configured oracle.
-export function delegation(policy: SubagentPolicy, oracleConfigured: boolean): Delegation {
+export function delegation(policy: SubagentPolicy): Delegation {
   const managed = policy.mode === 'mjolnir' ? policy : undefined;
   return {
     workers: !!managed && !managed.no_workers,
     orchestrators: !!managed?.orchestrators,
-    oracle: !!managed && !managed.no_oracle && oracleConfigured,
+    oracle: !!managed && !managed.no_oracle,
     straightforward: managed?.straightforward,
     subtle: managed?.subtle,
   };

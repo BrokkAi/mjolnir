@@ -345,7 +345,23 @@ func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.Ses
 	if err != nil {
 		return err
 	}
-	destinationHasParentRole := moveDestinationHasParentRole(c.State.Sessions.Index(id), &operation.Selection, destProfile.Kind, subagent)
+	source := c.State.Sessions.Index(id)
+	destinationHasParentRole := moveDestinationHasParentRole(source, &operation.Selection, destProfile.Kind, subagent)
+	// Check the live worker before interrupting the source. Older workers
+	// exclude Oracle from the handback-only role even with an explicit grant.
+	if protocolVersion < core.RelayChildOracleProtocol && !operation.InPlaceState.IsFenced() && !operation.InPlaceState.HandoffComplete() &&
+		subagent != nil && subagent.HandbackTool && !destinationHasParentRole {
+		destination := *source
+		destination.HarnessKind = destProfile.Kind
+		policy := moveSubagentPolicy(source, &operation.Selection)
+		destination.Subagents = &policy
+		if operation.Selection.OracleChoice != nil {
+			destination.OracleChoice = operation.Selection.OracleChoice
+		}
+		if workerstaging.OracleLaunchEnabled(&destination, ownsEnvironmentKnown(&c.State, id), &c.Config.Subagents) {
+			return fmt.Errorf("this worker cannot offer Oracle alongside handback without Workers. Let the idle worker update, then retry Move, or use Restart agent (mj restart --session %s) first", id)
+		}
+	}
 
 	closedSubagentAdmission := false
 	if !operation.InPlaceState.HandoffComplete() {

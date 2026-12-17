@@ -375,6 +375,7 @@ func TestMoveRecoveryUsesRecordedPolicyAndRetainedExplicitOverride(t *testing.T)
 		dashboard := resumeNewDashboard(config(), state)
 		operation := resumeIncompleteMove()
 		operation.Selection.Subagents = retained
+		operation.Selection.OracleChoice = &core.SubagentChoice{Model: "advisor"}
 		target := "podman"
 		operation.Selection.TargetTemplateID = &target
 		dashboard.BeginMoveRecovery(operation)
@@ -390,12 +391,15 @@ func TestMoveRecoveryUsesRecordedPolicyAndRetainedExplicitOverride(t *testing.T)
 		if !wizard.subagents.policy.Equal(want) {
 			t.Fatalf("policy = %#v, want %#v", wizard.subagents.policy, want)
 		}
-		if change := wizard.subagentChange(dashboard); !reflect.DeepEqual(change, retained) {
-			t.Fatalf("change = %#v, want %#v", change, retained)
+		dashboard.updateMoveChoices(wizard)
+		expectedChange := retained
+		if retained != nil && retained.IsNative() {
+			expectedChange = &wzPolicyNone
+		}
+		if change := wizard.subagentChange(dashboard); !reflect.DeepEqual(change, expectedChange) {
+			t.Fatalf("change = %#v, want %#v", change, expectedChange)
 		}
 		if retained == &oracleOnly {
-			wizard.subagents.updateChoices("codex-1", dashboard.config.Get())
-			wizard.subagents.oracleConfigured = true
 			if !wizard.subagents.toggle(WizardControlWorkers) {
 				t.Fatal("cannot restore the source session's worker grant")
 			}

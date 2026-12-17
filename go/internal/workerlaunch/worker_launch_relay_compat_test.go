@@ -130,4 +130,16 @@ func TestHarnessQualifiedPoliciesStayCompatibleWithRev119Workers(t *testing.T) {
 	if !ok || role != core.SubagentMcpRoleMessageOnly || !restored.Oracle || !restored.Subagents.SuppressesNative() {
 		t.Fatalf("oracle-only launch lost its grants: role %q, oracle %t, policy %+v", role, restored.Oracle, restored.Subagents)
 	}
+	restart.LaunchConfig = restored
+	if !core.RelayRequestSupportedAt(restart, 119) {
+		t.Fatal("top-level Oracle-only launches already work on rev-119")
+	}
+	// Earlier workers exclude ask_oracle from the child role even if
+	// the launch has Oracle enabled. They cannot honor both grants.
+	restart.LaunchConfig.Environment = map[string]string{core.SessionManagedSubagentEnv: "1"}
+	restart.LaunchConfig.HandbackTool = true
+	if core.RelayRequestSupportedAt(restart, 119) || core.RelayRequestSupportedAt(restart, core.RelayChildOracleProtocol-1) ||
+		!core.RelayRequestSupportedAt(restart, core.RelayChildOracleProtocol) {
+		t.Fatal("Oracle with handback needs a worker that supports both tools")
+	}
 }

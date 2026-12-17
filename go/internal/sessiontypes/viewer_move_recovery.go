@@ -21,6 +21,7 @@ type ViewerMoveRecovery struct {
 	// FailureNotice is the public diagnostic owned by this Move, without the
 	// raw error chain.
 	FailureNotice               *string              `json:"failure_notice,omitempty"`
+	DelegationLocked            bool                 `json:"delegation_locked,omitempty"`
 	Subagents                   *core.SubagentPolicy `json:"subagents,omitempty"`
 	OracleChoice                *core.SubagentChoice `json:"oracle_choice,omitempty"`
 	OperationID                 string               `json:"operation_id"`
@@ -59,6 +60,7 @@ type ViewerMoveRecovery struct {
 // as serde's deny_unknown_fields error lists them.
 var viewerMoveRecoveryFields = []string{
 	"failure_notice",
+	"delegation_locked",
 	"subagents",
 	"oracle_choice",
 	"operation_id",
@@ -249,6 +251,7 @@ func ViewerMoveRecoveryFromOperation(operation *core.MoveOperation) *ViewerMoveR
 	}
 	return &ViewerMoveRecovery{
 		FailureNotice:                 nil,
+		DelegationLocked:              operation.MoveDelegationLocked(),
 		Subagents:                     core.DeepClone(selection.Subagents),
 		OracleChoice:                  cloneSubagentChoicePointer(selection.OracleChoice),
 		OperationID:                   operation.OperationID,
