@@ -22,6 +22,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -245,11 +246,8 @@ func readListenerProcess(pid uint32) (listenerProcess, bool) {
 		return listenerProcess{}, false
 	}
 	process.name = text[opening+1 : closing]
-	fields := strings.Fields(text[closing+1:])
-	if len(fields) > 19 {
-		if ticks, err := strconv.ParseUint(fields[19], 10, 64); err == nil {
-			process.startTime = bootTimeSeconds() + ticks/clockTicksPerSecond
-		}
+	if started, ok := client.ProcessStartTime(pid); ok {
+		process.startTime = uint64(started)
 	}
 	if executable, err := os.Readlink(directory + "/exe"); err == nil {
 		process.executable = executable
@@ -261,25 +259,4 @@ func readListenerProcess(pid uint32) (listenerProcess, bool) {
 		}
 	}
 	return process, true
-}
-
-// clockTicksPerSecond is `sysconf(_SC_CLK_TCK)`, which is 100 on every Linux
-// ABI Mjolnir targets (USER_HZ is fixed by the kernel interface).
-const clockTicksPerSecond = 100
-
-// bootTimeSeconds is the `btime` line of /proc/stat.
-func bootTimeSeconds() uint64 {
-	contents, err := os.ReadFile("/proc/stat")
-	if err != nil {
-		return 0
-	}
-	for _, line := range strings.Split(string(contents), "\n") {
-		if value, found := strings.CutPrefix(line, "btime "); found {
-			seconds, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
-			if err == nil {
-				return seconds
-			}
-		}
-	}
-	return 0
 }

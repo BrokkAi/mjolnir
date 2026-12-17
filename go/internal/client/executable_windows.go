@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 
@@ -88,6 +89,39 @@ func processExecutableAndStart(pid uint32) (uint64, string, bool) {
 		return started, "", true
 	}
 	return started, windows.UTF16ToString(buffer[:size]), true
+}
+
+// processStartTime reads the system's process table. Opening the process
+// instead is refused for those of other users and for protected ones.
+func processStartTime(pid uint32) (int64, bool) {
+	table := make([]byte, 1<<20)
+	for {
+		var needed uint32
+		err := windows.NtQuerySystemInformation(windows.SystemProcessInformation,
+			unsafe.Pointer(&table[0]), uint32(len(table)), &needed)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, windows.STATUS_INFO_LENGTH_MISMATCH) {
+			return 0, false
+		}
+		// Processes can start between the two calls.
+		table = make([]byte, max(int(needed), 2*len(table)))
+	}
+	for offset := uint32(0); ; {
+		process := (*windows.SYSTEM_PROCESS_INFORMATION)(unsafe.Pointer(&table[offset]))
+		if process.UniqueProcessID == uintptr(pid) {
+			created := windows.Filetime{
+				LowDateTime:  uint32(process.CreateTime),
+				HighDateTime: uint32(process.CreateTime >> 32),
+			}
+			return created.Nanoseconds() / 1_000_000_000, process.CreateTime > 0
+		}
+		if process.NextEntryOffset == 0 {
+			return 0, false
+		}
+		offset += process.NextEntryOffset
+	}
 }
 
 // processExecutablePath asks the operating system for the process's

@@ -2237,9 +2237,9 @@ func probeDaemonRelease(ctx context.Context, metadata *client.DaemonMetadata) (d
 		}
 		// The daemon released the store and is exiting. Nothing is
 		// signalled here, so a PID that still exists is waited for even when
-		// its command line is already gone; the caller's timeout bounds the
-		// wait.
-		owned := hostPIDOf(metadata.Pid) != hostPIDNotDaemon
+		// its command line is already gone. Startup waits without a timeout,
+		// so hostPIDOf must recognize a PID that another process has taken.
+		owned := hostPIDOf(metadata) != hostPIDNotDaemon
 		guard.Drop()
 		if owned {
 			return nil, &daemonRelease{kind: daemonReleaseStillOwned}
@@ -4396,11 +4396,11 @@ func stopDaemon(ctx context.Context, startup startLockHeld, metadata *client.Dae
 	}
 	if result == nil {
 		waiting, cancelWaiting := context.WithTimeout(ctx, client.StopTimeout)
-		for hostPIDOf(metadata.Pid) != hostPIDNotDaemon && sleepContext(waiting, client.RetryDelay) == nil {
+		for hostPIDOf(metadata) != hostPIDNotDaemon && sleepContext(waiting, client.RetryDelay) == nil {
 		}
 		cancelWaiting()
 	}
-	if hostPIDOf(metadata.Pid) != hostPIDNotDaemon {
+	if hostPIDOf(metadata) != hostPIDNotDaemon {
 		switch core.StopAfterSignal(core.StopObservationStillRunning) {
 		case core.StopDecisionReportStillRunning:
 			if result != nil {
@@ -4625,14 +4625,15 @@ func signalDaemon(ctx context.Context, metadata *client.DaemonMetadata) error {
 		}
 		return clearExitedDaemon(metadata)
 	}
-	if err := signalHostDaemon(metadata.Pid); err != nil {
+	if err := signalHostDaemon(metadata); err != nil {
 		return err
 	}
 	return waitForDaemonRelease(ctx, metadata, client.StopTimeoutDuration())
 }
 
 // hostPID is what runs at a daemon's recorded PID, judged by its command
-// line so a reused PID cannot stand in for the daemon.
+// line, and by when it started if that cannot be read, so a reused PID
+// cannot stand in for the daemon.
 type hostPID int
 
 const (
@@ -4640,14 +4641,16 @@ const (
 	// hostPIDNotDaemon: gone, or running something other than
 	// `mj daemon-run`.
 	hostPIDNotDaemon
-	// hostPIDUnreadable: the process exists but its command line cannot be
-	// read. A daemon in the middle of exiting looks like this on macOS and
-	// Windows: its arguments are gone before its PID is.
+	// hostPIDUnreadable: the process exists and may be the daemon, but its
+	// command line cannot be read. A daemon in the middle of exiting looks
+	// like this on macOS and Windows: its arguments are gone before its PID
+	// is.
 	hostPIDUnreadable
 )
 
-// hostPIDOf is Rust's `host_pid`.
-func hostPIDOf(pid uint32) hostPID {
+// hostPIDOf is what runs at the PID metadata records.
+func hostPIDOf(metadata *client.DaemonMetadata) hostPID {
+	pid := metadata.Pid
 	if !client.ProcessIsAlive(pid) {
 		return hostPIDNotDaemon
 	}
@@ -4658,25 +4661,40 @@ func hostPIDOf(pid uint32) hostPID {
 		}
 		return hostPIDNotDaemon
 	}
-	if client.ProcessIsAlive(pid) {
-		return hostPIDUnreadable
+	// The system also withholds the command line of processes that are not
+	// this user's, and after a restart one of those can hold the PID for as
+	// long as the host is up.
+	if !client.ProcessIsAlive(pid) || startedAfterDaemon(metadata) {
+		return hostPIDNotDaemon
 	}
-	return hostPIDNotDaemon
+	return hostPIDUnreadable
 }
 
-// hostPIDIsDaemon is whether the daemon still runs at pid, for a caller
-// about to signal it. An unreadable command line is inconclusive, so it is
-// an error here.
-func hostPIDIsDaemon(pid uint32) (bool, error) {
-	switch hostPIDOf(pid) {
+// startedAfterDaemon is whether the process at the PID metadata records
+// started after the daemon wrote that record, so that it cannot be the
+// daemon. Both times are in whole seconds. False when either is unknown.
+func startedAfterDaemon(metadata *client.DaemonMetadata) bool {
+	recorded, err := time.Parse(time.RFC3339, metadata.StartedAt)
+	if err != nil {
+		return false
+	}
+	started, ok := client.ProcessStartTime(metadata.Pid)
+	return ok && started > recorded.Unix()
+}
+
+// hostPIDIsDaemon is whether the daemon still runs at the PID metadata
+// records, for a caller about to signal it. An unreadable command line is
+// inconclusive, so it is an error here.
+func hostPIDIsDaemon(metadata *client.DaemonMetadata) (bool, error) {
+	switch hostPIDOf(metadata) {
 	case hostPIDDaemon:
 		return true, nil
 	case hostPIDNotDaemon:
 		return false, nil
 	case hostPIDUnreadable:
-		return false, l10n.Errorf("could not read the command line for Mjolnir daemon PID %d", pid)
+		return false, l10n.Errorf("could not read the command line for Mjolnir daemon PID %d", metadata.Pid)
 	}
-	panic(fmt.Sprintf("unclassified host PID state for %d", pid))
+	panic(fmt.Sprintf("unclassified host PID state for %d", metadata.Pid))
 }
 
 // DaemonPresence is what the keep-alive last saw when it refreshed this

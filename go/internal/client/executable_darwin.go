@@ -48,7 +48,7 @@ func ProcessRunsThisExecutable(pid uint32) (*bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	answer := same && uint64(modified) <= started
+	answer := same && modified <= started
 	return &answer, nil
 }
 
@@ -65,9 +65,8 @@ func sameExecutableFile(current, other string) (bool, error) {
 	return left == right, nil
 }
 
-// processStartTime is when process pid started, in Unix seconds, as
-// sysinfo's Process::start_time reports it; false when it is gone.
-func processStartTime(pid uint32) (uint64, bool) {
+// processStartTime reads the kernel's process table, which any user may.
+func processStartTime(pid uint32) (int64, bool) {
 	info, err := unix.SysctlKinfoProc("kern.proc.pid", int(pid))
 	if err != nil || info.Proc.P_pid != int32(pid) {
 		return 0, false
@@ -76,7 +75,7 @@ func processStartTime(pid uint32) (uint64, bool) {
 	if seconds < 0 {
 		return 0, false
 	}
-	return uint64(seconds), true
+	return seconds, true
 }
 
 // processExecutablePath asks the operating system for the process's

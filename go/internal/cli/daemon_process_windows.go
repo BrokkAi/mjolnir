@@ -8,6 +8,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
@@ -62,14 +63,14 @@ func childProcessIDs(pid uint32) []uint32 {
 	return children
 }
 
-// signalHostDaemon terminates the daemon at pid: Windows has no SIGTERM, and
-// the daemon has no console to receive Ctrl-Break. Windows does not reuse a
-// PID while a handle to its process is open, so the process checked is the
-// one terminated.
-func signalHostDaemon(pid uint32) error {
-	handle, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, pid)
+// signalHostDaemon terminates the daemon metadata records: Windows has no
+// SIGTERM, and the daemon has no console to receive Ctrl-Break. Windows does
+// not reuse a PID while a handle to its process is open, so the process
+// checked is the one terminated.
+func signalHostDaemon(metadata *client.DaemonMetadata) error {
+	handle, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, metadata.Pid)
 	if err != nil {
-		daemon, checkErr := hostPIDIsDaemon(pid)
+		daemon, checkErr := hostPIDIsDaemon(metadata)
 		if checkErr != nil {
 			return checkErr
 		}
@@ -79,7 +80,7 @@ func signalHostDaemon(pid uint32) error {
 		return nil
 	}
 	defer windows.CloseHandle(handle)
-	daemon, err := hostPIDIsDaemon(pid)
+	daemon, err := hostPIDIsDaemon(metadata)
 	if err != nil {
 		return err
 	}
