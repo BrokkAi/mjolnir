@@ -565,6 +565,7 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 		requestingAgent = sessionID
 	}
 	answerRx := d.pending.register(form, requestingAgent, identity)
+	defer d.pending.finishPermissionWrite(answerRx)
 	var response PendingAnswer
 	if emitRuntimeEvent(d.taskCtx, d.events, core.RuntimeEventElicitationRequested{Request: form}) == nil {
 		response = awaitElicitationResponse(ctx, d.pending, id, answerRx, ctx.Done())
@@ -657,6 +658,10 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 		}
 		slog.Info("guardian-flagged permission request resolved", "target", "mj_guardian",
 			"review_id", escalated.reviewID, "form_id", id, "tool_call_id", escalated.toolCallID, "outcome", outcome)
+	}
+	// A handler return lets acp-go write later, after Stop has been released.
+	if err := respondToRequest(ctx, harnessAnswer); err != nil {
+		slog.Debug("permission response was not delivered", "id", id, "error", err)
 	}
 	return harnessAnswer, nil
 }

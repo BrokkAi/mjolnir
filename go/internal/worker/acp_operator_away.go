@@ -56,16 +56,14 @@ type OperatorAwayState struct {
 	// requests were withdrawn. A request that arrives later in that turn is
 	// answered `cancelled` too, until the turn ends.
 	withdrawnTurns map[uint64]struct{}
-	// settling are the approved guardian verdicts whose ACP write is still
-	// in flight, by bridge: they won settlement before any withdrawal, so a
-	// cancel must reach the agent after them, not before.
+	// Stop waits for manual and guardian permission replies already
+	// committed to the harness, including those queued for the responder.
 	settling           map[uint64]*settlingAnswers
 	restartAfterPrompt *string
 	changed            *async.WatchCell[struct{}]
 }
 
-// settlingAnswers counts a bridge's approved guardian verdicts that are
-// being written; done is closed when the count returns to zero.
+// done closes when the bridge's last permission write finishes.
 type settlingAnswers struct {
 	count int
 	done  chan struct{}
@@ -355,33 +353,41 @@ func (t *PendingReviewTicket) settle(answer func(withdrawn bool)) {
 // A withdrawn verdict is answered `cancelled` and needs no such ordering.
 func (t *PendingReviewTicket) settleAllow(ctx context.Context) (withdrawn bool, finishWrite func()) {
 	state := t.owner.lockState()
+	defer t.owner.mu.Unlock()
 	_, turnWithdrawn := state.withdrawnTurns[t.bridge]
 	withdrawn = ctx.Err() != nil || t.withdrawnCtx.Err() != nil || turnWithdrawn ||
 		!slices.ContainsFunc(state.reviews, func(review PendingReview) bool { return review.id == t.id })
 	state.reviews = slices.DeleteFunc(state.reviews, func(review PendingReview) bool { return review.id == t.id })
 	if withdrawn {
-		t.owner.mu.Unlock()
 		return true, func() {}
 	}
-	if state.settling == nil {
-		state.settling = map[uint64]*settlingAnswers{}
-	}
-	entry := state.settling[t.bridge]
-	if entry == nil {
-		entry = &settlingAnswers{done: make(chan struct{})}
-		state.settling[t.bridge] = entry
-	}
-	entry.count++
-	t.owner.mu.Unlock()
+	state.beginWrite(t.bridge)
 	return false, sync.OnceFunc(func() {
 		state := t.owner.lockState()
 		defer t.owner.mu.Unlock()
-		entry.count--
-		if entry.count == 0 {
-			delete(state.settling, t.bridge)
-			close(entry.done)
-		}
+		state.finishWrite(t.bridge)
 	})
+}
+
+func (s *OperatorAwayState) beginWrite(bridge uint64) {
+	if s.settling == nil {
+		s.settling = map[uint64]*settlingAnswers{}
+	}
+	entry := s.settling[bridge]
+	if entry == nil {
+		entry = &settlingAnswers{done: make(chan struct{})}
+		s.settling[bridge] = entry
+	}
+	entry.count++
+}
+
+func (s *OperatorAwayState) finishWrite(bridge uint64) {
+	entry := s.settling[bridge]
+	entry.count--
+	if entry.count == 0 {
+		delete(s.settling, bridge)
+		close(entry.done)
+	}
 }
 
 // Close unregisters the review (Rust Drop).
@@ -728,7 +734,9 @@ func (p PendingElicitations) resolve(id string, response core.ElicitationRespons
 		_, acp := entry.responder.acpIdentity()
 		return entry.bridge == p.bridge.id && entry.question.ID == id && acp
 	})
-	if index < 0 {
+	_, withdrawn := state.withdrawnTurns[p.bridge.id]
+	permission := strings.HasPrefix(id, core.ToolPermissionIDPrefix)
+	if index < 0 || (withdrawn && permission) {
 		return core.ElicitationNotPending{ElicitationID: id}
 	}
 	answer, err := state.pending[index].question.HarnessResponse(response)
@@ -742,9 +750,22 @@ func (p PendingElicitations) resolve(id string, response core.ElicitationRespons
 		if !responder.answer.send(PendingAnswerHuman{Value: answer}) {
 			return fmt.Errorf("elicitation %s was cancelled before it was answered", sessionConfigDebugString(id))
 		}
+		if permission && answer.Action == core.ElicitationResponseAccept {
+			state.beginWrite(p.bridge.id)
+			responder.answer.writing = true
+		}
 		return nil
 	default:
 		return fmt.Errorf("elicitation %s belongs to the command loop", sessionConfigDebugString(id))
+	}
+}
+
+func (p PendingElicitations) finishPermissionWrite(answer *PendingAnswerReceiver) {
+	state := p.bridge.owner.lockState()
+	defer p.bridge.owner.mu.Unlock()
+	if answer.slot.writing {
+		state.finishWrite(p.bridge.id)
+		answer.slot.writing = false
 	}
 }
 
@@ -862,7 +883,9 @@ func (PendingAnswerOperatorAway) harnessResponse() core.ElicitationResponse {
 // a PendingAnswer). The sending side is the presence owner; the receiving
 // side is the form's PendingAnswerReceiver.
 type pendingAnswerSlot struct {
-	mu sync.Mutex
+	// Protected by the presence owner, together with the bridge's write count.
+	writing bool
+	mu      sync.Mutex
 	// answer carries at most one answer. It is closed without one when the
 	// sender is dropped unanswered, which answers the request `cancelled`.
 	answer chan PendingAnswer

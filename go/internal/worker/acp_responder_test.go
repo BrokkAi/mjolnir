@@ -380,6 +380,46 @@ func TestDelayedPromptCancelLeavesTheSuccessorAlone(t *testing.T) {
 	}
 }
 
+func TestPermissionCancelWaitsForManualApprovalWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		events := newRuntimeEventQueue(1)
+		d, _ := guardianReservationDriver(t, &GuardianEndpoint{}, events)
+		d.guardian = nil
+		d.agentOutputCount = &AgentOutputCount{}
+		d.toolContent = &ToolCallContentInput{}
+		request := guardianReservationRequest()
+		output := newStalledOutput()
+		serveRequest(t, func(ctx context.Context, _ string, _ json.RawMessage) (any, error) {
+			return d.permission(ctx, *request)
+		}, output, "session/request_permission", request)
+		// Leave Requested in the only event slot so the responder cannot
+		// publish the resolution or start its write yet.
+		<-events.rx.Ready()
+		id := d.permissionIDPrefix + "1"
+		if err := d.pending.resolve(id, core.ElicitationResponse{Action: core.ElicitationResponseAccept,
+			Content: map[string]core.ElicitationValue{"choice": core.ElicitationValueString("approve")}}); err != nil {
+			t.Fatal(err)
+		}
+		_, writing, err := d.pending.beginWithdrawal(nil, "")
+		events.rx.TryRecv()
+		if err != nil || writing == nil || turnWithdrawn(d) {
+			t.Fatalf("Stop overtook the queued approval: %v", err)
+		}
+		<-output.writing
+		synctest.Wait()
+		select {
+		case <-writing:
+			t.Fatal("Stop overtook the stalled approval write")
+		default:
+		}
+		output.release()
+		<-writing
+		if _, waiting, err := d.pending.beginWithdrawal(nil, ""); err != nil || waiting != nil || !turnWithdrawn(d) {
+			t.Fatalf("failed write did not release Stop: %v", err)
+		}
+	})
+}
+
 // A turn's `session/cancel` follows a verdict that settled before the turn
 // was withdrawn: the verdict is stopped between its settlement and its write,
 // the cancel starts, and only once the verdict is written may the cancel be.
