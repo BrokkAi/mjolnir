@@ -209,12 +209,20 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		effective        core.SubagentPolicy
 		fallback, reason string
 		remembered       *core.SubagentPolicy
+		neverSetUp       bool
 	}{
-		{"codex", "", nil, native, "native", "[subagents.straightforward]", nil}, {"dsh", "", nil, native, "native", "[subagents.straightforward]", nil}, {"kimi", "available-model", nil, native, "native", "Kimi", nil}, {"kimi", "available-model", &mjolnir, native, "native", "Kimi", nil}, {"antigravity", "", nil, none, "none", "ask_oracle", nil},
-		{"codex", "available-model", nil, mjolnir, "", "", &mjolnir}, {"codex", "unavailable-model", nil, mjolnir, "", "", &mjolnir}, {"codex", "available-model", &none, none, "", "", &none}, {"codex-second", "available-model", nil, none, "", "", &none}, {"codex-proxy", "available-model", nil, mjolnir, "", "", &mjolnir}, {"codex", "available-model", &native, native, "", "", &native}, {"codex-second", "available-model", nil, native, "", "", &native},
+		// Nobody set up or asked for Mjolnir delegation: no notice, and the
+		// fallback is still not remembered as a choice.
+		{"codex", "", nil, native, "", "", nil, true}, {"kimi", "", nil, native, "", "", nil, true}, {"antigravity", "", nil, none, "", "", nil, true},
+		{"codex", "", nil, native, "native", "[subagents.straightforward]", nil, false}, {"dsh", "", nil, native, "native", "[subagents.straightforward]", nil, false}, {"kimi", "available-model", nil, native, "native", "Kimi", nil, false}, {"kimi", "available-model", &mjolnir, native, "native", "Kimi", nil, false}, {"antigravity", "", nil, none, "none", "ask_oracle", nil, false},
+		{"codex", "available-model", nil, mjolnir, "", "", &mjolnir, false}, {"codex", "unavailable-model", nil, mjolnir, "", "", &mjolnir, false}, {"codex", "available-model", &none, none, "", "", &none, false}, {"codex-second", "available-model", nil, none, "", "", &none, false}, {"codex-proxy", "available-model", nil, mjolnir, "", "", &mjolnir, false}, {"codex", "available-model", &native, native, "", "", &native, false}, {"codex-second", "available-model", nil, native, "", "", &native, false},
 	}
 	for _, c := range cases {
 		config.Subagents.Straightforward = []core.SubagentChoice{}
+		config.Subagents.Oracle = []core.SubagentChoice{{Model: "available-model"}}
+		if c.neverSetUp {
+			config.Subagents.Oracle = nil
+		}
 		if c.model != "" {
 			config.Subagents.Straightforward = append(config.Subagents.Straightforward, core.SubagentChoice{Model: c.model})
 		}
@@ -224,7 +232,7 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 		control := NewLifecycleControl()
 		launch := request(c.profile, c.supplied, true)
-		explicitOracle := c.fallback == "" && !c.effective.UsesMjolnir()
+		explicitOracle := c.fallback == "" && !c.effective.UsesMjolnir() && !c.neverSetUp
 		if explicitOracle {
 			launch.OracleChoice = &core.SubagentChoice{Model: "available-model"}
 		}
