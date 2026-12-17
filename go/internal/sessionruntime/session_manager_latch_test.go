@@ -20,18 +20,14 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // smLatchTarget is a relay target served by the latch stand-in relay of this
-// test binary, under the given worker launch script prefix.
-func smLatchTarget(t *testing.T, root string, prefix string, maxProtocol *uint32) sessiontypes.RelaySessionTarget {
+// test binary.
+func smLatchTarget(t *testing.T, root string, maxProtocol *uint32) sessiontypes.RelaySessionTarget {
 	t.Helper()
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := prefix + "\"$0\" -test.run '^TestLatchRelayChildServesStdio$' -test.v | grep --line-buffered '^{'"
-	spec := core.NewCommandSpec("sh", []string{"-c", script, executable})
+	spec := worker.StandInRelayCommand("TestLatchRelayChildServesStdio")
 	spec.Env[core.LatchRelayRoot] = root
 	if maxProtocol != nil {
 		spec.Env[core.LatchRelayMaxProtocol] = strconv.FormatUint(uint64(*maxProtocol), 10)
@@ -69,14 +65,18 @@ func TestIdleSuspendPreservesActiveReviewer(t *testing.T) {
 	defer writer.Shutdown()
 	smRegisterLatchSession(t)
 	root := t.TempDir()
-	prefix := `if [ -e "$MJ_TEST_LATCH_RELAY_ROOT/block" ]; then touch "$MJ_TEST_LATCH_RELAY_ROOT/reviewer-started"; while [ ! -e "$MJ_TEST_LATCH_RELAY_ROOT/release" ]; do sleep 0.01; done; fi; `
-	actor := smStartActor(t, smLatchTarget(t, root, prefix, nil))
+	// Once the test writes block, the next connection, the reviewer's, holds
+	// as it starts until the test releases it.
+	block := filepath.Join(root, "block")
+	target := smLatchTarget(t, root, nil)
+	target.Spec.Env[core.StandInRelayStartHold] = block
+	actor := smStartActor(t, target)
 	ctx := context.Background()
 	handle := &ManagedSessionHandle{SessionID: core.LatchRelaySession, Commands: actor.commands, Releases: actor.releases, View: actor.view}
 	if err := handle.SyncNow(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "block"), []byte("block"), 0o644); err != nil {
+	if err := os.WriteFile(block, []byte("block"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	type reviewed struct {
@@ -90,7 +90,7 @@ func TestIdleSuspendPreservesActiveReviewer(t *testing.T) {
 		reviewer <- reviewed{outcome: outcome, err: err}
 	}()
 	smEventually(t, 10*time.Second, "the reviewer started", func() bool {
-		_, err := os.Stat(filepath.Join(root, "reviewer-started"))
+		_, err := os.Stat(block + ".reached")
 		return err == nil
 	})
 	admission := smEnterSuspend(t)
@@ -103,7 +103,7 @@ func TestIdleSuspendPreservesActiveReviewer(t *testing.T) {
 		t.Fatal("suspend must not cancel the reviewer")
 	default:
 	}
-	if err := os.WriteFile(filepath.Join(root, "release"), []byte("release"), 0o644); err != nil {
+	if err := os.WriteFile(block+".release", []byte("release"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -133,7 +133,7 @@ func TestIdleSuspendOldWorkerRefusesAndKeepsConnectionUsable(t *testing.T) {
 	smRegisterLatchSession(t)
 	root := t.TempDir()
 	old := core.RelayAtomicSuspendProtocol - 1
-	actor := smStartActor(t, smLatchTarget(t, root, "", &old))
+	actor := smStartActor(t, smLatchTarget(t, root, &old))
 	ctx := context.Background()
 	handle := &ManagedSessionHandle{SessionID: core.LatchRelaySession, Commands: actor.commands, Releases: actor.releases, View: actor.view}
 	admission := smEnterSuspend(t)
@@ -165,7 +165,7 @@ func TestIdleSuspendRefusesBufferedTurnBeforeBarrierReady(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "idle-suspend-buffered-turn"), []byte("race"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	actor := smStartActor(t, smLatchTarget(t, root, "", &current))
+	actor := smStartActor(t, smLatchTarget(t, root, &current))
 	ctx := context.Background()
 	handle := &ManagedSessionHandle{SessionID: core.LatchRelaySession, Commands: actor.commands, Releases: actor.releases, View: actor.view}
 	admission := smEnterSuspend(t)
@@ -232,7 +232,7 @@ func TestFinalLiveSyncOldWorkerFailsWaiter(t *testing.T) {
 	smRegisterLatchSession(t)
 	root := t.TempDir()
 	old := core.RelayLiveSyncProtocol - 1
-	actor := smStartActor(t, smLatchTarget(t, root, "", &old))
+	actor := smStartActor(t, smLatchTarget(t, root, &old))
 	smWaitConnected(t, actor)
 	response := smFinalSync(t, actor.commands)
 	answer := smMustRecv(t, response, 10*time.Second, "the final waiter must finish")
@@ -254,7 +254,7 @@ func TestFinalLiveSyncManagedWorker105FailsWaiter(t *testing.T) {
 	smRegisterLatchSession(t)
 	root := t.TempDir()
 	old := core.RelayManagedWorktreeSyncProtocol - 1
-	target := smLatchTarget(t, root, "", &old)
+	target := smLatchTarget(t, root, &old)
 	commandsTx, commandsRx := async.NewMpsc[ActorCommand](4)
 	releases := async.NewUnbounded[ReturnedConnection]()
 	retirementTx, retirementRx := async.NewWatch(false)

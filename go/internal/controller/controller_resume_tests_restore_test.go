@@ -220,7 +220,7 @@ proxy)
     %s=fresh-native
     %s=1
     export %s %s %s
-    %s -test.run %s -test.v | grep --line-buffered '^{'
+    %s -test.run %s
     ;;
 restore-checkpoint)
     # The spec arrives on standard input (`+"`--spec -`"+`), never as an uploaded file.
