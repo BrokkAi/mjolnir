@@ -245,8 +245,8 @@ function InstallMjolnir({ onConnections, outdated }: { onConnections: () => void
         <p className="text-muted">
           {withElements(
             outdated
-              ? t('Mjolnir on this computer is older than this app, so the app cannot sign in to it. Updating downloads the latest release from GitHub and replaces the %s command in your user account. It does not need administrator rights. Your sessions keep running.')
-              : t('This app is a window onto Mjolnir, which runs your agent sessions. Mjolnir is not installed on this computer yet. Installing downloads the latest release from GitHub and places the %s command in your user account. It does not need administrator rights.'),
+              ? t('Mjolnir on this computer is older than this app, so the app cannot sign in to it. Updating downloads the release that matches this app from GitHub and replaces the %s command in your user account. It does not need administrator rights. Your sessions keep running.')
+              : t('This app is a window onto Mjolnir, which runs your agent sessions. Mjolnir is not installed on this computer yet. Installing downloads the release that matches this app from GitHub and places the %s command in your user account. It does not need administrator rights.'),
             <code className="rounded bg-raised px-1">mj</code>, // l10n-ignore: the command a person types
           )}
         </p>
@@ -328,6 +328,10 @@ function Starting({ connection, onConnections }: { connection: ConnectionState |
     title = t('Loading your sessions…');
   } else if (progress?.step === 'signing-in') {
     title = t('Signing in…');
+  } else if (progress?.step === 'updating') {
+    title = t('Updating Mjolnir on this computer to match this app…');
+    detail = progress.detail;
+    if (elapsed >= SLOW_START_SECONDS) hint = t('Your sessions keep running.');
   } else if (progress?.step === 'daemon') {
     title = t('Starting Mjolnir…');
     // What `mj` last reported, such as an upgrade it is waiting for.

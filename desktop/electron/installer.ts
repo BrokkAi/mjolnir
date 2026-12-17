@@ -18,6 +18,11 @@ export interface InstallerCommand {
   args: string[];
 }
 
+/** The environment that has the installer install `release`, a version such as `3.11.0`, or the latest for null. A release the person chose stands. */
+export function installerEnvironment(env: NodeJS.ProcessEnv, release: string | null): NodeJS.ProcessEnv {
+  return release === null || env.MJOLNIR_VERSION ? env : { ...env, MJOLNIR_VERSION: `v${release}` };
+}
+
 /** The installer for a platform: the script to fetch and the shell that reads it from standard input. */
 export function installerFor(platform: NodeJS.Platform): InstallerCommand {
   if (platform === 'win32') {

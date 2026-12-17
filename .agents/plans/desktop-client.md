@@ -24,6 +24,7 @@ After this work a person installs "Mjolnir Desktop", opens it, and sees every se
 - [x] (2026-12-09) `mj app` in both implementations (`mj-cli/src/app_command.rs`, `go/internal/cli/app_command.go`): opens the installed app with `MJ_BIN` set to itself, or downloads the installer, verifies its SHA-512 against the release's update manifest, and opens it. Verified on Linux for both builds against a local copy of a release.
 - [x] (2026-12-10) Session actions from the sidebar: one menu (`desktop/src/app/SessionMenu.tsx`) opened by the … handle on a row, a right-click on a row, the … in a conversation's header and the `.` key, as the terminal dashboard's row menu is. It acts on the row's session without opening it and adds Dismiss notification and Ignore notifications. Driven in Chrome against the web viewer's mock daemon (`tests/e2e/web/dist-server.js`); no checked-in renderer test exists yet.
 - [x] (2026-12-12) Updates while the app stays open: the app checks for its own release at launch and hourly, and offers "Restart to update" in the title bar; on the same schedule it runs the new `mj update --json` (`go/internal/cli/update_command.go`, `desktop/electron/updates.ts`) and finds the daemon again, which replaces it. Unit tests on both sides share `desktop/test/fixtures/mj-update-reports.jsonl`. Not exercised against a real release: no release carries `mj update` yet.
+- [x] (2026-12-17) `mj` and the daemon move with the app: the hourly `mj update` is replaced by `mj update --to <the app's version>`, run once as the app first connects and shown on the connecting screen (`desktop/electron/updates.ts`, `beforeDaemon` in `connections.ts`).
 - [ ] Not verified here: the macOS and Windows installers (no such machine in this session; the workflow builds them on a release), and Apple signing (needs the secrets named in `RELEASING.md`).
 - [ ] Later: one API contract with generated types (Milestone 1 below), several daemons merged in one inbox, a terminal and commit/pull-request actions that need new routes in both daemons (Milestone 7 below).
 
@@ -129,6 +130,10 @@ After this work a person installs "Mjolnir Desktop", opens it, and sees every se
 - Decision: The update of `mj` runs after the first connection, not before it, and a failure is a toast said once per distinct message.
   Rationale: The window must not wait on a network check to show sessions. The daemon is replaced by the handoff the app already follows without a reload. A check that fails the same way every hour would otherwise repeat itself.
   Date/Author: 2026-12-12 / Claude.
+
+- Decision: `mj` and the daemon on this computer move with the app and only with it. The app brings an older `mj` to the app's own release (`mj update --to <version>`, new) once per run, before it first asks for the daemon, and shows it as a step of connecting. The hourly `mj update` is gone, and the installer the app runs is pinned to the app's release. An `mj` newer than the app is never replaced. This supersedes the three decisions of 2026-12-12 where they say `mj` follows the latest release, is updated on the app's hourly schedule, or is updated after the first connection.
+  Rationale: The user found a daemon that replaces itself in the background, on a timer and to a release the app is not from, a horrible experience. The person chooses when things change by updating the app. Doing it only inside the first connection leaves no path that can replace the daemon under an open window, and the wait for a download is spent on a screen that says what it is waiting for.
+  Date/Author: 2026-12-17 / user.
 
 ## Outcomes & Retrospective
 

@@ -1,11 +1,13 @@
-// `mj update`: install the latest release of this install's channel.
+// `mj update`: install the latest release of this install's channel, or the
+// release `--to` names.
 //
 // The startup update check asks before it changes anything, and needs a
 // terminal to ask on. This command is the same update for a caller without
-// one: the desktop app runs `mj update --json` so the `mj` it drives stays
-// current for a person who never opens a terminal, and a script can do the
-// same. It replaces files only. The running daemon is replaced by the next
-// `mj` command that connects to it, as after any other update.
+// one, such as a script. The desktop app runs `mj update --to <its own
+// version> --json` when it starts, so the `mj` it drives is the release the
+// person chose by updating the app. It replaces files only. The running
+// daemon is replaced by the next `mj` command that connects to it, as after
+// any other update.
 
 package cli
 
@@ -23,13 +25,17 @@ import (
 
 // updateArgs are the arguments of `mj update`.
 type updateArgs struct {
+	// to is the release to install instead of the latest.
+	to *string
 	// json prints one JSON object that says what happened, for a program.
 	json bool
 }
 
 // bind declares the command on cmd.
 func (args *updateArgs) bind(cmd *cobra.Command, run func() error) {
-	clapOf(cmd).flag(&args.json, "json", "Print one JSON object that says what happened, for a program")
+	meta := clapOf(cmd)
+	meta.option("to", "Install this release instead of the latest. An mj that is already that release or a later one is left as it is", storeOptional(&args.to), withValueName("VERSION"))
+	meta.flag(&args.json, "json", "Print one JSON object that says what happened, for a program")
 	leaf(cmd, run)
 }
 
@@ -84,7 +90,7 @@ func runUpdate(ctx context.Context, args updateArgs) error {
 		speakEnglish()
 		// Standard output carries the report alone; what the download or the
 		// package manager prints goes to standard error.
-		outcome, err := controller.UpdateNow(ctx, os.Stderr)
+		outcome, err := controller.UpdateNow(ctx, args.to, os.Stderr)
 		if err != nil {
 			return err
 		}
@@ -95,7 +101,7 @@ func runUpdate(ctx context.Context, args updateArgs) error {
 		fmt.Println(string(body))
 		return nil
 	}
-	outcome, err := controller.UpdateNow(ctx, os.Stdout)
+	outcome, err := controller.UpdateNow(ctx, args.to, os.Stdout)
 	if err != nil {
 		return err
 	}

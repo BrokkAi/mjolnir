@@ -3,39 +3,48 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Connections, type Persisted } from '../electron/connections.ts';
+import { Connections, type ConnectionProgress, type Persisted } from '../electron/connections.ts';
 import { parseUpdate } from '../electron/daemon.ts';
-import { MjUpdater, type Notice } from '../electron/updates.ts';
+import { MjSync, type Notice } from '../electron/updates.ts';
 import { fakeMj, startFakeDaemon } from './fake-daemon.ts';
 
-async function setup(options: { installersOwn?: boolean } = {}) {
+const ENDPOINT = 'daemon endpoint --json';
+const UPDATE = 'update --to 3.5.0 --json';
+
+/** An app of release 3.5.0 that has not connected yet, and the `mj` it finds. */
+async function setup(options: { release?: string | null; installersOwn?: boolean; update?: string; install?: () => Promise<string | null> } = {}) {
   const daemon = await startFakeDaemon('111111');
   const mj = await fakeMj();
   await mj.point(daemon);
+  if (options.update) await mj.answerUpdate(options.update);
   const saved: Persisted = { activeId: null, remotes: [] };
-  const connections = new Connections({
+  const notices: Notice[] = [];
+  let installed = 0;
+  const sync = new MjSync({
+    release: options.release === undefined ? '3.5.0' : options.release,
+    env: { ...process.env, MJ_BIN: undefined },
+    installerDirectory: options.installersOwn ? dirname(mj.command.path) : null,
+    install: async onLine => {
+      installed += 1;
+      onLine('installing for linux/x86_64');
+      return (await options.install?.()) ?? null;
+    },
+    notify: notice => notices.push(notice),
+  });
+  const steps: Pick<ConnectionProgress, 'step' | 'detail'>[] = [];
+  const connections: Connections = new Connections({
     fetch: (url, init) => fetch(url, init),
     findLocal: async () => mj.command,
+    beforeDaemon: (command, onProgress) => sync.run(command, onProgress),
     env: process.env,
     load: async () => saved,
     save: async () => undefined,
-  });
-  await connections.start();
-  const notices: Notice[] = [];
-  const installs: (() => Promise<string | null>)[] = [];
-  let installed = 0;
-  const updater = new MjUpdater({
-    findLocal: async () => mj.command,
-    env: { ...process.env, MJ_BIN: undefined },
-    installerDirectory: options.installersOwn ? dirname(mj.command.path) : null,
-    install: async () => {
-      installed += 1;
-      return (await installs.shift()?.()) ?? null;
+    onChange: () => {
+      const progress = connections.state().progress;
+      if (progress) steps.push({ step: progress.step, detail: progress.detail });
     },
-    reconnect: () => connections.refreshLocal(),
-    notify: notice => notices.push(notice),
   });
-  return { daemon, mj, connections, updater, notices, installs, installed: () => installed };
+  return { daemon, mj, connections, steps, notices, installed: () => installed };
 }
 
 // `mj update --json` prints one of these lines. The Go test
@@ -53,56 +62,68 @@ test('every report `mj update --json` prints is one the app reads', async () => 
   assert.throws(() => parseUpdate('{"outcome":"updated","current":"3.4.0"}'), /cannot read/);
 });
 
-test('an `mj` that updated itself has its daemon found again once, and a current one changes nothing', async () => {
-  const { daemon, mj, updater, notices } = await setup();
+// Hard-won: 9646cc72ec: the app installed the latest `mj` every hour and replaced the running daemon under an open window.
+test('`mj` is brought to the release of the app before the daemon is asked for, and never again while the app runs', async () => {
+  const { daemon, mj, connections, steps, notices } = await setup({ update: '{"outcome":"updated","current":"3.4.0","latest":"3.5.0"}' });
   try {
-    const before = await mj.runs();
-    await mj.answerUpdate('{"outcome":"updated","current":"3.4.0","latest":"3.5.0"}');
-    // Two checks asked for at once are one check.
-    await Promise.all([updater.check(), updater.check()]);
-    assert.equal((await mj.runs()) - before, 1);
-    assert.equal(daemon.signIns, 2);
+    await connections.start();
+    assert.deepEqual(await mj.calls(), [UPDATE, ENDPOINT]);
+    assert.equal(connections.state().error, null);
     assert.deepEqual(notices, [{ kind: 'info', text: 'Mjolnir was updated to 3.5.0.' }]);
+    // The window shows what `mj` says it does, without the package manager's own output.
+    assert.deepEqual(steps, [
+      { step: 'finding', detail: null },
+      { step: 'updating', detail: 'running the package manager' },
+      { step: 'daemon', detail: null },
+      { step: 'signing-in', detail: null },
+    ]);
 
-    await mj.answerUpdate('{"outcome":"up_to_date","current":"3.5.0"}');
-    await updater.check();
-    assert.equal((await mj.runs()) - before, 1);
+    // The daemon is found again each time it restarts or refuses a session.
+    await connections.refreshLocal();
+    await connections.refreshLocal();
+    assert.deepEqual(await mj.calls(), [UPDATE, ENDPOINT, ENDPOINT, ENDPOINT]);
     assert.equal(notices.length, 1);
   } finally {
     await daemon.close();
   }
 });
 
-test('a check that fails the same way every hour is reported once, and again after it has worked', async () => {
-  const { daemon, mj, updater, notices } = await setup();
+test('an app that no release made, or whose update checks are off, leaves `mj` as it is', async () => {
+  const { daemon, mj, connections, notices } = await setup({ release: null, update: '{"outcome":"updated","current":"3.4.0","latest":"3.5.0"}' });
   try {
-    await mj.answerUpdate('not a report');
-    await updater.check();
-    await updater.check();
+    await connections.start();
+    assert.deepEqual(await mj.calls(), [ENDPOINT]);
+    assert.deepEqual(notices, []);
+  } finally {
+    await daemon.close();
+  }
+});
+
+test('an `mj` that could not be updated still connects, and the person is told why once', async () => {
+  const { daemon, mj, connections, notices } = await setup({ update: 'not a report' });
+  try {
+    await connections.start();
+    await connections.refreshLocal();
+    assert.equal(connections.state().error, null);
+    assert.equal(daemon.signIns, 2);
+    assert.deepEqual(await mj.calls(), [UPDATE, ENDPOINT, ENDPOINT]);
     assert.equal(notices.length, 1);
     assert.equal(notices[0]?.kind, 'error');
-    assert.match(notices[0]?.text ?? '', /^Could not update Mjolnir: .*cannot read/s);
-    await mj.answerUpdate('{"outcome":"up_to_date","current":"3.4.0"}');
-    await updater.check();
-    await mj.answerUpdate('not a report');
-    await updater.check();
-    assert.equal(notices.length, 2);
+    assert.match(notices[0]?.text ?? '', /^Could not update Mjolnir to 3\.5\.0.*cannot read/s);
   } finally {
     await daemon.close();
   }
 });
 
-// An `mj` from before `mj update` exits with status 2. Outside the release
-// installer's directory (npm, Homebrew, the `mj` that opened the app), running
-// the installer would leave a second copy beside the one in use.
-test('an `mj` that cannot update itself and is not the installer\'s is left alone, and the person told once', async () => {
-  const { daemon, mj, updater, notices, installed } = await setup();
+// An `mj` from before `mj update --to` exits with status 2. Outside the
+// release installer's directory (npm, Homebrew, the `mj` that opened the app),
+// running the installer would leave a second copy beside the one in use.
+test('an `mj` that cannot update itself and is not the installer\'s is left alone, and the person told', async () => {
+  const { daemon, connections, notices, installed } = await setup();
   try {
-    const before = await mj.runs();
-    await updater.check();
-    await updater.check();
+    await connections.start();
     assert.equal(installed(), 0);
-    assert.equal(await mj.runs(), before);
+    assert.equal(connections.state().error, null);
     assert.equal(notices.length, 1);
     assert.match(notices[0]?.text ?? '', /too old to update itself/);
   } finally {
@@ -110,34 +131,26 @@ test('an `mj` that cannot update itself and is not the installer\'s is left alon
   }
 });
 
-test('the installer replaces its own `mj` that cannot update itself, once, and its failure is reported', async () => {
-  const { daemon, mj, updater, notices, installs, installed } = await setup({ installersOwn: true });
+test('the installer replaces its own `mj` that cannot update itself, and its failure is reported without losing the connection', async () => {
+  const { daemon, connections, steps, notices, installed } = await setup({ installersOwn: true });
   try {
-    const before = await mj.runs();
-    // The release the installer found is no newer: `mj` still cannot update itself.
-    installs.push(async () => null);
-    await updater.check();
+    await connections.start();
     assert.equal(installed(), 1);
-    assert.equal((await mj.runs()) - before, 1);
-    assert.deepEqual(notices, [{ kind: 'info', text: 'Mjolnir was updated to the latest release.' }]);
-    // The next check does not run the installer again for the same release.
-    await updater.check();
-    await updater.check();
+    assert.deepEqual(steps.filter(step => step.step === 'updating'), [{ step: 'updating', detail: 'installing for linux/x86_64' }]);
+    assert.deepEqual(notices, [{ kind: 'info', text: 'Mjolnir was updated to 3.5.0.' }]);
+    await connections.refreshLocal();
     assert.equal(installed(), 1);
-    assert.equal(notices.length, 2);
-    assert.match(notices[1]?.text ?? '', /too old to update itself/);
   } finally {
     await daemon.close();
   }
 
-  const failing = await setup({ installersOwn: true });
+  const failing = await setup({ installersOwn: true, install: async () => 'The Mjolnir installer failed (exit 3).' });
   try {
-    failing.installs.push(async () => 'The Mjolnir installer failed (exit 3).');
-    const before = await failing.mj.runs();
-    await failing.updater.check();
-    assert.deepEqual(failing.notices, [{ kind: 'error', text: 'Could not update Mjolnir: The Mjolnir installer failed (exit 3).' }]);
-    // Nothing was replaced, so the daemon is not looked for again.
-    assert.equal(await failing.mj.runs(), before);
+    await failing.connections.start();
+    assert.equal(failing.connections.state().error, null);
+    assert.equal(failing.notices.length, 1);
+    assert.equal(failing.notices[0]?.kind, 'error');
+    assert.match(failing.notices[0]?.text ?? '', /The Mjolnir installer failed \(exit 3\)\.$/);
   } finally {
     await failing.daemon.close();
   }
