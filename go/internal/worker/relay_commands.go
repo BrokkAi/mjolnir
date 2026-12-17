@@ -705,9 +705,21 @@ func (r *DurableRelay) deliverAgentMailboxEvent(source, key, text string, wake b
 		return err
 	}
 	if refusal != nil {
-		return fmt.Errorf("queue agent message %s: %s", key, relayProtocolErrorDebug(refusal))
+		return &mailboxEventRefusal{key: key, refusal: refusal}
 	}
 	return nil
+}
+
+// mailboxEventRefusal is a mailbox event the relay refused, with the
+// refusal, so a caller that retries can tell a refusal of the request from
+// one of the relay's present state.
+type mailboxEventRefusal struct {
+	key     string
+	refusal *core.RelayProtocolError
+}
+
+func (e *mailboxEventRefusal) Error() string {
+	return fmt.Sprintf("queue agent message %s: %s", e.key, relayProtocolErrorDebug(e.refusal))
 }
 
 // submitCommand accepts a command. The protocol error is the command's

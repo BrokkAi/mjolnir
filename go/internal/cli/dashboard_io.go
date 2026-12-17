@@ -1765,7 +1765,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.ApplyRemovedBundle(c.controller.Config, update.bundleID)
 	case dashboardIoUpdateImportedSessionApplied:
 		if update.err != nil {
-			slog.Error("Saving imported session failed", "error", update.err.Error())
+			slog.Info("Saving imported session failed", "error", update.err.Error())
 			c.dashboard.ShowImportFailure(update.err.Error())
 			return
 		}

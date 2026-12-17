@@ -3511,20 +3511,23 @@ func (r *DurableRelay) unregisterMonitor(taskID string) {
 	delete(r.activeMonitors, taskID)
 }
 
-// deliverMonitorOutputWake wakes the agent with a monitor's output.
+// deliverMonitorOutputWake wakes the agent with a monitor's output. A wake
+// the relay did not take is a retry with the reason, which the caller sorts
+// and reports.
 func (r *DurableRelay) deliverMonitorOutputWake(taskID, key, text string) (MonitorFinishOutcome, error) {
 	if monitor, found := r.activeMonitors[taskID]; !found || monitor.cancelled {
 		return MonitorFinishOutcomeCancelled, nil
 	}
 	if err := r.DeliverAgentWake(core.UtilMCPServer, key, text); err != nil {
-		slog.Error("utility wake delivery failed", "error", err)
-		return MonitorFinishOutcomeRetry, nil
+		return MonitorFinishOutcomeRetry, err
 	}
 	return MonitorFinishOutcomeDelivered, nil
 }
 
 // finishMonitorWithWake wakes the agent with a monitor's completion and
-// forgets the monitor once the wake is accepted.
+// forgets the monitor once the wake is accepted. It retries as
+// deliverMonitorOutputWake does, and also, without an error, behind a
+// checkpoint barrier.
 func (r *DurableRelay) finishMonitorWithWake(taskID, text string) (MonitorFinishOutcome, error) {
 	monitor, found := r.activeMonitors[taskID]
 	if !found {
@@ -3538,8 +3541,7 @@ func (r *DurableRelay) finishMonitorWithWake(taskID, text string) (MonitorFinish
 		return MonitorFinishOutcomeRetry, nil
 	}
 	if err := r.DeliverAgentWake(core.UtilMCPServer, "monitor-finish-"+taskID, text); err != nil {
-		slog.Warn("monitor completion wake not accepted", "error", err)
-		return MonitorFinishOutcomeRetry, nil
+		return MonitorFinishOutcomeRetry, err
 	}
 	delete(r.activeMonitors, taskID)
 	return MonitorFinishOutcomeDelivered, nil
