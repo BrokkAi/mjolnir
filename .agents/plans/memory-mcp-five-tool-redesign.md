@@ -65,6 +65,8 @@ You can observe the result end-to-end against an isolated daemon (`env -u MJ_CON
 
 ## Decision Log
 
+- The user chose one rule for fresh and previously masked command previews. A literal `[redacted:…]` marker also shortens the preview. Keep normal masking for file and search targets. Separate field selection from decoding so the GitHub scanner can use the title for null or non-command metadata, while an explicit malformed argument array still suppresses title inference.
+
 - The user chose to separate command decoding from retention. Decode the complete invocation for GitHub tracking and credential detection. Only then select a shell script or omit separate DSH arguments for display. File and search targets keep ordinary redaction so the surrounding text survives. No additional arguments are stored.
 
 - The user selected minimal previews on a credential match. Check the original joined argv before quoting or changing any entry so the existing redactor can see a header and value together. Drop every argument on a match and keep only a safe executable basename with a single marker. If the name cannot be established safely, keep the marker alone. The same preview builder serves live and compacted history. Test split authorization headers, sensitive executable names, long inputs and ordinary quoted argv through both paths.
@@ -129,6 +131,9 @@ You can observe the result end-to-end against an isolated daemon (`env -u MJ_CON
 
 
 ## Outcomes & Retrospective
+
+An OpenCode SQLite fixture reproduced the extra arguments retained after import. The same call now yields `curl [redacted:credential]` whether it reaches the writer as a raw command or with an existing marker. Title fallback tests now detect the same GitHub review for absent, null, numeric and boolean metadata.
+
 Milestone 1 uses only the adapter keys listed below. The Antigravity capture now yields both cargo commands and the source path. Existing compacted or unchanged cached rows are not rewritten.
 
 Milestone 2. On 1,000 sessions and 50,000 actions, BenchmarkHistoryV4Queries measured 6.18 ms for sessions, 109 ms for a sparse tool name, 259 ms for tool samples, 196 ms for high-cardinality errors and 69.2 ms for a long filtered read on Linux amd64. After restoring timestamp index ordering, EXPLAIN showed idx_history_sessions_sort for sessions and idx_history_actions_started for both initial and continuation newest action pages with no temporary sort. The latest run measured 6.58 ms for sessions, 205 ms for the sparse tool, 281 ms for tool samples, 191 ms for errors and 79 ms for the filtered read. Sparse case-insensitive tool searches can scan much of the time index. Upstream now uses schema revision 213. The history changes introduce no migrations. The cross-protocol fixture reads the same assistant slice at index 3 on protocols 124 and 125 and at index 1 on protocol 126.

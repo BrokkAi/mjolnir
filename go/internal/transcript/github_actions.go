@@ -309,15 +309,19 @@ func githubJSONString(value any, ok bool) (string, bool) {
 }
 
 func githubInputCommands(call *acp.ToolCall) [][]string {
-	source, found := decodeCommand(commandObject(call.RawInput), "command", "cmd", "CommandLine")
+	field, found := lookupCommand(commandObject(call.RawInput), "command", "cmd", "CommandLine")
 	if !found {
-		source, found = decodeCommand(commandObject(call.RawOutput), "command")
+		field, _ = lookupCommand(commandObject(call.RawOutput), "command")
 	}
-	if !found {
-		source = toolSummarySourceShell{script: call.Title}
+	// Only strings and arrays supersede a title. An invalid explicit argv
+	// still suppresses the title, just as an empty command string does.
+	switch field.value.(type) {
+	case string, []any:
+	default:
+		field = commandField{value: call.Title}
 	}
 	var commands [][]string
-	switch source := source.(type) {
+	switch source := field.decode().(type) {
 	case toolSummarySourceArgv:
 		return [][]string{source.words}
 	case toolSummarySourceShell:

@@ -210,9 +210,15 @@ func TestProjectedEmptyOutputKeepsNumericCommentTargets(t *testing.T) {
 		githubExpectActions(t, command, ExtractGithubToolActions(&call, nil, nil),
 			githubAction(GithubActionKindComment, "acme", "backend", 77, nil))
 	}
-	call := githubActionsCall("title-only", "gh pr review 77 -R acme/backend", acp.ToolCallStatusCompleted, nil, nil)
-	githubExpectActions(t, "title only", ExtractGithubToolActions(call, nil, nil),
-		githubAction(GithubActionKindComment, "acme", "backend", 77, nil))
+	for _, input := range []any{nil, map[string]any{"command": nil}, map[string]any{"cmd": 42}, map[string]any{"CommandLine": false}} {
+		call := githubActionsCall("title-only", "gh pr review 77 -R acme/backend", acp.ToolCallStatusCompleted, input, nil)
+		githubExpectActions(t, "title only", ExtractGithubToolActions(call, nil, nil),
+			githubAction(GithubActionKindComment, "acme", "backend", 77, nil))
+	}
+	for _, value := range []any{"", []any{}, []any{"gh", 42}} {
+		call := githubActionsCall("invalid-command", "gh pr review 77 -R acme/backend", acp.ToolCallStatusCompleted, map[string]any{"command": value}, nil)
+		githubExpectActions(t, "invalid explicit command", ExtractGithubToolActions(call, nil, nil))
+	}
 }
 
 func TestGithubActionUsesSeparateArguments(t *testing.T) {

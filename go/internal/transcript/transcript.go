@@ -694,51 +694,62 @@ func commandObject(raw json.RawMessage) jsonvalue.Object {
 	return object
 }
 
-// The boolean distinguishes a missing field from an invalid invocation.
-func decodeCommand(object jsonvalue.Object, keys ...string) (toolSummarySource, bool) {
+// Keep field selection separate from decoding. A missing field, JSON null
+// and a malformed argv have different fallback rules for GitHub tracking.
+type commandField struct {
+	value any
+	args  []any
+}
+
+func lookupCommand(object jsonvalue.Object, keys ...string) (commandField, bool) {
 	for _, key := range keys {
-		command, found := object.Get(key)
-		if !found {
-			continue
-		}
-		var argv toolSummarySourceArgv
-		var args []any
-		switch value := command.(type) {
-		case string:
-			if strings.TrimSpace(value) == "" {
-				return nil, true
+		if value, found := object.Get(key); found {
+			field := commandField{value: value}
+			if key != "CommandLine" {
+				args, _ := object.Get("args")
+				field.args, _ = args.([]any)
 			}
-			separate, _ := object.Get("args")
-			if words, ok := separate.([]any); ok && key != "CommandLine" {
-				argv.separateArgs = true
-				argv.words = append(argv.words, value)
-				args = words
-			} else {
-				return toolSummarySourceShell{script: value}, true
-			}
-		case []any:
-			args = value
-		default:
-			return nil, true
+			return field, true
 		}
-		for _, arg := range args {
-			text, ok := arg.(string)
-			if !ok {
-				return nil, true
-			}
-			argv.words = append(argv.words, text)
-		}
-		if len(argv.words) == 0 || argv.words[0] == "" {
-			return nil, true
-		}
-		return argv, true
 	}
-	return nil, false
+	return commandField{}, false
+}
+
+func (field commandField) decode() toolSummarySource {
+	var argv toolSummarySourceArgv
+	var args []any
+	switch value := field.value.(type) {
+	case string:
+		if strings.TrimSpace(value) == "" {
+			return nil
+		}
+		if field.args == nil {
+			return toolSummarySourceShell{script: value}
+		}
+		argv.separateArgs = true
+		argv.words = append(argv.words, value)
+		args = field.args
+	case []any:
+		args = value
+	default:
+		return nil
+	}
+	for _, arg := range args {
+		text, ok := arg.(string)
+		if !ok {
+			return nil
+		}
+		argv.words = append(argv.words, text)
+	}
+	if len(argv.words) == 0 || argv.words[0] == "" {
+		return nil
+	}
+	return argv
 }
 
 func commandSource(raw json.RawMessage) toolSummarySource {
-	source, _ := decodeCommand(commandObject(raw), "command", "cmd")
-	return source
+	field, _ := lookupCommand(commandObject(raw), "command", "cmd")
+	return field.decode()
 }
 
 // DSH's separate arguments are never presentation data. Other argv calls
@@ -781,12 +792,20 @@ func sensitiveCommandPreview(name string) string {
 	return preview
 }
 
+// Native adapters may have already replaced a secret. Treat literal
+// markers the same way, before quoting argv or discarding any arguments.
+func redactCommand(text string) (string, bool) {
+	masked := core.RedactHistorySecrets(text)
+	_, tail, _ := strings.Cut(masked, "[redacted:")
+	return masked, masked != text || strings.Contains(tail, "]")
+}
+
 // Check the original joined text before changing any argument. A header
 // and its value may be separate entries, and quoting can hide the match.
 func (source toolSummarySourceArgv) sensitivePreview() string {
 	argv := source.words
 	flat := strings.Join(argv, " ")
-	if masked := core.RedactHistorySecrets(flat); masked != flat {
+	if masked, sensitive := redactCommand(flat); sensitive {
 		if !strings.HasPrefix(masked, argv[0]+" ") {
 			return credentialMarker
 		}
@@ -823,7 +842,7 @@ func commandPreview(source toolSummarySource) string {
 		}
 		preview = strings.Join(words, " ")
 	}
-	if masked := core.RedactHistorySecrets(preview); masked != preview {
+	if masked, sensitive := redactCommand(preview); sensitive {
 		var name string
 		if len(preview) <= toolSummarySourceBytes {
 			var parser CommandParser
@@ -845,14 +864,15 @@ func boundedCommandPreview(call *acp.ToolCall, prior *core.ToolCallPresentation)
 		return nil
 	}
 	input := commandObject(call.RawInput)
-	source, _ := decodeCommand(input, "command", "cmd")
+	field, _ := lookupCommand(input, "command", "cmd")
+	source := field.decode()
 	if source == nil {
 		source = commandSource(call.RawOutput)
 	}
 	if source == nil {
-		line, _ := decodeCommand(input, "CommandLine")
-		if script, ok := line.(toolSummarySourceShell); ok {
-			source = script
+		line, _ := input.Get("CommandLine")
+		if script, ok := line.(string); ok && strings.TrimSpace(script) != "" {
+			source = toolSummarySourceShell{script: script}
 		}
 	}
 	var preview string

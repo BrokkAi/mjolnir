@@ -372,6 +372,30 @@ func ocTestShellSummary(session *Session, name string) *ToolSummary {
 	return nil
 }
 
+func TestV2MaskedShellCommandRetainsOnlyExecutableInPreview(t *testing.T) {
+	db := ocTestDatabase(t, ocTestV2(t))
+	conn := ocTestOpen(t, db)
+	data := museJSON(t, map[string]any{
+		"shellID": "shell1", "command": "curl --token example --output report.json", "status": "exited", "exit": 0,
+	})
+	ocTestExec(t, conn, "INSERT INTO session_message VALUES('shell-row',?1,'shell',3,1718630500000,NULL,?2)", ocTestSID, data)
+	session, err := ParseSessionKey(OpenCodeDefault(), ocMakeKey(db, ocTestSID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shell := ocTestShellSummary(session, "shell")
+	if shell == nil {
+		t.Fatal("no shell summary")
+	}
+	body, err := shell.CompactNativeTool(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview := body.Presentation.CommandPreview; preview == nil || *preview != "curl [redacted:credential]" {
+		t.Fatalf("unexpected imported preview %+v", body.Presentation)
+	}
+}
+
 func TestV2ShellCommandsAndPagedOutputSurviveNormalization(t *testing.T) {
 	db := ocTestDatabase(t, ocTestV2(t))
 	conn := ocTestOpen(t, db)
