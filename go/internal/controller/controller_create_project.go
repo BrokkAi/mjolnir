@@ -56,7 +56,8 @@ type projectFolder struct {
 	ssh      *core.SshTarget
 	git      *workerstaging.ProjectGit
 	executor core.CommandExecutor
-	// remotes are the URLs an SSH host's own Git signs in to GitHub with.
+	// remotes are the URLs to clone from on an SSH host, starting with one its
+	// own Git signs in to GitHub with.
 	remotes []string
 	// unanswered says that a command on the SSH host was cut off, so it can
 	// still be writing to staging.
@@ -213,8 +214,15 @@ func (f *projectFolder) prepare() (filled bool, err error) {
 	if f.ssh.Os == core.SshHostOsWindows {
 		// The Windows helper tells a missing folder from an existing one, not
 		// an empty one from a filled one, so any existing folder is refused.
-		refusal, refused := core.RefusalOf(f.git.Validate(f.path))
-		return !refused || refusal.Kind() != core.RefusalKindUnusable, nil
+		err := f.git.Validate(f.path)
+		var plain core.ProjectWithoutGitHeadError
+		if err == nil || errors.As(err, &plain) {
+			return true, nil
+		}
+		if refusal, refused := core.RefusalOf(err); refused && refusal.Kind() == core.RefusalKindUnusable {
+			return false, nil
+		}
+		return false, err
 	}
 	output, err = f.hostScript(prepareFolderScript, "prepare new project folder", f.path)
 	switch {
@@ -232,24 +240,25 @@ func (f *projectFolder) prepare() (filled bool, err error) {
 }
 
 // findRemotes asks the SSH host's own Git whether it can sign in to GitHub for
-// repository (`owner/name`), over HTTPS or with an SSH key, and keeps the URLs
-// that work. A repository that is still to be created answers "not found" to
-// any login GitHub knows; whether that login may read it shows in the clone.
+// repository (`owner/name`), over HTTPS or with an SSH key. It stops at the
+// first URL that works, since a machine can be cut off from the other; that one
+// is tried only if the clone fails. A repository that is still to be created
+// answers "not found" to any login GitHub knows; whether that login may read it
+// shows in the clone.
 func (f *projectFolder) findRemotes(repository string, exists bool) error {
-	for _, remote := range []string{"https://github.com/" + repository + ".git", "git@github.com:" + repository + ".git"} {
+	remotes := []string{"https://github.com/" + repository + ".git", "git@github.com:" + repository + ".git"}
+	for index, remote := range remotes {
 		output, err := f.hostGit([]string{"ls-remote", "--", remote, "HEAD"}, "check GitHub access of the project machine")
 		if err != nil {
 			return core.RefusalPreconditionf("Could not check %s: %s", f.path, err).Wrap(err)
 		}
 		signedIn := strings.Contains(strings.ToLower(core.LossyUTF8(output.Stderr)), "repository not found")
 		if output.Status == 0 || (!exists && signedIn) {
-			f.remotes = append(f.remotes, remote)
+			f.remotes = remotes[index:]
+			return nil
 		}
 	}
-	if len(f.remotes) == 0 {
-		return core.RefusalPreconditionf("Git on the project machine could not sign in to GitHub for %s. Check that machine's network connection, and set up an SSH key or a credential helper for GitHub there, then retry.", repository)
-	}
-	return nil
+	return core.RefusalPreconditionf("Git on the project machine could not sign in to GitHub for %s. Check that machine's network connection, and set up an SSH key or a credential helper for GitHub there, then retry.", repository)
 }
 
 func (f *projectFolder) clone(repository string) error {

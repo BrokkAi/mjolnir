@@ -60,6 +60,7 @@ https://github.com/*) login=https name=${url#https://github.com/} ;;
 git@github.com:*) login=ssh name=${url#git@github.com:} ;;
 *) exec "$REAL_GIT" "$@" ;;
 esac
+echo "$login" >>"$GITHUB_ROOT/tried"
 if ! grep -q "$login" "$GITHUB_ROOT/login"; then
 	echo "fatal: could not read Username for 'https://github.com': terminal prompts disabled" >&2
 	exit 128
@@ -199,6 +200,8 @@ func TestCreateProjectClonesANewRepositoryAndCanGoOnAfterAFailure(t *testing.T) 
 
 	// The first of two requests for a folder keeps it.
 	requireNoError(t, os.WriteFile(login, []byte("https"), 0o644))
+	tried := filepath.Join(github, "tried")
+	requireNoError(t, os.Remove(tried))
 	for _, target := range []string{"here", "there"} {
 		gate := filepath.Join(github, "gate")
 		requireNoError(t, exec.Command("mkfifo", gate).Run())
@@ -217,6 +220,11 @@ func TestCreateProjectClonesANewRepositoryAndCanGoOnAfterAFailure(t *testing.T) 
 		requireNoError(t, <-first)
 		requireNoError(t, os.Remove(gate))
 		requireNoError(t, exec.Command("git", "-C", request.Directory, "rev-parse", "HEAD").Run())
+	}
+
+	// A machine that HTTPS works on is not asked for SSH, which can hang there.
+	if used, err := os.ReadFile(tried); err != nil || strings.Contains(string(used), "ssh") {
+		t.Fatalf("logins tried: %q, %v", used, err)
 	}
 
 	// An isolated target needs only the repository.
