@@ -113,33 +113,33 @@ func loginIsolationWrite(t *testing.T, path string, contents []byte, mode os.Fil
 	}
 }
 
-// loginIsolationInstallAgy puts the fake `agy` in directory. Unix gets a
-// regular executable file: locate_in_image canonicalizes `agy`, which would
-// follow a symlink to the fake command dispatcher. Windows starts only
+// loginIsolationInstallExecutable puts a fake program in directory. Unix
+// gets a regular executable file: locate_in_image canonicalizes `agy`, which
+// would follow a symlink to the fake command dispatcher. Windows starts only
 // executables, so there it is the launcher InstallFakeCommand builds, a real
 // file whose canonical path is its own.
-func loginIsolationInstallAgy(t *testing.T, directory string, script string) {
+func loginIsolationInstallExecutable(t *testing.T, directory string, program string, script string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
-		core.InstallFakeCommand(directory, "agy", script)
+		core.InstallFakeCommand(directory, program, script)
 		return
 	}
-	loginIsolationWrite(t, filepath.Join(directory, "agy"), []byte(script), 0o755)
+	loginIsolationWrite(t, filepath.Join(directory, program), []byte(script), 0o755)
 }
 
-// loginIsolationFakeManagedAntigravity is `install_fake_managed_antigravity`.
-func loginIsolationFakeManagedAntigravity(t *testing.T, root string, script string) {
+// loginIsolationFakeManaged is `install_fake_managed_antigravity`, for any
+// harness whose pinned CLI is one executable.
+func loginIsolationFakeManaged(t *testing.T, root string, kind core.HarnessKind, script string) {
 	t.Helper()
-	kind := core.HarnessKindAntigravity
 	selected := core.Pin(kind)
 	cache, err := core.ManagedHarnessCacheRoot(map[string]string{"HOME": root, "LocalAppData": root})
 	if err != nil {
 		t.Fatal(err)
 	}
 	install := core.ManagedHarnessInstallDir(cache, kind)
-	agy := filepath.Join(install, selected.Entrypoint)
-	loginIsolationMkdirAll(t, filepath.Dir(agy))
-	loginIsolationInstallAgy(t, filepath.Dir(agy), script)
+	entrypoint := filepath.Join(install, selected.Entrypoint)
+	loginIsolationMkdirAll(t, filepath.Dir(entrypoint))
+	loginIsolationInstallExecutable(t, filepath.Dir(entrypoint), filepath.Base(entrypoint), script)
 	loginIsolationWrite(t, filepath.Join(install, core.LeaseFile), nil, 0o644)
 	manifest, err := json.Marshal(core.ManagedHarnessManifestForInstall(kind, selected.InstallID))
 	if err != nil {
@@ -220,8 +220,8 @@ func TestCliLoginTargetsOnlyTheSelectedProfileHomeForEveryHarness(t *testing.T) 
 		// to the fake command dispatcher; write a regular executable file
 		// before running `mj`.
 		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"%s\"; exit 0; fi\ntarget=\"$HOME/.gemini\"\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in --gemini-dir) shift; target=\"$1\" ;; esac\n  shift\ndone\nmkdir -p \"$target/antigravity-cli\"\nprintf profile-account > \"$target/antigravity-cli/antigravity-oauth-token\"\n", core.AntigravityVersion)
-		loginIsolationFakeManagedAntigravity(t, root, script)
-		loginIsolationInstallAgy(t, tools, script)
+		loginIsolationFakeManaged(t, root, core.HarnessKindAntigravity, script)
+		loginIsolationInstallExecutable(t, tools, "agy", script)
 		core.InstallFakeCommand(tools, "dsh",
 			"#!/bin/sh\necho \"dsh should never be invoked by login\" >&2\nexit 99\n")
 		// Copilot signs in only when its home keeps the login in plain text
@@ -229,11 +229,21 @@ func TestCliLoginTargetsOnlyTheSelectedProfileHomeForEveryHarness(t *testing.T) 
 		command.Env = append(command.Env, "COPILOT_GITHUB_TOKEN=ambient-token", "GH_TOKEN=ambient-token")
 		loginIsolationWrite(t, filepath.Join(loginIsolationProfileHome(root, core.HarnessKindCopilot), "settings.json"),
 			[]byte("// the person's own setting\n{\"beep\": false}\n"), 0o644)
-		core.InstallFakeCommand(tools, "copilot",
-			"#!/bin/sh\ntarget=\"${COPILOT_HOME:-$HOME/.copilot}\"\nmkdir -p \"$target\"\n"+
-				"if [ -n \"$COPILOT_GITHUB_TOKEN$GH_TOKEN$GITHUB_TOKEN\" ]; then echo 'a token reached copilot login' >&2; exit 3; fi\n"+
-				"grep -Eq '\"storeTokenPlaintext\": *true' \"$target/settings.json\" || { echo 'storeTokenPlaintext is unset' >&2; exit 4; }\n"+
-				"printf profile-account > \"$target/config.json\"\n")
+		copilot := func(account string) string {
+			return "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'GitHub Copilot CLI " + core.CopilotVersion + ".'; exit 0; fi\n" +
+				"target=\"${COPILOT_HOME:-$HOME/.copilot}\"\nmkdir -p \"$target\"\n" +
+				"if [ -n \"$COPILOT_GITHUB_TOKEN$GH_TOKEN$GITHUB_TOKEN\" ]; then echo 'a token reached copilot login' >&2; exit 3; fi\n" +
+				"grep -Eq '\"storeTokenPlaintext\": *true' \"$target/settings.json\" || { echo 'storeTokenPlaintext is unset' >&2; exit 4; }\n" +
+				"printf " + account + " > \"$target/config.json\"\n"
+		}
+		// On Unix `mj login` signs in with the pinned Copilot CLI, never one
+		// on PATH; Windows signs every harness in with the one on PATH.
+		loginIsolationFakeManaged(t, root, core.HarnessKindCopilot, copilot("profile-account"))
+		if runtime.GOOS == "windows" {
+			core.InstallFakeCommand(tools, "copilot", copilot("profile-account"))
+		} else {
+			core.InstallFakeCommand(tools, "copilot", copilot("ambient-copilot"))
+		}
 	}) {
 		return
 	}
@@ -350,8 +360,8 @@ while IFS= read -r line; do
     esac
 done
 `, core.AntigravityVersion)
-		loginIsolationFakeManagedAntigravity(t, root, script)
-		loginIsolationInstallAgy(t, tools, script)
+		loginIsolationFakeManaged(t, root, core.HarnessKindAntigravity, script)
+		loginIsolationInstallExecutable(t, tools, "agy", script)
 	}) {
 		return
 	}

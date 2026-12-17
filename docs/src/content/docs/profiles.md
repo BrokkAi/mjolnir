@@ -251,8 +251,9 @@ launch sets `COPILOT_AUTO_UPDATE=false`, so Copilot does not replace it.
 A profile needs a GitHub account with a Copilot subscription. It can sign in
 either way:
 
-- Copilot's own login. `mj login --profile <profile>` runs `copilot login`
-  against the profile home. Mjolnir copies `config.json` into each session's
+- Copilot's own login. `mj login --profile <profile>` runs the pinned
+  `copilot login` against the profile home (on Windows, the `copilot` on
+  `PATH`, as for every harness there). Mjolnir copies `config.json` into each session's
   home, so the login must be stored there in plain text rather than in an OS
   credential store such as the macOS Keychain. Before running `copilot
   login`, Mjolnir sets `"storeTokenPlaintext": true` in the profile's

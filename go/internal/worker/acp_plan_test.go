@@ -734,7 +734,7 @@ func TestCopilotPermissionCommandsNeverReachItUnderConfiguredApprovals(t *testin
 		}
 	}
 	guarded := planProbeWithHarness(t, core.ExecutionPolicyConfiguredApprovals, false, core.HarnessKindCopilot)
-	for i, text := range []string{" /YOLO", "\n/allow-all", "/permissions allow-all", "/autopilot", "/add-dir /"} {
+	for i, text := range []string{" /YOLO", "\n/allow-all", "\ufeff/allow-all", "/allow-all\ufeff/", "/permissions allow-all", "/autopilot", "/add-dir /"} {
 		id := fmt.Sprintf("refused-%d", i)
 		send(guarded, id, text)
 		for refused := false; !refused; {

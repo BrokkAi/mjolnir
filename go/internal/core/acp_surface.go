@@ -293,21 +293,34 @@ var copilotCommandsUnderApprovals = []string{
 // setting does not stop them. Copilot reads a command at the start of a
 // prompt's text, after leading white space and in any letter case, and
 // accepts commands it does not advertise (`/yolo`), so under configured
-// approvals only the commands in copilotCommandsUnderApprovals pass.
+// approvals only the commands in copilotCommandsUnderApprovals pass. Text
+// after the name other than white space (`/yolo/`, `/yolo.`) makes no
+// command, and a prompt starting with `!` asks for permission as a tool
+// call does (1.0.128).
 func PolicyRefusedCommand(harness HarnessKind, policy ExecutionPolicy, prompt []schema.ContentBlock) (string, bool) {
 	if harness != HarnessKindCopilot || policy != ExecutionPolicyConfiguredApprovals {
 		return "", false
 	}
+	// Copilot reads a byte order mark as white space, around the name as well
+	// as before it. This guard reads every invisible format character so,
+	// which can only refuse more.
+	blank := func(r rune) bool { return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) }
 	for _, block := range prompt {
 		if block.Kind != schema.ContentBlockKindText || block.Text == nil {
 			continue
 		}
+		text := strings.TrimLeftFunc(block.Text.Text, blank)
+		if text == "" {
+			// Copilot does not join blocks into a command, but a blank one
+			// is skipped so that never decides it.
+			continue
+		}
 		// Copilot reads the command from the prompt's first text.
-		rest, ok := strings.CutPrefix(strings.TrimLeftFunc(block.Text.Text, unicode.IsSpace), "/")
+		rest, ok := strings.CutPrefix(text, "/")
 		if !ok {
 			return "", false
 		}
-		end := strings.IndexFunc(rest, unicode.IsSpace)
+		end := strings.IndexFunc(rest, blank)
 		if end < 0 {
 			end = len(rest)
 		}
