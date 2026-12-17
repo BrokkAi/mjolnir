@@ -91,4 +91,17 @@ func TestImportOpencodeLoginsUsesSupervisorExecutableAndEnvironment(t *testing.T
 		!strings.Contains(err.Error(), "bad login file") {
 		t.Fatalf("failed import = %v", err)
 	}
+	// Hard-won: #1825: model discovery named no supervisor spec, so the import
+	// ran on the worker itself and every Windows OpenCode profile had no models.
+	launch.BridgeSpecPath = nil
+	launch.Command = executable
+	if err := os.Remove(filepath.Join(out, "args")); err != nil {
+		t.Fatal(err)
+	}
+	if err := importOpencodeLogins(context.Background(), &launch, logins); err == nil {
+		t.Fatal("import ran without a supervisor spec")
+	}
+	if _, err := os.Stat(filepath.Join(out, "args")); !os.IsNotExist(err) {
+		t.Fatalf("import ran the launch's own command: %v", err)
+	}
 }
