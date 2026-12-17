@@ -2099,12 +2099,20 @@ func TestWeeklyUsageLaterAPILoginDoesNotRewriteEarlierGap(t *testing.T) {
 		return []wiretypes.ProfileQuota{a, b, api}, nil
 	}
 	profiles := []QuotaUsageProfile{{ProfileID: "p", CacheIdentities: []string{"home"}, KeepUnmeasured: true, Current: &QuotaReportPublication{Report: &api}}}
-	rows, _ := weeklyQuotaUsageWithLoader(profiles, [][2]int64{{1200000, 1800000}}, load)
-	if len(rows) != 1 || rows[0].ConsumedBasisPoints != nil {
-		t.Fatalf("want unmeasured plan change, got %+v", rows)
-	}
-	rows, _ = weeklyQuotaUsageWithLoader(profiles, [][2]int64{{3000000, 3200000}}, load)
-	if len(rows) != 1 || !rows[0].NoAllowance {
-		t.Fatalf("API billed period has a weekly allowance: %+v", rows)
+	for _, test := range []struct {
+		name        string
+		spans       [][2]int64
+		noAllowance bool
+	}{
+		{"plan change", [][2]int64{{1200000, 1800000}}, false},
+		{"subscription before API span", [][2]int64{{2500000, 3200000}}, true},
+		{"both billing types selected", [][2]int64{{2000000, 3200000}}, false},
+		{"API before empty span", [][2]int64{{3200000, 3600000}}, false},
+		{"API then empty selection", [][2]int64{{3000000, 3100000}, {3200000, 3600000}}, false},
+	} {
+		rows, _ := weeklyQuotaUsageWithLoader(profiles, test.spans, load)
+		if len(rows) != 1 || rows[0].ConsumedBasisPoints != nil || rows[0].NoAllowance != test.noAllowance {
+			t.Errorf("%s: want unmeasured with no allowance=%t, got %+v", test.name, test.noAllowance, rows)
+		}
 	}
 }

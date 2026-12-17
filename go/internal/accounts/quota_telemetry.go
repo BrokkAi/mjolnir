@@ -842,28 +842,22 @@ func weeklyQuotaUsageWithLoader(profiles []QuotaUsageProfile, intervals [][2]int
 		// Bracketing probes can measure an interval even when neither
 		// probe falls inside it. A lone probe only counts inside a span.
 		measured := intervalsBetweenReadings(readings, spans)
-		// intervalsBetweenReadings sorted the probes. Only classify a span
-		// as usage billed when its own history says so. A later switch to
-		// API billing cannot remove an earlier unmeasured subscription.
+		// Billing labels need direct evidence in every selected span.
+		// Bracketing readings only contribute to measured consumption.
 		noAllowance := len(spans) > 0
 		for _, span := range spans {
-			var latest *samplePoint
-			for i := range readings {
-				point := &readings[i]
-				if point.ts >= span[1] {
-					break
+			seen := false
+			for _, point := range readings {
+				if point.ts < span[0] || point.ts >= span[1] {
+					continue
 				}
-				latest = point
-				if point.ts >= span[0] {
-					observed = true
-					if !point.noAllowance {
-						noAllowance, price = false, point.price
-					}
+				seen = true
+				if !point.noAllowance {
+					noAllowance, price = false, point.price
 				}
 			}
-			if latest == nil || !latest.noAllowance {
-				noAllowance = false
-			}
+			observed = observed || seen
+			noAllowance = noAllowance && seen
 		}
 		if len(measured) == 0 {
 			if !observed && !profile.KeepUnmeasured {
