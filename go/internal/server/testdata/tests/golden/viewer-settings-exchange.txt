@@ -205,7 +205,7 @@
                   "jev"
                 ],
                 "label": "Jev classifier",
-                "help": "Sends turn text to a classifier, Brokk's hosted one unless you choose your own; quota recovery needs it. Off stops both; sessions follow on resume or restart.",
+                "help": "Sends turn text to a classifier; quota recovery needs it. Off stops both; sessions follow on resume or restart.",
                 "control": "page",
                 "summary": "On · sends turn text for classification"
               },
@@ -603,7 +603,7 @@
                   "jev"
                 ],
                 "label": "Jev classifier",
-                "help": "Sends turn text to a classifier, Brokk's hosted one unless you choose your own; quota recovery needs it. Off stops both; sessions follow on resume or restart.",
+                "help": "Sends turn text to a classifier; quota recovery needs it. Off stops both; sessions follow on resume or restart.",
                 "control": "page",
                 "summary": "On · sends turn text for classification"
               },
@@ -999,7 +999,7 @@
                   "jev"
                 ],
                 "label": "Jev classifier",
-                "help": "Sends turn text to a classifier, Brokk's hosted one unless you choose your own; quota recovery needs it. Off stops both; sessions follow on resume or restart.",
+                "help": "Sends turn text to a classifier; quota recovery needs it. Off stops both; sessions follow on resume or restart.",
                 "control": "page",
                 "summary": "On · sends turn text for classification"
               },
@@ -3082,7 +3082,7 @@
                   "jev"
                 ],
                 "label": "Classificateur Jev",
-                "help": "Envoie le texte des tours à un classificateur, celui hébergé par Brokk sauf si vous choisissez le vôtre ; la récupération de quota en a besoin. Désactivé arrête les deux ; les sessions suivent à la reprise ou au redémarrage.",
+                "help": "Envoie le texte des tours à un classificateur ; la récupération de quota en a besoin. Désactivé arrête les deux ; les sessions suivent à la reprise ou au redémarrage.",
                 "control": "page",
                 "summary": "Activé · envoie le texte des tours pour classification"
               },
