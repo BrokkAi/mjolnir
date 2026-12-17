@@ -187,7 +187,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     () => meta?.targets.find(target => target.id === targetId),
     [meta, targetId],
   );
-  const canDelegate = !meta?.profiles.find(profile => profile.id === profileId)?.delegation_unavailable;
+  // A retained profile ID can outlive its entry in the enabled list.
+  const canDelegate = !!meta?.profiles.some(profile => profile.id === profileId && !profile.delegation_unavailable);
   const oracleConfigured = !detail?.borrowed_workspace && !!(retry?.selection.oracle_choice || detail?.oracle_choice ||
     (destinationTarget?.oracle_configured ?? meta?.oracle_configured));
   const policy = retry?.selection.subagents ?? detail?.subagents ?? { mode: 'none' as const };

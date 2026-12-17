@@ -31,11 +31,15 @@ The person creating or moving a session should be able to check Oracle alone and
 
 - [x] (2026-12-17 16:06Z) Show effective read-only grants on the existing TUI recovery confirmation, including direct retries of a stopped session or a partially admitted queue. Verified the Retry move action preserves the selection.
 
+- [x] (2026-12-17 16:19Z) Verified that a disabled or deleted destination clears the locked display while Retry sends the unchanged selection.
+
 ## Surprises & Discoveries
 
 The existing Mjolnir mode implies workers and any configured oracle. Four comparisons of that policy affect Move preparation, remembered choices and UI refresh. A missing flag in one could lose an edit.
 
 ## Decision Log
+
+- 2026-12-17, User. Only show locked grants for an enabled destination profile. Keep this a display rule and leave the existing client retry and daemon processing unchanged.
 
 - 2026-12-17, User. Apply the existing availability check to each locked checkbox in both clients. Keep the accepted Move selection intact.
 
@@ -56,7 +60,7 @@ The existing Mjolnir mode implies workers and any configured oracle. Four compar
 
 ## Outcomes & Retrospective
 
-The dialogs use the same three choices. Oracle-only sessions get the existing messaging tools plus ask_oracle. An owning child retains handback. The launch fields remain compatible. Relay 127 identifies workers that support Oracle alongside handback without worker spawning. Earlier workers must update before this particular in-place Move. The focused web tests (53), TUI suite, worker launch tests and policy checks passed.
+The dialogs use the same three choices. Oracle-only sessions get the existing messaging tools plus ask_oracle. An owning child retains handback. The launch fields remain compatible. Relay 127 identifies workers that support Oracle alongside handback without worker spawning. Earlier workers must update before this particular in-place Move. The focused web tests (54), TUI suite, worker launch tests and policy checks passed.
 
 ## Context and Orientation
 

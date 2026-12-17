@@ -17,16 +17,12 @@ type SubagentDraft struct {
 	workersConfigured       bool
 	orchestratorsConfigured bool
 	oracleConfigured        bool
-	harness                 *core.HarnessKind
+	unsupported             bool
 	profileID, providerKey  *string
 }
 
 func newSubagentDraft(policy core.SubagentPolicy) SubagentDraft {
 	return SubagentDraft{policy: policy, straightforward: policy.Straightforward, subtle: policy.Subtle}
-}
-
-func (d *SubagentDraft) supported() bool {
-	return d.harness == nil || d.harness.SupportsDelegationTools()
 }
 
 // Derive the submitted policy from exactly the grants shown in both dialogs.
@@ -49,7 +45,7 @@ func (d *SubagentDraft) createSelection() *core.SubagentPolicy {
 }
 
 func (d *SubagentDraft) unavailableReason() (string, bool) {
-	if !d.supported() {
+	if d.unsupported {
 		return l10n.T("This profile does not support Mjolnir delegation."), true
 	}
 	if !d.workersConfigured {
@@ -60,7 +56,7 @@ func (d *SubagentDraft) unavailableReason() (string, bool) {
 
 func (d *SubagentDraft) error() (string, bool) {
 	selected := d.selected()
-	if selected.WorkersEnabled() || (selected.UsesMjolnir() && !d.supported()) {
+	if selected.WorkersEnabled() || (selected.UsesMjolnir() && d.unsupported) {
 		return d.unavailableReason()
 	}
 	return "", false
@@ -75,7 +71,7 @@ type delegationCheckbox struct {
 func (d *SubagentDraft) boxes() []delegationCheckbox {
 	// A move to a less capable profile must still let the user clear any grant.
 	box := func(id WizardControl, label string, checked, available bool) delegationCheckbox {
-		available = d.supported() && available
+		available = !d.unsupported && available
 		if d.locked {
 			return delegationCheckbox{id, label, checked && available, false}
 		}
@@ -163,7 +159,7 @@ func (d *SubagentDraft) refreshCreate(profile string, providerKey *string, confi
 		d.straightforward, d.subtle = desired.Straightforward, desired.Subtle
 	}
 	d.updateChoices(profile, config)
-	if !d.supported() || desired.IsNative() {
+	if d.unsupported || desired.IsNative() {
 		desired = core.SubagentPolicy{Mode: core.SubagentPolicyNone}
 	} else if desired.UsesMjolnir() {
 		desired.NoWorkers = desired.NoWorkers || !d.workersConfigured
@@ -177,11 +173,9 @@ func (d *SubagentDraft) refreshCreate(profile string, providerKey *string, confi
 }
 
 func (d *SubagentDraft) updateChoices(profile string, config *core.Config) {
-	d.harness = nil
-	if profile != "" {
-		kind := config.Profiles[profile].Kind
-		d.harness = &kind
-	}
+	// Auto (Primary) selects a profile at launch. A named profile must still be enabled.
+	selected, enabled := config.EnabledProfile(profile)
+	d.unsupported = profile != "" && (!enabled || !selected.Kind.SupportsDelegationTools())
 	d.workersConfigured = d.straightforward != nil || config.Subagents.IsConfigured()
 	d.orchestratorsConfigured = config.OrchestratorsConfigured()
 	d.oracleConfigured = config.Subagents.OracleConfigured()

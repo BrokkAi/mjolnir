@@ -250,10 +250,10 @@ describe('move session', () => {
     expect(prepare).toBeEnabled();
   });
 
-  it.each(['editable', 'locked', 'configured', 'borrowed', 'queue', 'inherited', 'unsupported'])('replays the accepted Move selection (%s)', async phase => {
+  it.each(['editable', 'locked', 'configured', 'borrowed', 'queue', 'inherited', 'unsupported', 'missing'])('replays the accepted Move selection (%s)', async phase => {
     const locked = phase !== 'editable';
     const queued = phase === 'queue';
-    const inherited = phase === 'inherited' || phase === 'unsupported';
+    const inherited = phase === 'inherited' || phase === 'unsupported' || phase === 'missing';
     const source = { mode: 'mjolnir' as const, straightforward: { model: 'pinned' }, orchestrators: inherited || undefined };
     const accepted: MoveSelection = {
       session_id: 's1', profile_id: 'p2', target_template_id: 't2', skip_keep_paths: ['out'],
@@ -277,7 +277,8 @@ describe('move session', () => {
     });
     useSessionStore.getState().applySnapshot(snapshot([row], {
       meta: {
-        profiles: [viewerProfile('p1'), { ...viewerProfile('p2'), delegation_unavailable: phase === 'unsupported' }],
+        profiles: phase === 'missing' ? [viewerProfile('p1')]
+          : [viewerProfile('p1'), { ...viewerProfile('p2'), delegation_unavailable: phase === 'unsupported' }],
         targets: [viewerTarget('t1'), viewerTarget('t2', { oracle_configured: false })],
         orchestrators_configured: true, bundles: [],
       },

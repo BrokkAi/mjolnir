@@ -360,7 +360,12 @@ func TestIncompleteMoveResumeRowOpensSameDestinationRetryControls(t *testing.T) 
 		wzContains(t, view, chat.CheckboxMarker(false)+" Workers")
 		wzContains(t, view, chat.CheckboxMarker(false)+" Orchestrators")
 		wzContains(t, view, chat.CheckboxMarker(true)+" Oracle")
-		wzSetProfileKind(dashboard, "codex-1", core.HarnessKindKimi)
+		profiles := dashboard.config.Mut().Profiles
+		profile := profiles["codex-1"]
+		profile.Enabled = false
+		profiles["codex-1"] = profile
+		wzContains(t, strings.Join(drawn(dashboard, 140, 40), "\n"), chat.CheckboxMarker(false)+" Oracle")
+		delete(dashboard.config.Mut().Profiles, "codex-1")
 		wzContains(t, strings.Join(drawn(dashboard, 140, 40), "\n"), chat.CheckboxMarker(false)+" Oracle")
 		retry, ok := dashboard.HandleKey(key('r')).(DashboardActionRetryMove)
 		if !ok || !core.MoveSelectionEqual(&retry.Operation.Selection, &operation.Selection) {
