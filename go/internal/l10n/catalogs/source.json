@@ -7228,7 +7228,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Delegation policy: native, mjolnir, or none (no delegation tools, including ask_oracle). Defaults to mjolnir, with a notice when unavailable and native or none is used": {
+    "Delegation policy: native, mjolnir, or none (no delegation tools, including ask_oracle). Defaults to mjolnir when available, otherwise native or none": {
       "in": [
         "internal/cli/api_commands.go"
       ]
