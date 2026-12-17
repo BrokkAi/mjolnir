@@ -148,5 +148,4 @@ func (e *oracleTestExports) QuotaTelemetryStore() *accounts.QuotaTelemetryStore 
 func (e *oracleTestExports) PowerRanking() accounts.PowerRankingSnapshot {
 	return *accounts.PowerRankingSnapshotBaseline()
 }
-func (e *oracleTestExports) RecordPlacement(string, string)                           {}
-func (e *oracleTestExports) PublishedQuotaProjections() []core.ProfileQuotaProjection { return nil }
+func (e *oracleTestExports) RecordPlacement(string, string) {}

@@ -1484,6 +1484,9 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 			if projection == nil {
 				continue
 			}
+			if current, ok := report.LiveQuotaUsage[q.Profile]; ok {
+				q = current
+			}
 			entry := weeklyProjection{projection, q, 1}
 			weekly = append(weekly, entry)
 			if measuredSeconds(q, duration) > 0 {

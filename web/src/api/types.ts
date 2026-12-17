@@ -2256,6 +2256,7 @@ export interface SessionUsageReport {
   role_changes?: { id: number; changed_at_ms: number; summary: string }[];
   internal_usage?: InternalInferenceUsageEstimate[];
   quota_usage?: { profile: string; consumed_basis_points: number | null; covered_seconds?: number; partial: boolean; monthly_price_usd: number | null }[];
+  live_quota_usage?: Record<string, NonNullable<SessionUsageReport['quota_usage']>[number]>;
   quota_projections?: { profile_id: string; window_label: string; is_short_window?: boolean; is_weekly_window?: boolean; remaining_percent: number; resets_at_epoch_seconds: number | null; observed_pct_per_hour: number | null; sustainable_pct_per_hour: number | null; pace_ratio: number | null; projected_exhaustion_epoch_seconds: number | null }[];
   cost_usd_ticks: CostUsdTicks;
 }

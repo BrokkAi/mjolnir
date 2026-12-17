@@ -88,8 +88,6 @@ func (e *recordingExports) PowerRanking() accounts.PowerRankingSnapshot {
 
 func (e *recordingExports) RecordPlacement(string, string) {}
 
-func (e *recordingExports) PublishedQuotaProjections() []core.ProfileQuotaProjection { return nil }
-
 func (e *recordingExports) registeredRequest(t *testing.T) sessiontypes.RegisterSubagentRequest {
 	t.Helper()
 	request := e.registered.Load()

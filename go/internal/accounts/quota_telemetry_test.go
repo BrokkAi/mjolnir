@@ -663,7 +663,7 @@ func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing
 	crossingBoundary := []wiretypes.ProfileQuota{week(0, 10, steady), week(7200, 30, steady)}
 	expectSpans(crossingBoundary, [][2]int64{{T, T + 3600}, {T + 3600, T + 7200}}, measured{2000, false})
 	expectSpans(crossingBoundary, [][2]int64{{T, T + 3600}, {T + 7200, T + 10_800}}, measured{1000, true})
-	empty := WeeklyQuotaUsage([]QuotaUsageProfile{{ProfileID: "p1"}}, nil)
+	empty, _ := WeeklyQuotaUsage([]QuotaUsageProfile{{ProfileID: "p1", KeepUnmeasured: true}}, nil)
 	if empty[0].ConsumedBasisPoints == nil || *empty[0].ConsumedBasisPoints != 0 {
 		t.Fatalf("an empty selection consumed %v", empty[0].ConsumedBasisPoints)
 	}
@@ -672,10 +672,11 @@ func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing
 	}
 	identity := "id"
 	get := func(spans [][2]int64) []core.ProfileQuotaUsage {
-		profiles := []QuotaUsageProfile{{ProfileID: "p1", CacheIdentities: []string{identity}}}
-		return weeklyQuotaUsageWithLoader(profiles, spans, func(string, string, uint64, uint64) ([]wiretypes.ProfileQuota, error) {
+		profiles := []QuotaUsageProfile{{ProfileID: "p1", KeepUnmeasured: true, CacheIdentities: []string{identity}}}
+		result, _ := weeklyQuotaUsageWithLoader(profiles, spans, func(string, string, uint64, uint64) ([]wiretypes.ProfileQuota, error) {
 			return slices.Clone(history), nil
 		})
+		return result
 	}
 	for _, entry := range []struct {
 		spans [][2]int64

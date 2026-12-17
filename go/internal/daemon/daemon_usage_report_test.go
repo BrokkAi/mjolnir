@@ -11,7 +11,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
-func TestUsageReportReadsDisabledProfileHistoryWithoutPoller(t *testing.T) {
+func TestUsageReportFollowsSelectedProfileHistoryAcrossLoginAndStatusChanges(t *testing.T) {
 	if !isolatedTestStore(t, quotaTestsModule) {
 		return
 	}
@@ -33,7 +33,7 @@ func TestUsageReportReadsDisabledProfileHistoryWithoutPoller(t *testing.T) {
 	profile.Enabled = false
 	config.Profiles["work"] = profile
 	catalog := profilecatalog.NewProfileCatalog(t.Context())
-	catalog.SyncNow(t.Context(), &config)
+	catalog.Sync(&config)
 	state := testRuntimeStateWith(t, controller.Controller{Config: config})
 	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
 	backend = backend.WithProfileCatalog(catalog)
@@ -51,7 +51,7 @@ func TestUsageReportReadsDisabledProfileHistoryWithoutPoller(t *testing.T) {
 	}
 
 	delete(config.Profiles, "work")
-	catalog.SyncNow(t.Context(), &config)
+	catalog.Sync(&config)
 	id := "work"
 	report, err = backend.UsageReport(t.Context(), core.SessionUsageQuery{Profile: &id})
 	if err != nil {
@@ -95,12 +95,43 @@ func TestUsageReportReadsDisabledProfileHistoryWithoutPoller(t *testing.T) {
 	if err := store.SaveQuotaReport(single.CacheIdentity(), &observation); err != nil {
 		t.Fatal(err)
 	}
-	id = "single"
-	report, err = backend.UsageReport(t.Context(), core.SessionUsageQuery{Profile: &id})
+	// An old account with no plan price must not add a subscription or
+	// change the price of a different login that used the same name.
+	for _, name := range []string{"stale", "work"} {
+		observation.ProfileID = name
+		observation.RefreshedAtEpochSeconds = uint64(now - 90*86400)
+		if err := store.SaveQuotaReport("stale-"+name, &observation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err = backend.UsageReport(t.Context(), core.SessionUsageQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(report.QuotaUsage) != 1 || report.QuotaUsage[0].Profile != id || report.QuotaUsage[0].ConsumedBasisPoints != nil {
-		t.Fatalf("want one unmeasured subscription, got %+v", report.QuotaUsage)
+	if len(report.QuotaUsage) != 2 || report.QuotaUsage[0].Profile != "single" || report.QuotaUsage[0].ConsumedBasisPoints != nil ||
+		report.QuotaUsage[1].Profile != "work" || report.QuotaUsage[1].MonthlyPriceUsd == nil || *report.QuotaUsage[1].MonthlyPriceUsd != price {
+		t.Fatalf("want one unmeasured subscription and one $100 plan, got %+v", report.QuotaUsage)
+	}
+
+	// Reconfiguring the profile must not change the historical total.
+	// Only the current login's five percent informs a live forecast.
+	reports := backend.quotaReports.Lock()
+	(*reports)[id] = accounts.QuotaReportPublication{CacheIdentity: request.CacheIdentity(), LastGood: &wiretypes.ProfileQuota{ProfileID: id, MonthlyPriceUsd: &price}}
+	backend.quotaReports.Unlock()
+	for _, enabled := range []bool{false, true} {
+		profile.Enabled = enabled
+		config.Profiles[id] = profile
+		catalog.Sync(&config)
+		report, err = backend.UsageReport(t.Context(), core.SessionUsageQuery{Profile: &id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.QuotaUsage) != 1 || report.QuotaUsage[0].ConsumedBasisPoints == nil || *report.QuotaUsage[0].ConsumedBasisPoints != 1500 {
+			t.Fatalf("enabled=%t: want both logins, got %+v", enabled, report.QuotaUsage)
+		}
+		current, ok := report.LiveQuotaUsage[id]
+		if ok != enabled || ok && (current.ConsumedBasisPoints == nil || *current.ConsumedBasisPoints != 500) {
+			t.Fatalf("enabled=%t: live usage %+v", enabled, report.LiveQuotaUsage)
+		}
 	}
 }

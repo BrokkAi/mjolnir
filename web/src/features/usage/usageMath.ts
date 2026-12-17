@@ -98,7 +98,8 @@ export function providerRows(report: SessionUsageReport, duration: number, now =
       return options.length ? [options[0]] : [];
     });
     const quotaMembers = members.filter(id => usage.some(q => q.profile === id) || weekly.some(p => p.profile_id === id));
-    const measurable = usage.filter(q => q.consumed_basis_points !== null && (q.covered_seconds ?? duration) >= 60);
+    const measured = (q: typeof usage[number]) => q.consumed_basis_points !== null && (q.covered_seconds ?? duration) >= 60;
+    const measurable = usage.filter(measured);
     const rate = (samples: typeof usage, equal: boolean) => {
       const plan = (q: typeof usage[number]) => equal ? 1 : q.monthly_price_usd!;
       return samples.length ? Math.round(samples.reduce((s, q) =>
@@ -109,9 +110,11 @@ export function providerRows(report: SessionUsageReport, duration: number, now =
     const partial = measurable.length > 0 && (measurable.some(q => q.partial
       || (q.covered_seconds !== undefined && q.covered_seconds < duration)) || usage.length > measurable.length);
     // Forecast only from subscriptions with both readings and a live balance.
-    const live = measurable.filter(q => weekly.some(p => p.profile_id === q.profile));
+    const current = new Map(Object.entries(report.live_quota_usage ?? {}));
+    const balancesByProfile = usage.map(q => current.get(q.profile) ?? q);
+    const live = balancesByProfile.filter(q => measured(q) && weekly.some(p => p.profile_id === q.profile));
     const selected = weekly.filter(p => live.some(q => q.profile === p.profile_id));
-    const weights = new Map(usage.map(q => [q.profile, q.monthly_price_usd ?? 0]));
+    const weights = new Map(balancesByProfile.map(q => [q.profile, q.monthly_price_usd ?? 0]));
     function balance(accounts: typeof weekly) {
       const equal = accounts.some(p => !weights.get(p.profile_id));
       const weight = (id: string) => equal ? 1 : weights.get(id)!;

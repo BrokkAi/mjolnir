@@ -122,3 +122,12 @@ it('shows every live balance but only forecasts accounts with measured usage', (
   r.quota_projections = [];
   expect(providerRows(r, 6048)[0]).toMatchObject({ pace: 100, tank: null, forecast: 'unavailable' });
 });
+
+it('forecasts from the current login while showing the whole profile history', () => {
+  const r = report();
+  r.quota_usage = [r.quota_usage![0]];
+  r.live_quota_usage = { a: { ...r.quota_usage[0], consumed_basis_points: 0 } };
+  r.quota_projections = [{ profile_id: 'a', window_label: 'Weekly', remaining_percent: 10, resets_at_epoch_seconds: null,
+    observed_pct_per_hour: null, sustainable_pct_per_hour: null, pace_ratio: null, projected_exhaustion_epoch_seconds: null }];
+  expect(providerRows(r, 6048)[0]).toMatchObject({ pace: 100, tank: 10, forecast: 'idle' });
+});

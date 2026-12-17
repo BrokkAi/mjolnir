@@ -648,8 +648,10 @@ type SessionUsageReport struct {
 	RoleChanges      []RoleAssignmentChange     `json:"role_changes,omitempty" serde:"default"`
 	// QuotaUsage is the weekly quota consumed in the selected intervals,
 	// filled by the daemon.
-	QuotaUsage       []ProfileQuotaUsage      `json:"quota_usage" serde:"default"`
-	QuotaProjections []ProfileQuotaProjection `json:"quota_projections,omitempty" serde:"default"`
+	QuotaUsage []ProfileQuotaUsage `json:"quota_usage" serde:"default"`
+	// LiveQuotaUsage limits forecast rates to the login behind each balance.
+	LiveQuotaUsage   map[string]ProfileQuotaUsage `json:"live_quota_usage,omitempty" serde:"default"`
+	QuotaProjections []ProfileQuotaProjection     `json:"quota_projections,omitempty" serde:"default"`
 	// InternalUsage is Mjolnir's own model calls (Guardian, handoff
 	// summaries, utility work) in the selected intervals, grouped by the
 	// profile and purpose that spent them.

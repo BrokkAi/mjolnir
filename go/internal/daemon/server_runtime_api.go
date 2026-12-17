@@ -157,8 +157,6 @@ type ExportRuntime interface {
 	// (Rust provides a default body.)
 	QuotaTelemetry() accounts.QuotaTelemetrySnapshot
 	// (Rust provides a default body.)
-	PublishedQuotaProjections() []core.ProfileQuotaProjection
-	// (Rust provides a default body.)
 	QuotaTelemetryStore() *accounts.QuotaTelemetryStore
 	// (Rust provides a default body.)
 	PowerRanking() accounts.PowerRankingSnapshot
@@ -493,11 +491,6 @@ func (r *RuntimeState) SubagentConfig() core.SubagentConfig {
 // Rust: `ExportRuntime::quota_telemetry`.
 func (r *RuntimeState) QuotaTelemetry() accounts.QuotaTelemetrySnapshot {
 	return r.quotaTelemetry.Snapshot()
-}
-
-// Rust: `ExportRuntime::published_quota_projections`.
-func (r *RuntimeState) PublishedQuotaProjections() []core.ProfileQuotaProjection {
-	return r.publishedQuotaProjections()
 }
 
 // Rust: `ExportRuntime::quota_telemetry_store`.
@@ -4907,7 +4900,7 @@ func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQue
 	reports := maps.Clone(*a.quotaReports.Lock())
 	a.quotaReports.Unlock()
 	models := profilecatalog.AdvertisedModels()
-	projections := a.exports.PublishedQuotaProjections()
+	projections := a.QuotaTelemetryStore().ProjectionsMatching(projectionStamps(activeProjectionStamps(reports, &config)))
 	return joinBlocking(ctx, func() (core.SessionUsageReport, error) {
 		profileProviders := map[string]string{}
 		for id, profile := range config.Profiles {
@@ -4928,54 +4921,61 @@ func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQue
 		if err != nil {
 			return core.SessionUsageReport{}, err
 		}
-		included := map[string]accounts.QuotaUsageProfile{}
-		for id, profile := range config.Profiles {
-			if !includesProfile(id) {
-				continue
-			}
-			var publication *accounts.QuotaReportPublication
-			if !profile.Enabled {
-				request := accounts.QuotaRefreshRequestForProfile(id, &profile, currentDirectory())
-				identity := request.CacheIdentity()
-				publication = &accounts.QuotaReportPublication{CacheIdentity: identity, LastGood: snapshots[identity]}
-			} else if found, ok := reports[id]; ok {
-				publication = &found
-			}
-			if usage, ok := accounts.QuotaUsageProfileFor(id, publication); ok {
-				included[id] = usage
-			}
-		}
-		// Include retired subscriptions even when a single reading cannot
-		// establish a rate. Group successive logins before measuring pace.
+		// The cache indexes histories by login. Membership and plan
+		// weights for past hours come from the selected readings.
+		histories := map[string][]string{}
+		last := map[string]*wiretypes.ProfileQuota{}
 		for _, identity := range slices.Sorted(maps.Keys(snapshots)) {
 			snapshot := snapshots[identity]
 			id := snapshot.ProfileID
-			if _, configured := config.Profiles[id]; configured {
-				continue
+			histories[id] = append(histories[id], identity)
+			if prev := last[id]; prev == nil || prev.RefreshedAtEpochSeconds < snapshot.RefreshedAtEpochSeconds {
+				last[id] = snapshot
 			}
+		}
+		active := map[string]bool{}
+		for _, turn := range report.ProfileUsage {
+			if turn.Profile != nil {
+				active[*turn.Profile] = true
+			}
+		}
+		for _, call := range report.InternalUsage {
+			active[call.Profile] = true
+		}
+		for id := range histories {
 			report.Profiles = append(report.Profiles, id)
-			if !includesProfile(id) {
-				continue
-			}
-			usage, ok := accounts.QuotaUsageProfileFor(id, &accounts.QuotaReportPublication{CacheIdentity: identity, LastGood: snapshot})
-			if !ok {
-				continue
-			}
-			if previous, ok := included[id]; ok {
-				usage.CacheIdentities = append(previous.CacheIdentities, identity)
-				if a, b := previous.MonthlyPriceUsd, usage.MonthlyPriceUsd; a == nil || b == nil || *a != *b {
-					usage.MonthlyPriceUsd = nil
-				}
-			}
-			included[id] = usage
 		}
 		slices.Sort(report.Profiles)
 		report.Profiles = slices.Compact(report.Profiles)
-		var profiles []accounts.QuotaUsageProfile
-		for _, id := range slices.Sorted(maps.Keys(included)) {
-			profiles = append(profiles, included[id])
+		for id := range config.Profiles {
+			if _, found := histories[id]; !found {
+				histories[id] = nil
+			}
 		}
-		report.QuotaUsage = accounts.WeeklyQuotaUsage(profiles, query.SelectedIntervals(report.UntilMs))
+		var profiles []accounts.QuotaUsageProfile
+		for _, id := range slices.Sorted(maps.Keys(histories)) {
+			if !includesProfile(id) {
+				continue
+			}
+			profile, configured := config.Profiles[id]
+			usage := accounts.QuotaUsageProfile{ProfileID: id, CacheIdentities: histories[id]}
+			latest := last[id]
+			if pub, ok := reports[id]; profile.Enabled && ok {
+				usage.CurrentIdentity = pub.CacheIdentity
+				latest = pub.LastGood
+				if latest == nil {
+					latest = pub.Report
+				}
+			}
+			if latest != nil {
+				usage.CurrentPrice = latest.MonthlyPriceUsd
+			}
+			// A retained turn or configured subscription can have no usable
+			// reading yet. An unrelated old cache entry alone cannot add a row.
+			usage.KeepUnmeasured = (configured || active[id]) && (latest == nil || !latest.IsUsagePriced() && !latest.IsNotReported())
+			profiles = append(profiles, usage)
+		}
+		report.QuotaUsage, report.LiveQuotaUsage = accounts.WeeklyQuotaUsage(profiles, query.SelectedIntervals(report.UntilMs))
 		return report, nil
 	})
 }
