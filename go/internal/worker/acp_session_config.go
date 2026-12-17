@@ -971,14 +971,6 @@ func policyPermits(harness core.HarnessKind, enforcement *core.ExecutionEnforcem
 	return true
 }
 
-// policyRefusedCommand is the refusal for a prompt that starts with a
-// harness command the target's permission policy does not let through
-// (core.PolicyRefusedCommand).
-func policyRefusedCommand(harness core.HarnessKind, command string) string {
-	return fmt.Sprintf("%s's /%s command can change what it does without asking, which this target's permission policy decides, so the prompt was not sent. Send it without the leading /%s.",
-		harness.DisplayName(), command, command)
-}
-
 // policyOwnedMode is the refusal for a mode change policyPermits turns down.
 const policyOwnedMode = "The target's permission policy sets this setting. Use plan mode to enter or leave Plan."
 

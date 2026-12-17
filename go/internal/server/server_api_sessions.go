@@ -382,7 +382,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 				return nil, ApiFailureFromError(ctx, err)
 			}
 			if subagents.PrimaryConfigured() {
-				selection, err := ResolvePrimarySessionSelection(ctx, backend, profileHint, subagents.PrimaryChoices())
+				selection, err := ResolvePrimarySessionSelection(ctx, backend, profileHint, subagents.PrimaryChoices(), request.Subagents)
 				if err != nil {
 					return nil, err
 				}
@@ -530,6 +530,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if modelSelection != nil {
 		created := action.(ControllerActionNew)
 		created.ExpectedHarness = &modelSelection.SelectedHarness
+		created.DelegationFallback = modelSelection.DelegationFallback
 		action = created
 	}
 	if err := validateActionLive(ctx, state, action); err != nil {

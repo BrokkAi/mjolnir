@@ -3,304 +3,126 @@
 package tui
 
 import (
-	"fmt"
-	"reflect"
-	"slices"
-	"strings"
-
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
-// SubagentDiscovery is what configuration says about Mjolnir sub-agents for
-// the chosen profile.
-type SubagentDiscovery struct {
-	// Result is nil until checked; its Err says why Mjolnir sub-agents are
-	// unavailable.
-	Result *client.DaemonResult[core.SubagentOptions]
-}
-
-// SubagentDraft is the delegation choice on a review step: the policy being
-// drafted, its open combo box, and global configuration availability. Move
-// initializes it from the session record.
+// SubagentDraft keeps model overrides even when the last box is cleared.
 type SubagentDraft struct {
+	locked                  bool
+	policy                  core.SubagentPolicy
+	chosenPolicy            *core.SubagentPolicy
+	straightforward, subtle *core.SubagentChoice
+	workersConfigured       bool
 	orchestratorsConfigured bool
-	// policy is the drafted intent. A harness without sub-agents of its own
-	// shows and submits Native as None; see selected.
-	policy            core.SubagentPolicy
-	chosenPolicy      *core.SubagentPolicy
-	lastMjolnirPolicy *core.SubagentPolicy
-	combo             chat.ComboBoxState[WizardControl]
-	discovery         *SubagentDiscovery
-	// harness is the harness of the profile the choice is for, once known.
-	harness *core.HarnessKind
-	// profileID and providerKey are the profile and provider whose remembered
-	// settings initialized this draft.
-	profileID   *string
-	providerKey *string
-}
-
-// DelegationMode is one entry of the delegation combo box.
-type DelegationMode uint8
-
-const (
-	DelegationModeNative DelegationMode = iota
-	DelegationModeMjolnir
-	DelegationModeNone
-)
-
-// label is the name the combo box and launch notices give this mode.
-func (m DelegationMode) label() string {
-	switch m {
-	case DelegationModeNative:
-		return l10n.Tc("sub-agent policy", "Native")
-	case DelegationModeMjolnir:
-		return "Mjolnir"
-	default:
-		return l10n.Tc("sub-agent policy", "None")
-	}
-}
-
-func delegationModeOf(policy *core.SubagentPolicy) DelegationMode {
-	switch {
-	case policy.UsesMjolnir():
-		return DelegationModeMjolnir
-	case policy.IsNative():
-		return DelegationModeNative
-	default:
-		return DelegationModeNone
-	}
-}
-
-var (
-	delegationModesWithoutNative = []DelegationMode{DelegationModeMjolnir, DelegationModeNone}
-	delegationModesAll           = []DelegationMode{DelegationModeNative, DelegationModeMjolnir, DelegationModeNone}
-)
-
-func (d *SubagentDraft) orchestratorsAvailable() bool {
-	return d.policy.UsesMjolnir() && d.orchestratorsConfigured
+	oracleConfigured        bool
+	unsupported             bool
+	profileID, providerKey  *string
 }
 
 func newSubagentDraft(policy core.SubagentPolicy) SubagentDraft {
-	draft := SubagentDraft{policy: policy}
-	if policy.UsesMjolnir() {
-		remembered := policy
-		draft.lastMjolnirPolicy = &remembered
-	}
-	return draft
+	return SubagentDraft{policy: policy, straightforward: policy.Straightforward, subtle: policy.Subtle}
 }
 
-// modes is the entries the combo box lists. Native is hidden for a harness
-// without sub-agents of its own, where it would do nothing.
-func (d *SubagentDraft) modes() []DelegationMode {
-	if d.harness != nil && !d.harness.HasNativeSubagents() {
-		return delegationModesWithoutNative
-	}
-	return delegationModesAll
-}
-
-// shown is policy as this choice shows it for the profile's harness.
-func (d *SubagentDraft) shown(policy *core.SubagentPolicy) core.SubagentPolicy {
-	if d.harness != nil {
-		return policy.AsChoiceFor(*d.harness)
-	}
-	return *policy
-}
-
-// selected is the policy the draft shows.
+// Derive the submitted policy from exactly the grants shown in both dialogs.
 func (d *SubagentDraft) selected() core.SubagentPolicy {
-	return d.shown(&d.policy)
+	policy := d.policy
+	if !policy.WorkersEnabled() && !d.oracleChecked() {
+		return core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+	}
+	policy.NoOracle = !d.oracleChecked()
+	return policy
 }
 
-// createSelection is nil for an untouched Create default, which admission
-// resolves against the current provider default.
+func (d *SubagentDraft) oracleChecked() bool {
+	return d.oracleConfigured && d.policy.OracleEnabled()
+}
+
 func (d *SubagentDraft) createSelection() *core.SubagentPolicy {
-	if d.chosenPolicy == nil {
-		return nil
-	}
 	selected := d.selected()
 	return &selected
 }
 
-// isMjolnirIndex reports whether the combo box entry at index is Mjolnir.
-func (d *SubagentDraft) isMjolnirIndex(index int) bool {
-	modes := d.modes()
-	return index >= 0 && index < len(modes) && modes[index] == DelegationModeMjolnir
-}
-
-// subagentPolicyEqual is SubagentPolicy's derived PartialEq: the zero mode is
-// Native, and only Mjolnir carries choices.
-func subagentPolicyEqual(a, b *core.SubagentPolicy) bool {
-	if a.IsNative() || b.IsNative() {
-		return a.IsNative() && b.IsNative()
-	}
-	if a.Mode != b.Mode {
-		return false
-	}
-	if a.Mode != core.SubagentPolicyMjolnir {
-		return true
-	}
-	return a.Orchestrators == b.Orchestrators &&
-		reflect.DeepEqual(a.Straightforward, b.Straightforward) &&
-		reflect.DeepEqual(a.Subtle, b.Subtle)
-}
-
-// subagentDefaultMjolnir is Mjolnir with no orchestrators and no overrides.
-func subagentDefaultMjolnir() core.SubagentPolicy {
-	return core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
-}
-
-func (d *SubagentDraft) policies() []string {
-	remembered := &d.policy
-	if d.lastMjolnirPolicy != nil {
-		remembered = d.lastMjolnirPolicy
-	}
-	label := func(name string, choice *core.SubagentChoice) (string, bool) {
-		if choice == nil {
-			return "", false
-		}
-		if choice.Effort != nil {
-			return l10n.F("%s: %s, %s", name, core.FormatHarnessModelLabel(choice.Model, choice.Harness), *choice.Effort), true
-		}
-		return l10n.F("%s: %s", name, core.FormatHarnessModelLabel(choice.Model, choice.Harness)), true
-	}
-	var overrides []string
-	if text, ok := label(l10n.T("straightforward"), remembered.OverrideChoice(core.SubagentTaskTypeStraightforward)); ok {
-		overrides = append(overrides, text)
-	}
-	if text, ok := label(l10n.T("subtle"), remembered.OverrideChoice(core.SubagentTaskTypeSubtle)); ok {
-		overrides = append(overrides, text)
-	}
-	mjolnir := "Mjolnir"
-	if len(overrides) > 0 {
-		mjolnir = fmt.Sprintf("Mjolnir (%s)", strings.Join(overrides, "; "))
-	}
-	modes := d.modes()
-	policies := make([]string, 0, len(modes))
-	for _, mode := range modes {
-		if mode == DelegationModeMjolnir {
-			policies = append(policies, mjolnir)
-		} else {
-			policies = append(policies, mode.label())
-		}
-	}
-	return policies
-}
-
-func (d *SubagentDraft) policyIndex() int {
-	selected := d.selected()
-	return max(slices.Index(d.modes(), delegationModeOf(&selected)), 0)
-}
-
-func (d *SubagentDraft) enabledPolicies() []bool {
-	_, unavailable := d.unavailableReason()
-	modes := d.modes()
-	enabled := make([]bool, len(modes))
-	for index, mode := range modes {
-		enabled[index] = mode != DelegationModeMjolnir || !unavailable
-	}
-	return enabled
-}
-
 func (d *SubagentDraft) unavailableReason() (string, bool) {
-	if d.discovery == nil || d.discovery.Result == nil || d.discovery.Result.Err == nil {
-		return "", false
+	if d.unsupported {
+		return l10n.T("This profile does not support Mjolnir delegation."), true
 	}
-	return *d.discovery.Result.Err, true
+	if !d.workersConfigured {
+		return l10n.T("Set up workers in Settings → Sub-agents."), true
+	}
+	return "", false
 }
 
 func (d *SubagentDraft) error() (string, bool) {
-	if !d.policy.UsesMjolnir() {
-		return "", false
-	}
-	return d.unavailableReason()
-}
-
-func (d *SubagentDraft) selectPolicy(index int) bool {
-	modes := d.modes()
-	if index < 0 || index >= len(modes) {
-		return false
-	}
-	mode := modes[index]
-	if _, unavailable := d.unavailableReason(); mode == DelegationModeMjolnir && unavailable {
-		return false
-	}
-	var policy core.SubagentPolicy
-	switch mode {
-	case DelegationModeNative:
-		policy = core.SubagentPolicy{Mode: core.SubagentPolicyNative}
-	case DelegationModeMjolnir:
-		policy = subagentDefaultMjolnir()
-		if d.lastMjolnirPolicy != nil {
-			policy = *d.lastMjolnirPolicy
-		}
-	default:
-		policy = core.SubagentPolicy{Mode: core.SubagentPolicyNone}
-	}
 	selected := d.selected()
-	shown := d.shown(&policy)
-	changed := !subagentPolicyEqual(&selected, &shown)
-	chosen := policy
-	d.chosenPolicy = &chosen
-	if policy.UsesMjolnir() {
-		remembered := policy
-		d.lastMjolnirPolicy = &remembered
+	if selected.WorkersEnabled() || (selected.UsesMjolnir() && d.unsupported) {
+		return d.unavailableReason()
 	}
-	d.policy = policy
-	return changed
+	return "", false
 }
 
-func (d *SubagentDraft) activate(id WizardControl) bool {
-	if id != WizardControlSubagents {
-		return false
-	}
-	d.combo.Open(id, d.policyIndex())
-	return true
+type delegationCheckbox struct {
+	id               WizardControl
+	label            string
+	checked, enabled bool
 }
 
-// apply applies an interaction with one of the draft's controls; ok is false
-// for an interaction that is not the draft's, otherwise changed reports
-// whether the draft changed.
-func (d *SubagentDraft) apply(interaction chat.Interaction[WizardControl]) (changed bool, ok bool) {
-	switch interaction := interaction.(type) {
-	case chat.InteractionComboBoxCommit[WizardControl]:
-		switch {
-		case interaction.ID == WizardControlSubagents:
-			return d.selectPolicy(interaction.Index), true
-
+func (d *SubagentDraft) boxes() []delegationCheckbox {
+	// A move to a less capable profile must still let the user clear any grant.
+	box := func(id WizardControl, label string, checked, available bool) delegationCheckbox {
+		available = !d.unsupported && available
+		if d.locked {
+			return delegationCheckbox{id, label, checked && available, false}
 		}
-	case chat.InteractionToggle[WizardControl]:
-		if interaction.ID == WizardControlOrchestrators && d.orchestratorsAvailable() {
-			if !d.policy.UsesMjolnir() {
-				return false, false
+		return delegationCheckbox{id, label, checked, checked || available}
+	}
+	return []delegationCheckbox{
+		box(WizardControlWorkers, l10n.T("Workers"), d.policy.WorkersEnabled(), d.workersConfigured),
+		box(WizardControlOrchestrators, l10n.T("Orchestrators"), d.policy.OrchestratorsEnabled(), d.workersConfigured && d.orchestratorsConfigured),
+		box(WizardControlOracle, l10n.T("Oracle"), d.oracleChecked(), d.oracleConfigured),
+	}
+}
+
+func (d *SubagentDraft) toggle(id WizardControl) bool {
+	for _, box := range d.boxes() {
+		if box.id != id || !box.enabled {
+			continue
+		}
+		workers, orchestrators, oracle := d.policy.WorkersEnabled(), d.policy.OrchestratorsEnabled(), d.oracleChecked()
+		switch id {
+		case WizardControlWorkers:
+			workers = !workers
+			orchestrators = workers && orchestrators
+		case WizardControlOrchestrators:
+			orchestrators = !orchestrators
+			workers = workers || orchestrators
+		case WizardControlOracle:
+			oracle = !oracle
+		default:
+			return false
+		}
+		policy := core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+		if workers || oracle {
+			policy = core.SubagentPolicy{
+				Mode: core.SubagentPolicyMjolnir, NoWorkers: !workers, Orchestrators: orchestrators, NoOracle: !oracle,
+				Straightforward: d.straightforward, Subtle: d.subtle,
 			}
-			d.policy.Orchestrators = !d.policy.Orchestrators
-			chosen := d.policy
-			d.chosenPolicy = &chosen
-			remembered := d.policy
-			d.lastMjolnirPolicy = &remembered
-			return true, true
 		}
+		d.policy, d.chosenPolicy = policy, &policy
+		return true
 	}
-	return false, false
+	return false
+}
+
+func (d *SubagentDraft) apply(interaction chat.Interaction[WizardControl]) bool {
+	toggle, ok := interaction.(chat.InteractionToggle[WizardControl])
+	return ok && d.toggle(toggle.ID)
 }
 
 func (d *SubagentDraft) declare(form *chat.Dialog[WizardControl]) {
-	form.DeclareWithEnabled(
-		WizardControlSubagents,
-		chat.ControlKindComboBox{
-			Len:      len(d.policies()),
-			Selected: d.combo.Selection(WizardControlSubagents, d.policyIndex()),
-			Expanded: d.combo.IsOpen(WizardControlSubagents),
-		},
-		true,
-	)
-	form.SetRowEnabled(WizardControlSubagents, d.enabledPolicies())
-
-	if d.orchestratorsAvailable() {
-		form.DeclareWithEnabled(WizardControlOrchestrators, chat.ControlKindCheckbox{}, true)
+	for _, box := range d.boxes() {
+		form.DeclareWithEnabled(box.id, chat.ControlKindCheckbox{}, box.enabled)
 	}
 }
 
@@ -325,74 +147,38 @@ func (d *SubagentDraft) refreshCreate(profile string, providerKey *string, confi
 		id := profile
 		d.profileID = &id
 		d.chosenPolicy = nil
-		d.lastMjolnirPolicy = nil
-		// SubagentPolicy's Rust default is Native.
-		d.policy = core.SubagentPolicy{Mode: core.SubagentPolicyNative}
-		if remembered != nil {
-			d.policy = *remembered
-		}
-		d.combo = chat.ComboBoxState[WizardControl]{}
 	}
 	d.providerKey = providerKey
-	// Keep the user's intent separate from the available displayed policy.
-	desired := subagentDefaultMjolnir()
-	switch {
-	case d.chosenPolicy != nil:
+	desired := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	if d.chosenPolicy != nil {
 		desired = *d.chosenPolicy
-	case remembered != nil:
+	} else if remembered != nil {
 		desired = *remembered
 	}
-	if desired.UsesMjolnir() {
-		lastMjolnir := desired
-		d.lastMjolnirPolicy = &lastMjolnir
+	if d.chosenPolicy == nil {
+		d.straightforward, d.subtle = desired.Straightforward, desired.Subtle
 	}
 	d.updateChoices(profile, config)
-	policy := desired
-	if _, unavailable := d.unavailableReason(); desired.UsesMjolnir() && unavailable {
-		policy = core.SubagentPolicy{Mode: core.SubagentPolicyNative}
+	if d.unsupported || desired.IsNative() {
+		desired = core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+	} else if desired.UsesMjolnir() {
+		desired.NoWorkers = desired.NoWorkers || !d.workersConfigured
+		desired.NoOracle = desired.NoOracle || !d.oracleConfigured
+		desired.Orchestrators = desired.WorkersEnabled() && desired.Orchestrators && d.orchestratorsConfigured
+		if desired.NoWorkers && desired.NoOracle {
+			desired = core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+		}
 	}
-	if !subagentPolicyEqual(&d.policy, &policy) {
-		d.policy = policy
-		d.combo = chat.ComboBoxState[WizardControl]{}
-	}
+	d.policy = desired
 }
 
 func (d *SubagentDraft) updateChoices(profile string, config *core.Config) {
-	autoPrimary := profile == ""
-	d.harness = nil
-	if !autoPrimary {
-		if harness, ok := config.Profiles[profile]; ok {
-			kind := harness.Kind
-			d.harness = &kind
-		}
-	}
+	// Auto (Primary) selects a profile at launch. A named profile must still be enabled.
+	selected, enabled := config.EnabledProfile(profile)
+	d.unsupported = profile != "" && (!enabled || !selected.Kind.SupportsDelegationTools())
+	d.workersConfigured = d.straightforward != nil || config.Subagents.IsConfigured()
 	d.orchestratorsConfigured = config.OrchestratorsConfigured()
-	policy := d.policy
-	if d.lastMjolnirPolicy != nil {
-		policy = *d.lastMjolnirPolicy
-	}
-	var result client.DaemonResult[core.SubagentOptions]
-	harness, known := config.Profiles[profile]
-	switch {
-	case !autoPrimary && !(known && harness.Kind.SupportsDelegationTools()):
-		result = client.DaemonErr[core.SubagentOptions](l10n.T("Mjolnir sub-agents need a Claude, Codex, DSH, or OpenCode profile"))
-	case len(config.Subagents.EffectiveChoices(policy, core.SubagentTaskTypeStraightforward)) > 0:
-		// Subtle and Oracle are optional; straightforward alone enables Mjolnir.
-		result = client.DaemonOk(core.SubagentOptions{})
-	default:
-		result = client.DaemonErr[core.SubagentOptions](l10n.T("Set up Mjolnir sub-agents in Settings -> Sub-agents"))
-	}
-	d.discovery = &SubagentDiscovery{Result: &result}
-}
-
-// reviewSubagentDraft is the Move review step's delegation draft and
-// destination profile.
-func (d *DashboardState) reviewSubagentDraft() (draft *SubagentDraft, profile string, ok bool) {
-	mode, resuming := d.mode.(ModeResume)
-	if !resuming || mode.step != WizardStepReview || !mode.subagentChoiceApplies(d) {
-		return nil, "", false
-	}
-	return mode.subagents, mode.destinationProfile(), true
+	d.oracleConfigured = config.Subagents.OracleConfigured()
 }
 
 func (d *DashboardState) takeSubagentDiscovery() DashboardAction {
@@ -410,27 +196,41 @@ func (d *DashboardState) takeSubagentDiscovery() DashboardAction {
 		wizard.subagents.refreshCreateFromState(profile, provider, d.config.Get(), d.state.Get())
 		return nil
 	}
-	isSubagent := false
-	if wizard, ok := d.mode.(ModeResume); ok {
-		isSubagent = d.state.Get().Subagents.ContainsKey(wizard.sessionID)
-	}
-	config := d.config.Get()
-	draft, profile, ok := d.reviewSubagentDraft()
-	if !ok {
+	mode, ok := d.mode.(ModeResume)
+	if !ok || mode.step != WizardStepReview || !mode.subagentChoiceApplies(d) {
 		return nil
 	}
-	draft.updateChoices(profile, config)
-	// Depth-one orchestrators may delegate workers, but cannot add another level.
-	if isSubagent {
+	d.updateMoveChoices(mode.ResumeWizard)
+	return nil
+}
+
+func (d *DashboardState) moveSession(id string, retry *core.MoveOperation) *core.SessionRecord {
+	session := d.SessionRecord(id)
+	if session == nil && retry != nil {
+		return retry.RecoverySession
+	}
+	return session
+}
+
+func (d *DashboardState) updateMoveChoices(mode *ResumeWizard) {
+	draft := mode.subagents
+	draft.updateChoices(mode.destinationProfile(), d.config.Get())
+	session := d.moveSession(mode.sessionID, mode.retry)
+	if (mode.retry != nil && mode.retry.Selection.OracleChoice != nil) || (session != nil && session.OracleChoice != nil) {
+		draft.oracleConfigured = true
+	}
+	if d.state.Get().Subagents.ContainsKey(mode.sessionID) {
+		// Only workspace owners can consult an advisor. Delegation stops at two levels.
+		owns, _ := d.state.Get().OwnsEnvironment(mode.sessionID)
+		draft.oracleConfigured = draft.oracleConfigured && owns
 		draft.orchestratorsConfigured = false
 	}
-	return nil
 }
 
 // subagentSelection is the displayed effective policy for comparison with a
 // prepared Move; nil when the choice does not apply.
 func (w *ResumeWizard) subagentSelection(dashboard *DashboardState) *core.SubagentPolicy {
-	if !w.subagentChoiceApplies(dashboard) {
+	if !w.editableDelegation(dashboard) {
 		return nil
 	}
 	selected := w.subagents.selected()
@@ -444,18 +244,32 @@ func (w *ResumeWizard) subagentChoiceApplies(dashboard *DashboardState) bool {
 	return w.moving && !(isChild && !child.Orchestrator)
 }
 
-// subagentChange is the policy a Move request carries: nil keeps the
-// session's own, so an untouched choice changes nothing. A stored Native that
-// the destination shows as None is untouched, and keeps working there.
+func (w *ResumeWizard) editableDelegation(dashboard *DashboardState) bool {
+	return w.subagentChoiceApplies(dashboard) && !w.subagents.locked
+}
+
+// A checked grant must work at the destination even if it was inherited.
+func (w *ResumeWizard) invalidDelegation(dashboard *DashboardState) bool {
+	if !w.editableDelegation(dashboard) {
+		return false
+	}
+	_, invalid := w.subagents.error()
+	return invalid
+}
+
+// Keep an explicit retry selection explicit, even if the user changes it
+// back to the source policy. Omission can restore the failed destination.
 func (w *ResumeWizard) subagentChange(dashboard *DashboardState) *core.SubagentPolicy {
+	selected := w.subagentSelection(dashboard)
+	if selected == nil || (w.retry != nil && w.retry.Selection.Subagents != nil) {
+		return selected
+	}
 	var stored core.SubagentPolicy
-	if session := dashboard.SessionRecord(w.sessionID); session != nil && session.Subagents != nil {
+	if session := dashboard.moveSession(w.sessionID, w.retry); session != nil && session.Subagents != nil {
 		stored = *session.Subagents
 	}
-	selected := w.subagents.selected()
-	shown := w.subagents.shown(&stored)
-	if !w.subagentChoiceApplies(dashboard) || subagentPolicyEqual(&selected, &shown) {
+	if selected.Equal(stored) {
 		return nil
 	}
-	return &selected
+	return selected
 }

@@ -249,8 +249,7 @@ target's platform from GitHub, checks it against the SHA-256 digest Mjolnir
 ships, and installs it in its own cache; it needs no Node.js. A managed launch
 sets `COPILOT_AUTO_UPDATE=false`, so Copilot does not replace it. Mjolnir was
 tested against 1.0.128; an older `copilot` may not start Mjolnir's MCP servers
-(1.0.105 refused them), and a newer one's new slash commands are refused under
-configured approvals until Mjolnir knows them.
+(1.0.105 refused them).
 
 A profile needs a GitHub account with a Copilot subscription. It can sign in
 either way:
@@ -268,9 +267,7 @@ either way:
   a fine-grained personal access token with the "Copilot Requests"
   permission. Classic `ghp_` tokens do not work. Put it in `secrets.toml` and
   add `COPILOT_GITHUB_TOKEN = { from_secret = "COPILOT_GITHUB_TOKEN" }` under
-  `[profiles.<profile>.environment]`. The profile's `environment` is the only
-  source: a token exported where the daemon or a target's login shell runs is
-  not used, so it cannot override a profile's own login.
+  `[profiles.<profile>.environment]`, or export it before the daemon starts.
 
 ```toml
 [profiles.copilot]
@@ -293,15 +290,10 @@ On configured-approval targets Mjolnir sets Copilot's `allow_all` option to
 `off` and keeps the session in Copilot's Agent or Plan mode, so the tool, path
 and URL requests Copilot would otherwise approve itself ask through Mjolnir,
 where the [Mjolnir guardian](/security/#the-mjolnir-guardian) can review them. Copilot's
-Autopilot mode, which approves everything itself, is refused there, and
-`COPILOT_ALLOW_ALL` from a target's login shell never reaches Copilot. Copilot
-also changes these from inside a prompt that starts with one of its commands,
-such as `/allow-all`, `/yolo`, `/permissions` or `/autopilot`, so on these
-targets Mjolnir does not send a prompt that starts with a Copilot command
-other than `/blame`, `/compact`, `/context`, `/init`, `/list-dirs`, `/model`,
-`/plan`, `/rename`, `/research`, `/reset-allowed-tools`, `/review`,
-`/rubber-duck`, `/security-review` or `/usage`, and says why. Unconstrained
-targets set `allow_all` to `on` and send every prompt. Copilot's own `auto`
+Autopilot mode, which approves everything itself, is refused there. Prompts
+are sent as typed, so Copilot's own commands such as `/allow-all` or
+`/autopilot` work as they do in Copilot. Unconstrained targets set `allow_all`
+to `on`. Copilot's own `auto`
 approval setting, an LLM review that GitHub says is not a security boundary,
 is never used.
 

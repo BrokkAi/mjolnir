@@ -1148,6 +1148,25 @@ func tryBakedHarness(harness core.HarnessKind, executionPolicy core.ExecutionPol
 	return managed, nil
 }
 
+// windowsRunsNpmBridge reports whether a managed Windows launch runs this
+// harness's npm package with the managed Node.js. Npm's own `.bin` entry is a
+// shell shim there, which Windows cannot start directly.
+func windowsRunsNpmBridge(harness core.HarnessKind) bool {
+	switch harness {
+	case core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindMcode, core.HarnessKindMuse, core.HarnessKindDsh:
+		return true
+	default:
+		return false
+	}
+}
+
+// windowsRunsProvider reports whether a managed Windows launch starts this
+// harness's own executable (windowsManagedProvider) as the ACP server. Every
+// harness is either this or an npm bridge.
+func windowsRunsProvider(harness core.HarnessKind) bool {
+	return !windowsRunsNpmBridge(harness)
+}
+
 // windowsBridgeScript resolves the exact npm package bin, not npm's cmd shim.
 func windowsBridgeScript(install string, harness core.HarnessKind) (string, error) {
 	var pkg, bin string
@@ -1160,6 +1179,8 @@ func windowsBridgeScript(install string, harness core.HarnessKind) (string, erro
 		pkg, bin = "@minimax-ai/code", "mcode"
 	case core.HarnessKindMuse:
 		pkg, bin = "@brokkai/muse-acp", "muse-acp"
+	case core.HarnessKindDsh:
+		pkg, bin = "@brokkai/dsh-acp", "dsh-acp"
 	default:
 		return "", fmt.Errorf("%s has no npm bridge", harness.DisplayName())
 	}
@@ -1204,6 +1225,8 @@ func windowsManagedProvider(install string, harness core.HarnessKind) string {
 		return filepath.Join(install, "bin", "copilot.exe")
 	case core.HarnessKindOpenCode:
 		return filepath.Join(install, "opencode.exe")
+	case core.HarnessKindAntigravity:
+		return filepath.Join(install, "bin", "agy.exe")
 	default:
 		return ""
 	}
@@ -1274,7 +1297,7 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 	var command string
 	var args []string
 	switch {
-	case runtime.GOOS == "windows" && (harness == core.HarnessKindCodex || harness == core.HarnessKindClaude || harness == core.HarnessKindMcode || harness == core.HarnessKindMuse):
+	case runtime.GOOS == "windows" && windowsRunsNpmBridge(harness):
 		script, err := windowsBridgeScript(install, harness)
 		if err != nil {
 			dropLease()
@@ -1297,7 +1320,7 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 			return nil, err
 		}
 		command, args = node, entrypoint.Argv(script, bridgeArgs...)
-	case runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative || harness == core.HarnessKindOpenCode || harness == core.HarnessKindCopilot):
+	case runtime.GOOS == "windows" && windowsRunsProvider(harness):
 		command = cliEntrypoint
 		var err error
 		if args, err = nativeACPArgs(harness, executionPolicy, environment); err != nil {
@@ -1326,7 +1349,7 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 		}
 	}
 	entrypoint := filepath.Join(install, selected.Entrypoint)
-	if runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative || harness == core.HarnessKindOpenCode || harness == core.HarnessKindCopilot) {
+	if runtime.GOOS == "windows" && windowsRunsProvider(harness) {
 		entrypoint = cliEntrypoint
 	}
 	return &ManagedHarness{
@@ -1532,7 +1555,12 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 	if harness == core.HarnessKindCodex || harness == core.HarnessKindClaude || harness == core.HarnessKindDsh {
 		cli := filepath.Join(staging, selected.CLIEntrypoint)
 		if runtime.GOOS == "windows" {
-			cli = windowsManagedProvider(staging, harness)
+			// DSH's command-line program is the bridge itself.
+			if cli = windowsManagedProvider(staging, harness); cli == "" {
+				if cli, err = windowsBridgeScript(staging, harness); err != nil {
+					return err
+				}
+			}
 		}
 		probe, err := nodeEntrypointCommand(cli, []string{"--version"}, environment, managedNode)
 		if err != nil {
@@ -1858,6 +1886,15 @@ func installAntigravityFromMetadata(ctx context.Context, staging string, environ
 	artifact, err := runtimeArtifactFromMetadata("antigravity", metadata, harnessPlatformKey())
 	if err != nil {
 		return err
+	}
+	if runtime.GOOS == "windows" {
+		// Google publishes the Windows build as the bare executable, of about
+		// 300 MB.
+		executable := windowsManagedProvider(staging, core.HarnessKindAntigravity)
+		if err := os.MkdirAll(filepath.Dir(executable), 0o777); err != nil {
+			return err
+		}
+		return downloadLargeVerifiedAsync(ctx, artifact.URL, executable, artifact.Sha256, environment)
 	}
 	archive := filepath.Join(staging, "agy.tar.gz")
 	if err := downloadVerifiedAsync(ctx, artifact.URL, archive, artifact.Sha256, environment); err != nil {
@@ -3689,7 +3726,7 @@ func completePublishedInstall(path string, harness core.HarnessKind, selected co
 }
 
 func validateEntrypoint(path string, selected core.HarnessPin, harness core.HarnessKind) error {
-	if runtime.GOOS == "windows" && (harness == core.HarnessKindCodex || harness == core.HarnessKindClaude || harness == core.HarnessKindMcode || harness == core.HarnessKindMuse) {
+	if runtime.GOOS == "windows" && windowsRunsNpmBridge(harness) {
 		script, err := windowsBridgeScript(path, harness)
 		if err != nil {
 			return err
@@ -3702,7 +3739,7 @@ func validateEntrypoint(path string, selected core.HarnessPin, harness core.Harn
 		}
 		return nil
 	}
-	if runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative || harness == core.HarnessKindOpenCode || harness == core.HarnessKindCopilot) {
+	if runtime.GOOS == "windows" && windowsRunsProvider(harness) {
 		provider := windowsManagedProvider(path, harness)
 		if !EntrypointIsExecutable(provider) {
 			return fmt.Errorf("%s installer did not create %s", harness.DisplayName(), provider)

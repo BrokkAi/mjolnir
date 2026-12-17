@@ -225,8 +225,11 @@ func TestCliLoginTargetsOnlyTheSelectedProfileHomeForEveryHarness(t *testing.T) 
 		core.InstallFakeCommand(tools, "dsh",
 			"#!/bin/sh\necho \"dsh should never be invoked by login\" >&2\nexit 99\n")
 		// Copilot signs in only when its home keeps the login in plain text
-		// and no token in the environment stands in for the login.
-		command.Env = append(command.Env, "COPILOT_GITHUB_TOKEN=ambient-token", "GH_TOKEN=ambient-token")
+		// and no token in the environment stands in for the login. GH_TOKEN
+		// stands for the variables `copilot login` would store instead of
+		// signing in; COPILOT_GITHUB_TOKEN would instead make the profile
+		// sign in with that token, as an API key does for other harnesses.
+		command.Env = append(command.Env, "GH_TOKEN=ambient-token")
 		loginIsolationWrite(t, filepath.Join(loginIsolationProfileHome(root, core.HarnessKindCopilot), "settings.json"),
 			[]byte("// the person's own setting\n{\"beep\": false}\n"), 0o644)
 		core.InstallFakeCommand(tools, "copilot",

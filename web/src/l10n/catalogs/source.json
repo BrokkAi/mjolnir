@@ -293,20 +293,6 @@
         ]
       }
     },
-    "sub-agent policy": {
-      "Native": {
-        "in": [
-          "web/src/features/move/MoveView.tsx",
-          "web/src/features/new-session/NewSessionView.tsx"
-        ]
-      },
-      "None": {
-        "in": [
-          "web/src/features/move/MoveView.tsx",
-          "web/src/features/new-session/NewSessionView.tsx"
-        ]
-      }
-    },
     "sub-agent state": {
       "cancelled": {
         "in": [
@@ -1086,6 +1072,11 @@
         "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
+    "+ Create a new GitHub repository": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "+ Create bundle from repository": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -1819,6 +1810,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Choose a folder that does not exist yet; it is created for you.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Choose a profile and a compatible target.": {
       "in": [
         "web/src/features/resume/SuspendedSessions.tsx"
@@ -1974,11 +1970,6 @@
     "Configuration": {
       "in": [
         "web/src/features/conversation/SessionInfoSheet.tsx"
-      ]
-    },
-    "Configure orchestrator models in mj's TUI Settings → Sub-agents.": {
-      "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Confirm": {
@@ -2215,6 +2206,11 @@
     "Could not create a workspace: %s": {
       "in": [
         "desktop/src/app/newSession.ts"
+      ]
+    },
+    "Could not create project: %s": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Could not dismiss the notification: %s": {
@@ -2457,6 +2453,11 @@
         "web/src/features/usage/UsageView.tsx"
       ]
     },
+    "Create a new GitHub repository here": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Create an isolated managed checkout": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -2467,10 +2468,30 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Create project": {
+      "in": [
+        "web/src/features/new-session/NewRepositoryForm.tsx"
+      ]
+    },
     "Created": {
       "in": [
         "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Created project %s.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Creates the repository with a README and clones it into the project directory.": {
+      "in": [
+        "web/src/features/new-session/NewRepositoryForm.tsx"
+      ]
+    },
+    "Creates the repository with a README and uses it for this session.": {
+      "in": [
+        "web/src/features/new-session/NewRepositoryForm.tsx"
       ]
     },
     "Ctrl/Cmd+Enter submits.": {
@@ -2539,7 +2560,7 @@
     },
     "Delegation": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/Delegation.tsx"
       ]
     },
     "Delete": {
@@ -2688,6 +2709,21 @@
     "Discard all untracked and suspend": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Discard and cancel": {
+      "in": [
+        "web/src/features/elicitation/ElicitationCard.tsx"
+      ]
+    },
+    "Discard and decline": {
+      "in": [
+        "web/src/features/elicitation/ElicitationCard.tsx"
+      ]
+    },
+    "Discard and dismiss": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
       ]
     },
     "Discard queued work and start idle": {
@@ -3157,6 +3193,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "GitHub repository name": {
+      "in": [
+        "web/src/features/new-session/NewRepositoryForm.tsx"
+      ]
+    },
     "Give the daemon a name and an address.": {
       "in": [
         "desktop/electron/main.ts"
@@ -3565,6 +3606,11 @@
     "Keep directory files": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Keep editing": {
+      "in": [
+        "web/src/components/ActionCard.tsx"
       ]
     },
     "Keep only commits reachable from At and Diff base": {
@@ -4760,6 +4806,7 @@
     },
     "Oracle": {
       "in": [
+        "web/src/features/Delegation.tsx",
         "web/src/features/targets/TargetsView.tsx"
       ]
     },
@@ -4770,7 +4817,7 @@
     },
     "Orchestrators": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/Delegation.tsx",
         "web/src/features/usage/usageMath.ts"
       ]
     },
@@ -5025,6 +5072,11 @@
     "Provider unavailable · retrying in %s": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Public (anyone can see it; otherwise private)": {
+      "in": [
+        "web/src/features/new-session/NewRepositoryForm.tsx"
       ]
     },
     "Publication": {
@@ -5982,6 +6034,11 @@
         "web/src/features/settings/ManagedSetupDialog.tsx"
       ]
     },
+    "Set up workers in Settings → Sub-agents.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
     "Settings": {
       "in": [
         "web/src/components/shell/NavContent.tsx",
@@ -6401,12 +6458,6 @@
     "Sub-agent of %s": {
       "in": [
         "desktop/src/app/Conversation.tsx"
-      ]
-    },
-    "Sub-agent policy": {
-      "in": [
-        "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Sub-agents": {
@@ -6955,6 +7006,11 @@
         "desktop/src/app/systemAttention.ts"
       ]
     },
+    "This profile does not support Mjolnir delegation.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
     "This question is no longer waiting.": {
       "in": [
         "web/src/features/notifications/InlineElicitationCard.tsx"
@@ -7469,19 +7525,14 @@
         "desktop/src/app/DesktopTriageSettings.tsx"
       ]
     },
-    "Use saved choice (%s)": {
-      "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
     "Use the destination's default resource sizing": {
       "in": [
         "web/src/features/move/MoveView.tsx"
       ]
     },
-    "Use the launch default": {
+    "Use the existing repository": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/new-session/NewRepositoryForm.tsx"
       ]
     },
     "Version %s is ready to install. Restart Mjolnir, or choose Install and Restart when you quit.": {
@@ -7572,6 +7623,16 @@
         "web/src/stores/activityFeed.ts"
       ]
     },
+    "Worker models": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Workers": {
+      "in": [
+        "web/src/features/Delegation.tsx"
+      ]
+    },
     "Working": {
       "in": [
         "desktop/src/app/model.ts",
@@ -7634,6 +7695,11 @@
     "Your sessions keep running.": {
       "in": [
         "desktop/src/app/App.tsx"
+      ]
+    },
+    "Your typed answer will be lost.": {
+      "in": [
+        "web/src/components/ActionCard.tsx"
       ]
     },
     "Zoom": {
@@ -7779,6 +7845,11 @@
     "less than a minute": {
       "in": [
         "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
+    "name or owner/name": {
+      "in": [
+        "web/src/features/new-session/NewRepositoryForm.tsx"
       ]
     },
     "new": {

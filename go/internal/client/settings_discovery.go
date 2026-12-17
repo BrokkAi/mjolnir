@@ -141,6 +141,10 @@ func unavailablePending(value any) bool {
 	return ok && len(pending) != 0
 }
 
+// ReviewerDiscovery is the member of `_reviewer_options` that names the
+// profiles whose models no reviewer row can offer yet.
+const ReviewerDiscovery = "discovery"
+
 // FillReviewerOptionsForConfig uses a configuration already resolved by the daemon.
 func FillReviewerOptionsForConfig(draft *any, capabilities *core.ProfileCapabilitiesSnapshot, config *core.Config) {
 	FillReviewerOptionsForView(draft, core.DaemonCapabilitiesView(capabilities, config))
@@ -193,6 +197,23 @@ func FillReviewerOptionsForView(draft *any, view core.ProfileCapabilitiesView) {
 			}
 			options.Set("brief_writer", value)
 		}
+	}
+	// Every row offers every harness's models, so what discovery is missing
+	// belongs to the page: a row's own pending and failed lists follow the
+	// harness it selects and say nothing about the others.
+	if models != nil {
+		discovery := jsonvalue.Object{}
+		for _, list := range []struct {
+			key      string
+			profiles []string
+		}{{"pending", models.Pending}, {"failed", models.Failed}} {
+			values := make([]any, len(list.profiles))
+			for index, profile := range list.profiles {
+				values[index] = profile
+			}
+			discovery.Set(list.key, values)
+		}
+		options.Set(ReviewerDiscovery, discovery)
 	}
 	settingsSet(draft, options, "_reviewer_options")
 }

@@ -87,6 +87,16 @@ func TestMain(m *testing.M) {
 			if err := os.WriteFile(filepath.Join(pkg, "dist", "index.js"), []byte("fake bridge"), 0666); err != nil {
 				panic(err)
 			}
+			dsh := filepath.Join("node_modules", "@brokkai", "dsh-acp")
+			if err := os.MkdirAll(filepath.Join(dsh, "bin"), 0777); err != nil {
+				panic(err)
+			}
+			if err := os.WriteFile(filepath.Join(dsh, "package.json"), []byte(`{"bin":{"dsh-acp":"bin/dsh-acp.cjs"}}`), 0666); err != nil {
+				panic(err)
+			}
+			if err := os.WriteFile(filepath.Join(dsh, "bin", "dsh-acp.cjs"), []byte("#!/usr/bin/env node\n"), 0666); err != nil {
+				panic(err)
+			}
 			provider := windowsManagedProvider(".", core.HarnessKindCodex)
 			if err := os.MkdirAll(filepath.Dir(provider), 0777); err != nil {
 				panic(err)

@@ -1001,6 +1001,60 @@ func (b *captureWarmBackend) ProfileCapabilitiesSnapshot() *core.ProfileCapabili
 	return &snapshot
 }
 
+// Hard-won: f048e3025e: the reviewer picker showed Fable 5.2 as a bare "fable"
+// beside "claude-fable-5-1", and hid why another harness's models were missing
+// once a row selected Claude.
+func TestReviewerPageNamesAliasedModelsAndEveryProfileItCouldNotLoad(t *testing.T) {
+	if !inIsolatedStore(t, "TestReviewerPageNamesAliasedModelsAndEveryProfileItCouldNotLoad") {
+		return
+	}
+	writeConfig(t, core.ConfigPath(), fmt.Sprintf(`version = %d
+[profiles.claude]
+kind = "claude"
+home = "/tmp/test-claude"
+[profiles.grok]
+kind = "grok"
+home = "/tmp/test-grok"
+[profiles.kimi]
+kind = "kimi"
+home = "/tmp/test-kimi"
+[[review.reviewers]]
+harness = "claude"
+model = "claude-fable-5-1"
+`, core.ConfigVersion))
+	config, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := map[string]string{
+		// As claude-agent-acp 0.117.1 with Claude Code 2.1.347 advertises them.
+		"claude": `{"choices": {"status": "ready", "value": {"model": "default", "observed_at": 0, "efforts": [], "models": [
+			{"value": "default", "name": "Default (recommended)", "description": "Opus 5.5"},
+			{"value": "fable", "name": "Fable 5.2", "description": null},
+			{"value": "claude-fable-5-1", "name": "Fable 5.1", "description": null}]}},
+			"efforts": {"claude-fable-5-1": {"status": "ready", "value": []}}}`,
+		"grok": `{"choices": {"status": "failed", "value": "not signed in"}, "efforts": {}}`,
+		"kimi": `{"choices": {"status": "pending"}, "efforts": {}}`,
+	}
+	capabilities := core.ProfileCapabilitiesSnapshot{Profiles: map[string]core.ProfileCapabilities{}}
+	for id, entry := range entries {
+		identity := config.Profiles[id].CapabilitiesKey(id)
+		capabilities.Profiles[identity] = capabilitiesFor(t, identity, entry).Profiles[identity]
+	}
+	_, draft := client.DraftOpen(&config)
+	settings := settingsIn(l10n.Language("en"))
+	unreachable := discover(settings, &draft, &capabilities, nil)
+	page, err := renderSettingsDraft(settings, draft, []string{"review", "reviewers", "0"}, unreachable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := core.SerdeJSONPretty(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core.AssertGolden(t, "testdata", "reviewer-page-discovery", string(encoded))
+}
+
 func TestDiscoverWarmsWithResolvedEnvironment(t *testing.T) {
 	if !inIsolatedStore(t, "TestDiscoverWarmsWithResolvedEnvironment") {
 		return

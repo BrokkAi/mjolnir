@@ -918,7 +918,7 @@ var choiceLabels = map[string]l10n.Text{
 // ChoiceLabel is how value reads as the setting at path's current choice.
 func (s SettingsText) ChoiceLabel(path []string, value, draft any) string {
 	if modelFieldPath(path) {
-		return FormatModelSelectionLabel(s.loc, value)
+		return modelSelectionLabel(s.loc, value, draft, path[:len(path)-1])
 	}
 	if settingsPathIs(path, "targets", "*", "keep_s3") || settingsPathIs(path, "guardian", "gpu_device") || settingsPathIs(path, "guardian", "container_permissions") {
 		return s.OptionLabel(path, value, draft)
@@ -1023,7 +1023,7 @@ func OptionLabel(path []string, value, draft any) string {
 // OptionLabel is OptionLabel in s's language.
 func (s SettingsText) OptionLabel(path []string, value, draft any) string {
 	if modelFieldPath(path) {
-		return FormatModelSelectionLabel(s.loc, value)
+		return modelSelectionLabel(s.loc, value, draft, path[:len(path)-1])
 	}
 	if settingsPathIs(path, "guardian", "gpu_device") {
 		if value == nil {

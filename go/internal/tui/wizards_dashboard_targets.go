@@ -102,7 +102,7 @@ func (d *DashboardState) addMachineNote(wizard WizardDraft) (string, bool) {
 	case WizardStepProjectDirectory:
 		return d.loneRuntimeNote(wizard)
 	case WizardStepReview:
-		if wizard.Return(d).resume {
+		if wizard.HasBack() && wizard.Return(d).resume {
 			return d.loneRuntimeNote(wizard)
 		}
 	default:

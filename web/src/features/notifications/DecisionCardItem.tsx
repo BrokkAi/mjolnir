@@ -1,4 +1,4 @@
-import { ActionCardBadge, ActionCardOption, ActionCardShell, CARD_BUTTON_CLASS } from '../../components/ActionCard';
+import { ActionCardAbandonButton, ActionCardBadge, ActionCardOption, ActionCardShell, CARD_BUTTON_CLASS, CARD_PRIMARY_BUTTON_CLASS } from '../../components/ActionCard';
 import { newCommandId } from '../conversation/Composer';
 import { useState } from 'react';
 import type { DecisionCard, DecisionResponseKind, SessionRow } from '../../api/types';
@@ -72,7 +72,7 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
     {card.summary && <div className="mt-2"><MarkdownContent text={card.summary} compact /></div>}
     {card.recommendation && <section className={card.summary?.trim() ? 'mt-[1lh]' : 'mt-2'}><h3 className="font-semibold text-fg">{t('Recommendation')}</h3><MarkdownContent text={card.recommendation} compact /></section>}
     <div className="mt-3 space-y-2">{card.options.map((option, i) => <ActionCardOption key={option.id} index={i} label={option.label} recommended={option.recommended} markdownDescription description={option.consequence} selected={selected === option.id} disabled={card.suspended || pending} onSelect={() => setSelected(option.id)} />)}</div>
-    {selected && <button type="button" className={`${button} mt-2`} disabled={pending || card.suspended} onClick={() => void respond('option', selected)}>{t('Confirm selection')}</button>}
+    {selected && <button type="button" className={`${CARD_PRIMARY_BUTTON_CLASS} mt-2`} disabled={pending || card.suspended} onClick={() => void respond('option', selected)}>{t('Confirm selection')}</button>}
     {card.evidence?.map((block, i) => <section key={i} className="mt-3 min-w-0">
       {block.title && <h3 className="font-semibold text-fg"><InlineMarkdown text={block.title} /></h3>}
       {block.type === 'markdown' ? <MarkdownContent text={block.text} compact /> : <>
@@ -88,13 +88,17 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
     {!conversation && <form className="mt-3 flex flex-wrap gap-2" onSubmit={event => { event.preventDefault(); if (draft.trim()) void respond('note'); }}>
       <input aria-label={t('Quick Reply')} className="min-w-0 grow basis-40 rounded-lg border border-line bg-bg px-3 text-fg" value={draft} onChange={event => setDraft(event.target.value)} placeholder={t('Quick Reply')} disabled={card.suspended || pending} />
       {checkin && <button type="button" className={button} disabled={card.suspended || pending || !draft.trim()} onClick={() => void respond('ask')}>{t('Ask (keep paused)')}</button>}
-      <button type="submit" className={button} disabled={card.suspended || pending || !draft.trim()}>{checkin ? t('Steer & resume') : t('Send')}</button>
+      <button type="submit" className={CARD_PRIMARY_BUTTON_CLASS} disabled={card.suspended || pending || !draft.trim()}>{checkin ? t('Steer & resume') : t('Send')}</button>
       {checkin && <span className="w-full text-xs text-muted">{t('Enter sends your reply and resumes review.')}</span>}
     </form>}
     {error && <p role="alert" className="mt-2 text-sm text-danger">{error}</p>}
-    <div className="mt-3 flex gap-2">{!checkin && <button type="button" className={button} disabled={card.suspended || pending} onClick={() => void respond('dismiss')}>{t('Dismiss')}</button>}
-      {!conversation && <button type="button" className={button} onClick={() => navigate({ name: 'conversation', sessionId: row.id, from: 'priority' })}>{t('Open Session ↗')}</button>}
-      {!conversation && onSkip && <button type="button" className={button} onClick={onSkip}>{t('Skip')}</button>}
+    {/* Dismiss abandons the decision, so it sits alone at the far end from the buttons people use to move on. */}
+    <div className="mt-3 flex flex-wrap items-center gap-2">
+      {!checkin && <ActionCardAbandonButton label={t('Dismiss')} discardLabel={t('Discard and dismiss')} guard={!conversation && draft.trim() !== ''} disabled={card.suspended || pending} onAbandon={() => void respond('dismiss')} />}
+      {!conversation && <div className="ms-auto flex flex-wrap items-center gap-2">
+        <button type="button" className={button} onClick={() => navigate({ name: 'conversation', sessionId: row.id, from: 'priority' })}>{t('Open Session ↗')}</button>
+        {onSkip && <button type="button" className={button} onClick={onSkip}>{t('Skip')}</button>}
+      </div>}
     </div>
   </ActionCardShell>;
 }

@@ -10,8 +10,6 @@ package core
 
 import (
 	"slices"
-	"strings"
-	"unicode"
 
 	"github.com/BrokkAi/acp-go/schema"
 )
@@ -273,66 +271,6 @@ const (
 	CopilotAgentMode = "https://agentclientprotocol.com/protocol/session-modes#agent"
 	CopilotPlanMode  = "https://agentclientprotocol.com/protocol/session-modes#plan"
 )
-
-// copilotCommandsUnderApprovals is the Copilot CLI 1.0.128 slash commands a
-// prompt may start with under configured approvals. None of them lets
-// Copilot act without asking, widens the directories it may reach, adds MCP
-// servers, plugins, skills or hooks, or shares the session. Re-check the
-// list when the pin changes.
-var copilotCommandsUnderApprovals = []string{
-	"blame", "compact", "context", "init", "list-dirs", "model", "plan", "rename",
-	"research", "reset-allowed-tools", "review", "rubber-duck", "security-review", "usage",
-}
-
-// PolicyRefusedCommand is the harness command a prompt starts with that the
-// session's execution policy does not let through, if any.
-//
-// Copilot CLI's `/allow-all`, `/yolo`, `/permissions` and `/autopilot` turn
-// on approval of every tool from inside a prompt, with no config change the
-// worker could refuse, and its `permissions.disableBypassPermissionsMode`
-// setting does not stop them. Copilot reads a command at the start of a
-// prompt's text, after leading white space and in any letter case, and
-// accepts commands it does not advertise (`/yolo`), so under configured
-// approvals only the commands in copilotCommandsUnderApprovals pass. Text
-// after the name other than white space (`/yolo/`, `/yolo.`) makes no
-// command, and a prompt starting with `!` asks for permission as a tool
-// call does (1.0.128).
-func PolicyRefusedCommand(harness HarnessKind, policy ExecutionPolicy, prompt []schema.ContentBlock) (string, bool) {
-	if harness != HarnessKindCopilot || policy != ExecutionPolicyConfiguredApprovals {
-		return "", false
-	}
-	// Copilot reads a byte order mark as white space, around the name as well
-	// as before it. This guard reads every invisible format character so,
-	// which can only refuse more.
-	blank := func(r rune) bool { return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) }
-	for _, block := range prompt {
-		if block.Kind != schema.ContentBlockKindText || block.Text == nil {
-			continue
-		}
-		text := strings.TrimLeftFunc(block.Text.Text, blank)
-		if text == "" {
-			// Copilot does not join blocks into a command, but a blank one
-			// is skipped so that never decides it.
-			continue
-		}
-		// Copilot reads the command from the prompt's first text.
-		rest, ok := strings.CutPrefix(text, "/")
-		if !ok {
-			return "", false
-		}
-		end := strings.IndexFunc(rest, blank)
-		if end < 0 {
-			end = len(rest)
-		}
-		name := strings.ToLower(rest[:end])
-		// A path such as `/tmp/x` or a lone slash names no command.
-		if name == "" || strings.ContainsRune(name, '/') || slices.Contains(copilotCommandsUnderApprovals, name) {
-			return "", false
-		}
-		return name, true
-	}
-	return "", false
-}
 
 // planModeID is the mode id that is Plan for this session's harness.
 func (s *AcpSessionSurface) planModeID() string {

@@ -20,16 +20,20 @@ import (
 type ViewerMoveRecovery struct {
 	// FailureNotice is the public diagnostic owned by this Move, without the
 	// raw error chain.
-	FailureNotice               *string              `json:"failure_notice,omitempty"`
-	OracleChoice                *core.SubagentChoice `json:"oracle_choice,omitempty"`
-	OperationID                 string               `json:"operation_id"`
-	SourceProfileID             string               `json:"source_profile_id"`
-	SourceTargetTemplateID      string               `json:"source_target_template_id"`
-	DestinationProfileID        string               `json:"destination_profile_id"`
-	DestinationTargetTemplateID string               `json:"destination_target_template_id"`
-	Phase                       string               `json:"phase"`
-	Queue                       string               `json:"queue"`
-	ClearResourceAllocation     bool                 `json:"clear_resource_allocation"`
+	FailureNotice     *string              `json:"failure_notice,omitempty"`
+	DestinationLocked bool                 `json:"destination_locked,omitempty"`
+	DelegationLocked  bool                 `json:"delegation_locked,omitempty"`
+	OracleChoice      *core.SubagentChoice `json:"oracle_choice,omitempty"`
+	// Selection is the request to replay. The display fields below include inherited values.
+	Selection                   *core.MoveSelection `json:"selection,omitempty"`
+	OperationID                 string              `json:"operation_id"`
+	SourceProfileID             string              `json:"source_profile_id"`
+	SourceTargetTemplateID      string              `json:"source_target_template_id"`
+	DestinationProfileID        string              `json:"destination_profile_id"`
+	DestinationTargetTemplateID string              `json:"destination_target_template_id"`
+	Phase                       string              `json:"phase"`
+	Queue                       string              `json:"queue"`
+	ClearResourceAllocation     bool                `json:"clear_resource_allocation"`
 	// SourceAdditionalMounts and SourceResourceAllocation: the source
 	// settings are retained so Resume cannot silently inherit a partially
 	// converted destination record after a failed Move.
@@ -58,7 +62,10 @@ type ViewerMoveRecovery struct {
 // as serde's deny_unknown_fields error lists them.
 var viewerMoveRecoveryFields = []string{
 	"failure_notice",
+	"destination_locked",
+	"delegation_locked",
 	"oracle_choice",
+	"selection",
 	"operation_id",
 	"source_profile_id",
 	"source_target_template_id",
@@ -232,22 +239,14 @@ func ViewerMoveRecoveryFromOperation(operation *core.MoveOperation) *ViewerMoveR
 	if selection.TargetTemplateID != nil {
 		destinationTargetTemplateID = *selection.TargetTemplateID
 	}
-	var destinationAdditionalMounts []core.AdditionalMount
-	if selection.AdditionalMounts != nil {
-		destinationAdditionalMounts = slices.Clone(*selection.AdditionalMounts)
-	} else {
-		destinationAdditionalMounts = slices.Clone(operation.InheritedAdditionalMounts)
-	}
-	var destinationResourceAllocation core.SessionResourceAllocation
-	if !selection.ClearResourceAllocation {
-		destinationResourceAllocation = selection.ResourceAllocation
-		if destinationResourceAllocation == nil {
-			destinationResourceAllocation = operation.InheritedResourceAllocation
-		}
-	}
+	destination := operation.DestinationContainerSettings()
+	accepted := core.DeepClone(selection)
 	return &ViewerMoveRecovery{
 		FailureNotice:                 nil,
-		OracleChoice:                  cloneSubagentChoicePointer(selection.OracleChoice),
+		DestinationLocked:             operation.MoveDestinationLocked(),
+		DelegationLocked:              operation.MoveDelegationLocked(),
+		OracleChoice:                  accepted.OracleChoice,
+		Selection:                     accepted,
 		OperationID:                   operation.OperationID,
 		SourceProfileID:               operation.SourceProfileID,
 		SourceTargetTemplateID:        operation.SourceTargetTemplateID,
@@ -258,8 +257,8 @@ func ViewerMoveRecoveryFromOperation(operation *core.MoveOperation) *ViewerMoveR
 		ClearResourceAllocation:       selection.ClearResourceAllocation,
 		SourceAdditionalMounts:        slices.Clone(operation.SourceAdditionalMounts),
 		SourceResourceAllocation:      operation.SourceResourceAllocation,
-		DestinationAdditionalMounts:   destinationAdditionalMounts,
-		DestinationResourceAllocation: destinationResourceAllocation,
+		DestinationAdditionalMounts:   destination.AdditionalMounts,
+		DestinationResourceAllocation: destination.ResourceAllocation,
 		CheckpointRetained:            operation.CheckpointRetained(),
 		EnvironmentRetained:           operation.HoldsSourceEnvironment(),
 		DestinationReady: operation.DestinationTarget != nil &&
@@ -310,13 +309,4 @@ func viewerMoveQueue(queue core.ResumeQueueDisposition) string {
 		return "discard"
 	}
 	return string(queue)
-}
-
-// cloneSubagentChoicePointer is Rust's `Option<SubagentChoice>::clone`.
-func cloneSubagentChoicePointer(choice *core.SubagentChoice) *core.SubagentChoice {
-	if choice == nil {
-		return nil
-	}
-	copied := choice.Clone()
-	return &copied
 }

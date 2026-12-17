@@ -448,6 +448,36 @@ describe('elicitation validation and payloads', () => {
   });
 });
 
+describe('abandoning a typed answer', () => {
+  // Hard-won: a stray click on Cancel threw away a long "Other" answer and stopped the turn.
+  it('asks before Cancel or Decline discards typed text, and keeps the text on Keep editing', async () => {
+    const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
+    const fields: ElicitationField[] = [
+      { id: 'q', title: 'Question', kind: 'single_select', required: false, options: [{ value: 'a', title: 'Option A' }] },
+      { id: 'q_other', title: 'Other answer', kind: 'text', required: false, custom_answer_for: 'q' },
+    ];
+    render(<ElicitationHost session={sessionFor(request(fields))} />);
+    // Nothing typed yet: no question in the way.
+    fireEvent.click(screen.getByRole('radio', { name: /Other answer/ }));
+    const textarea = await screen.findByRole('textbox', { name: 'Other answer' });
+    fireEvent.change(textarea, { target: { value: 'a long answer' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Your typed answer will be lost.');
+    expect(actionCalls(fetchMock.calls)).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Other answer' })).toHaveValue('a long answer');
+    expect(actionCalls(fetchMock.calls)).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }));
+    expect(actionCalls(fetchMock.calls)).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and decline' }));
+    await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
+    expect(actionCalls(fetchMock.calls)[0]).toMatchObject({ response: { action: 'decline' } });
+  });
+});
+
 describe('unified card selection', () => {
   it('uses one native radio group including custom and options beyond nine', () => {
     const options = Array.from({ length: 11 }, (_, i) => ({ value: `v${i}`, title: `Option ${i + 1}` }));

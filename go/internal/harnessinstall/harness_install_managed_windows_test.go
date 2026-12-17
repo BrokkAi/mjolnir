@@ -222,6 +222,62 @@ func TestWindowsOpenCodeArtifactAndLaunchAreDirect(t *testing.T) {
 	}
 }
 
+// Hard-won: #1825: verifying the DSH install ran an empty command, so no DSH
+// profile on Windows could list its models or start.
+func TestWindowsDshInstallRunsItsBridgeWithManagedNode(t *testing.T) {
+	root := t.TempDir()
+	env := windowsFakeInstallEnvironment(t, root)
+	env["DSH_ACP_DATA_DIR"] = filepath.Join(root, "dsh home")
+	cache, err := core.ManagedHarnessCacheRoot(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	managed, err := resolveAt(cache, core.HarnessKindDsh, core.ExecutionPolicyConfiguredApprovals, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer managed.Release()
+	script := filepath.Join(managed.InstallRoot(), "node_modules", "@brokkai", "dsh-acp", "bin", "dsh-acp.cjs")
+	if filepath.Base(managed.Command) != "node.exe" || len(managed.Args) == 0 || !strings.EqualFold(managed.Args[0], script) {
+		t.Fatalf("DSH launch: command=%q args=%q, want node.exe running %q", managed.Command, managed.Args, script)
+	}
+	if home := managed.Environment["DSH_ACP_DSH_HOME"]; home != filepath.Join(env["DSH_ACP_DATA_DIR"], core.DshHomeDirectory) {
+		t.Fatalf("DSH_ACP_DSH_HOME = %q", home)
+	}
+}
+
+// Hard-won: #1825: the Antigravity manifest had no Windows artifact.
+func TestWindowsAntigravityInstallsAndRunsTheBareExecutable(t *testing.T) {
+	if _, err := runtimeArtifact("antigravity", "windows-x86_64"); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("verified Antigravity fixture")
+	metadata := harnessTestMetadata(t, antigravityRuntimeJSON)
+	platform := harnessTestPlatform(t, metadata)
+	platform["url"] = harnessTestArtifactServer(t, body)
+	platform["sha256"] = fmt.Sprintf("%x", sha256.Sum256(body))
+	install := t.TempDir()
+	if err := installAntigravityFromMetadata(context.Background(), install, map[string]string{}, metadata); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateEntrypoint(install, core.Pin(core.HarnessKindAntigravity), core.HarnessKindAntigravity); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(install, "staged home")
+	managed, err := buildManagedHarness(install, core.HarnessKindAntigravity, core.ExecutionPolicyConfiguredApprovals,
+		map[string]string{core.HarnessKindAntigravity.HomeEnv(): home}, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer managed.Release()
+	if want := filepath.Join(install, "bin", "agy.exe"); managed.Command != want || managed.CLIEntrypoint != want {
+		t.Fatalf("Antigravity launch: command=%q cli=%q, want %q", managed.Command, managed.CLIEntrypoint, want)
+	}
+	if !strings.Contains(strings.Join(managed.Args, " "), home) {
+		t.Fatalf("Antigravity args %q do not name its home", managed.Args)
+	}
+}
+
 func TestWindowsMuseBridgeUsesVerifiedNativeProvider(t *testing.T) {
 	artifact, err := runtimeArtifact("muse", "windows-x86_64")
 	if err != nil || artifact.Filename != "muse-x86-windows.exe" || !strings.HasSuffix(artifact.URL, "file=muse-x86-windows.exe") {

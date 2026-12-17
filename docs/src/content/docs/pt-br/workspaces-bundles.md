@@ -1,7 +1,7 @@
 ---
 title: Espaços de trabalho e bundles
 description: Organizar as sessões do Mjolnir, compor projetos com vários repositórios, usar remotos Git pela rede e entender a memória persistente do projeto.
-sourceHash: "38d025d57f40"
+sourceHash: "efa0f473d8cd"
 ---
 
 Espaços de trabalho e bundles resolvem problemas diferentes:
@@ -193,6 +193,29 @@ seletor de projetos oferece:
   repositório Git sem digitar o caminho dele. Essas pastas também pertencem ao
   computador que executa o Mjolnir. No terminal, digite o caminho em **URL ou
   caminho**; ele completa os nomes das pastas enquanto você digita.
+- **Novo** (terminal) ou **Criar um novo repositório no GitHub** (navegador): criar
+  um repositório que ainda não existe e começar a trabalhar nele.
+
+### Começar um projeto do zero
+
+Informe um nome para o repositório, ou `owner/name` para criá-lo em uma
+organização. O Mjolnir o cria com o login da GitHub CLI do computador que executa
+o Mjolnir, portanto esse login precisa ter permissão para criar repositórios ali.
+O repositório é privado, a menos que você selecione **Público**, e começa com um
+README para ter uma branch padrão.
+
+Em um destino executado diretamente em uma máquina, informe o diretório do
+projeto e selecione **Criar um novo repositório no GitHub aqui**. Escolha uma
+pasta que ainda não existe; o Mjolnir clona o novo repositório nela. Deixe o nome
+vazio para usar o da pasta. Via SSH, a clonagem usa o Git da própria máquina, que
+precisa de uma chave SSH ou de um auxiliar de credenciais para o GitHub; o Mjolnir
+verifica isso antes de criar o repositório.
+
+Se o nome já estiver em uso, ou se o repositório tiver sido criado mas uma etapa
+posterior falhar, escolha **Usar o repositório existente** para continuar com ele.
+O Mjolnir nunca exclui um repositório.
+
+### Escolher um projeto existente
 
 Escolha um repositório para seguir diretamente para a revisão da sessão. O
 Mjolnir o salva para a próxima vez. No terminal, **Usar vários repositórios

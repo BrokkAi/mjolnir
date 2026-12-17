@@ -70,6 +70,13 @@ const (
 	WizardControlProjectRecent
 	WizardControlProjectGithub
 	WizardControlProjectUrl
+	WizardControlProjectNew
+	// WizardControlNewRepository is the directory step's choice to create the
+	// repository; the next three are the new repository's own controls.
+	WizardControlNewRepository
+	WizardControlNewRepositoryName
+	WizardControlNewRepositoryPublic
+	WizardControlNewRepositoryUseExisting
 	WizardControlProjectQuery
 	WizardControlProjectSearch
 	WizardControlProjectResults
@@ -81,8 +88,9 @@ const (
 	WizardControlMountAccess
 	WizardControlMountHistory
 	WizardControlReviewAttachments
-	WizardControlSubagents
+	WizardControlWorkers
 	WizardControlOrchestrators
+	WizardControlOracle
 	WizardControlCreateManagedWorktree
 	WizardControlDiscardQueue
 	WizardControlCancel
@@ -176,6 +184,7 @@ type NewWizard struct {
 	newBundleSelected      int
 	newBundleRepositories  []string
 	newBundleSource        chat.PathInput
+	newRepository          newRepositoryDraft
 	bundleCreationInFlight bool
 	// bundleRemovalInFlight: removing a saved project rewrites the config,
 	// so the project list is frozen until the runtime feed shows it gone.
@@ -630,6 +639,7 @@ func (w *NewWizard) equal(other *NewWizard) bool {
 		w.newBundleSelected == other.newBundleSelected &&
 		slices.Equal(w.newBundleRepositories, other.newBundleRepositories) &&
 		w.newBundleSource.Equal(&other.newBundleSource) &&
+		w.newRepository.equal(&other.newRepository) &&
 		w.bundleCreationInFlight == other.bundleCreationInFlight &&
 		w.bundleRemovalInFlight == other.bundleRemovalInFlight &&
 		wizardOptionalStringsEqual(w.bundleRemovalOutcome, other.bundleRemovalOutcome) &&
@@ -679,36 +689,7 @@ func wizardSubagentDraftsEqual(left, right *SubagentDraft) bool {
 	if left == nil || right == nil {
 		return left == nil && right == nil
 	}
-	return left.orchestratorsConfigured == right.orchestratorsConfigured &&
-		wizardSubagentPoliciesEqual(&left.policy, &right.policy) &&
-		wizardOptionalSubagentPoliciesEqual(left.chosenPolicy, right.chosenPolicy) &&
-		wizardOptionalSubagentPoliciesEqual(left.lastMjolnirPolicy, right.lastMjolnirPolicy) &&
-		left.combo == right.combo &&
-		reflect.DeepEqual(left.discovery, right.discovery) &&
-		wizardOptionalEqual(left.harness, right.harness) &&
-		wizardOptionalStringsEqual(left.profileID, right.profileID) &&
-		wizardOptionalStringsEqual(left.providerKey, right.providerKey)
-}
-
-func wizardSubagentChoicesEqual(left, right *core.SubagentChoice) bool {
-	if left == nil || right == nil {
-		return left == nil && right == nil
-	}
-	return left.Equal(*right)
-}
-
-func wizardSubagentPoliciesEqual(left, right *core.SubagentPolicy) bool {
-	return left.Mode == right.Mode &&
-		wizardSubagentChoicesEqual(left.Straightforward, right.Straightforward) &&
-		wizardSubagentChoicesEqual(left.Subtle, right.Subtle) &&
-		left.Orchestrators == right.Orchestrators
-}
-
-func wizardOptionalSubagentPoliciesEqual(left, right *core.SubagentPolicy) bool {
-	if left == nil || right == nil {
-		return left == nil && right == nil
-	}
-	return wizardSubagentPoliciesEqual(left, right)
+	return reflect.DeepEqual(left, right)
 }
 
 // MountWizard is the attachment editor shared by both wizards.
@@ -861,13 +842,14 @@ func (w *NewWizard) prepareDialogState() {
 		})
 	}
 	if w.step == WizardStepProjectDirectory {
-		form.TrackDraftPart("project", []string{w.projectDirectory.String()})
+		form.TrackDraftPart("project", append([]string{w.projectDirectory.String()}, w.newRepository.draftValues()...))
 	}
 	if w.step == WizardStepNewBundle {
 		form.TrackDraftPart("repositories", []string{
 			w.newBundleSource.String(),
 			fmt.Sprintf("%q", w.newBundleRepositories),
 		})
+		form.TrackDraftPart("new repository", w.newRepository.draftValues())
 	}
 }
 
@@ -892,12 +874,39 @@ func (w *ResumeWizard) prepareDialogState() {
 	}
 }
 
-func (w *ResumeWizard) hasQueuedWork(dashboard *DashboardState) bool {
-	if w.preparation != nil {
-		return len(w.preparation.QueuedCommands) > 0
+// The accepted queue choice owns both the review and the submitted Move.
+func (w *ResumeWizard) queueChoice() (choice core.ResumeQueueDisposition, locked bool) {
+	if w.preparation != nil && w.preparation.LockedQueue != nil {
+		return *w.preparation.LockedQueue, true
 	}
-	detail, ok := (*dashboard.sessionDetails.Get())[w.sessionID]
-	return ok && len(detail.queuedPrompts) > 0
+	if w.retry != nil && w.retry.QueueAdmissionIncomplete() {
+		return w.retry.Queue, true
+	}
+	if w.discardQueue {
+		return core.ResumeQueueDispositionDiscard, false
+	}
+	return core.ResumeQueueDispositionStart, false
+}
+
+func (w *ResumeWizard) reviewQueue(dashboard *DashboardState) *reviewWizardQueue {
+	count := 0
+	if w.preparation != nil {
+		count = len(w.preparation.QueuedCommands)
+	} else if detail := (*dashboard.sessionDetails.Get())[w.sessionID]; detail != nil {
+		count = len(detail.queuedPrompts)
+	}
+	if count == 0 {
+		return nil
+	}
+	choice, locked := w.queueChoice()
+	return &reviewWizardQueue{count: count, discard: choice == core.ResumeQueueDispositionDiscard, locked: locked}
+}
+
+func (w *ResumeWizard) toggleQueue(dashboard *DashboardState) {
+	if queue := w.reviewQueue(dashboard); queue != nil && !queue.locked {
+		w.expireMoveHandoff()
+		w.discardQueue = !w.discardQueue
+	}
 }
 
 // ResumeSource is what the resume wizard will start.
@@ -939,6 +948,7 @@ func (PreparationIssueRecoveryHint) isPreparationIssue() {}
 // ResumeWizard is the resume and move wizard's draft.
 type ResumeWizard struct {
 	subagents *SubagentDraft
+	retry     *core.MoveOperation
 	// sessionID is the Mjolnir session being resumed or moved, or, for an
 	// archive, the history index id being restored. source says which.
 	sessionID string

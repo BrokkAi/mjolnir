@@ -917,7 +917,7 @@ func (d *ReviewSettingsDialog) reviewerModelChoices(index int) ([]reviewModelCho
 	var choices []reviewModelChoice
 	for _, option := range d.modelOptions {
 		harness := option.Harness
-		choices = append(choices, reviewModelChoice{&harness, option.Value, core.FormatHarnessModelLabel(option.Value, &harness)})
+		choices = append(choices, reviewModelChoice{&harness, option.Value, core.FormatHarnessChoiceLabel(&option.SessionConfigChoice, &harness)})
 	}
 	for i, choice := range choices {
 		if choice.model == current.Model && core.HarnessEqual(choice.harness, current.Harness) {

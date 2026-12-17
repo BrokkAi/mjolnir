@@ -1293,9 +1293,13 @@ func TestAdmissionOptionsScopeIdenticalModelsAndIgnoreUnrelatedFailures(t *testi
 			}
 		})
 	}
-	for _, mode := range []core.SubagentPolicyMode{core.SubagentPolicyNative, core.SubagentPolicyNone} {
+	oracleOnly := &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, NoWorkers: true, Straightforward: &core.SubagentChoice{Model: "missing"}}
+	if err := ValidateSessionSubagentPolicy(context.Background(), catalog, &config, "parent", oracleOnly, nil); err != nil {
+		t.Fatalf("dormant worker override blocked the advisor: %v", err)
+	}
+	for _, mode := range []core.SubagentPolicyMode{core.SubagentPolicyNative, core.SubagentPolicyNone, core.SubagentPolicyMjolnir} {
 		dormant := core.SubagentChoice{Model: "missing"}
-		if err := ValidateSessionSubagentPolicy(context.Background(), catalog, &config, "parent", &core.SubagentPolicy{Mode: mode}, &dormant); err != nil {
+		if err := ValidateSessionSubagentPolicy(context.Background(), catalog, &config, "parent", &core.SubagentPolicy{Mode: mode, NoOracle: true, Straightforward: &straightforward}, &dormant); err != nil {
 			t.Fatalf("dormant oracle under %s: %v", mode, err)
 		}
 	}

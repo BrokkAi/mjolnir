@@ -85,6 +85,33 @@ func startBodyText(t *testing.T, response *httptest.ResponseRecorder) string {
 	return mustMarshal(t, mustParse(t, response.Body.String()))
 }
 
+func TestViewerNewReturnsAutoPrimaryDelegationNotice(t *testing.T) {
+	candidate := candidateOfferingWithEfforts("codex-1", 80, "primary", []string{"high"})
+	candidate.Harness = core.HarnessKindKimi
+	backend := &FakeBackend{
+		subagentConfiguration:  &core.SubagentConfig{Primary: []core.SubagentChoice{{Model: "primary"}}},
+		sessionModelCandidates: &accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{candidate}},
+	}
+	app, server := apiApp(t, backend, func(snapshot *ViewerSnapshot) { snapshot.PrimaryConfigured = true })
+	response := spawnRequest(func() *httptest.ResponseRecorder {
+		return postJSON(app, "/api/v1/actions", apiBearer, `{"action":"new","bundle_id":"hel","target_id":"podman","subagents":{"mode":"mjolnir","no_workers":true}}`)
+	})
+	request := receiveAction(t, server.actions)
+	action := requireNewAction(t, request)
+	if !action.DelegationFallback || action.ProfileID != candidate.ProfileID {
+		t.Fatalf("unexpected primary selection: %+v", action)
+	}
+	notice := "This profile does not support Mjolnir delegation."
+	request.Reply.Send(ActionOutcomeAccepted{ID: ptr("sess-primary-1"), Notice: &notice})
+	got := response.Await(t)
+	if got.Code != http.StatusAccepted || jsonBody(t, got)["notice"] != notice {
+		t.Fatalf("accepted launch lost its notice: %d %s", got.Code, got.Body.String())
+	}
+	if len(backend.followups.All()) != 1 {
+		t.Fatal("returning the notice must still apply the selected model")
+	}
+}
+
 func TestBareSessionStartWithPrimaryForwardsModelAndEffortToFollowup(t *testing.T) {
 	preferencesPath := filepath.Join(t.TempDir(), "go.json")
 	xhigh := "xhigh"

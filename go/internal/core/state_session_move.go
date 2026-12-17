@@ -1389,6 +1389,22 @@ func (o *MoveOperation) CaptureContainerSettings(source *SessionRecord) {
 	}
 }
 
+// DestinationContainerSettings returns the accepted settings for display
+// and provisioning. An inherited value remains omitted in a retry request.
+func (o *MoveOperation) DestinationContainerSettings() ContainerSettings {
+	mounts := o.InheritedAdditionalMounts
+	if o.Selection.AdditionalMounts != nil {
+		mounts = *o.Selection.AdditionalMounts
+	}
+	allocation := o.Selection.ResourceAllocation
+	if o.Selection.ClearResourceAllocation {
+		allocation = nil
+	} else if allocation == nil {
+		allocation = o.InheritedResourceAllocation
+	}
+	return ContainerSettings{AdditionalMounts: slices.Clone(mounts), ResourceAllocation: allocation}
+}
+
 // IsResolved: explicit Resume resolves a cancelled Move by finishing its
 // queue without ever admitting it. Its archives are then historical, just
 // as for a completed Move, and cannot make a later Move a retry.
@@ -1413,7 +1429,7 @@ func (o *MoveOperation) RestoreArtifact() *CheckpointMetadata {
 
 func (o *MoveOperation) RetainsCheckpoint() bool {
 	return (!o.IsResolved() && o.Phase != MovePhaseCancelled) ||
-		(o.QueueAdmissionStarted && !o.QueueAdmissionFinished)
+		o.QueueAdmissionIncomplete()
 }
 
 // RetainedArchives is every checkpoint archive this Move keeps on disk. The
@@ -1467,6 +1483,12 @@ func (o *MoveOperation) RetryRetained() bool {
 	return o.CheckpointRetained() || o.AwaitsWorkerReload()
 }
 
+// QueueAdmissionIncomplete means the destination already owns queued work.
+// Only the exact accepted Move can finish admitting it.
+func (o *MoveOperation) QueueAdmissionIncomplete() bool {
+	return o.QueueAdmissionStarted && !o.QueueAdmissionFinished
+}
+
 // HoldsRetryState reports whether the sealed selection of this Move, rather
 // than the request, decides a retry's defaults.
 func (o *MoveOperation) HoldsRetryState() bool {
@@ -1478,7 +1500,7 @@ func (o *MoveOperation) HoldsRetryState() bool {
 // began on the destination and only this Move may finish admitting it.
 func (o *MoveOperation) OffersRetry() bool {
 	return (o.Phase == MovePhaseFailed || o.Phase == MovePhaseCancelled) &&
-		(o.RetryRetained() || (o.QueueAdmissionStarted && !o.QueueAdmissionFinished))
+		(o.RetryRetained() || o.QueueAdmissionIncomplete())
 }
 
 // HoldsSourceEnvironment reports whether this unfinished Move holds the

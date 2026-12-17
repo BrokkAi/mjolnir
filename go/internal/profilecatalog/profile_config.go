@@ -87,7 +87,7 @@ func DiscoverFor(ctx context.Context, config core.Config, id string, model *stri
 }
 
 // ValidateSessionSubagentPolicy validates delegation compatibility and
-// requires a configured straightforward choice. Only pinned session
+// requires a configured straightforward choice for workers. Only pinned session
 // overrides are validated against enabled profiles at launch or move
 // admission. Unpinned global `[subagents.*]` choices are resolved at child
 // spawn time; subtle and oracle remain optional.
@@ -115,7 +115,7 @@ func ValidateSessionSubagentPolicy(ctx context.Context, catalog *ProfileCatalog,
 	if !policy.UsesMjolnir() {
 		return nil
 	}
-	if len(config.Subagents.EffectiveChoices(*policy, core.SubagentTaskTypeStraightforward)) == 0 {
+	if policy.WorkersEnabled() && len(config.Subagents.EffectiveChoices(*policy, core.SubagentTaskTypeStraightforward)) == 0 {
 		return refuse("Mjolnir requires [subagents.straightforward] or --subagent-straightforward <MODEL>")
 	}
 	type pinnedChoice struct {
@@ -124,11 +124,11 @@ func ValidateSessionSubagentPolicy(ctx context.Context, catalog *ProfileCatalog,
 	}
 	var pinned []pinnedChoice
 	for _, taskType := range []core.SubagentTaskType{core.SubagentTaskTypeStraightforward, core.SubagentTaskTypeSubtle} {
-		if choice := policy.OverrideChoice(taskType); choice != nil {
+		if choice := policy.OverrideChoice(taskType); policy.WorkersEnabled() && choice != nil {
 			pinned = append(pinned, pinnedChoice{taskType: taskType, choice: choice})
 		}
 	}
-	if oracle != nil {
+	if policy.OracleEnabled() && oracle != nil {
 		pinned = append(pinned, pinnedChoice{taskType: core.SubagentTaskTypeOracle, choice: oracle})
 	}
 	if len(pinned) == 0 {

@@ -281,6 +281,12 @@ func TestDisablingDetectionKeepsTheViewerOnLoopback(t *testing.T) {
 
 func TestMoveRecoveryProjectionExposesSafeRetrySettingsOnly(t *testing.T) {
 	operation := moveRecoveryFixture()
+	operation.Selection.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, NoWorkers: true}
+	operation.Selection.SkipKeepPaths = []string{"cache"}
+	operation.Selection.Consent.DiscardUntracked.Kind = core.ConsentAny
+	operation.Selection.Consent.AbortOperations.Kind = core.ConsentAny
+	operation.InPlace = true
+	operation.RecoverySession = &core.SessionRecord{}
 	recovery := sessiontypes.ViewerMoveRecoveryFromOperation(&operation)
 	if recovery == nil {
 		t.Fatal("a cancelled move that is not resolved has no recovery projection")
@@ -309,6 +315,23 @@ func TestMoveRecoveryProjectionExposesSafeRetrySettingsOnly(t *testing.T) {
 	encoded, err := core.SerdeJSON(recovery)
 	if err != nil {
 		t.Fatal(err)
+	}
+	var decoded sessiontypes.ViewerMoveRecovery
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !decoded.DestinationLocked || !decoded.DelegationLocked || !core.MoveSelectionEqual(decoded.Selection, &operation.Selection) {
+		t.Fatalf("lost retained destination: %+v", decoded)
+	}
+	// A cross-target retry that has started delivering commands no longer
+	// holds the source, but still requires the exact original selection.
+	operation.InPlace = false
+	operation.QueueAdmissionStarted = true
+	operation.RecoverySession = nil
+	operation.Selection.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyNative}
+	queued := sessiontypes.ViewerMoveRecoveryFromOperation(&operation)
+	if queued == nil || !queued.DestinationLocked || !queued.DelegationLocked || !core.MoveSelectionEqual(queued.Selection, &operation.Selection) {
+		t.Fatalf("lost the accepted selection during queue admission: %+v", queued)
 	}
 	for _, private := range []string{"private-native-id", "private-fingerprint", "private path and token"} {
 		if strings.Contains(string(encoded), private) {

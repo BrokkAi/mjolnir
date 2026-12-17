@@ -1,0 +1,62 @@
+{
+  "path": [
+    "review",
+    "reviewers",
+    "0"
+  ],
+  "breadcrumb": [
+    "Settings",
+    "Code Review",
+    "reviewers",
+    "Item 1"
+  ],
+  "help": "Changes stay in this draft until you save.",
+  "groups": [
+    {
+      "rows": [
+        {
+          "path": [
+            "review",
+            "reviewers",
+            "0",
+            "model"
+          ],
+          "label": "Model",
+          "control": "choice",
+          "value": {
+            "harness": "claude",
+            "model": "claude-fable-5-1"
+          },
+          "choices": [
+            {
+              "value": {
+                "harness": "claude",
+                "model": "default"
+              },
+              "label": "Default (recommended) [Claude Code]"
+            },
+            {
+              "value": {
+                "harness": "claude",
+                "model": "fable"
+              },
+              "label": "Fable 5.2 [Claude Code]"
+            },
+            {
+              "value": {
+                "harness": "claude",
+                "model": "claude-fable-5-1"
+              },
+              "label": "Fable 5.1 (claude-fable-5-1) [Claude Code]"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "removable": true,
+  "notices": [
+    "Still loading models from: kimi",
+    "Some models or efforts could not be loaded: grok: not signed in"
+  ]
+}

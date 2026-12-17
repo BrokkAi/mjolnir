@@ -85,6 +85,22 @@ it('confirms choices, expands evidence and sends note or dismissal through decis
   await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ action: 'respond-decision', session_id: 's1', decision_id: 'd1', kind: 'dismiss' }));
 });
 
+// Hard-won: a stray click on Dismiss threw away a long typed reply and closed the decision.
+it('asks before Dismiss discards a typed Quick Reply', async () => {
+  const dispatch = vi.fn().mockResolvedValue({ accepted: true });
+  useSessionStore.setState({ dispatchAction: dispatch });
+  render(<DecisionCardItem card={card} row={row} now={10} onSkip={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'A long reply' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+  expect(screen.getByRole('alert')).toHaveTextContent('Your typed answer will be lost.');
+  expect(dispatch).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
+  expect(screen.getByLabelText('Quick Reply')).toHaveValue('A long reply');
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Discard and dismiss' }));
+  await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ action: 'respond-decision', session_id: 's1', decision_id: 'd1', kind: 'dismiss' }));
+});
+
 it('shares a pending answer across the conversation and Priority without sending the hidden draft', async () => {
   const dispatch = vi.fn().mockReturnValue(new Promise(() => {}));
   useSessionStore.setState({ dispatchAction: dispatch });

@@ -742,7 +742,7 @@ func (r *RuntimeState) startupCanSubmit(sessionID string, moveOrigin *string, op
 				return verdict{err: refuse("destination was superseded")}
 			}
 		} else if (active != nil && active.kind == lifecycleKindMove && active.isRunning()) ||
-			(operation != nil && (operation.Phase.IsActive() || (operation.QueueAdmissionStarted && !operation.QueueAdmissionFinished))) {
+			(operation != nil && (operation.Phase.IsActive() || operation.QueueAdmissionIncomplete())) {
 			return verdict{}
 		}
 		// Even input queued before Move must wait for its destination actor.

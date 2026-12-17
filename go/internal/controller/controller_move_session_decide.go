@@ -280,7 +280,7 @@ func MoveInPlaceForRecord(source *core.SessionRecord, selection *core.MoveSelect
 	// environment decision: the session now runs on the destination, and a
 	// retry only finishes that admission. Comparing the destination with
 	// itself would call every such Move in place.
-	if previous != nil && previous.QueueAdmissionStarted && !previous.QueueAdmissionFinished {
+	if previous != nil && previous.QueueAdmissionIncomplete() {
 		return previous.InPlace, nil
 	}
 	obstacle, obstructed := moveEnvironmentObstacle(source, selection, targetsArg)

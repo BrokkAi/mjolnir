@@ -434,7 +434,7 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 			transitionFailure = &kind
 		}
 	}
-	queueHeld := moveOp != nil && moveOp.QueueAdmissionStarted && !moveOp.QueueAdmissionFinished
+	queueHeld := moveOp != nil && moveOp.QueueAdmissionIncomplete()
 	var operation wiretypes.SessionOffer
 	switch {
 	case queueHeld:

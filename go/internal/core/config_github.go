@@ -260,3 +260,18 @@ func ValidGithubOwnerLogin(owner string) bool {
 	}
 	return true
 }
+
+// ValidGithubRepositoryName is whether name is one GitHub accepts for a
+// repository, without its owner.
+func ValidGithubRepositoryName(name string) bool {
+	if name == "" || len(name) > 100 || name == "." || name == ".." {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		b := name[i]
+		if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_' || b == '.') {
+			return false
+		}
+	}
+	return true
+}

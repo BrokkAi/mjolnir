@@ -183,6 +183,7 @@ func (d *DashboardState) beginNewWizard() DashboardAction {
 		projectPicker:    &picker,
 		newBundleSource:  chat.NewPathInput(),
 		projectDirectory: chat.NewPathInput(),
+		newRepository:    newRepositoryDraft{name: chat.NewPathInput()},
 		form:             chat.NewDialog[WizardControl](),
 	}}
 	d.mountHistoryRefreshPending = true
@@ -386,8 +387,10 @@ func (d *DashboardState) beginMoveOfWithChoice(session core.SessionRecord, retai
 	} else {
 		target = d.offeredTargetIndexOrFirst(session.TargetTemplateID)
 	}
-	var policy core.SubagentPolicy
-	if session.Subagents != nil {
+	// A fresh Move with all boxes clear requests no delegation, including
+	// for legacy Native sessions. Recovery uses the accepted selection.
+	policy := core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+	if session.Subagents.UsesMjolnir() {
 		policy = *session.Subagents
 	}
 	delegation := newSubagentDraft(policy)
@@ -477,14 +480,11 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 	// A sub-agent that moves with its parent's environment keeps its own
 	// mounts and size; a standalone orchestrator takes the Move's.
 	borrowed := d.state.Get().MoveKeepsTarget(session.ID)
-	var policy core.SubagentPolicy
-	switch {
-	case operation.Selection.Subagents != nil:
-		policy = *operation.Selection.Subagents
-	case session.Subagents != nil:
-		policy = *session.Subagents
+	wizard := d.moveRecoveryReview(&operation)
+	step := WizardStepProfile
+	if operation.MoveDestinationLocked() {
+		step = WizardStepReview
 	}
-	delegation := newSubagentDraft(policy)
 	mounts := session.AdditionalMounts
 	if !borrowed && operation.Selection.AdditionalMounts != nil {
 		mounts = *operation.Selection.AdditionalMounts
@@ -493,25 +493,52 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 	if !borrowed && operation.Selection.ResourceAllocation != nil {
 		allocation = operation.Selection.ResourceAllocation
 	}
+	if operation.MoveDestinationLocked() {
+		settings := operation.DestinationContainerSettings()
+		mounts, allocation = settings.AdditionalMounts, settings.ResourceAllocation
+	}
 	workspaceID := ""
 	if active := d.activeWorkspaceID.Get(); *active != nil {
 		workspaceID = **active
 	}
-	d.mode = ModeResume{&ResumeWizard{
-		subagents:          &delegation,
-		sessionID:          session.ID,
-		source:             ResumeSourceSession,
-		title:              session.ListedTitle(),
-		workspaceID:        workspaceID,
-		moving:             true,
-		step:               WizardStepProfile,
-		picker:             profilePicker{moveSessionID: session.ID, profile: profileChoiceProfile(profileID)},
-		target:             target,
-		mounts:             mountWizardWithMounts(nil, slices.Clone(mounts)),
-		resourceAllocation: allocation,
-		discardQueue:       operation.Queue == core.ResumeQueueDispositionDiscard,
-		form:               chat.NewDialog[WizardControl](),
-	}}
+	wizard.source = ResumeSourceSession
+	wizard.title = session.ListedTitle()
+	wizard.workspaceID = workspaceID
+	wizard.step = step
+	wizard.target = target
+	wizard.mounts = mountWizardWithMounts(nil, slices.Clone(mounts))
+	wizard.resourceAllocation = allocation
+	wizard.form = chat.NewDialog[WizardControl]()
+	d.mode = ModeResume{&wizard}
+}
+
+// The recovery confirmation can retry directly. Use the same destination
+// and grants there as in the wizard for an active source.
+func (d *DashboardState) moveRecoveryReview(operation *core.MoveOperation) ResumeWizard {
+	selection := &operation.Selection
+	session := d.moveSession(selection.SessionID, operation)
+	profile := operation.SourceProfileID
+	if selection.ProfileID != nil {
+		profile = *selection.ProfileID
+	}
+	var policy core.SubagentPolicy
+	if selection.Subagents != nil {
+		policy = *selection.Subagents
+	} else if session != nil && session.Subagents != nil {
+		policy = *session.Subagents
+	}
+	delegation := newSubagentDraft(policy)
+	delegation.locked = operation.MoveDelegationLocked()
+	wizard := ResumeWizard{
+		subagents:    &delegation,
+		sessionID:    selection.SessionID,
+		moving:       true,
+		picker:       profilePicker{moveSessionID: selection.SessionID, profile: profileChoiceProfile(profile)},
+		retry:        operation,
+		discardQueue: operation.Queue == core.ResumeQueueDispositionDiscard,
+	}
+	d.updateMoveChoices(&wizard)
+	return wizard
 }
 
 func (d *DashboardState) skipInitialProfile() DashboardAction {

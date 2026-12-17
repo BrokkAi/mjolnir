@@ -8,10 +8,10 @@
 │  Pri  │                                                                                  │       │
 │       │                                                                                  │       │
 │No se  │                                                                                  │       │
-│Creat  │ Runs on local, the only runtime available. Choose Add machine… to run sessions   │       │
+│Creat  │ ☐ Create a new GitHub repository here                                            │       │
+│       │                                                                                  │       │
+│       │ Runs on local, the only runtime available. Choose Add machine… to run sessions   │       │
 │       │ on another computer.                                                             │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
@@ -138,11 +138,11 @@ action: None
 │Create new work  │                                                                                  │                 │
 │                 │ Attached directories: 0                                                          │                 │
 │                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
-│                 │ Sub-agents Native ▾                                                              │                 │
-│                 │ Set up Mjolnir sub-agents in Settings -> Sub-agents                              │                 │
-│                 │                                                                                  │                 │
-│                 │                                                                                  │                 │
+│                 │ Sub-agents                                                                       │                 │
+│                 │ ☐ Workers                                                                        │                 │
+│                 │ ☐ Orchestrators                                                                  │                 │
+│                 │ ☐ Oracle                                                                         │                 │
+│                 │ Set up workers in Settings → Sub-agents.                                         │                 │
 │                 │                                                                                  │  ───────────────╯
 │                 │                                                                                  │  ───────────────╮
 │                 │                                                                                  │                 │
@@ -198,10 +198,10 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Pri  │                                                                                  │       │
 │       │                                                                                  │       │
 │No se  │                                                                                  │       │
-│Creat  │ Runs on local, the only runtime available. Choose Add machine… to run sessions   │       │
+│Creat  │ ☐ Create a new GitHub repository here                                            │       │
+│       │                                                                                  │       │
+│       │ Runs on local, the only runtime available. Choose Add machine… to run sessions   │       │
 │       │ on another computer.                                                             │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │

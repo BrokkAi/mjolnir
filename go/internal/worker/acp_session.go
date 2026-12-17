@@ -1592,9 +1592,6 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 		}
 	}
 	prompt = promptForHarness(harness, prompt)
-	if command, refused := core.PolicyRefusedCommand(harness, spec.ExecutionPolicy, prompt); refused {
-		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, requestID, policyRefusedCommand(harness, command))
-	}
 	updatesBefore := s.agentOutputCount.get()
 	s.lastAgentMessage.clear()
 	// A prompt asking the harness to compact its context is answered by
@@ -2147,12 +2144,6 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					}
 					continue
 				}
-				if name, refused := core.PolicyRefusedCommand(spec.Harness, spec.ExecutionPolicy, command.SteeringPrompt.Prompt); refused {
-					if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID, policyRefusedCommand(spec.Harness, name)); err != nil {
-						return nil, true, err
-					}
-					continue
-				}
 				steer := startSteer(ctx, connection, s.sessionID, command.RequestID, command.SteeringPrompt, s.usePromptSteering)
 				pendingSteer = &steer
 				stopTimer(&steeringDeadline)
@@ -2174,12 +2165,6 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					return nil, false, s.emit(core.RuntimeEventPromptFinished{RequestID: requestID, StopReason: "Cancelled"})
 				}
 				if command.SteeringPrompt != nil {
-					if name, refused := core.PolicyRefusedCommand(spec.Harness, spec.ExecutionPolicy, command.SteeringPrompt.Prompt); refused {
-						if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID, policyRefusedCommand(spec.Harness, name)); err != nil {
-							return nil, true, err
-						}
-						continue
-					}
 					if !s.steeringSupported || cancelDeadline != nil {
 						if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID,
 							"Steering is not available. The prompt remains queued; cancel the turn explicitly to apply it next."); err != nil {
