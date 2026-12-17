@@ -642,8 +642,8 @@ type SessionUsageReport struct {
 	// Hours has one bar per hour the graph shows, oldest first, for the
 	// same profile and suspended filters but regardless of the selected hour.
 	Hours []HourlyUsage `json:"hours" serde:"default"`
-	// Profiles includes retained parent and turn profile names even if no
-	// longer configured.
+	// Profiles lists names with activity in the selected hours before profile
+	// filtering. The daemon adds configured profiles and selected quota history.
 	Profiles         []string               `json:"profiles"`
 	ProfileProviders map[string]string      `json:"profile_providers,omitempty" serde:"default"`
 	Sessions         []SessionUsageEstimate `json:"sessions"`

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
@@ -190,13 +191,16 @@ func TestUsageReportFollowsSelectedProfileHistoryAcrossLoginAndStatusChanges(t *
 		t.Fatalf("want an unmeasured removed profile, got %+v", report.QuotaUsage)
 	}
 
-	for _, selected := range []string{"never-polled", "stale"} {
+	if !slices.Equal(report.Profiles, []string{"never-polled", "single", "work"}) {
+		t.Fatalf("filtered picker = %v", report.Profiles)
+	}
+	for _, selected := range []string{"never-polled", "stale", "single"} {
 		report, err = backend.UsageReport(t.Context(), core.SessionUsageQuery{Profile: &selected, HourStartMs: &hour})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(report.QuotaUsage) != 1 || report.QuotaUsage[0].Profile != selected || report.QuotaUsage[0].ConsumedBasisPoints != nil {
-			t.Fatalf("want unmeasured %q in a quiet hour, got %+v", selected, report.QuotaUsage)
+		if len(report.QuotaUsage) != 0 || slices.Contains(report.Profiles, selected) {
+			t.Fatalf("quiet hour retained %q in %v or %+v", selected, report.Profiles, report.QuotaUsage)
 		}
 	}
 }

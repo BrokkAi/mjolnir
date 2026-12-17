@@ -257,18 +257,6 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 		return core.SessionUsageReport{}, err
 	}
 	profiles := map[string]struct{}{}
-	for _, root := range roots {
-		profiles[root.profile] = struct{}{}
-	}
-	turnProfiles, err := committedStrings(tx, `SELECT profile FROM session_turn_selections WHERE profile IS NOT NULL
-		UNION SELECT profile_id FROM internal_inference_usage`)
-	if err != nil {
-		return core.SessionUsageReport{}, err
-	}
-	for _, profile := range turnProfiles {
-		profiles[profile] = struct{}{}
-	}
-	report.Profiles = slices.Sorted(maps.Keys(profiles))
 	includesProfile := func(profile *string) bool {
 		return query.IncludesProfile(profile, report.ProfileProviders)
 	}
@@ -389,9 +377,6 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 		return core.SessionUsageReport{}, err
 	}
 	for _, row := range turnRows {
-		if !includesProfile(row.turnProfile) {
-			continue
-		}
 		index, ok := owners[row.member]
 		if !ok {
 			continue
@@ -407,6 +392,12 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 				inRows = true
 				break
 			}
+		}
+		if inRows && row.turnProfile != nil {
+			profiles[*row.turnProfile] = struct{}{}
+		}
+		if !includesProfile(row.turnProfile) {
+			continue
 		}
 		bar := -1
 		if offset := turn.CompletedAtMs - graphStart; offset >= 0 {
@@ -551,10 +542,13 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 		running = nil
 	}
 	for _, turn := range running {
-		if !includesProfile(turn.profile) {
-			continue
-		}
 		if index, ok := owners[turn.member]; ok {
+			if turn.profile != nil {
+				profiles[*turn.profile] = struct{}{}
+			}
+			if !includesProfile(turn.profile) {
+				continue
+			}
 			entries[index].estimate.Coverage.UnfinishedTurns++
 			profileGroup(turn.profile).Coverage.UnfinishedTurns++
 		}
@@ -643,8 +637,9 @@ func loadWith(path string, query *core.SessionUsageQuery, nowMs int64, catalogs 
 			CostUsdTicks: cost,
 		})
 	}
-	if err := loadInternalUsageIntoReport(tx, query, intervals, sinceMs, nowMs, graphStart, &report); err != nil {
+	if err := loadInternalUsageIntoReport(tx, query, intervals, sinceMs, nowMs, graphStart, &report, profiles); err != nil {
 		return core.SessionUsageReport{}, err
 	}
+	report.Profiles = slices.Sorted(maps.Keys(profiles))
 	return report, nil
 }

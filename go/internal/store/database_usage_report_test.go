@@ -565,7 +565,7 @@ func TestUsageReportPreservesRetainedTreesAndFiltersCompletedUsage(t *testing.T)
 	if root.Coverage.UnfinishedTurns != 1 {
 		t.Fatalf("unfinished = %d", root.Coverage.UnfinishedTurns)
 	}
-	if !slices.Equal(hourly.Profiles, []string{"claude", "codex", "codex2"}) {
+	if !slices.Equal(hourly.Profiles, []string{"codex", "codex2"}) {
 		t.Fatalf("profiles = %v", hourly.Profiles)
 	}
 	if hourly.CostUsdTicks != usageReportUnknown {

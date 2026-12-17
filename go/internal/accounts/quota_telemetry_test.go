@@ -2089,3 +2089,22 @@ func TestWeeklyUsageRequiresContinuousAllowance(t *testing.T) {
 		t.Fatal("old plan supplied a live rate")
 	}
 }
+
+func TestWeeklyUsageLaterAPILoginDoesNotRewriteEarlierGap(t *testing.T) {
+	a := telemetrySampleReport("p", 1000, nil, &telemetryRemaining{remaining: 90})
+	b := telemetrySampleReport("p", 2000, nil, &telemetryRemaining{remaining: 80})
+	a.MonthlyPriceUsd, b.MonthlyPriceUsd = schedulerU32(100), schedulerU32(20)
+	api := wiretypes.ProfileQuota{ProfileID: "p", RefreshedAtEpochSeconds: 3000, Extra: schedulerText(wiretypes.APILabel)}
+	load := func(string, string, uint64, uint64) ([]wiretypes.ProfileQuota, error) {
+		return []wiretypes.ProfileQuota{a, b, api}, nil
+	}
+	profiles := []QuotaUsageProfile{{ProfileID: "p", CacheIdentities: []string{"home"}, KeepUnmeasured: true, Current: &QuotaReportPublication{Report: &api}}}
+	rows, _ := weeklyQuotaUsageWithLoader(profiles, [][2]int64{{1200000, 1800000}}, load)
+	if len(rows) != 1 || rows[0].ConsumedBasisPoints != nil {
+		t.Fatalf("want unmeasured plan change, got %+v", rows)
+	}
+	rows, _ = weeklyQuotaUsageWithLoader(profiles, [][2]int64{{3000000, 3200000}}, load)
+	if len(rows) != 0 {
+		t.Fatalf("API billed period has a weekly allowance: %+v", rows)
+	}
+}

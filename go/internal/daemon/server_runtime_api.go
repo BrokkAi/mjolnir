@@ -4924,57 +4924,44 @@ func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQue
 		// The cache indexes histories by login. Membership and plan
 		// weights for past hours come from the selected readings.
 		histories := map[string][]string{}
-		last := map[string]*wiretypes.ProfileQuota{}
 		for _, identity := range slices.Sorted(maps.Keys(snapshots)) {
-			snapshot := snapshots[identity]
-			id := snapshot.ProfileID
+			id := snapshots[identity].ProfileID
 			histories[id] = append(histories[id], identity)
-			if prev := last[id]; prev == nil || prev.RefreshedAtEpochSeconds < snapshot.RefreshedAtEpochSeconds {
-				last[id] = snapshot
-			}
 		}
-		// The picker and the quota calculation share one profile list.
-		// Configured or active profiles can lack a saved quota observation.
-		required := map[string]bool{}
+		// Discover profiles before applying the picker filters so switching
+		// profiles never hides another profile from the same hours.
+		visible := map[string]bool{}
 		for id := range config.Profiles {
-			required[id] = true
+			visible[id] = true
 		}
-		for _, turn := range report.ProfileUsage {
-			if turn.Profile != nil {
-				required[*turn.Profile] = true
-			}
-		}
-		for _, call := range report.InternalUsage {
-			required[call.Profile] = true
-		}
-		report.Profiles = slices.AppendSeq(report.Profiles, maps.Keys(required))
-		report.Profiles = slices.AppendSeq(report.Profiles, maps.Keys(histories))
-		slices.Sort(report.Profiles)
-		report.Profiles = slices.Compact(report.Profiles)
-		var profiles []accounts.QuotaUsageProfile
 		for _, id := range report.Profiles {
-			if !includesProfile(id) {
-				continue
+			visible[id] = true
+		}
+		for id := range visible {
+			if _, ok := histories[id]; !ok {
+				histories[id] = nil
 			}
-			profile := config.Profiles[id]
-			usage := accounts.QuotaUsageProfile{ProfileID: id, CacheIdentities: histories[id]}
-			latest := last[id]
-			if pub, ok := reports[id]; profile.Enabled && ok {
+		}
+		var profiles []accounts.QuotaUsageProfile
+		for _, id := range slices.Sorted(maps.Keys(histories)) {
+			usage := accounts.QuotaUsageProfile{ProfileID: id, CacheIdentities: histories[id], KeepUnmeasured: visible[id]}
+			if pub, ok := reports[id]; config.Profiles[id].Enabled && ok && includesProfile(id) {
 				usage.Current = &pub
-				latest = pub.LastGood
-				if latest == nil {
-					latest = pub.Report
-				}
 			}
-			if latest != nil {
-				usage.CurrentPrice = latest.MonthlyPriceUsd
-			}
-			// An explicitly selected profile remains visible in quiet hours.
-			// In the pooled view, stale entries alone cannot add subscriptions.
-			usage.KeepUnmeasured = (required[id] || query.Profile != nil) && (latest == nil || !latest.IsUsagePriced() && !latest.IsNotReported())
 			profiles = append(profiles, usage)
 		}
 		report.QuotaUsage, report.LiveQuotaUsage = accounts.WeeklyQuotaUsage(profiles, query.SelectedIntervals(report.UntilMs), report.Hours)
+		for _, row := range report.QuotaUsage {
+			visible[row.Profile] = true
+		}
+		report.Profiles = slices.Sorted(maps.Keys(visible))
+		// A parent can still carry selected work from another profile.
+		report.Sessions = slices.DeleteFunc(report.Sessions, func(session core.SessionUsageEstimate) bool {
+			return !visible[session.Profile] && session.Coverage.RecordedTurns == 0 && session.Coverage.UnfinishedTurns == 0
+		})
+		report.QuotaUsage = slices.DeleteFunc(report.QuotaUsage, func(row core.ProfileQuotaUsage) bool {
+			return !includesProfile(row.Profile)
+		})
 		return report, nil
 	})
 }

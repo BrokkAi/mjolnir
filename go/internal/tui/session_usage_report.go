@@ -266,9 +266,6 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 		}
 		dialog.form.SetSelected(UsageControlHours, cursor)
 		profiles := map[string]struct{}{}
-		for _, profile := range dialog.profiles {
-			profiles[profile] = struct{}{}
-		}
 		for _, profile := range report.Profiles {
 			profiles[profile] = struct{}{}
 		}
@@ -285,7 +282,7 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 			dialog.query.Provider = nil
 		}
 		profileMoved := dialog.query.Profile != nil &&
-			!dialog.query.IncludesProfile(dialog.query.Profile, dialog.profileProviders)
+			(!slices.Contains(dialog.profiles, *dialog.query.Profile) || !dialog.query.IncludesProfile(dialog.query.Profile, dialog.profileProviders))
 		if profileMoved {
 			dialog.query.Profile = nil
 		}

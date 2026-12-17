@@ -173,3 +173,20 @@ func TestUsageMixedPlanPace(t *testing.T) {
 		t.Fatalf("want 122%% pooled pace, got %v", got)
 	}
 }
+
+func TestUsageClearsRemovedProfileOutsideSelection(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	name := "former"
+	d.beginSessionUsageReport(&name)
+	first, _, _ := d.SessionUsageRequest()
+	d.ApplySessionUsageResult(first, core.SessionUsageReport{Profiles: []string{name}}, nil)
+	dialog := d.mode.(ModeSessionUsageReport)
+	if dialog.query.Profile == nil || !slices.Contains(dialog.profiles, name) {
+		t.Fatal("removed profile with selected activity was lost")
+	}
+	d.ApplySessionUsageResult(first, core.SessionUsageReport{}, nil)
+	next, query, _ := d.SessionUsageRequest()
+	if next == first || query.Profile != nil || slices.Contains(dialog.profiles, name) {
+		t.Fatal("stale selection did not reload without the removed profile")
+	}
+}

@@ -94,7 +94,7 @@ func LoadSessionProfile(sessionID string) (string, bool, error) {
 // loadInternalUsageIntoReport adds Mjolnir's own model usage in the selected
 // intervals to report. It is called inside the usage report's read
 // transaction.
-func loadInternalUsageIntoReport(tx Queryer, query *core.SessionUsageQuery, intervals [][2]int64, sinceMs, nowMs, graphStart int64, report *core.SessionUsageReport) error {
+func loadInternalUsageIntoReport(tx Queryer, query *core.SessionUsageQuery, intervals [][2]int64, sinceMs, nowMs, graphStart int64, report *core.SessionUsageReport, profiles map[string]struct{}) error {
 	if len(intervals) == 0 {
 		return nil
 	}
@@ -151,6 +151,7 @@ func loadInternalUsageIntoReport(tx Queryer, query *core.SessionUsageQuery, inte
 			continue
 		}
 		profileID := entry.profileID
+		profiles[profileID] = struct{}{}
 		if !query.IncludesProfile(&profileID, report.ProfileProviders) {
 			continue
 		}
