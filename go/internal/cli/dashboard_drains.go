@@ -837,7 +837,7 @@ func (c *dashboardContext) drainImportTasks() {
 			c.activeImport = nil
 			if update.err != nil {
 				c.dashboard.FinishImport()
-				slog.Error("Session import failed", "error", update.err.Error())
+				slog.Info("Session import failed", "error", update.err.Error())
 				c.dashboard.ShowImportFailure(update.err.Error())
 				continue
 			}

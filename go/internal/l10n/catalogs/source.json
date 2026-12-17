@@ -9691,6 +9691,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Install this release instead of the latest. An mj that is already that release or a later one is left as it is": {
+      "in": [
+        "internal/cli/update_command.go"
+      ]
+    },
     "Install your public key on the host with `ssh-copy-id %s`.": {
       "in": [
         "internal/setup/doctor_ssh.go"
@@ -12037,7 +12042,7 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "OpenAI Decisions API": {
+    "OpenAI Decisions API, experimental": {
       "in": [
         "internal/client/settings_schema.go"
       ]
@@ -15349,7 +15354,7 @@
         "internal/tui/priority_cards.go"
       ]
     },
-    "Sends turn text to a classifier, Brokk's hosted one unless you choose your own; quota recovery needs it. Off stops both; sessions follow on resume or restart.": {
+    "Sends turn text to a classifier; quota recovery needs it. Off stops both; sessions follow on resume or restart.": {
       "in": [
         "internal/client/settings_schema.go"
       ]
@@ -16974,7 +16979,7 @@
         "internal/tui/wiki_sync.go"
       ]
     },
-    "System One API (Clef, Jev, GLiDE)": {
+    "System One API (Clef, Jev), experimental": {
       "in": [
         "internal/client/settings_schema.go"
       ]
@@ -17545,7 +17550,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "The full URL requests are posted to, such as http://localhost:8000/v1/systemone. Each session's worker sends them, so a container session needs an address it can reach.": {
+    "The full URL requests are posted to, such as http://localhost:8000/v1/systemone. Each session's worker sends them, so a container session needs an address it can reach. Changing it clears the API key.": {
       "in": [
         "internal/client/settings_schema.go"
       ]
@@ -19155,7 +19160,7 @@
         "internal/tui/operator_away.go"
       ]
     },
-    "Who answers the classifier's questions. Your own provider receives the same turn text the hosted proxy would. Changing it clears the endpoint, model and API key.": {
+    "Who answers the classifier's questions. Your own provider is experimental and not yet tested against the live services; it receives the same turn text the hosted proxy would. Changing it clears the endpoint, model and API key.": {
       "in": [
         "internal/client/settings_schema.go"
       ]

@@ -90,14 +90,14 @@ func renderInstallMethodDetection(t *testing.T, suffix string) string {
 			value, ok := environment[name]
 			return value, ok
 		}, &testCase.executable)
-		upgrade, ok := installMethodUpdateCommand(method)
+		upgrade, ok := installMethodUpdateCommand(method, npmLatestRelease)
 		if !ok {
 			upgrade = "(none)"
 		}
 		fmt.Fprintf(&rendered, "=== %s ===\nmethod: %s\nupgrade: %s\n\n", testCase.label, installMethodDebug(method), upgrade)
 	}
 	rendered.WriteString("=== package-manager commands ===\n")
-	fmt.Fprintf(&rendered, "npm: %s\n", updateCommandText(npmUpgradeCommand()))
+	fmt.Fprintf(&rendered, "npm: %s\n", updateCommandText(npmUpgradeCommand(npmLatestRelease)))
 	fmt.Fprintf(&rendered, "brew update: %s\n", updateCommandText(brewUpdateCommand()))
 	fmt.Fprintf(&rendered, "brew upgrade: %s", updateCommandText(brewUpgradeCommand()))
 	return rendered.String()
@@ -333,7 +333,7 @@ func TestNpmUpgradeRestartsAfterTheRunningPackageIsRemoved(t *testing.T) {
 	}
 	const fixtureEnv = "MJ_UPDATE_RESTART_FIXTURE"
 	if _, fixture := os.LookupEnv(fixtureEnv); fixture {
-		target, err := runManagedUpgrade(InstallMethodNpm{}, os.Stdout)
+		target, err := runManagedUpgrade(InstallMethodNpm{}, npmLatestRelease, os.Stdout)
 		if err != nil {
 			t.Fatalf("fake npm upgrade: %v", err)
 		}
@@ -804,8 +804,8 @@ func TestDirectInstallsReadTheReleaseEndpoint(t *testing.T) {
 	}
 }
 
-// `mj update` is the update for a caller with no terminal, such as the desktop
-// app: the release's archive is installed without a question, the process is
+// `mj update` is the update for a caller with no terminal, such as a
+// script: the release's archive is installed without a question, the process is
 // not restarted, and what the download prints goes where the caller says, so
 // standard output is left for its report.
 func TestUpdateNowInstallsTheLatestReleaseWithoutAskingOrRestarting(t *testing.T) {
@@ -847,7 +847,7 @@ func TestUpdateNowInstallsTheLatestReleaseWithoutAskingOrRestarting(t *testing.T
 	requireNoError(t, err)
 	t.Cleanup(func() { _ = progress.Close() })
 
-	outcome, err := updateNow(context.Background(), &sources, InstallMethodDirect{}, executable, progress)
+	outcome, err := updateNow(context.Background(), &sources, InstallMethodDirect{}, nil, executable, progress)
 	requireNoError(t, err)
 	if outcome != (UpdateOutcomeUpdated{Latest: "9.9.9"}) {
 		t.Fatalf("outcome = %#v", outcome)
@@ -860,10 +860,99 @@ func TestUpdateNowInstallsTheLatestReleaseWithoutAskingOrRestarting(t *testing.T
 	// A release that is not ahead of this build changes nothing.
 	latest = "v0.0.1"
 	requireNoError(t, os.WriteFile(executable, []byte("current controller"), 0o666))
-	outcome, err = updateNow(context.Background(), &sources, InstallMethodDirect{}, executable, progress)
+	outcome, err = updateNow(context.Background(), &sources, InstallMethodDirect{}, nil, executable, progress)
 	requireNoError(t, err)
 	if outcome != (UpdateOutcomeUpToDate{}) {
 		t.Fatalf("outcome = %#v", outcome)
 	}
 	requireFileText(t, executable, "current controller")
+}
+
+// The desktop app runs `mj update --to <its own version>` when it starts, so
+// that `mj` moves with the app and not past it. Each channel offers a later
+// release here than the one asked for.
+func TestUpdateNowInstallsTheNamedReleaseAndNoOther(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake npm is a shell script")
+	}
+	hostPlatform, err := currentPlatform()
+	requireNoError(t, err)
+	archiveName := releaseArchiveName("v8.0.0", &hostPlatform)
+	archive := releaseTar(t, []releaseEntry{{"release/" + binName, []byte("named release")}})
+	var requested []string
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		requested = append(requested, request.URL.Path)
+		switch request.URL.Path {
+		case "/tags/v8.0.0":
+			_, _ = fmt.Fprintf(response, `{"tag_name":"v8.0.0","assets":[{"name":%q,"browser_download_url":%q},{"name":%q,"browser_download_url":%q}]}`,
+				archiveName, server.URL+"/archive", archiveName+".sha256", server.URL+"/checksum")
+		case "/archive":
+			_, _ = response.Write(archive)
+		case "/checksum":
+			_, _ = fmt.Fprintf(response, "%s  %s\n", sha256Hex(archive), archiveName)
+		case "/npm/8.0.0":
+			_, _ = fmt.Fprint(response, `{"version":"8.0.0"}`)
+		case "/formula":
+			_, _ = fmt.Fprint(response, "class Mjolnir < Formula\n  version \"9.9.9\"\nend\n")
+		default:
+			http.NotFound(response, request)
+		}
+	}))
+	t.Cleanup(server.Close)
+	sources := updateSources{
+		latestRelease:   server.URL + "/latest",
+		taggedRelease:   server.URL + "/tags/",
+		npmLatest:       server.URL + "/npm/latest",
+		npmVersion:      server.URL + "/npm/",
+		homebrewFormula: server.URL + "/formula",
+	}
+	executable := filepath.Join(t.TempDir(), binName)
+	requireNoError(t, os.WriteFile(executable, []byte("old controller"), 0o666))
+	managers := t.TempDir()
+	npmArguments := filepath.Join(managers, "npm-arguments")
+	core.InstallFakeCommand(managers, "npm", "#!/bin/sh\nprintf '%s\\n' \"$*\" >\"$MJ_TEST_NPM_ARGUMENTS\"\n")
+	core.InstallFakeCommand(managers, "brew", "#!/bin/sh\necho 'brew must not run' >&2\nexit 1\n")
+	t.Setenv("MJ_TEST_NPM_ARGUMENTS", npmArguments)
+	t.Setenv("PATH", managers+string(os.PathListSeparator)+os.Getenv("PATH"))
+	progress, err := os.Create(filepath.Join(t.TempDir(), "progress"))
+	requireNoError(t, err)
+	t.Cleanup(func() { _ = progress.Close() })
+	update := func(method InstallMethod, release string) (UpdateOutcome, error) {
+		target := mustSemver(t, release)
+		return updateNow(context.Background(), &sources, method, &target, executable, progress)
+	}
+
+	// A release that is not ahead of this build costs no request: the app asks
+	// at every start.
+	for _, release := range []string{"0.0.1", core.PackageVersion} {
+		outcome, err := update(InstallMethodDirect{}, release)
+		requireNoError(t, err)
+		if outcome != (UpdateOutcomeUpToDate{}) || len(requested) != 0 {
+			t.Fatalf("%s: outcome = %#v after requests %q", release, outcome, requested)
+		}
+	}
+	for _, testCase := range []struct {
+		method InstallMethod
+		want   UpdateOutcome
+	}{
+		{InstallMethodDirect{}, UpdateOutcomeUpdated{Latest: "8.0.0"}},
+		{InstallMethodNpm{}, UpdateOutcomeUpdated{Latest: "8.0.0"}},
+		{InstallMethodNpx{}, UpdateOutcomeManual{Latest: "8.0.0", Command: "npx -y @brokkai/mjolnir@8.0.0"}},
+		// The formula is at a later release, which nobody asked for.
+		{InstallMethodHomebrew{}, UpdateOutcomeManual{Latest: "9.9.9", Command: "brew upgrade --formula brokkai/tap/mjolnir"}},
+	} {
+		outcome, err := update(testCase.method, "8.0.0")
+		requireNoError(t, err)
+		if outcome != testCase.want {
+			t.Fatalf("%s: outcome = %#v, want %#v", installMethodDebug(testCase.method), outcome, testCase.want)
+		}
+	}
+	requireFileText(t, executable, "named release")
+	requireFileText(t, npmArguments, "install -g @brokkai/mjolnir@8.0.0\n")
+
+	// A release the channel does not have yet is reported, not skipped.
+	if _, err := update(InstallMethodNpm{}, "8.0.1"); err == nil || !strings.Contains(strings.Join(core.ErrorChain(err), ": "), "404") {
+		t.Fatalf("npm without the release: %v", err)
+	}
 }

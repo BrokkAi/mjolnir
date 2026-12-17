@@ -693,6 +693,19 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 	} else if harness == core.HarnessKindAntigravity {
 		launchEnvironment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
 	}
+	// The Muse adapter looks `muse` up on PATH when it starts, after the
+	// project's tool shims have returned to the front, so name the image's
+	// Muse here and the worker holds it to the selected Node if it needs one.
+	// A MUSE_CLI the environment sets stays: custom images are told to set
+	// it, as they set CODEX_PATH. The Codex and Claude bridges, left alone,
+	// run the provider their own package ships (Codex under the bridge's
+	// Node, Claude natively); pointing them at the image's CLI would only
+	// swap in one whose version nothing checks.
+	if harness == core.HarnessKindMuse {
+		if named, ok := core.LookupEnvironment(environment, "MUSE_CLI"); !ok || named == "" {
+			launchEnvironment["MUSE_CLI"] = entrypoint
+		}
+	}
 	var selectedNode *ManagedNodeRuntime
 	if ownedNode {
 		selectedNode = node
