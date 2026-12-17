@@ -943,9 +943,9 @@ func (s SettingsText) ChoiceLabel(path []string, value, draft any) string {
 		case core.JevProviderHosted:
 			return s.loc.T("Brokk's hosted proxy (Fastino GLiDE)")
 		case core.JevProviderSystemOne:
-			return s.loc.T("System One API (Clef, Jev, GLiDE)")
+			return s.loc.T("System One API (Clef, Jev), experimental")
 		case core.JevProviderOpenAI:
-			return s.loc.T("OpenAI Decisions API")
+			return s.loc.T("OpenAI Decisions API, experimental")
 		}
 	}
 	if settingsPathIs(path, "subagents", "oracle_mode") {
@@ -1399,13 +1399,13 @@ func (s SettingsText) SpecificHelp(path []string) (string, bool) {
 	case last == "mounts" && first == "daemon":
 		return s.loc.T("Directories the daemon container sees, beside your home, Mjolnir's data and settings, and /tmp. Add local projects kept elsewhere."), true
 	case last == "jev":
-		return s.loc.T("Sends turn text to a classifier, Brokk's hosted one unless you choose your own; quota recovery needs it. Off stops both; sessions follow on resume or restart."), true
+		return s.loc.T("Sends turn text to a classifier; quota recovery needs it. Off stops both; sessions follow on resume or restart."), true
 	case last == "fastino_key" && first == "jev":
 		return s.loc.T("Optional. Use your own Fastino quota instead of the shared Jev limits. Enter a key, { from_secret = \"NAME\" }, or { from_env = \"NAME\" }. Sessions use it when started or resumed after saving."), true
 	case last == "provider" && first == "jev":
-		return s.loc.T("Who answers the classifier's questions. Your own provider receives the same turn text the hosted proxy would. Changing it clears the endpoint, model and API key."), true
+		return s.loc.T("Who answers the classifier's questions. Your own provider is experimental and not yet tested against the live services; it receives the same turn text the hosted proxy would. Changing it clears the endpoint, model and API key."), true
 	case last == "endpoint" && first == "jev":
-		return s.loc.T("The full URL requests are posted to, such as http://localhost:8000/v1/systemone. Each session's worker sends them, so a container session needs an address it can reach."), true
+		return s.loc.T("The full URL requests are posted to, such as http://localhost:8000/v1/systemone. Each session's worker sends them, so a container session needs an address it can reach. Changing it clears the API key."), true
 	case last == "model" && first == "jev":
 		return s.loc.T("The model each request names, such as clef-2."), true
 	case last == "api_key" && first == "jev":
