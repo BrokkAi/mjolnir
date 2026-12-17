@@ -40,7 +40,7 @@ func (d *SubagentDraft) selected() core.SubagentPolicy {
 }
 
 func (d *SubagentDraft) oracleChecked() bool {
-	return (d.locked || d.oracleConfigured) && d.policy.OracleEnabled()
+	return d.oracleConfigured && d.policy.OracleEnabled() && (!d.locked || d.supported())
 }
 
 func (d *SubagentDraft) createSelection() *core.SubagentPolicy {

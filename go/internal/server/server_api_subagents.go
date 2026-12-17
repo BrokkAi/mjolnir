@@ -202,12 +202,14 @@ func (s ReservationSlot) Commit(childSessionID string) {
 // SubagentSelection is the profile, model and effort a spawn runs its child
 // with.
 type SubagentSelection struct {
-	SelectedHarness core.HarnessKind
-	ProfileID       string
-	Model           string
-	Effort          *string
-	FastMode        bool
-	Reservation     ReservationSlot
+	// DelegationFallback is set only when no eligible primary can provide the requested tools.
+	DelegationFallback bool
+	SelectedHarness    core.HarnessKind
+	ProfileID          string
+	Model              string
+	Effort             *string
+	FastMode           bool
+	Reservation        ReservationSlot
 }
 
 // ProviderSessionSelection is a profile chosen by load-balancing across a
@@ -333,10 +335,14 @@ func ResolveOracleSelection(ctx context.Context, backend SubagentBackend, parent
 
 // ResolvePrimarySessionSelection load-balances a bare `mj new` session across
 // configured `[[subagents.primary]]` choices.
-func ResolvePrimarySessionSelection(ctx context.Context, backend SubagentBackend, rankingAnchor *string, choices []core.SubagentChoice) (SubagentSelection, error) {
+func ResolvePrimarySessionSelection(ctx context.Context, backend SubagentBackend, rankingAnchor *string, choices []core.SubagentChoice, policy *core.SubagentPolicy) (SubagentSelection, error) {
 	category := "primary"
-	return resolveChoicesSelection(ctx, backend, choices,
-		modelProfileCandidateSource{kind: candidateSourceSession, rankingAnchor: rankingAnchor}, &category)
+	source := modelProfileCandidateSource{kind: candidateSourceSession, rankingAnchor: rankingAnchor, preferDelegation: policy.UsesMjolnir()}
+	selected, err := resolveChoicesSelection(ctx, backend, choices, source, &category)
+	if err == nil {
+		selected.DelegationFallback = source.preferDelegation && !selected.SelectedHarness.SupportsDelegationTools()
+	}
+	return selected, err
 }
 
 // ResolveProviderSessionSelection load-balances across enabled profiles
@@ -688,7 +694,8 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 			return SubagentSelection{}, ApiFailureBadRequestf("adaptive sub-agent effort is not supported")
 		}
 	}
-	if len(choices) == 1 {
+	// A primary with one model can still have two pools of profiles.
+	if len(choices) == 1 && !source.preferDelegation {
 		single := choices[0]
 		requirement := effortRequirement{kind: effortRequirementDefault}
 		if single.Effort != nil {
@@ -794,8 +801,23 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 	}
 	anchor, placement := source.anchorAndPlacement(category)
 	telemetryStore := backend.QuotaTelemetryStore()
+	// Keep the normal scheduler within each pool. An effort check can still
+	// reject a drawn profile, so keep the other pool until a draw succeeds.
+	var fallback []*choiceCandidate
+	if source.preferDelegation {
+		eligible = slices.DeleteFunc(eligible, func(entry *choiceCandidate) bool {
+			if entry.candidate.Harness.SupportsDelegationTools() {
+				return false
+			}
+			fallback = append(fallback, entry)
+			return true
+		})
+	}
 	var selectionErrors []string
-	for len(eligible) > 0 {
+	for len(eligible) > 0 || len(fallback) > 0 {
+		if len(eligible) == 0 {
+			eligible, fallback = fallback, nil
+		}
 		drawPool := slices.Clone(eligible)
 		reservation, err := drawAndReserve(ctx, telemetryStore, &drawPool, placement, category, anchor, &powerRanking, nil)
 		if err != nil {
@@ -803,7 +825,8 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 		}
 		if len(drawPool) == 0 {
 			reservation.Release()
-			break
+			eligible = nil
+			continue
 		}
 		entry := drawPool[0]
 		eligible = slices.DeleteFunc(eligible, func(item *choiceCandidate) bool {
@@ -874,9 +897,10 @@ const (
 // modelProfileCandidateSource is where the candidate profiles come from:
 // Session{rankingAnchor}, Subagents{parentProfile}, Reviewers, ReviewersReady.
 type modelProfileCandidateSource struct {
-	kind          candidateSourceKind
-	rankingAnchor *string
-	parentProfile string
+	preferDelegation bool
+	kind             candidateSourceKind
+	rankingAnchor    *string
+	parentProfile    string
 }
 
 // configured is whether the candidates are the profiles the user configured

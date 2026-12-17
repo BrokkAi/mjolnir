@@ -379,9 +379,14 @@ func TestMoveRecoveryResendsTheLockedSelection(t *testing.T) {
 	}
 	dashboard.takeSubagentDiscovery()
 	for _, box := range wizard.subagents.boxes() {
-		if box.enabled || box.checked != (box.id == WizardControlOracle) || wizard.subagents.toggle(box.id) {
-			t.Fatalf("expected read-only Oracle grant, got %+v", box)
+		if box.enabled || box.checked || wizard.subagents.toggle(box.id) {
+			t.Fatalf("unconfigured Oracle should be unchecked and locked, got %+v", box)
 		}
+	}
+	dashboard.config.Mut().Subagents.Oracle = []core.SubagentChoice{{Model: "advisor"}}
+	dashboard.takeSubagentDiscovery()
+	if !wizard.subagents.oracleChecked() || wizard.subagents.toggle(WizardControlOracle) {
+		t.Fatal("a configured Oracle should be checked and locked")
 	}
 	wzContains(t, strings.Join(drawn(dashboard, 140, 40), "\n"), "Oracle")
 	move, ok := dashboard.startMovePreparation(wizard).(DashboardActionMoveSession)

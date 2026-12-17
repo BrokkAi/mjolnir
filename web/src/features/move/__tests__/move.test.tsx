@@ -249,7 +249,7 @@ describe('move session', () => {
     expect(prepare).toBeEnabled();
   });
 
-  it.each(['editable', 'locked', 'queue'])('replays the accepted Move selection (%s)', async phase => {
+  it.each(['editable', 'locked', 'configured', 'borrowed', 'queue'])('replays the accepted Move selection (%s)', async phase => {
     const locked = phase !== 'editable';
     const queued = phase === 'queue';
     const source = { mode: 'mjolnir' as const, straightforward: { model: 'pinned' } };
@@ -258,10 +258,11 @@ describe('move session', () => {
       consent: { discard_untracked: 'Any', abort_operations: 'Any' },
       additional_mounts: null, resource_allocation: null,
       subagents: queued ? { mode: 'native' } : { ...source, no_workers: true },
-      oracle_choice: locked ? null : { model: 'advisor' },
+      oracle_choice: phase === 'locked' || queued ? null : { model: 'advisor' },
     };
     const row = liveRow('s1', {
       ...SESSION, subagents: source, oracle_choice: undefined, compatible_resume_targets: ['t1', 't2'],
+      borrowed_workspace: phase === 'borrowed',
       move_recovery: {
         operation_id: 'op', phase: 'failed', queue: 'discard',
         source_profile_id: 'p1', source_target_template_id: 't1', destination_profile_id: 'p2', destination_target_template_id: 't2',
@@ -284,7 +285,7 @@ describe('move session', () => {
     });
     render(<MoveView workspaceId="w1" sessionId="s1" />);
     expect(screen.getByLabelText('Workers')).not.toBeChecked();
-    expect(screen.getByLabelText('Oracle')).toHaveProperty('checked', !queued);
+    expect(screen.getByLabelText('Oracle')).toHaveProperty('checked', !locked || phase === 'configured');
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
     await waitFor(() => expect(selections[0]).toEqual(accepted));
     expect(screen.getByText(/Container: 3 CPUs/)).toBeVisible();

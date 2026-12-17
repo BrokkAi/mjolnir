@@ -192,8 +192,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     (destinationTarget?.oracle_configured ?? meta?.oracle_configured));
   const policy = retry?.selection.subagents ?? detail?.subagents ?? { mode: 'none' as const };
   const saved = delegation(policy);
-  const desired = delegationEdit ?? saved;
-  const draft = retry?.delegation_locked ? saved : { ...desired, oracle: desired.oracle && oracleConfigured };
+  const desired = retry?.delegation_locked ? saved : (delegationEdit ?? saved);
+  const draft = { ...desired, oracle: desired.oracle && oracleConfigured && (!retry?.delegation_locked || canDelegate) };
   const showDelegation = !detail?.subagent_parent_id || detail.subagent_orchestrator;
   const editableDelegation = showDelegation && !retry?.delegation_locked;
   const workersConfigured = !!(draft.straightforward || (destinationTarget?.subagents_configured ?? meta?.subagents_configured));
