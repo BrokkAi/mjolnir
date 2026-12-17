@@ -554,7 +554,7 @@ type DurableRelay struct {
 	// task identity (airTaskKey).
 	airTasks map[string]*AirTaskEntry
 	// pendingSettleFacts are work facts the coordinator observed for the
-	// runtime event it is about to apply (see beginAutonomousTurnCapture).
+	// runtime event it is about to apply (see prepareHarnessTurnEnd).
 	// Only a settlement of a turn the harness started on its own takes them;
 	// every event application replaces them, so a stale observation never
 	// reaches a later turn.
@@ -2645,11 +2645,12 @@ func (r *DurableRelay) claudeResultSettlesTurn() bool {
 		!r.announcedHarnessTurn()
 }
 
-// An autonomous turn can supply work facts only when the harness stops
-// working. A Codex handoff settles the old turn and starts its successor
-// in a single writer operation. A scan would already see the successor.
-func (r *DurableRelay) beginAutonomousTurnCapture(event core.RuntimeEvent) bool {
-	if r.snapshot.ActivePrompt != nil || r.snapshot.AutonomousHarnessTurn() == nil {
+// Retire the same turn that Stop targets, including native work that
+// outlives its prompt. Only an autonomous settlement at idle needs a scan:
+// a successor is already doing its own work.
+func (r *DurableRelay) prepareHarnessTurnEnd(event core.RuntimeEvent) bool {
+	turn := r.cancellableHarnessTurn()
+	if turn == nil {
 		return false
 	}
 	switch event := event.(type) {
@@ -2670,8 +2671,8 @@ func (r *DurableRelay) beginAutonomousTurnCapture(event core.RuntimeEvent) bool 
 		if err != nil || !r.codexTurnEnds(&after) {
 			return false
 		}
-		r.endedCodexTurn = r.snapshot.HarnessTurn.FirstOrdinal
-		return !after.Running()
+		r.endedCodexTurn = turn.FirstOrdinal
+		return turn.Autonomous && !after.Running()
 	default:
 	}
 	return false
