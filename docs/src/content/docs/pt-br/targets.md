@@ -1,7 +1,7 @@
 ---
 title: Destinos
 description: Comparar os destinos de execução locais, em contêiner, via SSH e na AWS e escolher o modelo certo de isolamento, projeto, recursos e ciclo de vida.
-sourceHash: "b507a54ba503"
+sourceHash: "d8785739075f"
 ---
 
 Um ambiente de execução é um modelo de execução nomeado em `[targets.<id>]` e
@@ -122,7 +122,7 @@ Configurações → Ambientes de execução e
 
 | Ambiente de execução | Máquina | Limite de isolamento | Projeto da nova sessão | Diretórios complementares | Escolha de recursos | Ciclo de vida do destino |
 | --- | --- | --- | --- | --- | --- | --- |
-| `bare` | `local` (máquina controladora Linux ou macOS) | nenhum | Diretório local existente, opcionalmente um clone Git isolado | não | definidos pelo host | A máquina e o diretório escolhido pelo usuário persistem; um clone gerenciado é arquivado e descartado ao suspender. |
+| `bare` | `local` (máquina controladora Linux, macOS ou Windows nativo) | nenhum | Diretório local existente, opcionalmente um clone Git isolado | não | definidos pelo host | A máquina e o diretório escolhido pelo usuário persistem; um clone gerenciado é arquivado e descartado ao suspender. |
 | `bare` | uma máquina `ssh` (host Linux remoto nomeado) | nenhum além do host/da conta | Diretório Git remoto existente, opcionalmente um clone isolado | não | definidos pelo host | O host e o diretório escolhido pelo usuário persistem; o clone gerenciado e as áreas de preparação são descartados ao suspender. |
 | `podman` | `local` (Linux, WSL2 ou Windows nativo com uma máquina Podman) | contêiner sem root | Bundle | montagens de cópia na gravação ou somente leitura | CPU e memória | O contêiner e o armazenamento do espaço de trabalho são removidos depois de uma parada verificada. |
 | `podman` | uma máquina `ssh` Linux | contêiner sem root | Bundle | montagens de cópia na gravação ou somente leitura no host remoto | CPU e memória | O contêiner remoto e o armazenamento do espaço de trabalho são removidos depois de uma parada verificada. |
@@ -200,6 +200,10 @@ pasta simples; um ambiente de execução bare via SSH exige um projeto Git. Os
 ambientes de execução bare não aceitam diretórios complementares anexados nem
 dimensionamento de recursos de contêiner.
 
+Para começar algo novo, informe uma pasta que ainda não existe e selecione
+**Criar um novo repositório no GitHub aqui**. Consulte
+[Começar um projeto do zero](/pt-br/workspaces-bundles/#começar-um-projeto-do-zero).
+
 Em `local`, esse diretório não precisa ser uma cópia de trabalho Git, o Git não
 precisa estar instalado, e um repositório novo não precisa ter o primeiro
 commit. Essa pasta é um projeto por si só, identificado pelo caminho dela, e a
@@ -244,10 +248,14 @@ Desmarque-a para usar o diretório selecionado diretamente. A escolha se mantém
 ao parar e retomar. As pastas simples são usadas diretamente, com a caixa de
 seleção desativada.
 
-O bare local é executado em um controlador Linux ou macOS. Ele usa o
-`mj-worker` nativo instalado ao lado do `mj`, de modo que, no macOS, nenhum
-worker Linux é necessário para ele. Os destinos de contêiner e remotos ainda
-precisam de um worker Linux estático; consulte [Instalar](/pt-br/install/).
+O bare local é executado em um controlador Linux, macOS ou Windows nativo. Ele
+usa o `mj-worker` nativo instalado ao lado do `mj` (`mj-worker.exe` no Windows),
+de modo que nenhum worker Linux é necessário para ele. Os destinos de contêiner e
+remotos ainda precisam de um worker Linux estático; consulte
+[Instalar](/pt-br/install/). Uma sessão bare local em um controlador Windows pode
+criar, suspender, retomar e descartar um clone gerenciado em
+`.mj/clones/<session id>`; um host Windows acessado via SSH continua sendo
+executado apenas na cópia de trabalho selecionada.
 
 Não há isolamento de processos, de sistema de arquivos nem de rede entre o
 harness e a sua conta no controlador. O harness é executado a partir de uma

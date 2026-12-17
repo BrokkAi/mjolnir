@@ -1,7 +1,7 @@
 ---
 title: Destinos
 description: Comparar los destinos de ejecución locales, de contenedor, SSH y AWS, y elegir el modelo adecuado de aislamiento, proyecto, recursos y ciclo de vida.
-sourceHash: "b507a54ba503"
+sourceHash: "d8785739075f"
 ---
 
 Un entorno de ejecución es una plantilla de ejecución con nombre en
@@ -123,7 +123,7 @@ eliminación de contenedores.
 
 | Entorno de ejecución | Máquina | Límite de aislamiento | Proyecto de la nueva sesión | Directorios adicionales | Elección de recursos | Ciclo de vida del destino |
 | --- | --- | --- | --- | --- | --- | --- |
-| `bare` | `local` (máquina controladora Linux o macOS) | ninguno | Directorio local existente, opcionalmente un clon de Git aislado | no | los del host | La máquina y el directorio elegido por el usuario persisten; un clon gestionado se archiva y se retira al suspender. |
+| `bare` | `local` (máquina controladora Linux, macOS o Windows nativo) | ninguno | Directorio local existente, opcionalmente un clon de Git aislado | no | los del host | La máquina y el directorio elegido por el usuario persisten; un clon gestionado se archiva y se retira al suspender. |
 | `bare` | una máquina `ssh` (host Linux remoto con nombre) | ninguno más allá del host o la cuenta | Directorio Git remoto existente, opcionalmente un clon aislado | no | los del host | El host y el directorio elegido por el usuario persisten; el clon gestionado y las áreas de preparación se retiran al suspender. |
 | `podman` | `local` (Linux, WSL2 o Windows nativo con una máquina Podman) | contenedor sin root | Bundle | montajes de copia en escritura o de solo lectura | CPU y memoria | El contenedor y el almacenamiento del espacio de trabajo se eliminan tras una detención verificada. |
 | `podman` | una máquina `ssh` Linux | contenedor sin root | Bundle | montajes de copia en escritura o de solo lectura en el host remoto | CPU y memoria | El contenedor remoto y el almacenamiento del espacio de trabajo se eliminan tras una detención verificada. |
@@ -202,6 +202,10 @@ carpeta simple; uno bare por SSH requiere un proyecto Git. Los entornos de
 ejecución bare no aceptan directorios adicionales adjuntos ni el dimensionamiento
 de recursos de los contenedores.
 
+Para empezar algo nuevo, introduce una carpeta que todavía no exista y
+selecciona **Crear aquí un nuevo repositorio de GitHub**. Consulta
+[Empezar un proyecto desde cero](/es/workspaces-bundles/#empezar-un-proyecto-desde-cero).
+
 En `local`, ese directorio no tiene por qué ser una copia de trabajo de Git,
 Git no tiene por qué estar instalado y un repositorio nuevo no necesita su
 primer commit. Una carpeta así es un proyecto por derecho propio, identificado
@@ -246,10 +250,14 @@ Desmárcala para usar directamente el directorio seleccionado. La elección se
 mantiene al detener y reanudar. Los directorios simples se usan directamente,
 con la casilla desactivada.
 
-El entorno bare local se ejecuta en un controlador Linux o macOS. Usa el
-`mj-worker` nativo instalado junto a `mj`, así que en macOS no necesita ningún
-worker de Linux. Los destinos de contenedor y remotos siguen necesitando un
-worker estático de Linux; consulta [Instalar](/es/install/).
+El entorno bare local se ejecuta en un controlador Linux, macOS o Windows nativo.
+Usa el `mj-worker` nativo instalado junto a `mj` (`mj-worker.exe` en Windows),
+así que no necesita ningún worker de Linux. Los destinos de contenedor y remotos
+siguen necesitando un worker estático de Linux; consulta
+[Instalar](/es/install/). Una sesión bare local en un controlador Windows puede
+crear, suspender, reanudar y retirar un clon gestionado en
+`.mj/clones/<session id>`; un host Windows al que se accede por SSH sigue
+ejecutándose solo en la copia de trabajo seleccionada.
 
 No hay aislamiento de procesos, de sistema de archivos ni de red entre el
 harness y tu cuenta del controlador. El harness se ejecuta desde una copia
