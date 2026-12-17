@@ -1064,6 +1064,23 @@ func measuredIntervals(history []wiretypes.ProfileQuota, spans [][2]int64, readi
 
 func intervalsBetweenReadings(readings []samplePoint, spans [][2]int64) []measuredInterval {
 	slices.SortStableFunc(readings, func(a, b samplePoint) int { return cmp.Compare(a.ts, b.ts) })
+	// A quota reading can succeed while its account lookup fails.
+	// Fill gaps only between matching accounts on the same source.
+	last := -1
+	for i, point := range readings {
+		if last >= 0 && readings[last].identity.source != point.identity.source {
+			last = -1
+		}
+		if point.identity.account == "" {
+			continue
+		}
+		if last >= 0 && readings[last].identity == point.identity {
+			for j := last + 1; j < i; j++ {
+				readings[j].identity = point.identity
+			}
+		}
+		last = i
+	}
 	var intervals []measuredInterval
 	for index := 1; index < len(readings); index++ {
 		prev, cur := &readings[index-1], &readings[index]
@@ -1085,6 +1102,10 @@ func intervalsBetweenReadings(readings []samplePoint, spans [][2]int64) []measur
 				continue
 			}
 			from, used = old, cur.usedPct
+		case prev.price != nil && cur.price != nil && *prev.price != *cur.price:
+			// A new allowance changes the percentage even without usage.
+			// Only the independent reset above supplies a known baseline.
+			continue
 		case cur.usedPct < prev.usedPct:
 			continue
 		default:

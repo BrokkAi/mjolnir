@@ -2025,3 +2025,32 @@ func TestWeeklyUsageWeightsEachLoginWithinSelectedHours(t *testing.T) {
 		}
 	}
 }
+
+// A successful weekly reading can outlive a failed account lookup.
+// A plan downgrade can also raise usage without any actual consumption.
+func TestWeeklyUsageKeepsAccountGapsAndExcludesPlanJumps(t *testing.T) {
+	account := wiretypes.HashAccountIdentity(core.HarnessKindClaude, "same")
+	var history []wiretypes.ProfileQuota
+	for i, left := range []uint8{90, 85, 80, 40, 39} {
+		q := telemetrySampleReport("p", uint64(1000+i*300), nil, &telemetryRemaining{remaining: left, reset: schedulerI64(9000)})
+		if i != 1 {
+			q.AccountIdentityHash = &account
+		}
+		if i >= 3 {
+			q.MonthlyPriceUsd = schedulerU32(20)
+		}
+		history = append(history, q)
+	}
+	profile := QuotaUsageProfile{ProfileID: "p", CacheIdentities: []string{"home"}, Current: &QuotaReportPublication{CacheIdentity: "home", Report: &history[4]}}
+	rows, live := weeklyQuotaUsageWithLoader([]QuotaUsageProfile{profile}, [][2]int64{{1000000, 2199999}}, func(string, string, uint64, uint64) ([]wiretypes.ProfileQuota, error) {
+		return history, nil
+	})
+	if len(rows) != 1 {
+		t.Fatalf("want one profile, got %+v", rows)
+	}
+	for _, row := range []core.ProfileQuotaUsage{rows[0], live["p"]} {
+		if row.ConsumedBasisPoints == nil || *row.ConsumedBasisPoints != 1100 || row.CoveredSeconds == nil || *row.CoveredSeconds != 900 || !row.Partial {
+			t.Fatalf("want 11%% measured across 900 seconds, got %+v", row)
+		}
+	}
+}
