@@ -134,6 +134,8 @@ one owner, `PackageVersion` in `go/internal/core/worker_build.go`;
 the tag. The release workflow checks that and generates license
 reports from that tagged commit instead of committing them.
 Do not add a new pre-tag checklist or repeat registry authorization audits.
+A successful `publish-npm.yml` run completes npm publication; do not query
+the registry (`npm view`, dist-tags) afterward.
 
 # Repository Guidelines
 
