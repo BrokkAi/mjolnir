@@ -7214,7 +7214,15 @@ func TestRequestQuiescenceWaitsPastTheOrdinaryRpcTimeout(t *testing.T) {
 }
 
 func TestLiveSyncCaptureWaitsPastRPCDeadline(t *testing.T) {
-	for _, request := range []core.RelayRequest{core.RelayRequestPrepareSync{}, core.RelayRequestReleaseSync{}} {
+	for _, exchange := range []struct {
+		request core.RelayRequest
+		payload core.RelayResponsePayload
+	}{
+		{core.RelayRequestPrepareSync{}, core.RelayResponsePayloadSyncPrepared{PrepareID: "prepared", Files: []core.SyncFile{}, Git: []core.RepositoryGitCapture{}}},
+		{core.RelayRequestReadSyncRange{}, core.RelayResponsePayloadSyncRange{}},
+		{core.RelayRequestReleaseSync{}, core.RelayResponsePayloadSyncReleased{}},
+	} {
+		request, payload := exchange.request, exchange.payload
 		t.Run(core.RelayRequestMethodName(request), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				controller, peer := net.Pipe()
@@ -7226,10 +7234,6 @@ func TestLiveSyncCaptureWaitsPastRPCDeadline(t *testing.T) {
 					frame, err := readRequestFrame(bufio.NewReader(peer))
 					if err == nil {
 						time.Sleep(16 * time.Second)
-						var payload core.RelayResponsePayload = core.RelayResponsePayloadSyncReleased{}
-						if _, ok := request.(core.RelayRequestPrepareSync); ok {
-							payload = core.RelayResponsePayloadSyncPrepared{PrepareID: "prepared", Files: []core.SyncFile{}, Git: []core.RepositoryGitCapture{}}
-						}
 						err = writeResponseFrame(peer, core.RelayResponseEnvelope{
 							RequestID: frame.RequestID, ProtocolVersion: frame.ProtocolVersion,
 							Body: core.RelayResponseBodyOk{Payload: payload},
