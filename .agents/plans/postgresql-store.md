@@ -23,13 +23,15 @@ All of this is on the remote branch `ci/postgresql-store`, not on master (see th
 - [x] (2026-12-17) Milestone 3: the pooled connection layer, all store SQL, full-text and prompt search, transaction change capture with the durable outbox, and sequences in commit order.
 - [x] (2026-12-17) Milestone 4: `[database]`, `MJ_DATABASE_URL`, `MJ_DATABASE_URL_FILE` and `MJ_DATABASE_SCHEMA`; one leading daemon with an epoch (`leadership.go`); the directory's `store.json` (`store_record.go`); startup, handoff and fencing.
 - [x] (2026-12-17) Milestone 4, health: `mj daemon status`, `mj doctor` (`store.database`) and `mj database status` name the database, its size and its open connections; the daemon drops entries of `mj_change_outbox` after an hour; a connection waits up to 30 s while the server has none left (SQLSTATE 53300), instead of the daemon guessing a pool size.
-- [ ] Milestone 4, left: saying in the docs that the API token, cookie key and VAPID key stay files in the data directory.
+- [x] (2026-12-17) Milestone 4, docs: the configuration reference says that the API token, cookie key and VAPID key stay files in the data directory.
 - [x] (2026-12-17) Milestone 5: the importer (`import_sqlite.go`, `go/internal/store/sqliteimport`), run by the daemon's first start, with progress, verification and a fence in the old file.
 - [ ] Milestone 5, left: one more run over a large corpus of old stores before landing.
 - [x] (2026-12-17) Milestone 6: the private server (`go/internal/pglocal`), its pinned programs (`go/internal/harnessinstall/postgres_runtime.go`), its upgrade to another major version, `mj database status` and `mj database move`.
 - [x] (2026-12-17) Milestone 6, an existing server: `mj database move URL` names one, also before the first start; a role that may not create what the store needs gets the exact SQL for an administrator (`AdministratorNeeded`), and `mj doctor` and `mj database status` make the same check.
 - [x] (2026-12-17) `mj migrate` takes the store along as one copy (`store_migrate.go`), into a private server on the destination.
-- [ ] Milestone 7: what still says `mj.sqlite3` or SQLite (docs in four languages, the `mj` skill, `.agents/docs/schema-migrations.md`, `.agents/docs/migrate-hel-to-morannon.md`), PostgreSQL in the macOS lane, release packaging and licence notices for the PostgreSQL programs, `containers/Containerfile.daemon`, the reliability smoke, and a note on pinning PostgreSQL in `AGENTS.md`.
+- [x] (2026-12-17) Milestone 7, docs: the English docs, the `mj` skill, `.agents/docs/schema-migrations.md` and `AGENTS.md` (migrations, tests, how to pin a PostgreSQL release). The Spanish, French and Portuguese pages show as stale, as `.agents/docs/docs-translation.md` has it.
+- [x] (2026-12-17) Milestone 7, use: `mj database psql` opens the store, read-only unless asked otherwise; a client's `MJ_DATABASE_URL` reaches the daemon it launches, and the daemon hides it from what it starts; a first start without access to github.com uses the computer's own PostgreSQL 16 or newer.
+- [x] (2026-12-17) Milestone 7, CI and scripts: a PostgreSQL server in the macOS lane; every script under `tests/e2e` and the analysis scripts read the store through `tests/e2e/store_db.py`.
 - [ ] Milestone 8: merge master (and carry every SQLite revision above 213 into the importer's ladder and the PostgreSQL schema), final validation, and landing on master.
 
 ## Surprises & Discoveries
@@ -61,6 +63,11 @@ All of this is on the remote branch `ci/postgresql-store`, not on master (see th
 - (2026-12-17) A private server that was killed with a shared-memory segment left behind, or whose data directory was copied, must start all the same. The mode and owner that PostgreSQL insists on are restored first; a copy made with another umask failed in CI and not for root.
 - (2026-12-17) The downloaded PostgreSQL programs need glibc 2.34. On an older system the programs that are installed there are used.
 - (2026-12-17) The worker links `pgx` through `buildcache`, which imports `store`.
+
+- (2026-12-17) The reliability lab creates an empty `mj.sqlite3` to look like a machine that has run Mjolnir, and its integrity check went on passing on that empty file after the cutover. It now reads every value of every table through `mj database psql`.
+- (2026-12-17) Go starts a child in the parent's memory (`CLONE_VM`) until the program runs. When the child changes its user, the kernel marks that memory, and with it the parent, as not dumpable. A daemon that runs as root starts PostgreSQL as `nobody`, so other processes without `CAP_SYS_PTRACE` could no longer read its executable or environment. `pglocal` sets the mark back after each start.
+- (2026-12-17) A session reads running up to half a second before its worker's first report. A prompt that arrived in between was refused, on master too (4 of 24 loaded runs of `origin_delta_suspend.py --case history-only`, 14 of 24 on this branch). The API now holds it.
+- (2026-12-17) These scripts fail in the same way on master (b6e3573fc4) and are not evidence about the store: `delegation.py`, `startup_failure_marker.py`, `session_move.py`, `tui_quit_persistence.py`, `tui_mouse_commands.py`, `tui_components_tmux.py`, `peer_mailbox_reconciliation.py`, `resume_shared_environment.py --bare-only`, and `origin_delta_suspend.py --case untracked`.
 
 ## Decision Log
 
@@ -146,6 +153,10 @@ All of this is on the remote branch `ci/postgresql-store`, not on master (see th
 
 - Decision: The first run asks nothing about PostgreSQL, and `mj database move` is the only way to name an existing server besides editing the configuration.
   Rationale: The private server needs no answer from anybody, and a second flow in the first-run screens would do what the command does already, including before there is a store. Discovery of local servers was left out: a server that happens to run is no sign that Mjolnir should use it.
+  Date/Author: 2026-12-17, implementing session.
+
+- Decision: The release packages carry nothing for PostgreSQL: no programs and no licence notices, and `containers/Containerfile.daemon` stays as it is.
+  Rationale: Mjolnir downloads the programs from their publisher at the first start and checks their digests. The archive brings its own licence texts. Nothing of it is distributed with Mjolnir.
   Date/Author: 2026-12-17, implementing session.
 
 ## Outcomes & Retrospective
@@ -351,6 +362,8 @@ Schema migrations are idempotent per recorded revision and always run under a Po
 ## Artifacts and Notes
 
 Milestones 1 and 2 (2026-12-17): ten PostgreSQL tests pass, nine of them five times over and under the race detector, against PostgreSQL 16.16. Continue to record concise evidence here: migration/import command transcripts, `mj doctor`/`daemon status` outputs, managed-local no-listener verification (for example socket listing and directory permissions), concurrent migration/change-feed test output, upgrade/rollback transcripts, and final validation command summaries. Keep the plan self-contained and update the sections above as decisions change.
+
+Upgrade from a SQLite release (2026-12-17): `python3 tests/e2e/sqlite_upgrade.py --old-mj OLD/mj --mj go/bin/mj --instance NAME`, with 0955842b3f as the old build, passes. A turn that runs during the upgrade ends normally, the conversation is whole, the first command of the new build takes 6.7 s on a busy computer, and the old build refuses the converted file. Also passing on PostgreSQL: the reliability scenarios `multi-client-happy-path`, `active-stop`, `uncertain-steer` and `live-checkpoints`; all crash hooks of `test_hook_chaos.py`; `create_survives_restart.py` in its three modes; `colocated_p2p.py`; and the `origin_delta_suspend.py` cases that pass on master.
 
 ## Interfaces and Dependencies
 
