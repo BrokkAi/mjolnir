@@ -105,16 +105,17 @@ func importOpencodeLogins(ctx context.Context, launch *LaunchSpec, loginsPath st
 	if !info.Mode().IsRegular() {
 		return nil
 	}
-	executable := launch.Command
-	environment := maps.Clone(launch.Environment)
-	if launch.BridgeSpecPath != nil {
-		supervisor, err := AcpSupervisorSpecRead(*launch.BridgeSpecPath)
-		if err != nil {
-			return err
-		}
-		executable = supervisor.Command
-		environment = supervisorEnvironment(&supervisor, environment)
+	// The launch's own command is this worker, which supervises OpenCode; only
+	// the supervisor spec names OpenCode itself.
+	if launch.BridgeSpecPath == nil {
+		return errors.New("the OpenCode launch has no supervisor spec, so its logins cannot be imported")
 	}
+	supervisor, err := AcpSupervisorSpecRead(*launch.BridgeSpecPath)
+	if err != nil {
+		return err
+	}
+	executable := supervisor.Command
+	environment := supervisorEnvironment(&supervisor, maps.Clone(launch.Environment))
 	if executable == "" {
 		return errors.New("the OpenCode launch names no executable")
 	}

@@ -6,7 +6,8 @@ description: Understand Mjolnir's purpose, boundaries, supported coding harnesse
 Mjolnir (`mj`) is a session manager for coding agents that provisions their
 execution environments and lets you continue work across harnesses, accounts,
 and machines. It supports Codex, Claude Code, Kimi Code, Grok Build, Muse
-Code, OpenCode, DSH, and Antigravity through the Agent Client Protocol (ACP),
+Code, OpenCode, DSH, Antigravity, MiniMax Code, and (experimental) GitHub
+Copilot CLI through the Agent Client Protocol (ACP),
 with a terminal dashboard and personal Web UI.
 
 Choose a harness account independently from the target where it runs. Mjolnir
@@ -88,7 +89,7 @@ Mjolnir deliberately does not try to be all of the following:
 
 ## Supported harnesses
 
-These are the integrations shipped with Mjolnir 2.x today:
+These are the integrations Mjolnir ships today:
 
 | Harness | Config value | Credentials | Quota view | Native state in checkpoints | Guardian approvals on raw targets |
 | --- | --- | --- | --- | --- | --- |
@@ -101,6 +102,8 @@ These are the integrations shipped with Mjolnir 2.x today:
 | OpenCode | `open-code` | Yes | No | Yes | Yes (Mjolnir guardian) |
 | DSH | `dsh` | API key | No (usage-priced, shows `API`) | Yes | Yes (Mjolnir guardian) |
 | Antigravity | `antigravity` | Google login | Yes | Yes | Yes (Antigravity guardian) |
+| MiniMax Code | `mcode` | API key | Yes | Yes | Yes (Mjolnir guardian) |
+| Copilot CLI (experimental) | `copilot` | GitHub login or token | No | Yes | Yes (Mjolnir guardian) |
 
 “Native state” means Mjolnir can resume the harness's own session when the
 same harness is selected again. A cross-harness resume instead restores the

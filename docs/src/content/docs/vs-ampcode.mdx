@@ -63,7 +63,7 @@ Mjolnir is free and open source under GPL-3.0.
 Amp is one agent with a model picker.
 
 Mjolnir runs Claude Code, Codex, Antigravity, Kimi Code, Grok Build, Muse Code,
-OpenCode, and DSH as themselves, so your agents get the tools they were
+OpenCode, DSH, and MiniMax Code as themselves, so your agents get the tools they were
 trained to use most effectively. It then fills the gaps between them: shared
 [project memory](/workspaces-bundles/) across every harness, Mjolnir's guardian
 reviewing permission prompts on bare hosts, and `mj-util` tools such as `monitor`,
@@ -71,11 +71,12 @@ reviewing permission prompts on bare hosts, and `mj-util` tools such as `monitor
 
 Because Mjolnir works with native sessions, your history comes with you:
 
-- **Session History across tools:** search past sessions from all eight
-  harnesses, including sessions you ran outside Mjolnir. Agents search it too,
-  through the `mj-memory` MCP server ([Sessions](/sessions/#session-history)).
-- **Import:** `mj import` turns a session you started directly in any of the
-  eight harnesses into a Mjolnir session you can resume on any target
+- **Session History across tools:** search past sessions from all nine
+  harnesses, and sessions you ran outside Mjolnir in every harness but MiniMax
+  Code. Agents search it too, through the `mj-memory` MCP server
+  ([Sessions](/sessions/#session-history)).
+- **Import:** `mj import` turns a session you started directly in any harness
+  but MiniMax Code into a Mjolnir session you can resume on any target
   ([Import](/sessions/#import-a-native-harness-session)).
 
 ### 3. You pay for more than one subscription
@@ -182,7 +183,7 @@ Mjolnir builds review into the agent loop ([Code review](/turn-review/)):
 | **Team collaboration** | Shared threads, documents, chat, calls, SSO, SCIM, audit logs | None; built for one engineer running many agents |
 | **Where the agent runs** | Amp's servers, for every thread; tools run locally, on a runner, or in an orb | Native harness on your host or container; controller on a machine you run |
 | **Source** | Closed source | GPL-3.0 |
-| **Harnesses** | Amp's agent with a model picker | Eight native harnesses with their own tools and settings, plus shared memory and tools |
+| **Harnesses** | Amp's agent with a model picker | Nine native harnesses with their own tools and settings, plus shared memory and tools |
 | **History** | Amp threads | Session History across harnesses, including native sessions run outside Mjolnir; `mj import` |
 | **Multiple subscriptions** | Fixed routing order; switches to another subscription of the same plan at its limit | Quota-aware routing, automove on quota stops, sub-agent roles routed by quota |
 | **Moving work** | Orb threads between orb providers; keeps Git changes and a backup folder | Any session between any attached hosts; in-place profile or harness swap keeps caches; turns survive daemon restarts |

@@ -204,8 +204,8 @@
                 "path": [
                   "jev"
                 ],
-                "label": "Jev (hosted service)",
-                "help": "Sends turn text to a hosted classifier; quota recovery needs it. Off stops both; sessions follow on resume or restart.",
+                "label": "Jev classifier",
+                "help": "Sends turn text to a classifier; quota recovery needs it. Off stops both; sessions follow on resume or restart.",
                 "control": "page",
                 "summary": "On · sends turn text for classification"
               },
@@ -602,8 +602,8 @@
                 "path": [
                   "jev"
                 ],
-                "label": "Jev (hosted service)",
-                "help": "Sends turn text to a hosted classifier; quota recovery needs it. Off stops both; sessions follow on resume or restart.",
+                "label": "Jev classifier",
+                "help": "Sends turn text to a classifier; quota recovery needs it. Off stops both; sessions follow on resume or restart.",
                 "control": "page",
                 "summary": "On · sends turn text for classification"
               },
@@ -998,8 +998,8 @@
                 "path": [
                   "jev"
                 ],
-                "label": "Jev (hosted service)",
-                "help": "Sends turn text to a hosted classifier; quota recovery needs it. Off stops both; sessions follow on resume or restart.",
+                "label": "Jev classifier",
+                "help": "Sends turn text to a classifier; quota recovery needs it. Off stops both; sessions follow on resume or restart.",
                 "control": "page",
                 "summary": "On · sends turn text for classification"
               },
@@ -3081,8 +3081,8 @@
                 "path": [
                   "jev"
                 ],
-                "label": "Jev (service hébergé)",
-                "help": "Envoie le texte des tours à un classificateur hébergé ; la récupération de quota en a besoin. Désactivé arrête les deux ; les sessions suivent à la reprise ou au redémarrage.",
+                "label": "Classificateur Jev",
+                "help": "Envoie le texte des tours à un classificateur ; la récupération de quota en a besoin. Désactivé arrête les deux ; les sessions suivent à la reprise ou au redémarrage.",
                 "control": "page",
                 "summary": "Activé · envoie le texte des tours pour classification"
               },

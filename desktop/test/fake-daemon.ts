@@ -131,14 +131,17 @@ export async function startFakeDaemon(code: string): Promise<FakeDaemon> {
  * counts its runs, so a test can tell how many discoveries happened. With
  * `notices` in the state it first reports them on standard error, a line at a
  * time, and waits for the test to remove them before it answers, as `mj` does
- * while a daemon is slow to start. It answers `update --json` with the line
- * the test gave `answerUpdate`; until then it does not know the command and
- * exits with status 2, as an `mj` from before `mj update` does.
+ * while a daemon is slow to start. It answers `update --to <release> --json`
+ * with the line the test gave `answerUpdate`, after saying on standard error
+ * what it does and letting a package manager print there; until then it does
+ * not know `--to` and exits with status 2, as an older `mj` does. `calls`
+ * lists every command it was given, in order.
  */
 export async function fakeMj(): Promise<{
   command: MjCommand;
   point: (daemon: Pick<FakeDaemon, 'origin' | 'code'>, notices?: string[]) => Promise<void>;
   runs: () => Promise<number>;
+  calls: () => Promise<string[]>;
   answerUpdate: (line: string | null) => Promise<void>;
 }> {
   const directory = await mkdtemp(join(tmpdir(), 'mj-desktop-test-'));
@@ -146,19 +149,24 @@ export async function fakeMj(): Promise<{
   const counter = join(directory, 'runs');
   const script = join(directory, 'mj.mjs');
   const update = join(directory, 'update');
+  const calls = join(directory, 'calls');
   await writeFile(counter, '');
+  await writeFile(calls, '');
   await writeFile(
     script,
     `import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 const read = () => JSON.parse(readFileSync(${JSON.stringify(state)}, 'utf8'));
 const args = process.argv.slice(2).join(' ');
+appendFileSync(${JSON.stringify(calls)}, args + String.fromCharCode(10));
 if (args === 'daemon endpoint --json') {
   appendFileSync(${JSON.stringify(counter)}, 'x');
   for (const notice of read().notices ?? []) process.stderr.write(notice + String.fromCharCode(10));
   while (read().notices) await new Promise(resolve => setTimeout(resolve, 20));
   const state = read();
   console.log(JSON.stringify({ protocol_version: 1, build_version: '3.0.0', control_address: '127.0.0.1:1', token: 'control', instance_id: 'i', api_address: state.origin.replace('http://', ''), api_token: state.code }));
-} else if (args === 'update --json' && existsSync(${JSON.stringify(update)})) {
+} else if (/^update --to [^ ]+ --json$/.test(args) && existsSync(${JSON.stringify(update)})) {
+  console.error('mj: running the package manager');
+  console.error('added 1 package');
   console.log(readFileSync(${JSON.stringify(update)}, 'utf8'));
 } else {
   console.error('unexpected arguments: ' + args);
@@ -176,6 +184,7 @@ if (args === 'daemon endpoint --json') {
       await rename(next, state);
     },
     runs: async () => (await readFile(counter, 'utf8')).length,
+    calls: async () => (await readFile(calls, 'utf8')).split('\n').filter(Boolean),
     answerUpdate: line => (line === null ? rm(update, { force: true }) : writeFile(update, line)),
   };
 }

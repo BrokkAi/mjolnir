@@ -20,12 +20,12 @@ following.
 
 | Feature | What is sent | Where it goes | How to turn it off |
 | --- | --- | --- | --- |
-| Jev classifier (Fastino's GLiDE) | The completed-turn verdict sends recent user/assistant conversation and live activity facts; the handback check sends handback evidence; the AFK repeated-question check sends the current question and previously declined questions; the question locator sends the latest user message and candidate assistant replies. | The hosted proxy `https://mj-jev-proxy.eng-admin-a63.workers.dev`, a Brokk-run proxy that forwards requests to Fastino's GLiDE classifier. | `[jev] enabled = false`, or **Settings → Privacy → Jev (hosted service)**. |
+| Jev classifier (Fastino's GLiDE) | The completed-turn verdict sends recent user/assistant conversation and live activity facts; the handback check sends handback evidence; the AFK repeated-question check sends the current question and previously declined questions; the question locator sends the latest user message and candidate assistant replies. | The hosted proxy `https://mj-jev-proxy.eng-admin-a63.workers.dev`, a Brokk-run proxy that forwards requests to Fastino's GLiDE classifier, or [your own provider](/configuration/#your-own-provider) instead when you configure one. | `[jev] enabled = false`, or **Settings → Privacy → Jev classifier**. |
 | Error reporting | Structured error and crash events; uploading is not enabled yet. | A later release will send eligible events to Sentry. See [Error reporting](/telemetry/). | `[telemetry] enabled = false` or `DO_NOT_TRACK=1`. |
 | Update check | The installed version's channel is asked for the latest release. No session content is sent. | GitHub Releases, the npm registry, or the Homebrew tap on GitHub. | Set `MJOLNIR_NO_UPDATE_CHECK`. |
 
 One switch stops every Jev request: set `enabled = false` under `[jev]` in
-`config.toml`, or clear **Settings → Privacy → Jev (hosted service)**. Then
+`config.toml`, or clear **Settings → Privacy → Jev classifier**. Then
 nothing in these classifier rows leaves the machine from the dashboard or
 from sessions started afterwards. Workers read the switch when they start,
 so a session that was already running keeps sending turn text until you
@@ -34,6 +34,10 @@ ends it, so a turn that goes quiet while the agent waits for you stays
 **Working** until the harness reports the end of the turn; quota
 recovery does not run. See
 [Configuration](/configuration/#hosted-jev-service-jev).
+
+With `[jev] provider` set to `"systemone"` or `"openai"` (experimental), the
+same requests go to the endpoint you configured and nothing goes to the hosted
+proxy; see [Your own provider](/configuration/#your-own-provider).
 
 The proxy source is in `services/jev-proxy/`. It does not write request bodies
 to logs, and it limits requests per client IP address. Mjolnir keeps a local

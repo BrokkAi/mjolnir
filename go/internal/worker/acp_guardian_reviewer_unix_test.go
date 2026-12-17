@@ -85,6 +85,7 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 		core.HarnessKindClaude,
 		core.HarnessKindAntigravity,
 		core.HarnessKindKimi,
+		core.HarnessKindCopilot,
 	} {
 		home := filepath.Join(source, harness.ID())
 		login := filepath.Join(home, harness.CredentialFileName())
@@ -113,6 +114,10 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			if err := core.AtomicWrite(filepath.Join(home, "config/plugins/mjolnir-mailbox/hooks.json"), []byte("{}")); err != nil {
 				t.Fatal(err)
 			}
+		case core.HarnessKindCopilot:
+			write(filepath.Join(home, "settings.json"), "// Copilot reads commented JSON\n"+`{"hooks":{"preToolUse":[]},"allowedUrls":["example.com"],"model":"custom",}`)
+			write(filepath.Join(home, "mcp-config.json"), `{"mcpServers":{"mj-agents": {}}}`)
+			write(filepath.Join(home, harness.AgentInstructionsFile()), "the session's standing instructions")
 		default:
 		}
 		profile, err := reviewerProfileStage(harness, environment, args)
@@ -173,6 +178,21 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 		case core.HarnessKindAntigravity:
 			if !slices.Equal(args, harness.HomeCLIArgs(reviewer)) {
 				t.Fatalf("args %v", args)
+			}
+		case core.HarnessKindCopilot:
+			settings := acpFeaturesJSONFile(t, filepath.Join(reviewer, "settings.json"))
+			for _, key := range []string{"hooks", "allowedUrls"} {
+				if _, ok := acpFeaturesGet(settings, key); ok {
+					t.Fatalf("%s kept", key)
+				}
+			}
+			if model, _ := acpFeaturesGet(settings, "model"); model != "custom" {
+				t.Fatalf("model %v", model)
+			}
+			for _, file := range []string{"mcp-config.json", harness.AgentInstructionsFile()} {
+				if _, err := os.Stat(filepath.Join(reviewer, file)); err == nil {
+					t.Fatalf("the session's %s reached the reviewer", file)
+				}
 			}
 		default:
 		}

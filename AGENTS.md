@@ -134,6 +134,8 @@ one owner, `PackageVersion` in `go/internal/core/worker_build.go`;
 the tag. The release workflow checks that and generates license
 reports from that tagged commit instead of committing them.
 Do not add a new pre-tag checklist or repeat registry authorization audits.
+A successful `publish-npm.yml` run completes npm publication; do not query
+the registry (`npm view`, dist-tags) afterward.
 
 # Repository Guidelines
 
@@ -459,6 +461,9 @@ the corresponding managed-install assets, under
   `_meta.antigravity.eagerMcpServers`.
 - Muse: update `go/internal/harnessinstall/assets/muse/runtime.json`, which the
   managed installer uses to verify the native binary.
+- Copilot CLI: update `CopilotVersion` and
+  `go/internal/harnessinstall/assets/copilot/runtime.json` (digests from the
+  release's assets).
 - dsh-acp: update `DshACPVersion` and the `InstallID` of
   `Pin(HarnessKindDsh)` in `go/internal/core/harness_runtime.go`, then
   regenerate `go/internal/harnessinstall/assets/harnesses/dsh/{package.json,package-lock.json}`

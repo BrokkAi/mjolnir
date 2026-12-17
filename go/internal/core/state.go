@@ -3737,6 +3737,8 @@ func HarnessKindDebug(kind HarnessKind) string {
 		return "Antigravity"
 	case HarnessKindMcode:
 		return "Mcode"
+	case HarnessKindCopilot:
+		return "Copilot"
 	}
 	return string(kind)
 }

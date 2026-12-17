@@ -319,7 +319,7 @@ func TestSettingsFixesNameTheBoundSettingsKey(t *testing.T) {
 func TestMissingHarnessHomesNameEverySupportedAgent(t *testing.T) {
 	check := harnessDiscoveryCheckFrom(nil, false, "ctrl+b s")
 
-	want := "No Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, Antigravity, or MiniMax Code home was found in the default or environment-overridden locations."
+	want := "No Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, Antigravity, MiniMax Code, or Copilot CLI home was found in the default or environment-overridden locations."
 	if check.Detail != want {
 		t.Fatalf("detail = %q", check.Detail)
 	}

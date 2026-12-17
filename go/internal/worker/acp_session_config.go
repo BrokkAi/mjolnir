@@ -729,7 +729,7 @@ func reassertExecutionPolicy(
 				return string(mode.ID) == desired
 			}))
 		needed := sync == PolicySyncAlways ||
-			((current == nil || *current != desired) && (current == nil || *current != "plan"))
+			((current == nil || *current != desired) && (current == nil || *current != harness.PlanModeID()))
 		if needed && !offered {
 			text := fmt.Sprintf("%s does not offer the %s mode here", harness.DisplayName(), desired)
 			refused = &ModeRefusal{error: errors.New(text), text: text, unoffered: true}
@@ -886,7 +886,7 @@ func reconcileExecutionPolicy(
 	events *RuntimeEventSender,
 ) error {
 	sync := PolicySyncAlways
-	if mode := currentSessionMode(*configOptions, modes); mode != nil && *mode == "plan" {
+	if mode := currentSessionMode(*configOptions, modes); mode != nil && *mode == harness.PlanModeID() {
 		sync = PolicySyncIfDrifted
 	}
 	refusal, err := reassertExecutionPolicy(ctx, connection, sessionID, harness, enforcement, configOptions, modes, sync)
@@ -934,13 +934,13 @@ func sessionModel(options []schema.SessionConfigOption) (string, bool) {
 // The policy owns its selectors: only Plan and the policy's own values pass,
 // so no caller, an older controller included, can move a session off its
 // policy.
-func policyPermits(enforcement *core.ExecutionEnforcement, options []schema.SessionConfigOption, key *string, value string) bool {
+func policyPermits(harness core.HarnessKind, enforcement *core.ExecutionEnforcement, options []schema.SessionConfigOption, key *string, value string) bool {
 	if enforcement == nil {
 		return true
 	}
 	policyMode := func(value string) bool {
 		mode, ok := enforcement.ACPMode()
-		return value == "plan" || (ok && mode == value)
+		return value == harness.PlanModeID() || (ok && mode == value)
 	}
 	// The selector the change would reach: setSessionConfig resolves aliases
 	// such as `mode` to the bridge's own selector id.

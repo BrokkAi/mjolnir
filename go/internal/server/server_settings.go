@@ -562,8 +562,7 @@ func renderSettingsDraft(settings client.SettingsText, draft any, path []string,
 			page.Actions[index].DisabledReason = profileLoginDisabledReason(settings, draft, path[1])
 		}
 	}
-	reviewPage := slices.Equal(path, []string{"review"})
-	if reviewPage && len(page.Actions) != 0 {
+	if slices.Equal(path, []string{"review"}) && len(page.Actions) != 0 {
 		var reason *string
 		if text, ok := valueMember(draft, "_review_action_reason").(string); ok {
 			reason = &text
@@ -573,7 +572,18 @@ func renderSettingsDraft(settings client.SettingsText, draft any, path []string,
 	if unreachable != nil && len(path) != 0 && path[0] == "subagents" {
 		page.Notices = append(page.Notices, *unreachable)
 	}
-	if reviewPage {
+	// A reviewer's model is chosen on its own page below `review`.
+	if len(path) != 0 && path[0] == "review" {
+		discovery := valueMember(valueMember(draft, "_reviewer_options"), client.ReviewerDiscovery)
+		if pending, ok := valueMember(discovery, "pending").([]any); ok && len(pending) != 0 {
+			profiles := make([]string, 0, len(pending))
+			for _, profile := range pending {
+				if text, ok := profile.(string); ok {
+					profiles = append(profiles, text)
+				}
+			}
+			page.Notices = append(page.Notices, settings.Localizer().F("Still loading models from: %s", strings.Join(profiles, ", ")))
+		}
 		failures := map[string]struct{}{}
 		if options, ok := valueMember(draft, "_reviewer_options").(jsonvalue.Object); ok {
 			for _, member := range options {
@@ -591,7 +601,7 @@ func renderSettingsDraft(settings client.SettingsText, draft any, path []string,
 				reasons = append(reasons, reason)
 			}
 			sort.Strings(reasons)
-			page.Notices = append(page.Notices, settings.Localizer().F("Reviewer effort discovery failed: %s", strings.Join(reasons, "; ")))
+			page.Notices = append(page.Notices, settings.Localizer().F("Some models or efforts could not be loaded: %s", strings.Join(reasons, "; ")))
 		}
 	}
 	return page, nil

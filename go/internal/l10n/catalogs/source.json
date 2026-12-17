@@ -196,6 +196,13 @@
         ]
       }
     },
+    "key": {
+      "None": {
+        "in": [
+          "internal/client/settings_schema.go"
+        ]
+      }
+    },
     "last active time": {
       "unknown": {
         "in": [
@@ -3784,6 +3791,11 @@
         "internal/setup/doctor_github.go"
       ]
     },
+    "A Jev API key must use printable ASCII without spaces.": {
+      "in": [
+        "internal/core/jev_provider.go"
+      ]
+    },
     "A checkpoint does not preserve the whole environment.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -3873,6 +3885,11 @@
     "API events endpoint did not return an event stream": {
       "in": [
         "internal/cli/api_client.go"
+      ]
+    },
+    "API key": {
+      "in": [
+        "internal/client/settings_schema.go"
       ]
     },
     "AWS account %s differs from expected account %s": {
@@ -4917,6 +4934,11 @@
     "Bringing your conversation into focus": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "Brokk's hosted proxy (Fastino GLiDE)": {
+      "in": [
+        "internal/client/settings_schema.go"
       ]
     },
     "Budget for compiler outputs, worktrees, and incremental state, in GB. Blank uses the initial automatic budget.": {
@@ -8072,6 +8094,11 @@
         "internal/tui/stopped_subagents.go"
       ]
     },
+    "Endpoint": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "Enforce host RAM budget": {
       "in": [
         "internal/client/settings_schema.go"
@@ -8946,6 +8973,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "GitHub Copilot subscription": {
+      "in": [
+        "internal/client/settings_profiles.go"
+      ]
+    },
     "GitHub accepted no SSH key (%s)": {
       "in": [
         "internal/setup/doctor_github.go"
@@ -9651,6 +9683,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "Install this release instead of the latest. An mj that is already that release or a later one is left as it is": {
+      "in": [
+        "internal/cli/update_command.go"
+      ]
+    },
     "Install your public key on the host with `ssh-copy-id %s`.": {
       "in": [
         "internal/setup/doctor_ssh.go"
@@ -9823,7 +9860,7 @@
         "internal/tui/resume.go"
       ]
     },
-    "Jev (hosted service)": {
+    "Jev classifier": {
       "in": [
         "internal/client/settings_schema.go"
       ]
@@ -10687,6 +10724,11 @@
     "Mjolnir never destroys a harness's own session.": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Mjolnir pins the Copilot CLI version it runs": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "Mjolnir requires [subagents.straightforward] or --subagent-straightforward <MODEL>": {
@@ -11825,6 +11867,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "On · sends turn text to your own provider": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "On · utility/ACP only": {
       "in": [
         "internal/client/settings_schema.go"
@@ -11985,6 +12032,16 @@
     "Open transcript": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "OpenAI Decisions API, experimental": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
+    "OpenAI's Decisions API needs a key: set api_key under [jev], or API key in Settings → Privacy → Jev classifier.": {
+      "in": [
+        "internal/core/jev_provider.go"
       ]
     },
     "OpenCode provider login or an API key": {
@@ -13059,6 +13116,7 @@
     },
     "Provider": {
       "in": [
+        "internal/client/settings_schema.go",
         "internal/tui/session_usage_report.go"
       ]
     },
@@ -13993,6 +14051,11 @@
         "internal/cli/ec2.go"
       ]
     },
+    "Required": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "Required only for current-v1 workers created before ownership markers": {
       "in": [
         "internal/cli/main.go"
@@ -14531,11 +14594,6 @@
       ]
     },
     "Reviewer discovery is unavailable.": {
-      "in": [
-        "internal/server/server_settings.go"
-      ]
-    },
-    "Reviewer effort discovery failed: %s": {
       "in": [
         "internal/server/server_settings.go"
       ]
@@ -15284,7 +15342,7 @@
         "internal/tui/priority_cards.go"
       ]
     },
-    "Sends turn text to a hosted classifier; quota recovery needs it. Off stops both; sessions follow on resume or restart.": {
+    "Sends turn text to a classifier; quota recovery needs it. Off stops both; sessions follow on resume or restart.": {
       "in": [
         "internal/client/settings_schema.go"
       ]
@@ -15299,6 +15357,11 @@
         "internal/tui/dashboard_sessions.go"
       ],
       "other": "Sent an interrupt to %d turns."
+    },
+    "Sent as a bearer token. Enter a key, { from_secret = \"NAME\" }, or { from_env = \"NAME\" }. Sessions use it when started or resumed after saving.": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
     },
     "Sent suspend-blocker cleanup request to %s.": {
       "in": [
@@ -15698,6 +15761,11 @@
     "Set or show whether the operator is away": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Set storeTokenPlaintext in %s, so Copilot CLI keeps this login in config.json, where Mjolnir sessions read it.": {
+      "in": [
+        "internal/accounts/harness_login.go"
       ]
     },
     "Set up Git identity": {
@@ -16101,6 +16169,11 @@
         "internal/daemon/daemon_close.go"
       ]
     },
+    "Some models or efforts could not be loaded: %s": {
+      "in": [
+        "internal/server/server_settings.go"
+      ]
+    },
     "Some queued work may already have been accepted; only retry on this exact destination.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -16408,6 +16481,11 @@
     "Still checking the Git identity on this host…": {
       "in": [
         "internal/tui/dialogs_git_identity.go"
+      ]
+    },
+    "Still loading models from: %s": {
+      "in": [
+        "internal/server/server_settings.go"
       ]
     },
     "Stop": {
@@ -16904,6 +16982,11 @@
         "internal/tui/wiki_sync.go"
       ]
     },
+    "System One API (Clef, Jev), experimental": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "TARGET": {
       "in": [
         "internal/cli/ec2_destroy.go",
@@ -17208,6 +17291,16 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "The Jev endpoint cannot contain a user name or password. Use the API key instead.": {
+      "in": [
+        "internal/core/jev_provider.go"
+      ]
+    },
+    "The Jev endpoint must be a full http:// or https:// URL, such as %s.": {
+      "in": [
+        "internal/core/jev_provider.go"
+      ]
+    },
     "The Mjolnir daemon at %s has not answered for %ds and is still running; waiting for it to answer or exit.": {
       "in": [
         "internal/cli/daemon.go"
@@ -17340,6 +17433,11 @@
         "internal/targets/targets_container_upgrade.go"
       ]
     },
+    "The build tool cache %s could not be created again (%s), so this session runs without it.": {
+      "in": [
+        "internal/worker/worker_runtime_tool_cache.go"
+      ]
+    },
     "The cache directory reported by the machine's native mbx installation. Configure its location on that machine.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -17455,7 +17553,12 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "The hidden Fastino key was changed or removed in another client. Reopen Settings, then enter it again.": {
+    "The full URL requests are posted to, such as http://localhost:8000/v1/systemone. Each session's worker sends them, so a container session needs an address it can reach. Changing it clears the API key.": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
+    "The hidden key was changed or removed in another client. Reopen Settings, then enter it again.": {
       "in": [
         "internal/client/settings_hidden.go"
       ]
@@ -17543,6 +17646,11 @@
     "The missing parent runtime was rebuilt from durable state; native history, current files and live children were kept.": {
       "in": [
         "internal/controller/controller_resume_repair.go"
+      ]
+    },
+    "The model each request names, such as clef-2.": {
+      "in": [
+        "internal/client/settings_schema.go"
       ]
     },
     "The move ended before this prompt was admitted; its draft is kept.": {
@@ -19060,6 +19168,11 @@
         "internal/tui/operator_away.go"
       ]
     },
+    "Who answers the classifier's questions. Your own provider is experimental and not yet tested against the live services; it receives the same turn text the hosted proxy would. Changing it clears the endpoint, model and API key.": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "Why the last Detect runtimes left each one out. Esc returns to Runtimes.": {
       "in": [
         "internal/tui/setup_report.go"
@@ -19359,6 +19472,16 @@
     "Your decision": {
       "in": [
         "internal/tui/notifications_pane.go"
+      ]
+    },
+    "Your own Jev provider needs a model name: set model under [jev], or Model in Settings → Privacy → Jev classifier.": {
+      "in": [
+        "internal/core/jev_provider.go"
+      ]
+    },
+    "Your own Jev provider needs an address: set endpoint under [jev], or Endpoint in Settings → Privacy → Jev classifier.": {
+      "in": [
+        "internal/core/jev_provider.go"
       ]
     },
     "ZONE": {

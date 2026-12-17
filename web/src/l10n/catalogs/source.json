@@ -2422,7 +2422,7 @@
         "web/src/features/conversation/dictation.ts"
       ]
     },
-    "Could not update Mjolnir: %s": {
+    "Could not update Mjolnir to %s, the version of this app. The app tries again the next time it starts.\n%s": {
       "in": [
         "desktop/electron/updates.ts"
       ]
@@ -2669,6 +2669,21 @@
     "Discard all untracked and suspend": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Discard and cancel": {
+      "in": [
+        "web/src/features/elicitation/ElicitationCard.tsx"
+      ]
+    },
+    "Discard and decline": {
+      "in": [
+        "web/src/features/elicitation/ElicitationCard.tsx"
+      ]
+    },
+    "Discard and dismiss": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
       ]
     },
     "Discard queued work and start idle": {
@@ -3548,6 +3563,11 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Keep editing": {
+      "in": [
+        "web/src/components/ActionCard.tsx"
+      ]
+    },
     "Keep only commits reachable from At and Diff base": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -3921,7 +3941,7 @@
         "desktop/electron/updates.ts"
       ]
     },
-    "Mjolnir Desktop will install the update and reopen. Your sessions keep running in Mjolnir.": {
+    "Mjolnir Desktop will install the update, reopen, and update Mjolnir on this computer to the same version. Your sessions keep running.": {
       "in": [
         "desktop/electron/main.ts"
       ]
@@ -3976,7 +3996,7 @@
         "desktop/electron/daemon.ts"
       ]
     },
-    "Mjolnir on this computer is older than this app, so the app cannot sign in to it. Updating downloads the latest release from GitHub and replaces the %s command in your user account. It does not need administrator rights. Your sessions keep running.": {
+    "Mjolnir on this computer is older than this app, so the app cannot sign in to it. Updating downloads the release that matches this app from GitHub and replaces the %s command in your user account. It does not need administrator rights. Your sessions keep running.": {
       "in": [
         "desktop/src/app/App.tsx"
       ]
@@ -4002,11 +4022,6 @@
       ]
     },
     "Mjolnir was updated to %s.": {
-      "in": [
-        "desktop/electron/updates.ts"
-      ]
-    },
-    "Mjolnir was updated to the latest release.": {
       "in": [
         "desktop/electron/updates.ts"
       ]
@@ -6862,7 +6877,7 @@
         "web/src/features/conversation/TranscriptRow.tsx"
       ]
     },
-    "This app is a window onto Mjolnir, which runs your agent sessions. Mjolnir is not installed on this computer yet. Installing downloads the latest release from GitHub and places the %s command in your user account. It does not need administrator rights.": {
+    "This app is a window onto Mjolnir, which runs your agent sessions. Mjolnir is not installed on this computer yet. Installing downloads the release that matches this app from GitHub and places the %s command in your user account. It does not need administrator rights.": {
       "in": [
         "desktop/src/app/App.tsx"
       ]
@@ -7403,6 +7418,11 @@
         "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
+    "Updating Mjolnir on this computer to match this app…": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
     "Updating…": {
       "in": [
         "desktop/src/app/App.tsx"
@@ -7460,7 +7480,7 @@
         "desktop/electron/main.ts"
       ]
     },
-    "Version %s of this app is downloaded. Restarting installs it and reopens Mjolnir. Your sessions keep running.": {
+    "Version %s of this app is downloaded. Restarting installs it, reopens the app, and updates Mjolnir on this computer to the same version. Your sessions keep running.": {
       "in": [
         "desktop/src/app/Chrome.tsx"
       ]
@@ -7610,6 +7630,16 @@
     "Your decision": {
       "in": [
         "web/src/stores/activityFeed.ts"
+      ]
+    },
+    "Your sessions keep running.": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "Your typed answer will be lost.": {
+      "in": [
+        "web/src/components/ActionCard.tsx"
       ]
     },
     "Zoom": {

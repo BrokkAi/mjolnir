@@ -28,7 +28,7 @@
 │                     │   Advanced                        All off                                                    │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │   Privacy                                                                                    │  ───────────────────╮
-│                     │   Jev (hosted service)            On · sends turn text for classification                    │                     │
+│                     │   Jev classifier                  On · sends turn text for classification                    │                     │
 │                     │   Telemetry                       1 setting  ›                                               │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │   Other                                                                                      │  ──────────── ▁   ▄ ╮
@@ -911,8 +911,6 @@ Terminal Light after save acknowledgement: rendered colors: text fg=Reset bg=Res
   ╭ ×  Set up a managed agent  ──────────────────────────────────────────────────────────────────╮
   │ Choose an agent. Mjolnir prepares its exact pinned version and opens its sign-in flow.       │
   │                                                                                              │
-  │   Claude Code                                                                                │
-  │ Claude Pro, Max, Team, or an Anthropic API key                                               │
   │   Kimi Code                                                                                  │
   │ Kimi Code subscription                                                                       │
   │   Grok Build                                                                                 │
@@ -929,6 +927,8 @@ Terminal Light after save acknowledgement: rendered colors: text fg=Reset bg=Res
   │ DeepSeek API key                                                                             │
   │   MiniMax Code                                                                               │
   │ MiniMax API key                                                                              │
+  │   Copilot CLI                                                                                │
+  │ GitHub Copilot subscription                                                                  │
   │ Where it runs is chosen when you create a session. Use a local Podman, Docker, or Apple      │
   │ container when you want the agent isolated from your normal host account.                    │
   │                                                                                              │

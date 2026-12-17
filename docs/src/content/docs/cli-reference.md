@@ -105,10 +105,11 @@ Doctor checks configuration compatibility, harness authentication, worker binari
 
 ```text
 mj update
+mj update --to <version>
 mj update --json
 ```
 
-Installs the latest release of the channel this `mj` was installed from, without asking: the same upgrade the startup check offers. It restarts nothing; the next `mj` command that connects replaces the running daemon. `--json` prints one JSON object that says what happened. See [Keeping Mjolnir current](/install/#keeping-mjolnir-current).
+Installs the latest release of the channel this `mj` was installed from, without asking: the same upgrade the startup check offers. It restarts nothing; the next `mj` command that connects replaces the running daemon. `--to` installs that release instead of the latest, and changes nothing when this `mj` is already that release or a later one. `--json` prints one JSON object that says what happened. See [Keeping Mjolnir current](/install/#keeping-mjolnir-current).
 
 ## Authenticate a profile
 

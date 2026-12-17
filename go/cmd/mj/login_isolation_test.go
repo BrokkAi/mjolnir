@@ -138,6 +138,13 @@ func TestCliLoginTargetsOnlyTheSelectedProfileHomeForEveryHarness(t *testing.T) 
 	dshInvoked := filepath.Join(root, "dsh-invoked")
 	core.InstallFakeCommand(tools, "dsh",
 		fmt.Sprintf("#!/bin/sh\n: > '%s'\necho \"dsh should never be invoked by login\" >&2\nexit 99\n", dshInvoked))
+	// Copilot signs in only when its home keeps the login in plain text and
+	// no token in the environment stands in for the login.
+	core.InstallFakeCommand(tools, "copilot",
+		"#!/bin/sh\ntarget=\"${COPILOT_HOME:-$HOME/.copilot}\"\nmkdir -p \"$target\"\n"+
+			"if [ -n \"$COPILOT_GITHUB_TOKEN$GH_TOKEN$GITHUB_TOKEN\" ]; then echo 'a token reached copilot login' >&2; exit 3; fi\n"+
+			"grep -Eq '\"storeTokenPlaintext\": *true' \"$target/settings.json\" || { echo 'storeTokenPlaintext is unset' >&2; exit 4; }\n"+
+			"printf profile-account > \"$target/config.json\"\n")
 
 	for _, kind := range core.HarnessKindAll {
 		// A harness that keeps its login outside its home has no login per

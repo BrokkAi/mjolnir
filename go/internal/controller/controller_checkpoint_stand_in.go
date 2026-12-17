@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // LatchRelayChildTest is the Go test the stand-in child runs; it calls the
@@ -89,28 +90,16 @@ func LatchRelayProxyCommand(relayRoot string) string {
 		panic(fmt.Sprintf("locate the test binary: %v", err))
 	}
 	return fmt.Sprintf(
-		"%s=%s %s -test.run %s -test.v | grep --line-buffered '^{'",
+		"%s=%s %s -test.run %s",
 		core.LatchRelayRoot, quote(relayRoot), quote(binary), quote("^"+LatchRelayChildTest+"$"),
 	)
 }
 
-// A relay target served by this test binary over stdio. Each start of the
-// server appends to `starts`, if given.
-// Rust: #[cfg(unix)]
+// A relay target served by this test binary over stdio: each connection runs
+// the binary again as one process (worker.StandInRelayCommand). Each start of
+// the server appends to `starts`, if given.
 func LatchRelayTarget(relayRoot string, starts *string, release ReleaseSupport, running bool) sessiontypes.RelaySessionTarget {
-	// `RelayClient` parses every stdout line as JSON, so the test framework's
-	// own progress lines are dropped before they reach the protocol reader.
-	script := fmt.Sprintf("\"$0\" -test.run '^%s$' -test.v | grep --line-buffered '^{'", LatchRelayChildTest)
-	executable, err := os.Executable()
-	if err != nil {
-		panic(fmt.Sprintf("locate the test binary: %v", err))
-	}
-	// A POSIX shell with grep: on Windows Git's, which PATH may not name.
-	shell, err := core.POSIXShell()
-	if err != nil {
-		panic(fmt.Sprintf("find a POSIX shell for the latch relay: %v", err))
-	}
-	spec := core.NewCommandSpec(shell, []string{"-c", script, executable}).WithPurpose("test latch relay")
+	spec := worker.StandInRelayCommand(LatchRelayChildTest).WithPurpose("test latch relay")
 	spec.Env[core.LatchRelayRoot] = relayRoot
 	if starts != nil {
 		spec.Env[core.LatchRelayStarts] = *starts

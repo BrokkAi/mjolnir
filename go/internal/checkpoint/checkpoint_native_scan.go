@@ -293,6 +293,13 @@ func NativeArtifactsHoldConversation(harness core.HarnessKind, relativePaths []s
 			messages = (checkpointPathStartsWith(path, "v2/sessions") && hasName && name == "messages.jsonl") || messages
 		}
 		return database && messages
+	case core.HarnessKindCopilot:
+		// Copilot writes `workspace.yaml` at `session/new` and its
+		// conversation, `events.jsonl`, at the first prompt.
+		return slices.ContainsFunc(sessionFiles, func(path string) bool {
+			name, ok := checkpointFileName(path)
+			return ok && name == "events.jsonl"
+		})
 	default:
 	}
 	return len(sessionFiles) > 0
@@ -757,6 +764,8 @@ func collectNativeTree(harness core.HarnessKind, home string, path string, sessi
 		selected = isAntigravityNativeArtifact(relative, sessionID)
 	case core.HarnessKindMcode:
 		selected = isMcodeNativeArtifact(relative, sessionID)
+	case core.HarnessKindCopilot:
+		selected = isCopilotNativeArtifact(relative, sessionID)
 	case core.HarnessKindDsh:
 		selected = isDshSessionRecord(relative, sessionID) || isDshNativeLog(relative, sessionID)
 	default:
@@ -866,6 +875,28 @@ func isOpencodeNativeArtifact(relativePath string) bool {
 // its conversation. Every session of a data directory shares the database,
 // and a session home has one data directory.
 const mcodeDatabase = "v2/sqlite/runtime-state.sqlite"
+
+// isCopilotNativeArtifact is whether relativePath is one of the files of
+// Copilot CLI session sessionID: everything under `session-state/<ID>/`
+// (`workspace.yaml`, `events.jsonl`, its files, checkpoints and rewind
+// snapshots) except Copilot's own locks: the dot files such as
+// `.workspace-fork.lock` and the `inuse.<pid>.*` files a running process
+// holds. The per-session locks in `session-state/.session-operation-locks/`
+// are outside the session's directory.
+func isCopilotNativeArtifact(relativePath string, sessionID string) bool {
+	components := checkpointComponents(relativePath)
+	if len(components) < 3 ||
+		components[0] != (checkpointComponent{checkpointComponentNormal, "session-state"}) ||
+		components[1] != (checkpointComponent{checkpointComponentNormal, sessionID}) {
+		return false
+	}
+	for _, component := range components[2:] {
+		if component.kind != checkpointComponentNormal || strings.HasPrefix(component.text, ".") {
+			return false
+		}
+	}
+	return !strings.HasPrefix(components[len(components)-1].text, "inuse.")
+}
 
 // isMcodeNativeArtifact: a native session's own MiniMax Code files: its
 // database, mcodeDatabase; everything in its conversation directory,

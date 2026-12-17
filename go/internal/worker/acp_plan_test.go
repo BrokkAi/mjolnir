@@ -192,6 +192,15 @@ func openPlanProbe(t *testing.T, policy core.ExecutionPolicy, config bool, harne
 				map[string]any{"value": "deny", "name": "Deny sensitive tools"},
 			}})
 	}
+	// Copilot CLI carries its approval policy on `allow_all`.
+	if harness == core.HarnessKindCopilot {
+		options = append(options, map[string]any{"id": "allow_all", "name": "Allow all", "category": "permissions", "type": "select",
+			"currentValue": "off", "options": []any{
+				map[string]any{"value": "off", "name": "Off"},
+				map[string]any{"value": "auto", "name": "Auto"},
+				map[string]any{"value": "on", "name": "On"},
+			}})
+	}
 	opening := probe.message()
 	if opening["method"] != "session/new" {
 		t.Fatalf("open = %v", opening)
@@ -207,6 +216,9 @@ func openPlanProbe(t *testing.T, policy core.ExecutionPolicy, config bool, harne
 		}
 		if harness == core.HarnessKindAntigravity {
 			modes = append(modes, map[string]any{"id": "default", "name": "Default"})
+		}
+		if harness == core.HarnessKindCopilot {
+			modes = append(modes, map[string]any{"id": core.CopilotAgentMode, "name": "Agent"})
 		}
 		probe.result(opening, map[string]any{"sessionId": "plan-session", "configOptions": options, "modes": map[string]any{
 			"currentModeId": "plan", "availableModes": modes,
@@ -588,10 +600,10 @@ func TestAModeAliasIsCheckedAgainstTheSelectorItReaches(t *testing.T) {
 	}})
 	guardian := claudeEnforcement(core.ExecutionPolicyConfiguredApprovals)
 	for _, key := range []string{"mode", "interaction_mode"} {
-		if policyPermits(guardian, options, &key, "bypassPermissions") {
+		if policyPermits(core.HarnessKindClaude, guardian, options, &key, "bypassPermissions") {
 			t.Fatal(key)
 		}
-		if !policyPermits(guardian, options, &key, "plan") {
+		if !policyPermits(core.HarnessKindClaude, guardian, options, &key, "plan") {
 			t.Fatal(key)
 		}
 	}
@@ -622,10 +634,10 @@ func TestAGuardianModeSelectorStaysOwnedWithoutAutoOnOffer(t *testing.T) {
 		t.Fatalf("owned = %v", keys)
 	}
 	key := "mode"
-	if policyPermits(guardian, options, &key, "bypassPermissions") {
+	if policyPermits(core.HarnessKindClaude, guardian, options, &key, "bypassPermissions") {
 		t.Fatal("bypass must be refused")
 	}
-	if !policyPermits(guardian, options, &key, "plan") {
+	if !policyPermits(core.HarnessKindClaude, guardian, options, &key, "plan") {
 		t.Fatal("plan must be permitted")
 	}
 }
@@ -646,8 +658,53 @@ func TestAnUncategorizedModeSelectorIsPolicyOwned(t *testing.T) {
 		t.Fatalf("owned = %v", keys)
 	}
 	key := "mode"
-	if policyPermits(guardian, options, &key, "bypassPermissions") {
+	if policyPermits(core.HarnessKindClaude, guardian, options, &key, "bypassPermissions") {
 		t.Fatal("bypass must be refused")
+	}
+}
+
+// Copilot CLI's Autopilot mode turns allow-all on by itself, so under
+// configured approvals neither it nor any allow-all value but `off` may be
+// chosen from outside the worker. Options as Copilot CLI 1.0.128 sends them.
+func TestCopilotAutopilotAndAllowAllAreRefusedUnderConfiguredApprovals(t *testing.T) {
+	const modes = "https://agentclientprotocol.com/protocol/session-modes#"
+	options := decodeAs[[]schema.SessionConfigOption](t, []any{
+		map[string]any{"type": "select", "id": "mode", "name": "Mode", "category": "mode", "currentValue": modes + "agent",
+			"options": []any{
+				map[string]any{"value": modes + "agent", "name": "Agent"},
+				map[string]any{"value": modes + "plan", "name": "Plan"},
+				map[string]any{"value": modes + "autopilot", "name": "Autopilot"},
+			}},
+		map[string]any{"type": "select", "id": "allow_all", "name": "Permissions", "category": "permissions", "currentValue": "off",
+			"options": []any{
+				map[string]any{"value": "off", "name": "Manual"},
+				map[string]any{"value": "auto", "name": "Assisted"},
+				map[string]any{"value": "on", "name": "Allow All"},
+			}},
+	})
+	enforcement, ok := core.HarnessKindCopilot.ExecutionEnforcement(core.ExecutionPolicyConfiguredApprovals)
+	if !ok {
+		t.Fatal("configured approvals are not enforced")
+	}
+	for _, change := range []struct {
+		key     string
+		value   string
+		permits bool
+	}{
+		{"mode", modes + "autopilot", false},
+		{"mode", modes + "plan", true},
+		{"mode", modes + "agent", true},
+		{"allow_all", "on", false},
+		{"allow_all", "auto", false},
+		{"allow_all", "off", true},
+	} {
+		if got := policyPermits(core.HarnessKindCopilot, &enforcement, options, &change.key, change.value); got != change.permits {
+			t.Errorf("set_config_option %s=%s permitted = %v", change.key, change.value, got)
+		}
+	}
+	// The legacy session/set_mode path reaches the same selector.
+	if policyPermits(core.HarnessKindCopilot, &enforcement, options, nil, modes+"autopilot") {
+		t.Error("set_mode autopilot permitted")
 	}
 }
 

@@ -236,6 +236,19 @@ func spawnAndHandshake(ctx context.Context, spec *core.CommandSpec, expectedSess
 		// The drain task keeps logging for the life of the connection.
 		return client, nil
 	} else {
+		if ctx.Err() != nil {
+			// The caller gave up on this connection: a retiring actor or a
+			// shutdown. Nothing classifies or retries a cancelled connect, so
+			// stop the proxy now. Waiting below for it to exit by itself, and
+			// then for its stderr, would hold a retirement for up to twice
+			// relayProxyDetachGrace, past the session manager's shutdown
+			// grace, whose abort drops the replies the actor still holds.
+			// Close kills the proxy at once; the stderr drain and the reaper
+			// finish in the background, counted by relayProxyWork.
+			client.Close()
+			failure := PlainConnectFailure(err)
+			return nil, &failure
+		}
 		// Read the proxy's exit status before killing it: a connection the
 		// server dropped has already exited 255, and that status is what
 		// separates a refused connection from a broken worker.

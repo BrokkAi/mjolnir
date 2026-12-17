@@ -738,6 +738,7 @@ func TestAnUnreadableHostPolicyTurnsTheCacheOffInsteadOfBlockingTheWorker(t *tes
 	}
 }
 
+// Hard-won: #2177: the test checked for the restart before the detached stand-in worker had run.
 func TestRecoveryPreservesLaunchConfigUntilAMatchingWorkerSourceIsAvailable(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	const child = "MJ_RECOVERY_BINARY_PAIR_TEST_CHILD"
@@ -814,9 +815,9 @@ func TestRecoveryPreservesLaunchConfigUntilAMatchingWorkerSourceIsAvailable(t *t
 			t.Fatal("published settings differ")
 		}
 		requireFileText(t, launch, "old launch schema")
-		if !pathExists(restarted) {
-			t.Fatal("the worker was not restarted")
-		}
+		// Recovery starts the worker detached (`nohup ... &`) and does not
+		// wait for it, so the stand-in may not have run yet.
+		requireDetachedWorkerStarted(t, restarted)
 	})
 }
 
@@ -952,6 +953,15 @@ func TestARotatedLoginReachesTheStagedHomeOfASessionOnThisMachine(t *testing.T) 
 		requireNoError(t, err)
 		sessionCopy, _, err := core.ReadCredentialFile(kind, endpoint)
 		requireNoError(t, err)
+		if kind == core.HarnessKindCopilot {
+			// Copilot's token carries no expiry or refresh to order two copies
+			// by, so neither overwrites the other: a running session keeps the
+			// login it started with, and a new login reaches new sessions only.
+			if action := core.Reconcile(&profileCopy, &sessionCopy); action != core.SyncActionNone {
+				t.Fatalf("%v: action = %v", kind, action)
+			}
+			continue
+		}
 		if action := core.Reconcile(&profileCopy, &sessionCopy); action != core.SyncActionPush {
 			t.Fatalf("%v: action = %v", kind, action)
 		}

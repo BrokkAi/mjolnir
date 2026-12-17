@@ -100,6 +100,21 @@ describe('SettingsView live settings', () => {
     expect(api.getSettingsPage).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps polling a reviewer page while a harness the row does not select is still loading', async () => {
+    const path = ['review', 'reviewers', '0'];
+    const listing = (models: string[]) => {
+      const p = page(path);
+      p.groups = [{ rows: [{ path: [...path, 'model'], label: 'Model', control: 'choice', value: 'm', choices: models.map(value => ({ value, label: value })) }] }];
+      return p;
+    };
+    const row = { efforts_pending: false };
+    api.getSettingsPage
+      .mockResolvedValueOnce(response(listing(['m', 'n', 'o', 'p']), {}, { '0': row, discovery: { pending: ['kimi'], failed: [] } }))
+      .mockResolvedValue(response(listing(['m', 'n', 'o', 'p', 'k3']), {}, { '0': row, discovery: { pending: [], failed: [] } }));
+    render(<SettingsView path={path} />);
+    expect(await screen.findByRole('option', { name: 'k3' }, { timeout: 3000 })).toBeInTheDocument();
+  });
+
   it('edits hidden secrets with a password input and does not submit an empty value', async () => {
     render(<SettingsView path={[]} />);
     const input = await screen.findByLabelText('Secret');

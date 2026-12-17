@@ -353,3 +353,74 @@ func TestImageNativeCustomCodexDoesNotNeedNode(t *testing.T) {
 		t.Fatalf("unexpected Node selection: %+v", prepared)
 	}
 }
+
+// The Muse adapter looks `muse` up on PATH when it starts, after the
+// project's tool shims have returned to the front. An image launch must
+// already name the image's Muse, held to the Node the launch selected, as a
+// managed launch names the pinned one. A Muse the environment names stays,
+// held the same way.
+func TestImageMuseProviderRunsUnderTheSelectedNodeAheadOfProjectShims(t *testing.T) {
+	skipOnWindows(t, windowsLacksHarnessResolution+"; image policy runs in Linux containers")
+	// The launch resolves symbolic links, as macOS's /var -> /private/var is.
+	root, err := core.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, shim := filepath.Join(root, "image"), filepath.Join(root, "shim")
+	for _, dir := range []string{image, shim} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ran := filepath.Join(root, "ran")
+	node := filepath.Join(image, "node")
+	probe := fmt.Sprintf(`{"version":"v%s","execPath":%q}`, core.NodeVersion, node)
+	core.InstallFakeCommand(image, "node", "#!/bin/sh\nif [ \"$1\" = -p ]; then printf '%s\\n' "+core.PosixQuote(probe)+"; exit 0; fi\nprintf 'image %s\\n' \"$1\" > "+core.PosixQuote(ran)+"\n")
+	core.InstallFakeCommand(image, "npm", "#!/bin/sh\nexit 0\n")
+	core.InstallFakeCommand(image, "npx", "#!/bin/sh\nexit 0\n")
+	core.InstallFakeCommand(image, "muse-acp", "#!/bin/sh\nexit 0\n")
+	for _, name := range []string{"node", "muse"} {
+		core.InstallFakeCommand(shim, name, "#!/bin/sh\necho shim > "+core.PosixQuote(ran)+"\n")
+	}
+	// Real files: lookup canonicalizes, which would turn a dispatcher
+	// symlink into the dispatcher itself.
+	imageMuse, namedMuse := filepath.Join(image, "muse"), filepath.Join(root, "named")
+	for _, path := range []string{imageMuse, namedMuse} {
+		if err := os.WriteFile(path, []byte("#!/usr/bin/env node\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, named := range []string{"", namedMuse} {
+		environment := map[string]string{"PATH": image}
+		want := imageMuse
+		if named != "" {
+			environment["MUSE_CLI"] = named
+			want = named
+		}
+		command, args := core.FallbackLaunch(core.HarnessKindMuse, core.ExecutionPolicyConfiguredApprovals)
+		prepared, err := prepareHarnessPrivateLaunch(context.Background(), core.HarnessKindMuse, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals,
+			AcpSupervisorSpec{Command: command, Args: args, Cwd: root, Environment: environment})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer prepared.Release()
+		if err := freezeNodeEntrypoints(context.Background(), t.TempDir(), prepared); err != nil {
+			t.Fatal(err)
+		}
+		launcher := prepared.Spec.Environment["MUSE_CLI"]
+		if launcher == "" {
+			t.Fatal("MUSE_CLI is not set for the adapter")
+		}
+		if err := os.Remove(ran); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		muse := exec.Command(launcher)
+		muse.Env = []string{"PATH=" + shim + string(os.PathListSeparator) + image}
+		if output, err := muse.CombinedOutput(); err != nil {
+			t.Fatalf("muse %s: %v\n%s", launcher, err, output)
+		}
+		if used, err := os.ReadFile(ran); err != nil || strings.TrimSpace(string(used)) != "image "+want {
+			t.Fatalf("muse ran as %q, want %q: %v", used, "image "+want, err)
+		}
+	}
+}

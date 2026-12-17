@@ -224,6 +224,19 @@ func TestCliLoginTargetsOnlyTheSelectedProfileHomeForEveryHarness(t *testing.T) 
 		loginIsolationInstallAgy(t, tools, script)
 		core.InstallFakeCommand(tools, "dsh",
 			"#!/bin/sh\necho \"dsh should never be invoked by login\" >&2\nexit 99\n")
+		// Copilot signs in only when its home keeps the login in plain text
+		// and no token in the environment stands in for the login. GH_TOKEN
+		// stands for the variables `copilot login` would store instead of
+		// signing in; COPILOT_GITHUB_TOKEN would instead make the profile
+		// sign in with that token, as an API key does for other harnesses.
+		command.Env = append(command.Env, "GH_TOKEN=ambient-token")
+		loginIsolationWrite(t, filepath.Join(loginIsolationProfileHome(root, core.HarnessKindCopilot), "settings.json"),
+			[]byte("// the person's own setting\n{\"beep\": false}\n"), 0o644)
+		core.InstallFakeCommand(tools, "copilot",
+			"#!/bin/sh\ntarget=\"${COPILOT_HOME:-$HOME/.copilot}\"\nmkdir -p \"$target\"\n"+
+				"if [ -n \"$COPILOT_GITHUB_TOKEN$GH_TOKEN$GITHUB_TOKEN\" ]; then echo 'a token reached copilot login' >&2; exit 3; fi\n"+
+				"grep -Eq '\"storeTokenPlaintext\": *true' \"$target/settings.json\" || { echo 'storeTokenPlaintext is unset' >&2; exit 4; }\n"+
+				"printf profile-account > \"$target/config.json\"\n")
 	}) {
 		return
 	}
@@ -267,6 +280,13 @@ func TestCliLoginTargetsOnlyTheSelectedProfileHomeForEveryHarness(t *testing.T) 
 			}
 			if string(contents) != "profile-account" {
 				t.Fatalf("profile login did not write to %s for %s: %q", marker, kind.ID(), contents)
+			}
+		}
+
+		if kind == core.HarnessKindCopilot {
+			settings, err := os.ReadFile(filepath.Join(profileHome, "settings.json"))
+			if err != nil || !strings.Contains(string(settings), "// the person's own setting") {
+				t.Fatalf("Copilot settings lost the person's comment: %q %v", settings, err)
 			}
 		}
 

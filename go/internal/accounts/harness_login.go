@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // LoginOptions are the options for the harness login driver. The zero value
@@ -73,6 +74,19 @@ func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, 
 	var removed []string
 	if !profile.Kind.KeepsLoginInHome(core.HarnessHostCurrent()) {
 		removed = append(removed, profile.Kind.HomeEnv())
+	}
+	if profile.Kind == core.HarnessKindCopilot {
+		// Copilot keeps a login in an OS credential store when it finds
+		// one, where sessions cannot read it, and `copilot login` takes a
+		// token from these variables instead of signing in.
+		settings, changed, err := core.CopilotStoreLoginInHome(profile.Home)
+		if err != nil {
+			return 0, fmt.Errorf("profile %q: %w", profileID, err)
+		}
+		if changed {
+			fmt.Println(l10n.F("Set storeTokenPlaintext in %s, so Copilot CLI keeps this login in config.json, where Mjolnir sessions read it.", settings))
+		}
+		removed = append(removed, "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
 	}
 	command := loginCommand(program, arguments, loginInheritedEnvironment(environment, removed))
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr

@@ -28,22 +28,14 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
-const smAutoRestartMarker = "MJ_TEST_AUTO_RESTART_MARKER"
-
 // smRestartableRelaySpec is a relay worker that exists once the restart
 // command touched restarted, and otherwise reads one line and exits without
 // serving the handshake.
 func smRestartableRelaySpec(t *testing.T, relayRoot, restarted string) core.CommandSpec {
 	t.Helper()
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := fmt.Sprintf(`if [ ! -f "$%s" ]; then IFS= read -r _; exit 0; fi; "$0" -test.run '^%s$' -test.v | grep --line-buffered '^{'`,
-		smAutoRestartMarker, LeasedRelayChildTest)
-	spec := core.NewCommandSpec("sh", []string{"-c", script, executable}).WithPurpose("test restartable relay")
+	spec := worker.StandInRelayCommand(LeasedRelayChildTest).WithPurpose("test restartable relay")
 	spec.Env[core.LeasedRelayRoot] = relayRoot
-	spec.Env[smAutoRestartMarker] = restarted
+	spec.Env[core.StandInRelayServesWhile] = restarted
 	return spec
 }
 
@@ -224,8 +216,7 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 		},
 	}
 	attempts := filepath.Join(relayRoot, "connection-attempts")
-	target.Spec.Env["MJ_TEST_CONNECTION_ATTEMPTS"] = attempts
-	target.Spec.Args[1] = `printf 'attempt\n' >> "$MJ_TEST_CONNECTION_ATTEMPTS"; ` + target.Spec.Args[1]
+	target.Spec.Env[core.StandInRelayStarts] = attempts
 	actor := smStartActorWithReconnect(t, target, 100*time.Millisecond)
 	waiting, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -400,17 +391,14 @@ func TestManagerUpdatesRecoveryPlanWithoutReplacingConnectedActor(t *testing.T) 
 	smFailIfTheActorStalls(t, "updated recovery plan was not used")
 	smRegisterWithRecoveryTarget(t)
 	root := t.TempDir()
-	disabled := filepath.Join(root, "disabled")
-	probed := filepath.Join(root, "updated-plan-probed")
-	executable, err := os.Executable()
-	if err != nil {
+	// The worker is there until the test removes enabled.
+	enabled := filepath.Join(root, "enabled")
+	if err := os.WriteFile(enabled, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	probed := filepath.Join(root, "updated-plan-probed")
 	target := LeasedRelayTarget(root)
-	script := fmt.Sprintf(`if [ -f "$DISABLED" ]; then IFS= read -r _; exit 0; fi; "$0" -test.run '^%s$' -test.v | grep --line-buffered '^{'`, LeasedRelayChildTest)
-	target.Spec = core.NewCommandSpec("sh", []string{"-c", script, executable})
-	target.Spec.Env[core.LeasedRelayRoot] = root
-	target.Spec.Env["DISABLED"] = disabled
+	target.Spec.Env[core.StandInRelayServesWhile] = enabled
 	target.WorkerRecovery = smRecoveryPlan()
 	manager := SpawnSessionManagerForTest(t, context.Background(), nil, nil)
 	manager.Targets.SendReplace([]sessiontypes.RelaySessionTarget{target})
@@ -444,7 +432,7 @@ func TestManagerUpdatesRecoveryPlanWithoutReplacingConnectedActor(t *testing.T) 
 	if err := smMustRecv(t, result, 30*time.Second, "the job was answered"); err != nil {
 		t.Fatalf("the actor retained its connection: %v", err)
 	}
-	if err := os.WriteFile(disabled, nil, 0o644); err != nil {
+	if err := os.Remove(enabled); err != nil {
 		t.Fatal(err)
 	}
 	gate := core.NewRecoveryGate()

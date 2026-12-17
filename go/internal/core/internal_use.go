@@ -49,7 +49,7 @@ func (k HarnessKind) SupportsInternalUse(purpose InternalUsePurpose) bool {
 		case HarnessKindCodex, HarnessKindKimi, HarnessKindGrok,
 			HarnessKindMuse, HarnessKindMuseNative, HarnessKindDsh:
 			return true
-		case HarnessKindClaude, HarnessKindOpenCode, HarnessKindAntigravity, HarnessKindMcode:
+		case HarnessKindClaude, HarnessKindOpenCode, HarnessKindAntigravity, HarnessKindMcode, HarnessKindCopilot:
 			return false
 		}
 		return false
@@ -58,7 +58,7 @@ func (k HarnessKind) SupportsInternalUse(purpose InternalUsePurpose) bool {
 		case HarnessKindCodex, HarnessKindClaude, HarnessKindKimi, HarnessKindGrok,
 			HarnessKindMuse, HarnessKindMuseNative, HarnessKindDsh:
 			return true
-		case HarnessKindOpenCode, HarnessKindAntigravity, HarnessKindMcode:
+		case HarnessKindOpenCode, HarnessKindAntigravity, HarnessKindMcode, HarnessKindCopilot:
 			return false
 		}
 		return false

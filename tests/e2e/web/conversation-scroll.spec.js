@@ -97,9 +97,6 @@ async function openConversation(page) {
 
 test.beforeAll(async () => {
   server = await startServer();
-  installCommonRoutes(server, {
-    transcripts: { s1: conversationBody },
-  });
 });
 
 test.afterAll(async () => {
@@ -107,6 +104,10 @@ test.afterAll(async () => {
 });
 
 test.beforeEach(() => {
+  // Reinstalled so a route one test replaces does not reach the next.
+  installCommonRoutes(server, {
+    transcripts: { s1: conversationBody },
+  });
   server.log.length = 0;
   streamLines = tallLines(4, 'stream opening');
   streamSeq = 50;
@@ -233,6 +234,58 @@ test('expanding a tool card releases follow and keeps the card header anchored',
     expect(Math.abs(afterTop - beforeTop)).toBeLessThanOrEqual(2);
     // Expansion detached the reader: the pill is offering the end again.
     await expect(page.locator(PILL)).toBeVisible();
+    await guards.assertClean();
+  } finally {
+    await context.close();
+  }
+});
+
+// Hard-won: 6b3a33337a: long inline tool output spread past the card's right edge.
+test('long inline tool output stays inside its card, collapsed and expanded', async ({ browser }) => {
+  const { context, page, guards } = await guardedPage(browser, { viewport: { width: 1280, height: 800 }, allowSignedOut401: true });
+  try {
+    const longLine = 'long output with spaces '.repeat(40);
+    const longToken = 'unbroken/path/'.repeat(60);
+    const title = `run ${longToken}`;
+    server.setSnapshot(snapshot({
+      sessions: [liveSession('s1', { title: 'Stream session' })],
+      meta: { tool_output: 'inline', tool_output_lines: 5 },
+    }));
+    server.handle('GET', '/api/v1/conversations/s1', () => ({
+      json: transcript({ entries: [transcriptEntry(50, {
+        role: 'tool',
+        label: title,
+        tool_title: title,
+        glyph: 'bash',
+        stable_id: 'tool-card-wide',
+        tool_status: 'failed',
+        tool_preview: {
+          head: [{ text: longLine }, { text: longToken }],
+          omitted: 3,
+          tail: [{ text: `    ${longLine}` }, { error: longToken }],
+        },
+        lines: [longLine],
+        disclosures: [{ summary: [longToken], body: [longLine] }],
+      })] }),
+    }));
+    server.handle('GET', '/api/v1/sessions/s1/items/tool-card-wide/detail', () => ({
+      json: {
+        status: 'unavailable', stable_id: 'tool-card-wide', unavailable_reason: longToken,
+        summary: { kind: 'system', text: longLine },
+      },
+    }));
+    await openConversation(page);
+
+    // Content that leaves the card counts toward the card's scrollWidth;
+    // content inside a block that scrolls or clips on its own does not.
+    const card = page.getByTestId('tool-card');
+    const overflow = () => card.evaluate(element => element.scrollWidth - element.clientWidth);
+    await expect(page.getByTestId('tool-preview')).toBeVisible();
+    expect(await overflow()).toBe(0);
+
+    await card.getByRole('button').click();
+    await expect(page.getByText('Full output is unavailable')).toBeVisible();
+    expect(await overflow()).toBe(0);
     await guards.assertClean();
   } finally {
     await context.close();

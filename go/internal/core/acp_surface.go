@@ -225,7 +225,7 @@ func (s *AcpSessionSurface) BeginPlanModeChange(active bool) {
 	s.planModeChangePending = true
 	mode := s.executionModeID()
 	if active {
-		mode = "plan"
+		mode = s.planModeID()
 	}
 	s.currentMode = &mode
 }
@@ -234,7 +234,7 @@ func (s *AcpSessionSurface) FinishPlanModeChange(active bool) {
 	s.planModeChangePending = false
 	mode := s.executionModeID()
 	if active {
-		mode = "plan"
+		mode = s.planModeID()
 	}
 	s.currentMode = &mode
 	// Claude and Kimi carry their execution mode on the same selector as
@@ -256,10 +256,37 @@ func (s *AcpSessionSurface) executionModeID() string {
 			return "build"
 		case HarnessKindDsh:
 			return "agent"
+		case HarnessKindCopilot:
+			return CopilotAgentMode
 		default:
 		}
 	}
 	return "default"
+}
+
+// CopilotAgentMode and CopilotPlanMode are Copilot CLI's normal and Plan
+// modes. Copilot names its modes with the ACP documentation's URLs rather
+// than bare words, on both its `mode` config option and its session modes.
+const (
+	CopilotAgentMode = "https://agentclientprotocol.com/protocol/session-modes#agent"
+	CopilotPlanMode  = "https://agentclientprotocol.com/protocol/session-modes#plan"
+)
+
+// planModeID is the mode id that is Plan for this session's harness.
+func (s *AcpSessionSurface) planModeID() string {
+	if s.harnessKind == nil {
+		return "plan"
+	}
+	return s.harnessKind.PlanModeID()
+}
+
+// PlanModeID is the mode id that is Plan for this harness: `plan` everywhere
+// but Copilot CLI, whose ids are URLs.
+func (k HarnessKind) PlanModeID() string {
+	if k == HarnessKindCopilot {
+		return CopilotPlanMode
+	}
+	return "plan"
 }
 
 func (s *AcpSessionSurface) SupportsPlanMode() bool {
@@ -269,7 +296,7 @@ func (s *AcpSessionSurface) SupportsPlanMode() bool {
 
 func (s *AcpSessionSurface) PlanModeActive() bool {
 	mode, ok := s.CurrentMode()
-	return s.SupportsPlanMode() && ok && mode == "plan"
+	return s.SupportsPlanMode() && ok && mode == s.planModeID()
 }
 
 // PlanControl returns the call that turns plan mode on or off, or a non-nil
@@ -309,14 +336,14 @@ func (s *AcpSessionSurface) PlanControl(active bool) (PlanControl, *PlanControlE
 			return PlanControlSetConfig{Key: "mode", Value: value}, nil
 		}
 		return failure(PlanControlErrorIncompatible)
-	case HarnessKindOpenCode, HarnessKindDsh:
-		// OpenCode and dsh-acp advertise their modes as a `mode` select
-		// whose normal value is not `default`, so Hel's plan toggle maps
-		// onto that value instead.
+	case HarnessKindOpenCode, HarnessKindDsh, HarnessKindCopilot:
+		// OpenCode, dsh-acp and Copilot CLI advertise their modes as a
+		// `mode` select whose normal value is not `default`, so Hel's plan
+		// toggle maps onto that value instead.
 		execution := s.executionModeID()
 		if s.exactConfigHasPair("mode", execution) {
 			if active {
-				return PlanControlSetConfig{Key: "mode", Value: "plan"}, nil
+				return PlanControlSetConfig{Key: "mode", Value: s.planModeID()}, nil
 			}
 			return PlanControlSetConfig{Key: "mode", Value: execution}, nil
 		}
@@ -405,9 +432,10 @@ func (s *AcpSessionSurface) exactConfigHasPlanPair(key string) bool {
 }
 
 func (s *AcpSessionSurface) exactConfigHasPair(key, other string) bool {
+	plan := s.planModeID()
 	return slices.ContainsFunc(s.configOptions, func(option schema.SessionConfigOption) bool {
 		return string(option.ID) == key &&
-			SelectContains(&option, "plan") &&
+			SelectContains(&option, plan) &&
 			SelectContains(&option, other)
 	})
 }

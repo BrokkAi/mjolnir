@@ -65,7 +65,17 @@ func (StartupUpdateNoticeFailed) isStartupUpdateNotice()    {}
 
 const latestReleaseURL = "https://api.github.com/repos/BrokkAi/mjolnir/releases/latest"
 
+// One release by its tag, which follows the last slash.
+const taggedReleaseURL = "https://api.github.com/repos/BrokkAi/mjolnir/releases/tags/"
+
 const npmLatestURL = "https://registry.npmjs.org/@brokkai%2Fmjolnir/latest"
+
+// One published version of the package, which follows the last slash.
+const npmVersionURL = "https://registry.npmjs.org/@brokkai%2Fmjolnir/"
+
+// The npm release to install when the caller names none: the dist-tag npm
+// resolves to the newest release.
+const npmLatestRelease = "latest"
 
 const homebrewFormulaURL = "https://raw.githubusercontent.com/BrokkAi/homebrew-tap/main/Formula/mjolnir.rb"
 
@@ -92,15 +102,28 @@ const noUpdateCheckEnv = "MJOLNIR_NO_UPDATE_CHECK"
 // every fetch at a local server instead of the real registries.
 type updateSources struct {
 	latestRelease   string
+	taggedRelease   string
 	npmLatest       string
+	npmVersion      string
 	homebrewFormula string
+}
+
+// forRelease is sources with "latest" replaced by one release, wherever the
+// channel can be asked for one. Homebrew cannot: its formula names the one
+// version it installs.
+func (sources updateSources) forRelease(version semverVersion) updateSources {
+	sources.latestRelease = sources.taggedRelease + "v" + version.String()
+	sources.npmLatest = sources.npmVersion + version.String()
+	return sources
 }
 
 // Rust: `Default::default` for `UpdateSources`.
 func defaultUpdateSources() updateSources {
 	return updateSources{
 		latestRelease:   latestReleaseURL,
+		taggedRelease:   taggedReleaseURL,
 		npmLatest:       npmLatestURL,
+		npmVersion:      npmVersionURL,
 		homebrewFormula: homebrewFormulaURL,
 	}
 }
@@ -172,14 +195,15 @@ func installMethodDetect(env func(string) (string, bool), exe *string) InstallMe
 
 // The command a person would run to upgrade through this channel. Used
 // verbatim for the notice-only channels and as the basis for the
-// delegated upgrade of npm and Homebrew.
+// delegated upgrade of npm and Homebrew. npmRelease is the version or
+// dist-tag the npm channels install.
 // Rust: `InstallMethod::update_command`.
-func installMethodUpdateCommand(self InstallMethod) (string, bool) {
+func installMethodUpdateCommand(self InstallMethod, npmRelease string) (string, bool) {
 	switch self.(type) {
 	case InstallMethodNpm:
-		return "npm install -g @brokkai/mjolnir@latest", true
+		return "npm install -g @brokkai/mjolnir@" + npmRelease, true
 	case InstallMethodNpx:
-		return "npx -y @brokkai/mjolnir@latest", true
+		return "npx -y @brokkai/mjolnir@" + npmRelease, true
 	case InstallMethodHomebrew:
 		return "brew upgrade --formula brokkai/tap/mjolnir", true
 	case InstallMethodDirect:
@@ -321,7 +345,7 @@ func latestUpdate(ctx context.Context, sources *updateSources, method InstallMet
 	if method == (InstallMethodDirect{}) {
 		release, err := fetchLatestRelease(ctx, sources)
 		if err != nil {
-			return nil, fmt.Errorf("fetch latest mj release: %w", err)
+			return nil, fmt.Errorf("look up the mj release: %w", err)
 		}
 		hostPlatform, err := currentPlatform()
 		if err != nil {
@@ -420,7 +444,7 @@ func fetchLatestManagedVersion(ctx context.Context, sources *updateSources, meth
 	case InstallMethodNpm, InstallMethodNpx:
 		body, err := fetchText(ctx, sources.npmLatest)
 		if err != nil {
-			return semverVersion{}, fmt.Errorf("fetch latest npm package: %w", err)
+			return semverVersion{}, fmt.Errorf("look up the npm package: %w", err)
 		}
 		var latest npmLatest
 		if err := decodeJSONText(body, &latest); err != nil {
@@ -428,7 +452,7 @@ func fetchLatestManagedVersion(ctx context.Context, sources *updateSources, meth
 		}
 		version, err := parseVersion(latest.Version)
 		if err != nil {
-			return semverVersion{}, fmt.Errorf("parse latest npm version: %w", err)
+			return semverVersion{}, fmt.Errorf("parse npm version: %w", err)
 		}
 		return version, nil
 	case InstallMethodHomebrew:
@@ -771,7 +795,7 @@ func CheckPromptAndApply(ctx context.Context) StartupUpdateOutcome {
 			if !accepted {
 				return StartupUpdateOutcomeDeclined{}
 			}
-			target, err := runManagedUpgrade(update.method, os.Stdout)
+			target, err := runManagedUpgrade(update.method, npmLatestRelease, os.Stdout)
 			if err == nil {
 				fmt.Printf("mj: upgraded to %s; restarting\n", update.version)
 				err = restartCurrentProcess(target)
@@ -847,7 +871,7 @@ func managedUpdateNotice(version semverVersion, method InstallMethod, currentVer
 	if sshHost != nil {
 		sshNote = fmt.Sprintf(" (your SSH daemon on %s must also run %s)", *sshHost, version)
 	}
-	command, ok := installMethodUpdateCommand(method)
+	command, ok := installMethodUpdateCommand(method, npmLatestRelease)
 	if !ok {
 		return "", false
 	}
@@ -855,8 +879,8 @@ func managedUpdateNotice(version semverVersion, method InstallMethod, currentVer
 		version, installMethodChannelName(method), currentVersion, command, sshNote), true
 }
 
-func npmUpgradeCommand() *exec.Cmd {
-	return exec.Command("npm", "install", "-g", "@brokkai/mjolnir@latest")
+func npmUpgradeCommand(release string) *exec.Cmd {
+	return exec.Command("npm", "install", "-g", "@brokkai/mjolnir@"+release)
 }
 
 func brewUpdateCommand() *exec.Cmd {
@@ -872,8 +896,9 @@ func brewUpgradeCommand() *exec.Cmd {
 // Runs the channel's own upgrade command in the foreground with its live
 // output on output: the terminal, or standard error when standard output is
 // kept for a report. Stdin stays closed so neither package manager can stop
-// to ask a question nobody is there to answer.
-func runManagedUpgrade(method InstallMethod, output *os.File) (restartTarget, error) {
+// to ask a question nobody is there to answer. npmRelease is the version or
+// dist-tag npm installs.
+func runManagedUpgrade(method InstallMethod, npmRelease string, output *os.File) (restartTarget, error) {
 	// npm moves and unlinks the old package. Resolve this before the upgrade,
 	// while current_exe still identifies the installation's stable path.
 	currentExe, err := os.Executable()
@@ -886,10 +911,10 @@ func runManagedUpgrade(method InstallMethod, output *os.File) (restartTarget, er
 	}
 	switch method.(type) {
 	case InstallMethodNpm:
-		_, _ = fmt.Fprintln(output, "mj: running npm install -g @brokkai/mjolnir@latest")
-		status, err := core.RunToFile(npmUpgradeCommand(), output)
+		_, _ = fmt.Fprintf(output, "mj: running npm install -g @brokkai/mjolnir@%s\n", npmRelease)
+		status, err := core.RunToFile(npmUpgradeCommand(npmRelease), output)
 		if err != nil {
-			return nil, fmt.Errorf("run npm install -g @brokkai/mjolnir@latest: %w", err)
+			return nil, fmt.Errorf("run npm install -g @brokkai/mjolnir@%s: %w", npmRelease, err)
 		}
 		if !status.Success() {
 			return nil, fmt.Errorf("npm install exited with %s; npm usually explains why above", client.ExitStatusDisplay(status))
@@ -1012,13 +1037,14 @@ func downloadAndApplyTo(ctx context.Context, update *updateInfo, currentExe stri
 
 // UpdateOutcome is what `mj update` did: the same update the startup check
 // offers, applied without asking and without restarting anything. The
-// desktop app runs it, so a person who never opens a terminal still gets a
-// new `mj`.
+// desktop app runs it for the release the app itself is from, so the `mj` a
+// person uses only through the app moves when they update the app.
 //
 //sumtype:decl
 type UpdateOutcome interface{ isUpdateOutcome() }
 
-// UpdateOutcomeUpToDate says the install's channel offers nothing newer.
+// UpdateOutcomeUpToDate says the install's channel offers nothing newer, or
+// that this build is already the release asked for or a later one.
 type UpdateOutcomeUpToDate struct{}
 
 // UpdateOutcomeUpdated says the files of Latest are installed. The daemon
@@ -1027,7 +1053,8 @@ type UpdateOutcomeUpToDate struct{}
 type UpdateOutcomeUpdated struct{ Latest string }
 
 // UpdateOutcomeManual says Latest exists and only the person can move to it,
-// by running Command: an npx run has no installation to replace.
+// by running Command: an npx run has no installation to replace, and Homebrew
+// installs only the release its formula names, which is not the one asked for.
 type UpdateOutcomeManual struct{ Latest, Command string }
 
 // UpdateOutcomeDevelopmentBuild says this is a development build, which its
@@ -1040,9 +1067,19 @@ func (UpdateOutcomeManual) isUpdateOutcome()           {}
 func (UpdateOutcomeDevelopmentBuild) isUpdateOutcome() {}
 
 // UpdateNow brings this install to the latest release of the channel it came
-// from. What the download or the package manager prints goes to output, so
-// standard output stays free for the caller's report.
-func UpdateNow(ctx context.Context, output *os.File) (UpdateOutcome, error) {
+// from or, when to names a release, to exactly that one. It never installs a
+// release older than this build. What the download or the package manager
+// prints goes to output, so standard output stays free for the caller's
+// report.
+func UpdateNow(ctx context.Context, to *string, output *os.File) (UpdateOutcome, error) {
+	var target *semverVersion
+	if to != nil {
+		version, err := parseVersion(*to)
+		if err != nil {
+			return nil, err
+		}
+		target = &version
+	}
 	if core.IsDevelopmentBuild() {
 		return UpdateOutcomeDevelopmentBuild{}, nil
 	}
@@ -1051,15 +1088,33 @@ func UpdateNow(ctx context.Context, output *os.File) (UpdateOutcome, error) {
 		return nil, fmt.Errorf("resolve current executable: %w", err)
 	}
 	sources := defaultUpdateSources()
-	return updateNow(ctx, &sources, installMethodCurrent(), currentExe, output)
+	return updateNow(ctx, &sources, installMethodCurrent(), target, currentExe, output)
 }
 
-func updateNow(ctx context.Context, sources *updateSources, method InstallMethod, currentExe string, output *os.File) (UpdateOutcome, error) {
+func updateNow(ctx context.Context, sources *updateSources, method InstallMethod, target *semverVersion, currentExe string, output *os.File) (UpdateOutcome, error) {
+	npmRelease := npmLatestRelease
+	if target != nil {
+		current, err := parseVersion(core.PackageVersion)
+		if err != nil {
+			return nil, fmt.Errorf("parse current version %s: %w", core.PackageVersion, err)
+		}
+		// Decided before the channel is asked, so a caller that runs this at
+		// every start costs no request while there is nothing to do.
+		if semverCompare(*target, current) <= 0 {
+			return UpdateOutcomeUpToDate{}, nil
+		}
+		pinned := sources.forRelease(*target)
+		sources = &pinned
+		npmRelease = target.String()
+	}
 	update, err := latestUpdate(ctx, sources, method)
 	if err != nil {
 		return nil, fmt.Errorf("check for an update: %w", err)
 	}
 	if update == nil {
+		if target != nil {
+			return nil, fmt.Errorf("%s does not offer mj %s yet", installMethodChannelName(method), target)
+		}
 		return UpdateOutcomeUpToDate{}, nil
 	}
 	switch update := update.(type) {
@@ -1071,22 +1126,31 @@ func updateNow(ctx context.Context, sources *updateSources, method InstallMethod
 	case availableUpdateManaged:
 		switch update.method.(type) {
 		case InstallMethodNpm, InstallMethodHomebrew:
-			if _, err := runManagedUpgrade(update.method, output); err != nil {
+			if target != nil && semverCompare(update.version, *target) != 0 {
+				// Homebrew's formula is at another release. Installing that
+				// one is the person's choice, not what was asked for.
+				return updateOutcomeManualFor(update, npmRelease), nil
+			}
+			if _, err := runManagedUpgrade(update.method, npmRelease, output); err != nil {
 				return nil, err
 			}
 			return UpdateOutcomeUpdated{Latest: update.version.String()}, nil
 		case InstallMethodNpx:
-			command, ok := installMethodUpdateCommand(update.method)
-			if !ok {
-				panic("notice-only channels have an update command")
-			}
-			return UpdateOutcomeManual{Latest: update.version.String(), Command: command}, nil
+			return updateOutcomeManualFor(update, npmRelease), nil
 		case InstallMethodDirect:
 			panic("direct installs never report managed updates")
 		}
 		panic(fmt.Sprintf("unknown install method %T", update.method))
 	}
 	panic(fmt.Sprintf("unknown update %T", update))
+}
+
+func updateOutcomeManualFor(update availableUpdateManaged, npmRelease string) UpdateOutcomeManual {
+	command, ok := installMethodUpdateCommand(update.method, npmRelease)
+	if !ok {
+		panic("managed channels have an update command")
+	}
+	return UpdateOutcomeManual{Latest: update.version.String(), Command: command}
 }
 
 // SSHDaemonHost is the host the configured daemon runs on over SSH, when it

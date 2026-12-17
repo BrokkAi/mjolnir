@@ -39,6 +39,30 @@ func prepareLogin(ctx context.Context, profileID string, profile *core.HarnessPr
 		}
 		plan.pinned = &pinned
 	}
+	if profile.Kind == core.HarnessKindCopilot {
+		// Copilot's one ACP method runs `copilot login` in a terminal with
+		// the environment it was given. Login runs that command itself, after
+		// making Copilot keep the login where sessions read it and without the
+		// token variables `copilot login` would store instead of signing in.
+		if options.Method != nil {
+			return nil, false, fmt.Errorf("%s signs in only with its command-line login; run `mj login --profile %s`", profile.Kind.DisplayName(), profileID)
+		}
+		// A profile that signs in with a token has no login to run, and
+		// needs no CLI located to say so.
+		if _, _, err := core.LoginCommand(profile); err != nil {
+			return nil, false, fmt.Errorf("profile %q: %w", profileID, err)
+		}
+		if !options.CLI {
+			pinned, err := locatePinnedCLI(ctx, profile)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "The pinned %s CLI is unavailable (%v); using the command on PATH.\n", profile.Kind.DisplayName(), err)
+			} else {
+				plan.pinned = &pinned
+			}
+		}
+		restoreDefaultSIGINT()
+		return plan, false, nil
+	}
 	if !options.CLI {
 		outcome, err := acpLogin(ctx, profile, options.Method)
 		if err != nil {

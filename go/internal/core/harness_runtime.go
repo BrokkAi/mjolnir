@@ -308,6 +308,7 @@ const (
 	DshACPVersion      = "0.8.4"
 	DshACPPackage      = "@brokkai/dsh-acp"
 	AntigravityVersion = "1.5.31"
+	CopilotVersion     = "1.0.128"
 )
 
 // HarnessNodeMinimumVersion is the oldest Node.js the harness runs on.
@@ -661,6 +662,8 @@ func FallbackLaunch(harness HarnessKind, policy ExecutionPolicy) (string, []stri
 	switch harness {
 	case HarnessKindMcode:
 		return "mcode", []string{"acp"}
+	case HarnessKindCopilot:
+		return "sh", []string{"-c", "if command -v copilot >/dev/null 2>&1; then exec copilot --acp; elif [ -x \"$HOME/.local/bin/copilot\" ]; then exec \"$HOME/.local/bin/copilot\" --acp; else echo 'Mjolnir needs Copilot CLI on PATH or a Mjolnir-managed installation' >&2; exit 127; fi"}
 	case HarnessKindAntigravity:
 		flag, _ := harness.LaunchFlagFor(policy)
 		return "sh", []string{"-c", fmt.Sprintf("if command -v agy >/dev/null 2>&1; then agy=agy; elif [ -x \"$HOME/.local/bin/agy\" ]; then agy=\"$HOME/.local/bin/agy\"; else echo 'Antigravity requires agy installed on this target (PATH or ~/.local/bin/agy)' >&2; exit 127; fi; exec \"$agy\" acp --gemini-dir \"$MJ_ANTIGRAVITY_HOME\" --disable-telemetry %s", flag)}
@@ -924,6 +927,8 @@ func Pin(kind HarnessKind) HarnessPin {
 		return HarnessPin{InstallID: "grok-1.0.112", DisplayVersion: "Grok 1.0.112", Entrypoint: "bin/grok", CLIEntrypoint: "bin/grok"}
 	case HarnessKindOpenCode:
 		return HarnessPin{InstallID: "opencode-2.5.1", DisplayVersion: "OpenCode 2.5.1", Entrypoint: "opencode", CLIEntrypoint: "opencode"}
+	case HarnessKindCopilot:
+		return HarnessPin{InstallID: "copilot-1.0.128", DisplayVersion: "Copilot CLI 1.0.128", Entrypoint: "bin/copilot", CLIEntrypoint: "bin/copilot"}
 	case HarnessKindDsh:
 		return HarnessPin{InstallID: "dsh-acp-0.8.4_pkg2", DisplayVersion: "dsh-acp 0.8.4", Entrypoint: "node_modules/.bin/dsh-acp", CLIEntrypoint: "node_modules/.bin/dsh-acp"}
 	}

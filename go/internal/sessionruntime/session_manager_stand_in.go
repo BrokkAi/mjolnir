@@ -2,7 +2,7 @@
 
 // The parent half of the stand-in leased relay: a relay target that runs this
 // test binary again as the relay (`worker.ServeLeasedRelay`). mj-daemon's
-// tests use it through the `test-support` feature. Unix only.
+// tests use it through the `test-support` feature.
 //
 // The test binary serves the relay from `TestLeasedRelayChildServesStdio`
 // (lib_test.go), the Go name of the Rust test
@@ -22,22 +22,18 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
 // LeasedRelayChildTest is the Go test the stand-in child runs; it calls the
 // worker's ServeLeasedRelay.
 const LeasedRelayChildTest = "TestLeasedRelayChildServesStdio"
 
-// LeasedRelayTarget is a relay target served by this test binary over stdio.
+// LeasedRelayTarget is a relay target served by this test binary over stdio:
+// each connection runs the binary again as one process
+// (worker.StandInRelayCommand).
 func LeasedRelayTarget(relayRoot string) sessiontypes.RelaySessionTarget {
-	// `RelayClient` parses every stdout line as JSON, so the test framework's
-	// own progress lines are dropped before they reach the protocol reader.
-	script := fmt.Sprintf("\"$0\" -test.run '^%s$' -test.v | grep --line-buffered '^{'", LeasedRelayChildTest)
-	executable, err := os.Executable()
-	if err != nil {
-		panic(fmt.Sprintf("locate the test binary: %v", err))
-	}
-	spec := core.NewCommandSpec("sh", []string{"-c", script, executable}).WithPurpose("test leased relay")
+	spec := worker.StandInRelayCommand(LeasedRelayChildTest).WithPurpose("test leased relay")
 	spec.Env[core.LeasedRelayRoot] = relayRoot
 	if value, ok := os.LookupEnv(core.DropAdmissionOpenReply); ok {
 		spec.Env[core.DropAdmissionOpenReply] = value

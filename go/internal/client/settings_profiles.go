@@ -27,7 +27,7 @@ const ProfileLoginAction = "profiles.login"
 
 // ManagedSetupHarnesses are the harnesses managed onboarding can install and
 // configure, in the order the chooser lists them.
-var ManagedSetupHarnesses = [10]core.HarnessKind{
+var ManagedSetupHarnesses = [11]core.HarnessKind{
 	core.HarnessKindCodex,
 	core.HarnessKindClaude,
 	core.HarnessKindKimi,
@@ -38,6 +38,7 @@ var ManagedSetupHarnesses = [10]core.HarnessKind{
 	core.HarnessKindAntigravity,
 	core.HarnessKindDsh,
 	core.HarnessKindMcode,
+	core.HarnessKindCopilot,
 }
 
 // IsManagedSetupHarness reports whether kind can be set up by managed setup.
@@ -108,6 +109,8 @@ func ManagedHarnessDescriptionIn(loc l10n.Localizer, kind core.HarnessKind) stri
 		return loc.T("Google OAuth login")
 	case core.HarnessKindMcode:
 		return loc.T("MiniMax API key")
+	case core.HarnessKindCopilot:
+		return loc.T("GitHub Copilot subscription")
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(kind)))
 }
