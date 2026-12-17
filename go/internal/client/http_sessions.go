@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
+
 	"strconv"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -205,6 +205,12 @@ func (c *HttpDaemonClient) WikiSyncRequest(ctx context.Context) (WikiSyncStatus,
 	return httpPostEmptyOnce[WikiSyncStatus](ctx, c, "/api/v1/wiki/sync")
 }
 
+// IndexNativeHistory waits on the original request. Replaying a lost
+// response could start another scan and report the wrong result.
+func (c *HttpDaemonClient) IndexNativeHistory(ctx context.Context) (WikiSyncStatus, error) {
+	return httpPostEmptyOnce[WikiSyncStatus](ctx, c, "/api/v1/wiki/sync?native=true&wait=true")
+}
+
 func (c *HttpDaemonClient) WikiSyncWatch(ctx context.Context, epoch string, after uint64) (WikiSyncStatus, error) {
 	return httpGetJSONQueryOnce[WikiSyncStatus](ctx, c, "/api/v1/wiki/sync/watch",
 		[][2]string{{"epoch", epoch}, {"after", strconv.FormatUint(after, 10)}})
@@ -344,40 +350,46 @@ func (c *HttpDaemonClient) UsageRollup(ctx context.Context, query core.UsageRoll
 	params = append(params, [2]string{"top", strconv.Itoa(query.Top)}, [2]string{"active_only", strconv.FormatBool(query.ActiveOnly)}, [2]string{"details", strconv.FormatBool(query.Details)})
 	return HttpGetJSONQuery[core.UsageRollupReport](ctx, c, "/api/v1/usage/rollup", params)
 }
+
+func (c *HttpDaemonClient) HistorySessions(ctx context.Context, query core.HistoryQueryListSessions) (json.RawMessage, error) {
+	raw, err := query.MarshalArgumentsJSON()
+	if err != nil {
+		return nil, err
+	}
+	return HttpPostJSON[json.RawMessage](ctx, c, "/api/v1/history/sessions", raw)
+}
+
 func (c *HttpDaemonClient) HistorySearch(ctx context.Context, query core.HistoryQuerySearchHistory) (json.RawMessage, error) {
-	if query.Limit == 0 {
-		query.Limit = core.PageDefault()
+	raw, err := query.MarshalArgumentsJSON()
+	if err != nil {
+		return nil, err
 	}
-	if query.MaxChars == 0 {
-		query.MaxChars = core.TextDefault()
-	}
-	type arguments core.HistoryQuerySearchHistory
-	return HttpPostJSON[json.RawMessage](ctx, c, "/api/v1/history/search", (*arguments)(&query))
+	return HttpPostJSON[json.RawMessage](ctx, c, "/api/v1/history/search", raw)
 }
 
 func (c *HttpDaemonClient) HistoryRead(ctx context.Context, query core.HistoryQueryReadSession) (json.RawMessage, error) {
 	if query.MaxChars == 0 {
 		query.MaxChars = core.TextDefault()
 	}
-	arguments, err := query.MarshalArgumentsJSON()
+	raw, err := query.MarshalArgumentsJSON()
 	if err != nil {
 		return nil, err
 	}
-	return HttpPostJSON[json.RawMessage](ctx, c, "/api/v1/history/read", arguments)
+	return HttpPostJSON[json.RawMessage](ctx, c, "/api/v1/history/read", raw)
 }
 
-func (c *HttpDaemonClient) HistoryActions(ctx context.Context, query core.HistoryQueryQueryActions) (json.RawMessage, error) {
-	if query.Limit == 0 {
-		query.Limit = 50
+func (c *HttpDaemonClient) HistoryActions(ctx context.Context, query core.HistoryQueryListActions) (json.RawMessage, error) {
+	raw, err := query.MarshalArgumentsJSON()
+	if err != nil {
+		return nil, err
 	}
-	type arguments core.HistoryQueryQueryActions
-	return HttpPostJSON[json.RawMessage](ctx, c, "/api/v1/history/actions", (*arguments)(&query))
+	return HttpPostJSON[json.RawMessage](ctx, c, "/api/v1/history/actions", raw)
 }
 
-func (c *HttpDaemonClient) HistoryAction(ctx context.Context, actionID string, includeInput, includeOutput bool, outputLimit *uint64) (json.RawMessage, error) {
-	query := [][2]string{{"include_input", strconv.FormatBool(includeInput)}, {"include_output", strconv.FormatBool(includeOutput)}}
-	if outputLimit != nil {
-		query = append(query, [2]string{"output_limit", strconv.FormatUint(*outputLimit, 10)})
+func (c *HttpDaemonClient) HistorySummary(ctx context.Context, query core.HistoryQuerySummarizeActions) (json.RawMessage, error) {
+	raw, err := query.MarshalArgumentsJSON()
+	if err != nil {
+		return nil, err
 	}
-	return HttpGetJSONQuery[json.RawMessage](ctx, c, "/api/v1/history/actions/"+url.PathEscape(actionID), query)
+	return HttpPostJSON[json.RawMessage](ctx, c, "/api/v1/history/actions/summary", raw)
 }

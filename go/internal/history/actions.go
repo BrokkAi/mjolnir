@@ -128,7 +128,7 @@ func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
 				action["input"] = json.RawMessage(*params)
 			}
 			if warm && (!retained || q.IncludeOutput) {
-				if err := loadDetail(action, id, stable, q); err != nil {
+				if err := r.loadDetail(action, id, stable, q); err != nil {
 					return nil, err
 				}
 			}
@@ -145,8 +145,8 @@ func (r reader) actions(q core.HistoryQueryQueryActions) (object, error) {
 	result["actions"] = actions
 	return result, nil
 }
-func loadDetail(action object, id, stable string, q core.HistoryQueryQueryActions) error {
-	detail, err := store.LoadToolCallDetail(id, stable)
+func (r reader) loadDetail(action object, id, stable string, q core.HistoryQueryQueryActions) error {
+	detail, err := store.LoadToolCallDetailIn(r.db, store.DataDir(), id, stable)
 	if err != nil {
 		return err
 	}
@@ -185,13 +185,7 @@ func loadDetail(action object, id, stable string, q core.HistoryQueryQueryAction
 // Keep complete JSON structured. A truncated prefix is text, never a
 // malformed JSON value. Retained spawn arguments bypass warm detail limits.
 func addInput(action object, raw json.RawMessage, limit uint64) error {
-	var input any
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
-	if err := d.Decode(&input); err != nil {
-		return err
-	}
-	data, err := json.Marshal(core.RedactHistoryJSONValue(input))
+	data, err := redactedInput(raw)
 	if err != nil {
 		return err
 	}
@@ -212,4 +206,14 @@ func boundedDetail(action object, field, text string, limit uint64) string {
 	}
 	action[field+"_truncated"] = true
 	return text[:limit]
+}
+
+func redactedInput(raw json.RawMessage) ([]byte, error) {
+	var input any
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	if err := d.Decode(&input); err != nil {
+		return nil, err
+	}
+	return json.Marshal(core.RedactHistoryJSONValue(input))
 }

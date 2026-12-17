@@ -599,7 +599,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	// before serving the first worker history request.
 	var historyBackend *ApiBackend
 	historyReady := make(chan struct{})
-	executeHistory := func(ctx context.Context, request core.HistoryRequest, caller *string) core.HistoryResult {
+	executeHistory := func(ctx context.Context, request core.HistoryRequest, caller *string, peerProtocol uint32) core.HistoryResult {
 		select {
 		case <-ctx.Done():
 			return core.HistoryResultFailed(request.RequestID, ctx.Err())
@@ -609,7 +609,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		if err != nil {
 			return core.HistoryResultFailed(request.RequestID, err)
 		}
-		return history.ExecuteWithPricing(ctx, request, caller, pricing)
+		return history.ExecuteWithPricing(ctx, request, caller, pricing, peerProtocol)
 	}
 	manager, err := sessionruntime.SpawnSessionManagerObserved(ctx, &delegationTx, executeHistory)
 	if err != nil {

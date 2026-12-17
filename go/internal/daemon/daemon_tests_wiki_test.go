@@ -121,7 +121,7 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 		if err != nil || s.Target == nil || *s.Target != s.Requested {
 			t.Fatalf("sync request (native %v): %+v, %v", native, s, err)
 		}
-		return s
+		return s.WikiSyncStatus
 	}
 	archive := request(false)
 	scan := request(true)

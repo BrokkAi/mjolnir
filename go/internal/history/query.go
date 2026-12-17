@@ -19,45 +19,60 @@ import (
 
 type object = map[string]any
 
-func Execute(ctx context.Context, req core.HistoryRequest, caller *string) core.HistoryResult {
-	return ExecuteWithPricing(ctx, req, caller, store.UsagePricingContext{})
+func Execute(ctx context.Context, req core.HistoryRequest, caller *string, peerProtocol uint32) core.HistoryResult {
+	return ExecuteWithPricing(ctx, req, caller, store.UsagePricingContext{}, peerProtocol)
 }
-func ExecuteWithPricing(ctx context.Context, req core.HistoryRequest, caller *string, pricing store.UsagePricingContext) core.HistoryResult {
-	wrapped, err := queryJSON(ctx, req.Query, caller, pricing, true)
+func ExecuteWithPricing(ctx context.Context, req core.HistoryRequest, caller *string, pricing store.UsagePricingContext, peerProtocol uint32) core.HistoryResult {
+	wrapped, err := queryJSON(ctx, req.Query, caller, pricing, true, peerProtocol)
 	if err != nil {
+		if data := ReadFailure(err); data != nil {
+			return core.HistoryResult{RequestID: req.RequestID, Value: data, IsError: true}
+		}
 		return core.HistoryResultFailed(req.RequestID, err)
 	}
 	return core.HistoryResult{RequestID: req.RequestID, Value: wrapped}
 }
 
 type reader struct {
-	ctx     context.Context
-	db      store.Queryer
-	caller  *string
-	pricing store.UsagePricingContext
+	relay        bool
+	ctx          context.Context
+	db           store.Queryer
+	caller       *string
+	pricing      store.UsagePricingContext
+	peerProtocol uint32
 }
 
 func Query(ctx context.Context, query core.HistoryQuery, caller *string, pricing store.UsagePricingContext) (json.RawMessage, error) {
-	return queryJSON(ctx, query, caller, pricing, false)
+	return queryJSON(ctx, query, caller, pricing, false, core.RelayProtocolVersion)
 }
 
-func queryJSON(ctx context.Context, query core.HistoryQuery, caller *string, pricing store.UsagePricingContext, relay bool) (json.RawMessage, error) {
-	if err := query.Validate(); err != nil {
+func queryJSON(ctx context.Context, query core.HistoryQuery, caller *string, pricing store.UsagePricingContext, relay bool, peerProtocol uint32) (json.RawMessage, error) {
+	if err := core.ValidateHistoryRequest(query, peerProtocol); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, core.QueryTimeout)
 	defer cancel()
 	var result object
 	err := store.WithHistoryReadTx(ctx, func(db store.Queryer) error {
-		r := reader{ctx, db, caller, pricing}
+		r := reader{relay, ctx, db, caller, pricing, peerProtocol}
 		var err error
 		switch q := query.(type) {
+		case core.HistoryQueryListSessions:
+			result, err = r.listSessions(q)
+		case core.HistoryQueryListActions:
+			result, err = r.listActions(q)
+		case core.HistoryQuerySummarizeActions:
+			result, err = r.summarizeActions(q)
 		case core.HistoryQuerySearchHistory:
 			result, err = r.search(q)
 		case core.HistoryQueryQueryActions:
 			result, err = r.actions(q)
 		case core.HistoryQueryReadSession:
-			result, err = r.read(q)
+			if r.v4() && !q.Aggregate && (q.DefaultReadSlice() || q.SliceBegin != nil || q.SliceEnd != nil) {
+				result, err = r.readCanonical(q)
+			} else {
+				result, err = r.read(q)
+			}
 		case core.HistoryQueryGetSessionBrief:
 			result, err = r.legacyBrief(q)
 		case core.HistoryQuerySearchSessions:
@@ -87,30 +102,43 @@ func queryJSON(ctx context.Context, query core.HistoryQuery, caller *string, pri
 		}
 		return nil
 	})
+	if errors.Is(err, store.ErrAmbiguousProjectPath) {
+		return nil, core.RefusalUnusable(err.Error())
+	}
 	if err != nil {
 		return nil, err
 	}
 	b, err := json.Marshal(result)
 	if len(b) > core.MaxResponseBytes {
-		return nil, errors.New("history response exceeds its byte budget; narrow the query")
+		return nil, core.RefusalUnusable("history response exceeds its byte budget; narrow the query")
 	}
 	return b, err
 }
 
 func (r reader) resolve(input string) (string, error) {
 	id := input
+	if core.IsSelfAlias(id) && r.v4() && r.caller == nil {
+		return "", core.RefusalUnusable("self requires a calling session")
+	}
 	if core.IsSelfAlias(id) && r.caller != nil {
 		id = *r.caller
 	}
 	if id == "" {
 		return "", errors.New("empty session ID")
 	}
-	rows, err := r.db.Query(`SELECT session_id,title,started_at_ms,ended_at_ms FROM history_sessions WHERE session_id=?1 OR (length(?1)>=8 AND substr(session_id,1,length(?1))=?1) OR native_id=?1 ORDER BY session_id=?1 DESC LIMIT 2`, id)
+	var found string
+	err := r.db.QueryRow("SELECT session_id FROM history_sessions WHERE session_id=?", id).Scan(&found)
+	if err == nil {
+		return found, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	rows, err := r.db.Query(`SELECT session_id,title,started_at_ms,ended_at_ms FROM history_sessions WHERE (length(?1)>=8 AND substr(session_id,1,length(?1))=?1) OR native_id=?1 ORDER BY session_id LIMIT 2`, id)
 	if err != nil {
 		return "", err
 	}
 	defer rows.Close()
-	var found string
 	var candidates []object
 	for rows.Next() {
 		var title string
@@ -118,10 +146,13 @@ func (r reader) resolve(input string) (string, error) {
 		if err := rows.Scan(&found, &title, &start, &end); err != nil {
 			return "", err
 		}
-		if found == id {
-			return id, nil
+		candidate := object{"session_id": found, "title": core.RedactHistorySecrets(title)}
+		if r.v4() {
+			candidate["started_at_ms"], candidate["ended_at_ms"] = start, end
+		} else {
+			candidate["started"], candidate["ended"] = stamp(start), stamp(end)
 		}
-		candidates = append(candidates, object{"session_id": found, "title": title, "started": stamp(start), "ended": stamp(end)})
+		candidates = append(candidates, candidate)
 	}
 	if err := rows.Err(); err != nil {
 		return "", err
@@ -284,7 +315,7 @@ func boundCursor(cursor *string, query any) (string, func(string) string, error)
 	}
 	raw, ok := strings.CutPrefix(*cursor, prefix)
 	if !ok || raw == "" {
-		return "", nil, errors.New("invalid history cursor for this query")
+		return "", nil, core.RefusalUnusable("invalid history cursor for this query")
 	}
 	return raw, encode, nil
 }
@@ -307,6 +338,32 @@ const sessions = `(SELECT h.session_id,h.tool,h.source,h.source_key,h.sort_at_ms
  coalesce(l.target_template_id,h.target) target,coalesce(l.native_session_id,h.native_id) native_id
  FROM history_sessions h LEFT JOIN sessions l USING(session_id) LEFT JOIN session_contexts c USING(session_id)) s`
 
+func (r reader) searchRole(f *filter, role *string) {
+	if r.v4() && role != nil {
+		const action = "EXISTS(SELECT 1 FROM history_actions ha WHERE ha.message_id=m.id)"
+		switch *role {
+		case "tool":
+			f.add(action)
+			return
+		case "event":
+			f.add("m.role='tool' AND NOT " + action)
+			return
+		default:
+			// Action identity takes precedence over the stored role,
+			// just as it does in historyRole.
+			f.add("NOT " + action)
+		}
+	}
+	f.role(role)
+}
+func (r reader) identify(row object, role string, key *string) {
+	if r.v4() {
+		row["role"] = historyRole(role, key != nil)
+		if key != nil {
+			row["action_id"] = *key
+		}
+	}
+}
 func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 	var f filter
 	if err := r.scope(&f, q.Project, q.SessionID, q.SessionIDs); err != nil {
@@ -325,7 +382,7 @@ func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 	if cursor != nil {
 		data, err := base64.RawURLEncoding.DecodeString(raw)
 		if err != nil || json.Unmarshal(data, &boundary) != nil || boundary.ID == "" {
-			return nil, errors.New("invalid history cursor for this query")
+			return nil, core.RefusalUnusable("invalid history cursor for this query")
 		}
 	}
 	order, after := " DESC", "<"
@@ -335,22 +392,22 @@ func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 	global := q.SessionID == nil && (q.SessionIDs == nil || len(*q.SessionIDs) == 0)
 	listing := strings.TrimSpace(q.Query) == ""
 	from := sessions
-	fields := "s.session_id,s.title,s.project,s.started_at_ms,s.ended_at_ms,s.archived_at_ms"
+	fields := "s.session_id,s.title,s.project,s.harness,s.started_at_ms,s.ended_at_ms,s.archived_at_ms"
 	match := ""
 	parsed := parseQuery(q.Query)
 	if !listing {
 		var ok bool
 		match, ok = compileFTSMatch(parsed.groups)
 		if !ok || strings.Count(q.Query, `"`)%2 != 0 {
-			return nil, errors.New("invalid full-text query")
+			return nil, core.RefusalUnusable("invalid full-text query")
 		}
 		from += " JOIN history_messages m USING(session_id) JOIN history_messages_fts ON history_messages_fts.rowid=m.id"
-		f.role(q.Role)
+		r.searchRole(&f, q.Role)
 	} else {
 		f.add("EXISTS(SELECT 1 FROM history_messages WHERE session_id=s.session_id)")
 	}
 	var omitted int
-	if global && r.caller != nil {
+	if global && r.caller != nil && !q.IncludeSelf {
 		if !listing {
 			if err := r.db.QueryRow("SELECT count(*) FROM "+from+" WHERE history_messages_fts MATCH ? AND s.session_id=?"+f.sql, append([]any{match, *r.caller}, f.args...)...).Scan(&omitted); err != nil {
 				return nil, err
@@ -362,10 +419,7 @@ func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 	if limit == 0 {
 		limit = 20
 	}
-	budget := int(min(q.MaxChars, 64000))
-	if budget == 0 {
-		budget = 16000
-	}
+	budget := textBudget(q.MaxChars)
 	excerptBudget := max(1, budget/limit)
 	// Keep transcript bodies out of the sort. Global searches return one
 	// excerpt per session. Scoped searches page through individual hits.
@@ -396,6 +450,9 @@ func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 	defer rows.Close()
 	out := []object{}
 	result := object{"self_hits_omitted": omitted, "unresolved_sessions": f.unresolved, "ignored_terms": parsed.ignoredTerms}
+	if r.v4() && len(f.unresolved) == 0 {
+		delete(result, "unresolved_sessions")
+	}
 	count := 0
 	for rows.Next() {
 		if count == limit || budget <= 0 {
@@ -406,22 +463,25 @@ func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 			result["next_cursor"] = encode(base64.RawURLEncoding.EncodeToString(data))
 			break
 		}
-		var id, title, project string
+		var id, title, project, harness string
 		var began, ended, archived *int64
 		var hits, messageID int64
-		if err := rows.Scan(&id, &title, &project, &began, &ended, &archived, &boundary.Time, &hits, &messageID, &boundary.Position, &boundary.Key); err != nil {
+		if err := rows.Scan(&id, &title, &project, &harness, &began, &ended, &archived, &boundary.Time, &hits, &messageID, &boundary.Position, &boundary.Key); err != nil {
 			return nil, err
 		}
 		boundary.ID = id
 		row := object{"session_id": id, "title": title, "project": project, "started_at_ms": began, "ended_at_ms": ended, "archived": archived != nil}
+		if r.v4() {
+			row["title"], row["project"], row["harness"] = core.RedactHistorySecrets(title), core.RedactHistorySecrets(project), core.RedactHistorySecrets(harness)
+		}
 		if !listing {
 			var scope filter
 			scope.add("m.session_id=?", id)
-			scope.role(q.Role)
+			r.searchRole(&scope, q.Role)
 			if !global {
 				scope.add("m.id=?", messageID)
 			}
-			matches := r.db.QueryRow("SELECT m.role,m.text,"+originalIndex+",highlight(history_messages_fts,0,char(2),char(3)) FROM history_messages_fts JOIN history_messages m ON m.id=history_messages_fts.rowid WHERE history_messages_fts MATCH ?"+scope.sql+" ORDER BY m.sort_pos"+order+",m.item_key"+order+" LIMIT 1", append([]any{match}, scope.args...)...)
+			matches := r.db.QueryRow("SELECT a.action_key,m.role,m.text,"+originalIndex+",highlight(history_messages_fts,0,char(2),char(3)) FROM history_messages_fts JOIN history_messages m ON m.id=history_messages_fts.rowid LEFT JOIN history_actions a ON a.message_id=m.id WHERE history_messages_fts MATCH ?"+scope.sql+" ORDER BY m.sort_pos"+order+",m.item_key"+order+" LIMIT 1", append([]any{match}, scope.args...)...)
 			var group []object
 			if !global && len(out) > 0 && out[len(out)-1]["session_id"] == id {
 				row = out[len(out)-1]
@@ -430,7 +490,8 @@ func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 			}
 			var role, text, marked string
 			var i int
-			if err := matches.Scan(&role, &text, &i, &marked); err != nil {
+			var key *string
+			if err := matches.Scan(&key, &role, &text, &i, &marked); err != nil {
 				return nil, err
 			}
 			total := utf8.RuneCountInString(text)
@@ -441,6 +502,7 @@ func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 			prefix, _, _ := strings.Cut(marked, "\x02")
 			offset := min(max(0, utf8.RuneCountInString(prefix)-shown/4), total-shown)
 			hit := object{"i": i, "role": role, "text": string([]rune(text)[offset : offset+shown]), "excerpt_offset": offset, "text_chars": total, "hits_in_session": hits}
+			r.identify(hit, role, key)
 			if offset+shown < total {
 				hit["next_offset"] = offset + shown
 			}
@@ -488,7 +550,7 @@ func (r reader) search(q core.HistoryQuerySearchHistory) (object, error) {
 
 func (r reader) context(id string, i, radius int, budget *int) ([]object, error) {
 	first := max(0, i-radius)
-	rows, err := r.db.Query("SELECT role,text FROM history_messages WHERE session_id=? ORDER BY sort_pos,item_key LIMIT ? OFFSET ?", id, i+radius-first+1, first)
+	rows, err := r.db.Query("SELECT m.role,m.text,a.action_key FROM history_messages m LEFT JOIN history_actions a ON a.message_id=m.id WHERE m.session_id=? ORDER BY m.sort_pos,m.item_key LIMIT ? OFFSET ?", id, i+radius-first+1, first)
 	if err != nil {
 		return nil, err
 	}
@@ -499,12 +561,14 @@ func (r reader) context(id string, i, radius int, budget *int) ([]object, error)
 			continue
 		}
 		var role, text string
-		if err := rows.Scan(&role, &text); err != nil {
+		var key *string
+		if err := rows.Scan(&role, &text, &key); err != nil {
 			return nil, err
 		}
 		runes := []rune(text)
 		runes = runes[:min(len(runes), *budget)]
 		around = append(around, object{"i": j, "role": role, "text": string(runes)})
+		r.identify(around[len(around)-1], role, key)
 		*budget -= len(runes)
 	}
 	return around, rows.Err()
@@ -570,10 +634,7 @@ func (r reader) read(q core.HistoryQueryReadSession) (object, error) {
 	}
 	defer rows.Close()
 	messages := []object{}
-	budget := int(min(q.MaxChars, 64000))
-	if budget == 0 {
-		budget = int(core.TextDefault())
-	}
+	budget := textBudget(q.MaxChars)
 	skim := q.MaxMessageChars != nil && *q.MaxMessageChars != 0
 	remaining := core.MaxResponseBytes
 	for k := int64(0); rows.Next(); k++ {

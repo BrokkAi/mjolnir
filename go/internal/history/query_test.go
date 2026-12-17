@@ -17,7 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-func isolatedHistory(t *testing.T) *store.Connection {
+func isolatedHistory(t testing.TB) *store.Connection {
 	t.Helper()
 	root := t.TempDir()
 	t.Setenv("MJ_DATA_DIR", root)
@@ -40,11 +40,19 @@ func isolatedHistory(t *testing.T) *store.Connection {
 }
 func queryHistory(t *testing.T, tool, args string) object {
 	t.Helper()
+	return queryAt(t, tool, args, core.RelayProtocolVersion)
+}
+func queryV4(t *testing.T, tool, args string) object {
+	t.Helper()
+	return queryAt(t, tool, args, core.RelayHistoryV4Protocol)
+}
+func queryAt(t *testing.T, tool, args string, protocol uint32) object {
+	t.Helper()
 	q, err := core.DecodeHistoryQuery([]byte(fmt.Sprintf(`{"tool":%q,"arguments":%s}`, tool, args)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := Query(t.Context(), q, nil, store.UsagePricingContext{})
+	raw, err := queryJSON(t.Context(), q, nil, store.UsagePricingContext{}, false, protocol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,6 +103,26 @@ func TestHistoryBackfillReachesLiveActionAfterUnreadableSession(t *testing.T) {
 	broken := queryHistory(t, "query_actions", fmt.Sprintf(`{"action_id":%q}`, key))
 	if broken["detail_available"] != false || broken["command_preview"] != "pwd" {
 		t.Fatalf("unreadable terminal lookup %v", broken)
+	}
+	for _, probe := range []bool{false, true} {
+		page := queryV4(t, "list_actions", fmt.Sprintf(`{"include_input":%t,"include_output":%t}`, probe, probe))
+		actions := page["actions"].([]any)
+		if len(actions) != 2 {
+			t.Fatal(page)
+		}
+		for _, raw := range actions {
+			a := raw.(object)
+			available, present := a["detail_available"]
+			if !present || !probe && available != nil {
+				t.Fatalf("unprobed warm detail %v", a)
+			}
+			if probe && a["session_id"] == "live" && (available != true || a["input"].(object)["command"] != "pwd") {
+				t.Fatalf("live sibling %v", a)
+			}
+			if probe && a["session_id"] == "broken" && (available != false || a["output_unavailable"] == nil) {
+				t.Fatalf("damaged detail %v", a)
+			}
+		}
 	}
 	var state string
 	if err := db.QueryRow("SELECT backfill_state FROM history_sessions WHERE session_id='broken'").Scan(&state); err != nil || state != "unreadable" {
@@ -200,7 +228,8 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 		return queryHistory(t, "search_history", `{"query":"retry inventory","limit":1`+extra+"}")
 	}
 	first := search("")
-	defaults := search(`,"max_chars":0`)
+	// Older workers sent zero to request the default search budget.
+	defaults := queryAt(t, "search_history", `{"query":"retry inventory","limit":1,"max_chars":0}`, core.RelayHistoryV3Protocol)
 	if hit := defaults["sessions"].([]any)[0].(object)["hits"].([]any)[0].(object); hit["text"] != "🙂🙂 retry inventories" {
 		t.Fatalf("default excerpt %v", hit)
 	}
@@ -245,7 +274,7 @@ func TestHistorySlicesSearchAndActionDetail(t *testing.T) {
 	// Resumed workers still use flat hits and absolute message indices.
 	reply := Execute(t.Context(), core.HistoryRequest{Query: core.HistoryQuerySearchSession{
 		SessionID: "first-session", Query: "retry", Limit: 1,
-	}}, nil)
+	}}, nil, core.RelayProtocolVersion)
 	var envelope object
 	if err := json.Unmarshal(reply.Value, &envelope); err != nil || envelope["index_state"] != "backfilling" || envelope["data"] == nil {
 		t.Fatalf("worker response %s: %v", reply.Value, err)
@@ -569,13 +598,18 @@ func TestHistoryNativePollKeepsCompactActionsAndHonorsOwnership(t *testing.T) {
 	if err := db.QueryRow("SELECT count(*) FROM history_messages WHERE text='obsolete'").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("missing fallback: %d %v", count, err)
 	}
-	child := strings.Replace(string(raw), `"payload": {`, `"payload": {"source":{"subagent":{}},`, 1)
-	if err := os.WriteFile(path, []byte(child), 0600); err != nil {
-		t.Fatal(err)
-	}
-	run()
-	if err := db.QueryRow("SELECT count(*) FROM history_sessions WHERE native_id='synthetic-text-results'").Scan(&count); err != nil || count != 0 {
-		t.Fatalf("reclassified child count %d: %v", count, err)
+	// A definitive child header excludes the thread even while Codex is
+	// appending a partial record. Parsing that tail would fail the scan.
+	header, _, _ := strings.Cut(string(raw), "\n")
+	for _, marker := range []string{`"source":{"subagent":{}}`, `"thread_source":"subagent"`} {
+		child := strings.Replace(header, `"payload": {`, `"payload": {`+marker+",", 1)
+		if err := os.WriteFile(path, []byte(child+"\n"+`{"type":`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		run()
+		if err := db.QueryRow("SELECT count(*) FROM history_sessions WHERE native_id='synthetic-text-results'").Scan(&count); err != nil || count != 0 {
+			t.Fatalf("reclassified child count %d: %v", count, err)
+		}
 	}
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
@@ -889,7 +923,7 @@ func TestNativeHistoryAppendAndInterruptedReplacement(t *testing.T) {
 }
 
 func waitForHistory(ctx context.Context, w WikiIndexer, native bool) error {
-	s := w.RequestSync(native)
+	s := w.RequestSync(native).WikiSyncStatus
 	target := *s.Target
 	for s.Finished < target {
 		var err error
@@ -905,6 +939,49 @@ func waitForHistory(ctx context.Context, w WikiIndexer, native bool) error {
 		return fmt.Errorf("missing history result: %+v", s)
 	}
 	return nil
+}
+
+// A web request can start and finish a second pass before a CLI caller
+// receives the first result. Both callers on the first pass need its error.
+func TestNativeScanWaitersKeepTheirOwnOutcome(t *testing.T) {
+	w := SpawnWikiIndexer()
+	first, joined := w.RequestSync(true), w.RequestSync(true)
+	runHistoryPass(t.Context(), w.native, "native", func(context.Context) error { return errors.New("damaged") })
+	next := w.RequestSync(true)
+	runHistoryPass(t.Context(), w.native, "native", func(context.Context) error { return nil })
+	for _, request := range []SyncRequest{first, joined} {
+		got, err := request.WaitNative(t.Context())
+		if err != nil || got.Finished != *first.Target || got.Outcome != (client.WikiSyncOutcomeFailed{Reason: "damaged"}) {
+			t.Fatalf("lost original result: %+v, %v", got, err)
+		}
+	}
+	if got, err := next.WaitNative(t.Context()); err != nil || got.Successful != *next.Target || got.Successful <= *first.Target {
+		t.Fatalf("retry: %+v, %v", got, err)
+	}
+}
+
+func TestNativeScanOnlyOpensSharedOpenCodeStoreForEnabledProfiles(t *testing.T) {
+	isolatedHistory(t)
+	data := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", data)
+	t.Setenv("OPENCODE_DB", "")
+	dir := filepath.Join(data, "opencode")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "opencode.db"), []byte("broken store"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config := core.DefaultConfig()
+	if err := pollAdapters(t.Context(), nativeAdapters(&config)); err != nil {
+		t.Fatalf("unconfigured store was scanned: %v", err)
+	}
+	for _, name := range []string{"one", "two"} {
+		config.Profiles[name] = core.NewHarnessProfile(core.HarnessKindOpenCode, t.TempDir())
+	}
+	if err := pollAdapters(t.Context(), nativeAdapters(&config)); err == nil || strings.Count(err.Error(), "opencode:") != 1 {
+		t.Fatalf("expected one failed inventory of the shared store, got %v", err)
+	}
 }
 
 func TestNativeHistoryRequiresExplicitSync(t *testing.T) {

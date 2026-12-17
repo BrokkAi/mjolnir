@@ -1,7 +1,7 @@
 ---
 title: Cycle de vie des sessions
 description: Créer, mettre en file d'attente, détacher, sauvegarder par point de contrôle, arrêter, reprendre, importer et récupérer des sessions Mjolnir.
-sourceHash: "f3e9a4046a05"
+sourceHash: "c121b13c507e"
 ---
 
 Une session Mjolnir est une conversation durable associée à la cible sur laquelle s'exécute son harness de code. Le tableau de bord peut aller et venir : le worker côté cible détient la file d'attente durable des prompts et le journal des événements, tandis que le démon propre à chaque utilisateur détient l'orchestration des connexions, du cycle de vie et des points de contrôle, ainsi qu'une projection locale de cet état.
@@ -586,17 +586,18 @@ un projet, un identifiant ou du texte. Remplacez `SESSION` par l’identifiant d
 session ou un préfixe unique et `ACTION` par l’identifiant d’une action trouvée.
 
 ```sh
+mj history sessions --usage
 mj history search "migration"
-mj history read SESSION --begin=-5
-mj history summary SESSION
+mj history read SESSION --begin=-5 --role user
+mj history summary --session SESSION --group-by tool --samples 2
 mj history actions --failed
-mj history action ACTION --input
+mj history actions --action ACTION --input --output
 mj usage --project my-project --top 5
 ```
 
-La commande de lecture affiche les cinq derniers messages. Ajoutez `--role user`
-pour voir les cinq dernières demandes. La plage inclut `--begin` et exclut
-`--end`. Ajoutez `--json` pour obtenir des résultats structurés.
+La commande de lecture affiche les demandes de l’utilisateur parmi les cinq derniers messages. La plage inclut `--begin` et exclut `--end`. Le filtre de rôle s’applique ensuite. Utilisez l’indice `i` du résultat ou de l’action pour lire son contexte. Par exemple, `--begin 12 --end 13` sélectionne le message 12. Ajoutez `--json` pour des résultats structurés.
+
+Pour les détails longs, répétez `--action ACTION` avec uniquement `--input` ou `--output` et passez le décalage suivant à `--offset`. La limite de caractères s’applique à toute la page.
 
 Après compactage ou suppression, les appels conservent un aperçu de la commande,
 le code de sortie, la durée et un extrait de l’erreur si disponibles. La sortie

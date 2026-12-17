@@ -370,7 +370,9 @@ const (
 	RelayHistoryV3Protocol            uint32 = 124
 	// The worker checks activity before an uninterrupted Move stops or reloads it.
 	RelayIdleMoveProtocol uint32 = 125
-	RelayProtocolVersion  uint32 = RelayIdleMoveProtocol
+	// Canonical history coordinates and separate listing and summary queries.
+	RelayHistoryV4Protocol uint32 = 126
+	RelayProtocolVersion   uint32 = RelayHistoryV4Protocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

@@ -390,6 +390,11 @@ func TestHistoryV3Wire(t *testing.T) {
 		valid    bool
 		protocol uint32
 	}{
+		{`{"tool":"list_sessions","arguments":{"include_usage":true}}`, true, RelayHistoryV4Protocol},
+		{`{"tool":"list_actions","arguments":{"action_ids":["key"],"include_input":true,"offset":3}}`, true, RelayHistoryV4Protocol},
+		{`{"tool":"summarize_actions","arguments":{"group_by":"error","samples":3}}`, true, RelayHistoryV4Protocol},
+		{`{"tool":"search_history","arguments":{"query":"git","role":"tool"}}`, true, RelayHistoryV4Protocol},
+		{`{"tool":"search_history","arguments":{"query":"git","include_self":true}}`, true, RelayHistoryV4Protocol},
 		{`{"tool":"search_history","arguments":{}}`, true, RelayHistoryV3Protocol},
 		{`{"tool":"search_history","arguments":{"query":null}}`, false, 0},
 		{`{"tool":"search_history","arguments":{"role":"dialogue"}}`, false, 0},
@@ -397,7 +402,7 @@ func TestHistoryV3Wire(t *testing.T) {
 		{`{"tool":"read_session","arguments":{"session_id":"x","slice_begin":null}}`, true, 16},
 		{`{"tool":"read_session","arguments":{"session_id":"x","slice_begin":null,"aggregate":null}}`, false, 0},
 		{`{"tool":"read_session","arguments":{"session_id":"x","slice_begin":1,"limit":21}}`, false, 0},
-		{`{"tool":"read_session","arguments":{"session_id":"x","slice_begin":2,"slice_end":8,"tail":true,"role":"assistant","max_chars":100}}`, true, RelayHistoryV3Protocol},
+		{`{"tool":"read_session","arguments":{"session_id":"x","slice_begin":2,"slice_end":8,"tail":true,"role":"assistant","max_chars":100}}`, true, RelayHistoryV4Protocol},
 		{`{"tool":"read_session","arguments":{"session_id":"x","tail":true}}`, true, RelayReadSessionV2Protocol},
 		{`{"tool":"read_session","arguments":{"session_id":"x","slice_begin":1,"tail":true,"offset":1}}`, false, 0},
 		{`{"tool":"read_session","arguments":{"session_id":"x","slice_begin":1,"tail":true,"before":3}}`, false, 0},
@@ -423,5 +428,18 @@ func TestHistoryV3Wire(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHistoryLegacyArchiveNames(t *testing.T) {
+	for _, name := range []string{"read_session", "search_history", "query_actions", "get_session_brief", "search_sessions", "search_session"} {
+		if !IsLegacyPrivateTool(name) {
+			t.Errorf("legacy memory call %s would leak", name)
+		}
+	}
+	for _, name := range []string{"list_sessions", "list_actions", "summarize_actions"} {
+		if IsLegacyPrivateTool(name) || !IsProtectedMjolnirMCPToolName("mcp__mj-memory__"+name) {
+			t.Errorf("unexpected protection for %s", name)
+		}
 	}
 }

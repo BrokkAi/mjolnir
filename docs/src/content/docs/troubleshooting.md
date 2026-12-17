@@ -374,6 +374,8 @@ mj transcript --session <old-id>
 A replacement session can also read the earlier conversation with the
 `mj-memory` `read_session` tool.
 
+Find the session ID with `mj history sessions`. Inspect failed calls with `mj history actions --session <old-id> --failed`.
+
 Inspect changes with `mj diff --session <old-id>`.
 
 When the session's Git setup survived, push a recovery branch and start a fresh

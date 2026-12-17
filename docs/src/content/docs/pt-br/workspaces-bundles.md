@@ -1,7 +1,7 @@
 ---
 title: Espaços de trabalho e bundles
 description: Organizar as sessões do Mjolnir, compor projetos com vários repositórios, usar remotos Git pela rede e entender a memória persistente do projeto.
-sourceHash: "d4a1803a0727"
+sourceHash: "38d025d57f40"
 ---
 
 Espaços de trabalho e bundles resolvem problemas diferentes:
@@ -348,6 +348,8 @@ são o Claude e fornece as primeiras 200 linhas ou 25 KiB de `MEMORY.md`, então
 mantenha esse índice curto e, a partir dele, aponte para documentos específicos.
 O servidor MCP `mj-memory` fornece apenas ferramentas de histórico de sessões e
 de procedência do código.
+
+Use `list_sessions` para explorar o histórico, `summarize_actions` para encontrar comandos recorrentes e `list_actions` para examinar exemplos.
 
 Por padrão, `search_history` pesquisa as sessões de nível superior indexadas de
 todos os projetos, e não apenas a memória persistente do projeto atual. Ele usa

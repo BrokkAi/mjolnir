@@ -325,6 +325,11 @@ func codexHeaderID(v any) (string, bool) {
 	return jsNonblank(jsPath(v, "payload", "id"))
 }
 func (a *Codex) NativeIDDefinitive(key string) (string, bool, bool) {
+	id, _, definitive := codexRolloutIdentity(key)
+	return id, id != "", definitive
+}
+
+func codexRolloutIdentity(key string) (id string, subagent, definitive bool) {
 	// A filename is a usable fallback only after reading valid records.
 	// The metadata record itself may include a large prompt.
 	var scan recordScan
@@ -340,11 +345,11 @@ func (a *Codex) NativeIDDefinitive(key string) (string, bool, bool) {
 		}
 		seen = true
 		if id, ok := codexHeaderID(record); ok {
-			return id, true, !scan.incomplete
+			return id, codexIsSubagentMeta(record), !scan.incomplete
 		}
 	}
-	id, ok := codexRolloutSuffix(key)
-	return id, ok, seen && !scan.incomplete
+	id, _ = codexRolloutSuffix(key)
+	return id, false, seen && !scan.incomplete
 }
 
 func (a *Codex) Name() string { return "codex" }

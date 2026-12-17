@@ -1,7 +1,7 @@
 ---
 title: Profils et harness
 description: Configurer les comptes, les identifiants, les skills, les environnements d'exécution et le suivi des quotas de Codex (y compris Amazon Bedrock et les fournisseurs de modèles personnalisés), Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH et Antigravity.
-sourceHash: "eaada7c53153"
+sourceHash: "5ee54e8071e7"
 ---
 
 Un profil relie Mjolnir à un harness d'agent de code installé et à un compte.
@@ -1127,7 +1127,7 @@ Ce que cela signifie :
 - La commande de reprise propre à votre harness, comme `codex resume` ou
   `claude --resume`, ne liste pas les sessions que Mjolnir exécute. Retrouvez-les et reprenez-les
   plutôt via Mjolnir : les onglets **Actives**, **Suspendues** et **Archivées** de la
-  boîte de dialogue des sessions (`prefix+g`), `mj resume` ou `mj history search`.
+  boîte de dialogue des sessions (`prefix+g`), `mj resume` ou `mj history sessions`.
 - L'onglet **Importation** et `mj import` lisent les répertoires personnels de vos profils : ils ne listent donc que
   les sessions que vous avez exécutées en dehors de Mjolnir.
 
@@ -1232,11 +1232,11 @@ isolées l'omettent, même si le profil contient une copie de l'utilisateur. Vot
 `skills/` n'est pas modifié.
 
 Le rappel des sessions est fourni par le serveur MCP `mj-memory` :
-`search_history` et `read_session`. Ils interrogent l'index des sessions du contrôleur
+`list_sessions`, `search_history`, `read_session`, `list_actions` et `summarize_actions`. Ils interrogent l'index des sessions du contrôleur
 sur les cibles locales, en conteneur et SSH, sans installer `sw` ni
 copier l'index sur la cible. `read_session` renvoie le titre de la session, l'outil,
 le projet, les heures de début et de fin et le nombre de messages avec chaque page. Il lit
-à rebours avec `tail` ou `before`, filtre `role="dialogue"` (les tours de l'utilisateur et de l'assistant
+à rebours avec `tail`, filtre `role="dialogue"` (les tours de l'utilisateur et de l'assistant
 sans résumés d'outils ; `search_history` l'accepte aussi), survole les longues
 transcriptions avec `max_message_chars` et accepte `"self"` pour la session
 appelante. Le `"self"` d'un sous-agent désigne sa session parente et son répertoire de rapport,

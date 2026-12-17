@@ -574,8 +574,9 @@ transcripts or child tool records. Usage totals include child sessions.
 
 On upgrade, Mjolnir reads archived conversations from the old SessionWiki
 `index.db` once and leaves the file untouched. Search results may be incomplete
-during import. To index native sessions from your harnesses, choose
-**Index native sessions** in the web viewer. Each request scans once.
+during import. To index native sessions for search without creating managed
+sessions, run `mj import --all --history-only` or choose **Index native sessions**
+in the web viewer. This scans enabled profiles on the daemon host once.
 Startup, searches and session stops do not trigger a native scan for indexing.
 
 Open the session dialog with `prefix+g` to search by title, project, ID or
@@ -583,17 +584,18 @@ transcript text. From the command line, replace `SESSION` with a session ID
 or unique prefix and `ACTION` with an action ID from the results.
 
 ```sh
+mj history sessions --usage
 mj history search "migration"
-mj history read SESSION --begin=-5
-mj history summary SESSION
+mj history read SESSION --begin=-5 --role user
+mj history summary --session SESSION --group-by tool --samples 2
 mj history actions --failed
-mj history action ACTION --input
+mj history actions --action ACTION --input --output
 mj usage --project my-project --top 5
 ```
 
-The read example returns the last five messages. Apply `--role user` to
-select the last five prompts. The slice starts at `--begin` and stops before
-`--end`. Add `--json` for structured results.
+The read example shows user prompts among the last five messages. The range includes `--begin` and excludes `--end`. Role filtering happens after slicing. Use the snapshot index `i` from a search hit or action to read its context. For example, `--begin 12 --end 13` selects message 12. Add `--json` for structured results.
+
+For long details, repeat `--action ACTION` with just `--input` or `--output` and pass the corresponding next offset to `--offset`. The character budget applies to the whole page.
 
 After compaction or deletion, tool records keep a short command preview
 and any known exit status, duration and error excerpt. Full output may expire.

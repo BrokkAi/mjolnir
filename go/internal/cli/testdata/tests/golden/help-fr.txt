@@ -15,7 +15,7 @@ Commandes :
   acp                Servir l'Agent Client Protocol sur l'entrée et la sortie standard, en exécutant chaque session qu'il crée via ce démon
   doctor             Diagnostiquer les prérequis de la plateforme et de la configuration
   ec2                Créer, lister ou détruire des hôtes EC2 persistants avec Podman sans root
-  import             Adopter une session native d'agent de code comme session Mjolnir arrêtée
+  import             Adopter une session native ou indexer l’historique natif avec --all --history-only
   recover            Trouver, adopter ou détruire explicitement les workers gérés absents de l'état
   move               Déplacer une session vers un autre profil configuré et/ou une autre cible configurée
   upgrade-container  Prévisualiser ou mettre explicitement en file d'attente une mise à niveau de conteneur qui préserve le stockage

@@ -279,7 +279,7 @@ rules = [
 	if !reflect.DeepEqual(user, original) {
 		t.Fatalf("user rules changed: %v", user)
 	}
-	for _, pattern := range []string{"mcp__mj-memory__search_history", "mcp__mj-memory__read_session", "mcp__mj-agents__spawn_worker", "mcp__mj-review__request_review", "mcp__mj-util__gh_subscribe"} {
+	for _, pattern := range []string{"mcp__mj-memory__search_history", "mcp__mj-memory__read_session", "mcp__mj-memory__list_sessions", "mcp__mj-memory__list_actions", "mcp__mj-memory__summarize_actions", "mcp__mj-agents__spawn_worker", "mcp__mj-review__request_review", "mcp__mj-util__gh_subscribe"} {
 		if !managed[pattern] {
 			t.Errorf("missing %s", pattern)
 		}
@@ -313,7 +313,7 @@ rules = [
 	if !reflect.DeepEqual(user, original) {
 		t.Fatalf("user rules changed after launch change: %v", user)
 	}
-	for _, pattern := range []string{"mcp__mj-memory__search_history", "mcp__mj-memory__read_session", "mcp__mj-agents__spawn_worker", "mcp__mj-review__request_review", "mcp__mj-util__gh_subscribe"} {
+	for _, pattern := range []string{"mcp__mj-memory__search_history", "mcp__mj-memory__read_session", "mcp__mj-memory__list_sessions", "mcp__mj-memory__list_actions", "mcp__mj-memory__summarize_actions", "mcp__mj-agents__spawn_worker", "mcp__mj-review__request_review", "mcp__mj-util__gh_subscribe"} {
 		if managed[pattern] {
 			t.Errorf("stale grant %s", pattern)
 		}

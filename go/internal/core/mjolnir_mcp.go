@@ -146,7 +146,7 @@ func mjolnirMCPTools(server string) []string {
 	case ReviewMCPServer:
 		tools = ReviewMCPTools
 	case MemoryMcpServer:
-		tools = []string{"search_history", "read_session", "query_actions"}
+		tools = []string{"list_sessions", "search_history", "read_session", "list_actions", "summarize_actions"}
 	case UtilMCPServer:
 		tools = []string{
 			"web_fetch", "monitor", "monitor_stop", "monitor_list", "cron_create", "cron_list", "cron_delete",
@@ -160,11 +160,11 @@ func mjolnirMCPTools(server string) []string {
 // Codex archive writer, including the retired memory tools.
 func IsLegacyPrivateTool(name string) bool {
 	switch name {
-	case "get_session_brief", "search_sessions", "search_session":
+	case "read_session", "search_history", "query_actions", "get_session_brief", "search_sessions", "search_session":
 		return true
 	}
 	for _, server := range ReservedMcpServerNames {
-		if slices.Contains(mjolnirMCPTools(server), name) {
+		if server != MemoryMcpServer && slices.Contains(mjolnirMCPTools(server), name) {
 			return true
 		}
 	}
@@ -203,6 +203,10 @@ func parseDSHMjolnirTitle(title string) (MjolnirMCPTool, string, bool) {
 	}
 	words := strings.Fields(after)
 	tools := mjolnirMCPTools(server)
+	// Retired tools remain private in recorded DSH titles.
+	if server == MemoryMcpServer {
+		tools = append(tools, "query_actions", "get_session_brief", "search_sessions", "search_session")
+	}
 	tried := min(len(words), mjolnirMCPMaxToolWords(tools))
 	for count := tried; count >= 1; count-- {
 		tool := strings.Join(words[:count], "_")

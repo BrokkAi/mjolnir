@@ -1,36 +1,44 @@
-List or summarize tool calls across retained sessions
+List tool calls across retained sessions
 
 Usage: mj history actions [OPTIONS]
 
 Options:
   -i, --instance <NAME>
           Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence [env: MJ_INSTANCE=]
-      --session <SESSION>
-          Restrict to this session; repeat for several sessions
-      --no-splash
-          Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
       --project <PROJECT>
           Filter by project path or name
+      --no-splash
+          Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
+      --session <SESSION>
+          Restrict to this session; repeat for several sessions
+      --since <SINCE>
+          Earliest action start (use session overlap if unknown)
+      --until <UNTIL>
+          Latest action start (use session overlap if unknown)
       --tool <TOOL>
-          Filter by tool name or kind
-      --command <COMMAND>
-          Filter by literal text in the command preview
-      --search <SEARCH>
-          Filter by literal text in the tool, preview, or error
+          Filter by tool name
+      --text <TEXT>
+          Find text in tool names, commands, errors or retained parameters
       --failed
           Show only actions reported as errors
       --exit-code <EXIT_CODE>
           Show only actions with this signed exit code
       --min-duration-ms <MIN_DURATION_MS>
           Show only actions lasting at least this many milliseconds
-      --since <SINCE>
-          Include actions started at or after this time
-      --until <UNTIL>
-          Include actions started at or before this time
-      --summary
-          Print only aggregate counts and by-tool totals
       --limit <LIMIT>
-          Most actions to return (1–100)
+          Maximum results (1–100)
+      --action <ACTION>
+          Restrict to this action ID, repeat for several calls
+      --sort <SORT>
+          Action ordering [possible values: newest, oldest, slowest]
+      --input
+          Include the redacted tool input when retained
+      --output
+          Include the redacted tool output when retained
+      --offset <OFFSET>
+          Character offset for one action and one detail field
+      --max-chars <MAX_CHARS>
+          Total character budget for action details
       --cursor <CURSOR>
           Resume from a previous next_cursor
       --json
