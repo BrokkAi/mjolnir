@@ -2021,8 +2021,12 @@
       },
       {
         "id": "child-disconnected",
-        "state": "disconnected",
+        "state": "running",
         "connected": false,
+        "error": {
+          "kind": "unreachable",
+          "detail": "relay offline"
+        },
         "harness_kind": "codex",
         "operational": null
       },
@@ -2117,8 +2121,12 @@
       },
       {
         "id": "child-disconnected",
-        "state": "disconnected",
+        "state": "running",
         "connected": false,
+        "error": {
+          "kind": "unreachable",
+          "detail": "relay offline"
+        },
         "harness_kind": "codex",
         "operational": null
       },
@@ -2195,15 +2203,23 @@
       },
       {
         "id": "child-first",
-        "state": "disconnected",
+        "state": "running",
         "connected": false,
+        "error": {
+          "kind": "unreachable",
+          "detail": "relay offline"
+        },
         "harness_kind": "codex",
         "operational": null
       },
       {
         "id": "child-second",
-        "state": "disconnected",
+        "state": "running",
         "connected": false,
+        "error": {
+          "kind": "unreachable",
+          "detail": "relay offline"
+        },
         "harness_kind": "codex",
         "operational": null
       }
@@ -2678,6 +2694,10 @@
         "id": "parent",
         "state": "disconnected",
         "connected": false,
+        "error": {
+          "kind": "unreachable",
+          "detail": "relay offline"
+        },
         "harness_kind": "codex",
         "operational": null
       },
@@ -2868,6 +2888,10 @@
         "id": "parent",
         "state": "disconnected",
         "connected": false,
+        "error": {
+          "kind": "unreachable",
+          "detail": "relay offline"
+        },
         "harness_kind": "codex",
         "operational": null
       }
@@ -2898,6 +2922,10 @@
         "id": "parent",
         "state": "disconnected",
         "connected": false,
+        "error": {
+          "kind": "unreachable",
+          "detail": "relay offline"
+        },
         "harness_kind": "codex",
         "operational": null,
         "transcript": {

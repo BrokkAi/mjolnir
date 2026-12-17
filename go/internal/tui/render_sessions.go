@@ -731,7 +731,7 @@ func sessionActivityLine(
 		status = l10n.F("Launch %s", client.FormatClock(saturatingSubUint64(nowEpochSeconds, startedAt)))
 	case diskFull:
 		status = l10n.T("Disk full")
-	case attention == AttentionLevelUnknown && session.State == core.SessionStateRunning:
+	case attention == AttentionLevelUnknown:
 		status = l10n.T("Connecting")
 	case attention == AttentionLevelUnreachable:
 		status = l10n.T("Unreachable")

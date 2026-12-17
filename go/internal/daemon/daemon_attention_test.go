@@ -637,7 +637,11 @@ func TestStartupReachabilityFollowsTheFirstWorkerReport(t *testing.T) {
 
 	next.Sessions.Remove("child")
 	check("before seeding", core.SessionAttentionUnknown)
-	next.Sessions.Insert("child", materializedOnly("child", core.NewSharedSnapshot(wiretypes.RuntimeMaterializedSession{Execution: core.MaterializedExecutionStateIdle{}})))
+	next.Records.GetMut("child").State = core.SessionStateDisconnected
+	check("adopted before handshake", core.SessionAttentionUnknown)
+	next.Records.GetMut("child").State = core.SessionStateRunning
+	stored := wiretypes.RuntimeMaterializedSession{Execution: core.MaterializedExecutionStateIdle{}}
+	next.Sessions.Insert("child", materializedOnly("child", core.NewSharedSnapshot(stored)))
 	check("stored activity only", core.SessionAttentionUnknown)
 	next.Sessions.Insert("child", client.RuntimeSessionViewFromManaged("child", client.ManagedSessionView{}))
 	check("awaiting relay", core.SessionAttentionUnknown)

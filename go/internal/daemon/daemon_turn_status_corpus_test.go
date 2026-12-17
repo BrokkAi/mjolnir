@@ -44,6 +44,7 @@ type corpusSession struct {
 	ID                        string                          `json:"id"`
 	State                     core.SessionState               `json:"state"`
 	Connected                 bool                            `json:"connected"`
+	Error                     *wiretypes.ViewError            `json:"error"`
 	Archived                  bool                            `json:"archived"`
 	Lifecycle                 *wiretypes.RuntimeLifecycleKind `json:"lifecycle"`
 	HarnessKind               core.HarnessKind                `json:"harness_kind"`
@@ -274,7 +275,8 @@ func corpusBuild(t *testing.T, c *corpusCase) (wiretypes.RuntimeProjection, stor
 		})
 		runtime.Sessions.Insert(id, wiretypes.RuntimeSessionView{
 			Materialized:     &snapshot,
-			MaterializedOnly: operational == nil,
+			MaterializedOnly: operational == nil && session.Error == nil,
+			Error:            session.Error,
 			Attention:        core.SessionAttentionUnknown,
 			PolicyConfigKeys: []string{},
 			SessionID:        id,
