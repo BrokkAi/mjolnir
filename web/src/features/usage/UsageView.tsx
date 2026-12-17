@@ -300,15 +300,15 @@ export default function UsageView() {
                 next.has(row.key) ? next.delete(row.key) : next.add(row.key);
                 return next;
               })} className={`${columns} w-full text-left text-sm`}>
-                <span>{expanded.has(row.key) ? '▾' : '▸'} {row.name} <span className="text-muted">{row.hasQuota ? `×${row.accountCount}` : 'API'}</span></span> {/* l10n-ignore: API is written the same in every language */}
-                <Gauge pace={row.pace} payg={!row.hasQuota} />
-                <span>{row.pace === null ? (row.hasQuota ? tc('usage pace', 'unknown') : t('payg')) : `${row.partial ? '~' : ''}${row.pace}%`}</span>
-                <span>{row.tank === null ? (row.hasQuota ? '—' : '∞') : `${Math.round(row.tank)}%`}</span>
+                <span>{expanded.has(row.key) ? '▾' : '▸'} {row.name} <span className="text-muted">{row.accountCount ? `×${row.accountCount}` : row.usageBilled ? 'API' : ''}</span></span> {/* l10n-ignore: API is written the same in every language */}
+                <Gauge pace={row.pace} payg={row.usageBilled} />
+                <span>{row.pace === null ? (row.usageBilled ? t('payg') : tc('usage pace', 'unknown')) : `${row.partial ? '~' : ''}${row.pace}%`}</span>
+                <span>{row.tank === null ? (row.usageBilled ? '∞' : '—') : `${Math.round(row.tank)}%`}</span>
                 <span>{row.estimatedCost}</span><span className={row.dry ? 'text-danger' : undefined}>{row.forecast}</span>
               </button>
               {expanded.has(row.key) && row.roles.map(role => <div key={role.name} className={`${columns} mt-3 text-xs`}>
                 <span className="pl-4">{role.name}</span><Gauge pace={role.pace} thin />
-                <span>{role.pace === null ? (row.hasQuota ? tc('usage pace', 'unknown') : t('payg')) : `${role.pace}%`}</span><span>{tf('%d%% share', role.share)}</span><span>{role.unknownCost && role.cost === 0 ? '?' : `${usd(role.cost / 1e10)}${role.unknownCost ? '+' : ''}`}</span>
+                <span>{role.pace === null ? (row.usageBilled ? t('payg') : tc('usage pace', 'unknown')) : `${role.pace}%`}</span><span>{tf('%d%% share', role.share)}</span><span>{role.unknownCost && role.cost === 0 ? '?' : `${usd(role.cost / 1e10)}${role.unknownCost ? '+' : ''}`}</span>
                 <span>{role.models.map(m => `${m.model ?? t('Unknown')}${m.unreported_turns ? ` (${tn(m.unreported_turns, '%d unreported', '%d unreported', m.unreported_turns)})` : ''}`).join(', ')}</span>
               </div>)}
             </div>)}

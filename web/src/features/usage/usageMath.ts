@@ -60,7 +60,7 @@ export const internalPurposeLabels: Record<string, () => string> = {
 
 export interface ProviderRow {
   key: string;
-  hasQuota: boolean;
+  usageBilled: boolean;
   accountCount: number;
   estimatedCost: string;
   name: string;
@@ -77,19 +77,21 @@ export interface ProviderRow {
 export function providerRows(report: SessionUsageReport, duration: number, now = Date.now() / 1000): ProviderRow[] {
   const ids = new Set([
     ...(report.quota_usage ?? []).map(q => q.profile),
-    ...(report.profile_role_usage ?? []).flatMap(r => r.profile ? [r.profile] : []),
-    ...(report.profile_usage ?? []).flatMap(r => r.profile ? [r.profile] : []),
+    ...(report.profile_role_usage ?? []).map(r => r.profile),
+    ...(report.profile_usage ?? []).map(r => r.profile),
     ...(report.internal_usage ?? []).map(u => u.profile),
   ]);
-  const groups = new Map<string, string[]>();
+  const groups = new Map<string | null, (string | null)[]>();
   const providers = new Map(Object.entries(report.profile_providers ?? {}));
   for (const id of ids) {
-    const name = providers.get(id)?.trim() || '';
+    const name = id === null ? null : providers.get(id)?.trim() || '';
     groups.set(name, [...(groups.get(name) ?? []), id]);
   }
-  return [...groups].map(([key, members]) => {
-    const name = key || t('Unknown');
-    const usage = (report.quota_usage ?? []).filter(q => !q.no_allowance && members.includes(q.profile));
+  return [...groups].map(([provider, members]) => {
+    const key = JSON.stringify(provider);
+    const name = provider === null ? t('Unattributed profile') : provider || t('Unknown');
+    const readings = (report.quota_usage ?? []).filter(q => members.includes(q.profile));
+    const usage = readings.filter(q => !q.no_allowance);
     const quotaMembers = usage.map(q => q.profile);
     const weekly = quotaMembers.flatMap(id => {
       const projection = (report.quota_projections ?? []).find(p => p.profile_id === id
@@ -133,8 +135,8 @@ export function providerRows(report: SessionUsageReport, duration: number, now =
     const tank = balance(weekly).tank;
     const { weight, totalWeight, equal, tank: forecastTank } = balance(selected);
     const forecastPace = rate(live, equal);
-    const hasQuota = quotaMembers.length > 0;
-    let forecast = hasQuota ? t('unavailable') : t('usage-billed');
+    const usageBilled = readings.length === members.length && usage.length === 0;
+    let forecast = usageBilled ? t('usage-billed') : usage.length ? t('unavailable') : t('unmeasured');
     let dryForecast = false;
     if (forecastPace === 0) forecast = tc('usage forecast', 'idle');
     if (forecastPace !== null && forecastPace > 0 && forecastTank !== null) {
@@ -198,7 +200,7 @@ export function providerRows(report: SessionUsageReport, duration: number, now =
             : t('on pace · safe');
       }
     }
-    const profileUsage = (report.profile_usage ?? []).filter(p => p.profile && members.includes(p.profile));
+    const profileUsage = (report.profile_usage ?? []).filter(p => members.includes(p.profile));
     const internalUsage = (report.internal_usage ?? []).filter(u => members.includes(u.profile));
     const unknown = profileUsage.some(p => 'Err' in p.cost_usd_ticks) || internalUsage.some(u => 'Err' in u.cost_usd_ticks);
     const isPartial = profileUsage.some(p => p.coverage.full_turn_reports < p.coverage.recorded_turns || (p.coverage.unfinished_turns ?? 0) > 0);
@@ -206,17 +208,17 @@ export function providerRows(report: SessionUsageReport, duration: number, now =
     const estimatedCost = unknown ? '?' : `${usd((profileUsage.reduce((sum, p) => sum + ticks(p.cost_usd_ticks), 0) + internalCost) / 1e10)}${isPartial ? '+' : ''}`;
     const roleMap = new Map<string, { cost: number; tokens: number; subCost: number; subTokens: number; unknownCost: boolean; models: ModelUsageEstimate[] }>();
     for (const role of report.profile_role_usage ?? []) {
-      if (!role.profile || !members.includes(role.profile)) continue;
+      if (!members.includes(role.profile)) continue;
       const entry = roleMap.get(role.role) ?? { cost: 0, tokens: 0, subCost: 0, subTokens: 0, unknownCost: false, models: [] };
       for (const model of role.models) {
         entry.cost += ticks(model.cost_usd_ticks);
-        if (quotaMembers.includes(role.profile)) entry.subCost += ticks(model.cost_usd_ticks);
+        if (role.profile !== null && quotaMembers.includes(role.profile)) entry.subCost += ticks(model.cost_usd_ticks);
         entry.unknownCost ||= 'Err' in model.cost_usd_ticks || (model.unreported_turns ?? 0) > 0;
       }
       entry.models.push(...role.models);
       const tokens = role.models.reduce((s, m) => s + (m.totals.total_tokens?.tokens ?? 0), 0);
       entry.tokens += tokens;
-      if (quotaMembers.includes(role.profile)) entry.subTokens += tokens;
+      if (role.profile !== null && quotaMembers.includes(role.profile)) entry.subTokens += tokens;
       roleMap.set(role.role, entry);
     }
     for (const usage of internalUsage) {
@@ -246,6 +248,6 @@ export function providerRows(report: SessionUsageReport, duration: number, now =
     if (!subVals.some(v => v > 0) && pace !== null && pace > 0) {
       roles.push({ name: t('External / untracked'), share: vals.some(v => v > 0) ? 0 : 100, pace, cost: 0, unknownCost: false, models: [] });
     }
-    return { key, name, pace, partial, tank, forecast, dry: dryForecast, tight: !dryForecast && forecastPace !== null && forecastPace > 105, roles, hasQuota, accountCount: quotaMembers.length, estimatedCost };
+    return { key, name, pace, partial, tank, forecast, dry: dryForecast, tight: !dryForecast && forecastPace !== null && forecastPace > 105, roles, usageBilled, accountCount: quotaMembers.length, estimatedCost };
   });
 }

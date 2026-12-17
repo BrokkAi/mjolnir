@@ -7358,6 +7358,11 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "Unattributed profile": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
+      ]
+    },
     "Unavailable": {
       "in": [
         "desktop/src/app/DesktopTriageSettings.tsx"
@@ -8016,6 +8021,11 @@
     "unknown time": {
       "in": [
         "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "unmeasured": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
       ]
     },
     "untracked": {

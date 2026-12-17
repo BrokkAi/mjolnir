@@ -39,14 +39,14 @@ describe('provider pace', () => {
   it('shows a removed API profile without counting a subscription', () => {
     const r = report();
     r.quota_usage = [{ profile: 'former', no_allowance: true, consumed_basis_points: null, partial: false, monthly_price_usd: null }];
-    expect(providerRows(r, 3600)).toMatchObject([{ name: 'Unknown', accountCount: 0, hasQuota: false }]);
+    expect(providerRows(r, 3600)).toMatchObject([{ name: 'Unknown', accountCount: 0, usageBilled: true }]);
   });
   it('keeps API billing for selected hours despite a current weekly balance', () => {
     const r = report();
     r.quota_usage = [{ profile: 'a', no_allowance: true, consumed_basis_points: null, partial: false, monthly_price_usd: null }];
     r.quota_projections = [{ profile_id: 'a', window_label: 'Weekly', remaining_percent: 90, resets_at_epoch_seconds: null,
       observed_pct_per_hour: null, sustainable_pct_per_hour: null, pace_ratio: null, projected_exhaustion_epoch_seconds: null }];
-    expect(providerRows(r, 3600)).toMatchObject([{ accountCount: 0, hasQuota: false, tank: null, forecast: 'usage-billed' }]);
+    expect(providerRows(r, 3600)).toMatchObject([{ accountCount: 0, usageBilled: true, tank: null, forecast: 'usage-billed' }]);
   });
   it('weights covered rates by plan price and marks partial coverage', () => { const row = providerRows(report(), 7200)[0]; expect(row.pace).toBe(175); expect(row.partial).toBe(true); });
   it('keeps historical pace but forecasts only against matching weekly balances', () => { const r = report(); r.quota_projections = [{profile_id:'a', window_label:'5h', is_short_window:true, remaining_percent:0, resets_at_epoch_seconds:1, observed_pct_per_hour:null,sustainable_pct_per_hour:null,pace_ratio:null,projected_exhaustion_epoch_seconds:null}, {profile_id:'a',window_label:'Weekly',remaining_percent:100,resets_at_epoch_seconds:3600,observed_pct_per_hour:null,sustainable_pct_per_hour:null,pace_ratio:null,projected_exhaustion_epoch_seconds:null}]; const row = providerRows(r, 6048, 0)[0]; expect(row.tank).toBe(100); expect(row.pace).toBe(175); expect(row.forecast).toBe('slack · ~99% unused'); });

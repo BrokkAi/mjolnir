@@ -43,7 +43,7 @@ it('clears rolled-off selections and anchors before a shift selection', async ()
   await waitFor(() => expect(vi.mocked(getUsageReport).mock.calls.at(-1)?.[0]?.hour_starts_ms).toEqual([advancedHours[2].start_ms]));
 });
 
-it.each([['payg', []], ['unknown', [{ profile: 'a', consumed_basis_points: null, covered_seconds: 6048, monthly_price_usd: 100, partial: false }]]])('renders %s for expanded unmeasured roles', async (label, quota) => {
+it.each([['payg', [{ profile: 'a', no_allowance: true, consumed_basis_points: null, monthly_price_usd: null, partial: false }]], ['unknown', []], ['unknown', [{ profile: 'a', consumed_basis_points: null, covered_seconds: 6048, monthly_price_usd: 100, partial: false }]]])('renders %s for expanded unmeasured roles', async (label, quota) => {
   vi.mocked(getUsageReport).mockResolvedValue({ ...report, quota_usage: quota, profile_role_usage: [{ profile: 'a', role: 'primary', cost_usd_ticks: { Ok: 1 }, models: [{ model: 'm', cost_usd_ticks: { Ok: 1 }, totals: {} }] }] } as never);
   render(<UsageView />); fireEvent.click(await screen.findByRole('button', { name: /▸ OpenAI/ }));
   expect(screen.getAllByText(label)).toHaveLength(2);
@@ -229,4 +229,22 @@ it('groups removed profiles under Unknown and keeps their costs', async () => {
   expect(rows[1]).toHaveTextContent('$2.00');
   fireEvent.click(rows[1]);
   expect(rows[0]).toHaveAttribute('aria-expanded', 'false');
+});
+
+it('keeps unattributed turns separate from removed profiles without assuming API billing', async () => {
+  const cost = { Ok: 10000000000 };
+  vi.mocked(getUsageReport).mockResolvedValue({
+    ...report, quota_usage: [],
+    profile_usage: [null, 'old'].map(profile => ({ profile, coverage: report.sessions[0].coverage, cost_usd_ticks: cost })),
+    profile_role_usage: [{ profile: null, role: 'primary', cost_usd_ticks: cost,
+      models: [{ model: 'Legacy model', cost_usd_ticks: cost, totals: {} }] }],
+  } as never);
+  render(<UsageView />);
+  const row = await screen.findByRole('button', { name: /Unattributed profile/ });
+  expect(row).toHaveTextContent('$1.00');
+  expect(row).toHaveTextContent('unmeasured');
+  expect(row).not.toHaveTextContent(/API|payg|∞/);
+  expect(screen.getByRole('button', { name: /▸ Unknown/ })).toHaveTextContent('$1.00');
+  fireEvent.click(row);
+  expect(screen.getByText(/Legacy model/)).toBeInTheDocument();
 });
