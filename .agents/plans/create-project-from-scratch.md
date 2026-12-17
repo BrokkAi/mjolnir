@@ -15,7 +15,7 @@ To see it, open New session, pick a container target, and choose the `New` tab i
 - [x] (2026-12-17) Terminal: `New` tab and the directory step's checkbox.
 - [x] (2026-12-17) Web viewer: the same two places.
 - [x] (2026-12-17) Translations, documentation, tests and the isolated-instance check.
-- [ ] Review and push.
+- [x] (2026-12-17) Review and push.
 
 ## Surprises & Discoveries
 
