@@ -569,7 +569,7 @@ func TestQuotaRetryRequiresADueDeadlineAndIsCancelledByUserWork(t *testing.T) {
 		retry := continuationQuotaResume(t, relay)
 		switch action {
 		case "cancel":
-			submitRelay(relay, "cancel-quota", core.RelayCommandCancel{})
+			submitRelay(relay, "cancel-quota", relay.OperationalState().TurnControls.Interrupt)
 		case "prompt":
 			submitRelay(relay, "new-user", prompt("Stop; explain first"))
 		}

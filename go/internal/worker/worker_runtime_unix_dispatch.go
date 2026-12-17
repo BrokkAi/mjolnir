@@ -1578,9 +1578,6 @@ func recordEventsInOrder(ctx context.Context, relay *RelayCell, inFlight map[str
 	return false, nil
 }
 
-// observeAndRecord applies one rule for "a managed child's turn ended": a
-// prompt of ours finishing, or the harness ending a turn it started on its
-// own. Such an event is observed before it is recorded.
 // settleAntigravityTurn records the queued ACP output ahead of the Stop's
 // durable turn boundary, then settles the turn the Stop ended.
 func settleAntigravityTurn(ctx context.Context, relay *RelayCell, inFlight map[string]core.RelayCommand, events *runtimeEventReceiver, sessionConfiguration *sessionConfiguration, userShells *UserShellRegistry, monitors *taskMonitors, capture *DispatchCapture, startup *harnessStartup, subagents *SubagentEndpoint) (bool, error) {
@@ -1628,14 +1625,14 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 	if toolCallFinished(event) && monitors.refMonitor != nil {
 		monitors.refMonitor.toolFinished()
 	}
-	_, finishingPrompt := event.(core.RuntimeEventPromptFinished)
-	if !finishingPrompt {
-		finishingPrompt = RelayReadValue(relay, func(guard *DurableRelay) bool {
-			return guard.EventSettlesAutonomousTurn(event)
+	_, observe := event.(core.RuntimeEventPromptFinished)
+	if capture != nil && !observe {
+		observe = RelayReadValue(relay, func(guard *DurableRelay) bool {
+			return guard.needsAutonomousTurnCapture(event)
 		})
 	}
 	var workFacts *core.WorkFacts
-	if capture != nil && finishingPrompt {
+	if capture != nil && observe {
 		// The coordinator cannot service its text timer while capturing facts.
 		if err := flushPendingTextChunkOnWriter(relay); err != nil {
 			return false, err
@@ -2552,14 +2549,6 @@ func dispatchPendingAsync(checkpointWatermark *uint64, events *async.MpscReceive
 			attachmentRoot := root
 			request.SteeringPrompt.AttachmentRoot = &attachmentRoot
 			command = request
-		case CommandRequestCancel:
-			if request.SteeringPrompt != nil {
-				steering := *request.SteeringPrompt
-				attachmentRoot := root
-				steering.AttachmentRoot = &attachmentRoot
-				request.SteeringPrompt = &steering
-			}
-			command = request
 		default:
 		}
 		if len(permits) == 0 {
@@ -2801,13 +2790,6 @@ func acpCommand(claimed *core.ClaimedRelayCommand) CommandRequest {
 		return CommandRequestCancelTurnFor{RequestID: requestID, ActivePromptID: command.ActivePromptID}
 	case core.RelayCommandCancelTurn:
 		return CommandRequestCancel{RequestID: requestID}
-	case core.RelayCommandCancel:
-		var steering *core.ClaimedSteeringPrompt
-		if claimed.SteeringPrompt != nil {
-			copied := *claimed.SteeringPrompt
-			steering = &copied
-		}
-		return CommandRequestCancel{RequestID: requestID, SteeringPrompt: steering}
 	case core.RelayCommandClose:
 		return CommandRequestClose{RequestID: requestID}
 	// BeginCheckpoint, the user shell commands, queue edits, checkpoint and
@@ -2816,6 +2798,7 @@ func acpCommand(claimed *core.ClaimedRelayCommand) CommandRequest {
 	// recovery, steering resolution and mailbox delivery stay in the relay.
 	case core.RelayCommandAdvanceRecoveryFloor,
 		core.RelayCommandBeginCheckpoint,
+		core.RelayCommandCancel,
 		core.RelayCommandCancelUserShell,
 		core.RelayCommandClearNotifications,
 		core.RelayCommandClearQueuedPrompts,

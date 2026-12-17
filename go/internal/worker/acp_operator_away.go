@@ -649,6 +649,18 @@ func (p PendingElicitations) beginReview() *PendingReviewTicket {
 	}
 }
 
+// A native turn can change while the guardian writes a verdict. Leave
+// approvals untouched until the caller can recheck that turn.
+func (p PendingElicitations) tryWithdraw() <-chan struct{} {
+	state := p.bridge.owner.lockState()
+	defer p.bridge.owner.mu.Unlock()
+	if writing := state.settling[p.bridge.id]; writing != nil {
+		return writing.done
+	}
+	state.withdrawnTurns[p.bridge.id] = struct{}{}
+	return nil
+}
+
 // beginWithdrawal marks the turn withdrawn before the agent is told of the
 // cancel, so a guardian review that settles in between answers `cancelled`,
 // and no request arriving later in the turn is reviewed or shown.

@@ -174,14 +174,9 @@ for promotion after a later resume has configured its bridge.
 - Automatic steering remains limited to `active_prompt` turns. A steer cannot
   reach the model while a harness-initiated turn is blocked in a long tool
   call, so Esc cancels that cycle and the relay sends its queued prompt once
-  the cycle settles. With no `active_prompt`, Esc uses non-targeted
-  `CancelTurn`; targeted `CancelTurnFor` is only valid for a live prompt.
-- Stop works during a Claude harness turn. The chat's Esc, the phone's
-  interrupt, `CancelTurn`, and the older `Cancel` all reach the adapter as
-  `session/cancel`, which interrupts the running cycle; that cycle's result
-  then settles the turn, or clearing rule 5 does when no result comes. A
-  Codex turn of this kind is a native goal and keeps its own controls, so the
-  relay still refuses `Cancel` for it.
+  the cycle settles. Esc uses the worker's published interrupt target.
+- Stop sends `session/cancel` for the running turn. Claude's result or clearing
+  rule 5 settles the turn. Codex reports native turn completion separately.
 
 ## Background work the agent leaves running
 

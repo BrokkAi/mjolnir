@@ -1265,6 +1265,52 @@ func (s *servedSession) tryRetireBridge(purpose core.MovePurpose) bool {
 	return err == nil && retired
 }
 
+// A native turn can change while an approved permission reply is being
+// written. Wait off the relay writer, then retry the entire decision before
+// stopping terminals or withdrawing permissions.
+func (s *servedSession) beginUnpromptedCancel(request CommandRequestCancelUnpromptedTurn) bool {
+	if s.spec.TerminalOwner == nil {
+		return false
+	}
+	owner := s.spec.TerminalOwner.Value()
+	if owner == nil {
+		return false
+	}
+	for {
+		var writing <-chan struct{}
+		started, err := RelayTryWriteValue(owner, func(relay *DurableRelay) bool {
+			if !relay.OwnsUnpromptedInterrupt(request.Target) {
+				return false
+			}
+			if s.spec.Harness == core.HarnessKindCodex {
+				// The bridge applies execution updates before forwarding them
+				// to the relay. Hold both owners through the stop decision.
+				live, unlock := s.spec.GoalRecovery.Lock()
+				defer unlock()
+				if _, resume := request.Target.(core.TurnInterruptTargetGoalResume); resume {
+					// Once a turn starts, only its own interrupt can stop it.
+					if live.State.Running() {
+						return false
+					}
+				} else if !sameRunningCodexTurn(&relay.snapshot.Goal, &live.State) {
+					return false
+				}
+			}
+			writing = s.pending.tryWithdraw()
+			if writing != nil {
+				return false
+			}
+			relay.acpStopID = request.RequestID
+			s.terminals.KillLive()
+			return true
+		})
+		if err != nil || writing == nil {
+			return started
+		}
+		<-writing
+	}
+}
+
 // command handles one command while no prompt runs. done says the session
 // ends with restart.
 func (s *servedSession) command(request CommandRequest) (restart SessionRestart, done bool, err error) {
@@ -1349,26 +1395,10 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 	case CommandRequestSetSessionMode:
 		return nil, false, s.setSessionMode(request)
 	case CommandRequestCancelTurnFor:
-		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
+		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, core.InterruptTurnChanged)
 	case CommandRequestCancelUnpromptedTurn:
-		owned := false
-		if s.spec.TerminalOwner != nil {
-			if owner := s.spec.TerminalOwner.Value(); owner != nil {
-				// Check the relay's turn identity and stop the turn's terminals
-				// in one writer op, so the turn cannot change between the two.
-				// The cancel notification is sent after the op: acp-go's Notify
-				// waits for the harness's stdin, and the writer must not.
-				target := request.Target
-				owner.Read(func(relay *DurableRelay) {
-					if relay.OwnsUnpromptedInterrupt(target) {
-						owned = true
-						beginPromptCancel(s.terminals, s.pending)
-					}
-				})
-			}
-		}
-		if !owned {
-			return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
+		if !s.beginUnpromptedCancel(request) {
+			return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, core.InterruptTurnChanged)
 		}
 		outcome := finishPromptCancel(ctx, connection, s.sessionID, s.pending)
 		s.pending.endWithdrawal()
@@ -1685,6 +1715,21 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 		implementations.close()
 		approvedPlan = nil
 		stopTimer(&implementationDeadline)
+	}
+	cancelRunningPrompt := func(id string) error {
+		clearImplementation()
+		if err := s.returnPreparingSteer(&pendingSteer, &steeringDeadline); err != nil {
+			return err
+		}
+		sendErr, err := applyCancel(ctx, connection, s.sessionID, id, s.events, s.terminals, s.pending)
+		if err != nil {
+			return err
+		}
+		cancelSendOutcome = cancelSendOutcomeOf(sendErr)
+		if cancelDeadline == nil {
+			cancelDeadline = time.NewTimer(cancelAckTimeout)
+		}
+		return nil
 	}
 	for {
 		var goalEvents <-chan core.RuntimeEvent
@@ -2112,24 +2157,17 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			case CommandRequestCancelTurnFor:
 				if command.ActivePromptID != requestID || !promptRunning || cancelDeadline != nil {
 					if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID,
-						"The requested turn is no longer available for cancellation"); err != nil {
+						core.InterruptTurnChanged); err != nil {
 						return nil, true, err
 					}
 					continue
 				}
-				clearImplementation()
-				if err := s.returnPreparingSteer(&pendingSteer, &steeringDeadline); err != nil {
+				if err := cancelRunningPrompt(command.RequestID); err != nil {
 					return nil, true, err
 				}
-				sendErr, err := applyCancel(ctx, connection, s.sessionID, command.RequestID, s.events, s.terminals, s.pending)
-				if err != nil {
-					return nil, true, err
-				}
-				cancelSendOutcome = cancelSendOutcomeOf(sendErr)
-				cancelDeadline = time.NewTimer(cancelAckTimeout)
 			case CommandRequestCancelUnpromptedTurn:
 				if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID,
-					"The requested turn is no longer running"); err != nil {
+					core.InterruptTurnChanged); err != nil {
 					return nil, true, err
 				}
 			case CommandRequestSteer:
@@ -2149,14 +2187,8 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				stopTimer(&steeringDeadline)
 				steeringDeadline = time.NewTimer(30 * time.Second)
 			case CommandRequestCancel:
-				if command.SteeringPrompt != nil && (pendingSteer != nil || completedSteerResponse != nil || unsettledPromotedSteer != nil) {
-					if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID, "Steering is already pending"); err != nil {
-						return nil, true, err
-					}
-					continue
-				}
-				clearImplementation()
 				if !promptRunning {
+					clearImplementation()
 					if _, err := applyCancel(ctx, connection, s.sessionID, command.RequestID, s.events, s.terminals, s.pending); err != nil {
 						return nil, true, err
 					}
@@ -2164,30 +2196,8 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					s.pending.endWithdrawal()
 					return nil, false, s.emit(core.RuntimeEventPromptFinished{RequestID: requestID, StopReason: "Cancelled"})
 				}
-				if command.SteeringPrompt != nil {
-					if !s.steeringSupported || cancelDeadline != nil {
-						if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID,
-							"Steering is not available. The prompt remains queued; cancel the turn explicitly to apply it next."); err != nil {
-							return nil, true, err
-						}
-					} else {
-						steer := startSteer(ctx, connection, s.sessionID, command.RequestID, *command.SteeringPrompt, s.usePromptSteering)
-						pendingSteer = &steer
-						stopTimer(&steeringDeadline)
-						steeringDeadline = time.NewTimer(30 * time.Second)
-					}
-				} else {
-					if err := s.returnPreparingSteer(&pendingSteer, &steeringDeadline); err != nil {
-						return nil, true, err
-					}
-					sendErr, err := applyCancel(ctx, connection, s.sessionID, command.RequestID, s.events, s.terminals, s.pending)
-					if err != nil {
-						return nil, true, err
-					}
-					cancelSendOutcome = cancelSendOutcomeOf(sendErr)
-					if cancelDeadline == nil {
-						cancelDeadline = time.NewTimer(cancelAckTimeout)
-					}
+				if err := cancelRunningPrompt(command.RequestID); err != nil {
+					return nil, true, err
 				}
 			case CommandRequestClose:
 				if err := connection.Notify(context.WithoutCancel(ctx), "session/cancel",

@@ -2822,7 +2822,7 @@ func TestConfigDuringAPromptWaitsButCancelDispatchesImmediately(t *testing.T) {
 	assertPrompt(t, nextCommand(t, commands.rx), "active-prompt", "running")
 
 	runtimeRelaySubmitLocked(t, relay, "config-while-running", core.RelayCommandSetConfig{Key: "model", Value: "later"})
-	runtimeRelaySubmitLocked(t, relay, "cancel-while-running", core.RelayCommandCancel{})
+	runtimeRelaySubmitLocked(t, relay, "cancel-while-running", core.RelayCommandCancelTurn{})
 	runtimeRelayMust(t, wakes.trySend())
 	if id, ok := runtimeRelayCancelID(runtimeRelayCommandWithin(t, commands, time.Second)); !ok || id != "cancel-while-running" {
 		t.Fatalf("expected the cancel, got %q", id)
@@ -2869,7 +2869,7 @@ func TestCancelTurnInterruptsARunningPromptWithoutSteeringOrCuttingACheckpoint(t
 	runtimeRelayMust(t, wakes.trySend())
 
 	cancel, ok := nextCommand(t, commands.rx).(CommandRequestCancel)
-	if !ok || cancel.RequestID != "cancel-turn" || cancel.SteeringPrompt != nil {
+	if !ok || cancel.RequestID != "cancel-turn" {
 		t.Fatalf("expected a plain cancel, got %#v", cancel)
 	}
 	runtimeRelayEmit(t, events, core.RuntimeEventCancelApplied{RequestID: "cancel-turn"})
@@ -3222,7 +3222,7 @@ func TestDispatchBatchDoesNotOutgrowTheBoundedAcpCommandChannel(t *testing.T) {
 	// A prompt and the cancel that targets it are both claimable at once,
 	// so only the bounded channel limits the durable batch.
 	runtimeRelayTestsSubmit(t, durable, "prompt-first", runtimeRelayTestsPrompt("running"))
-	runtimeRelayTestsSubmit(t, durable, "cancel-second", core.RelayCommandCancel{})
+	runtimeRelayTestsSubmit(t, durable, "cancel-second", core.RelayCommandCancelTurn{})
 	relay := newTestRelayCell(t, durable)
 	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
@@ -3271,7 +3271,7 @@ func TestOutOfBandSendsCannotStealReservedDispatchCapacity(t *testing.T) {
 		return RelayWriteValue(relay, func(held *DurableRelay) struct{} {
 
 			runtimeRelayTestsSubmit(t, held, "prompt-batched", runtimeRelayTestsPrompt("second turn"))
-			runtimeRelayTestsSubmit(t, held, "cancel-batched", core.RelayCommandCancel{})
+			runtimeRelayTestsSubmit(t, held, "cancel-batched", core.RelayCommandCancelTurn{})
 			close(claiming)
 			// Closing release on a failed assertion also releases the lock.
 			<-release
@@ -3318,7 +3318,7 @@ func TestCoordinatorDrainsEventsWhileTheAcpCommandChannelIsFull(t *testing.T) {
 	temp := t.TempDir()
 	durable := runtimeRelayOpen(t, temp, "1.0.0")
 	runtimeRelayTestsSubmit(t, durable, "prompt-batched", runtimeRelayTestsPrompt("queued turn"))
-	runtimeRelayTestsSubmit(t, durable, "cancel-batched", core.RelayCommandCancel{})
+	runtimeRelayTestsSubmit(t, durable, "cancel-batched", core.RelayCommandCancelTurn{})
 	relay := newTestRelayCell(t, durable)
 	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
@@ -3632,7 +3632,7 @@ func TestConfigCancelAndCloseCommandsHaveDurableTerminalOutcomes(t *testing.T) {
 		runtimeRelaySubmitLocked(t, relay, "prompt-1", runtimeRelayTestsPrompt("running"))
 		runtimeRelayMust(t, wakes.trySend())
 		assertPrompt(t, nextCommand(t, commands.rx), "prompt-1", "running")
-		runtimeRelaySubmitLocked(t, relay, "cancel-1", core.RelayCommandCancel{})
+		runtimeRelaySubmitLocked(t, relay, "cancel-1", core.RelayCommandCancelTurn{})
 		runtimeRelayMust(t, wakes.trySend())
 		if id, ok := runtimeRelayCancelID(nextCommand(t, commands.rx)); !ok || id != "cancel-1" {
 			t.Fatalf("expected the cancel, got %q", id)
@@ -8981,6 +8981,35 @@ func runtimeRelayWaitForOutcome(relay *RelayCell) {
 	})
 }
 
+func TestCodexInterruptMovesToSuccessorWithoutWaitingForCapture(t *testing.T) {
+	durable := runtimeRelayOpen(t, t.TempDir(), "1.0.0")
+	durable.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
+	relay := newTestRelayCell(t, durable)
+	work := t.TempDir()
+	observer := captureObserver(relay, work, gatedGit(t, work, true))
+	runtimeRelayWriteFile(t, filepath.Join(work, "release"), nil)
+	capture := DispatchCapture{observer: &observer, wakes: newDispatchWakeChannel(), wakePending: new(bool)}
+	_, events := newRuntimeEventChannel(4)
+	configuration := sessionConfigurationReady
+	update := func(status, id string) core.RelayCommand {
+		t.Helper()
+		event := core.RuntimeEventSessionUpdate{Update: json.RawMessage(fmt.Sprintf(
+			`{"sessionUpdate":"session_info_update","_meta":{"execution":{"version":1,"status":%q,"turnId":%q}}}`, status, id))}
+		_, err := observeAndRecord(t.Context(), relay, map[string]core.RelayCommand{}, event, events,
+			&[]core.RuntimeEvent{}, &configuration, nil, &taskMonitors{}, &capture, nil, nil)
+		runtimeRelayMust(t, err)
+		return runtimeRelayOperationalState(relay).TurnControls.Interrupt
+	}
+	first := update("running", "first")
+	second := update("running", "second")
+	if first == nil || second == nil || first == second || runtimeRelayExists(filepath.Join(work, "status.started")) {
+		t.Fatalf("expected immediate handoff without a worktree scan, got %v then %v", first, second)
+	}
+	if update("idle", "second") != nil || !runtimeRelayExists(filepath.Join(work, "status.started")) {
+		t.Fatal("the final idle update must capture work and clear the interrupt")
+	}
+}
+
 // A sub-agent's prompt outcome is published with the facts its worker
 // observed, and the next prompt, which this task dispatches only after the
 // outcome is recorded, waits for the observation.
@@ -9110,7 +9139,7 @@ func TestACancellationAcceptedDuringACaptureEndsIt(t *testing.T) {
 		t.Fatal("published early")
 	}
 
-	runtimeRelaySubmitLocked(t, relay, "cancel-1", core.RelayCommandCancel{})
+	runtimeRelaySubmitLocked(t, relay, "cancel-1", core.RelayCommandCancelTurn{})
 	runtimeRelayMust(t, wakes.trySend())
 	runtimeRelayWaitForOutcome(relay)
 	facts, _ := promptOutcomeFacts(relay)
@@ -9143,7 +9172,7 @@ func TestACancellationAcceptedBeforeACaptureStartsEndsIt(t *testing.T) {
 	assertPrompt(t, nextCommand(t, commands.rx), "prompt-only", "only")
 	// Accepted with no wake sent, then the turn finishes: the cancellation is
 	// still undelivered when the capture starts.
-	runtimeRelaySubmitLocked(t, relay, "cancel-1", core.RelayCommandCancel{})
+	runtimeRelaySubmitLocked(t, relay, "cancel-1", core.RelayCommandCancelTurn{})
 	runtimeRelayEmit(t, events, core.RuntimeEventPromptFinished{
 		Diagnostic: nil,
 		RequestID:  "prompt-only",
@@ -10516,18 +10545,14 @@ func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing
 	runtimeRelayTestsSubmit(t, relay, "legacy-steer-receiver", runtimeRelayTestsPrompt("legacy original"))
 	claim(relay)
 	runtimeRelayTestsSubmit(t, relay, "legacy-steer-queued", runtimeRelayTestsPrompt("late correction"))
-	runtimeRelayTestsSubmit(t, relay, "legacy-cancel", core.RelayCommandCancel{})
-	cancel := runtimeRelayClaimOne(t, relay)
-	if _, ok := cancel.Command.(core.RelayCommandCancel); !ok {
-		t.Fatalf("claimed %#v", cancel.Command)
-	}
-	if cancel.SteeringPrompt == nil || cancel.SteeringPrompt.QueuedCommandID != "legacy-steer-queued" {
-		t.Fatalf("steering prompt %#v", cancel.SteeringPrompt)
-	}
+	journalTestAppend(t, relay, "legacy-cancel", core.RelayObservationCommandQueued{
+		CommandID: "legacy-cancel", Command: core.RelayCommandCancel{}, CreatedAtMs: 1,
+	})
 	// Hard-won: 9d5826acf: a late legacy steer acknowledgement lost its receiver.
 	runtimeRelayFinishPrompt(t, relay, "legacy-steer-receiver", core.QuotaStopReason)
-	_, err = relay.RecordCommandCompleted("legacy-cancel", core.RelayCommandOutcomeSteered{QueuedCommandID: "legacy-steer-queued"})
-	runtimeRelayMust(t, err)
+	journalTestAppend(t, relay, "legacy-cancel", core.RelayObservationCommandCompleted{
+		CommandID: "legacy-cancel", Outcome: core.RelayCommandOutcomeSteered{QueuedCommandID: "legacy-steer-queued"},
+	})
 	runtimeRelayTestsSubmit(t, relay, "after-late-cancel-steer", runtimeRelayTestsPrompt("continue"))
 	text = runtimeRelayPromptJSON(t, runtimeRelayDispatchedPrompt(t, runtimeRelayClaimOne(t, relay)))
 	if strings.Count(text, "legacy original") != 1 || strings.Count(text, "late correction") != 1 {

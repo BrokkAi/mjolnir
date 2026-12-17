@@ -18062,6 +18062,11 @@
         "internal/chat/chat_config_picker.go"
       ]
     },
+    "The turn changed before it could be stopped. To stop the current turn, try again.": {
+      "in": [
+        "internal/transcript/projection_observation.go"
+      ]
+    },
     "The unsent text is in the session composer; open the session to retry.": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
