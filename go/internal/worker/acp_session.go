@@ -1359,9 +1359,10 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 				// The cancel notification is sent after the op: acp-go's Notify
 				// waits for the harness's stdin, and the writer must not.
 				target := request.Target
-				owner.Read(func(relay *DurableRelay) {
+				owner.Write(func(relay *DurableRelay) {
 					if relay.OwnsUnpromptedInterrupt(target) {
 						owned = true
+						relay.acpStopID = request.RequestID
 						beginPromptCancel(s.terminals, s.pending)
 					}
 				})

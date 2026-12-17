@@ -7308,6 +7308,7 @@ func TestCodexInterruptCannotFollowANewTurnBeforeTheOldIdleUpdate(t *testing.T) 
 		t.Fatal("the old interrupt still targets the successor")
 	}
 	rtMust(relay.RecordCommandRejected("interrupt", core.OutcomeReasonAdmissionRejected, core.PublicRefusalTurnChanged))
+	rtEqual(t, rtProjectSession(relay).LastTurnOutcome.Outcome, core.TurnOutcomeKindCompleted{StopReason: "end_turn"})
 	rtRefused(t, relay, "stale-interrupt", stop)
 	rtNoClaims(t, relay)
 	update("idle", "second")

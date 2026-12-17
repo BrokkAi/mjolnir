@@ -513,6 +513,9 @@ type DurableRelay struct {
 	// open a turn. The runtime sets this from the configured harness right
 	// after open.
 	harnessTurns HarnessTurnPolicy
+	// The last targeted stop that passed the ACP inbox's ownership check.
+	// Only relevant while that command is in flight on this worker.
+	acpStopID string
 	// backgroundWork is where commands the agent left running are read from.
 	backgroundWork BackgroundWorkPolicy
 	// foregroundTools are tool calls that still report pending or
@@ -2766,6 +2769,31 @@ func (r *DurableRelay) configurationRequestInFlight() bool {
 	return false
 }
 
+// A result can beat CancelApplied. Legacy stops go straight to the harness,
+// but a targeted stop can still be rejected in the ACP inbox after claim.
+func (r *DurableRelay) harnessStopStarted(ordinal uint64) bool {
+	stop := r.snapshot.CancellingHarnessTurn
+	if stop == nil || stop.FirstOrdinal != ordinal {
+		return false
+	}
+	if stop.Applied {
+		return true
+	}
+	for id, dispatch := range r.snapshot.Dispatches {
+		if dispatch.State != core.RelayDispatchStateInFlight {
+			continue
+		}
+		switch command := dispatch.Command.(type) {
+		case core.RelayCommandCancel, core.RelayCommandCancelTurn:
+			return true
+		case core.RelayCommandCancelTurnTarget:
+			return id == r.acpStopID && command.Target == (core.TurnInterruptTargetAutonomous{StartOrdinal: ordinal})
+		default:
+		}
+	}
+	return false
+}
+
 func (r *DurableRelay) settleHarnessTurn(origin *string, stopReason string) error {
 	var settledOrdinal *uint64
 	if turn := r.snapshot.HarnessTurn; turn != nil {
@@ -2776,13 +2804,8 @@ func (r *DurableRelay) settleHarnessTurn(origin *string, stopReason string) erro
 	r.pendingSettleFacts = nil
 	var autonomous *core.SettledHarnessTurn
 	if turn := r.snapshot.AutonomousHarnessTurn(); turn != nil && r.snapshot.ActivePrompt == nil {
-		// claude-agent-acp 0.99.0 / Claude Code 2.1.308 (2026-11-06) forwards
-		// SDK results, including error-shaped interrupted cycles. Its
-		// interrupt has no yield deadline: a result can arrive after
-		// stop_unanswered. The snapshot's recorded stop owns the cancellation
-		// reason.
 		reason := stopReason
-		if stop := r.snapshot.CancellingHarnessTurn; stop != nil && stop.FirstOrdinal == turn.FirstOrdinal {
+		if r.harnessStopStarted(turn.FirstOrdinal) {
 			reason = "cancelled"
 		}
 		autonomous = &core.SettledHarnessTurn{
