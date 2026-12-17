@@ -147,4 +147,29 @@ func TestUsageReportFollowsSelectedProfileHistoryAcrossLoginAndStatusChanges(t *
 			t.Fatalf("enabled=%t: live usage %+v", enabled, report.LiveQuotaUsage)
 		}
 	}
+
+	// Zooming into an hour surrounded by unidentified readings must not
+	// turn an account switch outside the selection into measured usage.
+	hour := core.HourStartMs(now*1000) - 4*core.HourMs
+	for i, offset := range []int64{-900, -300, 300, 3300, 3900, 4500} {
+		left := uint8(95 - 10*i)
+		observation.Windows[0].RemainingPercent = &left
+		observation.RefreshedAtEpochSeconds = uint64(hour/1000 + offset)
+		observation.AccountIdentityHash = nil
+		if i == 0 {
+			observation.AccountIdentityHash = &currentHash
+		} else if i == 5 {
+			observation.AccountIdentityHash = &newHash
+		}
+		if err := store.SaveQuotaReport(request.CacheIdentity(), &observation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err = backend.UsageReport(t.Context(), core.SessionUsageQuery{Profile: &id, HourStartMs: &hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.QuotaUsage) != 1 || report.QuotaUsage[0].ConsumedBasisPoints != nil || report.LiveQuotaUsage[id].ConsumedBasisPoints != nil {
+		t.Fatalf("expected unmeasured hour across login switch, got %+v", report.QuotaUsage)
+	}
 }

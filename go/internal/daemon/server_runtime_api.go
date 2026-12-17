@@ -4975,7 +4975,7 @@ func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQue
 			usage.KeepUnmeasured = (configured || active[id]) && (latest == nil || !latest.IsUsagePriced() && !latest.IsNotReported())
 			profiles = append(profiles, usage)
 		}
-		report.QuotaUsage, report.LiveQuotaUsage = accounts.WeeklyQuotaUsage(profiles, query.SelectedIntervals(report.UntilMs))
+		report.QuotaUsage, report.LiveQuotaUsage = accounts.WeeklyQuotaUsage(profiles, query.SelectedIntervals(report.UntilMs), report.Hours)
 		return report, nil
 	})
 }

@@ -663,7 +663,7 @@ func TestWeeklyConsumptionClipsSpansAndNeverTurnsUnmeasurableIntoZero(t *testing
 	crossingBoundary := []wiretypes.ProfileQuota{week(0, 10, steady), week(7200, 30, steady)}
 	expectSpans(crossingBoundary, [][2]int64{{T, T + 3600}, {T + 3600, T + 7200}}, measured{2000, false})
 	expectSpans(crossingBoundary, [][2]int64{{T, T + 3600}, {T + 7200, T + 10_800}}, measured{1000, true})
-	empty, _ := WeeklyQuotaUsage([]QuotaUsageProfile{{ProfileID: "p1", KeepUnmeasured: true}}, nil)
+	empty, _ := WeeklyQuotaUsage([]QuotaUsageProfile{{ProfileID: "p1", KeepUnmeasured: true}}, nil, nil)
 	if empty[0].ConsumedBasisPoints == nil || *empty[0].ConsumedBasisPoints != 0 {
 		t.Fatalf("an empty selection consumed %v", empty[0].ConsumedBasisPoints)
 	}
@@ -2028,29 +2028,29 @@ func TestWeeklyUsageWeightsEachLoginWithinSelectedHours(t *testing.T) {
 
 // A successful weekly reading can outlive a failed account lookup.
 // A plan downgrade can also raise usage without any actual consumption.
-func TestWeeklyUsageKeepsAccountGapsAndExcludesPlanJumps(t *testing.T) {
+func TestWeeklyUsageExcludesUnidentifiedIntervalsAndPlanJumps(t *testing.T) {
 	account := wiretypes.HashAccountIdentity(core.HarnessKindClaude, "same")
 	var history []wiretypes.ProfileQuota
-	for i, left := range []uint8{90, 85, 80, 40, 39} {
+	for i, left := range []uint8{90, 88, 85, 80, 40, 39} {
 		q := telemetrySampleReport("p", uint64(1000+i*300), nil, &telemetryRemaining{remaining: left, reset: schedulerI64(9000)})
-		if i != 1 {
+		if i != 1 && i != 2 {
 			q.AccountIdentityHash = &account
 		}
-		if i >= 3 {
+		if i >= 4 {
 			q.MonthlyPriceUsd = schedulerU32(20)
 		}
 		history = append(history, q)
 	}
-	profile := QuotaUsageProfile{ProfileID: "p", CacheIdentities: []string{"home"}, Current: &QuotaReportPublication{CacheIdentity: "home", Report: &history[4]}}
-	rows, live := weeklyQuotaUsageWithLoader([]QuotaUsageProfile{profile}, [][2]int64{{1000000, 2199999}}, func(string, string, uint64, uint64) ([]wiretypes.ProfileQuota, error) {
+	profile := QuotaUsageProfile{ProfileID: "p", CacheIdentities: []string{"home"}, Current: &QuotaReportPublication{CacheIdentity: "home", Report: &history[5]}}
+	rows, live := weeklyQuotaUsageWithLoader([]QuotaUsageProfile{profile}, [][2]int64{{1000000, 2499999}}, func(string, string, uint64, uint64) ([]wiretypes.ProfileQuota, error) {
 		return history, nil
 	})
 	if len(rows) != 1 {
 		t.Fatalf("want one profile, got %+v", rows)
 	}
 	for _, row := range []core.ProfileQuotaUsage{rows[0], live["p"]} {
-		if row.ConsumedBasisPoints == nil || *row.ConsumedBasisPoints != 1100 || row.CoveredSeconds == nil || *row.CoveredSeconds != 900 || !row.Partial {
-			t.Fatalf("want 11%% measured across 900 seconds, got %+v", row)
+		if row.ConsumedBasisPoints == nil || *row.ConsumedBasisPoints != 100 || row.CoveredSeconds == nil || *row.CoveredSeconds != 300 || !row.Partial {
+			t.Fatalf("want 1%% measured across 300 seconds, got %+v", row)
 		}
 	}
 }

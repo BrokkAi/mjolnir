@@ -785,8 +785,14 @@ type QuotaUsageProfile struct {
 // WeeklyQuotaUsage measures the selected hours once. The first result is
 // historical usage by profile, the second is restricted to the current
 // login for use with its live balance.
-func WeeklyQuotaUsage(profiles []QuotaUsageProfile, intervals [][2]int64) ([]core.ProfileQuotaUsage, map[string]core.ProfileQuotaUsage) {
+func WeeklyQuotaUsage(profiles []QuotaUsageProfile, intervals [][2]int64, hours []core.HourlyUsage) ([]core.ProfileQuotaUsage, map[string]core.ProfileQuotaUsage) {
 	return weeklyQuotaUsageWithLoader(profiles, intervals, func(identity, profile string, start, end uint64) ([]wiretypes.ProfileQuota, error) {
+		// Identify sources over the same chart before clipping to selected
+		// hours. Zooming into a gap must not turn it into measured usage.
+		if len(hours) > 0 && hours[0].StartMs >= 0 {
+			start = min(start, uint64(hours[0].StartMs)/1000)
+			end = max(end, uint64(hours[len(hours)-1].StartMs)/1000+uint64(core.HourMs/1000))
+		}
 		return store.LoadQuotaHistoryBracketing(identity, profile, start, end, uint64(wiretypes.WeeklyPeriodSeconds), HasWeeklyReading)
 	})
 }
@@ -1064,29 +1070,21 @@ func measuredIntervals(history []wiretypes.ProfileQuota, spans [][2]int64, readi
 
 func intervalsBetweenReadings(readings []samplePoint, spans [][2]int64) []measuredInterval {
 	slices.SortStableFunc(readings, func(a, b samplePoint) int { return cmp.Compare(a.ts, b.ts) })
-	// A quota reading can succeed while its account lookup fails.
-	// Fill gaps only between matching accounts on the same source.
-	last := -1
-	for i, point := range readings {
-		if last >= 0 && readings[last].identity.source != point.identity.source {
-			last = -1
+	// Use the configured source alone only when it supplies no account
+	// IDs. Otherwise require two matching IDs and never infer a missing one.
+	identified := map[string]bool{}
+	for _, point := range readings {
+		if point.identity.account != "" {
+			identified[point.identity.source] = true
 		}
-		if point.identity.account == "" {
-			continue
-		}
-		if last >= 0 && readings[last].identity == point.identity {
-			for j := last + 1; j < i; j++ {
-				readings[j].identity = point.identity
-			}
-		}
-		last = i
 	}
 	var intervals []measuredInterval
 	for index := 1; index < len(readings); index++ {
 		prev, cur := &readings[index-1], &readings[index]
-		// A login change breaks the interval, even if the earlier login
-		// is used again later.
-		if cur.identity != prev.identity || cur.ts <= prev.ts || cur.ts-prev.ts > wiretypes.WeeklyPeriodSeconds {
+		if cur.identity != prev.identity || (cur.identity.account == "" && identified[cur.identity.source]) {
+			continue
+		}
+		if cur.ts <= prev.ts || cur.ts-prev.ts > wiretypes.WeeklyPeriodSeconds {
 			continue
 		}
 		var from int64
