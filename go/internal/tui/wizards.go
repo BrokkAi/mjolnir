@@ -764,6 +764,24 @@ func (m *MountWizard) availableHistory() []string {
 	return available
 }
 
+// refusedCandidate is why the entry under edit, with its source as the host
+// resolved it, would be refused when the session is created, resumed or
+// moved, or false when the shared mount check accepts it.
+func (m *MountWizard) refusedCandidate() (string, bool) {
+	err := core.ValidateAdditionalMounts([]core.AdditionalMount{{
+		Source:      m.source.String(),
+		Destination: m.destination.String(),
+		Access:      m.access,
+	}})
+	if err == nil {
+		return "", false
+	}
+	if refusal, ok := core.RefusalOf(err); ok {
+		return refusal.MessageIn(l10n.Current()), true
+	}
+	return err.Error(), true
+}
+
 func (m *MountWizard) addValidatedMount() {
 	mount := core.AdditionalMount{
 		Source:      m.source.String(),
