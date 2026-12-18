@@ -863,6 +863,10 @@ func withdrawReviewCheckinCardsWith(tx *Transaction, sessionID string, roots []s
 
 // DiscardSessionDecisionsInTx retires the decision inbox at a real stop or archive.
 func DiscardSessionDecisionsInTx(tx *Transaction, sessionID string, nowMs int64) (withdrawn int, clearedCheckin bool, err error) {
+	return discardSessionDecisionsInTx(tx, sessionID, nowMs, nil)
+}
+
+func discardSessionDecisionsInTx(tx *Transaction, sessionID string, nowMs int64, precomputedAnswerOrdinal *uint64) (withdrawn int, clearedCheckin bool, err error) {
 	rows, err := tx.Query("SELECT decision_id,kind FROM decision_cards WHERE session_id=? AND status='open' ORDER BY decision_id", sessionID)
 	if err != nil {
 		return 0, false, err
@@ -900,12 +904,20 @@ func DiscardSessionDecisionsInTx(tx *Transaction, sessionID string, nowMs int64)
 	}
 	var discardedOrdinal uint64
 	var child bool
-	err = tx.QueryRow(`SELECT max(decisions_discarded_through_ordinal,
+	if precomputedAnswerOrdinal != nil {
+		err = tx.QueryRow(`SELECT max(decisions_discarded_through_ordinal,
+ COALESCE((SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=?1),0),
+ COALESCE((SELECT completed_ordinal FROM session_work_complete WHERE session_id=?1),0),
+ ?2),
+ EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=?1) FROM sessions WHERE session_id=?1`, sessionID, *precomputedAnswerOrdinal).Scan(&discardedOrdinal, &child)
+	} else {
+		err = tx.QueryRow(`SELECT max(decisions_discarded_through_ordinal,
  COALESCE((SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=?1),0),
  COALESCE((SELECT completed_ordinal FROM session_work_complete WHERE session_id=?1),0),
  COALESCE((SELECT max(CAST(json_extract(entry_json,'$.completion.completed_ordinal') AS INTEGER)) FROM activity_feed_entries
  WHERE json_extract(entry_json,'$.session_id')=?1 AND json_extract(entry_json,'$.completion.relevance.answer')=1 AND COALESCE(json_extract(entry_json,'$.answer_dismissed'),0)=0),0)),
  EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=?1) FROM sessions WHERE session_id=?1`, sessionID).Scan(&discardedOrdinal, &child)
+	}
 	if err != nil {
 		return withdrawn, clearedCheckin, err
 	}

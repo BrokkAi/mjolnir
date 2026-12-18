@@ -7573,6 +7573,37 @@ func migratePriorityRedesign(c *Connection) error {
 	if err != nil {
 		return err
 	}
+	// Compute per-session answer watermarks (including already-dismissed historical
+	// answers) in a single pass over activity_feed_entries so upgrade stays O(A + S).
+	answerOrdinals := map[string]uint64{}
+	if len(candidates) > 0 {
+		arows, err := tx.Query(`SELECT json_extract(entry_json,'$.session_id'), max(CAST(json_extract(entry_json,'$.completion.completed_ordinal') AS INTEGER))
+			FROM activity_feed_entries
+			WHERE json_extract(entry_json,'$.completion.relevance.answer')=1
+				AND json_extract(entry_json,'$.session_id') IS NOT NULL
+				AND json_extract(entry_json,'$.completion.completed_ordinal') IS NOT NULL
+			GROUP BY json_extract(entry_json,'$.session_id')`)
+		if err != nil {
+			return err
+		}
+		for arows.Next() {
+			var sid string
+			var ord int64
+			if err = arows.Scan(&sid, &ord); err != nil {
+				arows.Close()
+				return err
+			}
+			if ord > 0 {
+				answerOrdinals[sid] = uint64(ord)
+			}
+		}
+		err = arows.Err()
+		arows.Close()
+		if err != nil {
+			return err
+		}
+	}
+	nowMs := core.EpochMillis()
 	for _, v := range candidates {
 		if !v.archived {
 			moving, e := moveRetainsStoppedSessionWith(tx, v.id, v.pinned)
@@ -7580,21 +7611,14 @@ func migratePriorityRedesign(c *Connection) error {
 				return e
 			}
 			if moving {
-				if err := PreserveOpenWorkCompleteOnTemporaryStopInTx(tx, v.id, core.EpochMillis()); err != nil {
+				if err := PreserveOpenWorkCompleteOnTemporaryStopInTx(tx, v.id, nowMs); err != nil {
 					return err
 				}
 				continue
 			}
 		}
-
-		// The migration also covers already dismissed historical answers.
-		if _, err = tx.Exec(`UPDATE sessions SET decisions_discarded_through_ordinal=max(decisions_discarded_through_ordinal,
-			COALESCE((SELECT max(CAST(json_extract(entry_json,'$.completion.completed_ordinal') AS INTEGER))
-			FROM activity_feed_entries WHERE json_extract(entry_json,'$.session_id')=?1
-			AND json_extract(entry_json,'$.completion.relevance.answer')=1),0)) WHERE session_id=?1`, v.id); err != nil {
-			return err
-		}
-		if _, _, err = DiscardSessionDecisionsInTx(tx, v.id, core.EpochMillis()); err != nil {
+		ord := answerOrdinals[v.id]
+		if _, _, err = discardSessionDecisionsInTx(tx, v.id, nowMs, &ord); err != nil {
 			return err
 		}
 	}
