@@ -15,7 +15,8 @@ This living ExecPlan follows `.agents/PLANS.md`. This is plan 2 of 3. The design
 - [x] (2026-12-18 16:15Z) User approved tracking and a one-time background pass.
 - [x] (2026-12-18 16:18Z) Measured the old writer and added transactional tracking.
 - [x] (2026-12-18 16:24Z) Switched consumers and verified migration, interruption, late changes, competing claims and restart. Compared alternating builds on the same host.
-- [ ] Complete code review, broader tests and publication.
+- [x] (2026-12-18 16:26Z) Initial code review, focused race tests and module lint passed. Updated the separate revision 43 upgrade fixture, then reran the upgrade and handoff tests successfully.
+- [ ] Complete review of the fixture update and the full store suite, then publish.
 
 ## Surprises & Discoveries
 
@@ -44,6 +45,10 @@ Issue #2102 covers several slow operations. This work targets tool output. Five 
     100         64   347.14 → 353.19  345.97 → 9.52  171.96 → 1.83   86.12 → 93.92
 
 The long empty case no longer submits work. Small histories have reader overhead, especially the first pooled connection. Tracking adds save work. The session still waits for its own output processing, which dominates the dense case. These are synthetic timings. They cannot establish how many seconds the incident would have saved.
+
+In a separate ten-iteration timing run on the six-output fixture, the old selection averaged 15.95 ms and preparing summaries 31.81 ms. The new reader averaged 2.44 ms and preparation including compression 38.75 ms. On the writer, claims averaged 0.39 ms, append 0.05 ms, sync 0.002 ms, SQL updates 1.14 ms, commit 0.08 ms and publication 0.007 ms. Compatibility checks averaged 0.29 ms. Temporary storage sync costs can differ substantially from the live host. Instrumentation used Go test overlays kept outside the source tree.
+
+Three recovery runs on 20,809 unrelated rows took 51–55 ms each, with 651 pages and 21 progress writes per run. A page read averaged 71 microseconds and peaked at 1.10 ms. Rechecking after completion took 44–78 microseconds. The separate CLI fixture in `go/cmd/mj/daemon_upgrade_test.go` also needed to drop both triggers and tables before removing columns to reproduce revision 43.
 
 ## Context and Orientation
 
@@ -109,4 +114,4 @@ The incident was logged at 15:00:26 through 15:01:34 UTC on 2026-12-18. Keep ben
 
 Keep public spill signatures, ToolDetailCursor, spilledToolBatch semantics, the file format and the detail reader. Add a store function for the bounded legacy pass used by backfillToolDetails. Keep its continuation local to that task between persisted boundaries. The private prepared batch contains the observed projection generation, continuation, pending numbers, source item metadata, optional summaries and encoded frames. Use existing SQLite and compression dependencies. No new service, package or worker protocol.
 
-Revision of 2026-12-18 by the author. Replaced the repeated search with pending IDs maintained during writes and a one-time incremental background pass at the user's request. The designated reviewer approved the design with three minor revisions, incorporated above. The approved implementation uses the same read-only snapshot helper for daemon and explicit-path callers. The benchmark lives in a separate test file beside the store tests.
+Revision of 2026-12-18 by the author. Replaced the repeated search with pending IDs maintained during writes and a one-time incremental background pass at the user's request. The designated reviewer approved the design with three minor revisions, incorporated above. The approved implementation uses the same read-only snapshot helper for daemon and explicit-path callers. The benchmark lives in a separate test file beside the store tests. Added measured outcomes and the CLI upgrade fixture correction after validation.
