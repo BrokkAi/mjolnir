@@ -6830,11 +6830,13 @@ func TestCanonicalSkillsForSecondaryProfileUsesLayeredSources(t *testing.T) {
 	for _, path := range []string{
 		filepath.Join(shared, "one/file"),
 		filepath.Join(canonical, "skills/two/file"),
-		filepath.Join(secondary, "skills/wrong/file"),
+		filepath.Join(secondary, "skills/two/override"),
+		filepath.Join(secondary, "skills/unique/file"),
 	} {
 		mustWrite(t, path, "content")
 	}
 	target := SkillsSyncTarget(secondary)
+	target.SkillsScope = core.SkillsScopeIsolated
 	target.Harness = core.HarnessKindClaude
 	target.SkillSources = core.SkillSourcesLayered(shared, canonical)
 	collected := CollectCanonicalSkills(&target)
@@ -6846,7 +6848,20 @@ func TestCanonicalSkillsForSecondaryProfileUsesLayeredSources(t *testing.T) {
 	for _, entry := range archive.Entries() {
 		paths = append(paths, entry.Path)
 	}
-	requireEqual(t, []string{"skills/one/file", "skills/two/file"}, paths, "paths")
+	requireEqual(t, []string{"skills/one/file", "skills/two/override", "skills/unique/file"}, paths, "paths")
+	if err := os.RemoveAll(filepath.Join(secondary, "skills/two")); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := CanonicalSessionSkills(&target, core.SkillsArchiveFormatGzip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths = nil
+	for _, entry := range updated.Entries() {
+		paths = append(paths, entry.Path)
+	}
+	requireEqual(t, []string{"skills/one/file", "skills/two/file", "skills/unique/file"}, paths, "after removing override")
+
 }
 
 // Exercises connection ownership at the relay protocol boundary: a snapshot

@@ -403,14 +403,11 @@ func waitForExit(t failer, c *child, master *os.File, output *ptyOutput, reason 
 	}
 }
 
-// dashboardPty is a dashboard running on a PTY: Rust's DashboardPty, whose
-// drop order (the terminal, the child, then the storage) is the order drop
-// works in.
+// dashboardPty owns one terminal and child. Several launches can use the
+// same daemon storage.
 type dashboardPty struct {
-	t               testing.TB
 	pty             *xpty.UnixPty
 	master          *os.File
-	slave           *os.File
 	originalTermios *unix.Termios
 	child           *reapChild
 	// reader takes the dashboard's output off the terminal as it is written.
@@ -419,7 +416,6 @@ type dashboardPty struct {
 	// fixture reads and answers the terminal while it waits for the daemon.
 	output  *ptyOutput
 	storage *daemonStorage
-	dropped bool
 }
 
 func (d *dashboardPty) takeOutput() *ptyOutput {
@@ -428,23 +424,26 @@ func (d *dashboardPty) takeOutput() *ptyOutput {
 	return taken
 }
 
-// drop is Rust's drop of the fixture: the dashboard is killed and reaped
-// before its storage is torn down. It runs once, however the test ends.
+// drop tears down the whole fixture early, in the same order as test cleanup.
 func (d *dashboardPty) drop() {
-	if d.dropped {
+	d.closeTerminal()
+	d.storage.close()
+}
+
+func (d *dashboardPty) closeTerminal() {
+	if d.pty == nil {
 		return
 	}
-	d.dropped = true
-	// Rust's struct declares the master and the slave before the child, so
-	// they close first. On macOS a killed dashboard with terminal output
-	// nobody read cannot finish exiting while the master is open, and
-	// waiting for it first never returns.
-	d.reader.close(d.master)
+	// On macOS a killed dashboard with unread terminal output cannot
+	// finish exiting while the master is open.
+	if d.reader != nil {
+		d.reader.close(d.master)
+	}
 	_ = d.pty.Close()
+	d.pty = nil
 	if d.child != nil {
 		d.child.kill()
 	}
-	d.storage.close()
 }
 
 func spawnDashboardPty(t *testing.T) *dashboardPty {
@@ -632,21 +631,6 @@ image = "ubuntu:24.04"
 		}
 		seededWorkspace = &workspace.Name
 	}
-	pty, err := xpty.NewUnixPty(ptyColumns, ptyRows)
-	if err != nil {
-		t.Fatalf("create PTY: %v", err)
-	}
-	// Until the fixture owns the PTY, a failing setup closes both descriptors
-	// here; the fixture's own cleanup closes them afterwards.
-	handedOff := false
-	t.Cleanup(func() {
-		if !handedOff {
-			_ = pty.Close()
-		}
-	})
-	master, slave := pty.Master(), pty.Slave()
-	originalTermios := readTermios(t, slave)
-
 	// These tests exercise dashboard lifecycle, not worker execution. An explicit
 	// failing worker keeps startup independent of installed workers and avoids
 	// copying and hashing large debug binaries for every parallel fixture. It
@@ -690,7 +674,6 @@ image = "ubuntu:24.04"
 		command.Args = append(command.Args, "--workspace", *seededWorkspace)
 	}
 	command.Dir = root
-	command.Stdin, command.Stdout, command.Stderr = slave, slave, slave
 	setEnv(command, "MJ_CONFIG_DIR", filepath.Join(configRoot, "hel"))
 	setEnv(command, "MJ_DATA_DIR", filepath.Join(root, "data/hel"))
 	if exitWhenIdle {
@@ -699,18 +682,27 @@ image = "ubuntu:24.04"
 		unsetEnv(command, "MJ_DAEMON_EXIT_WHEN_IDLE")
 		unsetEnv(command, "HEL_DAEMON_EXIT_WHEN_IDLE")
 	}
-	// The dashboard is its own session with the PTY as its controlling
-	// terminal, so terminal queries use this fixture's PTY, including when
-	// the tests were launched from an interactive terminal.
-	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
-	fixture := &dashboardPty{
-		t: t, pty: pty, master: master, slave: slave, originalTermios: originalTermios,
-		child: startReapChild(t, command), storage: storage,
-		reader: startPtyReader(master),
+	return startDashboardPty(t, storage, command)
+}
+
+// Each dashboard owns its controlling terminal. On macOS a session leader's
+// exit can invalidate the slave descriptor, even when the daemon stays up.
+func startDashboardPty(t *testing.T, storage *daemonStorage, command *exec.Cmd) *dashboardPty {
+	t.Helper()
+	pty, err := xpty.NewUnixPty(ptyColumns, ptyRows)
+	if err != nil {
+		t.Fatalf("create PTY: %v", err)
 	}
-	// Dropped first: the dashboard goes before its storage does.
-	t.Cleanup(fixture.drop)
-	handedOff = true
+	master, slave := pty.Master(), pty.Slave()
+	fixture := &dashboardPty{pty: pty, master: master, storage: storage}
+	// newDaemonStorage registered its cleanup first, so all the dashboards
+	// using this instance are reaped before the store is removed.
+	t.Cleanup(fixture.closeTerminal)
+	fixture.originalTermios = readTermios(t, slave)
+	command.Stdin, command.Stdout, command.Stderr = slave, slave, slave
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	fixture.child = startReapChild(t, command)
+	fixture.reader = startPtyReader(master)
 	// The dashboard starts its daemon in the background. Handing this fixture
 	// over before that daemon owns the store would let teardown finish first,
 	// and the daemon would then recreate the storage that teardown removed.
@@ -1266,21 +1258,21 @@ func TestKeysReachTheDashboardWhileTheDaemonChecksForAFirstRun(t *testing.T) {
 // Hard-won: 4c85e1d39c: waiting to record the workspace at startup blocked a dashboard for 67 seconds.
 func TestDashboardOpensWhileWritesAreBlockedAndRemembersWorkspaceOnExit(t *testing.T) {
 	fixture := spawnDashboardPtyWithIdleExit(t, false)
-	master := fixture.master
 	write := func(keys string) {
 		t.Helper()
-		if _, err := master.WriteString(keys); err != nil {
+		if _, err := fixture.master.WriteString(keys); err != nil {
 			t.Fatal(err)
 		}
 	}
 	quit := func() {
 		t.Helper()
 		write(quitKey)
-		if status := waitForExit(t, fixture.child.child, master, fixture.output, "dashboard quit"); !status.Success() {
+		if status := waitForExit(t, fixture.child.child, fixture.master, fixture.output, "dashboard quit"); !status.Success() {
 			t.Fatalf("dashboard quit: %s", status)
 		}
+		fixture.closeTerminal()
 	}
-	waitForReady(t, fixture.child.child, master, fixture.output, readyMarker)
+	waitForReady(t, fixture.child.child, fixture.master, fixture.output, readyMarker)
 	quit()
 
 	// Reuse the running daemon. Creation and daemon startup both need writes.
@@ -1299,22 +1291,18 @@ func TestDashboardOpensWhileWritesAreBlockedAndRemembersWorkspaceOnExit(t *testi
 	before := queryString(t, db, opened, "Other")
 	reopen := func(args ...string) {
 		t.Helper()
-		command := inInstance(args...)
-		command.Stdin, command.Stdout, command.Stderr = fixture.slave, fixture.slave, fixture.slave
-		command.SysProcAttr = previous.SysProcAttr
-		fixture.output = newPtyOutput()
-		fixture.child = startReapChild(t, command)
-		waitForReady(t, fixture.child.child, master, fixture.output, readyMarker)
+		fixture = startDashboardPty(t, fixture.storage, inInstance(args...))
+		waitForReady(t, fixture.child.child, fixture.master, fixture.output, readyMarker)
 	}
 	func() {
 		executeBatch(t, db, "BEGIN IMMEDIATE")
 		defer executeBatch(t, db, "ROLLBACK")
 		reopen("--workspace", "Other")
 		write("\x1b[Z\r")
-		waitForScreen(t, master, fixture.output, "New workspace", time.Now().Add(ptyTimeout))
+		waitForScreen(t, fixture.master, fixture.output, "New workspace", time.Now().Add(ptyTimeout))
 	}()
 	write("\x1b")
-	waitForOutputUntil(t, master, fixture.output, expectedOutput{kind: hidden, marker: "New workspace"}, time.Now().Add(ptyTimeout), nil)
+	waitForOutputUntil(t, fixture.master, fixture.output, expectedOutput{kind: hidden, marker: "New workspace"}, time.Now().Add(ptyTimeout), nil)
 	write("\x02" + "1") // Switch to the first tab, named after the mj-pty- directory.
 	quit()
 	first := filepath.Base(previous.Dir)

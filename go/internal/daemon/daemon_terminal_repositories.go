@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync/atomic"
 	"time"
 
@@ -149,7 +150,10 @@ func (r *RuntimeState) ArchiveSpacePreview(ctx context.Context, request client.A
 			}
 			ready := []string{}
 			for _, id := range selection.Ready {
-				if lastError := held.State.Sessions.Index(id).LastError; lastError != nil && controller.IsArchiveRecoveryRefusal(*lastError) {
+				// Previous versions also recorded the owner's recovery refusal
+				// on borrowers. Only owners still run that checkout check.
+				owns, _ := state.OwnsEnvironment(id)
+				if lastError := state.Sessions.GetShared(id).LastError; owns && lastError != nil && controller.IsArchiveRecoveryRefusal(*lastError) {
 					continue
 				}
 				ready = append(ready, id)
@@ -199,48 +203,64 @@ func replaceResumeRepositoryOrigin(ctx context.Context, state *RuntimeState, req
 	}
 	loaded := verified.controller
 
-	// The network verification above and the remaining-source checks below
-	// can both be abandoned during handoff. Only save and publication hold it.
-	admission, err := core.UpgradeGate().EnterUnlessDraining("repository origin replacement")
+	origin, err := saveVerifiedResumeOrigin(ctx, state, request.SessionID, &loaded, repair)
 	if err != nil {
 		return nil, err
 	}
-	// Once the save starts it finishes and publishes whether or not the
-	// request waits for it, as a spawned task does.
-	detached := context.WithoutCancel(ctx)
-	type saved struct {
-		controller controller.Controller
-		origin     controller.SavedResumeOrigin
+	return terminalBlocking(ctx, func() (core.ResumeRepositorySourcePreflight, error) {
+		return origin.CheckRemaining(&loaded, &executor)
+	})
+}
+
+// Archive holds the same exclusion from its final read through deletion.
+// Keep network verification outside the guard and reload after waiting so
+// a stale repair cannot overwrite a newer source or resurrect a session.
+func saveVerifiedResumeOrigin(ctx context.Context, state *RuntimeState, sessionID string, loaded *controller.Controller, repair *controller.VerifiedResumeOrigin) (controller.SavedResumeOrigin, error) {
+	var zero controller.SavedResumeOrigin
+	syncGuard, err := state.sessionManager.HoldLiveSync(ctx, sessionID)
+	if err != nil {
+		return zero, err
 	}
+	admission, err := core.UpgradeGate().EnterUnlessDraining("repository origin replacement")
+	if err != nil {
+		syncGuard.Release()
+		return zero, err
+	}
+	// Once the save starts it finishes and publishes even if the caller leaves.
+	detached := context.WithoutCancel(ctx)
 	type savedOutcome struct {
-		value saved
+		value controller.SavedResumeOrigin
 		err   error
 	}
 	joined, joinErr := core.Spawn(func() savedOutcome {
 		defer admission.Release()
-		value, err := terminalBlocking(detached, func() (saved, error) {
-			if sessionruntime.MoveOwnsSession(request.SessionID) {
-				return saved{}, errors.New("session is moving; repair its repository after Move finishes")
+		defer syncGuard.Release()
+		value, err := terminalBlocking(detached, func() (controller.SavedResumeOrigin, error) {
+			if sessionruntime.MoveOwnsSession(sessionID) {
+				return zero, errors.New("session is moving; repair its repository after Move finishes")
 			}
-			origin, err := repair.Save(&loaded)
+			fresh, err := controller.ControllerLoad()
 			if err != nil {
-				return saved{}, err
+				return zero, err
 			}
-			return saved{controller: loaded, origin: origin}, nil
+			before := loaded.State.Sessions.GetShared(sessionID)
+			now := fresh.State.Sessions.GetShared(sessionID)
+			if before == nil || now == nil || before.State != now.State ||
+				now.UpdatedAt != before.UpdatedAt || now.BundleID != before.BundleID ||
+				now.RecoverySHA256() != before.RecoverySHA256() || !reflect.DeepEqual(now.Project, before.Project) {
+				return zero, errors.New("session changed during repository verification; retry the repair")
+			}
+			*loaded = fresh
+			return repair.Save(loaded)
 		})
 		refreshRuntimeController(detached, state)
 		return savedOutcome{value: value, err: err}
 	}).Join(ctx)
 	if joinErr != nil {
 		if ctx.Err() != nil && errors.Is(joinErr, ctx.Err()) {
-			return nil, joinErr
+			return zero, joinErr
 		}
-		return nil, fmt.Errorf("repository origin replacement task panicked: %w", joinErr)
+		return zero, fmt.Errorf("repository origin replacement task panicked: %w", joinErr)
 	}
-	if joined.err != nil {
-		return nil, joined.err
-	}
-	return terminalBlocking(ctx, func() (core.ResumeRepositorySourcePreflight, error) {
-		return joined.value.origin.CheckRemaining(&joined.value.controller, &executor)
-	})
+	return joined.value, joined.err
 }

@@ -322,3 +322,72 @@ func TestDoctorAWSProfileMFAOffersActionableGuidance(t *testing.T) {
 		}
 	}
 }
+
+func TestDoctorReportsSkillNameCollisionWithStagedWinner(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "alternate"))
+	cfg := core.DefaultConfig()
+	cfg.Profiles = map[string]core.HarnessProfile{"work": profile}
+	winner := filepath.Join(profile.Home, "skills", "Review")
+	other := filepath.Join(profile.Home, "skills", "review")
+	for _, path := range []string{winner, filepath.Join(root, ".codex", "skills", "review")} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checks := func() []DoctorCheck {
+		var found []DoctorCheck
+		for _, check := range harnessChecks(f2StatusOf(cfg), alwaysFailingExecutor()) {
+			if check.ID == "harness.work.skills" {
+				found = append(found, check)
+			}
+		}
+		return found
+	}
+	if got := checks(); len(got) != 0 {
+		t.Fatalf("ordinary profile override reported as a collision: %v", got)
+	}
+	if err := os.Mkdir(other, 0o700); err != nil {
+		if os.IsExist(err) {
+			// A case-insensitive filesystem can only store one spelling.
+			if got := checks(); len(got) != 0 {
+				t.Fatalf("one directory produced a collision: %v", got)
+			}
+			return
+		}
+		t.Fatal(err)
+	}
+	got := checks()
+	if len(got) != 1 || got[0].Status != CheckStatusWarning || !strings.Contains(got[0].Detail, winner+" takes precedence over "+other) {
+		t.Fatalf("missing skill collision warning: %+v", got)
+	}
+	// The same collision in a shadowed default should be visible too.
+	shadowed := filepath.Join(root, ".codex", "skills", "Review")
+	if err := os.Mkdir(shadowed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got = checks()
+	if len(got) != 1 || !strings.Contains(got[0].Detail, shadowed+" takes precedence over "+filepath.Join(root, ".codex", "skills", "review")) {
+		t.Fatalf("missing shadowed collision warning: %+v", got)
+	}
+}
+
+func TestDoctorReportsAlternateSpellingsOfReservedSkills(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "alternate"))
+	builtin := filepath.Join(root, ".codex", "skills", ".system")
+	variant := filepath.Join(profile.Home, "skills", ".System")
+	for _, path := range []string{builtin, variant} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := profileSkillChecks("work", profile)
+	if len(got) != 1 || !strings.Contains(got[0].Detail, variant) || strings.Contains(got[0].Detail, builtin) {
+		t.Fatalf("expected only a reserved name warning for %s: %+v", variant, got)
+	}
+}

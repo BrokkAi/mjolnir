@@ -739,3 +739,108 @@ value = "preserved"
 		}
 	}
 }
+
+func TestStagingInheritsMissingInstructionsOnly(t *testing.T) {
+	for _, kind := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindCopilot, core.HarnessKindKimi} {
+		t.Run(string(kind), func(t *testing.T) {
+			profile := core.NewHarnessProfile(kind, t.TempDir())
+			defaultHome := t.TempDir()
+			name := kind.AgentInstructionsFile()
+			writeFixture(t, filepath.Join(defaultHome, name), []byte("host guidance"))
+			for _, private := range []string{"auth.json", "config.toml", "settings.json", "config.json", ".credentials.json", "SYSTEM.md", "instructions.md"} {
+				writeFixture(t, filepath.Join(defaultHome, private), []byte("{}"))
+			}
+			stage := func(want string) {
+				t.Helper()
+				staged := t.TempDir()
+				if err := StageProfile(&profile, core.SkillSourcesForHome(defaultHome), staged); err != nil {
+					t.Fatal(err)
+				}
+				if err := AppendStagedInstructions(kind, staged, "session note"); err != nil {
+					t.Fatal(err)
+				}
+				if got := readFixture(t, filepath.Join(staged, name)); got != want {
+					t.Fatalf("staged %s = %q, want %q", name, got, want)
+				}
+				if files, err := os.ReadDir(staged); err != nil || len(files) != 1 {
+					t.Fatalf("expected only instructions, got %v, %v", files, err)
+				}
+			}
+			stage("host guidance\n\nsession note")
+			own := filepath.Join(profile.Home, name)
+			if fixtureExists(own) || readFixture(t, filepath.Join(defaultHome, name)) != "host guidance" {
+				t.Fatal("staging changed a source home")
+			}
+			if kind == core.HarnessKindCodex {
+				writeFixture(t, filepath.Join(defaultHome, "AGENTS.override.md"), []byte("host override"))
+				stage("host override\n\nsession note")
+				override := filepath.Join(profile.Home, "AGENTS.override.md")
+				writeFixture(t, override, []byte("profile override"))
+				stage("profile override\n\nsession note")
+				writeFixture(t, own, []byte("profile guidance"))
+				stage("profile override\n\nsession note")
+				writeFixture(t, override, []byte(" \n"))
+			}
+			writeFixture(t, own, []byte("profile guidance"))
+			stage("profile guidance\n\nsession note")
+			writeFixture(t, own, nil)
+			stage("session note")
+		})
+	}
+}
+
+func TestDshReadinessNamesInheritedInstructions(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	profile := core.NewHarnessProfile(core.HarnessKindDsh, t.TempDir())
+	profile.Environment = core.EnvironmentFromMap(map[string]string{"DEEPSEEK_API_KEY": "sk-dummy"})
+	path := filepath.Join(home, ".dsh", "AGENTS.md")
+	writeFixture(t, path, []byte{0xff})
+	if err := profile.EnsureReady("dsh"); err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("expected refusal naming %s, got %v", path, err)
+	}
+}
+
+func TestInheritedProfileDirectories(t *testing.T) {
+	for _, tc := range []struct {
+		kind core.HarnessKind
+		dir  string
+	}{
+		{core.HarnessKindCodex, "rules"},
+		{core.HarnessKindMuse, "rules"},
+		{core.HarnessKindMuseNative, "rules"},
+		{core.HarnessKindClaude, "plugins"},
+		{core.HarnessKindGrok, "plugins"},
+		{core.HarnessKindKimi, "agents"},
+		{core.HarnessKindKimi, "plugins"},
+		{core.HarnessKindCopilot, "agents"},
+	} {
+		t.Run(string(tc.kind)+"/"+tc.dir, func(t *testing.T) {
+			defaultHome := t.TempDir()
+			profile := core.NewHarnessProfile(tc.kind, t.TempDir())
+			writeFixture(t, filepath.Join(defaultHome, tc.dir, "default", "entry"), []byte("inherited"))
+			stage := func() string {
+				t.Helper()
+				dest := t.TempDir()
+				if err := StageProfile(&profile, core.SkillSourcesForHome(defaultHome), dest); err != nil {
+					t.Fatal(err)
+				}
+				return filepath.Join(dest, tc.dir)
+			}
+			if readFixture(t, filepath.Join(stage(), "default", "entry")) != "inherited" {
+				t.Fatal("missing inherited content")
+			}
+			own := filepath.Join(profile.Home, tc.dir)
+			makeFixtureDir(t, own)
+			if entries, err := os.ReadDir(stage()); err != nil || len(entries) != 0 {
+				t.Fatalf("empty profile directory should opt out, got %v, %v", entries, err)
+			}
+			writeFixture(t, filepath.Join(own, "selected"), []byte("local"))
+			staged := stage()
+			if fixtureExists(filepath.Join(staged, "default")) || readFixture(t, filepath.Join(staged, "selected")) != "local" {
+				t.Fatal("profile must replace the entire default directory")
+			}
+		})
+	}
+}

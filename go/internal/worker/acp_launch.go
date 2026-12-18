@@ -238,7 +238,10 @@ type LaunchSpec struct {
 	// acknowledgement timeout until the adapter has received the request, then
 	// returns the timeout to use.
 	goalControlAfterReceipt func() time.Duration
-	LoginIdentity           *ClaudeLoginIdentity
+	// planAfterPromptAnswer is a test hook that queues an approval after the
+	// prompt answer wins selection and before the turn-end decision.
+	planAfterPromptAnswer func(*planImplementationQueue)
+	LoginIdentity         *ClaudeLoginIdentity
 	// OperatorAway is live availability shared with the worker control
 	// connection.
 	OperatorAway        *OperatorAway

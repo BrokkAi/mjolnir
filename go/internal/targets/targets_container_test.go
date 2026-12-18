@@ -57,3 +57,14 @@ func TestAConfiguredProcessLimitIsLeftAlone(t *testing.T) {
 		t.Fatalf("%q", args)
 	}
 }
+
+// A mount access nobody defined must not launch as read-write on any engine.
+func TestAContainerLaunchRefusesAnUndefinedMountAccess(t *testing.T) {
+	for _, engine := range []string{"podman", "docker", "container"} {
+		mounts := []core.AdditionalMount{{Source: "/data", Destination: "/mnt/data", Access: "readonly"}}
+		if args, err := containerRunArgs(engine, pidsLimitTemplate(nil), "mj-test",
+			"0123456789abcdef0123456789abcdef", "test-instance", mounts, nil, "/workspace", true); err == nil {
+			t.Errorf("%s accepted an undefined mount access: %q", engine, args)
+		}
+	}
+}

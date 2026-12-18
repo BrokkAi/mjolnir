@@ -2291,10 +2291,11 @@ func startAwsMint(ctx context.Context, target *core.CredentialSyncTarget, source
 // staging writes them into the session's staged home, collected for the
 // archive format the session's worker reads.
 func CanonicalSessionSkills(target *core.CredentialSyncTarget, format core.SkillsArchiveFormat) (core.SkillsArchive, error) {
-	archive, err := core.SessionSkillsFromSources(target.Harness, target.SkillSources, format, target.SkillsScope)
+	sources := target.SkillSources.ForProfile(target.ProfileHome)
+	archive, err := core.SessionSkillsFromSources(target.Harness, sources, format, target.SkillsScope)
 	if err != nil {
 		return core.SkillsArchive{}, fmt.Errorf("collect canonical skills for profile %s from %s: %w",
-			target.ProfileID, target.SkillSources.Describe(target.Harness), err)
+			target.ProfileID, sources.Describe(target.Harness), err)
 	}
 	return archive, nil
 }
