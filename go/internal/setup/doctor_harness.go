@@ -70,7 +70,7 @@ func profileSkillChecks(id string, profile core.HarnessProfile) []DoctorCheck {
 		}
 		for _, layer := range layers {
 			for _, conflict := range layer.Conflicts {
-				details = append(details, l10n.F("Skill names differ only by case. Mjolnir uses %s and ignores %s.", conflict.Selected, conflict.Ignored))
+				details = append(details, l10n.F("Skill names differ only by case. In this directory, %s takes precedence over %s.", conflict.Selected, conflict.Ignored))
 			}
 			for _, path := range layer.BrokenLinks {
 				details = append(details, l10n.F("Mjolnir skips the unusable skill link %s.", path))

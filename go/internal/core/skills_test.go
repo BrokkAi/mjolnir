@@ -751,6 +751,10 @@ func TestInstallLeavesHarnessOwnedSkillsInPlace(t *testing.T) {
 		for _, file := range owned {
 			pushed = append(pushed, skillFile{file.path, []byte("pushed over")})
 		}
+		for _, path := range kind.HarnessOwnedSkillPaths() {
+			alias := dir + "/" + strings.ToUpper(strings.TrimPrefix(path, dir+"/")) + "/alias"
+			pushed = append(pushed, skillFile{alias, []byte("wrong")})
+		}
 		archive := skillsArchiveOf(pushed)
 		if err := InstallSkills(kind, home, &archive); err != nil {
 			t.Fatal(err)
@@ -765,6 +769,11 @@ func TestInstallLeavesHarnessOwnedSkillsInPlace(t *testing.T) {
 		}
 		if got := readSkill(review); got != "review" {
 			t.Fatalf("%v: review = %q", kind, got)
+		}
+		for _, path := range kind.HarnessOwnedSkillPaths() {
+			if skillsExists(filepath.Join(home, dir, strings.ToUpper(strings.TrimPrefix(path, dir+"/")), "alias")) {
+				t.Fatalf("installed a case variant of %s", path)
+			}
 		}
 		if skillsExists(filepath.Join(home, dir, "old")) {
 			t.Fatalf("%v: old survived", kind)

@@ -352,7 +352,7 @@ var profileCopySlots = make(chan struct{}, runtime.GOMAXPROCS(0))
 
 // CopyProfileEntry copies one profile entry; see CopyProfileEntryWithin.
 func CopyProfileEntry(source string, destination string) error {
-	return CopyProfileEntryWithin(source, destination, map[string]struct{}{}, nil)
+	return CopyProfileEntryWithin(source, destination, map[string]struct{}{})
 }
 
 // CopyProfileEntryWithin copies one profile entry, following symlinks so a
@@ -360,7 +360,7 @@ func CopyProfileEntry(source string, destination string) error {
 // stages their contents. entered holds the canonical paths of the
 // directories already entered on this branch of the recursion, which stops a
 // symlinked directory cycle.
-func CopyProfileEntryWithin(source string, destination string, entered map[string]struct{}, excluded []string) error {
+func CopyProfileEntryWithin(source string, destination string, entered map[string]struct{}) error {
 	if _, err := os.Lstat(source); err != nil {
 		return fmt.Errorf("read staged profile entry metadata %s: %w", source, rustIOError(err))
 	}
@@ -435,9 +435,6 @@ func CopyProfileEntryWithin(source string, destination string, entered map[strin
 	}
 	for _, entry := range entries {
 		child := filepath.Join(source, entry.Name())
-		if slices.ContainsFunc(excluded, func(path string) bool { return filepath.Clean(path) == child }) {
-			continue
-		}
 		target := filepath.Join(destination, entry.Name())
 		select {
 		case profileCopySlots <- struct{}{}:
@@ -445,10 +442,10 @@ func CopyProfileEntryWithin(source string, destination string, entered map[strin
 			go func() {
 				defer group.Done()
 				defer func() { <-profileCopySlots }()
-				record(CopyProfileEntryWithin(child, target, branch, excluded))
+				record(CopyProfileEntryWithin(child, target, branch))
 			}()
 		default:
-			record(CopyProfileEntryWithin(child, target, branch, excluded))
+			record(CopyProfileEntryWithin(child, target, branch))
 		}
 	}
 	group.Wait()

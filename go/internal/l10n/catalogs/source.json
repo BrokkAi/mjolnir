@@ -16260,7 +16260,7 @@
         "internal/tui/wizards_render.go"
       ]
     },
-    "Skill names differ only by case. Mjolnir uses %s and ignores %s.": {
+    "Skill names differ only by case. In this directory, %s takes precedence over %s.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]

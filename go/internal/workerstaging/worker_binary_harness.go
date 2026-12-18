@@ -436,17 +436,9 @@ func stageLayeredSkills(harness core.HarnessKind, sources core.SkillSources, des
 		if err != nil {
 			return err
 		}
-		prefix := dir + "/"
-		var owned []string
-		for _, path := range harness.HarnessOwnedSkillPaths() {
-			if name, ok := strings.CutPrefix(path, prefix); ok {
-				owned = append(owned, name)
-			}
-		}
 		for _, layer := range layers {
-			excluded := make([]string, 0, len(owned))
-			for _, name := range owned {
-				excluded = append(excluded, pathJoin(layer.Root, name))
+			if len(layer.Entries) == 0 {
+				continue
 			}
 			entered := map[string]struct{}{}
 			resolved, err := core.Canonicalize(layer.Root)
@@ -456,7 +448,7 @@ func stageLayeredSkills(harness core.HarnessKind, sources core.SkillSources, des
 			entered[resolved] = struct{}{}
 			for _, child := range layer.Entries {
 				name := child.Name()
-				if err := CopyProfileEntryWithin(pathJoin(layer.Root, name), pathJoin(destination, dir, name), entered, excluded); err != nil {
+				if err := CopyProfileEntryWithin(pathJoin(layer.Root, name), pathJoin(destination, dir, name), entered); err != nil {
 					return err
 				}
 			}

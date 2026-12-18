@@ -1332,8 +1332,9 @@ this order.
 Mjolnir compares skill names without regard to case. When one directory
 contains several spellings, the first usable entry in filename order wins.
 For example, `Review` wins over `review`. Run `mj doctor` to see which paths
-conflict and which links Mjolnir cannot use. A broken or looping skill link
-leaves the next usable copy available.
+conflict and which links Mjolnir cannot use. It checks each directory even
+if a higher-priority entry supplies the active skill. A broken or looping
+skill link leaves the next usable copy available.
 
 A profile's copy replaces the entire skill. Other skills continue to inherit.
 Removing a profile override restores the next available copy on the next sync.
@@ -1341,7 +1342,7 @@ Removing a profile override restores the next available copy on the next sync.
 Claude Code and Codex also keep skills of their own under `skills/`. Claude
 Code provisions `skills/synced/` from your claude.ai account and moves skills it
 removes into `skills/.trash/`. Codex writes its built-in skills into
-`skills/.system/`. These directories belong to the harness, which writes them
+`skills/.system/`. These names are reserved regardless of case. The harness writes them
 in whatever home it runs from, including a session's home. Mjolnir does not
 stage, compare, or push them, and it never replaces or removes them in a
 session.

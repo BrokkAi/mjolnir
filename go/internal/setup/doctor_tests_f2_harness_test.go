@@ -360,7 +360,16 @@ func TestDoctorReportsSkillNameCollisionWithStagedWinner(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := checks()
-	if len(got) != 1 || got[0].Status != CheckStatusWarning || !strings.Contains(got[0].Detail, "uses "+winner+" and ignores "+other) {
+	if len(got) != 1 || got[0].Status != CheckStatusWarning || !strings.Contains(got[0].Detail, winner+" takes precedence over "+other) {
 		t.Fatalf("missing skill collision warning: %+v", got)
+	}
+	// The same collision in a shadowed default should be visible too.
+	shadowed := filepath.Join(root, ".codex", "skills", "Review")
+	if err := os.Mkdir(shadowed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got = checks()
+	if len(got) != 1 || !strings.Contains(got[0].Detail, shadowed+" takes precedence over "+filepath.Join(root, ".codex", "skills", "review")) {
+		t.Fatalf("missing shadowed collision warning: %+v", got)
 	}
 }

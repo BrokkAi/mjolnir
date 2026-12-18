@@ -3570,7 +3570,7 @@
     "Simple mode has no launch recipe; run `mj simple` again.": "El modo simple no tiene receta de inicio; vuelve a ejecutar `mj simple`.",
     "Size of /dev/shm inside the container (for example \"16g\" or \"2048m\"). Useful for multi-GPU PyTorch/NCCL workloads; leave blank for the engine default.": "Tamaño de /dev/shm dentro del contenedor (por ejemplo, \"16g\" o \"2048m\"). Útil para cargas de trabajo PyTorch/NCCL con varias GPU; déjalo vacío para usar el predeterminado del motor.",
     "Sizing: %s": "Dimensionamiento: %s",
-    "Skill names differ only by case. Mjolnir uses %s and ignores %s.": "Los nombres de las skills solo difieren en el uso de mayúsculas y minúsculas. Mjolnir usa %s e ignora %s.",
+    "Skill names differ only by case. In this directory, %s takes precedence over %s.": "Los nombres de las skills solo difieren en el uso de mayúsculas y minúsculas. En este directorio, %s tiene prioridad sobre %s.",
     "Skills for profile %s": "Skills del perfil %s",
     "Skip": "Omitir",
     "Skip a relative path under `.mj/keep/<session-id>/` during cross-target Move (repeatable). Skipped paths are deleted when a managed source is retired, or kept on a raw checkout": "Omitir una ruta relativa bajo `.mj/keep/<session-id>/` en un traslado entre destinos (repetible). Las rutas omitidas se eliminan cuando se retira un origen gestionado, o se conservan en una copia de trabajo sin aislamiento",
