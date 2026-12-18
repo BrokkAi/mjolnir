@@ -1913,6 +1913,9 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				return nil, true, err
 			}
 		case turnPromptAnswered:
+			if spec.planAfterPromptAnswer != nil {
+				spec.planAfterPromptAnswer(implementations)
+			}
 			spec.ACPActivity.Mark()
 			if completedSteerResponse != nil {
 				// The steered prompt answered first: the original, which

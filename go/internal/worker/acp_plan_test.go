@@ -152,7 +152,13 @@ func planProbeRefusingPolicyMode(t *testing.T, policy core.ExecutionPolicy, conf
 
 func openPlanProbe(t *testing.T, policy core.ExecutionPolicy, config bool, harness core.HarnessKind, managedSubagent, refuseMode, legacyModes bool) *planProbe {
 	t.Helper()
+	return openPlanProbeWithHook(t, policy, config, harness, managedSubagent, refuseMode, legacyModes, nil)
+}
+
+func openPlanProbeWithHook(t *testing.T, policy core.ExecutionPolicy, config bool, harness core.HarnessKind, managedSubagent, refuseMode, legacyModes bool, hook func(*planImplementationQueue)) *planProbe {
+	t.Helper()
 	spec := acpDriveSpec("plan-probe", harness, policy, "/workspace")
+	spec.planAfterPromptAnswer = hook
 	// These probes exercise the person's permission form.
 	spec.ApprovalChoices = core.DefaultApprovalChoices()
 	spec.ApprovalChoices.MjolnirGuardian = false
@@ -1214,6 +1220,48 @@ func TestOfferedBypassIsSelectedWithoutCancellingThePlanTurn(t *testing.T) {
 	}
 	probe.result(prompt, map[string]any{"stopReason": "end_turn"})
 	probe.finished()
+	probe.noMessage()
+	probe.close()
+}
+
+func TestPlanHandoffAfterPromptAnswerRestoresModeAndContinues(t *testing.T) {
+	sent := make(chan error, 1)
+	queued := false
+	probe := openPlanProbeWithHook(t, core.ExecutionPolicyUnconstrained, true, core.HarnessKindClaude, false, false, true, func(q *planImplementationQueue) {
+		if queued {
+			return
+		}
+		queued = true
+		delivered := make(chan bool, 1)
+		delivered <- true
+		close(delivered)
+		sent <- q.send(PlanImplementation{plan: "The approved plan", permissionSent: delivered})
+	})
+	probe.command(CommandRequestPrompt{RequestID: "original-prompt", Prompt: textPrompt("Make a plan")})
+	prompt := probe.message()
+	if prompt["method"] != "session/prompt" {
+		t.Fatalf("prompt = %v", prompt)
+	}
+	probe.result(prompt, map[string]any{"stopReason": "end_turn"})
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	mode := probe.message()
+	if mode["method"] != "session/set_config_option" || jsonAt(mode, "params", "value") != "bypassPermissions" {
+		t.Fatalf("mode = %v", mode)
+	}
+	probe.noFinish()
+	probe.result(mode, map[string]any{"configOptions": modeConfig("bypassPermissions")})
+	continuation := probe.message()
+	if continuation["method"] != "session/prompt" {
+		t.Fatalf("continuation = %v", continuation)
+	}
+	probe.noFinish()
+	probe.noMessage()
+	probe.answered(continuation)
+	if reason := probe.finished(); reason != "EndTurn" {
+		t.Fatalf("stop reason = %s", reason)
+	}
 	probe.noMessage()
 	probe.close()
 }
