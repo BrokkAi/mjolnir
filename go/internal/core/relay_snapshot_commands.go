@@ -282,6 +282,7 @@ func (s *RelaySnapshot) ApplyHarnessTurnStarted(startedAtMs int64, ordinal uint6
 	// with no prompt in flight is a turn of the harness's own.
 	snapshot.ActivityTurnStartedAtMs = &startedAtMs
 	if snapshot.ActivePrompt == nil {
+		snapshot.supersedePendingInput()
 		snapshot.TurnReplyCount = 0
 	}
 	snapshot.HarnessTurn = &StoredHarnessTurn{
@@ -487,6 +488,7 @@ func (s *RelaySnapshot) ApplyCommandStarted(commandID string, startedAtMs int64)
 		// dropped leaves the child held.
 		snapshot.WorkLiveness = nil
 		snapshot.ActivityTurnStartedAtMs = &startedAtMs
+		snapshot.supersedePendingInput()
 		snapshot.TurnReplyCount = 0
 		snapshot.ActivePrompt = &ActiveRelayPrompt{
 			CommandID:   queued.CommandID,
@@ -726,7 +728,7 @@ func (s *RelaySnapshot) ApplyCommandQueued(commandID string, command RelayComman
 		if through > snapshot.NotificationsReadThrough {
 			snapshot.NotificationsReadThrough = through
 			important := func(entry NotificationStackEntry) bool {
-				return entry.Kind == NotificationKindImportant && entry.CompletedOrdinal <= through
+				return entry.Kind == NotificationKindImportant && entry.ReadOrdinal() <= through
 			}
 			if slices.ContainsFunc(snapshot.NotificationStack.Entries, important) {
 				snapshot.NotificationStack.Entries = slices.DeleteFunc(slices.Clone(snapshot.NotificationStack.Entries), important)

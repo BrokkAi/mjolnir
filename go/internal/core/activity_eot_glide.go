@@ -203,19 +203,21 @@ func TurnQuestions(replyCount int) (json.RawMessage, error) {
 // replaces the evidence. Prefer the later reply on equal probabilities.
 func (p *Probabilities) DeliveryTarget(e *TurnEvidence) *string {
 	n := e.ReplyCount()
-	if p.Delivery == nil || n < 2 || e.Authorization == nil {
+	if e == nil || n == 0 || e.Authorization == nil {
 		return nil
 	}
-	_, replies := e.Authorization.LatestExchange()
+	_, replies := e.Exchange(e.Authorization)
 	if len(replies) < n {
 		return nil
 	}
 	replies = replies[len(replies)-n:]
-	winner := 0
-	var best float64
-	for i := range replies {
-		if score := p.Delivery.Probabilities[fmt.Sprintf("r%d", i)]; score >= best {
-			winner, best = i, score
+	winner := n - 1
+	if p.Delivery != nil {
+		var best float64
+		for i := range replies {
+			if score := p.Delivery.Probabilities[fmt.Sprintf("r%d", i)]; score >= best {
+				winner, best = i, score
+			}
 		}
 	}
 	id := replies[winner].ID

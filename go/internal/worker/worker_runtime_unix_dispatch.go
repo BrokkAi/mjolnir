@@ -525,14 +525,10 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 	defer close(done)
 
 	verdictResults := make(chan verdictTaskResult)
-	var verdictCancels []context.CancelFunc
+	// Each request belongs to a completed turn. New input can retire
+	// its control decision without cancelling delivery of that turn.
+	verdictCtx, abortVerdicts := context.WithCancel(ctx)
 	verdictPending := 0
-	abortVerdicts := func() {
-		for _, cancel := range verdictCancels {
-			cancel()
-		}
-		verdictCancels = nil
-	}
 	// shutdownVerdicts aborts the classifier tasks and waits for them, so
 	// their cancellation is reported before the coordinator returns.
 	shutdownVerdicts := func() {
@@ -554,7 +550,6 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 			cancel()
 		}
 	}()
-	var verdictGeneration *uint64
 	var verdictPoll <-chan time.Time
 	if verdict != nil {
 		ticker := time.NewTicker(time.Second)
@@ -686,22 +681,6 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 				return nil, err
 			}
 		}
-		if verdictGeneration != nil {
-			generation := *verdictGeneration
-			current := RelayReadValue(relay, func(guard *DurableRelay) bool {
-				return guard.repliedVerdictIsCurrent(generation)
-			})
-			if !current {
-				session := RelayReadValue(relay, func(guard *DurableRelay) string {
-					return guard.TurnContext().SessionID()
-				})
-				slog.Info("Jev request invalidated", "target", "mj_jev", "generation", generation,
-					"phase", "replied", "session_id", session,
-					"reason", "evidence_or_lifecycle_changed", "outcome", "cancelled")
-				abortVerdicts()
-				verdictGeneration = nil
-			}
-		}
 		type repliedVerdict struct {
 			pending    PendingRepliedVerdict
 			hasPending bool
@@ -721,15 +700,11 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 		if hasPending {
 			generation := pending.Generation
 			if verdict != nil {
-				abortVerdicts()
-				verdictGeneration = &generation
 				session := RelayReadValue(relay, func(guard *DurableRelay) string {
 					return guard.TurnContext().SessionID()
 				})
 				client := *verdict
 				evidence := pending.Evidence
-				taskCtx, cancel := context.WithCancel(ctx)
-				verdictCancels = append(verdictCancels, cancel)
 				verdictPending++
 				go func() {
 					result := verdictTaskResult{generation: generation}
@@ -739,9 +714,9 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 								result.failure = fmt.Errorf("task panicked: %v", payload)
 							}
 						}()
-						result.attempt, result.answer, result.err = client.askGlideLogged(taskCtx, session, generation, &evidence, &facts, native)
+						result.attempt, result.answer, result.err = client.askGlideLogged(verdictCtx, session, generation, &evidence, &facts, native)
 					}()
-					if result.failure == nil && result.err != nil && taskCtx.Err() != nil {
+					if result.failure == nil && result.err != nil && verdictCtx.Err() != nil {
 						// An aborted request ends its attempt as cancelled. An
 						// answer that arrived first is still delivered, as a
 						// finished task's output is, and the coordinator
@@ -1077,20 +1052,14 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 			switch {
 			case result.failure != nil:
 				slog.Warn("completed-turn classifier task failed", "target", "mj_jev", "error", result.failure)
-				if verdictGeneration != nil {
-					generation := *verdictGeneration
-					verdictGeneration = nil
-					var err error
-					relay.Write(func(guard *DurableRelay) {
-						err = guard.failTurnAssessment(generation, "classifier_task_failed")
-					})
-					if err != nil {
-						return false, err
-					}
+				if err := RelayWriteValue(relay, func(guard *DurableRelay) error {
+					return guard.failTurnAssessment(result.generation, "classifier_task_failed")
+				}); err != nil {
+					return false, err
 				}
 			case result.cancelled:
 			default:
-				if err := applyVerdictResult(ctx, relay, verdict, result, &verdictGeneration, locatorResults, done, &locatorCancels, &locatorPending, &nextLocatorID, locatorCompletions); err != nil {
+				if err := applyVerdictResult(ctx, relay, verdict, result, locatorResults, done, &locatorCancels, &locatorPending, &nextLocatorID, locatorCompletions); err != nil {
 					return false, err
 				}
 			}
@@ -1361,19 +1330,17 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 
 // applyVerdictResult applies one finished classification, starting a
 // question locator when the answer asks the person for input.
-func applyVerdictResult(ctx context.Context, relay *RelayCell, verdict *VerdictClient, result verdictTaskResult, verdictGeneration **uint64, locatorResults chan<- locatorTaskResult, done <-chan struct{}, locatorCancels *[]context.CancelFunc, locatorPending *int, nextLocatorID *uint64, locatorCompletions map[uint64]uint64) error {
+func applyVerdictResult(ctx context.Context, relay *RelayCell, verdict *VerdictClient, result verdictTaskResult, locatorResults chan<- locatorTaskResult, done <-chan struct{}, locatorCancels *[]context.CancelFunc, locatorPending *int, nextLocatorID *uint64, locatorCompletions map[uint64]uint64) error {
 	generation := result.generation
 	attempt := result.attempt
 	if attempt == nil {
 		attempt = &VerdictAttempt{finished: true}
 	}
 	defer attempt.Close()
-	if *verdictGeneration != nil && **verdictGeneration == generation {
-		*verdictGeneration = nil
-	}
 	return RelayWriteValue(relay, func(guard *DurableRelay) error {
 
 		if !guard.repliedVerdictIsCurrent(generation) {
+			delete(guard.repliedVerdict.inFlight, generation)
 			attempt.finish("discarded", "activity_or_generation_changed")
 			return nil
 		}

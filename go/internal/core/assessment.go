@@ -895,6 +895,8 @@ type CheckpointOpenRequest struct {
 // Checkpoint is kept at the archive boundary as JSON so canonical equality
 // remains exact.
 type Checkpoint struct {
+	PendingRatings []TurnAssessment       `json:"pending_ratings,omitempty"`
+	TurnReplyCount int                    `json:"turn_reply_count,omitempty"`
 	OpenRequest    *CheckpointOpenRequest `json:"open_request,omitempty"`
 	Version        uint32                 `json:"version"`
 	Context        *ContextHistory        `json:"context"`
@@ -927,8 +929,20 @@ func CheckpointDecode(value any) (Checkpoint, error) {
 	if state.Version != 1 {
 		return Checkpoint{}, errors.New("unsupported assessment checkpoint version")
 	}
+	// The active assessment and each older unfinished assessment have
+	// independent evidence windows. Never make a second completed turn
+	// spend the first one's 256 KiB checkpoint budget.
 	if len(data) > 256*1024 {
-		return Checkpoint{}, errors.New("assessment checkpoint exceeds budget")
+		active := state
+		active.PendingRatings = nil
+		if err := EnsureSerializedBudget(active, 256*1024, "assessment checkpoint"); err != nil {
+			return Checkpoint{}, err
+		}
+		for i := range state.PendingRatings {
+			if err := EnsureSerializedBudget(state.PendingRatings[i], 256*1024, "pending rating"); err != nil {
+				return Checkpoint{}, err
+			}
+		}
 	}
 	return state, nil
 }

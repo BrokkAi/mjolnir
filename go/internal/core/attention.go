@@ -47,11 +47,19 @@ const (
 )
 
 type NotificationStackEntry struct {
+	// A late rating may arrive after a newer turn was already read.
+	PublishedOrdinal uint64           `json:"published_ordinal,omitempty"`
 	Relevance        *TurnRelevance   `json:"relevance,omitempty"`
 	CompletedOrdinal uint64           `json:"completed_ordinal"`
 	CompletedAtMs    int64            `json:"completed_at_ms"`
 	Kind             NotificationKind `json:"kind"`
 	Message          EntryMessage     `json:"message"`
+}
+
+// ReadOrdinal orders receipts by publication while the completion
+// remains the identity of both the delivered message and its dismissal.
+func (e *NotificationStackEntry) ReadOrdinal() uint64 {
+	return max(e.PublishedOrdinal, e.CompletedOrdinal)
 }
 
 // IsUnread reports whether a reader whose receipt is viewedThrough still owes
@@ -60,7 +68,7 @@ type NotificationStackEntry struct {
 func (e *NotificationStackEntry) IsUnread(viewedThrough uint64) bool {
 	switch e.Kind {
 	case NotificationKindImportant:
-		return e.CompletedOrdinal > viewedThrough
+		return e.ReadOrdinal() > viewedThrough
 	case NotificationKindNeedsInput:
 		return true
 	}
@@ -147,7 +155,7 @@ func (s *NotificationStack) validateAt(frontier uint64) error {
 		if !valid {
 			break
 		}
-		valid = entry.CompletedOrdinal > 0 && entry.CompletedOrdinal <= s.Revision &&
+		valid = entry.CompletedOrdinal > 0 && entry.ReadOrdinal() <= s.Revision &&
 			(i == 0 || s.Entries[i-1].CompletedOrdinal < entry.CompletedOrdinal)
 	}
 	if !valid {

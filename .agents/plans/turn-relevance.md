@@ -85,3 +85,7 @@ The completed turn owns the relevance and message. Changes to running processes 
 ## Assistant messages and visibility
 
 Only a turn with new assistant text can deliver a rated message. For a silent turn the authorization context still carries the earlier conversation, the list of current replies is empty and the rating is zero. Older evidence without a count retains its previous interpretation. A regression test projects the real relay events from an unnamed answer followed by a named offer and reads the answer using its opening event ordinal. The completion lookup continues to serve unnamed final replies. Browser tests verify that opening Decisions with two retained answers loads each body only as it becomes visible.
+
+## Completed messages outlive control decisions
+
+The user asked to fix message ownership before deciding whether to split GLiDE requests for accuracy. A form submission closes the preceding requests for input. It cannot retract delivered information. The worker can share one request, retaining the portion of the turn before the form for rating while the authorization and locator use the filtered history. When another prompt replaces a pending control decision, keep the immutable unfinished assessment in the relay database until its rating arrives. A late result can publish information only. It has no authority over the live turn. Use the publication ordinal for read acknowledgements and keep the completion ordinal for message lookup and Dismiss. Verify both event orders and restart.

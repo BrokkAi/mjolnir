@@ -59,11 +59,19 @@ func notificationIndex(entries []NotificationStackEntry, completedOrdinal uint64
 
 func clearNotifications(snapshot *RelaySnapshot, ordinal uint64) {
 	snapshot.PersonInputThrough = ordinal
+	snapshot.supersedePendingInput()
 	snapshot.Request = nil
 	if len(snapshot.NotificationStack.Entries) > 0 {
-		// A fresh slice: published snapshots may share the old one.
-		snapshot.NotificationStack.Entries = []NotificationStackEntry{}
-		snapshot.NotificationStack.Revision = ordinal
+		// A delivered update stays available for the daemon to acknowledge,
+		// even if another prompt precedes its next observation.
+		items := snapshot.NotificationStack.Entries
+		kept := slices.DeleteFunc(slices.Clone(items), func(e NotificationStackEntry) bool {
+			return e.Kind == NotificationKindNeedsInput || e.Relevance == nil
+		})
+		if len(kept) != len(items) {
+			snapshot.NotificationStack.Entries = kept
+			snapshot.NotificationStack.Revision = ordinal
+		}
 	}
 }
 
@@ -247,9 +255,48 @@ func (s *RelaySnapshot) ApplyHandbackCheckStarted(assignmentID string) {
 	s.HandbackChecks.Checked = insertSorted(s.HandbackChecks.Checked, assignmentID)
 }
 
+func (s *RelaySnapshot) publishDelivery(a *TurnAssessment, ordinal uint64) {
+	entry := NotificationStackEntry{
+		CompletedOrdinal: a.CompletedOrdinal, CompletedAtMs: a.CompletedAtMs,
+		Kind: NotificationKindImportant, Message: EntryMessageNone{}, Relevance: a.Relevance,
+	}
+	if a.DeliveryMessage != nil {
+		entry.Message = EntryMessageFound{Value: *a.DeliveryMessage}
+	} else if a.Relevance == nil && s.CompletedReplyMessage != nil {
+		entry.Message = EntryMessageFound{Value: *s.CompletedReplyMessage}
+	}
+	if a.Relevance != nil {
+		entry.PublishedOrdinal = ordinal
+	}
+	recordNotification(s, entry, ordinal)
+}
+
+// applyRating completes an archived request. A result for a previous
+// turn can never change the current action, retry, or open question.
+func (s *RelaySnapshot) applyRating(a *TurnAssessment, ordinal uint64) {
+	items := slices.Clone(s.PendingRatings)
+	if a.Status == StatusFailed {
+		for i := range items {
+			if items[i].Revision == a.Revision {
+				items[i] = *a
+			}
+		}
+	} else {
+		items = slices.DeleteFunc(items, func(item TurnAssessment) bool { return item.Revision == a.Revision })
+		if a.Relevance != nil && a.Attention != nil {
+			s.publishDelivery(a, ordinal)
+		}
+	}
+	s.PendingRatings = items
+}
+
 func (s *RelaySnapshot) ApplyTurnAssessmentUpdated(assessment *TurnAssessment, ordinal uint64, recordedAtMs int64) error {
 	snapshot := s
 
+	if previous := s.PendingRating(assessment.Revision); previous != nil && previous.CompletedOrdinal == assessment.CompletedOrdinal && previous.TurnID == assessment.TurnID {
+		s.applyRating(assessment, ordinal)
+		return nil
+	}
 	current := snapshot.Assessment
 	if current == nil {
 		return errors.New("assessment has no completed turn")
@@ -304,15 +351,12 @@ func (s *RelaySnapshot) ApplyTurnAssessmentUpdated(assessment *TurnAssessment, o
 				entry.Message = EntryMessageFound{Value: *assessment.QuestionMessage}
 			}
 			recordNotification(snapshot, entry, ordinal)
-		case report && assessment.Attention != nil && *assessment.Attention == AssessmentAttentionImportant &&
-			completed > snapshot.NotificationsReadThrough:
-			entry.Kind, entry.Message = NotificationKindImportant, EntryMessageNone{}
-			if assessment.DeliveryMessage != nil {
-				entry.Message = EntryMessageFound{Value: *assessment.DeliveryMessage}
-			} else if snapshot.CompletedReplyMessage != nil {
-				entry.Message = EntryMessageFound{Value: *snapshot.CompletedReplyMessage}
+		case report && assessment.Attention != nil && *assessment.Attention == AssessmentAttentionImportant:
+			// Only the first graded verdict publishes. Runtime refreshes
+			// cannot retract or resurrect a message already read.
+			if assessment.Relevance == nil && completed > snapshot.NotificationsReadThrough || assessment.Relevance != nil && current.Relevance == nil {
+				snapshot.publishDelivery(assessment, ordinal)
 			}
-			recordNotification(snapshot, entry, ordinal)
 		default:
 			if index, found := notificationIndex(snapshot.NotificationStack.Entries, completed); found {
 				snapshot.NotificationStack.Entries = slices.Delete(slices.Clone(snapshot.NotificationStack.Entries), index, index+1)
@@ -400,6 +444,15 @@ func (s *RelaySnapshot) ApplyRetryAssessmentResolved(commandID string, assessmen
 		} else {
 			snapshot.CapacityRetry = nil
 		}
+	}
+}
+
+func (s *RelaySnapshot) supersedePendingInput() {
+	if a := s.Assessment; a != nil && (a.Status == StatusPending || a.Status == StatusFailed) {
+		editAssessment(s, func(a *TurnAssessment) {
+			a.Status = StatusSuperseded
+			a.Reason = "user_or_lifecycle_action"
+		})
 	}
 }
 
@@ -558,6 +611,7 @@ func (s *RelaySnapshot) applyContextClearedAssessment(ordinal uint64) {
 	snapshot.DelegatedParentInstructionsOmitted = false
 	snapshot.PriorGuardianReviews = nil
 	snapshot.Assessment = nil
+	snapshot.PendingRatings = nil
 	// The conversation that held any open request is gone, so fence it like
 	// person input; a fresh conversation inherits no question.
 	clearNotifications(snapshot, ordinal)
@@ -598,6 +652,55 @@ func editAssessmentContext(snapshot *RelaySnapshot, edit func(*ContextHistory)) 
 	snapshot.AssessmentContext = &context
 }
 
+// CaptureTurnReplies separates the messages a person received from those
+// that can still require their input. Never include an earlier automatic
+// turn in the suffix, even when a form hid several turns at once.
+func (s *RelaySnapshot) CaptureTurnReplies(e *TurnEvidence) {
+	e.Authorization = s.AuthorizationContext()
+	n := s.TurnReplyCount
+	if e.Authorization != nil {
+		_, visible := e.Authorization.LatestExchange()
+		if n > len(visible) && s.AssessmentContext.SetAsideThrough != nil {
+			h := *s.AssessmentContext
+			h.SetAsideThrough = nil
+			all := h.ReaderView()
+			_, replies := all.LatestExchange()
+			e.BeforeInput = slices.Clone(replies[max(0, len(replies)-n) : len(replies)-len(visible)])
+		}
+		n = min(n, len(visible)+len(e.BeforeInput))
+	}
+	e.TurnReplyCount = &n
+	if n == 0 {
+		e.AssistantTextTail = ""
+	}
+}
+
+// A replacement removes a turn's authority to direct the worker, never
+// its outstanding rating. Usually the request is already in flight. If
+// input beat even request preparation, freeze the outgoing history now.
+func (s *RelaySnapshot) retainRating(a TurnAssessment) {
+	if s.ManagedSubagent || a.Relevance != nil || a.Glide != nil || (a.Status != StatusPending && a.Status != StatusFailed) {
+		return
+	}
+	if a.Evidence == nil {
+		e := TurnEvidence{Phase: TurnPhaseReplied, Completion: &a.Completion}
+		s.CaptureTurnReplies(&e)
+		a.Evidence = &e
+	}
+	if a.Evidence.Authorization != nil && a.Evidence.ReplyCount() > 0 {
+		s.PendingRatings = append(slices.Clone(s.PendingRatings), a)
+	}
+}
+
+func (s *RelaySnapshot) PendingRating(revision uint64) *TurnAssessment {
+	for i := range s.PendingRatings {
+		if s.PendingRatings[i].Revision == revision {
+			return &s.PendingRatings[i]
+		}
+	}
+	return nil
+}
+
 // editAssessment applies edit to a private copy of the assessment, when
 // there is one.
 func editAssessment(snapshot *RelaySnapshot, edit func(*TurnAssessment)) {
@@ -606,6 +709,9 @@ func editAssessment(snapshot *RelaySnapshot, edit func(*TurnAssessment)) {
 	}
 	assessment := *snapshot.Assessment
 	edit(&assessment)
+	if !assessment.Current() {
+		snapshot.retainRating(*snapshot.Assessment)
+	}
 	snapshot.Assessment = &assessment
 }
 

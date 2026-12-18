@@ -149,7 +149,7 @@ func notificationCardEqual(a, b *NotificationCard) bool {
 }
 
 func notificationStackEntryEqual(a, b *core.NotificationStackEntry) bool {
-	return a.CompletedOrdinal == b.CompletedOrdinal && a.CompletedAtMs == b.CompletedAtMs &&
+	return a.CompletedOrdinal == b.CompletedOrdinal && a.PublishedOrdinal == b.PublishedOrdinal && a.CompletedAtMs == b.CompletedAtMs &&
 		a.Kind == b.Kind && optionalEqual(a.Relevance, b.Relevance) && entryMessageEqual(a.Message, b.Message)
 }
 

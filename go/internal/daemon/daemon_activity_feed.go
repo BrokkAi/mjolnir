@@ -148,7 +148,7 @@ func activityCandidates(s *store.ActivityState, p *wiretypes.RuntimeProjection, 
 	add := func(event core.ActivityFeedEntry) {
 		// A queued projection may predate a read or an eviction. Only the
 		// writer knows which completions have already left the unread prefix.
-		if event.Completion != nil && event.Completion.CompletedOrdinal <= s.Cutoffs[event.SessionID] {
+		if event.Completion != nil && event.Completion.ReadOrdinal() <= s.Cutoffs[event.SessionID] {
 			return
 		}
 		record := p.Records.GetShared(event.SessionID)
@@ -459,7 +459,7 @@ func advanceActivity(s *store.ActivityState, through uint64) {
 		}
 	}
 	slices.SortFunc(completions, func(a, b store.ActivityRow) int {
-		return cmp.Compare(a.Completion.CompletedOrdinal, b.Completion.CompletedOrdinal)
+		return cmp.Compare(a.Completion.ReadOrdinal(), b.Completion.ReadOrdinal())
 	})
 	blocked := map[string]bool{}
 	for _, r := range completions {
@@ -467,9 +467,9 @@ func advanceActivity(s *store.ActivityState, through uint64) {
 			blocked[r.SessionID] = true
 		}
 		if !blocked[r.SessionID] {
-			s.Cutoffs[r.SessionID] = max(s.Cutoffs[r.SessionID], r.Completion.CompletedOrdinal)
+			s.Cutoffs[r.SessionID] = max(s.Cutoffs[r.SessionID], r.Completion.ReadOrdinal())
 		}
-		if r.State != store.ActivityRetained && !pendingAnswer(r) && r.Completion.CompletedOrdinal <= s.Cutoffs[r.SessionID] {
+		if r.State != store.ActivityRetained && !pendingAnswer(r) && r.Completion.ReadOrdinal() <= s.Cutoffs[r.SessionID] {
 			delete(s.Rows, activityKey(r.ActivityFeedEntry))
 		}
 	}

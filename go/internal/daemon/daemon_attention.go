@@ -319,7 +319,7 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 					viewed = max(viewed, activity.state.LegacyImportant[id])
 				}
 				hasReadEntry := slices.ContainsFunc(live.NotificationStack.Entries, func(entry core.NotificationStackEntry) bool {
-					return entry.Kind == core.NotificationKindImportant && entry.CompletedOrdinal <= viewed
+					return entry.Kind == core.NotificationKindImportant && entry.ReadOrdinal() <= viewed
 				})
 				_, eligible := current.eligible[id]
 				if view.Connected && hasReadEntry && eligible {
@@ -1059,7 +1059,7 @@ func notificationCard(runtimeArg *wiretypes.RuntimeProjection, id string, attent
 	var entries []core.NotificationStackEntry
 	if live != nil && live.SupportsNotificationStack() {
 		for _, entry := range live.NotificationStack.Entries {
-			if entry.CompletedOrdinal > runtimeArg.ActivityCutoffs[id] && (entry.Kind == core.NotificationKindNeedsInput || entry.CompletedOrdinal > runtimeArg.LegacyImportant[id]) {
+			if entry.ReadOrdinal() > runtimeArg.ActivityCutoffs[id] && (entry.Kind == core.NotificationKindNeedsInput || entry.ReadOrdinal() > runtimeArg.LegacyImportant[id]) {
 				entry.Kind = core.NotificationKindImportant
 				entries = append(entries, entry)
 			}

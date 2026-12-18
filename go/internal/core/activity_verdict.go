@@ -5,6 +5,8 @@
 
 package core
 
+import "slices"
+
 const UserPromptBytes = 1024
 const AssistantTextBytes = 2048
 const ToolTitleBytes = 128
@@ -70,6 +72,9 @@ type ToolOutcome struct {
 }
 
 type TurnEvidence struct {
+	// Earlier text in this turn that a form submission removed from the
+	// unresolved-input history. Still eligible for the delivery judgment.
+	BeforeInput []EvidenceMessage `json:"before_input,omitempty"`
 	// Zero means no assistant text. Evidence from older workers has no
 	// count and uses the ordinary final-message questions.
 	TurnReplyCount *int            `json:"turn_reply_count,omitempty"`
@@ -81,7 +86,7 @@ type TurnEvidence struct {
 	// so Jev can judge whether anyone still depends on them. Empty on older
 	// workers.
 	Background         []BackgroundEvidence `json:"background,omitempty"`
-	Harness            HarnessKind          `json:"harness"`
+	Harness            HarnessKind          `json:"harness,omitempty"`
 	Phase              TurnPhase            `json:"phase"`
 	SilentForS         uint64               `json:"silent_for_s"`
 	ToolsInFlight      []ToolEvidence       `json:"tools_in_flight"`
@@ -98,6 +103,16 @@ func (e *TurnEvidence) ReplyCount() int {
 		return 1
 	}
 	return *e.TurnReplyCount
+}
+
+// Exchange keeps the locator and control history filtered. Only the
+// completed-turn rating sees the replies from before a form submission.
+func (e *TurnEvidence) Exchange(history *ContextHistory) (string, []EvidenceMessage) {
+	user, replies := history.LatestExchange()
+	if e.ReplyCount() == 0 {
+		return user, nil
+	}
+	return user, slices.Concat(e.BeforeInput, replies)
 }
 
 // MarshalJSON writes ToolsInFlight as a list even when it is nil, as serde

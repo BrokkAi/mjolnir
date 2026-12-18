@@ -929,6 +929,7 @@ func TestRichSnapshotRoundTripAndSinglePartUpdate(t *testing.T) {
 	u64 := func(value uint64) *uint64 { return &value }
 	s.ReviewOpen = true
 	s.ManagedSubagent = true
+	s.PendingRatings = []core.TurnAssessment{core.TurnAssessmentPending("delivery", 6, 100, core.CompletionEvidence{})}
 	s.TurnReplyCount = 2
 	s.CompletedReplyMessage = str("reply")
 	s.WorkLiveness = &core.WorkLiveness{CompletedOrdinal: 7, Alive: 1, CheckedAtMs: 99}

@@ -2176,9 +2176,10 @@ type RelaySnapshot struct {
 	LocallyReportedFinishes []LocalFinishReceipt `json:"locally_reported_finishes,omitempty"`
 
 	// Prompted and autonomous turns may each contain several replies.
-	TurnReplyCount        int     `json:"turn_reply_count,omitempty"`
-	CompletedReplyMessage *string `json:"completed_reply_message,omitempty"`
-	ManagedSubagent       bool    `json:"managed_subagent"`
+	PendingRatings        []TurnAssessment `json:"pending_ratings,omitempty"`
+	TurnReplyCount        int              `json:"turn_reply_count,omitempty"`
+	CompletedReplyMessage *string          `json:"completed_reply_message,omitempty"`
+	ManagedSubagent       bool             `json:"managed_subagent"`
 	// Whether the work processes the latest finished turn left running are
 	// still alive. Owned by the worker (see WorkLiveness). Set when a turn
 	// completes with live process identities, cleared when the next prompt is

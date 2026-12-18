@@ -825,3 +825,29 @@ func TestActivityAnswerDismissalIsIndependentOfReadAndEviction(t *testing.T) {
 		t.Fatalf("after dismissal: %d pending, %d in Activity", len(f.Answers), len(f.Entries))
 	}
 }
+
+func TestActivityFeedReadsInPublicationOrderWhenAnEarlierAnswerArrivesLate(t *testing.T) {
+	p := attnRuntime()
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	p.Metadata.NotificationCards = &cards
+	entry := func(turn, published uint64) core.NotificationStackEntry {
+		return core.NotificationStackEntry{Kind: core.NotificationKindImportant, CompletedOrdinal: turn, PublishedOrdinal: published, Message: core.EntryMessageNone{}, Relevance: &core.TurnRelevance{Answer: true}}
+	}
+	cards.Insert("parent", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{entry(20, 25)}})
+	reconcileActivity(&s, &p)
+	advanceActivity(&s, 1)
+	cards.Insert("parent", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{entry(10, 30)}})
+	reconcileActivity(&s, &p)
+	advanceActivity(&s, 1)
+	var o activityOwner
+	o.publish(&s)
+	feed := o.current.Load().feed
+	if len(feed.Answers) != 2 || len(feed.Entries) != 2 || feed.Entries[1].Completion.CompletedOrdinal != 10 || s.Cutoffs["parent"] != 25 {
+		t.Fatalf("late publication: %+v, %+v", feed, s.Cutoffs)
+	}
+	advanceActivity(&s, 2)
+	if s.Cutoffs["parent"] != 30 {
+		t.Fatalf("stale receipt %v", s.Cutoffs)
+	}
+}

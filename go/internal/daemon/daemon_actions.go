@@ -179,8 +179,8 @@ func (r *RuntimeState) dismissNotification(ctx context.Context, sessionID string
 		}
 		stack := view.Operational.Get().NotificationStack
 		for _, entry := range stack.Entries {
-			if entry.Kind == core.NotificationKindImportant && (through == nil || entry.CompletedOrdinal > *through) {
-				value := entry.CompletedOrdinal
+			if entry.Kind == core.NotificationKindImportant && (through == nil || entry.ReadOrdinal() > *through) {
+				value := entry.ReadOrdinal()
 				through = &value
 			}
 		}

@@ -2122,3 +2122,118 @@ func TestGlideEarlierUnnamedAnswerSelectsItsMaterializedMessage(t *testing.T) {
 	}
 	t.Fatalf("target %q did not select the answer", target.Value)
 }
+
+func TestGlideAnsweredFormSeparatesDeliveryFromOutstandingQuestions(t *testing.T) {
+	for _, followUp := range []bool{false, true} {
+		relay := settledClaudeRelay(t, t.TempDir())
+		relay.setAcpReady(true)
+		journalTestSessionConfigured(t, relay)
+		submitRelay(relay, "first-turn", prompt("How many jobs remain?"))
+		journalTestClaim(t, relay)
+		settledReplyWithID(t, relay, settledID("answer"), "One job remains.")
+		settledAnswerElicitation(t, relay)
+		if followUp {
+			settledReplyWithID(t, relay, settledID("next"), "Which branch?")
+		}
+		finishPrompt(relay, "first-turn")
+		verdictPrepare(t, relay)
+		pending := verdictPending(t, relay)
+		e := pending.Evidence
+		facts := relay.ActivityFacts()
+		value, err := project(&e, *e.Authorization, &facts, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire := verdictNormalized(t, value)
+		replies := wire["current_assistant_replies"].([]any)
+		n := 1
+		glide := glideAnswer("finished", nil)
+		if followUp {
+			n = 2
+			glide = glideAnswer("await_input", nil)
+			glide.Delivery = &core.Distribution[map[string]float64]{Probabilities: map[string]float64{"r0": 1, "r1": 0}}
+		}
+		if len(replies) != n || e.ReplyCount() != n || !strings.Contains(replies[0].(string), "One job remains.") || wire["before_input"] != nil {
+			t.Fatalf("lost delivered text: %v", wire)
+		}
+		if _, visible := e.Authorization.LatestExchange(); len(visible) != n-1 {
+			t.Fatalf("answered form leaked into control history: %v", visible)
+		}
+		glide.Answer = &core.Distribution[core.AnswerScores]{Probabilities: core.AnswerScores{Yes: 1}}
+		glide.Importance = &core.Distribution[core.ImportanceScores]{Probabilities: core.ImportanceScores{One: 1}}
+		verdictApplyGlide(t, relay, pending.Generation, glide)
+		entries := relay.snapshot.NotificationStack.Entries
+		if len(entries) != 1 || entries[0].Message != (core.EntryMessageFound{Value: "agent:answer"}) || !entries[0].Relevance.Answer {
+			t.Fatalf("wrong delivery: %+v", entries)
+		}
+		if followUp {
+			req := relay.questionLocatorRequest(pending.Generation)
+			if req == nil || !slices.Equal(req.MessageIDs, []string{"next"}) {
+				t.Fatalf("locator: %+v", req)
+			}
+		}
+		relay.Shutdown()
+	}
+}
+
+func TestGlideLateRatingAcrossPromptAndRestart(t *testing.T) {
+	for _, prepared := range []bool{false, true} {
+		dir := t.TempDir()
+		relay := settledClaudeRelay(t, dir)
+		relay.setAcpReady(true)
+		journalTestSessionConfigured(t, relay)
+		submitRelay(relay, "first-turn", prompt("How many jobs remain?"))
+		journalTestClaim(t, relay)
+		settledReplyWithID(t, relay, settledID("original"), "One job remains.")
+		finishPrompt(relay, "first-turn")
+		first := relay.snapshot.Assessment.CompletedOrdinal
+		if prepared {
+			verdictPrepare(t, relay)
+			verdictPending(t, relay)
+		}
+		submitRelay(relay, "second-turn", prompt("What is its name?"))
+		journalTestClaim(t, relay)
+		settledReplyWithID(t, relay, settledID("second"), "It is called build.")
+		finishPrompt(relay, "second-turn")
+		verdictPrepare(t, relay)
+		second := verdictPending(t, relay)
+		if prepared {
+			verdictNonePending(t, relay)
+		}
+		glide := glideAnswer("finished", nil)
+		glide.Answer = &core.Distribution[core.AnswerScores]{Probabilities: core.AnswerScores{Yes: 1}}
+		glide.Importance = &core.Distribution[core.ImportanceScores]{Probabilities: core.ImportanceScores{One: 1}}
+		verdictApplyGlide(t, relay, second.Generation, glide)
+		fields, err := relay.liveSyncFields()
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkpoint, err := core.CheckpointDecode(fields.AssessmentState)
+		if err != nil || len(checkpoint.PendingRatings) != 1 || checkpoint.PendingRatings[0].CompletedOrdinal != first {
+			t.Fatalf("checkpoint lost unfinished rating: %v", err)
+		}
+		through := relay.snapshot.NotificationStack.Entries[0].ReadOrdinal()
+		submitRelay(relay, "read-latest", core.RelayCommandNotificationsRead{Through: through})
+		relay.Shutdown()
+		relay = settledReopen(t, dir)
+		verdictPrepare(t, relay)
+		previous := verdictPending(t, relay)
+		if previous.Generation != first || previous.Evidence.AssistantTextTail != "One job remains." {
+			t.Fatalf("wrong evidence %+v", previous)
+		}
+		live := core.DeepClone(relay.snapshot.Assessment)
+		late := glideAnswer("await_input", nil)
+		late.Answer, late.Importance = glide.Answer, glide.Importance
+		verdictApplyGlide(t, relay, previous.Generation, late)
+		if !reflect.DeepEqual(live, relay.snapshot.Assessment) || relay.snapshot.OpenRequest() != nil || len(relay.snapshot.PendingRatings) != 0 {
+			t.Fatal("late rating changed the current turn or remained pending")
+		}
+		submitRelay(relay, "third-turn", prompt("Thanks."))
+		entries := relay.snapshot.NotificationStack.Entries
+		if len(entries) != 1 || entries[0].CompletedOrdinal != first || entries[0].ReadOrdinal() <= through || entries[0].Message != (core.EntryMessageFound{Value: "agent:original"}) {
+			t.Fatalf("late delivery missing or already read: %+v", entries)
+		}
+		verdictNonePending(t, relay)
+		relay.Shutdown()
+	}
+}

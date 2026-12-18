@@ -530,6 +530,7 @@ const (
 	whileClassifyingChild whileClassifying = iota
 	whileClassifyingWait
 	whileClassifyingStop
+	whileClassifyingFollowUp
 	whileClassifyingKeepCurrent
 	// whileClassifyingCheckpoint: a checkpoint barrier becomes ready while
 	// the classifier is asked.
@@ -641,6 +642,9 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 					winner = input
 				case "answer":
 					winner = "no"
+					if action == whileClassifyingFollowUp {
+						winner = "yes"
+					}
 				case "importance":
 					winner = "one"
 				case "failure", "attention":
@@ -874,6 +878,15 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 			t.Fatalf("%#v", response)
 		}
 	}
+	if action == whileClassifyingFollowUp {
+		barrier("prompt-next", prompt("What about the next job?"))
+		if err := wakes.trySend(); err != nil {
+			t.Fatal(err)
+		}
+		waitUntilState("next turn runs without waiting for the answer", func(s core.RelayOperationalState) bool {
+			return s.ActivePrompt != nil && s.ActivePrompt.CommandID == "prompt-next"
+		})
+	}
 	var cut *core.RelayCursor
 	if action == whileClassifyingCheckpoint {
 		barrier("checkpoint-barrier", core.RelayCommandBeginCheckpoint{})
@@ -909,6 +922,15 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 		})
 		if state().LatestOrdinal <= cut.Ordinal {
 			t.Error("the held answer was never journaled")
+		}
+	case action == whileClassifyingFollowUp:
+		waitUntilState("earlier answer arrives during the next prompt", func(s core.RelayOperationalState) bool {
+			return len(s.NotificationStack.Entries) == 1
+		})
+		s := state()
+		e := s.NotificationStack.Entries[0]
+		if e.Relevance == nil || !e.Relevance.Answer || s.OpenRequest != nil || s.ActivePrompt == nil || s.ActivePrompt.CommandID != "prompt-next" {
+			t.Fatalf("late answer applied as a control decision: %+v", e)
 		}
 	case action == whileClassifyingWait:
 		waitUntilState("the classifier's activity decision", func(state core.RelayOperationalState) bool {
@@ -1000,6 +1022,10 @@ func TestRepliedVerdictPublishesWithoutDelayingCompletionAndClearsOnOutput(t *te
 // Hard-won: 634af0a: a classifier journal write moved the checkpoint cut and made suspend fail.
 func TestAClassifierAnswerWaitsForAReadyCheckpointBarrier(t *testing.T) {
 	completedTurnWithBackground(t, whileClassifyingCheckpoint, "finished", 0)
+}
+
+func TestRepliedVerdictDeliversAfterFollowUpWithoutBlockingIt(t *testing.T) {
+	completedTurnWithBackground(t, whileClassifyingFollowUp, "finished", 0)
 }
 
 func TestShutdownCancelsPendingRepliedVerdict(t *testing.T) {
