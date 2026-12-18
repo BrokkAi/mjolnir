@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -40,17 +41,17 @@ func TestWorkCompleteMovePreservesOnlyOpenEpisode(t *testing.T) {
 	p.Records.Insert("s", core.SessionRecord{ID: "s", State: core.SessionStateStopped})
 	p.Moves.Insert("s", core.MoveOperation{})
 	rows := map[string]store.WorkCompleteRow{"s": {SessionID: "s", State: store.WorkCompleteStateOpen, EpisodeID: "episode"}}
-	if mutations, _ := workCompleteTransitions(&p, rows, 1, nil); len(mutations) != 0 {
+	if mutations, _ := workCompleteTransitions(&p, rows, 1, nil, nil); len(mutations) != 0 {
 		t.Fatalf("open episode changed during move: %+v", mutations)
 	}
 	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateArmed}
-	if mutations, _ := workCompleteTransitions(&p, rows, 2, nil); len(mutations) != 1 || mutations[0].Row.State != store.WorkCompleteStateDismissed {
+	if mutations, _ := workCompleteTransitions(&p, rows, 2, nil, nil); len(mutations) != 1 || mutations[0].Row.State != store.WorkCompleteStateDismissed {
 		t.Fatalf("armed episode was not reset: %+v", mutations)
 	}
 	var stopped wiretypes.RuntimeProjection
 	stopped.Records.Insert("s", core.SessionRecord{ID: "s", State: core.SessionStateStopped})
 	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateOpen, EpisodeID: "episode"}
-	if mutations, _ := workCompleteTransitions(&stopped, rows, 3, nil); len(mutations) != 0 {
+	if mutations, _ := workCompleteTransitions(&stopped, rows, 3, nil, nil); len(mutations) != 0 {
 		t.Fatalf("stopped open episode was not preserved: %+v", mutations)
 	}
 }
@@ -59,7 +60,7 @@ func TestWorkCompleteCommittedArchiveDeletesRowAbsentFromProjection(t *testing.T
 	var p wiretypes.RuntimeProjection
 	rows := map[string]store.WorkCompleteRow{"s": {SessionID: "s", State: store.WorkCompleteStateOpen, EpisodeID: "episode"}}
 	facts := map[string]store.WorkCompleteSessionFact{"s": {State: core.SessionStateStopped, Archived: true}}
-	mutations, _ := workCompleteTransitions(&p, rows, 1, facts)
+	mutations, _ := workCompleteTransitions(&p, rows, 1, facts, nil)
 	if len(mutations) != 1 || !mutations[0].Delete || mutations[0].SessionID != "s" {
 		t.Fatalf("archived row was not deleted: %+v", mutations)
 	}
@@ -73,7 +74,7 @@ func TestWorkCompletePostMoveIdleDoesNotReopenBaseline(t *testing.T) {
 	tail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: 10, CompletedAtMs: 10, Outcome: core.TurnOutcomeKindCompleted{StopReason: "end_turn"}}
 	p.Transcripts.Insert("s", tail)
 	rows := map[string]store.WorkCompleteRow{"s": {SessionID: "s", State: store.WorkCompleteStateDismissed, CompletedOrdinal: 10}}
-	if mutations, _ := workCompleteTransitions(&p, rows, 11, nil); len(mutations) != 0 {
+	if mutations, _ := workCompleteTransitions(&p, rows, 11, nil, nil); len(mutations) != 0 {
 		t.Fatalf("post-Move idle reopened baseline: %+v", mutations)
 	}
 }
@@ -87,7 +88,7 @@ func TestWorkCompleteTransitions(t *testing.T) {
 		p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: state, SubtreeAgentBusy: agent})
 	}
 	apply := func(now int64) []falseIdleDiagnostic {
-		mutations, diag := workCompleteTransitions(&p, rows, now, nil)
+		mutations, diag := workCompleteTransitions(&p, rows, now, nil, nil)
 		for _, m := range mutations {
 			if m.Delete {
 				delete(rows, m.SessionID)
@@ -152,14 +153,14 @@ func TestWorkCompleteInterruptedAndCoalesced(t *testing.T) {
 	tail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: 9, CompletedAtMs: 10, Outcome: core.TurnOutcomeKindInterrupted{}}
 	p.Transcripts.Insert("s", tail)
 	rows := map[string]store.WorkCompleteRow{"s": {SessionID: "s", State: store.WorkCompleteStateArmed, CompletedOrdinal: 8}}
-	mutations, _ := workCompleteTransitions(&p, rows, 20, nil)
+	mutations, _ := workCompleteTransitions(&p, rows, 20, nil, nil)
 	if len(mutations) != 1 || mutations[0].Row.State != store.WorkCompleteStateDismissed || mutations[0].Row.EpisodeID != "" || mutations[0].Row.CompletedOrdinal != 9 {
 		t.Fatalf("interrupted: %+v", mutations)
 	}
 	tail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: 9, CompletedAtMs: 10, Outcome: core.TurnOutcomeKindCompleted{StopReason: "end_turn"}}
 	p.Transcripts.Insert("s", tail)
 	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateDismissed, EpisodeID: "old", CompletedOrdinal: 8}
-	mutations, _ = workCompleteTransitions(&p, rows, 21, nil)
+	mutations, _ = workCompleteTransitions(&p, rows, 21, nil, nil)
 	if len(mutations) != 1 || mutations[0].Row.State != store.WorkCompleteStateOpen || mutations[0].Row.EpisodeID == "old" {
 		t.Fatalf("coalesced: %+v", mutations)
 	}
@@ -183,7 +184,7 @@ func TestWorkCompleteRestartAndFalseIdleDiagnostics(t *testing.T) {
 		t.Helper()
 		var diagnostics []falseIdleDiagnostic
 		_, err := store.ReconcileWorkComplete(func(rows map[string]store.WorkCompleteRow, facts map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
-			m, d := workCompleteTransitions(&p, rows, now, facts)
+			m, d := workCompleteTransitions(&p, rows, now, facts, nil)
 			diagnostics = d
 			return m, nil
 		})
@@ -275,20 +276,20 @@ func TestWorkCompleteCoalescedBaselineAndResume(t *testing.T) {
 	seededRows := map[string]store.WorkCompleteRow{
 		"s": {SessionID: "s", State: store.WorkCompleteStateDismissed, CompletedOrdinal: 0},
 	}
-	if staleMut, _ := workCompleteTransitions(&stale, seededRows, 99, nil); len(staleMut) != 0 {
+	if staleMut, _ := workCompleteTransitions(&stale, seededRows, 99, nil, nil); len(staleMut) != 0 {
 		t.Fatalf("stale projection deleted seeded baseline: %+v", staleMut)
 	}
 	setOrdinal(10)
 	// First idle observation of an untracked historical session (e.g. upgrade
 	// or import) always baselines at its current ordinal instead of opening.
-	m, _ := workCompleteTransitions(&p, rows, 100, nil)
+	m, _ := workCompleteTransitions(&p, rows, 100, nil, nil)
 	if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateDismissed || m[0].Row.EpisodeID != "" || m[0].Row.CompletedOrdinal != 10 {
 		t.Fatalf("untracked historical session should baseline: %+v", m)
 	}
 	// A newly created session starts with a dismissed ordinal-0 baseline row
 	// (seeded at creation), so a coalesced first turn advances past 0 and opens.
 	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateDismissed, CompletedOrdinal: 0}
-	m, _ = workCompleteTransitions(&p, rows, 101, nil)
+	m, _ = workCompleteTransitions(&p, rows, 101, nil, nil)
 	if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateOpen {
 		t.Fatalf("coalesced first turn: %+v", m)
 	}
@@ -297,24 +298,24 @@ func TestWorkCompleteCoalescedBaselineAndResume(t *testing.T) {
 	cancelledTail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: 11, CompletedAtMs: 101, Outcome: core.TurnOutcomeKindCompleted{StopReason: "cancelled"}}
 	p.Transcripts.Insert("s", cancelledTail)
 	rows["s"] = m[0].Row
-	m, _ = workCompleteTransitions(&p, rows, 101, nil)
+	m, _ = workCompleteTransitions(&p, rows, 101, nil, nil)
 	if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateDismissed || m[0].Row.EpisodeID != "" || m[0].Row.CompletedOrdinal != 11 {
 		t.Fatalf("cancelled stop reason opened work complete: %+v", m)
 	}
 	setOrdinal(10)
 	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateDismissed, CompletedOrdinal: 10}
-	m, _ = workCompleteTransitions(&p, rows, 102, nil)
+	m, _ = workCompleteTransitions(&p, rows, 102, nil, nil)
 	if len(m) != 0 {
 		t.Fatalf("baseline reopened: %+v", m)
 	}
 	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleBusy, SubtreeAgentBusy: true})
-	m, d := workCompleteTransitions(&p, rows, 103, nil)
+	m, d := workCompleteTransitions(&p, rows, 103, nil, nil)
 	if len(d) != 0 || len(m) != 1 || m[0].Row.State != store.WorkCompleteStateArmed {
 		t.Fatalf("baseline activity: %+v %+v", m, d)
 	}
 	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
 	setOrdinal(15)
-	m, _ = workCompleteTransitions(&p, rows, 104, nil)
+	m, _ = workCompleteTransitions(&p, rows, 104, nil, nil)
 	if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateOpen {
 		t.Fatalf("downtime completion: %+v", m)
 	}
@@ -323,18 +324,18 @@ func TestWorkCompleteCoalescedBaselineAndResume(t *testing.T) {
 	record.State = core.SessionStateStopped
 	p.Records.Insert("s", record)
 	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateDismissed, CompletedOrdinal: 15}
-	m, _ = workCompleteTransitions(&p, rows, 105, nil)
+	m, _ = workCompleteTransitions(&p, rows, 105, nil, nil)
 	if len(m) != 0 {
 		t.Fatalf("suspend baseline changed: %+v", m)
 	}
 	record.State = core.SessionStateRunning
 	p.Records.Insert("s", record)
-	m, _ = workCompleteTransitions(&p, rows, 106, nil)
+	m, _ = workCompleteTransitions(&p, rows, 106, nil, nil)
 	if len(m) != 0 {
 		t.Fatalf("bare resume reopened: %+v", m)
 	}
 	setOrdinal(16)
-	m, _ = workCompleteTransitions(&p, rows, 107, nil)
+	m, _ = workCompleteTransitions(&p, rows, 107, nil, nil)
 	if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateOpen {
 		t.Fatalf("after resume completion: %+v", m)
 	}
@@ -381,7 +382,7 @@ func TestWorkCompleteOlderParentCancellationDoesNotSuppressChildCompletion(t *te
 
 			// Parent's initial cancelled turn baselines at ordinal 10 without opening.
 			p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
-			m, _ := workCompleteTransitions(&p, rows, 200, nil)
+			m, _ := workCompleteTransitions(&p, rows, 200, nil, nil)
 			if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateDismissed || m[0].Row.CompletedOrdinal != 10 {
 				t.Fatalf("initial cancellation baseline: %+v", m)
 			}
@@ -389,7 +390,7 @@ func TestWorkCompleteOlderParentCancellationDoesNotSuppressChildCompletion(t *te
 
 			// A child becomes busy without changing the parent's completed ordinal.
 			p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleBusy, SubtreeAgentBusy: true})
-			m, _ = workCompleteTransitions(&p, rows, 201, nil)
+			m, _ = workCompleteTransitions(&p, rows, 201, nil, nil)
 			if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateArmed || m[0].Row.CompletedOrdinal != 10 {
 				t.Fatalf("child busy arm: %+v", m)
 			}
@@ -397,14 +398,14 @@ func TestWorkCompleteOlderParentCancellationDoesNotSuppressChildCompletion(t *te
 
 			// When the child finishes, the older parent cancellation at ordinal 10 must not suppress the card.
 			p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
-			m, _ = workCompleteTransitions(&p, rows, 202, nil)
+			m, _ = workCompleteTransitions(&p, rows, 202, nil, nil)
 			if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateOpen || m[0].Row.EpisodeID == "" {
 				t.Fatalf("child completion after older cancellation: %+v", m)
 			}
 			rows["s"] = m[0].Row
 
 			// A follow-up idle tick keeps the open episode intact.
-			m, _ = workCompleteTransitions(&p, rows, 203, nil)
+			m, _ = workCompleteTransitions(&p, rows, 203, nil, nil)
 			if len(m) != 0 {
 				t.Fatalf("open episode mutated on steady idle: %+v", m)
 			}
@@ -417,7 +418,7 @@ func TestWorkCompleteOlderParentCancellationDoesNotSuppressChildCompletion(t *te
 				Outcome:          core.TurnOutcomeKindInterrupted{},
 			}
 			p.Transcripts.Insert("s", interruptedTail)
-			m, _ = workCompleteTransitions(&p, rows, 205, nil)
+			m, _ = workCompleteTransitions(&p, rows, 205, nil, nil)
 			if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateDismissed || m[0].Row.EpisodeID != "" || m[0].Row.CompletedOrdinal != 11 {
 				t.Fatalf("new interruption did not disqualify: %+v", m)
 			}
@@ -434,13 +435,13 @@ func TestWorkCompleteOlderParentCancellationDoesNotSuppressChildCompletion(t *te
 			}
 			p.Transcripts.Insert("s", busyInterruptedTail)
 			p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleBusy, SubtreeAgentBusy: true})
-			m, _ = workCompleteTransitions(&p, rows, 207, nil)
+			m, _ = workCompleteTransitions(&p, rows, 207, nil, nil)
 			if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateArmed || m[0].Row.CompletedOrdinal != 11 {
 				t.Fatalf("arm while interrupted should keep pre-episode baseline 11: %+v", m)
 			}
 			rows["s"] = m[0].Row
 			p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
-			m, _ = workCompleteTransitions(&p, rows, 208, nil)
+			m, _ = workCompleteTransitions(&p, rows, 208, nil, nil)
 			if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateDismissed || m[0].Row.EpisodeID != "" || m[0].Row.CompletedOrdinal != 12 {
 				t.Fatalf("interrupted turn observed while busy opened work complete: %+v", m)
 			}
@@ -485,7 +486,7 @@ func TestWorkCompleteSubtreeFalseIdleAttribution(t *testing.T) {
 		PersonInputThrough: 6,
 		ActivePrompt:       &core.ActiveRelayPrompt{CommandID: "user-prompt-1"},
 	}))
-	if _, diag := workCompleteTransitions(&p, rows, 200, nil); len(diag) != 0 {
+	if _, diag := workCompleteTransitions(&p, rows, 200, nil, nil); len(diag) != 0 {
 		t.Fatalf("direct user prompt on child logged false idle: %+v", diag)
 	}
 
@@ -495,7 +496,7 @@ func TestWorkCompleteSubtreeFalseIdleAttribution(t *testing.T) {
 		PersonInputThrough: 5,
 		ActivePrompt:       &core.ActiveRelayPrompt{CommandID: "mailbox-wake-42"},
 	}))
-	if _, diag := workCompleteTransitions(&p, rows, 201, nil); len(diag) != 0 {
+	if _, diag := workCompleteTransitions(&p, rows, 201, nil, nil); len(diag) != 0 {
 		t.Fatalf("waking mail on child logged false idle: %+v", diag)
 	}
 
@@ -505,7 +506,7 @@ func TestWorkCompleteSubtreeFalseIdleAttribution(t *testing.T) {
 		PersonInputThrough: 5,
 		ActivePrompt:       &core.ActiveRelayPrompt{CommandID: core.GeneratedPromptAutoContinue.CommandID("1")},
 	}))
-	_, diag := workCompleteTransitions(&p, rows, 202, nil)
+	_, diag := workCompleteTransitions(&p, rows, 202, nil, nil)
 	if len(diag) != 1 {
 		t.Fatalf("unexplained child resumption diagnostics = %+v, want 1", diag)
 	}
@@ -530,7 +531,7 @@ func TestWorkCompleteSubtreeFalseIdleAttribution(t *testing.T) {
 		PersonInputThrough: 5,
 		ActivePrompt:       &core.ActiveRelayPrompt{CommandID: core.GeneratedPromptAutoContinue.CommandID("2")},
 	}))
-	_, diag = workCompleteTransitions(&p, rows, 203, nil)
+	_, diag = workCompleteTransitions(&p, rows, 203, nil, nil)
 	if len(diag) != 1 {
 		t.Fatalf("parent prompt masked unexplained child resumption: %+v", diag)
 	}
@@ -554,7 +555,7 @@ func TestWorkCompleteSubtreeFalseIdleAttribution(t *testing.T) {
 		Held:             true,
 	})
 	p.Sessions.Insert("child", operationalView("child", core.RelayOperationalState{PersonInputThrough: 5}))
-	_, diag = workCompleteTransitions(&p, rows, 204, nil)
+	_, diag = workCompleteTransitions(&p, rows, 204, nil, nil)
 	if len(diag) != 1 {
 		t.Fatalf("held descendant did not log false idle: %+v", diag)
 	}
@@ -599,7 +600,7 @@ func TestWorkCompleteSuspendFencesStaleProjections(t *testing.T) {
 			reconcile := func() {
 				t.Helper()
 				_, err = store.ReconcileWorkComplete(func(rows map[string]store.WorkCompleteRow, facts map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
-					m, _ := workCompleteTransitions(&p, rows, 20, facts)
+					m, _ := workCompleteTransitions(&p, rows, 20, facts, nil)
 					return m, nil
 				})
 				if err != nil {
@@ -680,7 +681,7 @@ func TestWorkCompleteSuspendResumeFencesABASnapshots(t *testing.T) {
 				t.Helper()
 				n := 0
 				changed, err := store.ReconcileWorkComplete(func(rows map[string]store.WorkCompleteRow, facts map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
-					m, d := workCompleteTransitions(p, rows, 20, facts)
+					m, d := workCompleteTransitions(p, rows, 20, facts, nil)
 					if len(d) > 0 {
 						t.Fatalf("unexpected diagnostics: %+v", d)
 					}
@@ -761,7 +762,7 @@ func TestWorkCompleteArchiveUnarchiveFencesSnapshot(t *testing.T) {
 		t.Fatalf("identity before=%+v after=%+v", original, fresh)
 	}
 	changed, err := store.ReconcileWorkComplete(func(rows map[string]store.WorkCompleteRow, facts map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
-		m, d := workCompleteTransitions(&p, rows, 1, facts)
+		m, d := workCompleteTransitions(&p, rows, 1, facts, nil)
 		if len(m) != 0 || len(d) != 0 {
 			t.Fatalf("stale archive capture: %+v %+v", m, d)
 		}
@@ -769,5 +770,85 @@ func TestWorkCompleteArchiveUnarchiveFencesSnapshot(t *testing.T) {
 	})
 	if err != nil || changed {
 		t.Fatalf("stale archive changed=%v err=%v", changed, err)
+	}
+}
+
+func TestWorkCompleteReplyPinning(t *testing.T) {
+	var p wiretypes.RuntimeProjection
+	verdInsertRunningSession(&p, "s")
+	live := runtimeTestOperational("s")
+	live.LastReplyItemKnown, live.LastReplyItemID = true, "agent:one"
+	p.Sessions.Insert("s", operationalView("s", live))
+	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
+	setOrdinal := func(n uint64) {
+		tail := wiretypes.SessionTail{}
+		tail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: n, CompletedAtMs: 100, Outcome: core.TurnOutcomeKindCompleted{StopReason: "end_turn"}}
+		p.Transcripts.Insert("s", tail)
+	}
+	rows := map[string]store.WorkCompleteRow{"s": {SessionID: "s", State: store.WorkCompleteStateArmed}}
+	apply := func() {
+		mutations, _ := workCompleteTransitions(&p, rows, 200, nil, map[string]string{"s": "agent:fallback"})
+		for _, m := range mutations {
+			rows[m.Row.SessionID] = m.Row
+		}
+	}
+	setOrdinal(1)
+	apply()
+	if rows["s"].ReplyID != "agent:one" {
+		t.Fatalf("first: %+v", rows["s"])
+	}
+	live.LastReplyItemID = "agent:other"
+	p.Sessions.Insert("s", operationalView("s", live))
+	apply()
+	if rows["s"].ReplyID != "agent:one" {
+		t.Fatal("open episode changed")
+	}
+	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleBusy, SubtreeAgentBusy: true})
+	apply()
+	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
+	apply()
+	if rows["s"].ReplyID != "" {
+		t.Fatal("child-only episode reused reply")
+	}
+	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateArmed, ReplyID: "agent:one", CompletedOrdinal: 1}
+	live.LastReplyItemID = "agent:one"
+	p.Sessions.Insert("s", operationalView("s", live))
+	setOrdinal(2)
+	apply()
+	if rows["s"].ReplyID != "" {
+		t.Fatal("same reply reused")
+	}
+	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateArmed, CompletedOrdinal: 2}
+	live.LastReplyItemKnown = false
+	p.Sessions.Insert("s", operationalView("s", live))
+	setOrdinal(3)
+	apply()
+	if rows["s"].ReplyID != "agent:fallback" {
+		t.Fatalf("fallback: %+v", rows["s"])
+	}
+}
+
+func TestActivityWorkCompleteReplyID(t *testing.T) {
+	for _, muted := range []bool{false, true} {
+		t.Run(fmt.Sprint(muted), func(t *testing.T) {
+			var p wiretypes.RuntimeProjection
+			verdInsertRunningSession(&p, "s")
+			record := *p.Records.GetShared("s")
+			record.NotificationsIgnored = muted
+			p.Records.Insert("s", record)
+			notice := core.WorkCompleteNotice{EpisodeID: "episode", ReplyID: "agent:reply"}
+			p.ActivityWork = map[string]core.WorkCompleteNotice{"s": notice}
+			p.Verdicts.Insert("s", wiretypes.SessionVerdict{WorkComplete: &notice})
+			events := liveActivity(&p)
+			for _, e := range events {
+				if e.Kind == core.ActivityWorkComplete {
+					if e.ReplyID != notice.ReplyID {
+						t.Fatalf("event: %+v", e)
+					}
+					return
+				}
+			}
+			t.Fatal("no work complete event")
+		})
 	}
 }

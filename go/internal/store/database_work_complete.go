@@ -16,6 +16,7 @@ const (
 )
 
 type WorkCompleteRow struct {
+	ReplyID          string
 	SessionID        string
 	State            WorkCompleteState
 	EpisodeID        string
@@ -78,14 +79,14 @@ func LoadWorkCompleteStates() (map[string]WorkCompleteRow, error) {
 
 func loadWorkCompleteStatesWith(q Queryer) (map[string]WorkCompleteRow, error) {
 	result := make(map[string]WorkCompleteRow)
-	rows, err := q.Query(`SELECT session_id,state,episode_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms FROM session_work_complete`)
+	rows, err := q.Query(`SELECT session_id,state,episode_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms,reply_id FROM session_work_complete`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var row WorkCompleteRow
-		if err := rows.Scan(&row.SessionID, &row.State, &row.EpisodeID, &row.CompletedOrdinal, &row.CompletedAtMs, &row.IdleSinceMs, &row.ArmedAtMs, &row.UpdatedAtMs); err != nil {
+		if err := rows.Scan(&row.SessionID, &row.State, &row.EpisodeID, &row.CompletedOrdinal, &row.CompletedAtMs, &row.IdleSinceMs, &row.ArmedAtMs, &row.UpdatedAtMs, &row.ReplyID); err != nil {
 			return nil, err
 		}
 		result[row.SessionID] = row
@@ -101,7 +102,7 @@ func LoadOpenWorkCompleteNotices() (map[string]core.WorkCompleteNotice, error) {
 	notices := make(map[string]core.WorkCompleteNotice)
 	for id, row := range rows {
 		if row.State == WorkCompleteStateOpen {
-			notices[id] = core.WorkCompleteNotice{EpisodeID: row.EpisodeID, CompletedOrdinal: row.CompletedOrdinal, CompletedAtMs: row.CompletedAtMs, IdleSinceMs: row.IdleSinceMs}
+			notices[id] = core.WorkCompleteNotice{ReplyID: row.ReplyID, EpisodeID: row.EpisodeID, CompletedOrdinal: row.CompletedOrdinal, CompletedAtMs: row.CompletedAtMs, IdleSinceMs: row.IdleSinceMs}
 		}
 	}
 	return notices, nil
@@ -141,7 +142,7 @@ func ReconcileWorkComplete(reconcile func(map[string]WorkCompleteRow, map[string
 				resultResult, err = tx.Exec(`DELETE FROM session_work_complete WHERE session_id=?`, m.SessionID)
 			} else {
 				r := m.Row
-				resultResult, err = tx.Exec(`INSERT INTO session_work_complete(session_id,state,episode_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET state=excluded.state,episode_id=excluded.episode_id,completed_ordinal=excluded.completed_ordinal,completed_at_ms=excluded.completed_at_ms,idle_since_ms=excluded.idle_since_ms,armed_at_ms=excluded.armed_at_ms,updated_at_ms=excluded.updated_at_ms WHERE (state,episode_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms) IS NOT (excluded.state,excluded.episode_id,excluded.completed_ordinal,excluded.completed_at_ms,excluded.idle_since_ms,excluded.armed_at_ms,excluded.updated_at_ms)`, r.SessionID, r.State, r.EpisodeID, r.CompletedOrdinal, r.CompletedAtMs, r.IdleSinceMs, r.ArmedAtMs, r.UpdatedAtMs)
+				resultResult, err = tx.Exec(`INSERT INTO session_work_complete(session_id,state,episode_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms,reply_id) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET state=excluded.state,episode_id=excluded.episode_id,completed_ordinal=excluded.completed_ordinal,completed_at_ms=excluded.completed_at_ms,idle_since_ms=excluded.idle_since_ms,armed_at_ms=excluded.armed_at_ms,updated_at_ms=excluded.updated_at_ms,reply_id=excluded.reply_id WHERE (state,episode_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms,reply_id) IS NOT (excluded.state,excluded.episode_id,excluded.completed_ordinal,excluded.completed_at_ms,excluded.idle_since_ms,excluded.armed_at_ms,excluded.updated_at_ms,excluded.reply_id)`, r.SessionID, r.State, r.EpisodeID, r.CompletedOrdinal, r.CompletedAtMs, r.IdleSinceMs, r.ArmedAtMs, r.UpdatedAtMs, r.ReplyID)
 			}
 			if err != nil {
 				return false, err

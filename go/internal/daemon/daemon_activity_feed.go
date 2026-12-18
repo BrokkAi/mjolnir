@@ -116,10 +116,10 @@ func liveActivity(p *wiretypes.RuntimeProjection) []core.ActivityFeedEntry {
 			add(core.ActivityFeedEntry{Kind: core.ActivityFailure, SessionID: id, CreatedAtMs: raised, FailureGen: generation, FailureAttention: attention, Headline: detail})
 		}
 		if w, ok := p.ActivityWork[id]; ok && muted {
-			add(core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: id, EpisodeID: w.EpisodeID, CreatedAtMs: w.IdleSinceMs})
+			add(core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: id, EpisodeID: w.EpisodeID, ReplyID: w.ReplyID, CreatedAtMs: w.IdleSinceMs})
 		} else if v := p.Verdicts.GetShared(id); v != nil && v.WorkComplete != nil {
 			w := v.WorkComplete
-			add(core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: id, EpisodeID: w.EpisodeID, CreatedAtMs: w.IdleSinceMs})
+			add(core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: id, EpisodeID: w.EpisodeID, ReplyID: w.ReplyID, CreatedAtMs: w.IdleSinceMs})
 		}
 		card := p.ActivityMutedCards.GetShared(id)
 		if card == nil && p.Metadata.NotificationCards != nil {

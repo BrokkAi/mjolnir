@@ -167,6 +167,7 @@ func (s *NotificationStack) validateAt(frontier uint64) error {
 }
 
 type WorkCompleteNotice struct {
+	ReplyID string `json:"reply_id,omitempty"`
 	// Older remote daemons do not understand the work-only notification filter.
 	CanIgnore        bool   `json:"can_ignore,omitempty"`
 	EpisodeID        string `json:"episode_id"`

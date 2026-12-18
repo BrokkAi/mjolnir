@@ -69,7 +69,7 @@ func TestWorkCompleteTransitionsAndDismissal(t *testing.T) {
 	if err := SaveSession(&s); err != nil {
 		t.Fatal(err)
 	}
-	row := WorkCompleteRow{SessionID: s.ID, State: WorkCompleteStateOpen, EpisodeID: "episode", CompletedOrdinal: 7, CompletedAtMs: 10, IdleSinceMs: 11, ArmedAtMs: 9, UpdatedAtMs: 12}
+	row := WorkCompleteRow{SessionID: s.ID, State: WorkCompleteStateOpen, EpisodeID: "episode", ReplyID: "agent:first", CompletedOrdinal: 7, CompletedAtMs: 10, IdleSinceMs: 11, ArmedAtMs: 9, UpdatedAtMs: 12}
 	rev := DecisionCardsRevision()
 	changed, err := ApplyWorkCompleteTransitions([]WorkCompleteMutation{{Row: row}})
 	if err != nil || !changed || DecisionCardsRevision() <= rev {
@@ -80,8 +80,17 @@ func TestWorkCompleteTransitionsAndDismissal(t *testing.T) {
 		t.Fatalf("load: %+v %v", rows, err)
 	}
 	notices, err := LoadOpenWorkCompleteNotices()
-	if err != nil || notices[s.ID].EpisodeID != row.EpisodeID {
+	if err != nil || notices[s.ID].EpisodeID != row.EpisodeID || notices[s.ID].ReplyID != row.ReplyID {
 		t.Fatalf("notice: %+v %v", notices, err)
+	}
+	row.ReplyID = "agent:second"
+	changed, err = ApplyWorkCompleteTransitions([]WorkCompleteMutation{{Row: row}})
+	if err != nil || !changed {
+		t.Fatalf("reply-only update: %v %v", changed, err)
+	}
+	rows, err = LoadWorkCompleteStates()
+	if err != nil || rows[s.ID].ReplyID != row.ReplyID {
+		t.Fatalf("reply update: %+v %v", rows, err)
 	}
 	dismissed, err := DismissWorkComplete(s.ID, "old", 20)
 	if err != nil || dismissed {
@@ -94,6 +103,10 @@ func TestWorkCompleteTransitionsAndDismissal(t *testing.T) {
 	dismissed, err = DismissWorkComplete(s.ID, "episode", 22)
 	if err != nil || dismissed {
 		t.Fatalf("repeat: %v %v", dismissed, err)
+	}
+	rows, err = LoadWorkCompleteStates()
+	if err != nil || rows[s.ID].ReplyID != row.ReplyID {
+		t.Fatalf("dismissal lost reply: %+v %v", rows, err)
 	}
 	notices, err = LoadOpenWorkCompleteNotices()
 	if err != nil || len(notices) != 0 {

@@ -88,6 +88,10 @@ var relayDBParts = []relayDBPart{
 		{"active_user_shells", func(s *core.RelaySnapshot) any { return s.ActiveUserShells }},
 	}},
 	{"assessment_attention", []relayDBPartField{
+		{"last_reply_item_id", func(s *core.RelaySnapshot) any { return s.LastReplyItemID }},
+		{"last_reply_item_ordinal", func(s *core.RelaySnapshot) any { return s.LastReplyItemOrdinal }},
+		{"last_reply_item_known", func(s *core.RelaySnapshot) any { return s.LastReplyItemKnown }},
+
 		{"message_stream", func(s *core.RelaySnapshot) any { return s.MessageStream }},
 		{"completed_reply_message", func(s *core.RelaySnapshot) any { return s.CompletedReplyMessage }},
 		{"assessment_questions", func(s *core.RelaySnapshot) any { return s.AssessmentQuestions }},
