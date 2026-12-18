@@ -13,12 +13,12 @@
 package targets
 
 import (
-	"bytes"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 
@@ -84,7 +84,13 @@ type IsolatedTest struct {
 	name string
 	// pattern is the -test.run expression the child was given.
 	pattern string
-	command *exec.Cmd
+	// ran matches the "=== RUN" line of the selected test or of a subtest
+	// beneath it.
+	ran *regexp.Regexp
+	// skippedAncestor matches the "--- SKIP" line of a test above the
+	// selected one, which ended before it could start the selection.
+	skippedAncestor *regexp.Regexp
+	command         *exec.Cmd
 	// env holds the variables set (value) or removed (nil) for the child,
 	// applied over the inherited environment as Rust's Command does.
 	env map[string]*string
@@ -109,10 +115,12 @@ func NewIsolatedTest(name string) *IsolatedTest {
 	}
 	pattern := "^" + selected + "$"
 	test := &IsolatedTest{
-		name:    name,
-		pattern: pattern,
-		command: exec.Command(executable, "-test.run="+pattern, "-test.v"),
-		env:     map[string]*string{},
+		name:            name,
+		pattern:         pattern,
+		ran:             ranLine(selected),
+		skippedAncestor: skippedAncestorLine(selected),
+		command:         exec.Command(executable, "-test.run="+pattern, "-test.v"),
+		env:             map[string]*string{},
 	}
 	// The instance name selects the default viewer port and the store
 	// layout, so a child owns it: an inherited one changes output the
@@ -195,23 +203,36 @@ func (t *IsolatedTest) removeConfigDir() {
 	}
 }
 
-// requireRan panics when the child exited successfully without running any
-// test. Go's test binary exits 0 when -test.run matches nothing, so a
-// misspelled or renamed selection would otherwise skip the isolated body
+// requireRan panics when the child exited successfully without running the
+// selected test. Go's test binary exits 0 when -test.run matches nothing, so
+// a misspelled or renamed selection would otherwise skip the isolated body
 // without a trace. With -test.v every test that starts, even one that then
-// skips, prints a "=== RUN" line, so its absence means nothing was selected.
-// Both Output implementations end here, and Run and every wrapper go through
-// Output. A child that failed is left to the caller: it did not skip quietly.
+// skips, prints a "=== RUN" line naming it. For a "Parent/sub" selection Go
+// starts Parent to look for sub, so only a line for the selected test itself
+// (or a subtest beneath it) counts. Both Output implementations end here, and
+// Run and every wrapper go through Output. A child that failed is left to the
+// caller: it did not skip quietly.
 func (t *IsolatedTest) requireRan(output core.ProcessOutput) core.ProcessOutput {
 	if output.Status == nil || !output.Status.Success() {
 		return output
 	}
-	marker := []byte("=== RUN ")
-	if bytes.HasPrefix(output.Stdout, marker) || bytes.Contains(output.Stdout, append([]byte("\n"), marker...)) {
+	if t.ran.Match(output.Stdout) {
+		return output
+	}
+	// A parent that skips before it calls t.Run never starts the subtest.
+	if t.skippedAncestor != nil && t.skippedAncestor.Match(output.Stdout) {
 		return output
 	}
 	panic(fmt.Sprintf("isolated %s ran no tests: -test.run=%s matched none in this test binary\nstdout:\n%s\nstderr:\n%s",
 		t.name, t.pattern, lossyText(output.Stdout), lossyText(output.Stderr)))
+}
+
+// ranLine matches the "=== RUN" line of the test a literal selection names:
+// the name itself, with the "#NN" Go appends to a repeated one, or a subtest
+// beneath it. Go prints a test's spaces as underscores.
+func ranLine(selected string) *regexp.Regexp {
+	name := strings.ReplaceAll(selected, " ", "_")
+	return regexp.MustCompile(`(?m)^=== RUN   ` + regexp.QuoteMeta(name) + `(#\d+)?(/.*)?\r?$`)
 }
 
 // Run runs the child and fails this test with its output if it did not
@@ -224,4 +245,21 @@ func (t *IsolatedTest) Run() core.ProcessOutput {
 			name, lossyText(output.Stdout), lossyText(output.Stderr)))
 	}
 	return output
+}
+
+// skippedAncestorLine matches the "--- SKIP" line of a test above the
+// selected subtest ("Parent" for "Parent/sub"), or nil for a top-level
+// selection.
+func skippedAncestorLine(selected string) *regexp.Regexp {
+	name := strings.ReplaceAll(selected, " ", "_")
+	var ancestors []string
+	for index, character := range name {
+		if character == '/' {
+			ancestors = append(ancestors, regexp.QuoteMeta(name[:index]))
+		}
+	}
+	if len(ancestors) == 0 {
+		return nil
+	}
+	return regexp.MustCompile(`(?m)^\s*--- SKIP: (` + strings.Join(ancestors, "|") + `)(#\d+)? \(`)
 }
