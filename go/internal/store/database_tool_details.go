@@ -74,6 +74,46 @@ type ToolDetailBody struct {
 // pointers in SQLite. The database writer serializes changes to each session
 // file.
 func AppendToolDetailsBatch(dataDir, sessionID string, bodies []ToolDetailBody) ([]ToolDetailFrame, error) {
+	encoded := make([]encodedToolDetail, 0, len(bodies))
+	for _, body := range bodies {
+		frame, err := encodeToolDetail(body.StableID, body.BodyJSON)
+		if err != nil {
+			return nil, err
+		}
+		encoded = append(encoded, frame)
+	}
+	return appendEncodedToolDetails(dataDir, sessionID, encoded)
+}
+
+type encodedToolDetail struct {
+	stableID string
+	data     []byte
+}
+
+func encodeToolDetail(stableID, bodyJSON string) (encodedToolDetail, error) {
+	if len(stableID) > math.MaxUint16 {
+		return encodedToolDetail{}, errors.New("tool detail stable ID is too long: out of range integral type conversion attempted")
+	}
+	payload := core.CompressTranscriptZstd([]byte(bodyJSON))
+	if uint64(len(payload)) > math.MaxUint32 {
+		return encodedToolDetail{}, errors.New("tool detail payload is too long: out of range integral type conversion attempted")
+	}
+	length := uint64(toolDetailsHeaderLen + len(stableID) + len(payload))
+	if length > math.MaxUint32 {
+		return encodedToolDetail{}, errors.New("tool detail frame is too long: out of range integral type conversion attempted")
+	}
+	frame := make([]byte, 0, length)
+	frame = append(frame, toolDetailsMagic[:]...)
+	frame = append(frame, toolDetailsVersion)
+	frame = binary.BigEndian.AppendUint16(frame, uint16(len(stableID)))
+	frame = append(frame, stableID...)
+	frame = binary.BigEndian.AppendUint32(frame, crc32.ChecksumIEEE(payload))
+	frame = binary.BigEndian.AppendUint32(frame, uint32(len(payload)))
+	frame = append(frame, payload...)
+	return encodedToolDetail{stableID: stableID, data: frame}, nil
+}
+
+func appendEncodedToolDetails(dataDir, sessionID string, bodies []encodedToolDetail) ([]ToolDetailFrame, error) {
 	path, err := detailPath(dataDir, sessionID)
 	if err != nil {
 		return nil, err
@@ -112,27 +152,10 @@ func AppendToolDetailsBatch(dataDir, sessionID string, bodies []ToolDetailBody) 
 	offset := uint64(info.Size())
 	frames := make([]ToolDetailFrame, 0, len(bodies))
 	for _, body := range bodies {
-		if len(body.StableID) > math.MaxUint16 {
-			return nil, errors.New("tool detail stable ID is too long: out of range integral type conversion attempted")
-		}
-		payload := core.CompressTranscriptZstd([]byte(body.BodyJSON))
-		if uint64(len(payload)) > math.MaxUint32 {
-			return nil, errors.New("tool detail payload is too long: out of range integral type conversion attempted")
-		}
-		length := uint64(toolDetailsHeaderLen + len(body.StableID) + len(payload))
-		if length > math.MaxUint32 {
-			return nil, errors.New("tool detail frame is too long: out of range integral type conversion attempted")
-		}
-		frame := make([]byte, 0, length)
-		frame = append(frame, toolDetailsMagic[:]...)
-		frame = append(frame, toolDetailsVersion)
-		frame = binary.BigEndian.AppendUint16(frame, uint16(len(body.StableID)))
-		frame = append(frame, body.StableID...)
-		frame = binary.BigEndian.AppendUint32(frame, crc32.ChecksumIEEE(payload))
-		frame = binary.BigEndian.AppendUint32(frame, uint32(len(payload)))
-		frame = append(frame, payload...)
+		frame := body.data
+		length := uint64(len(frame))
 		if _, err := file.Write(frame); err != nil {
-			return nil, fmt.Errorf("append tool detail %s to %s: %w", core.RustDebugString(body.StableID), path, err)
+			return nil, fmt.Errorf("append tool detail %s to %s: %w", core.RustDebugString(body.stableID), path, err)
 		}
 		frames = append(frames, ToolDetailFrame{Offset: offset, Len: uint32(length)})
 		offset += length
