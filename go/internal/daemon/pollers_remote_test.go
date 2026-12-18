@@ -855,6 +855,7 @@ func containsKey(set map[string]struct{}, key string) bool {
 	return found
 }
 
+// Hard-won: 658764d107b: a second session reported a transcript failure after the first invalidated their shared cursor.
 func TestExpiredSessionTailCursorClearsTheReplicaCursorBeforeRetry(t *testing.T) {
 	const child = "MJ_TEST_EXPIRED_SESSION_TAIL_CURSOR"
 	if _, isChild := os.LookupEnv(child); !isChild {
@@ -913,6 +914,12 @@ func TestExpiredSessionTailCursorClearsTheReplicaCursorBeforeRetry(t *testing.T)
 		t.Fatal("the replica kept its expired cursor")
 	}
 	replica.Unlock()
+	// The next reader in the same batch starts before the feed can repoll.
+	_, err = loadSessionTail(t.Context(), replica, "session-8")
+	var expired *tailCursorExpired
+	if !errors.As(err, &expired) {
+		t.Errorf("second session should retry with the first, got %v", err)
+	}
 	<-served
 	shutdown()
 	if err := <-httpServer; err != nil {
