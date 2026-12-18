@@ -889,3 +889,38 @@ func TestActivityFeedResumedMessageKeepsReadAndDismissal(t *testing.T) {
 		t.Fatalf("evicted answer: %+v", f)
 	}
 }
+
+func TestActivityFeedFirstAnswerReplacesEvictedUpdate(t *testing.T) {
+	p := attnRuntime()
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	p.Metadata.NotificationCards = &cards
+	send := func(publication, revision uint64, answer bool) *core.ActivityFeed {
+		t.Helper()
+		entry := core.NotificationStackEntry{
+			CompletedOrdinal: 5, PublishedOrdinal: publication, MessageRevision: revision,
+			Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "agent:build"}, Relevance: &core.TurnRelevance{Answer: answer, Importance: 4},
+		}
+		cards.Insert("parent", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{entry}})
+		reconcileActivity(&s, &p)
+		var owner activityOwner
+		owner.publish(&s)
+		return owner.current.Load().feed
+	}
+	send(10, 10, false)
+	// Eviction can leave a row behind until earlier unread messages
+	// permit the worker's read frontier to advance.
+	for key, row := range s.Rows {
+		row.State = store.ActivityEvicted
+		s.Rows[key] = row
+	}
+	s.EvictedThroughSeq = 1
+	if f := send(10, 12, false); len(f.Entries) != 0 || len(f.Answers) != 0 {
+		t.Fatal("an ordinary revision revived an evicted update")
+	}
+	for _, feed := range []*core.ActivityFeed{send(15, 15, true), send(15, 20, true), send(10, 12, false)} {
+		if len(feed.Entries) != 1 || len(feed.Answers) != 1 || feed.Entries[0].Seq != 2 || feed.Answers[0].Seq != 2 || !feed.Entries[0].Completion.Relevance.Answer {
+			t.Fatalf("first answer did not get one new slot in both lists: %+v", feed)
+		}
+	}
+}

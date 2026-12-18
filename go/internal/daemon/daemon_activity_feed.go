@@ -305,6 +305,13 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 			continue
 		}
 		if current, ok := fresh[key]; ok {
+			// First becoming an answer is a new publication of the same
+			// message. Give it a fresh slot even if the old update is
+			// still here as an eviction or read receipt.
+			if pendingAnswer(current) && current.Completion.PublishedOrdinal > r.Completion.PublishedOrdinal {
+				delete(s.Rows, key)
+				continue
+			}
 			if replacedActivity(r, current) {
 				finishActivity(s, p, key, r)
 				continue

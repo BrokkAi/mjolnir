@@ -493,7 +493,11 @@ func (s *RelaySnapshot) applyDeliveredCommandContext(id string, commandStarted b
 			if !commandStarted {
 				snapshot.finishMessage()
 			}
-			editAssessmentContext(snapshot, func(context *ContextHistory) { context.User(id, prompt) })
+			editAssessmentContext(snapshot, func(context *ContextHistory) {
+				if context.User(id, prompt) && snapshot.MessageStream != nil {
+					snapshot.MessageStream.FormReplies = ""
+				}
+			})
 		}
 	}
 }

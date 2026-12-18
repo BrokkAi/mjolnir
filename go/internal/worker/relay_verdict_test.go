@@ -1968,7 +1968,7 @@ func TestGlideLiveMessagesAndForm(t *testing.T) {
 	defer r.Shutdown()
 	r.setAcpReady(true)
 	journalTestSessionConfigured(t, r)
-	submitRelay(r, "first-turn", prompt("How many jobs remain and what are their names?"))
+	submitRelay(r, "first-turn", prompt("How many jobs remain?"))
 	journalTestClaim(t, r)
 	settledReplyWithID(t, r, settledID("a"), "One job remains.")
 	journalTestRecord(t, r, core.RelayObservationElicitationRequested{Request: core.ElicitationRequest{ID: "form"}})
@@ -1977,7 +1977,15 @@ func TestGlideLiveMessagesAndForm(t *testing.T) {
 	if r.snapshot.ActivePrompt == nil || len(r.snapshot.NotificationStack.Entries) != 1 {
 		t.Fatal("answer did not arrive during the form")
 	}
-	settledAnswerElicitation(t, r)
+	reply := "Details\n\nComment: What is its name?"
+	answers := []core.TrustedUserAnswerField{
+		{FieldLabel: "Include details?", SelectedOption: true, OptionLabel: settledID("Yes")},
+		{FieldLabel: "Comment", Value: "What is its name?"},
+	}
+	journalTestRecord(t, r, core.RelayObservationElicitationResolved{ElicitationID: "form", Action: "accept", Reply: &reply, Answers: &answers})
+	if q, _ := first.Evidence.Authorization.LatestExchange(); q != "How many jobs remain?" {
+		t.Fatalf("form changed earlier evidence %q", q)
+	}
 	settledReplyWithID(t, r, settledID("b"), "Its name is build.")
 	settledReplyWithID(t, r, settledID("offer"), "Which target?")
 	finishPrompt(r, "first-turn")
@@ -1992,7 +2000,7 @@ func TestGlideLiveMessagesAndForm(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := verdictNormalized(t, value)
-	if body["latest_user_message"] != "How many jobs remain and what are their names?" || body["message"] != "Its name is build." || !reflect.DeepEqual(body["previous_replies"], []any{"One job remains."}) {
+	if body["latest_user_message"] != "How many jobs remain?\n\nUser follow-up\nWhat is its name?" || body["message"] != "Its name is build." || !reflect.DeepEqual(body["previous_replies"], []any{"One job remains."}) {
 		t.Fatalf("message request = %v", body)
 	}
 	rtNoErr(r.failTurnAssessment(second.Generation, "request_failed"))
@@ -2180,9 +2188,38 @@ func TestGlidePublishedMessageResumesAfterReadAndNewTurn(t *testing.T) {
 	journalTestClaim(t, r)
 	settledReplyWithID(t, r, settledID("build"), " The worker too.")
 	finishPrompt(r, "second-message")
-	verdictApplyGlide(t, r, takeMessage(t, r).Generation, messageScores(true, 2))
+	checkRatedText(t, r, "The app. The worker too.")
 	entries := r.snapshot.NotificationStack.Entries
 	if len(entries) != 1 || entries[0].CompletedOrdinal != first.CompletedOrdinal || entries[0].PublishedOrdinal != first.PublishedOrdinal || entries[0].MessageRevision <= first.MessageRevision {
 		t.Fatalf("resumed answer lost its dismissal identity: %+v", entries)
+	}
+}
+
+func TestGlideFormFollowUpBeforeFirstMessageSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	r := ratingRelay(t, dir)
+	r.setAcpReady(true)
+	journalTestSessionConfigured(t, r)
+	submitRelay(r, "first-prompt", prompt("Build the app."))
+	journalTestClaim(t, r)
+	journalTestRecord(t, r, core.RelayObservationElicitationRequested{Request: core.ElicitationRequest{ID: "form", Message: "Build options"}})
+	reply := "Build options\n\nWhen will it be ready?"
+	journalTestRecord(t, r, core.RelayObservationElicitationResolved{ElicitationID: "form", Action: "accept", Reply: &reply})
+	settledReplyWithID(t, r, settledID("estimate"), "At noon.")
+	finishPrompt(r, "first-prompt")
+	r.Shutdown()
+	r = settledReopen(t, dir)
+	defer r.Shutdown()
+	r.verdictClient = &VerdictClient{}
+	submitRelay(r, "next-prompt", prompt("Which package?"))
+	journalTestClaim(t, r)
+	settledReplyWithID(t, r, settledID("package"), "The GUI.")
+	finishPrompt(r, "next-prompt")
+	for _, want := range []string{"Build the app.\n\nUser follow-up\nWhen will it be ready?", "Which package?"} {
+		pending := takeMessage(t, r)
+		if user, _ := pending.Evidence.Authorization.LatestExchange(); user != want {
+			t.Fatalf("rating user = %q, want %q", user, want)
+		}
+		verdictApplyGlide(t, r, pending.Generation, messageScores(true, 2))
 	}
 }

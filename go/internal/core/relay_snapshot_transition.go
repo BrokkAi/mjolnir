@@ -185,7 +185,7 @@ func (s *RelaySnapshot) ApplyStatefulObservation(stateful StatefulObservation, o
 		}
 		s.ApplyElicitationRequested(&observation.Request)
 	case RelayObservationElicitationResolved:
-		if observation.Reply != nil {
+		if observation.Reply != nil || observation.Answers != nil {
 			s.finishMessage()
 		}
 		s.ApplyElicitationResolved(observation.ElicitationID, observation.Action, observation.Reply,

@@ -11,10 +11,11 @@ import (
 // the same item after a tool call or interleave chunks of different items.
 // Its first event identifies the card, its last event identifies the job.
 type MessageStream struct {
-	Open     string          `json:"open"`
-	Position MessagePosition `json:"position"`
-	Last     uint64          `json:"last"`
-	AtMs     int64           `json:"at_ms"`
+	FormReplies string          `json:"form_replies,omitempty"`
+	Open        string          `json:"open"`
+	Position    MessagePosition `json:"position"`
+	Last        uint64          `json:"last"`
+	AtMs        int64           `json:"at_ms"`
 }
 
 type MessagePosition struct {
@@ -77,6 +78,31 @@ func (s *RelaySnapshot) finishMessage() {
 	}
 }
 
+// Keep the person's own words alongside their original question. Form
+// labels and permission decisions do not become questions. This context
+// belongs only to subsequent ratings, never to authorization or control.
+func (s *RelaySnapshot) recordRatingReply(input *TrustedUserInput) {
+	if s.ManagedSubagent || input.Decision() != TrustedUserDecisionAnswerAccepted {
+		return
+	}
+	var values []string
+	if input.LegacyReply != nil {
+		values = append(values, *input.LegacyReply)
+	}
+	for _, field := range input.Answers {
+		if !field.SelectedOption && strings.TrimSpace(field.Value) != "" {
+			values = append(values, field.Value)
+		}
+	}
+	if len(values) == 0 {
+		return
+	}
+	if s.MessageStream == nil {
+		s.MessageStream = &MessageStream{}
+	}
+	appendTrimmed(&s.MessageStream.FormReplies, "\n\nUser follow-up\n"+strings.Join(values, "\n"))
+}
+
 // A form can make an answer worth showing before the provider finishes
 // streaming it. Only new text can queue a new revision of the same item.
 func (s *RelaySnapshot) queueMessage() {
@@ -90,18 +116,22 @@ func (s *RelaySnapshot) queueMessage() {
 	history.SetAsideThrough = nil
 	history = history.ReaderView()
 	user, replies := history.LatestExchange()
+	appendTrimmed(&user, stream.FormReplies)
 	if len(replies) == 0 {
 		return
 	}
 	target := replies[len(replies)-1].ID
-	// Rating a resumed item requires its earlier text, not a comparison
-	// with its own prefix. Keep the existing bounded conversation window.
-	messages := []EvidenceMessage{{Role: "user", Text: user}}
+	// The transcript appends every fragment of the same provider ID, even
+	// across prompts. Only the comparison replies belong to this exchange.
 	text := ""
-	for _, m := range replies {
-		if m.ID == target {
+	for _, m := range history.Messages {
+		if m.Role == "assistant" && m.ID == target {
 			appendTrimmed(&text, m.Text)
-		} else {
+		}
+	}
+	messages := []EvidenceMessage{{Role: "user", Text: user}}
+	for _, m := range replies {
+		if m.ID != target {
 			messages = append(messages, m)
 		}
 	}

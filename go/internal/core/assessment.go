@@ -689,8 +689,9 @@ func (h *ContextHistory) evictOldestExchange() bool {
 	return true
 }
 
-func (h *ContextHistory) User(id string, prompt []schema.ContentBlock) {
-	h.userWithSource(id, prompt, false)
+// User reports whether a new human message began an exchange.
+func (h *ContextHistory) User(id string, prompt []schema.ContentBlock) bool {
+	return h.userWithSource(id, prompt, false)
 }
 
 // HandbackUser includes the parent's assignments only in handback-check
@@ -699,7 +700,7 @@ func (h *ContextHistory) HandbackUser(id string, prompt []schema.ContentBlock) {
 	h.userWithSource(id, prompt, true)
 }
 
-func (h *ContextHistory) userWithSource(id string, prompt []schema.ContentBlock, handback bool) {
+func (h *ContextHistory) userWithSource(id string, prompt []schema.ContentBlock, handback bool) bool {
 	h.OpenAssistantID = nil
 	var text strings.Builder
 	nonText := false
@@ -716,13 +717,13 @@ func (h *ContextHistory) userWithSource(id string, prompt []schema.ContentBlock,
 	joined := text.String()
 	// A prompt Mjolnir submitted is not the person's, whatever it carries.
 	if !(IsUserAuthoredMessage(&id, joined) || handback && GeneratedPromptIsSubagentAssignment(id)) {
-		return
+		return false
 	}
 	if nonText {
 		h.AuthorizationComplete = false
 	}
 	if strings.TrimSpace(joined) == "" {
-		return
+		return false
 	}
 	trimmed := TrimMiddle(joined)
 	// The byte budget is for user text alone. When it is full, the oldest
@@ -737,6 +738,7 @@ func (h *ContextHistory) userWithSource(id string, prompt []schema.ContentBlock,
 	for len(h.Messages) >= MaxMessages && h.evictOldestAssistant() {
 	}
 	h.Messages = append(h.Messages, EvidenceMessage{ID: "user:" + id, Role: "user", Text: trimmed})
+	return true
 }
 
 // SetAsideReplies: the person set aside every stored entry. A dismissal
