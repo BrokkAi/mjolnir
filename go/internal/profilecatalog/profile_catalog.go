@@ -2500,7 +2500,17 @@ func pollHomeFiles(home string, kind core.HarnessKind, previous *homeFiles) (hom
 // regular file whose stat is unchanged and not recently written keep its hash
 // without being read.
 func readWatchedInput(home string, kind core.HarnessKind, name string, previous *watchedInput) (watchedInput, error) {
-	path, info, err := kind.ProfileEntry(home, name, core.CanonicalSkillSources(kind).HarnessHome)
+	path := filepath.Join(home, name)
+	var info os.FileInfo
+	var err error
+	if name == kind.AgentInstructionsFile() {
+		path, info, err = kind.InheritedProfileEntry(home, name, core.CanonicalSkillSources(kind).HarnessHome)
+	} else {
+		info, err = os.Stat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return watchedInput{kind: watchedMissing}, nil
+		}
+	}
 	if err != nil {
 		return watchedInput{}, err
 	}

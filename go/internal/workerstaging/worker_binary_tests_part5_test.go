@@ -1400,7 +1400,7 @@ func TestStageSecondaryProfileUsesLayeredCanonicalSkills(t *testing.T) {
 		{filepath.Join(shared, "shared/file"), "shared"},
 		{filepath.Join(canonical, "skills/same/new"), "canonical"},
 		{filepath.Join(canonical, "skills/default/file"), "default"},
-		{filepath.Join(secondary, "skills/same/selected"), "selected"},
+		{filepath.Join(secondary, "skills/Same/selected"), "selected"},
 		{filepath.Join(secondary, "skills/unique/file"), "unique"},
 	} {
 		if err := os.MkdirAll(filepath.Dir(file.path), 0o777); err != nil {
@@ -1426,7 +1426,7 @@ func TestStageSecondaryProfileUsesLayeredCanonicalSkills(t *testing.T) {
 	if !reflect.DeepEqual(expected.Entries(), actual.Entries()) {
 		t.Fatalf("staged %v, collected %v", actual.Entries(), expected.Entries())
 	}
-	for _, name := range []string{"shared/file", "default/file", "same/selected", "unique/file"} {
+	for _, name := range []string{"shared/file", "default/file", "Same/selected", "unique/file"} {
 		if !isFile(filepath.Join(staged, "skills", name)) {
 			t.Fatalf("missing skill file %s", name)
 		}

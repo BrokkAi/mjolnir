@@ -1137,6 +1137,12 @@ empty. Muse uses the same directory policy for its user rules.
 Mjolnir never merges the two rule sets. A broken profile link to a rules
 directory blocks inheritance until you repair or remove the link.
 
+The same whole-directory policy applies to custom agents (`agents/` for
+Kimi and Copilot) and plugins (`plugins/` for Claude, Kimi, and Grok).
+Inherited plugins can include executable code and installation state from
+the default home. Create an empty directory in the selected profile to
+opt out.
+
 Credentials and settings stay specific to the selected profile.
 So do system prompt replacements such as Kimi's
 `SYSTEM.md` and a Codex `instructions.md` referenced by its configuration.
@@ -1321,6 +1327,7 @@ this order.
 2. The harness's default `skills/` directory, such as `~/.codex/skills/`
 3. The shared `~/.agents/skills/` directory
 
+Mjolnir compares names across these directories without regard to case.
 A profile's copy replaces the entire skill. Other skills continue to inherit.
 Removing a profile override restores the next available copy on the next sync.
 

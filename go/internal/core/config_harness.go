@@ -1329,18 +1329,12 @@ func (k HarnessKind) AgentInstructionsFile() string {
 	return "AGENTS.md"
 }
 
-// InheritsProfileEntry identifies entries supplied by the default home
-// when absent. Skills have their own per-name lookup.
-func (k HarnessKind) InheritsProfileEntry(name string) bool {
-	return name == k.AgentInstructionsFile() || (name == "rules" && (k == HarnessKindCodex || k.IsMuse()))
-}
-
-// ProfileEntry resolves the source that staging and discovery read.
+// InheritedProfileEntry selects one instruction file or user directory.
 // An existing empty file or directory opts out of inheritance.
-func (k HarnessKind) ProfileEntry(selected, name string, defaultHome *string) (string, os.FileInfo, error) {
+func (k HarnessKind) InheritedProfileEntry(selected, name string, defaultHome *string) (string, os.FileInfo, error) {
 	instructions := name == k.AgentInstructionsFile()
 	homes := []string{selected}
-	if k.InheritsProfileEntry(name) && defaultHome != nil && *defaultHome != selected {
+	if defaultHome != nil && *defaultHome != selected {
 		homes = append(homes, *defaultHome)
 	}
 	for _, home := range homes {
@@ -1376,8 +1370,8 @@ func (k HarnessKind) ProfileEntry(selected, name string, defaultHome *string) (s
 			}
 			info, err = target, statErr
 		}
-		if err == nil && name == "rules" && !info.IsDir() {
-			return path, nil, fmt.Errorf("rules path %s must be a directory", path)
+		if err == nil && !instructions && !info.IsDir() {
+			return path, nil, fmt.Errorf("profile entry %s must be a directory", path)
 		}
 		return path, info, err
 	}
@@ -3277,7 +3271,7 @@ func (h HarnessProfile) ensureInstructionsDeliverable(staged *string) error {
 		return nil
 	}
 	name := h.Kind.AgentInstructionsFile()
-	own, _, err := h.Kind.ProfileEntry(h.Home, name, CanonicalSkillSources(h.Kind).HarnessHome)
+	own, _, err := h.Kind.InheritedProfileEntry(h.Home, name, CanonicalSkillSources(h.Kind).HarnessHome)
 	if err != nil {
 		return err
 	}

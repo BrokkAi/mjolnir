@@ -152,11 +152,18 @@ func nodeOrDownloaderPreflightScript(harness core.HarnessKind) string {
 // MJContainerEnvironment is Rust's MJ_CONTAINER_ENVIRONMENT.
 const MJContainerEnvironment = "## Mjolnir disposable environment\n\nThis session runs in a disposable Mjolnir container. When the session closes, Mjolnir checkpoints everything in project workspace directories under `/workspace`, including committed work, staged and unstaged changes, and untracked files. Mjolnir then removes the container.\n\nOutside the project workspace directories and any external attachments described below, files (including installed packages, `$HOME`, and `/tmp`) are ephemeral and will be lost. Keep durable results in a project workspace directory, a read-write external attachment, or push them to a remote. External attachments follow their listed access modes and are not included in project workspace checkpoints.\n\nNew workspaces start on their own session branch from the default network fetch remote’s default branch. Local unpublished commits and uncommitted files are not copied. Use normal git push to publish the current branch to the configured network push destination. Closing saves a checkpoint; it does not publish commits or update the original local checkout. Resumed sessions restore their saved work.\n"
 
-// profileConfigurationEntry is one staged profile entry and whether it is
-// shareable content.
+type profileEntryKind uint8
+
+const (
+	profileOnly profileEntryKind = iota
+	inheritedDirectory
+	personalInstructions
+	layeredSkills
+)
+
 type profileConfigurationEntry struct {
-	path   string
-	shared bool
+	path string
+	kind profileEntryKind
 }
 
 func profileConfigurationEntries(harness core.HarnessKind) []profileConfigurationEntry {
@@ -168,74 +175,74 @@ func profileConfigurationEntries(harness core.HarnessKind) []profileConfiguratio
 	switch harness {
 	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		entries = []profileConfigurationEntry{
-			{"auth.json", false},
-			{"settings.json", false},
-			{"trust.json", false},
-			{"rules", true},
+			{"auth.json", profileOnly},
+			{"settings.json", profileOnly},
+			{"trust.json", profileOnly},
+			{"rules", inheritedDirectory},
 		}
 	case core.HarnessKindCodex:
 		entries = []profileConfigurationEntry{
-			{"auth.json", false},
-			{"config.toml", false},
-			{"instructions.md", false},
-			{"rules", true},
+			{"auth.json", profileOnly},
+			{"config.toml", profileOnly},
+			{"instructions.md", profileOnly},
+			{"rules", inheritedDirectory},
 		}
 	case core.HarnessKindClaude:
 		entries = []profileConfigurationEntry{
-			{".claude.json", false},
-			{".credentials.json", false},
-			{"settings.json", false},
-			{"plugins", true},
+			{".claude.json", profileOnly},
+			{".credentials.json", profileOnly},
+			{"settings.json", profileOnly},
+			{"plugins", inheritedDirectory},
 		}
 	case core.HarnessKindKimi:
 		entries = []profileConfigurationEntry{
-			{"credentials", false},
-			{"config.toml", false},
-			{"device_id", false},
-			{"SYSTEM.md", false},
-			{"mcp.json", false},
-			{"agents", true},
-			{"plugins", true},
+			{"credentials", profileOnly},
+			{"config.toml", profileOnly},
+			{"device_id", profileOnly},
+			{"SYSTEM.md", profileOnly},
+			{"mcp.json", profileOnly},
+			{"agents", inheritedDirectory},
+			{"plugins", inheritedDirectory},
 		}
 	case core.HarnessKindGrok:
 		entries = []profileConfigurationEntry{
-			{"auth.json", false},
-			{"config.toml", false},
-			{"agent_id", false},
-			{"plugins", true},
+			{"auth.json", profileOnly},
+			{"config.toml", profileOnly},
+			{"agent_id", profileOnly},
+			{"plugins", inheritedDirectory},
 		}
 	case core.HarnessKindOpenCode:
 		// OpenCode's logins live in its database, not its configuration
 		// directory; they are exported below.
 		entries = []profileConfigurationEntry{
-			{"opencode.json", false},
-			{"opencode.jsonc", false},
+			{"opencode.json", profileOnly},
+			{"opencode.jsonc", profileOnly},
 		}
 	case core.HarnessKindAntigravity:
 		entries = []profileConfigurationEntry{
-			{"antigravity-cli/antigravity-oauth-token", false},
-			{"antigravity-cli/settings.json", false},
-			{"config/projects/default-cli-project.json", false},
+			{"antigravity-cli/antigravity-oauth-token", profileOnly},
+			{"antigravity-cli/settings.json", profileOnly},
+			{"config/projects/default-cli-project.json", profileOnly},
 		}
 	case core.HarnessKindDsh:
 		// Stage only the SDK composition patch, never sessions or credentials.
 		// Mjolnir owns the separate home-level patch for subagent policy.
-		entries = []profileConfigurationEntry{{core.DshSdkProfilePatchPath, false}}
+		entries = []profileConfigurationEntry{{core.DshSdkProfilePatchPath, profileOnly}}
 	case core.HarnessKindMcode:
 	case core.HarnessKindCopilot:
 		// `config.json` carries the stored login (and Copilot's own state,
 		// such as its first launch); `mcp-config.json` the person's own MCP
 		// servers; `agents` their custom agents.
 		entries = []profileConfigurationEntry{
-			{"config.json", false},
-			{"settings.json", false},
-			{"mcp-config.json", false},
-			{"agents", true},
+			{"config.json", profileOnly},
+			{"settings.json", profileOnly},
+			{"mcp-config.json", profileOnly},
+			{"agents", inheritedDirectory},
 		}
 	}
-	entries = append(entries, profileConfigurationEntry{harness.AgentInstructionsFile(), false})
+	entries = append(entries, profileConfigurationEntry{harness.AgentInstructionsFile(), personalInstructions})
 	for _, directory := range harness.SyncedSkillDirs() {
-		entries = append(entries, profileConfigurationEntry{directory, true})
+		entries = append(entries, profileConfigurationEntry{directory, layeredSkills})
 	}
 	return entries
 }
@@ -258,7 +265,7 @@ const museModelCatalog = ".data/muse/model-catalog"
 func SharedProfilePaths(harness core.HarnessKind) []string {
 	var paths []string
 	for _, entry := range profileConfigurationEntries(harness) {
-		if entry.shared {
+		if entry.kind == inheritedDirectory || entry.kind == layeredSkills {
 			paths = append(paths, entry.path)
 		}
 	}
@@ -321,36 +328,35 @@ func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, 
 	if err := os.MkdirAll(destination, 0o777); err != nil {
 		return rustIOError(err)
 	}
-	allowlist := ProfileConfigurationPaths(harness)
-	// Allowlist entries (and, within each, a copied directory's children)
-	// are independent of one another, so copying them concurrently shortens
-	// the stage step for profiles with large skills/plugins trees. What the
-	// harness maintains itself inside an allowlisted entry, such as the
-	// skills Claude Code syncs from the user's claude.ai account, stays
-	// behind: the harness provisions its own copy in the session home.
-	var harnessOwned []string
-	for _, owned := range harness.HarnessOwnedSkillPaths() {
-		harnessOwned = append(harnessOwned, pathJoin(source, owned))
-	}
+	allowlist := profileConfigurationEntries(harness)
+	// Copy independent entries concurrently, especially large plugin trees.
 	failures := make([]error, len(allowlist))
 	var group sync.WaitGroup
-	for index, name := range allowlist {
+	for index, entry := range allowlist {
+		if entry.kind == layeredSkills {
+			continue
+		}
 		group.Go(func() {
-			if slices.Contains(harness.SyncedSkillDirs(), name) {
-				return
-			}
-			from, info, err := harness.ProfileEntry(source, name, skillSources.HarnessHome)
-			if err != nil || info == nil {
-				if harness.InheritsProfileEntry(name) {
-					failures[index] = err
+			name := entry.path
+			from := pathJoin(source, name)
+			if entry.kind == profileOnly {
+				if _, err := os.Stat(from); err != nil {
+					return
 				}
-				return
+			} else {
+				var info os.FileInfo
+				var err error
+				from, info, err = harness.InheritedProfileEntry(source, name, skillSources.HarnessHome)
+				if err != nil || info == nil {
+					failures[index] = err
+					return
+				}
+				if entry.kind == personalInstructions && !info.Mode().IsRegular() && !core.ModeIsLink(info.Mode()) {
+					failures[index] = fmt.Errorf("profile instructions %s must be a regular file", from)
+					return
+				}
 			}
-			if name == harness.AgentInstructionsFile() && !info.Mode().IsRegular() && !core.ModeIsLink(info.Mode()) {
-				failures[index] = fmt.Errorf("profile instructions %s must be a regular file", from)
-				return
-			}
-			failures[index] = CopyProfileEntryExcept(from, pathJoin(destination, name), harnessOwned)
+			failures[index] = CopyProfileEntry(from, pathJoin(destination, name))
 		})
 	}
 	group.Wait()

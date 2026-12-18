@@ -355,13 +355,6 @@ func CopyProfileEntry(source string, destination string) error {
 	return CopyProfileEntryWithin(source, destination, map[string]struct{}{}, nil)
 }
 
-// CopyProfileEntryExcept is CopyProfileEntry, leaving out the paths in
-// excluded. Each is compared with the path the walk reaches it by, below
-// source as given, not with where a link resolves.
-func CopyProfileEntryExcept(source string, destination string, excluded []string) error {
-	return CopyProfileEntryWithin(source, destination, map[string]struct{}{}, excluded)
-}
-
 // CopyProfileEntryWithin copies one profile entry, following symlinks so a
 // profile home that links its settings or instructions elsewhere still
 // stages their contents. entered holds the canonical paths of the

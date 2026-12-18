@@ -29,6 +29,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"golang.org/x/text/cases"
 )
 
 // SkillsScope is whether an agent can use the user's host CLI and
@@ -533,7 +535,10 @@ func (s SkillSources) Layers(kind HarnessKind, dir string) ([]SkillLayer, error)
 		roots = append(roots, *s.SharedDir)
 	}
 	var layers []SkillLayer
-	seen := map[string]bool{}
+	// Compare names across layers without case so an override stays
+	// whole even when the target filesystem folds case. Preserve spelling.
+	fold := cases.Fold()
+	seen := map[string]int{}
 	owned := kind.HarnessOwnedSkillPaths()
 	for i, root := range roots {
 		info, err := os.Stat(root)
@@ -550,7 +555,11 @@ func (s SkillSources) Layers(kind HarnessKind, dir string) ([]SkillLayer, error)
 		layer := SkillLayer{Root: root}
 		for _, child := range children {
 			name := child.Name()
-			if seen[name] || slices.Contains(owned, dir+"/"+name) {
+			key := fold.String(name)
+			if winner, ok := seen[key]; ok && winner != i {
+				continue
+			}
+			if slices.Contains(owned, dir+"/"+name) {
 				continue
 			}
 			if i+1 < len(roots) {
@@ -559,7 +568,7 @@ func (s SkillSources) Layers(kind HarnessKind, dir string) ([]SkillLayer, error)
 				} else if err != nil {
 					return nil, err
 				}
-				seen[name] = true
+				seen[key] = i
 			}
 			layer.Entries = append(layer.Entries, child)
 		}
