@@ -266,10 +266,12 @@ func chronoRFC3339Error(context string, text string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("%s: %s", context, reason)
 }
 
-func selectRestoreSourceOf(session *core.SessionRecord, config *core.Config, scope restoreScope, exactGeneration *int64) (restoreSelection, error) {
+// Resume can use a verified fallback. Automatic archival removes every
+// copy, so it must inspect them all, including any verification failures.
+func verifiedRecoveryCopies(session *core.SessionRecord, config *core.Config, scope restoreScope, mirror *store.SessionMirrorRecord, includeArchive bool) ([]restoreCandidate, []string) {
 	var candidates []restoreCandidate
 	var failures []string
-	if archive := session.Checkpoint; archive != nil && exactGeneration == nil {
+	if archive := session.Checkpoint; archive != nil && includeArchive {
 		candidate, err := archiveRestoreCandidate(session, config, archive)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("archive %s: %s", archive.ArchivePath, alternateErrorText(err)))
@@ -277,14 +279,7 @@ func selectRestoreSourceOf(session *core.SessionRecord, config *core.Config, sco
 			candidates = append(candidates, candidate)
 		}
 	}
-	mirror, err := store.LoadPublishedGeneration(session.ID)
-	if err != nil {
-		return restoreSelection{}, err
-	}
 	if mirror != nil {
-		if exactGeneration != nil && mirror.Generation != *exactGeneration {
-			return restoreSelection{}, errors.New("lifecycle checkpoint generation is no longer published")
-		}
 		candidate, err := mirrorRestoreCandidate(session, config, scope, mirror)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("mirror %s: %s", mirror.BuildDir, alternateErrorText(err)))
@@ -292,6 +287,18 @@ func selectRestoreSourceOf(session *core.SessionRecord, config *core.Config, sco
 			candidates = append(candidates, candidate)
 		}
 	}
+	return candidates, failures
+}
+
+func selectRestoreSourceOf(session *core.SessionRecord, config *core.Config, scope restoreScope, exactGeneration *int64) (restoreSelection, error) {
+	mirror, err := store.LoadPublishedGeneration(session.ID)
+	if err != nil {
+		return restoreSelection{}, err
+	}
+	if exactGeneration != nil && mirror != nil && mirror.Generation != *exactGeneration {
+		return restoreSelection{}, errors.New("lifecycle checkpoint generation is no longer published")
+	}
+	candidates, failures := verifiedRecoveryCopies(session, config, scope, mirror, exactGeneration == nil)
 	if exactGeneration != nil && len(candidates) == 0 {
 		return restoreSelection{}, fmt.Errorf("lifecycle checkpoint generation is missing or failed verification: %s", strings.Join(failures, "; "))
 	}
@@ -306,6 +313,9 @@ func selectRestoreSourceOf(session *core.SessionRecord, config *core.Config, sco
 	})
 	if len(candidates) > 0 {
 		best := candidates[len(candidates)-1]
+		if best.mirror != nil {
+			retainRestoreRepositories(session, config, best.mirror, best.missing)
+		}
 		return restoreSelection{
 			Source:              best.source,
 			MissingRepositories: best.missing,
@@ -392,6 +402,21 @@ func mirrorRestoreCandidate(session *core.SessionRecord, config *core.Config, sc
 			return restoreCandidate{}, err
 		}
 	}
+	instant, err := chronoRFC3339Error("invalid mirror publication time", mirror.PublishedAt)
+	if err != nil {
+		return restoreCandidate{}, err
+	}
+	selected := newSelectedMirror(mirror)
+	return restoreCandidate{
+		time:    instant,
+		source:  restoreSourceMirror{value: selected},
+		missing: missing,
+		mirror:  &verified,
+		fields:  fields,
+	}, nil
+}
+
+func retainRestoreRepositories(session *core.SessionRecord, config *core.Config, verified *checkpoint.VerifiedPublishedMirror, missing []string) {
 	bundle := session.ProjectBundle(config)
 	var primary string
 	switch {
@@ -437,18 +462,6 @@ func mirrorRestoreCandidate(session *core.SessionRecord, config *core.Config, sc
 		}
 		return bundle != nil && slices.ContainsFunc(bundle.Repositories, func(repo core.ProjectRepository) bool { return repo.ID == id })
 	})
-	instant, err := chronoRFC3339Error("invalid mirror publication time", mirror.PublishedAt)
-	if err != nil {
-		return restoreCandidate{}, err
-	}
-	selected := newSelectedMirror(mirror)
-	return restoreCandidate{
-		time:    instant,
-		source:  restoreSourceMirror{value: selected},
-		missing: missing,
-		mirror:  &verified,
-		fields:  fields,
-	}, nil
 }
 
 func moveRecoverySourceOf(controller *Controller, sessionID string) (MoveRecoverySource, error) {
@@ -481,14 +494,7 @@ type gitPreflightParts struct {
 	checkout *checkpoint.ManifestFile
 }
 
-func validateMirrorGitPreflightOf(sessionDir string, manifest *checkpoint.Manifest, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, retainedOwner *struct {
-	V0 core.ManagedWorktreeTarget
-	V1 string
-}, ownerName string, executor core.CommandExecutor) error {
-	primary := ""
-	if manifest.PrimaryRepository != nil {
-		primary = *manifest.PrimaryRepository
-	}
+func mirrorGitParts(manifest *checkpoint.Manifest, primary string) (map[string]*gitPreflightParts, error) {
 	parts := map[string]*gitPreflightParts{}
 	for index := range manifest.Files {
 		file := &manifest.Files[index]
@@ -503,10 +509,31 @@ func validateMirrorGitPreflightOf(sessionDir string, manifest *checkpoint.Manife
 		}
 		switch name {
 		case "metadata.json":
+			if entry.metadata != nil {
+				return nil, fmt.Errorf("duplicate mirror Git metadata for %s", id)
+			}
 			entry.metadata = file
 		case "checkout.json":
+			if entry.checkout != nil {
+				return nil, fmt.Errorf("duplicate mirror checkout for %s", id)
+			}
 			entry.checkout = file
 		}
+	}
+	return parts, nil
+}
+
+func validateMirrorGitPreflightOf(sessionDir string, manifest *checkpoint.Manifest, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, retainedOwner *struct {
+	V0 core.ManagedWorktreeTarget
+	V1 string
+}, ownerName string, executor core.CommandExecutor) error {
+	primary := ""
+	if manifest.PrimaryRepository != nil {
+		primary = *manifest.PrimaryRepository
+	}
+	parts, err := mirrorGitParts(manifest, primary)
+	if err != nil {
+		return err
 	}
 	for _, id := range manifest.RepositoriesCovered {
 		if _, ok := parts[id]; !ok {
@@ -541,12 +568,8 @@ func validateMirrorGitPreflightOf(sessionDir string, manifest *checkpoint.Manife
 				return err
 			}
 		}
-		metadataBytes, err := readPublishedFile(sessionDir, entry.metadata)
+		metadata, err := readMirrorGitMetadata(sessionDir, entry.metadata)
 		if err != nil {
-			return err
-		}
-		var metadata core.WorkspaceSnapshotMetadata
-		if err := json.Unmarshal(metadataBytes, &metadata); err != nil {
 			return err
 		}
 		if metadata.OriginURL != nil {
@@ -571,6 +594,18 @@ func validateMirrorGitPreflightOf(sessionDir string, manifest *checkpoint.Manife
 		}
 	}
 	return nil
+}
+
+func readMirrorGitMetadata(sessionDir string, file *checkpoint.ManifestFile) (*core.WorkspaceSnapshotMetadata, error) {
+	data, err := readPublishedFile(sessionDir, file)
+	if err != nil {
+		return nil, err
+	}
+	var metadata core.WorkspaceSnapshotMetadata
+	if err := json.Unmarshal(data, &metadata); err != nil {
+		return nil, err
+	}
+	return &metadata, nil
 }
 
 // Rust: `serde_json::from_reader(open_published_file(..)?)` reads the whole

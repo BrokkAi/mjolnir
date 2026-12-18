@@ -576,15 +576,15 @@ func TestArchiveParentWaitsForStoppedChild(t *testing.T) {
 	resumeSaveLifecycleSession(t, &parent)
 	resumeSaveLifecycleSession(t, &child)
 	state := testRuntimeStateLoadingTheStore(t)
-	resumeMust(t, state.archiveStoppedSession(t.Context(), parentID))
+	resumeMust(t, state.archiveStoppedSession(t.Context(), resumeDurableRecord(t, parentID)))
 	if verified, err := checkpoint.VerifyArchiveStreaming(current.ArchivePath); err != nil || verified.ArchiveSha256 != current.Sha256 {
 		t.Fatalf("the parent's archive digest = %q, %v", verified.ArchiveSha256, err)
 	}
 	if resumeDurableRecord(t, parentID) == nil {
 		t.Fatal("the parent was archived before its child")
 	}
-	resumeMust(t, state.archiveStoppedSession(t.Context(), childID))
-	resumeMust(t, state.archiveStoppedSession(t.Context(), parentID))
+	resumeMust(t, state.archiveStoppedSession(t.Context(), resumeDurableRecord(t, childID)))
+	resumeMust(t, state.archiveStoppedSession(t.Context(), resumeDurableRecord(t, parentID)))
 	if resumeDurableRecord(t, parentID) != nil {
 		t.Fatal("the parent was not archived after its child")
 	}
@@ -609,12 +609,12 @@ func TestArchiveRefusesParentWithLiveOrResumeEligibleOwnedChild(t *testing.T) {
 	parent.State = core.SessionStateStopped
 	resumeSaveLifecycleSession(t, &parent)
 	state := testRuntimeStateLoadingTheStore(t)
-	resumeMust(t, state.archiveStoppedSession(t.Context(), parentID))
+	resumeMust(t, state.archiveStoppedSession(t.Context(), resumeDurableRecord(t, parentID)))
 	child.State = core.SessionStateStopped
 	resumeSaveLifecycleSession(t, &child)
 	resumeMust(t, store.SetSubagentResumeWithParent(childID, true))
-	resumeMust(t, state.archiveStoppedSession(t.Context(), parentID))
-	if err := state.archiveStoppedSession(t.Context(), childID); err == nil {
+	resumeMust(t, state.archiveStoppedSession(t.Context(), resumeDurableRecord(t, parentID)))
+	if err := state.archiveStoppedSession(t.Context(), resumeDurableRecord(t, childID)); err == nil {
 		t.Fatal("a child its parent resumes with was archived")
 	}
 	for _, id := range []string{parentID, childID} {
@@ -626,7 +626,7 @@ func TestArchiveRefusesParentWithLiveOrResumeEligibleOwnedChild(t *testing.T) {
 	// its foreign-key subagent_sessions row still references the parent, so archive
 	// must keep the parent intact until the child is removed first.
 	resumeMust(t, store.SetSubagentResumeWithParent(childID, false))
-	resumeMust(t, state.archiveStoppedSession(t.Context(), parentID))
+	resumeMust(t, state.archiveStoppedSession(t.Context(), resumeDurableRecord(t, parentID)))
 	if got, found := resumeDurableState(t, parentID); !found || got != core.SessionStateStopped {
 		t.Fatalf("parent state = %v (found %v), want Stopped", got, found)
 	}
@@ -684,7 +684,7 @@ func TestArchiveMissingRepositoryPreservesRecoveryArchive(t *testing.T) {
 		resumeMust(t, err)
 		return loaded
 	}
-	err = state.archiveStoppedSession(ctx, id)
+	err = state.archiveStoppedSession(ctx, resumeDurableRecord(t, id))
 	if err == nil || refusalCode(err) != controller.ArchiveRecoveryRefusal {
 		t.Fatalf("archive of a session whose repository is missing = %v", err)
 	}
@@ -696,7 +696,7 @@ func TestArchiveMissingRepositoryPreservesRecoveryArchive(t *testing.T) {
 		t.Fatalf("last error = %v", lastError)
 	}
 	resumeMust(t, os.MkdirAll(filepath.Join(source, ".mj/worktrees", id), 0o777))
-	err = state.archiveStoppedSession(ctx, id)
+	err = state.archiveStoppedSession(ctx, resumeDurableRecord(t, id))
 	if err == nil || refusalCode(err) != controller.ArchiveRecoveryRefusal {
 		t.Fatalf("archive of a session whose checkout is empty = %v", err)
 	}
@@ -705,7 +705,7 @@ func TestArchiveMissingRepositoryPreservesRecoveryArchive(t *testing.T) {
 	}
 	resumeMust(t, os.RemoveAll(source))
 	resumeMust(t, os.Mkdir(source, 0o777))
-	if err := state.archiveStoppedSession(ctx, id); err == nil {
+	if err := state.archiveStoppedSession(ctx, resumeDurableRecord(t, id)); err == nil {
 		t.Fatal("archive of a session whose repository is an empty directory succeeded")
 	}
 	if got := archiveRecovery(); got != "recovery data" {
@@ -714,7 +714,7 @@ func TestArchiveMissingRepositoryPreservesRecoveryArchive(t *testing.T) {
 	resumeMust(t, os.Remove(source))
 	unrelated := controller.CommittedRepository(t)
 	resumeMust(t, os.Rename(unrelated, source))
-	if err := state.archiveStoppedSession(ctx, id); err == nil {
+	if err := state.archiveStoppedSession(ctx, resumeDurableRecord(t, id)); err == nil {
 		t.Fatal("archive of a session whose repository lacks its branch succeeded")
 	}
 	if got := archiveRecovery(); got != "recovery data" {
@@ -743,7 +743,7 @@ func TestArchiveMissingRepositoryPreservesRecoveryArchive(t *testing.T) {
 	child.State = core.SessionStateStopped
 	resumeSaveLifecycleSession(t, &session)
 	resumeSaveLifecycleSession(t, &child)
-	if err := state.archiveStoppedSession(ctx, childID); err == nil {
+	if err := state.archiveStoppedSession(ctx, resumeDurableRecord(t, childID)); err == nil {
 		t.Fatal("archive of a borrower whose shared checkout is missing succeeded")
 	}
 	if recovered, err := os.ReadFile(childArchive); err != nil || string(recovered) != "child recovery" {
@@ -903,6 +903,133 @@ func TestDiscardingALostSessionRemovesItsRecordButKeepsADirtyCheckout(t *testing
 	}
 	if !slices.ContainsFunc(notices, func(notice string) bool { return strings.Contains(notice, dirtyCheckout) }) {
 		t.Fatalf("the retained checkout must be named where the person will see it: %v", notices)
+	}
+}
+
+func stoppedArchiveClone(id, workspaceID, source string) core.SessionRecord {
+	session := runtimeTestSession(id, workspaceID, core.SessionStateStopped)
+	session.UpdatedAt = "2000-01-01T00:00:00Z"
+	session.ManagedWorktree = &core.ManagedWorktree{
+		Kind:                   core.ManagedCheckoutKindClone,
+		SourceProjectDirectory: source,
+		SourceRepository:       source,
+		WorktreeRoot:           filepath.Join(source, ".mj/clones", id),
+		Branch:                 "master",
+		Target:                 core.ManagedWorktreeTargetLocal{},
+	}
+	return session
+}
+
+// Hard-won: d3f6b0579b: checkpointless clones monopolized archive rechecks.
+func TestArchiveRechecksMakeProgressPastCheckpointlessClones(t *testing.T) {
+	if !resumeInIsolatedLiveParentTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("Archive rechecks")
+	resumeMust(t, err)
+	source := controller.CommittedRepository(t)
+	archives := core.CurrentDataLayout().SessionsDir()
+	resumeMust(t, os.MkdirAll(archives, 0o777))
+	id := func(i int) string { return fmt.Sprintf("%032x", i+1) }
+	checked := func(i int) string { return fmt.Sprintf("2000-01-%02dT00:00:00Z", i+1) }
+	for i := range 10 {
+		session := stoppedArchiveClone(id(i), workspace.ID, source)
+		if i >= 5 {
+			input := controller.CheckpointArchiveInput(session.ID, 1, nil, nil)
+			cp := controller.WriteCheckpointArchiveInput(archives, session.ID, input)
+			session.Checkpoint = &cp
+			session.Publication = &core.PublicationAssessment{
+				RecoverySHA256: cp.Sha256, CheckedAt: checked(i), State: core.PublicationStateUnknown,
+			}
+		}
+		resumeSaveSession(t, &session)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	for pass := range 2 {
+		_, err := state.archiveAgedSessions(t.Context(), 1)
+		resumeMust(t, err)
+		stored, err := store.LoadState()
+		resumeMust(t, err)
+		for i := range 10 {
+			session := stored.Sessions.GetShared(id(i))
+			if session == nil {
+				t.Fatalf("pass %d archived clone %d without proof", pass+1, i)
+			}
+			p := session.Publication
+			if i < 5 {
+				if p != nil {
+					t.Fatalf("clone %d had no recovery data to assess", i)
+				}
+				continue
+			}
+			wantChecked := i < 9 || pass == 1
+			if p == nil || p.State != core.PublicationStateUnknown || (p.CheckedAt > checked(i)) != wantChecked {
+				t.Fatalf("pass %d clone %d recheck wanted %t, assessment %+v", pass+1, i, wantChecked, p)
+			}
+		}
+	}
+}
+
+func TestArchiveRechecksPublicationAfterWaitingForLiveSync(t *testing.T) {
+	if !resumeInIsolatedLiveParentTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "11111111111111111111111111111111"
+	session := stoppedArchiveClone(id, core.DefaultWorkspaceID, controller.CommittedRepository(t))
+	archives := core.CurrentDataLayout().SessionsDir()
+	resumeMust(t, os.MkdirAll(archives, 0o777))
+	input := controller.CheckpointArchiveInput(id, 1, nil, nil)
+	input.CanonicalSession.Transcript = append(input.CanonicalSession.Transcript, core.CanonicalTranscriptItem{
+		StableID: "prompt", Position: 1, CreatedAtMs: 1_700_000_000_000, LastChangedAtMs: 1_700_000_000_000,
+		Body: core.CanonicalTranscriptBodyUser{Content: []json.RawMessage{
+			json.RawMessage(`{"type":"text","text":"archive after sync"}`),
+		}},
+	})
+	cp := controller.WriteCheckpointArchiveInput(archives, id, input)
+	session.Checkpoint = &cp
+	session.Publication = &core.PublicationAssessment{RecoverySHA256: cp.Sha256, State: core.PublicationStatePublished}
+	resumeSaveSession(t, &session)
+	state := testRuntimeStateLoadingTheStore(t)
+
+	// Let the age scan select this clone, then publish a mirror while teardown
+	// is waiting for the previous writer to relinquish the sync slot.
+	ctx, cancel := context.WithTimeout(t.Context(), resumeTestTimeout)
+	defer cancel()
+	guard, turn, started := state.sessionManager.SessionGate.ProjectMemorySyncSlot(id).StartTurn()
+	if !started {
+		t.Fatal("the live sync slot was busy")
+	}
+	defer guard.Release()
+	done := make(chan error, 1)
+	go func() {
+		_, err := state.archiveAgedSessions(ctx, 1)
+		done <- err
+	}()
+	select {
+	case <-turn.Done():
+	case err := <-done:
+		t.Fatalf("archive ended before waiting for live sync: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	_, err := store.PublishGeneration(id, 1, 1, "build-new", "{}", false)
+	resumeMust(t, err)
+	guard.Release()
+	resumeMust(t, <-done)
+	current := resumeDurableRecord(t, id)
+	if current == nil || current.PublishedMirrorAtMs == nil || current.CurrentPublication() != nil {
+		t.Fatal("archive failed to retain the replacement recovery copy without proof")
+	}
+	if _, err := os.Stat(cp.ArchivePath); err != nil {
+		t.Fatalf("archive removed the old checkpoint before revalidation: %v", err)
+	}
+	days := uint32(1)
+	preview, err := state.ArchiveSpacePreview(ctx, client.ArchiveSpacePreviewRequest{OlderThanDays: &days})
+	resumeMust(t, err)
+	if preview.ReclaimableSessions != 0 {
+		t.Fatalf("preview still offers the newly mirrored clone: %+v", preview)
 	}
 }
 
@@ -1239,7 +1366,7 @@ func TestLiveSyncDestroyCancelsWriterBeforeRemovingMirrors(t *testing.T) {
 			close(writer)
 		}()
 		if scenario.stopped {
-			resumeMust(t, state.archiveStoppedSession(t.Context(), scenario.id))
+			resumeMust(t, state.archiveStoppedSession(t.Context(), resumeDurableRecord(t, scenario.id)))
 		} else {
 			resumeMust(t, state.ForceDestroySession(t.Context(), scenario.id, controller.BranchDispositionKeep))
 		}
