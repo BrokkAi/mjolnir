@@ -501,7 +501,7 @@ test('preflight packages every deliverable without dispatching publication', () 
   assert.match(release, /preflight_tag:/);
   // Publishing is gated on the planner output, which is false for a preflight.
   for (const step of ['Stage the release image reference', 'Create release', 'Verify uploaded draft assets', 'Publish release']) {
-    assert.ok(jobs.release.includes(`      - name: ${step}\n        if: needs.verify-version.outputs.publish_release == 'true'\n`), step);
+    assert.ok(jobs.release.includes(`      - name: ${step}\n        if: github.repository == 'BrokkAi/mjolnir' && needs.verify-version.outputs.publish_release == 'true'\n`), step);
   }
   // The archives are checked whenever the run has them, so a preflight too.
   for (const step of ['Download all artifacts', 'Check the staged archives']) {
@@ -511,7 +511,7 @@ test('preflight packages every deliverable without dispatching publication', () 
   assert.match(release, /name: Package npm preflight/);
   assert.ok(jobs.release.includes("(inputs.preflight_tag == '' || needs.package-npm.result == 'success')"));
   const npmDispatch = release.split('      - name: Dispatch npm publishing\n')[1].split('\n      - name:')[0];
-  assert.match(npmDispatch, /if: \$\{\{ !inputs\.preflight_tag \}\}/);
+  assert.match(npmDispatch, /if: \$\{\{ github\.repository == 'BrokkAi\/mjolnir' && !inputs\.preflight_tag \}\}/);
   assert.match(release, /name: release-preflight-\$\{\{ env\.RELEASE_TAG \}\}/);
   assert.match(release, /inputs\.preflight_commit \|\| github\.sha/);
 });
@@ -523,10 +523,12 @@ test('image preflight builds both architectures without publishing', () => {
   const buildOnly = publishImage.split('      - name: Build without publishing\n')[1].split('      - name: Build and push by digest\n')[0];
   assert.match(buildOnly, /if: inputs.publish == 'false'/);
   assert.match(buildOnly, /outputs: type=cacheonly/);
+  assert.match(publishImage, /github\.repository == 'BrokkAi\/mjolnir' \|\| inputs\.publish == 'false'/);
+  assert.doesNotMatch(jobs.release.split('    steps:')[0], /github\.repository/);
   assert.doesNotMatch(buildOnly, /push=true/);
   assert.match(publishImage, /\[release-preflight\]/);
   const merge = publishImage.split('  merge:\n')[1];
-  assert.match(merge, /if: inputs\.publish != 'false'/);
+  assert.match(merge, /if: github\.repository == 'BrokkAi\/mjolnir' && inputs\.publish != 'false'/);
 });
 
 const nightly = workflowFile('nightly.yml');

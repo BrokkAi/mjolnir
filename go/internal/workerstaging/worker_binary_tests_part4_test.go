@@ -74,6 +74,8 @@ func TestStagingLeavesHarnessOwnedSkillsToTheHarness(t *testing.T) {
 		switch kind {
 		case core.HarnessKindClaude:
 			owned = []string{
+				"skills/Synced/profile/SKILL.md",
+				"skills/.TRASH/profile/SKILL.md",
 				"skills/synced/.bucket-org_user",
 				"skills/synced/org_user/manifest.json",
 				"skills/synced/org_user/docx/SKILL.md",
@@ -81,6 +83,7 @@ func TestStagingLeavesHarnessOwnedSkillsToTheHarness(t *testing.T) {
 			}
 		case core.HarnessKindCodex:
 			owned = []string{
+				"skills/.System/profile/SKILL.md",
 				"skills/.system/.codex-system-skills.marker",
 				"skills/.system/imagegen/SKILL.md",
 			}

@@ -6521,6 +6521,13 @@ PRAGMA user_version=%[1]d;`, historyStoreRevision)); err != nil {
 			return err
 		}
 	}
+	// Compatible. Previous writers also maintain pending work through the
+	// triggers and foreign key, and both stored detail formats are unchanged.
+	if version < toolDetailPendingRevision {
+		if err := migratePendingToolDetails(connection); err != nil {
+			return err
+		}
+	}
 
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
@@ -6545,6 +6552,58 @@ PRAGMA user_version=%[1]d;`, historyStoreRevision)); err != nil {
 			"elapsed_ms", uint64(time.Since(started).Milliseconds()))
 	}
 	return nil
+}
+
+// The triggers and the one-time backfill must agree on eligibility. Change
+// this predicate only with a new migration replacing the stored triggers.
+const toolDetailInline = `%[1]s.settled = 1 AND %[1]s.detail_offset IS NULL
+ AND %[1]s.item_kind IN ('tool', 'terminal_output')`
+const toolDetailEligible = toolDetailInline + ` AND octet_length(%[1]s.body_json) > 4096`
+
+func migratePendingToolDetails(c *Connection) error {
+	tx, err := c.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// A saved item may change with the same timestamps and ordinals, or be
+	// removed and reinserted. AUTOINCREMENT keeps a retired ID retired even
+	// when the last pending entry disappears.
+	if _, err := tx.Exec(fmt.Sprintf(`
+CREATE TABLE IF NOT EXISTS tool_detail_pending (
+ pending_id INTEGER PRIMARY KEY AUTOINCREMENT,
+ session_id TEXT NOT NULL, stable_id TEXT NOT NULL, position INTEGER NOT NULL,
+ update_ordinal INTEGER NOT NULL, item_kind TEXT NOT NULL,
+ UNIQUE(session_id, stable_id),
+ FOREIGN KEY(session_id, stable_id) REFERENCES materialized_transcript_items(session_id, stable_id) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX IF NOT EXISTS tool_detail_pending_position ON tool_detail_pending(session_id, position, stable_id);
+
+CREATE TRIGGER IF NOT EXISTS tool_detail_insert AFTER INSERT ON materialized_transcript_items
+WHEN %[1]s BEGIN
+ INSERT INTO tool_detail_pending(session_id, stable_id, position, update_ordinal, item_kind)
+ VALUES(NEW.session_id, NEW.stable_id, NEW.position, NEW.update_ordinal, NEW.item_kind);
+END;
+CREATE TRIGGER IF NOT EXISTS tool_detail_update AFTER UPDATE ON materialized_transcript_items
+WHEN (%[2]s) OR (%[1]s) BEGIN
+ DELETE FROM tool_detail_pending WHERE session_id=OLD.session_id AND stable_id=OLD.stable_id;
+ INSERT INTO tool_detail_pending(session_id, stable_id, position, update_ordinal, item_kind)
+ SELECT NEW.session_id, NEW.stable_id, NEW.position, NEW.update_ordinal, NEW.item_kind WHERE %[1]s;
+END;
+
+CREATE TABLE IF NOT EXISTS tool_detail_backfill (
+ singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+ session_id TEXT NOT NULL, stable_id TEXT NOT NULL
+) STRICT;
+INSERT OR IGNORE INTO tool_detail_backfill
+ SELECT 1, session_id, stable_id FROM materialized_transcript_items
+ ORDER BY session_id DESC, stable_id DESC LIMIT 1;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[3]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[3]d;`, fmt.Sprintf(toolDetailEligible, "NEW"), fmt.Sprintf(toolDetailInline, "OLD"), toolDetailPendingRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // goneSessionRowsV130SQL is the trigger body migration 130 installs to

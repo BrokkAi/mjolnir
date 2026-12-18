@@ -229,13 +229,12 @@ func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, c
 }
 
 // SetPublicationAssessmentIfCurrent fences a background assessment against
-// resume, checkpoint replacement, mirror publication and sealing.
+// resume, source repair, checkpoint replacement, mirror publication and sealing.
 func SetPublicationAssessmentIfCurrent(sessionID string, assessment *core.PublicationAssessment) (bool, error) {
 	encoded, err := databaseMarshalJSON(assessment)
 	if err != nil {
 		return false, err
 	}
-	expected := assessment.RecoverySHA256
 	return submitDatabaseWrite("set_publication_assessment_if_current", func(connection *Connection) (bool, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
@@ -246,7 +245,7 @@ func SetPublicationAssessmentIfCurrent(sessionID string, assessment *core.Public
 		if err != nil || current == nil {
 			return false, err
 		}
-		if current.State != core.SessionStateStopped || expected == "" || current.RecoverySHA256() != expected {
+		if current.State != core.SessionStateStopped || !assessment.IsCurrentFor(current) {
 			return false, nil
 		}
 		if _, err := tx.Exec("UPDATE sessions SET publication_json=?2 WHERE session_id=?1", sessionID, string(encoded)); err != nil {

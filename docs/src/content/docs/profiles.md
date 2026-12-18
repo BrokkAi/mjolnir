@@ -943,17 +943,16 @@ UTF-8 file of at most 1 MiB. Mjolnir checks the staged data-directory file,
 including the notes it adds to describe a container or EC2 session's
 environment, and refuses to start a session whose file breaks any of those
 rules. The refusal says which rule and by how much, and `mj doctor` reports the
-profile's own file the same way. Nothing creates the home automatically, and
-it is optional: a session stages its own home, which simply starts without an
-`AGENTS.md`. Create `~/.dsh` when you want to keep instructions there or move
+same source file. If the profile has no `AGENTS.md`, Mjolnir looks for
+`~/.dsh/AGENTS.md`. A session can start without either file. Create
+`~/.dsh` when you want to keep instructions there or move
 the profile; `mj doctor` reports it missing until you do. Mjolnir stages its
 instructions as the data directory's `AGENTS.md` and clears
 `DSH_ACP_SYSTEM_PROMPT` so a target login shell cannot add a duplicate prompt.
-The staged file is the profile's own `AGENTS.md` plus any guidance Mjolnir adds
+The staged file is the selected `AGENTS.md` plus any guidance Mjolnir adds
 for the session: a disposable-environment note on container and EC2 targets,
 container storage notes, and sub-agent instructions when sub-agent delegation
-applies. On a bare local or SSH target with none of these, it is the profile's
-file unchanged.
+applies. On a bare local or SSH target with none of these, the file is unchanged.
 
 DSH authenticates with a DeepSeek API key, `DEEPSEEK_API_KEY`. Mjolnir uses
 the first of these that holds one:
@@ -1119,6 +1118,36 @@ from the profile home:
 | DSH | `AGENTS.md`, `skills/` (staged, but DSH does not read skills) |
 | MiniMax Code | `AGENTS.md`, `skills/`, and a generated `config.yaml` that reads `MINIMAX_API_KEY` |
 | Copilot CLI | `config.json`, `settings.json`, `mcp-config.json`, `copilot-instructions.md`, `skills/`, `agents/` |
+
+For personal instructions, Mjolnir first looks in the selected profile home.
+If the file is missing, it copies the file from the harness's default home on
+the controller. For example, a Codex profile at `~/.codex5` inherits
+`~/.codex/AGENTS.md`. To opt out, create an empty `~/.codex5/AGENTS.md`.
+Within each Codex home, a nonblank `AGENTS.override.md` takes precedence over
+`AGENTS.md`. Mjolnir stages the winning file as `AGENTS.md`.
+
+The filename is `CLAUDE.md` for Claude Code, `copilot-instructions.md` for
+Copilot CLI, and `AGENTS.md` for other harnesses. Mjolnir adds session notes
+only to the staged copy.
+
+If a Codex profile has no `rules/` directory, Mjolnir copies the whole
+`~/.codex/rules/` directory, including automatic command approvals and
+restrictions. An existing profile directory takes precedence even when
+empty. Muse uses the same directory policy for its user rules.
+Mjolnir never merges the two rule sets. A broken profile link to a rules
+directory blocks inheritance until you repair or remove the link.
+
+The same whole-directory policy applies to custom agents (`agents/` for
+Kimi and Copilot) and plugins (`plugins/` for Claude, Kimi, and Grok).
+Inherited plugins can include executable code and installation state from
+the default home. Create an empty directory in the selected profile to
+opt out.
+
+Credentials and settings stay specific to the selected profile. For example,
+Claude uses the selected profile’s `enabledPlugins` setting to decide which
+plugins to activate, even when it inherits the files.
+System prompt replacements such as Kimi's `SYSTEM.md` and a Codex
+`instructions.md` referenced by its configuration also stay profile-specific.
 
 Staging follows symbolic links: a linked file or directory is copied with the
 contents of its target, even when the target is outside the harness home. A link
@@ -1293,10 +1322,28 @@ This direction is deliberate: a session cannot overwrite the canonical skills
 tree on your machine. DSH can load skills from its own `.agents/skills` trees,
 but Mjolnir does not manage those yet.
 
+For each skill name, launch and live sync use the first available entry in
+this order.
+
+1. The selected profile's `skills/` directory
+2. The harness's default `skills/` directory, such as `~/.codex/skills/`
+3. The shared `~/.agents/skills/` directory
+
+Mjolnir compares skill names without regard to case. When one directory
+contains several spellings, the first usable entry in filename order wins.
+For example, `Review` wins over `review`. Run `mj doctor` to see which paths
+conflict and which links Mjolnir cannot use. It checks each directory even
+if a higher-priority entry supplies the active skill. A broken or looping
+skill link leaves the next usable copy available.
+
+A profile's copy replaces the entire skill. Other skills continue to inherit.
+Removing a profile override restores the next available copy on the next sync.
+
 Claude Code and Codex also keep skills of their own under `skills/`. Claude
 Code provisions `skills/synced/` from your claude.ai account and moves skills it
 removes into `skills/.trash/`. Codex writes its built-in skills into
-`skills/.system/`. These directories belong to the harness, which writes them
+`skills/.system/`. These names are reserved regardless of case. `mj doctor`
+reports alternate spellings such as `.System` that Mjolnir skips. The harness writes them
 in whatever home it runs from, including a session's home. Mjolnir does not
 stage, compare, or push them, and it never replaces or removes them in a
 session.

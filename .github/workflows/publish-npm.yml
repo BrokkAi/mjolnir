@@ -173,7 +173,7 @@ jobs:
   publish:
     name: Publish npm packages
     needs: package
-    if: github.event_name == 'release' || inputs.publish
+    if: github.repository == 'BrokkAi/mjolnir' && (github.event_name == 'release' || inputs.publish)
     runs-on: ubuntu-latest
     environment: npm-publish
     # Trusted publishing and provenance need the OIDC token. Job permissions
