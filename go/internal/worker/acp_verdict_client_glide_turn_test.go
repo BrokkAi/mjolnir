@@ -4,7 +4,9 @@
 package worker
 
 import (
+	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -116,5 +118,38 @@ func TestGlideRelevanceRequiresCompleteDistributions(t *testing.T) {
 	partial := glideTurnEdit(both, func(o *jsonvalue.Object) { o.SwapDelete("zero") }, "answers", "importance", "probabilities")
 	if _, err := core.ProbabilitiesParse(partial); err == nil {
 		t.Fatal("accepted importance scores missing zero")
+	}
+}
+
+func TestTurnDeliveryMatchesTheCurrentSuffix(t *testing.T) {
+	payload, err := core.TurnQuestions(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var questions map[string]struct {
+		Criteria     map[string]string
+		Instructions string
+	}
+	if err := json.Unmarshal(payload, &questions); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(questions["answer"].Instructions, "turn_reply_count") || len(questions["delivery"].Criteria) != 2 {
+		t.Fatalf("unexpected multi-reply questions: %s", payload)
+	}
+	sample := glideTurnEdit(testSamples().([]any)[0], func(o *jsonvalue.Object) {
+		o.Set("delivery", jsonvalue.Object{{Key: "probabilities", Value: jsonvalue.Object{{Key: "r0", Value: 0.8}, {Key: "r1", Value: 0.2}}}})
+	}, "answers")
+	p, err := core.ParseTurnProbabilities(sample, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := core.TurnEvidence{TurnReplyCount: 2, Authorization: &core.ContextHistory{Messages: []core.EvidenceMessage{
+		{Role: "user", ID: "user:1"}, {Role: "assistant", ID: "old"}, {Role: "assistant", ID: "answer"}, {Role: "assistant", ID: "offer"},
+	}}}
+	if got := p.DeliveryTarget(&e); got == nil || *got != "agent:answer" {
+		t.Fatalf("delivery target = %v", got)
+	}
+	if _, err := core.ParseTurnProbabilities(sample, 3); err == nil {
+		t.Fatal("accepted a missing reply probability")
 	}
 }

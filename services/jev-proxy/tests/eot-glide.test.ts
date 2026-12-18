@@ -112,3 +112,17 @@ test("GLiDE uses manual redirects and turns 3xx responses into 502 without leaki
     outbound.mock.restore();
   }
 });
+
+test("a new turn can answer before asking a follow-up without selecting a prior turn", async t => {
+  const body = { ...state, current_assistant_replies: ["Old news.", "It was a stale lock.", "Should I fix it?"], turn_reply_count: 2 };
+  const response = { answers: { ...answers, delivery: { probabilities: { r0: 1, r1: 0 } } } };
+  const mock = t.mock.method(globalThis, "fetch", async (_url, options) => {
+    const q = JSON.parse(options!.body as string).questions;
+    assert.deepEqual(Object.keys(q.delivery.criteria), ["r0", "r1"]);
+    assert.match(q.answer.instructions, /turn_reply_count/);
+    return Response.json(response);
+  });
+  assert.equal((await proxy.fetch(request({ ...body, turn_reply_count: 4 }), env)).status, 400);
+  assert.equal(mock.mock.callCount(), 0);
+  assert.deepEqual(await (await proxy.fetch(request(body), env)).json(), response);
+});

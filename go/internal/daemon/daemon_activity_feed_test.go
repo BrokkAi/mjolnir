@@ -797,7 +797,12 @@ func TestActivityAnswerDismissalIsIndependentOfReadAndEviction(t *testing.T) {
 	if err := dismiss(15); err != nil {
 		t.Fatal(err)
 	}
-	if f := update(0); len(f.Answers) != 1 || len(f.Entries) != 2 || f.ReadThroughSeq != 0 {
+	refreshed := card
+	refreshed.Entries = append([]core.NotificationStackEntry(nil), card.Entries...)
+	refreshed.Entries[0].Relevance = &core.TurnRelevance{Importance: 3}
+	refreshed.Entries[0].Message = core.EntryMessageFound{Value: "other"}
+	cards.Insert("parent", refreshed)
+	if f := update(0); len(f.Answers) != 1 || len(f.Entries) != 2 || f.ReadThroughSeq != 0 || f.Answers[0].Completion.Message != (core.EntryMessageFound{Value: "12"}) {
 		t.Fatalf("dismiss changed Activity or refresh restored answer: %+v", f)
 	}
 	if err := dismiss(15); err == nil {

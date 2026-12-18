@@ -7,6 +7,9 @@ package core
 import (
 	_ "embed"
 	"encoding/json"
+	"fmt"
+
+	"github.com/BrokkAi/acp-go/jsonvalue"
 )
 
 // Questions is the shared GLiDE turn question set.
@@ -154,4 +157,68 @@ func (p *Probabilities) Relevance() *TurnRelevance {
 		}
 	}
 	return result
+}
+
+//go:embed data/activity/eot_multi_reply.json
+var multiReplyWording []byte
+
+// TurnQuestions matches the hosted proxy for direct providers. The selector
+// ranges over the current turn only, never over earlier automatic turns.
+func TurnQuestions(replyCount int) (json.RawMessage, error) {
+	if replyCount < 2 {
+		return json.RawMessage(Questions), nil
+	}
+	var wording struct{ Answer, Yes, Importance, Delivery, Criterion string }
+	if err := json.Unmarshal(multiReplyWording, &wording); err != nil {
+		return nil, err
+	}
+	value, err := jsonvalue.Parse([]byte(Questions))
+	if err != nil {
+		return nil, err
+	}
+	questions := value.(jsonvalue.Object)
+	for _, axis := range questions {
+		switch axis.Key {
+		case "answer":
+			q := axis.Value.(jsonvalue.Object)
+			q.Set("instructions", wording.Answer)
+			criteria, _ := agentJSONGet(q, "criteria")
+			c := criteria.(jsonvalue.Object)
+			c.Set("yes", wording.Yes)
+		case "importance":
+			q := axis.Value.(jsonvalue.Object)
+			q.Set("instructions", wording.Importance)
+		}
+	}
+	criteria := make(jsonvalue.Object, replyCount)
+	for i := range replyCount {
+		criteria[i].Key = fmt.Sprintf("r%d", i)
+		criteria[i].Value = fmt.Sprintf("Reply %d%s", i, wording.Criterion)
+	}
+	questions.Set("delivery", jsonvalue.Object{{Key: "type", Value: "choice"}, {Key: "instructions", Value: wording.Delivery}, {Key: "criteria", Value: criteria}})
+	return jsonvalue.Marshal(questions)
+}
+
+// DeliveryTarget resolves the winning reply before a background refresh
+// replaces the evidence. Prefer the later reply on equal probabilities.
+func (p *Probabilities) DeliveryTarget(e *TurnEvidence) *string {
+	if p.Delivery == nil || e == nil || e.Authorization == nil || e.TurnReplyCount < 2 {
+		return nil
+	}
+	_, replies := e.Authorization.LatestExchange()
+	if len(replies) < e.TurnReplyCount {
+		return nil
+	}
+	var id string
+	var best float64
+	for i, reply := range replies[len(replies)-e.TurnReplyCount:] {
+		if score := p.Delivery.Probabilities[fmt.Sprintf("r%d", i)]; score >= best {
+			id, best = reply.ID, score
+		}
+	}
+	stable, ok := TranscriptStableID(id)
+	if !ok {
+		return nil
+	}
+	return &stable
 }

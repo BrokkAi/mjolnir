@@ -2175,7 +2175,8 @@ type RelaySnapshot struct {
 	RecordedHandbacks       []SubagentHandback   `json:"recorded_handbacks,omitempty"`
 	LocallyReportedFinishes []LocalFinishReceipt `json:"locally_reported_finishes,omitempty"`
 
-	// Final reply of the latest completed turn, retained for its late assessment.
+	// Prompted and autonomous turns may each contain several replies.
+	TurnReplyCount        int     `json:"turn_reply_count,omitempty"`
 	CompletedReplyMessage *string `json:"completed_reply_message,omitempty"`
 	ManagedSubagent       bool    `json:"managed_subagent"`
 	// Whether the work processes the latest finished turn left running are

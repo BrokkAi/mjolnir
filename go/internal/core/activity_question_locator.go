@@ -66,7 +66,9 @@ func clip(text string, budget int) string {
 	return text[:agentFloorCharBoundary(text, head)] + " [...] " + text[agentCeilCharBoundary(text, len(text)-tail):]
 }
 
-func Build(history *ContextHistory) Request {
+// LatestExchange returns the replies in chronological order, including
+// any automatic turns after the latest genuine user message.
+func (history *ContextHistory) LatestExchange() (string, []EvidenceMessage) {
 	lastUser := -1
 	for index := len(history.Messages) - 1; index >= 0; index-- {
 		if history.Messages[index].Role == "user" {
@@ -78,13 +80,18 @@ func Build(history *ContextHistory) Request {
 	if lastUser >= 0 {
 		user = history.Messages[lastUser].Text
 	}
-	latestUserMessage := user[agentCeilCharBoundary(user, max(len(user)-4096, 0)):]
 	var candidates []EvidenceMessage
 	for _, message := range history.Messages[lastUser+1:] {
 		if message.Role == "assistant" {
 			candidates = append(candidates, message)
 		}
 	}
+	return user, candidates
+}
+
+func Build(history *ContextHistory) Request {
+	user, candidates := history.LatestExchange()
+	latestUserMessage := user[agentCeilCharBoundary(user, max(len(user)-4096, 0)):]
 	if len(candidates) > maxReplies {
 		candidates = candidates[len(candidates)-maxReplies:]
 	}

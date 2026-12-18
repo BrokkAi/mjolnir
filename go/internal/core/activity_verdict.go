@@ -70,7 +70,10 @@ type ToolOutcome struct {
 }
 
 type TurnEvidence struct {
-	Authorization *ContextHistory `json:"authorization,omitempty"`
+	// Only multi-reply turns need a suffix length. Older clients and
+	// single replies use the ordinary final-message questions.
+	TurnReplyCount int             `json:"turn_reply_count,omitempty"`
+	Authorization  *ContextHistory `json:"authorization,omitempty"`
 	// FinalToolCalls is the tool calls made after the last assistant text of
 	// the turn, oldest first, at most InFlightTools. Empty on older workers.
 	FinalToolCalls []ToolOutcome `json:"final_tool_calls,omitempty"`

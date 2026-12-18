@@ -1921,7 +1921,9 @@ func TestGlideRelevanceSurvivesLocatorAndJournalReplay(t *testing.T) {
 		scores          core.ImportanceScores
 		want            int
 	}{
+		{"answer before follow-up", "await_input", true, true, core.ImportanceScores{Two: 1}, 2},
 		{"answer with question", "await_input", true, true, core.ImportanceScores{Zero: 1}, 0},
+		{"important with question", "await_input", false, true, core.ImportanceScores{Three: 1}, 3},
 		{"routine with inferred question", "await_input", false, true, core.ImportanceScores{One: 1}, 1},
 		{"suppressed", "finished", true, true, core.ImportanceScores{One: 1}, 1},
 		{"important delivery", "finished", false, true, core.ImportanceScores{Five: 1}, 5},
@@ -1934,8 +1936,15 @@ func TestGlideRelevanceSurvivesLocatorAndJournalReplay(t *testing.T) {
 			journalTestSessionConfigured(t, relay)
 			submitRelay(relay, "first-turn", prompt("What changed?"))
 			journalTestClaim(t, relay)
-			settledReplyWithID(t, relay, settledID("question"), "Do you want more detail?")
-			settledReplyWithID(t, relay, settledID("final"), "The queue is empty.")
+			earlier := tc.name == "answer before follow-up"
+			if earlier {
+				settledReplyWithID(t, relay, settledID("result"), "The queue ")
+				settledReplyWithID(t, relay, settledID("result"), "is empty.")
+				settledReplyWithID(t, relay, settledID("question"), "Do you want more detail?")
+			} else {
+				settledReplyWithID(t, relay, settledID("question"), "Do you want more detail?")
+				settledReplyWithID(t, relay, settledID("final"), "The queue is empty.")
+			}
 			finishPrompt(relay, "first-turn")
 			verdictPrepare(t, relay)
 			glide := glideAnswer(tc.action, nil)
@@ -1946,6 +1955,14 @@ func TestGlideRelevanceSurvivesLocatorAndJournalReplay(t *testing.T) {
 			glide.Answer = &core.Distribution[core.AnswerScores]{Probabilities: answers}
 			glide.Importance = &core.Distribution[core.ImportanceScores]{Probabilities: tc.scores}
 			generation := verdictPending(t, relay).Generation
+			if n := relay.snapshot.Assessment.Evidence.TurnReplyCount; n != 2 {
+				t.Fatalf("reply count = %d", n)
+			}
+			delivery := map[string]float64{"r0": 0, "r1": 1}
+			if earlier {
+				delivery["r0"], delivery["r1"] = 1, 0
+			}
+			glide.Delivery = &core.Distribution[map[string]float64]{Probabilities: delivery}
 			if tc.name == "suppressed" {
 				relay.snapshot.AssessmentQuestions = []string{"pending-question"}
 			}
@@ -1972,7 +1989,10 @@ func TestGlideRelevanceSurvivesLocatorAndJournalReplay(t *testing.T) {
 				t.Fatalf("automation was not suppressed: %+v", a)
 			}
 			message := "agent:final"
-			if tc.action == "await_input" && !tc.answer {
+			if earlier {
+				message = "agent:result"
+			}
+			if tc.action == "await_input" && !tc.answer && tc.want < 3 {
 				message = "agent:question"
 			}
 			entries := relay.snapshot.NotificationStack.Entries

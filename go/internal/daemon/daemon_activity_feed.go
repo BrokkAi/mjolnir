@@ -318,7 +318,11 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 			if current.CreatedAtMs == 0 || current.Kind == core.ActivityFailure {
 				current.CreatedAtMs = r.CreatedAtMs
 			}
-			if current.Completion != nil && r.Completion != nil {
+			// Reassessing background work can replace a worker verdict.
+			// The answer already delivered to Decisions keeps its selector.
+			if pendingAnswer(r) {
+				current.Completion = r.Completion
+			} else if current.Completion != nil && r.Completion != nil && !pendingAnswer(current) {
 				if _, found := r.Completion.Message.(core.EntryMessageFound); found {
 					current.Completion.Message = r.Completion.Message
 				}
@@ -327,7 +331,7 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 		} else if r.Kind == core.ActivityCompletion {
 			// The live notification card stops including a completion at read time.
 			// Its worker may still finish locating the question in an earlier reply.
-			if view := p.Sessions.GetShared(r.SessionID); view != nil && view.Operational != nil {
+			if view := p.Sessions.GetShared(r.SessionID); !pendingAnswer(r) && view != nil && view.Operational != nil {
 				for _, item := range view.Operational.Get().NotificationStack.Entries {
 					if item.CompletedOrdinal != r.Completion.CompletedOrdinal {
 						continue

@@ -1,3 +1,4 @@
+import multi from "../../../go/internal/core/data/activity/eot_multi_reply.json" with { type: "json" };
 import eotQuestions from "../../../go/internal/core/data/activity/eot_glide_questions.json" with { type: "json" };
 import { glide } from "./glide.ts";
 import handbackQuestions from "../../../go/internal/core/data/activity/handback_questions.json" with { type: "json" };
@@ -422,20 +423,36 @@ async function afkQuestionGlideVerdict(state: unknown, classifyGlide: GlideReque
 // Evidence projection adds only worker-observed facts and recent message text.
 function eotEvidence(value: unknown): boolean {
   if (!object(value)) return false;
-  const { latest_user_message, current_assistant_replies, runtime_observations, ...base } = value;
+  const { latest_user_message, current_assistant_replies, runtime_observations, turn_reply_count, ...base } = value;
   return glideEvidence(base) && base.phase === "replied"
     && typeof latest_user_message === "string"
     && Array.isArray(current_assistant_replies) && current_assistant_replies.every(v => typeof v === "string")
+    // Each candidate must be one of the authorization messages (at most 256).
+    && (turn_reply_count === undefined || (count(turn_reply_count) && turn_reply_count >= 2
+      && turn_reply_count <= current_assistant_replies.length && turn_reply_count <= 256))
     && Array.isArray(runtime_observations) && runtime_observations.every(v => typeof v === "string");
 }
 
+function turnQuestions(n: number) {
+  if (n < 2) return eotQuestions;
+  const criteria: Record<string, string> = {};
+  for (let i = 0; i < n; i++) criteria[`r${i}`] = `Reply ${i}${multi.criterion}`;
+  return {
+    ...eotQuestions,
+    answer: { ...eotQuestions.answer, instructions: multi.answer, criteria: { ...eotQuestions.answer.criteria, yes: multi.yes } },
+    importance: { ...eotQuestions.importance, instructions: multi.importance },
+    delivery: { type: "choice", instructions: multi.delivery, criteria },
+  };
+}
+
 async function eotVerdict(state: unknown, classifyGlide: GlideRequest): Promise<Response> {
-  const response = await classifyGlide(state, eotQuestions);
+  const questions = turnQuestions((state as { turn_reply_count?: number }).turn_reply_count ?? 0);
+  const response = await classifyGlide(state, questions);
   if (!response.ok) return response;
   try {
     const value = await readBounded(response);
     const answers = object(value) && object(value.answers) ? value.answers : {};
-    for (const [axis, question] of Object.entries(eotQuestions)) {
+    for (const [axis, question] of Object.entries(questions)) {
       const answer = answers[axis];
       const scores = object(answer) ? answer.probabilities : undefined;
       const allowed = Object.keys(question.criteria);

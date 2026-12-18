@@ -23249,7 +23249,8 @@
     },
     "notification is no longer current": {
       "in": [
-        "internal/daemon/daemon_actions.go"
+        "internal/daemon/daemon_actions.go",
+        "internal/daemon/daemon_activity_feed.go"
       ]
     },
     "number too large to fit in target type": {

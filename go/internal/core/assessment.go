@@ -345,6 +345,7 @@ type OpenRequest struct {
 }
 
 type TurnAssessment struct {
+	DeliveryMessage  *string              `json:"delivery_message,omitempty"`
 	Relevance        *TurnRelevance       `json:"relevance,omitempty"`
 	Attention        *AssessmentAttention `json:"attention,omitempty"`
 	TurnID           string               `json:"turn_id"`
@@ -392,6 +393,7 @@ func (a *TurnAssessment) ClassifyAgain(revision uint64) {
 	a.Glide = nil
 	a.Attention = nil
 	a.Relevance = nil
+	a.DeliveryMessage = nil
 	a.Action = nil
 	a.QuestionMessage = nil
 }
@@ -798,7 +800,8 @@ func (h *ContextHistory) ReaderView() ContextHistory {
 	return view
 }
 
-func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string) {
+// Assistant returns true for the first chunk of each reply.
+func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string) bool {
 	var resolved string
 	switch {
 	case id != nil:
@@ -816,9 +819,10 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string) {
 		fence = *h.SetAsideThrough
 	}
 	lastIndex := len(h.Messages) - 1
-	if h.OpenAssistantID != nil && *h.OpenAssistantID == resolved &&
+	continuing := h.OpenAssistantID != nil && *h.OpenAssistantID == resolved &&
 		lastIndex >= 0 && lastIndex >= fence &&
-		h.Messages[lastIndex].Role == "assistant" && h.Messages[lastIndex].ID == resolved {
+		h.Messages[lastIndex].Role == "assistant" && h.Messages[lastIndex].ID == resolved
+	if continuing {
 		last := &h.Messages[lastIndex]
 		appendTrimmed(&last.Text, text)
 	} else {
@@ -832,6 +836,7 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string) {
 	// it until its next user message (#1845).
 	for (h.assistantBytes() > AssistantBytes || len(h.Messages) > MaxMessages) && h.evictOldestAssistant() {
 	}
+	return !continuing
 }
 
 // ShrinkUntil evicts the oldest assistant entries, never the final reply,

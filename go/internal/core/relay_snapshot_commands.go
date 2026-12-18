@@ -281,6 +281,9 @@ func (s *RelaySnapshot) ApplyHarnessTurnStarted(startedAtMs int64, ordinal uint6
 	// Codex also reports native starts inside our own prompts; only a start
 	// with no prompt in flight is a turn of the harness's own.
 	snapshot.ActivityTurnStartedAtMs = &startedAtMs
+	if snapshot.ActivePrompt == nil {
+		snapshot.TurnReplyCount = 0
+	}
 	snapshot.HarnessTurn = &StoredHarnessTurn{
 		Autonomous:   snapshot.ActivePrompt == nil,
 		StartedAtMs:  startedAtMs,
@@ -484,6 +487,7 @@ func (s *RelaySnapshot) ApplyCommandStarted(commandID string, startedAtMs int64)
 		// dropped leaves the child held.
 		snapshot.WorkLiveness = nil
 		snapshot.ActivityTurnStartedAtMs = &startedAtMs
+		snapshot.TurnReplyCount = 0
 		snapshot.ActivePrompt = &ActiveRelayPrompt{
 			CommandID:   queued.CommandID,
 			CreatedAtMs: queued.CreatedAtMs,

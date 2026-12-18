@@ -330,6 +330,12 @@ func (r *DurableRelay) preparePendingAssessment() error {
 	}
 	evidence.Background = background
 	evidence.Authorization = r.snapshot.AuthorizationContext()
+	if evidence.Authorization != nil && r.snapshot.TurnReplyCount > 1 {
+		_, replies := evidence.Authorization.LatestExchange()
+		if n := min(len(replies), r.snapshot.TurnReplyCount); n > 1 {
+			evidence.TurnReplyCount = n
+		}
+	}
 	a.Evidence = &evidence
 	return r.storeAssessment(a)
 }
@@ -613,6 +619,7 @@ func (r *DurableRelay) applyGlideAssessment(ordinal uint64, glide core.Probabili
 	a.Verdict = nil
 	a.Glide = &glide
 	a.Relevance = glide.Relevance()
+	a.DeliveryMessage = glide.DeliveryTarget(a.Evidence)
 	a.Attention = glideAttention(a.Glide, a.Relevance, action)
 	a.Action = &action
 	a.Status = core.StatusAssessed

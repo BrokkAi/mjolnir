@@ -292,10 +292,9 @@ func (s *RelaySnapshot) ApplyTurnAssessmentUpdated(assessment *TurnAssessment, o
 		// Further automatic turns while waiting need news of their own.
 		// A background refresh preserves the original publication decision.
 		_, published := notificationIndex(snapshot.NotificationStack.Entries, completed)
-		requestAlert := waiting && (assessment.Relevance == nil || !assessment.Relevance.Answer &&
-			(open == nil || published || assessment.Attention != nil))
+		requestAlert := waiting && (assessment.Relevance == nil || assessment.Attention == nil && (open == nil || published))
 		// A form or queued command can veto automation without invalidating
-		// the reply. Use the final message for answers even on mixed turns.
+		// the reply. Keep the delivered information separate from the question.
 		report := assessment.Current() || assessment.Relevance != nil && assessment.Reason == "automatic_action_suppressed"
 		entry := NotificationStackEntry{CompletedOrdinal: completed, CompletedAtMs: completedAtMs, Relevance: assessment.Relevance}
 		switch {
@@ -308,7 +307,9 @@ func (s *RelaySnapshot) ApplyTurnAssessmentUpdated(assessment *TurnAssessment, o
 		case report && assessment.Attention != nil && *assessment.Attention == AssessmentAttentionImportant &&
 			completed > snapshot.NotificationsReadThrough:
 			entry.Kind, entry.Message = NotificationKindImportant, EntryMessageNone{}
-			if snapshot.CompletedReplyMessage != nil {
+			if assessment.DeliveryMessage != nil {
+				entry.Message = EntryMessageFound{Value: *assessment.DeliveryMessage}
+			} else if snapshot.CompletedReplyMessage != nil {
 				entry.Message = EntryMessageFound{Value: *snapshot.CompletedReplyMessage}
 			}
 			recordNotification(snapshot, entry, ordinal)

@@ -17,15 +17,16 @@ type Distribution[T any] struct {
 }
 
 type Probabilities struct {
-	Answer         *Distribution[AnswerScores]     `json:"answer,omitempty"`
-	Importance     *Distribution[ImportanceScores] `json:"importance,omitempty"`
-	Attention      *Distribution[Attention]        `json:"attention,omitempty"`
-	Input          Distribution[Input]             `json:"input"`
-	Failure        Distribution[Failure]           `json:"failure"`
-	Work           Distribution[Work]              `json:"work"`
-	Background     Distribution[Background]        `json:"background"`
-	TurnState      Distribution[TurnState]         `json:"turn_state"`
-	PermissionVeto Distribution[PermissionVeto]    `json:"permission_veto"`
+	Delivery       *Distribution[map[string]float64] `json:"delivery,omitempty"`
+	Answer         *Distribution[AnswerScores]       `json:"answer,omitempty"`
+	Importance     *Distribution[ImportanceScores]   `json:"importance,omitempty"`
+	Attention      *Distribution[Attention]          `json:"attention,omitempty"`
+	Input          Distribution[Input]               `json:"input"`
+	Failure        Distribution[Failure]             `json:"failure"`
+	Work           Distribution[Work]                `json:"work"`
+	Background     Distribution[Background]          `json:"background"`
+	TurnState      Distribution[TurnState]           `json:"turn_state"`
+	PermissionVeto Distribution[PermissionVeto]      `json:"permission_veto"`
 }
 
 type AnswerScores struct {
@@ -142,11 +143,19 @@ var optionalAxes = []string{"attention", "answer", "importance"}
 // ProbabilitiesParse validates a GLiDE response's answers against the
 // bundled questions and decodes them.
 func ProbabilitiesParse(response any) (Probabilities, error) {
+	return ParseTurnProbabilities(response, 0)
+}
+
+func ParseTurnProbabilities(response any, replyCount int) (Probabilities, error) {
 	answers, ok := agentJSONGet(response, "answers")
 	if !ok {
 		return Probabilities{}, errors.New("missing GLiDE answers")
 	}
-	parsed, err := jsonvalue.Parse([]byte(Questions))
+	bundle, err := TurnQuestions(replyCount)
+	if err != nil {
+		return Probabilities{}, err
+	}
+	parsed, err := jsonvalue.Parse(bundle)
 	if err != nil {
 		return Probabilities{}, err
 	}
@@ -192,6 +201,9 @@ func ProbabilitiesParse(response any) (Probabilities, error) {
 	var probabilities Probabilities
 	if err := json.Unmarshal(data, &probabilities); err != nil {
 		return Probabilities{}, err
+	}
+	if replyCount < 2 && probabilities.Delivery != nil {
+		return Probabilities{}, errors.New("unexpected GLiDE delivery selector")
 	}
 	if (probabilities.Answer == nil) != (probabilities.Importance == nil) {
 		return Probabilities{}, errors.New("incomplete GLiDE relevance judgment")

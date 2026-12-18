@@ -984,7 +984,7 @@ func (c VerdictClient) askGlideTurn(
 	// Fastino: "set your client read timeout above 170 seconds"
 	// https://docs.fastino.ai/troubleshooting/retries (supersedes older 300s
 	// notes).
-	response, err := c.postGlide(ctx, turnVerdictRoute, authorization, false, 180*time.Second,
+	response, err := c.postGlide(ctx, turnVerdictRoute(evidence.TurnReplyCount), authorization, false, 180*time.Second,
 		func(history *core.ContextHistory) (any, error) {
 			return project(evidence, *history, facts, nativeAgentCount)
 		})
@@ -1003,7 +1003,7 @@ func (c VerdictClient) askGlideTurn(
 	if err != nil {
 		return core.Probabilities{}, fmt.Errorf("decode GLiDE verdict: %w", err)
 	}
-	probabilities, err := core.ProbabilitiesParse(value)
+	probabilities, err := core.ParseTurnProbabilities(value, evidence.TurnReplyCount)
 	if err != nil {
 		return core.Probabilities{}, err
 	}

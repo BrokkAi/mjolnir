@@ -32,10 +32,16 @@ func fixedQuestions(questions string) func() (json.RawMessage, error) {
 }
 
 var (
-	turnVerdictRoute = verdictRoute{path: "/v1/glide-turn-verdict", questions: fixedQuestions(core.Questions)}
 	handbackRoute    = verdictRoute{path: "/v1/handback-verdict", questions: fixedQuestions(core.HandbackQuestions), answer: "handback"}
 	afkQuestionRoute = verdictRoute{path: "/v1/afk-question-glide", questions: fixedQuestions(core.AfkQuestions), answer: "same_question"}
 )
+
+func turnVerdictRoute(count int) verdictRoute {
+	return verdictRoute{
+		path:      "/v1/glide-turn-verdict",
+		questions: func() (json.RawMessage, error) { return core.TurnQuestions(count) },
+	}
+}
 
 // questionLocatorRoute asks which of count replies holds the open request.
 func questionLocatorRoute(count int) verdictRoute {
