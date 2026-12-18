@@ -10,6 +10,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -109,6 +110,17 @@ func TestSubmittingDoesNotCatchTheProjectionUpUntilAsked(t *testing.T) {
 		t.Fatal("the caller was answered without paying for the catch-up")
 	}
 
+	// Handoff can win after the command was accepted and before a poll
+	// projects it. The relay must retain the event for an explicit sync.
+	gate := core.NewRecoveryGate()
+	poll := context.WithValue(ctx, pollingGateKey{}, gate)
+	gate.Close()
+	if _, err := connection.Sync(poll); !errors.Is(err, errPollingStopped) {
+		t.Fatalf("automatic catch-up during shutdown: %v", err)
+	}
+	if connection.Materialized.AppliedEventOrdinal != before {
+		t.Fatal("automatic catch-up advanced the cursor after shutdown")
+	}
 	if _, err := connection.Sync(ctx); err != nil {
 		t.Fatalf("catch the projection up: %v", err)
 	}

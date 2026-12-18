@@ -1541,6 +1541,12 @@ func (s *StandaloneSession) InstallPromptContext(ctx context.Context, text strin
 	return err
 }
 
+// Only automatic polling and post-acceptance catch-up carry this gate.
+// Explicit requests and final syncs still need their requested frontier.
+type pollingGateKey struct{}
+
+var errPollingStopped = errors.New("relay polling stopped for shutdown")
+
 // ApplyEventPage applies one relay transport page in bounded durable chunks.
 // A transport page can contain thousands of events, but SQLite has one global
 // writer; regularly releasing it lets other session actors keep their views
@@ -1581,7 +1587,13 @@ func (s *StandaloneSession) ApplyEventPage(ctx context.Context, page RelayEventP
 			return core.RelayCursor{}, err
 		}
 	}
+	// A page can outlast shutdown. Let the current transaction finish, then
+	// leave the rest unacknowledged for the next daemon to replay.
+	gate, _ := ctx.Value(pollingGateKey{}).(*core.RecoveryGate)
 	for start := 0; start < len(events); start += projectionTransactionEventBudget {
+		if gate != nil && gate.IsClosed() {
+			return core.RelayCursor{}, errPollingStopped
+		}
 		chunk := events[start:min(start+projectionTransactionEventBudget, len(events))]
 		if err := s.applyEventChunk(ctx, chunk, now, historyFloorMs); err != nil {
 			return core.RelayCursor{}, err
@@ -1602,7 +1614,7 @@ func (s *StandaloneSession) ApplyEventPage(ctx context.Context, page RelayEventP
 	if s.Materialized.AppliedEventDigest != throughDigest {
 		return core.RelayCursor{}, errors.New("relay page digest does not match its claimed frontier")
 	}
-	if _, idle := s.Materialized.Execution.(core.MaterializedExecutionStateIdle); eventCount != 0 && idle {
+	if _, idle := s.Materialized.Execution.(core.MaterializedExecutionStateIdle); eventCount != 0 && idle && (gate == nil || !gate.IsClosed()) {
 		sessionID := s.Materialized.SessionID
 		projectionGeneration := s.projectionGeneration
 		spilled, err := relayBlocking(ctx, "tool detail spill task failed", func() ([]core.TranscriptItem, error) {

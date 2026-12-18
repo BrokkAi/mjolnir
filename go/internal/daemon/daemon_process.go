@@ -732,39 +732,44 @@ func removeDaemonMetadata(path string) error {
 	return fmt.Errorf("remove %s: %w", path, err)
 }
 
-// Keep the event-loop failure as the primary result while still running and
-// reporting every cleanup step. If the loop ended normally, the first
-// cleanup failure becomes the daemon's result.
-// Times the shutdown epilogue, so a slow exit, such as the end of an upgrade
-// handoff, records which step took the time.
+// The epilogue has one owner. Publish an immutable step before doing its
+// work so the watchdog can name even a wait that never returns.
 type epilogueClock struct {
-	began time.Time
-	step  time.Time
+	began   time.Time
+	current atomic.Pointer[shutdownStep]
 }
 
-// Steps shorter than this are not logged.
-// Associated const of `EpilogueClock`.
+type shutdownStep struct {
+	name    string
+	started time.Time
+}
+
 const epilogueClockLoggedStep time.Duration = 250 * time.Millisecond
 
-// Rust: `EpilogueClock::start`.
-func epilogueClockStart() epilogueClock {
-	now := time.Now()
+func (e *epilogueClock) start(endpoint *client.APIEndpointMetadata) {
+	e.began = time.Now()
+	e.begin("cancel background services")
 	slog.Info("daemon shutdown began")
-	return epilogueClock{began: now, step: now}
+	time.AfterFunc(shutdownForceExitTimeout, func() { e.forceExit(endpoint) })
 }
 
-// Record `cleanup`, the result of the step that just finished. Steps run
-// one after another, so the time since the previous one is this step's.
-func (e *epilogueClock) record(outcome *async.Result[struct{}], operation string, cleanup async.Result[struct{}]) {
-	took := time.Since(e.step)
-	if took >= epilogueClockLoggedStep {
-		slog.Info("daemon shutdown step finished", "step", operation, "duration_ms", took.Milliseconds())
+func (e *epilogueClock) begin(name string) *shutdownStep {
+	step := &shutdownStep{name: name, started: time.Now()}
+	e.current.Store(step)
+	return step
+}
+
+// Evaluate begin before the blocking argument to record. Keep the serving
+// error or, on a normal stop, the first cleanup failure.
+func (step *shutdownStep) record(outcome *async.Result[struct{}], cleanup async.Result[struct{}]) {
+	if took := time.Since(step.started); took >= epilogueClockLoggedStep {
+		slog.Info("daemon shutdown step finished", "step", step.name, "duration_ms", took.Milliseconds())
 	}
-	recordDaemonCleanup(outcome, operation, cleanup)
-	e.step = time.Now()
+	recordDaemonCleanup(outcome, step.name, cleanup)
 }
 
 func (e *epilogueClock) finish() {
+	e.begin("finish daemon process")
 	slog.Info("daemon shutdown finished", "duration_ms", time.Since(e.began).Milliseconds())
 }
 
@@ -780,30 +785,23 @@ func recordDaemonCleanup(outcome *async.Result[struct{}], operation string, clea
 	}
 }
 
-// Bounds the epilogue below.
-//
-// The daemon leaves on its own long before this fires: a graceful exit
-// returns from `run_daemon_process`, the process exits 0, and this task dies
-// with the runtime. It exists so no unwinding step can hold the process open
-// past the deadline its clients wait on, whatever the cause of the shutdown.
-func spawnShutdownWatchdog(apiEndpoint *client.APIEndpointMetadata) {
-	core.Spawn(func() struct{} {
-		time.Sleep(shutdownForceExitTimeout)
-		slog.Error("daemon shutdown did not finish in time; exiting", "seconds", int(shutdownForceExitTimeout/time.Second))
-		// The metadata file points clients at a process that is about to stop
-		// answering. Removing it is what the epilogue would have done.
-		if err := removeDaemonMetadata(client.MetadataPath()); err != nil {
-			slog.Warn("could not remove daemon metadata before the forced exit", "error", err)
+func (e *epilogueClock) forceExit(apiEndpoint *client.APIEndpointMetadata) {
+	step := e.current.Load()
+	// An immediate os.Exit can discard the asynchronous log queue. Use the
+	// direct stderr and log-file path. Even a wedged sink or metadata removal
+	// must leave the process before the client's stop deadline.
+	time.AfterFunc(shutdownForceExitTimeout, func() { os.Exit(1) })
+	client.PanicLog(fmt.Sprintf("daemon shutdown did not finish in time; exiting seconds=%d step=%q step_ms=%d",
+		int(shutdownForceExitTimeout/time.Second), step.name, time.Since(step.started).Milliseconds()))
+	if err := removeDaemonMetadata(client.MetadataPath()); err != nil {
+		slog.Warn("could not remove daemon metadata before the forced exit", "error", err)
+	}
+	if apiEndpoint != nil {
+		if err := removeOwnedAPIEndpoint(apiEndpoint); err != nil {
+			slog.Warn("could not remove API metadata before the forced exit", "error", err)
 		}
-		if apiEndpoint != nil {
-			if err := removeOwnedAPIEndpoint(apiEndpoint); err != nil {
-				slog.Warn("could not remove API metadata before the forced exit", "error", err)
-			}
-		}
-		// 128 + signal is reserved for exits that really were signalled.
-		os.Exit(1)
-		return struct{}{}
-	})
+	}
+	os.Exit(1)
 }
 
 // removedHostRefresh is one observed session's refresh state. A session

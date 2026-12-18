@@ -444,8 +444,13 @@ func TestSessionManagerShutdownJoinsALiveRelayActor(t *testing.T) {
 	if !session.CurrentView().Connected {
 		t.Fatal("the actor is not connected")
 	}
+	// Handoff closes background admission before the last caller joins.
+	manager.Control.SessionGate.Close()
 	shutdown, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	if err := session.SyncNow(shutdown); err != nil {
+		t.Fatalf("explicit sync during shutdown: %v", err)
+	}
 	if err := manager.Shutdown.Shutdown(shutdown); err != nil {
 		t.Fatalf("manager shutdown stayed within its deadline: %v", err)
 	}
@@ -879,6 +884,39 @@ func smWaitReconnectObserver(t *testing.T, relayRoot string) {
 	smEventually(t, 30*time.Second, "observer connected", func() bool {
 		log, _ := os.ReadFile(filepath.Join(relayRoot, core.RelayRequestLog))
 		return strings.Contains(string(log), "poll_subagent_queue\n")
+	})
+}
+
+func TestShutdownSuppressesAutomaticTicksButAllowsFinalReconnect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		target := smTarget("sh")
+		_, recovery := async.NewWatch(target.WorkerRecovery)
+		commands, rx := async.NewMpsc[ActorCommand](1)
+		_, retirement := async.NewWatch(false)
+		view, _ := async.NewWatch(client.ManagedSessionView{})
+		updates, _ := CoalescedUpdateChannel()
+		actor := newSessionActor(t.Context(), target, NewActorCommandQueue(rx, target.SessionID),
+			async.NewUnbounded[ReturnedConnection](), retirement, view, updates, recovery)
+		defer actor.stopStorage()
+		actor.memoryPending = true
+		actor.handleCommand(ActorCommandTriggerLiveSync{Trigger: "refs_changed"})
+		updates.SessionGate.Close()
+		if actor.beginPass() || actor.livePending != nil || actor.memoryPending {
+			t.Fatal("expected a live actor with no automatic sync pending")
+		}
+		// The initial tick is overdue. Only the later command should wake us.
+		time.AfterFunc(time.Second, func() {
+			commands.Send(t.Context(), ActorCommandTriggerLiveSync{Trigger: "later"})
+		})
+		event := actor.nextEvent()
+		if _, ok := event.(evCommand); !ok {
+			t.Fatalf("expected command after shutdown, got %T", event)
+		}
+		actor.finalPending = []pendingFinalSync{{}}
+		event = actor.nextEvent()
+		if _, ok := event.(evTick); !ok {
+			t.Fatalf("expected reconnect for final sync, got %T", event)
+		}
 	})
 }
 

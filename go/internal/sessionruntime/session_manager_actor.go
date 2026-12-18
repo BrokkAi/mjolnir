@@ -671,7 +671,15 @@ func (a *sessionActor) beginPass() bool {
 			a.connection.liveSyncTrigger = nil
 		}
 	}
-	scheduleMemorySync(&a.target, a.connection, a.memorySlot, &a.memory, &a.memoryPending)
+	// The recovery gate closes before the daemon joins its services. Discard
+	// automatic triggers so neither the retry timer nor the slot waiter can
+	// keep waking us. Explicit final syncs still own their replies.
+	if a.updates.SessionGate.IsClosed() {
+		a.memoryPending = false
+		a.livePending = nil
+	} else {
+		scheduleMemorySync(&a.target, a.connection, a.memorySlot, &a.memory, &a.memoryPending)
+	}
 	wasIdle := a.memory.task == nil
 	repositoryProvider, hasProvider := a.updates.SyncRepositories.Get()
 	var keepS3Provider KeepS3SyncProvider
@@ -859,7 +867,7 @@ func (a *sessionActor) nextEvent() actorEvent {
 		retryTimer = timer.C
 	}
 	var tickTimer <-chan time.Time
-	if !a.targetMissing() && (a.connection == nil || a.connection.OperationalState().Execution != core.RelayExecutionStateClosed) {
+	if a.tickWanted() && !a.targetMissing() && (a.connection == nil || a.connection.OperationalState().Execution != core.RelayExecutionStateClosed) {
 		// A deadline already past still takes a turn of the timer (tokio's
 		// wheel ticks in milliseconds), so a command that is ready now is
 		// chosen over the tick that is due now.
@@ -1216,15 +1224,15 @@ func (a *sessionActor) handleReturned(returned ReturnedConnection) {
 			}
 			continue
 		}
-		if _, prompt := deferred.Command.(core.RelayCommandPrompt); prompt {
-			a.memoryPending = true
-			scheduleMemorySync(&a.target, a.connection, a.memorySlot, &a.memory, &a.memoryPending)
-		}
 		a.deliver(deferred)
 	}
 }
 
 func (a *sessionActor) deliver(submission DeferredSubmit) {
+	if _, prompt := submission.Command.(core.RelayCommandPrompt); prompt && !a.updates.SessionGate.IsClosed() {
+		a.memoryPending = true
+		scheduleMemorySync(&a.target, a.connection, a.memorySlot, &a.memory, &a.memoryPending)
+	}
 	DeliverSubmit(a.ctx, &a.target, &a.connection, submission, a.viewTx, a.updates, &a.repairWaiting)
 }
 
@@ -1308,6 +1316,11 @@ func (a *sessionActor) handleMemoryDone(taskErr error) {
 	}
 }
 
+// A final sync may need to reconnect even after automatic polling stops.
+func (a *sessionActor) tickWanted() bool {
+	return (a.connection == nil && len(a.finalPending) > 0) || !a.updates.SessionGate.IsClosed()
+}
+
 // handleTick syncs the connection, or reconnects it, on the schedule. It
 // reports whether the actor must stop.
 func (a *sessionActor) handleTick() (stop bool) {
@@ -1318,7 +1331,8 @@ func (a *sessionActor) handleTick() (stop bool) {
 	if a.lifecycle.ShouldStop() {
 		return true
 	}
-	if a.lifecycle.IsLeased() {
+	// The gate may have closed while the timer was armed.
+	if a.lifecycle.IsLeased() || !a.tickWanted() {
 		return false
 	}
 	var tick tickSync
@@ -1329,6 +1343,9 @@ func (a *sessionActor) handleTick() (stop bool) {
 	if a.runUntilRetired(func(ctx context.Context) { tick = a.syncForTick(ctx) }) {
 		a.dropConnection()
 		return true
+	}
+	if errors.Is(tick.err, errPollingStopped) {
+		return false
 	}
 	if tick.err == nil {
 		a.tickSucceeded(tick)
@@ -1346,6 +1363,9 @@ type tickSync struct {
 }
 
 func (a *sessionActor) syncForTick(ctx context.Context) (tick tickSync) {
+	if len(a.finalPending) == 0 {
+		ctx = context.WithValue(ctx, pollingGateKey{}, a.updates.SessionGate)
+	}
 	now := time.Now()
 	cpuDue := !now.Before(a.nextCPURead)
 	var cpuReply *async.Result[*core.SessionCpuUsage]
@@ -1857,10 +1877,6 @@ func (a *sessionActor) handleSubmit(command ActorCommandSubmit) {
 		}
 		a.deferredSubmits = append(a.deferredSubmits, submission)
 		return
-	}
-	if _, prompt := command.Command.(core.RelayCommandPrompt); prompt {
-		a.memoryPending = true
-		scheduleMemorySync(&a.target, a.connection, a.memorySlot, &a.memory, &a.memoryPending)
 	}
 	a.deliver(submission)
 }
@@ -2657,13 +2673,16 @@ func DeliverSubmit(ctx context.Context, target *sessiontypes.RelaySessionTarget,
 	}
 	slog.Log(ctx, slog.LevelDebug-4, "relay command accepted", "ordinal", ordinal, "command_id", submission.CommandID)
 	session := *connection
-	if session == nil {
+	if session == nil || updates.SessionGate.IsClosed() {
 		return
 	}
 	// The command landed either way, so a failed catch-up is a connection
 	// problem to retire rather than a failed submission: the caller has
 	// already been told the relay took it.
-	snapshot, err := session.Sync(ctx)
+	snapshot, err := session.Sync(context.WithValue(ctx, pollingGateKey{}, updates.SessionGate))
+	if errors.Is(err, errPollingStopped) {
+		return
+	}
 	if err != nil {
 		slog.Warn("projection could not catch up to an accepted command", "session_id", id, "operation", "submit",
 			"command_id", submission.CommandID, "error", err.Error())
