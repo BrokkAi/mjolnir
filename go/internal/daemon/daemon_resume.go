@@ -919,7 +919,7 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 		)
 		return
 	}
-	retained, kept, err := r.tearDownStoppedSession(ctx, sessionID, lifecycleKindDestroyStopped, controller.BranchDispositionKeep, controller.CheckoutDispositionKeepWhenDirty, nil)
+	retained, kept, err := r.tearDownStoppedSession(ctx, sessionID, lifecycleKindDestroyStopped, controller.BranchDispositionKeep, controller.CheckoutDispositionKeepWhenDirty, nil, nil)
 	if err != nil {
 		slog.Warn("could not discard the record of a lost session", "session_id", sessionID, "error", errorChainText(err))
 		r.pushNoticef(sessionID, "Session %s was lost, but its record could not be removed: %s", short, errorChainText(err))
@@ -963,11 +963,13 @@ func (r *RuntimeState) archiveAgedSessions(ctx context.Context, olderThanDays ui
 	}
 	releasePreparation := sync.OnceFunc(preparation.Release)
 	defer releasePreparation()
-	// Recheck a small bounded batch of older clone checkpoints. A remote
+	// Recheck a small bounded batch of older clones. A remote
 	// that was offline during suspension may now prove its saved refs.
 	type refreshable struct {
-		session  core.SessionRecord
-		checkout core.ManagedWorktree
+		session   *core.SessionRecord
+		checkout  *core.ManagedWorktree
+		config    *core.Config
+		checkedAt string
 	}
 	candidates, err := blocking(ctx, func() ([]refreshable, error) {
 		loaded, err := controller.ControllerLoad()
@@ -977,44 +979,27 @@ func (r *RuntimeState) archiveAgedSessions(ctx context.Context, olderThanDays ui
 		cutoff := time.Now().UTC().AddDate(0, 0, -int(olderThanDays))
 		var sessions []refreshable
 		for session := range loaded.State.Sessions.Values() {
-			if session.State != core.SessionStateStopped {
+			updated, ok := core.ParseChronoRFC3339(session.UpdatedAt)
+			if !ok || updated.After(cutoff) {
 				continue
 			}
-			updated, parseErr := time.Parse(time.RFC3339Nano, session.UpdatedAt)
-			if parseErr != nil || updated.After(cutoff) {
-				continue
-			}
-			if evidence := session.Publication; evidence != nil &&
-				(evidence.State == core.PublicationStatePublished || evidence.Dirty || evidence.Stashed) {
-				continue
-			}
-			checkout, err := loaded.State.Checkout(session.ID)
+			checkout, err := loaded.State.CheckoutForRecord(session.ID, session)
 			if err != nil {
 				continue
 			}
-			managed, isManaged := checkout.(core.CheckoutManagedWorktree)
-			if !isManaged || managed.Worktree == nil || managed.Worktree.Kind != core.ManagedCheckoutKindClone {
+			clone, ok := controller.CloneNeedsPublicationCheck(session, checkout)
+			if !ok {
 				continue
 			}
-			sessions = append(sessions, refreshable{session: *session, checkout: *managed.Worktree})
-		}
-		checkedAt := func(item *refreshable) *string {
-			if item.session.Publication == nil {
-				return nil
+			candidate := refreshable{session: session, checkout: clone, config: &loaded.Config}
+			if evidence := session.CurrentPublication(); evidence != nil {
+				candidate.checkedAt = evidence.CheckedAt
 			}
-			return &item.session.Publication.CheckedAt
+			sessions = append(sessions, candidate)
 		}
+		// Missing or superseded assessments sort before every prior attempt.
 		slices.SortStableFunc(sessions, func(a, b refreshable) int {
-			left, right := checkedAt(&a), checkedAt(&b)
-			switch {
-			case left == nil && right == nil:
-				return 0
-			case left == nil:
-				return -1
-			case right == nil:
-				return 1
-			}
-			return strings.Compare(*left, *right)
+			return strings.Compare(a.checkedAt, b.checkedAt)
 		})
 		if len(sessions) > 4 {
 			sessions = sessions[:4]
@@ -1024,33 +1009,29 @@ func (r *RuntimeState) archiveAgedSessions(ctx context.Context, olderThanDays ui
 	if err != nil {
 		return 0, err
 	}
-	type refreshOutcome struct {
-		id         string
-		assessment core.PublicationAssessment
-		found      bool
-	}
-	checks := make([]*core.JoinHandle[refreshOutcome], 0, len(candidates))
+	checks := make([]*core.JoinHandle[async.Result[core.PublicationAssessment]], 0, len(candidates))
 	for _, candidate := range candidates {
-		checks = append(checks, core.SpawnBlocking(func() refreshOutcome {
-			assessment, found := controller.RefreshStoppedClonePublicationForWorktree(&candidate.session, &candidate.checkout)
-			return refreshOutcome{id: candidate.session.ID, assessment: assessment, found: found}
+		checks = append(checks, core.SpawnBlocking(func() async.Result[core.PublicationAssessment] {
+			assessment, err := controller.AssessClonePublication(candidate.session, candidate.checkout, candidate.config)
+			return async.Result[core.PublicationAssessment]{Value: assessment, Err: err}
 		}))
 	}
 	refreshed := false
-	for _, check := range checks {
+	for index, check := range checks {
 		done, err := check.Join(ctx)
 		if err != nil {
 			return 0, fmt.Errorf("publication refresh task failed: %w", err)
 		}
-		if done.found {
-			updated, err := blocking(ctx, func() (bool, error) {
-				return store.SetPublicationAssessmentIfCurrent(done.id, &done.assessment)
-			})
-			if err != nil {
-				return 0, err
-			}
-			refreshed = refreshed || updated
+		if done.Err != nil {
+			return 0, done.Err
 		}
+		updated, err := blocking(ctx, func() (bool, error) {
+			return store.SetPublicationAssessmentIfCurrent(candidates[index].session.ID, &done.Value)
+		})
+		if err != nil {
+			return 0, err
+		}
+		refreshed = refreshed || updated
 	}
 	if refreshed {
 		if err := r.ReloadController(ctx); err != nil {
@@ -1058,12 +1039,28 @@ func (r *RuntimeState) archiveAgedSessions(ctx context.Context, olderThanDays ui
 		}
 		r.publishRevision()
 	}
-	selection, err := blocking(ctx, func() (history.ArchiveSelection, error) {
+	type archiveCandidate struct {
+		session *core.SessionRecord
+		child   bool
+	}
+	ready, err := blocking(ctx, func() ([]archiveCandidate, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
-			return history.ArchiveSelection{}, err
+			return nil, err
 		}
-		return runtimeStateArchiveSelection(&loaded, time.Now().UTC(), olderThanDays)
+		selection, err := runtimeStateArchiveSelection(&loaded, time.Now().UTC(), olderThanDays)
+		if err != nil {
+			return nil, err
+		}
+		for _, sessionID := range selection.Unindexed {
+			slog.Warn("The history index holds no conversation for this stopped session; keeping it", "session_id", sessionID)
+		}
+		ready := make([]archiveCandidate, 0, len(selection.Ready))
+		for _, id := range selection.Ready {
+			_, child := selection.Children[id]
+			ready = append(ready, archiveCandidate{session: loaded.State.Sessions.GetShared(id), child: child})
+		}
+		return ready, nil
 	})
 	if err != nil {
 		return 0, fmt.Errorf("select the stopped sessions old enough to archive: %w", err)
@@ -1071,17 +1068,11 @@ func (r *RuntimeState) archiveAgedSessions(ctx context.Context, olderThanDays ui
 	// Each archive takes its own admission after entering the lifecycle
 	// queue. The batch must not hold admission while queued behind cleanup.
 	releasePreparation()
-	for _, sessionID := range selection.Unindexed {
-		slog.Warn("The history index holds no conversation for this stopped session; keeping it", "session_id", sessionID)
-	}
-	if len(selection.Ready) == 0 {
-		return 0, nil
-	}
 	archived := 0
 archiving:
-	for _, sessionID := range selection.Ready {
-		_, child := selection.Children[sessionID]
-		err := r.archiveStoppedSession(ctx, sessionID)
+	for _, candidate := range ready {
+		sessionID := candidate.session.ID
+		err := r.archiveStoppedSession(ctx, candidate.session)
 		if err == nil {
 			remains, err := blocking(ctx, func() (bool, error) {
 				record, err := store.ReadDurableSessionRecord(sessionID)
@@ -1095,7 +1086,7 @@ archiving:
 			}
 			archived++
 			slog.Info("archived a stopped session; top-level conversations are retained in session history",
-				"session_id", sessionID, "older_than_days", olderThanDays, "child", child)
+				"session_id", sessionID, "older_than_days", olderThanDays, "child", candidate.child)
 			continue
 		}
 		refusal, refused := core.RefusalOf(err)
@@ -1117,13 +1108,13 @@ archiving:
 // goes only when another branch already contains all of its commits.
 // A top-level conversation stays searchable and restorable through
 // SessionWiki; child conversations are excluded.
-func (r *RuntimeState) archiveStoppedSession(ctx context.Context, sessionID string) error {
-	_, _, err := r.tearDownStoppedSession(ctx, sessionID, lifecycleKindArchiveStopped, controller.BranchDispositionDeleteIfMerged, controller.CheckoutDispositionRemove, nil)
+func (r *RuntimeState) archiveStoppedSession(ctx context.Context, selected *core.SessionRecord) error {
+	_, _, err := r.tearDownStoppedSession(ctx, selected.ID, lifecycleKindArchiveStopped, controller.BranchDispositionDeleteIfMerged, controller.CheckoutDispositionRemove, nil, selected)
 	return err
 }
 
 // Answers with the managed checkout the teardown kept, if it kept one.
-func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID string, kind lifecycleKind, branch controller.BranchDisposition, checkout controller.CheckoutDisposition, loss *controller.ConfirmedTargetLoss) (string, bool, error) {
+func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID string, kind lifecycleKind, branch controller.BranchDisposition, checkout controller.CheckoutDisposition, loss *controller.ConfirmedTargetLoss, selected *core.SessionRecord) (string, bool, error) {
 	// Automatic cleanup never destroys descendants. Each lost child must
 	// pass its own discard checks, even if host removal races this teardown.
 
@@ -1187,6 +1178,17 @@ func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID str
 				}
 			}
 			if kind == lifecycleKindArchiveStopped {
+				// The selection proved the age of this exact stopped record.
+				// A queued teardown may have waited through a resume or a new
+				// recovery copy. Revalidate under both lifecycle and sync exclusion.
+				current := loaded.State.Sessions.GetShared(sessionID)
+				if current == nil || current.State != core.SessionStateStopped ||
+					current.UpdatedAt != selected.UpdatedAt || current.RecoverySHA256() != selected.RecoverySHA256() {
+					return daemonLifecycleResultDone{}, nil
+				}
+				if current.ManagedWorktree != nil && current.ManagedWorktree.Kind == core.ManagedCheckoutKindClone && current.RecoveryPublicationState() != core.PublicationStatePublished {
+					return daemonLifecycleResultDone{}, nil
+				}
 				children, err := store.ListSubagents(sessionID)
 				if err != nil {
 					return nil, err

@@ -1088,11 +1088,11 @@ func TestClonePublicationEvidenceRoundTripsAndMigrationPreservesOldRows(t *testi
 		BaseCommit:             dtPtr(strings.Repeat("1", 40)),
 	}
 	clone.Publication = &core.PublicationAssessment{
-		CheckpointSha256: strings.Repeat("a", 64),
-		State:            core.PublicationStatePublished,
-		SavedCommits:     []string{strings.Repeat("1", 40)},
-		Destinations:     []string{"https://example.test/repository.git"},
-		CheckedAt:        "2026-08-12T01:00:00Z",
+		RecoverySHA256: strings.Repeat("a", 64),
+		State:          core.PublicationStatePublished,
+		SavedCommits:   []string{strings.Repeat("1", 40)},
+		Destinations:   []string{"https://example.test/repository.git"},
+		CheckedAt:      "2026-08-12T01:00:00Z",
 	}
 	dtOK(t, SaveSessionTo(database, &clone))
 	loaded := dtMust(LoadStateFrom(database))
