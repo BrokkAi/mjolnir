@@ -1600,7 +1600,7 @@ const (
 // prompt runs one prompt until its turn ends. The pending ACP request owns
 // this turn. Jev may assess unfinished work after the harness replies,
 // never complete an active request based on silence or historical text.
-func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (SessionRestart, bool, error) {
+func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (restart SessionRestart, stop bool, resultErr error) {
 	spec := s.spec
 	ctx := s.ctx
 	connection := s.connection
@@ -1658,17 +1658,30 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 		return nil, true, err
 	}
 	promptStartedAt := time.Now()
-	active, dropActive := acpStartCall[promptAnswer](ctx, connection, "session/prompt",
-		schema.PromptRequest{SessionID: s.sessionID, Prompt: prompt})
-	// Whatever ends this loop drops the requests it still waits for, as Rust
-	// drops their futures.
-	defer func() { dropActive() }()
+	// Publish the handoff before starting the prompt: the bridge may request
+	// plan approval as soon as the prompt is sent.
 	implementations := newPlanImplementationQueue()
 	slot, unlock := s.planSlot.Lock()
 	*slot = implementations
 	unlock()
 	defer ActivePlanImplementation{slot: s.planSlot}.release()
+	active, dropActive := acpStartCall[promptAnswer](ctx, connection, "session/prompt",
+		schema.PromptRequest{SessionID: s.sessionID, Prompt: prompt})
+	// Whatever ends this loop drops the requests it still waits for.
+	defer func() { dropActive() }()
 	var approvedPlan *PlanImplementation
+	defer func() {
+		pending := implementations.close()
+		if approvedPlan != nil {
+			pending++
+		}
+		if pending > 0 {
+			err := s.emit(core.RuntimeEventWarning{Message: "Plan implementation stopped because the turn ended."})
+			if resultErr == nil {
+				resultErr = err
+			}
+		}
+	}()
 	var implementationDeadline *time.Timer
 	var modeRestoration PlanModeRestoration
 	stopRestoration := func() {}
@@ -1711,13 +1724,22 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 	defer stopTimer(&implementationDeadline)
 	defer stopTimer(&cancelDeadline)
 	defer stopTimer(&steeringDeadline)
-	clearImplementation := func() {
-		implementations.close()
+	clearImplementation := func() error {
+		pending := implementations.close()
+		if approvedPlan != nil || modeRestoration != nil {
+			pending++
+		}
 		approvedPlan = nil
 		stopTimer(&implementationDeadline)
+		if pending > 0 {
+			return s.emit(core.RuntimeEventWarning{Message: "Plan implementation stopped because the turn was cancelled."})
+		}
+		return nil
 	}
 	cancelRunningPrompt := func(id string) error {
-		clearImplementation()
+		if err := clearImplementation(); err != nil {
+			return err
+		}
 		if err := s.returnPreparingSteer(&pendingSteer, &steeringDeadline); err != nil {
 			return err
 		}
@@ -1955,6 +1977,10 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					return nil, true, err
 				}
 			}
+			if plan := implementations.atPromptEnd(approvedPlan != nil); plan != nil {
+				approvedPlan = plan
+				implementationDeadline = time.NewTimer(cancelAckTimeout)
+			}
 			spec.StepClock.EndTurn()
 			// A cancelled turn is over once its prompt answers.
 			s.pending.endWithdrawal()
@@ -1985,6 +2011,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				}); err != nil {
 					return nil, true, err
 				}
+				approvedPlan = nil
 			}
 			if err := settleSteerAtTurnEnd(ctx, s.events, &pendingSteer); err != nil {
 				return nil, true, err
@@ -2188,7 +2215,9 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				steeringDeadline = time.NewTimer(30 * time.Second)
 			case CommandRequestCancel:
 				if !promptRunning {
-					clearImplementation()
+					if err := clearImplementation(); err != nil {
+						return nil, true, err
+					}
 					if _, err := applyCancel(ctx, connection, s.sessionID, command.RequestID, s.events, s.terminals, s.pending); err != nil {
 						return nil, true, err
 					}
@@ -2265,7 +2294,9 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					// interrupt does. Cancelling it answers the request
 					// `cancelled`. With no turn running, the request alone is
 					// cancelled.
-					clearImplementation()
+					if err := clearImplementation(); err != nil {
+						return nil, true, err
+					}
 					outcome := cancelPromptTurn(ctx, connection, s.sessionID, s.terminals, s.pending)
 					if outcome != nil {
 						outcome = errors.New("cancel ACP prompt: " + acpErrorDisplay(outcome))
