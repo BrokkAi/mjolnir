@@ -6122,6 +6122,13 @@
         "web/src/features/conversation/SessionDiffSheet.tsx"
       ]
     },
+    "Show answers and work completions in Decisions": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx",
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Show changes": {
       "in": [
         "desktop/src/app/Chrome.tsx",
@@ -6177,13 +6184,6 @@
     "Show value": {
       "in": [
         "web/src/features/elicitation/ElicitationField.tsx"
-      ]
-    },
-    "Show work completions in Decisions": {
-      "in": [
-        "desktop/src/app/SessionMenu.tsx",
-        "web/src/features/conversation/ConversationHeader.tsx",
-        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Showing %s. Show all files": {

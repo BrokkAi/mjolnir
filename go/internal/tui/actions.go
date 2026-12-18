@@ -885,14 +885,14 @@ func commandTable() []CommandSpec {
 		{
 			id:          CommandIdNotificationIgnoreSession,
 			label:       "Ignore",
-			description: "Hide work completions for this session in Decisions.",
+			description: "Hide answers and work completions for this session in Decisions.",
 			scope:       ScopeNotifications,
 			paneKeys:    nil,
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
 			available: func(d *DashboardState) Availability {
-				if entry := d.activeNotification(); d.PriorityTab() == PriorityTabDecisions && entry != nil && entry.workComplete != nil && entry.workComplete.CanIgnore {
+				if d.PriorityTab() == PriorityTabDecisions && d.activeNotification().canIgnoreFollowUps() {
 					return AvailabilityReady{}
 				}
 				return AvailabilityHidden{}
@@ -1460,8 +1460,8 @@ func commandTable() []CommandSpec {
 		},
 		{
 			id:          CommandIdShowWorkComplete,
-			label:       "Show work completions in Decisions",
-			description: "Stop ignoring work completions for this session in Decisions.",
+			label:       "Show answers and work completions in Decisions",
+			description: "Stop ignoring answers and work completions for this session in Decisions.",
 			scope:       ScopeSession,
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,

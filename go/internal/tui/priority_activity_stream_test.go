@@ -1391,6 +1391,29 @@ func TestPriorityAnswersRetainTheirOwnMessageAndSkipIdentity(t *testing.T) {
 	if request := d.notificationReadRequest(&deck[1]); request == nil || request.Source != (NotificationReadSourceItem{Value: "second"}) {
 		t.Fatalf("read = %+v", request)
 	}
+	drawn(d, 140, 90)
+	ignore := SurfaceControlNotification{Command: CommandIdNotificationIgnoreSession, SessionID: "d1", Event: deck[1].event}
+	area, ok := d.surfaceForm.ControlArea(ignore)
+	if !ok {
+		t.Fatal("missing Ignore on the answer without a work completion")
+	}
+	want := DashboardActionSetSessionNotificationsIgnored{SessionID: "d1", NotificationIgnoreChange: core.NotificationIgnoreChange{Ignored: true, WorkCompleteOnly: true}}
+	if got := paneControlsClick(d, uv.Pos(area.Min.X+1, area.Min.Y)); got != want {
+		t.Fatalf("ignore answer: %#v", got)
+	}
+	d.state.Mut().Sessions.GetMut("d1").WorkCompleteIgnored = true
+	if _, _, shown := d.newestDecisionPreview(); shown || d.priorityDecisionCount() != 0 || len(d.priorityDeck()) != 0 {
+		t.Fatal("ignored answers still in Decisions")
+	}
+	d.SetPriorityTab(PriorityTabActivity)
+	if len(d.priorityDeck()) != 3 {
+		t.Fatal("Ignore hid Activity entries")
+	}
+	d.state.Mut().Sessions.GetMut("d1").WorkCompleteIgnored = false
+	d.SetPriorityTab(PriorityTabDecisions)
+	if len(d.priorityDeck()) != 2 {
+		t.Fatal("restoring work completions did not restore both answers")
+	}
 	d.focusPriorityCard(deck[1].key())
 	d.notificationSkip()
 	if deck := d.priorityDeck(); deck[1].event.ordinal != 1 {

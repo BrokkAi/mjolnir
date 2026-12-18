@@ -531,7 +531,7 @@ func nativeInput(card *wiretypes.NotificationCard) bool {
 // does not establish that the agent has an explicit request open.
 func (d *DashboardState) entryIsDecision(entry *NotificationEntry) bool {
 	if entry.event.kind == priorityEventCompletion {
-		return entry.answer
+		return entry.answer && d.showFollowUpsInDecisions(entry.sessionID)
 	}
 	return entry.history == nil && d.candidateIsDecision(&priorityCandidate{
 		id: entry.sessionID, level: entry.level, published: entry.published,
@@ -539,11 +539,19 @@ func (d *DashboardState) entryIsDecision(entry *NotificationEntry) bool {
 	})
 }
 
+func (d *DashboardState) showFollowUpsInDecisions(id string) bool {
+	session := d.notificationSession(id)
+	return session != nil && !session.WorkCompleteIgnored
+}
+
+func (e *NotificationEntry) canIgnoreFollowUps() bool {
+	return e != nil && (e.answer || e.workComplete != nil && e.workComplete.CanIgnore)
+}
+
 // candidateIsDecision is [DashboardState.entryIsDecision] for a candidate.
 func (d *DashboardState) candidateIsDecision(candidate *priorityCandidate) bool {
 	if candidate.workComplete != nil {
-		session := d.notificationSession(candidate.id)
-		return session != nil && !session.WorkCompleteIgnored
+		return d.showFollowUpsInDecisions(candidate.id)
 	}
 	return candidate.decision != nil || d.candidateIsElicitation(candidate) || nativeInput(candidate.published)
 }
@@ -2164,17 +2172,15 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 			SessionID: card.SessionID,
 			Target:    target,
 		}
-	case command == CommandIdNotificationSkip && !d.skippable(&identity):
-		// Only the Decisions inbox defers cards: Activity keeps the order
-		// things happened in.
-		return DashboardActionNone{}
 	case command == CommandIdNotificationIgnoreSession:
-		notice := d.verdict(card.SessionID).WorkComplete
-		if d.PriorityTab() != PriorityTabDecisions || notice == nil || !notice.CanIgnore || notice.EpisodeID != identity.key.episodeID {
+		if !d.visibleDecisionEntry(&identity).canIgnoreFollowUps() {
 			return DashboardActionNone{}
 		}
 		return DashboardActionSetSessionNotificationsIgnored{SessionID: card.SessionID, NotificationIgnoreChange: core.NotificationIgnoreChange{Ignored: true, WorkCompleteOnly: true}}
 	case command == CommandIdNotificationSkip:
+		if d.visibleDecisionEntry(&identity) == nil {
+			return DashboardActionNone{}
+		}
 		d.notifications.decisions.qaArmed = ""
 		// Skipping again sends the card to the back again.
 		skipped := d.skipIdentity(&identity)
@@ -2190,21 +2196,18 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 	return DashboardActionNone{}
 }
 
-// skippable is whether the Decisions tab defers the card identity names:
-// a Decision Card, or a vanilla elicitation beside it.
-func (d *DashboardState) skippable(identity *CardIdentity) bool {
-	if d.PriorityTab() != PriorityTabDecisions {
-		return false
+// Skip and Ignore only apply to the same card still visible in Decisions.
+func (d *DashboardState) visibleDecisionEntry(identity *CardIdentity) *NotificationEntry {
+	if d.PriorityTab() != PriorityTabDecisions || d.notifications.priority.current().collapsed {
+		return nil
 	}
-	if d.notifications.priority.current().collapsed {
-		return false
-	}
-	for _, entry := range d.priorityDeck() {
-		if entry.matches(identity) {
-			return d.entryIsDecision(&entry)
+	deck := d.priorityDeck()
+	for i := range deck {
+		if deck[i].matches(identity) && d.entryIsDecision(&deck[i]) {
+			return &deck[i]
 		}
 	}
-	return false
+	return nil
 }
 
 func (d *DashboardState) notificationSkip() DashboardAction {

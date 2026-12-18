@@ -33,10 +33,15 @@ export function countsDecisionCard(card: DecisionCard, row: SessionRow | undefin
   return row !== undefined && card.status === 'open' && card.hidden_in_priority !== true;
 }
 
+/** Answers and work completions share the Decisions-only Ignore preference. */
+export function visibleFollowUps(row: SessionRow, tab: 'activity' | 'decisions'): boolean {
+  return !row.notifications_ignored && (tab === 'activity' || !row.work_complete_ignored);
+}
+
 /** Work-complete is shown only while no higher-priority request owns the session. */
 export function visibleWorkComplete(row: SessionRow, tab: 'activity' | 'decisions', hasDecision: boolean, accepted: Readonly<Record<string, string>> = {}): boolean {
   const episode = row.verdict?.work_complete?.episode_id;
-  return Boolean(episode && (tab === 'activity' || !row.work_complete_ignored) && accepted[row.id] !== episode && !row.notifications_ignored && !hasDecision &&
+  return Boolean(episode && visibleFollowUps(row, tab) && accepted[row.id] !== episode && !hasDecision &&
     row.attention !== 'needs_input' && row.attention !== 'failed' && row.attention !== 'unreachable' &&
     row.notification_card?.badge !== 'needs_input' && !row.notification_card?.has_decision_form);
 }
