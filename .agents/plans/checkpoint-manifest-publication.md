@@ -19,7 +19,7 @@ This living ExecPlan follows `.agents/PLANS.md`. It is plan 3 of 3. The user app
 - [x] (2026-12-18 18:00Z) Addressed both publication review findings. Tested replacing a damaged inventory from a running worker and following multiple superseded builds in a live test poll.
 - [x] (2026-12-18 18:05Z) Publication passed review and validation and landed on master at 782ea8275e. All five affected Go packages, focused race and upgrade tests, lint, crash tests and Git and history-only Suspend and Resume passed.
 - [x] (2026-12-18 18:13Z) Implemented the worker change. Focused tests passed, including replacing and editing private memory, freezing transfers and leaving no staged files when nothing changed.
-- [ ] Complete worker review, remaining validation and push.
+- [x] (2026-12-18 18:22Z) Worker review passed, full worker and checkpoint suites and focused race tests passed, lint was clean and a67f5d9e79 landed on master. Dispatched the macOS workflow in run 50359706668.
 
 ## Surprises & Discoveries
 
@@ -82,6 +82,10 @@ For milestone 4, eight measurements per case alternated builds in four groups on
 
 In a separate interleaved test a real worker and a local relay served synthetic memory files without Git capture. Four runs per build each measured seven checkpoints after excluding the initial one at each size. For 2,000 unchanged files median preparation fell from 201.1 to 77.9 ms and the complete checkpoint fell from 300.7 to 136.6 ms. With 32 files the total was 24.1 versus 17.0 ms. These timings depend on disk activity and include relay overhead. Comparing first can cost more for a large edit because the worker reads and hashes it again to freeze the exact bytes sent. No timestamp shortcut can recover that time reliably.
 
+The isolated Git and history-only Suspend and Resume tests passed on the worker change, as did loss of an active worker and a file added late during Suspend. The worker crash hook requires the worker's testhooks build tag alongside mjtesthooks for the daemon. With both tags, killing the worker immediately after preparation and killing the daemon after publication each passed recovery and teardown with zero leaks.
+
+The daemon crash test also exposed intermittent teardown failures on both 782ea8275e and a67f5d9e79. Recovery verified the published build and SQLite integrity checks passed, then the lab found a Kimi discovery process still running. Starting a session after discovery settled passed, as did a fresh run with the original timing. Issue #2194 tracks the process lifetime. All assertions remain in place.
+
 ## Context and Orientation
 
 In `go/internal/sessionruntime/live_sync.go`, materializeGenerationWithIntent creates a private build directory, writes manifest.json and syncs the file and directories. Shared files live under the session mirror directory. In `go/internal/sessionruntime/session_manager_live_sync_run.go`, runLiveSyncInner waits for the transcript to include the captured events, encodes and syncs the same manifest again and submits the whole string to store.PublishGeneration. No manifest fields change between these two writes.
@@ -135,7 +139,8 @@ After approval, from the repository root use isolated instances and temporary st
     go/scripts/go-dev test ./internal/sessionruntime ./internal/controller ./internal/daemon -run 'LiveSync|Mirror|RestoreSource|SuspendGeneration|Publication|RecoveryCopies'
     go/scripts/go-dev test ./cmd/mj -run 'Upgrade|Handoff'
     (cd go && go test -race ./internal/store ./internal/sessionruntime ./internal/controller -run 'Mirror|LiveSync|Publication')
-    GOFLAGS=-tags=mjtesthooks go/scripts/build.sh
+    GOFLAGS=-tags=mjtesthooks,testhooks go/scripts/build.sh
+    MJ_CHAOS_ISOLATED=1 python3 tests/e2e/test_hook_chaos.py --hook live_sync_worker_prepared go/bin/mj
     MJ_CHAOS_ISOLATED=1 python3 tests/e2e/test_hook_chaos.py --hook live_sync_build_before_publish go/bin/mj
     MJ_CHAOS_ISOLATED=1 python3 tests/e2e/test_hook_chaos.py --hook live_sync_published_before_cleanup go/bin/mj
     go/scripts/go-dev test ./internal/checkpoint ./internal/worker -run 'LiveSync|PrepareFile|Whole'

@@ -16,7 +16,7 @@ This living ExecPlan follows `.agents/PLANS.md`. This is plan 2 of 3. The design
 - [x] (2026-12-18 16:18Z) Measured the old writer and added transactional tracking.
 - [x] (2026-12-18 16:24Z) Switched consumers and verified migration, interruption, late changes, competing claims and restart. Compared alternating builds on the same host.
 - [x] (2026-12-18 16:26Z) Initial code review, focused race tests and module lint passed. Updated the separate revision 43 upgrade fixture, then reran the upgrade and handoff tests successfully.
-- [ ] Complete review of the fixture update and the full store suite, then publish.
+- [x] (2026-12-18) The fixture update passed review and the full store suite passed. Published 718670addf and 0f928aa0df on master through 8f0419f5ce.
 
 ## Surprises & Discoveries
 
@@ -115,3 +115,5 @@ The incident was logged at 15:00:26 through 15:01:34 UTC on 2026-12-18. Keep ben
 Keep public spill signatures, ToolDetailCursor, spilledToolBatch semantics, the file format and the detail reader. Add a store function for the bounded legacy pass used by backfillToolDetails. Keep its continuation local to that task between persisted boundaries. The private prepared batch contains the observed projection generation, continuation, pending numbers, source item metadata, optional summaries and encoded frames. Use existing SQLite and compression dependencies. No new service, package or worker protocol.
 
 Revision of 2026-12-18 by the author. Replaced the repeated search with pending IDs maintained during writes and a one-time incremental background pass at the user's request. The designated reviewer approved the design with three minor revisions, incorporated above. The approved implementation uses the same read-only snapshot helper for daemon and explicit-path callers. The benchmark lives in a separate test file beside the store tests. Added measured outcomes and the CLI upgrade fixture correction after validation.
+
+Revision of 2026-12-18 after delivery. Recorded completed validation and the published commits.
