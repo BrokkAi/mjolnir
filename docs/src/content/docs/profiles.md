@@ -943,17 +943,16 @@ UTF-8 file of at most 1 MiB. Mjolnir checks the staged data-directory file,
 including the notes it adds to describe a container or EC2 session's
 environment, and refuses to start a session whose file breaks any of those
 rules. The refusal says which rule and by how much, and `mj doctor` reports the
-profile's own file the same way. Nothing creates the home automatically, and
-it is optional: a session stages its own home, which simply starts without an
-`AGENTS.md`. Create `~/.dsh` when you want to keep instructions there or move
+same source file. If the profile has no `AGENTS.md`, Mjolnir looks for
+`~/.dsh/AGENTS.md`. A session can start without either file. Create
+`~/.dsh` when you want to keep instructions there or move
 the profile; `mj doctor` reports it missing until you do. Mjolnir stages its
 instructions as the data directory's `AGENTS.md` and clears
 `DSH_ACP_SYSTEM_PROMPT` so a target login shell cannot add a duplicate prompt.
-The staged file is the profile's own `AGENTS.md` plus any guidance Mjolnir adds
+The staged file is the selected `AGENTS.md` plus any guidance Mjolnir adds
 for the session: a disposable-environment note on container and EC2 targets,
 container storage notes, and sub-agent instructions when sub-agent delegation
-applies. On a bare local or SSH target with none of these, it is the profile's
-file unchanged.
+applies. On a bare local or SSH target with none of these, the file is unchanged.
 
 DSH authenticates with a DeepSeek API key, `DEEPSEEK_API_KEY`. Mjolnir uses
 the first of these that holds one:
@@ -1119,6 +1118,15 @@ from the profile home:
 | DSH | `AGENTS.md`, `skills/` (staged, but DSH does not read skills) |
 | MiniMax Code | `AGENTS.md`, `skills/`, and a generated `config.yaml` that reads `MINIMAX_API_KEY` |
 | Copilot CLI | `config.json`, `settings.json`, `mcp-config.json`, `copilot-instructions.md`, `skills/`, `agents/` |
+
+For personal instructions, Mjolnir first looks in the selected profile home.
+If the file is missing, it copies the file from the harness's default home on
+the controller. For example, a Codex profile at `~/.codex5` inherits
+`~/.codex/AGENTS.md`. To opt out, create an empty `~/.codex5/AGENTS.md`.
+The filename is `CLAUDE.md` for Claude Code, `copilot-instructions.md` for
+Copilot CLI, and `AGENTS.md` for other harnesses. Mjolnir adds session notes
+only to the staged copy. Credentials, settings and permissions stay specific
+to the selected profile.
 
 Staging follows symbolic links: a linked file or directory is copied with the
 contents of its target, even when the target is outside the harness home. A link

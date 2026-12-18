@@ -314,8 +314,8 @@ func FilterWindowsCodexFilesystemGrants(home string) ([]string, error) {
 	return removed, nil
 }
 
-// StageProfile stages the profile's own files only. Outside this file,
-// stage through StageProfileWithCatalog.
+// StageProfile stages the selected profile with user instructions and skills.
+// Use StageProfileWithCatalog when the harness needs its model catalog.
 func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, destination string) error {
 	harness := profile.Kind
 	source := profile.Home
@@ -341,9 +341,22 @@ func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, 
 				return
 			}
 			from := pathJoin(source, name)
-			if _, err := os.Stat(from); err == nil {
-				failures[index] = CopyProfileEntryExcept(from, pathJoin(destination, name), harnessOwned)
+			instructions := name == harness.AgentInstructionsFile()
+			if instructions {
+				from = profile.InstructionPath(skillSources.HarnessHome)
 			}
+			info, err := os.Stat(from)
+			if err != nil {
+				if instructions && !errors.Is(err, os.ErrNotExist) {
+					failures[index] = err
+				}
+				return
+			}
+			if instructions && !info.Mode().IsRegular() {
+				failures[index] = fmt.Errorf("profile instructions %s must be a regular file", from)
+				return
+			}
+			failures[index] = CopyProfileEntryExcept(from, pathJoin(destination, name), harnessOwned)
 		})
 	}
 	group.Wait()

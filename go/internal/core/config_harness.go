@@ -1329,6 +1329,19 @@ func (k HarnessKind) AgentInstructionsFile() string {
 	return "AGENTS.md"
 }
 
+// InstructionPath selects one personal instruction file. An empty file is
+// an explicit override. Only a missing file inherits the harness default.
+func (h HarnessProfile) InstructionPath(defaultHome *string) string {
+	name := h.Kind.AgentInstructionsFile()
+	own := filepath.Join(h.Home, name)
+	if defaultHome != nil && *defaultHome != h.Home {
+		if _, err := os.Stat(own); errors.Is(err, fs.ErrNotExist) {
+			return filepath.Join(*defaultHome, name)
+		}
+	}
+	return own
+}
+
 // SyncedSkillDirs is the harness-home-relative directories Hel keeps in sync
 // for a profile.
 //
@@ -3205,13 +3218,8 @@ func (h HarnessProfile) ensureDshProfilePatchValid() error {
 	}
 }
 
-// EnsureStagedInstructionsDeliverable refuses a session whose harness cannot
-// receive the instruction file staged for it in staged. That file is the
-// profile's own file followed by any notes Mjolnir adds for the session, such
-// as the one describing a disposable container, so it can be refused when
-// the profile's file alone, which EnsureReady checks, is not. The refusal
-// names the profile's file, the one the person edits, and is the same kind
-// of refusal.
+// EnsureStagedInstructionsDeliverable checks the file after Mjolnir adds
+// its session notes. A size refusal names the source file the user can edit.
 func (h HarnessProfile) EnsureStagedInstructionsDeliverable(id, staged string) error {
 	if err := h.ensureInstructionsDeliverable(&staged); err != nil {
 		return profileRefusal(id, err)
@@ -3227,7 +3235,7 @@ func (h HarnessProfile) ensureInstructionsDeliverable(staged *string) error {
 		return nil
 	}
 	name := h.Kind.AgentInstructionsFile()
-	own := filepath.Join(h.Home, name)
+	own := h.InstructionPath(CanonicalSkillSources(h.Kind).HarnessHome)
 	checked := own
 	if staged != nil {
 		checked = filepath.Join(*staged, name)
