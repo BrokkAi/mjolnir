@@ -15,6 +15,8 @@ A person watching many sessions should see important new results in Activity and
 
 - [x] (2026-12-18) Replace end-of-turn delivery selection with independent message ratings after the user selected per-message delivery. Test live alerts, resumption, form submission, and independent errors.
 
+- [x] (2026-12-18) Compare message ratings against independent Sol 6.2 labels on real sessions. Verify the selected wording with the original thresholds on a separate confirmation sample.
+
 ## Current design
 
 The user wants the answer available while the assistant is still working. The earlier turn experiments below are historical. Starting a tool, thought, plan or different reply closes a message. Opening a form or completing a turn can publish the text while allowing a continuation. The relay captures the latest user question, previous replies and the assistant message before applying the event. An update to the same transcript item reuses its first event for Activity and Dismiss. A new revision refreshes both readers without restoring a dismissed answer. A newly supplied answer in an earlier ordinary update can enter Decisions.
@@ -23,7 +25,30 @@ The worker sends only those three redacted fields to `/v1/message-relevance` and
 
 Use the 0.85 answer threshold and the highest importance level with cumulative probability at least 0.40. Show answers and scores of 3 or higher in Activity. Dismiss removes an answer from Decisions and leaves it labeled Answer in Activity until ordinary eviction, including answers scoring below 3. A first alert for an outstanding request remains independent. There is no slider yet.
 
-## Message experiment
+## Real message evaluation
+
+After the user approved GLiDE replay, we tested the per-message classifier on real Mjolnir and bifrost-dev conversations. We sent the redacted text of the last user message, previous replies and target message to GLiDE with storage disabled. Sol 6.2 assigned answer and importance labels independently, seeing only that prefix. Labels use 0 for no news, 1 for routine progress, 2 for a useful interim result, 3 for a substantial result, 4 for a major change or blocker and 5 for an urgent incident. The labels are model judgments. Across 272 final messages relabeled from the earlier study, 265 answer labels agreed and 223 importance scores matched exactly.
+
+We recovered 476 messages from 273 of the 278 earlier turns and excluded five with uncertain boundaries. Development had 267 messages from 81 sessions. Testing had 209 from 52 other sessions. We also sampled one message from each of 152 more interactive sessions, excluding review jobs and muted sessions. No session crossed sets. Historical transcript reconstruction cannot reproduce every live form or streaming boundary.
+
+Autoresearch compared full history with the first two and last two replies, different descriptions of requested information and substantive updates, and probability thresholds. It used the earlier weighted score and a 3% false-alert target for Decisions and Activity. Truncating history did not improve the baseline. Wording that distinguishes substantial analysis from routine commits in review helped importance. At the original thresholds it recovered 11 more important updates on development, with one more false positive on importance and five fewer false Activity items.
+
+The selected threshold trial used 0.40 for answers and 0.50 for cumulative importance. On 361 messages across the two evaluation sets it found 67/82 answers with eight false positives. Seven of those came from one session with a previously answered status question. It produced seven false Activity items out of 223 negatives, slightly over 3%. We dropped the threshold changes and kept the wording from the earlier trial at the original 0.85 and 0.40 cutoffs. The 361 messages informed this choice.
+
+We froze the wording and existing cutoffs before a separate confirmation on 276 messages from 102 additional sessions. We chose one exchange per session, favoring questions when available, and sampled up to three assistant messages per exchange. The sample contains 214 messages from Mjolnir and 62 from bifrost-dev. It measures a mix enriched for questions. Use the same examples for both policies and resample entire sessions for paired comparisons. Keep real text out of Git.
+
+Each entry shows true positives out of the number expected, plus false positives. Error is mean absolute error on the 0–5 scale. Activity here means answers or importance of at least 3. It excludes independent requests for user input.
+
+| Messages | Wording | Answers | Important | Activity | Error |
+| --- | --- | --- | --- | --- | --- |
+| Evaluation, 361 | Deployed | 52/82 + 0 | 81/111 + 6 | 102/138 + 4 | 0.391 |
+| Evaluation, 361 | Revised | 57/82 + 0 | 90/111 + 8 | 104/138 + 2 | 0.296 |
+| Confirmation, 276 | Deployed | 32/59 + 0 | 49/69 + 8 | 60/91 + 6 | 0.424 |
+| Confirmation, 276 | Revised | 34/59 + 0 | 54/69 + 10 | 65/91 + 2 | 0.366 |
+
+Ship the revised wording in the shared question file. On the confirmation sample Activity F1 rose from 0.764 to 0.823. The 95% paired bootstrap interval for the change was +1.0 to +11.1 percentage points over 3,000 session resamples. The intervals for answer and importance F1 individually included zero. The revised classifier still missed 25 requested answers, 13 of which reached Activity through importance. Eight of the ten overestimates of importance were actual answers, so they created no extra Activity items. Only one of 16 level-4 messages scored 4, and there were no level-5 examples in confirmation. This study cannot establish accuracy for urgent alerts.
+
+## Earlier synthetic message experiment
 
 Previous real-session labels applied to turns. They do not measure multiple distinct answers or the timing of an answer before a form. Autoresearch compared five question sets using 78 invented message examples, each seeing only history up to that point. The baseline found 24 of 24 answers with two false positives and 10 of 16 important messages with no false positives. Tighter wording about previously answered questions alone did not help. Adding explicit examples of impact recovered all 16 important messages but raised seven false alerts. Separating narrow factual answers from material findings brought that to 13 of 16 with one false alert. Separating action requests from information requests then reduced false answers to one. Final mean absolute score error was 0.179. These are development results on synthetic examples. They are not comparable to the held-out turn results below. No further session data was transferred for this experiment.
 
