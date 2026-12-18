@@ -62,8 +62,9 @@ jobs:
     # commit does not move master's floating image before publication. Tags,
     # schedules, direct dispatches, and reusable release calls are unaffected.
     if: >-
-      github.event_name != 'push' || github.ref != 'refs/heads/master' ||
-      !contains(github.event.head_commit.message || '', '[release-preflight]')
+      github.repository == 'BrokkAi/mjolnir' &&
+      (github.event_name != 'push' || github.ref != 'refs/heads/master' ||
+      !contains(github.event.head_commit.message || '', '[release-preflight]'))
     strategy:
       fail-fast: false
       matrix:

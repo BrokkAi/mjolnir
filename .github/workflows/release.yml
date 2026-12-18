@@ -613,6 +613,7 @@ jobs:
     # it planned must have been built, and the gate must have passed whenever
     # there are archives to publish.
     if: >-
+      github.repository == 'BrokkAi/mjolnir' &&
       !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
       (inputs.backfill_tag || (needs.ci.result == 'success' && needs.macos.result == 'success' && needs.ci-windows.result == 'success' && needs.checks.result == 'success' && needs.publish-daemon-image.result == 'success')) &&
       (needs.build-linux.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.build), 'linux')) &&
