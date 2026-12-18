@@ -24,6 +24,7 @@ import urllib.request
 import urllib.error
 
 from mailbox_harnesses import Relay
+from mirror_manifest import read_mirror
 
 ROOT = Path(__file__).resolve().parents[2]
 MJ = ROOT / 'go/bin/mj'
@@ -132,9 +133,9 @@ class Test:
         assert 'checkpoint marker' in log and 'uncommitted checkpoint marker' in diff, (log, diff)
         def published():
             detail = self.detail(sid)
-            row = self.query('SELECT manifest_json FROM session_mirrors WHERE session_id=?', sid)
+            row = read_mirror(self.data, sid, live=True)
             if row and detail.get('live_checkpoint_published_at'):
-                manifest = json.loads(row[0])
+                manifest = row[2]
                 if manifest.get('trigger') in ('turn_settled', 'refs_changed') and manifest.get('git', {}).get('type') == 'captured':
                     return manifest
         manifest = self.wait(published, 'mirror with captured Git')
@@ -298,10 +299,9 @@ class Test:
         assert not self.query('SELECT session_id FROM session_checkpoints WHERE session_id=?', sid)
         archives = list((self.data / 'sessions').glob(f'{sid}-*-archive-*'))
         assert not archives, archives
-        row = self.query('SELECT m.generation, s.generation, m.manifest_json FROM session_mirrors m '
-                         'JOIN session_mirror_seals s ON s.session_id=m.session_id WHERE m.session_id=?', sid)
-        assert row and row[0] == row[1], row
-        manifest = json.loads(row[2])
+        row = read_mirror(self.data, sid)
+        assert row and row[3], row
+        manifest = row[2]
         (self.output / f'{sid}-sealed.json').write_text(json.dumps(
             {'detail': detail, 'generation': row[0], 'manifest': manifest}, indent=2))
         return manifest
@@ -362,10 +362,10 @@ class Test:
                     'Remember the phrase blue otter lantern. Reply ready.', timeout=140)
         def capture_native_identity(label, require_used=False):
             def read():
-                row = self.query('SELECT manifest_json FROM session_mirrors WHERE session_id=?', sid)
+                row = read_mirror(self.data, sid, live=True)
                 if not row:
                     return None
-                manifest = json.loads(row[0])
+                manifest = row[2]
                 fields = next((f for f in manifest['files'] if f['path'] == 'fields.json'), None)
                 if not fields:
                     return None

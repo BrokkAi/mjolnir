@@ -126,7 +126,7 @@ func TestEc2ReplacementResumeOriginRejectsArchiveFallback(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "verified mirror is required") {
 		t.Fatalf("expected mirror refusal, got %v", err)
 	}
-	_, err = store.PublishGeneration(session.ID, 1, 0, "missing-build", "{}", false)
+	_, err = store.PublishGeneration(session.ID, 1, 0, "missing-build", store.MirrorManifestSHA256([]byte("{}")), false)
 	if err != nil {
 		t.Fatal(err)
 	}

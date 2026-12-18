@@ -14,7 +14,11 @@ import (
 // tests call with a stored generation.
 func (c *Controller) mirrorRepairArchive(record *core.SessionRecord, generation *store.SessionMirrorRecord, repositoryOnly bool) (checkpoint.TransientArchive, error) {
 	var manifest checkpoint.Manifest
-	if err := json.Unmarshal([]byte(generation.ManifestJSON), &manifest); err != nil {
+	data, digest, err := generation.ReadManifest()
+	if err != nil {
+		return checkpoint.TransientArchive{}, err
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
 		return checkpoint.TransientArchive{}, err
 	}
 	directory := core.CurrentDataLayout().SessionMirrorBuildDir(record.ID, "")
@@ -22,7 +26,7 @@ func (c *Controller) mirrorRepairArchive(record *core.SessionRecord, generation 
 	if err != nil {
 		return checkpoint.TransientArchive{}, err
 	}
-	selected := selectedMirrorFromSessionMirrorRecord(generation)
+	selected := newSelectedMirror(generation, digest)
 	selection := restoreSelection{
 		Source:              restoreSourceMirror{value: selected},
 		MissingRepositories: nil,

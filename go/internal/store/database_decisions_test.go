@@ -1479,7 +1479,7 @@ func TestDecisionProposalAndMigrationDuringMove(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn.Close()
-	stampSchemaVersion(t, path, 214)
+	stampSchemaVersion(t, path, priorityRedesignRevision-1)
 	conn, err = open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -1725,7 +1725,7 @@ func TestMigrateDecisionMoveRetentionMatrix(t *testing.T) {
 		}
 	}
 	c.Close()
-	stampSchemaVersion(t, path, 214)
+	stampSchemaVersion(t, path, priorityRedesignRevision-1)
 	c, err = open(path)
 	if err != nil {
 		t.Fatal(err)

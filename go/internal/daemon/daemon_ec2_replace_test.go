@@ -358,7 +358,7 @@ func testEc2ReplacementEndToEnd(t *testing.T, failSwap bool, claimMode string) {
 		}
 	}
 	if len(sessions) > 0 {
-		if _, err := store.PublishGeneration("mirrored", 1, 1, "build", "{}", false); err != nil {
+		if _, err := store.PublishGeneration("mirrored", 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false); err != nil {
 			t.Fatal(err)
 		}
 	}

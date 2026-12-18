@@ -28,7 +28,7 @@ func preflightPublishManifest(t *testing.T, sessionID string, generation int64, 
 	t.Helper()
 	encoded, err := core.SerdeJSON(manifest)
 	requireNoError(t, err)
-	_, err = store.PublishGeneration(sessionID, generation, 0, buildDir, string(encoded), false)
+	_, err = store.PublishTestGeneration(sessionID, generation, 0, buildDir, string(encoded), false)
 	requireNoError(t, err)
 }
 
@@ -248,13 +248,7 @@ func TestALocalCheckoutResumingIntoAContainerPreflightsItsConversion(t *testing.
 			if err == nil || !strings.Contains(alternateErrorText(err), "history-only mirror has no captured Git") {
 				t.Fatalf("%v", err)
 			}
-			generation, err := store.LoadPublishedGeneration(sessionID)
-			requireNoError(t, err)
-			if generation == nil {
-				t.Fatal("no published generation")
-			}
-			missing, err := mirrorMissingRepositories(current, &controller.Config, generation)
-			requireNoError(t, err)
+			missing := mirrorMissingRepositories(current, &controller.Config, selected.Mirror.Manifest())
 			if len(missing) == 0 {
 				t.Fatal("the history-only mirror holds every repository")
 			}

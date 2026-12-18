@@ -30,8 +30,8 @@ const AppendRewriteWindow uint64 = 64 * 1024
 // PreparedFile is one file ready to sync.
 type PreparedFile struct {
 	File core.SyncFile
-	// ReadPath is the source of bytes for range reads; SQLite pages retain
-	// logical offsets.
+	// ReadPath is empty for unchanged whole files. SQLite pages retain
+	// their logical offsets.
 	ReadPath string
 }
 
@@ -205,12 +205,28 @@ func PrepareFile(path string, source string, staged string, syncType core.SyncTy
 		return PreparedFile{}, fmt.Errorf("open %s: %w", source, err)
 	}
 	defer input.Close() //nolint:errcheck // read-only handle
+	if syncType == core.SyncTypeWholeFile {
+		previous := knownWholeHash(path, known)
+		if previous != "" {
+			// An editable source can change without changing its stat fields.
+			whole, err := readWhole(input, "")
+			if err != nil {
+				return PreparedFile{}, err
+			}
+			if whole.Sha256 == previous {
+				return unchangedWhole(path), nil
+			}
+		}
+		// The source can change again. Describe exactly the bytes we stage.
+		whole, err := readWhole(input, staged)
+		if err != nil {
+			return PreparedFile{}, err
+		}
+		return preparedWhole(path, staged, whole), nil
+	}
 	metadata, err := input.Stat()
 	if err != nil {
 		return PreparedFile{}, err
-	}
-	if !metadata.Mode().IsRegular() {
-		return PreparedFile{}, errors.New("sync source is not a file")
 	}
 	id := liveSyncIdentity(input, metadata)
 	if known != nil && !(known.Path == path && known.SyncType == syncType) {
@@ -233,21 +249,8 @@ func PrepareFile(path string, source string, staged string, syncType core.SyncTy
 		if appended != nil {
 			readPath = source
 			delta = appended
-		} else if delta, err = stageWhole(input, staged); err != nil {
+		} else if delta, err = readWhole(input, staged); err != nil {
 			return PreparedFile{}, err
-		}
-	case core.SyncTypeWholeFile:
-		whole, err := stageWhole(input, staged)
-		if err != nil {
-			return PreparedFile{}, err
-		}
-		delta = whole
-		if known != nil {
-			if state, ok := known.State.(core.KnownFileStateWhole); ok {
-				if whole, ok := whole.(core.SyncFileDeltaWhole); ok && state.Sha256 == whole.Sha256 {
-					delta = core.SyncFileDeltaUnchanged{}
-				}
-			}
 		}
 	case core.SyncTypeSqlitePages:
 		if delta, err = preparePages(input, metadata.Size(), staged, known); err != nil {
@@ -329,32 +332,85 @@ func preparePages(input *os.File, length int64, staged string, known *core.Known
 	return core.SyncFileDeltaPages{PageSize: pageSize, PageCount: pageCount, Changed: changed}, nil
 }
 
-func stageWhole(input *os.File, staged string) (core.SyncFileDelta, error) {
-	if _, err := input.Seek(0, io.SeekStart); err != nil {
-		return nil, err
+func knownWholeHash(path string, known *core.KnownFile) string {
+	if known == nil || known.Path != path || known.SyncType != core.SyncTypeWholeFile {
+		return ""
 	}
+	state, _ := known.State.(core.KnownFileStateWhole)
+	return state.Sha256
+}
+
+func unchangedWhole(path string) PreparedFile {
+	return preparedWhole(path, "", core.SyncFileDeltaUnchanged{})
+}
+
+func preparedWhole(path, staged string, delta core.SyncFileDelta) PreparedFile {
+	return PreparedFile{
+		File:     core.SyncFile{Path: path, SyncType: core.SyncTypeWholeFile, Delta: delta},
+		ReadPath: staged,
+	}
+}
+
+// PrepareWholeBytes stages an in-memory record only when it needs transfer.
+func PrepareWholeBytes(path string, data []byte, staged string, known *core.KnownFile) (PreparedFile, error) {
+	whole := core.SyncFileDeltaWhole{Len: uint64(len(data)), Sha256: digestBytes(data)}
+	if whole.Sha256 == knownWholeHash(path, known) {
+		return unchangedWhole(path), nil
+	}
+	if _, err := writeStaged(staged, bytes.NewReader(data)); err != nil {
+		return PreparedFile{}, err
+	}
+	return preparedWhole(path, staged, whole), nil
+}
+
+// PrepareStagedWhole serves a completed file owned by this sync, such as a Git pack.
+func PrepareStagedWhole(path, staged string, known *core.KnownFile) (PreparedFile, error) {
+	input, err := core.NativeArtifactDataOpenFile(staged)
+	if err != nil {
+		return PreparedFile{}, err
+	}
+	defer input.Close() //nolint:errcheck // read-only handle
+	whole, err := readWhole(input, "")
+	if err != nil {
+		return PreparedFile{}, err
+	}
+	if whole.Sha256 == knownWholeHash(path, known) {
+		return unchangedWhole(path), nil
+	}
+	return preparedWhole(path, staged, whole), nil
+}
+
+// readWhole hashes through EOF. A nonempty destination also freezes the
+// bytes for transfer, starting over after a log tail check or comparison.
+func readWhole(input *os.File, stageTo string) (core.SyncFileDeltaWhole, error) {
+	hash := sha256.New()
+	source := io.TeeReader(input, hash)
+	var length int64
+	var err error
+	if stageTo == "" {
+		length, err = io.Copy(io.Discard, source)
+	} else {
+		if _, err := input.Seek(0, io.SeekStart); err != nil {
+			return core.SyncFileDeltaWhole{}, err
+		}
+		length, err = writeStaged(stageTo, source)
+	}
+	if err != nil {
+		return core.SyncFileDeltaWhole{}, err
+	}
+	return core.SyncFileDeltaWhole{Len: uint64(length), Sha256: core.LowerHex(hash.Sum(nil))}, nil
+}
+
+func writeStaged(staged string, data io.Reader) (int64, error) {
 	out, err := os.OpenFile(staged, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	length, err := io.Copy(out, input)
-	if err != nil {
-		out.Close() //nolint:errcheck // already failing; the earlier error is reported
-		return nil, err
+	length, err := io.Copy(out, data)
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
 	}
-	if err := out.Close(); err != nil {
-		return nil, err
-	}
-	copied, err := os.Open(staged)
-	if err != nil {
-		return nil, err
-	}
-	defer copied.Close() //nolint:errcheck // read-only handle
-	sha, err := hashRange(copied, 0, uint64(length))
-	if err != nil {
-		return nil, err
-	}
-	return core.SyncFileDeltaWhole{Len: uint64(length), Sha256: sha}, nil
+	return length, err
 }
 
 // TrimAppendLog discards a partial trailing record when recovering a JSONL

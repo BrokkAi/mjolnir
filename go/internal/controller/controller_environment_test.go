@@ -569,7 +569,7 @@ func TestInterruptedEc2RetirementRequeriesBeforeSkippingCleanup(t *testing.T) {
 	session := boxSession(t)
 	session.State = core.SessionStateRunning
 	requireNoError(t, store.SaveSession(&session))
-	_, err = store.PublishGeneration(session.ID, 1, 0, "test-generation", "{}", false)
+	_, err = store.PublishGeneration(session.ID, 1, 0, "test-generation", store.MirrorManifestSHA256([]byte("{}")), false)
 	requireNoError(t, err)
 	controller := &Controller{Config: config}
 	controller.State.Sessions.Insert(session.ID, session)

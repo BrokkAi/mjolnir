@@ -148,7 +148,8 @@ func (d *DashboardState) RouteQuestionPress(selection *chat.SelectionState, chat
 				}
 			}
 		}
-		if !(chatOwnsPointer && answerRow) {
+		inline := uv.Pos(mouse.X, mouse.Y).In(d.inlineDecisions.area) && !d.priorityScrollbarHandlesMouse(mouse)
+		if !((chatOwnsPointer || inline) && answerRow) {
 			return nil
 		}
 		selection.OnMouseDown(mouse.X, mouse.Y, d.FrameSurfaces())

@@ -324,6 +324,7 @@ func oldStore(t testing.TB, storage *daemonStorage) string {
 	// Hard-won: 98c2e5999: kept revision 193's pin_id, which its migration adds, so every upgrade from this store failed.
 	// Hard-won: 19a2cadff: kept revision 194's session_notices.words the same way.
 	executeBatch(t, connection, `ALTER TABLE session_targets DROP COLUMN data_root;
+         ALTER TABLE session_mirrors DROP COLUMN manifest_sha256;
          DROP TRIGGER tool_detail_insert;
          DROP TRIGGER tool_detail_update;
          DROP TABLE tool_detail_pending;

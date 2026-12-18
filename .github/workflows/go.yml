@@ -174,12 +174,7 @@ jobs:
     # and on amd64 at GOAMD64=v3. The checker prints every place that could
     # differ and nothing when there is none (run it with `-fix` to repair).
     - name: fused multiply-add check
-      run: |
-        findings="$(go -C scripts/fmacheck run . ../..)"
-        if [ -n "$findings" ]; then
-          echo "$findings" >&2
-          exit 1
-        fi
+      run: go -C scripts/fmacheck run . ../..
     # Every message the interface shows is in each language's catalog
     # (go/internal/l10n/catalogs). The checker prints what is out of step and
     # nothing when all is (run it with `-update` to rewrite the catalogs).

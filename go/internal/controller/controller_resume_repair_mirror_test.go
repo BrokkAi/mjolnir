@@ -160,8 +160,9 @@ func TestMirrorRestoreCheckoutRetryPreservesParentState(t *testing.T) {
 	if published == nil {
 		t.Fatal("the published generation is missing")
 	}
-	generation := *published
-	selectedGeneration := selectedMirrorFromSessionMirrorRecord(&generation)
+	_, digest, err := published.ReadManifest()
+	requireNoError(t, err)
+	selectedGeneration := newSelectedMirror(published, digest)
 
 	fullRestore, err := selectRestoreSource(&session, &controller.Config, restoreScopeFullRestore, nil)
 	requireNoError(t, err)
@@ -415,13 +416,13 @@ func TestMirrorRestoreNativeRepairResynthesizesAfterFailure(t *testing.T) {
 		GitNotices:          []string{},
 	}
 	generation := store.SessionMirrorRecord{
-		SessionID:      session.ID,
-		Generation:     1,
-		CaptureOrdinal: 0,
-		PublishedAt:    "2026-01-01T00:00:00Z",
-		BuildDir:       "one",
-		ManifestJSON:   mustMarshalManifest(t, &manifest),
-		IsSealed:       false,
+		SessionID:          session.ID,
+		Generation:         1,
+		CaptureOrdinal:     0,
+		PublishedAt:        "2026-01-01T00:00:00Z",
+		BuildDir:           "one",
+		LegacyManifestJSON: mustMarshalManifest(t, &manifest),
+		IsSealed:           false,
 	}
 	if _, err := controller.mirrorRepairArchive(&session, &generation, false); err == nil {
 		t.Fatal("repair without the native log succeeded")

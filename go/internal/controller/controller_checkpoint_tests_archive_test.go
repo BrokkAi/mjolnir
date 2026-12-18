@@ -121,7 +121,7 @@ func TestSuspendedArchiveSerializesCompactToolAndTerminalBodies(t *testing.T) {
 	}
 	encodedManifest, err := core.SerdeJSON(manifest)
 	requireNoError(t, err)
-	_, err = store.PublishGeneration(core.LatchRelaySession, 1, 0, "compact", string(encodedManifest), false)
+	_, err = store.PublishTestGeneration(core.LatchRelaySession, 1, 0, "compact", string(encodedManifest), false)
 	requireNoError(t, err)
 	requireNoError(t, store.RecordSuspendGeneration(core.LatchRelaySession, 1, false))
 	record := controller.State.Sessions.GetShared(core.LatchRelaySession)

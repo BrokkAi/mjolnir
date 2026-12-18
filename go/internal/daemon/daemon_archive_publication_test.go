@@ -48,7 +48,7 @@ func TestArchivePublishedCloneRecoveryCopies(t *testing.T) {
 			manifest := controller.PublicationTestMirror(&session)
 			body, err := core.SerdeJSON(manifest)
 			resumeMust(t, err)
-			_, err = store.PublishGeneration(id, 1, 0, "build", string(body), true)
+			_, err = store.PublishTestGeneration(id, 1, 0, "build", string(body), true)
 			resumeMust(t, err)
 			sealed, err := store.DatabaseWriterExecute(writer.Writer(), "seal test mirror", func(conn *store.Connection) (bool, error) {
 				return store.SealPublishedGeneration(conn, id, 1)

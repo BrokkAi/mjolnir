@@ -914,8 +914,8 @@ func quotaPlanWeights(samples []measuredInterval) (*uint32, *core.QuotaPlanWeigh
 		}
 		mixed = mixed || *sample.price != *first
 		price := float64(*sample.price)
-		totals.PriceBasisPoints += price * sample.usedPct * 100
-		totals.PriceSeconds += price * float64(sample.end-sample.start)
+		totals.PriceBasisPoints += float64(float64(price*sample.usedPct) * 100)
+		totals.PriceSeconds += float64(price * float64(sample.end-sample.start))
 	}
 	if mixed {
 		return nil, &totals

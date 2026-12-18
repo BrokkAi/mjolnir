@@ -7342,7 +7342,11 @@ func TestLiveSyncProtocol104LegacyEmptyRepositoryCapture(t *testing.T) {
 		t.Fatalf("published generation: %v, %v", record, err)
 	}
 	var manifest checkpoint.Manifest
-	if err := json.Unmarshal([]byte(record.ManifestJSON), &manifest); err != nil {
+	manifestBytes, _, err := record.ReadManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
 		t.Fatal(err)
 	}
 	if len(manifest.RepositoriesCovered) != 0 {

@@ -149,10 +149,10 @@ const fixedAnswerCutoff = 0.85
 // Unicode code points in the exact redacted request used for classification.
 func (v ImportanceScores) answerCutoff(user, message string, previous int) float64 {
 	support := 1.19 +
-		0.143*math.Log1p(float64(utf8.RuneCountInString(message))) -
-		0.34*math.Log1p(float64(previous)) +
-		0.25*math.Log1p(float64(utf8.RuneCountInString(user))) -
-		0.102*math.Log(max(0.05, v.Three+v.Four+v.Five))
+		float64(0.143*math.Log1p(float64(utf8.RuneCountInString(message)))) -
+		float64(0.34*math.Log1p(float64(previous))) +
+		float64(0.25*math.Log1p(float64(utf8.RuneCountInString(user)))) -
+		float64(0.102*math.Log(max(0.05, v.Three+v.Four+v.Five)))
 	if strings.Contains(user, "?") {
 		support += 0.404
 	}
