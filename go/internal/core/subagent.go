@@ -1699,6 +1699,8 @@ func (r *SubagentRecord) StartupGroupID() string {
 // remain in the store's SubagentRecord; a metadata snapshot cannot create a
 // new child launch.
 type SubagentMetadata struct {
+	// ResumeWithParent is projected from the durable relationship for archive decisions.
+	ResumeWithParent bool                    `json:"-"`
 	Kind             SubagentKind            `json:"kind" serde:"default"`
 	ChildSessionID   string                  `json:"child_session_id"`
 	ParentSessionID  string                  `json:"parent_session_id"`
@@ -1745,6 +1747,7 @@ func (m *SubagentMetadata) UnmarshalJSON(data []byte) error {
 
 func SubagentMetadataFrom(record *SubagentRecord) SubagentMetadata {
 	return SubagentMetadata{
+		ResumeWithParent: record.ResumeWithParent,
 		ParkedAt:         cloneStringPtr(record.ParkedAt),
 		AutoSuspended:    record.AutoSuspended,
 		Kind:             record.Kind,

@@ -1210,6 +1210,7 @@ func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID str
 					return nil, errors.New("session placement changed before lost cleanup")
 				}
 			}
+			borrowed := kind == lifecycleKindArchiveStopped && selected.ownerID != sessionID
 			if kind == lifecycleKindArchiveStopped {
 				// The selection proved the age of this exact stopped record.
 				// A queued teardown may have waited through a resume or a new
@@ -1234,6 +1235,9 @@ func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID str
 					return nil, err
 				}
 				if protected {
+					if borrowed {
+						return daemonLifecycleResultDone{}, nil
+					}
 					return nil, errors.New("stopped session has an owning child to preserve")
 				}
 				resolved, err := loaded.State.CheckoutForRecord(sessionID, current)
@@ -1248,7 +1252,9 @@ func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID str
 			// If archive won the queue before automatic cleanup, finish
 			// the stopped target's checkpoint-preserving retirement
 			// without holding daemon handoff admission.
-			if session := loaded.State.Sessions.GetShared(sessionID); session != nil &&
+			// The borrower shutdown path retires only this child's workers.
+			// Target retirement and checkout recovery belong to the owner.
+			if session := loaded.State.Sessions.GetShared(sessionID); !borrowed && session != nil &&
 				session.State == core.SessionStateStopped && session.Target != nil {
 				if err := executor.BeginResumableWork(); err != nil {
 					return nil, err
@@ -1257,7 +1263,7 @@ func (r *RuntimeState) tearDownStoppedSession(ctx context.Context, sessionID str
 					return nil, err
 				}
 			}
-			if kind == lifecycleKindArchiveStopped {
+			if kind == lifecycleKindArchiveStopped && !borrowed {
 				if err := loaded.GuardStoppedArchiveRecovery(sessionID, &executor); err != nil {
 					return nil, err
 				}

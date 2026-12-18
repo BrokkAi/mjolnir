@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -737,8 +738,8 @@ func TestArchiveMissingRepositoryPreservesRecoveryArchive(t *testing.T) {
 	if lastError == nil || !strings.Contains(*lastError, "mj/"+id) || !strings.Contains(*lastError, "explicitly destroy") {
 		t.Fatalf("last error = %v", lastError)
 	}
-	// A borrower has no indexed conversation and must retain its own recovery
-	// data until the shared checkout or branch is available.
+	// A borrower keeps its own ZIP regardless of the owner's branch.
+	// A stale selection must skip it before probing the shared checkout.
 	childID := "22222222222222222222222222222222"
 	session.State = core.SessionStateRunning
 	resumeSaveLifecycleSession(t, &session)
@@ -755,9 +756,7 @@ func TestArchiveMissingRepositoryPreservesRecoveryArchive(t *testing.T) {
 	child.State = core.SessionStateStopped
 	resumeSaveLifecycleSession(t, &session)
 	resumeSaveLifecycleSession(t, &child)
-	if err := state.archiveStoppedSession(ctx, resumeArchiveCandidate(t, childID)); err == nil {
-		t.Fatal("archive of a borrower whose shared checkout is missing succeeded")
-	}
+	resumeMust(t, state.archiveStoppedSession(ctx, resumeArchiveCandidate(t, childID)))
 	if recovered, err := os.ReadFile(childArchive); err != nil || string(recovered) != "child recovery" {
 		t.Fatalf("the borrower's recovery archive = %q, %v", recovered, err)
 	}
@@ -766,10 +765,14 @@ func TestArchiveMissingRepositoryPreservesRecoveryArchive(t *testing.T) {
 	if kept == nil {
 		t.Fatal("the borrower was archived")
 	}
-	if kept.LastError == nil || !controller.IsArchiveRecoveryRefusal(*kept.LastError) {
-		t.Fatalf("the borrower's last error = %v", kept.LastError)
+	if kept.LastError != nil {
+		t.Fatalf("a protected borrower inherited the owner's recovery error: %v", *kept.LastError)
 	}
 	store.TestGit(source, []string{"branch", "mj/" + id})
+	resumeMust(t, state.archiveStoppedSession(ctx, resumeArchiveCandidate(t, childID)))
+	if recovered, err := os.ReadFile(childArchive); err != nil || string(recovered) != "child recovery" || resumeDurableRecord(t, childID) == nil {
+		t.Fatalf("restoring the owner's branch must not release a borrower ZIP: %q, %v", recovered, err)
+	}
 	loaded := loadSessions()
 	resumeMust(t, loaded.GuardStoppedArchiveRecovery(id, core.ProcessExecutor{}))
 	if lastError := loadSessions().State.Sessions.GetShared(id).LastError; lastError != nil {
@@ -1150,6 +1153,65 @@ func TestArchiveWaitKeepsWorkspaceAfterSourceRepair(t *testing.T) {
 	}
 }
 
+// Hard-won: 1cf34a6773: permanently closed children of managed workspaces waited forever for publication.
+func TestArchiveClosedBorrowerOfRunningWorkspace(t *testing.T) {
+	if !resumeInIsolatedLiveParentTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const parentID = "11111111111111111111111111111111"
+	const childID = "22222222222222222222222222222222"
+	const siblingID = "33333333333333333333333333333333"
+	parent := runtimeTestSession(parentID, core.DefaultWorkspaceID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	child := runtimeTestSession(childID, parent.WorkspaceID, core.SessionStateRunning)
+	child.UpdatedAt = "2000-01-01T00:00:00Z"
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(childID, parentID), false)
+	sibling := runtimeTestSession(siblingID, parent.WorkspaceID, core.SessionStateRunning)
+	sibling.UpdatedAt = child.UpdatedAt
+	resumeRegisterSubagent(t, &sibling, runtimeTestSubagent(siblingID, parentID), false)
+	for _, id := range []string{parentID, childID, siblingID} {
+		event := core.MailboxEvent{Key: id, Source: "parent", CreatedAtMs: 1, Body: core.MailboxEventBodyParentMessage{Text: "hello"}}
+		_, err := store.EnqueueMailboxEvent(id, id, string(mustJSON(t, event)), false, false)
+		resumeMust(t, err)
+	}
+	// Only the owner can retire a shared target. Exercise a leftover POSIX
+	// worker placement too, on platforms where that fixture is valid.
+	if runtime.GOOS != "windows" {
+		child.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), childID)}
+	}
+	child.State = core.SessionStateStopped
+	resumeMust(t, store.SaveLifecycleSessionWithCloseKind(&child, core.CloseKindClose))
+	sibling.State = core.SessionStateStopped
+	resumeMust(t, store.SaveLifecycleSessionWithCloseKind(&sibling, core.CloseKindSuspend))
+	exists, err := store.MailboxEventExists(childID)
+	resumeMust(t, err)
+	if !exists {
+		t.Fatal("missing outbox entry before archive")
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	days := uint32(1)
+	preview, err := state.ArchiveSpacePreview(t.Context(), client.ArchiveSpacePreviewRequest{OlderThanDays: &days})
+	resumeMust(t, err)
+	archived, err := state.archiveAgedSessions(t.Context(), 1)
+	resumeMust(t, err)
+	if archived != 1 || preview.ReclaimableSessions != 1 {
+		t.Fatalf("archived %d sessions, preview predicted %d, want only the closed borrower", archived, preview.ReclaimableSessions)
+	}
+	if got, ok := resumeDurableState(t, parentID); !ok || got != core.SessionStateRunning {
+		t.Fatal("archive disturbed the running workspace owner")
+	}
+	for _, id := range []string{parentID, childID, siblingID} {
+		exists, err := store.MailboxEventExists(id)
+		resumeMust(t, err)
+		record := resumeDurableRecord(t, id)
+		want := id != childID
+		if exists != want || (record != nil) != want {
+			t.Fatalf("after archive %s session present = %t, outbox present = %t", id, record != nil, exists)
+		}
+	}
+}
+
 func TestArchivingOldChildrenNeedsNoIndexCopyAndPreservesTheParent(t *testing.T) {
 	if !resumeInIsolatedLiveParentTest(t) {
 		return
@@ -1189,10 +1251,24 @@ func TestArchivingOldChildrenNeedsNoIndexCopyAndPreservesTheParent(t *testing.T)
 	state := testRuntimeStateLoadingTheStore(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
+	// Changing only a relationship leaves both the recovery identity and
+	// timestamp unchanged. Teardown must reload it after the sync wait.
+	changeDuringArchiveWait(t, state, childID, func() {
+		resumeMust(t, store.SetSubagentResumeWithParent(childID, true))
+	})
+	if resumeDurableRecord(t, childID) == nil || resumeDurableRecord(t, parentID) == nil {
+		t.Fatal("archive removed a family whose child became resumable")
+	}
+	resumeMust(t, store.SetSubagentResumeWithParent(childID, false))
 	archived, err := state.archiveAgedSessions(ctx, 1)
 	resumeMust(t, err)
 	if archived != 2 {
 		t.Fatalf("archived = %d, want 2: the child must not be held back for having no index row", archived)
+	}
+	archived, err = state.archiveAgedSessions(ctx, 1)
+	resumeMust(t, err)
+	if archived != 0 {
+		t.Fatalf("repeat archive removed %d more sessions", archived)
 	}
 	stored, err := store.LoadState()
 	resumeMust(t, err)

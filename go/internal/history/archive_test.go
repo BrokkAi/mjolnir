@@ -4,6 +4,8 @@
 package history
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // archiveTestRecordTemplate is Rust's `record_template`.
@@ -86,17 +89,26 @@ func archiveTestNow(t *testing.T) time.Time {
 
 func archiveTestReady(t *testing.T, sessions []core.SessionRecord, children []core.SubagentRecord) []string {
 	t.Helper()
-	now := archiveTestNow(t)
+	state := archiveTestState(sessions, children)
+	return SessionsReadyToArchiveFromState(&state, archiveTestNow(t), 3)
+}
+
+func archiveTestState(sessions []core.SessionRecord, children []core.SubagentRecord) core.StateState {
 	state := core.NewStateState()
 	for _, record := range sessions {
 		state.EnvironmentOwners.Insert(record.ID, record.ID)
 		state.Sessions.Insert(record.ID, record)
 	}
 	for _, child := range children {
-		state.EnvironmentOwners.Insert(child.ChildSessionID, child.ParentSessionID)
+		// A nested borrower shares its parent's environment owner.
+		owner, ok := state.EnvironmentOwners.Get(child.ParentSessionID)
+		if !ok {
+			owner = child.ParentSessionID
+		}
+		state.EnvironmentOwners.Insert(child.ChildSessionID, owner)
 		state.Subagents.Insert(child.ChildSessionID, core.SubagentMetadataFrom(&child))
 	}
-	return SessionsReadyToArchiveFromState(&state, now, 3)
+	return state
 }
 
 func assertArchiveIDs(t *testing.T, got []string, want ...string) {
@@ -518,10 +530,11 @@ func TestArchivePreviewDropsObsoleteSourceEvidence(t *testing.T) {
 func TestPreviewReclaimsBorrowedChildWithoutHistoryIndexEntry(t *testing.T) {
 	directory := t.TempDir()
 	id := "old-borrowed-child"
-	session := archiveableSizedSession(t, directory, id)
-	state := core.NewStateState()
-	state.EnvironmentOwners.Insert(id, "parent")
-	state.Sessions.Insert(id, session)
+	session := sizedSession(t, directory, id, "2026-09-01T00:00:00Z", 0, []int{100})
+	session.ProjectDirectory, session.Checkpoint = nil, nil
+	parent := archiveTestRecord("parent", core.SessionStateRunning, session.UpdatedAt)
+	parent.ProjectDirectory = nil
+	state := archiveTestState([]core.SessionRecord{parent, session}, []core.SubagentRecord{archiveTestChild(id, parent.ID)})
 
 	preview, selection := previewWithIndexedSessions(t, directory, &state, archiveTestNow(t), map[string]struct{}{})
 
@@ -535,6 +548,127 @@ func TestPreviewReclaimsBorrowedChildWithoutHistoryIndexEntry(t *testing.T) {
 	if preview.ReclaimableSessions != 1 || preview.ReclaimableBytes != 100 {
 		t.Errorf("(reclaimable sessions, reclaimable bytes) = (%d, %d), want (1, 100)", preview.ReclaimableSessions, preview.ReclaimableBytes)
 	}
+}
+
+func TestArchiveBorrowedChildCheckpointProtectsParent(t *testing.T) {
+	root := t.TempDir()
+	parent := archiveableSizedSession(t, root, "parent")
+	child := archiveableSizedSession(t, root, "child")
+	child.ProjectDirectory = nil
+	child.Publication.RecoverySHA256 = child.PublicationSHA256()
+	relation := archiveTestChild(child.ID, parent.ID)
+	ready := func() []string {
+		return archiveTestReady(t, []core.SessionRecord{parent, child}, []core.SubagentRecord{relation})
+	}
+	// Neither a raw path on the owner nor an old publication verdict
+	// authorizes discarding a borrower's independent ZIP.
+	assertArchiveIDs(t, ready())
+	assertArchiveIDs(t, archiveTestReady(t, []core.SessionRecord{child}, []core.SubagentRecord{relation}))
+	child.Checkpoint = nil
+	child.Publication = nil
+	assertArchiveIDs(t, ready(), child.ID, parent.ID)
+	relation.ResumeWithParent = true
+	assertArchiveIDs(t, ready())
+	relation.ResumeWithParent = false
+	relation.AutoSuspended = true
+	assertArchiveIDs(t, ready())
+}
+
+func TestArchiveBorrowedMirrorRequiresVerifiedCurrentGeneration(t *testing.T) {
+	isolatedHistory(t)
+	parent := archiveTestRecordTemplate()
+	parent.State = core.SessionStateRunning
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := archiveTestRecord("11111111111111111111111111111111", core.SessionStateStopped, parent.UpdatedAt)
+	child.ProjectDirectory = nil
+	relation := archiveTestChild(child.ID, parent.ID)
+	if err := store.SaveSubagentSession(&child, &relation); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveClosedSessionWithCloseKind(&child, core.CloseKindClose); err != nil {
+		t.Fatal(err)
+	}
+	parent.State = core.SessionStateStopped
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := core.CurrentDataLayout().SessionMirrorBuildDir(child.ID, "build")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("saved")
+	if err := os.WriteFile(filepath.Join(dir, "data"), content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hash := fmt.Sprintf("%x", sha256.Sum256(content))
+	file := checkpoint.ManifestFile{
+		Path: "native/log", Storage: "build/data", SyncType: core.SyncTypeWholeFile, Len: uint64(len(content)), Sha256: &hash,
+	}
+	var generation int64
+	publish := func(manifest checkpoint.Manifest) core.StateState {
+		t.Helper()
+		raw, err := json.Marshal(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		generation++
+		outcome, err := store.PublishGeneration(child.ID, generation, generation, "build", string(raw), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := outcome.(store.PublishOutcomePublished); !ok {
+			t.Fatalf("mirror generation %d rejected", generation)
+		}
+		state, err := store.LoadState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	selectFamily := func(state core.StateState) ArchiveSelection {
+		t.Helper()
+		selection, err := SelectSessionsToArchiveFromState(&state, archiveTestNow(t), 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return selection
+	}
+	borrowed := checkpoint.Manifest{Git: core.GitCaptureBorrowed{}, Files: []checkpoint.ManifestFile{file}}
+	first := publish(borrowed)
+	selection := selectFamily(first)
+	assertArchiveIDs(t, selection.Ready, child.ID)
+	assertArchiveIDs(t, selection.Unindexed, parent.ID)
+
+	checkProtected := func(state core.StateState) {
+		t.Helper()
+		selection := selectFamily(state)
+		assertArchiveIDs(t, selection.Ready)
+		assertArchiveIDs(t, selection.Unindexed)
+	}
+	mixed := first
+	withArchive, _ := mixed.Sessions.Get(child.ID)
+	withArchive.Checkpoint = sizedSession(t, t.TempDir(), child.ID, child.UpdatedAt, 100, nil).Checkpoint
+	mixed.Sessions.Insert(child.ID, withArchive)
+	checkProtected(mixed)
+
+	// Replacing a mirror must invalidate the old selection even if the
+	// replacement is also a valid borrowed generation.
+	publish(borrowed)
+	checkProtected(first)
+
+	file.Path = "git/patch"
+	checkProtected(publish(checkpoint.Manifest{Git: core.GitCaptureBorrowed{}, Files: []checkpoint.ManifestFile{file}}))
+	checkProtected(publish(checkpoint.Manifest{Git: core.GitCaptureBorrowed{}, RetainedCheckouts: map[string]string{"app": "/checkout"}}))
+	checkProtected(publish(checkpoint.Manifest{Git: core.GitCaptureBorrowed{}, RepositoriesCovered: []string{"app"}}))
+	checkProtected(publish(checkpoint.Manifest{Git: core.GitCaptureCaptured{}, HistoryOnly: true}))
+
+	if err := os.WriteFile(filepath.Join(dir, "data"), []byte("wrong"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkProtected(publish(borrowed))
 }
 
 func TestOnlyStoppedSessionsPastTheCutOffAreArchived(t *testing.T) {

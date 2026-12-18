@@ -646,8 +646,14 @@ restored.
 With `archive_after_days = N`, Mjolnir checks every hour for sessions suspended
 for at least N days. Archiving deletes the session record, recovery copies and
 image attachments. Mjolnir first confirms that the history index holds the
-conversation. A parent session waits until its sub-agents can be archived.
-Leave `archive_after_days` unset to keep every session.
+top-level conversation. Leave `archive_after_days` unset to keep every session.
+
+A permanently closed sub-agent that shared its parent's checkout can be
+archived after the same interval, even while the parent is running. Mjolnir
+keeps resumable children and children with a checkpoint ZIP. If a child has
+a live-sync mirror, Mjolnir verifies that it contains no repository data
+before removing it. The parent keeps its checkout and must wait until all
+children are gone before it can be archived.
 
 For independent clones and managed workspaces, Mjolnir checks every repository
 in every recovery copy. If any repository has uncommitted changes or stashes,

@@ -57,24 +57,6 @@ type ArchivedSession struct {
 	Snapshot         core.CanonicalSessionSnapshot
 }
 
-// SessionsReadyToArchive is the stopped sessions that `archive_after_days =
-// olderThanDays` has caught, children before their parents.
-//
-// A session qualifies when its record is Stopped, its last update is at least
-// that many days old, and every sub-agent child it still has is being
-// archived in the same pass. The child rule is what keeps the pass from
-// destroying a session it did not choose: archiving a parent tears its
-// children down with it, so a child that is still running, or stopped but not
-// yet old enough, holds its parent back until the next pass.
-//
-// Pure over controller state, so the rule can be tested without a daemon.
-func SessionsReadyToArchive(sessions core.SnapshotMap[string, core.SessionRecord], subagents core.SnapshotMap[string, core.SubagentMetadata], now time.Time, olderThanDays uint32) []string {
-	state := core.NewStateState()
-	state.Sessions = sessions
-	state.Subagents = subagents
-	return SessionsReadyToArchiveFromState(&state, now, olderThanDays)
-}
-
 func checkpointMayBeOriginDelta(metadata *core.CheckpointMetadata) bool {
 	usesOriginDelta, err := checkpoint.CheckpointArchiveUsesOriginDelta(metadata.ArchivePath)
 	if err == nil {
@@ -87,31 +69,82 @@ func checkpointMayBeOriginDelta(metadata *core.CheckpointMetadata) bool {
 	return statErr == nil || !errors.Is(statErr, fs.ErrNotExist)
 }
 
-// ArchiveProtectsOwnedSessions is whether archiving sessionID must wait:
-// its environment ownership is unknown, it is a child its parent resumes
-// with, or a child outside its environment still depends on its row.
+// A borrowed checkout can have a path through its owner. That path says
+// nothing about whether the child can resume or has a ZIP of its own.
+func closedBorrower(state *core.StateState, record *core.SessionRecord, ownerID string) bool {
+	child := state.Subagents.GetShared(record.ID)
+	if child == nil || child.ChildSessionID != record.ID || child.ParentSessionID == record.ID ||
+		child.ResumeWithParent || child.AutoSuspended || child.ParkedAt != nil ||
+		record.ManagedWorktree != nil || record.Checkpoint != nil || record.LifecycleGenerationPinned {
+		return false
+	}
+	parentOwner, known := state.EnvironmentOwnerID(child.ParentSessionID)
+	owns, _ := state.OwnsEnvironment(ownerID)
+	if !known || parentOwner != ownerID || !owns {
+		return false
+	}
+	// Older borrowers copied the owner's path into their own record.
+	if record.ProjectDirectory != nil {
+		path, ok := state.Sessions.GetShared(ownerID).RecordCheckout().ProjectDirectory()
+		if !ok || path != *record.ProjectDirectory {
+			return false
+		}
+	}
+	_, permanent := core.RecoverySubagentCloseKind(state.CloseKinds.GetShared(record.ID), true, child.ResumeWithParent, child.AutoSuspended)
+	return permanent
+}
+
+// An unsealed mirror can be the last copy of a closed child's transcript.
+// Only an explicitly borrowed capture with no repository payload is safe.
+func verifiedBorrowedMirror(record *core.SessionRecord) (bool, error) {
+	if record.PublishedMirror == nil || record.PublishedMirrorAtMs == nil {
+		return record.PublishedMirror == nil && record.PublishedMirrorAtMs == nil, nil
+	}
+	mirror, err := store.LoadPublishedGeneration(record.ID)
+	if err != nil || mirror == nil || *mirror.Identity() != *record.PublishedMirror {
+		return false, err
+	}
+	var manifest checkpoint.Manifest
+	if err := json.Unmarshal([]byte(mirror.ManifestJSON), &manifest); err != nil {
+		return false, nil
+	}
+	if _, borrowed := manifest.Git.(core.GitCaptureBorrowed); !borrowed ||
+		len(manifest.RepositoriesCovered) != 0 || len(manifest.RetainedCheckouts) != 0 {
+		return false, nil
+	}
+	for _, file := range manifest.Files {
+		if strings.HasPrefix(file.Path, "git/") {
+			return false, nil
+		}
+	}
+	dir := core.CurrentDataLayout().SessionMirrorBuildDir(record.ID, "")
+	return checkpoint.ValidatePublishedFiles(dir, &manifest) == nil, nil
+}
+
+// ArchiveProtectsOwnedSessions checks ownership and recovery both at
+// selection and under the lifecycle and sync guards before deletion.
 func ArchiveProtectsOwnedSessions(state *core.StateState, sessionID string) (bool, error) {
-	owns, known := state.OwnsEnvironment(sessionID)
+	ownerID, known := state.EnvironmentOwnerID(sessionID)
 	if !known {
 		return true, nil
 	}
-	if owns {
-		child, err := store.LoadSubagent(sessionID)
-		if err != nil {
-			return false, err
-		}
-		if child != nil && child.ResumeWithParent {
+	if ownerID != sessionID {
+		record := state.Sessions.GetShared(sessionID)
+		if !closedBorrower(state, record, ownerID) {
 			return true, nil
 		}
+		ok, err := verifiedBorrowedMirror(record)
+		return !ok, err
 	}
-	peers, err := store.BoundEnvironmentMemberIDs(sessionID)
-	if err != nil {
+	child, err := store.LoadSubagent(sessionID)
+	if err != nil || child != nil && child.ResumeWithParent {
+		return true, err
+	}
+	children, err := store.ListSubagents(sessionID)
+	if err != nil || len(children) == 0 {
 		return false, err
 	}
-	// Any child outside this environment is not deleted by the parent's archive
-	// teardown, so its `subagent_sessions.parent_session_id` FK still requires
-	// the parent row to remain intact until that child is removed first.
-	children, err := store.ListSubagents(sessionID)
+	peers, err := store.BoundEnvironmentMemberIDs(sessionID)
 	if err != nil {
 		return false, err
 	}
@@ -123,17 +156,18 @@ func ArchiveProtectsOwnedSessions(state *core.StateState, sessionID string) (boo
 	return false, nil
 }
 
-// eligibleSessionsToArchiveFromState applies the archive job's ownership
-// protections to the age-based candidates.
 func eligibleSessionsToArchiveFromState(state *core.StateState, now time.Time, olderThanDays uint32) ([]string, error) {
 	eligible := []string{}
+	blocked := map[string]bool{}
 	for _, id := range SessionsReadyToArchiveFromState(state, now, olderThanDays) {
 		protected, err := ArchiveProtectsOwnedSessions(state, id)
 		if err != nil {
 			return nil, err
 		}
-		if !protected {
+		if !protected && !blocked[id] {
 			eligible = append(eligible, id)
+		} else if child := state.Subagents.GetShared(id); child != nil {
+			blocked[child.ParentSessionID] = true
 		}
 	}
 	return eligible, nil
@@ -193,7 +227,9 @@ func selectSessionsToArchiveWith(state *core.StateState, candidates []string, ch
 	return ArchiveSelection{Ready: ready, Children: children, Unindexed: unindexed}, nil
 }
 
-// SessionsReadyToArchiveFromState is SessionsReadyToArchive over a state.
+// SessionsReadyToArchiveFromState selects stopped sessions past the cutoff,
+// children before parents. Selection still needs the durable recovery and
+// history checks before scheduling a teardown.
 func SessionsReadyToArchiveFromState(state *core.StateState, now time.Time, olderThanDays uint32) []string {
 	sessions := &state.Sessions
 	subagents := &state.Subagents
@@ -210,53 +246,39 @@ func SessionsReadyToArchiveFromState(state *core.StateState, now time.Time, olde
 		if !ok || updated.After(cutoff) {
 			return false
 		}
-		checkout, err := state.Checkout(sessionID)
-		hasCheckout := err == nil
-		isManagedWorktree := false
-		hasRawPath := false
-		if hasCheckout {
-			if managed, ok := checkout.Effective().(core.CheckoutManagedWorktree); ok {
-				isManagedWorktree = managed.Worktree != nil && managed.Worktree.Kind.Equal(core.ManagedCheckoutKindWorktree)
-			}
-			// Preserve the historical child rule: its copied raw path counted
-			// as a raw checkout, even when the parent owns a managed clone.
-			if _, hasProject := checkout.ProjectDirectory(); hasProject {
-				switch checkout.(type) {
-				case core.CheckoutAttached, core.CheckoutBorrowed:
-					hasRawPath = true
-				default:
-				}
-			}
+		checkout, err := state.CheckoutForRecord(sessionID, record)
+		if err != nil {
+			return false
 		}
-		isLegacyManagedWorktree := isManagedWorktree && !(record.Checkpoint != nil && checkpointMayBeOriginDelta(record.Checkpoint))
-		if isLegacyManagedWorktree || hasRawPath {
+		switch checkout := checkout.(type) {
+		case core.CheckoutBorrowed:
+			return closedBorrower(state, record, checkout.OwnerRecord.ID)
+		case core.CheckoutManagedWorkspace:
+			return record.CanArchivePublishedWork()
+		case core.CheckoutAttached:
 			return true
+		case core.CheckoutManagedWorktree:
+			if checkout.Worktree != nil && checkout.Worktree.Kind == core.ManagedCheckoutKindWorktree &&
+				(record.Checkpoint == nil || !checkpointMayBeOriginDelta(record.Checkpoint)) {
+				return true
+			}
 		}
 		return record.CanArchivePublishedWork()
 	}
+	// Evaluate each session once. Every ineligible descendant also blocks
+	// its ancestors, even when the intermediate child is old enough.
 	selected := []string{}
-	for sessionID := range sessions.Keys() {
-		if !aged(sessionID) {
+	blocked := map[string]bool{}
+	for id := range sessions.Keys() {
+		if aged(id) {
+			selected = append(selected, id)
 			continue
 		}
-		childrenAged := true
-		for child := range subagents.Values() {
-			if child.ParentSessionID != sessionID {
-				continue
-			}
-			// A child whose record is already gone holds nothing open.
-			if !sessions.ContainsKey(child.ChildSessionID) {
-				continue
-			}
-			if !aged(child.ChildSessionID) {
-				childrenAged = false
-				break
-			}
-		}
-		if childrenAged {
-			selected = append(selected, sessionID)
+		for child := subagents.GetShared(id); child != nil && !blocked[child.ParentSessionID]; child = subagents.GetShared(child.ParentSessionID) {
+			blocked[child.ParentSessionID] = true
 		}
 	}
+	selected = slices.DeleteFunc(selected, func(id string) bool { return blocked[id] })
 	slices.Sort(selected)
 	slices.SortStableFunc(selected, func(left, right string) int {
 		return cmp.Compare(ancestorDepth(right, *subagents), ancestorDepth(left, *subagents))
