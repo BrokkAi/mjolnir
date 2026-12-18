@@ -2301,7 +2301,7 @@ func (e *SubagentEndpoint) checkHandback(ctx context.Context, request *core.Suba
 		if id, ok := owner.originatingCommandID(); ok {
 			origin = &id
 		}
-		client := owner.handbackVerdictClient
+		client := owner.verdictClient
 		if client == nil {
 			return preparation{origin: origin}, nil
 		}

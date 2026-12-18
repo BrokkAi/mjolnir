@@ -609,9 +609,9 @@ type DurableRelay struct {
 	// backgroundWorkKnown is whether provider-owned background work is
 	// synchronized. Other policies leave this nil.
 	backgroundWorkKnown *bool
-	// handbackVerdictClient is the classifier the sub-agent handback check
-	// asks. Only the Unix worker sets and reads it.
-	handbackVerdictClient *VerdictClient
+	// The coordinator installs the active client before processing updates.
+	// Both message ratings and sub-agent handbacks require one.
+	verdictClient *VerdictClient
 	// taskSettledAtMs is when a Claude background task last completed or
 	// failed, until the harness turn that answers it opens. Claude Code
 	// always follows such a settle with a task-notification turn; publishing

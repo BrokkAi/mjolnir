@@ -159,8 +159,13 @@ func (r *DurableRelay) prepareRelayEvent(commandID *string, observation core.Rel
 	case core.RelayObservationCommandQueued:
 		value.FinishedKeyPins = pins
 		observation = value
+	case core.RelayObservationSessionUpdate:
+		if r.verdictClient != nil && !r.jevDisabled && r.classifiesTurns() {
+			value.RatingItem = r.snapshot.MessageRatingItem(&value.Update, ordinal)
+			observation = value
+		}
 	default:
-		// No other observation has finished-key pins to set.
+		// No other observation needs journal metadata.
 	}
 	// Clamp before digesting so the recorded digest covers what was actually
 	// written, and so recording an observation cannot fail on size alone.

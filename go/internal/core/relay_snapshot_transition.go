@@ -48,7 +48,7 @@ func RelayObservationStateful(observation RelayObservation) (StatefulObservation
 		RelayObservationElicitationsCleared, RelayObservationClosing, RelayObservationClosed:
 		mutatesState = true
 	case RelayObservationSessionUpdate:
-		mutatesState = SessionUpdateChangesState(&observation.Update)
+		mutatesState = observation.RatingItem != "" || SessionUpdateChangesState(&observation.Update)
 	case RelayObservationNativeAgent:
 		_, update := observation.Event.(NativeAgentEventUpdate)
 		mutatesState = !update
@@ -84,7 +84,6 @@ func (s *RelaySnapshot) ensureMaps() {
 // Callers advance the event frontier separately via AdvanceFrontier.
 func (s *RelaySnapshot) ApplyStatefulObservation(stateful StatefulObservation, ordinal uint64, recordedAtMs int64, digest string) error {
 	s.ensureMaps()
-	s.observeMessageBoundary(stateful.observation, ordinal, recordedAtMs)
 	switch observation := stateful.observation.(type) {
 	case RelayObservationManagedSubagentConfigured:
 		s.ApplyManagedSubagentConfigured(observation.Managed)
@@ -140,6 +139,9 @@ func (s *RelaySnapshot) ApplyStatefulObservation(stateful StatefulObservation, o
 			return err
 		}
 	case RelayObservationCommandInterrupted:
+		if observation.Command == RelayCommandKindPrompt {
+			s.queueMessage()
+		}
 		if err := s.ApplyCommandInterrupted(observation.CommandID, observation.Command, observation.Message,
 			observation.Reason, observation.ContinuationID, ordinal, recordedAtMs); err != nil {
 			return err
@@ -153,15 +155,19 @@ func (s *RelaySnapshot) ApplyStatefulObservation(stateful StatefulObservation, o
 	case RelayObservationHarnessTurnStarted:
 		s.ApplyHarnessTurnStarted(observation.StartedAtMs, ordinal)
 	case RelayObservationHarnessTurnSettled:
+		s.queueMessage()
 		s.ApplyHarnessTurnSettled(observation.PromptInFlight, observation.Autonomous, ordinal, recordedAtMs)
 	case RelayObservationSessionRestarted:
+		s.finishMessage()
 		s.ApplySessionRestarted()
 	case RelayObservationClosing:
+		s.finishMessage()
 		s.ApplyClosing()
 	case RelayObservationClosed:
+		s.finishMessage()
 		s.ApplyClosed()
 	case RelayObservationSessionUpdate:
-		changed, err := s.ApplySessionUpdate(&observation.Update, ordinal)
+		changed, err := s.ApplySessionUpdate(&observation, ordinal, recordedAtMs)
 		if err != nil {
 			return err
 		}
@@ -172,8 +178,16 @@ func (s *RelaySnapshot) ApplyStatefulObservation(stateful StatefulObservation, o
 	case RelayObservationGuardianReviewed:
 		s.ApplyGuardianReviewed(&observation.Review)
 	case RelayObservationElicitationRequested:
+		if _, plan := PlanReviewProposal(&observation.Request); plan {
+			s.finishMessage()
+		} else {
+			s.queueMessage()
+		}
 		s.ApplyElicitationRequested(&observation.Request)
 	case RelayObservationElicitationResolved:
+		if observation.Reply != nil {
+			s.finishMessage()
+		}
 		s.ApplyElicitationResolved(observation.ElicitationID, observation.Action, observation.Reply,
 			observation.Answers, observation.PermissionDecision, ordinal)
 	case RelayObservationElicitationsCleared:

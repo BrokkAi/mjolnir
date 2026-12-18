@@ -100,7 +100,7 @@ func handbackRelayWithClient(t *testing.T, root string, client *VerdictClient, l
 		logged := client.withLog(log)
 		client = &logged
 	}
-	owner.handbackVerdictClient = client
+	owner.verdictClient = client
 	return NewRelayCell(owner)
 }
 

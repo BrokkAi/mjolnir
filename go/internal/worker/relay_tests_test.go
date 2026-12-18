@@ -8712,6 +8712,7 @@ func TestNativeGoalKeepsPromptToolsLiveUntilItsOwnSettlement(t *testing.T) {
 func TestNativeGoalReplySpansAcpCompletionAndReopen(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(openRelay(t, temp, session, "native-acp-completion"))
+	relay.verdictClient = &VerdictClient{}
 	relay.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
 	submitRelay(relay, "native-goal-prompt", prompt("keep working"))
 	rtMust(relay.ClaimPendingCommands(true))

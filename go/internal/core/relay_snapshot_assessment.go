@@ -491,7 +491,7 @@ func (s *RelaySnapshot) applyDeliveredCommandContext(id string, commandStarted b
 	default:
 		if prompt, ok := relayDispatchPrompt(snapshot, id); ok {
 			if !commandStarted {
-				snapshot.endMessageTurn()
+				snapshot.finishMessage()
 			}
 			editAssessmentContext(snapshot, func(context *ContextHistory) { context.User(id, prompt) })
 		}

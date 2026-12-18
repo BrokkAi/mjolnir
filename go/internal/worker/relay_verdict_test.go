@@ -1909,7 +1909,7 @@ func TestMcodeStaleTurnRetryRequiresCurrentTypedEvidenceAndNoQuestion(t *testing
 // The worker keeps the control request and the scored reply independently.
 // A late locator can change which question opens, never which answer is read.
 func TestGlideEarlierUnnamedAnswerSelectsItsMaterializedMessage(t *testing.T) {
-	relay := settledClaudeRelay(t, t.TempDir())
+	relay := ratingRelay(t, t.TempDir())
 	defer relay.Shutdown()
 	relay.setAcpReady(true)
 	journalTestSessionConfigured(t, relay)
@@ -1937,6 +1937,13 @@ func TestGlideEarlierUnnamedAnswerSelectsItsMaterializedMessage(t *testing.T) {
 	t.Fatalf("target %q did not select the answer", target.Value)
 }
 
+func ratingRelay(t *testing.T, dir string) *DurableRelay {
+	t.Helper()
+	r := settledClaudeRelay(t, dir)
+	r.verdictClient = &VerdictClient{}
+	return r
+}
+
 func takeMessage(t *testing.T, r *DurableRelay) PendingRepliedVerdict {
 	t.Helper()
 	p, ok := r.pendingMessageRating()
@@ -1957,7 +1964,7 @@ func messageScores(answer bool, level int) core.Probabilities {
 }
 
 func TestGlideLiveMessagesAndForm(t *testing.T) {
-	r := settledClaudeRelay(t, t.TempDir())
+	r := ratingRelay(t, t.TempDir())
 	defer r.Shutdown()
 	r.setAcpReady(true)
 	journalTestSessionConfigured(t, r)
@@ -2009,7 +2016,7 @@ func TestGlideLiveMessagesAndForm(t *testing.T) {
 
 func TestGlideMessageResumesThroughToolAndRestart(t *testing.T) {
 	dir := t.TempDir()
-	r := settledClaudeRelay(t, dir)
+	r := ratingRelay(t, dir)
 	r.setAcpReady(true)
 	journalTestSessionConfigured(t, r)
 	submitRelay(r, "first-turn", prompt("How many jobs remain?"))
@@ -2049,5 +2056,121 @@ func TestGlideMessageResumesThroughToolAndRestart(t *testing.T) {
 	}
 	if r.snapshot.Assessment.Reason != "classifier_rejected" {
 		t.Fatal("message changed the live result")
+	}
+}
+
+func TestGlideDisabledDoesNotBackfillMessagesOnReplay(t *testing.T) {
+	dir := t.TempDir()
+	r := settledClaudeRelay(t, dir)
+	r.setAcpReady(true)
+	journalTestSessionConfigured(t, r)
+	submitRelay(r, "disabled", prompt("How many jobs remain?"))
+	journalTestClaim(t, r)
+	settledReplyWithID(t, r, settledID("a"), "One job remains.")
+	settledReplyWithID(t, r, settledID("b"), "It is building.")
+	finishPrompt(r, "disabled")
+	if r.snapshot.MessageStream != nil || len(r.snapshot.PendingRatings) != 0 {
+		t.Fatal("queued ratings without a classifier")
+	}
+	r.Shutdown()
+	settledRemoveState(t, dir)
+	r = ratingRelay(t, dir)
+	defer r.Shutdown()
+	if r.snapshot.MessageStream != nil || len(r.snapshot.PendingRatings) != 0 {
+		t.Fatal("replay queued disabled messages")
+	}
+}
+
+func checkRatedText(t *testing.T, r *DurableRelay, want string) core.NotificationStackEntry {
+	t.Helper()
+	p := takeMessage(t, r)
+	_, replies := p.Evidence.Authorization.LatestExchange()
+	if len(replies) == 0 || replies[len(replies)-1].Text != strings.TrimPrefix(want, "[image]") {
+		t.Fatalf("rating evidence %v, want %q", replies, want)
+	}
+	verdictApplyGlide(t, r, p.Generation, messageScores(true, 2))
+	entries := r.snapshot.NotificationStack.Entries
+	entry := entries[len(entries)-1]
+	id := entry.Message.(core.EntryMessageFound).Value
+	for _, item := range reportingProjected(t, retainedEvents(r)).Transcript {
+		if text, ok := core.MaterializedAgentMessageText([]core.TranscriptItem{*item}, id); ok {
+			if text != want {
+				t.Fatalf("opened %q, want %q", text, want)
+			}
+			return entry
+		}
+	}
+	t.Fatalf("missing rated item %q", id)
+	return core.NotificationStackEntry{}
+}
+
+func TestGlideUnnamedMessageBoundaries(t *testing.T) {
+	r := ratingRelay(t, t.TempDir())
+	defer r.Shutdown()
+	r.setAcpReady(true)
+	journalTestSessionConfigured(t, r)
+	submitRelay(r, "ask-message", prompt("What was built?"))
+	journalTestClaim(t, r)
+	journalTestSessionUpdate(t, r, verdictUpdateFromJSON(t, `{"sessionUpdate":"tool_call","toolCallId":"build","title":"Build"}`))
+	journalTestSessionUpdate(t, r, verdictUpdateFromJSON(t, `{"sessionUpdate":"agent_message_chunk","content":{"type":"image","data":"YQ==","mimeType":"image/png"}}`))
+	settledReplyWithID(t, r, nil, "The worker.")
+	journalTestSessionUpdate(t, r, verdictUpdateFromJSON(t, `{"sessionUpdate":"tool_call_update","toolCallId":"build","status":"completed"}`))
+	checkRatedText(t, r, "[image]The worker.")
+	settledReplyWithID(t, r, nil, "The app")
+	journalTestRecord(t, r, core.RelayObservationElicitationRequested{Request: core.ElicitationRequest{ID: "form"}})
+	first := checkRatedText(t, r, "The app")
+	settledReplyWithID(t, r, nil, " too.")
+	settledAnswerElicitation(t, r)
+	second := checkRatedText(t, r, "The app too.")
+	if first.PublishedOrdinal != second.PublishedOrdinal || len(r.snapshot.NotificationStack.Entries) != 2 {
+		t.Fatal("form split a single answer")
+	}
+}
+
+func TestGlideTrailingMessageKeepsIdentity(t *testing.T) {
+	r := ratingRelay(t, t.TempDir())
+	defer r.Shutdown()
+	r.SetHarnessTurnPolicy(HarnessTurnPolicyDisabled)
+	r.setAcpReady(true)
+	journalTestSessionConfigured(t, r)
+	submitRelay(r, "ask-message", prompt("What was built?"))
+	journalTestClaim(t, r)
+	settledReplyWithID(t, r, nil, "The app")
+	finishPrompt(r, "ask-message")
+	first := checkRatedText(t, r, "The app")
+	settledReplyWithID(t, r, nil, " and the worker.")
+	rtNoErr(r.flushPendingTextChunk())
+	second := checkRatedText(t, r, "The app and the worker.")
+	if first.PublishedOrdinal != second.PublishedOrdinal || len(r.snapshot.NotificationStack.Entries) != 1 {
+		t.Fatal("trailing chunk split a single answer")
+	}
+}
+
+func TestGlidePublishedMessageResumesAfterReadAndNewTurn(t *testing.T) {
+	dir := t.TempDir()
+	r := ratingRelay(t, dir)
+	r.setAcpReady(true)
+	journalTestSessionConfigured(t, r)
+	submitRelay(r, "first-message", prompt("What was built?"))
+	journalTestClaim(t, r)
+	settledReplyWithID(t, r, settledID("build"), "The app.")
+	finishPrompt(r, "first-message")
+	first := checkRatedText(t, r, "The app.")
+	submitRelay(r, "read-message", core.RelayCommandNotificationsRead{Through: first.ReadOrdinal()})
+	if len(r.snapshot.NotificationStack.Entries) != 0 {
+		t.Fatal("read did not clear the stack")
+	}
+	r.Shutdown()
+	r = settledReopen(t, dir)
+	defer r.Shutdown()
+	r.verdictClient = &VerdictClient{}
+	submitRelay(r, "second-message", prompt("Anything else?"))
+	journalTestClaim(t, r)
+	settledReplyWithID(t, r, settledID("build"), " The worker too.")
+	finishPrompt(r, "second-message")
+	verdictApplyGlide(t, r, takeMessage(t, r).Generation, messageScores(true, 2))
+	entries := r.snapshot.NotificationStack.Entries
+	if len(entries) != 1 || entries[0].CompletedOrdinal != first.CompletedOrdinal || entries[0].PublishedOrdinal != first.PublishedOrdinal || entries[0].MessageRevision <= first.MessageRevision {
+		t.Fatalf("resumed answer lost its dismissal identity: %+v", entries)
 	}
 }

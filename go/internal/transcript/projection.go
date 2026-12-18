@@ -100,7 +100,9 @@ func HistoricalReferencesOf(events []core.RelayEvent) (HistoricalReferences, err
 				ids[ToolItemID(string(update.ToolCallUpdate.ToolCallID))] = struct{}{}
 				content = update.ToolCallUpdate.Content
 			case update.AgentMessageChunk != nil:
-				if id := update.AgentMessageChunk.MessageID; id != nil {
+				if observation.RatingItem != "" {
+					ids[observation.RatingItem] = struct{}{}
+				} else if id := update.AgentMessageChunk.MessageID; id != nil {
 					ids["agent:"+string(*id)] = struct{}{}
 				}
 			case update.AgentThoughtChunk != nil:

@@ -508,9 +508,8 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 		}
 		verdict = &logged
 	}
-	handbackClient := verdict
 	classifies := RelayWriteValue(relay, func(guard *DurableRelay) bool {
-		guard.handbackVerdictClient = handbackClient
+		guard.verdictClient = verdict
 		return guard.classifiesTurns()
 	})
 	// Owned by this coordinator: cancelling it stops HTTP requests on every

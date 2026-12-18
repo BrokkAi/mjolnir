@@ -3593,7 +3593,10 @@ func (v RelayObservationSessionModesConfigured) MarshalJSON() ([]byte, error) {
 }
 
 type RelayObservationSessionUpdate struct {
-	Update acpschema.SessionUpdate `json:"update"`
+	// RatingItem records the transcript item this update extends or closes.
+	// Empty for workers without a classifier and for unrelated events.
+	RatingItem string                  `json:"rating_item,omitempty"`
+	Update     acpschema.SessionUpdate `json:"update"`
 }
 
 func (RelayObservationSessionUpdate) isRelayObservation() {}

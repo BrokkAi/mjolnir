@@ -4,92 +4,93 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	acpschema "github.com/BrokkAi/acp-go/schema"
 )
 
-// MessageStream tracks transcript items for one run. A provider may resume
+// MessageStream follows the transcript across turns. A provider may resume
 // the same item after a tool call or interleave chunks of different items.
 // Its first event identifies the card, its last event identifies the job.
 type MessageStream struct {
-	Open  string                     `json:"open"`
-	Items map[string]MessagePosition `json:"items"`
+	Open     string          `json:"open"`
+	Position MessagePosition `json:"position"`
+	Last     uint64          `json:"last"`
+	AtMs     int64           `json:"at_ms"`
+
+	// Only named, published items can return after closing and have a
+	// dismissal to preserve. Reading an alert removes it from the stack.
+	Published map[string]MessagePosition `json:"published,omitempty"`
 }
 
-// MessagePosition persists the item identity and its last published result.
 type MessagePosition struct {
+	Named     bool   `json:"named,omitempty"`
 	First     uint64 `json:"first"`
-	Last      uint64 `json:"last"`
-	AtMs      int64  `json:"at_ms"`
 	Published uint64 `json:"published,omitempty"`
 	Answer    bool   `json:"answer,omitempty"`
 }
 
-// Capture before the event changes the question history. In particular,
-// submitting a form cannot remove a delivery from the rating queue.
-func (s *RelaySnapshot) observeMessageBoundary(event RelayObservation, ordinal uint64, at int64) {
-	if s.ManagedSubagent || s.AssessmentContext == nil {
-		return
+// MessageRatingItem selects the item once, when the worker journals the
+// update. Replay and projection use the recorded ID, including when an
+// unnamed message starts with an image or continues after a form opens.
+func (s *RelaySnapshot) MessageRatingItem(u *acpschema.SessionUpdate, ordinal uint64) string {
+	if s.AssessmentContext == nil {
+		return ""
 	}
-	switch e := event.(type) {
-	case RelayObservationSessionUpdate:
-		u := &e.Update
-		if u.ToolCall != nil || u.AgentThoughtChunk != nil || u.Plan != nil {
-			s.finishMessage()
-			return
-		}
-		chunk := u.AgentMessageChunk
-		if chunk == nil || chunk.Content.Text == nil {
-			return
-		}
-		if s.MessageStream == nil {
-			s.MessageStream = &MessageStream{Items: make(map[string]MessagePosition)}
-		}
-		stream := s.MessageStream
-		id := stream.Open
+	open := ""
+	if s.MessageStream != nil {
+		open = s.MessageStream.Open
+	}
+	if chunk := u.AgentMessageChunk; chunk != nil {
 		if chunk.MessageID != nil {
-			id = "agent:" + string(*chunk.MessageID)
-		} else if id == "" {
-			id = fmt.Sprintf("agent:%d", ordinal)
-			// An unnamed chunk after a tool starts a new transcript item.
-			s.closeAssistantContext()
+			return "agent:" + string(*chunk.MessageID)
 		}
-		if id != stream.Open {
-			s.finishMessage()
-			stream.Open = id
+		if open == "" {
+			return fmt.Sprintf("agent:%d", ordinal)
 		}
-		pos := stream.Items[id]
-		if pos.First == 0 {
-			pos.First = ordinal
-		}
-		pos.Last, pos.AtMs = ordinal, at
-		stream.Items[id] = pos
-	case RelayObservationElicitationRequested, RelayObservationElicitationResolved, RelayObservationHarnessTurnSettled,
-		RelayObservationSessionRestarted, RelayObservationClosing, RelayObservationClosed:
-		s.finishMessage()
-	case RelayObservationCommandCompleted:
-		switch e.Outcome.(type) {
-		case RelayCommandOutcomePrompt, RelayCommandOutcomeSteered:
-			s.finishMessage()
-		}
-	case RelayObservationCommandInterrupted:
-		if e.Command == RelayCommandKindPrompt {
-			s.finishMessage()
-		}
+		return open
 	}
+	if u.ToolCall != nil || u.ToolCallUpdate != nil || u.AgentThoughtChunk != nil || u.Plan != nil {
+		return open
+	}
+	return ""
 }
 
-func (s *RelaySnapshot) endMessageTurn() {
-	s.finishMessage()
-	s.MessageStream = nil
+func (s *RelaySnapshot) observeMessage(event *RelayObservationSessionUpdate, ordinal uint64, at int64) {
+	chunk := event.Update.AgentMessageChunk
+	if chunk == nil {
+		s.finishMessage()
+		return
+	}
+	if s.MessageStream == nil {
+		s.MessageStream = &MessageStream{}
+	}
+	stream, id := s.MessageStream, event.RatingItem
+	if id != stream.Open {
+		s.finishMessage()
+		stream.Open = id
+		stream.Position = MessagePosition{First: ordinal, Named: chunk.MessageID != nil}
+	}
+	if chunk.Content.Text != nil {
+		stream.Last, stream.AtMs = ordinal, at
+	}
 }
 
 func (s *RelaySnapshot) finishMessage() {
+	if s.MessageStream != nil {
+		s.queueMessage()
+		s.MessageStream.Open = ""
+	}
+}
+
+// A form can make an answer worth showing before the provider finishes
+// streaming it. Only new text can queue a new revision of the same item.
+func (s *RelaySnapshot) queueMessage() {
 	stream := s.MessageStream
-	if stream == nil || stream.Open == "" {
+	if stream == nil || stream.Last == 0 {
 		return
 	}
-	id := stream.Open
-	stream.Open = ""
-	pos := stream.Items[id]
+	id, revision := stream.Open, stream.Last
+	stream.Last = 0
 	history := *s.AssessmentContext
 	history.SetAsideThrough = nil
 	history = history.ReaderView()
@@ -114,12 +115,20 @@ func (s *RelaySnapshot) finishMessage() {
 	}
 	history.Messages = append(messages, EvidenceMessage{ID: id, Role: "assistant", Text: text})
 	history.OpenAssistantID = nil
-	a := TurnAssessmentPending(id, pos.First, pos.AtMs, CompletionEvidence{})
-	a.Revision = pos.Last
+	// Resolve identity at queue time. An earlier version might have
+	// finished classifying while this one was still streaming.
+	pos := stream.Position
+	if published, ok := stream.Published[id]; ok {
+		pos = published
+	}
+	if i := slices.IndexFunc(s.PendingRatings, func(a TurnAssessment) bool { return a.TurnID == id }); i >= 0 {
+		pos = *s.PendingRatings[i].Message
+		s.PendingRatings = slices.Delete(s.PendingRatings, i, i+1)
+	}
+	a := TurnAssessmentPending(id, pos.First, stream.AtMs, CompletionEvidence{})
+	a.Revision = revision
 	a.Message = &pos
 	a.Evidence = &TurnEvidence{Phase: TurnPhaseMessage, Authorization: &history}
-	// Supersede outstanding work only for this same transcript item.
-	s.PendingRatings = slices.DeleteFunc(s.PendingRatings, func(prev TurnAssessment) bool { return prev.CompletedOrdinal == pos.First })
 	s.PendingRatings = append(s.PendingRatings, a)
 }
 
@@ -134,12 +143,9 @@ func (s *RelaySnapshot) applyMessageRating(a *TurnAssessment, ordinal uint64) {
 	if a.Glide == nil {
 		return
 	}
-	rating := a.Glide.Relevance()
-	if rating == nil {
-		return
-	}
 	pos := *a.Message
-	if !rating.Answer && rating.Importance < 3 && pos.Published == 0 {
+	rating := a.Glide.Relevance()
+	if rating == nil || !rating.Answer && rating.Importance < 3 && pos.Published == 0 {
 		return
 	}
 	// Becoming an answer makes an earlier ordinary update eligible for
@@ -149,11 +155,14 @@ func (s *RelaySnapshot) applyMessageRating(a *TurnAssessment, ordinal uint64) {
 	}
 	pos.Answer = pos.Answer || rating.Answer
 	rating.Answer = pos.Answer
-	if stream := s.MessageStream; stream != nil {
-		if latest, ok := stream.Items[a.TurnID]; ok && latest.First == pos.First {
-			latest.Published, latest.Answer = pos.Published, pos.Answer
-			stream.Items[a.TurnID] = latest
+	if s.MessageStream.Open == a.TurnID {
+		s.MessageStream.Position = pos
+	}
+	if pos.Named {
+		if s.MessageStream.Published == nil {
+			s.MessageStream.Published = make(map[string]MessagePosition)
 		}
+		s.MessageStream.Published[a.TurnID] = pos
 	}
 	recordNotification(s, NotificationStackEntry{
 		CompletedOrdinal: a.CompletedOrdinal, CompletedAtMs: a.CompletedAtMs, PublishedOrdinal: pos.Published,

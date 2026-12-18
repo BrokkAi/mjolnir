@@ -455,8 +455,17 @@ func pushStreamChunk(
 		prefix = "agent:"
 	}
 	var existing *core.TranscriptItem
-	if chunk.MessageID != nil {
-		existing = index.get(prefix + string(*chunk.MessageID))
+	stableID := ""
+	if agent {
+		if observation, ok := event.Observation.(core.RelayObservationSessionUpdate); ok {
+			stableID = observation.RatingItem
+		}
+	}
+	if stableID == "" && chunk.MessageID != nil {
+		stableID = prefix + string(*chunk.MessageID)
+	}
+	if stableID != "" {
+		existing = index.get(stableID)
 	} else {
 		existing = index.latestOpenStream(agent)
 	}
@@ -503,7 +512,7 @@ func pushStreamChunk(
 	// the transcript's last item rather than opening a new item per chunk,
 	// as long as that last item is the same kind. The item stays closed; see
 	// the running doc comment above.
-	if chunk.MessageID == nil && !running && len(current.Transcript) > 0 {
+	if stableID == "" && !running && len(current.Transcript) > 0 {
 		last := current.Transcript[len(current.Transcript)-1]
 		_, lastAgent := last.Body.(core.TranscriptBodyAgent)
 		_, lastThought := last.Body.(core.TranscriptBodyThought)
@@ -526,9 +535,8 @@ func pushStreamChunk(
 			return nil
 		}
 	}
-	stableID := fmt.Sprintf("%s%d", prefix, event.Ordinal)
-	if chunk.MessageID != nil {
-		stableID = prefix + string(*chunk.MessageID)
+	if stableID == "" {
+		stableID = fmt.Sprintf("%s%d", prefix, event.Ordinal)
 	}
 	item := core.TranscriptItem{
 		StableID:        stableID,

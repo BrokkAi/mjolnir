@@ -800,7 +800,7 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 		}
 		var handback *VerdictClient
 		relay.Write(func(guard *DurableRelay) {
-			handback = guard.handbackVerdictClient
+			handback = guard.verdictClient
 		})
 		if handback == nil {
 			t.Error("the handback check has no classifier")

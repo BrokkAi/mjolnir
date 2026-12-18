@@ -17,8 +17,7 @@ func SessionUpdateChangesState(update *acpschema.SessionUpdate) bool {
 	switch update.Kind {
 	case acpschema.SessionUpdateKindAvailableCommandsUpdate, acpschema.SessionUpdateKindConfigOptionUpdate,
 		acpschema.SessionUpdateKindCurrentModeUpdate, acpschema.SessionUpdateKindSessionInfoUpdate,
-		acpschema.SessionUpdateKindAgentMessageChunk, acpschema.SessionUpdateKindToolCall,
-		acpschema.SessionUpdateKindPlan, acpschema.SessionUpdateKindAgentThoughtChunk:
+		acpschema.SessionUpdateKindAgentMessageChunk:
 		return true
 	default:
 		return false
@@ -222,7 +221,11 @@ func (s *RelaySnapshot) ApplyConfigurationUpdated(key, value string) {
 
 // ApplySessionUpdate folds one session update and reports whether it changed
 // state.
-func (s *RelaySnapshot) ApplySessionUpdate(update *acpschema.SessionUpdate, ordinal uint64) (bool, error) {
+func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate, ordinal uint64, at int64) (bool, error) {
+	update := &event.Update
+	if event.RatingItem != "" {
+		s.observeMessage(event, ordinal, at)
+	}
 	snapshot := s
 	switch update.Kind {
 	case acpschema.SessionUpdateKindSessionInfoUpdate:
@@ -248,7 +251,15 @@ func (s *RelaySnapshot) ApplySessionUpdate(update *acpschema.SessionUpdate, ordi
 		chunk := update.AgentMessageChunk
 		if chunk.Content.Kind == acpschema.ContentBlockKindText && chunk.Content.Text != nil {
 			var messageID *string
-			if chunk.MessageID != nil {
+			if event.RatingItem != "" {
+				// Keep the raw provider ID for question lookup. For an
+				// unnamed continuation use the original item's identity.
+				id := event.RatingItem
+				if s.MessageStream.Position.Named {
+					id = strings.TrimPrefix(id, "agent:")
+				}
+				messageID = &id
+			} else if chunk.MessageID != nil {
 				id := string(*chunk.MessageID)
 				messageID = &id
 			}
@@ -259,7 +270,11 @@ func (s *RelaySnapshot) ApplySessionUpdate(update *acpschema.SessionUpdate, ordi
 		}
 	}
 
-	return SessionUpdateChangesState(update), nil
+	if event.RatingItem != "" && s.Execution == RelayExecutionStateIdle {
+		// Trailing chunks have no later turn-completion event.
+		s.queueMessage()
+	}
+	return event.RatingItem != "" || SessionUpdateChangesState(update), nil
 }
 
 func (s *RelaySnapshot) ApplyElicitationRequested(request *ElicitationRequest) {
