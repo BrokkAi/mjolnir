@@ -595,6 +595,11 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 				}
 			}
 		}
+		for ref := range core.PriorityReferences(snapshot.PriorityDecisions, snapshot.PriorityActivity) {
+			if !ref.Historical && ref.SessionID == sessionID && ref.Form != nil && ref.Form.Holder == *expected.Holder && ref.Form.RequestID == *expected.RequestID && ref.Form.RaisedAtMs == *expected.RaisedAtMs {
+				return JSONResponse(http.StatusOK, map[string]string{"session_id": ref.Form.Holder, "text": ref.Form.Message}), nil
+			}
+		}
 		return nil, apiErrorNotFoundf("notification form not found")
 	}
 	var entry *core.NotificationStackEntry
@@ -623,6 +628,21 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 			for i := range card.Entries {
 				if matches(&card.Entries[i]) {
 					entry = &card.Entries[i]
+					break
+				}
+			}
+		}
+		if entry == nil {
+			for ref := range core.PriorityReferences(snapshot.PriorityDecisions, snapshot.PriorityActivity) {
+				if ref.SessionID != sessionID || ref.Message == nil {
+					continue
+				}
+				if selector == byMessage && ref.Message.MessageID != "" && ref.Message.MessageID == *expected.MessageID {
+					entry = &core.NotificationStackEntry{Message: core.EntryMessageFound{Value: ref.Message.MessageID}}
+					break
+				}
+				if selector == byCompletion && ref.Message.ThroughOrdinal > 0 && ref.Message.ThroughOrdinal == *expected.Through {
+					entry = &core.NotificationStackEntry{Message: core.EntryMessageNone{}, CompletedOrdinal: ref.Message.ThroughOrdinal}
 					break
 				}
 			}

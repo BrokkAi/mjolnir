@@ -179,3 +179,21 @@ func DismissWorkComplete(sessionID, episodeID string, nowMs int64) (bool, error)
 		return n > 0, nil
 	})
 }
+
+// DismissWorkCompleteByReply clears only the open episode pinned to replyID.
+func DismissWorkCompleteByReply(sessionID, replyID string, nowMs int64) (bool, error) {
+	return submitDatabaseWrite("dismiss work-complete by reply", func(conn *Connection) (bool, error) {
+		result, err := conn.Exec(`UPDATE session_work_complete SET state='dismissed',updated_at_ms=? WHERE session_id=? AND reply_id=? AND reply_id<>'' AND state='open'`, nowMs, sessionID, replyID)
+		if err != nil {
+			return false, err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		if n > 0 {
+			decisionCardsWriteRevision.Add(1)
+		}
+		return n > 0, nil
+	})
+}

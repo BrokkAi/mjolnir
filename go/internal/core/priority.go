@@ -1,0 +1,553 @@
+package core
+
+import (
+	"fmt"
+	"iter"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+type PriorityItemKind string
+
+const (
+	PriorityKindDecision    PriorityItemKind = "decision"
+	PriorityKindElicitation PriorityItemKind = "elicitation"
+	PriorityKindNative      PriorityItemKind = "native"
+	PriorityKindFollowUp    PriorityItemKind = "follow_up"
+	PriorityKindUpdate      PriorityItemKind = "update"
+	PriorityKindForm        PriorityItemKind = "form"
+	PriorityKindResponse    PriorityItemKind = "response"
+	PriorityKindFailure     PriorityItemKind = "failure"
+	PriorityKindLaunch      PriorityItemKind = "launch"
+)
+
+type PriorityReason string
+
+const (
+	PriorityReasonAnswer        PriorityReason = "answer"
+	PriorityReasonWorkComplete  PriorityReason = "work_complete"
+	PriorityReasonReviewCheckin PriorityReason = "review_checkin"
+)
+
+type PriorityActions struct {
+	QuickReply      bool `json:"quick_reply,omitempty"`
+	Suspend         bool `json:"suspend,omitempty"`
+	Dismiss         bool `json:"dismiss,omitempty"`
+	IgnoreFollowUps bool `json:"ignore_follow_ups,omitempty"`
+	AckWorkOnOpen   bool `json:"ack_work_on_open,omitempty"`
+	Skip            bool `json:"skip,omitempty"`
+	OpenSession     bool `json:"open_session,omitempty"`
+	OpenInDecisions bool `json:"open_in_decisions,omitempty"`
+}
+type PriorityMessageRef struct {
+	MessageID      string `json:"message_id,omitempty"`
+	ThroughOrdinal uint64 `json:"through_ordinal,omitempty"`
+	Revision       uint64 `json:"revision,omitempty"`
+}
+type PriorityFormRef struct {
+	Holder     string `json:"holder"`
+	RequestID  string `json:"request_id"`
+	RaisedAtMs int64  `json:"raised_at_ms"`
+	Native     bool   `json:"native,omitempty"`
+	Message    string `json:"message"`
+}
+type PriorityLaunchRef struct {
+	LaunchID    string `json:"launch_id"`
+	WorkspaceID string `json:"workspace_id,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+type PriorityItem struct {
+	ID              string                   `json:"id"`
+	Seq             uint64                   `json:"seq,omitempty"`
+	UnreadSeq       uint64                   `json:"unread_seq,omitempty"`
+	SessionID       string                   `json:"session_id"`
+	TargetSessionID string                   `json:"target_session_id,omitempty"`
+	Kind            PriorityItemKind         `json:"kind"`
+	Reasons         []PriorityReason         `json:"reasons,omitempty"`
+	GroupTier       int                      `json:"group_tier,omitempty"`
+	CreatedAtMs     int64                    `json:"created_at_ms"`
+	Historical      bool                     `json:"historical,omitempty"`
+	Importance      int                      `json:"importance,omitempty"`
+	Headline        string                   `json:"headline,omitempty"`
+	DecisionID      string                   `json:"decision_id,omitempty"`
+	EpisodeID       string                   `json:"episode_id,omitempty"`
+	ReviewCheckin   bool                     `json:"review_checkin,omitempty"`
+	Response        *ActivityResponseContent `json:"response,omitempty"`
+	Message         *PriorityMessageRef      `json:"message,omitempty"`
+	Form            *PriorityFormRef         `json:"form,omitempty"`
+	Launch          *PriorityLaunchRef       `json:"launch,omitempty"`
+	Actions         PriorityActions          `json:"actions"`
+}
+type PriorityDecisions struct {
+	Incarnation       string         `json:"incarnation"`
+	Revision          uint64         `json:"revision"`
+	Items             []PriorityItem `json:"items"`
+	Count             int            `json:"count"`
+	WaitingSessionIDs []string       `json:"waiting_session_ids"`
+}
+type PriorityActivity struct {
+	Incarnation    string         `json:"incarnation"`
+	Revision       uint64         `json:"revision"`
+	ReadThroughSeq uint64         `json:"read_through_seq"`
+	HighWaterSeq   uint64         `json:"high_water_seq"`
+	UnreadCount    int            `json:"unread_count"`
+	Items          []PriorityItem `json:"items"`
+}
+type PriorityActionKind string
+
+const (
+	PriorityActionDismiss         PriorityActionKind = "dismiss"
+	PriorityActionAcknowledgeWork PriorityActionKind = "acknowledge_work"
+)
+
+type PriorityActionResult struct{}
+
+type PriorityActionRequest struct {
+	SessionID string             `json:"session_id"`
+	ItemID    string             `json:"item_id"`
+	Action    PriorityActionKind `json:"action"`
+	EpisodeID string             `json:"episode_id,omitempty"`
+}
+
+func PriorityReplyItemID(sessionID, replyID string) string {
+	return "reply:" + sessionID + ":" + replyID
+}
+func PriorityTurnItemID(sessionID, episodeID string) string {
+	return "turn:" + sessionID + ":" + episodeID
+}
+func PriorityAnswerOrdinalItemID(sessionID string, ordinal uint64) string {
+	return fmt.Sprintf("answer:%s:%d", sessionID, ordinal)
+}
+func PriorityDecisionItemID(id string) string { return "decision:" + id }
+func PriorityResponseItemID(id string) string { return "response:" + id }
+func PriorityFormItemID(kind PriorityItemKind, holder string, native bool, requestID string, seq uint64) string {
+	if role, inner, ok := ParseReviewerQuestionID(requestID); !native && ok && role == holder {
+		requestID = inner
+	}
+	id := fmt.Sprintf("%s:%q:%t:%q", kind, holder, native, requestID)
+	if seq > 0 {
+		id += fmt.Sprintf(":%d", seq)
+	}
+	return id
+}
+
+// ParsePriorityFollowUpSubject parses a subject within its known session, preserving colons in IDs.
+func ParsePriorityFollowUpSubject(sessionID, itemID string) (kind string, id string, ordinal uint64, ok bool) {
+	if sessionID == "" {
+		return "", "", 0, false
+	}
+	for _, prefix := range []string{"reply", "turn", "answer"} {
+		rest, found := strings.CutPrefix(itemID, prefix+":"+sessionID+":")
+		if !found {
+			continue
+		}
+		if rest == "" {
+			return "", "", 0, false
+		}
+		if prefix == "answer" {
+			n, err := strconv.ParseUint(rest, 10, 64)
+			if err != nil || n == 0 || strconv.FormatUint(n, 10) != rest {
+				return "", "", 0, false
+			}
+			return prefix, "", n, true
+		}
+		return prefix, rest, 0, true
+	}
+	return "", "", 0, false
+}
+func PriorityReferences(decisions *PriorityDecisions, activity *PriorityActivity) iter.Seq[PriorityItem] {
+	return func(yield func(PriorityItem) bool) {
+		if decisions != nil {
+			for _, item := range decisions.Items {
+				if !yield(item) {
+					return
+				}
+			}
+		}
+		if activity != nil {
+			for _, item := range activity.Items {
+				if !yield(item) {
+					return
+				}
+			}
+		}
+	}
+}
+func TerminalPriorityActivity(a *PriorityActivity) *PriorityActivity {
+	if a == nil {
+		return nil
+	}
+	found := false
+	for _, item := range a.Items {
+		if item.Kind == PriorityKindLaunch {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return a
+	}
+	result := *a
+	result.Items = make([]PriorityItem, 0, len(a.Items))
+	for _, item := range a.Items {
+		if item.Kind != PriorityKindLaunch {
+			result.Items = append(result.Items, item)
+		}
+	}
+	return &result
+}
+
+// PriorityProjectionSession gathers the session-owned facts used by both views.
+type PriorityProjectionSession struct {
+	Record           SessionRecord
+	DecisionVisible  bool
+	IsSubagent       bool
+	Attention        SessionAttention
+	WorkComplete     *WorkCompleteNotice
+	LiveWorkComplete *WorkCompleteNotice
+	ContentRevisions map[string]uint64
+}
+
+type PriorityProjectionInput struct {
+	Incarnation string
+	Sessions    map[string]PriorityProjectionSession
+	Cards       []DecisionCard
+	Forms       []ActivityFeedEntry
+	Feed        *ActivityFeed
+}
+
+// ProjectPriority derives the two immutable user-facing queues from durable facts.
+func ProjectPriority(in PriorityProjectionInput) (PriorityDecisions, PriorityActivity) {
+	d := PriorityDecisions{Incarnation: in.Incarnation, Items: []PriorityItem{}, WaitingSessionIDs: []string{}}
+	a := PriorityActivity{Incarnation: in.Incarnation, Items: []PriorityItem{}}
+	if in.Feed != nil {
+		a.ReadThroughSeq = in.Feed.ReadThroughSeq
+		a.HighWaterSeq = in.Feed.HighWaterSeq
+	}
+	groups := map[string][]PriorityItem{}
+	positions := map[string]int{}
+	open := map[string]bool{}
+	add := func(item PriorityItem) {
+		positions[item.ID] = len(groups[item.SessionID])
+		groups[item.SessionID] = append(groups[item.SessionID], item)
+	}
+	for _, c := range in.Cards {
+		s, ok := in.Sessions[c.SessionID]
+		if !ok || s.Record.Archived || !s.DecisionVisible || c.HiddenInPriority || (s.Record.NotificationsIgnored && !c.IsReviewCheckin()) {
+			continue
+		}
+		item := PriorityItem{ID: PriorityDecisionItemID(c.DecisionID), SessionID: c.SessionID, Kind: PriorityKindDecision, DecisionID: c.DecisionID, Headline: c.Headline, ReviewCheckin: c.IsReviewCheckin(), CreatedAtMs: c.CreatedAtMs, Actions: PriorityActions{Dismiss: !c.IsReviewCheckin(), Skip: true, OpenSession: true}}
+		if item.ReviewCheckin {
+			item.Reasons = []PriorityReason{PriorityReasonReviewCheckin}
+		}
+		add(item)
+		open[c.DecisionID] = true
+	}
+	for _, f := range in.Forms {
+		s, ok := in.Sessions[f.SessionID]
+		if !ok || s.Record.Archived || !s.DecisionVisible || s.Record.NotificationsIgnored {
+			continue
+		}
+		kind := PriorityKindElicitation
+		if f.Native {
+			kind = PriorityKindNative
+		}
+		id := PriorityFormItemID(kind, f.Holder, f.Native, f.RequestID, 0)
+		if _, dup := positions[id]; dup {
+			continue
+		}
+		message := ""
+		if f.FormMessage != nil {
+			message = *f.FormMessage
+		}
+		add(PriorityItem{ID: id, SessionID: f.SessionID, TargetSessionID: f.Holder, Kind: kind, CreatedAtMs: f.CreatedAtMs, Form: &PriorityFormRef{Holder: f.Holder, RequestID: f.RequestID, RaisedAtMs: f.CreatedAtMs, Native: f.Native, Message: message}, Actions: PriorityActions{QuickReply: f.Native, Skip: true, OpenSession: true}})
+	}
+	if in.Feed != nil {
+		for _, e := range in.Feed.Answers {
+			s, ok := in.Sessions[e.SessionID]
+			if !ok || s.Record.Archived || !s.DecisionVisible || s.Record.NotificationsIgnored || s.Record.WorkCompleteIgnored || e.AnswerDismissed || e.Completion == nil || s.Record.CompletionDiscarded(e.Completion) {
+				continue
+			}
+			c := e.Completion
+			ref := &PriorityMessageRef{ThroughOrdinal: c.CompletedOrdinal, Revision: c.MessageRevision}
+			id := PriorityAnswerOrdinalItemID(e.SessionID, c.CompletedOrdinal)
+			if m, ok := c.Message.(EntryMessageFound); ok && m.Value != "" {
+				id = PriorityReplyItemID(e.SessionID, m.Value)
+				ref.MessageID = m.Value
+				ref.ThroughOrdinal = 0
+				ref.Revision = priorityContentRevision(s, m.Value, ref.Revision)
+			}
+			importance := 0
+			if c.Relevance != nil {
+				importance = c.Relevance.Importance
+			}
+			item := PriorityItem{ID: id, SessionID: e.SessionID, Kind: PriorityKindFollowUp, GroupTier: 1, CreatedAtMs: e.CreatedAtMs, Reasons: []PriorityReason{PriorityReasonAnswer}, Importance: importance, Message: ref, Actions: PriorityActions{QuickReply: true, Dismiss: true, IgnoreFollowUps: true, Skip: true, OpenSession: true}}
+			if i, found := positions[id]; found {
+				old := &groups[e.SessionID][i]
+				old.CreatedAtMs = minPositiveTimestamp(old.CreatedAtMs, item.CreatedAtMs)
+				old.Importance = max(old.Importance, item.Importance)
+				old.Message.Revision = max(old.Message.Revision, item.Message.Revision)
+			} else {
+				add(item)
+			}
+		}
+	}
+	for sid, s := range in.Sessions {
+		w := s.WorkComplete
+		if w == nil || s.Record.Archived || !s.DecisionVisible || s.Record.NotificationsIgnored || s.Record.WorkCompleteIgnored || s.IsSubagent || s.Record.State != SessionStateRunning || s.Attention == SessionAttentionNeedsInput || s.Attention == SessionAttentionFailed || s.Attention == SessionAttentionUnreachable {
+			continue
+		}
+		suppressed := false
+		for _, item := range groups[sid] {
+			if item.GroupTier == 0 {
+				suppressed = true
+				break
+			}
+		}
+		if suppressed {
+			continue
+		}
+		id := PriorityTurnItemID(sid, w.EpisodeID)
+		var ref *PriorityMessageRef
+		if w.ReplyID != "" {
+			id = PriorityReplyItemID(sid, w.ReplyID)
+			ref = &PriorityMessageRef{MessageID: w.ReplyID, Revision: s.ContentRevisions[w.ReplyID]}
+		} else if w.CompletedOrdinal > 0 {
+			ref = &PriorityMessageRef{ThroughOrdinal: w.CompletedOrdinal}
+		}
+		actions := PriorityActions{QuickReply: true, Suspend: true, Dismiss: true, IgnoreFollowUps: true, AckWorkOnOpen: true, Skip: true, OpenSession: true}
+		if i, found := positions[id]; found {
+			item := &groups[sid][i]
+			item.Reasons = addPriorityReason(item.Reasons, PriorityReasonWorkComplete)
+			item.EpisodeID = w.EpisodeID
+			item.CreatedAtMs = minPositiveTimestamp(item.CreatedAtMs, w.IdleSinceMs)
+			item.Actions = actions
+			if ref != nil && item.Message != nil {
+				item.Message.Revision = max(item.Message.Revision, ref.Revision)
+			}
+		} else {
+			add(PriorityItem{ID: id, SessionID: sid, Kind: PriorityKindFollowUp, GroupTier: 1, CreatedAtMs: w.IdleSinceMs, Reasons: []PriorityReason{PriorityReasonWorkComplete}, EpisodeID: w.EpisodeID, Message: ref, Actions: actions})
+		}
+	}
+	ids := make([]string, 0, len(groups))
+	for id, items := range groups {
+		ids = append(ids, id)
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].GroupTier != items[j].GroupTier {
+				return items[i].GroupTier < items[j].GroupTier
+			}
+			if items[i].CreatedAtMs != items[j].CreatedAtMs {
+				return items[i].CreatedAtMs > items[j].CreatedAtMs
+			}
+			return items[i].ID < items[j].ID
+		})
+	}
+	newest := func(id string) int64 {
+		n := groups[id][0].CreatedAtMs
+		for _, i := range groups[id] {
+			n = max(n, i.CreatedAtMs)
+		}
+		return n
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		x, y := ids[i], ids[j]
+		if groups[x][0].GroupTier != groups[y][0].GroupTier {
+			return groups[x][0].GroupTier < groups[y][0].GroupTier
+		}
+		if newest(x) != newest(y) {
+			return newest(x) > newest(y)
+		}
+		return x < y
+	})
+	for _, id := range ids {
+		d.Items = append(d.Items, groups[id]...)
+		d.WaitingSessionIDs = append(d.WaitingSessionIDs, id)
+	}
+	d.Count = len(d.Items)
+	projectPriorityActivity(&a, in, open)
+	return d, a
+}
+
+func projectPriorityActivity(a *PriorityActivity, in PriorityProjectionInput, open map[string]bool) {
+	if in.Feed == nil {
+		return
+	}
+	entries := append([]ActivityFeedEntry(nil), in.Feed.Entries...)
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Seq < entries[j].Seq })
+	byID := map[string]int{}
+	for _, e := range entries {
+		s := in.Sessions[e.SessionID]
+		item := PriorityItem{Seq: e.Seq, UnreadSeq: e.Seq, SessionID: e.SessionID, CreatedAtMs: e.CreatedAtMs, Historical: true, Actions: PriorityActions{OpenSession: true}}
+		switch e.Kind {
+		case ActivityCompletion:
+			if e.Completion == nil {
+				continue
+			}
+			c := e.Completion
+			answer := c.Relevance != nil && c.Relevance.Answer
+			if c.Relevance != nil {
+				item.Importance = c.Relevance.Importance
+			}
+			id := ""
+			if m, ok := c.Message.(EntryMessageFound); ok {
+				id = m.Value
+			}
+			if id != "" {
+				item.ID = PriorityReplyItemID(e.SessionID, id)
+				item.Message = &PriorityMessageRef{MessageID: id, Revision: priorityContentRevision(s, id, c.MessageRevision)}
+			} else {
+				item.ID = fmt.Sprintf("update:%s:%d", e.SessionID, e.Seq)
+				item.Message = &PriorityMessageRef{ThroughOrdinal: c.CompletedOrdinal, Revision: c.MessageRevision}
+				if answer {
+					item.ID = PriorityAnswerOrdinalItemID(e.SessionID, c.CompletedOrdinal)
+				}
+			}
+			item.Kind = PriorityKindUpdate
+			if answer {
+				item.Kind = PriorityKindFollowUp
+				item.Reasons = []PriorityReason{PriorityReasonAnswer}
+			}
+		case ActivityWorkComplete:
+			item.Kind = PriorityKindFollowUp
+			item.EpisodeID = e.EpisodeID
+			item.Reasons = []PriorityReason{PriorityReasonWorkComplete}
+			item.ID = PriorityTurnItemID(e.SessionID, e.EpisodeID)
+			if e.ReplyID != "" {
+				item.ID = PriorityReplyItemID(e.SessionID, e.ReplyID)
+				item.Message = &PriorityMessageRef{MessageID: e.ReplyID, Revision: s.ContentRevisions[e.ReplyID]}
+			}
+		case ActivityDecision:
+			item.Kind = PriorityKindDecision
+			item.ID = PriorityDecisionItemID(e.DecisionID)
+			item.DecisionID = e.DecisionID
+			item.Headline = e.Headline
+			item.ReviewCheckin = e.ReviewCheckin
+			item.Historical = !open[e.DecisionID]
+			item.Actions.OpenInDecisions = open[e.DecisionID]
+		case ActivityResponse:
+			item.Kind = PriorityKindResponse
+			item.ID = PriorityResponseItemID(e.DecisionID)
+			item.DecisionID = e.DecisionID
+			item.Headline = e.Headline
+			item.Response = e.Response
+		case ActivityForm:
+			item.Kind = PriorityKindForm
+			seq := uint64(0)
+			if e.Historical {
+				seq = e.Seq
+			}
+			item.ID = PriorityFormItemID(item.Kind, e.Holder, e.Native, e.RequestID, seq)
+			item.Historical = e.Historical
+			item.TargetSessionID = e.Holder
+			message := ""
+			if e.FormMessage != nil {
+				message = *e.FormMessage
+			}
+			item.Form = &PriorityFormRef{Holder: e.Holder, RequestID: e.RequestID, RaisedAtMs: e.CreatedAtMs, Native: e.Native, Message: message}
+		case ActivityFailure:
+			item.Kind = PriorityKindFailure
+			item.ID = fmt.Sprintf("failure:%s:%d", e.SessionID, e.Seq)
+			item.Headline = e.Headline
+			item.Historical = e.Historical
+		case ActivityLaunch:
+			item.Kind = PriorityKindLaunch
+			item.ID = "launch:" + e.LaunchID
+			item.Launch = &PriorityLaunchRef{LaunchID: e.LaunchID, WorkspaceID: e.LaunchWorkspaceID, Error: e.Headline}
+			item.Actions = PriorityActions{}
+		default:
+			continue
+		}
+		if s.LiveWorkComplete != nil && s.Record.State == SessionStateRunning && !s.Record.Archived && !s.Record.NotificationsIgnored && !s.IsSubagent && ((e.Kind == ActivityWorkComplete && e.EpisodeID == s.LiveWorkComplete.EpisodeID) || (item.Message != nil && item.Message.MessageID != "" && item.Message.MessageID == s.LiveWorkComplete.ReplyID)) {
+			item.Kind = PriorityKindFollowUp
+			item.Historical = false
+			item.EpisodeID = s.LiveWorkComplete.EpisodeID
+			if item.Message == nil && s.LiveWorkComplete.CompletedOrdinal > 0 {
+				item.Message = &PriorityMessageRef{ThroughOrdinal: s.LiveWorkComplete.CompletedOrdinal}
+			}
+			item.Reasons = addPriorityReason(item.Reasons, PriorityReasonWorkComplete)
+			item.Actions = PriorityActions{QuickReply: true, Suspend: true, OpenSession: true}
+		}
+		if index, ok := byID[item.ID]; ok {
+			old := &a.Items[index]
+			old.UnreadSeq = max(old.UnreadSeq, item.UnreadSeq)
+			if item.Kind == PriorityKindFollowUp {
+				old.Kind = PriorityKindFollowUp
+			}
+			old.Importance = max(old.Importance, item.Importance)
+			if item.Message != nil && old.Message != nil {
+				old.Message.Revision = max(old.Message.Revision, item.Message.Revision)
+			}
+			if !item.Historical && item.Kind == PriorityKindFollowUp {
+				old.Kind = item.Kind
+				old.Historical = false
+				old.EpisodeID = item.EpisodeID
+				old.Actions = item.Actions
+			}
+			for _, reason := range item.Reasons {
+				old.Reasons = addPriorityReason(old.Reasons, reason)
+			}
+			continue
+		}
+		byID[item.ID] = len(a.Items)
+		a.Items = append(a.Items, item)
+	}
+	for _, item := range a.Items {
+		if item.Kind != PriorityKindLaunch && item.UnreadSeq > a.ReadThroughSeq {
+			a.UnreadCount++
+		}
+	}
+}
+
+// ParseReviewerQuestionID returns the role and original ID in a routed form ID.
+func ParseReviewerQuestionID(id string) (role, inner string, ok bool) {
+	rest, found := strings.CutPrefix(id, "review.")
+	if !found {
+		return "", "", false
+	}
+	role, inner, found = strings.Cut(rest, ".")
+	if !found || role == "" || inner == "" {
+		return "", "", false
+	}
+	return role, inner, true
+}
+
+func priorityContentRevision(s PriorityProjectionSession, id string, fallback uint64) uint64 {
+	return max(s.ContentRevisions[id], fallback)
+}
+
+func minPositiveTimestamp(a, b int64) int64 {
+	if a == 0 {
+		return b
+	}
+	if b == 0 {
+		return a
+	}
+	return min(a, b)
+}
+
+func priorityReasonOrder(r PriorityReason) int {
+	switch r {
+	case PriorityReasonAnswer:
+		return 0
+	case PriorityReasonWorkComplete:
+		return 1
+	case PriorityReasonReviewCheckin:
+		return 2
+	default:
+		return 3
+	}
+}
+
+func addPriorityReason(reasons []PriorityReason, next PriorityReason) []PriorityReason {
+	for _, r := range reasons {
+		if r == next {
+			return reasons
+		}
+	}
+	reasons = append(reasons, next)
+	sort.Slice(reasons, func(i, j int) bool {
+		return priorityReasonOrder(reasons[i]) < priorityReasonOrder(reasons[j])
+	})
+	return reasons
+}

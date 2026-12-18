@@ -852,3 +852,30 @@ func TestActivityFeedDeltaIncludesWatermarkFiltering(t *testing.T) {
 		t.Fatalf("missing filtered feed: %+v", delta.ActivityFeed)
 	}
 }
+
+func TestPriorityDeltaRoundTripAndTerminalScope(t *testing.T) {
+	before := RuntimeProjection{}
+	after := before
+	after.PriorityDecisions = &core.PriorityDecisions{Incarnation: "i", Revision: 1, Items: []core.PriorityItem{{ID: "reply:s:r", SessionID: "s"}}, WaitingSessionIDs: []string{"s"}, Count: 1}
+	after.PriorityActivity = &core.PriorityActivity{Incarnation: "i", Revision: 1, Items: []core.PriorityItem{{ID: "launch:l", Kind: core.PriorityKindLaunch}, {ID: "reply:s:r", SessionID: "s", Kind: core.PriorityKindFollowUp}}, HighWaterSeq: 4}
+	delta := RuntimeDeltaBetween(&before, &after)
+	if delta.IsEmpty() || delta.PriorityDecisions == nil || delta.PriorityActivity == nil {
+		t.Fatalf("delta: %+v", delta)
+	}
+	encoded, err := json.Marshal(delta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded RuntimeDelta
+	if err = json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	decoded.apply(&before)
+	if !before.Equal(&after) {
+		t.Fatal("round trip differs")
+	}
+	scoped := NewScopedProjection(&after, nil)
+	if len(scoped.Projection.PriorityActivity.Items) != 1 || scoped.Projection.PriorityActivity.Items[0].Kind == core.PriorityKindLaunch || scoped.Projection.PriorityActivity.HighWaterSeq != 4 {
+		t.Fatalf("terminal scope: %+v", scoped.Projection.PriorityActivity)
+	}
+}

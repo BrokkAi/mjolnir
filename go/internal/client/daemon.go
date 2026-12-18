@@ -2518,6 +2518,14 @@ func (c *DaemonClient) HTTP(ctx context.Context) (*HttpDaemonClient, error) {
 	return HttpDaemonClientFromDaemonClient(ctx, c)
 }
 
+func (c *DaemonClient) PriorityAction(ctx context.Context, request core.PriorityActionRequest) error {
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return err
+	}
+	return api.PriorityAction(ctx, request)
+}
+
 // LaunchIdentity is the launch ID of the daemon, if it has an exit waiter. An
 // older daemon may close the connection on this unknown request; callers
 // must reconnect.
@@ -3342,7 +3350,8 @@ const (
 	// BriefWriterConfig add an optional harness qualifier, which older strict
 	// decoders reject.
 	HarnessScopedChoicesProtocol = FailureCodeProtocol + 1
-	ProtocolVersion              = HarnessScopedChoicesProtocol
+	PriorityViewProtocol         = HarnessScopedChoicesProtocol + 1
+	ProtocolVersion              = PriorityViewProtocol
 	MaxFrameBytes                = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.

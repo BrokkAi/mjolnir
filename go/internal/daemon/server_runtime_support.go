@@ -80,6 +80,8 @@ func controllerActionSessionID(action server.ControllerAction) (string, bool) {
 		return action.SessionID, true
 	case server.ControllerActionRename:
 		return action.SessionID, true
+	case server.ControllerActionPriorityAction:
+		return action.PriorityAction.SessionID, true
 	case server.ControllerActionDismissNotification:
 		return action.SessionID, true
 	case server.ControllerActionSetSessionNotificationsIgnored:

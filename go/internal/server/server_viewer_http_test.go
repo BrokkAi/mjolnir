@@ -639,3 +639,23 @@ func TestSavingTheGitIdentityValidatesAfterAuthentication(t *testing.T) {
 		t.Fatalf("status = %d, want 422", response.Code)
 	}
 }
+
+func TestPriorityControllerActionValidatesAndDispatches(t *testing.T) {
+	app := newPlainViewerApp(t)
+	cookie := loginCookie(t, app.handler)
+	body := `{"action":"priority-action","priority_action":{"session_id":"session-1","item_id":"reply:session-1:r","action":"dismiss"}}`
+	done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/actions", map[string]string{"Cookie": cookie, "Content-Type": "application/json"}, body)
+	call := receiveAction(t, app.actions)
+	action, ok := call.Action.(ControllerActionPriorityAction)
+	if !ok || action.PriorityAction.ItemID != "reply:session-1:r" {
+		t.Fatalf("action: %#v", call.Action)
+	}
+	call.Reply.Send(AcceptedOutcome())
+	if response := awaitResponse(t, done); response.Code != http.StatusAccepted {
+		t.Fatalf("status: %d %s", response.Code, response.Body)
+	}
+	bad := strings.Replace(body, `"session_id":"session-1"`, `"session_id":"missing"`, 1)
+	if response := postAction(app.handler, cookie, bad); response.Code != http.StatusBadRequest && response.Code != http.StatusNotFound {
+		t.Fatalf("unknown session: %d", response.Code)
+	}
+}

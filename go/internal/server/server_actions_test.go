@@ -154,6 +154,7 @@ func TestControllerActionsRoundTripEveryWireVariantAndRefuseTheRest(t *testing.T
 func TestControllerActionsWithInterfaceMembersRoundTrip(t *testing.T) {
 	for _, action := range []ControllerAction{
 		ControllerActionDismissNotification{SessionID: "s", Target: core.NotificationDismissalReadThrough{Value: 5}},
+		ControllerActionPriorityAction{PriorityAction: core.PriorityActionRequest{SessionID: "s", ItemID: "reply:s:r", Action: core.PriorityActionDismiss}},
 		ControllerActionTurnControl{SessionID: "s", Command: core.RelayCommandCancelTurnTarget{
 			Target: core.TurnInterruptTargetQueuedRestart{CommandID: "restart-1"},
 		}},

@@ -30,6 +30,8 @@ type nativeOwners = core.SnapshotMap[string, core.SnapshotMap[string, core.Nativ
 //
 // Rust derives: Default
 type runtimeHistory struct {
+	priorityDecisionsRev uint64
+	priorityActivityRev  uint64
 	// Keep arrivals independent of the live alert list and of the rate
 	// at which the SQLite writer consumes publications.
 	launchArrivals  []core.ActivityFeedEntry
@@ -926,6 +928,14 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	full.ActivityLaunches = history.launchArrivals
 	full.ActivityWork = history.openWorkComplete
 	stampWorkComplete(&full, history.openWorkComplete)
+	if history.incarnation == "" {
+		incarnation, err := core.NewCommandID("runtime-feed")
+		if err != nil {
+			return wiretypes.RuntimeCursor{}, err
+		}
+		history.incarnation = incarnation
+	}
+	history.projectPriority(&full)
 	// Preserve decorated rows as well as the attention tree across polls.
 	sessions := history.full.Sessions
 	for id, view := range history.attentionSource.Sessions.Changes(source.Sessions, wiretypes.RuntimeSessionViewEqual) {

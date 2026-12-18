@@ -32,6 +32,8 @@ var internedFields = [5]string{
 // metadataFields are the snapshot members that are not sessions.
 var metadataFields = [...]string{
 	"activity_feed",
+	"priority_decisions",
+	"priority_activity",
 	"profile_capabilities",
 	"last_subagent_policies",
 	"oracle_configured",
@@ -264,6 +266,19 @@ func activityReferences(snapshot *ViewerSnapshot) map[string]int {
 			refs[entry.SessionID]++
 		}
 	}
+	for item := range core.PriorityReferences(snapshot.PriorityDecisions, snapshot.PriorityActivity) {
+		if item.Kind != core.PriorityKindLaunch {
+			if item.SessionID != "" {
+				refs[item.SessionID]++
+			}
+			if item.TargetSessionID != "" {
+				refs[item.TargetSessionID]++
+			}
+			if item.Form != nil && item.Form.Holder != "" {
+				refs[item.Form.Holder]++
+			}
+		}
+	}
 	return refs
 }
 
@@ -394,6 +409,8 @@ type WireRow struct {
 // snapshotMetadata is the non-session members of a snapshot, written in this
 // order (serde's struct order).
 type snapshotMetadata struct {
+	PriorityDecisions       *core.PriorityDecisions           `json:"priority_decisions,omitempty"`
+	PriorityActivity        *core.PriorityActivity            `json:"priority_activity,omitempty"`
 	ActivityFeed            *core.ActivityFeed                `json:"activity_feed,omitempty"`
 	OperatorAway            bool                              `json:"operator_away"`
 	OperatorAwayRevision    uint64                            `json:"operator_away_revision"`
@@ -488,6 +505,8 @@ func wireSnapshotWithScope(snapshot *ViewerSnapshot, scope browserFeedScope, cur
 func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Localizer) (jsonvalue.Object, error) {
 	return serdeObject(snapshotMetadata{
 		ActivityFeed:            snapshot.ActivityFeed,
+		PriorityDecisions:       snapshot.PriorityDecisions,
+		PriorityActivity:        snapshot.PriorityActivity,
 		OperatorAway:            snapshot.OperatorAway,
 		OperatorAwayRevision:    snapshot.OperatorAwayRevision,
 		AutoAfkMinutes:          snapshot.AutoAfkMinutes,

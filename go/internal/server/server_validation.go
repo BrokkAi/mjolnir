@@ -613,6 +613,8 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 			return apiErrorBadRequestf("this session cannot be renamed")
 		}
 		return nil
+	case ControllerActionPriorityAction:
+		return requireValidSession(snapshot, typed.PriorityAction.SessionID)
 	case ControllerActionDismissNotification:
 		return requireValidSession(snapshot, typed.SessionID)
 	case ControllerActionSetSessionNotificationsIgnored:

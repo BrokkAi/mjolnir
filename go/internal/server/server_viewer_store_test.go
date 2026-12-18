@@ -207,6 +207,23 @@ func TestNotificationMessageReadsOnlyCurrentOrRetainedEntries(t *testing.T) {
 		}
 	}
 
+	priorityApp := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
+		snapshot.ActivityFeed = nil
+		snapshot.Sessions.Rows.GetMut("session-1").NotificationCard = nil
+		snapshot.PriorityDecisions = &core.PriorityDecisions{Items: []core.PriorityItem{
+			{SessionID: "session-1", Message: &core.PriorityMessageRef{MessageID: "agent:1"}},
+			{SessionID: "session-1", Message: &core.PriorityMessageRef{ThroughOrdinal: 5}},
+			{SessionID: "session-1", Form: &core.PriorityFormRef{Holder: "session-1", RequestID: "r", RaisedAtMs: 12, Message: "prompt"}},
+		}}
+	}, nil)
+	priorityCookie := loginCookie(t, priorityApp.handler)
+	for _, query := range []string{"message_id=agent%3A1", "through=5", "holder=session-1&request_id=r&raised_at_ms=12"} {
+		response := request(priorityApp.handler, http.MethodGet, "/api/v1/sessions/session-1/notification-message?"+query, cookieHeader(priorityCookie), "")
+		if response.Code != http.StatusOK {
+			t.Fatalf("priority %s: %d %s", query, response.Code, response.Body)
+		}
+	}
+
 	for _, invalid := range []string{
 		"",
 		"holder=session-1&requests=elicitation-1",

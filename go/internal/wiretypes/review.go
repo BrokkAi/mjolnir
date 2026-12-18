@@ -81,15 +81,7 @@ func (q ReviewerQuestion) SessionRequest() core.ElicitationRequest {
 // behind an id made by ReviewerQuestion.SessionRequest; false for any other
 // id.
 func ParseReviewerQuestionID(id string) (role, inner string, ok bool) {
-	rest, found := strings.CutPrefix(id, reviewerQuestionPrefix)
-	if !found {
-		return "", "", false
-	}
-	role, inner, found = strings.Cut(rest, ".")
-	if !found || role == "" || inner == "" {
-		return "", "", false
-	}
-	return role, inner, true
+	return core.ParseReviewerQuestionID(id)
 }
 
 // ReviewerChildren is the child sessions in the host's stable reviewer

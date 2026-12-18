@@ -68,6 +68,7 @@ func dashboardRoutes() *Router {
 		Route(http.MethodPost, "/sessions/{session_id}/decisions/{decision_id}/ask", askDecisionQuestion).
 		Route(http.MethodPost, "/decision-cards/stream", streamDecisionCards).
 		Route(http.MethodPost, "/activity/read", markActivityRead).
+		Route(http.MethodPost, "/priority/action", priorityAction).
 		Route(http.MethodPost, "/operator/activity", recordOperatorActivity).
 		Route(http.MethodPut, "/operator/away", setOperatorAway).
 		Route(http.MethodPost, "/terminal-clients/{client_id}/attach", attach).
@@ -113,6 +114,7 @@ func dashboardMutation(ctx context.Context, state *serverState, label string, wo
 // DashboardBackend is the dashboard operations owned by the daemon runtime.
 // It includes TerminalOperations (Rust's supertrait).
 type DashboardBackend interface {
+	PriorityAction(context.Context, core.PriorityActionRequest) error
 	AskDecisionQuestion(context.Context, store.AskDecisionQuestionInput) (store.AskDecisionQuestionOutcome, error)
 	RespondDecision(context.Context, store.RespondDecisionInput) (store.RespondDecisionOutcome, error)
 	TerminalOperations
@@ -501,6 +503,19 @@ func dismissNotification(ctx context.Context, state *serverState, r *http.Reques
 			return nil, err
 		}
 		return JSONResponse(http.StatusOK, ordinal), nil
+	})
+}
+
+func priorityAction(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	request, err := ExtractJSON[core.PriorityActionRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	return dashboardMutation(ctx, state, "priority action", func(ctx context.Context, backend DashboardBackend) (*Response, error) {
+		if err := backend.PriorityAction(ctx, request); err != nil {
+			return nil, err
+		}
+		return JSONResponse(http.StatusOK, core.PriorityActionResult{}), nil
 	})
 }
 

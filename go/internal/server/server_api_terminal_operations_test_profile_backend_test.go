@@ -476,3 +476,5 @@ func (*profileBackend) RespondDecision(context.Context, store.RespondDecisionInp
 func (b *profileBackend) MarkActivityRead(ctx context.Context, through uint64, incarnation string) (client.ActivityRead, error) {
 	panic("not implemented")
 }
+
+func (*profileBackend) PriorityAction(context.Context, core.PriorityActionRequest) error { return nil }

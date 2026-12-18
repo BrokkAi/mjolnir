@@ -461,3 +461,7 @@ var _ server.DashboardBackend = dashboardBackend{}
 func (r *RuntimeState) asDashboardBackend() dashboardBackend {
 	return dashboardBackend{r}
 }
+
+func (r *RuntimeState) PriorityAction(ctx context.Context, request core.PriorityActionRequest) error {
+	return r.priorityAction(ctx, request)
+}

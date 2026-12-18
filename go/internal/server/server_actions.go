@@ -69,7 +69,7 @@ func DecodeControllerAction(data []byte) (ControllerAction, error) {
 func controllerActionTags() []string {
 	return []string{
 		"push-subscribe", "push-renew", "push-unsubscribe", "push-test",
-		"dismiss-notification", "set-session-notifications-ignored",
+		"dismiss-notification", "priority-action", "set-session-notifications-ignored",
 		"record-operator-activity", "set-operator-away", "turn-control", "new",
 		"rename", "interrupt-turn", "set-config", "set-plan-mode",
 		"change-workspace", "set-container-settings", "restart",
@@ -198,6 +198,7 @@ var controllerActionDecoders = map[string]func(members taggedMembers) (Controlle
 	"push-renew":                        decodeActionStruct[ControllerActionPushRenew],
 	"push-unsubscribe":                  decodeActionStruct[ControllerActionPushUnsubscribe],
 	"push-test":                         decodeActionStruct[ControllerActionPushTest],
+	"priority-action":                   decodeActionStruct[ControllerActionPriorityAction],
 	"set-session-notifications-ignored": decodeActionStruct[ControllerActionSetSessionNotificationsIgnored],
 	"record-operator-activity":          decodeActionStruct[ControllerActionRecordOperatorActivity],
 	"set-operator-away":                 decodeActionStruct[ControllerActionSetOperatorAway],
@@ -367,6 +368,10 @@ type ControllerActionPushUnsubscribe struct {
 
 type ControllerActionPushTest struct {
 	Endpoint string `json:"endpoint"`
+}
+
+type ControllerActionPriorityAction struct {
+	PriorityAction core.PriorityActionRequest `json:"priority_action"`
 }
 
 type ControllerActionDismissNotification struct {
@@ -651,6 +656,7 @@ func (ControllerActionPushSubscribe) isControllerAction()                  {}
 func (ControllerActionPushRenew) isControllerAction()                      {}
 func (ControllerActionPushUnsubscribe) isControllerAction()                {}
 func (ControllerActionPushTest) isControllerAction()                       {}
+func (ControllerActionPriorityAction) isControllerAction()                 {}
 func (ControllerActionDismissNotification) isControllerAction()            {}
 func (ControllerActionSetSessionNotificationsIgnored) isControllerAction() {}
 func (ControllerActionRecordOperatorActivity) isControllerAction()         {}
@@ -700,6 +706,10 @@ func (v ControllerActionPushUnsubscribe) MarshalJSON() ([]byte, error) {
 func (v ControllerActionPushTest) MarshalJSON() ([]byte, error) {
 	type plain ControllerActionPushTest
 	return controllerActionJSON("push-test", plain(v))
+}
+func (v ControllerActionPriorityAction) MarshalJSON() ([]byte, error) {
+	type plain ControllerActionPriorityAction
+	return controllerActionJSON("priority-action", plain(v))
 }
 func (v ControllerActionDismissNotification) MarshalJSON() ([]byte, error) {
 	type plain ControllerActionDismissNotification

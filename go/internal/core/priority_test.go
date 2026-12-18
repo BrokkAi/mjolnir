@@ -1,0 +1,155 @@
+package core
+
+import "testing"
+
+func TestPrioritySubjects(t *testing.T) {
+	for _, tc := range []struct {
+		subject, kind, id string
+		ordinal           uint64
+		ok                bool
+	}{
+		{PriorityReplyItemID("s", "agent:a:b"), "reply", "agent:a:b", 0, true},
+		{PriorityTurnItemID("s", "ep:a"), "turn", "ep:a", 0, true},
+		{PriorityAnswerOrdinalItemID("s", 12), "answer", "", 12, true},
+		{"answer:s:012", "", "", 0, false}, {"reply:other:id", "", "", 0, false},
+	} {
+		kind, id, ordinal, ok := ParsePriorityFollowUpSubject("s", tc.subject)
+		if kind != tc.kind || id != tc.id || ordinal != tc.ordinal || ok != tc.ok {
+			t.Fatalf("%q: %q %q %d %v", tc.subject, kind, id, ordinal, ok)
+		}
+	}
+	if PriorityFormItemID(PriorityKindForm, "a:b", true, "c", 1) == PriorityFormItemID(PriorityKindForm, "a", true, "b:c", 1) {
+		t.Fatal("form subjects collide")
+	}
+}
+
+func TestPriorityTerminalActivity(t *testing.T) {
+	a := &PriorityActivity{Revision: 3, ReadThroughSeq: 4, HighWaterSeq: 7, UnreadCount: 1, Items: []PriorityItem{{Kind: PriorityKindLaunch}, {Kind: PriorityKindFollowUp, Seq: 7}}}
+	b := TerminalPriorityActivity(a)
+	if b == a || len(b.Items) != 1 || b.Items[0].Seq != 7 || b.Revision != 3 || b.ReadThroughSeq != 4 || b.HighWaterSeq != 7 || b.UnreadCount != 1 {
+		t.Fatalf("terminal activity: %+v", b)
+	}
+	if TerminalPriorityActivity(b) != b || TerminalPriorityActivity(nil) != nil {
+		t.Fatal("unnecessary copy")
+	}
+}
+
+func TestPriorityCoalescingAndVisibility(t *testing.T) {
+	answer := ActivityFeedEntry{Seq: 42, Kind: ActivityCompletion, SessionID: "s", CreatedAtMs: 20, Completion: &NotificationStackEntry{CompletedOrdinal: 5, Message: EntryMessageFound{Value: "agent:r"}, MessageRevision: 7, Relevance: &TurnRelevance{Answer: true, Importance: 3}}}
+	work := ActivityFeedEntry{Seq: 40, Kind: ActivityWorkComplete, SessionID: "s", CreatedAtMs: 10, EpisodeID: "ep", ReplyID: "agent:r"}
+	notice := &WorkCompleteNotice{EpisodeID: "ep", ReplyID: "agent:r", IdleSinceMs: 10, CompletedOrdinal: 5}
+	session := PriorityProjectionSession{Record: SessionRecord{ID: "s", State: SessionStateRunning}, DecisionVisible: true, WorkComplete: notice, LiveWorkComplete: notice, ContentRevisions: map[string]uint64{"agent:r": 9}}
+	for _, reverse := range []bool{false, true} {
+		entries := []ActivityFeedEntry{work, answer}
+		if reverse {
+			entries = []ActivityFeedEntry{answer, work}
+			entries[0].Seq = 40
+			entries[1].Seq = 42
+		}
+		in := PriorityProjectionInput{Incarnation: "i", Sessions: map[string]PriorityProjectionSession{"s": session}, Feed: &ActivityFeed{Entries: entries, Answers: []ActivityFeedEntry{answer}, ReadThroughSeq: 40, HighWaterSeq: 42}}
+		d, a := ProjectPriority(in)
+		if len(d.Items) != 1 || d.Items[0].ID != "reply:s:agent:r" || d.Items[0].CreatedAtMs != 10 || len(d.Items[0].Reasons) != 2 || d.Items[0].Message.Revision != 9 {
+			t.Fatalf("decisions: %+v", d)
+		}
+		if len(a.Items) != 1 || a.Items[0].Seq != 40 || a.Items[0].UnreadSeq != 42 || a.Items[0].Historical || a.UnreadCount != 1 {
+			t.Fatalf("activity: %+v", a)
+		}
+		if a.Items[0].Actions.Dismiss || a.Items[0].Actions.IgnoreFollowUps || a.Items[0].Actions.Skip || a.Items[0].Actions.AckWorkOnOpen {
+			t.Fatalf("activity actions: %+v", a.Items[0].Actions)
+		}
+		in.Sessions["s"] = func() PriorityProjectionSession { s := session; s.Record.WorkCompleteIgnored = true; return s }()
+		d, a = ProjectPriority(in)
+		if d.Count != 0 || len(a.Items) != 1 || a.Items[0].Historical || !a.Items[0].Actions.Suspend {
+			t.Fatalf("ignored: %+v %+v", d, a)
+		}
+		in.Sessions["s"] = func() PriorityProjectionSession { s := session; s.Record.NotificationsIgnored = true; return s }()
+		d, a = ProjectPriority(in)
+		if d.Count != 0 || !a.Items[0].Historical {
+			t.Fatalf("muted: %+v %+v", d, a)
+		}
+	}
+}
+
+func TestPriorityOrderingAndSelectors(t *testing.T) {
+	s := PriorityProjectionSession{Record: SessionRecord{ID: "s", State: SessionStateRunning}, DecisionVisible: true, WorkComplete: &WorkCompleteNotice{EpisodeID: "e", IdleSinceMs: 5, CompletedOrdinal: 8}}
+	other := PriorityProjectionSession{Record: SessionRecord{ID: "other", State: SessionStateRunning}, DecisionVisible: true, WorkComplete: &WorkCompleteNotice{EpisodeID: "ep", IdleSinceMs: 99}}
+	ans := ActivityFeedEntry{Seq: 2, SessionID: "s", CreatedAtMs: 6, Completion: &NotificationStackEntry{CompletedOrdinal: 7, Message: EntryMessageNone{}, Relevance: &TurnRelevance{Answer: true}}}
+	in := PriorityProjectionInput{Sessions: map[string]PriorityProjectionSession{"s": s, "other": other}, Cards: []DecisionCard{{SessionID: "s", DecisionID: "d", CreatedAtMs: 1}}, Feed: &ActivityFeed{Answers: []ActivityFeedEntry{ans}}}
+	d, _ := ProjectPriority(in)
+	if d.Count != 3 || len(d.WaitingSessionIDs) != 2 || d.WaitingSessionIDs[0] != "s" || d.Items[0].Kind != PriorityKindDecision || d.Items[1].ID != "answer:s:7" || d.Items[2].ID != "turn:other:ep" {
+		t.Fatalf("ordering: %+v", d)
+	}
+	if d.Items[1].Message.ThroughOrdinal != 7 || d.Items[1].Message.MessageID != "" {
+		t.Fatalf("selector: %+v", d.Items[1].Message)
+	}
+	s.Record.Archived = true
+	in.Sessions["s"] = s
+	d, _ = ProjectPriority(in)
+	if d.Count != 1 || d.Items[0].SessionID != "other" {
+		t.Fatalf("archived: %+v", d)
+	}
+}
+
+func TestPriorityEvictedAndDuplicateRows(t *testing.T) {
+	wc := &WorkCompleteNotice{EpisodeID: "ep", ReplyID: "r", IdleSinceMs: 5}
+	session := PriorityProjectionSession{Record: SessionRecord{ID: "s", State: SessionStateRunning}, DecisionVisible: true, WorkComplete: wc, LiveWorkComplete: wc}
+	answer := ActivityFeedEntry{Seq: 7, SessionID: "s", Kind: ActivityCompletion, CreatedAtMs: 8, Completion: &NotificationStackEntry{CompletedOrdinal: 10, Message: EntryMessageFound{Value: "r"}, MessageRevision: 11, Relevance: &TurnRelevance{Answer: true, Importance: 2}}}
+	duplicate := answer
+	duplicate.Seq = 9
+	duplicate.CreatedAtMs = 9
+	completion := *answer.Completion
+	completion.MessageRevision = 12
+	completion.Relevance = &TurnRelevance{Answer: true, Importance: 4}
+	duplicate.Completion = &completion
+	in := PriorityProjectionInput{Sessions: map[string]PriorityProjectionSession{"s": session}, Feed: &ActivityFeed{Entries: []ActivityFeedEntry{answer, duplicate}, Answers: []ActivityFeedEntry{answer, duplicate}, HighWaterSeq: 9}}
+	d, a := ProjectPriority(in)
+	if len(d.Items) != 1 || len(a.Items) != 1 || d.Items[0].CreatedAtMs != 5 || d.Items[0].Message.Revision != 12 || d.Items[0].Importance != 4 || a.Items[0].Seq != 7 || a.Items[0].UnreadSeq != 9 || a.Items[0].Historical || !a.Items[0].Actions.Suspend {
+		t.Fatalf("duplicates: %+v %+v", d, a)
+	}
+	in.Feed.Entries = nil
+	d, a = ProjectPriority(in)
+	if len(d.Items) != 1 || len(a.Items) != 0 {
+		t.Fatalf("evicted answer: %+v %+v", d, a)
+	}
+}
+
+func TestPriorityFormsMuteAndCheckin(t *testing.T) {
+	s := PriorityProjectionSession{Record: SessionRecord{ID: "s", State: SessionStateRunning}, DecisionVisible: true, WorkComplete: &WorkCompleteNotice{EpisodeID: "ep", IdleSinceMs: 10}}
+	message := "prompt"
+	in := PriorityProjectionInput{Sessions: map[string]PriorityProjectionSession{"s": s}, Forms: []ActivityFeedEntry{{SessionID: "s", Holder: "reviewer", RequestID: "review.reviewer.q", CreatedAtMs: 3, FormMessage: &message}, {SessionID: "s", Holder: "s", RequestID: "native", Native: true, CreatedAtMs: 4, FormMessage: &message}}, Cards: []DecisionCard{{SessionID: "s", DecisionID: "d", Kind: DecisionCardKindReviewCheckin, CreatedAtMs: 2}}, Feed: &ActivityFeed{Answers: []ActivityFeedEntry{{SessionID: "s", CreatedAtMs: 5, Completion: &NotificationStackEntry{CompletedOrdinal: 2, Message: EntryMessageNone{}, Relevance: &TurnRelevance{Answer: true}}}}}}
+	d, _ := ProjectPriority(in)
+	if d.Count != 4 || d.Items[0].Kind != PriorityKindNative || !d.Items[0].Actions.QuickReply || d.Items[1].Kind != PriorityKindElicitation || d.Items[1].ID != PriorityFormItemID(PriorityKindElicitation, "reviewer", false, "q", 0) || d.Items[2].Kind != PriorityKindDecision || d.Items[2].Actions.Dismiss || d.Items[3].Kind != PriorityKindFollowUp {
+		t.Fatalf("forms: %+v", d)
+	}
+	s.Record.NotificationsIgnored = true
+	in.Sessions["s"] = s
+	d, _ = ProjectPriority(in)
+	if d.Count != 1 || !d.Items[0].ReviewCheckin {
+		t.Fatalf("muted checkin: %+v", d)
+	}
+}
+
+func TestPriorityActivityKindsAndActions(t *testing.T) {
+	session := PriorityProjectionSession{Record: SessionRecord{ID: "s", State: SessionStateRunning}, DecisionVisible: true}
+	prompt := "approve"
+	in := PriorityProjectionInput{Sessions: map[string]PriorityProjectionSession{"s": session}, Cards: []DecisionCard{{SessionID: "s", DecisionID: "d", Headline: "choose"}}, Feed: &ActivityFeed{ReadThroughSeq: 1, HighWaterSeq: 6, Entries: []ActivityFeedEntry{
+		{Seq: 1, SessionID: "s", Kind: ActivityDecision, DecisionID: "d", Headline: "choose"},
+		{Seq: 2, SessionID: "s", Kind: ActivityResponse, DecisionID: "old", Headline: "old", Response: &ActivityResponseContent{Note: "yes"}},
+		{Seq: 3, SessionID: "s", Kind: ActivityForm, Holder: "child", RequestID: "r", FormMessage: &prompt},
+		{Seq: 4, SessionID: "s", Kind: ActivityFailure, Headline: "failed"},
+		{Seq: 5, SessionID: "s", Kind: ActivityCompletion, Completion: &NotificationStackEntry{CompletedOrdinal: 7, Message: EntryMessageNone{}, Relevance: &TurnRelevance{Importance: 2}}},
+		{Seq: 6, Kind: ActivityLaunch, LaunchID: "l", LaunchWorkspaceID: "w", Headline: "error"},
+	}}}
+	_, a := ProjectPriority(in)
+	if len(a.Items) != 6 || a.UnreadCount != 4 || a.Items[0].Historical || !a.Items[0].Actions.OpenInDecisions || a.Items[1].Kind != PriorityKindResponse || a.Items[2].Kind != PriorityKindForm || a.Items[2].TargetSessionID != "child" || a.Items[3].Kind != PriorityKindFailure || a.Items[4].Kind != PriorityKindUpdate || a.Items[5].Kind != PriorityKindLaunch || a.Items[5].Actions.OpenSession {
+		t.Fatalf("activity: %+v", a)
+	}
+	for _, item := range a.Items {
+		if item.Actions.Dismiss || item.Actions.IgnoreFollowUps || item.Actions.AckWorkOnOpen || item.Actions.Skip {
+			t.Fatalf("activity action: %+v", item)
+		}
+		if item.Message != nil && item.Message.MessageID != "" && item.Message.ThroughOrdinal != 0 {
+			t.Fatalf("mixed selector: %+v", item)
+		}
+	}
+}

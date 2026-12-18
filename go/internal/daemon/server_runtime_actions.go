@@ -328,6 +328,8 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 			return core.RefusalPrecondition(err.Error())
 		}
 		return nil
+	case server.ControllerActionPriorityAction:
+		return services.daemonRuntime.priorityAction(ctx, action.PriorityAction)
 	case server.ControllerActionDismissNotification:
 		_, err := services.daemonRuntime.dismissNotification(ctx, action.SessionID, action.Target)
 		return err

@@ -608,3 +608,28 @@ func TestDecisionViewerFeedResumesFromTheClientsLastCompleteCardBatch(t *testing
 		t.Fatalf("an evicted base: %v, want %v", kinds(frames), want)
 	}
 }
+
+func TestPriorityMetadataDelta(t *testing.T) {
+	before, err := serdeObject(snapshotMetadata{}, "metadata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := serdeObject(snapshotMetadata{PriorityDecisions: &core.PriorityDecisions{Items: []core.PriorityItem{}, WaitingSessionIDs: []string{}}, PriorityActivity: &core.PriorityActivity{Items: []core.PriorityItem{}}}, "metadata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	delta := compareMetadata(before, after)
+	if _, ok := delta.Get("priority_decisions"); !ok {
+		t.Fatal("missing decisions")
+	}
+	if _, ok := delta.Get("priority_activity"); !ok {
+		t.Fatal("missing activity")
+	}
+	removed := compareMetadata(after, before)
+	if value, ok := removed.Get("priority_decisions"); !ok || value != nil {
+		t.Fatalf("removed decisions: %v %v", value, ok)
+	}
+	if value, ok := removed.Get("priority_activity"); !ok || value != nil {
+		t.Fatalf("removed activity: %v %v", value, ok)
+	}
+}
