@@ -15,6 +15,29 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// Hard-won: 5c7b7eba9e: returning from AFK blocked the writer for minutes scanning the entire outbox.
+func TestOperatorBackCardSessionsSearchOutboxByKey(t *testing.T) {
+	conn, err := open(filepath.Join(t.TempDir(), "mj.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	plan, err := valuesQueryMap(conn, "EXPLAIN QUERY PLAN "+operatorBackCardSessionsSQL, []any{1}, func(rows *sql.Rows) (string, error) {
+		var id, parent, unused int
+		var detail string
+		err := rows.Scan(&id, &parent, &unused, &detail)
+		return detail, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(plan, func(detail string) bool {
+		return strings.Contains(detail, "SEARCH mailbox_outbox") && strings.Contains(detail, "event_key")
+	}) {
+		t.Fatalf("operator return must search by event key: %q", plan)
+	}
+}
+
 // operatorAwayEvent is an API event and when it was recorded.
 type operatorAwayEvent struct {
 	at    int64
