@@ -115,14 +115,26 @@ func TestSubmittingDoesNotCatchTheProjectionUpUntilAsked(t *testing.T) {
 	gate := core.NewRecoveryGate()
 	poll := context.WithValue(ctx, pollingGateKey{}, gate)
 	gate.Close()
+	memoryBefore, liveBefore := connection.memorySyncTrigger, connection.liveSyncTrigger
+	late := RelayEventPage{Events: []core.RelayEvent{{Ordinal: before + 1, Observation: core.RelayObservationHarnessTurnSettled{}}}}
+	if _, err := connection.ApplyEventPage(poll, late); !errors.Is(err, errPollingStopped) {
+		t.Fatalf("late relay page during shutdown: %v", err)
+	}
+	if connection.memorySyncTrigger != memoryBefore || connection.liveSyncTrigger != liveBefore {
+		t.Fatal("late relay page scheduled another sync during shutdown")
+	}
 	if _, err := connection.Sync(poll); !errors.Is(err, errPollingStopped) {
 		t.Fatalf("automatic catch-up during shutdown: %v", err)
+	}
+	actor := sessionActor{ctx: ctx, connection: connection, updates: CoalescedUpdateSender{SessionGate: gate}}
+	if err := actor.catchUpForLiveSync(ProjectionRequest{Ordinal: ordinal}); !isSyncCancelled(err) {
+		t.Fatalf("ordinary live sync during shutdown: %v", err)
 	}
 	if connection.Materialized.AppliedEventOrdinal != before {
 		t.Fatal("automatic catch-up advanced the cursor after shutdown")
 	}
-	if _, err := connection.Sync(ctx); err != nil {
-		t.Fatalf("catch the projection up: %v", err)
+	if err := actor.catchUpForLiveSync(ProjectionRequest{Ordinal: ordinal, Final: true}); err != nil {
+		t.Fatalf("final sync during shutdown: %v", err)
 	}
 	if connection.Materialized.AppliedEventOrdinal <= before {
 		t.Fatal("the catch-up is what advances the projection")

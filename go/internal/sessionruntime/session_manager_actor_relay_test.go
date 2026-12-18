@@ -906,7 +906,9 @@ func TestShutdownSuppressesAutomaticTicksButAllowsFinalReconnect(t *testing.T) {
 		}
 		// The initial tick is overdue. Only the later command should wake us.
 		time.AfterFunc(time.Second, func() {
-			commands.Send(t.Context(), ActorCommandTriggerLiveSync{Trigger: "later"})
+			if err := commands.Send(t.Context(), ActorCommandTriggerLiveSync{Trigger: "later"}); err != nil {
+				t.Error(err)
+			}
 		})
 		event := actor.nextEvent()
 		if _, ok := event.(evCommand); !ok {

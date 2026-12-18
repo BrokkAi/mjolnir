@@ -1509,11 +1509,14 @@ func (c *RelayClient) CacheAttachments(ctx context.Context, images []core.Attach
 			wanted.files = nil
 		}
 	}
-	if len(wanted.images) == 0 && len(wanted.files) == 0 {
+	if (len(wanted.images) == 0 && len(wanted.files) == 0) || pollingStopped(ctx) {
 		return nil
 	}
 	_, err = withBulk(ctx, c, func(ctx context.Context, bulk *RelayClient) (struct{}, error) {
 		for index := range wanted.images {
+			if pollingStopped(ctx) {
+				return struct{}{}, nil
+			}
 			reference := &wanted.images[index]
 			if err := bulk.downloadAttachment(ctx, reference); err != nil {
 				if bulk.abandoned != nil || RelayTransportDeadMarks(err) {
@@ -1523,6 +1526,9 @@ func (c *RelayClient) CacheAttachments(ctx context.Context, images []core.Attach
 			}
 		}
 		for index := range wanted.files {
+			if pollingStopped(ctx) {
+				return struct{}{}, nil
+			}
 			reference := &wanted.files[index]
 			if err := bulk.downloadFileAttachment(ctx, reference); err != nil {
 				if bulk.abandoned != nil || RelayTransportDeadMarks(err) {

@@ -778,7 +778,7 @@ func TestLiveSyncFailureRacingWithPreemptionPreservesFailure(t *testing.T) {
 				req.Reply.Send(projErr)
 			}
 		}()
-		err := awaitProjectionRendezvous(context.Background(), projection, 7)
+		err := awaitProjectionRendezvous(context.Background(), projection, 7, true)
 		<-done
 		if !errors.Is(err, projErr) || isSyncCancelled(err) {
 			t.Fatalf("projection error = %v, want %v", err, projErr)
@@ -793,7 +793,7 @@ func TestLiveSyncFailureRacingWithPreemptionPreservesFailure(t *testing.T) {
 				req.Reply.Drop()
 			}
 		}()
-		err = awaitProjectionRendezvous(context.Background(), projectionDrop, 8)
+		err = awaitProjectionRendezvous(context.Background(), projectionDrop, 8, false)
 		<-doneDrop
 		if !errors.Is(err, async.ErrChannelClosed) || isSyncCancelled(err) {
 			t.Fatalf("dropped rendezvous error = %v, want async.ErrChannelClosed", err)
@@ -815,7 +815,7 @@ func TestLiveSyncFailureRacingWithPreemptionPreservesFailure(t *testing.T) {
 		}()
 		errCh := make(chan error, 1)
 		go func() {
-			errCh <- awaitProjectionRendezvous(ctx, projectionCancel, 9)
+			errCh <- awaitProjectionRendezvous(ctx, projectionCancel, 9, false)
 		}()
 		<-received
 		cancel()

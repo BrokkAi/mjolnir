@@ -1036,7 +1036,7 @@ func (a *sessionActor) handle(event actorEvent) (stop bool) {
 	case evAborted, evCommandClosed:
 		return true
 	case evProjection:
-		event.request.Reply.Send(a.catchUpForLiveSync(event.request.Ordinal))
+		event.request.Reply.Send(a.catchUpForLiveSync(event.request))
 	case evActivity:
 		return a.handleActivity(event.activity)
 	case evOwnerChanged:
@@ -1081,7 +1081,15 @@ func (a *sessionActor) handle(event actorEvent) (stop bool) {
 
 // catchUpForLiveSync catches the projection up to ordinal before a live sync
 // publishes, so every published mirror satisfies capture_ordinal <= frontier.
-func (a *sessionActor) catchUpForLiveSync(ordinal uint64) error {
+func (a *sessionActor) catchUpForLiveSync(request ProjectionRequest) error {
+	ctx := a.ctx
+	if !request.Final {
+		if a.updates.SessionGate.IsClosed() {
+			return errSyncCancelled
+		}
+		ctx = context.WithValue(ctx, pollingGateKey{}, a.updates.SessionGate)
+	}
+	ordinal := request.Ordinal
 	if a.lifecycle.IsLeased() {
 		return errors.New("session connection is leased during live sync")
 	}
@@ -1091,7 +1099,10 @@ func (a *sessionActor) catchUpForLiveSync(ordinal uint64) error {
 	if a.connection.Materialized.AppliedEventOrdinal >= ordinal {
 		return nil
 	}
-	if _, err := a.connection.SyncInPlace(a.ctx); err != nil {
+	if _, err := a.connection.SyncInPlace(ctx); err != nil {
+		if errors.Is(err, errPollingStopped) {
+			return errSyncCancelled
+		}
 		return fmt.Errorf("catch up projection for live sync: %w", err)
 	}
 	if applied := a.connection.Materialized.AppliedEventOrdinal; applied < ordinal {

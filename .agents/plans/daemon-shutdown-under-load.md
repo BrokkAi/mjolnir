@@ -13,7 +13,8 @@ MJ's daemon coordinates sessions. During replacement it has ten seconds after sh
 - [x] (2026-12-18 15:02Z) Trace shutdown and distinguish cancellation from waiting.
 - [x] (2026-12-18 15:06Z) Signal supervisors early, stop ordinary relay work at durable chunk boundaries and publish each wait before joining.
 - [x] (2026-12-18 15:08Z) Run isolated writer, relay, final sync, retirement and daemon handoff tests and vet both packages.
-- [ ] Exercise the new shutdown paths and validate the committed source.
+- [x] (2026-12-18 15:12Z) Confirm all three CLI handoff scenarios in isolated instances and verify timer behavior with the virtual clock.
+- [x] (2026-12-18 15:15Z) Extend shutdown checks to attachment downloads, subsequent pages and late ordinary live sync requests following review.
 
 
 ## Surprises & Discoveries
@@ -28,7 +29,7 @@ On December 18 Codex chose to use the existing recovery gate and preserve ordere
 
 ## Outcomes & Retrospective
 
-A blocked SQLite writer in an isolated child produced exit code 1 and named the writer on both stderr and disk. A relay left an event unacknowledged when background admission closed, then caught up on explicit request. The actual production bottleneck remains unknown since its last log line never reached disk.
+A blocked SQLite writer in an isolated child produced exit code 1 and named the writer on both stderr and disk. A relay left an event unacknowledged when background admission closed, then caught up on explicit request. The actual production bottleneck remains unknown since its last log line never reached disk. Review found that a page already in flight could start attachment work and that a live sync could enqueue catch-up after shutdown. Check admission before the next page and before downloads. Carry the final flag on the queued request so ordinary work cannot borrow a later final request’s permission to finish.
 
 
 ## Context and Orientation
@@ -78,3 +79,5 @@ Use core.RecoveryGate for session work, the existing supervisor ownership method
 Initial revision records the incident and the intended shutdown ordering.
 
 December 18 revision records the durable replay boundary and the forced exit test results.
+
+December 18 review revision records the two late work paths and the CLI handoff checks.
