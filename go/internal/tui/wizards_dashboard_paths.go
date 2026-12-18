@@ -181,6 +181,13 @@ func (d *DashboardState) ApplyMountSourceValidation(source string, forced *strin
 	}
 	form.SetSubmissionPending(false)
 	if err == nil {
+		// The host resolved the source (`~` expanded, links followed), so only
+		// now is it the text a launch would use.
+		if reason, refused := mounts.refusedCandidate(); refused {
+			mounts.error = &reason
+			form.Focus(WizardControlMountSource)
+			return DashboardActionNone{}
+		}
 		if forced != nil {
 			if mounts.forcedSources == nil {
 				mounts.forcedSources = make(map[string]string)

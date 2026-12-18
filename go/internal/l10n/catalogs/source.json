@@ -20189,6 +20189,36 @@
         "internal/cli/mcp.go"
       ]
     },
+    "additional mount access %q is not one of ro, cow or rw": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
+    "additional mount destination %q is configured more than once": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
+    "additional mount destination must be a safe absolute container path; ~ is not supported": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
+    "additional mount path %q contains a control character, ',' or ':', which container engines read as a separator; mount a path without them, for example through a symlink": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
+    "additional mount source must be an absolute directory path": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
+    "additional mount source must not contain '..'": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
     "adopted worker %s": {
       "in": [
         "internal/cli/main.go"
