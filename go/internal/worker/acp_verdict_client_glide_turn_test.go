@@ -143,7 +143,7 @@ func TestTurnDeliveryMatchesTheCurrentSuffix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := core.TurnEvidence{TurnReplyCount: 2, Authorization: &core.ContextHistory{Messages: []core.EvidenceMessage{
+	e := core.TurnEvidence{TurnReplyCount: new(2), Authorization: &core.ContextHistory{Messages: []core.EvidenceMessage{
 		{Role: "user", ID: "user:1"}, {Role: "assistant", ID: "old"}, {Role: "assistant", ID: "answer"}, {Role: "assistant", ID: "offer"},
 	}}}
 	if got := p.DeliveryTarget(&e); got == nil || *got != "agent:answer" {

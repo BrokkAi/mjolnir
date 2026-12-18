@@ -22,6 +22,9 @@ func project(evidence *core.TurnEvidence, history core.ContextHistory, facts *co
 	}
 	base := *evidence
 	base.TranscriptSummary = ""
+	if base.ReplyCount() < 2 {
+		base.TurnReplyCount = nil
+	}
 	authorization := history
 	base.Authorization = &authorization
 	parsed, err := jsonvalue.Parse(core.RequestBody(base, nil))
@@ -33,6 +36,9 @@ func project(evidence *core.TurnEvidence, history core.ContextHistory, facts *co
 		return nil, errors.New("GLiDE evidence is not an object")
 	}
 	latestText, messages := history.LatestExchange()
+	if evidence.ReplyCount() == 0 {
+		messages = nil
+	}
 	body.Set("latest_user_message", latestText)
 	replies := make([]any, 0, len(messages))
 	for _, message := range messages {

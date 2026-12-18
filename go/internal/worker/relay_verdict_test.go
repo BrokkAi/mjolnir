@@ -1955,7 +1955,7 @@ func TestGlideRelevanceSurvivesLocatorAndJournalReplay(t *testing.T) {
 			glide.Answer = &core.Distribution[core.AnswerScores]{Probabilities: answers}
 			glide.Importance = &core.Distribution[core.ImportanceScores]{Probabilities: tc.scores}
 			generation := verdictPending(t, relay).Generation
-			if n := relay.snapshot.Assessment.Evidence.TurnReplyCount; n != 2 {
+			if n := relay.snapshot.Assessment.Evidence.ReplyCount(); n != 2 {
 				t.Fatalf("reply count = %d", n)
 			}
 			delivery := map[string]float64{"r0": 0, "r1": 1}
@@ -2048,4 +2048,77 @@ func TestGlideBackgroundRefreshKeepsDeliveryAndSilence(t *testing.T) {
 		}
 		relay.Shutdown()
 	}
+}
+
+func TestGlideSilentHarnessTurnDoesNotRepublishPreviousAnswer(t *testing.T) {
+	relay := settledClaudeRelay(t, t.TempDir())
+	defer relay.Shutdown()
+	relay.setAcpReady(true)
+	journalTestSessionConfigured(t, relay)
+	submitRelay(relay, "ask-turn", prompt("How many jobs remain?"))
+	journalTestClaim(t, relay)
+	settledReplyWithID(t, relay, settledID("answer"), "One job remains.")
+	finishPrompt(relay, "ask-turn")
+	verdictPrepare(t, relay)
+	glide := glideAnswer("finished", nil)
+	glide.Answer = &core.Distribution[core.AnswerScores]{Probabilities: core.AnswerScores{Yes: 1}}
+	glide.Importance = &core.Distribution[core.ImportanceScores]{Probabilities: core.ImportanceScores{Five: 1}}
+	verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, glide)
+	if len(relay.snapshot.NotificationStack.Entries) != 1 {
+		t.Fatal("first answer was not published")
+	}
+	journalTestRecord(t, relay, core.RelayObservationHarnessTurnStarted{StartedAtMs: 1000})
+	if err := relay.settleHarnessTurn(nil, "end_turn"); err != nil {
+		t.Fatal(err)
+	}
+	verdictPrepare(t, relay)
+	e := relay.snapshot.Assessment.Evidence
+	facts := relay.ActivityFacts()
+	body, err := project(e, *e.Authorization, &facts, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := body.(jsonvalue.Object)
+	replies, _ := wire.Get("current_assistant_replies")
+	tail, _ := wire.Get("assistant_text_tail")
+	_, countSent := wire.Get("turn_reply_count")
+	_, history := e.Authorization.LatestExchange()
+	if len(history) != 1 || len(replies.([]any)) != 0 || tail != "" || countSent {
+		t.Fatalf("wrong turn evidence: %+v", wire)
+	}
+	verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, glide)
+	rating := relay.snapshot.Assessment.Relevance
+	if rating == nil || *rating != (core.TurnRelevance{}) || len(relay.snapshot.NotificationStack.Entries) != 1 {
+		t.Fatalf("silent turn rating %+v, entries %+v", rating, relay.snapshot.NotificationStack.Entries)
+	}
+}
+
+func TestGlideEarlierUnnamedAnswerSelectsItsMaterializedMessage(t *testing.T) {
+	relay := settledClaudeRelay(t, t.TempDir())
+	defer relay.Shutdown()
+	relay.setAcpReady(true)
+	journalTestSessionConfigured(t, relay)
+	submitRelay(relay, "ask-turn", prompt("How many jobs remain?"))
+	journalTestClaim(t, relay)
+	settledReplyWithID(t, relay, nil, "One job ")
+	settledReplyWithID(t, relay, nil, "remains.")
+	settledReplyWithID(t, relay, settledID("offer"), "Would you like its name?")
+	finishPrompt(relay, "ask-turn")
+	verdictPrepare(t, relay)
+	glide := glideAnswer("finished", nil)
+	glide.Answer = &core.Distribution[core.AnswerScores]{Probabilities: core.AnswerScores{Yes: 1}}
+	glide.Importance = &core.Distribution[core.ImportanceScores]{Probabilities: core.ImportanceScores{One: 1}}
+	glide.Delivery = &core.Distribution[map[string]float64]{Probabilities: map[string]float64{"r0": 1, "r1": 0}}
+	verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, glide)
+
+	materialized := reportingProjected(t, retainedEvents(relay))
+	target := relay.snapshot.NotificationStack.Entries[0].Message.(core.EntryMessageFound)
+	for _, item := range materialized.Transcript {
+		if item.StableID == target.Value {
+			if text, ok := core.MaterializedAgentMessageText([]core.TranscriptItem{*item}, target.Value); ok && text == "One job remains." {
+				return
+			}
+		}
+	}
+	t.Fatalf("target %q did not select the answer", target.Value)
 }

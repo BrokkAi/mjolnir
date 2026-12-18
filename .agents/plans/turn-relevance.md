@@ -81,3 +81,7 @@ The existing hosted proxy rejects an extra body field (HTTP 400 on a synthetic t
 Of 172 development cases with recoverable boundaries, trimming the reply list to this turn would change the evidence for 106. On the 128 single-reply turns, the full list found 33 answers with zero false alerts. Trimming it found 34 with five false alerts. The two variants differed on six control actions, including three changes from awaiting input to waiting for work. Neither changed quota or retry actions.
 
 The completed turn owns the relevance and message. Changes to running processes or the queue can require new control decisions, including on restart. These refreshes preserve both published and unpublished ratings. Only a change to the underlying conversation resets the rating. The regression tests cover legacy responses, snapshot storage and changing inventory.
+
+## Assistant messages and visibility
+
+Only a turn with new assistant text can deliver a rated message. For a silent turn the authorization context still carries the earlier conversation, the list of current replies is empty and the rating is zero. Older evidence without a count retains its previous interpretation. A regression test projects the real relay events from an unnamed answer followed by a named offer and reads the answer using its opening event ordinal. The completion lookup continues to serve unnamed final replies. Browser tests verify that opening Decisions with two retained answers loads each body only as it becomes visible.

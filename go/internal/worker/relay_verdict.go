@@ -330,12 +330,16 @@ func (r *DurableRelay) preparePendingAssessment() error {
 	}
 	evidence.Background = background
 	evidence.Authorization = r.snapshot.AuthorizationContext()
-	if evidence.Authorization != nil && r.snapshot.TurnReplyCount > 1 {
+	count := r.snapshot.TurnReplyCount
+	if evidence.Authorization != nil {
 		_, replies := evidence.Authorization.LatestExchange()
-		if n := min(len(replies), r.snapshot.TurnReplyCount); n > 1 {
-			evidence.TurnReplyCount = n
-		}
+		count = min(len(replies), count)
 	}
+	if count == 0 {
+		// The turn context can still have the last completed message.
+		evidence.AssistantTextTail = ""
+	}
+	evidence.TurnReplyCount = &count
 	a.Evidence = &evidence
 	return r.storeAssessment(a)
 }
@@ -620,6 +624,10 @@ func (r *DurableRelay) applyGlideAssessment(ordinal uint64, glide core.Probabili
 	a.Glide = &glide
 	if a.Relevance == nil {
 		a.Relevance = glide.Relevance()
+		if a.Relevance != nil && a.Evidence.ReplyCount() == 0 {
+			// No assistant message exists for this turn to highlight.
+			a.Relevance = &core.TurnRelevance{}
+		}
 		a.DeliveryMessage = glide.DeliveryTarget(a.Evidence)
 		a.Attention = glideAttention(a.Glide, a.Relevance, action)
 	}

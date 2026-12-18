@@ -70,9 +70,9 @@ type ToolOutcome struct {
 }
 
 type TurnEvidence struct {
-	// Only multi-reply turns need a suffix length. Older clients and
-	// single replies use the ordinary final-message questions.
-	TurnReplyCount int             `json:"turn_reply_count,omitempty"`
+	// Zero means no assistant text. Evidence from older workers has no
+	// count and uses the ordinary final-message questions.
+	TurnReplyCount *int            `json:"turn_reply_count,omitempty"`
 	Authorization  *ContextHistory `json:"authorization,omitempty"`
 	// FinalToolCalls is the tool calls made after the last assistant text of
 	// the turn, oldest first, at most InFlightTools. Empty on older workers.
@@ -91,6 +91,13 @@ type TurnEvidence struct {
 	UserPromptTail     string               `json:"user_prompt_tail"`
 	AssistantTextTail  string               `json:"assistant_text_tail"`
 	Completion         *CompletionEvidence  `json:"completion,omitempty"`
+}
+
+func (e *TurnEvidence) ReplyCount() int {
+	if e == nil || e.TurnReplyCount == nil {
+		return 1
+	}
+	return *e.TurnReplyCount
 }
 
 // MarshalJSON writes ToolsInFlight as a list even when it is nil, as serde

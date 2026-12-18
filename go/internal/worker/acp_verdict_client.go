@@ -987,13 +987,13 @@ func (c VerdictClient) askGlideTurn(
 	// Older proxies reject extra JSON fields and ignore new headers. Direct
 	// providers receive the count in the same state as the upgraded proxy sends.
 	state := *evidence
-	if c.provider == nil {
-		state.TurnReplyCount = 0
+	if c.provider == nil && state.ReplyCount() > 1 {
+		state.TurnReplyCount = nil
 	}
 	// Fastino: "set your client read timeout above 170 seconds"
 	// https://docs.fastino.ai/troubleshooting/retries (supersedes older 300s
 	// notes).
-	response, err := c.postGlide(ctx, turnVerdictRoute(evidence.TurnReplyCount), authorization, false, 180*time.Second,
+	response, err := c.postGlide(ctx, turnVerdictRoute(evidence.ReplyCount()), authorization, false, 180*time.Second,
 		func(history *core.ContextHistory) (any, error) {
 			return project(&state, *history, facts, nativeAgentCount)
 		})
@@ -1012,7 +1012,7 @@ func (c VerdictClient) askGlideTurn(
 	if err != nil {
 		return core.Probabilities{}, fmt.Errorf("decode GLiDE verdict: %w", err)
 	}
-	probabilities, err := core.ParseTurnProbabilities(value, evidence.TurnReplyCount)
+	probabilities, err := core.ParseTurnProbabilities(value, evidence.ReplyCount())
 	if err != nil {
 		return core.Probabilities{}, err
 	}

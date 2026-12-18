@@ -202,23 +202,31 @@ func TurnQuestions(replyCount int) (json.RawMessage, error) {
 // DeliveryTarget resolves the winning reply before a background refresh
 // replaces the evidence. Prefer the later reply on equal probabilities.
 func (p *Probabilities) DeliveryTarget(e *TurnEvidence) *string {
-	if p.Delivery == nil || e == nil || e.Authorization == nil || e.TurnReplyCount < 2 {
+	n := e.ReplyCount()
+	if p.Delivery == nil || n < 2 || e.Authorization == nil {
 		return nil
 	}
 	_, replies := e.Authorization.LatestExchange()
-	if len(replies) < e.TurnReplyCount {
+	if len(replies) < n {
 		return nil
 	}
-	var id string
+	replies = replies[len(replies)-n:]
+	winner := 0
 	var best float64
-	for i, reply := range replies[len(replies)-e.TurnReplyCount:] {
+	for i := range replies {
 		if score := p.Delivery.Probabilities[fmt.Sprintf("r%d", i)]; score >= best {
-			id, best = reply.ID, score
+			winner, best = i, score
 		}
 	}
-	stable, ok := TranscriptStableID(id)
-	if !ok {
-		return nil
+	id := replies[winner].ID
+	if stable, ok := TranscriptStableID(id); ok {
+		return &stable
 	}
-	return &stable
+	// An unnamed reply opened during this turn uses the opening relay
+	// ordinal in both history and the transcript. A completion lookup is
+	// valid only for the last reply. It would show a later follow-up here.
+	if winner < n-1 && id != "" {
+		return &id
+	}
+	return nil
 }

@@ -253,7 +253,7 @@ func (s *RelaySnapshot) ApplySessionUpdate(update *acpschema.SessionUpdate, ordi
 			}
 			text := chunk.Content.Text.Text
 			editAssessmentContext(snapshot, func(context *ContextHistory) {
-				if context.Assistant(messageID, ordinal, text) {
+				if context.Assistant(messageID, ordinal, text) || snapshot.TurnReplyCount == 0 {
 					snapshot.TurnReplyCount++
 				}
 			})

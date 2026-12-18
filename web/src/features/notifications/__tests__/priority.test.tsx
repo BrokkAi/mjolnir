@@ -3053,7 +3053,13 @@ it('preserves work-complete quick-reply drafts across episode turnover and edits
 
 it('shows each answer in Decisions with its own retained message and keeps other updates in Activity', async () => {
   hydrate([liveRow('s1')], []);
-  mockFetch({ '/api/v1/sessions/s1/notification-message': () => jsonResponse({ text: 'The queue is empty.' }) });
+  const callbacks: IntersectionObserverCallback[] = [];
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: IntersectionObserverCallback) { callbacks.push(callback); }
+    observe() {}
+    disconnect() {}
+  });
+  const fetchMock = mockFetch({ '/api/v1/sessions/s1/notification-message': () => jsonResponse({ text: 'The queue is empty.' }) });
   const dispatch = vi.fn().mockResolvedValue(undefined);
   const entries = [1, 2, 3].map(seq => ({ kind: 'completion' as const, seq, session_id: 's1', created_at_ms: seq,
     completion: { kind: 'important' as const, completed_ordinal: seq, message: { found: 'agent:' + seq },
@@ -3063,7 +3069,13 @@ it('shows each answer in Decisions with its own retained message and keeps other
   useSessionStore.setState(state => ({ dispatchAction: dispatch, meta: { ...state.meta!, activity_feed: feed } }));
   useUiStore.getState().setPriorityTab('decisions');
   const { container } = render(<NotificationsView />);
-  expect(await screen.findAllByText('The queue is empty.')).toHaveLength(2);
+  expect(fetchMock.calls).toHaveLength(0);
+  const show = (i: number) => act(() => callbacks[i]([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
+  show(0);
+  expect(await screen.findByText('The queue is empty.')).toBeInTheDocument();
+  expect(fetchMock.calls).toHaveLength(1);
+  show(1);
+  await waitFor(() => expect(screen.getAllByText('The queue is empty.')).toHaveLength(2));
   expect(screen.getByRole('tab', { name: 'Decisions (2)' })).toBeInTheDocument();
   expect(Array.from(container.querySelectorAll('[data-decision-id]'), node => node.getAttribute('data-decision-id')))
     .toEqual(['completion:s1:3', 'completion:s1:1']);

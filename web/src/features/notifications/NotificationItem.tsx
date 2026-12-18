@@ -39,15 +39,15 @@ export function LazyMessage({
   expanded?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(!summary);
+  const [visible, setVisible] = useState(!summary && typeof IntersectionObserver === 'undefined');
   useEffect(() => { if (expanded) setVisible(true); }, [expanded]);
   useEffect(() => {
-    if (!summary || !ref.current) return;
+    if (visible || !ref.current) return;
     if (typeof IntersectionObserver === 'undefined') return;
     const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) { setVisible(true); observer.disconnect(); } });
     observer.observe(ref.current);
     return () => observer.disconnect();
-  }, [summary]);
+  }, [visible]);
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
