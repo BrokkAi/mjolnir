@@ -11,7 +11,9 @@ The terminal, desktop app, [Web UI](/web-viewer/) and phone share one Activity c
 
 Questions, input requests, work completions and failures stay in Activity when their controls go away. Answering a Decision Card adds a separate entry with the headline, your choice and any note. Dismissing a card also adds an entry.
 
-**Decisions** groups open cards, input requests and work completions by session. A `?` marks an explicit request, including one from a child session. A reply that looks like a question gets an `!` until you view Activity. The AFK screen’s **Waiting for you** list follows Decisions.
+**Decisions** groups open cards, input requests, answers and work completions by session. A `?` marks an explicit request, including one from a child session. A reply that looks like a question gets an `!` until you view Activity. The AFK screen’s **Waiting for you** list follows Decisions.
+
+On an answer or work completion, **Dismiss** clears just that item. **Ignore** hides current and future answers and work completions for that session in Decisions. They still appear in Activity. To undo Ignore, choose **Show answers and work completions in Decisions** from the session menu.
 
 **Go to Session** in the terminal and **Open Session** in the Web UI or desktop app dismiss the Work Complete notice you opened. The event stays in Activity.
 

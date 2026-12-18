@@ -135,7 +135,7 @@ func (d *DashboardState) pendingAnswers() []NotificationEntry {
 	if feed := d.activity.feed; feed != nil {
 		for _, ref := range feed.Answers {
 			target := core.NotificationDismissalAnswer{CompletedOrdinal: ref.Completion.CompletedOrdinal}
-			if entry := d.completionEntry(ref, target); entry != nil {
+			if entry := d.completionEntry(ref, target); entry != nil && d.entryIsDecision(entry) {
 				entries = append(entries, *entry)
 			}
 		}

@@ -17,7 +17,7 @@
 
 import { useEffect, useRef } from 'react';
 import { create } from 'zustand';
-import { attentionSessions, countsDecisionCard, visibleLaunchFailures, visibleWorkComplete } from './selectors';
+import { attentionSessions, countsDecisionCard, visibleFollowUps, visibleLaunchFailures, visibleWorkComplete } from './selectors';
 import {
   ApiError,
   configureApi,
@@ -986,7 +986,7 @@ function derived(state: SessionState, rows: Record<string, SessionRow>, ids: str
   for (const row of Object.values(rows)) if (visibleWorkComplete(row, 'decisions', counted.has(row.id) && cards.some(card => card.session_id === row.id && countsDecisionCard(card, row)), state.acceptedWorkCompleteDismissals)) counted.add(row.id);
   for (const { session_id } of state.meta?.activity_feed?.answers ?? []) {
     const row = rows[session_id];
-    if (row && !row.notifications_ignored) counted.add(session_id);
+    if (row && visibleFollowUps(row, 'decisions')) counted.add(session_id);
   }
   return { attentionRowIds, elicitationRowIds, attentionCount: counted.size + (failures?.length ?? 0) };
 }
