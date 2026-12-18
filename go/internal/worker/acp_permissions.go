@@ -57,12 +57,32 @@ func (q *planImplementationQueue) send(implementation PlanImplementation) error 
 	return nil
 }
 
-// close stops further sends; implementations already sent can still be
-// taken, as tokio's Receiver::close leaves them.
-func (q *planImplementationQueue) close() {
+// close stops sends and returns the number of approvals left unhandled.
+func (q *planImplementationQueue) close() int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.closed = true
+	n := len(q.queue)
+	q.queue = nil
+	return n
+}
+
+// atPromptEnd takes an accepted approval, or closes the queue atomically
+// when the turn would otherwise finish. A plan already taken keeps the turn
+// alive through restoration, so subsequent approvals remain admissible.
+func (q *planImplementationQueue) atPromptEnd(hasPlan bool) *PlanImplementation {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if hasPlan {
+		return nil
+	}
+	if len(q.queue) == 0 {
+		q.closed = true
+		return nil
+	}
+	plan := q.queue[0]
+	q.queue = q.queue[1:]
+	return &plan
 }
 
 // ready yields when an implementation may be waiting; take then takes it.

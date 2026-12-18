@@ -4133,6 +4133,28 @@ func TestCancellingAWizardInvalidatesChecksBeforeReopeningTheSameForm(t *testing
 	}
 }
 
+// The host resolves `~` and links before the mount is accepted, so a source
+// the shared mount check refuses only shows after resolution; the wizard
+// must say so on the entry rather than return to the review with a mount the
+// session would refuse.
+func TestAResolvedMountSourceTheSharedCheckRefusesStaysOnTheEntry(t *testing.T) {
+	dashboard := dashboardAtMountEditor("~/cache")
+	context := dashboard.PathInputContext()
+	if action := dashboard.ApplyResolvedMountSource(context, "~/cache", "/remote/cache,readonly", nil, nil); !wizardActionIsNone(action) {
+		t.Fatalf("action %s, want none", wzDebug(action))
+	}
+	mounts := wizardMounts(dashboard)
+	if len(mounts.mounts) != 0 {
+		t.Fatalf("a refused source was attached: %+v", mounts.mounts)
+	}
+	if mode, ok := dashboard.mode.(ModeNew); !ok || mode.step != WizardStepMounts {
+		t.Fatalf("the wizard left the mount entry: %T", dashboard.mode)
+	}
+	if mounts.error == nil || !strings.Contains(*mounts.error, "/remote/cache,readonly") {
+		t.Fatalf("the entry shows no refusal naming the source: %v", mounts.error)
+	}
+}
+
 func TestHomeMountApplyUsesResolvedSourceAndIgnoresChangedDestination(t *testing.T) {
 	dashboard := dashboardAtMountEditor("~/cache")
 	if message, invalid := validateMountEntry(wizardMounts(dashboard)); invalid {

@@ -4108,7 +4108,7 @@ func (r *SessionRecord) validate(mapID string) error {
 			return err
 		}
 	}
-	if err := ValidateAdditionalMounts(r.AdditionalMounts); err != nil {
+	if err := validateStoredAdditionalMounts(r.AdditionalMounts); err != nil {
 		return err
 	}
 	if strings.TrimSpace(r.Title) == "" {

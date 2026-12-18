@@ -386,10 +386,14 @@ type CommandSpec struct {
 	// teardown.
 	CreatesTarget bool
 	// Detaches: this command deliberately leaves a process running after it
-	// exits: it starts a detached worker, whose lifetime belongs to the
-	// session rather than to the launch. The executor still gives the command
-	// its own process group, and cancellation still signals that group, but
-	// the successful completion of a launch must not kill what it launched.
+	// exits: it starts a detached worker, or backgrounds a connection master
+	// that reads and writes through a helper in the command's own group,
+	// whose lifetime belongs to the session rather than to the launch. The
+	// executor still gives the command its own process group, and
+	// cancellation still signals that group. The group outlives the command
+	// only when the command exits successfully: after a failed exit (a
+	// non-zero status or a signal) the executor ends the group as for any
+	// other command.
 	Detaches bool
 	// preserveChildrenOnCancel lets child processes finish if the supervisor
 	// cancels this command. The caller must ensure children can complete
@@ -1198,27 +1202,90 @@ func OverlayUnsupportedFilesystem(filesystem string) (string, bool) {
 }
 
 // ValidateMountDestination: container destinations cannot use the
-// controller or login user's home.
+// controller or login user's home, and must be safe to put in an engine's
+// `--volume` and `--mount` text.
 func ValidateMountDestination(path string) error {
+	if err := validateMountDestinationPath(path); err != nil {
+		return err
+	}
+	return validateMountPathText(path, "")
+}
+
+func validateMountDestinationPath(path string) error {
 	if !IsAbsolute(path) || slices.Contains(targetsPathComponents(path), "..") {
-		return errors.New("additional mount destination must be a safe absolute container path; ~ is not supported")
+		return RefusalUnusablef("additional mount destination must be a safe absolute container path; ~ is not supported")
 	}
 	return nil
 }
 
-// ValidateAdditionalMounts checks every mount's source and destination and
-// refuses a destination configured twice.
+// validateMountPathText refuses a path the engines would read as more than a
+// path: `:` and `,` separate the fields of `--volume src:dst:mode` and of
+// `--mount type=bind,source=...`, and a control character ends or splits the
+// argument. A source may start with a Windows drive (`C:\`), whose colon is
+// part of the path.
+func validateMountPathText(path, drive string) error {
+	text := strings.TrimPrefix(path, drive)
+	for i := 0; i < len(text); i++ {
+		if c := text[i]; c < 0x20 || c == 0x7f || c == ',' || c == ':' {
+			return RefusalUnusablef("additional mount path %q contains a control character, ',' or ':', which container engines read as a separator; mount a path without them, for example through a symlink", path)
+		}
+	}
+	return nil
+}
+
+// validateMountSource checks the text of a mount source.
+func validateMountSource(source string) error {
+	drive := ""
+	if IsWindowsAbsolute(source) {
+		drive = source[:2]
+	}
+	if err := validateMountPathText(source, drive); err != nil {
+		return err
+	}
+	if slices.Contains(targetsPathComponents(source), "..") {
+		return RefusalUnusablef("additional mount source must not contain '..'")
+	}
+	return nil
+}
+
+// ValidateAdditionalMounts checks mounts that are about to be accepted or
+// launched: every access mode is a defined one, no path carries text an
+// engine would split, and no destination is configured twice. A session
+// record is loaded with validateStoredAdditionalMounts instead, so a mount
+// saved before these checks cannot make its session unlistable; it is
+// refused here when the session next resumes or its settings change.
 func ValidateAdditionalMounts(mounts []AdditionalMount) error {
+	return validateAdditionalMounts(mounts, true)
+}
+
+// validateStoredAdditionalMounts is the structure every stored mount keeps:
+// absolute paths and distinct destinations.
+func validateStoredAdditionalMounts(mounts []AdditionalMount) error {
+	return validateAdditionalMounts(mounts, false)
+}
+
+func validateAdditionalMounts(mounts []AdditionalMount, launchable bool) error {
 	destinations := map[string]bool{}
 	for _, mount := range mounts {
 		if !IsAbsoluteOnHostOrTarget(mount.Source) || mount.Source == "" {
-			return errors.New("additional mount source must be an absolute directory path")
+			return RefusalUnusablef("additional mount source must be an absolute directory path")
 		}
-		if err := ValidateMountDestination(mount.Destination); err != nil {
+		if err := validateMountDestinationPath(mount.Destination); err != nil {
 			return err
 		}
+		if launchable {
+			if !slices.Contains(MountAccessAll[:], mount.Access) {
+				return RefusalUnusablef("additional mount access %q is not one of ro, cow or rw", string(mount.Access))
+			}
+			if err := validateMountSource(mount.Source); err != nil {
+				return err
+			}
+			if err := validateMountPathText(mount.Destination, ""); err != nil {
+				return err
+			}
+		}
 		if destinations[mount.Destination] {
-			return fmt.Errorf("additional mount destination %q is configured more than once", mount.Destination)
+			return RefusalUnusablef("additional mount destination %q is configured more than once", mount.Destination)
 		}
 		destinations[mount.Destination] = true
 	}
@@ -2162,9 +2229,7 @@ func streamCommandWithStdin(
 	if err != nil {
 		return CommandOutput{}, fmt.Errorf("run %s for %s: %w", command.Program, command.Purpose, err)
 	}
-	if ownTree {
-		defer child.releaseTree()
-	}
+	defer releaseCommandTree(child, ownTree, command.Detaches)
 	// Reader goroutines keep the child's output pipes drained; a child that
 	// fills one while nobody reads would block instead of exiting.
 	reply := command.streamReply
@@ -2937,6 +3002,28 @@ func spawnTargetChild(process *exec.Cmd, stdin bool, ownTree bool) (child *targe
 
 func (c *targetChild) pid() int { return c.process.Process.Pid }
 
+// releaseCommandTree runs when the executor is done with a command. A command
+// that owns its tree ends it. A detached command's tree outlives the command
+// only when the command exited successfully; after a failure, a signal or an
+// abandoned wait, nothing it started is wanted, so the tree is ended as for
+// any other command. A detached command is not given a Windows job object, so
+// there releasing the tree does nothing.
+func releaseCommandTree(child *targetChild, ownTree, detaches bool) {
+	if ownTree || (detaches && !child.exitedSuccessfully()) {
+		child.releaseTree()
+	}
+}
+
+// exitedSuccessfully reports whether the child has exited with status 0.
+func (c *targetChild) exitedSuccessfully() bool {
+	select {
+	case <-c.exited:
+		return c.state != nil && c.state.Success()
+	default:
+		return false
+	}
+}
+
 // tryWait is the child's exit status once it has been reaped, without
 // waiting for it.
 func (c *targetChild) tryWait() (*os.ProcessState, error) {
@@ -3251,9 +3338,7 @@ func (e CancellableProcessExecutor) captureProcess(process *exec.Cmd, command *C
 	if err != nil {
 		return CommandOutput{}, fmt.Errorf("run %s for %s: %w", command.Program, command.Purpose, err)
 	}
-	if ownTree {
-		defer child.releaseTree()
-	}
+	defer releaseCommandTree(child, ownTree, command.Detaches)
 	stdoutReader := pipeCollectorSpawnOutput(stdout, gate, output)
 	defer stdoutReader.close()
 	stderrReader := pipeCollectorSpawn(stderr)
