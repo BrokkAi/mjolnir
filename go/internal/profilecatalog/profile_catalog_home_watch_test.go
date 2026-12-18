@@ -761,3 +761,49 @@ func TestANewCatalogGenerationDiscoversTheCurrentHome(t *testing.T) {
 		}
 	})
 }
+
+func TestDshCatalogTracksInheritedInstructionsAndProfileOverrides(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	kind := core.HarnessKindDsh
+	profile := t.TempDir()
+	canonical := filepath.Join(home, ".dsh")
+	if err := os.Mkdir(canonical, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now().Add(-2 * recentEditWindow)
+	write := func(dir, text string) {
+		t.Helper()
+		path := filepath.Join(dir, "AGENTS.md")
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		setModified(t, path, stamp)
+	}
+	check := func(previous *homeFiles) homeFiles {
+		t.Helper()
+		files := pollHome(t, profile, kind, previous)
+		inputs, ok := hashHomeInputs(profile, kind)
+		if !ok || homeDigest(kind, inputs) != files.digest {
+			t.Fatal("probe and watcher disagree")
+		}
+		return files
+	}
+	write(canonical, "\xff")
+	invalid := check(nil)
+	write(canonical, "ok")
+	repaired := check(&invalid)
+	if invalid.digest == repaired.digest {
+		t.Fatal("repairing inherited instructions must invalidate discovery")
+	}
+	write(profile, "ab")
+	own := check(&repaired)
+	if own.digest == repaired.digest {
+		t.Fatal("same-size override reused the default file's hash")
+	}
+	write(canonical, "ignored")
+	if check(&own).digest != own.digest {
+		t.Fatal("shadowed default changed discovery")
+	}
+}

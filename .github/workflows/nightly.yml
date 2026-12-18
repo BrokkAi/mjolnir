@@ -24,6 +24,7 @@ jobs:
   # The report script finds the lane's failed jobs by the job name prefix
   # "macOS / ...".
   macos:
+    if: (github.event_name != 'schedule' || github.repository == 'BrokkAi/mjolnir')
     name: macOS
     uses: ./.github/workflows/go-macos.yml
 
@@ -34,7 +35,7 @@ jobs:
   report-macos:
     name: Update the macOS tracking issue
     needs: macos
-    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master') }}
+    if: ${{ github.repository == 'BrokkAi/mjolnir' && !cancelled() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -60,7 +61,7 @@ jobs:
   release:
     name: Release master
     needs: macos
-    if: ${{ github.event_name == 'schedule' }}
+    if: ${{ github.repository == 'BrokkAi/mjolnir' && github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

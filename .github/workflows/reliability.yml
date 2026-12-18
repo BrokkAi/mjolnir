@@ -35,6 +35,7 @@ env:
 
 jobs:
   crash-matrix:
+    if: (github.event_name != 'schedule' || github.repository == 'BrokkAi/mjolnir')
     name: Process and durability crashes
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -86,6 +87,7 @@ jobs:
         retention-days: 30
 
   browser:
+    if: (github.event_name != 'schedule' || github.repository == 'BrokkAi/mjolnir')
     name: Chromium and TUI convergence
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -124,6 +126,7 @@ jobs:
         retention-days: 30
 
   soak:
+    if: (github.event_name != 'schedule' || github.repository == 'BrokkAi/mjolnir')
     name: Seeded multi-client soak
     runs-on: ubuntu-latest
     timeout-minutes: 75

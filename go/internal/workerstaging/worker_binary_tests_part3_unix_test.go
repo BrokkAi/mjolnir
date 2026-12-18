@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -132,12 +133,13 @@ func TestStagingAndSyncAgreeOnLinkedAndOversizedSkills(t *testing.T) {
 func TestStageClaudeProfileSkipsDanglingAllowlistSymlinks(t *testing.T) {
 	outside := t.TempDir()
 	home := t.TempDir()
+	writeFixture(t, filepath.Join(outside, "CLAUDE.md"), []byte("default instructions"))
 	makeFixtureLink(t, filepath.Join(outside, "missing"), filepath.Join(home, "CLAUDE.md"))
 	writeFixture(t, filepath.Join(home, "settings.json"), []byte("{}"))
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 
-	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(outside), staged); err != nil {
 		t.Fatal(err)
 	}
 
@@ -146,5 +148,64 @@ func TestStageClaudeProfileSkipsDanglingAllowlistSymlinks(t *testing.T) {
 	}
 	if !isFile(filepath.Join(staged, "settings.json")) {
 		t.Fatal("the settings were not staged")
+	}
+}
+
+func TestDanglingCodexRulesLinkNeverEnablesInheritedApprovals(t *testing.T) {
+	defaultHome := t.TempDir()
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	writeFixture(t, filepath.Join(defaultHome, "rules/default.rules"), []byte("prefix_rule(pattern=[\"example\"], decision=\"allow\")\n"))
+	makeFixtureLink(t, filepath.Join(defaultHome, "missing"), filepath.Join(profile.Home, "rules"))
+	staged := t.TempDir()
+	if err := StageProfile(&profile, core.SkillSourcesForHome(defaultHome), staged); err != nil {
+		t.Fatal(err)
+	}
+	if fixtureExists(filepath.Join(staged, "rules")) {
+		t.Fatal("a broken profile link enabled default approvals")
+	}
+}
+
+func TestUnusableSkillEntriesLeaveDefaultsAvailable(t *testing.T) {
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	root := filepath.Join(profile.Home, "skills")
+	makeFixtureDir(t, root)
+	if err := syscall.Mkfifo(filepath.Join(root, "review"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	makeFixtureLink(t, root, filepath.Join(root, "cycle"))
+	makeFixtureLink(t, "self", filepath.Join(root, "self"))
+	makeFixtureLink(t, "second", filepath.Join(root, "first"))
+	makeFixtureLink(t, "first", filepath.Join(root, "second"))
+	checkDefaultSkills(t, profile)
+}
+
+func TestUnusableSkillsDirectoryLeavesDefaultsAvailable(t *testing.T) {
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	makeFixtureLink(t, "skills", filepath.Join(profile.Home, "skills"))
+	checkDefaultSkills(t, profile)
+}
+
+func checkDefaultSkills(t *testing.T, profile core.HarnessProfile) {
+	t.Helper()
+	defaultHome := t.TempDir()
+	names := []string{"review", "cycle", "self", "first", "second"}
+	for _, name := range names {
+		writeFixture(t, filepath.Join(defaultHome, "skills", name, "SKILL.md"), []byte(name))
+	}
+	staged := t.TempDir()
+	sources := core.SkillSourcesForHome(defaultHome)
+	if err := StageProfile(&profile, sources, staged); err != nil {
+		t.Fatal(err)
+	}
+	synced, err := core.SessionSkillsFromSources(profile.Kind, sources.ForProfile(profile.Home), core.SkillsArchiveFormatGzip, core.SkillsScopeIsolated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed, err := core.CollectSkills(profile.Kind, staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(synced.Entries()) != len(names) || !reflect.DeepEqual(installed.Entries(), synced.Entries()) {
+		t.Fatalf("want all default skills, staged %v, synced %v", installed.Entries(), synced.Entries())
 	}
 }
