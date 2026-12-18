@@ -149,7 +149,6 @@ func TestScoredWaitingAlertsOnceUntilPersonResponds(t *testing.T) {
 		s.applyPromptCompletionAssessment(id, "end_turn", nil, completed, 1)
 		a := *s.Assessment
 		a.Action, a.Status = &waiting, StatusAssessed
-		a.Relevance = &TurnRelevance{Importance: 1}
 		for _, ordinal := range []uint64{completed + 1, completed + 2} {
 			if err := s.ApplyTurnAssessmentUpdated(&a, ordinal, 2); err != nil {
 				t.Fatal(err)

@@ -25,8 +25,7 @@ const (
 	SessionAttentionUnknown     SessionAttention = "unknown"
 )
 
-// TurnRelevance rates a completed reply independently of the worker's
-// control action. Missing on turns classified before graded importance.
+// TurnRelevance rates one assistant message independently of worker actions.
 type TurnRelevance struct {
 	Answer     bool `json:"answer"`
 	Importance int  `json:"importance"`
@@ -47,7 +46,10 @@ const (
 )
 
 type NotificationStackEntry struct {
-	// A late rating may arrive after a newer turn was already read.
+	// A rating is keyed by its first message event. Refresh the body
+	// when more text arrives without changing its dismissal identity.
+	MessageRevision uint64 `json:"message_revision,omitempty"`
+	// A late rating may arrive after a newer message was already read.
 	PublishedOrdinal uint64           `json:"published_ordinal,omitempty"`
 	Relevance        *TurnRelevance   `json:"relevance,omitempty"`
 	CompletedOrdinal uint64           `json:"completed_ordinal"`
@@ -59,7 +61,7 @@ type NotificationStackEntry struct {
 // ReadOrdinal orders receipts by publication while the completion
 // remains the identity of both the delivered message and its dismissal.
 func (e *NotificationStackEntry) ReadOrdinal() uint64 {
-	return max(e.PublishedOrdinal, e.CompletedOrdinal)
+	return max(e.MessageRevision, e.PublishedOrdinal, e.CompletedOrdinal)
 }
 
 // IsUnread reports whether a reader whose receipt is viewedThrough still owes

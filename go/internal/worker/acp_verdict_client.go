@@ -23,7 +23,6 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // nextRequest numbers classifier requests, from 1 (Rust NEXT_REQUEST).
@@ -279,7 +278,7 @@ func (a *VerdictAttempt) diagnosticOutcome(outcome, reason string) (string, stri
 	case reason == "automatic_action_suppressed":
 		return "suppressed", "User input, pause, or a budget limit prevents automatic work."
 	case reason == "rating_only":
-		return "applied", "Mj rated the earlier reply and left the current turn unchanged."
+		return "applied", "Mj rated an assistant message."
 	case reason == "stale_turn":
 		return "stale", "A newer turn or user action superseded this assessment."
 	case reason == "request_failed":
@@ -397,9 +396,6 @@ func (c VerdictClient) post(ctx context.Context, route verdictRoute, timeout tim
 		request.Header[name] = values
 	}
 	request.Header.Set("Content-Type", "application/json")
-	if c.provider == nil && route.turnReplyCount > 1 {
-		request.Header.Set("X-MJ-Turn-Reply-Count", strconv.Itoa(route.turnReplyCount))
-	}
 	response, err := c.client.Do(request)
 	if err != nil {
 		cancel()
@@ -861,9 +857,13 @@ func (c VerdictClient) askGlideLogged(
 	facts *core.ActivityFacts,
 	native int,
 ) (*VerdictAttempt, core.Probabilities, error) {
+	title, detail, contract := "Assess the completed turn", "Authorization and runtime observations.", "glide-turn-v1"
+	if evidence.Phase == core.TurnPhaseMessage {
+		title, detail, contract = "Rate the assistant message", "User question and recent replies.", "message-relevance-v1"
+	}
 	var diagnostic *core.Attempt
 	if c.log != nil {
-		attempt := c.log.Start(session, "activity", "Assess the completed turn", "Authorization and runtime observations.")
+		attempt := c.log.Start(session, "activity", title, detail)
 		diagnostic = &attempt
 	}
 	attempt := c.newAttempt(diagnostic, session, generation, evidence.Phase)
@@ -871,28 +871,19 @@ func (c VerdictClient) askGlideLogged(
 		"generation", generation, "summary_bytes", len(evidence.TranscriptSummary))
 	answer, err := func() (core.Probabilities, error) {
 		if evidence.Authorization == nil {
-			return core.Probabilities{}, errors.New("missing completed-turn authorization")
+			return core.Probabilities{}, errors.New("missing classifier history")
 		}
 		history := *evidence.Authorization
-		control := controlEvidence(evidence, history)
-		body, err := project(&control, history, facts, native)
+		body, err := project(evidence, history, facts, native)
 		if err != nil {
 			return core.Probabilities{}, err
 		}
 		if diagnostic != nil {
-			details := jsonvalue.Object{
+			diagnostic.Update(nil, verdictTechnical(jsonvalue.Object{
 				{Key: "request", Value: body},
-				{Key: "contract", Value: "glide-turn-v1"},
+				{Key: "contract", Value: contract},
 				{Key: "model", Value: c.model()},
-			}
-			if len(evidence.BeforeInput) > 0 {
-				delivery, err := project(evidence, evidence.DeliveryHistory(history), facts, native)
-				if err != nil {
-					return core.Probabilities{}, err
-				}
-				details.Set("delivery_request", delivery)
-			}
-			diagnostic.Update(nil, verdictTechnical(details))
+			}))
 		}
 		answer, err := c.askGlideTurn(ctx, evidence, history, facts, native)
 		if err != nil {
@@ -903,10 +894,15 @@ func (c VerdictClient) askGlideLogged(
 			if err != nil {
 				return core.Probabilities{}, err
 			}
-			diagnostic.Update(nil, verdictTechnical(jsonvalue.Object{
-				{Key: "probabilities", Value: value},
-				{Key: "action", Value: string(core.Action(value))},
-			}))
+			details := jsonvalue.Object{{Key: "probabilities", Value: value}}
+			if evidence.Phase == core.TurnPhaseMessage {
+				rating := answer.Relevance()
+				details.Set("answer", rating.Answer)
+				details.Set("importance", rating.Importance)
+			} else {
+				details.Set("action", string(core.Action(value)))
+			}
+			diagnostic.Update(nil, verdictTechnical(details))
 		}
 		return answer, nil
 	}()
@@ -989,57 +985,23 @@ func (c VerdictClient) postGlide(
 	}
 }
 
-// A submitted form ends the earlier requests. The control classifier
-// and question locator see exactly the same remaining conversation.
-func controlEvidence(e *core.TurnEvidence, history core.ContextHistory) core.TurnEvidence {
-	control := *e
-	if n := len(e.BeforeInput); n > 0 {
-		control.BeforeInput = nil
-		control.TurnReplyCount = new(e.ReplyCount() - n)
-		control.AssistantTextTail = ""
-		if _, visible := history.LatestExchange(); len(visible) > 0 {
-			control.AssistantTextTail = transcript.Tail(visible[len(visible)-1].Text, core.AssistantTextBytes)
-		}
-	}
-	return control
-}
-
-// Share the request whenever the two judgments see the same messages.
-// Only turns spanning an answered form require a second view. Never let
-// control probabilities computed on resolved questions drive the worker.
-func (c VerdictClient) askGlideTurn(ctx context.Context, evidence *core.TurnEvidence, history core.ContextHistory, facts *core.ActivityFacts, native int) (core.Probabilities, error) {
-	control := controlEvidence(evidence, history)
-	result, err := c.classifyTurn(ctx, &control, history, facts, native)
-	if err != nil || len(evidence.BeforeInput) == 0 {
-		return result, err
-	}
-	delivery, err := c.classifyTurn(ctx, evidence, evidence.DeliveryHistory(history), facts, native)
-	if err != nil {
-		return core.Probabilities{}, err
-	}
-	result.Answer, result.Importance, result.Delivery = delivery.Answer, delivery.Importance, delivery.Delivery
-	return result, nil
-}
-
-func (c VerdictClient) classifyTurn(
+func (c VerdictClient) askGlideTurn(
 	ctx context.Context,
 	evidence *core.TurnEvidence,
 	authorization core.ContextHistory,
 	facts *core.ActivityFacts,
 	nativeAgentCount int,
 ) (core.Probabilities, error) {
-	// Older proxies reject extra JSON fields and ignore new headers. Direct
-	// providers receive the count in the same state as the upgraded proxy sends.
-	state := *evidence
-	if c.provider == nil && state.ReplyCount() > 1 {
-		state.TurnReplyCount = nil
-	}
 	// Fastino: "set your client read timeout above 170 seconds"
 	// https://docs.fastino.ai/troubleshooting/retries (supersedes older 300s
 	// notes).
-	response, err := c.postGlide(ctx, turnVerdictRoute(evidence.ReplyCount()), authorization, false, 180*time.Second,
+	route := turnVerdictRoute
+	if evidence.Phase == core.TurnPhaseMessage {
+		route = messageRoute
+	}
+	response, err := c.postGlide(ctx, route, authorization, false, 180*time.Second,
 		func(history *core.ContextHistory) (any, error) {
-			return project(&state, *history, facts, nativeAgentCount)
+			return project(evidence, *history, facts, nativeAgentCount)
 		})
 	if err != nil {
 		return core.Probabilities{}, err
@@ -1056,7 +1018,10 @@ func (c VerdictClient) classifyTurn(
 	if err != nil {
 		return core.Probabilities{}, fmt.Errorf("decode GLiDE verdict: %w", err)
 	}
-	probabilities, err := core.ParseTurnProbabilities(value, evidence.ReplyCount())
+	if evidence.Phase == core.TurnPhaseMessage {
+		return core.ParseMessageProbabilities(value)
+	}
+	probabilities, err := core.ProbabilitiesParse(value)
 	if err != nil {
 		return core.Probabilities{}, err
 	}

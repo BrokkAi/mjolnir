@@ -2177,7 +2177,7 @@ type RelaySnapshot struct {
 
 	// Prompted and autonomous turns may each contain several replies.
 	PendingRatings        []TurnAssessment `json:"pending_ratings,omitempty"`
-	TurnReplyCount        int              `json:"turn_reply_count,omitempty"`
+	MessageStream         *MessageStream   `json:"message_stream,omitempty"`
 	CompletedReplyMessage *string          `json:"completed_reply_message,omitempty"`
 	ManagedSubagent       bool             `json:"managed_subagent"`
 	// Whether the work processes the latest finished turn left running are

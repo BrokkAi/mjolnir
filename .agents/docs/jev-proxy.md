@@ -4,6 +4,10 @@ The public service is `https://mj-jev-proxy.eng-admin-a63.workers.dev`, deployed
 
 The turn-verdict routes accept POST JSON turn evidence. The proxy supplies the fixed model and versioned questions: `verdict_questions.json` for v7 (all `verdict_questions*.json` files are in `services/jev-proxy/src/`, moved out of `mj-core` once no Rust code used them), frozen `verdict_questions_v5.json` for v5, `verdict_questions_v4.json` for v4, `verdict_questions_v3.json` for v3, and the frozen v2/v1 files for older routes. Current builds send classifier evidence to GLiDE (Fastino) through the hosted proxy. mj does not use a local TypeSafe key, and current builds send nothing to TypeSafe. The proxy retains legacy Jev routes for older releases. Changing a question resource requires deploying the Worker only; no Rust code embeds these files.
 
+## Assistant message relevance
+
+`POST /v1/message-relevance` rates an assistant message independently of `/v1/glide-turn-verdict`. It accepts the strings `latest_user_message` and `message` and a list of strings in `previous_replies`. The questions in `go/internal/core/data/activity/message_relevance.json` return distributions for `answer` and `importance`. The route shares the GLiDE authentication and rate limiter. Use invented examples for smoke tests.
+
 ## Help search (removed)
 
 `POST /v1/help-search` and `HELP_RATE_LIMITER` were removed from the source on 2026-11-13 at the user's direction ("if not, just remove it instead of porting to glide"). No Rust code called the route after the command palette replaced Help on 2026-10-27; only releases before that date used it, and they get a 404 once the proxy is deployed from this source. The route stays live until that deployment. Do not deploy the proxy just for this; it goes out with the next proxy deployment.

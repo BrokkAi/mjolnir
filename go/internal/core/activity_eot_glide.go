@@ -7,12 +7,9 @@ package core
 import (
 	_ "embed"
 	"encoding/json"
-	"fmt"
-
-	"github.com/BrokkAi/acp-go/jsonvalue"
 )
 
-// Questions is the shared GLiDE turn question set.
+// Questions is the frozen GLiDE turn question set.
 //
 //go:embed data/activity/eot_glide_questions.json
 var Questions string
@@ -136,8 +133,12 @@ func BackgroundNeeded(answers any, hasBackground bool) *bool {
 	return nil
 }
 
-// Relevance returns nil for a proxy that predates the two presentation
-// questions. Its legacy attention rule still applies to those turns.
+// MessageQuestions are shared with the hosted message classifier.
+//
+//go:embed data/activity/message_relevance.json
+var MessageQuestions string
+
+// Relevance reads the two validated message distributions.
 func (p *Probabilities) Relevance() *TurnRelevance {
 	if p.Answer == nil || p.Importance == nil {
 		return nil
@@ -157,79 +158,4 @@ func (p *Probabilities) Relevance() *TurnRelevance {
 		}
 	}
 	return result
-}
-
-//go:embed data/activity/eot_multi_reply.json
-var multiReplyWording []byte
-
-// TurnQuestions matches the hosted proxy for direct providers. The selector
-// ranges over the current turn only, never over earlier automatic turns.
-func TurnQuestions(replyCount int) (json.RawMessage, error) {
-	if replyCount < 2 {
-		return json.RawMessage(Questions), nil
-	}
-	var wording struct{ Answer, Yes, Importance, Delivery, Criterion string }
-	if err := json.Unmarshal(multiReplyWording, &wording); err != nil {
-		return nil, err
-	}
-	value, err := jsonvalue.Parse([]byte(Questions))
-	if err != nil {
-		return nil, err
-	}
-	questions := value.(jsonvalue.Object)
-	for _, axis := range questions {
-		switch axis.Key {
-		case "answer":
-			q := axis.Value.(jsonvalue.Object)
-			q.Set("instructions", wording.Answer)
-			criteria, _ := agentJSONGet(q, "criteria")
-			c := criteria.(jsonvalue.Object)
-			c.Set("yes", wording.Yes)
-		case "importance":
-			q := axis.Value.(jsonvalue.Object)
-			q.Set("instructions", wording.Importance)
-		}
-	}
-	criteria := make(jsonvalue.Object, replyCount)
-	for i := range replyCount {
-		criteria[i].Key = fmt.Sprintf("r%d", i)
-		criteria[i].Value = fmt.Sprintf("Reply %d%s", i, wording.Criterion)
-	}
-	questions.Set("delivery", jsonvalue.Object{{Key: "type", Value: "choice"}, {Key: "instructions", Value: wording.Delivery}, {Key: "criteria", Value: criteria}})
-	return jsonvalue.Marshal(questions)
-}
-
-// DeliveryTarget resolves the winning reply before a background refresh
-// replaces the evidence. Prefer the later reply on equal probabilities.
-func (p *Probabilities) DeliveryTarget(e *TurnEvidence) *string {
-	n := e.ReplyCount()
-	if e == nil || n == 0 || e.Authorization == nil {
-		return nil
-	}
-	history := e.DeliveryHistory(*e.Authorization)
-	_, replies := history.LatestExchange()
-	if len(replies) < n {
-		return nil
-	}
-	replies = replies[len(replies)-n:]
-	winner := n - 1
-	if p.Delivery != nil {
-		var best float64
-		for i := range replies {
-			if score := p.Delivery.Probabilities[fmt.Sprintf("r%d", i)]; score >= best {
-				winner, best = i, score
-			}
-		}
-	}
-	id := replies[winner].ID
-	if stable, ok := TranscriptStableID(id); ok {
-		return &stable
-	}
-	// An unnamed reply opened during this turn uses the opening relay
-	// ordinal in both history and the transcript. A completion lookup is
-	// valid only for the last reply. It would show a later follow-up here.
-	if winner < n-1 && id != "" {
-		return &id
-	}
-	return nil
 }

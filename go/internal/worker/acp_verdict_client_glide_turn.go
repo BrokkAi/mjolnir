@@ -17,15 +17,28 @@ import (
 // project is the GLiDE completed-turn request body (a JSON value) for
 // evidence, judged against history.
 func project(evidence *core.TurnEvidence, history core.ContextHistory, facts *core.ActivityFacts, nativeAgentCount int) (any, error) {
+	latestText, messages := history.LatestExchange()
+	if evidence.Phase == core.TurnPhaseMessage {
+		if len(messages) == 0 {
+			return nil, errors.New("missing assistant message")
+		}
+		previous := make([]any, 0, len(messages)-1)
+		for _, reply := range messages[:len(messages)-1] {
+			previous = append(previous, reply.Text)
+		}
+		var body any = jsonvalue.Object{
+			{Key: "latest_user_message", Value: latestText},
+			{Key: "previous_replies", Value: previous},
+			{Key: "message", Value: messages[len(messages)-1].Text},
+		}
+		core.RedactJSONStrings(&body)
+		return body, nil
+	}
 	if evidence.Phase != core.TurnPhaseReplied {
 		return nil, errors.New("GLiDE requires a completed turn")
 	}
 	base := *evidence
 	base.TranscriptSummary = ""
-	base.BeforeInput = nil
-	if base.ReplyCount() < 2 {
-		base.TurnReplyCount = nil
-	}
 	authorization := history
 	base.Authorization = &authorization
 	parsed, err := jsonvalue.Parse(core.RequestBody(base, nil))
@@ -35,10 +48,6 @@ func project(evidence *core.TurnEvidence, history core.ContextHistory, facts *co
 	body, ok := parsed.(jsonvalue.Object)
 	if !ok {
 		return nil, errors.New("GLiDE evidence is not an object")
-	}
-	latestText, messages := history.LatestExchange()
-	if evidence.ReplyCount() == 0 {
-		messages = nil
 	}
 	body.Set("latest_user_message", latestText)
 	replies := make([]any, 0, len(messages))

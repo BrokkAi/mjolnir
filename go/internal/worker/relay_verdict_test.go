@@ -328,13 +328,8 @@ func TestGlideCompletedTurnTransportAndReplayPreserveActionWithoutContinue(t *te
 		if assessment.Glide == nil {
 			t.Fatal("the GLiDE distributions were not stored")
 		}
-		var expectedAttention *core.AssessmentAttention
-		if assessment.Action == nil || *assessment.Action != core.AssessmentActionAwaitInput {
-			important := core.AssessmentAttentionImportant
-			expectedAttention = &important
-		}
-		if !reflect.DeepEqual(assessment.Attention, expectedAttention) {
-			t.Fatalf("attention = %v, want %v", assessment.Attention, expectedAttention)
+		if assessment.Attention != nil || len(relay.snapshot.NotificationStack.Entries) > 0 && assessment.Action != nil && *assessment.Action != core.AssessmentActionAwaitInput {
+			t.Fatal("a control judgment published an assistant message")
 		}
 		legacy := snapshotTestDecode[jsonvalue.Object](t, journalTestJSON(t, assessment.Glide))
 		legacy.Delete("attention")
@@ -1913,186 +1908,6 @@ func TestMcodeStaleTurnRetryRequiresCurrentTypedEvidenceAndNoQuestion(t *testing
 
 // The worker keeps the control request and the scored reply independently.
 // A late locator can change which question opens, never which answer is read.
-func TestGlideRelevanceSurvivesLocatorAndJournalReplay(t *testing.T) {
-	for _, tc := range []struct {
-		name            string
-		action          string
-		answer, publish bool
-		scores          core.ImportanceScores
-		want            int
-	}{
-		{"answer before follow-up", "await_input", true, true, core.ImportanceScores{Two: 1}, 2},
-		{"answer with question", "await_input", true, true, core.ImportanceScores{Zero: 1}, 0},
-		{"important with question", "await_input", false, true, core.ImportanceScores{Three: 1}, 3},
-		{"routine with inferred question", "await_input", false, true, core.ImportanceScores{One: 1}, 1},
-		{"suppressed", "finished", true, true, core.ImportanceScores{One: 1}, 1},
-		{"important delivery", "finished", false, true, core.ImportanceScores{Five: 1}, 5},
-		{"ordinary update", "finished", false, false, core.ImportanceScores{Two: 1}, 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			relay := settledClaudeRelay(t, dir)
-			relay.setAcpReady(true)
-			journalTestSessionConfigured(t, relay)
-			submitRelay(relay, "first-turn", prompt("What changed?"))
-			journalTestClaim(t, relay)
-			earlier := tc.name == "answer before follow-up"
-			if earlier {
-				settledReplyWithID(t, relay, settledID("result"), "The queue ")
-				settledReplyWithID(t, relay, settledID("result"), "is empty.")
-				settledReplyWithID(t, relay, settledID("question"), "Do you want more detail?")
-			} else {
-				settledReplyWithID(t, relay, settledID("question"), "Do you want more detail?")
-				settledReplyWithID(t, relay, settledID("final"), "The queue is empty.")
-			}
-			finishPrompt(relay, "first-turn")
-			verdictPrepare(t, relay)
-			glide := glideAnswer(tc.action, nil)
-			answers := core.AnswerScores{No: 1}
-			if tc.answer {
-				answers = core.AnswerScores{Yes: 1}
-			}
-			glide.Answer = &core.Distribution[core.AnswerScores]{Probabilities: answers}
-			glide.Importance = &core.Distribution[core.ImportanceScores]{Probabilities: tc.scores}
-			generation := verdictPending(t, relay).Generation
-			if n := relay.snapshot.Assessment.Evidence.ReplyCount(); n != 2 {
-				t.Fatalf("reply count = %d", n)
-			}
-			delivery := map[string]float64{"r0": 0, "r1": 1}
-			if earlier {
-				delivery["r0"], delivery["r1"] = 1, 0
-			}
-			glide.Delivery = &core.Distribution[map[string]float64]{Probabilities: delivery}
-			if tc.name == "suppressed" {
-				relay.snapshot.AssessmentQuestions = []string{"pending-question"}
-			}
-			verdictApplyGlide(t, relay, generation, glide)
-			if tc.action == "await_input" {
-				if ok, err := relay.finishQuestionLocator(relay.snapshot.Assessment.CompletedOrdinal, settledID("agent:question")); !ok || err != nil {
-					t.Fatalf("locator = %v, %v", ok, err)
-				}
-			}
-			relay.Shutdown()
-			relay = settledReopen(t, dir)
-			defer relay.Shutdown()
-			a := relay.snapshot.Assessment
-			want := core.TurnRelevance{Answer: tc.answer, Importance: tc.want}
-			if a.Relevance == nil || *a.Relevance != want || a.Action == nil || string(*a.Action) != tc.action {
-				t.Fatalf("replayed assessment = %+v", a)
-			}
-			if tc.action == "await_input" {
-				if open := relay.snapshot.OpenRequest(); open == nil || open.QuestionMessage == nil || *open.QuestionMessage != "agent:question" {
-					t.Fatalf("request = %+v", open)
-				}
-			}
-			if tc.name == "suppressed" && a.Status != core.StatusSuperseded {
-				t.Fatalf("automation was not suppressed: %+v", a)
-			}
-			message := "agent:final"
-			if earlier {
-				message = "agent:result"
-			}
-			if tc.action == "await_input" && !tc.answer && tc.want < 3 {
-				message = "agent:question"
-			}
-			entries := relay.snapshot.NotificationStack.Entries
-			if !tc.publish {
-				if len(entries) != 0 {
-					t.Fatalf("unexpected update: %+v", entries)
-				}
-			} else if len(entries) != 1 || entries[0].Relevance == nil || *entries[0].Relevance != want || entries[0].Message != (core.EntryMessageFound{Value: message}) {
-				t.Fatalf("feed entries = %+v", entries)
-			}
-		})
-	}
-}
-
-func TestGlideBackgroundRefreshKeepsDeliveryAndSilence(t *testing.T) {
-	for _, answer := range []bool{false, true} {
-		temp := t.TempDir()
-		relay := verdictOpen(t, temp, "wait-delivery")
-		relay.setAcpReady(true)
-		setVerdictHarness(t, relay, core.HarnessKindClaude)
-		submitRelay(relay, "user-turn", prompt("How many jobs remain?"))
-		journalTestClaim(t, relay)
-		verdictTerminal(t, relay, core.ActiveAgentTerminal{TerminalID: "checks", Command: "checks", StartedAtMs: 100})
-		settledReplyWithID(t, relay, settledID("first"), "One job remains.")
-		settledReplyWithID(t, relay, settledID("second"), "I will wait for the checks.")
-		finishPrompt(relay, "user-turn")
-		verdictPrepare(t, relay)
-		rate := func(action string, isAnswer bool) core.Probabilities {
-			g := verdictParse(t, verdictSample(t, action))
-			g.Answer = &core.Distribution[core.AnswerScores]{Probabilities: core.AnswerScores{No: 1}}
-			g.Importance = &core.Distribution[core.ImportanceScores]{Probabilities: core.ImportanceScores{One: 1}}
-			if isAnswer {
-				g.Answer.Probabilities = core.AnswerScores{Yes: 1}
-				g.Importance.Probabilities = core.ImportanceScores{Three: 1}
-			}
-			return g
-		}
-		initial := rate("wait", answer)
-		initial.Delivery = &core.Distribution[map[string]float64]{Probabilities: map[string]float64{"r0": 1, "r1": 0}}
-		verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, initial)
-		before := relay.snapshot.NotificationStack
-		if (len(before.Entries) == 1) != answer {
-			t.Fatalf("initial stack %+v", before)
-		}
-		if err := relay.AgentTerminalClosed("checks"); err != nil {
-			t.Fatal(err)
-		}
-		verdictPrepare(t, relay)
-		verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, rate("finished", !answer))
-		a := relay.snapshot.Assessment
-		if a.Action == nil || *a.Action != core.AssessmentActionFinished || !reflect.DeepEqual(a.Relevance, initial.Relevance()) || a.DeliveryMessage == nil || *a.DeliveryMessage != "agent:first" || !reflect.DeepEqual(before, relay.snapshot.NotificationStack) {
-			t.Fatalf("background change altered the delivered reply or failed to finish: %+v, %+v", a, relay.snapshot.NotificationStack)
-		}
-		relay.Shutdown()
-	}
-}
-
-func TestGlideSilentHarnessTurnDoesNotRepublishPreviousAnswer(t *testing.T) {
-	relay := settledClaudeRelay(t, t.TempDir())
-	defer relay.Shutdown()
-	relay.setAcpReady(true)
-	journalTestSessionConfigured(t, relay)
-	submitRelay(relay, "ask-turn", prompt("How many jobs remain?"))
-	journalTestClaim(t, relay)
-	settledReplyWithID(t, relay, settledID("answer"), "One job remains.")
-	finishPrompt(relay, "ask-turn")
-	verdictPrepare(t, relay)
-	glide := glideAnswer("finished", nil)
-	glide.Answer = &core.Distribution[core.AnswerScores]{Probabilities: core.AnswerScores{Yes: 1}}
-	glide.Importance = &core.Distribution[core.ImportanceScores]{Probabilities: core.ImportanceScores{Five: 1}}
-	verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, glide)
-	if len(relay.snapshot.NotificationStack.Entries) != 1 {
-		t.Fatal("first answer was not published")
-	}
-	journalTestRecord(t, relay, core.RelayObservationHarnessTurnStarted{StartedAtMs: 1000})
-	if err := relay.settleHarnessTurn(nil, "end_turn"); err != nil {
-		t.Fatal(err)
-	}
-	verdictPrepare(t, relay)
-	e := relay.snapshot.Assessment.Evidence
-	facts := relay.ActivityFacts()
-	body, err := project(e, *e.Authorization, &facts, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wire := body.(jsonvalue.Object)
-	replies, _ := wire.Get("current_assistant_replies")
-	tail, _ := wire.Get("assistant_text_tail")
-	_, countSent := wire.Get("turn_reply_count")
-	_, history := e.Authorization.LatestExchange()
-	if len(history) != 1 || len(replies.([]any)) != 0 || tail != "" || countSent {
-		t.Fatalf("wrong turn evidence: %+v", wire)
-	}
-	verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, glide)
-	rating := relay.snapshot.Assessment.Relevance
-	if rating == nil || *rating != (core.TurnRelevance{}) || len(relay.snapshot.NotificationStack.Entries) != 1 {
-		t.Fatalf("silent turn rating %+v, entries %+v", rating, relay.snapshot.NotificationStack.Entries)
-	}
-}
-
 func TestGlideEarlierUnnamedAnswerSelectsItsMaterializedMessage(t *testing.T) {
 	relay := settledClaudeRelay(t, t.TempDir())
 	defer relay.Shutdown()
@@ -2103,13 +1918,12 @@ func TestGlideEarlierUnnamedAnswerSelectsItsMaterializedMessage(t *testing.T) {
 	settledReplyWithID(t, relay, nil, "One job ")
 	settledReplyWithID(t, relay, nil, "remains.")
 	settledReplyWithID(t, relay, settledID("offer"), "Would you like its name?")
-	finishPrompt(relay, "ask-turn")
-	verdictPrepare(t, relay)
-	glide := glideAnswer("finished", nil)
-	glide.Answer = &core.Distribution[core.AnswerScores]{Probabilities: core.AnswerScores{Yes: 1}}
-	glide.Importance = &core.Distribution[core.ImportanceScores]{Probabilities: core.ImportanceScores{One: 1}}
-	glide.Delivery = &core.Distribution[map[string]float64]{Probabilities: map[string]float64{"r0": 1, "r1": 0}}
-	verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, glide)
+	rtNoErr(relay.flushPendingTextChunk())
+	pending := takeMessage(t, relay)
+	verdictApplyGlide(t, relay, pending.Generation, messageScores(true, 1))
+	if relay.snapshot.ActivePrompt == nil {
+		t.Fatal("waited for completion")
+	}
 
 	materialized := reportingProjected(t, retainedEvents(relay))
 	target := relay.snapshot.NotificationStack.Entries[0].Message.(core.EntryMessageFound)
@@ -2123,140 +1937,117 @@ func TestGlideEarlierUnnamedAnswerSelectsItsMaterializedMessage(t *testing.T) {
 	t.Fatalf("target %q did not select the answer", target.Value)
 }
 
-func TestGlideAnsweredFormSeparatesDeliveryFromOutstandingQuestions(t *testing.T) {
-	for _, followUp := range []bool{false, true} {
-		relay := settledClaudeRelay(t, t.TempDir())
-		relay.setAcpReady(true)
-		journalTestSessionConfigured(t, relay)
-		submitRelay(relay, "first-turn", prompt("How many jobs remain?"))
-		journalTestClaim(t, relay)
-		settledReplyWithID(t, relay, settledID("answer"), "One job remains.")
-		settledAnswerElicitation(t, relay)
-		if followUp {
-			settledReplyWithID(t, relay, settledID("next"), "Which branch?")
-		}
-		finishPrompt(relay, "first-turn")
-		verdictPrepare(t, relay)
-		pending := verdictPending(t, relay)
-		e := pending.Evidence
-		facts := relay.ActivityFacts()
-		value, err := project(&e, e.DeliveryHistory(*e.Authorization), &facts, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		wire := verdictNormalized(t, value)
-		replies := wire["current_assistant_replies"].([]any)
-		n := 1
-		glide := glideAnswer("finished", nil)
-		if followUp {
-			n = 2
-			glide = glideAnswer("await_input", nil)
-			glide.Delivery = &core.Distribution[map[string]float64]{Probabilities: map[string]float64{"r0": 1, "r1": 0}}
-		}
-		if len(replies) != n || e.ReplyCount() != n || !strings.Contains(replies[0].(string), "One job remains.") || wire["before_input"] != nil {
-			t.Fatalf("lost delivered text: %v", wire)
-		}
-		if _, visible := e.Authorization.LatestExchange(); len(visible) != n-1 {
-			t.Fatalf("answered form leaked into control history: %v", visible)
-		}
-		glide.Answer = &core.Distribution[core.AnswerScores]{Probabilities: core.AnswerScores{Yes: 1}}
-		glide.Importance = &core.Distribution[core.ImportanceScores]{Probabilities: core.ImportanceScores{One: 1}}
-		verdictApplyGlide(t, relay, pending.Generation, glide)
-		entries := relay.snapshot.NotificationStack.Entries
-		if len(entries) != 1 || entries[0].Message != (core.EntryMessageFound{Value: "agent:answer"}) || !entries[0].Relevance.Answer {
-			t.Fatalf("wrong delivery: %+v", entries)
-		}
-		if followUp {
-			req := relay.questionLocatorRequest(pending.Generation)
-			if req == nil || !slices.Equal(req.MessageIDs, []string{"next"}) {
-				t.Fatalf("locator: %+v", req)
-			}
-		}
-		relay.Shutdown()
+func takeMessage(t *testing.T, r *DurableRelay) PendingRepliedVerdict {
+	t.Helper()
+	p, ok := r.pendingMessageRating()
+	if !ok || p.Evidence.Phase != core.TurnPhaseMessage {
+		t.Fatal("no pending message")
+	}
+	return p
+}
+
+func messageScores(answer bool, level int) core.Probabilities {
+	var scores core.ImportanceScores
+	*([]*float64{&scores.Zero, &scores.One, &scores.Two, &scores.Three, &scores.Four, &scores.Five}[level]) = 1
+	yn := core.AnswerScores{No: 1}
+	if answer {
+		yn = core.AnswerScores{Yes: 1}
+	}
+	return core.Probabilities{Answer: &core.Distribution[core.AnswerScores]{Probabilities: yn}, Importance: &core.Distribution[core.ImportanceScores]{Probabilities: scores}}
+}
+
+func TestGlideLiveMessagesAndForm(t *testing.T) {
+	r := settledClaudeRelay(t, t.TempDir())
+	defer r.Shutdown()
+	r.setAcpReady(true)
+	journalTestSessionConfigured(t, r)
+	submitRelay(r, "first-turn", prompt("How many jobs remain and what are their names?"))
+	journalTestClaim(t, r)
+	settledReplyWithID(t, r, settledID("a"), "One job remains.")
+	journalTestRecord(t, r, core.RelayObservationElicitationRequested{Request: core.ElicitationRequest{ID: "form"}})
+	first := takeMessage(t, r)
+	verdictApplyGlide(t, r, first.Generation, messageScores(true, 1))
+	if r.snapshot.ActivePrompt == nil || len(r.snapshot.NotificationStack.Entries) != 1 {
+		t.Fatal("answer did not arrive during the form")
+	}
+	settledAnswerElicitation(t, r)
+	settledReplyWithID(t, r, settledID("b"), "Its name is build.")
+	settledReplyWithID(t, r, settledID("offer"), "Which target?")
+	finishPrompt(r, "first-turn")
+	verdictPrepare(t, r)
+	live := verdictPending(t, r)
+	second := takeMessage(t, r)
+	if live.Evidence.AssistantTextTail != "Which target?" {
+		t.Fatalf("control included resolved text %q", live.Evidence.AssistantTextTail)
+	}
+	value, err := project(&second.Evidence, *second.Evidence.Authorization, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := verdictNormalized(t, value)
+	if body["latest_user_message"] != "How many jobs remain and what are their names?" || body["message"] != "Its name is build." || !reflect.DeepEqual(body["previous_replies"], []any{"One job remains."}) {
+		t.Fatalf("message request = %v", body)
+	}
+	rtNoErr(r.failTurnAssessment(second.Generation, "request_failed"))
+	verdictApplyGlide(t, r, live.Generation, glideAnswer("await_input", nil))
+	if req := r.questionLocatorRequest(live.Generation); req == nil || !slices.Equal(req.MessageIDs, []string{"b", "offer"}) {
+		t.Fatalf("locator %v", req)
+	}
+	if r.snapshot.OpenRequest() == nil || r.snapshot.PendingRating(second.Generation).RetryAtMs == nil {
+		t.Fatal("message failure blocked the live action or lost retry")
+	}
+	verdictApplyGlide(t, r, takeMessage(t, r).Generation, messageScores(false, 1))
+	verdictApplyGlide(t, r, second.Generation, messageScores(true, 2))
+	if _, err := r.finishQuestionLocator(live.Turn.CompletedOrdinal, settledID("agent:offer")); err != nil {
+		t.Fatal(err)
+	}
+	entries := r.snapshot.NotificationStack.Entries
+	if len(entries) != 3 || !entries[0].Relevance.Answer || !entries[1].Relevance.Answer || entries[2].Kind != core.NotificationKindNeedsInput || entries[2].Message != (core.EntryMessageFound{Value: "agent:offer"}) {
+		t.Fatalf("answers and request = %+v", entries)
 	}
 }
 
-func TestGlideLateRatingAcrossPromptAndRestart(t *testing.T) {
-	for _, prepared := range []bool{false, true} {
-		dir := t.TempDir()
-		relay := settledClaudeRelay(t, dir)
-		relay.setAcpReady(true)
-		journalTestSessionConfigured(t, relay)
-		submitRelay(relay, "first-turn", prompt("How many jobs remain?"))
-		journalTestClaim(t, relay)
-		settledReplyWithID(t, relay, settledID("original"), "One job remains.")
-		finishPrompt(relay, "first-turn")
-		first := relay.snapshot.Assessment.CompletedOrdinal
-		if prepared {
-			verdictPrepare(t, relay)
-			verdictPending(t, relay)
-		}
-		submitRelay(relay, "second-turn", prompt("What is its name?"))
-		journalTestClaim(t, relay)
-		settledReplyWithID(t, relay, settledID("second"), "It is called build.")
-		finishPrompt(relay, "second-turn")
-		verdictPrepare(t, relay)
-		second := verdictPending(t, relay)
-		if prepared {
-			verdictNonePending(t, relay)
-		}
-		glide := glideAnswer("finished", nil)
-		glide.Answer = &core.Distribution[core.AnswerScores]{Probabilities: core.AnswerScores{Yes: 1}}
-		glide.Importance = &core.Distribution[core.ImportanceScores]{Probabilities: core.ImportanceScores{One: 1}}
-		verdictApplyGlide(t, relay, second.Generation, glide)
-		fields, err := relay.liveSyncFields()
-		if err != nil {
-			t.Fatal(err)
-		}
-		checkpoint, err := core.CheckpointDecode(fields.AssessmentState)
-		if err != nil || len(checkpoint.PendingRatings) != 1 || checkpoint.PendingRatings[0].CompletedOrdinal != first {
-			t.Fatalf("checkpoint lost unfinished rating: %v", err)
-		}
-		through := relay.snapshot.NotificationStack.Entries[0].ReadOrdinal()
-		submitRelay(relay, "read-latest", core.RelayCommandNotificationsRead{Through: through})
-		relay.Shutdown()
-		relay = settledReopen(t, dir)
-		verdictPrepare(t, relay)
-		previous := verdictPending(t, relay)
-		if previous.Generation != first || previous.Evidence.AssistantTextTail != "One job remains." {
-			t.Fatalf("wrong evidence %+v", previous)
-		}
-		live := core.DeepClone(relay.snapshot.Assessment)
-		late := glideAnswer("await_input", nil)
-		late.Answer, late.Importance = glide.Answer, glide.Importance
-		verdictApplyGlide(t, relay, previous.Generation, late)
-		if !reflect.DeepEqual(live, relay.snapshot.Assessment) || relay.snapshot.OpenRequest() != nil || len(relay.snapshot.PendingRatings) != 0 {
-			t.Fatal("late rating changed the current turn or remained pending")
-		}
-		submitRelay(relay, "third-turn", prompt("Thanks."))
-		entries := relay.snapshot.NotificationStack.Entries
-		if len(entries) != 1 || entries[0].CompletedOrdinal != first || entries[0].ReadOrdinal() <= through || entries[0].Message != (core.EntryMessageFound{Value: "agent:original"}) {
-			t.Fatalf("late delivery missing or already read: %+v", entries)
-		}
-		verdictNonePending(t, relay)
-		relay.Shutdown()
+func TestGlideMessageResumesThroughToolAndRestart(t *testing.T) {
+	dir := t.TempDir()
+	r := settledClaudeRelay(t, dir)
+	r.setAcpReady(true)
+	journalTestSessionConfigured(t, r)
+	submitRelay(r, "first-turn", prompt("How many jobs remain?"))
+	journalTestClaim(t, r)
+	settledReplyWithID(t, r, settledID("a"), "One job remains.")
+	journalTestSessionUpdate(t, r, verdictUpdateFromJSON(t, `{"sessionUpdate":"tool_call","toolCallId":"check","title":"Check"}`))
+	first := takeMessage(t, r)
+	verdictApplyGlide(t, r, first.Generation, messageScores(true, 1))
+	entry := r.snapshot.NotificationStack.Entries[0]
+	settledReplyWithID(t, r, settledID("status"), "Deploy failed, rollout blocked.")
+	settledReplyWithID(t, r, settledID("a"), " It is called build.")
+	finishPrompt(r, "first-turn")
+	verdictPrepare(t, r)
+	rtNoErr(r.failTurnAssessment(verdictPending(t, r).Generation, "classifier_rejected"))
+	urgent := takeMessage(t, r)
+	verdictApplyGlide(t, r, urgent.Generation, messageScores(false, 4))
+	fields, err := r.liveSyncFields()
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestGlideLegacyImportantDeliverySurvivesFollowUp(t *testing.T) {
-	relay := settledClaudeRelay(t, t.TempDir())
-	defer relay.Shutdown()
-	relay.setAcpReady(true)
-	journalTestSessionConfigured(t, relay)
-	submitRelay(relay, "first-turn", prompt("Report the outcome."))
-	journalTestClaim(t, relay)
-	settledReplyWithID(t, relay, nil, "All checks passed.")
-	finishPrompt(relay, "first-turn")
-	verdictPrepare(t, relay)
-	previous := verdictPending(t, relay)
-	submitRelay(relay, "second-turn", prompt("Next task"))
-	journalTestClaim(t, relay)
-	settledReplyWithID(t, relay, settledID("next"), "The next task is ready.")
-	finishPrompt(relay, "second-turn")
-	verdictApplyGlide(t, relay, previous.Generation, glideAnswer("finished", nil))
-	submitRelay(relay, "third-turn", prompt("Another task"))
-	entries := relay.snapshot.NotificationStack.Entries
-	if len(entries) != 1 || entries[0].CompletedOrdinal != previous.Turn.CompletedOrdinal || entries[0].Message != (core.EntryMessageNone{}) || entries[0].Relevance != nil {
-		t.Fatalf("late legacy delivery must open the original completion: %+v", entries)
+	cp, err := core.CheckpointDecode(fields.AssessmentState)
+	if err != nil || len(cp.PendingRatings) != 1 {
+		t.Fatalf("lost unfinished rating: %v", err)
+	}
+	r.Shutdown()
+	r = settledReopen(t, dir)
+	defer r.Shutdown()
+	resumed := takeMessage(t, r)
+	_, replies := resumed.Evidence.Authorization.LatestExchange()
+	if len(replies) != 2 || replies[1].Text != "One job remains. It is called build." {
+		t.Fatalf("reassembled: %v", replies)
+	}
+	verdictApplyGlide(t, r, resumed.Generation, messageScores(true, 2))
+	entries := r.snapshot.NotificationStack.Entries
+	if len(entries) != 2 || entries[0].CompletedOrdinal != entry.CompletedOrdinal || entries[0].PublishedOrdinal != entry.PublishedOrdinal || entries[0].MessageRevision <= entry.MessageRevision || entries[0].Relevance.Importance != 2 || entries[1].Relevance.Answer || entries[1].Relevance.Importance != 4 {
+		t.Fatalf("resumed = %+v", entries)
+	}
+	if r.snapshot.Assessment.Reason != "classifier_rejected" {
+		t.Fatal("message changed the live result")
 	}
 }

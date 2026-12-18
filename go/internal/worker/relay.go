@@ -1046,7 +1046,7 @@ func restoredRelaySnapshot(root, sessionID string) (core.RelaySnapshot, error) {
 		snapshot.AssessmentContext = state.Context
 		snapshot.Assessment = state.Assessment
 		snapshot.PendingRatings = state.PendingRatings
-		snapshot.TurnReplyCount = state.TurnReplyCount
+		snapshot.MessageStream = state.MessageStream
 		snapshot.Continuation = state.Continuation
 		snapshot.CapacityRetry = state.CapacityRetry
 		snapshot.TurnCompletion = state.TurnCompletion

@@ -525,8 +525,7 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 	defer close(done)
 
 	verdictResults := make(chan verdictTaskResult)
-	// Each request belongs to a completed turn. New input can retire
-	// its control decision without cancelling delivery of that turn.
+	// New input retires a control decision without cancelling message ratings.
 	verdictCtx, abortVerdicts := context.WithCancel(ctx)
 	verdictPending := 0
 	// shutdownVerdicts aborts the classifier tasks and waits for them, so
@@ -690,7 +689,11 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 		replied := RelayWriteValue(relay, func(guard *DurableRelay) repliedVerdict {
 			var result repliedVerdict
 			if !held && guard.classifiesTurns() {
-				if result.pending, result.hasPending = guard.PendingRepliedVerdict(); result.hasPending {
+				result.pending, result.hasPending = guard.PendingRepliedVerdict()
+				if !result.hasPending {
+					result.pending, result.hasPending = guard.pendingMessageRating()
+				}
+				if result.hasPending {
 					result.facts, result.native = guard.glideRuntime()
 				}
 			}

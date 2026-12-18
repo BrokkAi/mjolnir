@@ -14,6 +14,8 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -562,48 +564,36 @@ func verdictTestsCaptureLog(t *testing.T, path string) {
 
 func completedTurnResponse(t *testing.T, action whileClassifying, choice string, tasks int, confidence float32, workProbability float64, status int) {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	endpoint := "http://" + listener.Addr().String()
 	requested := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	dropRelease := func() { releaseOnce.Do(func() { close(release) }) }
 	released := false
 	server := make(chan error, 1)
-	go func() {
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		if action == whileClassifyingChild {
+			t.Error("a child requested classification")
+			return
+		}
+		if r.URL.Path == "/v1/message-relevance" {
+			if request["message"] != "Waiting for my agent to finish." {
+				t.Errorf("message = %v", request)
+			}
+			if action == whileClassifyingFollowUp {
+				<-release
+			}
+			answer := messageScores(action == whileClassifyingFollowUp, 1)
+			if err := json.NewEncoder(w).Encode(map[string]any{"answers": map[string]any{"answer": answer.Answer, "importance": answer.Importance}}); err != nil {
+				t.Error(err)
+			}
+			return
+		}
 		server <- func() error {
-			stream, err := listener.Accept()
-			if err != nil {
-				return err
-			}
-			defer stream.Close()
-			reader := bufio.NewReader(stream)
-			length := 0
-			for {
-				line, err := reader.ReadString('\n')
-				if err != nil {
-					return err
-				}
-				if line == "\r\n" {
-					break
-				}
-				if value, ok := strings.CutPrefix(strings.ToLower(line), "content-length:"); ok {
-					if length, err = strconv.Atoi(strings.TrimSpace(value)); err != nil {
-						return err
-					}
-				}
-			}
-			body := make([]byte, length)
-			if _, err := io.ReadFull(reader, body); err != nil {
-				return err
-			}
-			var request map[string]any
-			if err := json.Unmarshal(body, &request); err != nil {
-				return err
-			}
 			if request["phase"] != "replied" {
 				return fmt.Errorf("phase %v", request["phase"])
 			}
@@ -640,13 +630,6 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 					winner = work
 				case "input":
 					winner = input
-				case "answer":
-					winner = "no"
-					if action == whileClassifyingFollowUp {
-						winner = "yes"
-					}
-				case "importance":
-					winner = "one"
 				case "failure", "attention":
 					winner = "none"
 				case "background":
@@ -692,11 +675,13 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 				return err
 			}
 			_ = confidence
-			_, err = fmt.Fprintf(stream, "HTTP/1.1 %d Result\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", status, len(encoded), encoded)
+			w.WriteHeader(status)
+			_, err = w.Write(encoded)
 			return err
 		}()
-	}()
-	defer listener.Close()
+	}))
+	endpoint := host.URL
+	defer host.Close()
 	defer dropRelease()
 
 	temp := t.TempDir()
@@ -822,11 +807,6 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 		}
 		sendTestEvent(eventsQueue, core.RuntimeEventStopped{})
 		joinCoordinator("child coordinator shutdown")
-		// The server never got a request: closing its listener ends it.
-		_ = listener.Close()
-		if err := <-server; err == nil {
-			t.Error("the classifier server served a child")
-		}
 		return
 	}
 	testSupportWaitFor("the local classifier request", func() struct{} {

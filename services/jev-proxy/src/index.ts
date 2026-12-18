@@ -1,4 +1,4 @@
-import multi from "../../../go/internal/core/data/activity/eot_multi_reply.json" with { type: "json" };
+import messageQuestions from "../../../go/internal/core/data/activity/message_relevance.json" with { type: "json" };
 import eotQuestions from "../../../go/internal/core/data/activity/eot_glide_questions.json" with { type: "json" };
 import { glide } from "./glide.ts";
 import handbackQuestions from "../../../go/internal/core/data/activity/handback_questions.json" with { type: "json" };
@@ -421,7 +421,7 @@ async function afkQuestionGlideVerdict(state: unknown, classifyGlide: GlideReque
 }
 
 // Evidence projection adds only worker-observed facts and recent message text.
-function eotEvidence(value: unknown): value is { current_assistant_replies: string[] } {
+function eotEvidence(value: unknown): boolean {
   if (!object(value)) return false;
   const { latest_user_message, current_assistant_replies, runtime_observations, ...base } = value;
   return glideEvidence(base) && base.phase === "replied"
@@ -430,28 +430,14 @@ function eotEvidence(value: unknown): value is { current_assistant_replies: stri
     && Array.isArray(runtime_observations) && runtime_observations.every(v => typeof v === "string");
 }
 
-function turnQuestions(n: number) {
-  if (n < 2) return eotQuestions;
-  const criteria: Record<string, string> = {};
-  for (let i = 0; i < n; i++) criteria[`r${i}`] = `Reply ${i}${multi.criterion}`;
-  return {
-    ...eotQuestions,
-    answer: { ...eotQuestions.answer, instructions: multi.answer, criteria: { ...eotQuestions.answer.criteria, yes: multi.yes } },
-    importance: { ...eotQuestions.importance, instructions: multi.importance },
-    delivery: { type: "choice", instructions: multi.delivery, criteria },
-  };
+function messageEvidence(value: unknown): boolean {
+  return object(value) && Object.keys(value).length === 3
+    && typeof value.latest_user_message === "string" && typeof value.message === "string"
+    && Array.isArray(value.previous_replies) && value.previous_replies.every(v => typeof v === "string");
 }
 
-async function eotVerdict(state: unknown, replyCount: string | null, classifyGlide: GlideRequest): Promise<Response> {
-  if (!eotEvidence(state)) return error("invalid_evidence", 400);
-  // Older proxies require the original body. Only the new proxy consumes
-  // the optional header. Authorization holds at most 256 messages.
-  const n = Number(replyCount);
-  if (replyCount !== null && (!count(n) || n < 2 || n > state.current_assistant_replies.length || n > 256)) {
-    return error("invalid_evidence", 400);
-  }
-  const questions = turnQuestions(n);
-  const response = await classifyGlide(n ? { ...state, turn_reply_count: n } : state, questions);
+async function glideVerdict(state: unknown, questions: typeof eotQuestions | typeof messageQuestions, classifyGlide: GlideRequest): Promise<Response> {
+  const response = await classifyGlide(state, questions);
   if (!response.ok) return response;
   try {
     const value = await readBounded(response);
@@ -472,6 +458,7 @@ async function eotVerdict(state: unknown, replyCount: string | null, classifyGli
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    const message = url.pathname === "/v1/message-relevance";
     const eot = url.pathname === "/v1/glide-turn-verdict";
     const handback = url.pathname === "/v1/handback-verdict";
     const questionLocator = url.pathname === "/v1/question-locator";
@@ -480,12 +467,12 @@ export default {
     const afkQuestion = url.pathname === "/v1/afk-question-verdict";
     const continuationV2 = url.pathname === "/v2/continuation-verdict";
     const continuation = continuationV2 || url.pathname === "/v1/continuation-verdict";
-    if ((!eot && !handback && !afkQuestion && !afkQuestionGlide && !questionLocator && !questionLocatorGlide && !continuation && url.pathname !== "/v1/turn-verdict" && url.pathname !== "/v2/turn-verdict" && url.pathname !== "/v3/turn-verdict" && url.pathname !== "/v4/turn-verdict" && url.pathname !== "/v5/turn-verdict" && url.pathname !== "/v6/turn-verdict" && url.pathname !== "/v7/turn-verdict") || url.search) return error("not_found", 404);
+    if ((!message && !eot && !handback && !afkQuestion && !afkQuestionGlide && !questionLocator && !questionLocatorGlide && !continuation && url.pathname !== "/v1/turn-verdict" && url.pathname !== "/v2/turn-verdict" && url.pathname !== "/v3/turn-verdict" && url.pathname !== "/v4/turn-verdict" && url.pathname !== "/v5/turn-verdict" && url.pathname !== "/v6/turn-verdict" && url.pathname !== "/v7/turn-verdict") || url.search) return error("not_found", 404);
     if (request.method !== "POST") return error("method_not_allowed", 405, { Allow: "POST" });
     if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
       return error("unsupported_media_type", 415);
     }
-    const fastino = handback || eot || questionLocatorGlide || afkQuestionGlide;
+    const fastino = message || handback || eot || questionLocatorGlide || afkQuestionGlide;
     const ownKey = fastino ? request.headers.get("X-Fastino-Key") : null;
     const key = ownKey ?? (fastino ? env.FASTINO_API_KEY : env.TYPESAFE_API_KEY)?.trim();
     if (!key) return error(ownKey === null ? "service_unavailable" : "invalid_fastino_key", ownKey === null ? 503 : 400);
@@ -525,11 +512,12 @@ export default {
     };
     let state: unknown;
     try {
-      state = await readBounded(request, (eot || handback || questionLocatorGlide || afkQuestionGlide) ? GLIDE_BODY_BYTES : MAX_BODY_BYTES);
+      state = await readBounded(request, fastino ? GLIDE_BODY_BYTES : MAX_BODY_BYTES);
     } catch (cause) {
       return cause instanceof BodyTooLarge ? error("body_too_large", 413) : error("invalid_json", 400);
     }
-    if (eot) return eotVerdict(state, request.headers.get("X-MJ-Turn-Reply-Count"), classifyGlide);
+    if (message) return messageEvidence(state) ? glideVerdict(state, messageQuestions, classifyGlide) : error("invalid_evidence", 400);
+    if (eot) return eotEvidence(state) ? glideVerdict(state, eotQuestions, classifyGlide) : error("invalid_evidence", 400);
     if (handback) return glideEvidence(state) ? handbackVerdict(state, classifyGlide) : error("invalid_evidence", 400);
     if (questionLocatorGlide) return questionLocatorRequest(state) ? questionLocatorGlideVerdict(state, classifyGlide) : error("invalid_evidence", 400);
     if (afkQuestionGlide) return afkQuestionRequest(state) ? afkQuestionGlideVerdict(state, classifyGlide) : error("invalid_evidence", 400);

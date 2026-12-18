@@ -25,8 +25,8 @@ type StatefulObservation struct {
 // (Rust's RelayObservation::stateful). The second result is false for a
 // frontier-only observation.
 //
-// Assistant text also updates bounded authorization evidence. Other
-// transcript observations only advance the frontier and report false.
+// Assistant text updates authorization evidence. Stream boundaries can
+// enqueue the completed message for rating.
 func RelayObservationStateful(observation RelayObservation) (StatefulObservation, bool) {
 	var mutatesState bool
 	switch observation := observation.(type) {
@@ -84,6 +84,7 @@ func (s *RelaySnapshot) ensureMaps() {
 // Callers advance the event frontier separately via AdvanceFrontier.
 func (s *RelaySnapshot) ApplyStatefulObservation(stateful StatefulObservation, ordinal uint64, recordedAtMs int64, digest string) error {
 	s.ensureMaps()
+	s.observeMessageBoundary(stateful.observation, ordinal, recordedAtMs)
 	switch observation := stateful.observation.(type) {
 	case RelayObservationManagedSubagentConfigured:
 		s.ApplyManagedSubagentConfigured(observation.Managed)

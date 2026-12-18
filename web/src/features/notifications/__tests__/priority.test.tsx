@@ -3059,7 +3059,8 @@ it('shows each answer in Decisions with its own retained message and keeps other
     observe() {}
     disconnect() {}
   });
-  const fetchMock = mockFetch({ '/api/v1/sessions/s1/notification-message': () => jsonResponse({ text: 'The queue is empty.' }) });
+  let answerText = 'The queue is empty.';
+  const fetchMock = mockFetch({ '/api/v1/sessions/s1/notification-message': () => jsonResponse({ text: answerText }) });
   const dispatch = vi.fn().mockResolvedValue(undefined);
   const entries = [1, 2, 3].map(seq => ({ kind: 'completion' as const, seq, session_id: 's1', created_at_ms: seq,
     completion: { kind: 'important' as const, completed_ordinal: seq, message: { found: 'agent:' + seq },
@@ -3076,12 +3077,18 @@ it('shows each answer in Decisions with its own retained message and keeps other
   expect(fetchMock.calls).toHaveLength(1);
   show(1);
   await waitFor(() => expect(screen.getAllByText('The queue is empty.')).toHaveLength(2));
+  answerText = 'The queue is empty. All jobs passed.';
+  const resumed = { ...entries[2], completion: { ...entries[2].completion, message_revision: 19 } };
+  act(() => useSessionStore.setState(state => ({ meta: { ...state.meta!, activity_feed: { ...feed, revision: 2, answers: [entries[0], resumed] } } })));
+  show(2);
+  expect(await screen.findByText(answerText)).toBeInTheDocument();
+  expect(fetchMock.calls).toHaveLength(3);
   expect(screen.getByRole('tab', { name: 'Decisions (2)' })).toBeInTheDocument();
   expect(Array.from(container.querySelectorAll('[data-decision-id]'), node => node.getAttribute('data-decision-id')))
     .toEqual(['completion:s1:3', 'completion:s1:1']);
   fireEvent.click(screen.getAllByRole('button', { name: 'Dismiss' })[0]);
   await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ action: 'dismiss-notification', session_id: 's1', target: { answer: { completed_ordinal: 3 } } }));
-  act(() => useSessionStore.setState(state => ({ meta: { ...state.meta!, activity_feed: { ...feed, revision: 2, answers: [entries[0]] } } })));
+  act(() => useSessionStore.setState(state => ({ meta: { ...state.meta!, activity_feed: { ...feed, revision: 3, answers: [entries[0]] } } })));
   expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('tab', { name: /Activity/ }));
   expect(container.querySelectorAll('[data-priority-entry]')).toHaveLength(3);

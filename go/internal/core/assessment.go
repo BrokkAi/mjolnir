@@ -345,8 +345,7 @@ type OpenRequest struct {
 }
 
 type TurnAssessment struct {
-	DeliveryMessage  *string              `json:"delivery_message,omitempty"`
-	Relevance        *TurnRelevance       `json:"relevance,omitempty"`
+	Message          *MessagePosition     `json:"message,omitempty"`
 	Attention        *AssessmentAttention `json:"attention,omitempty"`
 	TurnID           string               `json:"turn_id"`
 	CompletedOrdinal uint64               `json:"completed_ordinal"`
@@ -382,24 +381,16 @@ func TurnAssessmentPending(turnID string, ordinal uint64, at int64, completion C
 	}
 }
 
-// ClassifyAgain starts over when the underlying conversation changed.
+// ClassifyAgain classifies this turn again at revision: everything derived
+// from the previous verdict goes, including which reply held its question,
+// so the next verdict and its question locator start from nothing.
 func (a *TurnAssessment) ClassifyAgain(revision uint64) {
-	a.Relevance = nil
-	a.DeliveryMessage = nil
-	a.ReassessRuntime(revision)
-}
-
-// ReassessRuntime reconsiders control actions after a process or queue
-// change. The reply, including an original decision to stay silent, stands.
-func (a *TurnAssessment) ReassessRuntime(revision uint64) {
 	a.Revision = revision
 	a.Status = StatusPending
 	a.Evidence = nil
 	a.Verdict = nil
 	a.Glide = nil
-	if a.Relevance == nil {
-		a.Attention = nil
-	}
+	a.Attention = nil
 	a.Action = nil
 	a.QuestionMessage = nil
 }
@@ -806,8 +797,7 @@ func (h *ContextHistory) ReaderView() ContextHistory {
 	return view
 }
 
-// Assistant returns true for the first chunk of each reply.
-func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string) bool {
+func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string) {
 	var resolved string
 	switch {
 	case id != nil:
@@ -825,10 +815,9 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string) bool
 		fence = *h.SetAsideThrough
 	}
 	lastIndex := len(h.Messages) - 1
-	continuing := h.OpenAssistantID != nil && *h.OpenAssistantID == resolved &&
+	if h.OpenAssistantID != nil && *h.OpenAssistantID == resolved &&
 		lastIndex >= 0 && lastIndex >= fence &&
-		h.Messages[lastIndex].Role == "assistant" && h.Messages[lastIndex].ID == resolved
-	if continuing {
+		h.Messages[lastIndex].Role == "assistant" && h.Messages[lastIndex].ID == resolved {
 		last := &h.Messages[lastIndex]
 		appendTrimmed(&last.Text, text)
 	} else {
@@ -842,7 +831,6 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string) bool
 	// it until its next user message (#1845).
 	for (h.assistantBytes() > AssistantBytes || len(h.Messages) > MaxMessages) && h.evictOldestAssistant() {
 	}
-	return !continuing
 }
 
 // ShrinkUntil evicts the oldest assistant entries, never the final reply,
@@ -896,7 +884,7 @@ type CheckpointOpenRequest struct {
 // remains exact.
 type Checkpoint struct {
 	PendingRatings []TurnAssessment       `json:"pending_ratings,omitempty"`
-	TurnReplyCount int                    `json:"turn_reply_count,omitempty"`
+	MessageStream  *MessageStream         `json:"message_stream,omitempty"`
 	OpenRequest    *CheckpointOpenRequest `json:"open_request,omitempty"`
 	Version        uint32                 `json:"version"`
 	Context        *ContextHistory        `json:"context"`
@@ -929,12 +917,11 @@ func CheckpointDecode(value any) (Checkpoint, error) {
 	if state.Version != 1 {
 		return Checkpoint{}, errors.New("unsupported assessment checkpoint version")
 	}
-	// The active assessment and each older unfinished assessment have
-	// independent evidence windows. Never make a second completed turn
-	// spend the first one's 256 KiB checkpoint budget.
+	// Each pending message has its own evidence window and budget.
 	if len(data) > 256*1024 {
 		active := state
 		active.PendingRatings = nil
+		active.MessageStream = nil
 		if err := EnsureSerializedBudget(active, 256*1024, "assessment checkpoint"); err != nil {
 			return Checkpoint{}, err
 		}

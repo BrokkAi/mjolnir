@@ -20,9 +20,8 @@ import (
 // which adds the questions itself, and the same questions for a provider
 // called directly.
 type verdictRoute struct {
-	turnReplyCount int
-	path           string
-	questions      func() (json.RawMessage, error)
+	path      string
+	questions func() (json.RawMessage, error)
 	// answer names the one question whose distribution is the route's whole
 	// answer, `{"probabilities": …}`; empty for `{"answers": …}`.
 	answer string
@@ -33,17 +32,11 @@ func fixedQuestions(questions string) func() (json.RawMessage, error) {
 }
 
 var (
+	messageRoute     = verdictRoute{path: "/v1/message-relevance", questions: fixedQuestions(core.MessageQuestions)}
+	turnVerdictRoute = verdictRoute{path: "/v1/glide-turn-verdict", questions: fixedQuestions(core.Questions)}
 	handbackRoute    = verdictRoute{path: "/v1/handback-verdict", questions: fixedQuestions(core.HandbackQuestions), answer: "handback"}
 	afkQuestionRoute = verdictRoute{path: "/v1/afk-question-glide", questions: fixedQuestions(core.AfkQuestions), answer: "same_question"}
 )
-
-func turnVerdictRoute(count int) verdictRoute {
-	return verdictRoute{
-		path:           "/v1/glide-turn-verdict",
-		turnReplyCount: count,
-		questions:      func() (json.RawMessage, error) { return core.TurnQuestions(count) },
-	}
-}
 
 // questionLocatorRoute asks which of count replies holds the open request.
 func questionLocatorRoute(count int) verdictRoute {

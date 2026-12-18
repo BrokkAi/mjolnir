@@ -127,7 +127,7 @@ function StackEntryRow({
   return (
     <div className="flex min-w-0 items-start gap-2">
       <div className="min-w-0 flex-1" data-message-key={key}>
-        <LazyMessage sessionId={row.id} selector={entrySelector(entry)} summary expanded={expanded} />
+        <LazyMessage key={entry.message_revision} sessionId={row.id} selector={entrySelector(entry)} summary expanded={expanded} />
       </div>
       <button
         type="button"

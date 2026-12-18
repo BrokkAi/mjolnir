@@ -1,4 +1,4 @@
-# Score turn importance and surface answers in Decisions
+# Score message importance and surface answers in Decisions
 
 This living ExecPlan follows `.agents/PLANS.md`.
 
@@ -13,9 +13,27 @@ A person watching many sessions should see important new results in Activity and
 - [x] (2026-12-17) Persist the independent judgments and carry them into Activity. Verify provider compatibility, replay and control actions.
 - [x] (2026-12-17) Show the same answer in both clients' Decisions lists and verify its lifetime and text.
 
+- [x] (2026-12-18) Replace end-of-turn delivery selection with independent message ratings after the user selected per-message delivery. Test live alerts, resumption, form submission, and independent errors.
+
+## Current design
+
+The user wants the answer available while the assistant is still working. The earlier turn experiments below are historical. A tool, thought, plan, form, switch to another reply, or completion can close a message. The relay captures the latest user question, previous replies and the assistant message before applying the event. An update to the same transcript item reuses its first event for Activity and Dismiss. A new revision refreshes both readers without restoring a dismissed answer. A newly supplied answer in an earlier ordinary update can enter Decisions.
+
+The worker sends only those three redacted fields to `/v1/message-relevance` and uses `go/internal/core/data/activity/message_relevance.json` for hosted and direct providers. The worker tracks each message job and the end-of-turn control check independently in its existing durable assessment system. They can finish in either order. A transient failure retries only that job. The control questions and model thresholds stay at the original version. The control check and locator both exclude the text set aside by a person answering a form.
+
+Keep the 0.50 answer threshold and the highest importance level with cumulative probability at least 0.40. Show answers and scores of 3 or higher in Activity. Keep answers in Decisions until Dismiss. A first alert for an outstanding request remains independent. There is no slider yet.
+
+## Message experiment
+
+Previous real-session labels applied to turns. They do not measure multiple distinct answers or the timing of an answer before a form. Autoresearch compared five question sets using 78 invented message examples, each seeing only history up to that point. The baseline found 24 of 24 answers with two false positives and 10 of 16 important messages with no false positives. Tighter wording about previously answered questions alone did not help. Adding explicit examples of impact recovered all 16 important messages but raised seven false alerts. Separating narrow factual answers from material findings brought that to 13 of 16 with one false alert. Separating action requests from information requests then reduced false answers to one. Final mean absolute score error was 0.179. These are development results on synthetic examples. They are not comparable to the held-out turn results below. No further session data was transferred for this experiment.
+
+Run the Go tests named TestGlideLiveMessagesAndForm, TestGlideMessageResumesThroughToolAndRestart, TestRepliedVerdictDeliversAfterFollowUpWithoutBlockingIt and TestActivityFeedResumedMessageKeepsReadAndDismissal. Run the proxy and browser tests and verify the new route after deployment with invented messages only.
+
+## Earlier turn design and measurements
+
 ## Surprises & Discoveries
 
-The old attention question conflates advice and importance, excluding mixed answers. The worker's inferred input requests also enter the feed as important updates. A logged automatic follow-up can have many assistant messages after a stale user question. The first study used only the final message. A single prompted or autonomous turn may itself have several replies, so the shipped rule distinguishes replies in that turn from those in previous turns.
+The old attention question conflates advice and importance, excluding mixed answers. The worker's inferred input requests also enter the feed as important updates. A logged automatic follow-up can have many assistant messages after a stale user question. The first study used only the final message. A single prompted or autonomous turn may itself have several replies, so the earlier turn rule distinguishes replies in that turn from those in previous turns.
 
 ## Decision Log
 

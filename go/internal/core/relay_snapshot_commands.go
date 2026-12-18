@@ -283,7 +283,7 @@ func (s *RelaySnapshot) ApplyHarnessTurnStarted(startedAtMs int64, ordinal uint6
 	snapshot.ActivityTurnStartedAtMs = &startedAtMs
 	if snapshot.ActivePrompt == nil {
 		snapshot.supersedePendingInput()
-		snapshot.TurnReplyCount = 0
+		snapshot.endMessageTurn()
 	}
 	snapshot.HarnessTurn = &StoredHarnessTurn{
 		Autonomous:   snapshot.ActivePrompt == nil,
@@ -489,7 +489,7 @@ func (s *RelaySnapshot) ApplyCommandStarted(commandID string, startedAtMs int64)
 		snapshot.WorkLiveness = nil
 		snapshot.ActivityTurnStartedAtMs = &startedAtMs
 		snapshot.supersedePendingInput()
-		snapshot.TurnReplyCount = 0
+		snapshot.endMessageTurn()
 		snapshot.ActivePrompt = &ActiveRelayPrompt{
 			CommandID:   queued.CommandID,
 			CreatedAtMs: queued.CreatedAtMs,

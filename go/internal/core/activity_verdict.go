@@ -43,6 +43,7 @@ func agentCeilCharBoundary(text string, index int) int {
 type TurnPhase string
 
 const (
+	TurnPhaseMessage TurnPhase = "message"
 	TurnPhaseRunning TurnPhase = "running"
 	TurnPhaseReplied TurnPhase = "replied"
 )
@@ -70,13 +71,7 @@ type ToolOutcome struct {
 }
 
 type TurnEvidence struct {
-	// Earlier text in this turn that a form submission removed from the
-	// unresolved-input history. Still eligible for the delivery judgment.
-	BeforeInput []EvidenceMessage `json:"before_input,omitempty"`
-	// Zero means no assistant text. Evidence from older workers has no
-	// count and uses the ordinary final-message questions.
-	TurnReplyCount *int            `json:"turn_reply_count,omitempty"`
-	Authorization  *ContextHistory `json:"authorization,omitempty"`
+	Authorization *ContextHistory `json:"authorization,omitempty"`
 	// FinalToolCalls is the tool calls made after the last assistant text of
 	// the turn, oldest first, at most InFlightTools. Empty on older workers.
 	FinalToolCalls []ToolOutcome `json:"final_tool_calls,omitempty"`
@@ -94,25 +89,6 @@ type TurnEvidence struct {
 	UserPromptTail     string               `json:"user_prompt_tail"`
 	AssistantTextTail  string               `json:"assistant_text_tail"`
 	Completion         *CompletionEvidence  `json:"completion,omitempty"`
-}
-
-func (e *TurnEvidence) ReplyCount() int {
-	if e == nil || e.TurnReplyCount == nil {
-		return 1
-	}
-	return *e.TurnReplyCount
-}
-
-// DeliveryHistory restores only messages of this turn. When a form
-// was answered the filtered history contains only subsequent replies.
-func (e *TurnEvidence) DeliveryHistory(history ContextHistory) ContextHistory {
-	if len(e.BeforeInput) != 0 {
-		_, visible := history.LatestExchange()
-		start := len(history.Messages) - len(visible)
-		history.Messages = append(history.Messages[:start:start], e.BeforeInput...)
-		history.Messages = append(history.Messages, visible...)
-	}
-	return history
 }
 
 // MarshalJSON writes ToolsInFlight as a list even when it is nil, as serde

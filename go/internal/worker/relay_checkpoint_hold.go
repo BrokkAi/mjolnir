@@ -277,7 +277,7 @@ func (r *DurableRelay) liveSyncFields() (core.SyncWorkerFields, error) {
 	state := r.snapshot.OperationalState()
 	assessment := core.Checkpoint{
 		PendingRatings: r.snapshot.PendingRatings,
-		TurnReplyCount: r.snapshot.TurnReplyCount,
+		MessageStream:  r.snapshot.MessageStream,
 		OpenRequest: &core.CheckpointOpenRequest{
 			Request:            state.OpenRequest,
 			PersonInputThrough: state.PersonInputThrough,

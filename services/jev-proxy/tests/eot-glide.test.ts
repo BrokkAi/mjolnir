@@ -113,22 +113,22 @@ test("GLiDE uses manual redirects and turns 3xx responses into 502 without leaki
   }
 });
 
-test("a new turn can answer before asking a follow-up without selecting a prior turn", async t => {
-  const body = { ...state, current_assistant_replies: ["Old news.", "It was a stale lock.", "Should I fix it?"] };
-  const response = { answers: { ...answers, delivery: { probabilities: { r0: 1, r1: 0 } } } };
+test("a message has its own questions and requires no completed turn", async t => {
+  const input = { latest_user_message: "Why did it fail?", previous_replies: ["Checking."], message: "A stale lock." };
+  const result = { answers: {
+    answer: { probabilities: { yes: 1, no: 0 } },
+    importance: { probabilities: { zero: 0, one: 0, two: 0, three: 1, four: 0, five: 0 } },
+  } };
   const mock = t.mock.method(globalThis, "fetch", async (_url, options) => {
     const { state: sent, questions: q } = JSON.parse(options!.body as string);
-    assert.deepEqual(sent, { ...body, turn_reply_count: 2 });
-    assert.deepEqual(Object.keys(q.delivery.criteria), ["r0", "r1"]);
-    assert.match(q.answer.instructions, /turn_reply_count/);
-    return Response.json(response);
+    assert.deepEqual(sent, input);
+    assert.deepEqual(Object.keys(q), ["answer", "importance"]);
+    return Response.json(result);
   });
-  const ask = (n: string) => {
-    const req = request(body);
-    req.headers.set("X-MJ-Turn-Reply-Count", n);
-    return proxy.fetch(req, env);
-  };
-  assert.equal((await ask("4")).status, 400);
+  const ask = (body: unknown) => proxy.fetch(new Request("https://proxy.example/v1/message-relevance", request(body)), env);
+  assert.equal((await ask(state)).status, 400);
   assert.equal(mock.mock.callCount(), 0);
-  assert.deepEqual(await (await ask("2")).json(), response);
+  assert.deepEqual(await (await ask(input)).json(), result);
+  result.answers.answer.probabilities.yes = 0;
+  assert.equal((await ask(input)).status, 502);
 });

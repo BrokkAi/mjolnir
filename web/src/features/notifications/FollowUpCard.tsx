@@ -46,7 +46,7 @@ export function FollowUpCard({ row, entryKey, kind, answer, now, onSkip, active,
   const timestamp = answer ? answer.completed_at_ms : kind === 'native' ? elicitationTimestamp(row) : row.verdict?.work_complete?.idle_since_ms;
   return <ActionCardShell active={active}>
     <div className="flex gap-2 text-xs text-muted"><ActionCardBadge tone="accent">{answer ? t('Answer') : kind === 'native' ? t('Needs input') : t('Work complete')}</ActionCardBadge><span>{row.title || row.id}</span>{workspaceName && <span>{workspaceName}</span>}{timestamp != null && <span>{relativeTime(timestamp, now)}</span>}</div>
-    {answer ? <LazyMessage sessionId={row.id} selector={entrySelector(answer)} /> :
+    {answer ? <LazyMessage key={answer.message_revision} sessionId={row.id} selector={entrySelector(answer)} /> :
       <h2 className="mt-3 font-semibold">{kind === 'native' ? t('Waiting for your input') : t('Agent has finished its work')}</h2>}
     {kind === 'native' && <MarkdownContent compact text={row.notification_card?.form?.message ?? ''} />}
     <form className="mt-3 flex gap-2" onSubmit={event => { event.preventDefault(); void send(); }}><input aria-label={t('Quick Reply')} placeholder={t('Quick Reply')} className="min-w-0 flex-1 rounded-lg border border-line bg-bg px-3 text-fg" value={text} onChange={event => setDraft(draftKey, { draft: event.target.value, error: null })} /><button className={CARD_BUTTON_CLASS} disabled={!text.trim() || pending}>{t('Send')}</button></form>

@@ -154,20 +154,6 @@ func assessmentActionReason(action core.AssessmentAction) string {
 	panic(fmt.Sprintf("unclassified assessment action %q", action))
 }
 
-// A requested answer belongs in Activity even below the normal threshold.
-// Older proxies only supply the attention question.
-func glideAttention(glide *core.Probabilities, relevance *core.TurnRelevance, action core.AssessmentAction) *core.AssessmentAttention {
-	publish := action != core.AssessmentActionAwaitInput && glide.Attention != nil && glide.Attention.Probabilities.Important >= core.ImportantAttention
-	if relevance != nil {
-		publish = relevance.Answer || relevance.Importance >= 3
-	}
-	if !publish {
-		return nil
-	}
-	important := core.AssessmentAttentionImportant
-	return &important
-}
-
 func (r *DurableRelay) recordMcodeStaleTurn(commandID string) {
 	r.repliedVerdict.mcodeStaleTurn = &commandID
 }
@@ -280,7 +266,7 @@ func (r *DurableRelay) preparePendingAssessment() error {
 			if err := r.flushPendingTextChunk(); err != nil {
 				return err
 			}
-			a.ReassessRuntime(r.snapshot.LatestOrdinal + 1)
+			a.ClassifyAgain(r.snapshot.LatestOrdinal + 1)
 			if err := r.storeAssessment(a); err != nil {
 				return err
 			}
@@ -329,7 +315,15 @@ func (r *DurableRelay) preparePendingAssessment() error {
 		})
 	}
 	evidence.Background = background
-	r.snapshot.CaptureTurnReplies(&evidence)
+	evidence.Authorization = r.snapshot.AuthorizationContext()
+	if h := r.snapshot.AssessmentContext; h != nil && h.SetAsideThrough != nil {
+		// The independent transcript tail can span a submitted form.
+		// Use the same eligible replies as the input check and locator.
+		evidence.AssistantTextTail = ""
+		if _, replies := evidence.Authorization.LatestExchange(); len(replies) > 0 {
+			evidence.AssistantTextTail = transcript.Tail(replies[len(replies)-1].Text, core.AssistantTextBytes)
+		}
+	}
 	a.Evidence = &evidence
 	return r.storeAssessment(a)
 }
@@ -357,7 +351,7 @@ func (r *DurableRelay) requestBackgroundRefresh(a core.TurnAssessment) error {
 		return err
 	}
 	if a.Action != nil && (*a.Action == core.AssessmentActionWait || *a.Action == core.AssessmentActionUncertain) {
-		a.ReassessRuntime(r.snapshot.LatestOrdinal + 1)
+		a.ClassifyAgain(r.snapshot.LatestOrdinal + 1)
 	} else {
 		a.Revision = r.snapshot.LatestOrdinal + 1
 		a.Status = core.StatusPending
@@ -438,7 +432,7 @@ func (r *DurableRelay) reaskBackgroundAfterRestart() error {
 	}
 	slog.Info("asking Jev again about leftover processes after a worker restart",
 		"target", "mj_jev", "session_id", r.snapshot.SessionID, "revision", a.Revision, "phase", "replied")
-	a.ReassessRuntime(r.snapshot.LatestOrdinal + 1)
+	a.ClassifyAgain(r.snapshot.LatestOrdinal + 1)
 	return r.storeAssessment(a)
 }
 
@@ -554,34 +548,22 @@ func (r *DurableRelay) automaticActionSuppressed() bool {
 		len(r.snapshot.QueuedPrompts) > 0
 }
 
-func rateDelivery(a *core.TurnAssessment, glide *core.Probabilities, action core.AssessmentAction) {
-	if a.Relevance != nil {
-		return
-	}
-	a.Relevance = glide.Relevance()
-	if a.Relevance != nil && a.Evidence.ReplyCount() == 0 {
-		a.Relevance = &core.TurnRelevance{}
-	}
-	a.DeliveryMessage = glide.DeliveryTarget(a.Evidence)
-	a.Attention = glideAttention(glide, a.Relevance, action)
-}
-
 func (r *DurableRelay) applyGlideAssessment(ordinal uint64, glide core.Probabilities) (string, error) {
 	if err := r.flushPendingTextChunk(); err != nil {
 		return "", err
 	}
 	delete(r.repliedVerdict.inFlight, ordinal)
+	if message := r.snapshot.PendingRating(ordinal); message != nil {
+		a := *message
+		a.Status, a.Reason, a.Glide = core.StatusAssessed, "rating_only", &glide
+		a.RetryAtMs = nil
+		return "rating_only", r.storeAssessment(a)
+	}
 	answers, err := verdictGlideAnswers(&glide)
 	if err != nil {
 		panic(fmt.Sprintf("typed probabilities serialize: %v", err))
 	}
 	action := core.Action(answers)
-	if archived := r.snapshot.PendingRating(ordinal); archived != nil {
-		a := *archived
-		a.Status, a.Reason, a.Glide = core.StatusAssessed, "rating_only", &glide
-		rateDelivery(&a, &glide, action)
-		return "rating_only", r.storeAssessment(a)
-	}
 	current := r.snapshot.Assessment
 	if current == nil || current.Revision != ordinal || !current.Current() {
 		return "stale_turn", nil
@@ -631,7 +613,7 @@ func (r *DurableRelay) applyGlideAssessment(ordinal uint64, glide core.Probabili
 	}
 	a.Verdict = nil
 	a.Glide = &glide
-	rateDelivery(&a, &glide, action)
+	a.Attention = nil
 	a.Action = &action
 	a.Status = core.StatusAssessed
 	a.RetryAtMs = nil
@@ -719,35 +701,39 @@ func (r *DurableRelay) PendingRepliedVerdict() (PendingRepliedVerdict, bool) {
 	if !r.classifiesTurns() {
 		return PendingRepliedVerdict{}, false
 	}
-	now := core.EpochMillis()
-	ready := func(a *core.TurnAssessment) bool {
-		return a != nil && a.NeedsClassification(now) && a.Evidence != nil && !r.repliedVerdict.inFlight[a.Revision]
-	}
 	a := r.snapshot.Assessment
-	if ready(a) {
-		r.repliedVerdict.askedTurn = &TurnAssessmentIdentity{TurnID: a.TurnID, CompletedOrdinal: a.CompletedOrdinal}
-	} else {
-		i := slices.IndexFunc(r.snapshot.PendingRatings, func(a core.TurnAssessment) bool { return ready(&a) })
-		if i < 0 || r.verdictHarness == nil {
-			return PendingRepliedVerdict{}, false
-		}
-		a = &r.snapshot.PendingRatings[i]
+	if !r.readyForVerdict(a, core.EpochMillis()) {
+		return PendingRepliedVerdict{}, false
 	}
+	r.repliedVerdict.askedTurn = &TurnAssessmentIdentity{TurnID: a.TurnID, CompletedOrdinal: a.CompletedOrdinal}
+	return r.beginVerdict(a), true
+}
+
+func (r *DurableRelay) pendingMessageRating() (PendingRepliedVerdict, bool) {
+	if !r.classifiesTurns() || r.verdictHarness == nil {
+		return PendingRepliedVerdict{}, false
+	}
+	now := core.EpochMillis()
+	for i := range r.snapshot.PendingRatings {
+		a := &r.snapshot.PendingRatings[i]
+		if r.readyForVerdict(a, now) {
+			return r.beginVerdict(a), true
+		}
+	}
+	return PendingRepliedVerdict{}, false
+}
+
+func (r *DurableRelay) readyForVerdict(a *core.TurnAssessment, now int64) bool {
+	return a != nil && a.NeedsClassification(now) && a.Evidence != nil && !r.repliedVerdict.inFlight[a.Revision]
+}
+
+func (r *DurableRelay) beginVerdict(a *core.TurnAssessment) PendingRepliedVerdict {
 	if r.repliedVerdict.inFlight == nil {
 		r.repliedVerdict.inFlight = make(map[uint64]bool)
 	}
 	r.repliedVerdict.inFlight[a.Revision] = true
 	turn := TurnAssessmentIdentity{TurnID: a.TurnID, CompletedOrdinal: a.CompletedOrdinal}
-	evidence := core.DeepClone(*a.Evidence)
-	if evidence.Harness == "" && r.verdictHarness != nil {
-		evidence.Harness = *r.verdictHarness
-		history := evidence.DeliveryHistory(*evidence.Authorization)
-		_, replies := history.LatestExchange()
-		if len(replies) > 0 {
-			evidence.AssistantTextTail = transcript.Tail(replies[len(replies)-1].Text, core.AssistantTextBytes)
-		}
-	}
-	return PendingRepliedVerdict{Generation: a.Revision, Evidence: evidence, Turn: &turn}, true
+	return PendingRepliedVerdict{Generation: a.Revision, Evidence: core.DeepClone(*a.Evidence), Turn: &turn}
 }
 
 func (r *DurableRelay) repliedVerdictIsCurrent(generation uint64) bool {

@@ -17,7 +17,8 @@ func SessionUpdateChangesState(update *acpschema.SessionUpdate) bool {
 	switch update.Kind {
 	case acpschema.SessionUpdateKindAvailableCommandsUpdate, acpschema.SessionUpdateKindConfigOptionUpdate,
 		acpschema.SessionUpdateKindCurrentModeUpdate, acpschema.SessionUpdateKindSessionInfoUpdate,
-		acpschema.SessionUpdateKindAgentMessageChunk:
+		acpschema.SessionUpdateKindAgentMessageChunk, acpschema.SessionUpdateKindToolCall,
+		acpschema.SessionUpdateKindPlan, acpschema.SessionUpdateKindAgentThoughtChunk:
 		return true
 	default:
 		return false
@@ -253,9 +254,7 @@ func (s *RelaySnapshot) ApplySessionUpdate(update *acpschema.SessionUpdate, ordi
 			}
 			text := chunk.Content.Text.Text
 			editAssessmentContext(snapshot, func(context *ContextHistory) {
-				if context.Assistant(messageID, ordinal, text) || snapshot.TurnReplyCount == 0 {
-					snapshot.TurnReplyCount++
-				}
+				context.Assistant(messageID, ordinal, text)
 			})
 		}
 	}

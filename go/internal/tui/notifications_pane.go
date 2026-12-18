@@ -118,7 +118,7 @@ type notificationMessage struct {
 func messageKey(sessionID string, source NotificationReadSource) notificationMessageKey {
 	switch source := source.(type) {
 	case NotificationReadSourceItem:
-		return notificationMessageKey{sessionID: sessionID, item: source.Value}
+		return notificationMessageKey{sessionID: sessionID, item: source.Value, ordinal: source.Revision}
 	case NotificationReadSourceThrough:
 		return notificationMessageKey{sessionID: sessionID, ordinal: source.Value}
 	}
@@ -231,7 +231,10 @@ type NotificationReadSource interface {
 	isNotificationReadSource()
 }
 
-type NotificationReadSourceItem struct{ Value string }
+type NotificationReadSourceItem struct {
+	Value    string
+	Revision uint64
+}
 
 type NotificationReadSourceThrough struct{ Value uint64 }
 
@@ -252,7 +255,8 @@ func CompareNotificationReadSource(a, b NotificationReadSource) int {
 	}
 	switch a := a.(type) {
 	case NotificationReadSourceItem:
-		return strings.Compare(a.Value, b.(NotificationReadSourceItem).Value)
+		item := b.(NotificationReadSourceItem)
+		return cmp.Or(strings.Compare(a.Value, item.Value), cmp.Compare(a.Revision, item.Revision))
 	case NotificationReadSourceThrough:
 		return cmp.Compare(a.Value, b.(NotificationReadSourceThrough).Value)
 	}
@@ -1745,9 +1749,9 @@ func (d *DashboardState) WantedSummarySessions() map[string]uint64 {
 	return wanted
 }
 
-func (d *DashboardState) loadedNotificationText(sessionID, stableID string) (string, bool) {
+func (d *DashboardState) loadedNotificationText(sessionID, stableID string, revision uint64) (string, bool) {
 	detail := (*d.sessionDetails.Get())[sessionID]
-	if detail == nil {
+	if detail == nil || revision != 0 && (detail.materializedAppliedEventOrdinal == nil || *detail.materializedAppliedEventOrdinal < revision) {
 		return "", false
 	}
 	return detail.projection.agentMessageText(stableID)
@@ -1777,7 +1781,7 @@ func (d *DashboardState) notificationReadRequest(entry *NotificationEntry) *Noti
 		sessionID, source = legacy.sessionID, legacy.source
 	}
 	if item, ok := source.(NotificationReadSourceItem); ok {
-		if _, loaded := d.loadedNotificationText(sessionID, item.Value); loaded {
+		if _, loaded := d.loadedNotificationText(sessionID, item.Value, item.Revision); loaded {
 			return nil
 		}
 	}
@@ -1817,7 +1821,7 @@ func (d *DashboardState) legacyQuestionSource(entry *NotificationEntry) *legacyM
 // the located message, or else the transcript through its completion.
 func notificationItemSource(item *core.NotificationStackEntry) NotificationReadSource {
 	if found, ok := item.Message.(core.EntryMessageFound); ok {
-		return NotificationReadSourceItem{Value: found.Value}
+		return NotificationReadSourceItem{Value: found.Value, Revision: item.MessageRevision}
 	}
 	return NotificationReadSourceThrough{Value: item.CompletedOrdinal}
 }
@@ -1979,7 +1983,7 @@ func (d *DashboardState) notificationItemText(session string, card *wiretypes.No
 	}
 	item := &card.Entries[index]
 	if found, ok := item.Message.(core.EntryMessageFound); ok {
-		if text, loaded := d.loadedNotificationText(destination, found.Value); loaded {
+		if text, loaded := d.loadedNotificationText(destination, found.Value, item.MessageRevision); loaded {
 			return text
 		}
 	}

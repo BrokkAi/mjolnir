@@ -318,9 +318,11 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 			if current.CreatedAtMs == 0 || current.Kind == core.ActivityFailure {
 				current.CreatedAtMs = r.CreatedAtMs
 			}
-			// Reassessing background work can replace a worker verdict.
-			// The answer already delivered to Decisions keeps its selector.
-			if pendingAnswer(r) {
+			// A resumed assistant message refreshes the same row, even
+			// after a read. A delayed snapshot cannot undo the revision.
+			if prior, next := r.Completion, current.Completion; prior != nil && next != nil && next.MessageRevision > prior.MessageRevision {
+				current.CreatedAtMs = r.CreatedAtMs
+			} else if pendingAnswer(r) || prior != nil && prior.MessageRevision != 0 {
 				current.Completion = r.Completion
 			} else if current.Completion != nil && r.Completion != nil && !pendingAnswer(current) {
 				if _, found := r.Completion.Message.(core.EntryMessageFound); found {
@@ -414,6 +416,12 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 	})
 	for _, key := range keys {
 		r := fresh[key]
+		// A dismissed, evicted message has no remaining row. Acknowledge
+		// its new text without recreating it in either list.
+		if c := r.Completion; c != nil && c.PublishedOrdinal != 0 && c.PublishedOrdinal <= s.Cutoffs[r.SessionID] {
+			r.State = store.ActivityEvicted
+			r.AnswerDismissed = true
+		}
 		// Muting hides existing answers with their session. Do not enqueue
 		// new ones while muted.
 		if r.State == store.ActivitySuppressed && pendingAnswer(r) {

@@ -230,6 +230,7 @@ export type NotificationDismissal =
 export type EntryMessage = 'locating' | { found: string } | 'none';
 
 export interface NotificationStackEntry {
+  message_revision?: number;
   relevance?: { answer: boolean; importance: number };
   completed_ordinal: number;
   completed_at_ms?: number;

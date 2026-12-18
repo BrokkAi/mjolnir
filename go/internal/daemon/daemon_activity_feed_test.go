@@ -851,3 +851,41 @@ func TestActivityFeedReadsInPublicationOrderWhenAnEarlierAnswerArrivesLate(t *te
 		t.Fatalf("stale receipt %v", s.Cutoffs)
 	}
 }
+
+func TestActivityFeedResumedMessageKeepsReadAndDismissal(t *testing.T) {
+	p := attnRuntime()
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	p.Metadata.NotificationCards = &cards
+	send := func(revision uint64) *core.ActivityFeed {
+		entry := core.NotificationStackEntry{
+			CompletedOrdinal: 5, PublishedOrdinal: 10, MessageRevision: revision,
+			Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "agent:a"}, Relevance: &core.TurnRelevance{Answer: true, Importance: 2},
+		}
+		cards.Insert("parent", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{entry}})
+		reconcileActivity(&s, &p)
+		advanceActivity(&s, 1)
+		var o activityOwner
+		o.publish(&s)
+		return o.current.Load().feed
+	}
+	send(10)
+	if f := send(20); len(f.Answers) != 1 || len(f.Entries) != 1 || f.Answers[0].Completion.MessageRevision != 20 || f.Entries[0].Seq != 1 || s.Cutoffs["parent"] != 20 {
+		t.Fatalf("resumed answer: %+v", f)
+	}
+	for key, row := range s.Rows {
+		row.AnswerDismissed = true
+		s.Rows[key] = row
+	}
+	if f := send(25); len(f.Answers) != 0 || len(f.Entries) != 1 || f.Entries[0].Completion.MessageRevision != 25 {
+		t.Fatalf("dismissed answer: %+v", f)
+	}
+	for key, row := range s.Rows {
+		row.State = store.ActivityEvicted
+		s.Rows[key] = row
+	}
+	advanceActivity(&s, 1)
+	if f := send(30); len(f.Answers) != 0 || len(f.Entries) != 0 || s.Cutoffs["parent"] != 30 {
+		t.Fatalf("evicted answer: %+v", f)
+	}
+}
