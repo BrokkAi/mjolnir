@@ -1081,14 +1081,14 @@ func pace(quota []core.ProfileQuotaUsage, duration uint64) (*uint64, bool) {
 		default:
 			price := float64(*q.MonthlyPriceUsd)
 			weight += price
-			sum += price * used / seconds
+			sum += float64(price*used) / seconds
 		}
 		partial = partial || q.Partial || elapsed < duration
 	}
 	if !(weight > 0.0) {
 		return nil, partial
 	}
-	value := usageF64ToU64(math.Round(sum / weight * 604_800 / 100))
+	value := usageF64ToU64(math.Round(float64(sum/weight*604_800) / 100))
 	return &value, partial
 }
 
