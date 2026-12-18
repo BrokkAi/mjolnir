@@ -342,7 +342,7 @@ func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, 
 			}
 			from, info, err := harness.ProfileEntry(source, name, skillSources.HarnessHome)
 			if err != nil || info == nil {
-				if name == harness.AgentInstructionsFile() {
+				if harness.InheritsProfileEntry(name) {
 					failures[index] = err
 				}
 				return

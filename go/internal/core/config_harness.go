@@ -1329,12 +1329,18 @@ func (k HarnessKind) AgentInstructionsFile() string {
 	return "AGENTS.md"
 }
 
-// ProfileEntry resolves the file that staging and discovery read. Only
-// personal instructions inherit. An empty primary file opts out.
+// InheritsProfileEntry identifies entries supplied by the default home
+// when absent. Skills have their own per-name lookup.
+func (k HarnessKind) InheritsProfileEntry(name string) bool {
+	return name == k.AgentInstructionsFile() || (k == HarnessKindCodex && name == "rules")
+}
+
+// ProfileEntry resolves the source that staging and discovery read.
+// An existing empty file or directory opts out of inheritance.
 func (k HarnessKind) ProfileEntry(selected, name string, defaultHome *string) (string, os.FileInfo, error) {
 	instructions := name == k.AgentInstructionsFile()
 	homes := []string{selected}
-	if instructions && defaultHome != nil && *defaultHome != selected {
+	if k.InheritsProfileEntry(name) && defaultHome != nil && *defaultHome != selected {
 		homes = append(homes, *defaultHome)
 	}
 	for _, home := range homes {
@@ -1358,6 +1364,9 @@ func (k HarnessKind) ProfileEntry(selected, name string, defaultHome *string) (s
 		}
 		path := filepath.Join(home, name)
 		if info, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			if err == nil && k == HarnessKindCodex && name == "rules" && !info.IsDir() {
+				return path, nil, fmt.Errorf("Codex rules %s must be a directory", path)
+			}
 			return path, info, err
 		}
 	}

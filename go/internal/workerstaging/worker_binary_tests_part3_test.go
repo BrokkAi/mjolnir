@@ -801,3 +801,31 @@ func TestDshReadinessNamesInheritedInstructions(t *testing.T) {
 		t.Fatalf("expected refusal naming %s, got %v", path, err)
 	}
 }
+
+func TestCodexRulesInheritAsOneDirectory(t *testing.T) {
+	defaultHome := t.TempDir()
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	const rules = "prefix_rule(pattern=[\"example\"], decision=\"allow\")\nprefix_rule(pattern=[\"other\"], decision=\"forbidden\")\n"
+	writeFixture(t, filepath.Join(defaultHome, "rules/default.rules"), []byte(rules))
+	stage := func() string {
+		t.Helper()
+		dest := t.TempDir()
+		if err := StageProfile(&profile, core.SkillSourcesForHome(defaultHome), dest); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(dest, "rules")
+	}
+	if readFixture(t, filepath.Join(stage(), "default.rules")) != rules {
+		t.Fatal("missing inherited command rules")
+	}
+	own := filepath.Join(profile.Home, "rules")
+	makeFixtureDir(t, own)
+	if entries, err := os.ReadDir(stage()); err != nil || len(entries) != 0 {
+		t.Fatalf("empty profile rules should opt out, got %v, %v", entries, err)
+	}
+	writeFixture(t, filepath.Join(own, "selected.rules"), []byte(rules))
+	staged := stage()
+	if fixtureExists(filepath.Join(staged, "default.rules")) || readFixture(t, filepath.Join(staged, "selected.rules")) != rules {
+		t.Fatal("profile rules must replace the entire default directory")
+	}
+}

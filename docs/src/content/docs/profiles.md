@@ -1128,8 +1128,15 @@ Within each Codex home, a nonblank `AGENTS.override.md` takes precedence over
 
 The filename is `CLAUDE.md` for Claude Code, `copilot-instructions.md` for
 Copilot CLI, and `AGENTS.md` for other harnesses. Mjolnir adds session notes
-only to the staged copy. Credentials, settings and permissions stay specific
-to the selected profile. So do system prompt replacements such as Kimi's
+only to the staged copy.
+
+If a Codex profile has no `rules/` directory, Mjolnir copies the whole
+`~/.codex/rules/` directory, including automatic command approvals and
+restrictions. An existing profile directory takes precedence even when
+empty. Mjolnir never merges the two rule sets.
+
+Credentials and settings stay specific to the selected profile.
+So do system prompt replacements such as Kimi's
 `SYSTEM.md` and a Codex `instructions.md` referenced by its configuration.
 
 Staging follows symbolic links: a linked file or directory is copied with the
