@@ -150,23 +150,24 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 		return nil, err
 	}
 	var published *checkpoint.Manifest
-	if record != nil {
-		var manifest checkpoint.Manifest
-		data, _, err := record.ReadManifest()
-		if err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(data, &manifest); err != nil {
-			return nil, err
-		}
-		published = &manifest
-	}
+	var baseErr error
 	var generation int64 = 1
 	if record != nil {
 		if record.Generation == math.MaxInt64 {
 			return nil, errors.New("mirror generation overflow")
 		}
 		generation = record.Generation + 1
+		// Only the delta needs the old inventory. With no usable base the
+		// worker supplies a complete capture, just as for a first sync.
+		var manifest checkpoint.Manifest
+		var data []byte
+		data, _, baseErr = record.ReadManifest()
+		if baseErr == nil {
+			baseErr = json.Unmarshal(data, &manifest)
+		}
+		if baseErr == nil {
+			published = &manifest
+		}
 	}
 	bulkSpec := target.Spec
 	if bulk, ok := target.Spec.SSHBulkVariant(); ok {
@@ -232,12 +233,12 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 	if !slices.Equal(capturedIDs, expectedIDs) {
 		return nil, errors.New("worker returned an unexpected repository capture list")
 	}
-	// A periodic sync inherits the previous Git part for a failed capture; a
-	// final sync authorizes teardown, so it must cover every repository now.
-	if isFinal {
+	// A periodic sync can inherit a failed Git capture from a verified
+	// base. A rebuild and a final sync must cover every requested repo.
+	if isFinal || baseErr != nil {
 		for _, capture := range git {
 			if failed, isFailed := capture.Capture.(core.GitCaptureFailed); isFailed {
-				return nil, fmt.Errorf("final live sync could not capture repository %s: %s", core.RustDebugString(capture.ID), failed.Error)
+				return nil, fmt.Errorf("live sync could not capture repository %s: %s", core.RustDebugString(capture.ID), failed.Error)
 			}
 		}
 		for _, capture := range git {
@@ -246,7 +247,7 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 					return repository.ID == capture.ID && repository.Borrowed
 				})
 				if requested < 0 {
-					return nil, fmt.Errorf("final live sync repository %s was reported as borrowed, but it was not requested as borrowed", core.RustDebugString(capture.ID))
+					return nil, fmt.Errorf("live sync repository %s was reported as borrowed, but it was not requested as borrowed", core.RustDebugString(capture.ID))
 				}
 			}
 		}
@@ -334,6 +335,9 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 		case store.PublishOutcomePublished:
 			if err := core.ReachTestHook("live_sync_published_before_cleanup"); err != nil {
 				return nil, err
+			}
+			if baseErr != nil {
+				slog.Warn("rebuilt checkpoint from worker after manifest failure", "session_id", sessionID, "generation", generation, "error", baseErr)
 			}
 			if outcome.ReplacedBuildDir != nil {
 				if err := os.RemoveAll(layout.SessionMirrorBuildDir(sessionID, *outcome.ReplacedBuildDir)); err != nil {

@@ -61,9 +61,13 @@ func (m *SessionMirrorRecord) ReadManifest() ([]byte, string, error) {
 	return data, digest, nil
 }
 
+func validMirrorDirectory(sessionID, build string) bool {
+	return core.ValidateWorkerRootFileName(sessionID) == nil && core.ValidateWorkerRootFileName(build) == nil &&
+		!strings.EqualFold(build, core.SessionMirrorLiveDir)
+}
+
 func (m *SessionMirrorRecord) readManifestFile() ([]byte, error) {
-	if core.ValidateWorkerRootFileName(m.SessionID) != nil || core.ValidateWorkerRootFileName(m.BuildDir) != nil ||
-		strings.EqualFold(m.BuildDir, core.SessionMirrorLiveDir) {
+	if !validMirrorDirectory(m.SessionID, m.BuildDir) {
 		return nil, errors.New("invalid mirror directory")
 	}
 	root, err := core.ConfinedDirOpenRoot(core.CurrentDataLayout().SessionMirrorBuildDir("", ""))
@@ -125,6 +129,9 @@ func (PublishOutcomeStale) isPublishOutcome()     {}
 // PublishGeneration records generation as the session's published mirror
 // unless the stored one is the same or newer.
 func PublishGeneration(sessionID string, generation int64, captureOrdinal int64, buildDir string, manifestSHA256 string, isFinal bool) (PublishOutcome, error) {
+	if !validMirrorDirectory(sessionID, buildDir) {
+		return nil, errors.New("invalid mirror directory")
+	}
 	if !core.IsLowerHexSha256(manifestSHA256) {
 		return nil, errors.New("invalid mirror manifest SHA-256")
 	}
@@ -176,7 +183,8 @@ func publishWith(connection *Connection, sessionID string, generation int64, cap
 		return nil, err
 	}
 	published := PublishOutcomePublished{Generation: generation, PublishedAtMs: publishedAtMs}
-	if found {
+	// Never give cleanup an invalid directory from a damaged prior row.
+	if found && validMirrorDirectory(sessionID, oldBuildDir) {
 		published.ReplacedBuildDir = &oldBuildDir
 	}
 	return published, nil

@@ -8,7 +8,7 @@ import sqlite3
 def read_mirror(data, session_id, *, live=False):
     """Return generation, build, manifest and seal from the same publication.
 
-    Only a live poll may yield None if a new build overtook the file read.
+    Only a live poll may follow a publication that overtook the file read.
     """
     def current():
         with sqlite3.connect(f"file:{data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
@@ -19,18 +19,18 @@ def read_mirror(data, session_id, *, live=False):
                 FROM session_mirrors m WHERE m.session_id=?""", (session_id,)).fetchone()
 
     row = current()
-    if row is None:
-        return None
-    generation, build, digest, inline, sealed = row
-    if digest is None:
-        raw = inline
-    else:
-        try:
-            raw = (data / "session-mirrors" / session_id / build / "manifest.json").read_bytes()
-        except FileNotFoundError:
-            if live and (new := current()) and new[0] > generation:
-                return None
-            raise
-        if hashlib.sha256(raw).hexdigest() != digest or inline:
-            raise ValueError(f"invalid published manifest for {session_id}/{build}")
-    return generation, build, json.loads(raw), sealed
+    while row is not None:
+        generation, build, digest, inline, sealed = row
+        if digest is None:
+            raw = inline
+        else:
+            try:
+                raw = (data / "session-mirrors" / session_id / build / "manifest.json").read_bytes()
+            except FileNotFoundError:
+                if not live or not (row := current()) or row[0] <= generation:
+                    raise
+                continue
+            if hashlib.sha256(raw).hexdigest() != digest or inline:
+                raise ValueError(f"invalid published manifest for {session_id}/{build}")
+        return generation, build, json.loads(raw), sealed
+    return None

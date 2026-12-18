@@ -496,6 +496,30 @@ func TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging(t *tes
 	if !largePack {
 		t.Fatal("the primary pack is not larger than 64 KiB")
 	}
+	// An unreadable inventory cannot serve as a delta base. A live worker
+	// can still send every byte for a new generation, including Git.
+	for _, final := range []bool{false, true} {
+		prior, _ := liveSyncRealWorkerPublished(t)
+		path := filepath.Join(mirror, prior.BuildDir, "manifest.json")
+		if final {
+			err = os.Remove(path)
+		} else {
+			err = os.WriteFile(path, []byte("{}"), 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runLiveSyncInner(ctx, &target, guard, "rebuild", SyncInputs{Repositories: repositories}, false, final, nil, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		rebuilt, full := liveSyncRealWorkerPublished(t)
+		if rebuilt.Generation != prior.Generation+1 || !liveSyncRealWorkerHasFile(full, "git/primary/pack") {
+			t.Fatalf("incomplete rebuild after %d", prior.Generation)
+		}
+		if err := checkpoint.ValidatePublishedFiles(mirror, &full); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// An empty repository list publishes only native state.
 	if _, err := RunLiveSync(ctx, &target, guard, "unresolved", SyncInputs{Repositories: []core.SyncRepository{}}); err != nil {
 		t.Fatal(err)
