@@ -113,6 +113,7 @@ func runOrdinaryLiveSync(ctx context.Context, target *sessiontypes.RelaySessionT
 // Reply carries the result.
 type ProjectionRequest struct {
 	Ordinal uint64
+	Final   bool
 	Reply   *async.OneshotSender[error]
 }
 
@@ -298,7 +299,7 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 			return nil, err
 		}
 		if projection != nil {
-			if err := awaitProjectionRendezvous(ctx, projection, workerFieldsOrdinal); err != nil {
+			if err := awaitProjectionRendezvous(ctx, projection, workerFieldsOrdinal, isFinal); err != nil {
 				return nil, err
 			}
 		}
@@ -401,9 +402,9 @@ func syncKeepS3AfterPublication(ctx context.Context, sessionID string, client *R
 	return nil
 }
 
-func awaitProjectionRendezvous(ctx context.Context, projection *async.Unbounded[ProjectionRequest], ordinal uint64) error {
+func awaitProjectionRendezvous(ctx context.Context, projection *async.Unbounded[ProjectionRequest], ordinal uint64, final bool) error {
 	reply, applied := async.NewOneshot[error]()
-	if err := projection.Send(ProjectionRequest{Ordinal: ordinal, Reply: reply}); err != nil {
+	if err := projection.Send(ProjectionRequest{Ordinal: ordinal, Final: final, Reply: reply}); err != nil {
 		return errors.New("session actor stopped before projection rendezvous")
 	}
 	return recvProjectionRendezvous(ctx, applied)

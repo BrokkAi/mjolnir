@@ -17,6 +17,9 @@ type Distribution[T any] struct {
 }
 
 type Probabilities struct {
+	// Computed by the worker from the message request. Journal entries from
+	// before adaptive scoring retain their original fixed cutoff.
+	AnswerCutoff   *float64                        `json:"answer_cutoff,omitempty"`
 	Answer         *Distribution[AnswerScores]     `json:"answer,omitempty"`
 	Importance     *Distribution[ImportanceScores] `json:"importance,omitempty"`
 	Attention      *Distribution[Attention]        `json:"attention,omitempty"`
@@ -145,8 +148,21 @@ func ProbabilitiesParse(response any) (Probabilities, error) {
 	return parseGlideAnswers(response, Questions)
 }
 
-func ParseMessageProbabilities(response any) (Probabilities, error) {
-	return parseGlideAnswers(response, MessageQuestions)
+func ParseMessageProbabilities(response, request any) (Probabilities, error) {
+	p, err := parseGlideAnswers(response, MessageQuestions)
+	if err != nil {
+		return Probabilities{}, err
+	}
+	user, userOK := agentJSONString(request, "latest_user_message")
+	message, messageOK := agentJSONString(request, "message")
+	previous, _ := agentJSONGet(request, "previous_replies")
+	replies, repliesOK := previous.([]any)
+	if !userOK || !messageOK || !repliesOK {
+		return Probabilities{}, errors.New("missing GLiDE message evidence")
+	}
+	cutoff := p.Importance.Probabilities.answerCutoff(user, message, len(replies))
+	p.AnswerCutoff = &cutoff
+	return p, nil
 }
 
 func parseGlideAnswers(response any, bundle string) (Probabilities, error) {

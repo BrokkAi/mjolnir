@@ -17,13 +17,56 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
+
+// Hard-won: eab52bc12e: the watchdog exited before the queued diagnostic reached the daemon log.
+func TestShutdownWatchdogNamesBlockedWriterBeforeExit(t *testing.T) {
+	const child = "MJ_TEST_SHUTDOWN_WATCHDOG"
+	if os.Getenv(child) == "" {
+		root := t.TempDir()
+		output := targets.NewIsolatedTest(t.Name()).IsolatedStore(root).Env(child, "1").Output()
+		const want = "shut down database writer"
+		if output.Status.ExitCode() != 1 || !strings.Contains(string(output.Stderr), want) {
+			t.Fatalf("watchdog exit: %v\n%s\n%s", output.Status, output.Stdout, output.Stderr)
+		}
+		logs, err := filepath.Glob(filepath.Join(root, "data", "logs", "mj-daemon-*.log"))
+		if err != nil || len(logs) != 1 {
+			t.Fatalf("daemon logs: %v, %v", logs, err)
+		}
+		data, err := os.ReadFile(logs[0])
+		if err != nil || !strings.Contains(string(data), want) {
+			t.Fatalf("missing shutdown step in daemon log: %v\n%s", err, data)
+		}
+		return
+	}
+	synctest.Test(t, func(t *testing.T) {
+		if _, err := client.StartControllerLog("daemon-run", client.ProcessKindDaemon); err != nil {
+			t.Fatal(err)
+		}
+		writer := store.InstallIsolatedTestWriter()
+		held := make(chan struct{})
+		go func() {
+			_, _ = store.DatabaseWriterExecute(writer.Writer(), "hold until exit", func(*store.Connection) (struct{}, error) {
+				close(held)
+				select {}
+			})
+		}()
+		<-held
+		var epilogue epilogueClock
+		epilogue.start(nil)
+		epilogue.stopWriter(writer, &async.Result[struct{}]{})
+		t.Fatal("shutdown returned before finishing an accepted write")
+	})
+}
 
 func TestSessionMirrorSweepKeepsReferencedBuilds(t *testing.T) {
 	dir := t.TempDir()

@@ -161,9 +161,9 @@ func verdictHistory(messages ...core.EvidenceMessage) *core.ContextHistory {
 
 // Hard-won: dc4c34617: a client-side byte cap made long turns permanently unclassifiable
 func TestGlideHandbackLargeRequestsShrinkOnlyAfterSizeRefusal(t *testing.T) {
-	for _, handback := range []bool{false, true} {
+	for _, route := range []string{"turn", "handback", "message"} {
 		for _, refusal := range []bool{false, true} {
-			t.Run(fmt.Sprintf("handback=%v/refusal=%v", handback, refusal), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/refusal=%v", route, refusal), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					listener := make(chan net.Conn, 1)
 					release := make(chan struct{})
@@ -188,9 +188,12 @@ func TestGlideHandbackLargeRequestsShrinkOnlyAfterSizeRefusal(t *testing.T) {
 							case reject:
 								status, answer = "400 Bad Request",
 									`{"error":{"code":"input_too_long","message":"prompt exceeds the maximum context length"}}`
-							case handback:
+							case route == "handback":
 								status, answer = "200 OK",
 									`{"probabilities":{"unfinished":0.0,"needs_parent_input":0.0,"blocked":0.0,"permitted_stop":0.0,"finished":1.0,"unclear":0.0}}`
+							case route == "message":
+								status, answer = "200 OK",
+									`{"answers":{"answer":{"probabilities":{"yes":0.031,"no":0.969}},"importance":{"probabilities":{"zero":0,"one":0,"two":0,"three":1,"four":0,"five":0}}}}`
 							default:
 								samples := testSamples().([]any)
 								encoded, err := jsonvalue.Marshal(samples[0])
@@ -200,7 +203,7 @@ func TestGlideHandbackLargeRequestsShrinkOnlyAfterSizeRefusal(t *testing.T) {
 								status, answer = "200 OK", string(encoded)
 							}
 							// Hard-won: 8ad2f6a1d: GLiDE inherited Jev's ten-second timeout.
-							if !handback && !refusal {
+							if route == "turn" && !refusal {
 								timer := time.NewTimer(15 * time.Second)
 								select {
 								case <-timer.C:
@@ -232,16 +235,27 @@ func TestGlideHandbackLargeRequestsShrinkOnlyAfterSizeRefusal(t *testing.T) {
 						core.EvidenceMessage{ID: "u", Role: "user", Text: "Complete task"},
 						core.EvidenceMessage{ID: "a", Role: "assistant", Text: strings.Repeat("synthetic reply ", 14000)},
 					)
-					if handback {
+					if route == "handback" {
 						attempt, _, err := client.askHandbackLogged(context.Background(), "isolated", 1, &completed)
 						attempt.Close()
 						if err != nil {
 							t.Fatalf("handback: %v", err)
 						}
 					} else {
+						if route == "message" {
+							completed.Phase = core.TurnPhaseMessage
+						}
 						facts := core.DefaultActivityFacts()
-						if _, err := client.askGlideTurn(context.Background(), &completed, *completed.Authorization, &facts, 0); err != nil {
+						scores, err := client.askGlideTurn(context.Background(), &completed, *completed.Authorization, &facts, 0)
+						if err != nil {
 							t.Fatalf("glide turn: %v", err)
+						}
+						if route == "message" {
+							// The supplied yes score falls between the cutoffs for
+							// the full request and the one accepted after shrinking.
+							if got := scores.Relevance(); got == nil || got.Answer == refusal || got.Importance != 3 {
+								t.Fatalf("rating did not use the accepted message: %+v", got)
+							}
 						}
 					}
 					sizes := <-served
@@ -253,7 +267,7 @@ func TestGlideHandbackLargeRequestsShrinkOnlyAfterSizeRefusal(t *testing.T) {
 						want = 4
 					}
 					if len(sizes) != want {
-						t.Fatalf("handback %v refusal %v: %d requests", handback, refusal, len(sizes))
+						t.Fatalf("got %d requests, want %d", len(sizes), want)
 					}
 					for index := 1; index < len(sizes); index++ {
 						if sizes[index] >= sizes[index-1] {

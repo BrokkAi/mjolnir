@@ -456,8 +456,8 @@ func TestDaemonStopsServingDataActionsOnceShutdownBegins(t *testing.T) {
 // The forced exit is the daemon's own bound, so it has to fire inside the
 // window a client waiting on a stop is prepared to wait.
 func TestShutdownForceExitFinishesBeforeTheStopDeadline(t *testing.T) {
-	if shutdownForceExitTimeout >= client.StopTimeout {
-		t.Fatalf("the forced exit (%v) must come before the stop deadline (%v)", shutdownForceExitTimeout, client.StopTimeout)
+	if 2*shutdownForceExitTimeout >= client.StopTimeout {
+		t.Fatalf("even a stalled watchdog report must finish before the stop deadline (%v)", client.StopTimeout)
 	}
 }
 

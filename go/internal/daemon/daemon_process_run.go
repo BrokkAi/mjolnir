@@ -17,7 +17,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 	"weak"
 
@@ -331,32 +330,35 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	reportUncleanPreviousDaemon(previousLaunch, logFile)
 	maintainDaemonLaunchSidecar(sidecar, launchID, logFile)
 	logStartupPhase("open the store", opening)
-	var epilogueStarted atomic.Bool
-	outcome := async.Result[struct{}]{Err: runDaemonRuntime(ctx, &epilogueStarted, owner, cancellation, launchID, cfg, configErr, recoveryErr, startupWork)}
+	var epilogue epilogueClock
+	outcome := async.Result[struct{}]{Err: runDaemonRuntime(ctx, &epilogue, owner, cancellation, launchID, cfg, configErr, recoveryErr, startupWork)}
 	cancelToken(cancellation)
-	if !epilogueStarted.Load() {
+	if epilogue.began.IsZero() {
 		// Initialization failed before the runtime-owned epilogue existed.
 		// The same process-level bound still applies to closing the writer.
-		spawnShutdownWatchdog(nil)
+		epilogue.start(nil)
 	}
+	epilogue.stopWriter(databaseWriter, &outcome)
+	epilogue.begin("retire daemon launch identity")
+	if outcome.Err == nil && launchID != nil {
+		sidecar := core.CurrentDataLayout().DaemonLaunchSidecar()
+		maintainDaemonLaunchSidecar(sidecar, nil, nil)
+	}
+	epilogue.finish()
+	return outcome.Err
+}
+
+func (epilogue *epilogueClock) stopWriter(databaseWriter *store.DatabaseWriterOwner, outcome *async.Result[struct{}]) {
 	// The writer commits every write it accepted before it stops, so this is
 	// the one wait after the epilogue that durability requires. Timed, so a
 	// slow exit says whether the writer or the runtime held it.
-	writerStarted := time.Now()
+	writerStep := epilogue.begin("shut down database writer")
 	writerResult, joinErr := core.SpawnBlocking(func() error { return databaseWriter.Shutdown() }).Join(context.Background())
 	writerShutdown := async.Result[struct{}]{Err: writerResult}
 	if joinErr != nil {
 		writerShutdown.Err = fmt.Errorf("database writer shutdown task panicked: %w", joinErr)
 	}
-	if took := time.Since(writerStarted); took >= epilogueClockLoggedStep {
-		slog.Info("database writer shut down", "duration_ms", took.Milliseconds())
-	}
-	recordDaemonCleanup(&outcome, "shut down database writer", writerShutdown)
-	if outcome.Err == nil && launchID != nil {
-		sidecar := core.CurrentDataLayout().DaemonLaunchSidecar()
-		maintainDaemonLaunchSidecar(sidecar, nil, nil)
-	}
-	return outcome.Err
+	writerStep.record(outcome, writerShutdown)
 }
 
 func imageRefreshFailureNotice(report daemonfeed.ImageRefreshReportFailed) string {
@@ -422,7 +424,7 @@ type startupOwnership struct {
 	moveCloses     map[string]struct{}
 }
 
-func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPID *uint32, cancellation context.Context, launchID *string, config core.Config, configErr, recoveryErr error, startupWork *core.UpgradeWork) error {
+func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *uint32, cancellation context.Context, launchID *string, config core.Config, configErr, recoveryErr error, startupWork *core.UpgradeWork) error {
 	if configErr != nil {
 		return configErr
 	}
@@ -791,20 +793,21 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	}()
 	logStartupPhase("recover moves and startup deliveries", bootstrapping)
 	if bootstrapErr != nil {
-		epilogueStarted.Store(true)
-		spawnShutdownWatchdog(nil)
+		epilogue.start(nil)
 		cancelToken(cancellation)
+		workerUpgrades.Drop()
+		guardianClassifier.Drop()
 		outcome := async.Result[struct{}]{Err: bootstrapErr}
 		if appleContainerStartup != nil {
-			recordDaemonCleanup(&outcome, "join Apple container startup after bootstrap failure", joinTask(appleContainerStartup))
+			epilogue.begin("join Apple container startup after bootstrap failure").record(&outcome, joinTask(appleContainerStartup))
 		}
 		background := context.Background()
-		recordDaemonCleanup(&outcome, "shut down bootstrap worker upgrade coordinator", errorResult(workerUpgrades.Shutdown(background)))
-		recordDaemonCleanup(&outcome, "shut down code review host after bootstrap failure", errorResult(state.ReviewHost().Shutdown(background)))
-		recordDaemonCleanup(&outcome, "cancel bootstrap lifecycle operations", errorResult(state.cancelAndWaitLifecycles(background)))
-		recordDaemonCleanup(&outcome, "drain bootstrap startup deliveries", errorResult(state.cancelAndJoinStartupPrompts(background)))
-		recordDaemonCleanup(&outcome, "join bootstrap startup create recovery", errorResult(state.joinStartupCreateRecovery(background)))
-		recordDaemonCleanup(&outcome, "shut down bootstrap session manager", errorResult(managerShutdown.Shutdown(background)))
+		epilogue.begin("shut down bootstrap worker upgrade coordinator").record(&outcome, errorResult(workerUpgrades.Shutdown(background)))
+		epilogue.begin("shut down code review host after bootstrap failure").record(&outcome, errorResult(state.ReviewHost().Shutdown(background)))
+		epilogue.begin("cancel bootstrap lifecycle operations").record(&outcome, errorResult(state.cancelAndWaitLifecycles(background)))
+		epilogue.begin("drain bootstrap startup deliveries").record(&outcome, errorResult(state.cancelAndJoinStartupPrompts(background)))
+		epilogue.begin("join bootstrap startup create recovery").record(&outcome, errorResult(state.joinStartupCreateRecovery(background)))
+		epilogue.begin("shut down bootstrap session manager").record(&outcome, errorResult(managerShutdown.Shutdown(background)))
 		return outcome.Err
 	}
 	moveSessions, moveOwned, moveCloses := ownership.moveSessions, ownership.lifecycleOwned, ownership.moveCloses
@@ -1604,36 +1607,42 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	}()}
 
 	progress.phase(servingPhaseShutdown)
-	epilogue := epilogueClockStart()
-	epilogueStarted.Store(true)
-	spawnShutdownWatchdog(&apiEndpoint)
+	epilogue.start(&apiEndpoint)
 	// Idle exit and fallible loop exits do not arrive through the termination
 	// coordinator. Stop every daemon-owned task before closing the sole writer.
+	// Signal the independent supervisors before the first join. Closing the
+	// recovery gate also stops automatic relay polls. Keep the manager alive
+	// for admitted commands and final syncs until their owners have joined.
 	cancelToken(cancellation)
+	workerUpgrades.Drop()
+	guardianClassifier.Drop()
 	background := context.Background()
+	epilogue.begin("join history backfill")
 	if _, err := historyBackfill.Join(background); err != nil {
 		slog.Error("history backfill task failed", "error", err)
 	}
+	epilogue.begin("join tool detail backfill")
 	if _, err := toolDetailBackfill.Join(background); err != nil {
 		slog.Warn("tool detail backfill task failed", "error", err)
 	}
+	epilogue.begin("join turn selection reconciliation")
 	if _, err := turnSelectionBackfill.Join(background); err != nil {
 		slog.Warn("turn selection reconciliation task failed", "error", err)
 	}
-	epilogue.record(&outcome, "join auto AFK timer", serviceResult(&autoAFKOutcome, autoAFKCollected, autoAFK, "auto AFK task panicked"))
-	epilogue.record(&outcome, "join API activity cleanup", joinTask(activityCleanup))
-	epilogue.record(&outcome, "join mailbox outbox service", serviceResult(&mailboxOutcome, mailboxCollected, mailboxTask, "mailbox outbox service failed"))
-	epilogue.record(&outcome, "shut down Wolf Guardian classifier", errorResult(guardianClassifier.Shutdown(background)))
-	epilogue.record(&outcome, "join GitHub watch service", serviceResult(&githubWatchOutcome, githubWatchCollected, githubWatchTask, "GitHub watch service failed"))
-	epilogue.record(&outcome, "join Activity service", serviceResult(&activityOutcome, activityCollected, activityTask, "Activity service failed"))
-	epilogue.record(&outcome, "join work-complete service", serviceResult(&workCompleteOutcome, workCompleteCollected, workCompleteTask, "work-complete service failed"))
-	epilogue.record(&outcome, "join notification service", serviceResult(&alertOutcome, alertCollected, alertTask, "notification service failed"))
+	epilogue.begin("join auto AFK timer").record(&outcome, serviceResult(&autoAFKOutcome, autoAFKCollected, autoAFK, "auto AFK task panicked"))
+	epilogue.begin("join API activity cleanup").record(&outcome, joinTask(activityCleanup))
+	epilogue.begin("join mailbox outbox service").record(&outcome, serviceResult(&mailboxOutcome, mailboxCollected, mailboxTask, "mailbox outbox service failed"))
+	epilogue.begin("shut down Wolf Guardian classifier").record(&outcome, errorResult(guardianClassifier.Shutdown(background)))
+	epilogue.begin("join GitHub watch service").record(&outcome, serviceResult(&githubWatchOutcome, githubWatchCollected, githubWatchTask, "GitHub watch service failed"))
+	epilogue.begin("join Activity service").record(&outcome, serviceResult(&activityOutcome, activityCollected, activityTask, "Activity service failed"))
+	epilogue.begin("join work-complete service").record(&outcome, serviceResult(&workCompleteOutcome, workCompleteCollected, workCompleteTask, "work-complete service failed"))
+	epilogue.begin("join notification service").record(&outcome, serviceResult(&alertOutcome, alertCollected, alertTask, "notification service failed"))
 	// Worker upgrade preparation does not hold up a handoff and may still be
 	// running. Stop it first; the next daemon starts it again.
 	// Closing the shared gate also cancels other background holders.
-	epilogue.record(&outcome, "shut down worker upgrade coordinator", errorResult(workerUpgrades.Shutdown(background)))
-	epilogue.record(&outcome, "join continuation service", errorResult(feed.join(background)))
-	epilogue.record(&outcome, "join delegation coordinator", func() async.Result[struct{}] {
+	epilogue.begin("shut down worker upgrade coordinator").record(&outcome, errorResult(workerUpgrades.Shutdown(background)))
+	epilogue.begin("join continuation service").record(&outcome, errorResult(feed.join(background)))
+	epilogue.begin("join delegation coordinator").record(&outcome, func() async.Result[struct{}] {
 		if delegationCollected {
 			return delegationOutcome
 		}
@@ -1643,38 +1652,40 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		}
 		return result
 	}())
+	epilogue.begin("close interrupted lifecycle recovery")
 	interruptedClose.Close()
-	epilogue.record(&outcome, "remove daemon metadata", errorResult(removeDaemonMetadata(daemonMetadataPath)))
-	epilogue.record(&outcome, "remove HTTP API metadata", errorResult(removeOwnedAPIEndpoint(&apiEndpoint)))
-	epilogue.record(&outcome, "shut down code review host", errorResult(state.ReviewHost().Shutdown(background)))
-	epilogue.record(&outcome, "join CPU publication", joinTask(cpuPublication))
-	recordDaemonCleanup(&outcome, "join project discovery", joinTask(projectCatalog))
-	epilogue.record(&outcome, "join controller target refresher", joinTask(targetRefresh))
-	epilogue.record(&outcome, "join store compatibility watch", joinTask(compatibilityWatch))
-	epilogue.record(&outcome, "join reviewer prewarm", joinTask(reviewerPrewarm))
+	epilogue.begin("remove daemon metadata").record(&outcome, errorResult(removeDaemonMetadata(daemonMetadataPath)))
+	epilogue.begin("remove HTTP API metadata").record(&outcome, errorResult(removeOwnedAPIEndpoint(&apiEndpoint)))
+	epilogue.begin("shut down code review host").record(&outcome, errorResult(state.ReviewHost().Shutdown(background)))
+	epilogue.begin("join CPU publication").record(&outcome, joinTask(cpuPublication))
+	epilogue.begin("join project discovery").record(&outcome, joinTask(projectCatalog))
+	epilogue.begin("join controller target refresher").record(&outcome, joinTask(targetRefresh))
+	epilogue.begin("join store compatibility watch").record(&outcome, joinTask(compatibilityWatch))
+	epilogue.begin("join reviewer prewarm").record(&outcome, joinTask(reviewerPrewarm))
 	if quotaHarnessPrewarm != nil {
-		epilogue.record(&outcome, "join quota harness prewarm", joinTask(quotaHarnessPrewarm))
+		epilogue.begin("join quota harness prewarm").record(&outcome, joinTask(quotaHarnessPrewarm))
 	}
-	epilogue.record(&outcome, "join container image refresher", joinTask(imageRefresh))
+	epilogue.begin("join container image refresher").record(&outcome, joinTask(imageRefresh))
 	if appleContainerStartup != nil {
-		epilogue.record(&outcome, "join Apple container startup", joinTask(appleContainerStartup))
+		epilogue.begin("join Apple container startup").record(&outcome, joinTask(appleContainerStartup))
 	}
-	epilogue.record(&outcome, "join idle parked suspender", joinTask(idleParkedSuspend))
-	epilogue.record(&outcome, "join capacity service", joinTask(capacityService))
-	epilogue.record(&outcome, "join availability service", serviceResult(&availabilityOutcome, availabilityCollected, availabilityTask, "availability service failed"))
-	epilogue.record(&outcome, "join notification pruning", func() async.Result[struct{}] {
+	epilogue.begin("join idle parked suspender").record(&outcome, joinTask(idleParkedSuspend))
+	epilogue.begin("join capacity service").record(&outcome, joinTask(capacityService))
+	epilogue.begin("join availability service").record(&outcome, serviceResult(&availabilityOutcome, availabilityCollected, availabilityTask, "availability service failed"))
+	epilogue.begin("join notification pruning").record(&outcome, func() async.Result[struct{}] {
 		result, err := notificationPruning.Join(background)
 		if err != nil {
 			return errorResult(fmt.Errorf("notification pruning task panicked: %w", err))
 		}
 		return result
 	}())
-	epilogue.record(&outcome, "join Jev notice publisher", joinTask(jevNotices))
-	epilogue.record(&outcome, "join loopback HTTP API", serviceResult(&apiOutcome, apiCollected, apiTask, "loopback HTTP API task failed"))
+	epilogue.begin("join Jev notice publisher").record(&outcome, joinTask(jevNotices))
+	epilogue.begin("join loopback HTTP API").record(&outcome, serviceResult(&apiOutcome, apiCollected, apiTask, "loopback HTTP API task failed"))
 	if phoneTask != nil {
-		epilogue.record(&outcome, "join phone server", joinTask(phoneTask))
+		epilogue.begin("join phone server").record(&outcome, joinTask(phoneTask))
 	}
 
+	clientStep := epilogue.begin("join daemon client tasks")
 	clientTasks.AbortAll()
 	for {
 		result, joined := clientTasks.JoinNext(background)
@@ -1685,30 +1696,32 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			recordDaemonCleanup(&outcome, "join daemon client task", errorResult(result.Err))
 		}
 	}
-	epilogue.record(&outcome, "join daemon client tasks", async.Result[struct{}]{})
+	clientStep.record(&outcome, async.Result[struct{}]{})
+	epilogue.begin("close decision log")
 	state.closeDecisionLog()
-	epilogue.record(&outcome, "stop EC2 spot replacement service", errorResult(func() error { ec2Replacement.stop(); state.setEc2ReplacementService(nil); return nil }()))
-	epilogue.record(&outcome, "cancel daemon lifecycle operations", errorResult(state.cancelAndWaitLifecycles(background)))
-	epilogue.record(&outcome, "drain startup prompts", errorResult(state.cancelAndJoinStartupPrompts(background)))
-	epilogue.record(&outcome, "join startup create recovery", errorResult(state.joinStartupCreateRecovery(background)))
+	epilogue.begin("stop EC2 spot replacement service").record(&outcome, errorResult(func() error { ec2Replacement.stop(); state.setEc2ReplacementService(nil); return nil }()))
+	epilogue.begin("cancel daemon lifecycle operations").record(&outcome, errorResult(state.cancelAndWaitLifecycles(background)))
+	epilogue.begin("drain startup prompts").record(&outcome, errorResult(state.cancelAndJoinStartupPrompts(background)))
+	epilogue.begin("join startup create recovery").record(&outcome, errorResult(state.joinStartupCreateRecovery(background)))
 	if reconciliation != nil {
-		epilogue.record(&outcome, "join interrupted lifecycle reconciliation", joinTask(reconciliation))
+		epilogue.begin("join interrupted lifecycle reconciliation").record(&outcome, joinTask(reconciliation))
 	}
 	if tombstoneSweep != nil {
-		epilogue.record(&outcome, "join lost-session discard sweep", joinTask(tombstoneSweep))
+		epilogue.begin("join lost-session discard sweep").record(&outcome, joinTask(tombstoneSweep))
 	}
+	epilogue.begin("cancel session mirror sweep")
 	cancelToken(mirrorSweepCancellation)
-	epilogue.record(&outcome, "join session mirror sweep", joinTask(mirrorSweep))
-	epilogue.record(&outcome, "join checkpoint leftover sweep", joinTask(checkpointSweep))
-	epilogue.record(&outcome, "join host snapshot cache expiry", joinTask(hostSnapshotCacheExpiry))
+	epilogue.begin("join session mirror sweep").record(&outcome, joinTask(mirrorSweep))
+	epilogue.begin("join checkpoint leftover sweep").record(&outcome, joinTask(checkpointSweep))
+	epilogue.begin("join host snapshot cache expiry").record(&outcome, joinTask(hostSnapshotCacheExpiry))
 	for _, task := range interruptedCloseTasks {
-		epilogue.record(&outcome, "join interrupted close recovery", joinTask(task))
+		epilogue.begin("join interrupted close recovery").record(&outcome, joinTask(task))
 	}
-	epilogue.record(&outcome, "shut down controller daemon session manager", errorResult(managerShutdown.Shutdown(background)))
-	epilogue.record(&outcome, "drain role assignment sync", errorResult(state.shutdownRoleSync(background)))
+	epilogue.begin("shut down controller daemon session manager").record(&outcome, errorResult(managerShutdown.Shutdown(background)))
+	epilogue.begin("drain role assignment sync").record(&outcome, errorResult(state.shutdownRoleSync(background)))
 	// All producers, HTTP handlers and the Activity tracker have joined.
 	// Finalize already accepted work before releasing the database writer.
-	epilogue.record(&outcome, "persist pending Activity", errorResult(state.drainActivity()))
-	epilogue.finish()
+	epilogue.begin("persist pending Activity").record(&outcome, errorResult(state.drainActivity()))
+	epilogue.begin("release runtime resources")
 	return outcome.Err
 }

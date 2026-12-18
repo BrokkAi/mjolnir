@@ -999,9 +999,14 @@ func (c VerdictClient) askGlideTurn(
 	if evidence.Phase == core.TurnPhaseMessage {
 		route = messageRoute
 	}
+	// A size refusal can shorten the request. Calibrate on the projection
+	// that actually succeeded, including its redactions.
+	var request any
 	response, err := c.postGlide(ctx, route, authorization, false, 180*time.Second,
 		func(history *core.ContextHistory) (any, error) {
-			return project(evidence, *history, facts, nativeAgentCount)
+			body, err := project(evidence, *history, facts, nativeAgentCount)
+			request = body
+			return body, err
 		})
 	if err != nil {
 		return core.Probabilities{}, err
@@ -1019,7 +1024,7 @@ func (c VerdictClient) askGlideTurn(
 		return core.Probabilities{}, fmt.Errorf("decode GLiDE verdict: %w", err)
 	}
 	if evidence.Phase == core.TurnPhaseMessage {
-		return core.ParseMessageProbabilities(value)
+		return core.ParseMessageProbabilities(value, request)
 	}
 	probabilities, err := core.ProbabilitiesParse(value)
 	if err != nil {

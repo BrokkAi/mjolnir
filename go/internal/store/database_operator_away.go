@@ -158,6 +158,17 @@ func pruneCardNotices(tx *Transaction, pattern, reason string) (map[string]strin
 	return uncertain, nil
 }
 
+// The exact key depends on each row's target. Give SQLite a constant prefix
+// so it can search the event_key index while the sole writer is held.
+const operatorBackCardSessionsSQL = `
+    SELECT target_session_id FROM mailbox_outbox
+    WHERE event_key GLOB 'operator-away-cards-*'
+      AND event_key = 'operator-away-cards-' || target_session_id || '-' || ?1
+      AND accepted_at IS NOT NULL AND failure IS NULL
+    UNION
+    SELECT session_id FROM decision_cards
+    WHERE status='open' AND kind != 'review_checkin' AND proposed_away_period=?1`
+
 // setWith records operator presence; false when it did not change.
 func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, error) {
 	tx, err := conn.BeginWith(TransactionImmediate)
@@ -225,7 +236,11 @@ func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, er
 				notified[session] = true
 			}
 		}
-		sessions, err := valuesQueryMap(tx, `SELECT target_session_id FROM mailbox_outbox WHERE accepted_at IS NOT NULL AND failure IS NULL AND event_key = 'operator-away-cards-' || target_session_id || '-' || ?1 UNION SELECT session_id FROM decision_cards WHERE status='open' AND kind != 'review_checkin' AND proposed_away_period=?1`, []any{period}, func(rows *sql.Rows) (string, error) { var id string; err := rows.Scan(&id); return id, err })
+		sessions, err := valuesQueryMap(tx, operatorBackCardSessionsSQL, []any{period}, func(rows *sql.Rows) (string, error) {
+			var id string
+			err := rows.Scan(&id)
+			return id, err
+		})
 		if err != nil {
 			return false, err
 		}
