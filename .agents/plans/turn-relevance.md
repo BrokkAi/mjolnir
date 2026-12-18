@@ -17,13 +17,37 @@ A person watching many sessions should see important new results in Activity and
 
 - [x] (2026-12-18) Compare message ratings against independent Sol 6.2 labels on real sessions. Verify the selected wording with the original thresholds on a separate confirmation sample.
 
+- [x] (2026-12-18) Reopen the answer policy with a 99% recall goal. Compare the current cutoff, a lower cutoff, and joint judgments of the human request and assistant response. Quantify the cost of persistent false answers.
+- [x] Test the second fit on the remaining unseen sessions. Revisit the existing GLiDE scores after that fit misses the target.
+- [x] Verify the worker's cutoff and both outputs against all 5,500 numerical records, including a JSON round trip. Check shortened requests after a proxy refusal.
+
+## High recall experiment
+
+The user asked to recover at least 99% of answers while minimizing false positives. Measure recall as the fraction of actual answers surfaced, and the false-positive rate as the fraction of nonanswers surfaced as answers. These affect whether an item stays in Decisions until Dismiss. Keep the end-of-turn policy for user input and actions separate.
+
+Reuse the earlier 904 messages for development. Sample additional exchanges from top-level Mjolnir and bifrost-dev sessions, excluding the old prompts and replies. Prefer question-bearing prompts to obtain enough positive examples and spread selection across sessions. This enriches the sample for answers, so precision here may overstate precision in an ordinary feed. Only the latest human message, recent preceding replies, and the assistant message under consideration go to GLiDE. Use the same order and redaction as the worker with additional masking for replay. For each message keep the first Sol 6.2 label. Ask for a second independent judgment with reasons and obtain a third blind vote on disagreements. Report both first-pass and majority results. Keep every disagreement in the sample.
+
+Autoresearch compared reordered evidence, different question sets, probability transforms and session-held-out calibration. Calibrate on an additional 550 messages. The first frozen rule used log odds, four context sizes and a weighted logistic fit. On 782 messages from new sessions it found 211 of 213 majority answers with 93 false positives. On 550 new exchanges from earlier sessions it found 172 of 175 with 62 false positives. Combined recall of 383/388 fell short. Counting just the first ballot it found 392/398 with 146 false positives.
+
+Move those two samples into development and reserve a further 760 messages from 59 entirely unseen sessions for confirmation. Fit each of six folds on the other sessions, grouping by a hash of session ID. Require at least 99.5% recall on both references during development to allow for sampling variation. Of 2,786 messages, the two references identified 814 and 788 answers. Lowering the original cutoff to reach that floor produced 781 majority false positives. The best one-request fit had 454, against 472 with an extra GLiDE call. Adding question punctuation or measuring word overlap did not reliably help. Dedicated questions about repeats improved the early sample but lost that advantage near the recall floor on new exchanges.
+
+The second frozen rule found 173/176 majority answers with 97 false positives on those 760 messages. That is 98.3% recall. The first ballot gave 175/178 with 95 false positives. Move this sample into development too. Keep 1,954 messages from 734 other exchanges for the last evaluation. They have different prompts and target replies, but their 217 sessions also contributed development data.
+
+### Selected policy
+
+On the expanded 3,546-message development set, keeping both existing GLiDE distributions beat changing the questions. At 99.5% recall in both references, lowering the original fixed cutoff gave 931 majority false positives. A second GLiDE request gave 606. The selected rule gave 555 and recovered 960/964 answers, or 988/992 on the first ballot with 527 false positives. These figures use predictions made with each session held out. We picked the model and cutoff on those predictions. This study prioritizes the user's 99% answer recall goal over the older 3% false-alert target for these messages. The existing thresholds for requesting user input, automatic actions and scoring importance are unchanged.
+
+Fit a logistic model with each target equal to the mean of its original and majority labels. Weight the positive part of the log loss by three and add half the squared norm of the slopes. Use the natural logarithms of answer probability and probability of importance at least three, floored at 0.000001 and 0.05 respectively, each divided by four. Add log(1 + count) divided by three for message characters, prior replies and user characters, plus a binary question-mark feature. Count Unicode code points. Use the training folds to select a decision threshold of 0.07430436 on the weighted logistic output. Refit on development, solve for the minimum GLiDE answer probability and round the coefficients in `ImportanceScores.answerCutoff`. Cap that minimum at 0.85 to retain existing confident answers. Neither the weighted output nor the cutoff represents an estimated chance that a displayed item is correct.
+
+Use the last projection accepted by GLiDE, which can be shorter than the original on a size retry. The worker saves the computed cutoff with the distributions so journal replay uses the same rule. Older records retain the original 0.85 cutoff. The hosted route, questions, evidence and number of calls are unchanged.
+
 ## Current design
 
 The user wants the answer available while the assistant is still working. The earlier turn experiments below are historical. Starting a tool, thought, plan or different reply closes a message. Opening a form or completing a turn can publish the text while allowing a continuation. The relay captures the latest user question, previous replies and the assistant message before applying the event. An update to the same transcript item reuses its first event for Activity and Dismiss. A new revision refreshes both readers without restoring a dismissed answer. A newly supplied answer in an earlier ordinary update can enter Decisions.
 
 The worker sends only those three redacted fields to `/v1/message-relevance` and uses `go/internal/core/data/activity/message_relevance.json` for hosted and direct providers. The worker tracks each message job and the end-of-turn control check independently in its existing durable assessment system. They can finish in either order. A transient failure retries only that job. The control questions and model thresholds stay at the original version. The control check and locator both exclude the text set aside by a person answering a form.
 
-Use the 0.85 answer threshold and the highest importance level with cumulative probability at least 0.40. Show answers and scores of 3 or higher in Activity. Dismiss removes an answer from Decisions and leaves it labeled Answer in Activity until ordinary eviction, including answers scoring below 3. A first alert for an outstanding request remains independent. There is no slider yet.
+Apply the answer cutoff above and use the highest importance level with cumulative probability at least 0.40. Show answers and scores of 3 or higher in Activity. Dismiss removes an answer from Decisions and leaves it labeled Answer in Activity until ordinary eviction, including answers scoring below 3. A first alert for an outstanding request remains independent. There is no slider yet.
 
 ## Real message evaluation
 

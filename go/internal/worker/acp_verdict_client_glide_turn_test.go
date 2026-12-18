@@ -94,11 +94,16 @@ func TestGlideDistributionsValidateRealProviderVectorsAndRejectPartialScores(t *
 }
 
 func TestGlideRelevanceRequiresCompleteDistributions(t *testing.T) {
+	request := jsonvalue.Object{
+		{Key: "latest_user_message", Value: "Why did CI fail?"},
+		{Key: "previous_replies", Value: []any{}},
+		{Key: "message", Value: "A stale lock."},
+	}
 	sample := testSamples().([]any)[0]
 	answer := glideTurnEdit(sample, func(o *jsonvalue.Object) {
-		o.Set("answer", jsonvalue.Object{{Key: "probabilities", Value: jsonvalue.Object{{Key: "yes", Value: 0.85}, {Key: "no", Value: 0.15}}}})
+		o.Set("answer", jsonvalue.Object{{Key: "probabilities", Value: jsonvalue.Object{{Key: "yes", Value: 0.09}, {Key: "no", Value: 0.91}}}})
 	}, "answers")
-	if _, err := core.ParseMessageProbabilities(answer); err == nil {
+	if _, err := core.ParseMessageProbabilities(answer, request); err == nil {
 		t.Fatal("accepted an incomplete relevance judgment")
 	}
 	both := glideTurnEdit(answer, func(o *jsonvalue.Object) {
@@ -106,18 +111,20 @@ func TestGlideRelevanceRequiresCompleteDistributions(t *testing.T) {
 			{Key: "zero", Value: 0.0}, {Key: "one", Value: 0.1}, {Key: "two", Value: 0.49}, {Key: "three", Value: 0.24}, {Key: "four", Value: 0.12}, {Key: "five", Value: 0.05},
 		}}})
 	}, "answers")
-	scores, err := core.ParseMessageProbabilities(both)
+	scores, err := core.ParseMessageProbabilities(both, request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := scores.Relevance(); got == nil || !got.Answer || got.Importance != 3 {
 		t.Fatalf("relevance = %+v", got)
 	}
-	uncertain := glideTurnEdit(both, func(o *jsonvalue.Object) {
-		o.Set("yes", 0.84)
-		o.Set("no", 0.16)
-	}, "answers", "answer", "probabilities")
-	scores, err = core.ParseMessageProbabilities(uncertain)
+	// A replay from a worker predating calibration uses the old cutoff.
+	scores.AnswerCutoff = nil
+	if got := scores.Relevance(); got == nil || got.Answer || got.Importance != 3 {
+		t.Fatalf("legacy rating changed: %+v", got)
+	}
+	request.Set("previous_replies", []any{"A stale lock.", "Testing.", "All clear."})
+	scores, err = core.ParseMessageProbabilities(both, request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +132,7 @@ func TestGlideRelevanceRequiresCompleteDistributions(t *testing.T) {
 		t.Fatalf("uncertain answer changed the importance judgment: %+v", got)
 	}
 	partial := glideTurnEdit(both, func(o *jsonvalue.Object) { o.SwapDelete("zero") }, "answers", "importance", "probabilities")
-	if _, err := core.ParseMessageProbabilities(partial); err == nil {
+	if _, err := core.ParseMessageProbabilities(partial, request); err == nil {
 		t.Fatal("accepted importance scores missing zero")
 	}
 }

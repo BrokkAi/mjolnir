@@ -7,6 +7,9 @@ package core
 import (
 	_ "embed"
 	"encoding/json"
+	"math"
+	"strings"
+	"unicode/utf8"
 )
 
 // Questions is the frozen GLiDE turn question set.
@@ -138,16 +141,35 @@ func BackgroundNeeded(answers any, hasBackground bool) *bool {
 //go:embed data/activity/message_relevance.json
 var MessageQuestions string
 
+const fixedAnswerCutoff = 0.85
+
+// The message study in .agents/plans/turn-relevance.md fitted the cutoff
+// in log space. Later updates are less likely to answer the same question.
+// A large delivery can be important without answering anything. Count
+// Unicode code points in the exact redacted request used for classification.
+func (v ImportanceScores) answerCutoff(user, message string, previous int) float64 {
+	support := 1.19 +
+		0.143*math.Log1p(float64(utf8.RuneCountInString(message))) -
+		0.34*math.Log1p(float64(previous)) +
+		0.25*math.Log1p(float64(utf8.RuneCountInString(user))) -
+		0.102*math.Log(max(0.05, v.Three+v.Four+v.Five))
+	if strings.Contains(user, "?") {
+		support += 0.404
+	}
+	return min(fixedAnswerCutoff, math.Exp(-support))
+}
+
 // Relevance reads the two validated message distributions.
 func (p *Probabilities) Relevance() *TurnRelevance {
 	if p.Answer == nil || p.Importance == nil {
 		return nil
 	}
 	v := p.Importance.Probabilities
-	// A false answer stays in Decisions until Dismiss. The message study
-	// in turn-relevance.md found fewer false alerts at this threshold.
-	const answerConfidence = 0.85
-	result := &TurnRelevance{Answer: p.Answer.Probabilities.Yes >= answerConfidence}
+	cutoff := fixedAnswerCutoff
+	if p.AnswerCutoff != nil {
+		cutoff = *p.AnswerCutoff
+	}
+	result := &TurnRelevance{Answer: p.Answer.Probabilities.Yes >= cutoff}
 
 	// Use the highest level with at least 40% probability of reaching
 	// it. On the turn-relevance development set this recovered three
