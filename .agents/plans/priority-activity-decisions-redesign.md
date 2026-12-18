@@ -95,6 +95,10 @@ After this redesign, one pure daemon projection computes **Decisions** and **Act
   Rationale: Explicitly chosen by the user (`1 + DRY the bg pollers in question`), closing both Round-3 findings, the Move-without-tracker-tick armed Work Complete hole, and duplicated background tracker boilerplate in one coherent commit.
   Date/Author: 2026-12-18 / User + Orchestrator.
 
+- Decision: In Milestone 1 Round-5 check-in (`dec_0261640c900e91412b3ba087f92100fb`), delete `LateDiscardedCompletion` and use the single monotone `CompletionDiscarded` rule at both `daemon_attention.go` and `daemon_activity_feed.go` (keeping `ActivityMutedCards` for cutoff receipts and in-place refresh of already-recorded Activity history).
+  Rationale: Explicitly chosen by the user (`delete_late_predicate`) after both blind oracles independently converged on removing the interval-ordinal predicate, closing post-resume named-message revisions, two-suspend watermark reversal, and `Closing`-window ratings by construction.
+  Date/Author: 2026-12-18 / User + Orchestrator.
+
 
 ## Outcomes & Retrospective
 

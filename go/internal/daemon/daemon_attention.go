@@ -850,7 +850,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 				}
 				if built, ok := notificationCard(runtimeArg, id, state, raisedQuestion, holder, form); ok {
 					all := built
-					built.Entries = slices.DeleteFunc(slices.Clone(all.Entries), func(entry core.NotificationStackEntry) bool { return record.LateDiscardedCompletion(&entry) })
+					built.Entries = slices.DeleteFunc(slices.Clone(all.Entries), func(entry core.NotificationStackEntry) bool { return record.CompletionDiscarded(&entry) })
 					if len(built.Entries) != len(all.Entries) {
 						muted[id] = all
 					}

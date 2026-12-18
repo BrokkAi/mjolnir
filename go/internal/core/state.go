@@ -2831,11 +2831,6 @@ func (s *SessionRecord) CompletionDiscarded(entry *NotificationStackEntry) bool 
 	return s != nil && entry != nil && entry.CompletedOrdinal <= s.DecisionsDiscardedThroughOrdinal
 }
 
-// LateDiscardedCompletion is a discarded completion published after the discard frontier.
-func (s *SessionRecord) LateDiscardedCompletion(entry *NotificationStackEntry) bool {
-	return s.CompletionDiscarded(entry) && entry.PublishedOrdinal > s.DecisionsDiscardedThroughOrdinal
-}
-
 type SessionRecord struct {
 	ID string `json:"id"`
 	// WorkspaceID is the owning workspace while active, or the most recent

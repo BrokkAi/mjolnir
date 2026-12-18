@@ -430,9 +430,9 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 	})
 	for _, key := range keys {
 		r := fresh[key]
-		// A dismissed, evicted message has no remaining row. Acknowledge
-		// its new text without recreating it in either list.
-		if c := r.Completion; c != nil && ((c.PublishedOrdinal != 0 && c.PublishedOrdinal <= s.Cutoffs[r.SessionID]) || p.Records.GetShared(r.SessionID).LateDiscardedCompletion(c)) {
+		// A dismissed, evicted, or discarded message has no remaining row.
+		// Acknowledge its new text or rating without recreating it in either list.
+		if c := r.Completion; c != nil && ((c.PublishedOrdinal != 0 && c.PublishedOrdinal <= s.Cutoffs[r.SessionID]) || p.Records.GetShared(r.SessionID).CompletionDiscarded(c)) {
 			r.State = store.ActivityEvicted
 			r.AnswerDismissed = true
 		}

@@ -947,34 +947,55 @@ func TestActivityDiscardWatermarkRetiresLateAnswer(t *testing.T) {
 	}
 }
 
-func TestActivityLateDiscardKeepsExistingHistoryAndQuietNewEntries(t *testing.T) {
+func TestActivityDiscardKeepsExistingHistoryAndQuietNewEntries(t *testing.T) {
 	p := attnRuntime()
 	p.Records.GetMut("parent").DecisionsDiscardedThroughOrdinal = 10
 	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 	p.Metadata.NotificationCards = &cards
-	answer := func(ord, pub uint64) core.NotificationStackEntry {
-		return core.NotificationStackEntry{CompletedOrdinal: ord, PublishedOrdinal: pub, Kind: core.NotificationKindImportant, Relevance: &core.TurnRelevance{Answer: true}, Message: core.EntryMessageFound{Value: fmt.Sprint(ord)}}
+	answer := func(ord, pub, rev uint64) core.NotificationStackEntry {
+		return core.NotificationStackEntry{CompletedOrdinal: ord, PublishedOrdinal: pub, MessageRevision: rev, Kind: core.NotificationKindImportant, Relevance: &core.TurnRelevance{Answer: true}, Message: core.EntryMessageFound{Value: fmt.Sprint(ord)}}
 	}
-	old := answer(10, 20)
-	fresh := answer(11, 21)
+	old := answer(10, 20, 20)
+	namedRev := core.NotificationStackEntry{CompletedOrdinal: 5, PublishedOrdinal: 8, MessageRevision: 20, Kind: core.NotificationKindImportant, Relevance: &core.TurnRelevance{Answer: false, Importance: 4}, Message: core.EntryMessageFound{Value: "agent:5"}}
+	fresh := answer(11, 21, 21)
 	for _, tc := range []struct {
 		name    string
+		entry   core.NotificationStackEntry
 		prior   *store.ActivityRow
-		pre     bool
+		cut     uint64
+		cutoff  uint64
 		blocked bool
 		read    bool
 	}{
-		{name: "late-new"}, {name: "late-retained", prior: &store.ActivityRow{State: store.ActivityRetained}}, {name: "late-retained-read", prior: &store.ActivityRow{State: store.ActivityRetained}, read: true}, {name: "late-evicted", prior: &store.ActivityRow{State: store.ActivityEvicted}}, {name: "old-publication", pre: true}, {name: "blocked-cutoff", blocked: true},
+		{name: "late-new", entry: old},
+		{name: "late-retained", entry: old, prior: &store.ActivityRow{State: store.ActivityRetained}},
+		{name: "late-retained-read", entry: old, prior: &store.ActivityRow{State: store.ActivityRetained}, read: true},
+		{name: "late-evicted", entry: old, prior: &store.ActivityRow{State: store.ActivityEvicted}},
+		{name: "closing-window-uncaptured", entry: answer(10, 9, 9)},
+		{name: "named-revision-absent", entry: namedRev},
+		{name: "named-revision-pruned", entry: namedRev, cutoff: 8},
+		{name: "named-revision-retained", entry: namedRev, prior: &store.ActivityRow{State: store.ActivityRetained}, read: true},
+		{name: "blocked-cutoff", entry: old, blocked: true},
+		{name: "second-suspend-blocked", entry: namedRev, cut: 25, blocked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
-			entry := old
-			if tc.pre {
-				entry.PublishedOrdinal = 9
+			cut := tc.cut
+			if cut == 0 {
+				cut = 10
 			}
+			p.Records.GetMut("parent").DecisionsDiscardedThroughOrdinal = cut
+			s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+			if tc.cutoff > 0 {
+				s.Cutoffs["parent"] = tc.cutoff
+			}
+			entry := tc.entry
 			if tc.prior != nil {
 				row := *tc.prior
-				row.ActivityFeedEntry = core.ActivityFeedEntry{Kind: core.ActivityCompletion, SessionID: "parent", Seq: 1, Completion: &entry}
+				priorEntry := entry
+				if tc.name == "named-revision-retained" {
+					priorEntry.MessageRevision = 8
+				}
+				row.ActivityFeedEntry = core.ActivityFeedEntry{Kind: core.ActivityCompletion, SessionID: "parent", Seq: 1, Completion: &priorEntry}
 				s.Rows[activityKey(row.ActivityFeedEntry)] = row
 				s.HighWaterSeq = 1
 				if tc.read {
@@ -982,7 +1003,7 @@ func TestActivityLateDiscardKeepsExistingHistoryAndQuietNewEntries(t *testing.T)
 				}
 			}
 			if tc.blocked {
-				earlier := answer(1, 2)
+				earlier := answer(1, 2, 2)
 				row := store.ActivityRow{ActivityFeedEntry: core.ActivityFeedEntry{Kind: core.ActivityCompletion, SessionID: "parent", Seq: 1, Completion: &earlier}, State: store.ActivityRetained}
 				s.Rows[activityKey(row.ActivityFeedEntry)] = row
 				s.HighWaterSeq = 1
@@ -994,31 +1015,36 @@ func TestActivityLateDiscardKeepsExistingHistoryAndQuietNewEntries(t *testing.T)
 			owner.publish(&s)
 			feed := owner.current.Load().feed
 			switch tc.name {
-			case "late-new":
+			case "late-new", "named-revision-absent", "named-revision-pruned":
 				if len(feed.Entries) != 0 || len(feed.Answers) != 0 || s.Cutoffs["parent"] != 20 || len(s.Rows) != 0 {
-					t.Fatalf("late new: %+v %+v", feed, s)
+					t.Fatalf("%s: %+v %+v", tc.name, feed, s)
+				}
+			case "closing-window-uncaptured":
+				if len(feed.Entries) != 0 || len(feed.Answers) != 0 || s.Cutoffs["parent"] != 10 || len(s.Rows) != 0 {
+					t.Fatalf("closing-window: %+v %+v", feed, s)
 				}
 			case "late-retained", "late-retained-read":
 				if len(feed.Entries) != 1 || feed.Entries[0].Seq != 1 || len(feed.Answers) != 0 || !feed.Entries[0].AnswerDismissed || (tc.read && feed.ReadThroughSeq != 1) {
 					t.Fatalf("retained: %+v", feed)
 				}
+			case "named-revision-retained":
+				if len(feed.Entries) != 1 || feed.Entries[0].Seq != 1 || feed.Entries[0].Completion.MessageRevision != 20 || len(feed.Answers) != 0 || !feed.Entries[0].AnswerDismissed || feed.ReadThroughSeq != 1 {
+					t.Fatalf("named-revision-retained: %+v", feed)
+				}
 			case "late-evicted":
 				if len(feed.Entries) != 0 || len(feed.Answers) != 0 {
 					t.Fatalf("evicted: %+v", feed)
 				}
-			case "old-publication":
-				if len(feed.Entries) != 1 || len(feed.Answers) != 0 || !feed.Entries[0].AnswerDismissed {
-					t.Fatalf("prepublication: %+v", feed)
-				}
-			case "blocked-cutoff":
-				if len(feed.Entries) != 1 || len(feed.Answers) != 0 || s.Cutoffs["parent"] != 0 {
-					t.Fatalf("blocked: %+v %+v", feed, s)
+			case "blocked-cutoff", "second-suspend-blocked":
+				if len(feed.Entries) != 1 || feed.Entries[0].Seq != 1 || len(feed.Answers) != 0 || s.Cutoffs["parent"] != 0 {
+					t.Fatalf("%s: %+v %+v", tc.name, feed, s)
 				}
 			}
 		})
 	}
-	cards.Insert("parent", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{old, fresh}})
-	cards.Insert("child", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{answer(4, 4)}})
+	p.Records.GetMut("parent").DecisionsDiscardedThroughOrdinal = 10
+	cards.Insert("parent", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{old, namedRev, fresh}})
+	cards.Insert("child", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{answer(4, 4, 4)}})
 	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
 	reconcileActivity(&s, &p)
 	advanceActivity(&s, 0)
