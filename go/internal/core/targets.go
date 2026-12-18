@@ -386,10 +386,14 @@ type CommandSpec struct {
 	// teardown.
 	CreatesTarget bool
 	// Detaches: this command deliberately leaves a process running after it
-	// exits: it starts a detached worker, whose lifetime belongs to the
-	// session rather than to the launch. The executor still gives the command
-	// its own process group, and cancellation still signals that group, but
-	// the successful completion of a launch must not kill what it launched.
+	// exits: it starts a detached worker, or backgrounds a connection master
+	// that reads and writes through a helper in the command's own group,
+	// whose lifetime belongs to the session rather than to the launch. The
+	// executor still gives the command its own process group, and
+	// cancellation still signals that group. The group outlives the command
+	// only when the command exits successfully: after a failed exit (a
+	// non-zero status or a signal) the executor ends the group as for any
+	// other command.
 	Detaches bool
 	// preserveChildrenOnCancel lets child processes finish if the supervisor
 	// cancels this command. The caller must ensure children can complete
@@ -2162,9 +2166,7 @@ func streamCommandWithStdin(
 	if err != nil {
 		return CommandOutput{}, fmt.Errorf("run %s for %s: %w", command.Program, command.Purpose, err)
 	}
-	if ownTree {
-		defer child.releaseTree()
-	}
+	defer releaseCommandTree(child, ownTree, command.Detaches)
 	// Reader goroutines keep the child's output pipes drained; a child that
 	// fills one while nobody reads would block instead of exiting.
 	reply := command.streamReply
@@ -2937,6 +2939,28 @@ func spawnTargetChild(process *exec.Cmd, stdin bool, ownTree bool) (child *targe
 
 func (c *targetChild) pid() int { return c.process.Process.Pid }
 
+// releaseCommandTree runs when the executor is done with a command. A command
+// that owns its tree ends it. A detached command's tree outlives the command
+// only when the command exited successfully; after a failure, a signal or an
+// abandoned wait, nothing it started is wanted, so the tree is ended as for
+// any other command. A detached command is not given a Windows job object, so
+// there releasing the tree does nothing.
+func releaseCommandTree(child *targetChild, ownTree, detaches bool) {
+	if ownTree || (detaches && !child.exitedSuccessfully()) {
+		child.releaseTree()
+	}
+}
+
+// exitedSuccessfully reports whether the child has exited with status 0.
+func (c *targetChild) exitedSuccessfully() bool {
+	select {
+	case <-c.exited:
+		return c.state != nil && c.state.Success()
+	default:
+		return false
+	}
+}
+
 // tryWait is the child's exit status once it has been reaped, without
 // waiting for it.
 func (c *targetChild) tryWait() (*os.ProcessState, error) {
@@ -3251,9 +3275,7 @@ func (e CancellableProcessExecutor) captureProcess(process *exec.Cmd, command *C
 	if err != nil {
 		return CommandOutput{}, fmt.Errorf("run %s for %s: %w", command.Program, command.Purpose, err)
 	}
-	if ownTree {
-		defer child.releaseTree()
-	}
+	defer releaseCommandTree(child, ownTree, command.Detaches)
 	stdoutReader := pipeCollectorSpawnOutput(stdout, gate, output)
 	defer stdoutReader.close()
 	stderrReader := pipeCollectorSpawn(stderr)

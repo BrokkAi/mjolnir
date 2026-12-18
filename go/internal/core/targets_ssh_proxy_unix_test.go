@@ -132,3 +132,59 @@ func TestCancellingAMasterOpenerEndsItsProxyHelper(t *testing.T) {
 		t.Fatal("cancelling the opener left its proxy helper running")
 	}
 }
+
+// A detached command's group outlives it only after a successful exit. An
+// opener that fails to authenticate must not leave running what its proxy
+// started without `exec`.
+func TestAFailedMasterOpenerEndsTheProcessesItsProxyLeftBehind(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
+	sharingTestLock.Lock()
+	defer sharingTestLock.Unlock()
+	sockets := sshSharingSocketDir(t)
+	server := startLocalSshd(t, 10, sockets)
+	if server == nil {
+		t.Log("skipped: this machine has no sshd")
+		return
+	}
+	defer server.stop()
+	// A key that sshd does not accept.
+	stranger := filepath.Join(sockets, "stranger")
+	if output, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", stranger).CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen: %v: %s", err, output)
+	}
+	port := ""
+	outer := []string{}
+	for index, arg := range server.ssh.SSHArgs {
+		if index > 0 && server.ssh.SSHArgs[index-1] == "-p" {
+			port = arg
+		}
+		if arg == "-i" || (index > 0 && server.ssh.SSHArgs[index-1] == "-i") {
+			continue
+		}
+		outer = append(outer, arg)
+	}
+	executors := map[string]CommandExecutor{
+		"process":     ProcessExecutor{},
+		"cancellable": NewCancellableProcessExecutor(new(atomic.Bool)),
+	}
+	for name, executor := range executors {
+		t.Run(name, func(t *testing.T) {
+			helperPid := filepath.Join(sockets, name+".helper")
+			ssh := server.ssh.Clone()
+			ssh.SSHArgs = append(outer, "-i", stranger, "-o", fmt.Sprintf(
+				"ProxyCommand=sh -c 'sleep 300 </dev/null >/dev/null 2>&1 & echo $! > %s; exec ssh %s -W 127.0.0.1:%s %s'",
+				helperPid, strings.Join(server.ssh.SSHArgs, " "), port, server.ssh.Destination))
+			command := masterOpenCommand(&ssh, filepath.Join(sockets, name+".sock"))
+			output, err := executor.Execute(&command)
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+			if output.Status == 0 {
+				t.Fatalf("an unauthorised key must fail the opener: %s", output.Stderr)
+			}
+			if !waitForProxyHelper(t, helperPid, false) {
+				t.Fatal("a failed opener left what its proxy started running")
+			}
+		})
+	}
+}
