@@ -909,7 +909,7 @@ func DiscardSessionDecisionsInTx(tx *Transaction, sessionID string, nowMs int64)
 	if err != nil {
 		return withdrawn, clearedCheckin, err
 	}
-	if _, err = tx.Exec("UPDATE sessions SET decisions_discarded_through_ordinal=? WHERE session_id=?", discardedOrdinal, sessionID); err != nil {
+	if _, err = tx.Exec("UPDATE sessions SET decisions_discarded_through_ordinal=?, decisions_epoch=decisions_epoch+1 WHERE session_id=?", discardedOrdinal, sessionID); err != nil {
 		return withdrawn, clearedCheckin, err
 	}
 	var res sql.Result

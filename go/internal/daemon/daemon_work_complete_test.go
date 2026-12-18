@@ -602,6 +602,11 @@ func TestWorkCompleteSuspendFencesStaleProjections(t *testing.T) {
 			if err = store.SaveSession(&record); err != nil {
 				t.Fatal(err)
 			}
+			fresh, err := store.LoadSessionRecord(id)
+			if err != nil || fresh == nil {
+				t.Fatalf("load resumed session: %v", err)
+			}
+			p.Records.Insert(id, *fresh)
 			p.DashboardIdle.Insert(id, wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
 			reconcile()
 			rows, err = store.LoadWorkCompleteStates()
@@ -618,5 +623,138 @@ func TestWorkCompleteSuspendFencesStaleProjections(t *testing.T) {
 				t.Fatalf("new turn: %+v %v", rows[id], err)
 			}
 		})
+	}
+}
+
+func TestWorkCompleteSuspendResumeFencesABASnapshots(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	for _, tc := range []struct {
+		name string
+		next uint64
+	}{{"child-only", 0}, {"new-turn", 15}} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "aba-" + tc.name
+			record := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
+			if err := store.SaveSession(&record); err != nil {
+				t.Fatal(err)
+			}
+			initial, err := store.LoadSessionRecord(id)
+			if err != nil || initial == nil {
+				t.Fatalf("load initial: %v", err)
+			}
+			var frozen wiretypes.RuntimeProjection
+			frozen.Records.Insert(id, *initial)
+			frozen.DashboardIdle.Insert(id, wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleBusy, SubtreeAgentBusy: true})
+			record = *initial
+			record.State = core.SessionStateStopped
+			if err = store.SaveSuspendedSession(&record); err != nil {
+				t.Fatal(err)
+			}
+			record.State = core.SessionStateRunning
+			if err = store.SaveSession(&record); err != nil {
+				t.Fatal(err)
+			}
+			fresh, err := store.LoadSessionRecord(id)
+			if err != nil || fresh == nil {
+				t.Fatalf("load resumed: %v", err)
+			}
+			if fresh.FailureGeneration == initial.FailureGeneration || fresh.DecisionsEpoch == initial.DecisionsEpoch || fresh.DecisionsDiscardedThroughOrdinal != 0 {
+				t.Fatalf("lifecycle identity: before %+v after %+v", initial, fresh)
+			}
+			reconcile := func(p *wiretypes.RuntimeProjection) (bool, int) {
+				t.Helper()
+				n := 0
+				changed, err := store.ReconcileWorkComplete(func(rows map[string]store.WorkCompleteRow, facts map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
+					m, d := workCompleteTransitions(p, rows, 20, facts)
+					if len(d) > 0 {
+						t.Fatalf("unexpected diagnostics: %+v", d)
+					}
+					n = len(m)
+					return m, nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return changed, n
+			}
+			if changed, n := reconcile(&frozen); changed || n != 0 {
+				t.Fatalf("stale busy changed=%v mutations=%d", changed, n)
+			}
+			var current wiretypes.RuntimeProjection
+			current.Records.Insert(id, *fresh)
+			current.DashboardIdle.Insert(id, wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
+			reconcile(&current)
+			rows, err := store.LoadWorkCompleteStates()
+			if err != nil || rows[id].State == store.WorkCompleteStateOpen || rows[id].State == store.WorkCompleteStateArmed {
+				t.Fatalf("fresh idle: %+v %v", rows[id], err)
+			}
+			current.DashboardIdle.Insert(id, wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleBusy, SubtreeAgentBusy: true})
+			reconcile(&current)
+			rows, err = store.LoadWorkCompleteStates()
+			if err != nil || rows[id].State != store.WorkCompleteStateArmed {
+				t.Fatalf("fresh busy: %+v %v", rows[id], err)
+			}
+			frozen.DashboardIdle.Insert(id, wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
+			if changed, n := reconcile(&frozen); changed || n != 0 {
+				t.Fatalf("stale idle changed=%v mutations=%d", changed, n)
+			}
+			rows, err = store.LoadWorkCompleteStates()
+			if err != nil || rows[id].State != store.WorkCompleteStateArmed {
+				t.Fatalf("stale idle consumed arm: %+v %v", rows[id], err)
+			}
+			if tc.next > 0 {
+				var tail wiretypes.SessionTail
+				tail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: tc.next, CompletedAtMs: 15, Outcome: core.TurnOutcomeKindCompleted{StopReason: "end_turn"}}
+				current.Transcripts.Insert(id, tail)
+			}
+			current.DashboardIdle.Insert(id, wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
+			reconcile(&current)
+			rows, err = store.LoadWorkCompleteStates()
+			if err != nil || rows[id].State != store.WorkCompleteStateOpen || rows[id].CompletedOrdinal != tc.next {
+				t.Fatalf("fresh idle did not open: %+v %v", rows[id], err)
+			}
+		})
+	}
+}
+
+func TestWorkCompleteArchiveUnarchiveFencesSnapshot(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	record := runtimeTestSession("archive-aba", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	original, err := store.LoadSessionRecord(record.ID)
+	if err != nil || original == nil {
+		t.Fatalf("load before: %v", err)
+	}
+	var p wiretypes.RuntimeProjection
+	p.Records.Insert(record.ID, *original)
+	p.DashboardIdle.Insert(record.ID, wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleBusy, SubtreeAgentBusy: true})
+	if err = store.SetSessionArchived(record.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.SetSessionArchived(record.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := store.LoadSessionRecord(record.ID)
+	if err != nil || fresh == nil {
+		t.Fatalf("load after: %v", err)
+	}
+	if fresh.State != original.State || fresh.FailureGeneration != original.FailureGeneration || fresh.DecisionsEpoch == original.DecisionsEpoch {
+		t.Fatalf("identity before=%+v after=%+v", original, fresh)
+	}
+	changed, err := store.ReconcileWorkComplete(func(rows map[string]store.WorkCompleteRow, facts map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
+		m, d := workCompleteTransitions(&p, rows, 1, facts)
+		if len(m) != 0 || len(d) != 0 {
+			t.Fatalf("stale archive capture: %+v %+v", m, d)
+		}
+		return m, nil
+	})
+	if err != nil || changed {
+		t.Fatalf("stale archive changed=%v err=%v", changed, err)
 	}
 }

@@ -189,6 +189,11 @@ type falseIdleDiagnostic struct {
 }
 
 func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]store.WorkCompleteRow, now int64, facts map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, []falseIdleDiagnostic) {
+	// The state trigger advances failure_generation on every transition. Together
+	// with decisions_epoch it fences snapshots across stops, moves and archives.
+	matches := func(record *core.SessionRecord, fact store.WorkCompleteSessionFact, known bool) bool {
+		return facts == nil || (known && record != nil && record.FailureGeneration == fact.FailureGeneration && record.DecisionsEpoch == fact.DecisionsEpoch && record.State == fact.State && record.Archived == fact.Archived)
+	}
 	var mutations []store.WorkCompleteMutation
 	var diagnostics []falseIdleDiagnostic
 	var kids children
@@ -198,17 +203,13 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 		// registered session's seeded baseline is never deleted; real session
 		// deletes cascade via the foreign key on session_work_complete.
 		fact, known := facts[id]
-		archived := record != nil && record.Archived
-		if known {
-			archived = fact.Archived
-		}
-		if archived || (record != nil && p.Subagents.ContainsKey(id)) {
+		if (known && fact.Archived) || (facts == nil && record != nil && record.Archived) || (record != nil && matches(record, fact, known) && p.Subagents.ContainsKey(id)) {
 			mutations = append(mutations, store.WorkCompleteMutation{Delete: true, SessionID: id})
 		}
 	}
 	for id, record := range p.Records.All() {
 		fact, known := facts[id]
-		if facts != nil && !known {
+		if !matches(record, fact, known) {
 			continue
 		}
 		if !known {
@@ -218,7 +219,7 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 			continue
 		}
 		row, exists := rows[id]
-		effectiveBaseline := max(row.CompletedOrdinal, fact.DiscardedThroughOrdinal, record.DecisionsDiscardedThroughOrdinal)
+		effectiveBaseline := max(row.CompletedOrdinal, record.DecisionsDiscardedThroughOrdinal)
 		view := p.Sessions.GetShared(id)
 		var live *core.RelayOperationalState
 		if view != nil && view.Operational != nil {
@@ -249,7 +250,11 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 		if !fact.State.IsActive() {
 			// A move temporarily stops the source. Preserve an already open
 			// episode, but never carry an armed episode across that transition.
-			if exists && row.State == store.WorkCompleteStateOpen && (fact.HasRecoverableMove || p.Moves.ContainsKey(id)) {
+			moving := fact.HasRecoverableMove
+			if facts == nil {
+				moving = p.Moves.ContainsKey(id)
+			}
+			if exists && row.State == store.WorkCompleteStateOpen && moving {
 				continue
 			}
 			if (exists && (row.State != store.WorkCompleteStateDismissed || row.EpisodeID != "" || max(ordinal, effectiveBaseline) > row.CompletedOrdinal)) || (!exists && max(ordinal, effectiveBaseline) > 0) {

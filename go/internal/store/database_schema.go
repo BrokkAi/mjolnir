@@ -7537,6 +7537,7 @@ func migratePriorityRedesign(c *Connection) error {
 	defer tx.Rollback()
 	for _, col := range []struct{ table, name, definition string }{
 		{"sessions", "decisions_discarded_through_ordinal", "INTEGER NOT NULL DEFAULT 0"},
+		{"sessions", "decisions_epoch", "INTEGER NOT NULL DEFAULT 0"},
 		{"session_work_complete", "reply_id", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		has, e := tableHasColumn(tx, col.table, col.name)

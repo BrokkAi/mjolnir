@@ -2429,13 +2429,13 @@ const sessionQuery = `SELECT s.session_id, s.title, s.harness_kind, s.last_profi
                 EXISTS(SELECT 1 FROM session_suspend_generations g WHERE g.session_id=s.session_id AND g.generation>0) AS lifecycle_generation_pinned,
                 (SELECT f.kind FROM session_failure_facts f WHERE f.session_id=s.session_id AND f.text IS s.last_error) AS last_error_kind,
                 (SELECT f.words FROM session_failure_facts f WHERE f.session_id=s.session_id AND f.text IS s.last_error) AS last_error_words, s.work_complete_ignored,
-                m.generation, m.build_dir, seal.generation IS NOT NULL, s.decisions_discarded_through_ordinal
+                m.generation, m.build_dir, seal.generation IS NOT NULL, s.decisions_discarded_through_ordinal, s.decisions_epoch
          FROM sessions s JOIN session_contexts c USING(session_id)
          LEFT JOIN session_mirrors m ON m.session_id=s.session_id
          LEFT JOIN session_mirror_seals seal ON seal.session_id=m.session_id AND seal.generation=m.generation`
 
 // sessionQueryColumns is the number of columns sessionQuery selects.
-const sessionQueryColumns = 49
+const sessionQueryColumns = 50
 
 // saveFailureFact stores the kind of the record's failure beside the text it
 // belongs to. A record whose failure has no kind writes nothing: a fact
@@ -2592,6 +2592,9 @@ func decodeSession(row []any, interns *sessionInterns) (*core.SessionRecord, err
 		return nil, err
 	}
 	if record.NoGithubCredentials, err = sqlRowBool(row, 35); err != nil {
+		return nil, err
+	}
+	if record.DecisionsEpoch, err = sqlRowUint64(row, 49); err != nil {
 		return nil, err
 	}
 	if record.DecisionsDiscardedThroughOrdinal, err = sqlRowUint64(row, 48); err != nil {

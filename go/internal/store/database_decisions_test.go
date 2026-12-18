@@ -1597,3 +1597,41 @@ func TestDiscardDeletesChildWorkComplete(t *testing.T) {
 		t.Fatal("child deletion did not invalidate revision")
 	}
 }
+
+func TestDiscardEpochAdvancesWithoutEvents(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	record := session("epoch", "project")
+	record.State = core.SessionStateRunning
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for want := uint64(0); want <= 2; want++ {
+		state, err := LoadStateFrom(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := state.Sessions.GetShared(record.ID)
+		if got == nil || got.DecisionsEpoch != want || got.DecisionsDiscardedThroughOrdinal != 0 {
+			t.Fatalf("read epoch %d: %+v", want, got)
+		}
+		if want == 2 {
+			break
+		}
+		tx, err := conn.BeginWith(TransactionImmediate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err = DiscardSessionDecisionsInTx(tx, record.ID, int64(want)); err != nil {
+			tx.Rollback()
+			t.Fatal(err)
+		}
+		if err = tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

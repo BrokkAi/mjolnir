@@ -2977,6 +2977,8 @@ type SessionRecord struct {
 	// FailureGeneration is the database-owned failure occurrence; omitted
 	// from portable session formats.
 	FailureGeneration uint64 `json:"-"`
+	// DecisionsEpoch fences snapshots from before a decision discard.
+	DecisionsEpoch uint64 `json:"-"`
 	// DismissedFailure is the database-owned dismissal receipt.
 	DismissedFailure    *FailureIdentity    `json:"-"`
 	LastCheckpointError *string             `json:"last_checkpoint_error,omitempty"`

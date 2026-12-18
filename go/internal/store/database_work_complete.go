@@ -28,14 +28,15 @@ type WorkCompleteRow struct {
 
 // WorkCompleteSessionFact is read under the same write lock as transitions.
 type WorkCompleteSessionFact struct {
-	State                   core.SessionState
-	Archived                bool
-	DiscardedThroughOrdinal uint64
-	HasRecoverableMove      bool
+	State              core.SessionState
+	Archived           bool
+	FailureGeneration  uint64
+	DecisionsEpoch     uint64
+	HasRecoverableMove bool
 }
 
 func loadWorkCompleteSessionFactsWith(tx *Transaction) (map[string]WorkCompleteSessionFact, error) {
-	rows, err := tx.Query(`SELECT s.session_id,s.state,s.archived,s.decisions_discarded_through_ordinal,
+	rows, err := tx.Query(`SELECT s.session_id,s.state,s.archived,s.failure_generation,s.decisions_epoch,
 		s.state='stopped' AND EXISTS(SELECT 1 FROM session_moves m WHERE m.session_id=s.session_id)
 		FROM sessions s`)
 	if err != nil {
@@ -47,7 +48,7 @@ func loadWorkCompleteSessionFactsWith(tx *Transaction) (map[string]WorkCompleteS
 		var id, state string
 		var fact WorkCompleteSessionFact
 		var hasMove bool
-		if err = rows.Scan(&id, &state, &fact.Archived, &fact.DiscardedThroughOrdinal, &hasMove); err != nil {
+		if err = rows.Scan(&id, &state, &fact.Archived, &fact.FailureGeneration, &fact.DecisionsEpoch, &hasMove); err != nil {
 			rows.Close()
 			return nil, err
 		}
