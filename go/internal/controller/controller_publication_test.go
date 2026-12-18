@@ -3,12 +3,117 @@ package controller
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
+
+func TestPublicationRetryWindow(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	workspace := core.CheckoutManagedWorkspace{}
+	session := core.SessionRecord{
+		State: core.SessionStateStopped, Project: &core.ProjectBundleSnapshot{},
+		Checkpoint: &core.CheckpointMetadata{Sha256: strings.Repeat("1", 64)},
+	}
+	p := &core.PublicationAssessment{RecoverySHA256: session.PublicationSHA256(), State: core.PublicationStateUnknown}
+	session.Publication = p
+	for _, tc := range []struct {
+		last string
+		due  bool
+	}{
+		{"", true}, {"invalid", true}, {"2026-12-19T12:00:00Z", true},
+		{"2026-12-17T12:00:00Z", true}, {"2026-12-17T12:00:01Z", false},
+	} {
+		p.CheckedAt = tc.last
+		if NeedsPublicationCheck(&session, workspace, now) != tc.due {
+			t.Errorf("check at %q should have due=%t", tc.last, tc.due)
+		}
+	}
+	session.Project.NetworkSources = map[string]core.NetworkGitSource{"project": {FetchURL: "git@example.org:fixed.git"}}
+	if !NeedsPublicationCheck(&session, workspace, now) || NeedsPublicationCheck(&session, core.CheckoutBorrowed{Checkout: workspace}, now) {
+		t.Fatal("a repaired source must immediately qualify the owner alone")
+	}
+}
+
+func TestPublicationUsesOnlyAvailableAdvertisedTips(t *testing.T) {
+	source := CommittedRepository(t)
+	saved := store.TestGit(source, []string{"rev-parse", "HEAD"})
+	store.TestGit(source, []string{"commit", "--allow-empty", "-m", "new remote tip"})
+	tip := store.TestGit(source, []string{"rev-parse", "HEAD"})
+	missing := strings.Repeat("a", len(tip))
+	refs := map[string]string{"refs/heads/master": tip, "refs/heads/unrelated": missing}
+	check := func(head string) error {
+		_, err := verifyPublishedRefs(core.ProcessExecutor{}, []publicationEvidence{{heads: []string{head}}}, refs, core.ManagedWorktreeTargetLocal{}, source)
+		return err
+	}
+	requireNoError(t, check(saved))
+	if check(strings.Repeat("b", len(tip))) == nil {
+		t.Fatal("absent saved commit silently skipped")
+	}
+	delete(refs, "refs/heads/master")
+	if check(saved) == nil {
+		t.Fatal("unadvertised local branch proved publication")
+	}
+}
+
+func TestPublicationRequiresEveryWorkspaceRepository(t *testing.T) {
+	// Route the two accepted URLs to separate repositories with no network.
+	const one, two = "git@one.invalid:test/one.git", "git@two.invalid:test/two.git"
+	t.Setenv("GIT_SSH_VARIANT", "ssh")
+	t.Setenv("GIT_SSH_COMMAND", `sh -c 'case "$*" in *one.invalid*) exec git upload-pack "$PUB_ONE";; *two.invalid*) exec git upload-pack "$PUB_TWO";; *) exit 1;; esac' fixture`)
+	a, b := CommittedRepository(t), CommittedRepository(t)
+	t.Setenv("PUB_ONE", a)
+	t.Setenv("PUB_TWO", b)
+	store.TestGit(a, []string{"commit", "--allow-empty", "-m", "only on first"})
+	first := store.TestGit(a, []string{"rev-parse", "HEAD"})
+	second := store.TestGit(b, []string{"rev-parse", "HEAD"})
+	session := core.SessionRecord{Project: &core.ProjectBundleSnapshot{
+		Bundle:         core.ProjectBundle{PrimaryRepo: "a", Repositories: []core.ProjectRepository{{ID: "a", Local: &a}, {ID: "b", Local: &b}}},
+		NetworkSources: map[string]core.NetworkGitSource{"a": {FetchURL: one}, "b": {FetchURL: two}},
+	}}
+	delta := &core.WorkspaceSnapshotMetadata{OriginURL: ctlStr(two), Head: core.SnapshotHead{Commit: second}}
+	archive := &verifiedResumeArchive{Manifest: core.ArchiveManifest{
+		Bundle: core.BundleManifest{PrimaryRepository: "a"},
+		Repositories: []core.RepositoryManifest{
+			{Metadata: core.RepositoryMetadata{ID: "a", Origin: one, HeadCommit: first}, CommittedBundlePath: "a.bundle"},
+			{Metadata: core.RepositoryMetadata{ID: "b", OriginDelta: delta}},
+		},
+	}}
+	check := func(want bool) {
+		t.Helper()
+		var result core.PublicationAssessment
+		err := checkPublicationCopies(&session, core.CheckoutManagedWorkspace{}, []restoreCandidate{{archive: archive}}, &result)
+		if ok := err == nil && !result.Dirty && !result.Stashed && result.SourceTags == nil; ok != want {
+			t.Fatalf("workspace proof=%t, want %t, err=%v, result=%+v", ok, want, err, result)
+		}
+	}
+	check(true)
+	delta.Head.Commit = first
+	check(false)
+	delta.Head.Commit = second
+	delta.HasUncommittedState = true
+	check(false)
+	delta.HasUncommittedState = false
+	delta.Refs = map[string]string{"refs/tags/private": second}
+	check(false)
+	delta.Refs = nil
+	session.Project.NetworkSources["b"] = core.NetworkGitSource{FetchURL: two, PushURLs: []string{one}}
+	check(false)
+	session.Project.NetworkSources["b"] = core.NetworkGitSource{FetchURL: two}
+	archive.Manifest.Repositories[1].Metadata.ID = "a"
+	check(false)
+	archive.Manifest.Repositories = archive.Manifest.Repositories[:1]
+	check(false)
+	if !sameWorkspaceURL("git@github.com:Test/Repo.git", "https://github.com/test/repo") ||
+		sameWorkspaceURL("git@github.com:fork/repo", "https://github.com/test/repo") ||
+		sameWorkspaceURL("ssh://git@github.com:22/test/repo", "https://github.com/test/repo") {
+		t.Fatal("only equivalent default GitHub endpoints should match")
+	}
+}
 
 func publicationClone(t *testing.T) core.SessionRecord {
 	t.Helper()
@@ -35,9 +140,9 @@ func publicationClone(t *testing.T) core.SessionRecord {
 func checkPublication(t *testing.T, session *core.SessionRecord, want core.PublicationState) core.PublicationAssessment {
 	t.Helper()
 	config := core.DefaultConfig()
-	result, err := AssessClonePublication(session, session.ManagedWorktree, &config)
+	result, err := AssessPublication(session, session.RecordCheckout(), &config)
 	requireNoError(t, err)
-	if result.State != want || result.RecoverySHA256 != session.RecoverySHA256() || result.CheckedAt == "" {
+	if result.State != want || result.RecoverySHA256 != session.PublicationSHA256() || result.CheckedAt == "" {
 		reason := ""
 		if result.Reason != nil {
 			reason = *result.Reason

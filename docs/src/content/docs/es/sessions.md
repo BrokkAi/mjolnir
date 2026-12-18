@@ -641,17 +641,32 @@ restaurar.
 
 ### Qué elimina y qué conserva el archivado
 
-Con `archive_after_days = N`, el trabajo horario elimina la copia propia de Mjolnir de una
-sesión suspendida con más de N días de antigüedad, pero solo después de confirmar que el índice del historial contiene
-su conversación. Elimina el registro de la sesión, el archivo del punto de control y las
-imágenes adjuntas de la sesión. En los clones independientes lo hace solo cuando el
-punto de control verificado no tiene archivos sin commit ni stashes y se ha confirmado que cada commit
-y cada referencia guardados están en el remoto de push configurado. Una rama con push se puede
-archivar aunque no se haya fusionado. Un estado de publicación desconocido conserva el
-punto de control. Las sesiones antiguas con árboles de trabajo vinculados conservan su rama según la
-regla heredada. Una sesión con un
-subagente hijo que no está listo para archivarse espera a la siguiente pasada. Deja
-`archive_after_days` sin definir para conservar todas las sesiones para siempre.
+Con `archive_after_days = N`, Mjolnir busca cada hora sesiones suspendidas
+desde hace al menos N días. El archivado elimina el registro de la sesión,
+las copias de recuperación y las imágenes adjuntas. Mjolnir comprueba primero
+que el índice del historial contenga la conversación. La sesión principal espera
+hasta que se puedan archivar sus subagentes. Deja `archive_after_days` sin
+definir para conservar todas las sesiones.
+
+En los clones independientes y los espacios de trabajo gestionados, Mjolnir
+comprueba cada repositorio de cada copia de recuperación. Si algún repositorio
+tiene cambios sin commit o stashes, se conserva toda la sesión. El último commit
+guardado de cada rama y `HEAD` deben figurar en el historial de alguna rama
+del remoto de push configurado. Una rama con push puede archivarse antes de fusionarla.
+Los nombres y los ID de objeto de las etiquetas y notas de Git deben coincidir
+con los del remoto.
+
+Solo un clon independiente local puede archivarse si una etiqueta difiere de la
+del remoto o falta en él. Tu repositorio de origen independiente debe conservar
+esa misma etiqueta, con su anotación si la tiene. Mjolnir vuelve a comprobarla
+justo antes de la eliminación. El estado de publicación de la sesión sigue
+siendo desconocido.
+
+Si la comprobación no es concluyente, Mjolnir conserva la sesión y vuelve a intentarlo
+pasadas 24 horas. Si cambia una copia de recuperación o alguna de las fuentes
+de repositorios registradas para el espacio de trabajo, Mjolnir vuelve a
+comprobar la sesión en la siguiente pasada. Las sesiones antiguas con árboles
+de trabajo vinculados conservan su rama según la regla heredada.
 
 ## Recuperar un worker huérfano
 

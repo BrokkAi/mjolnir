@@ -1,0 +1,141 @@
+package controller
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// RevalidateSourceTags runs under lifecycle exclusion before removing a
+// clone. The source checkout and its tags can change without an MJ write.
+func RevalidateSourceTags(session *core.SessionRecord) bool {
+	if !session.CanArchivePublishedWork() || session.Publication.SourceTags == nil {
+		return false
+	}
+	proof := session.Publication.SourceTags
+	executor := core.CancellableProcessExecutorWithTimeout(15 * time.Second)
+	origin, err := publicationOrigin(executor, session.ManagedWorktree)
+	return err == nil && origin == proof.Origin && verifySourceTags(executor, session.ManagedWorktree, proof) == nil
+}
+
+// Only tags kept in the user's own independent repository can substitute
+// for tags absent from the remote. This never proves a branch or HEAD.
+func verifySourceTags(executor core.CommandExecutor, checkout *core.ManagedWorktree, proof *core.SourceTagEvidence) error {
+	if !proof.Matches(checkout) {
+		return errors.New("missing local source tag evidence")
+	}
+	if err := independentTagSource(executor, checkout); err != nil {
+		return err
+	}
+	// Read the raw object ID (including the annotation) and force Git to
+	// inspect the object and its target without replacements or lazy fetches.
+	listing, err := managedGitStdout(executor, checkout.Target, proof.Repository, []string{
+		"--no-lazy-fetch", "--no-replace-objects", "for-each-ref",
+		"--format=%(refname)%09%(objectname)%09%(objecttype)%09%(*objecttype)%09%(*objectname)%09%(symref)", "refs/tags/",
+	}, "check independent source tags")
+	if err != nil {
+		return err
+	}
+	gitDir := filepath.Join(proof.Repository, ".git")
+	matched := 0
+	for _, line := range rustLines(listing) {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 6 || fields[5] != "" || fields[2] == "" {
+			continue
+		}
+		name, oid := fields[0], fields[1]
+		if proof.Tags[name] != oid || oid == "" {
+			continue
+		}
+		objects := []string{oid}
+		if fields[2] == "tag" {
+			if fields[3] == "" || !core.IsObjectID(fields[4]) {
+				return errors.New("cannot verify the annotated tag target")
+			}
+			objects = append(objects, fields[4])
+		}
+		// A packed tag or object has no loose file. If a loose path
+		// exists, it too must be independent of a session's checkout.
+		if err := core.RejectSymlinks(gitDir, filepath.FromSlash(name), true); err != nil {
+			return err
+		}
+		for _, id := range objects {
+			if err := core.RejectSymlinks(gitDir, filepath.Join("objects", id[:2], id[2:]), true); err != nil {
+				return err
+			}
+		}
+		matched++
+	}
+	if matched != len(proof.Tags) {
+		return errors.New("saved tags do not match the independent source repository")
+	}
+	return nil
+}
+
+// Restrict the exception to ordinary working repositories with their own
+// .git directory. A linked worktree, cache, or shared object store could
+// lose its tags or objects to this or a later session's cleanup.
+func independentTagSource(executor core.CommandExecutor, checkout *core.ManagedWorktree) error {
+	source := checkout.SourceRepository
+	root, err := core.Canonicalize(source)
+	if err != nil {
+		return err
+	}
+	for _, path := range []string{source, root} {
+		normalized := strings.ToLower(filepath.ToSlash(path)) + "/"
+		if core.IsManagedProjectCheckout(normalized) || strings.Contains(normalized, "/.mj/worktrees/") ||
+			strings.Contains(normalized, "/.cache/mjolnir/git/") || strings.Contains(normalized, "/run/hel/git-cache/") ||
+			core.ManagedCheckoutPathStartsWith(checkout.Target, path, core.CurrentDataLayout().Root()) {
+			return errors.New("tag source belongs to MJ")
+		}
+	}
+	if filepath.Dir(checkout.WorktreeRoot) != filepath.Join(source, ".mj", "clones") {
+		return errors.New("clone is outside its declared source")
+	}
+	if err := core.RejectSymlinks(root, filepath.Join(".mj", "clones", filepath.Base(checkout.WorktreeRoot)), true); err != nil {
+		return err
+	}
+
+	paths, err := managedGitStdout(executor, checkout.Target, source, []string{
+		"rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--git-path", "objects",
+	}, "locate source Git storage")
+	if err != nil {
+		return err
+	}
+	gitDir := filepath.Join(root, ".git")
+	objects := filepath.Join(gitDir, "objects")
+	expected := []string{root, gitDir, gitDir, objects}
+	lines := rustLines(paths)
+	if len(lines) != len(expected) {
+		return errors.New("cannot locate source Git storage")
+	}
+	for i, wanted := range expected {
+		if resolved, err := core.CanonicalGitOutputPath(lines[i]); err != nil || !core.HostPathEqual(resolved, wanted) {
+			return errors.New("source Git storage is not independent")
+		}
+	}
+	for _, path := range []string{"packed-refs", "reftable", "objects/pack", "objects/info"} {
+		if err := core.RejectSymlinks(gitDir, filepath.FromSlash(path), true); err != nil {
+			return err
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(objects, "info", "alternates")); !errors.Is(err, os.ErrNotExist) || os.Getenv("GIT_ALTERNATE_OBJECT_DIRECTORIES") != "" {
+		return errors.New("source Git objects may depend on an alternate store")
+	}
+	for _, path := range []string{filepath.Join(objects, "pack"), filepath.Join(gitDir, "reftable")} {
+		files, err := os.ReadDir(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		for _, file := range files {
+			if core.ModeIsLink(file.Type()) {
+				return errors.New("source Git storage contains a linked file")
+			}
+		}
+	}
+	return nil
+}
