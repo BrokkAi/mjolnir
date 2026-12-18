@@ -96,7 +96,7 @@ func TestGlideDistributionsValidateRealProviderVectorsAndRejectPartialScores(t *
 func TestGlideRelevanceRequiresCompleteDistributions(t *testing.T) {
 	sample := testSamples().([]any)[0]
 	answer := glideTurnEdit(sample, func(o *jsonvalue.Object) {
-		o.Set("answer", jsonvalue.Object{{Key: "probabilities", Value: jsonvalue.Object{{Key: "yes", Value: 0.9}, {Key: "no", Value: 0.1}}}})
+		o.Set("answer", jsonvalue.Object{{Key: "probabilities", Value: jsonvalue.Object{{Key: "yes", Value: 0.85}, {Key: "no", Value: 0.15}}}})
 	}, "answers")
 	if _, err := core.ParseMessageProbabilities(answer); err == nil {
 		t.Fatal("accepted an incomplete relevance judgment")
@@ -112,6 +112,17 @@ func TestGlideRelevanceRequiresCompleteDistributions(t *testing.T) {
 	}
 	if got := scores.Relevance(); got == nil || !got.Answer || got.Importance != 3 {
 		t.Fatalf("relevance = %+v", got)
+	}
+	uncertain := glideTurnEdit(both, func(o *jsonvalue.Object) {
+		o.Set("yes", 0.84)
+		o.Set("no", 0.16)
+	}, "answers", "answer", "probabilities")
+	scores, err = core.ParseMessageProbabilities(uncertain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := scores.Relevance(); got == nil || got.Answer || got.Importance != 3 {
+		t.Fatalf("uncertain answer changed the importance judgment: %+v", got)
 	}
 	partial := glideTurnEdit(both, func(o *jsonvalue.Object) { o.SwapDelete("zero") }, "answers", "importance", "probabilities")
 	if _, err := core.ParseMessageProbabilities(partial); err == nil {

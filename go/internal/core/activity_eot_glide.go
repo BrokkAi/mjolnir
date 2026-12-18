@@ -144,10 +144,14 @@ func (p *Probabilities) Relevance() *TurnRelevance {
 		return nil
 	}
 	v := p.Importance.Probabilities
+	// A false answer stays in Decisions until Dismiss. The message study
+	// in turn-relevance.md found fewer false alerts at this threshold.
+	const answerConfidence = 0.85
+	result := &TurnRelevance{Answer: p.Answer.Probabilities.Yes >= answerConfidence}
+
 	// Use the highest level with at least 40% probability of reaching
 	// it. On the turn-relevance development set this recovered three
 	// more substantial results than the mode with no extra false alerts.
-	result := &TurnRelevance{Answer: p.Answer.Probabilities.Yes >= 0.5}
 	scores := [...]float64{v.Zero, v.One, v.Two, v.Three, v.Four, v.Five}
 	var cumulative float64
 	for i := len(scores) - 1; i > 0; i-- {

@@ -21,13 +21,30 @@ The user wants the answer available while the assistant is still working. The ea
 
 The worker sends only those three redacted fields to `/v1/message-relevance` and uses `go/internal/core/data/activity/message_relevance.json` for hosted and direct providers. The worker tracks each message job and the end-of-turn control check independently in its existing durable assessment system. They can finish in either order. A transient failure retries only that job. The control questions and model thresholds stay at the original version. The control check and locator both exclude the text set aside by a person answering a form.
 
-Keep the 0.50 answer threshold and the highest importance level with cumulative probability at least 0.40. Show answers and scores of 3 or higher in Activity. Keep answers in Decisions until Dismiss. A first alert for an outstanding request remains independent. There is no slider yet.
+Use the 0.85 answer threshold and the highest importance level with cumulative probability at least 0.40. Show answers and scores of 3 or higher in Activity. Dismiss removes an answer from Decisions and leaves it labeled Answer in Activity until ordinary eviction, including answers scoring below 3. A first alert for an outstanding request remains independent. There is no slider yet.
 
 ## Message experiment
 
 Previous real-session labels applied to turns. They do not measure multiple distinct answers or the timing of an answer before a form. Autoresearch compared five question sets using 78 invented message examples, each seeing only history up to that point. The baseline found 24 of 24 answers with two false positives and 10 of 16 important messages with no false positives. Tighter wording about previously answered questions alone did not help. Adding explicit examples of impact recovered all 16 important messages but raised seven false alerts. Separating narrow factual answers from material findings brought that to 13 of 16 with one false alert. Separating action requests from information requests then reduced false answers to one. Final mean absolute score error was 0.179. These are development results on synthetic examples. They are not comparable to the held-out turn results below. No further session data was transferred for this experiment.
 
-Two independent sets of 44 and 66 invented messages favored the initial per-message wording over the development winner. Use that simpler wording and keep the thresholds fixed. Across both sets it found all 29 answers with four false positives. The development winner found 28 with six false positives. Both found all 28 important messages, with one and two false positives respectively. The simpler wording got 103 of 110 scores exactly right, with mean absolute error of 0.064 compared to 0.082. It surfaced all 49 relevant messages with no extra Activity items, compared with 49 and three extra. Its four wrong Decisions entries were all important updates. They were two status changes and two findings after requests to check or review work. The answer false-positive rate of 4/81 exceeds the 3% target. These tests give no estimate of generalization to real messages.
+Two independent sets of 44 and 66 invented messages favored the initial per-message wording over the development winner. This first comparison held the thresholds fixed. Across both sets it found all 29 answers with four false positives. The development winner found 28 with six false positives. Both found all 28 important messages, with one and two false positives respectively. The simpler wording got 103 of 110 scores exactly right, with mean absolute error of 0.064 compared to 0.082. It surfaced all 49 relevant messages with no extra Activity items, compared with 49 and three extra. Its four wrong Decisions entries were all important updates. They were two status changes and two findings after requests to check or review work. The answer false-positive rate of 4/81 exceeds the 3% target. These tests give no estimate of generalization to real messages.
+
+### Calibrating message alerts
+
+Because false answers stay in Decisions until dismissed, rerun autoresearch with 0.85 confidence for answers. The earlier 188 invented messages now serve as calibration data. A higher threshold alone lost three answers and still produced two false alerts. Combining it with the wording that distinguishes information requests from action requests led on the weighted score (96.92 versus 95.24 for the original). Explicitly instructing GLiDE to count requests combining work with details increased false alerts on the next 74 examples. Discard that variant. Use the information wording at 0.85 and keep the same importance rule.
+
+Each cell gives true positives out of expected, followed by false positives. The final 75 cases were unseen during selection. The score error is the mean absolute difference on the 0–5 scale.
+
+| Synthetic messages | Wording and answer threshold | Answers | Importance ≥ 3 | Activity | Score error |
+| --- | --- | --- | --- | --- | --- |
+| Calibration, 188 | Original 0.50 | 53/53 + 6 | 38/44 + 1 | 82/82 + 1 | 0.128 |
+| Calibration, 188 | Information 0.85 | 51/53 + 0 | 41/44 + 3 | 81/82 + 1 | 0.122 |
+| Challenge, 74 | Original 0.50 | 23/23 + 5 | 18/20 + 3 | 38/38 + 1 | 0.216 |
+| Challenge, 74 | Information 0.85 | 22/23 + 1 | 20/20 + 2 | 38/38 + 1 | 0.122 |
+| Confirmation, 75 | Original 0.50 | 21/21 + 4 | 17/18 + 1 | 34/34 + 1 | 0.120 |
+| Confirmation, 75 | Information 0.85 | 18/21 + 0 | 18/18 + 1 | 34/34 + 0 | 0.120 |
+
+On the final set the new rule missed three requested reports or details. All three still surfaced in Activity. Favor fewer false alerts in Decisions given its persistent entries and the 3% target. These are small synthetic samples. The earlier Sol labels concern whole turns and cannot validate individual messages.
 
 The worker now records the target transcript ID on an update when a classifier is active. Replaying old events or turning classification on later cannot enqueue previously unscored text. The user chose to keep assistant text together across progress on existing tools, including stale and unknown updates. The transcript, rating and worker context use the same boundary rule. A form can publish the reply and keep its stream open while the user considers the question. Trailing chunks and resumed provider IDs retain the same publication and dismissal across turns. Only published provider IDs need to persist after the stream closes.
 
