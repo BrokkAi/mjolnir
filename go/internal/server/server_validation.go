@@ -891,6 +891,9 @@ func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) err
 		return err
 	}
 	if err := core.ValidateAdditionalMounts(action.AdditionalMounts); err != nil {
+		if refusal, ok := core.RefusalOf(err); ok {
+			return apiErrorWording(http.StatusBadRequest, refusal)
+		}
 		return apiErrorBadRequest(err.Error())
 	}
 	if target.RequiresProjectDirectory && len(action.AdditionalMounts) != 0 {

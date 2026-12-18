@@ -1281,7 +1281,7 @@ func (k HarnessKind) CatalogInputPaths() []string {
 	case HarnessKindAntigravity:
 		return []string{"antigravity-cli/settings.json", "config/projects/default-cli-project.json"}
 	case HarnessKindDsh:
-		return []string{DshSdkProfilePatchPath, "AGENTS.md"}
+		return []string{DshSdkProfilePatchPath, k.AgentInstructionsFile()}
 	case HarnessKindMcode:
 		return []string{}
 	case HarnessKindCopilot:
@@ -1327,6 +1327,55 @@ func (k HarnessKind) AgentInstructionsFile() string {
 	// dsh-acp reads AGENTS.md from its data directory and workspace
 	// roots.
 	return "AGENTS.md"
+}
+
+// InheritedProfileEntry selects one instruction file or user directory.
+// An existing empty file or directory opts out of inheritance.
+func (k HarnessKind) InheritedProfileEntry(selected, name string, defaultHome *string) (string, os.FileInfo, error) {
+	instructions := name == k.AgentInstructionsFile()
+	homes := []string{selected}
+	if defaultHome != nil && *defaultHome != selected {
+		homes = append(homes, *defaultHome)
+	}
+	for _, home := range homes {
+		if instructions && k == HarnessKindCodex {
+			// Codex ignores blank overrides. Stage the winner as AGENTS.md
+			// so the override cannot hide Mjolnir's appended session notes.
+			override := filepath.Join(home, "AGENTS.override.md")
+			info, err := os.Stat(override)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return override, nil, err
+			}
+			if err == nil && info.Mode().IsRegular() {
+				data, err := os.ReadFile(override)
+				if err != nil {
+					return override, nil, err
+				}
+				if len(bytes.TrimSpace(data)) != 0 {
+					return override, info, nil
+				}
+			}
+		}
+		path := filepath.Join(home, name)
+		// Only an absent entry permits inheritance. A dangling link still
+		// occupies the name and must never enable default command approvals.
+		info, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err == nil && ModeIsLink(info.Mode()) {
+			target, statErr := os.Stat(path)
+			if errors.Is(statErr, fs.ErrNotExist) {
+				return path, info, nil
+			}
+			info, err = target, statErr
+		}
+		if err == nil && !instructions && !info.IsDir() {
+			return path, nil, fmt.Errorf("profile entry %s must be a directory", path)
+		}
+		return path, info, err
+	}
+	return filepath.Join(selected, name), nil, nil
 }
 
 // SyncedSkillDirs is the harness-home-relative directories Hel keeps in sync
@@ -3205,13 +3254,8 @@ func (h HarnessProfile) ensureDshProfilePatchValid() error {
 	}
 }
 
-// EnsureStagedInstructionsDeliverable refuses a session whose harness cannot
-// receive the instruction file staged for it in staged. That file is the
-// profile's own file followed by any notes Mjolnir adds for the session, such
-// as the one describing a disposable container, so it can be refused when
-// the profile's file alone, which EnsureReady checks, is not. The refusal
-// names the profile's file, the one the person edits, and is the same kind
-// of refusal.
+// EnsureStagedInstructionsDeliverable checks the file after Mjolnir adds
+// its session notes. A size refusal names the source file the user can edit.
 func (h HarnessProfile) EnsureStagedInstructionsDeliverable(id, staged string) error {
 	if err := h.ensureInstructionsDeliverable(&staged); err != nil {
 		return profileRefusal(id, err)
@@ -3227,7 +3271,10 @@ func (h HarnessProfile) ensureInstructionsDeliverable(staged *string) error {
 		return nil
 	}
 	name := h.Kind.AgentInstructionsFile()
-	own := filepath.Join(h.Home, name)
+	own, _, err := h.Kind.InheritedProfileEntry(h.Home, name, CanonicalSkillSources(h.Kind).HarnessHome)
+	if err != nil {
+		return err
+	}
 	checked := own
 	if staged != nil {
 		checked = filepath.Join(*staged, name)

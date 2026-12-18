@@ -289,6 +289,9 @@ func (e *ContainerEditor) addMount() *string {
 	}
 	if err := core.ValidateAdditionalMounts(mounts); err != nil {
 		message := err.Error()
+		if refusal, ok := core.RefusalOf(err); ok {
+			message = refusal.MessageIn(l10n.Current())
+		}
 		return &message
 	}
 	e.mounts = mounts
@@ -657,6 +660,9 @@ func (d *DashboardState) handleContainerEditEvent(event tea.Msg, editor Containe
 				return action
 			}
 			message := err.Error()
+			if refusal, ok := core.RefusalOf(err); ok {
+				message = refusal.MessageIn(l10n.Current())
+			}
 			editor.error = &message
 		}
 	}

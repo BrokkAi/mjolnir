@@ -643,17 +643,34 @@ restored.
 
 ### What archiving deletes and keeps
 
-With `archive_after_days = N`, the hourly job removes Mjolnir's own copy of a
-suspended session older than N days, but only after confirming the history index holds
-its conversation. It deletes the session record, the checkpoint archive, and the
-session's image attachments. For independent clones it does so only when the
-verified checkpoint has no uncommitted files or stashes and every saved commit
-and ref has been confirmed on the configured push remote. A pushed branch can
-be archived even when it has not merged. Unknown publication status keeps the
-checkpoint. Older linked-worktree sessions retain their branch under the legacy
-rule. A session with a
-sub-agent child that is not ready to be archived waits for the next pass. Leave
-`archive_after_days` unset to keep every session forever.
+With `archive_after_days = N`, Mjolnir checks every hour for sessions suspended
+for at least N days. Archiving deletes the session record, recovery copies and
+image attachments. Mjolnir first confirms that the history index holds the
+top-level conversation. Leave `archive_after_days` unset to keep every session.
+
+A permanently closed sub-agent that shared its parent's checkout can be
+archived after the same interval, even while the parent is running. Mjolnir
+keeps resumable children and children with a checkpoint ZIP. If a child has
+a live-sync mirror, Mjolnir verifies that it contains no repository data
+before removing it. The parent keeps its checkout and must wait until all
+children are gone before it can be archived.
+
+For independent clones and managed workspaces, Mjolnir checks every repository
+in every recovery copy. If any repository has uncommitted changes or stashes,
+Mjolnir keeps the whole session. Each saved branch tip and `HEAD` must be in
+the history of a branch on the configured push remote. A push is enough even
+if the branch hasn't merged. Git tags and notes must match the remote by
+name and object ID.
+
+Only a local independent clone can be archived with a tag that differs from
+the remote or is missing there. Your separate source repository must still hold
+that exact tag, including any annotation. Mjolnir checks it again just before
+deletion. The session's publication status remains unknown.
+
+If the check is inconclusive, Mjolnir keeps the session and retries after
+24 hours. If a recovery copy or a recorded workspace repository source changes,
+Mjolnir checks again on the next pass. Older sessions with linked worktrees
+keep their branch under the legacy rule.
 
 ## Recover an orphaned worker
 

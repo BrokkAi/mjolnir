@@ -2469,17 +2469,44 @@ const (
 	PublicationStateUnknown     PublicationState = "unknown"
 )
 
+// SourceTagEvidence records the only tags a local clone relies on its
+// independent source to keep. Teardown must verify them again before deletion.
+type SourceTagEvidence struct {
+	Repository string            `json:"repository"`
+	Origin     string            `json:"origin"`
+	Tags       map[string]string `json:"tags"`
+}
+
+// Matches checks that the recorded tag requirements apply to this local
+// clone. The controller verifies the actual objects and the source origin.
+func (tags *SourceTagEvidence) Matches(clone *ManagedWorktree) bool {
+	if tags == nil || clone == nil || clone.Kind != ManagedCheckoutKindClone ||
+		tags.Repository == "" || tags.Repository != clone.SourceRepository || tags.Origin == "" || len(tags.Tags) == 0 {
+		return false
+	}
+	if _, local := clone.Target.(ManagedWorktreeTargetLocal); !local {
+		return false
+	}
+	for name, oid := range tags.Tags {
+		if !strings.HasPrefix(name, "refs/tags/") || name == "refs/tags/" || !IsObjectID(oid) {
+			return false
+		}
+	}
+	return true
+}
+
 // PublicationAssessment covers every recovery copy archival would remove.
-// Archive-only assessments retain their original digest and JSON field.
+// RecoverySHA256 stores PublicationSHA256 under the original JSON field.
 type PublicationAssessment struct {
-	RecoverySHA256 string           `json:"checkpoint_sha256"`
-	State          PublicationState `json:"state"`
-	Dirty          bool             `json:"dirty"`
-	Stashed        bool             `json:"stashed"`
-	SavedCommits   []string         `json:"saved_commits"`
-	Destinations   []string         `json:"destinations"`
-	CheckedAt      string           `json:"checked_at"`
-	Reason         *string          `json:"reason"`
+	RecoverySHA256 string             `json:"checkpoint_sha256"`
+	State          PublicationState   `json:"state"`
+	Dirty          bool               `json:"dirty"`
+	Stashed        bool               `json:"stashed"`
+	SavedCommits   []string           `json:"saved_commits"`
+	Destinations   []string           `json:"destinations"`
+	CheckedAt      string             `json:"checked_at"`
+	Reason         *string            `json:"reason"`
+	SourceTags     *SourceTagEvidence `json:"source_tags,omitempty"`
 }
 
 func (m *CheckpointMetadata) validate() error {
@@ -2993,9 +3020,33 @@ func (r *SessionRecord) RecoverySHA256() string {
 	return r.PublishedMirror.RecoverySHA256(r.Checkpoint)
 }
 
-// CurrentPublication ignores evidence for a superseded recovery copy.
+// PublicationSHA256 also binds a managed workspace to its accepted project.
+// Repairing a source can change where the work must be published without
+// touching either recovery copy. Clones keep their existing digest.
+func (r *SessionRecord) PublicationSHA256() string {
+	recovery := r.RecoverySHA256()
+	if _, workspace := r.RecordCheckout().(CheckoutManagedWorkspace); !workspace || recovery == "" {
+		return recovery
+	}
+	// The snapshot's JSON orders maps by key and normalizes empty collections.
+	project, err := json.Marshal(r.Project)
+	if err != nil {
+		return ""
+	}
+	digest := sha256.Sum256(append([]byte("mj-workspace-publication-v1:"+recovery+":"), project...))
+	return LowerHex(digest[:])
+}
+
+// IsCurrentFor applies the same source and recovery checks when saving an
+// assessment and when using it after a reload.
+func (p *PublicationAssessment) IsCurrentFor(r *SessionRecord) bool {
+	return p != nil && p.RecoverySHA256 != "" && p.RecoverySHA256 == r.PublicationSHA256() &&
+		(p.SourceTags == nil || (p.State == PublicationStateUnknown && p.SourceTags.Matches(r.ManagedWorktree)))
+}
+
+// CurrentPublication ignores evidence for superseded recovery or source data.
 func (r *SessionRecord) CurrentPublication() *PublicationAssessment {
-	if r.Publication == nil || r.Publication.RecoverySHA256 == "" || r.Publication.RecoverySHA256 != r.RecoverySHA256() {
+	if !r.Publication.IsCurrentFor(r) {
 		return nil
 	}
 	return r.Publication
@@ -3658,19 +3709,23 @@ func (r *SessionRecord) PublicationState() (PublicationState, bool) {
 	return r.PublicationStateIn(r.RecordCheckout())
 }
 
-// PublicationStateIn is PublicationState for the checkout State resolved
-// for this session, which is a borrowed one for a sub-agent: it owns no
-// checkout to publish.
-func (r *SessionRecord) PublicationStateIn(checkout Checkout) (PublicationState, bool) {
-	independentClone := false
+// RequiresPublication is evaluated on the resolved checkout. A borrowing
+// child owns no checkout to publish.
+func RequiresPublication(checkout Checkout) bool {
 	switch checkout := checkout.(type) {
 	case CheckoutManagedWorktree:
-		independentClone = checkout.Worktree.Kind == ManagedCheckoutKindClone
+		return checkout.Worktree != nil && checkout.Worktree.Kind == ManagedCheckoutKindClone
 	case CheckoutManagedWorkspace:
-		independentClone = true
+		return true
 	case CheckoutAttached, CheckoutBorrowed:
 	}
-	if !independentClone {
+	return false
+}
+
+// PublicationStateIn is PublicationState for the checkout State resolved
+// for this session.
+func (r *SessionRecord) PublicationStateIn(checkout Checkout) (PublicationState, bool) {
+	if !RequiresPublication(checkout) {
 		return "", false
 	}
 	if r.State.IsActive() {
@@ -3690,6 +3745,14 @@ func (r *SessionRecord) RecoveryPublicationState() PublicationState {
 		return PublicationStateUnpublished
 	}
 	return evidence.State
+}
+
+// CanArchivePublishedWork checks the saved proof shared by preview and
+// teardown. A local source can preserve exact tags without publishing them.
+// The caller must still check ownership and revalidate any source tags.
+func (r *SessionRecord) CanArchivePublishedWork() bool {
+	p := r.CurrentPublication()
+	return p != nil && !p.Dirty && !p.Stashed && (p.State == PublicationStatePublished || p.SourceTags != nil)
 }
 
 // ExecutionEnforcement is how this session's harness realizes its target's
@@ -4045,7 +4108,7 @@ func (r *SessionRecord) validate(mapID string) error {
 			return err
 		}
 	}
-	if err := ValidateAdditionalMounts(r.AdditionalMounts); err != nil {
+	if err := validateStoredAdditionalMounts(r.AdditionalMounts); err != nil {
 		return err
 	}
 	if strings.TrimSpace(r.Title) == "" {

@@ -2039,6 +2039,14 @@ func masterOpenCommand(ssh *SshTarget, socket string) CommandSpec {
 	)
 	command := NewCommandSpec("ssh", args).WithSSHDestination(ssh.Destination).WithPurpose("open a shared SSH connection")
 	command = command.WithLocalSSHCommand()
+	// `-f` leaves the master running when this command exits. A ProxyJump or
+	// ProxyCommand helper that the master reads and writes through stays in
+	// this command's process group (only the master calls setsid), so
+	// killing the group at exit would cut the master's connection. The group
+	// ends with the master: OpenSSH stops its helper on `-O exit`, on
+	// ControlPersist expiry and when the connection drops. Cancellation still
+	// kills the group.
+	command.Detaches = true
 	return command
 }
 

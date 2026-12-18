@@ -6359,6 +6359,11 @@
         "internal/cli/dashboard_io_spawn.go"
       ]
     },
+    "Could not check skills: %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Could not check the container engine on %s: %s": {
       "in": [
         "internal/daemon/daemon_process_run.go"
@@ -9125,6 +9130,11 @@
         "internal/setup/doctor_github.go"
       ]
     },
+    "Give skills distinct names even when ignoring case and check that their paths are accessible.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Give the selected session your own title.": {
       "in": [
         "internal/tui/actions.go"
@@ -10846,6 +10856,16 @@
     "Mjolnir session %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Mjolnir skips %s because its skill name is reserved regardless of case.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Mjolnir skips the unusable skill link %s.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Mjolnir upgrade is waiting for ongoing work; existing sessions remain available.": {
@@ -16245,6 +16265,16 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "Skill names differ only by case. In this directory, %s takes precedence over %s.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Skills for profile %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Skip": {
       "in": [
         "internal/tui/actions.go",
@@ -20157,6 +20187,36 @@
     "added MCP server %s": {
       "in": [
         "internal/cli/mcp.go"
+      ]
+    },
+    "additional mount access %q is not one of ro, cow or rw": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
+    "additional mount destination %q is configured more than once": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
+    "additional mount destination must be a safe absolute container path; ~ is not supported": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
+    "additional mount path %q contains a control character, ',' or ':', which container engines read as a separator; mount a path without them, for example through a symlink": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
+    "additional mount source must be an absolute directory path": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
+    "additional mount source must not contain '..'": {
+      "in": [
+        "internal/core/targets.go"
       ]
     },
     "adopted worker %s": {
