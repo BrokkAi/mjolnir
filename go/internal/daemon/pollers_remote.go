@@ -429,8 +429,10 @@ func loadSessionTail(ctx context.Context, replica *async.Mutex[wiretypes.Runtime
 		return projection, nil
 	}
 	if held.Cursor == nil {
+		// Another reader invalidated the shared cursor. Retry both tails
+		// after the feed takes a fresh snapshot.
 		replica.Unlock()
-		return nil, errors.New("the runtime feed has no cursor to fetch a tail at")
+		return nil, &tailCursorExpired{}
 	}
 	cursor := *held.Cursor
 	replica.Unlock()
