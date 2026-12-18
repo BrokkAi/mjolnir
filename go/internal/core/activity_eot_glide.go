@@ -206,7 +206,8 @@ func (p *Probabilities) DeliveryTarget(e *TurnEvidence) *string {
 	if e == nil || n == 0 || e.Authorization == nil {
 		return nil
 	}
-	_, replies := e.Exchange(e.Authorization)
+	history := e.DeliveryHistory(*e.Authorization)
+	_, replies := history.LatestExchange()
 	if len(replies) < n {
 		return nil
 	}

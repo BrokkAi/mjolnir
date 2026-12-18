@@ -36,15 +36,14 @@ func project(evidence *core.TurnEvidence, history core.ContextHistory, facts *co
 	if !ok {
 		return nil, errors.New("GLiDE evidence is not an object")
 	}
-	latestText, messages := evidence.Exchange(&history)
+	latestText, messages := history.LatestExchange()
+	if evidence.ReplyCount() == 0 {
+		messages = nil
+	}
 	body.Set("latest_user_message", latestText)
 	replies := make([]any, 0, len(messages))
-	for i, message := range messages {
-		text := message.Text
-		if i < len(evidence.BeforeInput) {
-			text = "[Before the user responded. Rate this delivery, but all requests here are resolved.] " + text
-		}
-		replies = append(replies, text)
+	for _, message := range messages {
+		replies = append(replies, message.Text)
 	}
 	body.Set("current_assistant_replies", replies)
 	toolsInFlight, err := glideTurnJSONList(base.ToolsInFlight)

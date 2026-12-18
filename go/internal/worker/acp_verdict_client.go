@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // nextRequest numbers classifier requests, from 1 (Rust NEXT_REQUEST).
@@ -277,6 +278,8 @@ func (a *VerdictAttempt) diagnosticOutcome(outcome, reason string) (string, stri
 		return "deferred", "Subscription quota reached; the controller will resolve the provider reset deadline."
 	case reason == "automatic_action_suppressed":
 		return "suppressed", "User input, pause, or a budget limit prevents automatic work."
+	case reason == "rating_only":
+		return "applied", "Mj rated the earlier reply and left the current turn unchanged."
 	case reason == "stale_turn":
 		return "stale", "A newer turn or user action superseded this assessment."
 	case reason == "request_failed":
@@ -871,16 +874,25 @@ func (c VerdictClient) askGlideLogged(
 			return core.Probabilities{}, errors.New("missing completed-turn authorization")
 		}
 		history := *evidence.Authorization
-		body, err := project(evidence, history, facts, native)
+		control := controlEvidence(evidence, history)
+		body, err := project(&control, history, facts, native)
 		if err != nil {
 			return core.Probabilities{}, err
 		}
 		if diagnostic != nil {
-			diagnostic.Update(nil, verdictTechnical(jsonvalue.Object{
+			details := jsonvalue.Object{
 				{Key: "request", Value: body},
 				{Key: "contract", Value: "glide-turn-v1"},
 				{Key: "model", Value: c.model()},
-			}))
+			}
+			if len(evidence.BeforeInput) > 0 {
+				delivery, err := project(evidence, evidence.DeliveryHistory(history), facts, native)
+				if err != nil {
+					return core.Probabilities{}, err
+				}
+				details.Set("delivery_request", delivery)
+			}
+			diagnostic.Update(nil, verdictTechnical(details))
 		}
 		answer, err := c.askGlideTurn(ctx, evidence, history, facts, native)
 		if err != nil {
@@ -977,7 +989,39 @@ func (c VerdictClient) postGlide(
 	}
 }
 
-func (c VerdictClient) askGlideTurn(
+// A submitted form ends the earlier requests. The control classifier
+// and question locator see exactly the same remaining conversation.
+func controlEvidence(e *core.TurnEvidence, history core.ContextHistory) core.TurnEvidence {
+	control := *e
+	if n := len(e.BeforeInput); n > 0 {
+		control.BeforeInput = nil
+		control.TurnReplyCount = new(e.ReplyCount() - n)
+		control.AssistantTextTail = ""
+		if _, visible := history.LatestExchange(); len(visible) > 0 {
+			control.AssistantTextTail = transcript.Tail(visible[len(visible)-1].Text, core.AssistantTextBytes)
+		}
+	}
+	return control
+}
+
+// Share the request whenever the two judgments see the same messages.
+// Only turns spanning an answered form require a second view. Never let
+// control probabilities computed on resolved questions drive the worker.
+func (c VerdictClient) askGlideTurn(ctx context.Context, evidence *core.TurnEvidence, history core.ContextHistory, facts *core.ActivityFacts, native int) (core.Probabilities, error) {
+	control := controlEvidence(evidence, history)
+	result, err := c.classifyTurn(ctx, &control, history, facts, native)
+	if err != nil || len(evidence.BeforeInput) == 0 {
+		return result, err
+	}
+	delivery, err := c.classifyTurn(ctx, evidence, evidence.DeliveryHistory(history), facts, native)
+	if err != nil {
+		return core.Probabilities{}, err
+	}
+	result.Answer, result.Importance, result.Delivery = delivery.Answer, delivery.Importance, delivery.Delivery
+	return result, nil
+}
+
+func (c VerdictClient) classifyTurn(
 	ctx context.Context,
 	evidence *core.TurnEvidence,
 	authorization core.ContextHistory,

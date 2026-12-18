@@ -66,7 +66,7 @@ func clearNotifications(snapshot *RelaySnapshot, ordinal uint64) {
 		// even if another prompt precedes its next observation.
 		items := snapshot.NotificationStack.Entries
 		kept := slices.DeleteFunc(slices.Clone(items), func(e NotificationStackEntry) bool {
-			return e.Kind == NotificationKindNeedsInput || e.Relevance == nil
+			return e.Kind == NotificationKindNeedsInput || e.PublishedOrdinal == 0
 		})
 		if len(kept) != len(items) {
 			snapshot.NotificationStack.Entries = kept
@@ -262,11 +262,14 @@ func (s *RelaySnapshot) publishDelivery(a *TurnAssessment, ordinal uint64) {
 	}
 	if a.DeliveryMessage != nil {
 		entry.Message = EntryMessageFound{Value: *a.DeliveryMessage}
-	} else if a.Relevance == nil && s.CompletedReplyMessage != nil {
+	} else if a.Evidence == nil && s.CompletedReplyMessage != nil {
 		entry.Message = EntryMessageFound{Value: *s.CompletedReplyMessage}
 	}
-	if a.Relevance != nil {
+	if a.Relevance != nil || a.Glide != nil {
 		entry.PublishedOrdinal = ordinal
+		if i, found := notificationIndex(s.NotificationStack.Entries, a.CompletedOrdinal); found {
+			entry.PublishedOrdinal = s.NotificationStack.Entries[i].ReadOrdinal()
+		}
 	}
 	recordNotification(s, entry, ordinal)
 }
@@ -283,7 +286,7 @@ func (s *RelaySnapshot) applyRating(a *TurnAssessment, ordinal uint64) {
 		}
 	} else {
 		items = slices.DeleteFunc(items, func(item TurnAssessment) bool { return item.Revision == a.Revision })
-		if a.Relevance != nil && a.Attention != nil {
+		if a.Attention != nil && *a.Attention == AssessmentAttentionImportant {
 			s.publishDelivery(a, ordinal)
 		}
 	}

@@ -571,10 +571,15 @@ func (r *DurableRelay) applyGlideAssessment(ordinal uint64, glide core.Probabili
 		return "", err
 	}
 	delete(r.repliedVerdict.inFlight, ordinal)
+	answers, err := verdictGlideAnswers(&glide)
+	if err != nil {
+		panic(fmt.Sprintf("typed probabilities serialize: %v", err))
+	}
+	action := core.Action(answers)
 	if archived := r.snapshot.PendingRating(ordinal); archived != nil {
 		a := *archived
-		a.Status, a.Reason = core.StatusAssessed, "rating_only"
-		rateDelivery(&a, &glide, core.AssessmentActionFinished)
+		a.Status, a.Reason, a.Glide = core.StatusAssessed, "rating_only", &glide
+		rateDelivery(&a, &glide, action)
 		return "rating_only", r.storeAssessment(a)
 	}
 	current := r.snapshot.Assessment
@@ -582,11 +587,6 @@ func (r *DurableRelay) applyGlideAssessment(ordinal uint64, glide core.Probabili
 		return "stale_turn", nil
 	}
 	a := *current
-	answers, err := verdictGlideAnswers(&glide)
-	if err != nil {
-		panic(fmt.Sprintf("typed probabilities serialize: %v", err))
-	}
-	action := core.Action(answers)
 	// Only typed evidence from this worker's ACP response permits recovery; a
 	// replay without that evidence retains the normal Jev decision.
 	busyDiagnostic := a.Completion.Diagnostic != nil && a.Completion.Diagnostic.Code != nil &&
@@ -741,7 +741,8 @@ func (r *DurableRelay) PendingRepliedVerdict() (PendingRepliedVerdict, bool) {
 	evidence := core.DeepClone(*a.Evidence)
 	if evidence.Harness == "" && r.verdictHarness != nil {
 		evidence.Harness = *r.verdictHarness
-		_, replies := evidence.Exchange(evidence.Authorization)
+		history := evidence.DeliveryHistory(*evidence.Authorization)
+		_, replies := history.LatestExchange()
 		if len(replies) > 0 {
 			evidence.AssistantTextTail = transcript.Tail(replies[len(replies)-1].Text, core.AssistantTextBytes)
 		}

@@ -489,8 +489,11 @@ func TestANewUserCommandSupersedesAnInFlightAutonomousAssessment(t *testing.T) {
 		t.Fatal("no verdict is pending")
 	}
 	submitRelay(relay, "replacement-prompt", prompt("Stop that task and do this instead"))
-	if reason := capacityApplyGlide(t, relay, pending.Generation, glideAnswer("retry_provider", nil)); reason != "stale_turn" {
+	if reason := capacityApplyGlide(t, relay, pending.Generation, glideAnswer("retry_provider", nil)); reason != "rating_only" {
 		t.Fatalf("reason %q", reason)
+	}
+	if relay.snapshot.Assessment.Current() || len(relay.snapshot.PendingRatings) != 0 {
+		t.Fatal("an earlier rating revived the superseded control decision or stayed pending")
 	}
 	if _, armed := relay.CapacityRetryDeadline(); armed {
 		t.Fatal("a stale assessment armed a retry")

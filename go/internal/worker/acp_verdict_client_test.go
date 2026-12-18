@@ -663,3 +663,75 @@ func TestHostedTurnKeepsLegacyBodyAndAcceptsEarlierProxyVerdict(t *testing.T) {
 		t.Fatalf("changed hosted body: %s", request.body)
 	}
 }
+
+func TestGlideResolvedRequestIsNeverUsedForControl(t *testing.T) {
+	control := glideAnswer("finished", nil)
+	rating := glideAnswer("await_input", nil)
+	rating.Answer = &core.Distribution[core.AnswerScores]{Probabilities: core.AnswerScores{Yes: 1}}
+	rating.Importance = &core.Distribution[core.ImportanceScores]{Probabilities: core.ImportanceScores{Two: 1}}
+	rating.Delivery = &core.Distribution[map[string]float64]{Probabilities: map[string]float64{"r0": 1, "r1": 0}}
+	var count atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var state struct {
+			Authorization core.ContextHistory `json:"authorization"`
+			Replies       []string            `json:"current_assistant_replies"`
+			Tail          string              `json:"assistant_text_tail"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&state); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		result := control
+		want := []string{"I will proceed."}
+		header := ""
+		if count.Add(1) == 2 {
+			result = rating
+			want = []string{"Only Windows failed. Fix it first?", "I will proceed."}
+			header = "2"
+		}
+		_, visible := state.Authorization.LatestExchange()
+		if !reflect.DeepEqual(state.Replies, want) || state.Tail != "I will proceed." || len(visible) != len(want) || r.Header.Get("X-MJ-Turn-Reply-Count") != header {
+			t.Errorf("unexpected request %+v, want %v", state, want)
+		}
+		if err := json.NewEncoder(w).Encode(map[string]any{"answers": result}); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	client, err := newVerdictClient(VerdictSourceHosted{Endpoint: server.URL + "/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := verdictEvidence()
+	e.Phase = core.TurnPhaseReplied
+	e.Authorization = verdictHistory(core.EvidenceMessage{Role: "user", ID: "user:test", Text: "What failed?"}, core.EvidenceMessage{Role: "assistant", ID: "after", Text: "I will proceed."})
+	e.TurnReplyCount = new(2)
+	e.BeforeInput = []core.EvidenceMessage{{Role: "assistant", ID: "before", Text: "Only Windows failed. Fix it first?"}}
+	e.AssistantTextTail = "I will proceed."
+	facts := core.DefaultActivityFacts()
+	got, err := client.askGlideTurn(t.Context(), &e, *e.Authorization, &facts, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	control.Answer, control.Importance, control.Delivery = rating.Answer, rating.Importance, rating.Delivery
+	if !reflect.DeepEqual(got, control) || count.Load() != 2 || len(e.Authorization.Messages) != 2 {
+		t.Fatalf("unfiltered control or lost rating: %+v", got)
+	}
+}
+
+func TestGlideShrinkKeepsDeliveryChoicesAligned(t *testing.T) {
+	history := verdictHistory(
+		core.EvidenceMessage{Role: "user", ID: "old", Text: "Old topic"},
+		core.EvidenceMessage{Role: "assistant", ID: "earlier", Text: "Earlier"},
+		core.EvidenceMessage{Role: "user", ID: "new", Text: "What failed?"},
+		core.EvidenceMessage{Role: "assistant", ID: "report", Text: strings.Repeat("Résumé", 12000)},
+		core.EvidenceMessage{Role: "assistant", ID: "offer", Text: "Would you like a fix?"},
+	)
+	for shrink(history) {
+		_, replies := history.LatestExchange()
+		if len(replies) != 2 || replies[0].ID != "report" || replies[1].ID != "offer" {
+			t.Fatalf("retry changed the delivery choices: %+v", replies)
+		}
+	}
+}

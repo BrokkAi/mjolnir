@@ -2140,7 +2140,7 @@ func TestGlideAnsweredFormSeparatesDeliveryFromOutstandingQuestions(t *testing.T
 		pending := verdictPending(t, relay)
 		e := pending.Evidence
 		facts := relay.ActivityFacts()
-		value, err := project(&e, *e.Authorization, &facts, 0)
+		value, err := project(&e, e.DeliveryHistory(*e.Authorization), &facts, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2235,5 +2235,28 @@ func TestGlideLateRatingAcrossPromptAndRestart(t *testing.T) {
 		}
 		verdictNonePending(t, relay)
 		relay.Shutdown()
+	}
+}
+
+func TestGlideLegacyImportantDeliverySurvivesFollowUp(t *testing.T) {
+	relay := settledClaudeRelay(t, t.TempDir())
+	defer relay.Shutdown()
+	relay.setAcpReady(true)
+	journalTestSessionConfigured(t, relay)
+	submitRelay(relay, "first-turn", prompt("Report the outcome."))
+	journalTestClaim(t, relay)
+	settledReplyWithID(t, relay, nil, "All checks passed.")
+	finishPrompt(relay, "first-turn")
+	verdictPrepare(t, relay)
+	previous := verdictPending(t, relay)
+	submitRelay(relay, "second-turn", prompt("Next task"))
+	journalTestClaim(t, relay)
+	settledReplyWithID(t, relay, settledID("next"), "The next task is ready.")
+	finishPrompt(relay, "second-turn")
+	verdictApplyGlide(t, relay, previous.Generation, glideAnswer("finished", nil))
+	submitRelay(relay, "third-turn", prompt("Another task"))
+	entries := relay.snapshot.NotificationStack.Entries
+	if len(entries) != 1 || entries[0].CompletedOrdinal != previous.Turn.CompletedOrdinal || entries[0].Message != (core.EntryMessageNone{}) || entries[0].Relevance != nil {
+		t.Fatalf("late legacy delivery must open the original completion: %+v", entries)
 	}
 }

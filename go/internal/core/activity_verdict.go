@@ -5,8 +5,6 @@
 
 package core
 
-import "slices"
-
 const UserPromptBytes = 1024
 const AssistantTextBytes = 2048
 const ToolTitleBytes = 128
@@ -105,14 +103,16 @@ func (e *TurnEvidence) ReplyCount() int {
 	return *e.TurnReplyCount
 }
 
-// Exchange keeps the locator and control history filtered. Only the
-// completed-turn rating sees the replies from before a form submission.
-func (e *TurnEvidence) Exchange(history *ContextHistory) (string, []EvidenceMessage) {
-	user, replies := history.LatestExchange()
-	if e.ReplyCount() == 0 {
-		return user, nil
+// DeliveryHistory restores only messages of this turn. When a form
+// was answered the filtered history contains only subsequent replies.
+func (e *TurnEvidence) DeliveryHistory(history ContextHistory) ContextHistory {
+	if len(e.BeforeInput) != 0 {
+		_, visible := history.LatestExchange()
+		start := len(history.Messages) - len(visible)
+		history.Messages = append(history.Messages[:start:start], e.BeforeInput...)
+		history.Messages = append(history.Messages, visible...)
 	}
-	return user, slices.Concat(e.BeforeInput, replies)
+	return history
 }
 
 // MarshalJSON writes ToolsInFlight as a list even when it is nil, as serde
