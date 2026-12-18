@@ -586,12 +586,22 @@ func (s SkillSources) Layers(kind HarnessKind, dir string) ([]SkillLayer, error)
 	owned := kind.HarnessOwnedSkillPaths()
 	managed := MjSkillDirectory(kind)
 	for _, root := range roots {
-		info, err := os.Stat(root)
-		if errors.Is(err, fs.ErrNotExist) || (err == nil && !info.IsDir()) {
+		info, err := os.Lstat(root)
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, err
+		}
+		if ModeIsLink(info.Mode()) {
+			info, err = os.Stat(root)
+			if err != nil || !info.IsDir() {
+				layers = append(layers, SkillLayer{Root: root, BrokenLinks: []string{root}})
+				continue
+			}
+		}
+		if !info.IsDir() {
+			continue
 		}
 		children, err := os.ReadDir(root)
 		if err != nil {

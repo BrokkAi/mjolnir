@@ -176,6 +176,17 @@ func TestUnusableSkillEntriesLeaveDefaultsAvailable(t *testing.T) {
 	makeFixtureLink(t, "self", filepath.Join(root, "self"))
 	makeFixtureLink(t, "second", filepath.Join(root, "first"))
 	makeFixtureLink(t, "first", filepath.Join(root, "second"))
+	checkDefaultSkills(t, profile)
+}
+
+func TestUnusableSkillsDirectoryLeavesDefaultsAvailable(t *testing.T) {
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	makeFixtureLink(t, "skills", filepath.Join(profile.Home, "skills"))
+	checkDefaultSkills(t, profile)
+}
+
+func checkDefaultSkills(t *testing.T, profile core.HarnessProfile) {
+	t.Helper()
 	defaultHome := t.TempDir()
 	names := []string{"review", "cycle", "self", "first", "second"}
 	for _, name := range names {
