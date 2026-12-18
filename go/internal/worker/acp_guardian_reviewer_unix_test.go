@@ -10,6 +10,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -86,6 +87,7 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 		core.HarnessKindAntigravity,
 		core.HarnessKindKimi,
 		core.HarnessKindCopilot,
+		core.HarnessKindOpenCode,
 	} {
 		home := filepath.Join(source, harness.ID())
 		login := filepath.Join(home, harness.CredentialFileName())
@@ -118,6 +120,10 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			write(filepath.Join(home, "settings.json"), "// Copilot reads commented JSON\n"+`{"hooks":{"preToolUse":[]},"allowedUrls":["example.com"],"model":"custom",}`)
 			write(filepath.Join(home, "mcp-config.json"), `{"mcpServers":{"mj-agents": {}}}`)
 			write(filepath.Join(home, harness.AgentInstructionsFile()), "the session's standing instructions")
+		case core.HarnessKindOpenCode:
+			write(filepath.Join(home, "opencode.json"), `{"model":"synthetic/model","provider":{"synthetic":{}},"plugins":["sign-in-plugin"],"mcp":{"servers":{"mj-agents":{}}},"instructions":["rules.md"],"permissions":[{"action":"*","resource":"*","effect":"allow"}]}`)
+			write(filepath.Join(home, harness.AgentInstructionsFile()), "the session's standing instructions")
+			write(filepath.Join(home, ".data/opencode/opencode.db"), "the session's database")
 		default:
 		}
 		profile, err := reviewerProfileStage(harness, environment, args)
@@ -127,7 +133,12 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 		if profile == "" {
 			t.Fatalf("%s staged no profile", harness)
 		}
-		defer os.RemoveAll(profile)
+		defer reviewerRemoveProfile(profile)
+		if runtime.GOOS != "windows" {
+			if info, err := os.Stat(profile); err != nil || info.Mode().Perm() != 0o700 {
+				t.Fatalf("%s reviewer profile mode %v %v", harness, info, err)
+			}
+		}
 		reviewer := harness.HomeFromEnvironment(environment[harness.HomeEnv()])
 		if !strings.HasPrefix(reviewer, profile) {
 			t.Fatalf("reviewer home %s is outside %s", reviewer, profile)
@@ -194,10 +205,34 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 					t.Fatalf("the session's %s reached the reviewer", file)
 				}
 			}
+		case core.HarnessKindOpenCode:
+			config := acpFeaturesJSONFile(t, filepath.Join(reviewer, "opencode.json"))
+			for _, key := range []string{"mcp", "instructions", "permissions"} {
+				if _, ok := acpFeaturesGet(config, key); ok {
+					t.Fatalf("%s kept", key)
+				}
+			}
+			for _, key := range []string{"model", "provider", "plugins"} {
+				if _, ok := acpFeaturesGet(config, key); !ok {
+					t.Fatalf("%s lost", key)
+				}
+			}
+			for _, file := range []string{harness.AgentInstructionsFile(), ".data/opencode/opencode.db"} {
+				if _, err := os.Stat(filepath.Join(reviewer, file)); err == nil {
+					t.Fatalf("the session's %s reached the reviewer", file)
+				}
+			}
+			if environment["OPENCODE_CONFIG_DIR"] != reviewer || environment["XDG_DATA_HOME"] != filepath.Join(reviewer, ".data") {
+				t.Fatalf("reviewer environment still names the session's home: %v", environment)
+			}
 		default:
 		}
 		if _, err := os.Stat(filepath.Join(home, "mcp.json")); err != nil {
 			t.Fatal("the session's own home changed")
+		}
+		reviewerRemoveProfile(profile)
+		if _, err := os.Stat(profile); err == nil {
+			t.Fatalf("%s reviewer profile outlived its removal", harness)
 		}
 	}
 }

@@ -579,6 +579,30 @@ func reviewerLaunch(spec *LaunchSpec) (ReviewerLaunch, error) {
 	return ReviewerLaunch{command: spec.Command, args: args, environment: environment, profile: profile}, nil
 }
 
+// reviewerImportOpencodeLogins gives a reviewer's private OpenCode home its
+// logins where the launch is not a shell script that imports them, as
+// runBridge does for the session's bridge: Windows starts the executable
+// directly.
+func reviewerImportOpencodeLogins(ctx context.Context, spec *LaunchSpec, launch *ReviewerLaunch) error {
+	if runtime.GOOS != "windows" || spec.Harness != core.HarnessKindOpenCode || launch.profile == "" || spec.BridgeSpecPath == nil {
+		return nil
+	}
+	reviewerPath := filepath.Join(filepath.Dir(*spec.BridgeSpecPath), reviewerSupervisorSpec)
+	supervisor, err := AcpSupervisorSpecRead(reviewerPath)
+	if err != nil {
+		return err
+	}
+	kind := core.HarnessKindOpenCode
+	value, ok := core.LookupEnvironment(supervisor.Environment, kind.HomeEnv())
+	if !ok {
+		return fmt.Errorf("the reviewer's OpenCode launch sets no %s", kind.HomeEnv())
+	}
+	logins := filepath.Join(kind.HomeFromEnvironment(value), kind.CredentialFileName())
+	return importOpencodeLogins(ctx, &LaunchSpec{
+		Environment: launch.environment, BridgeSpecPath: &reviewerPath, Cwd: spec.Cwd,
+	}, logins)
+}
+
 func reviewerRemoveProfile(profile string) {
 	if profile != "" {
 		if err := os.RemoveAll(profile); err != nil {
@@ -748,6 +772,10 @@ type ReviewerHost struct {
 func reviewerHostStart(ctx context.Context, spec *LaunchSpec) (*ReviewerHost, error) {
 	launch, err := reviewerLaunch(spec)
 	if err != nil {
+		return nil, err
+	}
+	if err := reviewerImportOpencodeLogins(ctx, spec, &launch); err != nil {
+		reviewerRemoveProfile(launch.profile)
 		return nil, err
 	}
 	command := exec.Command(launch.command, launch.args...)

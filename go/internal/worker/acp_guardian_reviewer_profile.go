@@ -37,6 +37,15 @@ func reviewerRemoveSessionEnvironment(environment map[string]string) {
 	}
 }
 
+// opencodeReviewerDroppedConfig are the opencode.json keys a reviewer does not
+// read: instructions, MCP servers, permission exceptions, agents, commands and
+// skills, and the formatters and language servers that run programs. OpenCode 2
+// also reads the OpenCode 1 spellings.
+var opencodeReviewerDroppedConfig = []string{
+	"instructions", "mcp", "mcpServers", "permission", "permissions", "agent", "agents",
+	"command", "commands", "skills", "hooks", "formatter", "lsp",
+}
+
 // reviewerProfileStage stages the reviewer's private home from the
 // session's: the login and provider settings, without
 // the session's hooks, permission exceptions, or MCP registrations. It
@@ -44,7 +53,7 @@ func reviewerRemoveSessionEnvironment(environment map[string]string) {
 // which the caller removes once the reviewer is gone; "" when the harness
 // keeps no staged home to copy.
 func reviewerProfileStage(harness core.HarnessKind, environment map[string]string, args []string) (string, error) {
-	if harness == core.HarnessKindOpenCode || harness == core.HarnessKindDsh || harness == core.HarnessKindMcode {
+	if harness == core.HarnessKindDsh || harness == core.HarnessKindMcode {
 		return "", nil
 	}
 	value, ok := core.LookupEnvironment(environment, harness.HomeEnv())
@@ -130,6 +139,17 @@ func reviewerProfileStage(harness core.HarnessKind, environment map[string]strin
 				return "", err
 			}
 		}
+	case core.HarnessKindOpenCode:
+		// The login is the staged export copied above; the launch imports it
+		// into the reviewer's own database. The session's AGENTS.md, skills
+		// and database stay behind. opencode.json keeps the provider settings
+		// and the person's plugins, which a provider may need to sign in
+		// (opencodeReviewerEnvironment keeps the same plugins).
+		for _, file := range []string{"opencode.json", "opencode.jsonc"} {
+			if err := reviewerStageJSON(source, home, file, opencodeReviewerDroppedConfig...); err != nil {
+				return "", err
+			}
+		}
 	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		if err := reviewerStageJSON(source, home, "settings.json", "hooks", "permissions"); err != nil {
 			return "", err
@@ -160,7 +180,7 @@ func reviewerProfileStage(harness core.HarnessKind, environment map[string]strin
 			return "", err
 		}
 	default:
-		panic("unreachable: OpenCode, DSH and MiniMax Code stage no reviewer home")
+		panic("unreachable: DSH and MiniMax Code stage no reviewer home")
 	}
 	harness.ConfigureStagedHomeEnvironment(home, environment)
 	staged = true
