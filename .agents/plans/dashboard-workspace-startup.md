@@ -37,7 +37,7 @@ Extend the isolated real terminal fixture in `go/cmd/mj/termination_pty_test.go`
 
 ### Milestone 2. Remove the startup dependency
 
-In startDashboard preserve the selection and creation paths and keep noninteractive behavior. Skip the interactive touch and retain the fresh listing after possible creation or rename. Check the selected ID against the refreshed listing. For the legacy default workspace, which disappears from that listing when empty, also accept the existing DefaultWorkspaceExists flag from startup.Runtime.Projection.Metadata. Reuse workspaceExistence from `go/internal/cli/dashboard_drains.go` where applicable. This check detects deletion seen during loading. Later changes remain the responsibility of the existing workspace feed. Preserve unknown-name refusal, load the snapshot and attach as before. Retain the bounded final save and its existing failure report. Update `docs/src/content/docs/cli-reference.md` to describe when a workspace is remembered. Creating a new workspace still timestamps it immediately.
+In startDashboard preserve the selection and creation paths and keep noninteractive behavior. Skip the interactive touch. Remove the second ListWorkspaces request and the workspaces field from loadedDashboard in `go/internal/cli/dashboard.go`. In openDashboardContext, check the selected ID and populate the tabs from the same startup projection. For the legacy default workspace, which disappears from that listing when empty, also accept the existing DefaultWorkspaceExists flag from startup.Runtime.Projection.Metadata. Reuse workspaceExistence from `go/internal/cli/dashboard_drains.go` before adding session-derived workspace IDs. This check detects deletion seen during loading. Later changes remain the responsibility of the existing workspace feed. Preserve unknown-name refusal, load the snapshot and attach as before. Retain the bounded final save and its existing failure report. Update `docs/src/content/docs/cli-reference.md` to describe when a workspace is remembered. Creating a new workspace still timestamps it immediately.
 
 ## Concrete Steps
 
@@ -63,4 +63,4 @@ The launch began at 15:00:25.824 UTC. In the daemon log for PID 3417918 the work
 
 Keep the HTTP touch endpoint and client signature unchanged. Reuse existing startup and final-save owners, with no new daemon queue or worker protocol.
 
-Revision of 2026-12-18 by the author. After review, clarified the hidden default check and the effect on web clients. Recorded approval and the terminal regression result. No change to the workspace store or API.
+Revision of 2026-12-18 by the author. After review, clarified the hidden default check and the effect on web clients. Recorded approval and the terminal regression result. Code review identified that a deletion could appear in the startup snapshot after a separate listing. Use only that snapshot to check and display the initial workspace. No change to the workspace store or API.

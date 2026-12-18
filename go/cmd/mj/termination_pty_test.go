@@ -1263,6 +1263,7 @@ func TestKeysReachTheDashboardWhileTheDaemonChecksForAFirstRun(t *testing.T) {
 	}
 }
 
+// Hard-won: 4c85e1d39c: waiting to record the workspace at startup blocked a dashboard for 67 seconds.
 func TestDashboardOpensWhileWritesAreBlockedAndRemembersWorkspaceOnExit(t *testing.T) {
 	fixture := spawnDashboardPtyWithIdleExit(t, false)
 	master := fixture.master

@@ -2464,16 +2464,11 @@ func startDashboard(ctx context.Context, resumedWorkspace, requestedWorkspace *s
 	// Only noninteractive launches need to record it here.
 	var loaded *loadedDashboard
 	if interactive {
-		// Listed again: choosing may have created a workspace.
-		startupWorkspaces, err := api.ListWorkspaces(ctx)
-		if err != nil {
-			return dashboardStartup{}, err
-		}
 		startup, err := api.DashboardStartup(ctx, clientID, selected)
 		if err != nil {
 			return dashboardStartup{}, err
 		}
-		dashboard := loadedDashboardFromDaemon(selected, clientID, startupWorkspaces, startup)
+		dashboard := loadedDashboardFromDaemon(selected, clientID, startup)
 		loaded = &dashboard
 	} else if err := api.TouchWorkspace(ctx, selected); err != nil {
 		return dashboardStartup{}, err
