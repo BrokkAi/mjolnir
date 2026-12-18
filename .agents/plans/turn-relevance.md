@@ -41,6 +41,21 @@ Fit a logistic model with each target equal to the mean of its original and majo
 
 Use the last projection accepted by GLiDE, which can be shorter than the original on a size retry. The worker saves the computed cutoff with the distributions so journal replay uses the same rule. Older records retain the original 0.85 cutoff. The hosted route, questions, evidence and number of calls are unchanged.
 
+### Held-out exchanges
+
+Freeze the rounded worker rule before comparing with the remaining labels. Of the 1,954 messages in this check, 1,791 came from Mjolnir and 163 from bifrost-dev. The first two Sol 6.2 passes disagreed 72 times. A third vote on those examples changed 33 of the first labels. These are model judgments on previously unused exchanges in familiar sessions. They do not establish a guarantee for new sessions or other providers.
+
+| Rule | First labels, answers of 534 | False positives | Majority, answers of 515 | False positives |
+| --- | ---: | ---: | ---: | ---: |
+| Previous 0.85 | 369 | 0 | 368 | 1 |
+| Fixed cutoff for 99% development recall | 530 | 378 | 514 | 394 |
+| Fixed cutoff for 99.5% development recall | 531 | 515 | 515 | 531 |
+| Worker rule | 530 | 263 | 514 | 279 |
+
+Against the majority, the worker recovered 146 previously missed answers and retained all 368 previous true positives. Recall was 99.81%, precision 64.82% and the false-positive rate 19.39%. At identical test recall the fixed cutoff selected for 99% on development (0.039462) produced 115 more false positives. A quieter alternative that removed the intercept from the worker formula found only 507 answers with 90 false positives. We kept the frozen rule. Prompts without a question mark contributed 236 of the 279 false positives and 226 of the 514 detected answers.
+
+The main cost is more items in Decisions until Dismiss. The Activity union of answers and substantial updates rose from 621/803 expected items with 28 false positives to 726/803 with 161 false positives. Importance alone still identified 520/663 substantial updates with 57 false positives. Across all 5,500 cases we replayed numerical inputs through Go using synthetic Unicode strings with matching lengths and punctuation. The cutoff, answer and importance matched the research calculation after journal JSON serialization.
+
 ## Current design
 
 The user wants the answer available while the assistant is still working. The earlier turn experiments below are historical. Starting a tool, thought, plan or different reply closes a message. Opening a form or completing a turn can publish the text while allowing a continuation. The relay captures the latest user question, previous replies and the assistant message before applying the event. An update to the same transcript item reuses its first event for Activity and Dismiss. A new revision refreshes both readers without restoring a dismissed answer. A newly supplied answer in an earlier ordinary update can enter Decisions.
