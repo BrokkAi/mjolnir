@@ -2440,7 +2440,7 @@ func startDashboard(ctx context.Context, resumedWorkspace, requestedWorkspace *s
 		}
 		selected = workspaces[index].ID
 	case len(workspaces) > 0:
-		// The listing is alphabetical; reopen the most recently opened one.
+		// The listing is alphabetical; reopen the last saved workspace.
 		// max_by_key keeps the last of equally recent ones.
 		latest := workspaces[0]
 		for _, candidate := range workspaces[1:] {
@@ -2460,9 +2460,8 @@ func startDashboard(ctx context.Context, resumedWorkspace, requestedWorkspace *s
 		}
 		selected = created.ID
 	}
-	if err := api.TouchWorkspace(ctx, selected); err != nil {
-		return dashboardStartup{}, err
-	}
+	// Interactive launches save the active workspace in finishDashboard.
+	// Only noninteractive launches need to record it here.
 	var loaded *loadedDashboard
 	if interactive {
 		// Listed again: choosing may have created a workspace.
@@ -2476,6 +2475,8 @@ func startDashboard(ctx context.Context, resumedWorkspace, requestedWorkspace *s
 		}
 		dashboard := loadedDashboardFromDaemon(selected, clientID, startupWorkspaces, startup)
 		loaded = &dashboard
+	} else if err := api.TouchWorkspace(ctx, selected); err != nil {
+		return dashboardStartup{}, err
 	}
 	return dashboardStartup{http: api, goMode: goMode, loaded: loaded}, nil
 }

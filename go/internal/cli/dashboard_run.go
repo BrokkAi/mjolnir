@@ -1140,7 +1140,10 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 		workspaceNames[workspace.ID] = workspace.Name
 	}
 	bootstrapMetadata := loaded.bootstrap.Projection.Metadata
-	knownWorkspaces := workspaceExistence(bootstrapMetadata.WorkspaceNames, bootstrapMetadata.DefaultWorkspaceExists)
+	knownWorkspaces := workspaceExistence(workspaceNames, bootstrapMetadata.DefaultWorkspaceExists)
+	if _, exists := knownWorkspaces[loaded.workspaceID]; !exists {
+		return nil, l10n.Errorf("The workspace no longer exists.")
+	}
 	ctrl := loaded.controller
 	for _, session := range ctrl.State.Sessions.All() {
 		knownWorkspaces[session.WorkspaceID] = struct{}{}
