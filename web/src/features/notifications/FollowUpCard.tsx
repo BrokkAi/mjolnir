@@ -36,10 +36,11 @@ export function FollowUpCard({ row, entryKey, kind, answer, now, onSkip, active,
     if ((!canDismissWork && !answer) || useUiStore.getState().replyDrafts[entryKey]?.pending || useUiStore.getState().replyDrafts[draftKey]?.pending) return;
     setDraft(entryKey, { pending: true, error: null });
     try {
-      if (answer) {
+      if (action === 'ignore') {
+        await dispatch({ action: 'set-session-notifications-ignored', session_id: row.id, work_complete_only: true, ignored: true });
+      } else if (answer) {
         await dispatch({ action: 'dismiss-notification', session_id: row.id, target: { answer: { completed_ordinal: answer.completed_ordinal } } });
-      } else if (action === 'dismiss') await dismiss(row);
-      else await dispatch({ action: 'set-session-notifications-ignored', session_id: row.id, work_complete_only: true, ignored: true });
+      } else await dismiss(row);
     } catch (error) { setDraft(entryKey, { error: error instanceof Error ? error.message : String(error) }); }
     finally { setDraft(entryKey, { pending: false }); }
   };
@@ -54,7 +55,7 @@ export function FollowUpCard({ row, entryKey, kind, answer, now, onSkip, active,
     <div className="mt-3 flex flex-wrap gap-2">
       {kind === 'work_complete' && <button type="button" className={CARD_BUTTON_CLASS} onClick={() => useLifecycleModal.getState().openModal({ kind: 'suspend', sessionId: row.id })}>{t('Suspend')}</button>}
       {(canDismissWork || answer) && <button type="button" className={CARD_BUTTON_CLASS} disabled={pending} onClick={() => void updateCard('dismiss')}>{t('Dismiss')}</button>}
-      {canDismissWork && onSkip && row.verdict.work_complete?.can_ignore && <button type="button" className={CARD_BUTTON_CLASS} disabled={pending} onClick={() => void updateCard('ignore')}>{t('Ignore')}</button>}
+      {onSkip && (answer || (canDismissWork && row.verdict.work_complete?.can_ignore)) && <button type="button" className={CARD_BUTTON_CLASS} disabled={pending} onClick={() => void updateCard('ignore')}>{t('Ignore')}</button>}
       <button type="button" className={CARD_BUTTON_CLASS} onClick={() => {
         if (canDismissWork) acknowledgeWorkComplete(row);
         navigate(priorityDestination(row));

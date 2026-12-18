@@ -3090,6 +3090,21 @@ it('shows each answer in Decisions with its own retained message and keeps other
   await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ action: 'dismiss-notification', session_id: 's1', target: { answer: { completed_ordinal: 3 } } }));
   act(() => useSessionStore.setState(state => ({ meta: { ...state.meta!, activity_feed: { ...feed, revision: 3, answers: [entries[0]] } } })));
   expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+  await waitFor(() => expect(dispatch).toHaveBeenLastCalledWith({
+    action: 'set-session-notifications-ignored', session_id: 's1', ignored: true, work_complete_only: true,
+  }));
+  const setIgnored = (ignored: boolean) => act(() => useSessionStore.setState(state => ({
+    sessionsById: { s1: { ...state.sessionsById.s1, work_complete_ignored: ignored } },
+  })));
+  setIgnored(true);
+  expect(container.querySelectorAll('[data-decision-id]')).toHaveLength(0);
+  expect(useSessionStore.getState().attentionCount).toBe(0);
+  setIgnored(false);
+  expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toBeInTheDocument();
+  expect(useSessionStore.getState().attentionCount).toBe(1);
+  setIgnored(true);
   fireEvent.click(screen.getByRole('tab', { name: /Activity/ }));
   expect(container.querySelectorAll('[data-priority-entry]')).toHaveLength(3);
+  expect(screen.queryByRole('button', { name: 'Ignore' })).not.toBeInTheDocument();
 });

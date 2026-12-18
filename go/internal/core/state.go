@@ -2894,7 +2894,7 @@ type SessionRecord struct {
 	// desktop, or push episode. Its attention and unread state still render
 	// normally.
 	NotificationsIgnored bool `json:"notifications_ignored,omitempty"`
-	// WorkCompleteIgnored hides completion cards only in Decisions.
+	// WorkCompleteIgnored hides answers and work completions only in Decisions.
 	WorkCompleteIgnored bool          `json:"work_complete_ignored,omitempty"`
 	Target              TargetLocator `json:"target,omitempty"`
 	// TargetRuntime holds connection and worker settings captured when this

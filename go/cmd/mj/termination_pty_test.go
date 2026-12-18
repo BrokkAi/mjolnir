@@ -1263,6 +1263,71 @@ func TestKeysReachTheDashboardWhileTheDaemonChecksForAFirstRun(t *testing.T) {
 	}
 }
 
+// Hard-won: 4c85e1d39c: waiting to record the workspace at startup blocked a dashboard for 67 seconds.
+func TestDashboardOpensWhileWritesAreBlockedAndRemembersWorkspaceOnExit(t *testing.T) {
+	fixture := spawnDashboardPtyWithIdleExit(t, false)
+	master := fixture.master
+	write := func(keys string) {
+		t.Helper()
+		if _, err := master.WriteString(keys); err != nil {
+			t.Fatal(err)
+		}
+	}
+	quit := func() {
+		t.Helper()
+		write(quitKey)
+		if status := waitForExit(t, fixture.child.child, master, fixture.output, "dashboard quit"); !status.Success() {
+			t.Fatalf("dashboard quit: %s", status)
+		}
+	}
+	waitForReady(t, fixture.child.child, master, fixture.output, readyMarker)
+	quit()
+
+	// Reuse the running daemon. Creation and daemon startup both need writes.
+	previous := fixture.child.command
+	inInstance := func(args ...string) *exec.Cmd {
+		command := mjCommand(t, previous.Args[1:]...)
+		command.Args = append(command.Args, args...)
+		command.Dir, command.Env = previous.Dir, previous.Env
+		return command
+	}
+	if result := runCaptured(t, inInstance("workspaces", "create", "Other")); !result.Status.Success() {
+		t.Fatalf("create workspace: %s", result.Stderr)
+	}
+	db := openSQLite(t, filepath.Join(fixture.storage.data, "mj.sqlite3"))
+	const opened = "SELECT last_opened_at FROM workspaces WHERE name = ?"
+	before := queryString(t, db, opened, "Other")
+	reopen := func(args ...string) {
+		t.Helper()
+		command := inInstance(args...)
+		command.Stdin, command.Stdout, command.Stderr = fixture.slave, fixture.slave, fixture.slave
+		command.SysProcAttr = previous.SysProcAttr
+		fixture.output = newPtyOutput()
+		fixture.child = startReapChild(t, command)
+		waitForReady(t, fixture.child.child, master, fixture.output, readyMarker)
+	}
+	func() {
+		executeBatch(t, db, "BEGIN IMMEDIATE")
+		defer executeBatch(t, db, "ROLLBACK")
+		reopen("--workspace", "Other")
+		write("\x1b[Z\r")
+		waitForScreen(t, master, fixture.output, "New workspace", time.Now().Add(ptyTimeout))
+	}()
+	write("\x1b")
+	waitForOutputUntil(t, master, fixture.output, expectedOutput{kind: hidden, marker: "New workspace"}, time.Now().Add(ptyTimeout), nil)
+	write("\x02" + "1") // Switch to the first tab, named after the mj-pty- directory.
+	quit()
+	first := filepath.Base(previous.Dir)
+	if after := queryString(t, db, opened, first); after <= before {
+		t.Fatalf("exit did not remember %q: %s <= %s", first, after, before)
+	}
+	reopen()
+	quit()
+	if after := queryString(t, db, opened, "Other"); after != before {
+		t.Fatalf("opening Other or reopening the dashboard changed its timestamp: %s -> %s", before, after)
+	}
+}
+
 func TestWorkspaceManagerTerminatesWithoutLeavingAndReopeningTheDashboard(t *testing.T) {
 	fixture := spawnDashboardPtyWithIdleExit(t, false)
 	master, output, before := fixture.master, fixture.output, fixture.originalTermios

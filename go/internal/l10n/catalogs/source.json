@@ -9286,7 +9286,7 @@
         "internal/core/suspend_consent.go"
       ]
     },
-    "Hide work completions for this session in Decisions.": {
+    "Hide answers and work completions for this session in Decisions.": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -16074,6 +16074,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Show answers and work completions in Decisions": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
     "Show archived sessions only": {
       "in": [
         "internal/cli/history_commands.go"
@@ -16177,11 +16182,6 @@
     "Show this many sessions; 0 shows all": {
       "in": [
         "internal/cli/api_commands.go"
-      ]
-    },
-    "Show work completions in Decisions": {
-      "in": [
-        "internal/tui/actions.go"
       ]
     },
     "Showing the first matches. Search or browse further to narrow the list.": {
@@ -16641,7 +16641,7 @@
         "internal/tui/palette.go"
       ]
     },
-    "Stop ignoring work completions for this session in Decisions.": {
+    "Stop ignoring answers and work completions for this session in Decisions.": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -18128,6 +18128,7 @@
     },
     "The workspace no longer exists.": {
       "in": [
+        "internal/cli/dashboard_run.go",
         "internal/tui/workspaces.go"
       ]
     },
