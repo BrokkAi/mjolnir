@@ -517,13 +517,25 @@ func collect(kind HarnessKind, home string, links links, format SkillsArchiveFor
 
 // SkillLayer holds the top-level entries selected from one skill directory.
 type SkillLayer struct {
-	Root    string
-	Entries []os.DirEntry
+	Root        string
+	Entries     []os.DirEntry
+	Conflicts   []SkillNameConflict
+	BrokenLinks []string
+}
+
+// SkillNameConflict is a same-directory ambiguity, not a profile override.
+type SkillNameConflict struct {
+	Selected string
+	Ignored  string
 }
 
 // Layers chooses whole skills before staging or sync descends into them.
 // Only entries the copy and archive walks can visit claim a name.
 func (s SkillSources) Layers(kind HarnessKind, dir string) ([]SkillLayer, error) {
+	return s.layers(kind, dir, linksFollow)
+}
+
+func (s SkillSources) layers(kind HarnessKind, dir string, links links) ([]SkillLayer, error) {
 	var roots []string
 	if s.profileHome != "" {
 		roots = append(roots, filepath.Join(s.profileHome, dir))
@@ -535,12 +547,12 @@ func (s SkillSources) Layers(kind HarnessKind, dir string) ([]SkillLayer, error)
 		roots = append(roots, *s.SharedDir)
 	}
 	var layers []SkillLayer
-	// Compare names across layers without case so an override stays
-	// whole even when the target filesystem folds case. Preserve spelling.
+	// os.ReadDir returns filename order. The first usable entry wins,
+	// including on targets that cannot store two spellings of a name.
 	fold := cases.Fold()
-	seen := map[string]int{}
+	seen := map[string]string{}
 	owned := kind.HarnessOwnedSkillPaths()
-	for i, root := range roots {
+	for _, root := range roots {
 		info, err := os.Stat(root)
 		if errors.Is(err, fs.ErrNotExist) || (err == nil && !info.IsDir()) {
 			continue
@@ -552,32 +564,44 @@ func (s SkillSources) Layers(kind HarnessKind, dir string) ([]SkillLayer, error)
 		if err != nil {
 			return nil, fmt.Errorf("list skills directory %s: %w", root, err)
 		}
+		// The worker fingerprints the actual installed files. It must
+		// neither resolve links nor hide stale copies from reconciliation.
+		if links == linksSkip {
+			layers = append(layers, SkillLayer{Root: root, Entries: children})
+			continue
+		}
 		layer := SkillLayer{Root: root}
 		for _, child := range children {
 			name := child.Name()
-			key := fold.String(name)
-			if winner, ok := seen[key]; ok && winner != i {
-				continue
-			}
 			if slices.Contains(owned, dir+"/"+name) {
 				continue
 			}
-			if i+1 < len(roots) {
-				entry, err := os.Stat(filepath.Join(root, name))
-				if errors.Is(err, fs.ErrNotExist) {
-					continue
-				}
-				if err != nil {
-					return nil, err
-				}
-				if !entry.Mode().IsRegular() && (!entry.IsDir() || os.SameFile(info, entry)) {
-					continue
-				}
-				seen[key] = i
+			key := fold.String(name)
+			winner := seen[key]
+			if winner != "" && filepath.Dir(winner) != root {
+				continue
 			}
+			path := filepath.Join(root, name)
+			if ModeIsLink(child.Type()) {
+				entry, err := os.Stat(path)
+				if err != nil || os.SameFile(info, entry) {
+					layer.BrokenLinks = append(layer.BrokenLinks, path)
+					continue
+				}
+				if !entry.IsDir() && !entry.Mode().IsRegular() {
+					continue
+				}
+			} else if !child.IsDir() && !child.Type().IsRegular() {
+				continue
+			}
+			if winner != "" {
+				layer.Conflicts = append(layer.Conflicts, SkillNameConflict{Selected: winner, Ignored: path})
+				continue
+			}
+			seen[key] = path
 			layer.Entries = append(layer.Entries, child)
 		}
-		if len(layer.Entries) > 0 {
+		if len(layer.Entries) > 0 || len(layer.BrokenLinks) > 0 {
 			layers = append(layers, layer)
 		}
 	}
@@ -587,12 +611,15 @@ func (s SkillSources) Layers(kind HarnessKind, dir string) ([]SkillLayer, error)
 func collectFilesFromSources(kind HarnessKind, sources SkillSources, links links, format SkillsArchiveFormat) (SkillsArchive, error) {
 	var entries []SkillsEntry
 	for _, dir := range kind.SyncedSkillDirs() {
-		layers, err := sources.Layers(kind, dir)
+		layers, err := sources.layers(kind, dir, links)
 		if err != nil {
 			return SkillsArchive{}, err
 		}
 		walk := walk{links: links, format: format, harnessOwned: kind.HarnessOwnedSkillPaths()}
 		for _, layer := range layers {
+			if len(layer.Entries) == 0 {
+				continue
+			}
 			if err := collectTree(layer.Root, dir, &entries, walk, nil, layer.Entries); err != nil {
 				return SkillsArchive{}, fmt.Errorf("collect skills from %s: %w", layer.Root, err)
 			}

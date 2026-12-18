@@ -173,8 +173,12 @@ func TestUnusableSkillEntriesLeaveDefaultsAvailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	makeFixtureLink(t, root, filepath.Join(root, "cycle"))
+	makeFixtureLink(t, "self", filepath.Join(root, "self"))
+	makeFixtureLink(t, "second", filepath.Join(root, "first"))
+	makeFixtureLink(t, "first", filepath.Join(root, "second"))
 	defaultHome := t.TempDir()
-	for _, name := range []string{"review", "cycle"} {
+	names := []string{"review", "cycle", "self", "first", "second"}
+	for _, name := range names {
 		writeFixture(t, filepath.Join(defaultHome, "skills", name, "SKILL.md"), []byte(name))
 	}
 	staged := t.TempDir()
@@ -190,7 +194,7 @@ func TestUnusableSkillEntriesLeaveDefaultsAvailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(synced.Entries()) != 2 || !reflect.DeepEqual(installed.Entries(), synced.Entries()) {
-		t.Fatalf("want both default skills, staged %v, synced %v", installed.Entries(), synced.Entries())
+	if len(synced.Entries()) != len(names) || !reflect.DeepEqual(installed.Entries(), synced.Entries()) {
+		t.Fatalf("want all default skills, staged %v, synced %v", installed.Entries(), synced.Entries())
 	}
 }

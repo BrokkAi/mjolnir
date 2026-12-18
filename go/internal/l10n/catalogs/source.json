@@ -6359,6 +6359,11 @@
         "internal/cli/dashboard_io_spawn.go"
       ]
     },
+    "Could not check skills: %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Could not check the container engine on %s: %s": {
       "in": [
         "internal/daemon/daemon_process_run.go"
@@ -9125,6 +9130,11 @@
         "internal/setup/doctor_github.go"
       ]
     },
+    "Give skills distinct names even when ignoring case and check that their paths are accessible.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Give the selected session your own title.": {
       "in": [
         "internal/tui/actions.go"
@@ -10846,6 +10856,11 @@
     "Mjolnir session %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Mjolnir skips the unusable skill link %s.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Mjolnir upgrade is waiting for ongoing work; existing sessions remain available.": {
@@ -16243,6 +16258,16 @@
     "Sizing: %s": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Skill names differ only by case. Mjolnir uses %s and ignores %s.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Skills for profile %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Skip": {

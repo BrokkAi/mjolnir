@@ -1329,7 +1329,12 @@ this order.
 2. The harness's default `skills/` directory, such as `~/.codex/skills/`
 3. The shared `~/.agents/skills/` directory
 
-Mjolnir compares names across these directories without regard to case.
+Mjolnir compares skill names without regard to case. When one directory
+contains several spellings, the first usable entry in filename order wins.
+For example, `Review` wins over `review`. Run `mj doctor` to see which paths
+conflict and which links Mjolnir cannot use. A broken or looping skill link
+leaves the next usable copy available.
+
 A profile's copy replaces the entire skill. Other skills continue to inherit.
 Removing a profile override restores the next available copy on the next sync.
 

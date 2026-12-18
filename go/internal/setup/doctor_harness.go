@@ -51,8 +51,38 @@ func harnessChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 		check.Detail = profileSummary(&profile) + " " + check.Detail
 		checks = append(checks, check)
 		checks = append(checks, awsScopeCheck(id, &profile, cfg.Targets, executor)...)
+		if profile.Enabled {
+			checks = append(checks, profileSkillChecks(id, profile)...)
+		}
 	}
 	return checks
+}
+
+// Use the launch selection so the diagnostic names the actual winner.
+func profileSkillChecks(id string, profile core.HarnessProfile) []DoctorCheck {
+	sources := core.CanonicalSkillSources(profile.Kind).ForProfile(profile.Home)
+	var details []string
+	for _, dir := range profile.Kind.SyncedSkillDirs() {
+		layers, err := sources.Layers(profile.Kind, dir)
+		if err != nil {
+			details = append(details, l10n.F("Could not check skills: %s", err))
+			continue
+		}
+		for _, layer := range layers {
+			for _, conflict := range layer.Conflicts {
+				details = append(details, l10n.F("Skill names differ only by case. Mjolnir uses %s and ignores %s.", conflict.Selected, conflict.Ignored))
+			}
+			for _, path := range layer.BrokenLinks {
+				details = append(details, l10n.F("Mjolnir skips the unusable skill link %s.", path))
+			}
+		}
+	}
+	if len(details) == 0 {
+		return nil
+	}
+	return []DoctorCheck{doctorCheckWarning("harness."+id+".skills",
+		l10n.F("Skills for profile %s", id), strings.Join(details, " "),
+		l10n.T("Give skills distinct names even when ignoring case and check that their paths are accessible."))}
 }
 
 // What AWS credentials a Bedrock profile's sessions receive. Without a
