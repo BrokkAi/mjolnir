@@ -32,6 +32,7 @@ concurrency:
 
 jobs:
   generate:
+    if: (github.event_name != 'schedule' || github.repository == 'BrokkAi/mjolnir')
     name: Generate Containerfiles
     runs-on: ubuntu-latest
 
@@ -104,8 +105,9 @@ jobs:
     # A phase-boundary preparation merge may change session-image inputs, but
     # it must not publish those bytes before the release is authorized.
     if: >-
-      github.event_name != 'push' || github.ref != 'refs/heads/master' ||
-      !contains(github.event.head_commit.message || '', '[release-preflight]')
+      github.repository == 'BrokkAi/mjolnir' &&
+      (github.event_name != 'push' || github.ref != 'refs/heads/master' ||
+      !contains(github.event.head_commit.message || '', '[release-preflight]'))
     permissions:
       contents: read
       packages: write

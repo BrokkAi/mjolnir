@@ -751,6 +751,10 @@ func TestInstallLeavesHarnessOwnedSkillsInPlace(t *testing.T) {
 		for _, file := range owned {
 			pushed = append(pushed, skillFile{file.path, []byte("pushed over")})
 		}
+		for _, path := range kind.HarnessOwnedSkillPaths() {
+			alias := dir + "/" + strings.ToUpper(strings.TrimPrefix(path, dir+"/")) + "/alias"
+			pushed = append(pushed, skillFile{alias, []byte("wrong")})
+		}
 		archive := skillsArchiveOf(pushed)
 		if err := InstallSkills(kind, home, &archive); err != nil {
 			t.Fatal(err)
@@ -765,6 +769,11 @@ func TestInstallLeavesHarnessOwnedSkillsInPlace(t *testing.T) {
 		}
 		if got := readSkill(review); got != "review" {
 			t.Fatalf("%v: review = %q", kind, got)
+		}
+		for _, path := range kind.HarnessOwnedSkillPaths() {
+			if skillsExists(filepath.Join(home, dir, strings.ToUpper(strings.TrimPrefix(path, dir+"/")), "alias")) {
+				t.Fatalf("installed a case variant of %s", path)
+			}
 		}
 		if skillsExists(filepath.Join(home, dir, "old")) {
 			t.Fatalf("%v: old survived", kind)
@@ -977,5 +986,34 @@ func TestStreamingSkillsFingerprint(t *testing.T) {
 		if got := archive.Fingerprint(); got != LowerHex(want[:]) {
 			t.Fatalf("fingerprint %s, want %s", got, LowerHex(want[:]))
 		}
+	}
+}
+
+// An earlier launch could copy a user skill under a different spelling
+// of a reserved name. Sync must notice it even when no other skill changes.
+func TestInstalledSkillsCompareTheSameDirectoriesThatInstallReplaces(t *testing.T) {
+	const kind = HarnessKindCodex
+	home := t.TempDir()
+	writeSkill(t, home, "skills/.System/old/SKILL.md", []byte("old"))
+	_, err := os.Lstat(filepath.Join(home, "skills", ".system"))
+	distinct := errors.Is(err, os.ErrNotExist)
+	if err != nil && !distinct {
+		t.Fatal(err)
+	}
+	writeSkill(t, home, "skills/.system/builtin/SKILL.md", []byte("builtin"))
+	want := skillsMust(CollectProfileSkills(kind, home))
+	got := skillsMust(CollectSkills(kind, home))
+	if !want.IsEmpty() || (got.State() != want.State()) != distinct {
+		t.Fatalf("distinct names = %t, installed %v, selected %v", distinct, skillsPaths(&got), skillsPaths(&want))
+	}
+	if err := InstallSkills(kind, home, &want); err != nil {
+		t.Fatal(err)
+	}
+	if !skillsExists(filepath.Join(home, "skills", ".system", "builtin", "SKILL.md")) ||
+		skillsExists(filepath.Join(home, "skills", ".System", "old", "SKILL.md")) == distinct {
+		t.Fatal("install failed to preserve exactly the harness folder")
+	}
+	if got := skillsMust(CollectSkills(kind, home)); got.State() != want.State() {
+		t.Fatalf("after sync: %v", skillsPaths(&got))
 	}
 }

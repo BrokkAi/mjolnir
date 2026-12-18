@@ -476,6 +476,45 @@ func TestPreviewReclaimsIndexedTopLevelSession(t *testing.T) {
 	}
 }
 
+func TestArchivePreviewDropsObsoleteSourceEvidence(t *testing.T) {
+	root := t.TempDir()
+	workspace := archiveableSizedSession(t, root, "workspace")
+	workspace.ProjectDirectory = nil
+	workspace.Project = &core.ProjectBundleSnapshot{
+		NetworkSources: map[string]core.NetworkGitSource{"app": {FetchURL: "https://github.com/acme/app"}},
+	}
+	workspace.Publication.RecoverySHA256 = workspace.PublicationSHA256()
+	clone := archiveableSizedSession(t, root, "clone")
+	clone.ManagedWorktree = &core.ManagedWorktree{
+		Kind: core.ManagedCheckoutKindClone, SourceRepository: "/srv/app", Target: core.ManagedWorktreeTargetLocal{},
+	}
+	clone.Publication.State = core.PublicationStateUnknown
+	clone.Publication.SourceTags = &core.SourceTagEvidence{
+		Repository: "/srv/app", Origin: "https://github.com/acme/app",
+		Tags: map[string]string{"refs/tags/local": strings.Repeat("2", 40)},
+	}
+	check := func(ids ...string) {
+		t.Helper()
+		state := core.NewStateState()
+		indexed := map[string]struct{}{}
+		for _, record := range []core.SessionRecord{workspace, clone} {
+			state.EnvironmentOwners.Insert(record.ID, record.ID)
+			state.Sessions.Insert(record.ID, record)
+			indexed[record.ID] = struct{}{}
+		}
+		preview, selection := previewWithIndexedSessions(t, root, &state, archiveTestNow(t), indexed)
+		assertArchiveIDs(t, selection.Ready, ids...)
+		if preview.ReclaimableSessions != len(ids) {
+			t.Errorf("preview reports %d reclaimable sessions, want %d", preview.ReclaimableSessions, len(ids))
+		}
+	}
+	check(clone.ID, workspace.ID)
+	workspace.Project.NetworkSources["app"] = core.NetworkGitSource{FetchURL: "https://github.com/acme/fork"}
+	check(clone.ID)
+	clone.ManagedWorktree.SourceRepository = "/srv/fork"
+	check()
+}
+
 func TestPreviewReclaimsBorrowedChildWithoutHistoryIndexEntry(t *testing.T) {
 	directory := t.TempDir()
 	id := "old-borrowed-child"

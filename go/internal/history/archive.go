@@ -232,7 +232,7 @@ func SessionsReadyToArchiveFromState(state *core.StateState, now time.Time, olde
 		if isLegacyManagedWorktree || hasRawPath {
 			return true
 		}
-		return record.RecoveryPublicationState() == core.PublicationStatePublished
+		return record.CanArchivePublishedWork()
 	}
 	selected := []string{}
 	for sessionID := range sessions.Keys() {

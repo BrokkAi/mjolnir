@@ -80,6 +80,7 @@ jobs:
           path: docs/dist
 
   deploy:
+    if: github.repository == 'BrokkAi/mjolnir'
     name: Deploy docs
     needs: build
     runs-on: ubuntu-latest

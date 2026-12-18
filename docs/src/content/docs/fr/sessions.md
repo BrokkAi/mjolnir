@@ -642,17 +642,33 @@ restaurée.
 
 ### Ce que l'archivage supprime et conserve
 
-Avec `archive_after_days = N`, la tâche horaire supprime la copie propre à Mjolnir d'une
-session suspendue depuis plus de N jours, mais seulement après avoir confirmé que l'index de l'historique contient
-sa conversation. Elle supprime l'enregistrement de la session, l'archive du point de contrôle et les
-images jointes de la session. Pour les clones indépendants, elle ne le fait que lorsque le
-point de contrôle vérifié n'a ni fichiers non commités ni stashes et que chaque commit
-et chaque référence enregistrés ont été confirmés sur le dépôt distant de push configuré. Une branche ayant fait l'objet d'un push peut
-être archivée même si elle n'a pas été fusionnée. Un état de publication inconnu conserve le
-point de contrôle. Les anciennes sessions à arbre de travail lié conservent leur branche selon l'ancienne
-règle. Une session ayant un
-sous-agent enfant qui n'est pas prêt à être archivé attend le passage suivant. Laissez
-`archive_after_days` non défini pour conserver toutes les sessions indéfiniment.
+Avec `archive_after_days = N`, Mjolnir recherche chaque heure les sessions
+suspendues depuis au moins N jours. L'archivage supprime l'enregistrement de
+la session, les copies de récupération et les images jointes. Mjolnir vérifie
+d'abord que l'index de l'historique contient la conversation. Une session
+parente attend que ses sous-agents puissent être archivés. Laissez
+`archive_after_days` non défini pour conserver toutes les sessions.
+
+Pour les clones indépendants et les espaces de travail gérés, Mjolnir vérifie
+chaque dépôt de chaque copie de récupération. Si un dépôt contient des
+modifications non commitées ou des stashes, Mjolnir conserve toute la session.
+Le dernier commit enregistré de chaque branche et `HEAD` doivent figurer dans
+l'historique d'une branche du dépôt distant de push configuré. Une branche
+ayant fait l'objet d'un push peut être archivée avant sa fusion. Les noms et
+les identifiants d'objet des tags et des notes Git doivent correspondre à ceux
+du dépôt distant.
+
+Seul un clone indépendant local peut être archivé si un tag diffère de celui
+du dépôt distant ou en est absent. Votre dépôt source distinct doit encore
+contenir exactement le même tag, y compris son éventuelle annotation. Mjolnir
+le vérifie à nouveau juste avant la suppression. L'état de publication de la session
+reste inconnu.
+
+Si le résultat est incertain, Mjolnir conserve la session et réessaie
+au bout de 24 heures. Si une copie de récupération ou une source de dépôt
+enregistrée pour l'espace de travail change, Mjolnir vérifie à nouveau la
+session dès le passage suivant. Les anciennes sessions à arbre de travail lié
+conservent leur branche selon l'ancienne règle.
 
 ## Récupérer un worker orphelin
 

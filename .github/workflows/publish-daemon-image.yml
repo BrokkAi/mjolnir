@@ -62,8 +62,10 @@ jobs:
     # commit does not move master's floating image before publication. Tags,
     # schedules, direct dispatches, and reusable release calls are unaffected.
     if: >-
-      github.event_name != 'push' || github.ref != 'refs/heads/master' ||
-      !contains(github.event.head_commit.message || '', '[release-preflight]')
+      (github.event_name != 'schedule' || github.repository == 'BrokkAi/mjolnir') &&
+      (github.repository == 'BrokkAi/mjolnir' || inputs.publish == 'false') &&
+      (github.event_name != 'push' || github.ref != 'refs/heads/master' ||
+      !contains(github.event.head_commit.message || '', '[release-preflight]'))
     strategy:
       fail-fast: false
       matrix:
@@ -112,6 +114,7 @@ jobs:
         uses: docker/setup-buildx-action@v4
 
       - name: Log in to GitHub Container Registry
+        if: github.repository == 'BrokkAi/mjolnir'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -201,7 +204,7 @@ jobs:
   merge:
     name: Publish manifest
     needs: build
-    if: inputs.publish != 'false'
+    if: github.repository == 'BrokkAi/mjolnir' && inputs.publish != 'false'
     runs-on: ubuntu-latest
     outputs:
       digest: ${{ steps.publish.outputs.digest }}

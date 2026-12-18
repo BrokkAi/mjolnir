@@ -479,6 +479,8 @@ func TestCompactionDrainsAllBatchesPastNonShrinkingToolRows(t *testing.T) {
 	dtEqual(t, retention.Items, 2)
 	dtTrue(t, !retention.Remaining)
 	dtTrue(t, retention.Bytes > 128*1024)
+	// The first item remains inline, but the next idle pass must skip it.
+	dtEqual(t, dtQuery[int](t, dtOpenReader(t, database), "SELECT count(*) FROM tool_detail_pending"), 0)
 }
 
 // The steady-state poll loads this on every change, so it must cost the
