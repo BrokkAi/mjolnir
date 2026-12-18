@@ -8,6 +8,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -135,6 +136,12 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
   "mcp": {"servers": {"mj-agents": {}}},
   "instructions": ["rules.md"],
   "default_agent": "build",
+  "agents": {"build": {}},
+  "commands": {"x": {}},
+  "skills": ["s"],
+  "permissions": [],
+  "policies": [{"action": "plugin.use", "resource": "*", "effect": "deny"}],
+  "experimental": {"flag": true},
   "x": "\ud83d",
 }`)
 			write(filepath.Join(home, harness.AgentInstructionsFile()), "the session's standing instructions")
@@ -228,14 +235,25 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 				}
 			}
 		case core.HarnessKindOpenCode:
-			config := acpFeaturesJSONFile(t, filepath.Join(reviewer, "opencode.jsonc"))
-			for _, key := range []string{"mcp", "instructions", "default_agent", "x"} {
-				if _, ok := acpFeaturesGet(config, key); ok {
+			// The person's string with a lone surrogate stays in the file, so
+			// read it as OpenCode's parser would, not with the strict one.
+			staged, err := os.ReadFile(filepath.Join(reviewer, "opencode.jsonc"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var config map[string]any
+			if err := json.Unmarshal(staged, &config); err != nil {
+				t.Fatalf("the reviewer's configuration is not JSON: %v", err)
+			}
+			for _, key := range opencodeReviewerDroppedConfig {
+				if _, ok := config[key]; ok {
 					t.Fatalf("%s kept", key)
 				}
 			}
-			for _, key := range []string{"model", "provider", "plugin"} {
-				if _, ok := acpFeaturesGet(config, key); !ok {
+			// The person's own settings stay, including the policies and
+			// experimental flags that decide which plugins and providers load.
+			for _, key := range []string{"model", "provider", "plugin", "policies", "experimental", "x"} {
+				if _, ok := config[key]; !ok {
 					t.Fatalf("%s lost", key)
 				}
 			}

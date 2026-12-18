@@ -39,21 +39,29 @@ func reviewerRemoveSessionEnvironment(environment map[string]string) {
 	}
 }
 
-// opencodeReviewerConfigKeys are the top-level opencode.json keys a reviewer
-// keeps: those that reach the session's model and provider, in the OpenCode 1
-// and 2 spellings. Everything else (agents, MCP servers, instructions,
-// permissions, commands, skills, tools, modes, policies, formatters, language
-// servers, experimental settings) is the session's and stays behind. The list
-// is read from the pinned OpenCode 2.5.1: Config.Info in
+// opencodeReviewerDroppedConfig are the top-level opencode.json keys that
+// carry the session's own content, which a reviewer must not inherit:
+// instructions and the references and skills that feed the agent context,
+// agents and their selection (`default_agent`, the OpenCode 1 `mode`),
+// commands, MCP servers, tool and permission exceptions, and the formatters
+// and language servers that run programs. Every other member stays as it is,
+// as for the other harnesses (reviewerStageJSON). That includes the person's
+// own plugins, `policies` and `experimental`: a `plugin.use` deny or a
+// `provider.use` allow there must still apply to the reviewer, and the plugins
+// stay because a provider may need one to sign in (#1621; #2192 tracks
+// narrowing them).
+//
+// The names come from the pinned OpenCode 2.5.1: Config.Info in
 // packages/schema/src/config.ts and normalize in
-// packages/core/src/config/normalize.ts, where `plugin`, `provider`,
-// `enabled_providers` and `disabled_providers` are the OpenCode 1 spellings of
-// `plugins`, `providers` and the provider policies, and `small_model` becomes
-// the title agent's model. `identities` are the company identity providers
-// that providers name. A pin change needs this list read again.
-var opencodeReviewerConfigKeys = []string{
-	"$schema", "model", "small_model", "provider", "providers", "plugin", "plugins",
-	"enabled_providers", "disabled_providers", "identities",
+// packages/core/src/config/normalize.ts, in the OpenCode 2 spellings and the
+// OpenCode 1 ones it still reads (`agent`, `command`, `permission`,
+// `reference`, `tools`, `mode`). A pin change needs the list read again.
+var opencodeReviewerDroppedConfig = []string{
+	"instructions", "reference", "references", "skills",
+	"agent", "agents", "default_agent", "mode",
+	"command", "commands", "mcp",
+	"tools", "permission", "permissions",
+	"formatter", "lsp",
 }
 
 // reviewerProfileStage stages the reviewer's private home from the
@@ -211,13 +219,13 @@ func reviewerProfileStage(harness core.HarnessKind, environment map[string]strin
 }
 
 // reviewerStageOpencodeConfig writes the reviewer's copy of one of the
-// session's OpenCode configuration files: its opencodeReviewerConfigKeys members, as
-// plain JSON. OpenCode warns about a configuration file it cannot read or
-// parse and goes on without it, so a file of the session's that is
-// unreadable, not JSONC or not an object is skipped the same way; only a
-// failure to write the reviewer's own directory is an error. The file is read
-// and parsed once, and no string in it is decoded, so nothing in a file that
-// parses can fail later.
+// session's OpenCode configuration files: every member but those in
+// opencodeReviewerDroppedConfig, as plain JSON. OpenCode warns about a
+// configuration file it cannot read or parse and goes on without it, so a file
+// of the session's that is unreadable, not JSONC or not an object is skipped
+// the same way; only a failure to write the reviewer's own directory is an
+// error. The file is read and parsed once, and no string in it is decoded, so
+// nothing in a file that parses can fail later.
 func reviewerStageOpencodeConfig(source, home, file string) error {
 	path := filepath.Join(source, file)
 	data, err := os.ReadFile(path)
@@ -238,7 +246,7 @@ func reviewerStageOpencodeConfig(source, home, file string) error {
 	}
 	object.Members = slices.DeleteFunc(object.Members, func(member hujson.ObjectMember) bool {
 		name, ok := jsonGhRulesStringValue(&member.Name)
-		return !ok || !slices.Contains(opencodeReviewerConfigKeys, name)
+		return ok && slices.Contains(opencodeReviewerDroppedConfig, name)
 	})
 	document.Standardize()
 	return core.AtomicWrite(filepath.Join(home, file), document.Pack())
