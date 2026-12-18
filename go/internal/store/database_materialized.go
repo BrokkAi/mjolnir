@@ -1490,9 +1490,6 @@ func loadMaterializedTranscriptFilteredFrom(path string, sessionID string, after
 // checkpoint retention, and backfill.
 const retentionBatchItems = 32
 
-// retentionBodyFloorBytes: smaller rows already cost little to keep inline.
-const retentionBodyFloorBytes = 4 * 1024
-
 // SpilledToolBody is one compacted tool body: Rust's
 // `(String, TranscriptBody)`, the stable id and the trimmed body.
 type SpilledToolBody struct {
@@ -1517,7 +1514,7 @@ func SpillAndTrimSettledToolsThroughFrom(path string, sessionID string, frontier
 	}
 	defer connection.Close()
 	batch, err := drainToolDetailBatches(func(after *ToolDetailCursor) (spilledToolBatch, error) {
-		return spillToolDetailBatch(connection, dataDirFrom(path), sessionID, nil, frontierOrdinal, after, retentionBatchItems)
+		return spillToolDetailBatch(connection, path, sessionID, frontierOrdinal, after, retentionBatchItems)
 	})
 	if err != nil {
 		return nil, err
@@ -1573,7 +1570,7 @@ func compactMaterializedTranscriptIn(path string, sessionID string, eventFrontie
 		return core.TranscriptRetention{}, err
 	}
 	defer connection.Close()
-	batch, err := spillToolDetailBatch(connection, dataDirFrom(path), sessionID, nil, eventFrontier, nil, retentionBatchItems)
+	batch, err := spillToolDetailBatch(connection, path, sessionID, eventFrontier, nil, retentionBatchItems)
 	if err != nil {
 		return core.TranscriptRetention{}, err
 	}
@@ -1588,7 +1585,7 @@ func compactMaterializedTranscriptAllIn(path string, sessionID string, eventFron
 	}
 	defer connection.Close()
 	batch, err := drainToolDetailBatches(func(after *ToolDetailCursor) (spilledToolBatch, error) {
-		return spillToolDetailBatch(connection, dataDirFrom(path), sessionID, nil, eventFrontier, after, batchSize)
+		return spillToolDetailBatch(connection, path, sessionID, eventFrontier, after, batchSize)
 	})
 	if err != nil {
 		return core.TranscriptRetention{}, err
@@ -1635,19 +1632,23 @@ func drainToolDetailBatches(spill func(after *ToolDetailCursor) (spilledToolBatc
 	}
 }
 
-func submitToolDetailBatch(sessionID string, expectedGeneration *uint64, frontierOrdinal uint64, after *ToolDetailCursor) (spilledToolBatch, error) {
-	return submitDatabaseWrite("spill_tool_details", func(connection *Connection) (spilledToolBatch, error) {
-		return spillToolDetailBatch(connection, dataDirFrom(DatabasePath()), sessionID, expectedGeneration, frontierOrdinal, after, retentionBatchItems)
+func submitToolDetailBatch(sessionID string, expectedGeneration *uint64, frontier uint64, after *ToolDetailCursor) (spilledToolBatch, error) {
+	const label = "spill_tool_details"
+	if !DatabaseWriterInstalled() {
+		return spilledToolBatch{}, errDatabaseWriterUnavailable(label)
+	}
+	path := DatabasePath()
+	batch, err := prepareToolDetailBatch(path, sessionID, expectedGeneration, frontier, after, retentionBatchItems)
+	if err != nil || len(batch.entries) == 0 {
+		return spilledToolBatch{}, err
+	}
+	return submitDatabaseWrite(label, func(c *Connection) (spilledToolBatch, error) {
+		return batch.commit(c, dataDirFrom(path))
 	})
 }
 
-const spillableTools = `settled = 1 AND detail_offset IS NULL
-    AND item_kind IN ('tool', 'terminal_output')`
-
-// NextToolDetailBackfillSession finds the next session with work at its
-// durable frontier, returning its id and applied event ordinal. A scan
-// timeout or shutdown needs no persisted cursor: committed rows are excluded
-// on retry.
+// Find one pending session by index seek, including after a failed spill
+// or interrupted daemon. The caller advances past deferred sessions.
 func NextToolDetailBackfillSession(after string) (string, uint64, bool, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
@@ -1656,158 +1657,235 @@ func NextToolDetailBackfillSession(after string) (string, uint64, bool, error) {
 	defer connection.Close()
 	var sessionID string
 	var frontier uint64
-	err = connection.QueryRow(`SELECT session_id, applied_event_ordinal FROM materialized_sessions AS s
-         WHERE session_id > ?1 AND EXISTS (
-             SELECT 1 FROM materialized_transcript_items AS i
-             WHERE i.session_id = s.session_id AND `+spillableTools+` AND length(body_json) > ?2
-         )
-         ORDER BY session_id LIMIT 1`, after, retentionBodyFloorBytes).Scan(&sessionID, &frontier)
+	err = connection.QueryRow(`SELECT session_id, applied_event_ordinal FROM materialized_sessions
+         WHERE session_id = (SELECT session_id FROM tool_detail_pending
+                             WHERE session_id > ?1 ORDER BY session_id LIMIT 1)`, after).Scan(&sessionID, &frontier)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", 0, false, nil
 	}
-	if err != nil {
-		return "", 0, false, err
-	}
-	return sessionID, frontier, true, nil
+	return sessionID, frontier, err == nil, err
 }
 
-// BackfillToolDetailsBatch spills one maintenance batch, releasing the writer
-// before scanning again.
+// BackfillToolDetailsBatch spills one maintenance batch.
 func BackfillToolDetailsBatch(sessionID string, frontier uint64, after *ToolDetailCursor) (*ToolDetailCursor, error) {
 	batch, err := submitToolDetailBatch(sessionID, nil, frontier, after)
-	if err != nil {
-		return nil, err
-	}
-	return batch.next, nil
+	return batch.next, err
 }
 
-func spillToolDetailBatch(connection *Connection, dataDir string, sessionID string, expectedGeneration *uint64, frontier uint64, after *ToolDetailCursor, batchSize int) (spilledToolBatch, error) {
-	// Hold the SQLite write reservation across selection and append even when
-	// working against an explicit database without the daemon's writer queue.
-	transaction, err := connection.BeginWith(TransactionImmediate)
-	if err != nil {
+func spillToolDetailBatch(c *Connection, path, sessionID string, frontier uint64, after *ToolDetailCursor, batchSize int) (spilledToolBatch, error) {
+	batch, err := prepareToolDetailBatch(path, sessionID, nil, frontier, after, batchSize)
+	if err != nil || len(batch.entries) == 0 {
 		return spilledToolBatch{}, err
 	}
-	defer transaction.Rollback()
-	if expectedGeneration != nil {
-		if err := checkGeneration(transaction, sessionID, *expectedGeneration); err != nil {
-			return spilledToolBatch{}, err
-		}
+	return batch.commit(c, dataDirFrom(path))
+}
+
+type toolDetailEntry struct {
+	id       int64
+	terminal bool
+	item     core.TranscriptItem
+	body     string
+	frame    encodedToolDetail
+	saved    int
+}
+
+type toolDetailBatch struct {
+	sessionID  string
+	generation uint64
+	versioned  bool
+	entries    []toolDetailEntry
+	next       *ToolDetailCursor
+}
+
+// A fallback terminal may still be claimed by matching a provider tool's
+// raw output. Other open tools need only their standalone terminal output.
+func unsettledTools(q Queryer, sessionID string) (open, fallback bool, err error) {
+	err = q.QueryRow(`SELECT EXISTS(SELECT 1 FROM materialized_transcript_items
+         INDEXED BY materialized_transcript_unsettled
+         WHERE session_id=?1 AND settled=0 AND item_kind='tool')`, sessionID).Scan(&open)
+	if err == nil && open {
+		err = q.QueryRow(`SELECT EXISTS(SELECT 1 FROM materialized_transcript_items
+             INDEXED BY materialized_transcript_unsettled
+             WHERE session_id=?1 AND settled=0 AND item_kind='tool'
+               AND stable_id LIKE 'tool:hel-terminal:%')`, sessionID).Scan(&fallback)
 	}
-	var unsettledTool bool
-	if err := transaction.QueryRow(`SELECT EXISTS(SELECT 1 FROM materialized_transcript_items
-         WHERE session_id = ?1 AND settled = 0 AND item_kind = 'tool')`, sessionID).Scan(&unsettledTool); err != nil {
-		return spilledToolBatch{}, err
-	}
-	// A still-open fallback terminal tool (`tool:hel-terminal:...`) may yet be
-	// claimed on close by a completed provider tool whose rawOutput matches
-	// (e.g. Kimi Bash). Defer spilling until that fallback terminal finishes.
-	if unsettledTool {
-		var fallbackOpen bool
-		if err := transaction.QueryRow(`SELECT EXISTS(SELECT 1 FROM materialized_transcript_items
-             WHERE session_id = ?1 AND settled = 0 AND item_kind = 'tool'
-               AND stable_id LIKE 'tool:hel-terminal:%')`, sessionID).Scan(&fallbackOpen); err != nil {
-			return spilledToolBatch{}, err
-		}
-		if fallbackOpen {
-			return spilledToolBatch{}, nil
-		}
-	}
-	type candidate struct {
-		item core.TranscriptItem
-		body string
-	}
-	var candidates []candidate
-	err = func() error {
-		afterPosition, afterID := uint64(0), ""
-		if after != nil {
-			afterPosition, afterID = after.Position, after.StableID
-		}
-		rows, err := transaction.Query(`SELECT stable_id, position, latest_content_event_ordinal, created_at_ms,
-                    last_changed_at_ms, body_json
-             FROM materialized_transcript_items
-             WHERE session_id = ?1 AND position <= ?2 AND update_ordinal <= ?2
-               AND `+spillableTools+` AND length(body_json) > ?3 AND (?4 = 0 OR item_kind = 'tool')
-               AND (position, stable_id) > (?5, ?6)
-             ORDER BY position, stable_id LIMIT ?7`,
-			sessionID, frontier, retentionBodyFloorBytes, unsettledTool, afterPosition, afterID, int64(batchSize+1))
-		if err != nil {
+	return open, fallback, err
+}
+
+const pendingToolDetailsSQL = `SELECT pending_id, stable_id, position, item_kind='terminal_output'
+ FROM tool_detail_pending
+ WHERE session_id=?1 AND position<=?2 AND update_ordinal<=?2
+ AND (?3=0 OR item_kind='tool') AND (position, stable_id)>(?4,?5)
+ ORDER BY position, stable_id LIMIT ?6`
+
+func (b *toolDetailBatch) read(q Queryer, frontier uint64, after *ToolDetailCursor, size int) error {
+	if b.versioned {
+		if err := checkGeneration(q, b.sessionID, b.generation); err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var c candidate
-			if err := rows.Scan(&c.item.StableID, &c.item.Position, &c.item.LatestContentEventOrdinal,
-				&c.item.CreatedAtMs, &c.item.LastChangedAtMs, &c.body); err != nil {
-				return err
-			}
-			candidates = append(candidates, c)
+	} else {
+		generation, present, err := generationIfPresentWith(q, b.sessionID)
+		if err != nil || !present {
+			return err
 		}
-		return rows.Err()
-	}()
+		b.generation = generation
+	}
+	open, fallback, err := unsettledTools(q, b.sessionID)
+	if err != nil || fallback {
+		return err
+	}
+	if after == nil {
+		after = &ToolDetailCursor{}
+	}
+	rows, err := q.Query(pendingToolDetailsSQL, b.sessionID, frontier, open, after.Position, after.StableID, size+1)
 	if err != nil {
-		return spilledToolBatch{}, err
+		return err
 	}
-	var batch spilledToolBatch
-	if len(candidates) > batchSize {
-		candidates = candidates[:len(candidates)-1]
-		last := candidates[batchSize-1]
-		batch.next = &ToolDetailCursor{Position: last.item.Position, StableID: last.item.StableID}
-		batch.retention.Remaining = true
+	defer rows.Close()
+	for rows.Next() {
+		var e toolDetailEntry
+		if err := rows.Scan(&e.id, &e.item.StableID, &e.item.Position, &e.terminal); err != nil {
+			return err
+		}
+		b.entries = append(b.entries, e)
 	}
-	type pendingSpill struct {
-		item      core.TranscriptItem
-		bodyJSON  string
-		compacted string
+	if err := rows.Err(); err != nil {
+		return err
 	}
-	var pending []pendingSpill
-	for _, c := range candidates {
-		body, err := core.DecodeTranscriptBody([]byte(c.body))
+	if len(b.entries) == 0 {
+		return nil
+	}
+	if len(b.entries) > size {
+		b.entries = b.entries[:size]
+		last := &b.entries[size-1].item
+		b.next = &ToolDetailCursor{Position: last.Position, StableID: last.StableID}
+	}
+	stmt, err := q.Prepare(`SELECT latest_content_event_ordinal, created_at_ms, last_changed_at_ms, body_json
+ FROM materialized_transcript_items WHERE session_id=?1 AND stable_id=?2`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for i := range b.entries {
+		e := &b.entries[i]
+		if err := stmt.QueryRow(b.sessionID, e.item.StableID).Scan(&e.item.LatestContentEventOrdinal, &e.item.CreatedAtMs, &e.item.LastChangedAtMs, &e.body); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func prepareToolDetailBatch(path, sessionID string, expected *uint64, frontier uint64, after *ToolDetailCursor, size int) (toolDetailBatch, error) {
+	b := toolDetailBatch{sessionID: sessionID, versioned: expected != nil}
+	if expected != nil {
+		b.generation = *expected
+	}
+	tx, done, err := openReadSnapshot(path)
+	if err != nil {
+		return toolDetailBatch{}, err
+	}
+	err = b.read(tx, frontier, after, size)
+	done()
+	if err != nil {
+		return toolDetailBatch{}, err
+	}
+	// Release the snapshot before CPU work or waiting on the writer.
+	for i := range b.entries {
+		e := &b.entries[i]
+		raw := e.body
+		e.body = ""
+		body, err := core.DecodeTranscriptBody([]byte(raw))
 		if err != nil {
-			slog.Warn("skipping unreadable transcript body", "session_id", sessionID, "stable_id", c.item.StableID, "error", err.Error())
+			slog.Error("unreadable transcript body left inline", "session_id", sessionID, "stable_id", e.item.StableID, "error", err)
 			continue
 		}
 		if core.TranscriptBodyIsLegacyCompactedTool(body) || !transcript.CompactTranscriptBodyForRetention(&body) {
 			continue
 		}
-		compacted, err := databaseMarshalJSON(body)
+		compact, err := databaseMarshalJSON(body)
 		if err != nil {
-			return spilledToolBatch{}, fmt.Errorf("serialize compacted transcript body %s: %w", c.item.StableID, err)
+			return toolDetailBatch{}, fmt.Errorf("serialize compacted transcript body %s: %w", e.item.StableID, err)
 		}
-		if len(compacted) < len(c.body) {
-			item := c.item
-			item.Body = body
-			pending = append(pending, pendingSpill{item: item, bodyJSON: c.body, compacted: string(compacted)})
+		if len(compact) >= len(raw) {
+			continue
 		}
+		e.frame, err = encodeToolDetail(e.item.StableID, raw)
+		if err != nil {
+			return toolDetailBatch{}, err
+		}
+		e.body = string(compact)
+		e.item.Body = body
+		e.saved = len(raw) - len(compact)
 	}
-	bodies := make([]ToolDetailBody, 0, len(pending))
-	for _, spill := range pending {
-		bodies = append(bodies, ToolDetailBody{StableID: spill.item.StableID, BodyJSON: spill.bodyJSON})
-	}
-	frames, err := AppendToolDetailsBatch(dataDir, sessionID, bodies)
+	return b, nil
+}
+
+func (b *toolDetailBatch) commit(c *Connection, dataDir string) (spilledToolBatch, error) {
+	tx, err := c.BeginWith(TransactionImmediate)
 	if err != nil {
 		return spilledToolBatch{}, err
 	}
-	for i, spill := range pending {
-		if i >= len(frames) {
-			break
+	defer tx.Rollback()
+	if b.versioned {
+		if err := checkGeneration(tx, b.sessionID, b.generation); err != nil {
+			return spilledToolBatch{}, err
 		}
-		frame := frames[i]
-		changed, err := changedRows(transaction.Exec(`UPDATE materialized_transcript_items SET body_json = ?1, detail_offset = ?2, detail_len = ?3
-             WHERE session_id = ?4 AND stable_id = ?5 AND last_changed_at_ms = ?6
-               AND latest_content_event_ordinal IS ?7`,
-			spill.compacted, frame.Offset, frame.Len, sessionID, spill.item.StableID,
-			spill.item.LastChangedAtMs, spill.item.LatestContentEventOrdinal))
+	} else {
+		generation, present, err := generationIfPresentWith(tx, b.sessionID)
+		if err != nil || !present || generation != b.generation {
+			return spilledToolBatch{}, err
+		}
+	}
+	open, fallback, err := unsettledTools(tx, b.sessionID)
+	if err != nil || fallback {
+		return spilledToolBatch{}, err
+	}
+	batch := spilledToolBatch{next: b.next}
+	batch.retention.Remaining = b.next != nil
+	var claimed bool
+	var encoded []encodedToolDetail
+	var ready []*toolDetailEntry
+	for i := range b.entries {
+		e := &b.entries[i]
+		if open && e.terminal {
+			continue
+		}
+		// A rewrite, removal or competing spill retires this exact version.
+		// Claim before appending. Rollback restores every claimed entry.
+		n, err := changedRows(tx.Exec("DELETE FROM tool_detail_pending WHERE pending_id=?1", e.id))
 		if err != nil {
 			return spilledToolBatch{}, err
 		}
-		if changed == 1 {
-			batch.retention.Items++
-			batch.retention.Bytes += len(spill.bodyJSON) - len(spill.compacted)
-			batch.items = append(batch.items, spill.item)
+		if n == 0 {
+			continue
+		}
+		claimed = true
+		if e.saved > 0 {
+			encoded = append(encoded, e.frame)
+			ready = append(ready, e)
 		}
 	}
-	if err := transaction.Commit(); err != nil {
+	if !claimed {
+		return batch, nil
+	}
+	frames, err := appendEncodedToolDetails(dataDir, b.sessionID, encoded)
+	if err != nil {
+		return spilledToolBatch{}, err
+	}
+	for i, e := range ready {
+		n, err := changedRows(tx.Exec(`UPDATE materialized_transcript_items SET body_json=?1, detail_offset=?2, detail_len=?3
+ WHERE session_id=?4 AND stable_id=?5`, e.body, frames[i].Offset, frames[i].Len, b.sessionID, e.item.StableID))
+		if err != nil {
+			return spilledToolBatch{}, err
+		}
+		if n != 1 {
+			return spilledToolBatch{}, fmt.Errorf("missing tool detail row %s for session %s", e.item.StableID, b.sessionID)
+		}
+		batch.items = append(batch.items, e.item)
+		batch.retention.Bytes += e.saved
+	}
+	batch.retention.Items = len(batch.items)
+	if err := tx.Commit(); err != nil {
 		return spilledToolBatch{}, err
 	}
 	return batch, nil

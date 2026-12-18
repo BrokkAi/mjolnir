@@ -3,6 +3,7 @@
 package store
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -39,6 +40,14 @@ func TestTranscriptPageAndOldUnsettledScanUseMetadataIndexes(t *testing.T) {
 			t.Fatal(err)
 		}
 		return strings.Join(details, "\n")
+	}
+	pending := explain(pendingToolDetailsSQL, "session", 100, false, 0, "", 33)
+	if !strings.Contains(pending, "tool_detail_pending_position") || strings.Contains(pending, "TEMP B-TREE") {
+		t.Fatal(pending)
+	}
+	backfill := explain(toolDetailPageSQL, "session", "last", 33)
+	if !strings.Contains(backfill, "SEARCH i USING INDEX") || strings.Contains(backfill, "TEMP B-TREE") {
+		t.Fatal(backfill)
 	}
 	page := explain(filteredTranscriptPageSQL(), "session", 0, 10, "[]", 1, 20)
 	if !strings.Contains(page, "materialized_transcript_update_ordinal") {
@@ -335,4 +344,97 @@ func TestTurnSelectionIdentitySurvivesProjectionPageReload(t *testing.T) {
 	if model != "opus" || identity != "claude-opus-5-5" {
 		t.Fatalf("selection = %q %q", model, identity)
 	}
+}
+
+func TestToolDetailClaimOnlyAppendsTheCurrentSavedVersion(t *testing.T) {
+	path := dtDatabase(t, "mj.sqlite3")
+	dir := dataDirFrom(path)
+	const id = "claims"
+	record := TestSession(id, "project")
+	dtOK(t, SaveSessionTo(path, &record))
+	m := core.MaterializedSessionEmpty(id)
+	m.AppliedEventOrdinal = 10
+	m.AppliedEventDigest = EventDigest(10)
+	m.Transcript = []*core.TranscriptItem{toolItem(t, 1, "first", "old", "new")}
+	dtOK(t, SaveMaterializedSessionTo(path, &m))
+	c := dtOpen(t, path)
+	generation := dtMust(generationWith(c, id))
+	prep := func() toolDetailBatch { return dtMust(prepareToolDetailBatch(path, id, &generation, 10, nil, 1)) }
+	file := dtMust(detailPath(dir, id))
+	assertNoAppend := func(batch toolDetailBatch) {
+		t.Helper()
+		dtEqual(t, len(dtMust(batch.commit(c, dir)).items), 0)
+		_, err := os.Stat(file)
+		dtTrue(t, os.IsNotExist(err))
+	}
+	// Keep a preparation snapshot open across an unrelated committed write.
+	func() {
+		tx, done, err := openReadSnapshot(path)
+		dtOK(t, err)
+		defer done()
+		snapshot := toolDetailBatch{sessionID: id}
+		dtOK(t, snapshot.read(tx, 10, nil, 1))
+		dtEqual(t, len(snapshot.entries), 1)
+		dtEqual(t, dtMust(persistReadReceiptWith(c, "client", record.WorkspaceID, id, 8)), uint64(8))
+	}()
+	update := func(path string) *core.TranscriptItem {
+		it := toolItem(t, 1, path, "old", "new")
+		x := dtMust(c.Begin())
+		dtOK(t, upsertTranscriptItem(x, id, it))
+		dtOK(t, x.Commit())
+		return it
+	}
+	first := prep()
+	update("second") // same ID, timestamp and content ordinal
+	assertNoAppend(first)
+	second := prep()
+	dtExec(t, c, "DELETE FROM materialized_transcript_items WHERE session_id=?1", id)
+	winner := update("reinserted")
+	assertNoAppend(second)
+	a, b := prep(), prep()
+	dtEqual(t, len(dtMust(a.commit(c, dir)).items), 1)
+	size := dtMust(os.Stat(file)).Size()
+	dtEqual(t, len(dtMust(b.commit(c, dir)).items), 0)
+	dtEqual(t, dtMust(os.Stat(file)).Size(), size)
+	dtEqual(t, dtMust(ReadStoredToolDetailFrom(path, id, winner)), winner.Body)
+	dtEqual(t, len(prep().entries), 0)
+}
+
+func TestToolDetailRechecksTerminalClaimsAndGenerationBeforeAppend(t *testing.T) {
+	path := dtDatabase(t, "mj.sqlite3")
+	const id = "terminal-claims"
+	record := TestSession(id, "project")
+	dtOK(t, SaveSessionTo(path, &record))
+	m := core.MaterializedSessionEmpty(id)
+	m.AppliedEventOrdinal = 10
+	m.AppliedEventDigest = EventDigest(10)
+	m.Transcript = []*core.TranscriptItem{toolItem(t, 1, "file", "old", "new"), {
+		StableID: "terminal:x", Position: 2, Body: core.TranscriptBodyTerminalOutputOf(core.TerminalOutputRecord{TerminalID: "x", Output: core.NewPackedText(strings.Repeat("line\n", 16384))}),
+	}}
+	dtOK(t, SaveMaterializedSessionTo(path, &m))
+	c := dtOpen(t, path)
+	dir := dataDirFrom(path)
+	prepare := func() toolDetailBatch { return dtMust(prepareToolDetailBatch(path, id, nil, 10, nil, 2)) }
+	pending := func() int { return dtQuery[int](t, c, "SELECT count(*) FROM tool_detail_pending") }
+	batch := prepare()
+	dtEqual(t, len(batch.entries), 2)
+	dtExec(t, c, `INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json,item_kind,settled,update_ordinal)
+ VALUES(?1,'tool:hel-terminal:x',3,0,0,'{}','tool',0,3)`, id)
+	dtEqual(t, len(dtMust(batch.commit(c, dir)).items), 0)
+	dtEqual(t, pending(), 2)
+	dtExec(t, c, `UPDATE materialized_transcript_items SET stable_id='tool:other' WHERE stable_id='tool:hel-terminal:x'`)
+	dtEqual(t, len(dtMust(batch.commit(c, dir)).items), 1)
+	dtEqual(t, pending(), 1)
+	dtEqual(t, len(prepare().entries), 0)
+	dtExec(t, c, "DELETE FROM materialized_transcript_items WHERE stable_id='tool:other'")
+	maintenance := prepare()
+	versioned := dtMust(prepareToolDetailBatch(path, id, &maintenance.generation, 10, nil, 2))
+	dtExec(t, c, "UPDATE materialized_sessions SET projection_generation=projection_generation+1 WHERE session_id=?1", id)
+	dtEqual(t, len(dtMust(maintenance.commit(c, dir)).items), 0)
+	_, err := versioned.commit(c, dir)
+	var superseded *ProjectionSupersededError
+	dtTrue(t, errors.As(err, &superseded))
+	dtEqual(t, pending(), 1)
+	dtEqual(t, len(dtMust(SpillAndTrimSettledToolsThroughFrom(path, id, 10))), 1)
+	dtEqual(t, pending(), 0)
 }

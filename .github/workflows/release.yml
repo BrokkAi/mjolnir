@@ -688,7 +688,7 @@ jobs:
       # The installers and the update manifests the installed app reads, when
       # desktop packaging produced them.
       - name: Download the desktop installers
-        if: needs.verify-version.outputs.publish_release == 'true' && needs.desktop-installers.outputs.staged == 'true'
+        if: github.repository == 'BrokkAi/mjolnir' && needs.verify-version.outputs.publish_release == 'true' && needs.desktop-installers.outputs.staged == 'true'
         uses: actions/download-artifact@v8
         with:
           pattern: desktop-*
@@ -698,7 +698,7 @@ jobs:
       # The release binaries name daemon:<version>; publish the digest of the
       # multi-arch manifest list beside them so a host can pin the exact image.
       - name: Stage the release image reference
-        if: needs.verify-version.outputs.publish_release == 'true'
+        if: github.repository == 'BrokkAi/mjolnir' && needs.verify-version.outputs.publish_release == 'true'
         env:
           IMAGE_DIGEST: ${{ needs.verify-version.outputs.image_digest || needs.publish-daemon-image.outputs.digest }}
           VERSION: ${{ needs.verify-version.outputs.version }}
@@ -709,7 +709,7 @@ jobs:
             > daemon-image.txt
 
       - name: Create release
-        if: needs.verify-version.outputs.publish_release == 'true'
+        if: github.repository == 'BrokkAi/mjolnir' && needs.verify-version.outputs.publish_release == 'true'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.RELEASE_TAG }}
@@ -730,7 +730,7 @@ jobs:
       # The release is still a private draft. Prove every uploaded asset is the
       # exact staged byte stream before the tag can create a public release.
       - name: Verify uploaded draft assets
-        if: needs.verify-version.outputs.publish_release == 'true'
+        if: github.repository == 'BrokkAi/mjolnir' && needs.verify-version.outputs.publish_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -757,7 +757,7 @@ jobs:
       # Publishing makes a release latest unless told otherwise. A backfill is
       # older than the latest release and must never replace it.
       - name: Publish release
-        if: needs.verify-version.outputs.publish_release == 'true'
+        if: github.repository == 'BrokkAi/mjolnir' && needs.verify-version.outputs.publish_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           BACKFILL_TAG: ${{ inputs.backfill_tag }}
@@ -775,7 +775,7 @@ jobs:
       # packages already on the registry, and a backfill uses its own
       # dist-tag so latest never moves back.
       - name: Dispatch npm publishing
-        if: ${{ !inputs.preflight_tag }}
+        if: ${{ github.repository == 'BrokkAi/mjolnir' && !inputs.preflight_tag }}
         env:
           GH_TOKEN: ${{ github.token }}
           BACKFILL_TAG: ${{ inputs.backfill_tag }}
@@ -788,7 +788,7 @@ jobs:
             --raw-field dist_tag="${BACKFILL_TAG:+backfill}"
 
       - name: Announce release on Discord
-        if: ${{ !inputs.preflight_tag && !inputs.backfill_tag }}
+        if: ${{ github.repository == 'BrokkAi/mjolnir' && !inputs.preflight_tag && !inputs.backfill_tag }}
         continue-on-error: true
         env:
           DISCORD_RELEASE_WEBHOOK_URL: ${{ secrets.DISCORD_RELEASE_WEBHOOK_URL }}

@@ -640,6 +640,25 @@ func backfillToolDetails(ctx context.Context, cancellation context.Context) {
 	if !waitForStartupRecoveryUnlessStopped(ctx, cancellation, drained) {
 		return
 	}
+	var cursor *store.ToolDetailBackfillCursor
+	for !stoppedForHandoffOrShutdown(cancellation, drained) {
+		runtime.Gosched()
+		after := cursor
+		page, err := joinBlocking(ctx, func() (*store.ToolDetailBackfillCursor, error) {
+			return store.IndexToolDetailsPage(after)
+		})
+		if err != nil {
+			if ctx.Err() != nil || stoppedForHandoffOrShutdown(cancellation, drained) {
+				return
+			}
+			slog.Warn("could not index old tool details, will resume on restart", "error", err)
+			break
+		}
+		cursor = page
+		if cursor == nil {
+			break
+		}
+	}
 	result := func() error {
 		sessionAfter := ""
 	sessions:

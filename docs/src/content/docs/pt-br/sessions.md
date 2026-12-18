@@ -676,19 +676,32 @@ ser restaurada.
 
 ### O que o arquivamento exclui e mantém
 
-Com `archive_after_days = N`, o job horário remove a cópia do próprio Mjolnir de
-uma sessão suspensa há mais de N dias, mas somente depois de confirmar que o
-índice de histórico guarda a conversa dela. Ele exclui o registro da sessão, o
-arquivo do ponto de controle e os anexos de imagem da sessão. Para os clones
-independentes, ele só faz isso quando o ponto de controle verificado não tem
-arquivos sem commit nem stashes e quando cada commit e cada ref salvos foram
-confirmados no remoto de push configurado. Uma branch que recebeu push pode ser
-arquivada mesmo sem ter sido mesclada. Um status de publicação desconhecido
-mantém o ponto de controle. As sessões mais antigas com árvores de trabalho
-vinculadas mantêm a branch delas pela regra legada. Uma sessão com um
-filho subagente que ainda não está pronto para ser arquivado espera a próxima
-passagem. Deixe `archive_after_days` sem valor para manter todas as sessões para
-sempre.
+Com `archive_after_days = N`, o Mjolnir procura a cada hora as sessões
+suspensas há pelo menos N dias. O arquivamento exclui o registro da sessão,
+as cópias de recuperação e as imagens anexadas. Antes disso, o Mjolnir confirma
+que o índice de histórico contém a conversa. Uma sessão pai aguarda até que
+seja possível arquivar seus subagentes. Deixe `archive_after_days` sem valor
+para manter todas as sessões.
+
+Nos clones independentes e espaços de trabalho gerenciados, o Mjolnir verifica
+cada repositório de cada cópia de recuperação. Se algum repositório tiver
+alterações sem commit ou stashes, o Mjolnir mantém a sessão inteira. O último
+commit salvo de cada branch e o `HEAD` precisam constar no histórico de uma
+branch do remoto de push configurado. Uma branch que recebeu push pode ser
+arquivada antes do merge. Os nomes e os IDs de objeto das tags e notas do Git
+devem corresponder aos do remoto.
+
+Só um clone independente local pode ser arquivado se uma tag for diferente
+da do remoto ou estiver ausente nele. Seu repositório de origem separado
+precisa manter exatamente a mesma tag, incluindo qualquer anotação. O Mjolnir
+verifica a tag de novo logo antes da exclusão. O status de publicação da sessão
+continua desconhecido.
+
+Se a verificação for inconclusiva, o Mjolnir mantém a sessão e tenta
+de novo após 24 horas. Se uma cópia de recuperação ou uma das fontes dos
+repositórios registradas para o espaço de trabalho mudar, o Mjolnir verifica
+a sessão de novo na próxima passagem. As sessões mais antigas com árvores de
+trabalho vinculadas mantêm a branch pela regra legada.
 
 ## Recuperar um worker órfão
 
