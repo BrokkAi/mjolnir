@@ -554,17 +554,14 @@ func (c *Controller) validateMoveGeneration(ctx context.Context, operation *core
 		}
 	}()
 	validation := *operation
-	record, err := store.LoadPublishedGeneration(id)
-	if err != nil {
-		return err
-	}
-	if record == nil {
-		return errors.New("Move generation disappeared")
+	mirror, ok := selection.Source.(restoreSourceMirror)
+	if !ok {
+		return errors.New("selected recovery copy is not a mirror")
 	}
 	validation.Checkpoint = &core.CheckpointMetadata{
 		ArchivePath:   prepared.Archive.Path,
 		Sha256:        prepared.Archive.Sha256,
-		CreatedAt:     record.PublishedAt,
+		CreatedAt:     mirror.value.PublishedAt,
 		EventFrontier: prepared.Frontier,
 	}
 	token, hasToken, err := c.githubTokenForRepositoryPreflight(ctx, id)

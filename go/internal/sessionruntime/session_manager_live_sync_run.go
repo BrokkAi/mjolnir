@@ -152,7 +152,11 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 	var published *checkpoint.Manifest
 	if record != nil {
 		var manifest checkpoint.Manifest
-		if err := json.Unmarshal([]byte(record.ManifestJSON), &manifest); err != nil {
+		data, _, err := record.ReadManifest()
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(data, &manifest); err != nil {
 			return nil, err
 		}
 		published = &manifest
@@ -304,13 +308,6 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 			}
 		}
 		buildName := filepath.Base(built.BuildDir)
-		manifestJSON, err := core.SerdeJSON(built.Manifest)
-		if err != nil {
-			return nil, err
-		}
-		if err := truncateAndWrite(filepath.Join(built.BuildDir, "manifest.json"), manifestJSON); err != nil {
-			return nil, err
-		}
 		if err := core.ReachTestHook("live_sync_build_before_publish"); err != nil {
 			return nil, err
 		}
@@ -323,12 +320,12 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 			hook.started <- struct{}{}
 			<-hook.release
 		}
-		outcome, err := store.PublishGeneration(sessionID, generation, ordinal, buildName, string(manifestJSON), isFinal)
+		// An error after submission can mean the commit succeeded. Let the
+		// startup sweep decide from the durable row in that case.
+		keepBuild = true
+		outcome, err := store.PublishGeneration(sessionID, generation, ordinal, buildName, built.ManifestSHA256, isFinal)
 		if err != nil {
 			return nil, err
-		}
-		if _, published := outcome.(store.PublishOutcomePublished); published {
-			keepBuild = true
 		}
 		if measurement != nil {
 			measurement.Publish = time.Since(publishStarted)
@@ -350,6 +347,7 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 			}
 			return &SyncPublication{Generation: outcome.Generation, WorkerFieldsOrdinal: workerFieldsOrdinal, PublishedAtMs: outcome.PublishedAtMs}, nil
 		case store.PublishOutcomeStale:
+			keepBuild = false
 			if !isFinal {
 				slog.Debug("ordinary live sync publication skipped", "session_id", sessionID)
 				return nil, nil
@@ -452,22 +450,6 @@ type liveSyncMeasurement struct {
 	// type name.
 	MaterializerWrittenByType map[string]uint64
 	materializeElapsed        time.Duration
-}
-
-// truncateAndWrite replaces the content of an existing file and syncs it.
-func truncateAndWrite(path string, content []byte) error {
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
-	if err != nil {
-		return err
-	}
-	defer file.Close() //nolint:errcheck // closed and checked on the success path
-	if _, err := file.Write(content); err != nil {
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		return err
-	}
-	return file.Close()
 }
 
 // processReadBytes is this process's `rchar` from /proc/self/io, or 0 when it

@@ -162,7 +162,7 @@ func TestSessionMirrorPublicationUpdatesRecoveryFact(t *testing.T) {
 		t.Fatal("a session without a mirror must not report one")
 	}
 	if err := committedExecute(owner.writer, "publish mirror", func(connection *Connection) error {
-		_, err := connection.Exec("INSERT INTO session_mirrors VALUES ('mirror', 1, 1, '2026-01-01T00:00:00Z', 'build', '{}')")
+		_, err := connection.Exec("INSERT INTO session_mirrors (session_id,generation,capture_ordinal,published_at,build_dir,manifest_json) VALUES ('mirror', 1, 1, '2026-01-01T00:00:00Z', 'build', '{}')")
 		return err
 	}); err != nil {
 		t.Fatal(err)

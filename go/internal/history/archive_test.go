@@ -615,7 +615,7 @@ func TestArchiveBorrowedMirrorRequiresVerifiedCurrentGeneration(t *testing.T) {
 			t.Fatal(err)
 		}
 		generation++
-		outcome, err := store.PublishGeneration(child.ID, generation, generation, "build", string(raw), false)
+		outcome, err := store.PublishTestGeneration(child.ID, generation, generation, "build", string(raw), false)
 		if err != nil {
 			t.Fatal(err)
 		}

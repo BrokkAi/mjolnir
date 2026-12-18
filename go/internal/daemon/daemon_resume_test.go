@@ -1101,7 +1101,7 @@ func TestArchiveRechecksPublicationAfterWaitingForLiveSync(t *testing.T) {
 	// Let the age scan select this clone, then publish a mirror while teardown
 	// is waiting for the previous writer to relinquish the sync slot.
 	changeDuringArchiveWait(t, state, id, func() {
-		_, err := store.PublishGeneration(id, 1, 1, "build-new", "{}", false)
+		_, err := store.PublishGeneration(id, 1, 1, "build-new", store.MirrorManifestSHA256([]byte("{}")), false)
 		resumeMust(t, err)
 	})
 	current := resumeDurableRecord(t, id)
@@ -3092,7 +3092,7 @@ func TestRemovedHostObservationRetiresParkedEnvironment(t *testing.T) {
 		child.State = core.SessionStateParked
 		resumeMust(t, store.SaveParkedSubagentSession(child, child.UpdatedAt))
 	}
-	_, err = store.PublishGeneration(owner.ID, 1, 1, "build", "{}", false)
+	_, err = store.PublishGeneration(owner.ID, 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false)
 	resumeMust(t, err)
 	configure := func(machines string) {
 		t.Helper()

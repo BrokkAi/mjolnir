@@ -183,10 +183,10 @@ func TestEc2ReplacementFencingGroupReplayAndContestedLifecycles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := store.PublishGeneration("mirrored", 1, 1, "build", "{}", false); err != nil {
+	if _, err := store.PublishGeneration("mirrored", 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.PublishGeneration("mounted", 1, 1, "build", "{}", false); err != nil {
+	if _, err := store.PublishGeneration("mounted", 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false); err != nil {
 		t.Fatal(err)
 	}
 	moving, err := store.ReadDurableSessionRecord("moving")
@@ -445,7 +445,7 @@ func TestEc2ReplacementParentReconciliationAndReviewHostReplay(t *testing.T) {
 		}
 	}
 	for _, id := range []string{"mirror-child", "resumed-child", "failed-child", "skipped-child"} {
-		if _, err := store.PublishGeneration(id, 1, 1, "build", "{}", false); err != nil {
+		if _, err := store.PublishGeneration(id, 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false); err != nil {
 			t.Fatal(err)
 		}
 	}

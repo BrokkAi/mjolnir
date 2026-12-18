@@ -3,8 +3,11 @@
 package store
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +26,7 @@ func TestSessionMirrorPublicationAndCascade(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	first, err := publishWith(connection, "mirror", 1, 2, "first", "{}", false)
+	first, err := publishWith(connection, "mirror", 1, 2, "first", MirrorManifestSHA256([]byte("{}")), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +51,7 @@ func TestSessionMirrorPublicationAndCascade(t *testing.T) {
 	if storedAt.UnixMilli() != published.PublishedAtMs {
 		t.Fatalf("stored %d ms, published %d ms", storedAt.UnixMilli(), published.PublishedAtMs)
 	}
-	stale, err := publishWith(connection, "mirror", 1, 3, "stale", "{}", false)
+	stale, err := publishWith(connection, "mirror", 1, 3, "stale", MirrorManifestSHA256([]byte("{}")), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +79,7 @@ func TestSessionMirrorPublicationAndCascade(t *testing.T) {
 		t.Fatal(err)
 	}
 	sealedRows(true)
-	second, err := publishWith(connection, "mirror", 2, 4, "second", "{}", false)
+	second, err := publishWith(connection, "mirror", 2, 4, "second", MirrorManifestSHA256([]byte("{}")), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,20 +122,20 @@ func TestLifecycleIntentFencesOrdinaryPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	if _, err := publishWith(connection, "mirror", 1, 1, "first", "{}", false); err != nil {
+	if _, err := publishWith(connection, "mirror", 1, 1, "first", MirrorManifestSHA256([]byte("{}")), false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := connection.Exec("INSERT INTO session_suspend_generations(session_id, generation) VALUES ('mirror', 1)"); err != nil {
 		t.Fatal(err)
 	}
-	ordinary, err := publishWith(connection, "mirror", 2, 2, "ordinary", "{}", false)
+	ordinary, err := publishWith(connection, "mirror", 2, 2, "ordinary", MirrorManifestSHA256([]byte("{}")), false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(ordinary, PublishOutcomeStale{}) {
 		t.Fatalf("ordinary publication = %#v, want stale", ordinary)
 	}
-	final, err := publishWith(connection, "mirror", 2, 2, "final", "{}", true)
+	final, err := publishWith(connection, "mirror", 2, 2, "final", MirrorManifestSHA256([]byte("{}")), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +240,7 @@ func TestPublicationFollowsCurrentRecoveryCopies(t *testing.T) {
 	dtEqual(t, restored.RecoveryPublicationState(), core.PublicationStateUnknown)
 	dtTrue(t, restored.CanArchivePublishedWork())
 	apply(legacy, true)
-	dtMust(PublishGeneration(id, 1, 6, "first", "{}", true))
+	dtMust(PublishGeneration(id, 1, 6, "first", MirrorManifestSHA256([]byte("{}")), true))
 	if load().CurrentPublication() != nil {
 		t.Fatal("an archive verdict must not authorize removal of a new mirror")
 	}
@@ -265,7 +268,7 @@ func TestPublicationFollowsCurrentRecoveryCopies(t *testing.T) {
 	if storedDigest == legacy.RecoverySHA256 {
 		t.Fatal("an archive-only reader could use the mixed verdict")
 	}
-	dtMust(PublishGeneration(id, 2, 6, "second", "{}", true))
+	dtMust(PublishGeneration(id, 2, 6, "second", MirrorManifestSHA256([]byte("{}")), true))
 	if load().CurrentPublication() != nil {
 		t.Fatal("the replacement mirror inherited the first mirror's assessment")
 	}
@@ -326,4 +329,101 @@ func TestWorkspacePublicationRejectedAfterSourceRepair(t *testing.T) {
 	dtEqual(t, dtMust(SetPublicationAssessmentIfCurrent(record.ID, &evidence)), false)
 	durable := dtMust(ReadDurableSessionRecord(record.ID))
 	dtEqual(t, durable.CurrentPublication(), &fresh)
+}
+
+func TestMirrorManifestUpgradeAndReplacement(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_MANIFEST_UPGRADE", "manifest-upgrade", t.Name()) {
+		return
+	}
+	path := DatabasePath()
+	const id = "mirror"
+	record := TestSession(id, "project")
+	dtOK(t, SaveSessionTo(path, &record))
+	stampSchemaVersion(t, path, mirrorManifestRevision-1)
+	old := schemaTestOpen(t, path)
+	const inline = " { }\n"
+	dtExec(t, old, "INSERT INTO session_mirrors(session_id,generation,capture_ordinal,published_at,build_dir,manifest_json) VALUES (?1,1,0,'2026-01-01T00:00:00Z','first',?2)", id, inline)
+	dtOK(t, old.Close())
+	db := schemaTestWriter(t, path)
+	state := schemaTestState(t, db)
+	schemaTestIncompatible(t, state.ensureSupportedBy(mirrorManifestRevision-1), minimumCompatibleVersion)
+	dtOK(t, db.Close())
+	forgetVerifiedSchema(path)
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	legacy := dtMust(LoadPublishedGeneration(id))
+	raw, digest, err := legacy.ReadManifest()
+	dtOK(t, err)
+	dtEqual(t, string(raw), inline)
+	dtEqual(t, digest, MirrorManifestSHA256(raw))
+	const body = "{}"
+	dtMust(PublishTestGeneration(id, 2, 0, "second", body, false))
+	current := dtMust(LoadPublishedGeneration(id))
+	dtEqual(t, current.LegacyManifestJSON, "")
+	raw, digest, err = current.ReadManifest()
+	dtOK(t, err)
+	dtEqual(t, string(raw), body)
+	dtEqual(t, digest, MirrorManifestSHA256(raw))
+	file := filepath.Join(core.CurrentDataLayout().SessionMirrorBuildDir(id, "second"), "manifest.json")
+	dtOK(t, os.Remove(file))
+	meta := dtMust(LoadMirrorPublication(id))
+	dtEqual(t, meta.Generation, current.Generation)
+	dtEqual(t, meta.PublishedAt, current.PublishedAt)
+	reject := func(rec SessionMirrorRecord) {
+		t.Helper()
+		if _, _, err := rec.ReadManifest(); err == nil {
+			t.Fatal("invalid reference fell back to inline JSON")
+		}
+	}
+	current.LegacyManifestJSON = body
+	reject(*current)
+	if runtime.GOOS != "windows" {
+		other := filepath.Join(filepath.Dir(file), "other")
+		dtOK(t, os.WriteFile(other, raw, 0o600))
+		dtOK(t, os.Symlink(other, file))
+		reject(*current)
+		dtOK(t, os.Remove(file))
+	}
+	dtOK(t, os.WriteFile(file, raw, 0o600))
+	for _, invalid := range []string{"", "bad", strings.ToUpper(digest)} {
+		bad := *current
+		bad.manifestSHA256.String = invalid
+		reject(bad)
+	}
+}
+
+// Run with -benchtime=5x. Measure the first replacement separately because
+// SQLite must free the legacy inventory's overflow pages just once.
+func BenchmarkMirrorPublication(b *testing.B) {
+	for _, size := range []int{13000, 800000, 4440000} {
+		for _, legacy := range []bool{true, false} {
+			b.Run(fmt.Sprintf("manifest=%d/legacy=%t", size, legacy), func(b *testing.B) {
+				path := dtDatabase(b, "mj.sqlite3")
+				record := TestSession("mirror", "project")
+				dtOK(b, SaveSessionTo(path, &record))
+				db := dtOpen(b, path)
+				body := strings.Repeat("x", size)
+				digest := MirrorManifestSHA256([]byte(body))
+				var written int64
+				for b.Loop() {
+					b.StopTimer()
+					if legacy {
+						dtExec(b, db, "INSERT OR REPLACE INTO session_mirrors (session_id,generation,capture_ordinal,published_at,build_dir,manifest_json) VALUES ('mirror',1,0,'old','first',?1)", body)
+					} else {
+						dtExec(b, db, "DELETE FROM session_mirrors")
+						dtMust(publishWith(db, "mirror", 1, 0, "first", EventDigest(1), false))
+					}
+					var busy, log, drained int
+					dtOK(b, db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &log, &drained))
+					dtEqual(b, busy, 0)
+					b.StartTimer()
+					dtMust(publishWith(db, "mirror", 2, 1, "second", digest, false))
+					b.StopTimer()
+					written += dtMust(os.Stat(path + "-wal")).Size()
+					b.StartTimer()
+				}
+				b.ReportMetric(float64(written)/float64(b.N), "wal-B/op")
+			})
+		}
+	}
 }

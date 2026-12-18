@@ -4854,8 +4854,8 @@ func bundleFailure(errorArg controller.QuickBundleFailure) server.BundleFailure 
 // Rust: `SubagentBackend::live_checkpoint_published_at`.
 // Rust: `SubagentBackend::live_checkpoint_published_at`.
 func (a *ApiBackend) LiveCheckpointPublishedAt(ctx context.Context, sessionID string) (*string, error) {
-	record, err := joinBlocking(ctx, func() (*store.SessionMirrorRecord, error) {
-		return store.LoadPublishedGeneration(sessionID)
+	record, err := joinBlocking(ctx, func() (*store.MirrorPublication, error) {
+		return store.LoadMirrorPublication(sessionID)
 	})
 	if err != nil {
 		return nil, err

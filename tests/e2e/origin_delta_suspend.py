@@ -12,13 +12,13 @@ import json
 import os
 from pathlib import Path
 import signal
-import sqlite3
 import subprocess
 import sys
 import time
 from urllib.request import Request, urlopen
 
 import reliability_lab
+from mirror_manifest import read_mirror
 
 WAIT = 120
 CLOSE_FAILURE_PREFIX = "the suspension did not finish"
@@ -129,14 +129,9 @@ with open(sys.argv[2], "r+b", buffering=0) as tracked:
         def record():
             return terminal_request("GET", f"/sessions/{session}/record")["record"]
 
-        def mirror():
-            # The session's published mirror: (generation, manifest, sealed).
-            with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
-                row = db.execute("""SELECT m.generation, m.manifest_json,
-                    EXISTS(SELECT 1 FROM session_mirror_seals s
-                        WHERE s.session_id=m.session_id AND s.generation=m.generation)
-                    FROM session_mirrors m WHERE m.session_id=?""", (session,)).fetchone()
-            return (row[0], json.loads(row[1]), row[2]) if row else None
+        def mirror(*, live=False):
+            row = read_mirror(lab.data, session, live=live)
+            return (row[0], row[2], row[3]) if row else None
 
         open_fault = lab.runtime_root / "fail-harness-load"
         if args.case == "dead-worker-error":
@@ -300,7 +295,7 @@ with open("sibling.txt", "a", buffering=1) as output:
             blocked = json.loads(run("suspend", "--session", session, "--dry-run", "--json").stdout)
             kinds = {blocker["kind"] for blocker in blocked["blockers"]}
             assert {"hidden_tracked_edits", "unrepresented_git_state"} <= kinds, blocked
-            prior = wait_for(lambda: m if (m := mirror()) and
+            prior = wait_for(lambda: m if (m := mirror(live=True)) and
                              any(f["path"].startswith("git/") for f in m[1]["files"]) else None,
                              "periodic Git mirror before history-only suspend")
             run("suspend", "--session", session, "--history-only")

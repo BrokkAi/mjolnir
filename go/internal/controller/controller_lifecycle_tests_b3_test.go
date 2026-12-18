@@ -39,10 +39,10 @@ func TestLifecycleRefusesToDestroyFromReplacedSuspendGeneration(t *testing.T) {
 	state.Sessions.Insert(id, session)
 	controller := Controller{Config: core.DefaultConfig(), State: state}
 	PersistControllerFixture(&controller)
-	_, err := store.PublishGeneration(id, 1, 0, "one", "{}", false)
+	_, err := store.PublishGeneration(id, 1, 0, "one", store.MirrorManifestSHA256([]byte("{}")), false)
 	requireNoError(t, err)
 	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
-	_, err = store.PublishGeneration(id, 2, 1, "two", "{}", true)
+	_, err = store.PublishGeneration(id, 2, 1, "two", store.MirrorManifestSHA256([]byte("{}")), true)
 	requireNoError(t, err)
 	lifecycleBInScope(id, func(ctx context.Context) {
 		owner, err := store.Require(ctx, id)
@@ -89,7 +89,7 @@ func TestLifecycleRecoversRecordedRollbackAfterPublication(t *testing.T) {
 	requireNoError(t, err)
 	requireNoError(t, attempt.accept(core.ProcessExecutor{}, true, false))
 	requireNoError(t, attempt.recordRestart(errors.New("cancelled"), core.ProcessExecutor{}))
-	_, err = store.PublishGeneration(id, 1, 0, "one", "{}", false)
+	_, err = store.PublishGeneration(id, 1, 0, "one", store.MirrorManifestSHA256([]byte("{}")), false)
 	requireNoError(t, err)
 	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
 	manager, err := sessionruntime.SpawnSessionManager(ctx)
@@ -204,7 +204,7 @@ func TestRecoverMoveFinalCaptureCleanReceiptWithoutRequest(t *testing.T) {
 	requireNoError(t, store.SaveMaterializedSession(&empty))
 	manifestJSON, err := core.SerdeJSON(manifest)
 	requireNoError(t, err)
-	_, err = store.PublishGeneration(id, 1, 0, "one", string(manifestJSON), false)
+	_, err = store.PublishTestGeneration(id, 1, 0, "one", string(manifestJSON), false)
 	requireNoError(t, err)
 	requireNoError(t, store.RecordSuspendGeneration(id, 1, true))
 	operation := SourceRecoveryOperation(controller.State.Sessions.Index(id))
@@ -242,7 +242,7 @@ func TestRecoverMoveFinalCaptureErrorReceiptRollsBackWithoutRequest(t *testing.T
 	receipt, err := json.Marshal(core.SuspendReceipt{Operation: attempt.captureScope().Operation, Error: &refused})
 	requireNoError(t, err)
 	requireNoError(t, os.WriteFile(filepath.Join(workerRoot, core.WorkerSuspendReceipt), receipt, 0o666))
-	_, err = store.PublishGeneration(id, 1, 0, "one", "{}", false)
+	_, err = store.PublishGeneration(id, 1, 0, "one", store.MirrorManifestSHA256([]byte("{}")), false)
 	requireNoError(t, err)
 	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
 	operation := SourceRecoveryOperation(controller.State.Sessions.Index(id))
@@ -287,12 +287,12 @@ func TestLifecycleKeepsDestroyingWhenNewerGenerationIsUnusable(t *testing.T) {
 	state.Sessions.Insert(id, session)
 	controller := Controller{Config: core.DefaultConfig(), State: state}
 	PersistControllerFixture(&controller)
-	_, err := store.PublishGeneration(id, 1, 0, "one", "{}", false)
+	_, err := store.PublishGeneration(id, 1, 0, "one", store.MirrorManifestSHA256([]byte("{}")), false)
 	requireNoError(t, err)
 	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
 	controller.State.Sessions.GetMut(id).State = core.SessionStateDestroying
 	requireNoError(t, store.SaveLifecycleSession(controller.State.Sessions.Index(id)))
-	_, err = store.PublishGeneration(id, 2, 1, "two", "{}", true)
+	_, err = store.PublishGeneration(id, 2, 1, "two", store.MirrorManifestSHA256([]byte("{}")), true)
 	requireNoError(t, err)
 	manager, err := sessionruntime.SpawnSessionManager(ctx)
 	requireNoError(t, err)
@@ -385,7 +385,7 @@ func TestLifecycleInvalidPublishedMirrorRestartsRetainedWorker(t *testing.T) {
 	core.InstallFakeWorker(workerRoot, "hel", fmt.Sprintf(
 		"case \"$1 $2\" in\n'worker liveness') if [ -e '%[1]s' ]; then echo alive; else echo dead; fi;;\n'worker run') touch '%[1]s';;\n'worker proxy') %[2]s;;\n*) exit 1;;\nesac\n",
 		marker, proxy))
-	_, err := store.PublishGeneration(core.LatchRelaySession, 1, 0, "invalid", "{}", false)
+	_, err := store.PublishTestGeneration(core.LatchRelaySession, 1, 0, "invalid", "{}", false)
 	requireNoError(t, err)
 	requireNoError(t, store.RecordSuspendGeneration(core.LatchRelaySession, 1, false))
 	admission := store.SessionAdmission(core.LatchRelaySession)
@@ -500,7 +500,7 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 		requireNoError(t, err)
 		empty := core.MaterializedSessionEmpty(id)
 		requireNoError(t, store.SaveMaterializedSession(&empty))
-		_, err = store.PublishGeneration(id, 1, 0, "first", string(manifestJSON), false)
+		_, err = store.PublishTestGeneration(id, 1, 0, "first", string(manifestJSON), false)
 		requireNoError(t, err)
 		requireNoError(t, store.RecordSuspendGeneration(id, 1, historyOnly))
 		if missingFile {
@@ -509,7 +509,7 @@ func TestLifecycleRecoversPublishedSuspendAndSealsNewerDestroyingGeneration(t *t
 		if newer {
 			controller.State.Sessions.GetMut(id).State = core.SessionStateDestroying
 			requireNoError(t, store.SaveLifecycleSession(controller.State.Sessions.Index(id)))
-			_, err = store.PublishGeneration(id, 2, 1, "second", string(manifestJSON), true)
+			_, err = store.PublishTestGeneration(id, 2, 1, "second", string(manifestJSON), true)
 			requireNoError(t, err)
 		}
 		if !missingFile {

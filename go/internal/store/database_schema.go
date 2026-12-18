@@ -6529,6 +6529,33 @@ PRAGMA user_version=%[1]d;`, historyStoreRevision)); err != nil {
 		}
 	}
 
+	// Older writers would replace the build without updating its manifest digest.
+	if version < mirrorManifestRevision {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		present, err := tableHasColumn(tx, "session_mirrors", "manifest_sha256")
+		if err != nil {
+			return err
+		}
+		if !present {
+			// NULL keeps the inline manifest authoritative without scanning old rows.
+			if _, err := tx.Exec("ALTER TABLE session_mirrors ADD COLUMN manifest_sha256 TEXT"); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, mirrorManifestRevision)); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

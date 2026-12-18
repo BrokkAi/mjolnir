@@ -31,7 +31,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = historyStoreRevision
+const minimumCompatibleVersion int64 = mirrorManifestRevision
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -2844,6 +2844,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < mirrorManifestRevision {
+		schemaTestExecWhenColumn(t, connection, "session_mirrors", "manifest_sha256", "ALTER TABLE session_mirrors DROP COLUMN manifest_sha256")
+	}
 	if version < toolDetailPendingRevision {
 		dropToolDetailTracking(t, connection)
 	}
@@ -3835,7 +3838,7 @@ func TestMirrorOnlyStoppedSessionSurvivesBreakingSealMigration(t *testing.T) {
 	record.State = core.SessionStateStopped
 	schemaTestSaveSession(t, path, record)
 	connection := schemaTestOpen(t, path)
-	schemaTestExec(t, connection, "INSERT INTO session_mirrors VALUES ('mirror-floor', 7, 3, 'now', 'build', '{}')")
+	schemaTestExec(t, connection, "INSERT INTO session_mirrors (session_id,generation,capture_ordinal,published_at,build_dir,manifest_json) VALUES ('mirror-floor', 7, 3, 'now', 'build', '{}')")
 	schemaTestExec(t, connection, "DROP TABLE session_mirror_seals")
 	schemaTestMust(t, connection.Close())
 	stampSchemaVersion(t, path, 172)
@@ -3870,7 +3873,7 @@ func TestSessionMirrorMigrationPreservesOlderWrites(t *testing.T) {
 	stampSchemaVersion(t, path, 171)
 	connection = schemaTestWriter(t, path)
 	schemaTestMustFail(t, schemaTestState(t, connection).ensureSupportedBy(171), "a revision-171 build")
-	schemaTestExec(t, connection, "INSERT INTO session_mirrors VALUES ('mirror-migration', 1, 2, 'now', 'build', '{}')")
+	schemaTestExec(t, connection, "INSERT INTO session_mirrors (session_id,generation,capture_ordinal,published_at,build_dir,manifest_json) VALUES ('mirror-migration', 1, 2, 'now', 'build', '{}')")
 	schemaTestExec(t, connection, "UPDATE sessions SET title='old writer' WHERE session_id='mirror-migration'")
 	if title := schemaTestText(t, connection, "SELECT title FROM sessions WHERE session_id='mirror-migration'"); title != "old writer" {
 		t.Fatalf("title %q", title)

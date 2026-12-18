@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
-import json
 import os
 import pathlib
 import signal
@@ -17,6 +16,7 @@ import threading
 import time
 import tomllib
 
+from mirror_manifest import read_mirror
 from reliability_lab import Lab, ScenarioFailure, TIMEOUT, process_is_running
 
 
@@ -227,21 +227,11 @@ def published_mirror(lab: Lab, session_id: str) -> tuple[int, str] | None:
     """
     directory = lab.data / "session-mirrors" / session_id
 
-    def current() -> tuple[int, str, str] | None:
-        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
-            return db.execute(
-                "SELECT generation, build_dir, manifest_json FROM session_mirrors WHERE session_id=?",
-                (session_id,),
-            ).fetchone()
-
     deadline = time.monotonic() + TIMEOUT
-    row = current()
+    row = read_mirror(lab.data, session_id, live=True)
     while row is not None:
-        generation, build, manifest_json = row
+        generation, build, manifest, _ = row
         try:
-            manifest = json.loads(manifest_json)
-            if json.loads((directory / build / "manifest.json").read_text()) != manifest:
-                raise ScenarioFailure("published manifest differs from durable build")
             for entry in manifest["files"]:
                 data = logical_mirror_file(directory, entry)
                 if len(data) != entry["len"]:
@@ -256,8 +246,8 @@ def published_mirror(lab: Lab, session_id: str) -> tuple[int, str] | None:
                         raise ScenarioFailure(f"published chunk mismatch: {entry['path']}")
             return generation, build
         except (OSError, ScenarioFailure) as failure:
-            row = current()
-            if row is None or row[0] == generation or time.monotonic() >= deadline:
+            row = read_mirror(lab.data, session_id, live=True)
+            if row is None or row[0] <= generation or time.monotonic() >= deadline:
                 raise ScenarioFailure(f"published generation {generation} is invalid: {failure}") from failure
     return None
 

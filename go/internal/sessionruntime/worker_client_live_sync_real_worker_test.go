@@ -46,7 +46,11 @@ func liveSyncRealWorkerPublished(t *testing.T) (*store.SessionMirrorRecord, chec
 		t.Fatalf("published generation: %v, %v", record, err)
 	}
 	var manifest checkpoint.Manifest
-	if err := json.Unmarshal([]byte(record.ManifestJSON), &manifest); err != nil {
+	manifestBytes, _, err := record.ReadManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
 		t.Fatal(err)
 	}
 	return record, manifest
@@ -194,8 +198,13 @@ func liveSyncRealWorkerWaitForGeneration(t *testing.T, after int64) checkpoint.M
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		record, manifest := liveSyncRealWorkerPublished(t)
+		// The previous build may disappear as soon as the attach publishes.
+		record, err := store.LoadMirrorPublication(SessionID)
+		if err != nil || record == nil {
+			t.Fatalf("published generation: %v, %v", record, err)
+		}
 		if record.Generation > after {
+			_, manifest := liveSyncRealWorkerPublished(t)
 			return manifest
 		}
 		if time.Now().After(deadline) {
@@ -661,8 +670,12 @@ func TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging(t *tes
 	hold.Release()
 	<-started
 	current, _ := liveSyncRealWorkerPublished(t)
+	_, digest, err := current.ReadManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
 	outcome, err := store.PublishGeneration(SessionID, current.Generation+1, current.CaptureOrdinal,
-		current.BuildDir, current.ManifestJSON, false)
+		current.BuildDir, digest, false)
 	if err != nil {
 		t.Fatal(err)
 	}

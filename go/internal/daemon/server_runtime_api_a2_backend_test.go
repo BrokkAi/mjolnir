@@ -124,7 +124,7 @@ func TestLiveSyncDetailReadsPublishedStoreTime(t *testing.T) {
 	if published != nil {
 		t.Fatalf("published before any generation: %q", *published)
 	}
-	if _, err := store.PublishGeneration("child-1", 1, 1, "build-test", "{}", false); err != nil {
+	if _, err := store.PublishGeneration("child-1", 1, 1, "build-test", store.MirrorManifestSHA256([]byte("{}")), false); err != nil {
 		t.Fatal(err)
 	}
 	row, err := store.LoadPublishedGeneration("child-1")

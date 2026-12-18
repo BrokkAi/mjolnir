@@ -594,7 +594,7 @@ func TestMirrorOnlyCheckpointExportsAFetchableGitBundle(t *testing.T) {
 	}
 	manifestJSON, err := core.SerdeJSON(manifest)
 	requireNoError(t, err)
-	_, err = store.PublishGeneration(exportSession, 1, 0, "build", string(manifestJSON), false)
+	_, err = store.PublishTestGeneration(exportSession, 1, 0, "build", string(manifestJSON), false)
 	requireNoError(t, err)
 	selected, err := selectRestoreSource(&record, &controller.Config, restoreScopeFullRestore, nil)
 	requireNoError(t, err)
