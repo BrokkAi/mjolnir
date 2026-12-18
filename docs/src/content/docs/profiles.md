@@ -1143,9 +1143,11 @@ Inherited plugins can include executable code and installation state from
 the default home. Create an empty directory in the selected profile to
 opt out.
 
-Credentials and settings stay specific to the selected profile.
-So do system prompt replacements such as Kimi's
-`SYSTEM.md` and a Codex `instructions.md` referenced by its configuration.
+Credentials and settings stay specific to the selected profile. For example,
+Claude uses the selected profile’s `enabledPlugins` setting to decide which
+plugins to activate, even when it inherits the files.
+System prompt replacements such as Kimi's `SYSTEM.md` and a Codex
+`instructions.md` referenced by its configuration also stay profile-specific.
 
 Staging follows symbolic links: a linked file or directory is copied with the
 contents of its target, even when the target is outside the harness home. A link

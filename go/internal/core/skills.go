@@ -522,7 +522,7 @@ type SkillLayer struct {
 }
 
 // Layers chooses whole skills before staging or sync descends into them.
-// A dangling link leaves the lower-priority entry available.
+// Only entries the copy and archive walks can visit claim a name.
 func (s SkillSources) Layers(kind HarnessKind, dir string) ([]SkillLayer, error) {
 	var roots []string
 	if s.profileHome != "" {
@@ -563,10 +563,15 @@ func (s SkillSources) Layers(kind HarnessKind, dir string) ([]SkillLayer, error)
 				continue
 			}
 			if i+1 < len(roots) {
-				if _, err := os.Stat(filepath.Join(root, name)); errors.Is(err, fs.ErrNotExist) {
+				entry, err := os.Stat(filepath.Join(root, name))
+				if errors.Is(err, fs.ErrNotExist) {
 					continue
-				} else if err != nil {
+				}
+				if err != nil {
 					return nil, err
+				}
+				if !entry.Mode().IsRegular() && (!entry.IsDir() || os.SameFile(info, entry)) {
+					continue
 				}
 				seen[key] = i
 			}

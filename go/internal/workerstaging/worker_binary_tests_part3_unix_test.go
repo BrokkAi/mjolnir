@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -161,5 +162,35 @@ func TestDanglingCodexRulesLinkNeverEnablesInheritedApprovals(t *testing.T) {
 	}
 	if fixtureExists(filepath.Join(staged, "rules")) {
 		t.Fatal("a broken profile link enabled default approvals")
+	}
+}
+
+func TestUnusableSkillEntriesLeaveDefaultsAvailable(t *testing.T) {
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	root := filepath.Join(profile.Home, "skills")
+	makeFixtureDir(t, root)
+	if err := syscall.Mkfifo(filepath.Join(root, "review"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	makeFixtureLink(t, root, filepath.Join(root, "cycle"))
+	defaultHome := t.TempDir()
+	for _, name := range []string{"review", "cycle"} {
+		writeFixture(t, filepath.Join(defaultHome, "skills", name, "SKILL.md"), []byte(name))
+	}
+	staged := t.TempDir()
+	sources := core.SkillSourcesForHome(defaultHome)
+	if err := StageProfile(&profile, sources, staged); err != nil {
+		t.Fatal(err)
+	}
+	synced, err := core.SessionSkillsFromSources(profile.Kind, sources.ForProfile(profile.Home), core.SkillsArchiveFormatGzip, core.SkillsScopeIsolated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed, err := core.CollectSkills(profile.Kind, staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(synced.Entries()) != 2 || !reflect.DeepEqual(installed.Entries(), synced.Entries()) {
+		t.Fatalf("want both default skills, staged %v, synced %v", installed.Entries(), synced.Entries())
 	}
 }
