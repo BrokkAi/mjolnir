@@ -373,3 +373,21 @@ func TestDoctorReportsSkillNameCollisionWithStagedWinner(t *testing.T) {
 		t.Fatalf("missing shadowed collision warning: %+v", got)
 	}
 }
+
+func TestDoctorReportsAlternateSpellingsOfReservedSkills(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "alternate"))
+	builtin := filepath.Join(root, ".codex", "skills", ".system")
+	variant := filepath.Join(profile.Home, "skills", ".System")
+	for _, path := range []string{builtin, variant} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := profileSkillChecks("work", profile)
+	if len(got) != 1 || !strings.Contains(got[0].Detail, variant) || strings.Contains(got[0].Detail, builtin) {
+		t.Fatalf("expected only a reserved name warning for %s: %+v", variant, got)
+	}
+}

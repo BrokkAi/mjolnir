@@ -2489,6 +2489,7 @@
     "Mjolnir pins the Copilot CLI version it runs": "O Mjolnir fixa a versão do Copilot CLI que executa",
     "Mjolnir requires [subagents.straightforward] or --subagent-straightforward <MODEL>": "O Mjolnir exige [subagents.straightforward] ou --subagent-straightforward <MODEL>",
     "Mjolnir session %s": "sessão do Mjolnir %s",
+    "Mjolnir skips %s because its skill name is reserved regardless of case.": "O Mjolnir ignora %s porque o nome da skill é reservado independentemente de maiúsculas e minúsculas.",
     "Mjolnir skips the unusable skill link %s.": "O Mjolnir ignora o link de skill inutilizável %s.",
     "Mjolnir upgrade is waiting for ongoing work; existing sessions remain available.": "O upgrade do Mjolnir está aguardando o trabalho em andamento; as sessões existentes continuam disponíveis.",
     "Mjolnir upgrade is waiting for: %s; existing sessions remain available.": "O upgrade do Mjolnir está aguardando: %s; as sessões existentes continuam disponíveis.",

@@ -10858,6 +10858,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Mjolnir skips %s because its skill name is reserved regardless of case.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Mjolnir skips the unusable skill link %s.": {
       "in": [
         "internal/setup/doctor_harness.go"

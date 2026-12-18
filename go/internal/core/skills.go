@@ -489,7 +489,35 @@ const (
 //
 // The tree is collected for the compressed format a current worker reads.
 func CollectSkills(kind HarnessKind, home string) (SkillsArchive, error) {
-	return collect(kind, home, linksSkip, SkillsArchiveFormatGzip)
+	// Compare what is installed, without applying profile precedence or
+	// folding names. Only omit the actual paths InstallSkills preserves.
+	var archive SkillsArchive
+	for _, dir := range kind.SyncedSkillDirs() {
+		root := filepath.Join(home, dir)
+		info, err := os.Lstat(root)
+		if errors.Is(err, fs.ErrNotExist) || (err == nil && !info.IsDir()) {
+			continue
+		}
+		if err != nil {
+			return SkillsArchive{}, err
+		}
+		w := walk{links: linksSkip, format: SkillsArchiveFormatGzip}
+		for _, path := range kind.HarnessOwnedSkillPaths() {
+			owned, err := os.Lstat(filepath.Join(home, filepath.FromSlash(path)))
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return SkillsArchive{}, err
+			}
+			w.owned = append(w.owned, owned)
+		}
+		if err := collectTree(root, dir, &archive.entries, w, nil, nil); err != nil {
+			return SkillsArchive{}, fmt.Errorf("collect skills from %s: %w", root, err)
+		}
+	}
+	sortSkillsEntries(archive.entries)
+	return archive.checked(home)
 }
 
 // CollectProfileSkills snapshots a profile home's synced skills trees the way
@@ -498,21 +526,18 @@ func CollectSkills(kind HarnessKind, home string) (SkillsArchive, error) {
 // whose home was staged from this profile then fingerprints the same as this
 // archive.
 func CollectProfileSkills(kind HarnessKind, home string) (SkillsArchive, error) {
-	return collect(kind, home, linksFollow, SkillsArchiveFormatGzip)
-}
-
-func collect(kind HarnessKind, home string, links links, format SkillsArchiveFormat) (SkillsArchive, error) {
-	archive, err := collectFilesFromSources(kind, SkillSourcesForHome(home), links, format)
+	archive, err := collectFilesFromSources(kind, SkillSourcesForHome(home), SkillsArchiveFormatGzip)
 	if err != nil {
 		return SkillsArchive{}, err
 	}
-	if len(archive.entries) > MaxSkillsFiles {
-		return SkillsArchive{}, fmt.Errorf("skills tree has more than %d files", MaxSkillsFiles)
-	}
-	if err := archive.ensureFits(format, "skills tree under "+home); err != nil {
+	return archive.checked(home)
+}
+
+func (a SkillsArchive) checked(home string) (SkillsArchive, error) {
+	if err := a.ensureFits(SkillsArchiveFormatGzip, "skills tree under "+home); err != nil {
 		return SkillsArchive{}, err
 	}
-	return archive, nil
+	return a, nil
 }
 
 // skillKey compares the top-level skill name across filesystems. Keep the
@@ -532,6 +557,7 @@ type SkillLayer struct {
 	Entries     []os.DirEntry
 	Conflicts   []SkillNameConflict
 	BrokenLinks []string
+	Reserved    []string
 }
 
 // SkillNameConflict is a same-directory ambiguity, not a profile override.
@@ -543,10 +569,6 @@ type SkillNameConflict struct {
 // Layers chooses whole skills before staging or sync descends into them.
 // Only entries the copy and archive walks can visit claim a name.
 func (s SkillSources) Layers(kind HarnessKind, dir string) ([]SkillLayer, error) {
-	return s.layers(kind, dir, linksFollow)
-}
-
-func (s SkillSources) layers(kind HarnessKind, dir string, links links) ([]SkillLayer, error) {
 	var roots []string
 	if s.profileHome != "" {
 		roots = append(roots, filepath.Join(s.profileHome, dir))
@@ -579,20 +601,15 @@ func (s SkillSources) layers(kind HarnessKind, dir string, links links) ([]Skill
 		local := map[string]string{}
 		for _, child := range children {
 			name := child.Name()
-			key := skillKey(dir + "/" + name)
-			if slices.Contains(owned, key) {
-				continue
-			}
-			// Fingerprint installed files exactly, including the managed
-			// skill and stale spellings that need reconciliation.
-			if links == linksSkip {
-				layer.Entries = append(layer.Entries, child)
-				continue
-			}
-			if key == managed {
-				continue
-			}
 			path := filepath.Join(root, name)
+			relative := dir + "/" + name
+			key := skillKey(relative)
+			if key == managed || slices.Contains(owned, key) {
+				if relative != key {
+					layer.Reserved = append(layer.Reserved, path)
+				}
+				continue
+			}
 			if ModeIsLink(child.Type()) {
 				entry, err := os.Stat(path)
 				if err != nil || os.SameFile(info, entry) {
@@ -618,21 +635,21 @@ func (s SkillSources) layers(kind HarnessKind, dir string, links links) ([]Skill
 			seen[key] = true
 			layer.Entries = append(layer.Entries, child)
 		}
-		if len(layer.Entries) > 0 || len(layer.BrokenLinks) > 0 || len(layer.Conflicts) > 0 {
+		if len(layer.Entries) > 0 || len(layer.BrokenLinks) > 0 || len(layer.Conflicts) > 0 || len(layer.Reserved) > 0 {
 			layers = append(layers, layer)
 		}
 	}
 	return layers, nil
 }
 
-func collectFilesFromSources(kind HarnessKind, sources SkillSources, links links, format SkillsArchiveFormat) (SkillsArchive, error) {
+func collectFilesFromSources(kind HarnessKind, sources SkillSources, format SkillsArchiveFormat) (SkillsArchive, error) {
 	var entries []SkillsEntry
 	for _, dir := range kind.SyncedSkillDirs() {
-		layers, err := sources.layers(kind, dir, links)
+		layers, err := sources.Layers(kind, dir)
 		if err != nil {
 			return SkillsArchive{}, err
 		}
-		walk := walk{links: links, format: format}
+		walk := walk{links: linksFollow, format: format}
 		for _, layer := range layers {
 			if len(layer.Entries) == 0 {
 				continue
@@ -648,7 +665,7 @@ func collectFilesFromSources(kind HarnessKind, sources SkillSources, links links
 
 // SessionSkillsFromSources is SessionSkills over explicit sources.
 func SessionSkillsFromSources(kind HarnessKind, sources SkillSources, format SkillsArchiveFormat, scope SkillsScope) (SkillsArchive, error) {
-	collected, err := collectFilesFromSources(kind, sources, linksFollow, format)
+	collected, err := collectFilesFromSources(kind, sources, format)
 	if err != nil {
 		return SkillsArchive{}, err
 	}
@@ -671,6 +688,7 @@ func SessionSkills(kind HarnessKind, home string, format SkillsArchiveFormat, sc
 
 // walk is how one collection walks a skills tree.
 type walk struct {
+	owned []os.FileInfo // Harness directories at the root of an installed tree.
 	links links
 	// format is the format the tree is collected for, which decides the
 	// per-file limit.
@@ -700,6 +718,8 @@ func collectTree(root string, prefix string, entries *[]SkillsEntry, walk walk, 
 			return err
 		}
 	}
+	owned := walk.owned
+	walk.owned = nil
 	for _, child := range children {
 		name := child.Name()
 		path := filepath.Join(root, name)
@@ -711,6 +731,9 @@ func collectTree(root string, prefix string, entries *[]SkillsEntry, walk walk, 
 		metadata, err := os.Lstat(path)
 		if err != nil {
 			return err
+		}
+		if slices.ContainsFunc(owned, func(info os.FileInfo) bool { return os.SameFile(info, metadata) }) {
+			continue
 		}
 		if ModeIsLink(metadata.Mode()) {
 			if links == linksSkip {

@@ -1342,7 +1342,8 @@ Removing a profile override restores the next available copy on the next sync.
 Claude Code and Codex also keep skills of their own under `skills/`. Claude
 Code provisions `skills/synced/` from your claude.ai account and moves skills it
 removes into `skills/.trash/`. Codex writes its built-in skills into
-`skills/.system/`. These names are reserved regardless of case. The harness writes them
+`skills/.system/`. These names are reserved regardless of case. `mj doctor`
+reports alternate spellings such as `.System` that Mjolnir skips. The harness writes them
 in whatever home it runs from, including a session's home. Mjolnir does not
 stage, compare, or push them, and it never replaces or removes them in a
 session.
