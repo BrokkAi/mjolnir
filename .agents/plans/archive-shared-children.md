@@ -19,10 +19,12 @@ MJ can keep thousands of closed subagent sessions and their mailbox rows indefin
 - [x] (2026-12-18 17:01Z) User approved the revised plan.
 - [x] (2026-12-18 17:03Z) Reproduce blocked archival and deletion after a child became resumable during the wait.
 - [x] (2026-12-18 17:05Z) Verify repository-free mirrors and share eligibility between preview and execution.
-- [ ] Test deletion, races, retention and repeated passes. Record validation and review results.
+- [x] (2026-12-18 17:10Z) Test deletion, races, retention and repeated passes. Resolve the independent review finding and pass re-review and validation.
 - [x] (2026-12-18 17:05Z) Copy all 300 archives and verify both checksums and contents independently.
-- [ ] Rehearse the one-time cleanup on isolated data, retire matching children and record the expiration date.
-- [ ] After 30 days, expire the verified backup of successfully retired children and report exceptions.
+- [x] (2026-12-18 17:11Z) User authorized a graceful production restart for exclusive access.
+- [x] (2026-12-18 17:13Z) Rehearse teardown and expiry on isolated data and verify the backups with the installed revision.
+- [x] (2026-12-18 17:16Z) Retire all 300 matching children, restart production on the same build and verify the remaining records and backup contents.
+- [x] (2026-12-18 17:16Z) Schedule the one-time 30-day backup expiry for January 17, 2027 at 17:17 UTC. The timer is active and enabled.
 
 
 ## Surprises & Discoveries
@@ -59,7 +61,7 @@ Keep every borrower ZIP out of automatic archival, even with a published parent 
 ## Outcomes & Retrospective
 
 
-The isolated daemon regression initially archived zero children. After the fix one closed child is removed, leaving the running owner and suspended sibling intact. A borrower marked resumable during the sync wait and its parent survive. The backup passed all 300 checks with MJ’s streaming verifier. A recovery sample yielded a 4,150-byte patch and 46 Git bundle references. No expiration is scheduled until cleanup succeeds.
+The isolated daemon regression initially archived zero children. After the fix one closed child is removed, leaving the running owner and suspended sibling intact. A borrower marked resumable during the sync wait and its parent survive. The backup passed all 300 checks with MJ’s streaming verifier. A recovery sample yielded a 4,150-byte patch and 46 Git bundle references. The one-time operation used exclusive controller ownership and the installed revision's stopped-session teardown. It retired 300 children with 3,947 targeted outbox rows. Post-restart verification found zero remaining child records, relationships, checkpoints or targeted rows for that cohort. All 74 owners remained present. The one-time timer will skip modified or held files. The recurring archive change is pushed and awaits deployment.
 
 
 ## Context and Orientation
@@ -163,7 +165,11 @@ Use temporary databases and local repositories for development and rehearsal. No
 ## Artifacts and Notes
 
 
-The counts above are from a read-only database and manifest inspection. Record the failing regression, final test results and any review-driven changes here during implementation.
+The initial counts are from read-only database and manifest inspection. The managed workspace regression reported zero children archived where one was expected. Review identified a stale owner recovery refusal that made preview predict zero despite one child being archived. The regression reproduced this, then passed with the owner-only filter. The old missing-repository test now verifies that a child ZIP stays protected even after restoring the owner's branch.
+
+The focused core, store, history, controller and daemon suites passed, including two daemon passes. The native package vet checks, macOS and Windows module vet checks, docs build and link check passed. Lint on the working tree found one formatting issue in an unrelated untracked local test. Lint on an export of the committed Go tree reported zero issues. Independent re-review cleared the change. The reviewed implementation reached master in ca9d745774.
+
+The rehearsal used an isolated database with two eligible children, one altered archive, and an unrelated sibling. A corrupt backup stopped cleanup. Successful teardown then removed exactly two children and their targeted outbox rows while preserving the parent and both protected children. A second pass removed zero. A simulated 30-day expiry skipped changed, held and unlisted files.
 
 
 ## Interfaces and Dependencies
@@ -171,4 +177,8 @@ The counts above are from a read-only database and manifest inspection. Record t
 
 Use a shared state predicate for permanent borrower closure in `go/internal/core`, a single durable borrower check shared through history selection and daemon teardown, and the existing controller teardown for the one-time operation. Reuse the stored relationship flags and recovery identity. No new persistent MJ state, public API or external dependency is needed.
 
+December 18 implementation revision records the preview correction, re-review, and isolated rehearsal.
+
 December 18 revision removes the proposed borrower publication checker extension. The current worker skips borrowed Git capture, and the user chose a verified 30-day backup for the historical cohort.
+
+December 18 maintenance revision records the verified cohort totals and scheduled expiry. No legacy cleanup utility ships with MJ.
