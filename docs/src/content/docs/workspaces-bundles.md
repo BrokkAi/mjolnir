@@ -19,8 +19,11 @@ Persistent project memory follows the project identity, not the workspace name.
 
 Run `mj` to open a workspace. If none exists, Mjolnir creates one using the
 current directory name, then leaves the dashboard ready for an explicit new
-session. Otherwise it opens the requested workspace or the most recently
-opened workspace. Use either of these forms when you want to choose explicitly:
+session. Otherwise it opens the requested workspace or the last saved
+workspace. The terminal dashboard saves the active workspace when you quit.
+Until then, another terminal or the web viewer may still open the previous
+workspace by default. Creating a workspace makes it the default immediately.
+Use either of these forms when you want to choose explicitly:
 
 ```console
 mj workspaces

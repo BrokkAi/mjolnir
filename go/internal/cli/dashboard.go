@@ -1139,7 +1139,6 @@ type loadedDashboard struct {
 	clientID            string
 	controller          controller.Controller
 	bootstrap           wiretypes.RuntimeReplica
-	workspaces          []core.WorkspaceRecord
 	layouts             map[string]core.PaneSizes
 	conversationLayouts map[string]core.ConversationLayout
 	queuedPrompts       map[string][]core.QueuedPrompt
@@ -1150,7 +1149,7 @@ type loadedDashboard struct {
 
 // loadedDashboardFromDaemon builds the dashboard's starting state from what
 // the daemon read from the store and its atomic runtime publication.
-func loadedDashboardFromDaemon(workspaceID, clientID string, workspaces []core.WorkspaceRecord, startup client.DashboardStartup) loadedDashboard {
+func loadedDashboardFromDaemon(workspaceID, clientID string, startup client.DashboardStartup) loadedDashboard {
 	bootstrap := startup.Runtime.IntoReplica()
 	metadata := &bootstrap.Projection.Metadata
 	config := metadata.InstalledConfig()
@@ -1172,7 +1171,6 @@ func loadedDashboardFromDaemon(workspaceID, clientID string, workspaces []core.W
 		clientID:            clientID,
 		controller:          controller.Controller{Config: config, State: state},
 		bootstrap:           bootstrap,
-		workspaces:          workspaces,
 		layouts:             startup.PaneSizes,
 		conversationLayouts: startup.ConversationLayouts,
 		queuedPrompts:       startup.QueuedPrompts,

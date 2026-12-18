@@ -18128,6 +18128,7 @@
     },
     "The workspace no longer exists.": {
       "in": [
+        "internal/cli/dashboard_run.go",
         "internal/tui/workspaces.go"
       ]
     },

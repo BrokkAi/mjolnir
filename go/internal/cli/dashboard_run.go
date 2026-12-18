@@ -1135,12 +1135,11 @@ func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget, clo
 // openDashboardContext takes the terminal and starts every background feed
 // over the state loaded before it (DashboardContext::open).
 func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, events terminalEvents, daemonPresence *async.WatchCell[DaemonPresence], daemonBuild *async.WatchCell[string], hooks DaemonHooks) (*dashboardContext, error) {
-	workspaceNames := make(map[string]string, len(loaded.workspaces))
-	for _, workspace := range loaded.workspaces {
-		workspaceNames[workspace.ID] = workspace.Name
-	}
 	bootstrapMetadata := loaded.bootstrap.Projection.Metadata
 	knownWorkspaces := workspaceExistence(bootstrapMetadata.WorkspaceNames, bootstrapMetadata.DefaultWorkspaceExists)
+	if _, exists := knownWorkspaces[loaded.workspaceID]; !exists {
+		return nil, l10n.Errorf("The workspace no longer exists.")
+	}
 	ctrl := loaded.controller
 	for _, session := range ctrl.State.Sessions.All() {
 		knownWorkspaces[session.WorkspaceID] = struct{}{}
@@ -1148,7 +1147,7 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	bootstrap := loaded.bootstrap
 	dashboard := tui.NewDashboardState(ctrl.Config, ctrl.State, map[string]wiretypes.ProfileQuota{})
 	dashboard.BeginPriorityPublication()
-	dashboard.SetWorkspaceNames(workspaceNames)
+	dashboard.SetWorkspaceNames(bootstrapMetadata.WorkspaceNames)
 	dashboard.SetLaunchRecency(loaded.launchRecency)
 	dashboard.SetSessionAttention(bootstrap.Projection.Metadata.SessionAttention)
 	dashboard.SetActivityFeed(bootstrap.Projection.ActivityFeed)
