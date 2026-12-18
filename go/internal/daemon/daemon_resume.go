@@ -117,7 +117,8 @@ func runtimeStateArchiveSelection(controllerArg *controller.Controller, now time
 		return history.ArchiveSelection{}, err
 	}
 	selection.Ready = slices.DeleteFunc(selection.Ready, func(id string) bool {
-		return controllerArg.DeferredCleanupFailureUnchanged(id)
+		owns, _ := controllerArg.State.OwnsEnvironment(id)
+		return owns && controllerArg.DeferredCleanupFailureUnchanged(id)
 	})
 	return selection, nil
 }

@@ -1181,6 +1181,9 @@ func TestArchiveClosedBorrowerOfRunningWorkspace(t *testing.T) {
 		child.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), childID)}
 	}
 	child.State = core.SessionStateStopped
+	// Older versions checked the owner's worktree when archiving a borrower.
+	oldRefusal := "Archive kept this session and its recovery data because its managed worktree is unavailable"
+	child.LastError = &oldRefusal
 	resumeMust(t, store.SaveLifecycleSessionWithCloseKind(&child, core.CloseKindClose))
 	sibling.State = core.SessionStateStopped
 	resumeMust(t, store.SaveLifecycleSessionWithCloseKind(&sibling, core.CloseKindSuspend))

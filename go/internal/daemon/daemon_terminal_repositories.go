@@ -150,7 +150,10 @@ func (r *RuntimeState) ArchiveSpacePreview(ctx context.Context, request client.A
 			}
 			ready := []string{}
 			for _, id := range selection.Ready {
-				if lastError := held.State.Sessions.Index(id).LastError; lastError != nil && controller.IsArchiveRecoveryRefusal(*lastError) {
+				// Previous versions also recorded the owner's recovery refusal
+				// on borrowers. Only owners still run that checkout check.
+				owns, _ := state.OwnsEnvironment(id)
+				if lastError := state.Sessions.GetShared(id).LastError; owns && lastError != nil && controller.IsArchiveRecoveryRefusal(*lastError) {
 					continue
 				}
 				ready = append(ready, id)
