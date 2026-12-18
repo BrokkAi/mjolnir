@@ -20,8 +20,9 @@ import (
 // which adds the questions itself, and the same questions for a provider
 // called directly.
 type verdictRoute struct {
-	path      string
-	questions func() (json.RawMessage, error)
+	turnReplyCount int
+	path           string
+	questions      func() (json.RawMessage, error)
 	// answer names the one question whose distribution is the route's whole
 	// answer, `{"probabilities": …}`; empty for `{"answers": …}`.
 	answer string
@@ -38,8 +39,9 @@ var (
 
 func turnVerdictRoute(count int) verdictRoute {
 	return verdictRoute{
-		path:      "/v1/glide-turn-verdict",
-		questions: func() (json.RawMessage, error) { return core.TurnQuestions(count) },
+		path:           "/v1/glide-turn-verdict",
+		turnReplyCount: count,
+		questions:      func() (json.RawMessage, error) { return core.TurnQuestions(count) },
 	}
 }
 

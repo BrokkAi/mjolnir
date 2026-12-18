@@ -2006,3 +2006,46 @@ func TestGlideRelevanceSurvivesLocatorAndJournalReplay(t *testing.T) {
 		})
 	}
 }
+
+func TestGlideBackgroundRefreshKeepsDeliveryAndSilence(t *testing.T) {
+	for _, answer := range []bool{false, true} {
+		temp := t.TempDir()
+		relay := verdictOpen(t, temp, "wait-delivery")
+		relay.setAcpReady(true)
+		setVerdictHarness(t, relay, core.HarnessKindClaude)
+		submitRelay(relay, "user-turn", prompt("How many jobs remain?"))
+		journalTestClaim(t, relay)
+		verdictTerminal(t, relay, core.ActiveAgentTerminal{TerminalID: "checks", Command: "checks", StartedAtMs: 100})
+		settledReplyWithID(t, relay, settledID("first"), "One job remains.")
+		settledReplyWithID(t, relay, settledID("second"), "I will wait for the checks.")
+		finishPrompt(relay, "user-turn")
+		verdictPrepare(t, relay)
+		rate := func(action string, isAnswer bool) core.Probabilities {
+			g := verdictParse(t, verdictSample(t, action))
+			g.Answer = &core.Distribution[core.AnswerScores]{Probabilities: core.AnswerScores{No: 1}}
+			g.Importance = &core.Distribution[core.ImportanceScores]{Probabilities: core.ImportanceScores{One: 1}}
+			if isAnswer {
+				g.Answer.Probabilities = core.AnswerScores{Yes: 1}
+				g.Importance.Probabilities = core.ImportanceScores{Three: 1}
+			}
+			return g
+		}
+		initial := rate("wait", answer)
+		initial.Delivery = &core.Distribution[map[string]float64]{Probabilities: map[string]float64{"r0": 1, "r1": 0}}
+		verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, initial)
+		before := relay.snapshot.NotificationStack
+		if (len(before.Entries) == 1) != answer {
+			t.Fatalf("initial stack %+v", before)
+		}
+		if err := relay.AgentTerminalClosed("checks"); err != nil {
+			t.Fatal(err)
+		}
+		verdictPrepare(t, relay)
+		verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, rate("finished", !answer))
+		a := relay.snapshot.Assessment
+		if a.Action == nil || *a.Action != core.AssessmentActionFinished || !reflect.DeepEqual(a.Relevance, initial.Relevance()) || a.DeliveryMessage == nil || *a.DeliveryMessage != "agent:first" || !reflect.DeepEqual(before, relay.snapshot.NotificationStack) {
+			t.Fatalf("background change altered the delivered reply or failed to finish: %+v, %+v", a, relay.snapshot.NotificationStack)
+		}
+		relay.Shutdown()
+	}
+}

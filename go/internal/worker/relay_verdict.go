@@ -280,7 +280,7 @@ func (r *DurableRelay) preparePendingAssessment() error {
 			if err := r.flushPendingTextChunk(); err != nil {
 				return err
 			}
-			a.ClassifyAgain(r.snapshot.LatestOrdinal + 1)
+			a.ReassessRuntime(r.snapshot.LatestOrdinal + 1)
 			if err := r.storeAssessment(a); err != nil {
 				return err
 			}
@@ -363,7 +363,7 @@ func (r *DurableRelay) requestBackgroundRefresh(a core.TurnAssessment) error {
 		return err
 	}
 	if a.Action != nil && (*a.Action == core.AssessmentActionWait || *a.Action == core.AssessmentActionUncertain) {
-		a.ClassifyAgain(r.snapshot.LatestOrdinal + 1)
+		a.ReassessRuntime(r.snapshot.LatestOrdinal + 1)
 	} else {
 		a.Revision = r.snapshot.LatestOrdinal + 1
 		a.Status = core.StatusPending
@@ -444,7 +444,7 @@ func (r *DurableRelay) reaskBackgroundAfterRestart() error {
 	}
 	slog.Info("asking Jev again about leftover processes after a worker restart",
 		"target", "mj_jev", "session_id", r.snapshot.SessionID, "revision", a.Revision, "phase", "replied")
-	a.ClassifyAgain(r.snapshot.LatestOrdinal + 1)
+	a.ReassessRuntime(r.snapshot.LatestOrdinal + 1)
 	return r.storeAssessment(a)
 }
 
@@ -618,9 +618,11 @@ func (r *DurableRelay) applyGlideAssessment(ordinal uint64, glide core.Probabili
 	}
 	a.Verdict = nil
 	a.Glide = &glide
-	a.Relevance = glide.Relevance()
-	a.DeliveryMessage = glide.DeliveryTarget(a.Evidence)
-	a.Attention = glideAttention(a.Glide, a.Relevance, action)
+	if a.Relevance == nil {
+		a.Relevance = glide.Relevance()
+		a.DeliveryMessage = glide.DeliveryTarget(a.Evidence)
+		a.Attention = glideAttention(a.Glide, a.Relevance, action)
+	}
 	a.Action = &action
 	a.Status = core.StatusAssessed
 	a.RetryAtMs = nil

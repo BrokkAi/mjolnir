@@ -382,18 +382,24 @@ func TurnAssessmentPending(turnID string, ordinal uint64, at int64, completion C
 	}
 }
 
-// ClassifyAgain classifies this turn again at revision: everything derived
-// from the previous verdict goes, including which reply held its question,
-// so the next verdict and its question locator start from nothing.
+// ClassifyAgain starts over when the underlying conversation changed.
 func (a *TurnAssessment) ClassifyAgain(revision uint64) {
+	a.Relevance = nil
+	a.DeliveryMessage = nil
+	a.ReassessRuntime(revision)
+}
+
+// ReassessRuntime reconsiders control actions after a process or queue
+// change. The reply, including an original decision to stay silent, stands.
+func (a *TurnAssessment) ReassessRuntime(revision uint64) {
 	a.Revision = revision
 	a.Status = StatusPending
 	a.Evidence = nil
 	a.Verdict = nil
 	a.Glide = nil
-	a.Attention = nil
-	a.Relevance = nil
-	a.DeliveryMessage = nil
+	if a.Relevance == nil {
+		a.Attention = nil
+	}
 	a.Action = nil
 	a.QuestionMessage = nil
 }

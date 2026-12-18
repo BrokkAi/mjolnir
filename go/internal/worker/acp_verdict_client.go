@@ -394,6 +394,9 @@ func (c VerdictClient) post(ctx context.Context, route verdictRoute, timeout tim
 		request.Header[name] = values
 	}
 	request.Header.Set("Content-Type", "application/json")
+	if c.provider == nil && route.turnReplyCount > 1 {
+		request.Header.Set("X-MJ-Turn-Reply-Count", strconv.Itoa(route.turnReplyCount))
+	}
 	response, err := c.client.Do(request)
 	if err != nil {
 		cancel()
@@ -981,12 +984,18 @@ func (c VerdictClient) askGlideTurn(
 	facts *core.ActivityFacts,
 	nativeAgentCount int,
 ) (core.Probabilities, error) {
+	// Older proxies reject extra JSON fields and ignore new headers. Direct
+	// providers receive the count in the same state as the upgraded proxy sends.
+	state := *evidence
+	if c.provider == nil {
+		state.TurnReplyCount = 0
+	}
 	// Fastino: "set your client read timeout above 170 seconds"
 	// https://docs.fastino.ai/troubleshooting/retries (supersedes older 300s
 	// notes).
 	response, err := c.postGlide(ctx, turnVerdictRoute(evidence.TurnReplyCount), authorization, false, 180*time.Second,
 		func(history *core.ContextHistory) (any, error) {
-			return project(evidence, *history, facts, nativeAgentCount)
+			return project(&state, *history, facts, nativeAgentCount)
 		})
 	if err != nil {
 		return core.Probabilities{}, err

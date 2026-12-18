@@ -138,7 +138,7 @@ func (v *Attention) UnmarshalJSON(data []byte) error {
 // omits its answer. That question then has no effect, instead of every
 // verdict failing. An answer that is present must still be complete and
 // valid.
-var optionalAxes = []string{"attention", "answer", "importance"}
+var optionalAxes = []string{"attention", "answer", "importance", "delivery"}
 
 // ProbabilitiesParse validates a GLiDE response's answers against the
 // bundled questions and decodes them.

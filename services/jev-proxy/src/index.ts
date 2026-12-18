@@ -421,15 +421,12 @@ async function afkQuestionGlideVerdict(state: unknown, classifyGlide: GlideReque
 }
 
 // Evidence projection adds only worker-observed facts and recent message text.
-function eotEvidence(value: unknown): boolean {
+function eotEvidence(value: unknown): value is { current_assistant_replies: string[] } {
   if (!object(value)) return false;
-  const { latest_user_message, current_assistant_replies, runtime_observations, turn_reply_count, ...base } = value;
+  const { latest_user_message, current_assistant_replies, runtime_observations, ...base } = value;
   return glideEvidence(base) && base.phase === "replied"
     && typeof latest_user_message === "string"
     && Array.isArray(current_assistant_replies) && current_assistant_replies.every(v => typeof v === "string")
-    // Each candidate must be one of the authorization messages (at most 256).
-    && (turn_reply_count === undefined || (count(turn_reply_count) && turn_reply_count >= 2
-      && turn_reply_count <= current_assistant_replies.length && turn_reply_count <= 256))
     && Array.isArray(runtime_observations) && runtime_observations.every(v => typeof v === "string");
 }
 
@@ -445,9 +442,16 @@ function turnQuestions(n: number) {
   };
 }
 
-async function eotVerdict(state: unknown, classifyGlide: GlideRequest): Promise<Response> {
-  const questions = turnQuestions((state as { turn_reply_count?: number }).turn_reply_count ?? 0);
-  const response = await classifyGlide(state, questions);
+async function eotVerdict(state: unknown, replyCount: string | null, classifyGlide: GlideRequest): Promise<Response> {
+  if (!eotEvidence(state)) return error("invalid_evidence", 400);
+  // Older proxies require the original body. Only the new proxy consumes
+  // the optional header. Authorization holds at most 256 messages.
+  const n = Number(replyCount);
+  if (replyCount !== null && (!count(n) || n < 2 || n > state.current_assistant_replies.length || n > 256)) {
+    return error("invalid_evidence", 400);
+  }
+  const questions = turnQuestions(n);
+  const response = await classifyGlide(n ? { ...state, turn_reply_count: n } : state, questions);
   if (!response.ok) return response;
   try {
     const value = await readBounded(response);
@@ -525,7 +529,7 @@ export default {
     } catch (cause) {
       return cause instanceof BodyTooLarge ? error("body_too_large", 413) : error("invalid_json", 400);
     }
-    if (eot) return eotEvidence(state) ? eotVerdict(state, classifyGlide) : error("invalid_evidence", 400);
+    if (eot) return eotVerdict(state, request.headers.get("X-MJ-Turn-Reply-Count"), classifyGlide);
     if (handback) return glideEvidence(state) ? handbackVerdict(state, classifyGlide) : error("invalid_evidence", 400);
     if (questionLocatorGlide) return questionLocatorRequest(state) ? questionLocatorGlideVerdict(state, classifyGlide) : error("invalid_evidence", 400);
     if (afkQuestionGlide) return afkQuestionRequest(state) ? afkQuestionGlideVerdict(state, classifyGlide) : error("invalid_evidence", 400);

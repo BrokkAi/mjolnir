@@ -625,3 +625,41 @@ func TestOwnProviderShrinksAfterAContextRefusalAndKeepsItsKeyOutOfTheError(t *te
 		t.Fatalf("retry of %d bytes after %d", len(second.body), len(first.body))
 	}
 }
+
+func TestHostedTurnKeepsLegacyBodyAndAcceptsEarlierProxyVerdict(t *testing.T) {
+	sample := testSamples().([]any)[0]
+	body, err := jsonvalue.Marshal(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, served := verdictHostedServer(t, string(body))
+	evidence := verdictEvidence()
+	evidence.Phase = core.TurnPhaseReplied
+	evidence.TurnReplyCount = 2
+	history := verdictHistory(
+		core.EvidenceMessage{ID: "user:task", Role: "user", Text: "What changed?"},
+		core.EvidenceMessage{ID: "agent:one", Role: "assistant", Text: "The queue drained."},
+		core.EvidenceMessage{ID: "agent:two", Role: "assistant", Text: "Do you want the timings?"},
+	)
+	facts := core.DefaultActivityFacts()
+	got, err := client.askGlideTurn(t.Context(), &evidence, *history, &facts, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := core.ProbabilitiesParse(sample)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("legacy verdict = %+v, want %+v, %v", got, want, err)
+	}
+	request := <-served
+	if !strings.Contains(strings.ToLower(request.headers), "\r\nx-mj-turn-reply-count: 2\r\n") {
+		t.Fatalf("missing reply count in headers: %s", request.headers)
+	}
+	evidence.TurnReplyCount = 0
+	legacy, err := project(&evidence, *history, &facts, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !acpFeaturesJSONEqual(acpFeaturesJSON(t, string(request.body)), legacy) {
+		t.Fatalf("changed hosted body: %s", request.body)
+	}
+}
