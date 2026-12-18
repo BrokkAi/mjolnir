@@ -771,6 +771,16 @@ func TestStagingInheritsMissingInstructionsOnly(t *testing.T) {
 			if fixtureExists(own) || readFixture(t, filepath.Join(defaultHome, name)) != "host guidance" {
 				t.Fatal("staging changed a source home")
 			}
+			if kind == core.HarnessKindCodex {
+				writeFixture(t, filepath.Join(defaultHome, "AGENTS.override.md"), []byte("host override"))
+				stage("host override\n\nsession note")
+				override := filepath.Join(profile.Home, "AGENTS.override.md")
+				writeFixture(t, override, []byte("profile override"))
+				stage("profile override\n\nsession note")
+				writeFixture(t, own, []byte("profile guidance"))
+				stage("profile override\n\nsession note")
+				writeFixture(t, override, []byte(" \n"))
+			}
 			writeFixture(t, own, []byte("profile guidance"))
 			stage("profile guidance\n\nsession note")
 			writeFixture(t, own, nil)

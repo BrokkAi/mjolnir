@@ -1123,6 +1123,9 @@ For personal instructions, Mjolnir first looks in the selected profile home.
 If the file is missing, it copies the file from the harness's default home on
 the controller. For example, a Codex profile at `~/.codex5` inherits
 `~/.codex/AGENTS.md`. To opt out, create an empty `~/.codex5/AGENTS.md`.
+Within each Codex home, a nonblank `AGENTS.override.md` takes precedence over
+`AGENTS.md`. Mjolnir stages the winning file as `AGENTS.md`.
+
 The filename is `CLAUDE.md` for Claude Code, `copilot-instructions.md` for
 Copilot CLI, and `AGENTS.md` for other harnesses. Mjolnir adds session notes
 only to the staged copy. Credentials, settings and permissions stay specific
