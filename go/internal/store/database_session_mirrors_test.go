@@ -184,6 +184,17 @@ func TestPublicationFollowsCurrentRecoveryCopies(t *testing.T) {
 	defer writer.Shutdown()
 	record := session("mirror", "project")
 	id := record.ID
+	source := core.LocalPathFixture("/srv/project")
+	record.Target = nil
+	record.ManagedWorktree = &core.ManagedWorktree{
+		Kind:                   core.ManagedCheckoutKindClone,
+		SourceProjectDirectory: source,
+		SourceRepository:       source,
+		WorktreeRoot:           core.Join(source, ".mj/clones/"+id),
+		Branch:                 "main",
+		Target:                 core.ManagedWorktreeTargetLocal{},
+		BaseCommit:             dtPtr(strings.Repeat("1", 40)),
+	}
 	dtOK(t, SaveSession(&record))
 	load := func() *core.SessionRecord {
 		t.Helper()
@@ -211,6 +222,20 @@ func TestPublicationFollowsCurrentRecoveryCopies(t *testing.T) {
 		return err
 	}))
 	dtEqual(t, load().RecoveryPublicationState(), core.PublicationStatePublished)
+	conditional := core.PublicationAssessment{
+		RecoverySHA256: record.Checkpoint.Sha256,
+		State:          core.PublicationStateUnknown,
+		SourceTags: &core.SourceTagEvidence{
+			Repository: source,
+			Origin:     "https://github.com/acme/app.git",
+			Tags:       map[string]string{"refs/tags/local": strings.Repeat("2", 40)},
+		},
+	}
+	apply(conditional, true)
+	restored := load()
+	dtEqual(t, restored.CurrentPublication().SourceTags, conditional.SourceTags)
+	dtEqual(t, restored.RecoveryPublicationState(), core.PublicationStateUnknown)
+	dtTrue(t, restored.CanArchivePublishedWork())
 	apply(legacy, true)
 	dtMust(PublishGeneration(id, 1, 6, "first", "{}", true))
 	if load().CurrentPublication() != nil {
@@ -267,4 +292,38 @@ func TestPublicationFollowsCurrentRecoveryCopies(t *testing.T) {
 	resumed.State = core.SessionStateRunning
 	dtOK(t, SaveLifecycleSession(resumed))
 	apply(onlyMirror, false)
+}
+
+func TestWorkspacePublicationRejectedAfterSourceRepair(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_PUBLICATION_SOURCE", "publication-source", t.Name()) {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	record := session("workspace", "project")
+	project := projectsTestSnapshot("app")
+	project.NetworkSources["app"] = core.NetworkGitSource{FetchURL: "https://github.com/acme/app.git"}
+	record.Project = &project
+	dtOK(t, SaveSession(&record))
+	evidence := core.PublicationAssessment{RecoverySHA256: record.PublicationSHA256(), State: core.PublicationStatePublished}
+	dtTrue(t, dtMust(SetPublicationAssessmentIfCurrent(record.ID, &evidence)))
+	current := dtMust(LoadSessionRecord(record.ID))
+	dtTrue(t, current.CanArchivePublishedWork())
+
+	// A source repair leaves the checkpoint intact. An old worker finishing
+	// against the original remote must not overwrite the new verdict.
+	repaired := projectsTestClone(t, *current.Project)
+	repaired.NetworkSources["app"] = core.NetworkGitSource{FetchURL: "https://github.com/acme/moved.git"}
+	current.Project = &repaired
+	dtOK(t, SaveSession(current))
+	current = dtMust(LoadSessionRecord(record.ID))
+	dtEqual(t, current.RecoverySHA256(), record.RecoverySHA256())
+	if current.CurrentPublication() != nil {
+		t.Fatal("a repaired source inherited the old publication verdict")
+	}
+	fresh := core.PublicationAssessment{RecoverySHA256: current.PublicationSHA256(), State: core.PublicationStateUnknown}
+	dtTrue(t, dtMust(SetPublicationAssessmentIfCurrent(record.ID, &fresh)))
+	dtEqual(t, dtMust(SetPublicationAssessmentIfCurrent(record.ID, &evidence)), false)
+	durable := dtMust(ReadDurableSessionRecord(record.ID))
+	dtEqual(t, durable.CurrentPublication(), &fresh)
 }

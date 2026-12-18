@@ -43,8 +43,17 @@ func forgetVerifiedSchema(path string) {
 	delete(verifiedSchemas.paths, schemaCacheKey(path))
 }
 
+func dropToolDetailTracking(t testing.TB, connection *Connection) {
+	t.Helper()
+	schemaTestExec(t, connection, `DROP TRIGGER IF EXISTS tool_detail_insert;
+ DROP TRIGGER IF EXISTS tool_detail_update;
+ DROP TABLE IF EXISTS tool_detail_pending;
+ DROP TABLE IF EXISTS tool_detail_backfill;`)
+}
+
 func restorePre153TranscriptLayout(t testing.TB, connection *Connection) {
 	t.Helper()
+	dropToolDetailTracking(t, connection)
 	schemaTestExecWhenColumn(t, connection, "materialized_transcript_items", "detail_offset", `DROP INDEX materialized_transcript_update_ordinal;
          DROP INDEX materialized_transcript_unsettled;
          ALTER TABLE materialized_transcript_items DROP COLUMN detail_offset;
@@ -2835,6 +2844,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < toolDetailPendingRevision {
+		dropToolDetailTracking(t, connection)
+	}
 	if version < harnessScopedChoicesRevision {
 		schemaTestExecWhenColumn(t, connection, "session_turn_selections", "model_identity", "ALTER TABLE session_turn_selections DROP COLUMN model_identity;")
 		schemaTestExecWhenColumn(t, connection, "session_turn_selections", "harness_kind", "ALTER TABLE session_turn_selections DROP COLUMN harness_kind;")
@@ -5792,4 +5804,69 @@ func TestDecisionQuestionsForwardMigration(t *testing.T) {
 	if ok, err := tableHasColumn(conn, "decision_card_appends", "user_question"); err != nil || !ok {
 		t.Fatalf("question column: %v", err)
 	}
+}
+
+func TestToolDetailMigrationTracksOlderWritersAndResumesWithoutRewritingBodies(t *testing.T) {
+	path := dtDatabase(t, "mj.sqlite3")
+	const id = "history"
+	record := TestSession(id, "project")
+	dtOK(t, SaveSessionTo(path, &record))
+	m := core.MaterializedSessionEmpty(id)
+	m.AppliedEventOrdinal = 100
+	m.AppliedEventDigest = EventDigest(100)
+	dtOK(t, SaveMaterializedSessionTo(path, &m))
+	stampSchemaVersion(t, path, toolDetailPendingRevision-1)
+	c := schemaTestOpen(t, path)
+	defer c.Close()
+	// The first page has two matches and the first key on the next page
+	// must also be visited. The text fits in 4096 characters but not bytes.
+	body := string(dtMust(databaseMarshalJSON(core.TranscriptBodyTerminalOutputOf(core.TerminalOutputRecord{
+		TerminalID: "x", Output: core.NewPackedText(strings.Repeat("界", 2000)),
+	}))))
+	dtExec(t, c, `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<?1)
+ INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json,item_kind,settled,update_ordinal)
+ SELECT 'history',printf('%03d',n),n,n,n,CASE WHEN n IN (1,2,3) THEN ?2 ELSE '{}' END,'terminal_output',1,n FROM seq`, retentionBatchItems+1, body)
+	dtExec(t, c, `CREATE TRIGGER stop_index BEFORE INSERT ON schema_migrations BEGIN SELECT RAISE(ABORT,'interrupted'); END`)
+	schemaTestMustFail(t, migrateSchema(c, nil), "interrupted tool detail migration")
+	dtEqual(t, schemaTestState(t, c).revision, toolDetailPendingRevision-1)
+	dtEqual(t, dtQuery[int](t, c, "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'tool_detail_%'"), 0)
+	dtExec(t, c, "DROP TRIGGER stop_index")
+	dtOK(t, migrateSchema(c, nil))
+	dtOK(t, schemaTestState(t, c).ensureSupportedBy(minimumCompatibleVersion))
+	pending := func() int { return dtQuery[int](t, c, "SELECT count(*) FROM tool_detail_pending") }
+	dtEqual(t, pending(), 0)
+	keys, next, err := readToolDetailPage(c, nil)
+	dtOK(t, err)
+	dtEqual(t, len(keys), 2)
+	dtEqual(t, next.stableID, "001")
+	// A live update and a deletion between read and commit take precedence.
+	dtExec(t, c, "UPDATE materialized_transcript_items SET body_json=?1 WHERE stable_id='003'", body)
+	serial := dtQuery[int](t, c, "SELECT pending_id FROM tool_detail_pending")
+	dtExec(t, c, "DELETE FROM materialized_transcript_items WHERE stable_id='002'")
+	dtExec(t, c, `INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,body_json,item_kind,settled,update_ordinal)
+ VALUES('history','002',2,2,2,'{}','terminal_output',1,2)`)
+	dtExec(t, c, `CREATE TRIGGER fail_progress BEFORE UPDATE ON tool_detail_backfill BEGIN SELECT RAISE(ABORT,'stop'); END`)
+	dtTrue(t, indexToolDetailKeys(c, keys, next) != nil)
+	dtExec(t, c, "DROP TRIGGER fail_progress")
+	replayed, again, err := readToolDetailPage(c, nil)
+	dtOK(t, err)
+	dtEqual(t, len(replayed), 1)
+	dtOK(t, indexToolDetailKeys(c, replayed, again))
+	dtEqual(t, pending(), 1)
+	dtEqual(t, dtQuery[int](t, c, "SELECT pending_id FROM tool_detail_pending"), serial)
+	dtExec(t, c, "UPDATE materialized_transcript_items SET detail_offset=0,detail_len=10 WHERE stable_id='003'")
+	dtEqual(t, pending(), 0)
+	keys, next, err = readToolDetailPage(c, nil)
+	dtOK(t, err)
+	dtTrue(t, next == nil)
+	dtOK(t, indexToolDetailKeys(c, keys, next))
+	dtEqual(t, pending(), 1)
+	dtEqual(t, dtQuery[string](t, c, "SELECT stable_id FROM tool_detail_pending"), "001")
+	dtEqual(t, dtQuery[int](t, c, "SELECT count(*) FROM tool_detail_backfill"), 0)
+	dtExec(t, c, "UPDATE materialized_transcript_items SET settled=0 WHERE stable_id='001'")
+	dtEqual(t, pending(), 0)
+	dtExec(t, c, "UPDATE materialized_transcript_items SET settled=1 WHERE stable_id='001'")
+	dtEqual(t, pending(), 1)
+	dtExec(t, c, "DELETE FROM materialized_sessions WHERE session_id='history'")
+	dtEqual(t, pending(), 0)
 }

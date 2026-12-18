@@ -174,17 +174,8 @@ func DefaultBranch(source *NetworkGitSource, executor CommandExecutor) (string, 
 		return "", fmt.Errorf("%w while resolving the remote default branch", ErrOperationCancelled)
 	}
 
-	// Keep the source as an argument, including any configured credentials.
-	// DisplayURL is used only for diagnostics; stripping credentials here
-	// would change how Git authenticates.
-	command := NewCommandSpec("git", []string{"ls-remote", "--symref", "--", source.FetchURL, "HEAD"}).
+	command := UnattendedRemoteGit(source.FetchURL, []string{"ls-remote", "--symref", "--", source.FetchURL, "HEAD"}).
 		WithPurpose("resolve remote default branch")
-	// Git does not read GH_TOKEN itself. Scope the normal GitHub token/CLI
-	// credential flow to this command, without changing the host Git config.
-	if parsed, ok := parseRustURL(source.FetchURL); ok && parsed.scheme == "https" && parsed.hasHost && parsed.host == "github.com" {
-		command.Args = append([]string{"-c", githubCredentialHelper}, command.Args...)
-	}
-	UnattendedGitEnvironment(&command)
 
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -206,6 +197,17 @@ func DefaultBranch(source *NetworkGitSource, executor CommandExecutor) (string, 
 		return "", fmt.Errorf("parse default branch advertised by %s: %w", DisplayURL(source.FetchURL), err)
 	}
 	return branch, nil
+}
+
+// UnattendedRemoteGit scopes GitHub token/CLI authentication to one
+// command. Pass the actual URL to Git and use DisplayURL for diagnostics.
+func UnattendedRemoteGit(url string, args []string) CommandSpec {
+	command := NewCommandSpec("git", args)
+	if parsed, ok := parseRustURL(url); ok && parsed.scheme == "https" && parsed.hasHost && parsed.host == "github.com" {
+		command.Args = append([]string{"-c", githubCredentialHelper}, command.Args...)
+	}
+	UnattendedGitEnvironment(&command)
+	return command
 }
 
 // ValidateNetworkURL validates that a Git endpoint uses a network transport.

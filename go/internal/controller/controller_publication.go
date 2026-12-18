@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -35,29 +37,33 @@ func rustLines(text string) []string {
 	return lines
 }
 
-// CloneNeedsPublicationCheck selects work from the in-memory snapshot.
-// All verification and Git access happen after the batch has been chosen.
-func CloneNeedsPublicationCheck(session *core.SessionRecord, checkout core.Checkout) (*core.ManagedWorktree, bool) {
-	managed, ok := checkout.(core.CheckoutManagedWorktree)
-	if !ok || managed.Worktree == nil || managed.Worktree.Kind != core.ManagedCheckoutKindClone ||
-		session.State != core.SessionStateStopped || !session.HasRecoveryCopy() || session.RecoverySHA256() == "" {
-		return nil, false
+// NeedsPublicationCheck uses only the loaded snapshot. A pass may also run
+// on daemon startup, so space retries by the persisted check time.
+func NeedsPublicationCheck(session *core.SessionRecord, checkout core.Checkout, now time.Time) bool {
+	if session.State != core.SessionStateStopped || !core.RequiresPublication(checkout) ||
+		!session.HasRecoveryCopy() || session.RecoverySHA256() == "" {
+		return false
 	}
-	if p := session.CurrentPublication(); p != nil && (p.State == core.PublicationStatePublished || p.Dirty || p.Stashed) {
-		return nil, false
+	p := session.CurrentPublication()
+	if p == nil {
+		return true
 	}
-	return managed.Worktree, true
+	if p.State == core.PublicationStatePublished || p.Dirty || p.Stashed {
+		return false
+	}
+	last, ok := core.ParseChronoRFC3339(p.CheckedAt)
+	return !ok || last.After(now) || now.Sub(last) >= 24*time.Hour
 }
 
-// AssessClonePublication records inconclusive checks too, so a broken
-// recovery copy cannot monopolize the oldest-first retry queue.
-func AssessClonePublication(session *core.SessionRecord, checkout *core.ManagedWorktree, config *core.Config) (core.PublicationAssessment, error) {
+// AssessPublication dates inconclusive checks too. Only failures reading
+// the store itself should interrupt the archive pass.
+func AssessPublication(session *core.SessionRecord, checkout core.Checkout, config *core.Config) (core.PublicationAssessment, error) {
 	mirror, err := store.LoadPublishedGeneration(session.ID)
 	if err != nil {
 		return core.PublicationAssessment{}, err
 	}
 	result := core.PublicationAssessment{
-		RecoverySHA256: session.RecoverySHA256(),
+		RecoverySHA256: session.PublicationSHA256(),
 		CheckedAt:      core.FormatChronoRFC3339(time.Now()),
 		State:          core.PublicationStateUnknown,
 		SavedCommits:   []string{},
@@ -65,7 +71,7 @@ func AssessClonePublication(session *core.SessionRecord, checkout *core.ManagedW
 	}
 	var reason string
 	switch {
-	case result.RecoverySHA256 == "" || mirror.RecoverySHA256(session.Checkpoint) != result.RecoverySHA256:
+	case !core.RequiresPublication(checkout) || result.RecoverySHA256 == "" || mirror.RecoverySHA256(session.Checkpoint) != session.RecoverySHA256():
 		reason = "recovery copies changed before publication check"
 	case mirror != nil && !mirror.IsSealed:
 		reason = "live mirror was not sealed at suspension"
@@ -77,11 +83,13 @@ func AssessClonePublication(session *core.SessionRecord, checkout *core.ManagedW
 		case len(copies) == 0:
 			reason = "no verified recovery copy"
 		default:
-			if err := checkClonePublication(session.ID, checkout, copies, &result); err != nil {
+			if err := checkPublicationCopies(session, checkout, copies, &result); err != nil {
 				reason = err.Error()
 			} else if result.Dirty || result.Stashed {
 				result.State = core.PublicationStateUnpublished
 				reason = "checkpoint contains uncommitted files or a stash"
+			} else if result.SourceTags != nil {
+				reason = "unconfirmed tags are preserved in the independent source repository"
 			} else {
 				result.State = core.PublicationStatePublished
 				reason = "all saved Git work is published"
@@ -102,55 +110,112 @@ type publicationEvidence struct {
 	dirty, stashed bool
 }
 
-func cloneEvidence(id string, copy restoreCandidate) (publicationEvidence, error) {
-	if len(copy.missing) != 0 {
-		return publicationEvidence{}, errors.New("recovery copy is missing repositories")
+func archiveEvidence(manifest *core.ArchiveManifest, repo *core.RepositoryManifest) (publicationEvidence, error) {
+	meta := &repo.Metadata
+	if meta.PlainDirectory || meta.ReviewRefsMetadataOnly {
+		return publicationEvidence{}, errors.New("checkpoint did not capture the repository")
 	}
+	if meta.OriginDelta != nil {
+		e, err := snapshotEvidence(meta.OriginDelta)
+		e.pushURLs = meta.PushURLs
+		return e, err
+	}
+	if repo.CommittedBundlePath == "" {
+		return publicationEvidence{}, errors.New("checkpoint lacks committed history")
+	}
+	e := publicationEvidence{
+		origin: meta.Origin, pushURLs: meta.PushURLs,
+		heads: []string{meta.HeadCommit}, refs: meta.WorkRefs(),
+		dirty: checkpointHasFileChanges(manifest, repo), stashed: len(meta.StashStack) != 0,
+	}
+	for _, tree := range repo.LinkedWorktrees {
+		e.heads = append(e.heads, tree.Metadata.HeadCommit)
+	}
+	return e, nil
+}
+
+// One independent clone may use different synthetic IDs in the two
+// formats. A workspace needs an exact ID match in every copy.
+func recoveryEvidence(id string, bundle *core.ProjectBundle, copy restoreCandidate) (map[string]publicationEvidence, error) {
+	if len(copy.missing) != 0 {
+		return nil, errors.New("recovery copy is missing repositories")
+	}
+	entries := make(map[string]publicationEvidence)
+	var primary string
 	if copy.archive != nil {
 		manifest := &copy.archive.Manifest
-		if len(manifest.Repositories) != 1 {
-			return publicationEvidence{}, errors.New("clone checkpoint does not contain exactly one repository")
+		primary = manifest.Bundle.PrimaryRepository
+		for i := range manifest.Repositories {
+			repo := &manifest.Repositories[i]
+			if _, exists := entries[repo.Metadata.ID]; exists {
+				return nil, errors.New("duplicate repository in checkpoint")
+			}
+			e, err := archiveEvidence(manifest, repo)
+			if err != nil {
+				return nil, err
+			}
+			entries[repo.Metadata.ID] = e
 		}
-		repo := &manifest.Repositories[0]
-		meta := &repo.Metadata
-		if meta.PlainDirectory || meta.ReviewRefsMetadataOnly {
-			return publicationEvidence{}, errors.New("checkpoint did not capture the clone")
+	} else {
+		manifest := copy.mirror.Manifest()
+		_, captured := manifest.Git.(core.GitCaptureCaptured)
+		if !captured || manifest.HistoryOnly || len(manifest.RetainedCheckouts) != 0 {
+			return nil, errors.New("mirror lacks a complete Git capture")
 		}
-		if meta.OriginDelta != nil {
-			return snapshotEvidence(meta.OriginDelta)
+		primary = HostCheckoutRepository
+		if manifest.PrimaryRepository != nil {
+			primary = *manifest.PrimaryRepository
+		} else if bundle != nil {
+			primary = bundle.PrimaryRepo
 		}
-		e := publicationEvidence{
-			origin: meta.Origin, pushURLs: meta.PushURLs,
-			heads: []string{meta.HeadCommit}, refs: meta.WorkRefs(),
-			dirty: checkpointHasFileChanges(manifest, repo), stashed: len(meta.StashStack) != 0,
+		parts, err := mirrorGitParts(manifest, primary)
+		if err != nil {
+			return nil, err
 		}
-		for _, tree := range repo.LinkedWorktrees {
-			e.heads = append(e.heads, tree.Metadata.HeadCommit)
+		for _, name := range manifest.RepositoriesCovered {
+			if parts[name] == nil {
+				return nil, errors.New("missing repository in mirror")
+			}
 		}
-		return e, nil
+		for name, part := range parts {
+			if part.metadata == nil || part.checkout == nil {
+				return nil, errors.New("incomplete Git metadata in mirror")
+			}
+			metadata, err := readMirrorGitMetadata(core.CurrentDataLayout().SessionMirrorBuildDir(id, ""), part.metadata)
+			if err != nil {
+				return nil, err
+			}
+			e, err := snapshotEvidence(metadata)
+			if err != nil {
+				return nil, err
+			}
+			entries[name] = e
+		}
 	}
-	manifest := copy.mirror.Manifest()
-	_, captured := manifest.Git.(core.GitCaptureCaptured)
-	if !captured || manifest.HistoryOnly || len(manifest.RetainedCheckouts) != 0 {
-		return publicationEvidence{}, errors.New("mirror lacks a complete Git capture")
+	main, ok := entries[primary]
+	if !ok {
+		return nil, errors.New("recovery copy lacks the primary repository")
 	}
-	primary := HostCheckoutRepository
-	if manifest.PrimaryRepository != nil {
-		primary = *manifest.PrimaryRepository
+	if bundle == nil {
+		if len(entries) != 1 {
+			return nil, errors.New("expected a single clone in recovery copy")
+		}
+		return map[string]publicationEvidence{HostCheckoutRepository: main}, nil
 	}
-	parts, err := mirrorGitParts(manifest, primary)
-	if err != nil {
-		return publicationEvidence{}, err
+	if primary != bundle.PrimaryRepo || len(entries) != len(bundle.Repositories) {
+		return nil, errors.New("workspace repositories changed")
 	}
-	part := parts[primary]
-	if len(parts) != 1 || part == nil || part.metadata == nil || part.checkout == nil {
-		return publicationEvidence{}, errors.New("mirror does not contain exactly one complete clone")
+	seen := make(map[string]bool)
+	for _, repo := range bundle.Repositories {
+		if seen[repo.ID] {
+			return nil, errors.New("duplicate repository in accepted workspace")
+		}
+		seen[repo.ID] = true
+		if _, ok := entries[repo.ID]; !ok {
+			return nil, errors.New("missing workspace repository")
+		}
 	}
-	metadata, err := readMirrorGitMetadata(core.CurrentDataLayout().SessionMirrorBuildDir(id, ""), part.metadata)
-	if err != nil {
-		return publicationEvidence{}, err
-	}
-	return snapshotEvidence(metadata)
+	return entries, nil
 }
 
 func snapshotEvidence(m *core.WorkspaceSnapshotMetadata) (publicationEvidence, error) {
@@ -186,31 +251,45 @@ func snapshotEvidence(m *core.WorkspaceSnapshotMetadata) (publicationEvidence, e
 	return e, nil
 }
 
-func checkClonePublication(id string, checkout *core.ManagedWorktree, copies []restoreCandidate, result *core.PublicationAssessment) error {
-	var evidence []publicationEvidence
+func checkPublicationCopies(session *core.SessionRecord, checkout core.Checkout, copies []restoreCandidate, result *core.PublicationAssessment) error {
+	clone := checkout.ManagedWorktree()
+	var bundle *core.ProjectBundle
+	if clone == nil {
+		if session.Project == nil || len(session.Project.PlainDirectories) != 0 {
+			return errors.New("workspace lacks a complete accepted Git project")
+		}
+		bundle = &session.Project.Bundle
+	}
+	groups := make(map[string][]publicationEvidence)
 	commits := map[string]struct{}{}
 	destinations := map[string]struct{}{}
 	for _, candidate := range copies {
-		e, err := cloneEvidence(id, candidate)
+		entries, err := recoveryEvidence(session.ID, bundle, candidate)
 		if err != nil {
 			return err
 		}
-		evidence = append(evidence, e)
-		result.Dirty = result.Dirty || e.dirty
-		result.Stashed = result.Stashed || e.stashed
-		for _, head := range e.heads {
-			commits[head] = struct{}{}
-		}
-		for name, oid := range e.refs {
-			if !strings.HasPrefix(name, core.MjolnirRefNamespace) {
-				commits[oid] = struct{}{}
+		for id, e := range entries {
+			groups[id] = append(groups[id], e)
+			result.Dirty = result.Dirty || e.dirty
+			result.Stashed = result.Stashed || e.stashed
+			for _, head := range e.heads {
+				commits[head] = struct{}{}
 			}
-		}
-		for _, url := range e.pushURLs {
-			destinations[url] = struct{}{}
-		}
-		if len(e.pushURLs) == 0 && e.origin != "" {
-			destinations[e.origin] = struct{}{}
+			for name, oid := range e.refs {
+				if !strings.HasPrefix(name, core.MjolnirRefNamespace) {
+					commits[oid] = struct{}{}
+				}
+			}
+			urls := e.pushURLs
+			if len(urls) == 0 && e.origin != "" {
+				urls = []string{e.origin}
+			}
+			for _, url := range urls {
+				if checkpoint.OriginContainsCredentials(url) {
+					return errors.New("checkpoint contains credentials")
+				}
+				destinations[url] = struct{}{}
+			}
 		}
 	}
 	result.SavedCommits = slices.Sorted(maps.Keys(commits))
@@ -218,23 +297,123 @@ func checkClonePublication(id string, checkout *core.ManagedWorktree, copies []r
 	if result.Dirty || result.Stashed {
 		return nil
 	}
-	// A managed clone has one configured origin. All copies must agree
-	// with it before one advertisement can prove their combined contents.
-	origin := evidence[0].origin
-	if origin == "" || len(destinations) != 1 || result.Destinations[0] != origin ||
-		slices.ContainsFunc(evidence, func(e publicationEvidence) bool { return e.origin != origin }) {
-		return errors.New("push destination cannot be verified from the source remote")
-	}
 	for _, oid := range result.SavedCommits {
 		if !core.IsObjectID(oid) {
 			return errors.New("invalid Git object ID in recovery copy")
 		}
 	}
 	executor := core.CancellableProcessExecutorWithTimeout(15 * time.Second)
-	refs, err := advertisedPublicationRefs(executor, checkout, origin)
+	if clone != nil {
+		return checkClonePublication(executor, clone, groups[HostCheckoutRepository], result)
+	}
+	return checkWorkspacePublication(executor, session.Project, groups)
+}
+
+func checkClonePublication(executor core.CommandExecutor, clone *core.ManagedWorktree, evidence []publicationEvidence, result *core.PublicationAssessment) error {
+	origin, err := publicationOrigin(executor, clone)
 	if err != nil {
 		return err
 	}
+	if err := checkDestinations(evidence, origin, false); err != nil {
+		return err
+	}
+	cmd := managedNetworkGitCommand(core.SshTrafficClassControl, clone.Target, clone.SourceRepository,
+		publicationRefArgs("origin"), "refresh published Git refs")
+	refs, err := advertisedPublicationRefs(executor, cmd)
+	if err != nil {
+		return err
+	}
+	tags, err := verifyPublishedRefs(executor, evidence, refs, clone.Target, clone.SourceRepository)
+	if err != nil || len(tags) == 0 {
+		return err
+	}
+	proof := &core.SourceTagEvidence{Repository: clone.SourceRepository, Origin: origin, Tags: tags}
+	if err := verifySourceTags(executor, clone, proof); err != nil {
+		return err
+	}
+	result.SourceTags = proof
+	return nil
+}
+
+func checkWorkspacePublication(executor core.CommandExecutor, project *core.ProjectBundleSnapshot, groups map[string][]publicationEvidence) error {
+	// Repositories sharing an endpoint share its advertisement. Each
+	// still has to prove its own refs and commits against that endpoint.
+	advertisements := make(map[string]map[string]string)
+	for _, repo := range project.Bundle.Repositories {
+		accepted := project.NetworkSources[repo.ID]
+		evidence := groups[repo.ID]
+		url := accepted.FetchURL
+		if core.ValidateNetworkURL(url) != nil || checkpoint.OriginContainsCredentials(url) {
+			return errors.New("workspace lacks an accepted network origin")
+		}
+		for _, push := range accepted.PushURLs {
+			if !sameWorkspaceURL(push, url) {
+				return errors.New("workspace push destination differs from fetch origin")
+			}
+		}
+		if err := checkDestinations(evidence, url, true); err != nil {
+			return err
+		}
+		refs, ok := advertisements[url]
+		if !ok {
+			var err error
+			refs, err = workspacePublicationRefs(executor, url)
+			if err != nil {
+				return err
+			}
+			advertisements[url] = refs
+		}
+		var path string
+		if repo.Local != nil {
+			path = *repo.Local
+		}
+		if _, err := os.Stat(path); err != nil {
+			if home, ok := core.UserHome(); ok {
+				path = filepath.Join(home, filepath.FromSlash(buildcache.MirrorRepoRelativePath(url)))
+			}
+		}
+		tags, err := verifyPublishedRefs(executor, evidence, refs, core.ManagedWorktreeTargetLocal{}, path)
+		if err != nil {
+			return err
+		}
+		if len(tags) != 0 {
+			return errors.New("workspace tags do not match the remote")
+		}
+	}
+	return nil
+}
+
+func sameWorkspaceURL(a, b string) bool {
+	if a == b {
+		return true
+	}
+	left := core.ParseGithubRemote(a, core.ShorthandRejected)
+	right := core.ParseGithubRemote(b, core.ShorthandRejected)
+	return left != nil && right != nil && left.IsDefaultEndpoint() && right.IsDefaultEndpoint() &&
+		left.Spelling != core.GithubSpellingHTTP && right.Spelling != core.GithubSpellingHTTP &&
+		strings.EqualFold(left.Owner, right.Owner) && strings.EqualFold(left.Repository, right.Repository)
+}
+
+func checkDestinations(evidence []publicationEvidence, origin string, workspace bool) error {
+	matches := func(url string) bool {
+		return origin != "" && (url == origin || workspace && sameWorkspaceURL(url, origin))
+	}
+	for _, e := range evidence {
+		if !matches(e.origin) {
+			return errors.New("source origin changed since checkpoint")
+		}
+		for _, url := range e.pushURLs {
+			if !matches(url) {
+				return errors.New("push destination cannot be verified from the source remote")
+			}
+		}
+	}
+	return nil
+}
+
+// verifyPublishedRefs returns only the tags that need an independent
+// source copy. Never offer that exception until all commits are proven.
+func verifyPublishedRefs(executor core.CommandExecutor, evidence []publicationEvidence, refs map[string]string, target core.ManagedWorktreeTarget, directory string) (map[string]string, error) {
 	heads := map[string]struct{}{}
 	for name, oid := range refs {
 		if strings.HasPrefix(name, "refs/heads/") {
@@ -242,48 +421,77 @@ func checkClonePublication(id string, checkout *core.ManagedWorktree, copies []r
 		}
 	}
 	wanted := map[string]struct{}{}
+	tags := map[string]string{}
 	for _, e := range evidence {
 		for _, oid := range e.heads {
 			wanted[oid] = struct{}{}
 		}
-		for _, name := range slices.Sorted(maps.Keys(e.refs)) {
-			oid := e.refs[name]
+		for name, oid := range e.refs {
 			switch {
 			case strings.HasPrefix(name, core.MjolnirRefNamespace):
 			case strings.HasPrefix(name, "refs/heads/"):
 				wanted[oid] = struct{}{}
-			case refs[name] != oid:
-				return fmt.Errorf("saved ref %s does not match the remote", name)
+			case refs[name] == oid:
+			case strings.HasPrefix(name, "refs/tags/"):
+				if previous, ok := tags[name]; ok && previous != oid {
+					return nil, errors.New("recovery copies disagree on a local tag")
+				}
+				tags[name] = oid
+			default:
+				return nil, fmt.Errorf("saved ref %s does not match the remote", name)
 			}
 		}
 	}
 	for tip := range heads {
 		delete(wanted, tip)
 	}
-	if len(wanted) == 0 {
-		return nil
+	if len(wanted) != 0 {
+		if err := verifyPublishedCommits(executor, target, directory, wanted, heads); err != nil {
+			return nil, err
+		}
 	}
-	if len(heads) == 0 {
-		return errors.New("source advertises no branch tips")
-	}
-	return verifyPublishedCommits(executor, checkout, wanted, heads)
+	return tags, nil
 }
 
-func verifyPublishedCommits(executor core.CommandExecutor, checkout *core.ManagedWorktree, wanted, heads map[string]struct{}) error {
-	// One walk asks if any saved history lies outside the union of the
-	// advertised heads. Missing objects leave the proof inconclusive.
-	args := []string{"-C", checkout.SourceRepository, "--no-lazy-fetch", "--no-replace-objects", "rev-list", "--max-count=1"}
+func verifyPublishedCommits(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string, wanted, heads map[string]struct{}) error {
+	if directory == "" || len(heads) == 0 {
+		return errors.New("no branch history available for publication check")
+	}
+	// A remote may advertise unrelated branches we never fetched. Use
+	// only tips available here. Never filter the saved side of the walk.
+	query := managedGitCommand(core.SshTrafficClassControl, target, directory,
+		[]string{"--no-lazy-fetch", "--no-replace-objects", "cat-file", "--batch-check=%(objectname) %(objecttype)"}, "find available remote tips")
+	input := strings.Join(slices.Sorted(maps.Keys(heads)), "\n") + "\n"
+	objects, err := executor.ExecuteWithStdin(&query, strings.NewReader(input))
+	if err != nil {
+		return err
+	}
+	lines, err := commandStdout(objects, query.Purpose)
+	if err != nil {
+		return err
+	}
+	var tips []string
+	for _, line := range rustLines(lines) {
+		oid, kind, _ := strings.Cut(line, " ")
+		if _, advertised := heads[oid]; advertised && kind == "commit" {
+			tips = append(tips, oid)
+		}
+	}
+	if len(tips) == 0 {
+		return errors.New("no advertised branch tip available locally")
+	}
+	args := []string{"-C", directory, "--no-lazy-fetch", "--no-replace-objects", "rev-list", "--max-count=1"}
 	for _, oid := range slices.Sorted(maps.Keys(wanted)) {
 		args = append(args, oid+"^{commit}")
 	}
 	args = append(args, "--not")
-	args = append(args, slices.Sorted(maps.Keys(heads))...)
+	args = append(args, tips...)
 	args = append(args, "--")
 	// --no-replace-objects doesn't turn off .git/info/grafts. Disable
 	// grafts on the machine doing the walk so only real parents count.
 	cmd := core.NewCommandSpec("git", args).WithPurpose("verify saved commits against remote branch tips")
 	cmd.Env["GIT_GRAFT_FILE"] = os.DevNull
-	if ssh := targets.ManagedTargetSSH(checkout.Target); ssh != nil {
+	if ssh := targets.ManagedTargetSSH(target); ssh != nil {
 		executor = workerstaging.ProjectGitExecutor(executor, ssh)
 		cmd.Env["GIT_GRAFT_FILE"] = "/dev/null"
 		if ssh.Os == core.SshHostOsWindows {
@@ -304,24 +512,33 @@ func verifyPublishedCommits(executor core.CommandExecutor, checkout *core.Manage
 	return nil
 }
 
-func advertisedPublicationRefs(executor core.CommandExecutor, checkout *core.ManagedWorktree, origin string) (map[string]string, error) {
-	source := checkout.SourceRepository
-	url, err := managedGitStdout(executor, checkout.Target, source, []string{"remote", "get-url", "--all", "origin"}, "verify source remote identity")
+func publicationOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree) (string, error) {
+	url, err := managedGitStdout(executor, checkout.Target, checkout.SourceRepository, []string{"remote", "get-url", "--all", "origin"}, "verify source remote identity")
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if strings.ContainsAny(url, "\r\n") {
-		return nil, errors.New("source origin has multiple URLs")
+		return "", errors.New("source origin has multiple URLs")
 	}
-	currentURL, err := checkpoint.RedactOriginCredentials(url)
-	if err != nil {
-		return nil, err
+	return checkpoint.RedactOriginCredentials(url)
+}
+
+func publicationRefArgs(url string) []string {
+	return []string{"ls-remote", "--refs", "--", url, "refs/heads/*", "refs/tags/*", "refs/notes/*"}
+}
+
+func workspacePublicationRefs(executor core.CommandExecutor, url string) (map[string]string, error) {
+	// Ask Git how it will expand insteadOf before making network contact.
+	probe := core.NewCommandSpec("git", []string{"ls-remote", "--get-url", "--", url}).WithPurpose("verify workspace remote identity")
+	output, err := executor.Execute(&probe)
+	if err != nil || output.Status != 0 || !sameWorkspaceURL(strings.TrimRight(string(output.Stdout), "\r\n"), url) {
+		return nil, errors.New("workspace remote identity could not be verified")
 	}
-	if currentURL != origin {
-		return nil, errors.New("source origin changed since checkpoint")
-	}
-	cmd := managedNetworkGitCommand(core.SshTrafficClassControl, checkout.Target, source,
-		[]string{"ls-remote", "--refs", "origin", "refs/heads/*", "refs/tags/*", "refs/notes/*"}, "refresh published Git refs")
+	cmd := core.UnattendedRemoteGit(url, publicationRefArgs(url)).WithPurpose("refresh workspace Git refs")
+	return advertisedPublicationRefs(executor, cmd)
+}
+
+func advertisedPublicationRefs(executor core.CommandExecutor, cmd core.CommandSpec) (map[string]string, error) {
 	remote, err := executor.Execute(&cmd)
 	if err != nil {
 		return nil, err
