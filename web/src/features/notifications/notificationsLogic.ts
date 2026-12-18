@@ -13,7 +13,7 @@ import type {
   ViewerLaunchFailure,
 } from '../../api/types';
 import { activeLocale, t, tc, tn } from '../../l10n';
-import { countsDecisionCard, visibleWorkComplete } from '../../stores/selectors';
+import { countsDecisionCard, visibleFollowUps, visibleWorkComplete } from '../../stores/selectors';
 
 export type InboxBadge = 'needs_input' | 'important' | 'failed' | 'unreachable' | 'attention';
 
@@ -424,7 +424,7 @@ export function decisionSessionGroups(
   }
   for (const { session_id, completion, created_at_ms } of answers) {
     const row = rowById.get(session_id);
-    if (!row || notificationsIgnored(row) || !completion) continue;
+    if (!row || !visibleFollowUps(row, 'decisions') || !completion) continue;
     const key = `completion:${row.id}:${completion.completed_ordinal}`;
     groupFor(row.id, row).entries.push({ kind: 'answer', id: key, key, row, timestampMs: created_at_ms, completion });
   }

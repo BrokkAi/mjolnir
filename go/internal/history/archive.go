@@ -232,12 +232,7 @@ func SessionsReadyToArchiveFromState(state *core.StateState, now time.Time, olde
 		if isLegacyManagedWorktree || hasRawPath {
 			return true
 		}
-		publication := record.Publication
-		return record.Checkpoint != nil && publication != nil &&
-			publication.CheckpointSha256 == record.Checkpoint.Sha256 &&
-			publication.State == core.PublicationStatePublished &&
-			!publication.Dirty &&
-			!publication.Stashed
+		return record.RecoveryPublicationState() == core.PublicationStatePublished
 	}
 	selected := []string{}
 	for sessionID := range sessions.Keys() {
