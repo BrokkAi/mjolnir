@@ -1515,3 +1515,21 @@ func (o *MoveOperation) HoldsSourceEnvironment() bool {
 func (o *MoveOperation) IsActive() bool {
 	return o.Phase.IsActive()
 }
+
+// RetainsStoppedSession reports whether a legacy Move still owns retry state.
+func (o *LegacyMoveOperation) RetainsStoppedSession() bool { return !o.IsResolved() }
+
+// CanRetry reports whether the Move retains an actionable retry.
+func (o *MoveOperation) CanRetry(pinned bool) bool {
+	return o.OffersRetry() || (pinned && (o.Phase == MovePhaseFailed || o.Phase == MovePhaseCancelled) && !o.IsResolved())
+}
+
+// RetainsStoppedSession reports whether a stopped session is still owned by a Move.
+func (o *MoveOperation) RetainsStoppedSession(pinned bool) bool {
+	return o.IsActive() || o.QueueAdmissionIncomplete() || o.HoldsSourceEnvironment() || o.AwaitsWorkerReload() || o.CanRetry(pinned)
+}
+
+// AcceptsStoppedDecisionProposal reports whether the Move is executing.
+func (o *MoveOperation) AcceptsStoppedDecisionProposal() bool {
+	return o.IsActive() || o.QueueAdmissionIncomplete()
+}

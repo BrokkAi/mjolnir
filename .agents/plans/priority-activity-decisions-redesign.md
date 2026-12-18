@@ -51,6 +51,10 @@ After this redesign, one pure daemon projection computes **Decisions** and **Act
   Evidence: `desktop/package.json:13`, `desktop/electron/updates.ts:1-109`.
 - Observation: Sending `importance < 3` ratings through the existing `NotificationStack` would leak low-importance items into attention, bell alerts, and Web Push and could wedge `advanceActivity` prefix pruning. Deferring all-score transport to a dedicated future design (tracked in a GitHub issue) keeps this redesign focused and safe.
   Evidence: Oracle 1 §7 and Oracle 2 item 16.
+- Observation: Milestone 1 review rounds 1–3 exposed that every remaining bug lived where background pollers re-derived lifecycle outcomes instead of trusting the settle transaction: (a) Work Complete reconciliation needed a DB-owned `sessions.decisions_epoch` + `(FailureGeneration, DecisionsEpoch, State, Archived)` fence under SQLite's `IMMEDIATE` write lock so pre-suspend busy/idle snapshots cannot reopen work after quick resume or same-state archive/unarchive; (b) temporary Move stops (`SaveTemporaryClose`, `SaveLifecycleSession`, `SaveMoveSourceCut`) and migration 215 must baseline `armed` Work Complete while preserving `open` directly so the tracker stops polling Move JSON; and (c) `hasRecoverableMoveWith` only checked active startup recovery, missing retryable failed/cancelled Moves (`OffersRetry`, `HoldsSourceEnvironment`, `AwaitsWorkerReload`, pinned suspend generation, and legacy `!IsResolved`).
+  Evidence: Milestone 1 review rounds 1–3 and blind oracle check-in (`dec_0c44a90ab07fa358cf2310652c8674ee`).
+- Observation: In Milestone 2, `lastMaterializedAgentItemIn` currently qualifies non-text chunks (`type<>'text'`, e.g., images), `RelaySnapshot` and `Checkpoint` enforce strict JSON decoding + `relayDBParts` registration, and arming Work Complete overwrites `row.ReplyID` — so M2's fallback query must filter `type='text' AND trim(text)<>''` and child-only suppression must preserve/check the prior episode's pinned reply ID across `armed`.
+  Evidence: Read-only M2–M3 recon (`m2-m3-recon.md`).
 
 
 ## Decision Log
@@ -86,6 +90,10 @@ After this redesign, one pure daemon projection computes **Decisions** and **Act
 - Decision: Defer delivering `importance < 3` ratings from the worker to the daemon (for a future 0–5 slider) out of this plan into GitHub issue #2196 (`https://github.com/BrokkAi/mjolnir/issues/2196`).
   Rationale: Both oracles independently confirmed that pushing low-importance ratings into `NotificationStack` leaks into attention/bell/Web Push and risks wedging `advanceActivity` prefix pruning. Deferring keeps this refactor cleanly scoped to removing the Priority spaghetti.
   Date/Author: 2026-12-18 / Orchestrator (per Oracle 1 §7 & Oracle 2 item 16).
+
+- Decision: In Milestone 1 Round-3 check-in (`dec_0c44a90ab07fa358cf2310652c8674ee`), preserve Decisions/Work Complete across all retryable Moves via single-owner core Move predicates while keeping `proposeDecisionWithGate` restricted to actively executing Moves, move temporary-stop Work Complete reset into the temporary-stop transactions + migration (removing Move polling from the Work Complete tracker), keep Resume quiet for late pre-suspend ratings (suppressing brand-new unread Activity rows and `NotificationCard` alerts while preserving already-recorded Activity history), and DRY the shared `runNotificationTracker` loop across Activity, Work Complete, and Alert pollers.
+  Rationale: Explicitly chosen by the user (`1 + DRY the bg pollers in question`), closing both Round-3 findings, the Move-without-tracker-tick armed Work Complete hole, and duplicated background tracker boilerplate in one coherent commit.
+  Date/Author: 2026-12-18 / User + Orchestrator.
 
 
 ## Outcomes & Retrospective

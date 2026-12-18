@@ -141,6 +141,39 @@ func waitForNotificationChange(ctx context.Context, observation notificationObse
 	}
 }
 
+// runNotificationTracker owns the shared retry and revision wait policy.
+func runNotificationTracker(ctx context.Context, state *RuntimeState, cancellation context.Context, step func() (notificationObservation, error)) error {
+	if core.UpgradeWaitForStartupRecovery(cancellation) != nil {
+		return nil
+	}
+	revisions := state.Revisions()
+	defer revisions.Close()
+	backoff := alertRetryFirst
+	for cancellation.Err() == nil {
+		revisions.BorrowAndUpdate()
+		observation, err := step()
+		if cancellation.Err() != nil {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		waitFor := alertRetryFirst
+		switch observation.(type) {
+		case notificationObservationFailed, notificationObservationIncomplete:
+			waitFor = backoff
+			backoff = min(backoff*2, alertRetryLongest)
+		default:
+			backoff = alertRetryFirst
+		}
+		proceed, err := waitForNotificationChange(ctx, observation, revisions, cancellation, waitFor)
+		if err != nil || !proceed {
+			return err
+		}
+	}
+	return nil
+}
+
 // Latency choices for retrying a transient storage failure, not limits: the
 // first retry comes after about a second, doubling to a minute, and a
 // success resets it. A new runtime revision always retries at once.
@@ -150,60 +183,30 @@ const alertRetryLongest time.Duration = 60 * time.Second
 
 // Durable notify decisions belong to the daemon, independently of phone delivery.
 func runAlerts(ctx context.Context, state *RuntimeState, cancellation context.Context) error {
-	if core.UpgradeWaitForStartupRecovery(cancellation) != nil {
-		return nil
-	}
-	revisions := state.Revisions()
-	defer revisions.Close()
 	var observer notificationReconciler
-	backoff := alertRetryFirst
-	for {
-		revisions.BorrowAndUpdate()
+	return runNotificationTracker(ctx, state, cancellation, func() (notificationObservation, error) {
 		runtimeArg, err := state.runtimePublication()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if cancellation.Err() != nil {
-			return nil
+			return notificationObservationUnchanged{}, nil
 		}
-		changed, err := observer.reconcile(cancellation, runtimeArg)
-		if cancellation.Err() != nil {
-			return nil
-		}
+		observation, err := observer.reconcile(cancellation, runtimeArg)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if incomplete, ok := changed.(notificationObservationIncomplete); ok && incomplete.value {
+		if cancellation.Err() != nil {
+			return observation, nil
+		}
+		if incomplete, ok := observation.(notificationObservationIncomplete); ok && incomplete.value {
 			state.publishRevision()
 		}
-		switch changed.(type) {
-		case notificationObservationFailed, notificationObservationIncomplete:
-			waited := backoff
-			backoff = min(backoff*2, alertRetryLongest)
-			proceed, err := waitForNotificationChange(ctx, changed, revisions, cancellation, waited)
-			if err != nil {
-				return err
-			}
-			if !proceed {
-				return nil
-			}
-			continue
-		default:
+		if observed, ok := observation.(notificationObservationObserved); ok && observed.value {
+			state.publishRevision()
 		}
-		backoff = alertRetryFirst
-		if observed, ok := changed.(notificationObservationObserved); ok {
-			if observed.value {
-				state.publishRevision()
-			}
-		}
-		proceed, err := waitForNotificationChange(ctx, changed, revisions, cancellation, alertRetryFirst)
-		if err != nil {
-			return err
-		}
-		if !proceed {
-			return nil
-		}
-	}
+		return observation, nil
+	})
 }
 
 func pushDeliveryRun(ctx context.Context, state *RuntimeState) error {

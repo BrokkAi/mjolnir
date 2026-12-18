@@ -942,7 +942,90 @@ func TestActivityDiscardWatermarkRetiresLateAnswer(t *testing.T) {
 	if len(feed.Answers) != 1 || feed.Answers[0].Completion.CompletedOrdinal != 11 {
 		t.Fatalf("answers: %+v", feed.Answers)
 	}
-	if len(feed.Entries) != 2 {
-		t.Fatalf("lost activity history: %+v", feed.Entries)
+	if len(feed.Entries) != 1 || feed.Entries[0].Completion.CompletedOrdinal != 11 {
+		t.Fatalf("late discarded answer appeared in activity: %+v", feed.Entries)
+	}
+}
+
+func TestActivityLateDiscardKeepsExistingHistoryAndQuietNewEntries(t *testing.T) {
+	p := attnRuntime()
+	p.Records.GetMut("parent").DecisionsDiscardedThroughOrdinal = 10
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	p.Metadata.NotificationCards = &cards
+	answer := func(ord, pub uint64) core.NotificationStackEntry {
+		return core.NotificationStackEntry{CompletedOrdinal: ord, PublishedOrdinal: pub, Kind: core.NotificationKindImportant, Relevance: &core.TurnRelevance{Answer: true}, Message: core.EntryMessageFound{Value: fmt.Sprint(ord)}}
+	}
+	old := answer(10, 20)
+	fresh := answer(11, 21)
+	for _, tc := range []struct {
+		name    string
+		prior   *store.ActivityRow
+		pre     bool
+		blocked bool
+		read    bool
+	}{
+		{name: "late-new"}, {name: "late-retained", prior: &store.ActivityRow{State: store.ActivityRetained}}, {name: "late-retained-read", prior: &store.ActivityRow{State: store.ActivityRetained}, read: true}, {name: "late-evicted", prior: &store.ActivityRow{State: store.ActivityEvicted}}, {name: "old-publication", pre: true}, {name: "blocked-cutoff", blocked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+			entry := old
+			if tc.pre {
+				entry.PublishedOrdinal = 9
+			}
+			if tc.prior != nil {
+				row := *tc.prior
+				row.ActivityFeedEntry = core.ActivityFeedEntry{Kind: core.ActivityCompletion, SessionID: "parent", Seq: 1, Completion: &entry}
+				s.Rows[activityKey(row.ActivityFeedEntry)] = row
+				s.HighWaterSeq = 1
+				if tc.read {
+					s.ReadThroughSeq = 1
+				}
+			}
+			if tc.blocked {
+				earlier := answer(1, 2)
+				row := store.ActivityRow{ActivityFeedEntry: core.ActivityFeedEntry{Kind: core.ActivityCompletion, SessionID: "parent", Seq: 1, Completion: &earlier}, State: store.ActivityRetained}
+				s.Rows[activityKey(row.ActivityFeedEntry)] = row
+				s.HighWaterSeq = 1
+			}
+			cards.Insert("parent", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{entry}})
+			reconcileActivity(&s, &p)
+			advanceActivity(&s, 0)
+			var owner activityOwner
+			owner.publish(&s)
+			feed := owner.current.Load().feed
+			switch tc.name {
+			case "late-new":
+				if len(feed.Entries) != 0 || len(feed.Answers) != 0 || s.Cutoffs["parent"] != 20 || len(s.Rows) != 0 {
+					t.Fatalf("late new: %+v %+v", feed, s)
+				}
+			case "late-retained", "late-retained-read":
+				if len(feed.Entries) != 1 || feed.Entries[0].Seq != 1 || len(feed.Answers) != 0 || !feed.Entries[0].AnswerDismissed || (tc.read && feed.ReadThroughSeq != 1) {
+					t.Fatalf("retained: %+v", feed)
+				}
+			case "late-evicted":
+				if len(feed.Entries) != 0 || len(feed.Answers) != 0 {
+					t.Fatalf("evicted: %+v", feed)
+				}
+			case "old-publication":
+				if len(feed.Entries) != 1 || len(feed.Answers) != 0 || !feed.Entries[0].AnswerDismissed {
+					t.Fatalf("prepublication: %+v", feed)
+				}
+			case "blocked-cutoff":
+				if len(feed.Entries) != 1 || len(feed.Answers) != 0 || s.Cutoffs["parent"] != 0 {
+					t.Fatalf("blocked: %+v %+v", feed, s)
+				}
+			}
+		})
+	}
+	cards.Insert("parent", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{old, fresh}})
+	cards.Insert("child", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{answer(4, 4)}})
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	reconcileActivity(&s, &p)
+	advanceActivity(&s, 0)
+	var owner activityOwner
+	owner.publish(&s)
+	feed := owner.current.Load().feed
+	if len(feed.Entries) != 2 || len(feed.Answers) != 2 || s.Cutoffs["parent"] != 20 {
+		t.Fatalf("mixed: %+v %+v", feed, s)
 	}
 }

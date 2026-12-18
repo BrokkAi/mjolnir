@@ -7550,18 +7550,19 @@ func migratePriorityRedesign(c *Connection) error {
 			}
 		}
 	}
-	rows, err := tx.Query("SELECT session_id,archived FROM sessions WHERE archived=1 OR state='stopped'")
+	rows, err := tx.Query("SELECT s.session_id,s.archived,EXISTS(SELECT 1 FROM session_suspend_generations g WHERE g.session_id=s.session_id AND g.generation>0) FROM sessions s WHERE s.archived=1 OR s.state='stopped'")
 	if err != nil {
 		return err
 	}
 	type candidate struct {
 		id       string
 		archived bool
+		pinned   bool
 	}
 	var candidates []candidate
 	for rows.Next() {
 		var v candidate
-		if err = rows.Scan(&v.id, &v.archived); err != nil {
+		if err = rows.Scan(&v.id, &v.archived, &v.pinned); err != nil {
 			rows.Close()
 			return err
 		}
@@ -7574,11 +7575,14 @@ func migratePriorityRedesign(c *Connection) error {
 	}
 	for _, v := range candidates {
 		if !v.archived {
-			moving, e := hasRecoverableMoveWith(tx, v.id)
+			moving, e := moveRetainsStoppedSessionWith(tx, v.id, v.pinned)
 			if e != nil {
 				return e
 			}
 			if moving {
+				if err := PreserveOpenWorkCompleteOnTemporaryStopInTx(tx, v.id, core.EpochMillis()); err != nil {
+					return err
+				}
 				continue
 			}
 		}

@@ -733,11 +733,11 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	if activity := r.activity.current.Load(); activity != nil {
 		full.ActivityFeed = activity.feed
 		for _, answer := range activity.feed.Answers {
-			if record := full.Records.GetShared(answer.SessionID); record != nil && answer.Completion != nil && answer.Completion.CompletedOrdinal <= record.DecisionsDiscardedThroughOrdinal {
+			if record := full.Records.GetShared(answer.SessionID); record.CompletionDiscarded(answer.Completion) {
 				filtered := *activity.feed
 				filtered.Answers = slices.DeleteFunc(slices.Clone(activity.feed.Answers), func(entry core.ActivityFeedEntry) bool {
 					r := full.Records.GetShared(entry.SessionID)
-					return r != nil && entry.Completion != nil && entry.Completion.CompletedOrdinal <= r.DecisionsDiscardedThroughOrdinal
+					return r.CompletionDiscarded(entry.Completion)
 				})
 				if reflect.DeepEqual(history.full.ActivityFeed, &filtered) {
 					full.ActivityFeed = history.full.ActivityFeed

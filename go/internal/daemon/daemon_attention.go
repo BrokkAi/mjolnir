@@ -726,6 +726,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 		addForm(display, id, source.form)
 	}
 	cards := map[string]wiretypes.NotificationCard{}
+	muted := map[string]wiretypes.NotificationCard{}
 	attention := map[string]core.SessionAttention{}
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
 		record := runtimeArg.Records.GetShared(id)
@@ -848,7 +849,14 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 					}
 				}
 				if built, ok := notificationCard(runtimeArg, id, state, raisedQuestion, holder, form); ok {
-					card = &built
+					all := built
+					built.Entries = slices.DeleteFunc(slices.Clone(all.Entries), func(entry core.NotificationStackEntry) bool { return record.LateDiscardedCompletion(&entry) })
+					if len(built.Entries) != len(all.Entries) {
+						muted[id] = all
+					}
+					if len(built.Entries) > 0 || built.Form != nil {
+						card = &built
+					}
 				}
 			}
 		default:
@@ -935,12 +943,13 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 		}
 		attention[id] = core.SessionAttentionNeedsInput
 	}
-	muted := map[string]wiretypes.NotificationCard{}
 	for id := range cards {
 		if record := runtimeArg.Records.GetShared(id); record == nil {
 			panic("card for a session without a record: " + id)
 		} else if record.NotificationsIgnored {
-			muted[id] = cards[id]
+			if _, exists := muted[id]; !exists {
+				muted[id] = cards[id]
+			}
 			delete(cards, id)
 		}
 	}

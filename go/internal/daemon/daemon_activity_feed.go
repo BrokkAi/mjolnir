@@ -167,7 +167,7 @@ func activityCandidates(s *store.ActivityState, p *wiretypes.RuntimeProjection, 
 				state = store.ActivitySuppressed
 			}
 		}
-		if record != nil && event.Completion != nil && event.Completion.CompletedOrdinal <= record.DecisionsDiscardedThroughOrdinal {
+		if record.CompletionDiscarded(event.Completion) {
 			event.AnswerDismissed = true
 		}
 		key := activityKey(event)
@@ -292,7 +292,7 @@ func finishActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, key 
 func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, arrivals ...core.ActivityFeedEntry) {
 	fresh, keys := activityCandidates(s, p, arrivals)
 	for key, r := range s.Rows {
-		if record := p.Records.GetShared(r.SessionID); record != nil && r.Completion != nil && r.Completion.CompletedOrdinal <= record.DecisionsDiscardedThroughOrdinal {
+		if record := p.Records.GetShared(r.SessionID); record.CompletionDiscarded(r.Completion) {
 			r.AnswerDismissed = true
 			s.Rows[key] = r
 		}
@@ -432,7 +432,7 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 		r := fresh[key]
 		// A dismissed, evicted message has no remaining row. Acknowledge
 		// its new text without recreating it in either list.
-		if c := r.Completion; c != nil && c.PublishedOrdinal != 0 && c.PublishedOrdinal <= s.Cutoffs[r.SessionID] {
+		if c := r.Completion; c != nil && ((c.PublishedOrdinal != 0 && c.PublishedOrdinal <= s.Cutoffs[r.SessionID]) || p.Records.GetShared(r.SessionID).LateDiscardedCompletion(c)) {
 			r.State = store.ActivityEvicted
 			r.AnswerDismissed = true
 		}
@@ -447,12 +447,6 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 			key = activityKey(r.ActivityFeedEntry)
 		}
 		s.Rows[key] = r
-	}
-	for key, r := range s.Rows {
-		if record := p.Records.GetShared(r.SessionID); record != nil && r.Completion != nil && r.Completion.CompletedOrdinal <= record.DecisionsDiscardedThroughOrdinal {
-			r.AnswerDismissed = true
-			s.Rows[key] = r
-		}
 	}
 	var retained []string
 	for key, r := range s.Rows {
@@ -629,37 +623,20 @@ func (r *RuntimeState) drainActivity() error {
 }
 
 func runActivityFeedTracker(ctx context.Context, state *RuntimeState, cancellation context.Context) error {
-	if core.UpgradeWaitForStartupRecovery(cancellation) != nil {
-		return nil
-	}
-	revisions := state.Revisions()
-	defer revisions.Close()
-	backoff := alertRetryFirst
-	for cancellation.Err() == nil {
-		revisions.BorrowAndUpdate()
-		_, err := state.captureRuntime()
+	return runNotificationTracker(ctx, state, cancellation, func() (notificationObservation, error) {
+		if _, err := state.captureRuntime(); err != nil {
+			return nil, err
+		}
+		admission, err := core.UpgradeActivityUnlessDraining("Activity reconciliation")
 		if err != nil {
-			return err
+			return notificationObservationDeferred{}, nil
 		}
-		var observation notificationObservation = notificationObservationDeferred{}
-		if admission, err := core.UpgradeActivityUnlessDraining("Activity reconciliation"); err == nil {
-			err = state.flushActivity()
-			admission.Release()
-			observation = notificationObservationObserved{}
-			if err != nil {
-				slog.Warn("Activity reconciliation failed, retrying", "error", err)
-				observation = notificationObservationFailed{}
-			}
+		err = state.flushActivity()
+		admission.Release()
+		if err != nil {
+			slog.Warn("Activity reconciliation failed, retrying", "error", err)
+			return notificationObservationFailed{}, nil
 		}
-		proceed, err := waitForNotificationChange(ctx, observation, revisions, cancellation, backoff)
-		if err != nil || !proceed {
-			return err
-		}
-		if _, failed := observation.(notificationObservationFailed); failed {
-			backoff = min(backoff*2, alertRetryLongest)
-		} else {
-			backoff = alertRetryFirst
-		}
-	}
-	return nil
+		return notificationObservationObserved{}, nil
+	})
 }

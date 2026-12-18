@@ -2353,7 +2353,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 				operation.Checkpoint = nil
 				operation.SourceSnapshot = nil
 				operation.UpdatedAt = now()
-				if saved := store.SaveMoveOperation(operation); saved != nil {
+				if saved := store.SaveMoveSourceCut(operation); saved != nil {
 					return false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, originDelta, &previous, saved)
 				}
 				return false, nil
@@ -3491,7 +3491,7 @@ func (c *Controller) recoverMoveFinalCapture(ctx context.Context, admission *cor
 	operation.Checkpoint = nil
 	operation.SourceSnapshot = nil
 	operation.UpdatedAt = now()
-	return store.SaveMoveOperation(operation)
+	return store.SaveMoveSourceCut(operation)
 }
 
 func (c *Controller) destroyAfterVerifiedGeneration(ctx context.Context, sessionID string, generation int64, executor core.CommandExecutor, settlement SuspendSettlement, syncExclusion *core.ProjectMemorySyncGuard) (bool, error) {

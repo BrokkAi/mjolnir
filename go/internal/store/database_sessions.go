@@ -1664,6 +1664,11 @@ func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord,
 			return err
 		}
 	}
+	if session.State == core.SessionStateStopped && !(closeMove != nil && closeMove.suspended) {
+		if err := PreserveOpenWorkCompleteOnTemporaryStopInTx(tx, session.ID, core.EpochMillis()); err != nil {
+			return err
+		}
+	}
 	var purged []string
 	if closeMove != nil && closeMove.suspended && session.State == core.SessionStateStopped {
 		if _, _, err := DiscardSessionDecisionsInTx(tx, session.ID, core.EpochMillis()); err != nil {
@@ -2888,6 +2893,11 @@ func saveClosedSessionWith(session *core.SessionRecord, suspended bool, closeKin
 				return unitResult{}, err
 			}
 		}
+		if !suspended && sessionCopy.State == core.SessionStateStopped {
+			if err := PreserveOpenWorkCompleteOnTemporaryStopInTx(tx, sessionCopy.ID, core.EpochMillis()); err != nil {
+				return unitResult{}, err
+			}
+		}
 		var purged []string
 		if suspended && sessionCopy.State == core.SessionStateStopped {
 			if _, _, err := DiscardSessionDecisionsInTx(tx, sessionCopy.ID, core.EpochMillis()); err != nil {
@@ -3935,6 +3945,11 @@ func saveLifecycleSessionTo(path string, session *core.SessionRecord) error {
 	defer tx.Rollback()
 	if err := updateLifecycleFields(tx, session); err != nil {
 		return err
+	}
+	if session.State == core.SessionStateStopped {
+		if err := PreserveOpenWorkCompleteOnTemporaryStopInTx(tx, session.ID, core.EpochMillis()); err != nil {
+			return err
+		}
 	}
 	if session.State == core.SessionStateRunning {
 		if err := clearSubagentAutoSuspendAndParkedAt(tx, session.ID); err != nil {

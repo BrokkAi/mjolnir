@@ -50,8 +50,8 @@ func TestWorkCompleteMovePreservesOnlyOpenEpisode(t *testing.T) {
 	var stopped wiretypes.RuntimeProjection
 	stopped.Records.Insert("s", core.SessionRecord{ID: "s", State: core.SessionStateStopped})
 	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateOpen, EpisodeID: "episode"}
-	if mutations, _ := workCompleteTransitions(&stopped, rows, 3, nil); len(mutations) != 1 || mutations[0].Row.State != store.WorkCompleteStateDismissed {
-		t.Fatalf("real stop did not reset open episode: %+v", mutations)
+	if mutations, _ := workCompleteTransitions(&stopped, rows, 3, nil); len(mutations) != 0 {
+		t.Fatalf("stopped open episode was not preserved: %+v", mutations)
 	}
 }
 
@@ -62,6 +62,19 @@ func TestWorkCompleteCommittedArchiveDeletesRowAbsentFromProjection(t *testing.T
 	mutations, _ := workCompleteTransitions(&p, rows, 1, facts)
 	if len(mutations) != 1 || !mutations[0].Delete || mutations[0].SessionID != "s" {
 		t.Fatalf("archived row was not deleted: %+v", mutations)
+	}
+}
+
+func TestWorkCompletePostMoveIdleDoesNotReopenBaseline(t *testing.T) {
+	var p wiretypes.RuntimeProjection
+	verdInsertRunningSession(&p, "s")
+	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
+	var tail wiretypes.SessionTail
+	tail.Header.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: 10, CompletedAtMs: 10, Outcome: core.TurnOutcomeKindCompleted{StopReason: "end_turn"}}
+	p.Transcripts.Insert("s", tail)
+	rows := map[string]store.WorkCompleteRow{"s": {SessionID: "s", State: store.WorkCompleteStateDismissed, CompletedOrdinal: 10}}
+	if mutations, _ := workCompleteTransitions(&p, rows, 11, nil); len(mutations) != 0 {
+		t.Fatalf("post-Move idle reopened baseline: %+v", mutations)
 	}
 }
 
@@ -309,11 +322,11 @@ func TestWorkCompleteCoalescedBaselineAndResume(t *testing.T) {
 	record := *p.Records.GetShared("s")
 	record.State = core.SessionStateStopped
 	p.Records.Insert("s", record)
+	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateDismissed, CompletedOrdinal: 15}
 	m, _ = workCompleteTransitions(&p, rows, 105, nil)
-	if len(m) != 1 || m[0].Row.State != store.WorkCompleteStateDismissed || m[0].Row.EpisodeID != "" || m[0].Row.CompletedOrdinal != 15 {
-		t.Fatalf("suspend: %+v", m)
+	if len(m) != 0 {
+		t.Fatalf("suspend baseline changed: %+v", m)
 	}
-	rows["s"] = m[0].Row
 	record.State = core.SessionStateRunning
 	p.Records.Insert("s", record)
 	m, _ = workCompleteTransitions(&p, rows, 106, nil)

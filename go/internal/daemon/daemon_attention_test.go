@@ -1621,3 +1621,34 @@ func TestRetainedOlderWorkerImportantSurvivesUnknownDashboardIdle(t *testing.T) 
 		t.Fatalf("card dismissal = %#v, want none", card.Dismissal)
 	}
 }
+
+func TestAttentionSuppressesLateDiscardedCompletion(t *testing.T) {
+	p := attnRuntime()
+	p.Records.GetMut("parent").DecisionsDiscardedThroughOrdinal = 10
+	live := runtimeTestOperational("parent")
+	protocol := core.RelayNotificationStackProtocol
+	live.RelayProtocolVersion = &protocol
+	late := core.NotificationStackEntry{CompletedOrdinal: 10, PublishedOrdinal: 20, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}, Relevance: &core.TurnRelevance{Answer: true}}
+	fresh := core.NotificationStackEntry{CompletedOrdinal: 11, PublishedOrdinal: 21, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}, Relevance: &core.TurnRelevance{Answer: true}}
+	live.NotificationStack = core.NotificationStack{Revision: 1, Entries: []core.NotificationStackEntry{late}}
+	attnSetOperational(&p, "parent", &live)
+	projected := attnProjectStates(&p, attnIDs("parent"))
+	if _, ok := projected.cards["parent"]; ok {
+		t.Fatalf("late completion appeared: %+v", projected.cards)
+	}
+	if projected.states["parent"] == core.SessionAttentionImportant {
+		t.Fatalf("late completion raised important: %+v", projected.states)
+	}
+	if got := projected.muted["parent"].Entries; len(got) != 1 || got[0].CompletedOrdinal != 10 {
+		t.Fatalf("missing activity-only entry: %+v", got)
+	}
+	live.NotificationStack.Entries = append(live.NotificationStack.Entries, fresh)
+	attnSetOperational(&p, "parent", &live)
+	projected = attnProjectStates(&p, attnIDs("parent"))
+	if got := projected.cards["parent"].Entries; len(got) != 1 || got[0].CompletedOrdinal != 11 {
+		t.Fatalf("visible entries: %+v", got)
+	}
+	if got := projected.muted["parent"].Entries; len(got) != 2 {
+		t.Fatalf("activity entries: %+v", got)
+	}
+}

@@ -28,48 +28,30 @@ type WorkCompleteRow struct {
 
 // WorkCompleteSessionFact is read under the same write lock as transitions.
 type WorkCompleteSessionFact struct {
-	State              core.SessionState
-	Archived           bool
-	FailureGeneration  uint64
-	DecisionsEpoch     uint64
-	HasRecoverableMove bool
+	State             core.SessionState
+	Archived          bool
+	FailureGeneration uint64
+	DecisionsEpoch    uint64
 }
 
 func loadWorkCompleteSessionFactsWith(tx *Transaction) (map[string]WorkCompleteSessionFact, error) {
-	rows, err := tx.Query(`SELECT s.session_id,s.state,s.archived,s.failure_generation,s.decisions_epoch,
-		s.state='stopped' AND EXISTS(SELECT 1 FROM session_moves m WHERE m.session_id=s.session_id)
-		FROM sessions s`)
+	rows, err := tx.Query(`SELECT s.session_id,s.state,s.archived,s.failure_generation,s.decisions_epoch FROM sessions s`)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	facts := make(map[string]WorkCompleteSessionFact)
-	var moving []string
 	for rows.Next() {
 		var id, state string
 		var fact WorkCompleteSessionFact
-		var hasMove bool
-		if err = rows.Scan(&id, &state, &fact.Archived, &fact.FailureGeneration, &fact.DecisionsEpoch, &hasMove); err != nil {
-			rows.Close()
+		if err = rows.Scan(&id, &state, &fact.Archived, &fact.FailureGeneration, &fact.DecisionsEpoch); err != nil {
 			return nil, err
 		}
 		fact.State = storedSessionState(state)
 		facts[id] = fact
-		if hasMove {
-			moving = append(moving, id)
-		}
 	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
+	if err = rows.Err(); err != nil {
 		return nil, err
-	}
-	for _, id := range moving {
-		fact := facts[id]
-		fact.HasRecoverableMove, err = hasRecoverableMoveWith(tx, id)
-		if err != nil {
-			return nil, err
-		}
-		facts[id] = fact
 	}
 	return facts, nil
 }

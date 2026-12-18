@@ -517,10 +517,7 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 
 	moveRetry := false
 	if moveOp != nil {
-		moveRetry = moveOp.OffersRetry() ||
-			(record.LifecycleGenerationPinned &&
-				(moveOp.Phase == core.MovePhaseFailed || moveOp.Phase == core.MovePhaseCancelled) &&
-				!moveOp.IsResolved())
+		moveRetry = moveOp.CanRetry(record.LifecycleGenerationPinned)
 	}
 	neededBackgroundHiddenByInference := false
 	if live != nil {

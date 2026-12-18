@@ -337,3 +337,129 @@ func TestDecisionDiscardSettlementPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkCompleteTemporaryStopIsAtomic(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_WORK_TEMP_STOP", "work-temp-stop", "TestWorkCompleteTemporaryStopIsAtomic") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	for _, tc := range []struct {
+		name string
+		open bool
+		run  func(*core.SessionRecord) error
+	}{
+		{"close-armed", false, func(s *core.SessionRecord) error { return SaveTemporaryClose(s) }},
+		{"lifecycle-armed", false, func(s *core.SessionRecord) error { return SaveLifecycleSession(s) }},
+		{"source-armed", false, func(s *core.SessionRecord) error {
+			o := moveTestOperation(s)
+			o.OperationID = "move-" + s.ID
+			return SaveMoveSourceCut(&o)
+		}},
+		{"close-open", true, func(s *core.SessionRecord) error { return SaveTemporaryClose(s) }},
+		{"lifecycle-open", true, func(s *core.SessionRecord) error { return SaveLifecycleSession(s) }},
+		{"source-open", true, func(s *core.SessionRecord) error {
+			o := moveTestOperation(s)
+			o.OperationID = "move-" + s.ID
+			return SaveMoveSourceCut(&o)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := session("temporary-"+tc.name, "project")
+			record.State = core.SessionStateRunning
+			if err := SaveSession(&record); err != nil {
+				t.Fatal(err)
+			}
+			c, err := open(DatabasePath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			if _, err = c.Exec("UPDATE materialized_sessions SET applied_event_ordinal=10 WHERE session_id=?", record.ID); err != nil {
+				t.Fatal(err)
+			}
+			state, episode := "armed", ""
+			if tc.open {
+				state, episode = "open", "episode"
+			}
+			if _, err = c.Exec(`INSERT INTO session_work_complete(session_id,state,episode_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms) VALUES (?,?,?,5,5,0,5,5)`, record.ID, state, episode); err != nil {
+				t.Fatal(err)
+			}
+			record.State = core.SessionStateStopped
+			if err = tc.run(&record); err != nil {
+				t.Fatal(err)
+			}
+			var got, ep string
+			var ordinal, epoch, watermark uint64
+			if err = c.QueryRow(`SELECT w.state,w.episode_id,w.completed_ordinal,s.decisions_epoch,s.decisions_discarded_through_ordinal FROM session_work_complete w JOIN sessions s USING(session_id) WHERE w.session_id=?`, record.ID).Scan(&got, &ep, &ordinal, &epoch, &watermark); err != nil {
+				t.Fatal(err)
+			}
+			if epoch != 0 || watermark != 0 {
+				t.Fatalf("temporary stop changed discard identity %d %d", epoch, watermark)
+			}
+			if tc.open {
+				if got != "open" || ep != "episode" || ordinal != 5 {
+					t.Fatalf("open %s %q %d", got, ep, ordinal)
+				}
+			} else if got != "dismissed" || ep != "" || ordinal != 10 {
+				t.Fatalf("baseline %s %q %d", got, ep, ordinal)
+			}
+		})
+	}
+}
+
+func TestDecisionStoppedFailedMoveRejectsNewProposal(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_FAILED_MOVE_DECISION", "failed-move-decision", "TestDecisionStoppedFailedMoveRejectsNewProposal") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	record := session("failed-move", "project")
+	record.State = core.SessionStateRunning
+	if err := SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	input := ProposeDecisionInput{SessionID: record.ID, RequestID: "first", Proposal: core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}}
+	if _, err := ProposeDecision(input); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = conn.Exec(`INSERT INTO activity_feed_entries(seq,state,event_key,entry_json) VALUES (1,'retained','pending-answer','{"session_id":"failed-move","completion":{"completed_ordinal":12,"relevance":{"answer":true}}}')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec(`INSERT INTO session_work_complete(session_id,state,episode_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms) VALUES ('failed-move','open','episode',5,5,0,5,5)`); err != nil {
+		t.Fatal(err)
+	}
+	op := moveTestOperation(&record)
+	op.Phase = core.MovePhaseFailed
+	if err := SaveMoveOperation(&op); err != nil {
+		t.Fatal(err)
+	}
+	record.State = core.SessionStateStopped
+	if err := SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	if err := SettleStoppedSuspend(record.ID); err != nil {
+		t.Fatal(err)
+	}
+	var watermark uint64
+	var state, episode string
+	if err = conn.QueryRow(`SELECT s.decisions_discarded_through_ordinal,w.state,w.episode_id FROM sessions s JOIN session_work_complete w USING(session_id) WHERE s.session_id=?`, record.ID).Scan(&watermark, &state, &episode); err != nil || watermark != 12 || state != "dismissed" || episode != "" {
+		t.Fatalf("discarded answer/work: %d %s %q %v", watermark, state, episode, err)
+	}
+	if _, err := ProposeDecision(input); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	input.RequestID = "late"
+	if _, err := ProposeDecision(input); err == nil {
+		t.Fatal("failed move accepted a new decision")
+	}
+	cards, err := LoadOpenDecisionCards()
+	if err != nil || len(cards) != 0 {
+		t.Fatalf("open cards: %+v %v", cards, err)
+	}
+}

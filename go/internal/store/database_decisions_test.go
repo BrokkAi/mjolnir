@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -1633,5 +1634,127 @@ func TestDiscardEpochAdvancesWithoutEvents(t *testing.T) {
 		if err = tx.Commit(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestMigrateDecisionMoveRetentionMatrix(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	tests := []struct {
+		name              string
+		retain, pin, open bool
+	}{
+		{"checkpoint", true, false, false}, {"source", true, false, true}, {"reload", true, false, false}, {"pin", true, true, false}, {"legacy", true, false, false}, {"corrupt", true, false, false}, {"completed", false, false, false}, {"nonmove", false, false, false},
+	}
+	for _, tc := range tests {
+		r := session(tc.name, "project")
+		r.State = core.SessionStateRunning
+		if err := SaveSessionTo(path, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range tests {
+		r := session(tc.name, "project")
+		r.State = core.SessionStateRunning
+		input := ProposeDecisionInput{SessionID: tc.name, RequestID: tc.name, Proposal: core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}}
+		if _, err = proposeDecisionWith(c, input); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = c.Exec("UPDATE materialized_sessions SET applied_event_ordinal=10 WHERE session_id=?", tc.name); err != nil {
+			t.Fatal(err)
+		}
+		work, ep := "armed", ""
+		if tc.open {
+			work, ep = "open", "episode"
+		}
+		if _, err = c.Exec(`INSERT INTO session_work_complete(session_id,state,episode_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms) VALUES (?,?,?,5,5,0,5,5)`, tc.name, work, ep); err != nil {
+			t.Fatal(err)
+		}
+		if tc.name != "nonmove" {
+			op := moveTestOperation(&r)
+			op.OperationID = "move-" + tc.name
+			op.Phase = core.MovePhaseFailed
+			op.RecoverySession = nil
+			switch tc.name {
+			case "checkpoint", "legacy":
+				op.Checkpoint = &core.CheckpointMetadata{ArchivePath: "archive", Sha256: strings.Repeat("a", 64), CreatedAt: r.CreatedAt}
+			case "source":
+				op.RecoverySession = &r
+			case "reload":
+				op.InPlace = true
+				op.InPlaceState = core.InPlaceMoveState{Kind: core.InPlaceMoveStateHoldingDispatch, ExpectedStoreID: "store"}
+			case "completed":
+				op.Phase = core.MovePhaseCompleted
+			}
+			raw, e := json.Marshal(op)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if tc.name == "legacy" {
+				var m map[string]json.RawMessage
+				if e = json.Unmarshal(raw, &m); e != nil {
+					t.Fatal(e)
+				}
+				delete(m, "selection")
+				raw, e = json.Marshal(m)
+				if e != nil {
+					t.Fatal(e)
+				}
+				decoded, e := core.DecodeStoredMoveOperationJSON(string(raw))
+				if e != nil || decoded.Legacy == nil {
+					t.Fatalf("legacy fixture: %v %+v", e, decoded)
+				}
+			}
+			if tc.name == "corrupt" {
+				raw = []byte("[]")
+			}
+			if _, err = c.Exec("INSERT INTO session_moves(session_id,operation_id,operation_json) VALUES (?,?,?)", tc.name, op.OperationID, string(raw)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if tc.pin {
+			if _, err = c.Exec("INSERT INTO session_suspend_generations(session_id,generation) VALUES (?,1)", tc.name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err = c.Exec("UPDATE sessions SET state='stopped' WHERE session_id=?", tc.name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.Close()
+	stampSchemaVersion(t, path, 214)
+	c, err = open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var status, state string
+			var ordinal uint64
+			if err := c.QueryRow("SELECT status FROM decision_cards WHERE session_id=?", tc.name).Scan(&status); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.QueryRow("SELECT state,completed_ordinal FROM session_work_complete WHERE session_id=?", tc.name).Scan(&state, &ordinal); err != nil {
+				t.Fatal(err)
+			}
+			want := "withdrawn"
+			if tc.retain {
+				want = "open"
+			}
+			if status != want {
+				t.Fatalf("card=%s want=%s", status, want)
+			}
+			if tc.open {
+				if state != "open" || ordinal != 5 {
+					t.Fatalf("open work: %s %d", state, ordinal)
+				}
+			} else if state != "dismissed" || ordinal != 10 {
+				t.Fatalf("baseline: %s %d", state, ordinal)
+			}
+		})
 	}
 }

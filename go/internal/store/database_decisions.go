@@ -183,7 +183,7 @@ func proposeDecisionWithGate(conn *Connection, in ProposeDecisionInput, root str
 				return out, fmt.Errorf("decision requires an unarchived session")
 			}
 			if sessionState == "stopped" {
-				moving, err := hasRecoverableMoveWith(tx, in.SessionID)
+				moving, err := moveActiveForProposalWith(tx, in.SessionID)
 				if err != nil {
 					return out, err
 				}
@@ -912,24 +912,46 @@ func DiscardSessionDecisionsInTx(tx *Transaction, sessionID string, nowMs int64)
 	if _, err = tx.Exec("UPDATE sessions SET decisions_discarded_through_ordinal=?, decisions_epoch=decisions_epoch+1 WHERE session_id=?", discardedOrdinal, sessionID); err != nil {
 		return withdrawn, clearedCheckin, err
 	}
+	if err = resetWorkCompleteInTx(tx, sessionID, child, discardedOrdinal, nowMs, false); err != nil {
+		return withdrawn, clearedCheckin, err
+	}
+	return withdrawn, clearedCheckin, nil
+}
+
+func resetWorkCompleteInTx(tx *Transaction, sessionID string, child bool, baseline uint64, nowMs int64, preserveOpen bool) error {
 	var res sql.Result
+	var err error
 	if child {
 		res, err = tx.Exec("DELETE FROM session_work_complete WHERE session_id=?", sessionID)
 	} else {
 		res, err = tx.Exec(`INSERT INTO session_work_complete(session_id,state,episode_id,reply_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms)
- SELECT ?1,'dismissed','','',?2,0,0,0,?3 WHERE ?2>0 OR EXISTS(SELECT 1 FROM session_work_complete WHERE session_id=?1)
+ SELECT ?1,'dismissed','','',?2,0,0,0,?3 WHERE ?2>0 OR EXISTS(SELECT 1 FROM session_work_complete WHERE session_id=?1 AND (?4=0 OR state!='open'))
  ON CONFLICT(session_id) DO UPDATE SET state='dismissed',episode_id='',reply_id='',completed_ordinal=max(session_work_complete.completed_ordinal,excluded.completed_ordinal),idle_since_ms=0,armed_at_ms=0,updated_at_ms=excluded.updated_at_ms
- WHERE state!='dismissed' OR episode_id!='' OR reply_id!='' OR completed_ordinal<excluded.completed_ordinal OR idle_since_ms!=0 OR armed_at_ms!=0`, sessionID, discardedOrdinal, nowMs)
+ WHERE (?4=0 OR session_work_complete.state!='open') AND (state!='dismissed' OR episode_id!='' OR reply_id!='' OR completed_ordinal<excluded.completed_ordinal OR idle_since_ms!=0 OR armed_at_ms!=0)`, sessionID, baseline, nowMs, preserveOpen)
 	}
 	if err != nil {
-		return withdrawn, clearedCheckin, err
+		return err
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return withdrawn, clearedCheckin, err
+		return err
 	}
 	if n > 0 {
 		tx.decisionCardsWithdrawn = true
 	}
-	return withdrawn, clearedCheckin, nil
+	return nil
+}
+
+// PreserveOpenWorkCompleteOnTemporaryStopInTx baselines a temporary stop without losing an open episode.
+func PreserveOpenWorkCompleteOnTemporaryStopInTx(tx *Transaction, sessionID string, nowMs int64) error {
+	var ordinal uint64
+	var child bool
+	err := tx.QueryRow(`SELECT max(COALESCE((SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=?1),0),COALESCE((SELECT completed_ordinal FROM session_work_complete WHERE session_id=?1),0)), EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=?1) FROM sessions WHERE session_id=?1`, sessionID).Scan(&ordinal, &child)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return resetWorkCompleteInTx(tx, sessionID, child, ordinal, nowMs, true)
 }
