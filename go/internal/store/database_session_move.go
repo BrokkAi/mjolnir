@@ -1102,3 +1102,27 @@ func RetiredLoginMoveActive(sessionID, operationID string) (bool, error) {
 	}
 	return operation != nil && operation.OperationID == operationID && operation.IsActive(), nil
 }
+
+// hasRecoverableMoveWith reports the durable move phases startup must recover.
+func hasRecoverableMoveWith(q Queryer, sessionID string) (bool, error) {
+	var raw string
+	err := q.QueryRow("SELECT operation_json FROM session_moves WHERE session_id=?", sessionID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	raw, err = normalizeStoredMove(q, sessionID, raw)
+	if err != nil {
+		return false, nil
+	}
+	op, err := core.DecodeStoredMoveOperationJSON(raw)
+	if err != nil {
+		return false, nil
+	}
+	if op.Legacy != nil {
+		return op.Legacy.NeedsRecovery(), nil
+	}
+	return op.Current.IsActive() || op.Current.QueueAdmissionIncomplete(), nil
+}

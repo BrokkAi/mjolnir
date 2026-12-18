@@ -14,6 +14,7 @@ func TestDecisionReplayAndAdmission(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	for _, id := range []string{"lead", "other"} {
 		r := session(id, "project")
+		r.State = core.SessionStateRunning
 		if err := SaveSessionTo(path, &r); err != nil {
 			t.Fatal(err)
 		}
@@ -81,6 +82,7 @@ func TestDecisionReplayAndAdmission(t *testing.T) {
 func TestDecisionConcurrentResponse(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	r := session("lead", "project")
+	r.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
@@ -124,6 +126,7 @@ func TestDecisionConcurrentResponse(t *testing.T) {
 func TestDecisionAwayAndVisibility(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	r := session("lead", "project")
+	r.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +165,7 @@ func TestDecisionAwayAndVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	cards, err := loadOpenDecisionCardsWith(conn)
-	if err != nil || len(cards) != 2 || !cards[0].Suspended || !cards[1].Suspended {
+	if err != nil || len(cards) != 2 {
 		t.Fatalf("stopped: %#v %v", cards, err)
 	}
 }
@@ -171,6 +174,7 @@ func TestDecisionSubagentAndAppendSize(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	for _, id := range []string{"lead", "child"} {
 		r := session(id, "project")
+		r.State = core.SessionStateRunning
 		if err := SaveSessionTo(path, &r); err != nil {
 			t.Fatal(err)
 		}
@@ -204,6 +208,7 @@ func TestDecisionSubagentAndAppendSize(t *testing.T) {
 func TestDecisionMigrationAndCleanup(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	r := session("lead", "project")
+	r.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
@@ -272,6 +277,7 @@ func TestDecisionMigrationAndCleanup(t *testing.T) {
 func TestDecisionParallelAppendReplay(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	r := session("lead", "project")
+	r.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
@@ -322,6 +328,7 @@ func TestDecisionParallelAppendReplay(t *testing.T) {
 func TestDecisionAwayProposalRace(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	r := session("lead", "project")
+	r.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
@@ -391,6 +398,7 @@ func TestDecisionAwayProposalRace(t *testing.T) {
 func TestDecisionRefusalVisibilityMatrix(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	r := session("lead", "project")
+	r.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
@@ -434,7 +442,7 @@ func TestDecisionRefusalVisibilityMatrix(t *testing.T) {
 				t.Fatal(e)
 			}
 			if state == "stopped" {
-				if len(cards) != 1 || !cards[0].Suspended {
+				if len(cards) != 1 {
 					t.Fatalf("stopped: %#v", cards)
 				}
 			} else if len(cards) != 0 {
@@ -463,6 +471,7 @@ func TestDecisionRefusalVisibilityMatrix(t *testing.T) {
 func TestDecisionReturnProposalRace(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	r := session("lead", "project")
+	r.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
@@ -521,6 +530,7 @@ func TestDecisionReturnProposalRace(t *testing.T) {
 func TestDecisionQAIDsAndCommittedAppendOrder(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	r := session("lead", "project")
+	r.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
@@ -591,6 +601,7 @@ func TestOperatorBackDecisionReconciliation(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "db.sqlite")
 			r := session("lead", "project")
+			r.State = core.SessionStateRunning
 			if err := SaveSessionTo(path, &r); err != nil {
 				t.Fatal(err)
 			}
@@ -729,6 +740,7 @@ func TestDecisionResponseMustFitTheWorkerMailboxBudget(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			path := dtSeededDatabase(t, "db.sqlite")
 			r := session("lead", "project")
+			r.State = core.SessionStateRunning
 			if err := SaveSessionTo(path, &r); err != nil {
 				t.Fatal(err)
 			}
@@ -815,6 +827,7 @@ func TestDecisionCardDeltaReadsOnlyTheCardsWrittenSinceASequence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	for _, id := range []string{"lead", "other"} {
 		r := session(id, "project")
+		r.State = core.SessionStateRunning
 		if err := SaveSessionTo(path, &r); err != nil {
 			t.Fatal(err)
 		}
@@ -935,6 +948,7 @@ func TestDecisionCardDeltaReadsOnlyTheCardsWrittenSinceASequence(t *testing.T) {
 func TestDecisionCleanupBySessionUsesAnIndex(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	r := session("lead", "project")
+	r.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
@@ -968,6 +982,7 @@ func TestDecisionCleanupBySessionUsesAnIndex(t *testing.T) {
 func TestReviewCheckinCardLifecycle(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	r := session("lead", "project")
+	r.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
@@ -1026,6 +1041,7 @@ func TestReviewCheckinCardLifecycle(t *testing.T) {
 func TestReviewCheckinNewChainSupersedesSameRound(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	record := session("lead", "project")
+	record.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
@@ -1065,6 +1081,7 @@ func TestReviewCheckinNewChainSupersedesSameRound(t *testing.T) {
 func TestReviewCheckinExcludedFromAwayNotices(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	r := session("lead", "project")
+	r.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
@@ -1094,6 +1111,7 @@ func TestReviewCheckinExcludedFromAwayNotices(t *testing.T) {
 func TestReviewCheckinAtomicRollbackOnReviewSaveFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	r := session("lead", "project")
+	r.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
@@ -1134,6 +1152,7 @@ func TestReviewCheckinAtomicRollbackOnReviewSaveFailure(t *testing.T) {
 func TestReviewCheckinAnswerAfterChainCleared(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	r := session("lead", "project")
+	r.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
@@ -1169,6 +1188,7 @@ func TestReviewCheckinAnswerAfterChainCleared(t *testing.T) {
 func TestProposeReviewCheckinDecisionReplayAndReplacement(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	r := session("lead", "project")
+	r.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
@@ -1212,6 +1232,7 @@ func makeReviewCheckinCard(conn *Connection, sessionID, requestID, root string, 
 func TestReviewCheckinProposalWithdrawalAtomicity(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	record := session("lead", "project")
+	record.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
@@ -1277,6 +1298,7 @@ func TestReviewCheckinProposalWithdrawalAtomicity(t *testing.T) {
 func TestDecisionQuestionsOnLargeCheckin(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	record := session("lead", "project")
+	record.State = core.SessionStateRunning
 	schemaTestMust(t, SaveSessionTo(path, &record))
 	conn, err := open(path)
 	schemaTestMust(t, err)
@@ -1301,6 +1323,7 @@ func TestDecisionQuestionsOnLargeCheckin(t *testing.T) {
 func TestDecisionQuestionRollbackAndResolutionOrder(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	record := session("lead", "project")
+	record.State = core.SessionStateRunning
 	schemaTestMust(t, SaveSessionTo(path, &record))
 	conn, err := open(path)
 	schemaTestMust(t, err)
@@ -1339,5 +1362,144 @@ func TestDecisionQuestionRollbackAndResolutionOrder(t *testing.T) {
 	}
 	if schemaTestInt(t, conn, "SELECT count(*) FROM mailbox_outbox") != 1 {
 		t.Fatal("extra question mail")
+	}
+}
+
+func TestDiscardSessionDecisionsInTx(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	record := session("lead", "project")
+	record.State = core.SessionStateRunning
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = conn.Exec("UPDATE sessions SET state='running' WHERE session_id='lead'"); err != nil {
+		t.Fatal(err)
+	}
+	input := ProposeDecisionInput{SessionID: "lead", RequestID: "discard", Proposal: core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}}
+	if _, err = proposeDecisionWith(conn, input); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = makeReviewCheckinCard(conn, "lead", "review-discard", "/repo", 3, "findings"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec(`UPDATE materialized_sessions SET applied_event_ordinal=9 WHERE session_id='lead'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec(`INSERT INTO activity_feed_entries(seq,state,event_key,entry_json) VALUES (1,'retained','x','{"session_id":"lead","completion":{"completed_ordinal":15,"relevance":{"answer":true}}}')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec(`INSERT INTO session_work_complete(session_id,state,episode_id,reply_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms) VALUES ('lead','open','ep','reply',1,1,1,1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	before := DecisionCardsRevision()
+	tx, err := conn.BeginWith(TransactionImmediate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	n, checkin, err := DiscardSessionDecisionsInTx(tx, "lead", 123)
+	if err != nil || n != 2 || !checkin {
+		t.Fatalf("discard: %d %v %v", n, checkin, err)
+	}
+	if DecisionCardsRevision() != before {
+		t.Fatal("revision changed before commit")
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if DecisionCardsRevision() == before {
+		t.Fatal("revision did not change")
+	}
+	var count, distinct, watermark int
+	if err = conn.QueryRow(`SELECT count(*),count(DISTINCT change_seq) FROM decision_cards WHERE status='withdrawn' AND resolved_at_ms=123`).Scan(&count, &distinct); err != nil || count != 2 || distinct != 2 {
+		t.Fatalf("cards: %d %d %v", count, distinct, err)
+	}
+	if err = conn.QueryRow(`SELECT count(*) FROM decision_cards WHERE status='withdrawn' AND created_seq < change_seq`).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("creation sequences were not preserved: %d %v", count, err)
+	}
+	if err = conn.QueryRow(`SELECT decisions_discarded_through_ordinal FROM sessions WHERE session_id='lead'`).Scan(&watermark); err != nil || watermark != 15 {
+		t.Fatalf("watermark %d %v", watermark, err)
+	}
+	var state, episode, reply string
+	if err = conn.QueryRow(`SELECT state,episode_id,reply_id FROM session_work_complete WHERE session_id='lead'`).Scan(&state, &episode, &reply); err != nil || state != "dismissed" || episode != "" || reply != "" {
+		t.Fatalf("work complete %s %q %q: %v", state, episode, reply, err)
+	}
+}
+
+func TestDecisionProposalAndMigrationDuringMove(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	moving := session("moving", "project")
+	moving.State = core.SessionStateRunning
+	stopped := session("stopped", "project")
+	stopped.State = core.SessionStateRunning
+	for _, s := range []*core.SessionRecord{&moving, &stopped} {
+		if err := SaveSessionTo(path, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal := core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}
+	for _, id := range []string{moving.ID, stopped.ID} {
+		if _, err = proposeDecisionWith(conn, ProposeDecisionInput{SessionID: id, RequestID: id, Proposal: proposal}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	op := moveTestOperation(&moving)
+	if err = saveMoveOperationWith(conn, &op); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec("UPDATE sessions SET state='stopped' WHERE session_id IN ('moving','stopped')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = proposeDecisionWith(conn, ProposeDecisionInput{SessionID: stopped.ID, RequestID: "new-stopped", Proposal: proposal}); err == nil {
+		t.Fatal("stopped session accepted proposal")
+	}
+	if _, err = proposeDecisionWith(conn, ProposeDecisionInput{SessionID: stopped.ID, RequestID: stopped.ID, Proposal: proposal}); err != nil {
+		t.Fatalf("idempotent retry: %v", err)
+	}
+	if _, err = proposeDecisionWith(conn, ProposeDecisionInput{SessionID: moving.ID, RequestID: "new-moving", Proposal: proposal}); err != nil {
+		t.Fatalf("moving session rejected: %v", err)
+	}
+	if _, err = conn.Exec("INSERT INTO session_work_complete(session_id,state,episode_id,reply_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms) VALUES ('moving','open','ep','reply',1,1,1,1,1)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec(`INSERT INTO activity_feed_entries(seq,state,event_key,entry_json) VALUES (1,'retained','answer','{"session_id":"moving","completion":{"completed_ordinal":15,"relevance":{"answer":true}}}')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec(`INSERT INTO activity_feed_entries(seq,state,event_key,entry_json) VALUES (2,'retained','old-answer','{"session_id":"stopped","answer_dismissed":true,"completion":{"completed_ordinal":19,"relevance":{"answer":true}}}')`); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	stampSchemaVersion(t, path, 214)
+	conn, err = open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var open, watermark int
+	var state, ep, reply string
+	if err = conn.QueryRow(`SELECT (SELECT count(*) FROM decision_cards WHERE session_id='moving' AND status='open'),decisions_discarded_through_ordinal FROM sessions WHERE session_id='moving'`).Scan(&open, &watermark); err != nil || open != 2 || watermark != 0 {
+		t.Fatalf("move migration: %d %d %v", open, watermark, err)
+	}
+	if err = conn.QueryRow(`SELECT state,episode_id,reply_id FROM session_work_complete WHERE session_id='moving'`).Scan(&state, &ep, &reply); err != nil || state != "open" || ep != "ep" || reply != "reply" {
+		t.Fatalf("work: %s %q %q %v", state, ep, reply, err)
+	}
+	var pending bool
+	if err = conn.QueryRow(`SELECT json_extract(entry_json,'$.completion.relevance.answer')=1 AND COALESCE(json_extract(entry_json,'$.answer_dismissed'),0)=0 FROM activity_feed_entries WHERE event_key='answer'`).Scan(&pending); err != nil || !pending {
+		t.Fatalf("moving answer was not preserved: %v %v", pending, err)
+	}
+	if err = conn.QueryRow(`SELECT count(*) FROM decision_cards WHERE session_id='stopped' AND status='withdrawn'`).Scan(&open); err != nil || open != 1 {
+		t.Fatalf("stopped migration: %d %v", open, err)
+	}
+	if err = conn.QueryRow(`SELECT decisions_discarded_through_ordinal FROM sessions WHERE session_id='stopped'`).Scan(&watermark); err != nil || watermark != 19 {
+		t.Fatalf("stopped migration watermark: %d %v", watermark, err)
 	}
 }

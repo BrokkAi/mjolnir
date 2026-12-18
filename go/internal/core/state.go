@@ -2923,8 +2923,9 @@ type SessionRecord struct {
 	// normally.
 	NotificationsIgnored bool `json:"notifications_ignored,omitempty"`
 	// WorkCompleteIgnored hides answers and work completions only in Decisions.
-	WorkCompleteIgnored bool          `json:"work_complete_ignored,omitempty"`
-	Target              TargetLocator `json:"target,omitempty"`
+	WorkCompleteIgnored              bool          `json:"work_complete_ignored,omitempty"`
+	DecisionsDiscardedThroughOrdinal uint64        `json:"decisions_discarded_through_ordinal,omitempty"`
+	Target                           TargetLocator `json:"target,omitempty"`
 	// TargetRuntime holds connection and worker settings captured when this
 	// target was selected.
 	TargetRuntime *TargetRuntimeSettings `json:"target_runtime,omitempty"`

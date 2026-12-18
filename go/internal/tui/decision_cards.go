@@ -32,8 +32,7 @@ const decisionReplyKeyPrefix = "decision:"
 // The suspended hint is also an unavailable command's reason, so these stay
 // untyped: each place that draws one translates it.
 const (
-	decisionSuspendedHint = "Suspended — resume session to answer"
-	decisionSuspendedTag  = "Suspended — resume to answer"
+	decisionSuspendedTag = "Suspended — resume to answer"
 )
 
 type decisionControlKind uint8
@@ -45,7 +44,6 @@ const (
 	decisionControlAsk
 	decisionControlReply
 	decisionControlSteer
-	decisionControlResume
 	decisionControlDismiss
 )
 
@@ -241,9 +239,6 @@ func (d *DashboardState) existingReply(entry *NotificationEntry, sessionID strin
 }
 
 func (d *DashboardState) decisionBlocked(card *core.DecisionCard) bool {
-	if card.Suspended {
-		return true
-	}
 	_, busy := d.notifications.decisions.inFlight[card.DecisionID]
 	return busy
 }
@@ -294,7 +289,7 @@ func (d *DashboardState) handleDecisionKey(key tea.KeyPressMsg, card *core.Decis
 		return DashboardActionNone{}
 	}
 	if key.Mod == tea.ModAlt && isDigit {
-		if !card.Suspended && digit <= len(card.Options) {
+		if digit <= len(card.Options) {
 			d.toggleDecisionOption(card, digit-1)
 		}
 		return DashboardActionNone{}
@@ -394,10 +389,6 @@ func (d *DashboardState) dismissDecision(card *core.DecisionCard) DashboardActio
 	// A review check-in is answered, never dismissed: dismissing it
 	// would leave the review waiting on a gate nobody opened.
 	if card.IsReviewCheckin() {
-		return DashboardActionNone{}
-	}
-	if card.Suspended {
-		d.SetNotice(l10n.T(decisionSuspendedHint))
 		return DashboardActionNone{}
 	}
 	return d.submitDecision(card, core.DecisionResponseKindDismiss, "", "")
@@ -514,8 +505,6 @@ func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision)
 		return d.submitDecision(card, core.DecisionResponseKindOption, option.ID, note)
 	case decisionControlDismiss:
 		return d.dismissDecision(card)
-	case decisionControlResume:
-		return d.BeginResumeFor(card.SessionID)
 	}
 	return DashboardActionNone{}
 }
@@ -751,7 +740,7 @@ func decisionCardDigest(card *core.DecisionCard) uint64 {
 		write(q.Question)
 	}
 	write(strconv.FormatInt(card.CreatedAtMs, 10), strconv.FormatInt(card.UpdatedAtMs, 10),
-		strconv.FormatBool(card.Suspended), card.Headline, card.Summary, card.Recommendation)
+		card.Headline, card.Summary, card.Recommendation)
 	for _, option := range card.Options {
 		write(option.ID, option.Label, option.Consequence, strconv.FormatBool(option.Recommended))
 	}
@@ -952,8 +941,6 @@ func (c *streamContext) decisionStatusText(card *core.DecisionCard, active bool)
 		return l10n.T("Sending your answer…"), chat.Muted()
 	case state.errors[card.DecisionID] != "":
 		return state.errors[card.DecisionID], chat.Style{}.Foreground(palette.Error)
-	case card.Suspended:
-		return l10n.T(decisionSuspendedHint), chat.Style{}.Foreground(palette.Warning)
 	}
 	if active && state.qaArmed == card.DecisionID {
 		return l10n.F("Context: press 1–%d to toggle, Esc to cancel.", len(card.ContextQA)), chat.Muted()
@@ -1137,9 +1124,6 @@ func (d *DashboardState) sessionDecisionKey(key tea.KeyPressMsg) DashboardAction
 	case tea.KeyEnter:
 		if key.IsRepeat {
 			return DashboardActionNone{}
-		}
-		if card.Suspended {
-			return d.BeginResumeFor(card.SessionID)
 		}
 		return d.activateDecisionControl(SurfaceControlDecision{Conversation: true, DecisionID: card.DecisionID, Kind: decisionControlReply})
 	default:

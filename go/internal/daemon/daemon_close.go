@@ -1806,6 +1806,11 @@ func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, 
 		return nil, err
 	}
 	if settled {
+		if settlement.IsSuspendLike() && r.reviewHost.Events != nil {
+			if notifyErr := r.reviewHost.NotifySessionSuspended(ctx, sessionID); notifyErr != nil {
+				slog.Warn("failed to notify review host of settled suspend", "session_id", sessionID, "error", notifyErr)
+			}
+		}
 		return daemonLifecycleResultDone{}, nil
 	}
 	session := controllerArg.State.Sessions.GetShared(sessionID)
@@ -1824,6 +1829,11 @@ func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, 
 		if settlement.IsSuspendLike() {
 			if _, err := blocking(ctx, func() (struct{}, error) { return struct{}{}, store.SettleStoppedSuspend(sessionID) }); err != nil {
 				return nil, err
+			}
+			if r.reviewHost.Events != nil {
+				if notifyErr := r.reviewHost.NotifySessionSuspended(ctx, sessionID); notifyErr != nil {
+					slog.Warn("failed to notify review host of stopped suspend", "session_id", sessionID, "error", notifyErr)
+				}
 			}
 			r.wakeKeepS3Cleanup()
 		}
@@ -1855,6 +1865,11 @@ func (r *RuntimeState) suspendWithLoadedControllerReserved(ctx context.Context, 
 	}
 	if err != nil {
 		return nil, err
+	}
+	if settlement.IsSuspendLike() && r.reviewHost.Events != nil {
+		if notifyErr := r.reviewHost.NotifySessionSuspended(ctx, sessionID); notifyErr != nil {
+			slog.Warn("failed to notify review host of suspend", "session_id", sessionID, "error", notifyErr)
+		}
 	}
 	if deferred {
 		return daemonLifecycleResultDeferredCleanup{}, nil
@@ -1992,25 +2007,31 @@ func (r *RuntimeState) resumeStartupCleanups(ctx, shutdown context.Context, imme
 
 func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string) error {
 	result, err := r.startAutomaticLifecycle(ctx, sessionID, lifecycleKindStartupCleanup,
-		func(ctx context.Context, _ *RuntimeState, sessionID string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		func(ctx context.Context, state *RuntimeState, sessionID string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 			// The durable record remains until cleanup succeeds and is retried.
-			result, err := blocking(ctx, func() (daemonLifecycleResult, error) {
+			archived, err := blocking(ctx, func() (bool, error) {
 				loaded, err := controller.ControllerLoad()
 				if err != nil {
-					return nil, err
+					return false, err
 				}
 				// The decision follows lifecycle admission, so a competing
 				// close or destroy cannot settle this snapshot under us.
 				if current := loaded.State.Sessions.GetShared(sessionID); current == nil || current.State != core.SessionStateStartupCleanup {
-					return daemonLifecycleResultDone{}, nil
+					return false, nil
 				}
 				executor := controller.FailedLaunchCleanupExecutor()
 				if err := loaded.CleanupFailedStartupControlled(ctx, sessionID, executor); err != nil {
-					return nil, err
+					return false, err
 				}
-				return daemonLifecycleResultDone{}, nil
+				current := loaded.State.Sessions.GetShared(sessionID)
+				return current != nil && current.Archived, nil
 			})
-			return result, core.RetryScheduled(err)
+			if err == nil && archived && state.reviewHost.Events != nil {
+				if notifyErr := state.reviewHost.NotifySessionSuspended(ctx, sessionID); notifyErr != nil {
+					slog.Warn("failed to notify review host of archived session", "session_id", sessionID, "error", notifyErr)
+				}
+			}
+			return daemonLifecycleResultDone{}, core.RetryScheduled(err)
 		})
 	if err != nil {
 		slog.Debug("startup cleanup admission deferred", "session_id", sessionID, "error", errorChainText(err))

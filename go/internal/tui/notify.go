@@ -148,7 +148,7 @@ func (d *DashboardState) alertItemStillPublished(event *wiretypes.AlertEvent) bo
 	for _, card := range *d.decisionCards.Get() {
 		if card.SessionID == event.Destination && "decision:"+card.DecisionID == event.Identity {
 			record := d.state.Get().Sessions.GetShared(card.SessionID)
-			return !card.Suspended && record != nil && !record.NotificationsIgnored
+			return record != nil && !record.NotificationsIgnored
 		}
 	}
 	if d.notificationCards == nil {

@@ -167,6 +167,9 @@ func activityCandidates(s *store.ActivityState, p *wiretypes.RuntimeProjection, 
 				state = store.ActivitySuppressed
 			}
 		}
+		if record != nil && event.Completion != nil && event.Completion.CompletedOrdinal <= record.DecisionsDiscardedThroughOrdinal {
+			event.AnswerDismissed = true
+		}
 		key := activityKey(event)
 		if event.Historical {
 			key = fmt.Sprintf("arrival:%d", len(keys))
@@ -289,6 +292,10 @@ func finishActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, key 
 func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, arrivals ...core.ActivityFeedEntry) {
 	fresh, keys := activityCandidates(s, p, arrivals)
 	for key, r := range s.Rows {
+		if record := p.Records.GetShared(r.SessionID); record != nil && r.Completion != nil && r.Completion.CompletedOrdinal <= record.DecisionsDiscardedThroughOrdinal {
+			r.AnswerDismissed = true
+			s.Rows[key] = r
+		}
 		// Launches are one-shot arrivals, including attempts that never
 		// created a session. They have no corresponding live slot to free.
 		if r.Kind == core.ActivityLaunch {
@@ -441,6 +448,12 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 		}
 		s.Rows[key] = r
 	}
+	for key, r := range s.Rows {
+		if record := p.Records.GetShared(r.SessionID); record != nil && r.Completion != nil && r.Completion.CompletedOrdinal <= record.DecisionsDiscardedThroughOrdinal {
+			r.AnswerDismissed = true
+			s.Rows[key] = r
+		}
+	}
 	var retained []string
 	for key, r := range s.Rows {
 		if r.State == store.ActivityRetained {
@@ -551,7 +564,7 @@ func (r *RuntimeState) editActivity(p *wiretypes.RuntimeProjection, edit func(*s
 	if current == nil {
 		return nil, fmt.Errorf("Activity unavailable")
 	}
-	if p != nil && p.ActivityFeed != current.feed {
+	if p != nil && (p.ActivityFeed == nil || p.ActivityFeed.Revision != current.feed.Revision || p.ActivityFeed.Incarnation != current.feed.Incarnation) {
 		return nil, nil
 	} // a read already woke the follower
 	before := current.state

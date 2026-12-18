@@ -818,7 +818,8 @@ func TestPushReadyReportsActiveAndSnapshotLag(t *testing.T) {
 		t.Fatal("absent due entry did not report snapshotLagged")
 	}
 	awayPaused := pushTestRuntime(true)
-	awayPaused.DecisionCards.Insert("d1", core.DecisionCard{DecisionID: "d1", SessionID: "s1", Headline: "choose", Suspended: true})
+	awayPaused.Metadata.SessionAttention.Insert("s1", core.SessionAttentionUnreachable)
+	awayPaused.DecisionCards.Insert("d1", core.DecisionCard{DecisionID: "d1", SessionID: "s1", Headline: "choose"})
 	if _, _, err := pushReconcileStateWith(db, &awayPaused, 0, false, nil, &lagged); err != nil {
 		t.Fatal(err)
 	}

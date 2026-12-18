@@ -924,3 +924,25 @@ func TestActivityFeedFirstAnswerReplacesEvictedUpdate(t *testing.T) {
 		}
 	}
 }
+
+func TestActivityDiscardWatermarkRetiresLateAnswer(t *testing.T) {
+	p := attnRuntime()
+	p.Records.GetMut("parent").DecisionsDiscardedThroughOrdinal = 10
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	cards.Insert("parent", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{
+		{CompletedOrdinal: 10, PublishedOrdinal: 20, Kind: core.NotificationKindImportant, Relevance: &core.TurnRelevance{Answer: true}, Message: core.EntryMessageFound{Value: "old"}},
+		{CompletedOrdinal: 11, PublishedOrdinal: 21, Kind: core.NotificationKindImportant, Relevance: &core.TurnRelevance{Answer: true}, Message: core.EntryMessageFound{Value: "new"}},
+	}})
+	p.Metadata.NotificationCards = &cards
+	reconcileActivity(&s, &p)
+	var owner activityOwner
+	owner.publish(&s)
+	feed := owner.current.Load().feed
+	if len(feed.Answers) != 1 || feed.Answers[0].Completion.CompletedOrdinal != 11 {
+		t.Fatalf("answers: %+v", feed.Answers)
+	}
+	if len(feed.Entries) != 2 {
+		t.Fatalf("lost activity history: %+v", feed.Entries)
+	}
+}

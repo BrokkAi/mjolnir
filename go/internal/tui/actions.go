@@ -2088,9 +2088,6 @@ func notificationClearAvailable(dashboard *DashboardState) Availability {
 	if entry.decision.IsReviewCheckin() {
 		return AvailabilityHidden{}
 	}
-	if entry.decision.Suspended {
-		return AvailabilityBlocked{Reason: l10n.T(decisionSuspendedHint)}
-	}
 	if dashboard.decisionBlocked(entry.decision) {
 		return AvailabilityHidden{}
 	}

@@ -35,6 +35,26 @@ func TestWorkCompleteStampEligibility(t *testing.T) {
 	}
 }
 
+func TestWorkCompleteMovePreservesOnlyOpenEpisode(t *testing.T) {
+	var p wiretypes.RuntimeProjection
+	p.Records.Insert("s", core.SessionRecord{ID: "s", State: core.SessionStateStopped})
+	p.Moves.Insert("s", core.MoveOperation{})
+	rows := map[string]store.WorkCompleteRow{"s": {SessionID: "s", State: store.WorkCompleteStateOpen, EpisodeID: "episode"}}
+	if mutations, _ := workCompleteTransitions(&p, rows, 1); len(mutations) != 0 {
+		t.Fatalf("open episode changed during move: %+v", mutations)
+	}
+	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateArmed}
+	if mutations, _ := workCompleteTransitions(&p, rows, 2); len(mutations) != 1 || mutations[0].Row.State != store.WorkCompleteStateDismissed {
+		t.Fatalf("armed episode was not reset: %+v", mutations)
+	}
+	var stopped wiretypes.RuntimeProjection
+	stopped.Records.Insert("s", core.SessionRecord{ID: "s", State: core.SessionStateStopped})
+	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateOpen, EpisodeID: "episode"}
+	if mutations, _ := workCompleteTransitions(&stopped, rows, 3); len(mutations) != 1 || mutations[0].Row.State != store.WorkCompleteStateDismissed {
+		t.Fatalf("real stop did not reset open episode: %+v", mutations)
+	}
+}
+
 func TestWorkCompleteTransitions(t *testing.T) {
 	var p wiretypes.RuntimeProjection
 	verdInsertRunningSession(&p, "s")

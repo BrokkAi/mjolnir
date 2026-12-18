@@ -233,6 +233,11 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 			mutations = append(mutations, store.WorkCompleteMutation{Row: row})
 		}
 		if !record.State.IsActive() {
+			// A move temporarily stops the source. Preserve an already open
+			// episode, but never carry an armed episode across that transition.
+			if exists && row.State == store.WorkCompleteStateOpen && p.Moves.ContainsKey(id) {
+				continue
+			}
 			if (exists && (row.State != store.WorkCompleteStateDismissed || row.EpisodeID != "" || ordinal > row.CompletedOrdinal)) || (!exists && ordinal > 0) {
 				baseline()
 			}

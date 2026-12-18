@@ -582,9 +582,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
               {groups.map(group => {
                 const { row } = group;
                 const workspaceName = row.workspace_id ? workspaceNames[row.workspace_id] : undefined;
-                const suspended =
-                  group.cards.some(card => card.suspended) ||
-                  (group.elicitation !== null && openRouteFor(row) === 'resume');
+                const suspended = group.elicitation !== null && openRouteFor(row) === 'resume';
                 return (
                   <section key={group.groupKey} data-decision-session-group={group.sessionId} className="flex min-w-0 flex-col gap-3">
                     <header className="flex min-w-0 flex-wrap items-center gap-2 text-sm">

@@ -1264,8 +1264,8 @@ func insertSessionWithParent(tx *Transaction, session *core.SessionRecord, paren
              subagents, container_workspace, build_cache_json, launch_base,
              target_runtime_json, launch_branch, publication_json, checkout_json, project_json,
              review_json, no_project_memory, no_mailbox, oracle_choice, no_github_credentials,
-             notifications_ignored, staged_aws_profile, work_complete_ignored
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36)
+             notifications_ignored, staged_aws_profile, work_complete_ignored, decisions_discarded_through_ordinal
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37)
          ON CONFLICT(session_id) DO UPDATE SET
              title = excluded.title,
              harness_kind = excluded.harness_kind,
@@ -1340,6 +1340,7 @@ func insertSessionWithParent(tx *Transaction, session *core.SessionRecord, paren
 		session.NotificationsIgnored,
 		session.StagedAwsProfile,
 		session.WorkCompleteIgnored,
+		session.DecisionsDiscardedThroughOrdinal,
 	); err != nil {
 		return err
 	}
@@ -2428,13 +2429,13 @@ const sessionQuery = `SELECT s.session_id, s.title, s.harness_kind, s.last_profi
                 EXISTS(SELECT 1 FROM session_suspend_generations g WHERE g.session_id=s.session_id AND g.generation>0) AS lifecycle_generation_pinned,
                 (SELECT f.kind FROM session_failure_facts f WHERE f.session_id=s.session_id AND f.text IS s.last_error) AS last_error_kind,
                 (SELECT f.words FROM session_failure_facts f WHERE f.session_id=s.session_id AND f.text IS s.last_error) AS last_error_words, s.work_complete_ignored,
-                m.generation, m.build_dir, seal.generation IS NOT NULL
+                m.generation, m.build_dir, seal.generation IS NOT NULL, s.decisions_discarded_through_ordinal
          FROM sessions s JOIN session_contexts c USING(session_id)
          LEFT JOIN session_mirrors m ON m.session_id=s.session_id
          LEFT JOIN session_mirror_seals seal ON seal.session_id=m.session_id AND seal.generation=m.generation`
 
 // sessionQueryColumns is the number of columns sessionQuery selects.
-const sessionQueryColumns = 48
+const sessionQueryColumns = 49
 
 // saveFailureFact stores the kind of the record's failure beside the text it
 // belongs to. A record whose failure has no kind writes nothing: a fact
@@ -2591,6 +2592,9 @@ func decodeSession(row []any, interns *sessionInterns) (*core.SessionRecord, err
 		return nil, err
 	}
 	if record.NoGithubCredentials, err = sqlRowBool(row, 35); err != nil {
+		return nil, err
+	}
+	if record.DecisionsDiscardedThroughOrdinal, err = sqlRowUint64(row, 48); err != nil {
 		return nil, err
 	}
 	if record.WorkCompleteIgnored, err = sqlRowBool(row, 44); err != nil {

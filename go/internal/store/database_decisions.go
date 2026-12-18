@@ -46,8 +46,7 @@ type RespondDecisionOutcome struct {
 	Duplicate bool
 }
 type VisibleDecisionCard struct {
-	Card      core.DecisionCard
-	Suspended bool
+	Card core.DecisionCard
 }
 type DecisionAlreadyResolvedError struct{ Card core.DecisionCard }
 
@@ -174,6 +173,23 @@ func proposeDecisionWithGate(conn *Connection, in ProposeDecisionInput, root str
 			}
 			if !exists || child {
 				return out, fmt.Errorf("decision requires an existing top-level session")
+			}
+			var archived bool
+			var sessionState string
+			if err = tx.QueryRow("SELECT archived,state FROM sessions WHERE session_id=?", in.SessionID).Scan(&archived, &sessionState); err != nil {
+				return out, err
+			}
+			if archived {
+				return out, fmt.Errorf("decision requires an unarchived session")
+			}
+			if sessionState == "stopped" {
+				moving, err := hasRecoverableMoveWith(tx, in.SessionID)
+				if err != nil {
+					return out, err
+				}
+				if !moving {
+					return out, fmt.Errorf("decision requires an active session")
+				}
 			}
 			if err = core.ValidateDecisionProposal(in.Proposal); err != nil {
 				return out, err
@@ -585,8 +601,7 @@ func stampDecisionChange(tx *Transaction, decisionID string) error {
 	return err
 }
 
-// LoadOpenDecisionCards is the open cards shown now: those of the sessions
-// whose cards are shown, suspended while the session is stopped.
+// LoadOpenDecisionCards reads the open cards of visible sessions.
 func LoadOpenDecisionCards() ([]VisibleDecisionCard, error) {
 	path := DatabasePath()
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
@@ -620,9 +635,8 @@ func decisionChangeSeq(q Queryer) (int64, error) {
 
 // LoadRawOpenDecisionCardsSnapshot is every open card, whatever its session,
 // with the card change sequence they were read at: one read snapshot of the
-// cards alone. Whether a card is shown, and whether it is suspended, is the
-// reader's to decide from its own record of the session, so that the two are
-// never read at different times.
+// cards alone. The reader decides visibility from its session record, so
+// the two are never read at different times.
 func LoadRawOpenDecisionCardsSnapshot() ([]core.DecisionCard, int64, error) {
 	path := DatabasePath()
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
@@ -762,15 +776,15 @@ func rawDecisionCardDeltaWith(q Queryer, afterSeq int64) (RawDecisionCardDelta, 
 }
 
 func loadOpenDecisionCardsWith(conn Queryer) ([]VisibleDecisionCard, error) {
-	rows, err := conn.Query(`SELECT d.session_id,d.decision_id,s.state FROM decision_cards d JOIN sessions s ON s.session_id=d.session_id WHERE d.status='open' AND ` + decisionSessionVisibleSQL + ` ORDER BY d.created_at_ms DESC,d.decision_id ASC`)
+	rows, err := conn.Query(`SELECT d.session_id,d.decision_id FROM decision_cards d JOIN sessions s ON s.session_id=d.session_id WHERE d.status='open' AND ` + decisionSessionVisibleSQL + ` ORDER BY d.created_at_ms DESC,d.decision_id ASC`)
 	if err != nil {
 		return nil, err
 	}
-	type row struct{ session, id, state string }
+	type row struct{ session, id string }
 	var all []row
 	for rows.Next() {
 		var r row
-		if err = rows.Scan(&r.session, &r.id, &r.state); err != nil {
+		if err = rows.Scan(&r.session, &r.id); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -787,7 +801,7 @@ func loadOpenDecisionCardsWith(conn Queryer) ([]VisibleDecisionCard, error) {
 		if err != nil {
 			return nil, err
 		}
-		result = append(result, VisibleDecisionCard{Card: c, Suspended: core.SessionState(r.state) == core.SessionStateStopped})
+		result = append(result, VisibleDecisionCard{Card: c})
 	}
 	return result, nil
 }
@@ -845,4 +859,58 @@ func withdrawReviewCheckinCardsWith(tx *Transaction, sessionID string, roots []s
 		}
 	}
 	return count, nil
+}
+
+// DiscardSessionDecisionsInTx retires the decision inbox at a real stop or archive.
+func DiscardSessionDecisionsInTx(tx *Transaction, sessionID string, nowMs int64) (withdrawn int, clearedCheckin bool, err error) {
+	rows, err := tx.Query("SELECT decision_id,kind FROM decision_cards WHERE session_id=? AND status='open' ORDER BY decision_id", sessionID)
+	if err != nil {
+		return 0, false, err
+	}
+	type card struct{ id, kind string }
+	var cards []card
+	for rows.Next() {
+		var c card
+		if err = rows.Scan(&c.id, &c.kind); err != nil {
+			rows.Close()
+			return 0, false, err
+		}
+		cards = append(cards, c)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return 0, false, err
+	}
+	for _, c := range cards {
+		var seq int64
+		seq, err = nextDecisionChangeSeq(tx)
+		if err != nil {
+			return 0, false, err
+		}
+		_, err = tx.Exec("UPDATE decision_cards SET status='withdrawn',resolved_at_ms=?,change_seq=? WHERE decision_id=?", nowMs, seq, c.id)
+		if err != nil {
+			return 0, false, err
+		}
+		withdrawn++
+		clearedCheckin = clearedCheckin || c.kind == string(core.DecisionCardKindReviewCheckin)
+	}
+	if withdrawn > 0 {
+		tx.decisionCardsWithdrawn = true
+	}
+	_, err = tx.Exec(`UPDATE sessions SET decisions_discarded_through_ordinal=max(decisions_discarded_through_ordinal,
+ COALESCE((SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=?1),0),
+ COALESCE((SELECT max(CAST(json_extract(entry_json,'$.completion.completed_ordinal') AS INTEGER)) FROM activity_feed_entries
+ WHERE json_extract(entry_json,'$.session_id')=?1 AND json_extract(entry_json,'$.completion.relevance.answer')=1 AND COALESCE(json_extract(entry_json,'$.answer_dismissed'),0)=0),0)) WHERE session_id=?1`, sessionID)
+	if err != nil {
+		return 0, false, err
+	}
+	res, err := tx.Exec("UPDATE session_work_complete SET state='dismissed',episode_id='',reply_id='',updated_at_ms=? WHERE session_id=? AND (state!='dismissed' OR episode_id!='' OR reply_id!='')", nowMs, sessionID)
+	if err != nil {
+		return withdrawn, clearedCheckin, err
+	}
+	if n, nErr := res.RowsAffected(); nErr == nil && n > 0 {
+		tx.decisionCardsWithdrawn = true
+	}
+	return withdrawn, clearedCheckin, nil
 }

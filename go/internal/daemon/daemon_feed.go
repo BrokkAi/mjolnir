@@ -732,6 +732,21 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	full, browser, native, committed := captured.full, captured.browser, captured.nativeOwners, captured.committed
 	if activity := r.activity.current.Load(); activity != nil {
 		full.ActivityFeed = activity.feed
+		for _, answer := range activity.feed.Answers {
+			if record := full.Records.GetShared(answer.SessionID); record != nil && answer.Completion != nil && answer.Completion.CompletedOrdinal <= record.DecisionsDiscardedThroughOrdinal {
+				filtered := *activity.feed
+				filtered.Answers = slices.DeleteFunc(slices.Clone(activity.feed.Answers), func(entry core.ActivityFeedEntry) bool {
+					r := full.Records.GetShared(entry.SessionID)
+					return r != nil && entry.Completion != nil && entry.Completion.CompletedOrdinal <= r.DecisionsDiscardedThroughOrdinal
+				})
+				if reflect.DeepEqual(history.full.ActivityFeed, &filtered) {
+					full.ActivityFeed = history.full.ActivityFeed
+				} else {
+					full.ActivityFeed = &filtered
+				}
+				break
+			}
+		}
 		full.ActivityCutoffs = activity.state.Cutoffs
 		full.LegacyImportant = activity.state.LegacyImportant
 	}
@@ -978,7 +993,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 
 // sessionDecisionVisibilityChanges is the sessions that were added or
 // removed or changed state, archival, or mute settings: what decides whether
-// their open cards are shown and whether they are suspended.
+// their open cards are shown.
 func sessionDecisionVisibilityChanges(before, after core.SnapshotMap[string, core.SessionRecord]) []string {
 	var changed []string
 	for id := range before.Changes(after, func(a, b *core.SessionRecord) bool {
@@ -992,12 +1007,11 @@ func sessionDecisionVisibilityChanges(before, after core.SnapshotMap[string, cor
 // decisionCardIndex is every open card in the store, with what finds them
 // again, and the deck shown, derived from them and the session records alone.
 type decisionCardIndex struct {
-	// raw is every open card whatever its session, never suspended.
+	// raw is every open card whatever its session.
 	raw core.SnapshotMap[string, core.DecisionCard]
 	// bySession is the IDs of the open cards of each session.
 	bySession core.SnapshotMap[string, core.SnapshotMap[string, struct{}]]
-	// visible is the deck shown: the cards of the sessions whose cards are
-	// shown, suspended while their session is stopped.
+	// visible is the deck shown for visible sessions.
 	visible core.SnapshotMap[string, core.DecisionCard]
 	// changeSeq is the card change sequence raw was read at.
 	changeSeq int64
@@ -1035,8 +1049,7 @@ func (i *decisionCardIndex) dropRaw(id, session string) {
 
 // reconcile brings the shown deck to what raw says about one card, as its
 // session's record says it is to be shown: the one place a card's visibility
-// and suspension are decided, from the record the capture holds, so the two
-// can never come from different moments.
+// is decided from the record the capture holds.
 func (i *decisionCardIndex) reconcile(raw *core.DecisionCard, records core.SnapshotMap[string, core.SessionRecord]) {
 	record := records.GetShared(raw.SessionID)
 	if record == nil || !core.DecisionSessionVisible(record.State, record.Archived) {
@@ -1044,7 +1057,6 @@ func (i *decisionCardIndex) reconcile(raw *core.DecisionCard, records core.Snaps
 		return
 	}
 	card := *raw
-	card.Suspended = record.State == core.SessionStateStopped
 	card.HiddenInPriority = record.NotificationsIgnored && !card.IsReviewCheckin()
 	if held := i.visible.GetShared(card.DecisionID); held == nil || !server.DecisionCardWireEqual(held, &card) {
 		i.visible.Insert(card.DecisionID, card)
@@ -1054,7 +1066,7 @@ func (i *decisionCardIndex) reconcile(raw *core.DecisionCard, records core.Snaps
 // readOpenDecisionCards is the deck for the capture being made. The store is
 // read for the cards alone: all of them the first time, then only those
 // written since the sequence they were last read at, and only when a decision
-// write has committed. Which cards are shown, and which suspended, comes from
+// write has committed. Which cards are shown comes from
 // the session records of this capture, so a session changing state costs no
 // read at all, and every card not touched keeps its shared entry.
 func (r *runtimeHistory) readOpenDecisionCards(records core.SnapshotMap[string, core.SessionRecord], storeRev uint64, dbPath string) (decisionCardIndex, error) {

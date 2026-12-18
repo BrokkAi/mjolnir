@@ -368,6 +368,9 @@ func (s *HostState) Compose(sessionID string) (core.TurnReviewState, error) {
 // CheckinRefusal is why a review of roots may not start while a check-in is
 // due; nil when none is. The error is a StartRefusal.
 func (s *HostState) CheckinRefusal(sessionID string, roots []string) error {
+	if err := s.healCheckins(sessionID); err != nil {
+		return StartRefusal("could not reconcile review check-ins: " + err.Error())
+	}
 	owner, loaded := s.ReviewState[sessionID]
 	if !loaded {
 		return nil
@@ -551,6 +554,12 @@ func (s *HostState) SessionLoaded(ctx context.Context, sessionID string, result 
 	delete(s.Loading, sessionID)
 	if result.Err == nil {
 		s.Adopt(sessionID, &result.Value)
+		if err := s.healCheckins(sessionID); err != nil {
+			for _, event := range waiting {
+				refuse(event, "could not reconcile review check-ins: "+err.Error())
+			}
+			return
+		}
 		for _, event := range waiting {
 			s.Handle(ctx, event)
 		}
@@ -769,6 +778,8 @@ func outstandingRoots(records []core.PushFindingsRecord) []string {
 // refuse answers an event that cannot run, when it has a caller waiting.
 func refuse(event HostEvent, reason string) {
 	switch event := event.(type) {
+	case HostEventSessionSuspended:
+		event.Reply.Send(fmt.Errorf("%s", reason))
 	case HostEventStartPush:
 		event.Reply.Send(async.Result[any]{Err: StartRefusal(reason)})
 	case HostEventOverridePush:
@@ -788,4 +799,37 @@ func refuse(event HostEvent, reason string) {
 	default:
 		dropHostEvent(event)
 	}
+}
+
+// healCheckins keeps the gate armed when a lifecycle transaction withdrew its card.
+func (s *HostState) healCheckins(sessionID string) error {
+	owner := s.ReviewState[sessionID]
+	if owner == nil {
+		return nil
+	}
+	var withdrawn []string
+	for root, chain := range owner.Part.ReviewChains {
+		if !chain.IsArmed() || chain.CheckinDecisionID == nil {
+			continue
+		}
+		card, found, err := s.Environment.LoadDecisionCard(sessionID, *chain.CheckinDecisionID)
+		if err != nil {
+			return err
+		}
+		if found && card.Status == core.DecisionCardStatusOpen {
+			continue
+		}
+		withdrawn = append(withdrawn, root)
+	}
+	for _, root := range withdrawn {
+		chain := owner.Part.ReviewChains[root]
+		chain.CheckinDecisionID = nil
+		target := core.ReviewCheckinTargetCard
+		chain.CheckinTarget = &target
+		owner.Part.ReviewChains[root] = chain
+	}
+	if len(withdrawn) > 0 {
+		return s.Persist(sessionID, nil)
+	}
+	return nil
 }

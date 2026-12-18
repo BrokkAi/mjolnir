@@ -66,14 +66,19 @@ type Transaction struct {
 	connection *Connection
 	// immediate is whether the transaction took the write lock when it
 	// began.
-	immediate bool
+	immediate              bool
+	decisionCardsWithdrawn bool
 }
 
 // Commit commits the transaction. Inside a writer job it first checks the
 // state the job would publish, and rolls back when that state is invalid.
 func (t *Transaction) Commit() error {
 	defer t.ended()
-	return t.connection.commitChecked(t)
+	err := t.connection.commitChecked(t)
+	if err == nil && t.decisionCardsWithdrawn {
+		decisionCardsWriteRevision.Add(1)
+	}
+	return err
 }
 
 // Rollback undoes the transaction; after Commit it does nothing.
@@ -6529,6 +6534,12 @@ PRAGMA user_version=%[1]d;`, historyStoreRevision)); err != nil {
 		}
 	}
 
+	if version < priorityRedesignRevision {
+		if err := migratePriorityRedesign(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
@@ -7517,3 +7528,73 @@ CREATE TABLE IF NOT EXISTS history_native_ownership (
 ) STRICT;
 
 `
+
+func migratePriorityRedesign(c *Connection) error {
+	tx, err := c.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, col := range []struct{ table, name, definition string }{
+		{"sessions", "decisions_discarded_through_ordinal", "INTEGER NOT NULL DEFAULT 0"},
+		{"session_work_complete", "reply_id", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		has, e := tableHasColumn(tx, col.table, col.name)
+		if e != nil {
+			return e
+		}
+		if !has {
+			if _, e = tx.Exec("ALTER TABLE " + col.table + " ADD COLUMN " + col.name + " " + col.definition); e != nil {
+				return e
+			}
+		}
+	}
+	rows, err := tx.Query("SELECT session_id,archived FROM sessions WHERE archived=1 OR state='stopped'")
+	if err != nil {
+		return err
+	}
+	type candidate struct {
+		id       string
+		archived bool
+	}
+	var candidates []candidate
+	for rows.Next() {
+		var v candidate
+		if err = rows.Scan(&v.id, &v.archived); err != nil {
+			rows.Close()
+			return err
+		}
+		candidates = append(candidates, v)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, v := range candidates {
+		if !v.archived {
+			moving, e := hasRecoverableMoveWith(tx, v.id)
+			if e != nil {
+				return e
+			}
+			if moving {
+				continue
+			}
+		}
+		if _, _, err = DiscardSessionDecisionsInTx(tx, v.id, core.EpochMillis()); err != nil {
+			return err
+		}
+		// The migration also covers already dismissed historical answers.
+		if _, err = tx.Exec(`UPDATE sessions SET decisions_discarded_through_ordinal=max(decisions_discarded_through_ordinal,
+			COALESCE((SELECT max(CAST(json_extract(entry_json,'$.completion.completed_ordinal') AS INTEGER))
+			FROM activity_feed_entries WHERE json_extract(entry_json,'$.session_id')=?1
+			AND json_extract(entry_json,'$.completion.relevance.answer')=1),0)) WHERE session_id=?1`, v.id); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(fmt.Sprintf("INSERT INTO schema_migrations(version,applied_at) VALUES (%[1]d,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now')); PRAGMA user_version=%[1]d;", priorityRedesignRevision))
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}

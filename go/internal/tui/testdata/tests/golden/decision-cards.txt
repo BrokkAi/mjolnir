@@ -6,7 +6,7 @@
 │ Create   Open   Filter: _____________│││ Recommendation: Postgres, because it is one fewer service to operate.       │
 │                                      │││ …                                                                           │
 │› Priority  4 decisions               ││                                                                              │
-│  5m ago  Which storage backend shoul…│││ Refactor billing  DECISION  default · 5m ago   Suspended — resume to answer │
+│  5m ago  Which storage backend shoul…│││ Refactor billing  DECISION  default · 5m ago                                │
 │                                      │││ Which storage backend should the cache use?                                 │
 │hel ──────────────────────────────────│││ Both pass the load test; they differ in what they cost to run.              │
 │  ? Migrate the cache               ⋯ │││                                                                             │
@@ -65,7 +65,7 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sess
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ …                                                                           │
 │ Create   Open   Filter: _____________││                                                                              │
-│                                      │││ Refactor billing  DECISION  default · 5m ago   Suspended — resume to answer │
+│                                      │││ Refactor billing  DECISION  default · 5m ago                                │
 │› Priority  4 decisions               │││ Which storage backend should the cache use?                                 │
 │  5m ago  Which storage backend shoul…│││ Both pass the load test; they differ in what they cost to run.              │
 │                                      │││                                                                             │
@@ -120,13 +120,13 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sess
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Alt+g session · Alt+↑ scroll · Alt+a view · Tab actions │ ctrl+b then g sessions · o next (×1) · b panes · : / ? palette
-=== suspended card (120x60) ===
+=== second card (120x60) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority · Broken build ─────────────────────────────────────────────────────╮
 │ default ×1                         ≡ ││ Activity (0)   Decisions (4)                                                 │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ …                                                                           │
 │ Create   Open   Filter: _____________││                                                                              │
-│                                      │││ Refactor billing  DECISION  default · 5m ago   Suspended — resume to answer │
+│                                      │││ Refactor billing  DECISION  default · 5m ago                                │
 │› Priority  4 decisions               │││ Which storage backend should the cache use?                                 │
 │  5m ago  Which storage backend shoul…│││ Both pass the load test; they differ in what they cost to run.              │
 │                                      │││                                                                             │
@@ -248,7 +248,7 @@ Alt+g session · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ …                                                                           │
 │ Create   Open   Filter: _____________││                                                                              │
-│                                      │││ Refactor billing  DECISION  default · 5m ago   Suspended — resume to answer │
+│                                      │││ Refactor billing  DECISION  default · 5m ago                                │
 │› Priority  4 decisions               │││ Which storage backend should the cache use?                                 │
 │  5m ago  Which storage backend shoul…│││ Both pass the load test; they differ in what they cost to run.              │
 │                                      │││                                                                             │

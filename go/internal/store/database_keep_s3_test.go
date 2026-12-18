@@ -256,3 +256,84 @@ func TestSessionKeepS3RetiredListingAndConditionalDelete(t *testing.T) {
 		t.Fatalf("active deleted: %+v %v", got, err)
 	}
 }
+
+func TestDecisionDiscardSettlementPaths(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_DECISION_SETTLE", "decision-settle", "TestDecisionDiscardSettlementPaths") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	for _, tc := range []struct {
+		name     string
+		preserve bool
+		run      func(*core.SessionRecord) error
+	}{
+		{"suspend", false, func(s *core.SessionRecord) error { return SaveSuspendedSession(s) }},
+		{"closed", false, func(s *core.SessionRecord) error { return SaveClosedSessionWithCloseKind(s, core.CloseKindSuspend) }},
+		{"stopped", false, func(s *core.SessionRecord) error {
+			if err := SaveSession(s); err != nil {
+				return err
+			}
+			return SettleStoppedSuspend(s.ID)
+		}},
+		{"archive", false, func(s *core.SessionRecord) error { return SetSessionArchived(s.ID, true) }},
+		{"startup-archive", false, func(s *core.SessionRecord) error { return SaveStartupCleanupOutcome(s, true) }},
+		{"temporary", true, func(s *core.SessionRecord) error { return SaveTemporaryClose(s) }},
+		{"superseded", false, func(s *core.SessionRecord) error {
+			op := moveTestOperation(s)
+			if err := AcceptMoveOperation(&op, true); err != nil {
+				return err
+			}
+			op.Phase = core.MovePhaseCancelled
+			if err := SaveMoveOperation(&op); err != nil {
+				return err
+			}
+			return SettleSupersededMoveSourceWithCloseKind(s, nil, op.OperationID, true, core.CloseKindSuspend)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := session("decision-"+tc.name, "project")
+			record.State = core.SessionStateRunning
+			if err := SaveSession(&record); err != nil {
+				t.Fatal(err)
+			}
+			c, err := open(DatabasePath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			input := ProposeDecisionInput{SessionID: record.ID, RequestID: tc.name, Proposal: core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}}
+			if _, err = proposeDecisionWith(c, input); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = makeReviewCheckinCard(c, record.ID, tc.name+"-review", "/repo", 3, "findings"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = c.Exec("UPDATE materialized_sessions SET applied_event_ordinal=17 WHERE session_id=?", record.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = c.Exec("INSERT INTO session_work_complete(session_id,state,episode_id,reply_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms) VALUES (?,'open','ep','reply',1,1,1,1,1)", record.ID); err != nil {
+				t.Fatal(err)
+			}
+			record.State = core.SessionStateStopped
+			if err = tc.run(&record); err != nil {
+				t.Fatal(err)
+			}
+			var open, withdrawn, watermark int
+			if err = c.QueryRow("SELECT (SELECT count(*) FROM decision_cards WHERE session_id=?1 AND status='open'),(SELECT count(*) FROM decision_cards WHERE session_id=?1 AND status='withdrawn'),decisions_discarded_through_ordinal FROM sessions WHERE session_id=?1", record.ID).Scan(&open, &withdrawn, &watermark); err != nil {
+				t.Fatal(err)
+			}
+			var state, ep, reply string
+			if err = c.QueryRow("SELECT state,episode_id,reply_id FROM session_work_complete WHERE session_id=?", record.ID).Scan(&state, &ep, &reply); err != nil {
+				t.Fatal(err)
+			}
+			if tc.preserve {
+				if open != 2 || withdrawn != 0 || watermark != 0 || state != "open" || ep != "ep" || reply != "reply" {
+					t.Fatalf("preserve: %d %d %d %s %q %q", open, withdrawn, watermark, state, ep, reply)
+				}
+			} else if open != 0 || withdrawn != 2 || watermark != 17 || state != "dismissed" || ep != "" || reply != "" {
+				t.Fatalf("discard: %d %d %d %s %q %q", open, withdrawn, watermark, state, ep, reply)
+			}
+		})
+	}
+}

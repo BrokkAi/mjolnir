@@ -6,11 +6,11 @@ import { InlineMarkdown, MarkdownContent } from '../../components/MarkdownConten
 import { t, tf } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
-import { decisionSessionStatusLabel, relativeTime } from './notificationsLogic';
+import { liveSessionStatusLabel, relativeTime } from './notificationsLogic';
 import { submitDecision } from './submitDecision';
 
 export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip, conversation, showSession = !conversation, showHeadline = true }: {
-  card: DecisionCard; row: SessionRow; workspaceName?: string; now: number; active?: boolean; onSkip?: () => void; conversation?: { resume: (session: SessionRow) => void }; showSession?: boolean; showHeadline?: boolean;
+  card: DecisionCard; row: SessionRow; workspaceName?: string; now: number; active?: boolean; onSkip?: () => void; conversation?: boolean; showSession?: boolean; showHeadline?: boolean;
 }) {
   const dispatch = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
@@ -32,7 +32,7 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
           : kind === 'note' ? { kind: 'note', note: draft } : { kind: 'dismiss' });
       return;
     }
-    if (useUiStore.getState().decisionDrafts[card.decision_id]?.pending || card.suspended) return;
+    if (useUiStore.getState().decisionDrafts[card.decision_id]?.pending) return;
     setDecisionDraft(card.decision_id, { pending: true, error: null });
     try {
       const requestId = stored?.askId ?? newCommandId();
@@ -53,7 +53,7 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
   return <ActionCardShell active={active} onKeyDown={event => {
     if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key < '1' || event.key > '9') return;
     const option = card.options[Number(event.key) - 1];
-    if (option && !card.suspended && !pending) { event.preventDefault(); setSelected(option.id); }
+    if (option && !pending) { event.preventDefault(); setSelected(option.id); }
   }}>
     <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
       <ActionCardBadge tone="accent">{t('Decision')}</ActionCardBadge>
@@ -62,17 +62,13 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
       </ActionCardBadge>}
       {showSession && <>{workspaceName && <span>{workspaceName}</span>} <span>{row.title || row.id}</span></>}
       <span>{relativeTime(card.created_at_ms, now)}</span>
-      <span>{decisionSessionStatusLabel(row, card.suspended, t('Suspended — resume to answer'))}</span>
-      {card.suspended && <button type="button" className={button} onClick={() => {
-        if (conversation) conversation.resume(row);
-        else if (row.workspace_id) navigate({ name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'priority' });
-      }}>{t('Resume')}</button>}
+      <span>{liveSessionStatusLabel(row)}</span>
     </div>
     {showHeadline && <h2 className="mt-3 text-lg font-semibold text-fg"><InlineMarkdown text={card.headline} /></h2>}
     {card.summary && <div className="mt-2"><MarkdownContent text={card.summary} compact /></div>}
     {card.recommendation && <section className={card.summary?.trim() ? 'mt-[1lh]' : 'mt-2'}><h3 className="font-semibold text-fg">{t('Recommendation')}</h3><MarkdownContent text={card.recommendation} compact /></section>}
-    <div className="mt-3 space-y-2">{card.options.map((option, i) => <ActionCardOption key={option.id} index={i} label={option.label} recommended={option.recommended} markdownDescription description={option.consequence} selected={selected === option.id} disabled={card.suspended || pending} onSelect={() => setSelected(option.id)} />)}</div>
-    {selected && <button type="button" className={`${CARD_PRIMARY_BUTTON_CLASS} mt-2`} disabled={pending || card.suspended} onClick={() => void respond('option', selected)}>{t('Confirm selection')}</button>}
+    <div className="mt-3 space-y-2">{card.options.map((option, i) => <ActionCardOption key={option.id} index={i} label={option.label} recommended={option.recommended} markdownDescription description={option.consequence} selected={selected === option.id} disabled={pending} onSelect={() => setSelected(option.id)} />)}</div>
+    {selected && <button type="button" className={`${CARD_PRIMARY_BUTTON_CLASS} mt-2`} disabled={pending} onClick={() => void respond('option', selected)}>{t('Confirm selection')}</button>}
     {card.evidence?.map((block, i) => <section key={i} className="mt-3 min-w-0">
       {block.title && <h3 className="font-semibold text-fg"><InlineMarkdown text={block.title} /></h3>}
       {block.type === 'markdown' ? <MarkdownContent text={block.text} compact /> : <>
@@ -86,15 +82,15 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
       <MarkdownContent compact text={item.question} />
     </section>)}
     {!conversation && <form className="mt-3 flex flex-wrap gap-2" onSubmit={event => { event.preventDefault(); if (draft.trim()) void respond('note'); }}>
-      <input aria-label={t('Quick Reply')} className="min-w-0 grow basis-40 rounded-lg border border-line bg-bg px-3 text-fg" value={draft} onChange={event => setDraft(event.target.value)} placeholder={t('Quick Reply')} disabled={card.suspended || pending} />
-      {checkin && <button type="button" className={button} disabled={card.suspended || pending || !draft.trim()} onClick={() => void respond('ask')}>{t('Ask (keep paused)')}</button>}
-      <button type="submit" className={CARD_PRIMARY_BUTTON_CLASS} disabled={card.suspended || pending || !draft.trim()}>{checkin ? t('Steer & resume') : t('Send')}</button>
+      <input aria-label={t('Quick Reply')} className="min-w-0 grow basis-40 rounded-lg border border-line bg-bg px-3 text-fg" value={draft} onChange={event => setDraft(event.target.value)} placeholder={t('Quick Reply')} disabled={pending} />
+      {checkin && <button type="button" className={button} disabled={pending || !draft.trim()} onClick={() => void respond('ask')}>{t('Ask (keep paused)')}</button>}
+      <button type="submit" className={CARD_PRIMARY_BUTTON_CLASS} disabled={pending || !draft.trim()}>{checkin ? t('Steer & resume') : t('Send')}</button>
       {checkin && <span className="w-full text-xs text-muted">{t('Enter sends your reply and resumes review.')}</span>}
     </form>}
     {error && <p role="alert" className="mt-2 text-sm text-danger">{error}</p>}
     {/* Dismiss abandons the decision, so it sits alone at the far end from the buttons people use to move on. */}
     <div className="mt-3 flex flex-wrap items-center gap-2">
-      {!checkin && <ActionCardAbandonButton label={t('Dismiss')} discardLabel={t('Discard and dismiss')} guard={!conversation && draft.trim() !== ''} disabled={card.suspended || pending} onAbandon={() => void respond('dismiss')} />}
+      {!checkin && <ActionCardAbandonButton label={t('Dismiss')} discardLabel={t('Discard and dismiss')} guard={!conversation && draft.trim() !== ''} disabled={pending} onAbandon={() => void respond('dismiss')} />}
       {!conversation && <div className="ms-auto flex flex-wrap items-center gap-2">
         <button type="button" className={button} onClick={() => navigate({ name: 'conversation', sessionId: row.id, from: 'priority' })}>{t('Open Session ↗')}</button>
         {onSkip && <button type="button" className={button} onClick={onSkip}>{t('Skip')}</button>}

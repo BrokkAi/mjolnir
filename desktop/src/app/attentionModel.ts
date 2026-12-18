@@ -27,22 +27,19 @@ export interface DecisionOfferControls {
 /** The actions an alert may offer for a decision; Priority enforces the same rules on submit. */
 export function decisionOfferControls(card: {
   kind?: string;
-  suspended?: boolean;
   options: readonly { recommended?: boolean; id: string }[];
 }): DecisionOfferControls {
-  const suspended = Boolean(card.suspended);
-  const recommended = suspended ? undefined : card.options.find(option => option.recommended);
+  const recommended = card.options.find(option => option.recommended);
   return {
     ...(recommended ? { recommendedOptionId: recommended.id } : {}),
-    canReply: !suspended,
-    canDismiss: !suspended && card.kind !== 'review_checkin',
+    canReply: true,
+    canDismiss: card.kind !== 'review_checkin',
   };
 }
 
 /** The controls a decision alert offers; a change replaces its notification once. */
 export function decisionAttentionIdentity(card: {
   kind?: string;
-  suspended?: boolean;
   options: readonly { recommended?: boolean; id: string }[];
 }): string {
   return JSON.stringify(decisionOfferControls(card));

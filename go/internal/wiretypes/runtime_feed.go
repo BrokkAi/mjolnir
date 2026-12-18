@@ -2041,7 +2041,7 @@ func RuntimeDeltaBetween(before, after *RuntimeProjection) RuntimeDelta {
 		SessionCPU:        changes(before.SessionCPU, after.SessionCPU, feedJSONEqual[SessionCpuView]),
 		DecisionCards:     changes(before.DecisionCards, after.DecisionCards, feedJSONEqual[core.DecisionCard]),
 	}
-	if after.ActivityFeed != nil && (before.ActivityFeed == nil || before.ActivityFeed.Revision != after.ActivityFeed.Revision) {
+	if after.ActivityFeed != nil && before.ActivityFeed != after.ActivityFeed && !reflect.DeepEqual(before.ActivityFeed, after.ActivityFeed) {
 		delta.ActivityFeed = after.ActivityFeed
 	}
 	if before.Revision != after.Revision {

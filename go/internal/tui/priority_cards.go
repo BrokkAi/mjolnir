@@ -128,8 +128,6 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 			}
 			status, statusStyle := "", chat.Style{}
 			switch {
-			case card.Suspended:
-				status, statusStyle = l10n.T(decisionSuspendedTag), chat.Style{}.Foreground(palette.Warning)
 			case dashboard.sessionIsWorking(card.SessionID):
 				status, statusStyle = chat.ThemeGlyphs().Bullet+" "+l10n.T("working"), chat.Style{}.Foreground(palette.SessionActivity)
 			}
@@ -220,14 +218,11 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 
 	// Buttons: confirm a highlighted option, resume or open the session,
 	// dismiss, skip.
-	if _, choice, hasChoice := dashboard.selectedDecisionOption(card); hasChoice && !card.Suspended {
+	if _, choice, hasChoice := dashboard.selectedDecisionOption(card); hasChoice {
 		buttons = append(buttons, streamButton{
 			control(decisionControlConfirm),
 			l10n.F("Confirm option %d", choice+1), !blocked,
 		})
-	}
-	if card.Suspended {
-		buttons = append(buttons, streamButton{control(decisionControlResume), l10n.T("Resume"), true})
 	}
 	if !c.conversation {
 		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true})
@@ -265,9 +260,6 @@ func (c *streamContext) addDecisionReply(stream *priorityStream, index int, entr
 		editing := dashboard.focus.quickReplyField()
 		editor.DrawSingleLinePrompt(frame, row, editing && !blocked && active && c.focused && !dashboard.ModalOpen())
 	})
-	if card.Suspended {
-		return nil
-	}
 	askLabel, steerLabel := l10n.T("Ask"), l10n.T("Steer")
 	if card.IsReviewCheckin() {
 		askLabel, steerLabel = l10n.T("Ask (keep paused)"), l10n.T("Steer & resume")

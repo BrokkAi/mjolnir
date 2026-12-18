@@ -76,6 +76,8 @@ func (s *HostState) Handle(ctx context.Context, event HostEvent) bool {
 func (s *HostState) deferDuringLandingOpen(event HostEvent) bool {
 	var session string
 	switch e := event.(type) {
+	case HostEventSessionSuspended:
+		session = e.SessionID
 	case HostEventProposeReviewCheckin:
 		session = e.In.SessionID
 	case HostEventWithdrawReviewCheckin:
@@ -110,6 +112,8 @@ func (s *HostState) deferDuringRootCheckin(event HostEvent) bool {
 		HostEventInterrupted, HostEventQuestionTarget, HostEventRestoreGroups, HostEventReviewOpenSessions, HostEventStartupRecoveryFailed:
 		return false
 	case hostEventRetainSession:
+		session = e.SessionID
+	case HostEventSessionSuspended:
 		session = e.SessionID
 	case HostEventProposeReviewCheckin:
 		session = e.In.SessionID
@@ -278,6 +282,8 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 	// once and then owns. They wait for it.
 	var waitsFor *string
 	switch event := event.(type) {
+	case HostEventSessionSuspended:
+		waitsFor = &event.SessionID
 	case HostEventProposeReviewCheckin:
 		waitsFor = &event.In.SessionID
 	case HostEventWithdrawReviewCheckin:
@@ -302,6 +308,8 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 		}
 	}
 	switch event := event.(type) {
+	case HostEventSessionSuspended:
+		event.Reply.Send(s.healCheckins(event.SessionID))
 	case HostEventProposeReviewCheckin:
 		if strings.TrimSpace(event.In.RequestID) == "" {
 			event.Reply.Send(async.Result[store.ProposeDecisionOutcome]{Err: errors.New("request id required")})
@@ -751,6 +759,8 @@ func (s *HostState) startupRecoveryFailed(reason string) {
 			event.Reply.Send(async.Result[store.WithdrawDecisionOutcome]{Err: errors.New(failure)})
 		case HostEventRespondReviewCheckin:
 			event.Reply.Send(async.Result[store.RespondDecisionOutcome]{Err: errors.New(failure)})
+		case HostEventSessionSuspended:
+			event.Reply.Send(errors.New(failure))
 		case HostEventRecordRootCheckin:
 			event.Reply.Send(errors.New(failure))
 		case HostEventRecordSupervisorCheckin:
