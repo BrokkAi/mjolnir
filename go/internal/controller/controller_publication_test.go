@@ -100,6 +100,34 @@ func TestPublicationIgnoresLocalReplacementAncestry(t *testing.T) {
 	store.TestGit(source, []string{"replace", "--graft", "master", "private"})
 	store.TestGit(source, []string{"merge-base", "--is-ancestor", "private", "master"})
 	checkPublication(t, &session, core.PublicationStateUnknown)
+
+	// Git still reads legacy grafts even with --no-replace-objects.
+	store.TestGit(source, []string{"replace", "-d", "master"})
+	tip := store.TestGit(source, []string{"rev-parse", "master"})
+	local := store.TestGit(source, []string{"rev-parse", "private"})
+	info := filepath.Join(source, ".git", "info")
+	requireNoError(t, os.MkdirAll(info, 0o755))
+	requireNoError(t, os.WriteFile(filepath.Join(info, "grafts"), []byte(tip+" "+local+"\n"), 0o600))
+	checkPublication(t, &session, core.PublicationStateUnknown)
+}
+
+func TestPublicationRejectsAmbiguousOrigin(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	session := publicationClone(t)
+	source := session.ManagedWorktree.SourceRepository
+	origin := store.TestGit(source, []string{"remote", "get-url", "origin"})
+	store.TestGit(source, []string{"commit", "--allow-empty", "-m", "absent from saved origin"})
+	PublicationTestDeltaArchive(t.TempDir(), &session)
+	// ls-remote contacts the first URL, while config --get returns the last.
+	other := t.TempDir()
+	store.TestGit(other, []string{"init", "--bare"})
+	store.TestGit(source, []string{"push", other, "master"})
+	store.TestGit(source, []string{"remote", "set-url", "origin", other})
+	store.TestGit(source, []string{"remote", "set-url", "--add", "origin", origin})
+	checkPublication(t, &session, core.PublicationStateUnknown)
 }
 
 func TestPublicationKeepsEditsInLinkedWorktrees(t *testing.T) {

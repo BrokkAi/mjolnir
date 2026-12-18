@@ -21,7 +21,8 @@ After this change, an old clone can be checked whether its work is in an older a
 - [x] (2026-12-18 15:48Z) Reproduce starvation and establish the safety cases in isolated tests.
 - [x] (2026-12-18 15:50Z) Implement the common checker and bind results to current recovery data.
 - [x] (2026-12-18 15:52Z) Integrate scheduling, preview and final teardown and run focused regressions.
-- [ ] Complete lint and cross-platform validation, review and push this item only.
+- [x] (2026-12-18 15:55Z) Pass lint, native vet, Darwin and Windows vet and complete independent review of the first commit.
+- [x] (2026-12-18 15:56Z) Reproduce and fix both review findings. Submit the fixes for final review and repeat validation before pushing this item only.
 
 
 ## Surprises & Discoveries
@@ -30,6 +31,8 @@ After this change, an old clone can be checked whether its work is in an older a
 Production had five old managed clones without a checkpoint archive. Four had sealed mirrors with Git metadata and one had neither source. The scheduler placed all five ahead of previously checked clones. The checker rejected all five without updating their check times. Of 962 old clones with archives, 289 had the explicit reason `new-format publication assessment is not implemented yet`. The remaining 673 still need the old archive reader.
 
 Resume already verifies and selects the best recovery copy. A verified copy can still contain unpublished work. A local mirror being called “published” in the store only means it is available for Resume. It says nothing about Git publication.
+
+Git follows legacy grafts in `.git/info/grafts` even with replacement objects disabled. Also, `git config --get remote.origin.url` returns the last URL while `ls-remote origin` contacts the first. Both cases produced a false published result in local tests. The history walk now disables grafts on the host running Git and the remote check requires one matching effective URL.
 
 
 ## Decision Log
@@ -137,3 +140,5 @@ Keep the existing `core.PublicationAssessment` result and Resume's verified sele
 December 18 revision replaces the scheduler-only proposal at the user's request. It includes a shared checker and safe use of mirror results in the same item so no interim checkpoint-only API is needed.
 
 December 18 implementation revision records the isolated results. Resume narrows mirror files only after selection so publication sees every verified repository. One read-only Git history walk compares saved commits with the advertised branch tips, avoiding a process per pair of commits.
+
+December 18 review revision records the two Git regressions and their fixes. Both tests now retain the private commit with an unknown verdict. Archive preview continues to estimate bytes for archive files and attachments only. Mirror storage accounting is outside this eligibility change.

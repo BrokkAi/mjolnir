@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +15,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // rustLines is Rust's `str::lines`: split on `\n`, a trailing `\r` dropped
@@ -263,14 +266,35 @@ func checkClonePublication(id string, checkout *core.ManagedWorktree, copies []r
 	if len(heads) == 0 {
 		return errors.New("source advertises no branch tips")
 	}
+	return verifyPublishedCommits(executor, checkout, wanted, heads)
+}
+
+func verifyPublishedCommits(executor core.CommandExecutor, checkout *core.ManagedWorktree, wanted, heads map[string]struct{}) error {
 	// One walk asks if any saved history lies outside the union of the
 	// advertised heads. Missing objects leave the proof inconclusive.
-	args := []string{"--no-lazy-fetch", "--no-replace-objects", "rev-list", "--max-count=1"}
-	args = append(args, slices.Sorted(maps.Keys(wanted))...)
+	args := []string{"-C", checkout.SourceRepository, "--no-lazy-fetch", "--no-replace-objects", "rev-list", "--max-count=1"}
+	for _, oid := range slices.Sorted(maps.Keys(wanted)) {
+		args = append(args, oid+"^{commit}")
+	}
 	args = append(args, "--not")
 	args = append(args, slices.Sorted(maps.Keys(heads))...)
 	args = append(args, "--")
-	unpublished, err := managedGitStdout(executor, checkout.Target, checkout.SourceRepository, args, "verify saved commits against remote branch tips")
+	// --no-replace-objects doesn't turn off .git/info/grafts. Disable
+	// grafts on the machine doing the walk so only real parents count.
+	cmd := core.NewCommandSpec("git", args).WithPurpose("verify saved commits against remote branch tips")
+	cmd.Env["GIT_GRAFT_FILE"] = os.DevNull
+	if ssh := targets.ManagedTargetSSH(checkout.Target); ssh != nil {
+		executor = workerstaging.ProjectGitExecutor(executor, ssh)
+		cmd.Env["GIT_GRAFT_FILE"] = "/dev/null"
+		if ssh.Os == core.SshHostOsWindows {
+			cmd.Env["GIT_GRAFT_FILE"] = "NUL"
+		}
+	}
+	output, err := executor.Execute(&cmd)
+	if err != nil {
+		return err
+	}
+	unpublished, err := commandStdout(output, cmd.Purpose)
 	if err != nil {
 		return err
 	}
@@ -282,11 +306,14 @@ func checkClonePublication(id string, checkout *core.ManagedWorktree, copies []r
 
 func advertisedPublicationRefs(executor core.CommandExecutor, checkout *core.ManagedWorktree, origin string) (map[string]string, error) {
 	source := checkout.SourceRepository
-	url, err := managedGitStdout(executor, checkout.Target, source, []string{"config", "--get", "remote.origin.url"}, "verify source remote identity")
+	url, err := managedGitStdout(executor, checkout.Target, source, []string{"remote", "get-url", "--all", "origin"}, "verify source remote identity")
 	if err != nil {
 		return nil, err
 	}
-	currentURL, err := checkpoint.RedactOriginCredentials(strings.TrimSpace(url))
+	if strings.ContainsAny(url, "\r\n") {
+		return nil, errors.New("source origin has multiple URLs")
+	}
+	currentURL, err := checkpoint.RedactOriginCredentials(url)
 	if err != nil {
 		return nil, err
 	}
