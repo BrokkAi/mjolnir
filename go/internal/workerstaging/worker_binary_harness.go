@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
 
@@ -347,7 +346,7 @@ func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, 
 				}
 				return
 			}
-			if name == harness.AgentInstructionsFile() && !info.Mode().IsRegular() {
+			if name == harness.AgentInstructionsFile() && !info.Mode().IsRegular() && !core.ModeIsLink(info.Mode()) {
 				failures[index] = fmt.Errorf("profile instructions %s must be a regular file", from)
 				return
 			}
@@ -374,7 +373,7 @@ func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, 
 			return rustIOError(err)
 		}
 	}
-	if err := stageLayeredSkills(harness, skillSources, destination); err != nil {
+	if err := stageLayeredSkills(harness, skillSources.ForProfile(source), destination); err != nil {
 		return err
 	}
 	if err := StripStagedRefreshToken(harness, destination); err != nil {
@@ -423,19 +422,13 @@ func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, 
 	return nil
 }
 
-// stageLayeredSkills copies both user skill layers while retaining file
+// stageLayeredSkills copies the selected skills while retaining file
 // permissions and large assets.
 func stageLayeredSkills(harness core.HarnessKind, sources core.SkillSources, destination string) error {
 	for _, dir := range harness.SyncedSkillDirs() {
-		var harnessDir *string
-		overridden := map[string]struct{}{}
-		if sources.HarnessHome != nil {
-			root := pathJoin(*sources.HarnessHome, dir)
-			harnessDir = &root
-			var err error
-			if overridden, err = core.HarnessOverriddenSkillNames(harness, dir, root); err != nil {
-				return err
-			}
+		layers, err := sources.Layers(harness, dir)
+		if err != nil {
+			return err
 		}
 		prefix := dir + "/"
 		var owned []string
@@ -444,44 +437,20 @@ func stageLayeredSkills(harness core.HarnessKind, sources core.SkillSources, des
 				owned = append(owned, name)
 			}
 		}
-		type layer struct {
-			root   string
-			shared bool
-		}
-		var layers []layer
-		if dir == "skills" && sources.SharedDir != nil {
-			layers = append(layers, layer{*sources.SharedDir, true})
-		}
-		if harnessDir != nil {
-			layers = append(layers, layer{*harnessDir, false})
-		}
 		for _, layer := range layers {
-			if info, err := os.Stat(layer.root); err != nil || !info.IsDir() {
-				continue
-			}
 			excluded := make([]string, 0, len(owned))
 			for _, name := range owned {
-				excluded = append(excluded, pathJoin(layer.root, name))
+				excluded = append(excluded, pathJoin(layer.Root, name))
 			}
 			entered := map[string]struct{}{}
-			resolved, err := core.Canonicalize(layer.root)
+			resolved, err := core.Canonicalize(layer.Root)
 			if err != nil {
-				return fmt.Errorf("resolve skills directory %s: %w", layer.root, rustIOError(err))
+				return fmt.Errorf("resolve skills directory %s: %w", layer.Root, rustIOError(err))
 			}
 			entered[resolved] = struct{}{}
-			children, err := os.ReadDir(layer.root)
-			if err != nil {
-				return fmt.Errorf("list skills directory %s: %w", layer.root, rustIOError(err))
-			}
-			for _, child := range children {
+			for _, child := range layer.Entries {
 				name := child.Name()
-				if utf8.ValidString(name) && slices.Contains(owned, name) {
-					continue
-				}
-				if _, replaced := overridden[name]; layer.shared && replaced {
-					continue
-				}
-				if err := CopyProfileEntryWithin(pathJoin(layer.root, name), pathJoin(destination, dir, name), entered, excluded); err != nil {
+				if err := CopyProfileEntryWithin(pathJoin(layer.Root, name), pathJoin(destination, dir, name), entered, excluded); err != nil {
 					return err
 				}
 			}

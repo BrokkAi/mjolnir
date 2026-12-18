@@ -1133,7 +1133,9 @@ only to the staged copy.
 If a Codex profile has no `rules/` directory, Mjolnir copies the whole
 `~/.codex/rules/` directory, including automatic command approvals and
 restrictions. An existing profile directory takes precedence even when
-empty. Mjolnir never merges the two rule sets.
+empty. Muse uses the same directory policy for its user rules.
+Mjolnir never merges the two rule sets. A broken profile link to a rules
+directory blocks inheritance until you repair or remove the link.
 
 Credentials and settings stay specific to the selected profile.
 So do system prompt replacements such as Kimi's
@@ -1311,6 +1313,16 @@ authoritative and pushes it to live sessions on the same reconciliation cycle.
 This direction is deliberate: a session cannot overwrite the canonical skills
 tree on your machine. DSH can load skills from its own `.agents/skills` trees,
 but Mjolnir does not manage those yet.
+
+For each skill name, launch and live sync use the first available entry in
+this order.
+
+1. The selected profile's `skills/` directory
+2. The harness's default `skills/` directory, such as `~/.codex/skills/`
+3. The shared `~/.agents/skills/` directory
+
+A profile's copy replaces the entire skill. Other skills continue to inherit.
+Removing a profile override restores the next available copy on the next sync.
 
 Claude Code and Codex also keep skills of their own under `skills/`. Claude
 Code provisions `skills/synced/` from your claude.ai account and moves skills it

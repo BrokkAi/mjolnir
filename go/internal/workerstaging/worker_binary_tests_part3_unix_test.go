@@ -132,12 +132,13 @@ func TestStagingAndSyncAgreeOnLinkedAndOversizedSkills(t *testing.T) {
 func TestStageClaudeProfileSkipsDanglingAllowlistSymlinks(t *testing.T) {
 	outside := t.TempDir()
 	home := t.TempDir()
+	writeFixture(t, filepath.Join(outside, "CLAUDE.md"), []byte("default instructions"))
 	makeFixtureLink(t, filepath.Join(outside, "missing"), filepath.Join(home, "CLAUDE.md"))
 	writeFixture(t, filepath.Join(home, "settings.json"), []byte("{}"))
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 
-	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(outside), staged); err != nil {
 		t.Fatal(err)
 	}
 
@@ -146,5 +147,19 @@ func TestStageClaudeProfileSkipsDanglingAllowlistSymlinks(t *testing.T) {
 	}
 	if !isFile(filepath.Join(staged, "settings.json")) {
 		t.Fatal("the settings were not staged")
+	}
+}
+
+func TestDanglingCodexRulesLinkNeverEnablesInheritedApprovals(t *testing.T) {
+	defaultHome := t.TempDir()
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	writeFixture(t, filepath.Join(defaultHome, "rules/default.rules"), []byte("prefix_rule(pattern=[\"example\"], decision=\"allow\")\n"))
+	makeFixtureLink(t, filepath.Join(defaultHome, "missing"), filepath.Join(profile.Home, "rules"))
+	staged := t.TempDir()
+	if err := StageProfile(&profile, core.SkillSourcesForHome(defaultHome), staged); err != nil {
+		t.Fatal(err)
+	}
+	if fixtureExists(filepath.Join(staged, "rules")) {
+		t.Fatal("a broken profile link enabled default approvals")
 	}
 }

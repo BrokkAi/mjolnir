@@ -1332,7 +1332,7 @@ func (k HarnessKind) AgentInstructionsFile() string {
 // InheritsProfileEntry identifies entries supplied by the default home
 // when absent. Skills have their own per-name lookup.
 func (k HarnessKind) InheritsProfileEntry(name string) bool {
-	return name == k.AgentInstructionsFile() || (k == HarnessKindCodex && name == "rules")
+	return name == k.AgentInstructionsFile() || (name == "rules" && (k == HarnessKindCodex || k.IsMuse()))
 }
 
 // ProfileEntry resolves the source that staging and discovery read.
@@ -1363,12 +1363,23 @@ func (k HarnessKind) ProfileEntry(selected, name string, defaultHome *string) (s
 			}
 		}
 		path := filepath.Join(home, name)
-		if info, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
-			if err == nil && k == HarnessKindCodex && name == "rules" && !info.IsDir() {
-				return path, nil, fmt.Errorf("Codex rules %s must be a directory", path)
-			}
-			return path, info, err
+		// Only an absent entry permits inheritance. A dangling link still
+		// occupies the name and must never enable default command approvals.
+		info, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
 		}
+		if err == nil && ModeIsLink(info.Mode()) {
+			target, statErr := os.Stat(path)
+			if errors.Is(statErr, fs.ErrNotExist) {
+				return path, info, nil
+			}
+			info, err = target, statErr
+		}
+		if err == nil && name == "rules" && !info.IsDir() {
+			return path, nil, fmt.Errorf("rules path %s must be a directory", path)
+		}
+		return path, info, err
 	}
 	return filepath.Join(selected, name), nil, nil
 }
