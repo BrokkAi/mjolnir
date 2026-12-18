@@ -2541,7 +2541,7 @@ func (h HarnessProfile) openCodeQuotaProvider() QuotaProvider {
 		if err != nil {
 			return unavailable(fmt.Errorf("read %s: %w", path, err))
 		}
-		value, ok := opencodeConfiguration(string(text))
+		value, ok := OpencodeConfiguration(string(text))
 		if !ok {
 			return unavailable(fmt.Errorf("parse OpenCode configuration %s", path))
 		}
@@ -3430,9 +3430,9 @@ type openCodeEnvironment struct {
 	references map[string]struct{}
 }
 
-// opencodeConfiguration parses OpenCode's JSONC (comments and trailing
+// OpencodeConfiguration parses OpenCode's JSONC (comments and trailing
 // commas, not JavaScript).
-func opencodeConfiguration(text string) (any, bool) {
+func OpencodeConfiguration(text string) (any, bool) {
 	standard, err := hujson.Standardize([]byte(text))
 	if err != nil {
 		return nil, false
@@ -3464,7 +3464,7 @@ func openCodeEnvironmentRead(home string) openCodeEnvironment {
 var openCodeEnvironmentReference = regexp.MustCompile(`\{env:([^}]+)\}`)
 
 func (e *openCodeEnvironment) addConfiguration(text string) {
-	configuration, ok := opencodeConfiguration(text)
+	configuration, ok := OpencodeConfiguration(text)
 	if !ok {
 		return
 	}

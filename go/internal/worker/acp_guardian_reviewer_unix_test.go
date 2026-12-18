@@ -121,6 +121,7 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			write(filepath.Join(home, "mcp-config.json"), `{"mcpServers":{"mj-agents": {}}}`)
 			write(filepath.Join(home, harness.AgentInstructionsFile()), "the session's standing instructions")
 		case core.HarnessKindOpenCode:
+			write(filepath.Join(home, "opencode.jsonc"), "{ not valid")
 			write(filepath.Join(home, "opencode.json"), `{"model":"synthetic/model","provider":{"synthetic":{}},"plugins":["sign-in-plugin"],"mcp":{"servers":{"mj-agents":{}}},"instructions":["rules.md"],"permissions":[{"action":"*","resource":"*","effect":"allow"}]}`)
 			write(filepath.Join(home, harness.AgentInstructionsFile()), "the session's standing instructions")
 			write(filepath.Join(home, ".data/opencode/opencode.db"), "the session's database")
@@ -143,7 +144,14 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 		if !strings.HasPrefix(reviewer, profile) {
 			t.Fatalf("reviewer home %s is outside %s", reviewer, profile)
 		}
-		if copied, err := os.ReadFile(filepath.Join(reviewer, harness.CredentialFileName())); err != nil || string(copied) != "synthetic login" {
+		copied, err := os.ReadFile(filepath.Join(reviewer, harness.CredentialFileName()))
+		switch {
+		case harness.KeepsLoginsInDatabase():
+			// Two databases would hold one rotating refresh token.
+			if err == nil {
+				t.Fatalf("%s: a second copy of the login reached the reviewer", harness)
+			}
+		case err != nil || string(copied) != "synthetic login":
 			t.Fatalf("login %q %v", copied, err)
 		}
 		if _, err := os.Stat(filepath.Join(reviewer, "mcp.json")); err == nil {
@@ -217,13 +225,15 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 					t.Fatalf("%s lost", key)
 				}
 			}
-			for _, file := range []string{harness.AgentInstructionsFile(), ".data/opencode/opencode.db"} {
+			// The login lives in the session's database, which stays the
+			// reviewer's too; nothing of it or of the session is copied.
+			for _, file := range []string{harness.AgentInstructionsFile(), ".data", "opencode.jsonc"} {
 				if _, err := os.Stat(filepath.Join(reviewer, file)); err == nil {
 					t.Fatalf("the session's %s reached the reviewer", file)
 				}
 			}
-			if environment["OPENCODE_CONFIG_DIR"] != reviewer || environment["XDG_DATA_HOME"] != filepath.Join(reviewer, ".data") {
-				t.Fatalf("reviewer environment still names the session's home: %v", environment)
+			if environment["OPENCODE_CONFIG_DIR"] != reviewer || environment["XDG_DATA_HOME"] != filepath.Join(home, ".data") {
+				t.Fatalf("reviewer environment: config %q data %q", environment["OPENCODE_CONFIG_DIR"], environment["XDG_DATA_HOME"])
 			}
 		default:
 		}

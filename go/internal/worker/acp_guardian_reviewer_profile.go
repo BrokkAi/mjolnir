@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -94,8 +95,13 @@ func reviewerProfileStage(harness core.HarnessKind, environment map[string]strin
 		if err := reviewerCopyFile(source, home, "device_id"); err != nil {
 			return "", err
 		}
-	} else if err := reviewerCopyFile(source, home, harness.CredentialFileName()); err != nil {
-		return "", err
+	} else if !harness.KeepsLoginsInDatabase() {
+		// OpenCode's logins live in the session's database, which refreshes
+		// them in place. The reviewer keeps using that database (see below)
+		// instead of importing a second copy of a rotating token.
+		if err := reviewerCopyFile(source, home, harness.CredentialFileName()); err != nil {
+			return "", err
+		}
 	}
 	switch harness {
 	case core.HarnessKindCodex:
@@ -140,12 +146,24 @@ func reviewerProfileStage(harness core.HarnessKind, environment map[string]strin
 			}
 		}
 	case core.HarnessKindOpenCode:
-		// The login is the staged export copied above; the launch imports it
-		// into the reviewer's own database. The session's AGENTS.md, skills
-		// and database stay behind. opencode.json keeps the provider settings
-		// and the person's plugins, which a provider may need to sign in
-		// (opencodeReviewerEnvironment keeps the same plugins).
+		// Only the configuration directory is the reviewer's own: the
+		// session's AGENTS.md, skills and other files there stay behind.
+		// opencode.json keeps the provider settings and the person's
+		// plugins, which a provider may need to sign in
+		// (opencodeReviewerEnvironment keeps the same plugins). OpenCode
+		// skips a configuration file that is not valid JSONC, so does this.
 		for _, file := range []string{"opencode.json", "opencode.jsonc"} {
+			data, ok, err := reviewerReadOptional(filepath.Join(source, file))
+			if err != nil {
+				return "", err
+			}
+			if !ok {
+				continue
+			}
+			if configuration, valid := core.OpencodeConfiguration(string(data)); !valid || reviewerNotObject(configuration) {
+				slog.Warn("skipping the reviewer's OpenCode configuration that is not a JSONC object", "target", "mj_guardian", "file", filepath.Join(source, file))
+				continue
+			}
 			if err := reviewerStageJSON(source, home, file, opencodeReviewerDroppedConfig...); err != nil {
 				return "", err
 			}
@@ -182,9 +200,25 @@ func reviewerProfileStage(harness core.HarnessKind, environment map[string]strin
 	default:
 		panic("unreachable: DSH and MiniMax Code stage no reviewer home")
 	}
+	data, hasData := core.LookupEnvironment(environment, "XDG_DATA_HOME")
 	harness.ConfigureStagedHomeEnvironment(home, environment)
+	if harness == core.HarnessKindOpenCode {
+		// The database holds the logins and the session's own state, and
+		// has one owner: the session. The reviewer opens that database as
+		// it did before it had a configuration directory of its own.
+		if hasData {
+			applyEnvOverrides(environment, map[string]string{"XDG_DATA_HOME": data})
+		} else {
+			removeEnvKey(environment, "XDG_DATA_HOME")
+		}
+	}
 	staged = true
 	return profile, nil
+}
+
+func reviewerNotObject(configuration any) bool {
+	_, isObject := configuration.(map[string]any)
+	return !isObject
 }
 
 // reviewerReadOptional reads path; ok is false when it does not exist.
