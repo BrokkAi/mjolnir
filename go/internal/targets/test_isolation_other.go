@@ -13,7 +13,9 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// Output runs the child and returns its output without judging it.
+// Output runs the child and returns its output. It panics when the child
+// ran no test (see requireRan) and otherwise leaves the verdict to the
+// caller.
 func (t *IsolatedTest) Output() core.ProcessOutput {
 	defer t.removeConfigDir()
 	command := t.command
@@ -26,7 +28,7 @@ func (t *IsolatedTest) Output() core.ProcessOutput {
 	if err != nil && !errors.As(err, &exited) {
 		panic(fmt.Sprintf("run isolated %s: %v", t.name, err))
 	}
-	return core.ProcessOutput{Status: command.ProcessState, Stdout: stdout.Bytes(), Stderr: stderr.Bytes()}
+	return t.requireRan(core.ProcessOutput{Status: command.ProcessState, Stdout: stdout.Bytes(), Stderr: stderr.Bytes()})
 }
 
 // MakeTreeWritable does nothing off Unix: a read-only file is removed there

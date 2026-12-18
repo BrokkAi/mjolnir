@@ -23,7 +23,9 @@ func (t *IsolatedTest) IncludeIgnored() *IsolatedTest {
 	return t.Env(IncludeIgnoredEnv, "1")
 }
 
-// Output runs the child and returns its output without judging it.
+// Output runs the child and returns its output. It panics when the child
+// ran no test (see requireRan) and otherwise leaves the verdict to the
+// caller.
 func (t *IsolatedTest) Output() core.ProcessOutput {
 	defer t.removeConfigDir()
 	if t.storeRoot != "" {
@@ -33,7 +35,7 @@ func (t *IsolatedTest) Output() core.ProcessOutput {
 		// root the permissions never bite, so a local run hides the problem.
 		defer MakeTreeWritable(t.storeRoot)
 	}
-	return t.outputUnix()
+	return t.requireRan(t.outputUnix())
 }
 
 // MakeTreeWritable gives the owner write permission on every directory and

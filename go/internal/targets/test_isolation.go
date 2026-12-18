@@ -13,6 +13,7 @@
 package targets
 
 import (
+	"bytes"
 	"fmt"
 	"log/slog"
 	"os"
@@ -80,7 +81,9 @@ func TestName(modulePath string, test string) string {
 //
 // Build the name with TestName.
 type IsolatedTest struct {
-	name    string
+	name string
+	// pattern is the -test.run expression the child was given.
+	pattern string
 	command *exec.Cmd
 	// env holds the variables set (value) or removed (nil) for the child,
 	// applied over the inherited environment as Rust's Command does.
@@ -104,9 +107,11 @@ func NewIsolatedTest(name string) *IsolatedTest {
 	if index := strings.LastIndex(name, "::"); index >= 0 {
 		selected = name[index+len("::"):]
 	}
+	pattern := "^" + selected + "$"
 	test := &IsolatedTest{
 		name:    name,
-		command: exec.Command(executable, "-test.run=^"+selected+"$", "-test.v"),
+		pattern: pattern,
+		command: exec.Command(executable, "-test.run="+pattern, "-test.v"),
 		env:     map[string]*string{},
 	}
 	// The instance name selects the default viewer port and the store
@@ -188,6 +193,25 @@ func (t *IsolatedTest) removeConfigDir() {
 		_ = os.RemoveAll(t.configDir)
 		t.configDir = ""
 	}
+}
+
+// requireRan panics when the child exited successfully without running any
+// test. Go's test binary exits 0 when -test.run matches nothing, so a
+// misspelled or renamed selection would otherwise skip the isolated body
+// without a trace. With -test.v every test that starts, even one that then
+// skips, prints a "=== RUN" line, so its absence means nothing was selected.
+// Both Output implementations end here, and Run and every wrapper go through
+// Output. A child that failed is left to the caller: it did not skip quietly.
+func (t *IsolatedTest) requireRan(output core.ProcessOutput) core.ProcessOutput {
+	if output.Status == nil || !output.Status.Success() {
+		return output
+	}
+	marker := []byte("=== RUN ")
+	if bytes.HasPrefix(output.Stdout, marker) || bytes.Contains(output.Stdout, append([]byte("\n"), marker...)) {
+		return output
+	}
+	panic(fmt.Sprintf("isolated %s ran no tests: -test.run=%s matched none in this test binary\nstdout:\n%s\nstderr:\n%s",
+		t.name, t.pattern, lossyText(output.Stdout), lossyText(output.Stderr)))
 }
 
 // Run runs the child and fails this test with its output if it did not
