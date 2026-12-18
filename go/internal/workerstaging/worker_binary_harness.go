@@ -340,18 +340,18 @@ func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, 
 			if slices.Contains(harness.SyncedSkillDirs(), name) {
 				return
 			}
-			if name == harness.AgentInstructionsFile() {
-				path, err := profile.InstructionPath(skillSources.HarnessHome)
-				if err == nil && path != "" {
-					err = installCopyFile(path, pathJoin(destination, name))
+			from, info, err := harness.ProfileEntry(source, name, skillSources.HarnessHome)
+			if err != nil || info == nil {
+				if name == harness.AgentInstructionsFile() {
+					failures[index] = err
 				}
-				failures[index] = err
 				return
 			}
-			from := pathJoin(source, name)
-			if _, err := os.Stat(from); err == nil {
-				failures[index] = CopyProfileEntryExcept(from, pathJoin(destination, name), harnessOwned)
+			if name == harness.AgentInstructionsFile() && !info.Mode().IsRegular() {
+				failures[index] = fmt.Errorf("profile instructions %s must be a regular file", from)
+				return
 			}
+			failures[index] = CopyProfileEntryExcept(from, pathJoin(destination, name), harnessOwned)
 		})
 	}
 	group.Wait()

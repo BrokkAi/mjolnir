@@ -741,13 +741,13 @@ value = "preserved"
 }
 
 func TestStagingInheritsMissingInstructionsOnly(t *testing.T) {
-	for _, kind := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindCopilot} {
+	for _, kind := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindCopilot, core.HarnessKindKimi} {
 		t.Run(string(kind), func(t *testing.T) {
 			profile := core.NewHarnessProfile(kind, t.TempDir())
 			defaultHome := t.TempDir()
 			name := kind.AgentInstructionsFile()
 			writeFixture(t, filepath.Join(defaultHome, name), []byte("host guidance"))
-			for _, private := range []string{"auth.json", "config.toml", "settings.json", "config.json", ".credentials.json"} {
+			for _, private := range []string{"auth.json", "config.toml", "settings.json", "config.json", ".credentials.json", "SYSTEM.md", "instructions.md"} {
 				writeFixture(t, filepath.Join(defaultHome, private), []byte("{}"))
 			}
 			stage := func(want string) {

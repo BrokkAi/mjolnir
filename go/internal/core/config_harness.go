@@ -1281,7 +1281,7 @@ func (k HarnessKind) CatalogInputPaths() []string {
 	case HarnessKindAntigravity:
 		return []string{"antigravity-cli/settings.json", "config/projects/default-cli-project.json"}
 	case HarnessKindDsh:
-		return []string{DshSdkProfilePatchPath, "AGENTS.md"}
+		return []string{DshSdkProfilePatchPath, k.AgentInstructionsFile()}
 	case HarnessKindMcode:
 		return []string{}
 	case HarnessKindCopilot:
@@ -1329,48 +1329,39 @@ func (k HarnessKind) AgentInstructionsFile() string {
 	return "AGENTS.md"
 }
 
-// InstructionPath selects a single source for the staged instruction file.
-// A present but empty primary file deliberately opts out of inheritance.
-func (h HarnessProfile) InstructionPath(defaultHome *string) (string, error) {
-	homes := []string{h.Home}
-	if defaultHome != nil && *defaultHome != h.Home {
+// ProfileEntry resolves the file that staging and discovery read. Only
+// personal instructions inherit. An empty primary file opts out.
+func (k HarnessKind) ProfileEntry(selected, name string, defaultHome *string) (string, os.FileInfo, error) {
+	instructions := name == k.AgentInstructionsFile()
+	homes := []string{selected}
+	if instructions && defaultHome != nil && *defaultHome != selected {
 		homes = append(homes, *defaultHome)
 	}
 	for _, home := range homes {
-		if h.Kind == HarnessKindCodex {
+		if instructions && k == HarnessKindCodex {
 			// Codex ignores blank overrides. Stage the winner as AGENTS.md
 			// so the override cannot hide Mjolnir's appended session notes.
 			override := filepath.Join(home, "AGENTS.override.md")
 			info, err := os.Stat(override)
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return "", err
+				return override, nil, err
 			}
 			if err == nil && info.Mode().IsRegular() {
 				data, err := os.ReadFile(override)
 				if err != nil {
-					return "", err
+					return override, nil, err
 				}
 				if len(bytes.TrimSpace(data)) != 0 {
-					return override, nil
+					return override, info, nil
 				}
 			}
 		}
-		path := filepath.Join(home, h.Kind.AgentInstructionsFile())
-		info, err := os.Stat(path)
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			continue
-		case err != nil:
-			return "", err
-		case info.Mode().IsRegular():
-			return path, nil
-		case h.Kind == HarnessKindDsh:
-			return "", dshInstructionsNotRegular(path)
-		default:
-			return "", fmt.Errorf("profile instructions %s must be a regular file", path)
+		path := filepath.Join(home, name)
+		if info, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			return path, info, err
 		}
 	}
-	return "", nil
+	return filepath.Join(selected, name), nil, nil
 }
 
 // SyncedSkillDirs is the harness-home-relative directories Hel keeps in sync
@@ -3258,10 +3249,6 @@ func (h HarnessProfile) EnsureStagedInstructionsDeliverable(id, staged string) e
 	return nil
 }
 
-func dshInstructionsNotRegular(path string) error {
-	return l10n.NewError("%s is not a regular file, but dsh-acp accepts instructions only from a regular AGENTS.md. Replace it with a regular file.", path)
-}
-
 // ensureInstructionsDeliverable: dsh-acp limits each instruction file it reads
 // (UndeliverableDshInstructions); every other harness owns its
 // instruction-file validation.
@@ -3270,12 +3257,9 @@ func (h HarnessProfile) ensureInstructionsDeliverable(staged *string) error {
 		return nil
 	}
 	name := h.Kind.AgentInstructionsFile()
-	own, err := h.InstructionPath(CanonicalSkillSources(h.Kind).HarnessHome)
+	own, _, err := h.Kind.ProfileEntry(h.Home, name, CanonicalSkillSources(h.Kind).HarnessHome)
 	if err != nil {
 		return err
-	}
-	if own == "" {
-		own = filepath.Join(h.Home, name)
 	}
 	checked := own
 	if staged != nil {
@@ -3289,7 +3273,7 @@ func (h HarnessProfile) ensureInstructionsDeliverable(staged *string) error {
 	case nil:
 		return nil
 	case UndeliverableDshInstructionsNotRegularFile:
-		return dshInstructionsNotRegular(own)
+		return l10n.NewError("%s is not a regular file, but dsh-acp accepts instructions only from a regular AGENTS.md. Replace it with a regular file.", own)
 	case UndeliverableDshInstructionsNotUtf8:
 		return l10n.NewError("%s is not UTF-8 text (line %d has the first byte that is not), but dsh-acp accepts only UTF-8 instructions. Save the file as UTF-8.", own, problem.Line)
 	case UndeliverableDshInstructionsTooLong:

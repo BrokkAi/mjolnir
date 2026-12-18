@@ -166,6 +166,8 @@ const recentEditWindow = 2 * 30 * time.Second
 
 // fileStat is one watched input's cheap identity.
 type fileStat struct {
+	// Switching between inherited and local instructions can preserve size and mtime.
+	path string
 	// mtime is the modification time in Unix nanoseconds; hasMtime false is
 	// Rust's None, for a platform that reports none.
 	mtime    int64
@@ -2434,14 +2436,14 @@ func definitionHomeAndKind(def *definition) (homeKey, bool) {
 //
 // The inputs are the files HarnessKind.CatalogInputPaths names for kind: the
 // harness's own configuration and the files that change what its discovery
-// reports. Staging copies `home/<name>` verbatim, so the owner watches what a
-// probe will stage. Read paths never touch these; the home watch and the
+// reports. Watch the same source the probe stages, including inherited
+// personal instructions. Read paths never touch these; the home watch and the
 // probes read them, from background tasks.
 func hashHomeInputs(home string, kind core.HarnessKind) ([]watchedInput, bool) {
 	names := kind.CatalogInputPaths()
 	inputs := make([]watchedInput, 0, len(names))
 	for _, name := range names {
-		input, err := readWatchedInput(filepath.Join(home, name), nil)
+		input, err := readWatchedInput(home, kind, name, nil)
 		if err != nil {
 			return nil, false
 		}
@@ -2472,7 +2474,7 @@ func pollHomeFiles(home string, kind core.HarnessKind, previous *homeFiles) (hom
 		if previous != nil {
 			previousInput = &previous.inputs[index]
 		}
-		input, err := readWatchedInput(filepath.Join(home, name), previousInput)
+		input, err := readWatchedInput(home, kind, name, previousInput)
 		if err != nil {
 			slog.Debug("home catalog watch skipped this pass", "home", home, "input", name, "error", err.Error())
 			return homeFiles{}, false
@@ -2497,18 +2499,18 @@ func pollHomeFiles(home string, kind core.HarnessKind, previous *homeFiles) (hom
 // block the watch; a regular file that cannot be read is too. previous lets a
 // regular file whose stat is unchanged and not recently written keep its hash
 // without being read.
-func readWatchedInput(path string, previous *watchedInput) (watchedInput, error) {
-	info, err := os.Stat(path)
+func readWatchedInput(home string, kind core.HarnessKind, name string, previous *watchedInput) (watchedInput, error) {
+	path, info, err := kind.ProfileEntry(home, name, core.CanonicalSkillSources(kind).HarnessHome)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return watchedInput{kind: watchedMissing}, nil
-		}
 		return watchedInput{}, err
+	}
+	if info == nil {
+		return watchedInput{kind: watchedMissing}, nil
 	}
 	if !info.Mode().IsRegular() {
 		return watchedInput{kind: watchedUnreadable}, nil
 	}
-	stat := fileStat{mtime: info.ModTime().UnixNano(), hasMtime: true, size: uint64(info.Size())}
+	stat := fileStat{path: path, mtime: info.ModTime().UnixNano(), hasMtime: true, size: uint64(info.Size())}
 	mtime := time.Unix(0, stat.mtime)
 	now := time.Now()
 	recentlyWritten := !now.Before(mtime) && now.Sub(mtime) < recentEditWindow
