@@ -601,6 +601,9 @@ func encodeJSONValue(value any) any {
 }
 
 func (s *TranscriptSummary) Observe(update *schema.SessionUpdate) {
+	if core.ClosesAssistantMessage(update) {
+		s.openMessage = nil
+	}
 	switch {
 	case update.AgentMessageChunk != nil:
 		chunk := update.AgentMessageChunk
@@ -624,7 +627,6 @@ func (s *TranscriptSummary) Observe(update *schema.SessionUpdate) {
 			s.openMessage = &id
 		}
 	case update.ToolCall != nil:
-		s.openMessage = nil
 		call := update.ToolCall
 		id := string(call.ToolCallID)
 		raw := mustMarshalJSONValue(encodeJSONValue(call))
@@ -645,7 +647,6 @@ func (s *TranscriptSummary) Observe(update *schema.SessionUpdate) {
 		}
 		s.demoteTools()
 	case update.ToolCallUpdate != nil:
-		s.openMessage = nil
 		fields := update.ToolCallUpdate
 		entry := s.toolEntry(string(fields.ToolCallID))
 		if entry == nil {
@@ -694,10 +695,7 @@ func (s *TranscriptSummary) Observe(update *schema.SessionUpdate) {
 		entry.addTerminalRefs(value)
 		entry.Text = toolLabel(value)
 		entry.Tool = value
-	case update.AgentThoughtChunk != nil:
-		s.openMessage = nil
 	case update.Plan != nil:
-		s.openMessage = nil
 		s.push(SummaryRolePlan, "", string(mustMarshalJSONValue(encodeJSONValue(update.Plan))), nil)
 	}
 	// Bound retained live payloads, including strings nested in raw ACP

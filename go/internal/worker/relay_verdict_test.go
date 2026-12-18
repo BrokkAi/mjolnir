@@ -2113,8 +2113,20 @@ func TestGlideUnnamedMessageBoundaries(t *testing.T) {
 	journalTestClaim(t, r)
 	journalTestSessionUpdate(t, r, verdictUpdateFromJSON(t, `{"sessionUpdate":"tool_call","toolCallId":"build","title":"Build"}`))
 	journalTestSessionUpdate(t, r, verdictUpdateFromJSON(t, `{"sessionUpdate":"agent_message_chunk","content":{"type":"image","data":"YQ==","mimeType":"image/png"}}`))
-	settledReplyWithID(t, r, nil, "The worker.")
+	settledReplyWithID(t, r, nil, "The ")
 	journalTestSessionUpdate(t, r, verdictUpdateFromJSON(t, `{"sessionUpdate":"tool_call_update","toolCallId":"build","status":"completed"}`))
+	if len(r.snapshot.PendingRatings) != 0 {
+		t.Fatal("tool completion queued a partial sentence")
+	}
+	settledReplyWithID(t, r, nil, "wo")
+	journalTestSessionUpdate(t, r, verdictUpdateFromJSON(t, `{"sessionUpdate":"tool_call_update","toolCallId":"missing","status":"completed"}`))
+	settledReplyWithID(t, r, nil, "rk")
+	journalTestSessionUpdate(t, r, verdictUpdateFromJSON(t, `{"sessionUpdate":"tool_call_update","toolCallId":"build","status":"in_progress"}`))
+	settledReplyWithID(t, r, nil, "er.")
+	journalTestSessionUpdate(t, r, verdictUpdateFromJSON(t, `{"sessionUpdate":"tool_call","toolCallId":"test","title":"Test"}`))
+	if tail := rtJudgeEvidence(r, core.HarnessKindClaude, core.TurnPhaseRunning).AssistantTextTail; tail != "The worker." {
+		t.Fatalf("tool progress split the worker's reply %q", tail)
+	}
 	checkRatedText(t, r, "[image]The worker.")
 	settledReplyWithID(t, r, nil, "The app")
 	journalTestRecord(t, r, core.RelayObservationElicitationRequested{Request: core.ElicitationRequest{ID: "form"}})

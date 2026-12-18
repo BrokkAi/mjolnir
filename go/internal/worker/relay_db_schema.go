@@ -128,6 +128,12 @@ func relayDBOpenInspection(path string, query string) (*relayDBConnection, error
 	return &relayDBConnection{db: db, conn: pinned}, nil
 }
 
+// The additive table is empty for relays created before message ratings.
+// Current writers install it on open. Inspection of old files is read-only.
+const relayDBRatingsSchema = `CREATE TABLE IF NOT EXISTS message_ratings (
+	message_id TEXT PRIMARY KEY, pending_json TEXT, published_json TEXT
+);`
+
 func relayDBCreateSchema(conn relayDBExecer) error {
 	_, err := conn.Exec(`
         CREATE TABLE meta (
@@ -150,6 +156,7 @@ func relayDBCreateSchema(conn relayDBExecer) error {
         CREATE INDEX idx_mailbox_delivered_ord ON mailbox_delivered(delivered_ordinal);
         CREATE TABLE elicitations (elicitation_id TEXT PRIMARY KEY, request_json TEXT);
         CREATE TABLE native_agents (agent_id TEXT PRIMARY KEY, agent_json TEXT, replay_json TEXT);
+        ` + relayDBRatingsSchema + `
         CREATE TABLE outbox_events (
             ordinal INTEGER PRIMARY KEY, format INTEGER NOT NULL,
             previous_digest TEXT NOT NULL, digest TEXT NOT NULL,

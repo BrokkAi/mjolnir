@@ -461,7 +461,7 @@ func (c *TurnContext) Observe(update *schema.SessionUpdate) {
 			state.assistantTextTail += Tail(chunk.Content.Text.Text, core.AssistantTextBytes)
 			state.assistantTextTail = Tail(state.assistantTextTail, core.AssistantTextBytes)
 		}
-	case update.ToolCall != nil, update.ToolCallUpdate != nil, update.AgentThoughtChunk != nil:
+	case core.ClosesAssistantMessage(update):
 		completeMessage(state)
 	}
 }

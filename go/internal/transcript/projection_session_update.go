@@ -29,12 +29,14 @@ func projectSessionUpdate(
 		execution = *mutation.Execution
 	}
 	_, running := execution.(core.MaterializedExecutionStateRunning)
+	if core.ClosesAssistantMessage(update) {
+		closeStreamKind(index, mutation, true, event.RecordedAtMs)
+	}
 	switch {
 	case update.AgentMessageChunk != nil:
 		closeStreamKind(index, mutation, false, event.RecordedAtMs)
 		return pushStreamChunk(current, index, mutation, event, true, running, update.AgentMessageChunk)
 	case update.AgentThoughtChunk != nil:
-		closeStreamKind(index, mutation, true, event.RecordedAtMs)
 		return pushStreamChunk(current, index, mutation, event, false, running, update.AgentThoughtChunk)
 	// CommandStarted is the controller's canonical local user message.
 	case update.UserMessageChunk != nil:
@@ -43,7 +45,7 @@ func projectSessionUpdate(
 	case update.ToolCallUpdate != nil:
 		return projectToolCallUpdate(current, index, event, update.ToolCallUpdate, mutation)
 	case update.Plan != nil:
-		closeStreams(index, mutation, event.RecordedAtMs)
+		closeStreamKind(index, mutation, false, event.RecordedAtMs)
 		plan, err := projectionJSON(update.Plan)
 		if err != nil {
 			return err
@@ -146,7 +148,7 @@ func projectToolCall(
 			}, mutation)
 		}
 	}
-	closeStreams(index, mutation, event.RecordedAtMs)
+	closeStreamKind(index, mutation, false, event.RecordedAtMs)
 	claimed, err := fallbackTerminalAlreadyClaimed(index, call)
 	if err != nil {
 		return err
@@ -289,7 +291,7 @@ func projectToolCallUpdate(
 			return nil
 		}
 	}
-	closeStreams(index, mutation, event.RecordedAtMs)
+	closeStreamKind(index, mutation, false, event.RecordedAtMs)
 	item.LastChangedAtMs = max(item.LastChangedAtMs, event.RecordedAtMs)
 	attachTerminalOutputs(current, index, mutation, &item)
 	if err := consumeFallbackTerminalTools(index, mutation, &item, false); err != nil {

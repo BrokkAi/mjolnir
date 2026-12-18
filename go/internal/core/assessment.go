@@ -883,15 +883,16 @@ type CheckpointOpenRequest struct {
 // Checkpoint is kept at the archive boundary as JSON so canonical equality
 // remains exact.
 type Checkpoint struct {
-	PendingRatings []TurnAssessment       `json:"pending_ratings,omitempty"`
-	MessageStream  *MessageStream         `json:"message_stream,omitempty"`
-	OpenRequest    *CheckpointOpenRequest `json:"open_request,omitempty"`
-	Version        uint32                 `json:"version"`
-	Context        *ContextHistory        `json:"context"`
-	Assessment     *TurnAssessment        `json:"assessment"`
-	Continuation   ContinuationState      `json:"continuation"`
-	CapacityRetry  *CapacityRetry         `json:"capacity_retry"`
-	TurnCompletion *TurnCompletion        `json:"turn_completion"`
+	PendingRatings   map[string]SharedSnapshot[TurnAssessment] `json:"pending_ratings,omitempty"`
+	PublishedRatings map[string]MessagePosition                `json:"published_ratings,omitempty"`
+	MessageStream    *MessageStream                            `json:"message_stream,omitempty"`
+	OpenRequest      *CheckpointOpenRequest                    `json:"open_request,omitempty"`
+	Version          uint32                                    `json:"version"`
+	Context          *ContextHistory                           `json:"context"`
+	Assessment       *TurnAssessment                           `json:"assessment"`
+	Continuation     ContinuationState                         `json:"continuation"`
+	CapacityRetry    *CapacityRetry                            `json:"capacity_retry"`
+	TurnCompletion   *TurnCompletion                           `json:"turn_completion"`
 }
 
 // UnmarshalJSON refuses unknown members (serde deny_unknown_fields).
@@ -921,12 +922,13 @@ func CheckpointDecode(value any) (Checkpoint, error) {
 	if len(data) > 256*1024 {
 		active := state
 		active.PendingRatings = nil
+		active.PublishedRatings = nil
 		active.MessageStream = nil
 		if err := EnsureSerializedBudget(active, 256*1024, "assessment checkpoint"); err != nil {
 			return Checkpoint{}, err
 		}
-		for i := range state.PendingRatings {
-			if err := EnsureSerializedBudget(state.PendingRatings[i], 256*1024, "pending rating"); err != nil {
+		for _, rating := range state.PendingRatings {
+			if err := EnsureSerializedBudget(rating, 256*1024, "pending rating"); err != nil {
 				return Checkpoint{}, err
 			}
 		}

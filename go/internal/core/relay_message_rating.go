@@ -2,7 +2,6 @@ package core
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
@@ -16,10 +15,6 @@ type MessageStream struct {
 	Position MessagePosition `json:"position"`
 	Last     uint64          `json:"last"`
 	AtMs     int64           `json:"at_ms"`
-
-	// Only named, published items can return after closing and have a
-	// dismissal to preserve. Reading an alert removes it from the stack.
-	Published map[string]MessagePosition `json:"published,omitempty"`
 }
 
 type MessagePosition struct {
@@ -49,7 +44,7 @@ func (s *RelaySnapshot) MessageRatingItem(u *acpschema.SessionUpdate, ordinal ui
 		}
 		return open
 	}
-	if u.ToolCall != nil || u.ToolCallUpdate != nil || u.AgentThoughtChunk != nil || u.Plan != nil {
+	if ClosesAssistantMessage(u) {
 		return open
 	}
 	return ""
@@ -118,28 +113,27 @@ func (s *RelaySnapshot) queueMessage() {
 	// Resolve identity at queue time. An earlier version might have
 	// finished classifying while this one was still streaming.
 	pos := stream.Position
-	if published, ok := stream.Published[id]; ok {
+	if prior, ok := s.PendingRatings[id]; ok {
+		pos = *prior.Get().Message
+	} else if published, ok := s.PublishedRatings[id]; ok {
 		pos = published
-	}
-	if i := slices.IndexFunc(s.PendingRatings, func(a TurnAssessment) bool { return a.TurnID == id }); i >= 0 {
-		pos = *s.PendingRatings[i].Message
-		s.PendingRatings = slices.Delete(s.PendingRatings, i, i+1)
 	}
 	a := TurnAssessmentPending(id, pos.First, stream.AtMs, CompletionEvidence{})
 	a.Revision = revision
 	a.Message = &pos
 	a.Evidence = &TurnEvidence{Phase: TurnPhaseMessage, Authorization: &history}
-	s.PendingRatings = append(s.PendingRatings, a)
+	if s.PendingRatings == nil {
+		s.PendingRatings = make(map[string]SharedSnapshot[TurnAssessment])
+	}
+	s.PendingRatings[id] = NewSharedSnapshot(a)
 }
 
 func (s *RelaySnapshot) applyMessageRating(a *TurnAssessment, ordinal uint64) {
-	items := s.PendingRatings
-	index := slices.IndexFunc(items, func(item TurnAssessment) bool { return item.Revision == a.Revision })
 	if a.Status == StatusFailed {
-		items[index] = *a
+		s.PendingRatings[a.TurnID] = NewSharedSnapshot(*a)
 		return
 	}
-	s.PendingRatings = slices.Delete(items, index, index+1)
+	delete(s.PendingRatings, a.TurnID)
 	if a.Glide == nil {
 		return
 	}
@@ -158,11 +152,13 @@ func (s *RelaySnapshot) applyMessageRating(a *TurnAssessment, ordinal uint64) {
 	if s.MessageStream.Open == a.TurnID {
 		s.MessageStream.Position = pos
 	}
+	// Only named items can resume after closing. Preserve their
+	// dismissal even after reading the notification clears the stack.
 	if pos.Named {
-		if s.MessageStream.Published == nil {
-			s.MessageStream.Published = make(map[string]MessagePosition)
+		if s.PublishedRatings == nil {
+			s.PublishedRatings = make(map[string]MessagePosition)
 		}
-		s.MessageStream.Published[a.TurnID] = pos
+		s.PublishedRatings[a.TurnID] = pos
 	}
 	recordNotification(s, NotificationStackEntry{
 		CompletedOrdinal: a.CompletedOrdinal, CompletedAtMs: a.CompletedAtMs, PublishedOrdinal: pos.Published,

@@ -714,11 +714,15 @@ func (r *DurableRelay) pendingMessageRating() (PendingRepliedVerdict, bool) {
 		return PendingRepliedVerdict{}, false
 	}
 	now := core.EpochMillis()
-	for i := range r.snapshot.PendingRatings {
-		a := &r.snapshot.PendingRatings[i]
-		if r.readyForVerdict(a, now) {
-			return r.beginVerdict(a), true
+	var first *core.TurnAssessment
+	for _, job := range r.snapshot.PendingRatings {
+		a := job.Get()
+		if (first == nil || a.Revision < first.Revision) && r.readyForVerdict(a, now) {
+			first = a
 		}
+	}
+	if first != nil {
+		return r.beginVerdict(first), true
 	}
 	return PendingRepliedVerdict{}, false
 }

@@ -88,7 +88,6 @@ var relayDBParts = []relayDBPart{
 		{"active_user_shells", func(s *core.RelaySnapshot) any { return s.ActiveUserShells }},
 	}},
 	{"assessment_attention", []relayDBPartField{
-		{"pending_ratings", func(s *core.RelaySnapshot) any { return s.PendingRatings }},
 		{"message_stream", func(s *core.RelaySnapshot) any { return s.MessageStream }},
 		{"completed_reply_message", func(s *core.RelaySnapshot) any { return s.CompletedReplyMessage }},
 		{"assessment_questions", func(s *core.RelaySnapshot) any { return s.AssessmentQuestions }},
@@ -155,7 +154,7 @@ var relayDBOtherFields = []string{
 	"store_id", "session_id", "latest_ordinal", "latest_digest", "acknowledged_through",
 	"acknowledged_digest", "recovery_floor_ordinal", "recovery_floor_digest",
 	"handled_commands", "dispatches", "native_agents", "native_agent_replay",
-	"pending_elicitations", "delivered_mailbox_event_keys",
+	"pending_elicitations", "delivered_mailbox_event_keys", "pending_ratings", "published_ratings",
 }
 
 // relayDBEncodeField is serde_json::to_value of one snapshot field on its own,
@@ -250,6 +249,8 @@ func relayDBPersistSnapshotDiff(tx relayDBExecer, prev *core.RelaySnapshot, next
 			}
 		}
 	}
+	var oldPending map[string]core.SharedSnapshot[core.TurnAssessment]
+	var oldPublished map[string]core.MessagePosition
 	var oldCommands map[string]core.HandledRelayCommand
 	var oldDispatches map[string]core.RelayDispatchRecord
 	var oldAgents map[string]core.NativeAgent
@@ -257,9 +258,18 @@ func relayDBPersistSnapshotDiff(tx relayDBExecer, prev *core.RelaySnapshot, next
 	var oldElicitations map[string]*core.ElicitationRequest
 	var oldDelivered map[string]uint64
 	if prev != nil {
+		oldPending, oldPublished = prev.PendingRatings, prev.PublishedRatings
 		oldCommands, oldDispatches = prev.HandledCommands, prev.Dispatches
 		oldAgents, oldReplay = prev.NativeAgents, prev.NativeAgentReplay
 		oldElicitations, oldDelivered = prev.PendingElicitations, prev.DeliveredMailboxEventKeys
+	}
+	ratings, err := relayDBSyncPairs(tx, relayDBKeyedTable{"message_ratings", "message_id", "pending_json", "published_json"},
+		oldPending, next.PendingRatings, oldPublished, next.PublishedRatings)
+	if err != nil {
+		return relaySnapshotDiff{}, err
+	}
+	if ratings.upserted || len(ratings.deleted) != 0 {
+		onlyFrontier = false
 	}
 	commands, err := relayDBSyncPairs(tx, relayDBKeyedTable{"commands", "command_id", "handled_json", "dispatch_json"},
 		oldCommands, next.HandledCommands, oldDispatches, next.Dispatches)
@@ -352,7 +362,15 @@ func relayDBEncodeOptional[T any](values map[string]T, key string) (*string, err
 func relayDBChanged[T any](old, next map[string]T, key string) bool {
 	oldValue, hadOld := old[key]
 	newValue, hasNew := next[key]
-	return hadOld != hasNew || (hasNew && !core.ValueEqual(oldValue, newValue))
+	if !hadOld || !hasNew {
+		return hadOld != hasNew
+	}
+	// Snapshot clones share immutable values. Avoid comparing all of a
+	// pending message's evidence on every unrelated journal append.
+	if shared, ok := any(oldValue).(interface{ PtrEq(T) bool }); ok && shared.PtrEq(newValue) {
+		return false
+	}
+	return !core.ValueEqual(oldValue, newValue)
 }
 
 // relayDBSyncPairs brings the table's rows to the new maps, writing only the
@@ -558,6 +576,16 @@ func relayDBLoadSnapshot(conn relayDBExecer) (core.RelaySnapshot, error) {
 	}
 	if len(seen) != len(relayDBPartNames) {
 		return core.RelaySnapshot{}, errors.New("missing relay state part")
+	}
+	var hasRatings bool
+	if err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='message_ratings')").Scan(&hasRatings); err != nil {
+		return core.RelaySnapshot{}, err
+	}
+	if hasRatings {
+		if err := relayDBReadPairs(conn, image, "SELECT message_id,pending_json,published_json FROM message_ratings",
+			"pending_ratings", "published_ratings", true); err != nil {
+			return core.RelaySnapshot{}, err
+		}
 	}
 	if err := relayDBReadPairs(conn, image, "SELECT command_id,handled_json,dispatch_json FROM commands",
 		"handled_commands", "dispatches", true); err != nil {

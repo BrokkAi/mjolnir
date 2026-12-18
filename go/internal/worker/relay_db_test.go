@@ -685,6 +685,37 @@ func dbAgent(reason *string, stable *string, parent *string) core.NativeAgent {
 	}
 }
 
+func TestRatingRetryChangesOnlyItsOwnRowAfterUpgrade(t *testing.T) {
+	root := t.TempDir()
+	db, before := dbOpen(root)
+	// A relay from before message ratings, including read-only inspection.
+	dbExec(db.conn, "DROP TABLE message_ratings")
+	dbEqual(t, dbMust(relayDBLoadSnapshot(db.conn)), before)
+	dbClose(db)
+
+	db, s := dbOpen(root)
+	defer dbClose(db)
+	s.PendingRatings = make(map[string]core.SharedSnapshot[core.TurnAssessment])
+	for i, id := range []string{"agent:first", "agent:next"} {
+		ordinal := uint64(i + 1)
+		a := core.TurnAssessmentPending(id, ordinal, 100, core.CompletionEvidence{})
+		a.Message = &core.MessagePosition{First: ordinal, Named: true}
+		a.Evidence = &core.TurnEvidence{Phase: core.TurnPhaseMessage}
+		s.PendingRatings[id] = core.NewSharedSnapshot(a)
+	}
+	dbCommit(db, &s, nil, nil)
+	dbExec(db.conn, `CREATE TEMP TRIGGER keep_other_jobs BEFORE UPDATE ON message_ratings
+		WHEN old.message_id != 'agent:first' BEGIN SELECT RAISE(ABORT, 'rewrote another rating'); END`)
+	dbExec(db.conn, `CREATE TEMP TRIGGER keep_state BEFORE INSERT ON state_parts
+		BEGIN SELECT RAISE(ABORT, 'rewrote a snapshot part'); END`)
+
+	first := s.PendingRatings["agent:first"].IntoInner()
+	first.Status, first.Failures = core.StatusFailed, 1
+	dbNoErr(s.ApplyTurnAssessmentUpdated(&first, 3, 101))
+	dbCommit(db, &s, nil, nil)
+	dbEqual(t, dbMust(relayDBLoadSnapshot(db.conn)), s)
+}
+
 func TestIndependentKeyedRowsSurviveDiffAndReload(t *testing.T) {
 	root := t.TempDir()
 	db, state := dbOpen(root)
@@ -929,7 +960,8 @@ func TestRichSnapshotRoundTripAndSinglePartUpdate(t *testing.T) {
 	u64 := func(value uint64) *uint64 { return &value }
 	s.ReviewOpen = true
 	s.ManagedSubagent = true
-	s.PendingRatings = []core.TurnAssessment{core.TurnAssessmentPending("delivery", 6, 100, core.CompletionEvidence{})}
+	s.PendingRatings = map[string]core.SharedSnapshot[core.TurnAssessment]{"delivery": core.NewSharedSnapshot(core.TurnAssessmentPending("delivery", 6, 100, core.CompletionEvidence{}))}
+	s.PublishedRatings = map[string]core.MessagePosition{"agent:test": {First: 4, Named: true, Published: 5}}
 	s.MessageStream = &core.MessageStream{Open: "agent:test", Position: core.MessagePosition{First: 4, Named: true}, Last: 5}
 	s.CompletedReplyMessage = str("reply")
 	s.WorkLiveness = &core.WorkLiveness{CompletedOrdinal: 7, Alive: 1, CheckedAtMs: 99}

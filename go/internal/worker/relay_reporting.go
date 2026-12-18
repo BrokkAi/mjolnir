@@ -223,7 +223,7 @@ func (r *DurableRelay) observeLocalTurnWithActive(event *core.RelayEvent, active
 				}
 			}
 			appendCapped(&r.localTurn.segment, localTurnChunkText(&update.AgentMessageChunk.Content), core.RelayMailboxByteBudget)
-		case update.AgentThoughtChunk != nil, update.ToolCall != nil:
+		case core.ClosesAssistantMessage(update):
 			r.localTurn.closeSegment()
 		}
 	default:

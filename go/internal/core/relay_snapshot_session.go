@@ -13,6 +13,12 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 )
 
+// ClosesAssistantMessage marks a new tool call, thought or plan. Progress
+// on an existing tool can arrive in the middle of a sentence.
+func ClosesAssistantMessage(update *acpschema.SessionUpdate) bool {
+	return update.ToolCall != nil || update.AgentThoughtChunk != nil || update.Plan != nil
+}
+
 func SessionUpdateChangesState(update *acpschema.SessionUpdate) bool {
 	switch update.Kind {
 	case acpschema.SessionUpdateKindAvailableCommandsUpdate, acpschema.SessionUpdateKindConfigOptionUpdate,

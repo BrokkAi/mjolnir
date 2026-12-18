@@ -259,8 +259,8 @@ func (s *RelaySnapshot) ApplyTurnAssessmentUpdated(assessment *TurnAssessment, o
 	snapshot := s
 
 	if assessment.Message != nil {
-		previous := s.PendingRating(assessment.Revision)
-		if previous == nil || previous.CompletedOrdinal != assessment.CompletedOrdinal || previous.TurnID != assessment.TurnID {
+		prior, ok := s.PendingRatings[assessment.TurnID]
+		if !ok || prior.Get().CompletedOrdinal != assessment.CompletedOrdinal || prior.Get().Revision != assessment.Revision {
 			return errors.New("message rating changed")
 		}
 		s.applyMessageRating(assessment, ordinal)
@@ -581,6 +581,7 @@ func (s *RelaySnapshot) applyContextClearedAssessment(ordinal uint64) {
 	snapshot.PriorGuardianReviews = nil
 	snapshot.Assessment = nil
 	snapshot.PendingRatings = nil
+	snapshot.PublishedRatings = nil
 	snapshot.MessageStream = nil
 	// The conversation that held any open request is gone, so fence it like
 	// person input; a fresh conversation inherits no question.
@@ -623,9 +624,9 @@ func editAssessmentContext(snapshot *RelaySnapshot, edit func(*ContextHistory)) 
 }
 
 func (s *RelaySnapshot) PendingRating(revision uint64) *TurnAssessment {
-	for i := range s.PendingRatings {
-		if s.PendingRatings[i].Revision == revision {
-			return &s.PendingRatings[i]
+	for _, job := range s.PendingRatings {
+		if a := job.Get(); a.Revision == revision {
+			return a
 		}
 	}
 	return nil

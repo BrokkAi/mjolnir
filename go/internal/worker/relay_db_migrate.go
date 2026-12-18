@@ -782,6 +782,10 @@ func relayDBOpenOrMigrate(root, sessionID string) (*relayDB, core.RelaySnapshot,
 			existing.Close()
 			return nil, core.RelaySnapshot{}, fmt.Errorf("relay state belongs to session %s, not %s", snapshot.SessionID, sessionID)
 		}
+		if _, err := existing.Exec(relayDBRatingsSchema); err != nil {
+			existing.Close()
+			return nil, core.RelaySnapshot{}, err
+		}
 		if err := relayDBRemoveStagingFiles(root); err != nil {
 			existing.Close()
 			return nil, core.RelaySnapshot{}, err
