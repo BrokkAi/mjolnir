@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -133,6 +134,47 @@ func TestADrivePathIsAbsoluteOnlyForAProject(t *testing.T) {
 	for _, source := range []string{"C:/work", `C:\work`} {
 		if accepted, want := ValidateAdditionalMounts(mount(source)) == nil, runtime.GOOS == "windows"; accepted != want {
 			t.Errorf("%s: mount source accepted = %v, want %v", source, accepted, want)
+		}
+	}
+}
+
+// An engine reads `:` and `,` in a mount path as separators, and an unknown
+// access must not turn into a writable mount; a stored record keeps loading
+// either way, so the refusal comes when the mount is next used.
+func TestAdditionalMountsRefuseTextAnEngineWouldSplit(t *testing.T) {
+	onWindows := runtime.GOOS == "windows"
+	for _, row := range []struct {
+		name   string
+		mount  AdditionalMount
+		wantOk bool
+	}{
+		{"posix", AdditionalMount{Source: "/data/my dir", Destination: "/mnt/data", Access: MountAccessCow}, true},
+		{"read-write", AdditionalMount{Source: "/data", Destination: "/mnt/data", Access: MountAccessRw}, true},
+		{"drive source", AdditionalMount{Source: `C:\work\dir`, Destination: "/mnt/data", Access: MountAccessRo}, onWindows},
+		{"drive source with options", AdditionalMount{Source: `C:\work:rw`, Destination: "/mnt/data", Access: MountAccessRo}, false},
+		{"unknown access", AdditionalMount{Source: "/data", Destination: "/mnt/data", Access: "readonly"}, false},
+		{"empty access", AdditionalMount{Source: "/data", Destination: "/mnt/data"}, false},
+		{"colon in source", AdditionalMount{Source: "/data:rw", Destination: "/mnt/data", Access: MountAccessRo}, false},
+		{"comma in source", AdditionalMount{Source: "/data,readonly", Destination: "/mnt/data", Access: MountAccessRo}, false},
+		{"colon in destination", AdditionalMount{Source: "/data", Destination: "/mnt/data:rshared", Access: MountAccessRw}, false},
+		{"comma in destination", AdditionalMount{Source: "/data", Destination: "/mnt/data,target=/etc", Access: MountAccessRw}, false},
+		{"newline in source", AdditionalMount{Source: "/data\n--privileged", Destination: "/mnt/data", Access: MountAccessRo}, false},
+		{"NUL in destination", AdditionalMount{Source: "/data", Destination: "/mnt/da\x00ta", Access: MountAccessRo}, false},
+		{"DEL in destination", AdditionalMount{Source: "/data", Destination: "/mnt/da\x7fta", Access: MountAccessRo}, false},
+		{"parent in source", AdditionalMount{Source: "/data/../etc", Destination: "/mnt/data", Access: MountAccessRo}, false},
+		{"parent in destination", AdditionalMount{Source: "/data", Destination: "/mnt/../etc", Access: MountAccessRo}, false},
+	} {
+		err := ValidateAdditionalMounts([]AdditionalMount{row.mount})
+		if (err == nil) != row.wantOk {
+			t.Errorf("%s: ValidateAdditionalMounts = %v, accepted should be %v", row.name, err, row.wantOk)
+		}
+		if err != nil {
+			if _, refusal := RefusalOf(err); !refusal {
+				t.Errorf("%s: %v is not a refusal a person can read", row.name, err)
+			}
+		}
+		if stored := validateStoredAdditionalMounts([]AdditionalMount{row.mount}); stored != nil && IsAbsoluteOnHostOrTarget(row.mount.Source) && IsAbsolute(row.mount.Destination) && !slices.Contains(targetsPathComponents(row.mount.Destination), "..") {
+			t.Errorf("%s: a stored mount with absolute paths must keep loading: %v", row.name, stored)
 		}
 	}
 }

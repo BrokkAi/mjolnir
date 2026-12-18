@@ -943,6 +943,9 @@ func containerRunArgs(
 	}
 	for ordinal, mount := range additionalMounts {
 		source, destination := mount.Source, mount.Destination
+		// ValidateAdditionalMounts has refused any other access, so each
+		// engine states what every defined mode means and an undefined one
+		// fails rather than becoming read-write.
 		switch engine {
 		case "podman":
 			var mode string
@@ -951,26 +954,34 @@ func containerRunArgs(
 				mode = "ro"
 			case core.MountAccessCow:
 				mode = "O"
-			default:
+			case core.MountAccessRw:
 				mode = "rw"
+			default:
+				return nil, fmt.Errorf("additional mount access %s is not defined", core.RustDebugString(string(mount.Access)))
 			}
 			args = append(args, "--volume", fmt.Sprintf("%s:%s:%s", source, destination, mode))
 		case "docker":
-			if mount.Access == core.MountAccessCow {
-				source = dockerOverlayVolumeName(name, ordinal)
-			}
 			suffix := ""
-			if mount.Access == core.MountAccessRo {
+			switch mount.Access {
+			case core.MountAccessRo:
 				suffix = ":ro"
+			case core.MountAccessCow:
+				source = dockerOverlayVolumeName(name, ordinal)
+			case core.MountAccessRw:
+			default:
+				return nil, fmt.Errorf("additional mount access %s is not defined", core.RustDebugString(string(mount.Access)))
 			}
 			args = append(args, "--volume", fmt.Sprintf("%s:%s%s", source, destination, suffix))
 		case "container":
 			// Apple's runtime has no copy-on-write overlay, so those mounts
 			// stay read-only rather than silently writing through.
-			if mount.Access == core.MountAccessRw {
+			switch mount.Access {
+			case core.MountAccessRw:
 				args = append(args, "--mount", fmt.Sprintf("type=bind,source=%s,target=%s", source, destination))
-			} else {
+			case core.MountAccessRo, core.MountAccessCow:
 				args = append(args, "--mount", fmt.Sprintf("type=bind,source=%s,target=%s,readonly", source, destination))
+			default:
+				return nil, fmt.Errorf("additional mount access %s is not defined", core.RustDebugString(string(mount.Access)))
 			}
 		default:
 			return nil, fmt.Errorf("additional mounts are unsupported for container engine %s", core.RustDebugString(engine))

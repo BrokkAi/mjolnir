@@ -1198,27 +1198,90 @@ func OverlayUnsupportedFilesystem(filesystem string) (string, bool) {
 }
 
 // ValidateMountDestination: container destinations cannot use the
-// controller or login user's home.
+// controller or login user's home, and must be safe to put in an engine's
+// `--volume` and `--mount` text.
 func ValidateMountDestination(path string) error {
+	if err := validateMountDestinationPath(path); err != nil {
+		return err
+	}
+	return validateMountPathText(path, "")
+}
+
+func validateMountDestinationPath(path string) error {
 	if !IsAbsolute(path) || slices.Contains(targetsPathComponents(path), "..") {
-		return errors.New("additional mount destination must be a safe absolute container path; ~ is not supported")
+		return RefusalUnusablef("additional mount destination must be a safe absolute container path; ~ is not supported")
 	}
 	return nil
 }
 
-// ValidateAdditionalMounts checks every mount's source and destination and
-// refuses a destination configured twice.
+// validateMountPathText refuses a path the engines would read as more than a
+// path: `:` and `,` separate the fields of `--volume src:dst:mode` and of
+// `--mount type=bind,source=...`, and a control character ends or splits the
+// argument. A source may start with a Windows drive (`C:\`), whose colon is
+// part of the path.
+func validateMountPathText(path, drive string) error {
+	text := strings.TrimPrefix(path, drive)
+	for i := 0; i < len(text); i++ {
+		if c := text[i]; c < 0x20 || c == 0x7f || c == ',' || c == ':' {
+			return RefusalUnusablef("additional mount path %q contains a control character, ',' or ':', which container engines read as a separator; mount a path without them, for example through a symlink", path)
+		}
+	}
+	return nil
+}
+
+// validateMountSource checks the text of a mount source.
+func validateMountSource(source string) error {
+	drive := ""
+	if IsWindowsAbsolute(source) {
+		drive = source[:2]
+	}
+	if err := validateMountPathText(source, drive); err != nil {
+		return err
+	}
+	if slices.Contains(targetsPathComponents(source), "..") {
+		return RefusalUnusablef("additional mount source must not contain '..'")
+	}
+	return nil
+}
+
+// ValidateAdditionalMounts checks mounts that are about to be accepted or
+// launched: every access mode is a defined one, no path carries text an
+// engine would split, and no destination is configured twice. A session
+// record is loaded with validateStoredAdditionalMounts instead, so a mount
+// saved before these checks cannot make its session unlistable; it is
+// refused here when the session next resumes or its settings change.
 func ValidateAdditionalMounts(mounts []AdditionalMount) error {
+	return validateAdditionalMounts(mounts, true)
+}
+
+// validateStoredAdditionalMounts is the structure every stored mount keeps:
+// absolute paths and distinct destinations.
+func validateStoredAdditionalMounts(mounts []AdditionalMount) error {
+	return validateAdditionalMounts(mounts, false)
+}
+
+func validateAdditionalMounts(mounts []AdditionalMount, launchable bool) error {
 	destinations := map[string]bool{}
 	for _, mount := range mounts {
 		if !IsAbsoluteOnHostOrTarget(mount.Source) || mount.Source == "" {
-			return errors.New("additional mount source must be an absolute directory path")
+			return RefusalUnusablef("additional mount source must be an absolute directory path")
 		}
-		if err := ValidateMountDestination(mount.Destination); err != nil {
+		if err := validateMountDestinationPath(mount.Destination); err != nil {
 			return err
 		}
+		if launchable {
+			if !slices.Contains(MountAccessAll[:], mount.Access) {
+				return RefusalUnusablef("additional mount access %q is not one of ro, cow or rw", string(mount.Access))
+			}
+			if err := validateMountSource(mount.Source); err != nil {
+				return err
+			}
+			if err := validateMountPathText(mount.Destination, ""); err != nil {
+				return err
+			}
+		}
 		if destinations[mount.Destination] {
-			return fmt.Errorf("additional mount destination %q is configured more than once", mount.Destination)
+			return RefusalUnusablef("additional mount destination %q is configured more than once", mount.Destination)
 		}
 		destinations[mount.Destination] = true
 	}

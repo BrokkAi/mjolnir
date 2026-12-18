@@ -1095,6 +1095,9 @@ func validateMountEntry(mounts *MountWizard) (string, bool) {
 		Access:      mounts.access,
 	}
 	if err := core.ValidateMountDestination(mount.Destination); err != nil {
+		if refusal, ok := core.RefusalOf(err); ok {
+			return refusal.MessageIn(l10n.Current()), true
+		}
 		return err.Error(), true
 	}
 	for index, existing := range mounts.mounts {
