@@ -4775,7 +4775,7 @@ func lastMaterializedTextAgentReplyID(connection Queryer, sessionID string, thro
  AND latest_content_event_ordinal IS NOT NULL AND latest_content_event_ordinal <= ?3
  AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(body_json) THEN body_json ELSE '{}' END, '$.chunks') AS chunk
  WHERE json_extract(chunk.value, '$.content.type') = 'text' AND trim(coalesce(json_extract(chunk.value, '$.content.text'), ''), char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)) <> '')
- ORDER BY position DESC, stable_id DESC LIMIT 1`, sessionID, after, through).Scan(&id)
+ ORDER BY latest_content_event_ordinal DESC, position DESC, stable_id DESC LIMIT 1`, sessionID, after, through).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

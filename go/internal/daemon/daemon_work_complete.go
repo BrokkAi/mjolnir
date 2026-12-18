@@ -188,6 +188,34 @@ type falseIdleDiagnostic struct {
 	fields    map[string]any
 }
 
+func liveReplyForCompletion(live *core.RelayOperationalState, baseline, completedOrdinal uint64) (string, bool) {
+	if live == nil || !live.LastReplyItemKnown {
+		return "", false
+	}
+	if live.TurnCompletion != nil && live.TurnCompletion.CompletedOrdinal > completedOrdinal {
+		return "", false
+	}
+	if live.Assessment != nil && live.Assessment.CompletedOrdinal > completedOrdinal {
+		return "", false
+	}
+	if live.LastHarnessTurnStartedOrdinal != nil && *live.LastHarnessTurnStartedOrdinal > completedOrdinal {
+		return "", false
+	}
+	if live.LatestOrdinal > 0 && live.LatestOrdinal < completedOrdinal {
+		return "", false
+	}
+	if live.LastReplyItemID == "" {
+		if live.LastReplyItemOrdinal > completedOrdinal {
+			return "", false
+		}
+		return "", true
+	}
+	if live.LastReplyItemOrdinal == 0 || live.LastReplyItemOrdinal <= baseline || live.LastReplyItemOrdinal > completedOrdinal {
+		return "", false
+	}
+	return live.LastReplyItemID, true
+}
+
 func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]store.WorkCompleteRow, now int64, facts map[string]store.WorkCompleteSessionFact, fallbackReplies map[string]string) ([]store.WorkCompleteMutation, []falseIdleDiagnostic) {
 	// The trigger advances failure_generation when state or last_error changes;
 	// decisions_epoch also fences same-state archives and real discards.
@@ -337,8 +365,8 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 				prevReplyID := row.ReplyID
 				row.ReplyID = ""
 				if newCompletion {
-					if live != nil && live.LastReplyItemKnown {
-						row.ReplyID = live.LastReplyItemID
+					if reply, ok := liveReplyForCompletion(live, effectiveBaseline, ordinal); ok {
+						row.ReplyID = reply
 					} else {
 						row.ReplyID = fallbackReplies[id]
 					}
@@ -381,14 +409,15 @@ func runWorkCompleteTracker(ctx context.Context, state *RuntimeState, cancellati
 			if dash == nil || dash.SubtreeState != core.DashboardIdleIdle {
 				continue
 			}
-			view := projection.Sessions.GetShared(id)
-			if view != nil && view.Operational != nil {
-				if live := view.Operational.Get(); live != nil && live.LastReplyItemKnown {
-					continue
-				}
-			}
 			ordinal := sessionCompletedOrdinal(&projection, id)
 			if ordinal <= record.DecisionsDiscardedThroughOrdinal {
+				continue
+			}
+			var live *core.RelayOperationalState
+			if view := projection.Sessions.GetShared(id); view != nil && view.Operational != nil {
+				live = view.Operational.Get()
+			}
+			if _, ok := liveReplyForCompletion(live, record.DecisionsDiscardedThroughOrdinal, ordinal); ok {
 				continue
 			}
 			if fallbackCandidates == nil {

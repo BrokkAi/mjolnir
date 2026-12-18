@@ -27,9 +27,14 @@ func TestMaterializedLastTextReplyBounds(t *testing.T) {
 		}
 	}
 	check(20, "agent:named")
+	// Interleaved named messages A (pos 3, resumed at ord 9) vs B (pos 8, ord 8)
+	// must pick A by latest_content_event_ordinal, matching the worker.
+	add("agent:interleaved-b", 8, 8, text)
+	schemaTestExec(t, conn, `UPDATE materialized_transcript_items SET latest_content_event_ordinal=9 WHERE session_id='s' AND stable_id='agent:named'`)
+	check(20, "agent:named")
 	schemaTestExec(t, conn, `INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,turn_start_position,body) VALUES ('s','c',22,2,'{}')`)
 	check(22, "agent:unnamed")
 	check(30, "")
-	add("context-cleared:7", 7, 7, `{}`)
+	add("context-cleared:10", 10, 10, `{}`)
 	check(22, "")
 }

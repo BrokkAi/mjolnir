@@ -9,6 +9,7 @@ import (
 
 func TestRelayLastReplyTextSelection(t *testing.T) {
 	s := NewRelaySnapshot("s")
+	s.Execution = RelayExecutionStateRunning
 	s.resetLastReplyItem()
 	send := func(text, rating string, ordinal uint64) bool {
 		event := RelayObservationSessionUpdate{RatingItem: rating, Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &acpschema.ContentChunk{Content: credentialsTextBlock(text)}}}
@@ -26,7 +27,14 @@ func TestRelayLastReplyTextSelection(t *testing.T) {
 	if s.LastReplyItemID != "agent:one" || s.LastReplyItemOrdinal != 3 {
 		t.Fatalf("reply: %+v", s)
 	}
-	send("unnamed", "", 5)
+	// Idle trailing chunks arriving after turn completion must not overwrite the completed turn's reply.
+	s.Execution = RelayExecutionStateIdle
+	send("trailing", "agent:trailing", 5)
+	if s.LastReplyItemID != "agent:one" || s.LastReplyItemOrdinal != 3 {
+		t.Fatalf("idle trailing chunk overwrote reply: %+v", s)
+	}
+	s.Execution = RelayExecutionStateRunning
+	send("unnamed", "", 6)
 	if s.LastReplyItemKnown || s.LastReplyItemID != "" {
 		t.Fatal("unnamed fallback")
 	}
@@ -34,39 +42,53 @@ func TestRelayLastReplyTextSelection(t *testing.T) {
 
 func TestRelayLastReplyNamedChunks(t *testing.T) {
 	s := NewRelaySnapshot("s")
+	s.Execution = RelayExecutionStateRunning
 	s.resetLastReplyItem()
-	id := acpschema.MessageId("name")
-	chunk := &acpschema.ContentChunk{MessageID: &id, Content: credentialsTextBlock("one")}
-	event := RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: chunk}}
-	if _, err := s.ApplySessionUpdate(&event, 3, 0); err != nil {
+	idA := acpschema.MessageId("A")
+	idB := acpschema.MessageId("B")
+	chunkA := &acpschema.ContentChunk{MessageID: &idA, Content: credentialsTextBlock("one")}
+	eventA := RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: chunkA}}
+	if _, err := s.ApplySessionUpdate(&eventA, 3, 0); err != nil {
 		t.Fatal(err)
 	}
-	if s.LastReplyItemID != "agent:name" || s.LastReplyItemOrdinal != 3 || !s.LastReplyItemKnown {
+	if s.LastReplyItemID != "agent:A" || s.LastReplyItemOrdinal != 3 || !s.LastReplyItemKnown {
 		t.Fatal("named reply")
 	}
-	if _, err := s.ApplySessionUpdate(&event, 4, 0); err != nil {
+	if _, err := s.ApplySessionUpdate(&eventA, 4, 0); err != nil {
 		t.Fatal(err)
 	}
 	if s.LastReplyItemOrdinal != 3 {
 		t.Fatal("token advanced named ordinal")
 	}
-	closing := RelayObservationSessionUpdate{RatingItem: "agent:name", Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall}}
-	if _, err := s.ApplySessionUpdate(&closing, 5, 0); err != nil {
+	// Interleaved named messages A -> B -> A must select A with its resumed ordinal.
+	chunkB := &acpschema.ContentChunk{MessageID: &idB, Content: credentialsTextBlock("two")}
+	eventB := RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: chunkB}}
+	if _, err := s.ApplySessionUpdate(&eventB, 5, 0); err != nil {
 		t.Fatal(err)
 	}
-	if s.LastReplyItemID != "agent:name" || s.LastReplyItemOrdinal != 3 {
+	if _, err := s.ApplySessionUpdate(&eventA, 6, 0); err != nil {
+		t.Fatal(err)
+	}
+	if s.LastReplyItemID != "agent:A" || s.LastReplyItemOrdinal != 6 {
+		t.Fatalf("interleaved reply: %+v", s)
+	}
+	closing := RelayObservationSessionUpdate{RatingItem: "agent:A", Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall}}
+	if _, err := s.ApplySessionUpdate(&closing, 7, 0); err != nil {
+		t.Fatal(err)
+	}
+	if s.LastReplyItemID != "agent:A" || s.LastReplyItemOrdinal != 6 {
 		t.Fatal("tool replaced reply")
 	}
-	chunk.Content = acpschema.ContentBlock{Kind: acpschema.ContentBlockKindImage}
-	if _, err := s.ApplySessionUpdate(&event, 5, 0); err != nil {
+	chunkA.Content = acpschema.ContentBlock{Kind: acpschema.ContentBlockKindImage}
+	if _, err := s.ApplySessionUpdate(&eventA, 8, 0); err != nil {
 		t.Fatal(err)
 	}
-	if s.LastReplyItemID != "agent:name" {
+	if s.LastReplyItemID != "agent:A" {
 		t.Fatal("image replaced reply")
 	}
-	s.applyContextClearedAssessment(6)
-	if !s.LastReplyItemKnown || s.LastReplyItemID != "" || s.LastReplyItemOrdinal != 0 {
-		t.Fatal("clear did not reset reply")
+	s.applyContextClearedAssessment(9)
+	if !s.LastReplyItemKnown || s.LastReplyItemID != "" || s.LastReplyItemOrdinal != 9 {
+		t.Fatalf("clear did not record clear ordinal: %+v", s)
 	}
 }
 

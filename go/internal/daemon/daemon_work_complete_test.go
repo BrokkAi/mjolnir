@@ -777,7 +777,7 @@ func TestWorkCompleteReplyPinning(t *testing.T) {
 	var p wiretypes.RuntimeProjection
 	verdInsertRunningSession(&p, "s")
 	live := runtimeTestOperational("s")
-	live.LastReplyItemKnown, live.LastReplyItemID = true, "agent:one"
+	live.LastReplyItemKnown, live.LastReplyItemID, live.LastReplyItemOrdinal = true, "agent:one", 1
 	p.Sessions.Insert("s", operationalView("s", live))
 	p.DashboardIdle.Insert("s", wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
 	setOrdinal := func(n uint64) {
@@ -797,7 +797,7 @@ func TestWorkCompleteReplyPinning(t *testing.T) {
 	if rows["s"].ReplyID != "agent:one" {
 		t.Fatalf("first: %+v", rows["s"])
 	}
-	live.LastReplyItemID = "agent:other"
+	live.LastReplyItemID, live.LastReplyItemOrdinal = "agent:other", 1
 	p.Sessions.Insert("s", operationalView("s", live))
 	apply()
 	if rows["s"].ReplyID != "agent:one" {
@@ -811,17 +811,46 @@ func TestWorkCompleteReplyPinning(t *testing.T) {
 		t.Fatal("child-only episode reused reply")
 	}
 	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateArmed, ReplyID: "agent:one", CompletedOrdinal: 1}
-	live.LastReplyItemID = "agent:one"
+	live.LastReplyItemID, live.LastReplyItemOrdinal = "agent:one", 2
 	p.Sessions.Insert("s", operationalView("s", live))
 	setOrdinal(2)
 	apply()
 	if rows["s"].ReplyID != "" {
 		t.Fatal("same reply reused")
 	}
+	// A trailing/newer reply beyond the transcript's completion ordinal must fall back
+	// rather than pinning a newer item onto the older completion.
 	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateArmed, CompletedOrdinal: 2}
-	live.LastReplyItemKnown = false
+	live.LastReplyItemKnown, live.LastReplyItemID, live.LastReplyItemOrdinal = true, "agent:trailing", 5
 	p.Sessions.Insert("s", operationalView("s", live))
 	setOrdinal(3)
+	apply()
+	if rows["s"].ReplyID != "agent:fallback" {
+		t.Fatalf("trailing reply pinned instead of fallback: %+v", rows["s"])
+	}
+	// A post-completion /clear or newer TurnCompletion beyond ordinal also falls back.
+	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateArmed, CompletedOrdinal: 3}
+	live.LastReplyItemKnown, live.LastReplyItemID, live.LastReplyItemOrdinal = true, "", 6
+	p.Sessions.Insert("s", operationalView("s", live))
+	setOrdinal(4)
+	apply()
+	if rows["s"].ReplyID != "agent:fallback" {
+		t.Fatalf("post-completion clear skipped fallback: %+v", rows["s"])
+	}
+	// A stale live reply at or before the prior baseline also falls back.
+	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateArmed, CompletedOrdinal: 4}
+	live.LastReplyItemKnown, live.LastReplyItemID, live.LastReplyItemOrdinal = true, "agent:stale", 4
+	p.Sessions.Insert("s", operationalView("s", live))
+	setOrdinal(5)
+	apply()
+	if rows["s"].ReplyID != "agent:fallback" {
+		t.Fatalf("stale reply skipped fallback: %+v", rows["s"])
+	}
+	// Unknown live reply falls back cleanly.
+	rows["s"] = store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateArmed, CompletedOrdinal: 5}
+	live.LastReplyItemKnown = false
+	p.Sessions.Insert("s", operationalView("s", live))
+	setOrdinal(6)
 	apply()
 	if rows["s"].ReplyID != "agent:fallback" {
 		t.Fatalf("fallback: %+v", rows["s"])

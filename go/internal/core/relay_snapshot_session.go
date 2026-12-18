@@ -256,7 +256,7 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 
 	if update.Kind == acpschema.SessionUpdateKindAgentMessageChunk && update.AgentMessageChunk != nil {
 		chunk := update.AgentMessageChunk
-		if chunk.Content.Kind == acpschema.ContentBlockKindText && chunk.Content.Text != nil && strings.TrimSpace(chunk.Content.Text.Text) != "" {
+		if s.Execution != RelayExecutionStateIdle && chunk.Content.Kind == acpschema.ContentBlockKindText && chunk.Content.Text != nil && strings.TrimSpace(chunk.Content.Text.Text) != "" {
 			if event.RatingItem != "" {
 				s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = event.RatingItem, ordinal, true
 			} else if chunk.MessageID != nil {
