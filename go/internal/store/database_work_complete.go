@@ -26,6 +26,53 @@ type WorkCompleteRow struct {
 	UpdatedAtMs      int64
 }
 
+// WorkCompleteSessionFact is read under the same write lock as transitions.
+type WorkCompleteSessionFact struct {
+	State                   core.SessionState
+	Archived                bool
+	DiscardedThroughOrdinal uint64
+	HasRecoverableMove      bool
+}
+
+func loadWorkCompleteSessionFactsWith(tx *Transaction) (map[string]WorkCompleteSessionFact, error) {
+	rows, err := tx.Query(`SELECT s.session_id,s.state,s.archived,s.decisions_discarded_through_ordinal,
+		s.state='stopped' AND EXISTS(SELECT 1 FROM session_moves m WHERE m.session_id=s.session_id)
+		FROM sessions s`)
+	if err != nil {
+		return nil, err
+	}
+	facts := make(map[string]WorkCompleteSessionFact)
+	var moving []string
+	for rows.Next() {
+		var id, state string
+		var fact WorkCompleteSessionFact
+		var hasMove bool
+		if err = rows.Scan(&id, &state, &fact.Archived, &fact.DiscardedThroughOrdinal, &hasMove); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		fact.State = storedSessionState(state)
+		facts[id] = fact
+		if hasMove {
+			moving = append(moving, id)
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range moving {
+		fact := facts[id]
+		fact.HasRecoverableMove, err = hasRecoverableMoveWith(tx, id)
+		if err != nil {
+			return nil, err
+		}
+		facts[id] = fact
+	}
+	return facts, nil
+}
+
 type WorkCompleteMutation struct {
 	Delete    bool
 	SessionID string
@@ -78,12 +125,14 @@ func LoadOpenWorkCompleteNotices() (map[string]core.WorkCompleteNotice, error) {
 }
 
 func ApplyWorkCompleteTransitions(mutations []WorkCompleteMutation) (bool, error) {
-	return ReconcileWorkComplete(func(_ map[string]WorkCompleteRow) ([]WorkCompleteMutation, error) { return mutations, nil })
+	return ReconcileWorkComplete(func(_ map[string]WorkCompleteRow, _ map[string]WorkCompleteSessionFact) ([]WorkCompleteMutation, error) {
+		return mutations, nil
+	})
 }
 
 // ReconcileWorkComplete reads and applies transitions under the same write lock
 // as dismissal, so no decision can overwrite a dismissal from an older read.
-func ReconcileWorkComplete(reconcile func(map[string]WorkCompleteRow) ([]WorkCompleteMutation, error)) (bool, error) {
+func ReconcileWorkComplete(reconcile func(map[string]WorkCompleteRow, map[string]WorkCompleteSessionFact) ([]WorkCompleteMutation, error)) (bool, error) {
 	return submitDatabaseWrite("work-complete transitions", func(conn *Connection) (bool, error) {
 		tx, err := conn.BeginWith(TransactionImmediate)
 		if err != nil {
@@ -94,7 +143,11 @@ func ReconcileWorkComplete(reconcile func(map[string]WorkCompleteRow) ([]WorkCom
 		if err != nil {
 			return false, err
 		}
-		mutations, err := reconcile(current)
+		facts, err := loadWorkCompleteSessionFactsWith(tx)
+		if err != nil {
+			return false, err
+		}
+		mutations, err := reconcile(current, facts)
 		if err != nil {
 			return false, err
 		}

@@ -898,18 +898,37 @@ func DiscardSessionDecisionsInTx(tx *Transaction, sessionID string, nowMs int64)
 	if withdrawn > 0 {
 		tx.decisionCardsWithdrawn = true
 	}
-	_, err = tx.Exec(`UPDATE sessions SET decisions_discarded_through_ordinal=max(decisions_discarded_through_ordinal,
+	var discardedOrdinal uint64
+	var child bool
+	err = tx.QueryRow(`SELECT max(decisions_discarded_through_ordinal,
  COALESCE((SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=?1),0),
+ COALESCE((SELECT completed_ordinal FROM session_work_complete WHERE session_id=?1),0),
  COALESCE((SELECT max(CAST(json_extract(entry_json,'$.completion.completed_ordinal') AS INTEGER)) FROM activity_feed_entries
- WHERE json_extract(entry_json,'$.session_id')=?1 AND json_extract(entry_json,'$.completion.relevance.answer')=1 AND COALESCE(json_extract(entry_json,'$.answer_dismissed'),0)=0),0)) WHERE session_id=?1`, sessionID)
-	if err != nil {
-		return 0, false, err
-	}
-	res, err := tx.Exec("UPDATE session_work_complete SET state='dismissed',episode_id='',reply_id='',updated_at_ms=? WHERE session_id=? AND (state!='dismissed' OR episode_id!='' OR reply_id!='')", nowMs, sessionID)
+ WHERE json_extract(entry_json,'$.session_id')=?1 AND json_extract(entry_json,'$.completion.relevance.answer')=1 AND COALESCE(json_extract(entry_json,'$.answer_dismissed'),0)=0),0)),
+ EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=?1) FROM sessions WHERE session_id=?1`, sessionID).Scan(&discardedOrdinal, &child)
 	if err != nil {
 		return withdrawn, clearedCheckin, err
 	}
-	if n, nErr := res.RowsAffected(); nErr == nil && n > 0 {
+	if _, err = tx.Exec("UPDATE sessions SET decisions_discarded_through_ordinal=? WHERE session_id=?", discardedOrdinal, sessionID); err != nil {
+		return withdrawn, clearedCheckin, err
+	}
+	var res sql.Result
+	if child {
+		res, err = tx.Exec("DELETE FROM session_work_complete WHERE session_id=?", sessionID)
+	} else {
+		res, err = tx.Exec(`INSERT INTO session_work_complete(session_id,state,episode_id,reply_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms)
+ SELECT ?1,'dismissed','','',?2,0,0,0,?3 WHERE ?2>0 OR EXISTS(SELECT 1 FROM session_work_complete WHERE session_id=?1)
+ ON CONFLICT(session_id) DO UPDATE SET state='dismissed',episode_id='',reply_id='',completed_ordinal=max(session_work_complete.completed_ordinal,excluded.completed_ordinal),idle_since_ms=0,armed_at_ms=0,updated_at_ms=excluded.updated_at_ms
+ WHERE state!='dismissed' OR episode_id!='' OR reply_id!='' OR completed_ordinal<excluded.completed_ordinal OR idle_since_ms!=0 OR armed_at_ms!=0`, sessionID, discardedOrdinal, nowMs)
+	}
+	if err != nil {
+		return withdrawn, clearedCheckin, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return withdrawn, clearedCheckin, err
+	}
+	if n > 0 {
 		tx.decisionCardsWithdrawn = true
 	}
 	return withdrawn, clearedCheckin, nil

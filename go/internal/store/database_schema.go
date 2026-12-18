@@ -7581,14 +7581,15 @@ func migratePriorityRedesign(c *Connection) error {
 				continue
 			}
 		}
-		if _, _, err = DiscardSessionDecisionsInTx(tx, v.id, core.EpochMillis()); err != nil {
-			return err
-		}
+
 		// The migration also covers already dismissed historical answers.
 		if _, err = tx.Exec(`UPDATE sessions SET decisions_discarded_through_ordinal=max(decisions_discarded_through_ordinal,
 			COALESCE((SELECT max(CAST(json_extract(entry_json,'$.completion.completed_ordinal') AS INTEGER))
 			FROM activity_feed_entries WHERE json_extract(entry_json,'$.session_id')=?1
 			AND json_extract(entry_json,'$.completion.relevance.answer')=1),0)) WHERE session_id=?1`, v.id); err != nil {
+			return err
+		}
+		if _, _, err = DiscardSessionDecisionsInTx(tx, v.id, core.EpochMillis()); err != nil {
 			return err
 		}
 	}

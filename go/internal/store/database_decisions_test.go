@@ -1502,4 +1502,98 @@ func TestDecisionProposalAndMigrationDuringMove(t *testing.T) {
 	if err = conn.QueryRow(`SELECT decisions_discarded_through_ordinal FROM sessions WHERE session_id='stopped'`).Scan(&watermark); err != nil || watermark != 19 {
 		t.Fatalf("stopped migration watermark: %d %v", watermark, err)
 	}
+	if err = conn.QueryRow(`SELECT state,completed_ordinal FROM session_work_complete WHERE session_id='stopped'`).Scan(&state, &watermark); err != nil || state != "dismissed" || watermark != 19 {
+		t.Fatalf("stopped migration baseline: %s %d %v", state, watermark, err)
+	}
+}
+
+func TestDiscardSeedsWorkCompleteAtSuspendWatermark(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_DISCARD_WORK_BASELINE", "discard-work-baseline", "TestDiscardSeedsWorkCompleteAtSuspendWatermark") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	for _, tc := range []struct {
+		name         string
+		armedOrdinal uint64
+		want         uint64
+	}{{"armed", 5, 10}, {"absent", 0, 10}, {"work-ahead", 15, 15}} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := session("baseline-"+tc.name, "project")
+			record.State = core.SessionStateRunning
+			if err := SaveSession(&record); err != nil {
+				t.Fatal(err)
+			}
+			c, err := open(DatabasePath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			if _, err = c.Exec("UPDATE materialized_sessions SET applied_event_ordinal=10 WHERE session_id=?", record.ID); err != nil {
+				t.Fatal(err)
+			}
+			if tc.armedOrdinal > 0 {
+				if _, err = c.Exec(`INSERT INTO session_work_complete(session_id,state,episode_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms) VALUES (?,'armed','',?,5,0,5,5)`, record.ID, tc.armedOrdinal); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := DecisionCardsRevision()
+			record.State = core.SessionStateStopped
+			if err = SaveSuspendedSession(&record); err != nil {
+				t.Fatal(err)
+			}
+			var state string
+			var ordinal uint64
+			if err = c.QueryRow("SELECT state,completed_ordinal FROM session_work_complete WHERE session_id=?", record.ID).Scan(&state, &ordinal); err != nil || state != "dismissed" || ordinal != tc.want {
+				t.Fatalf("baseline %q %d: %v", state, ordinal, err)
+			}
+			if err = c.QueryRow("SELECT decisions_discarded_through_ordinal FROM sessions WHERE session_id=?", record.ID).Scan(&ordinal); err != nil || ordinal != tc.want {
+				t.Fatalf("watermark %d: %v", ordinal, err)
+			}
+			if DecisionCardsRevision() <= before {
+				t.Fatal("work complete write did not invalidate revision")
+			}
+		})
+	}
+}
+
+func TestDiscardDeletesChildWorkComplete(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	for _, id := range []string{"parent", "child"} {
+		record := session(id, "project")
+		record.State = core.SessionStateRunning
+		if err := SaveSessionTo(path, &record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err = c.Exec(`INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','parent','child','{}')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Exec(`INSERT INTO session_work_complete(session_id,state,episode_id,completed_ordinal,completed_at_ms,idle_since_ms,armed_at_ms,updated_at_ms) VALUES ('child','armed','',5,5,0,5,5)`); err != nil {
+		t.Fatal(err)
+	}
+	before := DecisionCardsRevision()
+	tx, err := c.BeginWith(TransactionImmediate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, _, err = DiscardSessionDecisionsInTx(tx, "child", 123); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err = c.QueryRow("SELECT count(*) FROM session_work_complete WHERE session_id='child'").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("child work row %d: %v", n, err)
+	}
+	if DecisionCardsRevision() <= before {
+		t.Fatal("child deletion did not invalidate revision")
+	}
 }

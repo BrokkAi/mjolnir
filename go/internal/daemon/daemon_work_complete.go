@@ -188,7 +188,7 @@ type falseIdleDiagnostic struct {
 	fields    map[string]any
 }
 
-func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]store.WorkCompleteRow, now int64) ([]store.WorkCompleteMutation, []falseIdleDiagnostic) {
+func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]store.WorkCompleteRow, now int64, facts map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, []falseIdleDiagnostic) {
 	var mutations []store.WorkCompleteMutation
 	var diagnostics []falseIdleDiagnostic
 	var kids children
@@ -197,15 +197,28 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 		// Ignore rows absent from an older projection snapshot so a freshly
 		// registered session's seeded baseline is never deleted; real session
 		// deletes cascade via the foreign key on session_work_complete.
-		if record != nil && (p.Subagents.ContainsKey(id) || record.Archived) {
+		fact, known := facts[id]
+		archived := record != nil && record.Archived
+		if known {
+			archived = fact.Archived
+		}
+		if archived || (record != nil && p.Subagents.ContainsKey(id)) {
 			mutations = append(mutations, store.WorkCompleteMutation{Delete: true, SessionID: id})
 		}
 	}
 	for id, record := range p.Records.All() {
-		if record.Archived || p.Subagents.ContainsKey(id) {
+		fact, known := facts[id]
+		if facts != nil && !known {
+			continue
+		}
+		if !known {
+			fact = store.WorkCompleteSessionFact{State: record.State, Archived: record.Archived}
+		}
+		if fact.Archived || p.Subagents.ContainsKey(id) {
 			continue
 		}
 		row, exists := rows[id]
+		effectiveBaseline := max(row.CompletedOrdinal, fact.DiscardedThroughOrdinal, record.DecisionsDiscardedThroughOrdinal)
 		view := p.Sessions.GetShared(id)
 		var live *core.RelayOperationalState
 		if view != nil && view.Operational != nil {
@@ -222,28 +235,29 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 			ordinal, completedAt = live.Assessment.CompletedOrdinal, live.Assessment.CompletedAtMs
 		}
 		baseline := func() {
-			if exists && row.State == store.WorkCompleteStateDismissed && row.EpisodeID == "" && row.CompletedOrdinal >= ordinal {
+			if exists && row.State == store.WorkCompleteStateDismissed && row.EpisodeID == "" && row.CompletedOrdinal >= max(ordinal, effectiveBaseline) {
 				return
 			}
 			row.SessionID, row.State, row.EpisodeID = id, store.WorkCompleteStateDismissed, ""
 			if ordinal > row.CompletedOrdinal {
 				row.CompletedOrdinal, row.CompletedAtMs = ordinal, completedAt
 			}
+			row.CompletedOrdinal = max(row.CompletedOrdinal, effectiveBaseline)
 			row.IdleSinceMs, row.ArmedAtMs, row.UpdatedAtMs = 0, 0, now
 			mutations = append(mutations, store.WorkCompleteMutation{Row: row})
 		}
-		if !record.State.IsActive() {
+		if !fact.State.IsActive() {
 			// A move temporarily stops the source. Preserve an already open
 			// episode, but never carry an armed episode across that transition.
-			if exists && row.State == store.WorkCompleteStateOpen && p.Moves.ContainsKey(id) {
+			if exists && row.State == store.WorkCompleteStateOpen && (fact.HasRecoverableMove || p.Moves.ContainsKey(id)) {
 				continue
 			}
-			if (exists && (row.State != store.WorkCompleteStateDismissed || row.EpisodeID != "" || ordinal > row.CompletedOrdinal)) || (!exists && ordinal > 0) {
+			if (exists && (row.State != store.WorkCompleteStateDismissed || row.EpisodeID != "" || max(ordinal, effectiveBaseline) > row.CompletedOrdinal)) || (!exists && max(ordinal, effectiveBaseline) > 0) {
 				baseline()
 			}
 			continue
 		}
-		if record.State != core.SessionStateRunning {
+		if fact.State != core.SessionStateRunning {
 			continue
 		}
 		dash := p.DashboardIdle.GetShared(id)
@@ -293,8 +307,9 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 			// is still finishing stays disqualified when the subtree settles.
 			armOrdinal, armCompletedAt := ordinal, completedAt
 			if exists {
-				armOrdinal, armCompletedAt = row.CompletedOrdinal, row.CompletedAtMs
+				armOrdinal, armCompletedAt = effectiveBaseline, row.CompletedAtMs
 			}
+			armOrdinal = max(armOrdinal, effectiveBaseline)
 			row = store.WorkCompleteRow{SessionID: id, State: store.WorkCompleteStateArmed, CompletedOrdinal: armOrdinal, CompletedAtMs: armCompletedAt, ArmedAtMs: now, UpdatedAtMs: now}
 			mutations = append(mutations, store.WorkCompleteMutation{Row: row})
 		case core.DashboardIdleIdle:
@@ -304,7 +319,7 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 			}
 			attention := p.Metadata.SessionAttention.GetShared(id)
 			disqualified := record.NotificationsIgnored || (attention != nil && (*attention == core.SessionAttentionNeedsInput || *attention == core.SessionAttentionFailed || *attention == core.SessionAttentionUnreachable))
-			newCompletion := ordinal > row.CompletedOrdinal
+			newCompletion := ordinal > effectiveBaseline
 			if newCompletion && outcome != nil && outcome.Result().Kind != core.TurnResultKindCompleted {
 				disqualified = true
 			}
@@ -315,10 +330,10 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 				baseline()
 				continue
 			}
-			if row.State == store.WorkCompleteStateArmed || ordinal > row.CompletedOrdinal {
+			if row.State == store.WorkCompleteStateArmed || newCompletion {
 				row.SessionID = id
 				episode := fmt.Sprintf("%d:%d:%d:%d", ordinal, completedAt, time.Now().UnixNano(), workCompleteEpisodeSequence.Add(1))
-				row.State, row.EpisodeID, row.CompletedOrdinal, row.CompletedAtMs, row.IdleSinceMs, row.UpdatedAtMs = store.WorkCompleteStateOpen, episode, ordinal, completedAt, now, now
+				row.State, row.EpisodeID, row.CompletedOrdinal, row.CompletedAtMs, row.IdleSinceMs, row.UpdatedAtMs = store.WorkCompleteStateOpen, episode, max(ordinal, effectiveBaseline), completedAt, now, now
 				mutations = append(mutations, store.WorkCompleteMutation{Row: row})
 			}
 		}
@@ -353,8 +368,8 @@ func runWorkCompleteTracker(ctx context.Context, state *RuntimeState, cancellati
 			// even if shutdown cancels the observer while SQLite is committing.
 			out, blockingErr := store.Blocking(context.Background(), func() (result, error) {
 				var diagnostics []falseIdleDiagnostic
-				changed, err := store.ReconcileWorkComplete(func(rows map[string]store.WorkCompleteRow) ([]store.WorkCompleteMutation, error) {
-					mutations, found := workCompleteTransitions(&projection, rows, core.EpochMillis())
+				changed, err := store.ReconcileWorkComplete(func(rows map[string]store.WorkCompleteRow, facts map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
+					mutations, found := workCompleteTransitions(&projection, rows, core.EpochMillis(), facts)
 					diagnostics = found
 					return mutations, nil
 				})

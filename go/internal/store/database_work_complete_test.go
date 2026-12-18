@@ -128,7 +128,7 @@ func TestWorkCompleteReconcileSerializesDismiss(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	reconciled := make(chan error, 1)
 	go func() {
-		_, err := ReconcileWorkComplete(func(rows map[string]WorkCompleteRow) ([]WorkCompleteMutation, error) {
+		_, err := ReconcileWorkComplete(func(rows map[string]WorkCompleteRow, _ map[string]WorkCompleteSessionFact) ([]WorkCompleteMutation, error) {
 			close(entered)
 			<-release
 			return []WorkCompleteMutation{{Row: rows[s.ID]}}, nil
@@ -151,7 +151,7 @@ func TestWorkCompleteReconcileSerializesDismiss(t *testing.T) {
 	if err := <-dismissed; err != nil {
 		t.Fatal(err)
 	}
-	_, err := ReconcileWorkComplete(func(rows map[string]WorkCompleteRow) ([]WorkCompleteMutation, error) {
+	_, err := ReconcileWorkComplete(func(rows map[string]WorkCompleteRow, _ map[string]WorkCompleteSessionFact) ([]WorkCompleteMutation, error) {
 		if rows[s.ID].State != WorkCompleteStateDismissed {
 			return nil, fmt.Errorf("saw stale state %q", rows[s.ID].State)
 		}
