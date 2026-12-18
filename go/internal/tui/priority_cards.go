@@ -191,7 +191,7 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 	}
 
 	for _, body := range body {
-		stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+		stream.appendRow(streamRow{card: index, text: body.text, textHash: body.textHash, selectable: body.selectable, continuation: body.continuation, paint: func(frame *chat.Frame, row uv.Rectangle) {
 			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(body.line)), row)
 			if body.control != nil {
 				enabled := body.control.Kind == decisionControlQA || !blocked
@@ -199,7 +199,7 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 				target.Conversation = c.conversation
 				dashboard.surfaceForm.Register(target, chat.ControlKindButton{}, row, enabled)
 			}
-		})
+		}})
 	}
 
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
@@ -947,6 +947,8 @@ func (d *DashboardState) drawSessionDecisions(frame *chat.Frame, available uv.Re
 	pane.area = area
 	body := panel.Inner(area)
 	footer := stream.pinDecisionReply(replyRow, body.Dy())
+	// The pinned footer changes the selectable row space as the pane resizes.
+	stream.signature ^= priorityTextHash(card.DecisionID) ^ uint64(len(stream.rows))
 	body.Max.Y -= len(footer)
 	pane.rows, pane.height = len(stream.rows), body.Dy()
 	pane.top = min(max(0, pane.top), pane.rows-pane.height)
@@ -966,6 +968,7 @@ func (d *DashboardState) drawSessionDecisions(frame *chat.Frame, available uv.Re
 	}
 	paint(stream.rows[pane.top:pane.top+pane.height], body.Min.Y)
 	paint(footer, body.Max.Y)
+	registerPriorityText(frame, d, &stream, body, pane.top)
 	d.drawCardScrollbar(frame, area, body, &stream, pane.top)
 	return upper
 }

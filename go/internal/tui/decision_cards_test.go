@@ -1240,6 +1240,60 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	core.AssertPlatformGolden(t, "testdata", "session-decision-pane", output.String())
 }
 
+func TestSessionDecisionTextSelectionAndClick(t *testing.T) {
+	session := runningSession()
+	d := dashboardWithSession(session)
+	card := decisionFixtureCard("cache", session.ID)
+	d.SetDecisionCards([]core.DecisionCard{card})
+	active, _ := formChatRequests(session.ID)
+	chats := map[string]*chat.ActiveChat{session.ID: active}
+	terminal := newRatatuiTestTerminal(120, 40)
+	terminal.drawCombined(d, chats)
+	d.inlineDecisions.top = 15
+	lines := terminal.drawCombined(d, chats)
+	start := point(lines, "Use Redis")
+	end := uv.Pos(start.X+len("Use Redis")-1, start.Y)
+	selection := chat.NewSelectionState()
+	press := mouseAt(leftButtonDown, start)
+	if d.RouteQuestionPress(&selection, false, press) == nil {
+		t.Fatalf("decision text press was not forwarded: surface=%#v rows=%v", d.FrameSurfaces().SurfaceAt(start.X, start.Y), d.notifications.textRows)
+	}
+	d.HandleMouse(press)
+	selection.OnMouseDrag(end.X, end.Y, d.FrameSurfaces())
+	d.SettleQuestionPress(&selection, chats)
+	changed := card
+	changed.Options = append([]core.DecisionOption(nil), card.Options...)
+	changed.Options[1].Label = "Use something else"
+	d.SetDecisionCards([]core.DecisionCard{changed})
+	terminal.drawCombined(d, chats)
+	selection.ReconcileSurfaces(d.FrameSurfaces())
+	copied, ok := selection.OnMouseUp(end.X, end.Y, d.FrameSurfaces()).(chat.SelectionActionCopyRequested)
+	if !ok {
+		t.Fatal("drag did not copy")
+	}
+	generation, ok := copied.Surface.(chat.SurfaceIdNotificationText)
+	if !ok {
+		t.Fatalf("unexpected surface %T", copied.Surface)
+	}
+	text, ok := d.NotificationSelectionText(uint64(generation), &copied.Range)
+	if !ok || text != "Use Redis" {
+		t.Fatalf("copied %q", text)
+	}
+	d.SetDecisionCards([]core.DecisionCard{card})
+	terminal.drawCombined(d, chats)
+	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+		event := mouseAt(kind, start)
+		if d.RouteQuestionPress(&selection, false, event) == nil {
+			t.Fatal("option click was not forwarded")
+		}
+		d.HandleMouse(event)
+	}
+	option, _, ok := d.selectedDecisionOption(&card)
+	if !ok || option.ID != "redis" {
+		t.Fatalf("option click did not select Redis: %#v", option)
+	}
+}
+
 func TestDecisionMarkdownAndRecommendationSpacing(t *testing.T) {
 	d := decisionFixtureDashboard()
 	card := decisionFixtureCard("format", "d1")
