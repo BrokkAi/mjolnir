@@ -4,7 +4,7 @@
 
 A checkpoint lets a session survive the loss of its worker. Mjolnir must know which exact copy can be resumed, which changes it includes and whether a lifecycle action such as Suspend has made it final. The dashboard needs a timestamp. The next checkpoint needs an inventory of the last copy so it can request changes. Resume needs to check the files against that inventory. Choosing the current version must be atomic with the database state that governs Suspend and Move. File preparation and verification can run independently.
 
-Keep one complete, independently verifiable copy per session, assembled while the worker continues to run. Make the database work to publish it independent of the file count and manifest length after the first replacement of an old row. The manifest is the inventory of file locations, hashes and restore information. In a separate, optional change, stop the worker from making temporary copies of whole files that already match this inventory. Measure both effects separately. The first two startup changes are already on master. This work addresses ongoing interference between sessions. Opening an existing dashboard no longer depends on a checkpoint write in that code.
+Keep one complete, independently verifiable copy per session, assembled while the worker continues to run. Make the database work to publish it independent of the file count and manifest length after the first replacement of an old row. The manifest is the inventory of file locations, hashes and restore information. In a separate change, stop the worker from making temporary copies of whole files that already match this inventory. Measure both effects separately. The first two startup changes are already on master. This work addresses ongoing interference between sessions. Opening an existing dashboard no longer depends on a checkpoint write in that code.
 
 This living ExecPlan follows `.agents/PLANS.md`. It is plan 3 of 3. The user approved the publication change followed by the independent worker change.
 
@@ -17,8 +17,9 @@ This living ExecPlan follows `.agents/PLANS.md`. It is plan 3 of 3. The user app
 - [x] (2026-12-18 17:49Z) User approved milestones 1 through 3, then milestone 4 after the first change ships.
 - [x] (2026-12-18 17:56Z) Implemented publication and updated recovery readers, including the new check for archiving a closed child that shares its parent's checkout in go/internal/history/archive.go.
 - [x] (2026-12-18 18:00Z) Addressed both publication review findings. Tested replacing a damaged inventory from a running worker and following multiple superseded builds in a live test poll.
-- [ ] Complete publication review, validation and push.
-- [ ] Implement, validate, review and push the worker change.
+- [x] (2026-12-18 18:05Z) Publication passed review and validation and landed on master at 782ea8275e. All five affected Go packages, focused race and upgrade tests, lint, crash tests and Git and history-only Suspend and Resume passed.
+- [x] (2026-12-18 18:13Z) Implemented the worker change. Focused tests passed, including replacing and editing private memory, freezing transfers and leaving no staged files when nothing changed.
+- [ ] Complete worker review, remaining validation and push.
 
 ## Surprises & Discoveries
 
@@ -56,11 +57,30 @@ On 2026-12-18 the author accepted the reviewer's recommendation to keep whole fi
 
 On 2026-12-18 the reviewer recommended one manifest on disk with a text fingerprint in SQLite. The existing checkpoint archive, projection and steering digests use 64 lowercase hexadecimal characters. Using the same representation both in SQLite and during restore avoids conversions for the sake of 32 bytes per row. The existing core.IsLowerHexSha256 validator distinguishes malformed strings from actual digests. Keep the worker optimization separate. File metadata alone missed a real edit. A filesystem watcher or separate trust rules for individual memory trees would require extra state and invalidation paths. The proposed worker change continues to compare bytes.
 
+For milestone 4 the worker builds a temporary path index for each preparation. Only append logs use an inode to compare versions. Whole files omit it and compare their SHA-256 with the prior whole file at that path. Read editable files through EOF. On a mismatch rewind the same handle and hash the bytes as they go to the transfer file. No second hash is needed for generated records in memory or for the private Git pack already under the staging directory. Keep the map of selected paths until release, with an empty range source for a whole file matching the previous version.
+
 ## Outcomes & Retrospective
 
 The new design means the shared writer receives a small publication record even when the full manifest is large. Every publication still needs a durable commit. Disk pressure can delay it. New checkpoints depend on one intact file in their build directory. Existing manifests stay readable in SQLite and are replaced naturally. The first replacement may free many pages. The database file will not shrink automatically. File discovery, per-file metadata transfer, directory links, verification and encoding one complete inventory still scale with the file count.
 
 On 2026-12-18 five isolated crash tests passed at the boundaries before publication, after publication, after recording suspend intent, after stopping the worker and after sealing. In five runs of five iterations the median SQLite log growth for a normal replacement was 4,152 bytes for a 13 KB, 800 KB or 4.44 MB inventory. First replacements of inline rows produced 12,392 to 16,512 bytes. Median time through a small write behind 24 queued publications in a paired synthetic test fell from 63.17 to 29.90 ms. In two runs per build with a real worker and 2,000 unchanged 4 KiB memory files, median publication fell from 2.21 to 0.88 ms. Whole sync time was essentially unchanged at 291 versus 290 ms. These synthetic sessions used no Git repositories and excluded the first sync. Worker preparation was still the largest cost.
+
+For milestone 4, eight measurements per case alternated builds in four groups on Linux, with the published 782ea8275e as the control. The worker prepared real files, including path lookup and cleanup. Times below are medians in milliseconds. Bytes are the total length of the temporary files, measured outside the timer. Files were 4 KiB each except for the last two rows, which use a single 32 MiB file. A differing previous digest represents a changed file.
+
+    Files  Edited   Before ms   After ms   Before bytes   After bytes
+        32       0        0.91       0.28        131,072             0
+        32       1        1.73       0.25        131,072         4,096
+        32      32        1.62       0.79        131,072       131,072
+     2,000       0       88.64      14.91      8,192,000             0
+     2,000       1       87.36      14.49      8,192,000         4,096
+     2,000   2,000       85.91      73.15      8,192,000     8,192,000
+     6,000       0      314.37      45.29     24,576,000             0
+     6,000       1      299.08      45.42     24,576,000         4,096
+     6,000   6,000      305.45     223.31     24,576,000    24,576,000
+         1       0       31.51      17.61     33,554,432             0
+         1       1       30.20      45.88     33,554,432    33,554,432
+
+In a separate interleaved test a real worker and a local relay served synthetic memory files without Git capture. Four runs per build each measured seven checkpoints after excluding the initial one at each size. For 2,000 unchanged files median preparation fell from 201.1 to 77.9 ms and the complete checkpoint fell from 300.7 to 136.6 ms. With 32 files the total was 24.1 versus 17.0 ms. These timings depend on disk activity and include relay overhead. Comparing first can cost more for a large edit because the worker reads and hashes it again to freeze the exact bytes sent. No timestamp shortcut can recover that time reliably.
 
 ## Context and Orientation
 
@@ -73,8 +93,6 @@ The single database writer in `go/internal/store/database_session_mirrors.go` pu
 ### Approved scope
 
 The approved publication change includes milestones 1 through 3 as one coherent change. It stops storing a second complete manifest in SQLite on every new publication. Old rows retain their existing format until replaced or removed. The worker work in milestone 4 can be reviewed and delivered independently after publication.
-
-The user declined the smaller option that keeps the current database format. Do milestone 1, return the exact encoded bytes for the existing SQL write instead of a digest, and make only the metadata query and duplicate read reductions from milestone 3. Keep the existing inline source and restore identity. Skip the migration, disk loader, fixture conversions and new-format upgrade cases. This saves a file rewrite and some reads but leaves shared writer work proportional to manifest size. Implement only the chosen design.
 
 ### Milestone 1. Write the finalized manifest once
 
@@ -144,3 +162,5 @@ Use the existing file layout, Go SHA-256 support, SQLite writer and checkpoint v
 Revision of 2026-12-18 by the author. Applied the simplification review, recorded the byte comparison measurements, and distinguished the full publication change from the smaller option that preserves the existing database format. User approved both changes in sequence.
 
 Revision of 2026-12-18 following code review. Recorded the approved scope, repair behavior and isolated publication measurements.
+
+Revision of 2026-12-18 following delivery of publication. Recorded the worker implementation and measured the cost of comparison and staging separately from publication.

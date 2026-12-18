@@ -51,6 +51,115 @@ func liveSyncFile(t *testing.T, files []core.SyncFile, suffix string) core.SyncF
 	return core.SyncFile{}
 }
 
+func TestLiveSyncStagesOnlyChangedMemoryAndFreezesRangeReads(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	memory, baseline := filepath.Join(home, "memory"), filepath.Join(home, "baseline")
+	launch, err := json.Marshal(map[string]any{
+		"session_id": "memory", "harness": "codex", "harness_home": home, "cwd": home,
+		"bridge_command": "bridge", "bridge_args": []string{}, "environment": map[string]string{},
+		"execution_policy": true,
+		"project_memory":   core.ProjectMemoryLaunchConfig{ProjectKey: "p", Root: memory, BaselineRoot: baseline},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeRelayWriteFile(t, filepath.Join(root, "launch.json"), launch)
+	runtimeRelayMkdirAll(t, memory)
+	runtimeRelayMkdirAll(t, baseline)
+	note := filepath.Join(memory, "note.md")
+	original := bytes.Repeat([]byte("a"), 96*1024)
+	runtimeRelayWriteFile(t, note, original)
+	runtimeRelayWriteFile(t, filepath.Join(baseline, "note.md"), original)
+	for _, name := range []string{"grow", "truncate", "removed"} {
+		runtimeRelayWriteFile(t, filepath.Join(memory, name), []byte("before"))
+	}
+	runtimeRelayWriteFile(t, filepath.Join(memory, "empty"), nil)
+	lock := &sync.Mutex{}
+	prepare := func(known []core.KnownFile) (*preparedSync, []core.SyncFile) {
+		t.Helper()
+		lock.Lock()
+		p, response, err := prepareLiveSync(t.Context(), root, known, nil, nil, core.SyncWorkerFields{}, nil, newLiveSyncPermit(lock))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p, response.(core.RelayResponsePayloadSyncPrepared).Files
+	}
+	first, files := prepare(nil)
+	var known []core.KnownFile
+	for _, f := range files {
+		whole := f.Delta.(core.SyncFileDeltaWhole)
+		known = append(known, core.KnownFile{Path: f.Path, SyncType: f.SyncType,
+			State: core.KnownFileStateWhole{Sha256: whole.Sha256}})
+	}
+	first.drop()
+
+	// Replacement with identical contents, including an empty file, costs
+	// no transfer. The worker fields are generated in memory.
+	if err := os.Rename(note, filepath.Join(home, "old")); err != nil {
+		t.Fatal(err)
+	}
+	runtimeRelayWriteFile(t, note, original)
+	second, files := prepare(known)
+	for _, f := range files {
+		if _, ok := f.Delta.(core.SyncFileDeltaUnchanged); !ok {
+			t.Fatalf("%s changed after identical replacement: %#v", f.Path, f.Delta)
+		}
+		if _, err := readLiveSync(second, second.id, f.Path, 0, 0); err == nil {
+			t.Fatalf("unchanged %s served a range", f.Path)
+		}
+	}
+	if err := filepath.WalkDir(second.directory, func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			t.Errorf("unchanged capture staged %s", path)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	second.drop()
+
+	// A same-size edit with the same modification time must survive, even
+	// when the shared memory and its private baseline have diverged.
+	info, err := os.Stat(note)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := bytes.Repeat([]byte("b"), len(original))
+	runtimeRelayWriteFile(t, note, edited)
+	if err := os.Chtimes(note, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	runtimeRelayWriteFile(t, filepath.Join(memory, "grow"), []byte("before and after"))
+	runtimeRelayWriteFile(t, filepath.Join(memory, "truncate"), nil)
+	if err := os.Rename(filepath.Join(memory, "removed"), filepath.Join(memory, "renamed")); err != nil {
+		t.Fatal(err)
+	}
+	third, files := prepare(known)
+	defer third.drop()
+	runtimeRelayWriteFile(t, note, []byte("edit after preparation"))
+	if _, present := third.paths["native/memory/removed"]; present {
+		t.Fatal("a deleted file was retained")
+	}
+	if f := liveSyncFile(t, files, "baseline/note.md"); f.Delta != (core.SyncFileDeltaUnchanged{}) {
+		t.Fatalf("baseline changed with replica: %#v", f)
+	}
+	for name, want := range map[string][]byte{
+		"note.md":  edited,
+		"grow":     []byte("before and after"),
+		"truncate": nil,
+		"renamed":  []byte("before"),
+	} {
+		f := liveSyncFile(t, files, "memory/"+name)
+		sum := sha256.Sum256(want)
+		if f.Delta != (core.SyncFileDeltaWhole{Len: uint64(len(want)), Sha256: core.LowerHex(sum[:])}) {
+			t.Fatalf("wrong snapshot for %s: %#v", f.Path, f.Delta)
+		}
+		if got := liveSyncReadBytes(t, third, third.id, f.Path, 0, uint64(len(want))); !bytes.Equal(got, want) {
+			t.Fatalf("%s served bytes from a later edit", f.Path)
+		}
+	}
+}
+
 func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	temp := t.TempDir()
 	root := filepath.Join(temp, "worker")
