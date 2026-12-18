@@ -575,3 +575,50 @@ func fixturePanic(err error) {
 		panic(err)
 	}
 }
+
+// PublicationTestMirror captures the clone's Git state in the test mirror.
+func PublicationTestMirror(session *core.SessionRecord) checkpoint.Manifest {
+	source := session.ManagedWorktree.SourceRepository
+	primary := "project"
+	dir := core.CurrentDataLayout().SessionMirrorBuildDir(session.ID, "")
+	files := MirrorGitParts(session.ID, []string{"project"})
+	snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, source, filepath.Join(dir, "pack"), nil, nil)
+	fixturePanic(err)
+	metadata, err := core.SerdeJSON(snapshot.Metadata)
+	fixturePanic(err)
+	for i, part := range files {
+		if part.Path == "git/project/metadata.json" {
+			fixturePanic(os.WriteFile(filepath.Join(dir, part.Storage), metadata, 0o600))
+			files[i] = wholeFileManifestEntry(part.Path, part.Storage, metadata)
+		}
+	}
+	ordinal := uint64(0)
+	return checkpoint.Manifest{
+		Files:               files,
+		RepositoriesCovered: []string{"project"},
+		PrimaryRepository:   &primary,
+		Trigger:             "suspend",
+		Git:                 core.GitCaptureCaptured{},
+		GitOrdinal:          &ordinal,
+	}
+}
+
+// PublicationTestDeltaArchive saves the clone's current workspace snapshot.
+func PublicationTestDeltaArchive(archiveDir string, session *core.SessionRecord) {
+	source := session.ManagedWorktree.SourceRepository
+	snapshot, err := checkpoint.CaptureWorkspaceSnapshot(checkpoint.SystemGit{}, source,
+		checkpoint.CheckoutOwnershipManaged(), filepath.Join(archiveDir, "origin-delta.pack"), checkpoint.CaptureConsent{}, nil)
+	fixturePanic(err)
+	repository := checkpoint.RepositorySnapshot{
+		OriginDeltaPack: snapshot.Pack,
+		Metadata: core.RepositoryMetadata{
+			ID: "project", RelativeDestination: "project",
+			Origin:      *snapshot.Metadata.OriginURL,
+			HeadCommit:  snapshot.Metadata.Head.Commit,
+			OriginDelta: &snapshot.Metadata,
+		},
+	}
+	input := CheckpointArchiveInput(session.ID, 0, []checkpoint.RepositorySnapshot{repository}, nil)
+	record := WriteCheckpointArchiveInput(archiveDir, session.ID, input)
+	session.Checkpoint = &record
+}

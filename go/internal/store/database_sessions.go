@@ -228,27 +228,34 @@ func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, c
 	return saved, nil
 }
 
-// SetPublicationAssessmentIfCurrent updates publication evidence only while
-// the exact stopped checkpoint is still current. An age scan may race a
-// user's Resume or a new checkpoint.
+// SetPublicationAssessmentIfCurrent fences a background assessment against
+// resume, checkpoint replacement, mirror publication and sealing.
 func SetPublicationAssessmentIfCurrent(sessionID string, assessment *core.PublicationAssessment) (bool, error) {
 	encoded, err := databaseMarshalJSON(assessment)
 	if err != nil {
 		return false, err
 	}
-	checkpointSha256 := assessment.CheckpointSha256
-	return submitDatabaseWrite("set_publication_assessment_if_current", func(*Connection) (bool, error) {
-		connection, err := open(DatabasePath())
+	expected := assessment.RecoverySHA256
+	return submitDatabaseWrite("set_publication_assessment_if_current", func(connection *Connection) (bool, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
 			return false, err
 		}
-		defer connection.Close()
-		updated, err := changedRows(connection.Exec(`UPDATE sessions SET publication_json = ?2
-             WHERE session_id = ?1 AND state = 'stopped'
-               AND EXISTS (SELECT 1 FROM session_checkpoints c
-                           WHERE c.session_id = ?1 AND c.sha256 = ?3)`,
-			sessionID, string(encoded), checkpointSha256))
-		return updated == 1, err
+		defer tx.Rollback()
+		current, err := loadSessionWith(tx, sessionID, configuredSessionsRoot())
+		if err != nil || current == nil {
+			return false, err
+		}
+		if current.State != core.SessionStateStopped || expected == "" || current.RecoverySHA256() != expected {
+			return false, nil
+		}
+		if _, err := tx.Exec("UPDATE sessions SET publication_json=?2 WHERE session_id=?1", sessionID, string(encoded)); err != nil {
+			return false, err
+		}
+		if err := tx.Commit(); err != nil {
+			return false, err
+		}
+		return true, nil
 	})
 }
 

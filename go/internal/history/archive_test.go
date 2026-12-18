@@ -138,20 +138,20 @@ func TestAgedCloneRequiresCleanPublishedEvidenceForItsCurrentCheckpoint(t *testi
 	assertArchiveIDs(t, archiveTestReady(t, []core.SessionRecord{session}, nil))
 	reason := "feature branch was pushed but not merged"
 	session.Publication = &core.PublicationAssessment{
-		CheckpointSha256: archiveTestDigest("a"),
-		State:            core.PublicationStatePublished,
-		Dirty:            false,
-		Stashed:          false,
-		SavedCommits:     []string{strings.Repeat("2", 40)},
-		Destinations:     []string{"https://example.test/repository.git"},
-		CheckedAt:        "2026-09-01T01:00:00Z",
-		Reason:           &reason,
+		RecoverySHA256: archiveTestDigest("a"),
+		State:          core.PublicationStatePublished,
+		Dirty:          false,
+		Stashed:        false,
+		SavedCommits:   []string{strings.Repeat("2", 40)},
+		Destinations:   []string{"https://example.test/repository.git"},
+		CheckedAt:      "2026-09-01T01:00:00Z",
+		Reason:         &reason,
 	}
 	assertArchiveIDs(t, archiveTestReady(t, []core.SessionRecord{session}, nil), id)
 	session.Publication.Stashed = true
 	assertArchiveIDs(t, archiveTestReady(t, []core.SessionRecord{session}, nil))
 	session.Publication.Stashed = false
-	session.Publication.CheckpointSha256 = archiveTestDigest("b")
+	session.Publication.RecoverySHA256 = archiveTestDigest("b")
 	assertArchiveIDs(t, archiveTestReady(t, []core.SessionRecord{session}, nil))
 }
 
@@ -267,14 +267,14 @@ func TestAgedWorktreeWithOriginDeltaOrUnreadableArchiveRequiresCleanPublishedEvi
 		t.Errorf("aged worktree with OriginDelta archive must not be archived without Published evidence: %q", ready)
 	}
 	originDeltaSession.Publication = &core.PublicationAssessment{
-		CheckpointSha256: archiveTestDigest("a"),
-		State:            core.PublicationStatePublished,
-		Dirty:            false,
-		Stashed:          false,
-		SavedCommits:     []string{strings.Repeat("2", 40)},
-		Destinations:     []string{"https://example.test/repository.git"},
-		CheckedAt:        "2026-09-01T01:00:00Z",
-		Reason:           nil,
+		RecoverySHA256: archiveTestDigest("a"),
+		State:          core.PublicationStatePublished,
+		Dirty:          false,
+		Stashed:        false,
+		SavedCommits:   []string{strings.Repeat("2", 40)},
+		Destinations:   []string{"https://example.test/repository.git"},
+		CheckedAt:      "2026-09-01T01:00:00Z",
+		Reason:         nil,
 	}
 	assertArchiveIDs(t, archiveTestReady(t, []core.SessionRecord{originDeltaSession}, nil), originDeltaID)
 
@@ -425,14 +425,14 @@ func archiveableSizedSession(t *testing.T, root string, id string) core.SessionR
 	t.Helper()
 	session := sizedSession(t, root, id, "2026-09-01T00:00:00Z", 100, nil)
 	session.Publication = &core.PublicationAssessment{
-		CheckpointSha256: archiveTestDigest("0"),
-		State:            core.PublicationStatePublished,
-		Dirty:            false,
-		Stashed:          false,
-		SavedCommits:     []string{},
-		Destinations:     []string{},
-		CheckedAt:        "2026-09-01T00:00:00Z",
-		Reason:           nil,
+		RecoverySHA256: archiveTestDigest("0"),
+		State:          core.PublicationStatePublished,
+		Dirty:          false,
+		Stashed:        false,
+		SavedCommits:   []string{},
+		Destinations:   []string{},
+		CheckedAt:      "2026-09-01T00:00:00Z",
+		Reason:         nil,
 	}
 	return session
 }

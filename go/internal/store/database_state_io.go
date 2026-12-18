@@ -2424,14 +2424,17 @@ const sessionQuery = `SELECT s.session_id, s.title, s.harness_kind, s.last_profi
                 s.launch_branch, s.publication_json, s.checkout_json, s.project_json,
                 s.review_json, s.no_project_memory, s.no_mailbox, s.oracle_choice,
                 s.no_github_credentials, s.notifications_ignored, s.dismissed_failure_json, s.failure_generation,
-                s.staged_aws_profile, (SELECT m.published_at FROM session_mirrors m WHERE m.session_id=s.session_id) AS published_mirror_at,
+                s.staged_aws_profile, m.published_at AS published_mirror_at,
                 EXISTS(SELECT 1 FROM session_suspend_generations g WHERE g.session_id=s.session_id AND g.generation>0) AS lifecycle_generation_pinned,
                 (SELECT f.kind FROM session_failure_facts f WHERE f.session_id=s.session_id AND f.text IS s.last_error) AS last_error_kind,
-                (SELECT f.words FROM session_failure_facts f WHERE f.session_id=s.session_id AND f.text IS s.last_error) AS last_error_words, s.work_complete_ignored
-         FROM sessions s JOIN session_contexts c USING(session_id)`
+                (SELECT f.words FROM session_failure_facts f WHERE f.session_id=s.session_id AND f.text IS s.last_error) AS last_error_words, s.work_complete_ignored,
+                m.generation, m.build_dir, seal.generation IS NOT NULL
+         FROM sessions s JOIN session_contexts c USING(session_id)
+         LEFT JOIN session_mirrors m ON m.session_id=s.session_id
+         LEFT JOIN session_mirror_seals seal ON seal.session_id=m.session_id AND seal.generation=m.generation`
 
 // sessionQueryColumns is the number of columns sessionQuery selects.
-const sessionQueryColumns = 45
+const sessionQueryColumns = 48
 
 // saveFailureFact stores the kind of the record's failure beside the text it
 // belongs to. A record whose failure has no kind writes nothing: a fact
@@ -2676,6 +2679,17 @@ func decodeSession(row []any, interns *sessionInterns) (*core.SessionRecord, err
 		}
 		millis := published.UnixMilli()
 		record.PublishedMirrorAtMs = &millis
+		var mirror core.MirrorIdentity
+		if mirror.Generation, err = sqlRowInt64(row, 45); err != nil {
+			return nil, err
+		}
+		if mirror.BuildDir, err = sqlRowText(row, 46); err != nil {
+			return nil, err
+		}
+		if mirror.IsSealed, err = sqlRowBool(row, 47); err != nil {
+			return nil, err
+		}
+		record.PublishedMirror = &mirror
 	}
 	return &record, nil
 }

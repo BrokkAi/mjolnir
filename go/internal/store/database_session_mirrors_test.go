@@ -5,6 +5,7 @@ package store
 import (
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -173,4 +174,97 @@ func TestLifecycleGenerationSurvivesProvisioningAndRunningWrites(t *testing.T) {
 			t.Fatalf("%v: generation %d, want 1", state, generation)
 		}
 	}
+}
+
+func TestPublicationFollowsCurrentRecoveryCopies(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_PUBLICATION_COPY", "publication-copy", t.Name()) {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	record := session("mirror", "project")
+	id := record.ID
+	dtOK(t, SaveSession(&record))
+	load := func() *core.SessionRecord {
+		t.Helper()
+		cached := dtMust(LoadSessionRecord(id))
+		durable := dtMust(ReadDurableSessionRecord(id))
+		dtEqual(t, cached.RecoverySHA256(), durable.RecoverySHA256())
+		dtEqual(t, cached.CurrentPublication(), durable.CurrentPublication())
+		return cached
+	}
+	apply := func(evidence core.PublicationAssessment, want bool) {
+		t.Helper()
+		dtEqual(t, dtMust(SetPublicationAssessmentIfCurrent(id, &evidence)), want)
+		if want {
+			current := load().CurrentPublication()
+			if current == nil || current.State != evidence.State {
+				t.Fatalf("committed publication = %+v, want %v", current, evidence.State)
+			}
+		}
+	}
+	// An archive-only verdict must still round-trip with its original digest.
+	legacy := core.PublicationAssessment{RecoverySHA256: record.Checkpoint.Sha256, State: core.PublicationStatePublished}
+	dtOK(t, committedExecute(writer.Writer(), "restore legacy assessment", func(conn *Connection) error {
+		_, err := conn.Exec(`UPDATE sessions SET publication_json=json_object('checkpoint_sha256', ?2, 'state', 'published')
+                            WHERE session_id=?1`, id, record.Checkpoint.Sha256)
+		return err
+	}))
+	dtEqual(t, load().RecoveryPublicationState(), core.PublicationStatePublished)
+	apply(legacy, true)
+	dtMust(PublishGeneration(id, 1, 6, "first", "{}", true))
+	if load().CurrentPublication() != nil {
+		t.Fatal("an archive verdict must not authorize removal of a new mirror")
+	}
+	apply(legacy, false)
+	first := dtMust(LoadPublishedGeneration(id))
+	unsealed := core.PublicationAssessment{RecoverySHA256: first.RecoverySHA256(record.Checkpoint), State: core.PublicationStateUnknown}
+	apply(unsealed, true)
+	dtOK(t, committedExecute(writer.Writer(), "seal mirror", func(conn *Connection) error {
+		_, err := SealPublishedGeneration(conn, id, first.Generation)
+		return err
+	}))
+	if load().CurrentPublication() != nil {
+		t.Fatal("sealing must invalidate an earlier assessment")
+	}
+	apply(unsealed, false)
+	sealed := core.PublicationAssessment{RecoverySHA256: load().RecoverySHA256(), State: core.PublicationStatePublished}
+	apply(sealed, true)
+	// An older archive-only reader checks checkpoint_sha256 against the archive.
+	db := dtMust(openReader(DatabasePath()))
+	var storedDigest string
+	err := db.QueryRow("SELECT json_extract(publication_json, '$.checkpoint_sha256') FROM sessions WHERE session_id=?1", id).Scan(&storedDigest)
+	db.Close()
+	dtOK(t, err)
+	dtEqual(t, storedDigest, sealed.RecoverySHA256)
+	if storedDigest == legacy.RecoverySHA256 {
+		t.Fatal("an archive-only reader could use the mixed verdict")
+	}
+	dtMust(PublishGeneration(id, 2, 6, "second", "{}", true))
+	if load().CurrentPublication() != nil {
+		t.Fatal("the replacement mirror inherited the first mirror's assessment")
+	}
+	apply(sealed, false)
+
+	second := core.PublicationAssessment{RecoverySHA256: load().RecoverySHA256(), State: core.PublicationStateUnknown, Dirty: true}
+	apply(second, true)
+	dtOK(t, committedExecute(writer.Writer(), "replace checkpoint", func(conn *Connection) error {
+		_, err := conn.Exec("UPDATE session_checkpoints SET sha256=?2 WHERE session_id=?1", id, strings.Repeat("b", 64))
+		return err
+	}))
+	if load().CurrentPublication() != nil {
+		t.Fatal("a changed checkpoint inherited an obsolete dirty flag")
+	}
+	apply(second, false)
+	dtOK(t, committedExecute(writer.Writer(), "remove checkpoint", func(conn *Connection) error {
+		_, err := conn.Exec("DELETE FROM session_checkpoints WHERE session_id=?1", id)
+		return err
+	}))
+	mirror := dtMust(LoadPublishedGeneration(id))
+	onlyMirror := core.PublicationAssessment{RecoverySHA256: mirror.RecoverySHA256(nil), State: core.PublicationStateUnknown}
+	apply(onlyMirror, true)
+	resumed := load()
+	resumed.State = core.SessionStateRunning
+	dtOK(t, SaveLifecycleSession(resumed))
+	apply(onlyMirror, false)
 }

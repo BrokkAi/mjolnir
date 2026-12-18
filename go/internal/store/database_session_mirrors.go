@@ -28,6 +28,17 @@ type SessionMirrorRecord struct {
 	IsSealed bool
 }
 
+func (m *SessionMirrorRecord) Identity() *core.MirrorIdentity {
+	if m == nil {
+		return nil
+	}
+	return &core.MirrorIdentity{Generation: m.Generation, BuildDir: m.BuildDir, IsSealed: m.IsSealed}
+}
+
+func (m *SessionMirrorRecord) RecoverySHA256(checkpoint *core.CheckpointMetadata) string {
+	return m.Identity().RecoverySHA256(checkpoint)
+}
+
 // PublishOutcome is the result of publishing a generation: PublishOutcomePublished
 // or PublishOutcomeStale.
 //

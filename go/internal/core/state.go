@@ -7,6 +7,7 @@ package core
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2468,17 +2469,17 @@ const (
 	PublicationStateUnknown     PublicationState = "unknown"
 )
 
-// PublicationAssessment is evidence for one exact checkpoint. A newer
-// checkpoint invalidates it.
+// PublicationAssessment covers every recovery copy archival would remove.
+// Archive-only assessments retain their original digest and JSON field.
 type PublicationAssessment struct {
-	CheckpointSha256 string           `json:"checkpoint_sha256"`
-	State            PublicationState `json:"state"`
-	Dirty            bool             `json:"dirty"`
-	Stashed          bool             `json:"stashed"`
-	SavedCommits     []string         `json:"saved_commits"`
-	Destinations     []string         `json:"destinations"`
-	CheckedAt        string           `json:"checked_at"`
-	Reason           *string          `json:"reason"`
+	RecoverySHA256 string           `json:"checkpoint_sha256"`
+	State          PublicationState `json:"state"`
+	Dirty          bool             `json:"dirty"`
+	Stashed        bool             `json:"stashed"`
+	SavedCommits   []string         `json:"saved_commits"`
+	Destinations   []string         `json:"destinations"`
+	CheckedAt      string           `json:"checked_at"`
+	Reason         *string          `json:"reason"`
 }
 
 func (m *CheckpointMetadata) validate() error {
@@ -2844,8 +2845,8 @@ type SessionRecord struct {
 	// repository, built from the API's at and branch. Resume preserves
 	// checkpointed work rather than applying this selection again.
 	Checkout *ExactCheckout `json:"checkout,omitempty"`
-	// Publication is the last verified publication verdict, tied to its
-	// checkpoint digest.
+	// Publication is the last verdict. CurrentPublication checks that it
+	// still covers every recovery copy.
 	Publication *PublicationAssessment `json:"publication,omitempty"`
 	// Subagents is the stored delegation policy. Historical records without
 	// a choice use native delegation. Alias "mjolnir_subagents"; decoded with
@@ -2954,10 +2955,50 @@ type SessionRecord struct {
 	Checkpoint          *CheckpointMetadata `json:"checkpoint,omitempty"`
 	// PublishedMirrorAtMs is the committed mirror publication time, loaded
 	// from the store and never persisted in session JSON.
-	PublishedMirrorAtMs *int64 `json:"-"`
+	PublishedMirrorAtMs *int64          `json:"-"`
+	PublishedMirror     *MirrorIdentity `json:"-"`
 	// LifecycleGenerationPinned is lifecycle generation ownership, loaded
 	// from the store for daemon decisions.
 	LifecycleGenerationPinned bool `json:"-"`
+}
+
+// MirrorIdentity names an immutable mirror generation. Sealing a generation
+// changes whether it can be considered final for archival.
+type MirrorIdentity struct {
+	Generation int64
+	BuildDir   string
+	IsSealed   bool
+}
+
+// RecoverySHA256 identifies the copies that were checked. The nil receiver
+// denotes an archive alone, or no recovery copy if checkpoint is also nil.
+func (m *MirrorIdentity) RecoverySHA256(checkpoint *CheckpointMetadata) string {
+	var archive string
+	if checkpoint != nil {
+		archive = checkpoint.Sha256
+	}
+	if m == nil {
+		return archive
+	}
+	key := fmt.Sprintf("mj-recovery-v1:%d:%t:%q:%q", m.Generation, m.IsSealed, m.BuildDir, archive)
+	digest := sha256.Sum256([]byte(key))
+	return LowerHex(digest[:])
+}
+
+func (r *SessionRecord) RecoverySHA256() string {
+	// A client may have the mirror timestamp without the full store identity.
+	if r.PublishedMirrorAtMs != nil && r.PublishedMirror == nil {
+		return ""
+	}
+	return r.PublishedMirror.RecoverySHA256(r.Checkpoint)
+}
+
+// CurrentPublication ignores evidence for a superseded recovery copy.
+func (r *SessionRecord) CurrentPublication() *PublicationAssessment {
+	if r.Publication == nil || r.Publication.RecoverySHA256 == "" || r.Publication.RecoverySHA256 != r.RecoverySHA256() {
+		return nil
+	}
+	return r.Publication
 }
 
 // HasRecoveryCopy reports whether the session has a legacy checkpoint or a
@@ -3635,13 +3676,20 @@ func (r *SessionRecord) PublicationStateIn(checkout Checkout) (PublicationState,
 	if r.State.IsActive() {
 		return PublicationStateUnknown, true
 	}
-	if r.Checkpoint == nil || r.Publication == nil || r.Publication.CheckpointSha256 != r.Checkpoint.Sha256 {
-		return PublicationStateUnknown, true
+	return r.RecoveryPublicationState(), true
+}
+
+// RecoveryPublicationState reports whether the saved copies are published.
+// Checkout ownership and lifecycle eligibility are decided by the caller.
+func (r *SessionRecord) RecoveryPublicationState() PublicationState {
+	evidence := r.CurrentPublication()
+	if evidence == nil {
+		return PublicationStateUnknown
 	}
-	if r.Publication.Dirty || r.Publication.Stashed {
-		return PublicationStateUnpublished, true
+	if evidence.Dirty || evidence.Stashed {
+		return PublicationStateUnpublished
 	}
-	return r.Publication.State, true
+	return evidence.State
 }
 
 // ExecutionEnforcement is how this session's harness realizes its target's
