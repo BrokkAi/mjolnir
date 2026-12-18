@@ -205,7 +205,12 @@ func recoveryEvidence(id string, bundle *core.ProjectBundle, copy restoreCandida
 	if primary != bundle.PrimaryRepo || len(entries) != len(bundle.Repositories) {
 		return nil, errors.New("workspace repositories changed")
 	}
+	seen := make(map[string]bool)
 	for _, repo := range bundle.Repositories {
+		if seen[repo.ID] {
+			return nil, errors.New("duplicate repository in accepted workspace")
+		}
+		seen[repo.ID] = true
 		if _, ok := entries[repo.ID]; !ok {
 			return nil, errors.New("missing workspace repository")
 		}
@@ -299,37 +304,43 @@ func checkPublicationCopies(session *core.SessionRecord, checkout core.Checkout,
 	}
 	executor := core.CancellableProcessExecutorWithTimeout(15 * time.Second)
 	if clone != nil {
-		evidence := groups[HostCheckoutRepository]
-		origin, err := publicationOrigin(executor, clone)
-		if err != nil {
-			return err
-		}
-		if err := checkDestinations(evidence, origin, false); err != nil {
-			return err
-		}
-		cmd := managedNetworkGitCommand(core.SshTrafficClassControl, clone.Target, clone.SourceRepository,
-			publicationRefArgs("origin"), "refresh published Git refs")
-		refs, err := advertisedPublicationRefs(executor, cmd)
-		if err != nil {
-			return err
-		}
-		tags, err := verifyPublishedRefs(executor, evidence, refs, clone.Target, clone.SourceRepository)
-		if err != nil || len(tags) == 0 {
-			return err
-		}
-		proof := &core.SourceTagEvidence{Repository: clone.SourceRepository, Origin: origin, Tags: tags}
-		if err := verifySourceTags(executor, clone, proof); err != nil {
-			return err
-		}
-		result.SourceTags = proof
-		return nil
+		return checkClonePublication(executor, clone, groups[HostCheckoutRepository], result)
 	}
+	return checkWorkspacePublication(executor, session.Project, groups)
+}
 
+func checkClonePublication(executor core.CommandExecutor, clone *core.ManagedWorktree, evidence []publicationEvidence, result *core.PublicationAssessment) error {
+	origin, err := publicationOrigin(executor, clone)
+	if err != nil {
+		return err
+	}
+	if err := checkDestinations(evidence, origin, false); err != nil {
+		return err
+	}
+	cmd := managedNetworkGitCommand(core.SshTrafficClassControl, clone.Target, clone.SourceRepository,
+		publicationRefArgs("origin"), "refresh published Git refs")
+	refs, err := advertisedPublicationRefs(executor, cmd)
+	if err != nil {
+		return err
+	}
+	tags, err := verifyPublishedRefs(executor, evidence, refs, clone.Target, clone.SourceRepository)
+	if err != nil || len(tags) == 0 {
+		return err
+	}
+	proof := &core.SourceTagEvidence{Repository: clone.SourceRepository, Origin: origin, Tags: tags}
+	if err := verifySourceTags(executor, clone, proof); err != nil {
+		return err
+	}
+	result.SourceTags = proof
+	return nil
+}
+
+func checkWorkspacePublication(executor core.CommandExecutor, project *core.ProjectBundleSnapshot, groups map[string][]publicationEvidence) error {
 	// Repositories sharing an endpoint share its advertisement. Each
 	// still has to prove its own refs and commits against that endpoint.
 	advertisements := make(map[string]map[string]string)
-	for _, repo := range bundle.Repositories {
-		accepted := session.Project.NetworkSources[repo.ID]
+	for _, repo := range project.Bundle.Repositories {
+		accepted := project.NetworkSources[repo.ID]
 		evidence := groups[repo.ID]
 		url := accepted.FetchURL
 		if core.ValidateNetworkURL(url) != nil || checkpoint.OriginContainsCredentials(url) {
@@ -376,9 +387,11 @@ func sameWorkspaceURL(a, b string) bool {
 	if a == b {
 		return true
 	}
-	left, ok := core.CanonicalGithubHTTPSURL(a, core.ShorthandRejected)
-	right, other := core.CanonicalGithubHTTPSURL(b, core.ShorthandRejected)
-	return ok && other && strings.EqualFold(left, right)
+	left := core.ParseGithubRemote(a, core.ShorthandRejected)
+	right := core.ParseGithubRemote(b, core.ShorthandRejected)
+	return left != nil && right != nil && left.IsDefaultEndpoint() && right.IsDefaultEndpoint() &&
+		left.Spelling != core.GithubSpellingHTTP && right.Spelling != core.GithubSpellingHTTP &&
+		strings.EqualFold(left.Owner, right.Owner) && strings.EqualFold(left.Repository, right.Repository)
 }
 
 func checkDestinations(evidence []publicationEvidence, origin string, workspace bool) error {

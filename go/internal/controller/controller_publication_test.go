@@ -109,6 +109,7 @@ func TestPublicationRequiresEveryWorkspaceRepository(t *testing.T) {
 	archive.Manifest.Repositories = archive.Manifest.Repositories[:1]
 	check(false)
 	if !sameWorkspaceURL("git@github.com:Test/Repo.git", "https://github.com/test/repo") ||
+		sameWorkspaceURL("http://github.com/test/repo", "https://github.com/test/repo") ||
 		sameWorkspaceURL("git@github.com:fork/repo", "https://github.com/test/repo") ||
 		sameWorkspaceURL("ssh://git@github.com:22/test/repo", "https://github.com/test/repo") {
 		t.Fatal("only equivalent default GitHub endpoints should match")

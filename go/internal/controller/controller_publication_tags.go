@@ -35,7 +35,7 @@ func verifySourceTags(executor core.CommandExecutor, checkout *core.ManagedWorkt
 	// inspect the object and its target without replacements or lazy fetches.
 	listing, err := managedGitStdout(executor, checkout.Target, proof.Repository, []string{
 		"--no-lazy-fetch", "--no-replace-objects", "for-each-ref",
-		"--format=%(refname)%09%(objectname)%09%(objecttype)%09%(*objecttype)%09%(*objectname)%09%(symref)", "refs/tags/",
+		"--format=%(refname)%09%(objectname)%09%(objecttype)%09%(*objecttype)%09%(*objectname)%09%(symref)%09%(type)", "refs/tags/",
 	}, "check independent source tags")
 	if err != nil {
 		return err
@@ -44,7 +44,7 @@ func verifySourceTags(executor core.CommandExecutor, checkout *core.ManagedWorkt
 	matched := 0
 	for _, line := range rustLines(listing) {
 		fields := strings.Split(line, "\t")
-		if len(fields) != 6 || fields[5] != "" || fields[2] == "" {
+		if len(fields) != 7 || fields[5] != "" || fields[2] == "" {
 			continue
 		}
 		name, oid := fields[0], fields[1]
@@ -53,7 +53,9 @@ func verifySourceTags(executor core.CommandExecutor, checkout *core.ManagedWorkt
 		}
 		objects := []string{oid}
 		if fields[2] == "tag" {
-			if fields[3] == "" || !core.IsObjectID(fields[4]) {
+			// %(type) names the direct target. Starred fields can peel
+			// past intermediate tags whose storage we haven't verified.
+			if fields[6] == "tag" || fields[3] == "" || fields[6] != fields[3] || !core.IsObjectID(fields[4]) {
 				return errors.New("cannot verify the annotated tag target")
 			}
 			objects = append(objects, fields[4])

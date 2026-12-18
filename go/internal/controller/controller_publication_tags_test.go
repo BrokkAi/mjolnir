@@ -37,6 +37,13 @@ func TestPublicationSourceTagsRequireAnExactIndependentCopy(t *testing.T) {
 	if !RevalidateSourceTags(&session) || checked.SourceTags.Tags["refs/tags/keep"] != tag {
 		t.Fatalf("no conditional proof for inherited annotated tag: %+v (%v)", checked, *checked.Reason)
 	}
+	store.TestGit(source, []string{"tag", "-a", "nested", "keep", "-m", "tag of a tag"})
+	nested := store.TestGit(source, []string{"rev-parse", "refs/tags/nested"})
+	checked.SourceTags.Tags["refs/tags/nested"] = nested
+	if RevalidateSourceTags(&session) {
+		t.Fatal("nested annotated tag authorized removal without verifying its final target")
+	}
+	delete(checked.SourceTags.Tags, "refs/tags/nested")
 
 	store.TestGit(source, []string{"tag", "-f", "-a", "keep", "-m", "other annotation, same commit"})
 	if RevalidateSourceTags(&session) {

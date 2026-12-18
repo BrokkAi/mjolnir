@@ -20,7 +20,7 @@ A managed workspace is a set of repositories MJ cloned on the computer or contai
 - [x] (2026-12-18 16:26Z) User approved the expanded plan.
 - [x] (2026-12-18 16:29Z) Reproduce the missing assessment and generalize the existing checker.
 - [x] (2026-12-18 16:31Z) Connect scheduling, conditional writes, preview and teardown. Prove retention and deletion in isolated tests.
-- [ ] Complete validation and independent review, then push.
+- [x] (2026-12-18 16:35Z) Pass the original focused suites, documentation build, lint and native and cross-platform vet. Resolve independent review findings and submit for final review and validation before push.
 
 
 ## Surprises & Discoveries
@@ -31,6 +31,8 @@ On December 18 a read-only check found 3,660 top-level managed workspace owners 
 In a small sample, 15 of 26 saved repositories used HTTPS for the same GitHub repository the session recorded over SSH. Literal URL equality would miss them. A stopped workspace also lacks the permanent source checkout that the current clone checker uses for Git history. MJ already has a local Git clone cache that can sometimes supply this history.
 
 The 639 old unknown clone assessments account for 41,503 outbox rows. A December 18 read-only comparison found 283 evaluation sessions with missing source directories and only 12 outbox rows. Another 25 had unavailable or changed sources, incomplete captures or edits. Of 331 with matching origins and no apparent edits, 312 had a tag or note mismatch with GitHub. For 307 of those, every mismatch matched the source repository by name and exact object ID. All 110 recent stopped MJ clone mirrors checked had the same local-only tag, including one from December 18.
+
+Independent review identified a source-repair race. Upgrade admission alone did not prevent a source repair from saving midway through an archive. The save now waits for the same per-session live sync guard and checks the original inputs against a fresh controller load. Network verification remains outside the guard. The isolated test first saves a valid repair, then verifies that a delayed second repair cannot recreate a deleted session.
 
 In 285 cases with matching source refs, saved branch commits and HEADs could be proved from a subset of advertised tips even though other advertised tips were missing locally. Those sessions accounted for 13,518 rows. This diagnostic read manifests and compared refs. It did not perform full archive verification, history or ownership checks and cannot authorize deletion.
 
@@ -160,3 +162,5 @@ December 18 revision separates concurrency from total throughput and proposes a 
 December 18 investigation extends the proposal to recurring source tags and incomplete local Git graphs. Originless sessions can still be created today. Leave the evaluation records intact unless separately confirmed disposable. For unique work, preserve it until it is published or the user explicitly chooses to discard it. Never use a benchmark name, age, an indexed conversation or an unchanged HEAD alone as proof.
 
 December 18 implementation revision records approval and the isolated test outcomes. A conditional proof remains unknown for display and carries the exact source tag requirements for a final independent read.
+
+December 18 review revision serializes origin repair with archive teardown in `go/internal/daemon/daemon_terminal_repositories.go`. Use `core.ParseGithubRemote` to distinguish SSH and HTTPS from HTTP when comparing different URLs. Keep nested annotated tags when the remote does not match because Git can peel through intermediate objects whose storage we have not checked.
