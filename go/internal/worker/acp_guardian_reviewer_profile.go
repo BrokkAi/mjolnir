@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BurntSushi/toml"
@@ -38,13 +39,21 @@ func reviewerRemoveSessionEnvironment(environment map[string]string) {
 	}
 }
 
-// opencodeReviewerDroppedConfig are the opencode.json keys a reviewer does not
-// read: instructions, MCP servers, permission exceptions, agents, commands and
-// skills, and the formatters and language servers that run programs. OpenCode 2
-// also reads the OpenCode 1 spellings.
-var opencodeReviewerDroppedConfig = []string{
-	"instructions", "mcp", "mcpServers", "permission", "permissions", "agent", "agents",
-	"command", "commands", "skills", "hooks", "formatter", "lsp",
+// opencodeReviewerConfigKeys are the top-level opencode.json keys a reviewer
+// keeps: those that reach the session's model and provider, in the OpenCode 1
+// and 2 spellings. Everything else (agents, MCP servers, instructions,
+// permissions, commands, skills, tools, modes, policies, formatters, language
+// servers, experimental settings) is the session's and stays behind. The list
+// is read from the pinned OpenCode 2.5.1: Config.Info in
+// packages/schema/src/config.ts and normalize in
+// packages/core/src/config/normalize.ts, where `plugin`, `provider`,
+// `enabled_providers` and `disabled_providers` are the OpenCode 1 spellings of
+// `plugins`, `providers` and the provider policies, and `small_model` becomes
+// the title agent's model. `identities` are the company identity providers
+// that providers name. A pin change needs this list read again.
+var opencodeReviewerConfigKeys = []string{
+	"$schema", "model", "small_model", "provider", "providers", "plugin", "plugins",
+	"enabled_providers", "disabled_providers", "identities",
 }
 
 // reviewerProfileStage stages the reviewer's private home from the
@@ -148,23 +157,8 @@ func reviewerProfileStage(harness core.HarnessKind, environment map[string]strin
 	case core.HarnessKindOpenCode:
 		// Only the configuration directory is the reviewer's own: the
 		// session's AGENTS.md, skills and other files there stay behind.
-		// opencode.json keeps the provider settings and the person's
-		// plugins, which a provider may need to sign in
-		// (opencodeReviewerEnvironment keeps the same plugins). OpenCode
-		// skips a configuration file that is not valid JSONC, so does this.
 		for _, file := range []string{"opencode.json", "opencode.jsonc"} {
-			data, ok, err := reviewerReadOptional(filepath.Join(source, file))
-			if err != nil {
-				return "", err
-			}
-			if !ok {
-				continue
-			}
-			if configuration, valid := core.OpencodeConfiguration(string(data)); !valid || reviewerNotObject(configuration) {
-				slog.Warn("skipping the reviewer's OpenCode configuration that is not a JSONC object", "target", "mj_guardian", "file", filepath.Join(source, file))
-				continue
-			}
-			if err := reviewerStageJSON(source, home, file, opencodeReviewerDroppedConfig...); err != nil {
+			if err := reviewerStageOpencodeConfig(source, home, file); err != nil {
 				return "", err
 			}
 		}
@@ -216,9 +210,38 @@ func reviewerProfileStage(harness core.HarnessKind, environment map[string]strin
 	return profile, nil
 }
 
-func reviewerNotObject(configuration any) bool {
-	_, isObject := configuration.(map[string]any)
-	return !isObject
+// reviewerStageOpencodeConfig writes the reviewer's copy of one of the
+// session's OpenCode configuration files: its opencodeReviewerConfigKeys members, as
+// plain JSON. OpenCode warns about a configuration file it cannot read or
+// parse and goes on without it, so a file of the session's that is
+// unreadable, not JSONC or not an object is skipped the same way; only a
+// failure to write the reviewer's own directory is an error. The file is read
+// and parsed once, and no string in it is decoded, so nothing in a file that
+// parses can fail later.
+func reviewerStageOpencodeConfig(source, home, file string) error {
+	path := filepath.Join(source, file)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	skip := func(kind string) error {
+		slog.Warn("skipping a session OpenCode configuration file the reviewer cannot use",
+			"target", "mj_guardian", "file", path, "kind", kind)
+		return nil
+	}
+	if err != nil {
+		return skip("unreadable")
+	}
+	document, object, err := jsonGhRulesDocument(string(data))
+	if err != nil {
+		return skip("not a JSONC object")
+	}
+	object.Members = slices.DeleteFunc(object.Members, func(member hujson.ObjectMember) bool {
+		name, ok := jsonGhRulesStringValue(&member.Name)
+		return !ok || !slices.Contains(opencodeReviewerConfigKeys, name)
+	})
+	document.Standardize()
+	return core.AtomicWrite(filepath.Join(home, file), document.Pack())
 }
 
 // reviewerReadOptional reads path; ok is false when it does not exist.

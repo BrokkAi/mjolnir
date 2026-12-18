@@ -121,8 +121,22 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			write(filepath.Join(home, "mcp-config.json"), `{"mcpServers":{"mj-agents": {}}}`)
 			write(filepath.Join(home, harness.AgentInstructionsFile()), "the session's standing instructions")
 		case core.HarnessKindOpenCode:
-			write(filepath.Join(home, "opencode.jsonc"), "{ not valid")
-			write(filepath.Join(home, "opencode.json"), `{"model":"synthetic/model","provider":{"synthetic":{}},"plugins":["sign-in-plugin"],"mcp":{"servers":{"mj-agents":{}}},"instructions":["rules.md"],"permissions":[{"action":"*","resource":"*","effect":"allow"}]}`)
+			// OpenCode skips a configuration file it cannot read and keeps
+			// the rest: this one is a directory, and the other has comments,
+			// trailing commas and a string the reviewer must not decode.
+			if err := os.MkdirAll(filepath.Join(home, "opencode.json"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write(filepath.Join(home, "opencode.jsonc"), `{
+  // the person's provider
+  "model": "synthetic/model",
+  "provider": {"synthetic": {},},
+  "plugin": ["sign-in-plugin"],
+  "mcp": {"servers": {"mj-agents": {}}},
+  "instructions": ["rules.md"],
+  "default_agent": "build",
+  "x": "\ud83d",
+}`)
 			write(filepath.Join(home, harness.AgentInstructionsFile()), "the session's standing instructions")
 			write(filepath.Join(home, ".data/opencode/opencode.db"), "the session's database")
 		default:
@@ -214,20 +228,33 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 				}
 			}
 		case core.HarnessKindOpenCode:
-			config := acpFeaturesJSONFile(t, filepath.Join(reviewer, "opencode.json"))
-			for _, key := range []string{"mcp", "instructions", "permissions"} {
+			config := acpFeaturesJSONFile(t, filepath.Join(reviewer, "opencode.jsonc"))
+			for _, key := range []string{"mcp", "instructions", "default_agent", "x"} {
 				if _, ok := acpFeaturesGet(config, key); ok {
 					t.Fatalf("%s kept", key)
 				}
 			}
-			for _, key := range []string{"model", "provider", "plugins"} {
+			for _, key := range []string{"model", "provider", "plugin"} {
 				if _, ok := acpFeaturesGet(config, key); !ok {
 					t.Fatalf("%s lost", key)
 				}
 			}
+			// A file that is not JSONC, or not an object, is skipped too.
+			skipped := t.TempDir()
+			write(filepath.Join(skipped, "opencode.json"), "{ not valid")
+			write(filepath.Join(skipped, "opencode.jsonc"), "[1]")
+			if err := reviewerStageOpencodeConfig(skipped, filepath.Join(skipped, "out"), "opencode.json"); err != nil {
+				t.Fatal(err)
+			}
+			if err := reviewerStageOpencodeConfig(skipped, filepath.Join(skipped, "out"), "opencode.jsonc"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(skipped + "/out"); err == nil {
+				t.Fatal("a configuration file that cannot be used was staged")
+			}
 			// The login lives in the session's database, which stays the
 			// reviewer's too; nothing of it or of the session is copied.
-			for _, file := range []string{harness.AgentInstructionsFile(), ".data", "opencode.jsonc"} {
+			for _, file := range []string{harness.AgentInstructionsFile(), ".data", "opencode.json"} {
 				if _, err := os.Stat(filepath.Join(reviewer, file)); err == nil {
 					t.Fatalf("the session's %s reached the reviewer", file)
 				}
@@ -243,6 +270,11 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 		reviewerRemoveProfile(profile)
 		if _, err := os.Stat(profile); err == nil {
 			t.Fatalf("%s reviewer profile outlived its removal", harness)
+		}
+		if harness == core.HarnessKindOpenCode {
+			if _, err := os.Stat(filepath.Join(home, ".data/opencode/opencode.db")); err != nil {
+				t.Fatalf("the session's database is gone: %v", err)
+			}
 		}
 	}
 }
