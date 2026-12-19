@@ -6,7 +6,7 @@ import { effectiveRoute } from '../../stores/selectors';
 import { isTopLevelRoute, useUiStore } from '../../stores/useUiStore';
 import { AttentionBadge } from './NavContent';
 import { parentRoute, routeTitle } from './routeMeta';
-import { useAttentionCount } from './useSessionSelectors';
+import { useStartupAttention } from './useSessionSelectors';
 
 /** Target element for per-view header actions; see `HeaderActions`. */
 export const HEADER_ACTIONS_ID = 'mj-header-actions';
@@ -54,9 +54,9 @@ export function MobileHeader() {
   const active = useSessionStore(state => activeId ? selectSessionRow(state, activeId) : undefined);
   const parent = useSessionStore(state => active?.subagent_parent_id ? selectSessionRow(state, active.subagent_parent_id) : undefined);
   const connection = useSessionStore(selectConnection);
-  const attention = useAttentionCount();
+  const startupAttention = useStartupAttention();
   const activityCount = useActivitySinceViewed();
-  const shown = effectiveRoute(route, implicit, attention > 0, validRemembered);
+  const shown = effectiveRoute(route, implicit, startupAttention, validRemembered);
   const rowById = (id: string) => id === active?.id ? active : id === parent?.id ? parent : undefined;
   const top = isTopLevelRoute(shown);
 

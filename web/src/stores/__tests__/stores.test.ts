@@ -203,6 +203,34 @@ describe('session store: snapshot and stream frames', () => {
     expect(sessions().attentionCount).toBe(3);
   });
 
+  it('opens Priority at startup for a failure without inflating the Decisions badge', () => {
+    const base = liveRow('failed', { attention: 'failed' });
+    const failed = { ...base, verdict: { ...base.verdict, needs_person: true } };
+    sessions().applySnapshot(snapshot([failed], { sequence: 1 }));
+    expect(sessions().attentionCount).toBe(0);
+    expect(sessions().hasStartupAttention).toBe(true);
+    expect(effectiveRoute({ name: 'workspace' }, true, sessions().hasStartupAttention, null)).toEqual({ name: 'priority' });
+    sessions().applySnapshot(snapshot([{ ...failed, notifications_ignored: true }], { sequence: 2 }));
+    expect(sessions().attentionCount).toBe(0);
+    expect(sessions().hasStartupAttention).toBe(false);
+    expect(effectiveRoute({ name: 'workspace' }, true, sessions().hasStartupAttention, null)).toEqual({ name: 'workspace' });
+  });
+
+  it('tracks live versus historical Activity failures for startup attention', () => {
+    const item = { id: 'failure:s1:1', session_id: 's1', kind: 'failure' as const, created_at_ms: 1, historical: false, actions: { open_session: true } };
+    const activity = { incarnation: 'inc', revision: 1, read_through_seq: 0, high_water_seq: 1, unread_count: 1, items: [item] };
+    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1 }));
+    sessions().applyFrame(delta(1, 2, { metadata: { revision: 2, server_time_ms: 2, generated_at: 't', priority_activity: activity } }));
+    expect(sessions().attentionCount).toBe(0);
+    expect(sessions().hasStartupAttention).toBe(true);
+    sessions().applyFrame(delta(2, 3, { metadata: {
+      revision: 3, server_time_ms: 3, generated_at: 't',
+      priority_activity: { ...activity, revision: 2, items: [{ ...item, historical: true }] },
+    } }));
+    expect(sessions().attentionCount).toBe(0);
+    expect(sessions().hasStartupAttention).toBe(false);
+  });
+
   it('keeps pending Priority dismissals until both returned revisions arrive', async () => {
     const item = { id: 'reply:s1:r1', session_id: 's1', kind: 'follow_up' as const, created_at_ms: 1, episode_id: 'ep', actions: { dismiss: true } };
     const decisions = { incarnation: 'inc', revision: 1, items: [item], count: 1, waiting_session_ids: ['s1'] };

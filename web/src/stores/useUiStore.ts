@@ -248,6 +248,14 @@ export interface Toast {
 /* Store                                                                      */
 /* -------------------------------------------------------------------------- */
 
+export interface ReplyDraft {
+  draft: string;
+  pending?: boolean;
+  error?: string | null;
+  editGen?: number;
+  pendingCommandId?: string | null;
+}
+
 interface UiState {
   route: Route;
   /** The hash named no screen; the shell chooses the default from session state. */
@@ -268,8 +276,8 @@ interface UiState {
   skippedPriorityIds: { id: string; sessionId: string }[];
   skipPriority: (id: string, sessionId: string) => void;
   pruneSkippedPriorityIds: (sessionIds: string[]) => void;
-  replyDrafts: Record<string, { draft: string; pending?: boolean; error?: string | null }>;
-  setReplyDraft: (key: string, patch: Partial<{ draft: string; pending: boolean; error: string | null }>) => void;
+  replyDrafts: Record<string, ReplyDraft>;
+  setReplyDraft: (key: string, patch: Partial<ReplyDraft>) => void;
   decisionDrafts: Record<string, DecisionDraft>;
   setDecisionDraft: (decisionId: string, patch: Partial<DecisionDraft>) => void;
   clearDecisionDraft: (decisionId: string) => void;
@@ -367,7 +375,13 @@ export const useUiStore = create<UiState>((set, get) => ({
     return kept.length === state.skippedPriorityIds.length ? state : { skippedPriorityIds: kept };
   }),
   replyDrafts: {},
-  setReplyDraft: (key, patch) => set(state => ({ replyDrafts: { ...state.replyDrafts, [key]: { ...(state.replyDrafts[key] ?? { draft: "" }), ...patch } } })),
+  setReplyDraft: (key, patch) => set(state => {
+    const existing = state.replyDrafts[key] ?? { draft: '' };
+    const editGen = patch.draft !== undefined && patch.draft !== existing.draft
+      ? (existing.editGen ?? 0) + 1
+      : existing.editGen;
+    return { replyDrafts: { ...state.replyDrafts, [key]: { ...existing, ...patch, editGen } } };
+  }),
   decisionDrafts: {},
   setDecisionDraft: (decisionId, patch) =>
     set(state => ({

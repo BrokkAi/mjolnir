@@ -39,15 +39,28 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
   const showEditor = item.actions.quick_reply === true || (activity && keepEditor);
 
   const send = async () => {
-    if (!text.trim() || useUiStore.getState().replyDrafts[draftKey]?.pending) return;
-    setDraft(draftKey, { pending: true, error: null });
+    const current = useUiStore.getState().replyDrafts[draftKey];
+    if (!text.trim() || current?.pending) return;
+    const submittedText = text;
+    const submittedGen = current?.editGen ?? 0;
+    const commandId = newCommandId();
+    setDraft(draftKey, { pending: true, pendingCommandId: commandId, error: null });
     try {
-      await dispatch({ action: 'prompt', session_id: targetSessionId, text, command_id: newCommandId() });
-      const current = useUiStore.getState().replyDrafts[draftKey];
-      setDraft(draftKey, { draft: current?.draft === text ? '' : current?.draft ?? '', pending: false });
-      setKeepEditor(false);
+      await dispatch({ action: 'prompt', session_id: targetSessionId, text: submittedText, command_id: commandId });
+      const latest = useUiStore.getState().replyDrafts[draftKey];
+      if (latest?.pendingCommandId !== commandId) return;
+      const unchanged = (latest.editGen ?? 0) === submittedGen;
+      setDraft(draftKey, {
+        ...(unchanged ? { draft: '' } : {}),
+        pending: false,
+        pendingCommandId: null,
+      });
+      if (unchanged) setKeepEditor(false);
     } catch (error) {
-      setDraft(draftKey, { pending: false, error: error instanceof Error ? error.message : String(error) });
+      const latest = useUiStore.getState().replyDrafts[draftKey];
+      if (latest?.pendingCommandId === commandId) {
+        setDraft(draftKey, { pending: false, pendingCommandId: null, error: error instanceof Error ? error.message : String(error) });
+      }
     }
   };
 

@@ -72,6 +72,35 @@ it('renders Decisions directly in server group order and Activity without mutati
   expect(useUiStore.getState().pendingDecisionId).toBe('d1');
 });
 
+it('does not clear an edited same-text draft when an earlier send resolves', async () => {
+  const item = followUp({ message: undefined });
+  install([item], []);
+  let resolve!: () => void;
+  const flight = new Promise<void>(promise => { resolve = promise; });
+  useSessionStore.setState({ dispatchAction: vi.fn(async action => {
+    if (action.action === 'prompt') {
+      await flight;
+      return { accepted: true as const };
+    }
+    return { accepted: true as const };
+  }) });
+  render(<NotificationsView />);
+  const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'Quick Reply' });
+  fireEvent.change(input, { target: { value: 'same text' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  const commandId = useUiStore.getState().replyDrafts['follow_up:s1']?.pendingCommandId;
+  expect(commandId).toBeTruthy();
+  act(() => {
+    useUiStore.getState().setReplyDraft('follow_up:s1', { draft: 'edited elsewhere' });
+    useUiStore.getState().setReplyDraft('follow_up:s1', { draft: 'same text' });
+  });
+  resolve();
+  await waitFor(() => expect(useUiStore.getState().replyDrafts['follow_up:s1']?.pending).toBe(false));
+  expect(input).toHaveValue('same text');
+  expect(useUiStore.getState().replyDrafts['follow_up:s1']?.editGen).toBe(3);
+  expect(useUiStore.getState().replyDrafts['follow_up:s1']?.pendingCommandId).toBeNull();
+});
+
 it('routes native prompts to the holder with a separate persistent draft', async () => {
   const parent = liveRow('parent', { title: 'Parent session' });
   const child = liveRow('child', { title: 'Child session' });

@@ -5,7 +5,7 @@ import { t, tc, tf } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { effectiveRoute } from '../../stores/selectors';
 import { useUiStore, type Route, type Theme } from '../../stores/useUiStore';
-import { useAttentionCount } from './useSessionSelectors';
+import { useStartupAttention } from './useSessionSelectors';
 
 export interface NavItem {
   name: Route['name'];
@@ -81,10 +81,10 @@ export function NavContent() {
   const validRemembered = workspaces?.some(workspace => workspace.id === remembered) ? remembered : null;
   const signOut = useSessionStore(state => state.signOut);
   const version = useSessionStore(state => state.meta?.server_version);
-  const attention = useAttentionCount();
+  const startupAttention = useStartupAttention();
   const activityCount = useActivitySinceViewed();
   // An implicit route is the default screen; highlight whichever the shell shows.
-  const active = effectiveRoute(route, implicit, attention > 0, validRemembered).name;
+  const active = effectiveRoute(route, implicit, startupAttention, validRemembered).name;
 
   return (
     <div className="flex h-full flex-col gap-4 p-3">

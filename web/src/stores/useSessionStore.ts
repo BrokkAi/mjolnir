@@ -107,6 +107,7 @@ interface SessionState {
   /** Daemon incarnation for the displayed snapshot; survives `reset_required` until replaced. */
   snapshotIncarnation: string | null;
   attentionCount: number;
+  hasStartupAttention: boolean;
   interned: InternedTable;
   cursor: RuntimeCursor | null;
   /** Latest server transcript version per session, from stream frames and conversation fetches. */
@@ -454,7 +455,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
   },
   details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0, missingEpoch: 0,
-  attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: {}, snapshotIncarnation: null, attentionCount: 0,
+  attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: {}, snapshotIncarnation: null, attentionCount: 0, hasStartupAttention: false,
   interned: {},
   cursor: null,
   conversationVersions: {},
@@ -553,7 +554,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       sessionsById: {},
       pendingPriorityActions: {},
       details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0, missingEpoch: 0,
-  attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: {}, snapshotIncarnation: null, attentionCount: 0,
+  attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: {}, snapshotIncarnation: null, attentionCount: 0, hasStartupAttention: false,
       interned: {},
       cursor: null,
       conversationVersions: {},
@@ -1017,7 +1018,13 @@ function derived(state: SessionState, rows: Record<string, SessionRow>, ids: str
   const hiddenDismissals = (state.meta?.priority_decisions?.items.length ?? 0) -
     visiblePriorityDecisionItems(state.meta?.priority_decisions, state.pendingPriorityActions).length;
   const decisionCount = Math.max(0, (state.meta?.priority_decisions?.count ?? 0) - hiddenDismissals);
-  return { attentionRowIds, elicitationRowIds, attentionCount: decisionCount + (failures?.length ?? 0) };
+  const attentionCount = decisionCount + (failures?.length ?? 0);
+  const activityFailure = state.meta?.priority_activity?.items.some(item => item.kind === 'failure' && !item.historical) === true;
+  const sessionFailure = Object.values(rows).some(row =>
+    (row as SessionRow & { archived?: boolean }).archived !== true && !row.notifications_ignored &&
+    (row.attention === 'failed' || row.attention === 'unreachable') && row.verdict.needs_person,
+  );
+  return { attentionRowIds, elicitationRowIds, attentionCount, hasStartupAttention: attentionCount > 0 || activityFailure || sessionFailure };
 }
 
 function pruneDismissedFailures(
@@ -1042,12 +1049,15 @@ useSessionStore.subscribe((state, previous) => {
   }
   if (
     state.meta?.priority_decisions !== previous.meta?.priority_decisions ||
+    state.meta?.priority_activity !== previous.meta?.priority_activity ||
     state.pendingPriorityActions !== previous.pendingPriorityActions ||
     state.meta?.launch_failures !== previous.meta?.launch_failures ||
     state.dismissedLaunchFailureIds !== previous.dismissedLaunchFailureIds
   ) {
     const next = derived(state, state.sessionsById, [], visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds));
-    if (next.attentionCount !== state.attentionCount) useSessionStore.setState({ attentionCount: next.attentionCount });
+    if (next.attentionCount !== state.attentionCount || next.hasStartupAttention !== state.hasStartupAttention) {
+      useSessionStore.setState({ attentionCount: next.attentionCount, hasStartupAttention: next.hasStartupAttention });
+    }
   }
 });
 

@@ -5,7 +5,7 @@ import { t } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { effectiveRoute } from '../../stores/selectors';
 import { routeHash, useUiStore } from '../../stores/useUiStore';
-import { useAttentionCount } from './useSessionSelectors';
+import { useStartupAttention } from './useSessionSelectors';
 
 // One chunk per screen. Each feature folder default-exports its view and its
 // props type, so a slice replaces a file without touching this map.
@@ -88,10 +88,10 @@ export function RouteOutlet() {
   const remembered = useUiStore(state => state.selectedWorkspaceId);
   const workspaces = useSessionStore(state => state.meta?.workspaces);
   const validRemembered = workspaces?.some(workspace => workspace.id === remembered) ? remembered : null;
-  const attention = useAttentionCount();
+  const startupAttention = useStartupAttention();
   // Until the first snapshot lands, an empty hash must not flash the wrong default.
   const loaded = useSessionStore(state => state.meta !== null);
-  const shown = effectiveRoute(route, implicit, loaded && attention > 0, validRemembered);
+  const shown = effectiveRoute(route, implicit, loaded && startupAttention, validRemembered);
 
   let view;
   switch (shown.name) {
