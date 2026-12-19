@@ -5,10 +5,10 @@ import { MarkdownContent } from '../../components/MarkdownContent';
 import { CheckCircle2 } from 'lucide-react';
 import { LaunchFailureAlert } from '../../components/LaunchFailureAlerts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import type { NotificationCard, PriorityItem, SessionRow, ViewerLaunchFailure } from '../../api/types';
+import type { DecisionCard, NotificationCard, PriorityItem, SessionRow, ViewerLaunchFailure } from '../../api/types';
 import { useVisibleLaunchFailures } from '../../components/shell/useSessionSelectors';
 import { PushBanner } from '../push/PushBanner';
-import { acknowledgeWorkOnOpen, useSessionStore, visiblePriorityDecisionItems } from '../../stores/useSessionStore';
+import { acknowledgeWorkOnOpen, sameCursor, useSessionStore, visiblePriorityDecisionItems } from '../../stores/useSessionStore';
 import { setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../../stores/activitySinceViewed';
 import { usePendingDecisionInputGuard, useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/useUiStore';
 import { DecisionCardItem } from './DecisionCardItem';
@@ -220,7 +220,7 @@ interface DecisionGroup {
 
 const navigationId = (item: PriorityItem) => item.kind === 'decision' ? item.decision_id ?? item.id : item.id;
 
-function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision, liveLaunch }: {
+function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision, liveLaunch, openCard }: {
   item: PriorityItem;
   row?: SessionRow;
   previous?: PriorityItem;
@@ -228,6 +228,7 @@ function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision,
   now: number;
   onOpenDecision: (decisionId: string) => void;
   liveLaunch?: ViewerLaunchFailure;
+  openCard?: DecisionCard;
 }) {
   const navigate = useUiStore(state => state.navigate);
   const showHeader = !item.session_id || previous?.session_id !== item.session_id;
@@ -264,6 +265,7 @@ function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision,
     return <li role="listitem" data-priority-entry={item.id} data-priority-session-title={sessionName} className={`min-w-0 break-words text-sm ${showHeader ? 'border-t border-line pt-3' : ''}`}>
       {header(t('Decision'))}
       {item.headline && <MarkdownContent className="font-semibold" text={item.headline} />}
+      {!item.historical && openCard?.summary && <MarkdownContent compact className="mt-1 line-clamp-2 text-muted" text={openCard.summary} />}
       <div className="mt-1 flex flex-wrap gap-3">
         {item.actions.open_in_decisions && item.decision_id && <button type="button" className="text-xs text-accent hover:underline" onClick={() => onOpenDecision(item.decision_id!)}>{t('Open in Decisions')}</button>}
         {go}
@@ -310,6 +312,9 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const serverTime = useSessionStore(state => state.meta?.server_time_ms);
   const sessionsById = useSessionStore(state => state.sessionsById);
   const decisionCards = useSessionStore(state => state.decisionCards);
+  const cursor = useSessionStore(state => state.cursor);
+  const decisionCardsCursor = useSessionStore(state => state.decisionCardsCursor);
+  const cardsSynced = cursor === null || sameCursor(cursor, decisionCardsCursor);
   const priorityDecisions = useSessionStore(state => state.meta?.priority_decisions);
   const priorityActivity = useSessionStore(state => state.meta?.priority_activity);
   const liveLaunchFailures = useVisibleLaunchFailures();
@@ -322,8 +327,9 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const entries = trackedActivity ?? priorityActivity?.items ?? [];
   const liveLaunchesById = useMemo(() => new Map(liveLaunchFailures.map(failure => [failure.id, failure])), [liveLaunchFailures]);
   const unlistedLaunchFailures = useMemo(() => liveLaunchFailures.filter(failure =>
+    !(failure.session_id && sessionsById[failure.session_id]?.notifications_ignored) &&
     !entries.some(item => item.kind === 'launch' && item.launch?.launch_id === failure.id),
-  ), [entries, liveLaunchFailures]);
+  ), [entries, liveLaunchFailures, sessionsById]);
 
   useEffect(() => {
     setActivityViewing(tab === 'activity', priorityActivity);
@@ -525,7 +531,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
         </div>}
       </div>
 
-      {entries.length === 0 && decisionCount === 0 && liveLaunchFailures.length === 0 ? (
+      {entries.length === 0 && decisionCount === 0 && unlistedLaunchFailures.length === 0 ? (
         <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
           <CheckCircle2 className="size-9 text-ok" aria-hidden />
           <h2 className="text-lg font-semibold text-fg">{t('All caught up')}</h2>
@@ -563,7 +569,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                     onFocusCapture: () => claimActive(id),
                   };
                   if (item.kind === 'decision') {
-                    const card = decisionCards.find(card => card.decision_id === item.decision_id);
+                    const card = cardsSynced ? decisionCards.find(card => card.decision_id === item.decision_id) : undefined;
                     return <li key={item.id} {...shared}>{card ? <DecisionCardItem card={card} row={row} workspaceName={workspaceName} now={now} active={id === activeId} onSkip={item.actions.skip ? () => skip(item) : undefined} /> : <ActionCardShell active={id === activeId} data-priority-loading="decision">
                       <div className="flex gap-2 text-xs text-muted"><ActionCardBadge tone="accent">{t('Decision')}</ActionCardBadge><span>{row.title || row.id}</span></div>
                       <p role="status" className="mt-3 text-sm text-muted">{t('Loading decision…')}</p>
@@ -585,7 +591,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
         </div>
       ) : (
         <div role="tabpanel" aria-label={t('Activity')} className="flex min-w-0 flex-col gap-3">
-          {entries.length === 0 && liveLaunchFailures.length === 0 ? <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
+          {entries.length === 0 && unlistedLaunchFailures.length === 0 ? <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
             <CheckCircle2 className="size-9 text-ok" aria-hidden />
             <h2 className="text-lg font-semibold text-fg">{t('All caught up')}</h2>
             <button type="button" onClick={() => setTab('decisions')} className="min-h-11 rounded-lg bg-accent px-5 text-sm font-semibold text-accent-fg">{decisionsLabel}</button>
@@ -594,7 +600,10 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
             {entries.length > 0 && <ul role="list" data-priority-entry-list className="flex min-w-0 flex-col gap-1">
               {entries.map((item, index) => {
                 const row = sessionsById[item.session_id];
-                return <ActivityItem key={item.id} item={item} row={row} previous={entries[index - 1]} workspaceName={row?.workspace_id ? workspaceNames[row.workspace_id] : undefined} now={now} onOpenDecision={openDecision} liveLaunch={item.launch ? liveLaunchesById.get(item.launch.launch_id) : undefined} />;
+                const openCard = item.kind === 'decision' && !item.historical && cardsSynced
+                  ? decisionCards.find(card => card.decision_id === item.decision_id)
+                  : undefined;
+                return <ActivityItem key={item.id} item={item} row={row} previous={entries[index - 1]} workspaceName={row?.workspace_id ? workspaceNames[row.workspace_id] : undefined} now={now} onOpenDecision={openDecision} liveLaunch={item.launch ? liveLaunchesById.get(item.launch.launch_id) : undefined} openCard={openCard} />;
               })}
             </ul>}
           </>}

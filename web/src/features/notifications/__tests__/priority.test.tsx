@@ -53,7 +53,7 @@ it('renders Decisions directly in server group order and Activity without mutati
   const decision = priorityItem({ id: 'decision:d1', session_id: 's2', kind: 'decision', decision_id: 'd1', created_at_ms: 30, actions: { dismiss: true, skip: true, open_session: true } });
   const card = { decision_id: 'd1', session_id: 's2', status: 'open' as const, created_at_ms: 30, updated_at_ms: 30, headline: 'Choose for two', options: [] };
   install([followUp(), decision], [followUp({ actions: { quick_reply: true, suspend: true, open_session: true } }), priorityItem({ ...decision, headline: 'Historical choice', actions: { open_in_decisions: true, open_session: true } })]);
-  useSessionStore.setState({ decisionCards: [card] });
+  useSessionStore.setState({ decisionCards: [card], decisionCardsCursor: cursor(1) });
   render(<NotificationsView />);
   expect(screen.getAllByText('Session one').length).toBeGreaterThan(0);
   expect(screen.getByText('Choose for two')).toBeInTheDocument();
@@ -241,6 +241,74 @@ it('shows an inert skeleton while a decision body streams without clearing its d
   expect(useUiStore.getState().decisionDrafts.d1?.draft).toBe('keep me');
 });
 
+it('filters muted unlisted launches but still renders sessionless alerts', () => {
+  const mutedFailure = { id: 'muted-launch', workspace_id: 'w1', session_id: 's1', error: 'Muted launch' };
+  install([], []);
+  useSessionStore.setState(state => ({
+    sessionsById: { s1: liveRow('s1', { notifications_ignored: true }) },
+    meta: state.meta ? { ...state.meta, launch_failures: [mutedFailure] } : state.meta,
+  }));
+  useUiStore.setState({ priorityTab: 'activity' });
+  render(<NotificationsView />);
+  expect(screen.getByText('All caught up')).toBeInTheDocument();
+  expect(screen.queryByText('Muted launch')).toBeNull();
+  const sessionlessFailure = { id: 'sessionless-launch', workspace_id: 'w1', error: 'Sessionless launch' };
+  act(() => useSessionStore.setState(state => ({
+    meta: state.meta ? { ...state.meta, launch_failures: [mutedFailure, sessionlessFailure] } : state.meta,
+  })));
+  expect(screen.getByText('Sessionless launch')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Dismiss launch failure' })).toBeInTheDocument();
+  expect(screen.queryByText('Muted launch')).toBeNull();
+});
+
+it('blocks an existing open decision while its updated body is unsynced', () => {
+  const item = priorityItem({ id: 'decision:d1', kind: 'decision', decision_id: 'd1', actions: { skip: true } });
+  const card = { decision_id: 'd1', session_id: 's1', status: 'open' as const, created_at_ms: 1, updated_at_ms: 1, headline: 'Original decision', options: [{ id: 'a', label: 'Alpha' }] };
+  useSessionStore.getState().applySnapshot({
+    ...snapshot([row], { sequence: 1, meta: { priority_decisions: priorityDecisions([item]) } }),
+    decision_cards: [card],
+  });
+  useUiStore.getState().setDecisionDraft('d1', { draft: 'preserve me', selected: null, pending: false, error: null });
+  render(<NotificationsView />);
+  expect(screen.getByText('Original decision')).toBeInTheDocument();
+  act(() => useSessionStore.getState().applyFrame({
+    kind: 'delta', from: cursor(1), cursor: cursor(2), decision_cards_changed: true,
+    metadata: { revision: 2, server_time_ms: 2, generated_at: 't' },
+    sessions: [], detail_changed: [], interned: {},
+  }));
+  expect(screen.getByText('Loading decision…')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Confirm selection' })).toBeNull();
+  expect(useUiStore.getState().decisionDrafts.d1?.draft).toBe('preserve me');
+  act(() => {
+    useSessionStore.getState().applyFrame({ kind: 'decision_cards_batch' });
+    useSessionStore.getState().applyFrame({ kind: 'decision_card', card: { ...card, headline: 'Updated decision', updated_at_ms: 2 } });
+    useSessionStore.getState().applyFrame({ kind: 'decision_cards_synced' });
+  });
+  expect(screen.getByText('Updated decision')).toBeInTheDocument();
+  expect(screen.queryByText('Loading decision…')).toBeNull();
+  expect(useUiStore.getState().decisionDrafts.d1?.draft).toBe('preserve me');
+});
+
+it('shows a synced open decision summary in Activity', () => {
+  const item = priorityItem({
+    id: 'decision:d1', kind: 'decision', decision_id: 'd1', headline: 'Open decision headline',
+    actions: { open_in_decisions: true, open_session: true },
+  });
+  const card = {
+    decision_id: 'd1', session_id: 's1', status: 'open' as const, created_at_ms: 1, updated_at_ms: 1,
+    headline: 'Open decision headline', summary: 'Synced **summary** body', options: [],
+  };
+  useSessionStore.getState().applySnapshot({
+    ...snapshot([row], { sequence: 1, meta: { priority_activity: priorityActivity([item]) } }),
+    decision_cards: [card],
+  });
+  useUiStore.setState({ priorityTab: 'activity' });
+  render(<NotificationsView />);
+  expect(screen.getByText('Open decision headline')).toBeInTheDocument();
+  expect(screen.getByText('summary')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Open in Decisions' })).toBeInTheDocument();
+});
+
 it('keeps Quick Reply DOM state through message revision changes and keeps a focused editor historical', async () => {
   const initial = followUp({ seq: 40, unread_seq: 40 });
   install([], [initial]);
@@ -294,7 +362,7 @@ it('defers skipped items FIFO across Answer arrival and cycles when all are skip
   const two = priorityItem({ id: 'decision:two', kind: 'decision', decision_id: 'two', actions: { skip: true } });
   const cards = [one, two].map((item, index) => ({ decision_id: item.decision_id!, session_id: 's1', status: 'open' as const, created_at_ms: index + 1, updated_at_ms: 1, headline: item.decision_id!, options: [] }));
   install([one, two, followUp()], []);
-  useSessionStore.setState({ decisionCards: cards });
+  useSessionStore.setState({ decisionCards: cards, decisionCardsCursor: cursor(1) });
   render(<NotificationsView />);
   const order = () => screen.getAllByRole('listitem').map(item => item.getAttribute('data-priority-entry'));
   fireEvent.click(screen.getAllByRole('button', { name: 'Skip' })[0]);
