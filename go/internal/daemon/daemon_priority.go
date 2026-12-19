@@ -9,7 +9,13 @@ import (
 
 // projectPriority constructs both views from the same runtime publication.
 func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection) {
-	in := core.PriorityProjectionInput{Incarnation: h.incarnation, Sessions: make(map[string]core.PriorityProjectionSession), Feed: p.ActivityFeed, Forms: p.ActivityForms}
+	in := core.PriorityProjectionInput{Incarnation: h.incarnation, Sessions: make(map[string]core.PriorityProjectionSession), Feed: p.ActivityFeed}
+	for _, f := range p.ActivityForms {
+		if p.LiveFormSessions.ContainsKey(f.SessionID) && p.LiveFormSessions.ContainsKey(f.Holder) {
+			in.Forms = append(in.Forms, f)
+		}
+	}
+	h.updatePriorityTailRevisions(p)
 	// Raw cards retain stopped sessions in an active move; session visibility is
 	// decided below from the same captured move and record.
 	for _, card := range p.ActivityOpenCards.All() {
@@ -20,7 +26,7 @@ func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection) {
 		if move := p.Moves.GetShared(id); move != nil && move.RetainsStoppedSession(record.LifecycleGenerationPinned) && !record.Archived {
 			visible = true
 		}
-		s := core.PriorityProjectionSession{Record: *record, DecisionVisible: visible, IsSubagent: p.Subagents.ContainsKey(id), ContentRevisions: map[string]uint64{}}
+		s := core.PriorityProjectionSession{Record: *record, DecisionVisible: visible, IsSubagent: p.Subagents.ContainsKey(id)}
 		if attention := p.Metadata.SessionAttention.GetShared(id); attention != nil {
 			s.Attention = *attention
 		}
@@ -31,12 +37,8 @@ func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection) {
 			s.WorkComplete = verdict.WorkComplete
 			s.LiveWorkComplete = verdict.WorkComplete
 		}
-		if tail := p.Transcripts.GetShared(id); tail != nil {
-			for _, item := range tail.Items.All() {
-				if *item != nil && (*item).LatestContentEventOrdinal != nil {
-					s.ContentRevisions[(*item).StableID] = *(*item).LatestContentEventOrdinal
-				}
-			}
+		if cached, ok := h.priorityTailRevs[id]; ok {
+			s.ContentRevisions = cached.revs
 		}
 		in.Sessions[id] = s
 	}
@@ -61,5 +63,66 @@ func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection) {
 		h.priorityActivityRev++
 		activity.Revision = h.priorityActivityRev
 		p.PriorityActivity = &activity
+	}
+}
+
+// updatePriorityTailRevisions follows only tails referenced by Priority.
+func (h *runtimeHistory) updatePriorityTailRevisions(p *wiretypes.RuntimeProjection) {
+	referenced := map[string]struct{}{}
+	if p.ActivityFeed != nil {
+		for e := range p.ActivityFeed.References() {
+			if e.ReplyID != "" {
+				referenced[e.SessionID] = struct{}{}
+				continue
+			}
+			if e.Completion != nil {
+				if msg, ok := e.Completion.Message.(core.EntryMessageFound); ok && msg.Value != "" {
+					referenced[e.SessionID] = struct{}{}
+				}
+			}
+		}
+	}
+	for id, verdict := range p.Verdicts.All() {
+		if verdict.WorkComplete != nil && verdict.WorkComplete.ReplyID != "" {
+			referenced[id] = struct{}{}
+		}
+	}
+	if h.priorityTailRevs == nil {
+		h.priorityTailRevs = map[string]priorityTailRevCache{}
+	}
+	for id := range h.priorityTailRevs {
+		if _, ok := referenced[id]; !ok || p.Transcripts.GetShared(id) == nil {
+			delete(h.priorityTailRevs, id)
+		}
+	}
+	for id := range referenced {
+		tail := p.Transcripts.GetShared(id)
+		if tail == nil {
+			continue
+		}
+		cached, ok := h.priorityTailRevs[id]
+		if !ok {
+			cached.revs = map[string]uint64{}
+		}
+		var removed []string
+		var changed []*core.TranscriptItem
+		for key, item := range cached.items.Changes(tail.Items, func(a, b **core.TranscriptItem) bool { return *a == *b }) {
+			if old := cached.items.GetShared(key); old != nil && *old != nil {
+				removed = append(removed, (*old).StableID)
+			}
+			if item != nil && *item != nil {
+				changed = append(changed, *item)
+			}
+		}
+		for _, id := range removed {
+			delete(cached.revs, id)
+		}
+		for _, item := range changed {
+			if item.LatestContentEventOrdinal != nil {
+				cached.revs[item.StableID] = *item.LatestContentEventOrdinal
+			}
+		}
+		cached.items = tail.Items
+		h.priorityTailRevs[id] = cached
 	}
 }

@@ -29,7 +29,13 @@ type nativeOwners = core.SnapshotMap[string, core.SnapshotMap[string, core.Nativ
 // families from these same roots, so scope changes can include old history.
 //
 // Rust derives: Default
+type priorityTailRevCache struct {
+	items core.SnapshotMap[wiretypes.TailMapKey, *core.TranscriptItem]
+	revs  map[string]uint64
+}
+
 type runtimeHistory struct {
+	priorityTailRevs     map[string]priorityTailRevCache
 	priorityDecisionsRev uint64
 	priorityActivityRev  uint64
 	// Keep arrivals independent of the live alert list and of the rate
@@ -981,6 +987,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	source.Metadata.NotificationCards = full.Metadata.NotificationCards
 	source.ActivityMutedCards = full.ActivityMutedCards
 	source.ActivityForms = full.ActivityForms
+	source.LiveFormSessions = full.LiveFormSessions
 	source.DecisionCards = full.DecisionCards
 	source.Metadata.FormHolders = full.Metadata.FormHolders
 	source.Metadata.SessionAttention = full.Metadata.SessionAttention

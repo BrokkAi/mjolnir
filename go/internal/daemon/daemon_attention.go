@@ -111,6 +111,7 @@ func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjec
 	}
 	next.ActivityMutedCards = previous.ActivityMutedCards
 	next.ActivityForms = previous.ActivityForms
+	next.LiveFormSessions = previous.LiveFormSessions
 	if len(ids) == 0 {
 		next.Metadata.UnreadFrontiers = previous.Metadata.UnreadFrontiers
 		next.Metadata.NotificationDismissals = previous.Metadata.NotificationDismissals
@@ -155,6 +156,11 @@ func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjec
 		publishedCards = *previous.Metadata.NotificationCards
 	}
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
+		if projected.liveFormSessions[id] {
+			next.LiveFormSessions.Insert(id, struct{}{})
+		} else {
+			next.LiveFormSessions.Remove(id)
+		}
 		if card, ok := projected.muted[id]; ok {
 			next.ActivityMutedCards.Insert(id, card)
 		} else {
@@ -557,12 +563,13 @@ func dismissal(runtimeArg *wiretypes.RuntimeProjection, id string, attention cor
 }
 
 type attentionProjection struct {
-	forms   []core.ActivityFeedEntry
-	muted   map[string]wiretypes.NotificationCard
-	states  map[string]core.SessionAttention
-	targets map[string]core.NotificationDismissal
-	holders map[string]string
-	cards   map[string]wiretypes.NotificationCard
+	liveFormSessions map[string]bool
+	forms            []core.ActivityFeedEntry
+	muted            map[string]wiretypes.NotificationCard
+	states           map[string]core.SessionAttention
+	targets          map[string]core.NotificationDismissal
+	holders          map[string]string
+	cards            map[string]wiretypes.NotificationCard
 }
 
 func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struct{}, committed *store.CommittedState) attentionProjection {
@@ -736,6 +743,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 		addForm(display, id, source.form, source.occurrence)
 	}
 	cards := map[string]wiretypes.NotificationCard{}
+	liveFormSessions := map[string]bool{}
 	muted := map[string]wiretypes.NotificationCard{}
 	attention := map[string]core.SessionAttention{}
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
@@ -841,6 +849,9 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 		}
 		if state == core.SessionAttentionIdle && verdictWorking {
 			state = core.SessionAttentionWorking
+		}
+		if state == core.SessionAttentionNeedsInput && !transitioning && record.State != core.SessionStateCheckpointing {
+			liveFormSessions[id] = true
 		}
 		var card *wiretypes.NotificationCard
 		switch state {
@@ -969,7 +980,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 			delete(waitingHolders, id)
 		}
 	}
-	return attentionProjection{muted: muted, forms: forms,
+	return attentionProjection{muted: muted, forms: forms, liveFormSessions: liveFormSessions,
 		states:  attention,
 		targets: targets,
 		holders: waitingHolders,

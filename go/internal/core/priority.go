@@ -387,7 +387,19 @@ func projectPriorityActivity(a *PriorityActivity, in PriorityProjectionInput, op
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Seq < entries[j].Seq })
 	byID := map[string]int{}
 	for _, e := range entries {
-		s := in.Sessions[e.SessionID]
+		s, hasSession := in.Sessions[e.SessionID]
+		if e.Kind == ActivityLaunch {
+			if hasSession && (s.Record.Archived || s.Record.NotificationsIgnored) {
+				continue
+			}
+		} else {
+			if !hasSession || s.Record.Archived {
+				continue
+			}
+			if s.Record.NotificationsIgnored && !e.ReviewCheckin {
+				continue
+			}
+		}
 		item := PriorityItem{Seq: e.Seq, UnreadSeq: e.Seq, SessionID: e.SessionID, CreatedAtMs: e.CreatedAtMs, Historical: true, Actions: PriorityActions{OpenSession: true}}
 		switch e.Kind {
 		case ActivityCompletion:

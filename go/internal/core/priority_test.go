@@ -70,7 +70,7 @@ func TestPriorityCoalescingAndVisibility(t *testing.T) {
 		}
 		in.Sessions["s"] = func() PriorityProjectionSession { s := session; s.Record.NotificationsIgnored = true; return s }()
 		d, a = ProjectPriority(in)
-		if d.Count != 0 || !a.Items[0].Historical {
+		if d.Count != 0 || len(a.Items) != 0 || a.UnreadCount != 0 {
 			t.Fatalf("muted: %+v %+v", d, a)
 		}
 	}
@@ -238,5 +238,38 @@ func TestNativeAgentPendingOccurrenceLegacy(t *testing.T) {
 	view.ApplyActivity(7, &reqs)
 	if view.PendingInputSeqs["q"] != 1 {
 		t.Fatal("pending occurrence moved")
+	}
+}
+
+func TestPriorityActivitySessionVisibility(t *testing.T) {
+	s := PriorityProjectionSession{Record: SessionRecord{ID: "s", State: SessionStateRunning}, DecisionVisible: true}
+	entries := []ActivityFeedEntry{
+		{Seq: 1, SessionID: "s", Kind: ActivityCompletion, Completion: &NotificationStackEntry{CompletedOrdinal: 1, Message: EntryMessageNone{}}},
+		{Seq: 2, SessionID: "s", Kind: ActivityWorkComplete, EpisodeID: "ep"},
+		{Seq: 3, SessionID: "s", Kind: ActivityForm, Holder: "s", RequestID: "r"},
+		{Seq: 4, SessionID: "s", Kind: ActivityFailure},
+		{Seq: 5, SessionID: "s", Kind: ActivityDecision, DecisionID: "d"},
+		{Seq: 6, SessionID: "s", Kind: ActivityResponse, DecisionID: "d"},
+		{Seq: 7, SessionID: "s", Kind: ActivityLaunch, LaunchID: "l"},
+		{Seq: 8, SessionID: "s", Kind: ActivityDecision, DecisionID: "check", ReviewCheckin: true},
+		{Seq: 9, SessionID: "s", Kind: ActivityResponse, DecisionID: "check", ReviewCheckin: true},
+		{Seq: 10, Kind: ActivityLaunch, LaunchID: "orphan"},
+	}
+	in := PriorityProjectionInput{Sessions: map[string]PriorityProjectionSession{"s": s}, Feed: &ActivityFeed{Entries: entries, HighWaterSeq: 10}}
+	_, a := ProjectPriority(in)
+	if len(a.Items) != 10 || a.UnreadCount != 8 {
+		t.Fatalf("baseline: %+v", a)
+	}
+	s.Record.NotificationsIgnored = true
+	in.Sessions["s"] = s
+	_, a = ProjectPriority(in)
+	if len(a.Items) != 3 || a.UnreadCount != 2 || a.Items[0].ID != "decision:check" || a.Items[1].ID != "response:check" || a.Items[2].ID != "launch:orphan" {
+		t.Fatalf("muted: %+v", a)
+	}
+	s.Record.Archived = true
+	in.Sessions["s"] = s
+	_, a = ProjectPriority(in)
+	if len(a.Items) != 1 || a.Items[0].ID != "launch:orphan" || a.UnreadCount != 0 {
+		t.Fatalf("archived: %+v", a)
 	}
 }

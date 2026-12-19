@@ -334,7 +334,14 @@ func TestPriorityFormReuseSameTimeAfterRestart(t *testing.T) {
 					committed.Turns.Insert("parent", store.CommittedTurn{PendingFormTimes: map[string]int64{"reused": 7}, PendingFormSeqs: map[string]uint64{"reused": seq}})
 				}
 				with := attnWithTestVerdicts(&p)
-				p.ActivityForms = projectStates(&with, attnIDs("parent"), &committed).forms
+				projected := projectStates(&with, attnIDs("parent"), &committed)
+				p.ActivityForms = projected.forms
+				p.LiveFormSessions = core.SnapshotMap[string, struct{}]{}
+				for id, live := range projected.liveFormSessions {
+					if live {
+						p.LiveFormSessions.Insert(id, struct{}{})
+					}
+				}
 			}
 			show := func() (*core.PriorityDecisions, *core.PriorityActivity) {
 				t.Helper()
@@ -363,6 +370,188 @@ func TestPriorityFormReuseSameTimeAfterRestart(t *testing.T) {
 			d, a = show()
 			if d.Count != 1 || d.Items[0].ID == firstD || len(a.Items) != 2 || a.Items[0].ID != firstA || !a.Items[0].Historical || a.Items[1].ID == firstA || a.Items[1].Historical {
 				t.Fatalf("reused: %+v %+v", d, a)
+			}
+		})
+	}
+}
+
+func TestPriorityTailRevisionCache(t *testing.T) {
+	h := runtimeHistory{incarnation: "i"}
+	var p wiretypes.RuntimeProjection
+	p.Records.Insert("s", core.SessionRecord{ID: "s", State: core.SessionStateRunning})
+	p.Records.Insert("unreferenced", core.SessionRecord{ID: "unreferenced", State: core.SessionStateRunning})
+	var tail, unused wiretypes.SessionTail
+	value := uint64(10)
+	item := &core.TranscriptItem{StableID: "reply", Position: 1, LatestContentEventOrdinal: &value}
+	key := wiretypes.TailKey{Position: 1, StableID: "reply"}.MapKey()
+	tail.Items.Insert(key, item)
+	for i := 0; i < 512; i++ {
+		unused.Items.Insert(wiretypes.TailKey{Position: uint64(i), StableID: fmt.Sprint(i)}.MapKey(), &core.TranscriptItem{StableID: fmt.Sprint(i)})
+	}
+	p.Transcripts.Insert("s", tail)
+	p.Transcripts.Insert("unreferenced", unused)
+	p.ActivityFeed = &core.ActivityFeed{Entries: []core.ActivityFeedEntry{{SessionID: "s", Seq: 1, Kind: core.ActivityCompletion, Completion: &core.NotificationStackEntry{CompletedOrdinal: 1, Message: core.EntryMessageFound{Value: "reply"}}}}}
+	check := func(want uint64) {
+		t.Helper()
+		h.projectPriority(&p)
+		if got := p.PriorityActivity.Items[0].Message.Revision; got != want {
+			t.Fatalf("revision=%d want %d", got, want)
+		}
+	}
+	check(10)
+	if _, ok := h.priorityTailRevs["unreferenced"]; ok {
+		t.Fatal("cached unreferenced transcript")
+	}
+	cached := h.priorityTailRevs["s"].revs
+	check(10)
+	cached["sentinel"] = 1
+	if h.priorityTailRevs["s"].revs["sentinel"] != 1 {
+		t.Fatal("unchanged cache replaced")
+	}
+	delete(cached, "sentinel")
+	next := uint64(20)
+	updated := *item
+	updated.LatestContentEventOrdinal = &next
+	tail.Items.Insert(key, &updated)
+	p.Transcripts.Insert("s", tail)
+	check(20)
+	tail.Items.Remove(key)
+	moved := updated
+	moved.Position = 2
+	movedKey := wiretypes.TailKey{Position: 2, StableID: "reply"}.MapKey()
+	tail.Items.Insert(movedKey, &moved)
+	p.Transcripts.Insert("s", tail)
+	check(20)
+	tail.Items.Remove(movedKey)
+	p.Transcripts.Insert("s", tail)
+	check(0)
+	p.ActivityFeed = nil
+	h.projectPriority(&p)
+	if len(h.priorityTailRevs) != 0 {
+		t.Fatal("unreferenced cache retained")
+	}
+}
+
+func TestPriorityActivityVisibilityImmediate(t *testing.T) {
+	h := runtimeHistory{incarnation: "i"}
+	var p wiretypes.RuntimeProjection
+	record := core.SessionRecord{ID: "s", State: core.SessionStateRunning}
+	p.Records.Insert("s", record)
+	p.ActivityFeed = &core.ActivityFeed{Entries: []core.ActivityFeedEntry{{Seq: 1, SessionID: "s", Kind: core.ActivityFailure}, {Seq: 2, SessionID: "s", Kind: core.ActivityDecision, DecisionID: "check", ReviewCheckin: true}, {Seq: 3, SessionID: "s", Kind: core.ActivityResponse, DecisionID: "check", ReviewCheckin: true}, {Seq: 4, SessionID: "s", Kind: core.ActivityLaunch, LaunchID: "l"}, {Seq: 5, Kind: core.ActivityLaunch, LaunchID: "orphan"}}, HighWaterSeq: 5}
+	h.projectPriority(&p)
+	h.full = p
+	record.NotificationsIgnored = true
+	p.Records.Insert("s", record)
+	h.projectPriority(&p)
+	if len(p.PriorityActivity.Items) != 3 || p.PriorityActivity.UnreadCount != 2 {
+		t.Fatalf("muted: %+v", p.PriorityActivity)
+	}
+	h.full = p
+	record.Archived = true
+	p.Records.Insert("s", record)
+	h.projectPriority(&p)
+	if len(p.PriorityActivity.Items) != 1 || p.PriorityActivity.Items[0].ID != "launch:orphan" || p.PriorityActivity.UnreadCount != 0 {
+		t.Fatalf("archived: %+v", p.PriorityActivity)
+	}
+}
+
+func TestPriorityFormEligibility(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		modify func(*wiretypes.RuntimeProjection)
+		card   bool
+	}{
+		{"checkpoint", func(p *wiretypes.RuntimeProjection) {
+			p.Records.GetMut("parent").State = core.SessionStateCheckpointing
+		}, false},
+		{"checkpoint-card", func(p *wiretypes.RuntimeProjection) {
+			p.Records.GetMut("parent").State = core.SessionStateCheckpointing
+		}, true},
+		{"move", func(p *wiretypes.RuntimeProjection) {
+			p.Moves.Insert("parent", core.MoveOperation{Phase: core.MovePhaseCapturing})
+		}, false},
+		{"lifecycle", func(p *wiretypes.RuntimeProjection) {
+			p.Metadata.Lifecycles = []wiretypes.RuntimeLifecycleView{feedResumeLifecycle("parent")}
+		}, false},
+		{"failed", func(p *wiretypes.RuntimeProjection) { p.Records.GetMut("parent").State = core.SessionStateError }, false},
+		{"failed-review", func(p *wiretypes.RuntimeProjection) {
+			p.Metadata.Reviews = []wiretypes.RuntimeReviewView{attnReview("parent", core.TurnReviewPhaseVerdict{Verdict: core.ReviewVerdictFailed{Reason: "failed"}})}
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var prev wiretypes.RuntimeProjection
+			p := attnRuntime()
+			m := core.MaterializedSessionEmpty("parent")
+			m.PendingElicitations = []core.ElicitationRequest{attnRequest("q", "prompt")}
+			p.Transcripts.Insert("parent", attnTail(&m, 0))
+			if tc.card {
+				card := core.DecisionCard{SessionID: "parent", DecisionID: "d"}
+				p.DecisionCards.Insert("d", card)
+				p.ActivityOpenCards.Insert("d", card)
+			}
+			tc.modify(&p)
+			attnUpdate(&prev, &p)
+			h := runtimeHistory{incarnation: "i"}
+			h.projectPriority(&p)
+			if tc.card {
+				if p.PriorityDecisions.Count != 1 || p.PriorityDecisions.Items[0].Kind != core.PriorityKindDecision {
+					t.Fatalf("card: %+v", p.PriorityDecisions)
+				}
+			} else if p.PriorityDecisions.Count != 0 {
+				t.Fatalf("ineligible form: %+v", p.PriorityDecisions)
+			}
+		})
+	}
+}
+
+func TestPriorityLiveFormSurvivesUnrelatedUpdate(t *testing.T) {
+	var prev wiretypes.RuntimeProjection
+	p := attnRuntime()
+	m := core.MaterializedSessionEmpty("parent")
+	m.PendingElicitations = []core.ElicitationRequest{attnRequest("q", "prompt")}
+	p.Transcripts.Insert("parent", attnTail(&m, 0))
+	attnUpdate(&prev, &p)
+	if !p.LiveFormSessions.ContainsKey("parent") {
+		t.Fatal("missing live form")
+	}
+	prev = p
+	p.Records.GetMut("child").Title = "changed"
+	attnUpdate(&prev, &p)
+	h := runtimeHistory{incarnation: "i"}
+	h.projectPriority(&p)
+	if p.PriorityDecisions.Count != 1 || p.PriorityDecisions.Items[0].Kind != core.PriorityKindElicitation {
+		t.Fatalf("lost form: %+v", p.PriorityDecisions)
+	}
+}
+
+func TestPriorityUnreachableNativeOwnerHasNoLiveForm(t *testing.T) {
+	for _, routed := range []bool{false, true} {
+		t.Run(fmt.Sprint(routed), func(t *testing.T) {
+			var prev wiretypes.RuntimeProjection
+			p := attnRuntime()
+			owner := "parent"
+			if routed {
+				owner = "child"
+				p.Subagents.Insert("child", attnSubagent("child", "parent"))
+				p.Records.GetMut("child").NotificationsIgnored = true
+			}
+			request := "q"
+			agent := core.NativeAgent{OwnerSessionID: owner, SessionID: "native", State: core.NativeAgentStateRunning}
+			p.NativeAgents.Insert(agent.ViewID(), core.NativeAgentSummary{Agent: agent, GenerationOrdinal: 1, PendingInput: true, PendingInputRequestID: &request})
+			view := p.Sessions.GetMut(owner)
+			view.Connected = false
+			view.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "offline"}
+			attnUpdate(&prev, &p)
+			if len(p.ActivityForms) != 1 {
+				t.Fatalf("expected retained form: %+v", p.ActivityForms)
+			}
+			if routed && p.ActivityForms[0].SessionID != "parent" {
+				t.Fatalf("wrong route: %+v", p.ActivityForms)
+			}
+			h := runtimeHistory{incarnation: "i"}
+			h.projectPriority(&p)
+			if p.PriorityDecisions.Count != 0 {
+				t.Fatalf("unreachable form: %+v", p.PriorityDecisions)
 			}
 		})
 	}
