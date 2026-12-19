@@ -155,9 +155,10 @@ type phoneActionStarted struct {
 // admission: the phone has no session id until the provisional session is
 // published. Correlated submissions wait for relay acceptance, and mode
 // changes wait for completion so a follow-up prompt cannot race the change.
-// Review starts and resolutions also wait for completion: the review host
-// decides whether they apply, and the API promises 202 only once the review
-// has opened (or the resolution applied) and 409 with the reason otherwise.
+// Review starts, resolutions, and notification dismissals also wait for
+// completion: the review host or notification owner decides whether they apply,
+// and the API promises 202 only once the change persisted and 409/500 with the
+// reason otherwise.
 // Their callers show pending content immediately while awaiting this reply.
 //
 // Rust derives: Default
@@ -168,7 +169,8 @@ type pendingActionReplies struct {
 func (p *pendingActionReplies) accept(actionID uint64, action server.ControllerAction, reply *async.OneshotSender[server.ActionOutcome]) {
 	waits := false
 	switch action := action.(type) {
-	case server.ControllerActionNew, server.ControllerActionSetPlanMode, server.ControllerActionStartReview:
+	case server.ControllerActionNew, server.ControllerActionSetPlanMode, server.ControllerActionStartReview,
+		server.ControllerActionDismissNotification:
 		waits = true
 	case server.ControllerActionPrompt:
 		waits = action.CommandID != nil

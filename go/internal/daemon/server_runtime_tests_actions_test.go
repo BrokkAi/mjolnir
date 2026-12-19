@@ -324,6 +324,49 @@ func TestCorrelatedPromptReplyWaitsForRelaySubmissionWithoutDelayingLegacyAdmiss
 	}
 }
 
+func TestDismissNotificationReplyWaitsForOutcomeAndPreservesStaleCode(t *testing.T) {
+	var replies pendingActionReplies
+	action := server.ControllerActionDismissNotification{
+		SessionID: "session-1",
+		Target:    core.NotificationDismissalAnswer{CompletedOrdinal: 7},
+	}
+
+	tx, rx := async.NewOneshot[server.ActionOutcome]()
+	replies.accept(11, action, tx)
+	if _, pending, err := rx.TryRecv(); !pending || err != nil {
+		t.Fatalf("dismiss-notification answered at admission: pending = %v, err = %v", pending, err)
+	}
+	stale := core.RefusalPreconditionf("notification is no longer current").WithCode(core.NotificationStaleCode)
+	staleFailure := phoneActionFailureOf(stale)
+	replies.resolve(11, staleFailure.outcome("dismiss-stale-test"))
+	got, pending, err := rx.TryRecv()
+	if pending || err != nil {
+		t.Fatalf("resolved stale reply is not ready: pending = %v, err = %v", pending, err)
+	}
+	refused, ok := got.(server.ActionOutcomeRefused)
+	if !ok || refused.Refusal.Kind() != core.RefusalKindPrecondition {
+		t.Fatalf("stale reply = %#v, want precondition refusal", got)
+	}
+	if code, hasCode := refused.Refusal.Code(); !hasCode || code != core.NotificationStaleCode {
+		t.Fatalf("stale refusal code = %q (present %v), want %q", code, hasCode, core.NotificationStaleCode)
+	}
+
+	tx, rx = async.NewOneshot[server.ActionOutcome]()
+	replies.accept(12, action, tx)
+	if _, pending, err := rx.TryRecv(); !pending || err != nil {
+		t.Fatalf("dismiss-notification failure test answered at admission: pending = %v, err = %v", pending, err)
+	}
+	dbFailure := phoneActionFailureOf(errors.New("database locked"))
+	replies.resolve(12, dbFailure.outcome("dismiss-fail-test"))
+	got, pending, err = rx.TryRecv()
+	if pending || err != nil {
+		t.Fatalf("resolved failure reply is not ready: pending = %v, err = %v", pending, err)
+	}
+	if want := server.ActionOutcome(server.ActionOutcomeFailed{Reference: "dismiss-fail-test"}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("failure reply = %#v, want %#v", got, want)
+	}
+}
+
 // A failed action's notice is stored in the conversation for every reader, and
 // the refusal's own sentence inside it is worded with it: a French notice does
 // not hold an English clause.
