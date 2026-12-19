@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { PriorityItem } from '../../../api/types';
+import type { ControllerAction, PriorityItem } from '../../../api/types';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
 import { cursor, liveRow, priorityActivity, priorityDecisions, priorityItem, snapshot } from '../../../test-utils';
@@ -36,7 +36,7 @@ beforeEach(() => {
     ? { accepted: true as const, priority_action: { incarnation: 'inc', decisions_revision: 2, activity_revision: 2 } }
     : { accepted: true as const }) });
   useUiStore.setState({
-    route: { name: 'priority' }, priorityTab: 'decisions', layers: [],
+    route: { name: 'priority' }, priorityTab: 'decisions', layers: [], toasts: [],
     skippedPriorityIds: [], replyDrafts: {}, decisionDrafts: {}, elicitationSubmissions: {},
     activeDecisionId: null, pendingDecisionId: null,
   });
@@ -99,6 +99,101 @@ it('does not clear an edited same-text draft when an earlier send resolves', asy
   expect(input).toHaveValue('same text');
   expect(useUiStore.getState().replyDrafts['follow_up:s1']?.editGen).toBe(3);
   expect(useUiStore.getState().replyDrafts['follow_up:s1']?.pendingCommandId).toBeNull();
+});
+
+it.each(['card', 'group'] as const)('reports a failed acknowledgement after leaving Priority via %s Open Session', async source => {
+  const item = followUp({ message: undefined });
+  install([item], []);
+  let reject!: (error: unknown) => void;
+  const flight = new Promise<void>((_resolve, fail) => { reject = fail; });
+  const dispatch = vi.fn(async action => {
+    if (action.action === 'priority-action') {
+      await flight;
+      return { accepted: true as const };
+    }
+    return { accepted: true as const };
+  });
+  useSessionStore.setState({ dispatchAction: dispatch });
+  const view = render(<NotificationsView />);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Quick Reply' }), { target: { value: 'unsent draft' } });
+  const button = source === 'card'
+    ? within(screen.getByRole('article')).getByRole('button', { name: 'Open Session ↗' })
+    : within(document.querySelector('[data-decision-session-group] header')!).getByRole('button', { name: 'Open Session ↗' });
+  fireEvent.click(button);
+  expect(useUiStore.getState().route).toEqual({ name: 'conversation', sessionId: 's1', from: 'priority' });
+  expect(dispatch).toHaveBeenCalledWith({ action: 'priority-action', priority_action: {
+    session_id: 's1', item_id: item.id, action: 'acknowledge_work', episode_id: 'ep1',
+  } });
+  view.unmount();
+  reject(new Error('ack failed'));
+  await waitFor(() => expect(useUiStore.getState().toasts).toHaveLength(1));
+  expect(useUiStore.getState().toasts[0].text).toBe('Could not update notifications: ack failed');
+  expect(useUiStore.getState().replyDrafts['follow_up:s1']?.draft).toBe('unsent draft');
+});
+
+it('does not acknowledge work from Activity Open Session', () => {
+  const item = followUp({ message: undefined, actions: { quick_reply: true, open_session: true } });
+  install([], [item]);
+  useUiStore.setState({ priorityTab: 'activity' });
+  const dispatch = vi.fn(async (_action: ControllerAction) => ({ accepted: true as const }));
+  useSessionStore.setState({ dispatchAction: dispatch });
+  render(<NotificationsView />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open Session ↗' }));
+  expect(useUiStore.getState().route).toEqual({ name: 'conversation', sessionId: 's1', from: 'priority' });
+  expect(dispatch.mock.calls.filter(([action]) => action.action === 'priority-action')).toHaveLength(0);
+});
+
+it('keeps Activity Quick Reply independent of a failing Dismiss and reports by toast', async () => {
+  const item = followUp({ message: undefined, actions: { quick_reply: true, dismiss: true, open_session: true } });
+  install([item], [item]);
+  useUiStore.setState({ priorityTab: 'activity' });
+  let reject!: (error: unknown) => void;
+  const flight = new Promise<void>((_resolve, fail) => { reject = fail; });
+  useSessionStore.setState({ dispatchAction: vi.fn(async action => {
+    if (action.action === 'priority-action') {
+      await flight;
+      return { accepted: true as const };
+    }
+    return { accepted: true as const };
+  }) });
+  render(<NotificationsView />);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Quick Reply' }), { target: { value: 'keep typing' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+  expect(useSessionStore.getState().pendingPriorityActions['reply:s1:r1|dismiss']?.status).toBe('in_flight');
+  expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+  reject(new Error('dismiss failed'));
+  await waitFor(() => expect(useUiStore.getState().toasts).toHaveLength(1));
+  expect(useUiStore.getState().toasts[0].text).toBe('Could not update notifications: dismiss failed');
+  expect(screen.getByRole('textbox', { name: 'Quick Reply' })).toHaveValue('keep typing');
+});
+
+it('enables Dismiss immediately on a reappearing card after daemon restart', async () => {
+  const item = followUp({ message: undefined });
+  install([item], [item]);
+  useUiStore.setState({ priorityTab: 'activity' });
+  let reject!: (error: unknown) => void;
+  const flight = new Promise<void>((_resolve, fail) => { reject = fail; });
+  useSessionStore.setState({ dispatchAction: vi.fn(async action => {
+    if (action.action === 'priority-action') {
+      await flight;
+      return { accepted: true as const };
+    }
+    return { accepted: true as const };
+  }) });
+  render(<NotificationsView />);
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+  expect(screen.getByRole('button', { name: 'Dismiss' })).toBeDisabled();
+  act(() => useSessionStore.getState().applySnapshot(snapshot([row, other], {
+    sequence: 2,
+    meta: {
+      priority_decisions: priorityDecisions([item], { incarnation: 'two', revision: 1 }),
+      priority_activity: priorityActivity([item], { incarnation: 'two', revision: 1 }),
+    },
+  })));
+  expect(screen.getByRole('button', { name: 'Dismiss' })).toBeEnabled();
+  reject(new Error('old daemon failed'));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(useUiStore.getState().toasts).toHaveLength(0);
 });
 
 it('routes native prompts to the holder with a separate persistent draft', async () => {

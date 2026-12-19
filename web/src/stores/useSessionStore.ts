@@ -90,7 +90,7 @@ interface SessionState {
   decisionCardsCursor: RuntimeCursor | null;
   sessionsById: Record<string, SessionRow>;
   pendingPriorityActions: Record<string, PendingPriorityAction>;
-  priorityAction: (item: PriorityItem, action: PriorityActionKind) => Promise<PriorityActionResult>;
+  priorityAction: (item: PriorityItem, action: PriorityActionKind) => Promise<PriorityActionResult | null>;
   details: Record<string, SessionDetail>;
   missingSessions: Record<string, true>;
   onDemandOrder: string[];
@@ -408,30 +408,33 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   pendingPriorityActions: {},
   priorityAction: async (item, action) => {
     const key = priorityActionKey(item, action);
+    if (get().pendingPriorityActions[key]?.status === 'in_flight') return null;
     const incarnation = item.kind === 'launch'
       ? get().meta?.priority_activity?.incarnation
       : get().meta?.priority_decisions?.incarnation ?? get().meta?.priority_activity?.incarnation;
     if (!incarnation) throw new Error(t('Priority is not available from this daemon.'));
-    const generation = bootGeneration;
+    const flight: PendingPriorityAction = { incarnation, status: 'in_flight' };
     const request: PriorityActionRequest = {
       session_id: item.session_id,
       item_id: item.id,
       action,
       ...(action === 'acknowledge_work' && item.episode_id ? { episode_id: item.episode_id } : {}),
     };
-    set(state => ({
-      pendingPriorityActions: {
-        ...state.pendingPriorityActions,
-        [key]: { incarnation, status: 'in_flight' },
-      },
-      ...derived({ ...state, pendingPriorityActions: { ...state.pendingPriorityActions, [key]: { incarnation, status: 'in_flight' } } }, state.sessionsById, [], visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds)),
-    }));
+    set(state => {
+      const pendingPriorityActions = { ...state.pendingPriorityActions, [key]: flight };
+      return {
+        pendingPriorityActions,
+        ...derived({ ...state, pendingPriorityActions }, state.sessionsById, [], visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds)),
+      };
+    });
     try {
       const result = await get().dispatchAction({ action: 'priority-action', priority_action: request });
       const settled = result.priority_action;
       if (!settled) throw new Error(t('The daemon returned an invalid Priority action result.'));
+      let owned = false;
       set(state => {
-        if (generation !== bootGeneration) return state;
+        if (state.pendingPriorityActions[key] !== flight) return state;
+        owned = true;
         const pendingPriorityActions = reconcilePriorityActions({
           ...state.pendingPriorityActions,
           [key]: { status: 'settled' as const, ...settled },
@@ -441,9 +444,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           ...derived({ ...state, pendingPriorityActions }, state.sessionsById, [], visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds)),
         };
       });
-      return settled;
+      return owned ? settled : null;
     } catch (error) {
+      let owned = false;
       set(state => {
+        if (state.pendingPriorityActions[key] !== flight) return state;
+        owned = true;
         const pendingPriorityActions = { ...state.pendingPriorityActions };
         delete pendingPriorityActions[key];
         return {
@@ -451,7 +457,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           ...derived({ ...state, pendingPriorityActions }, state.sessionsById, [], visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds)),
         };
       });
-      throw error;
+      if (owned) throw error;
+      return null;
     }
   },
   details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0, missingEpoch: 0,
@@ -952,6 +959,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return { conversationVersions: { ...state.conversationVersions, [id]: version } };
     }),
 }));
+
+export function acknowledgeWorkOnOpen(item: PriorityItem): void {
+  if (!item.actions.ack_work_on_open || !item.episode_id) return;
+  void useSessionStore.getState().priorityAction(item, 'acknowledge_work').catch(error =>
+    useUiStore.getState().pushToast('error', tf('Could not update notifications: %s', error instanceof Error ? error.message : String(error))),
+  );
+}
 
 /** A summary row's fields laid over the detail row it must not unmount. */
 function overlaySummary(held: SessionRow, summary: SessionSummary): SessionRow {

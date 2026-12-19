@@ -46,6 +46,13 @@ function delta(
   };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
+  return { promise, resolve, reject };
+}
+
 function resetStores() {
   sessions().handleSignedOut();
   // No pane stays mounted between tests.
@@ -289,6 +296,96 @@ describe('session store: snapshot and stream frames', () => {
       await expect(sessions().priorityAction(item, 'dismiss')).rejects.toThrow('failed');
       expect(sessions().pendingPriorityActions).toEqual({});
       expect(sessions().attentionCount).toBe(1);
+    } finally {
+      useSessionStore.setState({ dispatchAction: original });
+    }
+  });
+
+  it.each(['reject', 'resolve'] as const)('keeps the replacement flight when an older action settles late: %s', async late => {
+    const item = { id: 'reply:s1:r1', session_id: 's1', kind: 'follow_up' as const, created_at_ms: 1, episode_id: 'ep', actions: { dismiss: true } };
+    const decisions = { incarnation: 'one', revision: 1, items: [item], count: 1, waiting_session_ids: ['s1'] };
+    const activity = { incarnation: 'one', revision: 1, read_through_seq: 0, high_water_seq: 1, unread_count: 1, items: [item] };
+    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1, meta: { priority_decisions: decisions, priority_activity: activity } }));
+    const a = deferred<ActionResult>();
+    const b = deferred<ActionResult>();
+    const dispatch = vi.fn().mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise);
+    const original = sessions().dispatchAction;
+    useSessionStore.setState({ dispatchAction: dispatch });
+    try {
+      const first = sessions().priorityAction(item, 'dismiss');
+      sessions().applySnapshot({
+        ...snapshot([liveRow('s1')], { sequence: 2, meta: {
+          priority_decisions: { ...decisions, incarnation: 'two' },
+          priority_activity: { ...activity, incarnation: 'two' },
+        } }),
+        cursor: cursor(2, 'two'),
+      });
+      expect(sessions().pendingPriorityActions).toEqual({});
+      const second = sessions().priorityAction(item, 'dismiss');
+      expect(dispatch).toHaveBeenCalledTimes(2);
+      if (late === 'reject') {
+        a.reject(new Error('old daemon failed'));
+        await expect(first).resolves.toBeNull();
+        expect(sessions().pendingPriorityActions['reply:s1:r1|dismiss']?.status).toBe('in_flight');
+        expect(sessions().attentionCount).toBe(0);
+      }
+      b.resolve({ accepted: true, priority_action: { incarnation: 'two', decisions_revision: 2, activity_revision: 2 } });
+      await expect(second).resolves.toEqual({ incarnation: 'two', decisions_revision: 2, activity_revision: 2 });
+      if (late === 'resolve') {
+        a.resolve({ accepted: true, priority_action: { incarnation: 'one', decisions_revision: 9, activity_revision: 9 } });
+        await expect(first).resolves.toBeNull();
+      }
+      expect(sessions().pendingPriorityActions['reply:s1:r1|dismiss']).toMatchObject({
+        incarnation: 'two', status: 'settled', decisions_revision: 2, activity_revision: 2,
+      });
+      expect(sessions().attentionCount).toBe(0);
+    } finally {
+      useSessionStore.setState({ dispatchAction: original });
+    }
+  });
+
+  it('drops a signed-out flight without touching its same-incarnation replacement', async () => {
+    const item = { id: 'reply:s1:r1', session_id: 's1', kind: 'follow_up' as const, created_at_ms: 1, episode_id: 'ep', actions: { dismiss: true } };
+    const decisions = { incarnation: 'inc', revision: 1, items: [item], count: 1, waiting_session_ids: ['s1'] };
+    const activity = { incarnation: 'inc', revision: 1, read_through_seq: 0, high_water_seq: 1, unread_count: 1, items: [item] };
+    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1, meta: { priority_decisions: decisions, priority_activity: activity } }));
+    const a = deferred<ActionResult>();
+    const b = deferred<ActionResult>();
+    const dispatch = vi.fn().mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise);
+    const original = sessions().dispatchAction;
+    useSessionStore.setState({ dispatchAction: dispatch });
+    try {
+      const first = sessions().priorityAction(item, 'dismiss');
+      sessions().handleSignedOut();
+      expect(sessions().pendingPriorityActions).toEqual({});
+      sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1, meta: { priority_decisions: decisions, priority_activity: activity } }));
+      const second = sessions().priorityAction(item, 'dismiss');
+      a.reject(new Error('cancelled by sign-out'));
+      await expect(first).resolves.toBeNull();
+      expect(sessions().pendingPriorityActions['reply:s1:r1|dismiss']?.status).toBe('in_flight');
+      b.resolve({ accepted: true, priority_action: { incarnation: 'inc', decisions_revision: 2, activity_revision: 2 } });
+      await expect(second).resolves.toEqual({ incarnation: 'inc', decisions_revision: 2, activity_revision: 2 });
+      expect(sessions().attentionCount).toBe(0);
+    } finally {
+      useSessionStore.setState({ dispatchAction: original });
+    }
+  });
+
+  it('coalesces duplicate in-flight acknowledge requests', async () => {
+    const item = { id: 'reply:s1:r1', session_id: 's1', kind: 'follow_up' as const, created_at_ms: 1, episode_id: 'ep', actions: { ack_work_on_open: true } };
+    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1, meta: {
+      priority_decisions: { incarnation: 'inc', revision: 1, items: [item], count: 1, waiting_session_ids: ['s1'] },
+    } }));
+    const flight = deferred<ActionResult>();
+    const dispatch = vi.fn(() => flight.promise);
+    const original = sessions().dispatchAction;
+    useSessionStore.setState({ dispatchAction: dispatch });
+    try {
+      const first = sessions().priorityAction(item, 'acknowledge_work');
+      await expect(sessions().priorityAction(item, 'acknowledge_work')).resolves.toBeNull();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      flight.resolve({ accepted: true, priority_action: { incarnation: 'inc', decisions_revision: 2, activity_revision: 2 } });
+      await expect(first).resolves.toEqual({ incarnation: 'inc', decisions_revision: 2, activity_revision: 2 });
     } finally {
       useSessionStore.setState({ dispatchAction: original });
     }

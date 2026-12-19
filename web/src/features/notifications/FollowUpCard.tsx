@@ -1,8 +1,8 @@
 import { MarkdownContent } from '../../components/MarkdownContent';
 import type { PriorityItem, SessionRow } from '../../api/types';
 import { ActionCardBadge, ActionCardShell, CARD_BUTTON_CLASS } from '../../components/ActionCard';
-import { t, tc } from '../../l10n';
-import { priorityActionKey, useSessionStore } from '../../stores/useSessionStore';
+import { t, tc, tf } from '../../l10n';
+import { acknowledgeWorkOnOpen, priorityActionKey, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
 import { LazyMessage } from './NotificationItem';
@@ -21,22 +21,22 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
 }) {
   const targetSessionId = item.target_session_id || item.form?.holder || item.session_id;
   const draftKey = item.kind === 'native' ? `native:${targetSessionId}` : `follow_up:${targetSessionId}`;
-  const actionKey = `priority_action:${item.id}`;
   const draft = useUiStore(state => state.replyDrafts[draftKey]);
-  const actionState = useUiStore(state => state.replyDrafts[actionKey]);
-  const pendingPriority = useSessionStore(state => state.pendingPriorityActions[priorityActionKey(item, 'dismiss')]);
+  const pendingPriority = useSessionStore(state => Boolean(state.pendingPriorityActions[priorityActionKey(item, 'dismiss')]));
   const setDraft = useUiStore(state => state.setReplyDraft);
   const navigate = useUiStore(state => state.navigate);
   const dispatch = useSessionStore(state => state.dispatchAction);
   const priorityAction = useSessionStore(state => state.priorityAction);
   const [keepEditor, setKeepEditor] = useState(false);
   const [expandedMessage, setExpandedMessage] = useState(false);
+  const [ignoring, setIgnoring] = useState(false);
   const text = draft?.draft ?? '';
-  const pending = Boolean(draft?.pending || actionState?.pending || pendingPriority);
-  const error = draft?.error || actionState?.error;
+  const error = draft?.error;
   const answer = item.reasons?.includes('answer') === true;
   const label = item.kind === 'native' ? t('Needs input') : answer ? t('Answer') : item.kind === 'update' ? t('Update') : t('Work complete');
   const showEditor = item.actions.quick_reply === true || (activity && keepEditor);
+  const reportError = (error: unknown) => useUiStore.getState().pushToast('error',
+    tf('Could not update notifications: %s', error instanceof Error ? error.message : String(error)));
 
   const send = async () => {
     const current = useUiStore.getState().replyDrafts[draftKey];
@@ -64,27 +64,25 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
     }
   };
 
-  const updateCard = async (action: 'dismiss' | 'ignore') => {
-    if (useUiStore.getState().replyDrafts[actionKey]?.pending) return;
-    setDraft(actionKey, { pending: true, error: null });
+  const dismiss = async () => {
+    if (pendingPriority) return;
     try {
-      if (action === 'ignore') {
-        await dispatch({ action: 'set-session-notifications-ignored', session_id: item.session_id, work_complete_only: true, ignored: true });
-      } else {
-        await priorityAction(item, 'dismiss');
-      }
+      await priorityAction(item, 'dismiss');
     } catch (error) {
-      setDraft(actionKey, { error: error instanceof Error ? error.message : String(error) });
-    } finally {
-      setDraft(actionKey, { pending: false });
+      reportError(error);
     }
   };
 
-  const acknowledgeAndOpen = () => {
-    if (item.actions.ack_work_on_open && item.episode_id) {
-      void priorityAction(item, 'acknowledge_work').catch(error => setDraft(actionKey, { error: error instanceof Error ? error.message : String(error) }));
+  const ignore = async () => {
+    if (ignoring || pendingPriority) return;
+    setIgnoring(true);
+    try {
+      await dispatch({ action: 'set-session-notifications-ignored', session_id: item.session_id, work_complete_only: true, ignored: true });
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setIgnoring(false);
     }
-    navigate(priorityDestination(row));
   };
 
   return <ActionCardShell active={active} data-priority-kind={item.kind}>
@@ -112,14 +110,17 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
         value={text}
         onChange={event => setDraft(draftKey, { draft: event.target.value, error: null })}
       />
-      <button className={CARD_BUTTON_CLASS} disabled={!text.trim() || pending}>{t('Send')}</button>
+      <button className={CARD_BUTTON_CLASS} disabled={!text.trim() || Boolean(draft?.pending)}>{t('Send')}</button>
     </form>}
     {error && <p role="alert">{error}</p>}
     <div className="mt-3 flex flex-wrap gap-2">
       {item.actions.suspend && <button type="button" className={CARD_BUTTON_CLASS} onClick={() => useLifecycleModal.getState().openModal({ kind: 'suspend', sessionId: item.session_id })}>{t('Suspend')}</button>}
-      {item.actions.dismiss && <button type="button" className={CARD_BUTTON_CLASS} disabled={pending} onClick={() => void updateCard('dismiss')}>{t('Dismiss')}</button>}
-      {item.actions.ignore_follow_ups && <button type="button" className={CARD_BUTTON_CLASS} disabled={pending} onClick={() => void updateCard('ignore')}>{t('Ignore')}</button>}
-      {item.actions.open_session && <button type="button" className={CARD_BUTTON_CLASS} onClick={acknowledgeAndOpen}>{t('Open Session ↗')}</button>}
+      {item.actions.dismiss && <button type="button" className={CARD_BUTTON_CLASS} disabled={pendingPriority} onClick={() => void dismiss()}>{t('Dismiss')}</button>}
+      {item.actions.ignore_follow_ups && <button type="button" className={CARD_BUTTON_CLASS} disabled={ignoring || pendingPriority} onClick={() => void ignore()}>{t('Ignore')}</button>}
+      {item.actions.open_session && <button type="button" className={CARD_BUTTON_CLASS} onClick={() => {
+        acknowledgeWorkOnOpen(item);
+        navigate(priorityDestination(row));
+      }}>{t('Open Session ↗')}</button>}
       {item.actions.skip && onSkip && <button type="button" className={CARD_BUTTON_CLASS} onClick={onSkip}>{t('Skip')}</button>}
     </div>
     {item.headline && item.message && <MarkdownContent compact className="mt-2 text-muted" text={item.headline} />}

@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { NotificationCard, PriorityItem, SessionRow, ViewerLaunchFailure } from '../../api/types';
 import { useVisibleLaunchFailures } from '../../components/shell/useSessionSelectors';
 import { PushBanner } from '../push/PushBanner';
-import { useSessionStore, visiblePriorityDecisionItems } from '../../stores/useSessionStore';
+import { acknowledgeWorkOnOpen, useSessionStore, visiblePriorityDecisionItems } from '../../stores/useSessionStore';
 import { setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../../stores/activitySinceViewed';
 import { usePendingDecisionInputGuard, useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/useUiStore';
 import { DecisionCardItem } from './DecisionCardItem';
@@ -314,7 +314,6 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const priorityActivity = useSessionStore(state => state.meta?.priority_activity);
   const liveLaunchFailures = useVisibleLaunchFailures();
   const pendingPriorityActions = useSessionStore(state => state.pendingPriorityActions);
-  const priorityAction = useSessionStore(state => state.priorityAction);
   const skipped = useUiStore(state => state.skippedPriorityIds);
   const navigate = useUiStore(state => state.navigate);
   const tab = useUiStore(state => state.priorityTab);
@@ -549,11 +548,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                 <span className="rounded-full border border-line px-2 py-0.5 text-xs text-muted">{tn(group.items.length, '%d decision', '%d decisions', group.items.length)}</span>
                 <span className="text-xs text-muted">{decisionSessionStatusLabel(row, suspended, t('Suspended'))}</span>
                 <button type="button" onClick={() => {
-                  for (const item of group.items) {
-                    if (item.actions.ack_work_on_open && item.episode_id) {
-                      void priorityAction(item, 'acknowledge_work').catch(error => useUiStore.getState().pushToast('error', error instanceof Error ? error.message : String(error)));
-                    }
-                  }
+                  for (const item of group.items) acknowledgeWorkOnOpen(item);
                   navigate(suspended && row.workspace_id ? { name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'priority' } : { name: 'conversation', sessionId: row.id, from: 'priority' });
                 }} className="ml-auto min-h-10 rounded-lg border border-line px-3 text-sm font-medium">{suspended ? t('Resume') : t('Open Session ↗')}</button>
               </header>
