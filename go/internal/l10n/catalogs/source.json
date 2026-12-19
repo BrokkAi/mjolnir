@@ -16935,12 +16935,6 @@
         "internal/tui/resume.go"
       ]
     },
-    "Suspended — resume session to answer": {
-      "in": [
-        "internal/tui/actions.go",
-        "internal/tui/decision_cards.go"
-      ]
-    },
     "Suspended — resume to answer": {
       "in": [
         "internal/tui/priority_cards.go"
@@ -21562,6 +21556,11 @@
         "internal/cli/mcp.go"
       ]
     },
+    "episode is required": {
+      "in": [
+        "internal/daemon/daemon_priority_actions.go"
+      ]
+    },
     "error:": {
       "in": [
         "internal/cli/clapstyle.go",
@@ -22151,6 +22150,18 @@
     "invalid managed EC2 operation ID %s": {
       "in": [
         "internal/controller/ec2_record.go"
+      ]
+    },
+    "invalid priority action": {
+      "in": [
+        "internal/daemon/daemon_priority_actions.go"
+      ]
+    },
+    "invalid priority item": {
+      "in": [
+        "internal/daemon/daemon_priority_actions.go",
+        "internal/daemon/daemon_terminal_operations.go",
+        "internal/server/server_validation.go"
       ]
     },
     "invalid project_directory: %v": {
@@ -24802,6 +24813,11 @@
     "session %s: task %s; parent %s; %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "session and item are required": {
+      "in": [
+        "internal/daemon/daemon_priority_actions.go"
       ]
     },
     "session command queue is full": {
