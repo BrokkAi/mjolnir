@@ -2386,7 +2386,10 @@ func TestTurnImminentDeadlineReprojectsWithoutWorkerUpdate(t *testing.T) {
 	view := readyStartupView()
 	live := view.Snapshot.Operational.Mut()
 	live.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
-	settled := core.EpochMillis() - core.ImminentTurnWindowMs + 500
+	// The margin must outlast the first capture below, which opens the store
+	// and took up to a second under the race detector on a loaded runner; a
+	// shorter one lets the deadline pass before the "before deadline" check.
+	settled := core.EpochMillis() - core.ImminentTurnWindowMs + 4000
 	live.TaskSettledAtMs = &settled
 	if err := state.publishSession(t.Context(), record.ID, view); err != nil {
 		t.Fatal(err)
@@ -2405,7 +2408,7 @@ func TestTurnImminentDeadlineReprojectsWithoutWorkerUpdate(t *testing.T) {
 	if verdict := first.Verdicts.GetShared(record.ID); verdict == nil || verdict.SubtreeIdle {
 		t.Fatalf("before deadline: %+v", verdict)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	for {
 		if err := revisions.Changed(ctx); err != nil {
