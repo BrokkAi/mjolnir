@@ -367,6 +367,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   }, [visibleItems, skipped, sessionsById]);
   const orderedDecisions = useMemo(() => groups.flatMap(group => group.items), [groups]);
   const orderedDecisionKey = orderedDecisions.map(navigationId).join('\n');
+  const loadedDecisionKey = useMemo(() => decisionCards.map(card => card.decision_id).join('\n'), [decisionCards]);
   const decisionCount = orderedDecisions.length;
 
   const skip = (item: PriorityItem) => {
@@ -431,6 +432,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
     if (pendingDecisionId) {
       const targetEl = cards.find(el => el.dataset.decisionId === pendingDecisionId);
       if (targetEl) {
+        if (targetEl.querySelector('[data-priority-loading]')) return;
         setActive(pendingDecisionId);
         scrollToDecision(main, targetEl);
         setPendingDecisionId(null);
@@ -447,7 +449,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
     if (current && inView(current)) return;
     const next = cards.find(inView)?.dataset.decisionId ?? (orderedDecisions[0] ? navigationId(orderedDecisions[0]) : null);
     if (next && next !== activeIdRef.current) setActive(next);
-  }, [tab, orderedDecisionKey, pendingDecisionId, setActive, scrollToDecision, setPendingDecisionId]);
+  }, [tab, orderedDecisionKey, loadedDecisionKey, pendingDecisionId, setActive, scrollToDecision, setPendingDecisionId]);
 
   usePendingDecisionInputGuard(tab === 'decisions');
 

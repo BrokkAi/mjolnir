@@ -296,6 +296,20 @@ it('shows a skeleton only for a missing body and keeps a loaded card focused acr
   expect(useUiStore.getState().decisionDrafts.d1?.draft).toBe('preserve me');
 });
 
+it('keeps a pending decision jump armed until the real card body receives focus', async () => {
+  const item = priorityItem({ id: 'decision:d1', kind: 'decision', decision_id: 'd1', actions: { skip: true } });
+  install([item], []);
+  useUiStore.setState({ pendingDecisionId: 'd1' });
+  render(<main><NotificationsView /></main>);
+  const loading = document.querySelector<HTMLElement>('[data-priority-loading="decision"]')!;
+  expect(useUiStore.getState().pendingDecisionId).toBe('d1');
+  expect(loading).not.toHaveFocus();
+  const card = { decision_id: 'd1', session_id: 's1', status: 'open' as const, created_at_ms: 1, updated_at_ms: 1, headline: 'Loaded decision', options: [] };
+  act(() => useSessionStore.getState().applyFrame({ kind: 'decision_card', card }));
+  await waitFor(() => expect(useUiStore.getState().pendingDecisionId).toBeNull());
+  expect(screen.getByText('Loaded decision').closest('article')).toHaveFocus();
+});
+
 it('shows a synced open decision summary in Activity', () => {
   const item = priorityItem({
     id: 'decision:d1', kind: 'decision', decision_id: 'd1', headline: 'Open decision headline',
@@ -314,6 +328,22 @@ it('shows a synced open decision summary in Activity', () => {
   expect(screen.getByText('Open decision headline')).toBeInTheDocument();
   expect(screen.getByText('summary')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Open in Decisions' })).toBeInTheDocument();
+});
+
+it('shows a shared Quick Reply error only beside the live editor', async () => {
+  const live = followUp({ id: 'live', message: undefined, actions: { quick_reply: true, open_session: true } });
+  const historical = followUp({ id: 'historical', message: undefined, historical: true, actions: { open_session: true } });
+  const update = priorityItem({ id: 'update', kind: 'update', historical: true, headline: 'Historical update', actions: { open_session: true } });
+  install([], [live, historical, update]);
+  useUiStore.setState({ priorityTab: 'activity' });
+  useSessionStore.setState({ dispatchAction: vi.fn(async () => { throw new Error('send failed'); }) });
+  render(<NotificationsView />);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Quick Reply' }), { target: { value: 'reply' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('send failed');
+  expect(screen.getAllByRole('alert')).toHaveLength(1);
+  expect(document.querySelector('[data-priority-entry="historical"] [role="alert"]')).toBeNull();
+  expect(document.querySelector('[data-priority-entry="update"] [role="alert"]')).toBeNull();
 });
 
 it('keeps Quick Reply DOM state through message revision changes and keeps a focused editor historical', async () => {

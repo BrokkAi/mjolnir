@@ -112,7 +112,7 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
       />
       <button className={CARD_BUTTON_CLASS} disabled={!text.trim() || Boolean(draft?.pending)}>{t('Send')}</button>
     </form>}
-    {error && <p role="alert">{error}</p>}
+    {showEditor && error && <p role="alert">{error}</p>}
     <div className="mt-3 flex flex-wrap gap-2">
       {item.actions.suspend && <button type="button" className={CARD_BUTTON_CLASS} onClick={() => useLifecycleModal.getState().openModal({ kind: 'suspend', sessionId: item.session_id })}>{t('Suspend')}</button>}
       {item.actions.dismiss && <button type="button" className={CARD_BUTTON_CLASS} disabled={pendingPriority} onClick={() => void dismiss()}>{t('Dismiss')}</button>}
