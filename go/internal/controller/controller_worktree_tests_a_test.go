@@ -919,6 +919,8 @@ exec git upload-pack .
 			store.TestGit(root, []string{"config", "url.git@github.com:example/.insteadOf", "team-ssh:"})
 			store.TestGit(root, []string{"config", "remote.origin.followRemoteHEAD", "never"})
 			store.TestGit(root, []string{"config", "--add", "remote.origin.fetch", "+refs/heads/master:refs/extra/tip"})
+			store.TestGit(root, []string{"config", "remote.origin.prune", "true"})
+			store.TestGit(root, []string{"update-ref", "refs/remotes/origin/retired", "HEAD"})
 			bin := t.TempDir()
 			requireNoError(t, os.WriteFile(filepath.Join(bin, "git-remote-https"), []byte(transport), 0o755))
 			token := "checkout-only"
@@ -953,8 +955,22 @@ exec git upload-pack .
 				repo = "."
 			}
 			branch, remote, err := managedCloneStartingBranch(executor, tc.target, repo, nil, &token)
+			if got := store.TestGit(root, []string{"config", "--get", "remote.origin.url"}); got != tc.url {
+				t.Fatalf("origin changed to %q", got)
+			}
+			if tc.url == "team-ssh:private.git" {
+				// Older Git appends to the URL list even after an empty value.
+				const https = "https://github.com/example/private.git"
+				if store.TestGit(root, []string{"-c", "remote.origin.url=", "-c", "remote.origin.url=" + https, "remote", "get-url", "origin"}) != https {
+					requireErrorContains(t, err, "fetch origin failed")
+					return
+				}
+			}
 			requireNoError(t, err)
 			store.TestGit(root, []string{"show-ref", "--verify", "refs/extra/tip"})
+			if got := store.TestGit(root, []string{"branch", "-r", "--list", "origin/retired"}); got != "" {
+				t.Fatalf("fetch ignored remote.origin.prune and retained %q", got)
+			}
 			if !remote || branch != "master" || lookups == 0 {
 				t.Fatalf("branch=%q remote=%t lookups=%d", branch, remote, lookups)
 			}
