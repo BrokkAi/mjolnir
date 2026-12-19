@@ -2,73 +2,129 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
-	acpschema "github.com/BrokkAi/acp-go/schema"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
-	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
-func TestWorkCompletePre128LiveWorkerHandoff(t *testing.T) {
-	if !inIsolatedLiveParentTest(t, "work_complete_pre128_handoff") {
+type pre128HandoffDaemon struct {
+	channels *sessionruntime.SessionManagerChannels
+	state    *RuntimeState
+	handle   *sessionruntime.ManagedSessionHandle
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+	errs     chan error
+	stopped  bool
+}
+
+func startPre128HandoffDaemon(t *testing.T, relayRoot string, running bool) *pre128HandoffDaemon {
+	t.Helper()
+	channels, state := serveLiveSession(t, relayRoot, running)
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.installRelaySessions(map[string]struct{}{core.LatchRelaySession: {}})
+		return struct{}{}
+	})
+	activity, err := store.LoadActivityState()
+	liveMust(t, err)
+	liveMust(t, state.initActivity(activity))
+	handle, err := channels.Control.WaitForSession(t.Context(), core.LatchRelaySession, 10*time.Second)
+	liveMust(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	d := &pre128HandoffDaemon{
+		channels: channels,
+		state:    state,
+		handle:   handle,
+		cancel:   cancel,
+		errs:     make(chan error, 3),
+	}
+	d.wg.Add(3)
+	go func() {
+		defer d.wg.Done()
+		for {
+			update, ok := channels.Updates.Recv(ctx)
+			if !ok {
+				return
+			}
+			if err := state.publishSession(ctx, update.SessionID, update.View); err != nil && !errors.Is(err, context.Canceled) {
+				d.errs <- err
+				return
+			}
+		}
+	}()
+	go func() {
+		defer d.wg.Done()
+		if err := runWorkCompleteTracker(ctx, state, ctx); err != nil && !errors.Is(err, context.Canceled) {
+			d.errs <- err
+		}
+	}()
+	go func() {
+		defer d.wg.Done()
+		if err := runActivityFeedTracker(ctx, state, ctx); err != nil && !errors.Is(err, context.Canceled) {
+			d.errs <- err
+		}
+	}()
+	t.Cleanup(func() {
+		if !d.stopped {
+			d.stop(t)
+		}
+	})
+	return d
+}
+
+func (d *pre128HandoffDaemon) stop(t *testing.T) {
+	t.Helper()
+	if d.stopped {
 		return
 	}
-	installIsolatedWriter(t)
-	dir := liveTestDirectory(t)
-	relayRoot := filepath.Join(dir, "relay")
-	liveMust(t, os.MkdirAll(relayRoot, 0777))
-	seedLiveSession(t, dir, relayRoot)
-	id := core.LatchRelaySession
-	record := store.CheckpointTestSession(id)
-	liveMust(t, store.SaveSession(&record))
-
-	// Journal a real completed parent turn with a named text reply in the
-	// stand-in relay (pre-128 worker: no rating/LastReplyItemKnown).
-	seed, err := worker.DurableRelayOpen(relayRoot, id, "1.0.0")
-	liveMust(t, err)
-	resp := seed.Handle(core.RelayRequestEnvelope{
-		RequestID:       "seed-turn-1",
-		ProtocolVersion: core.RelayProtocolVersion,
-		Request: core.RelayRequestSubmit{
-			CommandID: "seed-pre128-turn-1",
-			Command: core.RelayCommandPrompt{
-				Prompt: []acpschema.ContentBlock{{
-					Kind: acpschema.ContentBlockKindText,
-					Text: &acpschema.TextContent{Text: "please check"},
-				}},
-			},
-		},
-	})
-	if _, ok := resp.Body.(core.RelayResponseBodyOk); !ok {
-		t.Fatalf("seed prompt rejected: %#v", resp.Body)
+	d.stopped = true
+	d.cancel()
+	d.wg.Wait()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := d.channels.Shutdown.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("shut down daemon session manager: %v", err)
 	}
-	claimed, err := seed.ClaimPendingCommands(true)
-	liveMust(t, err)
-	if len(claimed) != 1 || claimed[0].CommandID != "seed-pre128-turn-1" {
-		t.Fatalf("claimed = %#v", claimed)
+	close(d.errs)
+	for err := range d.errs {
+		if err != nil {
+			t.Fatalf("daemon background loop failed: %v", err)
+		}
 	}
-	var chunk acpschema.SessionUpdate
-	liveMust(t, json.Unmarshal([]byte(`{"sessionUpdate":"agent_message_chunk","messageId":"pre128-reply","content":{"type":"text","text":"finished"}}`), &chunk))
-	_, err = seed.RecordSessionUpdate(chunk)
-	liveMust(t, err)
-	_, err = seed.RecordCommandCompleted("seed-pre128-turn-1", core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
-	liveMust(t, err)
-	seed.Shutdown()
+}
 
-	channels, _ := serveLiveSession(t, relayRoot, false)
-	handle, err := channels.Control.WaitForSession(t.Context(), id, 10*time.Second)
-	liveMust(t, err)
+func waitPre128Condition(t *testing.T, timeout time.Duration, desc string, check func() bool, diag func() string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if check() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if diag != nil {
+		t.Fatalf("timed out waiting for %s: %s", desc, diag())
+	}
+	t.Fatalf("timed out waiting for %s", desc)
+}
+
+func assertPre128ConnectedInFlight(t *testing.T, handle *sessionruntime.ManagedSessionHandle) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	view := handle.CurrentView()
 	for !view.Connected || view.Snapshot == nil || view.Snapshot.Operational.Get().RelayProtocolVersion == nil {
+		var err error
 		view, err = handle.Changed(ctx)
 		liveMust(t, err)
 	}
@@ -76,121 +132,172 @@ func TestWorkCompletePre128LiveWorkerHandoff(t *testing.T) {
 	if *protocol.RelayProtocolVersion != core.RelayLastReplyIDProtocol-1 || protocol.SupportsLastReplyItem() || protocol.LastReplyItemKnown {
 		t.Fatalf("unexpected relay protocol: %+v", protocol)
 	}
-	generation := view.ConnectionGeneration
+	if protocol.ActivePrompt == nil {
+		t.Fatalf("expected active in-flight prompt on pre-128 worker: %+v", protocol)
+	}
+}
 
-	// Wait for the real session manager to materialize the pre-128 turn into SQLite.
-	var materialized *core.MaterializedSession
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		materialized, err = store.LoadMaterializedSession(id)
+func hasPriorityItem(items []core.PriorityItem, match func(core.PriorityItem) bool) bool {
+	for _, item := range items {
+		if match(item) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestWorkCompletePre128LiveWorkerHandoff(t *testing.T) {
+	if !inIsolatedLiveParentTest(t, "work_complete_pre128_handoff") {
+		return
+	}
+	installIsolatedWriter(t)
+	dir := liveTestDirectory(t)
+	id := core.LatchRelaySession
+	relayRoot := filepath.Join(dir, "relay", id)
+	liveMust(t, os.MkdirAll(relayRoot, 0o777))
+	seedLiveSession(t, dir, relayRoot)
+	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Targets["local"] = core.TargetTemplateLocalBare{}
+		config.Bundles["project"] = store.LocalBundle(dir)
+		return struct{}{}, nil
+	})
+	liveMust(t, err)
+	record := store.CheckpointTestSession(id)
+	record.TargetTemplateID = "local"
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: relayRoot}
+	record.ProjectDirectory = &dir
+	liveMust(t, store.SaveSession(&record))
+
+	// Phase 1: Daemon #1 attaches to the pre-128 worker with a turn in flight
+	// and arms session_work_complete through the real tracker while the turn
+	// remains open.
+	daemon1 := startPre128HandoffDaemon(t, relayRoot, true)
+	assertPre128ConnectedInFlight(t, daemon1.handle)
+	waitPre128Condition(t, 10*time.Second, "daemon #1 to arm work complete for in-flight turn", func() bool {
+		rows, err := store.LoadWorkCompleteStates()
 		liveMust(t, err)
-		if materialized != nil && materialized.LastTurnOutcome != nil {
-			break
+		row, ok := rows[id]
+		return ok && row.State == store.WorkCompleteStateArmed && row.CompletedOrdinal == 0 && row.ReplyID == ""
+	}, nil)
+	pub1, err := daemon1.state.runtimePublication()
+	liveMust(t, err)
+	for _, items := range [][]core.PriorityItem{pub1.PriorityNotifications.Items, pub1.PriorityActivity.Items} {
+		if hasPriorityItem(items, func(item core.PriorityItem) bool { return item.SessionID == id }) {
+			t.Fatalf("in-flight turn should not publish Priority item yet: %+v", items)
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if materialized == nil || materialized.LastTurnOutcome == nil {
-		t.Fatalf("materialized transcript did not catch up from pre-128 relay: %+v", materialized)
 	}
 
-	// Replace only daemon state; the pre-128 worker and session manager stay live.
-	loaded, err := controller.ControllerLoad()
+	// Phase 2: Replace the daemon completely while the pre-128 turn stays in
+	// flight and armed in SQLite.
+	daemon1.stop(t)
+	snap, err := worker.ReadRelaySnapshot(relayRoot)
 	liveMust(t, err)
-	recovery := channels.Control.SessionGate
-	upgrades := WorkerUpgradeCoordinatorSpawn(channels.Control, recovery)
-	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
-	activity, err := store.LoadActivityState()
-	liveMust(t, err)
-	state.activity.publish(activity)
-	after := handle.CurrentView()
-	if !after.Connected || after.ConnectionGeneration != generation || after.Snapshot == nil || after.Snapshot.Operational.Get().SupportsLastReplyItem() {
-		t.Fatalf("worker changed across handoff: %+v", after)
+	if snap.ActivePrompt == nil {
+		t.Fatalf("relay dropped active prompt across daemon #1 shutdown: %+v", snap)
 	}
-	// Arm Work Complete while the pre-128 turn is still running (pre-completion
-	// baseline 0), before daemon handoff and turn completion.
-	_, err = store.ApplyWorkCompleteTransitions([]store.WorkCompleteMutation{{
-		Row: store.WorkCompleteRow{
-			SessionID: id,
-			State:     store.WorkCompleteStateArmed,
-			ArmedAtMs: core.EpochMillis(),
+
+	daemon2 := startPre128HandoffDaemon(t, relayRoot, false)
+	assertPre128ConnectedInFlight(t, daemon2.handle)
+	waitPre128Condition(t, 10*time.Second, "daemon #2 to observe in-flight pre-128 turn as busy", func() bool {
+		pub, err := daemon2.state.runtimePublication()
+		liveMust(t, err)
+		dash := pub.DashboardIdle.GetShared(id)
+		return dash != nil && dash.SubtreeState == core.DashboardIdleBusy && dash.SubtreeAgentBusy
+	}, nil)
+
+	// Phase 3: Release the armed pre-128 turn after daemon #2 has reattached.
+	// Daemon #2's own trackers and feed must resolve the reply ID via the
+	// pre-128 materialized fallback and publish it in both Priority projections.
+	liveMust(t, os.WriteFile(filepath.Join(relayRoot, "complete-active-prompt-reply"), []byte("1"), 0o666))
+	syncCtx, cancelSync := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancelSync()
+	liveMust(t, daemon2.handle.SyncNow(syncCtx))
+
+	wantReplyID := core.PriorityReplyItemID(id, "agent:pre128-reply")
+	var firstRow store.WorkCompleteRow
+	waitPre128Condition(t, 10*time.Second, "daemon #2 to publish pre-128 reply through Priority projections", func() bool {
+		rows, err := store.LoadWorkCompleteStates()
+		liveMust(t, err)
+		row := rows[id]
+		if row.State != store.WorkCompleteStateOpen || row.ReplyID != "agent:pre128-reply" || row.CompletedOrdinal == 0 || row.EpisodeID == "" {
+			return false
+		}
+		pub, err := daemon2.state.runtimePublication()
+		liveMust(t, err)
+		match := func(item core.PriorityItem) bool {
+			return item.ID == wantReplyID && item.Message != nil && item.Message.MessageID == "agent:pre128-reply" && item.Message.ThroughOrdinal == 0
+		}
+		if !hasPriorityItem(pub.PriorityNotifications.Items, match) || !hasPriorityItem(pub.PriorityActivity.Items, match) {
+			return false
+		}
+		firstRow = row
+		return true
+	}, func() string {
+		rows, _ := store.LoadWorkCompleteStates()
+		pub, _ := daemon2.state.runtimePublication()
+		mat, _ := store.LoadMaterializedSession(id)
+		_, markerErr := os.Stat(filepath.Join(relayRoot, "complete-active-prompt-reply"))
+		return fmt.Sprintf("markerExists=%v row=%+v dash=%+v attn=%+v mat=%+v notif=%+v act=%+v",
+			markerErr == nil, rows[id], pub.DashboardIdle.GetShared(id), pub.Metadata.SessionAttention.GetShared(id),
+			mat, pub.PriorityNotifications.Items, pub.PriorityActivity.Items)
+	})
+	after := daemon2.handle.CurrentView()
+	if !after.Connected || after.Snapshot == nil {
+		t.Fatalf("daemon #2 lost pre-128 worker view: %+v", after)
+	}
+	afterOp := after.Snapshot.Operational.Get()
+	if afterOp.RelayProtocolVersion == nil || *afterOp.RelayProtocolVersion != core.RelayLastReplyIDProtocol-1 ||
+		afterOp.SupportsLastReplyItem() || afterOp.LastReplyItemKnown || afterOp.ActivePrompt != nil {
+		t.Fatalf("unexpected post-completion pre-128 operational state: %+v", afterOp)
+	}
+
+	// Phase 4 (negative control): A child-only second busy->idle cycle through
+	// daemon #2's real trackers pins an empty ReplyID (turn: identity) rather
+	// than borrowing the prior parent reply.
+	child := store.CheckpointTestSession(workingChild)
+	child.TargetTemplateID = "local"
+	child.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(dir, "relay", workingChild)}
+	relation := runtimeTestSubagent(workingChild, id)
+	liveMust(t, store.SaveSubagentSession(&child, &relation))
+	liveMust(t, daemon2.state.ReloadController(t.Context()))
+	withOwner(daemon2.state, func(owner *runtimeStateOwner) struct{} {
+		owner.installRelaySessions(map[string]struct{}{core.LatchRelaySession: {}, workingChild: {}})
+		return struct{}{}
+	})
+	childSnap := core.NewRelaySnapshot(workingChild)
+	childOp := childSnap.OperationalState()
+	childOp.ActivePrompt = &core.ActiveRelayPrompt{CommandID: "child-turn", CreatedAtMs: core.EpochMillis(), StartedAtMs: core.EpochMillis()}
+	childView := client.ManagedSessionView{
+		Connected: true,
+		Snapshot: &core.ManagedSessionSnapshot{
+			Operational: core.NewSharedSnapshot(childOp),
 		},
-	}})
-	liveMust(t, err)
+	}
+	liveMust(t, daemon2.state.publishSession(t.Context(), workingChild, childView))
+	waitPre128Condition(t, 10*time.Second, "daemon #2 to re-arm work complete for working child", func() bool {
+		rows, err := store.LoadWorkCompleteStates()
+		liveMust(t, err)
+		row := rows[id]
+		return row.State == store.WorkCompleteStateArmed && row.CompletedOrdinal == firstRow.CompletedOrdinal
+	}, nil)
 
-	var p wiretypes.RuntimeProjection
-	p.Records.Insert(id, record)
-	p.Sessions.Insert(id, operationalView(id, *after.Snapshot.Operational.Get()))
-	p.Transcripts.Insert(id, wiretypes.SessionTail{Header: *materialized})
-	p.Verdicts.Insert(id, wiretypes.SessionVerdict{SubtreeIdle: true})
-	p.DashboardIdle.Insert(id, wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
-	apply := func() {
-		t.Helper()
-		var replies map[string]string
-		if candidates := workCompleteFallbackCandidates(&p); len(candidates) > 0 {
-			var e error
-			replies, e = store.LastMaterializedTextAgentReplyIDs(candidates)
-			liveMust(t, e)
+	child.State = core.SessionStateParked
+	liveMust(t, store.SaveSession(&child))
+	liveMust(t, daemon2.state.ReloadController(t.Context()))
+	waitPre128Condition(t, 10*time.Second, "daemon #2 to publish child-only turn item without borrowing prior reply", func() bool {
+		rows, err := store.LoadWorkCompleteStates()
+		liveMust(t, err)
+		row := rows[id]
+		if row.State != store.WorkCompleteStateOpen || row.EpisodeID == "" || row.EpisodeID == firstRow.EpisodeID {
+			return false
 		}
-		_, e := store.ReconcileWorkComplete(func(rows map[string]store.WorkCompleteRow, facts map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
-			changes, _ := workCompleteTransitions(&p, rows, core.EpochMillis(), facts, replies)
-			return changes, nil
-		})
-		liveMust(t, e)
-	}
-	apply()
-	rows, err := store.LoadWorkCompleteStates()
-	liveMust(t, err)
-	row := rows[id]
-	if row.ReplyID != "agent:pre128-reply" {
-		t.Fatalf("fallback reply: %+v", row)
-	}
-	notices, err := store.LoadOpenWorkCompleteNotices()
-	liveMust(t, err)
-	p.ActivityWork = notices
-	stampWorkComplete(&p, notices)
-	pub, err := state.updateActivity(&p, nil, 0)
-	liveMust(t, err)
-	h := runtimeHistory{incarnation: "test"}
-	h.projectPriority(&p, pub)
-	for _, items := range [][]core.PriorityItem{p.PriorityNotifications.Items, p.PriorityActivity.Items} {
-		found := false
-		for _, item := range items {
-			if item.ID == core.PriorityReplyItemID(id, "agent:pre128-reply") && item.Message != nil && item.Message.MessageID == "agent:pre128-reply" && item.Message.ThroughOrdinal == 0 {
-				found = true
-			}
+		if row.ReplyID != "" {
+			t.Fatalf("child-only cycle borrowed reply: %+v", row)
 		}
-		if !found {
-			t.Fatalf("missing reply item: %+v", items)
-		}
-	}
-	// Negative control: a child-only second busy->idle cycle pins an empty
-	// ReplyID (turn: identity) rather than borrowing the prior parent reply.
-	p.DashboardIdle.Insert(id, wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleBusy, SubtreeAgentBusy: true})
-	apply()
-	p.DashboardIdle.Insert(id, wiretypes.DashboardIdleSnapshot{SubtreeState: core.DashboardIdleIdle})
-	apply()
-	rows, err = store.LoadWorkCompleteStates()
-	liveMust(t, err)
-	if row = rows[id]; row.ReplyID != "" || row.EpisodeID == "" {
-		t.Fatalf("child-only cycle borrowed reply: %+v", row)
-	}
-	notices, err = store.LoadOpenWorkCompleteNotices()
-	liveMust(t, err)
-	p.ActivityWork = notices
-	stampWorkComplete(&p, notices)
-	pub, err = state.updateActivity(&p, nil, 0)
-	liveMust(t, err)
-	h.projectPriority(&p, pub)
-	want := core.PriorityTurnItemID(id, row.EpisodeID)
-	for _, items := range [][]core.PriorityItem{p.PriorityNotifications.Items, p.PriorityActivity.Items} {
-		found := false
-		for _, item := range items {
-			if item.ID == want {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatalf("missing child-only turn %s in %+v", want, items)
-		}
-	}
+		wantTurnID := core.PriorityTurnItemID(id, row.EpisodeID)
+		pub, err := daemon2.state.runtimePublication()
+		liveMust(t, err)
+		match := func(item core.PriorityItem) bool { return item.ID == wantTurnID }
+		return hasPriorityItem(pub.PriorityNotifications.Items, match) && hasPriorityItem(pub.PriorityActivity.Items, match)
+	}, nil)
 }

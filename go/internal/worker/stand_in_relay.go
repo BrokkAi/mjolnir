@@ -296,6 +296,29 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 		default:
 		}
 	}
+	completeReply := filepath.Join(root, "complete-active-prompt-reply")
+	if standInExists(completeReply) {
+		switch request.Request.(type) {
+		case core.RelayRequestStatus, core.RelayRequestAttach:
+			if active := relay.OperationalState().ActivePrompt; active != nil {
+				standInMust(os.Remove(completeReply), "remove the complete-active-prompt-reply marker")
+				_, err := relay.RecordSessionUpdate(standInSessionUpdate(
+					`{"sessionUpdate":"agent_message_chunk","messageId":"pre128-reply","content":{"type":"text","text":"finished"}}`))
+				standInMust(err, "record the completed reply")
+				_, err = relay.RecordCommandCompleted(active.CommandID, core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
+				standInMust(err, "complete the active prompt")
+				if assessment := relay.OperationalState().Assessment; assessment != nil && assessment.Status == core.StatusPending {
+					settled := *assessment
+					action := core.AssessmentActionFinished
+					settled.Status = core.StatusAssessed
+					settled.Action = &action
+					settled.Reason = "finished"
+					standInMust(relay.storeAssessment(settled), "settle the completed turn assessment")
+				}
+			}
+		default:
+		}
+	}
 	// The harness keeps talking while a checkpoint barrier holds: this
 	// lands one write of its own after the daemon's last look and before
 	// its Close, through the same relay calls the worker runtime uses.
