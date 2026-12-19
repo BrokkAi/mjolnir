@@ -1645,7 +1645,8 @@ func (r *RuntimeState) submitHumanPrompt(ctx context.Context, sessionID string, 
 	}
 	if dismissPriorityItem != nil && *dismissPriorityItem != "" {
 		if err := r.dismissPriorityFollowUp(context.WithoutCancel(ctx), sessionID, *dismissPriorityItem); err != nil {
-			slog.Warn("the delivered prompt's priority card could not be dismissed", "session_id", sessionID, "item_id", *dismissPriorityItem, "error", errorChainText(err))
+			slog.Error("the delivered prompt's priority card could not be dismissed", "session_id", sessionID, "item_id", *dismissPriorityItem, "error", errorChainText(err))
+			r.pushPublicNoticef(sessionID, "Your quick reply was sent, but the card could not be dismissed. If it is still in Decisions, use Dismiss.")
 		}
 	}
 	if ordinal > priorOrdinal {

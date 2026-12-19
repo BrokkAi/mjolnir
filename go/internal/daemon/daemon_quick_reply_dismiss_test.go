@@ -286,11 +286,26 @@ func TestQuickReplyReplayAndDismissalFailureStillAcceptPrompt(t *testing.T) {
 		t.Fatalf("stale dismissal failed the prompt: %v", err)
 	}
 	requireQuickReplyWorkState(t, "session-1", store.WorkCompleteStateOpen)
+	if got := noticeTexts(state); len(got) != 0 {
+		t.Fatalf("replay or stale dismissal pushed notices: %#v", got)
+	}
 
 	state.activity.current.Store(nil)
 	sibling := core.PriorityReplyItemID("session-1", "sibling")
 	if err := submitQuickReplyHumanPrompt(t, t.Context(), state, manager, &handle, "dismissal-error", &sibling, replyAccepted(11)); err != nil {
 		t.Fatalf("dismissal error failed an accepted prompt: %v", err)
+	}
+	const wantNotice = "Your quick reply was sent, but the card could not be dismissed. If it is still in Decisions, use Dismiss."
+	notices := state.notices.Lock()
+	captured := append([]surfaceNotice(nil), (*notices)...)
+	state.notices.Unlock()
+	if len(captured) != 1 {
+		t.Fatalf("dismissal failure notices = %#v, want 1", captured)
+	}
+	if captured[0].notice.SessionID != "session-1" || captured[0].notice.Text != wantNotice ||
+		captured[0].publicText == nil || *captured[0].publicText != wantNotice ||
+		captured[0].publicWords == nil || captured[0].publicWords.IsZero() {
+		t.Fatalf("dismissal failure notice = %#v", captured[0])
 	}
 }
 

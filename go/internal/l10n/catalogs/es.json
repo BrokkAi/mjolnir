@@ -4289,6 +4289,7 @@
     "Your decision": "Tu decisión",
     "Your own Jev provider needs a model name: set model under [jev], or Model in Settings → Privacy → Jev classifier.": "Su propio proveedor de Jev necesita un nombre de modelo: defina model en [jev], o Modelo en Configuración → Privacidad → Clasificador Jev.",
     "Your own Jev provider needs an address: set endpoint under [jev], or Endpoint in Settings → Privacy → Jev classifier.": "Su propio proveedor de Jev necesita una dirección: defina endpoint en [jev], o Endpoint en Configuración → Privacidad → Clasificador Jev.",
+    "Your quick reply was sent, but the card could not be dismissed. If it is still in Decisions, use Dismiss.": "Tu respuesta rápida se envió, pero no se pudo descartar la tarjeta. Si sigue en Decisiones, usa Descartar.",
     "ZONE": "ZONA",
     "Zones in preference order; repeat or separate with commas. Listed regions without explicit zones try all available ordinary zones": "Zonas por orden de preferencia; repite la opción o sepáralas con comas. Las regiones indicadas sin zonas explícitas prueban todas las zonas ordinarias disponibles",
     "Zoom pane": "Ampliar el panel",

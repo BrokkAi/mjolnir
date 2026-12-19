@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import type { DecisionCard, EntryMessage, NotificationCard, SessionRow, ViewerSession } from '../../../api/types';
 import { RouteOutlet } from '../../../components/shell/RouteOutlet';
 import { AppShell } from '../../../components/shell/AppShell';
+import { ToastContainer } from '../../../components/shell/ToastContainer';
 import { NAV_ITEMS } from '../../../components/shell/NavContent';
 import { routeTitle } from '../../../components/shell/routeMeta';
 import { attentionCount } from '../../../stores/selectors';
@@ -161,7 +162,7 @@ const originalDispatch = useSessionStore.getState().dispatchAction;
 beforeAll(loadScreens, 60_000);
 
 beforeEach(() => {
-  useUiStore.setState({ route: { name: 'priority' }, layers: [], priorityTab: 'activity', activeDecisionId: null, pendingDecisionId: null, priorityScrollTop: { activity: 0, decisions: 0 }, priorityAnchor: { activity: null, decisions: null }, decisionDrafts: {}, elicitationSubmissions: {} });
+  useUiStore.setState({ route: { name: 'priority' }, layers: [], toasts: [], priorityTab: 'activity', activeDecisionId: null, pendingDecisionId: null, priorityScrollTop: { activity: 0, decisions: 0 }, priorityAnchor: { activity: null, decisions: null }, decisionDrafts: {}, elicitationSubmissions: {} });
 });
 afterEach(() => {
   cleanup();
@@ -3182,6 +3183,67 @@ it.each(['answer', 'work_complete'] as const)('keeps the %s quick-reply draft an
   expect(within(card).getByLabelText('Quick Reply')).toHaveValue('unsent reply');
   expect(dispatch).toHaveBeenCalledTimes(1);
   expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'dismiss-notification' }));
+});
+
+it('toasts newly arriving daemon public notices in Priority once without replaying backlog or restarts', () => {
+  hydrate([liveRow('s1')], []);
+  useSessionStore.setState(state => ({
+    snapshotIncarnation: 'inc-1',
+    meta: { ...state.meta!, notices: [{ id: 1, session_id: 's1', text: 'Pre-existing notice' }] },
+  }));
+  render(<><NotificationsView /><ToastContainer /></>);
+  expect(screen.queryByText('Pre-existing notice')).not.toBeInTheDocument();
+
+  const failureText = 'Your quick reply was sent, but the card could not be dismissed. If it is still in Decisions, use Dismiss.';
+  act(() => {
+    useSessionStore.setState(state => ({
+      meta: {
+        ...state.meta!,
+        notices: [
+          { id: 1, session_id: 's1', text: 'Pre-existing notice' },
+          { id: 2, session_id: 's1', text: failureText },
+        ],
+      },
+    }));
+  });
+  expect(screen.getAllByText(failureText)).toHaveLength(1);
+
+  // Replaying the same notice list in another frame must not duplicate the toast.
+  act(() => {
+    useSessionStore.setState(state => ({
+      meta: {
+        ...state.meta!,
+        notices: [
+          { id: 1, session_id: 's1', text: 'Pre-existing notice' },
+          { id: 2, session_id: 's1', text: failureText },
+        ],
+      },
+    }));
+  });
+  expect(screen.getAllByText(failureText)).toHaveLength(1);
+
+  // A new daemon incarnation resets the baseline without toasting its backlog,
+  // while still toasting notices that arrive afterward in that incarnation.
+  act(() => {
+    useSessionStore.setState(state => ({
+      snapshotIncarnation: 'inc-2',
+      meta: { ...state.meta!, notices: [{ id: 1, session_id: 's1', text: 'Restart backlog' }] },
+    }));
+  });
+  expect(screen.queryByText('Restart backlog')).not.toBeInTheDocument();
+
+  act(() => {
+    useSessionStore.setState(state => ({
+      meta: {
+        ...state.meta!,
+        notices: [
+          { id: 1, session_id: 's1', text: 'Restart backlog' },
+          { id: 2, session_id: 's1', text: 'Fresh after restart' },
+        ],
+      },
+    }));
+  });
+  expect(screen.getAllByText('Fresh after restart')).toHaveLength(1);
 });
 
 it('shows each answer in Decisions with its own retained message and keeps other updates in Activity', async () => {

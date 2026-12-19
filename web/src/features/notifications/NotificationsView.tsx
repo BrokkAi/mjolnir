@@ -283,6 +283,39 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
     return () => setActivityViewing(false);
   }, [tab, feed, cardsCursor]);
 
+  useEffect(() => {
+    const initial = useSessionStore.getState();
+    let hasMeta = initial.meta !== null;
+    let incarnation = initial.snapshotIncarnation;
+    let lastNotices = initial.meta?.notices;
+    let seen = new Set((lastNotices ?? []).map(notice => notice.id));
+    return useSessionStore.subscribe(state => {
+      if (state.meta === null) {
+        hasMeta = false;
+        incarnation = null;
+        lastNotices = undefined;
+        seen = new Set();
+        return;
+      }
+      const notices = state.meta.notices;
+      if (!hasMeta || (incarnation !== null && state.snapshotIncarnation !== incarnation)) {
+        hasMeta = true;
+        incarnation = state.snapshotIncarnation;
+        lastNotices = notices;
+        seen = new Set((notices ?? []).map(notice => notice.id));
+        return;
+      }
+      if (state.snapshotIncarnation !== null) incarnation = state.snapshotIncarnation;
+      if (notices === lastNotices) return;
+      lastNotices = notices;
+      for (const notice of notices ?? []) {
+        if (seen.has(notice.id)) continue;
+        seen.add(notice.id);
+        useUiStore.getState().pushToast('info', notice.text);
+      }
+    });
+  }, []);
+
   const rootRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLDivElement>(null);
   const activeDecisionId = useUiStore(state => state.activeDecisionId);

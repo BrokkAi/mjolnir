@@ -19674,6 +19674,11 @@
         "internal/core/jev_provider.go"
       ]
     },
+    "Your quick reply was sent, but the card could not be dismissed. If it is still in Decisions, use Dismiss.": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
     "ZONE": {
       "in": [
         "internal/cli/ec2_destroy.go"
