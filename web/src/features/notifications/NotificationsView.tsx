@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { DecisionCard, NotificationCard, PriorityItem, SessionRow, ViewerLaunchFailure } from '../../api/types';
 import { useVisibleLaunchFailures } from '../../components/shell/useSessionSelectors';
 import { PushBanner } from '../push/PushBanner';
-import { acknowledgeWorkOnOpen, sameCursor, useSessionStore, visiblePriorityDecisionItems } from '../../stores/useSessionStore';
+import { acknowledgeWorkOnOpen, useSessionStore, visiblePriorityDecisionItems } from '../../stores/useSessionStore';
 import { setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../../stores/activitySinceViewed';
 import { usePendingDecisionInputGuard, useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/useUiStore';
 import { DecisionCardItem } from './DecisionCardItem';
@@ -312,9 +312,6 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const serverTime = useSessionStore(state => state.meta?.server_time_ms);
   const sessionsById = useSessionStore(state => state.sessionsById);
   const decisionCards = useSessionStore(state => state.decisionCards);
-  const cursor = useSessionStore(state => state.cursor);
-  const decisionCardsCursor = useSessionStore(state => state.decisionCardsCursor);
-  const cardsSynced = cursor === null || sameCursor(cursor, decisionCardsCursor);
   const priorityDecisions = useSessionStore(state => state.meta?.priority_decisions);
   const priorityActivity = useSessionStore(state => state.meta?.priority_activity);
   const liveLaunchFailures = useVisibleLaunchFailures();
@@ -346,7 +343,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
 
   const visibleItems = useMemo(() => visiblePriorityDecisionItems(priorityDecisions, pendingPriorityActions), [priorityDecisions, pendingPriorityActions]);
   const groups = useMemo(() => {
-    const skippedRank = new Map(skipped.map((item, index) => [item.id, index]));
+    const skippedRank = new Map(skipped.map((id, index) => [id, index]));
     const ready = visibleItems.filter(item => !skippedRank.has(item.id));
     const deferred = visibleItems.filter(item => skippedRank.has(item.id)).sort((a, b) => skippedRank.get(a.id)! - skippedRank.get(b.id)!);
     const result: DecisionGroup[] = [];
@@ -373,8 +370,8 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const decisionCount = orderedDecisions.length;
 
   const skip = (item: PriorityItem) => {
-    useUiStore.getState().skipPriority(item.id, item.session_id);
-    const next = orderedDecisions.find(other => other.id !== item.id && !skipped.some(entry => entry.id === other.id)) ??
+    useUiStore.getState().skipPriority(item.id);
+    const next = orderedDecisions.find(other => other.id !== item.id && !skipped.includes(other.id)) ??
       orderedDecisions.find(other => other.id !== item.id);
     if (next) {
       const id = navigationId(next);
@@ -569,7 +566,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                     onFocusCapture: () => claimActive(id),
                   };
                   if (item.kind === 'decision') {
-                    const card = cardsSynced ? decisionCards.find(card => card.decision_id === item.decision_id) : undefined;
+                    const card = decisionCards.find(card => card.decision_id === item.decision_id);
                     return <li key={item.id} {...shared}>{card ? <DecisionCardItem card={card} row={row} workspaceName={workspaceName} now={now} active={id === activeId} onSkip={item.actions.skip ? () => skip(item) : undefined} /> : <ActionCardShell active={id === activeId} data-priority-loading="decision">
                       <div className="flex gap-2 text-xs text-muted"><ActionCardBadge tone="accent">{t('Decision')}</ActionCardBadge><span>{row.title || row.id}</span></div>
                       <p role="status" className="mt-3 text-sm text-muted">{t('Loading decision…')}</p>
@@ -600,7 +597,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
             {entries.length > 0 && <ul role="list" data-priority-entry-list className="flex min-w-0 flex-col gap-1">
               {entries.map((item, index) => {
                 const row = sessionsById[item.session_id];
-                const openCard = item.kind === 'decision' && !item.historical && cardsSynced
+                const openCard = item.kind === 'decision' && !item.historical
                   ? decisionCards.find(card => card.decision_id === item.decision_id)
                   : undefined;
                 return <ActivityItem key={item.id} item={item} row={row} previous={entries[index - 1]} workspaceName={row?.workspace_id ? workspaceNames[row.workspace_id] : undefined} now={now} onOpenDecision={openDecision} liveLaunch={item.launch ? liveLaunchesById.get(item.launch.launch_id) : undefined} openCard={openCard} />;

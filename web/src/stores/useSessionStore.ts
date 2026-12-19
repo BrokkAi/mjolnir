@@ -550,6 +550,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     clearAllDraftState();
     clearAllElicitationDrafts();
     useUiStore.getState().clearElicitationSubmissions();
+    useUiStore.getState().clearSkippedPriorityIds();
     set({
       auth: 'signed_out',
       streamStatus: 'idle',
@@ -617,7 +618,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // A snapshot frame lists every session; the REST snapshot lists none, so keep what is known.
       conversationVersions: versions ? { ...versions } : state.conversationVersions,
     }; });
-    useUiStore.getState().pruneSkippedPriorityIds(Object.keys(get().sessionsById));
     pruneElicitationSubmissionsForSessions(get().sessionsById);
   },
 
@@ -818,7 +818,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         cursor: frame.cursor,
       };
     });
-    useUiStore.getState().pruneSkippedPriorityIds(Object.keys(get().sessionsById));
     pruneElicitationSubmissionsForSessions(get().sessionsById);
     return true;
   },

@@ -261,30 +261,37 @@ it('filters muted unlisted launches but still renders sessionless alerts', () =>
   expect(screen.queryByText('Muted launch')).toBeNull();
 });
 
-it('blocks an existing open decision while its updated body is unsynced', () => {
+it('shows a skeleton only for a missing body and keeps a loaded card focused across deltas', () => {
   const item = priorityItem({ id: 'decision:d1', kind: 'decision', decision_id: 'd1', actions: { skip: true } });
+  const missing = priorityItem({ id: 'decision:d2', kind: 'decision', decision_id: 'd2', actions: { skip: true } });
   const card = { decision_id: 'd1', session_id: 's1', status: 'open' as const, created_at_ms: 1, updated_at_ms: 1, headline: 'Original decision', options: [{ id: 'a', label: 'Alpha' }] };
   useSessionStore.getState().applySnapshot({
-    ...snapshot([row], { sequence: 1, meta: { priority_decisions: priorityDecisions([item]) } }),
+    ...snapshot([row], { sequence: 1, meta: { priority_decisions: priorityDecisions([item, missing]) } }),
     decision_cards: [card],
   });
   useUiStore.getState().setDecisionDraft('d1', { draft: 'preserve me', selected: null, pending: false, error: null });
   render(<NotificationsView />);
+  expect(screen.getByText('Loading decision…')).toBeInTheDocument();
   expect(screen.getByText('Original decision')).toBeInTheDocument();
+  const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'Quick Reply' });
+  input.focus();
   act(() => useSessionStore.getState().applyFrame({
     kind: 'delta', from: cursor(1), cursor: cursor(2), decision_cards_changed: true,
     metadata: { revision: 2, server_time_ms: 2, generated_at: 't' },
     sessions: [], detail_changed: [], interned: {},
   }));
-  expect(screen.getByText('Loading decision…')).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Confirm selection' })).toBeNull();
+  expect(screen.getByText('Original decision')).toBeInTheDocument();
+  expect(screen.getByRole('textbox', { name: 'Quick Reply' })).toBe(input);
+  expect(input).toHaveFocus();
   expect(useUiStore.getState().decisionDrafts.d1?.draft).toBe('preserve me');
   act(() => {
     useSessionStore.getState().applyFrame({ kind: 'decision_cards_batch' });
     useSessionStore.getState().applyFrame({ kind: 'decision_card', card: { ...card, headline: 'Updated decision', updated_at_ms: 2 } });
+    useSessionStore.getState().applyFrame({ kind: 'decision_card', card: { ...card, decision_id: 'd2', headline: 'New decision', updated_at_ms: 2 } });
     useSessionStore.getState().applyFrame({ kind: 'decision_cards_synced' });
   });
   expect(screen.getByText('Updated decision')).toBeInTheDocument();
+  expect(screen.getByText('New decision')).toBeInTheDocument();
   expect(screen.queryByText('Loading decision…')).toBeNull();
   expect(useUiStore.getState().decisionDrafts.d1?.draft).toBe('preserve me');
 });

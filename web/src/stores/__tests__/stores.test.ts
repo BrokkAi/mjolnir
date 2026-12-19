@@ -238,6 +238,27 @@ describe('session store: snapshot and stream frames', () => {
     expect(sessions().hasStartupAttention).toBe(false);
   });
 
+  it('preserves skipped FIFO order across session removal and snapshot omission', () => {
+    useUiStore.setState({ skippedPriorityIds: [] });
+    useUiStore.getState().skipPriority('decision:one');
+    useUiStore.getState().skipPriority('decision:two');
+    sessions().applySnapshot(snapshot([liveRow('s1'), liveRow('s2')], { sequence: 1 }));
+    sessions().applyFrame(delta(1, 2, { sessions: [['s1', null]] }));
+    expect(useUiStore.getState().skippedPriorityIds).toEqual(['decision:one', 'decision:two']);
+    sessions().applySnapshot(snapshot([liveRow('s2')], { sequence: 3 }));
+    expect(useUiStore.getState().skippedPriorityIds).toEqual(['decision:one', 'decision:two']);
+    sessions().applySnapshot(snapshot([liveRow('s1'), liveRow('s2')], { sequence: 4 }));
+    expect(useUiStore.getState().skippedPriorityIds).toEqual(['decision:one', 'decision:two']);
+    useUiStore.getState().skipPriority('decision:one');
+    expect(useUiStore.getState().skippedPriorityIds).toEqual(['decision:two', 'decision:one']);
+  });
+
+  it('clears skipped Priority IDs on sign-out', () => {
+    useUiStore.setState({ skippedPriorityIds: ['decision:one'] });
+    sessions().handleSignedOut();
+    expect(useUiStore.getState().skippedPriorityIds).toEqual([]);
+  });
+
   it('keeps pending Priority dismissals until both returned revisions arrive', async () => {
     const item = { id: 'reply:s1:r1', session_id: 's1', kind: 'follow_up' as const, created_at_ms: 1, episode_id: 'ep', actions: { dismiss: true } };
     const decisions = { incarnation: 'inc', revision: 1, items: [item], count: 1, waiting_session_ids: ['s1'] };

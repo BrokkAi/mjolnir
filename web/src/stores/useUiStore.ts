@@ -272,10 +272,10 @@ interface UiState {
   /** A requested decision to scroll to and activate once its card renders in Priority → Decisions. */
   pendingDecisionId: string | null;
   setPendingDecisionId: (id: string | null) => void;
-  /** Deferred Priority items in FIFO order; pruning follows session deletion only. */
-  skippedPriorityIds: { id: string; sessionId: string }[];
-  skipPriority: (id: string, sessionId: string) => void;
-  pruneSkippedPriorityIds: (sessionIds: string[]) => void;
+  /** Deferred Priority items in FIFO order, cleared on sign-out. */
+  skippedPriorityIds: string[];
+  skipPriority: (id: string) => void;
+  clearSkippedPriorityIds: () => void;
   replyDrafts: Record<string, ReplyDraft>;
   setReplyDraft: (key: string, patch: Partial<ReplyDraft>) => void;
   decisionDrafts: Record<string, DecisionDraft>;
@@ -366,14 +366,10 @@ export const useUiStore = create<UiState>((set, get) => ({
   pendingDecisionId: null,
   setPendingDecisionId: pendingDecisionId => set({ pendingDecisionId }),
   skippedPriorityIds: [],
-  skipPriority: (id, sessionId) => set(state => ({
-    skippedPriorityIds: [...state.skippedPriorityIds.filter(item => item.id !== id), { id, sessionId }],
+  skipPriority: id => set(state => ({
+    skippedPriorityIds: [...state.skippedPriorityIds.filter(existing => existing !== id), id],
   })),
-  pruneSkippedPriorityIds: sessionIds => set(state => {
-    const live = new Set(sessionIds);
-    const kept = state.skippedPriorityIds.filter(item => live.has(item.sessionId));
-    return kept.length === state.skippedPriorityIds.length ? state : { skippedPriorityIds: kept };
-  }),
+  clearSkippedPriorityIds: () => set(state => state.skippedPriorityIds.length === 0 ? state : { skippedPriorityIds: [] }),
   replyDrafts: {},
   setReplyDraft: (key, patch) => set(state => {
     const existing = state.replyDrafts[key] ?? { draft: '' };
