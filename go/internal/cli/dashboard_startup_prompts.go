@@ -26,10 +26,9 @@ import (
 // including admission failures and durable refusals. The card may no longer
 // exist when either arrives. result is nil when the reply was accepted;
 // otherwise its text is the failure.
-func finishNotificationReply(dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat, sessionID string, prompt *chat.StartupPrompt, result error) (bool, *tui.DashboardActionDismissNotification) {
-	handled, dismissal := dashboard.NotificationReplyFinished(sessionID, prompt.CommandID, result)
-	if !handled {
-		return false, nil
+func finishNotificationReply(dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat, sessionID string, prompt *chat.StartupPrompt, result error) bool {
+	if !dashboard.NotificationReplyFinished(sessionID, prompt.CommandID, result) {
+		return false
 	}
 	if result != nil {
 		var recovery string
@@ -57,7 +56,7 @@ func finishNotificationReply(dashboard *tui.DashboardState, chats map[string]*ch
 		}
 		dashboard.ReportNotificationReplyFailure(sessionID, prompt.Payload.Text, result.Error(), recovery)
 	}
-	return true, dismissal
+	return true
 }
 
 // retryAdmission runs attempt until it reports done or settlement ends,
@@ -648,6 +647,7 @@ func (p *startupPrompts) enqueueInner(session namedSession, prompt chat.StartupP
 						inheritedDraft,
 						encodedDraft,
 						prompt.MoveOperationID,
+						prompt.DismissPriorityItem,
 					)
 					switch {
 					case err == nil:
@@ -883,8 +883,7 @@ func (p *startupPrompts) outcomes(sessionID string, succeeded bool) {
 	poll.next = time.Now().Add(poll.backoff)
 }
 
-func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]wiretypes.StartupPromptOutcome, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) []tui.DashboardActionDismissNotification {
-	var dismissals []tui.DashboardActionDismissNotification
+func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]wiretypes.StartupPromptOutcome, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) {
 	// Ordered by admission, then by id as the BTreeMap they came in was.
 	ordered := sortedKeys(outcomes)
 	slices.SortStableFunc(ordered, func(a, b string) int {
@@ -904,10 +903,7 @@ func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]wir
 		case wiretypes.StartupPromptOutcomeWithdrawn:
 			replyResult = l10n.Errorf("The reply was withdrawn")
 		}
-		if handled, dismissal := finishNotificationReply(dashboard, chats, sessionID, &prompt, replyResult); handled {
-			if dismissal != nil {
-				dismissals = append(dismissals, *dismissal)
-			}
+		if finishNotificationReply(dashboard, chats, sessionID, &prompt, replyResult) {
 			p.settle(sessionID, commandID)
 			continue
 		}
@@ -954,7 +950,6 @@ func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]wir
 		}
 		p.settle(sessionID, commandID)
 	}
-	return dismissals
 }
 
 func (p *startupPrompts) orderOf(sessionID, commandID string) uint64 {

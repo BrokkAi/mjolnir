@@ -267,7 +267,7 @@ func (r *RuntimeState) RecordSupervisorCheckin(sessionID string) {
 
 // Rust: `ExportRuntime::submit_human_prompt`.
 func (r *RuntimeState) SubmitHumanPrompt(ctx context.Context, handle *client.SessionHandle, commandID string, prompt []schema.ContentBlock, historyText *string) (uint64, error) {
-	return r.submitHumanPrompt(ctx, handle.SessionID(), handle, commandID, prompt, historyText)
+	return r.submitHumanPrompt(ctx, handle.SessionID(), handle, commandID, prompt, historyText, nil)
 }
 
 // Rust: `ExportRuntime::checkpoint_for_export`.

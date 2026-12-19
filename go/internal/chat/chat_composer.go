@@ -259,20 +259,21 @@ func defaultComposerRuntime() composerRuntime {
 // StartupPrompt is a queued startup prompt; it retains its stable identity
 // and image-preserving draft.
 type StartupPrompt struct {
-	CommandID       string
-	Payload         PromptPayload
-	MoveOperationID *string
+	CommandID           string
+	Payload             PromptPayload
+	MoveOperationID     *string
+	DismissPriorityItem *string
 }
 
 // Equal is Rust's derived PartialEq.
 func (p *StartupPrompt) Equal(other *StartupPrompt) bool {
-	if p.CommandID != other.CommandID || !p.Payload.Equal(&other.Payload) {
-		return false
-	}
-	if p.MoveOperationID == nil || other.MoveOperationID == nil {
-		return p.MoveOperationID == nil && other.MoveOperationID == nil
-	}
-	return *p.MoveOperationID == *other.MoveOperationID
+	return p.CommandID == other.CommandID && p.Payload.Equal(&other.Payload) &&
+		equalStringPointers(p.MoveOperationID, other.MoveOperationID) &&
+		equalStringPointers(p.DismissPriorityItem, other.DismissPriorityItem)
+}
+
+func equalStringPointers(a, b *string) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
 // LiveComposer is an in-memory handoff only: pending jobs and their

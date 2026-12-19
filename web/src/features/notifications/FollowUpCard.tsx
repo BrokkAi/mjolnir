@@ -2,12 +2,25 @@ import { MarkdownContent } from '../../components/MarkdownContent';
 import type { NotificationStackEntry, SessionRow } from '../../api/types';
 import { ActionCardBadge, ActionCardShell, CARD_BUTTON_CLASS } from '../../components/ActionCard';
 import { t } from '../../l10n';
-import { acknowledgeWorkComplete, isStaleNotificationError, useSessionStore } from '../../stores/useSessionStore';
+import { acknowledgeWorkComplete, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
 import { LazyMessage } from './NotificationItem';
 import { entrySelector, elicitationTimestamp, priorityDestination, relativeTime } from './notificationsLogic';
 import { newCommandId } from '../conversation/Composer';
+
+function followUpDismissItemId(row: SessionRow, kind: 'native' | 'work_complete' | 'answer', answer?: NotificationStackEntry): string | undefined {
+  if (answer) {
+    if (typeof answer.message === 'object' && answer.message !== null && 'found' in answer.message && answer.message.found) return `reply:${row.id}:${answer.message.found}`;
+    if (answer.completed_ordinal > 0) return `answer:${row.id}:${answer.completed_ordinal}`;
+    return undefined;
+  }
+  if (kind !== 'work_complete') return undefined;
+  const work = row.verdict?.work_complete;
+  if (work?.reply_id) return `reply:${row.id}:${work.reply_id}`;
+  if (work?.episode_id) return `turn:${row.id}:${work.episode_id}`;
+  return undefined;
+}
 
 export function FollowUpCard({ row, entryKey, kind, answer, now, onSkip, active, workspaceName }: { row: SessionRow; entryKey: string; kind: 'native' | 'work_complete' | 'answer'; answer?: NotificationStackEntry; now: number; onSkip?: () => void; active?: boolean; workspaceName?: string }) {
   // Work-complete follow-up drafts are keyed per session so a brief resume and
@@ -25,36 +38,21 @@ export function FollowUpCard({ row, entryKey, kind, answer, now, onSkip, active,
   const canDismissWork = kind === 'work_complete' && Boolean(row.verdict?.work_complete?.episode_id);
   const send = async () => {
     if (!text.trim() || useUiStore.getState().replyDrafts[draftKey]?.pending || useUiStore.getState().replyDrafts[entryKey]?.pending) return;
-    const sessionId = row.id;
-    const answerOrdinal = answer?.completed_ordinal;
-    const workEpisode = kind === 'work_complete' ? row.verdict?.work_complete?.episode_id : undefined;
-    const workRow = row;
+    const dismissPriorityItem = followUpDismissItemId(row, kind, answer);
     setDraft(draftKey, { pending: true, error: null });
     if (entryKey !== draftKey) setDraft(entryKey, { error: null });
     try {
-      await dispatch({ action: 'prompt', session_id: kind === 'native' ? row.notification_card?.holder ?? row.id : row.id, text, command_id: newCommandId() });
+      await dispatch({
+        action: 'prompt',
+        session_id: kind === 'native' ? row.notification_card?.holder ?? row.id : row.id,
+        text,
+        command_id: newCommandId(),
+        ...(dismissPriorityItem ? { dismiss_priority_item: dismissPriorityItem } : {}),
+      });
+      const current = useUiStore.getState().replyDrafts[draftKey];
+      setDraft(draftKey, { draft: current?.draft === text ? '' : current?.draft ?? '', pending: false });
     } catch (error) {
       setDraft(draftKey, { pending: false, error: error instanceof Error ? error.message : String(error) });
-      return;
-    }
-    const current = useUiStore.getState().replyDrafts[draftKey];
-    setDraft(draftKey, { draft: current?.draft === text ? '' : current?.draft ?? '' });
-    try {
-      if (answerOrdinal !== undefined) {
-        const answers = useSessionStore.getState().meta?.activity_feed?.answers;
-        const stillPending = !answers || answers.some(item => item.session_id === sessionId && item.completion?.completed_ordinal === answerOrdinal);
-        if (stillPending) await dispatch({ action: 'dismiss-notification', session_id: sessionId, target: { answer: { completed_ordinal: answerOrdinal } } });
-      } else if (workEpisode) {
-        if (useSessionStore.getState().sessionsById[sessionId]?.verdict?.work_complete?.episode_id === workEpisode) {
-          await dismiss(workRow, { ignoreStale: true });
-        }
-      }
-    } catch (error) {
-      if (answerOrdinal !== undefined) {
-        if (!isStaleNotificationError(error)) setDraft(entryKey, { error: error instanceof Error ? error.message : String(error) });
-      } else if (workEpisode) setDraft(entryKey, { error: error instanceof Error ? error.message : String(error) });
-    } finally {
-      setDraft(draftKey, { pending: false });
     }
   };
   const updateCard = async (action: 'dismiss' | 'ignore') => {

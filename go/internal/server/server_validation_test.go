@@ -450,3 +450,22 @@ func TestOversizedElicitationAnswersAreRefused(t *testing.T) {
 		t.Fatal("an oversized answer was accepted")
 	}
 }
+
+func TestPromptActionValidatesDismissPriorityItemAgainstItsSession(t *testing.T) {
+	snapshot := sampleSnapshot()
+	for _, item := range []*string{nil, validationStringPointer("reply:session-1:message:with:colons"), validationStringPointer("answer:session-1:7"), validationStringPointer("turn:session-1:episode:with:colons")} {
+		action := ControllerActionPrompt{SessionID: "session-1", Text: "continue", DismissPriorityItem: item}
+		if err := validateAction(action, &snapshot); err != nil {
+			t.Fatalf("valid dismissal subject %v: %v", item, err)
+		}
+	}
+	for _, item := range []string{"", "garbage", "answer:session-1:0", "reply:another-session:message", "turn:session-1:"} {
+		action := ControllerActionPrompt{SessionID: "session-1", Text: "continue", DismissPriorityItem: &item}
+		refusal := validationRefusal(t, validateAction(action, &snapshot))
+		if refusal.status != http.StatusBadRequest || refusal.message != "invalid priority item" {
+			t.Fatalf("invalid dismissal subject %q: status %d, message %q", item, refusal.status, refusal.message)
+		}
+	}
+}
+
+func validationStringPointer(value string) *string { return &value }

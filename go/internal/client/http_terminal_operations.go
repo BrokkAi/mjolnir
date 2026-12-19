@@ -36,12 +36,13 @@ func (v *SessionCommandRequest) UnmarshalJSON(data []byte) error {
 }
 
 type StartupPromptRequest struct {
-	CommandID       string                   `json:"command_id"`
-	Text            string                   `json:"text"`
-	Prompt          []acpschema.ContentBlock `json:"prompt"`
-	EncodedDraft    string                   `json:"encoded_draft"`
-	MoveOperationID *string                  `json:"move_operation_id"`
-	InheritedDraft  *string                  `json:"inherited_draft"`
+	CommandID           string                   `json:"command_id"`
+	Text                string                   `json:"text"`
+	Prompt              []acpschema.ContentBlock `json:"prompt"`
+	EncodedDraft        string                   `json:"encoded_draft"`
+	MoveOperationID     *string                  `json:"move_operation_id"`
+	InheritedDraft      *string                  `json:"inherited_draft"`
+	DismissPriorityItem *string                  `json:"dismiss_priority_item,omitempty"`
 }
 
 func (v StartupPromptRequest) MarshalJSON() ([]byte, error) {

@@ -169,6 +169,7 @@ export interface ViewerSessionCapabilities {
 
 export interface WorkCompleteNotice {
   can_ignore?: boolean;
+  reply_id?: string;
   episode_id: string;
   completed_ordinal: number;
   completed_at_ms: number;
@@ -2143,6 +2144,7 @@ export type ControllerAction =
   | {
       action: 'prompt';
       command_id?: string;
+      dismiss_priority_item?: string;
       session_id: string;
       text: string;
       images?: ViewerPromptImage[];

@@ -382,12 +382,13 @@ type NotificationMessageRead struct {
 }
 
 type NotificationGesture struct {
-	command           CommandId
-	identity          CardIdentity
-	selectionRevision uint64
-	sessionID         string
-	text              string
-	restoreText       *string
+	command             CommandId
+	identity            CardIdentity
+	selectionRevision   uint64
+	sessionID           string
+	text                string
+	restoreText         *string
+	dismissPriorityItem *string
 }
 
 type NotificationEntry struct {
@@ -408,6 +409,31 @@ type NotificationEntry struct {
 	// entries.
 	decision     *core.DecisionCard
 	workComplete *core.WorkCompleteNotice
+}
+
+func (e *NotificationEntry) followUpDismissItemID() *string {
+	if e == nil || e.history != nil || e.sessionID == "" {
+		return nil
+	}
+	var id string
+	if e.answer && e.published != nil && e.itemIndex >= 0 && e.itemIndex < len(e.published.Entries) {
+		completion := e.published.Entries[e.itemIndex]
+		if msg, ok := completion.Message.(core.EntryMessageFound); ok && msg.Value != "" {
+			id = core.PriorityReplyItemID(e.sessionID, msg.Value)
+		} else if completion.CompletedOrdinal > 0 {
+			id = core.PriorityAnswerOrdinalItemID(e.sessionID, completion.CompletedOrdinal)
+		}
+	} else if e.workComplete != nil {
+		if e.workComplete.ReplyID != "" {
+			id = core.PriorityReplyItemID(e.sessionID, e.workComplete.ReplyID)
+		} else if e.workComplete.EpisodeID != "" {
+			id = core.PriorityTurnItemID(e.sessionID, e.workComplete.EpisodeID)
+		}
+	}
+	if id == "" {
+		return nil
+	}
+	return &id
 }
 
 func (e *NotificationEntry) decisionID() string {
@@ -755,16 +781,16 @@ func (d *DashboardState) NotificationReplyUnconfirmed(sessionID, commandID, erro
 // original session and command, even when another notification has
 // replaced the displayed card. A nil result is Rust's Ok(()); a non-nil one
 // carries the failure text.
-func (d *DashboardState) NotificationReplyFinished(sessionID, commandID string, result error) (bool, *DashboardActionDismissNotification) {
+func (d *DashboardState) NotificationReplyFinished(sessionID, commandID string, result error) bool {
 	reply, ok := d.notifications.replies[sessionID]
 	if !ok {
-		return false, nil
+		return false
 	}
 	index := slices.IndexFunc(reply.pending, func(pending ReplySubmission) bool {
 		return pending.commandID == commandID
 	})
 	if index < 0 {
-		return false, nil
+		return false
 	}
 	pending := reply.pending[index]
 	reply.pending = slices.Delete(reply.pending, index, index+1)
@@ -778,40 +804,13 @@ func (d *DashboardState) NotificationReplyFinished(sessionID, commandID string, 
 			return unsent.text == pending.text
 		})
 		reply.error = nil
-		return true, d.dismissRepliedCard(pending.card.action)
+	} else {
+		message := result.Error()
+		reply.keepUnsent(pending.text, &message)
+		reply.error = nil
+		d.revealNotificationReplyError(sessionID)
 	}
-	message := result.Error()
-	reply.keepUnsent(pending.text, &message)
-	reply.error = nil
-	d.revealNotificationReplyError(sessionID)
-	return true, nil
-}
-
-func (d *DashboardState) dismissRepliedCard(card NotificationCard) *DashboardActionDismissNotification {
-	switch target := card.Target.(type) {
-	case core.NotificationDismissalAnswer:
-		if !d.hasPendingAnswer(card.SessionID, target.CompletedOrdinal) || d.notificationTargetPending(card.SessionID, target) {
-			return nil
-		}
-	case core.NotificationDismissalWorkComplete:
-		notice := d.verdict(card.SessionID).WorkComplete
-		if notice == nil || notice.EpisodeID != target.EpisodeID || d.notificationTargetPending(card.SessionID, target) {
-			return nil
-		}
-	default:
-		return nil
-	}
-	d.submitNotificationTarget(card.SessionID, card.Target)
-	return &DashboardActionDismissNotification{SessionID: card.SessionID, Target: card.Target, Quiet: true}
-}
-
-func (d *DashboardState) hasPendingAnswer(sessionID string, completedOrdinal uint64) bool {
-	if d.activity.feed == nil {
-		return false
-	}
-	return slices.ContainsFunc(d.activity.feed.Answers, func(ref core.ActivityFeedEntry) bool {
-		return ref.SessionID == sessionID && ref.Completion != nil && ref.Completion.CompletedOrdinal == completedOrdinal
-	})
+	return true
 }
 
 func (d *DashboardState) notificationAction(command CommandId) DashboardAction {
@@ -2064,12 +2063,13 @@ func (d *DashboardState) gestureForNotification(entry *NotificationEntry, comman
 		}
 	}
 	return NotificationGesture{
-		command:           command,
-		identity:          entry.identity(),
-		selectionRevision: d.notifications.selectionRevision,
-		sessionID:         sessionID,
-		text:              text,
-		restoreText:       restoreText,
+		command:             command,
+		identity:            entry.identity(),
+		selectionRevision:   d.notifications.selectionRevision,
+		sessionID:           sessionID,
+		text:                text,
+		restoreText:         restoreText,
+		dismissPriorityItem: entry.followUpDismissItemID(),
 	}
 }
 
@@ -2183,8 +2183,9 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 			Card:      card,
 			SessionID: sessionID,
 			Prompt: chat.StartupPrompt{
-				CommandID: commandID,
-				Payload:   chat.PromptPayloadText(text),
+				CommandID:           commandID,
+				Payload:             chat.PromptPayloadText(text),
+				DismissPriorityItem: gesture.dismissPriorityItem,
 			},
 		}
 	case command == CommandIdNotificationClear:

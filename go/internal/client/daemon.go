@@ -2873,10 +2873,11 @@ func (c *DaemonClient) QueueStartupPrompt(
 	inheritedDraft *string,
 	encodedDraft string,
 	moveOperationID *string,
+	dismissPriorityItem *string,
 ) error {
 	request := StartupPromptRequest{
 		CommandID: commandID, Text: text, Prompt: prompt, EncodedDraft: encodedDraft,
-		MoveOperationID: moveOperationID, InheritedDraft: inheritedDraft,
+		MoveOperationID: moveOperationID, InheritedDraft: inheritedDraft, DismissPriorityItem: dismissPriorityItem,
 	}
 	api, err := c.HTTP(ctx)
 	if err != nil {

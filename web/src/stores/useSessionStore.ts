@@ -60,12 +60,6 @@ export type ConnectionState = StreamStatus | 'upgrading';
 export const sameCursor = (a: RuntimeCursor | null, b: RuntimeCursor | null): boolean =>
   Boolean(a && b && a.incarnation === b.incarnation && a.sequence === b.sequence);
 
-export const NOTIFICATION_STALE_CODE = 'notification_not_current';
-
-export function isStaleNotificationError(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 409 && error.code === NOTIFICATION_STALE_CODE;
-}
-
 interface SessionDetail {
   row?: ViewerSession;
   pins?: number;
@@ -89,7 +83,7 @@ interface SessionState {
   sessionsById: Record<string, SessionRow>;
   acceptedDismissals: Record<string, string>;
   acceptedWorkCompleteDismissals: Record<string, string>;
-  dismissWorkComplete: (row: SessionRow, options?: { ignoreStale?: boolean }) => Promise<void>;
+  dismissWorkComplete: (row: SessionRow) => Promise<void>;
   details: Record<string, SessionDetail>;
   missingSessions: Record<string, true>;
   onDemandOrder: string[];
@@ -402,16 +396,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   sessionsById: {},
   acceptedDismissals: {},
   acceptedWorkCompleteDismissals: {},
-  dismissWorkComplete: async (row, options) => {
+  dismissWorkComplete: async row => {
     const episode = row.verdict?.work_complete?.episode_id;
     if (!episode) return;
     const generation = bootGeneration;
     const incarnation = get().snapshotIncarnation;
-    try {
-      await get().dispatchAction({ action: "dismiss-notification", session_id: row.id, target: { work_complete: { episode_id: episode } } });
-    } catch (error) {
-      if (!options?.ignoreStale || !isStaleNotificationError(error)) throw error;
-    }
+    await get().dispatchAction({ action: "dismiss-notification", session_id: row.id, target: { work_complete: { episode_id: episode } } });
     set(state => {
       if (generation !== bootGeneration || incarnation !== state.snapshotIncarnation || state.sessionsById[row.id]?.verdict?.work_complete?.episode_id !== episode) return state;
       const acceptedWorkCompleteDismissals = { ...state.acceptedWorkCompleteDismissals, [row.id]: episode };

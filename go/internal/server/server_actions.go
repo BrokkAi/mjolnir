@@ -558,9 +558,10 @@ type ControllerActionOpen struct {
 }
 
 type ControllerActionPrompt struct {
-	CommandID *string `json:"command_id,omitempty" serde:"default"`
-	SessionID string  `json:"session_id"`
-	Text      string  `json:"text"`
+	CommandID           *string `json:"command_id,omitempty" serde:"default"`
+	DismissPriorityItem *string `json:"dismiss_priority_item,omitempty" serde:"default"`
+	SessionID           string  `json:"session_id"`
+	Text                string  `json:"text"`
 	// Images are sent with the prompt. The controller turns each one into the
 	// ACP image content block its prompt path already speaks.
 	Images []ViewerPromptImage      `json:"images,omitempty" serde:"default"`

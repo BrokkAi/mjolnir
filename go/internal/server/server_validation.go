@@ -763,6 +763,11 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 		if err := validatePromptText(typed.Text, len(typed.Images) != 0 || len(typed.Files) != 0); err != nil {
 			return err
 		}
+		if typed.DismissPriorityItem != nil {
+			if _, _, _, ok := core.ParsePriorityFollowUpSubject(typed.SessionID, *typed.DismissPriorityItem); !ok {
+				return apiErrorBadRequestf("invalid priority item")
+			}
+		}
 		if len(typed.Images) != 0 && !session.PromptImagesSupported {
 			return apiErrorBadRequestf("this session does not support image prompts")
 		}

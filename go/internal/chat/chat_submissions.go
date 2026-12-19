@@ -99,21 +99,24 @@ func (p *PendingSubmission) UnmarshalJSON(data []byte) error {
 // StartupRetryOrigin is what a startup prompt's receipt keeps to retry it
 // with its exact identity.
 type StartupRetryOrigin struct {
-	inheritedDraft  *string
-	moveOperationID *string
+	inheritedDraft      *string
+	moveOperationID     *string
+	dismissPriorityItem *string
 }
 
-// startupRetryOriginWire is StartupRetryOrigin's serde shape. Both members
+// startupRetryOriginWire is StartupRetryOrigin's serde shape. Every member
 // may be missing (serde treats a missing Option as None).
 type startupRetryOriginWire struct {
-	InheritedDraft  *string `json:"inherited_draft"`
-	MoveOperationID *string `json:"move_operation_id"`
+	InheritedDraft      *string `json:"inherited_draft"`
+	MoveOperationID     *string `json:"move_operation_id"`
+	DismissPriorityItem *string `json:"dismiss_priority_item,omitempty"`
 }
 
 func (o StartupRetryOrigin) MarshalJSON() ([]byte, error) {
 	return transcriptMarshalJSON(startupRetryOriginWire{
-		InheritedDraft:  o.inheritedDraft,
-		MoveOperationID: o.moveOperationID,
+		InheritedDraft:      o.inheritedDraft,
+		MoveOperationID:     o.moveOperationID,
+		DismissPriorityItem: o.dismissPriorityItem,
 	})
 }
 
@@ -122,7 +125,7 @@ func (o *StartupRetryOrigin) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	*o = StartupRetryOrigin{inheritedDraft: wire.InheritedDraft, moveOperationID: wire.MoveOperationID}
+	*o = StartupRetryOrigin{inheritedDraft: wire.InheritedDraft, moveOperationID: wire.MoveOperationID, dismissPriorityItem: wire.DismissPriorityItem}
 	return nil
 }
 
@@ -316,8 +319,9 @@ func (s *ChatState) RetainStartupReceipt(prompt StartupPrompt, inheritedDraft *s
 		status:   pendingStatus{kind: pendingCheckingQueuedPrompt},
 		finished: true,
 		startupOrigin: &StartupRetryOrigin{
-			inheritedDraft:  inheritedDraft,
-			moveOperationID: prompt.MoveOperationID,
+			inheritedDraft:      inheritedDraft,
+			moveOperationID:     prompt.MoveOperationID,
+			dismissPriorityItem: prompt.DismissPriorityItem,
 		},
 		recordedAtMs:   core.EpochMillis(),
 		submittedAfter: &latestSeq,
@@ -334,9 +338,10 @@ func (s *ChatState) StartupRetryPrompts() []StartupRetryPrompt {
 		}
 		prompts = append(prompts, StartupRetryPrompt{
 			Prompt: StartupPrompt{
-				CommandID:       pending.id,
-				Payload:         pending.payload,
-				MoveOperationID: pending.startupOrigin.moveOperationID,
+				CommandID:           pending.id,
+				Payload:             pending.payload,
+				MoveOperationID:     pending.startupOrigin.moveOperationID,
+				DismissPriorityItem: pending.startupOrigin.dismissPriorityItem,
 			},
 			InheritedDraft: pending.startupOrigin.inheritedDraft,
 		})

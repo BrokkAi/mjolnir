@@ -102,17 +102,17 @@ func (r *RuntimeState) dismissNotification(ctx context.Context, sessionID string
 	case core.NotificationDismissalQuestion:
 		q, ok := semanticQuestion(&runtimeArg, sessionID)
 		if !ok || q != legacy.Value || !supportsQuestionDismissal(runtimeArg.Sessions.GetShared(sessionID).Operational.Get(), &q) {
-			return 0, core.RefusalPreconditionf("notification is no longer current").WithCode(core.NotificationStaleCode)
+			return 0, core.RefusalPreconditionf("notification is no longer current")
 		}
 	case core.NotificationDismissalStack:
 		v := runtimeArg.Sessions.GetShared(sessionID)
 		if v == nil || v.Operational == nil || v.Operational.Get().NotificationStack.Revision != legacy.Revision || !slices.ContainsFunc(v.Operational.Get().NotificationStack.Entries, func(e core.NotificationStackEntry) bool { return e.Kind == core.NotificationKindNeedsInput }) {
-			return 0, core.RefusalPreconditionf("notification is no longer current").WithCode(core.NotificationStaleCode)
+			return 0, core.RefusalPreconditionf("notification is no longer current")
 		}
 	case core.NotificationDismissalFailure:
 		current, found := runtimeArg.Metadata.NotificationDismissals.Get(sessionID)
 		if !found || !reflect.DeepEqual(current, target) {
-			return 0, core.RefusalPreconditionf("notification is no longer current").WithCode(core.NotificationStaleCode)
+			return 0, core.RefusalPreconditionf("notification is no longer current")
 		}
 	default:
 	}
@@ -124,7 +124,7 @@ func (r *RuntimeState) dismissNotification(ctx context.Context, sessionID string
 	case core.NotificationDismissalWorkComplete:
 		verdict := runtimeArg.Verdicts.GetShared(sessionID)
 		if verdict == nil || verdict.WorkComplete == nil || verdict.WorkComplete.EpisodeID != target.EpisodeID {
-			return 0, core.RefusalPreconditionf("notification is no longer current").WithCode(core.NotificationStaleCode)
+			return 0, core.RefusalPreconditionf("notification is no longer current")
 		}
 		dismissed, err := blocking(ctx, func() (bool, error) {
 			return store.DismissWorkComplete(sessionID, target.EpisodeID, core.EpochMillis())
@@ -133,7 +133,7 @@ func (r *RuntimeState) dismissNotification(ctx context.Context, sessionID string
 			return 0, err
 		}
 		if !dismissed {
-			return 0, core.RefusalPreconditionf("notification is no longer current").WithCode(core.NotificationStaleCode)
+			return 0, core.RefusalPreconditionf("notification is no longer current")
 		}
 		r.publishRevision()
 		return 0, nil

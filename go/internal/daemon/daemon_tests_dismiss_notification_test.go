@@ -34,51 +34,6 @@ func TestDismissNotificationRefusesAStaleTargetBeforeDispatch(t *testing.T) {
 	}
 }
 
-func requireStaleNotificationRefusal(t *testing.T, err error) {
-	t.Helper()
-	refusal, ok := core.RefusalOf(err)
-	if !ok || refusal.Kind() != core.RefusalKindPrecondition {
-		t.Fatalf("dismissal error = %v, want a precondition refusal", err)
-	}
-	if code, ok := refusal.Code(); !ok || code != core.NotificationStaleCode {
-		t.Fatalf("dismissal refusal code = %q (present %v), want %q", code, ok, core.NotificationStaleCode)
-	}
-}
-
-func TestDismissNotificationStaleAnswerAndWorkCompleteHaveStableCode(t *testing.T) {
-	if !isolatedTestStore(t, daemonTestsModule) {
-		return
-	}
-	t.Run("Answer", func(t *testing.T) {
-		state := testRuntimeState(t)
-		entry := core.ActivityFeedEntry{
-			Kind:      core.ActivityCompletion,
-			SessionID: "stale-answer",
-			Completion: &core.NotificationStackEntry{
-				CompletedOrdinal: 7,
-				Relevance:        &core.TurnRelevance{Answer: true},
-			},
-		}
-		state.activity.publish(&store.ActivityState{
-			DismissedReplies: map[string]map[string]struct{}{},
-			LegacyImportant:  map[string]uint64{},
-			Rows: map[string]store.ActivityRow{
-				activityKey(entry): {ActivityFeedEntry: entry, State: store.ActivityRetained},
-			},
-			Cutoffs: map[string]uint64{},
-		})
-		target := core.NotificationDismissalAnswer{CompletedOrdinal: 8}
-		_, err := state.DismissNotification(t.Context(), entry.SessionID, target)
-		requireStaleNotificationRefusal(t, err)
-	})
-	t.Run("WorkComplete", func(t *testing.T) {
-		state := testRuntimeState(t)
-		target := core.NotificationDismissalWorkComplete{EpisodeID: "old-episode"}
-		_, err := state.DismissNotification(t.Context(), "stale-work", target)
-		requireStaleNotificationRefusal(t, err)
-	})
-}
-
 // A client crossing an upgrade may still submit a previous dismissal.
 //
 // Hard-won: 8dd7f63840: ignored cards prevented dismissal of visible attention.

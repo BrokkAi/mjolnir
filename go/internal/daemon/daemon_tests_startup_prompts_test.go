@@ -833,7 +833,7 @@ func TestSubmitHumanPromptChecksInOnlyForANewAcceptance(t *testing.T) {
 	} {
 		result := make(chan error, 1)
 		go func() {
-			_, err := state.submitHumanPrompt(t.Context(), "session-1", &handle, step.id, nil, nil)
+			_, err := state.submitHumanPrompt(t.Context(), "session-1", &handle, step.id, nil, nil, nil)
 			result <- err
 		}()
 		submitted := manager.nextSubmit()

@@ -577,7 +577,7 @@ func (r *RuntimeState) dismissAnswer(sessionID string, target core.NotificationD
 		key := activityKey(core.ActivityFeedEntry{Kind: core.ActivityCompletion, SessionID: sessionID, Completion: &core.NotificationStackEntry{CompletedOrdinal: target.CompletedOrdinal}})
 		row, ok := after.Rows[key]
 		if !ok || !pendingAnswer(row) {
-			return core.RefusalPreconditionf("notification is no longer current").WithCode(core.NotificationStaleCode)
+			return core.RefusalPreconditionf("notification is no longer current")
 		}
 		row.AnswerDismissed = true
 		after.Rows[key] = row

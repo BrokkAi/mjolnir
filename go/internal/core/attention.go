@@ -176,8 +176,6 @@ type WorkCompleteNotice struct {
 	IdleSinceMs      int64  `json:"idle_since_ms"`
 }
 
-const NotificationStaleCode = "notification_not_current"
-
 // NotificationDismissal is the exact notification identity served by the
 // daemon and echoed by clients. Externally tagged, snake_case.
 //

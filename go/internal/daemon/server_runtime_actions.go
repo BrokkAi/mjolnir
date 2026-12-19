@@ -236,7 +236,7 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 			return err
 		}
 		handle := session.Client()
-		if _, err := services.daemonRuntime.submitHumanPrompt(ctx, action.SessionID, &handle, commandID, prompt, &history); err != nil {
+		if _, err := services.daemonRuntime.submitHumanPrompt(ctx, action.SessionID, &handle, commandID, prompt, &history, action.DismissPriorityItem); err != nil {
 			return promptSubmissionError(err)
 		}
 		return nil

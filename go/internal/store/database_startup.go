@@ -826,10 +826,11 @@ type StartupStepPrompt struct {
 	Text string `json:"text"`
 	// Prompt is nil only for text rows persisted before structured startup
 	// prompts (Rust's None; serialized as null).
-	Prompt          []acpschema.ContentBlock `json:"prompt"`
-	EncodedDraft    *string                  `json:"encoded_draft"`
-	MoveOperationID *string                  `json:"move_operation_id"`
-	InheritedDraft  *string                  `json:"inherited_draft"`
+	Prompt              []acpschema.ContentBlock `json:"prompt"`
+	EncodedDraft        *string                  `json:"encoded_draft"`
+	MoveOperationID     *string                  `json:"move_operation_id"`
+	InheritedDraft      *string                  `json:"inherited_draft"`
+	DismissPriorityItem *string                  `json:"dismiss_priority_item,omitempty"`
 }
 
 type StartupStepConfigure struct {
@@ -900,17 +901,19 @@ func (v StartupStepPrompt) MarshalJSON() ([]byte, error) {
 		prompt = &blocks
 	}
 	return startupStepJSON("Prompt", struct {
-		Text            string                    `json:"text"`
-		Prompt          *[]acpschema.ContentBlock `json:"prompt"`
-		EncodedDraft    *string                   `json:"encoded_draft"`
-		MoveOperationID *string                   `json:"move_operation_id"`
-		InheritedDraft  *string                   `json:"inherited_draft"`
+		Text                string                    `json:"text"`
+		Prompt              *[]acpschema.ContentBlock `json:"prompt"`
+		EncodedDraft        *string                   `json:"encoded_draft"`
+		MoveOperationID     *string                   `json:"move_operation_id"`
+		InheritedDraft      *string                   `json:"inherited_draft"`
+		DismissPriorityItem *string                   `json:"dismiss_priority_item,omitempty"`
 	}{
-		Text:            v.Text,
-		Prompt:          prompt,
-		EncodedDraft:    v.EncodedDraft,
-		MoveOperationID: v.MoveOperationID,
-		InheritedDraft:  v.InheritedDraft,
+		Text:                v.Text,
+		Prompt:              prompt,
+		EncodedDraft:        v.EncodedDraft,
+		MoveOperationID:     v.MoveOperationID,
+		InheritedDraft:      v.InheritedDraft,
+		DismissPriorityItem: v.DismissPriorityItem,
 	})
 }
 
