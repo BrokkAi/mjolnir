@@ -677,8 +677,24 @@ type rawProjectInspection struct {
 }
 
 func managedCloneStartingBranch(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, selected, githubToken *string) (string, bool, error) {
-	if err := refreshSourceOrigin(executor, target, repository, githubToken); err != nil {
+	// Git resolves host aliases and mirrors here. Use the same endpoint
+	// for the fetch and, if needed, the default-branch lookup.
+	probe := managedGitCommand(core.SshTrafficClassControl, target, repository,
+		[]string{"remote", "get-url", "origin"}, "inspect origin remote")
+	origin, err := executor.Execute(&probe)
+	if err != nil {
 		return "", false, err
+	}
+	var originURL string
+	switch origin.Status {
+	case 0:
+		originURL = strings.TrimSpace(lossyText(origin.Stdout))
+		if err := refreshSourceOrigin(executor, target, repository, originURL, githubToken); err != nil {
+			return "", false, err
+		}
+	case 2: // No such remote. Start from the source's own branch.
+	default:
+		return "", false, fmt.Errorf("inspect origin remote failed with status %d: %s", origin.Status, strings.TrimSpace(lossyText(origin.Stderr)))
 	}
 	if selected != nil {
 		branch := *selected
@@ -750,24 +766,13 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 		}
 		return branch, true, nil
 	case 1:
-		originCommand := managedGitCommand(
-			core.SshTrafficClassControl,
-			target,
-			repository,
-			[]string{"config", "--get", "remote.origin.url"},
-			"inspect origin remote",
-		)
-		origin, err := executor.Execute(&originCommand)
-		if err != nil {
-			return "", false, err
-		}
 		if origin.Status == 0 {
 			remote, err := originNetworkGitStdout(
 				core.SshTrafficClassControl,
 				executor,
 				target,
 				repository,
-				strings.TrimSpace(lossyText(origin.Stdout)),
+				originURL,
 				githubToken,
 				[]string{"ls-remote", "--symref", "origin", "HEAD"},
 				"resolve remote default branch",
@@ -804,9 +809,6 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 			}
 			return branch, true, nil
 		}
-		if origin.Status != 1 {
-			return "", false, fmt.Errorf("inspect origin remote failed with status %d", origin.Status)
-		}
 		branch, err := managedGitStdout(
 			executor,
 			target,
@@ -826,26 +828,7 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 // takes its starting commit from them, as a person fetches before branching.
 // The fetch lands in the source repository rather than the clone because
 // clone recovery requires the session's base commit there.
-func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, githubToken *string) error {
-	originCommand := managedGitCommand(
-		core.SshTrafficClassControl,
-		target,
-		repository,
-		[]string{"config", "--get", "remote.origin.url"},
-		"inspect origin remote",
-	)
-	origin, err := executor.Execute(&originCommand)
-	if err != nil {
-		return err
-	}
-	switch origin.Status {
-	case 0:
-	// Without origin the clone starts from the source's own branch.
-	case 1:
-		return nil
-	default:
-		return fmt.Errorf("inspect origin remote failed with status %d: %s", origin.Status, strings.TrimSpace(lossyText(origin.Stderr)))
-	}
+func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository, originURL string, githubToken *string) error {
 	// Sessions provision concurrently, and two fetches into one repository
 	// race on its ref locks. One fetch at a time per repository.
 	lock, releaseLock := sourceFetchLock(target, repository)
@@ -858,12 +841,12 @@ func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorkt
 	}
 	defer lock.Unlock()
 	purpose := "fetch origin"
-	_, err = originNetworkGitStdout(
+	_, err := originNetworkGitStdout(
 		core.SshTrafficClassBulk,
 		executor,
 		target,
 		repository,
-		strings.TrimSpace(lossyText(origin.Stdout)),
+		originURL,
 		githubToken,
 		[]string{"fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "origin"},
 		purpose,
@@ -898,6 +881,18 @@ func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExe
 	var httpsArgs []string
 	for _, prefix := range core.GithubSSHRewritePrefixes {
 		httpsArgs = append(httpsArgs, "-c", "url.https://github.com/.insteadOf="+prefix)
+	}
+	// Git applies only one insteadOf rule. An alias that already mapped to
+	// SSH can stay on SSH even with the retry's HTTPS settings.
+	if githubToken != nil {
+		retryURL, err := managedGitStdout(executor, target, repository,
+			append(httpsArgs, "remote", "get-url", "origin"), "inspect HTTPS retry remote")
+		if err != nil {
+			return "", err
+		}
+		if !core.IsGithubHTTPSURL(retryURL) {
+			return "", sshError
+		}
 	}
 	httpsArgs = append(httpsArgs, args...)
 	httpsPurpose := purpose + " over HTTPS"

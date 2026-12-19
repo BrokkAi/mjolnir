@@ -798,7 +798,7 @@ func TestConcurrentSessionStartsFetchOneRepositoryOneAtATime(t *testing.T) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			failures[i] = refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, repository, nil)
+			failures[i] = refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, repository, "https://example.test/repo.git", nil)
 		}()
 	}
 	wait.Wait()
@@ -844,7 +844,7 @@ func TestAGithubSSHOriginWithoutAKeyIsFetchedOverHTTPS(t *testing.T) {
 			}
 			return core.CommandOutput{Status: 128, Stdout: []byte{}, Stderr: []byte(stderr)}, nil
 		}
-		err := refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, "/home/dev/ssh-origin-project", token)
+		err := refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, "/home/dev/ssh-origin-project", url, token)
 		mu.Lock()
 		defer mu.Unlock()
 		return fetchResult{err, fetches}
@@ -908,11 +908,13 @@ exec git upload-pack .
 		url    string
 	}{
 		{"local HTTPS", core.ManagedWorktreeTargetLocal{}, "https://github.com/example/private.git"},
+		{"GitHub alias", core.ManagedWorktreeTargetLocal{}, "team:private.git"},
 		{"SSH host without a key", core.ManagedWorktreeTargetSsh{Destination: "fixture"}, "git@github.com:example/private.git"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := CommittedRepository(t)
 			store.TestGit(root, []string{"remote", "add", "origin", tc.url})
+			store.TestGit(root, []string{"config", "url.https://github.com/example/.insteadOf", "team:"})
 			store.TestGit(root, []string{"config", "remote.origin.followRemoteHEAD", "never"})
 			bin := t.TempDir()
 			requireNoError(t, os.WriteFile(filepath.Join(bin, "git-remote-https"), []byte(transport), 0o755))
