@@ -1194,6 +1194,11 @@ func TestStalePoolOracleInstructionsRefresh(t *testing.T) {
 	if _, err := conn.Exec("UPDATE subagent_sessions SET oracle_instructions_digest=NULL WHERE child_session_id=?", "oracle-1"); err != nil {
 		t.Fatal(err)
 	}
+	exports.setState(t, "oracle-1", core.SessionStateRunning)
+	if result := ask("running"); result.IsError || strings.Contains(result.Message, "context_lost") || len(exports.captured()) != 1 {
+		t.Fatalf("running: %+v", result)
+	}
+	settle("running")
 	exports.setState(t, "oracle-1", core.SessionStateParked)
 	result := ask("replacement")
 	if result.IsError || !strings.Contains(result.Message, "context_lost") || len(exports.captured()) != 2 {
