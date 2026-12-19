@@ -35,22 +35,20 @@ func pendingAnswer(r store.ActivityRow) bool {
 	return !r.AnswerDismissed && r.Completion != nil && r.Completion.Relevance != nil && r.Completion.Relevance.Answer
 }
 
-func (o *activityOwner) publish(s *store.ActivityState) { o.current.Store(o.buildPublication(s)) }
-
-func (o *activityOwner) buildPublication(s *store.ActivityState) *activityPublication {
+func (o *activityOwner) publish(s *store.ActivityState) {
 	f := &core.ActivityFeed{Incarnation: o.incarnation, Revision: s.Revision, ReadThroughSeq: s.ReadThroughSeq, HighWaterSeq: s.HighWaterSeq, Entries: []core.ActivityFeedEntry{}}
 	for _, r := range s.Rows {
 		if r.State == store.ActivityRetained {
 			f.Entries = append(f.Entries, r.ActivityFeedEntry)
 		}
-		if pendingAnswer(r) {
+		if answerPendingInDecisions(s, r) {
 			f.Answers = append(f.Answers, r.ActivityFeedEntry)
 		}
 	}
 	bySeq := func(a, b core.ActivityFeedEntry) int { return cmp.Compare(a.Seq, b.Seq) }
 	slices.SortFunc(f.Entries, bySeq)
 	slices.SortFunc(f.Answers, bySeq)
-	return &activityPublication{s, f}
+	o.current.Store(&activityPublication{s, f})
 }
 
 func activityKey(e core.ActivityFeedEntry) string {
@@ -153,6 +151,10 @@ func replyDismissed(s *store.ActivityState, sessionID string, c *core.Notificati
 	return dismissed
 }
 
+func answerPendingInDecisions(s *store.ActivityState, r store.ActivityRow) bool {
+	return pendingAnswer(r) && !replyDismissed(s, r.SessionID, r.Completion)
+}
+
 // Durable arrivals reserve their place first. A live projection can
 // refresh the payload at that position but cannot move it to the end.
 func activityCandidates(s *store.ActivityState, p *wiretypes.RuntimeProjection, arrivals []core.ActivityFeedEntry) (map[string]store.ActivityRow, []string) {
@@ -181,7 +183,7 @@ func activityCandidates(s *store.ActivityState, p *wiretypes.RuntimeProjection, 
 				state = store.ActivitySuppressed
 			}
 		}
-		if record.CompletionDiscarded(event.Completion) || replyDismissed(s, event.SessionID, event.Completion) {
+		if record.CompletionDiscarded(event.Completion) {
 			event.AnswerDismissed = true
 		}
 		key := activityKey(event)
@@ -305,13 +307,13 @@ func finishActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, key 
 // for evicted live items so removing a newer item never backfills the deck.
 func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, arrivals ...core.ActivityFeedEntry) {
 	for id := range s.DismissedReplies {
-		if record := p.Records.GetShared(id); record == nil || record.Archived {
+		if record := p.Records.GetShared(id); record != nil && record.Archived {
 			delete(s.DismissedReplies, id)
 		}
 	}
 	fresh, keys := activityCandidates(s, p, arrivals)
 	for key, r := range s.Rows {
-		if record := p.Records.GetShared(r.SessionID); record.CompletionDiscarded(r.Completion) || replyDismissed(s, r.SessionID, r.Completion) {
+		if record := p.Records.GetShared(r.SessionID); record.CompletionDiscarded(r.Completion) {
 			r.AnswerDismissed = true
 			s.Rows[key] = r
 		}
@@ -510,7 +512,7 @@ func advanceActivity(s *store.ActivityState, through uint64) {
 		if !blocked[r.SessionID] {
 			s.Cutoffs[r.SessionID] = max(s.Cutoffs[r.SessionID], r.Completion.ReadOrdinal())
 		}
-		if r.State != store.ActivityRetained && !pendingAnswer(r) && r.Completion.ReadOrdinal() <= s.Cutoffs[r.SessionID] {
+		if r.State != store.ActivityRetained && !answerPendingInDecisions(s, r) && r.Completion.ReadOrdinal() <= s.Cutoffs[r.SessionID] {
 			delete(s.Rows, activityKey(r.ActivityFeedEntry))
 		}
 	}

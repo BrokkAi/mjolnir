@@ -2,11 +2,9 @@ package daemon
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -86,8 +84,12 @@ func TestPriorityActionSubjects(t *testing.T) {
 	open("ep1", "agent:one")
 	verify(core.PriorityActionRequest{SessionID: record.ID, ItemID: id, Action: core.PriorityActionDismiss})
 	rows, err := store.LoadWorkCompleteStates()
-	if err != nil || rows[record.ID].State != store.WorkCompleteStateDismissed {
-		t.Fatalf("matching work not dismissed: %+v %v", rows, err)
+	if err != nil || rows[record.ID].State != store.WorkCompleteStateOpen {
+		t.Fatalf("reply dismissal unexpectedly changed work state: %+v %v", rows, err)
+	}
+	effective := filterDismissedWorkComplete(map[string]core.WorkCompleteNotice{record.ID: {ReplyID: "agent:one"}}, state.activity.current.Load())
+	if len(effective) != 0 {
+		t.Fatal("matching work remained visible")
 	}
 	open("ep2", "agent:new")
 	action(core.PriorityActionDismiss, id, "")
@@ -158,12 +160,12 @@ func TestPriorityDecisionActivityRevisionOnCardResolution(t *testing.T) {
 	h := runtimeHistory{incarnation: "i"}
 	var p wiretypes.RuntimeProjection
 	p.Records.Insert("s", core.SessionRecord{ID: "s", State: core.SessionStateRunning})
-	p.ActivityOpenCards.Insert("d", core.DecisionCard{DecisionID: "d", SessionID: "s", Headline: "Question", CreatedAtMs: 1})
+	p.DecisionCards.Insert("d", core.DecisionCard{DecisionID: "d", SessionID: "s", Headline: "Question", CreatedAtMs: 1})
 	p.ActivityFeed = &core.ActivityFeed{HighWaterSeq: 1, Entries: []core.ActivityFeedEntry{{Seq: 1, Kind: core.ActivityDecision, SessionID: "s", DecisionID: "d", Headline: "Question"}}}
 	h.projectPriority(&p)
 	h.full = p
 	before := p
-	p.ActivityOpenCards.Remove("d")
+	p.DecisionCards.Remove("d")
 	h.projectPriority(&p)
 	if p.PriorityActivity.Revision <= before.PriorityActivity.Revision || !p.PriorityActivity.Items[0].Historical || p.PriorityActivity.Items[0].Actions.OpenInDecisions {
 		t.Fatalf("resolved activity: %+v", p.PriorityActivity)
@@ -206,7 +208,7 @@ func TestPriorityKeepsCardDuringActiveMove(t *testing.T) {
 	h := runtimeHistory{incarnation: "i"}
 	var p wiretypes.RuntimeProjection
 	p.Records.Insert("s", core.SessionRecord{ID: "s", State: core.SessionStateStopped})
-	p.ActivityOpenCards.Insert("d", core.DecisionCard{DecisionID: "d", SessionID: "s"})
+	p.DecisionCards.Insert("d", core.DecisionCard{DecisionID: "d", SessionID: "s"})
 	p.Moves.Insert("s", core.MoveOperation{Phase: core.MovePhaseCapturing})
 	h.projectPriority(&p)
 	if p.PriorityDecisions.Count != 1 {
@@ -535,7 +537,7 @@ func TestPriorityFormEligibility(t *testing.T) {
 			if tc.card {
 				card := core.DecisionCard{SessionID: "parent", DecisionID: "d"}
 				p.DecisionCards.Insert("d", card)
-				p.ActivityOpenCards.Insert("d", card)
+				p.DecisionCards.Insert("d", card)
 			}
 			tc.modify(&p)
 			attnUpdate(&prev, &p)
@@ -622,7 +624,7 @@ func TestPriorityDismissedReplyNeverResurrects(t *testing.T) {
 	if _, err := store.ApplyWorkCompleteTransitions([]store.WorkCompleteMutation{{Row: store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateOpen, EpisodeID: "ep", ReplyID: "agent:r1"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := state.dismissPriorityReply(t.Context(), "s", "agent:r1"); err != nil {
+	if _, err := state.priorityAction(t.Context(), core.PriorityActionRequest{SessionID: "s", ItemID: core.PriorityReplyItemID("s", "agent:r1"), Action: core.PriorityActionDismiss}); err != nil {
 		t.Fatal(err)
 	}
 	for round := 0; round < 2; round++ {
@@ -669,152 +671,136 @@ func TestPriorityDismissedReplyNeverResurrects(t *testing.T) {
 	}
 }
 
-func TestPriorityCaptureDuringReplyCommit(t *testing.T) {
-	if !isolatedTestStore(t, daemonTestsModule) {
-		return
-	}
-	record := runtimeTestSession("race", core.DefaultWorkspaceID, core.SessionStateRunning)
-	if err := store.SaveSession(&record); err != nil {
-		t.Fatal(err)
-	}
-	initial := core.NewStateState()
-	initial.Sessions.Insert(record.ID, record)
-	initial.EnvironmentOwners.Insert(record.ID, record.ID)
-	state := testRuntimeStateHolding(t, initial)
-	saved, err := store.LoadActivityState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.activity.publish(saved)
-	var p wiretypes.RuntimeProjection
-	p.Records.Insert(record.ID, record)
-	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-	cards.Insert(record.ID, wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, Message: core.EntryMessageFound{Value: "r"}, Relevance: &core.TurnRelevance{Answer: true}, Kind: core.NotificationKindImportant}}})
-	p.Metadata.NotificationCards = &cards
-	p.ActivityFeed = state.activity.current.Load().feed
-	if _, err := state.updateActivity(&p, 0); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.ApplyWorkCompleteTransitions([]store.WorkCompleteMutation{{Row: store.WorkCompleteRow{SessionID: record.ID, State: store.WorkCompleteStateOpen, EpisodeID: "ep", ReplyID: "r"}}}); err != nil {
-		t.Fatal(err)
-	}
-	before := state.activity.current.Load().state
-	after := cloneActivityState(before)
-	after.Revision++
-	after.DismissedReplies[record.ID] = map[string]struct{}{"r": {}}
-	for key, row := range after.Rows {
-		row.AnswerDismissed = true
-		after.Rows[key] = row
-	}
-	pub := state.activity.buildPublication(&after)
-	// Capture sampled the old publication before the dismissal began.
-	history := state.feed.Lock()
-	state.prioritySnapshotMu.Lock()
-	oldSeq, oldActivity, oldRev := state.priorityCommitSeq, state.activity.current.Load(), store.DecisionCardsRevision()
-	state.prioritySnapshotMu.Unlock()
-	dbPath := store.DatabasePath()
-	committed, resume := make(chan struct{}), make(chan struct{})
-	gate := make(chan struct{})
-	state.prioritySnapshotMu.Lock()
-	state.priorityCommitSeq++
-	state.priorityCommitDone = gate
-	state.prioritySnapshotMu.Unlock()
-	done := make(chan error, 1)
-	go func() {
-		_, err := store.DismissPriorityReply(before, &after, record.ID, "r", 1, func(changed bool) {
-			close(committed)
-			<-resume
-			state.prioritySnapshotMu.Lock()
-			state.activity.current.Store(pub)
-			if changed {
-				store.BumpDecisionCardsWriteRevision()
+func TestPriorityReplyDismissalSinglePublication(t *testing.T) {
+	for _, mode := range []string{"answer-first", "work-first", "combined"} {
+		t.Run(mode, func(t *testing.T) {
+			if !isolatedTestStore(t, daemonTestsModule) {
+				return
 			}
-			state.priorityCommitDone = nil
-			state.prioritySnapshotMu.Unlock()
-			close(gate)
+			record := runtimeTestSession("s", core.DefaultWorkspaceID, core.SessionStateRunning)
+			if err := store.SaveSession(&record); err != nil {
+				t.Fatal(err)
+			}
+			initial := core.NewStateState()
+			initial.Sessions.Insert("s", record)
+			initial.EnvironmentOwners.Insert("s", "s")
+			state := testRuntimeStateHolding(t, initial)
+			saved, err := store.LoadActivityState()
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.activity.publish(saved)
+			var p wiretypes.RuntimeProjection
+			p.Records.Insert("s", record)
+			p.Verdicts.Insert("s", wiretypes.SessionVerdict{SubtreeIdle: true})
+			addAnswer := func() {
+				t.Helper()
+				cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+				cards.Insert("s", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, PublishedOrdinal: 2, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "r1"}, Relevance: &core.TurnRelevance{Answer: true}}}})
+				p.Metadata.NotificationCards = &cards
+				p.ActivityFeed = state.activity.current.Load().feed
+				if _, err := state.updateActivity(&p, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w := core.WorkCompleteNotice{EpisodeID: "ep", ReplyID: "r1", IdleSinceMs: 10}
+			render := func(pub *activityPublication, notice *core.WorkCompleteNotice) (*core.PriorityDecisions, *core.WorkCompleteNotice) {
+				t.Helper()
+				open := map[string]core.WorkCompleteNotice{}
+				if notice != nil {
+					open["s"] = *notice
+				}
+				effective := filterDismissedWorkComplete(open, pub)
+				p.ActivityWork = effective
+				p.ActivityFeed = pub.feed
+				stampWorkComplete(&p, effective)
+				h := runtimeHistory{incarnation: "i"}
+				h.projectPriority(&p)
+				return p.PriorityDecisions, p.Verdicts.GetShared("s").WorkComplete
+			}
+			if mode != "work-first" {
+				addAnswer()
+			}
+			before := state.activity.current.Load()
+			var oldWork *core.WorkCompleteNotice
+			if mode != "answer-first" {
+				oldWork = &w
+			}
+			d, _ := render(before, oldWork)
+			if d.Count != 1 {
+				t.Fatalf("before %s: %+v", mode, d)
+			}
+			if _, err := state.priorityAction(t.Context(), core.PriorityActionRequest{SessionID: "s", ItemID: core.PriorityReplyItemID("s", "r1"), Action: core.PriorityActionDismiss}); err != nil {
+				t.Fatal(err)
+			}
+			after := state.activity.current.Load()
+			if after == before {
+				t.Fatal("no publication")
+			}
+			d, live := render(after, &w)
+			if d.Count != 0 || live != nil {
+				t.Fatalf("after %s: %+v %+v", mode, d, live)
+			}
+			oldD, _ := render(before, oldWork)
+			if oldD.Count != 1 {
+				t.Fatal("old publication mutated")
+			}
+			if mode == "work-first" {
+				addAnswer()
+			}
+			saved, err = store.LoadActivityState()
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.activity.publish(saved)
+			d, live = render(state.activity.current.Load(), &w)
+			if d.Count != 0 || live != nil {
+				t.Fatalf("restarted %s: %+v %+v", mode, d, live)
+			}
+			other := w
+			other.ReplyID = "r2"
+			d, live = render(state.activity.current.Load(), &other)
+			if d.Count != 1 || live == nil {
+				t.Fatalf("different reply suppressed: %+v", d)
+			}
+			other.ReplyID = ""
+			d, live = render(state.activity.current.Load(), &other)
+			if d.Count != 1 || live == nil {
+				t.Fatalf("child-only suppressed: %+v", d)
+			}
 		})
-		done <- err
-	}()
-	<-committed
-	_, staleErr := state.captureRuntimeLocked(history, oldSeq, oldActivity, oldRev, dbPath)
-	state.feed.Unlock()
-	var crossed *priorityCaptureRace
-	if !errors.As(staleErr, &crossed) || crossed.wait != gate {
-		close(resume)
-		<-done
-		t.Fatalf("stale sample not rejected: %v", staleErr)
-	}
-	captured := make(chan error, 1)
-	go func() { _, err := state.captureRuntime(); captured <- err }()
-	select {
-	case err := <-captured:
-		close(resume)
-		<-done
-		t.Fatalf("capture returned during commit: %v", err)
-	case <-time.After(30 * time.Millisecond):
-	}
-	// A waiting capture must not hold the feed lock.
-	free := make(chan struct{})
-	go func() { state.feed.Lock(); state.feed.Unlock(); close(free) }()
-	select {
-	case <-free:
-	case <-time.After(time.Second):
-		close(resume)
-		<-done
-		t.Fatal("waiting capture held feed lock")
-	}
-	close(resume)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if err := <-captured; err != nil {
-		t.Fatal(err)
-	}
-	history = state.feed.Lock()
-	_, open := history.openWorkComplete[record.ID]
-	answers := len(history.full.ActivityFeed.Answers)
-	state.feed.Unlock()
-	if open || answers != 0 {
-		t.Fatalf("partial snapshot: work open=%v answers=%d", open, answers)
 	}
 }
 
-func TestPriorityReplyGateClearsOnRollback(t *testing.T) {
-	if !isolatedTestStore(t, daemonTestsModule) {
-		return
-	}
-	record := runtimeTestSession("rollback", core.DefaultWorkspaceID, core.SessionStateRunning)
-	if err := store.SaveSession(&record); err != nil {
-		t.Fatal(err)
-	}
-	state := testRuntimeState(t)
-	before, err := store.LoadActivityState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	state.activity.publish(before)
-	if _, err := store.ApplyWorkCompleteTransitions([]store.WorkCompleteMutation{{Row: store.WorkCompleteRow{SessionID: record.ID, State: store.WorkCompleteStateOpen, EpisodeID: "ep", ReplyID: "r"}}}); err != nil {
-		t.Fatal(err)
-	}
-	changed := *before
-	changed.Revision++
-	if err := store.CommitActivity(before, &changed); err != nil {
-		t.Fatal(err)
-	}
-	if err := state.dismissPriorityReply(t.Context(), record.ID, "r"); err == nil {
-		t.Fatal("stale activity write succeeded")
-	}
-	state.prioritySnapshotMu.Lock()
-	wait := state.priorityCommitDone
-	state.prioritySnapshotMu.Unlock()
-	if wait != nil {
-		t.Fatal("rollback left gate active")
-	}
-	rows, err := store.LoadWorkCompleteStates()
-	if err != nil || rows[record.ID].State != store.WorkCompleteStateOpen {
-		t.Fatalf("rollback work: %+v %v", rows, err)
-	}
-	if _, ok := state.activity.current.Load().state.DismissedReplies[record.ID]["r"]; ok {
-		t.Fatal("rollback published dismissal")
+func TestPriorityDecisionDeckMoveAlignment(t *testing.T) {
+	card := core.DecisionCard{SessionID: "s", DecisionID: "d"}
+	move := core.MoveOperation{Phase: core.MovePhaseFailed, Checkpoint: &core.CheckpointMetadata{ArchivePath: "/tmp/cp.tar"}}
+	for _, tc := range []struct {
+		state           core.SessionState
+		moving, visible bool
+	}{
+		{core.SessionStateStopped, true, true}, {core.SessionStateStopped, false, false},
+		{core.SessionStateError, true, false}, {core.SessionStateClosing, true, false},
+	} {
+		var p wiretypes.RuntimeProjection
+		p.Records.Insert("s", core.SessionRecord{ID: "s", State: tc.state})
+		if tc.moving {
+			p.Moves.Insert("s", move)
+		}
+		var deck decisionCardIndex
+		deck.reconcile(&card, p.Records)
+		p.DecisionCards = deck.visible
+		h := runtimeHistory{incarnation: "i"}
+		h.projectPriority(&p)
+		// Stopped non-moving cards remain in the streamed deck but are not in Decisions.
+		if p.PriorityDecisions.Count != 0 && !p.DecisionCards.ContainsKey("d") {
+			t.Fatal("priority references absent card")
+		}
+		if (p.PriorityDecisions.Count == 1) != tc.visible {
+			t.Fatalf("state %s moving %v: %+v", tc.state, tc.moving, p.PriorityDecisions)
+		}
+		if tc.state != core.SessionStateStopped && p.DecisionCards.ContainsKey("d") {
+			t.Fatalf("hidden state %s streamed card", tc.state)
+		}
 	}
 }

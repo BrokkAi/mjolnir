@@ -16,15 +16,15 @@ func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection) {
 		}
 	}
 	h.updatePriorityTailRevisions(p)
-	// Raw cards retain stopped sessions in an active move; session visibility is
-	// decided below from the same captured move and record.
-	for _, card := range p.ActivityOpenCards.All() {
+	// Use the same deck that delivers full card bodies to clients.
+	for _, card := range p.DecisionCards.All() {
 		in.Cards = append(in.Cards, *card)
 	}
 	for id, record := range p.Records.All() {
-		visible := core.DecisionSessionVisible(record.State, record.Archived) && record.State != core.SessionStateStopped
-		if move := p.Moves.GetShared(id); move != nil && move.RetainsStoppedSession(record.LifecycleGenerationPinned) && !record.Archived {
-			visible = true
+		visible := core.DecisionSessionVisible(record.State, record.Archived)
+		if record.State == core.SessionStateStopped {
+			move := p.Moves.GetShared(id)
+			visible = move != nil && move.RetainsStoppedSession(record.LifecycleGenerationPinned) && !record.Archived
 		}
 		s := core.PriorityProjectionSession{Record: *record, DecisionVisible: visible, IsSubagent: p.Subagents.ContainsKey(id)}
 		if attention := p.Metadata.SessionAttention.GetShared(id); attention != nil {

@@ -365,13 +365,6 @@ func commitActivity(c *Connection, before, after *ActivityState) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err := commitActivityInTx(tx, before, after); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func commitActivityInTx(tx *Transaction, before, after *ActivityState) error {
 	result, err := tx.Exec(`UPDATE activity_read_frontier SET revision=revision+1,read_through_seq=?,high_water_seq=?,evicted_through_seq=?,decision_seq=? WHERE id=1 AND revision=?`, after.ReadThroughSeq, after.HighWaterSeq, after.EvictedThroughSeq, after.DecisionSeq, before.Revision)
 	if err != nil {
 		return err
@@ -442,39 +435,5 @@ func commitActivityInTx(tx *Transaction, before, after *ActivityState) error {
 			}
 		}
 	}
-	return nil
-}
-
-// DismissPriorityReply commits Activity and matching work under one write lock.
-func DismissPriorityReply(before, after *ActivityState, sessionID, replyID string, nowMs int64, publish func(bool)) (bool, error) {
-	return submitDatabaseWrite("dismiss priority reply", func(c *Connection) (bool, error) {
-		tx, err := c.BeginWith(TransactionImmediate)
-		if err != nil {
-			return false, err
-		}
-		defer tx.Rollback()
-		if after != nil {
-			if err := commitActivityInTx(tx, before, after); err != nil {
-				return false, err
-			}
-		}
-		result, err := tx.Exec(`UPDATE session_work_complete SET state='dismissed',updated_at_ms=? WHERE session_id=? AND reply_id=? AND reply_id<>'' AND state='open'`, nowMs, sessionID, replyID)
-		if err != nil {
-			return false, err
-		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return false, err
-		}
-		if err = tx.Commit(); err != nil {
-			return false, err
-		}
-		changed := n > 0
-		if publish != nil {
-			publish(changed)
-		} else if changed {
-			BumpDecisionCardsWriteRevision()
-		}
-		return changed, nil
-	})
+	return tx.Commit()
 }

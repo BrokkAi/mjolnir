@@ -179,6 +179,3 @@ func DismissWorkComplete(sessionID, episodeID string, nowMs int64) (bool, error)
 		return n > 0, nil
 	})
 }
-
-// BumpDecisionCardsWriteRevision invalidates readers of work-complete state.
-func BumpDecisionCardsWriteRevision() { decisionCardsWriteRevision.Add(1) }

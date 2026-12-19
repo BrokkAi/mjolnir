@@ -1092,18 +1092,59 @@ func TestActivityPublicationPreservesStoredHeadlines(t *testing.T) {
 func TestActivityDismissedReplyPromotionDoesNotResurrect(t *testing.T) {
 	p := attnRuntime()
 	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}, DismissedReplies: map[string]map[string]struct{}{}}
-	card := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-	card.Insert("parent", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{{CompletedOrdinal: 5, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}})
-	p.Metadata.NotificationCards = &card
-	reconcileActivity(&s, &p)
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	publish := func(published, revision uint64, answer bool) *core.ActivityFeed {
+		t.Helper()
+		cards.Insert("parent", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{{CompletedOrdinal: 5, PublishedOrdinal: published, MessageRevision: revision, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "agent:r"}, Relevance: &core.TurnRelevance{Answer: answer}}}})
+		p.Metadata.NotificationCards = &cards
+		reconcileActivity(&s, &p)
+		var o activityOwner
+		o.publish(&s)
+		return o.current.Load().feed
+	}
+	first := publish(10, 0, false)
+	if len(first.Entries) != 1 {
+		t.Fatalf("initial: %+v", first)
+	}
+	seq := first.Entries[0].Seq
+	advanceActivity(&s, seq)
 	s.DismissedReplies["parent"] = map[string]struct{}{"agent:r": {}}
-	card.Insert("parent", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{{CompletedOrdinal: 5, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "agent:r"}, Relevance: &core.TurnRelevance{Answer: true}}}})
-	p.Metadata.NotificationCards = &card
-	reconcileActivity(&s, &p)
-	var o activityOwner
-	o.publish(&s)
-	feed := o.current.Load().feed
-	if len(feed.Answers) != 0 || len(feed.Entries) != 1 || !feed.Entries[0].AnswerDismissed {
-		t.Fatalf("promotion: %+v", feed)
+	promoted := publish(15, 0, true)
+	if len(promoted.Answers) != 0 || len(promoted.Entries) != 1 || promoted.Entries[0].Seq <= seq || promoted.Entries[0].AnswerDismissed {
+		t.Fatalf("promotion: %+v", promoted)
+	}
+	_, activity := core.ProjectPriority(core.PriorityProjectionInput{Sessions: map[string]core.PriorityProjectionSession{"parent": {Record: *p.Records.GetShared("parent"), DecisionVisible: true}}, Feed: promoted})
+	if activity.UnreadCount != 1 {
+		t.Fatalf("promoted answer was not unread: %+v", activity)
+	}
+	promotedSeq := promoted.Entries[0].Seq
+	revised := publish(15, 20, true)
+	if len(revised.Answers) != 0 || len(revised.Entries) != 1 || revised.Entries[0].Seq != promotedSeq || revised.Entries[0].Completion.MessageRevision != 20 {
+		t.Fatalf("revision: %+v", revised)
+	}
+}
+
+func TestActivityQueuedSnapshotDoesNotPruneReplyDismissal(t *testing.T) {
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}, DismissedReplies: map[string]map[string]struct{}{"new": {"r": {}}}}
+	var old wiretypes.RuntimeProjection
+	reconcileActivity(&s, &old)
+	if _, ok := s.DismissedReplies["new"]["r"]; !ok {
+		t.Fatal("stale snapshot pruned dismissal")
+	}
+	var current wiretypes.RuntimeProjection
+	current.Records.Insert("new", core.SessionRecord{ID: "new", Archived: true})
+	reconcileActivity(&s, &current)
+	if len(s.DismissedReplies) != 0 {
+		t.Fatal("archived session retained dismissal")
+	}
+}
+
+func TestActivityDismissedEvictedAnswerIsCollected(t *testing.T) {
+	entry := core.ActivityFeedEntry{Kind: core.ActivityCompletion, SessionID: "s", Seq: 1, Completion: &core.NotificationStackEntry{CompletedOrdinal: 1, Message: core.EntryMessageFound{Value: "r"}, Relevance: &core.TurnRelevance{Answer: true}}}
+	key := activityKey(entry)
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{key: {ActivityFeedEntry: entry, State: store.ActivityEvicted}}, Cutoffs: map[string]uint64{}, DismissedReplies: map[string]map[string]struct{}{"s": {"r": {}}}}
+	advanceActivity(&s, 1)
+	if len(s.Rows) != 0 {
+		t.Fatalf("dismissed evicted answer retained: %+v", s.Rows)
 	}
 }
