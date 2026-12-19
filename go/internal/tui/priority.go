@@ -371,6 +371,8 @@ func (d *DashboardState) newestDecisionPreview() (title string, recencyMs int64,
 		if slices.Contains(item.Reasons, core.PriorityReasonWorkComplete) {
 			return l10n.T("Agent has finished its work"), recencyMs, true
 		}
+	case core.PriorityKindForm, core.PriorityKindResponse, core.PriorityKindFailure, core.PriorityKindLaunch:
+		// Fall through to Headline or session title below.
 	}
 	if item.Headline != "" {
 		return item.Headline, recencyMs, true

@@ -214,29 +214,7 @@ func (d *DashboardState) notificationItemText(session string, card *wiretypes.No
 		return core.NotificationMessagePlaceholder(card.Badge)
 	}
 	item := &card.Entries[index]
-	if found, ok := item.Message.(core.EntryMessageFound); ok {
-		if text, loaded := d.loadedNotificationText(destination, found.Value, item.MessageRevision); loaded {
-			return text
-		}
-	}
-	source := notificationItemSource(item)
-	if read, done := d.notifications.messages[messageKey(destination, source)]; done && read.text != nil {
-		return *read.text
-	}
-	read := d.notifications.messageRead
-	if read != nil && (read.request.SessionID != destination || CompareNotificationReadSource(read.request.Source, source) != 0) {
-		read = nil
-	}
-	if read != nil && read.status == TranscriptHydrationLoading {
-		return l10n.T("loading…")
-	}
-	if read != nil && read.text != nil {
-		return *read.text
-	}
-	if _, ok := source.(NotificationReadSourceItem); ok {
-		return l10n.T("message not available")
-	}
-	return core.NotificationMessagePlaceholder(item.Kind)
+	return d.resolveTranscriptMessage(destination, notificationItemSource(item), core.NotificationMessagePlaceholder(item.Kind))
 }
 
 // notificationMessage is what to say about a session at level: the

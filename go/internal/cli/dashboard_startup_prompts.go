@@ -27,12 +27,13 @@ import (
 // exist when either arrives. result is nil when the reply was accepted;
 // otherwise its text is the failure.
 func finishNotificationReply(dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat, sessionID string, prompt *chat.StartupPrompt, result error) bool {
-	if !dashboard.NotificationReplyFinished(sessionID, prompt.CommandID, result) {
+	settled, recoverableInCard := dashboard.NotificationReplyFinished(sessionID, prompt.CommandID, result)
+	if !settled {
 		return false
 	}
 	if result != nil {
 		var recovery string
-		if dashboard.HasNotificationForSession(sessionID) {
+		if recoverableInCard {
 			recovery = l10n.T("The reply remains in the Notifications pane and this notice.")
 		} else {
 			var restored *error

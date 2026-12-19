@@ -346,11 +346,26 @@ func TestProjectionNativeReplyCompletionAndPasteIdentity(t *testing.T) {
 	if !d.NotificationReplyUnconfirmed(s.ID, sent.Prompt.CommandID, "waiting") {
 		t.Fatal("unconfirmed native reply not found by target and command")
 	}
-	if !d.NotificationReplyFinished(s.ID, sent.Prompt.CommandID, nil) {
-		t.Fatal("native reply completion not found")
+	// Replacing native-a with native-b (or a follow-up for the same session)
+	// must report recoverableInCard == false because native-a's draft key is no
+	// longer owned by any live card.
+	if settled, recoverable := d.NotificationReplyFinished(s.ID, sent.Prompt.CommandID, errors.New("refused")); !settled || recoverable {
+		t.Fatalf("replaced native reply finished = (%v, %v), want (true, false)", settled, recoverable)
 	}
-	if d.NotificationReplyFinished(s.ID, sent.Prompt.CommandID, nil) {
+	if settled, _ := d.NotificationReplyFinished(s.ID, sent.Prompt.CommandID, nil); settled {
 		t.Fatal("native reply completed twice")
+	}
+	// While the original native item is still present, its failed reply IS
+	// recoverable in its own card.
+	e = d.activeNotification()
+	g = d.gestureForNotification(e, CommandIdNotificationSend)
+	g.text = "second"
+	sentB, ok := d.activateNotification(e, g).(DashboardActionNotificationReply)
+	if !ok {
+		t.Fatal("second native send failed")
+	}
+	if settled, recoverable := d.NotificationReplyFinished(s.ID, sentB.Prompt.CommandID, errors.New("refused")); !settled || !recoverable {
+		t.Fatalf("live native reply finished = (%v, %v), want (true, true)", settled, recoverable)
 	}
 }
 

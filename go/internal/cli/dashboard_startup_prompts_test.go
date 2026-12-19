@@ -378,6 +378,96 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 	}
 }
 
+func TestFailedNativeQuickReplyRestoresComposerWhenReplacedByAnotherNotification(t *testing.T) {
+	for _, replacement := range []struct {
+		name string
+		item core.PriorityItem
+	}{
+		{
+			name: "follow_up",
+			item: core.PriorityItem{
+				ID:        "reply:session-1:msg-1",
+				SessionID: "session-1",
+				Kind:      core.PriorityKindFollowUp,
+				Actions:   core.PriorityActions{QuickReply: true, OpenSession: true},
+			},
+		},
+		{
+			name: "replacement_native",
+			item: core.PriorityItem{
+				ID:              "native:session-1:req-2",
+				SessionID:       "session-1",
+				TargetSessionID: "session-1",
+				Kind:            core.PriorityKindNative,
+				Form:            &core.PriorityFormRef{Holder: "session-1", RequestID: "req-2", Native: true, Message: "Second question"},
+				Actions:         core.PriorityActions{QuickReply: true, OpenSession: true},
+			},
+		},
+	} {
+		t.Run(replacement.name, func(t *testing.T) {
+			dashboard := populatedDashboard()
+			dashboard.SetPriority(&core.PriorityDecisions{
+				Incarnation:       "test",
+				Revision:          1,
+				Count:             1,
+				WaitingSessionIDs: []string{"session-1"},
+				Items: []core.PriorityItem{{
+					ID:              "native:session-1:req-1",
+					SessionID:       "session-1",
+					TargetSessionID: "session-1",
+					Kind:            core.PriorityKindNative,
+					Form:            &core.PriorityFormRef{Holder: "session-1", RequestID: "req-1", Native: true, Message: "First question"},
+					Actions:         core.PriorityActions{QuickReply: true, OpenSession: true},
+				}},
+			}, nil)
+			notices := chat.NewNotices()
+			dashboard.ShareNotices(notices)
+			dashboard.ShowPriority()
+			dashboard.SetPriorityTab(tui.PriorityTabDecisions)
+			dashboard.HandleKey(pressKey(tea.KeyTab))
+			for _, ch := range "Native answer" {
+				dashboard.HandleKey(tea.KeyPressMsg{Code: ch, Text: string(ch)})
+			}
+			reply, ok := dashboard.HandleKey(pressKey(tea.KeyEnter)).(tui.DashboardActionNotificationReply)
+			if !ok {
+				t.Fatalf("native quick reply action = %T", reply)
+			}
+			// Replace the original native prompt with another replyable notification
+			// for the same session while the reply is in flight.
+			dashboard.SetPriority(&core.PriorityDecisions{
+				Incarnation:       "test",
+				Revision:          2,
+				Count:             1,
+				WaitingSessionIDs: []string{"session-1"},
+				Items:             []core.PriorityItem{replacement.item},
+			}, nil)
+			var pending startupPrompts
+			pending.insertPending(reply.SessionID, reply.Prompt.CommandID, waitingPrompt(reply.Prompt, nil, false, 0))
+			outcome := wiretypes.StartupPromptOutcomeRefused{
+				EncodedDraft: reply.Prompt.Payload.EncodeDraft(),
+				Reason:       "prompt expired",
+			}
+			pending.applyOutcomes(reply.SessionID, map[string]wiretypes.StartupPromptOutcome{reply.Prompt.CommandID: outcome}, dashboard, map[string]*chat.ActiveChat{})
+			saved, ok := dashboard.StandbyPromptDraft("session-1")
+			if !ok {
+				t.Fatal("failed native reply was not restored to session composer")
+			}
+			decoded, err := chat.PromptPayloadDecodeDraft(saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if decoded.Text != "Native answer" {
+				t.Fatalf("restored composer draft = %q, want %q", decoded.Text, "Native answer")
+			}
+			for _, notice := range notices.History() {
+				if strings.Contains(notice.Text, "The reply remains in the Notifications pane") {
+					t.Fatalf("notice falsely promised Notifications pane recovery: %q", notice.Text)
+				}
+			}
+		})
+	}
+}
+
 func TestUnadmittedMovePromptsWaitForExactOriginAndReturnToDraftOnCancel(t *testing.T) {
 	var pending startupPrompts
 	updates := async.NewUnbounded[dashboardIoUpdate]()

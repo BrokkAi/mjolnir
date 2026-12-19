@@ -893,11 +893,13 @@ func (d *DashboardState) NotificationReplyUnconfirmed(sessionID, commandID, erro
 // NotificationReplyFinished: a durable prompt outcome belongs to its
 // original session and command, even when another notification has
 // replaced the displayed card. A nil result is Rust's Ok(()); a non-nil one
-// carries the failure text.
-func (d *DashboardState) NotificationReplyFinished(sessionID, commandID string, result error) bool {
+// carries the failure text. It reports whether the command belonged to a
+// pending detached reply and whether a live Priority card still owns that
+// exact draft key for in-pane recovery.
+func (d *DashboardState) NotificationReplyFinished(sessionID, commandID string, result error) (settled, recoverableInCard bool) {
 	draftKey, reply, index := d.findPendingReply(sessionID, commandID)
 	if reply == nil {
-		return false
+		return false, false
 	}
 	pending := reply.pending[index]
 	reply.pending = slices.Delete(reply.pending, index, index+1)
@@ -917,7 +919,7 @@ func (d *DashboardState) NotificationReplyFinished(sessionID, commandID string, 
 		reply.error = nil
 		d.revealNotificationReplyError(sessionID, draftKey)
 	}
-	return true
+	return true, d.hasQuickReplyDraft(draftKey)
 }
 
 func (d *DashboardState) notificationAction(command CommandId) DashboardAction {
@@ -1776,33 +1778,37 @@ func (d *DashboardState) NotificationMessageReadFinished(request *NotificationRe
 	return false
 }
 
-func (d *DashboardState) resolvePriorityMessage(sessionID string, ref *core.PriorityMessageRef) (string, bool) {
-	source, ok := priorityReadSource(ref)
-	if !ok {
-		return "", false
-	}
+func (d *DashboardState) resolveTranscriptMessage(sessionID string, source NotificationReadSource, fallback string) string {
 	if item, ok := source.(NotificationReadSourceItem); ok {
 		if text, loaded := d.loadedNotificationText(sessionID, item.Value, item.Revision); loaded {
-			return text, true
+			return text
 		}
 	}
 	if read, done := d.notifications.messages[messageKey(sessionID, source)]; done && read.text != nil {
-		return *read.text, true
+		return *read.text
 	}
 	read := d.notifications.messageRead
 	if read != nil && (read.request.SessionID != sessionID || CompareNotificationReadSource(read.request.Source, source) != 0) {
 		read = nil
 	}
 	if read != nil && read.status == TranscriptHydrationLoading {
-		return l10n.T("loading…"), true
+		return l10n.T("loading…")
 	}
 	if read != nil && read.text != nil {
-		return *read.text, true
+		return *read.text
 	}
 	if _, ok := source.(NotificationReadSourceItem); ok {
-		return l10n.T("message not available"), true
+		return l10n.T("message not available")
 	}
-	return core.NotificationMessagePlaceholder(core.NotificationKindImportant), true
+	return fallback
+}
+
+func (d *DashboardState) resolvePriorityMessage(sessionID string, ref *core.PriorityMessageRef) (string, bool) {
+	source, ok := priorityReadSource(ref)
+	if !ok {
+		return "", false
+	}
+	return d.resolveTranscriptMessage(sessionID, source, core.NotificationMessagePlaceholder(core.NotificationKindImportant)), true
 }
 
 func (d *DashboardState) selectedNotificationText(entry *NotificationEntry) string {
@@ -1945,6 +1951,7 @@ func (d *DashboardState) activateCardGesture(gesture NotificationGesture) Dashbo
 		if entry.item.EpisodeID != gesture.episodeID || entry.item.Historical != gesture.historical {
 			return DashboardActionNone{}
 		}
+	default:
 	}
 	if !d.focusPriorityCardInDeck(deck, entry.key()) {
 		return DashboardActionNone{}
@@ -2130,23 +2137,30 @@ func (d *DashboardState) NotificationHasRecoverableReply() bool {
 	return ok
 }
 
-// HasNotificationForSession is whether a non-decision Priority item can keep
-// an unsent reply for sessionID on either tab, so a failed reply stays
-// recoverable in its card whichever tab is shown.
-func (d *DashboardState) HasNotificationForSession(sessionID string) bool {
+// hasQuickReplyDraft is whether a live Quick-Reply-capable Priority item on
+// either tab (or the sticky Activity editor) currently owns draftKey.
+func (d *DashboardState) hasQuickReplyDraft(draftKey string) bool {
 	for item := range core.PriorityReferences(d.activity.decisions, d.activity.activity) {
 		if item.Kind == core.PriorityKindDecision || !item.Actions.QuickReply {
 			continue
 		}
 		entry := d.priorityEntry(item)
-		if d.notificationDestination(&entry) == sessionID {
+		if key, _ := d.quickReplyKey(&entry); key == draftKey {
 			return true
 		}
 	}
-	if entry := d.activeNotification(); d.stickyActivityReplyActive(entry) && d.notificationDestination(entry) == sessionID {
-		return true
+	if entry := d.activeNotification(); d.stickyActivityReplyActive(entry) {
+		if key, _ := d.quickReplyKey(entry); key == draftKey {
+			return true
+		}
 	}
 	return false
+}
+
+// HasNotificationForSession is whether a session-scoped follow-up Priority
+// item can keep an unsent reply for sessionID on either tab.
+func (d *DashboardState) HasNotificationForSession(sessionID string) bool {
+	return d.hasQuickReplyDraft(sessionID)
 }
 
 // NotificationSelectionIsCurrent: text copying uses the exact row space
