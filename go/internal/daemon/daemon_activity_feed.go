@@ -51,6 +51,20 @@ func (o *activityOwner) publish(s *store.ActivityState) {
 	o.current.Store(&activityPublication{s, f})
 }
 
+// initActivity seeds the runtime feed and Activity owner with one shared
+// immutable incarnation before either publishes.
+func (r *RuntimeState) initActivity(activity *store.ActivityState) error {
+	feed := r.feed.Lock()
+	incarnation, err := feed.ensureIncarnation()
+	r.feed.Unlock()
+	if err != nil {
+		return err
+	}
+	r.activity.incarnation = incarnation
+	r.activity.publish(activity)
+	return nil
+}
+
 func activityKey(e core.ActivityFeedEntry) string {
 	// Quote each string independently. Holder, request and episode IDs can contain colons.
 	if e.Historical {

@@ -9,8 +9,11 @@ import { selectStreamingEntryKey, sessionCanMarkRead, transcriptContentVersion }
 import { useConversationScroll } from '@/features/conversation/useConversationScroll';
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
 import { DecisionCardItem } from '@/features/notifications/DecisionCardItem';
-import { actionablePriorityEntries, priorityDestination } from '@/features/notifications/notificationsLogic';
+import { priorityDestination } from '@/features/notifications/notificationsLogic';
 import { refreshSessionDetail, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
+import { resolveSendAndNext } from './decisionInbox';
+import { connectionName } from './bridge';
+import { useConnections } from './Runtimes';
 import { isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
@@ -131,6 +134,9 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
   const focused = useDesktop(state => state.focused === pane);
   const { focus, open } = useDesktop.getState();
   const detail = session && !isSummaryRow(session) ? session : undefined;
+  const connections = useConnections();
+  const active = connections?.connections.find(item => item.id === connections.activeId);
+  const daemonName = active ? connectionName(active) : t('Daemon');
   const sendAndNext = useCallback(() => {
     const desktop = useDesktop.getState();
     const route = useUiStore.getState().route;
@@ -138,21 +144,21 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     if (!canNavigate() || !mainId || desktop.focused !== pane) return;
     if ((pane === 'main' ? mainId : desktop.splitRoute?.sessionId) !== sessionId) return;
     const state = useSessionStore.getState();
-    const entries = actionablePriorityEntries(Object.values(state.sessionsById), state.decisionCards, state.acceptedDismissals, state.acceptedWorkCompleteDismissals);
-    for (const entry of entries) {
-      if (entry.kind === 'launch') continue;
-      const id = entry.sessionId;
-      if (id === sessionId) continue;
-      const destination = entry.kind === 'notification'
-        ? priorityDestination(entry.item.row)
-        : { name: 'decision' as const, decisionId: entry.kind === 'decision' ? entry.card.decision_id : entry.id };
+    const result = resolveSendAndNext(state.auth, state.meta, state.sessionsById, state.pendingPriorityActions, sessionId);
+    if (!result.supported) {
+      useUiStore.getState().pushToast('info', tf('Update the connected daemon %s to use Priority.', daemonName));
+      return false;
+    }
+    for (const target of result.targets) {
+      if (target.kind === 'decision') {
+        return openPriority({ tab: 'decisions', decisionId: target.decisionId }, pane);
+      }
+      const id = target.row.id;
+      const destination = priorityDestination(target.row);
       if (destination.name === 'conversation') {
         if (state.missingSessions[id]) continue;
         activateSession(destination);
         return;
-      }
-      if (destination.name === 'decision') {
-        return openPriority({ tab: 'decisions', decisionId: destination.decisionId }, pane);
       }
       if (!canLeaveConversations(pane)) return false;
       useUiStore.getState().navigate(destination);
@@ -160,7 +166,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     }
     useUiStore.getState().pushToast('info', t('No other sessions need you.'));
     return false;
-  }, [pane, sessionId]);
+  }, [pane, sessionId, daemonName]);
 
   useRetainedSessionDetail(sessionId);
   useRetainedSessionDetail(session?.subagent_parent_id);

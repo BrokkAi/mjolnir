@@ -496,10 +496,23 @@ describe('Workspaces dashboard', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Actions for Chatty/ }));
     expect(screen.getByRole('menuitem', { name: 'Mute' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Show answers and work completions in Decisions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Show answers and work completions in Notifications' }));
     await waitFor(() => expect(actionCalls(fetchMock.calls)[1]).toEqual({
       action: 'set-session-notifications-ignored', session_id: 's1', work_complete_only: true, ignored: false,
     }));
+  });
+
+  it('dismisses a failure from the session card menu', async () => {
+    const failure = { generation: 3, state: 'error' };
+    const row = liveRow('failed', { title: 'Failed worker', attention: 'failed', notification_dismissal: { failure } });
+    hydrate([row]);
+    const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
+    render(<DashboardView />);
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Failed worker' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Dismiss failure' }));
+    await waitFor(() => expect(actionCalls(fetchMock.calls)).toEqual([
+      { action: 'dismiss-notification', session_id: 'failed', target: { failure } },
+    ]));
   });
 });
 

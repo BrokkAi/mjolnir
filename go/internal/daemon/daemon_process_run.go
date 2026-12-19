@@ -633,11 +633,9 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		workerUpgrades.Observer(),
 		workspaces,
 	)
-	state.activity.incarnation, err = core.NewCommandID("activity")
-	if err != nil {
+	if err := state.initActivity(activity); err != nil {
 		return err
 	}
-	state.activity.publish(activity)
 	go state.Wiki().RunWarm(cancellation)
 	state.launchID = launchID
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {

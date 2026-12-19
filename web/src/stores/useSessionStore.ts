@@ -17,7 +17,7 @@
 
 import { useEffect, useRef } from 'react';
 import { create } from 'zustand';
-import { attentionSessions, countsDecisionCard, visibleFollowUps, visibleLaunchFailures, visibleWorkComplete } from './selectors';
+import { attentionSessions, isLiveFailureSession, visibleLaunchFailures } from './selectors';
 import {
   ApiError,
   configureApi,
@@ -35,6 +35,10 @@ import {
   type ConversationVersion,
   type DecisionCard,
   type InternedTable,
+  type PriorityActionKind,
+  type PriorityActionRequest,
+  type PriorityActionResult,
+  type PriorityItem,
   type RuntimeCursor,
   type SessionRow,
   type SessionSummary,
@@ -45,8 +49,9 @@ import {
 } from '../api/types';
 import { elicitationSubmissionKey, parseRoute, useUiStore } from './useUiStore';
 import { useTranscriptStore } from './useTranscriptStore';
+import { priorityActionKey, visiblePriorityDecisionItems, type PendingPriorityAction } from './priorityDecisions';
 import { clearAllDraftState } from '../features/conversation/draftQueue';
-import { acceptedMatches, failureDismissalTarget } from '../features/notifications/notificationsLogic';
+import { failureDismissalTarget } from '../features/notifications/notificationsLogic';
 import {
   clearAllElicitationDrafts,
   hasElicitationDrafts,
@@ -72,6 +77,9 @@ interface SessionDetail {
   error?: string;
 }
 
+export { priorityActionKey, visiblePriorityDecisionItems } from './priorityDecisions';
+export type { PendingPriorityAction } from './priorityDecisions';
+
 interface SessionState {
   auth: AuthState;
   streamStatus: StreamStatus;
@@ -81,9 +89,8 @@ interface SessionState {
   decisionCards: DecisionCard[];
   decisionCardsCursor: RuntimeCursor | null;
   sessionsById: Record<string, SessionRow>;
-  acceptedDismissals: Record<string, string>;
-  acceptedWorkCompleteDismissals: Record<string, string>;
-  dismissWorkComplete: (row: SessionRow) => Promise<void>;
+  pendingPriorityActions: Record<string, PendingPriorityAction>;
+  priorityAction: (item: PriorityItem, action: PriorityActionKind) => Promise<PriorityActionResult | null>;
   details: Record<string, SessionDetail>;
   missingSessions: Record<string, true>;
   onDemandOrder: string[];
@@ -100,6 +107,7 @@ interface SessionState {
   /** Daemon incarnation for the displayed snapshot; survives `reset_required` until replaced. */
   snapshotIncarnation: string | null;
   attentionCount: number;
+  hasStartupAttention: boolean;
   interned: InternedTable;
   cursor: RuntimeCursor | null;
   /** Latest server transcript version per session, from stream frames and conversation fetches. */
@@ -127,16 +135,19 @@ interface SessionState {
 
 let decisionCardBatch: { mode: 'replace' | 'patch'; entries: Map<string, DecisionCard | null> } | null = null;
 
-function pruneAcceptedDismissals(accepted: Record<string, string>, rows: Record<string, SessionRow>): Record<string, string> {
-  const entries = Object.entries(accepted);
-  const kept = entries.filter(([id, seen]) => rows[id] && acceptedMatches(rows[id], { [id]: seen }));
-  return kept.length === entries.length ? accepted : Object.fromEntries(kept);
-}
-
-function pruneAcceptedWorkCompleteDismissals(accepted: Record<string, string>, rows: Record<string, SessionRow>): Record<string, string> {
-  const entries = Object.entries(accepted);
-  const kept = entries.filter(([id, episode]) => rows[id]?.verdict?.work_complete?.episode_id === episode);
-  return kept.length === entries.length ? accepted : Object.fromEntries(kept);
+export function reconcilePriorityActions(
+  pending: Record<string, PendingPriorityAction>,
+  meta: SnapshotMetadata | null,
+): Record<string, PendingPriorityAction> {
+  const decisions = meta?.priority_decisions;
+  const activity = meta?.priority_activity;
+  const entries = Object.entries(pending).filter(([, action]) => {
+    if (decisions && decisions.incarnation !== action.incarnation) return false;
+    if (activity && activity.incarnation !== action.incarnation) return false;
+    return action.status !== 'settled' || !decisions || !activity ||
+      decisions.revision < action.decisions_revision || activity.revision < action.activity_revision;
+  });
+  return entries.length === Object.keys(pending).length ? pending : Object.fromEntries(entries);
 }
 
 function compareDecisionCards(a: DecisionCard, b: DecisionCard): number {
@@ -394,23 +405,64 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   decisionCards: [],
   decisionCardsCursor: null,
   sessionsById: {},
-  acceptedDismissals: {},
-  acceptedWorkCompleteDismissals: {},
-  dismissWorkComplete: async row => {
-    const episode = row.verdict?.work_complete?.episode_id;
-    if (!episode) return;
-    const generation = bootGeneration;
-    const incarnation = get().snapshotIncarnation;
-    await get().dispatchAction({ action: "dismiss-notification", session_id: row.id, target: { work_complete: { episode_id: episode } } });
+  pendingPriorityActions: {},
+  priorityAction: async (item, action) => {
+    const key = priorityActionKey(item, action);
+    if (get().pendingPriorityActions[key]?.status === 'in_flight') return null;
+    const incarnation = item.kind === 'launch'
+      ? get().meta?.priority_activity?.incarnation
+      : get().meta?.priority_decisions?.incarnation ?? get().meta?.priority_activity?.incarnation;
+    if (!incarnation) throw new Error(t('Priority is not available from this daemon.'));
+    const flight: PendingPriorityAction = { incarnation, status: 'in_flight' };
+    const request: PriorityActionRequest = {
+      session_id: item.session_id,
+      item_id: item.id,
+      action,
+      ...(action === 'acknowledge_work' && item.episode_id ? { episode_id: item.episode_id } : {}),
+    };
     set(state => {
-      if (generation !== bootGeneration || incarnation !== state.snapshotIncarnation || state.sessionsById[row.id]?.verdict?.work_complete?.episode_id !== episode) return state;
-      const acceptedWorkCompleteDismissals = { ...state.acceptedWorkCompleteDismissals, [row.id]: episode };
-      const next = { ...state, acceptedWorkCompleteDismissals };
-      return { acceptedWorkCompleteDismissals, ...derived(next, state.sessionsById, [row.id], state.decisionCards, visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds)) };
+      const pendingPriorityActions = { ...state.pendingPriorityActions, [key]: flight };
+      return {
+        pendingPriorityActions,
+        ...derived({ ...state, pendingPriorityActions }, state.sessionsById, [], visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds)),
+      };
     });
+    try {
+      const result = await get().dispatchAction({ action: 'priority-action', priority_action: request });
+      const settled = result.priority_action;
+      if (!settled) throw new Error(t('The daemon returned an invalid Priority action result.'));
+      let owned = false;
+      set(state => {
+        if (state.pendingPriorityActions[key] !== flight) return state;
+        owned = true;
+        const pendingPriorityActions = reconcilePriorityActions({
+          ...state.pendingPriorityActions,
+          [key]: { status: 'settled' as const, ...settled },
+        }, state.meta);
+        return {
+          pendingPriorityActions,
+          ...derived({ ...state, pendingPriorityActions }, state.sessionsById, [], visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds)),
+        };
+      });
+      return owned ? settled : null;
+    } catch (error) {
+      let owned = false;
+      set(state => {
+        if (state.pendingPriorityActions[key] !== flight) return state;
+        owned = true;
+        const pendingPriorityActions = { ...state.pendingPriorityActions };
+        delete pendingPriorityActions[key];
+        return {
+          pendingPriorityActions,
+          ...derived({ ...state, pendingPriorityActions }, state.sessionsById, [], visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds)),
+        };
+      });
+      if (owned) throw error;
+      return null;
+    }
   },
   details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0, missingEpoch: 0,
-  attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: {}, snapshotIncarnation: null, attentionCount: 0,
+  attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: {}, snapshotIncarnation: null, attentionCount: 0, hasStartupAttention: false,
   interned: {},
   cursor: null,
   conversationVersions: {},
@@ -418,15 +470,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   dismissNotification: async row => {
     const target = failureDismissalTarget(row);
     if (!target) throw new Error(t('This notification cannot be dismissed.'));
-    const generation = bootGeneration;
-    const incarnation = get().snapshotIncarnation;
     await get().dispatchAction({ action: 'dismiss-notification', session_id: row.id, target });
-    const entry = JSON.stringify(target);
-    set(state => {
-      const latest = state.sessionsById[row.id];
-      if (generation !== bootGeneration || incarnation !== state.snapshotIncarnation || !latest || !acceptedMatches(latest, { [row.id]: entry })) return state;
-      return { acceptedDismissals: { ...state.acceptedDismissals, [row.id]: entry } };
-    });
   },
 
   reconnectAfterResume: () => {
@@ -506,6 +550,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     clearAllDraftState();
     clearAllElicitationDrafts();
     useUiStore.getState().clearElicitationSubmissions();
+    useUiStore.getState().clearSkippedPriorityIds();
     set({
       auth: 'signed_out',
       streamStatus: 'idle',
@@ -515,10 +560,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       decisionCards: [],
       decisionCardsCursor: null,
       sessionsById: {},
-      acceptedDismissals: {},
-  acceptedWorkCompleteDismissals: {},
-  details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0, missingEpoch: 0,
-  attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: {}, snapshotIncarnation: null, attentionCount: 0,
+      pendingPriorityActions: {},
+      details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0, missingEpoch: 0,
+  attentionRowIds: new Set(), elicitationRowIds: new Set(), dismissedLaunchFailureIds: {}, snapshotIncarnation: null, attentionCount: 0, hasStartupAttention: false,
       interned: {},
       cursor: null,
       conversationVersions: {},
@@ -553,19 +597,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const dismissedLaunchFailureIds = sameIncarnation
         ? pruneDismissedFailures(state.dismissedLaunchFailureIds, meta.launch_failures)
         : {};
+      const nextMeta = meta as SnapshotMetadata;
+      const pendingPriorityActions = sameIncarnation ? reconcilePriorityActions(state.pendingPriorityActions, nextMeta) : {};
       return {
       ...catalog,
       catalogResetEpoch: state.catalogResetEpoch + (state.meta !== null ? 1 : 0),
-      meta: meta as SnapshotMetadata,
+      meta: nextMeta,
       decisionCards: snapshot.decision_cards !== undefined ? sortDecisionCards(snapshot.decision_cards) : state.decisionCards,
       decisionCardsCursor: snapshot.decision_cards !== undefined ? snapshot.cursor : null,
       sessionsById: rows,
-      acceptedDismissals: sameIncarnation ? pruneAcceptedDismissals(state.acceptedDismissals, rows) : {},
-      acceptedWorkCompleteDismissals: sameIncarnation ? pruneAcceptedWorkCompleteDismissals(state.acceptedWorkCompleteDismissals, rows) : {},
+      pendingPriorityActions,
       sessionRemovalEpoch: state.sessionRemovalEpoch + (Object.keys(state.sessionsById).some(id => !rows[id]) ? 1 : 0),
       dismissedLaunchFailureIds,
       snapshotIncarnation: incarnation,
-      ...derived({ ...state, meta, acceptedWorkCompleteDismissals: sameIncarnation ? pruneAcceptedWorkCompleteDismissals(state.acceptedWorkCompleteDismissals, rows) : {} }, rows, Object.keys(rows), snapshot.decision_cards ?? state.decisionCards, visibleLaunchFailures(meta.launch_failures, dismissedLaunchFailureIds), true),
+      ...derived({ ...state, meta: nextMeta, pendingPriorityActions }, rows, Object.keys(rows), visibleLaunchFailures(meta.launch_failures, dismissedLaunchFailureIds), true),
       details,
       onDemandOrder: state.onDemandOrder.filter(id => Boolean(details[id]?.row)),
       interned,
@@ -748,19 +793,21 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         changes.length > 0 ||
         frame.metadata.decision_cards !== undefined ||
         frame.metadata.activity_feed !== undefined ||
+        frame.metadata.priority_decisions !== undefined ||
+        frame.metadata.priority_activity !== undefined ||
         frame.metadata.launch_failures !== undefined;
       const meta = { ...(current.meta as SnapshotMetadata), ...(metadata as Partial<SnapshotMetadata>) };
       const nextFailures = frame.metadata.launch_failures ?? current.meta?.launch_failures;
       const dismissedLaunchFailureIds = frame.metadata.launch_failures !== undefined
         ? pruneDismissedFailures(current.dismissedLaunchFailureIds, nextFailures)
         : current.dismissedLaunchFailureIds;
+      const pendingPriorityActions = reconcilePriorityActions(current.pendingPriorityActions, meta);
       return {
         sessionsById, details, onDemandOrder, sessionRemovalEpoch, dismissedLaunchFailureIds,
-        acceptedDismissals: pruneAcceptedDismissals(current.acceptedDismissals, sessionsById),
-        acceptedWorkCompleteDismissals: pruneAcceptedWorkCompleteDismissals(current.acceptedWorkCompleteDismissals, sessionsById),
+        pendingPriorityActions,
         ...catalogEpochs(current, membershipChanges, frame.suspended_sessions_changed === true, frame.children_changed_parents ?? []),
         ...(needsDerived
-          ? derived({ ...current, meta }, sessionsById, changes.map(([id]) => id), frame.metadata.decision_cards ?? current.decisionCards, visibleLaunchFailures(nextFailures, dismissedLaunchFailureIds))
+          ? derived({ ...current, meta, pendingPriorityActions }, sessionsById, changes.map(([id]) => id), visibleLaunchFailures(nextFailures, dismissedLaunchFailureIds))
           : {}),
         conversationVersions,
         interned,
@@ -830,7 +877,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             const rows = { ...state.sessionsById, [id]: changed ? overlaySummary(row, held as SessionSummary) : row };
             if (changed) detail.stale = true; else delete detail.stale;
             details[id] = detail;
-            return { sessionsById: rows, acceptedDismissals: pruneAcceptedDismissals(state.acceptedDismissals, rows), acceptedWorkCompleteDismissals: pruneAcceptedWorkCompleteDismissals(state.acceptedWorkCompleteDismissals, rows), details, ...withoutMissing(state, [id]), ...derived(state, rows, [id], state.decisionCards, visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds)) };
+            return { sessionsById: rows, details, ...withoutMissing(state, [id]), ...derived(state, rows, [id], visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds)) };
           }
           details[id] = detail;
           return { details, ...withoutMissing(state, [id]) };
@@ -888,7 +935,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       };
       return {
         dismissedLaunchFailureIds,
-        ...derived(state, state.sessionsById, [], state.decisionCards, visibleLaunchFailures(state.meta?.launch_failures, dismissedLaunchFailureIds)),
+        ...derived(state, state.sessionsById, [], visibleLaunchFailures(state.meta?.launch_failures, dismissedLaunchFailureIds)),
       };
     }),
 
@@ -912,6 +959,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }),
 }));
 
+export function acknowledgeWorkOnOpen(item: PriorityItem): void {
+  if (!item.actions.ack_work_on_open || !item.episode_id) return;
+  void useSessionStore.getState().priorityAction(item, 'acknowledge_work').catch(error =>
+    useUiStore.getState().pushToast('error', tf('Could not update notifications: %s', error instanceof Error ? error.message : String(error))),
+  );
+}
+
 /** A summary row's fields laid over the detail row it must not unmount. */
 function overlaySummary(held: SessionRow, summary: SessionSummary): SessionRow {
   const {
@@ -924,10 +978,6 @@ function overlaySummary(held: SessionRow, summary: SessionSummary): SessionRow {
   // Both preferences are omitted when false, even after a true detail row.
   return { ...held, ...fields, notifications_ignored: summary.notifications_ignored === true,
     work_complete_ignored: summary.work_complete_ignored === true } as SessionRow;
-}
-
-export function acknowledgeWorkComplete(row: SessionRow) {
-  void useSessionStore.getState().dismissWorkComplete(row).catch(error => useUiStore.getState().pushToast('error', describe(error)));
 }
 
 function describe(error: unknown): string {
@@ -970,7 +1020,7 @@ export function selectSessionRowOr(state: SessionState, id: string, fallback: Se
 export const selectDetailStale = (state: SessionState, id: string): boolean => state.details[id]?.stale === true;
 export const selectDetailEpoch = (state: SessionState, id: string): number => state.details[id]?.epoch ?? 0;
 
-function derived(state: SessionState, rows: Record<string, SessionRow>, ids: string[], cards: DecisionCard[], failures: SnapshotMetadata['launch_failures'] | undefined, reset = false) {
+function derived(state: SessionState, rows: Record<string, SessionRow>, ids: string[], failures: SnapshotMetadata['launch_failures'] | undefined, reset = false) {
   const attentionRowIds = new Set(reset ? [] : state.attentionRowIds);
   const elicitationRowIds = new Set(reset ? [] : state.elicitationRowIds);
   for (const id of ids) {
@@ -978,17 +1028,13 @@ function derived(state: SessionState, rows: Record<string, SessionRow>, ids: str
     if (row && attentionSessions([row]).length) attentionRowIds.add(id); else attentionRowIds.delete(id);
     if (row && ((row.detail === false ? (row.pending_elicitation_count > 0 || (row.pending_elicitation_ids?.length ?? 0) > 0) : (row.pending_elicitations?.length ?? 0) > 0) || row.notification_card?.form?.source === 'elicitation')) elicitationRowIds.add(id); else elicitationRowIds.delete(id);
   }
-  const counted = new Set(attentionRowIds);
-  for (const card of cards) {
-    const row = rows[card.session_id];
-    if (countsDecisionCard(card, row)) counted.add(row.id);
-  }
-  for (const row of Object.values(rows)) if (visibleWorkComplete(row, 'decisions', counted.has(row.id) && cards.some(card => card.session_id === row.id && countsDecisionCard(card, row)), state.acceptedWorkCompleteDismissals)) counted.add(row.id);
-  for (const { session_id } of state.meta?.activity_feed?.answers ?? []) {
-    const row = rows[session_id];
-    if (row && visibleFollowUps(row, 'decisions')) counted.add(session_id);
-  }
-  return { attentionRowIds, elicitationRowIds, attentionCount: counted.size + (failures?.length ?? 0) };
+  const hiddenDismissals = (state.meta?.priority_decisions?.items.length ?? 0) -
+    visiblePriorityDecisionItems(state.meta?.priority_decisions, state.pendingPriorityActions).length;
+  const decisionCount = Math.max(0, (state.meta?.priority_decisions?.count ?? 0) - hiddenDismissals);
+  const attentionCount = decisionCount + (failures?.length ?? 0);
+  const activityFailure = state.meta?.priority_activity?.items.some(item => item.kind === 'failure' && !item.historical) === true;
+  const sessionFailure = Object.values(rows).some(isLiveFailureSession);
+  return { attentionRowIds, elicitationRowIds, attentionCount, hasStartupAttention: attentionCount > 0 || activityFailure || sessionFailure };
 }
 
 function pruneDismissedFailures(
@@ -1008,16 +1054,20 @@ function pruneDismissedFailures(
 
 useSessionStore.subscribe((state, previous) => {
   if (state.sessionsById !== previous.sessionsById && state.attentionRowIds === previous.attentionRowIds) {
-    useSessionStore.setState(derived(state, state.sessionsById, Object.keys(state.sessionsById), state.decisionCards, visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds), true));
+    useSessionStore.setState(derived(state, state.sessionsById, Object.keys(state.sessionsById), visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds), true));
     return;
   }
   if (
-    state.decisionCards !== previous.decisionCards ||
+    state.meta?.priority_decisions !== previous.meta?.priority_decisions ||
+    state.meta?.priority_activity !== previous.meta?.priority_activity ||
+    state.pendingPriorityActions !== previous.pendingPriorityActions ||
     state.meta?.launch_failures !== previous.meta?.launch_failures ||
     state.dismissedLaunchFailureIds !== previous.dismissedLaunchFailureIds
   ) {
-    const next = derived(state, state.sessionsById, [], state.decisionCards, visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds));
-    if (next.attentionCount !== state.attentionCount) useSessionStore.setState({ attentionCount: next.attentionCount });
+    const next = derived(state, state.sessionsById, [], visibleLaunchFailures(state.meta?.launch_failures, state.dismissedLaunchFailureIds));
+    if (next.attentionCount !== state.attentionCount || next.hasStartupAttention !== state.hasStartupAttention) {
+      useSessionStore.setState({ attentionCount: next.attentionCount, hasStartupAttention: next.hasStartupAttention });
+    }
   }
 });
 

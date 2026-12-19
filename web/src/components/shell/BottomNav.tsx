@@ -4,7 +4,7 @@ import { useSessionStore } from '../../stores/useSessionStore';
 import { effectiveRoute } from '../../stores/selectors';
 import { isTopLevelRoute, useUiStore } from '../../stores/useUiStore';
 import { AttentionBadge, NAV_ITEMS, navigateNavItem } from './NavContent';
-import { useAttentionCount } from './useSessionSelectors';
+import { useStartupAttention } from './useSessionSelectors';
 
 /**
  * Tab bar for top-level screens on phones. It is absent inside a
@@ -16,10 +16,10 @@ export function BottomNav() {
   const remembered = useUiStore(state => state.selectedWorkspaceId);
   const workspaces = useSessionStore(state => state.meta?.workspaces);
   const validRemembered = workspaces?.some(workspace => workspace.id === remembered) ? remembered : null;
-  const attention = useAttentionCount();
+  const startupAttention = useStartupAttention();
   const activityCount = useActivitySinceViewed();
   const signedIn = useSessionStore(state => state.auth === 'signed_in');
-  const shown = effectiveRoute(route, implicit, attention > 0, validRemembered);
+  const shown = effectiveRoute(route, implicit, startupAttention, validRemembered);
   if (!signedIn || !isTopLevelRoute(shown)) return null;
 
   return (

@@ -248,6 +248,14 @@ export interface Toast {
 /* Store                                                                      */
 /* -------------------------------------------------------------------------- */
 
+export interface ReplyDraft {
+  draft: string;
+  pending?: boolean;
+  error?: string | null;
+  editGen?: number;
+  pendingCommandId?: string | null;
+}
+
 interface UiState {
   route: Route;
   /** The hash named no screen; the shell chooses the default from session state. */
@@ -264,12 +272,12 @@ interface UiState {
   /** A requested decision to scroll to and activate once its card renders in Priority → Decisions. */
   pendingDecisionId: string | null;
   setPendingDecisionId: (id: string | null) => void;
-  /** Decision Card interaction state by decision id; it survives Open Session and Back. */
-  skippedDecisionKeys: string[];
-  skipDecision: (key: string) => void;
-  pruneSkippedDecisions: (keys: string[]) => void;
-  replyDrafts: Record<string, { draft: string; pending?: boolean; error?: string | null }>;
-  setReplyDraft: (key: string, patch: Partial<{ draft: string; pending: boolean; error: string | null }>) => void;
+  /** Deferred Priority items in FIFO order, cleared on sign-out. */
+  skippedPriorityIds: string[];
+  skipPriority: (id: string) => void;
+  clearSkippedPriorityIds: () => void;
+  replyDrafts: Record<string, ReplyDraft>;
+  setReplyDraft: (key: string, patch: Partial<ReplyDraft>) => void;
   decisionDrafts: Record<string, DecisionDraft>;
   setDecisionDraft: (decisionId: string, patch: Partial<DecisionDraft>) => void;
   clearDecisionDraft: (decisionId: string) => void;
@@ -357,11 +365,19 @@ export const useUiStore = create<UiState>((set, get) => ({
   setActiveDecisionId: activeDecisionId => set({ activeDecisionId }),
   pendingDecisionId: null,
   setPendingDecisionId: pendingDecisionId => set({ pendingDecisionId }),
-  skippedDecisionKeys: [],
-  skipDecision: key => set(state => ({ skippedDecisionKeys: [...state.skippedDecisionKeys.filter(k => k !== key), key] })),
-  pruneSkippedDecisions: keys => set(state => { const kept = state.skippedDecisionKeys.filter(k => keys.includes(k)); return kept.length === state.skippedDecisionKeys.length ? state : { skippedDecisionKeys: kept }; }),
+  skippedPriorityIds: [],
+  skipPriority: id => set(state => ({
+    skippedPriorityIds: [...state.skippedPriorityIds.filter(existing => existing !== id), id],
+  })),
+  clearSkippedPriorityIds: () => set(state => state.skippedPriorityIds.length === 0 ? state : { skippedPriorityIds: [] }),
   replyDrafts: {},
-  setReplyDraft: (key, patch) => set(state => ({ replyDrafts: { ...state.replyDrafts, [key]: { ...(state.replyDrafts[key] ?? { draft: "" }), ...patch } } })),
+  setReplyDraft: (key, patch) => set(state => {
+    const existing = state.replyDrafts[key] ?? { draft: '' };
+    const editGen = patch.draft !== undefined && patch.draft !== existing.draft
+      ? (existing.editGen ?? 0) + 1
+      : existing.editGen;
+    return { replyDrafts: { ...state.replyDrafts, [key]: { ...existing, ...patch, editGen } } };
+  }),
   decisionDrafts: {},
   setDecisionDraft: (decisionId, patch) =>
     set(state => ({

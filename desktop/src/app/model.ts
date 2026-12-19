@@ -5,8 +5,11 @@
 import type { DecisionCard, SessionAttention, SessionRow, SnapshotMetadata } from '@/api/types';
 import { sessionActivityLabel } from '@/features/dashboard/SessionCard';
 import { t, tf } from '@/l10n';
-import { countsDecisionCard } from '@/stores/selectors';
 import { compareSessionCreation } from './sessionOrder';
+
+export function countsDecisionCard(card: DecisionCard, row: SessionRow | undefined): row is SessionRow {
+  return row !== undefined && card.status === 'open' && card.hidden_in_priority !== true;
+}
 
 const RANK: Record<SessionAttention, number> = {
   needs_input: 0,

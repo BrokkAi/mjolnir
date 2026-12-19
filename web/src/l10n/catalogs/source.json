@@ -265,7 +265,8 @@
     "show message": {
       "Read": {
         "in": [
-          "web/src/features/notifications/NotificationItem.tsx"
+          "web/src/features/notifications/FollowUpCard.tsx",
+          "web/src/features/notifications/NotificationsView.tsx"
         ]
       }
     },
@@ -482,9 +483,7 @@
     },
     "%d decision": {
       "in": [
-        "desktop/src/app/Chrome.tsx",
-        "desktop/src/app/Sidebar.tsx",
-        "web/src/features/notifications/NotificationsView.tsx"
+        "desktop/src/app/Sidebar.tsx"
       ],
       "other": "%d decisions"
     },
@@ -535,6 +534,13 @@
         "web/src/features/move/MoveView.tsx"
       ],
       "other": "%d nested repositories"
+    },
+    "%d notification": {
+      "in": [
+        "desktop/src/app/Chrome.tsx",
+        "web/src/features/notifications/NotificationsView.tsx"
+      ],
+      "other": "%d notifications"
     },
     "%d of %d": {
       "in": [
@@ -1153,11 +1159,6 @@
         "web/src/features/resume/SuspendedSessions.tsx"
       ]
     },
-    "Actions": {
-      "in": [
-        "web/src/features/notifications/NotificationItem.tsx"
-      ]
-    },
     "Actions for %s": {
       "in": [
         "desktop/src/app/SessionMenu.tsx",
@@ -1261,8 +1262,7 @@
     },
     "Agent has finished its work": {
       "in": [
-        "web/src/features/notifications/FollowUpCard.tsx",
-        "web/src/stores/activityFeed.ts"
+        "web/src/features/notifications/FollowUpCard.tsx"
       ]
     },
     "Agents": {
@@ -1294,8 +1294,7 @@
     },
     "Answer": {
       "in": [
-        "web/src/features/notifications/FollowUpCard.tsx",
-        "web/src/features/notifications/NotificationItem.tsx"
+        "web/src/features/notifications/FollowUpCard.tsx"
       ]
     },
     "Answer sent.": {
@@ -2451,7 +2450,9 @@
     "Could not update notifications: %s": {
       "in": [
         "web/src/features/conversation/ConversationHeader.tsx",
-        "web/src/features/dashboard/SessionCard.tsx"
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/FollowUpCard.tsx",
+        "web/src/stores/useSessionStore.ts"
       ]
     },
     "Coverage": {
@@ -2518,30 +2519,20 @@
     },
     "Daemon": {
       "in": [
-        "desktop/src/app/Chrome.tsx"
+        "desktop/src/app/Chrome.tsx",
+        "desktop/src/app/Conversation.tsx",
+        "desktop/src/app/Pages.tsx"
       ]
     },
     "Decision": {
       "in": [
         "web/src/features/notifications/DecisionCardItem.tsx",
-        "web/src/features/notifications/NotificationsView.tsx",
-        "web/src/stores/activityFeed.ts"
-      ]
-    },
-    "Decision navigation": {
-      "in": [
         "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Decisions": {
       "in": [
-        "desktop/src/app/Conversation.tsx",
-        "web/src/features/notifications/NotificationsView.tsx"
-      ]
-    },
-    "Decisions (%d)": {
-      "in": [
-        "web/src/features/notifications/NotificationsView.tsx"
+        "desktop/src/app/Conversation.tsx"
       ]
     },
     "Decline": {
@@ -2784,7 +2775,8 @@
       "in": [
         "desktop/electron/main.ts",
         "desktop/src/app/SessionMenu.tsx",
-        "web/src/features/notifications/NotificationItem.tsx"
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Dismiss launch failure": {
@@ -2805,11 +2797,6 @@
     "Dismissed": {
       "in": [
         "web/src/features/notifications/NotificationsView.tsx"
-      ]
-    },
-    "Dismissing…": {
-      "in": [
-        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "Downloading %d%%": {
@@ -3059,8 +3046,7 @@
     },
     "Failed": {
       "in": [
-        "desktop/src/app/model.ts",
-        "web/src/stores/activityFeed.ts"
+        "desktop/src/app/model.ts"
       ]
     },
     "Fetching session detail": {
@@ -3238,6 +3224,11 @@
         "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
+    "Go to Session": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
     "Going AFK…": {
       "in": [
         "desktop/src/app/Away.tsx",
@@ -3276,7 +3267,8 @@
     },
     "Hide": {
       "in": [
-        "web/src/features/notifications/NotificationItem.tsx"
+        "web/src/features/notifications/FollowUpCard.tsx",
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Hide %s": {
@@ -3296,12 +3288,7 @@
     },
     "Hide form message": {
       "in": [
-        "web/src/features/notifications/NotificationItem.tsx"
-      ]
-    },
-    "Hide full message": {
-      "in": [
-        "web/src/features/notifications/NotificationItem.tsx"
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Hide sub-agents": {
@@ -3534,7 +3521,7 @@
     },
     "Input request": {
       "in": [
-        "web/src/stores/activityFeed.ts"
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Install Mjolnir": {
@@ -3754,6 +3741,11 @@
       "in": [
         "desktop/src/app/Conversation.tsx",
         "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
+    "Loading decision…": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Loading delegation choices…": {
@@ -4181,8 +4173,7 @@
     "Mute": {
       "in": [
         "web/src/features/conversation/ConversationHeader.tsx",
-        "web/src/features/dashboard/SessionCard.tsx",
-        "web/src/features/notifications/NotificationItem.tsx"
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Mute session": {
@@ -4356,11 +4347,6 @@
         "desktop/src/app/Pages.tsx"
       ]
     },
-    "No decisions waiting": {
-      "in": [
-        "web/src/features/notifications/NotificationsView.tsx"
-      ]
-    },
     "No differences in %s.": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
@@ -4399,6 +4385,11 @@
     "No microphone was found.": {
       "in": [
         "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "No notifications waiting": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "No other sessions need you.": {
@@ -4597,6 +4588,11 @@
         "web/src/features/push/useWebPush.ts"
       ]
     },
+    "Notification navigation": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
     "Notification permission was not granted. Allow it in this browser’s site settings to enable notifications.": {
       "in": [
         "web/src/features/push/useWebPush.ts"
@@ -4610,6 +4606,16 @@
     "Notification support did not initialize. Reload and try again.": {
       "in": [
         "web/src/features/push/useWebPush.ts"
+      ]
+    },
+    "Notifications": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Notifications (%d)": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Notifications are blocked in this browser’s site settings.": {
@@ -4718,8 +4724,12 @@
     "Open conversation": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx",
-        "web/src/features/notifications/NotificationItem.tsx",
         "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Open in Notifications": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Open in split view": {
@@ -4995,6 +5005,11 @@
     "Priority (%s)": {
       "in": [
         "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Priority is not available from this daemon.": {
+      "in": [
+        "web/src/stores/useSessionStore.ts"
       ]
     },
     "Priority views": {
@@ -5582,7 +5597,6 @@
     "Resume session": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx",
-        "web/src/features/notifications/NotificationItem.tsx",
         "web/src/features/resume/SuspendedSessions.tsx"
       ]
     },
@@ -5802,7 +5816,6 @@
     },
     "Saving…": {
       "in": [
-        "web/src/features/notifications/NotificationItem.tsx",
         "web/src/features/settings/ManagedSetupDialog.tsx"
       ]
     },
@@ -6121,7 +6134,7 @@
         "web/src/features/conversation/SessionDiffSheet.tsx"
       ]
     },
-    "Show answers and work completions in Decisions": {
+    "Show answers and work completions in Notifications": {
       "in": [
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx",
@@ -6136,12 +6149,7 @@
     },
     "Show form message": {
       "in": [
-        "web/src/features/notifications/NotificationItem.tsx"
-      ]
-    },
-    "Show full message": {
-      "in": [
-        "web/src/features/notifications/NotificationItem.tsx"
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Show keyboard shortcuts": {
@@ -6772,6 +6780,11 @@
         "web/src/features/conversation/dictation.ts"
       ]
     },
+    "The daemon returned an invalid Priority action result.": {
+      "in": [
+        "web/src/stores/useSessionStore.ts"
+      ]
+    },
     "The daemon that runs your sessions is starting. The first start, and the first after an update, can take a minute while it brings its data up to date.": {
       "in": [
         "desktop/src/app/App.tsx"
@@ -7072,7 +7085,7 @@
     },
     "This session failed and may need a retry.": {
       "in": [
-        "web/src/features/notifications/NotificationItem.tsx"
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "This session failed to launch.": {
@@ -7159,7 +7172,7 @@
     },
     "This session needs a person.": {
       "in": [
-        "web/src/features/notifications/NotificationItem.tsx"
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "This session no longer exists.": {
@@ -7420,8 +7433,7 @@
     "Unmute": {
       "in": [
         "web/src/features/conversation/ConversationHeader.tsx",
-        "web/src/features/dashboard/SessionCard.tsx",
-        "web/src/features/notifications/NotificationItem.tsx"
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Unpublished commits and uncommitted local changes are excluded from the isolated workspace; only commits reachable from the published remote are used.": {
@@ -7437,8 +7449,7 @@
     "Unreachable": {
       "in": [
         "desktop/src/app/model.ts",
-        "web/src/features/notifications/notificationsLogic.ts",
-        "web/src/stores/activityFeed.ts"
+        "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
     "Unread": {
@@ -7471,9 +7482,21 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Update": {
+      "in": [
+        "web/src/features/notifications/FollowUpCard.tsx",
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
     "Update Mjolnir": {
       "in": [
         "desktop/src/app/App.tsx"
+      ]
+    },
+    "Update the connected daemon %s to use Priority.": {
+      "in": [
+        "desktop/src/app/Conversation.tsx",
+        "desktop/src/app/Pages.tsx"
       ]
     },
     "Updated": {
@@ -7628,8 +7651,7 @@
     },
     "Work complete": {
       "in": [
-        "web/src/features/notifications/FollowUpCard.tsx",
-        "web/src/stores/activityFeed.ts"
+        "web/src/features/notifications/FollowUpCard.tsx"
       ]
     },
     "Worker models": {
@@ -7698,7 +7720,7 @@
     },
     "Your decision": {
       "in": [
-        "web/src/stores/activityFeed.ts"
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Your sessions keep running.": {

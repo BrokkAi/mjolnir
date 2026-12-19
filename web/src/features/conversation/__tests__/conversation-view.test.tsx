@@ -560,4 +560,19 @@ describe('ConversationView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
     expect(screen.getByRole('menuitem', { name: 'Mute' })).toBeInTheDocument();
   });
+
+  it('dismisses a failure from the conversation actions menu', async () => {
+    const failure = { generation: 4, state: 'error' };
+    const row = liveRow('s1', { title: 'Failed session', attention: 'failed', notification_dismissal: { failure } });
+    useSessionStore.getState().applySnapshot(snapshot([row]));
+    const fetchMock = mockFetch({
+      '/api/v1/sessions/s1/client-state': () => jsonResponse({ draft: '', through_event_ordinal: 0 }),
+      '/api/v1/actions': () => new Response(null, { status: 202 }),
+    });
+    render(<ConversationView sessionId="s1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Dismiss failure' }));
+    await waitFor(() => expect(fetchMock.calls.some(call => call.url === '/api/v1/actions' &&
+      call.init?.body === JSON.stringify({ action: 'dismiss-notification', session_id: 's1', target: { failure } }))).toBe(true));
+  });
 });

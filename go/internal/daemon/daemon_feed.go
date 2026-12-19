@@ -242,13 +242,20 @@ func (c *metadataSizeCache) deltaSize(delta wiretypes.RuntimeDelta) (int, error)
 	return len(encoded) + extra, err
 }
 
-func (r *runtimeHistory) retain(next wiretypes.RuntimeProjection, browser browserInputs) error {
+func (r *runtimeHistory) ensureIncarnation() (string, error) {
 	if r.incarnation == "" {
 		incarnation, err := core.NewCommandID("runtime-feed")
 		if err != nil {
-			return err
+			return "", err
 		}
 		r.incarnation = incarnation
+	}
+	return r.incarnation, nil
+}
+
+func (r *runtimeHistory) retain(next wiretypes.RuntimeProjection, browser browserInputs) error {
+	if _, err := r.ensureIncarnation(); err != nil {
+		return err
 	}
 	size := 0
 	if len(r.snapshots) > 0 {
@@ -939,11 +946,11 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	full.ActivityWork = effectiveWork
 	stampWorkComplete(&full, effectiveWork)
 	if history.incarnation == "" {
-		incarnation, err := core.NewCommandID("runtime-feed")
-		if err != nil {
+		if r.activity.incarnation != "" {
+			history.incarnation = r.activity.incarnation
+		} else if _, err := history.ensureIncarnation(); err != nil {
 			return wiretypes.RuntimeCursor{}, err
 		}
-		history.incarnation = incarnation
 	}
 	history.projectPriority(&full)
 	// Preserve decorated rows as well as the attention tree across polls.
