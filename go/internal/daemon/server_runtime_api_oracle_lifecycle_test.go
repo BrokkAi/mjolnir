@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -506,8 +508,19 @@ func TestOraclePoolParallelFailureSettlesOnlyItsMember(t *testing.T) {
 	if err != nil || !found || len(round.Members) != 2 {
 		t.Fatalf("round = %+v, %v", round, err)
 	}
-	if round.Members[0].OutcomeJSON != nil || round.Members[0].ChildSessionID == nil || round.Members[1].OutcomeJSON == nil || !strings.Contains(*round.Members[1].OutcomeJSON, "injected oracle start failure") {
-		t.Fatalf("partial round = %+v", round)
+	for _, member := range round.Members {
+		switch member.Choice.Model {
+		case "luna":
+			if member.OutcomeJSON != nil || member.ChildSessionID == nil {
+				t.Fatalf("luna = %+v", member)
+			}
+		case "nova":
+			if member.OutcomeJSON == nil || !strings.Contains(*member.OutcomeJSON, "injected oracle start failure") {
+				t.Fatalf("nova = %+v", member)
+			}
+		default:
+			t.Fatalf("unexpected member = %+v", member)
+		}
 	}
 	pending, err := store.PendingMailboxEvents(10)
 	if err != nil || len(pending) != 0 {
@@ -541,7 +554,19 @@ func TestOraclePoolRetryAfterPartialDispatchAndSettlementFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SettleOraclePoolMember(round.Members[2].DispatchKey, core.OraclePoolOutcome{State: "failed", Failure: "already failed"}); err != nil {
+	var novaKey, flashKey string
+	for _, member := range round.Members {
+		switch member.Choice.Model {
+		case "nova":
+			novaKey = member.DispatchKey
+		case "flash":
+			flashKey = member.DispatchKey
+		}
+	}
+	if novaKey == "" || flashKey == "" {
+		t.Fatal("missing expected choices")
+	}
+	if err := store.SettleOraclePoolMember(flashKey, core.OraclePoolOutcome{State: "failed", Failure: "already failed"}); err != nil {
 		t.Fatal(err)
 	}
 	conn, err := store.OpenConnection(store.DatabasePath())
@@ -549,7 +574,7 @@ func TestOraclePoolRetryAfterPartialDispatchAndSettlementFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	trigger := fmt.Sprintf(`CREATE TRIGGER fail_pool_outcome BEFORE UPDATE OF outcome_json ON oracle_pool_members WHEN OLD.dispatch_key = '%s' BEGIN SELECT RAISE(ABORT, 'injected pool write failure'); END`, round.Members[1].DispatchKey)
+	trigger := fmt.Sprintf(`CREATE TRIGGER fail_pool_outcome BEFORE UPDATE OF outcome_json ON oracle_pool_members WHEN OLD.dispatch_key = '%s' BEGIN SELECT RAISE(ABORT, 'injected pool write failure'); END`, novaKey)
 	if _, err := conn.Exec(trigger); err != nil {
 		t.Fatal(err)
 	}
@@ -1067,5 +1092,127 @@ func TestOracleReplacementPreparedSpawnReplay(t *testing.T) {
 	requests := exports.captured()
 	if len(requests) != 2 || requests[1].ReplacesOracle != "oracle-1" {
 		t.Fatalf("requests = %#v", requests)
+	}
+}
+
+func TestStaleOracleInstructionsRefresh(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	parent := apiParentRecord("parent-1", "parent")
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	exports := newOracleTestExports()
+	backend := oracleTestBackend(t, exports)
+	ask := func(id string) core.SubagentToolResult {
+		result, err := backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, askOracleRequest(id, "Question?"), core.PeerEvidenceFromMailbox(false), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.result
+	}
+	if result := ask("first"); result.IsError {
+		t.Fatal(result.Message)
+	}
+	conn, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Exec("UPDATE subagent_sessions SET oracle_instructions_digest=NULL WHERE child_session_id=?", "oracle-1"); err != nil {
+		t.Fatal(err)
+	}
+	exports.setState(t, "oracle-1", core.SessionStateRunning)
+	if result := ask("running"); result.IsError || len(exports.captured()) != 1 {
+		t.Fatalf("running: %+v", result)
+	}
+	exports.setState(t, "oracle-1", core.SessionStateParked)
+	retry := backend.executeSubagentToolPrepared(t.Context(), parent.ID, askOracleRequest("running", "Question?"), nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+	if retry.IsError || len(exports.captured()) != 1 {
+		t.Fatalf("accepted replay: %+v", retry)
+	}
+	result := ask("replacement")
+	if result.IsError || !strings.Contains(result.Message, "context_lost") || len(exports.captured()) != 2 {
+		t.Fatalf("replacement: %+v", result)
+	}
+	digest, err := store.SubagentOracleInstructionsDigest("oracle-2")
+	if err != nil || digest != core.OracleInstructionsDigest() {
+		t.Fatalf("digest: %q %v", digest, err)
+	}
+	view := continuationTestView("oracle-2", false)
+	protocol := core.RelayProtocolVersion
+	view.Snapshot.Operational.Mut().RelayProtocolVersion = &protocol
+	script := &parkingScript{submitted: async.NewUnbounded[parkingSubmission]()}
+	session := &parkingScriptedSession{parkingViewSession: parkingViewSession{id: "oracle-2", view: view}, script: script, ordinal: 9}
+	backend.sessions = client.NewSessionControl(parkingScriptedControl{session: session})
+	exports.setState(t, "oracle-2", core.SessionStateParked)
+	result = ask("followup")
+	if result.IsError || strings.Contains(result.Message, "context_lost") || len(exports.captured()) != 2 {
+		t.Fatalf("followup: %+v", result)
+	}
+}
+
+func TestStalePoolOracleInstructionsRefresh(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	parent := apiParentRecord("parent-1", "parent")
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	exports := newOracleTestExports()
+	config := core.DefaultSubagentConfig()
+	config.OracleMode = core.OracleModePool
+	exports.config = &config
+	backend := oracleTestBackend(t, exports)
+	ask := func(id string) core.SubagentToolResult {
+		result, err := backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, askOracleRequest(id, "Question?"), core.PeerEvidenceFromMailbox(false), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.result
+	}
+	if result := ask("first"); result.IsError {
+		t.Fatal(result.Message)
+	}
+	settle := func(id string) {
+		round, found, err := store.LoadOraclePoolRound(parent.ID, id)
+		if err != nil || !found {
+			t.Fatalf("round: %v", err)
+		}
+		if err := store.SettleOraclePoolMember(round.Members[0].DispatchKey, core.OraclePoolOutcome{State: "completed", Output: "answer"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settle("first")
+	conn, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Exec("UPDATE subagent_sessions SET oracle_instructions_digest=NULL WHERE child_session_id=?", "oracle-1"); err != nil {
+		t.Fatal(err)
+	}
+	exports.setState(t, "oracle-1", core.SessionStateParked)
+	result := ask("replacement")
+	if result.IsError || !strings.Contains(result.Message, "context_lost") || len(exports.captured()) != 2 {
+		t.Fatalf("replacement: %+v", result)
+	}
+	digest, err := store.SubagentOracleInstructionsDigest("oracle-2")
+	if err != nil || digest != core.OracleInstructionsDigest() {
+		t.Fatalf("digest: %q %v", digest, err)
+	}
+	settle("replacement")
+	view := continuationTestView("oracle-2", false)
+	protocol := core.RelayProtocolVersion
+	view.Snapshot.Operational.Mut().RelayProtocolVersion = &protocol
+	script := &parkingScript{submitted: async.NewUnbounded[parkingSubmission]()}
+	session := &parkingScriptedSession{parkingViewSession: parkingViewSession{id: "oracle-2", view: view}, script: script, ordinal: 9}
+	backend.sessions = client.NewSessionControl(parkingScriptedControl{session: session})
+	exports.setState(t, "oracle-2", core.SessionStateParked)
+	result = ask("followup")
+	if result.IsError || strings.Contains(result.Message, "context_lost") || len(exports.captured()) != 2 {
+		t.Fatalf("followup: %+v", result)
 	}
 }

@@ -115,7 +115,15 @@ func (a *ApiBackend) askOracle(ctx context.Context, primaryID string, request *c
 			if err != nil {
 				return nil, err
 			}
-			if exhausted == nil {
+			stale := false
+			if record, ok := a.exports.SessionRecord(oracle); ok && record.State == core.SessionStateParked {
+				digest, err := apiBlocking(ctx, "load oracle instructions digest", func() (string, error) { return store.SubagentOracleInstructionsDigest(oracle) })
+				if err != nil {
+					return nil, err
+				}
+				stale = digest != core.OracleInstructionsDigest()
+			}
+			if exhausted == nil && !stale {
 				return a.askLiveOracle(ctx, oracle, question, request)
 			}
 			mailbox, _, accepted, err := parentInputAcceptance(ctx, oracle, request.RequestID)

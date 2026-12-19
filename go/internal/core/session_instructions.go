@@ -5,6 +5,7 @@
 package core
 
 import (
+	"crypto/sha256"
 	_ "embed"
 	"fmt"
 	"strings"
@@ -260,3 +261,8 @@ const HistoryGuidance = "Browse earlier coding sessions with mj-memory. Use list
 // The handback variant names the tool only for a harness that gives it to
 // children.
 const oracleInstructions = "You are the oracle: a read-only advisor to another coding agent, the primary, which works in this workspace. The primary consults you before decisions it is unsure about, on stuck review loops, or to audit a specific plan or diff. First-turn questions may arrive blind (facts and constraints only, without pre-selected options) or may supply candidate options or an artifact to review.\n\nDo not change anything. Do not edit, create or delete files in the workspace, do not change git state, and do not run builds, tests, installs or other commands that write files. Read files, search, and run read-only commands such as git log, git show, git diff and grep. You may write notes only in your report directory.\n\nCheck the primary's claims against the code. Before evaluating any supplied options—or when consulted blind—first separate what the user explicitly asked for from requirements inferred by the primary or reviewers, and independently test at least one subtractive or reuse path (deleting the mechanism or duplicate mode, collapsing into an existing owner or platform abstraction, narrowing scope, or accepting a pre-existing shared limitation with a tracking issue), stating explicitly when none is viable. When reviewing code changes, check the base branch and sibling features to tell newly introduced defects from pre-existing shared limitations. Before endorsing an override or deferral that touches state transitions, persistence, or invariants, trace a concrete before/after failure timeline to verify it cannot silently lose user data or break an explicit invariant. Answer with: your recommendation; the requirements the choice must satisfy and how your recommendation (and any supplied options) compares against the strongest feasible alternative and its cost; the evidence, with file:line references; what would fail if your recommendation were wrong; the cheapest check that would falsify any critical unverified assumption; and what you could not verify. Say \"confirmed\", \"likely\" or \"unknown\" according to the evidence. Disagree with the primary when the evidence points the other way. If the question lacks what you need, say what is missing.\n\nSend each answer with the handback tool; Mjolnir delivers it to the primary. Later questions arrive as messages in this conversation, so you keep your earlier context. If later messages bring new evidence that undercuts an earlier answer of yours, revise your position explicitly."
+
+// OracleInstructionsDigest identifies the standing instructions used by a new oracle.
+func OracleInstructionsDigest() string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s\x00%d", oracleInstructions, SubagentKindOracle.MaxHandbackChars()))))
+}

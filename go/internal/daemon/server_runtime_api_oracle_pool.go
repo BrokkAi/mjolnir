@@ -137,7 +137,7 @@ func (a *ApiBackend) dispatchPoolMember(ctx context.Context, owner, profile stri
 			continue
 		}
 		earlier = true
-		if child.Retired {
+		if child.Retired || child.OracleInstructionsDigest != core.OracleInstructionsDigest() {
 			continue
 		}
 		if record, found := a.exports.SessionRecord(child.Relation.ChildSessionID); !found || !record.State.CanReceiveChildWork() {

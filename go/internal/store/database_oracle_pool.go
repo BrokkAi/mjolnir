@@ -1,10 +1,13 @@
 package store
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
+	"slices"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -109,7 +112,15 @@ func OpenOraclePoolRound(owner, request string, choices []core.SubagentChoice) (
 		if _, err := tx.Exec("INSERT INTO oracle_pool_rounds(owner_session_id, request_id, created_at_ms) VALUES (?1, ?2, ?3)", owner, request, core.EpochMillis()); err != nil {
 			return openedOraclePoolRound{}, err
 		}
-		for i, choice := range choices {
+		ordered := slices.Clone(choices)
+		for i := len(ordered) - 1; i > 0; i-- {
+			j, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
+			if err != nil {
+				return openedOraclePoolRound{}, err
+			}
+			ordered[i], ordered[j.Int64()] = ordered[j.Int64()], ordered[i]
+		}
+		for i, choice := range ordered {
 			encoded, err := json.Marshal(choice)
 			if err != nil {
 				return openedOraclePoolRound{}, err
@@ -385,9 +396,10 @@ func LoadOraclePoolRound(owner, request string) (OraclePoolRound, bool, error) {
 // OraclePoolChildren returns the owner's pooled relations and marks those
 // retired by an earlier non-answer. Choices are their configured choices.
 type OraclePoolChild struct {
-	Relation core.SubagentRecord
-	Choice   core.SubagentChoice
-	Retired  bool
+	Relation                 core.SubagentRecord
+	Choice                   core.SubagentChoice
+	Retired                  bool
+	OracleInstructionsDigest string
 }
 
 func OraclePoolChildren(owner string) ([]OraclePoolChild, error) {
@@ -396,7 +408,7 @@ func OraclePoolChildren(owner string) ([]OraclePoolChild, error) {
 		return nil, err
 	}
 	defer done()
-	rows, err := connection.Query(`SELECT s.record_json, m.choice_json,
+	rows, err := connection.Query(`SELECT s.record_json, m.choice_json, COALESCE(s.oracle_instructions_digest, ''),
  EXISTS(SELECT 1 FROM oracle_pool_members prior
         WHERE prior.owner_session_id=m.owner_session_id
           AND (prior.child_session_id=s.child_session_id OR prior.dispatch_key=m.dispatch_key)
@@ -413,7 +425,7 @@ func OraclePoolChildren(owner string) ([]OraclePoolChild, error) {
 	for rows.Next() {
 		var child OraclePoolChild
 		var record, choice string
-		if err := rows.Scan(&record, &choice, &child.Retired); err != nil {
+		if err := rows.Scan(&record, &choice, &child.OracleInstructionsDigest, &child.Retired); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(record), &child.Relation); err != nil {
