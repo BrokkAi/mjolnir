@@ -878,23 +878,13 @@ func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExe
 	if !core.UsesGithubSSHRewritePrefix(originURL) {
 		return "", sshError
 	}
-	var httpsArgs []string
-	for _, prefix := range core.GithubSSHRewritePrefixes {
-		httpsArgs = append(httpsArgs, "-c", "url.https://github.com/.insteadOf="+prefix)
+	httpsArgs, err := originHTTPSArgs(executor, target, repository, originURL, args, githubToken != nil)
+	if err != nil {
+		return "", fmt.Errorf("%v; prepare HTTPS retry: %w", sshError, err)
 	}
-	// Git applies only one insteadOf rule. An alias that already mapped to
-	// SSH can stay on SSH even with the retry's HTTPS settings.
-	if githubToken != nil {
-		retryURL, err := managedGitStdout(executor, target, repository,
-			append(httpsArgs, "remote", "get-url", "origin"), "inspect HTTPS retry remote")
-		if err != nil {
-			return "", err
-		}
-		if !core.IsGithubHTTPSURL(retryURL) {
-			return "", sshError
-		}
+	if httpsArgs == nil {
+		return "", sshError
 	}
-	httpsArgs = append(httpsArgs, args...)
 	httpsPurpose := purpose + " over HTTPS"
 	httpsCommand := commandFor(httpsArgs, httpsPurpose, true)
 	httpsOutput, err := executor.Execute(&httpsCommand)
@@ -906,6 +896,59 @@ func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExe
 		return "", fmt.Errorf("%v; %v", sshError, httpsError)
 	}
 	return stdout, nil
+}
+
+// Keep the named remote whenever Git can use it. Before forwarding a
+// token, ask Git where the retry goes under the target's URL rules.
+func originHTTPSArgs(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository, originURL string, args []string, withToken bool) ([]string, error) {
+	var config []string
+	for _, prefix := range core.GithubSSHRewritePrefixes {
+		config = append(config, "-c", "url.https://github.com/.insteadOf="+prefix)
+	}
+	if !withToken {
+		return append(config, args...), nil
+	}
+	retryURL, err := managedGitStdout(executor, target, repository,
+		append(config, "remote", "get-url", "origin"), "inspect HTTPS retry remote")
+	if err != nil {
+		return nil, err
+	}
+	if core.IsGithubHTTPSURL(retryURL) {
+		return append(config, args...), nil
+	}
+
+	// Git applies only one insteadOf rule. When an alias already expanded
+	// to SSH, use the resolved repository's HTTPS URL directly.
+	url, ok := core.CanonicalGithubHTTPSURL(originURL, core.ShorthandRejected)
+	if !ok || retryURL != originURL {
+		return nil, nil
+	}
+	endpoint, err := managedGitStdout(executor, target, repository,
+		[]string{"ls-remote", "--get-url", "--", url}, "verify GitHub HTTPS endpoint")
+	if err != nil || !core.IsGithubHTTPSURL(endpoint) {
+		return nil, err
+	}
+	index := slices.Index(args, "origin")
+	direct := slices.Replace(slices.Clone(args), index, index+1, "--", url)
+	if args[0] != "fetch" {
+		return direct, nil
+	}
+	// A fetch by URL needs origin's refspecs explicitly to update the same
+	// tracking refs, including single-branch clones and negative refspecs.
+	probe := managedGitCommand(core.SshTrafficClassControl, target, repository,
+		[]string{"config", "--null", "--get-all", "remote.origin.fetch"}, "read origin fetch refspecs")
+	output, err := executor.Execute(&probe)
+	if err != nil {
+		return nil, err
+	}
+	if output.Status == 1 {
+		return direct, nil
+	}
+	specs, err := commandStdout(output, probe.Purpose)
+	if err != nil {
+		return nil, err
+	}
+	return append(direct, strings.Split(strings.TrimSuffix(specs, "\x00"), "\x00")...), nil
 }
 
 // sourceFetchLockLocks is the `static LOCKS` nested in `source_fetch_lock`

@@ -909,13 +909,16 @@ exec git upload-pack .
 	}{
 		{"local HTTPS", core.ManagedWorktreeTargetLocal{}, "https://github.com/example/private.git"},
 		{"GitHub alias", core.ManagedWorktreeTargetLocal{}, "team:private.git"},
+		{"SSH alias without a key", core.ManagedWorktreeTargetSsh{Destination: "fixture"}, "team-ssh:private.git"},
 		{"SSH host without a key", core.ManagedWorktreeTargetSsh{Destination: "fixture"}, "git@github.com:example/private.git"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := CommittedRepository(t)
 			store.TestGit(root, []string{"remote", "add", "origin", tc.url})
 			store.TestGit(root, []string{"config", "url.https://github.com/example/.insteadOf", "team:"})
+			store.TestGit(root, []string{"config", "url.git@github.com:example/.insteadOf", "team-ssh:"})
 			store.TestGit(root, []string{"config", "remote.origin.followRemoteHEAD", "never"})
+			store.TestGit(root, []string{"config", "--add", "remote.origin.fetch", "+refs/heads/master:refs/extra/tip"})
 			bin := t.TempDir()
 			requireNoError(t, os.WriteFile(filepath.Join(bin, "git-remote-https"), []byte(transport), 0o755))
 			token := "checkout-only"
@@ -951,6 +954,7 @@ exec git upload-pack .
 			}
 			branch, remote, err := managedCloneStartingBranch(executor, tc.target, repo, nil, &token)
 			requireNoError(t, err)
+			store.TestGit(root, []string{"show-ref", "--verify", "refs/extra/tip"})
 			if !remote || branch != "master" || lookups == 0 {
 				t.Fatalf("branch=%q remote=%t lookups=%d", branch, remote, lookups)
 			}
