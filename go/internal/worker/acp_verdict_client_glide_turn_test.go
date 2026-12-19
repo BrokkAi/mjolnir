@@ -299,3 +299,131 @@ func TestAskGlideTurnMessageV2CompactsWireAndCalibratesOnUncompactedRequest(t *t
 		t.Fatalf("BYOK AnswerCutoff = %v, want %.15f", byokProbs.AnswerCutoff, wantCut)
 	}
 }
+
+func TestAskGlideLoggedMessageV2RecordsCompactedRequestAndAllFiveAxes(t *testing.T) {
+	v2Answers := map[string]any{
+		"answers": map[string]any{
+			"answer":               map[string]any{"probabilities": map[string]float64{"yes": 0.45, "no": 0.55}},
+			"answer_operator_view": map[string]any{"probabilities": map[string]float64{"pin_as_answer": 0.50, "skip_not_answer": 0.50}},
+			"answer_role": map[string]any{"probabilities": map[string]float64{
+				"direct_answer": 0.70, "implicit_review_or_check_result": 0, "partial_finding_or_correction": 0,
+				"unsolicited_info_on_work_order": 0, "already_answered_recap_or_followup": 0.10,
+				"plan_promise_or_unconfirmed_guess": 0, "sidestep_or_question_back_only": 0, "routine_action_or_progress": 0.20,
+			}},
+			"user_intent_in_context": map[string]any{"probabilities": map[string]float64{
+				"explicit_question": 0.90, "implicit_info_review_or_check": 0, "task_plus_info_or_audit": 0, "pure_work_or_approval": 0.10,
+			}},
+			"importance": map[string]any{"probabilities": map[string]float64{
+				"zero": 0, "one": 0.20, "two": 0.50, "three": 0.20, "four": 0.10, "five": 0,
+			}},
+		},
+	}
+	var attempts int
+	var acceptedBody []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		attempts++
+		if attempts == 1 {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			_, _ = w.Write([]byte(`{"error":"body_too_large"}`))
+			return
+		}
+		acceptedBody = body
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(v2Answers); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+
+	logDir := t.TempDir()
+	log, err := core.DecisionLogOpen(logDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	longPrior := strings.Repeat("head ", 90) + strings.Repeat("mid ", 30) + strings.Repeat("tail ", 84)
+	longMessage := strings.Repeat("finding detail ", 400)
+	history := core.ContextHistory{Messages: []core.EvidenceMessage{
+		{Role: "user", Text: "Why did CI fail?"},
+		{Role: "assistant", Text: longPrior},
+		{Role: "assistant", Text: "r1"},
+		{Role: "assistant", Text: "r2"},
+		{Role: "assistant", Text: "r3"},
+		{Role: "assistant", Text: "r4"},
+		{Role: "assistant", Text: "r5"},
+		{Role: "assistant", Text: "r6"},
+		{Role: "assistant", Text: longMessage},
+	}}
+	client := VerdictClient{endpoint: server.URL, client: server.Client(), log: &log}
+	attempt, probs, err := client.askGlideLogged(
+		context.Background(),
+		"diag-session",
+		1,
+		&core.TurnEvidence{Phase: core.TurnPhaseMessage, Authorization: &history},
+		&core.ActivityFacts{},
+		0,
+	)
+	if attempt != nil {
+		attempt.finish("applied", "rating_only")
+	}
+	log.Close()
+	if err != nil {
+		t.Fatalf("askGlideLogged: %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2 (initial 413 + shrunk retry)", attempts)
+	}
+
+	page, err := core.JevRead(logDir, "diag-session", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Decisions) != 1 {
+		t.Fatalf("decisions = %d, want 1", len(page.Decisions))
+	}
+	id := page.Decisions[0].ID
+	detail, err := core.JevRead(logDir, "diag-session", &id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tech, err := jsonvalue.Parse(detail.Decisions[0].Technical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loggedReq, ok := tech.(jsonvalue.Object).Get("request")
+	if !ok {
+		t.Fatal("missing logged request")
+	}
+	wantReq, err := jsonvalue.Parse(acceptedBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(loggedReq, wantReq) {
+		t.Fatalf("logged request does not match accepted shrunk compacted wire body:\ngot:  %v\nwant: %v", loggedReq, wantReq)
+	}
+	loggedProbs, ok := tech.(jsonvalue.Object).Get("probabilities")
+	if !ok {
+		t.Fatal("missing logged probabilities")
+	}
+	loggedProbsObj := loggedProbs.(jsonvalue.Object)
+	for _, axis := range []string{"answer", "answer_operator_view", "answer_role", "user_intent_in_context", "importance", "answer_cutoff"} {
+		if _, present := loggedProbsObj.Get(axis); !present {
+			t.Fatalf("logged probabilities missing %s", axis)
+		}
+	}
+	// Recomputing ParseMessageProbabilities from the decision log reproduces the exact cutoff and verdict.
+	recomputed, err := core.ParseMessageProbabilities(jsonvalue.Object{{Key: "answers", Value: loggedProbsObj}}, loggedReq)
+	if err != nil {
+		t.Fatalf("recompute from decision log: %v", err)
+	}
+	if *recomputed.AnswerCutoff != *probs.AnswerCutoff {
+		t.Fatalf("recomputed AnswerCutoff = %.15f, want %.15f", *recomputed.AnswerCutoff, *probs.AnswerCutoff)
+	}
+	if !reflect.DeepEqual(recomputed.Relevance(), probs.Relevance()) {
+		t.Fatalf("recomputed Relevance() = %+v, want %+v", recomputed.Relevance(), probs.Relevance())
+	}
+}

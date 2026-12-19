@@ -241,14 +241,14 @@ const (
 	messageV2AnswerFloor  = 1e-6
 )
 
-func (m messageV2Answers) answerCutoff(user, message string, previous int) float64 {
-	opPin := m.AnswerOperatorView.Probabilities.PinAsAnswer
-	role := m.AnswerRole.Probabilities
+func (p *Probabilities) messageAnswerCutoff(user, message string, previous int) float64 {
+	opPin := p.AnswerOperatorView.Probabilities.PinAsAnswer
+	role := p.AnswerRole.Probabilities
 	rolePos := role.DirectAnswer + role.ImplicitReviewOrCheckResult + role.PartialFindingOrCorrection
 	roleNotStale := 1.0 - role.AlreadyAnsweredRecapOrFollowup
-	intent := m.UserIntentInContext.Probabilities
+	intent := p.UserIntentInContext.Probabilities
 	intentPos := intent.ExplicitQuestion + intent.ImplicitInfoReviewOrCheck + intent.TaskPlusInfoOrAudit
-	imp := m.Importance.Probabilities
+	imp := p.Importance.Probabilities
 	impGe3 := imp.Three + imp.Four + imp.Five
 
 	rest := messageV2Intercept +

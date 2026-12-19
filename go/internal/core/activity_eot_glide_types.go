@@ -19,21 +19,47 @@ type Distribution[T any] struct {
 type Probabilities struct {
 	// Computed by the worker from the message request. Journal entries from
 	// before adaptive scoring retain their original fixed cutoff.
-	AnswerCutoff   *float64                        `json:"answer_cutoff,omitempty"`
-	Answer         *Distribution[AnswerScores]     `json:"answer,omitempty"`
-	Importance     *Distribution[ImportanceScores] `json:"importance,omitempty"`
-	Attention      *Distribution[Attention]        `json:"attention,omitempty"`
-	Input          Distribution[Input]             `json:"input"`
-	Failure        Distribution[Failure]           `json:"failure"`
-	Work           Distribution[Work]              `json:"work"`
-	Background     Distribution[Background]        `json:"background"`
-	TurnState      Distribution[TurnState]         `json:"turn_state"`
-	PermissionVeto Distribution[PermissionVeto]    `json:"permission_veto"`
+	AnswerCutoff        *float64                           `json:"answer_cutoff,omitempty"`
+	Answer              *Distribution[AnswerScores]        `json:"answer,omitempty"`
+	AnswerOperatorView  *Distribution[AnswerOperatorView]  `json:"answer_operator_view,omitempty"`
+	AnswerRole          *Distribution[AnswerRole]          `json:"answer_role,omitempty"`
+	UserIntentInContext *Distribution[UserIntentInContext] `json:"user_intent_in_context,omitempty"`
+	Importance          *Distribution[ImportanceScores]    `json:"importance,omitempty"`
+	Attention           *Distribution[Attention]           `json:"attention,omitempty"`
+	Input               Distribution[Input]                `json:"input"`
+	Failure             Distribution[Failure]              `json:"failure"`
+	Work                Distribution[Work]                 `json:"work"`
+	Background          Distribution[Background]           `json:"background"`
+	TurnState           Distribution[TurnState]            `json:"turn_state"`
+	PermissionVeto      Distribution[PermissionVeto]       `json:"permission_veto"`
 }
 
 type AnswerScores struct {
 	Yes float64 `json:"yes"`
 	No  float64 `json:"no"`
+}
+
+type AnswerOperatorView struct {
+	PinAsAnswer   float64 `json:"pin_as_answer"`
+	SkipNotAnswer float64 `json:"skip_not_answer"`
+}
+
+type AnswerRole struct {
+	DirectAnswer                   float64 `json:"direct_answer"`
+	ImplicitReviewOrCheckResult    float64 `json:"implicit_review_or_check_result"`
+	PartialFindingOrCorrection     float64 `json:"partial_finding_or_correction"`
+	UnsolicitedInfoOnWorkOrder     float64 `json:"unsolicited_info_on_work_order"`
+	AlreadyAnsweredRecapOrFollowup float64 `json:"already_answered_recap_or_followup"`
+	PlanPromiseOrUnconfirmedGuess  float64 `json:"plan_promise_or_unconfirmed_guess"`
+	SidestepOrQuestionBackOnly     float64 `json:"sidestep_or_question_back_only"`
+	RoutineActionOrProgress        float64 `json:"routine_action_or_progress"`
+}
+
+type UserIntentInContext struct {
+	ExplicitQuestion          float64 `json:"explicit_question"`
+	ImplicitInfoReviewOrCheck float64 `json:"implicit_info_review_or_check"`
+	TaskPlusInfoOrAudit       float64 `json:"task_plus_info_or_audit"`
+	PureWorkOrApproval        float64 `json:"pure_work_or_approval"`
 }
 
 type ImportanceScores struct {
@@ -142,35 +168,19 @@ func (v *Attention) UnmarshalJSON(data []byte) error {
 // valid.
 var optionalAxes = []string{"attention"}
 
-type answerOperatorViewScores struct {
-	PinAsAnswer   float64 `json:"pin_as_answer"`
-	SkipNotAnswer float64 `json:"skip_not_answer"`
+func (v *AnswerOperatorView) UnmarshalJSON(data []byte) error {
+	type plain AnswerOperatorView
+	return agentDecodeStrict(data, (*plain)(v))
 }
 
-type answerRoleScores struct {
-	DirectAnswer                   float64 `json:"direct_answer"`
-	ImplicitReviewOrCheckResult    float64 `json:"implicit_review_or_check_result"`
-	PartialFindingOrCorrection     float64 `json:"partial_finding_or_correction"`
-	UnsolicitedInfoOnWorkOrder     float64 `json:"unsolicited_info_on_work_order"`
-	AlreadyAnsweredRecapOrFollowup float64 `json:"already_answered_recap_or_followup"`
-	PlanPromiseOrUnconfirmedGuess  float64 `json:"plan_promise_or_unconfirmed_guess"`
-	SidestepOrQuestionBackOnly     float64 `json:"sidestep_or_question_back_only"`
-	RoutineActionOrProgress        float64 `json:"routine_action_or_progress"`
+func (v *AnswerRole) UnmarshalJSON(data []byte) error {
+	type plain AnswerRole
+	return agentDecodeStrict(data, (*plain)(v))
 }
 
-type userIntentScores struct {
-	ExplicitQuestion          float64 `json:"explicit_question"`
-	ImplicitInfoReviewOrCheck float64 `json:"implicit_info_review_or_check"`
-	TaskPlusInfoOrAudit       float64 `json:"task_plus_info_or_audit"`
-	PureWorkOrApproval        float64 `json:"pure_work_or_approval"`
-}
-
-type messageV2Answers struct {
-	Answer              *Distribution[AnswerScores]             `json:"answer"`
-	AnswerOperatorView  *Distribution[answerOperatorViewScores] `json:"answer_operator_view"`
-	AnswerRole          *Distribution[answerRoleScores]         `json:"answer_role"`
-	UserIntentInContext *Distribution[userIntentScores]         `json:"user_intent_in_context"`
-	Importance          *Distribution[ImportanceScores]         `json:"importance"`
+func (v *UserIntentInContext) UnmarshalJSON(data []byte) error {
+	type plain UserIntentInContext
+	return agentDecodeStrict(data, (*plain)(v))
 }
 
 // ProbabilitiesParse validates a GLiDE response's answers against the
@@ -188,19 +198,20 @@ func ProbabilitiesParse(response any) (Probabilities, error) {
 }
 
 // ParseMessageProbabilities validates all five v2 message-relevance
-// distributions against MessageQuestions and folds them into AnswerCutoff
-// computed from the uncompacted redacted message request.
+// distributions against MessageQuestions, retains all five on Probabilities
+// for decision logging, and folds them into AnswerCutoff computed from the
+// redacted message request.
 func ParseMessageProbabilities(response, request any) (Probabilities, error) {
 	data, err := validateGlideAnswers(response, MessageQuestions, nil)
 	if err != nil {
 		return Probabilities{}, err
 	}
-	var parsed messageV2Answers
-	if err := json.Unmarshal(data, &parsed); err != nil {
+	var p Probabilities
+	if err := json.Unmarshal(data, &p); err != nil {
 		return Probabilities{}, err
 	}
-	if parsed.Answer == nil || parsed.AnswerOperatorView == nil || parsed.AnswerRole == nil ||
-		parsed.UserIntentInContext == nil || parsed.Importance == nil {
+	if p.Answer == nil || p.AnswerOperatorView == nil || p.AnswerRole == nil ||
+		p.UserIntentInContext == nil || p.Importance == nil {
 		return Probabilities{}, errors.New("missing GLiDE message distribution")
 	}
 	user, userOK := agentJSONString(request, "latest_user_message")
@@ -210,12 +221,9 @@ func ParseMessageProbabilities(response, request any) (Probabilities, error) {
 	if !userOK || !messageOK || !repliesOK {
 		return Probabilities{}, errors.New("missing GLiDE message evidence")
 	}
-	cutoff := parsed.answerCutoff(user, message, len(replies))
-	return Probabilities{
-		AnswerCutoff: &cutoff,
-		Answer:       parsed.Answer,
-		Importance:   parsed.Importance,
-	}, nil
+	cutoff := p.messageAnswerCutoff(user, message, len(replies))
+	p.AnswerCutoff = &cutoff
+	return p, nil
 }
 
 func validateGlideAnswers(response any, bundle string, optional []string) ([]byte, error) {

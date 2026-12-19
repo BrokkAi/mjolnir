@@ -238,8 +238,40 @@ func TestMessageProbabilitiesV2MatchesFrozenCalibration(t *testing.T) {
 			if probs.AnswerCutoff == nil {
 				t.Fatal("AnswerCutoff is nil")
 			}
+			if probs.AnswerOperatorView == nil || probs.AnswerRole == nil || probs.UserIntentInContext == nil {
+				t.Fatal("expected all five v2 distributions retained on Probabilities")
+			}
 			if math.Abs(*probs.AnswerCutoff-tc.wantCut) > 1e-12 {
 				t.Fatalf("AnswerCutoff = %.15f, want %.15f", *probs.AnswerCutoff, tc.wantCut)
+			}
+			// Compacting the request must yield bit-for-bit identical AnswerCutoff.
+			compacted, err := CompactMessageState(req)
+			if err != nil {
+				t.Fatalf("CompactMessageState: %v", err)
+			}
+			probsComp, err := ParseMessageProbabilities(resp, compacted)
+			if err != nil {
+				t.Fatalf("ParseMessageProbabilities(compacted): %v", err)
+			}
+			if *probsComp.AnswerCutoff != *probs.AnswerCutoff {
+				t.Fatalf("compacted AnswerCutoff = %.15f, want %.15f", *probsComp.AnswerCutoff, *probs.AnswerCutoff)
+			}
+			// Older daemon schema lacking the three v2 auxiliary axes still replays Answer, Importance, AnswerCutoff.
+			rawJSON, err := json.Marshal(probs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var legacy struct {
+				AnswerCutoff *float64                        `json:"answer_cutoff,omitempty"`
+				Answer       *Distribution[AnswerScores]     `json:"answer,omitempty"`
+				Importance   *Distribution[ImportanceScores] `json:"importance,omitempty"`
+			}
+			if err := json.Unmarshal(rawJSON, &legacy); err != nil {
+				t.Fatalf("legacy replay decode: %v", err)
+			}
+			legacyProbs := Probabilities{AnswerCutoff: legacy.AnswerCutoff, Answer: legacy.Answer, Importance: legacy.Importance}
+			if !reflect.DeepEqual(legacyProbs.Relevance(), probs.Relevance()) {
+				t.Fatalf("legacy replay Relevance() = %+v, want %+v", legacyProbs.Relevance(), probs.Relevance())
 			}
 			rel := probs.Relevance()
 			if rel == nil || rel.Answer != tc.wantAns || rel.Importance != tc.wantImp {
