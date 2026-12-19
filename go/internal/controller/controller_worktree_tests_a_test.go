@@ -798,7 +798,7 @@ func TestConcurrentSessionStartsFetchOneRepositoryOneAtATime(t *testing.T) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			failures[i] = refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, repository)
+			failures[i] = refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, repository, nil)
 		}()
 	}
 	wait.Wait()
@@ -820,11 +820,14 @@ func TestAGithubSSHOriginWithoutAKeyIsFetchedOverHTTPS(t *testing.T) {
 		err     error
 		fetches [][]string
 	}
-	fetch := func(url string, httpsWorks bool) fetchResult {
+	fetch := func(url string, httpsWorks bool, token *string) fetchResult {
 		var mu sync.Mutex
 		var fetches [][]string
 		executor := &ctlTestExecutor{}
 		executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if _, ok := command.SensitiveEnv("GH_TOKEN"); ok {
+				t.Fatal("host-only Git command received a token")
+			}
 			if !slices.Contains(command.Args, "fetch") {
 				return core.CommandOutput{Status: 0, Stdout: []byte(url + "\n"), Stderr: []byte{}}, nil
 			}
@@ -841,14 +844,14 @@ func TestAGithubSSHOriginWithoutAKeyIsFetchedOverHTTPS(t *testing.T) {
 			}
 			return core.CommandOutput{Status: 128, Stdout: []byte{}, Stderr: []byte(stderr)}, nil
 		}
-		err := refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, "/home/dev/ssh-origin-project")
+		err := refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, "/home/dev/ssh-origin-project", token)
 		mu.Lock()
 		defer mu.Unlock()
 		return fetchResult{err, fetches}
 	}
 
 	for _, url := range []string{"git@github.com:owner/repo.git", "ssh://git@github.com/owner/repo.git"} {
-		result := fetch(url, true)
+		result := fetch(url, true, nil)
 		requireNoError(t, result.err)
 		if len(result.fetches) != 2 {
 			t.Fatalf("%s: %d fetches, want 2", url, len(result.fetches))
@@ -865,7 +868,7 @@ func TestAGithubSSHOriginWithoutAKeyIsFetchedOverHTTPS(t *testing.T) {
 	}
 
 	// Both failures reach the person, so neither credential problem hides.
-	result := fetch("git@github.com:owner/repo.git", false)
+	result := fetch("git@github.com:owner/repo.git", false, nil)
 	if result.err == nil {
 		t.Fatal("two refused fetches succeeded")
 	}
@@ -873,13 +876,83 @@ func TestAGithubSSHOriginWithoutAKeyIsFetchedOverHTTPS(t *testing.T) {
 		t.Fatalf("%s", text)
 	}
 
+	// Even with a configured token, other hosts keep their own credentials.
+	fetch("https://github.com.example.org/owner/repo.git", false, ctlStr("checkout-only"))
 	// Another server's SSH failure is not retried against GitHub.
-	result = fetch("git@gitlab.com:owner/repo.git", true)
+	result = fetch("git@gitlab.com:owner/repo.git", true, ctlStr("checkout-only"))
 	if result.err == nil || !strings.Contains(result.err.Error(), "publickey") {
 		t.Fatalf("error = %v", result.err)
 	}
 	if len(result.fetches) != 1 {
 		t.Fatalf("%d fetches, want 1", len(result.fetches))
+	}
+}
+
+func TestManagedCloneAuthenticatesFetchAndDefaultBranchWithoutHostLogin(t *testing.T) {
+	// Git's HTTPS transport asks the real credential helper, then serves
+	// this repository over Git's remote-helper protocol without a network.
+	const transport = `#!/bin/sh
+set -eu
+printf 'url=%s\n\n' "$2" | git credential fill | grep -qx 'password=checkout-only' || exit 1
+read -r request
+test "$request" = capabilities
+printf 'connect\n\n'
+read -r request
+test "$request" = 'connect git-upload-pack'
+printf '\n'
+exec git upload-pack .
+`
+	for _, tc := range []struct {
+		name   string
+		target core.ManagedWorktreeTarget
+		url    string
+	}{
+		{"local HTTPS", core.ManagedWorktreeTargetLocal{}, "https://github.com/example/private.git"},
+		{"SSH host without a key", core.ManagedWorktreeTargetSsh{Destination: "fixture"}, "git@github.com:example/private.git"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := CommittedRepository(t)
+			store.TestGit(root, []string{"remote", "add", "origin", tc.url})
+			store.TestGit(root, []string{"config", "remote.origin.followRemoteHEAD", "never"})
+			bin := t.TempDir()
+			requireNoError(t, os.WriteFile(filepath.Join(bin, "git-remote-https"), []byte(transport), 0o755))
+			token := "checkout-only"
+			var lookups int
+			executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+				if strings.Contains(fmt.Sprint(cmd.Args, cmd.Env), token) {
+					t.Fatal("token visible in command arguments or public environment")
+				}
+				if strings.HasPrefix(cmd.Purpose, "resolve remote default branch") {
+					lookups++
+				}
+				run := *cmd
+				if cmd.Program == "ssh" {
+					run = newLocalSSH(root).shellCommand(cmd)
+					if input, ok := cmd.SensitiveStdin(); ok {
+						if !strings.HasSuffix(cmd.Purpose, " over HTTPS") {
+							t.Fatal("token sent outside the HTTPS retry")
+						}
+						run = run.WithSensitiveStdin(input)
+					}
+				}
+				run.ClearEnv = true
+				run.Env["PATH"] = os.Getenv("PATH")
+				run.Env["HOME"] = root
+				run.Env["GIT_CONFIG_NOSYSTEM"] = "1"
+				run.Env["GIT_EXEC_PATH"] = bin
+				run.Env["GIT_SSH_COMMAND"] = "false"
+				return core.ProcessExecutor{}.Execute(&run)
+			}}
+			repo := root
+			if _, remote := tc.target.(core.ManagedWorktreeTargetSsh); remote {
+				repo = "."
+			}
+			branch, remote, err := managedCloneStartingBranch(executor, tc.target, repo, nil, &token)
+			requireNoError(t, err)
+			if !remote || branch != "master" || lookups == 0 {
+				t.Fatalf("branch=%q remote=%t lookups=%d", branch, remote, lookups)
+			}
+		})
 	}
 }
 

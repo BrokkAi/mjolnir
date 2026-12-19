@@ -382,12 +382,17 @@ func (c *Controller) planWorkspaceToRaw(session *core.SessionRecord, targetID st
 		worktree.Branch = "mj/" + session.ID
 		worktree.BaseCommit = nil
 	} else if !reuseExistingBranch {
-		// The archived delta restored into this clone needs the session's
-		// base, which the network remote served after the host's last fetch.
-		if err := refreshSourceOrigin(executor, worktree.Target, source); err != nil {
+		// Move and Resume plan this conversion before provisioning
+		// resolves credentials. Only the explicit override applies here.
+		token, configured, err := workerstaging.ConfiguredSessionGithubToken(&c.Config.Github)
+		if err != nil {
 			return workspaceToRawConversion{}, err
 		}
-		branch, remoteBranch, err := managedCloneStartingBranch(executor, worktree.Target, source, session.LaunchBranch)
+		var githubToken *string
+		if configured {
+			githubToken = &token
+		}
+		branch, remoteBranch, err := managedCloneStartingBranch(executor, worktree.Target, source, session.LaunchBranch, githubToken)
 		if err != nil {
 			return workspaceToRawConversion{}, err
 		}
@@ -421,7 +426,7 @@ func (c *Controller) planWorkspaceToRaw(session *core.SessionRecord, targetID st
 	}, nil
 }
 
-func (c *Controller) planManagedRawWorktree(sessionID string, executor core.CommandExecutor) (preparedManagedCheckout, bool, error) {
+func (c *Controller) planManagedRawWorktree(sessionID string, executor core.CommandExecutor, githubToken *string) (preparedManagedCheckout, bool, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return preparedManagedCheckout{}, false, fmt.Errorf("unknown session %s", sessionID)
@@ -518,13 +523,10 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 		return preparedManagedCheckout{}, false, errors.New("raw project directory is outside its repository")
 	}
 	worktreeRoot := core.Join(inspection.sourceRepository, filepath.Join(".mj", "clones", sessionID))
-	if err := refreshSourceOrigin(executor, target, inspection.sourceRepository); err != nil {
-		return preparedManagedCheckout{}, false, err
-	}
 	// The worktree branch is created from the repository's HEAD, or from
 	// the requested launch base, so record that commit as the session base
 	// rather than rediscovering it later.
-	branch, remoteBranch, err := managedCloneStartingBranch(executor, target, inspection.sourceRepository, session.LaunchBranch)
+	branch, remoteBranch, err := managedCloneStartingBranch(executor, target, inspection.sourceRepository, session.LaunchBranch, githubToken)
 	if err != nil {
 		return preparedManagedCheckout{}, false, err
 	}
@@ -674,7 +676,10 @@ type rawProjectInspection struct {
 	upstream               *string
 }
 
-func managedCloneStartingBranch(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, selected *string) (string, bool, error) {
+func managedCloneStartingBranch(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, selected, githubToken *string) (string, bool, error) {
+	if err := refreshSourceOrigin(executor, target, repository, githubToken); err != nil {
+		return "", false, err
+	}
 	if selected != nil {
 		branch := *selected
 		formatCommand := managedGitCommand(
@@ -763,6 +768,7 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 				target,
 				repository,
 				strings.TrimSpace(lossyText(origin.Stdout)),
+				githubToken,
 				[]string{"ls-remote", "--symref", "origin", "HEAD"},
 				"resolve remote default branch",
 			)
@@ -820,7 +826,7 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 // takes its starting commit from them, as a person fetches before branching.
 // The fetch lands in the source repository rather than the clone because
 // clone recovery requires the session's base commit there.
-func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string) error {
+func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, githubToken *string) error {
 	originCommand := managedGitCommand(
 		core.SshTrafficClassControl,
 		target,
@@ -858,6 +864,7 @@ func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorkt
 		target,
 		repository,
 		strings.TrimSpace(lossyText(origin.Stdout)),
+		githubToken,
 		[]string{"fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "origin"},
 		purpose,
 	)
@@ -867,12 +874,16 @@ func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorkt
 	return nil
 }
 
-// Run a network Git command against `origin`. A host can hold an HTTPS
-// credential for GitHub, such as a GitHub CLI login, without an SSH key;
-// sessions there push over HTTPS. So when a GitHub SSH origin fails, the
-// command runs once more over HTTPS with the host's own credential helpers.
-func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, originURL string, args []string, purpose string) (string, error) {
-	command := managedNetworkGitCommand(class, target, repository, args, purpose)
+// Try the configured transport first. Only GitHub HTTPS requests, including
+// the retry after a failed SSH command, can use the session token.
+func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, originURL string, githubToken *string, args []string, purpose string) (string, error) {
+	commandFor := func(args []string, purpose string, githubHTTPS bool) core.CommandSpec {
+		if githubHTTPS && githubToken != nil {
+			return targets.ManagedGithubCommand(class, target, repository, args, *githubToken).WithPurpose(purpose)
+		}
+		return managedNetworkGitCommand(class, target, repository, args, purpose)
+	}
+	command := commandFor(args, purpose, core.IsGithubHTTPSURL(originURL))
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return "", err
@@ -890,7 +901,7 @@ func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExe
 	}
 	httpsArgs = append(httpsArgs, args...)
 	httpsPurpose := purpose + " over HTTPS"
-	httpsCommand := managedNetworkGitCommand(class, target, repository, httpsArgs, httpsPurpose)
+	httpsCommand := commandFor(httpsArgs, httpsPurpose, true)
 	httpsOutput, err := executor.Execute(&httpsCommand)
 	if err != nil {
 		return "", err
