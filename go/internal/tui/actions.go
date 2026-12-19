@@ -2062,7 +2062,7 @@ func focusCycleFooter(dashboard *DashboardState) (string, bool) {
 
 func notificationDefaultAvailable(dashboard *DashboardState) Availability {
 	entry := dashboard.activeNotification()
-	if entry == nil || entry.isInteractiveDecision(dashboard.PriorityTab(), false) {
+	if entry == nil || entry.isDecisionCard(dashboard.PriorityTab()) {
 		return AvailabilityHidden{}
 	}
 	if _, ok := dashboard.NotificationFormSession(); ok {

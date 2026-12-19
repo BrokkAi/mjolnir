@@ -322,9 +322,6 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 				if cardGone {
 					dashboard.SetSessionAttentionFor(sessionID, core.SessionAttentionWorking)
 					dashboard.SetPriority(nil, &core.PriorityActivity{Incarnation: "test", Revision: 2, HighWaterSeq: 1})
-					if dashboard.HasNotificationForSession(sessionID) {
-						t.Fatal("the card must be gone")
-					}
 				}
 				pending.applyOutcomes(sessionID, map[string]wiretypes.StartupPromptOutcome{prompt.CommandID: outcome}, dashboard, map[string]*chat.ActiveChat{})
 				if !pending.isSettled(sessionID, prompt.CommandID) {

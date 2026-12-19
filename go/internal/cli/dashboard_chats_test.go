@@ -262,10 +262,13 @@ func TestAConversationBehindPriorityIsNotOnScreen(t *testing.T) {
 	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 	cards.Insert("session-1", card)
 	dashboard.SetNotificationCards(&cards)
-	dashboard.SetPriority(&core.PriorityDecisions{Incarnation: "test", Count: 1, WaitingSessionIDs: []string{"session-1"}, Items: []core.PriorityItem{{ID: "answer:session-1:1", SessionID: "session-1", Kind: core.PriorityKindFollowUp, Actions: core.PriorityActions{QuickReply: true, OpenSession: true}}}}, nil)
+	item := core.PriorityItem{ID: "answer:session-1:1", Seq: 1, UnreadSeq: 1, SessionID: "session-1", Kind: core.PriorityKindFollowUp, Actions: core.PriorityActions{QuickReply: true, OpenSession: true}}
+	dashboard.SetPriority(
+		&core.PriorityDecisions{Incarnation: "test", Count: 1, WaitingSessionIDs: []string{"session-1"}, Items: []core.PriorityItem{item}},
+		&core.PriorityActivity{Incarnation: "test", HighWaterSeq: 1, UnreadCount: 1, Items: []core.PriorityItem{item}},
+	)
 	waiting := func() bool {
-
-		return dashboard.HasNotificationForSession("session-1")
+		return dashboard.PriorityWaiting() == 1
 	}
 
 	if got := context.conversationsOnScreen(); len(got) != 1 || got[0] != "session-1" || !waiting() {

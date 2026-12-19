@@ -36,6 +36,7 @@ func (d *DashboardState) SetPriority(decisions *core.PriorityDecisions, activity
 		clear(d.notifications.priorityActionErrors)
 	}
 	d.reconcilePriorityActionFlights()
+	d.pruneNotificationReplies()
 	return activityReset
 }
 

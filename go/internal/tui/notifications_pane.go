@@ -384,13 +384,16 @@ func (e *NotificationEntry) hasReason(reason core.PriorityReason) bool {
 	return slices.Contains(e.item.Reasons, reason)
 }
 
+func (e *NotificationEntry) isDecisionCard(tab PriorityTab) bool {
+	return e != nil && tab == PriorityTabDecisions && e.item.Kind == core.PriorityKindDecision
+}
+
 func (e *NotificationEntry) isInteractiveDecision(tab PriorityTab, conversation bool) bool {
 	return e != nil && (conversation || tab == PriorityTabDecisions) && e.item.Kind == core.PriorityKindDecision && e.decision != nil
 }
 
 func (e *NotificationEntry) isNativePrompt() bool {
-	return e != nil && (e.item.Kind == core.PriorityKindNative ||
-		(e.item.Kind == core.PriorityKindForm && e.item.Form != nil && e.item.Form.Native))
+	return e != nil && e.item.Kind == core.PriorityKindNative
 }
 
 func (e *NotificationEntry) followUpDismissItemID(targetSessionID string) *string {
@@ -841,10 +844,9 @@ func (d *DashboardState) ReportNotificationReplyFailure(sessionID, text, errorTe
 	))
 }
 
-func (d *DashboardState) revealNotificationReplyError(sessionID, draftKey string) {
+func (d *DashboardState) revealNotificationReplyError(draftKey string) {
 	if entry := d.activeNotification(); d.ViewingPriority() && entry != nil {
-		key, dest := d.quickReplyKey(entry)
-		if key == draftKey || dest == sessionID {
+		if key, _ := d.quickReplyKey(entry); key == draftKey {
 			d.notifications.priority.current().reveal = true
 		}
 	}
@@ -880,7 +882,7 @@ func (d *DashboardState) NotificationReplyUnconfirmed(sessionID, commandID, erro
 	message := l10n.F("Could not confirm the reply: %s; checking its status.", errorText)
 	reply.error = &message
 	text := reply.pending[index].text
-	d.revealNotificationReplyError(sessionID, draftKey)
+	d.revealNotificationReplyError(draftKey)
 	d.ReportNotificationReplyFailure(
 		sessionID,
 		text,
@@ -917,9 +919,11 @@ func (d *DashboardState) NotificationReplyFinished(sessionID, commandID string, 
 		message := result.Error()
 		reply.keepUnsent(pending.text, &message)
 		reply.error = nil
-		d.revealNotificationReplyError(sessionID, draftKey)
+		d.revealNotificationReplyError(draftKey)
 	}
-	return true, d.hasQuickReplyDraft(draftKey)
+	recoverable := d.hasQuickReplyDraft(draftKey)
+	d.pruneNotificationReplies()
+	return true, recoverable
 }
 
 func (d *DashboardState) notificationAction(command CommandId) DashboardAction {
@@ -2004,7 +2008,7 @@ func (d *DashboardState) activateNotification(entry *NotificationEntry, gesture 
 		return DashboardActionNone{}
 	}
 	blank := strings.TrimSpace(text) == ""
-	if entry.isInteractiveDecision(d.PriorityTab(), false) {
+	if entry.isDecisionCard(d.PriorityTab()) {
 		if action, handled := d.activateDecision(entry, command); handled {
 			return action
 		}
@@ -2062,7 +2066,7 @@ func (d *DashboardState) activateNotification(entry *NotificationEntry, gesture 
 		if err != nil {
 			message := l10n.F("Could not send reply: %v", err)
 			reply.keepUnsent(text, &message)
-			d.revealNotificationReplyError(targetSession, draftKey)
+			d.revealNotificationReplyError(draftKey)
 			return DashboardActionNone{}
 		}
 		reply.pending = append(reply.pending, ReplySubmission{
@@ -2157,10 +2161,20 @@ func (d *DashboardState) hasQuickReplyDraft(draftKey string) bool {
 	return false
 }
 
-// HasNotificationForSession is whether a session-scoped follow-up Priority
-// item can keep an unsent reply for sessionID on either tab.
-func (d *DashboardState) HasNotificationForSession(sessionID string) bool {
-	return d.hasQuickReplyDraft(sessionID)
+// pruneNotificationReplies retires Quick Reply editors that have no live
+// owner, no pending submission, no unsent draft, no recoverable reply, and no
+// active error. Non-empty drafts are kept so a native prompt that temporarily
+// leaves Priority during a checkpoint retains typed text when it returns.
+func (d *DashboardState) pruneNotificationReplies() {
+	maps.DeleteFunc(d.notifications.replies, func(key string, reply *QuickReply) bool {
+		if reply == nil {
+			return true
+		}
+		if len(reply.pending) > 0 || len(reply.recoverable) > 0 || reply.error != nil || reply.editor.Draft() != "" {
+			return false
+		}
+		return !d.hasQuickReplyDraft(key)
+	})
 }
 
 // NotificationSelectionIsCurrent: text copying uses the exact row space

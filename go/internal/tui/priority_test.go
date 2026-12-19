@@ -1949,14 +1949,14 @@ func TestAReplyStaysRecoverableInItsCardOnTheNotificationsTab(t *testing.T) {
 	dashboard := priorityDashboard()
 	setDecisionCardsForTest(dashboard, []core.DecisionCard{decisionAt("dec_1", "d1", 50)})
 	workCompleteForTest(dashboard, "d2", "ep-d2", 20)
-	if !dashboard.HasNotificationForSession("d2") {
+	if !dashboard.hasQuickReplyDraft("d2") {
 		t.Fatal("d2's card can keep a reply")
 	}
 	dashboard.SetPriorityTab(PriorityTabDecisions)
-	if !dashboard.HasNotificationForSession("d2") {
+	if !dashboard.hasQuickReplyDraft("d2") {
 		t.Fatal("the Notifications tab hides the card, not its recoverable reply")
 	}
-	if dashboard.HasNotificationForSession("d1") {
+	if dashboard.hasQuickReplyDraft("d1") {
 		t.Fatal("a Decision Card is not an ordinary reply target")
 	}
 	session := runningSession()
@@ -1966,7 +1966,7 @@ func TestAReplyStaysRecoverableInItsCardOnTheNotificationsTab(t *testing.T) {
 	serveAttention(dashboard, []string{"broken"}, core.SessionAttentionFailed)
 	projectTestPriority(dashboard)
 	dashboard.SetPriorityTab(PriorityTabActivity)
-	if dashboard.HasNotificationForSession("broken") {
+	if dashboard.hasQuickReplyDraft("broken") {
 		t.Fatal("a failure card has no reply to keep")
 	}
 }

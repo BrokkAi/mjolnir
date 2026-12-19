@@ -405,6 +405,87 @@ func TestProjectionLoadingDecisionSurface(t *testing.T) {
 			t.Errorf("loading decision missing control %v", command)
 		}
 	}
+	if _, ok := spec(CommandIdNotificationDefault).available(d).(AvailabilityHidden); !ok {
+		t.Fatal("loading decision must hide CommandIdNotificationDefault")
+	}
+	if action := d.HandleKey(key(tea.KeyEnter)); !reflect.DeepEqual(action, DashboardActionNone{}) || !d.ViewingPriority() {
+		t.Fatalf("Enter on loading decision = %#v, viewingPriority=%v", action, d.ViewingPriority())
+	}
+	// A loading decision must never fall through to the session's follow-up editor.
+	d.quickReplyMut(s.ID, s.ID).editor.SetSingleLinePromptText("follow-up draft")
+	if reply, ok := d.existingReply(d.activeNotification()); ok && reply != nil && reply.editor.SingleLinePromptText() == "follow-up draft" {
+		t.Fatal("loading decision resolved to session follow-up editor")
+	}
+}
+
+func TestProjectionQuickReplyEditorLifecycle(t *testing.T) {
+	s := runningSession()
+	native := core.PriorityItem{
+		ID:              "native:s1:req-1",
+		SessionID:       s.ID,
+		TargetSessionID: s.ID,
+		Kind:            core.PriorityKindNative,
+		Form:            &core.PriorityFormRef{Holder: s.ID, RequestID: "req-1", Native: true, Message: "Continue?"},
+		Actions:         core.PriorityActions{QuickReply: true, OpenSession: true, Skip: true},
+	}
+	d := projectionDashboard(native, PriorityTabDecisions)
+	d.focus = FocusNotifications
+
+	// 1. Rendering an active untouched native card creates an editor; removing
+	// the item retires that empty editor immediately.
+	drawn(d, 120, 40)
+	if _, ok := d.notifications.replies[native.ID]; !ok {
+		t.Fatal("expected active native card draw to allocate editor")
+	}
+	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Revision: 2}, nil)
+	if _, ok := d.notifications.replies[native.ID]; ok {
+		t.Fatal("empty editor was not retired when native prompt vanished")
+	}
+
+	// 2. A typed unsent draft survives temporary omission (e.g. checkpoint) and
+	// restores when the same native item returns.
+	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Revision: 3, Count: 1, Items: []core.PriorityItem{native}}, nil)
+	d.HandleKey(key('u'))
+	d.HandleKey(key('s'))
+	d.HandleKey(key('e'))
+	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Revision: 4}, nil)
+	if reply := d.notifications.replies[native.ID]; reply == nil || reply.editor.SingleLinePromptText() != "use" {
+		t.Fatalf("typed native draft lost on transient omission: %#v", reply)
+	}
+	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Revision: 5, Count: 1, Items: []core.PriorityItem{native}}, nil)
+	if got := d.quickReplyMut(native.ID, s.ID).editor.SingleLinePromptText(); got != "use" {
+		t.Fatalf("restored native draft = %q, want %q", got, "use")
+	}
+
+	// 3. A pending submission stays until settled, then retires once empty and
+	// unowned; failing a native reply does not reveal an unrelated follow-up card.
+	sent, ok := d.HandleKey(key(tea.KeyEnter)).(DashboardActionNotificationReply)
+	if !ok {
+		t.Fatalf("expected native send action, got %#v", sent)
+	}
+	followUp := core.PriorityItem{
+		ID:        "reply:" + s.ID + ":m1",
+		SessionID: s.ID,
+		Kind:      core.PriorityKindFollowUp,
+		Actions:   core.PriorityActions{QuickReply: true, OpenSession: true},
+	}
+	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Revision: 6, Count: 1, Items: []core.PriorityItem{followUp}}, nil)
+	if _, ok := d.notifications.replies[native.ID]; !ok {
+		t.Fatal("pending native editor was retired before settlement")
+	}
+	d.notifications.priority.current().reveal = false
+	if !d.NotificationReplyUnconfirmed(s.ID, sent.Prompt.CommandID, "timeout") {
+		t.Fatal("unconfirmed native reply not found")
+	}
+	if d.notifications.priority.current().reveal {
+		t.Fatal("native reply error revealed unrelated follow-up card for same session")
+	}
+	if settled, recoverable := d.NotificationReplyFinished(s.ID, sent.Prompt.CommandID, nil); !settled || recoverable {
+		t.Fatalf("settled native reply = (%v, %v), want (true, false)", settled, recoverable)
+	}
+	if _, ok := d.notifications.replies[native.ID]; ok {
+		t.Fatal("settled empty native editor was not retired")
+	}
 }
 
 func TestProjectionAllSkippedCyclesOldest(t *testing.T) {

@@ -235,8 +235,8 @@ func (d *DashboardState) decisionReplyMut(decisionID, sessionID string) *QuickRe
 // Decision Card, occurrence-scoped by item ID for a native input request, or
 // per target session for follow-ups.
 func (d *DashboardState) replyMut(entry *NotificationEntry) *QuickReply {
-	if entry.isInteractiveDecision(d.PriorityTab(), false) {
-		return d.decisionReplyMut(entry.decision.DecisionID, entry.item.SessionID)
+	if entry.item.Kind == core.PriorityKindDecision && entry.item.DecisionID != "" {
+		return d.decisionReplyMut(entry.item.DecisionID, entry.item.SessionID)
 	}
 	draftKey, sessionID := d.quickReplyKey(entry)
 	return d.quickReplyMut(draftKey, sessionID)
@@ -244,8 +244,8 @@ func (d *DashboardState) replyMut(entry *NotificationEntry) *QuickReply {
 
 // existingReply is replyMut without creating an editor.
 func (d *DashboardState) existingReply(entry *NotificationEntry) (*QuickReply, bool) {
-	if entry.isInteractiveDecision(d.PriorityTab(), false) {
-		reply, ok := d.notifications.decisions.replies[decisionReplyKeyPrefix+entry.decision.DecisionID]
+	if entry.item.Kind == core.PriorityKindDecision && entry.item.DecisionID != "" {
+		reply, ok := d.notifications.decisions.replies[decisionReplyKeyPrefix+entry.item.DecisionID]
 		return reply, ok
 	}
 	draftKey, _ := d.quickReplyKey(entry)
@@ -380,14 +380,11 @@ func (d *DashboardState) selectedDecisionOption(card *core.DecisionCard) (core.D
 // notification commands must never submit or open one on Enter.
 func (d *DashboardState) activateDecision(entry *NotificationEntry, command CommandId) (DashboardAction, bool) {
 	card := entry.decision
-	if card == nil {
-		return DashboardActionNone{}, true
-	}
 	switch command {
 	case CommandIdNotificationSend, CommandIdNotificationDefault:
 		return DashboardActionNone{}, true
 	case CommandIdNotificationClear:
-		if !d.priorityCanDismiss(entry) {
+		if card == nil || !d.priorityCanDismiss(entry) {
 			return DashboardActionNone{}, true
 		}
 		return d.dismissDecision(card), true
