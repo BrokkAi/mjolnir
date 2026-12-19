@@ -580,15 +580,44 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 			t.Error("a child requested classification")
 			return
 		}
-		if r.URL.Path == "/v1/message-relevance" {
+		if r.URL.Path == "/v2/message-relevance" {
 			if request["message"] != "Waiting for my agent to finish." {
 				t.Errorf("message = %v", request)
 			}
 			if action == whileClassifyingFollowUp {
 				<-release
 			}
-			answer := messageScores(action == whileClassifyingFollowUp, 1)
-			if err := json.NewEncoder(w).Encode(map[string]any{"answers": map[string]any{"answer": answer.Answer, "importance": answer.Importance}}); err != nil {
+			isAns := action == whileClassifyingFollowUp
+			answer := messageScores(isAns, 1)
+			var pin, skip, direct, routine, explicit, work float64
+			if isAns {
+				pin, skip, direct, routine, explicit, work = 1, 0, 1, 0, 1, 0
+			} else {
+				pin, skip, direct, routine, explicit, work = 0, 1, 0, 1, 0, 1
+			}
+			if err := json.NewEncoder(w).Encode(map[string]any{"answers": map[string]any{
+				"answer": answer.Answer,
+				"answer_operator_view": map[string]any{"probabilities": map[string]float64{
+					"pin_as_answer": pin, "skip_not_answer": skip,
+				}},
+				"answer_role": map[string]any{"probabilities": map[string]float64{
+					"direct_answer":                      direct,
+					"implicit_review_or_check_result":    0,
+					"partial_finding_or_correction":      0,
+					"unsolicited_info_on_work_order":     0,
+					"already_answered_recap_or_followup": 0,
+					"plan_promise_or_unconfirmed_guess":  0,
+					"sidestep_or_question_back_only":     0,
+					"routine_action_or_progress":         routine,
+				}},
+				"user_intent_in_context": map[string]any{"probabilities": map[string]float64{
+					"explicit_question":             explicit,
+					"implicit_info_review_or_check": 0,
+					"task_plus_info_or_audit":       0,
+					"pure_work_or_approval":         work,
+				}},
+				"importance": answer.Importance,
+			}}); err != nil {
 				t.Error(err)
 			}
 			return

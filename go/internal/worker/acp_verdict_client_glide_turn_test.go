@@ -4,7 +4,15 @@
 package worker
 
 import (
+	"context"
+	"encoding/json"
+	"io"
+	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -100,39 +108,194 @@ func TestGlideRelevanceRequiresCompleteDistributions(t *testing.T) {
 		{Key: "message", Value: "A stale lock."},
 	}
 	sample := testSamples().([]any)[0]
-	answer := glideTurnEdit(sample, func(o *jsonvalue.Object) {
-		o.Set("answer", jsonvalue.Object{{Key: "probabilities", Value: jsonvalue.Object{{Key: "yes", Value: 0.09}, {Key: "no", Value: 0.91}}}})
-	}, "answers")
-	if _, err := core.ParseMessageProbabilities(answer, request); err == nil {
-		t.Fatal("accepted an incomplete relevance judgment")
-	}
-	both := glideTurnEdit(answer, func(o *jsonvalue.Object) {
+	v1Only := glideTurnEdit(sample, func(o *jsonvalue.Object) {
+		o.Set("answer", jsonvalue.Object{{Key: "probabilities", Value: jsonvalue.Object{{Key: "yes", Value: 0.25}, {Key: "no", Value: 0.75}}}})
 		o.Set("importance", jsonvalue.Object{{Key: "probabilities", Value: jsonvalue.Object{
 			{Key: "zero", Value: 0.0}, {Key: "one", Value: 0.1}, {Key: "two", Value: 0.49}, {Key: "three", Value: 0.24}, {Key: "four", Value: 0.12}, {Key: "five", Value: 0.05},
 		}}})
 	}, "answers")
-	scores, err := core.ParseMessageProbabilities(both, request)
+	if _, err := core.ParseMessageProbabilities(v1Only, request); err == nil {
+		t.Fatal("accepted v1 two-axis response without v2 axes")
+	}
+	complete := glideTurnEdit(v1Only, func(o *jsonvalue.Object) {
+		o.Set("answer_operator_view", jsonvalue.Object{{Key: "probabilities", Value: jsonvalue.Object{
+			{Key: "pin_as_answer", Value: 0.80}, {Key: "skip_not_answer", Value: 0.20},
+		}}})
+		o.Set("answer_role", jsonvalue.Object{{Key: "probabilities", Value: jsonvalue.Object{
+			{Key: "direct_answer", Value: 0.75},
+			{Key: "implicit_review_or_check_result", Value: 0.10},
+			{Key: "partial_finding_or_correction", Value: 0.05},
+			{Key: "unsolicited_info_on_work_order", Value: 0.02},
+			{Key: "already_answered_recap_or_followup", Value: 0.02},
+			{Key: "plan_promise_or_unconfirmed_guess", Value: 0.02},
+			{Key: "sidestep_or_question_back_only", Value: 0.02},
+			{Key: "routine_action_or_progress", Value: 0.02},
+		}}})
+		o.Set("user_intent_in_context", jsonvalue.Object{{Key: "probabilities", Value: jsonvalue.Object{
+			{Key: "explicit_question", Value: 0.85},
+			{Key: "implicit_info_review_or_check", Value: 0.05},
+			{Key: "task_plus_info_or_audit", Value: 0.05},
+			{Key: "pure_work_or_approval", Value: 0.05},
+		}}})
+	}, "answers")
+	scores, err := core.ParseMessageProbabilities(complete, request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := scores.Relevance(); got == nil || !got.Answer || got.Importance != 3 {
 		t.Fatalf("relevance = %+v", got)
 	}
-	// A replay from a worker predating calibration uses the old cutoff.
+	// A replay from a worker predating calibration uses the old fixed cutoff (0.85).
 	scores.AnswerCutoff = nil
 	if got := scores.Relevance(); got == nil || got.Answer || got.Importance != 3 {
 		t.Fatalf("legacy rating changed: %+v", got)
 	}
-	request.Set("previous_replies", []any{"A stale lock.", "Testing.", "All clear."})
-	scores, err = core.ParseMessageProbabilities(both, request)
+	// More prior replies raise the answer cutoff without altering importance.
+	request.Set("previous_replies", []any{"A stale lock.", "Testing.", "All clear.", "Rebuilding.", "Pushed."})
+	scores, err = core.ParseMessageProbabilities(complete, request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := scores.Relevance(); got == nil || got.Answer || got.Importance != 3 {
-		t.Fatalf("uncertain answer changed the importance judgment: %+v", got)
+		t.Fatalf("uncertain late-turn answer changed the importance judgment: %+v", got)
 	}
-	partial := glideTurnEdit(both, func(o *jsonvalue.Object) { o.SwapDelete("zero") }, "answers", "importance", "probabilities")
+	for _, axis := range []string{"answer_operator_view", "answer_role", "user_intent_in_context"} {
+		missing := glideTurnEdit(complete, func(o *jsonvalue.Object) { o.SwapDelete(axis) }, "answers")
+		if _, err := core.ParseMessageProbabilities(missing, request); err == nil {
+			t.Fatalf("accepted message response missing %s", axis)
+		}
+	}
+	partial := glideTurnEdit(complete, func(o *jsonvalue.Object) { o.SwapDelete("zero") }, "answers", "importance", "probabilities")
 	if _, err := core.ParseMessageProbabilities(partial, request); err == nil {
 		t.Fatal("accepted importance scores missing zero")
+	}
+	partialRole := glideTurnEdit(complete, func(o *jsonvalue.Object) { o.SwapDelete("direct_answer") }, "answers", "answer_role", "probabilities")
+	if _, err := core.ParseMessageProbabilities(partialRole, request); err == nil {
+		t.Fatal("accepted answer_role scores missing direct_answer")
+	}
+}
+
+func TestAskGlideTurnMessageV2CompactsWireAndCalibratesOnUncompactedRequest(t *testing.T) {
+	var gotPath string
+	var gotBody []byte
+	v2Answers := map[string]any{
+		"answers": map[string]any{
+			"answer":               map[string]any{"probabilities": map[string]float64{"yes": 0.60, "no": 0.40}},
+			"answer_operator_view": map[string]any{"probabilities": map[string]float64{"pin_as_answer": 0.50, "skip_not_answer": 0.50}},
+			"answer_role": map[string]any{"probabilities": map[string]float64{
+				"direct_answer": 0.70, "implicit_review_or_check_result": 0, "partial_finding_or_correction": 0,
+				"unsolicited_info_on_work_order": 0, "already_answered_recap_or_followup": 0.10,
+				"plan_promise_or_unconfirmed_guess": 0, "sidestep_or_question_back_only": 0, "routine_action_or_progress": 0.20,
+			}},
+			"user_intent_in_context": map[string]any{"probabilities": map[string]float64{
+				"explicit_question": 0.90, "implicit_info_review_or_check": 0, "task_plus_info_or_audit": 0, "pure_work_or_approval": 0.10,
+			}},
+			"importance": map[string]any{"probabilities": map[string]float64{
+				"zero": 0, "one": 0.20, "two": 0.50, "three": 0.20, "four": 0.10, "five": 0,
+			}},
+		},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		var err error
+		gotBody, err = io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(v2Answers); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+
+	longPrior := strings.Repeat("head ", 90) + strings.Repeat("mid ", 30) + strings.Repeat("tail ", 84)
+	messages := []core.EvidenceMessage{
+		{Role: "user", Text: "Why did CI fail?"},
+		{Role: "assistant", Text: longPrior},
+		{Role: "assistant", Text: "r1"},
+		{Role: "assistant", Text: "r2"},
+		{Role: "assistant", Text: "r3"},
+		{Role: "assistant", Text: "r4"},
+		{Role: "assistant", Text: "r5"},
+		{Role: "assistant", Text: "r6"},
+		{Role: "assistant", Text: "r7"},
+		{Role: "assistant", Text: "Found the root cause in the lock timeout."},
+	}
+	client := VerdictClient{endpoint: server.URL, client: server.Client()}
+	probs, err := client.askGlideTurn(
+		context.Background(),
+		&core.TurnEvidence{Phase: core.TurnPhaseMessage},
+		core.ContextHistory{Messages: messages},
+		&core.ActivityFacts{},
+		0,
+	)
+	if err != nil {
+		t.Fatalf("askGlideTurn: %v", err)
+	}
+	if gotPath != "/v2/message-relevance" {
+		t.Fatalf("path = %q, want /v2/message-relevance", gotPath)
+	}
+	parsedWire, err := jsonvalue.Parse(gotBody)
+	if err != nil {
+		t.Fatalf("parse wire body: %v", err)
+	}
+	wireObj := parsedWire.(jsonvalue.Object)
+	gotKeys := []string{wireObj[0].Key, wireObj[1].Key, wireObj[2].Key}
+	wantKeys := []string{"previous_replies", "latest_user_message", "message"}
+	if !reflect.DeepEqual(gotKeys, wantKeys) {
+		t.Fatalf("wire keys = %v, want %v", gotKeys, wantKeys)
+	}
+	wirePrevs := wireObj[0].Value.([]any)
+	wantPrevs := []any{strings.Repeat("head ", 90) + " ... " + strings.Repeat("tail ", 84), "r1", "[3 earlier replies omitted]", "r5", "r6", "r7"}
+	if !reflect.DeepEqual(wirePrevs, wantPrevs) {
+		t.Fatalf("wire previous_replies = %v, want %v", wirePrevs, wantPrevs)
+	}
+	// Exact Python reference for n_prev=8 (capped at 5), user len 16, msg len 41.
+	const wantCut = 0.263159326176521
+	if probs.AnswerCutoff == nil || math.Abs(*probs.AnswerCutoff-wantCut) > 1e-12 {
+		t.Fatalf("AnswerCutoff = %v, want %.15f", probs.AnswerCutoff, wantCut)
+	}
+	if rel := probs.Relevance(); rel == nil || !rel.Answer || rel.Importance != 2 {
+		t.Fatalf("Relevance() = %+v, want {Answer:true Importance:2}", rel)
+	}
+
+	// Direct SystemOne provider sends the same compacted state plus all five v2 questions.
+	byokClient := VerdictClient{
+		endpoint: server.URL,
+		client:   server.Client(),
+		provider: &core.JevProviderLaunch{Provider: core.JevProviderSystemOne, Model: "fastino/GLiDE"},
+	}
+	byokProbs, err := byokClient.askGlideTurn(
+		context.Background(),
+		&core.TurnEvidence{Phase: core.TurnPhaseMessage},
+		core.ContextHistory{Messages: messages},
+		&core.ActivityFacts{},
+		0,
+	)
+	if err != nil {
+		t.Fatalf("askGlideTurn (BYOK): %v", err)
+	}
+	parsedBYOK, err := jsonvalue.Parse(gotBody)
+	if err != nil {
+		t.Fatalf("parse BYOK body: %v", err)
+	}
+	byokStateVal, _ := parsedBYOK.(jsonvalue.Object).Get("state")
+	if !reflect.DeepEqual(byokStateVal, parsedWire) {
+		t.Fatalf("BYOK state differs from hosted wire state:\ngot:  %v\nwant: %v", byokStateVal, parsedWire)
+	}
+	byokQVal, _ := parsedBYOK.(jsonvalue.Object).Get("questions")
+	byokQObj := byokQVal.(jsonvalue.Object)
+	var gotQKeys []string
+	for _, m := range byokQObj {
+		gotQKeys = append(gotQKeys, m.Key)
+	}
+	wantQKeys := []string{"answer", "answer_operator_view", "answer_role", "user_intent_in_context", "importance"}
+	if !reflect.DeepEqual(gotQKeys, wantQKeys) {
+		t.Fatalf("BYOK question keys = %v, want %v", gotQKeys, wantQKeys)
+	}
+	if byokProbs.AnswerCutoff == nil || math.Abs(*byokProbs.AnswerCutoff-wantCut) > 1e-12 {
+		t.Fatalf("BYOK AnswerCutoff = %v, want %.15f", byokProbs.AnswerCutoff, wantCut)
 	}
 }

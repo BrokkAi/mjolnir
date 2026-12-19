@@ -859,7 +859,7 @@ func (c VerdictClient) askGlideLogged(
 ) (*VerdictAttempt, core.Probabilities, error) {
 	title, detail, contract := "Assess the completed turn", "Authorization and runtime observations.", "glide-turn-v1"
 	if evidence.Phase == core.TurnPhaseMessage {
-		title, detail, contract = "Rate the assistant message", "User question and recent replies.", "message-relevance-v1"
+		title, detail, contract = "Rate the assistant message", "User question and recent replies.", "message-relevance-v2"
 	}
 	var diagnostic *core.Attempt
 	if c.log != nil {
@@ -999,14 +999,21 @@ func (c VerdictClient) askGlideTurn(
 	if evidence.Phase == core.TurnPhaseMessage {
 		route = messageRoute
 	}
-	// A size refusal can shorten the request. Calibrate on the projection
-	// that actually succeeded, including its redactions.
+	// A size refusal can shorten the request. Calibrate on the uncompacted
+	// projection that actually succeeded, including its redactions, while
+	// sending the compacted v2 wire shape to the provider.
 	var request any
 	response, err := c.postGlide(ctx, route, authorization, false, 180*time.Second,
 		func(history *core.ContextHistory) (any, error) {
 			body, err := project(evidence, *history, facts, nativeAgentCount)
+			if err != nil {
+				return nil, err
+			}
 			request = body
-			return body, err
+			if evidence.Phase == core.TurnPhaseMessage {
+				return core.CompactMessageState(body)
+			}
+			return body, nil
 		})
 	if err != nil {
 		return core.Probabilities{}, err

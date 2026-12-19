@@ -1,4 +1,5 @@
 import messageQuestions from "../../../go/internal/core/data/activity/message_relevance.json" with { type: "json" };
+import messageQuestionsV2 from "../../../go/internal/core/data/activity/message_relevance_v2.json" with { type: "json" };
 import eotQuestions from "../../../go/internal/core/data/activity/eot_glide_questions.json" with { type: "json" };
 import { glide } from "./glide.ts";
 import handbackQuestions from "../../../go/internal/core/data/activity/handback_questions.json" with { type: "json" };
@@ -430,13 +431,42 @@ function eotEvidence(value: unknown): boolean {
     && Array.isArray(runtime_observations) && runtime_observations.every(v => typeof v === "string");
 }
 
-function messageEvidence(value: unknown): boolean {
+interface MessageEvidence {
+  latest_user_message: string;
+  previous_replies: string[];
+  message: string;
+}
+
+function messageEvidence(value: unknown): value is MessageEvidence {
   return object(value) && Object.keys(value).length === 3
     && typeof value.latest_user_message === "string" && typeof value.message === "string"
     && Array.isArray(value.previous_replies) && value.previous_replies.every(v => typeof v === "string");
 }
 
-async function glideVerdict(state: unknown, questions: typeof eotQuestions | typeof messageQuestions, classifyGlide: GlideRequest): Promise<Response> {
+const OMITTED_REPLIES_MARKER = /^\[[1-9]\d* earlier replies omitted\]$/;
+
+function clipMessageReply(text: string): string {
+  const chars = Array.from(text);
+  if (chars.length <= 900) return text;
+  return `${chars.slice(0, 450).join("")} ... ${chars.slice(-420).join("")}`;
+}
+
+// Compact previous_replies and place latest_user_message immediately adjacent
+// to message, matching the frozen GLiDE v2 evaluation wire shape. Idempotent
+// when callers (such as Go workers) already compacted previous_replies.
+function compactMessageStateV2(value: MessageEvidence): MessageEvidence {
+  const prevs = value.previous_replies;
+  const kept = prevs.length > 5 && !(prevs.length === 6 && OMITTED_REPLIES_MARKER.test(prevs[2]))
+    ? [...prevs.slice(0, 2), `[${prevs.length - 5} earlier replies omitted]`, ...prevs.slice(-3)]
+    : prevs;
+  return {
+    previous_replies: kept.map(clipMessageReply),
+    latest_user_message: value.latest_user_message,
+    message: value.message,
+  };
+}
+
+async function glideVerdict(state: unknown, questions: typeof eotQuestions | typeof messageQuestions | typeof messageQuestionsV2, classifyGlide: GlideRequest): Promise<Response> {
   const response = await classifyGlide(state, questions);
   if (!response.ok) return response;
   try {
@@ -459,6 +489,7 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const message = url.pathname === "/v1/message-relevance";
+    const messageV2 = url.pathname === "/v2/message-relevance";
     const eot = url.pathname === "/v1/glide-turn-verdict";
     const handback = url.pathname === "/v1/handback-verdict";
     const questionLocator = url.pathname === "/v1/question-locator";
@@ -467,12 +498,12 @@ export default {
     const afkQuestion = url.pathname === "/v1/afk-question-verdict";
     const continuationV2 = url.pathname === "/v2/continuation-verdict";
     const continuation = continuationV2 || url.pathname === "/v1/continuation-verdict";
-    if ((!message && !eot && !handback && !afkQuestion && !afkQuestionGlide && !questionLocator && !questionLocatorGlide && !continuation && url.pathname !== "/v1/turn-verdict" && url.pathname !== "/v2/turn-verdict" && url.pathname !== "/v3/turn-verdict" && url.pathname !== "/v4/turn-verdict" && url.pathname !== "/v5/turn-verdict" && url.pathname !== "/v6/turn-verdict" && url.pathname !== "/v7/turn-verdict") || url.search) return error("not_found", 404);
+    if ((!message && !messageV2 && !eot && !handback && !afkQuestion && !afkQuestionGlide && !questionLocator && !questionLocatorGlide && !continuation && url.pathname !== "/v1/turn-verdict" && url.pathname !== "/v2/turn-verdict" && url.pathname !== "/v3/turn-verdict" && url.pathname !== "/v4/turn-verdict" && url.pathname !== "/v5/turn-verdict" && url.pathname !== "/v6/turn-verdict" && url.pathname !== "/v7/turn-verdict") || url.search) return error("not_found", 404);
     if (request.method !== "POST") return error("method_not_allowed", 405, { Allow: "POST" });
     if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
       return error("unsupported_media_type", 415);
     }
-    const fastino = message || handback || eot || questionLocatorGlide || afkQuestionGlide;
+    const fastino = message || messageV2 || handback || eot || questionLocatorGlide || afkQuestionGlide;
     const ownKey = fastino ? request.headers.get("X-Fastino-Key") : null;
     const key = ownKey ?? (fastino ? env.FASTINO_API_KEY : env.TYPESAFE_API_KEY)?.trim();
     if (!key) return error(ownKey === null ? "service_unavailable" : "invalid_fastino_key", ownKey === null ? 503 : 400);
@@ -517,6 +548,7 @@ export default {
       return cause instanceof BodyTooLarge ? error("body_too_large", 413) : error("invalid_json", 400);
     }
     if (message) return messageEvidence(state) ? glideVerdict(state, messageQuestions, classifyGlide) : error("invalid_evidence", 400);
+    if (messageV2) return messageEvidence(state) ? glideVerdict(compactMessageStateV2(state), messageQuestionsV2, classifyGlide) : error("invalid_evidence", 400);
     if (eot) return eotEvidence(state) ? glideVerdict(state, eotQuestions, classifyGlide) : error("invalid_evidence", 400);
     if (handback) return glideEvidence(state) ? handbackVerdict(state, classifyGlide) : error("invalid_evidence", 400);
     if (questionLocatorGlide) return questionLocatorRequest(state) ? questionLocatorGlideVerdict(state, classifyGlide) : error("invalid_evidence", 400);

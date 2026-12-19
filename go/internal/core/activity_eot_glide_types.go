@@ -142,16 +142,66 @@ func (v *Attention) UnmarshalJSON(data []byte) error {
 // valid.
 var optionalAxes = []string{"attention"}
 
+type answerOperatorViewScores struct {
+	PinAsAnswer   float64 `json:"pin_as_answer"`
+	SkipNotAnswer float64 `json:"skip_not_answer"`
+}
+
+type answerRoleScores struct {
+	DirectAnswer                   float64 `json:"direct_answer"`
+	ImplicitReviewOrCheckResult    float64 `json:"implicit_review_or_check_result"`
+	PartialFindingOrCorrection     float64 `json:"partial_finding_or_correction"`
+	UnsolicitedInfoOnWorkOrder     float64 `json:"unsolicited_info_on_work_order"`
+	AlreadyAnsweredRecapOrFollowup float64 `json:"already_answered_recap_or_followup"`
+	PlanPromiseOrUnconfirmedGuess  float64 `json:"plan_promise_or_unconfirmed_guess"`
+	SidestepOrQuestionBackOnly     float64 `json:"sidestep_or_question_back_only"`
+	RoutineActionOrProgress        float64 `json:"routine_action_or_progress"`
+}
+
+type userIntentScores struct {
+	ExplicitQuestion          float64 `json:"explicit_question"`
+	ImplicitInfoReviewOrCheck float64 `json:"implicit_info_review_or_check"`
+	TaskPlusInfoOrAudit       float64 `json:"task_plus_info_or_audit"`
+	PureWorkOrApproval        float64 `json:"pure_work_or_approval"`
+}
+
+type messageV2Answers struct {
+	Answer              *Distribution[AnswerScores]             `json:"answer"`
+	AnswerOperatorView  *Distribution[answerOperatorViewScores] `json:"answer_operator_view"`
+	AnswerRole          *Distribution[answerRoleScores]         `json:"answer_role"`
+	UserIntentInContext *Distribution[userIntentScores]         `json:"user_intent_in_context"`
+	Importance          *Distribution[ImportanceScores]         `json:"importance"`
+}
+
 // ProbabilitiesParse validates a GLiDE response's answers against the
 // bundled questions and decodes them.
 func ProbabilitiesParse(response any) (Probabilities, error) {
-	return parseGlideAnswers(response, Questions)
-}
-
-func ParseMessageProbabilities(response, request any) (Probabilities, error) {
-	p, err := parseGlideAnswers(response, MessageQuestions)
+	data, err := validateGlideAnswers(response, Questions, optionalAxes)
 	if err != nil {
 		return Probabilities{}, err
+	}
+	var probabilities Probabilities
+	if err := json.Unmarshal(data, &probabilities); err != nil {
+		return Probabilities{}, err
+	}
+	return probabilities, nil
+}
+
+// ParseMessageProbabilities validates all five v2 message-relevance
+// distributions against MessageQuestions and folds them into AnswerCutoff
+// computed from the uncompacted redacted message request.
+func ParseMessageProbabilities(response, request any) (Probabilities, error) {
+	data, err := validateGlideAnswers(response, MessageQuestions, nil)
+	if err != nil {
+		return Probabilities{}, err
+	}
+	var parsed messageV2Answers
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return Probabilities{}, err
+	}
+	if parsed.Answer == nil || parsed.AnswerOperatorView == nil || parsed.AnswerRole == nil ||
+		parsed.UserIntentInContext == nil || parsed.Importance == nil {
+		return Probabilities{}, errors.New("missing GLiDE message distribution")
 	}
 	user, userOK := agentJSONString(request, "latest_user_message")
 	message, messageOK := agentJSONString(request, "message")
@@ -160,30 +210,33 @@ func ParseMessageProbabilities(response, request any) (Probabilities, error) {
 	if !userOK || !messageOK || !repliesOK {
 		return Probabilities{}, errors.New("missing GLiDE message evidence")
 	}
-	cutoff := p.Importance.Probabilities.answerCutoff(user, message, len(replies))
-	p.AnswerCutoff = &cutoff
-	return p, nil
+	cutoff := parsed.answerCutoff(user, message, len(replies))
+	return Probabilities{
+		AnswerCutoff: &cutoff,
+		Answer:       parsed.Answer,
+		Importance:   parsed.Importance,
+	}, nil
 }
 
-func parseGlideAnswers(response any, bundle string) (Probabilities, error) {
+func validateGlideAnswers(response any, bundle string, optional []string) ([]byte, error) {
 	answers, ok := agentJSONGet(response, "answers")
 	if !ok {
-		return Probabilities{}, errors.New("missing GLiDE answers")
+		return nil, errors.New("missing GLiDE answers")
 	}
 	parsed, err := jsonvalue.Parse([]byte(bundle))
 	if err != nil {
-		return Probabilities{}, err
+		return nil, err
 	}
 	questions, _ := agentJSONMembers(parsed)
 	for _, question := range questions {
 		axis := question.Key
-		if _, present := agentJSONGet(answers, axis); slices.Contains(optionalAxes, axis) && !present {
+		if _, present := agentJSONGet(answers, axis); slices.Contains(optional, axis) && !present {
 			continue
 		}
 		distribution, _ := agentJSONPointer(answers, axis, "probabilities")
 		scores, isObject := agentJSONMembers(distribution)
 		if !isObject {
-			return Probabilities{}, errors.New("missing GLiDE distribution")
+			return nil, errors.New("missing GLiDE distribution")
 		}
 		criteriaValue, _ := agentJSONGet(question.Value, "criteria")
 		criteria, _ := agentJSONMembers(criteriaValue)
@@ -198,7 +251,7 @@ func parseGlideAnswers(response any, bundle string) (Probabilities, error) {
 				probability >= 0 && probability <= 1
 		}
 		if !valid {
-			return Probabilities{}, fmt.Errorf("invalid GLiDE distribution for %s", axis)
+			return nil, fmt.Errorf("invalid GLiDE distribution for %s", axis)
 		}
 		var sum float64
 		for _, score := range scores {
@@ -206,16 +259,8 @@ func parseGlideAnswers(response any, bundle string) (Probabilities, error) {
 			sum += probability
 		}
 		if math.Abs(sum-1.0) > 0.03 {
-			return Probabilities{}, fmt.Errorf("unnormalized GLiDE distribution for %s", axis)
+			return nil, fmt.Errorf("unnormalized GLiDE distribution for %s", axis)
 		}
 	}
-	data, err := jsonvalue.Marshal(answers)
-	if err != nil {
-		return Probabilities{}, err
-	}
-	var probabilities Probabilities
-	if err := json.Unmarshal(data, &probabilities); err != nil {
-		return Probabilities{}, err
-	}
-	return probabilities, nil
+	return jsonvalue.Marshal(answers)
 }
