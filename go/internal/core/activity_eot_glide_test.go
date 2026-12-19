@@ -281,7 +281,7 @@ func TestMessageProbabilitiesV2MatchesFrozenCalibration(t *testing.T) {
 	}
 }
 
-func TestCompactMessageStateOrderClippingAndIdempotency(t *testing.T) {
+func TestCompactMessageStateOrderClippingAndLiteralMarkerText(t *testing.T) {
 	longReply := strings.Repeat("🚀", 450) + strings.Repeat("middle", 40) + strings.Repeat("锁", 420)
 	prevs := make([]any, 10)
 	for i := range prevs {
@@ -314,12 +314,20 @@ func TestCompactMessageStateOrderClippingAndIdempotency(t *testing.T) {
 		gotPrevs[3] != "reply-7" || gotPrevs[4] != "reply-8" || gotPrevs[5] != "reply-9" {
 		t.Fatalf("compacted replies = %v", gotPrevs)
 	}
-	// Calling CompactMessageState a second time must preserve the omitted count.
-	again, err := CompactMessageState(compacted)
+	// A genuine six-reply exchange whose third reply looks like an omission marker
+	// must still be compacted unconditionally (replacing the third reply with
+	// "[1 earlier replies omitted]").
+	sixWithLiteralMarker := jsonvalue.Object{
+		{Key: "latest_user_message", Value: "Why did it fail?"},
+		{Key: "previous_replies", Value: []any{"r0", "r1", "[5 earlier replies omitted]", "r3", "r4", "r5"}},
+		{Key: "message", Value: "Stale lock."},
+	}
+	compactedSix, err := CompactMessageState(sixWithLiteralMarker)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(again, compacted) {
-		t.Fatalf("CompactMessageState is not idempotent:\nfirst:  %v\nsecond: %v", compacted, again)
+	wantSix := []any{"r0", "r1", "[1 earlier replies omitted]", "r3", "r4", "r5"}
+	if !reflect.DeepEqual(compactedSix[0].Value, wantSix) {
+		t.Fatalf("six-reply literal marker = %v, want %v", compactedSix[0].Value, wantSix)
 	}
 }

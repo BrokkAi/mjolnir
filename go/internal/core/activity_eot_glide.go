@@ -155,23 +155,6 @@ const (
 	messageReplyTailRunes = 420
 )
 
-func isOmittedRepliesMarker(s string) bool {
-	const prefix, suffix = "[", " earlier replies omitted]"
-	if !strings.HasPrefix(s, prefix) || !strings.HasSuffix(s, suffix) {
-		return false
-	}
-	num := s[len(prefix) : len(s)-len(suffix)]
-	if len(num) == 0 || num[0] < '1' || num[0] > '9' {
-		return false
-	}
-	for i := 1; i < len(num); i++ {
-		if num[i] < '0' || num[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 func clipMessageReply(s string) string {
 	if utf8.RuneCountInString(s) <= messageReplyMaxRunes {
 		return s
@@ -180,9 +163,10 @@ func clipMessageReply(s string) string {
 	return string(runes[:messageReplyHeadRunes]) + " ... " + string(runes[len(runes)-messageReplyTailRunes:])
 }
 
-// CompactMessageState trims previous_replies and places latest_user_message
-// immediately adjacent to message, matching the frozen GLiDE v2 evaluation
-// wire format. It is idempotent on already-compacted states.
+// CompactMessageState trims raw previous_replies once and places
+// latest_user_message immediately adjacent to message, matching the frozen
+// GLiDE v2 evaluation wire format. Callers must pass uncompacted replies;
+// assistant text is never inspected for synthetic markers.
 func CompactMessageState(request any) (jsonvalue.Object, error) {
 	user, userOK := agentJSONString(request, "latest_user_message")
 	message, messageOK := agentJSONString(request, "message")
@@ -200,7 +184,7 @@ func CompactMessageState(request any) (jsonvalue.Object, error) {
 		raw[i] = text
 	}
 	var kept []string
-	if len(raw) > 5 && !(len(raw) == 6 && isOmittedRepliesMarker(raw[2])) {
+	if len(raw) > 5 {
 		kept = make([]string, 0, 6)
 		kept = append(kept, raw[:2]...)
 		kept = append(kept, fmt.Sprintf("[%d earlier replies omitted]", len(raw)-5))
@@ -224,7 +208,7 @@ func CompactMessageState(request any) (jsonvalue.Object, error) {
 // threshold (-2.106488774442306) into the intercept and is inverted into an
 // exact equivalent AnswerCutoff so Relevance() and older daemons replaying
 // journals evaluate p(answer=yes) >= cutoff identically. Count Unicode code
-// points in the uncompacted redacted request used for classification.
+// points in the redacted request used for classification.
 const (
 	messageV2PrevCap      = 5
 	messageV2Intercept    = 1.3552105707400153
@@ -272,7 +256,7 @@ func (p *Probabilities) messageAnswerCutoff(user, message string, previous int) 
 		if messageV2WAnswerYes*logFloor+rest >= 0 {
 			return 0.0
 		}
-		return 1.01
+		return math.Nextafter(messageV2AnswerFloor, 1.0)
 	default:
 		return math.Exp(logCut)
 	}

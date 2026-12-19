@@ -13,6 +13,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -175,9 +176,12 @@ func TestGlideRelevanceRequiresCompleteDistributions(t *testing.T) {
 	}
 }
 
-func TestAskGlideTurnMessageV2CompactsWireAndCalibratesOnUncompactedRequest(t *testing.T) {
-	var gotPath string
-	var gotBody []byte
+func TestAskGlideTurnMessageV2CompactsWireAndCalibratesCutoff(t *testing.T) {
+	type capturedRequest struct {
+		path string
+		body []byte
+	}
+	captured := make(chan capturedRequest, 4)
 	v2Answers := map[string]any{
 		"answers": map[string]any{
 			"answer":               map[string]any{"probabilities": map[string]float64{"yes": 0.60, "no": 0.40}},
@@ -196,13 +200,12 @@ func TestAskGlideTurnMessageV2CompactsWireAndCalibratesOnUncompactedRequest(t *t
 		},
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		var err error
-		gotBody, err = io.ReadAll(r.Body)
+		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Error(err)
 			return
 		}
+		captured <- capturedRequest{path: r.URL.Path, body: body}
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(v2Answers); err != nil {
 			t.Error(err)
@@ -234,10 +237,11 @@ func TestAskGlideTurnMessageV2CompactsWireAndCalibratesOnUncompactedRequest(t *t
 	if err != nil {
 		t.Fatalf("askGlideTurn: %v", err)
 	}
-	if gotPath != "/v2/message-relevance" {
-		t.Fatalf("path = %q, want /v2/message-relevance", gotPath)
+	hostedReq := <-captured
+	if hostedReq.path != "/v2/message-relevance" {
+		t.Fatalf("path = %q, want /v2/message-relevance", hostedReq.path)
 	}
-	parsedWire, err := jsonvalue.Parse(gotBody)
+	parsedWire, err := jsonvalue.Parse(hostedReq.body)
 	if err != nil {
 		t.Fatalf("parse wire body: %v", err)
 	}
@@ -277,7 +281,8 @@ func TestAskGlideTurnMessageV2CompactsWireAndCalibratesOnUncompactedRequest(t *t
 	if err != nil {
 		t.Fatalf("askGlideTurn (BYOK): %v", err)
 	}
-	parsedBYOK, err := jsonvalue.Parse(gotBody)
+	byokReq := <-captured
+	parsedBYOK, err := jsonvalue.Parse(byokReq.body)
 	if err != nil {
 		t.Fatalf("parse BYOK body: %v", err)
 	}
@@ -318,21 +323,20 @@ func TestAskGlideLoggedMessageV2RecordsCompactedRequestAndAllFiveAxes(t *testing
 			}},
 		},
 	}
-	var attempts int
-	var acceptedBody []byte
+	var attempts atomic.Int32
+	acceptedCh := make(chan []byte, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Error(err)
 			return
 		}
-		attempts++
-		if attempts == 1 {
+		if attempts.Add(1) == 1 {
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
 			_, _ = w.Write([]byte(`{"error":"body_too_large"}`))
 			return
 		}
-		acceptedBody = body
+		acceptedCh <- body
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(v2Answers); err != nil {
 			t.Error(err)
@@ -374,9 +378,10 @@ func TestAskGlideLoggedMessageV2RecordsCompactedRequestAndAllFiveAxes(t *testing
 	if err != nil {
 		t.Fatalf("askGlideLogged: %v", err)
 	}
-	if attempts != 2 {
-		t.Fatalf("attempts = %d, want 2 (initial 413 + shrunk retry)", attempts)
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("attempts = %d, want 2 (initial 413 + shrunk retry)", got)
 	}
+	acceptedBody := <-acceptedCh
 
 	page, err := core.JevRead(logDir, "diag-session", nil)
 	if err != nil {

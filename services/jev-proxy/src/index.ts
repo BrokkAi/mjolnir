@@ -431,39 +431,10 @@ function eotEvidence(value: unknown): boolean {
     && Array.isArray(runtime_observations) && runtime_observations.every(v => typeof v === "string");
 }
 
-interface MessageEvidence {
-  latest_user_message: string;
-  previous_replies: string[];
-  message: string;
-}
-
-function messageEvidence(value: unknown): value is MessageEvidence {
+function messageEvidence(value: unknown): boolean {
   return object(value) && Object.keys(value).length === 3
     && typeof value.latest_user_message === "string" && typeof value.message === "string"
     && Array.isArray(value.previous_replies) && value.previous_replies.every(v => typeof v === "string");
-}
-
-const OMITTED_REPLIES_MARKER = /^\[[1-9]\d* earlier replies omitted\]$/;
-
-function clipMessageReply(text: string): string {
-  const chars = Array.from(text);
-  if (chars.length <= 900) return text;
-  return `${chars.slice(0, 450).join("")} ... ${chars.slice(-420).join("")}`;
-}
-
-// Compact previous_replies and place latest_user_message immediately adjacent
-// to message, matching the frozen GLiDE v2 evaluation wire shape. Idempotent
-// when callers (such as Go workers) already compacted previous_replies.
-function compactMessageStateV2(value: MessageEvidence): MessageEvidence {
-  const prevs = value.previous_replies;
-  const kept = prevs.length > 5 && !(prevs.length === 6 && OMITTED_REPLIES_MARKER.test(prevs[2]))
-    ? [...prevs.slice(0, 2), `[${prevs.length - 5} earlier replies omitted]`, ...prevs.slice(-3)]
-    : prevs;
-  return {
-    previous_replies: kept.map(clipMessageReply),
-    latest_user_message: value.latest_user_message,
-    message: value.message,
-  };
 }
 
 async function glideVerdict(state: unknown, questions: typeof eotQuestions | typeof messageQuestions | typeof messageQuestionsV2, classifyGlide: GlideRequest): Promise<Response> {
@@ -548,7 +519,7 @@ export default {
       return cause instanceof BodyTooLarge ? error("body_too_large", 413) : error("invalid_json", 400);
     }
     if (message) return messageEvidence(state) ? glideVerdict(state, messageQuestions, classifyGlide) : error("invalid_evidence", 400);
-    if (messageV2) return messageEvidence(state) ? glideVerdict(compactMessageStateV2(state), messageQuestionsV2, classifyGlide) : error("invalid_evidence", 400);
+    if (messageV2) return messageEvidence(state) ? glideVerdict(state, messageQuestionsV2, classifyGlide) : error("invalid_evidence", 400);
     if (eot) return eotEvidence(state) ? glideVerdict(state, eotQuestions, classifyGlide) : error("invalid_evidence", 400);
     if (handback) return glideEvidence(state) ? handbackVerdict(state, classifyGlide) : error("invalid_evidence", 400);
     if (questionLocatorGlide) return questionLocatorRequest(state) ? questionLocatorGlideVerdict(state, classifyGlide) : error("invalid_evidence", 400);

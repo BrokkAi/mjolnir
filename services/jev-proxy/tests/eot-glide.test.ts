@@ -135,20 +135,14 @@ test("a message has its own questions and requires no completed turn", async t =
   assert.equal((await ask(input)).status, 502);
 });
 
-test("v2 message relevance pins frozen questions, compacts previous_replies idempotently, and validates all five axes", async t => {
+test("v2 message relevance pins frozen questions, forwards caller state verbatim, and validates all five axes", async t => {
   const bytes = readFileSync(new URL("../../../go/internal/core/data/activity/message_relevance_v2.json", import.meta.url));
   assert.equal(
     createHash("sha256").update(bytes).digest("hex"),
     "e89edc5c2196ac08587ecee8e11b373999c70946ceafb54d119e9bd38153d43a",
   );
-  const longReply = "🚀".repeat(450) + "middle".repeat(40) + "锁".repeat(420);
   const input = {
-    latest_user_message: "Why did it fail?",
-    previous_replies: [longReply, "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9"],
-    message: "A stale lock.",
-  };
-  const expectedState = {
-    previous_replies: ["🚀".repeat(450) + " ... " + "锁".repeat(420), "r1", "[5 earlier replies omitted]", "r7", "r8", "r9"],
+    previous_replies: ["r0", "r1", "[5 earlier replies omitted]", "r7", "r8", "r9"],
     latest_user_message: "Why did it fail?",
     message: "A stale lock.",
   };
@@ -167,7 +161,7 @@ test("v2 message relevance pins frozen questions, compacts previous_replies idem
   } };
   const mock = t.mock.method(globalThis, "fetch", async (_url, options) => {
     const { state: sent, questions: q } = JSON.parse(options!.body as string);
-    assert.deepEqual(sent, expectedState);
+    assert.deepEqual(sent, input);
     assert.deepEqual(Object.keys(sent), ["previous_replies", "latest_user_message", "message"]);
     assert.deepEqual(Object.keys(q), ["answer", "answer_operator_view", "answer_role", "user_intent_in_context", "importance"]);
     return Response.json(result);
@@ -175,10 +169,7 @@ test("v2 message relevance pins frozen questions, compacts previous_replies idem
   const ask = (body: unknown) => proxy.fetch(new Request("https://proxy.example/v2/message-relevance", request(body)), env);
   assert.equal((await ask(state)).status, 400);
   assert.equal(mock.mock.callCount(), 0);
-  // Raw uncompacted input is compacted on the wire.
   assert.deepEqual(await (await ask(input)).json(), result);
-  // Already-compacted worker input passes through idempotently without losing the omitted count.
-  assert.deepEqual(await (await ask(expectedState)).json(), result);
   // Missing one of the five axes returns 502.
   const incomplete = { answers: { answer: result.answers.answer, importance: result.answers.importance } };
   t.mock.method(globalThis, "fetch", async () => Response.json(incomplete));
