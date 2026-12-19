@@ -222,6 +222,26 @@ func TestNotificationMessageReadsOnlyCurrentOrRetainedEntries(t *testing.T) {
 		t.Fatalf("priority activity-only form status = %d, want 404", staleForm.Code)
 	}
 
+	locatingApp := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
+		snapshot.Sessions.Rows.GetMut("session-1").NotificationCard = &wiretypes.NotificationCard{
+			Badge: core.NotificationKindNeedsInput,
+			Entries: []core.NotificationStackEntry{
+				{CompletedOrdinal: 5, Kind: core.NotificationKindNeedsInput, Message: core.EntryMessageLocating{}},
+			},
+		}
+		snapshot.PriorityActivity = &core.PriorityActivity{Items: []core.PriorityItem{
+			{SessionID: "session-1", Message: &core.PriorityMessageRef{ThroughOrdinal: 5}},
+		}}
+	}, nil)
+	locatingCookie := loginCookie(t, locatingApp.handler)
+	locatingResp := request(locatingApp.handler, http.MethodGet, "/api/v1/sessions/session-1/notification-message?through=5", cookieHeader(locatingCookie), "")
+	if locatingResp.Code != http.StatusOK {
+		t.Fatalf("locating activity through=5: %d %s", locatingResp.Code, locatingResp.Body)
+	}
+	if got, want := jsonValue(t, locatingResp.Body.String()), map[string]any{"session_id": "session-1", "text": "bounded"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("locating activity through=5 body = %v, want %v", got, want)
+	}
+
 	for _, invalid := range []string{
 		"",
 		"holder=session-1&requests=elicitation-1",

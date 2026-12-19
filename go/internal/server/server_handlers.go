@@ -609,25 +609,26 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 			message, ok := candidate.Message.(core.EntryMessageFound)
 			return ok && selector == byMessage && *expected.MessageID == message.Value
 		}
+		// Check Priority references before the live notification card so a
+		// normalized Activity through_ordinal lookup still resolves while the
+		// live card entry for that completion is still EntryMessageLocating.
+		for ref := range core.PriorityReferences(snapshot.PriorityNotifications, snapshot.PriorityActivity) {
+			if ref.SessionID != sessionID || ref.Message == nil {
+				continue
+			}
+			if selector == byMessage && ref.Message.MessageID != "" && ref.Message.MessageID == *expected.MessageID {
+				entry = &core.NotificationStackEntry{Message: core.EntryMessageFound{Value: ref.Message.MessageID}}
+				break
+			}
+			if selector == byCompletion && ref.Message.ThroughOrdinal > 0 && ref.Message.ThroughOrdinal == *expected.Through {
+				entry = &core.NotificationStackEntry{Message: core.EntryMessageNone{}, CompletedOrdinal: ref.Message.ThroughOrdinal}
+				break
+			}
+		}
 		if card := session.NotificationCard; entry == nil && card != nil {
 			for i := range card.Entries {
 				if matches(&card.Entries[i]) {
 					entry = &card.Entries[i]
-					break
-				}
-			}
-		}
-		if entry == nil {
-			for ref := range core.PriorityReferences(snapshot.PriorityNotifications, snapshot.PriorityActivity) {
-				if ref.SessionID != sessionID || ref.Message == nil {
-					continue
-				}
-				if selector == byMessage && ref.Message.MessageID != "" && ref.Message.MessageID == *expected.MessageID {
-					entry = &core.NotificationStackEntry{Message: core.EntryMessageFound{Value: ref.Message.MessageID}}
-					break
-				}
-				if selector == byCompletion && ref.Message.ThroughOrdinal > 0 && ref.Message.ThroughOrdinal == *expected.Through {
-					entry = &core.NotificationStackEntry{Message: core.EntryMessageNone{}, CompletedOrdinal: ref.Message.ThroughOrdinal}
 					break
 				}
 			}
