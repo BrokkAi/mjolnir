@@ -95,7 +95,7 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
     {item.kind === 'native' ? <>
       <h2 className="mt-3 font-semibold">{t('Waiting for your input')}</h2>
       {item.form?.message && <MarkdownContent compact text={item.form.message} />}
-    </> : item.message ? <LazyMessage key={item.message.revision} sessionId={item.session_id} selector={priorityMessageSelector(item.message)} summary={!showEditor} expanded={showEditor || expandedMessage} /> :
+    </> : item.message ? <LazyMessage key={item.message.revision} sessionId={item.session_id} selector={priorityMessageSelector(item.message)} summary={!showEditor} expanded={expandedMessage} /> :
       <h2 className="mt-3 font-semibold">{item.headline || t('Agent has finished its work')}</h2>}
     {activity && !showEditor && item.message && <button type="button" aria-expanded={expandedMessage} className="mt-1 text-xs font-semibold text-accent" onClick={() => setExpandedMessage(value => !value)}>
       {expandedMessage ? t('Hide') : tc('show message', 'Read')}

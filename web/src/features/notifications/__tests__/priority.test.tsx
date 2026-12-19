@@ -382,6 +382,48 @@ it('keeps Quick Reply DOM state through message revision changes and keeps a foc
   expect(screen.queryByRole('textbox', { name: 'Quick Reply' })).toBeNull();
 });
 
+it('loads visible Quick Reply messages only on intersection, including after an offscreen revision', async () => {
+  const observers: { root: Element; fire: (visible: boolean) => void }[] = [];
+  vi.stubGlobal('IntersectionObserver', class {
+    root?: Element;
+    constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
+    observe(root: Element) {
+      this.root = root;
+      observers.push({ root, fire: visible => this.callback([{ isIntersecting: visible }]) });
+    }
+    disconnect() {}
+  });
+  const first = followUp({ id: 'reply:s1:r1', message: { message_id: 'r1', revision: 1 } });
+  const second = followUp({ id: 'reply:s1:r2', message: { message_id: 'r2', revision: 1 } });
+  install([first, second], []);
+  const { mockFetch } = await import('../../../test-utils');
+  const { calls } = mockFetch({
+    '/api/v1/sessions/s1/notification-message': url => new Response(JSON.stringify({
+      session_id: 's1', text: url.includes('r1') ? 'First full text' : 'Second full text',
+    }), { status: 200 }),
+  });
+  render(<NotificationsView />);
+  expect(calls).toHaveLength(0);
+  expect(observers).toHaveLength(2);
+  act(() => observers[0].fire(true));
+  expect(await screen.findByText('First full text')).toBeInTheDocument();
+  expect(calls).toHaveLength(1);
+  expect(calls[0].url).toContain('message_id=r1');
+  act(() => useSessionStore.getState().applyFrame({
+    kind: 'delta', from: cursor(1), cursor: cursor(2),
+    metadata: {
+      revision: 2, server_time_ms: 2, generated_at: 't',
+      priority_decisions: priorityDecisions([first, { ...second, message: { message_id: 'r2', revision: 2 } }], { revision: 2 }),
+    },
+    sessions: [], detail_changed: [], interned: {},
+  }));
+  expect(calls).toHaveLength(1);
+  act(() => observers.at(-1)!.fire(true));
+  expect(await screen.findByText('Second full text')).toBeInTheDocument();
+  expect(calls).toHaveLength(2);
+  expect(calls[1].url).toContain('message_id=r2');
+});
+
 it('shares one target-session draft between Decisions and Activity and sends to the target', async () => {
   const item = followUp({ target_session_id: 'target' });
   install([item], [item]);
