@@ -964,6 +964,7 @@ func TestRichSnapshotRoundTripAndSinglePartUpdate(t *testing.T) {
 	s.PublishedRatings = map[string]core.MessagePosition{"agent:test": {First: 4, Named: true, Published: 5}}
 	s.MessageStream = &core.MessageStream{Open: "agent:test", Position: core.MessagePosition{First: 4, Named: true}, Last: 5}
 	s.CompletedReplyMessage = str("reply")
+	s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = "agent:reply", 6, true
 	s.WorkLiveness = &core.WorkLiveness{CompletedOrdinal: 7, Alive: 1, CheckedAtMs: 99}
 	unavailable := core.WorkFactsUnavailable("fixture")
 	s.HarnessTurnWork = &core.HarnessTurnWork{CompletedOrdinal: 7, Facts: unavailable}

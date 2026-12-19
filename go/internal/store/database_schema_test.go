@@ -3382,9 +3382,11 @@ func TestSteeringMigrationRefusesBuildsThatCannotReadReturnedSteers(t *testing.T
 	schemaTestExpectState(t, schema, schemaVersion, minimumCompatibleVersion)
 	schemaTestIncompatible(t, schema.ensureSupportedBy(47), minimumCompatibleVersion)
 	schemaTestMust(t, upgraded.Close())
-	// The upgrade records `local` on a local placement.
+	// The upgrade records `local` on a local placement, and the priority
+	// redesign migration discards a stopped session's decisions once.
 	local := core.MachineID(core.LocalMachineID)
 	record.MachineID = &local
+	record.DecisionsEpoch = 1
 	if loaded := schemaTestSession(t, schemaTestLoadState(t, path), record.ID); !reflect.DeepEqual(loaded, record) {
 		t.Fatalf("loaded %#v\nwant %#v", loaded, record)
 	}
@@ -3411,9 +3413,11 @@ func TestDurableTargetMigrationPreservesSessionsAndRefusesPreviousBuilds(t *test
 	schemaTestExpectState(t, schema, schemaVersion, minimumCompatibleVersion)
 	schemaTestIncompatible(t, schema.ensureSupportedBy(45), minimumCompatibleVersion)
 	schemaTestMust(t, upgraded.Close())
-	// The upgrade records `local` on a local placement.
+	// The upgrade records `local` on a local placement, and the priority
+	// redesign migration discards a stopped session's decisions once.
 	local := core.MachineID(core.LocalMachineID)
 	record.MachineID = &local
+	record.DecisionsEpoch = 1
 	if restored := schemaTestSession(t, schemaTestLoadState(t, path), record.ID); !reflect.DeepEqual(restored, record) {
 		t.Fatalf("restored %#v\nwant %#v", restored, record)
 	}
