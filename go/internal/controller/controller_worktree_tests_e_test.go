@@ -198,7 +198,7 @@ func TestAWindowsSessionRunsInTheSelectedCheckoutAndSaysWhatThatLacksOnce(t *tes
 	session := RawSessionOn("winbox", `C:\Users\dev\repo`)
 	controller := worktreeTestsController(config, session)
 	host := newWindowsGitHost()
-	_, planned, err := controller.planManagedRawWorktree(session.ID, host)
+	_, planned, err := controller.planManagedRawWorktree(session.ID, host, nil)
 	requireNoError(t, err)
 	if planned {
 		t.Fatal("a Windows session planned a managed checkout")
@@ -246,7 +246,7 @@ func TestAWindowsSessionRunsInTheSelectedCheckoutAndSaysWhatThatLacksOnce(t *tes
 		record := controller.State.Sessions.GetMut(session.ID)
 		record.LaunchBranch = choice.branch
 		record.LaunchBase = choice.base
-		_, _, err := controller.planManagedRawWorktree(session.ID, host)
+		_, _, err := controller.planManagedRawWorktree(session.ID, host, nil)
 		requireErrorContains(t, err, "`branch` and `base`")
 	}
 	record := controller.State.Sessions.GetMut(session.ID)
@@ -256,7 +256,7 @@ func TestAWindowsSessionRunsInTheSelectedCheckoutAndSaysWhatThatLacksOnce(t *tes
 	// An explicit managed clone is refused, naming the issue.
 	managed := true
 	controller.State.Sessions.GetMut(session.ID).CreateManagedWorktree = &managed
-	_, _, err = controller.planManagedRawWorktree(session.ID, host)
+	_, _, err = controller.planManagedRawWorktree(session.ID, host, nil)
 	requireErrorContains(t, err, "#1791")
 }
 
@@ -323,7 +323,7 @@ func TestAWindowsProjectPreflightOffersOnlyTheDirectCheckout(t *testing.T) {
 	create := options.Available && options.DefaultCreate
 	session.CreateManagedWorktree = &create
 	controller = worktreeTestsController(controller.Config, session)
-	_, planned, err := controller.planManagedRawWorktree(session.ID, host)
+	_, planned, err := controller.planManagedRawWorktree(session.ID, host, nil)
 	requireNoError(t, err)
 	if planned {
 		t.Fatal("a Windows session planned a managed checkout")
