@@ -30,6 +30,7 @@ func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection) {
 		if attention := p.Metadata.SessionAttention.GetShared(id); attention != nil {
 			s.Attention = *attention
 		}
+		s.FailureGen, _ = currentFailureGeneration(p, id)
 		if verdict := p.Verdicts.GetShared(id); verdict != nil {
 			// verdict.WorkComplete already enforces Running, SubtreeIdle, unmuted,
 			// non-subagent, and non-blocked attention while remaining present when

@@ -485,10 +485,21 @@ func TestPriorityTailRevisionCache(t *testing.T) {
 func TestPriorityActivityVisibilityImmediate(t *testing.T) {
 	h := runtimeHistory{incarnation: "i"}
 	var p wiretypes.RuntimeProjection
-	record := core.SessionRecord{ID: "s", State: core.SessionStateRunning}
+	record := core.SessionRecord{ID: "s", State: core.SessionStateError}
 	p.Records.Insert("s", record)
-	p.ActivityFeed = &core.ActivityFeed{Entries: []core.ActivityFeedEntry{{Seq: 1, SessionID: "s", Kind: core.ActivityFailure}, {Seq: 2, SessionID: "s", Kind: core.ActivityDecision, DecisionID: "check", ReviewCheckin: true}, {Seq: 3, SessionID: "s", Kind: core.ActivityResponse, DecisionID: "check", ReviewCheckin: true}, {Seq: 4, SessionID: "s", Kind: core.ActivityLaunch, LaunchID: "l"}, {Seq: 5, Kind: core.ActivityLaunch, LaunchID: "orphan"}}, HighWaterSeq: 5}
+	p.Metadata.SessionAttention.Insert("s", core.SessionAttentionFailed)
+	p.Metadata.NotificationDismissals.Insert("s", core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: 2}})
+	p.ActivityFeed = &core.ActivityFeed{Entries: []core.ActivityFeedEntry{{Seq: 1, SessionID: "s", Kind: core.ActivityFailure, FailureAttention: core.SessionAttentionFailed, FailureGen: 2}, {Seq: 2, SessionID: "s", Kind: core.ActivityDecision, DecisionID: "check", ReviewCheckin: true}, {Seq: 3, SessionID: "s", Kind: core.ActivityResponse, DecisionID: "check", ReviewCheckin: true}, {Seq: 4, SessionID: "s", Kind: core.ActivityLaunch, LaunchID: "l"}, {Seq: 5, Kind: core.ActivityLaunch, LaunchID: "orphan"}}, HighWaterSeq: 5}
 	h.projectPriority(&p)
+	if p.PriorityActivity.Items[0].Historical {
+		t.Fatalf("live failure marked historical: %+v", p.PriorityActivity.Items[0])
+	}
+	h.full = p
+	p.Metadata.SessionAttention.Insert("s", core.SessionAttentionIdle)
+	h.projectPriority(&p)
+	if !p.PriorityActivity.Items[0].Historical || p.PriorityActivity.Revision <= h.full.PriorityActivity.Revision {
+		t.Fatalf("cleared failure stayed live: %+v", p.PriorityActivity)
+	}
 	h.full = p
 	record.NotificationsIgnored = true
 	p.Records.Insert("s", record)
@@ -604,6 +615,73 @@ func TestPriorityUnreachableNativeOwnerHasNoLiveForm(t *testing.T) {
 				t.Fatalf("unreachable form: %+v", p.PriorityDecisions)
 			}
 		})
+	}
+}
+
+func TestPriorityActivityFormFollowsLiveEligibility(t *testing.T) {
+	var prev wiretypes.RuntimeProjection
+	p := attnRuntime()
+	p.Subagents.Insert("child", attnSubagent("child", "parent"))
+	p.Records.GetMut("child").NotificationsIgnored = true
+	m := core.MaterializedSessionEmpty("child")
+	req := attnRequest("q", "confirm?")
+	req.ToolPermission = &core.ToolPermissionForm{}
+	m.PendingElicitations = []core.ElicitationRequest{req}
+	p.Transcripts.Insert("child", attnTail(&m, 0))
+	attnUpdate(&prev, &p)
+	prompt := "confirm?"
+	feed := &core.ActivityFeed{
+		Revision:     1,
+		HighWaterSeq: 1,
+		Entries: []core.ActivityFeedEntry{{
+			Seq:           1,
+			SessionID:     "parent",
+			Holder:        "child",
+			Kind:          core.ActivityForm,
+			RequestID:     "q",
+			CreatedAtMs:   p.ActivityForms[0].CreatedAtMs,
+			OccurrenceSeq: p.ActivityForms[0].OccurrenceSeq,
+			FormMessage:   &prompt,
+		}},
+	}
+	p.ActivityFeed = feed
+	h := runtimeHistory{incarnation: "i"}
+	h.projectPriority(&p)
+	live := p.PriorityActivity.Items[0]
+	if p.PriorityDecisions.Count != 1 || live.Historical || live.Form == nil || live.Form.Message != prompt || p.PriorityActivity.UnreadCount != 1 {
+		t.Fatalf("initial eligible: d=%+v a=%+v", p.PriorityDecisions, p.PriorityActivity)
+	}
+	rev1 := p.PriorityActivity.Revision
+	h.full = p
+	prev = p
+
+	// Child becomes unreachable while ActivityFeed stays unchanged: Decisions drops
+	// the form and PriorityActivity marks the row historical without losing its
+	// prompt, ID, FIFO sequence, or unread count.
+	childView := p.Sessions.GetMut("child")
+	childView.Connected = false
+	childView.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "offline"}
+	attnUpdate(&prev, &p)
+	p.ActivityFeed = feed
+	h.projectPriority(&p)
+	paused := p.PriorityActivity.Items[0]
+	if p.PriorityDecisions.Count != 0 || !paused.Historical || paused.ID != live.ID || paused.Seq != live.Seq || paused.UnreadSeq != live.UnreadSeq || paused.Form.Message != prompt || p.PriorityActivity.UnreadCount != 1 || p.PriorityActivity.Revision <= rev1 {
+		t.Fatalf("unreachable: d=%+v a=%+v", p.PriorityDecisions, p.PriorityActivity)
+	}
+	rev2 := p.PriorityActivity.Revision
+	h.full = p
+	prev = p
+
+	// Child reconnects with the same form occurrence: both views become live again.
+	childView = p.Sessions.GetMut("child")
+	childView.Connected = true
+	childView.Error = nil
+	attnUpdate(&prev, &p)
+	p.ActivityFeed = feed
+	h.projectPriority(&p)
+	resumed := p.PriorityActivity.Items[0]
+	if p.PriorityDecisions.Count != 1 || resumed.Historical || resumed.ID != live.ID || resumed.Seq != live.Seq || p.PriorityActivity.UnreadCount != 1 || p.PriorityActivity.Revision <= rev2 {
+		t.Fatalf("reconnected: d=%+v a=%+v", p.PriorityDecisions, p.PriorityActivity)
 	}
 }
 

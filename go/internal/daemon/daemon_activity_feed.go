@@ -61,12 +61,8 @@ func activityKey(e core.ActivityFeedEntry) string {
 	case core.ActivityDecision, core.ActivityResponse:
 		return prefix + e.DecisionID
 	case core.ActivityForm:
-		request := e.RequestID
-		if role, inner, ok := wiretypes.ParseReviewerQuestionID(request); !e.Native && ok && role == e.Holder {
-			request = inner
-		}
 		// A muted holder can route the same request through a different ancestor.
-		return fmt.Sprintf("%s:%q:%t:%q", e.Kind, e.Holder, e.Native, request)
+		return string(e.Kind) + ":" + core.FormSlotKey(e.Holder, e.Native, e.RequestID)
 	case core.ActivityLaunch:
 		return string(e.Kind) + ":" + e.LaunchID
 	case core.ActivityFailure:
@@ -97,16 +93,13 @@ func liveActivity(p *wiretypes.RuntimeProjection) []core.ActivityFeedEntry {
 		muted := record.NotificationsIgnored
 		attention, _ := p.Metadata.SessionAttention.Get(id)
 		if attention == core.SessionAttentionFailed || attention == core.SessionAttentionUnreachable {
-			var generation uint64
 			// A lifecycle failure has a recorded transition. A live condition
 			// (for example a disconnect) starts when the daemon observes it.
 			raised, _ := p.ActivityFailureTimes.Get(id)
-			if target, ok := p.Metadata.NotificationDismissals.Get(id); ok {
-				if failure, ok := target.(core.NotificationDismissalFailure); ok {
-					generation = failure.Value.Generation
-					if changed, ok := core.ParseChronoRFC3339(record.UpdatedAt); ok {
-						raised = changed.UnixMilli()
-					}
+			generation, hasFailureDismissal := currentFailureGeneration(p, id)
+			if hasFailureDismissal {
+				if changed, ok := core.ParseChronoRFC3339(record.UpdatedAt); ok {
+					raised = changed.UnixMilli()
 				}
 			}
 			var detail string
@@ -279,13 +272,22 @@ func activityResolved(p *wiretypes.RuntimeProjection, r store.ActivityRow) bool 
 func replacedActivity(old, current store.ActivityRow) bool {
 	switch old.Kind {
 	case core.ActivityForm:
-		return old.OccurrenceSeq > 0 && current.OccurrenceSeq > 0 && old.OccurrenceSeq != current.OccurrenceSeq || old.CreatedAtMs > 0 && current.CreatedAtMs > 0 && old.CreatedAtMs != current.CreatedAtMs
+		return core.FormOccurrenceChanged(old.ActivityFeedEntry, current.ActivityFeedEntry)
 	case core.ActivityFailure:
 		return old.FailureGen != current.FailureGen || old.FailureAttention != current.FailureAttention
 	case core.ActivityResponse, core.ActivityDecision, core.ActivityCompletion, core.ActivityWorkComplete, core.ActivityLaunch:
 		return false
 	}
 	panic("unknown Activity kind")
+}
+
+func currentFailureGeneration(p *wiretypes.RuntimeProjection, sessionID string) (uint64, bool) {
+	if target, ok := p.Metadata.NotificationDismissals.Get(sessionID); ok {
+		if failure, ok := target.(core.NotificationDismissalFailure); ok {
+			return failure.Value.Generation, true
+		}
+	}
+	return 0, false
 }
 
 // Releasing a live control only frees its reusable key. The event

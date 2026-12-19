@@ -299,3 +299,63 @@ func TestPriorityLateAnswerKeepsWorkPosition(t *testing.T) {
 		t.Fatalf("child-only: %+v", after)
 	}
 }
+
+func TestPriorityActivityFormAndFailureLiveness(t *testing.T) {
+	prompt1, prompt2, other := "first", "second", "other"
+	session := PriorityProjectionSession{
+		Record:          SessionRecord{ID: "s", State: SessionStateRunning},
+		DecisionVisible: true,
+		Attention:       SessionAttentionFailed,
+		FailureGen:      2,
+	}
+	liveQ1 := ActivityFeedEntry{SessionID: "s", Holder: "child", Kind: ActivityForm, RequestID: "review.child.q", CreatedAtMs: 10, OccurrenceSeq: 1, FormMessage: &prompt1}
+	liveQ2 := ActivityFeedEntry{SessionID: "s", Holder: "s", Kind: ActivityForm, RequestID: "other", CreatedAtMs: 10, OccurrenceSeq: 1, FormMessage: &other}
+	feed := &ActivityFeed{
+		HighWaterSeq: 5,
+		Entries: []ActivityFeedEntry{
+			{Seq: 1, SessionID: "s", Holder: "child", Kind: ActivityForm, RequestID: "q", CreatedAtMs: 10, OccurrenceSeq: 1, Historical: true, FormMessage: &prompt1},
+			{Seq: 2, SessionID: "s", Holder: "child", Kind: ActivityForm, RequestID: "q", CreatedAtMs: 10, OccurrenceSeq: 1, FormMessage: &prompt1},
+			{Seq: 3, SessionID: "s", Holder: "s", Kind: ActivityForm, RequestID: "other", CreatedAtMs: 10, OccurrenceSeq: 1, FormMessage: &other},
+			{Seq: 4, SessionID: "s", Kind: ActivityFailure, FailureAttention: SessionAttentionFailed, FailureGen: 2, Headline: "boom"},
+			{Seq: 5, SessionID: "s", Kind: ActivityFailure, FailureAttention: SessionAttentionFailed, FailureGen: 2, Historical: true, Headline: "old"},
+		},
+	}
+	in := PriorityProjectionInput{
+		Sessions: map[string]PriorityProjectionSession{"s": session},
+		Forms:    []ActivityFeedEntry{liveQ1, liveQ2},
+		Feed:     feed,
+	}
+	_, a := ProjectPriority(in)
+	if len(a.Items) != 5 || !a.Items[0].Historical || a.Items[1].Historical || a.Items[2].Historical || a.Items[3].Historical || !a.Items[4].Historical {
+		t.Fatalf("live forms/failure: %+v", a.Items)
+	}
+
+	// Reused request ID with a new occurrence at the same millisecond marks the
+	// un-reconciled old row historical while keeping the unrelated form live.
+	reused := liveQ1
+	reused.OccurrenceSeq = 2
+	reused.FormMessage = &prompt2
+	in.Forms = []ActivityFeedEntry{reused, liveQ2}
+	_, a = ProjectPriority(in)
+	if !a.Items[1].Historical || a.Items[2].Historical {
+		t.Fatalf("reused occurrence: %+v", a.Items)
+	}
+
+	// Dropping live forms and changing failure generation marks both historical.
+	in.Forms = nil
+	session.FailureGen = 3
+	in.Sessions["s"] = session
+	_, a = ProjectPriority(in)
+	if !a.Items[1].Historical || !a.Items[2].Historical || !a.Items[3].Historical {
+		t.Fatalf("dropped forms and new failure gen: %+v", a.Items)
+	}
+
+	// Clearing failure attention marks failure historical even with matching gen.
+	session.FailureGen = 2
+	session.Attention = SessionAttentionIdle
+	in.Sessions["s"] = session
+	_, a = ProjectPriority(in)
+	if !a.Items[3].Historical {
+		t.Fatalf("cleared failure attention stayed live: %+v", a.Items[3])
+	}
+}

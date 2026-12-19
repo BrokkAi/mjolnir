@@ -215,6 +215,9 @@ func TestNotificationMessageReadsOnlyCurrentOrRetainedEntries(t *testing.T) {
 			{SessionID: "session-1", Message: &core.PriorityMessageRef{ThroughOrdinal: 5}},
 			{SessionID: "session-1", Form: &core.PriorityFormRef{Holder: "session-1", RequestID: "r", RaisedAtMs: 12, Message: "prompt"}},
 		}}
+		snapshot.PriorityActivity = &core.PriorityActivity{Items: []core.PriorityItem{
+			{SessionID: "session-1", Kind: core.PriorityKindForm, Form: &core.PriorityFormRef{Holder: "session-1", RequestID: "activity-only", RaisedAtMs: 13, Message: "stale"}},
+		}}
 	}, nil)
 	priorityCookie := loginCookie(t, priorityApp.handler)
 	for _, query := range []string{"message_id=agent%3A1", "through=5", "holder=session-1&request_id=r&raised_at_ms=12"} {
@@ -222,6 +225,10 @@ func TestNotificationMessageReadsOnlyCurrentOrRetainedEntries(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("priority %s: %d %s", query, response.Code, response.Body)
 		}
+	}
+	staleForm := request(priorityApp.handler, http.MethodGet, "/api/v1/sessions/session-1/notification-message?holder=session-1&request_id=activity-only&raised_at_ms=13", cookieHeader(priorityCookie), "")
+	if staleForm.Code != http.StatusNotFound {
+		t.Fatalf("priority activity-only form status = %d, want 404", staleForm.Code)
 	}
 
 	for _, invalid := range []string{

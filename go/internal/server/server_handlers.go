@@ -595,7 +595,7 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 				}
 			}
 		}
-		for ref := range core.PriorityReferences(snapshot.PriorityDecisions, snapshot.PriorityActivity) {
+		for ref := range core.PriorityReferences(snapshot.PriorityDecisions, nil) {
 			if !ref.Historical && ref.SessionID == sessionID && ref.Form != nil && ref.Form.Holder == *expected.Holder && ref.Form.RequestID == *expected.RequestID && ref.Form.RaisedAtMs == *expected.RaisedAtMs {
 				return JSONResponse(http.StatusOK, map[string]string{"session_id": ref.Form.Holder, "text": ref.Form.Message}), nil
 			}

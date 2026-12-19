@@ -126,11 +126,25 @@ func PriorityAnswerOrdinalItemID(sessionID string, ordinal uint64) string {
 }
 func PriorityDecisionItemID(id string) string { return "decision:" + id }
 func PriorityResponseItemID(id string) string { return "response:" + id }
-func PriorityFormItemID(kind PriorityItemKind, holder string, native bool, requestID string, seq uint64) string {
+
+// FormSlotKey identifies the reusable slot of a pending form across routing
+// changes, normalizing reviewer question IDs in one place.
+func FormSlotKey(holder string, native bool, requestID string) string {
 	if role, inner, ok := ParseReviewerQuestionID(requestID); !native && ok && role == holder {
 		requestID = inner
 	}
-	id := fmt.Sprintf("%s:%q:%t:%q", kind, holder, native, requestID)
+	return fmt.Sprintf("%q:%t:%q", holder, native, requestID)
+}
+
+// FormOccurrenceChanged reports whether two observations of the same form slot
+// belong to different occurrences.
+func FormOccurrenceChanged(prev, next ActivityFeedEntry) bool {
+	return prev.OccurrenceSeq > 0 && next.OccurrenceSeq > 0 && prev.OccurrenceSeq != next.OccurrenceSeq ||
+		prev.CreatedAtMs > 0 && next.CreatedAtMs > 0 && prev.CreatedAtMs != next.CreatedAtMs
+}
+
+func PriorityFormItemID(kind PriorityItemKind, holder string, native bool, requestID string, seq uint64) string {
+	id := string(kind) + ":" + FormSlotKey(holder, native, requestID)
 	if seq > 0 {
 		id += fmt.Sprintf(":%d", seq)
 	}
@@ -209,6 +223,7 @@ type PriorityProjectionSession struct {
 	DecisionVisible  bool
 	IsSubagent       bool
 	Attention        SessionAttention
+	FailureGen       uint64
 	WorkComplete     *WorkCompleteNotice
 	LiveWorkComplete *WorkCompleteNotice
 	ContentRevisions map[string]uint64
@@ -250,6 +265,7 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityDecisions, PriorityAct
 		add(item)
 		open[c.DecisionID] = true
 	}
+	liveForms := map[string]ActivityFeedEntry{}
 	for _, f := range in.Forms {
 		s, ok := in.Sessions[f.SessionID]
 		if !ok || s.Record.Archived || !s.DecisionVisible || s.Record.NotificationsIgnored {
@@ -275,6 +291,7 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityDecisions, PriorityAct
 			message = *f.FormMessage
 		}
 		add(PriorityItem{ID: id, SessionID: f.SessionID, TargetSessionID: f.Holder, Kind: kind, CreatedAtMs: f.CreatedAtMs, Form: &PriorityFormRef{Holder: f.Holder, RequestID: f.RequestID, RaisedAtMs: f.CreatedAtMs, Native: f.Native, Message: message}, Actions: PriorityActions{QuickReply: f.Native, Skip: true, OpenSession: true}})
+		liveForms[FormSlotKey(f.Holder, f.Native, f.RequestID)] = f
 	}
 	if in.Feed != nil {
 		for _, e := range in.Feed.Answers {
@@ -380,11 +397,11 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityDecisions, PriorityAct
 		d.WaitingSessionIDs = append(d.WaitingSessionIDs, id)
 	}
 	d.Count = len(d.Items)
-	projectPriorityActivity(&a, in, open)
+	projectPriorityActivity(&a, in, open, liveForms)
 	return d, a
 }
 
-func projectPriorityActivity(a *PriorityActivity, in PriorityProjectionInput, open map[string]bool) {
+func projectPriorityActivity(a *PriorityActivity, in PriorityProjectionInput, open map[string]bool, liveForms map[string]ActivityFeedEntry) {
 	if in.Feed == nil {
 		return
 	}
@@ -461,7 +478,8 @@ func projectPriorityActivity(a *PriorityActivity, in PriorityProjectionInput, op
 		case ActivityForm:
 			item.Kind = PriorityKindForm
 			item.ID = PriorityFormItemID(item.Kind, e.Holder, e.Native, e.RequestID, e.Seq)
-			item.Historical = e.Historical
+			live, hasLive := liveForms[FormSlotKey(e.Holder, e.Native, e.RequestID)]
+			item.Historical = e.Historical || !hasLive || live.SessionID != e.SessionID || FormOccurrenceChanged(e, live)
 			item.TargetSessionID = e.Holder
 			message := ""
 			if e.FormMessage != nil {
@@ -473,7 +491,9 @@ func projectPriorityActivity(a *PriorityActivity, in PriorityProjectionInput, op
 			item.Kind = PriorityKindFailure
 			item.ID = fmt.Sprintf("failure:%s:%d", e.SessionID, e.Seq)
 			item.Headline = e.Headline
-			item.Historical = e.Historical
+			liveFailure := (s.Attention == SessionAttentionFailed || s.Attention == SessionAttentionUnreachable) &&
+				s.Attention == e.FailureAttention && s.FailureGen == e.FailureGen
+			item.Historical = e.Historical || !liveFailure
 		case ActivityLaunch:
 			item.Kind = PriorityKindLaunch
 			item.ID = "launch:" + e.LaunchID
