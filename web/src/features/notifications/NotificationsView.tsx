@@ -15,7 +15,7 @@ import { DecisionCardItem } from './DecisionCardItem';
 import { InlineElicitationCard } from './InlineElicitationCard';
 import { FollowUpCard } from './FollowUpCard';
 import { afkExplanation, setOperatorAway, useOperatorAway } from './operatorPresence';
-import { t, tf, tn } from '../../l10n';
+import { t, tc, tf, tn } from '../../l10n';
 import { ActionCardBadge, ActionCardShell } from '../../components/ActionCard';
 import {
   badgeLabel,
@@ -231,6 +231,7 @@ function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision,
   openCard?: DecisionCard;
 }) {
   const navigate = useUiStore(state => state.navigate);
+  const [expanded, setExpanded] = useState(false);
   const showHeader = !item.session_id || previous?.session_id !== item.session_id;
   const sessionName = row ? row.title || row.id : undefined;
   const go = row && item.actions.open_session ? (
@@ -284,19 +285,37 @@ function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision,
   }
   if (item.kind === 'failure') {
     const badge = item.failure_attention === 'unreachable' ? 'unreachable' : 'failed';
+    const detail = item.headline || (!item.historical ? row.launch_error || row.question_message || row.activity || '' : '');
     return <li role="listitem" data-priority-entry={item.id} data-priority-session-title={sessionName} data-priority-live-failure={!item.historical ? 'true' : undefined} className={`min-w-0 break-words text-sm ${showHeader ? 'border-t border-line pt-3' : ''}`}>
       {header(badgeLabel(badge), item.historical ? undefined : badge)}
-      {item.headline && <MarkdownContent compact className="font-semibold" text={item.headline} />}
+      {detail && <MarkdownContent compact className={item.headline ? 'font-semibold' : 'line-clamp-3'} text={detail} />}
+      {!detail && !item.historical && <p className="text-[13px] text-muted">
+        {badge === 'failed' || row.has_error || row.launch_error
+          ? t('This session failed and may need a retry.')
+          : t('This session needs a person.')}
+      </p>}
       {go}
     </li>;
   }
   if (item.kind === 'form' && item.form) {
+    const prompt = item.form.message || item.headline || '';
     return <li role="listitem" data-priority-entry={item.id} data-priority-session-title={sessionName} className={`min-w-0 break-words text-sm ${showHeader ? 'border-t border-line pt-3' : ''}`}>
       {header(t('Input request'))}
-      <details>
-        <summary className="cursor-pointer font-semibold">{item.headline || t('Input request')}</summary>
-        <MarkdownContent compact className="mt-2 rounded-lg border border-line bg-bg p-3" text={item.form.message} />
-      </details>
+      {prompt && (item.historical ? <MarkdownContent compact className="font-semibold" text={prompt} /> : <>
+        <div className="flex min-w-0 items-start gap-2">
+          {!expanded && <MarkdownContent compact className="flex-1 line-clamp-2" text={prompt} />}
+          <button
+            type="button"
+            onClick={() => setExpanded(value => !value)}
+            aria-expanded={expanded}
+            aria-label={expanded ? t('Hide form message') : t('Show form message')}
+            className="inline-flex min-h-8 shrink-0 items-center rounded px-1 text-xs font-semibold text-accent"
+          >
+            {expanded ? t('Hide') : tc('show message', 'Read')}
+          </button>
+        </div>
+        {expanded && <div className="mt-2 rounded-lg border border-line bg-bg p-3"><MarkdownContent compact text={prompt} /></div>}
+      </>)}
       {go}
     </li>;
   }

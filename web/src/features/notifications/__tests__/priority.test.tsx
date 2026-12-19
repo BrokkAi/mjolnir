@@ -473,16 +473,50 @@ it('expands historical Activity messages in place and labels the session continu
   expect(screen.getByRole('button', { name: 'Hide' })).toHaveAttribute('aria-expanded', 'true');
 });
 
-it('renders historical forms inline without fetching and failure kind without a headline', () => {
-  const form = priorityItem({ id: 'form:1', kind: 'form', historical: true, form: { holder: 's1', request_id: 'q', raised_at_ms: 1, message: 'Inline **form** body' }, actions: { open_session: true } });
-  const failure = priorityItem({ id: 'failure:1', kind: 'failure', historical: true, failure_attention: 'unreachable', headline: '', actions: { open_session: true } });
-  install([], [form, failure]);
+it('shows and expands a live form prompt inline without fetching or duplicating its label', () => {
+  const form = priorityItem({ id: 'form:live', kind: 'form', historical: false, headline: '', form: { holder: 's1', request_id: 'q', raised_at_ms: 1, message: 'Live **prompt** body' }, actions: { open_session: true } });
+  install([], [form]);
   useUiStore.setState({ priorityTab: 'activity' });
   const fetch = vi.fn();
   vi.stubGlobal('fetch', fetch);
   render(<NotificationsView />);
-  fireEvent.click(screen.getAllByText('Input request').at(-1)!);
-  expect(screen.getByText('form')).toBeInTheDocument();
-  expect(screen.getByText('Unreachable')).toBeInTheDocument();
+  expect(screen.getByText('prompt')).toBeInTheDocument();
+  expect(screen.getAllByText('Input request')).toHaveLength(1);
+  const read = screen.getByRole('button', { name: 'Show form message' });
+  fireEvent.click(read);
+  expect(screen.getByRole('button', { name: 'Hide form message' })).toHaveAttribute('aria-expanded', 'true');
+  expect(document.querySelector('[data-priority-entry="form:live"] details')).toBeNull();
   expect(fetch).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Hide form message' }));
+  expect(screen.getByRole('button', { name: 'Show form message' })).toHaveAttribute('aria-expanded', 'false');
+});
+
+it('renders historical forms directly and never borrows current failure diagnostics', () => {
+  const form = priorityItem({ id: 'form:historical', kind: 'form', historical: true, headline: '', form: { holder: 's1', request_id: 'q', raised_at_ms: 1, message: 'Historical **prompt** body' }, actions: { open_session: true } });
+  const failure = priorityItem({ id: 'failure:historical', kind: 'failure', historical: true, failure_attention: 'unreachable', headline: '', actions: { open_session: true } });
+  install([], [form, failure]);
+  useSessionStore.setState({ sessionsById: { s1: liveRow('s1', { activity: 'Current live diagnostic' }) } });
+  useUiStore.setState({ priorityTab: 'activity' });
+  render(<NotificationsView />);
+  expect(screen.getByText('prompt')).toBeInTheDocument();
+  expect(document.querySelector('[data-priority-entry="form:historical"] details')).toBeNull();
+  expect(screen.getAllByText('Input request')).toHaveLength(1);
+  expect(screen.queryByText('Current live diagnostic')).toBeNull();
+  expect(screen.queryByText('This session needs a person.')).toBeNull();
+});
+
+it('uses live failure diagnostics and fallback prose only for live rows', () => {
+  const failed = priorityItem({ id: 'failure:failed', kind: 'failure', historical: false, failure_attention: 'failed', headline: '', actions: { open_session: true } });
+  const unreachable = priorityItem({ id: 'failure:unreachable', session_id: 's2', kind: 'failure', historical: false, failure_attention: 'unreachable', headline: '', actions: { open_session: true } });
+  const failedEmpty = priorityItem({ id: 'failure:failed-empty', session_id: 's2', kind: 'failure', historical: false, failure_attention: 'failed', headline: '', actions: { open_session: true } });
+  install([], [failed, unreachable, failedEmpty]);
+  useSessionStore.setState({ sessionsById: {
+    s1: liveRow('s1', { launch_error: 'Launch diagnostic' }),
+    s2: liveRow('s2'),
+  } });
+  useUiStore.setState({ priorityTab: 'activity' });
+  render(<NotificationsView />);
+  expect(screen.getByText('Launch diagnostic')).toBeInTheDocument();
+  expect(screen.getByText('This session needs a person.')).toBeInTheDocument();
+  expect(screen.getByText('This session failed and may need a retry.')).toBeInTheDocument();
 });

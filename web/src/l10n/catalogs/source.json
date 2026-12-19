@@ -265,7 +265,8 @@
     "show message": {
       "Read": {
         "in": [
-          "web/src/features/notifications/FollowUpCard.tsx"
+          "web/src/features/notifications/FollowUpCard.tsx",
+          "web/src/features/notifications/NotificationsView.tsx"
         ]
       }
     },
@@ -3271,7 +3272,8 @@
     },
     "Hide": {
       "in": [
-        "web/src/features/notifications/FollowUpCard.tsx"
+        "web/src/features/notifications/FollowUpCard.tsx",
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Hide %s": {
@@ -3287,6 +3289,11 @@
     "Hide detail": {
       "in": [
         "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
+    "Hide form message": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Hide sub-agents": {
@@ -6130,6 +6137,11 @@
         "desktop/src/app/SessionMenu.tsx"
       ]
     },
+    "Show form message": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
     "Show keyboard shortcuts": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -7061,6 +7073,11 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "This session failed and may need a retry.": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
     "This session failed to launch.": {
       "in": [
         "desktop/src/app/Conversation.tsx",
@@ -7141,6 +7158,11 @@
     "This session is transitioning…": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "This session needs a person.": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "This session no longer exists.": {
