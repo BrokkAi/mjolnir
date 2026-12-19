@@ -228,7 +228,7 @@ func TestPriorityKeepsCardDuringActiveMove(t *testing.T) {
 	}
 }
 
-func TestPriorityHeadlineTransportBound(t *testing.T) {
+func TestPriorityDecisionsOmitsHeadlineWhileActivityAndStreamPreserveFullText(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -266,27 +266,70 @@ func TestPriorityHeadlineTransportBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	encoded, err := json.Marshal(frame)
-	if err != nil || len(encoded) >= core.MaxFrameBytes/100 {
-		t.Fatalf("delta size %d: %v", len(encoded), err)
+
+	if frame.Kind == wiretypes.RuntimeFrameResetRequired {
+		frame, err = api.HTTP.RuntimeChanges(t.Context(), nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
+	var priority *core.PriorityActivity
+	var legacy *core.ActivityFeed
+	if frame.Kind == wiretypes.RuntimeFrameSnapshot && frame.Projection != nil {
+		priority = frame.Projection.PriorityActivity
+		legacy = frame.Projection.ActivityFeed
+	} else if frame.Kind == wiretypes.RuntimeFrameDelta && frame.Changes != nil {
+		priority = frame.Changes.PriorityActivity
+		legacy = frame.Changes.ActivityFeed
+	} else {
+		t.Fatalf("unexpected runtime frame: %v", frame.Kind)
+	}
+	verifyActivity := func(a *core.PriorityActivity, f *core.ActivityFeed) {
+		t.Helper()
+		if a == nil || f == nil {
+			t.Fatal("missing activity views")
+		}
+		var decisions, legacyDecisions int
+		for _, item := range a.Items {
+			if item.Kind == core.PriorityKindDecision {
+				decisions++
+				if item.Headline != headline {
+					t.Fatal("Priority Activity lost headline")
+				}
+			}
+		}
+		for _, item := range f.Entries {
+			if item.Kind == core.ActivityDecision {
+				legacyDecisions++
+				if item.Headline != headline {
+					t.Fatal("legacy Activity lost headline")
+				}
+			}
+		}
+		if decisions != 65 || legacyDecisions != 65 {
+			t.Fatalf("decision counts: %d %d", decisions, legacyDecisions)
+		}
+	}
+	verifyActivity(priority, legacy)
 	startup, err := api.HTTP.DashboardStartup(t.Context(), "terminal", workspace.ID)
 	if err != nil {
 		t.Fatal(err)
-	}
-	encoded, err = json.Marshal(startup.Runtime)
-	if err != nil || len(encoded) >= core.MaxFrameBytes/100 {
-		t.Fatalf("startup size %d: %v", len(encoded), err)
 	}
 	d := startup.Runtime.Projection.PriorityDecisions
 	if d == nil || d.Count != 65 {
 		t.Fatalf("decisions: %+v", d)
 	}
+	encoded, err := json.Marshal(d)
+	if err != nil || len(encoded) >= core.MaxFrameBytes/100 {
+		t.Fatalf("decisions size %d: %v", len(encoded), err)
+	}
 	for _, item := range d.Items {
-		if len(item.Headline) > 160 {
-			t.Fatalf("preview length %d", len(item.Headline))
+		if item.Headline != "" {
+			t.Fatal("decision contains headline")
 		}
 	}
+	verifyActivity(startup.Runtime.Projection.PriorityActivity, startup.Runtime.Projection.ActivityFeed)
+
 	count := 0
 	reset, err := api.HTTP.StreamDecisionCards(t.Context(), nil, startup.Runtime.Cursor, func(c wiretypes.KeyChange[core.DecisionCard]) error {
 		if c.Value == nil || c.Value.Headline != headline {

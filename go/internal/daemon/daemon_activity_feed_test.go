@@ -1057,17 +1057,34 @@ func TestActivityDiscardKeepsExistingHistoryAndQuietNewEntries(t *testing.T) {
 	}
 }
 
-func TestActivityPublicationBoundsStoredHeadlines(t *testing.T) {
-	headline := strings.Repeat("界", 100)
-	state := store.ActivityState{Rows: map[string]store.ActivityRow{
-		"old": {ActivityFeedEntry: core.ActivityFeedEntry{Kind: core.ActivityDecision, Headline: headline}, State: store.ActivityRetained},
-	}}
-	var owner activityOwner
-	owner.publish(&state)
-	if got := owner.current.Load().feed.Entries[0].Headline; len(got) > 160 || !strings.HasSuffix(got, "…") {
-		t.Fatalf("published headline: %q", got)
+func TestActivityPublicationPreservesStoredHeadlines(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
 	}
-	if state.Rows["old"].Headline != headline {
-		t.Fatal("publication mutated durable row")
+	headline := strings.Repeat("界", 100)
+	before, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := *before
+	state.Revision++
+	state.HighWaterSeq = 2
+	state.Rows = map[string]store.ActivityRow{
+		"decision": {ActivityFeedEntry: core.ActivityFeedEntry{Seq: 1, Kind: core.ActivityDecision, Headline: headline}, State: store.ActivityRetained},
+		"failure":  {ActivityFeedEntry: core.ActivityFeedEntry{Seq: 2, Kind: core.ActivityFailure, Headline: headline}, State: store.ActivityRetained},
+	}
+	if err := store.CommitActivity(before, &state); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var owner activityOwner
+	owner.publish(restored)
+	for _, entry := range owner.current.Load().feed.Entries {
+		if entry.Headline != headline {
+			t.Fatalf("changed headline: %q", entry.Headline)
+		}
 	}
 }

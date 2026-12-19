@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 type PriorityItemKind string
@@ -59,26 +58,27 @@ type PriorityLaunchRef struct {
 	Error       string `json:"error,omitempty"`
 }
 type PriorityItem struct {
-	ID              string                   `json:"id"`
-	Seq             uint64                   `json:"seq,omitempty"`
-	UnreadSeq       uint64                   `json:"unread_seq,omitempty"`
-	SessionID       string                   `json:"session_id"`
-	TargetSessionID string                   `json:"target_session_id,omitempty"`
-	Kind            PriorityItemKind         `json:"kind"`
-	Reasons         []PriorityReason         `json:"reasons,omitempty"`
-	GroupTier       int                      `json:"group_tier,omitempty"`
-	CreatedAtMs     int64                    `json:"created_at_ms"`
-	Historical      bool                     `json:"historical,omitempty"`
-	Importance      int                      `json:"importance,omitempty"`
-	Headline        string                   `json:"headline,omitempty"`
-	DecisionID      string                   `json:"decision_id,omitempty"`
-	EpisodeID       string                   `json:"episode_id,omitempty"`
-	ReviewCheckin   bool                     `json:"review_checkin,omitempty"`
-	Response        *ActivityResponseContent `json:"response,omitempty"`
-	Message         *PriorityMessageRef      `json:"message,omitempty"`
-	Form            *PriorityFormRef         `json:"form,omitempty"`
-	Launch          *PriorityLaunchRef       `json:"launch,omitempty"`
-	Actions         PriorityActions          `json:"actions"`
+	ID               string                   `json:"id"`
+	Seq              uint64                   `json:"seq,omitempty"`
+	UnreadSeq        uint64                   `json:"unread_seq,omitempty"`
+	SessionID        string                   `json:"session_id"`
+	TargetSessionID  string                   `json:"target_session_id,omitempty"`
+	Kind             PriorityItemKind         `json:"kind"`
+	Reasons          []PriorityReason         `json:"reasons,omitempty"`
+	GroupTier        int                      `json:"group_tier,omitempty"`
+	CreatedAtMs      int64                    `json:"created_at_ms"`
+	Historical       bool                     `json:"historical,omitempty"`
+	Importance       int                      `json:"importance,omitempty"`
+	Headline         string                   `json:"headline,omitempty"`
+	FailureAttention SessionAttention         `json:"failure_attention,omitempty"`
+	DecisionID       string                   `json:"decision_id,omitempty"`
+	EpisodeID        string                   `json:"episode_id,omitempty"`
+	ReviewCheckin    bool                     `json:"review_checkin,omitempty"`
+	Response         *ActivityResponseContent `json:"response,omitempty"`
+	Message          *PriorityMessageRef      `json:"message,omitempty"`
+	Form             *PriorityFormRef         `json:"form,omitempty"`
+	Launch           *PriorityLaunchRef       `json:"launch,omitempty"`
+	Actions          PriorityActions          `json:"actions"`
 }
 type PriorityDecisions struct {
 	Incarnation       string         `json:"incarnation"`
@@ -242,7 +242,8 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityDecisions, PriorityAct
 		if !ok || s.Record.Archived || !s.DecisionVisible || c.HiddenInPriority || (s.Record.NotificationsIgnored && !c.IsReviewCheckin()) {
 			continue
 		}
-		item := PriorityItem{ID: PriorityDecisionItemID(c.DecisionID), SessionID: c.SessionID, Kind: PriorityKindDecision, DecisionID: c.DecisionID, Headline: PriorityHeadlinePreview(c.Headline), ReviewCheckin: c.IsReviewCheckin(), CreatedAtMs: c.CreatedAtMs, Actions: PriorityActions{Dismiss: !c.IsReviewCheckin(), Skip: true, OpenSession: true}}
+		// Card bodies, including headlines, arrive on the decision-card stream.
+		item := PriorityItem{ID: PriorityDecisionItemID(c.DecisionID), SessionID: c.SessionID, Kind: PriorityKindDecision, DecisionID: c.DecisionID, ReviewCheckin: c.IsReviewCheckin(), CreatedAtMs: c.CreatedAtMs, Actions: PriorityActions{Dismiss: !c.IsReviewCheckin(), Skip: true, OpenSession: true}}
 		if item.ReviewCheckin {
 			item.Reasons = []PriorityReason{PriorityReasonReviewCheckin}
 		}
@@ -443,7 +444,7 @@ func projectPriorityActivity(a *PriorityActivity, in PriorityProjectionInput, op
 			item.Kind = PriorityKindDecision
 			item.ID = PriorityDecisionItemID(e.DecisionID)
 			item.DecisionID = e.DecisionID
-			item.Headline = PriorityHeadlinePreview(e.Headline)
+			item.Headline = e.Headline
 			item.ReviewCheckin = e.ReviewCheckin
 			item.Historical = !open[e.DecisionID]
 			item.Actions.OpenInDecisions = open[e.DecisionID]
@@ -451,7 +452,7 @@ func projectPriorityActivity(a *PriorityActivity, in PriorityProjectionInput, op
 			item.Kind = PriorityKindResponse
 			item.ID = PriorityResponseItemID(e.DecisionID)
 			item.DecisionID = e.DecisionID
-			item.Headline = PriorityHeadlinePreview(e.Headline)
+			item.Headline = e.Headline
 			item.Response = e.Response
 		case ActivityForm:
 			item.Kind = PriorityKindForm
@@ -464,9 +465,10 @@ func projectPriorityActivity(a *PriorityActivity, in PriorityProjectionInput, op
 			}
 			item.Form = &PriorityFormRef{Holder: e.Holder, RequestID: e.RequestID, RaisedAtMs: e.CreatedAtMs, Native: e.Native, Message: message}
 		case ActivityFailure:
+			item.FailureAttention = e.FailureAttention
 			item.Kind = PriorityKindFailure
 			item.ID = fmt.Sprintf("failure:%s:%d", e.SessionID, e.Seq)
-			item.Headline = PriorityHeadlinePreview(e.Headline)
+			item.Headline = e.Headline
 			item.Historical = e.Historical
 		case ActivityLaunch:
 			item.Kind = PriorityKindLaunch
@@ -565,18 +567,4 @@ func addPriorityReason(reasons []PriorityReason, next PriorityReason) []Priority
 		return priorityReasonOrder(reasons[i]) < priorityReasonOrder(reasons[j])
 	})
 	return reasons
-}
-
-const priorityHeadlinePreviewBytes = 160
-
-// PriorityHeadlinePreview bounds a headline without splitting a UTF-8 rune.
-func PriorityHeadlinePreview(s string) string {
-	if len(s) <= priorityHeadlinePreviewBytes {
-		return s
-	}
-	end := priorityHeadlinePreviewBytes - len("…")
-	for end > 0 && !utf8.RuneStart(s[end]) {
-		end--
-	}
-	return s[:end] + "…"
 }

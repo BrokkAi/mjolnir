@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"unicode/utf8"
 )
 
 func TestPrioritySubjects(t *testing.T) {
@@ -160,26 +159,29 @@ func TestPriorityActivityKindsAndActions(t *testing.T) {
 	}
 }
 
-func TestPriorityHeadlineBounds(t *testing.T) {
-	for _, input := range []string{"short", strings.Repeat("x", 160), strings.Repeat("x", 200), strings.Repeat("界", 80)} {
-		got := PriorityHeadlinePreview(input)
-		if !utf8.ValidString(got) || len(got) > 160 || (len(input) <= 160 && got != input) || (len(input) > 160 && !strings.HasSuffix(got, "…")) {
-			t.Fatalf("preview %q: %q", input, got)
-		}
+func TestPriorityDecisionHeadlineAndActivityDiagnostics(t *testing.T) {
+	headline := strings.Repeat("界", 100)
+	in := PriorityProjectionInput{Sessions: map[string]PriorityProjectionSession{"s": {Record: SessionRecord{State: SessionStateRunning}, DecisionVisible: true}}, Cards: []DecisionCard{{SessionID: "s", DecisionID: "d", Headline: headline}}, Feed: &ActivityFeed{Entries: []ActivityFeedEntry{
+		{SessionID: "s", Seq: 1, Kind: ActivityDecision, DecisionID: "d", Headline: headline},
+		{SessionID: "s", Seq: 2, Kind: ActivityResponse, DecisionID: "d", Headline: headline},
+		{SessionID: "s", Seq: 3, Kind: ActivityFailure, Headline: headline, FailureAttention: SessionAttentionUnreachable},
+		{SessionID: "s", Seq: 4, Kind: ActivityFailure, FailureAttention: SessionAttentionFailed},
+		{SessionID: "s", Seq: 5, Kind: ActivityFailure, FailureAttention: SessionAttentionUnreachable},
+	}}}
+	d, a := ProjectPriority(in)
+	if len(d.Items) != 1 || d.Items[0].Headline != "" {
+		t.Fatalf("decision: %+v", d)
 	}
-	headline := strings.Repeat("x", 128*1024)
-	input := PriorityProjectionInput{Sessions: map[string]PriorityProjectionSession{"s": {Record: SessionRecord{ID: "s", State: SessionStateRunning}, DecisionVisible: true}}, Feed: &ActivityFeed{}}
+	if len(a.Items) != 5 || a.Items[0].Headline != headline || a.Items[1].Headline != headline || a.Items[2].Headline != headline || a.Items[2].FailureAttention != SessionAttentionUnreachable || a.Items[3].Headline != "" || a.Items[3].FailureAttention != SessionAttentionFailed || a.Items[4].Headline != "" || a.Items[4].FailureAttention != SessionAttentionUnreachable {
+		t.Fatalf("activity: %+v", a)
+	}
 	for i := 0; i < 65; i++ {
-		id := fmt.Sprint(i)
-		input.Cards = append(input.Cards, DecisionCard{SessionID: "s", DecisionID: id, Headline: headline})
-		input.Feed.Entries = append(input.Feed.Entries, ActivityFeedEntry{Kind: ActivityDecision, SessionID: "s", DecisionID: id, Headline: headline}, ActivityFeedEntry{Kind: ActivityResponse, SessionID: "s", DecisionID: id, Headline: headline}, ActivityFeedEntry{Kind: ActivityFailure, SessionID: "s", Seq: uint64(i + 1), Headline: headline})
+		in.Cards = append(in.Cards, DecisionCard{SessionID: "s", DecisionID: fmt.Sprint(i), Headline: strings.Repeat("x", 128*1024)})
 	}
-	d, a := ProjectPriority(input)
-	for _, v := range []any{d, a} {
-		data, err := json.Marshal(v)
-		if err != nil || len(data) >= MaxFrameBytes/100 {
-			t.Fatalf("projection size %d: %v", len(data), err)
-		}
+	d, _ = ProjectPriority(in)
+	data, err := json.Marshal(d)
+	if err != nil || len(data) >= MaxFrameBytes/100 {
+		t.Fatalf("decisions size %d: %v", len(data), err)
 	}
 }
 

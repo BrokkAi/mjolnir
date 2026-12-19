@@ -38,16 +38,11 @@ func pendingAnswer(r store.ActivityRow) bool {
 func (o *activityOwner) publish(s *store.ActivityState) {
 	f := &core.ActivityFeed{Incarnation: o.incarnation, Revision: s.Revision, ReadThroughSeq: s.ReadThroughSeq, HighWaterSeq: s.HighWaterSeq, Entries: []core.ActivityFeedEntry{}}
 	for _, r := range s.Rows {
-		entry := r.ActivityFeedEntry
-		// Older stored rows predate the producer's headline limit.
-		if entry.Kind == core.ActivityDecision || entry.Kind == core.ActivityResponse || entry.Kind == core.ActivityFailure {
-			entry.Headline = core.PriorityHeadlinePreview(entry.Headline)
-		}
 		if r.State == store.ActivityRetained {
-			f.Entries = append(f.Entries, entry)
+			f.Entries = append(f.Entries, r.ActivityFeedEntry)
 		}
 		if pendingAnswer(r) {
-			f.Answers = append(f.Answers, entry)
+			f.Answers = append(f.Answers, r.ActivityFeedEntry)
 		}
 	}
 	bySeq := func(a, b core.ActivityFeedEntry) int { return cmp.Compare(a.Seq, b.Seq) }
@@ -93,7 +88,7 @@ func liveActivity(p *wiretypes.RuntimeProjection) []core.ActivityFeedEntry {
 	events = append(events, p.ActivityLaunches...)
 	events = append(events, p.ActivityForms...)
 	for _, c := range p.DecisionCards.All() {
-		add(core.ActivityFeedEntry{Kind: core.ActivityDecision, SessionID: c.SessionID, DecisionID: c.DecisionID, ReviewCheckin: c.IsReviewCheckin(), Headline: core.PriorityHeadlinePreview(c.Headline), CreatedAtMs: c.CreatedAtMs})
+		add(core.ActivityFeedEntry{Kind: core.ActivityDecision, SessionID: c.SessionID, DecisionID: c.DecisionID, ReviewCheckin: c.IsReviewCheckin(), Headline: c.Headline, CreatedAtMs: c.CreatedAtMs})
 	}
 	for id, record := range p.Records.All() {
 		if record.Archived {
@@ -118,7 +113,7 @@ func liveActivity(p *wiretypes.RuntimeProjection) []core.ActivityFeedEntry {
 			if record.LastError != nil {
 				detail = *record.LastError
 			}
-			add(core.ActivityFeedEntry{Kind: core.ActivityFailure, SessionID: id, CreatedAtMs: raised, FailureGen: generation, FailureAttention: attention, Headline: core.PriorityHeadlinePreview(detail)})
+			add(core.ActivityFeedEntry{Kind: core.ActivityFailure, SessionID: id, CreatedAtMs: raised, FailureGen: generation, FailureAttention: attention, Headline: detail})
 		}
 		if w, ok := p.ActivityWork[id]; ok && muted {
 			add(core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: id, EpisodeID: w.EpisodeID, ReplyID: w.ReplyID, CreatedAtMs: w.IdleSinceMs})

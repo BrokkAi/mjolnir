@@ -190,7 +190,6 @@ func decisionActivity(q Queryer, after, through int64) ([]core.ActivityFeedEntry
 		if err := rows.Scan(&entry.SessionID, &entry.DecisionID, &entry.CreatedAtMs, &entry.Headline, &cardKind, &kind, &response.Choice, &response.Note, &options); err != nil {
 			return nil, err
 		}
-		entry.Headline = core.PriorityHeadlinePreview(entry.Headline)
 		entry.ReviewCheckin = cardKind == core.DecisionCardKindReviewCheckin
 		if kind == "" {
 			entry.Kind = core.ActivityDecision
