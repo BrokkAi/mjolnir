@@ -311,6 +311,8 @@ func runtimeStateUpdate(snapshot wiretypes.RuntimeProjection, nativeAgents core.
 		FormHolders:              metadata.FormHolders,
 		SessionAttention:         metadata.SessionAttention,
 		ActivityFeed:             snapshot.ActivityFeed,
+		PriorityDecisions:        snapshot.PriorityDecisions,
+		PriorityActivity:         snapshot.PriorityActivity,
 		NotificationCards:        metadata.NotificationCards,
 		UnreadFrontiers:          metadata.UnreadFrontiers,
 		NotificationDismissals:   metadata.NotificationDismissals,
@@ -341,7 +343,8 @@ func runtimeStateUpdateEqual(a, b *daemonfeed.RuntimeStateUpdate) bool {
 		a.Moves.Equal(b.Moves, serdeEqualValues[core.MoveOperation]) &&
 		a.Subagents.Equal(b.Subagents, serdeEqualValues[core.SubagentMetadata]) &&
 		slices.EqualFunc(a.LaunchRecency, b.LaunchRecency, func(x, y wiretypes.LaunchRecency) bool { return serdeEqualValues(&x, &y) }) &&
-		a.ActivityFeed == b.ActivityFeed && optionalCardsEqual(a.NotificationCards, b.NotificationCards) &&
+		a.ActivityFeed == b.ActivityFeed && a.PriorityDecisions == b.PriorityDecisions &&
+		a.PriorityActivity == b.PriorityActivity && optionalCardsEqual(a.NotificationCards, b.NotificationCards) &&
 		a.UnreadFrontiers.Equal(b.UnreadFrontiers, func(x, y *uint64) bool { return *x == *y }) &&
 		a.NotificationDismissals.Equal(b.NotificationDismissals, serdeEqualValues[core.NotificationDismissal]) &&
 		a.FormHolders.Equal(b.FormHolders, func(x, y *string) bool { return *x == *y }) &&

@@ -224,18 +224,55 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 			l10n.F("Confirm option %d", choice+1), !blocked,
 		})
 	}
-	if !c.conversation {
+	if !c.conversation && entry.item.Actions.OpenSession {
 		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true})
 	}
-	if !card.IsReviewCheckin() {
+	if (c.conversation || entry.item.Actions.Dismiss) && !card.IsReviewCheckin() {
 		buttons = append(buttons, streamButton{control(decisionControlDismiss), l10n.T("Dismiss"), !blocked})
 	}
-	// Only the Decisions inbox defers; Activity keeps the order.
-	if !c.conversation && !activity {
+	// Only the Notifications inbox defers; Activity keeps the order.
+	if !c.conversation && entry.item.Actions.Skip {
 		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})
 	}
 	c.addButtonRows(stream, index, entry, buttons)
 	return replyRow
+}
+
+// addLoadingDecisionCard renders an inert placeholder in Notifications while a
+// Decision Card's body streams independently from PriorityDecisions.
+func (c *streamContext) addLoadingDecisionCard(stream *priorityStream, index int, entry *NotificationEntry) int {
+	dashboard := c.dashboard
+	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+		palette := chat.ThemePalette()
+		workspace := entry.project
+		if session := dashboard.state.Get().Sessions.GetShared(entry.item.SessionID); session != nil {
+			workspace = dashboard.workspaceDisplayName(session.WorkspaceID)
+		}
+		badge := " " + l10n.T("DECISION") + " "
+		if entry.item.ReviewCheckin {
+			badge = " " + l10n.T("Review check-in") + " "
+		}
+		age := decisionAge(c.now.UnixMilli(), entry.item.CreatedAtMs)
+		textStyle := chat.Style{}.Foreground(palette.Secondary).Add(chat.ModifierBold)
+		left := chat.LineFrom(
+			chat.StyledSpan(badge, chat.FocusControl()),
+			chat.StyledSpan(fmt.Sprintf(" %s · %s · %s", workspace, entry.title, age), textStyle),
+		)
+		dashboard.surfaceForm.Register(c.cardControl(entry), chat.ControlKindButton{}, row, true)
+		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.TruncateLineToWidth(left, row.Dx()))), row)
+	})
+	c.addWrappedText(stream, index, entry.key(), "", l10n.T("Loading decision…"))
+	var buttons []streamButton
+	if entry.item.Actions.OpenSession {
+		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true})
+	}
+	if entry.item.Actions.Skip {
+		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})
+	}
+	if len(buttons) > 0 {
+		c.addButtonRows(stream, index, entry, buttons)
+	}
+	return -1
 }
 
 func (c *streamContext) addDecisionReply(stream *priorityStream, index int, entry *NotificationEntry, active, blocked bool) []streamButton {
@@ -287,13 +324,13 @@ func (c *streamContext) notificationCardText(entry *NotificationEntry, active, i
 	dashboard := c.dashboard
 	pane := &dashboard.notifications
 	text := dashboard.selectedNotificationText(entry)
-	sessionID := dashboard.notificationDestination(entry)
+	draftKey, sessionID := dashboard.quickReplyKey(entry)
 	if dashboard.cardFormRequested(entry) {
 		sessionID = dashboard.notificationFormDestination(entry)
 	}
 	replyError := ""
 	// Unsent-reply notes are for a card that can be replied to.
-	if reply, ok := pane.replies[sessionID]; ok && replyNotes && entry.allowsQuickReply() {
+	if reply, ok := pane.replies[draftKey]; ok && replyNotes && dashboard.priorityCanQuickReply(entry) {
 		var messages []string
 		if reply.error != nil {
 			messages = append(messages, *reply.error)
@@ -314,7 +351,7 @@ func (c *streamContext) notificationCardText(entry *NotificationEntry, active, i
 		}
 		replyError = strings.Join(messages, "\n")
 	}
-	if errorText, ok := pane.errors[entry.sessionID]; ok {
+	if errorText, ok := pane.priorityActionErrors[entry.item.ID]; ok {
 		text = l10n.F("Could not clear: %s", errorText) + "\n" + text
 	}
 	if replyError != "" {
@@ -362,7 +399,6 @@ func (c *streamContext) formStatusText(sessionID string, active, formOpen bool) 
 // Activity card has no header. It returns the quick reply's row, or -1.
 func (c *streamContext) addNotificationCard(stream *priorityStream, index int, entry *NotificationEntry, active, chained bool) int {
 	dashboard := c.dashboard
-	sessionID := dashboard.notificationDestination(entry)
 	formRequested := dashboard.cardFormRequested(entry)
 
 	activity := dashboard.PriorityTab() == PriorityTabActivity
@@ -371,26 +407,29 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 			if activity {
 				drawActivityHeaderBand(frame, row)
 			}
-			age := l10n.T("age unknown")
-			if !entry.unstamped && entry.recency >= 1_000 {
-				age = decisionAge(c.now.UnixMilli(), int64(entry.recency))
-			}
+			age := decisionAge(c.now.UnixMilli(), entry.item.CreatedAtMs)
 			prefix := entry.marker()
-			if entry.workComplete != nil {
-				prefix = l10n.T("Work complete") + " ·"
+			baseStyle := chat.Style{}.Foreground(chat.ThemePalette().Secondary).Add(chat.ModifierBold)
+			suffix := fmt.Sprintf(" %s · %s · %s", entry.title, entry.project, age)
+			if entry.project == "" {
+				suffix = fmt.Sprintf(" %s · %s", entry.title, age)
 			}
-			header := chat.RawLine(fmt.Sprintf("%s %s · %s · %s", prefix, entry.title, entry.project, age))
+			var header chat.Line
+			if entry.item.Kind == core.PriorityKindFailure && !entry.item.Historical {
+				prefixStyle := chat.Style{}.Foreground(attentionColor(entry.failureAttentionLevel())).Add(chat.ModifierBold)
+				header = chat.LineFrom(
+					chat.StyledSpan(prefix, prefixStyle),
+					chat.StyledSpan(suffix, baseStyle),
+				)
+			} else {
+				header = chat.StyledLine(prefix+suffix, baseStyle)
+			}
 			headerWidth := row.Dx()
 			area := uv.Rect(row.Min.X, row.Min.Y, headerWidth, 1)
 			if !activity {
 				dashboard.surfaceForm.Register(c.cardControl(entry), chat.ControlKindButton{}, area, true)
 			}
-			frame.RenderWidget(
-				chat.NewParagraph(chat.TextFrom(header)).WithStyle(
-					chat.Style{}.Foreground(chat.ThemePalette().Secondary).Add(chat.ModifierBold),
-				),
-				area,
-			)
+			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(header)), area)
 		})
 	}
 
@@ -411,8 +450,8 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 	formHeight := 0
 	if active && formRequested && c.activeChat != nil {
 		publishedRequestID := ""
-		if entry.published != nil && entry.published.Form != nil {
-			publishedRequestID = entry.published.Form.RequestID
+		if entry.item.Form != nil {
+			publishedRequestID = entry.item.Form.RequestID
 		}
 		if c.activeChat.SelectElicitationRequest(publishedRequestID) {
 			var natural int
@@ -431,28 +470,38 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 	}
 
 	replyRow := -1
-	if !formRequested && entry.allowsQuickReply() {
+	if dashboard.priorityCanQuickReply(entry) {
 		replyRow = len(stream.rows)
 		stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
-			c.drawNotificationReply(frame, row, entry, sessionID, active)
+			c.drawNotificationReply(frame, row, entry, active)
 		})
 	}
-	buttons := []streamButton{
-		{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true},
+	var buttons []streamButton
+	if entry.item.Actions.OpenInDecisions && entry.item.DecisionID != "" {
+		buttons = append(buttons, streamButton{
+			c.notificationControl(entry, CommandIdNotificationOpenInDecisions),
+			l10n.T("Open in Notifications"),
+			dashboard.priorityCanOpenInDecisions(entry),
+		})
 	}
-	if entry.workComplete != nil {
+	if entry.item.Actions.OpenSession {
+		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true})
+	}
+	if entry.item.Actions.Suspend {
 		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSuspend), l10n.T("Suspend"), true})
 	}
-	if entry.workComplete != nil || entry.answer && entry.target != nil {
-		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationClear), l10n.T("Dismiss"), entry.target != nil && !dashboard.notificationTargetPending(entry.sessionID, entry.target)})
+	if entry.item.Actions.Dismiss {
+		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationClear), l10n.T("Dismiss"), dashboard.priorityCanDismiss(entry)})
 	}
-	if dashboard.PriorityTab() == PriorityTabDecisions && dashboard.entryIsDecision(entry) {
-		if entry.canIgnoreFollowUps() {
-			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationIgnoreSession), l10n.T("Ignore"), true})
-		}
+	if entry.item.Actions.IgnoreFollowUps {
+		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationIgnoreSession), l10n.T("Ignore"), true})
+	}
+	if entry.item.Actions.Skip {
 		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})
 	}
-	c.addButtonRows(stream, index, entry, buttons)
+	if len(buttons) > 0 {
+		c.addButtonRows(stream, index, entry, buttons)
+	}
 	return replyRow
 }
 
@@ -475,13 +524,14 @@ func (d *DashboardState) entryElicitationRequest(sessionID, requestID string) *c
 	return nil
 }
 
-// addElicitationCard renders a question in the Decisions stream.
+// addElicitationCard renders a structured question/permission in Notifications.
 func (c *streamContext) addElicitationCard(stream *priorityStream, index int, entry *NotificationEntry, active bool) int {
 	dashboard := c.dashboard
 	sessionID := dashboard.notificationFormDestination(entry)
-	// The published form names the request, or, before any card is
-	// published, the session's pending requests do.
-	requestID, _ := dashboard.elicitationRequestID(entry.sessionID, entry.level, entry.published)
+	requestID := ""
+	if entry.item.Form != nil {
+		requestID = entry.item.Form.RequestID
+	}
 	formOpen := false
 	natural := 0
 	if active && dashboard.cardFormRequested(entry) && c.activeChat != nil && c.activeChat.HasLiveComposer() && dashboard.ChatInputAvailable(sessionID) && c.activeChat.SelectElicitationRequest(requestID) {
@@ -532,7 +582,7 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 			statusWidth = min(cellWidth(status)+1, row.Dx())
 		}
 		leftWidth := max(row.Dx()-statusWidth, 0)
-		age := decisionAge(c.now.UnixMilli(), int64(entry.recency))
+		age := decisionAge(c.now.UnixMilli(), entry.item.CreatedAtMs)
 		left := chat.LineFrom(chat.StyledSpan(badge, badgeStyle), chat.StyledSpan(fmt.Sprintf(" %s · %s · %s", entry.project, entry.title, age), chat.Style{}.Foreground(chat.ThemePalette().Secondary).Add(chat.ModifierBold)))
 		area := uv.Rect(row.Min.X, row.Min.Y, leftWidth, 1)
 		control := c.cardControl(entry)
@@ -578,11 +628,16 @@ func (c *streamContext) addElicitationCard(stream *priorityStream, index int, en
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
 		// Go to Session leads: the row draws only the buttons that fit, and it
 		// is the way to answer when the form itself does not fit.
-		buttons := []streamButton{{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true}}
-		if dashboard.PaneSessionIsSuspended(sessionID) {
+		var buttons []streamButton
+		if entry.item.Actions.OpenSession {
+			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true})
+		}
+		if dashboard.priorityCanResume(entry) {
 			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationResume), l10n.T("Resume"), true})
 		}
-		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})
+		if entry.item.Actions.Skip {
+			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})
+		}
 		c.drawButtons(frame, row, entry, buttons)
 	})
 	return -1
@@ -688,8 +743,8 @@ func (c *streamContext) addCardFormBlock(stream *priorityStream, index int, entr
 	pane := &dashboard.notifications
 	start := len(stream.rows)
 	message := ""
-	if card := entry.published; card != nil && card.Form != nil {
-		message = card.Form.Message
+	if entry.item.Form != nil {
+		message = entry.item.Form.Message
 	}
 	lines := wrappedRows(message, c.width)
 	hint := chat.StyledLine(l10n.T("Scroll the form into view to answer it here, or use Go to Session."), chat.Muted())
@@ -713,10 +768,10 @@ func (c *streamContext) addCardFormBlock(stream *priorityStream, index int, entr
 			// The card's live form replaced its preview, whichever question it
 			// now shows.
 			state := &dashboard.notifications.priority
-			if state.previewGesture != nil && state.previewGesture.key.card == entry.key() {
+			if state.previewGesture != nil && (state.previewGesture.key.card == entry.key() || (state.previewGesture.cardSession != "" && state.previewGesture.cardSession == entry.item.SessionID)) {
 				state.previewGesture.transitioned = true
 			}
-			if state.previewClick != nil && state.previewClick.card == entry.key() {
+			if state.previewClick != nil && state.previewClick.matches(entry.key(), entry.item.SessionID) {
 				state.previewClick.transitioned = true
 			}
 			surfaces = activeChat.DrawElicitationCardIn(frame, body, c.focused && !dashboard.ModalOpen())
@@ -765,17 +820,17 @@ func (c *streamContext) drawNotificationReply(
 	frame *chat.Frame,
 	row uv.Rectangle,
 	entry *NotificationEntry,
-	sessionID string,
 	active bool,
 ) {
 	dashboard := c.dashboard
 	currentCard := entry.identity()
+	draftKey, targetSession := dashboard.quickReplyKey(entry)
 	// Only the active card makes an editor; the others show the draft they
 	// already have.
 	var reply *QuickReply
 	if active {
-		reply = dashboard.quickReplyMut(sessionID)
-	} else if existing, ok := dashboard.notifications.replies[sessionID]; ok {
+		reply = dashboard.quickReplyMut(draftKey, targetSession)
+	} else if existing, ok := dashboard.notifications.replies[draftKey]; ok {
 		reply = existing
 	}
 	text := ""

@@ -1818,12 +1818,6 @@
       ],
       "other": "%d days ago"
     },
-    "%d decision": {
-      "in": [
-        "internal/tui/render_sessions.go"
-      ],
-      "other": "%d decisions"
-    },
     "%d draft": {
       "in": [
         "internal/tui/workspaces.go"
@@ -1953,6 +1947,12 @@
         "internal/tui/palette.go"
       ],
       "other": "%d mounts"
+    },
+    "%d notification": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ],
+      "other": "%d notifications"
     },
     "%d on": {
       "in": [
@@ -6293,6 +6293,11 @@
         "internal/setup/doctor_catalog.go"
       ]
     },
+    "Could not acknowledge work complete for %s: %s": {
+      "in": [
+        "internal/tui/notifications_pane.go"
+      ]
+    },
     "Could not add the runtimes of %s: %s": {
       "in": [
         "internal/tui/setup_machine_check.go"
@@ -6448,6 +6453,11 @@
     "Could not discover a project in %s for target %s: %v. Supply a bundle_id, or use a bare target to open the directory.": {
       "in": [
         "internal/server/server_api_sessions.go"
+      ]
+    },
+    "Could not dismiss notification for %s: %s": {
+      "in": [
+        "internal/tui/notifications_pane.go"
       ]
     },
     "Could not dismiss notification: %s": {
@@ -7239,11 +7249,7 @@
     },
     "Decision": {
       "in": [
-        "internal/tui/notifications_pane.go"
-      ]
-    },
-    "Decisions": {
-      "in": [
+        "internal/tui/notifications_pane.go",
         "internal/tui/priority.go"
       ]
     },
@@ -9296,7 +9302,7 @@
         "internal/core/suspend_consent.go"
       ]
     },
-    "Hide answers and work completions for this session in Decisions.": {
+    "Hide answers and work completions for this session in Notifications.": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -10089,6 +10095,12 @@
         "internal/cli/ec2.go"
       ]
     },
+    "Launch failed": {
+      "in": [
+        "internal/tui/notifications_pane.go",
+        "internal/tui/priority.go"
+      ]
+    },
     "Launched %s; waiting for EC2 running state and cloud-init.": {
       "in": [
         "internal/controller/ec2_create.go"
@@ -10248,6 +10260,12 @@
     "Loading Guardian stats…": {
       "in": [
         "internal/tui/setup_render.go"
+      ]
+    },
+    "Loading decision…": {
+      "in": [
+        "internal/tui/notifications_pane.go",
+        "internal/tui/priority_cards.go"
       ]
     },
     "Loading details": {
@@ -11149,7 +11167,7 @@
         "internal/cli/root.go"
       ]
     },
-    "Move this decision behind the others on the Priority Decisions tab.": {
+    "Move this notification behind the others on the Priority Notifications tab.": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -11555,11 +11573,6 @@
         "internal/tui/combined.go"
       ]
     },
-    "No decisions or questions are waiting": {
-      "in": [
-        "internal/tui/priority_view.go"
-      ]
-    },
     "No default or environment-overridden harness homes were found; configured profile homes are checked below.": {
       "in": [
         "internal/setup/doctor.go"
@@ -11660,6 +11673,11 @@
     "No native mbx is installed; targets %s run without the shared build cache.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "No notifications waiting": {
+      "in": [
+        "internal/tui/priority_view.go"
       ]
     },
     "No profile allows Mjolnir to use it for its own work; the Guardian falls back to the session's own reviewer when available, otherwise asks you.": {
@@ -11904,7 +11922,8 @@
     },
     "Notifications": {
       "in": [
-        "internal/client/settings_schema.go"
+        "internal/client/settings_schema.go",
+        "internal/tui/priority.go"
       ]
     },
     "Notify through": {
@@ -12068,6 +12087,12 @@
         "internal/tui/actions.go"
       ]
     },
+    "Open in Notifications": {
+      "in": [
+        "internal/tui/actions.go",
+        "internal/tui/priority_cards.go"
+      ]
+    },
     "Open it in a new pane below the conversation": {
       "in": [
         "internal/cli/ui_command.go"
@@ -12159,6 +12184,11 @@
     "Open the workspace selector even when Mjolnir could auto-attach, or list and create workspaces without a terminal": {
       "in": [
         "internal/cli/root.go"
+      ]
+    },
+    "Open this decision on the Priority Notifications tab.": {
+      "in": [
+        "internal/tui/actions.go"
       ]
     },
     "Open transcript": {
@@ -13007,7 +13037,7 @@
         "internal/tui/priority_view.go"
       ]
     },
-    "Priority: Activity / Decisions": {
+    "Priority: Activity / Notifications": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -14611,6 +14641,11 @@
         "internal/reviewhost/review_host_reviewer.go"
       ]
     },
+    "Review check-in": {
+      "in": [
+        "internal/tui/priority_cards.go"
+      ]
+    },
     "Review check-in (round %d)": {
       "in": [
         "internal/tui/priority_cards.go"
@@ -16094,7 +16129,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "Show answers and work completions in Decisions": {
+    "Show answers and work completions in Notifications": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -16671,7 +16706,7 @@
         "internal/tui/palette.go"
       ]
     },
-    "Stop ignoring answers and work completions for this session in Decisions.": {
+    "Stop ignoring answers and work completions for this session in Notifications.": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -16935,12 +16970,6 @@
         "internal/tui/resume.go"
       ]
     },
-    "Suspended — resume session to answer": {
-      "in": [
-        "internal/tui/actions.go",
-        "internal/tui/decision_cards.go"
-      ]
-    },
     "Suspended — resume to answer": {
       "in": [
         "internal/tui/priority_cards.go"
@@ -17057,7 +17086,7 @@
         "internal/tui/actions.go"
       ]
     },
-    "Switch Priority between the Activity tab, every waiting card, and the Decisions tab, Decision Cards grouped by session.": {
+    "Switch Priority between the Activity and Notifications tabs.": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -19416,8 +19445,7 @@
     },
     "Work complete": {
       "in": [
-        "internal/tui/notifications_pane.go",
-        "internal/tui/priority_cards.go"
+        "internal/tui/notifications_pane.go"
       ]
     },
     "Work in a folder using remembered account and target settings": {
@@ -19674,7 +19702,7 @@
         "internal/core/jev_provider.go"
       ]
     },
-    "Your quick reply was sent, but the card could not be dismissed. If it is still in Decisions, use Dismiss.": {
+    "Your quick reply was sent, but the card could not be dismissed. If it is still in Notifications, use Dismiss.": {
       "in": [
         "internal/daemon/daemon_state.go"
       ]
@@ -20246,8 +20274,7 @@
     },
     "age unknown": {
       "in": [
-        "internal/tui/decision_cards.go",
-        "internal/tui/priority_cards.go"
+        "internal/tui/decision_cards.go"
       ]
     },
     "all projects": {
@@ -21562,6 +21589,11 @@
         "internal/cli/mcp.go"
       ]
     },
+    "episode is required": {
+      "in": [
+        "internal/daemon/daemon_priority_actions.go"
+      ]
+    },
     "error:": {
       "in": [
         "internal/cli/clapstyle.go",
@@ -22151,6 +22183,18 @@
     "invalid managed EC2 operation ID %s": {
       "in": [
         "internal/controller/ec2_record.go"
+      ]
+    },
+    "invalid priority action": {
+      "in": [
+        "internal/daemon/daemon_priority_actions.go"
+      ]
+    },
+    "invalid priority item": {
+      "in": [
+        "internal/daemon/daemon_priority_actions.go",
+        "internal/daemon/daemon_terminal_operations.go",
+        "internal/server/server_validation.go"
       ]
     },
     "invalid project_directory: %v": {
@@ -24804,6 +24848,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "session and item are required": {
+      "in": [
+        "internal/daemon/daemon_priority_actions.go"
+      ]
+    },
     "session command queue is full": {
       "in": [
         "internal/chat/chat_remote.go"
@@ -26777,6 +26826,11 @@
     "withdrawing a prompt for session %s": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
+      ]
+    },
+    "work completion acknowledgement": {
+      "in": [
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "worker adopted; reattaching interrupted; check this instance's session state": {

@@ -1949,6 +1949,7 @@ func dashboardWithAttentionMix() *DashboardState {
 	mutableSessionDetail(dashboard, "done").unreadAgentMessages = 1
 	publishFixtureVerdicts(dashboard)
 	dashboard.SetUnreadFrontiers(frontiers(receipt("done", 4)))
+	projectTestPriority(dashboard)
 	return dashboard
 }
 

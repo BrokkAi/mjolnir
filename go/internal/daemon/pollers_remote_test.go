@@ -33,6 +33,40 @@ import (
 // remoteTestModule is `module_path!()` of the Rust test module.
 const remoteTestModule = "mj_daemon::pollers::remote::expired_tail_cursor_tests"
 
+func TestRemoteRuntimePriorityPublication(t *testing.T) {
+	decisions := &core.PriorityDecisions{Revision: 1}
+	activity := &core.PriorityActivity{Revision: 1}
+	snapshot := wiretypes.RuntimeProjection{PriorityDecisions: decisions, PriorityActivity: activity}
+	base := runtimeStateUpdate(snapshot, core.SnapshotMap[string, core.NativeAgentView]{})
+	if base.PriorityDecisions != decisions || base.PriorityActivity != activity {
+		t.Fatal("runtime update did not preserve priority projection pointers")
+	}
+	tests := []struct {
+		name      string
+		decisions *core.PriorityDecisions
+		activity  *core.PriorityActivity
+		equal     bool
+	}{
+		{"reused", decisions, activity, true},
+		{"decisions changed", &core.PriorityDecisions{Revision: 2}, activity, false},
+		{"activity changed", decisions, &core.PriorityActivity{Revision: 2}, false},
+		{"decisions removed", nil, activity, false},
+		{"activity removed", decisions, nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			other := base
+			other.PriorityDecisions, other.PriorityActivity = tt.decisions, tt.activity
+			if got := runtimeStateUpdateEqual(&base, &other); got != tt.equal {
+				t.Fatalf("equal = %v, want %v", got, tt.equal)
+			}
+			if got := runtimeStateUpdateEqual(&other, &base); got != tt.equal {
+				t.Fatalf("reverse equal = %v, want %v", got, tt.equal)
+			}
+		})
+	}
+}
+
 // startTestDashboardAPIOn is `crate::daemon::tests::start_test_dashboard_http_api_on`:
 // the daemon's dashboard HTTP API over listener, answering for state
 // (startTestDashboardHTTPAPIOn, in daemon_tests_fixtures_test.go).

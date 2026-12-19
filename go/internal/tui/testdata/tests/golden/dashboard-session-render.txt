@@ -31,7 +31,7 @@
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === Priority selected by keyboard (120x30) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ✓1                         ≡ ││ Activity (0)   Decisions (0)                                                 │
+│ default ✓1                         ≡ ││ Activity (0)   Notifications (0)                                             │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Nothing needs you                                                             │
 │ Create   Open   Filter: _____________││                                                                              │

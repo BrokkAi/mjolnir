@@ -129,6 +129,7 @@ const (
 	CommandIdPriorityNextCard
 	CommandIdNotificationResume
 	CommandIdNotificationSuspend
+	CommandIdNotificationOpenInDecisions
 )
 
 var commandIdNames = [...]string{
@@ -228,6 +229,7 @@ var commandIdNames = [...]string{
 	"PriorityNextCard",
 	"NotificationResume",
 	"NotificationSuspend",
+	"NotificationOpenInDecisions",
 }
 
 // String is the variant name, as Rust's derived Debug prints it.
@@ -807,7 +809,18 @@ func commandTable() []CommandSpec {
 			footer:      footerWord("session"),
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   notificationAvailable,
+			available:   notificationOpenAvailable,
+		},
+		{
+			id:          CommandIdNotificationOpenInDecisions,
+			label:       "Open in Notifications",
+			description: "Open this decision on the Priority Notifications tab.",
+			scope:       ScopeNotifications,
+			paneKeys:    nil,
+			footer:      noFooter,
+			footerGroup: FooterGroupPane,
+			footerRank:  0,
+			available:   notificationOpenInDecisionsAvailable,
 		},
 		{
 			id:          CommandIdNotificationSend,
@@ -840,7 +853,7 @@ func commandTable() []CommandSpec {
 			footer:      footerWord("send/session"),
 			footerGroup: FooterGroupPane,
 			footerRank:  1,
-			available:   notificationReplyAvailable,
+			available:   notificationDefaultAvailable,
 		},
 		{
 			// Kept for the Decision Card's Dismiss button and for `[keys]`
@@ -864,8 +877,7 @@ func commandTable() []CommandSpec {
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			available: func(d *DashboardState) Availability {
-				entry := d.activeNotification()
-				if entry != nil && entry.workComplete != nil {
+				if d.priorityCanSuspend(d.activeNotification()) {
 					return AvailabilityReady{}
 				}
 				return AvailabilityHidden{}
@@ -874,7 +886,7 @@ func commandTable() []CommandSpec {
 		{
 			id:          CommandIdNotificationSkip,
 			label:       "Skip",
-			description: "Move this decision behind the others on the Priority Decisions tab.",
+			description: "Move this notification behind the others on the Priority Notifications tab.",
 			scope:       ScopeNotifications,
 			paneKeys:    []KeyHint{keyHintAlt('s', "Alt+s")},
 			footer:      footerWord("skip"),
@@ -885,14 +897,14 @@ func commandTable() []CommandSpec {
 		{
 			id:          CommandIdNotificationIgnoreSession,
 			label:       "Ignore",
-			description: "Hide answers and work completions for this session in Decisions.",
+			description: "Hide answers and work completions for this session in Notifications.",
 			scope:       ScopeNotifications,
 			paneKeys:    nil,
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
 			available: func(d *DashboardState) Availability {
-				if d.PriorityTab() == PriorityTabDecisions && d.activeNotification().canIgnoreFollowUps() {
+				if d.priorityCanIgnoreFollowUps(d.activeNotification()) {
 					return AvailabilityReady{}
 				}
 				return AvailabilityHidden{}
@@ -958,8 +970,8 @@ func commandTable() []CommandSpec {
 		},
 		{
 			id:          CommandIdPriorityFilter,
-			label:       "Priority: Activity / Decisions",
-			description: "Switch Priority between the Activity tab, every waiting card, and the Decisions tab, Decision Cards grouped by session.",
+			label:       "Priority: Activity / Notifications",
+			description: "Switch Priority between the Activity and Notifications tabs.",
 			scope:       ScopeNotifications,
 			paneKeys:    []KeyHint{keyHintAlt('a', "Alt+a")},
 			footer:      footerWord("view"),
@@ -1460,8 +1472,8 @@ func commandTable() []CommandSpec {
 		},
 		{
 			id:          CommandIdShowWorkComplete,
-			label:       "Show answers and work completions in Decisions",
-			description: "Stop ignoring answers and work completions for this session in Decisions.",
+			label:       "Show answers and work completions in Notifications",
+			description: "Stop ignoring answers and work completions for this session in Notifications.",
 			scope:       ScopeSession,
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
@@ -2007,20 +2019,25 @@ func priorityStreamAvailable(dashboard *DashboardState) Availability {
 	return AvailabilityReady{}
 }
 
-func notificationAvailable(dashboard *DashboardState) Availability {
-	if dashboard.activeNotification() == nil {
-		return AvailabilityHidden{}
+func notificationOpenAvailable(dashboard *DashboardState) Availability {
+	if dashboard.priorityCanOpenSession(dashboard.activeNotification()) {
+		return AvailabilityReady{}
 	}
-	return AvailabilityReady{}
+	return AvailabilityHidden{}
 }
 
-// notificationSkipAvailable: Skip defers a card within the Decisions inbox;
-// Activity keeps the order things happened in, so it offers none.
-func notificationSkipAvailable(dashboard *DashboardState) Availability {
-	if dashboard.PriorityTab() != PriorityTabDecisions {
-		return AvailabilityHidden{}
+func notificationOpenInDecisionsAvailable(dashboard *DashboardState) Availability {
+	if dashboard.priorityCanOpenInDecisions(dashboard.activeNotification()) {
+		return AvailabilityReady{}
 	}
-	return notificationAvailable(dashboard)
+	return AvailabilityHidden{}
+}
+
+func notificationSkipAvailable(dashboard *DashboardState) Availability {
+	if dashboard.priorityCanSkip(dashboard.activeNotification()) {
+		return AvailabilityReady{}
+	}
+	return AvailabilityHidden{}
 }
 
 func focusCycleFooter(dashboard *DashboardState) (string, bool) {
@@ -2029,7 +2046,7 @@ func focusCycleFooter(dashboard *DashboardState) (string, bool) {
 	}
 	var card *core.DecisionCard
 	if dashboard.focus.tabStop() == FocusNotifications {
-		if entry := dashboard.activeNotification(); entry != nil {
+		if entry := dashboard.activeNotification(); entry != nil && entry.isInteractiveDecision(dashboard.PriorityTab(), false) {
 			card = entry.decision
 		}
 	} else if dashboard.focus == FocusDecisionReply || dashboard.focus == FocusDecisionButton {
@@ -2043,55 +2060,51 @@ func focusCycleFooter(dashboard *DashboardState) (string, bool) {
 	return l10n.T("pane"), true
 }
 
-func notificationReplyAvailable(dashboard *DashboardState) Availability {
-	if entry := dashboard.activeNotification(); entry != nil && entry.decision != nil {
+func notificationDefaultAvailable(dashboard *DashboardState) Availability {
+	entry := dashboard.activeNotification()
+	if entry == nil || entry.isInteractiveDecision(dashboard.PriorityTab(), false) {
 		return AvailabilityHidden{}
 	}
 	if _, ok := dashboard.NotificationFormSession(); ok {
 		return AvailabilityHidden{}
 	}
-	return notificationAvailable(dashboard)
-}
-
-// notificationSendAvailable is notificationReplyAvailable for the commands
-// that submit text. A failure card has nothing to submit it to.
-func notificationSendAvailable(dashboard *DashboardState) Availability {
-	if entry := dashboard.activeNotification(); entry != nil && !entry.allowsQuickReply() {
+	if dashboard.notificationReplyHasText(entry) {
+		if dashboard.priorityCanQuickReply(entry) {
+			return AvailabilityReady{}
+		}
 		return AvailabilityHidden{}
 	}
-	return notificationReplyAvailable(dashboard)
-}
-
-func notificationRestoreAvailable(dashboard *DashboardState) Availability {
-	if entry := dashboard.activeNotification(); entry != nil && !entry.allowsQuickReply() {
-		return AvailabilityHidden{}
-	}
-	if _, ok := dashboard.NotificationFormSession(); !ok && dashboard.NotificationHasRecoverableReply() {
+	if dashboard.priorityCanOpenSession(entry) {
 		return AvailabilityReady{}
 	}
 	return AvailabilityHidden{}
 }
 
-// Dismiss applies to eligible Decision Cards and Work Complete notices.
+func notificationSendAvailable(dashboard *DashboardState) Availability {
+	if _, ok := dashboard.NotificationFormSession(); ok {
+		return AvailabilityHidden{}
+	}
+	if dashboard.priorityCanQuickReply(dashboard.activeNotification()) {
+		return AvailabilityReady{}
+	}
+	return AvailabilityHidden{}
+}
+
+func notificationRestoreAvailable(dashboard *DashboardState) Availability {
+	if _, ok := dashboard.NotificationFormSession(); ok {
+		return AvailabilityHidden{}
+	}
+	if dashboard.priorityCanQuickReply(dashboard.activeNotification()) && dashboard.NotificationHasRecoverableReply() {
+		return AvailabilityReady{}
+	}
+	return AvailabilityHidden{}
+}
+
 func notificationClearAvailable(dashboard *DashboardState) Availability {
-	entry := dashboard.activeNotification()
-	if entry == nil {
-		return AvailabilityHidden{}
+	if dashboard.priorityCanDismiss(dashboard.activeNotification()) {
+		return AvailabilityReady{}
 	}
-	if entry.decision == nil {
-		if entry.workComplete != nil && entry.target != nil && !dashboard.notificationTargetPending(entry.sessionID, entry.target) {
-			return AvailabilityReady{}
-		}
-		return AvailabilityHidden{}
-	}
-	// A review check-in has no dismissal.
-	if entry.decision.IsReviewCheckin() {
-		return AvailabilityHidden{}
-	}
-	if dashboard.decisionBlocked(entry.decision) {
-		return AvailabilityHidden{}
-	}
-	return AvailabilityReady{}
+	return AvailabilityHidden{}
 }
 
 // scopeApplies is whether a command in scope can be run while focus owns the
@@ -2373,7 +2386,7 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 			}
 		}
 		return DashboardActionNone{}
-	case CommandIdNotificationOpen, CommandIdNotificationResume, CommandIdNotificationSuspend, CommandIdNotificationSend, CommandIdNotificationRestore,
+	case CommandIdNotificationOpen, CommandIdNotificationOpenInDecisions, CommandIdNotificationResume, CommandIdNotificationSuspend, CommandIdNotificationSend, CommandIdNotificationRestore,
 		CommandIdNotificationDefault:
 		return d.notificationAction(id)
 	case CommandIdNotificationClear:

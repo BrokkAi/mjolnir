@@ -50,10 +50,11 @@ func priorityTabChips(width, waiting, decisions int) [2]string {
 
 // priorityVisibleEvent is an event's clipped viewport projection.
 type priorityVisibleEvent struct {
-	area    uv.Rectangle
-	key     priorityCardKey
-	preview *priorityPreviewKey
-	reply   uv.Rectangle
+	area      uv.Rectangle
+	key       priorityCardKey
+	sessionID string
+	preview   *priorityPreviewKey
+	reply     uv.Rectangle
 }
 
 // projectPriorityEvents clips the stream spans to the viewport once, for
@@ -66,7 +67,7 @@ func projectPriorityEvents(deck []NotificationEntry, stream *priorityStream, are
 		if first >= last {
 			continue
 		}
-		visible := priorityVisibleEvent{key: deck[index].key(), area: uv.Rect(area.Min.X, area.Min.Y+first-top, width+priorityRailWidth, last-first)}
+		visible := priorityVisibleEvent{key: deck[index].key(), sessionID: deck[index].item.SessionID, area: uv.Rect(area.Min.X, area.Min.Y+first-top, width+priorityRailWidth, last-first)}
 		if key, ok := stream.previews[index]; ok {
 			visible.preview = &key
 		}
@@ -75,7 +76,7 @@ func projectPriorityEvents(deck []NotificationEntry, stream *priorityStream, are
 		}
 
 		events = append(events, visible)
-		if len(events) == 1 && activity && (span.start < top || (index > 0 && deck[index-1].sessionID == deck[index].sessionID)) {
+		if len(events) == 1 && activity && (span.start < top || (index > 0 && deck[index-1].item.SessionID == deck[index].item.SessionID)) {
 			origin = core.SanitizeTerminalLine(deck[index].title)
 		}
 	}
@@ -223,12 +224,11 @@ func (c *streamContext) registerControl(control SurfaceControl, entry *Notificat
 }
 
 func (c *streamContext) notificationControl(entry *NotificationEntry, command CommandId) SurfaceControlNotification {
-	key := entry.key()
-	return SurfaceControlNotification{Command: command, SessionID: key.sessionID, DecisionID: key.decisionID, Event: key.event, EpisodeID: key.episodeID}
+	return SurfaceControlNotification{Command: command, ItemID: entry.item.ID}
 }
 
 func priorityCardControl(key priorityCardKey) SurfaceControlPriority {
-	return SurfaceControlPriority{Kind: priorityControlCard, SessionID: key.sessionID, DecisionID: key.decisionID, Event: key.event, EpisodeID: key.episodeID}
+	return SurfaceControlPriority{Kind: priorityControlCard, ItemID: string(key)}
 }
 
 func (c *streamContext) cardControl(entry *NotificationEntry) SurfaceControlPriority {
@@ -357,7 +357,7 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 	grouped := dashboard.PriorityTab() == PriorityTabDecisions
 	for index := range deck {
 		entry := &deck[index]
-		sameSession := index > 0 && deck[index-1].sessionID == entry.sessionID
+		sameSession := index > 0 && deck[index-1].item.SessionID == entry.item.SessionID
 		opensGroup := grouped && !sameSession
 		chained := !grouped && sameSession
 		if index > 0 {
@@ -367,12 +367,15 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 		if opensGroup {
 			count := 0
 			for _, other := range deck[index:] {
-				if other.sessionID != entry.sessionID {
+				if other.item.SessionID != entry.item.SessionID {
 					break
 				}
 				count++
 			}
 			title := fmt.Sprintf("%s · %s (%d)", entry.title, entry.project, count)
+			if entry.project == "" {
+				title = fmt.Sprintf("%s (%d)", entry.title, count)
+			}
 			stream.addLine(-1, chat.StyledLine(
 				truncateToCells(title, c.width, TruncateSummary),
 				chat.Style{}.Foreground(chat.ThemePalette().Secondary).Add(chat.ModifierBold),
@@ -380,11 +383,14 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 		}
 		start := len(stream.rows)
 		var reply int
-		if entry.decision != nil {
+		switch {
+		case grouped && entry.item.Kind == core.PriorityKindDecision && entry.decision != nil:
 			reply = c.addDecisionCard(stream, index, entry, index == active, chained)
-		} else if grouped && dashboard.entryIsElicitation(entry) {
+		case grouped && entry.item.Kind == core.PriorityKindDecision:
+			reply = c.addLoadingDecisionCard(stream, index, entry)
+		case grouped && entry.item.Kind == core.PriorityKindElicitation:
 			reply = c.addElicitationCard(stream, index, entry, index == active)
-		} else {
+		default:
 			reply = c.addNotificationCard(stream, index, entry, index == active, chained)
 		}
 
@@ -468,7 +474,7 @@ func (d *DashboardState) settlePriorityView(
 		scroll := state.scroll
 		inWindow := func(row int) bool { return row >= scroll && row < scroll+height }
 		switch {
-		case state.revealInput && deck[active].decision != nil && span.reply >= 0:
+		case state.revealInput && deck[active].isInteractiveDecision(d.PriorityTab(), false) && span.reply >= 0:
 			scroll = decisionReplyScroll(scroll, height, span.reply, span.end)
 		case state.revealInput && span.reply >= 0 && inWindow(span.reply):
 			// The person is typing in a Quick reply that is in view.
@@ -605,8 +611,8 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		present := make(map[priorityPreviewKey]struct{}, len(deck))
 		for i := range deck {
 			entry := &deck[i]
-			if id, ok := dashboard.elicitationRequestID(entry.sessionID, entry.level, entry.published); ok {
-				present[priorityPreviewKey{card: entry.key(), requestID: id, sessionID: dashboard.notificationFormDestination(entry)}] = struct{}{}
+			if !entry.item.Historical && entry.item.Form != nil && !entry.item.Form.Native && entry.item.Form.RequestID != "" {
+				present[priorityPreviewKey{card: entry.key(), requestID: entry.item.Form.RequestID, sessionID: dashboard.notificationFormDestination(entry)}] = struct{}{}
 			}
 		}
 		for key := range pane.priority.previews {
@@ -619,16 +625,18 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		state.collapsed = true
 	}
 	active := dashboard.priorityActiveIndex(deck)
-	if dashboard.focus == FocusPriorityButton && (len(deck) == 0 || deck[active].key().decisionID != pane.decisions.button.DecisionID) {
+	if dashboard.focus == FocusPriorityButton && (len(deck) == 0 || !deck[active].isInteractiveDecision(dashboard.PriorityTab(), false) || deck[active].decision.DecisionID != pane.decisions.button.DecisionID) {
 		dashboard.focus = FocusNotifications
 	}
-	if last := pane.priority.previewClick; last != nil && (len(deck) == 0 || deck[active].key() != last.card) {
+	if last := pane.priority.previewClick; last != nil && (len(deck) == 0 || !last.matches(deck[active].key(), deck[active].item.SessionID)) {
 		pane.priority.previewClick = nil
 	}
 	if len(deck) > 0 && !pane.priority.current().collapsed {
 		dashboard.syncNotificationSelection(&deck[active])
+		dashboard.syncStickyActivityReply(&deck[active])
 	} else {
 		dashboard.syncNotificationSelection(nil)
+		dashboard.syncStickyActivityReply(nil)
 	}
 	dashboard.pruneNotificationCaches(deck)
 	inner := chat.Panel(focused).Inner(area)
@@ -649,10 +657,13 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	pane.renderedPresentation = &presentation
 	waiting, decisions := dashboard.PriorityWaiting(), dashboard.priorityDecisionCount()
 
-	clearing := 0
-	for _, detail := range *dashboard.sessionDetails.Get() {
-		if _, submitting := detail.notificationDismissal.(NotificationDismissalStateSubmitting); submitting {
-			clearing++
+	clearing := dashboard.hasPriorityDismissInFlight()
+	if !clearing {
+		for _, detail := range *dashboard.sessionDetails.Get() {
+			if _, submitting := detail.notificationDismissal.(NotificationDismissalStateSubmitting); submitting {
+				clearing = true
+				break
+			}
 		}
 	}
 	pane.visiblePriorityEvents = nil
@@ -661,7 +672,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		pane.visiblePriorityEvents, origin = projectPriorityEvents(deck, stream, streamArea, context.width, top, dashboard.PriorityTab() == PriorityTabActivity)
 	}
 	name := l10n.T("Priority")
-	if clearing > 0 {
+	if clearing {
 		name = l10n.T("Priority · clearing…")
 	}
 	if origin != "" {
@@ -669,7 +680,11 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	}
 	block := chat.Panel(focused).WithTitle(chat.RawLine(" " + name + " "))
 	if context != nil {
-		if errorText, ok := pane.errors[deck[active].sessionID]; ok && context.activeChat != nil && context.activeChat.HasElicitation() {
+		errorText := pane.priorityActionErrors[deck[active].item.ID]
+		if errorText == "" {
+			errorText = pane.errors[deck[active].item.SessionID]
+		}
+		if errorText != "" && context.activeChat != nil && context.activeChat.HasElicitation() {
 			block = block.WithTitleBottom(chat.StyledLine(
 				" "+l10n.F("Could not clear: %s", errorText)+" ",
 				chat.Style{}.Foreground(chat.ThemePalette().Error),
@@ -835,7 +850,7 @@ func renderPriorityEmpty(frame *chat.Frame, inner uv.Rectangle, dashboard *Dashb
 		lines = append(lines, chat.Line{}, chat.RawLine(l10n.T("No live session in this workspace.")), chat.RawLine(advice))
 	}
 	if dashboard.PriorityTab() == PriorityTabDecisions && hasActivity {
-		lines = []chat.Line{chat.RawLine(l10n.T("No decisions or questions are waiting"))}
+		lines = []chat.Line{chat.RawLine(l10n.T("No notifications waiting"))}
 		var hint string
 		if key, ok := dashboard.FirstKeyLabel(CommandIdPriorityFilter); ok {
 			hint = l10n.F("Choose Activity (%s) to see updates.", key)

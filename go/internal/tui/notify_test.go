@@ -118,7 +118,7 @@ func TestUnmutedSubagentNotificationsFollowTheChildAtEitherDepth(t *testing.T) {
 			published.Insert(id, card(id))
 		}
 		for _, cards := range []*core.SnapshotMap[string, wiretypes.NotificationCard]{nil, &published} {
-			dashboard.SetNotificationCards(cards)
+			setNotificationCardsForTest(dashboard, cards)
 			queue := dashboard.AttentionQueue()
 			if len(queue) != 1 || queue[0].SessionID != owner {
 				t.Fatalf("queue = %+v", queue)
@@ -131,7 +131,7 @@ func TestUnmutedSubagentNotificationsFollowTheChildAtEitherDepth(t *testing.T) {
 			}
 			notifyRequireTitle(t, dashboard, "mj · 1 waiting")
 			entries := dashboard.priorityDeck()
-			if len(entries) != 1 || entries[0].sessionID != owner {
+			if len(entries) != 1 || entries[0].item.SessionID != owner {
 				t.Fatalf("entries = %+v", entries)
 			}
 		}

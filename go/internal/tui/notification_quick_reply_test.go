@@ -11,23 +11,21 @@ import (
 
 func quickReplyAnswerDashboard(message core.EntryMessage, answer bool) *DashboardState {
 	d := decisionCardOnlyDashboard()
-	entry := core.ActivityFeedEntry{
-		Seq:       1,
-		SessionID: "d1",
-		Kind:      core.ActivityCompletion,
-		Completion: &core.NotificationStackEntry{
-			CompletedOrdinal: 7,
-			CompletedAtMs:    10,
-			Kind:             core.NotificationKindImportant,
-			Message:          message,
-			Relevance:        &core.TurnRelevance{Answer: answer},
-		},
+	id := core.PriorityAnswerOrdinalItemID("d1", 7)
+	ref := &core.PriorityMessageRef{ThroughOrdinal: 7}
+	if found, ok := message.(core.EntryMessageFound); ok {
+		id = core.PriorityReplyItemID("d1", found.Value)
+		ref = &core.PriorityMessageRef{MessageID: found.Value}
 	}
-	feed := core.ActivityFeed{Revision: 1, HighWaterSeq: 1, Entries: []core.ActivityFeedEntry{entry}}
+	item := core.PriorityItem{ID: id, SessionID: "d1", Kind: core.PriorityKindUpdate, Seq: 1, UnreadSeq: 1, Message: ref, Actions: core.PriorityActions{QuickReply: true, OpenSession: true}}
+	var decisions []core.PriorityItem
 	if answer {
-		feed.Answers = []core.ActivityFeedEntry{entry}
+		item.Kind = core.PriorityKindFollowUp
+		item.Reasons = []core.PriorityReason{core.PriorityReasonAnswer}
+		decisions = []core.PriorityItem{item}
 	}
-	d.SetActivityFeed(&feed)
+	d.SetPriority(&core.PriorityDecisions{Incarnation: testPriorityIncarnation, Revision: 1, Items: decisions, Count: len(decisions)},
+		&core.PriorityActivity{Incarnation: testPriorityIncarnation, Revision: 1, HighWaterSeq: 1, UnreadCount: 1, Items: []core.PriorityItem{item}})
 	d.ShowPriority()
 	d.focus = FocusNotifications
 	return d
@@ -35,10 +33,15 @@ func quickReplyAnswerDashboard(message core.EntryMessage, answer bool) *Dashboar
 
 func quickReplyWorkCompleteDashboard(replyID string) *DashboardState {
 	d := priorityDashboard()
-	verdict := d.verdict("d1")
-	verdict.OwnIdle, verdict.SubtreeIdle = true, true
-	verdict.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "episode-1", ReplyID: replyID, IdleSinceMs: 100}
-	d.setSessionVerdict("d1", verdict)
+	id := core.PriorityTurnItemID("d1", "episode-1")
+	var ref *core.PriorityMessageRef
+	if replyID != "" {
+		id = core.PriorityReplyItemID("d1", replyID)
+		ref = &core.PriorityMessageRef{MessageID: replyID}
+	}
+	item := core.PriorityItem{ID: id, SessionID: "d1", Kind: core.PriorityKindFollowUp, EpisodeID: "episode-1", Message: ref, Reasons: []core.PriorityReason{core.PriorityReasonWorkComplete}, Actions: core.PriorityActions{QuickReply: true, Suspend: true, OpenSession: true}}
+	d.SetPriority(&core.PriorityDecisions{Incarnation: testPriorityIncarnation, Revision: 1, Count: 1, Items: []core.PriorityItem{item}},
+		&core.PriorityActivity{Incarnation: testPriorityIncarnation, Revision: 1, HighWaterSeq: 1, UnreadCount: 1, Items: []core.PriorityItem{item}})
 	d.SetPriorityTab(PriorityTabDecisions)
 	d.ShowPriority()
 	d.focus = FocusNotifications
@@ -58,7 +61,7 @@ func sendQuickReplyForTest(t *testing.T, d *DashboardState, matches func(Notific
 	}
 	gesture := d.gestureForNotification(&entry, CommandIdNotificationSend)
 	gesture.text = text
-	action, ok := d.activateNotification(gesture).(DashboardActionNotificationReply)
+	action, ok := d.activateNotification(&entry, gesture).(DashboardActionNotificationReply)
 	if !ok {
 		t.Fatal("quick reply was not submitted")
 	}
@@ -80,11 +83,11 @@ func requireQuickReplyDismissItem(t *testing.T, reply DashboardActionNotificatio
 }
 
 func answerNotificationEntry(entry NotificationEntry) bool {
-	return entry.sessionID == "d1" && entry.answer
+	return entry.item.SessionID == "d1" && slices.Contains(entry.item.Reasons, core.PriorityReasonAnswer)
 }
 
 func workCompleteNotificationEntry(entry NotificationEntry) bool {
-	return entry.sessionID == "d1" && entry.workComplete != nil && entry.workComplete.EpisodeID == "episode-1"
+	return entry.item.SessionID == "d1" && entry.item.EpisodeID == "episode-1"
 }
 
 func TestNotificationQuickReplyCapturesAnswerSubject(t *testing.T) {
@@ -101,14 +104,14 @@ func TestNotificationQuickReplyCapturesAnswerSubject(t *testing.T) {
 		requireQuickReplyDismissItem(t, reply, "answer:d1:7")
 	})
 	t.Run("RetainedActivityReply", func(t *testing.T) {
-		d := quickReplyAnswerDashboard(core.EntryMessageFound{Value: "message-1"}, true)
+		d := quickReplyWorkCompleteDashboard("message-1")
 		d.SetPriorityTab(PriorityTabActivity)
 		deck := d.priorityDeck()
-		index := slices.IndexFunc(deck, answerNotificationEntry)
-		if index < 0 || deck[index].target != nil {
+		index := slices.IndexFunc(deck, workCompleteNotificationEntry)
+		if index < 0 || deck[index].item.Historical {
 			t.Fatalf("retained Activity answer = %#v", deck)
 		}
-		reply := sendQuickReplyForTest(t, d, answerNotificationEntry, "follow up")
+		reply := sendQuickReplyForTest(t, d, workCompleteNotificationEntry, "follow up")
 		requireQuickReplyDismissItem(t, reply, "reply:d1:message-1")
 		if availability := spec(CommandIdNotificationClear).available(d); availability != (AvailabilityHidden{}) {
 			t.Fatalf("retained Activity answer offers manual Dismiss: %#v", availability)
@@ -134,17 +137,22 @@ func TestQuickReplyWithoutFollowUpSubjectLeavesDismissalUnset(t *testing.T) {
 		d := quickReplyAnswerDashboard(core.EntryMessageFound{Value: "message-1"}, false)
 		d.SetPriorityTab(PriorityTabActivity)
 		reply := sendQuickReplyForTest(t, d, func(entry NotificationEntry) bool {
-			return entry.sessionID == "d1" && !entry.answer
+			return entry.item.SessionID == "d1" && entry.item.Kind == core.PriorityKindUpdate
 		}, "follow up")
 		requireQuickReplyDismissItem(t, reply, "")
 	})
 	t.Run("NativeElicitation", func(t *testing.T) {
 		d := publishedDashboard()
+		item := core.PriorityItem{ID: "native:test", SessionID: "d1", TargetSessionID: "holder", Kind: core.PriorityKindNative, Form: &core.PriorityFormRef{Holder: "holder", RequestID: "req", Native: true, Message: "Confirm?"}, Actions: core.PriorityActions{QuickReply: true, Skip: true, OpenSession: true}}
+		setTestPriority(d, []core.PriorityItem{item}, nil)
 		d.SetPriorityTab(PriorityTabDecisions)
 		reply := sendQuickReplyForTest(t, d, func(entry NotificationEntry) bool {
-			return entry.published != nil && entry.published.Form != nil
+			return entry.item.Kind == core.PriorityKindNative
 		}, "follow up")
 		requireQuickReplyDismissItem(t, reply, "")
+		if reply.SessionID != "holder" {
+			t.Fatalf("destination = %q, want holder", reply.SessionID)
+		}
 	})
 	t.Run("StandbyComposer", func(t *testing.T) {
 		d := dashboardWithSession(runningSession())

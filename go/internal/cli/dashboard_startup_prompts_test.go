@@ -278,9 +278,21 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 			for _, occupied := range []bool{false, true} {
 				dashboard := populatedDashboard()
 				dashboard.SetSessionAttentionFor("session-1", core.SessionAttentionImportant)
-				dismissals := core.SnapshotMap[string, core.NotificationDismissal]{}
-				dismissals.Insert("session-1", core.NotificationDismissalReadThrough{Value: 1})
-				dashboard.SetNotificationDismissals(dismissals)
+				dashboard.SetPriority(nil, &core.PriorityActivity{
+					Incarnation:  "test",
+					Revision:     1,
+					HighWaterSeq: 1,
+					UnreadCount:  1,
+					Items: []core.PriorityItem{{
+						ID:        "reply:session-1:m1",
+						Seq:       1,
+						UnreadSeq: 1,
+						SessionID: "session-1",
+						Kind:      core.PriorityKindFollowUp,
+						Reasons:   []core.PriorityReason{core.PriorityReasonWorkComplete},
+						Actions:   core.PriorityActions{QuickReply: true, Suspend: true, OpenSession: true},
+					}},
+				})
 				notices := chat.NewNotices()
 				dashboard.ShareNotices(notices)
 				if occupied {
@@ -309,6 +321,7 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 				}
 				if cardGone {
 					dashboard.SetSessionAttentionFor(sessionID, core.SessionAttentionWorking)
+					dashboard.SetPriority(nil, &core.PriorityActivity{Incarnation: "test", Revision: 2, HighWaterSeq: 1})
 					if dashboard.HasNotificationForSession(sessionID) {
 						t.Fatal("the card must be gone")
 					}

@@ -30,14 +30,11 @@ type SurfaceControl interface {
 type SurfaceControlCommand CommandId
 
 // SurfaceControlNotification is one card's action. Several cards are on
-// screen at once, so a control names its card, not just its command.
+// screen at once, so a control names its card by PriorityItem.ID, not just its
+// command.
 type SurfaceControlNotification struct {
 	Command CommandId
-	// SessionID and DecisionID name the card, as [priorityCardKey] does.
-	SessionID  string
-	DecisionID string
-	EpisodeID  string
-	Event      priorityEventKey
+	ItemID  string
 }
 
 // SurfaceControlFooter is a footer hint that runs its command.

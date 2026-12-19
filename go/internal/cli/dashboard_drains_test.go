@@ -416,10 +416,8 @@ func TestRuntimeDrainPreservesActivityPublicationOrder(t *testing.T) {
 	idle.Insert(failure.ID, core.SessionAttentionIdle)
 	idle.Insert(completion.ID, core.SessionAttentionIdle)
 	emptyCards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-	dashboard.BeginPriorityPublication()
 	dashboard.SetSessionAttention(idle)
 	dashboard.SetNotificationCards(&emptyCards)
-	dashboard.EndPriorityPublication()
 
 	failedRecords := state.Sessions
 	failure.State = core.SessionStateError
@@ -431,12 +429,17 @@ func TestRuntimeDrainPreservesActivityPublicationOrder(t *testing.T) {
 	failureTarget.Insert(failure.ID, core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: 1, State: core.SessionStateError, LastError: failure.LastError}})
 	base := daemonfeed.RuntimeStateUpdate{Records: failedRecords, SessionAttention: failedAttention,
 		NotificationDismissals: failureTarget, NotificationCards: &emptyCards,
-		WorkspaceNames: map[string]string{workspace: workspace}, DefaultWorkspaceExists: true}
+		PriorityActivity: &core.PriorityActivity{Incarnation: "test", Revision: 1, HighWaterSeq: 1, Items: []core.PriorityItem{{ID: "failure:failed:1", Seq: 1, UnreadSeq: 1, SessionID: failure.ID, Kind: core.PriorityKindFailure, FailureAttention: core.SessionAttentionFailed}}},
+		WorkspaceNames:   map[string]string{workspace: workspace}, DefaultWorkspaceExists: true}
 	withCompletion := base
 	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 	cards.Insert(completion.ID, wiretypes.NotificationCard{Badge: core.NotificationKindImportant, SinceMs: 1,
 		Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, CompletedAtMs: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}})
 	withCompletion.NotificationCards = &cards
+	withCompletion.PriorityActivity = &core.PriorityActivity{Incarnation: "test", Revision: 2, HighWaterSeq: 2, Items: []core.PriorityItem{
+		base.PriorityActivity.Items[0],
+		{ID: "update:complete:2", Seq: 2, UnreadSeq: 2, SessionID: completion.ID, Kind: core.PriorityKindUpdate, Message: &core.PriorityMessageRef{ThroughOrdinal: 1}},
+	}}
 	watch := async.NewWatchCell(daemonfeed.RuntimeStateUpdate{})
 	feed := daemonfeed.NewFeed(daemonfeed.NewWatchSource(watch))
 	watch.SendReplace(base)

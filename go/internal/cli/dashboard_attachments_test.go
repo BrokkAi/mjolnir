@@ -202,6 +202,7 @@ func TestCancellingAPaneAttachmentPreservesTheNotificationLease(t *testing.T) {
 	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 	cards.Insert("session-1", card)
 	dashboard.SetNotificationCards(&cards)
+	dashboard.SetPriority(&core.PriorityDecisions{Incarnation: "test", Count: 1, WaitingSessionIDs: []string{"session-1"}, Items: []core.PriorityItem{{ID: "form", SessionID: "session-1", TargetSessionID: "session-1", Kind: core.PriorityKindElicitation, Form: &core.PriorityFormRef{Holder: "session-1", RequestID: "form", RaisedAtMs: 1, Message: "Answer"}, Actions: core.PriorityActions{Skip: true, OpenSession: true}}}}, nil)
 	dashboard.ShowPriority()
 	// Activity opens collapsed, so only Decisions keeps a form's chat requested.
 	dashboard.SetPriorityTab(tui.PriorityTabDecisions)

@@ -382,9 +382,7 @@ func readyPublications[T any](feed *daemonfeed.Feed[T]) []T {
 
 func drainDecisionCards(feed *daemonfeed.Feed[[]core.DecisionCard], dashboard *tui.DashboardState) {
 	for _, cards := range readyPublications(feed) {
-		dashboard.BeginPriorityPublication()
 		dashboard.SetDecisionCards(cards)
-		dashboard.EndPriorityPublication()
 	}
 }
 
@@ -509,8 +507,6 @@ func (c *dashboardContext) applyRuntimeState(update daemonfeed.RuntimeStateUpdat
 	if c.runtimeSubagentParents != nil && !maps.Equal(update.SubagentParents, c.runtimeSubagentParents.Borrow()) {
 		return
 	}
-	c.dashboard.BeginPriorityPublication()
-	defer c.dashboard.EndPriorityPublication()
 	if notice, ok := c.dashboard.Notice(); ok && (readsAs(notice, "Loading sub-agents…") || readsAs(notice, "Loading reviewers…")) {
 		c.dashboard.ClearNotice()
 	}
@@ -568,7 +564,7 @@ func (c *dashboardContext) applyRuntimeState(update daemonfeed.RuntimeStateUpdat
 	c.dashboard.SetLaunchRecency(update.LaunchRecency)
 	c.dashboard.SetSessionAttention(update.SessionAttention)
 	c.dashboard.SetFormHolders(update.FormHolders)
-	c.setActivityFeed(update.ActivityFeed)
+	c.setPriority(update.PriorityDecisions, update.PriorityActivity)
 	c.dashboard.SetNotificationCards(update.NotificationCards)
 	c.dashboard.SetUnreadFrontiers(update.UnreadFrontiers)
 	c.dashboard.SetNotificationDismissals(update.NotificationDismissals)
@@ -998,8 +994,8 @@ func nextWorkspace(active *string, pending **string, names map[string]string) *s
 	return &first
 }
 
-func (c *dashboardContext) setActivityFeed(feed *core.ActivityFeed) {
-	if c.dashboard.SetActivityFeed(feed) {
+func (c *dashboardContext) setPriority(decisions *core.PriorityDecisions, activity *core.PriorityActivity) {
+	if c.dashboard.SetPriority(decisions, activity) {
 		if c.activityReadTask != nil {
 			c.activityReadTask.abort()
 			c.activityReadTask = nil

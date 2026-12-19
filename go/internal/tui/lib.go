@@ -704,6 +704,16 @@ type DashboardActionDismissNotification struct {
 	Target      core.NotificationDismissal
 }
 
+// DashboardActionPriorityAction runs a daemon Priority action
+// (/api/v1/priority/action) off the render loop. OpenSession, when non-nil,
+// navigates immediately while acknowledge_work runs asynchronously.
+type DashboardActionPriorityAction struct {
+	Incarnation string
+	FlightID    uint64
+	Request     core.PriorityActionRequest
+	OpenSession DashboardAction
+}
+
 // DashboardActionSetSessionNotificationsIgnored toggles whether the session
 // raises bell, desktop, and push notifications.
 type DashboardActionSetSessionNotificationsIgnored struct {
@@ -997,6 +1007,7 @@ func (DashboardActionCopyNativeSessionId) isDashboardAction()            {}
 func (DashboardActionCopySessionId) isDashboardAction()                  {}
 func (DashboardActionMarkAllRead) isDashboardAction()                    {}
 func (DashboardActionDismissNotification) isDashboardAction()            {}
+func (DashboardActionPriorityAction) isDashboardAction()                 {}
 func (DashboardActionSetSessionNotificationsIgnored) isDashboardAction() {}
 func (DashboardActionProbeQuotaProfile) isDashboardAction()              {}
 func (DashboardActionSetQuotaPreferredProfile) isDashboardAction()       {}
@@ -1310,6 +1321,7 @@ func cycleControl[T comparable](current T, order []T, reverse bool) T {
 // DashboardPasteTarget is the identity of the dashboard input which requested
 // a background text paste.
 type DashboardPasteTarget struct {
+	itemID     string
 	decisionID string
 	revision   uint64
 	mode       reflect.Type
@@ -1561,14 +1573,11 @@ type DashboardState struct {
 	// and Quota.
 	paneSizes     PaneSizes
 	notifications NotificationsPane
-	// frameSnapshot shares one frame's Priority candidates, entries and
-	// counts between every reader that frame; nil outside a frame, where
-	// each reader computes its own. See prioritySnapshot.
+	// frameSnapshot shares one frame's Priority decks and counts between
+	// every reader that frame; nil outside a frame, where each reader computes
+	// its own. See prioritySnapshot.
 	frameSnapshot *prioritySnapshot
-	// Events present on the last rendered Activity frame. Independent of
-	// conversation read receipts, which remove items from published cards.
-	viewedActivity map[priorityCardKey]struct{}
-	activity       activityQueue
+	activity      activityQueue
 	// navigation is the active pane and its assignment, the sole session
 	// selection.
 	navigation        ConversationNavigation

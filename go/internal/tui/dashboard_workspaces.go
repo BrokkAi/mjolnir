@@ -580,6 +580,7 @@ func (d *DashboardState) FocusPrompt() bool {
 		return false
 	}
 	d.focus = FocusPrompt
+	d.notifications.stickyActivityReplyKey = ""
 	d.workspaceControlFocus = WorkspaceControlFocusTabs
 	d.setSessionActionFocus(nil)
 	return true
@@ -590,6 +591,7 @@ func (d *DashboardState) FocusPrompt() bool {
 func (d *DashboardState) FocusSessions() bool {
 	before := d.focus
 	d.focus = FocusSessions
+	d.notifications.stickyActivityReplyKey = ""
 	d.workspaceControlFocus = WorkspaceControlFocusTabs
 	d.setSessionActionFocus(nil)
 	d.clampSelections()
@@ -604,6 +606,7 @@ func (d *DashboardState) CycleFocus(reverse bool) bool {
 	d.focus = cycleControl(d.focus.tabStop(), d.focusRing(), reverse)
 	if d.focus != FocusNotifications {
 		d.notifications.decisions.qaArmed = ""
+		d.notifications.stickyActivityReplyKey = ""
 	}
 	if reverse && previous == FocusSessions && d.focus == FocusWorkspaces {
 		d.workspaceControlFocus = WorkspaceControlFocusMenu

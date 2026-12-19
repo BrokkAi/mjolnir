@@ -30,7 +30,7 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, selection *c
 		point := uv.Pos(mouse.X, mouse.Y)
 		if last := state.previewClick; last != nil && last.transitioned && d.now().Sub(last.completed) <= chat.DoubleClickInterval {
 			for _, card := range d.notifications.visiblePriorityEvents {
-				if card.key == last.card && point.In(card.area) {
+				if last.matches(card.key, card.sessionID) && point.In(card.area) {
 					state.previewGesture = &priorityPreviewGesture{ignored: true}
 					selection.Clear()
 					return true, nil
@@ -61,7 +61,7 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, selection *c
 				return false, nil
 			}
 			active := state.current().active
-			gesture := &priorityPreviewGesture{key: key, inactive: state.current().collapsed || active == nil || *active != card.key, x: mouse.X, y: mouse.Y}
+			gesture := &priorityPreviewGesture{key: key, cardSession: card.sessionID, inactive: state.current().collapsed || active == nil || *active != card.key, x: mouse.X, y: mouse.Y}
 			state.previewGesture = gesture
 			selection.OnMouseDown(mouse.X, mouse.Y, d.FrameSurfaces())
 			return true, nil
@@ -112,10 +112,11 @@ func (d *DashboardState) RoutePriorityPreviewGesture(event tea.Msg, selection *c
 			d.focus = FocusNotifications
 		}
 		now := d.now()
-		if click := state.previewClick; click != nil && click.card == gesture.key.card && now.Sub(click.completed) <= chat.DoubleClickInterval {
+		if click := state.previewClick; click != nil && click.matches(gesture.key.card, gesture.cardSession) && now.Sub(click.completed) <= chat.DoubleClickInterval {
+			click.card = gesture.key.card
 			click.transitioned = click.transitioned || gesture.transitioned
 		} else {
-			state.previewClick = &priorityPreviewClick{card: gesture.key.card, completed: now, transitioned: gesture.transitioned}
+			state.previewClick = &priorityPreviewClick{card: gesture.key.card, sessionID: gesture.cardSession, completed: now, transitioned: gesture.transitioned}
 		}
 		return true, nil
 	}

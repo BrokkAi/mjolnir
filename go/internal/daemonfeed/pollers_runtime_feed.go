@@ -57,6 +57,8 @@ type RuntimeLaunchConfig struct {
 // reach the surface in the same frame.
 type RuntimeStateUpdate struct {
 	ActivityFeed           *core.ActivityFeed
+	PriorityDecisions      *core.PriorityDecisions
+	PriorityActivity       *core.PriorityActivity
 	Verdicts               core.SnapshotMap[string, wiretypes.SessionVerdict]
 	SubagentParents        map[string]struct{}
 	OperatorPresence       core.OperatorPresence
