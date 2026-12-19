@@ -878,7 +878,7 @@ func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExe
 	if !core.UsesGithubSSHRewritePrefix(originURL) {
 		return "", sshError
 	}
-	httpsArgs, err := originHTTPSArgs(executor, target, repository, originURL, args, githubToken != nil)
+	httpsArgs, err := originHTTPSArgs(executor, target, repository, originURL, args)
 	if err != nil {
 		return "", fmt.Errorf("%v; prepare HTTPS retry: %w", sshError, err)
 	}
@@ -900,13 +900,10 @@ func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExe
 
 // Always fetch through origin so Git applies its tracking and pruning
 // settings. Before sending a token, verify where Git will take the retry.
-func originHTTPSArgs(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository, originURL string, args []string, withToken bool) ([]string, error) {
+func originHTTPSArgs(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository, originURL string, args []string) ([]string, error) {
 	var config []string
 	for _, prefix := range core.GithubSSHRewritePrefixes {
 		config = append(config, "-c", "url.https://github.com/.insteadOf="+prefix)
-	}
-	if !withToken {
-		return append(config, args...), nil
 	}
 	resolve := func(config []string) (string, error) {
 		return managedGitStdout(executor, target, repository,

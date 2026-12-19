@@ -828,8 +828,8 @@ func TestAGithubSSHOriginWithoutAKeyIsFetchedOverHTTPS(t *testing.T) {
 			if _, ok := command.SensitiveEnv("GH_TOKEN"); ok {
 				t.Fatal("host-only Git command received a token")
 			}
-			if !slices.Contains(command.Args, "fetch") {
-				return core.CommandOutput{Status: 0, Stdout: []byte(url + "\n"), Stderr: []byte{}}, nil
+			if slices.Contains(command.Args, "get-url") {
+				return core.CommandOutput{Stdout: []byte("https://github.com/owner/repo.git\n")}, nil
 			}
 			mu.Lock()
 			fetches = append(fetches, slices.Clone(command.Args))
@@ -888,7 +888,7 @@ func TestAGithubSSHOriginWithoutAKeyIsFetchedOverHTTPS(t *testing.T) {
 	}
 }
 
-func TestManagedCloneAuthenticatesFetchAndDefaultBranchWithoutHostLogin(t *testing.T) {
+func TestManagedCloneAuthenticatesFetchAndDefaultBranch(t *testing.T) {
 	// Git's HTTPS transport asks the real credential helper, then serves
 	// this repository over Git's remote-helper protocol without a network.
 	const transport = `#!/bin/sh
@@ -903,14 +903,16 @@ printf '\n'
 exec git upload-pack .
 `
 	for _, tc := range []struct {
-		name   string
-		target core.ManagedWorktreeTarget
-		url    string
+		name      string
+		target    core.ManagedWorktreeTarget
+		url       string
+		hostLogin bool
 	}{
-		{"local HTTPS", core.ManagedWorktreeTargetLocal{}, "https://github.com/example/private.git"},
-		{"GitHub alias", core.ManagedWorktreeTargetLocal{}, "team:private.git"},
-		{"SSH alias without a key", core.ManagedWorktreeTargetSsh{Destination: "fixture"}, "team-ssh:private.git"},
-		{"SSH host without a key", core.ManagedWorktreeTargetSsh{Destination: "fixture"}, "git@github.com:example/private.git"},
+		{"local HTTPS", core.ManagedWorktreeTargetLocal{}, "https://github.com/example/private.git", false},
+		{"GitHub alias", core.ManagedWorktreeTargetLocal{}, "team:private.git", false},
+		{"SSH alias without a key", core.ManagedWorktreeTargetSsh{Destination: "fixture"}, "team-ssh:private.git", false},
+		{"SSH alias with host login", core.ManagedWorktreeTargetSsh{Destination: "fixture"}, "team-ssh:private.git", true},
+		{"SSH host without a key", core.ManagedWorktreeTargetSsh{Destination: "fixture"}, "git@github.com:example/private.git", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := CommittedRepository(t)
@@ -923,10 +925,15 @@ exec git upload-pack .
 			store.TestGit(root, []string{"update-ref", "refs/remotes/origin/retired", "HEAD"})
 			bin := t.TempDir()
 			requireNoError(t, os.WriteFile(filepath.Join(bin, "git-remote-https"), []byte(transport), 0o755))
-			token := "checkout-only"
+			const secret = "checkout-only"
+			token := ctlStr(secret)
+			if tc.hostLogin {
+				token = nil
+				store.TestGit(root, []string{"config", "credential.https://github.com.helper", "!f() { echo username=host; echo password=checkout-only; }; f"})
+			}
 			var lookups int
 			executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
-				if strings.Contains(fmt.Sprint(cmd.Args, cmd.Env), token) {
+				if strings.Contains(fmt.Sprint(cmd.Args, cmd.Env), secret) {
 					t.Fatal("token visible in command arguments or public environment")
 				}
 				if strings.HasPrefix(cmd.Purpose, "resolve remote default branch") {
@@ -954,7 +961,7 @@ exec git upload-pack .
 			if _, remote := tc.target.(core.ManagedWorktreeTargetSsh); remote {
 				repo = "."
 			}
-			branch, remote, err := managedCloneStartingBranch(executor, tc.target, repo, nil, &token)
+			branch, remote, err := managedCloneStartingBranch(executor, tc.target, repo, nil, token)
 			if got := store.TestGit(root, []string{"config", "--get", "remote.origin.url"}); got != tc.url {
 				t.Fatalf("origin changed to %q", got)
 			}
