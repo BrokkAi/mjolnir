@@ -147,7 +147,8 @@ func Rates(model string) ([4]uint64, bool) {
 		return [4]uint64{4000, 20000, 200, 0}, true
 	case "gemini-4-neon":
 		return [4]uint64{3000, 15000, 150, 0}, true
-	case "gemini-4-hydrogen":
+	// Checked 2026-12-18: https://ai.google.dev/gemini-api/docs/pricing
+	case "gemini-helium", "gemini-4-hydrogen":
 		return [4]uint64{1500, 7500, 75, 0}, true
 	case "gemini-3.8-flash":
 		return [4]uint64{1500, 7500, 150, 0}, true

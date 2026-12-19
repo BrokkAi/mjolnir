@@ -382,12 +382,13 @@ type NotificationMessageRead struct {
 }
 
 type NotificationGesture struct {
-	command           CommandId
-	identity          CardIdentity
-	selectionRevision uint64
-	sessionID         string
-	text              string
-	restoreText       *string
+	command             CommandId
+	identity            CardIdentity
+	selectionRevision   uint64
+	sessionID           string
+	text                string
+	restoreText         *string
+	dismissPriorityItem *string
 }
 
 type NotificationEntry struct {
@@ -408,6 +409,31 @@ type NotificationEntry struct {
 	// entries.
 	decision     *core.DecisionCard
 	workComplete *core.WorkCompleteNotice
+}
+
+func (e *NotificationEntry) followUpDismissItemID() *string {
+	if e == nil || e.history != nil || e.sessionID == "" {
+		return nil
+	}
+	var id string
+	if e.answer && e.published != nil && e.itemIndex >= 0 && e.itemIndex < len(e.published.Entries) {
+		completion := e.published.Entries[e.itemIndex]
+		if msg, ok := completion.Message.(core.EntryMessageFound); ok && msg.Value != "" {
+			id = core.PriorityReplyItemID(e.sessionID, msg.Value)
+		} else if completion.CompletedOrdinal > 0 {
+			id = core.PriorityAnswerOrdinalItemID(e.sessionID, completion.CompletedOrdinal)
+		}
+	} else if e.workComplete != nil {
+		if e.workComplete.ReplyID != "" {
+			id = core.PriorityReplyItemID(e.sessionID, e.workComplete.ReplyID)
+		} else if e.workComplete.EpisodeID != "" {
+			id = core.PriorityTurnItemID(e.sessionID, e.workComplete.EpisodeID)
+		}
+	}
+	if id == "" {
+		return nil
+	}
+	return &id
 }
 
 func (e *NotificationEntry) decisionID() string {
@@ -2037,12 +2063,13 @@ func (d *DashboardState) gestureForNotification(entry *NotificationEntry, comman
 		}
 	}
 	return NotificationGesture{
-		command:           command,
-		identity:          entry.identity(),
-		selectionRevision: d.notifications.selectionRevision,
-		sessionID:         sessionID,
-		text:              text,
-		restoreText:       restoreText,
+		command:             command,
+		identity:            entry.identity(),
+		selectionRevision:   d.notifications.selectionRevision,
+		sessionID:           sessionID,
+		text:                text,
+		restoreText:         restoreText,
+		dismissPriorityItem: entry.followUpDismissItemID(),
 	}
 }
 
@@ -2156,8 +2183,9 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 			Card:      card,
 			SessionID: sessionID,
 			Prompt: chat.StartupPrompt{
-				CommandID: commandID,
-				Payload:   chat.PromptPayloadText(text),
+				CommandID:           commandID,
+				Payload:             chat.PromptPayloadText(text),
+				DismissPriorityItem: gesture.dismissPriorityItem,
 			},
 		}
 	case command == CommandIdNotificationClear:

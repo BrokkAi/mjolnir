@@ -159,3 +159,30 @@ func TestStartupStepPromptPreservesNilPromptAsNull(t *testing.T) {
 		t.Fatalf("round-trip empty Prompt = %#v, want non-nil empty Prompt", decodedEmpty)
 	}
 }
+
+func TestStartupStepPromptDismissPriorityItemRoundTripAndCompatibility(t *testing.T) {
+	withoutItem, err := json.Marshal(StartupStepPrompt{Text: "ordinary"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(withoutItem), `"dismiss_priority_item"`) {
+		t.Fatalf("ordinary startup prompt gained a dismissal field: %s", withoutItem)
+	}
+
+	item := "reply:session-1:message:with:colons"
+	encoded, err := json.Marshal(StartupStepPrompt{Text: "quick reply", DismissPriorityItem: &item})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"dismiss_priority_item":"`+item+`"`) {
+		t.Fatalf("startup prompt lost its dismissal subject: %s", encoded)
+	}
+	decoded, err := UnmarshalStartupStep(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt, ok := decoded.(StartupStepPrompt)
+	if !ok || prompt.DismissPriorityItem == nil || *prompt.DismissPriorityItem != item {
+		t.Fatalf("round-trip dismissal subject = %#v", decoded)
+	}
+}

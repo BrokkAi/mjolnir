@@ -54,7 +54,7 @@ func (r *RuntimeState) TerminalSubmitSessionCommand(ctx context.Context, session
 	var ordinal uint64
 	if prompt, ok := command.(core.RelayCommandPrompt); ok {
 		handle := session.Client()
-		ordinal, err = r.submitHumanPrompt(ctx, sessionID, &handle, commandID, prompt.Prompt, history)
+		ordinal, err = r.submitHumanPrompt(ctx, sessionID, &handle, commandID, prompt.Prompt, history, nil)
 	} else {
 		ordinal, err = session.Submit(ctx, commandID, command)
 	}
@@ -89,6 +89,11 @@ func (r *RuntimeState) TerminalQueueStartupPrompt(ctx context.Context, sessionID
 	}
 	if len(request.Prompt) == 0 {
 		return errors.New("a queued startup prompt needs content to send")
+	}
+	if request.DismissPriorityItem != nil {
+		if _, _, _, ok := core.ParsePriorityFollowUpSubject(sessionID, *request.DismissPriorityItem); !ok {
+			return core.RefusalUnusablef("invalid priority item")
+		}
 	}
 	// Validate references before persistence: raw image bytes never belong
 	// in a durable command, including while the destination is unknown.
@@ -144,11 +149,12 @@ func (r *RuntimeState) TerminalQueueStartupPrompt(ctx context.Context, sessionID
 	}{{
 		V0: request.CommandID,
 		V1: store.StartupStepPrompt{
-			Text:            request.Text,
-			Prompt:          request.Prompt,
-			EncodedDraft:    &encodedDraft,
-			MoveOperationID: request.MoveOperationID,
-			InheritedDraft:  request.InheritedDraft,
+			Text:                request.Text,
+			Prompt:              request.Prompt,
+			EncodedDraft:        &encodedDraft,
+			MoveOperationID:     request.MoveOperationID,
+			InheritedDraft:      request.InheritedDraft,
+			DismissPriorityItem: request.DismissPriorityItem,
 		},
 	}}, nil, cancellation)
 }

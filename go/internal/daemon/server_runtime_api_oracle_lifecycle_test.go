@@ -506,8 +506,19 @@ func TestOraclePoolParallelFailureSettlesOnlyItsMember(t *testing.T) {
 	if err != nil || !found || len(round.Members) != 2 {
 		t.Fatalf("round = %+v, %v", round, err)
 	}
-	if round.Members[0].OutcomeJSON != nil || round.Members[0].ChildSessionID == nil || round.Members[1].OutcomeJSON == nil || !strings.Contains(*round.Members[1].OutcomeJSON, "injected oracle start failure") {
-		t.Fatalf("partial round = %+v", round)
+	for _, member := range round.Members {
+		switch member.Choice.Model {
+		case "luna":
+			if member.OutcomeJSON != nil || member.ChildSessionID == nil {
+				t.Fatalf("luna = %+v", member)
+			}
+		case "nova":
+			if member.OutcomeJSON == nil || !strings.Contains(*member.OutcomeJSON, "injected oracle start failure") {
+				t.Fatalf("nova = %+v", member)
+			}
+		default:
+			t.Fatalf("unexpected member = %+v", member)
+		}
 	}
 	pending, err := store.PendingMailboxEvents(10)
 	if err != nil || len(pending) != 0 {
@@ -541,7 +552,19 @@ func TestOraclePoolRetryAfterPartialDispatchAndSettlementFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SettleOraclePoolMember(round.Members[2].DispatchKey, core.OraclePoolOutcome{State: "failed", Failure: "already failed"}); err != nil {
+	var novaKey, flashKey string
+	for _, member := range round.Members {
+		switch member.Choice.Model {
+		case "nova":
+			novaKey = member.DispatchKey
+		case "flash":
+			flashKey = member.DispatchKey
+		}
+	}
+	if novaKey == "" || flashKey == "" {
+		t.Fatal("missing expected choices")
+	}
+	if err := store.SettleOraclePoolMember(flashKey, core.OraclePoolOutcome{State: "failed", Failure: "already failed"}); err != nil {
 		t.Fatal(err)
 	}
 	conn, err := store.OpenConnection(store.DatabasePath())
@@ -549,7 +572,7 @@ func TestOraclePoolRetryAfterPartialDispatchAndSettlementFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	trigger := fmt.Sprintf(`CREATE TRIGGER fail_pool_outcome BEFORE UPDATE OF outcome_json ON oracle_pool_members WHEN OLD.dispatch_key = '%s' BEGIN SELECT RAISE(ABORT, 'injected pool write failure'); END`, round.Members[1].DispatchKey)
+	trigger := fmt.Sprintf(`CREATE TRIGGER fail_pool_outcome BEFORE UPDATE OF outcome_json ON oracle_pool_members WHEN OLD.dispatch_key = '%s' BEGIN SELECT RAISE(ABORT, 'injected pool write failure'); END`, novaKey)
 	if _, err := conn.Exec(trigger); err != nil {
 		t.Fatal(err)
 	}

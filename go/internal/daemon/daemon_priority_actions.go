@@ -31,9 +31,16 @@ func (r *RuntimeState) priorityAction(ctx context.Context, req core.PriorityActi
 	if req.Action != core.PriorityActionDismiss {
 		return core.PriorityActionResult{}, core.RefusalUnusablef("invalid priority action")
 	}
-	kind, id, ordinal, ok := core.ParsePriorityFollowUpSubject(req.SessionID, req.ItemID)
+	if err := r.dismissPriorityFollowUp(ctx, req.SessionID, req.ItemID); err != nil {
+		return core.PriorityActionResult{}, err
+	}
+	return r.priorityActionResult()
+}
+
+func (r *RuntimeState) dismissPriorityFollowUp(ctx context.Context, sessionID, itemID string) error {
+	kind, id, ordinal, ok := core.ParsePriorityFollowUpSubject(sessionID, itemID)
 	if !ok {
-		return core.PriorityActionResult{}, core.RefusalUnusablef("invalid priority item")
+		return core.RefusalUnusablef("invalid priority item")
 	}
 
 	if kind == "reply" {
@@ -41,14 +48,14 @@ func (r *RuntimeState) priorityAction(ctx context.Context, req core.PriorityActi
 			if after.DismissedReplies == nil {
 				after.DismissedReplies = map[string]map[string]struct{}{}
 			}
-			if after.DismissedReplies[req.SessionID] == nil {
-				after.DismissedReplies[req.SessionID] = map[string]struct{}{}
+			if after.DismissedReplies[sessionID] == nil {
+				after.DismissedReplies[sessionID] = map[string]struct{}{}
 			}
-			_, exists := after.DismissedReplies[req.SessionID][id]
-			after.DismissedReplies[req.SessionID][id] = struct{}{}
+			_, exists := after.DismissedReplies[sessionID][id]
+			after.DismissedReplies[sessionID][id] = struct{}{}
 			changed := !exists
 			for key, row := range after.Rows {
-				if row.SessionID != req.SessionID || !pendingAnswer(row) {
+				if row.SessionID != sessionID || !pendingAnswer(row) {
 					continue
 				}
 				if msg, ok := row.Completion.Message.(core.EntryMessageFound); ok && msg.Value == id {
@@ -62,14 +69,13 @@ func (r *RuntimeState) priorityAction(ctx context.Context, req core.PriorityActi
 			}
 			return nil
 		})
-		if err != nil {
-			return core.PriorityActionResult{}, err
-		}
-	} else if kind == "answer" {
+		return err
+	}
+	if kind == "answer" {
 		_, err := r.editActivity(nil, func(after *store.ActivityState) error {
 			changed := false
 			for key, row := range after.Rows {
-				if row.SessionID == req.SessionID && pendingAnswer(row) && row.Completion.CompletedOrdinal == ordinal {
+				if row.SessionID == sessionID && pendingAnswer(row) && row.Completion.CompletedOrdinal == ordinal {
 					row.AnswerDismissed = true
 					after.Rows[key] = row
 					changed = true
@@ -80,19 +86,16 @@ func (r *RuntimeState) priorityAction(ctx context.Context, req core.PriorityActi
 			}
 			return nil
 		})
-		if err != nil {
-			return core.PriorityActionResult{}, err
-		}
-	} else if kind == "turn" {
-		changed, err := blocking(ctx, func() (bool, error) { return store.DismissWorkComplete(req.SessionID, id, core.EpochMillis()) })
-		if err != nil {
-			return core.PriorityActionResult{}, err
-		}
-		if changed {
-			r.publishRevision()
-		}
+		return err
 	}
-	return r.priorityActionResult()
+	changed, err := blocking(ctx, func() (bool, error) { return store.DismissWorkComplete(sessionID, id, core.EpochMillis()) })
+	if err != nil {
+		return err
+	}
+	if changed {
+		r.publishRevision()
+	}
+	return nil
 }
 
 func (r *RuntimeState) priorityActionResult() (core.PriorityActionResult, error) {

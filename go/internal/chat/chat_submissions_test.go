@@ -5,6 +5,7 @@ package chat
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/color"
@@ -476,5 +477,37 @@ func TestAnImageOnlyPendingSubmissionKeepsItsMarkerAndImageOnRefusal(t *testing.
 	)
 	if draft := chat.draftPayload(); !reflect.DeepEqual(draft, payload) {
 		t.Fatalf("draft = %#v, want %#v", draft, payload)
+	}
+}
+
+func TestStartupRetryReceiptPreservesDismissPriorityItem(t *testing.T) {
+	chat := newSubmissionChat()
+	item := "reply:test:message:with:colons"
+	chat.RetainStartupReceipt(StartupPrompt{
+		CommandID:           "quick-reply",
+		Payload:             PromptPayloadText("follow up"),
+		DismissPriorityItem: &item,
+	}, nil)
+	retries := chat.StartupRetryPrompts()
+	if len(retries) != 1 || retries[0].Prompt.DismissPriorityItem == nil || *retries[0].Prompt.DismissPriorityItem != item {
+		t.Fatalf("retained retry = %#v", retries)
+	}
+	encoded, err := json.Marshal(chat.pendingSubmissions[0].startupOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored StartupRetryOrigin
+	if err := json.Unmarshal(encoded, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored.dismissPriorityItem == nil || *restored.dismissPriorityItem != item {
+		t.Fatalf("restored dismissal subject = %#v", restored.dismissPriorityItem)
+	}
+	ordinary, err := json.Marshal(StartupRetryOrigin{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(ordinary), `"dismiss_priority_item"`) {
+		t.Fatalf("ordinary retry gained a dismissal field: %s", ordinary)
 	}
 }

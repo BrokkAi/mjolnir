@@ -5,6 +5,7 @@ import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
 import { cursor, liveRow, priorityActivity, priorityDecisions, priorityItem, snapshot } from '../../../test-utils';
 import NotificationsView from '../NotificationsView';
+import { ToastContainer } from '../../../components/shell/ToastContainer';
 
 const row = liveRow('s1', { title: 'Session one' });
 const other = liveRow('s2', { title: 'Session two' });
@@ -585,4 +586,84 @@ it('uses live failure diagnostics and fallback prose only for live rows', () => 
   expect(screen.getByText('Launch diagnostic')).toBeInTheDocument();
   expect(screen.getByText('This session needs a person.')).toBeInTheDocument();
   expect(screen.getByText('This session failed and may need a retry.')).toBeInTheDocument();
+});
+it('toasts newly arriving daemon public notices in Priority once without replaying backlog or restarts', () => {
+  install([]);
+  useSessionStore.setState(state => ({
+    snapshotIncarnation: 'inc-1',
+    meta: { ...state.meta!, notices: [{ id: 1, session_id: 's1', text: 'Pre-existing notice' }] },
+  }));
+  render(<><NotificationsView /><ToastContainer /></>);
+  expect(screen.queryByText('Pre-existing notice')).not.toBeInTheDocument();
+
+  const failureText = 'Your quick reply was sent, but the card could not be dismissed. If it is still in Decisions, use Dismiss.';
+  act(() => {
+    useSessionStore.setState(state => ({
+      meta: {
+        ...state.meta!,
+        notices: [
+          { id: 1, session_id: 's1', text: 'Pre-existing notice' },
+          { id: 2, session_id: 's1', text: failureText },
+        ],
+      },
+    }));
+  });
+  expect(screen.getAllByText(failureText)).toHaveLength(1);
+
+  // Replaying the same notice list in another frame must not duplicate the toast.
+  act(() => {
+    useSessionStore.setState(state => ({
+      meta: {
+        ...state.meta!,
+        notices: [
+          { id: 1, session_id: 's1', text: 'Pre-existing notice' },
+          { id: 2, session_id: 's1', text: failureText },
+        ],
+      },
+    }));
+  });
+  expect(screen.getAllByText(failureText)).toHaveLength(1);
+
+  // A new daemon incarnation resets the baseline without toasting its backlog,
+  // while still toasting notices that arrive afterward in that incarnation.
+  act(() => {
+    useSessionStore.setState(state => ({
+      snapshotIncarnation: 'inc-2',
+      meta: { ...state.meta!, notices: [{ id: 1, session_id: 's1', text: 'Restart backlog' }] },
+    }));
+  });
+  expect(screen.queryByText('Restart backlog')).not.toBeInTheDocument();
+
+  act(() => {
+    useSessionStore.setState(state => ({
+      meta: {
+        ...state.meta!,
+        notices: [
+          { id: 1, session_id: 's1', text: 'Restart backlog' },
+          { id: 2, session_id: 's1', text: 'Fresh after restart' },
+        ],
+      },
+    }));
+  });
+  expect(screen.getAllByText('Fresh after restart')).toHaveLength(1);
+});
+
+it.each([
+  ['reply:s1:r1', 'follow_up', undefined, true],
+  ['answer:s1:4', 'follow_up', undefined, true],
+  ['turn:s1:ep1', 'follow_up', undefined, true],
+  ['reply:s1:r1', 'native', undefined, false],
+  ['reply:s1:r1', 'follow_up', 's2', false],
+] as const)('sends the correct dismissal for %s (%s, target %s)', async (id, kind, target, dismiss) => {
+  const item = followUp({ id, kind, target_session_id: target, message: undefined });
+  install([item], []);
+  render(<NotificationsView />);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Quick Reply' }), { target: { value: 'hello' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  const dispatch = vi.mocked(useSessionStore.getState().dispatchAction);
+  await waitFor(() => expect(dispatch).toHaveBeenCalled());
+  const action = dispatch.mock.calls.find(([call]) => call.action === 'prompt')?.[0];
+  expect(action).toBeDefined();
+  if (action?.action !== 'prompt') throw new Error('missing prompt');
+  expect(action.dismiss_priority_item).toBe(dismiss ? id : undefined);
 });

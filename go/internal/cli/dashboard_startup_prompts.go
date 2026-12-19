@@ -647,6 +647,7 @@ func (p *startupPrompts) enqueueInner(session namedSession, prompt chat.StartupP
 						inheritedDraft,
 						encodedDraft,
 						prompt.MoveOperationID,
+						prompt.DismissPriorityItem,
 					)
 					switch {
 					case err == nil:

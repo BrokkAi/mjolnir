@@ -1387,7 +1387,7 @@ func (r *RuntimeState) runStartupStep(ctx context.Context, sessionID string, han
 		}
 		text := typed.Text
 		sessionClient := handle.Client()
-		ordinal, err := r.submitHumanPrompt(ctx, sessionID, &sessionClient, commandID, prompt, &text)
+		ordinal, err := r.submitHumanPrompt(ctx, sessionID, &sessionClient, commandID, prompt, &text, typed.DismissPriorityItem)
 		if err != nil {
 			return 0, false, err
 		}
@@ -1631,7 +1631,7 @@ func (r *RuntimeState) deliverQueuedSessionMessage(ctx context.Context, sessionI
 	return ordinal, true, nil
 }
 
-func (r *RuntimeState) submitHumanPrompt(ctx context.Context, sessionID string, handle *client.SessionHandle, commandID string, prompt []schema.ContentBlock, historyText *string) (uint64, error) {
+func (r *RuntimeState) submitHumanPrompt(ctx context.Context, sessionID string, handle *client.SessionHandle, commandID string, prompt []schema.ContentBlock, historyText *string, dismissPriorityItem *string) (uint64, error) {
 	if historyText != nil {
 		store.EnqueueUserPrompt(sessionID, commandID, *historyText)
 	}
@@ -1642,6 +1642,12 @@ func (r *RuntimeState) submitHumanPrompt(ctx context.Context, sessionID string, 
 	ordinal, err := handle.Submit(ctx, commandID, core.RelayCommandPrompt{Prompt: prompt})
 	if err != nil {
 		return 0, err
+	}
+	if dismissPriorityItem != nil && *dismissPriorityItem != "" {
+		if err := r.dismissPriorityFollowUp(context.WithoutCancel(ctx), sessionID, *dismissPriorityItem); err != nil {
+			slog.Error("the delivered prompt's priority card could not be dismissed", "session_id", sessionID, "item_id", *dismissPriorityItem, "error", errorChainText(err))
+			r.pushPublicNoticef(sessionID, "Your quick reply was sent, but the card could not be dismissed. If it is still in Decisions, use Dismiss.")
+		}
 	}
 	if ordinal > priorOrdinal {
 		r.ReviewHost().RecordSupervisorCheckin(sessionID)

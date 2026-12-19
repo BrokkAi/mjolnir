@@ -10,6 +10,12 @@ import { priorityDestination, priorityMessageSelector, relativeTime } from './no
 import { newCommandId } from '../conversation/Composer';
 import { useState } from 'react';
 
+function followUpDismissItemId(item: PriorityItem, targetSessionId: string): string | undefined {
+  if (item.kind !== 'follow_up' || targetSessionId !== item.session_id) return undefined;
+  if (['reply', 'turn', 'answer'].some(prefix => item.id.startsWith(`${prefix}:${targetSessionId}:`))) return item.id;
+  return undefined;
+}
+
 export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, activity = false }: {
   item: PriorityItem;
   row: SessionRow;
@@ -41,12 +47,13 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
   const send = async () => {
     const current = useUiStore.getState().replyDrafts[draftKey];
     if (!text.trim() || current?.pending) return;
+    const dismissPriorityItem = followUpDismissItemId(item, targetSessionId);
     const submittedText = text;
     const submittedGen = current?.editGen ?? 0;
     const commandId = newCommandId();
     setDraft(draftKey, { pending: true, pendingCommandId: commandId, error: null });
     try {
-      await dispatch({ action: 'prompt', session_id: targetSessionId, text: submittedText, command_id: commandId });
+      await dispatch({ action: 'prompt', session_id: targetSessionId, text: submittedText, command_id: commandId, ...(dismissPriorityItem ? { dismiss_priority_item: dismissPriorityItem } : {}) });
       const latest = useUiStore.getState().replyDrafts[draftKey];
       if (latest?.pendingCommandId !== commandId) return;
       const unchanged = (latest.editGen ?? 0) === submittedGen;
