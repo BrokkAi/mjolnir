@@ -268,7 +268,7 @@ function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision,
       {item.headline && <MarkdownContent className="font-semibold" text={item.headline} />}
       {!item.historical && openCard?.summary && <MarkdownContent compact className="mt-1 line-clamp-2 text-muted" text={openCard.summary} />}
       <div className="mt-1 flex flex-wrap gap-3">
-        {item.actions.open_in_decisions && item.decision_id && <button type="button" className="text-xs text-accent hover:underline" onClick={() => onOpenDecision(item.decision_id!)}>{t('Open in Decisions')}</button>}
+        {item.actions.open_in_decisions && item.decision_id && <button type="button" className="text-xs text-accent hover:underline" onClick={() => onOpenDecision(item.decision_id!)}>{t('Open in Notifications')}</button>}
         {go}
       </div>
     </li>;
@@ -512,7 +512,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const { away, pending: afkPending, error: afkError } = useOperatorAway();
   const activitySinceViewed = useActivitySinceViewed();
   const activityLabel = tf('Activity (%d)', activitySinceViewed);
-  const decisionsLabel = tf('Decisions (%d)', decisionCount);
+  const decisionsLabel = tf('Notifications (%d)', decisionCount);
   const openDecision = (decisionId: string) => {
     setPendingDecisionId(decisionId);
     setTab('decisions');
@@ -542,7 +542,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
           ))}
           {tab === 'activity' && <span data-priority-continuation aria-hidden="true" className="min-w-24 flex-1 truncate text-right text-xs font-semibold text-muted">{continuedSession}</span>}
         </div>
-        {tab === 'decisions' && decisionCount > 0 && <div role="navigation" aria-label={t('Decision navigation')} className="flex flex-wrap items-center justify-between gap-2">
+        {tab === 'decisions' && decisionCount > 0 && <div role="navigation" aria-label={t('Notification navigation')} className="flex flex-wrap items-center justify-between gap-2">
           <button type="button" onClick={() => stepDecision(-1)} disabled={orderedDecisions.length <= 1 || activeIndex <= 0} className="min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50">{t('‹ Previous')}</button>
           <span className="text-sm text-muted" aria-live="polite">{activeIndex + 1} / {orderedDecisions.length}</span>
           <button type="button" onClick={() => stepDecision(1)} disabled={orderedDecisions.length <= 1 || activeIndex >= orderedDecisions.length - 1} className="min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50">{t('Next ›')}</button>
@@ -557,9 +557,9 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
           <button type="button" onClick={() => emptyAction ? emptyAction.onClick() : navigate({ name: 'workspace' })} className="min-h-11 rounded-lg bg-accent px-5 text-sm font-semibold text-accent-fg">{emptyAction?.label ?? t('Open Workspaces')}</button>
         </section>
       ) : tab === 'decisions' ? (
-        <div role="tabpanel" aria-label={t('Decisions')} className="flex min-w-0 flex-col gap-4">
+        <div role="tabpanel" aria-label={t('Notifications')} className="flex min-w-0 flex-col gap-4">
           {decisionCount === 0 ? <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
-            <h2 className="text-lg font-semibold text-fg">{t('No decisions waiting')}</h2>
+            <h2 className="text-lg font-semibold text-fg">{t('No notifications waiting')}</h2>
             <button type="button" onClick={() => setTab('activity')} className="min-h-11 rounded-lg bg-accent px-5 text-sm font-semibold text-accent-fg">{activityLabel}</button>
           </section> : groups.map(group => {
             const { row } = group;
@@ -569,7 +569,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
               <header className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
                 <h2 className="min-w-0 truncate font-semibold text-fg">{row.title || row.id}</h2>
                 {workspaceName && <span className="text-muted">{workspaceName}</span>}
-                <span className="rounded-full border border-line px-2 py-0.5 text-xs text-muted">{tn(group.items.length, '%d decision', '%d decisions', group.items.length)}</span>
+                <span className="rounded-full border border-line px-2 py-0.5 text-xs text-muted">{tn(group.items.length, '%d notification', '%d notifications', group.items.length)}</span>
                 <span className="text-xs text-muted">{decisionSessionStatusLabel(row, suspended, t('Suspended'))}</span>
                 <button type="button" onClick={() => {
                   for (const item of group.items) acknowledgeWorkOnOpen(item);

@@ -1,4 +1,4 @@
-import type { PriorityDecisions, SessionRow } from '@/api/types';
+import type { PriorityDecisions, SessionRow, SnapshotMetadata } from '@/api/types';
 import { sessionTimestamp } from '@/features/notifications/notificationsLogic';
 import { isLiveFailureSession } from '@/stores/selectors';
 import { visiblePriorityDecisionItems, type PendingPriorityAction } from '@/stores/useSessionStore';
@@ -6,6 +6,21 @@ import { visiblePriorityDecisionItems, type PendingPriorityAction } from '@/stor
 export type SendAndNextTarget =
   | { kind: 'decision'; decisionId: string; sessionId: string }
   | { kind: 'session'; row: SessionRow };
+
+export function isPriorityProjectionMissing(auth: string, meta: Pick<SnapshotMetadata, 'priority_decisions'> | null): boolean {
+  return auth === 'signed_in' && meta !== null && meta.priority_decisions === undefined;
+}
+
+export function resolveSendAndNext(
+  auth: string,
+  meta: Pick<SnapshotMetadata, 'priority_decisions'> | null,
+  rows: Record<string, SessionRow>,
+  pending: Readonly<Record<string, PendingPriorityAction>>,
+  currentSessionId: string,
+): { supported: boolean; targets: SendAndNextTarget[] } {
+  if (isPriorityProjectionMissing(auth, meta)) return { supported: false, targets: [] };
+  return { supported: true, targets: sendAndNextTargets(meta?.priority_decisions, rows, pending, currentSessionId) };
+}
 
 export function sendAndNextTargets(
   decisions: PriorityDecisions | undefined,

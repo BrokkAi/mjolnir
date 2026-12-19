@@ -107,6 +107,10 @@ After this redesign, one pure daemon projection computes **Decisions** and **Act
   Rationale: Explicitly chosen by the user (`fix_lazy_override_preexisting` and `fix_send_next_keep_per_session_draft`), preserving per-session draft continuity (`4c8cb850cb`) and Go TUI parity while keeping Decisions badge counts clean and deduplicating live-failure eligibility into one owner.
   Date/Author: 2026-12-19 / User + Orchestrator.
 
+- Decision: Rename the Priority **Decisions** tab and user-facing inbox copy to **Notifications** across Web, Desktop, Go TUI, and MCP (`Notifications (%d)`, `No notifications waiting`, `Open in Notifications`, `Show answers and work completions in Notifications`, `Notification navigation`, `%d notification(s)`, `Priority (Notifications)`), and align the new `PriorityDecisions` / `priority_decisions` / `open_in_decisions` wire and code names to `PriorityNotifications` / `priority_notifications` / `open_in_notifications` at protocol 136 in Milestone 6 — keeping explicit `propose_decision` cards called **Decision** / `DecisionCard` and leaving stored SQLite schema names unchanged.
+  Rationale: Directly requested by the user ("Also rename decisions to notifications") since the actionable Priority tab now holds decisions, questions, answers, and work completions together. Landing Web/Desktop UI copy in Milestone 4, TUI UI copy directly in Milestone 5, and the protocol-136 wire/symbol alignment + MCP text in Milestone 6 avoids protocol mismatch or double golden churn.
+  Date/Author: 2026-12-19 / User + Orchestrator.
+
 
 ## Outcomes & Retrospective
 

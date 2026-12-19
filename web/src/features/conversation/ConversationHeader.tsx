@@ -263,7 +263,7 @@ export function ConversationHeader({
     },
     {
       id: 'show-work-complete',
-      label: t('Show answers and work completions in Decisions'),
+      label: t('Show answers and work completions in Notifications'),
       icon: <Bell className="size-4" />,
       onSelect: () => runAction(
         { action: 'set-session-notifications-ignored', session_id: sessionId, work_complete_only: true, ignored: false },

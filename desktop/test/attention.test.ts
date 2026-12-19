@@ -115,7 +115,7 @@ test('Send and Next includes live failures only after visible Decisions', async 
       }));
     } }],
   });
-  const { decisionInbox, sendAndNextTargets } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].contents).toString('base64')}`);
+  const { decisionInbox, sendAndNextTargets, resolveSendAndNext, isPriorityProjectionMissing } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].contents).toString('base64')}`);
   const empty = { incarnation: 'one', revision: 1, items: [], count: 0, waiting_session_ids: [] };
   const failure = (id: string, overrides: any = {}) => ({
     id, title: id, attention: 'failed', notifications_ignored: false,
@@ -149,4 +149,10 @@ test('Send and Next includes live failures only after visible Decisions', async 
     { kind: 'decision', decisionId: 'd', sessionId: 'decision' },
     { kind: 'session', row: failed },
   ]);
+  assert.equal(isPriorityProjectionMissing('signed_in', {}), true);
+  assert.equal(isPriorityProjectionMissing('signed_in', null), false);
+  assert.equal(isPriorityProjectionMissing('checking', {}), false);
+  assert.equal(isPriorityProjectionMissing('signed_in', { priority_decisions: empty }), false);
+  assert.deepEqual(resolveSendAndNext('signed_in', {}, { b: failure('b') }, {}, 'a'), { supported: false, targets: [] });
+  assert.deepEqual(resolveSendAndNext('signed_in', { priority_decisions: empty }, { b }, {}, 'a'), { supported: true, targets: [{ kind: 'session', row: b }] });
 });

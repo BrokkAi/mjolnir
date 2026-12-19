@@ -8,6 +8,7 @@ import { t, tf } from '@/l10n';
 import { bridge, connectionName, type ConnectionState } from './bridge';
 import { openNewSession } from './newSession';
 import { useConnections } from './Runtimes';
+import { isPriorityProjectionMissing } from './decisionInbox';
 import { DesktopSettingsCard } from './DesktopSettings';
 import { Button, withElements } from './ui';
 
@@ -63,7 +64,7 @@ export function Page({ route, onBack, hasConversation }: { route: PageRoute; onB
   const meta = useSessionStore(state => state.meta);
   const connections = useConnections();
   const active = connections?.connections.find(item => item.id === connections.activeId);
-  const oldDaemon = route.name === 'priority' && auth === 'signed_in' && meta !== null && meta.priority_decisions === undefined;
+  const oldDaemon = route.name === 'priority' && isPriorityProjectionMissing(auth, meta);
   const daemonName = active ? connectionName(active) : t('Daemon');
   // UsageView renders its own <main>; other shared views expect the shell's <main> scrollport.
   const Body = route.name === 'usage' ? 'div' : 'main';

@@ -60,14 +60,14 @@ it('renders Decisions directly in server group order and Activity without mutati
   expect(screen.getAllByRole('button', { name: 'Dismiss' })).toHaveLength(2);
   expect(screen.getByRole('button', { name: 'Ignore' })).toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole('tab', { name: 'Decisions (2)' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Notifications (2)' }));
   fireEvent.click(screen.getByRole('tab', { name: /Activity/ }));
   const activity = screen.getByRole('tabpanel', { name: 'Activity' });
   expect(within(activity).getByRole('textbox', { name: 'Quick Reply' })).toBeInTheDocument();
   expect(within(activity).getByRole('button', { name: 'Suspend' })).toBeInTheDocument();
-  expect(within(activity).getByRole('button', { name: 'Open in Decisions' })).toBeInTheDocument();
+  expect(within(activity).getByRole('button', { name: 'Open in Notifications' })).toBeInTheDocument();
   expect(within(activity).queryByRole('button', { name: /Dismiss|Ignore|Skip|Mute/ })).toBeNull();
-  fireEvent.click(within(activity).getByRole('button', { name: 'Open in Decisions' }));
+  fireEvent.click(within(activity).getByRole('button', { name: 'Open in Notifications' }));
   await waitFor(() => expect(useUiStore.getState().priorityTab).toBe('decisions'));
   expect(useUiStore.getState().pendingDecisionId).toBe('d1');
 });
@@ -327,7 +327,7 @@ it('shows a synced open decision summary in Activity', () => {
   render(<NotificationsView />);
   expect(screen.getByText('Open decision headline')).toBeInTheDocument();
   expect(screen.getByText('summary')).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Open in Decisions' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Open in Notifications' })).toBeInTheDocument();
 });
 
 it('shows a shared Quick Reply error only beside the live editor', async () => {

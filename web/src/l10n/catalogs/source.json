@@ -483,9 +483,7 @@
     },
     "%d decision": {
       "in": [
-        "desktop/src/app/Chrome.tsx",
-        "desktop/src/app/Sidebar.tsx",
-        "web/src/features/notifications/NotificationsView.tsx"
+        "desktop/src/app/Sidebar.tsx"
       ],
       "other": "%d decisions"
     },
@@ -536,6 +534,13 @@
         "web/src/features/move/MoveView.tsx"
       ],
       "other": "%d nested repositories"
+    },
+    "%d notification": {
+      "in": [
+        "desktop/src/app/Chrome.tsx",
+        "web/src/features/notifications/NotificationsView.tsx"
+      ],
+      "other": "%d notifications"
     },
     "%d of %d": {
       "in": [
@@ -2515,6 +2520,7 @@
     "Daemon": {
       "in": [
         "desktop/src/app/Chrome.tsx",
+        "desktop/src/app/Conversation.tsx",
         "desktop/src/app/Pages.tsx"
       ]
     },
@@ -2524,20 +2530,9 @@
         "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
-    "Decision navigation": {
-      "in": [
-        "web/src/features/notifications/NotificationsView.tsx"
-      ]
-    },
     "Decisions": {
       "in": [
-        "desktop/src/app/Conversation.tsx",
-        "web/src/features/notifications/NotificationsView.tsx"
-      ]
-    },
-    "Decisions (%d)": {
-      "in": [
-        "web/src/features/notifications/NotificationsView.tsx"
+        "desktop/src/app/Conversation.tsx"
       ]
     },
     "Decline": {
@@ -4352,11 +4347,6 @@
         "desktop/src/app/Pages.tsx"
       ]
     },
-    "No decisions waiting": {
-      "in": [
-        "web/src/features/notifications/NotificationsView.tsx"
-      ]
-    },
     "No differences in %s.": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
@@ -4395,6 +4385,11 @@
     "No microphone was found.": {
       "in": [
         "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "No notifications waiting": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "No other sessions need you.": {
@@ -4593,6 +4588,11 @@
         "web/src/features/push/useWebPush.ts"
       ]
     },
+    "Notification navigation": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
     "Notification permission was not granted. Allow it in this browser’s site settings to enable notifications.": {
       "in": [
         "web/src/features/push/useWebPush.ts"
@@ -4606,6 +4606,16 @@
     "Notification support did not initialize. Reload and try again.": {
       "in": [
         "web/src/features/push/useWebPush.ts"
+      ]
+    },
+    "Notifications": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Notifications (%d)": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Notifications are blocked in this browser’s site settings.": {
@@ -4717,7 +4727,7 @@
         "web/src/features/resume/SuspendedSessions.tsx"
       ]
     },
-    "Open in Decisions": {
+    "Open in Notifications": {
       "in": [
         "web/src/features/notifications/NotificationsView.tsx"
       ]
@@ -6124,7 +6134,7 @@
         "web/src/features/conversation/SessionDiffSheet.tsx"
       ]
     },
-    "Show answers and work completions in Decisions": {
+    "Show answers and work completions in Notifications": {
       "in": [
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx",
@@ -7485,6 +7495,7 @@
     },
     "Update the connected daemon %s to use Priority.": {
       "in": [
+        "desktop/src/app/Conversation.tsx",
         "desktop/src/app/Pages.tsx"
       ]
     },

@@ -114,8 +114,8 @@ test('combined Answer and Work Complete is one card in both tabs with live Activ
     await expect(activity.getByRole('textbox', { name: 'Quick Reply' })).toBeVisible();
     await expect(activity.getByRole('button', { name: 'Suspend' })).toBeVisible();
     await expect(activity.getByRole('button', { name: /Dismiss|Ignore|Skip|Mute/ })).toHaveCount(0);
-    await page.getByRole('tab', { name: 'Decisions (1)' }).click();
-    const decisions = page.getByRole('tabpanel', { name: 'Decisions' });
+    await page.getByRole('tab', { name: 'Notifications (1)' }).click();
+    const decisions = page.getByRole('tabpanel', { name: 'Notifications' });
     await expect(decisions.locator('li[data-priority-entry="reply:s1:r1"]')).toHaveCount(1);
     await expect(decisions.getByRole('textbox', { name: 'Quick Reply' })).toBeVisible();
     await expect(decisions.getByRole('button', { name: 'Dismiss' })).toBeVisible();
@@ -238,7 +238,7 @@ test('Skip FIFO stays deferred across Answer arrival and cycles when every item 
   const { context, page, guards } = await guardedPage(browser, { viewport: PHONE, allowSignedOut401: true });
   try {
     await signIn(page, server);
-    await openPriority(page, 'Decisions');
+    await openPriority(page, 'Notifications');
     const entries = page.locator('main [data-decision-id]');
     const order = () => entries.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-priority-entry')));
     await expect(entries).toHaveCount(3);
@@ -303,7 +303,7 @@ test('Open Session acknowledges only its work episode through priority-action', 
   const { context, page, guards } = await guardedPage(browser, { viewport: PHONE, allowSignedOut401: true });
   try {
     await signIn(page, server);
-    await openPriority(page, 'Decisions');
+    await openPriority(page, 'Notifications');
     await page.getByRole('button', { name: 'Open Session ↗' }).first().click();
     await expect.poll(() => postedActions(server).filter(body => body.action === 'priority-action').length).toBe(1);
     expect(postedActions(server).find(body => body.action === 'priority-action')).toEqual({

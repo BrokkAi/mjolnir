@@ -268,7 +268,7 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
       });
       if (session.work_complete_ignored) list.push({
         id: 'show-work-complete',
-        label: t('Show answers and work completions in Decisions'),
+        label: t('Show answers and work completions in Notifications'),
         run: () => setIgnored(true),
       });
     }

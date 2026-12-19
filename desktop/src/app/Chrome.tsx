@@ -206,7 +206,7 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
       </button>
       <span className="flex items-center gap-1.5">
         <button type="button" onClick={() => openPriority({ tab: 'decisions' })} className={decisionCount ? 'font-semibold text-warn hover:underline' : 'hover:text-fg'}>
-          {tn(decisionCount, '%d decision', '%d decisions', decisionCount)}
+          {tn(decisionCount, '%d notification', '%d notifications', decisionCount)}
         </button>
         <span aria-hidden>·</span>
         <button
