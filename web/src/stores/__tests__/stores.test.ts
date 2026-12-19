@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { isSummaryRow, type ViewerFrame, type ViewerSession, type WireSessionRow } from '../../api/types';
+import { isSummaryRow, type ActionResult, type ViewerFrame, type ViewerSession, type WireSessionRow } from '../../api/types';
 import {
   FakeEventSource,
   cursor,
@@ -12,7 +12,7 @@ import {
   summaryRow,
   transcript,
 } from '../../test-utils';
-import { attentionCount, attentionSessions, effectiveRoute } from '../selectors';
+import { attentionSessions, effectiveRoute } from '../selectors';
 import { DETAIL_RETRY_BACKOFF_MS, pruneElicitationSubmissionsForSessions, retainSessionDetail, selectDetailError, selectSessionRow, useSessionStore } from '../useSessionStore';
 import { clearElicitationDraft, loadElicitationDraft, saveElicitationDraft } from '../../features/elicitation/elicitationDrafts';
 import {
@@ -73,7 +73,7 @@ describe('session store: snapshot and stream frames', () => {
     expect(sessions().sessionsById).toBe(before.sessionsById);
     expect(sessions().details).toBe(before.details);
     expect(sessions().conversationVersions).toBe(before.conversationVersions);
-    expect(sessions().attentionCount).toBe(attentionCount(Object.values(sessions().sessionsById), sessions().meta?.launch_failures, sessions().decisionCards));
+    expect(sessions().attentionCount).toBe((sessions().meta?.priority_decisions?.count ?? 0) + (sessions().meta?.launch_failures?.length ?? 0));
   });
 
   it('hydrates absent rows separately and removes them on live entry', async () => {
@@ -194,15 +194,76 @@ describe('session store: snapshot and stream frames', () => {
     expect(sessions().details['missing']).toBeUndefined();
   });
 
-  it('keeps the count equal to the shared selector through row changes', () => {
-    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1 }));
-    const verify = () => expect(sessions().attentionCount).toBe(attentionCount(Object.values(sessions().sessionsById), sessions().meta?.launch_failures, sessions().decisionCards));
-    verify();
-    const row = liveRow('s2', { attention: 'failed', verdict: { ...liveRow('s2').verdict, needs_person: true } });
-    sessions().applyFrame(delta(1, 2, { sessions: [['s2', row]] }));
-    verify();
-    sessions().applyFrame(delta(2, 3, { sessions: [['s2', null]] }));
-    verify();
+  it('uses the daemon Decisions count through metadata and row changes', () => {
+    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1, meta: { priority_decisions: { incarnation: 'inc', revision: 1, items: [], count: 2, waiting_session_ids: [] } } }));
+    expect(sessions().attentionCount).toBe(2);
+    sessions().applyFrame(delta(1, 2, { metadata: { revision: 2, server_time_ms: 2, generated_at: 't', priority_decisions: { incarnation: 'inc', revision: 2, items: [], count: 3, waiting_session_ids: [] } } }));
+    expect(sessions().attentionCount).toBe(3);
+    sessions().applyFrame(delta(2, 3, { sessions: [['s2', liveRow('s2')]] }));
+    expect(sessions().attentionCount).toBe(3);
+  });
+
+  it('keeps pending Priority dismissals until both returned revisions arrive', async () => {
+    const item = { id: 'reply:s1:r1', session_id: 's1', kind: 'follow_up' as const, created_at_ms: 1, episode_id: 'ep', actions: { dismiss: true } };
+    const decisions = { incarnation: 'inc', revision: 1, items: [item], count: 1, waiting_session_ids: ['s1'] };
+    const activity = { incarnation: 'inc', revision: 1, read_through_seq: 0, high_water_seq: 1, unread_count: 1, items: [item] };
+    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1, meta: { priority_decisions: decisions, priority_activity: activity } }));
+    const original = sessions().dispatchAction;
+    useSessionStore.setState({ dispatchAction: vi.fn(async () => ({ accepted: true as const, priority_action: { incarnation: 'inc', decisions_revision: 2, activity_revision: 2 } })) });
+    try {
+      await sessions().priorityAction(item, 'dismiss');
+      expect(sessions().pendingPriorityActions['reply:s1:r1|dismiss']?.status).toBe('settled');
+      expect(sessions().attentionCount).toBe(0);
+      sessions().applyFrame(delta(1, 2, { metadata: { revision: 2, server_time_ms: 2, generated_at: 't', priority_decisions: { ...decisions, revision: 2, items: [], count: 0 } } }));
+      expect(sessions().pendingPriorityActions['reply:s1:r1|dismiss']).toBeDefined();
+      sessions().applyFrame(delta(2, 3, { metadata: { revision: 3, server_time_ms: 3, generated_at: 't', priority_activity: { ...activity, revision: 2 } } }));
+      expect(sessions().pendingPriorityActions).toEqual({});
+    } finally {
+      useSessionStore.setState({ dispatchAction: original });
+    }
+  });
+
+  it('reconciles a late dismiss response immediately across episode changes', async () => {
+    const item = { id: 'reply:s1:r1', session_id: 's1', kind: 'follow_up' as const, created_at_ms: 1, episode_id: 'ep', actions: { dismiss: true } };
+    const decisions = { incarnation: 'inc', revision: 1, items: [item], count: 1, waiting_session_ids: ['s1'] };
+    const activity = { incarnation: 'inc', revision: 1, read_through_seq: 0, high_water_seq: 1, unread_count: 1, items: [item] };
+    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1, meta: { priority_decisions: decisions, priority_activity: activity } }));
+    let resolve!: (value: ActionResult) => void;
+    const response = new Promise<ActionResult>(promise => { resolve = promise; });
+    const dispatch = vi.fn(() => response);
+    const original = sessions().dispatchAction;
+    useSessionStore.setState({ dispatchAction: dispatch });
+    try {
+      const pending = sessions().priorityAction(item, 'dismiss');
+      const withoutEpisode = { ...item, episode_id: undefined };
+      sessions().applyFrame(delta(1, 2, { metadata: {
+        revision: 2, server_time_ms: 2, generated_at: 't',
+        priority_decisions: { ...decisions, revision: 2, items: [withoutEpisode] },
+        priority_activity: { ...activity, revision: 2, items: [withoutEpisode] },
+      } }));
+      expect(sessions().pendingPriorityActions['reply:s1:r1|dismiss']?.status).toBe('in_flight');
+      expect(sessions().attentionCount).toBe(0);
+      resolve({ accepted: true, priority_action: { incarnation: 'inc', decisions_revision: 2, activity_revision: 2 } });
+      await pending;
+      expect(sessions().pendingPriorityActions).toEqual({});
+      expect(dispatch).toHaveBeenCalledWith({ action: 'priority-action', priority_action: { session_id: 's1', item_id: item.id, action: 'dismiss' } });
+    } finally {
+      useSessionStore.setState({ dispatchAction: original });
+    }
+  });
+
+  it('clears an in-flight Priority action on error', async () => {
+    const item = { id: 'reply:s1:r1', session_id: 's1', kind: 'follow_up' as const, created_at_ms: 1, actions: { dismiss: true } };
+    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1, meta: { priority_decisions: { incarnation: 'inc', revision: 1, items: [item], count: 1, waiting_session_ids: ['s1'] } } }));
+    const original = sessions().dispatchAction;
+    useSessionStore.setState({ dispatchAction: vi.fn(async () => { throw new Error('failed'); }) });
+    try {
+      await expect(sessions().priorityAction(item, 'dismiss')).rejects.toThrow('failed');
+      expect(sessions().pendingPriorityActions).toEqual({});
+      expect(sessions().attentionCount).toBe(1);
+    } finally {
+      useSessionStore.setState({ dispatchAction: original });
+    }
   });
 
   it('invalidates only affected suspended and child catalogs', () => {

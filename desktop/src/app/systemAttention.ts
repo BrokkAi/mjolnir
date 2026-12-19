@@ -4,12 +4,12 @@ import { failureDismissalTarget } from '@/features/notifications/notificationsLo
 import { useOperatorAway } from '@/features/notifications/operatorPresence';
 import { t, tf } from '@/l10n';
 import { useActivitySinceViewed } from '@/stores/activitySinceViewed';
-import { attentionSessions, countsDecisionCard } from '@/stores/selectors';
+import { attentionSessions } from '@/stores/selectors';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { badgeImage } from './badge';
 import { advanceAttention, decisionAttentionIdentity, decisionOfferControls, muteDisposition, failureIsCurrent, type AttentionBaseline } from './attentionModel';
-import { isSuspending } from './model';
+import { countsDecisionCard, isSuspending } from './model';
 import { bridge, type AttentionContext, type NotificationAction } from './bridge';
 import { openPriority } from './sessionNavigation';
 import { useDesktop } from './store';

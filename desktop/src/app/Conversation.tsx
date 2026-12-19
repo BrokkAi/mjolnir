@@ -9,7 +9,7 @@ import { selectStreamingEntryKey, sessionCanMarkRead, transcriptContentVersion }
 import { useConversationScroll } from '@/features/conversation/useConversationScroll';
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
 import { DecisionCardItem } from '@/features/notifications/DecisionCardItem';
-import { actionablePriorityEntries, priorityDestination } from '@/features/notifications/notificationsLogic';
+import { priorityDestination } from '@/features/notifications/notificationsLogic';
 import { refreshSessionDetail, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
@@ -138,21 +138,20 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     if (!canNavigate() || !mainId || desktop.focused !== pane) return;
     if ((pane === 'main' ? mainId : desktop.splitRoute?.sessionId) !== sessionId) return;
     const state = useSessionStore.getState();
-    const entries = actionablePriorityEntries(Object.values(state.sessionsById), state.decisionCards, state.acceptedDismissals, state.acceptedWorkCompleteDismissals);
-    for (const entry of entries) {
-      if (entry.kind === 'launch') continue;
-      const id = entry.sessionId;
+    const items = state.meta?.priority_decisions?.items ?? [];
+    for (const item of items) {
+      const id = item.session_id;
       if (id === sessionId) continue;
-      const destination = entry.kind === 'notification'
-        ? priorityDestination(entry.item.row)
-        : { name: 'decision' as const, decisionId: entry.kind === 'decision' ? entry.card.decision_id : entry.id };
+      if (item.kind === 'decision' && item.decision_id) {
+        return openPriority({ tab: 'decisions', decisionId: item.decision_id }, pane);
+      }
+      const row = state.sessionsById[id];
+      if (!row) continue;
+      const destination = priorityDestination(row);
       if (destination.name === 'conversation') {
         if (state.missingSessions[id]) continue;
         activateSession(destination);
         return;
-      }
-      if (destination.name === 'decision') {
-        return openPriority({ tab: 'decisions', decisionId: destination.decisionId }, pane);
       }
       if (!canLeaveConversations(pane)) return false;
       useUiStore.getState().navigate(destination);

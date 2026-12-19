@@ -264,10 +264,10 @@ interface UiState {
   /** A requested decision to scroll to and activate once its card renders in Priority → Decisions. */
   pendingDecisionId: string | null;
   setPendingDecisionId: (id: string | null) => void;
-  /** Decision Card interaction state by decision id; it survives Open Session and Back. */
-  skippedDecisionKeys: string[];
-  skipDecision: (key: string) => void;
-  pruneSkippedDecisions: (keys: string[]) => void;
+  /** Deferred Priority items in FIFO order; pruning follows session deletion only. */
+  skippedPriorityIds: { id: string; sessionId: string }[];
+  skipPriority: (id: string, sessionId: string) => void;
+  pruneSkippedPriorityIds: (sessionIds: string[]) => void;
   replyDrafts: Record<string, { draft: string; pending?: boolean; error?: string | null }>;
   setReplyDraft: (key: string, patch: Partial<{ draft: string; pending: boolean; error: string | null }>) => void;
   decisionDrafts: Record<string, DecisionDraft>;
@@ -357,9 +357,15 @@ export const useUiStore = create<UiState>((set, get) => ({
   setActiveDecisionId: activeDecisionId => set({ activeDecisionId }),
   pendingDecisionId: null,
   setPendingDecisionId: pendingDecisionId => set({ pendingDecisionId }),
-  skippedDecisionKeys: [],
-  skipDecision: key => set(state => ({ skippedDecisionKeys: [...state.skippedDecisionKeys.filter(k => k !== key), key] })),
-  pruneSkippedDecisions: keys => set(state => { const kept = state.skippedDecisionKeys.filter(k => keys.includes(k)); return kept.length === state.skippedDecisionKeys.length ? state : { skippedDecisionKeys: kept }; }),
+  skippedPriorityIds: [],
+  skipPriority: (id, sessionId) => set(state => ({
+    skippedPriorityIds: [...state.skippedPriorityIds.filter(item => item.id !== id), { id, sessionId }],
+  })),
+  pruneSkippedPriorityIds: sessionIds => set(state => {
+    const live = new Set(sessionIds);
+    const kept = state.skippedPriorityIds.filter(item => live.has(item.sessionId));
+    return kept.length === state.skippedPriorityIds.length ? state : { skippedPriorityIds: kept };
+  }),
   replyDrafts: {},
   setReplyDraft: (key, patch) => set(state => ({ replyDrafts: { ...state.replyDrafts, [key]: { ...(state.replyDrafts[key] ?? { draft: "" }), ...patch } } })),
   decisionDrafts: {},

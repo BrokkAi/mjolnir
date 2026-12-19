@@ -259,9 +259,9 @@ test('real viewer converges with a TUI after an SSE disconnect', async ({ browse
     await expect(page.getByTestId('elicitation-sheet-body')).toBeVisible();
     await page.getByRole('button', { name: /^Priority,/ }).click();
     await expect(page).toHaveURL(/#priority$/);
-    const notification = page.locator('article[data-testid^="notification-"]').filter({ hasText: title });
+    const notification = page.locator('article[data-testid^="elicitation-card-"]').filter({ hasText: title });
     await expect(notification).toContainText(/needs input|question waiting/i);
-    await notification.getByRole('button', { name: title }).click();
+    await notification.getByRole('button', { name: /Open Session|Resume/ }).click();
     await expect(page).toHaveURL(/#priority\/[^/]+$/);
     const sheet = page.getByTestId('elicitation-sheet-body');
     await expect(sheet).toBeVisible();

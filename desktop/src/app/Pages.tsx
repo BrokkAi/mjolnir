@@ -3,9 +3,11 @@ import { ArrowLeft, LoaderCircle, Trash2 } from 'lucide-react';
 import { RouteErrorBoundary } from '@/components/shell/RouteOutlet';
 import { routeTitle } from '@/components/shell/routeMeta';
 import { routeHash, useUiStore, type Route } from '@/stores/useUiStore';
+import { useSessionStore } from '@/stores/useSessionStore';
 import { t, tf } from '@/l10n';
 import { bridge, connectionName, type ConnectionState } from './bridge';
 import { openNewSession } from './newSession';
+import { useConnections } from './Runtimes';
 import { DesktopSettingsCard } from './DesktopSettings';
 import { Button, withElements } from './ui';
 
@@ -57,6 +59,12 @@ function view(route: PageRoute, hasConversation: boolean, onBack: () => void) {
 
 export function Page({ route, onBack, hasConversation }: { route: PageRoute; onBack: () => void; hasConversation: boolean }) {
   const title = routeTitle(route, () => undefined);
+  const auth = useSessionStore(state => state.auth);
+  const meta = useSessionStore(state => state.meta);
+  const connections = useConnections();
+  const active = connections?.connections.find(item => item.id === connections.activeId);
+  const oldDaemon = route.name === 'priority' && auth === 'signed_in' && meta !== null && meta.priority_decisions === undefined;
+  const daemonName = active ? connectionName(active) : t('Daemon');
   // UsageView renders its own <main>; other shared views expect the shell's <main> scrollport.
   const Body = route.name === 'usage' ? 'div' : 'main';
   return (
@@ -66,11 +74,13 @@ export function Page({ route, onBack, hasConversation }: { route: PageRoute; onB
         <h1 className="truncate text-[14px] font-semibold">{title}</h1>
       </header>
       <Body className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <RouteErrorBoundary resetKey={routeHash(route)}>
+        {oldDaemon ? <p role="status" className="m-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-sm text-fg">
+          {tf('Update the connected daemon %s to use Priority.', daemonName)}
+        </p> : <RouteErrorBoundary resetKey={routeHash(route)}>
           <Suspense fallback={<div className="grid h-full place-items-center text-muted"><LoaderCircle className="size-6 animate-spin" aria-hidden /></div>}>
             {view(route, hasConversation, onBack)}
           </Suspense>
-        </RouteErrorBoundary>
+        </RouteErrorBoundary>}
       </Body>
     </section>
   );

@@ -1,11 +1,17 @@
-import type { DecisionCard, SessionRow } from '@/api/types';
-import { decisionSessionGroups, flattenDecisionGroups, hasLiveElicitation, visibleDecisionCards } from '@/features/notifications/notificationsLogic';
+import type { PriorityDecisions, SessionRow } from '@/api/types';
+import type { PendingPriorityAction } from '@/stores/useSessionStore';
 
-export function decisionInbox(rows: Record<string, SessionRow>, cards: readonly DecisionCard[], acceptedWork: Record<string, string>, skipped: readonly string[]) {
-  const all = Object.values(rows);
-  const byId = new Map(all.map(row => [row.id, row]));
-  const groups = decisionSessionGroups(visibleDecisionCards(cards, byId), byId, all.filter(hasLiveElicitation), acceptedWork, skipped);
-  // Skipped cards can split one session across multiple groups.
-  const waiting = [...new Set(groups.map(group => group.row))];
-  return { waiting, count: flattenDecisionGroups(groups).length };
+export function decisionInbox(
+  decisions: PriorityDecisions | undefined,
+  rows: Record<string, SessionRow>,
+  pending: Readonly<Record<string, PendingPriorityAction>> = {},
+) {
+  const visible = (decisions?.items ?? []).filter(item => !pending[`${item.id}|dismiss`]);
+  const hidden = (decisions?.items.length ?? 0) - visible.length;
+  const waitingSessions = new Set(visible.map(item => item.session_id));
+  const waiting = (decisions?.waiting_session_ids ?? [])
+    .filter(id => waitingSessions.has(id))
+    .map(id => rows[id])
+    .filter((row): row is SessionRow => row !== undefined);
+  return { waiting, count: Math.max(0, (decisions?.count ?? 0) - hidden) };
 }

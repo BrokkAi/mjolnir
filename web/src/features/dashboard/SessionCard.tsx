@@ -16,7 +16,7 @@ import { copySessionId } from '../../components/copySessionId';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
-import { notificationsIgnored, openRouteFor } from '../notifications/notificationsLogic';
+import { failureDismissalTarget, notificationsIgnored, openRouteFor } from '../notifications/notificationsLogic';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
 
 const OPERATION_LABELS: Record<string, () => string> = {
@@ -171,6 +171,7 @@ export interface SessionCardProps {
 export const SessionCard = memo(function SessionCard({ session, workspaceName }: SessionCardProps) {
   const navigate = useUiStore(state => state.navigate);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
+  const dismissNotification = useSessionStore(state => state.dismissNotification);
   const [menuOpen, setMenuOpen] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const wrapper = useRef<HTMLDivElement>(null);
@@ -271,6 +272,22 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
         run: () => setIgnored(true),
       });
     }
+    if (failureDismissalTarget(session)) {
+      list.push({
+        id: 'dismiss-failure',
+        label: t('Dismiss failure'),
+        run: async () => {
+          setPending('dismiss-failure');
+          try {
+            await dismissNotification(session);
+          } catch (error) {
+            useUiStore.getState().pushToast('error', tf('Could not update notifications: %s', error instanceof Error ? error.message : String(error)));
+          } finally {
+            setPending(null);
+          }
+        },
+      });
+    }
     if (can.rename === true) {
       list.push({
         id: 'rename',
@@ -347,7 +364,7 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
         navigate({ name: 'conversation', sessionId: session.id });
       }
     }
-  }, [can.change_workspace, can.container_settings, can.destroy, can.move_session, can.rename, can.restart, can.suspend, canOpen, dispatchAction, hasWorkers, navigate, openDestination, reviewerIds.length, activeReviewers, reviewWorking, session.id, session.notifications_ignored, session.work_complete_ignored, session.state, session.title, session.workspace_id, workers]);
+  }, [can.change_workspace, can.container_settings, can.destroy, can.move_session, can.rename, can.restart, can.suspend, canOpen, dismissNotification, dispatchAction, hasWorkers, navigate, openDestination, reviewerIds.length, activeReviewers, reviewWorking, session.id, session.notification_dismissal, session.notifications_ignored, session.work_complete_ignored, session.state, session.title, session.workspace_id, workers]);
 
   const open = () => {
     if (openDestination === 'resume') {

@@ -47,32 +47,37 @@ test('daemon needs-input attention stays a question and lifts the parent', async
   assert.equal(model.buildTree({ quiet: quietParent, 'closing-child': suspendingChild }).treeAttention(quietParent), 'idle');
 });
 
-test('AFK lists the Decisions sessions once in inbox order, including skipped cards', async () => {
+test('Priority inbox and AFK include pending Answers from the daemon projection', async () => {
   const result = await build({
     entryPoints: [fileURLToPath(new URL('../src/app/decisionInbox.ts', import.meta.url))],
     tsconfig: fileURLToPath(new URL('../tsconfig.json', import.meta.url)),
     bundle: true, write: false, platform: 'node', format: 'esm',
-    plugins: [{ name: "catalog", setup(build) {
-      build.onResolve({ filter: /\/l10n$/ }, () => ({ path: "catalog", namespace: "stub" }));
-      build.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export let activeLocale, t, tc, tn;" }));
-    } }],
   });
   const { decisionInbox } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].contents).toString('base64')}`);
   const rows = {
-    work: { id: 'work', verdict: { work_complete: { episode_id: 'ep', idle_since_ms: 100 } } },
-    parent: { id: 'parent', attention: 'needs_input' },
-    important: { id: 'important', attention: 'important' },
-    review: { id: 'review', notifications_ignored: true },
-    muted: { id: 'muted', notifications_ignored: true },
-    paused: { id: 'paused', lifecycle: 'suspended' },
-    live: { id: 'live', notification_card: { has_decision_form: true, since_ms: 2 } },
-    native: { id: 'native', notification_card: { badge: 'needs_input', form: { source: 'native', raised_at_ms: 3 } } },
+    decision: { id: 'decision', title: 'Decision session' },
+    answer: { id: 'answer', title: 'Answer session' },
   };
-  const cards = ['review', 'paused', 'muted', 'review'].map((session_id, i) => ({
-    session_id, decision_id: String(i), status: 'open', created_at_ms: 5 + i,
-    kind: session_id === 'review' ? 'review_checkin' : 'standard', hidden_in_priority: session_id === 'muted',
-  }));
-  const { waiting, count } = decisionInbox(rows, cards, {}, ['decision:1', 'decision:3']);
-  assert.equal(count, 6);
-  assert.deepEqual(waiting, [rows.review, rows.native, rows.live, rows.work, rows.paused]);
+  const decisions = {
+    incarnation: 'one', revision: 4, count: 2,
+    waiting_session_ids: ['decision', 'answer'],
+    items: [
+      { id: 'decision:d', session_id: 'decision', kind: 'decision', decision_id: 'd', created_at_ms: 10, actions: { skip: true } },
+      { id: 'reply:answer:r1', session_id: 'answer', kind: 'follow_up', reasons: ['answer'], created_at_ms: 20,
+        message: { message_id: 'r1', revision: 1 }, actions: { quick_reply: true, dismiss: true } },
+    ],
+  };
+  const { waiting, count } = decisionInbox(decisions, rows);
+  assert.equal(count, 2);
+  assert.deepEqual(waiting, [rows.decision, rows.answer]);
+  assert.equal(decisions.items.filter(item => item.kind === 'follow_up' && item.reasons?.includes('answer')).length, 1);
+  const pendingAnswer = decisionInbox(decisions, rows, { 'reply:answer:r1|dismiss': { incarnation: 'one', status: 'in_flight' } });
+  assert.equal(pendingAnswer.count, 1);
+  assert.deepEqual(pendingAnswer.waiting, [rows.decision]);
+  const pendingBoth = decisionInbox(decisions, rows, {
+    'decision:d|dismiss': { incarnation: 'one', status: 'settled', decisions_revision: 5, activity_revision: 5 },
+    'reply:answer:r1|dismiss': { incarnation: 'one', status: 'in_flight' },
+  });
+  assert.equal(pendingBoth.count, 0);
+  assert.deepEqual(pendingBoth.waiting, []);
 });

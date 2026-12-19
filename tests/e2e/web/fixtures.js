@@ -163,6 +163,34 @@ function target(id = 'localhost', overrides = {}) {
   };
 }
 
+function priorityItem(overrides = {}) {
+  return {
+    id: 'reply:s1:r1', session_id: 's1', kind: 'follow_up', created_at_ms: NOW_MS,
+    actions: { open_session: true },
+    ...overrides,
+  };
+}
+
+const NOW_MS = Date.parse('2026-11-25T12:00:00Z');
+
+function priorityDecisions(items = [], overrides = {}) {
+  return {
+    incarnation: INCARNATION, revision: 1, items, count: items.length,
+    waiting_session_ids: [...new Set(items.map(item => item.session_id))],
+    ...overrides,
+  };
+}
+
+function priorityActivity(items = [], overrides = {}) {
+  return {
+    incarnation: INCARNATION, revision: 1, read_through_seq: 0,
+    high_water_seq: Math.max(0, ...items.map(item => item.unread_seq || item.seq || 0)),
+    unread_count: items.filter(item => item.kind !== 'launch' && (item.unread_seq || 0) > 0).length,
+    items,
+    ...overrides,
+  };
+}
+
 /** Snapshot metadata with one workspace, one profile and one target. */
 function metadata(overrides = {}) {
   return {
@@ -187,6 +215,8 @@ function metadata(overrides = {}) {
     capacity: [],
     launch_failures: [],
     notices: [],
+    priority_decisions: priorityDecisions(),
+    priority_activity: priorityActivity(),
     ...overrides,
   };
 }
@@ -245,6 +275,9 @@ module.exports = {
   profile,
   target,
   metadata,
+  priorityItem,
+  priorityDecisions,
+  priorityActivity,
   snapshot,
   transcriptEntry,
   transcript,
