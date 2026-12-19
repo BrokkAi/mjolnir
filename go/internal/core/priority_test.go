@@ -146,7 +146,7 @@ func TestPriorityActivityKindsAndActions(t *testing.T) {
 		{Seq: 6, Kind: ActivityLaunch, LaunchID: "l", LaunchWorkspaceID: "w", Headline: "error"},
 	}}}
 	_, a := ProjectPriority(in)
-	if len(a.Items) != 6 || a.UnreadCount != 4 || a.Items[0].Historical || !a.Items[0].Actions.OpenInDecisions || a.Items[1].Kind != PriorityKindResponse || a.Items[2].Kind != PriorityKindForm || a.Items[2].TargetSessionID != "child" || a.Items[3].Kind != PriorityKindFailure || a.Items[4].Kind != PriorityKindUpdate || a.Items[5].Kind != PriorityKindLaunch || a.Items[5].Actions.OpenSession {
+	if len(a.Items) != 6 || a.UnreadCount != 4 || a.Items[0].Historical || !a.Items[0].Actions.OpenInNotifications || a.Items[1].Kind != PriorityKindResponse || a.Items[2].Kind != PriorityKindForm || a.Items[2].TargetSessionID != "child" || a.Items[3].Kind != PriorityKindFailure || a.Items[4].Kind != PriorityKindUpdate || a.Items[5].Kind != PriorityKindLaunch || a.Items[5].Actions.OpenSession {
 		t.Fatalf("activity: %+v", a)
 	}
 	for _, item := range a.Items {

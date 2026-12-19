@@ -1149,7 +1149,7 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	dashboard.SetWorkspaceNames(bootstrapMetadata.WorkspaceNames)
 	dashboard.SetLaunchRecency(loaded.launchRecency)
 	dashboard.SetSessionAttention(bootstrap.Projection.Metadata.SessionAttention)
-	dashboard.SetPriority(bootstrap.Projection.PriorityDecisions, bootstrap.Projection.PriorityActivity)
+	dashboard.SetPriority(bootstrap.Projection.PriorityNotifications, bootstrap.Projection.PriorityActivity)
 	dashboard.SetNotificationCards(bootstrap.Projection.Metadata.NotificationCards)
 	dashboard.SetFormHolders(bootstrap.Projection.Metadata.FormHolders)
 	dashboard.SetUnreadFrontiers(bootstrap.Projection.Metadata.UnreadFrontiers)

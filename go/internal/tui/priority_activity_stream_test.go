@@ -371,7 +371,7 @@ func TestCollapsedActivityKeepsVisibleSelectionAndRejectsStaleProjection(t *test
 		t.Fatalf("visible selection did not advance: %v", active)
 	}
 	// Switching tabs invalidates the last drawn geometry, even before a redraw.
-	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetPriorityTab(PriorityTabNotifications)
 	d.SetPriorityTab(PriorityTabActivity)
 	if len(d.notifications.visiblePriorityEvents) != 0 {
 		t.Fatal("geometry from another tab survived")
@@ -432,7 +432,7 @@ func TestEmptyDecisionsHintDoesNotDescribeSeenActivityAsWaiting(t *testing.T) {
 	terminal := newRatatuiTestTerminal(120, 30)
 	terminal.drawPriority(d, nil)
 	d.SetActivityReadPending(d.TakeDrawnActivity())
-	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetPriorityTab(PriorityTabNotifications)
 	check := func(wantUnseen int) {
 		t.Helper()
 		lines := terminal.drawPriority(d, nil)
@@ -615,7 +615,7 @@ func TestDecisionsOrdinaryCardHeaderClickSelectsInactiveCard(t *testing.T) {
 	d.setSessionVerdict("d1", v)
 	projectTestPriority(d)
 
-	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetPriorityTab(PriorityTabNotifications)
 	newRatatuiTestTerminal(120, 80).drawPriority(d, nil)
 
 	deck := d.priorityDeck()
@@ -665,7 +665,7 @@ func TestDecisionsOrdinaryCardHeaderClickSelectsInactiveCard(t *testing.T) {
 	}
 }
 
-func TestActivityFeedReadKeepsMessageAfterPrune(t *testing.T) {
+func TestPriorityActivityReadKeepsMessageAfterPrune(t *testing.T) {
 	d := notificationsPaneDashboard()
 	item := core.PriorityItem{ID: "reply:q1:retained", SessionID: "q1", Kind: core.PriorityKindUpdate, Seq: 42, UnreadSeq: 42, Historical: true, Message: &core.PriorityMessageRef{MessageID: "retained"}, Actions: core.PriorityActions{OpenSession: true}}
 	feed := core.PriorityActivity{Incarnation: testPriorityIncarnation, Revision: 1, HighWaterSeq: 42, UnreadCount: 1, Items: []core.PriorityItem{item}}
@@ -693,7 +693,7 @@ func TestActivityFeedReadKeepsMessageAfterPrune(t *testing.T) {
 	}
 }
 
-func TestActivityFeedInterleavesFormsFromOneSession(t *testing.T) {
+func TestPriorityActivityInterleavesFormsFromOneSession(t *testing.T) {
 	d := notificationsPaneDashboard()
 	items := []core.PriorityItem{
 		{ID: "form:a", SessionID: "q1", Kind: core.PriorityKindForm, Form: &core.PriorityFormRef{Holder: "q1", RequestID: "a", Message: "first"}, Actions: core.PriorityActions{OpenSession: true}},
@@ -716,7 +716,7 @@ func TestActivityQuestionIsReadableWithoutLiveCard(t *testing.T) {
 	card := decisionAt("in-transit", "q1", 20)
 	items := []core.PriorityItem{
 		{ID: "update:41", SessionID: "i1", Kind: core.PriorityKindUpdate, Seq: 41, UnreadSeq: 41, Historical: true, Actions: core.PriorityActions{OpenSession: true}},
-		{ID: core.PriorityDecisionItemID(card.DecisionID), SessionID: "q1", Kind: core.PriorityKindDecision, DecisionID: card.DecisionID, Seq: 43, UnreadSeq: 43, Headline: "Which region?", Actions: core.PriorityActions{OpenInDecisions: true, OpenSession: true}},
+		{ID: core.PriorityDecisionItemID(card.DecisionID), SessionID: "q1", Kind: core.PriorityKindDecision, DecisionID: card.DecisionID, Seq: 43, UnreadSeq: 43, Headline: "Which region?", Actions: core.PriorityActions{OpenInNotifications: true, OpenSession: true}},
 		{ID: "update:45", SessionID: "i1", Kind: core.PriorityKindUpdate, Seq: 45, UnreadSeq: 45, Historical: true, Actions: core.PriorityActions{OpenSession: true}},
 	}
 	setTestPriority(d, []core.PriorityItem{items[1]}, items)
@@ -763,7 +763,7 @@ func TestPriorityActivityUsesDaemonOrderAndReplacesProjection(t *testing.T) {
 	if len(deck) != 2 || deck[0].item.ID != replacement[0].ID || deck[1].item.ID != replacement[1].ID {
 		t.Fatalf("replacement Activity = %+v", deck)
 	}
-	if deck = d.priorityEntries(PriorityTabDecisions); len(deck) != 1 || deck[0].item.ID != notice.ID {
+	if deck = d.priorityEntries(PriorityTabNotifications); len(deck) != 1 || deck[0].item.ID != notice.ID {
 		t.Fatalf("replacement Notifications = %+v", deck)
 	}
 }
@@ -857,7 +857,7 @@ func TestPriorityFollowUpDismissOnlyInNotifications(t *testing.T) {
 	if availability := spec(CommandIdNotificationClear).available(d); availability != (AvailabilityHidden{}) {
 		t.Fatalf("Activity dismiss = %#v", availability)
 	}
-	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetPriorityTab(PriorityTabNotifications)
 	if !d.focusPriorityCard(priorityCardKey(item.ID)) {
 		t.Fatal("missing Notification item")
 	}
@@ -898,7 +898,7 @@ func TestPriorityAnswersRetainMessageAndSkipIdentity(t *testing.T) {
 		history[i].Actions = core.PriorityActions{OpenSession: true}
 	}
 	setTestPriority(d, []core.PriorityItem{second, first}, history)
-	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetPriorityTab(PriorityTabNotifications)
 	deck := d.priorityDeck()
 	if len(deck) != 2 {
 		t.Fatalf("answers = %+v", deck)
@@ -929,7 +929,7 @@ func TestPriorityWorkCompleteOpenAcknowledges(t *testing.T) {
 	d := notificationsPaneDashboard()
 	item := core.PriorityItem{ID: "turn:q1:episode", SessionID: "q1", Kind: core.PriorityKindFollowUp, EpisodeID: "episode", Reasons: []core.PriorityReason{core.PriorityReasonWorkComplete}, Actions: core.PriorityActions{OpenSession: true, AckWorkOnOpen: true}}
 	setTestPriority(d, []core.PriorityItem{item}, nil)
-	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetPriorityTab(PriorityTabNotifications)
 	if !d.focusPriorityCard(priorityCardKey(item.ID)) {
 		t.Fatal("missing Work Complete")
 	}

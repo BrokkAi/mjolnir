@@ -54,7 +54,7 @@ test('Priority inbox and AFK include pending Answers from the daemon projection'
     bundle: true, write: false, platform: 'node', format: 'esm',
     plugins: [{ name: 'priority-store', setup(build) {
       build.onResolve({ filter: /^@\/stores\/useSessionStore$/ }, () => ({
-        path: fileURLToPath(new URL('../../web/src/stores/priorityDecisions.ts', import.meta.url)),
+        path: fileURLToPath(new URL('../../web/src/stores/priorityNotifications.ts', import.meta.url)),
       }));
       build.onResolve({ filter: /^@\/stores\/selectors$/ }, () => ({
         path: fileURLToPath(new URL('../../web/src/stores/selectors.ts', import.meta.url)),
@@ -88,7 +88,7 @@ test('Priority inbox and AFK include pending Answers from the daemon projection'
   assert.equal(pendingAnswer.count, 1);
   assert.deepEqual(pendingAnswer.waiting, [rows.decision]);
   const pendingBoth = decisionInbox(decisions, rows, {
-    'decision:d|dismiss': { incarnation: 'one', status: 'settled', decisions_revision: 5, activity_revision: 5 },
+    'decision:d|dismiss': { incarnation: 'one', status: 'settled', notifications_revision: 5, activity_revision: 5 },
     'reply:answer:r1|dismiss': { incarnation: 'one', status: 'in_flight' },
   });
   assert.equal(pendingBoth.count, 0);
@@ -103,7 +103,7 @@ test('Send and Next includes live failures only after visible Decisions', async 
     bundle: true, write: false, platform: 'node', format: 'esm',
     plugins: [{ name: 'priority-store', setup(build) {
       build.onResolve({ filter: /^@\/stores\/useSessionStore$/ }, () => ({
-        path: fileURLToPath(new URL('../../web/src/stores/priorityDecisions.ts', import.meta.url)),
+        path: fileURLToPath(new URL('../../web/src/stores/priorityNotifications.ts', import.meta.url)),
       }));
       build.onResolve({ filter: /^@\/stores\/selectors$/ }, () => ({
         path: fileURLToPath(new URL('../../web/src/stores/selectors.ts', import.meta.url)),
@@ -152,7 +152,7 @@ test('Send and Next includes live failures only after visible Decisions', async 
   assert.equal(isPriorityProjectionMissing('signed_in', {}), true);
   assert.equal(isPriorityProjectionMissing('signed_in', null), false);
   assert.equal(isPriorityProjectionMissing('checking', {}), false);
-  assert.equal(isPriorityProjectionMissing('signed_in', { priority_decisions: empty }), false);
+  assert.equal(isPriorityProjectionMissing('signed_in', { priority_notifications: empty }), false);
   assert.deepEqual(resolveSendAndNext('signed_in', {}, { b: failure('b') }, {}, 'a'), { supported: false, targets: [] });
-  assert.deepEqual(resolveSendAndNext('signed_in', { priority_decisions: empty }, { b }, {}, 'a'), { supported: true, targets: [{ kind: 'session', row: b }] });
+  assert.deepEqual(resolveSendAndNext('signed_in', { priority_notifications: empty }, { b }, {}, 'a'), { supported: true, targets: [{ kind: 'session', row: b }] });
 });

@@ -239,7 +239,7 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 }
 
 // addLoadingDecisionCard renders an inert placeholder in Notifications while a
-// Decision Card's body streams independently from PriorityDecisions.
+// Decision Card's body streams independently from PriorityNotifications.
 func (c *streamContext) addLoadingDecisionCard(stream *priorityStream, index int, entry *NotificationEntry) int {
 	dashboard := c.dashboard
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
@@ -477,11 +477,11 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 		})
 	}
 	var buttons []streamButton
-	if entry.item.Actions.OpenInDecisions && entry.item.DecisionID != "" {
+	if entry.item.Actions.OpenInNotifications && entry.item.DecisionID != "" {
 		buttons = append(buttons, streamButton{
-			c.notificationControl(entry, CommandIdNotificationOpenInDecisions),
+			c.notificationControl(entry, CommandIdNotificationOpenInNotifications),
 			l10n.T("Open in Notifications"),
-			dashboard.priorityCanOpenInDecisions(entry),
+			dashboard.priorityCanOpenInNotifications(entry),
 		})
 	}
 	if entry.item.Actions.OpenSession {

@@ -25,7 +25,7 @@ class FakeNotification extends EventEmitter {
 
 const labels = () => ({ urgentDecisions: 'Urgent', readyForInput: 'Ready', completedSessions: 'Completed', acceptRecommendation: 'Accept', dismiss: 'Dismiss', dismissFailure: 'Dismiss failure', muteSession: 'Mute', reply: 'Reply' });
 const offer: NotificationOffer = {
-  context: { connectionId: 'daemon-a', epoch: 'epoch-a' }, incarnation: 'turn-1', target: { kind: 'priority', tab: 'decisions', decisionId: 'd1' }, category: 'decision',
+  context: { connectionId: 'daemon-a', epoch: 'epoch-a' }, incarnation: 'turn-1', target: { kind: 'priority', tab: 'notifications', decisionId: 'd1' }, category: 'decision',
   title: 'Title', body: 'Body', silent: true, sessionId: 's1', canMute: true,
   decision: { decisionId: 'd1', recommendedOptionId: 'o1', canReply: true, canDismiss: true },
 };

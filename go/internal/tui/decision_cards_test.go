@@ -129,7 +129,7 @@ func TestDecisionCardsLeadNotificationsAndSkipIsForTheDecisionsTab(t *testing.T)
 		t.Fatalf("after Skip on Activity %q, want %q", got, want)
 	}
 	// The Decisions tab defers the card behind the others.
-	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.SetPriorityTab(PriorityTabNotifications)
 	dashboard.HandleKey(altKey('s'))
 	// q1's published elicitation sits on Decisions too, in its own session
 	// group; the skipped dec_1 falls behind every unskipped group.
@@ -152,7 +152,7 @@ func TestDecisionCardOptionsNeedExplicitConfirmation(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	setDecisionCardsForTest(dashboard, []core.DecisionCard{decisionFixtureCard("dec_1", "d1")})
 	dashboard.ShowPriority()
-	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.SetPriorityTab(PriorityTabNotifications)
 	dashboard.focusPriorityCard(priorityCardKey(core.PriorityDecisionItemID("dec_1")))
 	dashboard.focus = FocusNotifications
 
@@ -231,7 +231,7 @@ func TestDecisionCardQuickReplyAndDismissNeverBecomeAPrompt(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	setDecisionCardsForTest(dashboard, []core.DecisionCard{decisionFixtureCard("dec_1", "d1"), decisionFixtureCard("dec_2", "d2")})
 	dashboard.ShowPriority()
-	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.SetPriorityTab(PriorityTabNotifications)
 	dashboard.focus = FocusNotifications
 
 	typeDecisionText(dashboard, "first")
@@ -283,7 +283,7 @@ func TestDecisionCardOffersActions(t *testing.T) {
 	card := decisionFixtureCard("dec_1", "d2")
 	setDecisionCardsForTest(dashboard, []core.DecisionCard{card})
 	dashboard.ShowPriority()
-	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.SetPriorityTab(PriorityTabNotifications)
 	dashboard.focus = FocusNotifications
 	dashboard.HandleKey(altKey('1'))
 	if _, _, chosen := dashboard.selectedDecisionOption(dashboard.decisionCard("dec_1")); !chosen {
@@ -299,7 +299,7 @@ func TestDecisionCardContextOpensInlineWithoutSubmitting(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	setDecisionCardsForTest(dashboard, []core.DecisionCard{decisionFixtureCard("dec_1", "d2")})
 	dashboard.ShowPriority()
-	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.SetPriorityTab(PriorityTabNotifications)
 	dashboard.focus = FocusNotifications
 
 	if text := strings.Join(drawn(dashboard, 120, 50), "\n"); strings.Contains(text, "infra/pricing.md") {
@@ -400,7 +400,7 @@ func TestDecisionLiteralAndShortcuts(t *testing.T) {
 		d := decisionFixtureDashboard()
 		setDecisionCardsForTest(d, []core.DecisionCard{decisionFixtureCard("dec_1", "d1")})
 		d.ShowPriority()
-		d.SetPriorityTab(PriorityTabDecisions)
+		d.SetPriorityTab(PriorityTabNotifications)
 		d.focus = FocusNotifications
 		typeDecisionText(d, input)
 		if got := d.decisionReplyMut("dec_1", "d1").editor.SingleLinePromptText(); got != input {
@@ -420,7 +420,7 @@ func TestDecisionLiteralAndShortcuts(t *testing.T) {
 	d := decisionFixtureDashboard()
 	setDecisionCardsForTest(d, []core.DecisionCard{decisionFixtureCard("dec_1", "d1")})
 	d.ShowPriority()
-	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetPriorityTab(PriorityTabNotifications)
 	d.focus = FocusNotifications
 	typeDecisionText(d, "note")
 	d.HandleKey(altKey('2'))
@@ -488,7 +488,7 @@ func TestGoldenDecisionCards(t *testing.T) {
 	serveAttention(dashboard, []string{"d1", "d2"}, core.SessionAttentionNeedsInput)
 	setDecisionCardsForTest(dashboard, []core.DecisionCard{primary, second, failed})
 	dashboard.ShowPriority()
-	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.SetPriorityTab(PriorityTabNotifications)
 	dashboard.focus = FocusNotifications
 
 	var output strings.Builder
@@ -575,7 +575,7 @@ func TestDecisionEvidenceTableScrollRevealsValues(t *testing.T) {
 	card.Evidence = []core.DecisionEvidenceBlock{core.DecisionEvidenceTable{Title: "Wide evidence", Headers: []string{"First", "Second", "Third", "Fourth", "Fifth"}, Rows: [][]string{{"alphaunique", "bravounique", "charlieunique", "deltaunique", "echounique"}}}}
 	setDecisionCardsForTest(d, []core.DecisionCard{card})
 	d.ShowPriority()
-	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetPriorityTab(PriorityTabNotifications)
 	d.focus = FocusNotifications
 	initial := strings.Join(drawn(d, 80, 24), "\n")
 	if strings.Contains(initial, "echounique") {
@@ -600,7 +600,7 @@ func TestDecisionQuickReplySendNeverConfirmsAHighlightedOption(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	setDecisionCardsForTest(dashboard, []core.DecisionCard{decisionFixtureCard("dec_1", "d1")})
 	dashboard.ShowPriority()
-	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.SetPriorityTab(PriorityTabNotifications)
 	dashboard.focus = FocusNotifications
 	send := SurfaceControlDecision{DecisionID: "dec_1", Kind: decisionControlSteer}
 	click := func() DashboardAction {
@@ -650,7 +650,7 @@ func TestDecisionAskKeepsNarrowCardActionsVisible(t *testing.T) {
 	card.Kind = core.DecisionCardKindReviewCheckin
 	setDecisionCardsForTest(d, []core.DecisionCard{card})
 	d.ShowPriority()
-	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetPriorityTab(PriorityTabNotifications)
 	d.focus = FocusNotifications
 	text := strings.Join(drawn(d, 80, 110), "\n")
 	for _, label := range []string{"Go to Session", "Skip", "Ask (keep paused)"} {
@@ -685,7 +685,7 @@ func TestDecisionWrappedReviewActions(t *testing.T) {
 	card.Kind = core.DecisionCardKindReviewCheckin
 	setDecisionCardsForTest(d, []core.DecisionCard{card})
 	d.ShowPriority()
-	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetPriorityTab(PriorityTabNotifications)
 	d.focus = FocusNotifications
 	typeDecisionText(d, "Pourquoi ?")
 
@@ -736,7 +736,7 @@ func TestDecisionAskKeepsOneDraftThroughRetries(t *testing.T) {
 	card := decisionFixtureCard("dec_1", "d1")
 	setDecisionCardsForTest(d, []core.DecisionCard{card})
 	d.ShowPriority()
-	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetPriorityTab(PriorityTabNotifications)
 	d.focus = FocusNotifications
 	d.HandleKey(altKey('2'))
 	d.HandleKey(ctrlKey('r'))
@@ -784,7 +784,7 @@ func TestDecisionContextShortcutDoesNotCrossBatchedReplacement(t *testing.T) {
 	second := decisionFixtureCard("second", "d2")
 	setDecisionCardsForTest(d, []core.DecisionCard{first})
 	d.ShowPriority()
-	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetPriorityTab(PriorityTabNotifications)
 	d.focus = FocusNotifications
 	if !d.focusPriorityCard(priorityCardKey(core.PriorityDecisionItemID(first.DecisionID))) {
 		t.Fatal("missing first decision")
@@ -853,7 +853,7 @@ func TestDecisionCtrlCOnlyClearsTheFocusedReply(t *testing.T) {
 	typeDecisionText(d, "shared")
 	projectTestPriority(d)
 	d.ShowPriority()
-	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetPriorityTab(PriorityTabNotifications)
 	d.HandleKey(key(tea.KeyTab))
 	check(FocusPriorityButton, "shared")
 	d.HandleKey(key(tea.KeyEscape))
@@ -865,7 +865,7 @@ func TestPriorityAskRevealsEditorWhenOnlyOneRowFits(t *testing.T) {
 	card := decisionFixtureCard("first", "d1")
 	setDecisionCardsForTest(d, []core.DecisionCard{card})
 	d.ShowPriority()
-	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetPriorityTab(PriorityTabNotifications)
 	d.focus = FocusNotifications
 	terminal := newRatatuiTestTerminal(80, 5)
 	typeDecisionText(d, "why?")
@@ -890,7 +890,7 @@ func TestPriorityDecisionButtonFocusDoesNotFollowReplacement(t *testing.T) {
 	second := decisionFixtureCard("second", "d1")
 	setDecisionCardsForTest(d, []core.DecisionCard{card})
 	d.ShowPriority()
-	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetPriorityTab(PriorityTabNotifications)
 	d.focus = FocusNotifications
 	typeDecisionText(d, "question")
 	d.HandleKey(altKey('1'))

@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { DecisionCard, NotificationCard, PriorityItem, SessionRow, ViewerLaunchFailure } from '../../api/types';
 import { useVisibleLaunchFailures } from '../../components/shell/useSessionSelectors';
 import { PushBanner } from '../push/PushBanner';
-import { acknowledgeWorkOnOpen, useSessionStore, visiblePriorityDecisionItems } from '../../stores/useSessionStore';
+import { acknowledgeWorkOnOpen, useSessionStore, visiblePriorityNotificationItems } from '../../stores/useSessionStore';
 import { setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../../stores/activitySinceViewed';
 import { usePendingDecisionInputGuard, useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/useUiStore';
 import { DecisionCardItem } from './DecisionCardItem';
@@ -268,7 +268,7 @@ function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision,
       {item.headline && <MarkdownContent className="font-semibold" text={item.headline} />}
       {!item.historical && openCard?.summary && <MarkdownContent compact className="mt-1 line-clamp-2 text-muted" text={openCard.summary} />}
       <div className="mt-1 flex flex-wrap gap-3">
-        {item.actions.open_in_decisions && item.decision_id && <button type="button" className="text-xs text-accent hover:underline" onClick={() => onOpenDecision(item.decision_id!)}>{t('Open in Notifications')}</button>}
+        {item.actions.open_in_notifications && item.decision_id && <button type="button" className="text-xs text-accent hover:underline" onClick={() => onOpenDecision(item.decision_id!)}>{t('Open in Notifications')}</button>}
         {go}
       </div>
     </li>;
@@ -331,7 +331,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const serverTime = useSessionStore(state => state.meta?.server_time_ms);
   const sessionsById = useSessionStore(state => state.sessionsById);
   const decisionCards = useSessionStore(state => state.decisionCards);
-  const priorityDecisions = useSessionStore(state => state.meta?.priority_decisions);
+  const priorityNotifications = useSessionStore(state => state.meta?.priority_notifications);
   const priorityActivity = useSessionStore(state => state.meta?.priority_activity);
   const liveLaunchFailures = useVisibleLaunchFailures();
   const pendingPriorityActions = useSessionStore(state => state.pendingPriorityActions);
@@ -391,9 +391,9 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const setActiveDecisionId = useUiStore(state => state.setActiveDecisionId);
   const pendingDecisionId = useUiStore(state => state.pendingDecisionId);
   const setPendingDecisionId = useUiStore(state => state.setPendingDecisionId);
-  const continuedSession = useRememberedScroll(rootRef, tab, navRef, tab === 'activity' ? entries : priorityDecisions?.items ?? []);
+  const continuedSession = useRememberedScroll(rootRef, tab, navRef, tab === 'activity' ? entries : priorityNotifications?.items ?? []);
 
-  const visibleItems = useMemo(() => visiblePriorityDecisionItems(priorityDecisions, pendingPriorityActions), [priorityDecisions, pendingPriorityActions]);
+  const visibleItems = useMemo(() => visiblePriorityNotificationItems(priorityNotifications, pendingPriorityActions), [priorityNotifications, pendingPriorityActions]);
   const groups = useMemo(() => {
     const skippedRank = new Map(skipped.map((id, index) => [id, index]));
     const ready = visibleItems.filter(item => !skippedRank.has(item.id));
@@ -477,7 +477,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   }, [activeIndex, claimActive, orderedDecisions, scrollToDecision]);
 
   useLayoutEffect(() => {
-    if (tab !== 'decisions') return;
+    if (tab !== 'notifications') return;
     const main = rootRef.current?.closest('main');
     if (!main) return;
     const cards = Array.from(main.querySelectorAll<HTMLElement>('[data-decision-id]'));
@@ -503,10 +503,10 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
     if (next && next !== activeIdRef.current) setActive(next);
   }, [tab, orderedDecisionKey, loadedDecisionKey, pendingDecisionId, setActive, scrollToDecision, setPendingDecisionId]);
 
-  usePendingDecisionInputGuard(tab === 'decisions');
+  usePendingDecisionInputGuard(tab === 'notifications');
 
   useEffect(() => {
-    if (tab !== 'decisions') return;
+    if (tab !== 'notifications') return;
     const main = rootRef.current?.closest('main');
     if (!main) return;
     const onScroll = () => {
@@ -527,7 +527,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   }, [tab, setActive]);
 
   useEffect(() => {
-    if (tab !== 'decisions') return;
+    if (tab !== 'notifications') return;
     const onKey = (event: KeyboardEvent) => {
       if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       const target = event.target as HTMLElement | null;
@@ -548,7 +548,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const decisionsLabel = tf('Notifications (%d)', decisionCount);
   const openDecision = (decisionId: string) => {
     setPendingDecisionId(decisionId);
-    setTab('decisions');
+    setTab('notifications');
   };
 
   return (
@@ -569,13 +569,13 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
 
       <div ref={navRef} data-priority-controls className="sticky top-0 z-20 flex min-w-0 flex-col gap-2 border-b border-line bg-surface py-2">
         <div role="tablist" aria-label={t('Priority views')} className="flex min-w-0 flex-wrap items-center gap-2">
-          {([['activity', activityLabel], ['decisions', decisionsLabel]] as [PriorityTab, string][]).map(([value, label]) => (
+          {([['activity', activityLabel], ['notifications', decisionsLabel]] as [PriorityTab, string][]).map(([value, label]) => (
             <button key={value} type="button" role="tab" aria-selected={tab === value} onClick={() => setTab(value)}
               className={`min-h-10 rounded-full border px-4 text-sm font-medium ${tab === value ? 'border-accent bg-accent/15 text-accent' : 'border-line bg-raised text-fg'}`}>{label}</button>
           ))}
           {tab === 'activity' && <span data-priority-continuation aria-hidden="true" className="min-w-24 flex-1 truncate text-right text-xs font-semibold text-muted">{continuedSession}</span>}
         </div>
-        {tab === 'decisions' && decisionCount > 0 && <div role="navigation" aria-label={t('Notification navigation')} className="flex flex-wrap items-center justify-between gap-2">
+        {tab === 'notifications' && decisionCount > 0 && <div role="navigation" aria-label={t('Notification navigation')} className="flex flex-wrap items-center justify-between gap-2">
           <button type="button" onClick={() => stepDecision(-1)} disabled={orderedDecisions.length <= 1 || activeIndex <= 0} className="min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50">{t('‹ Previous')}</button>
           <span className="text-sm text-muted" aria-live="polite">{activeIndex + 1} / {orderedDecisions.length}</span>
           <button type="button" onClick={() => stepDecision(1)} disabled={orderedDecisions.length <= 1 || activeIndex >= orderedDecisions.length - 1} className="min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50">{t('Next ›')}</button>
@@ -589,7 +589,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
           <p className="max-w-sm text-sm text-muted">{t('Nothing is waiting for you. Start a new session or check on a workspace.')}</p>
           <button type="button" onClick={() => emptyAction ? emptyAction.onClick() : navigate({ name: 'workspace' })} className="min-h-11 rounded-lg bg-accent px-5 text-sm font-semibold text-accent-fg">{emptyAction?.label ?? t('Open Workspaces')}</button>
         </section>
-      ) : tab === 'decisions' ? (
+      ) : tab === 'notifications' ? (
         <div role="tabpanel" aria-label={t('Notifications')} className="flex min-w-0 flex-col gap-4">
           {decisionCount === 0 ? <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
             <h2 className="text-lg font-semibold text-fg">{t('No notifications waiting')}</h2>
@@ -645,7 +645,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
           {entries.length === 0 && unlistedLaunchFailures.length === 0 ? <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
             <CheckCircle2 className="size-9 text-ok" aria-hidden />
             <h2 className="text-lg font-semibold text-fg">{t('All caught up')}</h2>
-            <button type="button" onClick={() => setTab('decisions')} className="min-h-11 rounded-lg bg-accent px-5 text-sm font-semibold text-accent-fg">{decisionsLabel}</button>
+            <button type="button" onClick={() => setTab('notifications')} className="min-h-11 rounded-lg bg-accent px-5 text-sm font-semibold text-accent-fg">{decisionsLabel}</button>
           </section> : <>
             {unlistedLaunchFailures.map(failure => <LaunchFailureAlert key={failure.id} failure={failure} rows={sessionsById} from="priority" />)}
             {entries.length > 0 && <ul role="list" data-priority-entry-list className="flex min-w-0 flex-col gap-1">

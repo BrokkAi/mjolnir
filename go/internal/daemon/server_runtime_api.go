@@ -6652,12 +6652,12 @@ func decisionProposalNote(out store.ProposeDecisionOutcome) string {
 		if out.OperatorAway {
 			return "The operator is currently away. The review check-in card remains open for their return; reviews for the paused root stay blocked until they answer. Continue independent work while waiting."
 		}
-		return "Review check-in card is open in Priority (Decisions). Freeze edits to the paused root and continue independent work while waiting for the mailbox reply."
+		return "Review check-in card is open in Priority (Notifications). Freeze edits to the paused root and continue independent work while waiting for the mailbox reply."
 	}
 	if out.OperatorAway {
 		return "The operator is currently away. The card remains open for their return. You may proceed with a safe reversible recommendation then call withdraw_decision, or continue independent work while waiting."
 	}
-	return "Card is open in Priority (Decisions). Continue independent work while waiting for the mailbox reply."
+	return "Card is open in Priority (Notifications). Continue independent work while waiting for the mailbox reply."
 }
 
 // usagePricingSnapshot captures live billing and catalog inputs before store I/O.

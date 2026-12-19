@@ -1,4 +1,4 @@
-import type { PriorityActionKind, PriorityDecisions, PriorityItem } from '../api/types';
+import type { PriorityActionKind, PriorityNotifications, PriorityItem } from '../api/types';
 
 export type PendingPriorityAction = {
   incarnation: string;
@@ -6,15 +6,15 @@ export type PendingPriorityAction = {
 } | {
   incarnation: string;
   status: 'settled';
-  decisions_revision: number;
+  notifications_revision: number;
   activity_revision: number;
 };
 
 export const priorityActionKey = (item: Pick<PriorityItem, 'id' | 'episode_id'>, action: PriorityActionKind): string =>
   action === 'acknowledge_work' ? `${item.id}|${action}|${item.episode_id ?? ''}` : `${item.id}|${action}`;
 
-export function visiblePriorityDecisionItems(
-  decisions: PriorityDecisions | undefined,
+export function visiblePriorityNotificationItems(
+  decisions: PriorityNotifications | undefined,
   pending: Readonly<Record<string, PendingPriorityAction>>,
 ): PriorityItem[] {
   return (decisions?.items ?? []).filter(item => !pending[priorityActionKey(item, 'dismiss')]);

@@ -15,7 +15,7 @@ import (
 
 func projectionDashboard(item core.PriorityItem, tab PriorityTab) *DashboardState {
 	d := dashboardWithSession(runningSession())
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Revision: 1, Items: []core.PriorityItem{item}, Count: 1}, &core.PriorityActivity{Incarnation: "one", Revision: 1, HighWaterSeq: 10, Items: []core.PriorityItem{item}})
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "one", Revision: 1, Items: []core.PriorityItem{item}, Count: 1}, &core.PriorityActivity{Incarnation: "one", Revision: 1, HighWaterSeq: 10, Items: []core.PriorityItem{item}})
 	d.ShowPriority()
 	d.SetPriorityTab(tab)
 	return d
@@ -38,14 +38,14 @@ func TestProjectionCapabilitiesAndStaleGestures(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			d := projectionDashboard(item, PriorityTabDecisions)
+			d := projectionDashboard(item, PriorityTabNotifications)
 			entry := d.activeNotification()
 			if tt.check(d, entry) {
 				t.Fatal("capability enabled without projection")
 			}
 			changed := item
 			tt.enable(&changed.Actions)
-			d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Revision: 2, Items: []core.PriorityItem{changed}}, nil)
+			d.SetPriority(&core.PriorityNotifications{Incarnation: "one", Revision: 2, Items: []core.PriorityItem{changed}}, nil)
 			if !tt.check(d, d.activeNotification()) {
 				t.Fatal("projected capability disabled")
 			}
@@ -55,20 +55,20 @@ func TestProjectionCapabilitiesAndStaleGestures(t *testing.T) {
 
 func TestProjectionDecisionBodyAndActivityLink(t *testing.T) {
 	s := runningSession()
-	item := core.PriorityItem{ID: core.PriorityDecisionItemID("d"), DecisionID: "d", SessionID: s.ID, Kind: core.PriorityKindDecision, Headline: "Projected headline", Actions: core.PriorityActions{OpenSession: true, Skip: true, OpenInDecisions: true}}
-	d := projectionDashboard(item, PriorityTabDecisions)
+	item := core.PriorityItem{ID: core.PriorityDecisionItemID("d"), DecisionID: "d", SessionID: s.ID, Kind: core.PriorityKindDecision, Headline: "Projected headline", Actions: core.PriorityActions{OpenSession: true, Skip: true, OpenInNotifications: true}}
+	d := projectionDashboard(item, PriorityTabNotifications)
 	e := d.activeNotification()
 	if got := d.selectedNotificationText(e); got != "Loading decision…" {
 		t.Fatalf("loading text = %q", got)
 	}
-	if e.isInteractiveDecision(PriorityTabDecisions, false) || !d.priorityCanSkip(e) || !d.priorityCanOpenSession(e) {
+	if e.isInteractiveDecision(PriorityTabNotifications, false) || !d.priorityCanSkip(e) || !d.priorityCanOpenSession(e) {
 		t.Fatal("loading card capabilities")
 	}
 	card := decisionAt("d", s.ID, 1)
 	card.Summary = "held summary"
 	d.SetDecisionCards([]core.DecisionCard{card})
 	e = d.activeNotification()
-	if e.key() != priorityCardKey(item.ID) || !e.isInteractiveDecision(PriorityTabDecisions, false) {
+	if e.key() != priorityCardKey(item.ID) || !e.isInteractiveDecision(PriorityTabNotifications, false) {
 		t.Fatal("body did not attach to same card")
 	}
 	d.SetPriorityTab(PriorityTabActivity)
@@ -76,16 +76,16 @@ func TestProjectionDecisionBodyAndActivityLink(t *testing.T) {
 	if got := d.selectedNotificationText(e); !strings.Contains(got, item.Headline) || !strings.Contains(got, card.Summary) {
 		t.Fatalf("activity text = %q", got)
 	}
-	if e.isInteractiveDecision(PriorityTabActivity, false) || !d.priorityCanOpenInDecisions(e) {
+	if e.isInteractiveDecision(PriorityTabActivity, false) || !d.priorityCanOpenInNotifications(e) {
 		t.Fatal("activity decision capabilities")
 	}
-	g := d.gestureForNotification(e, CommandIdNotificationOpenInDecisions)
-	if _, ok := d.activateCardGesture(g).(DashboardActionNone); !ok || d.PriorityTab() != PriorityTabDecisions || d.activeNotification().key() != priorityCardKey(item.ID) {
+	g := d.gestureForNotification(e, CommandIdNotificationOpenInNotifications)
+	if _, ok := d.activateCardGesture(g).(DashboardActionNone); !ok || d.PriorityTab() != PriorityTabNotifications || d.activeNotification().key() != priorityCardKey(item.ID) {
 		t.Fatal("activity link did not select notification")
 	}
 	d.SetPriorityTab(PriorityTabActivity)
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Revision: 2}, &core.PriorityActivity{Incarnation: "one", HighWaterSeq: 10, Items: []core.PriorityItem{item}})
-	if d.priorityCanOpenInDecisions(d.activeNotification()) {
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "one", Revision: 2}, &core.PriorityActivity{Incarnation: "one", HighWaterSeq: 10, Items: []core.PriorityItem{item}})
+	if d.priorityCanOpenInNotifications(d.activeNotification()) {
 		t.Fatal("link still enabled after target disappeared")
 	}
 }
@@ -127,7 +127,7 @@ func TestProjectionActivityReadReset(t *testing.T) {
 func TestProjectionFlightsIgnoreOldCompletionAndWaitForRevisions(t *testing.T) {
 	s := runningSession()
 	item := core.PriorityItem{ID: "item", SessionID: s.ID, Kind: core.PriorityKindFollowUp, Actions: core.PriorityActions{Dismiss: true}}
-	d := projectionDashboard(item, PriorityTabDecisions)
+	d := projectionDashboard(item, PriorityTabNotifications)
 	raw, ok := d.startPriorityAction(item, core.PriorityActionDismiss, nil)
 	if !ok {
 		t.Fatal("start A")
@@ -136,7 +136,7 @@ func TestProjectionFlightsIgnoreOldCompletionAndWaitForRevisions(t *testing.T) {
 	if d.priorityCanDismiss(d.activeNotification()) {
 		t.Fatal("dismiss enabled during flight")
 	}
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "two", Revision: 1, Items: []core.PriorityItem{item}}, &core.PriorityActivity{Incarnation: "two", Revision: 1, HighWaterSeq: 10})
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "two", Revision: 1, Items: []core.PriorityItem{item}}, &core.PriorityActivity{Incarnation: "two", Revision: 1, HighWaterSeq: 10})
 	raw, ok = d.startPriorityAction(item, core.PriorityActionDismiss, nil)
 	if !ok {
 		t.Fatal("start B")
@@ -148,11 +148,11 @@ func TestProjectionFlightsIgnoreOldCompletionAndWaitForRevisions(t *testing.T) {
 	if !d.priorityActionPending(item.ID, core.PriorityActionDismiss) || len(d.notifications.priorityActionErrors) != 0 {
 		t.Fatal("old completion changed new flight")
 	}
-	result := core.PriorityActionResult{Incarnation: "two", DecisionsRevision: 3, ActivityRevision: 4}
+	result := core.PriorityActionResult{Incarnation: "two", NotificationsRevision: 3, ActivityRevision: 4}
 	if !d.ApplyPriorityActionResult(b.Incarnation, b.FlightID, b.Request, result, nil) || !d.priorityActionPending(item.ID, core.PriorityActionDismiss) {
 		t.Fatal("flight did not wait for projections")
 	}
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "two", Revision: 3, Items: []core.PriorityItem{item}}, &core.PriorityActivity{Incarnation: "two", Revision: 4, HighWaterSeq: 10})
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "two", Revision: 3, Items: []core.PriorityItem{item}}, &core.PriorityActivity{Incarnation: "two", Revision: 4, HighWaterSeq: 10})
 	if d.priorityActionPending(item.ID, core.PriorityActionDismiss) {
 		t.Fatal("confirmed flight still pending")
 	}
@@ -193,8 +193,8 @@ func TestProjectionDraftKeysAndFormText(t *testing.T) {
 func TestProjectionSkipFIFOAndLeadingPreview(t *testing.T) {
 	s := runningSession()
 	items := []core.PriorityItem{{ID: "a", SessionID: s.ID, Kind: core.PriorityKindUpdate, Headline: "first", CreatedAtMs: 7, Actions: core.PriorityActions{Skip: true}}, {ID: "b", SessionID: s.ID, Kind: core.PriorityKindUpdate, Actions: core.PriorityActions{Skip: true}}, {ID: "c", SessionID: s.ID, Kind: core.PriorityKindUpdate, Actions: core.PriorityActions{Skip: true}}}
-	d := projectionDashboard(items[0], PriorityTabDecisions)
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Items: items}, nil)
+	d := projectionDashboard(items[0], PriorityTabNotifications)
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "one", Items: items}, nil)
 	if title, ms, ok := d.newestDecisionPreview(); !ok || title != "first" || ms != 7 {
 		t.Fatalf("preview = %q, %d, %v", title, ms, ok)
 	}
@@ -208,13 +208,13 @@ func TestProjectionSkipFIFOAndLeadingPreview(t *testing.T) {
 	if !reflect.DeepEqual(d.notifications.skipped, []string{"b", "a"}) {
 		t.Fatalf("skip order = %v", d.notifications.skipped)
 	}
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Items: items[1:]}, nil)
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Items: items}, nil)
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "one", Items: items[1:]}, nil)
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "one", Items: items}, nil)
 	deck := d.priorityDeck()
 	if deck[len(deck)-1].item.ID != "c" || deck[0].item.ID != "a" {
 		t.Fatalf("deferred order = %v", deck)
 	}
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "two", Items: items}, nil)
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "two", Items: items}, nil)
 	if len(d.notifications.skipped) != 0 {
 		t.Fatal("skip state survived incarnation")
 	}
@@ -225,7 +225,7 @@ func TestProjectionDefaultReplyAndWorkAcknowledgement(t *testing.T) {
 	for _, allow := range []bool{false, true} {
 		t.Run(map[bool]string{false: "forbidden", true: "allowed"}[allow], func(t *testing.T) {
 			item := core.PriorityItem{ID: core.PriorityTurnItemID(s.ID, "episode"), SessionID: s.ID, EpisodeID: "episode", Kind: core.PriorityKindFollowUp, Reasons: []core.PriorityReason{core.PriorityReasonAnswer, core.PriorityReasonWorkComplete}, Actions: core.PriorityActions{QuickReply: allow, OpenSession: true, AckWorkOnOpen: allow, Dismiss: true}}
-			d := projectionDashboard(item, PriorityTabDecisions)
+			d := projectionDashboard(item, PriorityTabNotifications)
 			e := d.activeNotification()
 			if marker := e.marker(); !strings.Contains(marker, "Answer") || !strings.Contains(marker, "Work complete") {
 				t.Fatalf("marker = %q", marker)
@@ -308,7 +308,7 @@ func TestProjectionHistoricalFailuresDoNotBorrowLiveError(t *testing.T) {
 func TestProjectionNativeReplyCompletionAndPasteIdentity(t *testing.T) {
 	s := runningSession()
 	item := core.PriorityItem{ID: "native-a", SessionID: s.ID, TargetSessionID: s.ID, Kind: core.PriorityKindNative, Form: &core.PriorityFormRef{Native: true, Message: "prompt"}, Actions: core.PriorityActions{QuickReply: true}}
-	d := projectionDashboard(item, PriorityTabDecisions)
+	d := projectionDashboard(item, PriorityTabNotifications)
 	d.focus = FocusNotifications
 	oldPaste := d.PasteTarget()
 	e := d.activeNotification()
@@ -319,7 +319,7 @@ func TestProjectionNativeReplyCompletionAndPasteIdentity(t *testing.T) {
 		t.Fatal("native send did not preserve independent prompt")
 	}
 	item.ID = "native-b"
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Revision: 2, Items: []core.PriorityItem{item}}, nil)
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "one", Revision: 2, Items: []core.PriorityItem{item}}, nil)
 	if d.ApplyClipboardText(&oldPaste, "stale") {
 		t.Fatal("paste followed native replacement")
 	}
@@ -353,14 +353,14 @@ func TestProjectionDecisionDraftSurvivesPriorityRefresh(t *testing.T) {
 	s := runningSession()
 	card := decisionAt("d", s.ID, 1)
 	item := core.PriorityItem{ID: core.PriorityDecisionItemID("d"), DecisionID: "d", SessionID: s.ID, Kind: core.PriorityKindDecision}
-	d := projectionDashboard(item, PriorityTabDecisions)
+	d := projectionDashboard(item, PriorityTabNotifications)
 	d.SetDecisionCards([]core.DecisionCard{card})
 	d.decisionReplyMut("d", s.ID).editor.SetSingleLinePromptText("keep this")
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Revision: 2}, nil)
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "one", Revision: 2}, nil)
 	if got := d.decisionReplyMut("d", s.ID).editor.SingleLinePromptText(); got != "keep this" {
 		t.Fatalf("decision draft = %q", got)
 	}
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Revision: 3, Items: []core.PriorityItem{item}}, nil)
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "one", Revision: 3, Items: []core.PriorityItem{item}}, nil)
 	if got := d.activeNotification(); got == nil || got.decision == nil {
 		t.Fatal("held decision body lost on priority refresh")
 	}
@@ -369,7 +369,7 @@ func TestProjectionDecisionDraftSurvivesPriorityRefresh(t *testing.T) {
 func TestProjectionLoadingDecisionSurface(t *testing.T) {
 	s := runningSession()
 	item := core.PriorityItem{ID: core.PriorityDecisionItemID("d"), DecisionID: "d", SessionID: s.ID, Kind: core.PriorityKindDecision, Actions: core.PriorityActions{OpenSession: true, Skip: true, Dismiss: true}}
-	d := projectionDashboard(item, PriorityTabDecisions)
+	d := projectionDashboard(item, PriorityTabNotifications)
 	d.focus = FocusNotifications
 	lines := strings.Join(drawn(d, 120, 40), "\n")
 	if !strings.Contains(lines, "Loading decision…") {
@@ -408,7 +408,7 @@ func TestProjectionQuickReplyEditorLifecycle(t *testing.T) {
 		Form:            &core.PriorityFormRef{Holder: s.ID, RequestID: "req-1", Native: true, Message: "Continue?"},
 		Actions:         core.PriorityActions{QuickReply: true, OpenSession: true, Skip: true},
 	}
-	d := projectionDashboard(native, PriorityTabDecisions)
+	d := projectionDashboard(native, PriorityTabNotifications)
 	d.focus = FocusNotifications
 
 	// 1. Rendering an active untouched native card creates an editor; removing
@@ -417,22 +417,22 @@ func TestProjectionQuickReplyEditorLifecycle(t *testing.T) {
 	if _, ok := d.notifications.replies[native.ID]; !ok {
 		t.Fatal("expected active native card draw to allocate editor")
 	}
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Revision: 2}, nil)
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "one", Revision: 2}, nil)
 	if _, ok := d.notifications.replies[native.ID]; ok {
 		t.Fatal("empty editor was not retired when native prompt vanished")
 	}
 
 	// 2. A typed unsent draft survives temporary omission (e.g. checkpoint) and
 	// restores when the same native item returns.
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Revision: 3, Count: 1, Items: []core.PriorityItem{native}}, nil)
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "one", Revision: 3, Count: 1, Items: []core.PriorityItem{native}}, nil)
 	d.HandleKey(key('u'))
 	d.HandleKey(key('s'))
 	d.HandleKey(key('e'))
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Revision: 4}, nil)
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "one", Revision: 4}, nil)
 	if reply := d.notifications.replies[native.ID]; reply == nil || reply.editor.SingleLinePromptText() != "use" {
 		t.Fatalf("typed native draft lost on transient omission: %#v", reply)
 	}
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Revision: 5, Count: 1, Items: []core.PriorityItem{native}}, nil)
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "one", Revision: 5, Count: 1, Items: []core.PriorityItem{native}}, nil)
 	if got := d.quickReplyMut(native.ID, s.ID).editor.SingleLinePromptText(); got != "use" {
 		t.Fatalf("restored native draft = %q, want %q", got, "use")
 	}
@@ -449,7 +449,7 @@ func TestProjectionQuickReplyEditorLifecycle(t *testing.T) {
 		Kind:      core.PriorityKindFollowUp,
 		Actions:   core.PriorityActions{QuickReply: true, OpenSession: true},
 	}
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Revision: 6, Count: 1, Items: []core.PriorityItem{followUp}}, nil)
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "one", Revision: 6, Count: 1, Items: []core.PriorityItem{followUp}}, nil)
 	if _, ok := d.notifications.replies[native.ID]; !ok {
 		t.Fatal("pending native editor was retired before settlement")
 	}
@@ -471,8 +471,8 @@ func TestProjectionQuickReplyEditorLifecycle(t *testing.T) {
 func TestProjectionAllSkippedCyclesOldest(t *testing.T) {
 	s := runningSession()
 	items := []core.PriorityItem{{ID: "a", SessionID: s.ID, Kind: core.PriorityKindUpdate, Actions: core.PriorityActions{Skip: true}}, {ID: "b", SessionID: s.ID, Kind: core.PriorityKindUpdate, Actions: core.PriorityActions{Skip: true}}}
-	d := projectionDashboard(items[0], PriorityTabDecisions)
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Items: items}, nil)
+	d := projectionDashboard(items[0], PriorityTabNotifications)
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "one", Items: items}, nil)
 	for _, want := range []string{"a", "b", "a", "b"} {
 		e := d.activeNotification()
 		if e == nil || e.item.ID != want {
@@ -488,7 +488,7 @@ func TestProjectionFollowUpDraftAcrossTabs(t *testing.T) {
 	d := projectionDashboard(item, PriorityTabActivity)
 	k, target := d.quickReplyKey(d.activeNotification())
 	d.quickReplyMut(k, target).editor.SetSingleLinePromptText("shared")
-	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetPriorityTab(PriorityTabNotifications)
 	k2, target2 := d.quickReplyKey(d.activeNotification())
 	if k != k2 || target != target2 || d.quickReplyMut(k2, target2).editor.SingleLinePromptText() != "shared" {
 		t.Fatal("follow-up draft changed across tabs")
@@ -518,7 +518,7 @@ func TestProjectionCapabilitySurfaceAndDispatch(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			item := core.PriorityItem{ID: "item", SessionID: s.ID, Kind: core.PriorityKindFollowUp, EpisodeID: "episode"}
-			d := projectionDashboard(item, PriorityTabDecisions)
+			d := projectionDashboard(item, PriorityTabNotifications)
 			d.focus = FocusNotifications
 			control := SurfaceControlNotification{Command: tc.command, ItemID: item.ID}
 			drawn(d, 120, 40)
@@ -532,7 +532,7 @@ func TestProjectionCapabilitySurfaceAndDispatch(t *testing.T) {
 				t.Fatal("forbidden command dispatched")
 			}
 			tc.enable(&item.Actions)
-			d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Revision: 2, Items: []core.PriorityItem{item}}, nil)
+			d.SetPriority(&core.PriorityNotifications{Incarnation: "one", Revision: 2, Items: []core.PriorityItem{item}}, nil)
 			drawn(d, 120, 40)
 			if _, ok := d.surfaceForm.ControlArea(control); !ok {
 				t.Fatal("allowed button missing")
@@ -571,7 +571,7 @@ func TestProjectionMouseReleaseRevalidatesLiveCard(t *testing.T) {
 				if command != CommandIdNotificationOpen {
 					item.EpisodeID = "episode"
 				}
-				d := projectionDashboard(item, PriorityTabDecisions)
+				d := projectionDashboard(item, PriorityTabNotifications)
 				d.focus = FocusNotifications
 				if command == CommandIdNotificationSend {
 					d.quickReplyMut(s.ID, s.ID).editor.SetSingleLinePromptText("reply text")
@@ -593,7 +593,7 @@ func TestProjectionMouseReleaseRevalidatesLiveCard(t *testing.T) {
 					item.EpisodeID = "replacement"
 					item.Actions.AckWorkOnOpen = true
 				}
-				d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Revision: 2, Items: []core.PriorityItem{item}}, nil)
+				d.SetPriority(&core.PriorityNotifications{Incarnation: "one", Revision: 2, Items: []core.PriorityItem{item}}, nil)
 				if action := d.HandleMouse(mouseAt(tea.MouseReleaseMsg{Button: tea.MouseLeft}, at)); !reflect.DeepEqual(action, DashboardActionNone{}) {
 					t.Fatalf("stale release = %#v", action)
 				}
@@ -611,7 +611,7 @@ func TestProjectionKeyboardReplyAndOpen(t *testing.T) {
 	s := runningSession()
 	t.Run("reply", func(t *testing.T) {
 		item := core.PriorityItem{ID: "item", SessionID: s.ID, Kind: core.PriorityKindUpdate, Actions: core.PriorityActions{QuickReply: true}}
-		d := projectionDashboard(item, PriorityTabDecisions)
+		d := projectionDashboard(item, PriorityTabNotifications)
 		d.focus = FocusNotifications
 		d.HandleKey(key('h'))
 		d.HandleKey(key('i'))
@@ -626,7 +626,7 @@ func TestProjectionKeyboardReplyAndOpen(t *testing.T) {
 	})
 	t.Run("forbidden", func(t *testing.T) {
 		item := core.PriorityItem{ID: "item", SessionID: s.ID, Kind: core.PriorityKindUpdate}
-		d := projectionDashboard(item, PriorityTabDecisions)
+		d := projectionDashboard(item, PriorityTabNotifications)
 		d.focus = FocusNotifications
 		if _, ok := spec(CommandIdNotificationDefault).available(d).(AvailabilityHidden); !ok {
 			t.Fatal("blank forbidden enter visible")
@@ -637,7 +637,7 @@ func TestProjectionKeyboardReplyAndOpen(t *testing.T) {
 	})
 	t.Run("blank opens", func(t *testing.T) {
 		item := core.PriorityItem{ID: "item", SessionID: s.ID, Kind: core.PriorityKindUpdate, Actions: core.PriorityActions{OpenSession: true}}
-		d := projectionDashboard(item, PriorityTabDecisions)
+		d := projectionDashboard(item, PriorityTabNotifications)
 		d.focus = FocusNotifications
 		d.HandleKey(key(tea.KeyEnter))
 		if d.ViewingPriority() {
@@ -646,7 +646,7 @@ func TestProjectionKeyboardReplyAndOpen(t *testing.T) {
 	})
 	t.Run("skip shortcut", func(t *testing.T) {
 		item := core.PriorityItem{ID: "item", SessionID: s.ID, Kind: core.PriorityKindUpdate, Actions: core.PriorityActions{Skip: true}}
-		d := projectionDashboard(item, PriorityTabDecisions)
+		d := projectionDashboard(item, PriorityTabNotifications)
 		d.focus = FocusNotifications
 		if _, ok := d.HandleKey(altKey('s')).(DashboardActionNotificationSkip); !ok {
 			t.Fatal("Alt+s did not skip")
@@ -665,7 +665,7 @@ func TestProjectionAwayUsesWaitingSessionOrder(t *testing.T) {
 	second.ACPSessionTitle = nil
 	d := dashboardWithSession(first)
 	d.state.Mut().Sessions.Insert(second.ID, second)
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", WaitingSessionIDs: []string{"s2", "s1"}, Items: []core.PriorityItem{{ID: "a", SessionID: "s1"}, {ID: "b", SessionID: "s2"}}}, nil)
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "one", WaitingSessionIDs: []string{"s2", "s1"}, Items: []core.PriorityItem{{ID: "a", SessionID: "s1"}, {ID: "b", SessionID: "s2"}}}, nil)
 	d.SetOperatorPresence(core.OperatorPresence{Away: true, Revision: 1})
 	text := strings.Join(drawn(d, 120, 48), "\n")
 	waiting := strings.Index(text, "Waiting for you:")
@@ -726,7 +726,7 @@ func TestProjectionCombinedAnswerWorkActions(t *testing.T) {
 	s := runningSession()
 	item := core.PriorityItem{ID: core.PriorityTurnItemID(s.ID, "ep"), SessionID: s.ID, EpisodeID: "ep", Kind: core.PriorityKindFollowUp, Reasons: []core.PriorityReason{core.PriorityReasonAnswer, core.PriorityReasonWorkComplete}, Actions: core.PriorityActions{QuickReply: true, Dismiss: true, OpenSession: true, AckWorkOnOpen: true}}
 	t.Run("dismiss", func(t *testing.T) {
-		d := projectionDashboard(item, PriorityTabDecisions)
+		d := projectionDashboard(item, PriorityTabNotifications)
 		d.focus = FocusNotifications
 		action, ok := d.DispatchCommand(CommandIdNotificationClear).(DashboardActionPriorityAction)
 		if !ok || action.Request.Action != core.PriorityActionDismiss || action.Request.ItemID != item.ID {
@@ -737,7 +737,7 @@ func TestProjectionCombinedAnswerWorkActions(t *testing.T) {
 		}
 	})
 	t.Run("reply", func(t *testing.T) {
-		d := projectionDashboard(item, PriorityTabDecisions)
+		d := projectionDashboard(item, PriorityTabNotifications)
 		d.focus = FocusNotifications
 		e := d.activeNotification()
 		g := d.gestureForNotification(e, CommandIdNotificationSend)
@@ -751,7 +751,7 @@ func TestProjectionCombinedAnswerWorkActions(t *testing.T) {
 		name string
 		tab  PriorityTab
 		ack  bool
-	}{{"notifications", PriorityTabDecisions, true}, {"activity", PriorityTabActivity, false}} {
+	}{{"notifications", PriorityTabNotifications, true}, {"activity", PriorityTabActivity, false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			projected := item
 			projected.Actions.AckWorkOnOpen = tc.ack
@@ -819,27 +819,27 @@ func TestProjectionStickyEditorSendAndBlur(t *testing.T) {
 
 func TestProjectionOpenInNotificationsControl(t *testing.T) {
 	s := runningSession()
-	item := core.PriorityItem{ID: core.PriorityDecisionItemID("d"), DecisionID: "d", SessionID: s.ID, Kind: core.PriorityKindDecision, Actions: core.PriorityActions{OpenInDecisions: true, OpenSession: true}}
+	item := core.PriorityItem{ID: core.PriorityDecisionItemID("d"), DecisionID: "d", SessionID: s.ID, Kind: core.PriorityKindDecision, Actions: core.PriorityActions{OpenInNotifications: true, OpenSession: true}}
 	d := projectionDashboard(item, PriorityTabActivity)
 	d.focus = FocusNotifications
 	d.focusPriorityCard(priorityCardKey(item.ID))
 	drawn(d, 120, 40)
-	control := SurfaceControlNotification{Command: CommandIdNotificationOpenInDecisions, ItemID: item.ID}
+	control := SurfaceControlNotification{Command: CommandIdNotificationOpenInNotifications, ItemID: item.ID}
 	if _, ok := d.surfaceForm.ControlArea(control); !ok {
 		t.Fatal("open in notifications button missing")
 	}
-	if _, ok := spec(CommandIdNotificationOpenInDecisions).available(d).(AvailabilityReady); !ok {
+	if _, ok := spec(CommandIdNotificationOpenInNotifications).available(d).(AvailabilityReady); !ok {
 		t.Fatal("open in notifications command unavailable")
 	}
-	if action := d.DispatchCommand(CommandIdNotificationOpenInDecisions); !reflect.DeepEqual(action, DashboardActionNone{}) || d.PriorityTab() != PriorityTabDecisions || d.activeNotification().key() != priorityCardKey(item.ID) {
+	if action := d.DispatchCommand(CommandIdNotificationOpenInNotifications); !reflect.DeepEqual(action, DashboardActionNone{}) || d.PriorityTab() != PriorityTabNotifications || d.activeNotification().key() != priorityCardKey(item.ID) {
 		t.Fatalf("open in notifications = %#v", action)
 	}
 	d.SetPriorityTab(PriorityTabActivity)
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Revision: 2}, &core.PriorityActivity{Incarnation: "one", HighWaterSeq: 10, Items: []core.PriorityItem{item}})
-	if _, ok := spec(CommandIdNotificationOpenInDecisions).available(d).(AvailabilityHidden); !ok {
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "one", Revision: 2}, &core.PriorityActivity{Incarnation: "one", HighWaterSeq: 10, Items: []core.PriorityItem{item}})
+	if _, ok := spec(CommandIdNotificationOpenInNotifications).available(d).(AvailabilityHidden); !ok {
 		t.Fatal("missing target command enabled")
 	}
-	if action := d.DispatchCommand(CommandIdNotificationOpenInDecisions); !reflect.DeepEqual(action, DashboardActionNone{}) || d.PriorityTab() != PriorityTabActivity {
+	if action := d.DispatchCommand(CommandIdNotificationOpenInNotifications); !reflect.DeepEqual(action, DashboardActionNone{}) || d.PriorityTab() != PriorityTabActivity {
 		t.Fatal("missing target activated")
 	}
 }

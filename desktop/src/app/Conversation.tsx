@@ -151,7 +151,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     }
     for (const target of result.targets) {
       if (target.kind === 'decision') {
-        return openPriority({ tab: 'decisions', decisionId: target.decisionId }, pane);
+        return openPriority({ tab: 'notifications', decisionId: target.decisionId }, pane);
       }
       const id = target.row.id;
       const destination = priorityDestination(target.row);

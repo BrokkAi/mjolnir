@@ -14,7 +14,7 @@ func (d *DashboardState) priorityIncarnation() string {
 
 // SetPriority installs the daemon's immutable Priority projections and returns
 // whether Activity's incarnation or sequence space reset.
-func (d *DashboardState) SetPriority(decisions *core.PriorityDecisions, activity *core.PriorityActivity) bool {
+func (d *DashboardState) SetPriority(decisions *core.PriorityNotifications, activity *core.PriorityActivity) bool {
 	q := &d.activity
 	activityReset := q.activity != nil && (activity == nil || activity.Incarnation != q.activity.Incarnation || activity.HighWaterSeq < q.activity.HighWaterSeq)
 	oldInc := d.priorityIncarnation()

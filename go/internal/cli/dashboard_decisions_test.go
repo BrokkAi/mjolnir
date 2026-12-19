@@ -66,9 +66,9 @@ func TestDecisionCardNoteIsRespondedOffTheLoopAndAFailureKeepsTheDraft(t *testin
 	dashboard := decisionsTestDashboard(t)
 	dashboard.SetDecisionCards(nil)
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionsTestCard("dec_1")})
-	dashboard.SetPriority(&core.PriorityDecisions{Incarnation: "test", Items: []core.PriorityItem{{ID: core.PriorityDecisionItemID("dec_1"), SessionID: "session-1", Kind: core.PriorityKindDecision, DecisionID: "dec_1", Actions: core.PriorityActions{Skip: true, OpenSession: true}}}, Count: 1, WaitingSessionIDs: []string{"session-1"}}, nil)
+	dashboard.SetPriority(&core.PriorityNotifications{Incarnation: "test", Items: []core.PriorityItem{{ID: core.PriorityDecisionItemID("dec_1"), SessionID: "session-1", Kind: core.PriorityKindDecision, DecisionID: "dec_1", Actions: core.PriorityActions{Skip: true, OpenSession: true}}}, Count: 1, WaitingSessionIDs: []string{"session-1"}}, nil)
 	focusNotifications(t, dashboard)
-	dashboard.SetPriorityTab(tui.PriorityTabDecisions)
+	dashboard.SetPriorityTab(tui.PriorityTabNotifications)
 	for _, character := range "use pg" {
 		dashboard.HandleKey(decisionsTestKey(character))
 	}

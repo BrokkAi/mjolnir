@@ -15,7 +15,7 @@ const {
   liveSession,
   transcript,
   priorityItem,
-  priorityDecisions,
+  priorityNotifications,
   priorityActivity,
 } = require('./fixtures');
 
@@ -53,7 +53,7 @@ function decisionCard(id, sessionId = 's1') {
 function installPriorityActions() {
   server.handle('POST', '/api/v1/actions', ({ entry }) => {
     if (entry.body?.action === 'priority-action') {
-      return { json: { incarnation: 'e2e', decisions_revision: 2, activity_revision: 2 } };
+      return { json: { incarnation: 'e2e', notifications_revision: 2, activity_revision: 2 } };
     }
     return { status: 202 };
   });
@@ -97,7 +97,7 @@ test('combined Answer and Work Complete is one card in both tabs with live Activ
   server.setSnapshot(snapshot({
     sessions: [liveSession('s1', { title: 'Combined worker' })],
     meta: {
-      priority_decisions: priorityDecisions([item]),
+      priority_notifications: priorityNotifications([item]),
       priority_activity: priorityActivity([activityItem], { high_water_seq: 42, unread_count: 1 }),
     },
   }));
@@ -125,12 +125,52 @@ test('combined Answer and Work Complete is one card in both tabs with live Activ
   }
 });
 
+for (const example of [
+  { name: 'named', id: 'reply:s1:r1', message: { message_id: 'r1', revision: 1 }, query: 'message_id', value: 'r1', absent: 'through', body: 'Evicted answer body' },
+  { name: 'unnamed', id: 'answer:s1:5', message: { through_ordinal: 5, revision: 1 }, query: 'through', value: '5', absent: 'message_id', body: 'Evicted unnamed answer body' },
+]) {
+  test(`evicted ${example.name} Answer loads lazily in Notifications`, async ({ browser }) => {
+    const item = followUp({
+      id: example.id, reasons: ['answer'], message: example.message,
+      actions: { quick_reply: true, dismiss: true, ignore_follow_ups: true, skip: true, open_session: true },
+    });
+    const frame = snapshot({
+      sessions: [liveSession('s1')],
+      meta: { priority_notifications: priorityNotifications([item]), priority_activity: priorityActivity([], { high_water_seq: 42 }) },
+    });
+    expect(frame).not.toHaveProperty(['activity', 'feed'].join('_'));
+    server.setSnapshot(frame);
+    const queries = [];
+    server.handle('GET', '/api/v1/sessions/s1/notification-message', ({ url }) => {
+      queries.push(url.searchParams);
+      return { json: { session_id: 's1', text: example.body } };
+    });
+    const { context, page, guards } = await guardedPage(browser, { viewport: PHONE, allowSignedOut401: true });
+    try {
+      await signIn(page, server);
+      await openPriority(page, 'Activity');
+      await expect(page.getByRole('tabpanel', { name: 'Activity' }).locator(`li[data-priority-entry="${example.id}"]`)).toHaveCount(0);
+      await page.getByRole('tab', { name: 'Notifications (1)' }).click();
+      const itemRow = page.getByRole('tabpanel', { name: 'Notifications' }).locator(`li[data-priority-entry="${example.id}"]`);
+      await expect(itemRow).toContainText(example.body);
+      expect(queries.length).toBeGreaterThan(0);
+      for (const query of queries) {
+        expect(query.get(example.query)).toBe(example.value);
+        expect(query.has(example.absent)).toBe(false);
+      }
+      await guards.assertClean();
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 test('late Answer and an intervening Activity entry preserve Quick Reply identity focus and selection', async ({ browser }) => {
   const initial = followUp({ seq: 40, unread_seq: 40 });
   server.setSnapshot(snapshot({
     sessions: [liveSession('s1'), liveSession('s2')],
     meta: {
-      priority_decisions: priorityDecisions([initial]),
+      priority_notifications: priorityNotifications([initial]),
       priority_activity: priorityActivity([initial], { high_water_seq: 40, unread_count: 1 }),
     },
   }));
@@ -149,7 +189,7 @@ test('late Answer and an intervening Activity entry preserve Quick Reply identit
       created_at_ms: NOW, headline: 'Intervening update', historical: true, actions: { open_session: true },
     });
     server.publishDelta({ metadata: {
-      priority_decisions: priorityDecisions([revised], { revision: 2 }),
+      priority_notifications: priorityNotifications([revised], { revision: 2 }),
       priority_activity: priorityActivity([revised, other], { revision: 2, high_water_seq: 42, unread_count: 2 }),
     } });
     await expect(page.getByText('Intervening update')).toBeVisible();
@@ -232,7 +272,7 @@ test('Skip FIFO stays deferred across Answer arrival and cycles when every item 
     sessions: [liveSession('s1')],
     meta: {
       decision_cards: [decisionCard('one'), decisionCard('two')],
-      priority_decisions: priorityDecisions([one, two, answer]),
+      priority_notifications: priorityNotifications([one, two, answer]),
     },
   }));
   const { context, page, guards } = await guardedPage(browser, { viewport: PHONE, allowSignedOut401: true });
@@ -245,7 +285,7 @@ test('Skip FIFO stays deferred across Answer arrival and cycles when every item 
     await entries.nth(0).getByRole('button', { name: 'Skip' }).click();
     expect(await order()).toEqual(['decision:two', 'reply:s1:r1', 'decision:one']);
     server.publishDelta({ metadata: {
-      priority_decisions: priorityDecisions([one, two, followUp({ reasons: ['answer', 'work_complete'] })], { revision: 2 }),
+      priority_notifications: priorityNotifications([one, two, followUp({ reasons: ['answer', 'work_complete'] })], { revision: 2 }),
     } });
     expect(await order()).toEqual(['decision:two', 'reply:s1:r1', 'decision:one']);
     await entries.nth(0).getByRole('button', { name: 'Skip' }).click();
@@ -298,7 +338,7 @@ test('Open Session acknowledges only its work episode through priority-action', 
   const item = followUp();
   server.setSnapshot(snapshot({
     sessions: [liveSession('s1', { title: 'Visible work' })],
-    meta: { priority_decisions: priorityDecisions([item]) },
+    meta: { priority_notifications: priorityNotifications([item]) },
   }));
   const { context, page, guards } = await guardedPage(browser, { viewport: PHONE, allowSignedOut401: true });
   try {

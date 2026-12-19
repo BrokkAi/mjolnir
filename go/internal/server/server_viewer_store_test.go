@@ -163,14 +163,6 @@ func TestNotificationMessageReadsOnlyCurrentOrRetainedEntries(t *testing.T) {
 				{CompletedOrdinal: 11, Kind: core.NotificationKindNeedsInput, Message: core.EntryMessageLocating{}},
 			},
 		}
-		row := snapshot.Sessions.Rows.GetMut("session-1")
-		entries := row.NotificationCard.Entries
-		snapshot.ActivityFeed = &core.ActivityFeed{Entries: []core.ActivityFeedEntry{
-			{Kind: core.ActivityCompletion, SessionID: "session-1", Completion: &entries[0]},
-			{Kind: core.ActivityCompletion, SessionID: "session-1", Completion: &entries[1]},
-			{Kind: core.ActivityCompletion, SessionID: "other", Completion: &core.NotificationStackEntry{CompletedOrdinal: 8, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}},
-		}}
-		row.NotificationCard.Entries = entries[2:]
 	}, nil)
 	cookie := loginCookie(t, app.handler)
 	text := func(value string) *string { return &value }
@@ -208,9 +200,8 @@ func TestNotificationMessageReadsOnlyCurrentOrRetainedEntries(t *testing.T) {
 	}
 
 	priorityApp := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
-		snapshot.ActivityFeed = nil
 		snapshot.Sessions.Rows.GetMut("session-1").NotificationCard = nil
-		snapshot.PriorityDecisions = &core.PriorityDecisions{Items: []core.PriorityItem{
+		snapshot.PriorityNotifications = &core.PriorityNotifications{Items: []core.PriorityItem{
 			{SessionID: "session-1", Message: &core.PriorityMessageRef{MessageID: "agent:1"}},
 			{SessionID: "session-1", Message: &core.PriorityMessageRef{ThroughOrdinal: 5}},
 			{SessionID: "session-1", Form: &core.PriorityFormRef{Holder: "session-1", RequestID: "r", RaisedAtMs: 12, Message: "prompt"}},
@@ -250,11 +241,8 @@ func TestNotificationMessageReadsOnlyCurrentOrRetainedEntries(t *testing.T) {
 		t.Fatalf("status = %d, want 200", response.Code)
 	}
 	snapshot := jsonBody(t, response)
-	feed := snapshot["activity_feed"].(map[string]any)
-	completion := feed["entries"].([]any)[0].(map[string]any)["completion"].(map[string]any)
-	message := completion["message"].(map[string]any)
-	if message["found"] != "agent:1" {
-		t.Fatalf("message = %v, want found agent:1", message)
+	if _, ok := snapshot["activity_feed"]; ok {
+		t.Fatal("obsolete activity feed on wire")
 	}
 }
 

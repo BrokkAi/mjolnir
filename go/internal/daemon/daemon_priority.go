@@ -8,14 +8,14 @@ import (
 )
 
 // projectPriority constructs both views from the same runtime publication.
-func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection) {
-	in := core.PriorityProjectionInput{Incarnation: h.incarnation, Sessions: make(map[string]core.PriorityProjectionSession), Feed: p.ActivityFeed}
+func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection, feed *core.ActivityFeed) {
+	in := core.PriorityProjectionInput{Incarnation: h.incarnation, Sessions: make(map[string]core.PriorityProjectionSession), Feed: feed}
 	for _, f := range p.ActivityForms {
 		if p.LiveFormSessions.ContainsKey(f.SessionID) && p.LiveFormSessions.ContainsKey(f.Holder) {
 			in.Forms = append(in.Forms, f)
 		}
 	}
-	h.updatePriorityTailRevisions(p)
+	h.updatePriorityTailRevisions(p, feed)
 	// Use the same deck that delivers full card bodies to clients.
 	for _, card := range p.DecisionCards.All() {
 		in.Cards = append(in.Cards, *card)
@@ -44,7 +44,7 @@ func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection) {
 		in.Sessions[id] = s
 	}
 	decisions, activity := core.ProjectPriority(in)
-	oldD, oldA := h.full.PriorityDecisions, h.full.PriorityActivity
+	oldD, oldA := h.full.PriorityNotifications, h.full.PriorityActivity
 	if oldD != nil {
 		decisions.Revision = oldD.Revision
 	}
@@ -52,11 +52,11 @@ func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection) {
 		activity.Revision = oldA.Revision
 	}
 	if oldD != nil && reflect.DeepEqual(oldD, &decisions) {
-		p.PriorityDecisions = oldD
+		p.PriorityNotifications = oldD
 	} else {
-		h.priorityDecisionsRev++
-		decisions.Revision = h.priorityDecisionsRev
-		p.PriorityDecisions = &decisions
+		h.priorityNotificationsRev++
+		decisions.Revision = h.priorityNotificationsRev
+		p.PriorityNotifications = &decisions
 	}
 	if oldA != nil && reflect.DeepEqual(oldA, &activity) {
 		p.PriorityActivity = oldA
@@ -68,10 +68,10 @@ func (h *runtimeHistory) projectPriority(p *wiretypes.RuntimeProjection) {
 }
 
 // updatePriorityTailRevisions follows only tails referenced by Priority.
-func (h *runtimeHistory) updatePriorityTailRevisions(p *wiretypes.RuntimeProjection) {
+func (h *runtimeHistory) updatePriorityTailRevisions(p *wiretypes.RuntimeProjection, feed *core.ActivityFeed) {
 	referenced := map[string]struct{}{}
-	if p.ActivityFeed != nil {
-		for e := range p.ActivityFeed.References() {
+	if feed != nil {
+		for e := range feed.References() {
 			if e.ReplyID != "" {
 				referenced[e.SessionID] = struct{}{}
 				continue

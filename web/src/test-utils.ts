@@ -3,7 +3,7 @@ import type {
   BrowserTranscript,
   BrowserTranscriptEntry,
   PriorityActivity,
-  PriorityDecisions,
+  PriorityNotifications,
   PriorityItem,
   RuntimeCursor,
   SnapshotMetadata,
@@ -147,7 +147,7 @@ export function priorityItem(overrides: Partial<PriorityItem> = {}): PriorityIte
   };
 }
 
-export function priorityDecisions(items: PriorityItem[], overrides: Partial<PriorityDecisions> = {}): PriorityDecisions {
+export function priorityNotifications(items: PriorityItem[], overrides: Partial<PriorityNotifications> = {}): PriorityNotifications {
   return {
     incarnation: 'inc', revision: 1, items, count: items.length,
     waiting_session_ids: [...new Set(items.map(item => item.session_id))],

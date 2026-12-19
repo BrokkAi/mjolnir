@@ -170,7 +170,7 @@ export function useSystemAttention(): void {
       if (!changed.has(card.decision_id)) continue;
       bridge.notify({
         context, incarnation: cursor.incarnation, sessionId: card.session_id,
-        target: { kind: 'priority', tab: 'decisions', decisionId: card.decision_id },
+        target: { kind: 'priority', tab: 'notifications', decisionId: card.decision_id },
         category: 'decision', title: rows[card.session_id]?.title || 'Mjolnir', body: card.headline,
         foregroundRelevant: foregroundRelevant(card.session_id),
         canMute: false,

@@ -100,19 +100,18 @@ func TestActivityFeedReadAndRestart(t *testing.T) {
 	}
 	state.activity.incarnation = "current"
 	state.activity.publish(load())
-	p.ActivityFeed = state.activity.current.Load().feed
 	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 	for id := range p.Records.Keys() {
 		cards.Insert(id, wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{{CompletedOrdinal: 12, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "agent:" + id}}}})
 	}
 	p.Metadata.NotificationCards = &cards
-	feed, err := state.updateActivity(&p, 0)
+	feed, err := state.updateActivity(&p, state.activity.current.Load().feed, 0)
 	if err != nil || len(feed.Entries) != 2 {
 		t.Fatalf("capture: %+v, %v", feed, err)
 	}
-	p.ActivityFeed = feed
+
 	p.Records.GetMut("parent").ViewedThroughEventOrdinal = 12
-	if again, err := state.updateActivity(&p, 0); err != nil || again != feed {
+	if again, err := state.updateActivity(&p, state.activity.current.Load().feed, 0); err != nil || again != feed {
 		t.Fatalf("conversation changed Activity: %+v %v", again, err)
 	}
 	if _, err := state.MarkActivityRead(t.Context(), 100, "obsolete"); err == nil || state.activity.current.Load().feed.ReadThroughSeq != 0 {
@@ -127,10 +126,9 @@ func TestActivityFeedReadAndRestart(t *testing.T) {
 		t.Fatalf("reopened state: %+v", s)
 	}
 	state.activity.publish(s)
-	p.ActivityFeed = state.activity.current.Load().feed
 	p.ActivityCutoffs = s.Cutoffs
 	p.Metadata.NotificationCards = nil
-	after, err := state.updateActivity(&p, 0)
+	after, err := state.updateActivity(&p, state.activity.current.Load().feed, 0)
 	if err != nil || len(after.Entries) != 2 || after.Revision != s.Revision {
 		t.Fatalf("pruned: %+v %v", after, err)
 	}
@@ -390,11 +388,6 @@ func TestActivityFeedFailureAndLaunchShareArrivalOrder(t *testing.T) {
 		entries[4].LaunchID != "a" || entries[5].Kind != core.ActivityCompletion {
 		t.Fatalf("arrival order: %+v", entries)
 	}
-	p.ActivityFeed = owner.current.Load().feed
-	terminal := wiretypes.NewScopedProjection(&p, nil).Projection.ActivityFeed
-	if len(terminal.Entries) != 4 || terminal.Entries[3].Seq != 6 || len(p.ActivityFeed.Entries) != 6 {
-		t.Fatalf("terminal scope changed shared positions: %+v", terminal)
-	}
 	p.ActivityLaunches = nil
 	reconcileActivity(&s, &p)
 	if s.HighWaterSeq != 6 || len(s.Rows) != 6 {
@@ -513,8 +506,8 @@ func TestActivityHistorySurvivesSlotReuseAndRestart(t *testing.T) {
 	reload()
 	p := attnRuntime()
 	publish := func() []core.ActivityFeedEntry {
-		p.ActivityFeed = state.activity.current.Load().feed
-		f, err := state.updateActivity(&p, 0)
+
+		f, err := state.updateActivity(&p, state.activity.current.Load().feed, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -771,7 +764,8 @@ func TestActivityAnswerDismissalIsIndependentOfReadAndEviction(t *testing.T) {
 		state.activity.publish(s)
 		return state.activity.current.Load().feed
 	}
-	p.ActivityFeed = restart()
+
+	restart()
 	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 	p.Metadata.NotificationCards = &cards
 	var card wiretypes.NotificationCard
@@ -781,8 +775,7 @@ func TestActivityAnswerDismissalIsIndependentOfReadAndEviction(t *testing.T) {
 	cards.Insert("parent", card)
 	update := func(through uint64) *core.ActivityFeed {
 		t.Helper()
-		p.ActivityFeed = state.activity.current.Load().feed
-		f, err := state.updateActivity(&p, through)
+		f, err := state.updateActivity(&p, state.activity.current.Load().feed, through)
 		if err != nil || f == nil {
 			t.Fatalf("update: %v, %v", f, err)
 		}
@@ -1172,10 +1165,9 @@ func TestActivityDismissedRepliesPrunedOnArchiveAndDestroy(t *testing.T) {
 	var stalePending wiretypes.RuntimeProjection
 	stalePending.Records.Insert(live.ID, core.SessionRecord{ID: live.ID, Archived: true})
 	var racingFinal wiretypes.RuntimeProjection
-	racingFinal.ActivityFeed = state.activity.current.Load().feed
 	racingFinal.Records.Insert(archived.ID, archived)
 	racingFinal.Records.Insert(destroyed.ID, destroyed)
-	if _, err := state.updateActivity(&racingFinal, 0, stalePending); err != nil {
+	if _, err := state.updateActivity(&racingFinal, state.activity.current.Load().feed, 0, stalePending); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := state.activity.current.Load().state.DismissedReplies[live.ID]["r-live"]; !ok {
@@ -1192,10 +1184,9 @@ func TestActivityDismissedRepliesPrunedOnArchiveAndDestroy(t *testing.T) {
 		t.Fatal(err)
 	}
 	var current wiretypes.RuntimeProjection
-	current.ActivityFeed = state.activity.current.Load().feed
 	current.Records.Insert(live.ID, live)
 	current.Records.Insert(archived.ID, archived)
-	if _, err := state.updateActivity(&current, 0); err != nil {
+	if _, err := state.updateActivity(&current, state.activity.current.Load().feed, 0); err != nil {
 		t.Fatal(err)
 	}
 	got := state.activity.current.Load().state.DismissedReplies

@@ -24,7 +24,7 @@ func quickReplyAnswerDashboard(message core.EntryMessage, answer bool) *Dashboar
 		item.Reasons = []core.PriorityReason{core.PriorityReasonAnswer}
 		decisions = []core.PriorityItem{item}
 	}
-	d.SetPriority(&core.PriorityDecisions{Incarnation: testPriorityIncarnation, Revision: 1, Items: decisions, Count: len(decisions)},
+	d.SetPriority(&core.PriorityNotifications{Incarnation: testPriorityIncarnation, Revision: 1, Items: decisions, Count: len(decisions)},
 		&core.PriorityActivity{Incarnation: testPriorityIncarnation, Revision: 1, HighWaterSeq: 1, UnreadCount: 1, Items: []core.PriorityItem{item}})
 	d.ShowPriority()
 	d.focus = FocusNotifications
@@ -40,9 +40,9 @@ func quickReplyWorkCompleteDashboard(replyID string) *DashboardState {
 		ref = &core.PriorityMessageRef{MessageID: replyID}
 	}
 	item := core.PriorityItem{ID: id, SessionID: "d1", Kind: core.PriorityKindFollowUp, EpisodeID: "episode-1", Message: ref, Reasons: []core.PriorityReason{core.PriorityReasonWorkComplete}, Actions: core.PriorityActions{QuickReply: true, Suspend: true, OpenSession: true}}
-	d.SetPriority(&core.PriorityDecisions{Incarnation: testPriorityIncarnation, Revision: 1, Count: 1, Items: []core.PriorityItem{item}},
+	d.SetPriority(&core.PriorityNotifications{Incarnation: testPriorityIncarnation, Revision: 1, Count: 1, Items: []core.PriorityItem{item}},
 		&core.PriorityActivity{Incarnation: testPriorityIncarnation, Revision: 1, HighWaterSeq: 1, UnreadCount: 1, Items: []core.PriorityItem{item}})
-	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetPriorityTab(PriorityTabNotifications)
 	d.ShowPriority()
 	d.focus = FocusNotifications
 	return d
@@ -93,13 +93,13 @@ func workCompleteNotificationEntry(entry NotificationEntry) bool {
 func TestNotificationQuickReplyCapturesAnswerSubject(t *testing.T) {
 	t.Run("DecisionsReply", func(t *testing.T) {
 		d := quickReplyAnswerDashboard(core.EntryMessageFound{Value: "message:with:colons"}, true)
-		d.SetPriorityTab(PriorityTabDecisions)
+		d.SetPriorityTab(PriorityTabNotifications)
 		reply := sendQuickReplyForTest(t, d, answerNotificationEntry, "follow up")
 		requireQuickReplyDismissItem(t, reply, "reply:d1:message:with:colons")
 	})
 	t.Run("DecisionsOrdinal", func(t *testing.T) {
 		d := quickReplyAnswerDashboard(core.EntryMessageNone{}, true)
-		d.SetPriorityTab(PriorityTabDecisions)
+		d.SetPriorityTab(PriorityTabNotifications)
 		reply := sendQuickReplyForTest(t, d, answerNotificationEntry, "follow up")
 		requireQuickReplyDismissItem(t, reply, "answer:d1:7")
 	})
@@ -145,7 +145,7 @@ func TestQuickReplyWithoutFollowUpSubjectLeavesDismissalUnset(t *testing.T) {
 		d := publishedDashboard()
 		item := core.PriorityItem{ID: "native:test", SessionID: "d1", TargetSessionID: "holder", Kind: core.PriorityKindNative, Form: &core.PriorityFormRef{Holder: "holder", RequestID: "req", Native: true, Message: "Confirm?"}, Actions: core.PriorityActions{QuickReply: true, Skip: true, OpenSession: true}}
 		setTestPriority(d, []core.PriorityItem{item}, nil)
-		d.SetPriorityTab(PriorityTabDecisions)
+		d.SetPriorityTab(PriorityTabNotifications)
 		reply := sendQuickReplyForTest(t, d, func(entry NotificationEntry) bool {
 			return entry.item.Kind == core.PriorityKindNative
 		}, "follow up")

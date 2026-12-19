@@ -403,7 +403,7 @@ func TestFailedNativeQuickReplyRestoresComposerWhenReplacedByAnotherNotification
 	} {
 		t.Run(replacement.name, func(t *testing.T) {
 			dashboard := populatedDashboard()
-			dashboard.SetPriority(&core.PriorityDecisions{
+			dashboard.SetPriority(&core.PriorityNotifications{
 				Incarnation:       "test",
 				Revision:          1,
 				Count:             1,
@@ -420,7 +420,7 @@ func TestFailedNativeQuickReplyRestoresComposerWhenReplacedByAnotherNotification
 			notices := chat.NewNotices()
 			dashboard.ShareNotices(notices)
 			dashboard.ShowPriority()
-			dashboard.SetPriorityTab(tui.PriorityTabDecisions)
+			dashboard.SetPriorityTab(tui.PriorityTabNotifications)
 			dashboard.HandleKey(pressKey(tea.KeyTab))
 			for _, ch := range "Native answer" {
 				dashboard.HandleKey(tea.KeyPressMsg{Code: ch, Text: string(ch)})
@@ -431,7 +431,7 @@ func TestFailedNativeQuickReplyRestoresComposerWhenReplacedByAnotherNotification
 			}
 			// Replace the original native prompt with another replyable notification
 			// for the same session while the reply is in flight.
-			dashboard.SetPriority(&core.PriorityDecisions{
+			dashboard.SetPriority(&core.PriorityNotifications{
 				Incarnation:       "test",
 				Revision:          2,
 				Count:             1,

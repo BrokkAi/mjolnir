@@ -174,7 +174,7 @@ func (d *DashboardState) beginSurfaceFrame() {
 		d.notifications.priority.tabs[PriorityTabActivity] = priorityTabState{}
 	}
 	if decisions == 0 {
-		d.notifications.priority.tabs[PriorityTabDecisions] = priorityTabState{}
+		d.notifications.priority.tabs[PriorityTabNotifications] = priorityTabState{}
 	}
 }
 

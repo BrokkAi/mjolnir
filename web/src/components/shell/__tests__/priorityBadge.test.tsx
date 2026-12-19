@@ -11,7 +11,7 @@ vi.mock('../../../stores/activitySinceViewed', () => ({ useActivitySinceViewed: 
 
 beforeEach(() => {
   activity.count = 0;
-  useUiStore.setState({ route: { name: 'workspace' }, implicitRoute: false, priorityTab: 'decisions' });
+  useUiStore.setState({ route: { name: 'workspace' }, implicitRoute: false, priorityTab: 'notifications' });
   useSessionStore.setState({ auth: 'signed_in' });
 });
 afterEach(cleanup);
@@ -29,7 +29,7 @@ describe.each([['sidebar', NavContent], ['bottom navigation', BottomNav]] as con
     render(<Component />);
     fireEvent.click(screen.getByRole('button', { name: /Priority/ }));
     expect(useUiStore.getState().route.name).toBe('priority');
-    expect(useUiStore.getState().priorityTab).toBe('decisions');
+    expect(useUiStore.getState().priorityTab).toBe('notifications');
   });
 });
 

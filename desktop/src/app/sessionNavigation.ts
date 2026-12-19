@@ -50,13 +50,13 @@ export function openSessionResume(session: SessionRow): void {
   useUiStore.getState().navigate({ name: 'resume', workspaceId: session.workspace_id, sessionId: session.id });
 }
 
-export function openPriority(target?: { tab?: 'activity' | 'decisions' | null; decisionId?: string | null }, sentPane?: Pane): boolean {
+export function openPriority(target?: { tab?: 'activity' | 'notifications' | null; decisionId?: string | null }, sentPane?: Pane): boolean {
   if (!canLeaveConversations(sentPane)) return false;
   const desktop = useDesktop.getState();
   if (desktop.paletteOpen || desktop.shortcutsOpen) desktop.set({ paletteOpen: false, shortcutsOpen: false });
   const ui = useUiStore.getState();
   const decisionId = target?.decisionId ?? null;
-  if (decisionId) ui.setPriorityTab('decisions');
+  if (decisionId) ui.setPriorityTab('notifications');
   else if (target?.tab) ui.setPriorityTab(target.tab);
   ui.setPendingDecisionId(decisionId);
   ui.navigate({ name: 'priority' });

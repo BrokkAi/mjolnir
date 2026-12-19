@@ -529,8 +529,8 @@ func advanceActivity(s *store.ActivityState, through uint64) {
 	}
 }
 
-func (r *RuntimeState) updateActivity(p *wiretypes.RuntimeProjection, through uint64, pending ...wiretypes.RuntimeProjection) (*core.ActivityFeed, error) {
-	return r.editActivity(p, func(after *store.ActivityState) error {
+func (r *RuntimeState) updateActivity(p *wiretypes.RuntimeProjection, expected *core.ActivityFeed, through uint64, pending ...wiretypes.RuntimeProjection) (*core.ActivityFeed, error) {
+	return r.editActivity(expected, func(after *store.ActivityState) error {
 		if p != nil {
 			for i := 0; i <= len(pending); i++ {
 				snapshot := p
@@ -614,7 +614,7 @@ func cloneActivityState(before *store.ActivityState) store.ActivityState {
 
 // All writers serialize against the same publication, including a dismissal
 // racing a pending capture of the worker's original notification.
-func (r *RuntimeState) editActivity(p *wiretypes.RuntimeProjection, edit func(*store.ActivityState) error) (*core.ActivityFeed, error) {
+func (r *RuntimeState) editActivity(expected *core.ActivityFeed, edit func(*store.ActivityState) error) (*core.ActivityFeed, error) {
 	o := &r.activity
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -622,7 +622,7 @@ func (r *RuntimeState) editActivity(p *wiretypes.RuntimeProjection, edit func(*s
 	if current == nil {
 		return nil, fmt.Errorf("Activity unavailable")
 	}
-	if p != nil && (p.ActivityFeed == nil || p.ActivityFeed.Revision != current.feed.Revision || p.ActivityFeed.Incarnation != current.feed.Incarnation) {
+	if expected != nil && (expected.Revision != current.feed.Revision || expected.Incarnation != current.feed.Incarnation) {
 		return nil, nil
 	} // a read already woke the follower
 	before := current.state
@@ -646,7 +646,7 @@ func (r *RuntimeState) editActivity(p *wiretypes.RuntimeProjection, edit func(*s
 // for transitions that can disappear before the writer next wakes. The
 // final publication still supplies the current controls and selectors.
 func (h *runtimeHistory) recordActivityTransitions(next *wiretypes.RuntimeProjection) {
-	if next.ActivityFeed == nil {
+	if h.lastActivityFeed == nil {
 		return
 	}
 	events := liveActivity(next)
@@ -660,12 +660,12 @@ func (h *runtimeHistory) recordActivityTransitions(next *wiretypes.RuntimeProjec
 // its tail. A failed commit or a racing read leaves the whole prefix intact.
 func (r *RuntimeState) flushActivity() error {
 	h := r.feed.Lock()
-	pending, latest := h.pendingActivity, h.full
+	pending, latest, expected := h.pendingActivity, h.full, h.lastActivityFeed
 	r.feed.Unlock()
 	// Each launch is in exactly one queued publication. The last capture
 	// can remain current for multiple wakeups.
 	latest.ActivityLaunches = nil
-	feed, err := r.updateActivity(&latest, 0, pending...)
+	feed, err := r.updateActivity(&latest, expected, 0, pending...)
 	if err == nil && feed != nil && len(pending) > 0 {
 		h = r.feed.Lock()
 		h.pendingActivity = slices.Delete(h.pendingActivity, 0, len(pending))

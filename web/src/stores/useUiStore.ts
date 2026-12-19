@@ -94,7 +94,7 @@ export interface PriorityAnchor {
 }
 
 /** Priority's two views: everything chronologically, or Decision Cards grouped by session. */
-export type PriorityTab = 'activity' | 'decisions';
+export type PriorityTab = 'activity' | 'notifications';
 
 export type RouteName = Route['name'];
 
@@ -359,7 +359,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   setPriorityTab: priorityTab =>
     set({
       priorityTab,
-      ...(priorityTab === 'decisions' ? {} : { pendingDecisionId: null }),
+      ...(priorityTab === 'notifications' ? {} : { pendingDecisionId: null }),
     }),
   activeDecisionId: null,
   setActiveDecisionId: activeDecisionId => set({ activeDecisionId }),
@@ -425,10 +425,10 @@ export const useUiStore = create<UiState>((set, get) => ({
     set(state =>
       Object.keys(state.elicitationSubmissions).length === 0 ? state : { elicitationSubmissions: {} },
     ),
-  priorityAnchor: { activity: null, decisions: null },
+  priorityAnchor: { activity: null, notifications: null },
   setPriorityAnchor: (tab, anchor) =>
     set(state => ({ priorityAnchor: { ...state.priorityAnchor, [tab]: anchor } })),
-  priorityScrollTop: { activity: 0, decisions: 0 },
+  priorityScrollTop: { activity: 0, notifications: 0 },
   setPriorityScrollTop: (tab, scrollTop) =>
     set(state => ({ priorityScrollTop: { ...state.priorityScrollTop, [tab]: scrollTop } })),
   drawerOpen: false,
@@ -632,7 +632,7 @@ function syncPendingDecisionListeners(): void {
   const shouldListen =
     pendingDecisionGuards > 0 &&
     route.name === 'priority' &&
-    priorityTab === 'decisions' &&
+    priorityTab === 'notifications' &&
     pendingDecisionId !== null;
   if (shouldListen && !removePendingDecisionListeners) {
     removePendingDecisionListeners = listenForNavigationInput(() => useUiStore.getState().setPendingDecisionId(null));

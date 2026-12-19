@@ -129,7 +129,7 @@ const (
 	CommandIdPriorityNextCard
 	CommandIdNotificationResume
 	CommandIdNotificationSuspend
-	CommandIdNotificationOpenInDecisions
+	CommandIdNotificationOpenInNotifications
 )
 
 var commandIdNames = [...]string{
@@ -229,7 +229,7 @@ var commandIdNames = [...]string{
 	"PriorityNextCard",
 	"NotificationResume",
 	"NotificationSuspend",
-	"NotificationOpenInDecisions",
+	"NotificationOpenInNotifications",
 }
 
 // String is the variant name, as Rust's derived Debug prints it.
@@ -812,7 +812,7 @@ func commandTable() []CommandSpec {
 			available:   notificationOpenAvailable,
 		},
 		{
-			id:          CommandIdNotificationOpenInDecisions,
+			id:          CommandIdNotificationOpenInNotifications,
 			label:       "Open in Notifications",
 			description: "Open this decision on the Priority Notifications tab.",
 			scope:       ScopeNotifications,
@@ -820,7 +820,7 @@ func commandTable() []CommandSpec {
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   notificationOpenInDecisionsAvailable,
+			available:   notificationOpenInNotificationsAvailable,
 		},
 		{
 			id:          CommandIdNotificationSend,
@@ -2026,8 +2026,8 @@ func notificationOpenAvailable(dashboard *DashboardState) Availability {
 	return AvailabilityHidden{}
 }
 
-func notificationOpenInDecisionsAvailable(dashboard *DashboardState) Availability {
-	if dashboard.priorityCanOpenInDecisions(dashboard.activeNotification()) {
+func notificationOpenInNotificationsAvailable(dashboard *DashboardState) Availability {
+	if dashboard.priorityCanOpenInNotifications(dashboard.activeNotification()) {
 		return AvailabilityReady{}
 	}
 	return AvailabilityHidden{}
@@ -2386,7 +2386,7 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 			}
 		}
 		return DashboardActionNone{}
-	case CommandIdNotificationOpen, CommandIdNotificationOpenInDecisions, CommandIdNotificationResume, CommandIdNotificationSuspend, CommandIdNotificationSend, CommandIdNotificationRestore,
+	case CommandIdNotificationOpen, CommandIdNotificationOpenInNotifications, CommandIdNotificationResume, CommandIdNotificationSuspend, CommandIdNotificationSend, CommandIdNotificationRestore,
 		CommandIdNotificationDefault:
 		return d.notificationAction(id)
 	case CommandIdNotificationClear:

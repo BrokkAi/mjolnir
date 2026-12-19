@@ -991,7 +991,7 @@ export interface PriorityActions {
   ack_work_on_open?: boolean;
   skip?: boolean;
   open_session?: boolean;
-  open_in_decisions?: boolean;
+  open_in_notifications?: boolean;
 }
 export interface PriorityMessageRef {
   message_id?: string;
@@ -1033,7 +1033,7 @@ export interface PriorityItem {
   launch?: PriorityLaunchRef;
   actions: PriorityActions;
 }
-export interface PriorityDecisions {
+export interface PriorityNotifications {
   incarnation: string;
   revision: number;
   items: PriorityItem[];
@@ -1057,43 +1057,13 @@ export interface PriorityActionRequest {
 }
 export interface PriorityActionResult {
   incarnation: string;
-  decisions_revision: number;
+  notifications_revision: number;
   activity_revision: number;
-}
-
-export interface ActivityFeed {
-  answers?: ActivityFeed['entries'];
-  incarnation: string;
-  revision: number;
-  read_through_seq: number;
-  high_water_seq: number;
-  entries: {
-    seq: number;
-    session_id: string;
-    created_at_ms: number;
-    response?: ActivityResponseContent;
-    kind: 'response' | 'completion' | 'decision' | 'failure' | 'form' | 'work_complete' | 'launch';
-    launch_id?: string;
-    launch_workspace_id?: string;
-    review_checkin?: boolean;
-    completion?: NotificationStackEntry;
-    decision_id?: string;
-    headline?: string;
-    historical?: boolean;
-    holder?: string;
-    request_id?: string;
-    episode_id?: string;
-    form_message?: string;
-    native?: boolean;
-    failure_gen?: number;
-    failure_attention?: SessionAttention;
-  }[];
 }
 
 /** Everything in `GET /api/v1/snapshot` except `sessions`, `cursor`, `interned`. */
 export interface SnapshotMetadata {
-  activity_feed?: ActivityFeed;
-  priority_decisions?: PriorityDecisions;
+  priority_notifications?: PriorityNotifications;
   priority_activity?: PriorityActivity;
   decision_cards?: DecisionCard[];
   operator_away: boolean;

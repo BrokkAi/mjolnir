@@ -483,7 +483,7 @@ func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision)
 			return DashboardActionNone{}
 		}
 	} else {
-		if d.PriorityTab() != PriorityTabDecisions {
+		if d.PriorityTab() != PriorityTabNotifications {
 			return DashboardActionNone{}
 		}
 		if (replyAction || control.Kind == decisionControlDismiss) && d.priorityScrollUnseen() {

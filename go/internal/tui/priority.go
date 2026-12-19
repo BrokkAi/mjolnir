@@ -7,7 +7,7 @@
 // conversation, or by its command, and it is left by choosing a session.
 //
 // The daemon projects both immutable streams (PriorityActivity and
-// PriorityDecisions); the TUI adapts them into cards and applies only local
+// PriorityNotifications); the TUI adapts them into cards and applies only local
 // Skip ordering on Notifications.
 
 package tui
@@ -38,12 +38,12 @@ type PriorityTab uint8
 const (
 	// PriorityTabActivity lists the latest events, oldest first.
 	PriorityTabActivity PriorityTab = iota
-	// PriorityTabDecisions lists the open notifications, grouped by session.
-	PriorityTabDecisions
+	// PriorityTabNotifications lists the open notifications, grouped by session.
+	PriorityTabNotifications
 )
 
 func (t PriorityTab) label() string {
-	if t == PriorityTabDecisions {
+	if t == PriorityTabNotifications {
 		return l10n.T("Notifications")
 	}
 	return l10n.T("Activity")
@@ -433,7 +433,7 @@ func (d *DashboardState) priorityEntries(tab PriorityTab) []NotificationEntry {
 // activityQueue holds the daemon's immutable Priority projections and local
 // Activity read progress.
 type activityQueue struct {
-	decisions         *core.PriorityDecisions
+	decisions         *core.PriorityNotifications
 	activity          *core.PriorityActivity
 	drawn, optimistic uint64
 }
@@ -637,7 +637,7 @@ func (d *DashboardState) priorityNavigationAvailable(delta int) Availability {
 // togglePriorityTab flips between Activity and Notifications.
 func (d *DashboardState) togglePriorityTab() DashboardAction {
 	if d.notifications.priority.tab == PriorityTabActivity {
-		d.SetPriorityTab(PriorityTabDecisions)
+		d.SetPriorityTab(PriorityTabNotifications)
 	} else {
 		d.SetPriorityTab(PriorityTabActivity)
 	}

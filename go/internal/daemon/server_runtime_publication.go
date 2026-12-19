@@ -111,8 +111,7 @@ func (v *viewerPublication) project(runtimeArg *wiretypes.RuntimeProjection, bro
 	v.nativeAgents = nativeAgents
 	v.moveRecoveries = moveRecoveries
 	snapshot.Notices = slices.Clone(*browser.notices.Get())
-	snapshot.ActivityFeed = runtimeArg.ActivityFeed
-	snapshot.PriorityDecisions = runtimeArg.PriorityDecisions
+	snapshot.PriorityNotifications = runtimeArg.PriorityNotifications
 	snapshot.PriorityActivity = runtimeArg.PriorityActivity
 	snapshot.DecisionCards = runtimeArg.DecisionCards
 	snapshot.RetiredSessionIDs = browser.retiredSessionIDs

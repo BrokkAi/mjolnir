@@ -710,7 +710,7 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 	} {
 		if check.priority {
 			midsizeSupport.ShowPriority()
-			midsizeSupport.SetPriorityTab(PriorityTabDecisions)
+			midsizeSupport.SetPriorityTab(PriorityTabNotifications)
 		}
 		lines := renderCombinedGolden(midsizeSupport, 160, check.height)
 		appendCombinedGolden(&output, check.label, 160, check.height, lines)

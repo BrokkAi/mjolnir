@@ -523,6 +523,9 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 		response = relay.Handle(envelope)
 		if maxProtocol != nil {
 			response.ProtocolVersion = min(*maxProtocol, core.RelayProtocolVersion)
+			if response.ProtocolVersion < core.RelayLastReplyIDProtocol {
+				stripPre128ReplyFields(&response)
+			}
 		}
 	}
 	disconnected := core.WriteRelayFrame(writer, response) != nil
@@ -595,6 +598,34 @@ func capProtocol(maxProtocol *uint32, requested uint32) uint32 {
 		return requested
 	}
 	return min(*maxProtocol, core.RelayProtocolVersion)
+}
+
+func stripPre128ReplyFields(response *core.RelayResponseEnvelope) {
+	ok, isOk := response.Body.(core.RelayResponseBodyOk)
+	if !isOk {
+		return
+	}
+	clearReply := func(state *core.RelayOperationalState) {
+		state.LastReplyItemID = ""
+		state.LastReplyItemOrdinal = 0
+		state.LastReplyItemKnown = false
+	}
+	switch payload := ok.Payload.(type) {
+	case core.RelayResponsePayloadStatus:
+		clearReply(&payload.State)
+		ok.Payload = payload
+		response.Body = ok
+	case core.RelayResponsePayloadAttached:
+		clearReply(&payload.State)
+		if payload.StateDigest != nil {
+			if digest, err := core.RelayStateDigest(&payload.State); err == nil {
+				payload.StateDigest = &digest
+			}
+		}
+		ok.Payload = payload
+		response.Body = ok
+	default:
+	}
 }
 
 // latchMaxProtocol is the newest relay protocol the stand-in speaks.

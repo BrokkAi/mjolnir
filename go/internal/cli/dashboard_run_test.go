@@ -610,9 +610,9 @@ func TestHandleInputBatchClampsPriorityWheelAcrossDirectionReversal(t *testing.T
 	for _, card := range cards {
 		items = append(items, core.PriorityItem{ID: core.PriorityDecisionItemID(card.DecisionID), SessionID: card.SessionID, Kind: core.PriorityKindDecision, DecisionID: card.DecisionID, Actions: core.PriorityActions{Skip: true, OpenSession: true}})
 	}
-	dashboard.SetPriority(&core.PriorityDecisions{Incarnation: "test", Count: len(items), WaitingSessionIDs: []string{"session-1"}, Items: items}, nil)
+	dashboard.SetPriority(&core.PriorityNotifications{Incarnation: "test", Count: len(items), WaitingSessionIDs: []string{"session-1"}, Items: items}, nil)
 	dashboard.ShowPriority()
-	dashboard.SetPriorityTab(tui.PriorityTabDecisions)
+	dashboard.SetPriorityTab(tui.PriorityTabNotifications)
 
 	guard := &terminalGuard{console: stubBatchConsole{cols: 120, rows: 30}}
 	guard.renderer = uv.NewTerminalRenderer(&guard.pending, nil)

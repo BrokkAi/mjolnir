@@ -1,6 +1,6 @@
 // Port of mj-tui/src/notifications_pane.rs.
 //
-// The daemon projects PriorityDecisions and PriorityActivity. This pane owns
+// The daemon projects PriorityNotifications and PriorityActivity. This pane owns
 // item selection, local Skip deferrals, Priority action flights, detached
 // reply editors, lazy transcript message reads, and submission feedback.
 
@@ -32,12 +32,12 @@ type priorityActionFlightKey struct {
 }
 
 type priorityActionFlight struct {
-	flightID          uint64
-	incarnation       string
-	request           core.PriorityActionRequest
-	settled           bool
-	decisionsRevision uint64
-	activityRevision  uint64
+	flightID              uint64
+	incarnation           string
+	request               core.PriorityActionRequest
+	settled               bool
+	notificationsRevision uint64
+	activityRevision      uint64
 }
 
 // NotificationsPane is the Priority view's card state: the active tab and
@@ -380,11 +380,11 @@ func (e *NotificationEntry) hasReason(reason core.PriorityReason) bool {
 }
 
 func (e *NotificationEntry) isDecisionCard(tab PriorityTab) bool {
-	return e != nil && tab == PriorityTabDecisions && e.item.Kind == core.PriorityKindDecision
+	return e != nil && tab == PriorityTabNotifications && e.item.Kind == core.PriorityKindDecision
 }
 
 func (e *NotificationEntry) isInteractiveDecision(tab PriorityTab, conversation bool) bool {
-	return e != nil && (conversation || tab == PriorityTabDecisions) && e.item.Kind == core.PriorityKindDecision && e.decision != nil
+	return e != nil && (conversation || tab == PriorityTabNotifications) && e.item.Kind == core.PriorityKindDecision && e.decision != nil
 }
 
 func (e *NotificationEntry) isNativePrompt() bool {
@@ -483,8 +483,8 @@ func (d *DashboardState) priorityCanOpenSession(entry *NotificationEntry) bool {
 	return entry != nil && entry.item.Actions.OpenSession
 }
 
-func (d *DashboardState) priorityCanOpenInDecisions(entry *NotificationEntry) bool {
-	return entry != nil && entry.item.Actions.OpenInDecisions && entry.item.DecisionID != "" &&
+func (d *DashboardState) priorityCanOpenInNotifications(entry *NotificationEntry) bool {
+	return entry != nil && entry.item.Actions.OpenInNotifications && entry.item.DecisionID != "" &&
 		d.priorityDecisionsHas(core.PriorityDecisionItemID(entry.item.DecisionID))
 }
 
@@ -605,7 +605,7 @@ func (d *DashboardState) ApplyPriorityActionResult(
 		return true
 	}
 	flight.settled = true
-	flight.decisionsRevision = result.DecisionsRevision
+	flight.notificationsRevision = result.NotificationsRevision
 	flight.activityRevision = result.ActivityRevision
 	d.reconcilePriorityActionFlights()
 	return true
@@ -616,10 +616,10 @@ func (d *DashboardState) reconcilePriorityActionFlights() {
 		if !flight.settled {
 			continue
 		}
-		decOK := flight.decisionsRevision == 0 ||
+		decOK := flight.notificationsRevision == 0 ||
 			(d.activity.decisions != nil &&
 				(flight.incarnation == "" || d.activity.decisions.Incarnation == flight.incarnation) &&
-				d.activity.decisions.Revision >= flight.decisionsRevision)
+				d.activity.decisions.Revision >= flight.notificationsRevision)
 		actOK := flight.activityRevision == 0 ||
 			(d.activity.activity != nil &&
 				(flight.incarnation == "" || d.activity.activity.Incarnation == flight.incarnation) &&
@@ -1567,7 +1567,7 @@ func (d *DashboardState) notificationFormHandlesEvent(event tea.Msg) bool {
 		if command, ok := paneCommandForKey(tea.KeyPressMsg(event.Key()), FocusNotifications); ok {
 			switch command {
 			case CommandIdNotificationOpen,
-				CommandIdNotificationOpenInDecisions,
+				CommandIdNotificationOpenInNotifications,
 				CommandIdNotificationClear,
 				CommandIdNotificationSkip,
 				CommandIdNotificationIgnoreSession,
@@ -1817,7 +1817,7 @@ func (d *DashboardState) selectedNotificationText(entry *NotificationEntry) stri
 		if entry.isInteractiveDecision(d.PriorityTab(), false) {
 			return ""
 		}
-		if d.PriorityTab() == PriorityTabDecisions {
+		if d.PriorityTab() == PriorityTabNotifications {
 			return l10n.T("Loading decision…")
 		}
 		headline := item.Headline
@@ -1958,7 +1958,7 @@ func (d *DashboardState) activateNotification(entry *NotificationEntry, gesture 
 	command := gesture.command
 	switch command {
 	case CommandIdNotificationDefault, CommandIdNotificationSend, CommandIdNotificationClear,
-		CommandIdNotificationSkip, CommandIdNotificationIgnoreSession, CommandIdNotificationOpenInDecisions:
+		CommandIdNotificationSkip, CommandIdNotificationIgnoreSession, CommandIdNotificationOpenInNotifications:
 		// Never submit a card the person scrolled away from and has not seen
 		// since: bring it back into view first.
 		if d.priorityScrollUnseen() {
@@ -2000,12 +2000,12 @@ func (d *DashboardState) activateNotification(entry *NotificationEntry, gesture 
 		}
 	}
 	switch {
-	case command == CommandIdNotificationOpenInDecisions:
-		if !d.priorityCanOpenInDecisions(entry) {
+	case command == CommandIdNotificationOpenInNotifications:
+		if !d.priorityCanOpenInNotifications(entry) {
 			return DashboardActionNone{}
 		}
 		targetKey := priorityCardKey(core.PriorityDecisionItemID(entry.item.DecisionID))
-		d.SetPriorityTab(PriorityTabDecisions)
+		d.SetPriorityTab(PriorityTabNotifications)
 		if d.focusPriorityCard(targetKey) {
 			d.notifications.priority.current().reveal = true
 			d.focus = FocusNotifications

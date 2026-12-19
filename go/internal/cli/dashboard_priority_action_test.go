@@ -19,9 +19,9 @@ func priorityActionFixture(t *testing.T, ack bool) (*tui.DashboardState, core.Pr
 	workspace := core.DefaultWorkspaceID
 	d.SetActiveWorkspace(&workspace)
 	item := core.PriorityItem{ID: "turn:session-1:ep", SessionID: "session-1", Kind: core.PriorityKindFollowUp, EpisodeID: "ep", Reasons: []core.PriorityReason{core.PriorityReasonWorkComplete}, Actions: core.PriorityActions{Dismiss: true, Skip: true, OpenSession: true, AckWorkOnOpen: ack}}
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "inc", Revision: 1, Count: 1, WaitingSessionIDs: []string{"session-1"}, Items: []core.PriorityItem{item}}, &core.PriorityActivity{Incarnation: "inc", Revision: 1})
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "inc", Revision: 1, Count: 1, WaitingSessionIDs: []string{"session-1"}, Items: []core.PriorityItem{item}}, &core.PriorityActivity{Incarnation: "inc", Revision: 1})
 	d.ShowPriority()
-	d.SetPriorityTab(tui.PriorityTabDecisions)
+	d.SetPriorityTab(tui.PriorityTabNotifications)
 	focusNotifications(t, d)
 	return d, item
 }
@@ -40,10 +40,10 @@ func TestPriorityActionFinishedRoutesReceiptsAndErrors(t *testing.T) {
 	d, item := priorityActionFixture(t, false)
 	c := dashboardContext{dashboard: d}
 	first := priorityAction(t, d, tui.CommandIdNotificationClear)
-	c.applyDashboardIoUpdate(dashboardIoUpdatePriorityActionFinished{incarnation: first.Incarnation, flightID: first.FlightID, request: first.Request, result: core.PriorityActionResult{Incarnation: "inc", DecisionsRevision: 3, ActivityRevision: 4}})
+	c.applyDashboardIoUpdate(dashboardIoUpdatePriorityActionFinished{incarnation: first.Incarnation, flightID: first.FlightID, request: first.Request, result: core.PriorityActionResult{Incarnation: "inc", NotificationsRevision: 3, ActivityRevision: 4}})
 	// Each projection can arrive before its receipt, or in either order.
 	publish := func(dec, act uint64) {
-		d.SetPriority(&core.PriorityDecisions{Incarnation: "inc", Revision: dec, Count: 1, WaitingSessionIDs: []string{"session-1"}, Items: []core.PriorityItem{item}}, &core.PriorityActivity{Incarnation: "inc", Revision: act})
+		d.SetPriority(&core.PriorityNotifications{Incarnation: "inc", Revision: dec, Count: 1, WaitingSessionIDs: []string{"session-1"}, Items: []core.PriorityItem{item}}, &core.PriorityActivity{Incarnation: "inc", Revision: act})
 	}
 	publish(3, 2)
 	if _, ok := d.DispatchCommand(tui.CommandIdNotificationClear).(tui.DashboardActionPriorityAction); ok {
@@ -62,9 +62,9 @@ func TestPriorityActionFinishedRoutesReceiptsAndErrors(t *testing.T) {
 	third := priorityAction(t, d, tui.CommandIdNotificationClear)
 	// The daemon can publish both revisions before the HTTP receipt arrives.
 	publish(5, 6)
-	c.applyDashboardIoUpdate(dashboardIoUpdatePriorityActionFinished{incarnation: third.Incarnation, flightID: third.FlightID, request: third.Request, result: core.PriorityActionResult{Incarnation: "inc", DecisionsRevision: 5, ActivityRevision: 6}})
+	c.applyDashboardIoUpdate(dashboardIoUpdatePriorityActionFinished{incarnation: third.Incarnation, flightID: third.FlightID, request: third.Request, result: core.PriorityActionResult{Incarnation: "inc", NotificationsRevision: 5, ActivityRevision: 6}})
 	fourth := priorityAction(t, d, tui.CommandIdNotificationClear)
-	d.SetPriority(&core.PriorityDecisions{Incarnation: "new", Revision: 1, Count: 1, WaitingSessionIDs: []string{"session-1"}, Items: []core.PriorityItem{item}}, &core.PriorityActivity{Incarnation: "new", Revision: 1})
+	d.SetPriority(&core.PriorityNotifications{Incarnation: "new", Revision: 1, Count: 1, WaitingSessionIDs: []string{"session-1"}, Items: []core.PriorityItem{item}}, &core.PriorityActivity{Incarnation: "new", Revision: 1})
 	c.applyDashboardIoUpdate(dashboardIoUpdatePriorityActionFinished{incarnation: fourth.Incarnation, flightID: fourth.FlightID, request: fourth.Request, err: errors.New("stale incarnation")})
 	if notice, ok := d.Notice(); ok && strings.Contains(notice, "stale incarnation") {
 		t.Fatalf("stale incarnation reported: %s", notice)

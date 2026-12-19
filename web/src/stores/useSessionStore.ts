@@ -49,7 +49,7 @@ import {
 } from '../api/types';
 import { elicitationSubmissionKey, parseRoute, useUiStore } from './useUiStore';
 import { useTranscriptStore } from './useTranscriptStore';
-import { priorityActionKey, visiblePriorityDecisionItems, type PendingPriorityAction } from './priorityDecisions';
+import { priorityActionKey, visiblePriorityNotificationItems, type PendingPriorityAction } from './priorityNotifications';
 import { clearAllDraftState } from '../features/conversation/draftQueue';
 import { failureDismissalTarget } from '../features/notifications/notificationsLogic';
 import {
@@ -77,8 +77,8 @@ interface SessionDetail {
   error?: string;
 }
 
-export { priorityActionKey, visiblePriorityDecisionItems } from './priorityDecisions';
-export type { PendingPriorityAction } from './priorityDecisions';
+export { priorityActionKey, visiblePriorityNotificationItems } from './priorityNotifications';
+export type { PendingPriorityAction } from './priorityNotifications';
 
 interface SessionState {
   auth: AuthState;
@@ -139,13 +139,13 @@ export function reconcilePriorityActions(
   pending: Record<string, PendingPriorityAction>,
   meta: SnapshotMetadata | null,
 ): Record<string, PendingPriorityAction> {
-  const decisions = meta?.priority_decisions;
+  const decisions = meta?.priority_notifications;
   const activity = meta?.priority_activity;
   const entries = Object.entries(pending).filter(([, action]) => {
     if (decisions && decisions.incarnation !== action.incarnation) return false;
     if (activity && activity.incarnation !== action.incarnation) return false;
     return action.status !== 'settled' || !decisions || !activity ||
-      decisions.revision < action.decisions_revision || activity.revision < action.activity_revision;
+      decisions.revision < action.notifications_revision || activity.revision < action.activity_revision;
   });
   return entries.length === Object.keys(pending).length ? pending : Object.fromEntries(entries);
 }
@@ -411,7 +411,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     if (get().pendingPriorityActions[key]?.status === 'in_flight') return null;
     const incarnation = item.kind === 'launch'
       ? get().meta?.priority_activity?.incarnation
-      : get().meta?.priority_decisions?.incarnation ?? get().meta?.priority_activity?.incarnation;
+      : get().meta?.priority_notifications?.incarnation ?? get().meta?.priority_activity?.incarnation;
     if (!incarnation) throw new Error(t('Priority is not available from this daemon.'));
     const flight: PendingPriorityAction = { incarnation, status: 'in_flight' };
     const request: PriorityActionRequest = {
@@ -792,8 +792,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const needsDerived =
         changes.length > 0 ||
         frame.metadata.decision_cards !== undefined ||
-        frame.metadata.activity_feed !== undefined ||
-        frame.metadata.priority_decisions !== undefined ||
+        frame.metadata.priority_notifications !== undefined ||
         frame.metadata.priority_activity !== undefined ||
         frame.metadata.launch_failures !== undefined;
       const meta = { ...(current.meta as SnapshotMetadata), ...(metadata as Partial<SnapshotMetadata>) };
@@ -1028,9 +1027,9 @@ function derived(state: SessionState, rows: Record<string, SessionRow>, ids: str
     if (row && attentionSessions([row]).length) attentionRowIds.add(id); else attentionRowIds.delete(id);
     if (row && ((row.detail === false ? (row.pending_elicitation_count > 0 || (row.pending_elicitation_ids?.length ?? 0) > 0) : (row.pending_elicitations?.length ?? 0) > 0) || row.notification_card?.form?.source === 'elicitation')) elicitationRowIds.add(id); else elicitationRowIds.delete(id);
   }
-  const hiddenDismissals = (state.meta?.priority_decisions?.items.length ?? 0) -
-    visiblePriorityDecisionItems(state.meta?.priority_decisions, state.pendingPriorityActions).length;
-  const decisionCount = Math.max(0, (state.meta?.priority_decisions?.count ?? 0) - hiddenDismissals);
+  const hiddenDismissals = (state.meta?.priority_notifications?.items.length ?? 0) -
+    visiblePriorityNotificationItems(state.meta?.priority_notifications, state.pendingPriorityActions).length;
+  const decisionCount = Math.max(0, (state.meta?.priority_notifications?.count ?? 0) - hiddenDismissals);
   const attentionCount = decisionCount + (failures?.length ?? 0);
   const activityFailure = state.meta?.priority_activity?.items.some(item => item.kind === 'failure' && !item.historical) === true;
   const sessionFailure = Object.values(rows).some(isLiveFailureSession);
@@ -1058,7 +1057,7 @@ useSessionStore.subscribe((state, previous) => {
     return;
   }
   if (
-    state.meta?.priority_decisions !== previous.meta?.priority_decisions ||
+    state.meta?.priority_notifications !== previous.meta?.priority_notifications ||
     state.meta?.priority_activity !== previous.meta?.priority_activity ||
     state.pendingPriorityActions !== previous.pendingPriorityActions ||
     state.meta?.launch_failures !== previous.meta?.launch_failures ||

@@ -173,7 +173,7 @@ function priorityItem(overrides = {}) {
 
 const NOW_MS = Date.parse('2026-11-25T12:00:00Z');
 
-function priorityDecisions(items = [], overrides = {}) {
+function priorityNotifications(items = [], overrides = {}) {
   return {
     incarnation: INCARNATION, revision: 1, items, count: items.length,
     waiting_session_ids: [...new Set(items.map(item => item.session_id))],
@@ -215,7 +215,7 @@ function metadata(overrides = {}) {
     capacity: [],
     launch_failures: [],
     notices: [],
-    priority_decisions: priorityDecisions(),
+    priority_notifications: priorityNotifications(),
     priority_activity: priorityActivity(),
     ...overrides,
   };
@@ -276,7 +276,7 @@ module.exports = {
   target,
   metadata,
   priorityItem,
-  priorityDecisions,
+  priorityNotifications,
   priorityActivity,
   snapshot,
   transcriptEntry,

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ControllerAction, PriorityItem } from '../../../api/types';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
-import { cursor, liveRow, priorityActivity, priorityDecisions, priorityItem, snapshot } from '../../../test-utils';
+import { cursor, liveRow, priorityActivity, priorityNotifications, priorityItem, snapshot } from '../../../test-utils';
 import NotificationsView from '../NotificationsView';
 import { ToastContainer } from '../../../components/shell/ToastContainer';
 
@@ -25,7 +25,7 @@ function install(items: PriorityItem[], activity = items) {
   useSessionStore.getState().applySnapshot(snapshot([row, other], {
     sequence: 1,
     meta: {
-      priority_decisions: priorityDecisions(items),
+      priority_notifications: priorityNotifications(items),
       priority_activity: priorityActivity(activity),
     },
   }));
@@ -34,10 +34,10 @@ function install(items: PriorityItem[], activity = items) {
 beforeEach(() => {
   useSessionStore.getState().handleSignedOut();
   useSessionStore.setState({ auth: 'signed_in', dispatchAction: vi.fn(async action => action.action === 'priority-action'
-    ? { accepted: true as const, priority_action: { incarnation: 'inc', decisions_revision: 2, activity_revision: 2 } }
+    ? { accepted: true as const, priority_action: { incarnation: 'inc', notifications_revision: 2, activity_revision: 2 } }
     : { accepted: true as const }) });
   useUiStore.setState({
-    route: { name: 'priority' }, priorityTab: 'decisions', layers: [], toasts: [],
+    route: { name: 'priority' }, priorityTab: 'notifications', layers: [], toasts: [],
     skippedPriorityIds: [], replyDrafts: {}, decisionDrafts: {}, elicitationSubmissions: {},
     activeDecisionId: null, pendingDecisionId: null,
   });
@@ -53,7 +53,7 @@ afterEach(() => {
 it('renders Decisions directly in server group order and Activity without mutation controls', async () => {
   const decision = priorityItem({ id: 'decision:d1', session_id: 's2', kind: 'decision', decision_id: 'd1', created_at_ms: 30, actions: { dismiss: true, skip: true, open_session: true } });
   const card = { decision_id: 'd1', session_id: 's2', status: 'open' as const, created_at_ms: 30, updated_at_ms: 30, headline: 'Choose for two', options: [] };
-  install([followUp(), decision], [followUp({ actions: { quick_reply: true, suspend: true, open_session: true } }), priorityItem({ ...decision, headline: 'Historical choice', actions: { open_in_decisions: true, open_session: true } })]);
+  install([followUp(), decision], [followUp({ actions: { quick_reply: true, suspend: true, open_session: true } }), priorityItem({ ...decision, headline: 'Historical choice', actions: { open_in_notifications: true, open_session: true } })]);
   useSessionStore.setState({ decisionCards: [card], decisionCardsCursor: cursor(1) });
   render(<NotificationsView />);
   expect(screen.getAllByText('Session one').length).toBeGreaterThan(0);
@@ -69,7 +69,7 @@ it('renders Decisions directly in server group order and Activity without mutati
   expect(within(activity).getByRole('button', { name: 'Open in Notifications' })).toBeInTheDocument();
   expect(within(activity).queryByRole('button', { name: /Dismiss|Ignore|Skip|Mute/ })).toBeNull();
   fireEvent.click(within(activity).getByRole('button', { name: 'Open in Notifications' }));
-  await waitFor(() => expect(useUiStore.getState().priorityTab).toBe('decisions'));
+  await waitFor(() => expect(useUiStore.getState().priorityTab).toBe('notifications'));
   expect(useUiStore.getState().pendingDecisionId).toBe('d1');
 });
 
@@ -187,7 +187,7 @@ it('enables Dismiss immediately on a reappearing card after daemon restart', asy
   act(() => useSessionStore.getState().applySnapshot(snapshot([row, other], {
     sequence: 2,
     meta: {
-      priority_decisions: priorityDecisions([item], { incarnation: 'two', revision: 1 }),
+      priority_notifications: priorityNotifications([item], { incarnation: 'two', revision: 1 }),
       priority_activity: priorityActivity([item], { incarnation: 'two', revision: 1 }),
     },
   })));
@@ -266,7 +266,7 @@ it('opens a replacement native prompt empty and restores only the original item 
   fireEvent.change(screen.getByRole('textbox', { name: 'Quick Reply' }), { target: { value: 'old draft' } });
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
   act(() => useSessionStore.getState().applySnapshot(snapshot([liveRow('parent'), liveRow('child')], {
-    sequence: 2, meta: { priority_decisions: priorityDecisions([replacement], { revision: 2 }) },
+    sequence: 2, meta: { priority_notifications: priorityNotifications([replacement], { revision: 2 }) },
   })));
   expect(screen.getByRole('textbox', { name: 'Quick Reply' })).toHaveValue('');
   expect(screen.queryByRole('alert')).toBeNull();
@@ -276,7 +276,7 @@ it('opens a replacement native prompt empty and restores only the original item 
   expect(screen.queryByRole('alert')).toBeNull();
   view.unmount();
   act(() => useSessionStore.getState().applySnapshot(snapshot([liveRow('parent'), liveRow('child')], {
-    sequence: 3, meta: { priority_decisions: priorityDecisions([original], { revision: 3 }) },
+    sequence: 3, meta: { priority_notifications: priorityNotifications([original], { revision: 3 }) },
   })));
   render(<NotificationsView />);
   expect(screen.getByRole('textbox', { name: 'Quick Reply' })).toHaveValue('old draft');
@@ -333,7 +333,7 @@ it('shows a skeleton only for a missing body and keeps a loaded card focused acr
   const missing = priorityItem({ id: 'decision:d2', kind: 'decision', decision_id: 'd2', actions: { skip: true } });
   const card = { decision_id: 'd1', session_id: 's1', status: 'open' as const, created_at_ms: 1, updated_at_ms: 1, headline: 'Original decision', options: [{ id: 'a', label: 'Alpha' }] };
   useSessionStore.getState().applySnapshot({
-    ...snapshot([row], { sequence: 1, meta: { priority_decisions: priorityDecisions([item, missing]) } }),
+    ...snapshot([row], { sequence: 1, meta: { priority_notifications: priorityNotifications([item, missing]) } }),
     decision_cards: [card],
   });
   useUiStore.getState().setDecisionDraft('d1', { draft: 'preserve me', selected: null, pending: false, error: null });
@@ -380,7 +380,7 @@ it('keeps a pending decision jump armed until the real card body receives focus'
 it('shows a synced open decision summary in Activity', () => {
   const item = priorityItem({
     id: 'decision:d1', kind: 'decision', decision_id: 'd1', headline: 'Open decision headline',
-    actions: { open_in_decisions: true, open_session: true },
+    actions: { open_in_notifications: true, open_session: true },
   });
   const card = {
     decision_id: 'd1', session_id: 's1', status: 'open' as const, created_at_ms: 1, updated_at_ms: 1,
@@ -480,7 +480,7 @@ it('loads visible Quick Reply messages only on intersection, including after an 
     kind: 'delta', from: cursor(1), cursor: cursor(2),
     metadata: {
       revision: 2, server_time_ms: 2, generated_at: 't',
-      priority_decisions: priorityDecisions([first, { ...second, message: { message_id: 'r2', revision: 2 } }], { revision: 2 }),
+      priority_notifications: priorityNotifications([first, { ...second, message: { message_id: 'r2', revision: 2 } }], { revision: 2 }),
     },
     sessions: [], detail_changed: [], interned: {},
   }));
@@ -515,7 +515,7 @@ it('defers skipped items FIFO across Answer arrival and cycles when all are skip
   expect(order().at(-1)).toBe('decision:one');
   act(() => useSessionStore.getState().applyFrame({
     kind: 'delta', from: cursor(1), cursor: cursor(2),
-    metadata: { revision: 2, server_time_ms: 2, generated_at: 't', priority_decisions: priorityDecisions([one, two, followUp({ reasons: ['answer', 'work_complete'] })], { revision: 2 }) },
+    metadata: { revision: 2, server_time_ms: 2, generated_at: 't', priority_notifications: priorityNotifications([one, two, followUp({ reasons: ['answer', 'work_complete'] })], { revision: 2 }) },
     sessions: [], detail_changed: [], interned: {},
   }));
   expect(order().at(-1)).toBe('decision:one');
@@ -596,7 +596,7 @@ it('toasts newly arriving daemon public notices in Priority once without replayi
   render(<><NotificationsView /><ToastContainer /></>);
   expect(screen.queryByText('Pre-existing notice')).not.toBeInTheDocument();
 
-  const failureText = 'Your quick reply was sent, but the card could not be dismissed. If it is still in Decisions, use Dismiss.';
+  const failureText = 'Your quick reply was sent, but the card could not be dismissed. If it is still in Notifications, use Dismiss.';
   act(() => {
     useSessionStore.setState(state => ({
       meta: {

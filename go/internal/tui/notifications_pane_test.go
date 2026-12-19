@@ -627,7 +627,7 @@ func answersDashboard() *DashboardState {
 		})
 	}
 	setNotificationCardsForTest(dashboard, &cards)
-	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.SetPriorityTab(PriorityTabNotifications)
 	return dashboard
 }
 
@@ -888,7 +888,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 			return &form
 		}(),
 	})
-	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.SetPriorityTab(PriorityTabNotifications)
 	setNotificationCardsForTest(dashboard, &native)
 	if _, ok := dashboard.NotificationFormSession(); ok {
 		t.Fatal("a native form is not an inline form")

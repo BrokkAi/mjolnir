@@ -758,7 +758,7 @@ function validTarget(value: unknown): value is DeepLinkTarget {
   if (!isRecord(value)) return false;
   const id = (v: unknown) => typeof v === 'string' && /^[A-Za-z0-9_-]+$/.test(v);
   if (value.kind === 'session') return id(value.sessionId);
-  return value.kind === 'priority' && (value.tab === null || value.tab === 'activity' || value.tab === 'decisions') && (value.decisionId === null || id(value.decisionId));
+  return value.kind === 'priority' && (value.tab === null || value.tab === 'activity' || value.tab === 'notifications') && (value.decisionId === null || id(value.decisionId));
 }
 
 function validFailure(value: unknown): boolean {
@@ -805,7 +805,7 @@ function applyDesktopPrefs(): void {
       getConnectionId: () => connections.selectedId,
       actions: {
         openPriority: () => openTarget({ kind: 'priority', tab: null, decisionId: null }),
-        openTarget: target => openTarget(target.decisionId ? { kind: 'priority', tab: 'decisions', decisionId: target.decisionId } : { kind: 'session', sessionId: target.sessionId }),
+        openTarget: target => openTarget(target.decisionId ? { kind: 'priority', tab: 'notifications', decisionId: target.decisionId } : { kind: 'session', sessionId: target.sessionId }),
         show: showWindow,
         setAway: away => { if (rendererReady) { showWindow(); send('mj:command', away ? 'go-afk' : 'end-afk'); } else notificationNotice(t('Open Mjolnir before changing your AFK status.')); },
         setMinimizeToTray: enabled => { void desktopPrefs.update({ minimizeToTray: enabled }).then(next => { applyDesktopPrefs(); send('mj:prefs-changed', next); }).catch((error: unknown) => { applyDesktopPrefs(); reportSystemError(tf('Could not save desktop settings: %s', String(error))); }); },

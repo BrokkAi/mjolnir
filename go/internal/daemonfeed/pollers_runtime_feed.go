@@ -56,8 +56,7 @@ type RuntimeLaunchConfig struct {
 // RuntimeStateUpdate carries records and lifecycle ownership, which must
 // reach the surface in the same frame.
 type RuntimeStateUpdate struct {
-	ActivityFeed           *core.ActivityFeed
-	PriorityDecisions      *core.PriorityDecisions
+	PriorityNotifications  *core.PriorityNotifications
 	PriorityActivity       *core.PriorityActivity
 	Verdicts               core.SnapshotMap[string, wiretypes.SessionVerdict]
 	SubagentParents        map[string]struct{}

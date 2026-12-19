@@ -102,11 +102,9 @@ func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjec
 			}
 		}
 	}
-	if previous.ActivityFeed != next.ActivityFeed {
-		for id, ordinal := range next.ActivityCutoffs {
-			if previous.ActivityCutoffs[id] != ordinal {
-				ids[id] = struct{}{}
-			}
+	for id, ordinal := range next.ActivityCutoffs {
+		if previous.ActivityCutoffs[id] != ordinal {
+			ids[id] = struct{}{}
 		}
 	}
 	next.ActivityMutedCards = previous.ActivityMutedCards

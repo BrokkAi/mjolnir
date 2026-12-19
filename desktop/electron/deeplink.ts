@@ -1,10 +1,10 @@
 export type DeepLinkTarget =
   | { kind: 'session'; sessionId: string }
-  | { kind: 'priority'; tab: 'activity' | 'decisions' | null; decisionId: string | null };
+  | { kind: 'priority'; tab: 'activity' | 'notifications' | null; decisionId: string | null };
 
 const VALID_ID = /^[A-Za-z0-9_-]+$/;
 
-function priorityTarget(tab: 'activity' | 'decisions' | null = null, decisionId: string | null = null): DeepLinkTarget {
+function priorityTarget(tab: 'activity' | 'notifications' | null = null, decisionId: string | null = null): DeepLinkTarget {
   return { kind: 'priority', tab, decisionId };
 }
 
@@ -28,15 +28,15 @@ export function parseDeepLink(link: string | undefined): DeepLinkTarget | null {
     case 'priority':
       if (path.length === 0) return priorityTarget();
       if (path.length === 1 && path[0] === 'activity') return priorityTarget('activity');
-      if (path.length === 1 && path[0] === 'decisions') return priorityTarget('decisions');
-      if (path.length === 2 && path[0] === 'decisions' && validId(path[1])) return priorityTarget('decisions', path[1]);
+      if (path.length === 1 && path[0] === 'decisions') return priorityTarget('notifications');
+      if (path.length === 2 && path[0] === 'decisions' && validId(path[1])) return priorityTarget('notifications', path[1]);
       return null;
     case 'notifications':
       return path.length === 0 ? priorityTarget() : null;
     case 'decisions':
-      return path.length === 0 ? priorityTarget('decisions') : null;
+      return path.length === 0 ? priorityTarget('notifications') : null;
     case 'decision':
-      return path.length === 1 && validId(path[0]) ? priorityTarget('decisions', path[0]) : null;
+      return path.length === 1 && validId(path[0]) ? priorityTarget('notifications', path[0]) : null;
     default:
       return null;
   }

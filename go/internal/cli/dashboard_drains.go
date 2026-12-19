@@ -564,7 +564,7 @@ func (c *dashboardContext) applyRuntimeState(update daemonfeed.RuntimeStateUpdat
 	c.dashboard.SetLaunchRecency(update.LaunchRecency)
 	c.dashboard.SetSessionAttention(update.SessionAttention)
 	c.dashboard.SetFormHolders(update.FormHolders)
-	c.setPriority(update.PriorityDecisions, update.PriorityActivity)
+	c.setPriority(update.PriorityNotifications, update.PriorityActivity)
 	c.dashboard.SetNotificationCards(update.NotificationCards)
 	c.dashboard.SetUnreadFrontiers(update.UnreadFrontiers)
 	c.dashboard.SetNotificationDismissals(update.NotificationDismissals)
@@ -994,7 +994,7 @@ func nextWorkspace(active *string, pending **string, names map[string]string) *s
 	return &first
 }
 
-func (c *dashboardContext) setPriority(decisions *core.PriorityDecisions, activity *core.PriorityActivity) {
+func (c *dashboardContext) setPriority(decisions *core.PriorityNotifications, activity *core.PriorityActivity) {
 	if c.dashboard.SetPriority(decisions, activity) {
 		if c.activityReadTask != nil {
 			c.activityReadTask.abort()

@@ -108,7 +108,7 @@ func (b *dashboardRecorder) DismissNotification(ctx context.Context, sessionID s
 
 func (b *dashboardRecorder) PriorityAction(_ context.Context, req core.PriorityActionRequest) (core.PriorityActionResult, error) {
 	b.note("priority_action(%s,%s,%s)", req.SessionID, req.ItemID, req.Action)
-	return core.PriorityActionResult{Incarnation: "test", DecisionsRevision: 2, ActivityRevision: 3}, nil
+	return core.PriorityActionResult{Incarnation: "test", NotificationsRevision: 2, ActivityRevision: 3}, nil
 }
 
 func (b *dashboardRecorder) RecordOperatorActivity(ctx context.Context) error {
@@ -199,7 +199,7 @@ func TestDashboardRoutesDecodeTheirArgumentsAndAnswerWhatTheBackendAnswered(t *t
 		{"GET", "/sessions/text-search?q=text+x%26y", "", 200, "", "session_text_search(text x&y,false)"},
 		{"GET", "/sessions/text-search?q=text&user_only=true", "", 200, "", "session_text_search(text,true)"},
 		{"POST", "/sessions/session-1/notifications/dismiss", `{"target":{"read_through":12}}`, 200, "7", "dismiss_notification(session-1,core.NotificationDismissalReadThrough,12)"},
-		{"POST", "/priority/action", `{"session_id":"session-1","item_id":"reply:session-1:r","action":"dismiss"}`, 200, `{"incarnation":"test","decisions_revision":2,"activity_revision":3}`, "priority_action(session-1,reply:session-1:r,dismiss)"},
+		{"POST", "/priority/action", `{"session_id":"session-1","item_id":"reply:session-1:r","action":"dismiss"}`, 200, `{"incarnation":"test","notifications_revision":2,"activity_revision":3}`, "priority_action(session-1,reply:session-1:r,dismiss)"},
 		{"POST", "/activity/read", `{"through_seq":12}`, 200, `{"read_through_seq":12,"high_water_seq":15}`, "mark_activity_read(12)"},
 		{"POST", "/operator/activity", "", 204, "", "record_operator_activity"},
 		{"PUT", "/operator/away", `{"away":true}`, 204, "", "set_operator_away(true)"},

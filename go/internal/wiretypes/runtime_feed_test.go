@@ -844,22 +844,13 @@ func TestDashboardIdleSnapshotStaysInternal(t *testing.T) {
 	}
 }
 
-func TestActivityFeedDeltaIncludesWatermarkFiltering(t *testing.T) {
-	entry := core.ActivityFeedEntry{SessionID: "s", Completion: &core.NotificationStackEntry{CompletedOrdinal: 1}}
-	before := RuntimeProjection{ActivityFeed: &core.ActivityFeed{Incarnation: "i", Revision: 5, Answers: []core.ActivityFeedEntry{entry}}}
-	after := RuntimeProjection{ActivityFeed: &core.ActivityFeed{Incarnation: "i", Revision: 5}}
-	if delta := RuntimeDeltaBetween(&before, &after); delta.ActivityFeed == nil || len(delta.ActivityFeed.Answers) != 0 {
-		t.Fatalf("missing filtered feed: %+v", delta.ActivityFeed)
-	}
-}
-
 func TestPriorityDeltaRoundTripAndTerminalScope(t *testing.T) {
 	before := RuntimeProjection{}
 	after := before
-	after.PriorityDecisions = &core.PriorityDecisions{Incarnation: "i", Revision: 1, Items: []core.PriorityItem{{ID: "reply:s:r", SessionID: "s"}}, WaitingSessionIDs: []string{"s"}, Count: 1}
+	after.PriorityNotifications = &core.PriorityNotifications{Incarnation: "i", Revision: 1, Items: []core.PriorityItem{{ID: "reply:s:r", SessionID: "s"}}, WaitingSessionIDs: []string{"s"}, Count: 1}
 	after.PriorityActivity = &core.PriorityActivity{Incarnation: "i", Revision: 1, Items: []core.PriorityItem{{ID: "launch:l", Kind: core.PriorityKindLaunch}, {ID: "reply:s:r", SessionID: "s", Kind: core.PriorityKindFollowUp}}, HighWaterSeq: 4}
 	delta := RuntimeDeltaBetween(&before, &after)
-	if delta.IsEmpty() || delta.PriorityDecisions == nil || delta.PriorityActivity == nil {
+	if delta.IsEmpty() || delta.PriorityNotifications == nil || delta.PriorityActivity == nil {
 		t.Fatalf("delta: %+v", delta)
 	}
 	encoded, err := json.Marshal(delta)

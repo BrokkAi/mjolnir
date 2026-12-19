@@ -127,10 +127,12 @@ func inIsolatedLiveParentTest(t *testing.T, name string) bool {
 		Env("HOME", home).
 		Env("XDG_DATA_HOME", filepath.Join(home, ".local/share")).
 		Env("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	if name != "close_refuses_worker_prompt_without_holding_barrier" {
+	if name != "close_refuses_worker_prompt_without_holding_barrier" && name != "work_complete_pre128_handoff" {
 		child = child.Env(core.LatchCheckpointOnly, "1")
 	}
 	switch name {
+	case "work_complete_pre128_handoff":
+		child = child.Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayLastReplyIDProtocol-1), 10))
 	case "legacy_archive_restore_preserves_a_clones_unpushed_work",
 		"legacy_archive_restore_preserves_a_published_clones_durable_review_refs",
 		"a_failed_final_sync_reports_the_stopped_borrowed_sub_agent",

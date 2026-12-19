@@ -1,36 +1,36 @@
-import type { PriorityDecisions, SessionRow, SnapshotMetadata } from '@/api/types';
+import type { PriorityNotifications, SessionRow, SnapshotMetadata } from '@/api/types';
 import { sessionTimestamp } from '@/features/notifications/notificationsLogic';
 import { isLiveFailureSession } from '@/stores/selectors';
-import { visiblePriorityDecisionItems, type PendingPriorityAction } from '@/stores/useSessionStore';
+import { visiblePriorityNotificationItems, type PendingPriorityAction } from '@/stores/useSessionStore';
 
 export type SendAndNextTarget =
   | { kind: 'decision'; decisionId: string; sessionId: string }
   | { kind: 'session'; row: SessionRow };
 
-export function isPriorityProjectionMissing(auth: string, meta: Pick<SnapshotMetadata, 'priority_decisions'> | null): boolean {
-  return auth === 'signed_in' && meta !== null && meta.priority_decisions === undefined;
+export function isPriorityProjectionMissing(auth: string, meta: Pick<SnapshotMetadata, 'priority_notifications'> | null): boolean {
+  return auth === 'signed_in' && meta !== null && meta.priority_notifications === undefined;
 }
 
 export function resolveSendAndNext(
   auth: string,
-  meta: Pick<SnapshotMetadata, 'priority_decisions'> | null,
+  meta: Pick<SnapshotMetadata, 'priority_notifications'> | null,
   rows: Record<string, SessionRow>,
   pending: Readonly<Record<string, PendingPriorityAction>>,
   currentSessionId: string,
 ): { supported: boolean; targets: SendAndNextTarget[] } {
   if (isPriorityProjectionMissing(auth, meta)) return { supported: false, targets: [] };
-  return { supported: true, targets: sendAndNextTargets(meta?.priority_decisions, rows, pending, currentSessionId) };
+  return { supported: true, targets: sendAndNextTargets(meta?.priority_notifications, rows, pending, currentSessionId) };
 }
 
 export function sendAndNextTargets(
-  decisions: PriorityDecisions | undefined,
+  decisions: PriorityNotifications | undefined,
   rows: Record<string, SessionRow>,
   pending: Readonly<Record<string, PendingPriorityAction>>,
   currentSessionId: string,
 ): SendAndNextTarget[] {
   const targets: SendAndNextTarget[] = [];
   const seen = new Set<string>();
-  for (const item of visiblePriorityDecisionItems(decisions, pending)) {
+  for (const item of visiblePriorityNotificationItems(decisions, pending)) {
     const id = item.session_id;
     if (id === currentSessionId) continue;
     if (item.kind === 'decision' && item.decision_id) {
@@ -49,11 +49,11 @@ export function sendAndNextTargets(
 }
 
 export function decisionInbox(
-  decisions: PriorityDecisions | undefined,
+  decisions: PriorityNotifications | undefined,
   rows: Record<string, SessionRow>,
   pending: Readonly<Record<string, PendingPriorityAction>> = {},
 ) {
-  const visible = visiblePriorityDecisionItems(decisions, pending);
+  const visible = visiblePriorityNotificationItems(decisions, pending);
   const hidden = (decisions?.items.length ?? 0) - visible.length;
   const waitingSessions = new Set(visible.map(item => item.session_id));
   const waiting = (decisions?.waiting_session_ids ?? [])

@@ -156,7 +156,7 @@ export function TitleBar() {
       <UpdateButton />
       <AwayButton shortcut={shortcutKeys('go-afk')} />
       <span className="relative">
-        <IconButton title={tf('Priority (%s)', shortcutKeys('priority'))} active={route === 'priority'} onClick={() => openPriority(decisions > 0 ? { tab: 'decisions' } : unseen > 0 ? { tab: 'activity' } : undefined)}><Bell size={15} /></IconButton>
+        <IconButton title={tf('Priority (%s)', shortcutKeys('priority'))} active={route === 'priority'} onClick={() => openPriority(decisions > 0 ? { tab: 'notifications' } : unseen > 0 ? { tab: 'activity' } : undefined)}><Bell size={15} /></IconButton>
         {attention > 0 && <span className="pointer-events-none absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-danger px-1 text-center text-[10px] font-semibold leading-4 text-white">{attention}</span>}
       </span>
       <IconButton title={t('Targets')} active={route === 'targets'} onClick={() => navigate({ name: 'targets' })}><Server size={15} /></IconButton>
@@ -205,7 +205,7 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
         </span>
       </button>
       <span className="flex items-center gap-1.5">
-        <button type="button" onClick={() => openPriority({ tab: 'decisions' })} className={decisionCount ? 'font-semibold text-warn hover:underline' : 'hover:text-fg'}>
+        <button type="button" onClick={() => openPriority({ tab: 'notifications' })} className={decisionCount ? 'font-semibold text-warn hover:underline' : 'hover:text-fg'}>
           {tn(decisionCount, '%d notification', '%d notifications', decisionCount)}
         </button>
         <span aria-hidden>·</span>

@@ -40,12 +40,12 @@ const (
 func priorityTabChips(width, waiting, decisions int) [2]string {
 	full := [2]string{
 		fmt.Sprintf(" %s (%d) ", PriorityTabActivity.label(), waiting),
-		fmt.Sprintf(" %s (%d) ", PriorityTabDecisions.label(), decisions),
+		fmt.Sprintf(" %s (%d) ", PriorityTabNotifications.label(), decisions),
 	}
 	if chat.RawLine(full[0]).Width()+chat.RawLine(full[1]).Width()+1 <= width {
 		return full
 	}
-	return [2]string{" " + PriorityTabActivity.label() + " ", " " + PriorityTabDecisions.label() + " "}
+	return [2]string{" " + PriorityTabActivity.label() + " ", " " + PriorityTabNotifications.label() + " "}
 }
 
 // priorityVisibleEvent is an event's clipped viewport projection.
@@ -354,7 +354,7 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 		spans:     make([]streamSpan, len(deck)),
 		signature: fnvOffsetBasis64,
 	}
-	grouped := dashboard.PriorityTab() == PriorityTabDecisions
+	grouped := dashboard.PriorityTab() == PriorityTabNotifications
 	for index := range deck {
 		entry := &deck[index]
 		sameSession := index > 0 && deck[index-1].item.SessionID == entry.item.SessionID
@@ -694,7 +694,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	frame.RenderWidget(block, area)
 	if tabsArea.Dy() > 0 && tabsArea.Dx() > 0 {
 		stepLabel := ""
-		if dashboard.PriorityTab() == PriorityTabDecisions && len(deck) > 0 {
+		if dashboard.PriorityTab() == PriorityTabNotifications && len(deck) > 0 {
 			stepLabel = cardStepLabel(active, len(deck))
 		}
 		stepWidth := chat.RawLine(stepLabel).Width()
@@ -849,7 +849,7 @@ func renderPriorityEmpty(frame *chat.Frame, inner uv.Rectangle, dashboard *Dashb
 		}
 		lines = append(lines, chat.Line{}, chat.RawLine(l10n.T("No live session in this workspace.")), chat.RawLine(advice))
 	}
-	if dashboard.PriorityTab() == PriorityTabDecisions && hasActivity {
+	if dashboard.PriorityTab() == PriorityTabNotifications && hasActivity {
 		lines = []chat.Line{chat.RawLine(l10n.T("No notifications waiting"))}
 		var hint string
 		if key, ok := dashboard.FirstKeyLabel(CommandIdPriorityFilter); ok {

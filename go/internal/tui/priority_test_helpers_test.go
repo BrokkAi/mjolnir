@@ -23,7 +23,7 @@ func nextTestPriorityRevision(d *DashboardState) uint64 {
 	return rev + 1
 }
 
-// setTestPriority installs explicit PriorityDecisions and PriorityActivity
+// setTestPriority installs explicit PriorityNotifications and PriorityActivity
 // projections directly for tests that assert daemon-projection behavior.
 func setTestPriority(d *DashboardState, decItems, actItems []core.PriorityItem) {
 	rev := nextTestPriorityRevision(d)
@@ -53,7 +53,7 @@ func setTestPriority(d *DashboardState, decItems, actItems []core.PriorityItem) 
 			unread++
 		}
 	}
-	dec := &core.PriorityDecisions{
+	dec := &core.PriorityNotifications{
 		Incarnation:       testPriorityIncarnation,
 		Revision:          rev,
 		Items:             decItems,
@@ -71,7 +71,7 @@ func setTestPriority(d *DashboardState, decItems, actItems []core.PriorityItem) 
 	d.SetPriority(dec, act)
 }
 
-// projectTestPriority derives genuine daemon PriorityDecisions and
+// projectTestPriority derives genuine daemon PriorityNotifications and
 // PriorityActivity projections via core.ProjectPriority from the dashboard's
 // current test fixture state (sessions, decision cards, notification cards,
 // attention, verdicts, and pending elicitations).
