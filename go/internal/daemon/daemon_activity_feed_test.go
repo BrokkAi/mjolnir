@@ -1088,3 +1088,22 @@ func TestActivityPublicationPreservesStoredHeadlines(t *testing.T) {
 		}
 	}
 }
+
+func TestActivityDismissedReplyPromotionDoesNotResurrect(t *testing.T) {
+	p := attnRuntime()
+	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}, DismissedReplies: map[string]map[string]struct{}{}}
+	card := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	card.Insert("parent", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{{CompletedOrdinal: 5, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}})
+	p.Metadata.NotificationCards = &card
+	reconcileActivity(&s, &p)
+	s.DismissedReplies["parent"] = map[string]struct{}{"agent:r": {}}
+	card.Insert("parent", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{{CompletedOrdinal: 5, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "agent:r"}, Relevance: &core.TurnRelevance{Answer: true}}}})
+	p.Metadata.NotificationCards = &card
+	reconcileActivity(&s, &p)
+	var o activityOwner
+	o.publish(&s)
+	feed := o.current.Load().feed
+	if len(feed.Answers) != 0 || len(feed.Entries) != 1 || !feed.Entries[0].AnswerDismissed {
+		t.Fatalf("promotion: %+v", feed)
+	}
+}

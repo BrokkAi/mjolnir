@@ -321,6 +321,10 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityDecisions, PriorityAct
 		if suppressed {
 			continue
 		}
+		createdAt := w.IdleSinceMs
+		if w.ReplyID != "" && w.CompletedAtMs > 0 {
+			createdAt = w.CompletedAtMs
+		}
 		id := PriorityTurnItemID(sid, w.EpisodeID)
 		var ref *PriorityMessageRef
 		if w.ReplyID != "" {
@@ -332,13 +336,13 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityDecisions, PriorityAct
 			item := &groups[sid][i]
 			item.Reasons = addPriorityReason(item.Reasons, PriorityReasonWorkComplete)
 			item.EpisodeID = w.EpisodeID
-			item.CreatedAtMs = minPositiveTimestamp(item.CreatedAtMs, w.IdleSinceMs)
+			item.CreatedAtMs = minPositiveTimestamp(item.CreatedAtMs, createdAt)
 			item.Actions = actions
 			if ref != nil && item.Message != nil {
 				item.Message.Revision = max(item.Message.Revision, ref.Revision)
 			}
 		} else {
-			add(PriorityItem{ID: id, SessionID: sid, Kind: PriorityKindFollowUp, GroupTier: 1, CreatedAtMs: w.IdleSinceMs, Reasons: []PriorityReason{PriorityReasonWorkComplete}, EpisodeID: w.EpisodeID, Message: ref, Actions: actions})
+			add(PriorityItem{ID: id, SessionID: sid, Kind: PriorityKindFollowUp, GroupTier: 1, CreatedAtMs: createdAt, Reasons: []PriorityReason{PriorityReasonWorkComplete}, EpisodeID: w.EpisodeID, Message: ref, Actions: actions})
 		}
 	}
 	ids := make([]string, 0, len(groups))

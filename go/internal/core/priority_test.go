@@ -275,3 +275,27 @@ func TestPriorityActivitySessionVisibility(t *testing.T) {
 		t.Fatalf("archived: %+v", a)
 	}
 }
+
+func TestPriorityLateAnswerKeepsWorkPosition(t *testing.T) {
+	work := &WorkCompleteNotice{ReplyID: "agent:r1", EpisodeID: "ep", CompletedAtMs: 1000, IdleSinceMs: 2000}
+	input := PriorityProjectionInput{Sessions: map[string]PriorityProjectionSession{
+		"s":     {Record: SessionRecord{State: SessionStateRunning}, DecisionVisible: true, WorkComplete: work},
+		"other": {Record: SessionRecord{State: SessionStateRunning}, DecisionVisible: true, WorkComplete: &WorkCompleteNotice{EpisodeID: "child", CompletedAtMs: 500, IdleSinceMs: 1500}},
+	}, Feed: &ActivityFeed{}}
+	before, _ := ProjectPriority(input)
+	if len(before.Items) != 2 || before.Items[0].ID != "turn:other:child" || before.Items[1].CreatedAtMs != 1000 || before.Items[0].CreatedAtMs != 1500 {
+		t.Fatalf("before: %+v", before)
+	}
+	input.Feed.Answers = []ActivityFeedEntry{{SessionID: "s", CreatedAtMs: 1000, Completion: &NotificationStackEntry{CompletedOrdinal: 1, Message: EntryMessageFound{Value: "agent:r1"}, Relevance: &TurnRelevance{Answer: true}}}}
+	after, _ := ProjectPriority(input)
+	if len(after.Items) != 2 || before.Items[0].ID != after.Items[0].ID || before.Items[1].ID != after.Items[1].ID || after.Items[1].CreatedAtMs != 1000 {
+		t.Fatalf("after: %+v", after)
+	}
+	child := input.Sessions["other"]
+	child.WorkComplete.IdleSinceMs = 2000
+	input.Sessions["other"] = child
+	after, _ = ProjectPriority(input)
+	if after.Items[0].ID != "turn:other:child" || after.Items[0].CreatedAtMs != 2000 {
+		t.Fatalf("child-only: %+v", after)
+	}
+}

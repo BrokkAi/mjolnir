@@ -35,7 +35,9 @@ func pendingAnswer(r store.ActivityRow) bool {
 	return !r.AnswerDismissed && r.Completion != nil && r.Completion.Relevance != nil && r.Completion.Relevance.Answer
 }
 
-func (o *activityOwner) publish(s *store.ActivityState) {
+func (o *activityOwner) publish(s *store.ActivityState) { o.current.Store(o.buildPublication(s)) }
+
+func (o *activityOwner) buildPublication(s *store.ActivityState) *activityPublication {
 	f := &core.ActivityFeed{Incarnation: o.incarnation, Revision: s.Revision, ReadThroughSeq: s.ReadThroughSeq, HighWaterSeq: s.HighWaterSeq, Entries: []core.ActivityFeedEntry{}}
 	for _, r := range s.Rows {
 		if r.State == store.ActivityRetained {
@@ -48,7 +50,7 @@ func (o *activityOwner) publish(s *store.ActivityState) {
 	bySeq := func(a, b core.ActivityFeedEntry) int { return cmp.Compare(a.Seq, b.Seq) }
 	slices.SortFunc(f.Entries, bySeq)
 	slices.SortFunc(f.Answers, bySeq)
-	o.current.Store(&activityPublication{s, f})
+	return &activityPublication{s, f}
 }
 
 func activityKey(e core.ActivityFeedEntry) string {
@@ -139,6 +141,18 @@ func liveActivity(p *wiretypes.RuntimeProjection) []core.ActivityFeedEntry {
 	return events
 }
 
+func replyDismissed(s *store.ActivityState, sessionID string, c *core.NotificationStackEntry) bool {
+	if c == nil {
+		return false
+	}
+	m, ok := c.Message.(core.EntryMessageFound)
+	if !ok {
+		return false
+	}
+	_, dismissed := s.DismissedReplies[sessionID][m.Value]
+	return dismissed
+}
+
 // Durable arrivals reserve their place first. A live projection can
 // refresh the payload at that position but cannot move it to the end.
 func activityCandidates(s *store.ActivityState, p *wiretypes.RuntimeProjection, arrivals []core.ActivityFeedEntry) (map[string]store.ActivityRow, []string) {
@@ -167,7 +181,7 @@ func activityCandidates(s *store.ActivityState, p *wiretypes.RuntimeProjection, 
 				state = store.ActivitySuppressed
 			}
 		}
-		if record.CompletionDiscarded(event.Completion) {
+		if record.CompletionDiscarded(event.Completion) || replyDismissed(s, event.SessionID, event.Completion) {
 			event.AnswerDismissed = true
 		}
 		key := activityKey(event)
@@ -290,9 +304,14 @@ func finishActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, key 
 // Assign stable FIFO positions only on first observation. Keep tombstones
 // for evicted live items so removing a newer item never backfills the deck.
 func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, arrivals ...core.ActivityFeedEntry) {
+	for id := range s.DismissedReplies {
+		if record := p.Records.GetShared(id); record == nil || record.Archived {
+			delete(s.DismissedReplies, id)
+		}
+	}
 	fresh, keys := activityCandidates(s, p, arrivals)
 	for key, r := range s.Rows {
-		if record := p.Records.GetShared(r.SessionID); record.CompletionDiscarded(r.Completion) {
+		if record := p.Records.GetShared(r.SessionID); record.CompletionDiscarded(r.Completion) || replyDismissed(s, r.SessionID, r.Completion) {
 			r.AnswerDismissed = true
 			s.Rows[key] = r
 		}
@@ -325,7 +344,7 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 			}
 			delete(fresh, key)
 			current.Seq = r.Seq
-			current.AnswerDismissed = r.AnswerDismissed
+			current.AnswerDismissed = current.AnswerDismissed || r.AnswerDismissed
 			if current.State != store.ActivitySuppressed {
 				current.State = r.State
 			}
@@ -548,6 +567,17 @@ func (r *RuntimeState) dismissAnswer(sessionID string, target core.NotificationD
 	return err
 }
 
+func cloneActivityState(before *store.ActivityState) store.ActivityState {
+	after := *before
+	after.Rows = maps.Clone(before.Rows)
+	after.Cutoffs = maps.Clone(before.Cutoffs)
+	after.DismissedReplies = maps.Clone(before.DismissedReplies)
+	for id, replies := range after.DismissedReplies {
+		after.DismissedReplies[id] = maps.Clone(replies)
+	}
+	return after
+}
+
 // All writers serialize against the same publication, including a dismissal
 // racing a pending capture of the worker's original notification.
 func (r *RuntimeState) editActivity(p *wiretypes.RuntimeProjection, edit func(*store.ActivityState) error) (*core.ActivityFeed, error) {
@@ -562,9 +592,7 @@ func (r *RuntimeState) editActivity(p *wiretypes.RuntimeProjection, edit func(*s
 		return nil, nil
 	} // a read already woke the follower
 	before := current.state
-	after := *before
-	after.Rows = maps.Clone(before.Rows)
-	after.Cutoffs = maps.Clone(before.Cutoffs)
+	after := cloneActivityState(before)
 	if err := edit(&after); err != nil {
 		return nil, err
 	}

@@ -213,6 +213,24 @@ func decisionActivity(q Queryer, after, through int64) ([]core.ActivityFeedEntry
 	return entries, rows.Err()
 }
 
+func migrateActivityDismissedReplies(c *Connection) error {
+	tx, err := c.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS activity_dismissed_replies (
+ session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+ reply_id TEXT NOT NULL, PRIMARY KEY(session_id,reply_id)
+ ) STRICT;
+ INSERT INTO schema_migrations(version,applied_at) VALUES (%[1]d,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now'));
+ PRAGMA user_version=%[1]d;`, activityDismissedRepliesRevision))
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 type ActivityRowState string
 
 const (
@@ -229,6 +247,7 @@ type ActivityRow struct {
 // ActivityState includes tombstones for live events outside the visible window.
 // The daemon publishes only retained rows. Never mutate a committed snapshot.
 type ActivityState struct {
+	DismissedReplies                                          map[string]map[string]struct{}
 	NativeSeq                                                 int64 // in-memory cursor, consumed rows are deleted in the same commit
 	DecisionSeq                                               int64
 	LegacyImportant                                           map[string]uint64
@@ -248,10 +267,31 @@ func LoadActivityState() (*ActivityState, error) {
 }
 
 func loadActivityState(q Queryer) (*ActivityState, error) {
-	s := &ActivityState{LegacyImportant: map[string]uint64{}, Rows: make(map[string]ActivityRow), Cutoffs: make(map[string]uint64)}
+	s := &ActivityState{DismissedReplies: map[string]map[string]struct{}{}, LegacyImportant: map[string]uint64{}, Rows: make(map[string]ActivityRow), Cutoffs: make(map[string]uint64)}
 	if err := q.QueryRow("SELECT revision,read_through_seq,high_water_seq,evicted_through_seq,decision_seq FROM activity_read_frontier WHERE id=1").Scan(&s.Revision, &s.ReadThroughSeq, &s.HighWaterSeq, &s.EvictedThroughSeq, &s.DecisionSeq); err != nil {
 		return nil, err
 	}
+	dismissed, err := q.Query("SELECT session_id,reply_id FROM activity_dismissed_replies")
+	if err != nil {
+		return nil, err
+	}
+	for dismissed.Next() {
+		var sid, reply string
+		if err := dismissed.Scan(&sid, &reply); err != nil {
+			dismissed.Close()
+			return nil, err
+		}
+		if s.DismissedReplies[sid] == nil {
+			s.DismissedReplies[sid] = map[string]struct{}{}
+		}
+		s.DismissedReplies[sid][reply] = struct{}{}
+	}
+	if err := dismissed.Err(); err != nil {
+		dismissed.Close()
+		return nil, err
+	}
+	dismissed.Close()
+
 	cutoffs, err := q.Query("SELECT session_id,important_read_through_ordinal,legacy_important_ordinal FROM session_activity_cutoffs")
 	if err != nil {
 		return nil, err
@@ -325,6 +365,13 @@ func commitActivity(c *Connection, before, after *ActivityState) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := commitActivityInTx(tx, before, after); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func commitActivityInTx(tx *Transaction, before, after *ActivityState) error {
 	result, err := tx.Exec(`UPDATE activity_read_frontier SET revision=revision+1,read_through_seq=?,high_water_seq=?,evicted_through_seq=?,decision_seq=? WHERE id=1 AND revision=?`, after.ReadThroughSeq, after.HighWaterSeq, after.EvictedThroughSeq, after.DecisionSeq, before.Revision)
 	if err != nil {
 		return err
@@ -377,5 +424,57 @@ func commitActivity(c *Connection, before, after *ActivityState) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	for sid, replies := range before.DismissedReplies {
+		for reply := range replies {
+			if _, ok := after.DismissedReplies[sid][reply]; !ok {
+				if _, err := tx.Exec("DELETE FROM activity_dismissed_replies WHERE session_id=? AND reply_id=?", sid, reply); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	for sid, replies := range after.DismissedReplies {
+		for reply := range replies {
+			if _, ok := before.DismissedReplies[sid][reply]; !ok {
+				if _, err := tx.Exec("INSERT OR IGNORE INTO activity_dismissed_replies(session_id,reply_id) SELECT session_id,? FROM sessions WHERE session_id=?", reply, sid); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// DismissPriorityReply commits Activity and matching work under one write lock.
+func DismissPriorityReply(before, after *ActivityState, sessionID, replyID string, nowMs int64, publish func(bool)) (bool, error) {
+	return submitDatabaseWrite("dismiss priority reply", func(c *Connection) (bool, error) {
+		tx, err := c.BeginWith(TransactionImmediate)
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback()
+		if after != nil {
+			if err := commitActivityInTx(tx, before, after); err != nil {
+				return false, err
+			}
+		}
+		result, err := tx.Exec(`UPDATE session_work_complete SET state='dismissed',updated_at_ms=? WHERE session_id=? AND reply_id=? AND reply_id<>'' AND state='open'`, nowMs, sessionID, replyID)
+		if err != nil {
+			return false, err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		if err = tx.Commit(); err != nil {
+			return false, err
+		}
+		changed := n > 0
+		if publish != nil {
+			publish(changed)
+		} else if changed {
+			BumpDecisionCardsWriteRevision()
+		}
+		return changed, nil
+	})
 }

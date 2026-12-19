@@ -2,9 +2,11 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -77,6 +79,9 @@ func TestPriorityActionSubjects(t *testing.T) {
 	verify(core.PriorityActionRequest{SessionID: record.ID, ItemID: id, Action: core.PriorityActionAcknowledgeWork, EpisodeID: "ep1"})
 	if len(state.activity.current.Load().feed.Answers) != 2 {
 		t.Fatal("acknowledging work dismissed answer")
+	}
+	if len(state.activity.current.Load().state.DismissedReplies) != 0 {
+		t.Fatal("acknowledging work dismissed subject")
 	}
 	open("ep1", "agent:one")
 	verify(core.PriorityActionRequest{SessionID: record.ID, ItemID: id, Action: core.PriorityActionDismiss})
@@ -597,5 +602,219 @@ func TestPriorityUnreachableNativeOwnerHasNoLiveForm(t *testing.T) {
 				t.Fatalf("unreachable form: %+v", p.PriorityDecisions)
 			}
 		})
+	}
+}
+
+func TestPriorityDismissedReplyNeverResurrects(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	record := runtimeTestSession("s", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	saved, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.activity.publish(saved)
+	if _, err := store.ApplyWorkCompleteTransitions([]store.WorkCompleteMutation{{Row: store.WorkCompleteRow{SessionID: "s", State: store.WorkCompleteStateOpen, EpisodeID: "ep", ReplyID: "agent:r1"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.dismissPriorityReply(t.Context(), "s", "agent:r1"); err != nil {
+		t.Fatal(err)
+	}
+	for round := 0; round < 2; round++ {
+		if round == 1 {
+			saved, err = store.LoadActivityState()
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.activity.publish(saved)
+		}
+		var p wiretypes.RuntimeProjection
+		p.Records.Insert("s", record)
+		cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+		cards.Insert("s", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{
+			{CompletedOrdinal: 1, PublishedOrdinal: uint64(round + 2), Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "agent:r1"}, Relevance: &core.TurnRelevance{Answer: true}},
+			{CompletedOrdinal: 2, PublishedOrdinal: 2, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "agent:r2"}, Relevance: &core.TurnRelevance{Answer: true}},
+		}})
+		p.Metadata.NotificationCards = &cards
+		p.ActivityFeed = state.activity.current.Load().feed
+		feed, err := state.updateActivity(&p, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, answer := range feed.Answers {
+			msg := answer.Completion.Message.(core.EntryMessageFound)
+			if msg.Value == "agent:r1" {
+				t.Fatal("dismissed answer resurrected")
+			}
+		}
+		if len(feed.Answers) != 1 {
+			t.Fatalf("different answer missing: %+v", feed.Answers)
+		}
+		found := false
+		for _, e := range feed.Entries {
+			if e.Completion != nil {
+				if msg, ok := e.Completion.Message.(core.EntryMessageFound); ok && msg.Value == "agent:r1" {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Fatal("dismissed answer missing from Activity history")
+		}
+	}
+}
+
+func TestPriorityCaptureDuringReplyCommit(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	record := runtimeTestSession("race", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	initial := core.NewStateState()
+	initial.Sessions.Insert(record.ID, record)
+	initial.EnvironmentOwners.Insert(record.ID, record.ID)
+	state := testRuntimeStateHolding(t, initial)
+	saved, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.activity.publish(saved)
+	var p wiretypes.RuntimeProjection
+	p.Records.Insert(record.ID, record)
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	cards.Insert(record.ID, wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, Message: core.EntryMessageFound{Value: "r"}, Relevance: &core.TurnRelevance{Answer: true}, Kind: core.NotificationKindImportant}}})
+	p.Metadata.NotificationCards = &cards
+	p.ActivityFeed = state.activity.current.Load().feed
+	if _, err := state.updateActivity(&p, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyWorkCompleteTransitions([]store.WorkCompleteMutation{{Row: store.WorkCompleteRow{SessionID: record.ID, State: store.WorkCompleteStateOpen, EpisodeID: "ep", ReplyID: "r"}}}); err != nil {
+		t.Fatal(err)
+	}
+	before := state.activity.current.Load().state
+	after := cloneActivityState(before)
+	after.Revision++
+	after.DismissedReplies[record.ID] = map[string]struct{}{"r": {}}
+	for key, row := range after.Rows {
+		row.AnswerDismissed = true
+		after.Rows[key] = row
+	}
+	pub := state.activity.buildPublication(&after)
+	// Capture sampled the old publication before the dismissal began.
+	history := state.feed.Lock()
+	state.prioritySnapshotMu.Lock()
+	oldSeq, oldActivity, oldRev := state.priorityCommitSeq, state.activity.current.Load(), store.DecisionCardsRevision()
+	state.prioritySnapshotMu.Unlock()
+	dbPath := store.DatabasePath()
+	committed, resume := make(chan struct{}), make(chan struct{})
+	gate := make(chan struct{})
+	state.prioritySnapshotMu.Lock()
+	state.priorityCommitSeq++
+	state.priorityCommitDone = gate
+	state.prioritySnapshotMu.Unlock()
+	done := make(chan error, 1)
+	go func() {
+		_, err := store.DismissPriorityReply(before, &after, record.ID, "r", 1, func(changed bool) {
+			close(committed)
+			<-resume
+			state.prioritySnapshotMu.Lock()
+			state.activity.current.Store(pub)
+			if changed {
+				store.BumpDecisionCardsWriteRevision()
+			}
+			state.priorityCommitDone = nil
+			state.prioritySnapshotMu.Unlock()
+			close(gate)
+		})
+		done <- err
+	}()
+	<-committed
+	_, staleErr := state.captureRuntimeLocked(history, oldSeq, oldActivity, oldRev, dbPath)
+	state.feed.Unlock()
+	var crossed *priorityCaptureRace
+	if !errors.As(staleErr, &crossed) || crossed.wait != gate {
+		close(resume)
+		<-done
+		t.Fatalf("stale sample not rejected: %v", staleErr)
+	}
+	captured := make(chan error, 1)
+	go func() { _, err := state.captureRuntime(); captured <- err }()
+	select {
+	case err := <-captured:
+		close(resume)
+		<-done
+		t.Fatalf("capture returned during commit: %v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+	// A waiting capture must not hold the feed lock.
+	free := make(chan struct{})
+	go func() { state.feed.Lock(); state.feed.Unlock(); close(free) }()
+	select {
+	case <-free:
+	case <-time.After(time.Second):
+		close(resume)
+		<-done
+		t.Fatal("waiting capture held feed lock")
+	}
+	close(resume)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-captured; err != nil {
+		t.Fatal(err)
+	}
+	history = state.feed.Lock()
+	_, open := history.openWorkComplete[record.ID]
+	answers := len(history.full.ActivityFeed.Answers)
+	state.feed.Unlock()
+	if open || answers != 0 {
+		t.Fatalf("partial snapshot: work open=%v answers=%d", open, answers)
+	}
+}
+
+func TestPriorityReplyGateClearsOnRollback(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	record := runtimeTestSession("rollback", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	before, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.activity.publish(before)
+	if _, err := store.ApplyWorkCompleteTransitions([]store.WorkCompleteMutation{{Row: store.WorkCompleteRow{SessionID: record.ID, State: store.WorkCompleteStateOpen, EpisodeID: "ep", ReplyID: "r"}}}); err != nil {
+		t.Fatal(err)
+	}
+	changed := *before
+	changed.Revision++
+	if err := store.CommitActivity(before, &changed); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.dismissPriorityReply(t.Context(), record.ID, "r"); err == nil {
+		t.Fatal("stale activity write succeeded")
+	}
+	state.prioritySnapshotMu.Lock()
+	wait := state.priorityCommitDone
+	state.prioritySnapshotMu.Unlock()
+	if wait != nil {
+		t.Fatal("rollback left gate active")
+	}
+	rows, err := store.LoadWorkCompleteStates()
+	if err != nil || rows[record.ID].State != store.WorkCompleteStateOpen {
+		t.Fatalf("rollback work: %+v %v", rows, err)
+	}
+	if _, ok := state.activity.current.Load().state.DismissedReplies[record.ID]["r"]; ok {
+		t.Fatal("rollback published dismissal")
 	}
 }

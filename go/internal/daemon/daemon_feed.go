@@ -679,9 +679,39 @@ func (a *runtimeCaptureInputs) same(b *runtimeCaptureInputs) bool {
 	return reflect.DeepEqual(m, n)
 }
 
+// priorityCaptureRace means a reply dismissal crossed a work-complete read.
+type priorityCaptureRace struct{ wait <-chan struct{} }
+
+func (*priorityCaptureRace) Error() string { return "priority capture crossed a dismissal" }
+
 func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
-	history := r.feed.Lock()
-	defer r.feed.Unlock()
+	for {
+		history := r.feed.Lock()
+		r.prioritySnapshotMu.Lock()
+		wait, seq, activity, storeRev := r.priorityCommitDone, r.priorityCommitSeq, r.activity.current.Load(), store.DecisionCardsRevision()
+		r.prioritySnapshotMu.Unlock()
+		dbPath := store.DatabasePath()
+		if wait != nil {
+			r.feed.Unlock()
+			<-wait
+			continue
+		}
+		cursor, err := func() (wiretypes.RuntimeCursor, error) {
+			defer r.feed.Unlock()
+			return r.captureRuntimeLocked(history, seq, activity, storeRev, dbPath)
+		}()
+		var race *priorityCaptureRace
+		if errors.As(err, &race) {
+			if race.wait != nil {
+				<-race.wait
+			}
+			continue
+		}
+		return cursor, err
+	}
+}
+
+func (r *RuntimeState) captureRuntimeLocked(history *runtimeHistory, commitSeq uint64, activity *activityPublication, storeRev uint64, dbPath string) (wiretypes.RuntimeCursor, error) {
 	reviews := r.reviewHost.Views()
 	captured, err := withOwner2(r, func(owner *runtimeStateOwner) (ownerCapture, error) {
 		if err := owner.ensureAvailable(); err != nil {
@@ -738,7 +768,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 		return wiretypes.RuntimeCursor{}, err
 	}
 	full, browser, native, committed := captured.full, captured.browser, captured.nativeOwners, captured.committed
-	if activity := r.activity.current.Load(); activity != nil {
+	if activity != nil {
 		full.ActivityFeed = activity.feed
 		for _, answer := range activity.feed.Answers {
 			if record := full.Records.GetShared(answer.SessionID); record.CompletionDiscarded(answer.Completion) {
@@ -758,7 +788,6 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 		full.ActivityCutoffs = activity.state.Cutoffs
 		full.LegacyImportant = activity.state.LegacyImportant
 	}
-	storeRev, dbPath := store.DecisionCardsRevision(), store.DatabasePath()
 	var availabilityReport *setup.AvailabilityReport
 	r.availabilityField.With(func(state *availability) { availabilityReport = state.report })
 	workspaces := r.workspaces().Borrow()
@@ -838,10 +867,18 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 		full.ActivityNativeSeq = committed.NativeArrivalSeq
 	}
 	if !history.workCompleteLoaded || history.workCompleteStoreRev != storeRev || history.workCompleteDBPath != dbPath {
-		history.openWorkComplete, err = store.LoadOpenWorkCompleteNotices()
+		loadedWorkComplete, err := store.LoadOpenWorkCompleteNotices()
+		r.prioritySnapshotMu.Lock()
+		wait := r.priorityCommitDone
+		raced := wait != nil || r.priorityCommitSeq != commitSeq
+		r.prioritySnapshotMu.Unlock()
+		if raced {
+			return wiretypes.RuntimeCursor{}, &priorityCaptureRace{wait: wait}
+		}
 		if err != nil {
 			return wiretypes.RuntimeCursor{}, err
 		}
+		history.openWorkComplete = loadedWorkComplete
 		history.workCompleteLoaded = true
 		history.workCompleteStoreRev, history.workCompleteDBPath = storeRev, dbPath
 	}

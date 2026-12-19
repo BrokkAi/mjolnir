@@ -285,9 +285,12 @@ type surfaceNotice struct {
 }
 
 type RuntimeState struct {
-	activity      activityOwner
-	decisionLogMu sync.Mutex
-	decisionLog   *core.DecisionLog
+	prioritySnapshotMu sync.Mutex
+	priorityCommitDone chan struct{}
+	priorityCommitSeq  uint64
+	activity           activityOwner
+	decisionLogMu      sync.Mutex
+	decisionLog        *core.DecisionLog
 
 	ec2Replacement             atomic.Pointer[ec2ReplacementService]
 	forceDestroyPreemptTimeout time.Duration
