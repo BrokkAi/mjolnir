@@ -843,7 +843,7 @@ func TestSuspendWithoutCheckpointRequiresConfirmationForCorruptMirror(t *testing
 	state.Sessions.Insert(sessionID, session)
 	controller := Controller{Config: core.DefaultConfig(), State: state}
 	PersistControllerFixture(&controller)
-	_, err := store.PublishGeneration(sessionID, 1, 0, "one", "{}", false)
+	_, err := store.PublishTestGeneration(sessionID, 1, 0, "one", "{}", false)
 	requireNoError(t, err)
 	lifecycleBInScope(sessionID, func(ctx context.Context) {
 		owner, err := store.Require(ctx, sessionID)
@@ -909,7 +909,7 @@ func TestSuspendWithoutCheckpointFallsBackToVerifiedArchive(t *testing.T) {
 	}
 	manifestJSON, err := core.SerdeJSON(manifest)
 	requireNoError(t, err)
-	_, err = store.PublishGeneration(id, 1, 0, "2026-01-01T00:00:00Z", string(manifestJSON), false)
+	_, err = store.PublishTestGeneration(id, 1, 0, "missing-payload", string(manifestJSON), false)
 	requireNoError(t, err)
 	selected, _, err := controller.verifyExistingCheckpointForWithoutCheckpoint(id, false, core.ProcessExecutor{})
 	requireNoError(t, err)

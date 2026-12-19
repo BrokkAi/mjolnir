@@ -116,10 +116,10 @@ func liveActivity(p *wiretypes.RuntimeProjection) []core.ActivityFeedEntry {
 			add(core.ActivityFeedEntry{Kind: core.ActivityFailure, SessionID: id, CreatedAtMs: raised, FailureGen: generation, FailureAttention: attention, Headline: detail})
 		}
 		if w, ok := p.ActivityWork[id]; ok && muted {
-			add(core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: id, EpisodeID: w.EpisodeID, CreatedAtMs: w.IdleSinceMs})
+			add(core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: id, EpisodeID: w.EpisodeID, ReplyID: w.ReplyID, CreatedAtMs: w.IdleSinceMs})
 		} else if v := p.Verdicts.GetShared(id); v != nil && v.WorkComplete != nil {
 			w := v.WorkComplete
-			add(core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: id, EpisodeID: w.EpisodeID, CreatedAtMs: w.IdleSinceMs})
+			add(core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: id, EpisodeID: w.EpisodeID, ReplyID: w.ReplyID, CreatedAtMs: w.IdleSinceMs})
 		}
 		card := p.ActivityMutedCards.GetShared(id)
 		if card == nil && p.Metadata.NotificationCards != nil {
@@ -166,6 +166,9 @@ func activityCandidates(s *store.ActivityState, p *wiretypes.RuntimeProjection, 
 			if card := p.DecisionCards.GetShared(event.DecisionID); card != nil && card.HiddenInPriority {
 				state = store.ActivitySuppressed
 			}
+		}
+		if record.CompletionDiscarded(event.Completion) {
+			event.AnswerDismissed = true
 		}
 		key := activityKey(event)
 		if event.Historical {
@@ -289,6 +292,10 @@ func finishActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, key 
 func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, arrivals ...core.ActivityFeedEntry) {
 	fresh, keys := activityCandidates(s, p, arrivals)
 	for key, r := range s.Rows {
+		if record := p.Records.GetShared(r.SessionID); record.CompletionDiscarded(r.Completion) {
+			r.AnswerDismissed = true
+			s.Rows[key] = r
+		}
 		// Launches are one-shot arrivals, including attempts that never
 		// created a session. They have no corresponding live slot to free.
 		if r.Kind == core.ActivityLaunch {
@@ -423,9 +430,9 @@ func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, a
 	})
 	for _, key := range keys {
 		r := fresh[key]
-		// A dismissed, evicted message has no remaining row. Acknowledge
-		// its new text without recreating it in either list.
-		if c := r.Completion; c != nil && c.PublishedOrdinal != 0 && c.PublishedOrdinal <= s.Cutoffs[r.SessionID] {
+		// A dismissed, evicted, or discarded message has no remaining row.
+		// Acknowledge its new text or rating without recreating it in either list.
+		if c := r.Completion; c != nil && ((c.PublishedOrdinal != 0 && c.PublishedOrdinal <= s.Cutoffs[r.SessionID]) || p.Records.GetShared(r.SessionID).CompletionDiscarded(c)) {
 			r.State = store.ActivityEvicted
 			r.AnswerDismissed = true
 		}
@@ -551,7 +558,7 @@ func (r *RuntimeState) editActivity(p *wiretypes.RuntimeProjection, edit func(*s
 	if current == nil {
 		return nil, fmt.Errorf("Activity unavailable")
 	}
-	if p != nil && p.ActivityFeed != current.feed {
+	if p != nil && (p.ActivityFeed == nil || p.ActivityFeed.Revision != current.feed.Revision || p.ActivityFeed.Incarnation != current.feed.Incarnation) {
 		return nil, nil
 	} // a read already woke the follower
 	before := current.state
@@ -616,37 +623,20 @@ func (r *RuntimeState) drainActivity() error {
 }
 
 func runActivityFeedTracker(ctx context.Context, state *RuntimeState, cancellation context.Context) error {
-	if core.UpgradeWaitForStartupRecovery(cancellation) != nil {
-		return nil
-	}
-	revisions := state.Revisions()
-	defer revisions.Close()
-	backoff := alertRetryFirst
-	for cancellation.Err() == nil {
-		revisions.BorrowAndUpdate()
-		_, err := state.captureRuntime()
+	return runNotificationTracker(ctx, state, cancellation, func() (notificationObservation, error) {
+		if _, err := state.captureRuntime(); err != nil {
+			return nil, err
+		}
+		admission, err := core.UpgradeActivityUnlessDraining("Activity reconciliation")
 		if err != nil {
-			return err
+			return notificationObservationDeferred{}, nil
 		}
-		var observation notificationObservation = notificationObservationDeferred{}
-		if admission, err := core.UpgradeActivityUnlessDraining("Activity reconciliation"); err == nil {
-			err = state.flushActivity()
-			admission.Release()
-			observation = notificationObservationObserved{}
-			if err != nil {
-				slog.Warn("Activity reconciliation failed, retrying", "error", err)
-				observation = notificationObservationFailed{}
-			}
+		err = state.flushActivity()
+		admission.Release()
+		if err != nil {
+			slog.Warn("Activity reconciliation failed, retrying", "error", err)
+			return notificationObservationFailed{}, nil
 		}
-		proceed, err := waitForNotificationChange(ctx, observation, revisions, cancellation, backoff)
-		if err != nil || !proceed {
-			return err
-		}
-		if _, failed := observation.(notificationObservationFailed); failed {
-			backoff = min(backoff*2, alertRetryLongest)
-		} else {
-			backoff = alertRetryFirst
-		}
-	}
-	return nil
+		return notificationObservationObserved{}, nil
+	})
 }

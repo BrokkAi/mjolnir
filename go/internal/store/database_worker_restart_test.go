@@ -269,7 +269,7 @@ func TestWorkerRestartUnavailableDirectorySettlesOnlyUnrecoverableMail(t *testin
 			t.Fatal(err)
 		}
 		if checkpoint {
-			if _, err := PublishGeneration(id, 1, 1, "fixture", "{}", false); err != nil {
+			if _, err := PublishGeneration(id, 1, 1, "fixture", MirrorManifestSHA256([]byte("{}")), false); err != nil {
 				t.Fatal(err)
 			}
 		}

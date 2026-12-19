@@ -70,10 +70,11 @@ func TestActivityResponseMigrationStartsAtCurrentDecision(t *testing.T) {
 	}
 	open := create("pending")
 	answer(create("prior"))
-	schemaTestExec(t, c, fmt.Sprintf(`ALTER TABLE activity_read_frontier DROP COLUMN decision_seq;
+	schemaTestExec(t, c, fmt.Sprintf(`UPDATE schema_compatibility SET minimum_compatible_version=%[2]d;
+ ALTER TABLE activity_read_frontier DROP COLUMN decision_seq;
  DROP INDEX idx_decision_created_seq;
  ALTER TABLE decision_cards DROP COLUMN created_seq;
- DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d;`, activityResponsesRevision-1))
+ DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d;`, activityResponsesRevision-1, historyStoreRevision))
 	schemaTestMust(t, migrateSchema(c, nil))
 	state, err := loadActivityState(c)
 	schemaTestMust(t, err)

@@ -623,10 +623,7 @@ func publishFixtureVerdicts(dashboard *DashboardState) {
 		transition, transitioning := record.State.TransitionKind()
 		moveRetry := false
 		if operation, ok := dashboard.moveOperations.Get(id); ok {
-			moveRetry = operation.OffersRetry() ||
-				(record.LifecycleGenerationPinned &&
-					(operation.Phase == core.MovePhaseFailed || operation.Phase == core.MovePhaseCancelled) &&
-					!operation.IsResolved())
+			moveRetry = operation.CanRetry(record.LifecycleGenerationPinned)
 		}
 		verdict := wiretypes.SessionVerdict{
 			RecoveryAvailable:   record.HasRecoveryCopy() || (record.State == core.SessionStateError && record.Target != nil),

@@ -222,7 +222,7 @@ func TestDeferredCleanupKeepsCheckoutWhenPublishedMirrorFileIsMissing(t *testing
 	}
 	encoded, err := json.Marshal(manifest)
 	requireNoError(t, err)
-	_, err = store.PublishGeneration(sessionID, 1, 0, "one", string(encoded), false)
+	_, err = store.PublishTestGeneration(sessionID, 1, 0, "one", string(encoded), false)
 	requireNoError(t, err)
 	executor := &recordingTargets{}
 	_, failure := lifecycleAScope(t, sessionID, func(ctx context.Context) (struct{}, error) {
@@ -268,7 +268,7 @@ func TestDeferredCleanupKeepsCheckoutForVerifiedPartialMirror(t *testing.T) {
 	}
 	encoded, err := json.Marshal(manifest)
 	requireNoError(t, err)
-	_, err = store.PublishGeneration(sessionID, 1, 0, "partial", string(encoded), false)
+	_, err = store.PublishTestGeneration(sessionID, 1, 0, "partial", string(encoded), false)
 	requireNoError(t, err)
 	executor := &recordingTargets{}
 	_, failure := lifecycleAScope(t, sessionID, func(ctx context.Context) (struct{}, error) {

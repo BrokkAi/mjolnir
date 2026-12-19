@@ -514,7 +514,7 @@ func CardEntries(runtime *wiretypes.RuntimeProjection) (map[string]PushEntry, bo
 		headline := card.Headline
 		entries["decision:"+card.DecisionID] = PushEntry{
 			Session: card.SessionID, Holder: card.SessionID, Kind: core.NotificationKindNeedsInput,
-			Text: &headline, URL: "/#notifications", Paused: card.Suspended || unavailable(card.SessionID), PhoneEligible: true,
+			Text: &headline, URL: "/#notifications", Paused: unavailable(card.SessionID), PhoneEligible: true,
 			SuppressAlert: record != nil && record.NotificationsIgnored,
 		}
 	}

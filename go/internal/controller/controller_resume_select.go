@@ -7,7 +7,6 @@
 package controller
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,11 +29,10 @@ import (
 )
 
 // Rust: `From<&SessionMirrorRecord> for SelectedMirror`.
-func newSelectedMirror(mirror *store.SessionMirrorRecord) selectedMirror {
-	digest := sha256.Sum256([]byte(mirror.ManifestJSON))
+func newSelectedMirror(mirror *store.SessionMirrorRecord, digest string) selectedMirror {
 	return selectedMirror{
 		BuildDir:       mirror.BuildDir,
-		ManifestSHA256: core.LowerHex(digest[:]),
+		ManifestSHA256: digest,
 		PublishedAt:    mirror.PublishedAt,
 		IsSealed:       mirror.IsSealed,
 	}
@@ -64,11 +62,7 @@ func restoreSourceIdKey(self restoreSourceId) string {
 	panic(fmt.Sprintf("unknown restore source id %T", self))
 }
 
-func mirrorMissingRepositoriesOf(session *core.SessionRecord, config *core.Config, mirror *store.SessionMirrorRecord) ([]string, error) {
-	var manifest checkpoint.Manifest
-	if err := json.Unmarshal([]byte(mirror.ManifestJSON), &manifest); err != nil {
-		return nil, err
-	}
+func mirrorMissingRepositories(session *core.SessionRecord, config *core.Config, manifest *checkpoint.Manifest) []string {
 	bundle := session.ProjectBundle(config)
 	var primary string
 	switch {
@@ -98,9 +92,9 @@ func mirrorMissingRepositoriesOf(session *core.SessionRecord, config *core.Confi
 		reported := slices.Contains(manifest.RepositoriesCovered, primary) || coversPrimaryByDefault
 		_, retained := manifest.RetainedCheckouts[primary]
 		if (reported && hasGitParts(primary)) || retained {
-			return []string{}, nil
+			return []string{}
 		}
-		return []string{primary}, nil
+		return []string{primary}
 	}
 	var covered []string
 	if coversPrimaryByDefault {
@@ -126,7 +120,7 @@ func mirrorMissingRepositoriesOf(session *core.SessionRecord, config *core.Confi
 			missing = append(missing, bundle.Repositories[index].ID)
 		}
 	}
-	return missing, nil
+	return missing
 }
 
 func hasKey[V any](values map[string]V, key string) bool {
@@ -199,38 +193,44 @@ func destinationSettingsOf(target core.TargetTemplate, inheritedSize core.Sessio
 	return size, mounts, notice
 }
 
-func verifyPublishedMirrorOf(sessionID string, generation *store.SessionMirrorRecord) (checkpoint.VerifiedPublishedMirror, error) {
-	verified, _, err := verifyPublishedMirrorScope(sessionID, generation, restoreScopeFullRestore)
-	return verified, err
+type verifiedMirror struct {
+	*checkpoint.VerifiedPublishedMirror
+	fields   *core.SyncWorkerFields
+	selected selectedMirror
 }
 
-func verifyPublishedMirrorScopeOf(sessionID string, generation *store.SessionMirrorRecord, scope restoreScope) (checkpoint.VerifiedPublishedMirror, *core.SyncWorkerFields, error) {
+func verifyPublishedMirror(generation *store.SessionMirrorRecord, scope restoreScope) (*verifiedMirror, error) {
+	data, digest, err := generation.ReadManifest()
+	if err != nil {
+		return nil, err
+	}
 	var manifest checkpoint.Manifest
-	if err := json.Unmarshal([]byte(generation.ManifestJSON), &manifest); err != nil {
-		return checkpoint.VerifiedPublishedMirror{}, nil, fmt.Errorf("decode published mirror manifest: %w", err)
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return nil, fmt.Errorf("decode published mirror manifest: %w", err)
 	}
 	if manifest.HistoryOnly && slices.ContainsFunc(manifest.Files, func(file checkpoint.ManifestFile) bool { return strings.HasPrefix(file.Path, "git/") }) {
-		return checkpoint.VerifiedPublishedMirror{}, nil, errors.New("history-only mirror contains Git data")
+		return nil, errors.New("history-only mirror contains Git data")
 	}
 	if scope == restoreScopeGitOnly && manifest.HistoryOnly {
-		return checkpoint.VerifiedPublishedMirror{}, nil, errors.New("history-only mirror has no captured Git")
+		return nil, errors.New("history-only mirror has no captured Git")
 	}
 	if scope == restoreScopeGitOnly {
 		manifest.Files = slices.DeleteFunc(manifest.Files, func(file checkpoint.ManifestFile) bool { return !strings.HasPrefix(file.Path, "git/") })
 	}
-	directory := core.CurrentDataLayout().SessionMirrorBuildDir(sessionID, "")
+	directory := core.CurrentDataLayout().SessionMirrorBuildDir(generation.SessionID, "")
 	verified, err := checkpoint.VerifyPublishedMirror(directory, manifest)
 	if err != nil {
-		return checkpoint.VerifiedPublishedMirror{}, nil, fmt.Errorf("verify published mirror files: %w", err)
+		return nil, fmt.Errorf("verify published mirror files: %w", err)
 	}
-	if scope == restoreScopeGitOnly {
-		return *verified, nil, nil
+	result := &verifiedMirror{VerifiedPublishedMirror: verified, selected: newSelectedMirror(generation, digest)}
+	if scope == restoreScopeFullRestore {
+		fields, err := readMirrorWorkerFields(directory, verified.Manifest())
+		if err != nil {
+			return nil, err
+		}
+		result.fields = &fields
 	}
-	fields, err := readMirrorWorkerFields(directory, verified.Manifest())
-	if err != nil {
-		return checkpoint.VerifiedPublishedMirror{}, nil, err
-	}
-	return *verified, &fields, nil
+	return result, nil
 }
 
 func (r *restoreSelection) intoSourceOf() (restoreSource, error) {
@@ -389,7 +389,7 @@ func archiveRestoreCandidate(session *core.SessionRecord, config *core.Config, a
 }
 
 func mirrorRestoreCandidate(session *core.SessionRecord, config *core.Config, scope restoreScope, mirror *store.SessionMirrorRecord) (restoreCandidate, error) {
-	verified, fields, err := verifyPublishedMirrorScope(session.ID, mirror, scope)
+	verified, err := verifyPublishedMirror(mirror, scope)
 	if err != nil {
 		return restoreCandidate{}, err
 	}
@@ -397,22 +397,18 @@ func mirrorRestoreCandidate(session *core.SessionRecord, config *core.Config, sc
 	if verified.Manifest().HistoryOnly && scope == restoreScopeFullRestore {
 		missing = []string{}
 	} else {
-		missing, err = mirrorMissingRepositories(session, config, mirror)
-		if err != nil {
-			return restoreCandidate{}, err
-		}
+		missing = mirrorMissingRepositories(session, config, verified.Manifest())
 	}
 	instant, err := chronoRFC3339Error("invalid mirror publication time", mirror.PublishedAt)
 	if err != nil {
 		return restoreCandidate{}, err
 	}
-	selected := newSelectedMirror(mirror)
 	return restoreCandidate{
 		time:    instant,
-		source:  restoreSourceMirror{value: selected},
+		source:  restoreSourceMirror{value: verified.selected},
 		missing: missing,
-		mirror:  &verified,
-		fields:  fields,
+		mirror:  verified.VerifiedPublishedMirror,
+		fields:  verified.fields,
 	}, nil
 }
 

@@ -575,6 +575,9 @@ func (s *RelaySnapshot) applyPromptCompletionAssessment(commandID, stopReason st
 }
 
 func (s *RelaySnapshot) applyContextClearedAssessment(ordinal uint64) {
+	s.LastReplyItemID = ""
+	s.LastReplyItemOrdinal = ordinal
+	s.LastReplyItemKnown = true
 	snapshot := s
 
 	context := DefaultContextHistory()

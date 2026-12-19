@@ -511,7 +511,6 @@ func TestNarrowActivityDecisionHeaderKeepsSessionTitle(t *testing.T) {
 	checkin.SessionID = "d1"
 	checkin.ReviewRound = 12345
 	checkin.CreatedAtMs = 100
-	checkin.Suspended = true
 	d.SetDecisionCards([]core.DecisionCard{checkin})
 	lines := newRatatuiTestTerminal(28, 14).drawPriority(d, nil)
 	if !anyLineContains(lines, "Decider d1") {

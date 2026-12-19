@@ -57,7 +57,7 @@ export async function performAction(event: NotificationAction, context: Attentio
     const card = state.decisionCards.find(item =>
       item.decision_id === intent.decisionId && item.session_id === row.id);
     const ui = useUiStore.getState();
-    if (!card || !countsDecisionCard(card, row) || card.suspended ||
+    if (!card || !countsDecisionCard(card, row) ||
         ui.decisionDrafts[card.decision_id]?.pending) return stale();
     if (intent.kind === 'dismiss-decision' && card.kind === 'review_checkin') return stale();
     if (intent.kind === 'accept' && card.options.find(option => option.recommended)?.id !== intent.optionId) return stale();

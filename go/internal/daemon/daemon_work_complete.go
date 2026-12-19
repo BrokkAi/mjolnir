@@ -188,7 +188,40 @@ type falseIdleDiagnostic struct {
 	fields    map[string]any
 }
 
-func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]store.WorkCompleteRow, now int64) ([]store.WorkCompleteMutation, []falseIdleDiagnostic) {
+func liveReplyForCompletion(live *core.RelayOperationalState, baseline, completedOrdinal uint64) (string, bool) {
+	if live == nil || !live.LastReplyItemKnown {
+		return "", false
+	}
+	if live.TurnCompletion != nil && live.TurnCompletion.CompletedOrdinal > completedOrdinal {
+		return "", false
+	}
+	if live.Assessment != nil && live.Assessment.CompletedOrdinal > completedOrdinal {
+		return "", false
+	}
+	if live.LastHarnessTurnStartedOrdinal != nil && *live.LastHarnessTurnStartedOrdinal > completedOrdinal {
+		return "", false
+	}
+	if live.LatestOrdinal > 0 && live.LatestOrdinal < completedOrdinal {
+		return "", false
+	}
+	if live.LastReplyItemID == "" {
+		if live.LastReplyItemOrdinal > completedOrdinal {
+			return "", false
+		}
+		return "", true
+	}
+	if live.LastReplyItemOrdinal == 0 || live.LastReplyItemOrdinal <= baseline || live.LastReplyItemOrdinal > completedOrdinal {
+		return "", false
+	}
+	return live.LastReplyItemID, true
+}
+
+func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]store.WorkCompleteRow, now int64, facts map[string]store.WorkCompleteSessionFact, fallbackReplies map[string]string) ([]store.WorkCompleteMutation, []falseIdleDiagnostic) {
+	// The trigger advances failure_generation when state or last_error changes;
+	// decisions_epoch also fences same-state archives and real discards.
+	matches := func(record *core.SessionRecord, fact store.WorkCompleteSessionFact, known bool) bool {
+		return facts == nil || (known && record != nil && record.FailureGeneration == fact.FailureGeneration && record.DecisionsEpoch == fact.DecisionsEpoch && record.State == fact.State && record.Archived == fact.Archived)
+	}
 	var mutations []store.WorkCompleteMutation
 	var diagnostics []falseIdleDiagnostic
 	var kids children
@@ -197,15 +230,24 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 		// Ignore rows absent from an older projection snapshot so a freshly
 		// registered session's seeded baseline is never deleted; real session
 		// deletes cascade via the foreign key on session_work_complete.
-		if record != nil && (p.Subagents.ContainsKey(id) || record.Archived) {
+		fact, known := facts[id]
+		if (known && fact.Archived) || (facts == nil && record != nil && record.Archived) || (record != nil && matches(record, fact, known) && p.Subagents.ContainsKey(id)) {
 			mutations = append(mutations, store.WorkCompleteMutation{Delete: true, SessionID: id})
 		}
 	}
 	for id, record := range p.Records.All() {
-		if record.Archived || p.Subagents.ContainsKey(id) {
+		fact, known := facts[id]
+		if !matches(record, fact, known) {
+			continue
+		}
+		if !known {
+			fact = store.WorkCompleteSessionFact{State: record.State, Archived: record.Archived}
+		}
+		if fact.Archived || p.Subagents.ContainsKey(id) {
 			continue
 		}
 		row, exists := rows[id]
+		effectiveBaseline := max(row.CompletedOrdinal, record.DecisionsDiscardedThroughOrdinal)
 		view := p.Sessions.GetShared(id)
 		var live *core.RelayOperationalState
 		if view != nil && view.Operational != nil {
@@ -222,23 +264,30 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 			ordinal, completedAt = live.Assessment.CompletedOrdinal, live.Assessment.CompletedAtMs
 		}
 		baseline := func() {
-			if exists && row.State == store.WorkCompleteStateDismissed && row.EpisodeID == "" && row.CompletedOrdinal >= ordinal {
+			if exists && row.State == store.WorkCompleteStateDismissed && row.EpisodeID == "" && row.ReplyID == "" && row.CompletedOrdinal >= max(ordinal, effectiveBaseline) {
 				return
 			}
 			row.SessionID, row.State, row.EpisodeID = id, store.WorkCompleteStateDismissed, ""
+			row.ReplyID = ""
 			if ordinal > row.CompletedOrdinal {
 				row.CompletedOrdinal, row.CompletedAtMs = ordinal, completedAt
 			}
+			row.CompletedOrdinal = max(row.CompletedOrdinal, effectiveBaseline)
 			row.IdleSinceMs, row.ArmedAtMs, row.UpdatedAtMs = 0, 0, now
 			mutations = append(mutations, store.WorkCompleteMutation{Row: row})
 		}
-		if !record.State.IsActive() {
-			if (exists && (row.State != store.WorkCompleteStateDismissed || row.EpisodeID != "" || ordinal > row.CompletedOrdinal)) || (!exists && ordinal > 0) {
+		if !fact.State.IsActive() {
+			// A move temporarily stops the source. Preserve an already open
+			// episode, but never carry an armed episode across that transition.
+			if fact.State == core.SessionStateStopped && exists && row.State == store.WorkCompleteStateOpen {
+				continue
+			}
+			if (exists && (row.State != store.WorkCompleteStateDismissed || row.EpisodeID != "" || max(ordinal, effectiveBaseline) > row.CompletedOrdinal)) || (!exists && max(ordinal, effectiveBaseline) > 0) {
 				baseline()
 			}
 			continue
 		}
-		if record.State != core.SessionStateRunning {
+		if fact.State != core.SessionStateRunning {
 			continue
 		}
 		dash := p.DashboardIdle.GetShared(id)
@@ -288,9 +337,11 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 			// is still finishing stays disqualified when the subtree settles.
 			armOrdinal, armCompletedAt := ordinal, completedAt
 			if exists {
-				armOrdinal, armCompletedAt = row.CompletedOrdinal, row.CompletedAtMs
+				armOrdinal, armCompletedAt = effectiveBaseline, row.CompletedAtMs
 			}
-			row = store.WorkCompleteRow{SessionID: id, State: store.WorkCompleteStateArmed, CompletedOrdinal: armOrdinal, CompletedAtMs: armCompletedAt, ArmedAtMs: now, UpdatedAtMs: now}
+			armOrdinal = max(armOrdinal, effectiveBaseline)
+			prevReplyID := row.ReplyID
+			row = store.WorkCompleteRow{ReplyID: prevReplyID, SessionID: id, State: store.WorkCompleteStateArmed, CompletedOrdinal: armOrdinal, CompletedAtMs: armCompletedAt, ArmedAtMs: now, UpdatedAtMs: now}
 			mutations = append(mutations, store.WorkCompleteMutation{Row: row})
 		case core.DashboardIdleIdle:
 			if !exists {
@@ -299,7 +350,7 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 			}
 			attention := p.Metadata.SessionAttention.GetShared(id)
 			disqualified := record.NotificationsIgnored || (attention != nil && (*attention == core.SessionAttentionNeedsInput || *attention == core.SessionAttentionFailed || *attention == core.SessionAttentionUnreachable))
-			newCompletion := ordinal > row.CompletedOrdinal
+			newCompletion := ordinal > effectiveBaseline
 			if newCompletion && outcome != nil && outcome.Result().Kind != core.TurnResultKindCompleted {
 				disqualified = true
 			}
@@ -310,10 +361,22 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 				baseline()
 				continue
 			}
-			if row.State == store.WorkCompleteStateArmed || ordinal > row.CompletedOrdinal {
+			if row.State == store.WorkCompleteStateArmed || newCompletion {
+				prevReplyID := row.ReplyID
+				row.ReplyID = ""
+				if newCompletion {
+					if reply, ok := liveReplyForCompletion(live, effectiveBaseline, ordinal); ok {
+						row.ReplyID = reply
+					} else {
+						row.ReplyID = fallbackReplies[id]
+					}
+					if row.ReplyID == prevReplyID {
+						row.ReplyID = ""
+					}
+				}
 				row.SessionID = id
 				episode := fmt.Sprintf("%d:%d:%d:%d", ordinal, completedAt, time.Now().UnixNano(), workCompleteEpisodeSequence.Add(1))
-				row.State, row.EpisodeID, row.CompletedOrdinal, row.CompletedAtMs, row.IdleSinceMs, row.UpdatedAtMs = store.WorkCompleteStateOpen, episode, ordinal, completedAt, now, now
+				row.State, row.EpisodeID, row.CompletedOrdinal, row.CompletedAtMs, row.IdleSinceMs, row.UpdatedAtMs = store.WorkCompleteStateOpen, episode, max(ordinal, effectiveBaseline), completedAt, now, now
 				mutations = append(mutations, store.WorkCompleteMutation{Row: row})
 			}
 		}
@@ -322,69 +385,82 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 }
 
 func runWorkCompleteTracker(ctx context.Context, state *RuntimeState, cancellation context.Context) error {
-	if core.UpgradeWaitForStartupRecovery(cancellation) != nil {
-		return nil
-	}
-	revisions := state.Revisions()
-	defer revisions.Close()
-	backoff := alertRetryFirst
-	for {
-		revisions.BorrowAndUpdate()
+	return runNotificationTracker(ctx, state, cancellation, func() (notificationObservation, error) {
 		projection, err := state.runtimePublication()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		admission, err := core.UpgradeActivityUnlessDraining("work-complete reconciliation")
-		var observation notificationObservation = notificationObservationObserved{}
 		if err != nil {
-			observation = notificationObservationDeferred{}
-		} else {
-			type result struct {
-				changed     bool
-				diagnostics []falseIdleDiagnostic
-				err         error
+			return notificationObservationDeferred{}, nil
+		}
+		type result struct {
+			changed     bool
+			diagnostics []falseIdleDiagnostic
+			err         error
+		}
+		// Resolve transcript fallbacks before acquiring the database write lock.
+		var fallbackCandidates map[string]uint64
+		for id, record := range projection.Records.All() {
+			if record.Archived || record.NotificationsIgnored || record.State != core.SessionStateRunning || projection.Subagents.ContainsKey(id) {
+				continue
 			}
-			// An admitted write must finish before releasing its upgrade activity,
-			// even if shutdown cancels the observer while SQLite is committing.
-			out, blockingErr := store.Blocking(context.Background(), func() (result, error) {
-				var diagnostics []falseIdleDiagnostic
-				changed, err := store.ReconcileWorkComplete(func(rows map[string]store.WorkCompleteRow) ([]store.WorkCompleteMutation, error) {
-					mutations, found := workCompleteTransitions(&projection, rows, core.EpochMillis())
-					diagnostics = found
-					return mutations, nil
-				})
-				return result{changed, diagnostics, err}, nil
+			dash := projection.DashboardIdle.GetShared(id)
+			if dash == nil || dash.SubtreeState != core.DashboardIdleIdle {
+				continue
+			}
+			ordinal := sessionCompletedOrdinal(&projection, id)
+			if ordinal <= record.DecisionsDiscardedThroughOrdinal {
+				continue
+			}
+			var live *core.RelayOperationalState
+			if view := projection.Sessions.GetShared(id); view != nil && view.Operational != nil {
+				live = view.Operational.Get()
+			}
+			if _, ok := liveReplyForCompletion(live, record.DecisionsDiscardedThroughOrdinal, ordinal); ok {
+				continue
+			}
+			if fallbackCandidates == nil {
+				fallbackCandidates = map[string]uint64{}
+			}
+			fallbackCandidates[id] = ordinal
+		}
+		var fallbackReplies map[string]string
+		if len(fallbackCandidates) > 0 {
+			var readErr error
+			fallbackReplies, readErr = store.Blocking(context.Background(), func() (map[string]string, error) {
+				return store.LastMaterializedTextAgentReplyIDs(fallbackCandidates)
 			})
-			admission.Release()
-			if blockingErr != nil {
-				return blockingErr
-			}
-			if out.err != nil {
-				slog.Warn("work-complete reconciliation failed; retrying", "error", out.err)
-				observation = notificationObservationFailed{}
-			} else {
-				for _, d := range out.diagnostics {
-					state.recordWorkCompleteDiagnostic("", d.sessionID, "false-idle", "observed", "resumed", d.fields)
-				}
-				if out.changed {
-					state.publishRevision()
-				}
+			if readErr != nil {
+				admission.Release()
+				slog.Warn("work-complete fallback read failed; retrying", "error", readErr)
+				return notificationObservationFailed{}, nil
 			}
 		}
-		if cancellation.Err() != nil {
-			return nil
+		// An admitted write finishes before releasing its upgrade activity.
+		out, blockingErr := store.Blocking(context.Background(), func() (result, error) {
+			var diagnostics []falseIdleDiagnostic
+			changed, err := store.ReconcileWorkComplete(func(rows map[string]store.WorkCompleteRow, facts map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
+				m, d := workCompleteTransitions(&projection, rows, core.EpochMillis(), facts, fallbackReplies)
+				diagnostics = d
+				return m, nil
+			})
+			return result{changed, diagnostics, err}, nil
+		})
+		admission.Release()
+		if blockingErr != nil {
+			return nil, blockingErr
 		}
-		proceed, err := waitForNotificationChange(ctx, observation, revisions, cancellation, backoff)
-		if err != nil {
-			return err
+		if out.err != nil {
+			slog.Warn("work-complete reconciliation failed; retrying", "error", out.err)
+			return notificationObservationFailed{}, nil
 		}
-		if !proceed {
-			return nil
+		for _, d := range out.diagnostics {
+			state.recordWorkCompleteDiagnostic("", d.sessionID, "false-idle", "observed", "resumed", d.fields)
 		}
-		if _, failed := observation.(notificationObservationFailed); failed {
-			backoff = min(backoff*2, alertRetryLongest)
-		} else {
-			backoff = alertRetryFirst
+		if out.changed {
+			state.publishRevision()
 		}
-	}
+		return notificationObservationObserved{}, nil
+	})
 }

@@ -50,11 +50,6 @@ type selectedMirror struct {
 	IsSealed       bool
 }
 
-// Rust: `From::from` for `SelectedMirror`.
-func selectedMirrorFromSessionMirrorRecord(mirror *store.SessionMirrorRecord) selectedMirror {
-	return newSelectedMirror(mirror)
-}
-
 //sumtype:decl
 type restoreSource interface{ isRestoreSource() }
 
@@ -82,10 +77,6 @@ func restoreSourceIdReceiptKey(self restoreSourceId) string {
 	return restoreSourceIdKey(self)
 }
 
-func mirrorMissingRepositories(session *core.SessionRecord, config *core.Config, mirror *store.SessionMirrorRecord) ([]string, error) {
-	return mirrorMissingRepositoriesOf(session, config, mirror)
-}
-
 func mirrorRestoreNotice(generation *selectedMirror) (l10n.Message, bool) {
 	return mirrorRestoreNoticeOf(generation)
 }
@@ -101,15 +92,6 @@ func ensureMirrorCheckoutOwned(source restoreSource, checkout core.Checkout) err
 // Resolve inherited container-only settings once for both Move and Resume.
 func destinationSettings(target core.TargetTemplate, inheritedSize core.SessionResourceAllocation, inheritedMounts []core.AdditionalMount, requestedSize core.SessionResourceAllocation, requestedMounts *[]core.AdditionalMount) (core.SessionResourceAllocation, []core.AdditionalMount, *l10n.Message) {
 	return destinationSettingsOf(target, inheritedSize, inheritedMounts, requestedSize, requestedMounts)
-}
-
-// Decode a published mirror manifest and verify every file it names.
-func verifyPublishedMirror(sessionID string, generation *store.SessionMirrorRecord) (checkpoint.VerifiedPublishedMirror, error) {
-	return verifyPublishedMirrorOf(sessionID, generation)
-}
-
-func verifyPublishedMirrorScope(sessionID string, generation *store.SessionMirrorRecord, scope restoreScope) (checkpoint.VerifiedPublishedMirror, *core.SyncWorkerFields, error) {
-	return verifyPublishedMirrorScopeOf(sessionID, generation, scope)
 }
 
 // A verified recovery copy, its repository coverage, and rejected candidates.

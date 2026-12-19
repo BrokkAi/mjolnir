@@ -525,7 +525,7 @@ func TestRestartIntentChecksCancellationAndRecordsItsSealedCheckpoint(t *testing
 		saved[0].CheckpointSHA256 == nil || *saved[0].CheckpointSHA256 != sealed {
 		t.Fatalf("saved intents = %+v", saved)
 	}
-	if _, err := store.PublishGeneration("session-1", 1, 0, "cancel-test", "{}", true); err != nil {
+	if _, err := store.PublishGeneration("session-1", 1, 0, "cancel-test", store.MirrorManifestSHA256([]byte("{}")), true); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.RecordSuspendGeneration("session-1", 1, false); err != nil {
@@ -628,7 +628,7 @@ func TestRestartIntentChecksCancellationAndRecordsItsSealedCheckpoint(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.PublishGeneration(recovering.ID, 1, 0, "cancel-recovery", "{}", true); err != nil {
+	if _, err := store.PublishGeneration(recovering.ID, 1, 0, "cancel-recovery", store.MirrorManifestSHA256([]byte("{}")), true); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.RecordSuspendGeneration(recovering.ID, 1, false); err != nil {

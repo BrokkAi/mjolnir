@@ -57,6 +57,19 @@ type HostShared struct {
 // String is Rust's Debug.
 func (h TurnReviewHost) String() string { return "TurnReviewHost" }
 
+// NotifySessionSuspended reconciles check-in cards after a committed stop.
+func (h TurnReviewHost) NotifySessionSuspended(ctx context.Context, sessionID string) error {
+	reply, answer := async.NewOneshot[error]()
+	if err := sendHostEvent(h.Events, HostEventSessionSuspended{SessionID: sessionID, Reply: reply}); err != nil {
+		return err
+	}
+	result, err := answer.Recv(ctx)
+	if err != nil {
+		return err
+	}
+	return result
+}
+
 func (h TurnReviewHost) RecordSupervisorCheckin(sessionID string) {
 	_ = h.Events.Send(HostEventRecordSupervisorCheckin{SessionID: sessionID})
 }

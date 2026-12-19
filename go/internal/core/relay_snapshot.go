@@ -956,6 +956,10 @@ func (h InPlaceMoveHold) MarshalJSON() ([]byte, error) {
 // they are plain values. Slices without omitempty must be non-nil to encode
 // as [] rather than null.
 type RelayOperationalState struct {
+	LastReplyItemID      string `json:"last_reply_item_id,omitempty"`
+	LastReplyItemOrdinal uint64 `json:"last_reply_item_ordinal,omitempty"`
+	LastReplyItemKnown   bool   `json:"last_reply_item_known,omitempty"`
+
 	ReviewOpen              bool                 `json:"review_open,omitempty"`
 	RecordedHandbacks       []SubagentHandback   `json:"recorded_handbacks,omitempty"`
 	LocallyReportedFinishes []LocalFinishReceipt `json:"locally_reported_finishes,omitempty"`
@@ -1148,6 +1152,16 @@ func (s *RelayOperationalState) RetainedEventOrdinal() uint64 {
 		protocol = *s.RelayProtocolVersion
 	}
 	return retainedEventOrdinal(protocol, s.AcknowledgedThrough, s.RecoveryFloorOrdinal)
+}
+
+func (s *RelayOperationalState) SupportsLastReplyItem() bool {
+	return s.RelayProtocolVersion != nil && *s.RelayProtocolVersion >= RelayLastReplyIDProtocol
+}
+
+func (s *RelaySnapshot) resetLastReplyItem() {
+	s.LastReplyItemID = ""
+	s.LastReplyItemOrdinal = 0
+	s.LastReplyItemKnown = true
 }
 
 func (s *RelayOperationalState) SupportsNotificationStack() bool {
@@ -2171,6 +2185,10 @@ func (u *NativeSessionUse) UnmarshalJSON(data []byte) error {
 // refused. Maps and slices without omitempty must be non-nil to encode as {}
 // or [] rather than null; NewRelaySnapshot makes them so.
 type RelaySnapshot struct {
+	LastReplyItemID      string `json:"last_reply_item_id,omitempty"`
+	LastReplyItemOrdinal uint64 `json:"last_reply_item_ordinal,omitempty"`
+	LastReplyItemKnown   bool   `json:"last_reply_item_known,omitempty"`
+
 	ReviewOpen              bool                 `json:"review_open,omitempty"`
 	RecordedHandbacks       []SubagentHandback   `json:"recorded_handbacks,omitempty"`
 	LocallyReportedFinishes []LocalFinishReceipt `json:"locally_reported_finishes,omitempty"`
@@ -2616,6 +2634,10 @@ func (s *RelaySnapshot) OperationalState() RelayOperationalState {
 		inPlaceMoveHold = &hold
 	}
 	return RelayOperationalState{
+		LastReplyItemID:      s.LastReplyItemID,
+		LastReplyItemOrdinal: s.LastReplyItemOrdinal,
+		LastReplyItemKnown:   s.LastReplyItemKnown,
+
 		ReviewOpen:                    s.ReviewOpen,
 		RecordedHandbacks:             DeepClone(s.RecordedHandbacks),
 		LocallyReportedFinishes:       DeepClone(s.LocallyReportedFinishes),

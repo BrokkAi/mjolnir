@@ -166,7 +166,11 @@ func clipMessageReply(s string) string {
 // CompactMessageState trims raw previous_replies once and places
 // latest_user_message immediately adjacent to message, matching the frozen
 // GLiDE v2 evaluation wire format. Callers must pass uncompacted replies;
-// assistant text is never inspected for synthetic markers.
+// assistant text is never inspected for synthetic markers. The wire key stays
+// "message" even though the frozen v2 prompt prose refers to current_message:
+// all 19,900 calibration and confirmation runs used that exact pair, so
+// renaming either side invalidates the frozen calibration (#2198 tracks
+// aligning them on the next model revision).
 func CompactMessageState(request any) (jsonvalue.Object, error) {
 	user, userOK := agentJSONString(request, "latest_user_message")
 	message, messageOK := agentJSONString(request, "message")
@@ -236,14 +240,14 @@ func (p *Probabilities) messageAnswerCutoff(user, message string, previous int) 
 	impGe3 := imp.Three + imp.Four + imp.Five
 
 	rest := messageV2Intercept +
-		messageV2WOperatorPin*math.Log(max(1e-6, opPin)) +
-		messageV2WRolePos*math.Log(max(0.01, rolePos)) +
-		messageV2WRoleFresh*math.Log(max(0.05, roleNotStale)) +
-		messageV2WIntentPos*math.Log(max(0.05, intentPos)) +
-		messageV2WImpGe3*math.Log(max(0.05, impGe3)) +
-		messageV2WLogUser*math.Log1p(float64(utf8.RuneCountInString(user))) +
-		messageV2WLogMessage*math.Log1p(float64(utf8.RuneCountInString(message))) +
-		messageV2WLogPrev*math.Log1p(float64(max(0, min(messageV2PrevCap, previous))))
+		float64(messageV2WOperatorPin*math.Log(max(1e-6, opPin))) +
+		float64(messageV2WRolePos*math.Log(max(0.01, rolePos))) +
+		float64(messageV2WRoleFresh*math.Log(max(0.05, roleNotStale))) +
+		float64(messageV2WIntentPos*math.Log(max(0.05, intentPos))) +
+		float64(messageV2WImpGe3*math.Log(max(0.05, impGe3))) +
+		float64(messageV2WLogUser*math.Log1p(float64(utf8.RuneCountInString(user)))) +
+		float64(messageV2WLogMessage*math.Log1p(float64(utf8.RuneCountInString(message)))) +
+		float64(messageV2WLogPrev*math.Log1p(float64(max(0, min(messageV2PrevCap, previous)))))
 	if strings.Contains(user, "?") {
 		rest += messageV2WHasQ
 	}
@@ -253,7 +257,7 @@ func (p *Probabilities) messageAnswerCutoff(user, message string, previous int) 
 	case logCut > 0:
 		return 1.01
 	case logCut <= logFloor:
-		if messageV2WAnswerYes*logFloor+rest >= 0 {
+		if float64(messageV2WAnswerYes*logFloor)+rest >= 0 {
 			return 0.0
 		}
 		return math.Nextafter(messageV2AnswerFloor, 1.0)

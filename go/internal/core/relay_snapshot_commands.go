@@ -292,6 +292,7 @@ func (s *RelaySnapshot) ApplyHarnessTurnStarted(startedAtMs int64, ordinal uint6
 	}
 	snapshot.LastHarnessTurnStartedOrdinal = &ordinal
 	if snapshot.Execution == RelayExecutionStateIdle {
+		snapshot.resetLastReplyItem()
 		snapshot.Execution = RelayExecutionStateRunning
 	}
 
@@ -483,6 +484,7 @@ func (s *RelaySnapshot) ApplyCommandStarted(commandID string, startedAtMs int64)
 		queued := snapshot.QueuedPrompts[index]
 		snapshot.QueuedPrompts = slices.Delete(snapshot.QueuedPrompts, index, index+1)
 		snapshot.Execution = RelayExecutionStateRunning
+		snapshot.resetLastReplyItem()
 		// New input supersedes the finished turn the liveness describes once
 		// it runs, not while it is only queued: a queued prompt that is
 		// dropped leaves the child held.

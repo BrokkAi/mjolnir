@@ -220,7 +220,7 @@ func TestRemovingACachedContainerReleasesItsWorkspacesFromTheSharedCache(t *test
 		"git_notices":           []string{},
 	})
 	requireNoError(t, err)
-	_, err = store.PublishGeneration(sessionID, 1, 0, "complete", string(manifest), false)
+	_, err = store.PublishTestGeneration(sessionID, 1, 0, "complete", string(manifest), false)
 	requireNoError(t, err)
 	err = store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
 		return controller.cleanupStoppedTargetWith(ctx, sessionID, executor, func(*core.SessionRecord) error { return nil })

@@ -108,7 +108,7 @@ it('shares a pending answer across the conversation and Priority without sending
   const { rerender } = render(item);
   fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'Still drafting' } });
   fireEvent.click(screen.getByText(/1\. Alpha/));
-  rerender(<DecisionCardItem card={card} row={row} now={10} conversation={{ resume: vi.fn() }} />);
+  rerender(<DecisionCardItem card={card} row={row} now={10} conversation />);
   expect(screen.queryByLabelText('Quick Reply')).toBeNull();
   expect(screen.queryByText(/Skip|Open Session/)).toBeNull();
   fireEvent.click(screen.getByText('Confirm selection'));
@@ -118,7 +118,7 @@ it('shares a pending answer across the conversation and Priority without sending
   expect(screen.getByText('Confirm selection')).toBeDisabled();
 });
 
-it('retains a draft after conflict and disables answers while suspended', async () => {
+it('retains a draft after a conflict', async () => {
   const dispatch = vi.fn().mockRejectedValue(new Error('409 conflict'));
   useSessionStore.getState().applySnapshot({ ...snapshot([row], { sequence: 1 }), decision_cards: [card] });
   useSessionStore.setState({ dispatchAction: dispatch });
@@ -127,10 +127,6 @@ it('retains a draft after conflict and disables answers while suspended', async 
   fireEvent.click(screen.getByText('Send'));
   expect(await screen.findByRole('alert')).toHaveTextContent('409 conflict');
   expect(screen.getByLabelText('Quick Reply')).toHaveValue('Keep this');
-  act(() => { useSessionStore.getState().applyFrame({ kind: 'decision_card', card: { ...card, suspended: true } }); });
-  expect(screen.getByText('Suspended — resume to answer')).toBeInTheDocument();
-  expect(screen.getByText('Resume')).toBeInTheDocument();
-  expect(screen.getByLabelText('Quick Reply')).toBeDisabled();
   view.unmount();
 });
 
@@ -208,8 +204,7 @@ it('streams sorted cards, updates context and suspension, and removes cards', ()
   });
   expect(useSessionStore.getState().decisionCards.map(c => c.decision_id)).toEqual(['a', 'b', 'd1']);
   expect(screen.getAllByRole('listitem').slice(0, 3).map(item => within(item).getByRole('heading').textContent)).toEqual(['Choose direction', 'Second', 'First']);
-  act(() => { useSessionStore.getState().applyFrame({ kind: 'decision_card', card: { ...first, suspended: true, context_qa: [{ id: 'new', question: 'Added?', answer: 'Yes' }] } }); });
-  expect(screen.getByText('Suspended — resume to answer')).toBeInTheDocument();
+  act(() => { useSessionStore.getState().applyFrame({ kind: 'decision_card', card: { ...first, context_qa: [{ id: 'new', question: 'Added?', answer: 'Yes' }] } }); });
   expect(screen.getByText(/Added\?/)).toBeInTheDocument();
   act(() => { useSessionStore.getState().applyFrame({ kind: 'decision_card_removed', decision_id: 'a' }); });
   expect(screen.queryByText('First')).not.toBeInTheDocument();

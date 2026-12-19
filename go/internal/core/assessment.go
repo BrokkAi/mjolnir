@@ -885,6 +885,10 @@ type CheckpointOpenRequest struct {
 // Checkpoint is kept at the archive boundary as JSON so canonical equality
 // remains exact.
 type Checkpoint struct {
+	LastReplyItemID      string `json:"last_reply_item_id,omitempty"`
+	LastReplyItemOrdinal uint64 `json:"last_reply_item_ordinal,omitempty"`
+	LastReplyItemKnown   bool   `json:"last_reply_item_known,omitempty"`
+
 	PendingRatings   map[string]SharedSnapshot[TurnAssessment] `json:"pending_ratings,omitempty"`
 	PublishedRatings map[string]MessagePosition                `json:"published_ratings,omitempty"`
 	MessageStream    *MessageStream                            `json:"message_stream,omitempty"`

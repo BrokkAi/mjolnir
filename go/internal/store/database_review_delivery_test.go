@@ -133,6 +133,7 @@ func TestDeliverReviewVerdictAtomicAndRouting(t *testing.T) {
 func TestSupervisorCheckinSkipsOpenCardRoots(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	r := session("lead", "project")
+	r.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
@@ -173,6 +174,7 @@ func TestSupervisorCheckinSkipsOpenCardRoots(t *testing.T) {
 func TestSupervisorCheckinIgnoresLeftoverCardFromOlderChain(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	r := session("lead", "project")
+	r.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &r); err != nil {
 		t.Fatal(err)
 	}
@@ -208,6 +210,7 @@ func TestDeliverReviewVerdictReconcilesLegacyOutbox(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "db.sqlite")
 			r := session("lead", "project")
+			r.State = core.SessionStateRunning
 			if err := SaveSessionTo(path, &r); err != nil {
 				t.Fatal(err)
 			}
@@ -287,6 +290,7 @@ func TestReviewVerdictArmsWithoutCreatingCardAtEveryCheckin(t *testing.T) {
 		t.Run(fmt.Sprint(round), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "review.sqlite")
 			record := session("lead", "project")
+			record.State = core.SessionStateRunning
 			if err := SaveSessionTo(path, &record); err != nil {
 				t.Fatal(err)
 			}
@@ -326,6 +330,7 @@ func TestReviewVerdictArmsWithoutCreatingCardAtEveryCheckin(t *testing.T) {
 func TestReplayedLegacyVerdictPreservesCurrentCardGate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	record := session("lead", "project")
+	record.State = core.SessionStateRunning
 	if err := SaveSessionTo(path, &record); err != nil {
 		t.Fatal(err)
 	}
@@ -362,6 +367,7 @@ func TestReplayedLegacyVerdictPreservesCurrentCardGate(t *testing.T) {
 func TestReviewRunsAtomicDeliveryAndOverrideRetry(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	record := session("lead", "project")
+	record.State = core.SessionStateRunning
 	schemaTestMust(t, SaveSessionTo(path, &record))
 	conn, err := open(path)
 	schemaTestMust(t, err)

@@ -482,7 +482,11 @@ export function decisionSessionGroups(
 
 /** Live status label for Decisions session headers and card metadata. */
 export function decisionSessionStatusLabel(row: SessionRow, suspended: boolean | undefined, suspendedLabel: string): string {
-  if (suspended) return suspendedLabel;
+  return suspended ? suspendedLabel : liveSessionStatusLabel(row);
+}
+
+/** Status label for a session whose Decisions are open (suspended sessions hold none). */
+export function liveSessionStatusLabel(row: SessionRow): string {
   if (row.verdict?.working) return t('● working');
   if (row.verdict?.subtree_idle ?? row.verdict?.idle ?? row.is_idle) return t('Idle');
   return tc('session state', 'Live');

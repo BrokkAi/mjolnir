@@ -105,7 +105,8 @@ func verifiedBorrowedMirror(record *core.SessionRecord) (bool, error) {
 		return false, err
 	}
 	var manifest checkpoint.Manifest
-	if err := json.Unmarshal([]byte(mirror.ManifestJSON), &manifest); err != nil {
+	data, _, err := mirror.ReadManifest()
+	if err != nil || json.Unmarshal(data, &manifest) != nil {
 		return false, nil
 	}
 	if _, borrowed := manifest.Git.(core.GitCaptureBorrowed); !borrowed ||

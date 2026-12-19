@@ -2300,6 +2300,10 @@ func (d *DashboardState) ClearPriorityTextSelection(generation uint64) {
 // AutoscrollNotificationSelection: selection edge scrolling uses the stream's
 // scroll offset.
 func (d *DashboardState) AutoscrollNotificationSelection(direction int8) {
+	if !d.inlineDecisions.area.Empty() {
+		d.inlineDecisions.top = max(0, min(d.inlineDecisions.top+int(direction), d.inlineDecisions.rows-d.inlineDecisions.height))
+		return
+	}
 	d.scrollNotification(int16(direction))
 }
 

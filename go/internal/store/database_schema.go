@@ -66,14 +66,19 @@ type Transaction struct {
 	connection *Connection
 	// immediate is whether the transaction took the write lock when it
 	// began.
-	immediate bool
+	immediate              bool
+	decisionCardsWithdrawn bool
 }
 
 // Commit commits the transaction. Inside a writer job it first checks the
 // state the job would publish, and rolls back when that state is invalid.
 func (t *Transaction) Commit() error {
 	defer t.ended()
-	return t.connection.commitChecked(t)
+	err := t.connection.commitChecked(t)
+	if err == nil && t.decisionCardsWithdrawn {
+		decisionCardsWriteRevision.Add(1)
+	}
+	return err
 }
 
 // Rollback undoes the transaction; after Commit it does nothing.
@@ -6529,6 +6534,39 @@ PRAGMA user_version=%[1]d;`, historyStoreRevision)); err != nil {
 		}
 	}
 
+	// Older writers would replace the build without updating its manifest digest.
+	if version < mirrorManifestRevision {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		present, err := tableHasColumn(tx, "session_mirrors", "manifest_sha256")
+		if err != nil {
+			return err
+		}
+		if !present {
+			// NULL keeps the inline manifest authoritative without scanning old rows.
+			if _, err := tx.Exec("ALTER TABLE session_mirrors ADD COLUMN manifest_sha256 TEXT"); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, mirrorManifestRevision)); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+
+	if version < priorityRedesignRevision {
+		if err := migratePriorityRedesign(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
@@ -7517,3 +7555,103 @@ CREATE TABLE IF NOT EXISTS history_native_ownership (
 ) STRICT;
 
 `
+
+func migratePriorityRedesign(c *Connection) error {
+	tx, err := c.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, col := range []struct{ table, name, definition string }{
+		{"sessions", "decisions_discarded_through_ordinal", "INTEGER NOT NULL DEFAULT 0"},
+		{"sessions", "decisions_epoch", "INTEGER NOT NULL DEFAULT 0"},
+		{"session_work_complete", "reply_id", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		has, e := tableHasColumn(tx, col.table, col.name)
+		if e != nil {
+			return e
+		}
+		if !has {
+			if _, e = tx.Exec("ALTER TABLE " + col.table + " ADD COLUMN " + col.name + " " + col.definition); e != nil {
+				return e
+			}
+		}
+	}
+	rows, err := tx.Query("SELECT s.session_id,s.archived,EXISTS(SELECT 1 FROM session_suspend_generations g WHERE g.session_id=s.session_id AND g.generation>0) FROM sessions s WHERE s.archived=1 OR s.state='stopped'")
+	if err != nil {
+		return err
+	}
+	type candidate struct {
+		id       string
+		archived bool
+		pinned   bool
+	}
+	var candidates []candidate
+	for rows.Next() {
+		var v candidate
+		if err = rows.Scan(&v.id, &v.archived, &v.pinned); err != nil {
+			rows.Close()
+			return err
+		}
+		candidates = append(candidates, v)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	// Compute per-session answer watermarks (including already-dismissed historical
+	// answers) in a single pass over activity_feed_entries so upgrade stays O(A + S).
+	answerOrdinals := map[string]uint64{}
+	if len(candidates) > 0 {
+		arows, err := tx.Query(`SELECT json_extract(entry_json,'$.session_id'), max(CAST(json_extract(entry_json,'$.completion.completed_ordinal') AS INTEGER))
+			FROM activity_feed_entries
+			WHERE json_extract(entry_json,'$.completion.relevance.answer')=1
+				AND json_extract(entry_json,'$.session_id') IS NOT NULL
+				AND json_extract(entry_json,'$.completion.completed_ordinal') IS NOT NULL
+			GROUP BY json_extract(entry_json,'$.session_id')`)
+		if err != nil {
+			return err
+		}
+		for arows.Next() {
+			var sid string
+			var ord int64
+			if err = arows.Scan(&sid, &ord); err != nil {
+				arows.Close()
+				return err
+			}
+			if ord > 0 {
+				answerOrdinals[sid] = uint64(ord)
+			}
+		}
+		err = arows.Err()
+		arows.Close()
+		if err != nil {
+			return err
+		}
+	}
+	nowMs := core.EpochMillis()
+	for _, v := range candidates {
+		if !v.archived {
+			moving, e := moveRetainsStoppedSessionWith(tx, v.id, v.pinned)
+			if e != nil {
+				return e
+			}
+			if moving {
+				if err := PreserveOpenWorkCompleteOnTemporaryStopInTx(tx, v.id, nowMs); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		ord := answerOrdinals[v.id]
+		if _, _, err = discardSessionDecisionsInTx(tx, v.id, nowMs, &ord); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(fmt.Sprintf("INSERT INTO schema_migrations(version,applied_at) VALUES (%[1]d,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now')); PRAGMA user_version=%[1]d;", priorityRedesignRevision))
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}

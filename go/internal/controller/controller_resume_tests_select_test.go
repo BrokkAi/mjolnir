@@ -135,7 +135,7 @@ func TestOriginlessCloneMirrorVerifiesAndRestoresOnItsSourceHost(t *testing.T) {
 
 func publishTestGeneration(t *testing.T, sessionID string, generation int64, buildDir string, manifest string) {
 	t.Helper()
-	_, err := store.PublishGeneration(sessionID, generation, 0, buildDir, manifest, false)
+	_, err := store.PublishTestGeneration(sessionID, generation, 0, buildDir, manifest, false)
 	requireNoError(t, err)
 }
 
@@ -341,7 +341,9 @@ func TestMultiRepoLiveMirrorRestoreSelectsNewestCompleteSource(t *testing.T) {
 	if generation == nil {
 		t.Fatal("the published generation is missing")
 	}
-	selected := selectedMirrorFromSessionMirrorRecord(generation)
+	_, digest, err := generation.ReadManifest()
+	requireNoError(t, err)
+	selected := newSelectedMirror(generation, digest)
 	notice, ok := mirrorRestoreNotice(&selected)
 	wantNotice := "Restored from the live checkpoint taken at " + generation.PublishedAt + "; work after that time isn't included."
 	if !ok || notice.English() != wantNotice {
@@ -349,12 +351,11 @@ func TestMultiRepoLiveMirrorRestoreSelectsNewestCompleteSource(t *testing.T) {
 	}
 	sealed := *generation
 	sealed.IsSealed = true
-	sealedSelection := selectedMirrorFromSessionMirrorRecord(&sealed)
+	sealedSelection := newSelectedMirror(&sealed, digest)
 	if _, ok := mirrorRestoreNotice(&sealedSelection); ok {
 		t.Fatal("a sealed generation has a restore notice")
 	}
-	missing, err := mirrorMissingRepositories(&session, &config, generation)
-	requireNoError(t, err)
+	missing := mirrorMissingRepositories(&session, &config, &manifest)
 	if len(missing) != 0 {
 		t.Fatalf("missing = %v", missing)
 	}
@@ -370,8 +371,7 @@ func TestMultiRepoLiveMirrorRestoreSelectsNewestCompleteSource(t *testing.T) {
 	rawBundle.Repositories = slices.Clone(rawBundle.Repositories)
 	rawBundle.Repositories[0].ID = "renamed-primary"
 	rawConfig.Bundles[session.BundleID] = rawBundle
-	rawMissing, err := mirrorMissingRepositories(&rawSession, &rawConfig, generation)
-	requireNoError(t, err)
+	rawMissing := mirrorMissingRepositories(&rawSession, &rawConfig, &manifest)
 	if len(rawMissing) != 0 {
 		t.Fatalf("raw missing = %v", rawMissing)
 	}
@@ -433,10 +433,7 @@ func TestMultiRepoLiveMirrorRestoreSelectsNewestCompleteSource(t *testing.T) {
 	if err := controller.ensureMirrorSessionOwned(restoreSourceMirror{value: chosen}, session.ID); err == nil || err.Error() != notOwned {
 		t.Fatalf("error = %v", err)
 	}
-	latest, err := store.LoadPublishedGeneration(session.ID)
-	requireNoError(t, err)
-	missing, err = mirrorMissingRepositories(&session, &config, latest)
-	requireNoError(t, err)
+	missing = selection.MissingRepositories
 	if !slices.Equal(missing, []string{"second"}) {
 		t.Fatalf("missing = %v", missing)
 	}
@@ -511,7 +508,7 @@ func TestRestoreSourceVerificationFallsBackAndReportsEveryFailure(t *testing.T) 
 	publishTestGeneration(t, session.ID, 1, "no-fields", mustMarshalManifest(t, &missingFields))
 	generation, err := store.LoadPublishedGeneration(session.ID)
 	requireNoError(t, err)
-	if _, err := verifyPublishedMirror(session.ID, generation); err == nil {
+	if _, err := verifyPublishedMirror(generation, restoreScopeFullRestore); err == nil {
 		t.Fatal("a mirror without worker fields verified")
 	}
 	selection, err := selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
@@ -523,7 +520,7 @@ func TestRestoreSourceVerificationFallsBackAndReportsEveryFailure(t *testing.T) 
 	publishTestGeneration(t, session.ID, 2, "wrong-ordinal", mustMarshalManifest(t, &wrongOrdinal))
 	generation, err = store.LoadPublishedGeneration(session.ID)
 	requireNoError(t, err)
-	if _, err := verifyPublishedMirror(session.ID, generation); err == nil {
+	if _, err := verifyPublishedMirror(generation, restoreScopeFullRestore); err == nil {
 		t.Fatal("a mirror with the wrong worker fields ordinal verified")
 	}
 	selection, err = selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)

@@ -278,7 +278,7 @@ func TestGoneSourceMoveGivesResumeHintWithoutTransition(t *testing.T) {
 		}
 		manifestJSON, err := core.SerdeJSON(manifest)
 		admissionUnwrap(t, err)
-		_, err = store.PublishGeneration(session.ID, 1, 0, "missing", string(manifestJSON), false)
+		_, err = store.PublishTestGeneration(session.ID, 1, 0, "missing", string(manifestJSON), false)
 		admissionUnwrap(t, err)
 		admissionUnwrap(t, store.ReplaceMaterializedQueuedPrompts(session.ID, []core.MaterializedQueuedPrompt{{
 			AcceptedOrdinal: nil,

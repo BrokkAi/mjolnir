@@ -229,6 +229,7 @@ func (s *RelaySnapshot) ApplyConfigurationUpdated(key, value string) {
 // state.
 func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate, ordinal uint64, at int64) (bool, error) {
 	update := &event.Update
+	oldID, oldOrdinal, oldKnown := s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown
 	if event.RatingItem != "" {
 		s.observeMessage(event, ordinal, at)
 	}
@@ -255,6 +256,19 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 
 	if update.Kind == acpschema.SessionUpdateKindAgentMessageChunk && update.AgentMessageChunk != nil {
 		chunk := update.AgentMessageChunk
+		if s.Execution != RelayExecutionStateIdle && chunk.Content.Kind == acpschema.ContentBlockKindText && chunk.Content.Text != nil && strings.TrimSpace(chunk.Content.Text.Text) != "" {
+			if event.RatingItem != "" {
+				s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = event.RatingItem, ordinal, true
+			} else if chunk.MessageID != nil {
+				nextID := "agent:" + string(*chunk.MessageID)
+				if s.LastReplyItemID != nextID || !s.LastReplyItemKnown {
+					s.LastReplyItemOrdinal = ordinal
+				}
+				s.LastReplyItemID, s.LastReplyItemKnown = nextID, true
+			} else {
+				s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = "", 0, false
+			}
+		}
 		if chunk.Content.Kind == acpschema.ContentBlockKindText && chunk.Content.Text != nil {
 			var messageID *string
 			if event.RatingItem != "" {
@@ -280,7 +294,7 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 		// Trailing chunks have no later turn-completion event.
 		s.queueMessage()
 	}
-	return event.RatingItem != "" || SessionUpdateChangesState(update), nil
+	return oldID != s.LastReplyItemID || oldOrdinal != s.LastReplyItemOrdinal || oldKnown != s.LastReplyItemKnown || event.RatingItem != "" || SessionUpdateChangesState(update), nil
 }
 
 func (s *RelaySnapshot) ApplyElicitationRequested(request *ElicitationRequest) {

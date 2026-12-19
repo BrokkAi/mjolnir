@@ -2353,7 +2353,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 				operation.Checkpoint = nil
 				operation.SourceSnapshot = nil
 				operation.UpdatedAt = now()
-				if saved := store.SaveMoveOperation(operation); saved != nil {
+				if saved := store.SaveMoveSourceCut(operation); saved != nil {
 					return false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, originDelta, &previous, saved)
 				}
 				return false, nil
@@ -3491,7 +3491,7 @@ func (c *Controller) recoverMoveFinalCapture(ctx context.Context, admission *cor
 	operation.Checkpoint = nil
 	operation.SourceSnapshot = nil
 	operation.UpdatedAt = now()
-	return store.SaveMoveOperation(operation)
+	return store.SaveMoveSourceCut(operation)
 }
 
 func (c *Controller) destroyAfterVerifiedGeneration(ctx context.Context, sessionID string, generation int64, executor core.CommandExecutor, settlement SuspendSettlement, syncExclusion *core.ProjectMemorySyncGuard) (bool, error) {
@@ -4582,7 +4582,7 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 }
 
 func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, config *core.Config, mirror *store.SessionMirrorRecord, historyOnly bool, executor core.CommandExecutor) error {
-	verified, err := verifyPublishedMirror(sessionID, mirror)
+	verified, err := verifyPublishedMirror(mirror, restoreScopeFullRestore)
 	if err != nil {
 		return err
 	}
@@ -4603,10 +4603,6 @@ func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, 
 		}
 	}
 	directory := core.CurrentDataLayout().SessionMirrorBuildDir(sessionID, "")
-	fields, err := readMirrorWorkerFields(directory, manifest)
-	if err != nil {
-		return err
-	}
 	projection, err := store.LoadMaterializedSession(sessionID)
 	if err != nil {
 		return err
@@ -4614,7 +4610,7 @@ func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, 
 	if projection == nil {
 		return errors.New("mirror session projection is missing")
 	}
-	if projection.AppliedEventOrdinal < fields.Ordinal {
+	if projection.AppliedEventOrdinal < verified.fields.Ordinal {
 		return errors.New("mirror projection does not cover worker fields")
 	}
 	worktree := record.ManagedWorktree
@@ -4653,10 +4649,7 @@ func verifyPublishedSuspendMirror(sessionID string, record *core.SessionRecord, 
 		return err
 	}
 	if !historyOnly {
-		missing, err := mirrorMissingRepositories(record, config, mirror)
-		if err != nil {
-			return err
-		}
+		missing := mirrorMissingRepositories(record, config, manifest)
 		if len(missing) != 0 {
 			// Name them: the repository and its capture are what an
 			// operator has to look at (#1873).

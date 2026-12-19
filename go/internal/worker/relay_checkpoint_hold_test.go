@@ -7,6 +7,8 @@ package worker
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -525,5 +527,32 @@ func TestLiveSyncFieldsCarriesActiveMailboxWakeMail(t *testing.T) {
 	wantCombined := "restored child report\n\nextra-mail"
 	if got := restoredFields.Mailbox.Mailbox.PromptContexts[restoredWakeID]; got != wantCombined {
 		t.Fatalf("restored PromptContexts[%q] = %q, want %q", restoredWakeID, got, wantCombined)
+	}
+}
+
+func TestCheckpointLastReplyRoundTrip(t *testing.T) {
+	relay := holdConfigured(t, t.TempDir())
+	relay.snapshot.LastReplyItemID = "agent:reply"
+	relay.snapshot.LastReplyItemOrdinal = 42
+	relay.snapshot.LastReplyItemKnown = true
+	fields, err := relay.liveSyncFields()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	seed := core.RestoredRelaySeed{AssessmentState: fields.AssessmentState, EventFrontierDigest: core.RelayEventGenesisDigest}
+	data, err := core.SerdeJSON(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "relay-seed.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := restoredRelaySnapshot(root, "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.LastReplyItemID != "agent:reply" || snapshot.LastReplyItemOrdinal != 42 || !snapshot.LastReplyItemKnown {
+		t.Fatalf("restored reply: %+v", snapshot)
 	}
 }

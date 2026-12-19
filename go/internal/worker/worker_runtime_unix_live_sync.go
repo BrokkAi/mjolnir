@@ -48,8 +48,8 @@ func (p *liveSyncPermit) release() {
 type preparedSync struct {
 	id        string
 	directory string
-	// paths are the sources of each file's bytes, by sync path; SQLite
-	// pages keep logical offsets.
+	// Every selected path is reserved. An unchanged whole file has no
+	// range source and maps to the empty string.
 	paths  map[string]string
 	permit *liveSyncPermit
 }
@@ -107,17 +107,13 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 		return nil, err
 	}
 	launch.HarnessHome = endpoint.Home
-	files := []core.SyncFile{}
+	builder := newSyncBuilder(prepared, known)
 	ordinal := fields.Ordinal
-	fieldsPath := filepath.Join(prepared.directory, "fields-source.json")
 	encodedFields, err := core.SerdeJSON(fields)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(fieldsPath, encodedFields, 0o666); err != nil {
-		return nil, err
-	}
-	if err := prepared.addFile(&files, known, "fields.json", fieldsPath, core.SyncTypeWholeFile); err != nil {
+	if err := builder.addBytes("fields.json", encodedFields); err != nil {
 		return nil, err
 	}
 	derived := filepath.Join(prepared.directory, "derived")
@@ -130,7 +126,7 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 			return nil, err
 		}
 		for _, item := range selected {
-			if err := prepared.addArtifact(&files, known, item.Artifact, item.SyncType, item.Derived); err != nil {
+			if err := builder.addArtifact(item.Artifact, item.SyncType, item.Derived); err != nil {
 				return nil, err
 			}
 		}
@@ -140,7 +136,7 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 				return nil, err
 			}
 			if found {
-				if err := prepared.addArtifact(&files, known, goal, core.SyncTypeWholeFile, true); err != nil {
+				if err := builder.addArtifact(goal, core.SyncTypeWholeFile, true); err != nil {
 					return nil, err
 				}
 			}
@@ -157,7 +153,7 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 		}
 		path := core.LiveSyncNativePrefix + text
 		if _, present := prepared.paths[path]; !present {
-			if err := prepared.addArtifact(&files, known, artifact, core.SyncTypeWholeFile, true); err != nil {
+			if err := builder.addArtifact(artifact, core.SyncTypeWholeFile, true); err != nil {
 				return nil, err
 			}
 		}
@@ -243,32 +239,25 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 			if captureErr != nil {
 				capture = core.GitCaptureFailed{Error: captureErr.Error()}
 			} else if captured {
-				metadata := base + ".json"
 				encoded, err := core.SerdeJSON(snapshot.Metadata)
 				if err != nil {
 					return nil, err
 				}
-				if err := os.WriteFile(metadata, encoded, 0o666); err != nil {
+				if err := builder.addBytes(prefix+"/metadata.json", encoded); err != nil {
 					return nil, err
 				}
-				if err := prepared.addFile(&files, known, prefix+"/metadata.json", metadata, core.SyncTypeWholeFile); err != nil {
-					return nil, err
-				}
-				checkoutFile := base + ".checkout.json"
 				checkoutJSON, err := core.SerdeJSON(struct {
 					CheckoutSubdirectory *string `json:"checkout_subdirectory"`
 				}{subdirectory})
 				if err != nil {
 					return nil, err
 				}
-				if err := os.WriteFile(checkoutFile, checkoutJSON, 0o666); err != nil {
-					return nil, err
-				}
-				if err := prepared.addFile(&files, known, prefix+"/checkout.json", checkoutFile, core.SyncTypeWholeFile); err != nil {
+				if err := builder.addBytes(prefix+"/checkout.json", checkoutJSON); err != nil {
 					return nil, err
 				}
 				if snapshot.Pack != nil {
-					if err := prepared.addFile(&files, known, prefix+"/pack", *snapshot.Pack, core.SyncTypeWholeFile); err != nil {
+					path := prefix + "/pack"
+					if err := builder.add(checkpoint.PrepareStagedWhole(path, *snapshot.Pack, builder.known[path])); err != nil {
 						return nil, err
 					}
 				}
@@ -282,69 +271,71 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 	}
 	return core.RelayResponsePayloadSyncPrepared{
 		PrepareID:           prepared.id,
-		Files:               files,
+		Files:               builder.files,
 		WorkerFieldsOrdinal: ordinal,
 		Git:                 git,
 	}, nil
 }
 
-func (p *preparedSync) addArtifact(files *[]core.SyncFile, known []core.KnownFile, artifact core.NativeArtifact, syncType core.SyncType, derived bool) error {
+// Only preparation needs the previous inventory. The connection keeps
+// just the paths needed to serve ranges once preparation finishes.
+type syncBuilder struct {
+	*preparedSync
+	known map[string]*core.KnownFile
+	files []core.SyncFile
+}
+
+func newSyncBuilder(prepared *preparedSync, known []core.KnownFile) *syncBuilder {
+	byPath := make(map[string]*core.KnownFile, len(known))
+	for i := range known {
+		if _, present := byPath[known[i].Path]; !present {
+			byPath[known[i].Path] = &known[i]
+		}
+	}
+	return &syncBuilder{preparedSync: prepared, known: byPath}
+}
+
+func (b *syncBuilder) nextPath() string {
+	return filepath.Join(b.directory, fmt.Sprintf("file-%d", len(b.files)))
+}
+
+func (b *syncBuilder) addBytes(path string, data []byte) error {
+	return b.add(checkpoint.PrepareWholeBytes(path, data, b.nextPath(), b.known[path]))
+}
+
+func (b *syncBuilder) addArtifact(artifact core.NativeArtifact, syncType core.SyncType, derived bool) error {
 	text, err := core.ArchivePathText(artifact.RelativePath)
 	if err != nil {
 		return err
 	}
 	path := core.LiveSyncNativePrefix + text
-	var source string
 	switch data := artifact.Data.(type) {
-	case core.NativeArtifactDataFile:
-		source = string(data)
 	case core.NativeArtifactDataBytes:
-		source = filepath.Join(p.directory, fmt.Sprintf("source-%d", len(*files)))
-		if err := os.WriteFile(source, data, 0o666); err != nil {
-			return err
+		if syncType != core.SyncTypeWholeFile {
+			return fmt.Errorf("unexpected in-memory sync type %q for %s", syncType, path)
 		}
+		return b.addBytes(path, data)
+	case core.NativeArtifactDataFile:
+		if syncType == core.SyncTypeSqlitePages && !derived {
+			// Untransformed databases are read in one transaction.
+			return b.add(checkpoint.PrepareSqliteDirect(path, string(data), b.nextPath(), b.known[path]))
+		}
+		return b.add(checkpoint.PrepareFile(path, string(data), b.nextPath(), syncType, b.known[path]))
 	default:
 		return errors.New("native artifact has no data")
 	}
-	if syncType == core.SyncTypeSqlitePages && !derived {
-		// A database the sync does not transform is read straight from its
-		// source, in one read transaction.
-		if _, present := p.paths[path]; present {
-			return fmt.Errorf("duplicate live sync path %s", path)
-		}
-		staged := filepath.Join(p.directory, fmt.Sprintf("file-%d", len(*files)))
-		file, err := checkpoint.PrepareSqliteDirect(path, source, staged, knownFor(known, path))
-		if err != nil {
-			return err
-		}
-		p.paths[path] = file.ReadPath
-		*files = append(*files, file.File)
-		return nil
-	}
-	return p.addFile(files, known, path, source, syncType)
 }
 
-// knownFor is the known file at path, if the mirror holds one.
-func knownFor(known []core.KnownFile, path string) *core.KnownFile {
-	for index := range known {
-		if known[index].Path == path {
-			return &known[index]
-		}
-	}
-	return nil
-}
-
-func (p *preparedSync) addFile(files *[]core.SyncFile, known []core.KnownFile, path string, source string, syncType core.SyncType) error {
-	if _, present := p.paths[path]; present {
-		return fmt.Errorf("duplicate live sync path %s", path)
-	}
-	staged := filepath.Join(p.directory, fmt.Sprintf("file-%d", len(*files)))
-	file, err := checkpoint.PrepareFile(path, source, staged, syncType, knownFor(known, path))
+func (b *syncBuilder) add(file checkpoint.PreparedFile, err error) error {
 	if err != nil {
 		return err
 	}
-	p.paths[path] = file.ReadPath
-	*files = append(*files, file.File)
+	path := file.File.Path
+	if _, present := b.paths[path]; present {
+		return fmt.Errorf("duplicate live sync path %s", path)
+	}
+	b.paths[path] = file.ReadPath
+	b.files = append(b.files, file.File)
 	return nil
 }
 
@@ -377,7 +368,7 @@ func readLiveSync(prepared *preparedSync, id string, file string, offset uint64,
 		return nil, errors.New("range exceeds relay frame budget")
 	}
 	path, ok := prepared.paths[file]
-	if !ok {
+	if !ok || path == "" {
 		return nil, errors.New("unknown sync file")
 	}
 	input, err := core.NativeArtifactDataOpenFile(path)

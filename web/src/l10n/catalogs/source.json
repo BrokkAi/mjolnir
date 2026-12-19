@@ -5555,7 +5555,6 @@
         "desktop/src/app/Conversation.tsx",
         "web/src/components/shell/routeMeta.ts",
         "web/src/features/dashboard/DashboardView.tsx",
-        "web/src/features/notifications/DecisionCardItem.tsx",
         "web/src/features/notifications/InlineElicitationCard.tsx",
         "web/src/features/notifications/NotificationsView.tsx"
       ]
@@ -6566,7 +6565,6 @@
     },
     "Suspended — resume to answer": {
       "in": [
-        "web/src/features/notifications/DecisionCardItem.tsx",
         "web/src/features/notifications/InlineElicitationCard.tsx"
       ]
     },

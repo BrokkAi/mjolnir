@@ -272,7 +272,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		pinnedGeneration = &published
 	}
 	if options.RequireVerifiedMirror {
-		mirror, err := store.LoadPublishedGeneration(sessionID)
+		mirror, err := store.LoadMirrorPublication(sessionID)
 		if err != nil {
 			return none, err
 		}

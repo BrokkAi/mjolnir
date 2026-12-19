@@ -152,7 +152,9 @@ func TestSupervisorCheckinSaveFailureKeepsGate(t *testing.T) {
 
 func TestReviewCheckinRefusalMatchesGateTarget(t *testing.T) {
 	user, parent, cardTarget, card := core.ReviewCheckinTargetUser, core.ReviewCheckinTargetParent, core.ReviewCheckinTargetCard, "dec_review_card"
-	state := &HostState{ReviewState: map[string]*SessionReviews{"s": {Part: core.TurnReviewState{ReviewChains: map[string]core.ReviewChainState{
+	environment := newFakeEnvironment()
+	environment.cards[card] = core.DecisionCard{DecisionID: card, SessionID: "s", Status: core.DecisionCardStatusOpen}
+	state := &HostState{Environment: environment, ReviewState: map[string]*SessionReviews{"s": {Part: core.TurnReviewState{ReviewChains: map[string]core.ReviewChainState{
 		"/card":       {Round: 3, CheckinDecisionID: &card, CheckinTarget: &user},
 		"/parent":     {Round: 3, CheckinTarget: &parent},
 		"/direct":     {Round: 3, CheckinTarget: &user},
@@ -276,6 +278,7 @@ func TestOldCardCannotUnlockNewChainSameRound(t *testing.T) {
 	chain.CheckinDecisionID = &newCard
 	state.ReviewChains["/repo"] = chain
 	environment.setState(state)
+	environment.cards[newCard] = core.DecisionCard{DecisionID: newCard, SessionID: session, Status: core.DecisionCardStatusOpen}
 	host := SpawnIn(manager.control, pushConfig(), environment)
 	oldCard := "dec_old"
 	if _, err := host.RespondReviewCheckin(testContext(t), store.RespondDecisionInput{SessionID: session, DecisionID: oldCard, Kind: core.DecisionResponseKindOption, OptionID: "continue"}, "/repo", 3); err != nil {
@@ -577,6 +580,74 @@ func TestWithdrawLegacyReviewCheckinKeepsCardGate(t *testing.T) {
 	got := environment.storedState().ReviewChains["/repo"]
 	if !got.IsArmed() || got.CheckinTarget == nil || *got.CheckinTarget != core.ReviewCheckinTargetCard || got.CheckinDecisionID == nil || *got.CheckinDecisionID != out.Card.DecisionID {
 		t.Fatalf("gate: %#v", got)
+	}
+	gaShutdown(t, host)
+}
+
+func TestSuspendedCheckinHealsAndRemainsArmed(t *testing.T) {
+	session := testSessionID("suspended-checkin-heal")
+	manager := newFakeManager(t, session)
+	environment := newFakeEnvironment()
+	var state core.TurnReviewState
+	for _, id := range []string{"one", "two", "three"} {
+		state.RecordFindingsRound([]string{"/repo"}, id)
+	}
+	chain := state.ReviewChains["/repo"]
+	id := "dec_withdrawn"
+	chain.CheckinDecisionID = &id
+	target := core.ReviewCheckinTargetCard
+	chain.CheckinTarget = &target
+	state.ReviewChains["/repo"] = chain
+	environment.setState(state)
+	environment.cards[id] = core.DecisionCard{DecisionID: id, SessionID: session, Status: core.DecisionCardStatusOpen}
+	host := SpawnIn(manager.control, pushConfig(), environment)
+	if err := host.NotifySessionSuspended(testContext(t), session); err != nil {
+		t.Fatal(err)
+	}
+	environment.mu.Lock()
+	card := environment.cards[id]
+	card.Status = core.DecisionCardStatusWithdrawn
+	environment.cards[id] = card
+	environment.mu.Unlock()
+	if err := host.NotifySessionSuspended(testContext(t), session); err != nil {
+		t.Fatal(err)
+	}
+	waitUntilPersistenceCatchesUp(t, host, environment)
+	got := environment.storedState().ReviewChains["/repo"]
+	if !got.IsArmed() || got.CheckinDecisionID != nil || got.CheckinTarget == nil || *got.CheckinTarget != core.ReviewCheckinTargetCard {
+		t.Fatalf("healed chain: %+v", got)
+	}
+	owner := &HostState{Environment: environment, ReviewState: map[string]*SessionReviews{session: {Part: environment.storedState()}}}
+	if refusal := owner.CheckinRefusal(session, []string{"/repo"}); refusal == nil || !strings.Contains(refusal.Error(), "propose_decision") {
+		t.Fatalf("next review did not ask for a fresh card: %v", refusal)
+	}
+	gaShutdown(t, host)
+}
+
+func TestReloadHealsWithdrawnCheckin(t *testing.T) {
+	session := testSessionID("reload-withdrawn-checkin")
+	manager := newFakeManager(t, session)
+	environment := newFakeEnvironment()
+	var state core.TurnReviewState
+	for _, id := range []string{"one", "two", "three"} {
+		state.RecordFindingsRound([]string{"/repo"}, id)
+	}
+	chain := state.ReviewChains["/repo"]
+	id := "dec_withdrawn"
+	chain.CheckinDecisionID = &id
+	target := core.ReviewCheckinTargetCard
+	chain.CheckinTarget = &target
+	state.ReviewChains["/repo"] = chain
+	environment.setState(state)
+	environment.cards[id] = core.DecisionCard{DecisionID: id, SessionID: session, Status: core.DecisionCardStatusWithdrawn}
+	host := SpawnIn(manager.control, pushConfig(), environment)
+	if err := host.NotifySessionSuspended(testContext(t), session); err != nil {
+		t.Fatal(err)
+	}
+	waitUntilPersistenceCatchesUp(t, host, environment)
+	got := environment.storedState().ReviewChains["/repo"]
+	if !got.IsArmed() || got.CheckinDecisionID != nil || got.CheckinTarget == nil || *got.CheckinTarget != core.ReviewCheckinTargetCard {
+		t.Fatalf("reloaded chain: %+v", got)
 	}
 	gaShutdown(t, host)
 }

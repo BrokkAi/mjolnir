@@ -22,6 +22,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // SyncByteSource reads the bytes of a worker's sync file range; the relay
@@ -44,9 +45,10 @@ type PrepareSyncAnswer struct {
 // temporary directory the owner removes), manifest and the files nothing
 // references.
 type BuiltGeneration struct {
-	BuildDir     string
-	Manifest     checkpoint.Manifest
-	Unreferenced []string
+	BuildDir       string
+	ManifestSHA256 string
+	Manifest       checkpoint.Manifest
+	Unreferenced   []string
 }
 
 // liveSyncProbe is what Rust's cfg(test) task-locals (SYNCED_DIRS,
@@ -761,7 +763,7 @@ func materializeGenerationWithIntent(ctx context.Context, sessionDir string, pub
 		paths = append(paths, path)
 	}
 	slices.Sort(paths)
-	return BuiltGeneration{BuildDir: buildDir, Manifest: manifest, Unreferenced: paths}, nil
+	return BuiltGeneration{BuildDir: buildDir, Manifest: manifest, ManifestSHA256: store.MirrorManifestSHA256(manifestBytes), Unreferenced: paths}, nil
 }
 
 func cloneStringPtr(value *string) *string {

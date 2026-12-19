@@ -470,7 +470,7 @@ func TestPhoneResumePreviewUsesTheSelectedMirrorAfterCheckoutDisappears(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.PublishGeneration(id, 1, 0, "one", string(encoded), false); err != nil {
+	if _, err := store.PublishTestGeneration(id, 1, 0, "one", string(encoded), false); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(checkout); err != nil {

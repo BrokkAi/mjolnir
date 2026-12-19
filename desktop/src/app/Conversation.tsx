@@ -279,8 +279,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
           <section key={sessionId} aria-label={t('Decisions')} className="max-h-1/2 min-h-0 overflow-y-auto overscroll-contain">
             <div className="mx-auto max-w-3xl space-y-3 p-3">
               {decisions.map(card => (
-                <DecisionCardItem key={card.decision_id} card={card} row={session} now={serverTime ?? Date.now()}
-                  conversation={{ resume: openSessionResume }} />
+                <DecisionCardItem key={card.decision_id} card={card} row={session} now={serverTime ?? Date.now()} conversation />
               ))}
             </div>
           </section>

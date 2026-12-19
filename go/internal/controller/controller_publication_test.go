@@ -285,12 +285,28 @@ func TestPublicationChecksTheArchiveEvenWhenResumeChoosesTheMirror(t *testing.T)
 	requireNoError(t, store.SaveState(&state))
 	source := session.ManagedWorktree.SourceRepository
 	manifest := PublicationTestMirror(&session)
-	publishTestGeneration(t, session.ID, 1, "build", mustMarshalManifest(t, &manifest))
+	body := mustMarshalManifest(t, &manifest)
+	// An upgraded store may have only the inline manifest. Restore it
+	// without a manifest file, then replace it with a disk publication.
+	_, err := store.DatabaseWriterExecute(writer.Writer(), "seed legacy mirror", func(conn *store.Connection) (bool, error) {
+		_, err := conn.Exec(`INSERT INTO session_mirrors
+			(session_id,generation,capture_ordinal,published_at,build_dir,manifest_json)
+			VALUES (?1,1,0,'2026-01-01T00:00:00Z','legacy',?2)`, session.ID, body)
+		return true, err
+	})
+	requireNoError(t, err)
+	config := core.DefaultConfig()
+	legacy, err := selectRestoreSource(&session, &config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	if requireMirrorSource(t, legacy).ManifestSHA256 != store.MirrorManifestSHA256([]byte(body)) {
+		t.Fatal("legacy restore identity changed")
+	}
+	publishTestGeneration(t, session.ID, 2, "build", body)
 	record, err := store.ReadDurableSessionRecord(session.ID)
 	requireNoError(t, err)
 	checkPublication(t, record, core.PublicationStateUnknown)
 	sealed, err := store.DatabaseWriterExecute(writer.Writer(), "seal test mirror", func(conn *store.Connection) (bool, error) {
-		return store.SealPublishedGeneration(conn, session.ID, 1)
+		return store.SealPublishedGeneration(conn, session.ID, 2)
 	})
 	requireNoError(t, err)
 	if !sealed {
@@ -306,13 +322,26 @@ func TestPublicationChecksTheArchiveEvenWhenResumeChoosesTheMirror(t *testing.T)
 	store.TestGit(source, []string{"stash", "push", "-m", "draft"})
 	PublicationTestDeltaArchive(t.TempDir(), record)
 	record.Checkpoint.CreatedAt = "2000-01-01T00:00:00Z"
-	config := core.DefaultConfig()
 	selection, err := selectRestoreSource(record, &config, restoreScopeFullRestore, nil)
 	requireNoError(t, err)
 	requireMirrorSource(t, selection)
 	if !checkPublication(t, record, core.PublicationStateUnpublished).Stashed {
 		t.Fatal("stash held by older archive was missed")
 	}
+	// A different encoding of the same JSON still violates the sealed
+	// identity. Only unpinned Resume may fall back to the valid archive.
+	path := filepath.Join(core.CurrentDataLayout().SessionMirrorBuildDir(session.ID, "build"), "manifest.json")
+	data, err := os.ReadFile(path)
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(path, append(data, ' '), 0o600))
+	selection, err = selectRestoreSource(record, &config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	requireLegacyArchiveSource(t, selection)
+	checkPublication(t, record, core.PublicationStateUnknown)
+	if _, err := selectRestoreSource(record, &config, restoreScopeFullRestore, &record.PublishedMirror.Generation); err == nil {
+		t.Fatal("pinned restore accepted a changed manifest")
+	}
+	requireNoError(t, os.WriteFile(path, data, 0o600))
 	requireNoError(t, os.WriteFile(record.Checkpoint.ArchivePath, []byte("damaged"), 0o600))
 	selection, err = selectRestoreSource(record, &config, restoreScopeFullRestore, nil)
 	requireNoError(t, err)

@@ -276,6 +276,10 @@ func (r *DurableRelay) liveSyncQueuedPrompts() ([]core.CanonicalQueuedPrompt, er
 func (r *DurableRelay) liveSyncFields() (core.SyncWorkerFields, error) {
 	state := r.snapshot.OperationalState()
 	assessment := core.Checkpoint{
+		LastReplyItemID:      state.LastReplyItemID,
+		LastReplyItemOrdinal: state.LastReplyItemOrdinal,
+		LastReplyItemKnown:   state.LastReplyItemKnown,
+
 		PendingRatings:   r.snapshot.PendingRatings,
 		PublishedRatings: r.snapshot.PublishedRatings,
 		MessageStream:    r.snapshot.MessageStream,

@@ -493,7 +493,7 @@ func outcomeCarriesAnsweredThrough(t *testing.T, data []byte) bool {
 
 func TestDecisionRuntimeFeedDeltaRoundTrip(t *testing.T) {
 	var before, after RuntimeProjection
-	after.DecisionCards.Insert("dec_a", core.DecisionCard{DecisionID: "dec_a", SessionID: "s", Headline: "Choose", Suspended: true, Options: []core.DecisionOption{{ID: "a", Label: "A"}}})
+	after.DecisionCards.Insert("dec_a", core.DecisionCard{DecisionID: "dec_a", SessionID: "s", Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}})
 	delta := RuntimeDeltaBetween(&before, &after)
 	if delta.IsEmpty() || delta.Metadata != nil {
 		t.Fatalf("card change must be its own delta member: %#v", delta)
@@ -507,7 +507,7 @@ func TestDecisionRuntimeFeedDeltaRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	decoded.apply(&before)
-	if card := before.DecisionCards.GetShared("dec_a"); card == nil || !card.Suspended {
+	if card := before.DecisionCards.GetShared("dec_a"); card == nil || card.Headline != "Choose" {
 		t.Fatalf("round trip: %#v", core.SortedDecisionCards(before.DecisionCards))
 	}
 	after.DecisionCards.Remove("dec_a")
@@ -841,5 +841,14 @@ func TestDashboardIdleSnapshotStaysInternal(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), "secret-id") || strings.Contains(string(encoded), "DashboardIdle") {
 		t.Fatalf("internal dashboard state leaked: %s", encoded)
+	}
+}
+
+func TestActivityFeedDeltaIncludesWatermarkFiltering(t *testing.T) {
+	entry := core.ActivityFeedEntry{SessionID: "s", Completion: &core.NotificationStackEntry{CompletedOrdinal: 1}}
+	before := RuntimeProjection{ActivityFeed: &core.ActivityFeed{Incarnation: "i", Revision: 5, Answers: []core.ActivityFeedEntry{entry}}}
+	after := RuntimeProjection{ActivityFeed: &core.ActivityFeed{Incarnation: "i", Revision: 5}}
+	if delta := RuntimeDeltaBetween(&before, &after); delta.ActivityFeed == nil || len(delta.ActivityFeed.Answers) != 0 {
+		t.Fatalf("missing filtered feed: %+v", delta.ActivityFeed)
 	}
 }

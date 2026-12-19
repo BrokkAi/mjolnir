@@ -1102,3 +1102,77 @@ func RetiredLoginMoveActive(sessionID, operationID string) (bool, error) {
 	}
 	return operation != nil && operation.OperationID == operationID && operation.IsActive(), nil
 }
+
+// loadStoredMoveWith decodes the durable Move without masking invalid rows.
+func loadStoredMoveWith(q Queryer, sessionID string) (*core.StoredMoveOperation, bool, error) {
+	var raw string
+	err := q.QueryRow("SELECT operation_json FROM session_moves WHERE session_id=?", sessionID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	raw, err = normalizeStoredMove(q, sessionID, raw)
+	if err != nil {
+		return nil, true, err
+	}
+	op, err := core.DecodeStoredMoveOperationJSON(raw)
+	if err != nil {
+		return nil, true, err
+	}
+	return &op, true, nil
+}
+func moveRetainsStoppedSessionWith(q Queryer, sessionID string, pinned bool) (bool, error) {
+	op, found, err := loadStoredMoveWith(q, sessionID)
+	if err != nil {
+		if !found {
+			return false, err
+		}
+		slog.Warn("preserving stopped session with unreadable Move", "session_id", sessionID, "error", err)
+		return true, nil
+	}
+	if !found {
+		return false, nil
+	}
+	if op.Legacy != nil {
+		return op.Legacy.RetainsStoppedSession(), nil
+	}
+	return op.Current.RetainsStoppedSession(pinned), nil
+}
+func moveActiveForProposalWith(q Queryer, sessionID string) (bool, error) {
+	op, found, err := loadStoredMoveWith(q, sessionID)
+	if err != nil {
+		if found {
+			return false, nil
+		}
+		return false, err
+	}
+	if !found {
+		return false, nil
+	}
+	if op.Legacy != nil {
+		return op.Legacy.NeedsRecovery(), nil
+	}
+	return op.Current.AcceptsStoppedDecisionProposal(), nil
+}
+
+// SaveMoveSourceCut persists the sealed Move source and its Work Complete baseline together.
+func SaveMoveSourceCut(operation *core.MoveOperation) error {
+	copy := *operation
+	_, err := submitDatabaseWrite("save Move source cut", func(c *Connection) (struct{}, error) {
+		tx, err := c.BeginWith(TransactionImmediate)
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer tx.Rollback()
+		if err = saveMoveOperationWith(tx, &copy); err != nil {
+			return struct{}{}, err
+		}
+		if err = PreserveOpenWorkCompleteOnTemporaryStopInTx(tx, copy.Selection.SessionID, core.EpochMillis()); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, tx.Commit()
+	})
+	return err
+}

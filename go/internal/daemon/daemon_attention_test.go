@@ -1621,3 +1621,53 @@ func TestRetainedOlderWorkerImportantSurvivesUnknownDashboardIdle(t *testing.T) 
 		t.Fatalf("card dismissal = %#v, want none", card.Dismissal)
 	}
 }
+
+func TestAttentionSuppressesDiscardedCompletions(t *testing.T) {
+	p := attnRuntime()
+	p.Records.GetMut("parent").DecisionsDiscardedThroughOrdinal = 10
+	p.ActivityCutoffs = map[string]uint64{"parent": 8}
+	live := runtimeTestOperational("parent")
+	protocol := core.RelayNotificationStackProtocol
+	live.RelayProtocolVersion = &protocol
+	late := core.NotificationStackEntry{CompletedOrdinal: 10, PublishedOrdinal: 20, MessageRevision: 20, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}, Relevance: &core.TurnRelevance{Answer: true}}
+	namedRevision := core.NotificationStackEntry{CompletedOrdinal: 5, PublishedOrdinal: 8, MessageRevision: 20, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "agent:m5"}, Relevance: &core.TurnRelevance{Answer: false, Importance: 4}}
+	closingPub := core.NotificationStackEntry{CompletedOrdinal: 9, PublishedOrdinal: 9, MessageRevision: 9, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "agent:m9"}, Relevance: &core.TurnRelevance{Answer: true}}
+	fresh := core.NotificationStackEntry{CompletedOrdinal: 11, PublishedOrdinal: 21, MessageRevision: 21, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}, Relevance: &core.TurnRelevance{Answer: true}}
+
+	// Late publication, post-resume revision of an already-published named message,
+	// and closing-window pre-cut publications must all stay quiet while remaining in muted.
+	live.NotificationStack = core.NotificationStack{Revision: 20, Entries: []core.NotificationStackEntry{namedRevision, closingPub, late}}
+	attnSetOperational(&p, "parent", &live)
+	projected := attnProjectStates(&p, attnIDs("parent"))
+	if _, ok := projected.cards["parent"]; ok {
+		t.Fatalf("discarded completions appeared: %+v", projected.cards)
+	}
+	if projected.states["parent"] == core.SessionAttentionImportant {
+		t.Fatalf("discarded completions raised important: %+v", projected.states)
+	}
+	if got := projected.muted["parent"].Entries; len(got) != 3 {
+		t.Fatalf("missing activity-only entries: %+v", got)
+	}
+
+	// Advancing the discard watermark on a second suspend must keep earlier quiet items suppressed.
+	p.Records.GetMut("parent").DecisionsDiscardedThroughOrdinal = 25
+	projected = attnProjectStates(&p, attnIDs("parent"))
+	if _, ok := projected.cards["parent"]; ok {
+		t.Fatalf("second suspend resurfaced discarded completions: %+v", projected.cards)
+	}
+	if projected.states["parent"] == core.SessionAttentionImportant {
+		t.Fatalf("second suspend raised important: %+v", projected.states)
+	}
+
+	// Reset watermark to 10 and add a genuinely new post-resume entry: only fresh surfaces.
+	p.Records.GetMut("parent").DecisionsDiscardedThroughOrdinal = 10
+	live.NotificationStack = core.NotificationStack{Revision: 21, Entries: []core.NotificationStackEntry{namedRevision, late, fresh}}
+	attnSetOperational(&p, "parent", &live)
+	projected = attnProjectStates(&p, attnIDs("parent"))
+	if got := projected.cards["parent"].Entries; len(got) != 1 || got[0].CompletedOrdinal != 11 {
+		t.Fatalf("visible entries: %+v", got)
+	}
+	if got := projected.muted["parent"].Entries; len(got) != 3 {
+		t.Fatalf("activity entries: %+v", got)
+	}
+}

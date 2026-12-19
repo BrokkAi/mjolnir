@@ -26,6 +26,11 @@ import (
 //sumtype:decl
 type HostEvent interface{ isHostEvent() }
 
+type HostEventSessionSuspended struct {
+	SessionID string
+	Reply     *async.OneshotSender[error]
+}
+
 type HostEventRecordRootCheckin struct {
 	SessionID, Root string
 	Round           uint32
@@ -345,6 +350,7 @@ type HostEventChildClosed struct {
 }
 
 func (HostEventRecordSupervisorCheckin) isHostEvent() {}
+func (HostEventSessionSuspended) isHostEvent()        {}
 func (HostEventRecordRootCheckin) isHostEvent()       {}
 func (HostEventProposeReviewCheckin) isHostEvent()    {}
 func (HostEventWithdrawReviewCheckin) isHostEvent()   {}
@@ -388,6 +394,8 @@ func (HostEventChildClosed) isHostEvent()             {}
 // sender it holds is dropped, so its waiter learns the host stopped.
 func dropHostEvent(event HostEvent) {
 	switch event := event.(type) {
+	case HostEventSessionSuspended:
+		event.Reply.Drop()
 	case HostEventRecordRootCheckin:
 		event.Reply.Drop()
 	case HostEventRespondReviewCheckin:

@@ -4698,3 +4698,86 @@ func loadChildProgressSnapshotsFrom(path string, ids []string, committed *Commit
 	}
 	return snapshots, nil
 }
+
+func LastMaterializedTextAgentReplyID(sessionID string, through uint64) (string, error) {
+	connection, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return "", err
+	}
+	defer done()
+	return lastMaterializedTextAgentReplyID(connection, sessionID, through)
+}
+
+// LastMaterializedTextAgentReplyIDs resolves fallback text reply IDs in one
+// read snapshot, skipping sessions whose work-complete baseline already covers
+// the candidate completion ordinal.
+func LastMaterializedTextAgentReplyIDs(candidates map[string]uint64) (map[string]string, error) {
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	connection, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	rows, err := loadWorkCompleteStatesWith(connection)
+	if err != nil {
+		return nil, err
+	}
+	replies := map[string]string{}
+	for id, through := range candidates {
+		row, exists := rows[id]
+		if !exists || through <= row.CompletedOrdinal {
+			continue
+		}
+		reply, err := lastMaterializedTextAgentReplyID(connection, id, through)
+		if err != nil {
+			return nil, err
+		}
+		replies[id] = reply
+	}
+	return replies, nil
+}
+
+func lastMaterializedTextAgentReplyID(connection Queryer, sessionID string, through uint64) (string, error) {
+	var historicalStart *uint64
+	err := connection.QueryRow(`SELECT turn_start_position FROM session_turn_usage
+             WHERE session_id = ?1 AND completed_ordinal = ?2`, sessionID, through).Scan(&historicalStart)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	start := historicalStart
+	if start == nil {
+		// Restoring a canonical snapshot can supply a last outcome without
+		// its historical usage row. Its completion must match exactly too.
+		state, err := readMaterializedTurnState(connection, sessionID)
+		if err != nil {
+			return "", err
+		}
+		if state != nil && state.LastTurnOutcome != nil && state.LastTurnOutcome.CompletedOrdinal == through {
+			start = state.LastTurnOutcome.TurnStartPosition
+		}
+	}
+	if start == nil {
+		return "", nil
+	}
+	boundary, err := lastMaterializedContextBoundary(connection, sessionID)
+	if err != nil {
+		return "", err
+	}
+	after := *start
+	if boundary != nil {
+		after = max(after, *boundary)
+	}
+	var id string
+	err = connection.QueryRow(`SELECT stable_id FROM materialized_transcript_items
+ WHERE session_id = ?1 AND item_kind = 'agent' AND position > ?2 AND position <= ?3
+ AND latest_content_event_ordinal IS NOT NULL AND latest_content_event_ordinal <= ?3
+ AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(body_json) THEN body_json ELSE '{}' END, '$.chunks') AS chunk
+ WHERE json_extract(chunk.value, '$.content.type') = 'text' AND trim(coalesce(json_extract(chunk.value, '$.content.text'), ''), char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)) <> '')
+ ORDER BY latest_content_event_ordinal DESC, position DESC, stable_id DESC LIMIT 1`, sessionID, after, through).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}

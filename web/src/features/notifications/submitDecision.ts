@@ -13,7 +13,7 @@ export async function submitDecision(
 ): Promise<string | null> {
   const ui = useUiStore.getState();
   const id = card.decision_id;
-  if (ui.decisionDrafts[id]?.pending || card.suspended || (answer.kind === 'dismiss' && card.kind === 'review_checkin')) return null;
+  if (ui.decisionDrafts[id]?.pending || (answer.kind === 'dismiss' && card.kind === 'review_checkin')) return null;
   ui.setDecisionDraft(id, { pending: true, error: null });
   try {
     await dispatch({ action: 'respond-decision', session_id: card.session_id, decision_id: id, ...answer });

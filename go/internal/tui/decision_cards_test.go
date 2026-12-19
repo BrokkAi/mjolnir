@@ -275,31 +275,19 @@ func TestDecisionCardQuickReplyAndDismissNeverBecomeAPrompt(t *testing.T) {
 	requireDashboardAction(t, dashboard.notificationAction(CommandIdNotificationClear), DashboardActionNone{}, "dismiss is in flight")
 }
 
-func TestSuspendedDecisionCardCannotBeAnswered(t *testing.T) {
+func TestDecisionCardOffersActions(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	card := decisionFixtureCard("dec_1", "d2")
-	card.Suspended = true
 	dashboard.SetDecisionCards([]core.DecisionCard{card})
 	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
-
 	dashboard.HandleKey(altKey('1'))
-	if _, _, chosen := dashboard.selectedDecisionOption(dashboard.decisionCard("dec_1")); chosen {
-		t.Fatal("a suspended card's option was chosen")
+	if _, _, chosen := dashboard.selectedDecisionOption(dashboard.decisionCard("dec_1")); !chosen {
+		t.Fatal("option was not chosen")
 	}
-	dashboard.decisionReplyMut("dec_1", "d2").editor.SetSingleLinePromptText("note")
-	requireDashboardAction(t, dashboard.HandleKey(key(tea.KeyEnter)), DashboardActionNone{}, "suspended Enter")
-	requireDashboardAction(t, dashboard.notificationAction(CommandIdNotificationClear), DashboardActionNone{}, "suspended dismiss")
-	requireDashboardAction(t, dashboard.activateSurfaceControl(SurfaceControlDecision{DecisionID: "dec_1", Kind: decisionControlOption, Index: 0}),
-		DashboardActionNone{}, "suspended option click")
 	text := strings.Join(drawn(dashboard, 120, 70), "\n")
-	for _, want := range []string{"Suspended — resume to answer", "Suspended — resume session to answer", "Resume"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("%q missing:\n%s", want, text)
-		}
-	}
-	if dashboard.decisionReplyMut("dec_1", "d2").editor.SingleLinePromptText() != "note" {
-		t.Fatal("the draft survives a suspended card")
+	if strings.Contains(text, "resume to answer") {
+		t.Fatal("decision offered a suspended action")
 	}
 }
 
@@ -359,7 +347,7 @@ func TestOpenDecisionCardsShowTheQuestionBadgeWithoutMaskingFailure(t *testing.T
 }
 
 func TestDecisionDurableAlerts(t *testing.T) {
-	for _, scenario := range []string{"immediate", "open", "removed", "muted", "suspended", "visible"} {
+	for _, scenario := range []string{"immediate", "open", "removed", "muted", "visible"} {
 		t.Run(scenario, func(t *testing.T) {
 			d := decisionFixtureDashboard()
 			d.notificationCards = nil
@@ -379,9 +367,6 @@ func TestDecisionDurableAlerts(t *testing.T) {
 				d.SetDecisionCards(nil)
 			case "muted":
 				d.state.Mut().Sessions.GetMut("d1").NotificationsIgnored = true
-			case "suspended":
-				card.Suspended = true
-				d.SetDecisionCards([]core.DecisionCard{card})
 			case "visible":
 				id := "d1"
 				d.SetCurrentSession(&id)
@@ -479,7 +464,7 @@ func TestDecisionContextKeysRemainIndependent(t *testing.T) {
 
 // The checked-in golden: a Decision Card above existing notifications with
 // its evidence, options and context, the Sessions `?` badge beside a failed
-// session that keeps its `×`, and the suspended state.
+// session that keeps its `×`, and multiple cards.
 func TestGoldenDecisionCards(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	now := decisionFixtureNow
@@ -488,14 +473,13 @@ func TestGoldenDecisionCards(t *testing.T) {
 	primary.ReviewRound = 3
 	primary.UserQuestions = []core.DecisionUserQuestion{{Question: "What changes?"}}
 	primary.CreatedAtMs = now.Add(-5*time.Minute - 10*time.Second).UnixMilli()
-	suspended := decisionFixtureCard("dec_2", "d2")
-	suspended.CreatedAtMs = now.Add(-5*time.Minute - 20*time.Second).UnixMilli()
-	suspended.Suspended = true
+	second := decisionFixtureCard("dec_2", "d2")
+	second.CreatedAtMs = now.Add(-5*time.Minute - 20*time.Second).UnixMilli()
 	failed := decisionFixtureCard("dec_3", "f1")
 	failed.CreatedAtMs = now.Add(-5*time.Minute - 30*time.Second).UnixMilli()
 	failed.Headline = "Retry the flaky build?"
 	serveAttention(dashboard, []string{"d1", "d2"}, core.SessionAttentionNeedsInput)
-	dashboard.SetDecisionCards([]core.DecisionCard{primary, suspended, failed})
+	dashboard.SetDecisionCards([]core.DecisionCard{primary, second, failed})
 	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
 
@@ -509,7 +493,7 @@ func TestGoldenDecisionCards(t *testing.T) {
 	renderAppendDashboardGolden(&output, "option 2 chosen, ?1 open, note typed", 120, 60, dashboard)
 
 	dashboard.HandleKey(altKey('s'))
-	renderAppendDashboardGolden(&output, "suspended card", 120, 60, dashboard)
+	renderAppendDashboardGolden(&output, "second card", 120, 60, dashboard)
 
 	dashboard.HandleKey(altKey('s'))
 	renderAppendDashboardGolden(&output, "failed session's card at a narrow width", 80, 60, dashboard)
@@ -679,12 +663,7 @@ func TestDecisionAskKeepsNarrowCardActionsVisible(t *testing.T) {
 		t.Fatal("no usable draft input on narrow French card")
 	}
 	d.HandleKey(altKey('2'))
-	card.Suspended = true
-	d.SetDecisionCards([]core.DecisionCard{card})
-	drawn(d, 80, 110)
-	if !d.surfaceForm.IsEnabled(SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlResume}) {
-		t.Fatal("suspended check-in lost Resume")
-	}
+
 }
 
 func TestDecisionWrappedReviewActions(t *testing.T) {
@@ -1238,6 +1217,60 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 		t.Fatalf("keyboard left on vanished pane: %v", d.Focus())
 	}
 	core.AssertPlatformGolden(t, "testdata", "session-decision-pane", output.String())
+}
+
+func TestSessionDecisionTextSelectionAndClick(t *testing.T) {
+	session := runningSession()
+	d := dashboardWithSession(session)
+	card := decisionFixtureCard("cache", session.ID)
+	d.SetDecisionCards([]core.DecisionCard{card})
+	active, _ := formChatRequests(session.ID)
+	chats := map[string]*chat.ActiveChat{session.ID: active}
+	terminal := newRatatuiTestTerminal(120, 40)
+	terminal.drawCombined(d, chats)
+	d.inlineDecisions.top = 15
+	lines := terminal.drawCombined(d, chats)
+	start := point(lines, "Use Redis")
+	end := uv.Pos(start.X+len("Use Redis")-1, start.Y)
+	selection := chat.NewSelectionState()
+	press := mouseAt(leftButtonDown, start)
+	if d.RouteQuestionPress(&selection, false, press) == nil {
+		t.Fatalf("decision text press was not forwarded: surface=%#v rows=%v", d.FrameSurfaces().SurfaceAt(start.X, start.Y), d.notifications.textRows)
+	}
+	d.HandleMouse(press)
+	selection.OnMouseDrag(end.X, end.Y, d.FrameSurfaces())
+	d.SettleQuestionPress(&selection, chats)
+	changed := card
+	changed.Options = append([]core.DecisionOption(nil), card.Options...)
+	changed.Options[1].Label = "Use something else"
+	d.SetDecisionCards([]core.DecisionCard{changed})
+	terminal.drawCombined(d, chats)
+	selection.ReconcileSurfaces(d.FrameSurfaces())
+	copied, ok := selection.OnMouseUp(end.X, end.Y, d.FrameSurfaces()).(chat.SelectionActionCopyRequested)
+	if !ok {
+		t.Fatal("drag did not copy")
+	}
+	generation, ok := copied.Surface.(chat.SurfaceIdNotificationText)
+	if !ok {
+		t.Fatalf("unexpected surface %T", copied.Surface)
+	}
+	text, ok := d.NotificationSelectionText(uint64(generation), &copied.Range)
+	if !ok || text != "Use Redis" {
+		t.Fatalf("copied %q", text)
+	}
+	d.SetDecisionCards([]core.DecisionCard{card})
+	terminal.drawCombined(d, chats)
+	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
+		event := mouseAt(kind, start)
+		if d.RouteQuestionPress(&selection, false, event) == nil {
+			t.Fatal("option click was not forwarded")
+		}
+		d.HandleMouse(event)
+	}
+	option, _, ok := d.selectedDecisionOption(&card)
+	if !ok || option.ID != "redis" {
+		t.Fatalf("option click did not select Redis: %#v", option)
+	}
 }
 
 func TestDecisionMarkdownAndRecommendationSpacing(t *testing.T) {

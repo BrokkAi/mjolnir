@@ -113,7 +113,6 @@ type DecisionUserQuestion struct {
 }
 type DecisionCard struct {
 	UserQuestions  []DecisionUserQuestion  `json:"user_questions,omitempty"`
-	Suspended      bool                    `json:"suspended,omitempty"`
 	Kind           DecisionCardKind        `json:"kind,omitempty"`
 	ReviewRoot     string                  `json:"review_root,omitempty"`
 	ReviewRound    uint32                  `json:"review_round,omitempty"`

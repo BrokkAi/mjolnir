@@ -128,8 +128,6 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 			}
 			status, statusStyle := "", chat.Style{}
 			switch {
-			case card.Suspended:
-				status, statusStyle = l10n.T(decisionSuspendedTag), chat.Style{}.Foreground(palette.Warning)
 			case dashboard.sessionIsWorking(card.SessionID):
 				status, statusStyle = chat.ThemeGlyphs().Bullet+" "+l10n.T("working"), chat.Style{}.Foreground(palette.SessionActivity)
 			}
@@ -191,7 +189,7 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 	}
 
 	for _, body := range body {
-		stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+		stream.appendRow(streamRow{card: index, text: body.text, textHash: body.textHash, selectable: body.selectable, continuation: body.continuation, paint: func(frame *chat.Frame, row uv.Rectangle) {
 			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(body.line)), row)
 			if body.control != nil {
 				enabled := body.control.Kind == decisionControlQA || !blocked
@@ -199,7 +197,7 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 				target.Conversation = c.conversation
 				dashboard.surfaceForm.Register(target, chat.ControlKindButton{}, row, enabled)
 			}
-		})
+		}})
 	}
 
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
@@ -220,14 +218,11 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 
 	// Buttons: confirm a highlighted option, resume or open the session,
 	// dismiss, skip.
-	if _, choice, hasChoice := dashboard.selectedDecisionOption(card); hasChoice && !card.Suspended {
+	if _, choice, hasChoice := dashboard.selectedDecisionOption(card); hasChoice {
 		buttons = append(buttons, streamButton{
 			control(decisionControlConfirm),
 			l10n.F("Confirm option %d", choice+1), !blocked,
 		})
-	}
-	if card.Suspended {
-		buttons = append(buttons, streamButton{control(decisionControlResume), l10n.T("Resume"), true})
 	}
 	if !c.conversation {
 		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true})
@@ -265,9 +260,6 @@ func (c *streamContext) addDecisionReply(stream *priorityStream, index int, entr
 		editing := dashboard.focus.quickReplyField()
 		editor.DrawSingleLinePrompt(frame, row, editing && !blocked && active && c.focused && !dashboard.ModalOpen())
 	})
-	if card.Suspended {
-		return nil
-	}
 	askLabel, steerLabel := l10n.T("Ask"), l10n.T("Steer")
 	if card.IsReviewCheckin() {
 		askLabel, steerLabel = l10n.T("Ask (keep paused)"), l10n.T("Steer & resume")
@@ -947,6 +939,8 @@ func (d *DashboardState) drawSessionDecisions(frame *chat.Frame, available uv.Re
 	pane.area = area
 	body := panel.Inner(area)
 	footer := stream.pinDecisionReply(replyRow, body.Dy())
+	// The pinned footer changes the selectable row space as the pane resizes.
+	stream.signature ^= priorityTextHash(card.DecisionID) ^ uint64(len(stream.rows))
 	body.Max.Y -= len(footer)
 	pane.rows, pane.height = len(stream.rows), body.Dy()
 	pane.top = min(max(0, pane.top), pane.rows-pane.height)
@@ -966,6 +960,7 @@ func (d *DashboardState) drawSessionDecisions(frame *chat.Frame, available uv.Re
 	}
 	paint(stream.rows[pane.top:pane.top+pane.height], body.Min.Y)
 	paint(footer, body.Max.Y)
+	registerPriorityText(frame, d, &stream, body, pane.top)
 	d.drawCardScrollbar(frame, area, body, &stream, pane.top)
 	return upper
 }

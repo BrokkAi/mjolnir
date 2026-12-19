@@ -25,19 +25,19 @@ test('mute acts only on alerts that remain visible', () => {
   assert.equal(muteDisposition(true, false), 'done');
 });
 
-test('a resumed decision updates its alert controls once and review check-ins never offer Dismiss', () => {
-  const card = { kind: 'decision', suspended: true, options: [{ id: 'a', recommended: true }] };
-  assert.deepEqual(decisionOfferControls(card), { canReply: false, canDismiss: false });
+test('a decision whose controls change updates its alert once and review check-ins never offer Dismiss', () => {
+  const card = { kind: 'decision', options: [{ id: 'a' }] };
+  assert.deepEqual(decisionOfferControls(card), { canReply: true, canDismiss: true });
   const first = advanceAttention(null, 'a', new Map([['d1', decisionAttentionIdentity(card)]]));
   assert.deepEqual(first.changed, []);
   const unchanged = advanceAttention(first.baseline, 'a', new Map([['d1', decisionAttentionIdentity(card)]]));
   assert.deepEqual(unchanged.changed, []);
-  const resumed = { ...card, suspended: false };
-  assert.deepEqual(decisionOfferControls(resumed), { recommendedOptionId: 'a', canReply: true, canDismiss: true });
-  const changed = advanceAttention(unchanged.baseline, 'a', new Map([['d1', decisionAttentionIdentity(resumed)]]));
+  const recommended = { ...card, options: [{ id: 'a', recommended: true }] };
+  assert.deepEqual(decisionOfferControls(recommended), { recommendedOptionId: 'a', canReply: true, canDismiss: true });
+  const changed = advanceAttention(unchanged.baseline, 'a', new Map([['d1', decisionAttentionIdentity(recommended)]]));
   assert.deepEqual(changed.changed, ['d1']);
-  const again = advanceAttention(changed.baseline, 'a', new Map([['d1', decisionAttentionIdentity(resumed)]]));
+  const again = advanceAttention(changed.baseline, 'a', new Map([['d1', decisionAttentionIdentity(recommended)]]));
   assert.deepEqual(again.changed, []);
-  const checkin = { kind: 'review_checkin', suspended: false, options: [{ id: 'b', recommended: true }] };
+  const checkin = { kind: 'review_checkin', options: [{ id: 'b', recommended: true }] };
   assert.deepEqual(decisionOfferControls(checkin), { recommendedOptionId: 'b', canReply: true, canDismiss: false });
 });

@@ -2826,6 +2826,11 @@ type NotificationIgnoreChange struct {
 	WorkCompleteOnly bool `json:"work_complete_only,omitempty"`
 }
 
+// CompletionDiscarded reports whether a completion predates the last decision discard.
+func (s *SessionRecord) CompletionDiscarded(entry *NotificationStackEntry) bool {
+	return s != nil && entry != nil && entry.CompletedOrdinal <= s.DecisionsDiscardedThroughOrdinal
+}
+
 type SessionRecord struct {
 	ID string `json:"id"`
 	// WorkspaceID is the owning workspace while active, or the most recent
@@ -2923,8 +2928,9 @@ type SessionRecord struct {
 	// normally.
 	NotificationsIgnored bool `json:"notifications_ignored,omitempty"`
 	// WorkCompleteIgnored hides answers and work completions only in Decisions.
-	WorkCompleteIgnored bool          `json:"work_complete_ignored,omitempty"`
-	Target              TargetLocator `json:"target,omitempty"`
+	WorkCompleteIgnored              bool          `json:"work_complete_ignored,omitempty"`
+	DecisionsDiscardedThroughOrdinal uint64        `json:"decisions_discarded_through_ordinal,omitempty"`
+	Target                           TargetLocator `json:"target,omitempty"`
 	// TargetRuntime holds connection and worker settings captured when this
 	// target was selected.
 	TargetRuntime *TargetRuntimeSettings `json:"target_runtime,omitempty"`
@@ -2976,6 +2982,8 @@ type SessionRecord struct {
 	// FailureGeneration is the database-owned failure occurrence; omitted
 	// from portable session formats.
 	FailureGeneration uint64 `json:"-"`
+	// DecisionsEpoch fences snapshots from before a decision discard.
+	DecisionsEpoch uint64 `json:"-"`
 	// DismissedFailure is the database-owned dismissal receipt.
 	DismissedFailure    *FailureIdentity    `json:"-"`
 	LastCheckpointError *string             `json:"last_checkpoint_error,omitempty"`

@@ -671,7 +671,7 @@ func TestFailedResumeRetiresACheckoutItRecreated(t *testing.T) {
 		requireNoError(t, err)
 		mirrorJSON = string(encoded)
 	}
-	_, err := store.PublishGeneration(sessionID, 1, 0, "bad", mirrorJSON, false)
+	_, err := store.PublishTestGeneration(sessionID, 1, 0, "bad", mirrorJSON, false)
 	requireNoError(t, err)
 
 	err = store.WorkerTestScopeAsync(context.Background(), sessionID, func(ctx context.Context) error {

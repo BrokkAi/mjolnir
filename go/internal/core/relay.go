@@ -378,7 +378,8 @@ const (
 	RelayHistoryV4Protocol uint32 = 126
 	// A handback-enabled child can consult Oracle without spawning workers.
 	RelayChildOracleProtocol uint32 = 127
-	RelayProtocolVersion     uint32 = RelayChildOracleProtocol
+	RelayLastReplyIDProtocol uint32 = 128
+	RelayProtocolVersion            = RelayLastReplyIDProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

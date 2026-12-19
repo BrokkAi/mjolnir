@@ -16,7 +16,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +26,20 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+// PublishTestGeneration sets up the same disk inventory and database reference
+// as live sync for restore fixtures, including intentionally malformed JSON.
+func PublishTestGeneration(id string, generation, ordinal int64, build, manifest string, final bool) (PublishOutcome, error) {
+	dir := core.CurrentDataLayout().SessionMirrorBuildDir(id, build)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	data := []byte(manifest)
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), data, 0o600); err != nil {
+		return nil, err
+	}
+	return PublishGeneration(id, generation, ordinal, build, MirrorManifestSHA256(data), final)
+}
 
 // EventDigest is a valid relay event digest derived from value.
 func EventDigest(value uint64) string {
