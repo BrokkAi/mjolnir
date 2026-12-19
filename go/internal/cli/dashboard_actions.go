@@ -1678,7 +1678,7 @@ func spawnNotificationDismissal(c *dashboardContext, action tui.DashboardAction)
 	spawnAsyncJob(&tracker, l10n.T("notification dismissal"), c.dashboardIoTx, 30*time.Second,
 		func(ctx context.Context) (uint64, error) { return requestNotificationDismissal(ctx, sessionID, target) },
 		func(ordinal uint64, err error) dashboardIoUpdate {
-			return dashboardIoUpdateNotificationDismissed{sessionID: sessionID, target: target, ordinal: ordinal, err: err}
+			return dashboardIoUpdateNotificationDismissed{sessionID: sessionID, target: target, ordinal: ordinal, quiet: dismissal.Quiet, err: err}
 		})
 }
 

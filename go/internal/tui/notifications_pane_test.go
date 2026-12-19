@@ -1592,7 +1592,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if newer.Prompt.Payload.Text != "draft /? dx" {
 		t.Fatalf("newer %q", newer.Prompt.Payload.Text)
 	}
-	if !replies.NotificationReplyFinished("q1", newer.Prompt.CommandID, nil) {
+	if handled, _ := replies.NotificationReplyFinished("q1", newer.Prompt.CommandID, nil); !handled {
 		t.Fatal("the newer reply finished")
 	}
 	replies.pasteNotificationReply("draft /? d")
@@ -1614,14 +1614,14 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if len(replies.quickReplyMut("q1").pending) == 0 {
 		t.Fatal("uncertain admission stays in flight")
 	}
-	if replies.NotificationReplyFinished("q2", prompt.CommandID, nil) {
+	if handled, _ := replies.NotificationReplyFinished("q2", prompt.CommandID, nil); handled {
 		t.Fatal("a receipt belongs to its own session")
 	}
 	replies.HandleKey(altKey('['))
 	if replies.activeNotification().sessionID != "q2" {
 		t.Fatal("q2 leads")
 	}
-	if !replies.NotificationReplyFinished("q1", prompt.CommandID, errors.New("refused")) {
+	if handled, _ := replies.NotificationReplyFinished("q1", prompt.CommandID, errors.New("refused")); !handled {
 		t.Fatal("the refusal reaches q1")
 	}
 	if got := draft(replies, "q1"); got != "draft /? d" {
@@ -1641,7 +1641,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if !ok {
 		t.Fatal("retry sends")
 	}
-	if !replies.NotificationReplyFinished(retry.SessionID, retry.Prompt.CommandID, nil) {
+	if handled, _ := replies.NotificationReplyFinished(retry.SessionID, retry.Prompt.CommandID, nil); !handled {
 		t.Fatal("the retry finished")
 	}
 	if got := draft(replies, "q1"); got != "" {
@@ -1748,7 +1748,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if recalled.Prompt.Payload.Text != "recalled\nanswer" {
 		t.Fatalf("recalled %q", recalled.Prompt.Payload.Text)
 	}
-	if !replies.NotificationReplyFinished("q1", recalled.Prompt.CommandID, nil) {
+	if handled, _ := replies.NotificationReplyFinished("q1", recalled.Prompt.CommandID, nil); !handled {
 		t.Fatal("the recalled reply finished")
 	}
 	replies.HandleKey(key(tea.KeyUp))
@@ -1810,7 +1810,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	}
 	recovery.quickReplyMut("q1").editor.ClearDraft()
 	typeText(recovery, "draft B")
-	if !recovery.NotificationReplyFinished("q1", first.Prompt.CommandID, errors.New("denied A")) {
+	if handled, _ := recovery.NotificationReplyFinished("q1", first.Prompt.CommandID, errors.New("denied A")); !handled {
 		t.Fatal("A's refusal arrives")
 	}
 	if got := promptText(recovery, "q1"); got != "draft B" {

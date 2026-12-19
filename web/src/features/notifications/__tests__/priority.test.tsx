@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DecisionCard, NotificationCard, SessionRow, ViewerSession } from '../../../api/types';
+import { ApiError } from '../../../api/client';
 import { RouteOutlet } from '../../../components/shell/RouteOutlet';
 import { AppShell } from '../../../components/shell/AppShell';
 import { NAV_ITEMS } from '../../../components/shell/NavContent';
@@ -2771,6 +2772,9 @@ it('keeps only the explicit native request in Decisions when a stack also has in
   fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'hello' } });
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
   await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ action: 'prompt', session_id: 'child', text: 'hello' })));
+  await waitFor(() => expect(screen.getByLabelText('Quick Reply')).toHaveValue(''));
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'dismiss-notification' }));
 });
 
 it('ignores current and future work completions in Decisions while keeping Activity and explicit decisions', async () => {
@@ -2812,7 +2816,7 @@ it.each(['header', 'card'])('opens the session and dismisses the displayed work 
   expect(useUiStore.getState().route).toMatchObject({ name: 'conversation', sessionId: 'done' });
 });
 
-it('dismisses work complete without dismissing the notification card on a daemon without Ignore', async () => {
+it('dismisses work complete manually and after a quick reply on a daemon without Ignore', async () => {
   const base = liveRow('done', { notification_card: notification({ badge: 'important' }) });
   const row = { ...base, verdict: { ...base.verdict, work_complete: { episode_id: 'ep', completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } } };
   hydrate([row], []);
@@ -2821,9 +2825,6 @@ it('dismisses work complete without dismissing the notification card on a daemon
   useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], replyDrafts: {} });
   render(<NotificationsView />);
   expect(screen.queryByRole('button', { name: 'Ignore' })).not.toBeInTheDocument();
-  fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'follow up' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-  await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ action: 'prompt', session_id: 'done', text: 'follow up' })));
   fireEvent.click(screen.getByRole('button', { name: 'Suspend' }));
   expect(useLifecycleModal.getState().modal).toEqual(expect.objectContaining({ kind: 'suspend', sessionId: 'done' }));
   fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
@@ -2832,6 +2833,18 @@ it('dismisses work complete without dismissing the notification card on a daemon
   await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ action: 'dismiss-notification', session_id: 'done', target: { work_complete: { episode_id: 'ep' } } }));
   expect(useSessionStore.getState().acceptedDismissals.done).toBeUndefined();
   expect(useSessionStore.getState().acceptedWorkCompleteDismissals.done).toBe('ep');
+
+  act(() => {
+    hydrate([row], []);
+    useSessionStore.setState({ acceptedWorkCompleteDismissals: {} });
+    useUiStore.setState({ skippedDecisionKeys: [], replyDrafts: {} });
+  });
+  fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'follow up' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ action: 'prompt', session_id: 'done', text: 'follow up' })));
+  await waitFor(() => expect(dispatch).toHaveBeenLastCalledWith({ action: 'dismiss-notification', session_id: 'done', target: { work_complete: { episode_id: 'ep' } } }));
+  expect(useSessionStore.getState().acceptedWorkCompleteDismissals.done).toBe('ep');
+  expect(screen.queryByText('Agent has finished its work')).not.toBeInTheDocument();
 });
 
 it('orders skipped cards by skip time across sessions and within a group', () => {
@@ -3049,6 +3062,99 @@ it('preserves work-complete quick-reply drafts across episode turnover and edits
   resolveSend();
   await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
   expect(screen.getByLabelText('Quick Reply')).toHaveValue('second follow-up');
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(useSessionStore.getState().acceptedWorkCompleteDismissals.done).toBeUndefined();
+});
+
+function renderQuickReplyCard(kind: 'answer' | 'work_complete', dispatch: ReturnType<typeof vi.fn>) {
+  const base = liveRow('s1');
+  const row = kind === 'work_complete'
+    ? { ...base, verdict: { ...base.verdict, work_complete: { episode_id: 'ep', completed_ordinal: 1, completed_at_ms: NOW, idle_since_ms: NOW } } }
+    : base;
+  hydrate([row], []);
+  if (kind === 'answer') {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
+    const entries = [1, 2].map(seq => ({ kind: 'completion' as const, seq, session_id: 's1', created_at_ms: seq,
+      completion: { kind: 'important' as const, completed_ordinal: seq, message: { found: 'agent:' + seq },
+        relevance: { answer: true, importance: 4 } } }));
+    useSessionStore.setState(state => ({ meta: { ...state.meta!, activity_feed: {
+      incarnation: 'feed', revision: 1, high_water_seq: 2, read_through_seq: 0, entries, answers: entries,
+    } } }));
+  }
+  useSessionStore.setState({ dispatchAction: dispatch });
+  useUiStore.setState({ priorityTab: 'decisions', skippedDecisionKeys: [], replyDrafts: {} });
+  const { container } = render(<NotificationsView />);
+  const id = kind === 'answer' ? 'completion:s1:1' : 'work_complete:s1:ep';
+  const card = container.querySelector<HTMLElement>(`[data-decision-id="${id}"]`)!;
+  return { card, container };
+}
+
+it('quick-replies to only the selected Answer and clears its draft', async () => {
+  const dispatch = vi.fn().mockResolvedValue(undefined);
+  const { card, container } = renderQuickReplyCard('answer', dispatch);
+  fireEvent.change(within(card).getByLabelText('Quick Reply'), { target: { value: 'thanks' } });
+  fireEvent.click(within(card).getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
+  expect(dispatch.mock.calls.map(([action]) => action)).toEqual([
+    expect.objectContaining({ action: 'prompt', session_id: 's1', text: 'thanks' }),
+    { action: 'dismiss-notification', session_id: 's1', target: { answer: { completed_ordinal: 1 } } },
+  ]);
+  expect(within(card).getByLabelText('Quick Reply')).toHaveValue('');
+  expect(container.querySelector('[data-decision-id="completion:s1:2"]')).not.toBeNull();
+  expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ target: { answer: { completed_ordinal: 2 } } }));
+});
+
+it('quick-replies to Work Complete and immediately hides the accepted episode', async () => {
+  const dispatch = vi.fn().mockResolvedValue(undefined);
+  const { card } = renderQuickReplyCard('work_complete', dispatch);
+  fireEvent.change(within(card).getByLabelText('Quick Reply'), { target: { value: 'keep going' } });
+  fireEvent.click(within(card).getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
+  expect(dispatch.mock.calls.map(([action]) => action)).toEqual([
+    expect.objectContaining({ action: 'prompt', session_id: 's1', text: 'keep going' }),
+    { action: 'dismiss-notification', session_id: 's1', target: { work_complete: { episode_id: 'ep' } } },
+  ]);
+  expect(useSessionStore.getState().acceptedWorkCompleteDismissals.s1).toBe('ep');
+  expect(useUiStore.getState().replyDrafts['work_complete:s1']?.draft).toBe('');
+  expect(screen.queryByText('Agent has finished its work')).not.toBeInTheDocument();
+});
+
+it.each(['answer', 'work_complete'] as const)('keeps the %s quick-reply draft and error when prompting fails', async kind => {
+  const dispatch = vi.fn().mockRejectedValue(new Error('send failed'));
+  const { card } = renderQuickReplyCard(kind, dispatch);
+  fireEvent.change(within(card).getByLabelText('Quick Reply'), { target: { value: 'unsent reply' } });
+  fireEvent.click(within(card).getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(within(card).getByRole('alert')).toHaveTextContent('send failed'));
+  expect(within(card).getByLabelText('Quick Reply')).toHaveValue('unsent reply');
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'dismiss-notification' }));
+});
+
+it.each([
+  { kind: 'answer' as const, stale: true, error: new ApiError('notification is no longer current', 409, 'notification_not_current') },
+  { kind: 'work_complete' as const, stale: true, error: new ApiError('notification is no longer current', 409, 'notification_not_current') },
+  { kind: 'answer' as const, stale: false, error: new ApiError('another operation is already running', 409) },
+  { kind: 'work_complete' as const, stale: false, error: new ApiError('another operation is already running', 409) },
+  { kind: 'answer' as const, stale: false, error: new ApiError('daemon failed', 500) },
+  { kind: 'work_complete' as const, stale: false, error: new ApiError('daemon failed', 500) },
+])('handles a $kind quick-reply dismissal failure with status $error.status and code $error.code', async ({ kind, stale, error }) => {
+  const dispatch = vi.fn().mockImplementation(action => action.action === 'prompt' ? Promise.resolve() : Promise.reject(error));
+  const { card } = renderQuickReplyCard(kind, dispatch);
+  fireEvent.change(within(card).getByLabelText('Quick Reply'), { target: { value: 'reply' } });
+  fireEvent.click(within(card).getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(Object.values(useUiStore.getState().replyDrafts).every(draft => !draft.pending)).toBe(true));
+  if (stale) {
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    if (kind === 'work_complete') {
+      expect(useSessionStore.getState().acceptedWorkCompleteDismissals.s1).toBe('ep');
+      expect(screen.queryByText('Agent has finished its work')).not.toBeInTheDocument();
+    } else expect(within(card).getByLabelText('Quick Reply')).toHaveValue('');
+  } else {
+    expect(within(card).getByRole('alert')).toHaveTextContent(error.message);
+    expect(within(card).getByLabelText('Quick Reply')).toHaveValue('');
+    expect(useSessionStore.getState().acceptedWorkCompleteDismissals.s1).toBeUndefined();
+  }
 });
 
 it('shows each answer in Decisions with its own retained message and keeps other updates in Activity', async () => {

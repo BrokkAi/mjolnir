@@ -755,16 +755,16 @@ func (d *DashboardState) NotificationReplyUnconfirmed(sessionID, commandID, erro
 // original session and command, even when another notification has
 // replaced the displayed card. A nil result is Rust's Ok(()); a non-nil one
 // carries the failure text.
-func (d *DashboardState) NotificationReplyFinished(sessionID, commandID string, result error) bool {
+func (d *DashboardState) NotificationReplyFinished(sessionID, commandID string, result error) (bool, *DashboardActionDismissNotification) {
 	reply, ok := d.notifications.replies[sessionID]
 	if !ok {
-		return false
+		return false, nil
 	}
 	index := slices.IndexFunc(reply.pending, func(pending ReplySubmission) bool {
 		return pending.commandID == commandID
 	})
 	if index < 0 {
-		return false
+		return false, nil
 	}
 	pending := reply.pending[index]
 	reply.pending = slices.Delete(reply.pending, index, index+1)
@@ -778,13 +778,40 @@ func (d *DashboardState) NotificationReplyFinished(sessionID, commandID string, 
 			return unsent.text == pending.text
 		})
 		reply.error = nil
-	} else {
-		message := result.Error()
-		reply.keepUnsent(pending.text, &message)
-		reply.error = nil
-		d.revealNotificationReplyError(sessionID)
+		return true, d.dismissRepliedCard(pending.card.action)
 	}
-	return true
+	message := result.Error()
+	reply.keepUnsent(pending.text, &message)
+	reply.error = nil
+	d.revealNotificationReplyError(sessionID)
+	return true, nil
+}
+
+func (d *DashboardState) dismissRepliedCard(card NotificationCard) *DashboardActionDismissNotification {
+	switch target := card.Target.(type) {
+	case core.NotificationDismissalAnswer:
+		if !d.hasPendingAnswer(card.SessionID, target.CompletedOrdinal) || d.notificationTargetPending(card.SessionID, target) {
+			return nil
+		}
+	case core.NotificationDismissalWorkComplete:
+		notice := d.verdict(card.SessionID).WorkComplete
+		if notice == nil || notice.EpisodeID != target.EpisodeID || d.notificationTargetPending(card.SessionID, target) {
+			return nil
+		}
+	default:
+		return nil
+	}
+	d.submitNotificationTarget(card.SessionID, card.Target)
+	return &DashboardActionDismissNotification{SessionID: card.SessionID, Target: card.Target, Quiet: true}
+}
+
+func (d *DashboardState) hasPendingAnswer(sessionID string, completedOrdinal uint64) bool {
+	if d.activity.feed == nil {
+		return false
+	}
+	return slices.ContainsFunc(d.activity.feed.Answers, func(ref core.ActivityFeedEntry) bool {
+		return ref.SessionID == sessionID && ref.Completion != nil && ref.Completion.CompletedOrdinal == completedOrdinal
+	})
 }
 
 func (d *DashboardState) notificationAction(command CommandId) DashboardAction {

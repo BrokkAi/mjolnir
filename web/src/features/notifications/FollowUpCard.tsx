@@ -2,7 +2,7 @@ import { MarkdownContent } from '../../components/MarkdownContent';
 import type { NotificationStackEntry, SessionRow } from '../../api/types';
 import { ActionCardBadge, ActionCardShell, CARD_BUTTON_CLASS } from '../../components/ActionCard';
 import { t } from '../../l10n';
-import { acknowledgeWorkComplete, useSessionStore } from '../../stores/useSessionStore';
+import { acknowledgeWorkComplete, isStaleNotificationError, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
 import { LazyMessage } from './NotificationItem';
@@ -25,12 +25,37 @@ export function FollowUpCard({ row, entryKey, kind, answer, now, onSkip, active,
   const canDismissWork = kind === 'work_complete' && Boolean(row.verdict?.work_complete?.episode_id);
   const send = async () => {
     if (!text.trim() || useUiStore.getState().replyDrafts[draftKey]?.pending || useUiStore.getState().replyDrafts[entryKey]?.pending) return;
+    const sessionId = row.id;
+    const answerOrdinal = answer?.completed_ordinal;
+    const workEpisode = kind === 'work_complete' ? row.verdict?.work_complete?.episode_id : undefined;
+    const workRow = row;
     setDraft(draftKey, { pending: true, error: null });
+    if (entryKey !== draftKey) setDraft(entryKey, { error: null });
     try {
       await dispatch({ action: 'prompt', session_id: kind === 'native' ? row.notification_card?.holder ?? row.id : row.id, text, command_id: newCommandId() });
-      const current = useUiStore.getState().replyDrafts[draftKey];
-      setDraft(draftKey, { draft: current?.draft === text ? '' : current?.draft ?? '', pending: false });
-    } catch (error) { setDraft(draftKey, { pending: false, error: error instanceof Error ? error.message : String(error) }); }
+    } catch (error) {
+      setDraft(draftKey, { pending: false, error: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    const current = useUiStore.getState().replyDrafts[draftKey];
+    setDraft(draftKey, { draft: current?.draft === text ? '' : current?.draft ?? '' });
+    try {
+      if (answerOrdinal !== undefined) {
+        const answers = useSessionStore.getState().meta?.activity_feed?.answers;
+        const stillPending = !answers || answers.some(item => item.session_id === sessionId && item.completion?.completed_ordinal === answerOrdinal);
+        if (stillPending) await dispatch({ action: 'dismiss-notification', session_id: sessionId, target: { answer: { completed_ordinal: answerOrdinal } } });
+      } else if (workEpisode) {
+        if (useSessionStore.getState().sessionsById[sessionId]?.verdict?.work_complete?.episode_id === workEpisode) {
+          await dismiss(workRow, { ignoreStale: true });
+        }
+      }
+    } catch (error) {
+      if (answerOrdinal !== undefined) {
+        if (!isStaleNotificationError(error)) setDraft(entryKey, { error: error instanceof Error ? error.message : String(error) });
+      } else if (workEpisode) setDraft(entryKey, { error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setDraft(draftKey, { pending: false });
+    }
   };
   const updateCard = async (action: 'dismiss' | 'ignore') => {
     if ((!canDismissWork && !answer) || useUiStore.getState().replyDrafts[entryKey]?.pending || useUiStore.getState().replyDrafts[draftKey]?.pending) return;

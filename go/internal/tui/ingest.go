@@ -7,7 +7,9 @@ package tui
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"maps"
+	"net/http"
 
 	"reflect"
 	"slices"
@@ -1570,21 +1572,42 @@ func (d *DashboardState) submitNotificationTarget(sessionID string, target core.
 }
 
 func (d *DashboardState) NotificationDismissalFinished(sessionID string, target core.NotificationDismissal, ordinal uint64, err error) {
-	applied, ok := d.applyNotificationDismissal(sessionID, target, ordinal, err)
+	d.NotificationDismissalFinishedQuiet(sessionID, target, ordinal, false, err)
+}
+
+func (d *DashboardState) NotificationDismissalFinishedQuiet(sessionID string, target core.NotificationDismissal, ordinal uint64, quiet bool, err error) {
+	applied, ok := d.applyNotificationDismissal(sessionID, target, ordinal, quiet, err)
 	switch {
 	case !ok:
 	case applied == nil:
-		d.SetNotice(l10n.T("Notification dismissed."))
+		if !quiet {
+			d.SetNotice(l10n.T("Notification dismissed."))
+		}
 	default:
 		d.SetNotice(l10n.F("Could not dismiss notification: %s", applied.Error()))
 	}
+}
+
+func isStaleNotificationError(err error) bool {
+	var httpErr *client.HttpApiError
+	if errors.As(err, &httpErr) && httpErr.Status == http.StatusConflict && httpErr.Code != nil && *httpErr.Code == core.NotificationStaleCode {
+		return true
+	}
+	if refusal, ok := core.RefusalOf(err); ok && refusal.Kind() == core.RefusalKindPrecondition {
+		code, hasCode := refusal.Code()
+		return hasCode && code == core.NotificationStaleCode
+	}
+	return false
 }
 
 // applyNotificationDismissal applies one dismissal result to the session it
 // was submitted for. It returns the result to report (nil for success) and
 // false when the notification has since changed and the result no longer
 // applies.
-func (d *DashboardState) applyNotificationDismissal(sessionID string, target core.NotificationDismissal, ordinal uint64, err error) (error, bool) {
+func (d *DashboardState) applyNotificationDismissal(sessionID string, target core.NotificationDismissal, ordinal uint64, quiet bool, err error) (error, bool) {
+	if quiet && isStaleNotificationError(err) {
+		err = nil
+	}
 	detail, ok := (*d.sessionDetails.Mut())[sessionID]
 	if !ok {
 		return nil, false

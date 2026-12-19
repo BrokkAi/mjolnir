@@ -147,6 +147,7 @@ type dashboardIoUpdateNotificationDismissed struct {
 	sessionID string
 	target    core.NotificationDismissal
 	ordinal   uint64
+	quiet     bool
 	err       error
 }
 
@@ -1266,7 +1267,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateMaterializedSessionProjection:
 		c.finishMaterializedProjection(update.sessionID, update.detail, update.err)
 	case dashboardIoUpdateNotificationDismissed:
-		c.dashboard.NotificationDismissalFinished(update.sessionID, update.target, update.ordinal, update.err)
+		c.dashboard.NotificationDismissalFinishedQuiet(update.sessionID, update.target, update.ordinal, update.quiet, update.err)
 	case dashboardIoUpdateTranscriptTailSeed:
 		var viewedThroughEventOrdinal uint64
 		if session := c.controller.State.Sessions.GetShared(update.materialized.SessionID); session != nil {
@@ -1397,7 +1398,9 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			slog.Warn("could not check startup prompt outcomes; retrying with backoff", "session_id", update.sessionID, "error", update.err.Error())
 			return
 		}
-		c.startupPrompts.applyOutcomes(update.sessionID, update.outcomes, c.dashboard, c.chats)
+		for _, dismissal := range c.startupPrompts.applyOutcomes(update.sessionID, update.outcomes, c.dashboard, c.chats) {
+			spawnNotificationDismissal(c, dismissal)
+		}
 	case dashboardIoUpdateStartupPromptQueued:
 		sessionID, prompt := update.sessionID, update.prompt
 		if c.startupPrompts.isSettled(sessionID, prompt.CommandID) {
@@ -1418,7 +1421,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			}
 			return
 		}
-		if finishNotificationReply(c.dashboard, c.chats, sessionID, &prompt, errors.New(failure)) {
+		if handled, _ := finishNotificationReply(c.dashboard, c.chats, sessionID, &prompt, errors.New(failure)); handled {
 			return
 		}
 		var restored error

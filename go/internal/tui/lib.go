@@ -702,6 +702,9 @@ type DashboardActionDismissNotification struct {
 	OpenSession DashboardAction // Go to Session also acknowledges this work episode.
 	SessionID   string
 	Target      core.NotificationDismissal
+	// Quiet is an automatic dismissal triggered by quick reply; it suppresses
+	// the success notice and treats a stale-notification conflict as dismissed.
+	Quiet bool
 }
 
 // DashboardActionSetSessionNotificationsIgnored toggles whether the session
