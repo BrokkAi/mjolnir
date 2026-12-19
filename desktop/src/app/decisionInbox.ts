@@ -1,5 +1,37 @@
 import type { PriorityDecisions, SessionRow } from '@/api/types';
+import { sessionTimestamp } from '@/features/notifications/notificationsLogic';
+import { isLiveFailureSession } from '@/stores/selectors';
 import { visiblePriorityDecisionItems, type PendingPriorityAction } from '@/stores/useSessionStore';
+
+export type SendAndNextTarget =
+  | { kind: 'decision'; decisionId: string; sessionId: string }
+  | { kind: 'session'; row: SessionRow };
+
+export function sendAndNextTargets(
+  decisions: PriorityDecisions | undefined,
+  rows: Record<string, SessionRow>,
+  pending: Readonly<Record<string, PendingPriorityAction>>,
+  currentSessionId: string,
+): SendAndNextTarget[] {
+  const targets: SendAndNextTarget[] = [];
+  const seen = new Set<string>();
+  for (const item of visiblePriorityDecisionItems(decisions, pending)) {
+    const id = item.session_id;
+    if (id === currentSessionId) continue;
+    if (item.kind === 'decision' && item.decision_id) {
+      targets.push({ kind: 'decision', decisionId: item.decision_id, sessionId: id });
+      seen.add(id);
+    } else if (rows[id]) {
+      targets.push({ kind: 'session', row: rows[id] });
+      seen.add(id);
+    }
+  }
+  const failures = Object.values(rows)
+    .filter(row => row.id !== currentSessionId && !seen.has(row.id) && isLiveFailureSession(row))
+    .sort((a, b) => (sessionTimestamp(b) || 0) - (sessionTimestamp(a) || 0));
+  for (const row of failures) targets.push({ kind: 'session', row });
+  return targets;
+}
 
 export function decisionInbox(
   decisions: PriorityDecisions | undefined,

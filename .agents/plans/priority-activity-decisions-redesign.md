@@ -103,6 +103,10 @@ After this redesign, one pure daemon projection computes **Decisions** and **Act
   Rationale: Explicitly chosen by the user (`single_owner_token_and_toast` and `delete_both_guards`), eliminating duplicate pending owners, preventing unrelated card updates from dropping input focus, and preventing scoped feed omissions from losing Skip rank while deleting code.
   Date/Author: 2026-12-19 / User + Orchestrator.
 
+- Decision: In Milestone 4 Round-7 (`dec_223d5eaf86f317d9c1c1ef802b9dfe3a`) and Round-9 (`dec_23a74529210225468c90d378ef99146f`) check-ins, keep Web `attentionCount` scoped to `PriorityDecisions` plus live launch failures (while live failed/unreachable sessions drive startup routing via `hasStartupAttention` and Desktop `Send and Next` via a single shared `isLiveFailureSession` predicate), keep follow-up Quick Reply drafts keyed per target session (`follow_up:<targetSessionId>`, tracking optional single-editor-per-session-group UX in #2203), and track pre-existing Web shell implicit-route and muted-launch-visibility edge cases in #2201 and #2202.
+  Rationale: Explicitly chosen by the user (`fix_lazy_override_preexisting` and `fix_send_next_keep_per_session_draft`), preserving per-session draft continuity (`4c8cb850cb`) and Go TUI parity while keeping Decisions badge counts clean and deduplicating live-failure eligibility into one owner.
+  Date/Author: 2026-12-19 / User + Orchestrator.
+
 
 ## Outcomes & Retrospective
 

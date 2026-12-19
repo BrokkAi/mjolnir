@@ -56,6 +56,14 @@ test('Priority inbox and AFK include pending Answers from the daemon projection'
       build.onResolve({ filter: /^@\/stores\/useSessionStore$/ }, () => ({
         path: fileURLToPath(new URL('../../web/src/stores/priorityDecisions.ts', import.meta.url)),
       }));
+      build.onResolve({ filter: /^@\/stores\/selectors$/ }, () => ({
+        path: fileURLToPath(new URL('../../web/src/stores/selectors.ts', import.meta.url)),
+      }));
+      build.onResolve({ filter: /\/l10n$/ }, () => ({ path: 'catalog', namespace: 'stub' }));
+      build.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+        contents: 'export const activeLocale = () => "en"; export const t = x => x; export const tc = (_context, x) => x; export const tf = x => x; export const tn = (_n, one) => one;',
+        loader: 'js',
+      }));
     } }],
   });
   const { decisionInbox } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].contents).toString('base64')}`);
@@ -85,4 +93,60 @@ test('Priority inbox and AFK include pending Answers from the daemon projection'
   });
   assert.equal(pendingBoth.count, 0);
   assert.deepEqual(pendingBoth.waiting, []);
+});
+
+
+test('Send and Next includes live failures only after visible Decisions', async () => {
+  const result = await build({
+    entryPoints: [fileURLToPath(new URL('../src/app/decisionInbox.ts', import.meta.url))],
+    tsconfig: fileURLToPath(new URL('../tsconfig.json', import.meta.url)),
+    bundle: true, write: false, platform: 'node', format: 'esm',
+    plugins: [{ name: 'priority-store', setup(build) {
+      build.onResolve({ filter: /^@\/stores\/useSessionStore$/ }, () => ({
+        path: fileURLToPath(new URL('../../web/src/stores/priorityDecisions.ts', import.meta.url)),
+      }));
+      build.onResolve({ filter: /^@\/stores\/selectors$/ }, () => ({
+        path: fileURLToPath(new URL('../../web/src/stores/selectors.ts', import.meta.url)),
+      }));
+      build.onResolve({ filter: /\/l10n$/ }, () => ({ path: 'catalog', namespace: 'stub' }));
+      build.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+        contents: 'export const activeLocale = () => "en"; export const t = x => x; export const tc = (_context, x) => x; export const tf = x => x; export const tn = (_n, one) => one;',
+        loader: 'js',
+      }));
+    } }],
+  });
+  const { decisionInbox, sendAndNextTargets } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].contents).toString('base64')}`);
+  const empty = { incarnation: 'one', revision: 1, items: [], count: 0, waiting_session_ids: [] };
+  const failure = (id: string, overrides: any = {}) => ({
+    id, title: id, attention: 'failed', notifications_ignored: false,
+    updated_at: '2026-01-01T00:00:00Z', last_activity_at_ms: 100,
+    ...overrides,
+    verdict: { needs_person: true, ...(overrides.verdict ?? {}) },
+  });
+  const b = failure('b');
+  assert.equal(decisionInbox(empty, { b }, {}).count, 0);
+  assert.deepEqual(sendAndNextTargets(empty, { b }, {}, 'a'), [{ kind: 'session', row: b }]);
+  for (const excluded of [
+    failure('b', { notifications_ignored: true }),
+    failure('b', { archived: true }),
+    failure('b', { attention: 'idle' }),
+    failure('b', { verdict: { needs_person: false } }),
+  ]) {
+    assert.deepEqual(sendAndNextTargets(empty, { b: excluded }, {}, 'a'), []);
+  }
+  assert.deepEqual(sendAndNextTargets(empty, { a: failure('a') }, {}, 'a'), []);
+  const older = failure('older', { last_activity_at_ms: 100 });
+  const newer = failure('newer', { attention: 'unreachable', last_activity_at_ms: 200 });
+  assert.deepEqual(sendAndNextTargets(empty, { older, newer }, {}, 'a').map((target: any) => target.kind === 'session' ? target.row.id : target.decisionId), ['newer', 'older']);
+  const decision = failure('decision', { last_activity_at_ms: 50 });
+  const failed = failure('failed', { last_activity_at_ms: 300 });
+  const withDecision = {
+    ...empty, count: 1, waiting_session_ids: ['decision'],
+    items: [{ id: 'decision:d', session_id: 'decision', kind: 'decision', decision_id: 'd', created_at_ms: 1, actions: {} }],
+  };
+  const targets = sendAndNextTargets(withDecision, { decision, failed }, {}, 'a');
+  assert.deepEqual(targets, [
+    { kind: 'decision', decisionId: 'd', sessionId: 'decision' },
+    { kind: 'session', row: failed },
+  ]);
 });

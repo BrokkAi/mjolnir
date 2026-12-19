@@ -7,6 +7,13 @@ import type { Route } from './useUiStore';
 /** A session that is itself an agent child of another session. */
 export const isSubagentSession = (row: SessionRow): boolean => Boolean(row.subagent_parent_id);
 
+export function isLiveFailureSession(row: SessionRow): boolean {
+  return (row as SessionRow & { archived?: boolean }).archived !== true &&
+    row.notifications_ignored !== true &&
+    (row.attention === 'failed' || row.attention === 'unreachable') &&
+    row.verdict.needs_person === true;
+}
+
 /**
  * Sessions that need the person: a published notification card (a live
  * vanilla elicitation always publishes one), or a failed or unreachable
@@ -22,8 +29,7 @@ export function attentionSessions(rows: Iterable<SessionRow>): SessionRow[] {
       result.push(row);
       continue;
     }
-    const failed = row.attention === 'failed' || row.attention === 'unreachable';
-    if (failed && row.verdict.needs_person) result.push(row);
+    if (isLiveFailureSession(row)) result.push(row);
   }
   return result;
 }

@@ -17,7 +17,7 @@
 
 import { useEffect, useRef } from 'react';
 import { create } from 'zustand';
-import { attentionSessions, visibleLaunchFailures } from './selectors';
+import { attentionSessions, isLiveFailureSession, visibleLaunchFailures } from './selectors';
 import {
   ApiError,
   configureApi,
@@ -1033,10 +1033,7 @@ function derived(state: SessionState, rows: Record<string, SessionRow>, ids: str
   const decisionCount = Math.max(0, (state.meta?.priority_decisions?.count ?? 0) - hiddenDismissals);
   const attentionCount = decisionCount + (failures?.length ?? 0);
   const activityFailure = state.meta?.priority_activity?.items.some(item => item.kind === 'failure' && !item.historical) === true;
-  const sessionFailure = Object.values(rows).some(row =>
-    (row as SessionRow & { archived?: boolean }).archived !== true && !row.notifications_ignored &&
-    (row.attention === 'failed' || row.attention === 'unreachable') && row.verdict.needs_person,
-  );
+  const sessionFailure = Object.values(rows).some(isLiveFailureSession);
   return { attentionRowIds, elicitationRowIds, attentionCount, hasStartupAttention: attentionCount > 0 || activityFailure || sessionFailure };
 }
 
