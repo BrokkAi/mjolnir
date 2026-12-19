@@ -32,7 +32,7 @@ func fixedQuestions(questions string) func() (json.RawMessage, error) {
 }
 
 var (
-	messageRoute     = verdictRoute{path: "/v1/message-relevance", questions: fixedQuestions(core.MessageQuestions)}
+	messageRoute     = verdictRoute{path: "/v2/message-relevance", questions: fixedQuestions(core.MessageQuestions)}
 	turnVerdictRoute = verdictRoute{path: "/v1/glide-turn-verdict", questions: fixedQuestions(core.Questions)}
 	handbackRoute    = verdictRoute{path: "/v1/handback-verdict", questions: fixedQuestions(core.HandbackQuestions), answer: "handback"}
 	afkQuestionRoute = verdictRoute{path: "/v1/afk-question-glide", questions: fixedQuestions(core.AfkQuestions), answer: "same_question"}

@@ -813,7 +813,7 @@ func (c VerdictClient) askHandbackLogged(ctx context.Context, session string, ge
 		if evidence.Authorization == nil {
 			return core.HandbackProbabilities{}, errors.New("missing handback authorization")
 		}
-		response, err := c.postGlide(deadline, handbackRoute, *evidence.Authorization, true, timeout,
+		response, _, err := c.postGlide(deadline, handbackRoute, *evidence.Authorization, true, timeout,
 			func(history *core.ContextHistory) (any, error) {
 				projected := *evidence
 				authorization := *history
@@ -859,7 +859,7 @@ func (c VerdictClient) askGlideLogged(
 ) (*VerdictAttempt, core.Probabilities, error) {
 	title, detail, contract := "Assess the completed turn", "Authorization and runtime observations.", "glide-turn-v1"
 	if evidence.Phase == core.TurnPhaseMessage {
-		title, detail, contract = "Rate the assistant message", "User question and recent replies.", "message-relevance-v1"
+		title, detail, contract = "Rate the assistant message", "User question and recent replies.", "message-relevance-v2"
 	}
 	var diagnostic *core.Attempt
 	if c.log != nil {
@@ -874,7 +874,7 @@ func (c VerdictClient) askGlideLogged(
 			return core.Probabilities{}, errors.New("missing classifier history")
 		}
 		history := *evidence.Authorization
-		body, err := project(evidence, history, facts, native)
+		body, err := projectForWire(evidence, history, facts, native)
 		if err != nil {
 			return core.Probabilities{}, err
 		}
@@ -885,8 +885,11 @@ func (c VerdictClient) askGlideLogged(
 				{Key: "model", Value: c.model()},
 			}))
 		}
-		answer, err := c.askGlideTurn(ctx, evidence, history, facts, native)
+		answer, sent, err := c.askGlideTurnWithSent(ctx, evidence, history, facts, native)
 		if err != nil {
+			if diagnostic != nil && sent != nil {
+				diagnostic.Update(nil, verdictTechnical(jsonvalue.Object{{Key: "request", Value: sent}}))
+			}
 			return core.Probabilities{}, err
 		}
 		if diagnostic != nil {
@@ -894,7 +897,10 @@ func (c VerdictClient) askGlideLogged(
 			if err != nil {
 				return core.Probabilities{}, err
 			}
-			details := jsonvalue.Object{{Key: "probabilities", Value: value}}
+			details := jsonvalue.Object{
+				{Key: "request", Value: sent},
+				{Key: "probabilities", Value: value},
+			}
 			if evidence.Phase == core.TurnPhaseMessage {
 				rating := answer.Relevance()
 				details.Set("answer", rating.Answer)
@@ -930,59 +936,73 @@ func (c VerdictClient) postGlide(
 	keepInstructions bool,
 	timeout time.Duration,
 	project func(history *core.ContextHistory) (any, error),
-) (*http.Response, error) {
-	projected, err := project(&history)
+) (*http.Response, any, error) {
+	sent, err := project(&history)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	body, err := jsonvalue.Marshal(projected)
+	body, err := jsonvalue.Marshal(sent)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for {
 		response, err := c.post(ctx, route, timeout, body)
 		if err != nil {
-			return nil, fmt.Errorf("request classifier verdict: %w", err)
+			return nil, sent, fmt.Errorf("request classifier verdict: %w", err)
 		}
 		status := response.StatusCode
 		if status >= 200 && status < 300 {
 			c.observe(status, nil, nil)
-			return response, nil
+			return response, sent, nil
 		}
 		retryAfter := verdictRetryAfter(response)
 		payload, err := io.ReadAll(response.Body)
 		response.Body.Close()
 		if err != nil {
-			return nil, fmt.Errorf("read classifier refusal: %w", err)
+			return nil, sent, fmt.Errorf("read classifier refusal: %w", err)
 		}
 		c.observe(status, retryAfter, payload)
 		if isGlideSizeRefusal(status, payload) {
 			var smaller []byte
+			var smallerProjected any
 			for shrink(&history) {
 				if keepInstructions && !history.AuthorizationComplete {
-					return nil, fmt.Errorf("GLiDE refused the request size (%s); a smaller request would drop the parent's instructions",
+					return nil, sent, fmt.Errorf("GLiDE refused the request size (%s); a smaller request would drop the parent's instructions",
 						verdictStatusDisplay(status))
 				}
 				projected, err := project(&history)
 				if err != nil {
-					return nil, err
+					return nil, sent, err
 				}
 				candidate, err := jsonvalue.Marshal(projected)
 				if err != nil {
-					return nil, err
+					return nil, sent, err
 				}
 				if len(candidate) < len(body) {
 					smaller = candidate
+					smallerProjected = projected
 					break
 				}
 			}
 			if smaller != nil {
 				body = smaller
+				sent = smallerProjected
 				continue
 			}
 		}
-		return nil, newGlideRefusal(status, payload, &history, len(body))
+		return nil, sent, newGlideRefusal(status, payload, &history, len(body))
 	}
+}
+
+func projectForWire(evidence *core.TurnEvidence, history core.ContextHistory, facts *core.ActivityFacts, nativeAgentCount int) (any, error) {
+	body, err := project(evidence, history, facts, nativeAgentCount)
+	if err != nil {
+		return nil, err
+	}
+	if evidence.Phase == core.TurnPhaseMessage {
+		return core.CompactMessageState(body)
+	}
+	return body, nil
 }
 
 func (c VerdictClient) askGlideTurn(
@@ -992,6 +1012,17 @@ func (c VerdictClient) askGlideTurn(
 	facts *core.ActivityFacts,
 	nativeAgentCount int,
 ) (core.Probabilities, error) {
+	probs, _, err := c.askGlideTurnWithSent(ctx, evidence, authorization, facts, nativeAgentCount)
+	return probs, err
+}
+
+func (c VerdictClient) askGlideTurnWithSent(
+	ctx context.Context,
+	evidence *core.TurnEvidence,
+	authorization core.ContextHistory,
+	facts *core.ActivityFacts,
+	nativeAgentCount int,
+) (core.Probabilities, any, error) {
 	// Fastino: "set your client read timeout above 170 seconds"
 	// https://docs.fastino.ai/troubleshooting/retries (supersedes older 300s
 	// notes).
@@ -999,40 +1030,41 @@ func (c VerdictClient) askGlideTurn(
 	if evidence.Phase == core.TurnPhaseMessage {
 		route = messageRoute
 	}
-	// A size refusal can shorten the request. Calibrate on the projection
-	// that actually succeeded, including its redactions.
-	var request any
-	response, err := c.postGlide(ctx, route, authorization, false, 180*time.Second,
+	// A size refusal can shorten the request. Calibrate and log on the exact
+	// compacted projection that actually succeeded, including its redactions.
+	// CompactMessageState leaves latest_user_message, message, and
+	// min(5, len(previous_replies)) unchanged, so AnswerCutoff matches the
+	// uncompacted request bit-for-bit.
+	response, sent, err := c.postGlide(ctx, route, authorization, false, 180*time.Second,
 		func(history *core.ContextHistory) (any, error) {
-			body, err := project(evidence, *history, facts, nativeAgentCount)
-			request = body
-			return body, err
+			return projectForWire(evidence, *history, facts, nativeAgentCount)
 		})
 	if err != nil {
-		return core.Probabilities{}, err
+		return core.Probabilities{}, sent, err
 	}
 	defer response.Body.Close()
 	payload, err := io.ReadAll(io.LimitReader(response.Body, verdictResponseBound+1))
 	if err != nil {
-		return core.Probabilities{}, fmt.Errorf("read GLiDE verdict: %w", err)
+		return core.Probabilities{}, sent, fmt.Errorf("read GLiDE verdict: %w", err)
 	}
 	if len(payload) > verdictResponseBound {
-		return core.Probabilities{}, errors.New("GLiDE response exceeds proxy response bound")
+		return core.Probabilities{}, sent, errors.New("GLiDE response exceeds proxy response bound")
 	}
 	value, err := jsonvalue.Parse(payload)
 	if err != nil {
-		return core.Probabilities{}, fmt.Errorf("decode GLiDE verdict: %w", err)
+		return core.Probabilities{}, sent, fmt.Errorf("decode GLiDE verdict: %w", err)
 	}
 	if evidence.Phase == core.TurnPhaseMessage {
-		return core.ParseMessageProbabilities(value, request)
+		probs, err := core.ParseMessageProbabilities(value, sent)
+		return probs, sent, err
 	}
 	probabilities, err := core.ProbabilitiesParse(value)
 	if err != nil {
-		return core.Probabilities{}, err
+		return core.Probabilities{}, sent, err
 	}
 	if probabilities.Attention == nil {
 		slog.Warn("the verdict proxy returned no attention answer; Important attention stays off until the proxy is updated",
 			"operation", "glide_turn_verdict")
 	}
-	return probabilities, nil
+	return probabilities, sent, nil
 }
