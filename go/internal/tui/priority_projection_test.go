@@ -51,26 +51,6 @@ func TestProjectionCapabilitiesAndStaleGestures(t *testing.T) {
 			}
 		})
 	}
-	for _, command := range []CommandId{CommandIdNotificationClear, CommandIdNotificationSuspend, CommandIdNotificationIgnoreSession} {
-		for _, historical := range []bool{false, true} {
-			t.Run(strconv.Itoa(int(command))+"/"+map[bool]string{true: "history", false: "episode"}[historical], func(t *testing.T) {
-				live := item
-				live.Actions = core.PriorityActions{Dismiss: true, Suspend: true, IgnoreFollowUps: true}
-				d := projectionDashboard(live, PriorityTabActivity)
-				gesture := d.gestureForNotification(d.activeNotification(), command)
-				changed := live
-				if historical {
-					changed.Historical = true
-				} else {
-					changed.EpisodeID = "two"
-				}
-				d.SetPriority(nil, &core.PriorityActivity{Incarnation: "one", HighWaterSeq: 10, Items: []core.PriorityItem{changed}})
-				if _, ok := d.activateCardGesture(gesture).(DashboardActionNone); !ok {
-					t.Fatal("stale gesture executed")
-				}
-			})
-		}
-	}
 }
 
 func TestProjectionDecisionBodyAndActivityLink(t *testing.T) {
@@ -566,12 +546,36 @@ func TestProjectionCapabilitySurfaceAndDispatch(t *testing.T) {
 
 func TestProjectionMouseReleaseRevalidatesLiveCard(t *testing.T) {
 	s := runningSession()
-	for _, command := range []CommandId{CommandIdNotificationClear, CommandIdNotificationSuspend, CommandIdNotificationIgnoreSession} {
+	for _, command := range []CommandId{
+		CommandIdNotificationClear,
+		CommandIdNotificationSuspend,
+		CommandIdNotificationIgnoreSession,
+		CommandIdNotificationOpen,
+		CommandIdNotificationSend,
+	} {
 		for _, historical := range []bool{false, true} {
 			t.Run(strconv.Itoa(int(command))+"/"+strconv.FormatBool(historical), func(t *testing.T) {
-				item := core.PriorityItem{ID: "item", SessionID: s.ID, Kind: core.PriorityKindFollowUp, EpisodeID: "episode", Actions: core.PriorityActions{Dismiss: true, Suspend: true, IgnoreFollowUps: true}}
+				item := core.PriorityItem{
+					ID:        "reply:" + s.ID + ":m1",
+					SessionID: s.ID,
+					Kind:      core.PriorityKindFollowUp,
+					Reasons:   []core.PriorityReason{core.PriorityReasonAnswer},
+					Actions: core.PriorityActions{
+						QuickReply:      true,
+						OpenSession:     true,
+						Dismiss:         true,
+						Suspend:         true,
+						IgnoreFollowUps: true,
+					},
+				}
+				if command != CommandIdNotificationOpen {
+					item.EpisodeID = "episode"
+				}
 				d := projectionDashboard(item, PriorityTabDecisions)
 				d.focus = FocusNotifications
+				if command == CommandIdNotificationSend {
+					d.quickReplyMut(s.ID, s.ID).editor.SetSingleLinePromptText("reply text")
+				}
 				drawn(d, 120, 40)
 				area, ok := d.surfaceForm.ControlArea(SurfaceControlNotification{Command: command, ItemID: item.ID})
 				if !ok {
@@ -587,10 +591,16 @@ func TestProjectionMouseReleaseRevalidatesLiveCard(t *testing.T) {
 					item.Actions = core.PriorityActions{OpenSession: true}
 				} else {
 					item.EpisodeID = "replacement"
+					item.Actions.AckWorkOnOpen = true
 				}
 				d.SetPriority(&core.PriorityDecisions{Incarnation: "one", Revision: 2, Items: []core.PriorityItem{item}}, nil)
 				if action := d.HandleMouse(mouseAt(tea.MouseReleaseMsg{Button: tea.MouseLeft}, at)); !reflect.DeepEqual(action, DashboardActionNone{}) {
 					t.Fatalf("stale release = %#v", action)
+				}
+				if command == CommandIdNotificationSend {
+					if got := d.quickReplyMut(s.ID, s.ID).editor.SingleLinePromptText(); got != "reply text" {
+						t.Fatalf("aborted send lost draft: %q", got)
+					}
 				}
 			})
 		}

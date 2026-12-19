@@ -342,16 +342,11 @@ type NotificationMessageRead struct {
 }
 
 type NotificationGesture struct {
-	command             CommandId
-	itemID              string
-	episodeID           string
-	historical          bool
-	identity            CardIdentity
-	selectionRevision   uint64
-	sessionID           string
-	text                string
-	restoreText         *string
-	dismissPriorityItem *string
+	command     CommandId
+	itemID      string
+	identity    CardIdentity
+	text        string
+	restoreText *string
 }
 
 // NotificationEntry is a thin display adapter over an immutable daemon
@@ -1904,7 +1899,6 @@ func (d *DashboardState) selectedNotificationText(entry *NotificationEntry) stri
 }
 
 func (d *DashboardState) gestureForNotification(entry *NotificationEntry, command CommandId) NotificationGesture {
-	sessionID := d.notificationDestination(entry)
 	var text string
 	var restoreText *string
 	if d.priorityCanQuickReply(entry) {
@@ -1918,16 +1912,11 @@ func (d *DashboardState) gestureForNotification(entry *NotificationEntry, comman
 		}
 	}
 	return NotificationGesture{
-		command:             command,
-		itemID:              entry.item.ID,
-		episodeID:           entry.item.EpisodeID,
-		historical:          entry.item.Historical,
-		identity:            entry.identity(),
-		selectionRevision:   d.notifications.selectionRevision,
-		sessionID:           sessionID,
-		text:                text,
-		restoreText:         restoreText,
-		dismissPriorityItem: entry.followUpDismissItemID(sessionID),
+		command:     command,
+		itemID:      entry.item.ID,
+		identity:    entry.identity(),
+		text:        text,
+		restoreText: restoreText,
 	}
 }
 
@@ -1941,8 +1930,9 @@ func (g *NotificationGesture) control() SurfaceControlNotification {
 
 // activateCardGesture runs a click on a button of one card in the stream. The
 // card takes the keyboard, so what the button does is done to the card the
-// person clicked. The click is revalidated against the live projection entry
-// so stale capabilities or episode transitions never execute.
+// person clicked. The click is revalidated uniformly against the pressed card
+// identity so stale capabilities, episode attachments, or content transitions
+// never execute.
 func (d *DashboardState) activateCardGesture(gesture NotificationGesture) DashboardAction {
 	deck := d.priorityDeck()
 	index := priorityCardIndex(deck, priorityCardKey(gesture.itemID))
@@ -1950,12 +1940,8 @@ func (d *DashboardState) activateCardGesture(gesture NotificationGesture) Dashbo
 		return DashboardActionNone{}
 	}
 	entry := &deck[index]
-	switch gesture.command {
-	case CommandIdNotificationClear, CommandIdNotificationSuspend, CommandIdNotificationIgnoreSession:
-		if entry.item.EpisodeID != gesture.episodeID || entry.item.Historical != gesture.historical {
-			return DashboardActionNone{}
-		}
-	default:
+	if !entry.matches(&gesture.identity) {
+		return DashboardActionNone{}
 	}
 	if !d.focusPriorityCardInDeck(deck, entry.key()) {
 		return DashboardActionNone{}

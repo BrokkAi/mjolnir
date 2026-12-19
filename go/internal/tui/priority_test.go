@@ -3421,8 +3421,8 @@ func TestNotificationsInlineFormBindsToPublishedRequestID(t *testing.T) {
 	if session, ok := dashboard.NotificationFormSession(); !ok || session != "q1" {
 		t.Fatalf("NotificationFormSession() = (%q, %v), want (q1, true)", session, ok)
 	}
-	if gesture := dashboard.gestureForNotification(dashboard.activeNotification(), CommandIdNotificationOpen); gesture.sessionID != "q1" {
-		t.Fatalf("Go to Session gesture on metadata-only reviewer permission = %#v, want sessionID q1", gesture)
+	if dest := dashboard.notificationDestination(dashboard.activeNotification()); dest != "q1" {
+		t.Fatalf("Go to Session destination on metadata-only reviewer permission = %q, want q1", dest)
 	}
 	lines = terminal.drawCombined(dashboard, map[string]*chat.ActiveChat{
 		"q1": parentChat,
@@ -3476,8 +3476,8 @@ func TestNotificationsInlineFormBindsToPublishedRequestID(t *testing.T) {
 	if session, ok := dashboard.NotificationFormSession(); !ok || session != orchestrator {
 		t.Fatalf("nested NotificationFormSession() = (%q, %v), want (%q, true)", session, ok, orchestrator)
 	}
-	if gesture := dashboard.gestureForNotification(dashboard.activeNotification(), CommandIdNotificationOpen); gesture.sessionID != orchestrator {
-		t.Fatalf("nested Go to Session gesture = %#v, want sessionID %q", gesture, orchestrator)
+	if dest := dashboard.notificationDestination(dashboard.activeNotification()); dest != orchestrator {
+		t.Fatalf("nested Go to Session destination = %q, want %q", dest, orchestrator)
 	}
 	lines = terminal.drawCombined(dashboard, map[string]*chat.ActiveChat{
 		orchestrator:   orchChat,
