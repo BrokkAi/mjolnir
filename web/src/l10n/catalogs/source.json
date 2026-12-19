@@ -4213,6 +4213,7 @@
     "Needs input": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/FollowUpCard.tsx",
         "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
@@ -7569,7 +7570,8 @@
     },
     "Waiting for your input": {
       "in": [
-        "web/src/features/dashboard/SessionCard.tsx"
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/FollowUpCard.tsx"
       ]
     },
     "Weekly Pace": {

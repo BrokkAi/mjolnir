@@ -49,6 +49,7 @@ import {
 } from '../api/types';
 import { elicitationSubmissionKey, parseRoute, useUiStore } from './useUiStore';
 import { useTranscriptStore } from './useTranscriptStore';
+import { priorityActionKey, visiblePriorityDecisionItems, type PendingPriorityAction } from './priorityDecisions';
 import { clearAllDraftState } from '../features/conversation/draftQueue';
 import { failureDismissalTarget } from '../features/notifications/notificationsLogic';
 import {
@@ -76,18 +77,8 @@ interface SessionDetail {
   error?: string;
 }
 
-export type PendingPriorityAction = {
-  incarnation: string;
-  status: 'in_flight';
-} | {
-  incarnation: string;
-  status: 'settled';
-  decisions_revision: number;
-  activity_revision: number;
-};
-
-export const priorityActionKey = (item: Pick<PriorityItem, 'id' | 'episode_id'>, action: PriorityActionKind): string =>
-  action === 'acknowledge_work' ? `${item.id}|${action}|${item.episode_id ?? ''}` : `${item.id}|${action}`;
+export { priorityActionKey, visiblePriorityDecisionItems } from './priorityDecisions';
+export type { PendingPriorityAction } from './priorityDecisions';
 
 interface SessionState {
   auth: AuthState;
@@ -1023,12 +1014,9 @@ function derived(state: SessionState, rows: Record<string, SessionRow>, ids: str
     if (row && attentionSessions([row]).length) attentionRowIds.add(id); else attentionRowIds.delete(id);
     if (row && ((row.detail === false ? (row.pending_elicitation_count > 0 || (row.pending_elicitation_ids?.length ?? 0) > 0) : (row.pending_elicitations?.length ?? 0) > 0) || row.notification_card?.form?.source === 'elicitation')) elicitationRowIds.add(id); else elicitationRowIds.delete(id);
   }
-  const pendingDismissals = new Set(
-    (state.meta?.priority_decisions?.items ?? [])
-      .filter(item => state.pendingPriorityActions[priorityActionKey(item, 'dismiss')])
-      .map(item => item.id),
-  );
-  const decisionCount = Math.max(0, (state.meta?.priority_decisions?.count ?? 0) - pendingDismissals.size);
+  const hiddenDismissals = (state.meta?.priority_decisions?.items.length ?? 0) -
+    visiblePriorityDecisionItems(state.meta?.priority_decisions, state.pendingPriorityActions).length;
+  const decisionCount = Math.max(0, (state.meta?.priority_decisions?.count ?? 0) - hiddenDismissals);
   return { attentionRowIds, elicitationRowIds, attentionCount: decisionCount + (failures?.length ?? 0) };
 }
 

@@ -52,6 +52,11 @@ test('Priority inbox and AFK include pending Answers from the daemon projection'
     entryPoints: [fileURLToPath(new URL('../src/app/decisionInbox.ts', import.meta.url))],
     tsconfig: fileURLToPath(new URL('../tsconfig.json', import.meta.url)),
     bundle: true, write: false, platform: 'node', format: 'esm',
+    plugins: [{ name: 'priority-store', setup(build) {
+      build.onResolve({ filter: /^@\/stores\/useSessionStore$/ }, () => ({
+        path: fileURLToPath(new URL('../../web/src/stores/priorityDecisions.ts', import.meta.url)),
+      }));
+    } }],
   });
   const { decisionInbox } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].contents).toString('base64')}`);
   const rows = {

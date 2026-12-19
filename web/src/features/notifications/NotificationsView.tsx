@@ -5,9 +5,10 @@ import { MarkdownContent } from '../../components/MarkdownContent';
 import { CheckCircle2 } from 'lucide-react';
 import { LaunchFailureAlert } from '../../components/LaunchFailureAlerts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import type { NotificationCard, PriorityItem, SessionRow } from '../../api/types';
+import type { NotificationCard, PriorityItem, SessionRow, ViewerLaunchFailure } from '../../api/types';
+import { useVisibleLaunchFailures } from '../../components/shell/useSessionSelectors';
 import { PushBanner } from '../push/PushBanner';
-import { priorityActionKey, useSessionStore } from '../../stores/useSessionStore';
+import { useSessionStore, visiblePriorityDecisionItems } from '../../stores/useSessionStore';
 import { setActivityViewing, useActivitySinceViewed, useTrackedActivity } from '../../stores/activitySinceViewed';
 import { usePendingDecisionInputGuard, useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/useUiStore';
 import { DecisionCardItem } from './DecisionCardItem';
@@ -219,13 +220,14 @@ interface DecisionGroup {
 
 const navigationId = (item: PriorityItem) => item.kind === 'decision' ? item.decision_id ?? item.id : item.id;
 
-function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision }: {
+function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision, liveLaunch }: {
   item: PriorityItem;
   row?: SessionRow;
   previous?: PriorityItem;
   workspaceName?: string;
   now: number;
   onOpenDecision: (decisionId: string) => void;
+  liveLaunch?: ViewerLaunchFailure;
 }) {
   const navigate = useUiStore(state => state.navigate);
   const showHeader = !item.session_id || previous?.session_id !== item.session_id;
@@ -243,7 +245,7 @@ function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision 
 
   if (item.kind === 'launch' && item.launch) {
     return <li role="listitem" data-priority-entry={item.id} data-priority-session-title={sessionName}>
-      <LaunchFailureAlert historical failure={{
+      <LaunchFailureAlert historical={!liveLaunch} failure={liveLaunch ?? {
         id: item.launch.launch_id,
         workspace_id: item.launch.workspace_id ?? '',
         session_id: item.session_id || undefined,
@@ -280,8 +282,8 @@ function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision 
   }
   if (item.kind === 'failure') {
     const badge = item.failure_attention === 'unreachable' ? 'unreachable' : 'failed';
-    return <li role="listitem" data-priority-entry={item.id} data-priority-session-title={sessionName} className={`min-w-0 break-words text-sm ${showHeader ? 'border-t border-line pt-3' : ''}`}>
-      {header(badgeLabel(badge), badge)}
+    return <li role="listitem" data-priority-entry={item.id} data-priority-session-title={sessionName} data-priority-live-failure={!item.historical ? 'true' : undefined} className={`min-w-0 break-words text-sm ${showHeader ? 'border-t border-line pt-3' : ''}`}>
+      {header(badgeLabel(badge), item.historical ? undefined : badge)}
       {item.headline && <MarkdownContent compact className="font-semibold" text={item.headline} />}
       {go}
     </li>;
@@ -310,6 +312,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const decisionCards = useSessionStore(state => state.decisionCards);
   const priorityDecisions = useSessionStore(state => state.meta?.priority_decisions);
   const priorityActivity = useSessionStore(state => state.meta?.priority_activity);
+  const liveLaunchFailures = useVisibleLaunchFailures();
   const pendingPriorityActions = useSessionStore(state => state.pendingPriorityActions);
   const priorityAction = useSessionStore(state => state.priorityAction);
   const skipped = useUiStore(state => state.skippedPriorityIds);
@@ -318,6 +321,10 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const setTab = useUiStore(state => state.setPriorityTab);
   const trackedActivity = useTrackedActivity();
   const entries = trackedActivity ?? priorityActivity?.items ?? [];
+  const liveLaunchesById = useMemo(() => new Map(liveLaunchFailures.map(failure => [failure.id, failure])), [liveLaunchFailures]);
+  const unlistedLaunchFailures = useMemo(() => liveLaunchFailures.filter(failure =>
+    !entries.some(item => item.kind === 'launch' && item.launch?.launch_id === failure.id),
+  ), [entries, liveLaunchFailures]);
 
   useEffect(() => {
     setActivityViewing(tab === 'activity', priorityActivity);
@@ -332,9 +339,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
   const setPendingDecisionId = useUiStore(state => state.setPendingDecisionId);
   const continuedSession = useRememberedScroll(rootRef, tab, navRef, tab === 'activity' ? entries : priorityDecisions?.items ?? []);
 
-  const visibleItems = useMemo(() => (priorityDecisions?.items ?? []).filter(item =>
-    !pendingPriorityActions[priorityActionKey(item, 'dismiss')],
-  ), [priorityDecisions, pendingPriorityActions]);
+  const visibleItems = useMemo(() => visiblePriorityDecisionItems(priorityDecisions, pendingPriorityActions), [priorityDecisions, pendingPriorityActions]);
   const groups = useMemo(() => {
     const skippedRank = new Map(skipped.map((item, index) => [item.id, index]));
     const ready = visibleItems.filter(item => !skippedRank.has(item.id));
@@ -521,7 +526,7 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
         </div>}
       </div>
 
-      {entries.length === 0 && decisionCount === 0 ? (
+      {entries.length === 0 && decisionCount === 0 && liveLaunchFailures.length === 0 ? (
         <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
           <CheckCircle2 className="size-9 text-ok" aria-hidden />
           <h2 className="text-lg font-semibold text-fg">{t('All caught up')}</h2>
@@ -569,10 +574,10 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                       <p role="status" className="mt-3 text-sm text-muted">{t('Loading decision…')}</p>
                     </ActionCardShell>}</li>;
                   }
-                  if ((item.kind === 'elicitation' || item.kind === 'native') && item.form) {
+                  if (item.kind === 'elicitation' && item.form) {
                     const notificationCard: NotificationCard = {
                       badge: 'needs_input', entries: [], dismissal: null, holder: item.form.holder, has_decision_form: true,
-                      form: { source: item.kind === 'native' ? 'native' : 'elicitation', request_id: item.form.request_id, raised_at_ms: item.form.raised_at_ms, message: item.form.message },
+                      form: { source: 'elicitation', request_id: item.form.request_id, raised_at_ms: item.form.raised_at_ms, message: item.form.message },
                     };
                     const formRow = { ...row, form_holder: item.target_session_id || item.form.holder, notification_card: notificationCard };
                     return <li key={item.id} {...shared}><InlineElicitationCard row={formRow} workspaceName={workspaceName} now={now} active={id === activeId} onSkip={item.actions.skip ? () => skip(item) : undefined} /></li>;
@@ -585,16 +590,19 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
         </div>
       ) : (
         <div role="tabpanel" aria-label={t('Activity')} className="flex min-w-0 flex-col gap-3">
-          {entries.length === 0 ? <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
+          {entries.length === 0 && liveLaunchFailures.length === 0 ? <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
             <CheckCircle2 className="size-9 text-ok" aria-hidden />
             <h2 className="text-lg font-semibold text-fg">{t('All caught up')}</h2>
             <button type="button" onClick={() => setTab('decisions')} className="min-h-11 rounded-lg bg-accent px-5 text-sm font-semibold text-accent-fg">{decisionsLabel}</button>
-          </section> : <ul role="list" data-priority-entry-list className="flex min-w-0 flex-col gap-1">
-            {entries.map((item, index) => {
-              const row = sessionsById[item.session_id];
-              return <ActivityItem key={item.id} item={item} row={row} previous={entries[index - 1]} workspaceName={row?.workspace_id ? workspaceNames[row.workspace_id] : undefined} now={now} onOpenDecision={openDecision} />;
-            })}
-          </ul>}
+          </section> : <>
+            {unlistedLaunchFailures.map(failure => <LaunchFailureAlert key={failure.id} failure={failure} rows={sessionsById} from="priority" />)}
+            {entries.length > 0 && <ul role="list" data-priority-entry-list className="flex min-w-0 flex-col gap-1">
+              {entries.map((item, index) => {
+                const row = sessionsById[item.session_id];
+                return <ActivityItem key={item.id} item={item} row={row} previous={entries[index - 1]} workspaceName={row?.workspace_id ? workspaceNames[row.workspace_id] : undefined} now={now} onOpenDecision={openDecision} liveLaunch={item.launch ? liveLaunchesById.get(item.launch.launch_id) : undefined} />;
+              })}
+            </ul>}
+          </>}
         </div>
       )}
     </div>

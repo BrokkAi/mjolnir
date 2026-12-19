@@ -10,7 +10,7 @@ import { useConversationScroll } from '@/features/conversation/useConversationSc
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
 import { DecisionCardItem } from '@/features/notifications/DecisionCardItem';
 import { priorityDestination } from '@/features/notifications/notificationsLogic';
-import { refreshSessionDetail, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
+import { refreshSessionDetail, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore, visiblePriorityDecisionItems } from '@/stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
@@ -138,7 +138,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     if (!canNavigate() || !mainId || desktop.focused !== pane) return;
     if ((pane === 'main' ? mainId : desktop.splitRoute?.sessionId) !== sessionId) return;
     const state = useSessionStore.getState();
-    const items = state.meta?.priority_decisions?.items ?? [];
+    const items = visiblePriorityDecisionItems(state.meta?.priority_decisions, state.pendingPriorityActions);
     for (const item of items) {
       const id = item.session_id;
       if (id === sessionId) continue;

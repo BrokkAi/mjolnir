@@ -72,6 +72,40 @@ it('renders Decisions directly in server group order and Activity without mutati
   expect(useUiStore.getState().pendingDecisionId).toBe('d1');
 });
 
+it('routes native prompts to the holder with a separate persistent draft', async () => {
+  const parent = liveRow('parent', { title: 'Parent session' });
+  const child = liveRow('child', { title: 'Child session' });
+  const native = priorityItem({
+    id: 'native:child:request', session_id: 'parent', target_session_id: 'child', kind: 'native',
+    form: { holder: 'child', request_id: 'request', raised_at_ms: 1, native: true, message: 'Native **prompt** body' },
+    actions: { quick_reply: true, skip: true, open_session: true },
+  });
+  install([native], []);
+  useSessionStore.setState({ sessionsById: { parent, child } });
+  render(<NotificationsView />);
+  expect(screen.getByText('Waiting for your input')).toBeInTheDocument();
+  expect(screen.getByText('prompt')).toBeInTheDocument();
+  expect(screen.queryByText('This question is no longer waiting.')).toBeNull();
+  fireEvent.change(screen.getByRole('textbox', { name: 'Quick Reply' }), { target: { value: 'native answer' } });
+  expect(useUiStore.getState().replyDrafts['native:child']?.draft).toBe('native answer');
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(useSessionStore.getState().dispatchAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'prompt', session_id: 'child', text: 'native answer' })));
+});
+
+it('dismisses a live launch alert and retains it as historical Activity', () => {
+  const failure = { id: 'launch-1', workspace_id: 'w1', error: 'Launch failed', created_at_ms: 1 };
+  const launch = priorityItem({ id: 'launch:launch-1', kind: 'launch', launch: { launch_id: failure.id, workspace_id: 'w1', error: failure.error }, actions: {} });
+  install([], [launch]);
+  useSessionStore.setState(state => ({ meta: state.meta ? { ...state.meta, launch_failures: [failure] } : state.meta }));
+  useUiStore.setState({ priorityTab: 'activity' });
+  expect(useSessionStore.getState().attentionCount).toBe(1);
+  render(<NotificationsView />);
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss launch failure' }));
+  expect(useSessionStore.getState().attentionCount).toBe(0);
+  expect(screen.queryByRole('button', { name: 'Dismiss launch failure' })).toBeNull();
+  expect(screen.getByText('Launch failed')).toBeInTheDocument();
+});
+
 it('shows an inert skeleton while a decision body streams without clearing its draft', () => {
   const item = priorityItem({ id: 'decision:d1', kind: 'decision', decision_id: 'd1', actions: { skip: true } });
   useUiStore.getState().setDecisionDraft('d1', { draft: 'keep me', selected: null, pending: false, error: null });
