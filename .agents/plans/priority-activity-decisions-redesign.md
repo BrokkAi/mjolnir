@@ -111,6 +111,10 @@ After this redesign, one pure daemon projection computes **Decisions** and **Act
   Rationale: Directly requested by the user ("Also rename decisions to notifications") since the actionable Priority tab now holds decisions, questions, answers, and work completions together. Landing Web/Desktop UI copy in Milestone 4, TUI UI copy directly in Milestone 5, and the protocol-136 wire/symbol alignment + MCP text in Milestone 6 avoids protocol mismatch or double golden churn.
   Date/Author: 2026-12-19 / User + Orchestrator.
 
+- Decision: In Milestone 4 Round-11 check-in (`dec_7961f6acb0aa47cc142523d9e30a7ef0`), unify the daemon's `runtimeHistory.incarnation` and `activityOwner.incarnation` into one shared immutable token initialized once before publishing (`initActivity`), and establish the 4-way Priority draft-scope rule: explicit decisions by `decision_id`, structured elicitations by `(holder, request_id)`, native input requests by occurrence-scoped `item.id`, and Answer/Work Complete follow-ups by target session (`follow_up:<targetSessionId>`, #2203). Track pre-existing in-tab sign-out `useUiStore` draft cleanup in #2204.
+  Rationale: Explicitly chosen by the user (`fix_p1_incarnation_and_native_draft`) after Oracle 1 discovered that separate `activity-...` and `runtime-feed-...` incarnations broke production `POST /api/v1/activity/read` persistence for Web, Desktop, and Milestone 5 TUI, while occurrence-scoped `item.id` isolates native prompts without sacrificing follow-up draft continuity.
+  Date/Author: 2026-12-19 / User + Orchestrator.
+
 
 ## Outcomes & Retrospective
 

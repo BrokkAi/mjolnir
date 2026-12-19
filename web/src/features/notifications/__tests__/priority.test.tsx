@@ -211,9 +211,75 @@ it('routes native prompts to the holder with a separate persistent draft', async
   expect(screen.getByText('prompt')).toBeInTheDocument();
   expect(screen.queryByText('This question is no longer waiting.')).toBeNull();
   fireEvent.change(screen.getByRole('textbox', { name: 'Quick Reply' }), { target: { value: 'native answer' } });
-  expect(useUiStore.getState().replyDrafts['native:child']?.draft).toBe('native answer');
+  expect(useUiStore.getState().replyDrafts[native.id]?.draft).toBe('native answer');
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
   await waitFor(() => expect(useSessionStore.getState().dispatchAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'prompt', session_id: 'child', text: 'native answer' })));
+});
+
+function nativePrompt(id: string, requestId = 'request') {
+  return priorityItem({
+    id, session_id: 'parent', target_session_id: 'child', kind: 'native',
+    form: { holder: 'child', request_id: requestId, raised_at_ms: 1, native: true, message: `Prompt ${id}` },
+    actions: { quick_reply: true, skip: true, open_session: true },
+  });
+}
+
+it('keeps simultaneous native drafts, pending state, and errors independent per item', async () => {
+  const first = nativePrompt('native:first');
+  const second = nativePrompt('native:second');
+  install([first, second], []);
+  useSessionStore.setState({ sessionsById: { parent: liveRow('parent'), child: liveRow('child') } });
+  let resolveFirst!: () => void;
+  const firstFlight = new Promise<void>(resolve => { resolveFirst = resolve; });
+  useSessionStore.setState({ dispatchAction: vi.fn(async action => {
+    if (action.action !== 'prompt') return { accepted: true as const };
+    if (action.text === 'first draft') {
+      await firstFlight;
+      return { accepted: true as const };
+    }
+    throw new Error('second failed');
+  }) });
+  render(<NotificationsView />);
+  const inputs = screen.getAllByRole('textbox', { name: 'Quick Reply' });
+  fireEvent.change(inputs[0], { target: { value: 'first draft' } });
+  fireEvent.change(inputs[1], { target: { value: 'second draft' } });
+  fireEvent.click(screen.getAllByRole('button', { name: 'Send' })[0]);
+  fireEvent.click(screen.getAllByRole('button', { name: 'Send' })[1]);
+  await waitFor(() => expect(useUiStore.getState().replyDrafts[second.id]?.error).toBe('second failed'));
+  expect(useUiStore.getState().replyDrafts[first.id]).toMatchObject({ draft: 'first draft', pending: true, error: null });
+  expect(useUiStore.getState().replyDrafts[second.id]).toMatchObject({ draft: 'second draft', pending: false, error: 'second failed' });
+  resolveFirst();
+  await waitFor(() => expect(useUiStore.getState().replyDrafts[first.id]?.draft).toBe(''));
+  expect(useUiStore.getState().replyDrafts[second.id]).toMatchObject({ draft: 'second draft', pending: false, error: 'second failed' });
+});
+
+it('opens a replacement native prompt empty and restores only the original item ID draft', async () => {
+  const original = nativePrompt('native:original');
+  const replacement = nativePrompt('native:replacement');
+  install([original], []);
+  useSessionStore.setState({ sessionsById: { parent: liveRow('parent'), child: liveRow('child') } });
+  let reject!: (error: unknown) => void;
+  const flight = new Promise<void>((_resolve, fail) => { reject = fail; });
+  useSessionStore.setState({ dispatchAction: vi.fn(async () => { await flight; return { accepted: true as const }; }) });
+  const view = render(<NotificationsView />);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Quick Reply' }), { target: { value: 'old draft' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  act(() => useSessionStore.getState().applySnapshot(snapshot([liveRow('parent'), liveRow('child')], {
+    sequence: 2, meta: { priority_decisions: priorityDecisions([replacement], { revision: 2 }) },
+  })));
+  expect(screen.getByRole('textbox', { name: 'Quick Reply' })).toHaveValue('');
+  expect(screen.queryByRole('alert')).toBeNull();
+  reject(new Error('original failed'));
+  await waitFor(() => expect(useUiStore.getState().replyDrafts[original.id]?.error).toBe('original failed'));
+  expect(screen.getByRole('textbox', { name: 'Quick Reply' })).toHaveValue('');
+  expect(screen.queryByRole('alert')).toBeNull();
+  view.unmount();
+  act(() => useSessionStore.getState().applySnapshot(snapshot([liveRow('parent'), liveRow('child')], {
+    sequence: 3, meta: { priority_decisions: priorityDecisions([original], { revision: 3 }) },
+  })));
+  render(<NotificationsView />);
+  expect(screen.getByRole('textbox', { name: 'Quick Reply' })).toHaveValue('old draft');
+  expect(screen.getByRole('alert')).toHaveTextContent('original failed');
 });
 
 it('dismisses a live launch alert and retains it as historical Activity', () => {

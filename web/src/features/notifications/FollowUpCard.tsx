@@ -20,7 +20,7 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
   activity?: boolean;
 }) {
   const targetSessionId = item.target_session_id || item.form?.holder || item.session_id;
-  const draftKey = item.kind === 'native' ? `native:${targetSessionId}` : `follow_up:${targetSessionId}`;
+  const draftKey = item.kind === 'native' ? item.id : `follow_up:${targetSessionId}`;
   const draft = useUiStore(state => state.replyDrafts[draftKey]);
   const pendingPriority = useSessionStore(state => Boolean(state.pendingPriorityActions[priorityActionKey(item, 'dismiss')]));
   const setDraft = useUiStore(state => state.setReplyDraft);

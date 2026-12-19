@@ -882,3 +882,83 @@ func TestPriorityDecisionDeckMoveAlignment(t *testing.T) {
 		}
 	}
 }
+
+func TestPriorityActivityReadUsesUnifiedRuntimeIncarnation(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("priority-read-incarnation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead := runtimeTestSession("priority-read-incarnation", workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&lead); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	saved, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.initActivity(saved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.ProposeDecision(t.Context(), store.ProposeDecisionInput{
+		SessionID: lead.ID,
+		RequestID: "read-incarnation-card",
+		Proposal:  core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.drainActivity(); err != nil {
+		t.Fatal(err)
+	}
+	api := startTestDashboardHTTPAPI(t, state)
+	defer api.Stop(t)
+	startup, err := api.HTTP.DashboardStartup(t.Context(), "terminal", workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := startup.Runtime.Projection
+	want := startup.Runtime.Cursor.Incarnation
+	if want == "" || p.ActivityFeed == nil || p.PriorityDecisions == nil || p.PriorityActivity == nil {
+		t.Fatalf("missing projection fields: cursor=%+v feed=%v dec=%v act=%v", startup.Runtime.Cursor, p.ActivityFeed != nil, p.PriorityDecisions != nil, p.PriorityActivity != nil)
+	}
+	if p.ActivityFeed.Incarnation != want || p.PriorityDecisions.Incarnation != want || p.PriorityActivity.Incarnation != want {
+		t.Fatalf("incarnation mismatch: cursor=%q feed=%q decisions=%q activity=%q", want, p.ActivityFeed.Incarnation, p.PriorityDecisions.Incarnation, p.PriorityActivity.Incarnation)
+	}
+	if p.PriorityActivity.UnreadCount == 0 || len(p.PriorityActivity.Items) == 0 {
+		t.Fatalf("expected unread Activity items, got %+v", p.PriorityActivity)
+	}
+	var through uint64
+	for _, item := range p.PriorityActivity.Items {
+		through = max(through, item.UnreadSeq)
+	}
+	if through == 0 {
+		t.Fatalf("expected positive UnreadSeq, got %+v", p.PriorityActivity.Items)
+	}
+	if _, err := api.HTTP.MarkActivityRead(t.Context(), through, "previous-incarnation"); err == nil {
+		t.Fatal("MarkActivityRead accepted stale incarnation")
+	}
+	read, err := api.HTTP.MarkActivityRead(t.Context(), through, p.PriorityActivity.Incarnation)
+	if err != nil {
+		t.Fatalf("MarkActivityRead with PriorityActivity.Incarnation failed: %v", err)
+	}
+	if read.ReadThroughSeq != through {
+		t.Fatalf("read.ReadThroughSeq = %d, want %d", read.ReadThroughSeq, through)
+	}
+	reloaded, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.ReadThroughSeq != through {
+		t.Fatalf("persisted ReadThroughSeq = %d, want %d", reloaded.ReadThroughSeq, through)
+	}
+	after, err := api.HTTP.DashboardStartup(t.Context(), "terminal", workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Runtime.Projection.PriorityActivity.UnreadCount != 0 || after.Runtime.Projection.PriorityActivity.ReadThroughSeq != through {
+		t.Fatalf("post-read PriorityActivity = %+v", after.Runtime.Projection.PriorityActivity)
+	}
+}
