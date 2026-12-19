@@ -396,10 +396,9 @@ func LoadOraclePoolRound(owner, request string) (OraclePoolRound, bool, error) {
 // OraclePoolChildren returns the owner's pooled relations and marks those
 // retired by an earlier non-answer. Choices are their configured choices.
 type OraclePoolChild struct {
-	Relation                 core.SubagentRecord
-	Choice                   core.SubagentChoice
-	Retired                  bool
-	OracleInstructionsDigest string
+	Relation core.SubagentRecord
+	Choice   core.SubagentChoice
+	Retired  bool
 }
 
 func OraclePoolChildren(owner string) ([]OraclePoolChild, error) {
@@ -408,7 +407,7 @@ func OraclePoolChildren(owner string) ([]OraclePoolChild, error) {
 		return nil, err
 	}
 	defer done()
-	rows, err := connection.Query(`SELECT s.record_json, m.choice_json, COALESCE(s.oracle_instructions_digest, ''),
+	rows, err := connection.Query(`SELECT s.record_json, m.choice_json,
  EXISTS(SELECT 1 FROM oracle_pool_members prior
         WHERE prior.owner_session_id=m.owner_session_id
           AND (prior.child_session_id=s.child_session_id OR prior.dispatch_key=m.dispatch_key)
@@ -425,7 +424,7 @@ func OraclePoolChildren(owner string) ([]OraclePoolChild, error) {
 	for rows.Next() {
 		var child OraclePoolChild
 		var record, choice string
-		if err := rows.Scan(&record, &choice, &child.OracleInstructionsDigest, &child.Retired); err != nil {
+		if err := rows.Scan(&record, &choice, &child.Retired); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(record), &child.Relation); err != nil {

@@ -23,7 +23,7 @@ func TestMigration197AddsEc2HostReplacementsCompatible(t *testing.T) {
 	if err := c.QueryRow("SELECT minimum_compatible_version FROM schema_compatibility").Scan(&floor); err != nil {
 		t.Fatal(err)
 	}
-	_, err = c.Exec(`DROP TABLE ec2_host_replacements; DROP TRIGGER clear_parked_host_loss_suppression; ALTER TABLE subagent_sessions DROP COLUMN oracle_instructions_digest; ALTER TABLE subagent_sessions DROP COLUMN parked_host_loss_suppressed; DROP TABLE oracle_pool_members; DROP TABLE oracle_pool_rounds; ALTER TABLE session_turn_selections DROP COLUMN harness_kind; ALTER TABLE session_turn_selections DROP COLUMN model_identity; UPDATE schema_compatibility SET minimum_compatible_version=193 WHERE singleton=1; DELETE FROM schema_migrations WHERE version>=197; PRAGMA user_version=196;`)
+	_, err = c.Exec(`DROP TABLE ec2_host_replacements; DROP TRIGGER clear_parked_host_loss_suppression; ALTER TABLE subagent_sessions DROP COLUMN parked_host_loss_suppressed; DROP TABLE oracle_pool_members; DROP TABLE oracle_pool_rounds; ALTER TABLE session_turn_selections DROP COLUMN harness_kind; ALTER TABLE session_turn_selections DROP COLUMN model_identity; UPDATE schema_compatibility SET minimum_compatible_version=193 WHERE singleton=1; DELETE FROM schema_migrations WHERE version>=197; PRAGMA user_version=196;`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -600,58 +600,4 @@ func TestEc2DelegationFinishSuppressionAndStaleVersionRejection(t *testing.T) {
 		}
 	}
 
-}
-
-func TestOracleDigestMigrationCompatible(t *testing.T) {
-	c, err := openWriter(filepath.Join(t.TempDir(), "store.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	var before int
-	if err := c.QueryRow("SELECT minimum_compatible_version FROM schema_compatibility").Scan(&before); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.Exec(fmt.Sprintf(`ALTER TABLE subagent_sessions DROP COLUMN oracle_instructions_digest; DELETE FROM schema_migrations WHERE version=%d; PRAGMA user_version=%d`, oracleInstructionsDigestRevision, activityDismissedRepliesRevision)); err != nil {
-		t.Fatal(err)
-	}
-	tx, err := c.BeginWith(TransactionImmediate)
-	if err != nil {
-		t.Fatal(err)
-	}
-	parent := CheckpointTestSession("legacy-parent")
-	child := CheckpointTestSession("legacy-child")
-	if err := insertSession(tx, &parent, ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := insertSession(tx, &child, ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(`INSERT INTO subagent_sessions(child_session_id, parent_session_id, request_key, record_json) VALUES ('legacy-child','legacy-parent','oracle:legacy','{}')`); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrateSchema(c, nil); err != nil {
-		t.Fatal(err)
-	}
-	var digest string
-	if err := c.QueryRow("SELECT COALESCE(oracle_instructions_digest, '') FROM subagent_sessions WHERE child_session_id='legacy-child'").Scan(&digest); err != nil || digest != "" {
-		t.Fatalf("legacy digest = %q, %v", digest, err)
-	}
-	present, err := tableHasColumn(c, "subagent_sessions", "oracle_instructions_digest")
-	if err != nil || !present {
-		t.Fatalf("digest column: %v %v", present, err)
-	}
-	var after, version int
-	if err := c.QueryRow("SELECT minimum_compatible_version FROM schema_compatibility").Scan(&after); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		t.Fatal(err)
-	}
-	if before != after || int64(version) != oracleInstructionsDigestRevision {
-		t.Fatalf("floor %d -> %d, version %d", before, after, version)
-	}
 }

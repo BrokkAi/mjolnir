@@ -425,15 +425,11 @@ func RegisterSubagentWithStartupAdmitted(session *core.SessionRecord, subagent *
 		if err != nil {
 			return unitResult{}, err
 		}
-		var oracleDigest any
-		if subagentCopy.Kind == core.SubagentKindOracle {
-			oracleDigest = core.OracleInstructionsDigest()
-		}
 		if _, err := tx.Exec(`INSERT INTO subagent_sessions(
-                 child_session_id, parent_session_id, request_key, record_json, oracle_instructions_digest
-             ) VALUES (?1, ?2, ?3, ?4, ?5)`,
+                 child_session_id, parent_session_id, request_key, record_json
+             ) VALUES (?1, ?2, ?3, ?4)`,
 			subagentCopy.ChildSessionID, subagentCopy.ParentSessionID,
-			subagentCopy.Kind.RequestKey(subagentCopy.RequestKey), string(record), oracleDigest); err != nil {
+			subagentCopy.Kind.RequestKey(subagentCopy.RequestKey), string(record)); err != nil {
 			return unitResult{}, err
 		}
 		if _, err := enqueueStartupDeliveriesWith(tx, startup); err != nil {
@@ -4384,19 +4380,4 @@ func RollbackAutoSuspendedClosing(previous *core.SessionRecord) error {
 		return unitResult{}, tx.Commit()
 	})
 	return err
-}
-
-// SubagentOracleInstructionsDigest returns the instruction stamp, or an empty string for legacy or missing children.
-func SubagentOracleInstructionsDigest(childSessionID string) (string, error) {
-	connection, done, err := openReadSnapshot(DatabasePath())
-	if err != nil {
-		return "", err
-	}
-	defer done()
-	var digest string
-	err = connection.QueryRow("SELECT COALESCE(oracle_instructions_digest, '') FROM subagent_sessions WHERE child_session_id=?1", childSessionID).Scan(&digest)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return digest, err
 }

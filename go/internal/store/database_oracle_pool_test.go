@@ -681,30 +681,3 @@ func TestOraclePoolOrderIsRandomAndStable(t *testing.T) {
 		t.Fatalf("orderings seen: %v", seen)
 	}
 }
-
-func TestOracleInstructionsDigestRegistration(t *testing.T) {
-	if !delegationIsolated(t, "MJ_TEST_ORACLE_DIGEST", "oracle-digest", "TestOracleInstructionsDigestRegistration") {
-		return
-	}
-	writer := InstallIsolatedTestWriter()
-	defer writer.Shutdown()
-	parent := CheckpointTestSession("digest-parent")
-	delegationMust(t, SaveSession(&parent))
-	for _, tc := range []struct {
-		id   string
-		kind core.SubagentKind
-		want string
-	}{
-		{"oracle-child", core.SubagentKindOracle, core.OracleInstructionsDigest()},
-		{"worker-child", core.SubagentKindWorker, ""},
-	} {
-		child := CheckpointTestSession(tc.id)
-		relation := testSubagent(parent.ID, child.ID)
-		relation.Kind = tc.kind
-		delegationMust(t, SaveSubagentSession(&child, &relation))
-		got, err := SubagentOracleInstructionsDigest(child.ID)
-		if err != nil || got != tc.want {
-			t.Fatalf("%s digest = %q, %v", tc.id, got, err)
-		}
-	}
-}

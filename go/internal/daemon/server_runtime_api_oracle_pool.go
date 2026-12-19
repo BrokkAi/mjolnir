@@ -140,11 +140,7 @@ func (a *ApiBackend) dispatchPoolMember(ctx context.Context, owner, profile stri
 		if child.Retired {
 			continue
 		}
-		record, found := a.exports.SessionRecord(child.Relation.ChildSessionID)
-		if !found || !record.State.CanReceiveChildWork() {
-			continue
-		}
-		if record.State == core.SessionStateParked && child.OracleInstructionsDigest != core.OracleInstructionsDigest() {
+		if record, found := a.exports.SessionRecord(child.Relation.ChildSessionID); !found || !record.State.CanReceiveChildWork() {
 			continue
 		}
 		_, err := oraclePoolStore(ctx, "bind oracle pool member", func() (struct{}, error) {
