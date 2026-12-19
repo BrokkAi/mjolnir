@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -1053,5 +1054,20 @@ func TestActivityDiscardKeepsExistingHistoryAndQuietNewEntries(t *testing.T) {
 	feed := owner.current.Load().feed
 	if len(feed.Entries) != 2 || len(feed.Answers) != 2 || s.Cutoffs["parent"] != 20 {
 		t.Fatalf("mixed: %+v %+v", feed, s)
+	}
+}
+
+func TestActivityPublicationBoundsStoredHeadlines(t *testing.T) {
+	headline := strings.Repeat("界", 100)
+	state := store.ActivityState{Rows: map[string]store.ActivityRow{
+		"old": {ActivityFeedEntry: core.ActivityFeedEntry{Kind: core.ActivityDecision, Headline: headline}, State: store.ActivityRetained},
+	}}
+	var owner activityOwner
+	owner.publish(&state)
+	if got := owner.current.Load().feed.Entries[0].Headline; len(got) > 160 || !strings.HasSuffix(got, "…") {
+		t.Fatalf("published headline: %q", got)
+	}
+	if state.Rows["old"].Headline != headline {
+		t.Fatal("publication mutated durable row")
 	}
 }

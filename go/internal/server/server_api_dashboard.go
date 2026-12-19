@@ -114,7 +114,7 @@ func dashboardMutation(ctx context.Context, state *serverState, label string, wo
 // DashboardBackend is the dashboard operations owned by the daemon runtime.
 // It includes TerminalOperations (Rust's supertrait).
 type DashboardBackend interface {
-	PriorityAction(context.Context, core.PriorityActionRequest) error
+	PriorityAction(context.Context, core.PriorityActionRequest) (core.PriorityActionResult, error)
 	AskDecisionQuestion(context.Context, store.AskDecisionQuestionInput) (store.AskDecisionQuestionOutcome, error)
 	RespondDecision(context.Context, store.RespondDecisionInput) (store.RespondDecisionOutcome, error)
 	TerminalOperations
@@ -512,10 +512,11 @@ func priorityAction(ctx context.Context, state *serverState, r *http.Request) (*
 		return nil, err
 	}
 	return dashboardMutation(ctx, state, "priority action", func(ctx context.Context, backend DashboardBackend) (*Response, error) {
-		if err := backend.PriorityAction(ctx, request); err != nil {
+		result, err := backend.PriorityAction(ctx, request)
+		if err != nil {
 			return nil, err
 		}
-		return JSONResponse(http.StatusOK, core.PriorityActionResult{}), nil
+		return JSONResponse(http.StatusOK, result), nil
 	})
 }
 

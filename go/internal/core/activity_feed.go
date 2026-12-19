@@ -50,6 +50,7 @@ type ActivityResponseContent struct {
 // Completions keep a transcript selector. A live form carries its prompt
 // so it stays readable while the worker reconnects after a restart.
 type ActivityFeedEntry struct {
+	OccurrenceSeq     uint64                   `json:"occurrence_seq,omitempty"`
 	ReplyID           string                   `json:"reply_id,omitempty"`
 	AnswerDismissed   bool                     `json:"answer_dismissed,omitempty"`
 	Seq               uint64                   `json:"seq"`

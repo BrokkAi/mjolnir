@@ -372,10 +372,12 @@ func UnmarshalNativeAgentEvent(data []byte) (NativeAgentEvent, error) {
 }
 
 type NativeAgentView struct {
-	GenerationOrdinal uint64              `json:"generation_ordinal"`
-	Agent             NativeAgent         `json:"agent"`
-	Projection        MaterializedSession `json:"projection"`
-	PendingInputTimes map[string]int64    `json:"pending_input_times,omitempty"`
+	GenerationOrdinal   uint64              `json:"generation_ordinal"`
+	Agent               NativeAgent         `json:"agent"`
+	Projection          MaterializedSession `json:"projection"`
+	PendingInputTimes   map[string]int64    `json:"pending_input_times,omitempty"`
+	PendingInputSeqs    map[string]uint64   `json:"pending_input_seqs,omitempty"`
+	NextPendingInputSeq uint64              `json:"next_pending_input_seq,omitempty"`
 }
 
 // ApplyActivity applies a native activity event and any change to the
@@ -398,14 +400,20 @@ func (v *NativeAgentView) ApplyActivity(recordedAtMs int64, pendingElicitations 
 	}
 	if pendingElicitations != nil {
 		times := map[string]int64{}
+		seqs := map[string]uint64{}
 		for _, request := range *pendingElicitations {
 			raisedAtMs, ok := v.PendingInputTimes[request.ID]
 			if !ok {
 				raisedAtMs = recordedAtMs
+				v.NextPendingInputSeq++
+				seqs[request.ID] = v.NextPendingInputSeq
+			} else if seq := v.PendingInputSeqs[request.ID]; seq > 0 {
+				seqs[request.ID] = seq
 			}
 			times[request.ID] = raisedAtMs
 		}
 		v.PendingInputTimes = times
+		v.PendingInputSeqs = seqs
 		v.Projection.PendingElicitations = *pendingElicitations
 	}
 	v.Projection.LastActivityAtMs = &recordedAtMs
@@ -413,8 +421,9 @@ func (v *NativeAgentView) ApplyActivity(recordedAtMs int64, pendingElicitations 
 
 // NativeInput is the information needed to retain a prompt in Activity.
 type NativeInput struct {
-	ID, Message string
-	RaisedAtMs  int64
+	OccurrenceSeq uint64
+	ID, Message   string
+	RaisedAtMs    int64
 }
 
 // NativeAgentSummary is the transcript-free identity published by the
@@ -453,7 +462,7 @@ func NativeAgentSummaryOf(view *NativeAgentView) NativeAgentSummary {
 		if len(view.PendingInputTimes) == 0 && view.Projection.LastActivityAtMs != nil {
 			raised = *view.Projection.LastActivityAtMs
 		}
-		summary.PendingInputs = append(summary.PendingInputs, NativeInput{ID: request.ID, Message: request.Message, RaisedAtMs: raised})
+		summary.PendingInputs = append(summary.PendingInputs, NativeInput{ID: request.ID, Message: request.Message, RaisedAtMs: raised, OccurrenceSeq: view.PendingInputSeqs[request.ID]})
 	}
 	last := &summary.PendingInputs[len(pending)-1]
 	summary.PendingInput = true

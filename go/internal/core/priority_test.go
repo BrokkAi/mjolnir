@@ -1,6 +1,12 @@
 package core
 
-import "testing"
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
 
 func TestPrioritySubjects(t *testing.T) {
 	for _, tc := range []struct {
@@ -118,7 +124,7 @@ func TestPriorityFormsMuteAndCheckin(t *testing.T) {
 	message := "prompt"
 	in := PriorityProjectionInput{Sessions: map[string]PriorityProjectionSession{"s": s}, Forms: []ActivityFeedEntry{{SessionID: "s", Holder: "reviewer", RequestID: "review.reviewer.q", CreatedAtMs: 3, FormMessage: &message}, {SessionID: "s", Holder: "s", RequestID: "native", Native: true, CreatedAtMs: 4, FormMessage: &message}}, Cards: []DecisionCard{{SessionID: "s", DecisionID: "d", Kind: DecisionCardKindReviewCheckin, CreatedAtMs: 2}}, Feed: &ActivityFeed{Answers: []ActivityFeedEntry{{SessionID: "s", CreatedAtMs: 5, Completion: &NotificationStackEntry{CompletedOrdinal: 2, Message: EntryMessageNone{}, Relevance: &TurnRelevance{Answer: true}}}}}}
 	d, _ := ProjectPriority(in)
-	if d.Count != 4 || d.Items[0].Kind != PriorityKindNative || !d.Items[0].Actions.QuickReply || d.Items[1].Kind != PriorityKindElicitation || d.Items[1].ID != PriorityFormItemID(PriorityKindElicitation, "reviewer", false, "q", 0) || d.Items[2].Kind != PriorityKindDecision || d.Items[2].Actions.Dismiss || d.Items[3].Kind != PriorityKindFollowUp {
+	if d.Count != 4 || d.Items[0].Kind != PriorityKindNative || !d.Items[0].Actions.QuickReply || d.Items[1].Kind != PriorityKindElicitation || d.Items[1].ID != PriorityFormItemID(PriorityKindElicitation, "reviewer", false, "q", 0)+":t:3" || d.Items[2].Kind != PriorityKindDecision || d.Items[2].Actions.Dismiss || d.Items[3].Kind != PriorityKindFollowUp {
 		t.Fatalf("forms: %+v", d)
 	}
 	s.Record.NotificationsIgnored = true
@@ -151,5 +157,86 @@ func TestPriorityActivityKindsAndActions(t *testing.T) {
 		if item.Message != nil && item.Message.MessageID != "" && item.Message.ThroughOrdinal != 0 {
 			t.Fatalf("mixed selector: %+v", item)
 		}
+	}
+}
+
+func TestPriorityHeadlineBounds(t *testing.T) {
+	for _, input := range []string{"short", strings.Repeat("x", 160), strings.Repeat("x", 200), strings.Repeat("界", 80)} {
+		got := PriorityHeadlinePreview(input)
+		if !utf8.ValidString(got) || len(got) > 160 || (len(input) <= 160 && got != input) || (len(input) > 160 && !strings.HasSuffix(got, "…")) {
+			t.Fatalf("preview %q: %q", input, got)
+		}
+	}
+	headline := strings.Repeat("x", 128*1024)
+	input := PriorityProjectionInput{Sessions: map[string]PriorityProjectionSession{"s": {Record: SessionRecord{ID: "s", State: SessionStateRunning}, DecisionVisible: true}}, Feed: &ActivityFeed{}}
+	for i := 0; i < 65; i++ {
+		id := fmt.Sprint(i)
+		input.Cards = append(input.Cards, DecisionCard{SessionID: "s", DecisionID: id, Headline: headline})
+		input.Feed.Entries = append(input.Feed.Entries, ActivityFeedEntry{Kind: ActivityDecision, SessionID: "s", DecisionID: id, Headline: headline}, ActivityFeedEntry{Kind: ActivityResponse, SessionID: "s", DecisionID: id, Headline: headline}, ActivityFeedEntry{Kind: ActivityFailure, SessionID: "s", Seq: uint64(i + 1), Headline: headline})
+	}
+	d, a := ProjectPriority(input)
+	for _, v := range []any{d, a} {
+		data, err := json.Marshal(v)
+		if err != nil || len(data) >= MaxFrameBytes/100 {
+			t.Fatalf("projection size %d: %v", len(data), err)
+		}
+	}
+}
+
+func TestPriorityTextlessWorkHasNoMessage(t *testing.T) {
+	notice := &WorkCompleteNotice{EpisodeID: "ep", CompletedOrdinal: 42, IdleSinceMs: 5}
+	input := PriorityProjectionInput{Sessions: map[string]PriorityProjectionSession{"s": {Record: SessionRecord{State: SessionStateRunning}, DecisionVisible: true, WorkComplete: notice, LiveWorkComplete: notice}}, Feed: &ActivityFeed{Entries: []ActivityFeedEntry{{Kind: ActivityWorkComplete, SessionID: "s", EpisodeID: "ep", Seq: 1}}}}
+	d, a := ProjectPriority(input)
+	if len(d.Items) != 1 || d.Items[0].ID != "turn:s:ep" || d.Items[0].Message != nil || len(a.Items) != 1 || a.Items[0].Message != nil {
+		t.Fatalf("textless: %+v %+v", d, a)
+	}
+	input.Sessions["s"] = PriorityProjectionSession{Record: SessionRecord{State: SessionStateRunning}, DecisionVisible: true}
+	input.Feed.Answers = []ActivityFeedEntry{{SessionID: "s", Completion: &NotificationStackEntry{CompletedOrdinal: 42, Message: EntryMessageNone{}, Relevance: &TurnRelevance{Answer: true}}}}
+	d, _ = ProjectPriority(input)
+	if len(d.Items) != 1 || d.Items[0].Message == nil || d.Items[0].Message.ThroughOrdinal != 42 {
+		t.Fatalf("answer: %+v", d)
+	}
+}
+
+func TestPriorityFormOccurrences(t *testing.T) {
+	s := PriorityProjectionSession{Record: SessionRecord{State: SessionStateRunning}, DecisionVisible: true}
+	f := ActivityFeedEntry{SessionID: "s", Holder: "s", Kind: ActivityForm, RequestID: "q", CreatedAtMs: 5, OccurrenceSeq: 11, Seq: 2}
+	input := PriorityProjectionInput{Sessions: map[string]PriorityProjectionSession{"s": s}, Forms: []ActivityFeedEntry{f}, Feed: &ActivityFeed{Entries: []ActivityFeedEntry{f}}}
+	d, a := ProjectPriority(input)
+	did, aid := d.Items[0].ID, a.Items[0].ID
+	f.Historical = true
+	input.Feed.Entries[0] = f
+	_, a = ProjectPriority(input)
+	if a.Items[0].ID != aid {
+		t.Fatal("live form ID changed on historical transition")
+	}
+	f.Historical = false
+	f.Seq = 3
+	f.OccurrenceSeq = 12
+	input.Forms[0] = f
+	input.Feed.Entries = append(input.Feed.Entries, f)
+	d, a = ProjectPriority(input)
+	if d.Items[0].ID == did || a.Items[0].ID == a.Items[1].ID {
+		t.Fatalf("reused form IDs: %+v %+v", d, a)
+	}
+}
+
+func TestNativeAgentPendingOccurrenceLegacy(t *testing.T) {
+	reqs := []ElicitationRequest{{ID: "q"}}
+	view := NativeAgentView{Projection: MaterializedSessionEmpty("native"), PendingInputTimes: map[string]int64{"q": 7}}
+	view.Projection.PendingElicitations = reqs
+	view.ApplyActivity(7, &reqs)
+	if view.PendingInputSeqs["q"] != 0 || view.NextPendingInputSeq != 0 {
+		t.Fatalf("legacy occurrence changed: %+v", view)
+	}
+	empty := []ElicitationRequest{}
+	view.ApplyActivity(7, &empty)
+	view.ApplyActivity(7, &reqs)
+	if view.PendingInputSeqs["q"] != 1 || view.NextPendingInputSeq != 1 {
+		t.Fatalf("new occurrence: %+v", view)
+	}
+	view.ApplyActivity(7, &reqs)
+	if view.PendingInputSeqs["q"] != 1 {
+		t.Fatal("pending occurrence moved")
 	}
 }

@@ -454,7 +454,8 @@ func TestCommittedFormTimeUsesTheRecordedRaiseAcrossUpdatesAndRestart(t *testing
 		t.Fatal(err)
 	}
 	owner := committedTestWriter(t, path)
-	for _, step := range []struct{ raisedAt, expected int64 }{{11, 11}, {99, 11}, {111, 111}} {
+	var lastSeq uint64
+	for index, step := range []struct{ raisedAt, expected int64 }{{11, 11}, {99, 11}, {111, 111}, {111, 111}} {
 		raisedAt := step.raisedAt
 		if err := committedExecute(owner.writer, "record request and activity", func(connection *Connection) error {
 			tx, err := connection.Begin()
@@ -491,6 +492,11 @@ func TestCommittedFormTimeUsesTheRecordedRaiseAcrossUpdatesAndRestart(t *testing
 			t.Fatal(err)
 		}
 		state := committedSnapshot(t, owner.writer)
+		seq := state.Turns.Index("session").PendingFormSeqs["form"]
+		if seq == 0 || (index == 1 && seq != lastSeq) || (index > 1 && seq <= lastSeq) {
+			t.Fatalf("form occurrence at step %d: %d after %d", index, seq, lastSeq)
+		}
+		lastSeq = seq
 		if got := state.Turns.Index("session").PendingFormTimes["form"]; got != step.expected {
 			t.Fatalf("form time after raise at %d = %d, want %d", raisedAt, got, step.expected)
 		}
@@ -499,6 +505,9 @@ func TestCommittedFormTimeUsesTheRecordedRaiseAcrossUpdatesAndRestart(t *testing
 		t.Fatal(err)
 	}
 	owner = committedTestWriter(t, path)
+	if got := committedSnapshot(t, owner.writer).Turns.Index("session").PendingFormSeqs["form"]; got != lastSeq {
+		t.Fatalf("restarted form sequence = %d, want %d", got, lastSeq)
+	}
 	if got := committedSnapshot(t, owner.writer).Turns.Index("session").PendingFormTimes["form"]; got != 111 {
 		t.Fatalf("restarted form time = %d", got)
 	}
@@ -1113,5 +1122,70 @@ func TestStoppedAndParkedRuntimeStateExcludedAndReloaded(t *testing.T) {
 		bootstrapped.SubagentReports.ContainsKey("running") || bootstrapped.SubagentReports.ContainsKey("stopped") ||
 		bootstrapped.Turns.ContainsKey("running") || bootstrapped.Turns.ContainsKey("stopped") {
 		t.Fatal("bootstrapped parked/stopped session runtime records must not be retained")
+	}
+}
+
+func TestCommittedNativeFormOccurrenceSurvivesRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "controller.sqlite")
+	record := session("owner", "project")
+	record.State = core.SessionStateRunning
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	owner := committedTestWriter(t, path)
+	agent := core.NativeAgent{OwnerSessionID: "owner", SessionID: "child", Name: "child", Task: "work", State: core.NativeAgentStateRunning}
+	view := core.NativeAgentView{GenerationOrdinal: 1, Agent: agent, Projection: core.MaterializedSessionEmpty(agent.ViewID())}
+	write := func(pending bool) {
+		t.Helper()
+		reqs := []core.ElicitationRequest{}
+		if pending {
+			reqs = append(reqs, core.ElicitationRequest{ID: "q", Message: "same", Fields: []core.ElicitationField{}})
+		}
+		view.ApplyActivity(7, &reqs)
+		if err := committedExecute(owner.writer, "native input", func(c *Connection) error { return save(c, &view, 0) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seq := func() uint64 {
+		t.Helper()
+		children := committedSnapshot(t, owner.writer).NativeAgents.GetShared("owner")
+		if children == nil {
+			t.Fatal("no native agent")
+		}
+		summary := children.GetShared("child")
+		if summary == nil || len(summary.PendingInputs) != 1 {
+			t.Fatalf("summary: %+v", summary)
+		}
+		return summary.PendingInputs[0].OccurrenceSeq
+	}
+	write(true)
+	first := seq()
+	if first == 0 {
+		t.Fatal("missing first occurrence")
+	}
+	write(false)
+	write(true)
+	second := seq()
+	if second <= first {
+		t.Fatalf("reused occurrence %d <= %d", second, first)
+	}
+	if err := committedExecute(owner.writer, "consume native arrival", func(c *Connection) error {
+		before, err := loadActivityState(c)
+		if err != nil {
+			return err
+		}
+		after := *before
+		after.Revision++
+		after.NativeSeq = int64(second)
+		return commitActivity(c, before, &after)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	owner = committedTestWriter(t, path)
+	if got := seq(); got != second {
+		t.Fatalf("restarted occurrence %d != %d", got, second)
 	}
 }

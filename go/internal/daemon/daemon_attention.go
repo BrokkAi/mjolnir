@@ -590,8 +590,8 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 	// Each pending request is an independent Activity event. Only the
 	// session summary chooses a single representative request.
 	var forms []core.ActivityFeedEntry
-	addForm := func(id, holder string, form wiretypes.CardForm) {
-		forms = append(forms, core.ActivityFeedEntry{Kind: core.ActivityForm, SessionID: id, Holder: holder, RequestID: form.RequestID, CreatedAtMs: form.RaisedAtMs, Native: form.IsNative(), FormMessage: &form.Message})
+	addForm := func(id, holder string, form wiretypes.CardForm, occurrence uint64) {
+		forms = append(forms, core.ActivityFeedEntry{OccurrenceSeq: occurrence, Kind: core.ActivityForm, SessionID: id, Holder: holder, RequestID: form.RequestID, CreatedAtMs: form.RaisedAtMs, Native: form.IsNative(), FormMessage: &form.Message})
 	}
 	type nativeForm struct {
 		owner string
@@ -629,11 +629,18 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 		})
 		for _, input := range native.PendingInputs {
 			if native.PendingInputRequestID == nil || input.ID != *native.PendingInputRequestID {
-				addForm(display, owner, wiretypes.CardFormNative(source, native.GenerationOrdinal, input.ID, input.RaisedAtMs, input.Message))
+				addForm(display, owner, wiretypes.CardFormNative(source, native.GenerationOrdinal, input.ID, input.RaisedAtMs, input.Message), input.OccurrenceSeq)
 			}
 		}
 		if native.PendingInputRequestID != nil {
-			addForm(display, owner, form)
+			var occurrence uint64
+			for _, input := range native.PendingInputs {
+				if input.ID == *native.PendingInputRequestID {
+					occurrence = input.OccurrenceSeq
+					break
+				}
+			}
+			addForm(display, owner, form, occurrence)
 		}
 	}
 	holders := map[string]string{}
@@ -642,6 +649,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 		id          string
 		personOwned bool
 		form        wiretypes.CardForm
+		occurrence  uint64
 	}
 	var sources []formSource
 	// A review host mirrors the child's own pending elicitations. Prefer
@@ -656,13 +664,15 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 		}
 		seenRequests[identity] = true
 		var raised int64
+		var occurrence uint64
 		if committed != nil {
 			if turn := committed.Turns.GetShared(id); turn != nil {
 				raised = turn.PendingFormTimes[key]
+				occurrence = turn.PendingFormSeqs[key]
 			}
 		}
 		form := wiretypes.CardFormElicitation(&request, raised)
-		sources = append(sources, formSource{id, personOwned, form})
+		sources = append(sources, formSource{id, personOwned, form, occurrence})
 	}
 	for id, tail := range runtimeArg.Transcripts.All() {
 		for _, request := range tail.Header.PendingElicitations {
@@ -690,7 +700,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 		}
 		if !personOwned {
 			if ownsForm {
-				addForm(id, id, source.form)
+				addForm(id, id, source.form, source.occurrence)
 			}
 			continue
 		}
@@ -723,7 +733,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 				}
 			}
 		}
-		addForm(display, id, source.form)
+		addForm(display, id, source.form, source.occurrence)
 	}
 	cards := map[string]wiretypes.NotificationCard{}
 	muted := map[string]wiretypes.NotificationCard{}

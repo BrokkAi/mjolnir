@@ -2518,10 +2518,10 @@ func (c *DaemonClient) HTTP(ctx context.Context) (*HttpDaemonClient, error) {
 	return HttpDaemonClientFromDaemonClient(ctx, c)
 }
 
-func (c *DaemonClient) PriorityAction(ctx context.Context, request core.PriorityActionRequest) error {
+func (c *DaemonClient) PriorityAction(ctx context.Context, request core.PriorityActionRequest) (core.PriorityActionResult, error) {
 	api, err := c.HTTP(ctx)
 	if err != nil {
-		return err
+		return core.PriorityActionResult{}, err
 	}
 	return api.PriorityAction(ctx, request)
 }

@@ -477,4 +477,6 @@ func (b *profileBackend) MarkActivityRead(ctx context.Context, through uint64, i
 	panic("not implemented")
 }
 
-func (*profileBackend) PriorityAction(context.Context, core.PriorityActionRequest) error { return nil }
+func (*profileBackend) PriorityAction(context.Context, core.PriorityActionRequest) (core.PriorityActionResult, error) {
+	return core.PriorityActionResult{Incarnation: "test", DecisionsRevision: 2, ActivityRevision: 3}, nil
+}

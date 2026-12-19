@@ -437,6 +437,7 @@ type CommittedTurn struct {
 	// observation.
 	FailedMessage    *string
 	PendingFormTimes map[string]int64
+	PendingFormSeqs  map[string]uint64
 }
 
 // Equal is the derived PartialEq.
@@ -448,7 +449,8 @@ func (t *CommittedTurn) Equal(other *CommittedTurn) bool {
 		slices.Equal(t.QueuedCommandIDs, other.QueuedCommandIDs) &&
 		committedRecordEqual(t.LastCommandResult, other.LastCommandResult) &&
 		committedOptionalEqual(t.FailedMessage, other.FailedMessage) &&
-		maps.Equal(t.PendingFormTimes, other.PendingFormTimes)
+		maps.Equal(t.PendingFormTimes, other.PendingFormTimes) &&
+		maps.Equal(t.PendingFormSeqs, other.PendingFormSeqs)
 }
 
 // committedOptionalEqual is Option<T> equality on pointers.
@@ -516,11 +518,13 @@ func committedTurnRead(connection Queryer, id string, previous *CommittedTurn) (
 		return nil, err
 	}
 	pendingFormTimes := map[string]int64{}
+	pendingFormSeqs := map[string]uint64{}
 	for _, request := range requests {
 		// An ID may be reused after a response. Within the current
 		// request, later body updates preserve when it was raised.
 		var raised int64
-		err := connection.QueryRow(`SELECT recorded_at_ms FROM api_events
+		var seq uint64
+		err := connection.QueryRow(`SELECT seq, recorded_at_ms FROM api_events
                      WHERE session_id = ?1
                        AND json_extract(body, '$.type') = 'input_required'
                        AND json_extract(body, '$.data.request.id') = ?2
@@ -530,11 +534,12 @@ func committedTurnRead(connection Queryer, id string, previous *CommittedTurn) (
                              AND json_extract(body, '$.type') = 'input_resolved'
                              AND json_extract(body, '$.data.elicitation_id') = ?2
                        ), 0)
-                     ORDER BY seq LIMIT 1`, id, request).Scan(&raised)
+                     ORDER BY seq LIMIT 1`, id, request).Scan(&seq, &raised)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
 		pendingFormTimes[request] = raised
+		pendingFormSeqs[request] = seq
 	}
 	queuedCommandIDs, err := readMaterializedQueuedCommandIDs(connection, id)
 	if err != nil {
@@ -546,6 +551,7 @@ func committedTurnRead(connection Queryer, id string, previous *CommittedTurn) (
 		LastCommandResult: lastCommandResult,
 		FailedMessage:     failedMessage,
 		PendingFormTimes:  pendingFormTimes,
+		PendingFormSeqs:   pendingFormSeqs,
 	}, nil
 }
 
@@ -822,6 +828,7 @@ func changedCommittedState(transaction *Transaction, previous *CommittedState, k
 			if children := nativeAgents.GetShared(owner); children != nil {
 				old = children.GetShared(child)
 			}
+
 			if !committedRecordEqual(old, summary) {
 				nativeSeq, err = recordNativeArrivals(transaction, old, summary, nativeSeq)
 				if err != nil {

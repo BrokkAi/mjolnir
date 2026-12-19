@@ -316,6 +316,19 @@ func applyNativeAgentEvent(connection Queryer, owner string, relay *core.RelayEv
 			Agent:             agent,
 			Projection:        projection,
 		}
+		if staging != 0 {
+			body, found, err := nativeAgentBody(connection, owner, child)
+			if err != nil {
+				return err
+			}
+			if found {
+				var previous core.NativeAgentView
+				if err := json.Unmarshal([]byte(body), &previous); err != nil {
+					return err
+				}
+				view.NextPendingInputSeq = previous.NextPendingInputSeq
+			}
+		}
 	}
 	var pendingElicitations *[]core.ElicitationRequest
 	switch typed := event.(type) {

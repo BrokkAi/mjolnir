@@ -1,6 +1,9 @@
 package daemon
 
 import (
+	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -12,9 +15,11 @@ func TestPriorityActionSubjects(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
-	state := testRuntimeState(t)
 	record := runtimeTestSession("priority-session", core.DefaultWorkspaceID, core.SessionStateRunning)
-	insertTestSession(state, record)
+	initial := core.NewStateState()
+	initial.Sessions.Insert(record.ID, record)
+	initial.EnvironmentOwners.Insert(record.ID, record.ID)
+	state := testRuntimeStateHolding(t, initial)
 	if err := store.SaveSession(&record); err != nil {
 		t.Fatal(err)
 	}
@@ -44,18 +49,37 @@ func TestPriorityActionSubjects(t *testing.T) {
 	}
 	action := func(kind core.PriorityActionKind, item, episode string) {
 		t.Helper()
-		if err := state.priorityAction(t.Context(), core.PriorityActionRequest{SessionID: record.ID, ItemID: item, Action: kind, EpisodeID: episode}); err != nil {
+		if _, err := state.priorityAction(t.Context(), core.PriorityActionRequest{SessionID: record.ID, ItemID: item, Action: kind, EpisodeID: episode}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	open("ep1", "agent:one")
 	id := core.PriorityReplyItemID(record.ID, "agent:one")
-	action(core.PriorityActionAcknowledgeWork, id, "ep1")
+	api := startTestDashboardHTTPAPI(t, state)
+	defer api.Stop(t)
+	verify := func(req core.PriorityActionRequest) {
+		t.Helper()
+		result, err := api.HTTP.PriorityAction(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		history := state.feed.Lock()
+		matches := result.Incarnation != "" && result.Incarnation == history.incarnation && result.DecisionsRevision == history.full.PriorityDecisions.Revision && result.ActivityRevision == history.full.PriorityActivity.Revision
+		state.feed.Unlock()
+		if !matches {
+			t.Fatalf("marker: %+v", result)
+		}
+		replay, err := api.HTTP.PriorityAction(t.Context(), req)
+		if err != nil || replay != result {
+			t.Fatalf("replay: %+v, want %+v: %v", replay, result, err)
+		}
+	}
+	verify(core.PriorityActionRequest{SessionID: record.ID, ItemID: id, Action: core.PriorityActionAcknowledgeWork, EpisodeID: "ep1"})
 	if len(state.activity.current.Load().feed.Answers) != 2 {
 		t.Fatal("acknowledging work dismissed answer")
 	}
 	open("ep1", "agent:one")
-	action(core.PriorityActionDismiss, id, "")
+	verify(core.PriorityActionRequest{SessionID: record.ID, ItemID: id, Action: core.PriorityActionDismiss})
 	rows, err := store.LoadWorkCompleteStates()
 	if err != nil || rows[record.ID].State != store.WorkCompleteStateDismissed {
 		t.Fatalf("matching work not dismissed: %+v %v", rows, err)
@@ -83,7 +107,7 @@ func TestPriorityActionSubjects(t *testing.T) {
 	if err != nil || rows[record.ID].State != store.WorkCompleteStateDismissed {
 		t.Fatalf("episode not dismissed: %+v %v", rows, err)
 	}
-	if err = state.priorityAction(t.Context(), core.PriorityActionRequest{SessionID: record.ID, ItemID: id, Action: core.PriorityActionAcknowledgeWork}); err == nil {
+	if _, err = state.priorityAction(t.Context(), core.PriorityActionRequest{SessionID: record.ID, ItemID: id, Action: core.PriorityActionAcknowledgeWork}); err == nil {
 		t.Fatal("accepted missing episode")
 	}
 }
@@ -201,5 +225,145 @@ func TestPriorityKeepsCardDuringActiveMove(t *testing.T) {
 	h.projectPriority(&p)
 	if p.PriorityDecisions.Count != 0 {
 		t.Fatalf("stopped session retained card: %+v", p.PriorityDecisions)
+	}
+}
+
+func TestPriorityHeadlineTransportBound(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("priority-headlines")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead := runtimeTestSession("priority-headlines", workspace.ID, core.SessionStateRunning)
+	if err = store.SaveSession(&lead); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	saved, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.activity.publish(saved)
+	api := startTestDashboardHTTPAPI(t, state)
+	defer api.Stop(t)
+	first, err := api.HTTP.DashboardStartup(t.Context(), "terminal", workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headline := strings.Repeat("x", 128*1024)
+	for i := 0; i < 65; i++ {
+		_, err = state.ProposeDecision(t.Context(), store.ProposeDecisionInput{SessionID: lead.ID, RequestID: fmt.Sprintf("card-%d", i), Proposal: core.DecisionProposalInput{Headline: headline, Options: []core.DecisionOption{{ID: "a", Label: "A"}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := state.drainActivity(); err != nil {
+		t.Fatal(err)
+	}
+	frame, err := api.HTTP.RuntimeChanges(t.Context(), &first.Runtime.Cursor, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(frame)
+	if err != nil || len(encoded) >= core.MaxFrameBytes/100 {
+		t.Fatalf("delta size %d: %v", len(encoded), err)
+	}
+	startup, err := api.HTTP.DashboardStartup(t.Context(), "terminal", workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err = json.Marshal(startup.Runtime)
+	if err != nil || len(encoded) >= core.MaxFrameBytes/100 {
+		t.Fatalf("startup size %d: %v", len(encoded), err)
+	}
+	d := startup.Runtime.Projection.PriorityDecisions
+	if d == nil || d.Count != 65 {
+		t.Fatalf("decisions: %+v", d)
+	}
+	for _, item := range d.Items {
+		if len(item.Headline) > 160 {
+			t.Fatalf("preview length %d", len(item.Headline))
+		}
+	}
+	count := 0
+	reset, err := api.HTTP.StreamDecisionCards(t.Context(), nil, startup.Runtime.Cursor, func(c wiretypes.KeyChange[core.DecisionCard]) error {
+		if c.Value == nil || c.Value.Headline != headline {
+			return fmt.Errorf("truncated card")
+		}
+		count++
+		return nil
+	})
+	if err != nil || reset || count != 65 {
+		t.Fatalf("stream count=%d reset=%v err=%v", count, reset, err)
+	}
+}
+
+func TestPriorityFormReuseSameTimeAfterRestart(t *testing.T) {
+	for _, native := range []bool{false, true} {
+		t.Run(fmt.Sprint(native), func(t *testing.T) {
+			if !isolatedTestStore(t, daemonTestsModule) {
+				return
+			}
+			state := testRuntimeState(t)
+			p := attnRuntime()
+			saved, err := store.LoadActivityState()
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.activity.publish(saved)
+			request := attnRequest("reused", "prompt")
+			view := nativeAgentTestView("child-native", 1, 1)
+			view.Agent.OwnerSessionID = "parent"
+			view.Agent.State = core.NativeAgentStateRunning
+			var committed store.CommittedState
+			set := func(seq uint64) {
+				if native {
+					if seq > 1 {
+						empty := []core.ElicitationRequest{}
+						view.ApplyActivity(7, &empty)
+					}
+					requests := []core.ElicitationRequest{request}
+					view.ApplyActivity(7, &requests)
+					p.NativeAgents.Insert(view.Agent.ViewID(), core.NativeAgentSummaryOf(&view))
+				} else {
+					materialized := core.MaterializedSessionEmpty("parent")
+					materialized.PendingElicitations = []core.ElicitationRequest{request}
+					p.Transcripts.Insert("parent", attnTail(&materialized, 0))
+					committed.Turns.Insert("parent", store.CommittedTurn{PendingFormTimes: map[string]int64{"reused": 7}, PendingFormSeqs: map[string]uint64{"reused": seq}})
+				}
+				with := attnWithTestVerdicts(&p)
+				p.ActivityForms = projectStates(&with, attnIDs("parent"), &committed).forms
+			}
+			show := func() (*core.PriorityDecisions, *core.PriorityActivity) {
+				t.Helper()
+				p.ActivityFeed = state.activity.current.Load().feed
+				feed, err := state.updateActivity(&p, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p.ActivityFeed = feed
+				h := runtimeHistory{incarnation: "test"}
+				h.projectPriority(&p)
+				return p.PriorityDecisions, p.PriorityActivity
+			}
+			set(1)
+			d, a := show()
+			if d.Count != 1 || len(a.Items) != 1 {
+				t.Fatalf("initial: %+v %+v", d, a)
+			}
+			firstD, firstA := d.Items[0].ID, a.Items[0].ID
+			saved, err = store.LoadActivityState()
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.activity.publish(saved)
+			set(2)
+			d, a = show()
+			if d.Count != 1 || d.Items[0].ID == firstD || len(a.Items) != 2 || a.Items[0].ID != firstA || !a.Items[0].Historical || a.Items[1].ID == firstA || a.Items[1].Historical {
+				t.Fatalf("reused: %+v %+v", d, a)
+			}
+		})
 	}
 }

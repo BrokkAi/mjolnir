@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 type PriorityItemKind string
@@ -101,7 +102,11 @@ const (
 	PriorityActionAcknowledgeWork PriorityActionKind = "acknowledge_work"
 )
 
-type PriorityActionResult struct{}
+type PriorityActionResult struct {
+	Incarnation       string `json:"incarnation"`
+	DecisionsRevision uint64 `json:"decisions_revision"`
+	ActivityRevision  uint64 `json:"activity_revision"`
+}
 
 type PriorityActionRequest struct {
 	SessionID string             `json:"session_id"`
@@ -237,7 +242,7 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityDecisions, PriorityAct
 		if !ok || s.Record.Archived || !s.DecisionVisible || c.HiddenInPriority || (s.Record.NotificationsIgnored && !c.IsReviewCheckin()) {
 			continue
 		}
-		item := PriorityItem{ID: PriorityDecisionItemID(c.DecisionID), SessionID: c.SessionID, Kind: PriorityKindDecision, DecisionID: c.DecisionID, Headline: c.Headline, ReviewCheckin: c.IsReviewCheckin(), CreatedAtMs: c.CreatedAtMs, Actions: PriorityActions{Dismiss: !c.IsReviewCheckin(), Skip: true, OpenSession: true}}
+		item := PriorityItem{ID: PriorityDecisionItemID(c.DecisionID), SessionID: c.SessionID, Kind: PriorityKindDecision, DecisionID: c.DecisionID, Headline: PriorityHeadlinePreview(c.Headline), ReviewCheckin: c.IsReviewCheckin(), CreatedAtMs: c.CreatedAtMs, Actions: PriorityActions{Dismiss: !c.IsReviewCheckin(), Skip: true, OpenSession: true}}
 		if item.ReviewCheckin {
 			item.Reasons = []PriorityReason{PriorityReasonReviewCheckin}
 		}
@@ -253,7 +258,14 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityDecisions, PriorityAct
 		if f.Native {
 			kind = PriorityKindNative
 		}
-		id := PriorityFormItemID(kind, f.Holder, f.Native, f.RequestID, 0)
+		occ := f.OccurrenceSeq
+		if occ == 0 {
+			occ = f.Seq
+		}
+		id := PriorityFormItemID(kind, f.Holder, f.Native, f.RequestID, occ)
+		if occ == 0 && f.CreatedAtMs > 0 {
+			id = fmt.Sprintf("%s:t:%d", id, f.CreatedAtMs)
+		}
 		if _, dup := positions[id]; dup {
 			continue
 		}
@@ -313,8 +325,6 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityDecisions, PriorityAct
 		if w.ReplyID != "" {
 			id = PriorityReplyItemID(sid, w.ReplyID)
 			ref = &PriorityMessageRef{MessageID: w.ReplyID, Revision: s.ContentRevisions[w.ReplyID]}
-		} else if w.CompletedOrdinal > 0 {
-			ref = &PriorityMessageRef{ThroughOrdinal: w.CompletedOrdinal}
 		}
 		actions := PriorityActions{QuickReply: true, Suspend: true, Dismiss: true, IgnoreFollowUps: true, AckWorkOnOpen: true, Skip: true, OpenSession: true}
 		if i, found := positions[id]; found {
@@ -421,7 +431,7 @@ func projectPriorityActivity(a *PriorityActivity, in PriorityProjectionInput, op
 			item.Kind = PriorityKindDecision
 			item.ID = PriorityDecisionItemID(e.DecisionID)
 			item.DecisionID = e.DecisionID
-			item.Headline = e.Headline
+			item.Headline = PriorityHeadlinePreview(e.Headline)
 			item.ReviewCheckin = e.ReviewCheckin
 			item.Historical = !open[e.DecisionID]
 			item.Actions.OpenInDecisions = open[e.DecisionID]
@@ -429,15 +439,11 @@ func projectPriorityActivity(a *PriorityActivity, in PriorityProjectionInput, op
 			item.Kind = PriorityKindResponse
 			item.ID = PriorityResponseItemID(e.DecisionID)
 			item.DecisionID = e.DecisionID
-			item.Headline = e.Headline
+			item.Headline = PriorityHeadlinePreview(e.Headline)
 			item.Response = e.Response
 		case ActivityForm:
 			item.Kind = PriorityKindForm
-			seq := uint64(0)
-			if e.Historical {
-				seq = e.Seq
-			}
-			item.ID = PriorityFormItemID(item.Kind, e.Holder, e.Native, e.RequestID, seq)
+			item.ID = PriorityFormItemID(item.Kind, e.Holder, e.Native, e.RequestID, e.Seq)
 			item.Historical = e.Historical
 			item.TargetSessionID = e.Holder
 			message := ""
@@ -448,7 +454,7 @@ func projectPriorityActivity(a *PriorityActivity, in PriorityProjectionInput, op
 		case ActivityFailure:
 			item.Kind = PriorityKindFailure
 			item.ID = fmt.Sprintf("failure:%s:%d", e.SessionID, e.Seq)
-			item.Headline = e.Headline
+			item.Headline = PriorityHeadlinePreview(e.Headline)
 			item.Historical = e.Historical
 		case ActivityLaunch:
 			item.Kind = PriorityKindLaunch
@@ -462,9 +468,6 @@ func projectPriorityActivity(a *PriorityActivity, in PriorityProjectionInput, op
 			item.Kind = PriorityKindFollowUp
 			item.Historical = false
 			item.EpisodeID = s.LiveWorkComplete.EpisodeID
-			if item.Message == nil && s.LiveWorkComplete.CompletedOrdinal > 0 {
-				item.Message = &PriorityMessageRef{ThroughOrdinal: s.LiveWorkComplete.CompletedOrdinal}
-			}
 			item.Reasons = addPriorityReason(item.Reasons, PriorityReasonWorkComplete)
 			item.Actions = PriorityActions{QuickReply: true, Suspend: true, OpenSession: true}
 		}
@@ -550,4 +553,18 @@ func addPriorityReason(reasons []PriorityReason, next PriorityReason) []Priority
 		return priorityReasonOrder(reasons[i]) < priorityReasonOrder(reasons[j])
 	})
 	return reasons
+}
+
+const priorityHeadlinePreviewBytes = 160
+
+// PriorityHeadlinePreview bounds a headline without splitting a UTF-8 rune.
+func PriorityHeadlinePreview(s string) string {
+	if len(s) <= priorityHeadlinePreviewBytes {
+		return s
+	}
+	end := priorityHeadlinePreviewBytes - len("…")
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + "…"
 }

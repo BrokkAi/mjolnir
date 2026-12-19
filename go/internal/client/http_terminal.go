@@ -371,6 +371,6 @@ func (c *HttpDaemonClient) NativeAgentHistory(
 	return HttpGetJSONQuery[core.NativeAgentHistoryPage](ctx, c, path, query)
 }
 
-func (c *HttpDaemonClient) PriorityAction(ctx context.Context, request core.PriorityActionRequest) error {
-	return c.PostJSONNoContent(ctx, "/api/v1/priority/action", request)
+func (c *HttpDaemonClient) PriorityAction(ctx context.Context, request core.PriorityActionRequest) (core.PriorityActionResult, error) {
+	return HttpPostJSON[core.PriorityActionResult](ctx, c, "/api/v1/priority/action", request)
 }

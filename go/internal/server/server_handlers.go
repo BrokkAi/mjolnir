@@ -986,6 +986,15 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 	if action, ok := decoded.(ControllerActionRespondDecision); ok {
 		return respondDecisionAction(ctx, state, action)
 	}
+	if action, ok := decoded.(ControllerActionPriorityAction); ok {
+		return dashboardMutation(ctx, state, "priority action", func(ctx context.Context, backend DashboardBackend) (*Response, error) {
+			result, err := backend.PriorityAction(ctx, action.PriorityAction)
+			if err != nil {
+				return nil, err
+			}
+			return JSONResponse(http.StatusOK, result), nil
+		})
+	}
 	if settings, ok := decoded.(ControllerActionSetContainerSettings); ok {
 		backend, err := viewerBackend(state)
 		if err != nil {

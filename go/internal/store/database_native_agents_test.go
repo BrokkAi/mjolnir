@@ -420,3 +420,32 @@ func TestNativeHistoryPagesOlderMessagesWithoutDuplicates(t *testing.T) {
 		t.Fatalf("oldest position = %d, want 2", older.Items[0].Position)
 	}
 }
+
+func TestNativeAgentOccurrenceCounterSurvivesReplay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "controller.sqlite")
+	record := TestSession("owner", "project")
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	c := storeMust(open(path))
+	defer c.Close()
+	apply := func(ord uint64, event core.NativeAgentEvent) {
+		t.Helper()
+		if err := applyNativeAgentEvent(c, "owner", nativeTestEvent(t, ord, event)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(1, nativeTestSpawn("child", nil))
+	views := storeMust(loadNativeAgentsFrom(c, "owner", 0))
+	views[0].NextPendingInputSeq = 7
+	if err := save(c, &views[0], 0); err != nil {
+		t.Fatal(err)
+	}
+	apply(2, core.NativeAgentEventReplayBegin{})
+	apply(3, nativeTestSpawn("child", nil))
+	apply(4, core.NativeAgentEventReplayCommit{})
+	views = storeMust(loadNativeAgentsFrom(c, "owner", 0))
+	if views[0].NextPendingInputSeq != 7 {
+		t.Fatalf("counter after replay: %+v", views[0])
+	}
+}
