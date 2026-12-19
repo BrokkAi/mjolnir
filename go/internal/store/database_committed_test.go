@@ -1189,3 +1189,95 @@ func TestCommittedNativeFormOccurrenceSurvivesRestart(t *testing.T) {
 		t.Fatalf("restarted occurrence %d != %d", got, second)
 	}
 }
+
+func TestNativeArrivalRecordedWhenReusedInOneBatch(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	record := session("owner", "project")
+	record.State = core.SessionStateRunning
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	owner := committedTestWriter(t, path)
+	defer owner.Shutdown()
+	agent := core.NativeAgent{OwnerSessionID: "owner", SessionID: "child", Name: "child", Task: "work", State: core.NativeAgentStateRunning}
+	view := core.NativeAgentView{GenerationOrdinal: 1, Agent: agent, Projection: core.MaterializedSessionEmpty(agent.ViewID())}
+	saveView := func() int64 {
+		t.Helper()
+		if err := committedExecute(owner.writer, "native batch", func(c *Connection) error { return save(c, &view, 0) }); err != nil {
+			t.Fatal(err)
+		}
+		return committedSnapshot(t, owner.writer).NativeArrivalSeq
+	}
+	loadArrivals := func(after, through int64) []NativeArrival {
+		t.Helper()
+		c, done, err := openReadSnapshot(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer done()
+		arrivals, err := nativeArrivals(c, after, through)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return arrivals
+	}
+
+	req1 := []core.ElicitationRequest{{ID: "q", Message: "first", Fields: []core.ElicitationField{}}}
+	view.ApplyActivity(7, &req1)
+	seq1 := saveView()
+	if got := loadArrivals(0, seq1); len(got) != 1 || got[0].Message != "first" {
+		t.Fatalf("first arrival: %+v", got)
+	}
+
+	// Unrelated activity with the same open occurrence does not emit a duplicate.
+	view.ApplyActivity(8, &req1)
+	seqSame := saveView()
+	if seqSame != seq1 {
+		t.Fatalf("unrelated activity emitted arrival: %d -> %d", seq1, seqSame)
+	}
+
+	// Resolve and re-raise the same request ID within one batch before commit.
+	empty := []core.ElicitationRequest{}
+	req2 := []core.ElicitationRequest{{ID: "q", Message: "second", Fields: []core.ElicitationField{}}}
+	view.ApplyActivity(9, &empty)
+	view.ApplyActivity(9, &req2)
+	seq2 := saveView()
+	if got := loadArrivals(seq1, seq2); len(got) != 1 || got[0].Message != "second" {
+		t.Fatalf("reused single-batch arrival: %+v", got)
+	}
+
+	// Resolve before capture; both durable arrivals remain readable.
+	view.ApplyActivity(10, &empty)
+	seqResolved := saveView()
+	if got := loadArrivals(0, seqResolved); len(got) != 2 || got[0].Message != "first" || got[1].Message != "second" {
+		t.Fatalf("resolved durable arrivals: %+v", got)
+	}
+
+	// Legacy open prompt (OccurrenceSeq == 0): unchanged stays deduped,
+	// single-batch reuse emits a new arrival.
+	legacy := core.NativeAgentView{
+		GenerationOrdinal: 2,
+		Agent:             agent,
+		Projection:        core.MaterializedSessionEmpty(agent.ViewID()),
+	}
+	legacy.Projection.PendingElicitations = []core.ElicitationRequest{{ID: "legacy", Message: "old", Fields: []core.ElicitationField{}}}
+	ts := int64(5)
+	legacy.Projection.LastActivityAtMs = &ts
+	view = legacy
+	seqLegacy := saveView()
+	if got := loadArrivals(seqResolved, seqLegacy); len(got) != 1 || got[0].Request != "legacy" {
+		t.Fatalf("legacy initial arrival: %+v", got)
+	}
+	legacyStillOpen := []core.ElicitationRequest{{ID: "legacy", Message: "old", Fields: []core.ElicitationField{}}}
+	view.ApplyActivity(6, &legacyStillOpen)
+	if seqUnchanged := saveView(); seqUnchanged != seqLegacy {
+		t.Fatalf("legacy unchanged emitted arrival: %d -> %d", seqLegacy, seqUnchanged)
+	}
+	legacyReused := []core.ElicitationRequest{{ID: "legacy", Message: "reused", Fields: []core.ElicitationField{}}}
+	view.ApplyActivity(7, &empty)
+	view.ApplyActivity(7, &legacyReused)
+	seqLegacyReused := saveView()
+	if got := loadArrivals(seqLegacy, seqLegacyReused); len(got) != 1 || got[0].Message != "reused" {
+		t.Fatalf("legacy reused arrival: %+v", got)
+	}
+}

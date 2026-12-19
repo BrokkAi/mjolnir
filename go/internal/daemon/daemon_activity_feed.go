@@ -306,11 +306,6 @@ func finishActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, key 
 // Assign stable FIFO positions only on first observation. Keep tombstones
 // for evicted live items so removing a newer item never backfills the deck.
 func reconcileActivity(s *store.ActivityState, p *wiretypes.RuntimeProjection, arrivals ...core.ActivityFeedEntry) {
-	for id := range s.DismissedReplies {
-		if record := p.Records.GetShared(id); record != nil && record.Archived {
-			delete(s.DismissedReplies, id)
-		}
-	}
 	fresh, keys := activityCandidates(s, p, arrivals)
 	for key, r := range s.Rows {
 		if record := p.Records.GetShared(r.SessionID); record.CompletionDiscarded(r.Completion) {
@@ -547,6 +542,27 @@ func (r *RuntimeState) updateActivity(p *wiretypes.RuntimeProjection, through ui
 					after.NativeSeq = snapshot.ActivityNativeSeq
 				}
 				reconcileActivity(after, snapshot, arrivals...)
+			}
+			// Only prune dismissed-reply tombstones against the committed store
+			// when the final snapshot marks a session missing or archived, so
+			// neither queued snapshots nor a capture racing a new dismissal can
+			// drop a live session's tombstones.
+			var stale []string
+			for id := range after.DismissedReplies {
+				if record := p.Records.GetShared(id); record == nil || record.Archived {
+					stale = append(stale, id)
+				}
+			}
+			if len(stale) > 0 {
+				active, err := store.ActiveSessionIDs(stale)
+				if err != nil {
+					return err
+				}
+				for _, id := range stale {
+					if _, ok := active[id]; !ok {
+						delete(after.DismissedReplies, id)
+					}
+				}
 			}
 		}
 		advanceActivity(after, through)

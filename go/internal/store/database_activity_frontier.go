@@ -101,20 +101,21 @@ func migrateActivityResponses(c *Connection) error {
 }
 
 // The native store publishes complete snapshots, including on unrelated
-// changes. Emit each request when its ID first enters the pending set.
-// Closing the newest request cannot re-emit another one still pending.
+// changes. Emit each request when its ID first enters the pending set or
+// starts a new occurrence. Closing the newest request cannot re-emit
+// another one still pending.
 func recordNativeArrivals(tx *Transaction, old, next *core.NativeAgentSummary, through int64) (int64, error) {
 	if next == nil || len(next.PendingInputs) == 0 || next.Agent.State != core.NativeAgentStateRunning {
 		return through, nil
 	}
-	held := map[string]bool{}
+	held := map[string]uint64{}
 	if old != nil && old.GenerationOrdinal == next.GenerationOrdinal {
 		for _, input := range old.PendingInputs {
-			held[input.ID] = true
+			held[input.ID] = input.OccurrenceSeq
 		}
 	}
 	for _, input := range next.PendingInputs {
-		if held[input.ID] {
+		if prevSeq, ok := held[input.ID]; ok && (input.OccurrenceSeq == 0 || prevSeq == input.OccurrenceSeq) {
 			continue
 		}
 		if err := tx.QueryRow(`INSERT INTO activity_native_arrivals(owner,source,generation,request,raised,message) VALUES(?,?,?,?,?,?) RETURNING seq`,
@@ -429,11 +430,41 @@ func commitActivity(c *Connection, before, after *ActivityState) error {
 	for sid, replies := range after.DismissedReplies {
 		for reply := range replies {
 			if _, ok := before.DismissedReplies[sid][reply]; !ok {
-				if _, err := tx.Exec("INSERT OR IGNORE INTO activity_dismissed_replies(session_id,reply_id) SELECT session_id,? FROM sessions WHERE session_id=?", reply, sid); err != nil {
+				if _, err := tx.Exec("INSERT OR IGNORE INTO activity_dismissed_replies(session_id,reply_id) SELECT session_id,? FROM sessions WHERE session_id=? AND archived=0", reply, sid); err != nil {
 					return err
 				}
 			}
 		}
 	}
 	return tx.Commit()
+}
+
+// ActiveSessionIDs returns the subset of ids that still exist as unarchived sessions.
+func ActiveSessionIDs(ids []string) (map[string]struct{}, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	c, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	rows, err := c.Query(`SELECT s.session_id FROM sessions s JOIN json_each(?) j ON s.session_id = j.value WHERE s.archived = 0`, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	active := make(map[string]struct{}, len(ids))
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		active[id] = struct{}{}
+	}
+	return active, rows.Err()
 }

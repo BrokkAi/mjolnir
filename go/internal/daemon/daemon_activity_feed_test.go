@@ -1124,18 +1124,96 @@ func TestActivityDismissedReplyPromotionDoesNotResurrect(t *testing.T) {
 	}
 }
 
-func TestActivityQueuedSnapshotDoesNotPruneReplyDismissal(t *testing.T) {
-	s := store.ActivityState{Rows: map[string]store.ActivityRow{}, Cutoffs: map[string]uint64{}, DismissedReplies: map[string]map[string]struct{}{"new": {"r": {}}}}
-	var old wiretypes.RuntimeProjection
-	reconcileActivity(&s, &old)
-	if _, ok := s.DismissedReplies["new"]["r"]; !ok {
-		t.Fatal("stale snapshot pruned dismissal")
+func TestActivityDismissedRepliesPrunedOnArchiveAndDestroy(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	base := *attnRuntime().Records.GetShared("parent")
+	base.WorkspaceID = core.DefaultWorkspaceID
+	makeRecord := func(id string) core.SessionRecord {
+		rec := base
+		rec.ID = id
+		rec.Title = id
+		return rec
+	}
+	live := makeRecord("live")
+	archived := makeRecord("arch")
+	destroyed := makeRecord("gone")
+	for _, rec := range []*core.SessionRecord{&live, &archived, &destroyed} {
+		if err := store.SaveSession(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := testRuntimeState(t)
+	loaded, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.activity.publish(loaded)
+	seed := func(sessionID, replyID string) {
+		t.Helper()
+		if _, err := state.editActivity(nil, func(after *store.ActivityState) error {
+			if after.DismissedReplies[sessionID] == nil {
+				after.DismissedReplies[sessionID] = map[string]struct{}{}
+			}
+			after.DismissedReplies[sessionID][replyID] = struct{}{}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed(live.ID, "r-live")
+	seed(archived.ID, "r-arch")
+	seed(destroyed.ID, "r-gone")
+
+	// A stale queued snapshot omitting live (or marking it archived), and even
+	// a final snapshot racing live's creation/unarchive, must preserve live's
+	// tombstone while live exists unarchived in the committed store.
+	var stalePending wiretypes.RuntimeProjection
+	stalePending.Records.Insert(live.ID, core.SessionRecord{ID: live.ID, Archived: true})
+	var racingFinal wiretypes.RuntimeProjection
+	racingFinal.ActivityFeed = state.activity.current.Load().feed
+	racingFinal.Records.Insert(archived.ID, archived)
+	racingFinal.Records.Insert(destroyed.ID, destroyed)
+	if _, err := state.updateActivity(&racingFinal, 0, stalePending); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := state.activity.current.Load().state.DismissedReplies[live.ID]["r-live"]; !ok {
+		t.Fatal("stale or racing snapshot pruned live session dismissal")
+	}
+
+	// Archiving arch and destroying gone in SQLite prunes both from memory on
+	// the next Activity reconciliation, while leaving live intact.
+	archived.Archived = true
+	if err := store.SaveSession(&archived); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteSession(destroyed.ID); err != nil {
+		t.Fatal(err)
 	}
 	var current wiretypes.RuntimeProjection
-	current.Records.Insert("new", core.SessionRecord{ID: "new", Archived: true})
-	reconcileActivity(&s, &current)
-	if len(s.DismissedReplies) != 0 {
-		t.Fatal("archived session retained dismissal")
+	current.ActivityFeed = state.activity.current.Load().feed
+	current.Records.Insert(live.ID, live)
+	current.Records.Insert(archived.ID, archived)
+	if _, err := state.updateActivity(&current, 0); err != nil {
+		t.Fatal(err)
+	}
+	got := state.activity.current.Load().state.DismissedReplies
+	if _, ok := got[live.ID]["r-live"]; !ok {
+		t.Fatalf("live dismissal dropped: %+v", got)
+	}
+	if _, ok := got[archived.ID]; ok {
+		t.Fatalf("archived dismissal retained in memory: %+v", got)
+	}
+	if _, ok := got[destroyed.ID]; ok {
+		t.Fatalf("destroyed dismissal retained in memory: %+v", got)
+	}
+	reloaded, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.DismissedReplies) != 1 {
+		t.Fatalf("reloaded dismissed replies: %+v", reloaded.DismissedReplies)
 	}
 }
 
