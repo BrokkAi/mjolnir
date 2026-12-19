@@ -469,16 +469,16 @@ func TestActivityCountsOnlyEventsRenderedInStream(t *testing.T) {
 		t.Fatalf("tab-only Activity marked viewed: %d", got)
 	}
 	d.ShowPriority()
-	lines := drawn(d, 120, 30)
+	drawn(d, 120, 30)
 	d.SetActivityReadPending(d.TakeDrawnActivity())
-	lines = drawn(d, 120, 30)
+	lines := drawn(d, 120, 30)
 	if d.PriorityWaiting() != 0 || !anyLineContains(lines, "Activity (0)") || !anyLineContains(lines, "0 updates") {
 		t.Fatalf("visible Activity did not clear counts in the same frame:\n%s", strings.Join(lines, "\n"))
 	}
 	card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: 2, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
 	cards.Insert("q1", card)
 	setNotificationCardsForTest(d, &cards)
-	lines = drawn(d, 120, 30)
+	drawn(d, 120, 30)
 	d.SetActivityReadPending(d.TakeDrawnActivity())
 	lines = drawn(d, 120, 30)
 	if d.PriorityWaiting() != 0 || !anyLineContains(lines, "Activity (0)") || !anyLineContains(lines, "0 updates") {
