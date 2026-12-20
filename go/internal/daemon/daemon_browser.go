@@ -23,21 +23,11 @@ import (
 type conversationPreview struct {
 	key             conversationProjectionKey
 	resetThroughSeq uint64
-	lastMessageAtMs *int64
 	lines           []string
 }
 
 // Rust: `ConversationPreview::of`.
 func conversationPreviewOf(key conversationProjectionKey, transcriptArg *client.WebBrowserTranscript) conversationPreview {
-	var lastMessageAtMs *int64
-	for _, entry := range transcriptArg.Entries {
-		if (entry.Role == "user" || entry.Role == "agent") && entry.RecordedAtMs != nil {
-			if lastMessageAtMs == nil || *entry.RecordedAtMs > *lastMessageAtMs {
-				recorded := *entry.RecordedAtMs
-				lastMessageAtMs = &recorded
-			}
-		}
-	}
 	// The newest four non-empty lines, newest first, then put back in order.
 	// Only a line that starts its entry carries the entry's label.
 	lines := make([]string, 0, 4)
@@ -60,7 +50,7 @@ newest:
 		}
 	}
 	slices.Reverse(lines)
-	return conversationPreview{key: key, lastMessageAtMs: lastMessageAtMs, lines: lines}
+	return conversationPreview{key: key, lines: lines}
 }
 
 type resolvedProjectSource struct {

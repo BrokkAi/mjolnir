@@ -1810,8 +1810,8 @@ func TestACancelOfATurnTheHarnessStartedEndsItAsInterrupted(t *testing.T) {
 func TestStreamedChunksAreOneUnreadLogicalAgentMessage(t *testing.T) {
 	session := core.MaterializedSessionEmpty("session-1")
 	projectionApplyObservation(t, &session, projectionAgentChunk("hel", "answer-1"))
-	if session.LastAgentTextAtMs == nil || *session.LastAgentTextAtMs != 100 {
-		t.Fatalf("first text watermark = %v", session.LastAgentTextAtMs)
+	if session.LastMessageAtMs == nil || *session.LastMessageAtMs != 100 {
+		t.Fatalf("first text watermark = %v", session.LastMessageAtMs)
 	}
 	if latest := session.Transcript[0].LatestContentEventOrdinal; latest == nil || *latest != 1 {
 		t.Fatalf("latest content ordinal = %v", latest)
@@ -1821,8 +1821,8 @@ func TestStreamedChunksAreOneUnreadLogicalAgentMessage(t *testing.T) {
 	}
 
 	projectionApplyObservation(t, &session, projectionAgentChunk("lo", "answer-1"))
-	if session.LastAgentTextAtMs == nil || *session.LastAgentTextAtMs != 200 {
-		t.Fatalf("appended text watermark = %v", session.LastAgentTextAtMs)
+	if session.LastMessageAtMs == nil || *session.LastMessageAtMs != 200 {
+		t.Fatalf("appended text watermark = %v", session.LastMessageAtMs)
 	}
 	if session.UnreadAgentMessagesAfter(0) != 1 || session.UnreadAgentMessagesAfter(1) != 1 {
 		t.Fatal("unread agent messages after the second chunk")
@@ -1840,14 +1840,202 @@ func TestStreamedChunksAreOneUnreadLogicalAgentMessage(t *testing.T) {
 
 	projectionApplyObservation(t, &session, projectionPromptCompleted("prompt-1", "end_turn"))
 	// Closing the stream changes the item but carries no text.
-	if session.LastAgentTextAtMs == nil || *session.LastAgentTextAtMs != 200 {
-		t.Fatalf("text watermark after the turn closed = %v", session.LastAgentTextAtMs)
+	if session.LastMessageAtMs == nil || *session.LastMessageAtMs != 200 {
+		t.Fatalf("text watermark after the turn closed = %v", session.LastMessageAtMs)
 	}
 	if latest := session.Transcript[0].LatestContentEventOrdinal; latest == nil || *latest != 2 {
 		t.Fatalf("latest content ordinal = %v", latest)
 	}
 	if session.UnreadAgentMessagesAfter(2) != 0 {
 		t.Fatal("the completion added unread content")
+	}
+}
+
+func projectionMessageAt(session *core.MaterializedSession) int64 {
+	if session.LastMessageAtMs == nil {
+		return -1
+	}
+	return *session.LastMessageAtMs
+}
+
+func projectionDeliverMailbox(t testing.TB, session *core.MaterializedSession, event core.MailboxEvent) {
+	t.Helper()
+	projectionApplyObservation(t, session, projectionQueued("mail-"+event.Key, core.RelayCommandDeliverMailboxEvent{Event: event}, 10))
+	projectionApplyObservation(t, session, projectionHookDelivery([]core.MailboxEvent{event}, "PostToolUse", "lease-"+event.Key))
+}
+
+// Events apply at ordinal*100 ms, so the expected time names the event that
+// carried the message.
+func TestMessageTimeAdvancesOnlyForAgentAndUserText(t *testing.T) {
+	imagePrompt := core.RelayCommandPrompt{Prompt: []schema.ContentBlock{{
+		Kind:  schema.ContentBlockKindImage,
+		Image: &schema.ImageContent{Data: "abc", MimeType: "image/png"},
+	}}}
+	decision := projectionMailboxEvent("decision-response:card-1", "decision", true, 10,
+		core.MailboxEventBodySessionMessage{From: core.Sender{Type: core.SenderUser}, Text: "Approved"})
+	peer := projectionMailboxEvent("peer:1", "session", false, 10,
+		core.MailboxEventBodySessionMessage{From: core.Sender{Type: core.SenderSession}, Text: "peer says hi"})
+	parent := projectionMailboxEvent("parent:1", "parent", false, 10, core.MailboxEventBodyParentMessage{Text: "parent says hi"})
+	var report core.SubagentFinishedReport
+	if err := json.Unmarshal([]byte(`{"child_session_id":"child-1","task_name":"t","state":"completed","finished":true,"output":"done","report_dir":"/r","report_source":"handback"}`), &report); err != nil {
+		t.Fatal(err)
+	}
+	finished := projectionMailboxEvent("subagent:child-1", "subagent", true, 10, core.MailboxEventBodySubagentFinished{Report: &report})
+	request := core.NormalizedPlanReview("plan-review-1", projectionParse(t, []byte(`{"plan":"do it"}`)))
+
+	for _, c := range []struct {
+		name  string
+		steps func(t *testing.T, session *core.MaterializedSession)
+		want  int64
+	}{
+		{"agent text", func(t *testing.T, s *core.MaterializedSession) {
+			projectionApplyObservation(t, s, projectionAgentChunk("hi", "m1"))
+		}, 100},
+		{"blank agent text", func(t *testing.T, s *core.MaterializedSession) {
+			projectionApplyObservation(t, s, projectionAgentChunk(" \n", "m1"))
+		}, -1},
+		{"agent thought", func(t *testing.T, s *core.MaterializedSession) {
+			projectionApplyObservation(t, s, projectionThoughtChunk("hmm", "t1"))
+		}, -1},
+		{"tool call", func(t *testing.T, s *core.MaterializedSession) {
+			projectionApplyObservation(t, s, projectionToolCall(schema.ToolCall{ToolCallID: "call-1", Title: "Read"}))
+		}, -1},
+		{"typed prompt starts", func(t *testing.T, s *core.MaterializedSession) {
+			projectionApplyObservation(t, s, projectionQueued("prompt-1", projectionPrompt("fix it"), 10))
+			projectionApplyObservation(t, s, projectionStarted("prompt-1", 20))
+		}, 20},
+		{"image-only prompt", func(t *testing.T, s *core.MaterializedSession) {
+			projectionApplyObservation(t, s, projectionQueued("prompt-1", imagePrompt, 10))
+			projectionApplyObservation(t, s, projectionStarted("prompt-1", 20))
+		}, -1},
+		{"auto-continue prompt", func(t *testing.T, s *core.MaterializedSession) {
+			projectionApplyObservation(t, s, projectionQueued("auto-continue-1-1", projectionPrompt("Continue."), 10))
+			projectionApplyObservation(t, s, projectionStarted("auto-continue-1-1", 20))
+		}, -1},
+		{"quota-retry prompt", func(t *testing.T, s *core.MaterializedSession) {
+			projectionApplyObservation(t, s, projectionQueued("quota-retry-4", projectionPrompt("Continue."), 10))
+			projectionApplyObservation(t, s, projectionStarted("quota-retry-4", 20))
+		}, -1},
+		{"mailbox-wake prompt", func(t *testing.T, s *core.MaterializedSession) {
+			projectionApplyObservation(t, s, projectionQueued("mailbox-wake-3", projectionPrompt("You have mail."), 10))
+			projectionApplyObservation(t, s, projectionStarted("mailbox-wake-3", 20))
+		}, -1},
+		{"harness note prompt", func(t *testing.T, s *core.MaterializedSession) {
+			projectionApplyObservation(t, s, projectionQueued("prompt-1", projectionPrompt("[HARNESS NOTE: summarize the request]"), 10))
+			projectionApplyObservation(t, s, projectionStarted("prompt-1", 20))
+		}, -1},
+		{"steered prompt", func(t *testing.T, s *core.MaterializedSession) {
+			projectionStartPromptAndQueueASteer(t, s)
+			projectionSteerPrompt2(t, s)
+		}, 500},
+		{"elicitation text reply", func(t *testing.T, s *core.MaterializedSession) {
+			projectionApplyObservation(t, s, core.RelayObservationElicitationRequested{Request: request})
+			reply := request.ReplyText(&core.ElicitationResponse{Action: core.ElicitationResponseAccept,
+				Content: map[string]core.ElicitationValue{"action": core.ElicitationValueString("implement")}})
+			projectionApplyObservation(t, s, core.RelayObservationElicitationResolved{ElicitationID: "plan-review-1", Action: "accept", Reply: &reply})
+		}, 200},
+		{"decision card response", func(t *testing.T, s *core.MaterializedSession) {
+			projectionDeliverMailbox(t, s, decision)
+		}, 200},
+		{"peer session message", func(t *testing.T, s *core.MaterializedSession) {
+			projectionDeliverMailbox(t, s, peer)
+		}, -1},
+		{"parent message", func(t *testing.T, s *core.MaterializedSession) {
+			projectionDeliverMailbox(t, s, parent)
+		}, -1},
+		{"sub-agent report", func(t *testing.T, s *core.MaterializedSession) {
+			projectionDeliverMailbox(t, s, finished)
+		}, -1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			session := core.MaterializedSessionEmpty("session-1")
+			c.steps(t, &session)
+			if got := projectionMessageAt(&session); got != c.want {
+				t.Fatalf("message time = %d, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+func TestMessageTimeIsTheNewestOfAgentAndUserText(t *testing.T) {
+	session := core.MaterializedSessionEmpty("session-1")
+	projectionApplyObservation(t, &session, projectionQueued("prompt-1", projectionPrompt("question"), 10))
+	projectionApplyObservation(t, &session, projectionStarted("prompt-1", 20))
+	projectionApplyObservation(t, &session, projectionAgentChunk("answer", "m1"))
+	if got := projectionMessageAt(&session); got != 300 {
+		t.Fatalf("after the answer = %d, want 300", got)
+	}
+	projectionApplyObservation(t, &session, projectionPromptCompleted("prompt-1", "end_turn"))
+	projectionApplyObservation(t, &session, projectionToolCall(schema.ToolCall{ToolCallID: "call-1", Title: "Read"}))
+	if got := projectionMessageAt(&session); got != 300 {
+		t.Fatalf("a settled turn and a tool call moved it to %d", got)
+	}
+}
+
+func TestNativeUserChunkAdvancesMessageTimeOnlyForText(t *testing.T) {
+	session := core.MaterializedSessionEmpty("child")
+	update := func(block schema.ContentBlock) core.MaterializedSessionMutation {
+		event := core.RelayEvent{Ordinal: 3, RecordedAtMs: 700}
+		mutation, err := ProjectNativeUpdate(&session, &event, &schema.SessionUpdate{
+			Kind:             schema.SessionUpdateKindUserMessageChunk,
+			UserMessageChunk: &schema.ContentChunk{Content: block},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mutation
+	}
+	if got := update(textBlock("hello")).LastMessageAtMs; got == nil || *got != 700 {
+		t.Fatalf("text chunk message time = %v, want 700", got)
+	}
+	image := schema.ContentBlock{Kind: schema.ContentBlockKindImage, Image: &schema.ImageContent{Data: "abc", MimeType: "image/png"}}
+	if got := update(image).LastMessageAtMs; got != nil {
+		t.Fatalf("image chunk message time = %v, want none", *got)
+	}
+}
+
+// Import, canonical restore and live adoption have no event stream, so they
+// derive the time from the transcript's agent and user text.
+func TestMessageTimeIsDerivedFromTheTranscriptWhenThereIsNoEventStream(t *testing.T) {
+	at := func(ms int64) *int64 { return &ms }
+	user := core.ChatEntryPlain(1, core.ChatRoleUser, "question")
+	user.RecordedAtMs = at(30)
+	agent := core.ChatEntryPlain(2, core.ChatRoleAgent, "answer")
+	agent.RecordedAtMs = at(20)
+	tool := core.ChatEntryTool(3, "Read", nil, core.ToolStatusCompleted)
+	tool.RecordedAtMs = at(90)
+	imported := MaterializedSessionFromEntries("session-1", []core.ChatEntry{user, agent, tool}, 3, core.WorkerPhaseIdle, core.SessionConfiguration{}, nil, nil)
+	if got := projectionMessageAt(&imported); got != 30 {
+		t.Fatalf("imported message time = %d, want 30", got)
+	}
+
+	canonical, err := CanonicalSessionFromMaterialized(&imported)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := MaterializedSessionFromCanonical("session-1", &canonical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := projectionMessageAt(&restored); got != 30 {
+		t.Fatalf("restored message time = %d, want 30", got)
+	}
+
+	snapshot := core.NewRelaySnapshot("session-1")
+	state := snapshot.OperationalState()
+	state.LatestOrdinal = 5
+	state.LatestDigest = strings.Repeat("a", 64)
+	adopted, err := MaterializedSessionFromLiveBaseline(&core.LiveSessionBaseline{
+		State:                   state,
+		Queue:                   []core.LiveQueuedCommand{},
+		Questions:               []core.ElicitationRequest{},
+		DeliveredInitialPrompts: []core.LiveQueuedCommand{{CommandID: "prompt-1", Command: projectionPrompt("the brief"), CreatedAtMs: 55}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := projectionMessageAt(&adopted); got != 55 {
+		t.Fatalf("adopted message time = %d, want 55", got)
 	}
 }
 
@@ -2852,7 +3040,7 @@ func TestCanonicalRoundTripPreservesCursorAndLogicalPositions(t *testing.T) {
 	session.AppliedEventDigest = strings.Repeat("a", 64)
 	activity := int64(40)
 	session.LastActivityAtMs = &activity
-	session.LastAgentTextAtMs = &activity
+	session.LastMessageAtMs = &activity
 	title := "Build it"
 	session.SessionTitle = &title
 	exitCode := uint32(0)

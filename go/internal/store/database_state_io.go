@@ -808,6 +808,8 @@ func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.M
 	if err != nil {
 		return err
 	}
+	// last_agent_text_at_ms stores LastMessageAtMs (agent and user text); the
+	// column keeps its original name so the schema stays compatible.
 	if _, err := tx.Exec(`INSERT INTO materialized_sessions(
              session_id, applied_event_ordinal, applied_event_digest, execution_state,
              running_started_at_ms, session_title, configuration_json, last_activity_at_ms,
@@ -843,7 +845,7 @@ func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.M
 		lastTurnOutcome,
 		advanceGeneration,
 		lastCommandResult,
-		materialized.LastAgentTextAtMs,
+		materialized.LastMessageAtMs,
 	); err != nil {
 		return err
 	}

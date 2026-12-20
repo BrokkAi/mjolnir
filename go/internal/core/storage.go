@@ -293,9 +293,10 @@ type MaterializedSessionMutation struct {
 	// and the actor cache both take a monotonic maximum so removing detail
 	// rows cannot move activity backwards.
 	LastActivityAtMs *int64
-	// LastAgentTextAtMs is when this mutation's event carried non-blank
-	// agent text; nil for every other event.
-	LastAgentTextAtMs   *int64
+	// LastMessageAtMs is when this mutation's event carried non-blank agent
+	// text or user-authored text; nil for every other event. The store keeps
+	// it in the column last_agent_text_at_ms.
+	LastMessageAtMs     *int64
 	Execution           *MaterializedExecutionState
 	SessionTitle        **string
 	Configuration       *SessionConfiguration

@@ -166,17 +166,19 @@ describe('Workspaces dashboard', () => {
     expect(screen.getByTestId('session-card-b')).toBeInTheDocument();
   });
 
-  it('orders flagged sessions by agent message time, then uses creation time', () => {
+  it('orders sessions by last message time, then creation time, ignoring attention', () => {
     hydrate([
       liveRow('working', { attention: 'working', created_at: '2026-01-05T00:00:00Z' }),
-      liveRow('older-flag', { attention: 'needs_input', last_agent_text_at_ms: Date.parse('2026-01-01T00:00:00Z') }),
+      liveRow('older-flag', { attention: 'needs_input', last_message_at_ms: Date.parse('2026-01-01T00:00:00Z') }),
       liveRow('newer-flag', { attention: 'unread', created_at: '2026-01-03T00:00:00Z' }),
-      liveRow('idle', { attention: 'idle', last_agent_text_at_ms: Date.parse('2026-01-06T00:00:00Z') }),
+      liveRow('idle', { attention: 'idle', last_message_at_ms: Date.parse('2026-01-06T00:00:00Z') }),
+      liveRow('tie-b', { attention: 'idle', title: 'Same', last_message_at_ms: Date.parse('2026-01-02T00:00:00Z') }),
+      liveRow('tie-a', { attention: 'needs_input', title: 'Same', last_message_at_ms: Date.parse('2026-01-02T00:00:00Z') }),
     ]);
     mockFetch({});
     render(<DashboardView />);
     expect(screen.getAllByTestId(/^session-card-/).map(card => card.dataset.testid)).toEqual([
-      'session-card-newer-flag', 'session-card-older-flag', 'session-card-idle', 'session-card-working',
+      'session-card-idle', 'session-card-working', 'session-card-newer-flag', 'session-card-tie-a', 'session-card-tie-b', 'session-card-older-flag',
     ]);
   });
 

@@ -1294,6 +1294,43 @@ func (t *TranscriptItem) HasAgentText() bool {
 	return false
 }
 
+// HasUserText reports whether the item is user-authored text: a prompt the
+// person wrote with non-blank visible text, or the person's answer to a
+// Decision Card. Generated prompts, image-only prompts, hidden context alone
+// and other mailbox mail (sub-agent reports, peer messages) do not count.
+func (t *TranscriptItem) HasUserText() bool {
+	switch body := t.Body.(type) {
+	case TranscriptBodyUser:
+		if !IsUserAuthoredMessage(&t.StableID, MaterializedContentText(body.Content)) {
+			return false
+		}
+		texts := make([]string, 0, len(body.Content))
+		for _, value := range body.Content {
+			var block acp.ContentBlock
+			if err := json.Unmarshal(value, &block); err == nil && block.Text != nil {
+				texts = append(texts, block.Text.Text)
+			} else if text, ok := transcriptParse(value).(string); ok {
+				texts = append(texts, text)
+			}
+		}
+		return strings.TrimSpace(StripHiddenPromptContext(strings.Join(texts, "\n"))) != ""
+	case TranscriptBodyMessage:
+		if !body.Event.IsDecisionResponse() {
+			return false
+		}
+		message, ok := body.Event.Body.(MailboxEventBodySessionMessage)
+		return ok && strings.TrimSpace(message.Text) != ""
+	default:
+		return false
+	}
+}
+
+// HasMessageText reports whether the item is a message with text the agent or
+// the person wrote.
+func (t *TranscriptItem) HasMessageText() bool {
+	return t.HasAgentText() || t.HasUserText()
+}
+
 func (t *TranscriptItem) Validate(through uint64) error {
 	if strings.TrimSpace(t.StableID) == "" {
 		return errors.New("materialized transcript item has an empty stable id")

@@ -20,17 +20,14 @@ export type DashboardViewProps = {
   childKind?: 'reviewer';
 };
 
-const FLAGGED_ATTENTION = new Set(['needs_input', 'important', 'failed', 'unreachable', 'unread']);
-
 function sessionTime(row: SessionRow): number {
-  const timestamp = row.last_agent_text_at_ms ?? Date.parse(row.created_at);
+  const timestamp = row.last_message_at_ms ?? Date.parse(row.created_at);
   return Number.isFinite(timestamp) ? timestamp : 0;
 }
 
 function sortSessions(rows: SessionRow[]): SessionRow[] {
   return [...rows].sort(
     (left, right) =>
-      Number(FLAGGED_ATTENTION.has(right.attention)) - Number(FLAGGED_ATTENTION.has(left.attention)) ||
       sessionTime(right) - sessionTime(left) ||
       String(left.title || '').localeCompare(String(right.title || '')) ||
       left.id.localeCompare(right.id),

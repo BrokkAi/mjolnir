@@ -256,9 +256,12 @@ func LoadMaterializedSessionSummary(sessionID string) (*core.MaterializedSession
 // MaterializedActivity is one session's durable activity watermark and
 // execution state: Rust's `(Option<i64>, MaterializedExecutionState)`.
 type MaterializedActivity struct {
-	LastActivityAtMs  *int64
-	LastAgentTextAtMs *int64
-	Execution         core.MaterializedExecutionState
+	LastActivityAtMs *int64
+	// LastMessageAtMs is the newest agent or user text time. It is stored in
+	// the column last_agent_text_at_ms, which keeps its original name so the
+	// schema stays compatible.
+	LastMessageAtMs *int64
+	Execution       core.MaterializedExecutionState
 }
 
 // LoadMaterializedActivity loads durable activity for every materialized
@@ -295,7 +298,7 @@ func loadMaterializedActivityFrom(path string) (map[string]MaterializedActivity,
 	type stored struct {
 		sessionID          string
 		lastActivityAtMs   *int64
-		lastAgentTextAtMs  *int64
+		lastMessageAtMs    *int64
 		executionState     string
 		runningStartedAtMs *int64
 	}
@@ -309,7 +312,7 @@ func loadMaterializedActivityFrom(path string) (map[string]MaterializedActivity,
 		defer result.Close()
 		for result.Next() {
 			var row stored
-			if err := result.Scan(&row.sessionID, &row.lastActivityAtMs, &row.lastAgentTextAtMs, &row.executionState, &row.runningStartedAtMs); err != nil {
+			if err := result.Scan(&row.sessionID, &row.lastActivityAtMs, &row.lastMessageAtMs, &row.executionState, &row.runningStartedAtMs); err != nil {
 				return err
 			}
 			rows = append(rows, row)
@@ -325,7 +328,7 @@ func loadMaterializedActivityFrom(path string) (map[string]MaterializedActivity,
 		if err != nil {
 			return nil, err
 		}
-		activity[row.sessionID] = MaterializedActivity{LastActivityAtMs: row.lastActivityAtMs, LastAgentTextAtMs: row.lastAgentTextAtMs, Execution: execution}
+		activity[row.sessionID] = MaterializedActivity{LastActivityAtMs: row.lastActivityAtMs, LastMessageAtMs: row.lastMessageAtMs, Execution: execution}
 	}
 	return activity, nil
 }
@@ -2098,7 +2101,7 @@ func materializedFromFields(sessionID string, fields *materializedSessionFields,
 		AppliedEventOrdinal: fields.appliedEventOrdinal,
 		AppliedEventDigest:  fields.appliedEventDigest,
 		LastActivityAtMs:    fields.lastActivityAtMs,
-		LastAgentTextAtMs:   fields.lastAgentTextAtMs,
+		LastMessageAtMs:     fields.lastMessageAtMs,
 		Execution:           fields.execution,
 		SessionTitle:        fields.sessionTitle,
 		Configuration:       fields.configuration,
@@ -2687,7 +2690,7 @@ type materializedSessionFields struct {
 	appliedEventOrdinal uint64
 	appliedEventDigest  string
 	lastActivityAtMs    *int64
-	lastAgentTextAtMs   *int64
+	lastMessageAtMs     *int64
 	execution           core.MaterializedExecutionState
 	sessionTitle        *string
 	configuration       core.SessionConfiguration
@@ -2706,7 +2709,7 @@ func readMaterializedSessionFields(connection Queryer, sessionID string) (*mater
                     execution_state, running_started_at_ms, session_title, configuration_json,
                     pending_elicitations_json, active_turn_json, last_turn_outcome_json, last_command_result_json
              FROM materialized_sessions WHERE session_id = ?1`, sessionID).
-		Scan(&fields.appliedEventOrdinal, &fields.appliedEventDigest, &fields.lastActivityAtMs, &fields.lastAgentTextAtMs, &execution,
+		Scan(&fields.appliedEventOrdinal, &fields.appliedEventDigest, &fields.lastActivityAtMs, &fields.lastMessageAtMs, &execution,
 			&runningStartedAtMs, &fields.sessionTitle, &configurationJSON, &pendingElicitationsJSON,
 			&activeTurnJSON, &lastTurnOutcomeJSON, &lastCommandResultJSON)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -3358,8 +3361,10 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 			return 0, err
 		}
 	}
-	if text := mutation.LastAgentTextAtMs; text != nil && (p.pending.LastAgentTextAtMs == nil || *text > *p.pending.LastAgentTextAtMs) {
-		p.pending.LastAgentTextAtMs = text
+	// Persisted in materialized_sessions.last_agent_text_at_ms (the column
+	// keeps its original name; it now holds agent and user text time).
+	if text := mutation.LastMessageAtMs; text != nil && (p.pending.LastMessageAtMs == nil || *text > *p.pending.LastMessageAtMs) {
+		p.pending.LastMessageAtMs = text
 	}
 	if activityAtMs := mutation.LastActivityAtMs; activityAtMs != nil {
 		latest := *activityAtMs
@@ -3705,7 +3710,7 @@ func (p *ProjectionPage) Flush() error {
                  input_required_event_frontier = max(input_required_event_frontier, ?3),
                  operator_away_event_frontier = max(operator_away_event_frontier, ?3)
              WHERE session_id = ?1`,
-		sessionID, p.pending.LastActivityAtMs, p.appliedOrdinal, p.appliedDigest, p.pending.LastAgentTextAtMs)
+		sessionID, p.pending.LastActivityAtMs, p.appliedOrdinal, p.appliedDigest, p.pending.LastMessageAtMs)
 	return err
 }
 

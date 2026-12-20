@@ -262,9 +262,17 @@ func TestGoldenPhoneSessionSnapshot(t *testing.T) {
 		))
 		return &previews
 	}
-	projectConversation := func(conversations *core.SnapshotMap[string, conversationPreview]) server.ViewerSnapshot {
+	// The message time is the durable materialized watermark, not a property
+	// of the preview lines.
+	projectConversation := func(conversations *core.SnapshotMap[string, conversationPreview], lastMessageAtMs *int64) server.ViewerSnapshot {
 		views := viewerTestViews()
 		views.conversations = conversations
+		if lastMessageAtMs != nil {
+			sessions := core.NewSnapshotMap[string, wiretypes.RuntimeSessionView]()
+			shared := core.NewSharedSnapshot(wiretypes.RuntimeMaterializedSession{LastMessageAtMs: lastMessageAtMs, Execution: core.MaterializedExecutionStateIdle{}})
+			sessions.Insert("session-1", wiretypes.RuntimeSessionView{Materialized: &shared, MaterializedOnly: true})
+			views.sessions = &sessions
+		}
 		return viewerSnapshot(&controllerArg, nil, map[string]wiretypes.ProfileQuota{}, &views, 1)
 	}
 	ms := func(value int64) *int64 { return &value }
@@ -272,15 +280,15 @@ func TestGoldenPhoneSessionSnapshot(t *testing.T) {
 		entry(1, "user", ms(1_000)),
 		entry(2, "tool", ms(9_999)),
 		entry(3, "agent", ms(2_000)),
-	))
+	), ms(2_000))
 	section("last top-level message time", "1 session card", sessionCard(rowOf(withTopLevel, "session-1")))
 	withoutTimes := projectConversation(conversations(
 		entry(1, "user", nil),
 		entry(2, "agent", nil),
-	))
+	), nil)
 	section("messages without recorded times", "1 session card", sessionCard(rowOf(withoutTimes, "session-1")))
 	empty := core.NewSnapshotMap[string, conversationPreview]()
-	noConversation := projectConversation(&empty)
+	noConversation := projectConversation(&empty, nil)
 	section("conversation not available", "1 session card", sessionCard(rowOf(noConversation, "session-1")))
 
 	sessionID := "0123456789abcdef0123456789abcdef"

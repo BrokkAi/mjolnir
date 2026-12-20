@@ -200,13 +200,17 @@ func projectSteeredPrompt(
 	if err != nil {
 		return err
 	}
-	upsert(mutation, core.TranscriptItem{
+	item := core.TranscriptItem{
 		StableID:        "user:" + queuedPromptID,
 		Position:        event.Ordinal,
 		CreatedAtMs:     event.RecordedAtMs,
 		LastChangedAtMs: event.RecordedAtMs,
 		Body:            core.TranscriptBodyUser{Content: content},
-	})
+	}
+	upsert(mutation, item)
+	if item.HasUserText() {
+		recordMessageTextAtMs(mutation, event.RecordedAtMs)
+	}
 	return nil
 }
 
@@ -302,13 +306,17 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			if err != nil {
 				return err
 			}
-			upsert(mutation, core.TranscriptItem{
+			item := core.TranscriptItem{
 				StableID:        fmt.Sprintf("%s%d", core.ElicitationReplyItemPrefix, event.Ordinal),
 				Position:        event.Ordinal,
 				CreatedAtMs:     event.RecordedAtMs,
 				LastChangedAtMs: event.RecordedAtMs,
 				Body:            core.TranscriptBodyUser{Content: []json.RawMessage{content}},
-			})
+			}
+			upsert(mutation, item)
+			if item.HasUserText() {
+				recordMessageTextAtMs(mutation, event.RecordedAtMs)
+			}
 		}
 		pending := slices.DeleteFunc(slices.Clone(current.PendingElicitations), func(request core.ElicitationRequest) bool {
 			return request.ID == observation.ElicitationID
@@ -790,6 +798,9 @@ func projectCommandStarted(
 				item.Body = core.TranscriptBodyUser{Content: content}
 			}
 			upsert(mutation, item)
+			if item.HasUserText() {
+				recordMessageTextAtMs(mutation, startedAtMs)
+			}
 			setExecution(mutation, core.MaterializedExecutionStateRunning{StartedAtMs: startedAtMs})
 			turn := &core.MaterializedTurn{
 				CommandID:         commandID,
@@ -1339,13 +1350,17 @@ func deliveredMessages(index *ProjectionIndex, delivery *core.RelayEvent, events
 			continue
 		}
 		delivered := *event
-		upsert(mutation, core.TranscriptItem{
+		item := core.TranscriptItem{
 			StableID:        stableID,
 			Position:        delivery.Ordinal,
 			CreatedAtMs:     delivery.RecordedAtMs,
 			LastChangedAtMs: delivery.RecordedAtMs,
 			Body:            core.TranscriptBodyMessage{Event: &delivered},
-		})
+		}
+		upsert(mutation, item)
+		if item.HasUserText() {
+			recordMessageTextAtMs(mutation, delivery.RecordedAtMs)
+		}
 	}
 }
 

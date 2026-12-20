@@ -640,8 +640,8 @@ func applyCommittedProjectionEventInner(current *core.MaterializedSession, event
 	if mutation.LastCommandResult != nil {
 		current.LastCommandResult = mutation.LastCommandResult
 	}
-	if text := mutation.LastAgentTextAtMs; text != nil && (current.LastAgentTextAtMs == nil || *text > *current.LastAgentTextAtMs) {
-		current.LastAgentTextAtMs = text
+	if text := mutation.LastMessageAtMs; text != nil && (current.LastMessageAtMs == nil || *text > *current.LastMessageAtMs) {
+		current.LastMessageAtMs = text
 	}
 	if mutation.LastActivityAtMs != nil {
 		activity := *mutation.LastActivityAtMs
@@ -653,6 +653,14 @@ func applyCommittedProjectionEventInner(current *core.MaterializedSession, event
 	current.AppliedEventOrdinal = event.Ordinal
 	current.AppliedEventDigest = event.Digest
 	return nil
+}
+
+// recordMessageTextAtMs advances the mutation's message-text time. It only
+// moves forward within one mutation.
+func recordMessageTextAtMs(mutation *core.MaterializedSessionMutation, atMs int64) {
+	if mutation.LastMessageAtMs == nil || atMs > *mutation.LastMessageAtMs {
+		mutation.LastMessageAtMs = &atMs
+	}
 }
 
 // ProjectNativeUpdate projects a child-addressed update using the same
@@ -667,13 +675,17 @@ func ProjectNativeUpdate(current *core.MaterializedSession, event *core.RelayEve
 		if err != nil {
 			return core.MaterializedSessionMutation{}, err
 		}
-		mutation.Transcript = append(mutation.Transcript, core.TranscriptMutationUpsert{Item: core.TranscriptItem{
+		item := core.TranscriptItem{
 			StableID:        fmt.Sprintf("native-user:%d", event.Ordinal),
 			Position:        event.Ordinal,
 			CreatedAtMs:     event.RecordedAtMs,
 			LastChangedAtMs: event.RecordedAtMs,
 			Body:            core.TranscriptBodyUser{Content: []json.RawMessage{content}},
-		}})
+		}
+		mutation.Transcript = append(mutation.Transcript, core.TranscriptMutationUpsert{Item: item})
+		if item.HasUserText() {
+			recordMessageTextAtMs(&mutation, event.RecordedAtMs)
+		}
 		return mutation, nil
 	}
 	index := NewProjectionIndex(current)

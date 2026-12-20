@@ -135,7 +135,7 @@ func TestASessionWithoutARelayActorHasNoRuntimeView(t *testing.T) {
 	lastActivity := int64(7_777)
 	materialized.LastActivityAtMs = &lastActivity
 	lastText := int64(6_000)
-	materialized.LastAgentTextAtMs = &lastText
+	materialized.LastMessageAtMs = &lastText
 	materialized.QueuedPrompts = append(materialized.QueuedPrompts, core.MaterializedQueuedPrompt{
 		CommandID:       "queued",
 		Kind:            core.QueuedCommandKindPrompt{},
@@ -191,8 +191,8 @@ func TestASessionWithoutARelayActorHasNoRuntimeView(t *testing.T) {
 	if kept.LastActivityAtMs == nil || *kept.LastActivityAtMs != 7_777 {
 		t.Fatalf("last activity = %v, want 7777", kept.LastActivityAtMs)
 	}
-	if kept.LastAgentTextAtMs == nil || *kept.LastAgentTextAtMs != 6_000 {
-		t.Fatalf("last agent text = %v, want 6000", kept.LastAgentTextAtMs)
+	if kept.LastMessageAtMs == nil || *kept.LastMessageAtMs != 6_000 {
+		t.Fatalf("last agent text = %v, want 6000", kept.LastMessageAtMs)
 	}
 	if len(kept.QueuedPrompts) == 0 || kept.QueuedPrompts[0].Text != "queued prompt" {
 		t.Fatalf("queued prompts = %+v, want the queued prompt", kept.QueuedPrompts)

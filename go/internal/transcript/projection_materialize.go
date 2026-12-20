@@ -103,7 +103,7 @@ func MaterializedSessionFromEntries(
 		AppliedEventOrdinal: latestSeq,
 		AppliedEventDigest:  appliedEventDigest,
 		LastActivityAtMs:    lastActivityAtMs,
-		LastAgentTextAtMs:   latestAgentTextAtMs(transcript),
+		LastMessageAtMs:     latestMessageTextAtMs(transcript),
 		Execution:           execution,
 		Configuration:       configuration,
 		Transcript:          transcript,
@@ -114,10 +114,10 @@ func MaterializedSessionFromEntries(
 	}
 }
 
-func latestAgentTextAtMs(items []*core.TranscriptItem) *int64 {
+func latestMessageTextAtMs(items []*core.TranscriptItem) *int64 {
 	var latest *int64
 	for _, item := range items {
-		if item.HasAgentText() && (latest == nil || item.LastChangedAtMs > *latest) {
+		if item.HasMessageText() && (latest == nil || item.LastChangedAtMs > *latest) {
 			latest = &item.LastChangedAtMs
 		}
 	}
@@ -517,7 +517,7 @@ func MaterializedSessionFromCanonical(sessionID string, canonical *core.Canonica
 		AppliedEventOrdinal: canonical.EventFrontier,
 		AppliedEventDigest:  canonical.EventFrontierDigest,
 		LastActivityAtMs:    canonical.Session.LastActivityAtMs,
-		LastAgentTextAtMs:   latestAgentTextAtMs(transcript),
+		LastMessageAtMs:     latestMessageTextAtMs(transcript),
 		Execution:           execution,
 		SessionTitle:        canonical.Session.SessionTitle,
 		Configuration:       cloneSessionConfiguration(canonical.Session.Configuration),

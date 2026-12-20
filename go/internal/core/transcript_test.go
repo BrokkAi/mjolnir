@@ -126,6 +126,64 @@ func TestPushContentChunkMergesAdjacentTextForTheSameMessageID(t *testing.T) {
 	transcriptTestChunksEqual(t, chunks, []json.RawMessage{transcriptTestTextChunk(strings.Repeat("x", 15_001), &m1)})
 }
 
+func TestHasUserTextCountsOnlyTextThePersonWrote(t *testing.T) {
+	user := func(id string, content ...string) *TranscriptItem {
+		blocks := make([]json.RawMessage, len(content))
+		for i, c := range content {
+			blocks[i] = json.RawMessage(c)
+		}
+		return &TranscriptItem{StableID: id, Body: TranscriptBodyUser{Content: blocks}}
+	}
+	text := func(s string) string {
+		encoded, _ := transcriptMarshal(s)
+		return `{"type":"text","text":` + string(encoded) + `}`
+	}
+	image := `{"type":"image","data":"abc","mimeType":"image/png"}`
+	hidden := "<" + UntrustedMailboxEventsTag + ">peer mail</" + UntrustedMailboxEventsTag + ">"
+	mail := func(source string, body MailboxEventBody) *TranscriptItem {
+		return &TranscriptItem{StableID: MessageItemID("k"), Body: TranscriptBodyMessage{Event: &MailboxEvent{Key: "k", Source: source, Body: body}}}
+	}
+	decision := MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: "Approved"}
+	for name, c := range map[string]struct {
+		item *TranscriptItem
+		want bool
+	}{
+		"typed prompt":            {user("user:prompt-1", text("fix the bug")), true},
+		"bare command id":         {user("web-prompt-2", text("fix the bug")), true},
+		"image only":              {user("user:prompt-3", image), false},
+		"blank text with image":   {user("user:prompt-3", text(" \n"), image), false},
+		"text with image":         {user("user:prompt-3", image, text("look")), true},
+		"hidden context only":     {user("user:prompt-4", text(hidden)), false},
+		"hidden context and text": {user("user:prompt-4", text(hidden+"\nreal text")), true},
+		"auto continue":           {user("user:auto-continue-1-1", text("Continue.")), false},
+		"harness note":            {user("user:prompt-5", text("[HARNESS NOTE: summarize the request]")), false},
+		"decision response":       {mail("decision", decision), true},
+		"blank decision response": {mail("decision", MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: " "}), false},
+		"parent message":          {mail("parent", MailboxEventBodyParentMessage{Text: "do this"}), false},
+		"peer session message":    {mail("session", MailboxEventBodySessionMessage{From: Sender{Type: SenderSession}, Text: "hello"}), false},
+		"sub-agent report":        {mail("subagent", MailboxEventBodySubagentFinished{}), false},
+		"agent text":              {&TranscriptItem{Body: TranscriptBodyAgent{Chunks: []json.RawMessage{transcriptTestTextChunk("answer", nil)}}}, false},
+		"agent thought":           {&TranscriptItem{Body: TranscriptBodyThought{Chunks: []json.RawMessage{transcriptTestTextChunk("thinking", nil)}}}, false},
+	} {
+		if got := c.item.HasUserText(); got != c.want {
+			t.Errorf("%s: HasUserText = %v, want %v", name, got, c.want)
+		}
+	}
+	agent := &TranscriptItem{Body: TranscriptBodyAgent{Chunks: []json.RawMessage{transcriptTestTextChunk("answer", nil)}}}
+	agentImage := &TranscriptItem{Body: TranscriptBodyAgent{Chunks: []json.RawMessage{json.RawMessage(`{"content":{"type":"image","data":"abc"}}`)}}}
+	thought := &TranscriptItem{Body: TranscriptBodyThought{Chunks: []json.RawMessage{transcriptTestTextChunk("thinking", nil)}}}
+	tool := &TranscriptItem{Body: TranscriptBodyTool{}}
+	prompt := user("user:prompt-1", text("hi"))
+	for name, c := range map[string]struct {
+		item *TranscriptItem
+		want bool
+	}{"agent text": {agent, true}, "agent image": {agentImage, false}, "thought": {thought, false}, "tool": {tool, false}, "user prompt": {prompt, true}} {
+		if got := c.item.HasMessageText(); got != c.want {
+			t.Errorf("%s: HasMessageText = %v, want %v", name, got, c.want)
+		}
+	}
+}
+
 func TestPushContentChunkKeepsChunksFromDifferentMessageIdsApart(t *testing.T) {
 	m1, m2 := "m1", "m2"
 	image := json.RawMessage(`{"content": {"type": "image", "data": "abc", "mimeType": "image/png"}}`)

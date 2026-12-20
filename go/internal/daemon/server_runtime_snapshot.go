@@ -591,11 +591,11 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		if view != nil && view.Materialized != nil {
 			materialized = view.Materialized.Get()
 		}
-		session.LastAgentTextAtMs = nil
+		session.LastMessageAtMs = nil
 		session.LastActivityAtMs = nil
 		if materialized != nil {
 			session.LastActivityAtMs = clonedPointer(materialized.LastActivityAtMs)
-			session.LastAgentTextAtMs = clonedPointer(materialized.LastAgentTextAtMs)
+			session.LastMessageAtMs = clonedPointer(materialized.LastMessageAtMs)
 		}
 		session.QueuedPrompts = nil
 		if materialized != nil {
@@ -874,7 +874,6 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		session.AvailableCommands = phoneCommands(session, live)
 		if preview := views.conversations.GetShared(session.ID); preview != nil {
 			session.ConversationAvailable = true
-			session.LastMessageAtMs = clonedPointer(preview.lastMessageAtMs)
 			if !session.Transitioning {
 				session.Preview = slices.Clone(preview.lines)
 			}

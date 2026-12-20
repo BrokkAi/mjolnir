@@ -72,7 +72,7 @@ var metadataFields = [...]string{
 // `launch_error_kind`,
 // `storage_problem`, `project_label`, `display_location`, `lifecycle`,
 // `transitioning`, `verdict`, `last_activity_at_ms`, `last_message_at_ms`,
-// `last_agent_text_at_ms`, `capacity_retry`, `retry_assessment_pending`,
+// `capacity_retry`, `retry_assessment_pending`,
 // `question_message`,
 // `quota_recovery`, `operation`, `move_recovery`, `chat_phase`, `is_idle`,
 // `active`, `activity_details`, `activity`, and `capabilities`. Prompt and
@@ -117,7 +117,6 @@ var summaryFields = []string{
 	"verdict",
 	"last_activity_at_ms",
 	"last_message_at_ms",
-	"last_agent_text_at_ms",
 	"capacity_retry",
 	"retry_assessment_pending",
 	"question_message",
