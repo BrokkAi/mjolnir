@@ -601,7 +601,7 @@ func (s *RelaySnapshot) ApplyMailboxEventsDelivered(eventKeys []string, path Mai
 
 	s.FinalizeSteeringAndCancelling()
 	if steering != nil {
-		s.applyDeliveredCommandContext(steering.QueuedPromptID, false)
+		s.applyDeliveredCommandContext(steering.QueuedPromptID, false, ordinal)
 	}
 	if _, err := s.CompactTerminalCommands(); err != nil {
 		return err

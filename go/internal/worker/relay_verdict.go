@@ -549,16 +549,27 @@ func (r *DurableRelay) automaticActionSuppressed() bool {
 }
 
 func (r *DurableRelay) applyGlideAssessment(ordinal uint64, glide core.Probabilities) (string, error) {
+	reason, _, err := r.applyGlideAssessmentWithRating(ordinal, glide)
+	return reason, err
+}
+
+func (r *DurableRelay) applyGlideAssessmentWithRating(ordinal uint64, glide core.Probabilities) (string, *core.MessageRatingPolicyResult, error) {
 	if err := r.flushPendingTextChunk(); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	delete(r.repliedVerdict.inFlight, ordinal)
 	if message := r.snapshot.PendingRating(ordinal); message != nil {
 		a := *message
+		applied := r.snapshot.ApplyMessageAnswerPolicy(&a, &glide)
 		a.Status, a.Reason, a.Glide = core.StatusAssessed, "rating_only", &glide
 		a.RetryAtMs = nil
-		return "rating_only", r.storeAssessment(a)
+		return "rating_only", applied, r.storeAssessment(a)
 	}
+	reason, err := r.applyTurnGlideAssessment(ordinal, glide)
+	return reason, nil, err
+}
+
+func (r *DurableRelay) applyTurnGlideAssessment(ordinal uint64, glide core.Probabilities) (string, error) {
 	answers, err := verdictGlideAnswers(&glide)
 	if err != nil {
 		panic(fmt.Sprintf("typed probabilities serialize: %v", err))

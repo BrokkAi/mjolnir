@@ -230,6 +230,24 @@ type VerdictAttempt struct {
 	logger *slog.Logger
 }
 
+// recordAppliedRating records the per-question latch state and applied cutoff
+// once the relay serializes a message rating verdict, so decision logs retain
+// both the pre-latch cutoff and the final applied outcome.
+func (a *VerdictAttempt) recordAppliedRating(result core.MessageRatingPolicyResult) {
+	if a == nil || a.diagnostic == nil {
+		return
+	}
+	technical, err := jsonvalue.Marshal(jsonvalue.Object{
+		{Key: "question_state", Value: result.QuestionState},
+		{Key: "raw_answer_cutoff", Value: result.RawCutoff},
+		{Key: "applied_answer_cutoff", Value: result.AppliedCutoff},
+		{Key: "answer", Value: result.Answer},
+	})
+	if err == nil {
+		a.diagnostic.Update(nil, technical)
+	}
+}
+
 // finish records the attempt's outcome.
 func (a *VerdictAttempt) finish(outcome, reason string) {
 	logger := a.logger

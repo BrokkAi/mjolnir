@@ -338,7 +338,7 @@ func (s *RelaySnapshot) ApplyElicitationResolved(elicitationID, action string, r
 		reply,
 		answers,
 	); ok {
-		snapshot.recordRatingReply(&input)
+		snapshot.recordRatingReply(&input, ordinal)
 		inputs := append(snapshot.TrustedUserInputs, input)
 		retained := TrustedUserInputsRetainedCount(inputs)
 		snapshot.TrustedUserInputs = slices.Clone(inputs[len(inputs)-retained:])

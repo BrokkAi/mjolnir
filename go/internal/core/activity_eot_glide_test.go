@@ -162,61 +162,68 @@ func TestMessageQuestionsV2MatchesFrozenSHA256AndOrder(t *testing.T) {
 
 func TestMessageProbabilitiesV2MatchesFrozenCalibration(t *testing.T) {
 	cases := []struct {
-		name    string
-		user    string
-		msg     string
-		nPrev   int
-		ansYes  float64
-		opPin   float64
-		rolePos float64
-		stale   float64
-		intent  float64
-		imp     [6]float64
-		wantCut float64
-		wantAns bool
-		wantImp int
+		name       string
+		user       string
+		msg        string
+		nPrev      int
+		ansYes     float64
+		opPin      float64
+		rolePos    float64
+		stale      float64
+		intent     float64
+		imp        [6]float64
+		wantRawCut float64
+		wantCut    float64
+		wantAns    bool
+		wantImp    int
 	}{
 		{
 			name: "clear_pos_q", user: "Why did CI fail?", msg: "A stale lock file blocked the runner.",
 			nPrev: 0, ansYes: 0.90, opPin: 0.90, rolePos: 0.85, stale: 0.02, intent: 0.95,
-			imp:     [6]float64{0.0, 0.10, 0.49, 0.24, 0.12, 0.05},
-			wantCut: 0.096801654670959, wantAns: true, wantImp: 3,
+			imp:        [6]float64{0.0, 0.10, 0.49, 0.24, 0.12, 0.05},
+			wantRawCut: 0.096801654670959, wantCut: 0.30, wantAns: true, wantImp: 3,
 		},
 		{
-			name: "clear_pos_q_just_below_cut", user: "Why did CI fail?", msg: "A stale lock file blocked the runner.",
-			nPrev: 0, ansYes: 0.09, opPin: 0.90, rolePos: 0.85, stale: 0.02, intent: 0.95,
-			imp:     [6]float64{0.0, 0.10, 0.49, 0.24, 0.12, 0.05},
-			wantCut: 0.096801654670959, wantAns: false, wantImp: 3,
+			name: "clear_pos_q_below_floor", user: "Why did CI fail?", msg: "A stale lock file blocked the runner.",
+			nPrev: 0, ansYes: 0.25, opPin: 0.90, rolePos: 0.85, stale: 0.02, intent: 0.95,
+			imp:        [6]float64{0.0, 0.10, 0.49, 0.24, 0.12, 0.05},
+			wantRawCut: 0.096801654670959, wantCut: 0.30, wantAns: false, wantImp: 3,
 		},
 		{
 			name: "work_order_neg", user: "Fix the flaky test and push.", msg: "Updated the test fixture and pushed.",
 			nPrev: 0, ansYes: 0.25, opPin: 0.10, rolePos: 0.05, stale: 0.05, intent: 0.02,
-			imp:     [6]float64{0.0, 0.45, 0.40, 0.10, 0.05, 0.0},
-			wantCut: 1.01, wantAns: false, wantImp: 2,
+			imp:        [6]float64{0.0, 0.45, 0.40, 0.10, 0.05, 0.0},
+			wantRawCut: 1.01, wantCut: 1.01, wantAns: false, wantImp: 2,
 		},
 		{
 			name: "late_turn_5", user: "Why did CI fail?", msg: "Found the root cause in the lock timeout.",
 			nPrev: 5, ansYes: 0.60, opPin: 0.50, rolePos: 0.70, stale: 0.10, intent: 0.90,
-			imp:     [6]float64{0.0, 0.20, 0.50, 0.20, 0.10, 0.0},
-			wantCut: 0.263159326176521, wantAns: true, wantImp: 2,
+			imp:        [6]float64{0.0, 0.20, 0.50, 0.20, 0.10, 0.0},
+			wantRawCut: 0.263159326176521, wantCut: 0.30, wantAns: true, wantImp: 2,
 		},
 		{
 			name: "late_turn_12_capped", user: "Why did CI fail?", msg: "Found the root cause in the lock timeout.",
 			nPrev: 12, ansYes: 0.60, opPin: 0.50, rolePos: 0.70, stale: 0.10, intent: 0.90,
-			imp:     [6]float64{0.0, 0.20, 0.50, 0.20, 0.10, 0.0},
-			wantCut: 0.263159326176521, wantAns: true, wantImp: 2,
+			imp:        [6]float64{0.0, 0.20, 0.50, 0.20, 0.10, 0.0},
+			wantRawCut: 0.263159326176521, wantCut: 0.30, wantAns: true, wantImp: 2,
+		},
+		{
+			name: "above_floor_cutoff_preserved", user: "Why did CI fail?", msg: "Done.",
+			nPrev: 5, ansYes: 0.60, opPin: 0.50, rolePos: 0.70, stale: 0.10, intent: 0.90,
+			imp:        [6]float64{0.0, 0.20, 0.50, 0.20, 0.10, 0.0},
+			wantRawCut: 0.518331279468884, wantCut: 0.518331279468884, wantAns: true, wantImp: 2,
 		},
 		{
 			name: "always_false_gt1", user: "Push it.", msg: "ok",
 			nPrev: 5, ansYes: 1.0, opPin: 0.0, rolePos: 0.0, stale: 0.99, intent: 0.0,
-			imp:     [6]float64{0.0, 0.01, 0.0, 0.50, 0.49, 0.0},
-			wantCut: 1.01, wantAns: false, wantImp: 4,
+			imp:        [6]float64{0.0, 0.01, 0.0, 0.50, 0.49, 0.0},
+			wantRawCut: 1.01, wantCut: 1.01, wantAns: false, wantImp: 4,
 		},
 		{
 			name: "unicode_runes", user: "Почему упал тест? 🚀", msg: "Старый lock-файл 锁.",
 			nPrev: 1, ansYes: 0.35, opPin: 0.40, rolePos: 0.60, stale: 0.05, intent: 0.85,
-			imp:     [6]float64{0.0, 0.30, 0.50, 0.15, 0.05, 0.0},
-			wantCut: 0.179152256111453, wantAns: true, wantImp: 2,
+			imp:        [6]float64{0.0, 0.30, 0.50, 0.15, 0.05, 0.0},
+			wantRawCut: 0.179152256111453, wantCut: 0.30, wantAns: true, wantImp: 2,
 		},
 	}
 	for _, tc := range cases {
@@ -240,6 +247,9 @@ func TestMessageProbabilitiesV2MatchesFrozenCalibration(t *testing.T) {
 			}
 			if probs.AnswerOperatorView == nil || probs.AnswerRole == nil || probs.UserIntentInContext == nil {
 				t.Fatal("expected all five v2 distributions retained on Probabilities")
+			}
+			if rawCut := probs.rawMessageAnswerCutoff(tc.user, tc.msg, tc.nPrev); math.Abs(rawCut-tc.wantRawCut) > 1e-12 {
+				t.Fatalf("rawMessageAnswerCutoff = %.15f, want %.15f", rawCut, tc.wantRawCut)
 			}
 			if math.Abs(*probs.AnswerCutoff-tc.wantCut) > 1e-12 {
 				t.Fatalf("AnswerCutoff = %.15f, want %.15f", *probs.AnswerCutoff, tc.wantCut)

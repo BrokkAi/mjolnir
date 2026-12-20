@@ -143,6 +143,18 @@ func TestGlideRelevanceRequiresCompleteDistributions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The 0.30 cutoff floor rejects weak answer probabilities (0.25) while keeping importance.
+	if got := scores.Relevance(); got == nil || got.Answer || got.Importance != 3 {
+		t.Fatalf("below-floor relevance = %+v", got)
+	}
+	// At 0.35 on turn 0, the floored cutoff (0.30) accepts the answer.
+	aboveFloor := glideTurnEdit(complete, func(o *jsonvalue.Object) {
+		o.Set("answer", jsonvalue.Object{{Key: "probabilities", Value: jsonvalue.Object{{Key: "yes", Value: 0.35}, {Key: "no", Value: 0.65}}}})
+	}, "answers")
+	scores, err = core.ParseMessageProbabilities(aboveFloor, request)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := scores.Relevance(); got == nil || !got.Answer || got.Importance != 3 {
 		t.Fatalf("relevance = %+v", got)
 	}
@@ -151,9 +163,10 @@ func TestGlideRelevanceRequiresCompleteDistributions(t *testing.T) {
 	if got := scores.Relevance(); got == nil || got.Answer || got.Importance != 3 {
 		t.Fatalf("legacy rating changed: %+v", got)
 	}
-	// More prior replies raise the answer cutoff without altering importance.
+	// More prior replies raise the answer cutoff above 0.35 without altering importance.
 	request.Set("previous_replies", []any{"A stale lock.", "Testing.", "All clear.", "Rebuilding.", "Pushed."})
-	scores, err = core.ParseMessageProbabilities(complete, request)
+	request.Set("message", "Done.")
+	scores, err = core.ParseMessageProbabilities(aboveFloor, request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,8 +269,8 @@ func TestAskGlideTurnMessageV2CompactsWireAndCalibratesCutoff(t *testing.T) {
 	if !reflect.DeepEqual(wirePrevs, wantPrevs) {
 		t.Fatalf("wire previous_replies = %v, want %v", wirePrevs, wantPrevs)
 	}
-	// Exact Python reference for n_prev=8 (capped at 5), user len 16, msg len 41.
-	const wantCut = 0.263159326176521
+	// Raw v2 cutoff (0.263159326176521) is floored at 0.30.
+	const wantCut = 0.30
 	if probs.AnswerCutoff == nil || math.Abs(*probs.AnswerCutoff-wantCut) > 1e-12 {
 		t.Fatalf("AnswerCutoff = %v, want %.15f", probs.AnswerCutoff, wantCut)
 	}
