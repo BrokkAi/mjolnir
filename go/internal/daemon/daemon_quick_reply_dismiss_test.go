@@ -295,7 +295,7 @@ func TestQuickReplyReplayAndDismissalFailureStillAcceptPrompt(t *testing.T) {
 	if err := submitQuickReplyHumanPrompt(t, t.Context(), state, manager, &handle, "dismissal-error", &sibling, replyAccepted(11)); err != nil {
 		t.Fatalf("dismissal error failed an accepted prompt: %v", err)
 	}
-	const wantNotice = "Your quick reply was sent, but the card could not be dismissed. If it is still in Decisions, use Dismiss."
+	const wantNotice = "Your quick reply was sent, but the card could not be dismissed. If it is still in Notifications, use Dismiss."
 	notices := state.notices.Lock()
 	captured := append([]surfaceNotice(nil), (*notices)...)
 	state.notices.Unlock()

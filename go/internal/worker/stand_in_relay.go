@@ -296,6 +296,29 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 		default:
 		}
 	}
+	completeReply := filepath.Join(root, "complete-active-prompt-reply")
+	if standInExists(completeReply) {
+		switch request.Request.(type) {
+		case core.RelayRequestStatus, core.RelayRequestAttach:
+			if active := relay.OperationalState().ActivePrompt; active != nil {
+				standInMust(os.Remove(completeReply), "remove the complete-active-prompt-reply marker")
+				_, err := relay.RecordSessionUpdate(standInSessionUpdate(
+					`{"sessionUpdate":"agent_message_chunk","messageId":"pre128-reply","content":{"type":"text","text":"finished"}}`))
+				standInMust(err, "record the completed reply")
+				_, err = relay.RecordCommandCompleted(active.CommandID, core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
+				standInMust(err, "complete the active prompt")
+				if assessment := relay.OperationalState().Assessment; assessment != nil && assessment.Status == core.StatusPending {
+					settled := *assessment
+					action := core.AssessmentActionFinished
+					settled.Status = core.StatusAssessed
+					settled.Action = &action
+					settled.Reason = "finished"
+					standInMust(relay.storeAssessment(settled), "settle the completed turn assessment")
+				}
+			}
+		default:
+		}
+	}
 	// The harness keeps talking while a checkpoint barrier holds: this
 	// lands one write of its own after the daemon's last look and before
 	// its Close, through the same relay calls the worker runtime uses.
@@ -523,6 +546,9 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 		response = relay.Handle(envelope)
 		if maxProtocol != nil {
 			response.ProtocolVersion = min(*maxProtocol, core.RelayProtocolVersion)
+			if response.ProtocolVersion < core.RelayLastReplyIDProtocol {
+				stripPre128ReplyFields(&response)
+			}
 		}
 	}
 	disconnected := core.WriteRelayFrame(writer, response) != nil
@@ -595,6 +621,34 @@ func capProtocol(maxProtocol *uint32, requested uint32) uint32 {
 		return requested
 	}
 	return min(*maxProtocol, core.RelayProtocolVersion)
+}
+
+func stripPre128ReplyFields(response *core.RelayResponseEnvelope) {
+	ok, isOk := response.Body.(core.RelayResponseBodyOk)
+	if !isOk {
+		return
+	}
+	clearReply := func(state *core.RelayOperationalState) {
+		state.LastReplyItemID = ""
+		state.LastReplyItemOrdinal = 0
+		state.LastReplyItemKnown = false
+	}
+	switch payload := ok.Payload.(type) {
+	case core.RelayResponsePayloadStatus:
+		clearReply(&payload.State)
+		ok.Payload = payload
+		response.Body = ok
+	case core.RelayResponsePayloadAttached:
+		clearReply(&payload.State)
+		if payload.StateDigest != nil {
+			if digest, err := core.RelayStateDigest(&payload.State); err == nil {
+				payload.StateDigest = &digest
+			}
+		}
+		ok.Payload = payload
+		response.Body = ok
+	default:
+	}
 }
 
 // latchMaxProtocol is the newest relay protocol the stand-in speaks.

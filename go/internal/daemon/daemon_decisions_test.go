@@ -1181,7 +1181,7 @@ func TestActivityDecisionResponsesAcrossRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		feed, err := state.updateActivity(&p, 0)
+		feed, err := state.updateActivity(&p, nil, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

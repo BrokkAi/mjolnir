@@ -588,14 +588,7 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 		}
 		// Other live requests can share a session. History already carries
 		// its prompt and must never satisfy a live form selector.
-		if feed := snapshot.ActivityFeed; feed != nil {
-			for _, ref := range feed.Entries {
-				if !ref.Historical && ref.Kind == core.ActivityForm && ref.SessionID == sessionID && ref.Holder == *expected.Holder && ref.RequestID == *expected.RequestID && ref.CreatedAtMs == *expected.RaisedAtMs && ref.FormMessage != nil {
-					return JSONResponse(http.StatusOK, map[string]string{"session_id": ref.Holder, "text": *ref.FormMessage}), nil
-				}
-			}
-		}
-		for ref := range core.PriorityReferences(snapshot.PriorityDecisions, nil) {
+		for ref := range core.PriorityReferences(snapshot.PriorityNotifications, nil) {
 			if !ref.Historical && ref.SessionID == sessionID && ref.Form != nil && ref.Form.Holder == *expected.Holder && ref.Form.RequestID == *expected.RequestID && ref.Form.RaisedAtMs == *expected.RaisedAtMs {
 				return JSONResponse(http.StatusOK, map[string]string{"session_id": ref.Form.Holder, "text": ref.Form.Message}), nil
 			}
@@ -616,33 +609,26 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 			message, ok := candidate.Message.(core.EntryMessageFound)
 			return ok && selector == byMessage && *expected.MessageID == message.Value
 		}
-		if feed := snapshot.ActivityFeed; feed != nil {
-			for ref := range feed.References() {
-				if ref.SessionID == sessionID && ref.Completion != nil && matches(ref.Completion) {
-					entry = ref.Completion
-					break
-				}
+		// Check Priority references before the live notification card so a
+		// normalized Activity through_ordinal lookup still resolves while the
+		// live card entry for that completion is still EntryMessageLocating.
+		for ref := range core.PriorityReferences(snapshot.PriorityNotifications, snapshot.PriorityActivity) {
+			if ref.SessionID != sessionID || ref.Message == nil {
+				continue
+			}
+			if selector == byMessage && ref.Message.MessageID != "" && ref.Message.MessageID == *expected.MessageID {
+				entry = &core.NotificationStackEntry{Message: core.EntryMessageFound{Value: ref.Message.MessageID}}
+				break
+			}
+			if selector == byCompletion && ref.Message.ThroughOrdinal > 0 && ref.Message.ThroughOrdinal == *expected.Through {
+				entry = &core.NotificationStackEntry{Message: core.EntryMessageNone{}, CompletedOrdinal: ref.Message.ThroughOrdinal}
+				break
 			}
 		}
 		if card := session.NotificationCard; entry == nil && card != nil {
 			for i := range card.Entries {
 				if matches(&card.Entries[i]) {
 					entry = &card.Entries[i]
-					break
-				}
-			}
-		}
-		if entry == nil {
-			for ref := range core.PriorityReferences(snapshot.PriorityDecisions, snapshot.PriorityActivity) {
-				if ref.SessionID != sessionID || ref.Message == nil {
-					continue
-				}
-				if selector == byMessage && ref.Message.MessageID != "" && ref.Message.MessageID == *expected.MessageID {
-					entry = &core.NotificationStackEntry{Message: core.EntryMessageFound{Value: ref.Message.MessageID}}
-					break
-				}
-				if selector == byCompletion && ref.Message.ThroughOrdinal > 0 && ref.Message.ThroughOrdinal == *expected.Through {
-					entry = &core.NotificationStackEntry{Message: core.EntryMessageNone{}, CompletedOrdinal: ref.Message.ThroughOrdinal}
 					break
 				}
 			}

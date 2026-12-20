@@ -146,8 +146,11 @@ func (d *DashboardState) PasteTarget() DashboardPasteTarget {
 		focus:    d.focus,
 	}
 	if d.focus.tabStop() == FocusNotifications {
-		if entry := d.activeNotification(); entry != nil && entry.decision != nil {
-			target.decisionID = entry.decision.DecisionID
+		if entry := d.activeNotification(); entry != nil {
+			target.itemID = entry.item.ID
+			if entry.isInteractiveDecision(d.PriorityTab(), false) {
+				target.decisionID = entry.decision.DecisionID
+			}
 		}
 		if session, ok := d.DisplayedNotificationSessionID(); ok {
 			target.session = &session
@@ -177,7 +180,8 @@ func (d *DashboardState) ApplyClipboardText(target *DashboardPasteTarget, text s
 // inputPasteTargetsEqual is DashboardPasteTarget's derived PartialEq.
 func inputPasteTargetsEqual(left, right *DashboardPasteTarget) bool {
 	if left.revision != right.revision || left.mode != right.mode ||
-		left.pane != right.pane || left.focus != right.focus || left.decisionID != right.decisionID ||
+		left.pane != right.pane || left.focus != right.focus ||
+		left.itemID != right.itemID || left.decisionID != right.decisionID ||
 		(left.session == nil) != (right.session == nil) {
 		return false
 	}

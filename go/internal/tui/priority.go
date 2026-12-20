@@ -1,4 +1,4 @@
-// The Priority view shows recent summaries and outstanding decisions.
+// The Priority view shows recent Activity and outstanding Notifications.
 //
 // The right-hand side of the dashboard is one full-height viewport that shows
 // either Priority or the selected session's conversation. [MainView] is the
@@ -6,8 +6,9 @@
 // pinned row at the top of Sessions, by the `N waiting` chip drawn over a
 // conversation, or by its command, and it is left by choosing a session.
 //
-// Activity interleaves summaries by event time. Decisions keeps open
-// Decision Cards, questions and answers together by session.
+// The daemon projects both immutable streams (PriorityActivity and
+// PriorityNotifications); the TUI adapts them into cards and applies only local
+// Skip ordering on Notifications.
 
 package tui
 
@@ -19,7 +20,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
-	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // MainView is what the dashboard's single main viewport shows.
@@ -38,44 +38,20 @@ type PriorityTab uint8
 const (
 	// PriorityTabActivity lists the latest events, oldest first.
 	PriorityTabActivity PriorityTab = iota
-	// PriorityTabDecisions lists the open Decision Cards, grouped by session.
-	PriorityTabDecisions
+	// PriorityTabNotifications lists the open notifications, grouped by session.
+	PriorityTabNotifications
 )
 
 func (t PriorityTab) label() string {
-	if t == PriorityTabDecisions {
-		return l10n.T("Decisions")
+	if t == PriorityTabNotifications {
+		return l10n.T("Notifications")
 	}
 	return l10n.T("Activity")
 }
 
-type priorityEventKind uint8
-
-const (
-	_ priorityEventKind = iota
-	priorityEventCompletion
-	priorityEventHistory
-	priorityEventForm
-	priorityEventRecordedFailure
-	priorityEventFallbackFailure
-)
-
-type priorityEventKey struct {
-	kind       priorityEventKind
-	ordinal    uint64
-	requestID  string
-	holder     string
-	raisedAtMs int64
-}
-
-// priorityCardKey names a card by what it is, never by where it sits.
-// Activity distinguishes each event in a session's notification stack.
-type priorityCardKey struct {
-	sessionID  string
-	decisionID string
-	episodeID  string
-	event      priorityEventKey
-}
+// priorityCardKey names a card by the daemon-assigned PriorityItem.ID, never
+// by where it sits in the stream.
+type priorityCardKey string
 
 // priorityTabState is one tab's own place in its stream. Each tab keeps it
 // while the other is shown, and while a conversation is.
@@ -136,6 +112,7 @@ func (s *priorityState) current() *priorityTabState { return &s.tabs[s.tab] }
 // priorityPreviewGesture owns a press until its release, even if the card reflows.
 type priorityPreviewGesture struct {
 	key          priorityPreviewKey
+	cardSession  string
 	inactive     bool
 	transitioned bool
 	ignored      bool
@@ -144,26 +121,27 @@ type priorityPreviewGesture struct {
 }
 
 // priorityPreviewClick is the latest completed preview click. Its follow-up
-// window belongs to the card, not the request the preview showed: whatever
-// live form replaces that preview, a new question's included, is guarded.
+// window belongs to the card's session, not the request the preview showed:
+// whatever live form replaces that preview, a new question's included, is guarded.
 type priorityPreviewClick struct {
 	card         priorityCardKey
+	sessionID    string
 	completed    time.Time
 	transitioned bool
 }
 
-// prioritySnapshot is one frame's shared Priority work: the candidates,
-// displayable entries, tab decks and counts, each built
-// at most once however many readers the frame has. It lives only for the
-// frame (see beginSurfaceFrame); outside one, readers compute fresh.
+func (c *priorityPreviewClick) matches(card priorityCardKey, sessionID string) bool {
+	return c.card == card || (c.sessionID != "" && c.sessionID == sessionID)
+}
+
+// prioritySnapshot is one frame's shared Priority work: the adapted tab decks
+// and counts, each built at most once however many readers the frame has. It
+// lives only for the frame (see beginSurfaceFrame); outside one, readers
+// compute fresh.
 type prioritySnapshot struct {
-	candidates       []priorityCandidate
-	candidatesBuilt  bool
-	displayable      []NotificationEntry
-	displayableBuilt bool
-	decks            [2][]NotificationEntry
-	decksBuilt       [2]bool
-	counts           *priorityTotals
+	decks      [2][]NotificationEntry
+	decksBuilt [2]bool
+	counts     *priorityTotals
 }
 
 var (
@@ -191,17 +169,16 @@ func (d *DashboardState) priorityShortcutLabel() (string, bool) {
 }
 
 // SurfaceControlPriority is a click on the Priority deck itself. A card
-// control names its card, not its place in the deck: the deck can change
-// between the press and the release.
+// control names its card by PriorityItem.ID, not its place in the deck: the
+// deck can change between the press and the release.
 type SurfaceControlPriority struct {
 	Kind priorityControlKind
-	// SessionID and DecisionID name the card for priorityControlCard, whose
-	// Index is priorityCardHeader or priorityCardReply.
-	SessionID  string
+	// ItemID names the card for priorityControlCard, whose Index is
+	// priorityCardHeader or priorityCardReply.
+	ItemID string
+	// DecisionID names the inline conversation card for priorityControlStep.
 	DecisionID string
-	EpisodeID  string
-	Event      priorityEventKey
-	// Index is the filter for priorityControlFilter.
+	// Index is the tab for priorityControlFilter or delta for priorityControlStep.
 	Index int
 }
 
@@ -260,6 +237,7 @@ func (d *DashboardState) ShowSession() {
 	}
 	d.mainView = MainViewSession
 	d.notifications.visiblePriorityEvents = nil
+	d.notifications.stickyActivityReplyKey = ""
 	d.normalizeFocus()
 }
 
@@ -274,6 +252,7 @@ func (d *DashboardState) normalizeFocus() {
 	case MainViewSession:
 		if d.focus.tabStop() == FocusNotifications {
 			d.focus = FocusSessions
+			d.notifications.stickyActivityReplyKey = ""
 		}
 	}
 }
@@ -306,6 +285,7 @@ func (d *DashboardState) SetPriorityTab(tab PriorityTab) {
 		}
 		d.notifications.scrollbar.Clear()
 		d.notifications.visiblePriorityEvents = nil
+		d.notifications.stickyActivityReplyKey = ""
 	}
 	d.notifications.priority.tab = tab
 	d.notifications.decisions.qaArmed = ""
@@ -326,87 +306,78 @@ func (d *DashboardState) scrollPriorityTo(offset int, toEnd bool) {
 	}
 }
 
-// PriorityWaiting counts events since this dashboard last showed Activity.
+// PriorityWaiting counts unread events in the daemon's Activity projection.
 func (d *DashboardState) PriorityWaiting() int {
 	return d.priorityTotals().unseen
 }
 
-// newestDecisionPreview is the Priority band's second row: the newest
-// waiting decision's headline (a Decision Card's, or a question's title or
-// first message line) and time. The band draws with every frame, so it finds
-// it in one pass over the lightweight candidates instead of building and
-// ordering the Decisions deck.
+func (d *DashboardState) prioritySessionTitle(sessionID string) string {
+	if session := d.state.Get().Sessions.GetShared(sessionID); session != nil {
+		return session.ListedTitle()
+	}
+	return sessionID
+}
+
+// newestDecisionPreview is the Priority band's second row: the leading
+// server-ordered notification's headline and timestamp, without rebuilding
+// decks or blocking.
 func (d *DashboardState) newestDecisionPreview() (title string, recencyMs int64, ok bool) {
-	var newest *priorityCandidate
-	var newestRec uint64
-	newestKey := ""
-	previewTier := func(c *priorityCandidate) int {
-		if c.workComplete != nil {
-			return 1
-		}
-		return 0
-	}
-	candidates := d.priorityCandidates()
-	for index := range candidates {
-		candidate := &candidates[index]
-		if !d.candidateIsDecision(candidate) {
-			continue
-		}
-		// Prefer open decisions/questions ahead of Work Complete follow-ups,
-		// then order by the same time, kind, and sort ID the decks use.
-		rec, key := uint64(0), candidate.id
-		if candidate.decision != nil {
-			rec, key = uint64(max(candidate.decision.CreatedAtMs, 0)), candidate.decision.DecisionID
-		} else if candidate.workComplete != nil {
-			rec = uint64(max(candidate.workComplete.IdleSinceMs, 0))
-		} else {
-			rec = d.elicitationRecency(candidate.id, nil, candidate.published)
-		}
-		if newest == nil || cmp.Or(cmp.Compare(previewTier(candidate), previewTier(newest)), cmp.Compare(newestRec, rec), cmp.Compare(d.candidateDecisionKind(candidate), d.candidateDecisionKind(newest)), strings.Compare(key, newestKey)) < 0 {
-			newest, newestRec, newestKey = candidate, rec, key
-		}
-	}
-	answers := d.pendingAnswers()
-	var answer *NotificationEntry
-	for i := range answers {
-		e := &answers[i]
-		if answer == nil || e.recency > answer.recency {
-			answer = e
-		}
-	}
-	if answer != nil && (newest == nil || newest.workComplete != nil || answer.recency > newestRec) {
-		return l10n.T("Answer") + " · " + answer.title, int64(answer.recency), true
-	}
-	if newest == nil {
+	dec := d.activity.decisions
+	if dec == nil || len(dec.Items) == 0 {
 		return "", 0, false
 	}
-	if newest.decision != nil {
-		return newest.decision.Headline, int64(newestRec), true
-	}
-	if newest.workComplete != nil {
-		return l10n.T("Agent has finished its work"), int64(newestRec), true
-	}
-	entry := NotificationEntry{sessionID: newest.id, level: newest.level, published: newest.published}
-	if nativeInput(newest.published) {
-		title = strings.SplitN(newest.published.Form.Message, "\n", 2)[0]
+	item := &dec.Items[0]
+	recencyMs = item.CreatedAtMs
+	switch item.Kind {
+	case core.PriorityKindDecision:
+		if card := d.decisionCard(item.DecisionID); card != nil && card.Headline != "" {
+			return card.Headline, recencyMs, true
+		}
+		if item.Headline != "" {
+			return item.Headline, recencyMs, true
+		}
+		return l10n.T("Decision"), recencyMs, true
+	case core.PriorityKindElicitation:
+		if item.Form != nil {
+			entry := d.priorityEntry(*item)
+			dest := d.notificationFormDestination(&entry)
+			if question := d.entryElicitationRequest(dest, item.Form.RequestID); question != nil {
+				if question.Title != nil && *question.Title != "" {
+					title = *question.Title
+				} else if question.Message != "" {
+					title = strings.SplitN(question.Message, "\n", 2)[0]
+				}
+			}
+			if title == "" && item.Form.Message != "" {
+				title = strings.SplitN(item.Form.Message, "\n", 2)[0]
+			}
+		}
 		if title == "" {
-			title = d.notificationSession(newest.id).ListedTitle()
+			title = d.prioritySessionTitle(item.SessionID)
 		}
-		return title, int64(newestRec), true
-	}
-	requestID, _ := d.elicitationRequestID(newest.id, newest.level, newest.published)
-	if question := d.entryElicitationRequest(d.notificationFormDestination(&entry), requestID); question != nil {
-		if question.Title != nil {
-			title = *question.Title
+		return title, recencyMs, true
+	case core.PriorityKindNative:
+		if item.Form != nil && item.Form.Message != "" {
+			title = strings.SplitN(item.Form.Message, "\n", 2)[0]
 		}
 		if title == "" {
-			title = strings.SplitN(question.Message, "\n", 2)[0]
+			title = d.prioritySessionTitle(item.SessionID)
 		}
+		return title, recencyMs, true
+	case core.PriorityKindFollowUp, core.PriorityKindUpdate:
+		if slices.Contains(item.Reasons, core.PriorityReasonAnswer) {
+			return l10n.T("Answer") + " · " + d.prioritySessionTitle(item.SessionID), recencyMs, true
+		}
+		if slices.Contains(item.Reasons, core.PriorityReasonWorkComplete) {
+			return l10n.T("Agent has finished its work"), recencyMs, true
+		}
+	case core.PriorityKindForm, core.PriorityKindResponse, core.PriorityKindFailure, core.PriorityKindLaunch:
+		// Fall through to Headline or session title below.
 	}
-	if title == "" && newest.published != nil && newest.published.Form != nil {
-		title = strings.SplitN(newest.published.Form.Message, "\n", 2)[0]
+	if item.Headline != "" {
+		return item.Headline, recencyMs, true
 	}
-	return title, int64(newestRec), true
+	return d.prioritySessionTitle(item.SessionID), recencyMs, true
 }
 
 // prioritySidebarVisible is whether the Sessions pane shows its pinned
@@ -418,7 +389,7 @@ func (d *DashboardState) prioritySidebarVisible() bool {
 }
 
 // prioritySidebarRows is the rows the Priority row takes in the Sessions
-// pane: a text row and shaded top padding, plus a preview while a decision
+// pane: a text row and shaded top padding, plus a preview while a notification
 // waits. Minimized panes use one text row. It owns the requested height.
 func (d *DashboardState) prioritySidebarRows(minimized bool) int {
 	if !d.prioritySidebarVisible() {
@@ -439,14 +410,14 @@ func (d *DashboardState) prioritySidebarHeight() int {
 	return d.prioritySidebarRows(d.SessionsMinimized())
 }
 
-// priorityDecisionCount is how many of the waiting cards are Decision Cards.
+// priorityDecisionCount is how many notifications are waiting on Notifications.
 func (d *DashboardState) priorityDecisionCount() int {
 	_, decisions := d.priorityCounts()
 	return decisions
 }
 
 // priorityEntries is the stream of tab, shared across one frame when a
-// snapshot is live (each caller gets its own slice to reorder).
+// snapshot is live (each caller gets its own slice).
 func (d *DashboardState) priorityEntries(tab PriorityTab) []NotificationEntry {
 	if snapshot := d.frameSnapshot; snapshot != nil {
 		index := int(tab)
@@ -459,366 +430,85 @@ func (d *DashboardState) priorityEntries(tab PriorityTab) []NotificationEntry {
 	return d.buildPriorityEntries(tab)
 }
 
-const priorityActivityLimit = 1000
-
-// activityQueue owns the retained events and discarded identities still published.
+// activityQueue holds the daemon's immutable Priority projections and local
+// Activity read progress.
 type activityQueue struct {
-	feed              *core.ActivityFeed
+	decisions         *core.PriorityNotifications
+	activity          *core.PriorityActivity
 	drawn, optimistic uint64
-	events            []NotificationEntry
-	discarded         map[priorityCardKey]struct{}
-	muted             map[string]struct{}
-	inputs            activityInputs
-	ready             bool
-	batch             int
 }
 
-type activityInputs struct {
-	state, details, attention, dismissals, decisions, verdicts uint64
-	cards                                                      *core.SnapshotMap[string, wiretypes.NotificationCard]
-	feed                                                       *core.ActivityFeed
-}
-
-func (d *DashboardState) activityInputs() activityInputs {
-	return activityInputs{d.state.Revision(), d.sessionDetails.Revision(), d.servedAttention.Revision(), d.notificationDismissals.Revision(), d.decisionCards.Revision(), d.sessionVerdicts.Revision(), d.notificationCards, d.activity.feed}
-}
-
-// BeginPriorityPublication groups setters from one coherent daemon publication.
-func (d *DashboardState) BeginPriorityPublication() { d.activity.batch++ }
-
-// EndPriorityPublication installs a coherent publication before readers see it.
-func (d *DashboardState) EndPriorityPublication() {
-	d.activity.batch--
-	if d.activity.batch == 0 {
-		d.reconcileActivity()
-	}
-}
-
-func activityHistoricalOrder(a, b NotificationEntry) int {
-	order := priorityRecencyOrder(b.recency, a.recency, b.decision != nil, a.decision != nil, b.sortID(), a.sortID())
-	if order == 0 && a.event.kind == priorityEventCompletion && b.event.kind == priorityEventCompletion {
-		order = cmp.Compare(a.event.ordinal, b.event.ordinal)
-	}
-	return cmp.Or(order, cmp.Compare(a.event.kind, b.event.kind), strings.Compare(a.event.requestID, b.event.requestID), strings.Compare(a.event.holder, b.event.holder), cmp.Compare(a.event.raisedAtMs, b.event.raisedAtMs))
-}
-
-// activityDiscarded tracks published identities excluded by eviction or unmute,
-// including identities temporarily hidden by local filters or the decision feed.
-func (d *DashboardState) activityDiscarded(fresh map[priorityCardKey]NotificationEntry, inputs activityInputs) {
-	q := &d.activity
-	var unmuted map[string]struct{}
-	if !q.ready || q.inputs.state != inputs.state {
-		muted := make(map[string]struct{})
-		for id, session := range d.state.Get().Sessions.All() {
-			if session.NotificationsIgnored {
-				muted[id] = struct{}{}
-			}
-		}
-		for id := range q.muted {
-			if session := d.state.Get().Sessions.GetShared(id); session != nil && !session.NotificationsIgnored {
-				if unmuted == nil {
-					unmuted = make(map[string]struct{})
-				}
-				unmuted[id] = struct{}{}
-			}
-		}
-		q.muted = muted
-	}
-	for key, event := range fresh {
-		if _, muted := q.muted[key.sessionID]; muted && (event.decision == nil || !event.decision.IsReviewCheckin()) {
-			delete(fresh, key)
-		}
-	}
-	if len(q.discarded) == 0 && len(unmuted) == 0 {
-		return
-	}
-	var next map[priorityCardKey]struct{}
-	remember := func(key priorityCardKey, checkin bool) {
-		if _, muted := q.muted[key.sessionID]; muted && !checkin {
-			return
-		}
-		_, wasDiscarded := q.discarded[key]
-		_, wasMuted := unmuted[key.sessionID]
-		if wasDiscarded || (wasMuted && !checkin) {
-			if next == nil {
-				next = make(map[priorityCardKey]struct{})
-			}
-			next[key] = struct{}{}
-		}
-	}
-	for key, event := range fresh {
-		remember(key, event.decision != nil && event.decision.IsReviewCheckin())
-	}
-	if d.notificationCards != nil {
-		for id := range d.notificationCards.Keys() {
-			card := d.notificationCards.GetShared(id)
-			if card != nil {
-				priorityActivityEvents(&priorityCandidate{id: id, published: card}, func(key priorityCardKey, _ int) { remember(key, false) })
-			}
+func (d *DashboardState) priorityEntry(item core.PriorityItem) NotificationEntry {
+	var title, project string
+	if session := d.state.Get().Sessions.GetShared(item.SessionID); session != nil {
+		title = session.ListedTitle()
+		project = d.state.Get().ProjectIdentitySession(session).ProjectName(d.config.Get())
+	} else if item.Kind == core.PriorityKindLaunch {
+		title = l10n.T("Launch failed")
+		if item.Launch != nil && item.Launch.WorkspaceID != "" {
+			project = d.workspaceDisplayName(item.Launch.WorkspaceID)
 		}
 	} else {
-		for id := range d.servedAttention.Get().Keys() {
-			level := servedPresentationAttention(d, id)
-			if level == AttentionLevelWaiting || level == AttentionLevelImportant {
-				remember(priorityCardKey{sessionID: id}, false)
-			}
-		}
+		title = item.SessionID
 	}
-	for id := range d.state.Get().Sessions.Keys() {
-		if notice := d.verdict(id).WorkComplete; notice != nil {
-			remember(priorityCardKey{sessionID: id, episodeID: notice.EpisodeID}, false)
-		}
+	var decision *core.DecisionCard
+	if item.Kind == core.PriorityKindDecision && item.DecisionID != "" {
+		decision = d.decisionCard(item.DecisionID)
 	}
-	for _, card := range *d.decisionCards.Get() {
-		remember(priorityCardKey{sessionID: card.SessionID, decisionID: card.DecisionID}, card.IsReviewCheckin())
+	return NotificationEntry{
+		item:     item,
+		title:    title,
+		project:  project,
+		decision: decision,
 	}
-	for id, episode := range d.notifications.failureEpisodes {
-		remember(priorityCardKey{sessionID: id, event: episode.event}, false)
-	}
-	q.discarded = next
-	for key := range next {
-		delete(fresh, key)
-	}
-}
-
-func (d *DashboardState) reconcileActivity() {
-	q := &d.activity
-	inputs := d.activityInputs()
-	if q.batch > 0 || (q.ready && q.inputs == inputs) {
-		return
-	}
-	fresh := d.projectActivityEvents(d.displayableNotificationEntries())
-	if q.feed != nil {
-		q.events = d.daemonActivityDeck(fresh)
-		q.inputs, q.ready = inputs, true
-		return
-	}
-	d.activityDiscarded(fresh, inputs)
-	previousEvents := q.events
-	retained := previousEvents[:0]
-	for _, previous := range q.events {
-		key := previous.key()
-		if current, ok := fresh[key]; ok {
-			if current.isFailure() {
-				current.unstamped = previous.unstamped
-			}
-			retained = append(retained, current)
-			delete(fresh, key)
-		}
-	}
-	clear(previousEvents[len(retained):])
-	arrivals := make([]NotificationEntry, 0, len(fresh))
-	for _, event := range fresh {
-		arrivals = append(arrivals, event)
-	}
-	slices.SortFunc(arrivals, func(a, b NotificationEntry) int {
-		if q.ready {
-			if order := cmp.Compare(combinedFlag(a.isFailure()), combinedFlag(b.isFailure())); order != 0 {
-				return order
-			}
-		}
-		return activityHistoricalOrder(a, b)
-	})
-	for _, event := range arrivals {
-		if q.ready && event.isFailure() {
-			event.unstamped = true
-		}
-		retained = append(retained, event)
-	}
-	if len(retained) > priorityActivityLimit {
-		cut := len(retained) - priorityActivityLimit
-		if q.discarded == nil {
-			q.discarded = make(map[priorityCardKey]struct{}, cut)
-		}
-		for i := range retained[:cut] {
-			q.discarded[retained[i].key()] = struct{}{}
-		}
-		retained = slices.Clone(retained[cut:])
-	}
-	q.events, q.inputs, q.ready = retained, inputs, true
-}
-
-// priorityActivityEvents projects a candidate into its independently ordered events.
-// Index is -1 for an unprojected card, or the index in Entries (the form follows it).
-func priorityActivityEvents(candidate *priorityCandidate, yield func(priorityCardKey, int)) {
-	key := priorityCardKey{sessionID: candidate.id, event: candidate.event}
-	if candidate.decision != nil {
-		key.decisionID = candidate.decision.DecisionID
-	}
-	card := candidate.published
-	if card == nil || (len(card.Entries) == 0 && card.Form == nil) {
-		yield(key, -1)
-		return
-	}
-	for index, item := range card.Entries {
-		key.event = priorityEventKey{kind: priorityEventCompletion, ordinal: item.CompletedOrdinal}
-		yield(key, index)
-	}
-	if card.Form != nil {
-		key.event = priorityEventKey{
-			kind: priorityEventForm, requestID: card.Form.RequestID,
-			holder: card.ItemDestination(candidate.id, len(card.Entries)), raisedAtMs: card.Form.RaisedAtMs,
-		}
-		yield(key, len(card.Entries))
-	}
-}
-
-// projectActivityEvents expands each live card into events keyed by identity.
-func (d *DashboardState) projectActivityEvents(entries []NotificationEntry) map[priorityCardKey]NotificationEntry {
-	events := make(map[priorityCardKey]NotificationEntry, len(entries))
-	for _, entry := range entries {
-		candidate := priorityCandidate{id: entry.sessionID, level: entry.level, published: entry.published, decision: entry.decision, event: entry.event}
-		priorityActivityEvents(&candidate, func(key priorityCardKey, index int) {
-			event := entry
-			event.event = key.event
-			if index >= 0 {
-				event.itemIndex = index
-			}
-			if key.event.kind == priorityEventCompletion {
-				item := entry.published.Entries[index]
-				event.unstamped = item.CompletedAtMs <= 0
-				if item.CompletedAtMs > 0 {
-					event.recency = uint64(item.CompletedAtMs)
-				}
-				event.level = AttentionLevelImportant
-				if item.Kind == core.NotificationKindNeedsInput {
-					event.level = AttentionLevelWaiting
-				}
-				if entry.published.Form != nil || index != len(entry.published.Entries)-1 {
-					event.target = nil
-				}
-			} else if key.event.kind == priorityEventForm {
-				event.unstamped = entry.published.Form.RaisedAtMs <= 0
-				event.recency = d.elicitationRecency(entry.sessionID, nil, entry.published)
-			}
-			events[event.key()] = event
-		})
-	}
-	return events
 }
 
 func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEntry {
 	if tab == PriorityTabActivity {
-		d.reconcileActivity()
-		return slices.Clone(d.activity.events)
+		act := d.activity.activity
+		if act == nil || len(act.Items) == 0 {
+			return nil
+		}
+		entries := make([]NotificationEntry, len(act.Items))
+		for i, item := range act.Items {
+			entries[i] = d.priorityEntry(item)
+		}
+		return entries
 	}
-	entries := d.displayableNotificationEntries()
-	if tab == PriorityTabDecisions {
-		entries = slices.DeleteFunc(entries, func(entry NotificationEntry) bool {
-			return !d.entryIsDecision(&entry)
-		})
-		entries = append(entries, d.pendingAnswers()...)
-		for index := range entries {
-			if d.entryIsElicitation(&entries[index]) || nativeInput(entries[index].published) {
-				entries[index].recency = d.elicitationRecency(entries[index].sessionID, nil, entries[index].published)
-			}
+	dec := d.activity.decisions
+	if dec == nil || len(dec.Items) == 0 {
+		return nil
+	}
+	// Partition daemon-ordered items into ready (exact server order) and
+	// locally deferred (FIFO skip order), then reverse once for bottom-up display.
+	ready := make([]NotificationEntry, 0, len(dec.Items))
+	type deferredEntry struct {
+		rank  int
+		entry NotificationEntry
+	}
+	var deferred []deferredEntry
+	for _, item := range dec.Items {
+		entry := d.priorityEntry(item)
+		if rank := slices.Index(d.notifications.skipped, item.ID); rank >= 0 {
+			deferred = append(deferred, deferredEntry{rank: rank, entry: entry})
+		} else {
+			ready = append(ready, entry)
 		}
 	}
-	byRecency := func(a, b NotificationEntry) int {
-		return cmp.Or(cmp.Compare(b.recency, a.recency), cmp.Compare(d.entryDecisionKind(&a), d.entryDecisionKind(&b)), strings.Compare(a.sortID(), b.sortID()))
-	}
-
-	// Each Decisions entry's skip rank is computed once, before sorting: the
-	// comparators below read the map instead of rescanning the skips. Activity
-	// never defers cards, so it skips this work entirely.
-	ranks := make(map[priorityCardKey]int, len(entries))
-	for index := range entries {
-		entry := &entries[index]
-		ranks[entry.key()] = slices.IndexFunc(d.notifications.skipped, func(skipped SkippedCard) bool {
-			return d.entryMatchesSkip(entry, skipped)
-		})
-	}
-	rank := func(entry *NotificationEntry) int {
-		if rank, ok := ranks[entry.key()]; ok {
-			return rank
-		}
-		return -1
-	}
-	// Within a group a skipped card follows the unskipped ones, and actionable
-	// decisions/questions precede Work Complete follow-ups.
-	entryTier := func(entry *NotificationEntry) int {
-		if entry.workComplete != nil {
-			return 1
-		}
-		return 0
-	}
-	slices.SortStableFunc(entries, func(a, b NotificationEntry) int {
-		return cmp.Or(cmp.Compare(rank(&a), rank(&b)), cmp.Compare(entryTier(&a), entryTier(&b)), byRecency(a, b))
+	slices.SortStableFunc(deferred, func(a, b deferredEntry) int {
+		return cmp.Compare(a.rank, b.rank)
 	})
-	// entries are now in the order inside a group. A group is as recent as
-	// its newest unskipped card, or else its newest card.
-	type group struct {
-		sessionID string
-		unskipped bool
-		// workOnly is true when every unskipped card in this group (or every
-		// card when all are skipped) is a Work Complete follow-up.
-		workOnly bool
-		// skipRank is, for a group with every card skipped, how long ago its
-		// earliest skipped card was deferred: the order of deferral.
-		skipRank int
-		recency  uint64
-		cards    []NotificationEntry
-	}
-	var groups []*group
-	byID := map[string]*group{}
-	for _, entry := range entries {
-		g := byID[entry.sessionID]
-		if g == nil {
-			g = &group{sessionID: entry.sessionID, skipRank: rank(&entry), workOnly: true}
-			byID[entry.sessionID] = g
-			groups = append(groups, g)
-		}
-		g.cards = append(g.cards, entry)
-		if skipped := rank(&entry) >= 0; !skipped && !g.unskipped {
-			g.unskipped, g.recency, g.workOnly = true, 0, true
-		} else if skipped && g.unskipped {
-			continue
-		}
-		if entry.workComplete == nil {
-			g.workOnly = false
-		}
-		g.recency = max(g.recency, entry.recency)
-	}
-	slices.SortStableFunc(groups, func(a, b *group) int {
-		order := cmp.Compare(combinedFlag(!a.unskipped), combinedFlag(!b.unskipped))
-		if order == 0 && !a.unskipped {
-			// Every group was deferred: the one deferred longest ago is next,
-			// so skipping always moves on.
-			order = cmp.Compare(a.skipRank, b.skipRank)
-		}
-		if order == 0 && a.unskipped {
-			// Among unskipped groups, open decisions and waiting questions come
-			// ahead of Work Complete follow-ups, matching newestDecisionPreview.
-			order = cmp.Compare(combinedFlag(a.workOnly), combinedFlag(b.workOnly))
-		}
-		return cmp.Or(order, cmp.Compare(b.recency, a.recency), strings.Compare(a.sessionID, b.sessionID))
-	})
-	ordered := make([]NotificationEntry, 0, len(entries))
-	for _, g := range groups {
-		ordered = append(ordered, g.cards...)
+	ordered := make([]NotificationEntry, 0, len(dec.Items))
+	ordered = append(ordered, ready...)
+	for _, item := range deferred {
+		ordered = append(ordered, item.entry)
 	}
 	slices.Reverse(ordered)
 	return ordered
 }
 
-func priorityRecencyOrder(aRecency, bRecency uint64, aDecisionCard, bDecisionCard bool, aID, bID string) int {
-	return cmp.Or(cmp.Compare(bRecency, aRecency), cmp.Compare(combinedFlag(!aDecisionCard), combinedFlag(!bDecisionCard)), strings.Compare(aID, bID))
-}
-
-// sortID is the id a tie in time is broken by.
-func (e *NotificationEntry) sortID() string {
-	if e.decision != nil {
-		return e.decision.DecisionID
-	}
-	return e.sessionID
-}
-
 func (e *NotificationEntry) key() priorityCardKey {
-	key := priorityCardKey{sessionID: e.sessionID, decisionID: e.decisionID(), event: e.event}
-	if e.workComplete != nil {
-		key.episodeID = e.workComplete.EpisodeID
-	}
-	return key
+	return priorityCardKey(e.item.ID)
 }
 
 // priorityDeck is the stream of the tab on screen.
@@ -867,6 +557,9 @@ func (d *DashboardState) focusPriorityCardInDeck(deck []NotificationEntry, key p
 	state := d.notifications.priority.current()
 	if state.active == nil || *state.active != key {
 		d.notifications.decisions.qaArmed = ""
+		if d.notifications.stickyActivityReplyKey != key {
+			d.notifications.stickyActivityReplyKey = ""
+		}
 	}
 	state.active = &key
 	state.collapsed = false
@@ -941,10 +634,10 @@ func (d *DashboardState) priorityNavigationAvailable(delta int) Availability {
 	return AvailabilityReady{}
 }
 
-// togglePriorityTab flips between Activity and Decisions.
+// togglePriorityTab flips between Activity and Notifications.
 func (d *DashboardState) togglePriorityTab() DashboardAction {
 	if d.notifications.priority.tab == PriorityTabActivity {
-		d.SetPriorityTab(PriorityTabDecisions)
+		d.SetPriorityTab(PriorityTabNotifications)
 	} else {
 		d.SetPriorityTab(PriorityTabActivity)
 	}
@@ -955,7 +648,7 @@ func (d *DashboardState) togglePriorityTab() DashboardAction {
 func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority) DashboardAction {
 	switch control.Kind {
 	case priorityControlCard:
-		key := priorityCardKey{sessionID: control.SessionID, decisionID: control.DecisionID, episodeID: control.EpisodeID, event: control.Event}
+		key := priorityCardKey(control.ItemID)
 		state := d.notifications.priority.current()
 		deck := d.priorityDeck()
 		if d.PriorityTab() == PriorityTabActivity && control.Index == priorityCardHeader && !state.collapsed && len(deck) > 0 && deck[d.priorityActiveIndex(deck)].key() == key {
@@ -965,6 +658,7 @@ func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority)
 			// Deselecting ends whatever the card's keys had started, like
 			// moving to another card does.
 			d.notifications.decisions.qaArmed = ""
+			d.notifications.stickyActivityReplyKey = ""
 			d.syncNotificationSelection(nil)
 			d.focus = FocusNotifications
 			return DashboardActionNone{}
@@ -990,7 +684,7 @@ func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority)
 		d.ShowPriority()
 		d.SetPriorityTab(PriorityTabActivity)
 	case priorityControlSidebarTab, priorityControlSidebarPreview:
-		// A count or decision preview opens its tab. Like every surface control,
+		// A count or notification preview opens its tab. Like every surface control,
 		// its click has already ended any session-row click pairing (handleSurfaceMouse).
 		d.showPriorityFromBand()
 		d.SetPriorityTab(PriorityTab(control.Index))
@@ -1002,30 +696,4 @@ func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority)
 // scrolls, wherever the pointer is.
 func (d *DashboardState) wheelPriority(direction int) {
 	d.scrollNotification(int16(3 * direction))
-}
-
-func (d *DashboardState) entryDecisionKind(e *NotificationEntry) int {
-	if e.decision != nil {
-		return 0
-	}
-	if d.entryIsElicitation(e) {
-		return 1
-	}
-	if nativeInput(e.published) {
-		return 2
-	}
-	return 3
-}
-
-func (d *DashboardState) candidateDecisionKind(c *priorityCandidate) int {
-	if c.decision != nil {
-		return 0
-	}
-	if d.candidateIsElicitation(c) {
-		return 1
-	}
-	if c.workComplete != nil {
-		return 3
-	}
-	return 2
 }

@@ -3,8 +3,10 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -34,7 +36,7 @@ func TestOraclePoolRoundRetryAndAtomicSettlement(t *testing.T) {
 		}
 	}
 	retry, created, err := OpenOraclePoolRound(owner.ID, "request-one", choices)
-	if err != nil || created || retry.Members[0].DispatchKey != round.Members[0].DispatchKey {
+	if err != nil || created || !reflect.DeepEqual(retry.Members, round.Members) {
 		t.Fatalf("retry: %+v %v %v", retry, created, err)
 	}
 	_, _, err = OpenOraclePoolRound(owner.ID, "request-two", choices)
@@ -264,7 +266,7 @@ func TestOraclePoolFinishBeforeBindingAndDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, ok := combined.Body.(core.MailboxEventBodyPlainText)
-	if !ok || !combined.Wake || !strings.Contains(body.Text, "Oracle 1 (first)") || !strings.Contains(body.Text, "Oracle 2 (second): could not answer") || !strings.Contains(body.Text, "> first answer") {
+	if !ok || !combined.Wake || !strings.Contains(body.Text, fmt.Sprintf("Oracle 1 (%s)", round.Members[0].Choice.Model)) || !strings.Contains(body.Text, fmt.Sprintf("Oracle 2 (%s): could not answer", round.Members[1].Choice.Model)) || !strings.Contains(body.Text, "> first answer") {
 		t.Fatalf("combined event = %+v", combined)
 	}
 	second, _, err := OpenOraclePoolRound(parent.ID, "pool-next", []core.SubagentChoice{{Model: "first"}})
@@ -647,5 +649,35 @@ func TestOraclePoolLossDoesNotAcceptStaleFirstRoundHandback(t *testing.T) {
 	delegationMust(t, json.Unmarshal([]byte(*loaded.Members[0].OutcomeJSON), &outcome))
 	if outcome.State != "failed" || outcome.Failure != "the oracle stopped" || outcome.Output != "" {
 		t.Fatalf("stale handback settled the second round: %+v", outcome)
+	}
+}
+
+func TestOraclePoolOrderIsRandomAndStable(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_POOL_ORDER", "pool-order", "TestOraclePoolOrderIsRandomAndStable") {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	choices := []core.SubagentChoice{{Model: "first"}, {Model: "second"}}
+	original := append([]core.SubagentChoice(nil), choices...)
+	seen := map[string]bool{}
+	for i := range 64 {
+		owner := session(fmt.Sprintf("pool-order-%d", i), "project")
+		delegationMust(t, SaveSession(&owner))
+		round, created, err := OpenOraclePoolRound(owner.ID, "question", choices)
+		if err != nil || !created {
+			t.Fatalf("open: %v %v", created, err)
+		}
+		if !reflect.DeepEqual(choices, original) {
+			t.Fatalf("mutated choices: %#v", choices)
+		}
+		seen[round.Members[0].Choice.Model] = true
+		replay, created, err := OpenOraclePoolRound(owner.ID, "question", []core.SubagentChoice{{Model: "different"}})
+		if err != nil || created || !reflect.DeepEqual(round.Members, replay.Members) {
+			t.Fatalf("replay: %#v %v %v", replay, created, err)
+		}
+	}
+	if len(seen) != 2 {
+		t.Fatalf("orderings seen: %v", seen)
 	}
 }

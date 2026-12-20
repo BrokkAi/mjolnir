@@ -246,7 +246,7 @@ function Row({ row, parentRow, tree, depth, now, meta, serverMatched, decisionCo
                   event.stopPropagation();
                   const state = useSessionStore.getState();
                   openPriority({
-                    tab: 'decisions',
+                    tab: 'notifications',
                     decisionId: newestDecisionForSession(state.decisionCards, state.sessionsById, row.id)?.decision_id ?? null,
                   });
                 }}

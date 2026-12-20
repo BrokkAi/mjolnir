@@ -2251,8 +2251,3 @@ func (d *DashboardState) clampSelections() {
 	d.quotaSelection = quotaSelection
 	d.capacityIndex = min(d.capacityIndex, max(len(d.capacityDetails)-1, 0))
 }
-
-func (dashboard *DashboardState) hasOpenDecisionSession(sessionID string) bool {
-	_, open := dashboard.decisionSessions[sessionID]
-	return open
-}

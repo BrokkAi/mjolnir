@@ -103,7 +103,6 @@ func dashboardVerdictEqual(a, b *wiretypes.SessionVerdict) bool { return a.Equal
 func (d *DashboardState) SetSessionVerdicts(verdicts core.SnapshotMap[string, wiretypes.SessionVerdict]) {
 	if !d.sessionVerdicts.Get().Equal(verdicts, dashboardVerdictEqual) {
 		d.sessionVerdicts.Set(verdicts)
-		d.pruneSkippedCards()
 		d.SetState(*d.state.Get())
 		d.RebuildResumeRows()
 	}

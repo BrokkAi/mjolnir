@@ -5,7 +5,7 @@
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                             ▐│
 │ Create   Open   Filter: _____________││                                                                             ▐│
 │                                      ││                                                                             ▐│
-│  Priority  1 decision · 1 update     ││                                                                             ▐│
+│  Priority  1 notification · 1 update ││                                                                             ▐│
 │  5m ago  Which storage backend shoul…││                                                                             ▐│
 │                                      ││                                                                             ▐│
 │hel ──────────────────────────────────││                                                                             ▐│
@@ -47,7 +47,7 @@ Tab pane · Cmd-V paste · Enter send · Ctrl-R history · Shift-Enter newline �
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                             ▐│
 │ Create   Open   Filter: _____________││                                                                             ▐│
 │                                      ││                                                                             ▐│
-│  Priority  1 decision · 1 update     ││                                                                             ▐│
+│  Priority  1 notification · 1 update ││                                                                             ▐│
 │  5m ago  Which storage backend shoul…││                                                                             ▐│
 │                                      ││                                                                             ▐│
 │hel ──────────────────────────────────││                                                                             ▐│
@@ -89,7 +89,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                             ▐│
 │ Create   Open   Filter: _____________││                                                                             ▐│
 │                                      ││                                                                             ▐│
-│  Priority  1 decision · 1 update     ││                                                                             ▐│
+│  Priority  1 notification · 1 update ││                                                                             ▐│
 │  5m ago  Which storage backend shoul…││                                                                             ▐│
 │                                      ││                                                                             ▐│
 │hel ──────────────────────────────────│╰──────────────────────────────────────────────────────────────────────────────╯
@@ -131,7 +131,7 @@ Tab pane · ↑/↓ scroll · PgUp/PgDn page · Home/End top/bottom │ ctrl+b t
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                             ▐│
 │ Create   Open   Filter: _____________││                                                                             ▐│
 │                                      ││                                                                             ▐│
-│  Priority  1 decision · 1 update     ││                                                                             ▐│
+│  Priority  1 notification · 1 update ││                                                                             ▐│
 │  5m ago  Which storage backend shoul…││                                                                             ▐│
 │                                      ││                                                                             ▐│
 │hel ──────────────────────────────────│╰──────────────────────────────────────────────────────────────────────────────╯
@@ -173,7 +173,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                             ▐│
 │ Create   Open   Filter: _____________││                                                                             ▐│
 │                                      ││                                                                             ▐│
-│  Priority  2 decisions · 2 updates   ││                                                                             ▐│
+│  Priority  2 · 2                     ││                                                                             ▐│
 │  5m ago  Which storage backend shoul…││                                                                             ▐│
 │                                      ││                                                                             ▐│
 │hel ──────────────────────────────────│╰──────────────────────────────────────────────────────────────────────────────╯
@@ -215,7 +215,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                             ▐│
 │ Create   Open   Filter: _____________││                                                                             ▐│
 │                                      ││                                                                             ▐│
-│  Priority  1 decision · 1 update     ││                                                                             ▐│
+│  Priority  1 notification · 1 update ││                                                                             ▐│
 │  5m ago  Which storage backend shoul…││                                                                             ▐│
 │                                      ││                                                                             ▐│
 │hel ──────────────────────────────────│╰──────────────────────────────────────────────────────────────────────────────╯

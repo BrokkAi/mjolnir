@@ -514,6 +514,10 @@ export function dispatchAction(action: ControllerAction, options?: ActionOptions
       const preview = (await response.json()) as ContainerUpgradePreview;
       return { accepted: true, preview };
     }
+    if (action.action === 'priority-action') {
+      const priority_action = (await response.json()) as import('./types').PriorityActionResult;
+      return { accepted: true, priority_action };
+    }
     await drain(response);
     return { accepted: true };
   });

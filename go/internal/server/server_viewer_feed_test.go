@@ -614,19 +614,19 @@ func TestPriorityMetadataDelta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	after, err := serdeObject(snapshotMetadata{PriorityDecisions: &core.PriorityDecisions{Items: []core.PriorityItem{}, WaitingSessionIDs: []string{}}, PriorityActivity: &core.PriorityActivity{Items: []core.PriorityItem{}}}, "metadata")
+	after, err := serdeObject(snapshotMetadata{PriorityNotifications: &core.PriorityNotifications{Items: []core.PriorityItem{}, WaitingSessionIDs: []string{}}, PriorityActivity: &core.PriorityActivity{Items: []core.PriorityItem{}}}, "metadata")
 	if err != nil {
 		t.Fatal(err)
 	}
 	delta := compareMetadata(before, after)
-	if _, ok := delta.Get("priority_decisions"); !ok {
+	if _, ok := delta.Get("priority_notifications"); !ok {
 		t.Fatal("missing decisions")
 	}
 	if _, ok := delta.Get("priority_activity"); !ok {
 		t.Fatal("missing activity")
 	}
 	removed := compareMetadata(after, before)
-	if value, ok := removed.Get("priority_decisions"); !ok || value != nil {
+	if value, ok := removed.Get("priority_notifications"); !ok || value != nil {
 		t.Fatalf("removed decisions: %v %v", value, ok)
 	}
 	if value, ok := removed.Get("priority_activity"); !ok || value != nil {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   Bell,
   BellOff,
+  CheckCheck,
   ChevronLeft,
   Copy,
   Eye,
@@ -26,6 +27,7 @@ import { useTranscriptStore } from '../../stores/useTranscriptStore';
 import { useUiStore, type Route } from '../../stores/useUiStore';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
 import { describeError } from './format';
+import { failureDismissalTarget } from '../notifications/notificationsLogic';
 import { t, tc, tf, tn } from '../../l10n';
 
 /**
@@ -248,8 +250,20 @@ export function ConversationHeader({
         ),
     },
     {
+      id: 'dismiss-failure',
+      label: t('Dismiss failure'),
+      icon: <CheckCheck className="size-4" />,
+      onSelect: () => {
+        const target = failureDismissalTarget(session);
+        if (target) runAction(
+          { action: 'dismiss-notification', session_id: sessionId, target },
+          detail => tf('Could not update notifications: %s', detail),
+        );
+      },
+    },
+    {
       id: 'show-work-complete',
-      label: t('Show answers and work completions in Decisions'),
+      label: t('Show answers and work completions in Notifications'),
       icon: <Bell className="size-4" />,
       onSelect: () => runAction(
         { action: 'set-session-notifications-ignored', session_id: sessionId, work_complete_only: true, ignored: false },
@@ -324,6 +338,8 @@ export function ConversationHeader({
         return session.state !== 'launching' && session.work_complete_ignored === true;
       case 'notifications-ignored':
         return session.state !== 'launching';
+      case 'dismiss-failure':
+        return failureDismissalTarget(session) !== null;
       case 'workspace':
         return (
           Boolean(capabilities.change_workspace) &&

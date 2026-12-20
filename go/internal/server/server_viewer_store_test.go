@@ -163,14 +163,6 @@ func TestNotificationMessageReadsOnlyCurrentOrRetainedEntries(t *testing.T) {
 				{CompletedOrdinal: 11, Kind: core.NotificationKindNeedsInput, Message: core.EntryMessageLocating{}},
 			},
 		}
-		row := snapshot.Sessions.Rows.GetMut("session-1")
-		entries := row.NotificationCard.Entries
-		snapshot.ActivityFeed = &core.ActivityFeed{Entries: []core.ActivityFeedEntry{
-			{Kind: core.ActivityCompletion, SessionID: "session-1", Completion: &entries[0]},
-			{Kind: core.ActivityCompletion, SessionID: "session-1", Completion: &entries[1]},
-			{Kind: core.ActivityCompletion, SessionID: "other", Completion: &core.NotificationStackEntry{CompletedOrdinal: 8, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}},
-		}}
-		row.NotificationCard.Entries = entries[2:]
 	}, nil)
 	cookie := loginCookie(t, app.handler)
 	text := func(value string) *string { return &value }
@@ -208,9 +200,8 @@ func TestNotificationMessageReadsOnlyCurrentOrRetainedEntries(t *testing.T) {
 	}
 
 	priorityApp := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
-		snapshot.ActivityFeed = nil
 		snapshot.Sessions.Rows.GetMut("session-1").NotificationCard = nil
-		snapshot.PriorityDecisions = &core.PriorityDecisions{Items: []core.PriorityItem{
+		snapshot.PriorityNotifications = &core.PriorityNotifications{Items: []core.PriorityItem{
 			{SessionID: "session-1", Message: &core.PriorityMessageRef{MessageID: "agent:1"}},
 			{SessionID: "session-1", Message: &core.PriorityMessageRef{ThroughOrdinal: 5}},
 			{SessionID: "session-1", Form: &core.PriorityFormRef{Holder: "session-1", RequestID: "r", RaisedAtMs: 12, Message: "prompt"}},
@@ -229,6 +220,26 @@ func TestNotificationMessageReadsOnlyCurrentOrRetainedEntries(t *testing.T) {
 	staleForm := request(priorityApp.handler, http.MethodGet, "/api/v1/sessions/session-1/notification-message?holder=session-1&request_id=activity-only&raised_at_ms=13", cookieHeader(priorityCookie), "")
 	if staleForm.Code != http.StatusNotFound {
 		t.Fatalf("priority activity-only form status = %d, want 404", staleForm.Code)
+	}
+
+	locatingApp := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
+		snapshot.Sessions.Rows.GetMut("session-1").NotificationCard = &wiretypes.NotificationCard{
+			Badge: core.NotificationKindNeedsInput,
+			Entries: []core.NotificationStackEntry{
+				{CompletedOrdinal: 5, Kind: core.NotificationKindNeedsInput, Message: core.EntryMessageLocating{}},
+			},
+		}
+		snapshot.PriorityActivity = &core.PriorityActivity{Items: []core.PriorityItem{
+			{SessionID: "session-1", Message: &core.PriorityMessageRef{ThroughOrdinal: 5}},
+		}}
+	}, nil)
+	locatingCookie := loginCookie(t, locatingApp.handler)
+	locatingResp := request(locatingApp.handler, http.MethodGet, "/api/v1/sessions/session-1/notification-message?through=5", cookieHeader(locatingCookie), "")
+	if locatingResp.Code != http.StatusOK {
+		t.Fatalf("locating activity through=5: %d %s", locatingResp.Code, locatingResp.Body)
+	}
+	if got, want := jsonValue(t, locatingResp.Body.String()), map[string]any{"session_id": "session-1", "text": "bounded"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("locating activity through=5 body = %v, want %v", got, want)
 	}
 
 	for _, invalid := range []string{
@@ -250,11 +261,8 @@ func TestNotificationMessageReadsOnlyCurrentOrRetainedEntries(t *testing.T) {
 		t.Fatalf("status = %d, want 200", response.Code)
 	}
 	snapshot := jsonBody(t, response)
-	feed := snapshot["activity_feed"].(map[string]any)
-	completion := feed["entries"].([]any)[0].(map[string]any)["completion"].(map[string]any)
-	message := completion["message"].(map[string]any)
-	if message["found"] != "agent:1" {
-		t.Fatalf("message = %v, want found agent:1", message)
+	if _, ok := snapshot["activity_feed"]; ok {
+		t.Fatal("obsolete activity feed on wire")
 	}
 }
 

@@ -150,6 +150,14 @@ type dashboardIoUpdateNotificationDismissed struct {
 	err       error
 }
 
+type dashboardIoUpdatePriorityActionFinished struct {
+	incarnation string
+	flightID    uint64
+	request     core.PriorityActionRequest
+	result      core.PriorityActionResult
+	err         error
+}
+
 // dashboardIoUpdateTranscriptTailSeed is a bounded tail of a resumed
 // session's stored transcript, loaded off the event loop so the
 // conversation is not blank while the poller catches up.
@@ -741,6 +749,7 @@ func (dashboardIoUpdateWorkspacePaneSizes) isDashboardIoUpdate()            {}
 func (dashboardIoUpdateWorkspaceLayouts) isDashboardIoUpdate()              {}
 func (dashboardIoUpdateMaterializedSessionProjection) isDashboardIoUpdate() {}
 func (dashboardIoUpdateNotificationDismissed) isDashboardIoUpdate()         {}
+func (dashboardIoUpdatePriorityActionFinished) isDashboardIoUpdate()        {}
 func (dashboardIoUpdateTranscriptTailSeed) isDashboardIoUpdate()            {}
 func (dashboardIoUpdateNotificationMessageRead) isDashboardIoUpdate()       {}
 func (dashboardIoUpdateStoredSessionSummary) isDashboardIoUpdate()          {}
@@ -1267,6 +1276,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.finishMaterializedProjection(update.sessionID, update.detail, update.err)
 	case dashboardIoUpdateNotificationDismissed:
 		c.dashboard.NotificationDismissalFinished(update.sessionID, update.target, update.ordinal, update.err)
+	case dashboardIoUpdatePriorityActionFinished:
+		c.dashboard.ApplyPriorityActionResult(update.incarnation, update.flightID, update.request, update.result, update.err)
 	case dashboardIoUpdateTranscriptTailSeed:
 		var viewedThroughEventOrdinal uint64
 		if session := c.controller.State.Sessions.GetShared(update.materialized.SessionID); session != nil {

@@ -384,6 +384,35 @@ func workCompleteTransitions(p *wiretypes.RuntimeProjection, rows map[string]sto
 	return mutations, diagnostics
 }
 
+func workCompleteFallbackCandidates(projection *wiretypes.RuntimeProjection) map[string]uint64 {
+	var fallbackCandidates map[string]uint64
+	for id, record := range projection.Records.All() {
+		if record.Archived || record.NotificationsIgnored || record.State != core.SessionStateRunning || projection.Subagents.ContainsKey(id) {
+			continue
+		}
+		dash := projection.DashboardIdle.GetShared(id)
+		if dash == nil || dash.SubtreeState != core.DashboardIdleIdle {
+			continue
+		}
+		ordinal := sessionCompletedOrdinal(projection, id)
+		if ordinal <= record.DecisionsDiscardedThroughOrdinal {
+			continue
+		}
+		var live *core.RelayOperationalState
+		if view := projection.Sessions.GetShared(id); view != nil && view.Operational != nil {
+			live = view.Operational.Get()
+		}
+		if _, ok := liveReplyForCompletion(live, record.DecisionsDiscardedThroughOrdinal, ordinal); ok {
+			continue
+		}
+		if fallbackCandidates == nil {
+			fallbackCandidates = map[string]uint64{}
+		}
+		fallbackCandidates[id] = ordinal
+	}
+	return fallbackCandidates
+}
+
 func runWorkCompleteTracker(ctx context.Context, state *RuntimeState, cancellation context.Context) error {
 	return runNotificationTracker(ctx, state, cancellation, func() (notificationObservation, error) {
 		projection, err := state.runtimePublication()
@@ -400,31 +429,7 @@ func runWorkCompleteTracker(ctx context.Context, state *RuntimeState, cancellati
 			err         error
 		}
 		// Resolve transcript fallbacks before acquiring the database write lock.
-		var fallbackCandidates map[string]uint64
-		for id, record := range projection.Records.All() {
-			if record.Archived || record.NotificationsIgnored || record.State != core.SessionStateRunning || projection.Subagents.ContainsKey(id) {
-				continue
-			}
-			dash := projection.DashboardIdle.GetShared(id)
-			if dash == nil || dash.SubtreeState != core.DashboardIdleIdle {
-				continue
-			}
-			ordinal := sessionCompletedOrdinal(&projection, id)
-			if ordinal <= record.DecisionsDiscardedThroughOrdinal {
-				continue
-			}
-			var live *core.RelayOperationalState
-			if view := projection.Sessions.GetShared(id); view != nil && view.Operational != nil {
-				live = view.Operational.Get()
-			}
-			if _, ok := liveReplyForCompletion(live, record.DecisionsDiscardedThroughOrdinal, ordinal); ok {
-				continue
-			}
-			if fallbackCandidates == nil {
-				fallbackCandidates = map[string]uint64{}
-			}
-			fallbackCandidates[id] = ordinal
-		}
+		fallbackCandidates := workCompleteFallbackCandidates(&projection)
 		var fallbackReplies map[string]string
 		if len(fallbackCandidates) > 0 {
 			var readErr error

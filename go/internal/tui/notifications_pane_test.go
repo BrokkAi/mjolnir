@@ -551,11 +551,83 @@ func notificationsPaneDashboard() *DashboardState {
 		detail.lastActivityAtMs = &recency
 		message := "Which approach should we take?\nThe question stays here until you answer or clear it."
 		detail.lastAgentMessage = &message
+		cacheNotificationMessage(dashboard, fixture.id, 1, message)
 		dashboard.notificationDismissals.Mut().Insert(fixture.id, fixture.target)
 	}
 	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
 	dashboard.notifications.priority.current().reveal = true
+	projectTestPriority(dashboard)
+	return dashboard
+}
+
+// cacheNotificationMessage stands in for the transcript read that supplies
+// the text of sessionID's update that completed at ordinal: the daemon's
+// projection names a message but does not carry it.
+func cacheNotificationMessage(dashboard *DashboardState, sessionID string, ordinal uint64, text string) {
+	if dashboard.notifications.messages == nil {
+		dashboard.notifications.messages = map[notificationMessageKey]notificationMessage{}
+	}
+	dashboard.notifications.messages[messageKey(sessionID, NotificationReadSourceThrough{Value: ordinal})] = notificationMessage{text: &text}
+}
+
+// deckEntry is the first card of the tab on screen whose item match accepts.
+func deckEntry(dashboard *DashboardState, match func(core.PriorityItem) bool) (NotificationEntry, bool) {
+	for _, entry := range dashboard.priorityDeck() {
+		if match(entry.item) {
+			return entry, true
+		}
+	}
+	return NotificationEntry{}, false
+}
+
+// reviseNotification publishes a new revision of sessionID's Activity
+// messages: each card keeps its identity while its content changes.
+func reviseNotification(dashboard *DashboardState, sessionID string) {
+	activity := slices.Clone(dashboard.activity.activity.Items)
+	for i := range activity {
+		if activity[i].SessionID == sessionID && activity[i].Message != nil {
+			message := *activity[i].Message
+			message.Revision++
+			activity[i].Message = &message
+		}
+	}
+	setTestPriority(dashboard, slices.Clone(dashboard.activity.decisions.Items), activity)
+}
+
+// answersDashboard is notificationsPaneDashboard on the Notifications tab,
+// where the daemon lists q1's and q2's questions as Answers, which take a
+// Quick reply. i1's important update stays on Activity.
+func answersDashboard() *DashboardState {
+	dashboard := notificationsPaneDashboard()
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	for _, fixture := range []struct {
+		id     string
+		at     int64
+		kind   core.NotificationKind
+		answer bool
+	}{
+		{"q1", 30, core.NotificationKindNeedsInput, true},
+		{"q2", 20, core.NotificationKindNeedsInput, true},
+		{"i1", 10, core.NotificationKindImportant, false},
+	} {
+		entry := core.NotificationStackEntry{
+			CompletedAtMs:    fixture.at,
+			CompletedOrdinal: 1,
+			Kind:             fixture.kind,
+			Message:          core.EntryMessageNone{},
+		}
+		if fixture.answer {
+			entry.Relevance = &core.TurnRelevance{Answer: true}
+		}
+		cards.Insert(fixture.id, wiretypes.NotificationCard{
+			SinceMs: fixture.at,
+			Badge:   fixture.kind,
+			Entries: []core.NotificationStackEntry{entry},
+		})
+	}
+	setNotificationCardsForTest(dashboard, &cards)
+	dashboard.SetPriorityTab(PriorityTabNotifications)
 	return dashboard
 }
 
@@ -595,14 +667,14 @@ func publishedDashboard() *DashboardState {
 		}},
 		Dismissal: core.NotificationDismissalReadThrough{Value: 7},
 	})
-	dashboard.SetNotificationCards(&cards)
+	setNotificationCardsForTest(dashboard, &cards)
 	return dashboard
 }
 
 // The daemon keeps publishing an Important entry until it has saved the
-// receipt this client already holds; a card for a conversation the user is
-// reading must not appear in that gap, and a republished stale card must not
-// bring it back.
+// receipt this client already holds. The client shows the daemon's Activity
+// as projected: a conversation receipt changes nothing in it, and a
+// republished card does not move it.
 func TestPublishedCardUnaffectedByConversationReceipt(t *testing.T) {
 	entry := func(ordinal uint64, kind core.NotificationKind, at int64) core.NotificationStackEntry {
 		return core.NotificationStackEntry{
@@ -636,23 +708,24 @@ func TestPublishedCardUnaffectedByConversationReceipt(t *testing.T) {
 		return &published
 	}
 	type shownCard struct {
-		sessionID string
-		entries   int
-		sinceMs   int64
+		sessionID   string
+		ordinal     uint64
+		createdAtMs int64
 	}
 	shown := func(dashboard *DashboardState) []shownCard {
 		var result []shownCard
 		for _, entry := range dashboard.priorityDeck() {
-			if entry.published == nil {
-				t.Fatalf("%s has no published card", entry.sessionID)
+			if entry.item.Message == nil {
+				t.Fatalf("%s has no message", entry.item.SessionID)
 			}
-			result = append(result, shownCard{entry.sessionID, len(entry.published.Entries), entry.published.SinceMs})
+			result = append(result, shownCard{entry.item.SessionID, entry.item.Message.ThroughOrdinal, entry.item.CreatedAtMs})
 		}
 		return result
 	}
 	dashboard := notificationsPaneDashboard()
-	dashboard.SetNotificationCards(cards())
-	if got, want := shown(dashboard), []shownCard{{"q1", 2, 10}, {"i1", 1, 10}, {"q1", 2, 10}}; !slices.Equal(got, want) {
+	setNotificationCardsForTest(dashboard, cards())
+	want := []shownCard{{"q1", 4, 10}, {"i1", 7, 10}, {"q1", 9, 20}}
+	if got := shown(dashboard); !slices.Equal(got, want) {
 		t.Fatalf("shown %+v, want %+v", got, want)
 	}
 
@@ -664,8 +737,8 @@ func TestPublishedCardUnaffectedByConversationReceipt(t *testing.T) {
 	q1 := state.Sessions.GetMut("q1")
 	q1.ViewedThroughEventOrdinal = 5
 	dashboard.SetState(state)
-	dashboard.SetNotificationCards(cards())
-	if got, want := shown(dashboard), []shownCard{{"q1", 2, 10}, {"i1", 1, 10}, {"q1", 2, 10}}; !slices.Equal(got, want) {
+	setNotificationCardsForTest(dashboard, cards())
+	if got := shown(dashboard); !slices.Equal(got, want) {
 		t.Fatalf("conversation receipt changed Activity: %+v", got)
 	}
 }
@@ -691,7 +764,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 		t.Fatalf("got %d events, want 3", len(entries))
 	}
 	form := entries[2]
-	if form.event.kind != priorityEventForm || !dashboard.focusPriorityCard(form.key()) {
+	if form.item.Kind != core.PriorityKindForm || !dashboard.focusPriorityCard(form.key()) {
 		t.Fatal("live form is selectable")
 	}
 	if session, ok := dashboard.NotificationFormSession(); !ok || session != "q2" {
@@ -713,7 +786,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 		t.Fatal("form holds press")
 	}
 	completion := entries[1]
-	if completion.sessionID != "q1" || !dashboard.focusPriorityCard(completion.key()) {
+	if completion.item.SessionID != "q1" || !dashboard.focusPriorityCard(completion.key()) {
 		t.Fatal("completion is selectable")
 	}
 	terminal.drawCombined(dashboard, chats)
@@ -742,7 +815,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	arrived := question.Entries[0]
 	arrived.CompletedOrdinal, arrived.CompletedAtMs, arrived.Message = 6, 40, core.EntryMessageNone{}
 	question.Entries = append(question.Entries, arrived)
-	dashboard.SetNotificationCards(&cards)
+	setNotificationCardsForTest(dashboard, &cards)
 	if got := dashboard.notifications.priority.current().active; got == nil || *got != completion.key() {
 		t.Fatal("new event preserves selection")
 	}
@@ -759,8 +832,15 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	}
 	cards = mutableNotificationCards(dashboard)
 	editCard(&cards, "q1").Entries[0].Message = core.EntryMessageLocating{}
-	dashboard.SetNotificationCards(&cards)
-	dashboard.focusPriorityCard(completion.key())
+	setNotificationCardsForTest(dashboard, &cards)
+	// A completion whose message is still being located has no message id
+	// yet, so the daemon names it by its place in the stream.
+	located, ok := deckEntry(dashboard, func(item core.PriorityItem) bool {
+		return item.SessionID == "q1" && item.Message != nil && item.Message.ThroughOrdinal == 4
+	})
+	if !ok || !dashboard.focusPriorityCard(located.key()) {
+		t.Fatal("the locating completion is selectable")
+	}
 	locating := requireReadRequest(t, dashboard.WantedNotificationMessage())
 	if locating.SessionID != "q1" || !reflect.DeepEqual(locating.Source, NotificationReadSource(NotificationReadSourceThrough{Value: 4})) {
 		t.Fatalf("locating read %#v", locating)
@@ -769,7 +849,10 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	// A materialized message needs no separate transcript read.
 	cards = mutableNotificationCards(dashboard)
 	editCard(&cards, "q1").Entries[0].Message = core.EntryMessageFound{Value: "outside-tail"}
-	dashboard.SetNotificationCards(&cards)
+	setNotificationCardsForTest(dashboard, &cards)
+	if !dashboard.focusPriorityCard(completion.key()) {
+		t.Fatal("the located completion is selectable again")
+	}
 	latest := uint64(4)
 	stored := &core.TranscriptItem{StableID: "outside-tail", Position: 2, LatestContentEventOrdinal: &latest,
 		Body: core.TranscriptBodyAgent{Chunks: []json.RawMessage{json.RawMessage(`{"content":{"type":"text", "text":"The earlier completed update"}}`)}}}
@@ -783,7 +866,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	// A disappeared completion cannot be selected or accept its old read.
 	cards = mutableNotificationCards(dashboard)
 	editCard(&cards, "q1").Entries = nil
-	dashboard.SetNotificationCards(&cards)
+	setNotificationCardsForTest(dashboard, &cards)
 	if dashboard.focusPriorityCard(completion.key()) {
 		t.Fatal("removed completion remains selectable")
 	}
@@ -805,7 +888,8 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 			return &form
 		}(),
 	})
-	dashboard.SetNotificationCards(&native)
+	dashboard.SetPriorityTab(PriorityTabNotifications)
+	setNotificationCardsForTest(dashboard, &native)
 	if _, ok := dashboard.NotificationFormSession(); ok {
 		t.Fatal("a native form is not an inline form")
 	}
@@ -820,32 +904,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	if reply.SessionID != "q1" || reply.Prompt.Payload.Text != "y" {
 		t.Fatalf("reply %#v", reply)
 	}
-	// Hard-won: e1b4abc81: completed review findings entered the inline loader without any elicitation to serve.
 	dashboard.NotificationReplyFinished("q1", reply.Prompt.CommandID, nil)
-	findings := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-	findings.Insert("q1", wiretypes.NotificationCard{
-		SinceMs:   2,
-		Badge:     core.NotificationKindNeedsInput,
-		Entries:   []core.NotificationStackEntry{},
-		Dismissal: nil,
-		Holder:    &owner,
-		Form: func() *wiretypes.CardForm {
-			form := wiretypes.CardFormReviewFindings("reviewer-a", 2, "Review found issues")
-			return &form
-		}(),
-	})
-	dashboard.SetNotificationCards(&findings)
-	if _, ok := dashboard.NotificationFormSession(); ok {
-		t.Fatal("review findings are not an inline form")
-	}
-	lines = drawn(dashboard, 120, 44)
-	if !anyLineContains(lines, "Quick reply:") {
-		t.Fatal("review findings keep the quick reply")
-	}
-	if anyLineContains(lines, "Waiting for the session's form update") {
-		t.Fatal("review findings do not wait for a form")
-	}
-	requireDashboardAction(t, dashboard.HandleKey(key(tea.KeyEnter)), DashboardActionOpen{SessionID: "q1"})
 	// Hard-won: dc29e81c6: a background form attachment cleared or replaced an unrelated failure notice.
 	dashboard.SetFailureNotice("Unrelated command failed")
 	notice, _ := dashboard.Notice()
@@ -874,21 +933,18 @@ func TestUpdatedCardKeepsViewportPosition(t *testing.T) {
 		long = append(long, fmt.Sprintf("line %d", i))
 	}
 	text := strings.Join(long, "\n")
-	for _, detail := range *dashboard.sessionDetails.Mut() {
-		message := text
-		detail.lastAgentMessage = &message
+	for _, id := range []string{"q1", "q2", "i1"} {
+		cacheNotificationMessage(dashboard, id, 1, text)
 	}
 	drawn(dashboard, 140, 50)
 	dashboard.scrollNotification(5)
 	drawn(dashboard, 140, 50)
 	scroll := dashboard.notifications.priority.current().scroll
-	// The same session publishes a new question while staying the top card.
-	dashboard.notificationDismissals.Mut().Insert("q1", core.NotificationDismissalQuestion{Value: core.InferredQuestion{
-		TurnID:           "turn-9",
-		CompletedOrdinal: 9,
-	}})
+	// The daemon publishes a new revision of q1's update while it stays the
+	// top card.
+	reviseNotification(dashboard, "q1")
 	drawn(dashboard, 140, 50)
-	if dashboard.activeNotification().sessionID != "q1" {
+	if dashboard.activeNotification().item.SessionID != "q1" {
 		t.Fatal("q1 stays the top card")
 	}
 	if dashboard.notifications.priority.current().scroll != scroll {
@@ -897,19 +953,15 @@ func TestUpdatedCardKeepsViewportPosition(t *testing.T) {
 
 	// The same holds at the bottom of the stream.
 	following := notificationsPaneDashboard()
-	for _, detail := range *following.sessionDetails.Mut() {
-		message := text
-		detail.lastAgentMessage = &message
+	for _, id := range []string{"q1", "q2", "i1"} {
+		cacheNotificationMessage(following, id, 1, text)
 	}
 	drawn(following, 140, 50)
 	following.scrollNotification(1000)
 	drawn(following, 140, 50)
 	last := following.priorityDeck()[len(following.priorityDeck())-1]
 	bottom := following.notifications.priority.current().scroll
-	following.notificationDismissals.Mut().Insert(last.sessionID, core.NotificationDismissalQuestion{Value: core.InferredQuestion{
-		TurnID:           "turn-9",
-		CompletedOrdinal: 9,
-	}})
+	reviseNotification(following, last.item.SessionID)
 	drawn(following, 140, 50)
 	if got := following.notifications.priority.current().scroll; got != bottom {
 		t.Fatalf("updated card moved the viewport: scroll %d, bottom %d", got, bottom)
@@ -922,7 +974,7 @@ func TestUpdatedCardKeepsViewportPosition(t *testing.T) {
 func notificationsSkipTo(t *testing.T, dashboard *DashboardState, sessionID string) {
 	t.Helper()
 	for _, entry := range dashboard.priorityDeck() {
-		if entry.sessionID == sessionID && entry.decision == nil {
+		if entry.item.SessionID == sessionID && entry.decision == nil {
 			dashboard.focusPriorityCard(entry.key())
 			return
 		}
@@ -932,7 +984,7 @@ func notificationsSkipTo(t *testing.T, dashboard *DashboardState, sessionID stri
 
 func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 	dashboard := notificationsPaneDashboard()
-	front := func(dashboard *DashboardState) string { return dashboard.activeNotification().sessionID }
+	front := func(dashboard *DashboardState) string { return dashboard.activeNotification().item.SessionID }
 	// Newest first, and the keyboard steps down the stream.
 	for _, want := range []string{"q1", "q2", "i1"} {
 		if front(dashboard) != want {
@@ -955,31 +1007,28 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 	if dashboard.notifications.errors["q1"] != "Worker disconnected" || dashboard.AttentionLevel("q1") != AttentionLevelWaiting {
 		t.Fatal("legacy dismissal error lost")
 	}
-	// An update after the press may replace the card or just its target.
+	// An update after the press may replace the card or add one below it.
 	// Release always carries the pressed identity, never a recomputed top.
 	for _, label := range []string{"Go to Session", "Send"} {
-		for _, replaceTarget := range []bool{false, true} {
-			race := notificationsPaneDashboard()
-			race.quickReplyMut("q1").editor.SetDraft("pressed reply")
-			race.quickReplyMut("q2").editor.SetDraft("other reply")
-			oldQuestion := "old-question"
-			race.SetQuestionMessage("q1", &oldQuestion, true)
-			target, _ := race.notificationDismissalTarget("q1")
+		for _, replaceCard := range []bool{false, true} {
+			race := answersDashboard()
+			race.quickReplyMut("q1", "q1").editor.SetDraft("pressed reply")
+			race.quickReplyMut("q2", "q2").editor.SetDraft("other reply")
 			lines := drawn(race, 140, 50)
 			button := lastPriorityPoint(lines, label)
 			race.HandleMouse(mouseAt(leftButtonDown, button))
-			if replaceTarget {
-				race.notificationDismissals.Mut().Insert("q1", core.NotificationDismissalReadThrough{Value: 99})
-				newQuestion := "new-question"
-				race.SetQuestionMessage("q1", &newQuestion, true)
+			if replaceCard {
+				cards := mutableNotificationCards(race)
+				editCard(&cards, "q1").Entries[0].Message = core.EntryMessageFound{Value: "new-question"}
+				setNotificationCardsForTest(race, &cards)
 			} else {
 				// A newer card arrives below q1; the window stays where it
 				// was, so the release still lands on the card pressed.
-				race.SetDecisionCards([]core.DecisionCard{decisionAt("dec_new", "q2", 1<<40)})
+				setDecisionCardsForTest(race, []core.DecisionCard{decisionAt("dec_new", "q1", 1<<40)})
 			}
 			drawn(race, 140, 50)
 			actionResult := race.HandleMouse(mouseAt(leftButtonUp, button))
-			if replaceTarget {
+			if replaceCard {
 				if _, ok := actionResult.(DashboardActionNone); !ok {
 					t.Fatalf("stale %s activated %#v", label, actionResult)
 				}
@@ -991,19 +1040,11 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 					t.Fatalf("%s opened %q", label, action.SessionID)
 				}
 			case DashboardActionNotificationReply:
-				if action.Card.SessionID != "q1" || !reflect.DeepEqual(action.Card.Target, target) || action.SessionID != "q1" {
+				if action.Card.SessionID != "q1" || action.SessionID != "q1" {
 					t.Fatalf("%s replied %#v", label, action)
 				}
 				if action.Prompt.Payload.Text != "pressed reply" {
 					t.Fatalf("%s sent %q", label, action.Prompt.Payload.Text)
-				}
-			case DashboardActionDismissNotification:
-				if action.SessionID != "q1" || !reflect.DeepEqual(action.Target, target) {
-					t.Fatalf("%s dismissed %#v", label, action)
-				}
-				race.NotificationDismissalFinished(action.SessionID, action.Target, 0, errors.New("notification is no longer current"))
-				if !strings.Contains(race.notifications.errors["q1"], "no longer current") {
-					t.Fatalf("error %q", race.notifications.errors["q1"])
 				}
 			default:
 				t.Fatalf("captured %s: %#v", label, action)
@@ -1016,6 +1057,7 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 	old := notificationsPaneDashboard()
 	outside := "outside-tail"
 	old.SetQuestionMessage("q1", &outside, true)
+	projectTestPriority(old)
 	wanted := old.WantedNotificationMessage()
 	request := requireReadRequest(t, wanted)
 	if request.SessionID != "q1" {
@@ -1064,14 +1106,17 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 	ten, thirty, zero := uint64(10), uint64(30), uint64(0)
 	mutableSessionDetail(recency, "q1").lastActivityAtMs = &ten
 	mutableSessionDetail(recency, "q2").lastActivityAtMs = &thirty
+	projectTestPriority(recency)
 	if front(recency) != "q2" {
 		t.Fatal("the newer question leads")
 	}
 	mutableSessionDetail(recency, "q1").lastActivityAtMs = nil
+	projectTestPriority(recency)
 	if front(recency) != "q2" {
 		t.Fatal("an unknown activity does not outrank a stored one")
 	}
 	mutableSessionDetail(recency, "q1").lastActivityAtMs = &zero
+	projectTestPriority(recency)
 	if front(recency) != "q2" {
 		t.Fatal("a zero activity does not outrank a stored one")
 	}
@@ -1331,8 +1376,7 @@ func TestDraggingAnAnswerRowSelectsItsDrawnTextAndAClickStillAnswers(t *testing.
 func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testing.T) {
 	dashboard := notificationsPaneDashboard()
 	source := strings.Repeat("a word boundary ", 12) + "\nSecond hard line 世界"
-	message := source
-	mutableSessionDetail(dashboard, "q1").lastAgentMessage = &message
+	cacheNotificationMessage(dashboard, "q1", 1, source)
 	terminal := newRatatuiTestTerminal(100, 50)
 	terminal.draw(func(frame *chat.Frame) { renderDashboardForTest(frame, dashboard) })
 	lines := bufferLines(terminal.buffer)
@@ -1392,8 +1436,8 @@ func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testi
 			t.Fatal("reply/buttons are not a selection surface")
 		}
 	}
-	// A new dismissal target for the same session invalidates the row space.
-	dashboard.notificationDismissals.Mut().Insert("q1", core.NotificationDismissalReadThrough{Value: 999})
+	// A new revision of the card's message invalidates the row space.
+	reviseNotification(dashboard, "q1")
 	terminal.draw(func(frame *chat.Frame) { renderDashboardForTest(frame, dashboard) })
 	selection.ReconcileSurfaces(dashboard.FrameSurfaces())
 	if selection.ActiveSurface() != nil {
@@ -1515,7 +1559,7 @@ func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testi
 }
 
 func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
-	replies := notificationsPaneDashboard()
+	replies := answersDashboard()
 	typeText := func(dashboard *DashboardState, text string) {
 		for _, character := range text {
 			dashboard.HandleKey(key(character))
@@ -1525,10 +1569,10 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 		return tea.KeyPressMsg{Code: character, Mod: tea.ModCtrl}
 	}
 	draft := func(dashboard *DashboardState, sessionID string) string {
-		return dashboard.quickReplyMut(sessionID).editor.Draft()
+		return dashboard.quickReplyMut(sessionID, sessionID).editor.Draft()
 	}
 	promptText := func(dashboard *DashboardState, sessionID string) string {
-		return dashboard.quickReplyMut(sessionID).editor.SingleLinePromptText()
+		return dashboard.quickReplyMut(sessionID, sessionID).editor.SingleLinePromptText()
 	}
 	// Ctrl-C before the first background pump must already know its
 	// destination project, and later project changes cannot retarget it.
@@ -1540,7 +1584,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 		questionLines = append(questionLines, fmt.Sprintf("question line %d", i))
 	}
 	longQuestion := strings.Join(questionLines, "\n")
-	mutableSessionDetail(replies, "q1").lastAgentMessage = &longQuestion
+	cacheNotificationMessage(replies, "q1", 1, longQuestion)
 	typeText(replies, "draft /? d")
 	if got := draft(replies, "q1"); got != "draft /? d" {
 		t.Fatalf("draft %q", got)
@@ -1560,7 +1604,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	replies.HandleKey(altKey('['))
 	typeText(replies, "other draft")
 	replies.HandleKey(altKey(']'))
-	if replies.activeNotification().sessionID != "q1" {
+	if replies.activeNotification().item.SessionID != "q1" {
 		t.Fatal("q1 leads")
 	}
 	sent, ok := replies.HandleKey(key(tea.KeyEnter)).(DashboardActionNotificationReply)
@@ -1571,7 +1615,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 		t.Fatalf("reply %#v", sent)
 	}
 	prompt := sent.Prompt
-	if len(replies.quickReplyMut("q1").pending) == 0 {
+	if len(replies.quickReplyMut("q1", "q1").pending) == 0 {
 		t.Fatal("the reply is in flight")
 	}
 	// Admission cannot capture focus or prevent editing another draft.
@@ -1592,7 +1636,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if newer.Prompt.Payload.Text != "draft /? dx" {
 		t.Fatalf("newer %q", newer.Prompt.Payload.Text)
 	}
-	if !replies.NotificationReplyFinished("q1", newer.Prompt.CommandID, nil) {
+	if ok, _ := replies.NotificationReplyFinished("q1", newer.Prompt.CommandID, nil); !ok {
 		t.Fatal("the newer reply finished")
 	}
 	replies.pasteNotificationReply("draft /? d")
@@ -1611,23 +1655,23 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if !strings.Contains(visible, "Could not confirm the reply") {
 		t.Fatal(visible)
 	}
-	if len(replies.quickReplyMut("q1").pending) == 0 {
+	if len(replies.quickReplyMut("q1", "q1").pending) == 0 {
 		t.Fatal("uncertain admission stays in flight")
 	}
-	if replies.NotificationReplyFinished("q2", prompt.CommandID, nil) {
+	if ok, _ := replies.NotificationReplyFinished("q2", prompt.CommandID, nil); ok {
 		t.Fatal("a receipt belongs to its own session")
 	}
 	replies.HandleKey(altKey('['))
-	if replies.activeNotification().sessionID != "q2" {
+	if replies.activeNotification().item.SessionID != "q2" {
 		t.Fatal("q2 leads")
 	}
-	if !replies.NotificationReplyFinished("q1", prompt.CommandID, errors.New("refused")) {
+	if ok, _ := replies.NotificationReplyFinished("q1", prompt.CommandID, errors.New("refused")); !ok {
 		t.Fatal("the refusal reaches q1")
 	}
 	if got := draft(replies, "q1"); got != "draft /? d" {
 		t.Fatalf("draft %q", got)
 	}
-	if !slices.ContainsFunc(replies.quickReplyMut("q1").recoverable, func(reply RecoverableReply) bool {
+	if !slices.ContainsFunc(replies.quickReplyMut("q1", "q1").recoverable, func(reply RecoverableReply) bool {
 		return reply.error != nil && *reply.error == "refused" && reply.text == "draft /? d"
 	}) {
 		t.Fatal("the refused text is recoverable")
@@ -1641,7 +1685,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if !ok {
 		t.Fatal("retry sends")
 	}
-	if !replies.NotificationReplyFinished(retry.SessionID, retry.Prompt.CommandID, nil) {
+	if ok, _ := replies.NotificationReplyFinished(retry.SessionID, retry.Prompt.CommandID, nil); !ok {
 		t.Fatal("the retry finished")
 	}
 	if got := draft(replies, "q1"); got != "" {
@@ -1713,10 +1757,12 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 		replies.ServiceNotificationComposers(history, bridge)
 		return false
 	})
+	// Every card that takes a reply draws a Quick reply row; pick the one
+	// that shows the search.
 	quickReplyLine := func(lines []string) string {
 		t.Helper()
 		for _, line := range lines {
-			if strings.Contains(line, "Quick reply:") {
+			if strings.Contains(line, "Quick reply:") && strings.Contains(line, "recalled") {
 				return line
 			}
 		}
@@ -1734,7 +1780,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if got := draft(replies, "q1"); got != "recalled\nanswer" {
 		t.Fatalf("draft %q", got)
 	}
-	if len(replies.quickReplyMut("q1").pending) != 0 {
+	if len(replies.quickReplyMut("q1", "q1").pending) != 0 {
 		t.Fatal("accepting a recalled prompt sends nothing")
 	}
 	recalledLine := quickReplyLine(drawn(replies, 180, 50))
@@ -1748,14 +1794,14 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if recalled.Prompt.Payload.Text != "recalled\nanswer" {
 		t.Fatalf("recalled %q", recalled.Prompt.Payload.Text)
 	}
-	if !replies.NotificationReplyFinished("q1", recalled.Prompt.CommandID, nil) {
+	if ok, _ := replies.NotificationReplyFinished("q1", recalled.Prompt.CommandID, nil); !ok {
 		t.Fatal("the recalled reply finished")
 	}
 	replies.HandleKey(key(tea.KeyUp))
 	if got := promptText(replies, "q1"); got != "recalled\nanswer" {
 		t.Fatalf("successful reply is immediately in local history: %q", got)
 	}
-	replies.quickReplyMut("q1").editor.ClearDraft()
+	replies.quickReplyMut("q1", "q1").editor.ClearDraft()
 	replies.ServiceNotificationComposers(history, bridge)
 	// A stored listing is independently dispatched for the destination.
 	var observed []string
@@ -1769,8 +1815,8 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if !slices.Contains(observed, "q1") {
 		t.Fatalf("listings %#v", observed)
 	}
-	waitFor("q1's composer updates", func() bool { return replies.quickReplyMut("q1").editor.HasComposerUpdates() })
-	replies.quickReplyMut("q2").editor.ClearDraft()
+	waitFor("q1's composer updates", func() bool { return replies.quickReplyMut("q1", "q1").editor.HasComposerUpdates() })
+	replies.quickReplyMut("q2", "q2").editor.ClearDraft()
 	replies.HandleKey(altKey('['))
 	if displayed, _ := replies.DisplayedNotificationSessionID(); displayed != "q2" {
 		t.Fatalf("displayed %q", displayed)
@@ -1780,13 +1826,13 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 		replies.HandleKey(key(tea.KeyUp))
 		return promptText(replies, "q2") == "stored\nprompt 世界"
 	})
-	replies.quickReplyMut("q2").editor.ClearDraft()
+	replies.quickReplyMut("q2", "q2").editor.ClearDraft()
 	replies.HandleKey(ctrl('p'))
 	if got := promptText(replies, "q2"); got != "stored\nprompt 世界" {
 		t.Fatalf("q2 prompt %q", got)
 	}
 
-	replies.quickReplyMut("q2").editor.ClearDraft()
+	replies.quickReplyMut("q2", "q2").editor.ClearDraft()
 	typeText(replies, "abandoned Quick reply")
 	replies.HandleKey(ctrl('c'))
 	replies.ServiceNotificationComposers(history, bridge)
@@ -1802,15 +1848,15 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	}
 
 	// Refusal A must survive edits to B and a later unrelated success.
-	recovery := notificationsPaneDashboard()
+	recovery := answersDashboard()
 	typeText(recovery, "refused A")
 	first, ok := recovery.HandleKey(key(tea.KeyEnter)).(DashboardActionNotificationReply)
 	if !ok {
 		t.Fatal("send A")
 	}
-	recovery.quickReplyMut("q1").editor.ClearDraft()
+	recovery.quickReplyMut("q1", "q1").editor.ClearDraft()
 	typeText(recovery, "draft B")
-	if !recovery.NotificationReplyFinished("q1", first.Prompt.CommandID, errors.New("denied A")) {
+	if ok, _ := recovery.NotificationReplyFinished("q1", first.Prompt.CommandID, errors.New("denied A")); !ok {
 		t.Fatal("A's refusal arrives")
 	}
 	if got := promptText(recovery, "q1"); got != "draft B" {
@@ -1841,7 +1887,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if got := promptText(recovery, "q1"); got != "refused A" {
 		t.Fatalf("prompt %q", got)
 	}
-	if !slices.ContainsFunc(recovery.quickReplyMut("q1").recoverable, func(reply RecoverableReply) bool { return reply.text == "draft B" }) {
+	if !slices.ContainsFunc(recovery.quickReplyMut("q1", "q1").recoverable, func(reply RecoverableReply) bool { return reply.text == "draft B" }) {
 		t.Fatal("B is recoverable")
 	}
 	recovery.HandleKey(key('!'))
@@ -1851,7 +1897,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	}
 	recovery.NotificationReplyFinished("q1", second.Prompt.CommandID, errors.New("denied edited A"))
 	failed := 0
-	for _, reply := range recovery.quickReplyMut("q1").recoverable {
+	for _, reply := range recovery.quickReplyMut("q1", "q1").recoverable {
 		if reply.error != nil {
 			failed++
 		}
@@ -1872,7 +1918,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 		t.Fatalf("retry %q", retryA.Prompt.Payload.Text)
 	}
 	recovery.NotificationReplyFinished("q1", retryA.Prompt.CommandID, nil)
-	if !slices.ContainsFunc(recovery.quickReplyMut("q1").recoverable, func(reply RecoverableReply) bool {
+	if !slices.ContainsFunc(recovery.quickReplyMut("q1", "q1").recoverable, func(reply RecoverableReply) bool {
 		return reply.error != nil && *reply.error == "denied edited A"
 	}) {
 		t.Fatal("edited A stays recoverable")
@@ -1886,8 +1932,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 		t.Fatalf("restoration also retains displaced unsent drafts: %q", got)
 	}
 
-	dashboard := notificationsPaneDashboard()
-	dashboard.notificationDismissals.Mut().Remove("q1")
+	dashboard := answersDashboard()
 	// Hard-won: 56747ef: an older daemon's plain-text question entered the form loader.
 	if _, ok := dashboard.NotificationFormSession(); ok {
 		t.Fatal("a plain-text question has no form")
@@ -1899,12 +1944,17 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if anyLineContains(lines, "Waiting for the session's form update") {
 		t.Fatal("no form is awaited")
 	}
-	requireDashboardAction(t, dashboard.notificationAction(CommandIdNotificationClear), DashboardActionNone{})
+	// Dismissing an Answer is the daemon's action; the card stays until the
+	// daemon's projection drops it.
+	dismissed, ok := dashboard.notificationAction(CommandIdNotificationClear).(DashboardActionPriorityAction)
+	if !ok || dismissed.Request.Action != core.PriorityActionDismiss || dismissed.Request.SessionID != "q1" {
+		t.Fatalf("dismissal %#v", dismissed)
+	}
 	requireDashboardAction(t, dashboard.HandleKey(key(tea.KeyEnter)), DashboardActionOpen{SessionID: "q1"})
 	if dashboard.focus != FocusPrompt {
 		t.Fatalf("focus %v", dashboard.focus)
 	}
-	if len(dashboard.priorityDeck()) != 3 {
+	if len(dashboard.priorityDeck()) != 2 {
 		t.Fatal("opening keeps every card")
 	}
 	dashboard.focus = FocusSessions
@@ -1929,11 +1979,12 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	for _, id := range slices.Collect(sessions.Keys()) {
 		sessions.GetMut(id).WorkspaceID = "foreign"
 	}
-	delete(*foreign.sessionDetails.Mut(), "q1")
+	// With no loaded content, q1 is known only by when it was last active, and
+	// q2 not at all. q1 is the newest, so it leads the deck.
+	newest := uint64(100)
+	(*foreign.sessionDetails.Mut())["q1"] = &SessionDetail{lastActivityAtMs: &newest}
 	delete(*foreign.sessionDetails.Mut(), "q2")
-	// With no loaded details a card is as recent as its session record; q1's
-	// is the newest, so it leads the deck.
-	sessions.GetMut("q1").UpdatedAt = "2099-01-01T00:00:00Z"
+	projectTestPriority(foreign)
 	if _, ok := foreign.WantedSummarySessions()["q1"]; !ok {
 		t.Fatal("the displayed card's session is wanted")
 	}
@@ -1965,8 +2016,9 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if text := foreign.notificationCardText("q1", AttentionLevelWaiting); text != "Question from the other workspace" {
 		t.Fatalf("card text %q", text)
 	}
+	projectTestPriority(foreign)
 	foreign.HandleKey(altKey('['))
-	// Newest first: i1's update is more recent than q2's bare record.
+	// i1's update is more recent than q2's bare record.
 	if _, ok := foreign.WantedSummarySessions()["i1"]; !ok {
 		t.Fatal("the next card's session is wanted")
 	}
@@ -1984,6 +2036,10 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	family.SetFormHolders(holders)
 	unrelated := "Unrelated parent output"
 	mutableSessionDetail(family, parent).lastAgentMessage = &unrelated
+	approval := question("child-session")
+	approval.ToolPermission = &core.ToolPermissionForm{Skip: true}
+	child := "child-session"
+	serveFormCard(family, parent, &child, &approval)
 	if displayed, _ := family.DisplayedNotificationSessionID(); displayed != "child-session" {
 		t.Fatalf("displayed %q", displayed)
 	}
@@ -1992,18 +2048,6 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	}
 	if _, ok := family.WantedSummarySessions()["child-session"]; !ok {
 		t.Fatal("the child's summary is wanted")
-	}
-	if text := family.notificationCardText(parent, AttentionLevelWaiting); text != "Waiting for your input" {
-		t.Fatalf("card text %q", text)
-	}
-	family.SyncTranscriptHydration(map[string]struct{}{"child-session": {}})
-	if text := family.notificationCardText(parent, AttentionLevelWaiting); text != "loading…" {
-		t.Fatalf("card text %q", text)
-	}
-	// Cancellation/failure ends loading even if no message ever arrived.
-	family.SyncTranscriptHydration(map[string]struct{}{})
-	if text := family.notificationCardText(parent, AttentionLevelWaiting); text != "Waiting for your input" {
-		t.Fatalf("card text %q", text)
 	}
 	zeroMs := int64(0)
 	family.ApplyPreparedMaterializedSessionSummary(PreparedMaterializedSessionSummaryFromMaterialized(
@@ -2020,21 +2064,14 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if activity := (*family.sessionDetails.Get())["child-session"].lastActivityAtMs; activity != nil {
 		t.Fatalf("a zero activity is unknown: %d", *activity)
 	}
-	if text := family.notificationCardText(parent, AttentionLevelWaiting); text != "Waiting for your input" {
-		t.Fatalf("card text %q", text)
-	}
 	zero := uint64(0)
 	mutableSessionDetail(family, parent).lastActivityAtMs = &zero
 	family.state.Mut().Sessions.GetMut(parent).UpdatedAt = ""
-	if !anyLineContains(drawn(family, 120, 40), "age unknown") {
-		t.Fatal("an unknown age is said")
+	if lines := drawn(family, 120, 40); !anyLineContains(lines, "age unknown") || anyLineContains(lines, unrelated) {
+		t.Fatalf("an unknown age is said, and the parent's own output stays out of the child's form card: %#v", lines)
 	}
-
-	approval := question("child-session")
-	approval.ToolPermission = &core.ToolPermissionForm{Skip: true}
 	mutableSessionDetail(family, "child-session").pendingElicitations = []core.ElicitationRequest{approval}
-	child := "child-session"
-	serveFormCard(family, parent, &child, &approval)
+
 	if text := family.notificationMessage(parent, AttentionLevelWaiting); text != approval.Message {
 		t.Fatalf("message %q", text)
 	}
@@ -2043,11 +2080,8 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 		t.Fatal("child form is selectable")
 	}
 	entries := family.priorityDeck()
-	if len(entries) != 1 || entries[0].sessionID != parent {
+	if len(entries) != 1 || entries[0].item.SessionID != parent || entries[0].targetSessionID() != "child-session" {
 		t.Fatalf("entries %d", len(entries))
-	}
-	if target, _ := family.notificationDismissalTarget(parent); !reflect.DeepEqual(entries[0].target, target) {
-		t.Fatalf("target %#v", entries[0].target)
 	}
 	family.ShowPriority()
 	family.focus = FocusNotifications

@@ -1,10 +1,10 @@
 package tui
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -31,42 +31,34 @@ func activityStreamCards() *core.SnapshotMap[string, wiretypes.NotificationCard]
 
 func TestActivityStreamMergesEventsAndPreservesTheirTargets(t *testing.T) {
 	d := notificationsPaneDashboard()
-	d.SetNotificationCards(activityStreamCards())
+	setNotificationCardsForTest(d, activityStreamCards())
 	deck := d.priorityDeck()
-	if len(deck) != 4 {
-		t.Fatalf("got %d events, want 4", len(deck))
-	}
-	for i, want := range []struct {
-		session string
-		ordinal uint64
-		at      uint64
+	want := []struct {
+		session, message string
+		at               int64
 	}{
-		{"q1", 1, 10}, {"i1", 1, 20}, {"q1", 2, 30}, {"i1", 2, 30},
-	} {
-		e := &deck[i]
-		if e.sessionID != want.session || e.key().event.ordinal != want.ordinal || e.recency != want.at {
-			t.Fatalf("event %d: session=%s ordinal=%d time=%d, want %+v", i, e.sessionID, e.key().event.ordinal, e.recency, want)
-		}
-		item := e.itemIndex
-		if item < 0 || item >= len(e.published.Entries) || e.published.Entries[item].CompletedOrdinal != want.ordinal {
-			t.Fatalf("event %d targets item %d, want ordinal %d", i, item, want.ordinal)
-		}
+		{"q1", "first", 10}, {"i1", "second", 20}, {"q1", "third", 30}, {"i1", "tie", 30},
+	}
+	if len(deck) != len(want) {
+		t.Fatalf("got %d events, want %d", len(deck), len(want))
 	}
 	keys := make([]priorityCardKey, len(deck))
-	for i := range deck {
-		keys[i] = deck[i].key()
+	for i, entry := range deck {
+		if entry.item.SessionID != want[i].session || entry.item.Message == nil || entry.item.Message.MessageID != want[i].message || entry.item.CreatedAtMs != want[i].at {
+			t.Fatalf("event %d: %+v, want %+v", i, entry.item, want[i])
+		}
+		keys[i] = entry.key()
 	}
 	if keys[0] == keys[2] || keys[1] == keys[3] {
-		t.Fatalf("events in one session share a target: %v", keys)
+		t.Fatalf("events share a target: %v", keys)
 	}
 	if !d.focusPriorityCard(keys[0]) {
 		t.Fatal("cannot select first event")
 	}
-	d.SetNotificationCards(activityStreamCards())
-	republished := d.priorityDeck()
+	setNotificationCardsForTest(d, activityStreamCards())
 	var again []priorityCardKey
-	for i := range republished {
-		again = append(again, republished[i].key())
+	for _, entry := range d.priorityDeck() {
+		again = append(again, entry.key())
 	}
 	if !slices.Equal(keys, again) {
 		t.Fatalf("republication reordered events: %v -> %v", keys, again)
@@ -78,34 +70,31 @@ func TestActivityStreamMergesEventsAndPreservesTheirTargets(t *testing.T) {
 
 func TestActivityStreamIgnoresConversationReceipts(t *testing.T) {
 	d := notificationsPaneDashboard()
-	d.SetNotificationCards(activityStreamCards())
+	setNotificationCardsForTest(d, activityStreamCards())
 	state := *d.state.Get()
 	state.Sessions.GetMut("q1").ViewedThroughEventOrdinal = 1
 	d.SetState(state)
 	check := func() {
 		t.Helper()
-		deck := d.priorityDeck()
 		var got []string
-		for _, e := range deck {
-			if e.sessionID == "q1" {
-				got = append(got, e.published.Entries[e.itemIndex].Message.(core.EntryMessageFound).Value)
+		count := 0
+		for _, e := range d.priorityDeck() {
+			if e.item.SessionID == "q1" {
+				got = append(got, e.item.Message.MessageID)
+			}
+			if e.item.SessionID == "i1" {
+				count++
 			}
 		}
 		if !slices.Equal(got, []string{"first", "third"}) {
 			t.Fatalf("q1 events after receipt: %v", got)
-		}
-		count := 0
-		for _, e := range deck {
-			if e.sessionID == "i1" {
-				count++
-			}
 		}
 		if count != 2 {
 			t.Fatalf("reading q1 changed i1: %d events", count)
 		}
 	}
 	check()
-	d.SetNotificationCards(activityStreamCards())
+	setNotificationCardsForTest(d, activityStreamCards())
 	check()
 }
 
@@ -116,7 +105,7 @@ func TestActivityStreamCoalescesOnlyAdjacentSessionHeaders(t *testing.T) {
 	q1.Entries[1].CompletedAtMs = 15
 	q1.Entries = append(q1.Entries, core.NotificationStackEntry{CompletedOrdinal: 3, CompletedAtMs: 40,
 		Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "fourth"}})
-	d.SetNotificationCards(cards)
+	setNotificationCardsForTest(d, cards)
 	d.notifications.priority = priorityState{}
 	if d.notifications.messages == nil {
 		d.notifications.messages = make(map[notificationMessageKey]notificationMessage)
@@ -150,8 +139,7 @@ func TestActivityStreamCoalescesOnlyAdjacentSessionHeaders(t *testing.T) {
 	}
 	deck := d.priorityDeck()
 	key := deck[1].key()
-	control := SurfaceControlPriority{Kind: priorityControlCard, SessionID: key.sessionID,
-		DecisionID: key.decisionID, Event: key.event}
+	control := priorityCardControl(key)
 	area, ok := d.surfaceForm.ControlArea(control)
 	if !ok {
 		t.Fatal("headerless continuation has no clickable control")
@@ -163,52 +151,6 @@ func TestActivityStreamCoalescesOnlyAdjacentSessionHeaders(t *testing.T) {
 
 }
 
-func TestActivityStreamCapAndUnseenAcrossVisits(t *testing.T) {
-	d := notificationsPaneDashboard()
-	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-	card := wiretypes.NotificationCard{Badge: core.NotificationKindImportant, Dismissal: core.NotificationDismissalReadThrough{Value: 1002}}
-	for i := uint64(1); i <= 1001; i++ {
-		card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: i, CompletedAtMs: int64(i),
-			Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "update"}})
-	}
-	cards.Insert("q1", card)
-	d.SetNotificationCards(&cards)
-	d.notifications.priority = priorityState{}
-	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
-	deck := d.priorityDeck()
-	if len(deck) != 1000 || deck[0].key().event.ordinal != 2 || deck[999].key().event.ordinal != 1001 {
-		t.Fatalf("cap did not retain the latest 1000 events: len=%d", len(deck))
-	}
-	if got := d.PriorityWaiting(); got != 0 {
-		t.Fatalf("live Activity has %d unseen events", got)
-	}
-	d.SelectActiveSession("q2")
-	card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: 1002, CompletedAtMs: 1001,
-		Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "new at same time"}})
-	cards.Insert("q1", card)
-	d.SetNotificationCards(&cards)
-	if got := d.PriorityWaiting(); got != 1 {
-		t.Fatalf("away with one new event: %d unseen", got)
-	}
-	d.SetNotificationCards(&cards)
-	if got := d.PriorityWaiting(); got != 1 {
-		t.Fatalf("republishing changed unseen count to %d", got)
-	}
-	d.ShowPriority()
-	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
-	if got := d.PriorityWaiting(); got != 0 {
-		t.Fatalf("returning to Activity left %d unseen", got)
-	}
-	card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: 1003, CompletedAtMs: 1001,
-		Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "live at same time"}})
-	cards.Insert("q1", card)
-	d.SetNotificationCards(&cards)
-	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
-	if got := d.PriorityWaiting(); got != 0 {
-		t.Fatalf("live arrival left %d unseen", got)
-	}
-}
-
 func TestActivityStreamFollowsBottomUntilScrolledUp(t *testing.T) {
 	d := notificationsPaneDashboard()
 	d.notifications.priority = priorityState{}
@@ -218,7 +160,7 @@ func TestActivityStreamFollowsBottomUntilScrolledUp(t *testing.T) {
 		card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: n, CompletedAtMs: int64(n),
 			Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
 		cards.Insert("q1", card)
-		d.SetNotificationCards(&cards)
+		setNotificationCardsForTest(d, &cards)
 	}
 	for n := uint64(1); n <= 20; n++ {
 		appendEntry(n)
@@ -249,151 +191,12 @@ func TestActivityStreamFollowsBottomUntilScrolledUp(t *testing.T) {
 	}
 }
 
-func TestActivityFailureIdentitySurvivesRepublicationAndChangesForNewEpisodes(t *testing.T) {
-	for _, recorded := range []bool{true, false} {
-		name := "unreachable"
-		level := core.SessionAttentionUnreachable
-		if recorded {
-			name, level = "recorded failure", core.SessionAttentionFailed
-		}
-		t.Run(name, func(t *testing.T) {
-			d := notificationsPaneDashboard()
-			id := "failure"
-			session := runningSession()
-			session.ID = id
-			d.state.Mut().Sessions.Insert(id, session)
-			serveAttention(d, []string{id}, level)
-			setGeneration := func(generation uint64) {
-				d.notificationDismissals.Mut().Insert(id, core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: generation}})
-			}
-			if recorded {
-				setGeneration(1)
-			}
-			key := func() priorityCardKey {
-				t.Helper()
-				for _, entry := range d.priorityEntries(PriorityTabActivity) {
-					if entry.sessionID == id {
-						return entry.key()
-					}
-				}
-				t.Fatal("missing failure")
-				return priorityCardKey{}
-			}
-			first := key()
-			var firstTime uint64
-			for _, entry := range d.priorityEntries(PriorityTabActivity) {
-				if entry.sessionID == id {
-					firstTime = entry.recency
-				}
-			}
-			d.state.Mut().Sessions.GetMut(id).UpdatedAt = "2099-01-01T00:00:00Z"
-			for _, entry := range d.priorityEntries(PriorityTabActivity) {
-				if entry.sessionID == id && entry.recency != firstTime {
-					t.Fatalf("failure timestamp changed from %d to %d", firstTime, entry.recency)
-				}
-			}
-			d.notifications.priority = priorityState{}
-			newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
-			d.SelectActiveSession("q2")
-			if recorded {
-				setGeneration(1)
-			} else {
-				serveAttention(d, []string{id}, level)
-			}
-			if got := key(); got != first {
-				t.Fatalf("republication changed key: %v -> %v", first, got)
-			}
-			if got := d.PriorityWaiting(); got != 0 {
-				t.Fatalf("republication counted %d unseen", got)
-			}
-			if recorded {
-				setGeneration(2)
-			} else {
-				serveAttention(d, []string{id}, core.SessionAttentionIdle)
-				d.priorityEntries(PriorityTabActivity)
-				serveAttention(d, []string{id}, level)
-			}
-			if got := key(); got == first {
-				t.Fatalf("new episode reused key %v", got)
-			}
-			if got := d.PriorityWaiting(); got != 1 {
-				t.Fatalf("new episode counted %d unseen, want 1", got)
-			}
-		})
-	}
-}
-
-func TestActivityEvictionDoesNotBackfillAfterNewerEventDisappears(t *testing.T) {
-	d := notificationsPaneDashboard()
-	d.notifications.priority = priorityState{}
-	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-	card := wiretypes.NotificationCard{Badge: core.NotificationKindImportant}
-	for ordinal := uint64(1); ordinal <= 1001; ordinal++ {
-		card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: ordinal, CompletedAtMs: 10,
-			Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
-	}
-	cards.Insert("q1", card)
-	d.BeginPriorityPublication()
-	d.SetNotificationCards(&cards)
-	d.SetDecisionCards([]core.DecisionCard{decisionAt("old_decision", "q2", 1)})
-	d.EndPriorityPublication()
-	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
-	deck := d.priorityEntries(PriorityTabActivity)
-	if len(deck) != 1000 || deck[0].key().event.ordinal != 2 || deck[999].key().event.ordinal != 1001 {
-		t.Fatalf("initial capped deck has %d events; first and last should be 2 and 1001", len(deck))
-	}
-	d.SelectActiveSession("q2")
-	card.Entries = card.Entries[:1000]
-	cards.Insert("q1", card)
-	d.SetNotificationCards(&cards)
-	all, decisions := d.priorityCounts()
-	deck = d.priorityEntries(PriorityTabActivity)
-	if len(deck) != 999 || all != 999 || deck[0].key().event.ordinal != 2 {
-		t.Fatalf("discarded events returned: deck=%d activity=%d", len(deck), all)
-	}
-	if unseen := d.PriorityWaiting(); unseen != 0 {
-		t.Fatalf("removed event produced %d unseen", unseen)
-	}
-	if decisions != 1 || len(d.priorityEntries(PriorityTabDecisions)) != 1 {
-		t.Fatalf("old decision was removed: decisions=%d", decisions)
-	}
-	// Repeated publication, including the discarded oldest event, cannot
-	// restore it after the deck has shrunk below the cap.
-	d.SetNotificationCards(&cards)
-	if deck := d.priorityEntries(PriorityTabActivity); len(deck) != 999 || deck[0].key().event.ordinal != 2 {
-		t.Fatalf("republication restored a discarded event: %d events", len(deck))
-	}
-	late := runningSession()
-	late.ID = "late"
-	late.UpdatedAt = ""
-	d.state.Mut().Sessions.Insert(late.ID, late)
-	oldTime := uint64(1)
-	(*d.sessionDetails.Mut())[late.ID] = &SessionDetail{lastActivityAtMs: &oldTime}
-	serveAttention(d, []string{late.ID}, core.SessionAttentionUnreachable)
-	deck = d.priorityEntries(PriorityTabActivity)
-	if len(deck) != 1000 || deck[len(deck)-1].sessionID != "late" || deck[0].key().event.ordinal != 2 {
-		t.Fatalf("late older event missing or discarded event returned: %d entries", len(deck))
-	}
-	if unseen := d.PriorityWaiting(); unseen != 1 {
-		t.Fatalf("late event counted %d unseen, want 1", unseen)
-	}
-	card.Entries = card.Entries[1:]
-	cards.Insert("q1", card)
-	d.SetNotificationCards(&cards)
-	d.priorityEntries(PriorityTabActivity)
-	for key := range d.activity.discarded {
-		if key.sessionID == "q1" && key.event.ordinal == 1 {
-			t.Fatal("unpublished discarded key was retained")
-		}
-	}
-}
-
 func TestCollapsedFeedHydratesAllEventsWithoutSelection(t *testing.T) {
 	d := notificationsPaneDashboard()
 	cards := activityStreamCards()
 	i1 := editCard(cards, "i1")
 	i1.Entries = i1.Entries[:1]
-	d.SetNotificationCards(cards)
+	setNotificationCardsForTest(d, cards)
 	d.notifications.priority = priorityState{}
 	terminal := newRatatuiTestTerminal(120, 60)
 	lines := terminal.drawPriority(d, nil)
@@ -449,7 +252,7 @@ func TestActivityProjectionShowsClippedOriginAndSelectsVisibleEvents(t *testing.
 			Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
 	}
 	cards.Insert("q1", card)
-	d.SetNotificationCards(&cards)
+	setNotificationCardsForTest(d, &cards)
 	terminal := newRatatuiTestTerminal(70, 12)
 	lines := terminal.drawPriority(d, nil)
 	if !strings.Contains(lines[0], "Priority · Newest question") {
@@ -460,7 +263,7 @@ func TestActivityProjectionShowsClippedOriginAndSelectsVisibleEvents(t *testing.
 		t.Fatalf("only %d visible events", len(visible))
 	}
 	event := visible[len(visible)-2]
-	if event.key.event.ordinal <= 1 {
+	if event.key == d.priorityDeck()[0].key() {
 		t.Fatalf("event is not headerless: %#v", event.key)
 	}
 	selection := chat.NewSelectionState()
@@ -511,7 +314,7 @@ func TestNarrowActivityDecisionHeaderKeepsSessionTitle(t *testing.T) {
 	checkin.SessionID = "d1"
 	checkin.ReviewRound = 12345
 	checkin.CreatedAtMs = 100
-	d.SetDecisionCards([]core.DecisionCard{checkin})
+	setDecisionCardsForTest(d, []core.DecisionCard{checkin})
 	lines := newRatatuiTestTerminal(28, 14).drawPriority(d, nil)
 	if !anyLineContains(lines, "Decider d1") {
 		t.Fatalf("narrow decision lost session title:\n%s", strings.Join(lines, "\n"))
@@ -533,7 +336,7 @@ func TestCollapsedActivityKeyboardStartsInVisibleWindow(t *testing.T) {
 				card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: i, CompletedAtMs: int64(i), Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
 			}
 			cards.Insert("q1", card)
-			d.SetNotificationCards(&cards)
+			setNotificationCardsForTest(d, &cards)
 			terminal := newRatatuiTestTerminal(80, 12)
 			terminal.drawPriority(d, nil)
 			d.scrollNotification(-40)
@@ -558,7 +361,7 @@ func TestCollapsedActivityKeepsVisibleSelectionAndRejectsStaleProjection(t *test
 	d := notificationsPaneDashboard()
 	d.notifications.priority = priorityState{}
 	cards := activityStreamCards()
-	d.SetNotificationCards(cards)
+	setNotificationCardsForTest(d, cards)
 	newRatatuiTestTerminal(80, 25).drawPriority(d, nil)
 	deck := d.priorityDeck()
 	selected := deck[1].key()
@@ -568,247 +371,10 @@ func TestCollapsedActivityKeepsVisibleSelectionAndRejectsStaleProjection(t *test
 		t.Fatalf("visible selection did not advance: %v", active)
 	}
 	// Switching tabs invalidates the last drawn geometry, even before a redraw.
-	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetPriorityTab(PriorityTabNotifications)
 	d.SetPriorityTab(PriorityTabActivity)
 	if len(d.notifications.visiblePriorityEvents) != 0 {
 		t.Fatal("geometry from another tab survived")
-	}
-}
-
-func TestActivityMissingTimesUseCardAndSessionRecency(t *testing.T) {
-	d := notificationsPaneDashboard()
-	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-	cards.Insert("q1", wiretypes.NotificationCard{SinceMs: 80, Badge: core.NotificationKindImportant,
-		Entries: []core.NotificationStackEntry{
-			{CompletedOrdinal: 1, CompletedAtMs: 0, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}},
-			{CompletedOrdinal: 2, CompletedAtMs: 100, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}},
-			{CompletedOrdinal: 3, CompletedAtMs: -1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}},
-		}, Form: &wiretypes.CardForm{RaisedAtMs: 0, RequestID: "form", Message: "question"}})
-	cards.Insert("i1", wiretypes.NotificationCard{Badge: core.NotificationKindImportant,
-		Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}})
-	sessionTime := uint64(75)
-	mutableSessionDetail(d, "i1").lastActivityAtMs = &sessionTime
-	d.SetNotificationCards(&cards)
-	deck := d.priorityEntries(PriorityTabActivity)
-	type stamp struct {
-		session string
-		kind    priorityEventKind
-		ordinal uint64
-		at      uint64
-	}
-	var got []stamp
-	for _, event := range deck {
-		got = append(got, stamp{event.sessionID, event.key().event.kind, event.key().event.ordinal, event.recency})
-	}
-	want := []stamp{{"i1", priorityEventCompletion, 1, 75}, {"q1", priorityEventForm, 0, 80},
-		{"q1", priorityEventCompletion, 1, 100}, {"q1", priorityEventCompletion, 2, 100}, {"q1", priorityEventCompletion, 3, 100}}
-	if !slices.Equal(got, want) {
-		t.Fatalf("events and times %+v, want %+v", got, want)
-	}
-}
-
-func TestActivityMissingTimeEventSurvivesCap(t *testing.T) {
-	d := notificationsPaneDashboard()
-	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-	card := wiretypes.NotificationCard{Badge: core.NotificationKindImportant}
-	for ordinal := uint64(1); ordinal <= 1001; ordinal++ {
-		at := int64(ordinal)
-		if ordinal == 1 {
-			at = 0
-		}
-		card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: ordinal, CompletedAtMs: at, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
-	}
-	cards.Insert("q1", card)
-	d.SetNotificationCards(&cards)
-	deck := d.priorityEntries(PriorityTabActivity)
-	if len(deck) != 1000 || !slices.ContainsFunc(deck, func(event NotificationEntry) bool { return event.key().event.ordinal == 1 && event.recency == 1001 }) {
-		t.Fatalf("unstamped event evicted or incorrect recency: %d events", len(deck))
-	}
-}
-
-func TestActivityShowsFailureAfterPublishedEventWithoutAnotherTitle(t *testing.T) {
-	for _, attention := range []core.SessionAttention{core.SessionAttentionFailed, core.SessionAttentionUnreachable} {
-		t.Run(string(attention), func(t *testing.T) {
-			d := notificationsPaneDashboard()
-			d.notifications.priority = priorityState{}
-			cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-			cards.Insert("q1", wiretypes.NotificationCard{Badge: core.NotificationKindImportant, SinceMs: 10,
-				Entries:   []core.NotificationStackEntry{{CompletedOrdinal: 1, CompletedAtMs: 10, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}},
-				Dismissal: core.NotificationDismissalReadThrough{Value: 1}})
-			d.SetNotificationCards(&cards)
-			when := uint64(40)
-			mutableSessionDetail(d, "q1").lastActivityAtMs = &when
-			serveAttention(d, []string{"q1"}, attention)
-			reason := "target exploded during launch"
-			d.state.Mut().Sessions.GetMut("q1").LastError = &reason
-			// Even while the transcript is loading, the failure reason is known.
-			mutableSessionDetail(d, "q1").transcriptHydration = TranscriptHydrationLoading
-			terminal := newRatatuiTestTerminal(120, 30)
-			lines := terminal.drawPriority(d, nil)
-			deck := d.priorityDeck()
-			if len(deck) != 2 || deck[0].published == nil || !deck[1].isFailure() {
-				t.Fatalf("events %+v", deck)
-			}
-			failureKey := deck[1].key()
-			if deck[1].target != nil {
-				t.Fatalf("failure inherited notification target %#v", deck[1].target)
-			}
-			body := "× target exploded during launch"
-			if attention == core.SessionAttentionUnreachable {
-				body = "× The session's worker cannot be reached."
-			}
-			if !anyLineContains(lines, body) {
-				t.Fatalf("failure status %q missing:\n%s", body, strings.Join(lines, "\n"))
-			}
-			count := 0
-			for _, line := range lines {
-				if strings.Contains(line, "Newest question") {
-					count++
-				}
-			}
-			if count != 1 {
-				t.Fatalf("session title appears %d times:\n%s", count, strings.Join(lines, "\n"))
-			}
-			empty := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-			d.SetNotificationCards(&empty)
-			deck = d.priorityDeck()
-			if len(deck) != 1 || deck[0].key() != failureKey {
-				t.Fatalf("failure identity changed after notification removal: %+v", deck)
-			}
-			decision := decisionAt("decision", "q1", 50)
-			d.SetDecisionCards([]core.DecisionCard{decision})
-			d.SetPriorityTab(PriorityTabDecisions)
-			if !d.focusPriorityCard(priorityCardKey{sessionID: "q1", decisionID: decision.DecisionID}) {
-				t.Fatal("decision unavailable")
-			}
-			d.focus = FocusNotifications
-			terminal.drawPriority(d, nil)
-			d.HandleKey(altKey('1'))
-			if action, ok := tabDecisionAction(d, 1).(DashboardActionRespondDecision); !ok || action.DecisionID != decision.DecisionID {
-				t.Fatalf("decision action changed: %#v", action)
-			}
-		})
-	}
-}
-
-func TestActivityUnstampedEventKeepsAgeUnknownDespiteSortFallback(t *testing.T) {
-	for _, fixture := range []struct {
-		name string
-		form bool
-		at   int64
-		want string
-	}{
-		{"completion missing", false, 0, "age unknown"},
-		{"completion negative", false, -1, "age unknown"},
-		{"completion stamped", false, 30_000, "1m ago"},
-		{"form missing", true, 0, "age unknown"},
-		{"form negative", true, -1, "age unknown"},
-		{"form stamped", true, 30_000, "1m ago"},
-	} {
-		t.Run(fixture.name, func(t *testing.T) {
-			d := notificationsPaneDashboard()
-			d.notifications.priority = priorityState{}
-			d.nowFunc = func() time.Time { return time.Unix(100, 0) }
-			card := wiretypes.NotificationCard{SinceMs: 30_000, Badge: core.NotificationKindImportant}
-			if fixture.form {
-				card.Form = &wiretypes.CardForm{RaisedAtMs: fixture.at, RequestID: "request", Message: "question"}
-			} else {
-				card.Entries = []core.NotificationStackEntry{{CompletedOrdinal: 1, CompletedAtMs: fixture.at, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}
-			}
-			cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-			cards.Insert("q1", card)
-			d.SetNotificationCards(&cards)
-			deck := d.priorityDeck()
-			if len(deck) != 1 || deck[0].recency != 30_000 {
-				t.Fatalf("sort fallback: %+v", deck)
-			}
-			lines := newRatatuiTestTerminal(100, 25).drawPriority(d, nil)
-			if !anyLineContains(lines, fixture.want) {
-				t.Fatalf("missing %q:\n%s", fixture.want, strings.Join(lines, "\n"))
-			}
-		})
-	}
-}
-
-func TestActivityFIFOReconcilesPublicationsWhileAway(t *testing.T) {
-	d := notificationsPaneDashboard()
-	d.ShowSession()
-	d.BeginPriorityPublication()
-	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-	q1 := wiretypes.NotificationCard{SinceMs: 100_000, Badge: core.NotificationKindImportant,
-		Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, CompletedAtMs: 100_000, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}}
-	i1 := wiretypes.NotificationCard{SinceMs: 200_000, Badge: core.NotificationKindImportant,
-		Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, CompletedAtMs: 200_000, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}}
-	cards.Insert("q1", q1)
-	cards.Insert("i1", i1)
-	d.SetNotificationCards(&cards)
-	d.EndPriorityPublication()
-	ids := func() []priorityCardKey {
-		var keys []priorityCardKey
-		for _, event := range d.priorityEntries(PriorityTabActivity) {
-			keys = append(keys, event.key())
-		}
-		return keys
-	}
-	initial := ids()
-	if len(initial) != 2 || initial[0].sessionID != "q1" || initial[1].sessionID != "i1" {
-		t.Fatalf("bootstrap order %v", initial)
-	}
-	if d.PriorityWaiting() != 2 {
-		t.Fatalf("initial unseen %d", d.PriorityWaiting())
-	}
-	// One publication carries an old completion and an old unreachable
-	// episode: both append, with the failure last, before Activity is opened.
-	d.BeginPriorityPublication()
-	q1.Entries = append(q1.Entries, core.NotificationStackEntry{CompletedOrdinal: 2, CompletedAtMs: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
-	cards.Insert("q1", q1)
-	d.SetNotificationCards(&cards)
-	failure := runningSession()
-	failure.ID = "offline"
-	failure.UpdatedAt = ""
-	d.state.Mut().Sessions.Insert(failure.ID, failure)
-	old := uint64(1)
-	(*d.sessionDetails.Mut())[failure.ID] = &SessionDetail{lastActivityAtMs: &old}
-	serveAttention(d, []string{failure.ID}, core.SessionAttentionUnreachable)
-	// A read during a publication sees the previous complete queue.
-	if got := ids(); !slices.Equal(got, initial) {
-		t.Fatalf("intermediate publication visible: %v", got)
-	}
-	d.EndPriorityPublication()
-	got := ids()
-	if len(got) != 4 || !slices.Equal(got[:2], initial) || got[2].sessionID != "q1" || got[2].event.ordinal != 2 || got[3].sessionID != "offline" {
-		t.Fatalf("arrivals not appended: %v", got)
-	}
-	deck := d.priorityDeck()
-	if !deck[3].unstamped {
-		t.Fatal("new failure showed transcript age as failure age")
-	}
-	if d.PriorityWaiting() != 4 {
-		t.Fatalf("unseen before visit %d", d.PriorityWaiting())
-	}
-	d.SetNotificationCards(&cards)
-	if again := ids(); !slices.Equal(got, again) {
-		t.Fatalf("republication reordered %v -> %v", got, again)
-	}
-	d.ShowPriority()
-	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
-	if d.PriorityWaiting() != 0 {
-		t.Fatalf("live unseen %d", d.PriorityWaiting())
-	}
-	d.SelectActiveSession("q2")
-	d.BeginPriorityPublication()
-	q1.Entries = q1.Entries[1:]
-	cards.Insert("q1", q1)
-	i1.Entries = append(i1.Entries, core.NotificationStackEntry{CompletedOrdinal: 2, CompletedAtMs: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
-	cards.Insert("i1", i1)
-	d.SetNotificationCards(&cards)
-	d.EndPriorityPublication()
-	got = ids()
-	if len(got) != 4 || got[0] != initial[1] || got[1].event.ordinal != 2 || got[1].sessionID != "q1" || got[2].sessionID != "offline" || got[3].sessionID != "i1" || got[3].event.ordinal != 2 {
-		t.Fatalf("withdrawal or new arrival reordered survivors: %v", got)
-	}
-	if d.PriorityWaiting() != 1 {
-		t.Fatalf("unseen after visit %d", d.PriorityWaiting())
 	}
 }
 
@@ -822,7 +388,7 @@ func TestChainedCompletionsKeepTheirSeverityWhenSelected(t *testing.T) {
 		{CompletedOrdinal: 3, CompletedAtMs: 3, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "update"}},
 	}}
 	cards.Insert("q1", card)
-	d.SetNotificationCards(&cards)
+	setNotificationCardsForTest(d, &cards)
 	d.notifications.messages = make(map[notificationMessageKey]notificationMessage)
 	for _, message := range []string{"first", "question", "update"} {
 		text := message
@@ -831,7 +397,7 @@ func TestChainedCompletionsKeepTheirSeverityWhenSelected(t *testing.T) {
 	terminal := newRatatuiTestTerminal(120, 35)
 	check := func(lines []string) {
 		t.Helper()
-		for _, text := range []string{"? question", "! update"} {
+		for _, text := range []string{"! question", "! update"} {
 			if !anyLineContains(lines, text) {
 				t.Fatalf("missing %q:\n%s", text, strings.Join(lines, "\n"))
 			}
@@ -856,173 +422,17 @@ func TestChainedCompletionsKeepTheirSeverityWhenSelected(t *testing.T) {
 	}
 }
 
-func TestActivityUnmuteSuppressesPublishedHistory(t *testing.T) {
-	d := notificationsPaneDashboard()
-	d.notifications.priority = priorityState{}
-	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-	card := wiretypes.NotificationCard{Badge: core.NotificationKindImportant}
-	for i := uint64(1); i <= 1001; i++ {
-		card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: i, CompletedAtMs: int64(i), Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
-	}
-	cards.Insert("q1", card)
-	oldDecision := decisionAt("old", "q1", 1)
-	checkin := decisionAt("checkin", "q1", 2000)
-	checkin.Kind = core.DecisionCardKindReviewCheckin
-	d.BeginPriorityPublication()
-	d.SetNotificationCards(&cards)
-	d.SetDecisionCards([]core.DecisionCard{oldDecision, checkin})
-	d.EndPriorityPublication()
-	if len(d.priorityEntries(PriorityTabActivity)) != 1000 || len(d.activity.discarded) == 0 {
-		t.Fatal("initial history should be capped")
-	}
-	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
-	d.SelectActiveSession("q2")
-	// The daemon drops notification cards while muted; decision cards can
-	// arrive on a separate feed and initially still carry the old flag.
-	d.BeginPriorityPublication()
-	d.state.Mut().Sessions.GetMut("q1").NotificationsIgnored = true
-	cards.Remove("q1")
-	d.SetNotificationCards(&cards)
-	serveAttention(d, []string{"q1"}, core.SessionAttentionUnreachable)
-	d.EndPriorityPublication()
-	foundCheckin := false
-	for _, event := range d.priorityEntries(PriorityTabActivity) {
-		if event.sessionID == "q1" && (event.decision == nil || !event.decision.IsReviewCheckin()) {
-			t.Fatalf("muted event remains: %+v", event.key())
-		}
-		foundCheckin = foundCheckin || event.decision != nil && event.decision.IsReviewCheckin()
-	}
-	if !foundCheckin {
-		t.Fatal("mute hid the review check-in")
-	}
-	for key := range d.activity.discarded {
-		if key.sessionID == "q1" && key.decisionID != "checkin" {
-			t.Fatalf("muted event retained a slot: %+v", key)
-		}
-	}
-	oldDecision.HiddenInPriority = true
-	d.SetDecisionCards([]core.DecisionCard{oldDecision, checkin})
-	// Completion and form appeared while muted; the restored card and the
-	// unmute state arrive in one runtime publication.
-	card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: 1002, CompletedAtMs: 1002, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
-	card.Form = &wiretypes.CardForm{RequestID: "muted-form", RaisedAtMs: 1002, Message: "question"}
-	d.BeginPriorityPublication()
-	d.state.Mut().Sessions.GetMut("q1").NotificationsIgnored = false
-	cards.Insert("q1", card)
-	d.SetNotificationCards(&cards)
-
-	d.EndPriorityPublication()
-
-	oldDecision.HiddenInPriority = false
-	d.SetDecisionCards([]core.DecisionCard{oldDecision, checkin})
-	deck := d.priorityEntries(PriorityTabActivity)
-	for _, event := range deck {
-		if event.sessionID == "q1" && (event.decision == nil || !event.decision.IsReviewCheckin()) {
-			t.Fatalf("unmute backfilled history: %+v", event.key())
-		}
-	}
-	if got := d.PriorityWaiting(); got != 0 {
-		t.Fatalf("unmute yielded %d unseen", got)
-	}
-	if got := len(d.priorityEntries(PriorityTabDecisions)); got < 2 {
-		t.Fatalf("Decisions should remain independent: got %d", got)
-	}
-	card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: 1003, CompletedAtMs: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
-	cards.Insert("q1", card)
-	d.SetNotificationCards(&cards)
-	deck = d.priorityEntries(PriorityTabActivity)
-	if len(deck) == 0 || deck[len(deck)-1].key().event.ordinal != 1003 {
-		t.Fatalf("new completion did not append: %+v", deck)
-	}
-	if got := d.PriorityWaiting(); got != 1 {
-		t.Fatalf("new completion yielded %d unseen", got)
-	}
-	newDecision := decisionAt("new", "q1", 1)
-	d.SetDecisionCards([]core.DecisionCard{oldDecision, checkin, newDecision})
-	deck = d.priorityEntries(PriorityTabActivity)
-	if deck[len(deck)-1].key().decisionID != "new" || d.PriorityWaiting() != 2 {
-		t.Fatalf("new decision did not append and count: last=%+v, unseen=%d", deck[len(deck)-1].key(), d.PriorityWaiting())
-	}
-	// Once withdrawn, discarded identities need no retained bookkeeping.
-	card.Entries = card.Entries[len(card.Entries)-1:]
-	card.Form = nil
-	cards.Insert("q1", card)
-	d.SetNotificationCards(&cards)
-	d.priorityEntries(PriorityTabActivity)
-	for key := range d.activity.discarded {
-		if key.sessionID == "q1" && key.event.kind == priorityEventCompletion {
-			t.Fatalf("withdrawn completion retained: %+v", key)
-		}
-	}
-}
-
-func TestActivityFailureKeepsPositionDuringUnrelatedDismissal(t *testing.T) {
-	d := notificationsPaneDashboard()
-	d.ShowSession()
-	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-	d.SetNotificationCards(&cards)
-	id := "failure"
-	session := runningSession()
-	session.ID = id
-	d.state.Mut().Sessions.Insert(id, session)
-	serveAttention(d, []string{id}, core.SessionAttentionUnreachable)
-	read := core.NotificationDismissalReadThrough{Value: 7}
-	d.notificationDismissals.Mut().Insert(id, read)
-	deck := d.priorityEntries(PriorityTabActivity)
-	if len(deck) != 1 || deck[0].sessionID != id {
-		t.Fatalf("initial failure: %+v", deck)
-	}
-	failure := deck[0].key()
-	cards.Insert("q1", wiretypes.NotificationCard{Badge: core.NotificationKindImportant, Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}})
-	d.SetNotificationCards(&cards)
-	if _, ok := d.beginDismissNotificationFor(id); ok {
-		t.Fatal("offered a read-through dismissal")
-	}
-	d.submitNotificationTarget(id, read)
-	deck = d.priorityEntries(PriorityTabActivity)
-	if len(deck) != 2 || deck[0].key() != failure || deck[1].sessionID != "q1" {
-		t.Fatalf("read-through dismissal changed FIFO position: %+v", deck)
-	}
-	if _, ok := d.beginDismissNotificationFor(id); ok {
-		t.Fatal("allowed a second concurrent dismissal")
-	}
-	// An accepted read receipt also must not hide the independent failure.
-	mutableSessionDetail(d, id).notificationDismissal = NotificationDismissalStateAccepted{Target: read}
-	deck = d.priorityEntries(PriorityTabActivity)
-	if len(deck) != 2 || deck[0].key() != failure {
-		t.Fatalf("accepted read-through hid or moved failure: %+v", deck)
-	}
-	// A previous failure generation may still be in flight when another is
-	// published; only the matching failure is suppressed.
-	old := core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: 1}}
-	current := core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: 2}}
-	mutableSessionDetail(d, id).notificationDismissal = NotificationDismissalStateSubmitting{Value: old}
-	d.notificationDismissals.Mut().Insert(id, current)
-	deck = d.priorityEntries(PriorityTabActivity)
-	if len(deck) != 2 || deck[1].sessionID != id || deck[1].key().event.ordinal != 2 {
-		t.Fatalf("old failure dismissal hid new generation: %+v", deck)
-	}
-	mutableSessionDetail(d, id).notificationDismissal = NotificationDismissalStateSubmitting{Value: current}
-	deck = d.priorityEntries(PriorityTabActivity)
-	if len(deck) != 1 || deck[0].sessionID != "q1" {
-		t.Fatalf("matching dismissal did not hide failure: %+v", deck)
-	}
-	mutableSessionDetail(d, id).notificationDismissal = NotificationDismissalStateAccepted{Target: current}
-	if deck = d.priorityEntries(PriorityTabActivity); len(deck) != 1 || deck[0].sessionID != "q1" {
-		t.Fatalf("accepted matching dismissal did not hide failure: %+v", deck)
-	}
-}
-
 func TestEmptyDecisionsHintDoesNotDescribeSeenActivityAsWaiting(t *testing.T) {
 	d := notificationsPaneDashboard()
 	d.notifications.priority = priorityState{}
 	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 	card := wiretypes.NotificationCard{Badge: core.NotificationKindImportant, Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}}
 	cards.Insert("q1", card)
-	d.SetNotificationCards(&cards)
+	setNotificationCardsForTest(d, &cards)
 	terminal := newRatatuiTestTerminal(120, 30)
 	terminal.drawPriority(d, nil)
-	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetActivityReadPending(d.TakeDrawnActivity())
+	d.SetPriorityTab(PriorityTabNotifications)
 	check := func(wantUnseen int) {
 		t.Helper()
 		lines := terminal.drawPriority(d, nil)
@@ -1036,7 +446,7 @@ func TestEmptyDecisionsHintDoesNotDescribeSeenActivityAsWaiting(t *testing.T) {
 	check(0)
 	card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: 2, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
 	cards.Insert("q1", card)
-	d.SetNotificationCards(&cards)
+	setNotificationCardsForTest(d, &cards)
 	check(1)
 }
 
@@ -1046,7 +456,7 @@ func TestActivityCountsOnlyEventsRenderedInStream(t *testing.T) {
 	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 	card := wiretypes.NotificationCard{Badge: core.NotificationKindImportant, Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}}
 	cards.Insert("q1", card)
-	d.SetNotificationCards(&cards)
+	setNotificationCardsForTest(d, &cards)
 	if got := d.PriorityWaiting(); got != 1 {
 		t.Fatalf("undrawn Activity count = %d, want 1", got)
 	}
@@ -1059,13 +469,17 @@ func TestActivityCountsOnlyEventsRenderedInStream(t *testing.T) {
 		t.Fatalf("tab-only Activity marked viewed: %d", got)
 	}
 	d.ShowPriority()
+	drawn(d, 120, 30)
+	d.SetActivityReadPending(d.TakeDrawnActivity())
 	lines := drawn(d, 120, 30)
 	if d.PriorityWaiting() != 0 || !anyLineContains(lines, "Activity (0)") || !anyLineContains(lines, "0 updates") {
 		t.Fatalf("visible Activity did not clear counts in the same frame:\n%s", strings.Join(lines, "\n"))
 	}
 	card.Entries = append(card.Entries, core.NotificationStackEntry{CompletedOrdinal: 2, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}})
 	cards.Insert("q1", card)
-	d.SetNotificationCards(&cards)
+	setNotificationCardsForTest(d, &cards)
+	drawn(d, 120, 30)
+	d.SetActivityReadPending(d.TakeDrawnActivity())
 	lines = drawn(d, 120, 30)
 	if d.PriorityWaiting() != 0 || !anyLineContains(lines, "Activity (0)") || !anyLineContains(lines, "0 updates") {
 		t.Fatalf("live arrival blinked as unseen:\n%s", strings.Join(lines, "\n"))
@@ -1084,7 +498,7 @@ func TestChainedFormKeepsQuestionMarker(t *testing.T) {
 		Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, CompletedAtMs: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "done"}}},
 		Form:    &form,
 	})
-	d.SetNotificationCards(&cards)
+	setNotificationCardsForTest(d, &cards)
 	message := "Completed work"
 	d.notifications.messages = map[notificationMessageKey]notificationMessage{messageKey("q1", NotificationReadSourceItem{Value: "done"}): {text: &message}}
 	terminal := newRatatuiTestTerminal(120, 30)
@@ -1097,8 +511,8 @@ func TestChainedFormKeepsQuestionMarker(t *testing.T) {
 		t.Fatalf("cannot select the form: %+v", deck)
 	}
 	lines = terminal.drawPriority(d, nil)
-	if !anyLineContains(lines, "? Loading form") {
-		t.Fatalf("selected form is missing question marker:\n%s", strings.Join(lines, "\n"))
+	if !anyLineContains(lines, "Choose a direction") {
+		t.Fatalf("selected form lost prompt:\n%s", strings.Join(lines, "\n"))
 	}
 	for _, line := range lines {
 		if strings.Contains(line, "? ? ") {
@@ -1112,6 +526,7 @@ func TestActivityWorkCompleteBodyClickSelectsAndExpandsCard(t *testing.T) {
 	v := d.verdict("d1")
 	v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "ep-click-1", IdleSinceMs: 100}
 	d.setSessionVerdict("d1", v)
+	projectTestPriority(d)
 	d.notifications.priority = priorityState{}
 	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
 	if !d.notifications.priority.current().collapsed {
@@ -1123,7 +538,7 @@ func TestActivityWorkCompleteBodyClickSelectsAndExpandsCard(t *testing.T) {
 	var otherKey *priorityCardKey
 	for i := range deck {
 		k := deck[i].key()
-		if deck[i].workComplete != nil && deck[i].workComplete.EpisodeID == "ep-click-1" {
+		if deck[i].item.EpisodeID == "ep-click-1" {
 			workKey = &k
 		} else if otherKey == nil {
 			otherKey = &k
@@ -1187,7 +602,7 @@ func TestDecisionsOrdinaryCardHeaderClickSelectsInactiveCard(t *testing.T) {
 	}
 	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 	cards.Insert("d2", qCard)
-	d.SetNotificationCards(&cards)
+	setNotificationCardsForTest(d, &cards)
 	attn := core.NewSnapshotMap[string, core.SessionAttention]()
 	for id, level := range d.servedAttention.Get().All() {
 		attn.Insert(id, *level)
@@ -1198,8 +613,9 @@ func TestDecisionsOrdinaryCardHeaderClickSelectsInactiveCard(t *testing.T) {
 	v := d.verdict("d1")
 	v.WorkComplete = &core.WorkCompleteNotice{EpisodeID: "ep-header-1", IdleSinceMs: now - 10_000}
 	d.setSessionVerdict("d1", v)
+	projectTestPriority(d)
 
-	d.SetPriorityTab(PriorityTabDecisions)
+	d.SetPriorityTab(PriorityTabNotifications)
 	newRatatuiTestTerminal(120, 80).drawPriority(d, nil)
 
 	deck := d.priorityDeck()
@@ -1207,11 +623,11 @@ func TestDecisionsOrdinaryCardHeaderClickSelectsInactiveCard(t *testing.T) {
 	for i := range deck {
 		k := deck[i].key()
 		switch {
-		case deck[i].workComplete != nil:
+		case deck[i].item.EpisodeID != "":
 			workKey = &k
 		case deck[i].decision != nil:
 			decisionKey = &k
-		case deck[i].sessionID == "d2":
+		case deck[i].item.SessionID == "d2":
 			questionKey = &k
 		}
 	}
@@ -1243,17 +659,17 @@ func TestDecisionsOrdinaryCardHeaderClickSelectsInactiveCard(t *testing.T) {
 	if active := d.notifications.priority.current().active; active == nil || *active != *questionKey {
 		t.Fatalf("clicking native request Decisions header gave active=%v, want %+v", active, *questionKey)
 	}
-	d.SetDecisionCards(nil)
+	setDecisionCardsForTest(d, nil)
 	if title, _, ok := d.newestDecisionPreview(); !ok || title != form.Message {
 		t.Fatalf("expected the native request alone in the preview, got %q", title)
 	}
 }
 
-func TestActivityFeedReadKeepsMessageAfterPrune(t *testing.T) {
+func TestPriorityActivityReadKeepsMessageAfterPrune(t *testing.T) {
 	d := notificationsPaneDashboard()
-	item := core.NotificationStackEntry{CompletedOrdinal: 5, CompletedAtMs: 10, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "retained"}}
-	feed := core.ActivityFeed{Revision: 1, HighWaterSeq: 42, Entries: []core.ActivityFeedEntry{{Kind: core.ActivityCompletion, SessionID: "q1", Seq: 42, Completion: &item, CreatedAtMs: 10}}}
-	d.SetActivityFeed(&feed)
+	item := core.PriorityItem{ID: "reply:q1:retained", SessionID: "q1", Kind: core.PriorityKindUpdate, Seq: 42, UnreadSeq: 42, Historical: true, Message: &core.PriorityMessageRef{MessageID: "retained"}, Actions: core.PriorityActions{OpenSession: true}}
+	feed := core.PriorityActivity{Incarnation: testPriorityIncarnation, Revision: 1, HighWaterSeq: 42, UnreadCount: 1, Items: []core.PriorityItem{item}}
+	d.SetPriority(nil, &feed)
 	if d.PriorityWaiting() != 1 {
 		t.Fatalf("unseen = %d", d.PriorityWaiting())
 	}
@@ -1269,161 +685,257 @@ func TestActivityFeedReadKeepsMessageAfterPrune(t *testing.T) {
 	}
 	read := feed
 	read.Revision++
-	read.ReadThroughSeq = 42
-	d.SetActivityFeed(&read)
+	read.ReadThroughSeq, read.UnreadCount = 42, 0
+	d.SetPriority(nil, &read)
 	deck := d.priorityDeck()
 	if d.PriorityWaiting() != 0 || len(deck) != 1 || d.notificationReadRequest(&deck[0]) == nil {
 		t.Fatal("read removed the retained message or lost its selector")
 	}
 }
 
-func TestActivityFeedInterleavesFormsFromOneSession(t *testing.T) {
+func TestPriorityActivityInterleavesFormsFromOneSession(t *testing.T) {
 	d := notificationsPaneDashboard()
-	first, second := "first", "second"
-	feed := core.ActivityFeed{Revision: 1, HighWaterSeq: 3, Entries: []core.ActivityFeedEntry{
-		{Kind: core.ActivityForm, Seq: 1, SessionID: "q1", Holder: "q1", RequestID: "a", FormMessage: &first},
-		{Kind: core.ActivityCompletion, Seq: 2, SessionID: "i1", Completion: &core.NotificationStackEntry{CompletedOrdinal: 1, Message: core.EntryMessageNone{}}},
-		{Kind: core.ActivityForm, Seq: 3, SessionID: "q1", Holder: "q1", RequestID: "b", FormMessage: &second},
-	}}
-	d.SetActivityFeed(&feed)
+	items := []core.PriorityItem{
+		{ID: "form:a", SessionID: "q1", Kind: core.PriorityKindForm, Form: &core.PriorityFormRef{Holder: "q1", RequestID: "a", Message: "first"}, Actions: core.PriorityActions{OpenSession: true}},
+		{ID: "update:i1", SessionID: "i1", Kind: core.PriorityKindUpdate, Actions: core.PriorityActions{OpenSession: true}},
+		{ID: "form:b", SessionID: "q1", Kind: core.PriorityKindForm, Form: &core.PriorityFormRef{Holder: "q1", RequestID: "b", Message: "second"}, Actions: core.PriorityActions{OpenSession: true}},
+	}
+	setTestPriority(d, nil, items)
 	deck := d.priorityDeck()
-	if len(deck) != 3 || deck[0].published.Form.Message != first || deck[1].sessionID != "i1" || deck[2].published.Form.Message != second || d.PriorityWaiting() != 3 {
+	if len(deck) != 3 || deck[0].item.Form.Message != "first" || deck[1].item.SessionID != "i1" || deck[2].item.Form.Message != "second" || d.PriorityWaiting() != 3 {
 		t.Fatalf("deck: %+v", deck)
+	}
+	lines := newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	if !anyLineContains(lines, "first") || !anyLineContains(lines, "second") {
+		t.Fatalf("form messages missing: %v", lines)
 	}
 }
 
 func TestActivityQuestionIsReadableWithoutLiveCard(t *testing.T) {
 	d := notificationsPaneDashboard()
 	card := decisionAt("in-transit", "q1", 20)
-	d.SetActivityFeed(&core.ActivityFeed{Revision: 1, HighWaterSeq: 45, Entries: []core.ActivityFeedEntry{
-		{Kind: core.ActivityCompletion, SessionID: "i1", Seq: 41, Completion: &core.NotificationStackEntry{CompletedOrdinal: 1, Message: core.EntryMessageNone{}}},
-		{Kind: core.ActivityDecision, SessionID: "q1", Seq: 43, DecisionID: card.DecisionID, Headline: "Which region?"},
-		{Kind: core.ActivityCompletion, SessionID: "i1", Seq: 45, Completion: &core.NotificationStackEntry{CompletedOrdinal: 2, Message: core.EntryMessageNone{}}},
-	}})
+	items := []core.PriorityItem{
+		{ID: "update:41", SessionID: "i1", Kind: core.PriorityKindUpdate, Seq: 41, UnreadSeq: 41, Historical: true, Actions: core.PriorityActions{OpenSession: true}},
+		{ID: core.PriorityDecisionItemID(card.DecisionID), SessionID: "q1", Kind: core.PriorityKindDecision, DecisionID: card.DecisionID, Seq: 43, UnreadSeq: 43, Headline: "Which region?", Actions: core.PriorityActions{OpenInNotifications: true, OpenSession: true}},
+		{ID: "update:45", SessionID: "i1", Kind: core.PriorityKindUpdate, Seq: 45, UnreadSeq: 45, Historical: true, Actions: core.PriorityActions{OpenSession: true}},
+	}
+	setTestPriority(d, []core.PriorityItem{items[1]}, items)
 	lines := newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
 	if got := d.TakeDrawnActivity(); got != 45 || !anyLineContains(lines, "Which region?") {
 		t.Fatalf("read through %d with no live card: %v", got, lines)
 	}
-	if entry := d.priorityDeck()[1]; entry.allowsQuickReply() || d.entryIsDecision(&entry) {
-		t.Fatal("history offered a response")
+	if entry := d.priorityDeck()[1]; d.priorityCanQuickReply(&entry) || entry.isInteractiveDecision(PriorityTabActivity, false) {
+		t.Fatal("Activity offered an interactive decision")
 	}
 	d.SetDecisionCards([]core.DecisionCard{card})
-	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	if !d.focusPriorityCard(priorityCardKey(items[1].ID)) {
+		t.Fatal("cannot select Activity decision")
+	}
+	lines = newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
 	if got := d.TakeDrawnActivity(); got != 45 {
-		t.Fatalf("acknowledged %d after the card arrived, want 45", got)
+		t.Fatalf("acknowledged %d after card arrived, want 45", got)
+	}
+	if !anyLineContains(lines, "Open in Notifications") {
+		t.Fatalf("missing link to Notifications: %v", lines)
 	}
 }
 
-func TestActivityHistoryDoesNotActOnReusedForm(t *testing.T) {
+func TestPriorityActivityUsesDaemonOrderAndReplacesProjection(t *testing.T) {
 	d := notificationsPaneDashboard()
-	first, next := "First request", "Second request"
-	d.SetActivityFeed(&core.ActivityFeed{Revision: 1, HighWaterSeq: 4, Entries: []core.ActivityFeedEntry{
-		{Seq: 1, Kind: core.ActivityForm, SessionID: "q1", Historical: true, Holder: "q1", RequestID: "same", FormMessage: &first},
-		{Seq: 2, Kind: core.ActivityWorkComplete, SessionID: "q1", Historical: true, EpisodeID: "done"},
-		{Seq: 3, Kind: core.ActivityFailure, SessionID: "q1", Historical: true, Headline: "Worker stopped"},
-		{Seq: 4, Kind: core.ActivityForm, SessionID: "q1", Holder: "q1", RequestID: "same", FormMessage: &next},
-	}})
-	deck := d.priorityDeck()
-	if len(deck) != 4 || !d.cardFormRequested(&deck[3]) {
-		t.Fatalf("deck: %+v", deck)
+	items := make([]core.PriorityItem, 1003)
+	for i := range items {
+		items[i] = core.PriorityItem{ID: fmt.Sprintf("item:%d", i), SessionID: "q1", Kind: core.PriorityKindUpdate, Seq: uint64(i + 1), UnreadSeq: uint64(i + 1), CreatedAtMs: int64(len(items) - i), Historical: true, Actions: core.PriorityActions{OpenSession: true}}
 	}
-	for i, want := range []string{first, "Agent has finished its work", "Worker stopped"} {
-		e := &deck[i]
-		if d.selectedNotificationText(e) != want || e.key() == deck[3].key() || d.cardFormRequested(e) || e.allowsQuickReply() || d.entryIsDecision(e) || e.target != nil {
-			t.Fatalf("history %d picked up live actions or changed content: %+v", i, e)
+	setTestPriority(d, nil, items)
+	deck := d.priorityEntries(PriorityTabActivity)
+	if len(deck) != len(items) {
+		t.Fatalf("daemon supplied %d items, got %d", len(items), len(deck))
+	}
+	for i := range items {
+		if deck[i].item.ID != items[i].ID || deck[i].item.CreatedAtMs != items[i].CreatedAtMs {
+			t.Fatalf("item %d = %+v, want %+v", i, deck[i].item, items[i])
 		}
 	}
+	replacement := []core.PriorityItem{items[1002], items[0]}
+	notice := core.PriorityItem{ID: "reply:q1:answer", SessionID: "q1", Kind: core.PriorityKindFollowUp, Actions: core.PriorityActions{Dismiss: true, OpenSession: true}}
+	setTestPriority(d, []core.PriorityItem{notice}, replacement)
+	deck = d.priorityEntries(PriorityTabActivity)
+	if len(deck) != 2 || deck[0].item.ID != replacement[0].ID || deck[1].item.ID != replacement[1].ID {
+		t.Fatalf("replacement Activity = %+v", deck)
+	}
+	if deck = d.priorityEntries(PriorityTabNotifications); len(deck) != 1 || deck[0].item.ID != notice.ID {
+		t.Fatalf("replacement Notifications = %+v", deck)
+	}
 }
 
-func TestActivityDecisionResponseIsReadOnly(t *testing.T) {
+func TestPriorityActivityDrawnUsesUnreadSequenceAndResets(t *testing.T) {
 	d := notificationsPaneDashboard()
-	d.SetDecisionCards([]core.DecisionCard{decisionAt("other", "q1", 10)})
-	d.SetActivityFeed(&core.ActivityFeed{Revision: 1, HighWaterSeq: 2, Entries: []core.ActivityFeedEntry{
-		{Seq: 1, SessionID: "q1", Kind: core.ActivityResponse, Historical: true, DecisionID: "one", Headline: "Old choice", Response: &core.ActivityResponseContent{Dismissed: true}},
-		{Seq: 2, SessionID: "q1", Kind: core.ActivityResponse, Historical: true, DecisionID: "two", Headline: "New choice", Response: &core.ActivityResponseContent{Choice: "Continue", Note: "Use green"}},
-	}})
+	d.ShowPriority()
+	items := []core.PriorityItem{
+		{ID: "older", SessionID: "q1", Kind: core.PriorityKindUpdate, Seq: 1, UnreadSeq: 9, Actions: core.PriorityActions{OpenSession: true}},
+		{ID: "newer", SessionID: "i1", Kind: core.PriorityKindUpdate, Seq: 5, UnreadSeq: 7, Actions: core.PriorityActions{OpenSession: true}},
+	}
+	activity := &core.PriorityActivity{Incarnation: "first", Revision: 1, HighWaterSeq: 9, UnreadCount: 2, Items: items}
+	d.SetPriority(nil, activity)
+	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	if got := d.TakeDrawnActivity(); got != 9 {
+		t.Fatalf("drawn = %d, want max UnreadSeq 9", got)
+	}
+	d.SetActivityReadPending(9)
+	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	next := *activity
+	next.Incarnation = "second"
+	next.HighWaterSeq = 5
+	next.Items = []core.PriorityItem{{ID: "reset", SessionID: "q1", Kind: core.PriorityKindUpdate, Seq: 5, UnreadSeq: 5}}
+	if !d.SetPriority(nil, &next) || d.TakeDrawnActivity() != 0 {
+		t.Fatal("incarnation change did not reset read state")
+	}
+	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	if got := d.TakeDrawnActivity(); got != 5 {
+		t.Fatalf("new incarnation drawn = %d", got)
+	}
+	d.SetActivityReadPending(5)
+	rewound := next
+	rewound.Revision++
+	rewound.HighWaterSeq = 3
+	rewound.Items = []core.PriorityItem{{ID: "rewind", SessionID: "q1", Kind: core.PriorityKindUpdate, Seq: 3, UnreadSeq: 3}}
+	if !d.SetPriority(nil, &rewound) {
+		t.Fatal("backwards high-water did not reset")
+	}
+	newRatatuiTestTerminal(120, 30).drawPriority(d, nil)
+	if got := d.TakeDrawnActivity(); got != 3 {
+		t.Fatalf("rewound sequence drawn = %d", got)
+	}
+}
+
+func TestPriorityActivityHistoricalFormsAndFailures(t *testing.T) {
+	d := notificationsPaneDashboard()
+	reason := "current failure"
+	d.state.Mut().Sessions.GetMut("q1").LastError = &reason
+	items := []core.PriorityItem{
+		{ID: "form:old", SessionID: "q1", Kind: core.PriorityKindForm, Historical: true, Form: &core.PriorityFormRef{Holder: "q1", RequestID: "same", Message: "Old prompt"}, Actions: core.PriorityActions{OpenSession: true}},
+		{ID: "failure:old", SessionID: "q1", Kind: core.PriorityKindFailure, Historical: true, FailureAttention: core.SessionAttentionFailed, Actions: core.PriorityActions{OpenSession: true}},
+		{ID: "failure:live", SessionID: "q1", Kind: core.PriorityKindFailure, FailureAttention: core.SessionAttentionFailed, Actions: core.PriorityActions{OpenSession: true}},
+		{ID: "form:live", SessionID: "q1", Kind: core.PriorityKindForm, Form: &core.PriorityFormRef{Holder: "q1", RequestID: "same", Message: "New prompt"}, Actions: core.PriorityActions{OpenSession: true}},
+	}
+	setTestPriority(d, nil, items)
+	deck := d.priorityDeck()
+	if len(deck) != 4 {
+		t.Fatalf("deck = %+v", deck)
+	}
+	if d.selectedNotificationText(&deck[0]) != "Old prompt" || d.selectedNotificationText(&deck[3]) != "New prompt" {
+		t.Fatal("form occurrence messages changed")
+	}
+	if text := d.selectedNotificationText(&deck[1]); text != "Session failed" {
+		t.Fatalf("historical failure borrowed current detail: %q", text)
+	}
+	if text := d.selectedNotificationText(&deck[2]); !strings.Contains(text, reason) {
+		t.Fatalf("live failure omitted current detail: %q", text)
+	}
+	for i := range deck {
+		if d.priorityCanQuickReply(&deck[i]) || d.priorityCanDismiss(&deck[i]) || d.priorityCanSkip(&deck[i]) {
+			t.Fatalf("Activity item acquired actions: %+v", deck[i].item)
+		}
+	}
+	if d.cardFormRequested(&deck[0]) || !d.cardFormRequested(&deck[3]) {
+		t.Fatal("form history did not determine whether the request is live")
+	}
+}
+
+func TestPriorityFollowUpDismissOnlyInNotifications(t *testing.T) {
+	d := notificationsPaneDashboard()
+	item := core.PriorityItem{ID: "reply:q1:one", SessionID: "q1", Kind: core.PriorityKindFollowUp, Reasons: []core.PriorityReason{core.PriorityReasonAnswer}, Message: &core.PriorityMessageRef{MessageID: "one"}, Actions: core.PriorityActions{QuickReply: true, Dismiss: true, Skip: true, OpenSession: true}}
+	history := item
+	history.Historical = true
+	history.Actions = core.PriorityActions{OpenSession: true}
+	setTestPriority(d, []core.PriorityItem{item}, []core.PriorityItem{history})
+	d.ShowPriority()
+	d.SetPriorityTab(PriorityTabActivity)
+	if !d.focusPriorityCard(priorityCardKey(item.ID)) {
+		t.Fatal("missing Activity item")
+	}
+	if availability := spec(CommandIdNotificationClear).available(d); availability != (AvailabilityHidden{}) {
+		t.Fatalf("Activity dismiss = %#v", availability)
+	}
+	d.SetPriorityTab(PriorityTabNotifications)
+	if !d.focusPriorityCard(priorityCardKey(item.ID)) {
+		t.Fatal("missing Notification item")
+	}
+	action, ok := d.notificationClear().(DashboardActionPriorityAction)
+	if !ok || action.Request.ItemID != item.ID || action.Request.SessionID != item.SessionID || action.Request.Action != core.PriorityActionDismiss {
+		t.Fatalf("dismiss action = %#v", action)
+	}
+}
+
+func TestPriorityActivityDecisionResponsesRemainReadOnly(t *testing.T) {
+	d := notificationsPaneDashboard()
+	items := []core.PriorityItem{
+		{ID: "response:one", SessionID: "q1", Kind: core.PriorityKindResponse, Historical: true, Headline: "Old choice", Response: &core.ActivityResponseContent{Dismissed: true}, Actions: core.PriorityActions{OpenSession: true}},
+		{ID: "response:two", SessionID: "q1", Kind: core.PriorityKindResponse, Historical: true, Headline: "New choice", Response: &core.ActivityResponseContent{Choice: "Continue", Note: "Use green"}, Actions: core.PriorityActions{OpenSession: true}},
+	}
+	setTestPriority(d, nil, items)
 	lines := newRatatuiTestTerminal(120, 40).drawPriority(d, nil)
 	deck := d.priorityDeck()
 	if len(deck) != 2 || deck[0].key() == deck[1].key() || !anyLineContains(lines, "Your decision") || !anyLineContains(lines, "Continue") || !anyLineContains(lines, "Use green") || !strings.Contains(d.selectedNotificationText(&deck[0]), "Dismissed") {
-		t.Fatalf("responses:\n%s", strings.Join(lines, "\n"))
+		t.Fatalf("responses: %v", lines)
 	}
 	for i := range deck {
-		entry := &deck[i]
-		if entry.allowsQuickReply() || d.entryIsDecision(entry) || d.cardFormRequested(entry) || d.notificationReadRequest(entry) != nil {
+		if d.priorityCanQuickReply(&deck[i]) || d.cardFormRequested(&deck[i]) || d.notificationReadRequest(&deck[i]) != nil {
 			t.Fatal("response treated as an active request")
 		}
 	}
 }
 
-func TestActivityReviewAnswerOnMutedSession(t *testing.T) {
+func TestPriorityAnswersRetainMessageAndSkipIdentity(t *testing.T) {
 	d := notificationsPaneDashboard()
-	d.state.Mut().Sessions.GetMut("q1").NotificationsIgnored = true
-	d.SetActivityFeed(&core.ActivityFeed{Revision: 1, HighWaterSeq: 1, Entries: []core.ActivityFeedEntry{
-		{Seq: 1, SessionID: "q1", Kind: core.ActivityResponse, Historical: true, ReviewCheckin: true, DecisionID: "gate", Response: &core.ActivityResponseContent{Choice: "Continue"}},
-	}})
-	if deck := d.priorityDeck(); len(deck) != 1 || !strings.Contains(d.selectedNotificationText(&deck[0]), "Continue") {
-		t.Fatalf("review on muted session: %+v", deck)
+	first := core.PriorityItem{ID: "reply:q1:first", SessionID: "q1", Kind: core.PriorityKindFollowUp, Message: &core.PriorityMessageRef{MessageID: "first"}, Reasons: []core.PriorityReason{core.PriorityReasonAnswer}, Actions: core.PriorityActions{QuickReply: true, Dismiss: true, Skip: true, IgnoreFollowUps: true, OpenSession: true}}
+	second := first
+	second.ID = "reply:q1:second"
+	second.Message = &core.PriorityMessageRef{MessageID: "second"}
+	history := []core.PriorityItem{first, second}
+	for i := range history {
+		history[i].Historical = true
+		history[i].Actions = core.PriorityActions{OpenSession: true}
+	}
+	setTestPriority(d, []core.PriorityItem{second, first}, history)
+	d.SetPriorityTab(PriorityTabNotifications)
+	deck := d.priorityDeck()
+	if len(deck) != 2 {
+		t.Fatalf("answers = %+v", deck)
+	}
+	for i := range deck {
+		request := d.notificationReadRequest(&deck[i])
+		if request == nil || request.Source != (NotificationReadSourceItem{Value: deck[i].item.Message.MessageID}) {
+			t.Fatalf("answer read = %+v", request)
+		}
+	}
+	if !d.focusPriorityCard(priorityCardKey(second.ID)) {
+		t.Fatal("newest answer missing")
+	}
+	if _, ok := d.notificationSkip().(DashboardActionNotificationSkip); !ok {
+		t.Fatal("skip failed")
+	}
+	deck = d.priorityDeck()
+	if len(deck) != 2 || deck[0].item.ID != second.ID || deck[1].item.ID != first.ID {
+		t.Fatalf("skip changed another answer: %+v", deck)
+	}
+	d.SetPriorityTab(PriorityTabActivity)
+	if len(d.priorityDeck()) != 2 {
+		t.Fatal("skipping notification hid Activity")
 	}
 }
 
-func TestPriorityAnswersRetainTheirOwnMessageAndSkipIdentity(t *testing.T) {
-	d := decisionCardOnlyDashboard()
-	feed := core.ActivityFeed{Revision: 1, HighWaterSeq: 3}
-	for i, id := range []string{"first", "update", "second"} {
-		seq := uint64(i + 1)
-		entry := core.NotificationStackEntry{CompletedOrdinal: seq, CompletedAtMs: int64(seq), Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: id}, Relevance: &core.TurnRelevance{Answer: id != "update", Importance: 1}}
-		if id == "update" {
-			entry.Relevance.Importance = 4
-		}
-		feed.Entries = append(feed.Entries, core.ActivityFeedEntry{Seq: seq, SessionID: "d1", CreatedAtMs: int64(seq), Kind: core.ActivityCompletion, Completion: &entry})
+func TestPriorityWorkCompleteOpenAcknowledges(t *testing.T) {
+	d := notificationsPaneDashboard()
+	item := core.PriorityItem{ID: "turn:q1:episode", SessionID: "q1", Kind: core.PriorityKindFollowUp, EpisodeID: "episode", Reasons: []core.PriorityReason{core.PriorityReasonWorkComplete}, Actions: core.PriorityActions{OpenSession: true, AckWorkOnOpen: true}}
+	setTestPriority(d, []core.PriorityItem{item}, nil)
+	d.SetPriorityTab(PriorityTabNotifications)
+	if !d.focusPriorityCard(priorityCardKey(item.ID)) {
+		t.Fatal("missing Work Complete")
 	}
-	feed.Answers = []core.ActivityFeedEntry{feed.Entries[0], feed.Entries[2]}
-	d.SetActivityFeed(&feed)
-	d.SetPriorityTab(PriorityTabDecisions)
-	if all, decisions := d.priorityCounts(); all != 3 || decisions != 2 {
-		t.Fatalf("Activity %d, Decisions %d", all, decisions)
-	}
-	deck := d.priorityDeck()
-	if len(deck) != 2 || deck[1].event.ordinal != 3 || deck[0].event.ordinal != 1 {
-		t.Fatalf("answers = %+v", deck)
-	}
-	if request := d.notificationReadRequest(&deck[1]); request == nil || request.Source != (NotificationReadSourceItem{Value: "second"}) {
-		t.Fatalf("read = %+v", request)
-	}
-	drawn(d, 140, 90)
-	ignore := SurfaceControlNotification{Command: CommandIdNotificationIgnoreSession, SessionID: "d1", Event: deck[1].event}
-	area, ok := d.surfaceForm.ControlArea(ignore)
-	if !ok {
-		t.Fatal("missing Ignore on the answer without a work completion")
-	}
-	want := DashboardActionSetSessionNotificationsIgnored{SessionID: "d1", NotificationIgnoreChange: core.NotificationIgnoreChange{Ignored: true, WorkCompleteOnly: true}}
-	if got := paneControlsClick(d, uv.Pos(area.Min.X+1, area.Min.Y)); got != want {
-		t.Fatalf("ignore answer: %#v", got)
-	}
-	d.state.Mut().Sessions.GetMut("d1").WorkCompleteIgnored = true
-	if _, _, shown := d.newestDecisionPreview(); shown || d.priorityDecisionCount() != 0 || len(d.priorityDeck()) != 0 {
-		t.Fatal("ignored answers still in Decisions")
-	}
-	d.SetPriorityTab(PriorityTabActivity)
-	if len(d.priorityDeck()) != 3 {
-		t.Fatal("Ignore hid Activity entries")
-	}
-	d.state.Mut().Sessions.GetMut("d1").WorkCompleteIgnored = false
-	d.SetPriorityTab(PriorityTabDecisions)
-	if len(d.priorityDeck()) != 2 {
-		t.Fatal("restoring work completions did not restore both answers")
-	}
-	d.focusPriorityCard(deck[1].key())
-	d.notificationSkip()
-	if deck := d.priorityDeck(); deck[1].event.ordinal != 1 {
-		t.Fatal("skipping the newest answer also skipped the older one")
-	}
-	d.focusPriorityCard(deck[0].key())
-	action, ok := d.notificationClear().(DashboardActionDismissNotification)
-	if !ok || action.SessionID != "d1" || action.Target != (core.NotificationDismissalAnswer{CompletedOrdinal: 1}) {
-		t.Fatalf("dismiss action = %+v", action)
-	}
-	if d.TakeDrawnActivity() != 0 {
-		t.Fatal("Decisions marked Activity read")
+	entry := d.activeNotification()
+	action, ok := d.activateNotification(entry, d.gestureForNotification(entry, CommandIdNotificationOpen)).(DashboardActionPriorityAction)
+	if !ok || action.Request.Action != core.PriorityActionAcknowledgeWork || action.Request.EpisodeID != item.EpisodeID || action.Request.ItemID != item.ID {
+		t.Fatalf("acknowledgement = %#v", action)
 	}
 }

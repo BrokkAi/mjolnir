@@ -47,32 +47,112 @@ test('daemon needs-input attention stays a question and lifts the parent', async
   assert.equal(model.buildTree({ quiet: quietParent, 'closing-child': suspendingChild }).treeAttention(quietParent), 'idle');
 });
 
-test('AFK lists the Decisions sessions once in inbox order, including skipped cards', async () => {
+test('Priority inbox and AFK include pending Answers from the daemon projection', async () => {
   const result = await build({
     entryPoints: [fileURLToPath(new URL('../src/app/decisionInbox.ts', import.meta.url))],
     tsconfig: fileURLToPath(new URL('../tsconfig.json', import.meta.url)),
     bundle: true, write: false, platform: 'node', format: 'esm',
-    plugins: [{ name: "catalog", setup(build) {
-      build.onResolve({ filter: /\/l10n$/ }, () => ({ path: "catalog", namespace: "stub" }));
-      build.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export let activeLocale, t, tc, tn;" }));
+    plugins: [{ name: 'priority-store', setup(build) {
+      build.onResolve({ filter: /^@\/stores\/useSessionStore$/ }, () => ({
+        path: fileURLToPath(new URL('../../web/src/stores/priorityNotifications.ts', import.meta.url)),
+      }));
+      build.onResolve({ filter: /^@\/stores\/selectors$/ }, () => ({
+        path: fileURLToPath(new URL('../../web/src/stores/selectors.ts', import.meta.url)),
+      }));
+      build.onResolve({ filter: /\/l10n$/ }, () => ({ path: 'catalog', namespace: 'stub' }));
+      build.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+        contents: 'export const activeLocale = () => "en"; export const t = x => x; export const tc = (_context, x) => x; export const tf = x => x; export const tn = (_n, one) => one;',
+        loader: 'js',
+      }));
     } }],
   });
   const { decisionInbox } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].contents).toString('base64')}`);
   const rows = {
-    work: { id: 'work', verdict: { work_complete: { episode_id: 'ep', idle_since_ms: 100 } } },
-    parent: { id: 'parent', attention: 'needs_input' },
-    important: { id: 'important', attention: 'important' },
-    review: { id: 'review', notifications_ignored: true },
-    muted: { id: 'muted', notifications_ignored: true },
-    paused: { id: 'paused', lifecycle: 'suspended' },
-    live: { id: 'live', notification_card: { has_decision_form: true, since_ms: 2 } },
-    native: { id: 'native', notification_card: { badge: 'needs_input', form: { source: 'native', raised_at_ms: 3 } } },
+    decision: { id: 'decision', title: 'Decision session' },
+    answer: { id: 'answer', title: 'Answer session' },
   };
-  const cards = ['review', 'paused', 'muted', 'review'].map((session_id, i) => ({
-    session_id, decision_id: String(i), status: 'open', created_at_ms: 5 + i,
-    kind: session_id === 'review' ? 'review_checkin' : 'standard', hidden_in_priority: session_id === 'muted',
-  }));
-  const { waiting, count } = decisionInbox(rows, cards, {}, ['decision:1', 'decision:3']);
-  assert.equal(count, 6);
-  assert.deepEqual(waiting, [rows.review, rows.native, rows.live, rows.work, rows.paused]);
+  const decisions = {
+    incarnation: 'one', revision: 4, count: 2,
+    waiting_session_ids: ['decision', 'answer'],
+    items: [
+      { id: 'decision:d', session_id: 'decision', kind: 'decision', decision_id: 'd', created_at_ms: 10, actions: { skip: true } },
+      { id: 'reply:answer:r1', session_id: 'answer', kind: 'follow_up', reasons: ['answer'], created_at_ms: 20,
+        message: { message_id: 'r1', revision: 1 }, actions: { quick_reply: true, dismiss: true } },
+    ],
+  };
+  const { waiting, count } = decisionInbox(decisions, rows);
+  assert.equal(count, 2);
+  assert.deepEqual(waiting, [rows.decision, rows.answer]);
+  assert.equal(decisions.items.filter(item => item.kind === 'follow_up' && item.reasons?.includes('answer')).length, 1);
+  const pendingAnswer = decisionInbox(decisions, rows, { 'reply:answer:r1|dismiss': { incarnation: 'one', status: 'in_flight' } });
+  assert.equal(pendingAnswer.count, 1);
+  assert.deepEqual(pendingAnswer.waiting, [rows.decision]);
+  const pendingBoth = decisionInbox(decisions, rows, {
+    'decision:d|dismiss': { incarnation: 'one', status: 'settled', notifications_revision: 5, activity_revision: 5 },
+    'reply:answer:r1|dismiss': { incarnation: 'one', status: 'in_flight' },
+  });
+  assert.equal(pendingBoth.count, 0);
+  assert.deepEqual(pendingBoth.waiting, []);
+});
+
+
+test('Send and Next includes live failures only after visible Decisions', async () => {
+  const result = await build({
+    entryPoints: [fileURLToPath(new URL('../src/app/decisionInbox.ts', import.meta.url))],
+    tsconfig: fileURLToPath(new URL('../tsconfig.json', import.meta.url)),
+    bundle: true, write: false, platform: 'node', format: 'esm',
+    plugins: [{ name: 'priority-store', setup(build) {
+      build.onResolve({ filter: /^@\/stores\/useSessionStore$/ }, () => ({
+        path: fileURLToPath(new URL('../../web/src/stores/priorityNotifications.ts', import.meta.url)),
+      }));
+      build.onResolve({ filter: /^@\/stores\/selectors$/ }, () => ({
+        path: fileURLToPath(new URL('../../web/src/stores/selectors.ts', import.meta.url)),
+      }));
+      build.onResolve({ filter: /\/l10n$/ }, () => ({ path: 'catalog', namespace: 'stub' }));
+      build.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+        contents: 'export const activeLocale = () => "en"; export const t = x => x; export const tc = (_context, x) => x; export const tf = x => x; export const tn = (_n, one) => one;',
+        loader: 'js',
+      }));
+    } }],
+  });
+  const { decisionInbox, sendAndNextTargets, resolveSendAndNext, isPriorityProjectionMissing } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].contents).toString('base64')}`);
+  const empty = { incarnation: 'one', revision: 1, items: [], count: 0, waiting_session_ids: [] };
+  const failure = (id: string, overrides: any = {}) => ({
+    id, title: id, attention: 'failed', notifications_ignored: false,
+    updated_at: '2026-01-01T00:00:00Z', last_activity_at_ms: 100,
+    ...overrides,
+    verdict: { needs_person: true, ...(overrides.verdict ?? {}) },
+  });
+  const b = failure('b');
+  assert.equal(decisionInbox(empty, { b }, {}).count, 0);
+  assert.deepEqual(sendAndNextTargets(empty, { b }, {}, 'a'), [{ kind: 'session', row: b }]);
+  for (const excluded of [
+    failure('b', { notifications_ignored: true }),
+    failure('b', { archived: true }),
+    failure('b', { attention: 'idle' }),
+    failure('b', { verdict: { needs_person: false } }),
+  ]) {
+    assert.deepEqual(sendAndNextTargets(empty, { b: excluded }, {}, 'a'), []);
+  }
+  assert.deepEqual(sendAndNextTargets(empty, { a: failure('a') }, {}, 'a'), []);
+  const older = failure('older', { last_activity_at_ms: 100 });
+  const newer = failure('newer', { attention: 'unreachable', last_activity_at_ms: 200 });
+  assert.deepEqual(sendAndNextTargets(empty, { older, newer }, {}, 'a').map((target: any) => target.kind === 'session' ? target.row.id : target.decisionId), ['newer', 'older']);
+  const decision = failure('decision', { last_activity_at_ms: 50 });
+  const failed = failure('failed', { last_activity_at_ms: 300 });
+  const withDecision = {
+    ...empty, count: 1, waiting_session_ids: ['decision'],
+    items: [{ id: 'decision:d', session_id: 'decision', kind: 'decision', decision_id: 'd', created_at_ms: 1, actions: {} }],
+  };
+  const targets = sendAndNextTargets(withDecision, { decision, failed }, {}, 'a');
+  assert.deepEqual(targets, [
+    { kind: 'decision', decisionId: 'd', sessionId: 'decision' },
+    { kind: 'session', row: failed },
+  ]);
+  assert.equal(isPriorityProjectionMissing('signed_in', {}), true);
+  assert.equal(isPriorityProjectionMissing('signed_in', null), false);
+  assert.equal(isPriorityProjectionMissing('checking', {}), false);
+  assert.equal(isPriorityProjectionMissing('signed_in', { priority_notifications: empty }), false);
+  assert.deepEqual(resolveSendAndNext('signed_in', {}, { b: failure('b') }, {}, 'a'), { supported: false, targets: [] });
+  assert.deepEqual(resolveSendAndNext('signed_in', { priority_notifications: empty }, { b }, {}, 'a'), { supported: true, targets: [{ kind: 'session', row: b }] });
 });

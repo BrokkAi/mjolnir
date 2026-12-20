@@ -19,7 +19,7 @@ import (
 // prepareManagedRawWorktree is the `#[cfg(test)]` prepare_managed_raw_worktree:
 // plan the session's checkout and create it.
 func (c *Controller) prepareManagedRawWorktree(sessionID string, executor core.CommandExecutor) (bool, error) {
-	checkout, prepared, err := c.planManagedRawWorktree(sessionID, executor)
+	checkout, prepared, err := c.planManagedRawWorktree(sessionID, executor, nil)
 	if err != nil {
 		return false, err
 	}

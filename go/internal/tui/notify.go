@@ -195,6 +195,28 @@ func (d *DashboardState) notificationCardText(sessionID string, level AttentionL
 	return d.notificationMessage(sessionID, level)
 }
 
+func notificationItemSource(item *core.NotificationStackEntry) NotificationReadSource {
+	if found, ok := item.Message.(core.EntryMessageFound); ok {
+		return NotificationReadSourceItem{Value: found.Value, Revision: item.MessageRevision}
+	}
+	return NotificationReadSourceThrough{Value: item.CompletedOrdinal}
+}
+
+func (d *DashboardState) notificationItemText(session string, card *wiretypes.NotificationCard, index int) string {
+	destination := card.ItemDestination(session, index)
+	if index >= len(card.Entries) {
+		if card.Form != nil {
+			return card.Form.Message
+		}
+		if label, ok := wiretypes.CombinedActivityLabel(sessionsReviewViews(d.sessionReviews(destination))); ok {
+			return label
+		}
+		return core.NotificationMessagePlaceholder(card.Badge)
+	}
+	item := &card.Entries[index]
+	return d.resolveTranscriptMessage(destination, notificationItemSource(item), core.NotificationMessagePlaceholder(item.Kind))
+}
+
 // notificationMessage is what to say about a session at level: the
 // question's own message, the recorded error, or the last line the agent
 // wrote.

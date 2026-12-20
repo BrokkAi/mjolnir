@@ -283,22 +283,21 @@ type DashboardIdleSnapshot struct {
 }
 
 type RuntimeProjection struct {
-	PriorityDecisions    *core.PriorityDecisions                         `json:"priority_decisions,omitempty"`
-	PriorityActivity     *core.PriorityActivity                          `json:"priority_activity,omitempty"`
-	ActivityNativeSeq    int64                                           `json:"-"`
-	ActivityLaunches     []core.ActivityFeedEntry                        `json:"-"`
-	ActivityFailureTimes core.SnapshotMap[string, int64]                 `json:"-"`
-	LiveFormSessions     core.SnapshotMap[string, struct{}]              `json:"-"`
-	ActivityForms        []core.ActivityFeedEntry                        `json:"-"`
-	ActivityDecisionSeq  int64                                           `json:"-"`
-	ActivityOpenCards    core.SnapshotMap[string, core.DecisionCard]     `json:"-"`
-	LegacyImportant      map[string]uint64                               `json:"-"`
-	ActivityMutedCards   core.SnapshotMap[string, NotificationCard]      `json:"-"`
-	ActivityWork         map[string]core.WorkCompleteNotice              `json:"-"`
-	ActivityFeed         *core.ActivityFeed                              `json:"activity_feed,omitempty"`
-	ActivityCutoffs      map[string]uint64                               `json:"-"`
-	DashboardIdle        core.SnapshotMap[string, DashboardIdleSnapshot] `json:"-"`
-	SubagentParents      SortedStringSet                                 `json:"subagent_parents"`
+	PriorityNotifications *core.PriorityNotifications                     `json:"priority_notifications,omitempty"`
+	PriorityActivity      *core.PriorityActivity                          `json:"priority_activity,omitempty"`
+	ActivityNativeSeq     int64                                           `json:"-"`
+	ActivityLaunches      []core.ActivityFeedEntry                        `json:"-"`
+	ActivityFailureTimes  core.SnapshotMap[string, int64]                 `json:"-"`
+	LiveFormSessions      core.SnapshotMap[string, struct{}]              `json:"-"`
+	ActivityForms         []core.ActivityFeedEntry                        `json:"-"`
+	ActivityDecisionSeq   int64                                           `json:"-"`
+	ActivityOpenCards     core.SnapshotMap[string, core.DecisionCard]     `json:"-"`
+	LegacyImportant       map[string]uint64                               `json:"-"`
+	ActivityMutedCards    core.SnapshotMap[string, NotificationCard]      `json:"-"`
+	ActivityWork          map[string]core.WorkCompleteNotice              `json:"-"`
+	ActivityCutoffs       map[string]uint64                               `json:"-"`
+	DashboardIdle         core.SnapshotMap[string, DashboardIdleSnapshot] `json:"-"`
+	SubagentParents       SortedStringSet                                 `json:"subagent_parents"`
 	// Revision is the legacy ordering shared with one-shot management
 	// responses.
 	Revision          uint64                                            `json:"revision"`
@@ -341,7 +340,7 @@ func (p RuntimeProjection) MarshalJSON() ([]byte, error) {
 
 // Equal is Rust's derived PartialEq.
 func (p *RuntimeProjection) Equal(other *RuntimeProjection) bool {
-	return reflect.DeepEqual(p.PriorityDecisions, other.PriorityDecisions) && reflect.DeepEqual(p.PriorityActivity, other.PriorityActivity) && reflect.DeepEqual(p.ActivityFeed, other.ActivityFeed) && maps.Equal(p.SubagentParents, other.SubagentParents) && p.Revision == other.Revision &&
+	return reflect.DeepEqual(p.PriorityNotifications, other.PriorityNotifications) && reflect.DeepEqual(p.PriorityActivity, other.PriorityActivity) && maps.Equal(p.SubagentParents, other.SubagentParents) && p.Revision == other.Revision &&
 		p.Records.Equal(other.Records, feedJSONEqual[core.SessionRecord]) &&
 		p.EnvironmentOwners.Equal(other.EnvironmentOwners, feedComparableEqual[string]) &&
 		p.Subagents.Equal(other.Subagents, feedJSONEqual[core.SubagentMetadata]) &&
@@ -440,7 +439,7 @@ func scopeSelectionOf(full *RuntimeProjection, parents map[string]struct{}) scop
 // an operation and the opened families' ancestors.
 func scopeSelectionBaseOf(full *RuntimeProjection, parents map[string]struct{}) scopeSelection {
 	operations := map[string]struct{}{}
-	for item := range core.PriorityReferences(full.PriorityDecisions, full.PriorityActivity) {
+	for item := range core.PriorityReferences(full.PriorityNotifications, full.PriorityActivity) {
 		if item.Kind != core.PriorityKindLaunch {
 			if item.SessionID != "" {
 				operations[item.SessionID] = struct{}{}
@@ -450,13 +449,6 @@ func scopeSelectionBaseOf(full *RuntimeProjection, parents map[string]struct{}) 
 			}
 			if item.Form != nil && item.Form.Holder != "" {
 				operations[item.Form.Holder] = struct{}{}
-			}
-		}
-	}
-	if full.ActivityFeed != nil {
-		for entry := range full.ActivityFeed.References() {
-			if entry.Kind != core.ActivityLaunch {
-				operations[entry.SessionID] = struct{}{}
 			}
 		}
 	}
@@ -538,21 +530,6 @@ func keepsRelation(full *RuntimeProjection, id string, rowKept bool) bool {
 	return record != nil && !record.Archived
 }
 
-// Browser launch alerts never cross the terminal wire. Preserve gaps in
-// the shared sequence so both clients acknowledge the same session events.
-func terminalActivity(feed *core.ActivityFeed) *core.ActivityFeed {
-	if feed == nil {
-		return nil
-	}
-	launch := func(e core.ActivityFeedEntry) bool { return e.Kind == core.ActivityLaunch }
-	if !slices.ContainsFunc(feed.Entries, launch) {
-		return feed
-	}
-	terminal := *feed
-	terminal.Entries = slices.DeleteFunc(slices.Clone(feed.Entries), launch)
-	return &terminal
-}
-
 // NewScopedProjection scopes full to the families parents opened.
 func NewScopedProjection(full *RuntimeProjection, parents map[string]struct{}) ScopedProjection {
 	if parents == nil {
@@ -560,7 +537,6 @@ func NewScopedProjection(full *RuntimeProjection, parents map[string]struct{}) S
 	}
 	selection := scopeSelectionOf(full, parents)
 	result := *full
-	result.ActivityFeed = terminalActivity(full.ActivityFeed)
 	result.PriorityActivity = core.TerminalPriorityActivity(full.PriorityActivity)
 	result.Records = full.Records.Filtered(func(id string, _ *core.SessionRecord) bool {
 		return selection.keeps(full, parents, id)
@@ -629,12 +605,9 @@ func (s *ScopedProjection) Advance(before, after *RuntimeProjection) ScopedProje
 	}
 	result := s.Projection
 	result.Revision = after.Revision
-	result.PriorityDecisions = after.PriorityDecisions
+	result.PriorityNotifications = after.PriorityNotifications
 	if before.PriorityActivity != after.PriorityActivity {
 		result.PriorityActivity = core.TerminalPriorityActivity(after.PriorityActivity)
-	}
-	if before.ActivityFeed != after.ActivityFeed {
-		result.ActivityFeed = terminalActivity(after.ActivityFeed)
 	}
 	result.Metadata = after.Metadata
 	result.DecisionCards = after.DecisionCards
@@ -1899,20 +1872,19 @@ func (c *KeyedTranscriptChange) UnmarshalJSON(data []byte) error {
 
 // RuntimeDelta is what changed between two feed versions.
 type RuntimeDelta struct {
-	PriorityDecisions *core.PriorityDecisions             `json:"priority_decisions,omitempty"`
-	PriorityActivity  *core.PriorityActivity              `json:"priority_activity,omitempty"`
-	ActivityFeed      *core.ActivityFeed                  `json:"activity_feed,omitempty"`
-	Revision          *uint64                             `json:"revision"`
-	Records           KeyChanges[core.SessionRecord]      `json:"records"`
-	EnvironmentOwners KeyChanges[string]                  `json:"environment_owners,omitempty"`
-	Subagents         KeyChanges[core.SubagentMetadata]   `json:"subagents"`
-	Sessions          KeyChanges[RuntimeSessionView]      `json:"sessions"`
-	Verdicts          KeyChanges[SessionVerdict]          `json:"verdicts"`
-	Moves             KeyChanges[core.MoveOperation]      `json:"moves"`
-	NativeAgents      KeyChanges[core.NativeAgentSummary] `json:"native_agents"`
-	SessionCPU        KeyChanges[SessionCpuView]          `json:"session_cpu"`
-	Metadata          *RuntimeMetadata                    `json:"metadata"`
-	Transcripts       []KeyedTranscriptChange             `json:"transcripts,omitempty"`
+	PriorityNotifications *core.PriorityNotifications         `json:"priority_notifications,omitempty"`
+	PriorityActivity      *core.PriorityActivity              `json:"priority_activity,omitempty"`
+	Revision              *uint64                             `json:"revision"`
+	Records               KeyChanges[core.SessionRecord]      `json:"records"`
+	EnvironmentOwners     KeyChanges[string]                  `json:"environment_owners,omitempty"`
+	Subagents             KeyChanges[core.SubagentMetadata]   `json:"subagents"`
+	Sessions              KeyChanges[RuntimeSessionView]      `json:"sessions"`
+	Verdicts              KeyChanges[SessionVerdict]          `json:"verdicts"`
+	Moves                 KeyChanges[core.MoveOperation]      `json:"moves"`
+	NativeAgents          KeyChanges[core.NativeAgentSummary] `json:"native_agents"`
+	SessionCPU            KeyChanges[SessionCpuView]          `json:"session_cpu"`
+	Metadata              *RuntimeMetadata                    `json:"metadata"`
+	Transcripts           []KeyedTranscriptChange             `json:"transcripts,omitempty"`
 	// DecisionCards is the open cards that appeared, changed or closed.
 	DecisionCards KeyChanges[core.DecisionCard] `json:"decision_cards,omitempty"`
 	// DecisionCardsDeferred: the card changes were too many to send in this
@@ -2064,14 +2036,11 @@ func RuntimeDeltaBetween(before, after *RuntimeProjection) RuntimeDelta {
 		SessionCPU:        changes(before.SessionCPU, after.SessionCPU, feedJSONEqual[SessionCpuView]),
 		DecisionCards:     changes(before.DecisionCards, after.DecisionCards, feedJSONEqual[core.DecisionCard]),
 	}
-	if after.PriorityDecisions != nil && before.PriorityDecisions != after.PriorityDecisions && !reflect.DeepEqual(before.PriorityDecisions, after.PriorityDecisions) {
-		delta.PriorityDecisions = after.PriorityDecisions
+	if after.PriorityNotifications != nil && before.PriorityNotifications != after.PriorityNotifications && !reflect.DeepEqual(before.PriorityNotifications, after.PriorityNotifications) {
+		delta.PriorityNotifications = after.PriorityNotifications
 	}
 	if after.PriorityActivity != nil && before.PriorityActivity != after.PriorityActivity && !reflect.DeepEqual(before.PriorityActivity, after.PriorityActivity) {
 		delta.PriorityActivity = after.PriorityActivity
-	}
-	if after.ActivityFeed != nil && before.ActivityFeed != after.ActivityFeed && !reflect.DeepEqual(before.ActivityFeed, after.ActivityFeed) {
-		delta.ActivityFeed = after.ActivityFeed
 	}
 	if before.Revision != after.Revision {
 		revision := after.Revision
@@ -2100,21 +2069,18 @@ func RuntimeDeltaBetween(before, after *RuntimeProjection) RuntimeDelta {
 }
 
 func (d *RuntimeDelta) IsEmpty() bool {
-	return d.PriorityDecisions == nil && d.PriorityActivity == nil && d.ActivityFeed == nil && d.Revision == nil && len(d.Records) == 0 && len(d.EnvironmentOwners) == 0 &&
+	return d.PriorityNotifications == nil && d.PriorityActivity == nil && d.Revision == nil && len(d.Records) == 0 && len(d.EnvironmentOwners) == 0 &&
 		len(d.Subagents) == 0 && len(d.Sessions) == 0 && len(d.Verdicts) == 0 &&
 		len(d.Moves) == 0 && len(d.NativeAgents) == 0 && len(d.SessionCPU) == 0 &&
 		d.Metadata == nil && len(d.Transcripts) == 0 && len(d.DecisionCards) == 0 && !d.DecisionCardsDeferred
 }
 
 func (d *RuntimeDelta) apply(projection *RuntimeProjection) {
-	if d.PriorityDecisions != nil {
-		projection.PriorityDecisions = d.PriorityDecisions
+	if d.PriorityNotifications != nil {
+		projection.PriorityNotifications = d.PriorityNotifications
 	}
 	if d.PriorityActivity != nil {
 		projection.PriorityActivity = d.PriorityActivity
-	}
-	if d.ActivityFeed != nil {
-		projection.ActivityFeed = d.ActivityFeed
 	}
 	if d.Revision != nil {
 		projection.Revision = *d.Revision

@@ -258,7 +258,7 @@ func (r *RuntimeState) MarkActivityRead(_ context.Context, through uint64, incar
 	if incarnation != "" && incarnation != r.activity.incarnation {
 		return client.ActivityRead{}, fmt.Errorf("Activity feed changed")
 	}
-	f, err := r.updateActivity(nil, through)
+	f, err := r.updateActivity(nil, nil, through)
 	if err != nil {
 		return client.ActivityRead{}, err
 	}

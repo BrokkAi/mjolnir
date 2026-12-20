@@ -46,13 +46,13 @@ export interface ConnectionProgress {
 }
 
 export interface OpenPriorityTarget {
-  tab?: 'activity' | 'decisions' | null;
+  tab?: 'activity' | 'notifications' | null;
   decisionId?: string | null;
 }
 
 export type PendingTarget =
   | { kind: 'session'; sessionId: string }
-  | { kind: 'priority'; tab: 'activity' | 'decisions' | null; decisionId: string | null };
+  | { kind: 'priority'; tab: 'activity' | 'notifications' | null; decisionId: string | null };
 
 export interface DesktopBridge {
   setTheme(theme: 'dark' | 'light'): void;

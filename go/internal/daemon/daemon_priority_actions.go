@@ -105,8 +105,8 @@ func (r *RuntimeState) priorityActionResult() (core.PriorityActionResult, error)
 	history := r.feed.Lock()
 	defer r.feed.Unlock()
 	result := core.PriorityActionResult{Incarnation: history.incarnation}
-	if history.full.PriorityDecisions != nil {
-		result.DecisionsRevision = history.full.PriorityDecisions.Revision
+	if history.full.PriorityNotifications != nil {
+		result.NotificationsRevision = history.full.PriorityNotifications.Revision
 	}
 	if history.full.PriorityActivity != nil {
 		result.ActivityRevision = history.full.PriorityActivity.Revision

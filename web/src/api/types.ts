@@ -981,38 +981,90 @@ export interface ActivityResponseContent {
   dismissed?: boolean;
 }
 
-export interface ActivityFeed {
-  answers?: ActivityFeed['entries'];
+export type PriorityItemKind = 'decision' | 'elicitation' | 'native' | 'follow_up' | 'update' | 'form' | 'response' | 'failure' | 'launch';
+export type PriorityReason = 'answer' | 'work_complete' | 'review_checkin';
+export interface PriorityActions {
+  quick_reply?: boolean;
+  suspend?: boolean;
+  dismiss?: boolean;
+  ignore_follow_ups?: boolean;
+  ack_work_on_open?: boolean;
+  skip?: boolean;
+  open_session?: boolean;
+  open_in_notifications?: boolean;
+}
+export interface PriorityMessageRef {
+  message_id?: string;
+  through_ordinal?: number;
+  revision?: number;
+}
+export interface PriorityFormRef {
+  holder: string;
+  request_id: string;
+  raised_at_ms: number;
+  native?: boolean;
+  message: string;
+}
+export interface PriorityLaunchRef {
+  launch_id: string;
+  workspace_id?: string;
+  error?: string;
+}
+export interface PriorityItem {
+  id: string;
+  seq?: number;
+  unread_seq?: number;
+  session_id: string;
+  target_session_id?: string;
+  kind: PriorityItemKind;
+  reasons?: PriorityReason[];
+  group_tier?: number;
+  created_at_ms: number;
+  historical?: boolean;
+  importance?: number;
+  headline?: string;
+  failure_attention?: SessionAttention;
+  decision_id?: string;
+  episode_id?: string;
+  review_checkin?: boolean;
+  response?: ActivityResponseContent;
+  message?: PriorityMessageRef;
+  form?: PriorityFormRef;
+  launch?: PriorityLaunchRef;
+  actions: PriorityActions;
+}
+export interface PriorityNotifications {
+  incarnation: string;
+  revision: number;
+  items: PriorityItem[];
+  count: number;
+  waiting_session_ids: string[];
+}
+export interface PriorityActivity {
   incarnation: string;
   revision: number;
   read_through_seq: number;
   high_water_seq: number;
-  entries: {
-    seq: number;
-    session_id: string;
-    created_at_ms: number;
-    response?: ActivityResponseContent;
-    kind: 'response' | 'completion' | 'decision' | 'failure' | 'form' | 'work_complete' | 'launch';
-    launch_id?: string;
-    launch_workspace_id?: string;
-    review_checkin?: boolean;
-    completion?: NotificationStackEntry;
-    decision_id?: string;
-    headline?: string;
-    historical?: boolean;
-    holder?: string;
-    request_id?: string;
-    episode_id?: string;
-    form_message?: string;
-    native?: boolean;
-    failure_gen?: number;
-    failure_attention?: SessionAttention;
-  }[];
+  unread_count: number;
+  items: PriorityItem[];
+}
+export type PriorityActionKind = 'dismiss' | 'acknowledge_work';
+export interface PriorityActionRequest {
+  session_id: string;
+  item_id: string;
+  action: PriorityActionKind;
+  episode_id?: string;
+}
+export interface PriorityActionResult {
+  incarnation: string;
+  notifications_revision: number;
+  activity_revision: number;
 }
 
 /** Everything in `GET /api/v1/snapshot` except `sessions`, `cursor`, `interned`. */
 export interface SnapshotMetadata {
-  activity_feed?: ActivityFeed;
+  priority_notifications?: PriorityNotifications;
+  priority_activity?: PriorityActivity;
   decision_cards?: DecisionCard[];
   operator_away: boolean;
   /** Counts presence changes; absent from daemons older than this field. */
@@ -2106,6 +2158,7 @@ export type ControllerAction =
   | { action: 'push-renew'; old_endpoint: string; subscription: PushSubscriptionJson }
   | { action: 'push-unsubscribe'; endpoint: string }
   | { action: 'push-test'; endpoint: string }
+  | { action: 'priority-action'; priority_action: PriorityActionRequest }
   | { action: 'dismiss-notification'; session_id: string; target: NotificationDismissal }
   | { action: 'set-session-notifications-ignored'; work_complete_only?: boolean; session_id: string; ignored: boolean }
   | { action: 'record-operator-activity' }
@@ -2178,6 +2231,7 @@ export interface ActionResult {
   accepted: true;
   notice?: string;
   preview?: ContainerUpgradePreview;
+  priority_action?: PriorityActionResult;
 }
 
 /* -------------------------------------------------------------------------- */

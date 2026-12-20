@@ -3352,7 +3352,8 @@ const (
 	// decoders reject.
 	HarnessScopedChoicesProtocol = FailureCodeProtocol + 1
 	PriorityViewProtocol         = HarnessScopedChoicesProtocol + 1
-	ProtocolVersion              = PriorityViewProtocol
+	PriorityOnlyProtocol         = PriorityViewProtocol + 1
+	ProtocolVersion              = PriorityOnlyProtocol
 	MaxFrameBytes                = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.

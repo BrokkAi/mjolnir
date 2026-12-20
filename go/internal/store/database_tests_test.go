@@ -960,9 +960,11 @@ func TestRemovingRuntimeIdentityUpgradesExistingSessionsAndPreservesReceiptHisto
 	dtOK(t, connection.Close())
 	forgetVerifiedSchema(path)
 
-	// The upgrade records `local` on a local placement.
+	// The upgrade records `local` on a local placement, and the priority
+	// redesign migration discards a stopped session's decisions once.
 	local := core.MachineID(core.LocalMachineID)
 	record.MachineID = &local
+	record.DecisionsEpoch = 1
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(path)), "old-session"), record)
 	opened := dtOpen(t, path)
 	dtTrue(t, !dtMust(tableHasColumn(opened, "sessions", "expected_runtime_identity")))
@@ -1019,9 +1021,11 @@ func TestExactCheckoutMigrationPreservesHistoryAndLifecycleUpdatesPreserveSelect
 	dtTrue(t, dtContains(watchColumns, "timeline_at"))
 	dtTrue(t, dtContains(watchColumns, "processed_at"))
 	dtEqual(t, dtQuery[int64](t, opened, "SELECT minimum_compatible_version FROM schema_compatibility"), minimumCompatibleVersion)
-	// The upgrade records `local` on a local placement.
+	// The upgrade records `local` on a local placement, and the priority
+	// redesign migration discards a stopped session's decisions once.
 	local := core.MachineID(core.LocalMachineID)
 	record.MachineID = &local
+	record.DecisionsEpoch = 1
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(path)), "old-session"), record)
 	record.Checkout = &core.ExactCheckout{
 		RepositoryID: "project",

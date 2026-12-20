@@ -35,14 +35,15 @@ type priorityTailRevCache struct {
 }
 
 type runtimeHistory struct {
-	priorityTailRevs     map[string]priorityTailRevCache
-	priorityDecisionsRev uint64
-	priorityActivityRev  uint64
+	priorityTailRevs         map[string]priorityTailRevCache
+	priorityNotificationsRev uint64
+	priorityActivityRev      uint64
 	// Keep arrivals independent of the live alert list and of the rate
 	// at which the SQLite writer consumes publications.
-	launchArrivals  []core.ActivityFeedEntry
-	pendingActivity []wiretypes.RuntimeProjection
-	lastActivity    []core.ActivityFeedEntry
+	launchArrivals   []core.ActivityFeedEntry
+	pendingActivity  []wiretypes.RuntimeProjection
+	lastActivity     []core.ActivityFeedEntry
+	lastActivityFeed *core.ActivityFeed
 
 	workCompleteLoaded    bool
 	workCompleteStoreRev  uint64
@@ -242,13 +243,20 @@ func (c *metadataSizeCache) deltaSize(delta wiretypes.RuntimeDelta) (int, error)
 	return len(encoded) + extra, err
 }
 
-func (r *runtimeHistory) retain(next wiretypes.RuntimeProjection, browser browserInputs) error {
+func (r *runtimeHistory) ensureIncarnation() (string, error) {
 	if r.incarnation == "" {
 		incarnation, err := core.NewCommandID("runtime-feed")
 		if err != nil {
-			return err
+			return "", err
 		}
 		r.incarnation = incarnation
+	}
+	return r.incarnation, nil
+}
+
+func (r *runtimeHistory) retain(next wiretypes.RuntimeProjection, browser browserInputs) error {
+	if _, err := r.ensureIncarnation(); err != nil {
+		return err
 	}
 	size := 0
 	if len(r.snapshots) > 0 {
@@ -639,6 +647,7 @@ type ownerCapture struct {
 // runtimeCaptureInputs holds the immutable handles and small values read before
 // deriving the publication. It is installed only after a successful capture.
 type runtimeCaptureInputs struct {
+	activity     *activityPublication
 	capture      ownerCapture
 	storeRev     uint64
 	dbPath       string
@@ -647,7 +656,7 @@ type runtimeCaptureInputs struct {
 
 func (a *runtimeCaptureInputs) same(b *runtimeCaptureInputs) bool {
 	x, y := &a.capture.full, &b.capture.full
-	if x.ActivityFeed != y.ActivityFeed || x.Revision != y.Revision || a.storeRev != b.storeRev || a.dbPath != b.dbPath ||
+	if a.activity != b.activity || x.Revision != y.Revision || a.storeRev != b.storeRev || a.dbPath != b.dbPath ||
 		a.availability != b.availability || a.capture.committed != b.capture.committed ||
 		!a.capture.browser.sameAs(&b.capture.browser) {
 		return false
@@ -750,8 +759,9 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	// The Activity publication follows the work read, so a dismissed reply
 	// cannot reappear when its work-complete notice arrives late.
 	activity := r.activity.current.Load()
+	var feed *core.ActivityFeed
 	if activity != nil {
-		full.ActivityFeed = activity.feed
+		feed = activity.feed
 		for _, answer := range activity.feed.Answers {
 			if record := full.Records.GetShared(answer.SessionID); record.CompletionDiscarded(answer.Completion) {
 				filtered := *activity.feed
@@ -759,10 +769,10 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 					r := full.Records.GetShared(entry.SessionID)
 					return r.CompletionDiscarded(entry.Completion)
 				})
-				if reflect.DeepEqual(history.full.ActivityFeed, &filtered) {
-					full.ActivityFeed = history.full.ActivityFeed
+				if reflect.DeepEqual(history.lastActivityFeed, &filtered) {
+					feed = history.lastActivityFeed
 				} else {
-					full.ActivityFeed = &filtered
+					feed = &filtered
 				}
 				break
 			}
@@ -830,7 +840,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 			expiredIdle[id] = struct{}{}
 		}
 	}
-	inputs := runtimeCaptureInputs{capture: ownerCapture{full: full, browser: browser, nativeOwners: native, committed: committed}, storeRev: storeRev, dbPath: dbPath, availability: availabilityReport}
+	inputs := runtimeCaptureInputs{activity: activity, capture: ownerCapture{full: full, browser: browser, nativeOwners: native, committed: committed}, storeRev: storeRev, dbPath: dbPath, availability: availabilityReport}
 	if len(expiredIdle) == 0 && history.incarnation != "" && history.lastInputs != nil && history.lastInputs.same(&inputs) && history.installedEngines.isFresh(availabilityReport, currentEnvPath()) {
 		return history.cursor(), nil
 	}
@@ -939,13 +949,14 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	full.ActivityWork = effectiveWork
 	stampWorkComplete(&full, effectiveWork)
 	if history.incarnation == "" {
-		incarnation, err := core.NewCommandID("runtime-feed")
-		if err != nil {
+		if r.activity.incarnation != "" {
+			history.incarnation = r.activity.incarnation
+		} else if _, err := history.ensureIncarnation(); err != nil {
 			return wiretypes.RuntimeCursor{}, err
 		}
-		history.incarnation = incarnation
 	}
-	history.projectPriority(&full)
+	history.projectPriority(&full, feed)
+	history.lastActivityFeed = feed
 	// Preserve decorated rows as well as the attention tree across polls.
 	sessions := history.full.Sessions
 	for id, view := range history.attentionSource.Sessions.Changes(source.Sessions, wiretypes.RuntimeSessionViewEqual) {

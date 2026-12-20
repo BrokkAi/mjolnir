@@ -526,7 +526,7 @@ func TestHandleInputBatchPreservesMotionCancellingArmedControl(t *testing.T) {
 	// Locate the "Decisions" tab chip cell column on the rendered Priority border.
 	var tabX, tabY int
 	found := false
-	const target = "Decisions"
+	const target = "Notifications"
 	for y := range buffer.Height() {
 		for x := 0; x+len(target) <= buffer.Width(); x++ {
 			match := true
@@ -606,8 +606,13 @@ func TestHandleInputBatchClampsPriorityWheelAcrossDirectionReversal(t *testing.T
 		})
 	}
 	dashboard.SetDecisionCards(cards)
+	items := make([]core.PriorityItem, 0, len(cards))
+	for _, card := range cards {
+		items = append(items, core.PriorityItem{ID: core.PriorityDecisionItemID(card.DecisionID), SessionID: card.SessionID, Kind: core.PriorityKindDecision, DecisionID: card.DecisionID, Actions: core.PriorityActions{Skip: true, OpenSession: true}})
+	}
+	dashboard.SetPriority(&core.PriorityNotifications{Incarnation: "test", Count: len(items), WaitingSessionIDs: []string{"session-1"}, Items: items}, nil)
 	dashboard.ShowPriority()
-	dashboard.SetPriorityTab(tui.PriorityTabDecisions)
+	dashboard.SetPriorityTab(tui.PriorityTabNotifications)
 
 	guard := &terminalGuard{console: stubBatchConsole{cols: 120, rows: 30}}
 	guard.renderer = uv.NewTerminalRenderer(&guard.pending, nil)

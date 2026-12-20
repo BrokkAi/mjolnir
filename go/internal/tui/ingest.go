@@ -78,8 +78,6 @@ type SessionDetail struct {
 	// target.
 	legacyAwaitingInput              bool
 	notificationDismissal            NotificationDismissalState
-	workCompleteDismissal            NotificationDismissalState
-	answerDismissals                 map[uint64]bool
 	lastActivityAtMs                 *uint64
 	lastAgentMessage                 *string
 	lastUserMessage                  *string
@@ -745,7 +743,6 @@ func (d *DashboardState) SetNotificationCards(cards *core.SnapshotMap[string, wi
 		}
 	}
 	d.notificationCards = cards
-	d.pruneSkippedCards()
 }
 
 // ingestNotificationCardsEqual compares two optional card publications as
@@ -783,7 +780,6 @@ func ingestJSONEqual[T any](a, b *T) bool {
 func (d *DashboardState) SetSessionAttentionFor(sessionID string, attention core.SessionAttention) {
 	if current, ok := d.servedAttention.Get().Get(sessionID); !ok || current != attention {
 		d.servedAttention.Mut().Insert(sessionID, attention)
-		d.pruneSkippedCards()
 		d.RebuildResumeRows()
 	}
 }
@@ -820,14 +816,12 @@ func (d *DashboardState) SetNotificationDismissals(targets core.SnapshotMap[stri
 		}
 	}
 	d.notificationDismissals = NewTracked(targets)
-	d.pruneSkippedCards()
 }
 
 func (d *DashboardState) SetSessionAttention(attention core.SnapshotMap[string, core.SessionAttention]) {
 	same := d.servedAttention.Get().Equal(attention, func(a, b *core.SessionAttention) bool { return *a == *b })
 	if !same {
 		*d.servedAttention.Mut() = attention
-		d.pruneSkippedCards()
 		d.RebuildResumeRows()
 	}
 }
@@ -1469,7 +1463,6 @@ func (d *DashboardState) ApplyPreparedMaterializedSession(prepared PreparedMater
 	detail.pendingElicitations = prepared.pendingElicitations
 	detail.pendingElicitationsAppliedEventOrdinal = &applied
 	detail.updateUnread(through)
-	d.pruneSkippedCards()
 	d.RebuildResumeRows()
 	return true
 }
@@ -1556,16 +1549,7 @@ func (d *DashboardState) beginDismissNotificationFor(sessionID string) (Dashboar
 
 func (d *DashboardState) submitNotificationTarget(sessionID string, target core.NotificationDismissal) {
 	detail := d.sessionDetailEntry(sessionID)
-	if answer, ok := target.(core.NotificationDismissalAnswer); ok {
-		if detail.answerDismissals == nil {
-			detail.answerDismissals = make(map[uint64]bool)
-		}
-		detail.answerDismissals[answer.CompletedOrdinal] = true
-	} else if _, work := target.(core.NotificationDismissalWorkComplete); work {
-		detail.workCompleteDismissal = NotificationDismissalStateSubmitting{Value: target}
-	} else {
-		detail.notificationDismissal = NotificationDismissalStateSubmitting{Value: target}
-	}
+	detail.notificationDismissal = NotificationDismissalStateSubmitting{Value: target}
 	delete(d.notifications.errors, sessionID)
 }
 
@@ -1588,25 +1572,6 @@ func (d *DashboardState) applyNotificationDismissal(sessionID string, target cor
 	detail, ok := (*d.sessionDetails.Mut())[sessionID]
 	if !ok {
 		return nil, false
-	}
-	if answer, ok := target.(core.NotificationDismissalAnswer); ok {
-		pending := detail.answerDismissals[answer.CompletedOrdinal]
-		delete(detail.answerDismissals, answer.CompletedOrdinal)
-		return err, pending
-	}
-	if work, isWork := target.(core.NotificationDismissalWorkComplete); isWork {
-		current, ok := notificationDismissalTarget(detail.workCompleteDismissal)
-		if !ok || !notificationDismissalEqual(current, target) {
-			return nil, false
-		}
-		detail.workCompleteDismissal = nil
-		if err != nil {
-			return err, true
-		}
-		if notice := d.verdict(sessionID).WorkComplete; notice != nil && notice.EpisodeID == work.EpisodeID {
-			detail.workCompleteDismissal = NotificationDismissalStateAccepted{Target: target, Ordinal: ordinal}
-		}
-		return nil, true
 	}
 	current, ok := notificationDismissalTarget(detail.notificationDismissal)
 	if !ok || !notificationDismissalEqual(current, target) {

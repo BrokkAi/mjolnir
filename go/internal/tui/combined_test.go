@@ -196,6 +196,7 @@ func TestALongConversationTitleEndsInAnEllipsisBeforeTheWaitingChip(t *testing.T
 			dashboard := dashboardWithSession(session)
 			if waiting {
 				serveAttention(dashboard, []string{sessionID}, core.SessionAttentionNeedsInput)
+				projectTestPriority(dashboard)
 			}
 			fixture := client.NewReplacementSessionTestFixture(sessionID, 1)
 			active := chat.ActiveChatOpen(
@@ -678,6 +679,23 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 		(*details)["session-1"] = &SessionDetail{}
 	}
 	(*details)["session-1"].lastAgentMessage = &questionText
+	// The daemon lists the question as an Answer, which takes a Quick reply on
+	// the Notifications tab; its text is read from the transcript.
+	answerAtMs := testSessionFallbackMs(runningSession(), nil)
+	answers := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	answers.Insert("session-1", wiretypes.NotificationCard{
+		SinceMs: answerAtMs,
+		Badge:   core.NotificationKindNeedsInput,
+		Entries: []core.NotificationStackEntry{{
+			CompletedAtMs:    answerAtMs,
+			CompletedOrdinal: 1,
+			Kind:             core.NotificationKindNeedsInput,
+			Message:          core.EntryMessageNone{},
+			Relevance:        &core.TurnRelevance{Answer: true},
+		}},
+	})
+	setNotificationCardsForTest(midsizeSupport, &answers)
+	cacheNotificationMessage(midsizeSupport, "session-1", 1, questionText)
 	for _, pane := range []SupportPane{SupportPaneTargets, SupportPaneQuota} {
 		midsizeSupport.SetPaneSize(pane, core.PaneSizeStandard)
 	}
@@ -692,6 +710,7 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 	} {
 		if check.priority {
 			midsizeSupport.ShowPriority()
+			midsizeSupport.SetPriorityTab(PriorityTabNotifications)
 		}
 		lines := renderCombinedGolden(midsizeSupport, 160, check.height)
 		appendCombinedGolden(&output, check.label, 160, check.height, lines)
@@ -877,6 +896,7 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 	var attention core.SnapshotMap[string, core.SessionAttention]
 	attention.Insert(failedSessionID, core.SessionAttentionFailed)
 	failed.SetSessionAttention(attention)
+	projectTestPriority(failed)
 	// The shared fixture resets updated_at, so pin the clock after building
 	// the dashboard.
 	state := failed.state.Mut()
@@ -963,7 +983,7 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 			Message:    "Choose a path",
 		},
 	})
-	inline.SetNotificationCards(&cards)
+	setNotificationCardsForTest(inline, &cards)
 	requireDashboardAction(t, inline.notificationAction(CommandIdNotificationClear), DashboardActionNone{})
 	// A legacy dismissal may still be in flight across an upgrade.
 	target := core.NotificationDismissalStack{Revision: 1}

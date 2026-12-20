@@ -478,5 +478,5 @@ func (b *profileBackend) MarkActivityRead(ctx context.Context, through uint64, i
 }
 
 func (*profileBackend) PriorityAction(context.Context, core.PriorityActionRequest) (core.PriorityActionResult, error) {
-	return core.PriorityActionResult{Incarnation: "test", DecisionsRevision: 2, ActivityRevision: 3}, nil
+	return core.PriorityActionResult{Incarnation: "test", NotificationsRevision: 2, ActivityRevision: 3}, nil
 }

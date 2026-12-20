@@ -4,12 +4,12 @@ import { failureDismissalTarget } from '@/features/notifications/notificationsLo
 import { useOperatorAway } from '@/features/notifications/operatorPresence';
 import { t, tf } from '@/l10n';
 import { useActivitySinceViewed } from '@/stores/activitySinceViewed';
-import { attentionSessions, countsDecisionCard } from '@/stores/selectors';
+import { attentionSessions } from '@/stores/selectors';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { badgeImage } from './badge';
 import { advanceAttention, decisionAttentionIdentity, decisionOfferControls, muteDisposition, failureIsCurrent, type AttentionBaseline } from './attentionModel';
-import { isSuspending } from './model';
+import { countsDecisionCard, isSuspending } from './model';
 import { bridge, type AttentionContext, type NotificationAction } from './bridge';
 import { openPriority } from './sessionNavigation';
 import { useDesktop } from './store';
@@ -170,7 +170,7 @@ export function useSystemAttention(): void {
       if (!changed.has(card.decision_id)) continue;
       bridge.notify({
         context, incarnation: cursor.incarnation, sessionId: card.session_id,
-        target: { kind: 'priority', tab: 'decisions', decisionId: card.decision_id },
+        target: { kind: 'priority', tab: 'notifications', decisionId: card.decision_id },
         category: 'decision', title: rows[card.session_id]?.title || 'Mjolnir', body: card.headline,
         foregroundRelevant: foregroundRelevant(card.session_id),
         canMute: false,

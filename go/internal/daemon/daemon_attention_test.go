@@ -574,7 +574,7 @@ func TestNotificationStackIsLatchedDuringWorkButFailureKeepsPrecedence(t *testin
 	}
 
 	next.ActivityCutoffs = map[string]uint64{"parent": 10}
-	next.ActivityFeed = &core.ActivityFeed{Revision: 1}
+
 	worker.HarnessTurn = nil
 	attnSetOperational(&next, "parent", &worker)
 	card = publish()
@@ -1062,7 +1062,7 @@ func TestAttentionUsesTheUnansweredLatestOutcomeEvenWhenTheAnswerIsTrimmed(t *te
 	}
 	previous = runtime
 	runtime.ActivityCutoffs = map[string]uint64{"parent": 10}
-	runtime.ActivityFeed = &core.ActivityFeed{Revision: 1}
+
 	attnUpdate(&previous, &runtime)
 	if got := runtime.Metadata.SessionAttention.GetShared("parent"); got == nil || *got != core.SessionAttentionUnread {
 		t.Fatalf("Activity read should reveal unread conversation, got %v", got)

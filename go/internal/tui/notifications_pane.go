@@ -1,7 +1,8 @@
 // Port of mj-tui/src/notifications_pane.rs.
-
-// The daemon publishes notification cards. This pane owns item selection,
-// deferrals, per-session reply editors and their submission feedback.
+//
+// The daemon projects PriorityNotifications and PriorityActivity. This pane owns
+// item selection, local Skip deferrals, Priority action flights, detached
+// reply editors, lazy transcript message reads, and submission feedback.
 
 package tui
 
@@ -10,7 +11,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -25,20 +25,45 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
+type priorityActionFlightKey struct {
+	incarnation string
+	itemID      string
+	action      core.PriorityActionKind
+}
+
+type priorityActionFlight struct {
+	flightID              uint64
+	incarnation           string
+	request               core.PriorityActionRequest
+	settled               bool
+	notificationsRevision uint64
+	activityRevision      uint64
+}
+
 // NotificationsPane is the Priority view's card state: the active tab and
-// each tab's active card and scroll, deferrals, per-card reply editors and
-// their submission feedback. Make one with newNotificationsPane (Rust's
-// Default).
+// each tab's active card and scroll, local Skip deferrals, Priority action
+// flights, per-scope reply editors and their submission feedback. Make one
+// with newNotificationsPane (Rust's Default).
 type NotificationsPane struct {
 	scrollbar chat.ScrollbarDrag
 	// priority is the tabs, and each tab's active card and scroll.
 	priority              priorityState
-	failureEpisodes       map[string]priorityFailureEpisode
-	nextFailureEpisode    uint64
 	visiblePriorityEvents []priorityVisibleEvent
-	skipped               []SkippedCard
-	errors                map[string]string
-	gesture               *NotificationGesture
+	// skipped is the tab-local FIFO of deferred PriorityItem.ID values on
+	// Notifications. Never pruned on transient feed omission; cleared on
+	// incarnation reset.
+	skipped []string
+	// errors holds session-level dismissal errors from legacy Sessions-pane
+	// failure dismissals.
+	errors map[string]string
+	// Single-owner flight tracking for /api/v1/priority/action requests.
+	nextPriorityFlightID  uint64
+	priorityActionFlights map[priorityActionFlightKey]*priorityActionFlight
+	priorityActionErrors  map[string]string
+	// stickyActivityReplyKey keeps a focused live Activity follow-up editor
+	// mounted after its episode closes until blur, card switch, or send.
+	stickyActivityReplyKey priorityCardKey
+	gesture                *NotificationGesture
 	// controls are the gestures of the buttons the last frame drew, on every
 	// card in view.
 	controls    []NotificationGesture
@@ -48,8 +73,9 @@ type NotificationsPane struct {
 	// one. A nil value is a read that found nothing, at the selection
 	// revision it ran in.
 	messages map[notificationMessageKey]notificationMessage
-	// replies is keyed by session; iterate it in sorted key order, as
-	// Rust's BTreeMap does.
+	// replies stores detached Quick Reply editors: keyed by target session ID
+	// for follow-ups, and by PriorityItem.ID for occurrence-scoped native
+	// input requests. Iterate in sorted key order.
 	replies    map[string]*QuickReply
 	formErrors map[string]string
 	formArea   *uv.Rectangle
@@ -163,14 +189,19 @@ type liveFormBurstPress struct {
 // newNotificationsPane is NotificationsPane::default.
 func newNotificationsPane() NotificationsPane {
 	return NotificationsPane{
-		errors:     map[string]string{},
-		replies:    map[string]*QuickReply{},
-		formErrors: map[string]string{},
+		errors:                map[string]string{},
+		priorityActionFlights: map[priorityActionFlightKey]*priorityActionFlight{},
+		priorityActionErrors:  map[string]string{},
+		replies:               map[string]*QuickReply{},
+		formErrors:            map[string]string{},
 	}
 }
 
-// QuickReply is one session's detached reply editor.
+// QuickReply is one detached reply editor.
 type QuickReply struct {
+	// sessionID is the destination session this editor sends prompts to. For
+	// native input requests the map key is PriorityItem.ID rather than sessionID.
+	sessionID string
 	// Like the web draft, an unchanged question keeps its ID through retries.
 	askID   string
 	editor  *chat.ChatState
@@ -282,97 +313,26 @@ func (r NotificationReadRequest) Compare(other NotificationReadRequest) int {
 	return cmp.Compare(r.SelectionRevision, other.SelectionRevision)
 }
 
+// CardIdentity tracks the active card's immutable identity and message/form
+// pointers so selection resets when ID, message ID, ordinal, or revision changes.
 type CardIdentity struct {
-	key       priorityCardKey
-	action    NotificationCard
-	published *wiretypes.NotificationCard
+	key        priorityCardKey
+	sessionID  string
+	decisionID string
+	episodeID  string
+	kind       core.PriorityItemKind
+	historical bool
+	hasMessage bool
+	message    core.PriorityMessageRef
+	hasForm    bool
+	formHolder string
+	formReqID  string
+	formRaised int64
+	formNative bool
 }
 
-// equal is CardIdentity's derived PartialEq; the published card compares by
-// value, as Rust's Arc does.
 func (c *CardIdentity) equal(other *CardIdentity) bool {
-	return c.key == other.key &&
-		reflect.DeepEqual(c.action, other.action) && reflect.DeepEqual(c.published, other.published)
-}
-
-// SkippedCard is a deferred card: a published card by its session, or a
-// legacy card by its full identity.
-//
-//sumtype:decl
-type SkippedCard interface {
-	isSkippedCard()
-}
-
-type SkippedCardPublished struct{ key priorityCardKey }
-
-type SkippedCardLegacy struct{ Value NotificationCard }
-
-// SkippedCardDecision is a deferred Decision Card, by decision id.
-type SkippedCardDecision struct{ Value string }
-
-// SkippedCardRequest is a deferred input request, by the
-// session its card belongs to and that request's id.
-type SkippedCardRequest struct {
-	SessionID string
-	RequestID string
-}
-
-type SkippedCardWorkComplete struct{ SessionID, EpisodeID string }
-
-func (SkippedCardWorkComplete) isSkippedCard() {}
-
-func (SkippedCardPublished) isSkippedCard() {}
-func (SkippedCardLegacy) isSkippedCard()    {}
-func (SkippedCardDecision) isSkippedCard()  {}
-func (SkippedCardRequest) isSkippedCard()   {}
-
-// skippedCardEqual is SkippedCard's derived PartialEq.
-func skippedCardEqual(a, b SkippedCard) bool {
-	return reflect.DeepEqual(a, b)
-}
-
-func (d *DashboardState) skipIdentity(c *CardIdentity) SkippedCard {
-	if work, ok := c.action.Target.(core.NotificationDismissalWorkComplete); ok {
-		return SkippedCardWorkComplete{SessionID: c.action.SessionID, EpisodeID: work.EpisodeID}
-	}
-	if c.key.decisionID != "" {
-		return SkippedCardDecision{Value: c.key.decisionID}
-	}
-	if c.key.event.kind == priorityEventCompletion {
-		return SkippedCardPublished{key: c.key}
-	}
-	if reqID, ok := d.inputRequestID(c.action.SessionID, AttentionLevelWaiting, c.published); ok {
-		return SkippedCardRequest{SessionID: c.action.SessionID, RequestID: reqID}
-	}
-	if c.published != nil {
-		return SkippedCardPublished{key: c.key}
-	}
-	return SkippedCardLegacy{Value: c.action}
-}
-
-func (d *DashboardState) pruneSkippedCards() {
-	published := d.notificationCards
-	d.notifications.skipped = slices.DeleteFunc(d.notifications.skipped, func(card SkippedCard) bool {
-		switch skipped := card.(type) {
-		case SkippedCardWorkComplete:
-			notice := d.verdict(skipped.SessionID).WorkComplete
-			return notice == nil || notice.EpisodeID != skipped.EpisodeID
-		case SkippedCardPublished:
-			if skipped.key.event.kind == priorityEventCompletion {
-				return !slices.ContainsFunc(d.pendingAnswers(), func(e NotificationEntry) bool { return e.key() == skipped.key })
-			}
-			return published == nil || published.GetShared(skipped.key.sessionID) == nil
-		case SkippedCardRequest:
-			if published != nil {
-				card := published.GetShared(skipped.SessionID)
-				return card == nil || card.Form == nil || card.Form.RequestID != skipped.RequestID
-			}
-			reqID, ok := d.inputRequestID(skipped.SessionID, AttentionLevelWaiting, nil)
-			return !ok || reqID != skipped.RequestID
-		default:
-			return false
-		}
-	})
+	return *c == *other
 }
 
 type NotificationMessageRead struct {
@@ -382,76 +342,91 @@ type NotificationMessageRead struct {
 }
 
 type NotificationGesture struct {
-	command             CommandId
-	identity            CardIdentity
-	selectionRevision   uint64
-	sessionID           string
-	text                string
-	restoreText         *string
-	dismissPriorityItem *string
+	command     CommandId
+	itemID      string
+	identity    CardIdentity
+	text        string
+	restoreText *string
 }
 
+// NotificationEntry is a thin display adapter over an immutable daemon
+// core.PriorityItem.
 type NotificationEntry struct {
-	answer      bool
-	activitySeq uint64
-	history     *core.ActivityFeedEntry
-	event       priorityEventKey
-	itemIndex   int
-	sessionID   string
-	level       AttentionLevel
-	title       string
-	project     string
-	recency     uint64
-	unstamped   bool
-	target      core.NotificationDismissal
-	published   *wiretypes.NotificationCard
-	// decision is the Decision Card this entry shows; nil for notification
-	// entries.
-	decision     *core.DecisionCard
-	workComplete *core.WorkCompleteNotice
+	item     core.PriorityItem
+	title    string
+	project  string
+	decision *core.DecisionCard
 }
 
-func (e *NotificationEntry) followUpDismissItemID() *string {
-	if e == nil || e.history != nil || e.sessionID == "" {
-		return nil
+func (e *NotificationEntry) targetSessionID() string {
+	if e.item.TargetSessionID != "" {
+		return e.item.TargetSessionID
 	}
-	var id string
-	if e.answer && e.published != nil && e.itemIndex >= 0 && e.itemIndex < len(e.published.Entries) {
-		completion := e.published.Entries[e.itemIndex]
-		if msg, ok := completion.Message.(core.EntryMessageFound); ok && msg.Value != "" {
-			id = core.PriorityReplyItemID(e.sessionID, msg.Value)
-		} else if completion.CompletedOrdinal > 0 {
-			id = core.PriorityAnswerOrdinalItemID(e.sessionID, completion.CompletedOrdinal)
-		}
-	} else if e.workComplete != nil {
-		if e.workComplete.ReplyID != "" {
-			id = core.PriorityReplyItemID(e.sessionID, e.workComplete.ReplyID)
-		} else if e.workComplete.EpisodeID != "" {
-			id = core.PriorityTurnItemID(e.sessionID, e.workComplete.EpisodeID)
-		}
-	}
-	if id == "" {
-		return nil
-	}
-	return &id
+	return e.item.SessionID
 }
 
 func (e *NotificationEntry) decisionID() string {
-	if e.history != nil && e.history.Kind == core.ActivityDecision {
-		return e.history.DecisionID
+	if e.item.DecisionID != "" {
+		return e.item.DecisionID
 	}
-	if e.decision == nil {
-		return ""
+	if e.decision != nil {
+		return e.decision.DecisionID
 	}
-	return e.decision.DecisionID
+	return ""
+}
+
+func (e *NotificationEntry) hasReason(reason core.PriorityReason) bool {
+	return slices.Contains(e.item.Reasons, reason)
+}
+
+func (e *NotificationEntry) isDecisionCard(tab PriorityTab) bool {
+	return e != nil && tab == PriorityTabNotifications && e.item.Kind == core.PriorityKindDecision
+}
+
+func (e *NotificationEntry) isInteractiveDecision(tab PriorityTab, conversation bool) bool {
+	return e != nil && (conversation || tab == PriorityTabNotifications) && e.item.Kind == core.PriorityKindDecision && e.decision != nil
+}
+
+func (e *NotificationEntry) isNativePrompt() bool {
+	return e != nil && e.item.Kind == core.PriorityKindNative
+}
+
+func (e *NotificationEntry) followUpDismissItemID(targetSessionID string) *string {
+	if e == nil || e.item.Historical || e.item.Kind != core.PriorityKindFollowUp || targetSessionID != e.item.SessionID {
+		return nil
+	}
+	if _, _, _, ok := core.ParsePriorityFollowUpSubject(e.item.SessionID, e.item.ID); !ok {
+		return nil
+	}
+	id := e.item.ID
+	return &id
 }
 
 func (e *NotificationEntry) actionCard() NotificationCard {
-	return NotificationCard{SessionID: e.sessionID, Target: e.target}
+	return NotificationCard{SessionID: e.item.SessionID}
 }
 
 func (e *NotificationEntry) identity() CardIdentity {
-	return CardIdentity{key: e.key(), action: e.actionCard(), published: e.published}
+	id := CardIdentity{
+		key:        e.key(),
+		sessionID:  e.item.SessionID,
+		decisionID: e.decisionID(),
+		episodeID:  e.item.EpisodeID,
+		kind:       e.item.Kind,
+		historical: e.item.Historical,
+	}
+	if e.item.Message != nil {
+		id.hasMessage = true
+		id.message = *e.item.Message
+	}
+	if e.item.Form != nil {
+		id.hasForm = true
+		id.formHolder = e.item.Form.Holder
+		id.formReqID = e.item.Form.RequestID
+		id.formRaised = e.item.Form.RaisedAtMs
+		id.formNative = e.item.Form.Native
+	}
+	return id
 }
 
 func (e *NotificationEntry) matches(card *CardIdentity) bool {
@@ -459,141 +434,237 @@ func (e *NotificationEntry) matches(card *CardIdentity) bool {
 	return identity.equal(card)
 }
 
-// entryMatchesSkip is whether entry is the card skipped names. It needs
-// the dashboard only for a deferred elicitation with no published card,
-// whose liveness comes from the session's pending requests.
-func (d *DashboardState) entryMatchesSkip(entry *NotificationEntry, skipped SkippedCard) bool {
-	switch skipped := skipped.(type) {
-	case SkippedCardWorkComplete:
-		return entry.sessionID == skipped.SessionID && entry.workComplete != nil && entry.workComplete.EpisodeID == skipped.EpisodeID
-	case SkippedCardPublished:
-		return entry.published != nil && entry.key() == skipped.key
-	case SkippedCardLegacy:
-		return entry.published == nil && entry.decision == nil &&
-			entry.sessionID == skipped.Value.SessionID &&
-			reflect.DeepEqual(entry.target, skipped.Value.Target)
-	case SkippedCardDecision:
-		return entry.decision != nil && entry.decision.DecisionID == skipped.Value
-	case SkippedCardRequest:
-		if entry.sessionID != skipped.SessionID || entry.decision != nil {
-			return false
+// --- Single-owner Priority capability predicates ---
+
+func (d *DashboardState) priorityDecisionsHas(itemID string) bool {
+	if d.activity.decisions == nil {
+		return false
+	}
+	return slices.ContainsFunc(d.activity.decisions.Items, func(item core.PriorityItem) bool {
+		return item.ID == itemID
+	})
+}
+
+func (d *DashboardState) syncStickyActivityReply(entry *NotificationEntry) {
+	if d.PriorityTab() != PriorityTabActivity || d.focus != FocusNotifications || entry == nil || d.notifications.priority.current().collapsed {
+		d.notifications.stickyActivityReplyKey = ""
+		return
+	}
+	if entry.item.Actions.QuickReply && entry.item.Kind != core.PriorityKindDecision && !d.cardFormRequested(entry) {
+		d.notifications.stickyActivityReplyKey = entry.key()
+		return
+	}
+	if d.notifications.stickyActivityReplyKey != entry.key() {
+		d.notifications.stickyActivityReplyKey = ""
+	}
+}
+
+func (d *DashboardState) stickyActivityReplyActive(entry *NotificationEntry) bool {
+	if d.PriorityTab() != PriorityTabActivity || d.focus != FocusNotifications || entry == nil || d.notifications.priority.current().collapsed {
+		return false
+	}
+	if entry.item.Kind == core.PriorityKindDecision || d.cardFormRequested(entry) {
+		return false
+	}
+	return d.notifications.stickyActivityReplyKey != "" && d.notifications.stickyActivityReplyKey == entry.key()
+}
+
+func (d *DashboardState) priorityCanQuickReply(entry *NotificationEntry) bool {
+	if entry == nil || entry.item.Kind == core.PriorityKindDecision || d.cardFormRequested(entry) {
+		return false
+	}
+	if entry.item.Actions.QuickReply {
+		return true
+	}
+	return d.stickyActivityReplyActive(entry)
+}
+
+func (d *DashboardState) priorityCanOpenSession(entry *NotificationEntry) bool {
+	return entry != nil && entry.item.Actions.OpenSession
+}
+
+func (d *DashboardState) priorityCanOpenInNotifications(entry *NotificationEntry) bool {
+	return entry != nil && entry.item.Actions.OpenInNotifications && entry.item.DecisionID != "" &&
+		d.priorityDecisionsHas(core.PriorityDecisionItemID(entry.item.DecisionID))
+}
+
+func (d *DashboardState) priorityCanDismiss(entry *NotificationEntry) bool {
+	if entry == nil || !entry.item.Actions.Dismiss {
+		return false
+	}
+	if entry.item.Kind == core.PriorityKindDecision {
+		return entry.isInteractiveDecision(d.PriorityTab(), false) &&
+			!entry.decision.IsReviewCheckin() &&
+			!d.decisionBlocked(entry.decision)
+	}
+	return !d.priorityActionPending(entry.item.ID, core.PriorityActionDismiss)
+}
+
+func (d *DashboardState) priorityCanSkip(entry *NotificationEntry) bool {
+	return entry != nil && entry.item.Actions.Skip
+}
+
+func (d *DashboardState) priorityCanIgnoreFollowUps(entry *NotificationEntry) bool {
+	return entry != nil && entry.item.Actions.IgnoreFollowUps
+}
+
+func (d *DashboardState) priorityCanSuspend(entry *NotificationEntry) bool {
+	return entry != nil && entry.item.Actions.Suspend
+}
+
+func (d *DashboardState) priorityCanResume(entry *NotificationEntry) bool {
+	return entry != nil && entry.item.Kind == core.PriorityKindElicitation &&
+		d.PaneSessionIsSuspended(d.notificationFormDestination(entry))
+}
+
+// --- Single-owner Priority action flights ---
+
+func (d *DashboardState) priorityActionPending(itemID string, action core.PriorityActionKind) bool {
+	if len(d.notifications.priorityActionFlights) == 0 {
+		return false
+	}
+	key := priorityActionFlightKey{incarnation: d.priorityIncarnation(), itemID: itemID, action: action}
+	return d.notifications.priorityActionFlights[key] != nil
+}
+
+func (d *DashboardState) hasPriorityDismissInFlight() bool {
+	for _, flight := range d.notifications.priorityActionFlights {
+		if flight.request.Action == core.PriorityActionDismiss && !flight.settled {
+			return true
 		}
-		reqID, ok := d.inputRequestID(entry.sessionID, entry.level, entry.published)
-		return ok && reqID == skipped.RequestID
 	}
 	return false
 }
 
-// inputRequestID identifies the explicit request for Skip, including native input.
-func (d *DashboardState) inputRequestID(sessionID string, level AttentionLevel, published *wiretypes.NotificationCard) (string, bool) {
-	if nativeInput(published) {
-		return published.Form.RequestID, true
+func (d *DashboardState) startPriorityAction(
+	item core.PriorityItem,
+	action core.PriorityActionKind,
+	openSession DashboardAction,
+) (DashboardAction, bool) {
+	inc := d.priorityIncarnation()
+	key := priorityActionFlightKey{incarnation: inc, itemID: item.ID, action: action}
+	if d.notifications.priorityActionFlights == nil {
+		d.notifications.priorityActionFlights = map[priorityActionFlightKey]*priorityActionFlight{}
 	}
-	return d.elicitationRequestID(sessionID, level, published)
+	if d.notifications.priorityActionFlights[key] != nil {
+		return nil, false
+	}
+	req := core.PriorityActionRequest{
+		SessionID: item.SessionID,
+		ItemID:    item.ID,
+		Action:    action,
+	}
+	if action == core.PriorityActionAcknowledgeWork {
+		req.EpisodeID = item.EpisodeID
+	}
+	d.notifications.nextPriorityFlightID++
+	flight := &priorityActionFlight{
+		flightID:    d.notifications.nextPriorityFlightID,
+		incarnation: inc,
+		request:     req,
+	}
+	d.notifications.priorityActionFlights[key] = flight
+	delete(d.notifications.priorityActionErrors, item.ID)
+	return DashboardActionPriorityAction{
+		Incarnation: inc,
+		FlightID:    flight.flightID,
+		Request:     req,
+		OpenSession: openSession,
+	}, true
 }
 
-// elicitationRequestID returns the request ID driving an elicitation entry:
-// the published form's ID when present, or the active pending request ID from
-// served attention when no published cards exist.
-func (d *DashboardState) elicitationRequestID(sessionID string, level AttentionLevel, published *wiretypes.NotificationCard) (string, bool) {
-	if published != nil {
-		if form := published.DecisionForm(); form != nil {
-			return form.RequestID, true
-		}
-		return "", false
-	}
-	if _, pending, ok := d.PendingElicitations(sessionID); ok && len(pending) > 0 {
-		return pending[0].ID, true
-	}
-	destination := d.notificationContentSession(sessionID, level)
-	if destination != sessionID {
-		if _, pending, ok := d.PendingElicitations(destination); ok && len(pending) > 0 {
-			return pending[0].ID, true
-		}
-	}
-	return "", false
-}
-
-// hasPendingElicitations is whether the latest accepted full projection of
-// sessionID carries live pending elicitation requests.
-func (d *DashboardState) hasPendingElicitations(sessionID string) bool {
-	_, pending, ok := d.PendingElicitations(sessionID)
-	return ok && len(pending) > 0
-}
-
-// candidateIsElicitation is the one predicate for a vanilla elicitation: a
-// waiting card whose form needs an elicitation, or, with no published card,
-// a waiting session with live pending requests to answer.
-func (d *DashboardState) candidateIsElicitation(candidate *priorityCandidate) bool {
-	if candidate.published != nil {
-		return candidate.published.DecisionForm() != nil
-	}
-	if candidate.level != AttentionLevelWaiting {
+// ApplyPriorityActionResult settles one /api/v1/priority/action flight by
+// unique flight identity. Stale or superseded completions are ignored.
+func (d *DashboardState) ApplyPriorityActionResult(
+	incarnation string,
+	flightID uint64,
+	request core.PriorityActionRequest,
+	result core.PriorityActionResult,
+	err error,
+) bool {
+	key := priorityActionFlightKey{incarnation: incarnation, itemID: request.ItemID, action: request.Action}
+	flight := d.notifications.priorityActionFlights[key]
+	if flight == nil || flight.flightID != flightID {
 		return false
 	}
-	if d.hasPendingElicitations(candidate.id) {
+	if err != nil {
+		delete(d.notifications.priorityActionFlights, key)
+		if request.Action == core.PriorityActionAcknowledgeWork {
+			d.SetFailureNotice(l10n.F("Could not acknowledge work complete for %s: %s", d.sessionNoticeName(request.SessionID), err.Error()))
+		} else {
+			if d.notifications.priorityActionErrors == nil {
+				d.notifications.priorityActionErrors = map[string]string{}
+			}
+			d.notifications.priorityActionErrors[request.ItemID] = err.Error()
+			d.SetFailureNotice(l10n.F("Could not dismiss notification for %s: %s", d.sessionNoticeName(request.SessionID), err.Error()))
+		}
 		return true
 	}
-	destination := d.notificationContentSession(candidate.id, candidate.level)
-	return destination != candidate.id && d.hasPendingElicitations(destination)
-}
-
-// entryIsElicitation is [DashboardState.candidateIsElicitation] for a deck
-// entry.
-func (d *DashboardState) entryIsElicitation(entry *NotificationEntry) bool {
-	if entry.history != nil || entry.decision != nil || entry.workComplete != nil || entry.event.kind == priorityEventCompletion {
-		return false
+	if result.Incarnation != "" && flight.incarnation != "" && result.Incarnation != flight.incarnation {
+		delete(d.notifications.priorityActionFlights, key)
+		return true
 	}
-	return d.candidateIsElicitation(&priorityCandidate{
-		id: entry.sessionID, level: entry.level, published: entry.published,
-	})
+	flight.settled = true
+	flight.notificationsRevision = result.NotificationsRevision
+	flight.activityRevision = result.ActivityRevision
+	d.reconcilePriorityActionFlights()
+	return true
 }
 
-func nativeInput(card *wiretypes.NotificationCard) bool {
-	return card != nil && card.Badge == core.NotificationKindNeedsInput && card.Form != nil && card.Form.IsNative()
-}
-
-// Inferred needs-input turns belong only in Activity. A waiting badge alone
-// does not establish that the agent has an explicit request open.
-func (d *DashboardState) entryIsDecision(entry *NotificationEntry) bool {
-	if entry.event.kind == priorityEventCompletion {
-		return entry.answer && d.showFollowUpsInDecisions(entry.sessionID)
+func (d *DashboardState) reconcilePriorityActionFlights() {
+	for key, flight := range d.notifications.priorityActionFlights {
+		if !flight.settled {
+			continue
+		}
+		decOK := flight.notificationsRevision == 0 ||
+			(d.activity.decisions != nil &&
+				(flight.incarnation == "" || d.activity.decisions.Incarnation == flight.incarnation) &&
+				d.activity.decisions.Revision >= flight.notificationsRevision)
+		actOK := flight.activityRevision == 0 ||
+			(d.activity.activity != nil &&
+				(flight.incarnation == "" || d.activity.activity.Incarnation == flight.incarnation) &&
+				d.activity.activity.Revision >= flight.activityRevision)
+		if decOK && actOK {
+			delete(d.notifications.priorityActionFlights, key)
+		}
 	}
-	return entry.history == nil && d.candidateIsDecision(&priorityCandidate{
-		id: entry.sessionID, level: entry.level, published: entry.published,
-		decision: entry.decision, workComplete: entry.workComplete,
-	})
-}
-
-func (d *DashboardState) showFollowUpsInDecisions(id string) bool {
-	session := d.notificationSession(id)
-	return session != nil && !session.WorkCompleteIgnored
-}
-
-func (e *NotificationEntry) canIgnoreFollowUps() bool {
-	return e != nil && (e.answer || e.workComplete != nil && e.workComplete.CanIgnore)
-}
-
-// candidateIsDecision is [DashboardState.entryIsDecision] for a candidate.
-func (d *DashboardState) candidateIsDecision(candidate *priorityCandidate) bool {
-	if candidate.workComplete != nil {
-		return d.showFollowUpsInDecisions(candidate.id)
+	if len(d.notifications.priorityActionErrors) > 0 {
+		present := map[string]struct{}{}
+		for item := range core.PriorityReferences(d.activity.decisions, d.activity.activity) {
+			present[item.ID] = struct{}{}
+		}
+		maps.DeleteFunc(d.notifications.priorityActionErrors, func(id string, _ string) bool {
+			_, ok := present[id]
+			return !ok
+		})
 	}
-	return candidate.decision != nil || d.candidateIsElicitation(candidate) || nativeInput(candidate.published)
 }
 
-func (d *DashboardState) quickReplyMut(sessionID string) *QuickReply {
-	if reply, ok := d.notifications.replies[sessionID]; ok {
+// --- Drafts & Quick Reply ---
+
+func (d *DashboardState) quickReplyKey(entry *NotificationEntry) (draftKey, sessionID string) {
+	sessionID = d.notificationDestination(entry)
+	if entry.isNativePrompt() {
+		return entry.item.ID, sessionID
+	}
+	return sessionID, sessionID
+}
+
+func (d *DashboardState) quickReplyMut(draftKey, sessionID string) *QuickReply {
+	if reply, ok := d.notifications.replies[draftKey]; ok {
+		if sessionID != "" {
+			reply.sessionID = sessionID
+		}
 		return reply
 	}
 	editor := chat.ChatStateStandby(sessionID, d.config.Get(), chat.SessionHeaderIdentity{}, d.notices)
 	editor.SetPromptHistoryProject(d.sessionBundleID(sessionID))
 	editor.RequestSessionHistory()
-	reply := &QuickReply{editor: editor}
+	reply := &QuickReply{sessionID: sessionID, editor: editor}
 	if d.notifications.replies == nil {
 		d.notifications.replies = map[string]*QuickReply{}
 	}
-	d.notifications.replies[sessionID] = reply
+	d.notifications.replies[draftKey] = reply
 	return reply
 }
 
@@ -611,7 +682,21 @@ func (d *DashboardState) sessionBundleID(sessionID string) *string {
 // Decision cards have a single draft, locked while the daemon acknowledges
 // it. Ordinary notifications can still queue replies and restore failed ones.
 func (d *DashboardState) canEditNotificationReply(entry *NotificationEntry) bool {
-	return entry.allowsQuickReply() && (entry.decision == nil || !d.decisionBlocked(entry.decision))
+	if entry == nil {
+		return false
+	}
+	if entry.isInteractiveDecision(d.PriorityTab(), false) {
+		return !d.decisionBlocked(entry.decision)
+	}
+	return d.priorityCanQuickReply(entry)
+}
+
+func (d *DashboardState) notificationReplyHasText(entry *NotificationEntry) bool {
+	if !d.priorityCanQuickReply(entry) {
+		return false
+	}
+	reply, ok := d.existingReply(entry)
+	return ok && strings.TrimSpace(reply.editor.SingleLinePromptText()) != ""
 }
 
 // handleNotificationKey returns nil (Rust's None) when the key is not the
@@ -621,13 +706,14 @@ func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAct
 		return nil
 	}
 	entry := d.activeNotification()
-	if d.focus == FocusPriorityButton && (entry == nil || entry.decision == nil || entry.decision.DecisionID != d.notifications.decisions.button.DecisionID) {
+	d.syncStickyActivityReply(entry)
+	if d.focus == FocusPriorityButton && (entry == nil || !entry.isInteractiveDecision(d.PriorityTab(), false) || entry.decision.DecisionID != d.notifications.decisions.button.DecisionID) {
 		d.focus = FocusNotifications
 		if readPaneKey(key).code == tea.KeyEnter {
 			return DashboardActionNone{}
 		}
 	}
-	if entry != nil && entry.decision != nil {
+	if entry != nil && entry.isInteractiveDecision(d.PriorityTab(), false) {
 		if action := d.handleDecisionKey(key, entry.decision, false); action != nil {
 			d.recordEventHandled()
 			return action
@@ -640,7 +726,6 @@ func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAct
 	if entry == nil {
 		return nil
 	}
-	sessionID := d.notificationDestination(entry)
 	if _, form := d.NotificationFormSession(); form {
 		d.recordEventHandled()
 		if command, ok := paneCommandForKey(key, d.focus); ok {
@@ -655,7 +740,7 @@ func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAct
 		}
 		return DashboardActionNone{}
 	}
-	reply := d.replyMut(entry.identity(), sessionID)
+	reply := d.replyMut(entry)
 	if action := d.editQuickReply(reply, key); action != nil {
 		d.revealPriorityInput()
 		d.recordEventHandled()
@@ -709,8 +794,10 @@ func (d *DashboardState) pasteNotificationReply(text string) {
 	if _, form := d.NotificationFormSession(); form {
 		return
 	}
-	if entry := d.activeNotification(); entry != nil && d.canEditNotificationReply(entry) {
-		reply := d.replyMut(entry.identity(), d.notificationDestination(entry))
+	entry := d.activeNotification()
+	d.syncStickyActivityReply(entry)
+	if entry != nil && d.canEditNotificationReply(entry) {
+		reply := d.replyMut(entry)
 		reply.paste(text)
 		d.revealPriorityInput()
 	}
@@ -724,15 +811,20 @@ func (d *DashboardState) ServiceNotificationComposers(
 	persistence func(sessionID string) chat.ChatDaemonSender,
 ) bool {
 	changed := false
-	for _, sessionID := range slices.Sorted(maps.Keys(d.notifications.replies)) {
-		reply := d.notifications.replies[sessionID]
+	for _, key := range slices.Sorted(maps.Keys(d.notifications.replies)) {
+		reply := d.notifications.replies[key]
+		sessionID := reply.sessionID
+		if sessionID == "" {
+			sessionID = key
+		}
 		changed = reply.editor.HasComposerUpdates() || changed
 		reply.editor.DrainComposerUpdates()
 		reply.editor.SetPromptHistoryProject(d.sessionBundleID(sessionID))
 		bridge := persistence(sessionID)
+		targetSession := sessionID
 		reply.editor.DispatchComposerRequests(
 			func(ctx context.Context) (client.SessionHandle, error) {
-				return control.Session(ctx, sessionID)
+				return control.Session(ctx, targetSession)
 			},
 			bridge,
 		)
@@ -747,27 +839,45 @@ func (d *DashboardState) ReportNotificationReplyFailure(sessionID, text, errorTe
 	))
 }
 
-func (d *DashboardState) revealNotificationReplyError(sessionID string) {
-	if displayed, ok := d.DisplayedNotificationSessionID(); ok && displayed == sessionID {
-		d.notifications.priority.current().reveal = true
+func (d *DashboardState) revealNotificationReplyError(draftKey string) {
+	if entry := d.activeNotification(); d.ViewingPriority() && entry != nil {
+		if key, _ := d.quickReplyKey(entry); key == draftKey {
+			d.notifications.priority.current().reveal = true
+		}
 	}
 }
 
-func (d *DashboardState) NotificationReplyUnconfirmed(sessionID, commandID, errorText string) bool {
-	reply, ok := d.notifications.replies[sessionID]
-	if !ok {
-		return false
+func (d *DashboardState) findPendingReply(sessionID, commandID string) (string, *QuickReply, int) {
+	if reply, ok := d.notifications.replies[sessionID]; ok {
+		if index := slices.IndexFunc(reply.pending, func(pending ReplySubmission) bool {
+			return pending.commandID == commandID
+		}); index >= 0 {
+			return sessionID, reply, index
+		}
 	}
-	index := slices.IndexFunc(reply.pending, func(pending ReplySubmission) bool {
-		return pending.commandID == commandID
-	})
-	if index < 0 {
+	for _, key := range slices.Sorted(maps.Keys(d.notifications.replies)) {
+		reply := d.notifications.replies[key]
+		if reply.sessionID != "" && reply.sessionID != sessionID {
+			continue
+		}
+		if index := slices.IndexFunc(reply.pending, func(pending ReplySubmission) bool {
+			return pending.commandID == commandID
+		}); index >= 0 {
+			return key, reply, index
+		}
+	}
+	return "", nil, -1
+}
+
+func (d *DashboardState) NotificationReplyUnconfirmed(sessionID, commandID, errorText string) bool {
+	draftKey, reply, index := d.findPendingReply(sessionID, commandID)
+	if reply == nil {
 		return false
 	}
 	message := l10n.F("Could not confirm the reply: %s; checking its status.", errorText)
 	reply.error = &message
 	text := reply.pending[index].text
-	d.revealNotificationReplyError(sessionID)
+	d.revealNotificationReplyError(draftKey)
 	d.ReportNotificationReplyFailure(
 		sessionID,
 		text,
@@ -780,17 +890,13 @@ func (d *DashboardState) NotificationReplyUnconfirmed(sessionID, commandID, erro
 // NotificationReplyFinished: a durable prompt outcome belongs to its
 // original session and command, even when another notification has
 // replaced the displayed card. A nil result is Rust's Ok(()); a non-nil one
-// carries the failure text.
-func (d *DashboardState) NotificationReplyFinished(sessionID, commandID string, result error) bool {
-	reply, ok := d.notifications.replies[sessionID]
-	if !ok {
-		return false
-	}
-	index := slices.IndexFunc(reply.pending, func(pending ReplySubmission) bool {
-		return pending.commandID == commandID
-	})
-	if index < 0 {
-		return false
+// carries the failure text. It reports whether the command belonged to a
+// pending detached reply and whether a live Priority card still owns that
+// exact draft key for in-pane recovery.
+func (d *DashboardState) NotificationReplyFinished(sessionID, commandID string, result error) (settled, recoverableInCard bool) {
+	draftKey, reply, index := d.findPendingReply(sessionID, commandID)
+	if reply == nil {
+		return false, false
 	}
 	pending := reply.pending[index]
 	reply.pending = slices.Delete(reply.pending, index, index+1)
@@ -808,170 +914,20 @@ func (d *DashboardState) NotificationReplyFinished(sessionID, commandID string, 
 		message := result.Error()
 		reply.keepUnsent(pending.text, &message)
 		reply.error = nil
-		d.revealNotificationReplyError(sessionID)
+		d.revealNotificationReplyError(draftKey)
 	}
-	return true
+	recoverable := d.hasQuickReplyDraft(draftKey)
+	d.pruneNotificationReplies()
+	return true, recoverable
 }
 
 func (d *DashboardState) notificationAction(command CommandId) DashboardAction {
-	gesture := d.notificationGesture(command)
-	if gesture == nil {
+	entry := d.activeNotification()
+	if entry == nil {
 		return DashboardActionNone{}
 	}
-	return d.activateNotification(*gesture)
-}
-
-// priorityCandidate is one card the deck can show, before the work of
-// describing it: what the counts and the entries are both made from, so they
-// cannot disagree about what is visible.
-type priorityCandidate struct {
-	// decision is the Decision Card, nil for a notification or a failure.
-	decision     *core.DecisionCard
-	id           string
-	level        AttentionLevel
-	target       core.NotificationDismissal
-	published    *wiretypes.NotificationCard
-	workComplete *core.WorkCompleteNotice
-	event        priorityEventKey
-}
-
-// notificationSession is the session an ordinary card of id belongs to, nil
-// when it is unknown or muted.
-func (d *DashboardState) notificationSession(id string) *core.SessionRecord {
-	session := d.state.Get().Sessions.GetShared(id)
-	if session == nil || session.NotificationsIgnored {
-		return nil
-	}
-	return session
-}
-
-// priorityCandidates is every card the deck can show, shared across one
-// frame's draws when a frame snapshot is live.
-func (d *DashboardState) priorityCandidates() []priorityCandidate {
-	if snapshot := d.frameSnapshot; snapshot != nil {
-		if !snapshot.candidatesBuilt {
-			snapshot.candidates = d.buildPriorityCandidates()
-			snapshot.candidatesBuilt = true
-		}
-		return snapshot.candidates
-	}
-	return d.buildPriorityCandidates()
-}
-
-type priorityFailureEpisode struct {
-	level   AttentionLevel
-	event   priorityEventKey
-	recency uint64
-}
-
-// buildPriorityCandidates is every card the deck can show: visible Decision
-// Cards first, then published cards (or, with no published cards, the served
-// questions and updates), and finally failed or unreachable sessions.
-func (d *DashboardState) buildPriorityCandidates() []priorityCandidate {
-	pane := &d.notifications
-	nextEpisodes := make(map[string]priorityFailureEpisode)
-	var candidates []priorityCandidate
-	cards := *d.decisionCards.Get()
-	for index := range cards {
-		card := &cards[index]
-		if !card.HiddenInPriority && d.state.Get().Sessions.ContainsKey(card.SessionID) {
-			candidates = append(candidates, priorityCandidate{decision: card, id: card.SessionID})
-		}
-	}
-	add := func(candidate priorityCandidate) {
-		if d.notificationSession(candidate.id) != nil {
-			candidates = append(candidates, candidate)
-		}
-	}
-	if published := d.notificationCards; published != nil {
-		for id := range published.Keys() {
-			card := published.GetShared(id)
-			if card == nil {
-				continue
-			}
-			level := AttentionLevelImportant
-			if card.Badge == core.NotificationKindNeedsInput {
-				level = AttentionLevelWaiting
-			}
-			add(priorityCandidate{id: id, level: level, target: card.Dismissal, published: card})
-		}
-	} else {
-		for id := range d.servedAttention.Get().Keys() {
-			// The served level: an open Decision Card lifts a session's row
-			// to Waiting, but that is the card's own entry, not a
-			// notification of its own.
-			level := servedPresentationAttention(d, id)
-			if level != AttentionLevelWaiting && level != AttentionLevelImportant {
-				continue
-			}
-			target, _ := d.notificationDismissalTarget(id)
-			if level == AttentionLevelWaiting && d.hasOpenDecisionSession(id) && target == nil && !d.candidateIsElicitation(&priorityCandidate{id: id, level: level}) {
-				continue
-			}
-			add(priorityCandidate{id: id, level: level, target: target})
-		}
-	}
-	// A failure is an event even when the same session also has published
-	// notifications. Muted sessions and the failure being dismissed stay hidden.
-	for id := range d.servedAttention.Get().Keys() {
-		level := servedPresentationAttention(d, id)
-		if level != AttentionLevelFailed && level != AttentionLevelUnreachable {
-			continue
-		}
-		// Observe even hidden and pending failures so their identities survive
-		// publication and dismissal state changes.
-		target, _ := d.notificationDismissalTarget(id)
-		episode, exists := pane.failureEpisodes[id]
-		event := episode.event
-		if failure, recorded := target.(core.NotificationDismissalFailure); recorded {
-			event = priorityEventKey{kind: priorityEventRecordedFailure, ordinal: failure.Value.Generation}
-		} else {
-			// A notification's read-through or question target does not dismiss
-			// a separate failure occurrence.
-			target = nil
-			if !exists || episode.level != level || event.kind != priorityEventFallbackFailure {
-				pane.nextFailureEpisode++
-				event = priorityEventKey{kind: priorityEventFallbackFailure, ordinal: pane.nextFailureEpisode}
-			}
-		}
-		if !exists || episode.level != level || episode.event != event {
-			episode = priorityFailureEpisode{level: level, event: event, recency: d.notificationRecency(id, nil, nil)}
-		}
-		nextEpisodes[id] = episode
-		if target != nil {
-			if detail := (*d.sessionDetails.Get())[id]; detail != nil {
-				pending, ok := notificationDismissalTarget(detail.notificationDismissal)
-				if ok && notificationDismissalEqual(pending, target) {
-					continue
-				}
-			}
-		}
-		add(priorityCandidate{id: id, level: level, target: target, event: episode.event})
-	}
-	for id, session := range d.state.Get().Sessions.All() {
-		notice := d.verdict(id).WorkComplete
-		if notice == nil || session.NotificationsIgnored || !session.State.HasLiveWorker() || d.hasOpenDecisionSession(id) {
-			continue
-		}
-		if d.notificationCards != nil {
-			if card := d.notificationCards.GetShared(id); card != nil && (card.Badge == core.NotificationKindNeedsInput || card.DecisionForm() != nil) {
-				continue
-			}
-		}
-		level := servedPresentationAttention(d, id)
-		if level == AttentionLevelWaiting || level == AttentionLevelFailed || level == AttentionLevelUnreachable || d.candidateIsElicitation(&priorityCandidate{id: id, level: AttentionLevelWaiting}) {
-			continue
-		}
-		target := core.NotificationDismissalWorkComplete{EpisodeID: notice.EpisodeID}
-		if detail := (*d.sessionDetails.Get())[id]; detail != nil {
-			if held, ok := notificationDismissalTarget(detail.workCompleteDismissal); ok && notificationDismissalEqual(held, target) {
-				continue
-			}
-		}
-		add(priorityCandidate{id: id, level: AttentionLevelIdle, target: target, workComplete: notice})
-	}
-	pane.failureEpisodes = nextEpisodes
-	return candidates
+	gesture := d.gestureForNotification(entry, command)
+	return d.activateNotification(entry, gesture)
 }
 
 // priorityCounts reports stream sizes. A viewed stream still has content
@@ -987,44 +943,41 @@ type priorityTotals struct {
 }
 
 func (d *DashboardState) markActivityViewed(deck []NotificationEntry) {
-	if d.activity.feed != nil {
-		if !d.ModalOpen() && len(deck) > 0 {
-			d.activity.drawn = deck[len(deck)-1].activitySeq
-		}
+	if d.activity.activity == nil || d.ModalOpen() {
 		return
 	}
-	if d.viewedActivity == nil {
-		d.viewedActivity = make(map[priorityCardKey]struct{}, len(deck))
-	} else {
-		clear(d.viewedActivity)
-	}
+	maxSeq := d.activity.drawn
 	for i := range deck {
-		d.viewedActivity[deck[i].key()] = struct{}{}
+		if deck[i].item.Kind == core.PriorityKindLaunch {
+			continue
+		}
+		maxSeq = max(maxSeq, deck[i].item.UnreadSeq)
 	}
+	d.activity.drawn = maxSeq
 }
 
-// priorityTotals reads the same bounded queue as Activity; Decisions remains independent.
+// priorityTotals reads counts directly from the daemon's projections,
+// adjusting unseen only when an optimistic Activity read is ahead of the
+// last published ReadThroughSeq.
 func (d *DashboardState) priorityTotals() priorityTotals {
 	if snapshot := d.frameSnapshot; snapshot != nil && snapshot.counts != nil {
 		return *snapshot.counts
 	}
 	var counts priorityTotals
-	for _, candidate := range d.priorityCandidates() {
-		if d.candidateIsDecision(&candidate) {
-			counts.decisions++
-		}
+	if dec := d.activity.decisions; dec != nil {
+		counts.decisions = dec.Count
 	}
-	d.reconcileActivity()
-	deck := d.activity.events
-	counts.activity = len(deck)
-	counts.decisions += len(d.pendingAnswers())
-	for i := range deck {
-		if f := d.activity.feed; f != nil {
-			if deck[i].activitySeq > max(f.ReadThroughSeq, d.activity.optimistic) {
-				counts.unseen++
+	if act := d.activity.activity; act != nil {
+		counts.activity = len(act.Items)
+		if d.activity.optimistic > act.ReadThroughSeq {
+			for i := range act.Items {
+				item := &act.Items[i]
+				if item.Kind != core.PriorityKindLaunch && item.UnreadSeq > d.activity.optimistic {
+					counts.unseen++
+				}
 			}
-		} else if _, viewed := d.viewedActivity[deck[i].key()]; !viewed {
-			counts.unseen++
+		} else {
+			counts.unseen = act.UnreadCount
 		}
 	}
 	if snapshot := d.frameSnapshot; snapshot != nil {
@@ -1033,186 +986,65 @@ func (d *DashboardState) priorityTotals() priorityTotals {
 	return counts
 }
 
-// displayableNotificationEntries is every displayable card, in no
-// particular order.
-func (d *DashboardState) displayableNotificationEntries() []NotificationEntry {
-	if snapshot := d.frameSnapshot; snapshot != nil {
-		if !snapshot.displayableBuilt {
-			snapshot.displayable = d.buildDisplayableNotificationEntries()
-			snapshot.displayableBuilt = true
-		}
-		return slices.Clone(snapshot.displayable)
+func (e *NotificationEntry) failureAttentionLevel() AttentionLevel {
+	if e.item.FailureAttention == core.SessionAttentionUnreachable {
+		return AttentionLevelUnreachable
 	}
-	return d.buildDisplayableNotificationEntries()
+	return AttentionLevelFailed
 }
 
-func (d *DashboardState) buildDisplayableNotificationEntries() []NotificationEntry {
-	candidates := d.priorityCandidates()
-	entries := make([]NotificationEntry, 0, len(candidates))
-	for _, candidate := range candidates {
-		if candidate.decision != nil {
-			entries = append(entries, d.decisionEntry(candidate.decision))
-		} else if entry := d.notificationEntry(candidate.id, candidate.level, candidate.target, candidate.published); entry != nil {
-			entry.event = candidate.event
-			if candidate.workComplete != nil {
-				entry.workComplete = candidate.workComplete
-				entry.recency = uint64(max(candidate.workComplete.IdleSinceMs, 0))
-			}
-			if candidate.event.kind == priorityEventRecordedFailure || candidate.event.kind == priorityEventFallbackFailure {
-				entry.recency = d.notifications.failureEpisodes[candidate.id].recency
-			}
-			entries = append(entries, *entry)
-		}
-	}
-	return entries
-}
-
-// isFailure is whether the entry is a session that failed or cannot be
-// reached, which has no conversation to reply to.
-func (e *NotificationEntry) isFailure() bool {
-	return e.level == AttentionLevelFailed || e.level == AttentionLevelUnreachable
-}
-
-// allowsQuickReply is whether the card has a reply to send: a failure has no
-// conversation to answer, so it never reads, restores or submits a draft,
-// including one left by an earlier card of the same session.
-func (e *NotificationEntry) allowsQuickReply() bool {
-	return e.history == nil && !e.isFailure()
-}
-
-func activityHistoryLabel(h *core.ActivityFeedEntry) string {
-	switch {
-	case h.Kind == core.ActivityResponse:
-		return l10n.T("Your decision")
-	case h.Kind == core.ActivityForm:
-		return l10n.T("Input request")
-	case h.Kind == core.ActivityWorkComplete:
-		return l10n.T("Work complete")
-	case h.Kind == core.ActivityFailure:
-		if h.FailureAttention == core.SessionAttentionUnreachable {
-			return l10n.T("Unreachable")
-		}
-		return l10n.T("Session failed")
-	}
-	return l10n.T("Decision")
-}
-
-// marker is the glyph that opens the entry's header: `?` for a question, `!`
-// for an update, and the failure glyph for a session that broke.
+// marker is the prefix that opens an ordinary card's header.
 func (e *NotificationEntry) marker() string {
-	switch {
-	case e.answer:
-		return l10n.T("Answer") + " ·"
-	case e.history != nil:
-		return activityHistoryLabel(e.history) + " ·"
-	case e.isFailure():
-		return attentionGlyph(e.level)
-	case e.level == AttentionLevelWaiting:
+	switch e.item.Kind {
+	case core.PriorityKindFollowUp:
+		answer := e.hasReason(core.PriorityReasonAnswer)
+		work := e.hasReason(core.PriorityReasonWorkComplete)
+		switch {
+		case answer && work:
+			return l10n.T("Answer") + " · " + l10n.T("Work complete") + " ·"
+		case answer:
+			return l10n.T("Answer") + " ·"
+		case work:
+			return l10n.T("Work complete") + " ·"
+		default:
+			return "!"
+		}
+	case core.PriorityKindUpdate:
+		return "!"
+	case core.PriorityKindDecision:
+		return l10n.T("Decision") + " ·"
+	case core.PriorityKindResponse:
+		return l10n.T("Your decision") + " ·"
+	case core.PriorityKindElicitation, core.PriorityKindNative:
 		return "?"
-	}
-	return "!"
-}
-
-// notificationRecency returns a notification card's newest timestamp across
-// its published entries and form (preserving the maximum even if the worker
-// clock moved backward between unread completions); with nothing stamped on
-// the card, the session's last activity stands in.
-func (d *DashboardState) notificationRecency(
-	id string,
-	session *core.SessionRecord,
-	published *wiretypes.NotificationCard,
-) uint64 {
-	var recency uint64
-	if published != nil {
-		recency = uint64(max(published.SinceMs, 0))
-		if published.Form != nil {
-			recency = max(recency, uint64(max(published.Form.RaisedAtMs, 0)))
+	case core.PriorityKindForm:
+		if !e.item.Historical {
+			return "?"
 		}
-		for _, item := range published.Entries {
-			recency = max(recency, uint64(max(item.CompletedAtMs, 0)))
+		return l10n.T("Input request") + " ·"
+	case core.PriorityKindFailure:
+		if !e.item.Historical {
+			return attentionGlyph(e.failureAttentionLevel())
 		}
-	}
-	if recency == 0 {
-		detail := (*d.sessionDetails.Get())[id]
-		if detail != nil && detail.lastActivityAtMs != nil && *detail.lastActivityAtMs > 0 {
-			recency = *detail.lastActivityAtMs
-		} else {
-			if session == nil {
-				session = d.state.Get().Sessions.GetShared(id)
-			}
-			if session != nil {
-				if millis, ok := sessionUpdatedAtEpochMillis(session); ok {
-					recency = millis
-				}
-			}
+		if e.item.FailureAttention == core.SessionAttentionUnreachable {
+			return l10n.T("Unreachable") + " ·"
 		}
-	}
-	return recency
-}
-
-// elicitationRecency is when a vanilla elicitation was raised: the published
-// form's raised_at_ms when stamped, else the card's since_ms, else the
-// session's last activity (matching the web Decisions tab). Unrelated stack
-// completions on the same Activity card never reorder Decisions or its sidebar
-// preview.
-func (d *DashboardState) elicitationRecency(
-	id string,
-	session *core.SessionRecord,
-	published *wiretypes.NotificationCard,
-) uint64 {
-	if published != nil {
-		if published.Form != nil && published.Form.RaisedAtMs > 0 {
-			return uint64(published.Form.RaisedAtMs)
-		}
-		if published.SinceMs > 0 {
-			return uint64(published.SinceMs)
-		}
-	}
-	return d.notificationRecency(id, session, nil)
-}
-
-func (d *DashboardState) notificationEntry(
-	id string,
-	level AttentionLevel,
-	target core.NotificationDismissal,
-	published *wiretypes.NotificationCard,
-) *NotificationEntry {
-	session := d.state.Get().Sessions.GetShared(id)
-	if session == nil || session.NotificationsIgnored {
-		return nil
-	}
-	return d.sessionNotificationEntry(session, level, target, published)
-}
-
-func (d *DashboardState) sessionNotificationEntry(session *core.SessionRecord, level AttentionLevel, target core.NotificationDismissal, published *wiretypes.NotificationCard) *NotificationEntry {
-	id := session.ID
-	itemIndex := 0
-	if published != nil && published.Form != nil {
-		itemIndex = len(published.Entries)
-	}
-	return &NotificationEntry{
-		itemIndex: itemIndex,
-		sessionID: id,
-		level:     level,
-		title:     session.ListedTitle(),
-		project:   d.state.Get().ProjectIdentitySession(session).ProjectName(d.config.Get()),
-		recency:   d.notificationRecency(id, session, published),
-		target:    target,
-		published: published,
+		return l10n.T("Session failed") + " ·"
+	case core.PriorityKindLaunch:
+		return l10n.T("Launch failed") + " ·"
+	default:
+		return "!"
 	}
 }
 
 func (d *DashboardState) notificationDestination(entry *NotificationEntry) string {
-	if entry.history != nil || entry.decision != nil || entry.workComplete != nil {
-		return entry.sessionID
+	if entry.item.Kind == core.PriorityKindDecision {
+		return entry.item.SessionID
 	}
-	if card := entry.published; card != nil {
-		if d.cardFormRequested(entry) && card.Form != nil {
-			return d.notificationFormDestination(entry)
-		}
-		return card.ItemDestination(entry.sessionID, entry.itemIndex)
+	if d.cardFormRequested(entry) {
+		return d.notificationFormDestination(entry)
 	}
-	return d.notificationContentSession(entry.sessionID, entry.level)
+	return entry.targetSessionID()
 }
 
 // resetNotificationItem drops what belongs to the card that was active: its
@@ -1230,6 +1062,9 @@ func (d *DashboardState) resetNotificationItem() {
 
 // syncNotificationSelection notices that the active card changed.
 func (d *DashboardState) syncNotificationSelection(entry *NotificationEntry) {
+	if entry == nil || entry.key() != d.notifications.stickyActivityReplyKey {
+		d.notifications.stickyActivityReplyKey = ""
+	}
 	card := d.notifications.scrollCard
 	var changed bool
 	switch {
@@ -1261,8 +1096,8 @@ func (d *DashboardState) syncNotificationSelection(entry *NotificationEntry) {
 	d.resetNotificationItem()
 }
 
-// Keep layouts for this tab. The Decisions tab omits completion messages,
-// so only Activity can tell when to discard the text read from the daemon.
+// Keep layouts for this tab and message reads still referenced by either
+// Priority projection.
 func (d *DashboardState) pruneNotificationCaches(deck []NotificationEntry) {
 	live := make(map[priorityCardKey]struct{}, len(deck))
 	for i := range deck {
@@ -1272,9 +1107,7 @@ func (d *DashboardState) pruneNotificationCaches(deck []NotificationEntry) {
 		_, ok := live[key]
 		return !ok
 	})
-	if d.PriorityTab() == PriorityTabActivity {
-		d.pruneNotificationMessages(deck)
-	}
+	d.pruneNotificationMessages()
 }
 
 // wrappedNotificationText wraps text to width, reusing the event's last
@@ -1314,22 +1147,20 @@ func (d *DashboardState) DisplayedNotificationSessionID() (string, bool) {
 	if !d.ViewingPriority() || entry == nil {
 		return "", false
 	}
-	return d.notificationDestination(entry), true
+	dest := d.notificationDestination(entry)
+	if dest == "" {
+		return "", false
+	}
+	return dest, true
 }
 
-// cardFormRequested is whether the card's own form is the item it shows.
-// On the Decisions tab an elicitation always shows its form: there the
-// visit is to answer it, not to read the stack items ahead of it. On
-// Activity the form is shown only while it is the selected item.
+// cardFormRequested is whether the entry renders a live structured inline
+// elicitation/permission form (not a native prompt or historical form).
 func (d *DashboardState) cardFormRequested(entry *NotificationEntry) bool {
-	if !d.entryIsElicitation(entry) {
+	if entry == nil || entry.item.Historical || entry.item.Form == nil || entry.item.Form.Native {
 		return false
 	}
-	if d.PriorityTab() == PriorityTabDecisions {
-		return true
-	}
-	card := entry.published
-	return card != nil && entry.itemIndex == len(card.Entries)
+	return entry.item.Kind == core.PriorityKindElicitation || entry.item.Kind == core.PriorityKindForm
 }
 
 func (d *DashboardState) sessionHasPendingElicitationID(sessionID, requestID, inner string) bool {
@@ -1369,27 +1200,31 @@ func (d *DashboardState) sessionReviewerQuestion(sessionID, role, inner string) 
 }
 
 // notificationFormDestination is the session whose chat holds the entry's
-// form: the form item's destination, wherever earlier stack items point.
-// When a reviewer permission (`review.<role>.<inner>`) is published from
-// review metadata with a reviewer holder whose transcript lacks the raw
-// request, resolve it to the reviewed parent (the reviewer's subagent parent,
-// or the card's own session when unlinked) that projects and answers it.
+// structured form. When a reviewer permission (`review.<role>.<inner>`) is
+// published with a reviewer holder whose transcript lacks the raw request,
+// resolve it to the reviewed parent that projects and answers it.
 func (d *DashboardState) notificationFormDestination(entry *NotificationEntry) string {
-	if card := entry.published; card != nil && card.Form != nil {
-		destination := card.ItemDestination(entry.sessionID, len(card.Entries))
-		if role, inner, isReviewer := wiretypes.ParseReviewerQuestionID(card.Form.RequestID); isReviewer &&
-			!d.sessionHasPendingElicitationID(destination, card.Form.RequestID, inner) {
-			reviewedParent := entry.sessionID
+	if entry == nil {
+		return ""
+	}
+	if form := entry.item.Form; form != nil {
+		destination := form.Holder
+		if destination == "" {
+			destination = entry.targetSessionID()
+		}
+		if role, inner, isReviewer := wiretypes.ParseReviewerQuestionID(form.RequestID); isReviewer &&
+			!d.sessionHasPendingElicitationID(destination, form.RequestID, inner) {
+			reviewedParent := entry.item.SessionID
 			if relation := d.state.Get().Subagents.GetShared(destination); relation != nil && relation.ParentSessionID != "" {
 				reviewedParent = relation.ParentSessionID
 			}
-			if reviewedParent != destination && d.sessionHasReviewerQuestion(reviewedParent, card.Form.RequestID, role, inner) {
+			if reviewedParent != destination && d.sessionHasReviewerQuestion(reviewedParent, form.RequestID, role, inner) {
 				return reviewedParent
 			}
 		}
 		return destination
 	}
-	return d.notificationDestination(entry)
+	return entry.targetSessionID()
 }
 
 // notificationFormContentSession: a card requests a warm chat; only that
@@ -1399,7 +1234,11 @@ func (d *DashboardState) notificationFormContentSession() (string, bool) {
 	if entry == nil || !d.cardFormRequested(entry) {
 		return "", false
 	}
-	return d.notificationFormDestination(entry), true
+	dest := d.notificationFormDestination(entry)
+	if dest == "" {
+		return "", false
+	}
+	return dest, true
 }
 
 // ElicitationSubmissions is the dashboard-wide submission tracker shared by
@@ -1414,8 +1253,8 @@ func (d *DashboardState) ElicitationSubmissions() *chat.ElicitationSubmissions {
 
 // syncSharedElicitationSubmissions binds every warm chat to the dashboard's
 // shared tracker and retires acknowledged markers only once every cached
-// session, review, notification card, and warm chat projection has dropped
-// the request.
+// session, review, notification card, Priority projection, and warm chat
+// projection has dropped the request.
 func (d *DashboardState) syncSharedElicitationSubmissions(chats map[string]*chat.ActiveChat) {
 	shared := d.ElicitationSubmissions()
 	liveOwners := make(map[*chat.ChatState]struct{}, len(chats))
@@ -1434,6 +1273,15 @@ func (d *DashboardState) syncSharedElicitationSubmissions(chats map[string]*chat
 		return
 	}
 	live := map[string]struct{}{}
+	for item := range core.PriorityReferences(d.activity.decisions, d.activity.activity) {
+		if !item.Historical && item.Form != nil && !item.Form.Native && item.Form.RequestID != "" {
+			dest := item.Form.Holder
+			if dest == "" {
+				dest = item.SessionID
+			}
+			live[chat.CanonicalElicitationKey(dest, item.Form.RequestID)] = struct{}{}
+		}
+	}
 	if d.notificationCards != nil {
 		for sessionID, card := range d.notificationCards.All() {
 			if card != nil && card.Form != nil &&
@@ -1719,6 +1567,7 @@ func (d *DashboardState) notificationFormHandlesEvent(event tea.Msg) bool {
 		if command, ok := paneCommandForKey(tea.KeyPressMsg(event.Key()), FocusNotifications); ok {
 			switch command {
 			case CommandIdNotificationOpen,
+				CommandIdNotificationOpenInNotifications,
 				CommandIdNotificationClear,
 				CommandIdNotificationSkip,
 				CommandIdNotificationIgnoreSession,
@@ -1744,10 +1593,10 @@ func (d *DashboardState) DisplayedNotificationParentID() (string, bool) {
 	if !d.ViewingPriority() || entry == nil {
 		return "", false
 	}
-	if d.notificationDestination(entry) == entry.sessionID {
+	if d.notificationDestination(entry) == entry.item.SessionID {
 		return "", false
 	}
-	return entry.sessionID, true
+	return entry.item.SessionID, true
 }
 
 // WantedSummarySessions is the one owner for the existing background
@@ -1791,28 +1640,33 @@ func (d *DashboardState) loadedNotificationText(sessionID, stableID string, revi
 	return detail.projection.agentMessageText(stableID)
 }
 
+func priorityReadSource(ref *core.PriorityMessageRef) (NotificationReadSource, bool) {
+	if ref == nil {
+		return nil, false
+	}
+	if ref.MessageID != "" {
+		return NotificationReadSourceItem{Value: ref.MessageID, Revision: ref.Revision}, true
+	}
+	if ref.ThroughOrdinal > 0 {
+		return NotificationReadSourceThrough{Value: ref.ThroughOrdinal}, true
+	}
+	return nil, false
+}
+
 // notificationReadRequest is the read that would bring the entry's message,
 // or nil when it is already here: in the session's projection, read before, or
-// not read from anywhere.
+// not backed by a lazy transcript message.
 func (d *DashboardState) notificationReadRequest(entry *NotificationEntry) *NotificationReadRequest {
-	if entry.history != nil || entry.decision != nil {
+	if entry == nil || entry.item.Message == nil {
 		return nil
 	}
-	var sessionID string
-	var source NotificationReadSource
-	if card := entry.published; card != nil {
-		index := entry.itemIndex
-		if index >= len(card.Entries) {
-			return nil
-		}
-		source = notificationItemSource(&card.Entries[index])
-		sessionID = entry.sessionID
-	} else {
-		legacy := d.legacyQuestionSource(entry)
-		if legacy == nil {
-			return nil
-		}
-		sessionID, source = legacy.sessionID, legacy.source
+	source, ok := priorityReadSource(entry.item.Message)
+	if !ok {
+		return nil
+	}
+	sessionID := entry.item.SessionID
+	if sessionID == "" {
+		return nil
 	}
 	if item, ok := source.(NotificationReadSourceItem); ok {
 		if _, loaded := d.loadedNotificationText(sessionID, item.Value, item.Revision); loaded {
@@ -1828,36 +1682,6 @@ func (d *DashboardState) notificationReadRequest(entry *NotificationEntry) *Noti
 		Source:            source,
 		SelectionRevision: d.notifications.selectionRevision,
 	}
-}
-
-// legacyMessageSource is where a served question with no published card is
-// read from.
-type legacyMessageSource struct {
-	sessionID string
-	source    NotificationReadSource
-}
-
-// legacyQuestionSource is the message of a prose question that has no
-// published card, or nil when the entry has none to read.
-func (d *DashboardState) legacyQuestionSource(entry *NotificationEntry) *legacyMessageSource {
-	if entry.decision != nil || entry.published != nil || entry.level != AttentionLevelWaiting {
-		return nil
-	}
-	sessionID := d.notificationDestination(entry)
-	detail := (*d.sessionDetails.Get())[sessionID]
-	if detail == nil || len(detail.pendingElicitations) > 0 || detail.questionMessage == nil {
-		return nil
-	}
-	return &legacyMessageSource{sessionID: sessionID, source: NotificationReadSourceItem{Value: *detail.questionMessage}}
-}
-
-// notificationItemSource is where a published item's message is read from:
-// the located message, or else the transcript through its completion.
-func notificationItemSource(item *core.NotificationStackEntry) NotificationReadSource {
-	if found, ok := item.Message.(core.EntryMessageFound); ok {
-		return NotificationReadSourceItem{Value: found.Value, Revision: item.MessageRevision}
-	}
-	return NotificationReadSourceThrough{Value: item.CompletedOrdinal}
 }
 
 // WantedNotificationMessage is the message to read next: the active card's,
@@ -1897,20 +1721,16 @@ func (d *DashboardState) WantedNotificationMessage() *NotificationReadRequest {
 	return nil
 }
 
-// pruneNotificationMessages forgets the messages of cards that left.
-func (d *DashboardState) pruneNotificationMessages(deck []NotificationEntry) {
+// pruneNotificationMessages forgets messages no longer referenced by either
+// Priority projection.
+func (d *DashboardState) pruneNotificationMessages() {
 	if len(d.notifications.messages) == 0 {
 		return
 	}
 	live := map[notificationMessageKey]struct{}{}
-	for index := range deck {
-		entry := &deck[index]
-		if card := entry.published; card != nil {
-			if entry.itemIndex < len(card.Entries) {
-				live[messageKey(entry.sessionID, notificationItemSource(&card.Entries[entry.itemIndex]))] = struct{}{}
-			}
-		} else if request := d.legacyQuestionSource(entry); request != nil {
-			live[messageKey(request.sessionID, request.source)] = struct{}{}
+	for item := range core.PriorityReferences(d.activity.decisions, d.activity.activity) {
+		if source, ok := priorityReadSource(item.Message); ok && item.SessionID != "" {
+			live[messageKey(item.SessionID, source)] = struct{}{}
 		}
 	}
 	maps.DeleteFunc(d.notifications.messages, func(key notificationMessageKey, _ notificationMessage) bool {
@@ -1957,76 +1777,17 @@ func (d *DashboardState) NotificationMessageReadFinished(request *NotificationRe
 	return false
 }
 
-func (d *DashboardState) selectedNotificationText(entry *NotificationEntry) string {
-	if h := entry.history; h != nil {
-		if r := h.Response; r != nil {
-			text := h.Headline
-			if r.Dismissed {
-				return text + "\n" + l10n.T("Dismissed")
-			}
-			if r.Choice != "" {
-				text += "\n" + r.Choice
-			}
-			if r.Note != "" {
-				text += "\n" + r.Note
-			}
-			return text
-		}
-		switch {
-		case h.Kind == core.ActivityWorkComplete:
-			return l10n.T("Agent has finished its work")
-		case h.Kind == core.ActivityForm:
-			if h.FormMessage != nil {
-				return *h.FormMessage
-			}
-		case h.Kind == core.ActivityFailure:
-			if h.Headline == "" {
-				return activityHistoryLabel(h)
-			}
-		}
-		return h.Headline
-	}
-	if entry.decision != nil {
-		return ""
-	}
-	if entry.workComplete != nil {
-		if detail := (*d.sessionDetails.Get())[entry.sessionID]; detail != nil && detail.lastAgentMessage != nil && *detail.lastAgentMessage != "" {
-			return l10n.T("Agent has finished its work") + "\n\n" + *detail.lastAgentMessage
-		}
-		return l10n.T("Agent has finished its work")
-	}
-	if entry.published == nil {
-		if entry.isFailure() {
-			return d.notificationMessage(entry.sessionID, entry.level)
-		}
-		return d.notificationCardText(entry.sessionID, entry.level)
-	}
-	return d.notificationItemText(entry.sessionID, entry.published, entry.itemIndex)
-}
-
-func (d *DashboardState) notificationItemText(session string, card *wiretypes.NotificationCard, index int) string {
-	destination := card.ItemDestination(session, index)
-	if index >= len(card.Entries) {
-		if card.Form != nil {
-			return card.Form.Message
-		}
-		if label, ok := wiretypes.CombinedActivityLabel(sessionsReviewViews(d.sessionReviews(destination))); ok {
-			return label
-		}
-		return core.NotificationMessagePlaceholder(card.Badge)
-	}
-	item := &card.Entries[index]
-	if found, ok := item.Message.(core.EntryMessageFound); ok {
-		if text, loaded := d.loadedNotificationText(destination, found.Value, item.MessageRevision); loaded {
+func (d *DashboardState) resolveTranscriptMessage(sessionID string, source NotificationReadSource, fallback string) string {
+	if item, ok := source.(NotificationReadSourceItem); ok {
+		if text, loaded := d.loadedNotificationText(sessionID, item.Value, item.Revision); loaded {
 			return text
 		}
 	}
-	source := notificationItemSource(item)
-	if read, done := d.notifications.messages[messageKey(destination, source)]; done && read.text != nil {
+	if read, done := d.notifications.messages[messageKey(sessionID, source)]; done && read.text != nil {
 		return *read.text
 	}
 	read := d.notifications.messageRead
-	if read != nil && (read.request.SessionID != destination || CompareNotificationReadSource(read.request.Source, source) != 0) {
+	if read != nil && (read.request.SessionID != sessionID || CompareNotificationReadSource(read.request.Source, source) != 0) {
 		read = nil
 	}
 	if read != nil && read.status == TranscriptHydrationLoading {
@@ -2038,75 +1799,166 @@ func (d *DashboardState) notificationItemText(session string, card *wiretypes.No
 	if _, ok := source.(NotificationReadSourceItem); ok {
 		return l10n.T("message not available")
 	}
-	return core.NotificationMessagePlaceholder(item.Kind)
+	return fallback
 }
 
-func (d *DashboardState) notificationGesture(command CommandId) *NotificationGesture {
-	entry := d.activeNotification()
-	if entry == nil {
-		return nil
+func (d *DashboardState) resolvePriorityMessage(sessionID string, ref *core.PriorityMessageRef) (string, bool) {
+	source, ok := priorityReadSource(ref)
+	if !ok {
+		return "", false
 	}
-	gesture := d.gestureForNotification(entry, command)
-	return &gesture
+	return d.resolveTranscriptMessage(sessionID, source, core.NotificationMessagePlaceholder(core.NotificationKindImportant)), true
+}
+
+func (d *DashboardState) selectedNotificationText(entry *NotificationEntry) string {
+	item := &entry.item
+	switch item.Kind {
+	case core.PriorityKindDecision:
+		if entry.isInteractiveDecision(d.PriorityTab(), false) {
+			return ""
+		}
+		if d.PriorityTab() == PriorityTabNotifications {
+			return l10n.T("Loading decision…")
+		}
+		headline := item.Headline
+		if headline == "" && entry.decision != nil {
+			headline = entry.decision.Headline
+		}
+		if !item.Historical && entry.decision != nil && strings.TrimSpace(entry.decision.Summary) != "" {
+			if headline != "" {
+				return headline + "\n" + entry.decision.Summary
+			}
+			return entry.decision.Summary
+		}
+		return headline
+	case core.PriorityKindResponse:
+		text := item.Headline
+		if r := item.Response; r != nil {
+			if r.Dismissed {
+				return text + "\n" + l10n.T("Dismissed")
+			}
+			if r.Choice != "" {
+				text += "\n" + r.Choice
+			}
+			if r.Note != "" {
+				text += "\n" + r.Note
+			}
+		}
+		return text
+	case core.PriorityKindElicitation, core.PriorityKindNative, core.PriorityKindForm:
+		if item.Form != nil && item.Form.Message != "" {
+			return item.Form.Message
+		}
+		if item.Headline != "" {
+			return item.Headline
+		}
+		return core.NotificationMessagePlaceholder(core.NotificationKindNeedsInput)
+	case core.PriorityKindFailure:
+		if item.Headline != "" {
+			return item.Headline
+		}
+		// Only a live failure with an empty headline may borrow current
+		// session diagnostics; historical failures never borrow live state.
+		if !item.Historical {
+			return d.notificationMessage(item.SessionID, entry.failureAttentionLevel())
+		}
+		if item.FailureAttention == core.SessionAttentionUnreachable {
+			return l10n.T("Unreachable")
+		}
+		return l10n.T("Session failed")
+	case core.PriorityKindLaunch:
+		if item.Launch != nil && item.Launch.Error != "" {
+			return item.Launch.Error
+		}
+		if item.Headline != "" {
+			return item.Headline
+		}
+		return l10n.T("Launch failed")
+	case core.PriorityKindFollowUp, core.PriorityKindUpdate:
+		if text, ok := d.resolvePriorityMessage(item.SessionID, item.Message); ok {
+			if entry.hasReason(core.PriorityReasonWorkComplete) && !entry.hasReason(core.PriorityReasonAnswer) {
+				return l10n.T("Agent has finished its work") + "\n\n" + text
+			}
+			return text
+		}
+		if entry.hasReason(core.PriorityReasonWorkComplete) {
+			if !item.Historical {
+				if detail := (*d.sessionDetails.Get())[item.SessionID]; detail != nil && detail.lastAgentMessage != nil && *detail.lastAgentMessage != "" {
+					return l10n.T("Agent has finished its work") + "\n\n" + *detail.lastAgentMessage
+				}
+			}
+			return l10n.T("Agent has finished its work")
+		}
+		if item.Headline != "" {
+			return item.Headline
+		}
+		return core.NotificationMessagePlaceholder(core.NotificationKindImportant)
+	default:
+		return item.Headline
+	}
 }
 
 func (d *DashboardState) gestureForNotification(entry *NotificationEntry, command CommandId) NotificationGesture {
-	sessionID := d.notificationDestination(entry)
 	var text string
 	var restoreText *string
-	if reply, ok := d.existingReply(entry, sessionID); ok && entry.allowsQuickReply() {
-		text = reply.editor.SingleLinePromptText()
-		if command == CommandIdNotificationRestore {
-			if candidate, ok := reply.restoreCandidate(); ok {
-				restoreText = &candidate
+	if d.priorityCanQuickReply(entry) {
+		if reply, ok := d.existingReply(entry); ok {
+			text = reply.editor.SingleLinePromptText()
+			if command == CommandIdNotificationRestore {
+				if candidate, ok := reply.restoreCandidate(); ok {
+					restoreText = &candidate
+				}
 			}
 		}
 	}
 	return NotificationGesture{
-		command:             command,
-		identity:            entry.identity(),
-		selectionRevision:   d.notifications.selectionRevision,
-		sessionID:           sessionID,
-		text:                text,
-		restoreText:         restoreText,
-		dismissPriorityItem: entry.followUpDismissItemID(),
+		command:     command,
+		itemID:      entry.item.ID,
+		identity:    entry.identity(),
+		text:        text,
+		restoreText: restoreText,
 	}
 }
 
 // control is the surface control the gesture was taken from.
 func (g *NotificationGesture) control() SurfaceControlNotification {
 	return SurfaceControlNotification{
-		Command:    g.command,
-		SessionID:  g.identity.action.SessionID,
-		DecisionID: g.identity.key.decisionID,
-		Event:      g.identity.key.event,
-		EpisodeID:  g.identity.key.episodeID,
+		Command: g.command,
+		ItemID:  g.itemID,
 	}
 }
 
 // activateCardGesture runs a click on a button of one card in the stream. The
 // card takes the keyboard, so what the button does is done to the card the
-// person clicked. The gesture carries the card as it was when the button was
-// pressed, so a card that was republished or resolved meanwhile is still the
-// one the click names; the daemon refuses what is no longer current.
+// person clicked. The click is revalidated uniformly against the pressed card
+// identity so stale capabilities, episode attachments, or content transitions
+// never execute.
 func (d *DashboardState) activateCardGesture(gesture NotificationGesture) DashboardAction {
-	if !d.focusPriorityCard(gesture.identity.key) {
+	deck := d.priorityDeck()
+	index := priorityCardIndex(deck, priorityCardKey(gesture.itemID))
+	if index < 0 {
 		return DashboardActionNone{}
 	}
-	// A published target may have changed since the press. Never act on it.
-	deck := d.priorityDeck()
-	if !slices.ContainsFunc(deck, func(entry NotificationEntry) bool { return entry.matches(&gesture.identity) }) {
+	entry := &deck[index]
+	if !entry.matches(&gesture.identity) {
+		return DashboardActionNone{}
+	}
+	if !d.focusPriorityCardInDeck(deck, entry.key()) {
 		return DashboardActionNone{}
 	}
 	d.focus = FocusNotifications
-	return d.activateNotification(gesture)
+	d.syncStickyActivityReply(entry)
+	return d.activateNotification(entry, gesture)
 }
 
-func (d *DashboardState) activateNotification(gesture NotificationGesture) DashboardAction {
+func (d *DashboardState) activateNotification(entry *NotificationEntry, gesture NotificationGesture) DashboardAction {
+	if entry == nil {
+		return DashboardActionNone{}
+	}
 	command := gesture.command
 	switch command {
 	case CommandIdNotificationDefault, CommandIdNotificationSend, CommandIdNotificationClear,
-		CommandIdNotificationSkip, CommandIdNotificationIgnoreSession:
+		CommandIdNotificationSkip, CommandIdNotificationIgnoreSession, CommandIdNotificationOpenInNotifications:
 		// Never submit a card the person scrolled away from and has not seen
 		// since: bring it back into view first.
 		if d.priorityScrollUnseen() {
@@ -2115,13 +1967,18 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		}
 	default:
 	}
-	identity := gesture.identity
-	sessionID := gesture.sessionID
+	sessionID := d.notificationDestination(entry)
 	text := gesture.text
-	card := identity.action
+	if !d.priorityCanQuickReply(entry) {
+		text = ""
+	}
+	card := entry.actionCard()
 	if gesture.restoreText != nil {
+		if !d.priorityCanQuickReply(entry) {
+			return DashboardActionNone{}
+		}
 		restore := *gesture.restoreText
-		reply := d.replyMut(identity, sessionID)
+		reply := d.replyMut(entry)
 		// The gesture carries the captured recovery. Preserve the current
 		// draft too, including any edits made after this button was drawn.
 		previous := reply.editor.SetSingleLinePromptText(restore)
@@ -2137,30 +1994,56 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		return DashboardActionNone{}
 	}
 	blank := strings.TrimSpace(text) == ""
-	if identity.key.decisionID != "" {
-		if action, handled := d.activateDecision(gesture); handled {
+	if entry.isDecisionCard(d.PriorityTab()) {
+		if action, handled := d.activateDecision(entry, command); handled {
 			return action
 		}
 	}
 	switch {
+	case command == CommandIdNotificationOpenInNotifications:
+		if !d.priorityCanOpenInNotifications(entry) {
+			return DashboardActionNone{}
+		}
+		targetKey := priorityCardKey(core.PriorityDecisionItemID(entry.item.DecisionID))
+		d.SetPriorityTab(PriorityTabNotifications)
+		if d.focusPriorityCard(targetKey) {
+			d.notifications.priority.current().reveal = true
+			d.focus = FocusNotifications
+		}
+		return DashboardActionNone{}
 	case command == CommandIdNotificationSuspend:
-		return d.beginSuspendSession(card.SessionID)
+		if !d.priorityCanSuspend(entry) {
+			return DashboardActionNone{}
+		}
+		return d.beginSuspendSession(entry.item.SessionID)
 	case command == CommandIdNotificationResume:
+		if !d.priorityCanResume(entry) {
+			return DashboardActionNone{}
+		}
 		return d.BeginResumeFor(sessionID)
 	case command == CommandIdNotificationOpen || (command == CommandIdNotificationDefault && blank):
+		if !d.priorityCanOpenSession(entry) {
+			return DashboardActionNone{}
+		}
 		action := d.focusSessionFromCPUReport(sessionID)
 		if !d.ViewingPriority() {
 			d.focus = FocusPrompt
 		}
-		if target, work := card.Target.(core.NotificationDismissalWorkComplete); work && !d.notificationTargetPending(card.SessionID, target) {
-			d.submitNotificationTarget(card.SessionID, target)
-			return DashboardActionDismissNotification{SessionID: card.SessionID, Target: target, OpenSession: action}
+		if entry.item.Actions.AckWorkOnOpen && entry.item.EpisodeID != "" {
+			if ack, started := d.startPriorityAction(entry.item, core.PriorityActionAcknowledgeWork, action); started {
+				return ack
+			}
 		}
 		return action
 	case command == CommandIdNotificationRestore:
 		return DashboardActionNone{}
 	case command == CommandIdNotificationSend || command == CommandIdNotificationDefault:
-		if blank || slices.ContainsFunc(d.quickReplyMut(sessionID).pending, func(pending ReplySubmission) bool {
+		if !d.priorityCanQuickReply(entry) || blank {
+			return DashboardActionNone{}
+		}
+		draftKey, targetSession := d.quickReplyKey(entry)
+		reply := d.quickReplyMut(draftKey, targetSession)
+		if slices.ContainsFunc(reply.pending, func(pending ReplySubmission) bool {
 			return pending.text == text
 		}) {
 			return DashboardActionNone{}
@@ -2168,74 +2051,59 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		commandID, err := client.NewCommandID("notification-reply")
 		if err != nil {
 			message := l10n.F("Could not send reply: %v", err)
-			d.quickReplyMut(sessionID).keepUnsent(text, &message)
-			d.revealNotificationReplyError(sessionID)
+			reply.keepUnsent(text, &message)
+			d.revealNotificationReplyError(draftKey)
 			return DashboardActionNone{}
 		}
-		reply := d.quickReplyMut(sessionID)
 		reply.pending = append(reply.pending, ReplySubmission{
-			card:      identity,
+			card:      entry.identity(),
 			commandID: commandID,
 			text:      text,
 		})
 		reply.error = nil
+		if d.notifications.stickyActivityReplyKey == entry.key() {
+			d.notifications.stickyActivityReplyKey = ""
+		}
 		return DashboardActionNotificationReply{
 			Card:      card,
-			SessionID: sessionID,
+			SessionID: targetSession,
 			Prompt: chat.StartupPrompt{
 				CommandID:           commandID,
 				Payload:             chat.PromptPayloadText(text),
-				DismissPriorityItem: gesture.dismissPriorityItem,
+				DismissPriorityItem: entry.followUpDismissItemID(targetSession),
 			},
 		}
 	case command == CommandIdNotificationClear:
-		target := card.Target
-		_, work := target.(core.NotificationDismissalWorkComplete)
-		_, answer := target.(core.NotificationDismissalAnswer)
-		if (!work && !answer) || d.notificationTargetPending(card.SessionID, target) {
+		if !d.priorityCanDismiss(entry) {
 			return DashboardActionNone{}
 		}
-		d.submitNotificationTarget(card.SessionID, target)
-		return DashboardActionDismissNotification{
-			SessionID: card.SessionID,
-			Target:    target,
+		if action, started := d.startPriorityAction(entry.item, core.PriorityActionDismiss, nil); started {
+			return action
 		}
+		return DashboardActionNone{}
 	case command == CommandIdNotificationIgnoreSession:
-		if !d.visibleDecisionEntry(&identity).canIgnoreFollowUps() {
+		if !d.priorityCanIgnoreFollowUps(entry) {
 			return DashboardActionNone{}
 		}
-		return DashboardActionSetSessionNotificationsIgnored{SessionID: card.SessionID, NotificationIgnoreChange: core.NotificationIgnoreChange{Ignored: true, WorkCompleteOnly: true}}
+		return DashboardActionSetSessionNotificationsIgnored{
+			SessionID:                entry.item.SessionID,
+			NotificationIgnoreChange: core.NotificationIgnoreChange{Ignored: true, WorkCompleteOnly: true},
+		}
 	case command == CommandIdNotificationSkip:
-		if d.visibleDecisionEntry(&identity) == nil {
+		if !d.priorityCanSkip(entry) {
 			return DashboardActionNone{}
 		}
 		d.notifications.decisions.qaArmed = ""
-		// Skipping again sends the card to the back again.
-		skipped := d.skipIdentity(&identity)
-		d.notifications.skipped = slices.DeleteFunc(d.notifications.skipped, func(previous SkippedCard) bool {
-			return skippedCardEqual(previous, skipped)
+		// Skipping again sends the card to the back of the FIFO again.
+		d.notifications.skipped = slices.DeleteFunc(d.notifications.skipped, func(previous string) bool {
+			return previous == entry.item.ID
 		})
-		d.notifications.skipped = append(d.notifications.skipped, skipped)
-
+		d.notifications.skipped = append(d.notifications.skipped, entry.item.ID)
 		d.clearPriorityActive()
 		d.syncNotificationSelection(d.activeNotification())
 		return DashboardActionNotificationSkip{Card: card}
 	}
 	return DashboardActionNone{}
-}
-
-// Skip and Ignore only apply to the same card still visible in Decisions.
-func (d *DashboardState) visibleDecisionEntry(identity *CardIdentity) *NotificationEntry {
-	if d.PriorityTab() != PriorityTabDecisions || d.notifications.priority.current().collapsed {
-		return nil
-	}
-	deck := d.priorityDeck()
-	for i := range deck {
-		if deck[i].matches(identity) && d.entryIsDecision(&deck[i]) {
-			return &deck[i]
-		}
-	}
-	return nil
 }
 
 func (d *DashboardState) notificationSkip() DashboardAction {
@@ -2248,10 +2116,10 @@ func (d *DashboardState) notificationClear() DashboardAction {
 
 func (d *DashboardState) NotificationHasRecoverableReply() bool {
 	entry := d.activeNotification()
-	if entry == nil {
+	if !d.priorityCanQuickReply(entry) {
 		return false
 	}
-	reply, ok := d.existingReply(entry, d.notificationDestination(entry))
+	reply, ok := d.existingReply(entry)
 	if !ok {
 		return false
 	}
@@ -2259,25 +2127,40 @@ func (d *DashboardState) NotificationHasRecoverableReply() bool {
 	return ok
 }
 
-// HasNotificationForSession is whether an ordinary card of the session can
-// keep an unsent reply: it asks the whole deck, not the tab on screen, so a
-// failed reply stays recoverable in its card whichever tab is shown. A
-// Decision Card keeps its own note, and a failure has no reply at all.
-func (d *DashboardState) HasNotificationForSession(sessionID string) bool {
-	for _, entry := range d.priorityEntries(PriorityTabActivity) {
-		if entry.decision != nil || !entry.allowsQuickReply() {
+// hasQuickReplyDraft is whether a live Quick-Reply-capable Priority item on
+// either tab (or the sticky Activity editor) currently owns draftKey.
+func (d *DashboardState) hasQuickReplyDraft(draftKey string) bool {
+	for item := range core.PriorityReferences(d.activity.decisions, d.activity.activity) {
+		if item.Kind == core.PriorityKindDecision || !item.Actions.QuickReply {
 			continue
 		}
-		if card := entry.published; card != nil {
-			if (len(card.Entries) > 0 && entry.sessionID == sessionID) ||
-				(card.Form != nil && card.ItemDestination(entry.sessionID, len(card.Entries)) == sessionID) {
-				return true
-			}
-		} else if d.notificationDestination(&entry) == sessionID {
+		entry := d.priorityEntry(item)
+		if key, _ := d.quickReplyKey(&entry); key == draftKey {
+			return true
+		}
+	}
+	if entry := d.activeNotification(); d.stickyActivityReplyActive(entry) {
+		if key, _ := d.quickReplyKey(entry); key == draftKey {
 			return true
 		}
 	}
 	return false
+}
+
+// pruneNotificationReplies retires Quick Reply editors that have no live
+// owner, no pending submission, no unsent draft, no recoverable reply, and no
+// active error. Non-empty drafts are kept so a native prompt that temporarily
+// leaves Priority during a checkpoint retains typed text when it returns.
+func (d *DashboardState) pruneNotificationReplies() {
+	maps.DeleteFunc(d.notifications.replies, func(key string, reply *QuickReply) bool {
+		if reply == nil {
+			return true
+		}
+		if len(reply.pending) > 0 || len(reply.recoverable) > 0 || reply.error != nil || reply.editor.Draft() != "" {
+			return false
+		}
+		return !d.hasQuickReplyDraft(key)
+	})
 }
 
 // NotificationSelectionIsCurrent: text copying uses the exact row space
@@ -2347,20 +2230,4 @@ func (d *DashboardState) scrollNotification(delta int16) {
 func (d *DashboardState) priorityScrollUnseen() bool {
 	rendered := d.notifications.renderedPresentation
 	return d.ViewingPriority() && rendered != nil && rendered.shown && d.notifications.priority.current().scrollPending
-}
-
-func (d *DashboardState) notificationTargetPending(id string, target core.NotificationDismissal) bool {
-	if answer, ok := target.(core.NotificationDismissalAnswer); ok {
-		detail, exists := (*d.sessionDetails.Get())[id]
-		return exists && detail.answerDismissals[answer.CompletedOrdinal]
-	}
-	if _, work := target.(core.NotificationDismissalWorkComplete); work {
-		detail := (*d.sessionDetails.Get())[id]
-		if detail == nil {
-			return false
-		}
-		held, ok := notificationDismissalTarget(detail.workCompleteDismissal)
-		return ok && notificationDismissalEqual(held, target)
-	}
-	return d.notificationDismissalPending(id)
 }

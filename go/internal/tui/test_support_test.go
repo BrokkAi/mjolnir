@@ -703,6 +703,7 @@ func serveAttention(dashboard *DashboardState, ids []string, attention core.Sess
 		dashboard.sessionVerdicts.Mut().Insert(id, verdict)
 		dashboard.servedAttention.Mut().Insert(id, attention)
 	}
+	projectTestPriority(dashboard)
 }
 
 // dashboardWithOneSubagent is a dashboard showing one running parent
@@ -1044,7 +1045,7 @@ func answerAvailability(dashboard *DashboardState, answer func(*DashboardState) 
 }
 
 // serveFormCard publishes authoritative form provenance, as the daemon
-// runtime feed does.
+// runtime feed does, and projects Priority from it.
 func serveFormCard(dashboard *DashboardState, owner string, holder *string, request *core.ElicitationRequest) {
 	form := wiretypes.CardFormElicitation(request, 0)
 	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
@@ -1056,4 +1057,5 @@ func serveFormCard(dashboard *DashboardState, owner string, holder *string, requ
 		Form:    &form,
 	})
 	dashboard.SetNotificationCards(&cards)
+	projectTestPriority(dashboard)
 }

@@ -111,10 +111,6 @@ func TestNotificationMessageReadsOnlyTheCurrentFormIdentity(t *testing.T) {
 	} {
 		holder, requestID := form.holder, form.requestID
 		app := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
-			old := "Previous occurrence"
-			snapshot.ActivityFeed = &core.ActivityFeed{Entries: []core.ActivityFeedEntry{
-				{Seq: 1, Kind: core.ActivityForm, Historical: true, SessionID: "session-1", Holder: holder, RequestID: requestID, CreatedAtMs: 42, FormMessage: &old},
-			}}
 			session := snapshot.Sessions.Rows.GetMut("session-1")
 			session.NotificationCard = &wiretypes.NotificationCard{
 				Badge:  core.NotificationKindNeedsInput,
@@ -647,7 +643,7 @@ func TestPriorityControllerActionValidatesAndDispatches(t *testing.T) {
 	cookie := loginCookie(t, app.handler)
 	body := `{"action":"priority-action","priority_action":{"session_id":"session-1","item_id":"reply:session-1:r","action":"dismiss"}}`
 	response := postAction(app.handler, cookie, body)
-	if response.Code != http.StatusOK || response.Body.String() != `{"incarnation":"test","decisions_revision":2,"activity_revision":3}` {
+	if response.Code != http.StatusOK || response.Body.String() != `{"incarnation":"test","notifications_revision":2,"activity_revision":3}` {
 		t.Fatalf("result: %d %s", response.Code, response.Body)
 	}
 	bad := strings.Replace(body, `"session_id":"session-1"`, `"session_id":"missing"`, 1)

@@ -163,10 +163,6 @@ func (d *DashboardState) SetDecisionCards(cards []core.DecisionCard) {
 			delete(state.bodyCache, id)
 		}
 	}
-	d.notifications.skipped = slices.DeleteFunc(d.notifications.skipped, func(card SkippedCard) bool {
-		decision, ok := card.(SkippedCardDecision)
-		return ok && prune(decision.Value)
-	})
 	if prune(d.inlineDecisions.active) {
 		d.inlineDecisions.active = ""
 	}
@@ -184,16 +180,32 @@ func decisionCardsEqual(a, b []core.DecisionCard) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-// decisionEntry is the deck entry of a visible card.
+// decisionEntry wraps a Decision Card for the inline conversation pane.
 func (d *DashboardState) decisionEntry(card *core.DecisionCard) NotificationEntry {
 	session := d.state.Get().Sessions.GetShared(card.SessionID)
+	var title, project string
+	if session != nil {
+		title = session.ListedTitle()
+		project = d.state.Get().ProjectIdentitySession(session).ProjectName(d.config.Get())
+	} else {
+		title = card.SessionID
+	}
 	return NotificationEntry{
-		sessionID: card.SessionID,
-		level:     AttentionLevelWaiting,
-		title:     session.ListedTitle(),
-		project:   d.state.Get().ProjectIdentitySession(session).ProjectName(d.config.Get()),
-		recency:   uint64(max(card.CreatedAtMs, 0)),
-		decision:  card,
+		item: core.PriorityItem{
+			ID:            core.PriorityDecisionItemID(card.DecisionID),
+			SessionID:     card.SessionID,
+			Kind:          core.PriorityKindDecision,
+			DecisionID:    card.DecisionID,
+			ReviewCheckin: card.IsReviewCheckin(),
+			CreatedAtMs:   card.CreatedAtMs,
+			Actions: core.PriorityActions{
+				Dismiss:     !card.IsReviewCheckin(),
+				OpenSession: true,
+			},
+		},
+		title:    title,
+		project:  project,
+		decision: card,
 	}
 }
 
@@ -219,22 +231,25 @@ func (d *DashboardState) decisionReplyMut(decisionID, sessionID string) *QuickRe
 	return reply
 }
 
-// replyMut is the editor of the card identity names: the card's own draft
-// for a Decision Card, else the session's quick reply.
-func (d *DashboardState) replyMut(identity CardIdentity, sessionID string) *QuickReply {
-	if identity.key.decisionID != "" {
-		return d.decisionReplyMut(identity.key.decisionID, sessionID)
+// replyMut is the editor of entry: the card's own draft for an interactive
+// Decision Card, occurrence-scoped by item ID for a native input request, or
+// per target session for follow-ups.
+func (d *DashboardState) replyMut(entry *NotificationEntry) *QuickReply {
+	if entry.item.Kind == core.PriorityKindDecision && entry.item.DecisionID != "" {
+		return d.decisionReplyMut(entry.item.DecisionID, entry.item.SessionID)
 	}
-	return d.quickReplyMut(sessionID)
+	draftKey, sessionID := d.quickReplyKey(entry)
+	return d.quickReplyMut(draftKey, sessionID)
 }
 
 // existingReply is replyMut without creating an editor.
-func (d *DashboardState) existingReply(entry *NotificationEntry, sessionID string) (*QuickReply, bool) {
-	if entry.decision != nil {
-		reply, ok := d.notifications.decisions.replies[decisionReplyKeyPrefix+entry.decision.DecisionID]
+func (d *DashboardState) existingReply(entry *NotificationEntry) (*QuickReply, bool) {
+	if entry.item.Kind == core.PriorityKindDecision && entry.item.DecisionID != "" {
+		reply, ok := d.notifications.decisions.replies[decisionReplyKeyPrefix+entry.item.DecisionID]
 		return reply, ok
 	}
-	reply, ok := d.notifications.replies[sessionID]
+	draftKey, _ := d.quickReplyKey(entry)
+	reply, ok := d.notifications.replies[draftKey]
 	return reply, ok
 }
 
@@ -363,15 +378,15 @@ func (d *DashboardState) selectedDecisionOption(card *core.DecisionCard) (core.D
 
 // Decision cards submit through their own buttons. The generic
 // notification commands must never submit or open one on Enter.
-func (d *DashboardState) activateDecision(gesture NotificationGesture) (DashboardAction, bool) {
-	card := d.decisionCard(gesture.identity.key.decisionID)
-	if card == nil {
-		return DashboardActionNone{}, true
-	}
-	switch gesture.command {
+func (d *DashboardState) activateDecision(entry *NotificationEntry, command CommandId) (DashboardAction, bool) {
+	card := entry.decision
+	switch command {
 	case CommandIdNotificationSend, CommandIdNotificationDefault:
 		return DashboardActionNone{}, true
 	case CommandIdNotificationClear:
+		if card == nil || !d.priorityCanDismiss(entry) {
+			return DashboardActionNone{}, true
+		}
 		return d.dismissDecision(card), true
 	case CommandIdNotificationIgnoreSession,
 		CommandIdNotificationRestore:
@@ -468,11 +483,14 @@ func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision)
 			return DashboardActionNone{}
 		}
 	} else {
+		if d.PriorityTab() != PriorityTabNotifications {
+			return DashboardActionNone{}
+		}
 		if (replyAction || control.Kind == decisionControlDismiss) && d.priorityScrollUnseen() {
 			d.notifications.priority.current().reveal = true
 			return DashboardActionNone{}
 		}
-		if !d.focusPriorityCard(priorityCardKey{sessionID: card.SessionID, decisionID: card.DecisionID}) {
+		if !d.focusPriorityCard(priorityCardKey(core.PriorityDecisionItemID(card.DecisionID))) {
 			return DashboardActionNone{}
 		}
 		d.focus = FocusNotifications
@@ -912,7 +930,7 @@ func (d *DashboardState) buildDecisionBody(card *core.DecisionCard, width int) [
 }
 
 func decisionAge(nowMs, createdMs int64) string {
-	if createdMs <= 0 {
+	if createdMs < 1_000 {
 		return l10n.T("age unknown")
 	}
 	seconds := max((nowMs-createdMs)/1000, 0)

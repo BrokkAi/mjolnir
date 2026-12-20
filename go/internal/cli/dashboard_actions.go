@@ -266,6 +266,11 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		if action.OpenSession != nil {
 			return applyDashboardAction(ctx, c, action.OpenSession)
 		}
+	case tui.DashboardActionPriorityAction:
+		spawnPriorityAction(c, action)
+		if action.OpenSession != nil {
+			return applyDashboardAction(ctx, c, action.OpenSession)
+		}
 	case tui.DashboardActionInterruptAll:
 		updates := c.dashboardIoTx
 		sessionID := action.SessionID
@@ -1686,4 +1691,28 @@ func requestNotificationDismissal(ctx context.Context, sessionID string, target 
 	return actionHTTPRequest(ctx, client.ConnectExisting, func(api *client.HttpDaemonClient) (uint64, error) {
 		return api.DismissNotification(ctx, sessionID, target)
 	})
+}
+
+func spawnPriorityAction(c *dashboardContext, action tui.DashboardActionPriorityAction) {
+	tracker := c.criticalOperations
+	incarnation, flightID, req := action.Incarnation, action.FlightID, action.Request
+	label := l10n.T("notification dismissal")
+	if req.Action == core.PriorityActionAcknowledgeWork {
+		label = l10n.T("work completion acknowledgement")
+	}
+	spawnAsyncJob(&tracker, label, c.dashboardIoTx, 30*time.Second,
+		func(ctx context.Context) (core.PriorityActionResult, error) {
+			return actionHTTPRequest(ctx, client.ConnectExisting, func(api *client.HttpDaemonClient) (core.PriorityActionResult, error) {
+				return api.PriorityAction(ctx, req)
+			})
+		},
+		func(result core.PriorityActionResult, err error) dashboardIoUpdate {
+			return dashboardIoUpdatePriorityActionFinished{
+				incarnation: incarnation,
+				flightID:    flightID,
+				request:     req,
+				result:      result,
+				err:         err,
+			}
+		})
 }

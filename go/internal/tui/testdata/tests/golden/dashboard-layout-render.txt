@@ -1,12 +1,12 @@
 === older important card with full-width actions above the conversation (80x44) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────╮
-│ default ?1                         ≡ ││ Activity (0)   Decisions (1)         │
+│ default ?1                         ≡ ││ Activity (3)   Notifications (1)     │
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮││ ! Important update · hel · age unkn │
 │ Create   Open   Filter: _____________│││ Important update                    │
 │                                      ││                                      │
-│› Priority  1 decision                │││ ! Newest question · hel · age unkno │
-│  <age>       Which approach should w…│││ message not available               │
+│› Priority  1 notification · 3 updates│││ ! Newest question · hel · age unkno │
+│  age unknown  Which approach should …│││ message not available               │
 │                                      │││                                     │
 │hel ──────────────────────────────────││┃ ? Loading form…                     │
 │  ! Important update                ⋯ ││┃ Which approach should we take?      │
@@ -45,13 +45,13 @@
 Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then : / ? palette
 === multi-entry question notification card (120x44) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
-│ default ?1                         ≡ ││ Activity (0)   Decisions (1)                                                 │
+│ default ?1                         ≡ ││ Activity (3)   Notifications (1)                                             │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                                      │
 │ Create   Open   Filter: _____________│││ Important update                                                            │
 │                                      ││                                                                              │
-│› Priority  1 decision                │││ ! Newest question · hel · age unknown                                       │
-│  <age>       Which approach should w…│││ message not available                                                       │
+│› Priority  1 notification · 3 updates│││ ! Newest question · hel · age unknown                                       │
+│  age unknown  Which approach should …│││ message not available                                                       │
 │                                      │││                                                                             │
 │hel ──────────────────────────────────││┃ ? Loading form…                                                             │
 │  ! Important update                ⋯ ││┃ Which approach should we take?                                              │

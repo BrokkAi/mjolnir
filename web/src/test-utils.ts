@@ -2,6 +2,9 @@ import { vi } from 'vitest';
 import type {
   BrowserTranscript,
   BrowserTranscriptEntry,
+  PriorityActivity,
+  PriorityNotifications,
+  PriorityItem,
   RuntimeCursor,
   SnapshotMetadata,
   ViewerSession,
@@ -130,6 +133,35 @@ export function snapshot(
     sessions,
     cursor: cursor(options.sequence ?? 1),
     interned: options.interned ?? {},
+  };
+}
+
+export function priorityItem(overrides: Partial<PriorityItem> = {}): PriorityItem {
+  return {
+    id: 'reply:s1:r1',
+    session_id: 's1',
+    kind: 'follow_up',
+    created_at_ms: 1,
+    actions: { open_session: true },
+    ...overrides,
+  };
+}
+
+export function priorityNotifications(items: PriorityItem[], overrides: Partial<PriorityNotifications> = {}): PriorityNotifications {
+  return {
+    incarnation: 'inc', revision: 1, items, count: items.length,
+    waiting_session_ids: [...new Set(items.map(item => item.session_id))],
+    ...overrides,
+  };
+}
+
+export function priorityActivity(items: PriorityItem[], overrides: Partial<PriorityActivity> = {}): PriorityActivity {
+  return {
+    incarnation: 'inc', revision: 1, read_through_seq: 0,
+    high_water_seq: Math.max(0, ...items.map(item => item.unread_seq ?? item.seq ?? 0)),
+    unread_count: items.filter(item => item.kind !== 'launch' && (item.unread_seq ?? 0) > 0).length,
+    items,
+    ...overrides,
   };
 }
 

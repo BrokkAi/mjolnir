@@ -31,14 +31,14 @@ const (
 )
 
 type PriorityActions struct {
-	QuickReply      bool `json:"quick_reply,omitempty"`
-	Suspend         bool `json:"suspend,omitempty"`
-	Dismiss         bool `json:"dismiss,omitempty"`
-	IgnoreFollowUps bool `json:"ignore_follow_ups,omitempty"`
-	AckWorkOnOpen   bool `json:"ack_work_on_open,omitempty"`
-	Skip            bool `json:"skip,omitempty"`
-	OpenSession     bool `json:"open_session,omitempty"`
-	OpenInDecisions bool `json:"open_in_decisions,omitempty"`
+	QuickReply          bool `json:"quick_reply,omitempty"`
+	Suspend             bool `json:"suspend,omitempty"`
+	Dismiss             bool `json:"dismiss,omitempty"`
+	IgnoreFollowUps     bool `json:"ignore_follow_ups,omitempty"`
+	AckWorkOnOpen       bool `json:"ack_work_on_open,omitempty"`
+	Skip                bool `json:"skip,omitempty"`
+	OpenSession         bool `json:"open_session,omitempty"`
+	OpenInNotifications bool `json:"open_in_notifications,omitempty"`
 }
 type PriorityMessageRef struct {
 	MessageID      string `json:"message_id,omitempty"`
@@ -80,7 +80,7 @@ type PriorityItem struct {
 	Launch           *PriorityLaunchRef       `json:"launch,omitempty"`
 	Actions          PriorityActions          `json:"actions"`
 }
-type PriorityDecisions struct {
+type PriorityNotifications struct {
 	Incarnation       string         `json:"incarnation"`
 	Revision          uint64         `json:"revision"`
 	Items             []PriorityItem `json:"items"`
@@ -103,9 +103,9 @@ const (
 )
 
 type PriorityActionResult struct {
-	Incarnation       string `json:"incarnation"`
-	DecisionsRevision uint64 `json:"decisions_revision"`
-	ActivityRevision  uint64 `json:"activity_revision"`
+	Incarnation           string `json:"incarnation"`
+	NotificationsRevision uint64 `json:"notifications_revision"`
+	ActivityRevision      uint64 `json:"activity_revision"`
 }
 
 type PriorityActionRequest struct {
@@ -175,7 +175,7 @@ func ParsePriorityFollowUpSubject(sessionID, itemID string) (kind string, id str
 	}
 	return "", "", 0, false
 }
-func PriorityReferences(decisions *PriorityDecisions, activity *PriorityActivity) iter.Seq[PriorityItem] {
+func PriorityReferences(decisions *PriorityNotifications, activity *PriorityActivity) iter.Seq[PriorityItem] {
 	return func(yield func(PriorityItem) bool) {
 		if decisions != nil {
 			for _, item := range decisions.Items {
@@ -238,8 +238,8 @@ type PriorityProjectionInput struct {
 }
 
 // ProjectPriority derives the two immutable user-facing queues from durable facts.
-func ProjectPriority(in PriorityProjectionInput) (PriorityDecisions, PriorityActivity) {
-	d := PriorityDecisions{Incarnation: in.Incarnation, Items: []PriorityItem{}, WaitingSessionIDs: []string{}}
+func ProjectPriority(in PriorityProjectionInput) (PriorityNotifications, PriorityActivity) {
+	d := PriorityNotifications{Incarnation: in.Incarnation, Items: []PriorityItem{}, WaitingSessionIDs: []string{}}
 	a := PriorityActivity{Incarnation: in.Incarnation, Items: []PriorityItem{}}
 	if in.Feed != nil {
 		a.ReadThroughSeq = in.Feed.ReadThroughSeq
@@ -468,7 +468,7 @@ func projectPriorityActivity(a *PriorityActivity, in PriorityProjectionInput, op
 			item.Headline = e.Headline
 			item.ReviewCheckin = e.ReviewCheckin
 			item.Historical = !open[e.DecisionID]
-			item.Actions.OpenInDecisions = open[e.DecisionID]
+			item.Actions.OpenInNotifications = open[e.DecisionID]
 		case ActivityResponse:
 			item.Kind = PriorityKindResponse
 			item.ID = PriorityResponseItemID(e.DecisionID)

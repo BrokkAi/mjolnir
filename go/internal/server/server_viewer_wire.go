@@ -31,8 +31,7 @@ var internedFields = [5]string{
 
 // metadataFields are the snapshot members that are not sessions.
 var metadataFields = [...]string{
-	"activity_feed",
-	"priority_decisions",
+	"priority_notifications",
 	"priority_activity",
 	"profile_capabilities",
 	"last_subagent_policies",
@@ -261,12 +260,7 @@ func activityReferences(snapshot *ViewerSnapshot) map[string]int {
 			refs[*failure.SessionID]++
 		}
 	}
-	if snapshot.ActivityFeed != nil {
-		for entry := range snapshot.ActivityFeed.References() {
-			refs[entry.SessionID]++
-		}
-	}
-	for item := range core.PriorityReferences(snapshot.PriorityDecisions, snapshot.PriorityActivity) {
+	for item := range core.PriorityReferences(snapshot.PriorityNotifications, snapshot.PriorityActivity) {
 		if item.Kind != core.PriorityKindLaunch {
 			if item.SessionID != "" {
 				refs[item.SessionID]++
@@ -409,9 +403,8 @@ type WireRow struct {
 // snapshotMetadata is the non-session members of a snapshot, written in this
 // order (serde's struct order).
 type snapshotMetadata struct {
-	PriorityDecisions       *core.PriorityDecisions           `json:"priority_decisions,omitempty"`
+	PriorityNotifications   *core.PriorityNotifications       `json:"priority_notifications,omitempty"`
 	PriorityActivity        *core.PriorityActivity            `json:"priority_activity,omitempty"`
-	ActivityFeed            *core.ActivityFeed                `json:"activity_feed,omitempty"`
 	OperatorAway            bool                              `json:"operator_away"`
 	OperatorAwayRevision    uint64                            `json:"operator_away_revision"`
 	AutoAfkMinutes          uint32                            `json:"auto_afk_minutes"`
@@ -504,8 +497,7 @@ func wireSnapshotWithScope(snapshot *ViewerSnapshot, scope browserFeedScope, cur
 // The notices are worded in language, the language of the browser it is for.
 func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Localizer) (jsonvalue.Object, error) {
 	return serdeObject(snapshotMetadata{
-		ActivityFeed:            snapshot.ActivityFeed,
-		PriorityDecisions:       snapshot.PriorityDecisions,
+		PriorityNotifications:   snapshot.PriorityNotifications,
 		PriorityActivity:        snapshot.PriorityActivity,
 		OperatorAway:            snapshot.OperatorAway,
 		OperatorAwayRevision:    snapshot.OperatorAwayRevision,

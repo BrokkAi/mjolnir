@@ -537,7 +537,7 @@ export function App() {
         startup.current = 'done';
         return;
       }
-      if (useSessionStore.getState().attentionCount > 0) {
+      if (useSessionStore.getState().hasStartupAttention) {
         startup.current = 'done';
         useUiStore.getState().navigate({ name: 'priority' });
         return;
@@ -556,7 +556,7 @@ export function App() {
       }
       if (decisionCardsSynced) {
         startup.current = 'done';
-        if (useSessionStore.getState().attentionCount > 0) {
+        if (useSessionStore.getState().hasStartupAttention) {
           useUiStore.getState().navigate({ name: 'priority' });
         }
         return;

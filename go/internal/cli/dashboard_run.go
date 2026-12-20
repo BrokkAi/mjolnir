@@ -1146,11 +1146,10 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	}
 	bootstrap := loaded.bootstrap
 	dashboard := tui.NewDashboardState(ctrl.Config, ctrl.State, map[string]wiretypes.ProfileQuota{})
-	dashboard.BeginPriorityPublication()
 	dashboard.SetWorkspaceNames(bootstrapMetadata.WorkspaceNames)
 	dashboard.SetLaunchRecency(loaded.launchRecency)
 	dashboard.SetSessionAttention(bootstrap.Projection.Metadata.SessionAttention)
-	dashboard.SetActivityFeed(bootstrap.Projection.ActivityFeed)
+	dashboard.SetPriority(bootstrap.Projection.PriorityNotifications, bootstrap.Projection.PriorityActivity)
 	dashboard.SetNotificationCards(bootstrap.Projection.Metadata.NotificationCards)
 	dashboard.SetFormHolders(bootstrap.Projection.Metadata.FormHolders)
 	dashboard.SetUnreadFrontiers(bootstrap.Projection.Metadata.UnreadFrontiers)
@@ -1196,7 +1195,6 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	}
 	dashboard.SetSessionReviews(reviews)
 	dashboard.SetDecisionCards(remoteWorker.DecisionCards.Borrow())
-	dashboard.EndPriorityPublication()
 	// Notices already queued when this surface attaches belong to whatever
 	// was on screen before it, so start after them rather than replaying
 	// them into the notice bar.

@@ -731,7 +731,7 @@ func (c *Controller) provisionSessionTargetWithFailureDisposition(ctx context.Co
 		if session.State != core.SessionStateProvisioning {
 			return repositorySetup{}, fmt.Errorf("session %s is not provisioning", sessionID)
 		}
-		managedCheckout, err := c.prepareProvisioningPlan(sessionID, &session, executor)
+		managedCheckout, err := c.prepareProvisioningPlan(sessionID, &session, executor, githubToken)
 		if err != nil {
 			if failureDisposition == provisioningFailureDispositionDiscard {
 				return c.discardProvisioning(ctx, sessionID, err, interrupted)
@@ -853,7 +853,7 @@ func (c *Controller) discardProvisioning(ctx context.Context, sessionID string, 
 // `provision_session_target_with_failure_disposition`: validates the target
 // and profile, records the runtime, runs the binary and harness preflights
 // and plans the managed checkout.
-func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.SessionRecord, executor core.CommandExecutor) (*preparedManagedCheckout, error) {
+func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.SessionRecord, executor core.CommandExecutor, githubToken *string) (*preparedManagedCheckout, error) {
 	selected, ok := c.Config.Targets[session.TargetTemplateID]
 	if !ok {
 		return nil, errors.New("target template disappeared before provisioning")
@@ -914,7 +914,12 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	}
 	timing := workerlaunch.NewLaunchPhaseTimer(sessionID, "plan managed checkout")
 	defer timing.End()
-	managed, planned, err := c.planManagedRawWorktree(sessionID, executor)
+	// Bare checkouts use the target's Git login unless the user explicitly
+	// configured a session token. Never forward the daemon's own gh login.
+	if c.Config.Github.SessionTokenPath == nil {
+		githubToken = nil
+	}
+	managed, planned, err := c.planManagedRawWorktree(sessionID, executor, githubToken)
 	if err != nil {
 		return nil, err
 	}

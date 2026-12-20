@@ -12,6 +12,7 @@ import (
 )
 
 func TestPriorityActionSubjects(t *testing.T) {
+	var priorityFeed *core.ActivityFeed
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -36,8 +37,8 @@ func TestPriorityActionSubjects(t *testing.T) {
 		{CompletedOrdinal: 2, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}, Relevance: &core.TurnRelevance{Answer: true}},
 	}})
 	p.Metadata.NotificationCards = &cards
-	p.ActivityFeed = state.activity.current.Load().feed
-	if _, err = state.updateActivity(&p, 0); err != nil {
+	priorityFeed = state.activity.current.Load().feed
+	if _, err = state.updateActivity(&p, priorityFeed, 0); err != nil {
 		t.Fatal(err)
 	}
 	open := func(ep, reply string) {
@@ -64,7 +65,7 @@ func TestPriorityActionSubjects(t *testing.T) {
 			t.Fatal(err)
 		}
 		history := state.feed.Lock()
-		matches := result.Incarnation != "" && result.Incarnation == history.incarnation && result.DecisionsRevision == history.full.PriorityDecisions.Revision && result.ActivityRevision == history.full.PriorityActivity.Revision
+		matches := result.Incarnation != "" && result.Incarnation == history.incarnation && result.NotificationsRevision == history.full.PriorityNotifications.Revision && result.ActivityRevision == history.full.PriorityActivity.Revision
 		state.feed.Unlock()
 		if !matches {
 			t.Fatalf("marker: %+v", result)
@@ -120,6 +121,7 @@ func TestPriorityActionSubjects(t *testing.T) {
 }
 
 func TestPriorityProjectionIndependentRevisions(t *testing.T) {
+	var priorityFeed *core.ActivityFeed
 	h := runtimeHistory{incarnation: "feed"}
 	var p wiretypes.RuntimeProjection
 	record := core.SessionRecord{ID: "s", State: core.SessionStateRunning}
@@ -127,54 +129,55 @@ func TestPriorityProjectionIndependentRevisions(t *testing.T) {
 	notice := core.WorkCompleteNotice{EpisodeID: "ep", ReplyID: "reply", IdleSinceMs: 10}
 	p.ActivityWork = map[string]core.WorkCompleteNotice{"s": notice}
 	p.Verdicts.Insert("s", wiretypes.SessionVerdict{WorkComplete: &notice})
-	p.ActivityFeed = &core.ActivityFeed{Entries: []core.ActivityFeedEntry{{Seq: 1, Kind: core.ActivityWorkComplete, SessionID: "s", EpisodeID: "ep", ReplyID: "reply", CreatedAtMs: 10}}, HighWaterSeq: 1}
-	h.projectPriority(&p)
+	priorityFeed = &core.ActivityFeed{Entries: []core.ActivityFeedEntry{{Seq: 1, Kind: core.ActivityWorkComplete, SessionID: "s", EpisodeID: "ep", ReplyID: "reply", CreatedAtMs: 10}}, HighWaterSeq: 1}
+	h.projectPriority(&p, priorityFeed)
 	before := p
 	h.full = p
-	h.projectPriority(&p)
-	if p.PriorityDecisions != before.PriorityDecisions || p.PriorityActivity != before.PriorityActivity {
+	h.projectPriority(&p, priorityFeed)
+	if p.PriorityNotifications != before.PriorityNotifications || p.PriorityActivity != before.PriorityActivity {
 		t.Fatal("unchanged projection replaced pointers")
 	}
 	record.WorkCompleteIgnored = true
 	p.Records.Insert("s", record)
-	h.projectPriority(&p)
-	if p.PriorityDecisions.Revision <= before.PriorityDecisions.Revision || p.PriorityActivity != before.PriorityActivity {
-		t.Fatalf("ignore revisions: %+v %+v", p.PriorityDecisions, p.PriorityActivity)
+	h.projectPriority(&p, priorityFeed)
+	if p.PriorityNotifications.Revision <= before.PriorityNotifications.Revision || p.PriorityActivity != before.PriorityActivity {
+		t.Fatalf("ignore revisions: %+v %+v", p.PriorityNotifications, p.PriorityActivity)
 	}
 	delta := wiretypes.RuntimeDeltaBetween(&before, &p)
-	if delta.PriorityDecisions == nil || delta.PriorityActivity != nil {
+	if delta.PriorityNotifications == nil || delta.PriorityActivity != nil {
 		t.Fatalf("delta: %+v", delta)
 	}
 	h.full = p
 	prev := p
-	feed := *p.ActivityFeed
+	feed := *priorityFeed
 	feed.ReadThroughSeq = 1
-	p.ActivityFeed = &feed
-	h.projectPriority(&p)
-	if p.PriorityDecisions != prev.PriorityDecisions || p.PriorityActivity.Revision <= prev.PriorityActivity.Revision {
+	priorityFeed = &feed
+	h.projectPriority(&p, priorityFeed)
+	if p.PriorityNotifications != prev.PriorityNotifications || p.PriorityActivity.Revision <= prev.PriorityActivity.Revision {
 		t.Fatal("read changed wrong revision")
 	}
 }
 
 func TestPriorityDecisionActivityRevisionOnCardResolution(t *testing.T) {
+	var priorityFeed *core.ActivityFeed
 	h := runtimeHistory{incarnation: "i"}
 	var p wiretypes.RuntimeProjection
 	p.Records.Insert("s", core.SessionRecord{ID: "s", State: core.SessionStateRunning})
 	p.DecisionCards.Insert("d", core.DecisionCard{DecisionID: "d", SessionID: "s", Headline: "Question", CreatedAtMs: 1})
-	p.ActivityFeed = &core.ActivityFeed{HighWaterSeq: 1, Entries: []core.ActivityFeedEntry{{Seq: 1, Kind: core.ActivityDecision, SessionID: "s", DecisionID: "d", Headline: "Question"}}}
-	h.projectPriority(&p)
+	priorityFeed = &core.ActivityFeed{HighWaterSeq: 1, Entries: []core.ActivityFeedEntry{{Seq: 1, Kind: core.ActivityDecision, SessionID: "s", DecisionID: "d", Headline: "Question"}}}
+	h.projectPriority(&p, priorityFeed)
 	h.full = p
 	before := p
 	p.DecisionCards.Remove("d")
-	h.projectPriority(&p)
-	if p.PriorityActivity.Revision <= before.PriorityActivity.Revision || !p.PriorityActivity.Items[0].Historical || p.PriorityActivity.Items[0].Actions.OpenInDecisions {
+	h.projectPriority(&p, priorityFeed)
+	if p.PriorityActivity.Revision <= before.PriorityActivity.Revision || !p.PriorityActivity.Items[0].Historical || p.PriorityActivity.Items[0].Actions.OpenInNotifications {
 		t.Fatalf("resolved activity: %+v", p.PriorityActivity)
 	}
-	if p.PriorityDecisions.Revision <= before.PriorityDecisions.Revision {
+	if p.PriorityNotifications.Revision <= before.PriorityNotifications.Revision {
 		t.Fatal("decision revision unchanged")
 	}
 	delta := wiretypes.RuntimeDeltaBetween(&before, &p)
-	if delta.PriorityActivity == nil || delta.PriorityDecisions == nil {
+	if delta.PriorityActivity == nil || delta.PriorityNotifications == nil {
 		t.Fatalf("missing changed views: %+v", delta)
 	}
 }
@@ -188,7 +191,7 @@ func TestPriorityCaptureReusesUnchangedViews(t *testing.T) {
 		t.Fatal(err)
 	}
 	history := state.feed.Lock()
-	beforeD, beforeA := history.full.PriorityDecisions, history.full.PriorityActivity
+	beforeD, beforeA := history.full.PriorityNotifications, history.full.PriorityActivity
 	state.feed.Unlock()
 	if beforeD == nil || beforeA == nil || beforeD.Incarnation == "" || beforeD.Incarnation != beforeA.Incarnation {
 		t.Fatal("missing initial views")
@@ -199,43 +202,44 @@ func TestPriorityCaptureReusesUnchangedViews(t *testing.T) {
 	}
 	history = state.feed.Lock()
 	defer state.feed.Unlock()
-	if history.full.PriorityDecisions != beforeD || history.full.PriorityActivity != beforeA {
+	if history.full.PriorityNotifications != beforeD || history.full.PriorityActivity != beforeA {
 		t.Fatal("unrelated tick replaced views")
 	}
 }
 
 func TestPriorityKeepsCardDuringActiveMove(t *testing.T) {
+	var priorityFeed *core.ActivityFeed
 	h := runtimeHistory{incarnation: "i"}
 	var p wiretypes.RuntimeProjection
 	p.Records.Insert("s", core.SessionRecord{ID: "s", State: core.SessionStateStopped})
 	p.DecisionCards.Insert("d", core.DecisionCard{DecisionID: "d", SessionID: "s"})
 	p.Moves.Insert("s", core.MoveOperation{Phase: core.MovePhaseCapturing})
-	h.projectPriority(&p)
-	if p.PriorityDecisions.Count != 1 {
-		t.Fatalf("active move hid card: %+v", p.PriorityDecisions)
+	h.projectPriority(&p, priorityFeed)
+	if p.PriorityNotifications.Count != 1 {
+		t.Fatalf("active move hid card: %+v", p.PriorityNotifications)
 	}
 	// Retryable failed Move with retained checkpoint also keeps its preserved card visible,
 	// while a Stopped Move's preserved ActivityWork does NOT get live QuickReply/Suspend in Activity.
 	p.Moves.Insert("s", core.MoveOperation{Phase: core.MovePhaseFailed, Checkpoint: &core.CheckpointMetadata{ArchivePath: "/tmp/cp.tar"}})
 	p.ActivityWork = map[string]core.WorkCompleteNotice{"s": {EpisodeID: "ep", ReplyID: "agent:r"}}
-	p.ActivityFeed = &core.ActivityFeed{Entries: []core.ActivityFeedEntry{{Seq: 1, Kind: core.ActivityWorkComplete, SessionID: "s", EpisodeID: "ep", ReplyID: "agent:r"}}}
+	priorityFeed = &core.ActivityFeed{Entries: []core.ActivityFeedEntry{{Seq: 1, Kind: core.ActivityWorkComplete, SessionID: "s", EpisodeID: "ep", ReplyID: "agent:r"}}}
 	h.full = p
-	h.projectPriority(&p)
-	if p.PriorityDecisions.Count != 1 {
-		t.Fatalf("retryable move hid card: %+v", p.PriorityDecisions)
+	h.projectPriority(&p, priorityFeed)
+	if p.PriorityNotifications.Count != 1 {
+		t.Fatalf("retryable move hid card: %+v", p.PriorityNotifications)
 	}
 	if len(p.PriorityActivity.Items) != 1 || !p.PriorityActivity.Items[0].Historical || p.PriorityActivity.Items[0].Actions.QuickReply || p.PriorityActivity.Items[0].Actions.Suspend {
 		t.Fatalf("stopped move got live activity controls: %+v", p.PriorityActivity.Items)
 	}
 	p.Moves.Remove("s")
 	h.full = p
-	h.projectPriority(&p)
-	if p.PriorityDecisions.Count != 0 {
-		t.Fatalf("stopped session retained card: %+v", p.PriorityDecisions)
+	h.projectPriority(&p, priorityFeed)
+	if p.PriorityNotifications.Count != 0 {
+		t.Fatalf("stopped session retained card: %+v", p.PriorityNotifications)
 	}
 }
 
-func TestPriorityDecisionsOmitsHeadlineWhileActivityAndStreamPreserveFullText(t *testing.T) {
+func TestPriorityNotificationsOmitsHeadlineWhileActivityAndStreamPreserveFullText(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -281,22 +285,19 @@ func TestPriorityDecisionsOmitsHeadlineWhileActivityAndStreamPreserveFullText(t 
 		}
 	}
 	var priority *core.PriorityActivity
-	var legacy *core.ActivityFeed
 	if frame.Kind == wiretypes.RuntimeFrameSnapshot && frame.Projection != nil {
 		priority = frame.Projection.PriorityActivity
-		legacy = frame.Projection.ActivityFeed
 	} else if frame.Kind == wiretypes.RuntimeFrameDelta && frame.Changes != nil {
 		priority = frame.Changes.PriorityActivity
-		legacy = frame.Changes.ActivityFeed
 	} else {
 		t.Fatalf("unexpected runtime frame: %v", frame.Kind)
 	}
-	verifyActivity := func(a *core.PriorityActivity, f *core.ActivityFeed) {
+	verifyActivity := func(a *core.PriorityActivity) {
 		t.Helper()
-		if a == nil || f == nil {
+		if a == nil {
 			t.Fatal("missing activity views")
 		}
-		var decisions, legacyDecisions int
+		var decisions int
 		for _, item := range a.Items {
 			if item.Kind == core.PriorityKindDecision {
 				decisions++
@@ -305,24 +306,16 @@ func TestPriorityDecisionsOmitsHeadlineWhileActivityAndStreamPreserveFullText(t 
 				}
 			}
 		}
-		for _, item := range f.Entries {
-			if item.Kind == core.ActivityDecision {
-				legacyDecisions++
-				if item.Headline != headline {
-					t.Fatal("legacy Activity lost headline")
-				}
-			}
-		}
-		if decisions != 65 || legacyDecisions != 65 {
-			t.Fatalf("decision counts: %d %d", decisions, legacyDecisions)
+		if decisions != 65 {
+			t.Fatalf("decision count: %d", decisions)
 		}
 	}
-	verifyActivity(priority, legacy)
+	verifyActivity(priority)
 	startup, err := api.HTTP.DashboardStartup(t.Context(), "terminal", workspace.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := startup.Runtime.Projection.PriorityDecisions
+	d := startup.Runtime.Projection.PriorityNotifications
 	if d == nil || d.Count != 65 {
 		t.Fatalf("decisions: %+v", d)
 	}
@@ -335,7 +328,7 @@ func TestPriorityDecisionsOmitsHeadlineWhileActivityAndStreamPreserveFullText(t 
 			t.Fatal("decision contains headline")
 		}
 	}
-	verifyActivity(startup.Runtime.Projection.PriorityActivity, startup.Runtime.Projection.ActivityFeed)
+	verifyActivity(startup.Runtime.Projection.PriorityActivity)
 
 	count := 0
 	reset, err := api.HTTP.StreamDecisionCards(t.Context(), nil, startup.Runtime.Cursor, func(c wiretypes.KeyChange[core.DecisionCard]) error {
@@ -351,6 +344,7 @@ func TestPriorityDecisionsOmitsHeadlineWhileActivityAndStreamPreserveFullText(t 
 }
 
 func TestPriorityFormReuseSameTimeAfterRestart(t *testing.T) {
+	var priorityFeed *core.ActivityFeed
 	for _, native := range []bool{false, true} {
 		t.Run(fmt.Sprint(native), func(t *testing.T) {
 			if !isolatedTestStore(t, daemonTestsModule) {
@@ -393,17 +387,17 @@ func TestPriorityFormReuseSameTimeAfterRestart(t *testing.T) {
 					}
 				}
 			}
-			show := func() (*core.PriorityDecisions, *core.PriorityActivity) {
+			show := func() (*core.PriorityNotifications, *core.PriorityActivity) {
 				t.Helper()
-				p.ActivityFeed = state.activity.current.Load().feed
-				feed, err := state.updateActivity(&p, 0)
+				priorityFeed = state.activity.current.Load().feed
+				feed, err := state.updateActivity(&p, priorityFeed, 0)
 				if err != nil {
 					t.Fatal(err)
 				}
-				p.ActivityFeed = feed
+				priorityFeed = feed
 				h := runtimeHistory{incarnation: "test"}
-				h.projectPriority(&p)
-				return p.PriorityDecisions, p.PriorityActivity
+				h.projectPriority(&p, priorityFeed)
+				return p.PriorityNotifications, p.PriorityActivity
 			}
 			set(1)
 			d, a := show()
@@ -426,6 +420,7 @@ func TestPriorityFormReuseSameTimeAfterRestart(t *testing.T) {
 }
 
 func TestPriorityTailRevisionCache(t *testing.T) {
+	var priorityFeed *core.ActivityFeed
 	h := runtimeHistory{incarnation: "i"}
 	var p wiretypes.RuntimeProjection
 	p.Records.Insert("s", core.SessionRecord{ID: "s", State: core.SessionStateRunning})
@@ -440,10 +435,10 @@ func TestPriorityTailRevisionCache(t *testing.T) {
 	}
 	p.Transcripts.Insert("s", tail)
 	p.Transcripts.Insert("unreferenced", unused)
-	p.ActivityFeed = &core.ActivityFeed{Entries: []core.ActivityFeedEntry{{SessionID: "s", Seq: 1, Kind: core.ActivityCompletion, Completion: &core.NotificationStackEntry{CompletedOrdinal: 1, Message: core.EntryMessageFound{Value: "reply"}}}}}
+	priorityFeed = &core.ActivityFeed{Entries: []core.ActivityFeedEntry{{SessionID: "s", Seq: 1, Kind: core.ActivityCompletion, Completion: &core.NotificationStackEntry{CompletedOrdinal: 1, Message: core.EntryMessageFound{Value: "reply"}}}}}
 	check := func(want uint64) {
 		t.Helper()
-		h.projectPriority(&p)
+		h.projectPriority(&p, priorityFeed)
 		if got := p.PriorityActivity.Items[0].Message.Revision; got != want {
 			t.Fatalf("revision=%d want %d", got, want)
 		}
@@ -475,42 +470,43 @@ func TestPriorityTailRevisionCache(t *testing.T) {
 	tail.Items.Remove(movedKey)
 	p.Transcripts.Insert("s", tail)
 	check(0)
-	p.ActivityFeed = nil
-	h.projectPriority(&p)
+	priorityFeed = nil
+	h.projectPriority(&p, priorityFeed)
 	if len(h.priorityTailRevs) != 0 {
 		t.Fatal("unreferenced cache retained")
 	}
 }
 
 func TestPriorityActivityVisibilityImmediate(t *testing.T) {
+	var priorityFeed *core.ActivityFeed
 	h := runtimeHistory{incarnation: "i"}
 	var p wiretypes.RuntimeProjection
 	record := core.SessionRecord{ID: "s", State: core.SessionStateError}
 	p.Records.Insert("s", record)
 	p.Metadata.SessionAttention.Insert("s", core.SessionAttentionFailed)
 	p.Metadata.NotificationDismissals.Insert("s", core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: 2}})
-	p.ActivityFeed = &core.ActivityFeed{Entries: []core.ActivityFeedEntry{{Seq: 1, SessionID: "s", Kind: core.ActivityFailure, FailureAttention: core.SessionAttentionFailed, FailureGen: 2}, {Seq: 2, SessionID: "s", Kind: core.ActivityDecision, DecisionID: "check", ReviewCheckin: true}, {Seq: 3, SessionID: "s", Kind: core.ActivityResponse, DecisionID: "check", ReviewCheckin: true}, {Seq: 4, SessionID: "s", Kind: core.ActivityLaunch, LaunchID: "l"}, {Seq: 5, Kind: core.ActivityLaunch, LaunchID: "orphan"}}, HighWaterSeq: 5}
-	h.projectPriority(&p)
+	priorityFeed = &core.ActivityFeed{Entries: []core.ActivityFeedEntry{{Seq: 1, SessionID: "s", Kind: core.ActivityFailure, FailureAttention: core.SessionAttentionFailed, FailureGen: 2}, {Seq: 2, SessionID: "s", Kind: core.ActivityDecision, DecisionID: "check", ReviewCheckin: true}, {Seq: 3, SessionID: "s", Kind: core.ActivityResponse, DecisionID: "check", ReviewCheckin: true}, {Seq: 4, SessionID: "s", Kind: core.ActivityLaunch, LaunchID: "l"}, {Seq: 5, Kind: core.ActivityLaunch, LaunchID: "orphan"}}, HighWaterSeq: 5}
+	h.projectPriority(&p, priorityFeed)
 	if p.PriorityActivity.Items[0].Historical {
 		t.Fatalf("live failure marked historical: %+v", p.PriorityActivity.Items[0])
 	}
 	h.full = p
 	p.Metadata.SessionAttention.Insert("s", core.SessionAttentionIdle)
-	h.projectPriority(&p)
+	h.projectPriority(&p, priorityFeed)
 	if !p.PriorityActivity.Items[0].Historical || p.PriorityActivity.Revision <= h.full.PriorityActivity.Revision {
 		t.Fatalf("cleared failure stayed live: %+v", p.PriorityActivity)
 	}
 	h.full = p
 	record.NotificationsIgnored = true
 	p.Records.Insert("s", record)
-	h.projectPriority(&p)
+	h.projectPriority(&p, priorityFeed)
 	if len(p.PriorityActivity.Items) != 3 || p.PriorityActivity.UnreadCount != 2 {
 		t.Fatalf("muted: %+v", p.PriorityActivity)
 	}
 	h.full = p
 	record.Archived = true
 	p.Records.Insert("s", record)
-	h.projectPriority(&p)
+	h.projectPriority(&p, priorityFeed)
 	if len(p.PriorityActivity.Items) != 1 || p.PriorityActivity.Items[0].ID != "launch:orphan" || p.PriorityActivity.UnreadCount != 0 {
 		t.Fatalf("archived: %+v", p.PriorityActivity)
 	}
@@ -553,13 +549,13 @@ func TestPriorityFormEligibility(t *testing.T) {
 			tc.modify(&p)
 			attnUpdate(&prev, &p)
 			h := runtimeHistory{incarnation: "i"}
-			h.projectPriority(&p)
+			h.projectPriority(&p, nil)
 			if tc.card {
-				if p.PriorityDecisions.Count != 1 || p.PriorityDecisions.Items[0].Kind != core.PriorityKindDecision {
-					t.Fatalf("card: %+v", p.PriorityDecisions)
+				if p.PriorityNotifications.Count != 1 || p.PriorityNotifications.Items[0].Kind != core.PriorityKindDecision {
+					t.Fatalf("card: %+v", p.PriorityNotifications)
 				}
-			} else if p.PriorityDecisions.Count != 0 {
-				t.Fatalf("ineligible form: %+v", p.PriorityDecisions)
+			} else if p.PriorityNotifications.Count != 0 {
+				t.Fatalf("ineligible form: %+v", p.PriorityNotifications)
 			}
 		})
 	}
@@ -579,9 +575,9 @@ func TestPriorityLiveFormSurvivesUnrelatedUpdate(t *testing.T) {
 	p.Records.GetMut("child").Title = "changed"
 	attnUpdate(&prev, &p)
 	h := runtimeHistory{incarnation: "i"}
-	h.projectPriority(&p)
-	if p.PriorityDecisions.Count != 1 || p.PriorityDecisions.Items[0].Kind != core.PriorityKindElicitation {
-		t.Fatalf("lost form: %+v", p.PriorityDecisions)
+	h.projectPriority(&p, nil)
+	if p.PriorityNotifications.Count != 1 || p.PriorityNotifications.Items[0].Kind != core.PriorityKindElicitation {
+		t.Fatalf("lost form: %+v", p.PriorityNotifications)
 	}
 }
 
@@ -610,15 +606,16 @@ func TestPriorityUnreachableNativeOwnerHasNoLiveForm(t *testing.T) {
 				t.Fatalf("wrong route: %+v", p.ActivityForms)
 			}
 			h := runtimeHistory{incarnation: "i"}
-			h.projectPriority(&p)
-			if p.PriorityDecisions.Count != 0 {
-				t.Fatalf("unreachable form: %+v", p.PriorityDecisions)
+			h.projectPriority(&p, nil)
+			if p.PriorityNotifications.Count != 0 {
+				t.Fatalf("unreachable form: %+v", p.PriorityNotifications)
 			}
 		})
 	}
 }
 
 func TestPriorityActivityFormFollowsLiveEligibility(t *testing.T) {
+	var priorityFeed *core.ActivityFeed
 	var prev wiretypes.RuntimeProjection
 	p := attnRuntime()
 	p.Subagents.Insert("child", attnSubagent("child", "parent"))
@@ -644,12 +641,12 @@ func TestPriorityActivityFormFollowsLiveEligibility(t *testing.T) {
 			FormMessage:   &prompt,
 		}},
 	}
-	p.ActivityFeed = feed
+	priorityFeed = feed
 	h := runtimeHistory{incarnation: "i"}
-	h.projectPriority(&p)
+	h.projectPriority(&p, priorityFeed)
 	live := p.PriorityActivity.Items[0]
-	if p.PriorityDecisions.Count != 1 || live.Historical || live.Form == nil || live.Form.Message != prompt || p.PriorityActivity.UnreadCount != 1 {
-		t.Fatalf("initial eligible: d=%+v a=%+v", p.PriorityDecisions, p.PriorityActivity)
+	if p.PriorityNotifications.Count != 1 || live.Historical || live.Form == nil || live.Form.Message != prompt || p.PriorityActivity.UnreadCount != 1 {
+		t.Fatalf("initial eligible: d=%+v a=%+v", p.PriorityNotifications, p.PriorityActivity)
 	}
 	rev1 := p.PriorityActivity.Revision
 	h.full = p
@@ -662,11 +659,11 @@ func TestPriorityActivityFormFollowsLiveEligibility(t *testing.T) {
 	childView.Connected = false
 	childView.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "offline"}
 	attnUpdate(&prev, &p)
-	p.ActivityFeed = feed
-	h.projectPriority(&p)
+	priorityFeed = feed
+	h.projectPriority(&p, priorityFeed)
 	paused := p.PriorityActivity.Items[0]
-	if p.PriorityDecisions.Count != 0 || !paused.Historical || paused.ID != live.ID || paused.Seq != live.Seq || paused.UnreadSeq != live.UnreadSeq || paused.Form.Message != prompt || p.PriorityActivity.UnreadCount != 1 || p.PriorityActivity.Revision <= rev1 {
-		t.Fatalf("unreachable: d=%+v a=%+v", p.PriorityDecisions, p.PriorityActivity)
+	if p.PriorityNotifications.Count != 0 || !paused.Historical || paused.ID != live.ID || paused.Seq != live.Seq || paused.UnreadSeq != live.UnreadSeq || paused.Form.Message != prompt || p.PriorityActivity.UnreadCount != 1 || p.PriorityActivity.Revision <= rev1 {
+		t.Fatalf("unreachable: d=%+v a=%+v", p.PriorityNotifications, p.PriorityActivity)
 	}
 	rev2 := p.PriorityActivity.Revision
 	h.full = p
@@ -677,15 +674,16 @@ func TestPriorityActivityFormFollowsLiveEligibility(t *testing.T) {
 	childView.Connected = true
 	childView.Error = nil
 	attnUpdate(&prev, &p)
-	p.ActivityFeed = feed
-	h.projectPriority(&p)
+	priorityFeed = feed
+	h.projectPriority(&p, priorityFeed)
 	resumed := p.PriorityActivity.Items[0]
-	if p.PriorityDecisions.Count != 1 || resumed.Historical || resumed.ID != live.ID || resumed.Seq != live.Seq || p.PriorityActivity.UnreadCount != 1 || p.PriorityActivity.Revision <= rev2 {
-		t.Fatalf("reconnected: d=%+v a=%+v", p.PriorityDecisions, p.PriorityActivity)
+	if p.PriorityNotifications.Count != 1 || resumed.Historical || resumed.ID != live.ID || resumed.Seq != live.Seq || p.PriorityActivity.UnreadCount != 1 || p.PriorityActivity.Revision <= rev2 {
+		t.Fatalf("reconnected: d=%+v a=%+v", p.PriorityNotifications, p.PriorityActivity)
 	}
 }
 
 func TestPriorityDismissedReplyNeverResurrects(t *testing.T) {
+	var priorityFeed *core.ActivityFeed
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -721,8 +719,8 @@ func TestPriorityDismissedReplyNeverResurrects(t *testing.T) {
 			{CompletedOrdinal: 2, PublishedOrdinal: 2, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "agent:r2"}, Relevance: &core.TurnRelevance{Answer: true}},
 		}})
 		p.Metadata.NotificationCards = &cards
-		p.ActivityFeed = state.activity.current.Load().feed
-		feed, err := state.updateActivity(&p, 0)
+		priorityFeed = state.activity.current.Load().feed
+		feed, err := state.updateActivity(&p, priorityFeed, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -750,6 +748,7 @@ func TestPriorityDismissedReplyNeverResurrects(t *testing.T) {
 }
 
 func TestPriorityReplyDismissalSinglePublication(t *testing.T) {
+	var priorityFeed *core.ActivityFeed
 	for _, mode := range []string{"answer-first", "work-first", "combined"} {
 		t.Run(mode, func(t *testing.T) {
 			if !isolatedTestStore(t, daemonTestsModule) {
@@ -776,13 +775,13 @@ func TestPriorityReplyDismissalSinglePublication(t *testing.T) {
 				cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 				cards.Insert("s", wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{{CompletedOrdinal: 1, PublishedOrdinal: 2, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "r1"}, Relevance: &core.TurnRelevance{Answer: true}}}})
 				p.Metadata.NotificationCards = &cards
-				p.ActivityFeed = state.activity.current.Load().feed
-				if _, err := state.updateActivity(&p, 0); err != nil {
+				priorityFeed = state.activity.current.Load().feed
+				if _, err := state.updateActivity(&p, priorityFeed, 0); err != nil {
 					t.Fatal(err)
 				}
 			}
 			w := core.WorkCompleteNotice{EpisodeID: "ep", ReplyID: "r1", IdleSinceMs: 10}
-			render := func(pub *activityPublication, notice *core.WorkCompleteNotice) (*core.PriorityDecisions, *core.WorkCompleteNotice) {
+			render := func(pub *activityPublication, notice *core.WorkCompleteNotice) (*core.PriorityNotifications, *core.WorkCompleteNotice) {
 				t.Helper()
 				open := map[string]core.WorkCompleteNotice{}
 				if notice != nil {
@@ -790,11 +789,11 @@ func TestPriorityReplyDismissalSinglePublication(t *testing.T) {
 				}
 				effective := filterDismissedWorkComplete(open, pub)
 				p.ActivityWork = effective
-				p.ActivityFeed = pub.feed
+				priorityFeed = pub.feed
 				stampWorkComplete(&p, effective)
 				h := runtimeHistory{incarnation: "i"}
-				h.projectPriority(&p)
-				return p.PriorityDecisions, p.Verdicts.GetShared("s").WorkComplete
+				h.projectPriority(&p, priorityFeed)
+				return p.PriorityNotifications, p.Verdicts.GetShared("s").WorkComplete
 			}
 			if mode != "work-first" {
 				addAnswer()
@@ -869,16 +868,96 @@ func TestPriorityDecisionDeckMoveAlignment(t *testing.T) {
 		deck.reconcile(&card, p.Records)
 		p.DecisionCards = deck.visible
 		h := runtimeHistory{incarnation: "i"}
-		h.projectPriority(&p)
+		h.projectPriority(&p, nil)
 		// Stopped non-moving cards remain in the streamed deck but are not in Decisions.
-		if p.PriorityDecisions.Count != 0 && !p.DecisionCards.ContainsKey("d") {
+		if p.PriorityNotifications.Count != 0 && !p.DecisionCards.ContainsKey("d") {
 			t.Fatal("priority references absent card")
 		}
-		if (p.PriorityDecisions.Count == 1) != tc.visible {
-			t.Fatalf("state %s moving %v: %+v", tc.state, tc.moving, p.PriorityDecisions)
+		if (p.PriorityNotifications.Count == 1) != tc.visible {
+			t.Fatalf("state %s moving %v: %+v", tc.state, tc.moving, p.PriorityNotifications)
 		}
 		if tc.state != core.SessionStateStopped && p.DecisionCards.ContainsKey("d") {
 			t.Fatalf("hidden state %s streamed card", tc.state)
 		}
+	}
+}
+
+func TestPriorityActivityReadUsesUnifiedRuntimeIncarnation(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("priority-read-incarnation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead := runtimeTestSession("priority-read-incarnation", workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&lead); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	saved, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.initActivity(saved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.ProposeDecision(t.Context(), store.ProposeDecisionInput{
+		SessionID: lead.ID,
+		RequestID: "read-incarnation-card",
+		Proposal:  core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.drainActivity(); err != nil {
+		t.Fatal(err)
+	}
+	api := startTestDashboardHTTPAPI(t, state)
+	defer api.Stop(t)
+	startup, err := api.HTTP.DashboardStartup(t.Context(), "terminal", workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := startup.Runtime.Projection
+	want := startup.Runtime.Cursor.Incarnation
+	if want == "" || p.PriorityNotifications == nil || p.PriorityActivity == nil {
+		t.Fatalf("missing projection fields: %+v", p)
+	}
+	if p.PriorityNotifications.Incarnation != want || p.PriorityActivity.Incarnation != want {
+		t.Fatalf("incarnation mismatch: %q", want)
+	}
+	if p.PriorityActivity.UnreadCount == 0 || len(p.PriorityActivity.Items) == 0 {
+		t.Fatalf("expected unread Activity items, got %+v", p.PriorityActivity)
+	}
+	var through uint64
+	for _, item := range p.PriorityActivity.Items {
+		through = max(through, item.UnreadSeq)
+	}
+	if through == 0 {
+		t.Fatalf("expected positive UnreadSeq, got %+v", p.PriorityActivity.Items)
+	}
+	if _, err := api.HTTP.MarkActivityRead(t.Context(), through, "previous-incarnation"); err == nil {
+		t.Fatal("MarkActivityRead accepted stale incarnation")
+	}
+	read, err := api.HTTP.MarkActivityRead(t.Context(), through, p.PriorityActivity.Incarnation)
+	if err != nil {
+		t.Fatalf("MarkActivityRead with PriorityActivity.Incarnation failed: %v", err)
+	}
+	if read.ReadThroughSeq != through {
+		t.Fatalf("read.ReadThroughSeq = %d, want %d", read.ReadThroughSeq, through)
+	}
+	reloaded, err := store.LoadActivityState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.ReadThroughSeq != through {
+		t.Fatalf("persisted ReadThroughSeq = %d, want %d", reloaded.ReadThroughSeq, through)
+	}
+	after, err := api.HTTP.DashboardStartup(t.Context(), "terminal", workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Runtime.Projection.PriorityActivity.UnreadCount != 0 || after.Runtime.Projection.PriorityActivity.ReadThroughSeq != through {
+		t.Fatalf("post-read PriorityActivity = %+v", after.Runtime.Projection.PriorityActivity)
 	}
 }

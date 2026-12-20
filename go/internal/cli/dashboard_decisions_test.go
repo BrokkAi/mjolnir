@@ -66,7 +66,9 @@ func TestDecisionCardNoteIsRespondedOffTheLoopAndAFailureKeepsTheDraft(t *testin
 	dashboard := decisionsTestDashboard(t)
 	dashboard.SetDecisionCards(nil)
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionsTestCard("dec_1")})
+	dashboard.SetPriority(&core.PriorityNotifications{Incarnation: "test", Items: []core.PriorityItem{{ID: core.PriorityDecisionItemID("dec_1"), SessionID: "session-1", Kind: core.PriorityKindDecision, DecisionID: "dec_1", Actions: core.PriorityActions{Skip: true, OpenSession: true}}}, Count: 1, WaitingSessionIDs: []string{"session-1"}}, nil)
 	focusNotifications(t, dashboard)
+	dashboard.SetPriorityTab(tui.PriorityTabNotifications)
 	for _, character := range "use pg" {
 		dashboard.HandleKey(decisionsTestKey(character))
 	}
@@ -170,9 +172,7 @@ func TestDecisionDrainPreservesAcceptedPublicationOrder(t *testing.T) {
 	state.Sessions.Insert("session-1", core.SessionRecord{ID: "session-1", Title: "Worker", State: core.SessionStateRunning})
 	dashboard := tui.NewDashboardState(core.DefaultConfig(), state, map[string]wiretypes.ProfileQuota{})
 	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-	dashboard.BeginPriorityPublication()
 	dashboard.SetNotificationCards(&cards)
-	dashboard.EndPriorityPublication()
 	first, second := decisionsTestCard("first"), decisionsTestCard("second")
 	first.Headline, first.CreatedAtMs = "First observed decision", 200_000
 	second.Headline, second.CreatedAtMs = "Later observed decision", 1
@@ -185,6 +185,10 @@ func TestDecisionDrainPreservesAcceptedPublicationOrder(t *testing.T) {
 	}
 	watch.SendReplace([]core.DecisionCard{first, second})
 	drainDecisionCards(feed, dashboard)
+	dashboard.SetPriority(nil, &core.PriorityActivity{Incarnation: "test", HighWaterSeq: 2, Items: []core.PriorityItem{
+		{ID: core.PriorityDecisionItemID(first.DecisionID), Seq: 1, UnreadSeq: 1, SessionID: first.SessionID, Kind: core.PriorityKindDecision, DecisionID: first.DecisionID, Headline: first.Headline},
+		{ID: core.PriorityDecisionItemID(second.DecisionID), Seq: 2, UnreadSeq: 2, SessionID: second.SessionID, Kind: core.PriorityKindDecision, DecisionID: second.DecisionID, Headline: second.Headline},
+	}})
 	dashboard.ShowPriority()
 	terminal := newDashboardTerminal(120, 35)
 	terminal.draw(func(frame *chat.Frame) { tui.RenderCombined(frame, dashboard, nil, nil, false) })

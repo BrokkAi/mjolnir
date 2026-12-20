@@ -234,8 +234,12 @@ func TestPreviewTextGestureOwnsReplayAcrossLiveHandoff(t *testing.T) {
 	otherForm := wiretypes.CardFormElicitation(&otherRequest, 2)
 	cards.Insert("session-2", wiretypes.NotificationCard{SinceMs: 2, Badge: core.NotificationKindNeedsInput, Form: &otherForm})
 	dashboard.SetNotificationCards(&cards)
+	dashboard.SetPriority(&core.PriorityNotifications{Incarnation: "test", Count: 2, WaitingSessionIDs: []string{"session-1", "session-2"}, Items: []core.PriorityItem{
+		{ID: "form1", SessionID: "session-1", TargetSessionID: "session-1", Kind: core.PriorityKindElicitation, Form: &core.PriorityFormRef{Holder: "session-1", RequestID: request.ID, RaisedAtMs: 1, Message: request.Message}, Actions: core.PriorityActions{Skip: true, OpenSession: true}},
+		{ID: "form2", SessionID: "session-2", TargetSessionID: "session-2", Kind: core.PriorityKindElicitation, Form: &core.PriorityFormRef{Holder: "session-2", RequestID: otherRequest.ID, RaisedAtMs: 2, Message: otherRequest.Message}, Actions: core.PriorityActions{Skip: true, OpenSession: true}},
+	}}, nil)
 	dashboard.ShowPriority()
-	dashboard.SetPriorityTab(tui.PriorityTabDecisions)
+	dashboard.SetPriorityTab(tui.PriorityTabNotifications)
 	fixture := client.NewReplacementSessionTestFixture(sessionID, 1)
 	relay := core.NewRelaySnapshot(sessionID)
 	fixture.ReplacementView.SendReplace(client.ManagedSessionView{Connected: true, ConnectionGeneration: 1, Snapshot: &core.ManagedSessionSnapshot{Materialized: materialized, Operational: core.NewSharedSnapshot(relay.OperationalState())}})

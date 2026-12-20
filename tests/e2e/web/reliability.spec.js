@@ -257,11 +257,12 @@ test('real viewer converges with a TUI after an SSE disconnect', async ({ browse
     stage('elicitation-notifications');
     await sendPrompt('live elicitation');
     await expect(page.getByTestId('elicitation-sheet-body')).toBeVisible();
-    await page.getByRole('button', { name: /^Priority,/ }).click();
+    await page.getByRole('button', { name: /^Activity \(/ }).click();
     await expect(page).toHaveURL(/#priority$/);
-    const notification = page.locator('article[data-testid^="notification-"]').filter({ hasText: title });
-    await expect(notification).toContainText(/needs input|question waiting/i);
-    await notification.getByRole('button', { name: title }).click();
+    await page.getByRole('tab', { name: /^Notifications/ }).click();
+    const notification = page.locator('article[data-testid^="elicitation-card-"]').filter({ hasText: title });
+    await expect(notification).toContainText(/question|input needed/i);
+    await notification.getByRole('button', { name: /Open Session|Resume/ }).click();
     await expect(page).toHaveURL(/#priority\/[^/]+$/);
     const sheet = page.getByTestId('elicitation-sheet-body');
     await expect(sheet).toBeVisible();
@@ -281,7 +282,7 @@ test('real viewer converges with a TUI after an SSE disconnect', async ({ browse
     await expect(rows).toContainText('elicitation response:');
     for (const value of ['live label', 'true', 'second', 'Alpha', 'Gamma']) await expect(rows).toContainText(value);
     await page.evaluate(() => { location.hash = '#notifications'; });
-    await expect(notification.filter({ hasText: /needs input|question waiting/i })).toHaveCount(0);
+    await expect(notification).toHaveCount(0);
     await page.goBack();
     await sendPrompt('live permission');
     await expect(page.getByTestId('elicitation-sheet-body')).toBeVisible();
