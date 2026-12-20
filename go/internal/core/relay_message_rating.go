@@ -9,10 +9,12 @@ import (
 
 // MessageAnswerLatch tracks the per-question answer latch (Open -> Tentative ->
 // Closed at >= 0.85, at most two Answer cards) for one user prompt or typed
-// form follow-up exchange starting at ExchangeStart.
+// form follow-up exchange starting at ExchangeStart. Tentative holds the TurnID
+// of this exchange's tentative Answer card so only that card (or a distinct
+// confident reply) can close the exchange.
 type MessageAnswerLatch struct {
 	ExchangeStart uint64 `json:"exchange_start,omitempty"`
-	Tentative     bool   `json:"tentative,omitempty"`
+	Tentative     string `json:"tentative,omitempty"`
 	Closed        bool   `json:"closed,omitempty"`
 }
 
@@ -43,12 +45,27 @@ type MessageRatingPolicyResult struct {
 	Answer        bool
 }
 
-func (l *MessageAnswerLatch) recordAnswer(answerYes float64) {
-	if answerYes >= fixedAnswerCutoff {
-		l.Closed = true
+func (l *MessageAnswerLatch) recordAnswer(itemID string, alreadyAnswered bool, answerYes float64) {
+	if l.Closed {
 		return
 	}
-	l.Tentative = true
+	// A named Answer card originally promoted in an earlier exchange only
+	// updates its prior card identity and must not close a new prompt or typed
+	// form follow-up. If this exchange's own tentative card was dismissed by
+	// the user and later firms up (>= 0.85), this still closes the exchange
+	// without creating a new card because the worker does not observe
+	// dismissals and existing rules keep dismissed cards dismissed.
+	if alreadyAnswered && l.Tentative != itemID {
+		return
+	}
+	if answerYes >= fixedAnswerCutoff {
+		l.Closed = true
+		l.Tentative = ""
+		return
+	}
+	if !alreadyAnswered && l.Tentative == "" {
+		l.Tentative = itemID
+	}
 }
 
 func (m *MessageStream) latchFor(revision uint64) *MessageAnswerLatch {
@@ -87,11 +104,8 @@ func (s *RelaySnapshot) reopenMessageExchange(ordinal uint64) {
 	if len(m.AnswerLatches) == 0 {
 		m.AnswerLatches = []MessageAnswerLatch{{ExchangeStart: 0}}
 	}
-	last := &m.AnswerLatches[len(m.AnswerLatches)-1]
-	if last.ExchangeStart >= ordinal {
-		last.Tentative = false
-		last.Closed = false
-	} else {
+	last := m.AnswerLatches[len(m.AnswerLatches)-1]
+	if ordinal > last.ExchangeStart {
 		m.AnswerLatches = append(m.AnswerLatches, MessageAnswerLatch{ExchangeStart: ordinal})
 	}
 	s.pruneAnswerLatches()
@@ -292,7 +306,7 @@ func (s *RelaySnapshot) ApplyMessageAnswerPolicy(a *TurnAssessment, glide *Proba
 		appliedCutoff = messageAnswerClosedCutoff
 		cutoff := appliedCutoff
 		glide.AnswerCutoff = &cutoff
-	case latch != nil && latch.Tentative:
+	case latch != nil && latch.Tentative != "":
 		state = "tentative"
 		appliedCutoff = max(rawCutoff, fixedAnswerCutoff)
 		cutoff := appliedCutoff
@@ -321,11 +335,8 @@ func (s *RelaySnapshot) applyMessageRating(a *TurnAssessment, ordinal uint64) {
 	pos := *a.Message
 	rating := a.Glide.Relevance()
 	if rating != nil && rating.Answer && s.MessageStream != nil {
-		// A named Answer card originally created in an earlier exchange only
-		// updates its prior card identity and must not close a new prompt or
-		// typed form follow-up.
-		if latch := s.MessageStream.ensureLatchFor(a.Revision); latch != nil && !(pos.Answer && pos.First <= latch.ExchangeStart) {
-			latch.recordAnswer(a.Glide.Answer.Probabilities.Yes)
+		if latch := s.MessageStream.ensureLatchFor(a.Revision); latch != nil {
+			latch.recordAnswer(a.TurnID, pos.Answer, a.Glide.Answer.Probabilities.Yes)
 		}
 	}
 	if rating == nil || !rating.Answer && rating.Importance < 3 && pos.Published == 0 {

@@ -740,7 +740,6 @@ func (s *RelaySnapshot) ApplyCommandQueued(commandID string, command RelayComman
 	case RelayCommandSeedAssessmentContext:
 		context := command.Context
 		snapshot.AssessmentContext = &context
-		snapshot.reopenMessageExchange(ordinal)
 		if a := snapshot.Assessment; a != nil && a.Current() &&
 			!(a.Action != nil && (*a.Action == AssessmentActionRetryProvider || *a.Action == AssessmentActionRecoverQuota)) {
 			updated := *a

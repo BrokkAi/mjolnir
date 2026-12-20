@@ -723,7 +723,7 @@ func (h *ContextHistory) userWithSource(id string, prompt []schema.ContentBlock,
 		h.AuthorizationComplete = false
 	}
 	if strings.TrimSpace(joined) == "" {
-		return false
+		return nonText
 	}
 	trimmed := TrimMiddle(joined)
 	// The byte budget is for user text alone. When it is full, the oldest

@@ -453,3 +453,28 @@ func TestALongFinalReplyIsTrimmedRatherThanOmitted(t *testing.T) {
 		t.Fatalf("validate: %v", err)
 	}
 }
+
+func TestContextHistoryUserReportsAttachmentOnlyExchanges(t *testing.T) {
+	imageOnly := []schema.ContentBlock{
+		{Kind: schema.ContentBlockKindImage, Image: &schema.ImageContent{Data: "aW1hZ2U=", MimeType: "image/png"}},
+	}
+	context := DefaultContextHistory()
+	if context.User("prompt-empty", assessmentText("   \n\t ")) {
+		t.Fatal("whitespace-only prompt should not begin an exchange")
+	}
+	if context.User(GeneratedPromptSessionMessageTurn.CommandID("peer-1"), imageOnly) {
+		t.Fatal("generated attachment prompt should not begin an exchange")
+	}
+	if !context.AuthorizationComplete {
+		t.Fatal("generated attachment prompt should not clear AuthorizationComplete")
+	}
+	if !context.User("prompt-image", imageOnly) {
+		t.Fatal("human attachment-only prompt should begin an exchange")
+	}
+	if context.AuthorizationComplete {
+		t.Fatal("human attachment-only prompt should clear AuthorizationComplete")
+	}
+	if len(context.Messages) != 0 {
+		t.Fatalf("attachment-only prompt should not append blank message: %+v", context.Messages)
+	}
+}

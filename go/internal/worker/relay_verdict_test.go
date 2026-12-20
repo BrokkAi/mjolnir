@@ -2331,6 +2331,33 @@ func TestGlideAnswerLatchConfidentClosesAndReopens(t *testing.T) {
 	if len(r.snapshot.NotificationStack.Entries) != 4 || !r.snapshot.NotificationStack.Entries[3].Relevance.Answer {
 		t.Fatalf("new user prompt did not reopen exchange: %+v", r.snapshot.NotificationStack.Entries)
 	}
+
+	// Generated attachment-only prompt does NOT reopen the closed exchange.
+	imageOnly := core.RelayCommandPrompt{
+		Prompt: []acpschema.ContentBlock{
+			{Kind: acpschema.ContentBlockKindImage, Image: &acpschema.ImageContent{Data: "aW1hZ2U=", MimeType: "image/png"}},
+		},
+	}
+	submitRelay(r, core.GeneratedPromptSessionMessageTurn.CommandID("peer-img"), imageOnly)
+	journalTestClaim(t, r)
+	settledReplyWithID(t, r, settledID("gen-img-reply"), "Noted.")
+	finishPrompt(r, core.GeneratedPromptSessionMessageTurn.CommandID("peer-img"))
+	genImg := takeMessage(t, r)
+	verdictApplyGlide(t, r, genImg.Generation, messageScoresAt(0.95, 0.30, 2))
+	if len(r.snapshot.NotificationStack.Entries) != 4 {
+		t.Fatalf("generated attachment-only prompt reopened closed exchange: %+v", r.snapshot.NotificationStack.Entries)
+	}
+
+	// Human attachment-only prompt (no text) DOES reopen the closed exchange.
+	submitRelay(r, "question-3-img", imageOnly)
+	journalTestClaim(t, r)
+	settledReplyWithID(t, r, settledID("ans4"), "The screenshot shows a lock timeout.")
+	finishPrompt(r, "question-3-img")
+	ans4 := takeMessage(t, r)
+	verdictApplyGlide(t, r, ans4.Generation, messageScoresAt(0.93, 0.30, 2))
+	if len(r.snapshot.NotificationStack.Entries) != 5 || !r.snapshot.NotificationStack.Entries[4].Relevance.Answer {
+		t.Fatalf("attachment-only prompt did not reopen exchange: %+v", r.snapshot.NotificationStack.Entries)
+	}
 }
 
 func TestGlideAnswerLatchTentativeAllowsOneConfidentThenClosesAndReplays(t *testing.T) {
@@ -2350,7 +2377,7 @@ func TestGlideAnswerLatchTentativeAllowsOneConfidentThenClosesAndReplays(t *test
 	if len(r.snapshot.NotificationStack.Entries) != 1 || !r.snapshot.NotificationStack.Entries[0].Relevance.Answer {
 		t.Fatalf("tentative answer not carded: %+v", r.snapshot.NotificationStack.Entries)
 	}
-	if latches := r.snapshot.MessageStream.AnswerLatches; len(latches) != 1 || !latches[0].Tentative || latches[0].Closed {
+	if latches := r.snapshot.MessageStream.AnswerLatches; len(latches) != 1 || latches[0].Tentative != "agent:m1" || latches[0].Closed {
 		t.Fatalf("unexpected latch after tentative: %+v", latches)
 	}
 
@@ -2377,8 +2404,8 @@ func TestGlideAnswerLatchTentativeAllowsOneConfidentThenClosesAndReplays(t *test
 	if len(r.snapshot.NotificationStack.Entries) != 2 || !r.snapshot.NotificationStack.Entries[1].Relevance.Answer {
 		t.Fatalf("confident follow-up answer not carded: %+v", r.snapshot.NotificationStack.Entries)
 	}
-	if latches := r.snapshot.MessageStream.AnswerLatches; len(latches) != 1 || !latches[0].Closed {
-		t.Fatalf("AnswerLatches after confident answer = %+v, want closed", latches)
+	if latches := r.snapshot.MessageStream.AnswerLatches; len(latches) != 1 || !latches[0].Closed || latches[0].Tentative != "" {
+		t.Fatalf("AnswerLatches after confident answer = %+v, want closed with empty tentative", latches)
 	}
 
 	// Third reply is suppressed even at 0.99.
@@ -2389,21 +2416,40 @@ func TestGlideAnswerLatchTentativeAllowsOneConfidentThenClosesAndReplays(t *test
 		t.Fatalf("closed exchange admitted third card: %+v", r.snapshot.NotificationStack.Entries)
 	}
 
-	// Checkpoint encode/decode and full journal replay preserve the closed state.
+	// Checkpoint encode/decode, genesis-to-HEAD event replay, and restart all
+	// preserve the closed latch state identically.
 	fields, err := r.liveSyncFields()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cp, err := core.CheckpointDecode(fields.AssessmentState)
-	if err != nil || cp.MessageStream == nil || len(cp.MessageStream.AnswerLatches) != 1 || !cp.MessageStream.AnswerLatches[0].Closed || !cp.MessageStream.AnswerLatches[0].Tentative {
+	if err != nil || cp.MessageStream == nil || len(cp.MessageStream.AnswerLatches) != 1 || !cp.MessageStream.AnswerLatches[0].Closed || cp.MessageStream.AnswerLatches[0].Tentative != "" {
 		t.Fatalf("checkpoint lost latch state: cp=%+v err=%v", cp.MessageStream, err)
+	}
+	events, err := r.EventsAfter(0, core.RelayEventGenesisDigest)
+	if err != nil || len(events) == 0 {
+		t.Fatalf("EventsAfter: len=%d err=%v", len(events), err)
+	}
+	replayed := core.NewRelaySnapshot(r.snapshot.SessionID)
+	for i := range events {
+		if err := core.ApplyRelayEvent(&replayed, &events[i]); err != nil {
+			t.Fatalf("ApplyRelayEvent[%d] ordinal=%d: %v", i, events[i].Ordinal, err)
+		}
+		replayed.LatestOrdinal = events[i].Ordinal
+		replayed.LatestDigest = events[i].Digest
+	}
+	if replayed.MessageStream == nil || !reflect.DeepEqual(replayed.MessageStream.AnswerLatches, r.snapshot.MessageStream.AnswerLatches) {
+		t.Fatalf("genesis replay latches = %+v, want %+v", replayed.MessageStream, r.snapshot.MessageStream.AnswerLatches)
+	}
+	if !reflect.DeepEqual(replayed.NotificationStack.Entries, r.snapshot.NotificationStack.Entries) {
+		t.Fatalf("genesis replay notifications = %+v, want %+v", replayed.NotificationStack.Entries, r.snapshot.NotificationStack.Entries)
 	}
 	r.Shutdown()
 	settledRemoveState(t, dir)
 	r = ratingRelay(t, dir)
 	defer r.Shutdown()
-	if r.snapshot.MessageStream == nil || len(r.snapshot.MessageStream.AnswerLatches) != 1 || !r.snapshot.MessageStream.AnswerLatches[0].Closed || !r.snapshot.MessageStream.AnswerLatches[0].Tentative {
-		t.Fatalf("journal replay lost latch state: %+v", r.snapshot.MessageStream)
+	if r.snapshot.MessageStream == nil || len(r.snapshot.MessageStream.AnswerLatches) != 1 || !r.snapshot.MessageStream.AnswerLatches[0].Closed || r.snapshot.MessageStream.AnswerLatches[0].Tentative != "" {
+		t.Fatalf("reopened relay lost latch state: %+v", r.snapshot.MessageStream)
 	}
 	settledReplyWithID(t, r, settledID("m5"), "Pushed to master.")
 	settledReplyWithID(t, r, settledID("m6"), "Waiting on CI.")
@@ -2573,7 +2619,7 @@ func TestGlideAnswerLatchResumedNamedAnswerDoesNotCloseNewExchange(t *testing.T)
 	if err != nil || reason != "rating_only" || applied == nil || applied.QuestionState != "resumed_answer" {
 		t.Fatalf("resumed item policy = reason=%q applied=%+v err=%v", reason, applied, err)
 	}
-	if latches := r.snapshot.MessageStream.AnswerLatches; len(latches) != 1 || latches[0].Closed || latches[0].Tentative {
+	if latches := r.snapshot.MessageStream.AnswerLatches; len(latches) != 1 || latches[0].Closed || latches[0].Tentative != "" {
 		t.Fatalf("resumed prior-exchange Answer card closed question-2: %+v", latches)
 	}
 
@@ -2581,6 +2627,111 @@ func TestGlideAnswerLatchResumedNamedAnswerDoesNotCloseNewExchange(t *testing.T)
 	verdictApplyGlide(t, r, q2Ans.Generation, messageScoresAt(0.92, 0.30, 2))
 	if len(r.snapshot.NotificationStack.Entries) != 2 || !r.snapshot.NotificationStack.Entries[1].Relevance.Answer {
 		t.Fatalf("distinct answer to question-2 lost its card: %+v", r.snapshot.NotificationStack.Entries)
+	}
+}
+
+func TestGlideAnswerLatchResumedOrdinaryItemPromotedInNewExchangeClosesIt(t *testing.T) {
+	r := ratingRelay(t, t.TempDir())
+	defer r.Shutdown()
+	r.setAcpReady(true)
+	journalTestSessionConfigured(t, r)
+
+	// Q1: named item "build" starts as an ordinary non-answer; "q1ans" closes Q1.
+	submitRelay(r, "question-1", prompt("Did the build start?"))
+	journalTestClaim(t, r)
+	settledReplyWithID(t, r, settledID("build"), "Running build.")
+	settledReplyWithID(t, r, settledID("q1ans"), "Yes, build started.")
+	finishPrompt(r, "question-1")
+	buildQ1 := takeMessage(t, r)
+	verdictApplyGlide(t, r, buildQ1.Generation, messageScoresAt(0.10, 0.30, 1))
+	q1Ans := takeMessage(t, r)
+	verdictApplyGlide(t, r, q1Ans.Generation, messageScoresAt(0.96, 0.30, 2))
+	if len(r.snapshot.NotificationStack.Entries) != 1 {
+		t.Fatalf("expected only q1ans carded, got %+v", r.snapshot.NotificationStack.Entries)
+	}
+
+	// Q2: prior ordinary item "build" resumes and earns a Tentative Answer card in Q2,
+	// then firms up with a confident revision in Q2; it must close Q2.
+	submitRelay(r, "question-2", prompt("Why did it fail?"))
+	journalTestClaim(t, r)
+	settledReplyWithID(t, r, settledID("build"), " Initial hint: token rejected.")
+	journalTestRecord(t, r, core.RelayObservationElicitationRequested{Request: core.ElicitationRequest{ID: "pause-1"}})
+	buildTentative := takeMessage(t, r)
+	verdictApplyGlide(t, r, buildTentative.Generation, messageScoresAt(0.45, 0.30, 2))
+	if latches := r.snapshot.MessageStream.AnswerLatches; len(latches) != 1 || latches[0].Tentative != "agent:build" || latches[0].Closed {
+		t.Fatalf("expected Q2 latch tentative on agent:build, got %+v", latches)
+	}
+
+	settledReplyWithID(t, r, settledID("build"), " Confirmed root cause: expired token.")
+	settledReplyWithID(t, r, settledID("q2extra"), "Additional confident recap.")
+	finishPrompt(r, "question-2")
+	buildConfident := takeMessage(t, r)
+	verdictApplyGlide(t, r, buildConfident.Generation, messageScoresAt(0.96, 0.30, 2))
+	if latches := r.snapshot.MessageStream.AnswerLatches; len(latches) != 1 || !latches[0].Closed || latches[0].Tentative != "" {
+		t.Fatalf("confident revision of Q2 tentative item did not close Q2: %+v", latches)
+	}
+
+	q2Extra := takeMessage(t, r)
+	reason, applied, err := r.applyGlideAssessmentWithRating(q2Extra.Generation, messageScoresAt(0.98, 0.30, 2))
+	if err != nil || reason != "rating_only" || applied == nil || applied.QuestionState != "closed" || applied.Answer {
+		t.Fatalf("reply after Q2 closed was not suppressed: reason=%q applied=%+v err=%v", reason, applied, err)
+	}
+	if len(r.snapshot.NotificationStack.Entries) != 2 {
+		t.Fatalf("expected 2 cards total (q1ans + build), got %+v", r.snapshot.NotificationStack.Entries)
+	}
+}
+
+func TestGlideAnswerLatchDelayedPriorTentativeDoesNotCloseNewExchange(t *testing.T) {
+	dir := t.TempDir()
+	r := ratingRelay(t, dir)
+	r.setAcpReady(true)
+	journalTestSessionConfigured(t, r)
+
+	// Q1 streams named item "m1" whose rating stays pending until after Q2 begins.
+	submitRelay(r, "question-1", prompt("First question?"))
+	journalTestClaim(t, r)
+	settledReplyWithID(t, r, settledID("m1"), "Initial hint for Q1.")
+	finishPrompt(r, "question-1")
+	m1Q1 := takeMessage(t, r)
+
+	submitRelay(r, "question-2", prompt("Second question?"))
+	journalTestClaim(t, r)
+	if latches := r.snapshot.MessageStream.AnswerLatches; len(latches) != 2 {
+		t.Fatalf("expected [q1, q2] latches while m1 pending, got %+v", latches)
+	}
+
+	// Delayed Q1 tentative promotion settles on Q1's latch, not Q2's, and prunes Q1.
+	verdictApplyGlide(t, r, m1Q1.Generation, messageScoresAt(0.45, 0.30, 2))
+	if latches := r.snapshot.MessageStream.AnswerLatches; len(latches) != 1 || latches[0].Tentative != "" || latches[0].Closed {
+		t.Fatalf("delayed Q1 tentative contaminated Q2 latch: %+v", latches)
+	}
+
+	// Restart while Q2 is open, then resume "m1" in Q2 with a confident score:
+	// it must NOT close Q2.
+	r.Shutdown()
+	settledRemoveState(t, dir)
+	r = ratingRelay(t, dir)
+	defer r.Shutdown()
+	if !r.snapshot.PublishedRatings["agent:m1"].Answer {
+		t.Fatalf("restarted relay lost agent:m1 answer state: %+v", r.snapshot.PublishedRatings)
+	}
+	settledReplyWithID(t, r, settledID("m1"), " More context on Q1.")
+	settledReplyWithID(t, r, settledID("q2ans"), "Direct answer to Q2.")
+	journalTestRecord(t, r, core.RelayObservationElicitationRequested{Request: core.ElicitationRequest{ID: "flush-q2"}})
+
+	m1Resumed := takeMessage(t, r)
+	reason, applied, err := r.applyGlideAssessmentWithRating(m1Resumed.Generation, messageScoresAt(0.96, 0.30, 2))
+	if err != nil || reason != "rating_only" || applied == nil || applied.QuestionState != "resumed_answer" {
+		t.Fatalf("resumed delayed-tentative item policy = reason=%q applied=%+v err=%v", reason, applied, err)
+	}
+	if latches := r.snapshot.MessageStream.AnswerLatches; len(latches) != 1 || latches[0].Tentative != "" || latches[0].Closed {
+		t.Fatalf("resumed Q1 tentative item closed Q2: %+v", latches)
+	}
+
+	q2Ans := takeMessage(t, r)
+	verdictApplyGlide(t, r, q2Ans.Generation, messageScoresAt(0.92, 0.30, 2))
+	if len(r.snapshot.NotificationStack.Entries) != 2 || !r.snapshot.NotificationStack.Entries[1].Relevance.Answer {
+		t.Fatalf("Q2 answer lost its card: %+v", r.snapshot.NotificationStack.Entries)
 	}
 }
 
