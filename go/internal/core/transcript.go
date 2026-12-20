@@ -68,6 +68,21 @@ const MailboxEventsItemPrefix = "system:mailbox:delivered:"
 // rather than prompts that start one.
 const ElicitationReplyItemPrefix = "elicitation-reply:"
 
+// ElicitationReplyAcceptedPrefix marks an accepted elicitation reply under
+// ElicitationReplyItemPrefix so live projection and archive restore agree on
+// submitted answers vs cancelled or declined receipts without parsing text.
+const ElicitationReplyAcceptedPrefix = ElicitationReplyItemPrefix + "accepted:"
+
+// ElicitationReplyItemID returns the stable transcript id of one elicitation
+// reply at ordinal. Accepted replies carry ElicitationReplyAcceptedPrefix;
+// cancelled, declined, and other receipts keep bare ElicitationReplyItemPrefix.
+func ElicitationReplyItemID(ordinal uint64, action string) string {
+	if action == string(ElicitationResponseAccept) {
+		return fmt.Sprintf("%s%d", ElicitationReplyAcceptedPrefix, ordinal)
+	}
+	return fmt.Sprintf("%s%d", ElicitationReplyItemPrefix, ordinal)
+}
+
 // TerminalOutputs is the shared read-time join of embedded and parked
 // terminal output. Standalone close-time records override embedded streaming
 // records.
@@ -1302,7 +1317,11 @@ func (t *TranscriptItem) HasAgentText() bool {
 func (t *TranscriptItem) HasUserText() bool {
 	switch body := t.Body.(type) {
 	case TranscriptBodyUser:
-		if !IsUserAuthoredMessage(&t.StableID, MaterializedContentText(body.Content)) {
+		if strings.HasPrefix(t.StableID, ElicitationReplyItemPrefix) {
+			if !strings.HasPrefix(t.StableID, ElicitationReplyAcceptedPrefix) {
+				return false
+			}
+		} else if !IsUserAuthoredMessage(&t.StableID, MaterializedContentText(body.Content)) {
 			return false
 		}
 		texts := make([]string, 0, len(body.Content))
@@ -1314,14 +1333,7 @@ func (t *TranscriptItem) HasUserText() bool {
 				texts = append(texts, text)
 			}
 		}
-		visible := strings.TrimSpace(StripHiddenPromptContext(strings.Join(texts, "\n")))
-		if visible == "" {
-			return false
-		}
-		if strings.HasPrefix(t.StableID, ElicitationReplyItemPrefix) && IsCancelledOrDeclinedElicitationReply(visible) {
-			return false
-		}
-		return true
+		return strings.TrimSpace(StripHiddenPromptContext(strings.Join(texts, "\n"))) != ""
 	case TranscriptBodyMessage:
 		return body.Event.HasUserText()
 	default:

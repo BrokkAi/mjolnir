@@ -312,14 +312,14 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 				return err
 			}
 			item := core.TranscriptItem{
-				StableID:        fmt.Sprintf("%s%d", core.ElicitationReplyItemPrefix, event.Ordinal),
+				StableID:        core.ElicitationReplyItemID(event.Ordinal, observation.Action),
 				Position:        event.Ordinal,
 				CreatedAtMs:     event.RecordedAtMs,
 				LastChangedAtMs: event.RecordedAtMs,
 				Body:            core.TranscriptBodyUser{Content: []json.RawMessage{content}},
 			}
 			upsert(mutation, item)
-			if observation.Action == string(core.ElicitationResponseAccept) && item.HasUserText() {
+			if item.HasUserText() {
 				recordMessageTextAtMs(mutation, event.RecordedAtMs)
 			}
 		}

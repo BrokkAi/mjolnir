@@ -157,39 +157,57 @@ func TestHasUserTextCountsOnlyTextThePersonWrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	form := ElicitationRequest{ID: "form-1", Message: "Confirm?\n\nDetails"}
-	formAccepted := form.ReplyText(&ElicitationResponse{Action: ElicitationResponseAccept})
+	form := ElicitationRequest{
+		ID:      "form-1",
+		Message: "Q",
+		Fields:  []ElicitationField{{ID: "note", Title: "Note", Kind: ElicitationFieldKindText{}}},
+	}
+	formAccepted := form.ReplyText(&ElicitationResponse{
+		Action:  ElicitationResponseAccept,
+		Content: map[string]ElicitationValue{"note": ElicitationValueString("x\n\nCancelled")},
+	})
+	formHarnessHeading := (&ElicitationRequest{ID: "form-h", Message: "[HARNESS NOTE: confirm]"}).ReplyText(&ElicitationResponse{Action: ElicitationResponseAccept})
+	formCancelSameBytes := (&ElicitationRequest{ID: "form-2", Message: "Q\n\nNote: x"}).ReplyText(&ElicitationResponse{Action: ElicitationResponseCancel})
+	if formAccepted != formCancelSameBytes {
+		t.Fatalf("expected identical rendered text, got %q vs %q", formAccepted, formCancelSameBytes)
+	}
 	formDeclined := form.ReplyText(&ElicitationResponse{Action: ElicitationResponseDecline})
-	formCancelled := form.ReplyText(&ElicitationResponse{Action: ElicitationResponseCancel})
+	acceptedItem := user(ElicitationReplyItemID(10, string(ElicitationResponseAccept)), text(formAccepted))
+	if acceptedItem.IsTurnStart() {
+		t.Fatalf("accepted elicitation reply %q must not be a turn start", acceptedItem.StableID)
+	}
 	for name, c := range map[string]struct {
 		item *TranscriptItem
 		want bool
 	}{
-		"typed prompt":                 {user("user:prompt-1", text("fix the bug")), true},
-		"typed prompt ending cancel":   {user("user:prompt-6", text("Question?\n\nCancelled")), true},
-		"bare command id":              {user("web-prompt-2", text("fix the bug")), true},
-		"elicitation accepted":         {user(ElicitationReplyItemPrefix+"10", text(formAccepted)), true},
-		"elicitation declined":         {user(ElicitationReplyItemPrefix+"11", text(formDeclined)), false},
-		"elicitation cancelled":        {user(ElicitationReplyItemPrefix+"12", text(formCancelled)), false},
-		"image only":                   {user("user:prompt-3", image), false},
-		"blank text with image":        {user("user:prompt-3", text(" \n"), image), false},
-		"text with image":              {user("user:prompt-3", image, text("look")), true},
-		"hidden context only":          {user("user:prompt-4", text(hidden)), false},
-		"hidden context and text":      {user("user:prompt-4", text(hidden+"\nreal text")), true},
-		"auto continue":                {user("user:auto-continue-1-1", text("Continue.")), false},
-		"harness note":                 {user("user:prompt-5", text("[HARNESS NOTE: summarize the request]")), false},
-		"decision option":              {mail(decisionOption.Source, decisionOption.Body), true},
-		"decision note":                {mail(decisionNote.Source, decisionNote.Body), true},
-		"decision note dismiss phrase": {mail(decisionNoteDismissPhrase.Source, decisionNoteDismissPhrase.Body), true},
-		"decision dismiss":             {mail(decisionDismiss.Source, decisionDismiss.Body), false},
-		"decision raw legacy fallback": {mail("decision", decisionRaw), true},
-		"decision question":            {mail(question.Source, question.Body), true},
-		"blank decision response":      {mail("decision", MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: " "}), false},
-		"parent message":               {mail("parent", MailboxEventBodyParentMessage{Text: "do this"}), false},
-		"peer session message":         {mail("session", MailboxEventBodySessionMessage{From: Sender{Type: SenderSession}, Text: "hello"}), false},
-		"sub-agent report":             {mail("subagent", MailboxEventBodySubagentFinished{}), false},
-		"agent text":                   {&TranscriptItem{Body: TranscriptBodyAgent{Chunks: []json.RawMessage{transcriptTestTextChunk("answer", nil)}}}, false},
-		"agent thought":                {&TranscriptItem{Body: TranscriptBodyThought{Chunks: []json.RawMessage{transcriptTestTextChunk("thinking", nil)}}}, false},
+		"typed prompt":                  {user("user:prompt-1", text("fix the bug")), true},
+		"typed prompt ending cancel":    {user("user:prompt-6", text("Question?\n\nCancelled")), true},
+		"bare command id":               {user("web-prompt-2", text("fix the bug")), true},
+		"elicitation accepted":          {acceptedItem, true},
+		"elicitation accepted heading":  {user(ElicitationReplyItemID(13, string(ElicitationResponseAccept)), text(formHarnessHeading)), true},
+		"elicitation accepted blank":    {user(ElicitationReplyItemID(14, string(ElicitationResponseAccept)), text(" \n")), false},
+		"elicitation cancelled":         {user(ElicitationReplyItemID(12, string(ElicitationResponseCancel)), text(formCancelSameBytes)), false},
+		"elicitation declined":          {user(ElicitationReplyItemID(11, string(ElicitationResponseDecline)), text(formDeclined)), false},
+		"elicitation legacy numeric id": {user(ElicitationReplyItemPrefix+"99", text(formAccepted)), false},
+		"image only":                    {user("user:prompt-3", image), false},
+		"blank text with image":         {user("user:prompt-3", text(" \n"), image), false},
+		"text with image":               {user("user:prompt-3", image, text("look")), true},
+		"hidden context only":           {user("user:prompt-4", text(hidden)), false},
+		"hidden context and text":       {user("user:prompt-4", text(hidden+"\nreal text")), true},
+		"auto continue":                 {user("user:auto-continue-1-1", text("Continue.")), false},
+		"harness note":                  {user("user:prompt-5", text("[HARNESS NOTE: summarize the request]")), false},
+		"decision option":               {mail(decisionOption.Source, decisionOption.Body), true},
+		"decision note":                 {mail(decisionNote.Source, decisionNote.Body), true},
+		"decision note dismiss phrase":  {mail(decisionNoteDismissPhrase.Source, decisionNoteDismissPhrase.Body), true},
+		"decision dismiss":              {mail(decisionDismiss.Source, decisionDismiss.Body), false},
+		"decision raw legacy fallback":  {mail("decision", decisionRaw), true},
+		"decision question":             {mail(question.Source, question.Body), true},
+		"blank decision response":       {mail("decision", MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: " "}), false},
+		"parent message":                {mail("parent", MailboxEventBodyParentMessage{Text: "do this"}), false},
+		"peer session message":          {mail("session", MailboxEventBodySessionMessage{From: Sender{Type: SenderSession}, Text: "hello"}), false},
+		"sub-agent report":              {mail("subagent", MailboxEventBodySubagentFinished{}), false},
+		"agent text":                    {&TranscriptItem{Body: TranscriptBodyAgent{Chunks: []json.RawMessage{transcriptTestTextChunk("answer", nil)}}}, false},
+		"agent thought":                 {&TranscriptItem{Body: TranscriptBodyThought{Chunks: []json.RawMessage{transcriptTestTextChunk("thinking", nil)}}}, false},
 	} {
 		if got := c.item.HasUserText(); got != c.want {
 			t.Errorf("%s: HasUserText = %v, want %v", name, got, c.want)

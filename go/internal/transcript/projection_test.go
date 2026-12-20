@@ -2237,6 +2237,76 @@ func TestCanonicalRestoreDerivesTheMessageTimeFromTextAndQueuedPrompts(t *testin
 		t.Fatalf("restored time after dismissal and cancelled/declined forms = %d, want 15", projectionMessageAt(&restored))
 	}
 
+	// Identically rendered text from a multiline accepted form answer vs a
+	// cancelled/declined form stays unambiguous on live projection, canonical
+	// round-trip, and entry import.
+	for _, terminal := range []struct {
+		word   string
+		action core.ElicitationAction
+	}{{"Cancelled", core.ElicitationResponseCancel}, {"Skipped", core.ElicitationResponseDecline}} {
+		acceptForm := core.ElicitationRequest{
+			ID:      "accept-" + terminal.word,
+			Message: "Q",
+			Fields:  []core.ElicitationField{{ID: "note", Title: "Note", Kind: core.ElicitationFieldKindText{}}},
+		}
+		cancelForm := core.ElicitationRequest{ID: "cancel-" + terminal.word, Message: "Q\n\nNote: x"}
+		acceptReply := acceptForm.ReplyText(&core.ElicitationResponse{
+			Action:  core.ElicitationResponseAccept,
+			Content: map[string]core.ElicitationValue{"note": core.ElicitationValueString("x\n\n" + terminal.word)},
+		})
+		cancelReply := cancelForm.ReplyText(&core.ElicitationResponse{Action: terminal.action})
+		if acceptReply != cancelReply {
+			t.Fatalf("%s: expected identical text, got %q vs %q", terminal.word, acceptReply, cancelReply)
+		}
+
+		acceptedSession := core.MaterializedSessionEmpty("accepted-" + terminal.word)
+		projectionApplyObservation(t, &acceptedSession, projectionAgentChunk("prior", "m0"))
+		projectionApplyObservation(t, &acceptedSession, core.RelayObservationElicitationRequested{Request: acceptForm})
+		projectionApplyObservation(t, &acceptedSession, core.RelayObservationElicitationResolved{
+			ElicitationID: acceptForm.ID, Action: string(core.ElicitationResponseAccept), Reply: &acceptReply,
+		})
+		if got := projectionMessageAt(&acceptedSession); got != 300 {
+			t.Fatalf("live accepted multiline (%s) = %d, want 300", terminal.word, got)
+		}
+		if restored := restore(t, acceptedSession); projectionMessageAt(&restored) != 300 {
+			t.Fatalf("restored accepted multiline (%s) = %d, want 300", terminal.word, projectionMessageAt(&restored))
+		}
+
+		cancelledSession := core.MaterializedSessionEmpty("cancelled-" + terminal.word)
+		projectionApplyObservation(t, &cancelledSession, projectionAgentChunk("prior", "m0"))
+		projectionApplyObservation(t, &cancelledSession, core.RelayObservationElicitationRequested{Request: cancelForm})
+		projectionApplyObservation(t, &cancelledSession, core.RelayObservationElicitationResolved{
+			ElicitationID: cancelForm.ID, Action: string(terminal.action), Reply: &cancelReply,
+		})
+		if got := projectionMessageAt(&cancelledSession); got != 100 {
+			t.Fatalf("live %s = %d, want 100", terminal.action, got)
+		}
+		if restored := restore(t, cancelledSession); projectionMessageAt(&restored) != 100 {
+			t.Fatalf("restored %s = %d, want 100", terminal.action, projectionMessageAt(&restored))
+		}
+
+		// Runtime entry projection uses the same ID constructor.
+		var entries []core.ChatEntry
+		at100, at300 := int64(100), int64(300)
+		entries = append(entries, core.ChatEntryPlain(1, core.ChatRoleAgent, "prior").WithRecordedAt(&at100))
+		ApplyRuntimeEventToEntries(&entries, 3, &at300, core.RuntimeEventElicitationResolved{
+			ElicitationID: acceptForm.ID, Action: string(core.ElicitationResponseAccept), Reply: &acceptReply,
+		})
+		importedAccepted := MaterializedSessionFromEntries("imported-accept", entries, 3, core.WorkerPhaseIdle, core.SessionConfiguration{}, nil, nil)
+		if got := projectionMessageAt(&importedAccepted); got != 300 {
+			t.Fatalf("imported accepted multiline (%s) = %d, want 300", terminal.word, got)
+		}
+		var cancelEntries []core.ChatEntry
+		cancelEntries = append(cancelEntries, core.ChatEntryPlain(1, core.ChatRoleAgent, "prior").WithRecordedAt(&at100))
+		ApplyRuntimeEventToEntries(&cancelEntries, 3, &at300, core.RuntimeEventElicitationResolved{
+			ElicitationID: cancelForm.ID, Action: string(terminal.action), Reply: &cancelReply,
+		})
+		importedCancelled := MaterializedSessionFromEntries("imported-cancel", cancelEntries, 3, core.WorkerPhaseIdle, core.SessionConfiguration{}, nil, nil)
+		if got := projectionMessageAt(&importedCancelled); got != 100 {
+			t.Fatalf("imported %s = %d, want 100", terminal.action, got)
+		}
+	}
+
 	projectionApplyObservation(t, &session, projectionAgentChunk("answer", "m1"))
 	agentAt := projectionMessageAt(&session)
 	if restored := restore(t, session); projectionMessageAt(&restored) != agentAt || agentAt <= 15 {
