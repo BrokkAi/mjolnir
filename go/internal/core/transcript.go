@@ -1315,14 +1315,20 @@ func (t *TranscriptItem) HasUserText() bool {
 		}
 		return strings.TrimSpace(StripHiddenPromptContext(strings.Join(texts, "\n"))) != ""
 	case TranscriptBodyMessage:
-		if !body.Event.IsDecisionResponse() {
-			return false
-		}
-		message, ok := body.Event.Body.(MailboxEventBodySessionMessage)
-		return ok && strings.TrimSpace(message.Text) != ""
+		return body.Event.HasUserText()
 	default:
 		return false
 	}
+}
+
+// HasUserText reports whether this mailbox event carries non-blank text the
+// person wrote (a Decision Card answer or a question on an open card).
+func (e *MailboxEvent) HasUserText() bool {
+	if e == nil {
+		return false
+	}
+	body, ok := e.Body.(MailboxEventBodySessionMessage)
+	return ok && body.From.Type == SenderUser && strings.TrimSpace(body.Text) != ""
 }
 
 // HasMessageText reports whether the item is a message with text the agent or

@@ -6573,12 +6573,6 @@ PRAGMA user_version=%[1]d;`, mirrorManifestRevision)); err != nil {
 		}
 	}
 
-	if version < messageWatermarkRevision {
-		if err := migrateMessageWatermark(connection); err != nil {
-			return err
-		}
-	}
-
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

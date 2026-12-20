@@ -117,8 +117,18 @@ func MaterializedSessionFromEntries(
 func latestMessageTextAtMs(items []*core.TranscriptItem, queued []core.MaterializedQueuedPrompt) *int64 {
 	var latest *int64
 	for _, item := range items {
-		if item.HasMessageText() && (latest == nil || item.LastChangedAtMs > *latest) {
-			at := item.LastChangedAtMs
+		at := item.LastChangedAtMs
+		if message, ok := item.Body.(core.TranscriptBodyMessage); ok {
+			// A person's mailbox message is stamped when it was sent; the
+			// row's own time is when it was delivered to the agent.
+			if !message.Event.HasUserText() || message.Event.CreatedAtMs == 0 {
+				continue
+			}
+			at = int64(message.Event.CreatedAtMs)
+		} else if !item.HasMessageText() {
+			continue
+		}
+		if latest == nil || at > *latest {
 			latest = &at
 		}
 	}
@@ -423,7 +433,6 @@ func CanonicalSessionFromMaterializedOwned(materialized core.MaterializedSession
 		Session: core.CanonicalSessionState{
 			Execution:        execution,
 			LastActivityAtMs: materialized.LastActivityAtMs,
-			LastMessageAtMs:  materialized.LastMessageAtMs,
 			SessionTitle:     materialized.SessionTitle,
 			Configuration:    materialized.Configuration,
 		},
@@ -530,18 +539,12 @@ func MaterializedSessionFromCanonical(sessionID string, canonical *core.Canonica
 		execution = core.MaterializedExecutionStateIdle{}
 	}
 	queuedPrompts := MaterializedQueuedPromptsFromCanonical(canonical.QueuedPrompts)
-	// The archived watermark is exact; only an archive from before it was
-	// stored falls back to the transcript and queued prompts.
-	lastMessageAtMs := canonical.Session.LastMessageAtMs
-	if lastMessageAtMs == nil {
-		lastMessageAtMs = latestMessageTextAtMs(transcript, queuedPrompts)
-	}
 	return core.MaterializedSession{
 		SessionID:           sessionID,
 		AppliedEventOrdinal: canonical.EventFrontier,
 		AppliedEventDigest:  canonical.EventFrontierDigest,
 		LastActivityAtMs:    canonical.Session.LastActivityAtMs,
-		LastMessageAtMs:     lastMessageAtMs,
+		LastMessageAtMs:     latestMessageTextAtMs(transcript, queuedPrompts),
 		Execution:           execution,
 		SessionTitle:        canonical.Session.SessionTitle,
 		Configuration:       cloneSessionConfiguration(canonical.Session.Configuration),

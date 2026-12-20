@@ -33,6 +33,11 @@ func acceptMailboxEvent(mutation *core.MaterializedSessionMutation, event *core.
 		FromParent:      event.IsParentMessage(),
 		Ordinal:         ordinal,
 	})
+	// A person's message counts from when it was sent, not when it is
+	// delivered to the agent.
+	if event.HasUserText() && event.CreatedAtMs > 0 {
+		recordMessageTextAtMs(mutation, int64(event.CreatedAtMs))
+	}
 }
 
 // QueuedCommandContent is the queue presentation shared by ordinary replay,
@@ -1357,17 +1362,13 @@ func deliveredMessages(index *ProjectionIndex, delivery *core.RelayEvent, events
 			continue
 		}
 		delivered := *event
-		item := core.TranscriptItem{
+		upsert(mutation, core.TranscriptItem{
 			StableID:        stableID,
 			Position:        delivery.Ordinal,
 			CreatedAtMs:     delivery.RecordedAtMs,
 			LastChangedAtMs: delivery.RecordedAtMs,
 			Body:            core.TranscriptBodyMessage{Event: &delivered},
-		}
-		upsert(mutation, item)
-		if item.HasUserText() {
-			recordMessageTextAtMs(mutation, delivery.RecordedAtMs)
-		}
+		})
 	}
 }
 

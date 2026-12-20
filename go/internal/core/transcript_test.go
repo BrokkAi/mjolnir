@@ -144,6 +144,10 @@ func TestHasUserTextCountsOnlyTextThePersonWrote(t *testing.T) {
 		return &TranscriptItem{StableID: MessageItemID("k"), Body: TranscriptBodyMessage{Event: &MailboxEvent{Key: "k", Source: source, Body: body}}}
 	}
 	decision := MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: "Approved"}
+	question, err := ValidateDecisionQuestion(DecisionCard{DecisionID: "dec_1", Headline: "Which?"}, "Why?", 1, 25)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, c := range map[string]struct {
 		item *TranscriptItem
 		want bool
@@ -158,6 +162,7 @@ func TestHasUserTextCountsOnlyTextThePersonWrote(t *testing.T) {
 		"auto continue":           {user("user:auto-continue-1-1", text("Continue.")), false},
 		"harness note":            {user("user:prompt-5", text("[HARNESS NOTE: summarize the request]")), false},
 		"decision response":       {mail("decision", decision), true},
+		"decision question":       {mail(question.Source, question.Body), true},
 		"blank decision response": {mail("decision", MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: " "}), false},
 		"parent message":          {mail("parent", MailboxEventBodyParentMessage{Text: "do this"}), false},
 		"peer session message":    {mail("session", MailboxEventBodySessionMessage{From: Sender{Type: SenderSession}, Text: "hello"}), false},

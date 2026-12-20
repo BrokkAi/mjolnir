@@ -1871,7 +1871,7 @@ func TestMessageTimeAdvancesOnlyForAgentAndUserText(t *testing.T) {
 		Kind:  schema.ContentBlockKindImage,
 		Image: &schema.ImageContent{Data: "abc", MimeType: "image/png"},
 	}}}
-	decision := projectionMailboxEvent("decision-response:card-1", "decision", true, 10,
+	decision := projectionMailboxEvent("decision-response:card-1", "decision", true, 15,
 		core.MailboxEventBodySessionMessage{From: core.Sender{Type: core.SenderUser}, Text: "Approved"})
 	peer := projectionMailboxEvent("peer:1", "session", false, 10,
 		core.MailboxEventBodySessionMessage{From: core.Sender{Type: core.SenderSession}, Text: "peer says hi"})
@@ -1936,7 +1936,7 @@ func TestMessageTimeAdvancesOnlyForAgentAndUserText(t *testing.T) {
 		}, 200},
 		{"decision card response", func(t *testing.T, s *core.MaterializedSession) {
 			projectionDeliverMailbox(t, s, decision)
-		}, 200},
+		}, 15},
 		{"peer session message", func(t *testing.T, s *core.MaterializedSession) {
 			projectionDeliverMailbox(t, s, peer)
 		}, -1},
@@ -1991,6 +1991,70 @@ func TestQueuedUserMessageMovesMessageTimeWhenSentNotWhenStarted(t *testing.T) {
 	projectionApplyObservation(t, &generated, projectionQueued("mailbox-wake-3", projectionPrompt("You have mail."), 100))
 	if got := projectionMessageAt(&generated); got != -1 {
 		t.Fatalf("generated queued prompts set the time to %d", got)
+	}
+}
+
+// A person's mailbox message counts from when it was sent (the event's
+// CreatedAtMs, stamped when the mail is accepted), never from when it is
+// delivered to the agent.
+func TestUserMailboxMessageMovesMessageTimeOnAcceptAtCreatedAtMs(t *testing.T) {
+	user := core.Sender{Type: core.SenderUser}
+	card := core.DecisionCard{DecisionID: "dec_1", Headline: "Which?"}
+	userMail := func(key string, createdAtMs uint64) core.MailboxEvent {
+		return projectionMailboxEvent(key, "decision", true, createdAtMs, core.MailboxEventBodySessionMessage{From: user, Text: "Approved"})
+	}
+	accept := func(t *testing.T, s *core.MaterializedSession, event core.MailboxEvent) {
+		t.Helper()
+		projectionApplyObservation(t, s, projectionQueued("mail-"+event.Key, core.RelayCommandDeliverMailboxEvent{Event: event}, 10))
+	}
+
+	// Accepting a response stamps it at once; delivery later does not move it.
+	session := core.MaterializedSessionEmpty("session-1")
+	response := userMail("decision-response:card-1", 10)
+	accept(t, &session, response)
+	if got := projectionMessageAt(&session); got != 10 {
+		t.Fatalf("after accepting the response = %d, want 10", got)
+	}
+	projectionApplyObservation(t, &session, projectionAgentChunk("answer", "m1"))
+	if got := projectionMessageAt(&session); got != 200 {
+		t.Fatalf("after the agent text = %d, want 200", got)
+	}
+	projectionApplyObservation(t, &session, projectionHookDelivery([]core.MailboxEvent{response}, "PostToolUse", "lease-1"))
+	if got := projectionMessageAt(&session); got != 200 {
+		t.Fatalf("delivery at 300 moved the time to %d, want 200", got)
+	}
+
+	// A question on an open card is also the person's message.
+	question, err := core.ValidateDecisionQuestion(card, "Why?", 1, 25)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := core.MaterializedSessionEmpty("session-2")
+	accept(t, &asked, question)
+	if got := projectionMessageAt(&asked); got != 25 {
+		t.Fatalf("after accepting the question = %d, want 25", got)
+	}
+
+	// A delivery that is the first the projection sees of the mail accepts it.
+	replay := core.MaterializedSessionEmpty("session-3")
+	projectionApplyObservation(t, &replay, projectionHookDelivery([]core.MailboxEvent{userMail("decision-response:card-3", 30)}, "PostToolUse", "lease-3"))
+	if got := projectionMessageAt(&replay); got != 30 {
+		t.Fatalf("delivery-only replay = %d, want 30 and not its delivery time 100", got)
+	}
+
+	// Mail with no send time, and mail the person did not write, never count.
+	for name, event := range map[string]core.MailboxEvent{
+		"unstamped": userMail("decision-response:card-4", 0),
+		"peer":      projectionMailboxEvent("peer:1", "session", false, 999, core.MailboxEventBodySessionMessage{From: core.Sender{Type: core.SenderSession}, Text: "hi"}),
+		"parent":    projectionMailboxEvent("parent:1", "parent", false, 999, core.MailboxEventBodyParentMessage{Text: "hi"}),
+		"sub-agent": projectionMailboxEvent("subagent:1", "subagent", true, 999, core.MailboxEventBodySubagentFinished{Report: &core.SubagentFinishedReport{ChildSessionID: "child-1"}}),
+	} {
+		other := core.MaterializedSessionEmpty("session-4")
+		accept(t, &other, event)
+		projectionApplyObservation(t, &other, projectionHookDelivery([]core.MailboxEvent{event}, "PostToolUse", "lease-4"))
+		if got := projectionMessageAt(&other); got != -1 {
+			t.Errorf("%s mail set the message time to %d", name, got)
+		}
 	}
 }
 
@@ -2089,47 +2153,53 @@ func TestMessageTimeIsDerivedFromTheTranscriptWhenThereIsNoEventStream(t *testin
 	}
 }
 
-// The stored watermark is the time of the text, not of the later stream close
-// that changes the item.
-func TestCanonicalRoundTripKeepsTheMessageTimeAndLegacyArchivesRecomputeIt(t *testing.T) {
+// A restored session has no event stream, so the message time comes from the
+// transcript, the queue and a person's mailbox mail (stamped when it was sent,
+// not when it was delivered).
+func TestCanonicalRestoreDerivesTheMessageTimeFromTextAndQueuedPrompts(t *testing.T) {
+	restore := func(t *testing.T, session core.MaterializedSession) core.MaterializedSession {
+		t.Helper()
+		canonical, err := CanonicalSessionFromMaterialized(&session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		restored, err := MaterializedSessionFromCanonical("session-1", &canonical)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return restored
+	}
+	reply := projectionMailboxEvent("decision-response:card-1", "decision", true, 15,
+		core.MailboxEventBodySessionMessage{From: core.Sender{Type: core.SenderUser}, Text: "Approved"})
 	session := core.MaterializedSessionEmpty("session-1")
-	projectionApplyObservation(t, &session, projectionAgentChunk("answer", "m1"))
-	messageID := schema.MessageId("m1")
-	projectionApplyObservation(t, &session, projectionUpdate(schema.SessionUpdate{
-		Kind: schema.SessionUpdateKindAgentMessageChunk,
-		AgentMessageChunk: &schema.ContentChunk{MessageID: &messageID, Content: schema.ContentBlock{
-			Kind: schema.ContentBlockKindImage, Image: &schema.ImageContent{Data: "abc", MimeType: "image/png"}}},
-	}))
-	if got, changed := projectionMessageAt(&session), session.Transcript[0].LastChangedAtMs; got != 100 || changed != 200 {
-		t.Fatalf("message time %d and item change time %d, want 100 and 200", got, changed)
+	projectionDeliverMailbox(t, &session, reply)
+	if row := projectionFindItem(&session, core.MessageItemID(reply.Key)); row == nil || row.LastChangedAtMs <= 15 {
+		t.Fatalf("the decision row = %#v", row)
 	}
-	canonical, err := CanonicalSessionFromMaterialized(&session)
-	if err != nil {
-		t.Fatal(err)
+	if got := projectionMessageAt(&session); got != 15 {
+		t.Fatalf("live message time = %d, want 15", got)
 	}
-	encoded, err := json.Marshal(canonical)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var decoded core.CanonicalSessionSnapshot
-	if err := json.Unmarshal(encoded, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	restored, err := MaterializedSessionFromCanonical("session-1", &decoded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := projectionMessageAt(&restored); got != 100 {
-		t.Fatalf("restored message time = %d, want 100", got)
+	if restored := restore(t, session); projectionMessageAt(&restored) != 15 {
+		t.Fatalf("restored time = %d, want the mail's 15 and not its delivery time", projectionMessageAt(&restored))
 	}
 
-	decoded.Session.LastMessageAtMs = nil
-	legacy, err := MaterializedSessionFromCanonical("session-1", &decoded)
-	if err != nil {
-		t.Fatal(err)
+	projectionApplyObservation(t, &session, projectionAgentChunk("answer", "m1"))
+	agentAt := projectionMessageAt(&session)
+	if restored := restore(t, session); projectionMessageAt(&restored) != agentAt || agentAt <= 15 {
+		t.Fatalf("restored time = %d, want the agent text's %d", projectionMessageAt(&restored), agentAt)
 	}
-	if got := projectionMessageAt(&legacy); got != 200 {
-		t.Fatalf("legacy archive message time = %d, want the transcript's 200", got)
+
+	projectionApplyObservation(t, &session, projectionQueued("prompt-1", projectionPrompt("later"), agentAt+1_000))
+	if restored := restore(t, session); projectionMessageAt(&restored) != agentAt+1_000 {
+		t.Fatalf("restored time = %d, want the queued prompt's %d", projectionMessageAt(&restored), agentAt+1_000)
+	}
+
+	unstamped := projectionMailboxEvent("decision-response:card-2", "decision", true, 0,
+		core.MailboxEventBodySessionMessage{From: core.Sender{Type: core.SenderUser}, Text: "Approved"})
+	other := core.MaterializedSessionEmpty("session-2")
+	projectionDeliverMailbox(t, &other, unstamped)
+	if restored := restore(t, other); restored.LastMessageAtMs != nil {
+		t.Fatalf("mail without a send time set the message time to %d", *restored.LastMessageAtMs)
 	}
 }
 

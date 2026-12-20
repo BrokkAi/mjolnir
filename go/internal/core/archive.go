@@ -915,12 +915,9 @@ type CanonicalSessionState struct {
 	Execution CanonicalExecutionState `json:"execution"`
 	// LastActivityAtMs is the monotonic controller projection watermark
 	// derived from relay events.
-	LastActivityAtMs *int64 `json:"last_activity_at_ms"`
-	// LastMessageAtMs is the newest agent or user text time. An archive
-	// without it (older checkpoints) is restored from the transcript.
-	LastMessageAtMs *int64               `json:"last_message_at_ms,omitempty"`
-	SessionTitle    *string              `json:"session_title"`
-	Configuration   SessionConfiguration `json:"configuration"`
+	LastActivityAtMs *int64               `json:"last_activity_at_ms"`
+	SessionTitle     *string              `json:"session_title"`
+	Configuration    SessionConfiguration `json:"configuration"`
 }
 
 func (s *CanonicalSessionState) UnmarshalJSON(data []byte) error {
@@ -934,7 +931,6 @@ func (s *CanonicalSessionState) UnmarshalJSON(data []byte) error {
 // later.
 func (s CanonicalSessionState) withoutActivityWatermark() CanonicalSessionState {
 	s.LastActivityAtMs = nil
-	s.LastMessageAtMs = nil
 	return s
 }
 
