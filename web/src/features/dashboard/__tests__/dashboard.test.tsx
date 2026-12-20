@@ -7,7 +7,7 @@ import { readSelectedWorkspaceId, useUiStore } from '../../../stores/useUiStore'
 import { BottomNav } from '../../../components/shell/BottomNav';
 import { NavContent } from '../../../components/shell/NavContent';
 import { effectiveRoute } from '../../../stores/selectors';
-import { cursor, jsonResponse, liveRow, metadata, mockFetch } from '../../../test-utils';
+import { cursor, jsonResponse, liveRow, metadata, mockFetch, priorityItem, priorityNotifications } from '../../../test-utils';
 import DashboardView from '../DashboardView';
 
 function hydrate(rows: SessionRow[], overrides: Parameters<typeof metadata>[0] = {}) {
@@ -166,7 +166,8 @@ describe('Workspaces dashboard', () => {
     expect(screen.getByTestId('session-card-b')).toBeInTheDocument();
   });
 
-  it('orders sessions by last message time, then creation time, ignoring attention', () => {
+  it('orders Notification-card sessions first, then by last message time, ignoring bare attention', () => {
+    const card = (sessionId: string, overrides = {}) => priorityItem({ id: `reply:${sessionId}:r1`, session_id: sessionId, ...overrides });
     hydrate([
       liveRow('working', { attention: 'working', created_at: '2026-01-05T00:00:00Z' }),
       liveRow('older-flag', { attention: 'needs_input', last_message_at_ms: Date.parse('2026-01-01T00:00:00Z') }),
@@ -174,11 +175,25 @@ describe('Workspaces dashboard', () => {
       liveRow('idle', { attention: 'idle', last_message_at_ms: Date.parse('2026-01-06T00:00:00Z') }),
       liveRow('tie-b', { attention: 'idle', title: 'Same', last_message_at_ms: Date.parse('2026-01-02T00:00:00Z') }),
       liveRow('tie-a', { attention: 'needs_input', title: 'Same', last_message_at_ms: Date.parse('2026-01-02T00:00:00Z') }),
-    ]);
+      liveRow('carded-old', { attention: 'idle', last_message_at_ms: Date.parse('2025-12-01T00:00:00Z') }),
+      liveRow('carded-new', { attention: 'idle', last_message_at_ms: Date.parse('2025-12-02T00:00:00Z') }),
+      liveRow('target', { attention: 'idle', last_message_at_ms: Date.parse('2025-11-01T00:00:00Z') }),
+      liveRow('dismissed', { attention: 'idle', last_message_at_ms: Date.parse('2025-10-01T00:00:00Z') }),
+    ], {
+      priority_notifications: priorityNotifications([
+        card('carded-old'),
+        card('carded-new'),
+        card('elsewhere', { id: 'reply:elsewhere:r1', target_session_id: 'target' }),
+        card('dismissed'),
+      ]),
+    });
+    // A dismiss already in flight stops elevating the session at once.
+    useSessionStore.setState({ pendingPriorityActions: { 'reply:dismissed:r1|dismiss': { incarnation: 'inc', status: 'in_flight' } } });
     mockFetch({});
     render(<DashboardView />);
     expect(screen.getAllByTestId(/^session-card-/).map(card => card.dataset.testid)).toEqual([
-      'session-card-idle', 'session-card-working', 'session-card-newer-flag', 'session-card-tie-a', 'session-card-tie-b', 'session-card-older-flag',
+      'session-card-carded-new', 'session-card-carded-old', 'session-card-target',
+      'session-card-idle', 'session-card-working', 'session-card-newer-flag', 'session-card-tie-a', 'session-card-tie-b', 'session-card-older-flag', 'session-card-dismissed',
     ]);
   });
 
