@@ -494,8 +494,8 @@ func (s *RelaySnapshot) applyDeliveredCommandContext(id string, commandStarted b
 				snapshot.finishMessage()
 			}
 			editAssessmentContext(snapshot, func(context *ContextHistory) {
-				if context.User(id, prompt) && snapshot.MessageStream != nil {
-					snapshot.MessageStream.resetExchange(ordinal)
+				if context.User(id, prompt) {
+					snapshot.resetMessageExchange(ordinal)
 				}
 			})
 		}
