@@ -1295,9 +1295,10 @@ func (t *TranscriptItem) HasAgentText() bool {
 }
 
 // HasUserText reports whether the item is user-authored text: a prompt the
-// person wrote with non-blank visible text, or the person's answer to a
-// Decision Card. Generated prompts, image-only prompts, hidden context alone
-// and other mailbox mail (sub-agent reports, peer messages) do not count.
+// person wrote with non-blank visible text, a Decision Card answer (option or
+// note), or a question on an open card. Generated prompts, image-only prompts,
+// hidden context alone, Decision Card dismissals and other mailbox mail
+// (sub-agent reports, peer messages) do not count.
 func (t *TranscriptItem) HasUserText() bool {
 	switch body := t.Body.(type) {
 	case TranscriptBodyUser:
@@ -1321,14 +1322,22 @@ func (t *TranscriptItem) HasUserText() bool {
 	}
 }
 
-// HasUserText reports whether this mailbox event carries non-blank text the
-// person wrote (a Decision Card answer or a question on an open card).
+// HasUserText reports whether this mailbox event carries a message the person
+// submitted (a Decision Card option or note, a question on an open card, or
+// other non-blank user-sent mail). Dismissing a card without answering does
+// not count.
 func (e *MailboxEvent) HasUserText() bool {
 	if e == nil {
 		return false
 	}
 	body, ok := e.Body.(MailboxEventBodySessionMessage)
-	return ok && body.From.Type == SenderUser && strings.TrimSpace(body.Text) != ""
+	if !ok || body.From.Type != SenderUser || strings.TrimSpace(body.Text) == "" {
+		return false
+	}
+	if summary, parsed := ParseDecisionResponseMailboxEvent(e); parsed && summary.Kind == DecisionResponseKindDismiss {
+		return false
+	}
+	return true
 }
 
 // HasMessageText reports whether the item is a message with text the agent or

@@ -1871,8 +1871,13 @@ func TestMessageTimeAdvancesOnlyForAgentAndUserText(t *testing.T) {
 		Kind:  schema.ContentBlockKindImage,
 		Image: &schema.ImageContent{Data: "abc", MimeType: "image/png"},
 	}}}
-	decision := projectionMailboxEvent("decision-response:card-1", "decision", true, 15,
-		core.MailboxEventBodySessionMessage{From: core.Sender{Type: core.SenderUser}, Text: "Approved"})
+	card := core.DecisionCard{
+		DecisionID: "card-1",
+		Headline:   "Which?",
+		Options:    []core.DecisionOption{{ID: "ship", Label: "Ship it"}},
+	}
+	decision := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "ship", "", 15)
+	decisionDismiss := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindDismiss, "", "", 15)
 	peer := projectionMailboxEvent("peer:1", "session", false, 10,
 		core.MailboxEventBodySessionMessage{From: core.Sender{Type: core.SenderSession}, Text: "peer says hi"})
 	parent := projectionMailboxEvent("parent:1", "parent", false, 10, core.MailboxEventBodyParentMessage{Text: "parent says hi"})
@@ -1934,9 +1939,22 @@ func TestMessageTimeAdvancesOnlyForAgentAndUserText(t *testing.T) {
 				Content: map[string]core.ElicitationValue{"action": core.ElicitationValueString("implement")}})
 			projectionApplyObservation(t, s, core.RelayObservationElicitationResolved{ElicitationID: "plan-review-1", Action: "accept", Reply: &reply})
 		}, 200},
+		{"elicitation cancelled", func(t *testing.T, s *core.MaterializedSession) {
+			projectionApplyObservation(t, s, core.RelayObservationElicitationRequested{Request: request})
+			reply := request.ReplyText(&core.ElicitationResponse{Action: core.ElicitationResponseCancel})
+			projectionApplyObservation(t, s, core.RelayObservationElicitationResolved{ElicitationID: "plan-review-1", Action: "cancel", Reply: &reply})
+		}, -1},
+		{"elicitation declined", func(t *testing.T, s *core.MaterializedSession) {
+			projectionApplyObservation(t, s, core.RelayObservationElicitationRequested{Request: request})
+			reply := request.ReplyText(&core.ElicitationResponse{Action: core.ElicitationResponseDecline})
+			projectionApplyObservation(t, s, core.RelayObservationElicitationResolved{ElicitationID: "plan-review-1", Action: "decline", Reply: &reply})
+		}, -1},
 		{"decision card response", func(t *testing.T, s *core.MaterializedSession) {
 			projectionDeliverMailbox(t, s, decision)
 		}, 15},
+		{"decision card dismissal", func(t *testing.T, s *core.MaterializedSession) {
+			projectionDeliverMailbox(t, s, decisionDismiss)
+		}, -1},
 		{"peer session message", func(t *testing.T, s *core.MaterializedSession) {
 			projectionDeliverMailbox(t, s, peer)
 		}, -1},
@@ -1998,10 +2016,20 @@ func TestQueuedUserMessageMovesMessageTimeWhenSentNotWhenStarted(t *testing.T) {
 // CreatedAtMs, stamped when the mail is accepted), never from when it is
 // delivered to the agent.
 func TestUserMailboxMessageMovesMessageTimeOnAcceptAtCreatedAtMs(t *testing.T) {
-	user := core.Sender{Type: core.SenderUser}
-	card := core.DecisionCard{DecisionID: "dec_1", Headline: "Which?"}
-	userMail := func(key string, createdAtMs uint64) core.MailboxEvent {
-		return projectionMailboxEvent(key, "decision", true, createdAtMs, core.MailboxEventBodySessionMessage{From: user, Text: "Approved"})
+	card := core.DecisionCard{
+		DecisionID: "dec_1",
+		Headline:   "Which?",
+		Options:    []core.DecisionOption{{ID: "ship", Label: "Ship it"}},
+	}
+	userMail := func(decisionID string, createdAtMs int64) core.MailboxEvent {
+		c := card
+		c.DecisionID = decisionID
+		return core.DecisionResponseMailboxEvent(c, core.DecisionResponseKindOption, "ship", "", createdAtMs)
+	}
+	dismissMail := func(decisionID string, createdAtMs int64) core.MailboxEvent {
+		c := card
+		c.DecisionID = decisionID
+		return core.DecisionResponseMailboxEvent(c, core.DecisionResponseKindDismiss, "", "", createdAtMs)
 	}
 	accept := func(t *testing.T, s *core.MaterializedSession, event core.MailboxEvent) {
 		t.Helper()
@@ -2010,7 +2038,7 @@ func TestUserMailboxMessageMovesMessageTimeOnAcceptAtCreatedAtMs(t *testing.T) {
 
 	// Accepting a response stamps it at once; delivery later does not move it.
 	session := core.MaterializedSessionEmpty("session-1")
-	response := userMail("decision-response:card-1", 10)
+	response := userMail("card-1", 10)
 	accept(t, &session, response)
 	if got := projectionMessageAt(&session); got != 10 {
 		t.Fatalf("after accepting the response = %d, want 10", got)
@@ -2022,6 +2050,13 @@ func TestUserMailboxMessageMovesMessageTimeOnAcceptAtCreatedAtMs(t *testing.T) {
 	projectionApplyObservation(t, &session, projectionHookDelivery([]core.MailboxEvent{response}, "PostToolUse", "lease-1"))
 	if got := projectionMessageAt(&session); got != 200 {
 		t.Fatalf("delivery at 300 moved the time to %d, want 200", got)
+	}
+	// Dismissing another card later does not advance an existing watermark.
+	dismissed := dismissMail("card-dismiss", 500)
+	accept(t, &session, dismissed)
+	projectionApplyObservation(t, &session, projectionHookDelivery([]core.MailboxEvent{dismissed}, "PostToolUse", "lease-2"))
+	if got := projectionMessageAt(&session); got != 200 {
+		t.Fatalf("dismissal at 500 moved the time to %d, want 200", got)
 	}
 
 	// A question on an open card is also the person's message.
@@ -2037,14 +2072,15 @@ func TestUserMailboxMessageMovesMessageTimeOnAcceptAtCreatedAtMs(t *testing.T) {
 
 	// A delivery that is the first the projection sees of the mail accepts it.
 	replay := core.MaterializedSessionEmpty("session-3")
-	projectionApplyObservation(t, &replay, projectionHookDelivery([]core.MailboxEvent{userMail("decision-response:card-3", 30)}, "PostToolUse", "lease-3"))
+	projectionApplyObservation(t, &replay, projectionHookDelivery([]core.MailboxEvent{userMail("card-3", 30)}, "PostToolUse", "lease-3"))
 	if got := projectionMessageAt(&replay); got != 30 {
 		t.Fatalf("delivery-only replay = %d, want 30 and not its delivery time 100", got)
 	}
 
-	// Mail with no send time, and mail the person did not write, never count.
+	// Dismissals, mail with no send time, and mail the person did not write never count.
 	for name, event := range map[string]core.MailboxEvent{
-		"unstamped": userMail("decision-response:card-4", 0),
+		"dismissal": dismissMail("card-dismiss-only", 999),
+		"unstamped": userMail("card-4", 0),
 		"peer":      projectionMailboxEvent("peer:1", "session", false, 999, core.MailboxEventBodySessionMessage{From: core.Sender{Type: core.SenderSession}, Text: "hi"}),
 		"parent":    projectionMailboxEvent("parent:1", "parent", false, 999, core.MailboxEventBodyParentMessage{Text: "hi"}),
 		"sub-agent": projectionMailboxEvent("subagent:1", "subagent", true, 999, core.MailboxEventBodySubagentFinished{Report: &core.SubagentFinishedReport{ChildSessionID: "child-1"}}),
@@ -2169,8 +2205,12 @@ func TestCanonicalRestoreDerivesTheMessageTimeFromTextAndQueuedPrompts(t *testin
 		}
 		return restored
 	}
-	reply := projectionMailboxEvent("decision-response:card-1", "decision", true, 15,
-		core.MailboxEventBodySessionMessage{From: core.Sender{Type: core.SenderUser}, Text: "Approved"})
+	card := core.DecisionCard{
+		DecisionID: "card-1",
+		Headline:   "Which?",
+		Options:    []core.DecisionOption{{ID: "ship", Label: "Ship it"}},
+	}
+	reply := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "ship", "", 15)
 	session := core.MaterializedSessionEmpty("session-1")
 	projectionDeliverMailbox(t, &session, reply)
 	if row := projectionFindItem(&session, core.MessageItemID(reply.Key)); row == nil || row.LastChangedAtMs <= 15 {
@@ -2181,6 +2221,14 @@ func TestCanonicalRestoreDerivesTheMessageTimeFromTextAndQueuedPrompts(t *testin
 	}
 	if restored := restore(t, session); projectionMessageAt(&restored) != 15 {
 		t.Fatalf("restored time = %d, want the mail's 15 and not its delivery time", projectionMessageAt(&restored))
+	}
+
+	// Dismissing another card at a newer time does not bump the restored watermark.
+	dismissCard := card
+	dismissCard.DecisionID = "card-dismiss"
+	projectionDeliverMailbox(t, &session, core.DecisionResponseMailboxEvent(dismissCard, core.DecisionResponseKindDismiss, "", "", 999))
+	if restored := restore(t, session); projectionMessageAt(&restored) != 15 {
+		t.Fatalf("restored time after dismissal = %d, want 15", projectionMessageAt(&restored))
 	}
 
 	projectionApplyObservation(t, &session, projectionAgentChunk("answer", "m1"))
@@ -2194,8 +2242,9 @@ func TestCanonicalRestoreDerivesTheMessageTimeFromTextAndQueuedPrompts(t *testin
 		t.Fatalf("restored time = %d, want the queued prompt's %d", projectionMessageAt(&restored), agentAt+1_000)
 	}
 
-	unstamped := projectionMailboxEvent("decision-response:card-2", "decision", true, 0,
-		core.MailboxEventBodySessionMessage{From: core.Sender{Type: core.SenderUser}, Text: "Approved"})
+	unstampedCard := card
+	unstampedCard.DecisionID = "card-2"
+	unstamped := core.DecisionResponseMailboxEvent(unstampedCard, core.DecisionResponseKindOption, "ship", "", 0)
 	other := core.MaterializedSessionEmpty("session-2")
 	projectionDeliverMailbox(t, &other, unstamped)
 	if restored := restore(t, other); restored.LastMessageAtMs != nil {

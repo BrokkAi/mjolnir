@@ -143,8 +143,17 @@ func TestHasUserTextCountsOnlyTextThePersonWrote(t *testing.T) {
 	mail := func(source string, body MailboxEventBody) *TranscriptItem {
 		return &TranscriptItem{StableID: MessageItemID("k"), Body: TranscriptBodyMessage{Event: &MailboxEvent{Key: "k", Source: source, Body: body}}}
 	}
-	decision := MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: "Approved"}
-	question, err := ValidateDecisionQuestion(DecisionCard{DecisionID: "dec_1", Headline: "Which?"}, "Why?", 1, 25)
+	card := DecisionCard{
+		DecisionID: "dec_1",
+		Headline:   "Which?",
+		Options:    []DecisionOption{{ID: "ship", Label: "Ship it"}},
+	}
+	decisionOption := DecisionResponseMailboxEvent(card, DecisionResponseKindOption, "ship", "", 10)
+	decisionNote := DecisionResponseMailboxEvent(card, DecisionResponseKindNote, "", "Wait a day", 10)
+	decisionNoteDismissPhrase := DecisionResponseMailboxEvent(card, DecisionResponseKindNote, "", decisionResponseDismissInstruction, 10)
+	decisionDismiss := DecisionResponseMailboxEvent(card, DecisionResponseKindDismiss, "", "", 10)
+	decisionRaw := MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: "Approved"}
+	question, err := ValidateDecisionQuestion(card, "Why?", 1, 25)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,23 +161,27 @@ func TestHasUserTextCountsOnlyTextThePersonWrote(t *testing.T) {
 		item *TranscriptItem
 		want bool
 	}{
-		"typed prompt":            {user("user:prompt-1", text("fix the bug")), true},
-		"bare command id":         {user("web-prompt-2", text("fix the bug")), true},
-		"image only":              {user("user:prompt-3", image), false},
-		"blank text with image":   {user("user:prompt-3", text(" \n"), image), false},
-		"text with image":         {user("user:prompt-3", image, text("look")), true},
-		"hidden context only":     {user("user:prompt-4", text(hidden)), false},
-		"hidden context and text": {user("user:prompt-4", text(hidden+"\nreal text")), true},
-		"auto continue":           {user("user:auto-continue-1-1", text("Continue.")), false},
-		"harness note":            {user("user:prompt-5", text("[HARNESS NOTE: summarize the request]")), false},
-		"decision response":       {mail("decision", decision), true},
-		"decision question":       {mail(question.Source, question.Body), true},
-		"blank decision response": {mail("decision", MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: " "}), false},
-		"parent message":          {mail("parent", MailboxEventBodyParentMessage{Text: "do this"}), false},
-		"peer session message":    {mail("session", MailboxEventBodySessionMessage{From: Sender{Type: SenderSession}, Text: "hello"}), false},
-		"sub-agent report":        {mail("subagent", MailboxEventBodySubagentFinished{}), false},
-		"agent text":              {&TranscriptItem{Body: TranscriptBodyAgent{Chunks: []json.RawMessage{transcriptTestTextChunk("answer", nil)}}}, false},
-		"agent thought":           {&TranscriptItem{Body: TranscriptBodyThought{Chunks: []json.RawMessage{transcriptTestTextChunk("thinking", nil)}}}, false},
+		"typed prompt":                 {user("user:prompt-1", text("fix the bug")), true},
+		"bare command id":              {user("web-prompt-2", text("fix the bug")), true},
+		"image only":                   {user("user:prompt-3", image), false},
+		"blank text with image":        {user("user:prompt-3", text(" \n"), image), false},
+		"text with image":              {user("user:prompt-3", image, text("look")), true},
+		"hidden context only":          {user("user:prompt-4", text(hidden)), false},
+		"hidden context and text":      {user("user:prompt-4", text(hidden+"\nreal text")), true},
+		"auto continue":                {user("user:auto-continue-1-1", text("Continue.")), false},
+		"harness note":                 {user("user:prompt-5", text("[HARNESS NOTE: summarize the request]")), false},
+		"decision option":              {mail(decisionOption.Source, decisionOption.Body), true},
+		"decision note":                {mail(decisionNote.Source, decisionNote.Body), true},
+		"decision note dismiss phrase": {mail(decisionNoteDismissPhrase.Source, decisionNoteDismissPhrase.Body), true},
+		"decision dismiss":             {mail(decisionDismiss.Source, decisionDismiss.Body), false},
+		"decision raw legacy fallback": {mail("decision", decisionRaw), true},
+		"decision question":            {mail(question.Source, question.Body), true},
+		"blank decision response":      {mail("decision", MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: " "}), false},
+		"parent message":               {mail("parent", MailboxEventBodyParentMessage{Text: "do this"}), false},
+		"peer session message":         {mail("session", MailboxEventBodySessionMessage{From: Sender{Type: SenderSession}, Text: "hello"}), false},
+		"sub-agent report":             {mail("subagent", MailboxEventBodySubagentFinished{}), false},
+		"agent text":                   {&TranscriptItem{Body: TranscriptBodyAgent{Chunks: []json.RawMessage{transcriptTestTextChunk("answer", nil)}}}, false},
+		"agent thought":                {&TranscriptItem{Body: TranscriptBodyThought{Chunks: []json.RawMessage{transcriptTestTextChunk("thinking", nil)}}}, false},
 	} {
 		if got := c.item.HasUserText(); got != c.want {
 			t.Errorf("%s: HasUserText = %v, want %v", name, got, c.want)
