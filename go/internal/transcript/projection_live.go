@@ -118,7 +118,7 @@ func MaterializedSessionFromLiveBaseline(baseline *core.LiveSessionBaseline) (co
 			Body:            core.TranscriptBodySystem{Text: questionUnavailable.English(), Words: &questionUnavailable},
 		})
 	}
-	projection.LastMessageAtMs = latestMessageTextAtMs(projection.Transcript)
+	projection.LastMessageAtMs = latestMessageTextAtMs(projection.Transcript, projection.QueuedPrompts)
 	if err := projection.Validate(); err != nil {
 		return core.MaterializedSession{}, err
 	}

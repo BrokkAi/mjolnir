@@ -1903,7 +1903,7 @@ func TestMessageTimeAdvancesOnlyForAgentAndUserText(t *testing.T) {
 		{"typed prompt starts", func(t *testing.T, s *core.MaterializedSession) {
 			projectionApplyObservation(t, s, projectionQueued("prompt-1", projectionPrompt("fix it"), 10))
 			projectionApplyObservation(t, s, projectionStarted("prompt-1", 20))
-		}, 20},
+		}, 10},
 		{"image-only prompt", func(t *testing.T, s *core.MaterializedSession) {
 			projectionApplyObservation(t, s, projectionQueued("prompt-1", imagePrompt, 10))
 			projectionApplyObservation(t, s, projectionStarted("prompt-1", 20))
@@ -1927,7 +1927,7 @@ func TestMessageTimeAdvancesOnlyForAgentAndUserText(t *testing.T) {
 		{"steered prompt", func(t *testing.T, s *core.MaterializedSession) {
 			projectionStartPromptAndQueueASteer(t, s)
 			projectionSteerPrompt2(t, s)
-		}, 500},
+		}, 10},
 		{"elicitation text reply", func(t *testing.T, s *core.MaterializedSession) {
 			projectionApplyObservation(t, s, core.RelayObservationElicitationRequested{Request: request})
 			reply := request.ReplyText(&core.ElicitationResponse{Action: core.ElicitationResponseAccept,
@@ -1954,6 +1954,43 @@ func TestMessageTimeAdvancesOnlyForAgentAndUserText(t *testing.T) {
 				t.Fatalf("message time = %d, want %d", got, c.want)
 			}
 		})
+	}
+}
+
+// A person's message counts from when it is sent (queued), not from when its
+// turn starts.
+func TestQueuedUserMessageMovesMessageTimeWhenSentNotWhenStarted(t *testing.T) {
+	session := core.MaterializedSessionEmpty("session-1")
+	projectionApplyObservation(t, &session, projectionQueued("prompt-1", projectionPrompt("first"), 50))
+	projectionApplyObservation(t, &session, projectionStarted("prompt-1", 60))
+	projectionApplyObservation(t, &session, projectionQueued("prompt-2", projectionPrompt("second"), 100))
+	if got := projectionMessageAt(&session); got != 100 {
+		t.Fatalf("after queueing while a turn runs = %d, want 100", got)
+	}
+	// Starting the queued prompt later does not move it.
+	projectionApplyObservation(t, &session, projectionPromptCompleted("prompt-1", "end_turn"))
+	projectionApplyObservation(t, &session, projectionStarted("prompt-2", 300))
+	if got := projectionMessageAt(&session); got != 100 {
+		t.Fatalf("after starting the queued prompt at 300 = %d, want 100", got)
+	}
+	projectionApplyObservation(t, &session, projectionAgentChunk("answer", "m1"))
+	agentAt := session.AppliedEventOrdinal * 100
+	if got := projectionMessageAt(&session); got != int64(agentAt) || got <= 100 {
+		t.Fatalf("after the agent text = %d, want %d", got, agentAt)
+	}
+	projectionApplyObservation(t, &session, projectionQueued("prompt-3", projectionPrompt("third"), 100))
+	projectionApplyObservation(t, &session, projectionPromptCompleted("prompt-2", "end_turn"))
+	projectionApplyObservation(t, &session, projectionStarted("prompt-3", 900))
+	if got := projectionMessageAt(&session); got != int64(agentAt) {
+		t.Fatalf("starting a queued prompt moved the time to %d, want %d", got, agentAt)
+	}
+
+	// A generated prompt waiting in the queue is not a message.
+	generated := core.MaterializedSessionEmpty("session-2")
+	projectionApplyObservation(t, &generated, projectionQueued("auto-continue-1-1", projectionPrompt("Continue."), 100))
+	projectionApplyObservation(t, &generated, projectionQueued("mailbox-wake-3", projectionPrompt("You have mail."), 100))
+	if got := projectionMessageAt(&generated); got != -1 {
+		t.Fatalf("generated queued prompts set the time to %d", got)
 	}
 }
 
@@ -2036,6 +2073,63 @@ func TestMessageTimeIsDerivedFromTheTranscriptWhenThereIsNoEventStream(t *testin
 	}
 	if got := projectionMessageAt(&adopted); got != 55 {
 		t.Fatalf("adopted message time = %d, want 55", got)
+	}
+	// A prompt still waiting in the queue was sent when it was queued.
+	waiting, err := MaterializedSessionFromLiveBaseline(&core.LiveSessionBaseline{
+		State:                   state,
+		Queue:                   []core.LiveQueuedCommand{{CommandID: "prompt-2", Command: projectionPrompt("next"), CreatedAtMs: 77}, {CommandID: "auto-continue-1-1", Command: projectionPrompt("Continue."), CreatedAtMs: 99}},
+		Questions:               []core.ElicitationRequest{},
+		DeliveredInitialPrompts: []core.LiveQueuedCommand{{CommandID: "prompt-1", Command: projectionPrompt("the brief"), CreatedAtMs: 55}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := projectionMessageAt(&waiting); got != 77 {
+		t.Fatalf("adopted message time with a queued prompt = %d, want 77", got)
+	}
+}
+
+// The stored watermark is the time of the text, not of the later stream close
+// that changes the item.
+func TestCanonicalRoundTripKeepsTheMessageTimeAndLegacyArchivesRecomputeIt(t *testing.T) {
+	session := core.MaterializedSessionEmpty("session-1")
+	projectionApplyObservation(t, &session, projectionAgentChunk("answer", "m1"))
+	messageID := schema.MessageId("m1")
+	projectionApplyObservation(t, &session, projectionUpdate(schema.SessionUpdate{
+		Kind: schema.SessionUpdateKindAgentMessageChunk,
+		AgentMessageChunk: &schema.ContentChunk{MessageID: &messageID, Content: schema.ContentBlock{
+			Kind: schema.ContentBlockKindImage, Image: &schema.ImageContent{Data: "abc", MimeType: "image/png"}}},
+	}))
+	if got, changed := projectionMessageAt(&session), session.Transcript[0].LastChangedAtMs; got != 100 || changed != 200 {
+		t.Fatalf("message time %d and item change time %d, want 100 and 200", got, changed)
+	}
+	canonical, err := CanonicalSessionFromMaterialized(&session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(canonical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded core.CanonicalSessionSnapshot
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := MaterializedSessionFromCanonical("session-1", &decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := projectionMessageAt(&restored); got != 100 {
+		t.Fatalf("restored message time = %d, want 100", got)
+	}
+
+	decoded.Session.LastMessageAtMs = nil
+	legacy, err := MaterializedSessionFromCanonical("session-1", &decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := projectionMessageAt(&legacy); got != 200 {
+		t.Fatalf("legacy archive message time = %d, want the transcript's 200", got)
 	}
 }
 

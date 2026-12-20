@@ -103,7 +103,7 @@ func MaterializedSessionFromEntries(
 		AppliedEventOrdinal: latestSeq,
 		AppliedEventDigest:  appliedEventDigest,
 		LastActivityAtMs:    lastActivityAtMs,
-		LastMessageAtMs:     latestMessageTextAtMs(transcript),
+		LastMessageAtMs:     latestMessageTextAtMs(transcript, queuedPrompts),
 		Execution:           execution,
 		Configuration:       configuration,
 		Transcript:          transcript,
@@ -114,11 +114,27 @@ func MaterializedSessionFromEntries(
 	}
 }
 
-func latestMessageTextAtMs(items []*core.TranscriptItem) *int64 {
+func latestMessageTextAtMs(items []*core.TranscriptItem, queued []core.MaterializedQueuedPrompt) *int64 {
 	var latest *int64
 	for _, item := range items {
 		if item.HasMessageText() && (latest == nil || item.LastChangedAtMs > *latest) {
-			latest = &item.LastChangedAtMs
+			at := item.LastChangedAtMs
+			latest = &at
+		}
+	}
+	for i := range queued {
+		entry := &queued[i]
+		if !queuedIsPrompt(entry) {
+			continue
+		}
+		content, err := queuedContentRaw(entry.Content)
+		if err != nil {
+			continue
+		}
+		item := core.TranscriptItem{StableID: "user:" + entry.CommandID, Body: core.TranscriptBodyUser{Content: content}}
+		if item.HasUserText() && (latest == nil || entry.QueuedAtMs > *latest) {
+			at := entry.QueuedAtMs
+			latest = &at
 		}
 	}
 	return latest
@@ -407,6 +423,7 @@ func CanonicalSessionFromMaterializedOwned(materialized core.MaterializedSession
 		Session: core.CanonicalSessionState{
 			Execution:        execution,
 			LastActivityAtMs: materialized.LastActivityAtMs,
+			LastMessageAtMs:  materialized.LastMessageAtMs,
 			SessionTitle:     materialized.SessionTitle,
 			Configuration:    materialized.Configuration,
 		},
@@ -512,17 +529,24 @@ func MaterializedSessionFromCanonical(sessionID string, canonical *core.Canonica
 	default:
 		execution = core.MaterializedExecutionStateIdle{}
 	}
+	queuedPrompts := MaterializedQueuedPromptsFromCanonical(canonical.QueuedPrompts)
+	// The archived watermark is exact; only an archive from before it was
+	// stored falls back to the transcript and queued prompts.
+	lastMessageAtMs := canonical.Session.LastMessageAtMs
+	if lastMessageAtMs == nil {
+		lastMessageAtMs = latestMessageTextAtMs(transcript, queuedPrompts)
+	}
 	return core.MaterializedSession{
 		SessionID:           sessionID,
 		AppliedEventOrdinal: canonical.EventFrontier,
 		AppliedEventDigest:  canonical.EventFrontierDigest,
 		LastActivityAtMs:    canonical.Session.LastActivityAtMs,
-		LastMessageAtMs:     latestMessageTextAtMs(transcript),
+		LastMessageAtMs:     lastMessageAtMs,
 		Execution:           execution,
 		SessionTitle:        canonical.Session.SessionTitle,
 		Configuration:       cloneSessionConfiguration(canonical.Session.Configuration),
 		Transcript:          transcript,
-		QueuedPrompts:       MaterializedQueuedPromptsFromCanonical(canonical.QueuedPrompts),
+		QueuedPrompts:       queuedPrompts,
 		// Checkpoint archives carry neither turn nor command-result identity.
 	}, nil
 }

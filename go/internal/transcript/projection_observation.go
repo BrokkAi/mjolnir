@@ -209,7 +209,7 @@ func projectSteeredPrompt(
 	}
 	upsert(mutation, item)
 	if item.HasUserText() {
-		recordMessageTextAtMs(mutation, event.RecordedAtMs)
+		recordMessageTextAtMs(mutation, entry.QueuedAtMs)
 	}
 	return nil
 }
@@ -701,6 +701,11 @@ func projectCommandQueued(
 			AcceptedOrdinal: &accepted,
 		})
 		setQueue(mutation, queue)
+		// The person sent this message now, not when its turn starts.
+		queuedItem := core.TranscriptItem{StableID: "user:" + commandID, Body: core.TranscriptBodyUser{Content: content}}
+		if queuedItem.HasUserText() {
+			recordMessageTextAtMs(mutation, observation.CreatedAtMs)
+		}
 		return nil
 	}
 	switch command := observation.Command.(type) {
@@ -798,8 +803,10 @@ func projectCommandStarted(
 				item.Body = core.TranscriptBodyUser{Content: content}
 			}
 			upsert(mutation, item)
+			// The message was sent when it was queued; starting its turn
+			// later is not a new message.
 			if item.HasUserText() {
-				recordMessageTextAtMs(mutation, startedAtMs)
+				recordMessageTextAtMs(mutation, entry.QueuedAtMs)
 			}
 			setExecution(mutation, core.MaterializedExecutionStateRunning{StartedAtMs: startedAtMs})
 			turn := &core.MaterializedTurn{
