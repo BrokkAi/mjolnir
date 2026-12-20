@@ -120,7 +120,7 @@ func (s *RelaySnapshot) ApplyStatefulObservation(stateful StatefulObservation, o
 			return err
 		}
 	case RelayObservationCommandStarted:
-		if err := s.ApplyCommandStarted(observation.CommandID, observation.StartedAtMs); err != nil {
+		if err := s.ApplyCommandStarted(observation.CommandID, observation.StartedAtMs, ordinal); err != nil {
 			return err
 		}
 	case RelayObservationCommandCompleted:

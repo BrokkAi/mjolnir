@@ -436,7 +436,7 @@ func (s *RelaySnapshot) closeAssistantContext() {
 	editAssessmentContext(s, func(context *ContextHistory) { context.OpenAssistantID = nil })
 }
 
-func (s *RelaySnapshot) applyCommandStartedContext(commandID string) {
+func (s *RelaySnapshot) applyCommandStartedContext(commandID string, ordinal uint64) {
 	if dispatch, ok := s.Dispatches[commandID]; ok && RelayCommandKindOf(dispatch.Command) == RelayCommandKindPrompt {
 		// A withdrawn old permission may resolve after the next turn starts.
 		// It must never mark that newer prompt cancelled.
@@ -444,10 +444,10 @@ func (s *RelaySnapshot) applyCommandStartedContext(commandID string) {
 			return strings.HasPrefix(id, ToolPermissionIDPrefix)
 		})
 	}
-	s.applyDeliveredCommandContext(commandID, true)
+	s.applyDeliveredCommandContext(commandID, true, ordinal)
 }
 
-func (s *RelaySnapshot) applyDeliveredCommandContext(id string, commandStarted bool) {
+func (s *RelaySnapshot) applyDeliveredCommandContext(id string, commandStarted bool, ordinal uint64) {
 	snapshot := s
 	dispatch, known := snapshot.Dispatches[id]
 	if wake, ok := dispatch.Command.(RelayCommandMailboxWake); known && ok && !IsRestartContinuation(id) {
@@ -495,7 +495,7 @@ func (s *RelaySnapshot) applyDeliveredCommandContext(id string, commandStarted b
 			}
 			editAssessmentContext(snapshot, func(context *ContextHistory) {
 				if context.User(id, prompt) && snapshot.MessageStream != nil {
-					snapshot.MessageStream.FormReplies = ""
+					snapshot.MessageStream.resetExchange(ordinal)
 				}
 			})
 		}

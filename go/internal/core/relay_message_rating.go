@@ -10,12 +10,56 @@ import (
 // MessageStream follows the transcript across turns. A provider may resume
 // the same item after a tool call or interleave chunks of different items.
 // Its first event identifies the card, its last event identifies the job.
+//
+// ExchangeStart, TentativeRevision, and ClosedRevision track the per-question
+// answer latch (Open -> Tentative -> Closed at >= 0.85, at most two Answer
+// cards per user prompt or typed form follow-up). Storing message revisions
+// (journal ordinals) keeps out-of-order verdicts and prior-exchange retries
+// from suppressing earlier messages or closing a newer question.
 type MessageStream struct {
-	FormReplies string          `json:"form_replies,omitempty"`
-	Open        string          `json:"open"`
-	Position    MessagePosition `json:"position"`
-	Last        uint64          `json:"last"`
-	AtMs        int64           `json:"at_ms"`
+	FormReplies       string          `json:"form_replies,omitempty"`
+	ExchangeStart     uint64          `json:"exchange_start,omitempty"`
+	TentativeRevision uint64          `json:"tentative_revision,omitempty"`
+	ClosedRevision    uint64          `json:"closed_revision,omitempty"`
+	Open              string          `json:"open"`
+	Position          MessagePosition `json:"position"`
+	Last              uint64          `json:"last"`
+	AtMs              int64           `json:"at_ms"`
+}
+
+// MessageRatingPolicyResult records the per-question latch state and cutoffs
+// applied when serializing a message rating verdict for decision logging.
+type MessageRatingPolicyResult struct {
+	QuestionState string
+	RawCutoff     float64
+	AppliedCutoff float64
+	Answer        bool
+}
+
+func (m *MessageStream) resetExchange(ordinal uint64) {
+	m.FormReplies = ""
+	m.reopenExchange(ordinal)
+}
+
+func (m *MessageStream) reopenExchange(ordinal uint64) {
+	m.ExchangeStart = ordinal
+	m.TentativeRevision = 0
+	m.ClosedRevision = 0
+}
+
+func (m *MessageStream) recordAnswer(revision uint64, answerYes float64) {
+	if revision <= m.ExchangeStart {
+		return
+	}
+	if answerYes >= fixedAnswerCutoff {
+		if m.ClosedRevision == 0 || revision < m.ClosedRevision {
+			m.ClosedRevision = revision
+		}
+		return
+	}
+	if m.TentativeRevision == 0 || revision < m.TentativeRevision {
+		m.TentativeRevision = revision
+	}
 }
 
 type MessagePosition struct {
@@ -81,7 +125,7 @@ func (s *RelaySnapshot) finishMessage() {
 // Keep the person's own words alongside their original question. Form
 // labels and permission decisions do not become questions. This context
 // belongs only to subsequent ratings, never to authorization or control.
-func (s *RelaySnapshot) recordRatingReply(input *TrustedUserInput) {
+func (s *RelaySnapshot) recordRatingReply(input *TrustedUserInput, ordinal uint64) {
 	if s.ManagedSubagent || input.Decision() != TrustedUserDecisionAnswerAccepted {
 		return
 	}
@@ -101,6 +145,7 @@ func (s *RelaySnapshot) recordRatingReply(input *TrustedUserInput) {
 		s.MessageStream = &MessageStream{}
 	}
 	appendTrimmed(&s.MessageStream.FormReplies, "\n\nUser follow-up\n"+strings.Join(values, "\n"))
+	s.MessageStream.reopenExchange(ordinal)
 }
 
 // A form can make an answer worth showing before the provider finishes
@@ -158,6 +203,47 @@ func (s *RelaySnapshot) queueMessage() {
 	s.PendingRatings[id] = NewSharedSnapshot(a)
 }
 
+// ApplyMessageAnswerPolicy folds the current exchange's answer latch into
+// glide.AnswerCutoff before the worker journals the assessment, so Relevance()
+// and journal replay stay identical without extra replay rules.
+func (s *RelaySnapshot) ApplyMessageAnswerPolicy(a *TurnAssessment, glide *Probabilities) *MessageRatingPolicyResult {
+	if glide == nil || glide.Answer == nil || glide.Importance == nil {
+		return nil
+	}
+	rawCutoff := fixedAnswerCutoff
+	if glide.AnswerCutoff != nil {
+		rawCutoff = *glide.AnswerCutoff
+	}
+	appliedCutoff := rawCutoff
+	state := "open"
+	alreadyAnsweredItem := a.Message != nil && a.Message.Answer
+	stream := s.MessageStream
+	switch {
+	case alreadyAnsweredItem:
+		state = "resumed_answer"
+	case stream == nil || a.Revision <= stream.ExchangeStart:
+		state = "prior_exchange"
+	case stream.ClosedRevision > 0 && a.Revision > stream.ClosedRevision:
+		state = "closed"
+		appliedCutoff = messageAnswerClosedCutoff
+		cutoff := appliedCutoff
+		glide.AnswerCutoff = &cutoff
+	case stream.TentativeRevision > 0 && a.Revision > stream.TentativeRevision:
+		state = "tentative"
+		appliedCutoff = max(rawCutoff, fixedAnswerCutoff)
+		cutoff := appliedCutoff
+		glide.AnswerCutoff = &cutoff
+	}
+	rel := glide.Relevance()
+	answer := alreadyAnsweredItem || (rel != nil && rel.Answer)
+	return &MessageRatingPolicyResult{
+		QuestionState: state,
+		RawCutoff:     rawCutoff,
+		AppliedCutoff: appliedCutoff,
+		Answer:        answer,
+	}
+}
+
 func (s *RelaySnapshot) applyMessageRating(a *TurnAssessment, ordinal uint64) {
 	if a.Status == StatusFailed {
 		s.PendingRatings[a.TurnID] = NewSharedSnapshot(*a)
@@ -169,6 +255,9 @@ func (s *RelaySnapshot) applyMessageRating(a *TurnAssessment, ordinal uint64) {
 	}
 	pos := *a.Message
 	rating := a.Glide.Relevance()
+	if rating != nil && rating.Answer && s.MessageStream != nil {
+		s.MessageStream.recordAnswer(a.Revision, a.Glide.Answer.Probabilities.Yes)
+	}
 	if rating == nil || !rating.Answer && rating.Importance < 3 && pos.Published == 0 {
 		return
 	}

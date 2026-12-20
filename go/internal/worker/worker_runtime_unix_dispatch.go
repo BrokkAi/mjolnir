@@ -1357,9 +1357,12 @@ func applyVerdictResult(ctx context.Context, relay *RelayCell, verdict *VerdictC
 			attempt.finish("unchanged", reason)
 			return nil
 		}
-		reason, err := guard.applyGlideAssessment(generation, result.answer)
+		reason, appliedRating, err := guard.applyGlideAssessmentWithRating(generation, result.answer)
 		if err != nil {
 			return err
+		}
+		if appliedRating != nil {
+			attempt.recordAppliedRating(*appliedRating)
 		}
 		attempt.finish("applied", reason)
 		if reason != "user_input_required" {

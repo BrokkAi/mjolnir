@@ -427,7 +427,7 @@ func updateHandled(snapshot *RelaySnapshot, commandID string, edit func(*Handled
 	return true
 }
 
-func (s *RelaySnapshot) ApplyCommandStarted(commandID string, startedAtMs int64) error {
+func (s *RelaySnapshot) ApplyCommandStarted(commandID string, startedAtMs int64, ordinal uint64) error {
 	snapshot := s
 
 	dispatch, ok := snapshot.Dispatches[commandID]
@@ -526,7 +526,7 @@ func (s *RelaySnapshot) ApplyCommandStarted(commandID string, startedAtMs int64)
 	}
 
 	s.FinalizeSteeringAndCancelling()
-	s.applyCommandStartedContext(commandID)
+	s.applyCommandStartedContext(commandID, ordinal)
 	if _, err := s.CompactTerminalCommands(); err != nil {
 		return err
 	}
@@ -740,6 +740,9 @@ func (s *RelaySnapshot) ApplyCommandQueued(commandID string, command RelayComman
 	case RelayCommandSeedAssessmentContext:
 		context := command.Context
 		snapshot.AssessmentContext = &context
+		if snapshot.MessageStream != nil {
+			snapshot.MessageStream.reopenExchange(ordinal)
+		}
 		if a := snapshot.Assessment; a != nil && a.Current() &&
 			!(a.Action != nil && (*a.Action == AssessmentActionRetryProvider || *a.Action == AssessmentActionRecoverQuota)) {
 			updated := *a
@@ -1217,7 +1220,7 @@ func (s *RelaySnapshot) ApplyCommandCompleted(commandID string, observedKind *Re
 	s.FinalizeSteeringAndCancelling()
 	switch outcome := outcome.(type) {
 	case RelayCommandOutcomeSteered:
-		s.applyDeliveredCommandContext(outcome.QueuedCommandID, false)
+		s.applyDeliveredCommandContext(outcome.QueuedCommandID, false, ordinal)
 	case RelayCommandOutcomePrompt:
 		s.queueMessage()
 		s.applyPromptCompletionAssessment(commandID, outcome.StopReason, outcome.Diagnostic, ordinal, recordedAtMs)

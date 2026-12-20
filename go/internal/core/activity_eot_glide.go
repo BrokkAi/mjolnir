@@ -211,25 +211,29 @@ func CompactMessageState(request any) (jsonvalue.Object, error) {
 // 2026-12-18). The 10-feature L2 logistic score folds its out-of-fold
 // threshold (-2.106488774442306) into the intercept and is inverted into an
 // exact equivalent AnswerCutoff so Relevance() and older daemons replaying
-// journals evaluate p(answer=yes) >= cutoff identically. Count Unicode code
-// points in the redacted request used for classification.
+// journals evaluate p(answer=yes) >= cutoff identically. A 0.30 floor prevents
+// the calibration from promoting replies GLiDE rates strongly negative on
+// post-question follow-ups (user decision 2026-12-19, latch_floor_030). Count
+// Unicode code points in the redacted request used for classification.
 const (
-	messageV2PrevCap      = 5
-	messageV2Intercept    = 1.3552105707400153
-	messageV2WAnswerYes   = 2.2618797447645806
-	messageV2WOperatorPin = -0.006935373816028184
-	messageV2WRolePos     = 0.13793575861181304
-	messageV2WRoleFresh   = 0.610326358923397
-	messageV2WIntentPos   = 2.459852070510012
-	messageV2WImpGe3      = -0.3970413681245571
-	messageV2WLogUser     = 0.22524992599035093
-	messageV2WLogMessage  = 0.7879224630361052
-	messageV2WLogPrev     = -1.2598251365784063
-	messageV2WHasQ        = 0.2283572355005683
-	messageV2AnswerFloor  = 1e-6
+	messageV2PrevCap          = 5
+	messageV2Intercept        = 1.3552105707400153
+	messageV2WAnswerYes       = 2.2618797447645806
+	messageV2WOperatorPin     = -0.006935373816028184
+	messageV2WRolePos         = 0.13793575861181304
+	messageV2WRoleFresh       = 0.610326358923397
+	messageV2WIntentPos       = 2.459852070510012
+	messageV2WImpGe3          = -0.3970413681245571
+	messageV2WLogUser         = 0.22524992599035093
+	messageV2WLogMessage      = 0.7879224630361052
+	messageV2WLogPrev         = -1.2598251365784063
+	messageV2WHasQ            = 0.2283572355005683
+	messageV2AnswerFloor      = 1e-6
+	messageV2CutoffFloor      = 0.30
+	messageAnswerClosedCutoff = 1.01
 )
 
-func (p *Probabilities) messageAnswerCutoff(user, message string, previous int) float64 {
+func (p *Probabilities) rawMessageAnswerCutoff(user, message string, previous int) float64 {
 	opPin := p.AnswerOperatorView.Probabilities.PinAsAnswer
 	role := p.AnswerRole.Probabilities
 	rolePos := role.DirectAnswer + role.ImplicitReviewOrCheckResult + role.PartialFindingOrCorrection
@@ -255,7 +259,7 @@ func (p *Probabilities) messageAnswerCutoff(user, message string, previous int) 
 	logCut := -rest / messageV2WAnswerYes
 	switch {
 	case logCut > 0:
-		return 1.01
+		return messageAnswerClosedCutoff
 	case logCut <= logFloor:
 		if float64(messageV2WAnswerYes*logFloor)+rest >= 0 {
 			return 0.0
@@ -264,6 +268,10 @@ func (p *Probabilities) messageAnswerCutoff(user, message string, previous int) 
 	default:
 		return math.Exp(logCut)
 	}
+}
+
+func (p *Probabilities) messageAnswerCutoff(user, message string, previous int) float64 {
+	return max(p.rawMessageAnswerCutoff(user, message, previous), messageV2CutoffFloor)
 }
 
 // Relevance reads the two validated message distributions.

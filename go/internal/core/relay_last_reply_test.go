@@ -115,7 +115,7 @@ func TestRelayLastReplyPromptStarts(t *testing.T) {
 			s.HandledCommands["cmd"] = HandledRelayCommand{}
 			s.Dispatches["cmd"] = RelayDispatchRecord{Command: command, State: RelayDispatchStateQueued}
 			s.QueuedPrompts = append(s.QueuedPrompts, QueuedRelayPrompt{CommandID: "cmd"})
-			if err := s.ApplyCommandStarted("cmd", 3); err != nil {
+			if err := s.ApplyCommandStarted("cmd", 3, 3); err != nil {
 				t.Fatal(err)
 			}
 			if s.LastReplyItemID != "" || s.LastReplyItemOrdinal != 0 || !s.LastReplyItemKnown {
