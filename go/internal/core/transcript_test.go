@@ -157,12 +157,20 @@ func TestHasUserTextCountsOnlyTextThePersonWrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	form := ElicitationRequest{ID: "form-1", Message: "Confirm?\n\nDetails"}
+	formAccepted := form.ReplyText(&ElicitationResponse{Action: ElicitationResponseAccept})
+	formDeclined := form.ReplyText(&ElicitationResponse{Action: ElicitationResponseDecline})
+	formCancelled := form.ReplyText(&ElicitationResponse{Action: ElicitationResponseCancel})
 	for name, c := range map[string]struct {
 		item *TranscriptItem
 		want bool
 	}{
 		"typed prompt":                 {user("user:prompt-1", text("fix the bug")), true},
+		"typed prompt ending cancel":   {user("user:prompt-6", text("Question?\n\nCancelled")), true},
 		"bare command id":              {user("web-prompt-2", text("fix the bug")), true},
+		"elicitation accepted":         {user(ElicitationReplyItemPrefix+"10", text(formAccepted)), true},
+		"elicitation declined":         {user(ElicitationReplyItemPrefix+"11", text(formDeclined)), false},
+		"elicitation cancelled":        {user(ElicitationReplyItemPrefix+"12", text(formCancelled)), false},
 		"image only":                   {user("user:prompt-3", image), false},
 		"blank text with image":        {user("user:prompt-3", text(" \n"), image), false},
 		"text with image":              {user("user:prompt-3", image, text("look")), true},

@@ -553,6 +553,25 @@ func (r *ElicitationRequest) TrustedAnswers(response *ElicitationResponse) []Tru
 	return answers
 }
 
+const (
+	elicitationReplyAccepted  = "Accepted"
+	elicitationReplySkipped   = "Skipped"
+	elicitationReplyCancelled = "Cancelled"
+)
+
+// IsCancelledOrDeclinedElicitationReply reports whether a rendered
+// ElicitationRequest.ReplyText body represents a decline ("Skipped") or cancel
+// ("Cancelled") rather than a submitted answer. Accepted replies always render
+// "Title: value" lines or "Accepted".
+func IsCancelledOrDeclinedElicitationReply(text string) bool {
+	index := strings.LastIndex(text, "\n\n")
+	if index < 0 {
+		return false
+	}
+	tail := text[index+2:]
+	return tail == elicitationReplySkipped || tail == elicitationReplyCancelled
+}
+
 // ReplyText is the user's reply for conversation history. Mask secrets
 // here, before the runtime event or durable journal can retain them.
 func (r *ElicitationRequest) ReplyText(response *ElicitationResponse) string {
@@ -571,12 +590,12 @@ func (r *ElicitationRequest) ReplyText(response *ElicitationResponse) string {
 			lines = append(lines, submitted.title+": "+text)
 		}
 		if len(lines) == 2 {
-			lines = append(lines, "Accepted")
+			lines = append(lines, elicitationReplyAccepted)
 		}
 	case ElicitationResponseDecline:
-		lines = append(lines, "Skipped")
+		lines = append(lines, elicitationReplySkipped)
 	case ElicitationResponseCancel:
-		lines = append(lines, "Cancelled")
+		lines = append(lines, elicitationReplyCancelled)
 	}
 	return strings.Join(lines, "\n")
 }

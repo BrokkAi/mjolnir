@@ -2223,12 +2223,18 @@ func TestCanonicalRestoreDerivesTheMessageTimeFromTextAndQueuedPrompts(t *testin
 		t.Fatalf("restored time = %d, want the mail's 15 and not its delivery time", projectionMessageAt(&restored))
 	}
 
-	// Dismissing another card at a newer time does not bump the restored watermark.
+	// Dismissing another card or cancelling/declining a form at a newer time does not bump the restored watermark.
 	dismissCard := card
 	dismissCard.DecisionID = "card-dismiss"
 	projectionDeliverMailbox(t, &session, core.DecisionResponseMailboxEvent(dismissCard, core.DecisionResponseKindDismiss, "", "", 999))
+	form := core.NormalizedPlanReview("plan-review-restore", projectionParse(t, []byte(`{"plan":"do it"}`)))
+	for _, action := range []core.ElicitationAction{core.ElicitationResponseCancel, core.ElicitationResponseDecline} {
+		projectionApplyObservation(t, &session, core.RelayObservationElicitationRequested{Request: form})
+		cancelled := form.ReplyText(&core.ElicitationResponse{Action: action})
+		projectionApplyObservation(t, &session, core.RelayObservationElicitationResolved{ElicitationID: form.ID, Action: string(action), Reply: &cancelled})
+	}
 	if restored := restore(t, session); projectionMessageAt(&restored) != 15 {
-		t.Fatalf("restored time after dismissal = %d, want 15", projectionMessageAt(&restored))
+		t.Fatalf("restored time after dismissal and cancelled/declined forms = %d, want 15", projectionMessageAt(&restored))
 	}
 
 	projectionApplyObservation(t, &session, projectionAgentChunk("answer", "m1"))

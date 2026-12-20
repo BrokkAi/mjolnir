@@ -1314,7 +1314,14 @@ func (t *TranscriptItem) HasUserText() bool {
 				texts = append(texts, text)
 			}
 		}
-		return strings.TrimSpace(StripHiddenPromptContext(strings.Join(texts, "\n"))) != ""
+		visible := strings.TrimSpace(StripHiddenPromptContext(strings.Join(texts, "\n")))
+		if visible == "" {
+			return false
+		}
+		if strings.HasPrefix(t.StableID, ElicitationReplyItemPrefix) && IsCancelledOrDeclinedElicitationReply(visible) {
+			return false
+		}
+		return true
 	case TranscriptBodyMessage:
 		return body.Event.HasUserText()
 	default:
