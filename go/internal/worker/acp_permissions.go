@@ -209,26 +209,20 @@ func claudePolicyMode(enforcement *core.ExecutionEnforcement) string {
 }
 
 // claudePlanOptionMode is the permission mode a Claude plan-approval option
-// continues in, and whether it first clears the context. These IDs come from
-// claude-agent-acp 0.108.0.
-func claudePlanOptionMode(optionID string) (mode string, clearsContext bool, ok bool) {
+// continues in. These IDs come from claude-agent-acp 0.119.0
+// (permissions/options/shared.js).
+func claudePlanOptionMode(optionID string) (mode string, ok bool) {
 	switch optionID {
 	case "exit-plan-bypass":
-		return "bypassPermissions", false, true
+		return "bypassPermissions", true
 	case "exit-plan-auto":
-		return "auto", false, true
+		return "auto", true
 	case "exit-plan-accept-edits":
-		return "acceptEdits", false, true
+		return "acceptEdits", true
 	case "exit-plan-default":
-		return "default", false, true
-	case "exit-plan-clear-bypass":
-		return "bypassPermissions", true, true
-	case "exit-plan-clear-auto":
-		return "auto", true, true
-	case "exit-plan-clear-accept-edits":
-		return "acceptEdits", true, true
+		return "default", true
 	}
-	return "", false, false
+	return "", false
 }
 
 // claudePolicyPlanOption is the option that approves a Claude plan and
@@ -238,9 +232,9 @@ func claudePolicyPlanOption(request *schema.RequestPermissionRequest, enforcemen
 	policy := claudePolicyMode(enforcement)
 	for i := range request.Options {
 		option := &request.Options[i]
-		mode, clearsContext, ok := claudePlanOptionMode(string(option.OptionID))
+		mode, ok := claudePlanOptionMode(string(option.OptionID))
 		allows := option.Kind == schema.PermissionOptionKindAllowOnce || option.Kind == schema.PermissionOptionKindAllowAlways
-		if ok && mode == policy && !clearsContext && allows {
+		if ok && mode == policy && allows {
 			return option
 		}
 	}
@@ -314,10 +308,10 @@ func offeredPermissionChoices(request *schema.RequestPermissionRequest, planPerm
 	}
 	policyMode := claudePolicyMode(enforcement)
 	yes := claudePolicyPlanOption(request, enforcement)
-	// Any option in the policy's mode, its clear-context one included, lets
-	// the plan be approved without another mode.
+	// Any option in the policy's mode lets the plan be approved without
+	// another mode.
 	policyOffered := slices.ContainsFunc(request.Options, func(option schema.PermissionOption) bool {
-		mode, _, ok := claudePlanOptionMode(string(option.OptionID))
+		mode, ok := claudePlanOptionMode(string(option.OptionID))
 		return ok && mode == policyMode
 	})
 	choices := []PermissionChoice{}
@@ -328,21 +322,18 @@ func offeredPermissionChoices(request *schema.RequestPermissionRequest, planPerm
 		if yes != nil && yes.OptionID == option.OptionID {
 			continue
 		}
-		title := option.Name
-		if mode, clearsContext, ok := claudePlanOptionMode(string(option.OptionID)); ok {
-			switch {
+		if mode, ok := claudePlanOptionMode(string(option.OptionID)); ok {
 			// The policy owns the mode: with its own mode on offer, no other
 			// mode is. Without it, lower modes stay so the plan can still be
 			// approved.
-			case policyOffered && mode != policyMode:
+			if policyOffered && mode != policyMode {
 				continue
-			case mode == "bypassPermissions" && policyMode != "bypassPermissions":
+			}
+			if mode == "bypassPermissions" && policyMode != "bypassPermissions" {
 				continue
-			case clearsContext && mode == policyMode:
-				title = "Yes, clear context"
 			}
 		}
-		choices = append(choices, PermissionChoice{optionID: option.OptionID, title: title})
+		choices = append(choices, PermissionChoice{optionID: option.OptionID, title: option.Name})
 	}
 	return choices
 }
@@ -377,7 +368,7 @@ func planPermissionRecognize(request *schema.RequestPermissionRequest, harness c
 		// Claude's AIR tool call omits the tool kind. The ExitPlanMode
 		// options identify the approval.
 		if slices.ContainsFunc(request.Options, func(option schema.PermissionOption) bool {
-			_, _, ok := claudePlanOptionMode(string(option.OptionID))
+			_, ok := claudePlanOptionMode(string(option.OptionID))
 			return ok
 		}) {
 			return recognized(PlanPermissionClaude)
@@ -421,7 +412,7 @@ func (p PlanPermission) decline(request *schema.RequestPermissionRequest) schema
 			}
 			for i := range request.Options {
 				candidate := &request.Options[i]
-				if _, _, continues := claudePlanOptionMode(string(candidate.OptionID)); candidate.Kind == kind && !continues {
+				if _, continues := claudePlanOptionMode(string(candidate.OptionID)); candidate.Kind == kind && !continues {
 					option = candidate
 					break
 				}

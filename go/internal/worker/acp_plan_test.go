@@ -36,12 +36,13 @@ func planImplement() core.ElicitationResponse {
 // plan approval is no permission request (Rust returns None).
 func bridgePlanRequest(t *testing.T, harness core.HarnessKind) (params map[string]any, reject string, ok bool) {
 	t.Helper()
-	// Claude v0.108.0: src/tests/acp-scenarios/__snapshots__/air/exit-plan-approve.jsonl
+	// Claude v0.119.0: dist/permissions/options/tools.js buildExitPlanModePermissionOptions
+	// with auto and bypass available, title from dist/permissions/presentation.js
 	// Codex v1.15.0: src/__tests__/scenarios/data/air/plan-review-permission.jsonl
 	var fixture string
 	switch harness {
 	case core.HarnessKindClaude:
-		fixture, reject = "claude-0.108.0-air.json", "reject"
+		fixture, reject = "claude-0.119.0-air.json", "reject"
 	case core.HarnessKindCodex:
 		fixture, reject = "codex-1.15.0-air.json", "revise_plan"
 	default:
@@ -71,10 +72,7 @@ func planPermission(t *testing.T, plan string, options []string) map[string]any 
 			}
 		}
 		if option == nil {
-			if id != "exit-plan-clear-bypass" {
-				t.Fatalf("the pinned bridge offers no option %s", id)
-			}
-			option = map[string]any{"optionId": id, "name": "Yes, clear context and bypass permissions", "kind": "allow_always"}
+			t.Fatalf("the pinned bridge offers no option %s", id)
 		}
 		chosen = append(chosen, option)
 	}
@@ -893,7 +891,7 @@ func TestApprovedPlanWaitsForTurnAndModeAckThenContinuesOnceInSameSession(t *tes
 	if len(plan) <= 65536 {
 		t.Fatal("the plan crosses the pipe buffer")
 	}
-	prompt, id, answer := probe.approve(plan, []string{"exit-plan-clear-auto", "exit-plan-default", "exit-plan-auto", "reject"})
+	prompt, id, answer := probe.approve(plan, []string{"exit-plan-default", "exit-plan-auto", "reject"})
 	if jsonAt(answer, "result", "outcome", "outcome") != "cancelled" {
 		t.Fatalf("answer = %v", answer)
 	}
@@ -983,7 +981,7 @@ func TestAPlanningResultNeverEndsThePromptAnApprovedPlanContinues(t *testing.T) 
 
 func TestGuardianApprovalUsesAutoWithoutAFollowupPrompt(t *testing.T) {
 	probe := newPlanProbe(t, core.ExecutionPolicyConfiguredApprovals)
-	prompt, _, answer := probe.approve("Plan", []string{"exit-plan-default", "exit-plan-clear-auto", "exit-plan-auto", "reject"})
+	prompt, _, answer := probe.approve("Plan", []string{"exit-plan-default", "exit-plan-auto", "reject"})
 	if jsonAt(answer, "result", "outcome", "optionId") != "exit-plan-auto" {
 		t.Fatalf("answer = %v", answer)
 	}
@@ -1189,7 +1187,7 @@ func TestDroppingBridgeConnectionDiscardsAPendingImplementation(t *testing.T) {
 
 func TestGuardianWithoutAutoUsesAPermittedManualMode(t *testing.T) {
 	probe := newPlanProbe(t, core.ExecutionPolicyConfiguredApprovals)
-	params := planPermission(t, "Plan", []string{"exit-plan-default", "exit-plan-clear-auto", "reject"})
+	params := planPermission(t, "Plan", []string{"exit-plan-default", "reject"})
 	probe.send(map[string]any{
 		"jsonrpc": "2.0", "id": "exit-plan-default", "method": "session/request_permission",
 		"params": params,
@@ -1214,7 +1212,7 @@ func TestGuardianWithoutAutoUsesAPermittedManualMode(t *testing.T) {
 func TestOfferedBypassIsSelectedWithoutCancellingThePlanTurn(t *testing.T) {
 	probe := newPlanProbe(t, core.ExecutionPolicyUnconstrained)
 	prompt, _, answer := probe.approve("Plan",
-		[]string{"exit-plan-clear-bypass", "exit-plan-default", "exit-plan-bypass", "exit-plan-auto", "reject"})
+		[]string{"exit-plan-default", "exit-plan-bypass", "exit-plan-auto", "reject"})
 	if jsonAt(answer, "result", "outcome", "optionId") != "exit-plan-bypass" {
 		t.Fatalf("answer = %v", answer)
 	}

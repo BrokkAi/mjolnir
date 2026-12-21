@@ -519,20 +519,12 @@ func TestSkipRejectsOnlyTheToolCallAndCancelCancelsTheTurn(t *testing.T) {
 	probe.close()
 }
 
-// bridgeExitPlanRequest derives the planless and YOLO variants of the pinned
-// AIR snapshot.
-func bridgeExitPlanRequest(t *testing.T, policy core.ExecutionPolicy, plan bool) map[string]any {
+// bridgeExitPlanRequest is the pinned AIR snapshot, or its planless variant.
+func bridgeExitPlanRequest(t *testing.T, plan bool) map[string]any {
 	t.Helper()
 	request, _, _ := bridgePlanRequest(t, core.HarnessKindClaude)
-	options := request["options"].([]any)
 	if !plan {
 		request["toolCall"].(map[string]any)["rawInput"] = map[string]any{"nested": map[string]any{"plan": "A decoy plan"}}
-		request["options"] = append(options[:1:1], options[2:]...)
-	} else if policy.IsUnconstrained() {
-		options[1] = map[string]any{
-			"optionId": "exit-plan-clear-bypass",
-			"name":     "Yes, clear context and bypass permissions", "kind": "allow_always",
-		}
 	}
 	return request
 }
@@ -558,32 +550,20 @@ func TestClaudePlanApprovalOffersYesUnderTheSessionPolicyAndNoBypassInGuardian(t
 		}
 	}
 	// The policy owns the mode, so approving a plan offers only the policy's
-	// own option, with and without clearing the context.
-	expect(offeredChoices(t, bridgeExitPlanRequest(t, guardian, false), guardian),
-		[2]string{"exit-plan-auto", "Yes"}, [2]string{"reject", "No, keep planning"})
-	expect(offeredChoices(t, bridgeExitPlanRequest(t, guardian, true), guardian),
-		[2]string{"exit-plan-auto", "Yes"}, [2]string{"exit-plan-clear-auto", "Yes, clear context"},
-		[2]string{"reject", "No, keep planning"})
-	expect(offeredChoices(t, bridgeExitPlanRequest(t, yolo, false), yolo),
-		[2]string{"exit-plan-bypass", "Yes"}, [2]string{"reject", "No, keep planning"})
-	expect(offeredChoices(t, bridgeExitPlanRequest(t, yolo, true), yolo),
-		[2]string{"exit-plan-bypass", "Yes"}, [2]string{"exit-plan-clear-bypass", "Yes, clear context"},
-		[2]string{"reject", "No, keep planning"})
-	// Only the policy's clear-context option is on offer: it still rules out
-	// every other mode.
-	clearOnly := bridgeExitPlanRequest(t, guardian, true)
-	var kept []any
-	for _, option := range clearOnly["options"].([]any) {
-		if option.(map[string]any)["optionId"] != "exit-plan-auto" {
-			kept = append(kept, option)
-		}
+	// own option.
+	for _, plan := range []bool{false, true} {
+		expect(offeredChoices(t, bridgeExitPlanRequest(t, plan), guardian),
+			[2]string{"exit-plan-auto", "Yes"}, [2]string{"reject", "No, keep planning"})
+		expect(offeredChoices(t, bridgeExitPlanRequest(t, plan), yolo),
+			[2]string{"exit-plan-bypass", "Yes"}, [2]string{"reject", "No, keep planning"})
 	}
-	clearOnly["options"] = kept
-	expect(offeredChoices(t, clearOnly, guardian),
-		[2]string{"exit-plan-clear-auto", "Yes, clear context"}, [2]string{"reject", "No, keep planning"})
-	// A Guardian session whose bridge led with bypass still gets no option
-	// above its policy.
-	expect(offeredChoices(t, bridgeExitPlanRequest(t, yolo, true), guardian),
+	// A Guardian session whose bridge led with bypass (it does when the
+	// session was in bypass before plan mode) still gets no option above its
+	// policy.
+	bypassFirst := bridgeExitPlanRequest(t, true)
+	options := bypassFirst["options"].([]any)
+	options[0], options[1] = options[1], options[0]
+	expect(offeredChoices(t, bypassFirst, guardian),
 		[2]string{"exit-plan-auto", "Yes"}, [2]string{"reject", "No, keep planning"})
 }
 
@@ -602,7 +582,7 @@ func TestClaudePlanApprovalFormSelectsThePolicyModeAndRefusesHiddenBypass(t *tes
 		probe := newPlanProbe(t, scenario.policy)
 		probe.send(map[string]any{
 			"jsonrpc": "2.0", "id": "exit-plan", "method": "session/request_permission",
-			"params": bridgeExitPlanRequest(t, scenario.policy, false),
+			"params": bridgeExitPlanRequest(t, false),
 		})
 		var request core.ElicitationRequest
 		for found := false; !found; {
@@ -1111,7 +1091,7 @@ func TestOperatorAwayRefusesOnceThenExposesRepeatsAcrossACPPaths(t *testing.T) {
 			if harness == core.HarnessKindClaude {
 				// The first refusal must count even if Claude used a standard
 				// permission card and sends a plan review on its next attempt.
-				params = bridgeExitPlanRequest(t, core.ExecutionPolicyConfiguredApprovals, false)
+				params = bridgeExitPlanRequest(t, false)
 			}
 			plan := map[string]any{"jsonrpc": "2.0", "id": "plan", "method": "session/request_permission", "params": params}
 			rejected := map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": reject}}
