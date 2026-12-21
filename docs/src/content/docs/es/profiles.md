@@ -220,7 +220,7 @@ de aislamiento. Consulta
 
 ## Antigravity
 
-Mjolnir fija Antigravity 1.5.31 para su entorno de ejecución gestionado. El ejecutable es
+Mjolnir fija Antigravity 1.6.1 para su entorno de ejecución gestionado. El ejecutable es
 `agy`; una instalación ya presente debe estar en el PATH o en `~/.local/bin/agy` en
 el destino. La detección de perfiles comprueba `MJ_ANTIGRAVITY_HOME` y `~/.gemini`;
 usa **Iniciar sesión** en Perfiles de agente o `mj login --profile <profile>` para iniciar sesión.

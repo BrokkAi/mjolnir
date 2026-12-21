@@ -307,7 +307,7 @@ const (
 	OpencodeVersion    = "2.5.1"
 	DshACPVersion      = "0.8.4"
 	DshACPPackage      = "@brokkai/dsh-acp"
-	AntigravityVersion = "1.5.31"
+	AntigravityVersion = "1.6.1"
 	CopilotVersion     = "1.0.128"
 )
 
@@ -907,7 +907,7 @@ func Pin(kind HarnessKind) HarnessPin {
 	case HarnessKindMcode:
 		return HarnessPin{InstallID: "mcode-0.8.8", DisplayVersion: "MiniMax Code 0.8.8", Entrypoint: "node_modules/.bin/mcode", CLIEntrypoint: "node_modules/.bin/mcode"}
 	case HarnessKindAntigravity:
-		return HarnessPin{InstallID: "antigravity-1.5.31", DisplayVersion: AntigravityVersion, Entrypoint: "bin/agy", CLIEntrypoint: "bin/agy"}
+		return HarnessPin{InstallID: "antigravity-1.6.1", DisplayVersion: AntigravityVersion, Entrypoint: "bin/agy", CLIEntrypoint: "bin/agy"}
 	case HarnessKindMuse:
 		return HarnessPin{InstallID: "muse-acp-0.29.0_muse-1.4.28-R10562.1", DisplayVersion: "muse-acp 0.29.0 + Muse Code 1.4.28-R10562.1", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
 	case HarnessKindMuseNative:

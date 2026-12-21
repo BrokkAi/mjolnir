@@ -245,7 +245,7 @@ limite de isolamento. Consulte
 
 ## Antigravity
 
-O Mjolnir fixa o Antigravity 1.5.31 para o ambiente de execução gerenciado
+O Mjolnir fixa o Antigravity 1.6.1 para o ambiente de execução gerenciado
 dele. O executável é `agy`; uma instalação existente no ambiente precisa estar
 no PATH ou em `~/.local/bin/agy` no destino. A descoberta de perfis verifica
 `MJ_ANTIGRAVITY_HOME` e `~/.gemini`; use **Entrar** em Perfis de agente ou
