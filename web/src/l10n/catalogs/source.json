@@ -3293,6 +3293,7 @@
     },
     "Hide idle sub-agents": {
       "in": [
+        "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx"
       ]
     },
@@ -6121,6 +6122,7 @@
     },
     "Show %d idle sub-agent": {
       "in": [
+        "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx"
       ],
       "other": "Show %d idle sub-agents"

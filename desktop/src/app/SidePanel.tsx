@@ -5,6 +5,7 @@ import type { NativeAgent, SessionDiff, SessionRow } from '@/api/types';
 import { describeError } from '@/features/conversation/format';
 import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
+import { isIdleAttention } from '@/stores/selectors';
 import { activeLocale, t, tc, tf, tn } from '@/l10n';
 import { DiffView } from './DiffView';
 import { displayAttention, snippet } from './model';
@@ -292,13 +293,22 @@ function Agents({ session }: { session: SessionRow }) {
   );
   const reviewerIds = new Set(root.reviewer_session_ids ?? []);
   const native = root.detail === false ? [] : root.native_subagents ?? [];
+  const nativeAttention = (root.detail === false ? undefined : root.native_subagent_attention) ?? {};
+  // Like the terminal's Sub-agents list, the panel opens without idle
+  // sub-agents. Reviewers and the open session stay listed.
+  const [showIdle, setShowIdle] = useState(false);
   if (children.length === 0 && native.length === 0 && !page.loading && !page.error && !page.hasMore) return <Empty>{t('This session has not started any sub-agents.')}</Empty>;
+  const shownChildren = showIdle
+    ? children
+    : children.filter(row => reviewerIds.has(row.id) || row.id === session.id || !isIdleAttention(row.attention));
+  const shownNative = showIdle ? native : native.filter(agent => !isIdleAttention(nativeAttention[agent.session_id]));
+  const idleCount = children.length - shownChildren.length + native.length - shownNative.length;
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <SessionLine row={root} label={t('parent')} active={root.id === session.id} />
       <div className="pl-4">
-        {children.map(row => <SessionLine key={row.id} row={row} label={reviewerIds.has(row.id) ? t('reviewer') : t('sub-agent')} active={row.id === session.id} />)}
-        {native.map(agent => (
+        {shownChildren.map(row => <SessionLine key={row.id} row={row} label={reviewerIds.has(row.id) ? t('reviewer') : t('sub-agent')} active={row.id === session.id} />)}
+        {shownNative.map(agent => (
           <div key={agent.stable_id ?? agent.session_id} className="flex items-center gap-2 border-b border-line px-3 py-2">
             <Bot size={14} className="shrink-0 text-muted" aria-hidden />
             <span className="min-w-0 flex-1 truncate">{agent.name}</span>
@@ -306,6 +316,11 @@ function Agents({ session }: { session: SessionRow }) {
           </div>
         ))}
       </div>
+      {showIdle ? (
+        <Button onClick={() => setShowIdle(false)}>{t('Hide idle sub-agents')}</Button>
+      ) : idleCount > 0 ? (
+        <Button onClick={() => setShowIdle(true)}>{tn(idleCount, 'Show %d idle sub-agent', 'Show %d idle sub-agents', idleCount)}</Button>
+      ) : null}
       {page.error && <button type="button" onClick={page.retry} role="alert" className="px-3 text-danger">{page.error}</button>}
       {page.hasMore && <Button onClick={page.loadMore} disabled={page.loading}>{t('Load more')}</Button>}
       {children.length > 0 && <p className="px-3 py-2 text-[11px] text-muted">{t('Click to open. Alt-click opens beside the current session.')}</p>}
