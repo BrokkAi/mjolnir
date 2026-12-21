@@ -1031,6 +1031,7 @@ prepareDestination:
 			NoGithubEvents:        request.NoGithubEvents,
 			NoGithubCredentials:   request.NoGithubCredentials,
 			NotificationsIgnored:  request.NotificationsIgnored,
+			WorkCompleteIgnored:   request.WorkCompleteIgnored,
 			InitialPrompt:         request.InitialPrompt,
 			WorkspaceID:           request.WorkspaceID,
 			AdditionalMounts:      request.AdditionalMounts,

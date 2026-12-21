@@ -804,19 +804,41 @@ func TestNewOptOutFlagsAreOffUnlessNamed(t *testing.T) {
 }
 
 func TestNewDeliversNotificationsUnlessIgnored(t *testing.T) {
-	parse := func(extra ...string) bool {
+	parse := func(extra ...string) newArgs {
 		t.Helper()
 		created, ok := mustParse(t, append([]string{"new", "--bundle", "product"}, extra...)...).(commandNew)
 		if !ok {
 			t.Fatal("expected the new command")
 		}
-		return created.args.ignoreNotifications
+		return created.args
 	}
-	if parse() {
+	defaultArgs := parse()
+	if defaultArgs.ignoreNotifications {
 		t.Error("notifications ignored by default")
 	}
-	if !parse("--ignore-notifications") {
+	defaultRequest := newSessionStartRequest(defaultArgs, "ws-1", nil, defaultArgs.bundle, nil, nil, nil, nil, nil, nil, nil)
+	if defaultRequest.NotificationsIgnored {
+		t.Error("default mj new request ignores all notifications")
+	}
+	if !defaultRequest.WorkCompleteIgnored {
+		t.Error("default mj new request does not ignore end-of-work cards")
+	}
+
+	ignoredArgs := parse("--ignore-notifications")
+	if !ignoredArgs.ignoreNotifications {
 		t.Error("--ignore-notifications not taken")
+	}
+	ignoredRequest := newSessionStartRequest(ignoredArgs, "ws-1", nil, ignoredArgs.bundle, nil, nil, nil, nil, nil, nil, nil)
+	if !ignoredRequest.NotificationsIgnored || !ignoredRequest.WorkCompleteIgnored {
+		t.Errorf("--ignore-notifications request = (notifications=%v, work_complete=%v), want (true, true)",
+			ignoredRequest.NotificationsIgnored, ignoredRequest.WorkCompleteIgnored)
+	}
+
+	ws := "ws-1"
+	acpRequest := acpStartRequest(&acpArgs{}, &ws, "/work/project")
+	if acpRequest.WorkCompleteIgnored || acpRequest.NotificationsIgnored {
+		t.Errorf("mj acp request = (notifications=%v, work_complete=%v), want (false, false)",
+			acpRequest.NotificationsIgnored, acpRequest.WorkCompleteIgnored)
 	}
 }
 

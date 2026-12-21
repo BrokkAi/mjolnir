@@ -864,6 +864,9 @@ type SessionLaunchOptions struct {
 	NoGithubCredentials bool
 	// Start with notifications ignored; see `SessionRecord::notifications_ignored`.
 	NotificationsIgnored bool
+	// Start with answers and work completions ignored in Decisions; see
+	// `SessionRecord::work_complete_ignored`.
+	WorkCompleteIgnored  bool
 	InitialPrompt        *string
 	WorkspaceID          string
 	AdditionalMounts     []core.AdditionalMount
@@ -1464,6 +1467,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		LifecycleGenerationPinned: false,
 		OracleChoice:              oracleChoice,
 		NotificationsIgnored:      options.NotificationsIgnored,
+		WorkCompleteIgnored:       options.WorkCompleteIgnored,
 		Project:                   project,
 		TargetRuntime:             &targetRuntime,
 		// The machine is recorded with the placement, which does not exist

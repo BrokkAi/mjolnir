@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -576,5 +577,118 @@ func TestPrimaryCreateRejectsChangedHarness(t *testing.T) {
 	_, _, _, err = state.StartCreateSessionControlled(t.Context(), request, NewLifecycleControl(), publication, &expected, false)
 	if err == nil || !strings.Contains(err.Error(), "harness changed") {
 		t.Fatalf("expected harness mismatch, got %v", err)
+	}
+}
+
+func TestCreateSessionPreservesWorkCompleteIgnoredPreference(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::work_complete_ignored") {
+		return
+	}
+	project := t.TempDir()
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(core.CurrentDataLayout().Root(), "unused-profile-home"))
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("work complete ignored")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	if !state.profileCatalog.Set(profilecatalog.NewProfileCatalog(t.Context())) {
+		t.Fatal("catalog already set")
+	}
+
+	policy := core.SubagentPolicy{Mode: core.SubagentPolicyNative}
+	managed := false
+	for i, wantIgnored := range []bool{true, false} {
+		title := "create preference"
+		action := server.ControllerActionNew{
+			CreateManagedWorktree: &managed,
+			Subagents:             &policy,
+			WorkCompleteIgnored:   wantIgnored,
+			WorkspaceID:           workspace.ID,
+			ProfileID:             "codex",
+			BundleID:              core.RawProjectContextID(project),
+			TargetID:              "localhost",
+			ProjectDirectory:      &project,
+			Title:                 &title,
+		}
+		control := phoneActionControlForAction(action)
+		started := async.NewUnbounded[phoneActionStarted]()
+		actionErr := make(chan error, 1)
+		go func() {
+			actionErr <- applyPhoneAction(t.Context(), &loaded, phoneActionServices{
+				sessions:      &state.sessionManager,
+				daemonRuntime: state,
+			}, action, uint64(i+1), started, &control)
+		}()
+		waitCtx, cancelWait := context.WithTimeout(t.Context(), 30*time.Second)
+		startedMsg, ok := started.Recv(waitCtx)
+		cancelWait()
+		if !ok {
+			t.Fatalf("wantIgnored=%v: create action did not publish session (err=%v)", wantIgnored, <-actionErr)
+		}
+		sessionID := startedMsg.sessionID
+
+		stored, err := store.LoadState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		record := stored.Sessions.GetShared(sessionID)
+		if record == nil {
+			t.Fatalf("wantIgnored=%v: stored session %s missing", wantIgnored, sessionID)
+		}
+		if record.WorkCompleteIgnored != wantIgnored || record.NotificationsIgnored {
+			t.Fatalf("wantIgnored=%v: stored flags = (notifications=%v, work_complete=%v)",
+				wantIgnored, record.NotificationsIgnored, record.WorkCompleteIgnored)
+		}
+		published := feedMustChanges(t, state, nil, false).Projection.Records.GetShared(sessionID)
+		if published == nil || published.WorkCompleteIgnored != wantIgnored || published.NotificationsIgnored {
+			t.Fatalf("wantIgnored=%v: published record = %+v", wantIgnored, published)
+		}
+		// Subsequent full-record saves must not clear the creation-time flag,
+		// while the scoped toggle clears it cleanly.
+		updated := *record
+		updated.Title = "renamed"
+		if err := store.SaveSession(&updated); err != nil {
+			t.Fatal(err)
+		}
+		reloaded, err := store.LoadState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := reloaded.Sessions.GetShared(sessionID); got == nil || got.WorkCompleteIgnored != wantIgnored {
+			t.Fatalf("wantIgnored=%v: after SaveSession = %+v", wantIgnored, got)
+		}
+		if wantIgnored {
+			if err := state.SetSessionNotificationsIgnored(t.Context(), sessionID, core.NotificationIgnoreChange{
+				Ignored:          false,
+				WorkCompleteOnly: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			cleared, err := store.LoadState()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cleared.Sessions.GetShared(sessionID); got == nil || got.WorkCompleteIgnored {
+				t.Fatalf("after scoped undo: work_complete_ignored = %+v, want false", got)
+			}
+		}
+
+		control.requestCancel("create test cancelled")
+		startedMsg.published.Drop()
+		select {
+		case <-actionErr:
+		case <-time.After(30 * time.Second):
+			t.Fatalf("wantIgnored=%v: applyPhoneAction did not exit after cancel", wantIgnored)
+		}
 	}
 }

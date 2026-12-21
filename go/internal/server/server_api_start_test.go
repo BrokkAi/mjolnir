@@ -300,6 +300,7 @@ func TestStartReturnsTheCreatedSessionAndHandsItsPromptToTheFollowup(t *testing.
 		NoGithubEvents:        true,
 		NoGithubCredentials:   true,
 		NotificationsIgnored:  false,
+		WorkCompleteIgnored:   false,
 		At:                    nil,
 		Branch:                nil,
 		Base:                  nil,
@@ -337,6 +338,33 @@ func TestStartReturnsTheCreatedSessionAndHandsItsPromptToTheFollowup(t *testing.
 	}
 	if !startFollowupString(followups[0].Followup.Prompt, "add a README line") {
 		t.Fatalf("the first prompt is the backend's to submit once the harness is ready: %v", followups[0].Followup.Prompt)
+	}
+}
+
+func TestStartForwardsWorkCompleteIgnoredAndDefaultsFalse(t *testing.T) {
+	backend := &FakeBackend{}
+	app, server := apiApp(t, backend, nil)
+
+	response, request := startSessionAwaitingAction(t, app, server, startBody(`,"work_complete_ignored":true`))
+	action := requireNewAction(t, request)
+	if !action.WorkCompleteIgnored || action.NotificationsIgnored {
+		t.Fatalf("action = (notifications=%v, work_complete=%v), want (false, true)",
+			action.NotificationsIgnored, action.WorkCompleteIgnored)
+	}
+	request.Reply.Send(acceptedSession("session-wc-ignored"))
+	if answered := response.Await(t); answered.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201: %s", answered.Code, answered.Body.String())
+	}
+
+	defaultResponse, defaultRequest := startSessionAwaitingAction(t, app, server, startBody(""))
+	defaultAction := requireNewAction(t, defaultRequest)
+	if defaultAction.WorkCompleteIgnored || defaultAction.NotificationsIgnored {
+		t.Fatalf("default action = (notifications=%v, work_complete=%v), want (false, false)",
+			defaultAction.NotificationsIgnored, defaultAction.WorkCompleteIgnored)
+	}
+	defaultRequest.Reply.Send(acceptedSession("session-wc-default"))
+	if answered := defaultResponse.Await(t); answered.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201: %s", answered.Code, answered.Body.String())
 	}
 }
 

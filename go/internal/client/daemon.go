@@ -1211,10 +1211,13 @@ type CreateSessionRequest struct {
 	NoGithubCredentials bool `json:"no_github_credentials,omitempty" serde:"default"`
 	// NotificationsIgnored starts with notifications ignored; see
 	// core.SessionRecord.NotificationsIgnored.
-	NotificationsIgnored bool    `json:"notifications_ignored,omitempty" serde:"default"`
-	InitialPrompt        *string `json:"initial_prompt" serde:"default"`
-	WorkspaceID          string  `json:"workspace_id"`
-	ProfileID            string  `json:"profile_id"`
+	NotificationsIgnored bool `json:"notifications_ignored,omitempty" serde:"default"`
+	// WorkCompleteIgnored starts with answers and work completions ignored
+	// in Decisions; see core.SessionRecord.WorkCompleteIgnored.
+	WorkCompleteIgnored bool    `json:"work_complete_ignored,omitempty" serde:"default"`
+	InitialPrompt       *string `json:"initial_prompt" serde:"default"`
+	WorkspaceID         string  `json:"workspace_id"`
+	ProfileID           string  `json:"profile_id"`
 	// Provider: when ProfileID is empty and this is set, load-balance across
 	// enabled profiles belonging to this provider instead of
 	// `[[subagents.primary]]`. A named profile with a provider keeps that

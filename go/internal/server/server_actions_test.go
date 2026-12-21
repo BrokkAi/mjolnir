@@ -92,6 +92,7 @@ func TestControllerActionsRoundTripEveryWireVariantAndRefuseTheRest(t *testing.T
 		`{"action":"record-operator-activity"}`,
 		`{"action":"set-operator-away","away":true}`,
 		`{"action":"new","create_managed_worktree":null,"subagents":null,"workspace_id":"","profile_id":"codex","bundle_id":"b","target_id":"t","title":null,"project_directory":null}`,
+		`{"action":"new","create_managed_worktree":null,"subagents":null,"work_complete_ignored":true,"workspace_id":"","profile_id":"codex","bundle_id":"b","target_id":"t","title":null,"project_directory":null}`,
 		`{"action":"rename","session_id":"s","title":"New title"}`,
 		`{"action":"interrupt-turn","session_id":"s"}`,
 		`{"action":"set-config","session_id":"s","key":"model","value":"m"}`,

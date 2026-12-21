@@ -517,6 +517,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		NoGithubEvents:        request.NoGithubEvents,
 		NoGithubCredentials:   request.NoGithubCredentials,
 		NotificationsIgnored:  request.NotificationsIgnored,
+		WorkCompleteIgnored:   request.WorkCompleteIgnored,
 		WorkspaceID:           workspaceID,
 		ProfileID:             profileID,
 		BundleID:              bundleID,

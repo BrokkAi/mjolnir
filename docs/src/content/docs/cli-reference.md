@@ -441,8 +441,10 @@ mj new --workspace eval --bundle product --target builder \
   what the dashboard's next new-session form preselects. Only interactive
   launches (the dashboard, `mj go`, `mj simple`, and the web or phone form)
   do.
-- `mj new` delivers session notifications by default. Pass
-  `--ignore-notifications` to suppress notifications for that session.
+- `mj new` delivers session notifications by default, starting with answers and
+  work completions ignored in Decisions (re-enable them from the session menu
+  with **Show answers and work completions in Notifications**). Pass
+  `--ignore-notifications` to suppress all notifications for that session.
 - `mj new --model <name>` chooses the enabled, usable profile offering that
   exact model with the strongest quota headroom relative to its reset times,
   then starts the session on it. `--harness` restricts the selection to that

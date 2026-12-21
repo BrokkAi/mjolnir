@@ -433,6 +433,9 @@ type ControllerActionNew struct {
 	NoGithubCredentials bool `json:"no_github_credentials,omitempty" serde:"default"`
 	// NotificationsIgnored starts with notifications ignored.
 	NotificationsIgnored bool `json:"notifications_ignored,omitempty" serde:"default"`
+	// WorkCompleteIgnored starts with answers and work completions ignored
+	// in Decisions.
+	WorkCompleteIgnored bool `json:"work_complete_ignored,omitempty" serde:"default"`
 	// WorkspaceID is which workspace the session belongs to. Optional on the
 	// wire so a viewer cached from before workspaces reached the phone still
 	// parses, but a controller holding more than one workspace refuses an

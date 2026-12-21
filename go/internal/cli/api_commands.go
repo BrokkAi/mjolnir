@@ -1873,7 +1873,52 @@ func newSession(ctx context.Context, args newArgs, requestedWorkspace *string) e
 		bytes := *args.memoryGiB << 30
 		memoryBytes = &bytes
 	}
-	request := server.StartSessionRequest{
+	request := newSessionStartRequest(
+		args,
+		workspaceID,
+		targetID,
+		bundleID,
+		projectDirectory,
+		prompt,
+		harness,
+		subagents,
+		oracleChoice,
+		review,
+		memoryBytes,
+	)
+	response, err := api.start(ctx, &request)
+	if err != nil {
+		return nameLaunchFlags(err)
+	}
+	if response.Notice != nil {
+		if err := writeStartNotice(os.Stderr, *response.Notice); err != nil {
+			return err
+		}
+	}
+	if args.json {
+		return printJSON(response)
+	}
+	fmt.Printf("session %s\n", response.SessionID) //l10n:ignore the documented answer of `mj new` that callers read; `--json` is the structured form
+	if response.TurnID != nil {
+		fmt.Printf("turn %d\n", *response.TurnID) //l10n:ignore the documented answer of `mj new` that callers read; `--json` is the structured form
+	}
+	return nil
+}
+
+// newSessionStartRequest builds the `POST /api/v1/sessions` payload for `mj new`.
+// CLI-created sessions start with end-of-work cards ignored in Decisions while
+// keeping explicit requests, failures, and Activity visible.
+func newSessionStartRequest(
+	args newArgs,
+	workspaceID string,
+	targetID, bundleID, projectDirectory, prompt *string,
+	harness *core.HarnessKind,
+	subagents *core.SubagentPolicy,
+	oracleChoice *core.SubagentChoice,
+	review core.SessionReview,
+	memoryBytes *uint64,
+) server.StartSessionRequest {
+	return server.StartSessionRequest{
 		RememberContainerSize: false,
 		Subagents:             subagents,
 		OracleChoice:          oracleChoice,
@@ -1882,6 +1927,7 @@ func newSession(ctx context.Context, args newArgs, requestedWorkspace *string) e
 		NoGithubEvents:        args.noGitHubEvents,
 		NoGithubCredentials:   args.noGitHubCredentials,
 		NotificationsIgnored:  args.ignoreNotifications,
+		WorkCompleteIgnored:   true,
 		CreateManagedWorktree: nil,
 		At:                    args.at,
 		Branch:                args.branch,
@@ -1900,23 +1946,6 @@ func newSession(ctx context.Context, args newArgs, requestedWorkspace *string) e
 		Cpus:                  args.cpus,
 		MemoryBytes:           memoryBytes,
 	}
-	response, err := api.start(ctx, &request)
-	if err != nil {
-		return nameLaunchFlags(err)
-	}
-	if response.Notice != nil {
-		if err := writeStartNotice(os.Stderr, *response.Notice); err != nil {
-			return err
-		}
-	}
-	if args.json {
-		return printJSON(response)
-	}
-	fmt.Printf("session %s\n", response.SessionID) //l10n:ignore the documented answer of `mj new` that callers read; `--json` is the structured form
-	if response.TurnID != nil {
-		fmt.Printf("turn %d\n", *response.TurnID) //l10n:ignore the documented answer of `mj new` that callers read; `--json` is the structured form
-	}
-	return nil
 }
 
 // resolveNewSessionProjectTarget turns a project directory on a target that

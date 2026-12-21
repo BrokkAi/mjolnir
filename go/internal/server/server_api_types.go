@@ -259,8 +259,11 @@ type StartSessionRequest struct {
 	NoGithubCredentials bool `json:"no_github_credentials,omitempty" serde:"default"`
 	// NotificationsIgnored starts the session with notifications ignored, as
 	// if `Ignore Session` had been chosen at creation.
-	NotificationsIgnored bool    `json:"notifications_ignored,omitempty" serde:"default"`
-	WorkspaceID          *string `json:"workspace_id" serde:"default"`
+	NotificationsIgnored bool `json:"notifications_ignored,omitempty" serde:"default"`
+	// WorkCompleteIgnored starts the session with answers and work
+	// completions ignored in Decisions.
+	WorkCompleteIgnored bool    `json:"work_complete_ignored,omitempty" serde:"default"`
+	WorkspaceID         *string `json:"workspace_id" serde:"default"`
 	// ProfileID omitted follows the saved default, or anchors model-based
 	// profile selection when Model is supplied.
 	ProfileID *string           `json:"profile_id" serde:"default"`

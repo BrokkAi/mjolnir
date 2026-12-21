@@ -1318,3 +1318,27 @@ func TestCreateSessionProviderJSONCompatibility(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateSessionWorkCompleteIgnoredJSONCompatibility(t *testing.T) {
+	for _, want := range []bool{false, true} {
+		data, err := json.Marshal(CreateSessionRequest{WorkCompleteIgnored: want})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(data, &object); err != nil {
+			t.Fatal(err)
+		}
+		_, present := object["work_complete_ignored"]
+		if present != want {
+			t.Fatalf("want=%v: work_complete_ignored present=%v in %s", want, present, data)
+		}
+		var decoded CreateSessionRequest
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.WorkCompleteIgnored != want {
+			t.Fatalf("round trip = %v, want %v", decoded.WorkCompleteIgnored, want)
+		}
+	}
+}
