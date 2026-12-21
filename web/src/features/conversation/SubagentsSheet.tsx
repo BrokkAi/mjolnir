@@ -237,6 +237,34 @@ function NativeAgentRow({ agent, ownerSessionId }: { agent: NativeAgent; ownerSe
   );
 }
 
+/**
+ * The native sub-agents counted in `working_children`: the daemon counts each
+ * direct native sub-agent (no native parent) once while it or a native
+ * sub-agent below it runs, even after the direct one has finished
+ * (`daemon_verdicts.go`). Nested native sub-agents are not counted rows.
+ */
+function countedNativeAgents(agents: NativeAgent[]): NativeAgent[] {
+  const children = new Map<string, NativeAgent[]>();
+  for (const agent of agents) {
+    if (agent.parent_session_id === null) continue;
+    const siblings = children.get(agent.parent_session_id) ?? [];
+    siblings.push(agent);
+    children.set(agent.parent_session_id, siblings);
+  }
+  const branchWorking = (root: NativeAgent): boolean => {
+    const seen = new Set<string>();
+    const pending = [root];
+    for (let next = pending.pop(); next; next = pending.pop()) {
+      if (seen.has(next.session_id)) continue;
+      seen.add(next.session_id);
+      if (next.state === 'running') return true;
+      pending.push(...(children.get(next.session_id) ?? []));
+    }
+    return false;
+  };
+  return agents.filter(agent => agent.parent_session_id === null && branchWorking(agent));
+}
+
 export function SubagentsSheet({
   sessionId,
   subagentSessionIds = [],
@@ -285,8 +313,7 @@ export function SubagentsSheet({
   }
 
   const shownSubagents = showAll ? loadedSubagents : loadedSubagents.filter(countsAsWorkingSubagent);
-  // A native sub-agent counts while it runs (its own verdict is `running`).
-  const shownNatives = showAll ? nativeAgents : nativeAgents.filter(agent => agent.state === 'running');
+  const shownNatives = showAll ? nativeAgents : countedNativeAgents(nativeAgents);
   const hiddenCount = loadedSubagents.length - shownSubagents.length + nativeAgents.length - shownNatives.length;
   const filterToggle = showAll ? (
     <button type="button" onClick={() => setShowAll(false)} className="mb-3 text-[12px] text-muted underline hover:text-fg">
