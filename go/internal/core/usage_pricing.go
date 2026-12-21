@@ -101,9 +101,10 @@ func Rates(model string) ([4]uint64, bool) {
 		return [4]uint64{8000, 40000, 200, 10000}, true
 	case "claude-fable-5-1", "claude-mythos-5-1":
 		return [4]uint64{10000, 50000, 250, 12500}, true
-	case "claude-opus-5-5":
+	// Checked 2026-12-21: https://platform.claude.com/docs/en/about-claude/pricing
+	case "claude-opus-5-6", "claude-opus-5-5":
 		return [4]uint64{4000, 20000, 200, 5000}, true
-	case "claude-sonnet-5-5":
+	case "claude-sonnet-5-6", "claude-sonnet-5-5":
 		return [4]uint64{2000, 10000, 100, 2500}, true
 	case "claude-haiku-5-5":
 		return [4]uint64{100, 500, 10, 125}, true

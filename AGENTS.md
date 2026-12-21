@@ -431,6 +431,17 @@ Harness versions are pinned in `go/internal/core/harness_runtime.go`. Update
 the corresponding managed-install assets, under
 `go/internal/harnessinstall/assets/`, when changing a pin.
 
+Before raising a pin, read the changelog or release notes for every version
+between the old pin and the new one, for the harness and for its ACP bridge or
+SDK. Look for two things: changes that can break Mjolnir (ACP messages,
+session config options and model values, turn lifecycle, permission and plan
+modes, MCP handling, login and credential files, environment variables
+Mjolnir sets), and upstream fixes that make one of Mjolnir's workarounds for
+that harness unnecessary. Search the worker and installer code for comments
+that name the harness's bugs or versions, and remove a workaround the new pin
+makes obsolete in the same change or file an issue for it. Name what you found
+in the commit body.
+
 - Codex, Claude, and DSH bridges: update their managed npm package files in
   `go/internal/harnessinstall/assets/harnesses/`; DSH uses
   `go/internal/harnessinstall/assets/harnesses/dsh/{package.json,package-lock.json}`.

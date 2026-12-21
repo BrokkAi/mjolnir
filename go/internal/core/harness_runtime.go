@@ -297,8 +297,8 @@ const (
 	CodexACPPackage    = "@brokkai/codex-acp"
 	CodexACPVersion    = "1.16.0"
 	CodexCLIVersion    = "0.177.1"
-	ClaudeACPVersion   = "0.117.1"
-	ClaudeCLIVersion   = "2.1.347"
+	ClaudeACPVersion   = "0.119.0"
+	ClaudeCLIVersion   = "2.1.354"
 	KimiVersion        = "2.10.0"
 	GrokVersion        = "1.0.112"
 	MuseACPPackage     = "@brokkai/muse-acp"
@@ -920,7 +920,7 @@ func Pin(kind HarnessKind) HarnessPin {
 	case HarnessKindClaude:
 		// pkg2 approved the native install script. pkg3 requires the
 		// installed CLI to run before issuing a receipt.
-		return HarnessPin{InstallID: "claude-agent-acp-0.117.1_claude-2.1.347_pkg3", DisplayVersion: "claude-agent-acp 0.117.1 + Claude Code 2.1.347", Entrypoint: "node_modules/.bin/claude-agent-acp", CLIEntrypoint: "node_modules/.bin/claude"}
+		return HarnessPin{InstallID: "claude-agent-acp-0.119.0_claude-2.1.354_pkg3", DisplayVersion: "claude-agent-acp 0.119.0 + Claude Code 2.1.354", Entrypoint: "node_modules/.bin/claude-agent-acp", CLIEntrypoint: "node_modules/.bin/claude"}
 	case HarnessKindKimi:
 		return HarnessPin{InstallID: "kimi-2.10.0", DisplayVersion: "Kimi Code 2.10.0", Entrypoint: "bin/kimi", CLIEntrypoint: "bin/kimi"}
 	case HarnessKindGrok:
