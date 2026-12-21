@@ -6180,6 +6180,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Context compacted.": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "Context: press 1–%d to toggle, Esc to cancel.": {
       "in": [
         "internal/tui/decision_cards.go"

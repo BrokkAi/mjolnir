@@ -20,6 +20,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/schema"
 	"github.com/BrokkAi/acp-go/schema/unstable"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
@@ -969,7 +970,8 @@ type RuntimeEventPromptFinished struct {
 }
 
 type RuntimeEventNotice struct {
-	Message string `json:"message"`
+	Message string        `json:"message"`
+	Words   *l10n.Message `json:"words,omitempty"`
 }
 
 type RuntimeEventSessionFault struct {

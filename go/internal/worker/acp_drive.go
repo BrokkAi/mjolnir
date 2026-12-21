@@ -1318,6 +1318,9 @@ func (d *bridgeDriver) sessionUpdate(notification RawSessionNotification) error 
 	if err != nil {
 		return rpcErrorWithData(rpcCodeInvalidParams, "Invalid params", err.Error())
 	}
+	if core.SessionUpdateIsCompactionBanner(&update) {
+		d.agentOutputCount.banners.Add(1)
+	}
 	spec.StepClock.Observe(&update)
 	d.toolContent.observe(&update)
 	if !sessionUpdateIsRelayVisible(&update, d.liveToolCalls, sessionID) {
@@ -2105,7 +2108,8 @@ func singleSpaced(text string) string {
 // banner counts as having produced nothing. Share it by pointer; the zero
 // value is ready.
 type AgentOutputCount struct {
-	count atomic.Uint64
+	count   atomic.Uint64
+	banners atomic.Uint64
 }
 
 func (c *AgentOutputCount) mark() {

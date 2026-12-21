@@ -2298,7 +2298,7 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 		}
 		return observe(core.RelayObservationClosed{})
 	case core.RuntimeEventNotice:
-		return observe(core.RelayObservationNotice{Message: event.Message})
+		return observe(core.RelayObservationNotice{Message: event.Message, Words: event.Words})
 	case core.RuntimeEventSessionFault:
 		return observe(core.RelayObservationSessionFault{
 			Reason:  core.OutcomeReasonRuntimeUnavailable,
