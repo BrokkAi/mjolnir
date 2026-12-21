@@ -943,8 +943,8 @@ func TestBrowserProjectionPublishesAPreviewWithoutOtherChangesAndRejectsStaleRes
 		if !slices.Equal(row.Preview, []string{"Agent: newer-preview"}) {
 			t.Fatalf("preview = %v", row.Preview)
 		}
-		if row.LastMessageAtMs == nil || *row.LastMessageAtMs != 2 {
-			t.Fatalf("last message at = %v", row.LastMessageAtMs)
+		if row.LastMessageAtMs != nil {
+			t.Fatalf("a preview set last message at = %v; only the materialized watermark owns it", *row.LastMessageAtMs)
 		}
 
 		revisions.BorrowAndUpdate()

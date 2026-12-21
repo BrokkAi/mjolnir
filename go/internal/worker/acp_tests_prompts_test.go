@@ -681,13 +681,44 @@ func TestAFailedPromptFailsTheTurnAndTheRuntimeKeepsServing(t *testing.T) {
 		t.Fatalf("a response with output must not warn: %s", *warning)
 	}
 
+	for _, scenario := range []struct {
+		id         string
+		wantNotice bool
+	}{
+		{"silent", true},
+		{"banner", false},
+		{"output", false},
+	} {
+		sendTestCommand(requests, acpTestsPromptRequest(scenario.id, "/compact"))
+		var notices []core.RuntimeEventNotice
+		for done := false; !done; {
+			switch event := nextEvent().(type) {
+			case core.RuntimeEventNotice:
+				notices = append(notices, event)
+			case core.RuntimeEventPromptFinished:
+				if event.RequestID != scenario.id || event.StopReason != "EndTurn" {
+					t.Fatalf("%s finished as %#v", scenario.id, event)
+				}
+				done = true
+			default:
+			}
+		}
+		if scenario.wantNotice {
+			if len(notices) != 1 || notices[0].Message != "Context compacted." || notices[0].Words == nil || notices[0].Words.English() != notices[0].Message {
+				t.Fatalf("%s notices: %#v", scenario.id, notices)
+			}
+		} else if len(notices) != 0 {
+			t.Fatalf("%s notices: %#v", scenario.id, notices)
+		}
+	}
+
 	requests.rx.Close()
 	if _, err := driver.wait(t, 5*time.Second, "closing the command channel must end the runtime"); err != nil {
 		t.Fatalf("a failed prompt must not fail the runtime: %v", err)
 	}
 	client.Close()
-	if count := acpTestsReceive(t, prompts, ioTimeout, "the bridge ends with its input"); count != 3 {
-		t.Fatalf("the bridge received %d prompts, want 3", count)
+	if count := acpTestsReceive(t, prompts, ioTimeout, "the bridge ends with its input"); count != 6 {
+		t.Fatalf("the bridge received %d prompts, want 6", count)
 	}
 }
 

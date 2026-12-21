@@ -33,6 +33,11 @@ func acceptMailboxEvent(mutation *core.MaterializedSessionMutation, event *core.
 		FromParent:      event.IsParentMessage(),
 		Ordinal:         ordinal,
 	})
+	// A person's message counts from when it was sent, not when it is
+	// delivered to the agent.
+	if event.HasUserText() && event.CreatedAtMs > 0 {
+		recordMessageTextAtMs(mutation, int64(event.CreatedAtMs))
+	}
 }
 
 // QueuedCommandContent is the queue presentation shared by ordinary replay,
@@ -200,13 +205,17 @@ func projectSteeredPrompt(
 	if err != nil {
 		return err
 	}
-	upsert(mutation, core.TranscriptItem{
+	item := core.TranscriptItem{
 		StableID:        "user:" + queuedPromptID,
 		Position:        event.Ordinal,
 		CreatedAtMs:     event.RecordedAtMs,
 		LastChangedAtMs: event.RecordedAtMs,
 		Body:            core.TranscriptBodyUser{Content: content},
-	})
+	}
+	upsert(mutation, item)
+	if item.HasUserText() {
+		recordMessageTextAtMs(mutation, entry.QueuedAtMs)
+	}
 	return nil
 }
 
@@ -302,13 +311,17 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			if err != nil {
 				return err
 			}
-			upsert(mutation, core.TranscriptItem{
-				StableID:        fmt.Sprintf("%s%d", core.ElicitationReplyItemPrefix, event.Ordinal),
+			item := core.TranscriptItem{
+				StableID:        core.ElicitationReplyItemID(event.Ordinal, observation.Action),
 				Position:        event.Ordinal,
 				CreatedAtMs:     event.RecordedAtMs,
 				LastChangedAtMs: event.RecordedAtMs,
 				Body:            core.TranscriptBodyUser{Content: []json.RawMessage{content}},
-			})
+			}
+			upsert(mutation, item)
+			if item.HasUserText() {
+				recordMessageTextAtMs(mutation, event.RecordedAtMs)
+			}
 		}
 		pending := slices.DeleteFunc(slices.Clone(current.PendingElicitations), func(request core.ElicitationRequest) bool {
 			return request.ID == observation.ElicitationID
@@ -693,6 +706,11 @@ func projectCommandQueued(
 			AcceptedOrdinal: &accepted,
 		})
 		setQueue(mutation, queue)
+		// The person sent this message now, not when its turn starts.
+		queuedItem := core.TranscriptItem{StableID: "user:" + commandID, Body: core.TranscriptBodyUser{Content: content}}
+		if queuedItem.HasUserText() {
+			recordMessageTextAtMs(mutation, observation.CreatedAtMs)
+		}
 		return nil
 	}
 	switch command := observation.Command.(type) {
@@ -790,6 +808,11 @@ func projectCommandStarted(
 				item.Body = core.TranscriptBodyUser{Content: content}
 			}
 			upsert(mutation, item)
+			// The message was sent when it was queued; starting its turn
+			// later is not a new message.
+			if item.HasUserText() {
+				recordMessageTextAtMs(mutation, entry.QueuedAtMs)
+			}
 			setExecution(mutation, core.MaterializedExecutionStateRunning{StartedAtMs: startedAtMs})
 			turn := &core.MaterializedTurn{
 				CommandID:         commandID,

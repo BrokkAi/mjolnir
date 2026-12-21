@@ -68,6 +68,21 @@ const MailboxEventsItemPrefix = "system:mailbox:delivered:"
 // rather than prompts that start one.
 const ElicitationReplyItemPrefix = "elicitation-reply:"
 
+// ElicitationReplyAcceptedPrefix marks an accepted elicitation reply under
+// ElicitationReplyItemPrefix so live projection and archive restore agree on
+// submitted answers vs cancelled or declined receipts without parsing text.
+const ElicitationReplyAcceptedPrefix = ElicitationReplyItemPrefix + "accepted:"
+
+// ElicitationReplyItemID returns the stable transcript id of one elicitation
+// reply at ordinal. Accepted replies carry ElicitationReplyAcceptedPrefix;
+// cancelled, declined, and other receipts keep bare ElicitationReplyItemPrefix.
+func ElicitationReplyItemID(ordinal uint64, action string) string {
+	if action == string(ElicitationResponseAccept) {
+		return fmt.Sprintf("%s%d", ElicitationReplyAcceptedPrefix, ordinal)
+	}
+	return fmt.Sprintf("%s%d", ElicitationReplyItemPrefix, ordinal)
+}
+
 // TerminalOutputs is the shared read-time join of embedded and parked
 // terminal output. Standalone close-time records override embedded streaming
 // records.
@@ -1292,6 +1307,62 @@ func (t *TranscriptItem) HasAgentText() bool {
 		}
 	}
 	return false
+}
+
+// HasUserText reports whether the item is user-authored text: a prompt the
+// person wrote with non-blank visible text, a Decision Card answer (option or
+// note), or a question on an open card. Generated prompts, image-only prompts,
+// hidden context alone, Decision Card dismissals and other mailbox mail
+// (sub-agent reports, peer messages) do not count.
+func (t *TranscriptItem) HasUserText() bool {
+	switch body := t.Body.(type) {
+	case TranscriptBodyUser:
+		if strings.HasPrefix(t.StableID, ElicitationReplyItemPrefix) {
+			if !strings.HasPrefix(t.StableID, ElicitationReplyAcceptedPrefix) {
+				return false
+			}
+		} else if !IsUserAuthoredMessage(&t.StableID, MaterializedContentText(body.Content)) {
+			return false
+		}
+		texts := make([]string, 0, len(body.Content))
+		for _, value := range body.Content {
+			var block acp.ContentBlock
+			if err := json.Unmarshal(value, &block); err == nil && block.Text != nil {
+				texts = append(texts, block.Text.Text)
+			} else if text, ok := transcriptParse(value).(string); ok {
+				texts = append(texts, text)
+			}
+		}
+		return strings.TrimSpace(StripHiddenPromptContext(strings.Join(texts, "\n"))) != ""
+	case TranscriptBodyMessage:
+		return body.Event.HasUserText()
+	default:
+		return false
+	}
+}
+
+// HasUserText reports whether this mailbox event carries a message the person
+// submitted (a Decision Card option or note, a question on an open card, or
+// other non-blank user-sent mail). Dismissing a card without answering does
+// not count.
+func (e *MailboxEvent) HasUserText() bool {
+	if e == nil {
+		return false
+	}
+	body, ok := e.Body.(MailboxEventBodySessionMessage)
+	if !ok || body.From.Type != SenderUser || strings.TrimSpace(body.Text) == "" {
+		return false
+	}
+	if summary, parsed := ParseDecisionResponseMailboxEvent(e); parsed && summary.Kind == DecisionResponseKindDismiss {
+		return false
+	}
+	return true
+}
+
+// HasMessageText reports whether the item is a message with text the agent or
+// the person wrote.
+func (t *TranscriptItem) HasMessageText() bool {
+	return t.HasAgentText() || t.HasUserText()
 }
 
 func (t *TranscriptItem) Validate(through uint64) error {

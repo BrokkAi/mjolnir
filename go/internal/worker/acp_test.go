@@ -825,10 +825,14 @@ func scriptedBridge(t *testing.T, stream io.ReadWriteCloser, loginPath string, l
 					"error":   map[string]any{"code": -32000, "message": "Authentication required"},
 				}
 			} else {
-				if prompts == 3 {
+				if prompts == 3 || prompts == 5 || prompts == 6 {
+					text := "answer"
+					if prompts == 5 {
+						text = "Compacting failed: out of memory."
+					}
 					if !bridge.send(acpTestsUpdate("scripted", map[string]any{
 						"sessionUpdate": "agent_message_chunk",
-						"content":       map[string]any{"type": "text", "text": "answer"},
+						"content":       map[string]any{"type": "text", "text": text},
 					})) {
 						return prompts
 					}

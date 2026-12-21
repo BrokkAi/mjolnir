@@ -22,6 +22,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // promptAnswer is a `session/prompt` response as the unstable schema reads
@@ -1623,6 +1624,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 	}
 	prompt = promptForHarness(harness, prompt)
 	updatesBefore := s.agentOutputCount.get()
+	bannersBefore := s.agentOutputCount.banners.Load()
 	s.lastAgentMessage.clear()
 	// A prompt asking the harness to compact its context is answered by
 	// compacting, and the bridges report that with banners rather than with
@@ -2026,7 +2028,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			// still serve later prompts. A JSON-RPC error stays on this
 			// connection; a dead transport is recovered by runBridge via child
 			// exit or a protocol error after the session is open.
-			finished, err := s.promptFinished(requestID, answer, askedToCompact, updatesBefore, loginFingerprint, &accumulatedUsage)
+			finished, err := s.promptFinished(requestID, answer, askedToCompact, updatesBefore, bannersBefore, loginFingerprint, &accumulatedUsage)
 			if err != nil {
 				return nil, true, err
 			}
@@ -2395,7 +2397,7 @@ func (s *servedSession) resolveRunning(request CommandRequestResolveElicitation)
 
 // promptFinished is the PromptFinished event of a prompt the harness
 // answered, with the warnings its answer calls for emitted first.
-func (s *servedSession) promptFinished(requestID string, answer asyncResult[promptAnswer], askedToCompact bool, updatesBefore uint64, loginFingerprint *string, accumulated **core.TokenUsage) (core.RuntimeEvent, error) {
+func (s *servedSession) promptFinished(requestID string, answer asyncResult[promptAnswer], askedToCompact bool, updatesBefore, bannersBefore uint64, loginFingerprint *string, accumulated **core.TokenUsage) (core.RuntimeEvent, error) {
 	spec := s.spec
 	harness := spec.Harness
 	var usage *core.TokenUsage
@@ -2466,6 +2468,14 @@ func (s *servedSession) promptFinished(requestID string, answer asyncResult[prom
 			}
 			diagnostic = &failed
 			stopReason = reason
+		case askedToCompact && promptReturnedWithoutUpdates(stop, updatesBefore, s.agentOutputCount.get()) && bannersBefore == s.agentOutputCount.banners.Load():
+			// The harness compacted without reporting it (agy sends nothing:
+			// google-antigravity/antigravity-cli#1509), so say it happened.
+			notice := l10n.Msg("Context compacted.")
+			if err := s.emit(core.RuntimeEventNotice{Message: notice.English(), Words: &notice}); err != nil {
+				return nil, err
+			}
+			stopReason = stopReasonDebug(stop)
 		case !askedToCompact && promptReturnedWithoutUpdates(stop, updatesBefore, s.agentOutputCount.get()):
 			// The harness called this a successful turn but produced nothing
 			// at all, so reporting it as finished would tell the person and

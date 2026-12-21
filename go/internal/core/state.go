@@ -592,10 +592,13 @@ type MaterializedSession struct {
 	// LastActivityAtMs is a monotonic controller projection watermark
 	// derived from relay event receipt times. It is deliberately independent
 	// of retained rows.
-	LastActivityAtMs  *int64                     `json:"last_activity_at_ms"`
-	LastAgentTextAtMs *int64                     `json:"last_agent_text_at_ms,omitempty"`
-	Execution         MaterializedExecutionState `json:"execution"`
-	SessionTitle      *string                    `json:"session_title,omitempty"`
+	LastActivityAtMs *int64 `json:"last_activity_at_ms"`
+	// LastMessageAtMs keeps the key last_agent_text_at_ms: SessionTailReply
+	// decodes MaterializedSession strictly, so renaming the key would break
+	// a daemon and a client of different builds.
+	LastMessageAtMs *int64                     `json:"last_agent_text_at_ms,omitempty"`
+	Execution       MaterializedExecutionState `json:"execution"`
+	SessionTitle    *string                    `json:"session_title,omitempty"`
 	// Configuration is omitted when empty.
 	Configuration SessionConfiguration `json:"configuration"`
 	// Transcript items are shared by pointer so cloning a snapshot copies
@@ -620,7 +623,7 @@ func (s MaterializedSession) MarshalJSON() ([]byte, error) {
 		AppliedEventOrdinal uint64                     `json:"applied_event_ordinal"`
 		AppliedEventDigest  string                     `json:"applied_event_digest"`
 		LastActivityAtMs    *int64                     `json:"last_activity_at_ms"`
-		LastAgentTextAtMs   *int64                     `json:"last_agent_text_at_ms,omitempty"`
+		LastMessageAtMs     *int64                     `json:"last_agent_text_at_ms,omitempty"`
 		Execution           MaterializedExecutionState `json:"execution"`
 		SessionTitle        *string                    `json:"session_title,omitempty"`
 		Configuration       *SessionConfiguration      `json:"configuration,omitempty"`
@@ -632,7 +635,7 @@ func (s MaterializedSession) MarshalJSON() ([]byte, error) {
 		LastCommandResult   *CommandResult             `json:"last_command_result,omitempty"`
 	}
 	out := mirror{
-		s.SessionID, s.AppliedEventOrdinal, s.AppliedEventDigest, s.LastActivityAtMs, s.LastAgentTextAtMs,
+		s.SessionID, s.AppliedEventOrdinal, s.AppliedEventDigest, s.LastActivityAtMs, s.LastMessageAtMs,
 		s.Execution, s.SessionTitle, nil, s.Transcript, s.QueuedPrompts,
 		s.PendingElicitations, s.ActiveTurn, s.LastTurnOutcome, s.LastCommandResult,
 	}

@@ -103,7 +103,7 @@ func MaterializedSessionFromEntries(
 		AppliedEventOrdinal: latestSeq,
 		AppliedEventDigest:  appliedEventDigest,
 		LastActivityAtMs:    lastActivityAtMs,
-		LastAgentTextAtMs:   latestAgentTextAtMs(transcript),
+		LastMessageAtMs:     latestMessageTextAtMs(transcript, queuedPrompts),
 		Execution:           execution,
 		Configuration:       configuration,
 		Transcript:          transcript,
@@ -114,11 +114,37 @@ func MaterializedSessionFromEntries(
 	}
 }
 
-func latestAgentTextAtMs(items []*core.TranscriptItem) *int64 {
+func latestMessageTextAtMs(items []*core.TranscriptItem, queued []core.MaterializedQueuedPrompt) *int64 {
 	var latest *int64
 	for _, item := range items {
-		if item.HasAgentText() && (latest == nil || item.LastChangedAtMs > *latest) {
-			latest = &item.LastChangedAtMs
+		at := item.LastChangedAtMs
+		if message, ok := item.Body.(core.TranscriptBodyMessage); ok {
+			// A person's mailbox message is stamped when it was sent; the
+			// row's own time is when it was delivered to the agent.
+			if !message.Event.HasUserText() || message.Event.CreatedAtMs == 0 {
+				continue
+			}
+			at = int64(message.Event.CreatedAtMs)
+		} else if !item.HasMessageText() {
+			continue
+		}
+		if latest == nil || at > *latest {
+			latest = &at
+		}
+	}
+	for i := range queued {
+		entry := &queued[i]
+		if !queuedIsPrompt(entry) {
+			continue
+		}
+		content, err := queuedContentRaw(entry.Content)
+		if err != nil {
+			continue
+		}
+		item := core.TranscriptItem{StableID: "user:" + entry.CommandID, Body: core.TranscriptBodyUser{Content: content}}
+		if item.HasUserText() && (latest == nil || entry.QueuedAtMs > *latest) {
+			at := entry.QueuedAtMs
+			latest = &at
 		}
 	}
 	return latest
@@ -512,17 +538,18 @@ func MaterializedSessionFromCanonical(sessionID string, canonical *core.Canonica
 	default:
 		execution = core.MaterializedExecutionStateIdle{}
 	}
+	queuedPrompts := MaterializedQueuedPromptsFromCanonical(canonical.QueuedPrompts)
 	return core.MaterializedSession{
 		SessionID:           sessionID,
 		AppliedEventOrdinal: canonical.EventFrontier,
 		AppliedEventDigest:  canonical.EventFrontierDigest,
 		LastActivityAtMs:    canonical.Session.LastActivityAtMs,
-		LastAgentTextAtMs:   latestAgentTextAtMs(transcript),
+		LastMessageAtMs:     latestMessageTextAtMs(transcript, queuedPrompts),
 		Execution:           execution,
 		SessionTitle:        canonical.Session.SessionTitle,
 		Configuration:       cloneSessionConfiguration(canonical.Session.Configuration),
 		Transcript:          transcript,
-		QueuedPrompts:       MaterializedQueuedPromptsFromCanonical(canonical.QueuedPrompts),
+		QueuedPrompts:       queuedPrompts,
 		// Checkpoint archives carry neither turn nor command-result identity.
 	}, nil
 }

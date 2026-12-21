@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { SessionRow, ViewerSession } from '../../api/types';
 import { selectedWorkspaceId } from '../../stores/selectors';
-import { selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
+import { selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore, visiblePriorityNotificationItems } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { t, tf, tn } from '../../l10n';
 import { LaunchFailureAlerts } from '../../components/LaunchFailureAlerts';
@@ -20,17 +20,16 @@ export type DashboardViewProps = {
   childKind?: 'reviewer';
 };
 
-const FLAGGED_ATTENTION = new Set(['needs_input', 'important', 'failed', 'unreachable', 'unread']);
-
 function sessionTime(row: SessionRow): number {
-  const timestamp = row.last_agent_text_at_ms ?? Date.parse(row.created_at);
+  const timestamp = row.last_message_at_ms ?? Date.parse(row.created_at);
   return Number.isFinite(timestamp) ? timestamp : 0;
 }
 
-function sortSessions(rows: SessionRow[]): SessionRow[] {
+/** Sessions with a visible Notification card sort first; the rest, and each group, by last message. */
+function sortSessions(rows: SessionRow[], notificationSessionIds: ReadonlySet<string>): SessionRow[] {
   return [...rows].sort(
     (left, right) =>
-      Number(FLAGGED_ATTENTION.has(right.attention)) - Number(FLAGGED_ATTENTION.has(left.attention)) ||
+      Number(notificationSessionIds.has(right.id)) - Number(notificationSessionIds.has(left.id)) ||
       sessionTime(right) - sessionTime(left) ||
       String(left.title || '').localeCompare(String(right.title || '')) ||
       left.id.localeCompare(right.id),
@@ -62,6 +61,16 @@ function workspaceChain(
 export default function DashboardView({ workspaceId, subagentParentId, childKind }: DashboardViewProps) {
   const workspacesValue = useSessionStore(state => state.meta?.workspaces);
   const noticesValue = useSessionStore(state => state.meta?.notices);
+  const priorityNotifications = useSessionStore(state => state.meta?.priority_notifications);
+  const pendingPriorityActions = useSessionStore(state => state.pendingPriorityActions);
+  const notificationSessionIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of visiblePriorityNotificationItems(priorityNotifications, pendingPriorityActions)) {
+      ids.add(item.session_id);
+      if (item.target_session_id) ids.add(item.target_session_id);
+    }
+    return ids;
+  }, [priorityNotifications, pendingPriorityActions]);
   const page = useViewerSessionsPage(subagentParentId ? { scope: 'children', parent_id: subagentParentId, child_kind: childKind ?? 'subagent' } : null, { enabled: Boolean(subagentParentId) });
   const children = useMemo(() => Object.fromEntries(page.rows.map(row => [row.id, row])), [page.rows]);
   const rows = useSessionStore(state => state.sessionsById);
@@ -97,6 +106,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
         (parent ? childIds(parent, reviewer) : Object.keys(children))
           .map(id => rows[id] ?? children[id])
           .filter((row): row is SessionRow => Boolean(row)),
+        notificationSessionIds,
       );
     }
     return sortSessions(
@@ -104,8 +114,9 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
         if (row.subagent_parent_id || !row.verdict.live_dashboard) return false;
         return workspaceId ? row.workspace_id === workspaceId : true;
       }),
+      notificationSessionIds,
     );
-  }, [parent, reviewer, rows, children, subagentParentId, workspaceId]);
+  }, [parent, reviewer, rows, children, subagentParentId, workspaceId, notificationSessionIds]);
 
   const parentPending = Boolean(subagentParentId && !parent && (detailLoading || (!detailError)));
   const parentFailed = Boolean(subagentParentId && !parent && !detailLoading && detailError);

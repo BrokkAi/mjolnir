@@ -955,12 +955,11 @@ type ViewerSession struct {
 	// materialized projection. It remains absent when the background snapshot
 	// pipeline has not yet delivered a projection for this session.
 	LastActivityAtMs *int64 `json:"last_activity_at_ms,omitempty" serde:"default"`
-	// LastMessageAtMs is when the newest top-level user or agent message in
-	// the browser transcript was recorded, in epoch milliseconds. Tool calls
-	// and status lines do not move it. Absent when the transcript holds no
-	// such message with a recording time.
-	LastMessageAtMs   *int64 `json:"last_message_at_ms,omitempty" serde:"default"`
-	LastAgentTextAtMs *int64 `json:"last_agent_text_at_ms,omitempty"`
+	// LastMessageAtMs is the durable watermark of the newest non-blank agent
+	// text or user-authored text message, in epoch milliseconds. Tool calls,
+	// thoughts, generated prompts and status lines do not move it. Absent
+	// until the materialized projection records such a message.
+	LastMessageAtMs *int64 `json:"last_message_at_ms,omitempty" serde:"default"`
 	// ActivityDetails is the structured live activity, absent when no
 	// operational relay snapshot is available for this session.
 	ActivityDetails *ViewerActivityDetails `json:"activity_details,omitempty" serde:"default"`

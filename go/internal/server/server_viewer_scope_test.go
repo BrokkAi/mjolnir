@@ -487,10 +487,19 @@ func TestViewerSessionsCursorPagination(t *testing.T) {
 		t.Fatal(first)
 	}
 	cursor = first["next_cursor"].(string)
-	app.server.snapshotTx.SendModify(func(s *ViewerSnapshot) { s.Sessions.Rows.GetMut("c3").Attention = core.SessionAttentionNeedsInput })
+	// A newer message moves c3 ahead of the cursor, which a flagged older
+	// child (c4) does not do.
+	newest := int64(9_000_000_000_000)
+	app.server.snapshotTx.SendModify(func(s *ViewerSnapshot) {
+		s.Sessions.Rows.GetMut("c3").LastMessageAtMs = &newest
+		s.Sessions.Rows.GetMut("c4").Attention = core.SessionAttentionNeedsInput
+	})
 	second = get("/api/v1/viewer/sessions?scope=children&parent_id=parent&limit=2&cursor=" + url.QueryEscape(cursor))
 	if !reflect.DeepEqual(ids(second), []string{"c4"}) {
 		t.Fatal(second)
+	}
+	if all := get("/api/v1/viewer/sessions?scope=children&parent_id=parent&limit=4"); !reflect.DeepEqual(ids(all), []string{"c3", "c1", "c2", "c4"}) {
+		t.Fatal(all)
 	}
 	wrong := base64.RawURLEncoding.EncodeToString([]byte(`{"scope":"children","id":"x"}`))
 	for _, value := range []string{"%%%", wrong, base64.RawURLEncoding.EncodeToString([]byte(`{"scope":"suspended"}`))} {

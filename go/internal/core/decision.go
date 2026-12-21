@@ -407,7 +407,7 @@ func FormatDecisionResponseMailboxText(c DecisionCard, kind DecisionResponseKind
 	case DecisionResponseKindNote:
 		instruction = "User note: " + note
 	case DecisionResponseKindDismiss:
-		instruction = "dismissed by the user without selecting an option. Proceed on your own judgment."
+		instruction = decisionResponseDismissInstruction
 	}
 	context := "headline = " + quoteDecision(c.Headline)
 	for _, o := range c.Options {

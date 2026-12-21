@@ -186,49 +186,31 @@ func compareSuspendedKey(a, b suspendedCursor) int {
 
 type childCursor struct {
 	Scope string `json:"scope"`
-	Rank  int    `json:"rank"`
 	Stamp int64  `json:"stamp"`
 	Title string `json:"title"`
 	ID    string `json:"id"`
 }
 
+// rowCreatedAt is when the session was created; zero when the row has no
+// readable creation time.
+func rowCreatedAt(row *ViewerSession) time.Time {
+	at, _ := core.ParseChronoDateTime(row.CreatedAt)
+	return at
+}
+
+// childKey orders sessions like the web Workspaces list: the newest message
+// first, a session without one by its creation time, then title and id.
+// Attention does not move a row.
 func childKey(scope string, row *ViewerSession) childCursor {
-	rank := 7
-	switch row.Attention {
-	case core.SessionAttentionNeedsInput:
-		rank = 0
-	case core.SessionAttentionImportant:
-		rank = 1
-	case core.SessionAttentionFailed, core.SessionAttentionUnreachable:
-		rank = 2
-	case core.SessionAttentionUnread:
-		rank = 3
-	case core.SessionAttentionWorking:
-		rank = 4
-	case core.SessionAttentionIdle:
-		rank = 5
-	case core.SessionAttentionInactive:
-		rank = 6
-	case core.SessionAttentionUnknown:
-		// Ranked last, like a value this build does not recognize.
-	}
 	var stamp int64
 	if row.LastMessageAtMs != nil {
 		stamp = *row.LastMessageAtMs
-	} else if row.LastActivityAtMs != nil {
-		stamp = *row.LastActivityAtMs
-	} else if at := rowUpdatedAt(row); !at.IsZero() {
+	} else if at := rowCreatedAt(row); !at.IsZero() {
 		stamp = at.UnixMilli()
 	}
-	return childCursor{Scope: scope, Rank: rank, Stamp: stamp, Title: row.Title, ID: row.ID}
+	return childCursor{Scope: scope, Stamp: stamp, Title: row.Title, ID: row.ID}
 }
 func compareChildKey(a, b childCursor) int {
-	if a.Rank < b.Rank {
-		return -1
-	}
-	if a.Rank > b.Rank {
-		return 1
-	}
 	if a.Stamp > b.Stamp {
 		return -1
 	}

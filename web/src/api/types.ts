@@ -689,7 +689,6 @@ export interface ViewerSession {
   latest_event_ordinal: number;
   last_activity_at_ms?: number;
   last_message_at_ms?: number;
-  last_agent_text_at_ms?: number;
   activity_details?: ViewerActivityDetails;
   operation?: ViewerOperation;
   move_recovery?: ViewerMoveRecovery;
@@ -744,7 +743,6 @@ export type SummaryField =
   | 'verdict'
   | 'last_activity_at_ms'
   | 'last_message_at_ms'
-  | 'last_agent_text_at_ms'
   | 'capacity_retry'
   | 'retry_assessment_pending'
   | 'question_message'
