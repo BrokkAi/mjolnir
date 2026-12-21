@@ -15,8 +15,8 @@ it('loads child rows on demand and fetches another page', async () => {
     '/api/v1/viewer/sessions': url => {
       const cursor = new URL(url, 'http://localhost').searchParams.get('cursor');
       return jsonResponse(cursor === 'page-2'
-        ? { sessions: [liveRow('child2', { verdict: { ...liveRow('x').verdict, working: true }, title: 'Second child' })], total: 2, has_more: false }
-        : { sessions: [liveRow('child1', { verdict: { ...liveRow('x').verdict, working: true }, title: 'First child' })], total: 2, has_more: true, next_cursor: 'page-2' });
+        ? { sessions: [liveRow('child2', { attention: 'working', title: 'Second child' })], total: 2, has_more: false }
+        : { sessions: [liveRow('child1', { attention: 'working', title: 'First child' })], total: 2, has_more: true, next_cursor: 'page-2' });
     },
   });
   render(<SubagentsSheet sessionId="parent" subagentSessionIds={['child1', 'child2']} onClose={() => {}} />);
@@ -28,7 +28,7 @@ it('loads child rows on demand and fetches another page', async () => {
 });
 
 it('drops removed children even if the page remains cached', async () => {
-  mockFetch({ '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [liveRow('child1', { verdict: { ...liveRow('x').verdict, working: true }, title: 'Old child' })], total: 1, has_more: false }) });
+  mockFetch({ '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [liveRow('child1', { attention: 'working', title: 'Old child' })], total: 1, has_more: false }) });
   const view = render(<SubagentsSheet sessionId="parent" subagentSessionIds={['child1']} onClose={() => {}} />);
   expect(await screen.findByText('Old child')).toBeInTheDocument();
   view.rerender(<SubagentsSheet sessionId="parent" subagentSessionIds={[]} onClose={() => {}} />);
@@ -36,13 +36,13 @@ it('drops removed children even if the page remains cached', async () => {
 });
 
 it('refreshes both loaded pages when a live child parks', async () => {
-  useSessionStore.setState({ sessionsById: { child1: liveRow('child1', { verdict: { ...liveRow('x').verdict, working: true }, title: 'Live child' }) } });
+  useSessionStore.setState({ sessionsById: { child1: liveRow('child1', { attention: 'working', title: 'Live child' }) } });
   let calls = 0;
   mockFetch({ '/api/v1/viewer/sessions': url => {
     calls++;
     const second = new URL(url, 'http://localhost').searchParams.has('cursor');
-    const row = second ? liveRow('child2', { verdict: { ...liveRow('x').verdict, working: true }, title: calls <= 2 ? 'Old page two' : 'Refreshed page two' }) : liveRow('child1', { verdict: { ...liveRow('x').verdict, working: true }, title: calls <= 2 ? 'Stale child' : 'Parked child' });
-    return jsonResponse({ sessions: !second && calls > 2 ? [row, liveRow('child3', { verdict: { ...liveRow('x').verdict, working: true }, title: 'New parked child' })] : [row], total: 3, has_more: !second, ...(second ? {} : { next_cursor: 'page-2' }) });
+    const row = second ? liveRow('child2', { attention: 'working', title: calls <= 2 ? 'Old page two' : 'Refreshed page two' }) : liveRow('child1', { attention: 'working', title: calls <= 2 ? 'Stale child' : 'Parked child' });
+    return jsonResponse({ sessions: !second && calls > 2 ? [row, liveRow('child3', { attention: 'working', title: 'New parked child' })] : [row], total: 3, has_more: !second, ...(second ? {} : { next_cursor: 'page-2' }) });
   } });
   const view = render(<SubagentsSheet sessionId="parent" subagentSessionIds={['child1', 'child2']} onClose={() => {}} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));

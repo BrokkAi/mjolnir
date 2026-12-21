@@ -1,20 +1,19 @@
 // Derived facts shared by the shell and views. One owner per question: the
 // views ask these functions instead of recomputing from rows.
 
-import type { SessionRow, ViewerLaunchFailure, ViewerWorkspace } from '../api/types';
+import type { SessionAttention, SessionRow, ViewerLaunchFailure, ViewerWorkspace } from '../api/types';
 import type { Route } from './useUiStore';
 
 /** A session that is itself an agent child of another session. */
 export const isSubagentSession = (row: SessionRow): boolean => Boolean(row.subagent_parent_id);
 
 /**
- * Whether a sub-agent counts toward its parent's `verdict.working_children`:
- * the daemon counts a child whose branch is working, the child itself or any
- * of its descendants (`daemon_verdicts.go`). The Sub-agents sheet opens
- * showing these, the members of the count its button displays.
+ * Whether a session reads as idle with nothing unread. The TUI's "not idle"
+ * session filter (`SessionStateFilterNotIdle`) keeps everything else, and
+ * the Sub-agents list opens with it; unknown activity is kept.
  */
-export const countsAsWorkingSubagent = (row: SessionRow): boolean =>
-  row.verdict.working || (row.verdict.working_descendants ?? 0) > 0;
+export const isIdleAttention = (attention: SessionAttention | undefined): boolean =>
+  attention === 'idle' || attention === 'inactive';
 
 export function isLiveFailureSession(row: SessionRow): boolean {
   return (row as SessionRow & { archived?: boolean }).archived !== true &&

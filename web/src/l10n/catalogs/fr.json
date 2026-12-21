@@ -855,6 +855,7 @@
     "Hide Others": "Masquer les autres",
     "Hide detail": "Masquer le détail",
     "Hide form message": "Masquer le message du formulaire",
+    "Hide idle sub-agents": "Masquer les sous-agents inactifs",
     "Hide sub-agents": "Masquer les sous-agents",
     "Hide the terminal (%s)": "Masquer le terminal (%s)",
     "Hide value": "Masquer la valeur",
@@ -1392,9 +1393,9 @@
     "Shell commands are unavailable": "Commandes shell indisponibles",
     "Shell commands cannot carry attachments.": "Les commandes shell ne peuvent pas avoir de pièces jointes.",
     "Shells (%d)": "Shells (%d)",
-    "Show %d more sub-agent": {
-      "one": "Afficher %d sous-agent de plus",
-      "other": "Afficher %d sous-agents de plus"
+    "Show %d idle sub-agent": {
+      "one": "Afficher %d sous-agent inactif",
+      "other": "Afficher %d sous-agents inactifs"
     },
     "Show All": "Tout afficher",
     "Show Mjolnir": "Afficher Mjolnir",
@@ -1411,7 +1412,6 @@
     "Show the sessions of Mjolnir on another computer in this window": "Afficher dans cette fenêtre les sessions de Mjolnir sur un autre ordinateur",
     "Show tray icon": "Afficher l’icône dans la zone de notification",
     "Show value": "Afficher la valeur",
-    "Show working sub-agents only": "N’afficher que les sous-agents au travail",
     "Showing %s. Show all files": "Affichage de %s. Afficher tous les fichiers",
     "Sign in for %s": "Connexion pour %s",
     "Sign in on the daemon. Browser localhost callbacks may need that computer.": "Connectez-vous sur le démon. Les rappels localhost du navigateur peuvent nécessiter l'ordinateur du démon.",

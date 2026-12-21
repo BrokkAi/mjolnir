@@ -3291,6 +3291,11 @@
         "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
+    "Hide idle sub-agents": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
     "Hide sub-agents": {
       "in": [
         "desktop/src/app/Sidebar.tsx"
@@ -6114,11 +6119,11 @@
         "web/src/features/conversation/LiveActivityBars.tsx"
       ]
     },
-    "Show %d more sub-agent": {
+    "Show %d idle sub-agent": {
       "in": [
         "web/src/features/conversation/SubagentsSheet.tsx"
       ],
-      "other": "Show %d more sub-agents"
+      "other": "Show %d idle sub-agents"
     },
     "Show All": {
       "in": [
@@ -6197,11 +6202,6 @@
     "Show value": {
       "in": [
         "web/src/features/elicitation/ElicitationField.tsx"
-      ]
-    },
-    "Show working sub-agents only": {
-      "in": [
-        "web/src/features/conversation/SubagentsSheet.tsx"
       ]
     },
     "Showing %s. Show all files": {
