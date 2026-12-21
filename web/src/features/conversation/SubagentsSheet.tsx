@@ -8,10 +8,10 @@ import {
   Users,
 } from 'lucide-react';
 import { getNativeAgentHistory, getToolDetail } from '../../api/client';
-import type { NativeAgent, NativeHistoryItem, SessionAttention, SessionRow, ToolCallDetailResponse } from '../../api/types';
+import type { NativeAgent, NativeHistoryItem, SessionRow, ToolCallDetailResponse } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
-import { isIdleAttention } from '../../stores/selectors';
+import { countsAsWorkingSubagent } from '../../stores/selectors';
 import { OverlaySheet } from './OverlaySheet';
 import { ToolDetailBody } from './ToolCard';
 import { describeError } from './format';
@@ -28,8 +28,6 @@ export interface SubagentsSheetProps {
   subagentSessionIds?: string[];
   reviewerSessionIds?: string[];
   nativeAgents?: NativeAgent[];
-  /** The parent's `native_subagent_attention`, keyed by native agent id. */
-  nativeAttention?: Record<string, SessionAttention>;
   onClose: () => void;
 }
 
@@ -244,13 +242,12 @@ export function SubagentsSheet({
   subagentSessionIds = [],
   reviewerSessionIds = [],
   nativeAgents = [],
-  nativeAttention = {},
   onClose,
 }: SubagentsSheetProps) {
   const rows = useSessionStore(state => state.sessionsById);
-  // Like the TUI's Sub-agents view, the list opens narrowed to sub-agents
-  // that are not idle. Reviewers are not narrowed, as in the TUI.
-  const [showIdle, setShowIdle] = useState(false);
+  // The sheet opens showing the sub-agents counted on the button that opens
+  // it; reviewers are not in that count and are always listed.
+  const [showAll, setShowAll] = useState(false);
   const page = useViewerSessionsPage({ scope: 'children', parent_id: sessionId });
   const navigating = useRef(false);
   const reviewerSet = new Set(reviewerSessionIds);
@@ -287,16 +284,17 @@ export function SubagentsSheet({
     }
   }
 
-  const shownSubagents = showIdle ? loadedSubagents : loadedSubagents.filter(row => !isIdleAttention(row.attention));
-  const shownNatives = showIdle ? nativeAgents : nativeAgents.filter(agent => !isIdleAttention(nativeAttention[agent.session_id]));
-  const idleCount = loadedSubagents.length - shownSubagents.length + nativeAgents.length - shownNatives.length;
-  const idleToggle = showIdle ? (
-    <button type="button" onClick={() => setShowIdle(false)} className="mb-3 text-[12px] text-muted underline hover:text-fg">
-      {t('Hide idle sub-agents')}
+  const shownSubagents = showAll ? loadedSubagents : loadedSubagents.filter(countsAsWorkingSubagent);
+  // A native sub-agent counts while it runs (its own verdict is `running`).
+  const shownNatives = showAll ? nativeAgents : nativeAgents.filter(agent => agent.state === 'running');
+  const hiddenCount = loadedSubagents.length - shownSubagents.length + nativeAgents.length - shownNatives.length;
+  const filterToggle = showAll ? (
+    <button type="button" onClick={() => setShowAll(false)} className="mb-3 text-[12px] text-muted underline hover:text-fg">
+      {t('Show working sub-agents only')}
     </button>
-  ) : idleCount > 0 ? (
-    <button type="button" onClick={() => setShowIdle(true)} className="mb-3 text-[12px] text-muted underline hover:text-fg">
-      {tn(idleCount, 'Show %d idle sub-agent', 'Show %d idle sub-agents', idleCount)}
+  ) : hiddenCount > 0 ? (
+    <button type="button" onClick={() => setShowAll(true)} className="mb-3 text-[12px] text-muted underline hover:text-fg">
+      {tn(hiddenCount, 'Show %d more sub-agent', 'Show %d more sub-agents', hiddenCount)}
     </button>
   ) : null;
 
@@ -326,7 +324,7 @@ export function SubagentsSheet({
         <p className="py-4 text-center text-sm text-muted" role="status">{t('Loading…')}</p>
       )}
 
-      {idleToggle}
+      {filterToggle}
 
       {shownSubagents.length > 0 && (
         <section className="mb-4">

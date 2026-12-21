@@ -272,7 +272,6 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
           subagentSessionIds={session.subagent_session_ids}
           reviewerSessionIds={session.reviewer_session_ids}
           nativeAgents={detail?.native_subagents}
-          nativeAttention={detail?.native_subagent_attention}
           onClose={closeSheet}
         />
       )}

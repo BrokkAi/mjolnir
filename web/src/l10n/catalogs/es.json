@@ -855,7 +855,6 @@
     "Hide Others": "Ocultar los demás",
     "Hide detail": "Ocultar el detalle",
     "Hide form message": "Ocultar el mensaje del formulario",
-    "Hide idle sub-agents": "Ocultar los subagentes inactivos",
     "Hide sub-agents": "Ocultar subagentes",
     "Hide the terminal (%s)": "Ocultar el terminal (%s)",
     "Hide value": "Ocultar el valor",
@@ -1393,9 +1392,9 @@
     "Shell commands are unavailable": "Comandos de shell no disponibles",
     "Shell commands cannot carry attachments.": "Los comandos de shell no pueden llevar archivos adjuntos.",
     "Shells (%d)": "Shells (%d)",
-    "Show %d idle sub-agent": {
-      "one": "Mostrar %d subagente inactivo",
-      "other": "Mostrar %d subagentes inactivos"
+    "Show %d more sub-agent": {
+      "one": "Mostrar %d subagente más",
+      "other": "Mostrar %d subagentes más"
     },
     "Show All": "Mostrar todo",
     "Show Mjolnir": "Mostrar Mjolnir",
@@ -1412,6 +1411,7 @@
     "Show the sessions of Mjolnir on another computer in this window": "Mostrar en esta ventana las sesiones de Mjolnir en otro equipo",
     "Show tray icon": "Mostrar el icono en la bandeja del sistema",
     "Show value": "Mostrar el valor",
+    "Show working sub-agents only": "Mostrar solo los subagentes que están trabajando",
     "Showing %s. Show all files": "Mostrando %s. Mostrar todos los archivos",
     "Sign in for %s": "Inicio de sesión para %s",
     "Sign in on the daemon. Browser localhost callbacks may need that computer.": "Inicia sesión en el daemon. Las devoluciones de llamada de localhost del navegador pueden necesitar el equipo del daemon.",
