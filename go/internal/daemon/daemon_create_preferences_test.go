@@ -622,9 +622,12 @@ func TestCreateSessionPreservesWorkCompleteIgnoredPreference(t *testing.T) {
 		}
 		control := phoneActionControlForAction(action)
 		started := async.NewUnbounded[phoneActionStarted]()
+		actionCtx, cancelAction := context.WithCancel(t.Context())
+		defer cancelAction()
 		actionErr := make(chan error, 1)
 		go func() {
-			actionErr <- applyPhoneAction(t.Context(), &loaded, phoneActionServices{
+			defer started.Close()
+			actionErr <- applyPhoneAction(actionCtx, &loaded, phoneActionServices{
 				sessions:      &state.sessionManager,
 				daemonRuntime: state,
 			}, action, uint64(i+1), started, &control)
@@ -633,7 +636,18 @@ func TestCreateSessionPreservesWorkCompleteIgnoredPreference(t *testing.T) {
 		startedMsg, ok := started.Recv(waitCtx)
 		cancelWait()
 		if !ok {
-			t.Fatalf("wantIgnored=%v: create action did not publish session (err=%v)", wantIgnored, <-actionErr)
+			started.Close()
+			control.requestCancel("create test timed out")
+			cancelAction()
+			if late, gotLate, _ := started.TryRecv(); gotLate {
+				late.published.Drop()
+			}
+			select {
+			case err := <-actionErr:
+				t.Fatalf("wantIgnored=%v: create action did not publish session (err=%v)", wantIgnored, err)
+			case <-time.After(5 * time.Second):
+				t.Fatalf("wantIgnored=%v: create action timed out waiting to publish session", wantIgnored)
+			}
 		}
 		sessionID := startedMsg.sessionID
 
@@ -685,6 +699,7 @@ func TestCreateSessionPreservesWorkCompleteIgnoredPreference(t *testing.T) {
 
 		control.requestCancel("create test cancelled")
 		startedMsg.published.Drop()
+		cancelAction()
 		select {
 		case <-actionErr:
 		case <-time.After(30 * time.Second):
