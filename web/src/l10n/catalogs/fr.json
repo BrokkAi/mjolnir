@@ -855,6 +855,7 @@
     "Hide Others": "Masquer les autres",
     "Hide detail": "Masquer le détail",
     "Hide form message": "Masquer le message du formulaire",
+    "Hide idle sub-agents": "Masquer les sous-agents inactifs",
     "Hide sub-agents": "Masquer les sous-agents",
     "Hide the terminal (%s)": "Masquer le terminal (%s)",
     "Hide value": "Masquer la valeur",
@@ -1392,6 +1393,10 @@
     "Shell commands are unavailable": "Commandes shell indisponibles",
     "Shell commands cannot carry attachments.": "Les commandes shell ne peuvent pas avoir de pièces jointes.",
     "Shells (%d)": "Shells (%d)",
+    "Show %d idle sub-agent": {
+      "one": "Afficher %d sous-agent inactif",
+      "other": "Afficher %d sous-agents inactifs"
+    },
     "Show All": "Tout afficher",
     "Show Mjolnir": "Afficher Mjolnir",
     "Show all 24h": "Afficher les 24 h",

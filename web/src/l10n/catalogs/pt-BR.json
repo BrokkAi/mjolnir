@@ -855,6 +855,7 @@
     "Hide Others": "Ocultar os outros",
     "Hide detail": "Ocultar o detalhe",
     "Hide form message": "Ocultar a mensagem do formulário",
+    "Hide idle sub-agents": "Ocultar subagentes ociosos",
     "Hide sub-agents": "Ocultar subagentes",
     "Hide the terminal (%s)": "Ocultar o terminal (%s)",
     "Hide value": "Ocultar o valor",
@@ -1392,6 +1393,10 @@
     "Shell commands are unavailable": "Comandos de shell indisponíveis",
     "Shell commands cannot carry attachments.": "Comandos de shell não podem levar anexos.",
     "Shells (%d)": "Shells (%d)",
+    "Show %d idle sub-agent": {
+      "one": "Mostrar %d subagente ocioso",
+      "other": "Mostrar %d subagentes ociosos"
+    },
     "Show All": "Mostrar tudo",
     "Show Mjolnir": "Mostrar Mjolnir",
     "Show all 24h": "Mostrar as 24 h",

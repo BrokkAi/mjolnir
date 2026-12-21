@@ -3291,6 +3291,11 @@
         "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
+    "Hide idle sub-agents": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
     "Hide sub-agents": {
       "in": [
         "desktop/src/app/Sidebar.tsx"
@@ -6113,6 +6118,12 @@
       "in": [
         "web/src/features/conversation/LiveActivityBars.tsx"
       ]
+    },
+    "Show %d idle sub-agent": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ],
+      "other": "Show %d idle sub-agents"
     },
     "Show All": {
       "in": [

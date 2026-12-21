@@ -1,11 +1,19 @@
 // Derived facts shared by the shell and views. One owner per question: the
 // views ask these functions instead of recomputing from rows.
 
-import type { SessionRow, ViewerLaunchFailure, ViewerWorkspace } from '../api/types';
+import type { SessionAttention, SessionRow, ViewerLaunchFailure, ViewerWorkspace } from '../api/types';
 import type { Route } from './useUiStore';
 
 /** A session that is itself an agent child of another session. */
 export const isSubagentSession = (row: SessionRow): boolean => Boolean(row.subagent_parent_id);
+
+/**
+ * Whether a session reads as idle with nothing unread. The TUI's "not idle"
+ * session filter (`SessionStateFilterNotIdle`) keeps everything else, and
+ * the Sub-agents list opens with it; unknown activity is kept.
+ */
+export const isIdleAttention = (attention: SessionAttention | undefined): boolean =>
+  attention === 'idle' || attention === 'inactive';
 
 export function isLiveFailureSession(row: SessionRow): boolean {
   return (row as SessionRow & { archived?: boolean }).archived !== true &&

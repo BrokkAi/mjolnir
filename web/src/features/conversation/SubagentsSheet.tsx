@@ -8,9 +8,10 @@ import {
   Users,
 } from 'lucide-react';
 import { getNativeAgentHistory, getToolDetail } from '../../api/client';
-import type { NativeAgent, NativeHistoryItem, SessionRow, ToolCallDetailResponse } from '../../api/types';
+import type { NativeAgent, NativeHistoryItem, SessionAttention, SessionRow, ToolCallDetailResponse } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
+import { isIdleAttention } from '../../stores/selectors';
 import { OverlaySheet } from './OverlaySheet';
 import { ToolDetailBody } from './ToolCard';
 import { describeError } from './format';
@@ -27,6 +28,8 @@ export interface SubagentsSheetProps {
   subagentSessionIds?: string[];
   reviewerSessionIds?: string[];
   nativeAgents?: NativeAgent[];
+  /** The parent's `native_subagent_attention`, keyed by native agent id. */
+  nativeAttention?: Record<string, SessionAttention>;
   onClose: () => void;
 }
 
@@ -241,9 +244,13 @@ export function SubagentsSheet({
   subagentSessionIds = [],
   reviewerSessionIds = [],
   nativeAgents = [],
+  nativeAttention = {},
   onClose,
 }: SubagentsSheetProps) {
   const rows = useSessionStore(state => state.sessionsById);
+  // Like the TUI's Sub-agents view, the list opens narrowed to sub-agents
+  // that are not idle. Reviewers are not narrowed, as in the TUI.
+  const [showIdle, setShowIdle] = useState(false);
   const page = useViewerSessionsPage({ scope: 'children', parent_id: sessionId });
   const navigating = useRef(false);
   const reviewerSet = new Set(reviewerSessionIds);
@@ -280,6 +287,19 @@ export function SubagentsSheet({
     }
   }
 
+  const shownSubagents = showIdle ? loadedSubagents : loadedSubagents.filter(row => !isIdleAttention(row.attention));
+  const shownNatives = showIdle ? nativeAgents : nativeAgents.filter(agent => !isIdleAttention(nativeAttention[agent.session_id]));
+  const idleCount = loadedSubagents.length - shownSubagents.length + nativeAgents.length - shownNatives.length;
+  const idleToggle = showIdle ? (
+    <button type="button" onClick={() => setShowIdle(false)} className="mb-3 text-[12px] text-muted underline hover:text-fg">
+      {t('Hide idle sub-agents')}
+    </button>
+  ) : idleCount > 0 ? (
+    <button type="button" onClick={() => setShowIdle(true)} className="mb-3 text-[12px] text-muted underline hover:text-fg">
+      {tn(idleCount, 'Show %d idle sub-agent', 'Show %d idle sub-agents', idleCount)}
+    </button>
+  ) : null;
+
   const openChild = (childId: string, kind: 'subagent' | 'reviewer') => {
     navigating.current = true;
     useUiStore.getState().navigate({
@@ -306,14 +326,16 @@ export function SubagentsSheet({
         <p className="py-4 text-center text-sm text-muted" role="status">{t('Loading…')}</p>
       )}
 
-      {loadedSubagents.length > 0 && (
+      {idleToggle}
+
+      {shownSubagents.length > 0 && (
         <section className="mb-4">
           <h3 className="mb-1 flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-muted">
             <Users className="size-3.5" aria-hidden />
             {tf('Sub-agents (%d)', subagentIds.length)}
           </h3>
           <ul className="divide-y divide-line/60 overflow-hidden rounded-lg border border-line">
-            {loadedSubagents.map(row => (
+            {shownSubagents.map(row => (
               <li key={row.id}>
                 <button
                   type="button"
@@ -356,13 +378,13 @@ export function SubagentsSheet({
 
       {page.error && <div role="alert" className="text-sm text-danger">{page.error} <button type="button" onClick={page.retry}>{t('Retry')}</button></div>}
       {page.hasMore && <button type="button" disabled={page.loading} onClick={page.loadMore}>{t('Load more')}</button>}
-      {nativeAgents.length > 0 && (
+      {shownNatives.length > 0 && (
         <section>
           <h3 className="mb-1 text-[11px] uppercase tracking-wide text-muted">
             {tf('Native sub-agents (%d)', nativeAgents.length)}
           </h3>
           <div className="space-y-1.5">
-            {nativeAgents.map(agent => (
+            {shownNatives.map(agent => (
               <NativeAgentRow key={agent.session_id} agent={agent} ownerSessionId={sessionId} />
             ))}
           </div>
