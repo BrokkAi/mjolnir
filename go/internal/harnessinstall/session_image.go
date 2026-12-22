@@ -389,7 +389,10 @@ func harnessStage(base *ImageBase, platform string, harnesses []core.HarnessKind
 					dir, nodeDir)
 			case core.HarnessKindVibe:
 				fmt.Fprintf(&stage, "ADD --checksum=sha256:%s %s /tmp/mj-vibe.tar.gz\n", artifact.Sha256, artifact.URL)
-				command = fmt.Sprintf("mkdir -p %[1]s && tar -xzf /tmp/mj-vibe.tar.gz -C %[1]s && test -x %[1]s/%[2]s && test -d %[1]s/_internal && rm /tmp/mj-vibe.tar.gz", dir, selected.Entrypoint)
+				// The runtime is a glibc build. Run it, so an unsuitable base image
+				// fails here and not when a session starts.
+				command = fmt.Sprintf("mkdir -p %[1]s && tar -xzf /tmp/mj-vibe.tar.gz -C %[1]s && rm /tmp/mj-vibe.tar.gz && { %[1]s/%[2]s --version || { echo '%[3]s does not run in this base image; it needs glibc 2.17 or later, so use a base such as Debian, Ubuntu or Fedora instead of Alpine' >&2; exit 1; }; }",
+					dir, selected.Entrypoint, selected.DisplayVersion)
 			case core.HarnessKindAntigravity, core.HarnessKindOpenCode, core.HarnessKindCopilot:
 				member, outputDir := "antigravity", dir+"/bin"
 				switch kind {
