@@ -45,7 +45,6 @@ const (
 	servingPhaseBackgroundPolicy
 	servingPhaseReadiness
 	servingPhaseSuspensionRecovery
-	servingPhaseClient
 	servingPhaseSessionUpdate
 	servingPhaseShutdown
 )
@@ -70,8 +69,6 @@ func (p *progress) phase() string {
 		return "check harness readiness"
 	case servingPhaseSuspensionRecovery:
 		return "publish suspension recovery"
-	case servingPhaseClient:
-		return "accept client"
 	case servingPhaseSessionUpdate:
 		return "publish session update"
 	default:

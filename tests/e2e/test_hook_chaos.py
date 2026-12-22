@@ -489,6 +489,11 @@ def run_hook(lab: Lab, hook: str) -> None:
         return
 
     if hook == "relay_projection_before_revision_publication":
+        # The daemon's serving loop is held inside a session publication here.
+        # A new connection must still be accepted and answered.
+        wait_hook(lab, hook)
+        lab.command("daemon", "status", timeout=10)
+        lab.record_action("client-served-during-publication", hook=hook)
         crash_and_restart_daemon(lab, hook, port, 1)
         wait_session(lab, title, {"running"})
         lab.record_action("restart-validated", hook=hook)

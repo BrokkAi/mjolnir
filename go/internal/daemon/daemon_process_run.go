@@ -1339,18 +1339,15 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		startupWork.Release()
 		ec2Replacement.startStartupRecovery()
 
-		// The serving loop's blocking waits each run on a goroutine that
-		// delivers its result to the loop: a connection to accept, and the
-		// next update of the session manager. A result that arrives while
-		// another event is handled waits for the next pass, as the future a
+		// The accept goroutine hands each connection straight to its own
+		// client task, so a slow session publication in the serving loop
+		// never delays daemon identity requests or attachment refreshes.
+		// The loop still waits for the next update of the session manager
+		// on a goroutine that delivers its result, as the future a
 		// `select!` leaves pending would.
 		loopCtx, stopLoop := context.WithCancel(ctx)
 		defer stopLoop()
-		type acceptance struct {
-			connection net.Conn
-			err        error
-		}
-		accepted := make(chan acceptance)
+		acceptFailed := make(chan error, 1)
 		acceptStopped := make(chan struct{})
 		acceptExited := make(chan struct{})
 		go func() {
@@ -1360,17 +1357,30 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 				if errors.Is(err, os.ErrDeadlineExceeded) {
 					return
 				}
-				select {
-				case accepted <- acceptance{connection: connection, err: err}:
-				case <-acceptStopped:
-					if connection != nil {
-						connection.Close()
-					}
-					return
-				}
 				if err != nil {
+					acceptFailed <- fmt.Errorf("accept Mjolnir daemon client: %w", err)
 					return
 				}
+				select {
+				case <-acceptStopped:
+					connection.Close()
+					return
+				default:
+				}
+				peer, _ := connection.RemoteAddr().(*net.TCPAddr)
+				if peer == nil || !peer.IP.IsLoopback() {
+					slog.Warn("rejected non-loopback daemon client", "peer", connection.RemoteAddr())
+					connection.Close()
+					continue
+				}
+				// The serving loop joins this task, and the epilogue aborts
+				// and joins whatever is left after this goroutine exits.
+				clientTasks.Spawn(ctx, func(taskCtx context.Context) struct{} {
+					if err := serveClient(taskCtx, connection, metadata, state, cancellation); err != nil {
+						slog.Debug("daemon client disconnected", "error", alternateText(err))
+					}
+					return struct{}{}
+				})
 			}
 		}()
 		type feedUpdate struct {
@@ -1383,8 +1393,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		mailboxDigests := make(map[string]mailboxActorDigest)
 		defer func() {
 			// Stop both waits before the epilogue touches what they use. The
-			// listener stays open until the function returns, as Rust's does:
-			// a connection that arrives meanwhile is never served.
+			// listener stays open until the function returns: a connection
+			// that arrives meanwhile is closed unserved.
 			stopLoop()
 			close(acceptStopped)
 			if tcp, ok := listener.(*net.TCPListener); ok {
@@ -1415,10 +1425,6 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			var owner <-chan struct{}
 			if ownerPID != nil {
 				owner = ownerTick
-			}
-			var clientTasksReady <-chan struct{}
-			if !clientTasks.IsEmpty() {
-				clientTasksReady = clientTasks.Ready()
 			}
 			select {
 			case <-cancellation.Done():
@@ -1491,25 +1497,10 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 						cleanup.Close()
 					}
 				}
-			case arrival := <-accepted:
-				progress.phase(servingPhaseClient)
-				if arrival.err != nil {
-					return fmt.Errorf("accept Mjolnir daemon client: %w", arrival.err)
-				}
-				peer, _ := arrival.connection.RemoteAddr().(*net.TCPAddr)
-				if peer == nil || !peer.IP.IsLoopback() {
-					slog.Warn("rejected non-loopback daemon client", "peer", arrival.connection.RemoteAddr())
-					arrival.connection.Close()
-					continue
-				}
-				connection, metadataCopy := arrival.connection, metadata
-				clientTasks.Spawn(ctx, func(taskCtx context.Context) struct{} {
-					if err := serveClient(taskCtx, connection, metadataCopy, state, cancellation); err != nil {
-						slog.Debug("daemon client disconnected", "error", alternateText(err))
-					}
-					return struct{}{}
-				})
-			case <-clientTasksReady:
+			case err := <-acceptFailed:
+				return err
+			// The accept goroutine adds client tasks while this select waits.
+			case <-clientTasks.Ready():
 				if completed, joined := clientTasks.TryJoinNext(); joined && completed.Err != nil {
 					slog.Warn("daemon client task failed", "error", completed.Err)
 				}
