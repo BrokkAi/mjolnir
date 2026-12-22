@@ -24,9 +24,9 @@ repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 relay_protocol=RelayProtocolVersion
 for _ in 1 2 3 4 5; do
   [[ $relay_protocol =~ ^[0-9]+$ ]] && break
-  # A constant's line is `<tab>Name uint32 = <number or name>`, with an
-  # optional comment after it.
-  relay_protocol=$(sed -n -E "s/^[[:space:]]*${relay_protocol}[[:space:]]+uint32[[:space:]]*=[[:space:]]*([A-Za-z0-9_]+)([[:space:]].*)?\$/\1/p" "$repo_root/go/internal/core/relay.go")
+  # A constant's line is `<tab>Name = <number or name>`, with an optional
+  # `uint32` before the `=` and an optional comment at the end.
+  relay_protocol=$(sed -n -E "s/^[[:space:]]*${relay_protocol}([[:space:]]+uint32)?[[:space:]]*=[[:space:]]*([A-Za-z0-9_]+)([[:space:]].*)?\$/\2/p" "$repo_root/go/internal/core/relay.go")
   [[ -n $relay_protocol ]] || break
 done
 [[ $relay_protocol =~ ^[0-9]+$ ]] || relay_protocol=

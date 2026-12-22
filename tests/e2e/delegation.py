@@ -1834,7 +1834,9 @@ def main():
                     return assessment
 
             wait_for("the completed continuation to receive GLiDE's 502", completed_continuation)
-            assert glide_requests == ["/v1/glide-turn-verdict"], glide_requests
+            # Each reply is also rated on its own, at any time relative to the verdict.
+            verdict_requests = [path for path in glide_requests if not path.endswith("/message-relevance")]
+            assert verdict_requests == ["/v1/glide-turn-verdict"], glide_requests
             prompt_log = [
                 (event["account"], event["fixture_prompt"])
                 for line in (lab.runtime_root / "fake-acp.log").read_text().splitlines()
