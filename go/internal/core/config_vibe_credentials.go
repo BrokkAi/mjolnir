@@ -1,116 +1,70 @@
 package core
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
-func (h *HarnessProfile) resolveVibeKey(name string) {
-	if _, configured := h.Environment.Sources()[name]; configured {
-		return
+const vibeSignInKeyLabel = "Mistral sign-in key"
+
+// maxVibeSignInKeyBytes is the bound the other stored tokens use; a Mistral
+// key has 45 characters.
+const maxVibeSignInKeyBytes = MaxClaudeOauthTokenBytes
+
+// VibeSignInKeyPath is where `mj login` keeps the Mistral key of the Vibe
+// profile whose home is home. The file is Mjolnir's own: Vibe does not read
+// it and staging does not copy it.
+func VibeSignInKeyPath(home string) string { return filepath.Join(home, "mjolnir-api-key") }
+
+// WriteVibeSignInKey stores the key a sign-in created. This one atomic write
+// is all a sign-in changes, because the stored key wins over every other
+// source (resolveVibeKey).
+func WriteVibeSignInKey(home, key string) error {
+	token, err := validateOpaqueToken(vibeSignInKeyLabel, maxVibeSignInKeyBytes, []byte(key))
+	if err != nil {
+		return err
 	}
+	return writeTokenFile(vibeSignInKeyLabel, VibeSignInKeyPath(home), token)
+}
+
+// VibeIssuedKey is the key Vibe itself saved in home's `.env` after a
+// sign-in.
+func VibeIssuedKey(home string) (string, error) {
+	name, _ := HarnessKindVibe.APIKeyVariable()
+	path := filepath.Join(home, ".env")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read the key Vibe saved: %w", err)
+	}
+	key := parseDotenv(string(data), name)
+	if key == nil || strings.TrimSpace(*key) == "" {
+		return "", fmt.Errorf("%s holds no %s", path, name)
+	}
+	return *key, nil
+}
+
+// resolveVibeKey decides the key a Vibe profile authenticates with: the one
+// `mj login` stored, then the profile's own `environment` entry, then the
+// environment Mjolnir started with. A stored key that cannot be read is
+// reported, because another key would bill sessions elsewhere unnoticed.
+func (h *HarnessProfile) resolveVibeKey(name string) {
 	home, err := ExpandLocal(h.Home)
 	if err != nil {
 		home = h.Home
 	}
-	key, err := harnessDotenv(home, name, h.Kind)
-	if err != nil {
-		slog.Warn("Vibe profile key could not be read; using the process environment if it supplies a key", "home", home, "error", err)
+	data, stored, err := readTokenFile(vibeSignInKeyLabel, VibeSignInKeyPath(home))
+	if err == nil && stored {
+		var key string
+		if key, err = validateOpaqueToken(vibeSignInKeyLabel, maxVibeSignInKeyBytes, data); err == nil {
+			h.Environment.supply(name, key)
+			return
+		}
 	}
-	if key != nil && strings.TrimSpace(*key) != "" {
-		h.Environment.supply(name, *key)
+	if err != nil {
+		h.Environment.refuse(name, err)
 		return
 	}
 	h.Environment.inherit(name)
-	if err != nil && !h.SuppliesAPIKey(name) {
-		h.Environment.refuse(name, err)
-	}
-}
-
-// ReadVibeHomeKey reads the key saved in home. For login, it also verifies
-// that an existing destination is a regular file before opening the browser.
-func ReadVibeHomeKey(home string) (*string, error) {
-	path := filepath.Join(home, harnessDotenvFile)
-	if err := checkVibeDotenvDestination(path); err != nil {
-		return nil, err
-	}
-	name, _ := HarnessKindVibe.APIKeyVariable()
-	return harnessDotenv(home, name, HarnessKindVibe)
-}
-
-func checkVibeDotenvDestination(path string) error {
-	info, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", path)
-	}
-	return nil
-}
-
-// WriteVibeHomeKey updates only Vibe's key in its private dotenv file.
-func WriteVibeHomeKey(home, key string) error {
-	if strings.TrimSpace(key) == "" || strings.ContainsAny(key, "'\x00\r\n") {
-		return errors.New("Vibe did not save a usable API key")
-	}
-	path := filepath.Join(home, harnessDotenvFile)
-	if err := checkVibeDotenvDestination(path); err != nil {
-		return err
-	}
-	data, err := readHarnessDotenv(path, HarnessKindVibe)
-	if err != nil {
-		return err
-	}
-	name, _ := HarnessKindVibe.APIKeyVariable()
-	text := string(data)
-	var updated strings.Builder
-	assignment := name + "='" + key + "'"
-	last := 0
-	dotenvAssignments(text, func(entry dotenvAssignment) {
-		if entry.key != name {
-			return
-		}
-		updated.WriteString(text[last:entry.start])
-		updated.WriteString(assignment)
-		line := text[entry.start:entry.end]
-		if strings.HasSuffix(line, "\r\n") {
-			updated.WriteString("\r\n")
-		} else if strings.HasSuffix(line, "\n") {
-			updated.WriteByte('\n')
-		}
-		last = entry.end
-	})
-	updated.WriteString(text[last:])
-	if last == 0 {
-		end := "\n"
-		if strings.Contains(text, "\r\n") {
-			end = "\r\n"
-		}
-		if text != "" && !strings.HasSuffix(text, "\n") {
-			updated.WriteString(end)
-		}
-		updated.WriteString(assignment)
-		updated.WriteString(end)
-	}
-	if err := CreateOwnerOnlyDirectory(home); err != nil {
-		return err
-	}
-	temporary, err := stageReplacement(path, []byte(updated.String()), LeftoverSecret)
-	if err != nil {
-		return err
-	}
-	if err := replaceFile(temporary, path); err != nil {
-		RemoveLeftover(temporary, LeftoverSecret)
-		return fmt.Errorf("replace %s: %w", path, err)
-	}
-	return SyncDirectory(home)
 }

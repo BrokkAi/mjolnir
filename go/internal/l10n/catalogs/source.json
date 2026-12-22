@@ -13143,11 +13143,6 @@
         "internal/tui/session_usage_report.go"
       ]
     },
-    "Profile %[1]s changed while you were signing in, so the new key was not saved. Run `mj login --profile %[1]s` again. You can delete the unused key in Mistral's console.": {
-      "in": [
-        "internal/accounts/harness_login_vibe.go"
-      ]
-    },
     "Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.": {
       "in": [
         "internal/daemon/daemon_create.go",
@@ -15234,11 +15229,6 @@
       ]
     },
     "Saved the Mistral API key for profile %s.": {
-      "in": [
-        "internal/accounts/harness_login_vibe.go"
-      ]
-    },
-    "Saved the new key in the profile home, but could not remove %[1]s from [profiles.%[2]s.environment], which the profile still uses (%[3]s). Run `mj login --profile %[2]s` again.": {
       "in": [
         "internal/accounts/harness_login_vibe.go"
       ]
@@ -17987,6 +17977,11 @@
         "internal/setup/doctor_catalog.go"
       ]
     },
+    "The profile now uses this key ahead of any other %[1]s. To stop using it, delete %[2]s.": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
+      ]
+    },
     "The profile's AWS identity could not be selected: %s": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -18472,19 +18467,9 @@
         "internal/server/server_settings.go"
       ]
     },
-    "This profile now takes %[1]s from [profiles.%[2]s.environment] in config.toml. After sign-in Mjolnir removes that entry, so the new key is used. A key in secrets.toml stays there; copy a key written in config.toml first if you still need it.": {
-      "in": [
-        "internal/accounts/harness_login_vibe.go"
-      ]
-    },
     "This profile requires MFA. Mjolnir cannot prompt for a code or reuse the AWS CLI role cache. Use a signed-in IAM Identity Center profile or a noninteractive credential_process": {
       "in": [
         "internal/targets/aws_sdk.go"
-      ]
-    },
-    "This profile's .env already has %s. Signing in replaces it. Copy it first if you still need it, because Mistral does not show a key again.": {
-      "in": [
-        "internal/accounts/harness_login_vibe.go"
       ]
     },
     "This raw session has no Git origin remote and can only be resumed on its original target.": {
@@ -19212,11 +19197,6 @@
       ]
     },
     "Vibe could not start Mistral sign-in (%s).": {
-      "in": [
-        "internal/accounts/harness_login_vibe.go"
-      ]
-    },
-    "Vibe did not save %s after sign-in.": {
       "in": [
         "internal/accounts/harness_login_vibe.go"
       ]

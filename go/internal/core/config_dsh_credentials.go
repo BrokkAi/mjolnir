@@ -31,7 +31,7 @@ import (
 // DSH home.
 const dshCredentialsFile = ".credentials.yaml"
 
-const harnessDotenvFile = ".env"
+const dshDotenvFile = ".env"
 
 // dshAccountRecord is the record DSH's browser sign-in writes
 // (`deepseek-account-platform`).
@@ -237,55 +237,31 @@ func yamlField(mapping *yaml.Node, key string) *yaml.Node {
 	return found
 }
 
-// harnessDotenv reads one variable from a harness home's .env file.
-func harnessDotenv(home, name string, kind HarnessKind) (*string, error) {
-	path := filepath.Join(home, harnessDotenvFile)
-	data, err := readHarnessDotenv(path, kind)
-	if err != nil {
-		return nil, err
-	}
+// dshDotenv is name from the `.env` in home, DSH's lowest-ranked layer. DSH
+// loads it with Node's util.parseEnv; this reads the same syntax for one
+// variable.
+func dshDotenv(home, name string) (*string, error) {
+	path := filepath.Join(home, dshDotenvFile)
 	// Node decodes the file as UTF-8, replacing what is not.
-	return parseDotenv(strings.ToValidUTF8(string(data), "\uFFFD"), name), nil
-}
-
-func readHarnessDotenv(path string, kind HarnessKind) ([]byte, error) {
-	fileKind, data, err := ReadRegularFile(path)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil, fmt.Errorf("read %s's %s: %w", kind.DisplayName(), path, err)
+		return nil, fmt.Errorf("read DSH's %s: %w", path, err)
 	}
-	if fileKind == RegularFileNotRegular {
-		return nil, fmt.Errorf("%s is not a regular file", path)
-	}
-	return data, nil
+	return parseDotenv(strings.ToValidUTF8(string(data), "\uFFFD"), name), nil
 }
 
 // parseDotenv reads Node's dotenv grammar: `[export ]NAME=value` lines, `#`
 // comments, and single, double or backtick quotes that may span lines; double
 // quotes expand `\n`. A later assignment replaces an earlier one.
 func parseDotenv(text, name string) *string {
-	var found *string
-	dotenvAssignments(text, func(assignment dotenvAssignment) {
-		if assignment.key == name {
-			value := assignment.value
-			found = &value
-		}
-	})
-	return found
-}
-
-type dotenvAssignment struct {
-	key, value string
-	start, end int
-}
-
-// dotenvAssignments keeps the source extent of each assignment, including
-// continuation lines, so updating one variable can leave other bytes intact.
-func dotenvAssignments(text string, visit func(dotenvAssignment)) {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
 	rest := text
+	var found *string
 	for rest != "" {
-		start := len(text) - len(rest)
 		line, after, _ := strings.Cut(rest, "\n")
-		line = strings.TrimSuffix(line, "\r")
 		rest = after
 		line = strings.TrimLeftFunc(line, unicode.IsSpace)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -329,9 +305,9 @@ func dotenvAssignments(text string, visit func(dotenvAssignment)) {
 			unquoted, _, _ := strings.Cut(value, "#")
 			parsed = strings.TrimRightFunc(unquoted, unicode.IsSpace)
 		}
-		visit(dotenvAssignment{
-			key: key, value: strings.ReplaceAll(parsed, "\r\n", "\n"),
-			start: start, end: len(text) - len(rest),
-		})
+		if key == name {
+			found = &parsed
+		}
 	}
+	return found
 }

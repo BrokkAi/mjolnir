@@ -2,17 +2,16 @@ package core
 
 import (
 	"os"
-	"path/filepath"
 	"testing"
 )
 
-func TestVibeAPIKeyPrefersProfileThenHomeThenProcess(t *testing.T) {
+func TestVibeAPIKeyPrefersSignInThenProfileThenProcess(t *testing.T) {
 	const name = "MISTRAL_API_KEY"
 	home := t.TempDir()
-	dotenv := filepath.Join(home, ".env")
-	if err := os.WriteFile(dotenv, []byte(name+"=home-key\n"), 0o600); err != nil {
+	if err := WriteVibeSignInKey(home, "sign-in-key"); err != nil {
 		t.Fatal(err)
 	}
+	stored := VibeSignInKeyPath(home)
 	resolver := SecretResolverFixed(map[string]string{name: "process-key"}, nil)
 	resolve := func(sources map[string]EnvironmentValue) HarnessProfile {
 		return WithSecretResolver(resolver, func() HarnessProfile {
@@ -28,18 +27,30 @@ func TestVibeAPIKeyPrefersProfileThenHomeThenProcess(t *testing.T) {
 			t.Fatalf("expected %s, got %q", expected, got)
 		}
 	}
-	assertKey(resolve(map[string]EnvironmentValue{name: EnvironmentValueLiteral{Value: "profile-key"}}), "profile-key")
-	assertKey(resolve(nil), "home-key")
-	unresolved := resolve(map[string]EnvironmentValue{name: EnvironmentValueFromSecret{Value: "absent"}})
-	if unresolved.Environment.EnsureResolved() == nil || unresolved.SuppliesAPIKey(name) {
-		t.Fatal("lower sources hid an unresolved explicit key")
+	profileKey := map[string]EnvironmentValue{name: EnvironmentValueLiteral{Value: "profile-key"}}
+	missingSecret := map[string]EnvironmentValue{name: EnvironmentValueFromSecret{Value: "absent"}}
+	for _, sources := range []map[string]EnvironmentValue{nil, profileKey, missingSecret} {
+		profile := resolve(sources)
+		assertKey(profile, "sign-in-key")
+		if err := profile.Environment.EnsureResolved(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.Remove(dotenv); err != nil {
+	// A stored key that cannot be read must not hand sessions another key.
+	assertRefused := func(profile HarnessProfile) {
+		t.Helper()
+		if profile.Environment.EnsureResolved() == nil || profile.SuppliesAPIKey(name) {
+			t.Fatal("another source hid an unusable key")
+		}
+	}
+	if err := os.WriteFile(stored, []byte(" \n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	assertKey(resolve(nil), "process-key")
-	if err := os.Mkdir(dotenv, 0o700); err != nil {
+	assertRefused(resolve(profileKey))
+	if err := os.Remove(stored); err != nil {
 		t.Fatal(err)
 	}
+	assertKey(resolve(profileKey), "profile-key")
 	assertKey(resolve(nil), "process-key")
+	assertRefused(resolve(missingSecret))
 }

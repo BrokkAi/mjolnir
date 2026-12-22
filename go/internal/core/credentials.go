@@ -270,6 +270,8 @@ const MaxClaudeOauthTokenBytes = 4 * 1024
 // rotating grant.
 const ClaudeOauthTokenEnv = "CLAUDE_CODE_OAUTH_TOKEN"
 
+const claudeOauthTokenLabel = "Claude setup token"
+
 // ClaudeOauthTokenPath is where a profile's long-lived Claude setup token
 // lives on the controller.
 //
@@ -280,24 +282,15 @@ func ClaudeOauthTokenPath(profileID string) string {
 }
 
 func ValidateClaudeOauthToken(bytes []byte) (string, error) {
-	return validateOpaqueToken("Claude setup token", MaxClaudeOauthTokenBytes, bytes)
+	return validateOpaqueToken(claudeOauthTokenLabel, MaxClaudeOauthTokenBytes, bytes)
 }
 
 // ReadClaudeOauthToken is the stored setup token, or false when the profile
 // has none.
 func ReadClaudeOauthToken(path string) (string, bool, error) {
-	if err := refuseSymlinkedToken("Claude setup token", path); err != nil {
+	bytes, stored, err := readTokenFile(claudeOauthTokenLabel, path)
+	if err != nil || !stored {
 		return "", false, err
-	}
-	fileKind, bytes, err := ReadRegularFile(path)
-	if err != nil {
-		return "", false, fmt.Errorf("read Claude setup token %s: %w", path, err)
-	}
-	if fileKind == RegularFileAbsent {
-		return "", false, nil
-	}
-	if fileKind == RegularFileNotRegular {
-		return "", false, fmt.Errorf("Claude setup token %s is not a regular file", path)
 	}
 	token, err := ValidateClaudeOauthToken(bytes)
 	if err != nil {
@@ -311,12 +304,34 @@ func WriteClaudeOauthToken(path string, bytes []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := refuseSymlinkedToken("Claude setup token", path); err != nil {
+	return writeTokenFile(claudeOauthTokenLabel, path, token)
+}
+
+// readTokenFile is the content of a token file Mjolnir keeps, or false when
+// there is none.
+func readTokenFile(label, path string) ([]byte, bool, error) {
+	if err := refuseSymlinkedToken(label, path); err != nil {
+		return nil, false, err
+	}
+	fileKind, bytes, err := ReadRegularFile(path)
+	if err != nil {
+		return nil, false, fmt.Errorf("read %s %s: %w", label, path, err)
+	}
+	if fileKind == RegularFileNotRegular {
+		return nil, false, fmt.Errorf("%s %s is not a regular file", label, path)
+	}
+	return bytes, fileKind != RegularFileAbsent, nil
+}
+
+// writeTokenFile replaces a token file Mjolnir keeps, readable by its owner
+// only.
+func writeTokenFile(label, path, token string) error {
+	if err := refuseSymlinkedToken(label, path); err != nil {
 		return err
 	}
 	directory, ok := credentialParent(path)
 	if !ok {
-		return errors.New("Claude setup token path has no directory")
+		return fmt.Errorf("%s path has no directory", label)
 	}
 	if err := CreateOwnerOnlyDirectory(directory); err != nil {
 		return err

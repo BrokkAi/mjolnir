@@ -243,11 +243,13 @@ images can include the same pin.
 
 For a configured profile such as `vibe`, run `mj login --profile vibe`
 and open the printed link in any browser. Approve the request in Mistral's
-console to save an API key in the profile home's `.env`.
+console to create an API key. Mjolnir saves it in the file `mjolnir-api-key`
+in the profile home and changes no other file.
 
-Mjolnir resolves `MISTRAL_API_KEY` from the profile's `environment` table,
-then from the profile home's `.env`, then from the environment the daemon
-started with. To supply a key in the profile, save it in `secrets.toml`
+A profile uses the key from `mj login` first, then `MISTRAL_API_KEY` in its
+`environment` table, then the variable in the environment the daemon started
+with. To go back from the sign-in key to another one, delete
+`mjolnir-api-key`. Mjolnir does not read Vibe's own `.env`. To supply a key in the profile, save it in `secrets.toml`
 and reference it in `config.toml`:
 
 ```toml
@@ -262,9 +264,7 @@ MISTRAL_API_KEY = { from_secret = "MISTRAL_API_KEY" }
 Mjolnir stages `config.toml`, `AGENTS.md`, and skills, and trusts the
 session's workspace directories so Vibe reads the repository's instructions.
 Sessions receive the API key through the environment. Vibe's own login
-files and `.env` stay in the profile home. A completed sign-in
-removes any `MISTRAL_API_KEY` entry from the profile's `environment` table, so
-the profile uses the new key. A key in `secrets.toml` stays there.
+files, `.env`, and `mjolnir-api-key` stay in the profile home.
 
 Pick a model and thinking level from the choices Vibe reports. The target
 sets Vibe's mode to Ask on targets with configured approvals and Auto-approve

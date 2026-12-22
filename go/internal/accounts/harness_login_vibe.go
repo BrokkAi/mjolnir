@@ -28,16 +28,10 @@ type vibeSignInAttempt struct {
 
 func loginVibe(ctx context.Context, id string, profile *core.HarnessProfile, options LoginOptions) (err error) {
 	keyName, _ := profile.Kind.APIKeyVariable()
-	// An entry in the profile's environment wins over the key in its home.
-	_, configured := profile.Environment.Sources()[keyName]
 	if options.CLI || options.Method != nil {
 		return l10n.NewError("Use `mj login --profile %[1]s` without --cli or --method to create a %[2]s key through Mistral sign-in.", id, keyName)
 	}
 	profileHome, err := core.ExpandLocal(profile.Home)
-	if err != nil {
-		return err
-	}
-	oldKey, err := core.ReadVibeHomeKey(profileHome)
 	if err != nil {
 		return err
 	}
@@ -87,12 +81,6 @@ func loginVibe(ctx context.Context, id string, profile *core.HarnessProfile, opt
 	if err != nil {
 		return err
 	}
-	if oldKey != nil && strings.TrimSpace(*oldKey) != "" {
-		fmt.Println(l10n.F("This profile's .env already has %s. Signing in replaces it. Copy it first if you still need it, because Mistral does not show a key again.", keyName))
-	}
-	if configured {
-		fmt.Println(l10n.F("This profile now takes %[1]s from [profiles.%[2]s.environment] in config.toml. After sign-in Mjolnir removes that entry, so the new key is used. A key in secrets.toml stays there; copy a key written in config.toml first if you still need it.", keyName, id))
-	}
 	fmt.Println(l10n.T("Open this link in your browser to sign in to Mistral and approve the request."))
 	fmt.Println(attempt.SignInURL)
 
@@ -120,55 +108,15 @@ func loginVibe(ctx context.Context, id string, profile *core.HarnessProfile, opt
 	if ctx.Err() != nil {
 		return l10n.NewError("Mistral sign-in cancelled.")
 	}
-	key, err := core.ReadVibeHomeKey(home)
+	key, err := core.VibeIssuedKey(home)
 	if err != nil {
 		return err
 	}
-	if key == nil || strings.TrimSpace(*key) == "" {
-		return l10n.NewError("Vibe did not save %s after sign-in.", keyName)
-	}
-	if err := saveVibeKey(id, profile, profileHome, oldKey, keyName, *key); err != nil {
+	if err := core.WriteVibeSignInKey(profileHome, key); err != nil {
 		return err
 	}
 	fmt.Println(l10n.F("Saved the Mistral API key for profile %s.", id))
-	return nil
-}
-
-// saveVibeKey makes the profile use key. Approval can take minutes, so the
-// profile is checked again and changed under one hold of the configuration
-// lock, which also orders two sign-ins: when its settings or the key in its
-// home are no longer the ones the person was told about, nothing is saved.
-func saveVibeKey(id string, started *core.HarnessProfile, home string, oldKey *string, keyName, key string) error {
-	config, guard, err := core.ConfigLoadLocked()
-	if err != nil {
-		return err
-	}
-	defer guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
-	currentKey, err := core.ReadVibeHomeKey(home)
-	if err != nil {
-		return err
-	}
-	latest, exists := config.Profiles[id]
-	entry, configured := latest.Environment.Sources()[keyName]
-	if !exists || latest.Kind != started.Kind || latest.Home != started.Home || entry != started.Environment.Sources()[keyName] ||
-		!reserveOptionalEqual(currentKey, oldKey) {
-		return l10n.NewError("Profile %[1]s changed while you were signing in, so the new key was not saved. Run `mj login --profile %[1]s` again. You can delete the unused key in Mistral's console.", id)
-	}
-	if err := core.WriteVibeHomeKey(home, key); err != nil {
-		return err
-	}
-	if !configured {
-		return nil
-	}
-	if _, _, err := core.ConfigUpdateLocked(guard, func(config *core.Config) (struct{}, error) {
-		profile := config.Profiles[id]
-		profile.Environment = profile.Environment.Clone()
-		profile.Environment.Remove(keyName)
-		config.Profiles[id] = profile
-		return struct{}{}, nil
-	}); err != nil {
-		return l10n.NewError("Saved the new key in the profile home, but could not remove %[1]s from [profiles.%[2]s.environment], which the profile still uses (%[3]s). Run `mj login --profile %[2]s` again.", keyName, id, err)
-	}
+	fmt.Println(l10n.F("The profile now uses this key ahead of any other %[1]s. To stop using it, delete %[2]s.", keyName, core.VibeSignInKeyPath(profileHome)))
 	return nil
 }
 
