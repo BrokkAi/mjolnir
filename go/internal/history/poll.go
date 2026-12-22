@@ -453,7 +453,7 @@ func nativeAdapters(config *core.Config) []nativeparser.Adapter {
 		case core.HarnessKindOpenCode:
 			adapters = append(adapters, nativeparser.OpenCodeDefault())
 		// No native reader reads MiniMax Code or Copilot CLI sessions yet.
-		case core.HarnessKindMcode, core.HarnessKindCopilot:
+		case core.HarnessKindMcode, core.HarnessKindCopilot, core.HarnessKindVibe:
 		case core.HarnessKindAntigravity:
 			adapters = append(adapters, nativeparser.AntigravityCLIInHome(home))
 		default:

@@ -921,7 +921,7 @@ func TestChecksumFailureRemovesTheDownloadedArtifact(t *testing.T) {
 func TestAmbientNativeLaunchesUseTargetToolsAndKeepCustomCommands(t *testing.T) {
 	skipHarnessInstallOnWindows(t)
 	tools := t.TempDir()
-	for _, command := range []string{"kimi", "grok", "opencode", "muse", "copilot"} {
+	for _, command := range []string{"kimi", "grok", "opencode", "muse", "copilot", "vibe-acp"} {
 		core.InstallFakeCommand(tools, command, "#!/bin/sh\nexit 0\n")
 	}
 	environment := map[string]string{"PATH": tools}
@@ -940,6 +940,9 @@ func TestAmbientNativeLaunchesUseTargetToolsAndKeepCustomCommands(t *testing.T) 
 		if located.Managed != nil || located.Command != command {
 			t.Fatalf("%s: %q", harness.DisplayName(), located.Command)
 		}
+	}
+	if ok, err := targetNativeHarnessIsAvailable(core.HarnessKindVibe, environment); err != nil || ok {
+		t.Fatalf("Vibe must use the managed pin even with vibe-acp on PATH: %v", err)
 	}
 	for _, c := range []struct {
 		harness core.HarnessKind
@@ -3117,7 +3120,7 @@ func TestNodeZipRejectsUnsafeEntries(t *testing.T) {
 			if err := file.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if err := extractNodeZip(context.Background(), archive, filepath.Join(dir, "out"), "node"); err == nil {
+			if err := extractRuntimeZip(context.Background(), archive, filepath.Join(dir, "out"), "node"); err == nil {
 				t.Fatal("accepted unsafe entry")
 			}
 		})
@@ -3144,7 +3147,7 @@ func TestNodeZipRejectsUnsafeEntries(t *testing.T) {
 		if err := file.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if err := extractNodeZip(context.Background(), archive, filepath.Join(dir, "out"), "node"); err == nil {
+		if err := extractRuntimeZip(context.Background(), archive, filepath.Join(dir, "out"), "node"); err == nil {
 			t.Fatal("accepted symlink")
 		}
 	})
@@ -4049,5 +4052,27 @@ func TestHealthyCachedNodeSurvivesUnreadableHousekeepingDirectory(t *testing.T) 
 	defer selected.Release()
 	if selected.Source != NodeRuntimeManaged || selected.Path() != install || selected.LeasePath() == nil {
 		t.Fatalf("selection: %+v", selected)
+	}
+}
+
+func TestVibeRuntimeArchiveKeepsPyInstallerCompanions(t *testing.T) {
+	root := t.TempDir()
+	archive := filepath.Join(root, "vibe-acp.tar.gz")
+	body := strings.Repeat("runtime", 16384)
+	harnessTestTarGz(t, archive, []harnessTarEntry{
+		{name: "./vibe-acp", body: "entrypoint", mode: 0o755},
+		{name: "./_internal/data/runtime", body: body, mode: 0o644},
+	})
+	out := filepath.Join(root, "staged")
+	if err := extractRuntimeArchive(context.Background(), archive, out, "_internal"); err != nil {
+		t.Fatal(err)
+	}
+	entrypoint := filepath.Join(out, "vibe-acp")
+	if !EntrypointIsExecutable(entrypoint) && runtime.GOOS != "windows" {
+		t.Fatalf("%s is not executable", entrypoint)
+	}
+	got, err := os.ReadFile(filepath.Join(out, "_internal", "data", "runtime"))
+	if err != nil || string(got) != body {
+		t.Fatalf("companion length = %d, error = %v", len(got), err)
 	}
 }

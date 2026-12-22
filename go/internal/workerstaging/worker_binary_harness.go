@@ -229,6 +229,8 @@ func profileConfigurationEntries(harness core.HarnessKind) []profileConfiguratio
 		// Mjolnir owns the separate home-level patch for subagent policy.
 		entries = []profileConfigurationEntry{{core.DshSdkProfilePatchPath, profileOnly}}
 	case core.HarnessKindMcode:
+	case core.HarnessKindVibe:
+		entries = []profileConfigurationEntry{{"config.toml", profileOnly}}
 	case core.HarnessKindCopilot:
 		// `config.json` carries the stored login (and Copilot's own state,
 		// such as its first launch); `mcp-config.json` the person's own MCP

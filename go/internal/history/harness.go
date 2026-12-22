@@ -34,6 +34,8 @@ func toolName(kind core.HarnessKind) string {
 		return "antigravity"
 	case core.HarnessKindMcode:
 		return "mcode"
+	case core.HarnessKindVibe:
+		return "vibe"
 	case core.HarnessKindCopilot:
 		return "copilot"
 	}

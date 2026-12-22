@@ -355,7 +355,7 @@ func TestDetectingProfilesOnAMachineWithoutAnAgentSaysSoPlainly(t *testing.T) {
 		t.Fatal("detection reports what it did")
 	}
 	want := "No coding agent installation was found on this machine. Add a profile, choose Sign in, " +
-		"or install Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, Antigravity, MiniMax Code, or Copilot CLI, " +
+		"or install Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, Antigravity, MiniMax Code, Copilot CLI, or Mistral Vibe, " +
 		"sign in to it once, and choose Detect profiles again."
 	if *notice != want {
 		t.Fatalf("notice = %q", *notice)
@@ -460,6 +460,7 @@ func TestManagedSetupAsksForTheKeyOfAKeyOnlyAgentWhenTheEnvironmentHasNone(t *te
 	}{
 		{core.HarnessKindDsh, "DEEPSEEK_API_KEY"},
 		{core.HarnessKindMcode, "MINIMAX_API_KEY"},
+		{core.HarnessKindVibe, "MISTRAL_API_KEY"},
 	} {
 		t.Run(tc.kind.ID(), func(t *testing.T) {
 			t.Setenv(tc.key, "")
@@ -500,6 +501,7 @@ func TestManagedSetupSavesAKeyOnlyAgentWithoutAskingWhenTheEnvironmentHasTheKey(
 	}{
 		{core.HarnessKindDsh, "DEEPSEEK_API_KEY"},
 		{core.HarnessKindMcode, "MINIMAX_API_KEY"},
+		{core.HarnessKindVibe, "MISTRAL_API_KEY"},
 	} {
 		t.Run(tc.kind.ID(), func(t *testing.T) {
 			t.Setenv(tc.key, "sk-from-environment")

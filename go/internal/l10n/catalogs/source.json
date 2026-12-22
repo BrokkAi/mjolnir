@@ -10692,6 +10692,12 @@
         "internal/core/suspend_consent.go"
       ]
     },
+    "Mistral API key": {
+      "in": [
+        "internal/client/settings_profiles.go",
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Mj-managed build cache (mbx)": {
       "in": [
         "internal/tui/setup_previews.go"
@@ -10831,6 +10837,11 @@
         "internal/daemon/daemon_create.go"
       ]
     },
+    "Mjolnir disables Mistral Vibe experiments and telemetry": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "Mjolnir guardian": {
       "in": [
         "internal/client/settings_schema.go"
@@ -10904,6 +10915,11 @@
     "Mjolnir upgraded; reconnecting this terminal.": {
       "in": [
         "internal/cli/dashboard_upgrade.go"
+      ]
+    },
+    "Mjolnir uses an API key for Mistral Vibe": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "Mjolnir will permanently destroy the recovery archive and session record.": {

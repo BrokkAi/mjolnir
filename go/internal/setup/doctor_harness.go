@@ -386,6 +386,8 @@ func profileQuotaSource(profile *core.HarnessProfile) string {
 	switch profile.Kind {
 	case core.HarnessKindClaude:
 		return l10n.T("Claude subscription quota")
+	case core.HarnessKindVibe:
+		return l10n.T("Mistral API key")
 	case core.HarnessKindMcode:
 		return l10n.T("M Plan usage API")
 	case core.HarnessKindCodex:

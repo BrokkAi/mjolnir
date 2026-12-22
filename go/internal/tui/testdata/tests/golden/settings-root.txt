@@ -911,8 +911,6 @@ Terminal Light after save acknowledgement: rendered colors: text fg=Reset bg=Res
   ╭ ×  Set up a managed agent  ──────────────────────────────────────────────────────────────────╮
   │ Choose an agent. Mjolnir prepares its exact pinned version and opens its sign-in flow.       │
   │                                                                                              │
-  │   Kimi Code                                                                                  │
-  │ Kimi Code subscription                                                                       │
   │   Grok Build                                                                                 │
   │ Grok Build subscription                                                                      │
   │   Muse Code                                                                                  │
@@ -929,6 +927,8 @@ Terminal Light after save acknowledgement: rendered colors: text fg=Reset bg=Res
   │ MiniMax API key                                                                              │
   │   Copilot CLI                                                                                │
   │ GitHub Copilot subscription                                                                  │
+  │   Mistral Vibe                                                                               │
+  │ Mistral API key                                                                              │
   │ Where it runs is chosen when you create a session. Use a local Podman, Docker, or Apple      │
   │ container when you want the agent isolated from your normal host account.                    │
   │                                                                                              │

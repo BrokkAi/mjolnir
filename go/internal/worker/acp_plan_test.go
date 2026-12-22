@@ -153,6 +153,18 @@ func openPlanProbe(t *testing.T, policy core.ExecutionPolicy, config bool, harne
 	return openPlanProbeWithHook(t, policy, config, harness, managedSubagent, refuseMode, legacyModes, nil)
 }
 
+func vibePolicyOptions() []any {
+	return []any{map[string]any{
+		"id": "mode", "category": "mode", "name": "Mode", "type": "select",
+		"currentValue": "accept-edits",
+		"options": []any{
+			map[string]any{"value": "ask", "name": "Ask"},
+			map[string]any{"value": "accept-edits", "name": "Accept edits"},
+			map[string]any{"value": "auto-approve", "name": "Auto-approve"},
+		},
+	}}
+}
+
 func openPlanProbeWithHook(t *testing.T, policy core.ExecutionPolicy, config bool, harness core.HarnessKind, managedSubagent, refuseMode, legacyModes bool, hook func(*planImplementationQueue)) *planProbe {
 	t.Helper()
 	spec := acpDriveSpec("plan-probe", harness, policy, "/workspace")
@@ -182,6 +194,8 @@ func openPlanProbeWithHook(t *testing.T, policy core.ExecutionPolicy, config boo
 	switch {
 	case harness == core.HarnessKindMuse:
 		options = musePolicyOptions()
+	case harness == core.HarnessKindVibe:
+		options = vibePolicyOptions()
 	case config:
 		options = modeConfig("plan")
 	default:
@@ -256,6 +270,13 @@ func openPlanProbeWithHook(t *testing.T, policy core.ExecutionPolicy, config boo
 			selectOption(options, map[string]any{"configId": selector, "value": mode})
 			probe.result(request, map[string]any{"configOptions": options})
 		}
+	case hasMode && harness == core.HarnessKindVibe:
+		request := probe.message()
+		if request["method"] != "session/set_config_option" || jsonAt(request, "params", "value") != mode {
+			t.Fatalf("Vibe mode request = %v", request)
+		}
+		selectOption(options, map[string]any{"configId": "mode", "value": mode})
+		probe.result(request, map[string]any{"configOptions": options})
 	case hasMode && config:
 		request := probe.message()
 		if request["method"] != "session/set_config_option" || jsonAt(request, "params", "value") != mode {

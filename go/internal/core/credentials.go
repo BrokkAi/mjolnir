@@ -497,7 +497,7 @@ func (kind HarnessKind) CredentialFreshnessMs(json any) (int64, bool) {
 			}
 		}
 		return latest, found
-	case HarnessKindOpenCode, HarnessKindDsh, HarnessKindMcode, HarnessKindCopilot:
+	case HarnessKindOpenCode, HarnessKindDsh, HarnessKindMcode, HarnessKindCopilot, HarnessKindVibe:
 		// OpenCode's logins live in its database, which no copy orders, and DSH
 		// has no login. Copilot's `config.json` records a token with no
 		// refresh or expiry to order copies by.
@@ -529,7 +529,7 @@ func (kind HarnessKind) CredentialExpiryMs(json any) (int64, bool) {
 	case HarnessKindMuse, HarnessKindMuseNative:
 		return museLoginExpiryMs(json)
 	case HarnessKindGrok, HarnessKindOpenCode, HarnessKindDsh, HarnessKindAntigravity, HarnessKindMcode,
-		HarnessKindCopilot:
+		HarnessKindCopilot, HarnessKindVibe:
 		// None of the others has a proactive-refresh path, so none reports an
 		// expiry Hel would act on: each refreshes its own tokens on demand.
 		return 0, false
@@ -550,7 +550,7 @@ func (kind HarnessKind) NativeLoginCommand() (string, []string) {
 	case HarnessKindCodex, HarnessKindKimi, HarnessKindGrok, HarnessKindMuse, HarnessKindMuseNative,
 		HarnessKindCopilot:
 		arguments = []string{"login"}
-	case HarnessKindDsh, HarnessKindMcode:
+	case HarnessKindDsh, HarnessKindMcode, HarnessKindVibe:
 		// dsh-acp has no login; its profiles authenticate with an API key,
 		// so LoginCommand refuses before this is reached.
 		arguments = []string{}
@@ -2597,7 +2597,7 @@ func credentialsValueEqual(left, right reflect.Value) bool {
 // come from the harness configuration; database exports are push-only.
 func CopiedLoginRelativePath(kind HarnessKind) (string, bool) {
 	switch kind {
-	case HarnessKindOpenCode, HarnessKindDsh:
+	case HarnessKindOpenCode, HarnessKindDsh, HarnessKindVibe:
 		return "", false
 	default:
 		return kind.CredentialFileName(), true

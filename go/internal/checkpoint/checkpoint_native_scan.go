@@ -293,6 +293,13 @@ func NativeArtifactsHoldConversation(harness core.HarnessKind, relativePaths []s
 			messages = (checkpointPathStartsWith(path, "v2/sessions") && hasName && name == "messages.jsonl") || messages
 		}
 		return database && messages
+	case core.HarnessKindVibe:
+		return slices.ContainsFunc(sessionFiles, func(path string) bool {
+			parts := checkpointComponents(path)
+			return len(parts) >= 6 &&
+				(checkpointNormalNamed(parts[4], "journal") || checkpointNormalNamed(parts[4], "generations")) &&
+				isVibeNativeArtifact(path, parts[3].text)
+		})
 	case core.HarnessKindCopilot:
 		// Copilot writes `workspace.yaml` at `session/new` and its
 		// conversation, `events.jsonl`, at the first prompt.
@@ -705,6 +712,12 @@ func collectClaudeMemoryTree(home string, path string, output *[]core.NativeArti
 }
 
 func collectNativeTree(harness core.HarnessKind, home string, path string, sessionID string, insideSession bool, probe *codexProbeContext, output *[]core.NativeArtifact, staging *string) error {
+	if harness == core.HarnessKindVibe {
+		relative, ok := checkpointStripPrefix(path, home)
+		if !ok || !isVibeNativeArtifact(relative, sessionID) {
+			return nil
+		}
+	}
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -764,6 +777,8 @@ func collectNativeTree(harness core.HarnessKind, home string, path string, sessi
 		selected = isAntigravityNativeArtifact(relative, sessionID)
 	case core.HarnessKindMcode:
 		selected = isMcodeNativeArtifact(relative, sessionID)
+	case core.HarnessKindVibe:
+		selected = true // The Vibe path was checked before opening it.
 	case core.HarnessKindCopilot:
 		selected = isCopilotNativeArtifact(relative, sessionID)
 	case core.HarnessKindDsh:
@@ -877,6 +892,27 @@ func isOpencodeNativeArtifact(relativePath string) bool {
 const mcodeDatabase = "v2/sqlite/runtime-state.sqlite"
 
 // isCopilotNativeArtifact is whether relativePath is one of the files of
+// isVibeNativeArtifact admits ancestors of the selected session so the walk
+// can reach it, then admits only files and directories that Vibe can restore.
+func isVibeNativeArtifact(relativePath, sessionID string) bool {
+	components := checkpointComponents(relativePath)
+	root := checkpointComponents(core.HarnessKindVibe.NativeSessionDirs()[0])
+	root = append(root, checkpointComponent{checkpointComponentNormal, sessionID})
+	for index, component := range components {
+		switch {
+		case index < len(root):
+			if component != root[index] {
+				return false
+			}
+		case component.kind != checkpointComponentNormal,
+			strings.HasSuffix(component.text, ".lock"),
+			index == len(root)+1 && checkpointNormalNamed(components[index-1], "generations") && strings.HasPrefix(component.text, ".staging-"):
+			return false
+		}
+	}
+	return true
+}
+
 // Copilot CLI session sessionID: everything under `session-state/<ID>/`
 // (`workspace.yaml`, `events.jsonl`, its files, checkpoints and rewind
 // snapshots) except Copilot's own locks: the dot files such as

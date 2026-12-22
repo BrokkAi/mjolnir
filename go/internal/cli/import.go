@@ -321,6 +321,8 @@ func importLabel(harness core.HarnessKind) string {
 		return "Antigravity"
 	case core.HarnessKindMcode:
 		return "MiniMax Code"
+	case core.HarnessKindVibe:
+		return "Mistral Vibe"
 	case core.HarnessKindCopilot:
 		return "Copilot CLI"
 	}

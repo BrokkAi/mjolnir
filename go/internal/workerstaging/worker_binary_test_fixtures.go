@@ -175,6 +175,8 @@ func LoginBytes(kind core.HarnessKind, generation int64) []byte {
 		panic("DSH keeps no login; its key comes from DEEPSEEK_API_KEY")
 	case core.HarnessKindMcode:
 		panic("MiniMax Code uses MINIMAX_API_KEY")
+	case core.HarnessKindVibe:
+		panic("Mistral Vibe uses MISTRAL_API_KEY")
 	case core.HarnessKindCopilot:
 		// Copilot's `config.json` opens with two comment lines, and its token
 		// carries no expiry or refresh.

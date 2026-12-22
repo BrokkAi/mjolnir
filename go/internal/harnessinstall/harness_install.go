@@ -105,6 +105,9 @@ var (
 	grokRuntimeJSON []byte
 	//go:embed assets/copilot/runtime.json
 	copilotRuntimeJSON []byte
+
+	//go:embed assets/vibe/runtime.json
+	vibeRuntimeJSON []byte
 )
 
 type ManagedHarness struct {
@@ -584,6 +587,8 @@ func imagePrograms(harness core.HarnessKind) (string, string, string) {
 		return "dsh-acp", "dsh-acp", "dsh-acp"
 	case core.HarnessKindMcode:
 		return "mcode", "mcode", "mcode"
+	case core.HarnessKindVibe:
+		return "vibe-acp", "vibe-acp", "vibe-acp"
 	case core.HarnessKindCopilot:
 		return "copilot", "copilot", "copilot"
 	}
@@ -684,7 +689,7 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 			return Located{}, err
 		}
 	case core.HarnessKindKimi, core.HarnessKindGrok, core.HarnessKindMcode, core.HarnessKindMuseNative,
-		core.HarnessKindCopilot:
+		core.HarnessKindCopilot, core.HarnessKindVibe:
 		command = bridge
 		if args, err = nativeACPArgs(harness, executionPolicy, environment); err != nil {
 			return Located{}, err
@@ -848,6 +853,7 @@ func isNotFound(err error) bool {
 
 // targetNativeHarnessIsAvailable reports whether the target carries the
 // native harness its built-in launch script looks for.
+// Vibe always uses the managed pin on bare targets.
 func targetNativeHarnessIsAvailable(harness core.HarnessKind, environment map[string]string) (bool, error) {
 	home, hasHome := core.LookupEnvironment(environment, "HOME")
 	var command string
@@ -1221,6 +1227,8 @@ func windowsManagedProvider(install string, harness core.HarnessKind) string {
 		return filepath.Join(install, "bin", "kimi.exe")
 	case core.HarnessKindGrok:
 		return filepath.Join(install, "bin", "grok.exe")
+	case core.HarnessKindVibe:
+		return filepath.Join(install, "vibe-acp.exe")
 	case core.HarnessKindCopilot:
 		return filepath.Join(install, "bin", "copilot.exe")
 	case core.HarnessKindOpenCode:
@@ -1525,6 +1533,8 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 		err = installKimi(ctx, staging, environment)
 	case core.HarnessKindGrok:
 		err = installGrok(ctx, staging, environment)
+	case core.HarnessKindVibe:
+		err = installVibe(ctx, staging, environment)
 	case core.HarnessKindCopilot:
 		err = installCopilot(ctx, staging, environment)
 	case core.HarnessKindMuse, core.HarnessKindMuseNative:
@@ -2748,7 +2758,7 @@ func publishManagedNode(ctx context.Context, root, install, folder string, artif
 	}
 	cancellation := core.PreparationCancellation(ctx)
 	extractedErr, err := core.SpawnBlockingIn(ctx, func() error {
-		return extractNodeArchive(cancellation, archive, staging, folder)
+		return extractRuntimeArchive(cancellation, archive, staging, folder)
 	}).Join(ctx)
 	if err != nil {
 		return fmt.Errorf("Node.js extraction task failed: %w", err)
@@ -3286,8 +3296,8 @@ func (r cancellationReader) Read(p []byte) (int, error) {
 	return r.reader.Read(p)
 }
 
-// extractNodeZip rejects paths and links that could escape the staging directory.
-func extractNodeZip(cancellation context.Context, archive, destination, folder string) error {
+// extractRuntimeZip rejects paths and links that could escape the staging directory.
+func extractRuntimeZip(cancellation context.Context, archive, destination, folder string) error {
 	z, err := zip.OpenReader(archive)
 	if err != nil {
 		return err
@@ -3300,7 +3310,7 @@ func extractNodeZip(cancellation context.Context, archive, destination, folder s
 		}
 		name := entry.Name
 		if strings.HasPrefix(name, "/") || strings.ContainsAny(name, `\:`) || slices.Contains(strings.Split(name, "/"), "..") || (entry.Mode()&os.ModeSymlink != 0) || (!entry.FileInfo().IsDir() && !entry.Mode().IsRegular()) {
-			return fmt.Errorf("unsafe Node.js zip entry %q", name)
+			return fmt.Errorf("unsafe zip entry %q", name)
 		}
 		path := filepath.Join(destination, filepath.FromSlash(name))
 		if entry.FileInfo().IsDir() {
@@ -3332,19 +3342,19 @@ func extractNodeZip(cancellation context.Context, archive, destination, folder s
 		}
 	}
 	if info, err := os.Stat(filepath.Join(destination, folder)); err != nil || !info.IsDir() {
-		return fmt.Errorf("Node.js archive did not extract the expected directory %s", folder)
+		return fmt.Errorf("runtime archive did not extract the expected directory %s", folder)
 	}
 	return nil
 }
 
-// extractNodeArchive checks cancellation while unpacking.
-func extractNodeArchive(cancellation context.Context, archive, destination, folder string) error {
+// extractRuntimeArchive checks cancellation while unpacking.
+func extractRuntimeArchive(cancellation context.Context, archive, destination, folder string) error {
 	if strings.HasSuffix(archive, ".zip") {
-		return extractNodeZip(cancellation, archive, destination, folder)
+		return extractRuntimeZip(cancellation, archive, destination, folder)
 	}
 	archiveFile, err := os.Open(archive)
 	if err != nil {
-		return fmt.Errorf("open Node.js archive %s: %w", archive, err)
+		return fmt.Errorf("open runtime archive %s: %w", archive, err)
 	}
 	defer archiveFile.Close() //nolint:errcheck // read-only handle
 	if err := os.MkdirAll(destination, 0o777); err != nil {
@@ -3352,9 +3362,10 @@ func extractNodeArchive(cancellation context.Context, archive, destination, fold
 	}
 	decoder, err := gzip.NewReader(bufio.NewReader(archiveFile))
 	if err != nil {
-		return fmt.Errorf("read Node.js archive: %w", err)
+		return fmt.Errorf("read runtime archive: %w", err)
 	}
-	reader := tar.NewReader(decoder)
+	defer decoder.Close() //nolint:errcheck // read-only handle
+	reader := tar.NewReader(cancellationReader{cancellation, decoder})
 	// As the tar crate's unpack does: directory entries (which carry no data)
 	// are applied last, deepest first, so a read-only directory's mode is set
 	// only after its contents exist. Unpacking creates missing parents itself.
@@ -3369,25 +3380,25 @@ func extractNodeArchive(cancellation context.Context, archive, destination, fold
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("read Node.js archive entry: %w", err)
+			return fmt.Errorf("read runtime archive entry: %w", err)
 		}
 		if header.Typeflag == tar.TypeDir {
 			directories = append(directories, header)
 			continue
 		}
 		if err := harnessUnpackIn(reader, header, destination); err != nil {
-			return fmt.Errorf("extract Node.js archive into %s: %w", destination, err)
+			return fmt.Errorf("extract runtime archive into %s: %w", destination, err)
 		}
 	}
 	sort.Slice(directories, func(i, j int) bool { return directories[i].Name > directories[j].Name })
 	for _, directory := range directories {
 		if err := harnessUnpackIn(nil, directory, destination); err != nil {
-			return fmt.Errorf("extract Node.js archive into %s: %w", destination, err)
+			return fmt.Errorf("extract runtime archive into %s: %w", destination, err)
 		}
 	}
 	extracted := filepath.Join(destination, folder)
 	if info, err := os.Stat(extracted); err != nil || !info.IsDir() {
-		return fmt.Errorf("Node.js archive did not extract the expected directory %s", extracted)
+		return fmt.Errorf("runtime archive did not extract the expected directory %s", extracted)
 	}
 	return nil
 }
@@ -3443,6 +3454,29 @@ func installKimiFromMetadata(ctx context.Context, staging string, environment ma
 
 func extractKimiZip(ctx context.Context, archive, destination string) error {
 	return extractSingleZipFile(ctx, archive, "kimi.exe", destination)
+}
+
+// installVibe keeps the PyInstaller runtime beside its executable.
+func installVibe(ctx context.Context, staging string, environment map[string]string) error {
+	artifact, err := runtimeArtifact("vibe", harnessPlatformKey())
+	if err != nil {
+		return err
+	}
+	archive := filepath.Join(staging, artifact.Filename)
+	if err := downloadLargeVerifiedAsync(ctx, artifact.URL, archive, artifact.Sha256, environment); err != nil {
+		return fmt.Errorf("download Mistral Vibe %s: %w", core.VibeVersion, err)
+	}
+	cancellation := core.PreparationCancellation(ctx)
+	extracted, err := core.SpawnBlockingIn(ctx, func() error {
+		return extractRuntimeArchive(cancellation, archive, staging, "_internal")
+	}).Join(ctx)
+	if err != nil {
+		return fmt.Errorf("Mistral Vibe extraction task failed: %w", err)
+	}
+	if extracted != nil {
+		return extracted
+	}
+	return os.Remove(archive)
 }
 
 // installCopilot installs the pinned Copilot CLI release: one archive per

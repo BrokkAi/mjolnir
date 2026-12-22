@@ -277,6 +277,7 @@ func TestADeepseekAPIKeyOffersDshWithoutACLIOrHome(t *testing.T) {
 	}{
 		{"DEEPSEEK_API_KEY", core.HarnessKindDsh, ".dsh", "dsh"},
 		{"MINIMAX_API_KEY", core.HarnessKindMcode, ".minimax", "mcode"},
+		{"MISTRAL_API_KEY", core.HarnessKindVibe, ".vibe", "vibe-acp"},
 	} {
 		statuses := make([]int, len(core.HarnessKindAll))
 		for index := range statuses {

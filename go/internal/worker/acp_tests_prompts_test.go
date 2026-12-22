@@ -824,13 +824,32 @@ func TestATypedBridgeFailureFailsTheTurnWithTheProvidersReason(t *testing.T) {
 // (there is no `kimi-probe`), so the request reaches the person's form with
 // the reason first.
 // Hard-won: 11ace4e: Kimi permission forms omitted commands streamed in tool content rather than rawInput.
-func TestKimiPermissionFormShowsTheCommandStreamedAsToolContent(t *testing.T) {
+func TestPermissionFormShowsTheCommandStreamedBeforeTheRequest(t *testing.T) {
+	for _, tc := range []struct {
+		harness core.HarnessKind
+		journal string
+		request map[string]any
+		want    string
+	}{
+		{core.HarnessKindKimi, "kimi_bash_permission.jsonl", map[string]any{"title": "Bash", "kind": "execute"},
+			"Kimi Code requests permission:\nBash\n$ git status --short && git ls-files && ls -a"},
+		{core.HarnessKindVibe, "vibe_bash_permission.jsonl", map[string]any{},
+			"Mistral Vibe requests permission:\nbash: touch made.txt && ls"},
+	} {
+		t.Run(tc.harness.ID(), func(t *testing.T) {
+			testStreamedPermissionCommand(t, tc.harness, tc.journal, tc.request, tc.want)
+		})
+	}
+}
+
+func testStreamedPermissionCommand(t *testing.T, harness core.HarnessKind, journalName string, toolCall map[string]any, want string) {
+	t.Helper()
 	client, agent := acpTestsDuplex(64 * 1024)
 	defer agent.Close()
 	commands := newCommandChannel(16)
 	eventsQueue := newRuntimeEventQueue(256)
 	events := eventsQueue.rx
-	spec := acpTestsSpec(core.HarnessKindKimi, "kimi-probe", "/workspace")
+	spec := acpTestsSpec(harness, "permission-probe", "/workspace")
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, commands, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer driver.abort()
 	bridge := acpTestsBridge(agent)
@@ -855,6 +874,10 @@ func TestKimiPermissionFormShowsTheCommandStreamedAsToolContent(t *testing.T) {
 		}
 	}
 
+	var configOptions []any
+	if harness == core.HarnessKindVibe {
+		configOptions = vibePolicyOptions()
+	}
 	// Answer the session setup, whatever it asks for, until the prompt.
 	sendTestCommand(commands, acpTestsPromptRequest("review-1", "review the change"))
 	for {
@@ -864,7 +887,13 @@ func TestKimiPermissionFormShowsTheCommandStreamedAsToolContent(t *testing.T) {
 		case "initialize":
 			result = map[string]any{"protocolVersion": 1}
 		case "session/new":
-			result = map[string]any{"sessionId": "kimi-session"}
+			result = map[string]any{"sessionId": "probe-session"}
+			if configOptions != nil {
+				result.(map[string]any)["configOptions"] = configOptions
+			}
+		case "session/set_config_option":
+			selectOption(configOptions, map[string]any{"configId": "mode", "value": "ask"})
+			result = map[string]any{"configOptions": configOptions}
 		case "session/prompt":
 		default:
 			result = map[string]any{}
@@ -877,7 +906,7 @@ func TestKimiPermissionFormShowsTheCommandStreamedAsToolContent(t *testing.T) {
 		}
 	}
 
-	journal, err := os.ReadFile(filepath.Join("testdata", "acp", "kimi_bash_permission.jsonl"))
+	journal, err := os.ReadFile(filepath.Join("testdata", "acp", journalName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -896,16 +925,17 @@ func TestKimiPermissionFormShowsTheCommandStreamedAsToolContent(t *testing.T) {
 		if id, ok := acpTestsString(acpTestsGet(update, "toolCallId")); ok {
 			toolCallID = &id
 		}
-		send(acpTestsUpdate("kimi-session", update))
+		send(acpTestsUpdate("probe-session", update))
 	}
 	if toolCallID == nil {
 		t.Fatal("the journal ends with the call's update")
 	}
+	toolCall["toolCallId"] = *toolCallID
 	send(map[string]any{
 		"jsonrpc": "2.0", "id": "permission-1", "method": "session/request_permission",
 		"params": map[string]any{
-			"sessionId": "kimi-session",
-			"toolCall":  map[string]any{"toolCallId": *toolCallID, "title": "Bash", "kind": "execute"},
+			"sessionId": "probe-session",
+			"toolCall":  toolCall,
 			"options": []any{
 				map[string]any{"optionId": "approve_once", "name": "Approve once", "kind": "allow_once"},
 				map[string]any{"optionId": "reject", "name": "Reject", "kind": "reject_once"},
@@ -928,7 +958,7 @@ func TestKimiPermissionFormShowsTheCommandStreamedAsToolContent(t *testing.T) {
 	if !strings.HasPrefix(preface, "Mjolnir guardian could not decide this request (its review failed: ") {
 		t.Fatal(preface)
 	}
-	if want := "Kimi Code requests permission:\nBash\n$ git status --short && git ls-files && ls -a"; request != want {
+	if request != want {
 		t.Fatalf("request %q, want %q", request, want)
 	}
 }

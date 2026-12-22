@@ -7,7 +7,7 @@ Mjolnir (`mj`) is a session manager for coding agents that provisions their
 execution environments and lets you continue work across harnesses, accounts,
 and machines. It supports Codex, Claude Code, Kimi Code, Grok Build, Muse
 Code, OpenCode, DSH, Antigravity, MiniMax Code, and (experimental) GitHub
-Copilot CLI through the Agent Client Protocol (ACP),
+Copilot CLI and Mistral Vibe through the Agent Client Protocol (ACP),
 with a terminal dashboard and personal Web UI.
 
 Choose a harness account independently from the target where it runs. Mjolnir
@@ -104,6 +104,7 @@ These are the integrations Mjolnir ships today:
 | Antigravity | `antigravity` | Google login | Yes | Yes | Yes (Antigravity guardian) |
 | MiniMax Code | `mcode` | API key | Yes | Yes | Yes (Mjolnir guardian) |
 | Copilot CLI (experimental) | `copilot` | GitHub login or token | No | Yes | Yes (Mjolnir guardian) |
+| Mistral Vibe (experimental) | `vibe` | Mistral API key | No | No | Yes (Mjolnir approvals) |
 
 “Native state” means Mjolnir can resume the harness's own session when the
 same harness is selected again. A cross-harness resume instead restores the

@@ -22,7 +22,7 @@ var BriefWriterInstructions string
 // from its home.
 func DeliveredByStaging(harness HarnessKind) bool {
 	return harness == HarnessKindKimi || harness == HarnessKindOpenCode || harness == HarnessKindGrok || harness == HarnessKindMuseNative ||
-		harness == HarnessKindCopilot
+		harness == HarnessKindCopilot || harness == HarnessKindVibe
 }
 
 type InstructionRole int

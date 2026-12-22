@@ -207,7 +207,7 @@ func (k HarnessKind) RefreshRule() (RefreshRule, bool) {
 			UseNow:        false,
 		}, true
 	case HarnessKindGrok, HarnessKindAntigravity, HarnessKindOpenCode, HarnessKindDsh, HarnessKindMcode,
-		HarnessKindCopilot:
+		HarnessKindCopilot, HarnessKindVibe:
 		return RefreshRule{}, false
 	}
 	panic("unclassified harness kind")
@@ -663,7 +663,7 @@ func LockSlot(kind HarnessKind, canonicalDir string) (LockSpec, error) {
 			Native: NativeLockingSameLocks{},
 		}, nil
 	case HarnessKindCodex, HarnessKindGrok, HarnessKindAntigravity, HarnessKindOpenCode, HarnessKindDsh, HarnessKindMcode,
-		HarnessKindCopilot:
+		HarnessKindCopilot, HarnessKindVibe:
 		var native NativeLocking = NativeLockingNone{}
 		if kind == HarnessKindCodex {
 			native = NativeLockingCommitOnly{

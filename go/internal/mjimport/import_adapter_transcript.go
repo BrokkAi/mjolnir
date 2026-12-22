@@ -51,7 +51,7 @@ func importAdapter(harness core.HarnessKind, home *string) nativeparser.Adapter 
 			panic("OpenCode parser missing")
 		}
 		return adapter
-	case core.HarnessKindMcode, core.HarnessKindCopilot:
+	case core.HarnessKindMcode, core.HarnessKindCopilot, core.HarnessKindVibe:
 		return nil
 	}
 	panic(fmt.Sprintf("unknown harness kind %q", string(harness)))

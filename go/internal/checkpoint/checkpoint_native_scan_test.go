@@ -112,3 +112,47 @@ func TestCopilotCaptureTakesItsSessionDirectoryWithoutLocks(t *testing.T) {
 		t.Fatalf("artifacts %q, want %q", got, kept)
 	}
 }
+
+func TestVibeCaptureKeepsCommittedGenerationsAndJournal(t *testing.T) {
+	home := t.TempDir()
+	const id = "conversation"
+	session := "logs/session/unified/" + id + "/"
+	write := func(relative string) {
+		path := filepath.Join(home, filepath.FromSlash(relative))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(relative), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{
+		session + "meta.json",
+		session + "generations/.staging-incomplete/manifest.json",
+		session + "journal/writer.lock",
+		"logs/session/active/" + id + ".lock",
+		"logs/session/unified/other/journal/0000.jsonl",
+	} {
+		write(path)
+	}
+	if _, err := CollectNativeArtifacts(core.HarnessKindVibe, home, id, false); err == nil || !strings.Contains(err.Error(), NoSessionArtifacts) {
+		t.Fatalf("collected an uncommitted conversation: %v", err)
+	}
+
+	kept := []string{
+		session + "CURRENT",
+		session + "chunks/0000.json",
+		session + "generations/0000/manifest.json",
+		session + "journal/0000.jsonl",
+		session + "meta.json",
+	}
+	for _, path := range kept {
+		write(path)
+	}
+	artifacts := checkpointMust(CollectNativeArtifacts(core.HarnessKindVibe, home, id, false))(t)
+	got := nativeArtifactPaths(artifacts)
+	slices.Sort(got)
+	if !checkpointSamePaths(got, kept) {
+		t.Fatalf("artifacts %q, want %q", got, kept)
+	}
+}

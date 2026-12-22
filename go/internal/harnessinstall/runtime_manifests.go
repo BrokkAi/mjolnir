@@ -79,6 +79,8 @@ func runtimeManifest(kind string) (any, error) {
 		text, version, field = opencodeRuntimeJSON, core.OpencodeVersion, "version"
 	case "antigravity":
 		text, version, field = antigravityRuntimeJSON, core.AntigravityVersion, "version"
+	case "vibe":
+		text, version, field = vibeRuntimeJSON, core.VibeVersion, "version"
 	case "copilot":
 		text, version, field = copilotRuntimeJSON, core.CopilotVersion, "version"
 	default:
@@ -165,7 +167,7 @@ func runtimeArtifactFromMetadata(kind string, metadata any, key string) (Runtime
 	var target string
 	var err error
 	switch kind {
-	case "kimi", "copilot":
+	case "kimi", "copilot", "vibe":
 		target, err = field("filename")
 	case "muse":
 		target, err = field("muse_target")
@@ -184,7 +186,7 @@ func runtimeArtifactFromMetadata(kind string, metadata any, key string) (Runtime
 			extension = "zip"
 		}
 		filename = fmt.Sprintf("node-v%s-%s.%s", core.NodeVersion, target, extension)
-	case "kimi", "copilot":
+	case "kimi", "copilot", "vibe":
 		filename = target
 	case "grok":
 		filename = fmt.Sprintf("grok-%s-%s.zst", core.GrokVersion, target)
@@ -209,6 +211,8 @@ func runtimeArtifactFromMetadata(kind string, metadata any, key string) (Runtime
 		url = fmt.Sprintf("%s/%s/%s", KimiPrimaryBase, core.KimiVersion, filename)
 	case "grok":
 		url = fmt.Sprintf("https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-%s-%s.zst", core.GrokVersion, target)
+	case "vibe":
+		url = fmt.Sprintf("https://github.com/mistralai/mistral-vibe/releases/download/v%s/%s", core.VibeVersion, filename)
 	case "copilot":
 		url = fmt.Sprintf("https://github.com/github/copilot-cli/releases/download/v%s/%s", core.CopilotVersion, filename)
 	case "muse":

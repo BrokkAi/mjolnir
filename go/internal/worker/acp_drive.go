@@ -101,7 +101,7 @@ type bridgeDriver struct {
 	nativeSessionUsed  *atomic.Bool
 	liveHistoryEnabled *atomic.Bool
 	liveToolCalls      *Shared[map[string]struct{}]
-	toolContent        *ToolCallContentInput
+	toolContent        *pendingToolCalls
 	pending            *PendingElicitations
 	// bridgeElicitationID makes this bridge's question IDs unique across
 	// reloads and worker restarts.
@@ -233,7 +233,7 @@ func driveWithTerminals(ctx context.Context, transport ByteStreams, spec LaunchS
 		liveToolCalls: NewShared(map[string]struct{}{}),
 		// What an open tool call spelled out as its content, for the
 		// permission form of a harness that sends no `rawInput` (R4-10).
-		toolContent:         &ToolCallContentInput{},
+		toolContent:         &pendingToolCalls{},
 		pending:             &pendingElicitations,
 		bridgeElicitationID: identity,
 		permissionIDPrefix:  toolPermissionIDPrefix + identity + "-",
@@ -423,6 +423,19 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 	policy := spec.ExecutionPolicy
 	sessionID := string(request.SessionID)
 	toolCallID := string(request.ToolCall.ToolCallID)
+	streamed := d.toolContent.get(sessionID, toolCallID)
+	if harness == core.HarnessKindVibe {
+		// Vibe sends the call ID alone in session/request_permission.
+		if request.ToolCall.Title == nil {
+			request.ToolCall.Title = streamed.Title
+		}
+		if request.ToolCall.Kind == nil {
+			request.ToolCall.Kind = streamed.Kind
+		}
+		if acpRawValueAbsent(request.ToolCall.RawInput) {
+			request.ToolCall.RawInput = streamed.RawInput
+		}
+	}
 	spec.ACPActivity.Mark()
 	if !d.isChild(sessionID) {
 		spec.TurnContext.MarkParentActivity()
@@ -453,7 +466,7 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 			return *response, nil
 		}
 	}
-	input, _ := permissionToolInput(&request.ToolCall, d.toolContent)
+	input, _ := permissionToolInput(&request.ToolCall, streamed.Content)
 	if planPermission == nil {
 		if response := ghPermissionResponse(&request, input); response != nil {
 			slog.Debug("automatically approved a gh invocation", "harness", harness.DisplayName(),
@@ -492,7 +505,7 @@ func (d *bridgeDriver) permission(ctx context.Context, request schema.RequestPer
 		}
 	}
 	// What the call would run with, as streamed by now.
-	input, _ = permissionToolInput(&request.ToolCall, d.toolContent)
+	input, _ = permissionToolInput(&request.ToolCall, streamed.Content)
 	id := fmt.Sprintf("%s%d", d.permissionIDPrefix, d.permissionReviewIDs.Add(1))
 	// The worker alone decides which answers this form offers, and accepts
 	// only those (see permissionChoices).
@@ -1322,7 +1335,7 @@ func (d *bridgeDriver) sessionUpdate(notification RawSessionNotification) error 
 		d.agentOutputCount.banners.Add(1)
 	}
 	spec.StepClock.Observe(&update)
-	d.toolContent.observe(&update)
+	d.toolContent.observe(sessionID, &update)
 	if !sessionUpdateIsRelayVisible(&update, d.liveToolCalls, sessionID) {
 		return nil
 	}
@@ -1558,75 +1571,74 @@ func (w tapOutgoing) Close() error {
 func (t *responseTap) incoming() io.ReadCloser  { return tapIncoming{tap: t} }
 func (t *responseTap) outgoing() io.WriteCloser { return tapOutgoing{tap: t} }
 
-// ToolCallContentInput is the input a tool call carried as text content, by
-// tool call id, while the call is open. Kimi sends no `rawInput` for a shell
-// call: the input exists only as a text block it streams as the call's
-// content, growing to `{"command": "..."}` (R4-10). The latest text replaces
-// the earlier one, and a finished call is forgotten. Share it by pointer; the
-// zero value is ready.
-type ToolCallContentInput struct {
+// pendingToolCalls remembers the metadata a bridge sent before it requests
+// permission. Kimi streams its shell arguments as a text block. Vibe sends
+// the title, kind and raw input in tool_call and names only its ID on the request.
+type pendingToolCalls struct {
 	mu    sync.Mutex
-	texts map[string]string
+	calls map[string]map[string]schema.ToolCallUpdate
 }
 
-// toolCallContentInputOpenCalls is the number of open calls remembered at
-// once; the oldest id is dropped past this.
-const toolCallContentInputOpenCalls = 64
-
-func (t *ToolCallContentInput) observe(update *schema.SessionUpdate) {
-	var id string
-	var content []schema.ToolCallContent
-	hasContent := false
-	var status *schema.ToolCallStatus
+func (t *pendingToolCalls) observe(sessionID string, update *schema.SessionUpdate) {
+	var change schema.ToolCallUpdate
 	switch {
 	case update.ToolCall != nil:
-		id = string(update.ToolCall.ToolCallID)
-		content, hasContent = update.ToolCall.Content, true
-		status = update.ToolCall.Status
-		if status == nil {
-			// A tool call without a status is pending (Rust's default).
-			pending := schema.ToolCallStatusPending
-			status = &pending
+		call := update.ToolCall
+		change = schema.ToolCallUpdate{
+			ToolCallID: call.ToolCallID,
+			Title:      &call.Title,
+			Kind:       call.Kind,
+			Content:    call.Content,
+			RawInput:   call.RawInput,
+			Status:     call.Status,
 		}
 	case update.ToolCallUpdate != nil:
-		id = string(update.ToolCallUpdate.ToolCallID)
-		content, hasContent = update.ToolCallUpdate.Content, update.ToolCallUpdate.Content != nil
-		status = update.ToolCallUpdate.Status
+		change = *update.ToolCallUpdate
 	default:
 		return
 	}
+	id := string(change.ToolCallID)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if status != nil && (*status == schema.ToolCallStatusCompleted || *status == schema.ToolCallStatusFailed) {
-		delete(t.texts, id)
+	calls := t.calls[sessionID]
+	if change.Status != nil && (*change.Status == schema.ToolCallStatusCompleted || *change.Status == schema.ToolCallStatusFailed) {
+		delete(calls, id)
+		if len(calls) == 0 {
+			delete(t.calls, sessionID)
+		}
 		return
 	}
-	if !hasContent {
-		return
+	if t.calls == nil {
+		t.calls = map[string]map[string]schema.ToolCallUpdate{}
 	}
-	text, ok := singleTextContent(content)
-	if !ok {
-		return
+	if calls == nil {
+		calls = map[string]schema.ToolCallUpdate{}
+		t.calls[sessionID] = calls
 	}
-	if t.texts == nil {
-		t.texts = map[string]string{}
+	call, known := calls[id]
+	if !known && len(calls) >= 64 {
+		// Preserve the existing ACP pending-call cache bound.
+		delete(calls, slices.Min(slices.Collect(maps.Keys(calls))))
 	}
-	if _, known := t.texts[id]; !known && len(t.texts) >= toolCallContentInputOpenCalls {
-		// Rust's BTreeMap::pop_first: the smallest id goes.
-		delete(t.texts, slices.Min(slices.Collect(maps.Keys(t.texts))))
+	if change.Title != nil {
+		call.Title = change.Title
 	}
-	t.texts[id] = text
+	if change.Kind != nil {
+		call.Kind = change.Kind
+	}
+	if !acpRawValueAbsent(change.RawInput) {
+		call.RawInput = change.RawInput
+	}
+	if _, ok := singleTextContent(change.Content); ok {
+		call.Content = change.Content
+	}
+	calls[id] = call
 }
 
-// input is the JSON object the call's content spelled out, if it did.
-func (t *ToolCallContentInput) input(toolCallID string) (any, bool) {
+func (t *pendingToolCalls) get(sessionID, toolCallID string) schema.ToolCallUpdate {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	text, ok := t.texts[toolCallID]
-	if !ok {
-		return nil, false
-	}
-	return jsonObjectText(text)
+	return t.calls[sessionID][toolCallID]
 }
 
 func singleTextContent(content []schema.ToolCallContent) (string, bool) {
@@ -1650,7 +1662,7 @@ func jsonObjectText(text string) (any, bool) {
 // permissionToolInput is what a permission request's tool call would run
 // with: its `rawInput`, or else the JSON its content spells out, in the
 // request itself or streamed for the same call before it.
-func permissionToolInput(toolCall *schema.ToolCallUpdate, streamed *ToolCallContentInput) (any, bool) {
+func permissionToolInput(toolCall *schema.ToolCallUpdate, streamed []schema.ToolCallContent) (any, bool) {
 	if !acpRawValueAbsent(toolCall.RawInput) {
 		if value, err := jsonvalue.Parse(toolCall.RawInput); err == nil {
 			return value, true
@@ -1663,7 +1675,10 @@ func permissionToolInput(toolCall *schema.ToolCallUpdate, streamed *ToolCallCont
 			}
 		}
 	}
-	return streamed.input(string(toolCall.ToolCallID))
+	if text, ok := singleTextContent(streamed); ok {
+		return jsonObjectText(text)
+	}
+	return nil, false
 }
 
 // permissionTitleWithCommand is a permission form's text: the tool call's

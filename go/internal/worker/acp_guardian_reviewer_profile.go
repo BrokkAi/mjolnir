@@ -71,7 +71,7 @@ var opencodeReviewerDroppedConfig = []string{
 // which the caller removes once the reviewer is gone; "" when the harness
 // keeps no staged home to copy.
 func reviewerProfileStage(harness core.HarnessKind, environment map[string]string, args []string) (string, error) {
-	if harness == core.HarnessKindDsh || harness == core.HarnessKindMcode {
+	if harness == core.HarnessKindDsh || harness == core.HarnessKindMcode || harness == core.HarnessKindVibe {
 		return "", nil
 	}
 	value, ok := core.LookupEnvironment(environment, harness.HomeEnv())

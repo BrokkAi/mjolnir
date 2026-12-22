@@ -1,6 +1,6 @@
 ---
 title: Profiles and harnesses
-description: Configure Codex (including Amazon Bedrock and custom model providers), Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, Antigravity, MiniMax Code, and Copilot CLI accounts, credentials, skills, runtimes, and quota reporting.
+description: Configure Codex (including Amazon Bedrock and custom model providers), Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, Antigravity, MiniMax Code, Copilot CLI, and Mistral Vibe accounts, credentials, skills, runtimes, and quota reporting.
 ---
 
 A profile connects Mjolnir to one installed coding-agent harness and one account.
@@ -171,6 +171,7 @@ the model mix and quota charging stay comparable.
 | Antigravity | `antigravity` | `MJ_ANTIGRAVITY_HOME` | `~/.gemini` | `antigravity-cli/antigravity-oauth-token` | yes (Antigravity guardian) |
 | MiniMax Code | `mcode` | `MINIMAX_DATA_DIR` | `~/.minimax` | `MINIMAX_API_KEY` in the profile environment | yes (Mjolnir guardian) |
 | Copilot CLI (experimental) | `copilot` | `COPILOT_HOME` | `~/.copilot` | a login under `authTokens` in `config.json`, or `COPILOT_GITHUB_TOKEN` | yes (Mjolnir guardian) |
+| Mistral Vibe (experimental) | `vibe` | `VIBE_HOME` | `~/.vibe` | `MISTRAL_API_KEY` | yes (Mjolnir approvals) |
 
 `muse` and `muse-native` both drive the same
 Muse Code installation, through the external `@brokkai/muse-acp` bridge and
@@ -232,6 +233,39 @@ Antigravity's Auto mode uses its own reviewer for commands leaving its terminal
 sandbox; unconstrained targets use its skip-permissions mode. See
 [Security boundaries](/security/). Antigravity offers Mjolnir delegation or
 None, not a Native sub-agent choice.
+
+## Mistral Vibe
+
+**Experimental.** Mjolnir manages `vibe-acp` 3.2.7, including the runtime
+files beside the executable. On a bare target it installs the verified
+release archive and ignores any separately installed `vibe-acp`. Session
+images can include the same pin.
+
+Set `MISTRAL_API_KEY` in the daemon's environment or provide it through your
+profile. For example, save the key in `secrets.toml` and reference it in
+`config.toml`:
+
+```toml
+[profiles.vibe]
+kind = "vibe"
+home = "~/.vibe"
+
+[profiles.vibe.environment]
+MISTRAL_API_KEY = { from_secret = "MISTRAL_API_KEY" }
+```
+
+Mjolnir stages `config.toml`, `AGENTS.md`, and skills, and trusts the
+session's workspace directories so Vibe reads the repository's instructions.
+The API key is the only supported login. Vibe's own login files and `.env`
+stay in the profile home.
+
+Pick a model and thinking level from the choices Vibe reports. The target
+sets Vibe's mode to Ask on targets with configured approvals and Auto-approve
+on targets without them. Mjolnir disables Vibe's experiments and telemetry.
+
+Mjolnir records per-turn usage and preserves the conversation on Suspend and
+Resume. Plan mode, quota display, native session import, and Mjolnir
+sub-agents are unavailable for this harness.
 
 ## Copilot CLI
 

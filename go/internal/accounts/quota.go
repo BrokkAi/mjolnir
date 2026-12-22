@@ -1007,7 +1007,7 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 	case core.HarnessKindDsh:
 		report = usagePriced()
 	// Copilot CLI's premium-request allowance is not read yet.
-	case core.HarnessKindCopilot:
+	case core.HarnessKindCopilot, core.HarnessKindVibe:
 		report = notReported()
 	case core.HarnessKindMcode:
 		var windows []wiretypes.QuotaWindow

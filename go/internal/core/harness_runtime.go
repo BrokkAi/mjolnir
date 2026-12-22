@@ -309,6 +309,7 @@ const (
 	DshACPPackage      = "@brokkai/dsh-acp"
 	AntigravityVersion = "1.6.1"
 	CopilotVersion     = "1.0.128"
+	VibeVersion        = "3.2.7"
 )
 
 // HarnessNodeMinimumVersion is the oldest Node.js the harness runs on.
@@ -662,6 +663,8 @@ func FallbackLaunch(harness HarnessKind, policy ExecutionPolicy) (string, []stri
 	switch harness {
 	case HarnessKindMcode:
 		return "mcode", []string{"acp"}
+	case HarnessKindVibe:
+		return "sh", []string{"-c", "if command -v vibe-acp >/dev/null 2>&1; then exec vibe-acp; elif [ -x \"$HOME/.local/bin/vibe-acp\" ]; then exec \"$HOME/.local/bin/vibe-acp\"; else echo 'Mjolnir needs vibe-acp on PATH or a Mjolnir-managed installation' >&2; exit 127; fi"}
 	case HarnessKindCopilot:
 		return "sh", []string{"-c", "if command -v copilot >/dev/null 2>&1; then exec copilot --acp; elif [ -x \"$HOME/.local/bin/copilot\" ]; then exec \"$HOME/.local/bin/copilot\" --acp; else echo 'Mjolnir needs Copilot CLI on PATH or a Mjolnir-managed installation' >&2; exit 127; fi"}
 	case HarnessKindAntigravity:
@@ -927,6 +930,8 @@ func Pin(kind HarnessKind) HarnessPin {
 		return HarnessPin{InstallID: "grok-1.0.112", DisplayVersion: "Grok 1.0.112", Entrypoint: "bin/grok", CLIEntrypoint: "bin/grok"}
 	case HarnessKindOpenCode:
 		return HarnessPin{InstallID: "opencode-2.5.1", DisplayVersion: "OpenCode 2.5.1", Entrypoint: "opencode", CLIEntrypoint: "opencode"}
+	case HarnessKindVibe:
+		return HarnessPin{InstallID: "vibe-" + VibeVersion, DisplayVersion: "Mistral Vibe " + VibeVersion, Entrypoint: "vibe-acp", CLIEntrypoint: "vibe-acp"}
 	case HarnessKindCopilot:
 		return HarnessPin{InstallID: "copilot-1.0.128", DisplayVersion: "Copilot CLI 1.0.128", Entrypoint: "bin/copilot", CLIEntrypoint: "bin/copilot"}
 	case HarnessKindDsh:

@@ -572,6 +572,17 @@ func fixtureHomeEntries(kind core.HarnessKind) []fixtureEntry {
 			{"sessions/dsh-0123.json", false},
 			{"sessions/.dsh-0123.4567.tmp", false},
 		}
+	case core.HarnessKindVibe:
+		return []fixtureEntry{
+			{"config.toml", true},
+			{"AGENTS.md", true},
+			{"skills/review/SKILL.md", true},
+			{".env", false},
+			{"auth_mechanism.json", false},
+			{"oidc_tokens.json", false},
+			{"trusted_folders.toml", false},
+			{"logs/session/unified/0123/meta.json", false},
+		}
 	case core.HarnessKindCopilot:
 		// Copilot keeps its sessions, logs, its session index and its
 		// downloaded plugins beside its configuration.

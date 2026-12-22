@@ -1489,6 +1489,11 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 	if err := stageAntigravityGrants(&launch); err != nil {
 		return nil, err
 	}
+	if launch.Harness == core.HarnessKindVibe {
+		if err := stageVibeWorkspaceTrust(&launch); err != nil {
+			return nil, err
+		}
+	}
 	if err := finalizeSessionBridge(&launch); err != nil {
 		return nil, err
 	}

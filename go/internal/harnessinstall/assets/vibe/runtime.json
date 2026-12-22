@@ -1,0 +1,29 @@
+{
+  "version": "3.2.7",
+  "platforms": {
+    "linux-x86_64": {
+      "filename": "vibe-acp-linux-x86_64-3.2.7.tar.gz",
+      "sha256": "514422c17fd7422e9fd1dc18d174dff5ddd7a01f1b798e786afb1f84aec0ab5a"
+    },
+    "linux-aarch64": {
+      "filename": "vibe-acp-linux-aarch64-3.2.7.tar.gz",
+      "sha256": "102841b9a1849007af6ab5ea94e40ecd75d3cbcf9e3b50806e8c8aa5f195da43"
+    },
+    "macos-x86_64": {
+      "filename": "vibe-acp-darwin-x86_64-3.2.7.tar.gz",
+      "sha256": "80ebf74dbb0a286e8711c149017ef4a3dd91d72edf7eaf601ca5548ae5c538dd"
+    },
+    "macos-aarch64": {
+      "filename": "vibe-acp-darwin-aarch64-3.2.7.tar.gz",
+      "sha256": "b51e6448d7d1e4c836e79351ccb2cd7a77fc024f0af3a667d31fad2422028a6f"
+    },
+    "windows-x86_64": {
+      "filename": "vibe-acp-windows-x86_64-3.2.7.zip",
+      "sha256": "fbb5020ae0ea96ff409fbd1997efc4263e125c608215525e27ae5a44a6ea9440"
+    },
+    "windows-aarch64": {
+      "filename": "vibe-acp-windows-aarch64-3.2.7.zip",
+      "sha256": "72c7146f1ce035550fce391d9dbfe7c843b8ef88f51ce8008e197c8dc8bd332a"
+    }
+  }
+}

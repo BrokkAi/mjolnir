@@ -614,7 +614,7 @@ func ErrorReportsMissingNativeSession(harness HarnessKind, nativeSessionID strin
 		return false
 	case HarnessKindKimi, HarnessKindGrok, HarnessKindMuse, HarnessKindMuseNative,
 		HarnessKindOpenCode, HarnessKindDsh, HarnessKindAntigravity, HarnessKindMcode,
-		HarnessKindCopilot:
+		HarnessKindCopilot, HarnessKindVibe:
 		// dsh-acp and Copilot CLI write a session's record at `session/new`,
 		// before its first prompt, so a missing one is a real failure.
 		return false

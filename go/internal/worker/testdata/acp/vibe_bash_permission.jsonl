@@ -1,0 +1,1 @@
+{"observation":{"type":"session_update","data":{"update":{"toolCallId":"effect-dcac05c9-963b-5a4e-8550-46141474e0f0","title":"bash: touch made.txt && ls","kind":"execute","status":"in_progress","rawInput":{"command":"touch made.txt && ls","description":"Create file and list directory"},"_meta":{"tool_name":"bash","effect_kind":"shell"},"sessionUpdate":"tool_call"}}}}

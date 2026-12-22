@@ -366,7 +366,7 @@ func (s *AcpSessionSurface) PlanControl(active bool) (PlanControl, *PlanControlE
 			return PlanControlSetSessionMode{ModeID: value}, nil
 		}
 		return failure(PlanControlErrorGrokIncompatible)
-	case HarnessKindMcode, HarnessKindMuseNative:
+	case HarnessKindMcode, HarnessKindMuseNative, HarnessKindVibe:
 		return failure(PlanControlErrorIncompatible)
 	}
 	return failure(PlanControlErrorIncompatible)
