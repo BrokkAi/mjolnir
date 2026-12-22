@@ -25,7 +25,7 @@ The feature set is what an evaluation needs and nothing else:
 - per-turn token usage;
 - repeatable behaviour: Vibe's server-side experiments and telemetry are off, because an experiment can change the system prompt from one session to the next.
 
-Left out on purpose: Mjolnir delegation tools (sub-agents), sign-in with a Mistral account, Plan mode (Vibe's ACP server has none), quota display, import of native Vibe sessions, and use of Vibe for Mjolnir's own utility work. Documentation marks the harness experimental and names these limits.
+Left out on purpose: Mjolnir delegation tools (sub-agents), Plan mode (Vibe's ACP server has none), quota display, import of native Vibe sessions, and use of Vibe for Mjolnir's own utility work. Documentation marks the harness experimental and names these limits.
 
 ## Progress
 
@@ -34,7 +34,8 @@ Left out on purpose: Mjolnir delegation tools (sub-agents), sign-in with a Mistr
 - [x] (2026-12-22) Managed install and session image.
 - [x] (2026-12-22) Staging, workspace trust, checkpoint, remaining per-harness arms.
 - [x] (2026-12-22) Docs, catalogs, goldens, and focused tests.
-- [ ] Live check in an isolated instance.
+- [x] (2026-12-22) Live check in an isolated instance: approvals, cancel, reviewer isolation, token counts, Suspend and Resume, Destroy.
+- [x] (2026-12-22) `mj login`, completed once by a person with the real console; the key it saved ran a prompt.
 - [ ] Review and push.
 
 ## Surprises & Discoveries
@@ -55,6 +56,10 @@ Left out on purpose: Mjolnir delegation tools (sub-agents), sign-in with a Mistr
 
 - Observation: the GitHub release archive `vibe-acp-<os>-<arch>-3.2.7.tar.gz` is a directory, not one file: `./vibe-acp` beside `./_internal/` (923 entries, 160 MB compressed, 473 MB unpacked on Linux). It is linked against glibc 2.17 or later, and carries its own Python, so no Python or Node.js is needed. macOS uses the same layout; Windows has only `.zip`.
 
+- Observation: Vibe refuses to load a conversation without the plugin files it recorded (`plugin_snapshot_unavailable`). They are in `logs/session/plugins/manifests` and `blobs`, about 140 KB. With those two directories a copied session loaded in another home; without them it failed.
+
+- Observation: `authenticate` reads its step only from the request's `_meta`. Vibe ignores an `action` beside `methodId` and starts another sign-in, so the call returns at once without a status. The first version sent it there, and the recorded bridge in the test accepted the same mistake. Check a recorded peer against the real program.
+
 ## Decision Log
 
 - Decision: identity `vibe`, display name "Mistral Vibe", home variable `VIBE_HOME`, conventional home `~/.vibe`, instruction file `AGENTS.md`, launch `vibe-acp` with no arguments, native sessions under `logs/session/unified`.
@@ -62,7 +67,7 @@ Left out on purpose: Mjolnir delegation tools (sub-agents), sign-in with a Mistr
   Date/Author: 2026-12-22 / agent.
 
 - Decision: authenticate with `MISTRAL_API_KEY` only (`APIKeyVariable`, as DSH and MiniMax Code do), and pin `VIBE_AUTH_MECHANISM=api_key` on every launch.
-  Rationale: the key reaches both Mistral 5 models. A Mistral account sign-in uses refresh tokens, and only the daemon may refresh a login, so supporting it means teaching the daemon Mistral's refresh protocol. That is a separate piece of work.
+  Rationale: the key reaches both Mistral 5 models. A Mistral account sign-in uses refresh tokens, and only the daemon may refresh a login, so supporting it means teaching the daemon Mistral's refresh protocol. The sign-in added later creates a key instead, so this still holds.
   Date/Author: 2026-12-22 / agent.
 
 - Decision: `auto-approve` mode on unconstrained targets and `ask` mode under configured approvals. The policy owns the `mode` selector, so `smart-approve` and `accept-edits` cannot be chosen from outside.
@@ -89,13 +94,22 @@ Left out on purpose: Mjolnir delegation tools (sub-agents), sign-in with a Mistr
   Rationale: the agent can write to its own home, so it could change the instructions and settings of the reviewer that judges it. Vibe takes its key from the environment, so the reviewer needs no file from the session.
   Date/Author: 2026-12-22 / agent, after code review.
 
-- Decision: signing in with a Mistral account is tracked in issue #2211.
-  Rationale: the daemon would have to refresh and deliver Mistral's ID and access tokens together.
+- Decision: `mj login` for Vibe creates a Mistral API key through Vibe's own browser sign-in (issue #2211). It does not use Vibe's account token.
+  Rationale: the account token's ID token lives 15 minutes, so using it needs a daemon refresher, stripped copies and frequent delivery to sessions. The pinned vibe-acp can also run the older sign-in that returns an ordinary API key (`VIBE_CLI_OIDC_ENABLED=0`), and Mistral's console answered a start request for it on 2026-12-22. A key does not expire on a schedule, so the API-key profile built in the first milestone carries it unchanged.
+  A person completed it on 2026-12-22 and the key worked. How Mistral bills usage under such a key is not known.
+  Date/Author: 2026-12-22 / agent, at the user's request.
+
+- Decision: the sign-in runs in an empty temporary `VIBE_HOME`, and Mjolnir copies only the key into the profile home's `.env`.
+  Rationale: the default profile home is the person's own `~/.vibe`. Running the sign-in there would also write `auth_mechanism.json` and could switch their own `vibe` command from their account to the key.
   Date/Author: 2026-12-22 / agent.
 
 ## Outcomes & Retrospective
 
-To be written.
+Vibe runs as an experimental harness with an API key, supplied by the profile or created by `mj login`. Everything in Purpose was seen working live on Mistral 5 Nano.
+
+Not checked: resuming in a different working directory, sign-in on macOS and Windows (vetted only), and the installed archives for those systems. Destroying an active session can leave the reviewer's private home behind; that is issue #2212 and is shared code.
+
+The defects that mattered came from live runs, not from focused tests: resume never worked, and sign-in could not finish. Three tests with fixed harness lists were found only by running the whole packages, so run those once before asking for review of a new harness.
 
 ## Context and Orientation
 
@@ -125,6 +139,22 @@ In checkpoint, capture `logs/session/unified/<session ID>/` without `generations
 The guardian reviewer (a second, short agent process that judges approval requests) gets an empty private home. Nothing is copied from the session's home, in particular not `.env`, which the agent could write. Confirm that a reviewed request works, and that a reviewer that cannot start falls back to asking the person.
 
 Finish with `docs/src/content/docs/profiles.md` and the other pages Copilot's commit touched, the message catalogs, and goldens.
+
+### Second milestone: `mj login` (issue #2211)
+
+At the end of this milestone, `mj login --profile <vibe profile>` prints a Mistral link, waits while the person approves it in any browser, and leaves the profile able to start sessions without any key in the configuration.
+
+Key lookup. Vibe stays an API-key harness (`APIKeyVariable`). In `InheritProviderKey` (`go/internal/core/config_harness.go`) the key comes from the first of these that has one: the profile's own `environment` entry; `MISTRAL_API_KEY` in the profile home's `.env`; the environment Mjolnir started with. The home comes before the inherited environment so that a sign-in to one profile takes effect even when the daemon was started with a key. Reuse `parseDotenv` and the read in `dshDotenv` (`go/internal/core/config_dsh_credentials.go`) by making the reader take the harness name for its error, rather than writing a second reader. An unreadable `.env` is reported the way `resolveDshKey` reports one and does not hide a usable lower source. An entry that names a secret which did not resolve stays an error. The session still receives only the variable; `.env` is never staged.
+
+Sign-in. In `go/internal/accounts`, Vibe has one sign-in, run by the pinned vibe-acp over ACP: `authenticate` with method `browser-auth-delegated`, with each step in the request's `_meta`: first action `start`, which returns `attemptId`, `expiresAt` and `signInUrl`, then with action `complete` and that `attemptId`, which waits for approval. The method is advertised only when the client's `initialize` capabilities carry the `browser-auth-delegated` meta flag. The agent polls Mistral, so no local callback or browser is needed and it works over SSH. Print the link and open it only through an existing helper, if there is one. Launch with a fresh temporary `VIBE_HOME`, `VIBE_CLI_OIDC_ENABLED=0`, `VIBE_TEST_DISABLE_KEYRING=1` (Vibe's only switch that keeps the key out of the operating system's keyring; read in `vibe/utils/keyring.py`), and without `MISTRAL_API_KEY` or `VIBE_AUTH_MECHANISM`. Read the key from the temporary `.env`, write it to the profile home, and remove the temporary home on every exit path with `core.RemoveOwnedDirAllChecked`, because Vibe unpacks read-only directories there. Take the wait limit from `expiresAt`, not from a fixed number. Never print or log the key.
+
+Writing `.env`. Replace or add only the `MISTRAL_API_KEY` assignment, keep every other line, write atomically with mode 0600, and refuse a path that is not a regular file. If the file already has a key, say before showing the link that signing in replaces it, because Mistral does not show a key again.
+
+Conflicts. When the profile's `environment` names the key, that entry would win over the sign-in, so `mj login` refuses before starting and names the entry to remove. `--cli` and `--method` have no other login to select: refuse and name `mj login --profile <id>`. The refusal still names `MISTRAL_API_KEY`, which both login isolation tests check. Refuse nothing else.
+
+Surfaces. The "no key" refusal in `HarnessProfile.ready`, `mj doctor` and the setup key page name `mj login --profile <id>` for Vibe. Update `docs/src/content/docs/profiles.md` and `overview.md`, and the catalogs. Windows needs the same behavior; `harness_login_windows.go` holds that side.
+
+Tests, only these: an integration test that runs `mj login` against a recorded vibe-acp stand-in speaking the two `authenticate` steps and checks the profile home, the untouched other `.env` lines, the file mode and that no temporary home is left; the same path cancelled between `start` and `complete`; and the key order when all three sources have one. Add the live start step with the pinned binary to the acceptance evidence. A person must complete the real sign-in.
 
 ## Validation and Acceptance
 

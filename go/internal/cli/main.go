@@ -2950,9 +2950,9 @@ func daemonForwardedArgs() []string {
 }
 
 // login runs the harness's own interactive login against a profile's
-// canonical home. Mjolnir never sees the credential contents; it compares
-// fingerprints before and after so it can tell the operator whether anything
-// changed.
+// canonical home. Mjolnir compares credential fingerprints before and after
+// to report what changed without inspecting the secret. Vibe signs in from
+// a temporary home and Mjolnir copies the resulting API key to the profile.
 //
 // The daemon-local login installs the termination coordinator for login, so
 // a signal cancels the login's preparation instead of ending the process.

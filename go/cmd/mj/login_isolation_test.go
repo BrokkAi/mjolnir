@@ -165,10 +165,8 @@ func TestCliLoginTargetsOnlyTheSelectedProfileHomeForEveryHarness(t *testing.T) 
 				t.Fatal("API-key harness login should refuse without invoking its CLI")
 			}
 			// The refusal names the key the profile authenticates with.
-			for _, expected := range []string{apiKey, "has no interactive login"} {
-				if !strings.Contains(string(output.Stderr), expected) {
-					t.Fatalf("%s login refusal lacks %q: %s", kind.ID(), expected, output.Stderr)
-				}
+			if !strings.Contains(string(output.Stderr), apiKey) {
+				t.Fatalf("%s login refusal lacks %q: %s", kind.ID(), apiKey, output.Stderr)
 			}
 			if exists(dshInvoked) {
 				t.Fatalf("%s login invoked the dsh CLI before refusing", kind.ID())

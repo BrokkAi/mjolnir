@@ -3077,6 +3077,10 @@ func (h *HarnessProfile) InheritProviderKey() {
 		return
 	}
 	if envKey, ok := h.Kind.APIKeyVariable(); ok {
+		if h.Kind == HarnessKindVibe {
+			h.resolveVibeKey(envKey)
+			return
+		}
 		h.Environment.inherit(envKey)
 		return
 	}
@@ -3143,7 +3147,7 @@ func (h *HarnessProfile) resolveDshKey() {
 		}
 	}
 	if key == nil {
-		key = usable(dshDotenv(home, envKey))
+		key = usable(harnessDotenv(home, envKey, h.Kind))
 	}
 	if len(problems) > 0 {
 		slog.Warn("DSH credentials have problems", "problems", joinedReasons(problems), "home", home)
@@ -3230,10 +3234,13 @@ func (h HarnessProfile) ready(id string) error {
 		}
 	}
 	if needsKey && !h.SuppliesAPIKey(envKey) {
+		if h.Kind == HarnessKindVibe {
+			return l10n.NewError("Vibe needs %[1]s. Run `mj login --profile %[2]s` to sign in to Mistral, or supply the key under [profiles.%[2]s.environment]", envKey, id)
+		}
 		if h.Kind == HarnessKindDsh {
 			return l10n.NewError(
 				"DSH authenticates with %[1]s, which is found neither in DSH's own credentials (%[2]s), the environment Mjolnir started with, %[3]s, nor under [profiles.%[4]s.environment]; save a key in DSH, export %[1]s and run `mj daemon restart`, or put it in secrets.toml and add `%[1]s = { from_secret = \"%[1]s\" }` under [profiles.%[4]s.environment]",
-				envKey, filepath.Join(h.Home, dshCredentialsFile), filepath.Join(h.Home, dshDotenvFile), id)
+				envKey, filepath.Join(h.Home, dshCredentialsFile), filepath.Join(h.Home, harnessDotenvFile), id)
 		}
 		return l10n.NewError(
 			"%[1]s authenticates with %[2]s, which is set neither in the environment Mjolnir started with nor under [profiles.%[3]s.environment]; export %[2]s and run `mj daemon restart`, or put it in secrets.toml and add `%[2]s = { from_secret = \"%[2]s\" }` under [profiles.%[3]s.environment]",

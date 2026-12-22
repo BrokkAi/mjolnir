@@ -241,9 +241,14 @@ files beside the executable. On a bare target it installs the verified
 release archive and ignores any separately installed `vibe-acp`. Session
 images can include the same pin.
 
-Set `MISTRAL_API_KEY` in the daemon's environment or provide it through your
-profile. For example, save the key in `secrets.toml` and reference it in
-`config.toml`:
+For a configured profile such as `vibe`, run `mj login --profile vibe`
+and open the printed link in any browser. Approve the request in Mistral's
+console to save an API key in the profile home's `.env`.
+
+Mjolnir resolves `MISTRAL_API_KEY` from the profile's `environment` table,
+then from the profile home's `.env`, then from the environment the daemon
+started with. To supply a key in the profile, save it in `secrets.toml`
+and reference it in `config.toml`:
 
 ```toml
 [profiles.vibe]
@@ -256,8 +261,9 @@ MISTRAL_API_KEY = { from_secret = "MISTRAL_API_KEY" }
 
 Mjolnir stages `config.toml`, `AGENTS.md`, and skills, and trusts the
 session's workspace directories so Vibe reads the repository's instructions.
-The API key is the only supported login. Vibe's own login files and `.env`
-stay in the profile home.
+Sessions receive the API key through the environment. Vibe's own login
+files and `.env` stay in the profile home. To use browser sign-in, remove
+any `MISTRAL_API_KEY` entry from the profile's `environment` table first.
 
 Pick a model and thinking level from the choices Vibe reports. The target
 sets Vibe's mode to Ask on targets with configured approvals and Auto-approve

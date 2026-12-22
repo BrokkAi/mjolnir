@@ -618,7 +618,11 @@ func renderSubagentValue(frame *chat.Frame, bounds uv.Rectangle, fieldArea uv.Re
 func renderManagedKey(frame *chat.Frame, inner uv.Rectangle, dialog *SetupDialog) {
 	entry := dialog.managedKey
 	envKey, _ := entry.kind.APIKeyVariable()
-	intro := chat.NewParagraph(chat.RawText(l10n.F("Enter %s. Mjolnir saves it in secrets.toml beside your configuration, so it does not need to be exported.", envKey))).
+	message := l10n.F("Enter %s. Mjolnir saves it in secrets.toml beside your configuration, so it does not need to be exported.", envKey)
+	if entry.kind == core.HarnessKindVibe {
+		message = l10n.F("Enter %s to save it in secrets.toml. For an existing Vibe profile without a configured key, run `mj login --profile <id>` to sign in to Mistral.", envKey)
+	}
+	intro := chat.NewParagraph(chat.RawText(message)).
 		WithWrap(chat.Wrap{Trim: false}).
 		WithStyle(chat.Muted())
 	introHeight := intro.LineCount(inner.Dx())

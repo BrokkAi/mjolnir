@@ -266,7 +266,9 @@ func harnessProfileCheck(id string, profile *core.HarnessProfile, executor core.
 	if info, err := os.Stat(profile.Home); err != nil || !info.IsDir() {
 		// A harness without a login never creates its home itself.
 		var remediation string
-		if _, ok := profile.Kind.APIKeyVariable(); ok {
+		if profile.Kind == core.HarnessKindVibe {
+			remediation = harnessLoginRemediation(id, profile)
+		} else if _, ok := profile.Kind.APIKeyVariable(); ok {
 			remediation = l10n.F(
 				"Create %s. It needs no login; it holds the profile's optional %s and, when DSH runs there, the key DSH saves.",
 				profile.Home, profile.Kind.AgentInstructionsFile(),
@@ -543,6 +545,9 @@ func subagentPolicyCheck(config *core.Config) DoctorCheck {
 // the actual `mj login` path prefers ACP and uses this CLI command as its
 // fallback, so this text should mention both rather than claim only one.
 func harnessLoginRemediation(id string, profile *core.HarnessProfile) string {
+	if profile.Kind == core.HarnessKindVibe {
+		return l10n.F("Run `mj login --profile %s` to sign in to Mistral and save a key in the profile home.", id)
+	}
 	program, arguments, err := core.LoginCommand(profile)
 	if err != nil {
 		// An API-key profile has no login to recommend; say what is missing

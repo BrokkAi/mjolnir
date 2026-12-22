@@ -40,10 +40,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 )
 
-// initializeTimeout is how long a freshly installed bridge gets to answer
-// `initialize`.
-const initializeTimeout = 180 * time.Second
-
 // authenticateTimeout is how long an ACP-driven browser/device-code flow may
 // wait for the person.
 const authenticateTimeout = 10 * time.Minute

@@ -8206,6 +8206,11 @@
         "internal/tui/priority_cards.go"
       ]
     },
+    "Enter %s to save it in secrets.toml. For an existing Vibe profile without a configured key, run `mj login --profile <id>` to sign in to Mistral.": {
+      "in": [
+        "internal/tui/setup_render.go"
+      ]
+    },
     "Enter %s to save it.": {
       "in": [
         "internal/server/server_settings.go",
@@ -10582,6 +10587,16 @@
         "internal/cli/ec2.go"
       ]
     },
+    "Managed vibe-acp could not initialize Mistral sign-in (%s).": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
+      ]
+    },
+    "Managed vibe-acp did not offer Mistral browser sign-in.": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
+      ]
+    },
     "Managed volume": {
       "in": [
         "internal/client/settings_schema.go"
@@ -10696,6 +10711,21 @@
       "in": [
         "internal/client/settings_profiles.go",
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Mistral did not complete sign-in (%s).": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
+      ]
+    },
+    "Mistral did not complete sign-in. Check the browser and run `mj login --profile %s` to try again.": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
+      ]
+    },
+    "Mistral sign-in cancelled.": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
       ]
     },
     "Mj-managed build cache (mbx)": {
@@ -12205,6 +12235,11 @@
     "Open this decision on the Priority Notifications tab.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Open this link in your browser to sign in to Mistral and approve the request.": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
       ]
     },
     "Open transcript": {
@@ -13925,6 +13960,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "Remove %[1]s from [profiles.%[2]s.environment] before running `mj login --profile %[2]s`. That entry takes precedence over the key saved by sign-in.": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
+      ]
+    },
     "Remove %d": {
       "in": [
         "internal/tui/setup_render.go"
@@ -14914,6 +14954,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Run `mj login --profile %s` to sign in to Mistral and save a key in the profile home.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Run `mj login --profile %s`. Interrupted authentication-failed work continues when the new login reaches its worker.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -15186,6 +15231,11 @@
     "Saved target %s is unavailable. Use Change setup or %s to restore it.": {
       "in": [
         "internal/cli/go.go"
+      ]
+    },
+    "Saved the Mistral API key for profile %s.": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
       ]
     },
     "Saved — %s": {
@@ -17514,6 +17564,11 @@
         "internal/core/jev_provider.go"
       ]
     },
+    "The Mistral sign-in link expired. Run `mj login --profile %s` for a new link.": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
+      ]
+    },
     "The Mjolnir daemon at %s has not answered for %ds and is still running; waiting for it to answer or exit.": {
       "in": [
         "internal/cli/daemon.go"
@@ -18417,6 +18472,11 @@
         "internal/targets/aws_sdk.go"
       ]
     },
+    "This profile's .env already has %s. Signing in replaces it. Copy it first if you still need it, because Mistral does not show a key again.": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
+      ]
+    },
     "This raw session has no Git origin remote and can only be resumed on its original target.": {
       "in": [
         "internal/controller/controller_resume_session.go"
@@ -18996,6 +19056,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Use `mj login --profile %[1]s` without --cli or --method to create a %[2]s key through Mistral sign-in.": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
+      ]
+    },
     "Use a GPU for the local classifier. This takes effect when the background server next starts.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -19134,6 +19199,26 @@
     "Verify the Nitro host's instance profile and its S3 read permissions, then rerun `mj doctor`.": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "Vibe could not start Mistral sign-in (%s).": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
+      ]
+    },
+    "Vibe did not save %s after sign-in.": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
+      ]
+    },
+    "Vibe needs %[1]s. Run `mj login --profile %[2]s` to sign in to Mistral, or supply the key under [profiles.%[2]s.environment]": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "Vibe returned an invalid Mistral sign-in attempt.": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
       ]
     },
     "Viewer code: ": {

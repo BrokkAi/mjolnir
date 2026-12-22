@@ -19,12 +19,17 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
+
+// initializeTimeout is how long a freshly installed bridge gets to answer
+// `initialize`.
+const initializeTimeout = 180 * time.Second
 
 // LoginOptions are the options for the harness login driver. The zero value
 // is Rust's Default.
@@ -43,6 +48,9 @@ func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, 
 			return 0, err
 		}
 		return 0, nil
+	}
+	if profile.Kind == core.HarnessKindVibe {
+		return 0, loginVibe(ctx, profileID, profile, options)
 	}
 	// OpenCode keeps its logins in its database, so its fingerprint is the
 	// logins read from there, and a live session reloads to take them up.

@@ -104,7 +104,7 @@ These are the integrations Mjolnir ships today:
 | Antigravity | `antigravity` | Google login | Yes | Yes | Yes (Antigravity guardian) |
 | MiniMax Code | `mcode` | API key | Yes | Yes | Yes (Mjolnir guardian) |
 | Copilot CLI (experimental) | `copilot` | GitHub login or token | No | Yes | Yes (Mjolnir guardian) |
-| Mistral Vibe (experimental) | `vibe` | Mistral API key | No | No | Yes (Mjolnir approvals) |
+| Mistral Vibe (experimental) | `vibe` | Mistral browser sign-in or API key | No | No | Yes (Mjolnir approvals) |
 
 “Native state” means Mjolnir can resume the harness's own session when the
 same harness is selected again. A cross-harness resume instead restores the
