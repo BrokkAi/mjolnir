@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -177,7 +176,7 @@ func TestRuntimeFeedPublishesRecordsSnapshotBeforeSessionProjection(t *testing.T
 		if !first.Value.Sessions.ContainsKey("session-1") {
 			t.Fatal("the snapshot lost its live views")
 		}
-	case RuntimeFeedUpdateSession, RuntimeFeedUpdateSessionRemoved:
+	case RuntimeFeedUpdateSession:
 		t.Fatal("session projection preceded its snapshot")
 	case RuntimeFeedUpdateError:
 		t.Fatalf("unexpected feed error: %s", first.Value)
@@ -191,7 +190,7 @@ func TestRuntimeFeedPublishesRecordsSnapshotBeforeSessionProjection(t *testing.T
 		if got := second.View.Snapshot.Materialized.AppliedEventOrdinal; got != 4 {
 			t.Fatalf("applied ordinal = %d", got)
 		}
-	case RuntimeFeedUpdateSnapshot, RuntimeFeedUpdateSessionRemoved:
+	case RuntimeFeedUpdateSnapshot:
 		t.Fatal("session projection did not follow snapshot")
 	case RuntimeFeedUpdateError:
 		t.Fatalf("unexpected feed error: %s", second.Value)
@@ -267,8 +266,12 @@ func TestASessionLeavingTheSnapshotIsAnnouncedAndRepublishedOnReturn(t *testing.
 	answer := func(sessions []wiretypes.RuntimeSessionView) RuntimeFeedUpdate {
 		t.Helper()
 		feed.nextPoll(t).answer(feedSnapshot(1, sessions, nil), nil)
-		if _, ok := recvFeedUpdate(t, &feed.feed).(RuntimeFeedUpdateSnapshot); !ok {
+		snapshot, ok := recvFeedUpdate(t, &feed.feed).(RuntimeFeedUpdateSnapshot)
+		if !ok {
 			t.Fatal("the answer was not followed by its snapshot")
+		}
+		if len(sessions) == 0 {
+			return snapshot
 		}
 		return recvFeedUpdate(t, &feed.feed)
 	}
@@ -278,7 +281,7 @@ func TestASessionLeavingTheSnapshotIsAnnouncedAndRepublishedOnReturn(t *testing.
 		t.Fatalf("published = %#v", published)
 	}
 	removed := answer(nil)
-	if gone, ok := removed.(RuntimeFeedUpdateSessionRemoved); !ok || gone.Value != "session-1" {
+	if gone, ok := removed.(RuntimeFeedUpdateSnapshot); !ok || !gone.Value.Sessions.IsEmpty() {
 		t.Fatalf("removed = %#v", removed)
 	}
 	republished := answer([]wiretypes.RuntimeSessionView{runtimeFeedView("session-1", 1, "digest-1")})
@@ -384,20 +387,21 @@ func TestDroppingRuntimeFeedCancelsADelayedProjectionLoad(t *testing.T) {
 	waitForFlag(t, &loadDropped)
 }
 
-func TestABlockedSessionLoadDoesNotStopOtherSessionsWithFourWorkers(t *testing.T) {
+// Hard-won: d1572bd123: four slow tails kept later sessions from attaching during upgrade.
+func TestBlockedSessionLoadsDoNotQueueOtherSessions(t *testing.T) {
 	var sessions []wiretypes.RuntimeSessionView
 	for id := 1; id <= 5; id++ {
 		sessions = append(sessions, runtimeFeedView(fmt.Sprintf("session-%d", id), 1, "digest-1"))
 	}
-	loadStarted := make(chan string, 16)
-	var blockedDropped atomic.Bool
+	started := make(chan string, len(sessions))
+	dropped := make(chan string, len(sessions))
 	feed := spawnRuntimeFeedWith("workspace-1", func(context.Context, string, uint64) (wiretypes.RuntimeProjection, error) {
 		return feedSnapshot(1, sessions, nil), nil
 	}, func(ctx context.Context, sessionID string) (storedProjection, error) {
-		loadStarted <- sessionID
-		if sessionID == "session-1" {
+		started <- sessionID
+		if sessionID != "session-5" {
 			<-ctx.Done()
-			blockedDropped.Store(true)
+			dropped <- sessionID
 			return nil, ctx.Err()
 		}
 		return feedProjection(sessionID, 1, "digest-1"), nil
@@ -406,41 +410,25 @@ func TestABlockedSessionLoadDoesNotStopOtherSessionsWithFourWorkers(t *testing.T
 	if _, ok := recvFeedUpdate(t, &feed).(RuntimeFeedUpdateSnapshot); !ok {
 		t.Fatal("expected a snapshot")
 	}
-
-	var sessionUpdates []string
-	for len(sessionUpdates) < 4 {
-		switch update := recvFeedUpdate(t, &feed).(type) {
-		case RuntimeFeedUpdateSession:
-			if update.SessionID != "session-1" && !slices.Contains(sessionUpdates, update.SessionID) {
-				sessionUpdates = append(sessionUpdates, update.SessionID)
-			}
-		case RuntimeFeedUpdateError:
-			t.Fatalf("unexpected feed error: %s", update.Value)
-		case RuntimeFeedUpdateSnapshot, RuntimeFeedUpdateSessionRemoved:
-		}
-	}
-	slices.Sort(sessionUpdates)
-	if want := []string{"session-2", "session-3", "session-4", "session-5"}; !slices.Equal(sessionUpdates, want) {
-		t.Fatalf("session updates = %v", sessionUpdates)
-	}
-
-	var starts []string
 	timeout := time.After(5 * time.Second)
-	for len(starts) < 5 {
+	for range sessions {
 		select {
-		case id := <-loadStarted:
-			starts = append(starts, id)
+		case <-started:
 		case <-timeout:
-			t.Fatalf("loads started = %v, want all five sessions", starts)
+			t.Fatal("a session read waited on another session")
 		}
 	}
-	slices.Sort(starts)
-	if want := []string{"session-1", "session-2", "session-3", "session-4", "session-5"}; !slices.Equal(starts, want) {
-		t.Fatalf("loads started = %v", starts)
+	if update, ok := recvFeedUpdate(t, &feed).(RuntimeFeedUpdateSession); !ok || update.SessionID != "session-5" {
+		t.Fatalf("expected fifth session, got %+v", update)
 	}
-
 	feed.Drop()
-	waitForFlag(t, &blockedDropped)
+	for range len(sessions) - 1 {
+		select {
+		case <-dropped:
+		case <-timeout:
+			t.Fatal("a pending read survived cancellation")
+		}
+	}
 }
 
 func TestRuntimeProjectionViewReportsAPersistentMismatchAfterBoundedRetries(t *testing.T) {
@@ -491,7 +479,7 @@ func nextSessionUpdate(t *testing.T, feed *RuntimeFeed) client.ManagedSessionVie
 			return *update.View
 		case RuntimeFeedUpdateError:
 			t.Fatalf("unexpected feed error: %s", update.Value)
-		case RuntimeFeedUpdateSnapshot, RuntimeFeedUpdateSessionRemoved:
+		case RuntimeFeedUpdateSnapshot:
 		}
 	}
 }

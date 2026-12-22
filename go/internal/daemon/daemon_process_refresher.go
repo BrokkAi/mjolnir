@@ -167,7 +167,7 @@ func spawnManagerTargetRefresher(targetsArg *async.WatchSender[[]sessiontypes.Re
 					retained[refreshed[index].SessionID] = struct{}{}
 				}
 				type installation struct {
-					viewsDropped bool
+					viewsChanged bool
 					current      bool
 				}
 				outcome := withOwner(state, func(owner *runtimeStateOwner) installation {
@@ -194,12 +194,12 @@ func spawnManagerTargetRefresher(targetsArg *async.WatchSender[[]sessiontypes.Re
 						return wanted
 					})
 					state.rejectedLogins.Mu.Unlock()
-					return installation{viewsDropped: owner.installRelaySessions(maps.Clone(retained)), current: true}
+					return installation{viewsChanged: owner.installRelaySessions(maps.Clone(retained)), current: true}
 				})
 				if !outcome.current {
 					continue
 				}
-				if outcome.viewsDropped {
+				if outcome.viewsChanged {
 					state.publishRevision()
 				}
 				state.ReviewHost().RetainSessions(retained)

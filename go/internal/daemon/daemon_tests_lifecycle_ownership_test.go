@@ -130,6 +130,11 @@ func TestASessionWithoutARelayActorHasNoRuntimeView(t *testing.T) {
 		owner.installRelaySessions(map[string]struct{}{"session-1": {}})
 		return struct{}{}
 	})
+	var replica wiretypes.RuntimeReplica
+	feedApply(t, &replica, feedMustChanges(t, state, nil, false))
+	if first := replica.Projection.Sessions.GetShared("session-1"); first == nil || first.Connected || first.Operational != nil || first.Error != nil {
+		t.Fatalf("expected a connecting session before the first relay response, got %+v", first)
+	}
 	live := readyStartupView()
 	materialized := &live.Snapshot.Materialized
 	lastActivity := int64(7_777)
@@ -146,9 +151,8 @@ func TestASessionWithoutARelayActorHasNoRuntimeView(t *testing.T) {
 	if err := state.publishSession(ctx, "session-1", live); err != nil {
 		t.Fatal(err)
 	}
-	var replica wiretypes.RuntimeReplica
-	feedApply(t, &replica, feedMustChanges(t, state, nil, false))
-	if !replica.Projection.Sessions.ContainsKey("session-1") {
+	feedApply(t, &replica, feedMustChanges(t, state, feedCursor(&replica), false))
+	if view := replica.Projection.Sessions.GetShared("session-1"); view == nil || view.Operational == nil {
 		t.Fatal("the live session is missing from the replica")
 	}
 	cursor := feedCursor(&replica)

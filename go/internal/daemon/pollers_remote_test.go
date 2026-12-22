@@ -226,7 +226,7 @@ func bootstrapPollKeepsTails(t *testing.T) {
 	}
 	poll := make(chan polled, 1)
 	go func() {
-		projection, err := pollDaemonRuntime(t.Context(), replica, revision, scopes)
+		projection, err := new(runtimeSource).poll(t.Context(), replica, revision, scopes)
 		poll <- polled{projection: projection, err: err}
 	}()
 	select {
@@ -235,7 +235,7 @@ func bootstrapPollKeepsTails(t *testing.T) {
 		t.Fatal("the first poll never reached the daemon")
 	}
 	tailCtx, cancelTail := context.WithTimeout(t.Context(), 2*time.Second)
-	tail, err := loadSessionTail(tailCtx, replica, "session")
+	tail, err := testRuntimeSource(t).loadTail(tailCtx, replica, "session")
 	cancelTail()
 	if err != nil || tail != nil {
 		t.Fatalf("pending poll must not hold the replica lock: %v %v", tail, err)
@@ -286,7 +286,7 @@ func bootstrapPollKeepsTails(t *testing.T) {
 	replica.Unlock()
 	nextCtx, cancelNext := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancelNext()
-	next, err := pollDaemonRuntime(nextCtx, replica, 0, scopes)
+	next, err := new(runtimeSource).poll(nextCtx, replica, 0, scopes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +367,7 @@ func TestPollingReadsTheOpenDecisionCardsAtTheReplicasCursorBeforePublishing(t *
 	scopes := async.NewWatchCell(map[string]struct{}{})
 	check := func(what string) {
 		t.Helper()
-		published, err := pollDaemonRuntime(t.Context(), replica, 0, scopes)
+		published, err := new(runtimeSource).poll(t.Context(), replica, 0, scopes)
 		if err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
@@ -513,7 +513,7 @@ func TestAnExpiredTailCursorDuringCardCatchUpDoesNotDropPendingAlerts(t *testing
 	}
 	poll := make(chan polled, 1)
 	go func() {
-		projection, err := pollDaemonRuntime(t.Context(), replica, 0, scopes)
+		projection, err := new(runtimeSource).poll(t.Context(), replica, 0, scopes)
 		poll <- polled{projection, err}
 	}()
 	select {
@@ -522,7 +522,7 @@ func TestAnExpiredTailCursorDuringCardCatchUpDoesNotDropPendingAlerts(t *testing
 		t.Fatal("the first snapshot's cards were never requested")
 	}
 	// While its cards are read, a tail finds the cursor expired.
-	if _, err := loadSessionTail(t.Context(), replica, "session"); err == nil {
+	if _, err := testRuntimeSource(t).loadTail(t.Context(), replica, "session"); err == nil {
 		t.Fatal("an expired cursor must fail the tail")
 	}
 	close(release)
@@ -658,7 +658,7 @@ func TestADeferredCardBurstUpdatesTheHeldDeckFromTheChangesBetweenTheCursors(t *
 	replica := async.NewMutex(held)
 	scopes := async.NewWatchCell(map[string]struct{}{})
 
-	if _, err := pollDaemonRuntime(t.Context(), replica, 0, scopes); err == nil {
+	if _, err := new(runtimeSource).poll(t.Context(), replica, 0, scopes); err == nil {
 		t.Fatal("a stream that broke inside a line published")
 	}
 	if now := replica.Lock(); now.DecisionCardsSynced || now.DecisionCardsDeltaFrom == nil || !now.DecisionCardsDeltaFrom.Equal(base) || len(heldDeck(now)) != 3 || heldDeck(now)["dec_edit"] != "before" {
@@ -666,7 +666,7 @@ func TestADeferredCardBurstUpdatesTheHeldDeckFromTheChangesBetweenTheCursors(t *
 	}
 	replica.Unlock()
 
-	published, err := pollDaemonRuntime(t.Context(), replica, 0, scopes)
+	published, err := new(runtimeSource).poll(t.Context(), replica, 0, scopes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -729,7 +729,7 @@ func TestADroppedCardBaseFallsBackToASnapshotAndEveryCardKeepingAlerts(t *testin
 	held.Projection.Metadata.AlertHighSequence = 8
 	held.Projection.DecisionCards.Insert("dec_old", core.DecisionCard{DecisionID: "dec_old", SessionID: "lead", Headline: "old"})
 	replica := async.NewMutex(held)
-	published, err := pollDaemonRuntime(t.Context(), replica, 0, async.NewWatchCell(map[string]struct{}{}))
+	published, err := new(runtimeSource).poll(t.Context(), replica, 0, async.NewWatchCell(map[string]struct{}{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -771,7 +771,7 @@ func TestAScopeChangeSnapshotAtTheSameCursorReadsNoCards(t *testing.T) {
 	held.Projection.Metadata.AlertHighSequence = 8
 	held.Projection.DecisionCards.Insert("dec_held", core.DecisionCard{DecisionID: "dec_held", SessionID: "lead", Headline: "held"})
 	replica := async.NewMutex(held)
-	published, err := pollDaemonRuntime(t.Context(), replica, 0, async.NewWatchCell(map[string]struct{}{"parent": {}}))
+	published, err := new(runtimeSource).poll(t.Context(), replica, 0, async.NewWatchCell(map[string]struct{}{"parent": {}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -805,7 +805,7 @@ func TestAScopeChangeSnapshotAtANewerCursorReadsOnlyTheChangesSince(t *testing.T
 	held.Projection.Metadata.AlertHighSequence = 8
 	held.Projection.DecisionCards.Insert("dec_held", core.DecisionCard{DecisionID: "dec_held", SessionID: "lead", Headline: "held"})
 	replica := async.NewMutex(held)
-	published, err := pollDaemonRuntime(t.Context(), replica, 0, async.NewWatchCell(map[string]struct{}{"parent": {}}))
+	published, err := new(runtimeSource).poll(t.Context(), replica, 0, async.NewWatchCell(map[string]struct{}{"parent": {}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -889,6 +889,15 @@ func containsKey(set map[string]struct{}, key string) bool {
 	return found
 }
 
+func testRuntimeSource(t *testing.T) *runtimeSource {
+	t.Helper()
+	api, err := connectRuntimeAPI(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &runtimeSource{api: api}
+}
+
 // Hard-won: 658764d107b: a second session reported a transcript failure after the first invalidated their shared cursor.
 func TestExpiredSessionTailCursorClearsTheReplicaCursorBeforeRetry(t *testing.T) {
 	const child = "MJ_TEST_EXPIRED_SESSION_TAIL_CURSOR"
@@ -937,7 +946,8 @@ func TestExpiredSessionTailCursorClearsTheReplicaCursorBeforeRetry(t *testing.T)
 
 	cursor := wiretypes.RuntimeCursor{Incarnation: "previous-daemon", Sequence: 42}
 	replica := async.NewMutex(wiretypes.RuntimeReplica{Cursor: &cursor})
-	_, err = loadSessionTail(t.Context(), replica, "session-7")
+	source := testRuntimeSource(t)
+	_, err = source.loadTail(t.Context(), replica, "session-7")
 	if err == nil {
 		t.Fatal("an expired cursor requires a fresh runtime snapshot")
 	}
@@ -949,7 +959,7 @@ func TestExpiredSessionTailCursorClearsTheReplicaCursorBeforeRetry(t *testing.T)
 	}
 	replica.Unlock()
 	// The next reader in the same batch starts before the feed can repoll.
-	_, err = loadSessionTail(t.Context(), replica, "session-8")
+	_, err = source.loadTail(t.Context(), replica, "session-8")
 	var expired *tailCursorExpired
 	if !errors.As(err, &expired) {
 		t.Errorf("second session should retry with the first, got %v", err)
@@ -1097,18 +1107,33 @@ func TestARemoteHandleExistsExactlyWhileTheDaemonPublishesItsView(t *testing.T) 
 	}
 	t.Cleanup(channels.Shutdown.Close)
 	wait := time.Second
-	view := func() client.ManagedSessionView {
-		return client.ManagedSessionView{Connected: true, ConnectionGeneration: 1}
+	var sessions core.SnapshotMap[string, wiretypes.RuntimeSessionView]
+	mirror := func() {
+		t.Helper()
+		if err := mirrorDaemonSessions(t.Context(), channels.Targets, channels.Publisher, sessions); err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	if err := mirrorDaemonView(t.Context(), channels.Targets, channels.Publisher, "session-1", view()); err != nil {
+	sessions.Insert("session-1", runtimeFeedView("session-1", 1, "digest-1"))
+	mirror()
+	handle, err := channels.Control.WaitForSession(t.Context(), "session-1", wait)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := channels.Control.WaitForSession(t.Context(), "session-1", wait); err != nil {
+	defer handle.View.Close()
+	if v := handle.View.Borrow(); v.Connectivity() != client.RelayConnecting {
+		t.Fatalf("expected a connecting handle before the transcript arrives, got %+v", v)
+	}
+	if err := channels.Publisher.Publish(t.Context(), "session-1", readyStartupView()); err != nil {
 		t.Fatal(err)
 	}
-
-	mirrorDaemonRemoval(channels.Targets, "session-1")
+	ctx, cancel := context.WithTimeout(t.Context(), wait)
+	defer cancel()
+	if err := handle.View.Changed(ctx); err != nil || handle.View.Borrow().Snapshot == nil {
+		t.Fatalf("connecting handle did not receive the transcript: %v", err)
+	}
+	sessions.Remove("session-1")
+	mirror()
 	deadline := time.Now().Add(wait)
 	for {
 		if _, err := channels.Control.Session(t.Context(), "session-1"); err != nil {
@@ -1120,9 +1145,8 @@ func TestARemoteHandleExistsExactlyWhileTheDaemonPublishesItsView(t *testing.T) 
 		time.Sleep(time.Millisecond)
 	}
 
-	if err := mirrorDaemonView(t.Context(), channels.Targets, channels.Publisher, "session-1", view()); err != nil {
-		t.Fatal(err)
-	}
+	sessions.Insert("session-1", runtimeFeedView("session-1", 1, "digest-1"))
+	mirror()
 	if _, err := channels.Control.WaitForSession(t.Context(), "session-1", wait); err != nil {
 		t.Fatal(err)
 	}

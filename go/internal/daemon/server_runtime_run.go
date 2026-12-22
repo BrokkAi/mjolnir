@@ -134,7 +134,9 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 	apiBackend := services.Backend
 	daemonRuntime.installReportBackend(apiBackend)
 	projectSources := newPhoneProjectSources()
+	initialStart := time.Now()
 	initial, err := daemonRuntime.runtimePublication()
+	logStartupPhase("publish initial session state", initialStart)
 	if err != nil {
 		return server.ServerOptions{}, nil, err
 	}
@@ -151,7 +153,9 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 
 	browserRevisions := daemonRuntime.revisions.subscribe()
 	browserRevisions.BorrowAndUpdate()
+	viewerStart := time.Now()
 	snapshotRx, err := daemonRuntime.subscribeBrowserViews()
+	logStartupPhase("build initial viewer snapshot", viewerStart)
 	if err != nil {
 		return server.ServerOptions{}, nil, err
 	}

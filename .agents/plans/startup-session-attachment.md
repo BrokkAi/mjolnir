@@ -11,8 +11,8 @@ A dashboard opened during an upgrade must be able to attach to a running session
 - [x] (2026-12-22 17:09Z) Trace the December 22 handoff and identify the shared transcript queue and repeated cleanup.
 - [x] (2026-12-22 17:11Z) Measure the first publication with an isolated large session fixture.
 - [x] (2026-12-22 17:13Z) Persist cleanup progress, test restart safety and move cleanup after readiness.
-- [ ] Remove the dependency of opening a session on unrelated transcript reads and verify cancellation and removal.
-- [ ] Validate both changes and review the committed work.
+- [x] (2026-12-22 17:18Z) Remove the dependency of opening a session on unrelated transcript reads and verify cancellation and removal.
+- [x] (2026-12-22 17:18Z) Validate both changes with focused tests and isolated daemon migration and cleanup tests.
 
 ## Surprises & Discoveries
 
@@ -26,9 +26,11 @@ On December 22, 2026, Codex chose isolated tests and synthetic session records. 
 
 On December 22, 2026, Codex chose the existing history_meta progress table. The api_activity_after key records the last scanned sequence in the deletion transaction. The api_activity_complete key retires the scan permanently because current releases never add activity events. The daemon waits for startup recovery to finish before admitting cleanup.
 
+On December 22, 2026, Codex chose to publish a connecting view when the daemon installs its actor targets. The dashboard mirrors membership from each snapshot, including its initial snapshot. Its existing chat loading state waits for the transcript. Independent requests reuse the same HTTP client for one snapshot. The feed still checks ordinals and digests and retries an expired cursor.
+
 ## Outcomes & Retrospective
 
-Investigation established that the four concurrent readers in the dashboard now use HTTP requests for data the daemon already has in memory. They formerly protected database reads.
+Investigation established that the four concurrent readers in the dashboard now use HTTP requests for data the daemon already has in memory. They formerly protected database reads. The focused tests passed with four blocked loads, a fifth completing immediately and cancellation reaching all outstanding loads. The daemon ownership test verifies connecting, ready and removed views. The dashboard test verifies the same handle receives the transcript. The first runtime publication and viewer construction now have separate startup timings in go/internal/daemon/server_runtime_run.go so the next upgrade can distinguish them from concurrent cleanup.
 
 ## Context and Orientation
 
@@ -68,4 +70,4 @@ December 22 dashboard log timings were 8032 ms waiting for admission and 22850 m
 
 Keep SQLite writes on the existing store writer and session updates on the daemon runtime feed. No new external dependencies, worker commands or wire formats are required.
 
-Revised after the isolated measurements to document the progress keys and activity write cost.
+Revised after attachment tests to record the snapshot membership decision and startup timings.

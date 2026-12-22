@@ -100,12 +100,18 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 		replica := async.NewMutex(bootstrap)
 		ctx, stop := context.WithCancel(context.Background())
 		defer stop()
+		if err := mirrorDaemonSessions(ctx, targets, publisher, bootstrap.Projection.Sessions); err != nil {
+			return
+		}
+		// The feed finishes a snapshot's readers before the next poll.
+		// Reuse the connection that fetched that snapshot for all its tails.
+		var source runtimeSource
 		feed := spawnRuntimeFeedWith(workspaceID,
 			func(ctx context.Context, _ string, revision uint64) (wiretypes.RuntimeProjection, error) {
-				return pollDaemonRuntime(ctx, replica, revision, scopes)
+				return source.poll(ctx, replica, revision, scopes)
 			},
 			func(ctx context.Context, sessionID string) (storedProjection, error) {
-				return loadSessionTail(ctx, replica, sessionID)
+				return source.loadTail(ctx, replica, sessionID)
 			})
 		defer feed.Drop()
 		native := &nativeAgentLoader{}
@@ -196,6 +202,9 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 				switch update := next.value.(type) {
 				case RuntimeFeedUpdateSnapshot:
 					snapshot := update.Value
+					if err := mirrorDaemonSessions(ctx, targets, publisher, snapshot.Sessions); err != nil {
+						return
+					}
 					metadata := &snapshot.Metadata
 					if err := publishAlerts(alerts, &alertSequence, metadata); err != nil {
 						return
@@ -222,11 +231,9 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 					sendIfChanged(uiRequests, metadata.UIRequests)
 					sendIfChanged(quotas, metadata.Quotas.IntoInner())
 				case RuntimeFeedUpdateSession:
-					if err := mirrorDaemonView(ctx, targets, publisher, update.SessionID, *update.View); err != nil {
+					if err := publisher.Publish(ctx, update.SessionID, *update.View); err != nil {
 						return
 					}
-				case RuntimeFeedUpdateSessionRemoved:
-					mirrorDaemonRemoval(targets, update.Value)
 				case RuntimeFeedUpdateError:
 					health.SendIfModified(func(current *daemonfeed.RuntimeFeedHealth) bool {
 						if current.RefreshError != nil && *current.RefreshError == update.Value {
@@ -381,35 +388,49 @@ func publishRuntimeState(tx *async.WatchCell[daemonfeed.RuntimeStateUpdate], nex
 	})
 }
 
-// A handle for a session exists exactly while the daemon publishes a view for
-// it, which is while the daemon runs its relay actor. The daemon decides; this
-// surface only mirrors it, so no local record or lifecycle can strand a handle.
-func mirrorDaemonView(ctx context.Context, targetsArg *async.WatchSender[[]WorkerPollTarget], publisher sessionruntime.RemoteSessionPublisher, sessionID string, view client.ManagedSessionView) error {
-	targetsArg.SendIfModified(func(targets *[]WorkerPollTarget) bool {
-		for _, target := range *targets {
-			if target.SessionID == sessionID {
-				return false
+// The snapshot owns membership. Give each new actor a connecting handle
+// immediately, without replacing a live view while its next tail loads.
+func mirrorDaemonSessions(ctx context.Context, targets *async.WatchSender[[]WorkerPollTarget], publisher sessionruntime.RemoteSessionPublisher, sessions core.SnapshotMap[string, wiretypes.RuntimeSessionView]) error {
+	held := targets.Borrow()
+	kept := make(map[string]struct{}, len(held))
+	for _, target := range held {
+		if sessions.ContainsKey(target.SessionID) {
+			kept[target.SessionID] = struct{}{}
+		}
+	}
+	if len(kept) == len(held) && len(held) == sessions.Len() {
+		return nil
+	}
+	next := make([]WorkerPollTarget, 0, sessions.Len())
+	for id := range sessions.Keys() {
+		next = append(next, WorkerPollTarget{SessionID: id, Spec: core.NewCommandSpec("daemon-owned", nil)})
+	}
+	if err := targets.Send(next); err != nil {
+		return err
+	}
+	for _, target := range next {
+		id := target.SessionID
+		if _, exists := kept[id]; !exists {
+			view := client.ManagedSessionView{Attention: sessions.Index(id).Attention}
+			if err := publisher.Publish(ctx, id, view); err != nil {
+				return err
 			}
 		}
-		*targets = append(slices.Clone(*targets), WorkerPollTarget{
-			SessionID:      sessionID,
-			Spec:           core.NewCommandSpec("daemon-owned", []string{}),
-			WorkerRecovery: nil,
-			ProjectMemory:  nil,
-		})
-		return true
-	})
-	return publisher.Publish(ctx, sessionID, view)
+	}
+	return nil
 }
 
-func mirrorDaemonRemoval(targetsArg *async.WatchSender[[]WorkerPollTarget], sessionID string) {
-	targetsArg.SendIfModified(func(targets *[]WorkerPollTarget) bool {
-		before := len(*targets)
-		*targets = slices.DeleteFunc(slices.Clone(*targets), func(target WorkerPollTarget) bool {
-			return target.SessionID == sessionID
-		})
-		return len(*targets) != before
-	})
+type runtimeSource struct {
+	api *client.HttpDaemonClient
+}
+
+func connectRuntimeAPI(ctx context.Context) (*client.HttpDaemonClient, error) {
+	daemon, err := client.ConnectExisting(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer daemon.Close()
+	return daemon.HTTP(ctx)
 }
 
 // A live session's projection, from the transcript tail the replica holds.
@@ -417,7 +438,7 @@ func mirrorDaemonRemoval(targetsArg *async.WatchSender[[]WorkerPollTarget], sess
 // Deltas keep a held tail at the replica's cursor, so it is current. A tail
 // not held yet is fetched from the daemon as it was at that same cursor, so
 // the deltas that follow apply to it. Nothing here reads the store.
-func loadSessionTail(ctx context.Context, replica *async.Mutex[wiretypes.RuntimeReplica], sessionID string) (storedProjection, error) {
+func (source *runtimeSource) loadTail(ctx context.Context, replica *async.Mutex[wiretypes.RuntimeReplica], sessionID string) (storedProjection, error) {
 	held, ok := lockUnlessDone(ctx, replica)
 	if !ok {
 		return nil, ctx.Err()
@@ -438,15 +459,7 @@ func loadSessionTail(ctx context.Context, replica *async.Mutex[wiretypes.Runtime
 	}
 	cursor := *held.Cursor
 	replica.Unlock()
-	daemon, err := client.ConnectExisting(ctx)
-	if err != nil {
-		return nil, err
-	}
-	api, err := daemon.HTTP(ctx)
-	if err != nil {
-		return nil, err
-	}
-	reply, err := api.SessionTail(ctx, sessionID, cursor)
+	reply, err := source.api.SessionTail(ctx, sessionID, cursor)
 	if err != nil {
 		return nil, err
 	}
@@ -495,7 +508,7 @@ func ensurePublishedAlertSequence(replica *wiretypes.RuntimeReplica) {
 	replica.PublishedAlertSequence = &published
 }
 
-func pollDaemonRuntime(ctx context.Context, replica *async.Mutex[wiretypes.RuntimeReplica], afterRevision uint64, scopes *async.WatchCell[map[string]struct{}]) (wiretypes.RuntimeProjection, error) {
+func (source *runtimeSource) poll(ctx context.Context, replica *async.Mutex[wiretypes.RuntimeReplica], afterRevision uint64, scopes *async.WatchCell[map[string]struct{}]) (wiretypes.RuntimeProjection, error) {
 	for {
 		// Subscribing before the read marks the current scope seen: a
 		// change after it ends this long poll, as `borrow_and_update` then
@@ -527,16 +540,12 @@ func pollDaemonRuntime(ctx context.Context, replica *async.Mutex[wiretypes.Runti
 		cardsSynced := held.DecisionCardsSynced
 		cardsFrom := cloneCursor(held.DecisionCardsDeltaFrom)
 		replica.Unlock()
-		daemon, err := client.ConnectExisting(ctx)
+		api, err := connectRuntimeAPI(ctx)
 		if err != nil {
 			forget()
 			return wiretypes.RuntimeProjection{}, err
 		}
-		api, err := daemon.HTTP(ctx)
-		if err != nil {
-			forget()
-			return wiretypes.RuntimeProjection{}, err
-		}
+		source.api = api
 		// The open Decision Cards are not part of a snapshot: they are read
 		// at the cursor the replica holds before its deltas are followed.
 		if heldCursor != nil && !cardsSynced {

@@ -504,7 +504,7 @@ func (r *runtimeStateOwner) controller() *controller.Controller {
 }
 
 // Record the sessions the manager now runs actors for and drop the view
-// of every other one. Returns whether a published view went away.
+// of every other one. Returns whether the set of published views changed.
 func (r *runtimeStateOwner) installRelaySessions(sessions map[string]struct{}) bool {
 	changed := false
 	for id := range r.relaySessions {
@@ -521,6 +521,15 @@ func (r *runtimeStateOwner) installRelaySessions(sessions map[string]struct{}) b
 		}
 		r.transcripts.Remove(id)
 		delete(r.backgroundPolicies, id)
+	}
+	// The actor starts with a connecting view. Publish that same state
+	// with membership, before its first relay read or idle replacement.
+	for id := range sessions {
+		if _, kept := r.relaySessions[id]; kept {
+			continue
+		}
+		r.publishView(id, client.ManagedSessionView{})
+		changed = true
 	}
 	r.relaySessions = sessions
 	return changed

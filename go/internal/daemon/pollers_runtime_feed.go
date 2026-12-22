@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"maps"
 	"reflect"
-	"slices"
 	"strings"
 	"time"
 
@@ -108,10 +107,6 @@ func serdeEqualValues[T any](a, b *T) bool {
 	return leftErr == nil && rightErr == nil && string(left) == string(right)
 }
 
-// runtimeFeedReaders is how many session projections are read at once (Rust's
-// `while tasks.len() < 4`).
-const runtimeFeedReaders = 4
-
 const projectionConvergenceRetries uint8 = 20
 
 const projectionConvergenceRetryDelay time.Duration = 50 * time.Millisecond
@@ -174,22 +169,16 @@ type RuntimeFeedUpdateSession struct {
 	View      *client.ManagedSessionView
 }
 
-// The daemon no longer runs an actor for this session, so it has no view.
-type RuntimeFeedUpdateSessionRemoved struct {
-	Value string
-}
-
 type RuntimeFeedUpdateError struct {
 	Value string
 }
 
-func (RuntimeFeedUpdateSnapshot) isRuntimeFeedUpdate()       {}
-func (RuntimeFeedUpdateSession) isRuntimeFeedUpdate()        {}
-func (RuntimeFeedUpdateSessionRemoved) isRuntimeFeedUpdate() {}
-func (RuntimeFeedUpdateError) isRuntimeFeedUpdate()          {}
+func (RuntimeFeedUpdateSnapshot) isRuntimeFeedUpdate() {}
+func (RuntimeFeedUpdateSession) isRuntimeFeedUpdate()  {}
+func (RuntimeFeedUpdateError) isRuntimeFeedUpdate()    {}
 
 // Dropping a subscription cancels even a pending daemon long poll. The task
-// owns no writer or relay connection; blocking projection reads are bounded.
+// owns no writer or relay connection, and cancels pending HTTP reads.
 type RuntimeFeed struct {
 	Updates *async.MpscReceiver[RuntimeFeedUpdate]
 	task    *core.JoinHandle[struct{}]
@@ -255,8 +244,8 @@ type runtimeProjectionRead struct {
 }
 
 // runRuntimeFeed follows the daemon's runtime publication: each snapshot,
-// then the views of the sessions whose published state moved, read from the
-// store by a bounded number of readers. It ends quietly when ctx ends or the
+// then the views of the sessions whose published state moved, read at the
+// published cursor. It ends quietly when ctx ends or the
 // consumer is gone, and with an error when a reader task fails.
 func runRuntimeFeed(ctx context.Context, workspaceID string, poll func(context.Context, string, uint64) (wiretypes.RuntimeProjection, error), load func(context.Context, string) (storedProjection, error), tx async.MpscSender[RuntimeFeedUpdate]) error {
 	revision := uint64(0)
@@ -281,8 +270,6 @@ func runRuntimeFeed(ctx context.Context, workspaceID string, poll func(context.C
 		}
 		snapshotRevision := snapshot.Revision
 		sessions := snapshot.Sessions
-		snapshot.Sessions = core.SnapshotMap[string, wiretypes.RuntimeSessionView]{}
-		var removed []string
 		for id, runtimeArg := range previousSessions.Changes(sessions, wiretypes.RuntimeSessionViewEqual) {
 			if runtimeArg != nil {
 				if last, held := published[id]; !held || !last.matches(runtimeArg) {
@@ -293,7 +280,6 @@ func runRuntimeFeed(ctx context.Context, workspaceID string, poll func(context.C
 			delete(published, id)
 			delete(pendingIDs, id)
 			delete(convergence.attempts, id)
-			removed = append(removed, id)
 		}
 		previousSessions = sessions
 		// A tail can change without its session's ordinal moving: a relay
@@ -305,43 +291,29 @@ func runRuntimeFeed(ctx context.Context, workspaceID string, poll func(context.C
 			}
 		}
 		previousTranscripts = snapshot.Transcripts
-		// The snapshot keeps its live views: the dashboard reads each
-		// session's policy-owned settings from them.
-		snapshot.Sessions = sessions
 		if tx.Send(ctx, RuntimeFeedUpdateSnapshot{Value: &snapshot}) != nil {
 			return nil
 		}
-		// Forgetting a view here is announced, so a consumer never keeps a
-		// copy this loop will not send again.
-		for _, sessionID := range removed {
-			if tx.Send(ctx, RuntimeFeedUpdateSessionRemoved{Value: sessionID}) != nil {
-				return nil
-			}
-		}
-		var pending []wiretypes.RuntimeSessionView
-		for _, id := range slices.Sorted(maps.Keys(pendingIDs)) {
-			if runtimeArg := sessions.GetShared(id); runtimeArg != nil {
-				pending = append(pending, *runtimeArg)
-			}
-		}
-		// Independent session reads overlap, without flooding SQLite or
-		// leaving an unbounded number of blocking reads after cancellation.
+		// These reads fetch independent in-memory tails over HTTP. A slow
+		// session must not occupy a slot needed to open another chat.
 		tasks := async.NewJoinSet[runtimeProjectionRead]()
 		retry := false
 		ended, err := func() (bool, error) {
 			defer tasks.AbortAll()
-			for len(pending) > 0 || !tasks.IsEmpty() {
-				for tasks.Len() < runtimeFeedReaders && len(pending) > 0 {
-					runtimeArg := pending[0]
-					pending = pending[1:]
-					tasks.Spawn(ctx, func(taskCtx context.Context) runtimeProjectionRead {
-						var stored async.Result[storedProjection]
-						if runtimeArg.Operational != nil {
-							stored.Value, stored.Err = load(taskCtx, runtimeArg.SessionID)
-						}
-						return runtimeProjectionRead{runtime: runtimeArg, stored: stored}
-					})
+			for id := range pendingIDs {
+				runtimeArg := sessions.GetShared(id)
+				if runtimeArg == nil {
+					continue
 				}
+				tasks.Spawn(ctx, func(taskCtx context.Context) runtimeProjectionRead {
+					var stored async.Result[storedProjection]
+					if runtimeArg.Operational != nil {
+						stored.Value, stored.Err = load(taskCtx, runtimeArg.SessionID)
+					}
+					return runtimeProjectionRead{runtime: *runtimeArg, stored: stored}
+				})
+			}
+			for !tasks.IsEmpty() {
 				completed, ok := tasks.JoinNext(ctx)
 				if !ok {
 					if ctx.Err() != nil {
