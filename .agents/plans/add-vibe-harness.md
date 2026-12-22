@@ -25,7 +25,7 @@ The feature set is what an evaluation needs and nothing else:
 - per-turn token usage;
 - repeatable behaviour: Vibe's server-side experiments and telemetry are off, because an experiment can change the system prompt from one session to the next.
 
-Left out on purpose: Mjolnir delegation tools (sub-agents), sign-in with a Mistral account, Plan mode (Vibe's ACP server has none), quota display, import of native Vibe sessions, a private home for the guardian reviewer, and use of Vibe for Mjolnir's own utility work. Documentation marks the harness experimental and names these limits.
+Left out on purpose: Mjolnir delegation tools (sub-agents), sign-in with a Mistral account, Plan mode (Vibe's ACP server has none), quota display, import of native Vibe sessions, and use of Vibe for Mjolnir's own utility work. Documentation marks the harness experimental and names these limits.
 
 ## Progress
 
@@ -85,6 +85,10 @@ Left out on purpose: Mjolnir delegation tools (sub-agents), sign-in with a Mistr
   Rationale: an installed Vibe updates itself, so two evaluation runs could use different agent versions without anyone noticing.
   Date/Author: 2026-12-22 / agent.
 
+- Decision: the guardian reviewer runs from an empty private `VIBE_HOME`, not from the session's home. This replaces the first version of this plan, which shared the home as DSH and MiniMax Code do.
+  Rationale: the agent can write to its own home, so it could change the instructions and settings of the reviewer that judges it. Vibe takes its key from the environment, so the reviewer needs no file from the session.
+  Date/Author: 2026-12-22 / agent, after code review.
+
 - Decision: signing in with a Mistral account is tracked in issue #2211.
   Rationale: the daemon would have to refresh and deliver Mistral's ID and access tokens together.
   Date/Author: 2026-12-22 / agent.
@@ -118,7 +122,7 @@ In staging, copy `config.toml` from the profile home, plus `AGENTS.md` and `skil
 
 In checkpoint, capture `logs/session/unified/<session ID>/` without `generations/.staging-*` and lock files, and require `journal/` or `generations/` content before calling it a conversation. Check with the real program that a restored session loads, including under a different working directory.
 
-The guardian reviewer (a second, short agent process that judges approval requests) uses the path DSH and MiniMax Code use, without a private home. Confirm that a reviewed request works; if the reviewer cannot run on Vibe that way, make requests fall back to the person as other unsupported cases do, and say so in the docs.
+The guardian reviewer (a second, short agent process that judges approval requests) gets an empty private home. Nothing is copied from the session's home, in particular not `.env`, which the agent could write. Confirm that a reviewed request works, and that a reviewer that cannot start falls back to asking the person.
 
 Finish with `docs/src/content/docs/profiles.md` and the other pages Copilot's commit touched, the message catalogs, and goldens.
 

@@ -71,7 +71,7 @@ var opencodeReviewerDroppedConfig = []string{
 // which the caller removes once the reviewer is gone; "" when the harness
 // keeps no staged home to copy.
 func reviewerProfileStage(harness core.HarnessKind, environment map[string]string, args []string) (string, error) {
-	if harness == core.HarnessKindDsh || harness == core.HarnessKindMcode || harness == core.HarnessKindVibe {
+	if harness == core.HarnessKindDsh || harness == core.HarnessKindMcode {
 		return "", nil
 	}
 	value, ok := core.LookupEnvironment(environment, harness.HomeEnv())
@@ -88,7 +88,7 @@ func reviewerProfileStage(harness core.HarnessKind, environment map[string]strin
 	staged := false
 	defer func() {
 		if !staged {
-			_ = os.RemoveAll(profile)
+			reviewerRemoveProfile(profile)
 		}
 	}()
 	home := profile
@@ -98,6 +98,7 @@ func reviewerProfileStage(harness core.HarnessKind, environment map[string]strin
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		return "", err
 	}
+	_, apiKeyOnly := harness.APIKeyVariable()
 	if harness == core.HarnessKindKimi {
 		// Keep the OAuth files and their locks under one owner. Nothing else
 		// from the session's Kimi home (notably mcp.json) is shared.
@@ -112,7 +113,7 @@ func reviewerProfileStage(harness core.HarnessKind, environment map[string]strin
 		if err := reviewerCopyFile(source, home, "device_id"); err != nil {
 			return "", err
 		}
-	} else if !harness.KeepsLoginsInDatabase() {
+	} else if !apiKeyOnly && !harness.KeepsLoginsInDatabase() {
 		// OpenCode's logins live in the session's database, which refreshes
 		// them in place. The reviewer keeps using that database (see below)
 		// instead of importing a second copy of a rotating token.
@@ -191,6 +192,9 @@ func reviewerProfileStage(harness core.HarnessKind, environment map[string]strin
 				}
 			}
 		}
+	case core.HarnessKindVibe:
+		// The API key is in the environment. The empty home also leaves the
+		// workspace untrusted, so Vibe will not load its rules or config.
 	case core.HarnessKindCopilot:
 		// The login is in config.json, copied above. settings.json can grant
 		// URLs without asking, run hooks, add plugin marketplaces and open

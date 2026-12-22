@@ -317,11 +317,23 @@ func TestAReadOnlyDirectoryReportsPermissionDenied(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := RemoveDirAllChecked(root)
-	if chmodErr := os.Chmod(locked, 0o700); chmodErr != nil {
-		t.Fatal(chmodErr)
-	}
 	if !errors.Is(err, fs.ErrPermission) {
 		t.Fatalf("error = %v", err)
+	}
+	outside := t.TempDir()
+	removeTreeWrite(t, filepath.Join(outside, "keep.md"))
+	if err := os.Chmod(outside, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(outside, 0o700) })
+	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveOwnedDirAllChecked(root); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(outside); err != nil || info.Mode().Perm() != 0o500 || !removeTreeExists(filepath.Join(outside, "keep.md")) {
+		t.Fatalf("cleanup followed a symlink: %v %v", info, err)
 	}
 }
 

@@ -157,7 +157,7 @@ func (o *WorkerRootOwner) finishRootReset() error {
 			}
 		}
 		if reset.Mode == "replace" {
-			if err := os.RemoveAll(reset.PreviousProfileRoot); err != nil {
+			if err := core.RemoveOwnedDirAllChecked(reset.PreviousProfileRoot); err != nil {
 				return err
 			}
 		}

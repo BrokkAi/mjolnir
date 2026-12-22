@@ -517,7 +517,7 @@ type ReviewerLaunch struct {
 }
 
 func reviewerStagesProfile(harness core.HarnessKind) bool {
-	return runtime.GOOS != "windows" || harness == core.HarnessKindKimi || harness == core.HarnessKindOpenCode
+	return runtime.GOOS != "windows" || harness == core.HarnessKindKimi || harness == core.HarnessKindOpenCode || harness == core.HarnessKindVibe
 }
 
 // reviewerLaunch is the session's launch, narrowed for a reviewer. A
@@ -563,6 +563,11 @@ func reviewerLaunch(spec *LaunchSpec) (ReviewerLaunch, error) {
 			environment = map[string]string{}
 		}
 		reviewerRemoveSessionEnvironment(environment)
+		if spec.Harness == core.HarnessKindVibe {
+			// The supervisor adopts this target login environment, then
+			// merges the separately filtered environment from its spec.
+			reviewerStripVibeEnvironment(environment)
+		}
 		return ReviewerLaunch{command: spec.Command, args: args, environment: environment, profile: profile}, nil
 	}
 	environment, err := reviewerEnvironment(spec.Harness, spec.Environment)
@@ -581,8 +586,22 @@ func reviewerLaunch(spec *LaunchSpec) (ReviewerLaunch, error) {
 
 func reviewerRemoveProfile(profile string) {
 	if profile != "" {
-		if err := os.RemoveAll(profile); err != nil {
-			slog.Warn("could not remove the guardian reviewer's profile", "target", "mj_guardian", "error", err.Error())
+		core.RemoveAllLeftover(profile, core.LeftoverSecret)
+	}
+}
+
+// Vibe loads configuration from VIBE_* variables, including variables
+// that point into the session's writable checkout. Keep only the canonical
+// spellings Mjolnir sets so differently cased aliases cannot override them.
+func reviewerStripVibeEnvironment(environment map[string]string) {
+	harness := core.HarnessKindVibe
+	allowed := map[string]bool{harness.HomeEnv(): true}
+	for _, variable := range harness.LaunchOwnedEnvironment() {
+		allowed[variable.Name] = true
+	}
+	for name := range environment {
+		if strings.HasPrefix(strings.ToUpper(name), "VIBE_") && !allowed[name] {
+			delete(environment, name)
 		}
 	}
 }
@@ -595,6 +614,8 @@ func reviewerEnvironment(harness core.HarnessKind, environment map[string]string
 	}
 	reviewerRemoveSessionEnvironment(environment)
 	switch harness {
+	case core.HarnessKindVibe:
+		reviewerStripVibeEnvironment(environment)
 	case core.HarnessKindOpenCode:
 		return opencodeReviewerEnvironment(environment)
 	case core.HarnessKindCodex:

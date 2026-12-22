@@ -184,10 +184,7 @@ func RemoveTreeOnManagedTarget(executor core.CommandExecutor, target core.Manage
 			}
 			return true, nil
 		}
-		if err := makeManagedTreeWritable(path); err != nil {
-			return false, fmt.Errorf("%s: %w", purpose, err)
-		}
-		if err := core.RemoveDirAllChecked(path); err != nil {
+		if err := core.RemoveOwnedDirAllChecked(path); err != nil {
 			return false, fmt.Errorf("%s: %w", purpose, err)
 		}
 		return true, nil
@@ -228,11 +225,21 @@ func RemoveEmptyDirectoriesOnManagedTarget(executor core.CommandExecutor, target
 	return fmt.Errorf("unknown managed target %T", target)
 }
 
-// Nested in `remove_managed_worktree_checkout` in Rust.
-const removeManagedWorktreeCheckoutRemoveClone = `
-owner=$(id -u) || exit
-find -P "$1" -type d -user "$owner" ! -perm -0200 -exec chmod -- u+w {} + &&
-    exec rm -rf -- "$1"
+// The callers own these stopped trees. Skip directory links and make only
+// directories owned by the cleanup account writable so their children unlink.
+const makeOwnedTreeWritableScript = `
+make_owned_tree_writable() {
+    owner=$(id -u) || return
+    for tree do
+        if [ -d "$tree" ] && [ ! -L "$tree" ]; then
+            find -P "$tree" -type d -user "$owner" ! -perm -0200 -exec chmod -- u+w {} + || return
+        fi
+    done
+}
+`
+
+const removeManagedWorktreeCheckoutRemoveClone = makeOwnedTreeWritableScript + `
+make_owned_tree_writable "$1" && exec rm -rf -- "$1"
 `
 
 // removeDirectoryIfEmpty is Rust's `std::fs::remove_dir`, which leaves a

@@ -24,6 +24,33 @@ func RemoveDirAll(path string) (RemoveOutcome, error) {
 	return removeDirAllWith(path, collectTreeEntries)
 }
 
+// RemoveOwnedDirAllChecked removes a managed tree whose directories may
+// have been made read-only. The same no-follow handles used for removal
+// are used to restore their owner-write bit.
+func RemoveOwnedDirAllChecked(path string) error {
+	outcome, err := removeDirAllWith(path, func(directory *os.File) ([]treeSnapshotEntry, error) {
+		entries, err := collectTreeEntries(directory)
+		if err != nil || len(entries) == 0 {
+			return entries, err
+		}
+		var stat unix.Stat_t
+		fd := int(directory.Fd())
+		if err := unix.Fstat(fd, &stat); err != nil {
+			return nil, &os.PathError{Op: "stat", Path: directory.Name(), Err: err}
+		}
+		if stat.Uid == uint32(os.Geteuid()) && stat.Mode&0o200 == 0 {
+			if err := unix.Fchmod(fd, uint32(stat.Mode&0o7777)|0o200); err != nil {
+				return nil, &os.PathError{Op: "chmod", Path: directory.Name(), Err: err}
+			}
+		}
+		return entries, nil
+	})
+	if err != nil {
+		return err
+	}
+	return removeOutcomeChecked(outcome)
+}
+
 type treeEntryKind int
 
 const (

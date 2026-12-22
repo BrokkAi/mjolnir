@@ -37,6 +37,9 @@ func RemoveDirAll(path string) (RemoveOutcome, error) {
 	return RemoveOutcome{}, err
 }
 
+// RemoveOwnedDirAllChecked uses the Windows remover's read-only handling.
+func RemoveOwnedDirAllChecked(path string) error { return RemoveDirAllChecked(path) }
+
 // OpenDirNoFollow opens path as a directory, refusing a link (Go only: Rust
 // builds the handle-anchored removals on Unix only; Go's callers compile on
 // every platform, and Windows resolves them by path).

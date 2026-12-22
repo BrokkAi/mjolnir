@@ -3,6 +3,7 @@ package worker
 import (
 	"bytes"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"slices"
 
@@ -17,18 +18,28 @@ func stageVibeWorkspaceTrust(spec *LaunchSpec) error {
 	if home == "" {
 		return nil // A standalone bridge can manage its own home.
 	}
-	var trusted []string
-	for _, directory := range append([]string{spec.Cwd}, spec.AdditionalDirectories...) {
-		if !filepath.IsAbs(directory) && directory != spec.Cwd {
-			directory = core.Join(spec.Cwd, directory)
-		}
+	resolve := func(directory string) (string, error) {
 		absolute, err := core.AbsolutePath(directory)
 		if err != nil {
-			return fmt.Errorf("locate Mistral Vibe workspace %q: %w", directory, err)
+			return "", err
 		}
-		resolved, err := filepath.EvalSymlinks(absolute)
+		return filepath.EvalSymlinks(absolute)
+	}
+	cwd, err := resolve(spec.Cwd)
+	if err != nil {
+		return fmt.Errorf("resolve Mistral Vibe workspace %q: %w", spec.Cwd, err)
+	}
+	trusted := []string{cwd}
+	for _, directory := range spec.AdditionalDirectories {
+		path := directory
+		if !filepath.IsAbs(path) {
+			path = core.Join(spec.Cwd, path)
+		}
+		resolved, err := resolve(path)
 		if err != nil {
-			return fmt.Errorf("resolve Mistral Vibe workspace %q: %w", directory, err)
+			slog.Warn("Mistral Vibe will not read instructions in an unresolved additional workspace directory",
+				"directory", directory, "error", err)
+			continue
 		}
 		if !slices.Contains(trusted, resolved) {
 			trusted = append(trusted, resolved)

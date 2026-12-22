@@ -60,7 +60,6 @@ func closePlanScoped(locator *core.TargetsTargetLocator, sessionID string, remov
 	if err != nil {
 		return WorkerControlPlan{}, err
 	}
-	sessionProfileHome := ".local/share/hel/profiles/" + sessionID
 	if locator.Kind == core.TargetsTargetLocatorLocalPodman || locator.Kind == core.TargetsTargetLocatorSshPodman {
 		plan, err := podmanCleanupPlan(locator, sessionID, removeSharedCache)
 		if err != nil {
@@ -109,9 +108,7 @@ func closePlanScoped(locator *core.TargetsTargetLocator, sessionID string, remov
 		// harness with a nested home keeps its root under the data directory
 		// instead.
 		script := stopScript().MapScript(func(kill string) string {
-			return fmt.Sprintf("%s\nrm -rf -- %s %s\n", kill,
-				core.PosixQuote(sessionWorkerRoot),
-				core.PosixQuote(LocalNestedProfileRoot(sessionID)))
+			return removeBareProfilesScript(kill, sessionWorkerRoot, LocalNestedProfileRoot(sessionID), "")
 		})
 		purpose := "stop the local Mjolnir worker and remove exact local Mjolnir worker state"
 		if stopped != nil {
@@ -163,9 +160,7 @@ func closePlanScoped(locator *core.TargetsTargetLocator, sessionID string, remov
 		return WorkerControlPlan{description: description, ec2Cleanup: &ec2Cleanup{profile: locator.Profile, region: locator.Region, instanceID: locator.InstanceID}}, nil
 	case core.TargetsTargetLocatorSshHostBare:
 		script := stopScript().MapScript(func(kill string) string {
-			return fmt.Sprintf("%s\nrm -rf -- %s %s\n", kill,
-				core.PosixQuote(sessionWorkerRoot),
-				core.PosixQuote(core.Text(filepath.Join(core.DataLayoutAt(locator.DataRoot).ProfilesDir(), sessionID))))
+			return removeBareProfilesScript(kill, sessionWorkerRoot, sessionProfileRoot(locator, sessionID), "")
 		})
 		command = script.IntoCommand(func(script string) core.CommandSpec {
 			return core.SSHCommand(core.SshTrafficClassControl, locator.SSH, []string{"sh", "-c", script}).
@@ -187,10 +182,7 @@ func closePlanScoped(locator *core.TargetsTargetLocator, sessionID string, remov
 		// Same ordering constraint as the local bare target: stop the daemon
 		// before deleting the root it keeps writing to.
 		script := stopScript().MapScript(func(kill string) string {
-			return fmt.Sprintf("%s\nrm -rf -- %s %s %s\n", kill,
-				core.PosixQuote(locator.Workspace),
-				core.PosixQuote(sessionWorkerRoot),
-				core.PosixQuote(sessionProfileHome))
+			return removeBareProfilesScript(kill, sessionWorkerRoot, sessionProfileRoot(locator, sessionID), locator.Workspace)
 		})
 		purpose := "stop the remote Mjolnir worker and remove exact SSH session workspace and runtime state"
 		if stopped != nil {
@@ -263,6 +255,22 @@ if [ "$status" -eq 0 ]; then
     fi
 fi
 exit "$status"`
+
+// Path arguments are the same session-owned roots that the stopped cleanup
+// already removes. Some harnesses leave read-only directories there (Vibe's
+// unpacked plugins), so those are made writable first. The removal decides
+// whether cleanup worked: a permission step that fails does not stop it.
+func removeBareProfilesScript(stop, workerRoot, profileRoot, workspace string) string {
+	worker := core.PosixQuote(workerRoot)
+	profile := core.PosixQuote(profileRoot)
+	script := fmt.Sprintf("%s\n%s\nif [ ! -L %s ]; then make_owned_tree_writable %s; fi\nmake_owned_tree_writable %s\n",
+		stop, makeOwnedTreeWritableScript, worker, core.PosixQuote(core.JoinForSSH(core.SshHostOsPosix, workerRoot, "profile")), profile)
+	var prefix string
+	if workspace != "" {
+		prefix = core.PosixQuote(workspace) + " "
+	}
+	return script + fmt.Sprintf("rm -rf -- %s%s %s\n", prefix, worker, profile)
+}
 
 // LocalNestedProfileRoot is where a session of a harness with an XDG-nested
 // home (Muse, OpenCode) on this machine keeps its per-session profile root,

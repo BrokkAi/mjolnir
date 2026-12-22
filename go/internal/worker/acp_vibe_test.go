@@ -32,7 +32,7 @@ func TestVibeWorkspaceTrustResolvesLinksAndReplacesOldPaths(t *testing.T) {
 		Harness:               core.HarnessKindVibe,
 		Environment:           map[string]string{"VIBE_HOME": home},
 		Cwd:                   link,
-		AdditionalDirectories: []string{workspace, "linked worktree"},
+		AdditionalDirectories: []string{workspace, "linked worktree", "removed worktree"},
 	}
 	if err := stageVibeWorkspaceTrust(&spec); err != nil {
 		t.Fatal(err)

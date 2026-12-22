@@ -32,7 +32,11 @@ func RemoveLeftover(path string, kind Leftover) {
 
 // RemoveAllLeftover is RemoveLeftover for a directory tree.
 func RemoveAllLeftover(path string, kind Leftover) {
-	reportLeftover(path, kind, os.RemoveAll(path))
+	err := os.RemoveAll(path)
+	if errors.Is(err, fs.ErrPermission) {
+		err = RemoveOwnedDirAllChecked(path)
+	}
+	reportLeftover(path, kind, err)
 }
 
 func reportLeftover(path string, kind Leftover, err error) {
