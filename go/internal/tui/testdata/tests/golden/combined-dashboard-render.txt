@@ -1697,19 +1697,19 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! ACP pretty name · hel · age unknown                                       │
 │ Create   Open   Filter: _____________│││ Important update                                                            │
 │                                      │││                                                                             │
-│› Priority  1 notification · 2 updates││┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
-│  age unknown  Choose a path          ││┃ │ QUESTION  Question                                                      │ │
-│                                      ││┃ │Which deployment path should be used?                                    │ │
-│hel ──────────────────────────────────││┃ │Keep the question visible on short terminals.                            │ │
-│  ? ACP pretty name                 ⋯ ││┃ │                                                                         │ │
-│  Question  podman  codex-1           ││┃ │Choose a path                                                            │ │
-│  │ Choose a path                     ││┃ │                                                                         │ │
-│  │                                   ││┃ │>                                                                        │ │
+│› Priority  1 notification · 2 updates│││                                                                             │
+│  age unknown  Choose a path          ││┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
+│                                      ││┃ │ QUESTION  Question                                                      │ │
+│hel ──────────────────────────────────││┃ │Which deployment path should be used?                                    │ │
+│  ? ACP pretty name                 ⋯ ││┃ │Keep the question visible on short terminals.                            │ │
+│  Question  podman  codex-1           ││┃ │                                                                         │ │
+│  │ Choose a path                     ││┃ │Choose a path                                                            │ │
+│  │                                   ││┃ │                                                                         │ │
+│                                      ││┃ │>                                                                        │ │
 │                                      ││┃ │  Confirm     Decline     Cancel                                         │ │
 │                                      ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │                                      ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
 │                                      ││┃  Go to Session                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │

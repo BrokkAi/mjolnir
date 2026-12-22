@@ -88,7 +88,7 @@ type streamRow struct {
 	// card is the deck position of the card the row belongs to, or -1 for the
 	// chrome between cards.
 	card int
-	// chained marks a blank separator row between adjacent cards of the same
+	// chained marks the blank separator rows between adjacent cards of the same
 	// session so the rail stays connected across the whitespace.
 	chained bool
 	// text is the plain text of the logical line the row starts, when the row
@@ -344,6 +344,9 @@ func (c *streamContext) drawButtons(frame *chat.Frame, row uv.Rectangle, entry *
 // empty text) hashing to zero, colliding different row counts.
 const fnvOffsetBasis64 uint64 = 14695981039346656037
 
+// priorityCardGap is the number of blank rows between adjacent cards.
+const priorityCardGap = 2
+
 // layoutPriorityStream lays out every card of the deck. Whitespace separates
 // cards (no horizontal rules). On the Decisions tab a session's cards share one
 // header row; on Activity adjacent cards from the same session chain together
@@ -361,7 +364,9 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 		opensGroup := grouped && !sameSession
 		chained := !grouped && sameSession
 		if index > 0 {
-			stream.appendRow(streamRow{card: -1, chained: sameSession})
+			for range priorityCardGap {
+				stream.appendRow(streamRow{card: -1, chained: sameSession})
+			}
 		}
 		reveal := len(stream.rows)
 		if opensGroup {

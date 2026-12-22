@@ -5,16 +5,16 @@
 ╭ Sessions ───────────────────── ▁   ▄ ╮││ ! Important update · hel · age unkn │
 │ Create   Open   Filter: _____________│││ Important update                    │
 │                                      ││                                      │
-│› Priority  1 notification · 3 updates│││ ! Newest question · hel · age unkno │
-│  age unknown  Which approach should …│││ message not available               │
-│                                      │││                                     │
-│hel ──────────────────────────────────││┃ ? Loading form…                     │
-│  ! Important update                ⋯ ││┃ Which approach should we take?      │
-│  Idle  podman [1]  codex-1           ││┃ The question stays here until you   │
-│  │ No messages yet                   ││┃ answer or clear it.                 │
-│  │                                   ││┃  Go to Session                      │
-│                                      ││                                      │
-│  ? Newest question                 ⋯ ││                                      │
+│› Priority  1 notification · 3 updates││                                      │
+│  age unknown  Which approach should …│││ ! Newest question · hel · age unkno │
+│                                      │││ message not available               │
+│hel ──────────────────────────────────│││                                     │
+│  ! Important update                ⋯ │││                                     │
+│  Idle  podman [1]  codex-1           ││┃ ? Loading form…                     │
+│  │ No messages yet                   ││┃ Which approach should we take?      │
+│  │                                   ││┃ The question stays here until you   │
+│                                      ││┃ answer or clear it.                 │
+│  ? Newest question                 ⋯ ││┃  Go to Session                      │
 │  Question  podman [2]  codex-1       ││                                      │
 │  │ No messages yet                   ││                                      │
 │  │                                   ││                                      │
@@ -50,15 +50,15 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then : / ? 
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Important update · hel · age unknown                                      │
 │ Create   Open   Filter: _____________│││ Important update                                                            │
 │                                      ││                                                                              │
-│› Priority  1 notification · 3 updates│││ ! Newest question · hel · age unknown                                       │
-│  age unknown  Which approach should …│││ message not available                                                       │
-│                                      │││                                                                             │
-│hel ──────────────────────────────────││┃ ? Loading form…                                                             │
-│  ! Important update                ⋯ ││┃ Which approach should we take?                                              │
-│  Idle  podman [1]  codex-1           ││┃ The question stays here until you answer or clear it.                       │
-│  │ No messages yet                   ││┃  Go to Session                                                              │
-│  │                                   ││                                                                              │
-│                                      ││                                                                              │
+│› Priority  1 notification · 3 updates││                                                                              │
+│  age unknown  Which approach should …│││ ! Newest question · hel · age unknown                                       │
+│                                      │││ message not available                                                       │
+│hel ──────────────────────────────────│││                                                                             │
+│  ! Important update                ⋯ │││                                                                             │
+│  Idle  podman [1]  codex-1           ││┃ ? Loading form…                                                             │
+│  │ No messages yet                   ││┃ Which approach should we take?                                              │
+│  │                                   ││┃ The question stays here until you answer or clear it.                       │
+│                                      ││┃  Go to Session                                                              │
 │  ? Newest question                 ⋯ ││                                                                              │
 │  Question  podman [2]  codex-1       ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
