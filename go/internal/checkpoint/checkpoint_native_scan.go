@@ -894,9 +894,15 @@ const mcodeDatabase = "v2/sqlite/runtime-state.sqlite"
 // isCopilotNativeArtifact is whether relativePath is one of the files of
 // isVibeNativeArtifact admits ancestors of the selected session so the walk
 // can reach it, then admits only files and directories that Vibe can restore.
+// The plugin store is addressed by content and serves the home's one session,
+// so all of it is admitted.
 func isVibeNativeArtifact(relativePath, sessionID string) bool {
 	components := checkpointComponents(relativePath)
-	root := checkpointComponents(core.HarnessKindVibe.NativeSessionDirs()[0])
+	roots := core.HarnessKindVibe.NativeSessionDirs()
+	if slices.ContainsFunc(roots[1:], func(store string) bool { return checkpointPathStartsWith(relativePath, store) }) {
+		return true
+	}
+	root := checkpointComponents(roots[0])
 	root = append(root, checkpointComponent{checkpointComponentNormal, sessionID})
 	for index, component := range components {
 		switch {

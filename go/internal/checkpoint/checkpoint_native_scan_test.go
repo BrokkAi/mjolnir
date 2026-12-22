@@ -117,6 +117,8 @@ func TestVibeCaptureKeepsCommittedGenerationsAndJournal(t *testing.T) {
 	home := t.TempDir()
 	const id = "conversation"
 	session := "logs/session/unified/" + id + "/"
+	// Without these Vibe answers `plugin_snapshot_unavailable` on resume.
+	plugins := []string{"logs/session/plugins/blobs/01/01b3", "logs/session/plugins/manifests/0a/0ad0"}
 	write := func(relative string) {
 		path := filepath.Join(home, filepath.FromSlash(relative))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -132,6 +134,10 @@ func TestVibeCaptureKeepsCommittedGenerationsAndJournal(t *testing.T) {
 		session + "journal/writer.lock",
 		"logs/session/active/" + id + ".lock",
 		"logs/session/unified/other/journal/0000.jsonl",
+		"logs/session/plugins/packages/0a/0ad0/plugin.json",
+		"logs/session/plugins/data/" + id + "/.install-keys.json",
+		"logs/session/plugins/tmp/partial",
+		plugins[0], plugins[1],
 	} {
 		write(path)
 	}
@@ -140,6 +146,7 @@ func TestVibeCaptureKeepsCommittedGenerationsAndJournal(t *testing.T) {
 	}
 
 	kept := []string{
+		plugins[0], plugins[1],
 		session + "CURRENT",
 		session + "chunks/0000.json",
 		session + "generations/0000/manifest.json",

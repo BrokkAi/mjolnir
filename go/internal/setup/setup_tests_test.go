@@ -21,29 +21,33 @@ import (
 )
 
 // succeedingExecutor is Rust's `FakeExecutor` of setup/tests.rs: it records
-// each command and answers with the status scripted for its position (0
-// beyond the script), always with the same stdout and stderr.
+// each command and answers with the status of the program it names,
+// always with the same stdout and stderr.
 type succeedingExecutor struct {
 	executorFunc
 	mu       sync.Mutex
 	commands []core.CommandSpec
-	statuses []int
 }
 
 func newSucceedingExecutor() *succeedingExecutor {
-	return newScriptedStatusExecutor([]int{0, 0, 0})
+	return newProgramStatusExecutor(func(string) bool { return true })
 }
 
-func newScriptedStatusExecutor(statuses []int) *succeedingExecutor {
-	executor := &succeedingExecutor{statuses: statuses}
+// newInstalledProgramsExecutor succeeds only for the named programs, however
+// many harnesses are probed and in whatever order.
+func newInstalledProgramsExecutor(installed ...string) *succeedingExecutor {
+	return newProgramStatusExecutor(func(program string) bool { return slices.Contains(installed, program) })
+}
+
+func newProgramStatusExecutor(succeeds func(program string) bool) *succeedingExecutor {
+	executor := &succeedingExecutor{}
 	executor.run = func(command *core.CommandSpec) (core.CommandOutput, error) {
 		executor.mu.Lock()
 		defer executor.mu.Unlock()
-		index := len(executor.commands)
 		executor.commands = append(executor.commands, *command)
 		status := 0
-		if index < len(executor.statuses) {
-			status = executor.statuses[index]
+		if !succeeds(command.Program) {
+			status = 1
 		}
 		return core.CommandOutput{Status: status, Stdout: []byte("available"), Stderr: []byte("failed")}, nil
 	}
@@ -213,7 +217,7 @@ func TestDiscoversDefaultAndOverriddenHomesWithAuthenticationMarkers(t *testing.
 
 func TestAnInstalledHarnessIsOfferedBeforeItsFirstLogin(t *testing.T) {
 	directory := t.TempDir()
-	executor := newScriptedStatusExecutor([]int{1, 1, 1, 1, 1, 0, 1, 1, 1, 1})
+	executor := newInstalledProgramsExecutor("opencode")
 	homes := []DiscoveredHome{}
 
 	discoverInstalledHarnesses(&directory, map[core.HarnessKind]string{}, &homes, executor, func(string) bool { return false })
@@ -239,7 +243,7 @@ func TestAnInstalledHarnessIsOfferedBeforeItsFirstLogin(t *testing.T) {
 // DeepSeek installation.
 func TestAnInstalledDshIsOfferedBeforeItsFirstLogin(t *testing.T) {
 	directory := t.TempDir()
-	executor := newScriptedStatusExecutor([]int{1, 1, 1, 1, 1, 1, 0, 1, 1, 1})
+	executor := newInstalledProgramsExecutor("dsh")
 	homes := []DiscoveredHome{}
 
 	discoverInstalledHarnesses(&directory, map[core.HarnessKind]string{}, &homes, executor, func(string) bool { return false })
@@ -279,11 +283,7 @@ func TestADeepseekAPIKeyOffersDshWithoutACLIOrHome(t *testing.T) {
 		{"MINIMAX_API_KEY", core.HarnessKindMcode, ".minimax", "mcode"},
 		{"MISTRAL_API_KEY", core.HarnessKindVibe, ".vibe", "vibe-acp"},
 	} {
-		statuses := make([]int, len(core.HarnessKindAll))
-		for index := range statuses {
-			statuses[index] = 1
-		}
-		executor := newScriptedStatusExecutor(statuses)
+		executor := newInstalledProgramsExecutor()
 		homes := []DiscoveredHome{}
 
 		discoverInstalledHarnesses(&directory, map[core.HarnessKind]string{}, &homes, executor, func(candidate string) bool { return candidate == tc.key })

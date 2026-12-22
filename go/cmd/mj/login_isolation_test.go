@@ -160,15 +160,11 @@ func TestCliLoginTargetsOnlyTheSelectedProfileHomeForEveryHarness(t *testing.T) 
 			t.Fatal(err)
 		}
 
-		if kind == core.HarnessKindDsh || kind == core.HarnessKindMcode {
+		if apiKey, ok := kind.APIKeyVariable(); ok {
 			if output.Status.Success() {
 				t.Fatal("API-key harness login should refuse without invoking its CLI")
 			}
 			// The refusal names the key the profile authenticates with.
-			apiKey, ok := kind.APIKeyVariable()
-			if !ok {
-				t.Fatalf("%s has no API key variable", kind.ID())
-			}
 			for _, expected := range []string{apiKey, "has no interactive login"} {
 				if !strings.Contains(string(output.Stderr), expected) {
 					t.Fatalf("%s login refusal lacks %q: %s", kind.ID(), expected, output.Stderr)

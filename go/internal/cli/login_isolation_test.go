@@ -251,7 +251,7 @@ func TestCliLoginTargetsOnlyTheSelectedProfileHomeForEveryHarness(t *testing.T) 
 		profileID := "p-" + kind.ID()
 		stdout, err := loginIsolationRun(t, "--instance", "login-isolation", "login", "--profile", profileID, "--cli")
 
-		if kind == core.HarnessKindDsh || kind == core.HarnessKindMcode || kind == core.HarnessKindVibe {
+		if _, ok := kind.APIKeyVariable(); ok {
 			if err == nil {
 				t.Fatalf("API-key harness login should refuse without invoking its CLI (%s): stdout=%s", kind.ID(), stdout)
 			}

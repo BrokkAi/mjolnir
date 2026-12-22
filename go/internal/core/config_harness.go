@@ -1874,7 +1874,11 @@ func (k HarnessKind) NativeSessionDirs() []string {
 		// session records point mcode at them, and its per-session files.
 		return []string{"v2/sessions", "v2/sqlite", "sessions"}
 	case HarnessKindVibe:
-		return []string{"logs/session/unified"}
+		// Beside the conversations, the store of the plugin files each one
+		// recorded when it started. Vibe refuses to load a conversation
+		// whose recorded files are gone. `packages`, unpacked from the
+		// store, is rebuilt.
+		return []string{"logs/session/unified", "logs/session/plugins/manifests", "logs/session/plugins/blobs"}
 	case HarnessKindCopilot:
 		// One directory per session: `workspace.yaml`, `events.jsonl`,
 		// its files and checkpoints.
