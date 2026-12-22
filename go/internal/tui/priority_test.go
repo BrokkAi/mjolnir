@@ -1185,7 +1185,7 @@ func TestDecisionCardAbsorbsReflowedButtonClicks(t *testing.T) {
 	dashboard.state.Mut().Sessions.Insert(other.ID, other)
 	(*dashboard.sessionDetails.Mut())[other.ID] = &SessionDetail{}
 	secondRequest := question(other.ID)
-	longPreview := strings.Repeat("preview content ", 46)
+	longPreview := strings.Repeat("preview content ", 51)
 	firstKind := request.Fields[0].Kind.(core.ElicitationFieldKindSingleSelect)
 	firstKind.Options[0].Preview = &longPreview
 	request.Fields[0].Kind = firstKind

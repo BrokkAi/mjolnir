@@ -5,35 +5,35 @@
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││ ! Decider d2 · hel · age unknown                                            │
 │ Create   Open   Filter: _____________│││ Important update                                                            │
 │                                      ││                                                                              │
-│› Priority  2 · 7                     │││ ! Decider d1 · hel · age unknown                                            │
-│  4m ago  Which storage backend shoul…│││ Important update                                                            │
+│› Priority  2 · 7                     ││                                                                              │
+│  4m ago  Which storage backend shoul…│││ ! Decider d1 · hel · age unknown                                            │
+│                                      │││ Important update                                                            │
+│hel ──────────────────────────────────││                                                                              │
+│  ? Decider d1                      ⋯ ││                                                                              │
+│  Question  podman [1]  codex-1       │││ ! Important update · hel · age unknown                                      │
+│  │ No messages yet                   │││ Which approach should we take?                                              │
+│  │                                   │││ The question stays here until you answer or clear it.                       │
 │                                      ││                                                                              │
-│hel ──────────────────────────────────│││ ! Important update · hel · age unknown                                      │
-│  ? Decider d1                      ⋯ │││ Which approach should we take?                                              │
-│  Question  podman [1]  codex-1       │││ The question stays here until you answer or clear it.                       │
-│  │ No messages yet                   ││                                                                              │
-│  │                                   │││ ! Older question · hel · age unknown                                        │
-│                                      │││ Which approach should we take?                                              │
-│  ? Decider d2                      ⋯ │││ The question stays here until you answer or clear it.                       │
-│  Question  podman [2]  codex-1       ││                                                                              │
-│  │ No messages yet                   │││ ! Newest question · hel · age unknown                                       │
-│  │                                   │││ Which approach should we take?                                              │
-│                                      │││ The question stays here until you answer or clear it.                       │
+│  ? Decider d2                      ⋯ ││                                                                              │
+│  Question  podman [2]  codex-1       │││ ! Older question · hel · age unknown                                        │
+│  │ No messages yet                   │││ Which approach should we take?                                              │
+│  │                                   │││ The question stays here until you answer or clear it.                       │
+│                                      ││                                                                              │
 │  ! Important update                ⋯ ││                                                                              │
-│  Idle  podman [3]  codex-1           │││ Decision · Decider d1 · hel · 5m ago                                        │
+│  Idle  podman [3]  codex-1           │││ ! Newest question · hel · age unknown                                       │
+│  │ No messages yet                   │││ Which approach should we take?                                              │
+│  │                                   │││ The question stays here until you answer or clear it.                       │
+│                                      ││                                                                              │
+│  ? Newest question                 ⋯ ││                                                                              │
+│  Question  podman [4]  codex-1       │││ Decision · Decider d1 · hel · 5m ago                                        │
 │  │ No messages yet                   │││ Which storage backend should the cache use?                                 │
 │  │                                   │││ Both pass the load test; they differ in what they cost to run.              │
 │                                      ││                                                                              │
-│  ? Newest question                 ⋯ ││┃ Decision · Decider d2 · hel · 4m ago                                        │
-│  Question  podman [4]  codex-1       ││┃ Which storage backend should the cache use?                                 │
-│  │ No messages yet                   ││┃ Both pass the load test; they differ in what they cost to run.              │
-│  │                                   ││┃  Open in Notifications   Go to Session                                      │
-│                                      ││                                                                              │
 │  ? Older question                  ⋯ ││                                                                              │
-│  Question  podman [5]  codex-1       ││                                                                              │
-│  │ No messages yet                   ││                                                                              │
-│  │                                   ││                                                                              │
-│                                      ││                                                                              │
+│  Question  podman [5]  codex-1       ││┃ Decision · Decider d2 · hel · 4m ago                                        │
+│  │ No messages yet                   ││┃ Which storage backend should the cache use?                                 │
+│  │                                   ││┃ Both pass the load test; they differ in what they cost to run.              │
+│                                      ││┃  Open in Notifications   Go to Session                                      │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -64,16 +64,16 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane 
 │ default ?4                         ≡ ││ Activity (7)   Notifications (2)                                             │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
-│ Create   Open   Filter: _____________▐││ ! Decider d1 · hel · age unknown                                            ▐
-│                                      ▐││ Important update                                                            ▐
-│› Priority  2 · 7                     ▐│                                                                              ▐
-│  4m ago  Which storage backend shoul…▐││ ! Important update · hel · age unknown                                      ▐
-│                                      ▐││ Which approach should we take?                                              ▐
-│hel ──────────────────────────────────▐││ The question stays here until you answer or clear it.                       ▐
-│  ? Decider d1                      ⋯ ▐│                                                                              ▐
-│  Question  podman [1]  codex-1       ▐││ ! Older question · hel · age unknown                                        ▐
-│  │ No messages yet                   ▐││ Which approach should we take?                                              ▐
-│  │                                   ▐││ The question stays here until you answer or clear it.                       │
+│ Create   Open   Filter: _____________▐│                                                                              │
+│                                      ▐││ ! Important update · hel · age unknown                                      │
+│› Priority  2 · 7                     ▐││ Which approach should we take?                                              ▐
+│  4m ago  Which storage backend shoul…▐││ The question stays here until you answer or clear it.                       ▐
+│                                      ▐│                                                                              ▐
+│hel ──────────────────────────────────▐│                                                                              ▐
+│  ? Decider d1                      ⋯ ▐││ ! Older question · hel · age unknown                                        ▐
+│  Question  podman [1]  codex-1       ▐││ Which approach should we take?                                              ▐
+│  │ No messages yet                   ▐││ The question stays here until you answer or clear it.                       ▐
+│  │                                   ▐│                                                                              ▐
 │                                      ▐│                                                                              │
 │  ? Decider d2                      ⋯ ▐│┃ ! Newest question · hel · age unknown                                       │
 │  Question  podman [2]  codex-1       ▐│┃ Which approach should we take?                                              │
@@ -164,21 +164,21 @@ Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q
 │ Create   Open   Filter: _____________│││ Which approach should we take?                                              │
 │                                      │││ The question stays here until you answer or clear it.                       │
 │› Priority  1 notification · 4 updates││                                                                              │
-│  3m ago  Round 3 is not converging   │││ ! Older question · hel · age unknown                                        │
+│  3m ago  Round 3 is not converging   ││                                                                              │
+│                                      │││ ! Older question · hel · age unknown                                        │
+│hel ──────────────────────────────────│││ Which approach should we take?                                              │
+│  ! Important update                ⋯ │││ The question stays here until you answer or clear it.                       │
+│  Idle  podman [1]  codex-1           ││                                                                              │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   │││ ! Newest question · hel · age unknown                                       │
 │                                      │││ Which approach should we take?                                              │
-│hel ──────────────────────────────────│││ The question stays here until you answer or clear it.                       │
-│  ! Important update                ⋯ ││                                                                              │
-│  Idle  podman [1]  codex-1           │││ ! Newest question · hel · age unknown                                       │
-│  │ No messages yet                   │││ Which approach should we take?                                              │
-│  │                                   │││ The question stays here until you answer or clear it.                       │
-│                                      ││                                                                              │
-│  ? Newest question                 ⋯ ││┃ Decision · Decider d1 · hel · 3m ago                                        │
-│  Question  podman [2]  codex-1       ││┃ Round 3 is not converging                                                   │
-│  │ No messages yet                   ││┃ Both pass the load test; they differ in what they cost to run.              │
-│  │                                   ││┃  Open in Notifications   Go to Session                                      │
-│                                      ││                                                                              │
-│  ? Older question                  ⋯ ││                                                                              │
-│  Question  podman [3]  codex-1       ││                                                                              │
+│  ? Newest question                 ⋯ │││ The question stays here until you answer or clear it.                       │
+│  Question  podman [2]  codex-1       ││                                                                              │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   ││┃ Decision · Decider d1 · hel · 3m ago                                        │
+│                                      ││┃ Round 3 is not converging                                                   │
+│  ? Older question                  ⋯ ││┃ Both pass the load test; they differ in what they cost to run.              │
+│  Question  podman [3]  codex-1       ││┃  Open in Notifications   Go to Session                                      │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
@@ -258,6 +258,7 @@ Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q detach · u w
 ││ Click to answer                                                                                                     │
 ││  Go to Session   Skip                                                                                               │
 │                                                                                                                      │
+│                                                                                                                      │
 │  Newest question · hel (1)                                                                                           │
 │┃  QUESTION  hel · Newest question · age unknown                                                                      │
 │┃ path (required)                                                                                                     │
@@ -286,7 +287,6 @@ Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q detach · u w
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
-│                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 === Activity: wrapped preview with saved draft (100x35) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────╮
@@ -296,19 +296,19 @@ Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q detach · u w
 │ Create   Open   Filter: _____________│││ Which approach should we take?                          │
 │                                      │││ The question stays here until you answer or clear it.   │
 │› Priority  3 updates                 ││                                                          │
-│                                      │││ ! Older question · hel · age unknown                    │
-│hel ──────────────────────────────────│││ A long activity message wraps across the pane. A long   │
-│  ! Important update                ⋯ │││ activity message wraps across the pane. A long activity │
-│  Idle  podman [1]  codex-1           │││ message wraps across the pane. A long activity message  │
-│  │ No messages yet                   │││ wraps across the pane. A long activity message wraps    │
-│  │                                   │││ across the pane. A long activity message wraps across…  │
 │                                      ││                                                          │
-│  ? Newest question                 ⋯ ││┃ ! Newest question · hel · age unknown                   │
-│  Question  podman [2]  codex-1       ││┃ Which approach should we take?                          │
-│  │ No messages yet                   ││┃ The question stays here until you answer or clear it.   │
-│  │                                   ││┃  Go to Session                                          │
-│                                      ││                                                          │
-│  ? Older question                  ⋯ ││                                                          │
+│hel ──────────────────────────────────│││ ! Older question · hel · age unknown                    │
+│  ! Important update                ⋯ │││ A long activity message wraps across the pane. A long   │
+│  Idle  podman [1]  codex-1           │││ activity message wraps across the pane. A long activity │
+│  │ No messages yet                   │││ message wraps across the pane. A long activity message  │
+│  │                                   │││ wraps across the pane. A long activity message wraps    │
+│                                      │││ across the pane. A long activity message wraps across…  │
+│  ? Newest question                 ⋯ ││                                                          │
+│  Question  podman [2]  codex-1       ││                                                          │
+│  │ No messages yet                   ││┃ ! Newest question · hel · age unknown                   │
+│  │                                   ││┃ Which approach should we take?                          │
+│                                      ││┃ The question stays here until you answer or clear it.   │
+│  ? Older question                  ⋯ ││┃  Go to Session                                          │
 │  Question  podman [3]  codex-1       ││                                                          │
 │  │ No messages yet                   ││                                                          │
 │  │                                   ││                                                          │
@@ -332,23 +332,23 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Enter send/session │ ctrl+b t
 │ Create   Open   Filter: _____________│││ Which approach should we take?                          ▐
 │                                      │││ The question stays here until you answer or clear it.   ▐
 │› Priority  3 updates                 ││                                                          ▐
-│                                      ││┃ ! Older question · hel · age unknown                    ▐
-│hel ──────────────────────────────────││┃ A long activity message wraps across the pane. A long   ▐
-│  ! Important update                ⋯ ││┃ activity message wraps across the pane. A long activity ▐
-│  Idle  podman [1]  codex-1           ││┃ message wraps across the pane. A long activity message  ▐
-│  │ No messages yet                   ││┃ wraps across the pane. A long activity message wraps    ▐
-│  │                                   ││┃ across the pane. A long activity message wraps across   ▐
-│                                      ││┃ the pane. A long activity message wraps across the      ▐
-│  ? Newest question                 ⋯ ││┃ pane. A long activity message wraps across the pane. A  ▐
-│  Question  podman [2]  codex-1       ││┃ long activity message wraps across the pane. A long     ▐
-│  │ No messages yet                   ││┃ activity message wraps across the pane. A long activity ▐
-│  │                                   ││┃ message wraps across the pane. A long activity message  ▐
-│                                      ││┃ wraps across the pane. A long activity message wraps    ▐
-│  ? Older question                  ⋯ ││┃ across the pane. A long activity message wraps across   ▐
-│  Question  podman [3]  codex-1       ││┃ the pane. A long activity message wraps across the      ▐
-│  │ No messages yet                   ││┃ pane. A long activity message wraps across the pane.    │
-│  │                                   ││┃  Go to Session                                          │
-│                                      ││                                                          │
+│                                      ││                                                          ▐
+│hel ──────────────────────────────────││┃ ! Older question · hel · age unknown                    ▐
+│  ! Important update                ⋯ ││┃ A long activity message wraps across the pane. A long   ▐
+│  Idle  podman [1]  codex-1           ││┃ activity message wraps across the pane. A long activity ▐
+│  │ No messages yet                   ││┃ message wraps across the pane. A long activity message  ▐
+│  │                                   ││┃ wraps across the pane. A long activity message wraps    ▐
+│                                      ││┃ across the pane. A long activity message wraps across   ▐
+│  ? Newest question                 ⋯ ││┃ the pane. A long activity message wraps across the      ▐
+│  Question  podman [2]  codex-1       ││┃ pane. A long activity message wraps across the pane. A  ▐
+│  │ No messages yet                   ││┃ long activity message wraps across the pane. A long     ▐
+│  │                                   ││┃ activity message wraps across the pane. A long activity ▐
+│                                      ││┃ message wraps across the pane. A long activity message  ▐
+│  ? Older question                  ⋯ ││┃ wraps across the pane. A long activity message wraps    │
+│  Question  podman [3]  codex-1       ││┃ across the pane. A long activity message wraps across   │
+│  │ No messages yet                   ││┃ the pane. A long activity message wraps across the      │
+│  │                                   ││┃ pane. A long activity message wraps across the pane.    │
+│                                      ││┃  Go to Session                                          │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                     Add machine │
@@ -368,18 +368,18 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Enter send/session │ ctrl+b t
 │ Create   Open   Filter: _____________│││ Which approach should we take?                          │
 │                                      │││ The question stays here until you answer or clear it.   │
 │› Priority  3 updates                 ││                                                          │
-│                                      │││ ! Older question · hel · age unknown                    │
-│hel ──────────────────────────────────│││ A long activity message wraps across the pane. A long   │
-│  ! Important update                ⋯ │││ activity message wraps across the pane. A long activity │
-│  Idle  podman [1]  codex-1           │││ message wraps across the pane. A long activity message  │
-│  │ No messages yet                   │││ wraps across the pane. A long activity message wraps    │
-│  │                                   │││ across the pane. A long activity message wraps across…  │
 │                                      ││                                                          │
-│  ? Newest question                 ⋯ │││ ! Newest question · hel · age unknown                   │
-│  Question  podman [2]  codex-1       │││ Which approach should we take?                          │
-│  │ No messages yet                   │││ The question stays here until you answer or clear it.   │
-│  │                                   ││                                                          │
-│                                      ││                                                          │
+│hel ──────────────────────────────────│││ ! Older question · hel · age unknown                    │
+│  ! Important update                ⋯ │││ A long activity message wraps across the pane. A long   │
+│  Idle  podman [1]  codex-1           │││ activity message wraps across the pane. A long activity │
+│  │ No messages yet                   │││ message wraps across the pane. A long activity message  │
+│  │                                   │││ wraps across the pane. A long activity message wraps    │
+│                                      │││ across the pane. A long activity message wraps across…  │
+│  ? Newest question                 ⋯ ││                                                          │
+│  Question  podman [2]  codex-1       ││                                                          │
+│  │ No messages yet                   │││ ! Newest question · hel · age unknown                   │
+│  │                                   │││ Which approach should we take?                          │
+│                                      │││ The question stays here until you answer or clear it.   │
 │  ? Older question                  ⋯ ││                                                          │
 │  Question  podman [3]  codex-1       ││                                                          │
 │  │ No messages yet                   ││                                                          │
@@ -407,21 +407,21 @@ Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?
 │  age unknown  Which storage backend …│││ decision summary needs a compact preview. A long        │
 │                                      │││ decision summary needs a compact preview. A long…       │
 │hel ──────────────────────────────────││                                                          │
-│  ! Important update                ⋯ │││ ! Important update · hel · age unknown                  │
-│  Idle  podman [1]  codex-1           │││ Which approach should we take?                          │
-│  │ No messages yet                   │││ The question stays here until you answer or clear it.   │
-│  │                                   ││                                                          │
-│                                      │││ ! Older question · hel · age unknown                    │
-│  ? Newest question                 ⋯ │││ Which approach should we take?                          │
-│  Question  podman [2]  codex-1       │││ The question stays here until you answer or clear it.   │
-│  │ No messages yet                   ││                                                          │
-│  │                                   ││┃ ! Newest question · hel · age unknown                   │
-│                                      ││┃ Which approach should we take?                          │
-│  ? Older question                  ⋯ ││┃ The question stays here until you answer or clear it.   │
-│  Question  podman [3]  codex-1       ││┃  Go to Session                                          │
-│  │ No messages yet                   ││                                                          │
-│  │                                   ││                                                          │
+│  ! Important update                ⋯ ││                                                          │
+│  Idle  podman [1]  codex-1           │││ ! Important update · hel · age unknown                  │
+│  │ No messages yet                   │││ Which approach should we take?                          │
+│  │                                   │││ The question stays here until you answer or clear it.   │
 │                                      ││                                                          │
+│  ? Newest question                 ⋯ ││                                                          │
+│  Question  podman [2]  codex-1       │││ ! Older question · hel · age unknown                    │
+│  │ No messages yet                   │││ Which approach should we take?                          │
+│  │                                   │││ The question stays here until you answer or clear it.   │
+│                                      ││                                                          │
+│  ? Older question                  ⋯ ││                                                          │
+│  Question  podman [3]  codex-1       ││┃ ! Newest question · hel · age unknown                   │
+│  │ No messages yet                   ││┃ Which approach should we take?                          │
+│  │                                   ││┃ The question stays here until you answer or clear it.   │
+│                                      ││┃  Go to Session                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │

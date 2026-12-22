@@ -2,15 +2,15 @@
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
 │ default ×1                         ≡ ││ Activity (7)   Notifications (4)                                     ‹ 4/4 › │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮││   3  Decide later                                                           │
-│ Create   Open   Filter: _____________│││      Blocks the migration.                                                  │
+╭ Sessions ───────────────── ▁   ▄   □ ╮││      Blocks the migration.                                                  │
+│ Create   Open   Filter: _____________│││                                                                             │
+│                                      │││ Context                                                                     │
+│› Priority  4 · 7                     │││ ▾ ?1 What does Redis cost per month?                                        │
+│  5m ago  Which storage backend shoul…│││ ▾ ?2 Can we roll back?                                                      │
 │                                      │││                                                                             │
-│› Priority  4 · 7                     │││ Context                                                                     │
-│  5m ago  Which storage backend shoul…│││ ▾ ?1 What does Redis cost per month?                                        │
-│                                      │││ ▾ ?2 Can we roll back?                                                      │
-│hel ──────────────────────────────────│││                                                                             │
-│  ? Migrate the cache               ⋯ │││ Quick reply:                                                                │
-│  ? Question  podman [1]  codex-1     │││  Ask   Steer   Go to Session   Dismiss   Skip                               │
+│hel ──────────────────────────────────│││ Quick reply:                                                                │
+│  ? Migrate the cache               ⋯ │││  Ask   Steer   Go to Session   Dismiss   Skip                               │
+│  ? Question  podman [1]  codex-1     ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││  Migrate the cache · hel (1)                                                 │
 │                                      ││┃  Review check-in (round 3)  default · Migrate the cache · 5m ago  • working │
@@ -29,7 +29,7 @@
 │  │ No messages yet                   ││┃ Notes                                                                       │
 │  │                                   ││┃ # Risk                                                                      │
 │                                      ││┃                                                                             │
-│  ? Newest question                 ⋯ ││┃ Redis needs a new on-call runbook.                                          ▐
+│  ? Newest question                 ⋯ ││┃ Redis needs a new on-call runbook.                                          │
 │  Question  podman [5]  codex-1       ││┃                                                                             ▐
 │  │ No messages yet                   ││┃   1  Use Postgres  recommended                                              ▐
 │  │                                   ││┃      No new service; p99 is 4 ms slower.                                    ▐
@@ -63,13 +63,13 @@ Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
 │ default ×1                         ≡ ││ Activity (7)   Notifications (4)                                     ‹ 4/4 › │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮││                                                                             │
-│ Create   Open   Filter: _____________│││ Context                                                                     │
-│                                      │││ ▾ ?1 What does Redis cost per month?                                        │
-│› Priority  4 · 7                     │││ ▾ ?2 Can we roll back?                                                      │
-│  5m ago  Which storage backend shoul…│││                                                                             │
-│                                      │││ Quick reply:                                                                │
-│hel ──────────────────────────────────│││  Ask   Steer   Go to Session   Dismiss   Skip                               │
+╭ Sessions ───────────────── ▁   ▄   □ ╮││ Context                                                                     │
+│ Create   Open   Filter: _____________│││ ▾ ?1 What does Redis cost per month?                                        │
+│                                      │││ ▾ ?2 Can we roll back?                                                      │
+│› Priority  4 · 7                     │││                                                                             │
+│  5m ago  Which storage backend shoul…│││ Quick reply:                                                                │
+│                                      │││  Ask   Steer   Go to Session   Dismiss   Skip                               │
+│hel ──────────────────────────────────││                                                                              │
 │  ? Migrate the cache               ⋯ ││                                                                              │
 │  ? Question  podman [1]  codex-1     ││  Migrate the cache · hel (1)                                                 │
 │  │ No messages yet                   ││┃  Review check-in (round 3)  default · Migrate the cache · 5m ago  • working │
@@ -124,19 +124,19 @@ Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab actions │ c
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
 │ default ×1                         ≡ ││ Activity (7)   Notifications (4)                                     ‹ 4/4 › │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮││   1  Use Postgres  recommended                                              │
-│ Create   Open   Filter: _____________│││      No new service; p99 is 4 ms slower.                                    │
-│                                      │││   2  Use Redis                                                              │
-│› Priority  4 · 7                     │││      Faster, but adds a service to run.                                     │
-│  5m ago  Which storage backend shoul…│││   3  Decide later                                                           │
-│                                      │││      Blocks the migration.                                                  │
-│hel ──────────────────────────────────│││                                                                             │
-│  ? Migrate the cache               ⋯ │││ Context                                                                     │
-│  ? Question  podman [1]  codex-1     │││ ▾ ?1 What does Redis cost per month?                                        │
-│  │ No messages yet                   │││ ▾ ?2 Can we roll back?                                                      │
-│  │                                   │││                                                                             │
-│                                      │││ Quick reply:                                                                │
-│  ? Refactor billing                ⋯ │││  Ask   Steer   Go to Session   Dismiss   Skip                               │
+╭ Sessions ───────────────── ▁   ▄   □ ╮││      No new service; p99 is 4 ms slower.                                    │
+│ Create   Open   Filter: _____________│││   2  Use Redis                                                              │
+│                                      │││      Faster, but adds a service to run.                                     │
+│› Priority  4 · 7                     │││   3  Decide later                                                           │
+│  5m ago  Which storage backend shoul…│││      Blocks the migration.                                                  │
+│                                      │││                                                                             │
+│hel ──────────────────────────────────│││ Context                                                                     │
+│  ? Migrate the cache               ⋯ │││ ▾ ?1 What does Redis cost per month?                                        │
+│  ? Question  podman [1]  codex-1     │││ ▾ ?2 Can we roll back?                                                      │
+│  │ No messages yet                   │││                                                                             │
+│  │                                   │││ Quick reply:                                                                │
+│                                      │││  Ask   Steer   Go to Session   Dismiss   Skip                               │
+│  ? Refactor billing                ⋯ ││                                                                              │
 │  Question  podman [2]  codex-1       ││                                                                              │
 │  │ No messages yet                   ││  Refactor billing · hel (1)                                                  │
 │  │                                   ││┃  DECISION  default · Refactor billing · 5m ago                              │
@@ -185,13 +185,13 @@ Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────╮
 │ default ×1                         ≡ ││ Activity   Notifications     ‹ 4/4 › │
 ╰──────────────────────────────────────╯│                                      │
-╭ Sessions ───────────────────── ▁   ▄ ╮││ Which approach should we take?      │
-│ Create   Open   Filter: _____________│││ The question stays here until you   │
-│                                      │││ answer or clear it.                 │
-│› Priority  4 · 7                     │││ Click this card, or move to it with │
-│  5m ago  Which storage backend shoul…│││ Alt+[ and Alt+], to answer the form │
-│                                      │││ here; or use Go to Session.         │
-│hel ──────────────────────────────────│││  Go to Session   Skip               │
+╭ Sessions ───────────────────── ▁   ▄ ╮││ The question stays here until you   │
+│ Create   Open   Filter: _____________│││ answer or clear it.                 │
+│                                      │││ Click this card, or move to it with │
+│› Priority  4 · 7                     │││ Alt+[ and Alt+], to answer the form │
+│  5m ago  Which storage backend shoul…│││ here; or use Go to Session.         │
+│                                      │││  Go to Session   Skip               │
+│hel ──────────────────────────────────││                                      │
 │  ? Migrate the cache               ⋯ ││                                      │
 │  ? Question  podman [1]  codex-1     ││  Broken build · hel (1)              │
 │  │ No messages yet                   ││┃  DECISION  default · Broken build…  │
@@ -246,29 +246,29 @@ Alt+g session · Alt+s skip · Alt+↑ scroll │ ctrl+b then : / ? palette
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ────────────────────────────────────────────────────────────────────╮
 │ default ×1                         ≡ ││ Activity (7)   Notifications (4)                                     ‹ 4/4 › │
 ╰──────────────────────────────────────╯│                                                                              │
-╭ Sessions ───────────────── ▁   ▄   □ ╮││ # Risk                                                                      │
-│ Create   Open   Filter: _____________│││                                                                             │
-│                                      │││ Redis needs a new on-call runbook.                                          │
-│› Priority  4 · 7                     │││                                                                             │
-│  5m ago  Which storage backend shoul…│││   1  Use Postgres  recommended                                              │
-│                                      │││      No new service; p99 is 4 ms slower.                                    │
-│hel ──────────────────────────────────│││ ›  2  Use Redis                                                             │
-│  ? Migrate the cache               ⋯ │││      Faster, but adds a service to run.                                     │
-│  ? Question  podman [1]  codex-1     │││   3  Decide later                                                           │
-│  │ No messages yet                   │││      Blocks the migration.                                                  │
-│  │                                   │││                                                                             │
-│                                      │││ Context                                                                     │
-│  ? Refactor billing                ⋯ │││ ▴ ?1 What does Redis cost per month?                                        │
-│  Question  podman [2]  codex-1       │││     About $180 for the smallest HA pair.                                    │
-│  │ No messages yet                   │││     — infra/pricing.md                                                      │
-│  │                                   │││ ▾ ?2 Can we roll back?                                                      │
+╭ Sessions ───────────────── ▁   ▄   □ ╮││                                                                             │
+│ Create   Open   Filter: _____________│││ Redis needs a new on-call runbook.                                          │
 │                                      │││                                                                             │
-│  × Broken build                    ⋯ │││ You asked                                                                   │
-│  Idle  podman [3]  codex-1           │││ What changes?                                                               │
-│  │ No messages yet                   │││ Option 2 chosen · Tab to actions · Alt+2 clears                             │
-│  │                                   │││ Quick reply: Prefer the cheaper one.                                        │
-│                                      │││  Ask (keep paused)   Steer & resume                                         │
-│  ! Important update                ⋯ │││  Confirm option 2   Go to Session   Skip                                    ▐
+│› Priority  4 · 7                     │││   1  Use Postgres  recommended                                              │
+│  5m ago  Which storage backend shoul…│││      No new service; p99 is 4 ms slower.                                    │
+│                                      │││ ›  2  Use Redis                                                             │
+│hel ──────────────────────────────────│││      Faster, but adds a service to run.                                     │
+│  ? Migrate the cache               ⋯ │││   3  Decide later                                                           │
+│  ? Question  podman [1]  codex-1     │││      Blocks the migration.                                                  │
+│  │ No messages yet                   │││                                                                             │
+│  │                                   │││ Context                                                                     │
+│                                      │││ ▴ ?1 What does Redis cost per month?                                        │
+│  ? Refactor billing                ⋯ │││     About $180 for the smallest HA pair.                                    │
+│  Question  podman [2]  codex-1       │││     — infra/pricing.md                                                      │
+│  │ No messages yet                   │││ ▾ ?2 Can we roll back?                                                      │
+│  │                                   │││                                                                             │
+│                                      │││ You asked                                                                   │
+│  × Broken build                    ⋯ │││ What changes?                                                               │
+│  Idle  podman [3]  codex-1           │││ Option 2 chosen · Tab to actions · Alt+2 clears                             │
+│  │ No messages yet                   │││ Quick reply: Prefer the cheaper one.                                        │
+│  │                                   │││  Ask (keep paused)   Steer & resume                                         │
+│                                      │││  Confirm option 2   Go to Session   Skip                                    │
+│  ! Important update                ⋯ ││                                                                              │
 │  Idle  podman [4]  codex-1           ││                                                                              ▐
 │  │ No messages yet                   ││  Newest question · hel (1)                                                   ▐
 │  │                                   ││┃  QUESTION  hel · Newest question · age unknown                              ▐
