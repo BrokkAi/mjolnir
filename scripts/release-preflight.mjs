@@ -151,7 +151,8 @@ const preflightRun = async () => {
   assert.deepEqual(bad.map(job => `${job.name}:${job.conclusion}`), [], 'preflight has failed, cancelled, or incomplete jobs');
   const required = [
     'Verify release version',
-    'Go CI / Go build, vet and format', 'Go CI / Go tests (rest)',
+    'Go CI / Go build, vet and format', 'Go CI / Go checks for other platforms',
+    'Go CI / Go tests (rest)',
     'Go macOS / Go on macOS (aarch64-apple-darwin)',
     'Go Windows / Go on Windows (x86_64-pc-windows-msvc)',
     'Checks / Release, image and installer scripts',
