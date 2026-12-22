@@ -1253,7 +1253,8 @@ func TestCellCostObservationsCanonicalizeWithinHarnessAndRejectMixedHistory(t *t
 	if !reflect.DeepEqual(observed, expected) {
 		t.Fatalf("observations = %+v, want %+v", observed, expected)
 	}
-	catalogs := core.ModelCatalogs{"profile": {{Value: "opus", Name: "Opus 5.6"}}}
+	// A model with no known price, so the alias stays as it was recorded.
+	catalogs := core.ModelCatalogs{"profile": {{Value: "opus", Name: "Opus 99.0"}}}
 	buckets, err := LoadHourlyRoleDemandBucketsFrom(path, 0, 700_000, catalogs)
 	usageMust(t, err)
 	foundSnapshot, foundLegacy := false, false

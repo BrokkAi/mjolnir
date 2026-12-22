@@ -701,7 +701,7 @@ func TestCreateSessionPreservesWorkCompleteIgnoredPreference(t *testing.T) {
 		startedMsg.published.Drop()
 		cancelAction()
 		select {
-		case <-actionErr:
+		case <-actionErr: //nolint:errcheck // cancelled above; only its exit matters
 		case <-time.After(30 * time.Second):
 			t.Fatalf("wantIgnored=%v: applyPhoneAction did not exit after cancel", wantIgnored)
 		}
