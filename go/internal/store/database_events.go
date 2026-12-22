@@ -199,66 +199,61 @@ func recordAPIActivitiesWith(connection *Connection, activities []APIActivityUpd
 		return err
 	}
 	defer tx.Rollback()
+	// The initial viewer snapshot includes every session. Check membership
+	// and suppress unchanged writes in the same statement for each row.
+	upsert, err := tx.Prepare(`INSERT INTO api_session_activity(session_id, body)
+        SELECT session_id, ?2 FROM sessions WHERE session_id = ?1
+        ON CONFLICT(session_id) DO UPDATE SET body = excluded.body
+        WHERE api_session_activity.body <> excluded.body`)
+	if err != nil {
+		return err
+	}
+	defer upsert.Close()
 	for _, update := range activities {
-		var exists bool
-		if err := tx.QueryRow(
-			"SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id = ?1)", update.SessionID,
-		).Scan(&exists); err != nil {
-			return err
-		}
-		if !exists {
-			continue
-		}
 		body, err := eventsSerdeText(core.SerdeJSON(update.Activity))
 		if err != nil {
 			return err
 		}
-		var previous string
-		err = tx.QueryRow(
-			"SELECT body FROM api_session_activity WHERE session_id = ?1", update.SessionID,
-		).Scan(&previous)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-		case err != nil:
-			return err
-		case previous == body:
-			continue
-		}
-		if _, err := tx.Exec(
-			"INSERT INTO api_session_activity(session_id, body) VALUES (?1, ?2) ON CONFLICT(session_id) DO UPDATE SET body = excluded.body",
-			update.SessionID, body,
-		); err != nil {
+		if _, err := upsert.Exec(update.SessionID, body); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
 
-// PruneAPIActivityEvents removes one batch of activity events after
-// afterSeq: the last sequence the batch scanned and how many rows it
-// removed, or false when nothing follows afterSeq. Each batch bounds both
-// the scan and the deletion, including stores with millions of legacy
-// activity rows. Never reset sqlite_sequence: old cursors still name the
-// same durable frontier after its last row has been removed.
-func PruneAPIActivityEvents(afterSeq uint64) (through uint64, removed int, ok bool, err error) {
+// PruneAPIActivityEvents reclaims one batch of legacy activity history.
+// Only old releases appended activity to api_events. Once we reach the
+// end, all subsequent activity goes to api_session_activity.
+func PruneAPIActivityEvents() (through uint64, removed int, ok bool, err error) {
 	type pruned struct {
 		through uint64
 		removed int
 		ok      bool
 	}
 	result, err := submitDatabaseWrite("prune API activity history", func(connection *Connection) (pruned, error) {
-		through, removed, ok, err := pruneAPIActivityEventsWith(connection, afterSeq, 1_000)
+		through, removed, ok, err := pruneAPIActivityEventsWith(connection, 1_000)
 		return pruned{through, removed, ok}, err
 	})
 	return result.through, result.removed, result.ok, err
 }
 
-func pruneAPIActivityEventsWith(connection *Connection, afterSeq uint64, limit int) (through uint64, removed int, ok bool, err error) {
+func pruneAPIActivityEventsWith(connection *Connection, limit int) (through uint64, removed int, ok bool, err error) {
 	tx, err := connection.Begin()
 	if err != nil {
 		return 0, 0, false, err
 	}
 	defer tx.Rollback()
+	// Like the other history backfills, commit progress with the batch.
+	// Never reset sqlite_sequence, even if the last event is removed.
+	var complete bool
+	var afterSeq uint64
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM history_meta WHERE key='api_activity_complete'),
+        coalesce((SELECT value FROM history_meta WHERE key='api_activity_after'), 0)`).Scan(&complete, &afterSeq); err != nil {
+		return 0, 0, false, err
+	}
+	if complete {
+		return 0, 0, false, nil
+	}
 	var last sql.NullInt64
 	if err := tx.QueryRow(
 		"SELECT max(seq) FROM (SELECT seq FROM api_events WHERE seq > ?1 ORDER BY seq LIMIT ?2)",
@@ -267,7 +262,10 @@ func pruneAPIActivityEventsWith(connection *Connection, afterSeq uint64, limit i
 		return 0, 0, false, err
 	}
 	if !last.Valid {
-		return 0, 0, false, nil
+		if _, err := tx.Exec("INSERT INTO history_meta VALUES('api_activity_complete','1')"); err != nil {
+			return 0, 0, false, err
+		}
+		return 0, 0, false, tx.Commit()
 	}
 	through = uint64(last.Int64)
 	result, err := tx.Exec(
@@ -280,6 +278,10 @@ func pruneAPIActivityEventsWith(connection *Connection, afterSeq uint64, limit i
 	}
 	deleted, err := result.RowsAffected()
 	if err != nil {
+		return 0, 0, false, err
+	}
+	if _, err := tx.Exec(`INSERT INTO history_meta VALUES('api_activity_after',?1)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value`, through); err != nil {
 		return 0, 0, false, err
 	}
 	if err := tx.Commit(); err != nil {

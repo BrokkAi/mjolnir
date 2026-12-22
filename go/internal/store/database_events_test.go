@@ -855,6 +855,7 @@ func TestAPIActivityUpdatesOnlyCurrentStateWithoutRevivingForgottenSessions(t *t
 	}
 }
 
+// Hard-won: d1572bd123: each daemon restart rescanned the entire durable event history.
 func TestAPIActivityCleanupIsBoundedRestartableAndKeepsReplayCursors(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "events.sqlite")
@@ -883,16 +884,17 @@ func TestAPIActivityCleanupIsBoundedRestartableAndKeepsReplayCursors(t *testing.
 		schemaTestMust(t, insertAPIEvent(tx, "session-1", at, event))
 		schemaTestMust(t, tx.Commit())
 	}
-	prune := func(afterSeq uint64) (uint64, int, bool) {
+	batchSize := 1_000
+	prune := func() (uint64, int, bool) {
 		t.Helper()
-		through, removed, ok, err := pruneAPIActivityEventsWith(connection, afterSeq, 1_000)
+		through, removed, ok, err := pruneAPIActivityEventsWith(connection, batchSize)
 		schemaTestMust(t, err)
 		return through, removed, ok
 	}
-	expectPrune := func(afterSeq uint64, through uint64, removed int) {
+	expectPrune := func(through uint64, removed int) {
 		t.Helper()
-		if gotThrough, gotRemoved, ok := prune(afterSeq); !ok || gotThrough != through || gotRemoved != removed {
-			t.Fatalf("prune after %d: (%d, %d, %v), want (%d, %d)", afterSeq, gotThrough, gotRemoved, ok, through, removed)
+		if gotThrough, gotRemoved, ok := prune(); !ok || gotThrough != through || gotRemoved != removed {
+			t.Fatalf("prune: (%d, %d, %v), want (%d, %d)", gotThrough, gotRemoved, ok, through, removed)
 		}
 	}
 	tx, err := connection.Begin()
@@ -912,20 +914,21 @@ func TestAPIActivityCleanupIsBoundedRestartableAndKeepsReplayCursors(t *testing.
 	if len(before.Events) != 0 || before.NextAfterSeq != 1_000 {
 		t.Fatalf("before cleanup: %d events, next %d", len(before.Events), before.NextAfterSeq)
 	}
-	expectPrune(0, 1_000, 1_000)
+	expectPrune(1_000, 1_000)
 	schemaTestMust(t, connection.Close())
 
-	// Simulate restarting cleanup with only its committed deletes, then
+	// Simulate restarting cleanup with its committed progress, then
 	// append a durable event while later batches are still running.
 	connection, err = open(path)
 	schemaTestMust(t, err)
-	defer connection.Close()
-	expectPrune(0, 2_000, 999)
+	expectPrune(2_000, 999)
+	schemaTestMust(t, connection.Close())
+	connection, err = open(path)
+	schemaTestMust(t, err)
 	insert(2_004, durable)
-	expectPrune(2_000, 2_004, 3)
-	if _, _, ok := prune(2_004); ok {
-		t.Fatal("cleanup continued past the frontier")
-	}
+	// The retained event at 1,002 must not consume one of these four slots.
+	batchSize = 4
+	expectPrune(2_004, 3)
 	history := eventsTestLoad(t, path, core.ApiEventFilter{}, eventsTestSeq(0), 100)
 	seqs := []uint64{}
 	for _, event := range history.Events {
@@ -941,12 +944,22 @@ func TestAPIActivityCleanupIsBoundedRestartableAndKeepsReplayCursors(t *testing.
 	// Removing the newest activity must not make an old cursor invalid or
 	// let SQLite reuse its ID on the next durable insertion.
 	insert(2_005, activity)
-	expectPrune(2_004, 2_005, 1)
+	expectPrune(2_005, 1)
+	if _, _, ok := prune(); ok {
+		t.Fatal("cleanup continued past the frontier")
+	}
 	tail := eventsTestLoad(t, path, core.ApiEventFilter{}, eventsTestSeq(2_004), 100)
 	if len(tail.Events) != 0 || tail.LatestSeq != 2_005 || tail.NextAfterSeq != 2_005 {
 		t.Fatalf("tail %#v", tail)
 	}
+	schemaTestMust(t, connection.Close())
+	connection, err = open(path)
+	schemaTestMust(t, err)
+	defer connection.Close()
 	insert(2_006, durable)
+	if _, _, ok := prune(); ok {
+		t.Fatal("a restarted daemon scanned new durable events after legacy cleanup finished")
+	}
 	tail = eventsTestLoad(t, path, core.ApiEventFilter{}, eventsTestSeq(2_005), 100)
 	if len(tail.Events) == 0 || tail.Events[0].Seq != 2_006 {
 		t.Fatalf("tail %#v", tail)
