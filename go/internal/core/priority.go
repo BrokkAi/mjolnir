@@ -323,9 +323,15 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityNotifications, Priorit
 			}
 		}
 	}
-	for sid, s := range in.Sessions {
+	for sid := range in.Sessions {
+		// Read the field in place: most sessions have no notice, and copying
+		// each record to find that out dominates with thousands of sessions.
+		if in.Sessions[sid].WorkComplete == nil {
+			continue
+		}
+		s := in.Sessions[sid]
 		w := s.WorkComplete
-		if w == nil || s.Record.Archived || !s.DecisionVisible || s.Record.NotificationsIgnored || s.Record.WorkCompleteIgnored || s.IsSubagent || s.Record.State != SessionStateRunning || s.Attention == SessionAttentionNeedsInput || s.Attention == SessionAttentionFailed || s.Attention == SessionAttentionUnreachable {
+		if s.Record.Archived || !s.DecisionVisible || s.Record.NotificationsIgnored || s.Record.WorkCompleteIgnored || s.IsSubagent || s.Record.State != SessionStateRunning || s.Attention == SessionAttentionNeedsInput || s.Attention == SessionAttentionFailed || s.Attention == SessionAttentionUnreachable {
 			continue
 		}
 		suppressed := false

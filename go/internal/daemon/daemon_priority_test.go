@@ -3,6 +3,7 @@ package daemon
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -959,5 +960,91 @@ func TestPriorityActivityReadUsesUnifiedRuntimeIncarnation(t *testing.T) {
 	}
 	if after.Runtime.Projection.PriorityActivity.UnreadCount != 0 || after.Runtime.Projection.PriorityActivity.ReadThroughSeq != through {
 		t.Fatalf("post-read PriorityActivity = %+v", after.Runtime.Projection.PriorityActivity)
+	}
+}
+
+// One runtimeHistory keeps session inputs between publications, so after a
+// change to any one per-session input it must project what a new one does.
+func TestPriorityCachedSessionsFollowEveryInput(t *testing.T) {
+	notice := core.WorkCompleteNotice{EpisodeID: "ep", ReplyID: "reply", IdleSinceMs: 10}
+	record := core.SessionRecord{ID: "s", State: core.SessionStateRunning}
+	completion := core.ActivityFeedEntry{Seq: 1, SessionID: "s", Kind: core.ActivityCompletion, Completion: &core.NotificationStackEntry{CompletedOrdinal: 1, Message: core.EntryMessageFound{Value: "reply"}, Relevance: &core.TurnRelevance{Answer: true}}}
+	feed := &core.ActivityFeed{HighWaterSeq: 3, Answers: []core.ActivityFeedEntry{completion}, Entries: []core.ActivityFeedEntry{
+		completion,
+		{Seq: 2, SessionID: "s", Kind: core.ActivityFailure, FailureAttention: core.SessionAttentionFailed, FailureGen: 2},
+		{Seq: 3, SessionID: "s", Kind: core.ActivityWorkComplete, EpisodeID: "ep", ReplyID: "reply"},
+	}}
+	key := wiretypes.TailKey{Position: 1, StableID: "reply"}.MapKey()
+	tail := func(revision uint64) wiretypes.SessionTail {
+		var result wiretypes.SessionTail
+		result.Items.Insert(key, &core.TranscriptItem{StableID: "reply", Position: 1, LatestContentEventOrdinal: &revision})
+		return result
+	}
+	failure := func(generation uint64) core.NotificationDismissal {
+		return core.NotificationDismissalFailure{Value: core.FailureIdentity{Generation: generation}}
+	}
+
+	var p wiretypes.RuntimeProjection
+	p.Records.Insert("s", record)
+	p.Records.Insert("other", core.SessionRecord{ID: "other", State: core.SessionStateRunning})
+	p.DecisionCards.Insert("d", core.DecisionCard{DecisionID: "d", SessionID: "other"})
+	p.Verdicts.Insert("s", wiretypes.SessionVerdict{WorkComplete: &notice})
+	p.Transcripts.Insert("s", tail(10))
+
+	cached := runtimeHistory{incarnation: "i"}
+	cached.projectPriority(&p, feed)
+	for _, step := range []struct {
+		name   string
+		change func(*wiretypes.RuntimeProjection)
+	}{
+		{"stopped", func(p *wiretypes.RuntimeProjection) { p.Records.GetMut("s").State = core.SessionStateStopped }},
+		{"move retains the stopped session", func(p *wiretypes.RuntimeProjection) {
+			p.Moves.Insert("s", core.MoveOperation{Phase: core.MovePhaseCapturing})
+		}},
+		{"move removed", func(p *wiretypes.RuntimeProjection) { p.Moves.Remove("s") }},
+		{"running", func(p *wiretypes.RuntimeProjection) { p.Records.GetMut("s").State = core.SessionStateRunning }},
+		{"archived", func(p *wiretypes.RuntimeProjection) { p.Records.GetMut("s").Archived = true }},
+		{"unarchived", func(p *wiretypes.RuntimeProjection) { p.Records.GetMut("s").Archived = false }},
+		{"notifications ignored", func(p *wiretypes.RuntimeProjection) { p.Records.GetMut("s").NotificationsIgnored = true }},
+		{"notifications followed", func(p *wiretypes.RuntimeProjection) { p.Records.GetMut("s").NotificationsIgnored = false }},
+		{"work complete ignored", func(p *wiretypes.RuntimeProjection) { p.Records.GetMut("s").WorkCompleteIgnored = true }},
+		{"work complete followed", func(p *wiretypes.RuntimeProjection) { p.Records.GetMut("s").WorkCompleteIgnored = false }},
+		{"became a sub-agent", func(p *wiretypes.RuntimeProjection) { p.Subagents.Insert("s", core.SubagentMetadata{}) }},
+		{"left the sub-agents", func(p *wiretypes.RuntimeProjection) { p.Subagents.Remove("s") }},
+		{"attention failed", func(p *wiretypes.RuntimeProjection) {
+			p.Metadata.SessionAttention.Insert("s", core.SessionAttentionFailed)
+		}},
+		{"failure generation", func(p *wiretypes.RuntimeProjection) { p.Metadata.NotificationDismissals.Insert("s", failure(2)) }},
+		{"newer failure generation", func(p *wiretypes.RuntimeProjection) { p.Metadata.NotificationDismissals.Insert("s", failure(3)) }},
+		{"attention cleared", func(p *wiretypes.RuntimeProjection) { p.Metadata.SessionAttention.Remove("s") }},
+		{"verdict loses work complete", func(p *wiretypes.RuntimeProjection) { p.Verdicts.GetMut("s").WorkComplete = nil }},
+		{"verdict gains work complete", func(p *wiretypes.RuntimeProjection) { p.Verdicts.GetMut("s").WorkComplete = &notice }},
+		{"verdict removed", func(p *wiretypes.RuntimeProjection) { p.Verdicts.Remove("s") }},
+		{"verdict added", func(p *wiretypes.RuntimeProjection) {
+			p.Verdicts.Insert("s", wiretypes.SessionVerdict{WorkComplete: &notice})
+		}},
+		{"reply revised", func(p *wiretypes.RuntimeProjection) { p.Transcripts.Insert("s", tail(20)) }},
+		{"reply tail dropped", func(p *wiretypes.RuntimeProjection) { p.Transcripts.Remove("s") }},
+		{"reply tail loaded", func(p *wiretypes.RuntimeProjection) { p.Transcripts.Insert("s", tail(30)) }},
+		{"session removed", func(p *wiretypes.RuntimeProjection) { p.Records.Remove("s") }},
+		{"session returned", func(p *wiretypes.RuntimeProjection) { p.Records.Insert("s", record) }},
+	} {
+		previous := p
+		cached.full = previous
+		step.change(&p)
+		cached.projectPriority(&p, feed)
+		rebuilt := p
+		fresh := runtimeHistory{incarnation: "i"}
+		fresh.projectPriority(&rebuilt, feed)
+		if !reflect.DeepEqual(p.PriorityNotifications.Items, rebuilt.PriorityNotifications.Items) {
+			t.Fatalf("%s: notifications\ncached %+v\nfresh  %+v", step.name, p.PriorityNotifications.Items, rebuilt.PriorityNotifications.Items)
+		}
+		if !reflect.DeepEqual(p.PriorityActivity.Items, rebuilt.PriorityActivity.Items) {
+			t.Fatalf("%s: activity\ncached %+v\nfresh  %+v", step.name, p.PriorityActivity.Items, rebuilt.PriorityActivity.Items)
+		}
+		// A step that changes nothing would pass with a stale cache.
+		if reflect.DeepEqual(previous.PriorityNotifications.Items, p.PriorityNotifications.Items) && reflect.DeepEqual(previous.PriorityActivity.Items, p.PriorityActivity.Items) {
+			t.Fatalf("%s: the step did not change the projection", step.name)
+		}
 	}
 }

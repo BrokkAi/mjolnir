@@ -36,6 +36,8 @@ type priorityTailRevCache struct {
 
 type runtimeHistory struct {
 	priorityTailRevs         map[string]priorityTailRevCache
+	prioritySessions         map[string]core.PriorityProjectionSession
+	prioritySources          prioritySources
 	priorityNotificationsRev uint64
 	priorityActivityRev      uint64
 	// Keep arrivals independent of the live alert list and of the rate
