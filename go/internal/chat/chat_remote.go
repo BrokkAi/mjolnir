@@ -1371,11 +1371,9 @@ func applyChatRemoteResultWith(chat *ChatState, result chatRemoteResult, recordO
 			chat.refuseNotice(result.ID)
 		}
 	case chatRemoteResultSync:
-		if result.Err == nil {
-			chat.connectionFeedback = nil
-			chat.setTranscriptLoading(false)
-		} else {
-			chat.setTranscriptLoading(false)
+		// Sync acknowledges the relay request. Only the session view can
+		// deliver the transcript or establish that the connection recovered.
+		if result.Err != nil && chat.transcriptLoading {
 			chat.setConnectionNotice(l10n.F("Connection failed: %s", result.Err.Error()))
 		}
 	case chatRemoteResultPrompt:

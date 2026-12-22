@@ -726,9 +726,7 @@ type ChatState struct {
 	// whenever the projection is complete. Explicitly loaded history stays
 	// available when the live tail slides.
 	prefixSeam *core.TranscriptItem
-	// transcriptLoading: the session actor has not produced its first relay
-	// projection yet. Empty transcripts render a loading marker until that
-	// connection attempt either yields a snapshot or fails.
+	// Only the first session snapshot can establish that a transcript is empty.
 	transcriptLoading bool
 	// standby is a composer parked in front of a session that is not attached
 	// yet: a Starting/Resuming transition or an in-flight attach. It is the

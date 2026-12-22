@@ -606,6 +606,11 @@ func TestATransientErrorBeforeTheFirstSnapshotKeepsTheLoadingRow(t *testing.T) {
 	if title := transcriptTitle(chat, 0).String(); !strings.Contains(title, "Connecting") {
 		t.Fatalf("initial title = %q", title)
 	}
+	// The sync request can finish before the independent transcript read.
+	applyChatRemoteResult(chat, chatRemoteResultSync{Err: errors.New("still reconnecting")})
+	if notice, _ := chat.Notice(); notice != "Connection failed: still reconnecting" || !chat.transcriptLoading {
+		t.Fatalf("sync failure before transcript: notice=%q, loading=%v", notice, chat.transcriptLoading)
+	}
 	view := client.ManagedSessionView{
 		Snapshot:             nil,
 		Connected:            false,
@@ -619,6 +624,7 @@ func TestATransientErrorBeforeTheFirstSnapshotKeepsTheLoadingRow(t *testing.T) {
 	if title := transcriptTitle(chat, 0).String(); !strings.Contains(title, "Unreachable") {
 		t.Fatalf("title after connection failure = %q", title)
 	}
+	applyChatRemoteResult(chat, chatRemoteResultSync{})
 	if !chat.transcriptLoading {
 		t.Fatal("a transient error keeps the loading row")
 	}
@@ -627,6 +633,10 @@ func TestATransientErrorBeforeTheFirstSnapshotKeepsTheLoadingRow(t *testing.T) {
 	}
 	if text := transcriptText(chat, 80); !slices.Equal(text, []string{"Loading…"}) {
 		t.Fatalf("transcript = %q", text)
+	}
+	applySessionView(chat, managedView(core.MaterializedSessionEmpty("session")), nil)
+	if chat.transcriptLoading || chat.connectionFeedback != nil {
+		t.Fatal("a connected snapshot must end loading and clear the connection notice")
 	}
 }
 

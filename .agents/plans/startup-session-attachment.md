@@ -13,6 +13,7 @@ A dashboard opened during an upgrade must be able to attach to a running session
 - [x] (2026-12-22 17:13Z) Persist cleanup progress, test restart safety and move cleanup after readiness.
 - [x] (2026-12-22 17:18Z) Remove the dependency of opening a session on unrelated transcript reads and verify cancellation and removal.
 - [x] (2026-12-22 17:18Z) Validate both changes with focused tests and isolated daemon migration and cleanup tests.
+- [x] (2026-12-22 17:20Z) Reproduce and fix a sync reply ending the loading row before transcript delivery.
 
 ## Surprises & Discoveries
 
@@ -70,4 +71,4 @@ December 22 dashboard log timings were 8032 ms waiting for admission and 22850 m
 
 Keep SQLite writes on the existing store writer and session updates on the daemon runtime feed. No new external dependencies, worker commands or wire formats are required.
 
-Revised after attachment tests to record the snapshot membership decision and startup timings.
+Revised after review. The dashboard's initial sync can finish before its first transcript. In go/internal/chat/chat_remote.go, only the session view ends loading. Verify with `go/scripts/go-dev test ./internal/chat -run TestATransientErrorBeforeTheFirstSnapshotKeepsTheLoadingRow -count=1`. The old code returned loading=false immediately after a sync failure. The fix passes with both a failure and a successful acknowledgment before the snapshot.
