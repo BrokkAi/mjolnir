@@ -64,6 +64,9 @@ if [ "$MJ_TEST_VIBE_SCENARIO" = changed ]; then
     sed 's/{ from_secret = "MISTRAL_API_KEY" }/"fixture-edited-key"/' "$MJ_TEST_VIBE_CONFIG" > "$MJ_TEST_VIBE_CONFIG.new"
     mv "$MJ_TEST_VIBE_CONFIG.new" "$MJ_TEST_VIBE_CONFIG"
 fi
+if [ "$MJ_TEST_VIBE_SCENARIO" = rekeyed ]; then
+    printf 'MISTRAL_API_KEY=fixture-other-sign-in' > "$MJ_TEST_VIBE_PROFILE/.env"
+fi
 printf 'MISTRAL_API_KEY=fixture-issued-key\nBRIDGE_ONLY=yes\n' > "$VIBE_HOME/.env"
 printf '{}\n' > "$VIBE_HOME/auth_mechanism.json"
 id=$(rpc_id "$request")
@@ -71,7 +74,7 @@ printf '{"jsonrpc":"2.0","id":%s,"result":{"_meta":{"browser-auth-delegated":{"a
 `
 
 func TestVibeLoginSavesOnlyTheKeyOrCancelsWithoutChanges(t *testing.T) {
-	for _, scenario := range []string{"complete", "cancel", "refused", "changed"} {
+	for _, scenario := range []string{"complete", "cancel", "refused", "changed", "rekeyed"} {
 		t.Run(scenario, func(t *testing.T) {
 			root := t.TempDir()
 			config, data, programs := filepath.Join(root, "config"), filepath.Join(root, "data"), filepath.Join(root, "tools")
@@ -151,7 +154,10 @@ OTHER = "kept"
 				}
 			} else {
 				expectedError := "sign-in cancelled"
-				if scenario == "changed" {
+				if scenario == "rekeyed" {
+					expected = "MISTRAL_API_KEY=fixture-other-sign-in"
+				}
+				if scenario == "changed" || scenario == "rekeyed" {
 					expectedError = "changed while you were signing in"
 				}
 				if scenario == "refused" {

@@ -127,7 +127,7 @@ func loginVibe(ctx context.Context, id string, profile *core.HarnessProfile, opt
 	if key == nil || strings.TrimSpace(*key) == "" {
 		return l10n.NewError("Vibe did not save %s after sign-in.", keyName)
 	}
-	if err := saveVibeKey(id, profile, profileHome, keyName, *key); err != nil {
+	if err := saveVibeKey(id, profile, profileHome, oldKey, keyName, *key); err != nil {
 		return err
 	}
 	fmt.Println(l10n.F("Saved the Mistral API key for profile %s.", id))
@@ -136,17 +136,22 @@ func loginVibe(ctx context.Context, id string, profile *core.HarnessProfile, opt
 
 // saveVibeKey makes the profile use key. Approval can take minutes, so the
 // profile is checked again and changed under one hold of the configuration
-// lock: when it is no longer the one the person was told about, nothing is
-// saved.
-func saveVibeKey(id string, started *core.HarnessProfile, home, keyName, key string) error {
+// lock, which also orders two sign-ins: when its settings or the key in its
+// home are no longer the ones the person was told about, nothing is saved.
+func saveVibeKey(id string, started *core.HarnessProfile, home string, oldKey *string, keyName, key string) error {
 	config, guard, err := core.ConfigLoadLocked()
 	if err != nil {
 		return err
 	}
 	defer guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
+	currentKey, err := core.ReadVibeHomeKey(home)
+	if err != nil {
+		return err
+	}
 	latest, exists := config.Profiles[id]
 	entry, configured := latest.Environment.Sources()[keyName]
-	if !exists || latest.Kind != started.Kind || latest.Home != started.Home || entry != started.Environment.Sources()[keyName] {
+	if !exists || latest.Kind != started.Kind || latest.Home != started.Home || entry != started.Environment.Sources()[keyName] ||
+		!reserveOptionalEqual(currentKey, oldKey) {
 		return l10n.NewError("Profile %[1]s changed while you were signing in, so the new key was not saved. Run `mj login --profile %[1]s` again. You can delete the unused key in Mistral's console.", id)
 	}
 	if err := core.WriteVibeHomeKey(home, key); err != nil {
