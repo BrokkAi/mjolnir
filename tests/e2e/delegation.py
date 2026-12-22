@@ -2416,6 +2416,10 @@ def main():
         failed = True
         if args.kimi_self_turn_only:
             finalize_lab_trace("failed", str(error))
+        elif quota_only:
+            # Teardown deletes the daemon and worker logs that explain a timeout.
+            lab.capture_process_tree()
+            lab.preserve_runtime()
         raise
     finally:
         try:

@@ -696,6 +696,49 @@ func TestReturnedLeasePublishesWhatItLearnedWhileItHeldTheConnection(t *testing.
 	}
 }
 
+// Hard-won: 0dcc357a49: a turn that ended while a live sync caught the
+// projection up stayed "in flight" for every reader, and its quota stop was
+// never recovered, until some later event arrived.
+func TestATickPublishesWhatALiveSyncCatchUpApplied(t *testing.T) {
+	const child = "MJ_TEST_LIVE_SYNC_CATCH_UP_VIEW_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestATickPublishesWhatALiveSyncCatchUpApplied")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	defer WaitForRelayProxiesForTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	target := LeasedRelayTarget(smRelayRoot(t))
+	_, commands := async.NewMpsc[ActorCommand](1)
+	_, retirement := async.NewWatch(false)
+	viewTx, views := async.NewWatch(client.ManagedSessionView{})
+	updates, _ := CoalescedUpdateChannel()
+	_, recovery := async.NewWatch(target.WorkerRecovery)
+	// The test is the actor's loop, so nothing else can sync in between.
+	actor := newSessionActor(ctx, target, NewActorCommandQueue(commands, target.SessionID), async.NewUnbounded[ReturnedConnection](), retirement, viewTx, updates, recovery)
+	defer actor.shutdown()
+	actor.handleTick()
+	if actor.connection == nil || views.Borrow().Snapshot == nil {
+		t.Fatal("the first tick did not connect and publish")
+	}
+
+	ordinal, err := actor.connection.SubmitAccepted(ctx, smNewCommandID(t, "prompt"), smPrompt("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.catchUpForLiveSync(ProjectionRequest{Ordinal: ordinal}); err != nil {
+		t.Fatal(err)
+	}
+	applied := actor.connection.Materialized.AppliedEventOrdinal
+	actor.handleTick()
+	if published := views.Borrow().Snapshot.Materialized.AppliedEventOrdinal; published < applied {
+		t.Fatalf("published frontier %d is behind the %d the live sync applied", published, applied)
+	}
+}
+
 func smRelayRequestsLogged(relayRoot string) int {
 	text, err := os.ReadFile(filepath.Join(relayRoot, core.RelayRequestLog))
 	if err != nil {

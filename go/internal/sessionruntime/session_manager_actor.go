@@ -1099,6 +1099,9 @@ func (a *sessionActor) catchUpForLiveSync(request ProjectionRequest) error {
 	if a.connection.Materialized.AppliedEventOrdinal >= ordinal {
 		return nil
 	}
+	// The tick publishes what this catch-up applies; an idle session's next one
+	// can be seconds away.
+	a.schedule.noLaterThan(0)
 	if _, err := a.connection.SyncInPlace(ctx); err != nil {
 		if errors.Is(err, errPollingStopped) {
 			return errSyncCancelled
@@ -1452,6 +1455,7 @@ func (a *sessionActor) tickSucceeded(tick tickSync) {
 			Connected:            true,
 			ConnectionGeneration: a.connectionGeneration(),
 		}, a.viewTx, a.updates)
+		a.connection.unpublished = false
 	}
 	if failed {
 		a.recordHarnessFailure(cause)
@@ -3296,14 +3300,14 @@ func syncConnectionOnce(ctx context.Context, gate *core.RecoveryGate, target *se
 	}
 	*cpuReply = reads.CPUReply
 	current.StartObserving(ctx, target)
-	if reads.Changed || observation != nil {
+	if current.unpublished || observation != nil {
 		// Readiness can already have been published while the swap owner was
 		// active. Its abandoned intent still needs completion on a quiet tick.
 		snapshot := current.Snapshot()
 		if err := observeWorkerReadiness(ctx, target, &snapshot, observation); err != nil {
 			return nil, err
 		}
-		if reads.Changed {
+		if current.unpublished {
 			return &snapshot, nil
 		}
 	}

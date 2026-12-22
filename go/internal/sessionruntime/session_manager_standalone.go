@@ -172,6 +172,10 @@ type StandaloneSession struct {
 	historyFailed  map[string]struct{}
 	guardianJobs   *async.JoinSet[core.GuardianReviewResult]
 	guardianActive map[string]struct{}
+	// unpublished: a sync left state here that the actor's tick has not
+	// published. Any caller can sync, and most do not publish, so a sync that
+	// finds nothing new does not mean watchers have seen the last one.
+	unpublished bool
 	// lifetime is the context of what this connection starts (history and
 	// guardian jobs, the queue observer); Close cancels it.
 	lifetime       context.Context
@@ -837,6 +841,9 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 	originalOrdinal := s.Materialized.AppliedEventOrdinal
 	originalDigest := s.Materialized.AppliedEventDigest
 	originalOperational := s.Operational
+	// A sync that fails can already have applied a page.
+	unpublished := s.unpublished
+	s.unpublished = true
 	repaired := false
 	repairedFrontiers := map[uint64]struct{}{}
 	firstPass := true
@@ -1014,6 +1021,7 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 		!sharedSnapshotEqual(s.SubagentCompletions, previousResults) ||
 		!sharedSnapshotEqual(s.SubagentPeerAccepted, previousPeerAccepted)
 	changed = changed || !core.ValueEqual(s.subagentQueueError, previousError)
+	s.unpublished = unpublished || changed
 	return syncReadsResult{Changed: changed, CPUReply: cpuReply}, nil
 }
 
