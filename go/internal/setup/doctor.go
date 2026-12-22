@@ -1615,7 +1615,7 @@ func appleContainerSmokeTest(ssh *core.SshTarget, target *core.TargetsTargetTemp
 type ReviewResidue struct {
 	// Durable `refs/mj/*` refs and legacy `refs/hel/*` refs in the repository.
 	Refs []string
-	// Scratch index files left in the Git directory by an interrupted capture.
+	// Review scratch index files found in the Git directory.
 	ScratchIndexes []string
 }
 
@@ -1628,9 +1628,8 @@ func (r *ReviewResidue) isEmpty() bool {
 // Releases before this one staged the whole working tree into the user's own
 // object store and pinned it with two refs, and a capture that was killed
 // partway left its scratch index behind. Linked worktrees pin their baselines
-// under `refs/mj/worktrees/` (formerly `refs/hel/worktrees/`). Review
-// residue is the user's to remove, so this only reads. The managed base is
-// retained state and must stay rooted for Git GC.
+// under `refs/mj/worktrees/` (formerly `refs/hel/worktrees/`). This only
+// reads. The managed base is retained state and must stay rooted for Git GC.
 func DoctorReviewResidue(repository string) ReviewResidue {
 	residue := ReviewResidue{Refs: []string{}, ScratchIndexes: []string{}}
 	gitDir := filepath.Join(repository, ".git")
@@ -1816,11 +1815,8 @@ func isInsideManagedCheckout(path string) bool {
 	return false
 }
 
-// Report Mjolnir's own leftovers in the repositories the configuration names.
-//
-// This deletes nothing. Removing refs and running `git gc` in someone else's
-// repository without asking is the same mistake as writing to it without
-// asking, which is what left this residue in the first place.
+// Report review state in the configured repositories. A Git repository can
+// be shared by multiple instances, whose sessions are invisible here.
 func reviewResidueChecks(config configStatus) []DoctorCheck {
 	if config.Err != nil {
 		return []DoctorCheck{}
@@ -1843,47 +1839,40 @@ func reviewResidueChecks(config configStatus) []DoctorCheck {
 	if len(repositories) == 0 {
 		return []DoctorCheck{}
 	}
-	type found struct {
-		repository string
-		residue    ReviewResidue
-	}
-	leftovers := []found{}
+	title := l10n.T("Review state in your repositories")
+	details := []string{}
+	hasRefs := false
 	for _, repository := range repositories {
 		residue := DoctorReviewResidue(repository)
-		if !residue.isEmpty() {
-			leftovers = append(leftovers, found{repository, residue})
+		if residue.isEmpty() {
+			continue
 		}
+		parts := []string{}
+		if len(residue.Refs) > 0 {
+			hasRefs = true
+			counts := map[string]int{}
+			for _, ref := range residue.Refs {
+				segments := strings.SplitN(ref, "/", 4)
+				counts[strings.Join(segments[:3], "/")]++
+			}
+			for _, family := range slices.Sorted(maps.Keys(counts)) {
+				parts = append(parts, fmt.Sprintf("%s (%d)", family, counts[family]))
+			}
+		}
+		if count := len(residue.ScratchIndexes); count > 0 {
+			parts = append(parts, l10n.Count(count, "%d review scratch index file", "%d review scratch index files", count))
+		}
+		details = append(details, l10n.F("%s: %s", repository, joinClauses(parts)))
 	}
-	if len(leftovers) == 0 {
+	if len(details) == 0 {
 		return []DoctorCheck{doctorCheckReady(
-			"review.residue",
-			l10n.T("Review leftovers in your repositories"),
+			"review.residue", title,
 			l10n.T("No Mjolnir refs or scratch index files were found in the configured repositories."),
 		)}
 	}
-	details := make([]string, 0, len(leftovers))
-	commands := []string{}
-	for _, leftover := range leftovers {
-		parts := []string{}
-		if len(leftover.residue.Refs) > 0 {
-			parts = append(parts, strings.Join(leftover.residue.Refs, ", "))
-		}
-		if len(leftover.residue.ScratchIndexes) > 0 {
-			parts = append(parts, l10n.Count(len(leftover.residue.ScratchIndexes), "%d leftover scratch index file", "%d leftover scratch index files", len(leftover.residue.ScratchIndexes)))
-		}
-		details = append(details, l10n.F("%s: %s", leftover.repository, joinClauses(parts)))
-		for _, reference := range leftover.residue.Refs {
-			commands = append(commands, fmt.Sprintf("git -C %s update-ref -d %s", leftover.repository, reference))
-		}
-		for _, index := range leftover.residue.ScratchIndexes {
-			commands = append(commands, "rm -f "+index)
-		}
-		commands = append(commands, fmt.Sprintf("git -C %s gc --prune=now", leftover.repository))
+	detail := strings.Join(details, "\n")
+	if hasRefs {
+		detail += "\n" + l10n.T("These refs may belong to sessions in this or other Mjolnir instances. Doctor cannot tell whether another instance still uses them. The refs keep Git objects alive and are otherwise harmless.")
 	}
-	return []DoctorCheck{DoctorCheckFixable(
-		"review.residue",
-		l10n.T("Review leftovers in your repositories"),
-		l10n.F("Mjolnir left these in repositories it does not own: %s.", strings.Join(details, ". ")),
-		l10n.F("Remove them yourself when you are ready:\n%s", strings.Join(commands, "\n")),
-	)}
+	return []DoctorCheck{doctorCheckReady("review.residue", title, detail)}
 }

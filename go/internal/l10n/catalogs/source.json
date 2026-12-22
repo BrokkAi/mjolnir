@@ -1893,12 +1893,6 @@
         "internal/cli/clapstyle.go"
       ]
     },
-    "%d leftover scratch index file": {
-      "in": [
-        "internal/setup/doctor.go"
-      ],
-      "other": "%d leftover scratch index files"
-    },
     "%d line above · PgUp scrolls": {
       "in": [
         "internal/tui/setup_render.go"
@@ -1992,6 +1986,12 @@
       "in": [
         "internal/cli/api_commands.go"
       ]
+    },
+    "%d review scratch index file": {
+      "in": [
+        "internal/setup/doctor.go"
+      ],
+      "other": "%d review scratch index files"
     },
     "%d review · Local %d%% · Stage 2 %d%% · %s": {
       "in": [
@@ -10856,11 +10856,6 @@
         "internal/cli/daemon.go"
       ]
     },
-    "Mjolnir left these in repositories it does not own: %s.": {
-      "in": [
-        "internal/setup/doctor.go"
-      ]
-    },
     "Mjolnir never destroys a harness's own session.": {
       "in": [
         "internal/tui/resume.go"
@@ -13984,11 +13979,6 @@
         "internal/cli/main.go"
       ]
     },
-    "Remove them yourself when you are ready:\n%s": {
-      "in": [
-        "internal/setup/doctor.go"
-      ]
-    },
     "Removed machine %s and its %d runtime %s.": {
       "in": [
         "internal/client/settings_edit.go"
@@ -14681,11 +14671,6 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "Review leftovers in your repositories": {
-      "in": [
-        "internal/setup/doctor.go"
-      ]
-    },
     "Review permission requests using the local classifier and utility/ACP review path.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -14699,6 +14684,11 @@
     "Review started without a relation brief: %s": {
       "in": [
         "internal/reviewhost/review_host_persist.go"
+      ]
+    },
+    "Review state in your repositories": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Review the settings draft before checking a machine: %s": {
@@ -18244,6 +18234,11 @@
     "These edited directories are outside Git and cannot be included:": {
       "in": [
         "internal/cli/import.go"
+      ]
+    },
+    "These refs may belong to sessions in this or other Mjolnir instances. Doctor cannot tell whether another instance still uses them. The refs keep Git objects alive and are otherwise harmless.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "These scratch repositories are in temporary directories and stay outside the import:": {

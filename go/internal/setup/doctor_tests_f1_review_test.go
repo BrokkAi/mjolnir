@@ -5,6 +5,8 @@ package setup
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -31,7 +33,7 @@ func reviewResidueRepositories(configured []string, sessions []*core.SessionReco
 
 // Releases before this one wrote Mjolnir's own refs into user repositories
 // and could leave a scratch index behind. Doctor tells the user what is there
-// and how to remove it, and changes nothing itself.
+// and changes nothing itself.
 //
 // Hard-won: #1065: interrupted review captures left large refs and scratch indexes in the user’s repository.
 // Hard-won: #1542: doctor cleanup must retain the managed base's GC root.
@@ -245,4 +247,54 @@ func TestGoldenDoctorRetiredHarnessSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	core.AssertGolden(t, "testdata", "doctor-retired-harness-sessions", rendered.String())
+}
+
+// Hard-won: #2208: a fresh instance suggested deleting refs that may belong to live sessions sharing the repository.
+func TestReviewResidueOnFreshInstanceReportsSharedRefsWithoutRemediation(t *testing.T) {
+	t.Setenv("MJ_INSTANCE", "doctor-review-residue-test")
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	repository := controller.CommittedRepository(t)
+	families := []string{"session-start", "push-base", "push-base-stacked", "reviewed", "reviewed-stacked", "overridden", "overridden-stacked"}
+	for _, family := range families {
+		for i := range 8 {
+			ref := fmt.Sprintf("refs/mj/%s/session-%d/scope", family, i)
+			store.TestGit(repository, []string{"update-ref", ref, "HEAD"})
+		}
+	}
+	store.TestGit(repository, []string{"pack-refs", "--all"})
+	f1WriteFile(t, filepath.Join(repository, ".git", "hel-review-index-test"), "scratch")
+	config := core.DefaultConfig()
+	config.Bundles["shared"] = core.ProjectBundle{
+		PrimaryRepo:  "repo",
+		Repositories: []core.ProjectRepository{{ID: "repo", Local: &repository, Destination: "repo"}},
+	}
+	checks := reviewResidueChecks(configStatus{Value: &config})
+	if len(checks) != 1 || checks[0].ID != "review.residue" ||
+		checks[0].Status != CheckStatusReady || checks[0].Remediation != nil {
+		t.Fatalf("expected an informational review-state check, got %#v", checks)
+	}
+	report, err := json.Marshal(checks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"update-ref -d", "gc --prune", "rm -f", "repositories it does not own"} {
+		if strings.Contains(string(report), text) {
+			t.Errorf("doctor report contains %q: %s", text, report)
+		}
+	}
+	for _, family := range families {
+		want := "refs/mj/" + family + " (8)"
+		if !strings.Contains(checks[0].Detail, want) {
+			t.Errorf("doctor report omitted %q: %s", want, checks[0].Detail)
+		}
+	}
+	for _, text := range []string{repository, "1 review scratch index file", "other Mjolnir instances", "keep Git objects alive"} {
+		if !strings.Contains(checks[0].Detail, text) {
+			t.Errorf("doctor report omitted %q: %s", text, checks[0].Detail)
+		}
+	}
+	refs := store.TestGit(repository, []string{"for-each-ref", "--format=%(refname)", "refs/mj/"})
+	if got, want := len(strings.Fields(refs)), len(families)*8; got != want {
+		t.Errorf("doctor left %d refs, want %d", got, want)
+	}
 }

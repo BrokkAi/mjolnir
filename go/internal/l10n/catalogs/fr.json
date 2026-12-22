@@ -557,10 +557,6 @@
     },
     "%d is not in %d..%d": "%d n'est pas dans l'intervalle %d..%d",
     "%d is not in %d..=%d": "%d n'est pas dans l'intervalle %d..=%d",
-    "%d leftover scratch index file": {
-      "one": "%d fichier d'index temporaire résiduel",
-      "other": "%d fichiers d'index temporaires résiduels"
-    },
     "%d line above · PgUp scrolls": {
       "one": "%d ligne au-dessus · PgUp défiler",
       "other": "%d lignes au-dessus · PgUp défiler"
@@ -613,6 +609,9 @@
     "%d reported an unknown scope": "%d ont rapporté une portée inconnue",
     "%d reported nothing": "%d n'ont rien rapporté",
     "%d reported only their last request": "%d n'ont rapporté que leur dernière requête",
+    "%d review scratch index file": {
+      "other": ""
+    },
     "%d review · Local %d%% · Stage 2 %d%% · %s": {
       "one": "%d relecture · Local %d %% · Étape 2 %d %% · %s",
       "other": "%d relectures · Local %d %% · Étape 2 %d %% · %s"
@@ -2488,7 +2487,6 @@
     "Mjolnir is using the %s profile with model %s for its own work. Change its internal-use permission under Agent Profiles in Settings.": "Mjolnir utilise le profil %s avec le mod?le %s pour son propre travail. Modifiez son autorisation d'usage interne dans Profils d'agent, dans Param?tres.",
     "Mjolnir is waiting for another client to finish the daemon handoff.": "Mjolnir attend qu'un autre client termine le transfert du démon.",
     "Mjolnir is waiting for another client to finish the daemon handoff; the running daemon is finishing: %s.": "Mjolnir attend qu'un autre client termine le transfert du démon ; le démon en cours d'exécution termine : %s.",
-    "Mjolnir left these in repositories it does not own: %s.": "Mjolnir a laissé ceci dans des dépôts qui ne lui appartiennent pas : %s.",
     "Mjolnir never destroys a harness's own session.": "Mjolnir ne détruit jamais la session propre d'un harness.",
     "Mjolnir pins the Copilot CLI version it runs": "Mjolnir fixe la version de Copilot CLI qu'il exécute",
     "Mjolnir requires [subagents.straightforward] or --subagent-straightforward <MODEL>": "Mjolnir exige [subagents.straightforward] ou --subagent-straightforward <MODEL>",
@@ -3107,7 +3105,6 @@
     "Remove queued prompt": "Retirer le prompt en file d'attente",
     "Remove reviewer %d": "Retirer le relecteur %d",
     "Remove the fence from this instance's store. Does not start a daemon": "Retirer la barrière du stockage de cette instance. Ne démarre pas de démon",
-    "Remove them yourself when you are ready:\n%s": "Supprimez-les vous-même quand vous serez prêt :\n%s",
     "Removed machine %s and its %d runtime %s.": {
       "one": "Machine %s retirée avec son %d environnement d'exécution %s.",
       "other": "Machine %s retirée avec ses %d environnements d'exécution %s."
@@ -3252,10 +3249,10 @@
     "Review failed: %s": "Échec de la relecture : %s",
     "Review failed: %s. The change stays unreviewed": "Échec de la relecture : %s. La modification reste non relue",
     "Review id, as a verdict message names it. Defaults to the newest finished review for the session": "ID de relecture, tel que le nomme un message de verdict. Par défaut, la relecture terminée la plus récente de la session",
-    "Review leftovers in your repositories": "Restes de relecture dans vos dépôts",
     "Review permission requests using the local classifier and utility/ACP review path.": "Examiner les demandes d'autorisation avec le classificateur local et la relecture utility/ACP.",
     "Review runs before push when reviewers are set.": "La relecture s'exécute avant chaque push quand des relecteurs sont définis.",
     "Review started without a relation brief: %s": "Relecture lancée sans note de relations : %s",
+    "Review state in your repositories": "",
     "Review the settings draft before checking a machine: %s": "Vérifiez le brouillon de paramètres avant de tester une machine : %s",
     "Review the settings draft before detecting entries: %s": "Vérifiez le brouillon de paramètres avant de détecter des entrées : %s",
     "Review the settings draft before detecting profiles: %s": "Vérifiez le brouillon des paramètres avant de détecter les profils : %s",
@@ -3999,6 +3996,7 @@
     "These changed directories are outside Git and won't be included:": "Ces répertoires modifiés sont hors de Git et ne seront pas inclus :",
     "These checkouts have uncommitted changes:": "Ces copies de travail ont des modifications non commitées :",
     "These edited directories are outside Git and cannot be included:": "Ces répertoires modifiés sont hors de Git et ne peuvent pas être inclus :",
+    "These refs may belong to sessions in this or other Mjolnir instances. Doctor cannot tell whether another instance still uses them. The refs keep Git objects alive and are otherwise harmless.": "",
     "These scratch repositories are in temporary directories and stay outside the import:": "Ces dépôts jetables se trouvent dans des répertoires temporaires et restent hors de l'importation :",
     "This ACP harness does not expose compatible plan/default modes.": "Ce harness ACP n'expose pas de modes plan/default compatibles.",
     "This Codex ACP version does not expose collaboration_mode with plan/default values.": "Cette version de Codex ACP n'expose pas collaboration_mode avec les valeurs plan/default.",
