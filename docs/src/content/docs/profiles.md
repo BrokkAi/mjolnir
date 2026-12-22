@@ -262,8 +262,9 @@ MISTRAL_API_KEY = { from_secret = "MISTRAL_API_KEY" }
 Mjolnir stages `config.toml`, `AGENTS.md`, and skills, and trusts the
 session's workspace directories so Vibe reads the repository's instructions.
 Sessions receive the API key through the environment. Vibe's own login
-files and `.env` stay in the profile home. To use browser sign-in, remove
-any `MISTRAL_API_KEY` entry from the profile's `environment` table first.
+files and `.env` stay in the profile home. A completed sign-in
+removes any `MISTRAL_API_KEY` entry from the profile's `environment` table, so
+the profile uses the new key. A key in `secrets.toml` stays there.
 
 Pick a model and thinking level from the choices Vibe reports. The target
 sets Vibe's mode to Ask on targets with configured approvals and Auto-approve

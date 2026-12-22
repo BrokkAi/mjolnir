@@ -150,7 +150,7 @@ Sign-in. In `go/internal/accounts`, Vibe has one sign-in, run by the pinned vibe
 
 Writing `.env`. Replace or add only the `MISTRAL_API_KEY` assignment, keep every other line, write atomically with mode 0600, and refuse a path that is not a regular file. If the file already has a key, say before showing the link that signing in replaces it, because Mistral does not show a key again.
 
-Conflicts. When the profile's `environment` names the key, that entry would win over the sign-in, so `mj login` refuses before starting and names the entry to remove. `--cli` and `--method` have no other login to select: refuse and name `mj login --profile <id>`. The refusal still names `MISTRAL_API_KEY`, which both login isolation tests check. Refuse nothing else.
+Conflicts. When the profile's `environment` names the key, that entry would win over the sign-in. `mj login` says so before showing the link and removes the entry once the new key is saved; `secrets.toml` is left alone. A sign-in that does not complete changes nothing. `--cli` and `--method` have no other login to select: refuse and name `mj login --profile <id>`. The refusal still names `MISTRAL_API_KEY`, which both login isolation tests check. Refuse nothing else.
 
 Surfaces. The "no key" refusal in `HarnessProfile.ready`, `mj doctor` and the setup key page name `mj login --profile <id>` for Vibe. Update `docs/src/content/docs/profiles.md` and `overview.md`, and the catalogs. Windows needs the same behavior; `harness_login_windows.go` holds that side.
 

@@ -8206,7 +8206,7 @@
         "internal/tui/priority_cards.go"
       ]
     },
-    "Enter %s to save it in secrets.toml. For an existing Vibe profile without a configured key, run `mj login --profile <id>` to sign in to Mistral.": {
+    "Enter %s to save it in secrets.toml. For an existing Vibe profile, you can run `mj login --profile <id>` to sign in to Mistral instead.": {
       "in": [
         "internal/tui/setup_render.go"
       ]
@@ -13960,11 +13960,6 @@
         "internal/tui/wizards_render.go"
       ]
     },
-    "Remove %[1]s from [profiles.%[2]s.environment] before running `mj login --profile %[2]s`. That entry takes precedence over the key saved by sign-in.": {
-      "in": [
-        "internal/accounts/harness_login_vibe.go"
-      ]
-    },
     "Remove %d": {
       "in": [
         "internal/tui/setup_render.go"
@@ -15234,6 +15229,11 @@
       ]
     },
     "Saved the Mistral API key for profile %s.": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
+      ]
+    },
+    "Saved the new key in the profile home, but could not remove %[1]s from [profiles.%[2]s.environment], which the profile still uses (%[3]s). Run `mj login --profile %[2]s` again.": {
       "in": [
         "internal/accounts/harness_login_vibe.go"
       ]
@@ -18465,6 +18465,11 @@
     "This profile needs no interactive sign-in.": {
       "in": [
         "internal/server/server_settings.go"
+      ]
+    },
+    "This profile now takes %[1]s from [profiles.%[2]s.environment] in config.toml. After sign-in Mjolnir removes that entry, so the new key is used. A key in secrets.toml stays there; copy a key written in config.toml first if you still need it.": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
       ]
     },
     "This profile requires MFA. Mjolnir cannot prompt for a code or reuse the AWS CLI role cache. Use a signed-in IAM Identity Center profile or a noninteractive credential_process": {

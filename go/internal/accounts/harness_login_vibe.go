@@ -28,9 +28,8 @@ type vibeSignInAttempt struct {
 
 func loginVibe(ctx context.Context, id string, profile *core.HarnessProfile, options LoginOptions) (err error) {
 	keyName, _ := profile.Kind.APIKeyVariable()
-	if _, configured := profile.Environment.Sources()[keyName]; configured {
-		return l10n.NewError("Remove %[1]s from [profiles.%[2]s.environment] before running `mj login --profile %[2]s`. That entry takes precedence over the key saved by sign-in.", keyName, id)
-	}
+	// An entry in the profile's environment wins over the key in its home.
+	_, configured := profile.Environment.Sources()[keyName]
 	if options.CLI || options.Method != nil {
 		return l10n.NewError("Use `mj login --profile %[1]s` without --cli or --method to create a %[2]s key through Mistral sign-in.", id, keyName)
 	}
@@ -91,6 +90,9 @@ func loginVibe(ctx context.Context, id string, profile *core.HarnessProfile, opt
 	if oldKey != nil && strings.TrimSpace(*oldKey) != "" {
 		fmt.Println(l10n.F("This profile's .env already has %s. Signing in replaces it. Copy it first if you still need it, because Mistral does not show a key again.", keyName))
 	}
+	if configured {
+		fmt.Println(l10n.F("This profile now takes %[1]s from [profiles.%[2]s.environment] in config.toml. After sign-in Mjolnir removes that entry, so the new key is used. A key in secrets.toml stays there; copy a key written in config.toml first if you still need it.", keyName, id))
+	}
 	fmt.Println(l10n.T("Open this link in your browser to sign in to Mistral and approve the request."))
 	fmt.Println(attempt.SignInURL)
 
@@ -127,6 +129,18 @@ func loginVibe(ctx context.Context, id string, profile *core.HarnessProfile, opt
 	}
 	if err := core.WriteVibeHomeKey(profileHome, *key); err != nil {
 		return err
+	}
+	if configured {
+		if _, _, err := core.ConfigUpdate(func(latest *core.Config) (struct{}, error) {
+			if current, ok := latest.Profiles[id]; ok {
+				current.Environment = current.Environment.Clone()
+				current.Environment.Remove(keyName)
+				latest.Profiles[id] = current
+			}
+			return struct{}{}, nil
+		}); err != nil {
+			return l10n.NewError("Saved the new key in the profile home, but could not remove %[1]s from [profiles.%[2]s.environment], which the profile still uses (%[3]s). Run `mj login --profile %[2]s` again.", keyName, id, err)
+		}
 	}
 	fmt.Println(l10n.F("Saved the Mistral API key for profile %s.", id))
 	return nil

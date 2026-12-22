@@ -620,7 +620,7 @@ func renderManagedKey(frame *chat.Frame, inner uv.Rectangle, dialog *SetupDialog
 	envKey, _ := entry.kind.APIKeyVariable()
 	message := l10n.F("Enter %s. Mjolnir saves it in secrets.toml beside your configuration, so it does not need to be exported.", envKey)
 	if entry.kind == core.HarnessKindVibe {
-		message = l10n.F("Enter %s to save it in secrets.toml. For an existing Vibe profile without a configured key, run `mj login --profile <id>` to sign in to Mistral.", envKey)
+		message = l10n.F("Enter %s to save it in secrets.toml. For an existing Vibe profile, you can run `mj login --profile <id>` to sign in to Mistral instead.", envKey)
 	}
 	intro := chat.NewParagraph(chat.RawText(message)).
 		WithWrap(chat.Wrap{Trim: false}).

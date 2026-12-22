@@ -77,7 +77,13 @@ func TestVibeLoginSavesOnlyTheKeyOrCancelsWithoutChanges(t *testing.T) {
 [profiles.mistral]
 kind = "vibe"
 home = "~/profile"
+
+[profiles.mistral.environment]
+MISTRAL_API_KEY = { from_secret = "MISTRAL_API_KEY" }
+OTHER = "kept"
 `), 0o600)
+			const secrets = "MISTRAL_API_KEY = \"fixture-pasted-key\"\n"
+			mustWrite(t, filepath.Join(config, "secrets.toml"), []byte(secrets), 0o600)
 			dotenv := filepath.Join(home, ".env")
 			const original = "# existing file\r\nOTHER='first\r\nMISTRAL_API_KEY=inside a value\r\nlast'\r\nexport MISTRAL_API_KEY=fixture-old-key\r\nKEEP=unchanged"
 			mustWrite(t, dotenv, []byte(original), 0o644)
@@ -149,6 +155,15 @@ home = "~/profile"
 			}
 			if body, err := os.ReadFile(dotenv); err != nil || string(body) != expected {
 				t.Fatalf("profile dotenv did not retain the expected assignments: %v", err)
+			}
+			// The entry would win over the saved key, so a completed sign-in
+			// removes it; any other outcome leaves the profile as it was.
+			settings, err := os.ReadFile(filepath.Join(config, "config.toml"))
+			if err != nil || strings.Contains(string(settings), "from_secret") == (scenario == "complete") || !strings.Contains(string(settings), "OTHER") {
+				t.Fatalf("profile environment after %s: %v\n%s", scenario, err, settings)
+			}
+			if body, err := os.ReadFile(filepath.Join(config, "secrets.toml")); err != nil || string(body) != secrets {
+				t.Fatalf("secrets.toml was changed: %v", err)
 			}
 			if body, err := os.ReadFile(sentinel); err != nil || string(body) != "default-vibe-env" {
 				t.Fatalf("Vibe's own home was changed: %v", err)
