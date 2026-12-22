@@ -13,6 +13,7 @@ import (
 
 // Vibe requires workspace trust to load project instructions. Recompute it
 // after a move or a launch reload, using the paths the bridge will actually see.
+// Vibe resolves Windows junctions, which only core.EvalSymlinks follows.
 func stageVibeWorkspaceTrust(spec *LaunchSpec) error {
 	home, _ := core.LookupEnvironment(spec.Environment, spec.Harness.HomeEnv())
 	if home == "" {
@@ -23,7 +24,7 @@ func stageVibeWorkspaceTrust(spec *LaunchSpec) error {
 		if err != nil {
 			return "", err
 		}
-		return filepath.EvalSymlinks(absolute)
+		return core.EvalSymlinks(absolute)
 	}
 	cwd, err := resolve(spec.Cwd)
 	if err != nil {

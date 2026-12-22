@@ -10,6 +10,7 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
+// Hard-won: 28f8631814: a workspace opened through a Windows junction was not trusted.
 func TestVibeWorkspaceTrustResolvesLinksAndReplacesOldPaths(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
@@ -45,7 +46,7 @@ func TestVibeWorkspaceTrustResolvesLinksAndReplacesOldPaths(t *testing.T) {
 	}
 	want := []string{workspace, additional}
 	for i, dir := range want {
-		resolved, err := filepath.EvalSymlinks(dir)
+		resolved, err := core.EvalSymlinks(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
