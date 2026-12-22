@@ -60,6 +60,10 @@ if [ "$MJ_TEST_VIBE_SCENARIO" = refused ]; then
     printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Your current workspace can'\''t be used for Mistral Vibe. Sign in again and select another workspace in the browser, or contact your administrator."}}\n' "$id"
     exit 0
 fi
+if [ "$MJ_TEST_VIBE_SCENARIO" = changed ]; then
+    sed 's/{ from_secret = "MISTRAL_API_KEY" }/"fixture-edited-key"/' "$MJ_TEST_VIBE_CONFIG" > "$MJ_TEST_VIBE_CONFIG.new"
+    mv "$MJ_TEST_VIBE_CONFIG.new" "$MJ_TEST_VIBE_CONFIG"
+fi
 printf 'MISTRAL_API_KEY=fixture-issued-key\nBRIDGE_ONLY=yes\n' > "$VIBE_HOME/.env"
 printf '{}\n' > "$VIBE_HOME/auth_mechanism.json"
 id=$(rpc_id "$request")
@@ -67,7 +71,7 @@ printf '{"jsonrpc":"2.0","id":%s,"result":{"_meta":{"browser-auth-delegated":{"a
 `
 
 func TestVibeLoginSavesOnlyTheKeyOrCancelsWithoutChanges(t *testing.T) {
-	for _, scenario := range []string{"complete", "cancel", "refused"} {
+	for _, scenario := range []string{"complete", "cancel", "refused", "changed"} {
 		t.Run(scenario, func(t *testing.T) {
 			root := t.TempDir()
 			config, data, programs := filepath.Join(root, "config"), filepath.Join(root, "data"), filepath.Join(root, "tools")
@@ -120,6 +124,7 @@ OTHER = "kept"
 			setEnv(command, "MJ_TEST_VIBE_RECORD", record)
 			setEnv(command, "MJ_TEST_VIBE_EXPIRY", time.Now().Add(time.Minute).UTC().Format(time.RFC3339))
 			setEnv(command, "MJ_TEST_VIBE_SCENARIO", scenario)
+			setEnv(command, "MJ_TEST_VIBE_CONFIG", filepath.Join(config, "config.toml"))
 			output, err := core.RunBounded(context.Background(), command, 64*1024, 30*time.Second)
 			if err != nil {
 				t.Fatal(err)
@@ -146,6 +151,9 @@ OTHER = "kept"
 				}
 			} else {
 				expectedError := "sign-in cancelled"
+				if scenario == "changed" {
+					expectedError = "changed while you were signing in"
+				}
 				if scenario == "refused" {
 					expectedError = "Your current workspace can't be used for Mistral Vibe. Sign in again and select another workspace in the browser, or contact your administrator."
 				}
@@ -157,9 +165,17 @@ OTHER = "kept"
 				t.Fatalf("profile dotenv did not retain the expected assignments: %v", err)
 			}
 			// The entry would win over the saved key, so a completed sign-in
-			// removes it; any other outcome leaves the profile as it was.
+			// removes it; any other outcome leaves the profile as it was, or
+			// as someone edited it during the sign-in.
+			want := "from_secret"
+			switch scenario {
+			case "complete":
+				want = ""
+			case "changed":
+				want = "fixture-edited-key"
+			}
 			settings, err := os.ReadFile(filepath.Join(config, "config.toml"))
-			if err != nil || strings.Contains(string(settings), "from_secret") == (scenario == "complete") || !strings.Contains(string(settings), "OTHER") {
+			if err != nil || !strings.Contains(string(settings), want) || (scenario == "complete" && strings.Contains(string(settings), "MISTRAL_API_KEY")) || !strings.Contains(string(settings), "OTHER") {
 				t.Fatalf("profile environment after %s: %v\n%s", scenario, err, settings)
 			}
 			if body, err := os.ReadFile(filepath.Join(config, "secrets.toml")); err != nil || string(body) != secrets {

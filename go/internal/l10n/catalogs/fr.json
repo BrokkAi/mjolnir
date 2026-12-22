@@ -2940,6 +2940,7 @@
     "Process %d of %d: %s (PID %d)": "Processus %d sur %d : %s (PID %d)",
     "Producer idempotency key. Omit it to generate a unique key": "Clé d'idempotence du producteur. Omettez-la pour générer une clé unique",
     "Profile": "Profil",
+    "Profile %[1]s changed while you were signing in, so the new key was not saved. Run `mj login --profile %[1]s` again. You can delete the unused key in Mistral's console.": "Le profil %[1]s a changé pendant la connexion ; la nouvelle clé n’a donc pas été enregistrée. Exécutez de nouveau `mj login --profile %[1]s`. Vous pouvez supprimer la clé inutilisée dans la console Mistral.",
     "Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.": "Le profil %s (%s) ne prend pas en charge la délégation Mjolnir. Le mode de sous-agent %s est utilisé pour cette session.",
     "Profile %s is no longer configured, so this session uses profile %s.": "Le profil %s n’est plus configuré ; cette session utilise donc le profil %s.",
     "Profile %s's provider %s cannot start a session now (%s), so this session uses profile %s.": "Le fournisseur %[2]s du profil %[1]s ne peut pas démarrer de session actuellement (%[3]s) ; cette session utilise donc le profil %[4]s.",

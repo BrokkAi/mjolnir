@@ -127,22 +127,43 @@ func loginVibe(ctx context.Context, id string, profile *core.HarnessProfile, opt
 	if key == nil || strings.TrimSpace(*key) == "" {
 		return l10n.NewError("Vibe did not save %s after sign-in.", keyName)
 	}
-	if err := core.WriteVibeHomeKey(profileHome, *key); err != nil {
+	if err := saveVibeKey(id, profile, profileHome, keyName, *key); err != nil {
 		return err
 	}
-	if configured {
-		if _, _, err := core.ConfigUpdate(func(latest *core.Config) (struct{}, error) {
-			if current, ok := latest.Profiles[id]; ok {
-				current.Environment = current.Environment.Clone()
-				current.Environment.Remove(keyName)
-				latest.Profiles[id] = current
-			}
-			return struct{}{}, nil
-		}); err != nil {
-			return l10n.NewError("Saved the new key in the profile home, but could not remove %[1]s from [profiles.%[2]s.environment], which the profile still uses (%[3]s). Run `mj login --profile %[2]s` again.", keyName, id, err)
-		}
-	}
 	fmt.Println(l10n.F("Saved the Mistral API key for profile %s.", id))
+	return nil
+}
+
+// saveVibeKey makes the profile use key. Approval can take minutes, so the
+// profile is checked again and changed under one hold of the configuration
+// lock: when it is no longer the one the person was told about, nothing is
+// saved.
+func saveVibeKey(id string, started *core.HarnessProfile, home, keyName, key string) error {
+	config, guard, err := core.ConfigLoadLocked()
+	if err != nil {
+		return err
+	}
+	defer guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
+	latest, exists := config.Profiles[id]
+	entry, configured := latest.Environment.Sources()[keyName]
+	if !exists || latest.Kind != started.Kind || latest.Home != started.Home || entry != started.Environment.Sources()[keyName] {
+		return l10n.NewError("Profile %[1]s changed while you were signing in, so the new key was not saved. Run `mj login --profile %[1]s` again. You can delete the unused key in Mistral's console.", id)
+	}
+	if err := core.WriteVibeHomeKey(home, key); err != nil {
+		return err
+	}
+	if !configured {
+		return nil
+	}
+	if _, _, err := core.ConfigUpdateLocked(guard, func(config *core.Config) (struct{}, error) {
+		profile := config.Profiles[id]
+		profile.Environment = profile.Environment.Clone()
+		profile.Environment.Remove(keyName)
+		config.Profiles[id] = profile
+		return struct{}{}, nil
+	}); err != nil {
+		return l10n.NewError("Saved the new key in the profile home, but could not remove %[1]s from [profiles.%[2]s.environment], which the profile still uses (%[3]s). Run `mj login --profile %[2]s` again.", keyName, id, err)
+	}
 	return nil
 }
 

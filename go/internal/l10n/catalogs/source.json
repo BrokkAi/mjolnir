@@ -13143,6 +13143,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "Profile %[1]s changed while you were signing in, so the new key was not saved. Run `mj login --profile %[1]s` again. You can delete the unused key in Mistral's console.": {
+      "in": [
+        "internal/accounts/harness_login_vibe.go"
+      ]
+    },
     "Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.": {
       "in": [
         "internal/daemon/daemon_create.go",
