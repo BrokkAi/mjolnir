@@ -610,7 +610,8 @@
     "%d reported nothing": "%d não informaram nada",
     "%d reported only their last request": "%d informaram apenas a última requisição",
     "%d review scratch index file": {
-      "other": ""
+      "one": "%d arquivo de índice temporário de revisão",
+      "other": "%d arquivos de índice temporários de revisão"
     },
     "%d review · Local %d%% · Stage 2 %d%% · %s": {
       "one": "%d revisão · Local %d%% · Etapa 2 %d%% · %s",
@@ -3252,7 +3253,7 @@
     "Review permission requests using the local classifier and utility/ACP review path.": "Revisar as solicitações de permissão com o classificador local e a revisão utility/ACP.",
     "Review runs before push when reviewers are set.": "A revisão é executada antes do push quando há revisores definidos.",
     "Review started without a relation brief: %s": "Revisão iniciada sem resumo de relações: %s",
-    "Review state in your repositories": "",
+    "Review state in your repositories": "Estado das revisões nos seus repositórios",
     "Review the settings draft before checking a machine: %s": "Revise o rascunho de configurações antes de verificar uma máquina: %s",
     "Review the settings draft before detecting entries: %s": "Revise o rascunho de configurações antes de detectar entradas: %s",
     "Review the settings draft before detecting profiles: %s": "Revise o rascunho das configurações antes de detectar perfis: %s",
@@ -3996,7 +3997,7 @@
     "These changed directories are outside Git and won't be included:": "Estes diretórios alterados estão fora do Git e não serão incluídos:",
     "These checkouts have uncommitted changes:": "Estas cópias de trabalho têm alterações sem commit:",
     "These edited directories are outside Git and cannot be included:": "Estes diretórios editados estão fora do Git e não podem ser incluídos:",
-    "These refs may belong to sessions in this or other Mjolnir instances. Doctor cannot tell whether another instance still uses them. The refs keep Git objects alive and are otherwise harmless.": "",
+    "These refs may belong to sessions in this or other Mjolnir instances. Doctor cannot tell whether another instance still uses them. The refs keep Git objects alive and are otherwise harmless.": "Esses refs podem pertencer a sessões desta ou de outras instâncias do Mjolnir. `mj doctor` não consegue determinar se outra instância ainda os usa. Os refs preservam os objetos do Git e, fora isso, são inofensivos.",
     "These scratch repositories are in temporary directories and stay outside the import:": "Estes repositórios provisórios estão em diretórios temporários e ficam fora da importação:",
     "This ACP harness does not expose compatible plan/default modes.": "Este harness ACP não expõe modos plan/default compatíveis.",
     "This Codex ACP version does not expose collaboration_mode with plan/default values.": "Esta versão do Codex ACP não expõe collaboration_mode com os valores plan/default.",
