@@ -18,6 +18,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"iter"
 	"log/slog"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -177,6 +179,67 @@ func carriesImageVariable(name string) bool {
 	// The worker's own launcher and re-exec internals.
 	return !strings.HasPrefix(name, "MJ_")
 }
+
+// PinMiseConfigDirectory exports MISE_CONFIG_DIR, so that every program a
+// session starts reads the same global mise configuration. mise otherwise
+// finds it through XDG_CONFIG_HOME and HOME, and both vary inside a session:
+// some harnesses get a staged XDG_CONFIG_HOME, and a container's own HOME can
+// differ from the login account's (Podman sessions run as root with
+// HOME=/home/hel). Tools pinned only in the directory mise misses are then
+// reported as having no version (#1907).
+//
+// environment is the login environment with the target settings applied.
+// containerHome is the HOME the container was created with, or "" outside a
+// container. The login account's configuration wins over the container's. An
+// explicit choice of configuration is kept, and nothing is set when neither
+// directory holds any configuration.
+func PinMiseConfigDirectory(environment LoginEnvironmentEnvironment, containerHome string) {
+	if environment["MISE_CONFIG_DIR"] != "" || environment["MISE_GLOBAL_CONFIG_FILE"] != "" {
+		return
+	}
+	configHome := environment["XDG_CONFIG_HOME"]
+	if configHome == "" {
+		configHome = filepath.Join(environment["HOME"], ".config")
+	}
+	var found []string
+	for _, root := range []string{configHome, filepath.Join(containerHome, ".config")} {
+		directory := filepath.Join(root, "mise")
+		if filepath.IsAbs(directory) && !slices.Contains(found, directory) && containsFile(directory) {
+			found = append(found, directory)
+		}
+	}
+	if len(found) == 0 {
+		return
+	}
+	environment["MISE_CONFIG_DIR"] = found[0]
+	if len(found) > 1 {
+		slog.Info("using the login account's mise configuration instead of the container's",
+			"login_config", found[0], "container_config", found[1])
+	}
+}
+
+// containsFile reports whether directory holds a file at any depth. A
+// directory with only empty directories in it configures nothing.
+func containsFile(directory string) bool {
+	// WalkDir does not follow a link given as its root, and dotfile managers
+	// link whole configuration directories.
+	resolved, err := filepath.EvalSymlinks(directory)
+	if err == nil {
+		err = filepath.WalkDir(resolved, func(_ string, entry fs.DirEntry, err error) error {
+			if err == nil && !entry.IsDir() {
+				return errFoundFile
+			}
+			return err
+		})
+	}
+	if err != nil && !errors.Is(err, errFoundFile) && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("could not read a mise configuration directory; ignoring it", "path", directory, "error", err)
+	}
+	return errors.Is(err, errFoundFile)
+}
+
+// errFoundFile ends containsFile's walk at the first file.
+var errFoundFile = errors.New("found a file")
 
 // Bootstrap is the minimal account identity for recovery that must not
 // depend on shell startup. It requires a Unix account.
