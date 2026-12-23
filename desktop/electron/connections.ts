@@ -252,6 +252,10 @@ export class Connections {
     } catch (error) {
       return { error: tf('Could not reach %s: %s', origin, error instanceof Error ? error.message : String(error)) };
     }
+    // One saved connection per address: adding it again, even while an
+    // earlier add of it is still being checked, answers with the one saved.
+    const existing = this.remotes.find(remote => remote.origin === origin);
+    if (existing) return { id: existing.id, name: existing.name };
     // Unique even for two adds in the same millisecond, since each caller connects by it.
     const id = `remote-${randomUUID()}`;
     const name = input.name || new URL(origin).hostname;

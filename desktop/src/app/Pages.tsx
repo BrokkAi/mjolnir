@@ -115,6 +115,11 @@ export function AddRemoteForm({ onCancel }: { onCancel?: () => void }) {
     if ('error' in result) setError(result.error);
     else setAdded(result);
   };
+  // The offer to connect lasts while the connection does; removing it from
+  // the list brings back the add action.
+  useEffect(() => bridge?.onConnectionState(state => {
+    setAdded(current => (current && !state.connections.some(item => item.id === current.id) ? null : current));
+  }), []);
   const submit = () => (added ? void bridge?.select(added.id) : void add());
   const edited = () => {
     attempt.current++;

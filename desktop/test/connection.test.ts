@@ -542,6 +542,11 @@ test('overlapping changes save one at a time and the last save holds them all', 
   assert.ok(results.every(result => 'id' in result));
   assert.equal(overlapped, false);
   assert.deepEqual(saves.at(-1)?.remotes.map(remote => remote.name).sort(), ['first', 'second', 'third']);
+  // The same address submitted twice at once is saved once, and both answers name it.
+  const again = await Promise.all([1, 2].map(() => connections.add({ name: '', url: 'http://first.invalid' })));
+  assert.deepEqual(again[0], again[1]);
+  assert.deepEqual(again[0], results[0]);
+  assert.equal(connections.state().connections.filter(item => item.origin === 'http://first.invalid').length, 1);
 });
 
 test('document scope rejects queued old requests while permitting the new document to start', async () => {
