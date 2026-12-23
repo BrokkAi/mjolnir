@@ -2330,31 +2330,141 @@ func (a *ApiBackend) reconcileChildReport(ctx context.Context, parentID string, 
 type activeChildSummary struct {
 	ChildSessionID string
 	TaskName       string
+	Oracle         bool
+}
+
+// orchestratorChild is one child as an orchestrator's wait reads it.
+type orchestratorChild struct {
+	id       string
+	taskName string
+	kind     core.SubagentKind
+	// state is empty for a child without a session record.
+	state    core.SessionState
+	reported *core.SubagentFinishIdentity
+}
+
+// orchestratorWaits reports whether an orchestrator whose turn ended is
+// waiting rather than finished: a child is still active, or a message that
+// calls for a turn has yet to reach it. Such an orchestrator is not reminded
+// to hand back, reported to its parent, or parked.
+//
+// ended says the orchestrator handed back for that turn or has no worker any
+// more. Only its workers hold it then: nobody can close an oracle that never
+// answers, so an oracle must not hold back a report.
+func (a *ApiBackend) orchestratorWaits(ctx context.Context, orchestratorID string, ended bool) (bool, error) {
+	active, err := a.orchestratorActiveChildren(ctx, orchestratorID)
+	if err != nil {
+		return false, err
+	}
+	for _, child := range active {
+		if !ended || !child.Oracle {
+			return true, nil
+		}
+	}
+	if ended {
+		return false, nil
+	}
+	// The combined answer of several oracles names no child, and it is queued
+	// after the last of them was reported.
+	return apiBlocking(ctx, "read the orchestrator's undelivered mail", func() (bool, error) {
+		return store.SessionHasUndeliveredWakingMail(orchestratorID)
+	})
+}
+
+// orchestratorActiveChildren is the workers that may still be running, the
+// oracles that still owe an answer, and the stopped children whose report the
+// orchestrator has yet to receive.
+func (a *ApiBackend) orchestratorActiveChildren(ctx context.Context, orchestratorID string) ([]activeChildSummary, error) {
+	return apiBlocking(ctx, "load orchestrator active children", func() ([]activeChildSummary, error) {
+		exports, ok := a.exports.(delegationExports)
+		if !ok || exports.RuntimeState == nil || exports.ownerField == nil || exports.committed == nil {
+			return orchestratorActiveChildrenSync(orchestratorID)
+		}
+		if err := store.SettleCommittedPublication(); err != nil {
+			return nil, err
+		}
+		children := withOwner(exports.RuntimeState, func(owner *runtimeStateOwner) []orchestratorChild {
+			ids, ok := owner.indexes.children.Get(orchestratorID)
+			if !ok {
+				return nil
+			}
+			var children []orchestratorChild
+			state := &owner.controller().State
+			for id := range ids.Keys() {
+				relation := state.Subagents.GetShared(id)
+				if relation == nil {
+					continue
+				}
+				child := orchestratorChild{id: id, taskName: relation.TaskName, kind: relation.Kind, reported: relation.ReportedFinish}
+				if session := state.Sessions.GetShared(id); session != nil {
+					child.state = session.State
+				}
+				children = append(children, child)
+			}
+			return children
+		})
+		return classifyActiveChildren(orchestratorID, children)
+	})
 }
 
 // Offline callers have no runtime owner; use individual session reads.
 func orchestratorActiveChildrenSync(orchestratorID string) ([]activeChildSummary, error) {
-	children, err := store.ListSubagents(orchestratorID)
+	relations, err := store.ListSubagents(orchestratorID)
 	if err != nil {
 		return nil, err
 	}
-	var active, stopped []activeChildSummary
-	for _, child := range children {
-		if child.Kind != core.SubagentKindWorker {
-			continue
-		}
-		state, found, err := store.LoadSessionState(child.ChildSessionID)
+	children := make([]orchestratorChild, 0, len(relations))
+	for _, relation := range relations {
+		state, _, err := store.LoadSessionState(relation.ChildSessionID)
 		if err != nil {
 			return nil, err
 		}
-		summary := activeChildSummary{ChildSessionID: child.ChildSessionID, TaskName: child.TaskName}
-		if found && state.HasLiveWorker() {
+		children = append(children, orchestratorChild{id: relation.ChildSessionID, taskName: relation.TaskName,
+			kind: relation.Kind, state: state, reported: relation.ReportedFinish})
+	}
+	return classifyActiveChildren(orchestratorID, children)
+}
+
+func classifyActiveChildren(orchestratorID string, children []orchestratorChild) ([]activeChildSummary, error) {
+	var active, stopped []activeChildSummary
+	for _, child := range children {
+		if child.kind == core.SubagentKindReviewer {
+			continue
+		}
+		oracle := child.kind == core.SubagentKindOracle
+		isActive := child.state.HasLiveWorker()
+		if oracle {
+			var err error
+			if isActive, err = oracleOwesAnswer(&child); err != nil {
+				return nil, err
+			}
+		}
+		summary := activeChildSummary{ChildSessionID: child.id, TaskName: child.taskName, Oracle: oracle}
+		if isActive {
 			active = append(active, summary)
 		} else {
 			stopped = append(stopped, summary)
 		}
 	}
 	return includePendingFinished(orchestratorID, active, stopped)
+}
+
+// oracleOwesAnswer reports whether a question to the oracle is on its way or
+// its last turn is unreported. A live worker does not say so: an oracle that
+// answered can keep running until the turn that reads its answer ends.
+func oracleOwesAnswer(oracle *orchestratorChild) (bool, error) {
+	if !oracle.state.CanReceiveChildWork() {
+		return false, nil
+	}
+	asked, err := store.SessionHasUndeliveredWakingMail(oracle.id)
+	if err != nil || asked {
+		return asked, err
+	}
+	last, running, err := loadChildTurns(oracle.id)
+	if err != nil {
+		return false, err
+	}
+	return running || last == nil || oracle.reported == nil || !oracle.reported.Covers(*last), nil
 }
 
 func includePendingFinished(orchestratorID string, active, stopped []activeChildSummary) ([]activeChildSummary, error) {
@@ -2371,42 +2481,6 @@ func includePendingFinished(orchestratorID string, active, stopped []activeChild
 		}
 	}
 	return active, nil
-}
-
-func (a *ApiBackend) orchestratorActiveChildren(ctx context.Context, orchestratorID string) ([]activeChildSummary, error) {
-	return apiBlocking(ctx, "load orchestrator active children", func() ([]activeChildSummary, error) {
-		exports, ok := a.exports.(delegationExports)
-		if !ok || exports.RuntimeState == nil || exports.ownerField == nil || exports.committed == nil {
-			return orchestratorActiveChildrenSync(orchestratorID)
-		}
-		if err := store.SettleCommittedPublication(); err != nil {
-			return nil, err
-		}
-		type children struct{ active, stopped []activeChildSummary }
-		found := withOwner(exports.RuntimeState, func(owner *runtimeStateOwner) children {
-			var result children
-			ids, ok := owner.indexes.children.Get(orchestratorID)
-			if !ok {
-				return result
-			}
-			state := &owner.controller().State
-			for id := range ids.Keys() {
-				relation := state.Subagents.GetShared(id)
-				if relation == nil || relation.Kind != core.SubagentKindWorker {
-					continue
-				}
-				summary := activeChildSummary{ChildSessionID: id, TaskName: relation.TaskName}
-				session := state.Sessions.GetShared(id)
-				if session != nil && session.State.HasLiveWorker() {
-					result.active = append(result.active, summary)
-				} else {
-					result.stopped = append(result.stopped, summary)
-				}
-			}
-			return result
-		})
-		return includePendingFinished(orchestratorID, found.active, found.stopped)
-	})
 }
 
 // The children of the parent that the parent's worker queue names, whether as
@@ -2567,11 +2641,13 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 			disposition = childDispositionNotNews{value: "the child awaits its review's verdict"}
 		default:
 			if child.relation.Orchestrator {
-				active, err := a.orchestratorActiveChildren(ctx, id)
+				_, handedBack := child.progress.Report.(core.ReportStateDelivered)
+				ended := handedBack || child.record == nil || !child.record.State.HasLiveWorker()
+				waits, err := a.orchestratorWaits(ctx, id, ended)
 				if err != nil {
 					return reconciled{}, err
 				}
-				if len(active) != 0 {
+				if waits {
 					reconciledChildren.memory[id] = struct{}{}
 					reconciledChildren.children[id] = childDispositionNotNews{value: "the orchestrator awaits its sub-agents"}
 					continue

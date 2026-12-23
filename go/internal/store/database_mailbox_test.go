@@ -2440,6 +2440,7 @@ func TestDeliverableMailboxEventsSkipsHeldRecipients(t *testing.T) {
 
 // An older daemon queued waking messages for a top-level session without the
 // unpark flag. A park must still see them, and never see a quiet or settled one.
+// A new waking message starts a parked sub-agent as it does a top-level session.
 func TestUndeliveredWakingMailIgnoresTheUnparkFlag(t *testing.T) {
 	if !mailboxIsolatedChild(t, "TestUndeliveredWakingMailIgnoresTheUnparkFlag", "MJ_TEST_WAKING_MAIL") {
 		return
@@ -2481,7 +2482,7 @@ func TestUndeliveredWakingMailIgnoresTheUnparkFlag(t *testing.T) {
 	for _, entry := range entries {
 		unparks[entry.EventKey] = entry.Unpark
 	}
-	if want := map[string]bool{"quiet": false, "turn-lead": true, "turn-orchestrator": false}; !reflect.DeepEqual(unparks, want) {
+	if want := map[string]bool{"quiet": false, "turn-lead": true, "turn-orchestrator": true}; !reflect.DeepEqual(unparks, want) {
 		t.Fatalf("unpark flags = %v, want %v", unparks, want)
 	}
 }

@@ -1216,14 +1216,16 @@ func settleChild(ctx context.Context, state *RuntimeState, backend *ApiBackend, 
 	}
 	effects := core.Recover(&image)
 	if hasChildEffect(effects, core.ChildEffectOf(core.ChildEffectKindCheckChildren)) {
-		active, err := joinBlocking(ctx, func() ([]activeChildSummary, error) {
-			return orchestratorActiveChildrenSync(childID)
-		})
+		report, err := joinBlocking(ctx, func() (core.SubagentReport, error) { return store.LoadSubagentReport(childID) })
 		if err != nil {
 			return nil, err
 		}
-		hasActive := len(active) > 0
-		image.ActiveChildren = &hasActive
+		handedBack := report.Handback != nil && report.Handback.Answers(outcome.CommandID)
+		waits, err := backend.orchestratorWaits(ctx, childID, handedBack)
+		if err != nil {
+			return nil, err
+		}
+		image.ActiveChildren = &waits
 		effects = core.Recover(&image)
 	}
 	if hasChildEffect(effects, core.ChildEffectOf(core.ChildEffectKindSettled)) {

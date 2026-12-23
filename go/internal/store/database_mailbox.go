@@ -177,9 +177,9 @@ func sessionHasUndeliveredMailboxEventsWith(conn Queryer, sessionID string) (boo
 }
 
 // SessionHasUndeliveredWakingMail reports whether a message that calls for a
-// turn still waits for the session. It ignores the unpark flag, because a
-// daemon from before top-level parking queued such messages without it: a
-// session parked over one would not start for it.
+// turn still waits for the session. Such a session has not finished and is not
+// parked. It ignores the unpark flag, because older daemons queued such
+// messages without it: a session parked over one would not start for it.
 func SessionHasUndeliveredWakingMail(sessionID string) (bool, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
@@ -623,23 +623,11 @@ func EnqueueMailboxEventWith(conn Queryer, eventKey, targetSessionID, eventJSON 
 }
 
 // EnqueueTurnMailboxEventWith queues a message that calls for a turn when wake
-// is set. Such a message starts a parked top-level session, and a quiet one
-// waits for it. It does not start a parked sub-agent: that is for the
-// messages addressed to the child itself, which say so with unpark.
+// is set. A parked session has no worker to take that turn, so such a message
+// also starts it, whether it is a top-level session or a sub-agent. A quiet
+// message waits until something else starts the session.
 func EnqueueTurnMailboxEventWith(conn Queryer, eventKey, targetSessionID, eventJSON string, wake bool) (Enqueued, error) {
-	unpark, err := unparksTopLevelWith(conn, targetSessionID, wake)
-	if err != nil {
-		return nil, err
-	}
-	return EnqueueMailboxEventWith(conn, eventKey, targetSessionID, eventJSON, wake, unpark)
-}
-
-func unparksTopLevelWith(conn Queryer, recipient string, wake bool) (bool, error) {
-	if !wake {
-		return false, nil
-	}
-	isSubagent, err := isSubagentWith(conn, recipient)
-	return !isSubagent && err == nil, err
+	return EnqueueMailboxEventWith(conn, eventKey, targetSessionID, eventJSON, wake, wake)
 }
 
 func isSubagentWith(conn Queryer, sessionID string) (bool, error) {
