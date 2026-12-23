@@ -5,6 +5,7 @@ import { useUiStore, type Route } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
 import { findRenderedText } from './findRenderedText';
 import { canNavigate } from './sessionNavigation';
+import { useDesktop } from './store';
 import './findBar.css';
 
 const OPEN_FIND = 'mj-open-find';
@@ -97,6 +98,8 @@ function revealMatch(range: Range): void {
 export function FindBar() {
   const route = useUiStore(state => state.route);
   const layers = useUiStore(state => state.layers.length);
+  const modal = useDesktop(state => state.modal);
+  const sessionMenu = useDesktop(state => state.sessionMenu);
   const { away } = useOperatorAway();
   const [opened, setOpened] = useState<{ route: Route; previous: Element | null } | null>(null);
   const [query, setQuery] = useState('');
@@ -129,7 +132,7 @@ export function FindBar() {
 
   useLayoutEffect(() => {
     if (opened && (away || route !== opened.route || !canNavigate())) close();
-  }, [opened, route, layers, away, close]);
+  }, [opened, route, layers, modal, sessionMenu, away, close]);
 
   useLayoutEffect(() => {
     const currentBar = bar.current;

@@ -294,7 +294,7 @@ function useNow(intervalMs: number): number {
   return now;
 }
 
-export function Sidebar({ onConnections }: { onConnections: () => void }) {
+export function Sidebar() {
   const rows = useSessionStore(state => state.sessionsById);
   const decisionCards = useSessionStore(state => state.decisionCards);
   const meta = useSessionStore(state => state.meta);
@@ -422,7 +422,7 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
           </p>
         )}
       </div>
-      <WhereSessionsRun onConnections={onConnections} />
+      <WhereSessionsRun />
     </aside>
   );
 }

@@ -5,7 +5,9 @@
 import { create } from 'zustand';
 import type { SessionRow } from '@/api/types';
 import { type Route, useUiStore } from '@/stores/useUiStore';
+import type { DesktopModal } from './commandGate';
 
+export type { DesktopModal } from './commandGate';
 export type GroupBy = 'attention' | 'project' | 'target';
 export type PanelMode = 'changes' | 'review' | 'agents' | 'info';
 export type ConversationTarget = string | Extract<Route, { name: 'conversation' }>;
@@ -63,13 +65,12 @@ interface DesktopState extends Saved {
   terminalOpen: boolean;
   /** Sessions whose terminal was opened in this window, each in its own frame. */
   terminals: string[];
-  paletteOpen: boolean;
-  phoneOpen: boolean;
-  shortcutsOpen: boolean;
+  modal: DesktopModal | null;
+  openModal: (modal: DesktopModal) => void;
+  toggleModal: (kind: 'palette' | 'shortcuts') => void;
+  closeModal: () => void;
   /** The one open session actions menu, whichever control opened it. */
   sessionMenu: SessionMenuAnchor | null;
-  /** The session whose Push branch dialog is open. It outlives the menu that opened it. */
-  pushBranchFor: string | null;
 
   open: (target: ConversationTarget, inSplit?: boolean) => void;
   closeSplit: () => void;
@@ -90,11 +91,18 @@ export const useDesktop = create<DesktopState>((set, get) => ({
   collapsed: {},
   terminalOpen: false,
   terminals: [],
-  paletteOpen: false,
-  phoneOpen: false,
-  shortcutsOpen: false,
+  modal: null,
   sessionMenu: null,
-  pushBranchFor: null,
+
+  openModal(modal) {
+    set({ modal, sessionMenu: null });
+  },
+  toggleModal(kind) {
+    set(state => ({ modal: state.modal?.kind === kind ? null : { kind }, sessionMenu: null }));
+  },
+  closeModal() {
+    set({ modal: null });
+  },
 
   open(target, inSplit) {
     const destination = typeof target === 'string' ? { name: 'conversation' as const, sessionId: target } : target;

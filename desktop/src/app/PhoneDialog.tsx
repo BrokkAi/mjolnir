@@ -6,6 +6,7 @@ import type { WebViewerAccess } from '@/api/types';
 import { describeError } from '@/features/conversation/format';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
+import { DesktopModal } from './DesktopModal';
 import { bridge } from './bridge';
 import { Button } from './ui';
 
@@ -132,39 +133,19 @@ export function PhoneDialog({ onClose }: { onClose: () => void }) {
       window.clearTimeout(timer);
     };
   }, []);
-  useEffect(() => {
-    // Captured at the window so Escape closes this dialog and nothing under it.
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.stopPropagation();
-      onClose();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
   return (
-    <div className="fixed inset-0 z-[60] flex justify-center bg-black/40 pt-[10vh]" onMouseDown={onClose}>
-      <div
-        role="dialog"
-        aria-label={t('Open on your phone')}
-        // Focused so keys typed while it is open do not reach the message box behind it.
-        tabIndex={-1}
-        ref={node => node?.focus()}
-        className="h-fit w-[620px] rounded-lg border border-line bg-surface p-4 shadow-2xl outline-none"
-        onMouseDown={event => event.stopPropagation()}
-      >
-        <h2 className="text-[15px] font-semibold">{t('Open on your phone')}</h2>
-        <div className="mt-3">
-          {error ? (
-            <p role="alert" className="select-text whitespace-pre-wrap text-danger">{error}</p>
-          ) : access ? (
-            <Access access={access} />
-          ) : (
-            <p className="flex items-center gap-2 text-muted"><LoaderCircle size={14} className="animate-spin" aria-hidden /> {t('Asking the daemon…')}</p>
-          )}
-        </div>
-        <div className="mt-4 flex justify-end"><Button onClick={onClose}>{t('Close')}</Button></div>
+    <DesktopModal label={t('Open on your phone')} onClose={onClose} className="w-[620px] p-4">
+      <h2 className="text-[15px] font-semibold">{t('Open on your phone')}</h2>
+      <div className="mt-3">
+        {error ? (
+          <p role="alert" className="select-text whitespace-pre-wrap text-danger">{error}</p>
+        ) : access ? (
+          <Access access={access} />
+        ) : (
+          <p className="flex items-center gap-2 text-muted"><LoaderCircle size={14} className="animate-spin" aria-hidden /> {t('Asking the daemon…')}</p>
+        )}
       </div>
-    </div>
+      <div className="mt-4 flex justify-end"><Button onClick={onClose}>{t('Close')}</Button></div>
+    </DesktopModal>
   );
 }

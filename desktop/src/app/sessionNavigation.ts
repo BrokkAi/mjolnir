@@ -5,16 +5,30 @@ import { useUiStore } from '@/stores/useUiStore';
 import { operatorAwayShown } from '@/features/notifications/operatorPresence';
 import { t } from '@/l10n';
 import { type ConversationTarget, useDesktop } from './store';
+import { commandDisposition, type CommandContext } from './commandGate';
 import { RecentSessions } from './sessionNavigationState';
 
 const recent = new RecentSessions();
 
 type Pane = 'main' | 'split';
 
+export function currentCommandContext(): CommandContext {
+  const session = useSessionStore.getState();
+  const desktop = useDesktop.getState();
+  return {
+    signedIn: session.auth === 'signed_in',
+    loaded: session.meta !== null,
+    away: operatorAwayShown(),
+    modal: desktop.modal,
+    sessionMenuOpen: desktop.sessionMenu !== null,
+    webLayersOpen: useUiStore.getState().layers.length > 0,
+    domModalOpen: Boolean(document.querySelector('dialog[open], [role="dialog"], [role="menu"]')),
+  };
+}
+
 /** Check at dispatch and again before moving focus after a render. */
 export function canNavigate(): boolean {
-  return useSessionStore.getState().auth === 'signed_in' && !operatorAwayShown() &&
-    !useUiStore.getState().layers.length && !document.querySelector('dialog[open], [role="dialog"], [role="menu"]');
+  return commandDisposition('find', currentCommandContext()) === 'run';
 }
 
 function currentSession(): string | null {
@@ -53,7 +67,7 @@ export function openSessionResume(session: SessionRow): void {
 export function openPriority(target?: { tab?: 'activity' | 'notifications' | null; decisionId?: string | null }, sentPane?: Pane): boolean {
   if (!canLeaveConversations(sentPane)) return false;
   const desktop = useDesktop.getState();
-  if (desktop.paletteOpen || desktop.shortcutsOpen) desktop.set({ paletteOpen: false, shortcutsOpen: false });
+  if (desktop.modal) desktop.closeModal();
   const ui = useUiStore.getState();
   const decisionId = target?.decisionId ?? null;
   if (decisionId) ui.setPriorityTab('notifications');

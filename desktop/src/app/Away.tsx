@@ -9,7 +9,7 @@ import { afkExplanation, setOperatorAway, useOperatorAway } from '@/features/not
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf, tn } from '@/l10n';
 import { useDecisionInbox } from './useDecisionInbox';
-import { Button, withElements } from './ui';
+import { Button, DragStrip, withElements } from './ui';
 
 /** Go AFK from a button, the palette, a shortcut or the menu. */
 export function goAfk(): void {
@@ -55,8 +55,9 @@ export function AwayScreen() {
   if (!away) return null;
   const failed = error && !error.away ? error.message : null;
   return (
-    <div className="drag-region fixed inset-0 z-[70] grid place-items-center bg-bg/95 p-6">
-      <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="afk-title" className="no-drag outline-none flex w-[520px] max-w-full flex-col items-center gap-4 rounded-lg border border-warn/50 bg-surface p-8 text-center shadow-2xl">
+    <div className="fixed inset-0 z-[70] grid place-items-center overflow-y-auto bg-bg/95 p-6 pt-12">
+      <DragStrip />
+      <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="afk-title" className="outline-none flex w-[520px] max-w-full flex-col items-center gap-4 rounded-lg border border-warn/50 bg-surface p-8 text-center shadow-2xl">
         <Hammer size={40} className="text-warn" aria-hidden />
         <h2 id="afk-title" className="text-[22px] font-semibold tracking-wide text-warn">{t('AFK')}</h2>
         <p className="text-muted">{afkExplanation()}</p>

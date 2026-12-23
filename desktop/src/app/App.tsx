@@ -12,10 +12,11 @@ import { startTranscriptSync } from '@/stores/useTranscriptStore';
 import { installUiListeners, usePendingDecisionInputGuard, useUiStore } from '@/stores/useUiStore';
 import { LoginView } from '@/features/auth/LoginView';
 import { DICTATE_EVENT } from '@/features/conversation/dictation';
-import { operatorAwayShown, presenceFailureCurrent, setOperatorAway, useOperatorActivity } from '@/features/notifications/operatorPresence';
+import { presenceFailureCurrent, setOperatorAway, useOperatorActivity, useOperatorAway } from '@/features/notifications/operatorPresence';
 import { AUTO, configureLanguage, t, tf, useLanguage } from '@/l10n';
 import { AwayScreen, goAfk } from './Away';
 import { bridge, type ConnectionState } from './bridge';
+import { commandDisposition } from './commandGate';
 import { useDesktopPrefs } from './desktopPrefs';
 import { CommandPalette, SHORTCUTS, ShortcutsDialog, shortcutKeys, StatusBar, TitleBar } from './Chrome';
 import { Conversation, useSplitConversation } from './Conversation';
@@ -23,15 +24,15 @@ import { FindBar, openFind } from './FindBar';
 import { openNewSession } from './newSession';
 import { AddRemoteForm, ConnectionsDialog, isPageRoute, Page, SavedConnections } from './Pages';
 import { PhoneDialog } from './PhoneDialog';
-import { openSessionMenuFromHeader, SessionMenuHost } from './SessionMenu';
-import { canNavigate, clearRecentSessions, cycleRecentSession, finishRecentSessionCycle, focusOtherPane, openPriority, recordFocusedSession } from './sessionNavigation';
+import { openSessionMenuFromHeader, PushBranchModal, SessionMenuHost } from './SessionMenu';
+import { currentCommandContext, clearRecentSessions, cycleRecentSession, finishRecentSessionCycle, focusOtherPane, openPriority, recordFocusedSession } from './sessionNavigation';
 import { screenLockHandler } from './screenLock';
 import { Sidebar, visibleSessionIds } from './Sidebar';
 import { SidePanel } from './SidePanel';
 import { useDesktop, useFocusedSessionId } from './store';
 import { useSystemAttention } from './systemAttention';
 import { notifyTerminalsResume, TerminalDrawer } from './TerminalDrawer';
-import { Button, Divider, withElements } from './ui';
+import { Button, Divider, DragStrip, withElements } from './ui';
 
 // Presence requests share the same immutable document context as notifications.
 if (bridge) {
@@ -40,14 +41,17 @@ if (bridge) {
 }
 
 function runCommand(name: string, heldControl = false): void {
+  const disposition = commandDisposition(name, currentCommandContext());
+  if (disposition === 'ignore') return;
+  const desktop = useDesktop.getState();
+  if (disposition === 'close-modal') {
+    desktop.closeModal();
+    return;
+  }
   if (name === 'end-afk') {
     void setOperatorAway(false);
     return;
   }
-  // The AFK screen owns the window: menu items and their accelerators, which
-  // arrive here from the main process past its key handler, wait too.
-  if (operatorAwayShown()) return;
-  const desktop = useDesktop.getState();
   const ui = useUiStore.getState();
   const mainId = ui.route.name === 'conversation' ? ui.route.sessionId : null;
   const focusedId = desktop.focused === 'split' && desktop.splitRoute ? desktop.splitRoute.sessionId : mainId;
@@ -56,8 +60,6 @@ function runCommand(name: string, heldControl = false): void {
     case 'recent':
     case 'recent-reverse':
     case 'focus-pane':
-      // A menu accelerator also reaches here when a modal owns the keyboard.
-      if (!canNavigate()) return;
       if (name === 'find') openFind();
       else if (name === 'focus-pane') focusOtherPane();
       else {
@@ -85,7 +87,7 @@ function runCommand(name: string, heldControl = false): void {
       desktop.set({ panel: desktop.panel ? null : 'changes' });
       break;
     case 'palette':
-      desktop.set({ paletteOpen: !desktop.paletteOpen, shortcutsOpen: false });
+      desktop.toggleModal('palette');
       break;
     case 'priority':
       openPriority();
@@ -94,7 +96,7 @@ function runCommand(name: string, heldControl = false): void {
       desktop.set({ terminalOpen: !desktop.terminalOpen });
       break;
     case 'phone':
-      desktop.set({ phoneOpen: true });
+      desktop.openModal({ kind: 'phone' });
       break;
     case 'dictate': {
       // The composer of the pane the person is working in.
@@ -108,14 +110,12 @@ function runCommand(name: string, heldControl = false): void {
       break;
     }
     case 'settings':
-      desktop.set({ paletteOpen: false, shortcutsOpen: false });
       ui.navigate({ name: 'settings', path: [] });
       break;
     case 'shortcuts':
-      desktop.set({ paletteOpen: false, shortcutsOpen: !desktop.shortcutsOpen });
+      desktop.toggleModal('shortcuts');
       break;
     case 'go-afk':
-      desktop.set({ paletteOpen: false, shortcutsOpen: false });
       goAfk();
       break;
     case 'session-menu': {
@@ -147,7 +147,7 @@ function isTyping(target: EventTarget | null): boolean {
 function useShortcuts(): void {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.altKey) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey) return;
       const mod = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
       const shortcut = SHORTCUTS.find(
@@ -157,14 +157,13 @@ function useShortcuts(): void {
           (item.ctrl ? event.ctrlKey && !event.metaKey : Boolean(item.mod) === mod),
       );
       if (!shortcut || shortcut.scope === 'composer') return;
+      if (commandDisposition(shortcut.command, currentCommandContext()) === 'ignore') return;
       if (mod || shortcut.scope === 'anywhere') {
         event.preventDefault();
         runCommand(shortcut.command, event.ctrlKey);
         return;
       }
       if (isTyping(event.target)) return;
-      const desktop = useDesktop.getState();
-      if (desktop.paletteOpen || desktop.shortcutsOpen) return;
       // Escape is left to whoever else wants it unless a page is showing.
       if (shortcut.command === 'page-back' && !isPageRoute(useUiStore.getState().route)) return;
       event.preventDefault();
@@ -190,7 +189,7 @@ function useShortcuts(): void {
   }, []);
 }
 
-function Welcome({ onConnections }: { onConnections: () => void }) {
+function Welcome() {
   const count = useSessionStore(state => state.meta?.total_sessions ?? Object.keys(state.sessionsById).length);
   const ui = () => useUiStore.getState();
   return (
@@ -206,7 +205,7 @@ function Welcome({ onConnections }: { onConnections: () => void }) {
           <p>{t('Sessions run on this computer. They can also run on any computer you can SSH to, or you can use Mjolnir that is already running on another computer.')}</p>
           <div className="flex flex-wrap justify-center gap-2">
             <Button onClick={() => ui().addMachine(ui().route)}>{t('Add machine…')}</Button>
-            {bridge && <Button onClick={onConnections}>{t('Switch to Mjolnir on another computer…')}</Button>}
+            {bridge && <Button onClick={() => useDesktop.getState().openModal({ kind: 'connections' })}>{t('Switch to Mjolnir on another computer…')}</Button>}
           </div>
         </div>
       )}
@@ -218,7 +217,7 @@ function Welcome({ onConnections }: { onConnections: () => void }) {
  * First run for someone who installed only this app: offer to install Mjolnir
  * with the project's own installer, and show what it prints while it runs.
  */
-function InstallMjolnir({ onConnections, outdated }: { onConnections: () => void; outdated: boolean }) {
+function InstallMjolnir({ outdated }: { outdated: boolean }) {
   const [running, setRunning] = useState(false);
   const [lines, setLines] = useState<string[]>([]);
   const [failure, setFailure] = useState<string | null>(null);
@@ -239,7 +238,7 @@ function InstallMjolnir({ onConnections, outdated }: { onConnections: () => void
     }
   };
   return (
-    <main className="drag-region grid h-full place-items-center bg-bg p-6">
+    <main className="grid h-full place-items-center overflow-y-auto bg-bg p-6 pt-12">
       <div className="flex w-full max-w-lg flex-col items-center gap-3 text-center">
         <p className="text-[17px] font-semibold">{outdated ? t('Update Mjolnir') : t('Install Mjolnir')}</p>
         <p className="text-muted">
@@ -250,17 +249,17 @@ function InstallMjolnir({ onConnections, outdated }: { onConnections: () => void
             <code className="rounded bg-raised px-1">mj</code>, // l10n-ignore: the command a person types
           )}
         </p>
-        <div className="no-drag flex gap-2">
+        <div className="flex gap-2">
           <Button primary disabled={running} onClick={() => void install()}>
             {running && <LoaderCircle size={13} className="animate-spin" aria-hidden />}
             {running ? (outdated ? t('Updating…') : t('Installing…')) : failure ? t('Try again') : outdated ? t('Update Mjolnir') : t('Install Mjolnir')}
           </Button>
           <Button disabled={running} onClick={() => void bridge?.retryLocal()}>{outdated ? t('I updated it myself') : t('I installed it myself')}</Button>
-          <Button disabled={running} onClick={onConnections}>{t('Use Mjolnir on another computer…')}</Button>
+          <Button disabled={running} onClick={() => useDesktop.getState().openModal({ kind: 'connections' })}>{t('Use Mjolnir on another computer…')}</Button>
         </div>
         {failure && <p role="alert" className="select-text whitespace-pre-wrap text-left text-[12px] text-danger">{failure}</p>}
         {lines.length > 0 && (
-          <pre ref={log} aria-label={t('Installer output')} className="no-drag max-h-48 w-full select-text overflow-y-auto whitespace-pre-wrap break-all rounded border border-line bg-surface p-2 text-left font-mono text-[11px] text-muted">
+          <pre ref={log} aria-label={t('Installer output')} className="max-h-48 w-full select-text overflow-y-auto whitespace-pre-wrap break-all rounded border border-line bg-surface p-2 text-left font-mono text-[11px] text-muted">
             {lines.join('\n')}
           </pre>
         )}
@@ -310,7 +309,7 @@ const OFFER_OTHERS_SECONDS = 15;
  * first snapshot: the step it is on, how long it has taken, and what `mj`
  * last reported while it waited (a slow start, an upgrade it is waiting for).
  */
-function Starting({ connection, onConnections }: { connection: ConnectionState | null; onConnections: () => void }) {
+function Starting({ connection }: { connection: ConnectionState | null }) {
   const progress = connection?.progress ?? null;
   // The count runs from when this wait began: the first attempt's start, or
   // this screen's when the main process has not said yet. It does not jump
@@ -343,7 +342,7 @@ function Starting({ connection, onConnections }: { connection: ConnectionState |
     title = t('Looking for Mjolnir on this computer…');
   }
   return (
-    <main className="drag-region grid h-full place-items-center bg-bg p-6">
+    <main className="grid h-full place-items-center overflow-y-auto bg-bg p-6 pt-12">
       <div role="status" aria-live="polite" className="flex max-w-md flex-col items-center gap-3 text-center">
         <LoaderCircle className="size-6 animate-spin text-muted" aria-hidden />
         <p className="text-[15px] font-semibold">{title}</p>
@@ -351,7 +350,7 @@ function Starting({ connection, onConnections }: { connection: ConnectionState |
         {hint && <p className="text-[12px] text-muted">{hint}</p>}
         {elapsed >= SLOW_START_SECONDS && <p className="text-[11px] tabular-nums text-muted">{elapsed} s</p>}
         {bridge && elapsed >= OFFER_OTHERS_SECONDS && (
-          <div className="no-drag"><Button onClick={onConnections}>{t('Use Mjolnir on another computer…')}</Button></div>
+          <Button onClick={() => useDesktop.getState().openModal({ kind: 'connections' })}>{t('Use Mjolnir on another computer…')}</Button>
         )}
       </div>
     </main>
@@ -363,7 +362,7 @@ function Starting({ connection, onConnections }: { connection: ConnectionState |
  * the main process; any other daemon asks for its viewer code here, with the
  * same form the browser viewer uses.
  */
-function Boot({ onConnections }: { onConnections: () => void }) {
+function Boot() {
   const [installing, setInstalling] = useState(false);
   const auth = useSessionStore(state => state.auth);
   const error = useSessionStore(state => state.bootError);
@@ -375,12 +374,11 @@ function Boot({ onConnections }: { onConnections: () => void }) {
   if (auth === 'signed_out' && !noDaemon && !finding) {
     return (
       <div className="relative h-full">
-        <div className="drag-region absolute inset-x-0 top-0 h-10" aria-hidden />
         <LoginView />
         {bridge && (
           <div className="absolute inset-x-0 bottom-6 flex flex-col items-center gap-2 text-[12px] text-muted">
             <span>{t("The code is printed by `mj daemon status` on the daemon's machine.")}</span>
-            <Button onClick={onConnections}>{t('Connections…')}</Button>
+            <Button onClick={() => useDesktop.getState().openModal({ kind: 'connections' })}>{t('Connections…')}</Button>
           </div>
         )}
       </div>
@@ -390,17 +388,17 @@ function Boot({ onConnections }: { onConnections: () => void }) {
   // computer, so installing or updating is offered beside connecting to it
   // rather than ahead of it.
   if (bridge && !finding && installing && (connection?.notInstalled || connection?.outdated)) {
-    return <InstallMjolnir onConnections={onConnections} outdated={connection.outdated} />;
+    return <InstallMjolnir outdated={connection.outdated} />;
   }
   const message = noDaemon ?? (error && !finding ? tf('Could not reach the Mjolnir daemon: %s', error) : null);
-  if (!message) return <Starting connection={connection} onConnections={onConnections} />;
+  if (!message) return <Starting connection={connection} />;
   if (bridge && noDaemon) {
     // Not finding a daemon here is an ordinary start for a computer that uses
     // Mjolnir on another one, so the screen leads with connecting to it. What
     // `mj` printed is kept out of the way, for whoever needs it.
     return (
-      <main className="drag-region grid h-full place-items-center overflow-y-auto bg-bg p-6">
-        <div className="no-drag flex w-full max-w-lg flex-col gap-4 rounded-lg border border-line bg-surface p-6 shadow-xl">
+      <main className="grid h-full place-items-center overflow-y-auto bg-bg p-6 pt-12">
+        <div className="flex w-full max-w-lg flex-col gap-4 rounded-lg border border-line bg-surface p-6 shadow-xl">
           <div>
             <h1 className="text-[17px] font-semibold">{t('No Mjolnir daemon found on this computer')}</h1>
             <p className="mt-1 text-[13px] text-muted">{t('Connect to Mjolnir running on another computer to see and run its sessions here.')}</p>
@@ -423,13 +421,13 @@ function Boot({ onConnections }: { onConnections: () => void }) {
     );
   }
   return (
-    <main className="drag-region grid h-full place-items-center bg-bg p-6">
-      <div role="alert" className="no-drag flex max-w-md flex-col items-center gap-3 text-center">
+    <main className="grid h-full place-items-center overflow-y-auto bg-bg p-6 pt-12">
+      <div role="alert" className="flex max-w-md flex-col items-center gap-3 text-center">
         <p className="text-[15px] font-semibold">{t('Not connected')}</p>
         <p className="select-text whitespace-pre-wrap text-muted">{message}</p>
         <div className="flex gap-2">
           <Button primary onClick={() => void useSessionStore.getState().boot()}>{t('Try again')}</Button>
-          {bridge && <Button onClick={onConnections}>{t('Connections…')}</Button>}
+          {bridge && <Button onClick={() => useDesktop.getState().openModal({ kind: 'connections' })}>{t('Connections…')}</Button>}
         </div>
       </div>
     </main>
@@ -496,6 +494,26 @@ function usePowerEvents(): void {
   }, []);
 }
 
+function ModalHost({ signedIn, inert = false }: { signedIn: boolean; inert?: boolean }) {
+  const modal = useDesktop(state => state.modal);
+  const close = useDesktop(state => state.closeModal);
+  if (!modal || (!signedIn && modal.kind !== 'connections')) return null;
+  let content;
+  switch (modal.kind) {
+    case 'connections': content = <ConnectionsDialog onClose={close} />; break;
+    case 'phone': content = <PhoneDialog onClose={close} />; break;
+    case 'palette': content = <CommandPalette />; break;
+    case 'shortcuts': content = <ShortcutsDialog />; break;
+    case 'push-branch':
+      // A push can finish after its dialog was dismissed and another opened.
+      content = <PushBranchModal sessionId={modal.sessionId} onClose={() => {
+        if (useDesktop.getState().modal === modal) close();
+      }} />;
+      break;
+  }
+  return <div inert={inert}>{content}</div>;
+}
+
 export function App() {
   useEffect(() => installActivitySinceViewed(), []);
   const language = useLanguage();
@@ -513,11 +531,15 @@ export function App() {
   const panel = useDesktop(state => state.panel);
   const splitId = useDesktop(state => state.splitRoute?.sessionId ?? null);
   const splitPercent = useDesktop(state => state.splitPercent);
-  const paletteOpen = useDesktop(state => state.paletteOpen);
-  const phoneOpen = useDesktop(state => state.phoneOpen);
-  const shortcutsOpen = useDesktop(state => state.shortcutsOpen);
+  const modal = useDesktop(state => state.modal);
+  const { away } = useOperatorAway();
   const set = useDesktop(state => state.set);
-  const [connectionsOpen, setConnectionsOpen] = useState(false);
+  useEffect(() => {
+    if (auth === 'signed_in' && loaded) return;
+    const desktop = useDesktop.getState();
+    if (desktop.sessionMenu) desktop.set({ sessionMenu: null });
+    if (desktop.modal && desktop.modal.kind !== 'connections') desktop.closeModal();
+  }, [auth, loaded]);
   const focusedId = useFocusedSessionId();
   /** The conversation a page was opened over, so Back returns to it. */
   const lastConversation = useRef<string | null>(null);
@@ -582,7 +604,7 @@ export function App() {
       }
       startup.current = { route: useUiStore.getState().route };
     } else {
-      if (route !== startup.current.route || splitId !== null || paletteOpen || phoneOpen || shortcutsOpen || connectionsOpen) {
+      if (route !== startup.current.route || splitId !== null || modal !== null) {
         startup.current = 'done';
         return;
       }
@@ -607,17 +629,17 @@ export function App() {
       window.removeEventListener('wheel', cancel, true);
       window.removeEventListener('touchstart', cancel, true);
     };
-  }, [loaded, decisionCardsSynced, implicit, route, splitId, paletteOpen, phoneOpen, shortcutsOpen, connectionsOpen]);
+  }, [loaded, decisionCardsSynced, implicit, route, splitId, modal]);
   useShortcuts();
   useSystemAttention();
   // Input anywhere in the window counts as presence for auto-AFK.
   useOperatorActivity();
   usePendingDecisionInputGuard(loaded);
   useEffect(() => {
-    if (loaded && (paletteOpen || phoneOpen || shortcutsOpen || connectionsOpen)) {
+    if (loaded && modal !== null) {
       useUiStore.getState().setPendingDecisionId(null);
     }
-  }, [loaded, paletteOpen, phoneOpen, shortcutsOpen, connectionsOpen]);
+  }, [loaded, modal]);
 
   const back = () => {
     const ui = useUiStore.getState();
@@ -633,25 +655,24 @@ export function App() {
   };
   useEffect(() => {
     const onCommand = (event: Event) => {
-      if ((event as CustomEvent<string>).detail === 'page-back') back();
+      if ((event as CustomEvent<string>).detail === 'page-back' && commandDisposition('page-back', currentCommandContext()) === 'run') back();
     };
     window.addEventListener('mj-command', onCommand);
     return () => window.removeEventListener('mj-command', onCommand);
   }, []);
 
-  const connections = connectionsOpen && <ConnectionsDialog onClose={() => setConnectionsOpen(false)} />;
-  // While the dialog is open, what is behind it takes neither focus nor input.
   // A change of language draws the whole tree again, so no string translated
   // into the previous language survives in a component that did not re-render.
   // The terminal frames reload with it and attach to their shells again.
   if (auth !== 'signed_in' || !loaded) {
     return (
       <Fragment key={language}>
-        <div className="h-full" inert={connectionsOpen}>
-          <Boot onConnections={() => setConnectionsOpen(true)} />
+        <div className="relative h-full" inert={modal?.kind === 'connections'}>
+          <DragStrip />
+          <Boot />
         </div>
         <ToastContainer />
-        {connections}
+        <ModalHost signedIn={false} />
       </Fragment>
     );
   }
@@ -659,14 +680,14 @@ export function App() {
   const page = isPageRoute(route) ? route : null;
   return (
     <Fragment key={language}>
-    <div className="flex h-full flex-col" inert={connectionsOpen}>
+    <div className="flex h-full flex-col" inert={modal !== null || away}>
       <TitleBar />
       <FindBar />
       <UpgradeBanner />
       <div className="flex min-h-0 flex-1">
         {sidebarOpen && (
           <>
-            <Sidebar onConnections={() => setConnectionsOpen(true)} />
+            <Sidebar />
             <Divider onDrag={x => set({ sidebarWidth: Math.max(220, Math.min(520, x)) })} />
           </>
         )}
@@ -684,7 +705,7 @@ export function App() {
               <>
                 {/* Keep both conversations as keyed siblings so a split promoted
                     by Back or a direct link keeps its composer and local files. */}
-                {mainId ? <Conversation key={mainId} sessionId={mainId} pane="main" /> : <Welcome onConnections={() => setConnectionsOpen(true)} />}
+                {mainId ? <Conversation key={mainId} sessionId={mainId} pane="main" /> : <Welcome />}
                 {mainId && splitId && (
                   <Divider
                     label={t('Resize conversations')}
@@ -707,16 +728,13 @@ export function App() {
           </>
         )}
       </div>
-      <StatusBar onConnections={() => setConnectionsOpen(true)} />
+      <StatusBar />
       <SessionMenuHost />
       <SessionActionModal />
-      <ToastContainer />
-      {paletteOpen && <CommandPalette onConnections={() => setConnectionsOpen(true)} />}
-      {phoneOpen && <PhoneDialog onClose={() => set({ phoneOpen: false })} />}
-      {shortcutsOpen && <ShortcutsDialog />}
-      <AwayScreen />
     </div>
-    {connections}
+    <ToastContainer />
+    <ModalHost signedIn inert={away} />
+    <AwayScreen />
     </Fragment>
   );
 }

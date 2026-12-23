@@ -5,6 +5,7 @@ import { routeTitle } from '@/components/shell/routeMeta';
 import { routeHash, useUiStore, type Route } from '@/stores/useUiStore';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { t, tf } from '@/l10n';
+import { DesktopModal } from './DesktopModal';
 import { bridge, connectionName, type ConnectionState } from './bridge';
 import { openNewSession } from './newSession';
 import { useConnections } from './Runtimes';
@@ -196,43 +197,27 @@ export function SavedConnections({ remotesOnly = false }: { remotesOnly?: boolea
 
 /** Add, pick and remove daemons. Selecting one reloads the window against it. */
 export function ConnectionsDialog({ onClose }: { onClose: () => void }) {
-  useEffect(() => {
-    // Captured at the window, as the phone dialog does, so Escape closes this
-    // dialog and nothing under it, such as the page behind it.
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.stopPropagation();
-      onClose();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
-  // The screens behind this dialog can be window-drag areas, which on Windows
-  // and macOS take every click inside their bounds, whatever covers them,
-  // unless the covering element opts out: hence no-drag on the backdrop.
   return (
-    <div className="no-drag fixed inset-0 z-[60] flex justify-center bg-black/40 pt-[10vh]" onMouseDown={onClose}>
-      <div role="dialog" aria-modal="true" aria-label={t('Mjolnir on other computers')} className="h-fit w-[560px] rounded-lg border border-line bg-surface p-4 shadow-2xl" onMouseDown={event => event.stopPropagation()}>
-        <h2 className="text-[15px] font-semibold">{t('Mjolnir on other computers')}</h2>
-        <p className="mt-1 text-[12px] text-muted">
-          {t('This window shows the sessions of one Mjolnir at a time. Connect to Mjolnir running on another computer to see and run its sessions here.')}
-        </p>
-        <p className="mt-1 flex items-center gap-2 text-[12px] text-muted">
-          <span>{t("To run this Mjolnir's sessions on another computer you can SSH to, add that computer instead.")}</span>
-          <Button
-            onClick={() => {
-              onClose();
-              const ui = useUiStore.getState();
-              ui.addMachine(ui.route);
-            }}
-          >
-            {t('Add machine…')}
-          </Button>
-        </p>
-        <div className="mt-3"><SavedConnections /></div>
-        <h3 className="mt-4 mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted">{t('Add Mjolnir on another computer')}</h3>
-        <AddRemoteForm onCancel={onClose} />
-      </div>
-    </div>
+    <DesktopModal label={t('Mjolnir on other computers')} onClose={onClose} className="w-[560px] p-4">
+      <h2 className="text-[15px] font-semibold">{t('Mjolnir on other computers')}</h2>
+      <p className="mt-1 text-[12px] text-muted">
+        {t('This window shows the sessions of one Mjolnir at a time. Connect to Mjolnir running on another computer to see and run its sessions here.')}
+      </p>
+      <p className="mt-1 flex items-center gap-2 text-[12px] text-muted">
+        <span>{t("To run this Mjolnir's sessions on another computer you can SSH to, add that computer instead.")}</span>
+        <Button
+          onClick={() => {
+            onClose();
+            const ui = useUiStore.getState();
+            ui.addMachine(ui.route);
+          }}
+        >
+          {t('Add machine…')}
+        </Button>
+      </p>
+      <div className="mt-3"><SavedConnections /></div>
+      <h3 className="mt-4 mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted">{t('Add Mjolnir on another computer')}</h3>
+      <AddRemoteForm onCancel={onClose} />
+    </DesktopModal>
   );
 }

@@ -4,6 +4,10 @@ import type { SessionAttention } from '@/api/types';
 import { ATTENTION_LABEL } from './model';
 import { SPLIT_MIN, SPLIT_MAX, splitPosition } from './store';
 
+export function DragStrip() {
+  return <div className="drag-region absolute inset-x-0 top-0 z-10 h-10" aria-hidden />;
+}
+
 /**
  * A translated sentence with elements in the places of its `%s` (or, when a
  * translation reorders them, `%[n]s`) directives: what `tf` does for text,

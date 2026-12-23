@@ -4,6 +4,7 @@ import { BarChart3, Bell, CircleHelp, Columns2, Download, Gauge, LoaderCircle, M
 import type { SessionRow } from '@/api/types';
 import { quotaBars } from '@/features/quota/quotaReading';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
+import { DesktopModal } from './DesktopModal';
 import { useDecisionInbox } from './useDecisionInbox';
 import { useActivitySinceViewed } from '@/stores/activitySinceViewed';
 import { useSessionStore } from '@/stores/useSessionStore';
@@ -131,7 +132,7 @@ export function TitleBar() {
   const panel = useDesktop(state => state.panel);
   const split = useDesktop(state => state.splitRoute !== null);
   const terminal = useDesktop(state => state.terminalOpen);
-  const shortcutsOpen = useDesktop(state => state.shortcutsOpen);
+  const shortcutsOpen = useDesktop(state => state.modal?.kind === 'shortcuts');
   const set = useDesktop(state => state.set);
   const theme = useUiStore(state => state.theme);
   const route = useUiStore(state => state.route.name);
@@ -147,7 +148,7 @@ export function TitleBar() {
       <span className="px-1 font-semibold tracking-wide">Mjolnir</span> {/* l10n-ignore: the product name */}
       <button
         type="button"
-        onClick={() => set({ paletteOpen: true })}
+        onClick={() => useDesktop.getState().openModal({ kind: 'palette' })}
         className="mx-auto flex h-7 w-[420px] max-w-[36vw] items-center gap-2 rounded border border-line bg-bg px-2 text-[12px] text-muted hover:border-muted"
       >
         <Search size={13} aria-hidden /> {t('Search sessions and commands')}
@@ -166,7 +167,7 @@ export function TitleBar() {
       <button
         type="button"
         title={t('Open on your phone')}
-        onClick={() => set({ phoneOpen: true })}
+        onClick={() => useDesktop.getState().openModal({ kind: 'phone' })}
         className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded px-2 text-[12px] text-muted hover:bg-raised hover:text-fg"
       >
         <Smartphone size={14} aria-hidden /> {t('Phone')}
@@ -176,12 +177,12 @@ export function TitleBar() {
       <IconButton title={tf('Split view (%s)', shortcutKeys('toggle-split'))} active={split} onClick={() => window.dispatchEvent(new CustomEvent('mj-command', { detail: 'toggle-split' }))}><Columns2 size={15} /></IconButton>
       <IconButton title={tf('Changes, review and agents (%s)', shortcutKeys('toggle-panel'))} active={panel !== null} onClick={() => set({ panel: panel ? null : 'changes' })}><PanelRight size={15} /></IconButton>
       <IconButton title={tf('Theme: %s', THEME_NAME[theme]())} onClick={() => useUiStore.getState().setTheme(THEME_NEXT[theme])}><ThemeIcon size={15} /></IconButton>
-      <IconButton title={tf('Keyboard shortcuts (%s)', shortcutKeys('shortcuts'))} active={shortcutsOpen} onClick={() => set({ shortcutsOpen: !shortcutsOpen })}><CircleHelp size={15} /></IconButton>
+      <IconButton title={tf('Keyboard shortcuts (%s)', shortcutKeys('shortcuts'))} active={shortcutsOpen} onClick={() => useDesktop.getState().toggleModal('shortcuts')}><CircleHelp size={15} /></IconButton>
     </div>
   );
 }
 
-export function StatusBar({ onConnections }: { onConnections: () => void }) {
+export function StatusBar() {
   const rows = useSessionStore(state => state.sessionsById);
   const meta = useSessionStore(state => state.meta);
   const status = useSessionStore(state => (state.upgrading ? 'upgrading' : state.streamStatus));
@@ -197,7 +198,7 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
   const quotas = quotaBars(meta?.profiles ?? []);
   return (
     <div className="flex h-7 shrink-0 items-center gap-4 border-t border-line bg-surface px-3 text-[11px] text-muted">
-      <button type="button" onClick={onConnections} disabled={!bridge} title={t('Mjolnir this window shows: choose to switch to Mjolnir on another computer')} className="flex items-center gap-1.5 enabled:hover:text-fg">
+      <button type="button" onClick={() => useDesktop.getState().openModal({ kind: 'connections' })} disabled={!bridge} title={t('Mjolnir this window shows: choose to switch to Mjolnir on another computer')} className="flex items-center gap-1.5 enabled:hover:text-fg">
         <span className={`size-1.5 rounded-full ${live ? 'bg-ok' : 'animate-pulse bg-warn'}`} aria-hidden />
         {active ? connectionName(active) : t('Daemon')}
         <span className="opacity-70">
@@ -222,7 +223,7 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
           {tn(working, '%d working', '%d working', working)} · {tn(totalSessions, '%d session', '%d sessions', totalSessions)}
         </button>
       </span>
-      <button type="button" onClick={() => set({ phoneOpen: true })} title={t('Show the QR code and address that open these sessions on a phone')} className="flex items-center gap-1 hover:text-fg">
+      <button type="button" onClick={() => useDesktop.getState().openModal({ kind: 'phone' })} title={t('Show the QR code and address that open these sessions on a phone')} className="flex items-center gap-1 hover:text-fg">
         <Smartphone size={11} aria-hidden /> {t('Open on phone')}
       </button>
       <span className="ml-auto flex min-w-0 items-center gap-4 overflow-hidden">
@@ -262,7 +263,7 @@ interface Command {
   run: () => void;
 }
 
-export function CommandPalette({ onConnections }: { onConnections: () => void }) {
+export function CommandPalette() {
   const rows = useSessionStore(state => state.sessionsById);
   const decisionCards = useSessionStore(state => state.decisionCards);
   const { set, open } = useDesktop.getState();
@@ -273,7 +274,7 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
     trimmed ? { scope: 'search', q: trimmed } : null,
     { enabled: Boolean(trimmed), limit: 50 },
   );
-  const close = () => set({ paletteOpen: false });
+  const close = useDesktop.getState().closeModal;
   const decisionCounts = useMemo(() => visibleDecisionCounts(decisionCards, rows), [decisionCards, rows]);
   const commands = useMemo<Command[]>(() => {
     const navigate = (route: Route) => useUiStore.getState().navigate(route);
@@ -305,8 +306,8 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
       { id: 'quota', label: t('Open quota'), run: () => navigate({ name: 'quota' }) },
       { id: 'usage', label: t('Open usage'), run: () => navigate({ name: 'usage' }) },
       { id: 'settings', label: t('Open settings'), hint: shortcutKeys('settings'), run: () => navigate({ name: 'settings', path: [] }) },
-      { id: 'shortcuts', label: t('Keyboard shortcuts'), hint: shortcutKeys('shortcuts'), run: () => set({ shortcutsOpen: true }) },
-      ...(bridge ? [{ id: 'connections', label: t('Switch to Mjolnir on another computer…'), run: onConnections }] : []),
+      { id: 'shortcuts', label: t('Keyboard shortcuts'), hint: shortcutKeys('shortcuts'), run: () => useDesktop.getState().openModal({ kind: 'shortcuts' }) },
+      ...(bridge ? [{ id: 'connections', label: t('Switch to Mjolnir on another computer…'), run: () => useDesktop.getState().openModal({ kind: 'connections' }) }] : []),
     ];
     const needle = trimmed.toLowerCase();
     // Live sessions are matched locally in real time; `scope=search` supplies excluded
@@ -330,7 +331,7 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
       .map(row => ({ id: 's:' + row.id, label: row.title || row.id, hint: projectOf(row) + ' · ' + row.target_id, row, run: () => open(row.id) }));
     const filteredActions = actions.filter(command => !needle || (command.label + ' ' + (command.hint ?? '')).toLowerCase().includes(needle));
     return [...jump, ...filteredActions];
-  }, [trimmed, rows, search.rows, decisionCounts, open, set, onConnections]);
+  }, [trimmed, rows, search.rows, decisionCounts, open, set]);
   const active = useMemo(() => {
     if (commands.length === 0) return -1;
     if (selectedId) {
@@ -352,98 +353,82 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
     command.run();
   };
   return (
-    <div className="fixed inset-0 z-[60] flex justify-center bg-black/40 pt-[12vh]" onMouseDown={close}>
-      <div role="dialog" aria-label={t('Command palette')} className="h-fit w-[620px] overflow-hidden rounded-lg border border-line bg-surface shadow-2xl" onMouseDown={event => event.stopPropagation()}>
-        <input
-          autoFocus
-          value={query}
-          onChange={event => {
-            setQuery(event.target.value);
-            setSelectedId(null);
-          }}
-          onKeyDown={event => {
-            if (event.key === 'ArrowDown') {
-              event.preventDefault();
-              if (commands.length > 0) setSelectedId(commands[Math.min(active + 1, commands.length - 1)].id);
-            }
-            if (event.key === 'ArrowUp') {
-              event.preventDefault();
-              if (commands.length > 0) setSelectedId(commands[Math.max(active - 1, 0)].id);
-            }
-            if (event.key === 'Enter' && active >= 0 && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-              // The command may focus a text area before Enter's default action.
-              event.preventDefault();
-              run(commands[active]);
-            }
-            if (event.key === 'Escape') { event.stopPropagation(); close(); }
-          }}
-          placeholder={t('Jump to a session or run a command')}
-          aria-label={t('Search sessions and commands')}
-          className="block w-full border-b border-line bg-transparent px-4 py-3 text-[14px] outline-none placeholder:text-muted"
-        />
-        <div className="max-h-[50vh] overflow-y-auto py-1">
-          {commands.map((command, i) => (
-            <button
-              key={command.id}
-              type="button"
-              ref={node => {
-                if (i === active) node?.scrollIntoView({ block: 'nearest' });
-              }}
-              onMouseMove={() => setSelectedId(command.id)}
-              onClick={() => run(command)}
-              className={`flex w-full items-center gap-2 px-4 py-1.5 text-left ${i === active ? 'bg-raised' : ''}`}
-            >
-              {command.row ? <AttentionGlyph {...displayAttention(command.row)} /> : <span className="w-4 text-center text-muted" aria-hidden>›</span>}
-              <span className="truncate">{command.label}</span>
-              {command.hint && <span className="ml-auto shrink-0 text-[11px] text-muted">{command.hint}</span>}
-            </button>
-          ))}
-          {commands.length === 0 && !search.loading && !search.error && <p className="px-4 py-6 text-center text-muted">{t('Nothing matches.')}</p>}
-          {search.loading && <p className="px-4 py-2 text-center text-[12px] text-muted" role="status">{t('Loading…')}</p>}
-          {search.error && <button type="button" onClick={search.retry} className="block w-full px-4 py-2 text-left text-[12px] text-danger" role="alert">{search.error}</button>}
-          {search.hasMore && <button type="button" disabled={search.loading} onClick={search.loadMore} className="block w-full px-4 py-2 text-left text-[12px] text-accent">{t('Load more')}</button>}
-        </div>
+    <DesktopModal label={t('Command palette')} onClose={close} top="pt-[12vh]" className="w-[620px] overflow-hidden">
+      <input
+        autoFocus
+        value={query}
+        onChange={event => {
+          setQuery(event.target.value);
+          setSelectedId(null);
+        }}
+        onKeyDown={event => {
+          if (event.key === 'ArrowDown') {
+            event.preventDefault();
+            if (commands.length > 0) setSelectedId(commands[Math.min(active + 1, commands.length - 1)].id);
+          }
+          if (event.key === 'ArrowUp') {
+            event.preventDefault();
+            if (commands.length > 0) setSelectedId(commands[Math.max(active - 1, 0)].id);
+          }
+          if (event.key === 'Enter' && active >= 0 && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+            // The command may focus a text area before Enter's default action.
+            event.preventDefault();
+            run(commands[active]);
+          }
+        }}
+        placeholder={t('Jump to a session or run a command')}
+        aria-label={t('Search sessions and commands')}
+        className="block w-full border-b border-line bg-transparent px-4 py-3 text-[14px] outline-none placeholder:text-muted"
+      />
+      <div className="max-h-[50vh] overflow-y-auto py-1">
+        {commands.map((command, i) => (
+          <button
+            key={command.id}
+            type="button"
+            ref={node => {
+              if (i === active) node?.scrollIntoView({ block: 'nearest' });
+            }}
+            onMouseMove={() => setSelectedId(command.id)}
+            onClick={() => run(command)}
+            className={`flex w-full items-center gap-2 px-4 py-1.5 text-left ${i === active ? 'bg-raised' : ''}`}
+          >
+            {command.row ? <AttentionGlyph {...displayAttention(command.row)} /> : <span className="w-4 text-center text-muted" aria-hidden>›</span>}
+            <span className="truncate">{command.label}</span>
+            {command.hint && <span className="ml-auto shrink-0 text-[11px] text-muted">{command.hint}</span>}
+          </button>
+        ))}
+        {commands.length === 0 && !search.loading && !search.error && <p className="px-4 py-6 text-center text-muted">{t('Nothing matches.')}</p>}
+        {search.loading && <p className="px-4 py-2 text-center text-[12px] text-muted" role="status">{t('Loading…')}</p>}
+        {search.error && <button type="button" onClick={search.retry} className="block w-full px-4 py-2 text-left text-[12px] text-danger" role="alert">{search.error}</button>}
+        {search.hasMore && <button type="button" disabled={search.loading} onClick={search.loadMore} className="block w-full px-4 py-2 text-left text-[12px] text-accent">{t('Load more')}</button>}
       </div>
-    </div>
+    </DesktopModal>
   );
 }
 
 export function ShortcutsDialog() {
-  const close = () => useDesktop.getState().set({ shortcutsOpen: false });
-  useEffect(() => {
-    // Captured at the window so Escape closes this dialog and nothing under it.
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.stopPropagation();
-      close();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, []);
+  const close = useDesktop.getState().closeModal;
   const groups = [
     { title: t('Anywhere'), items: SHORTCUTS.filter(item => item.scope !== 'composer' && (item.mod || item.ctrl || item.scope === 'anywhere')) },
     { title: t('In the message box'), items: SHORTCUTS.filter(item => item.scope === 'composer') },
     { title: t('When not typing'), items: SHORTCUTS.filter(item => !item.mod && !item.ctrl && !item.scope) },
   ];
   return (
-    <div className="fixed inset-0 z-[60] flex justify-center bg-black/40 pt-[10vh]" onMouseDown={close}>
-      {/* Focused so keys typed while it is open do not reach the message box behind it. */}
-      <div role="dialog" aria-label={t('Keyboard shortcuts')} tabIndex={-1} ref={node => node?.focus()} className="h-fit max-h-[80vh] w-[420px] overflow-y-auto rounded-lg border border-line bg-surface p-4 shadow-2xl outline-none" onMouseDown={event => event.stopPropagation()}>
-        <h2 className="text-[15px] font-semibold">{t('Keyboard shortcuts')}</h2>
-        {groups.map(group => (
-          <section key={group.title} className="mt-3">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted">{group.title}</h3>
-            <ul className="mt-1 divide-y divide-line rounded border border-line">
-              {group.items.map(item => (
-                <li key={item.command} className="flex items-center gap-2 px-3 py-1.5">
-                  <span className="min-w-0 flex-1 truncate">{item.label()}</span>
-                  <kbd>{shortcutKeys(item.command)}</kbd>
-                </li>
-              ))}
-            </ul>
-          </section>
-        ))}
-      </div>
-    </div>
+    <DesktopModal label={t('Keyboard shortcuts')} onClose={close} className="max-h-[80vh] w-[420px] overflow-y-auto p-4">
+      <h2 className="text-[15px] font-semibold">{t('Keyboard shortcuts')}</h2>
+      {groups.map(group => (
+        <section key={group.title} className="mt-3">
+          <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted">{group.title}</h3>
+          <ul className="mt-1 divide-y divide-line rounded border border-line">
+            {group.items.map(item => (
+              <li key={item.command} className="flex items-center gap-2 px-3 py-1.5">
+                <span className="min-w-0 flex-1 truncate">{item.label()}</span>
+                <kbd>{shortcutKeys(item.command)}</kbd>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </DesktopModal>
   );
 }

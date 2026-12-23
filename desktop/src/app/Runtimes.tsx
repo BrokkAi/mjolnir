@@ -55,7 +55,7 @@ function StatusDot({ target }: { target: ViewerTarget }) {
  * runtimes finds what this computer and every machine run now, and Switch
  * shows the sessions of Mjolnir on another computer in this window instead.
  */
-export function WhereSessionsRun({ onConnections }: { onConnections: () => void }) {
+export function WhereSessionsRun() {
   const targets = useSessionStore(state => state.meta?.targets);
   const noEngine = useSessionStore(state => state.meta?.no_container_engine ?? false);
   const folded = useDesktop(state => state.collapsed['group:where-sessions-run'] ?? false);
@@ -87,7 +87,7 @@ export function WhereSessionsRun({ onConnections }: { onConnections: () => void 
               </span>
               <button
                 type="button"
-                onClick={onConnections}
+                onClick={() => useDesktop.getState().openModal({ kind: 'connections' })}
                 title={t('Show the sessions of Mjolnir on another computer in this window')}
                 className="ml-auto inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 hover:bg-raised hover:text-fg"
               >

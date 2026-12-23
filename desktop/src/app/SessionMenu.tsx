@@ -21,6 +21,7 @@ import { refreshSessionDetail, selectDetailLoading, selectDetailError, selectSes
 import { useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
+import { DesktopModal } from './DesktopModal';
 import { openSessionResume } from './sessionNavigation';
 import { useDesktop, type SessionMenuAnchor } from './store';
 import { Button } from './ui';
@@ -146,7 +147,7 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
       },
     ],
     [
-      session.lifecycle === 'live' && capabilities.open && { id: 'push', label: t('Push branch…'), icon: <Upload size={14} />, run: () => desktop.set({ pushBranchFor: id }) },
+      session.lifecycle === 'live' && capabilities.open && { id: 'push', label: t('Push branch…'), icon: <Upload size={14} />, run: () => desktop.openModal({ kind: 'push-branch', sessionId: id }) },
       capabilities.move_session && session.verdict.move_session === 'ready' && session.workspace_id
         ? { id: 'move', label: t('Move to another target…'), icon: <MoveRight size={14} />, run: () => ui.navigate({ name: 'move', workspaceId: session.workspace_id ?? '', sessionId: id }) }
         : undefined,
@@ -190,39 +191,47 @@ function PushBranchDialog({ session, onClose }: { session: SessionRow; onClose: 
     }
   };
   return (
-    <div className="fixed inset-0 z-[60] flex justify-center bg-black/40 pt-[16vh]" onMouseDown={onClose}>
-      <form
-        role="dialog"
-        aria-label={t('Push branch')}
-        className="h-fit w-[440px] rounded-lg border border-line bg-surface p-4 shadow-2xl"
-        onMouseDown={event => event.stopPropagation()}
-        onSubmit={event => {
-          event.preventDefault();
-          void push();
-        }}
-      >
-        <h2 className="text-[15px] font-semibold">{t('Push branch')}</h2>
-        <p className="mt-1 truncate text-[12px] text-muted">{session.title || session.id}</p>
-        <p className="mt-1 text-[12px] text-muted">
-          {t("Pushes the session's committed work to this branch on the repository's push remote. Uncommitted changes stay in the session.")}
-        </p>
-        <input
-          autoFocus
-          value={branch}
-          onChange={event => setBranch(event.target.value)}
-          placeholder={t('Branch name, for example fix/login')}
-          aria-label={t('Branch name')}
-          className="mt-3 h-8 w-full rounded border border-line bg-bg px-2 font-mono text-[12px] outline-none focus:border-accent"
-        />
-        {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
-        <div className="mt-3 flex justify-end gap-2">
-          <Button onClick={onClose}>{t('Cancel')}</Button>
-          <button type="submit" disabled={busy || !branch.trim()} className="inline-flex h-7 items-center gap-1.5 rounded bg-accent px-3 text-[12px] font-medium text-accent-fg disabled:opacity-50">
-            {busy && <LoaderCircle size={13} className="animate-spin" aria-hidden />} {t('Push')}
-          </button>
-        </div>
-      </form>
-    </div>
+    <form
+      onSubmit={event => {
+        event.preventDefault();
+        void push();
+      }}
+    >
+      <h2 className="text-[15px] font-semibold">{t('Push branch')}</h2>
+      <p className="mt-1 truncate text-[12px] text-muted">{session.title || session.id}</p>
+      <p className="mt-1 text-[12px] text-muted">
+        {t("Pushes the session's committed work to this branch on the repository's push remote. Uncommitted changes stay in the session.")}
+      </p>
+      <input
+        autoFocus
+        value={branch}
+        onChange={event => setBranch(event.target.value)}
+        placeholder={t('Branch name, for example fix/login')}
+        aria-label={t('Branch name')}
+        className="mt-3 h-8 w-full rounded border border-line bg-bg px-2 font-mono text-[12px] outline-none focus:border-accent"
+      />
+      {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
+      <div className="mt-3 flex justify-end gap-2">
+        <Button onClick={onClose}>{t('Cancel')}</Button>
+        <button type="submit" disabled={busy || !branch.trim()} className="inline-flex h-7 items-center gap-1.5 rounded bg-accent px-3 text-[12px] font-medium text-accent-fg disabled:opacity-50">
+          {busy && <LoaderCircle size={13} className="animate-spin" aria-hidden />} {t('Push')}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function PushBranchModal({ sessionId, onClose }: { sessionId: string; onClose: () => void }) {
+  useRetainedSessionDetail(sessionId);
+  const session = useSessionStore(state => selectSessionRow(state, sessionId));
+  useEffect(() => {
+    if (!session) onClose();
+  }, [session, onClose]);
+  if (!session) return null;
+  return (
+    <DesktopModal label={t('Push branch')} onClose={onClose} top="pt-[16vh]" className="w-[440px] p-4">
+      <PushBranchDialog key={sessionId} session={session} onClose={onClose} />
+    </DesktopModal>
   );
 }
 
@@ -362,11 +371,9 @@ function PendingPopup({ menu, error }: { menu: SessionMenuAnchor; error?: string
   );
 }
 
-/** Draws the open session menu and the Push branch dialog it can start. Mounted once, by the app. */
+/** Draws the open session menu. Mounted once, by the app. */
 export function SessionMenuHost() {
   const menu = useDesktop(state => state.sessionMenu);
-  const pushId = useDesktop(state => state.pushBranchFor);
-  const pushing = useSessionStore(state => (pushId ? selectSessionRow(state, pushId) : undefined));
   const menuId = menu?.sessionId;
   const menuLoading = useSessionStore(state => (menuId ? selectDetailLoading(state, menuId) : false));
   const menuError = useSessionStore(state => (menuId ? selectDetailError(state, menuId) : undefined));
@@ -374,18 +381,15 @@ export function SessionMenuHost() {
   const fallback = menuError ? undefined : menu?.row;
   const session = useSessionStore(state => (menu ? selectSessionRowOr(state, menu.sessionId, fallback) : undefined));
   useRetainedSessionDetail(menuId);
-  useRetainedSessionDetail(pushId);
-  // A session that goes away takes its menu and its dialog with it.
+  // A session that goes away takes its menu with it.
   useEffect(() => {
     const current = useSessionStore.getState();
     if (menu && !session && !menuLoading && !menuError && !selectDetailLoading(current, menu.sessionId) && !selectDetailError(current, menu.sessionId) && !selectSessionRow(current, menu.sessionId)) useDesktop.getState().set({ sessionMenu: null });
-    if (pushId && !pushing) useDesktop.getState().set({ pushBranchFor: null });
-  }, [menu, session, menuLoading, menuError, pushId, pushing]);
+  }, [menu, session, menuLoading, menuError]);
   return (
     <>
       {menu && session && <Popup menu={menu} session={session} />}
       {menu && !session && (menuLoading || menuError) && <PendingPopup menu={menu} error={menuError} />}
-      {pushing && <PushBranchDialog key={pushing.id} session={pushing} onClose={() => useDesktop.getState().set({ pushBranchFor: null })} />}
     </>
   );
 }
