@@ -420,7 +420,7 @@ func TestANotificationAndDeferredTurnDonateNoQuotaToThePrompt(t *testing.T) {
 	relay := NewRelayCell(durable)
 	monitor := newKimiTaskMonitor(kimiHome{path: fixture.home})
 	ctx := context.Background()
-	if err := monitor.attach(ctx, kimiMonitorTestSession, relay); err != nil {
+	if err := monitor.attach(ctx, kimiMonitorTestSession, nil, relay); err != nil {
 		t.Fatal(err)
 	}
 	kimiMonitorFinishStartup(t, ctx, monitor, relay)
@@ -522,7 +522,7 @@ func TestBackgroundWorkIsUnknownUntilTheJournalReachesTheEndOfTheTurn(t *testing
 		relay := NewRelayCell(durable)
 		monitor := newKimiTaskMonitor(kimiHome{path: fixture.home})
 		ctx := t.Context()
-		rtNoErr(monitor.attach(ctx, kimiMonitorTestSession, relay))
+		rtNoErr(monitor.attach(ctx, kimiMonitorTestSession, nil, relay))
 		kimiMonitorFinishStartup(t, ctx, monitor, relay)
 		relay.Write(func(state *DurableRelay) {
 			rtMust(state.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}))
@@ -588,7 +588,7 @@ func TestPromptUsageAndFailureStayWithThePromptOwnedTurn(t *testing.T) {
 	relay := NewRelayCell(durable)
 	monitor := newKimiTaskMonitor(kimiHome{path: fixture.home})
 	ctx := context.Background()
-	if err := monitor.attach(ctx, kimiMonitorTestSession, relay); err != nil {
+	if err := monitor.attach(ctx, kimiMonitorTestSession, nil, relay); err != nil {
 		t.Fatal(err)
 	}
 	// Finish the startup handshake so later scans are live.

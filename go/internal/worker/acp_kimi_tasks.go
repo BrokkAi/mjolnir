@@ -208,7 +208,9 @@ func (t KimiNativeTurn) clone() KimiNativeTurn {
 
 // KimiWireFollower incrementally follows one Kimi main-agent wire stream.
 type KimiWireFollower struct {
-	wirePath       string
+	wirePath string
+	// leftOpen is the work an earlier Kimi process left unfinished here.
+	leftOpen       *kimiOpenWork
 	offset         uint64
 	nextLineNumber uint64
 	partial        []byte
@@ -226,17 +228,18 @@ type KimiWireFollower struct {
 	stamp            *FileStamp
 }
 
-// NewKimiWireFollower constructs an unopened follower. The first Refresh
-// performs an initial scan; KimiWireFollowerOpen is convenient when the
-// caller wants that initial scan to be explicit. A live trailing line
-// without a newline is retained as partial input.
-func NewKimiWireFollower(wirePath string) *KimiWireFollower {
-	return &KimiWireFollower{wirePath: wirePath}
+// NewKimiWireFollower constructs an unopened follower for a journal in which
+// an earlier process left leftOpen unfinished. The first Refresh performs an
+// initial scan; KimiWireFollowerOpen is convenient when the caller wants that
+// initial scan to be explicit. A live trailing line without a newline is
+// retained as partial input.
+func NewKimiWireFollower(wirePath string, leftOpen *kimiOpenWork) *KimiWireFollower {
+	return &KimiWireFollower{wirePath: wirePath, leftOpen: leftOpen}
 }
 
 // KimiWireFollowerOpen opens and fully scans a wire stream into a follower.
-func KimiWireFollowerOpen(wirePath string) (*KimiWireFollower, error) {
-	follower := NewKimiWireFollower(wirePath)
+func KimiWireFollowerOpen(wirePath string, leftOpen *kimiOpenWork) (*KimiWireFollower, error) {
+	follower := NewKimiWireFollower(wirePath, leftOpen)
 	if _, err := follower.Rescan(); err != nil {
 		return nil, err
 	}
@@ -525,6 +528,7 @@ func (f *KimiWireFollower) Rescan() (KimiTaskSnapshot, error) {
 	if err := parseAppend(&tracker, &partial, &lineCount, bytes, f.wirePath, &changes, &[]string{}); err != nil {
 		return KimiTaskSnapshot{}, err
 	}
+	tracker.endLeftOpen(f.leftOpen)
 	finishChanges(&tracker, &changes)
 	stamp, err := fileStamp(f.wirePath)
 	if err != nil {
@@ -926,6 +930,59 @@ func (t *TaskTracker) apply(event TaskEvent) {
 			t.nativeAgents[kind.TaskID] = agent
 		}
 		delete(t.active, kind.TaskID)
+	}
+}
+
+// kimiOpenWork is the turn and the tasks a Kimi journal shows unfinished.
+type kimiOpenWork struct {
+	turn  *NativeTurn
+	tasks map[string]KimiBackgroundTask
+}
+
+// readKimiOpenWork reads what the session that spec resumes has unfinished.
+// Called while no Kimi process runs, that is what dead processes left behind.
+func readKimiOpenWork(spec *LaunchSpec) (*kimiOpenWork, error) {
+	key := spec.Harness.HomeEnv()
+	home, ok := core.LookupEnvironment(spec.Environment, key)
+	if !ok {
+		return nil, fmt.Errorf("the Kimi launch has no %s", key)
+	}
+	sessionDir, err := ResolveSessionDir(spec.Harness.HomeFromEnvironment(home), *spec.ResumeSession)
+	if err != nil {
+		return nil, err
+	}
+	follower, err := KimiWireFollowerOpen(kimiMainWirePath(sessionDir), nil)
+	if err != nil {
+		return nil, err
+	}
+	work := &kimiOpenWork{tasks: follower.tracker.active}
+	if turn := follower.tracker.turn; turn != nil && !turn.ended {
+		work.turn = turn
+	}
+	return work, nil
+}
+
+// kimiMainWirePath is the main agent's journal in a Kimi session directory.
+func kimiMainWirePath(sessionDir string) string {
+	return filepath.Join(sessionDir, "agents/main/wire.jsonl")
+}
+
+// endLeftOpen ends the turn and the tasks an earlier Kimi process left open.
+// That process can no longer end them, and Kimi neither resumes them nor
+// journals their end when it loads the session (#2221). They are recognized by
+// ID and opening record, not by their place in the file or their age: Kimi can
+// rewrite the journal when it loads it, and the clock can be set back.
+func (t *TaskTracker) endLeftOpen(left *kimiOpenWork) {
+	if left == nil {
+		return
+	}
+	if t.turn != nil && left.turn != nil && t.turn.startedAtMs == left.turn.startedAtMs && t.turn.sameTurn(left.turn) {
+		t.turn.ended = true
+	}
+	for id, task := range left.tasks {
+		if active, ok := t.active[id]; ok && active.StartedAtMs == task.StartedAtMs {
+			t.apply(TaskEvent{kind: TaskEventKindTerminated{TaskID: id, State: core.NativeAgentStateDisconnected}})
+		}
 	}
 }
 

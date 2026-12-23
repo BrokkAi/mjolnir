@@ -370,7 +370,7 @@ func TestKimiNativeSuccessorThatEndsInTheSameBatchPublishesItsFinish(t *testing.
 	}
 }
 
-func TestKimiNativeBaselineTurnIsHistoryButBaselineOpenStillOpens(t *testing.T) {
+func TestKimiNativeEndedBaselineTurnIsHistoryAndAnOpenOneOpens(t *testing.T) {
 	relay := kimiNativeRelay(t, t.TempDir())
 	historical := kimiNativeTurnFixture(kimiTurnNumber(1), 1_000, true, true, true)
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{historical}))
@@ -382,7 +382,7 @@ func TestKimiNativeBaselineTurnIsHistoryButBaselineOpenStillOpens(t *testing.T) 
 
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNativeTurnFixture(kimiTurnNumber(2), 2_000, false, true, true)}))
 	if relay.snapshot.HarnessTurn == nil {
-		t.Fatal("an open baseline turn re-opens after a restart")
+		t.Fatal("a turn Kimi started before the first scan opens")
 	}
 }
 

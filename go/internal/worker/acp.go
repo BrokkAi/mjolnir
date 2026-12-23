@@ -1081,6 +1081,9 @@ type BridgeSessionOpen struct {
 	// stale turn, so another stale-turn failure in a row does not replace it
 	// again.
 	mcodeStaleTurnRestarted *bool
+	// kimiLeftOpen is the work Kimi's journal showed unfinished before this
+	// bridge process started.
+	kimiLeftOpen *kimiOpenWork
 }
 
 // takePendingReloadAck is Rust's `pending_reload_ack.take()`: the waiting
@@ -1562,6 +1565,14 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 			}
 		} else if instructionFile != "" {
 			extraArgs = []string{"--append-system-prompt-file", instructionFile}
+		}
+	}
+	if launch.Harness == core.HarnessKindKimi && launch.ResumeSession != nil {
+		// No Kimi process runs now, so nothing else writes the journal.
+		var err error
+		if sessionOpen.kimiLeftOpen, err = readKimiOpenWork(&launch); err != nil {
+			slog.Warn("could not read what the previous Kimi process left unfinished; a turn it left open will show as running until it is stopped",
+				"session_id", *launch.ResumeSession, "error", err)
 		}
 	}
 	child, stdin, stdout, stderr, err := startBridgeProcess(&launch, extraArgs...)

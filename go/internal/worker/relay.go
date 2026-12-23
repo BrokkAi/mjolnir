@@ -3114,11 +3114,6 @@ func (r *DurableRelay) applyKimiNativeTurn(turn *KimiNativeTurn, heldAlreadyCoun
 		r.noteKimiNotificationTurn(turn)
 	}
 
-	if turn.Baseline && !reclassifyAsLive {
-		// An open baseline turn is the design's restart-resume case.
-		return r.openKimiHarnessTurn(turn)
-	}
-
 	if turn.Ended {
 		// It opened and ended between scans (or its origin arrived after the
 		// prompt boundary): journal the boundary once so its outcome (and a

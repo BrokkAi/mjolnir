@@ -2312,7 +2312,7 @@ func TestKimiDiagnosticIsEnrichedBeforeDurableCompletion(t *testing.T) {
 	relay := newTestRelayCell(t, durable)
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
-	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, nil, relay))
 	flushKimiStartupTurns(t, ctx, monitor, relay)
 	// Large intervening output exercises the existing bounded native follower.
 	runtimeRelayWriteFile(t, wire, runtimeRelayJSONLines(t,
@@ -2366,7 +2366,7 @@ func TestAnEmptyKimiTurnWithAJournalledLoginFailureReportsTheFailure(t *testing.
 	relay := newTestRelayCell(t, durable)
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
-	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, nil, relay))
 	flushKimiStartupTurns(t, ctx, monitor, relay)
 	// What Kimi Code 2.0.2 journals for the turn, as in the issue.
 	runtimeRelayWriteFile(t, wire, runtimeRelayJSONLines(t,
@@ -2449,7 +2449,7 @@ func TestKimiTurnUsageIsRecordedFromNativeRecords(t *testing.T) {
 	relay := newTestRelayCell(t, durable)
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
-	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, nil, relay))
 	flushKimiStartupTurns(t, ctx, monitor, relay)
 	runtimeRelayWriteFile(t, wire, runtimeRelayJSONLines(t,
 		map[string]any{"type": "turn.started", "agentId": "main", "turnId": 1, "time": started},
@@ -2537,7 +2537,7 @@ func TestKimiNativeTaskLevelBlocksReplacementUntilTermination(t *testing.T) {
 	relay := runtimeRelayKimiConfigured(t, filepath.Join(temp, "relay"))
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
-	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, nil, relay))
 
 	taskQuery := func() acpschema.SessionUpdate {
 		status := acpschema.ToolCallStatusCompleted
@@ -2631,7 +2631,7 @@ func TestKimiNativeTaskMonitorFollowsNewestSessionIndexWire(t *testing.T) {
 	relay := runtimeRelayKimiConfigured(t, filepath.Join(temp, "relay"))
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
-	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, nil, relay))
 	if got := runtimeRelayOperationalState(relay).NativeAgentCount; got != 1 {
 		t.Fatalf("native agents = %d", got)
 	}
@@ -2671,7 +2671,7 @@ func TestKimiNativeTaskMonitorRetainsTasksAndDeduplicatesFailureWarning(t *testi
 	relay := runtimeRelayKimiConfigured(t, filepath.Join(temp, "relay"))
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
-	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, nil, relay))
 	runtimeRelayMust(t, os.Remove(filepath.Join(home, "session_index.jsonl")))
 
 	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
@@ -3906,6 +3906,39 @@ func TestHarnessRestartingInterruptsInFlightCommands(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A restart can overtake a claimed stop before the session takes it up. Only
+// a stop the session accepted ended the turn.
+func TestARestartCompletesOnlyTheStopTheSessionAccepted(t *testing.T) {
+	for _, accepted := range []bool{true, false} {
+		durable := runtimeRelayOpen(t, t.TempDir(), "1.0.0")
+		durable.SetHarnessTurnPolicy(HarnessTurnPolicyClaudeAdapter)
+		_, err := durable.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1})
+		runtimeRelayMust(t, err)
+		runtimeRelayTestsSubmit(t, durable, "stop-turn", durable.OperationalState().TurnControls.Interrupt)
+		inFlight := map[string]core.RelayCommand{}
+		runtimeRelayClaimInto(t, durable, inFlight)
+		if accepted {
+			durable.acpStopID = "stop-turn"
+		}
+		relay := newTestRelayCell(t, durable)
+		runtimeRelayRecord(t, relay, inFlight, core.RuntimeEventHarnessRestarting{Message: "ACP bridge exited"})
+
+		var completed, interrupted bool
+		for _, event := range runtimeRelayLockedEvents(t, relay) {
+			switch observation := event.Observation.(type) {
+			case core.RelayObservationCommandCompleted:
+				completed = completed || observation.CommandID == "stop-turn"
+			case core.RelayObservationCommandInterrupted:
+				interrupted = interrupted || observation.CommandID == "stop-turn"
+			default:
+			}
+		}
+		if completed != accepted || interrupted == accepted {
+			t.Fatalf("accepted=%t: completed=%t, interrupted=%t", accepted, completed, interrupted)
+		}
 	}
 }
 
@@ -11342,7 +11375,7 @@ func TestKimiNativeWireTurnOpensAndSettlesTheRelayTurn(t *testing.T) {
 	relay := newTestRelayCell(t, kimiNativeTestRelay(t, filepath.Join(temp, "relay")))
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
-	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, nil, relay))
 	flushKimiStartupTurns(t, ctx, monitor, relay)
 	var open bool
 	relay.Write(func(guard *DurableRelay) {
@@ -11398,7 +11431,7 @@ func TestKimiNativeWireFailureSettlesWithTheErrorStopReason(t *testing.T) {
 	relay := newTestRelayCell(t, kimiNativeTestRelay(t, filepath.Join(temp, "relay")))
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
-	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, nil, relay))
 	flushKimiStartupTurns(t, ctx, monitor, relay)
 	appendKimiRuntimeWire(t, wire, kimiWireNotificationTurn(1, 1_000))
 	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
@@ -11425,7 +11458,7 @@ func TestKimiNativeWireReplacementBatchSettlesThenOpensInOrder(t *testing.T) {
 	relay := newTestRelayCell(t, kimiNativeTestRelay(t, filepath.Join(temp, "relay")))
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
-	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, nil, relay))
 	flushKimiStartupTurns(t, ctx, monitor, relay)
 	appendKimiRuntimeWire(t, wire, kimiWireNotificationTurn(1, 1_000))
 	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
@@ -11494,7 +11527,7 @@ func TestKimiNativePromptBoundaryHoldsTheWireSuccessor(t *testing.T) {
 	relay := newTestRelayCell(t, durable)
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
-	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, nil, relay))
 	// An earlier poll sees the prompt's own turn open.
 	appendKimiRuntimeWire(t, wire, kimiWirePromptTurn(1, started))
 	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
@@ -11554,7 +11587,7 @@ func TestKimiNativeWireSplitStartedThenOriginIsHeld(t *testing.T) {
 	relay := newTestRelayCell(t, durable)
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
-	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, nil, relay))
 	noStart := func(what string) {
 		t.Helper()
 		relay.Write(func(guard *DurableRelay) {
@@ -11611,7 +11644,7 @@ func TestKimiNativeFirstScanHoldsAnAlreadyOpenNotificationTurn(t *testing.T) {
 	relay := newTestRelayCell(t, durable)
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
-	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, nil, relay))
 	var open bool
 	var startedEarly bool
 	relay.Write(func(guard *DurableRelay) {
@@ -11661,7 +11694,7 @@ func TestKimiNativeTerminationAndOpenerInOneScanLeaveNoIdleGap(t *testing.T) {
 	relay := newTestRelayCell(t, kimiNativeTestRelay(t, filepath.Join(temp, "relay")))
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
-	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, nil, relay))
 	flushKimiStartupTurns(t, ctx, monitor, relay)
 	var commands int
 	relay.Write(func(guard *DurableRelay) {
@@ -11751,7 +11784,7 @@ func TestKimiNativeWireTaskThatStartsAndEndsBetweenScansArmsTheGap(t *testing.T)
 	relay := newTestRelayCell(t, kimiNativeTestRelay(t, filepath.Join(temp, "relay")))
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
-	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, nil, relay))
 	flushKimiStartupTurns(t, ctx, monitor, relay)
 
 	// Both records arrive in one incremental append; the task level never
