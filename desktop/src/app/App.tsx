@@ -21,7 +21,7 @@ import { CommandPalette, SHORTCUTS, ShortcutsDialog, shortcutKeys, StatusBar, Ti
 import { Conversation, useSplitConversation } from './Conversation';
 import { FindBar, openFind } from './FindBar';
 import { openNewSession } from './newSession';
-import { ConnectionsDialog, isPageRoute, Page } from './Pages';
+import { AddRemoteForm, ConnectionsDialog, isPageRoute, Page } from './Pages';
 import { PhoneDialog } from './PhoneDialog';
 import { openSessionMenuFromHeader, SessionMenuHost } from './SessionMenu';
 import { canNavigate, clearRecentSessions, cycleRecentSession, finishRecentSessionCycle, focusOtherPane, openPriority, recordFocusedSession } from './sessionNavigation';
@@ -390,13 +390,38 @@ function Boot({ onConnections }: { onConnections: () => void }) {
   }
   const message = noDaemon ?? (error && !finding ? tf('Could not reach the Mjolnir daemon: %s', error) : null);
   if (!message) return <Starting connection={connection} onConnections={onConnections} />;
+  if (bridge && noDaemon) {
+    // Not finding a daemon here is an ordinary start for a computer that uses
+    // Mjolnir on another one, so the screen leads with connecting to it. What
+    // `mj` printed is kept out of the way, for whoever needs it.
+    const saved = connection?.connections.some(item => !item.local) ?? false;
+    return (
+      <main className="drag-region grid h-full place-items-center overflow-y-auto bg-bg p-6">
+        <div className="no-drag flex w-full max-w-lg flex-col gap-4 rounded-lg border border-line bg-surface p-6 shadow-xl">
+          <div>
+            <h1 className="text-[17px] font-semibold">{t('No Mjolnir daemon found on this computer')}</h1>
+            <p className="mt-1 text-[13px] text-muted">{t('Connect to Mjolnir running on another computer to see and run its sessions here.')}</p>
+          </div>
+          <AddRemoteForm />
+          <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3 text-[12px] text-muted">
+            <Button onClick={() => void bridge?.retryLocal()}>{t('Look on this computer again')}</Button>
+            {saved && <Button onClick={onConnections}>{t('Connections…')}</Button>}
+          </div>
+          <details className="-mt-2 text-[12px] text-muted">
+            <summary className="cursor-pointer select-none">{t('Details')}</summary>
+            <pre className="mt-2 max-h-40 select-text overflow-y-auto whitespace-pre-wrap break-all rounded border border-line bg-bg p-2 font-mono text-[11px]">{noDaemon}</pre>
+          </details>
+        </div>
+      </main>
+    );
+  }
   return (
     <main className="drag-region grid h-full place-items-center bg-bg p-6">
-      <div role="alert" className="flex max-w-md flex-col items-center gap-3 text-center">
+      <div role="alert" className="no-drag flex max-w-md flex-col items-center gap-3 text-center">
         <p className="text-[15px] font-semibold">{t('Not connected')}</p>
         <p className="select-text whitespace-pre-wrap text-muted">{message}</p>
-        <div className="no-drag flex gap-2">
-          <Button primary onClick={() => (bridge && noDaemon ? void bridge.retryLocal() : void useSessionStore.getState().boot())}>{t('Try again')}</Button>
+        <div className="flex gap-2">
+          <Button primary onClick={() => void useSessionStore.getState().boot()}>{t('Try again')}</Button>
           {bridge && <Button onClick={onConnections}>{t('Connections…')}</Button>}
         </div>
       </div>

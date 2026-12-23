@@ -514,8 +514,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     } catch (error) {
       if (generation !== bootGeneration) return;
       if (error instanceof ApiError && error.status === 401) return; // `handleSignedOut` already ran
-      set({ auth: 'checking', bootError: error instanceof Error ? error.message : String(error) });
-      useUiStore.getState().pushToast('error', tf('Could not load Mjolnir: %s', describe(error)));
+      // The boot screen, which stays up while auth is 'checking', shows this.
+      set({ auth: 'checking', bootError: describe(error) });
     }
   },
 

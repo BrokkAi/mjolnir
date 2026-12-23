@@ -1193,11 +1193,6 @@
         "desktop/src/app/Pages.tsx"
       ]
     },
-    "Add and test": {
-      "in": [
-        "desktop/src/app/Pages.tsx"
-      ]
-    },
     "Add entry": {
       "in": [
         "web/src/features/settings/SettingsView.tsx"
@@ -2003,6 +1998,11 @@
         "desktop/src/app/Pages.tsx"
       ]
     },
+    "Connect to Mjolnir running on another computer to see and run its sessions here.": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
     "Connecting to %s…": {
       "in": [
         "desktop/src/app/App.tsx"
@@ -2257,8 +2257,7 @@
     },
     "Could not load Mjolnir: %s": {
       "in": [
-        "web/src/App.tsx",
-        "web/src/stores/useSessionStore.ts"
+        "web/src/App.tsx"
       ]
     },
     "Could not load notification support. Reload and try again.": {
@@ -2632,6 +2631,7 @@
     },
     "Details": {
       "in": [
+        "desktop/src/app/App.tsx",
         "web/src/features/conversation/TranscriptRow.tsx"
       ]
     },
@@ -3898,6 +3898,11 @@
         "web/src/features/settings/ProfileLoginDialog.tsx"
       ]
     },
+    "Look on this computer again": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
     "Looking for Mjolnir on this computer…": {
       "in": [
         "desktop/src/app/App.tsx"
@@ -4199,7 +4204,7 @@
         "web/src/features/settings/SettingsView.tsx"
       ]
     },
-    "Name, for example forge": {
+    "Name (optional)": {
       "in": [
         "desktop/src/app/Pages.tsx"
       ]
@@ -4311,6 +4316,11 @@
     "No Guardian reviews recorded yet.": {
       "in": [
         "web/src/features/settings/GuardianStatsCard.tsx"
+      ]
+    },
+    "No Mjolnir daemon found on this computer": {
+      "in": [
+        "desktop/src/app/App.tsx"
       ]
     },
     "No Podman or Docker on this computer. Install one to run sessions in containers here.": {

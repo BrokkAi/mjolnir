@@ -87,29 +87,77 @@ export function Page({ route, onBack, hasConversation }: { route: PageRoute; onB
   );
 }
 
-/** Add, pick and remove daemons. Selecting one reloads the window against it. */
-export function ConnectionsDialog({ onClose }: { onClose: () => void }) {
-  const [state, setState] = useState<ConnectionState | null>(null);
+/**
+ * The address of Mjolnir on another computer, checked and then connected to
+ * at once: the window reloads against it and asks for its viewer code.
+ */
+export function AddRemoteForm({ onCancel }: { onCancel?: () => void }) {
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const refresh = () => void bridge?.state().then(setState);
-  useEffect(refresh, []);
+  const [adding, setAdding] = useState(false);
   const field = 'h-8 w-full rounded border border-line bg-bg px-2 text-[12px] outline-none focus:border-accent';
   const add = async () => {
+    if (!url.trim() || adding) return;
     setError(null);
+    setAdding(true);
     const failure = await bridge?.add({ name: name.trim(), url: url.trim() });
     if (failure) {
       setError(failure);
+      setAdding(false);
       return;
     }
-    setName('');
-    setUrl('');
-    refresh();
+    const next = await bridge?.state();
+    const added = next?.connections.filter(item => !item.local).at(-1);
+    if (added) await bridge?.select(added.id);
+    setAdding(false);
   };
   return (
-    <div className="fixed inset-0 z-[60] flex justify-center bg-black/40 pt-[10vh]" onMouseDown={onClose}>
-      <div role="dialog" aria-label={t('Mjolnir on other computers')} className="h-fit w-[560px] rounded-lg border border-line bg-surface p-4 shadow-2xl" onMouseDown={event => event.stopPropagation()}>
+    <form className="text-left" onSubmit={event => { event.preventDefault(); void add(); }}>
+      <p className="text-[12px] text-muted">
+        {withElements(
+          t('On that machine, %s prints the web viewer address and the viewer code. The address must be reachable from here; the code is asked for when you connect.'),
+          <code className="rounded bg-raised px-1">mj daemon status</code>, // l10n-ignore: the command a person types
+        )}
+      </p>
+      <div className="mt-2 grid grid-cols-2 gap-2">
+        <input className={field} autoFocus placeholder="https://host.tailnet.ts.net:3765" value={url} onChange={event => setUrl(event.target.value)} aria-label={t('Address')} /> {/* l10n-ignore: an example address, not words */}
+        <input className={field} placeholder={t('Name (optional)')} value={name} onChange={event => setName(event.target.value)} aria-label={t('Name')} />
+      </div>
+      {error && <p role="alert" className="mt-2 select-text text-[12px] text-danger">{error}</p>}
+      <div className="mt-3 flex justify-end gap-2">
+        {onCancel && <Button onClick={onCancel}>{t('Close')}</Button>}
+        <button
+          type="submit"
+          disabled={!url.trim() || adding}
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-accent bg-accent px-2.5 text-[12px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-50"
+        >
+          {adding && <LoaderCircle size={13} className="animate-spin" aria-hidden />}
+          {t('Connect')}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/** Add, pick and remove daemons. Selecting one reloads the window against it. */
+export function ConnectionsDialog({ onClose }: { onClose: () => void }) {
+  const [state, setState] = useState<ConnectionState | null>(null);
+  const refresh = () => void bridge?.state().then(setState);
+  useEffect(refresh, []);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  // The screens behind this dialog can be window-drag areas, which on Windows
+  // and macOS take every click inside their bounds, whatever covers them,
+  // unless the covering element opts out: hence no-drag on the backdrop.
+  return (
+    <div className="no-drag fixed inset-0 z-[60] flex justify-center bg-black/40 pt-[10vh]" onMouseDown={onClose}>
+      <div role="dialog" aria-modal="true" aria-label={t('Mjolnir on other computers')} className="h-fit w-[560px] rounded-lg border border-line bg-surface p-4 shadow-2xl" onMouseDown={event => event.stopPropagation()}>
         <h2 className="text-[15px] font-semibold">{t('Mjolnir on other computers')}</h2>
         <p className="mt-1 text-[12px] text-muted">
           {t('This window shows the sessions of one Mjolnir at a time. Connect to Mjolnir running on another computer to see and run its sessions here.')}
@@ -148,23 +196,8 @@ export function ConnectionsDialog({ onClose }: { onClose: () => void }) {
           ))}
           {state && state.connections.length === 0 && <li className="px-3 py-3 text-muted">{t('No daemon found on this computer.')}</li>}
         </ul>
-        {state?.error && <p role="alert" className="mt-2 text-[12px] text-danger">{state.error}</p>}
-        <h3 className="mt-4 text-[11px] font-semibold uppercase tracking-wide text-muted">{t('Add Mjolnir on another computer')}</h3>
-        <p className="mt-1 text-[12px] text-muted">
-          {withElements(
-            t('On that machine, %s prints the web viewer address and the viewer code. The address must be reachable from here; the code is asked for when you connect.'),
-            <code className="rounded bg-raised px-1">mj daemon status</code>, // l10n-ignore: the command a person types
-          )}
-        </p>
-        <div className="mt-2 grid grid-cols-2 gap-2">
-          <input className={field} placeholder={t('Name, for example forge')} value={name} onChange={event => setName(event.target.value)} aria-label={t('Name')} />
-          <input className={field} placeholder="https://host.tailnet.ts.net:3765" value={url} onChange={event => setUrl(event.target.value)} aria-label={t('Address')} /> {/* l10n-ignore: an example address, not words */}
-        </div>
-        {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
-        <div className="mt-3 flex justify-end gap-2">
-          <Button onClick={onClose}>{t('Close')}</Button>
-          <Button primary disabled={!name.trim() || !url.trim()} onClick={() => void add()}>{t('Add and test')}</Button>
-        </div>
+        <h3 className="mt-4 mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted">{t('Add Mjolnir on another computer')}</h3>
+        <AddRemoteForm onCancel={onClose} />
       </div>
     </div>
   );
