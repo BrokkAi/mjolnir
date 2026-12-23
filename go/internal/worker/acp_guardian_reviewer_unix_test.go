@@ -82,6 +82,7 @@ while True:
 
 func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T) {
 	source := t.TempDir()
+	root := t.TempDir()
 	for _, harness := range []core.HarnessKind{
 		core.HarnessKindCodex,
 		core.HarnessKindClaude,
@@ -177,7 +178,7 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			write(filepath.Join(home, ".data/opencode/opencode.db"), "the session's database")
 		default:
 		}
-		profile, err := reviewerProfileStage(harness, environment, args)
+		profile, err := reviewerProfileStage(root, harness, environment, args)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -185,6 +186,9 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			t.Fatalf("%s staged no profile", harness)
 		}
 		defer reviewerRemoveProfile(profile)
+		if filepath.Dir(profile) != filepath.Join(root, reviewerHomesDirectory) {
+			t.Fatalf("%s reviewer profile %s is outside the worker root", harness, profile)
+		}
 		if runtime.GOOS != "windows" {
 			if info, err := os.Stat(profile); err != nil || info.Mode().Perm() != 0o700 {
 				t.Fatalf("%s reviewer profile mode %v %v", harness, info, err)
@@ -371,6 +375,10 @@ func TestKimiGuardianReviewerIsolatesSupervisorProfile(t *testing.T) {
 	staged, err := AcpSupervisorSpecRead(launch.args[len(launch.args)-1])
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Destroy removes the worker root, so a home there cannot outlive it.
+	if filepath.Dir(launch.profile) != filepath.Join(root, reviewerHomesDirectory) {
+		t.Fatalf("reviewer profile %q is outside the worker root", launch.profile)
 	}
 	reviewerHome := core.HarnessKindKimi.HomeFromEnvironment(staged.Environment[core.HarnessKindKimi.HomeEnv()])
 	if reviewerHome == home || !strings.HasPrefix(reviewerHome, launch.profile) {

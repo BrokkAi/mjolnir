@@ -52,12 +52,13 @@ const (
 	// "archived" before the verb was renamed, so the alias keeps those
 	// records loading.
 	SessionStateStopped SessionState = "stopped"
-	// SessionStateParked: a Mjolnir sub-agent whose turn ended and whose
-	// parent was told: its worker process tree is stopped so it holds no
-	// processes in the parent's container, while its record, relation,
-	// target locator and worker root (relay journal, native session id)
-	// stay. Only a parent's send_message starts it again. Nothing that
-	// connects to, reconnects, recovers or upgrades live sessions acts on it.
+	// SessionStateParked: an idle session whose worker process tree is
+	// stopped so it holds no processes, while its record, relation, target
+	// locator and worker root (relay journal, native session id) stay. A
+	// sub-agent is parked once its turn ended and its parent was told, and
+	// only a message to it starts it again. A top-level session starts for
+	// any message that calls for a turn. Nothing that connects to,
+	// reconnects, recovers or upgrades live sessions acts on a parked one.
 	SessionStateParked                SessionState = "parked"
 	SessionStateLost                  SessionState = "lost"
 	SessionStateError                 SessionState = "error"

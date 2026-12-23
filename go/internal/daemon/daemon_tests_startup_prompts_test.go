@@ -333,8 +333,8 @@ func TestSessionMessagesWhileStartingFollowTheFirstPrompt(t *testing.T) {
 		if row.TargetSessionID != "session-1" {
 			t.Fatalf("mailbox row target = %q, want session-1", row.TargetSessionID)
 		}
-		if row.Unpark {
-			t.Fatal("a session message unparks its target")
+		if !row.Unpark {
+			t.Fatal("a session message cannot start a target that is parked later")
 		}
 		var event core.MailboxEvent
 		if err := json.Unmarshal([]byte(row.EventJSON), &event); err != nil {
