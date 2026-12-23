@@ -325,7 +325,7 @@ func askDecisionQuestionWith(conn *Connection, in AskDecisionQuestionInput) (Ask
 		if err := stampDecisionChange(tx, c.DecisionID); err != nil {
 			return out, err
 		}
-		queued, err := EnqueueMailboxEventWith(tx, event.Key, c.SessionID, string(encoded), true, false)
+		queued, err := EnqueueTurnMailboxEventWith(tx, event.Key, c.SessionID, string(encoded), true)
 		if err != nil {
 			return out, err
 		}
@@ -533,7 +533,7 @@ func respondDecisionInTx(tx *Transaction, in RespondDecisionInput) (RespondDecis
 	if err != nil {
 		return out, err
 	}
-	_, err = EnqueueMailboxEventWith(tx, event.Key, in.SessionID, string(encoded), true, false)
+	_, err = EnqueueTurnMailboxEventWith(tx, event.Key, in.SessionID, string(encoded), true)
 	if err != nil {
 		return out, err
 	}

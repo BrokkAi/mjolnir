@@ -2386,7 +2386,7 @@ func mailboxTestColumn(t *testing.T, conn Queryer, query string, args ...any) []
 
 func TestDeliverableMailboxEventsSkipsHeldRecipients(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite3")
-	for _, id := range []string{"live", "suspended", "closed", "parked"} {
+	for _, id := range []string{"live", "suspended", "closed", "parked", "parked-wake", "failed", "failed-message", "failed-child"} {
 		record := session(id, "project")
 		if err := SaveSessionTo(path, &record); err != nil {
 			t.Fatal(err)
@@ -2400,26 +2400,89 @@ func TestDeliverableMailboxEventsSkipsHeldRecipients(t *testing.T) {
 	mailboxTestExec(t, conn, "UPDATE sessions SET state='running' WHERE session_id='live'")
 	mailboxTestExec(t, conn, "UPDATE sessions SET state='stopped', close_kind='suspend' WHERE session_id='suspended'")
 	mailboxTestExec(t, conn, "UPDATE sessions SET state='stopped', close_kind='close' WHERE session_id='closed'")
-	mailboxTestExec(t, conn, "UPDATE sessions SET state='parked' WHERE session_id='parked'")
+	mailboxTestExec(t, conn, "UPDATE sessions SET state='parked' WHERE session_id IN ('parked', 'parked-wake')")
+	mailboxTestExec(t, conn, "UPDATE sessions SET state='error', archived=1 WHERE session_id IN ('failed', 'failed-message', 'failed-child')")
+	relation, err := json.Marshal(testSubagent("live", "failed-child"))
+	mailboxTestMust(t, err)
+	mailboxTestExec(t, conn, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('failed-child','live','key',?1)", string(relation))
 	for _, row := range []struct {
 		id, kind string
 		unpark   int
 	}{
 		{"live", "github_comment", 0}, {"suspended", "parent_message", 1},
 		{"closed", "parent_message", 0}, {"parked", "github_comment", 0},
+		{"parked-wake", "github_comment", 1},
+		// A closed sub-agent refuses waking mail; a closed top-level session
+		// refuses only messages, because the user can still resume it.
+		{"failed", "github_comment", 1}, {"failed-message", "session_message", 1},
+		{"failed-child", "github_comment", 1},
 	} {
 		mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES (?1,?1,?2,0,?3,'now')`, row.id, `{"body":{"type":"`+row.kind+`"}}`, row.unpark)
 	}
-	entries, err := deliverableMailboxEventsWith(conn, nil, 10)
-	if err != nil {
-		t.Fatal(err)
+	check := func(want ...string) {
+		t.Helper()
+		entries, err := deliverableMailboxEventsWith(conn, nil, 10)
+		mailboxTestMust(t, err)
+		var ids []string
+		for _, entry := range entries {
+			ids = append(ids, entry.TargetSessionID)
+		}
+		if !reflect.DeepEqual(ids, want) {
+			t.Fatalf("deliverable = %v, want %v", ids, want)
+		}
 	}
-	var ids []string
+	check("closed", "failed-child", "failed-message", "live", "parked-wake")
+	resumed := session("failed", "project")
+	resumed.State = core.SessionStateRunning
+	mailboxTestMust(t, saveResumedSessionTo(path, &resumed, nil))
+	check("closed", "failed", "failed-child", "failed-message", "live", "parked-wake")
+}
+
+// An older daemon queued waking messages for a top-level session without the
+// unpark flag. A park must still see them, and never see a quiet or settled one.
+func TestUndeliveredWakingMailIgnoresTheUnparkFlag(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestUndeliveredWakingMailIgnoresTheUnparkFlag", "MJ_TEST_WAKING_MAIL") {
+		return
+	}
+	orchestrator := session("orchestrator", "project")
+	lead := session("lead", "project")
+	orchestrator.State, lead.State = core.SessionStateRunning, core.SessionStateRunning
+	mailboxTestMust(t, SaveSession(&lead))
+	relation := testSubagent(lead.ID, orchestrator.ID)
+	mailboxTestMust(t, SaveSubagentSession(&orchestrator, &relation))
+	check := func(id string, want bool) {
+		t.Helper()
+		if got, err := SessionHasUndeliveredWakingMail(id); err != nil || got != want {
+			t.Fatalf("%s waking mail = %v, %v, want %v", id, got, err, want)
+		}
+	}
+	event := func(key string, wake bool) (string, string) {
+		return key, mailboxTestEventJSON(t, core.MailboxEvent{Key: key, Source: "mjolnir", Wake: wake, CreatedAtMs: 1, Body: core.MailboxEventBodyPlainText{Text: key}})
+	}
+	key, encoded := event("quiet", false)
+	_, err := EnqueueTurnMailboxEvent(key, lead.ID, encoded, false)
+	mailboxTestMust(t, err)
+	check(lead.ID, false)
+	key, encoded = event("older-daemon", true)
+	_, err = EnqueueMailboxEvent(key, lead.ID, encoded, true, false)
+	mailboxTestMust(t, err)
+	check(lead.ID, true)
+	mailboxTestMust(t, MarkMailboxEventFailed(key, "refused"))
+	check(lead.ID, false)
+	for _, id := range []string{lead.ID, orchestrator.ID} {
+		key, encoded = event("turn-"+id, true)
+		_, err = EnqueueTurnMailboxEvent(key, id, encoded, true)
+		mailboxTestMust(t, err)
+	}
+	check(lead.ID, true)
+	unparks := map[string]bool{}
+	entries, err := PendingMailboxEvents(10)
+	mailboxTestMust(t, err)
 	for _, entry := range entries {
-		ids = append(ids, entry.TargetSessionID)
+		unparks[entry.EventKey] = entry.Unpark
 	}
-	if !reflect.DeepEqual(ids, []string{"closed", "live"}) {
-		t.Fatalf("deliverable = %v", ids)
+	if want := map[string]bool{"quiet": false, "turn-lead": true, "turn-orchestrator": false}; !reflect.DeepEqual(unparks, want) {
+		t.Fatalf("unpark flags = %v, want %v", unparks, want)
 	}
 }
 
@@ -2991,6 +3054,9 @@ func TestEnqueueIdleAutoSuspendBlockedNotice(t *testing.T) {
 		}
 	}
 	check("notice", IdleAutoSuspendNoticeEnqueued)
+	if entries, err := PendingMailboxEvents(10); err != nil || len(entries) != 1 || !entries[0].Unpark {
+		t.Fatalf("notice cannot start a parked parent: %+v %v", entries, err)
+	}
 	event := core.MailboxEvent{Key: "notice", Source: "mjolnir", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyPlainText{Text: "changed"}}
 	got, err := EnqueueIdleAutoSuspendBlockedNotice(child.ID, parent.ID, episode, "notice", mailboxTestEventJSON(t, event))
 	if err != nil || got != IdleAutoSuspendNoticeAlreadyNotified {

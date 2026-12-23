@@ -217,7 +217,29 @@ func (r *RuntimeState) StoredSessionSummary(ctx context.Context, sessionID strin
 
 // Rust: `DashboardBackend::session_tail`.
 func (r *RuntimeState) SessionTail(ctx context.Context, sessionID string, cursor wiretypes.RuntimeCursor) (wiretypes.SessionTailReply, error) {
-	return r.sessionTail(sessionID, &cursor), nil
+	history := r.feed.Lock()
+	reply := history.sessionTail(&cursor, sessionID)
+	var parked *core.SessionRecord
+	if reply.Kind == wiretypes.SessionTailReplyNoTail {
+		snapshot := history.snapshot(cursor.Sequence)
+		if record := snapshot.Records.GetShared(sessionID); parkedRoot(record, &snapshot.Subagents) {
+			parked = record
+		}
+	}
+	r.feed.Unlock()
+	if parked == nil {
+		return reply, nil
+	}
+	tail, err := r.loadParkedTail(ctx, parked)
+	if err != nil {
+		return wiretypes.SessionTailReply{}, err
+	}
+	if tail == nil {
+		// The session changed while loading. A newer conversation cannot
+		// serve as the base for deltas from the requested cursor.
+		return wiretypes.SessionTailReply{Kind: wiretypes.SessionTailReplyResetRequired}, nil
+	}
+	return wiretypes.SessionTailReplyOf(tail), nil
 }
 
 // DecisionCardsAt is the open Decision Cards at cursor; false when the daemon

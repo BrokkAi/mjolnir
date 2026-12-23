@@ -74,9 +74,9 @@ func TestDecisionReplayAndAdmission(t *testing.T) {
 	if _, err = respondDecisionWith(conn, reply); err == nil {
 		t.Fatal("conflicting reply accepted")
 	}
-	var count int
-	if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox").Scan(&count); err != nil || count != 1 {
-		t.Fatalf("outbox %d %v", count, err)
+	var count, unpark int
+	if err = conn.QueryRow("SELECT count(*), sum(unpark) FROM mailbox_outbox").Scan(&count, &unpark); err != nil || count != 1 || unpark != 1 {
+		t.Fatalf("outbox %d, starts a parked session %d, %v", count, unpark, err)
 	}
 }
 
@@ -150,7 +150,8 @@ func TestDecisionAwayAndVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	var body string
-	if err = conn.QueryRow("SELECT event_json FROM mailbox_outbox WHERE target_session_id='lead'").Scan(&body); err != nil || !strings.Contains(body, "open_cards") || strings.Contains(body, "Review design check-in") {
+	var wake, unpark bool
+	if err = conn.QueryRow("SELECT event_json, wake, unpark FROM mailbox_outbox WHERE target_session_id='lead'").Scan(&body, &wake, &unpark); err != nil || !wake || unpark || !strings.Contains(body, "open_cards") || strings.Contains(body, "Review design check-in") {
 		t.Fatalf("away notice %s: %v", body, err)
 	}
 	for _, state := range []string{"lost", "error", "closing"} {
@@ -1361,8 +1362,8 @@ func TestDecisionQuestionRollbackAndResolutionOrder(t *testing.T) {
 			t.Fatal("accepted after withdrawal")
 		}
 	}
-	if schemaTestInt(t, conn, "SELECT count(*) FROM mailbox_outbox") != 1 {
-		t.Fatal("extra question mail")
+	if schemaTestInt(t, conn, "SELECT count(*) FROM mailbox_outbox") != 1 || schemaTestInt(t, conn, "SELECT count(*) FROM mailbox_outbox WHERE unpark=1") != 1 {
+		t.Fatal("question mail is not one message that starts a parked session")
 	}
 }
 

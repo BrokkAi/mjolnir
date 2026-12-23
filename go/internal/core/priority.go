@@ -331,7 +331,7 @@ func ProjectPriority(in PriorityProjectionInput) (PriorityNotifications, Priorit
 		}
 		s := in.Sessions[sid]
 		w := s.WorkComplete
-		if s.Record.Archived || !s.DecisionVisible || s.Record.NotificationsIgnored || s.Record.WorkCompleteIgnored || s.IsSubagent || s.Record.State != SessionStateRunning || s.Attention == SessionAttentionNeedsInput || s.Attention == SessionAttentionFailed || s.Attention == SessionAttentionUnreachable {
+		if s.Record.Archived || !s.DecisionVisible || s.Record.NotificationsIgnored || s.Record.WorkCompleteIgnored || s.IsSubagent || !s.Record.State.CanShowWorkComplete() || s.Attention == SessionAttentionNeedsInput || s.Attention == SessionAttentionFailed || s.Attention == SessionAttentionUnreachable {
 			continue
 		}
 		suppressed := false
@@ -508,7 +508,7 @@ func projectPriorityActivity(a *PriorityActivity, in PriorityProjectionInput, op
 		default:
 			continue
 		}
-		if s.LiveWorkComplete != nil && s.Record.State == SessionStateRunning && !s.Record.Archived && !s.Record.NotificationsIgnored && !s.IsSubagent && ((e.Kind == ActivityWorkComplete && e.EpisodeID == s.LiveWorkComplete.EpisodeID) || (item.Message != nil && item.Message.MessageID != "" && item.Message.MessageID == s.LiveWorkComplete.ReplyID)) {
+		if s.LiveWorkComplete != nil && s.Record.State.CanShowWorkComplete() && !s.Record.Archived && !s.Record.NotificationsIgnored && !s.IsSubagent && ((e.Kind == ActivityWorkComplete && e.EpisodeID == s.LiveWorkComplete.EpisodeID) || (item.Message != nil && item.Message.MessageID != "" && item.Message.MessageID == s.LiveWorkComplete.ReplyID)) {
 			item.Kind = PriorityKindFollowUp
 			item.Historical = false
 			item.EpisodeID = s.LiveWorkComplete.EpisodeID
@@ -597,4 +597,9 @@ func addPriorityReason(reasons []PriorityReason, next PriorityReason) []Priority
 		return priorityReasonOrder(reasons[i]) < priorityReasonOrder(reasons[j])
 	})
 	return reasons
+}
+
+// CanShowWorkComplete keeps an open episode visible while its worker is parked.
+func (s SessionState) CanShowWorkComplete() bool {
+	return s == SessionStateRunning || s == SessionStateParked
 }

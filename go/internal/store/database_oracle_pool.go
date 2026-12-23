@@ -346,7 +346,7 @@ func settleOraclePoolMemberWith(tx Queryer, key string, outcome core.OraclePoolO
 	if err != nil {
 		return "", false, err
 	}
-	result, err := EnqueueMailboxEventWith(tx, eventKey, owner, string(data), wake, false)
+	result, err := EnqueueTurnMailboxEventWith(tx, eventKey, owner, string(data), wake)
 	if err != nil {
 		return "", false, err
 	}

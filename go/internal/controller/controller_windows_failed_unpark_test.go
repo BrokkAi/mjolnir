@@ -100,7 +100,7 @@ func failedUnparkWindowsEvidence(t *testing.T, present bool) {
 	defer owner.Release()
 	ctx := owner.ScopeBlocking(context.Background())
 	target := controller.State.Sessions.Index(core.LatchRelaySession).Target
-	requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
+	requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
 	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
 	executor := &failedWakeReadOnlyExecutor{present: present, liveness: "dead", launchID: owner.OperationID()}
 	fenced := newFenceFixtureExecutor(t, executor)
@@ -156,7 +156,7 @@ func TestFailedUnparkWithTruncatedExitRollsBack(t *testing.T) {
 	defer owner.Release()
 	ctx := owner.ScopeBlocking(context.Background())
 	target := controller.State.Sessions.Index(core.LatchRelaySession).Target
-	requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
+	requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
 	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
 	err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, truncatedWakeEvidenceExecutor{}, backend, "worker")
 	if err == nil || strings.Contains(err.Error(), "unpark remains pending") {
@@ -185,7 +185,7 @@ func TestFailedUnparkFenceReadFailureKeepsIntent(t *testing.T) {
 	defer owner.Release()
 	ctx := owner.ScopeBlocking(context.Background())
 	target := controller.State.Sessions.Index(core.LatchRelaySession).Target
-	requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
+	requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
 	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
 	executor := &failedWakeReadOnlyExecutor{liveness: "dead", layoutStatus: 2}
 	err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, executor, backend, "worker")

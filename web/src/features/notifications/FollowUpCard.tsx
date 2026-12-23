@@ -38,6 +38,8 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
   const [ignoring, setIgnoring] = useState(false);
   const text = draft?.draft ?? '';
   const error = draft?.error;
+  const replyPending = Boolean(draft?.pending);
+  const sessionName = row.title || row.id;
   const answer = item.reasons?.includes('answer') === true;
   const label = item.kind === 'native' ? t('Needs input') : answer ? t('Answer') : item.kind === 'update' ? t('Update') : t('Work complete');
   const showEditor = item.actions.quick_reply === true || (activity && keepEditor);
@@ -66,13 +68,18 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
     } catch (error) {
       const latest = useUiStore.getState().replyDrafts[draftKey];
       if (latest?.pendingCommandId === commandId) {
-        setDraft(draftKey, { pending: false, pendingCommandId: null, error: error instanceof Error ? error.message : String(error) });
+        const message = error instanceof Error ? error.message : String(error);
+        setDraft(draftKey, { pending: false, pendingCommandId: null, error: message });
+        // The card may be gone, scrolled away or closed; the toast still reaches the person.
+        // It names the session as this card did when Send was pressed, not the child a native prompt goes to:
+        // the draft and its error are on this card.
+        useUiStore.getState().pushToast('error', tf('Could not send your Quick Reply in %s: %s', sessionName, message));
       }
     }
   };
 
   const dismiss = async () => {
-    if (pendingPriority) return;
+    if (pendingPriority || replyPending) return;
     try {
       await priorityAction(item, 'dismiss');
     } catch (error) {
@@ -81,7 +88,7 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
   };
 
   const ignore = async () => {
-    if (ignoring || pendingPriority) return;
+    if (ignoring || pendingPriority || replyPending) return;
     setIgnoring(true);
     try {
       await dispatch({ action: 'set-session-notifications-ignored', session_id: item.session_id, work_complete_only: true, ignored: true });
@@ -95,7 +102,7 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
   return <ActionCardShell active={active} data-priority-kind={item.kind}>
     <div className="flex flex-wrap gap-2 text-xs text-muted">
       <ActionCardBadge tone="accent">{label}</ActionCardBadge>
-      <span data-priority-session-name>{row.title || row.id}</span>
+      <span data-priority-session-name>{sessionName}</span>
       {workspaceName && <span>{workspaceName}</span>}
       <span>{relativeTime(item.created_at_ms, now)}</span>
     </div>
@@ -117,13 +124,13 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
         value={text}
         onChange={event => setDraft(draftKey, { draft: event.target.value, error: null })}
       />
-      <button className={CARD_BUTTON_CLASS} disabled={!text.trim() || Boolean(draft?.pending)}>{t('Send')}</button>
+      <button className={CARD_BUTTON_CLASS} disabled={!text.trim() || replyPending}>{t('Send')}</button>
     </form>}
     {showEditor && error && <p role="alert">{error}</p>}
     <div className="mt-3 flex flex-wrap gap-2">
       {item.actions.suspend && <button type="button" className={CARD_BUTTON_CLASS} onClick={() => useLifecycleModal.getState().openModal({ kind: 'suspend', sessionId: item.session_id })}>{t('Suspend')}</button>}
-      {item.actions.dismiss && <button type="button" className={CARD_BUTTON_CLASS} disabled={pendingPriority} onClick={() => void dismiss()}>{t('Dismiss')}</button>}
-      {item.actions.ignore_follow_ups && <button type="button" className={CARD_BUTTON_CLASS} disabled={ignoring || pendingPriority} onClick={() => void ignore()}>{t('Ignore')}</button>}
+      {item.actions.dismiss && <button type="button" className={CARD_BUTTON_CLASS} disabled={pendingPriority || replyPending} onClick={() => void dismiss()}>{t('Dismiss')}</button>}
+      {item.actions.ignore_follow_ups && <button type="button" className={CARD_BUTTON_CLASS} disabled={ignoring || pendingPriority || replyPending} onClick={() => void ignore()}>{t('Ignore')}</button>}
       {item.actions.open_session && <button type="button" className={CARD_BUTTON_CLASS} onClick={() => {
         acknowledgeWorkOnOpen(item);
         navigate(priorityDestination(row));

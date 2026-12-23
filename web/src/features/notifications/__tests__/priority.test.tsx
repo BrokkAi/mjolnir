@@ -168,6 +168,34 @@ it('keeps Activity Quick Reply independent of a failing Dismiss and reports by t
   expect(screen.getByRole('textbox', { name: 'Quick Reply' })).toHaveValue('keep typing');
 });
 
+it.each([false, true])('reports a Quick Reply that fails after Open Session unless the viewer signed out (%s)', async signedOut => {
+  const item = followUp({ message: undefined });
+  install([item], [item]);
+  let reject!: (error: Error) => void;
+  const flight = new Promise<never>((_resolve, fail) => { reject = fail; });
+  useSessionStore.setState({ dispatchAction: vi.fn(action => action.action === 'prompt' ? flight : Promise.resolve({
+    accepted: true as const, priority_action: { incarnation: 'inc', notifications_revision: 2, activity_revision: 2 },
+  })) });
+  const view = render(<NotificationsView />);
+  const card = within(screen.getByRole('article'));
+  fireEvent.change(card.getByRole('textbox', { name: 'Quick Reply' }), { target: { value: 'keep me' } });
+  fireEvent.click(card.getByRole('button', { name: 'Send' }));
+  expect(card.getByRole('button', { name: 'Dismiss' })).toBeDisabled();
+  expect(card.getByRole('button', { name: 'Ignore' })).toBeDisabled();
+  await act(async () => fireEvent.click(card.getByRole('button', { name: 'Open Session ↗' })));
+  view.unmount();
+  if (signedOut) useSessionStore.getState().handleSignedOut();
+  await act(async () => reject(new Error('send failed')));
+  const { toasts, replyDrafts } = useUiStore.getState();
+  if (signedOut) {
+    expect(toasts).toEqual([]);
+    expect(replyDrafts).toEqual({});
+  } else {
+    expect(toasts.map(toast => toast.text)).toEqual(['Could not send your Quick Reply in Session one: send failed']);
+    expect(replyDrafts['follow_up:s1']).toMatchObject({ draft: 'keep me', pending: false, error: 'send failed' });
+  }
+});
+
 it('enables Dismiss immediately on a reappearing card after daemon restart', async () => {
   const item = followUp({ message: undefined });
   install([item], [item]);
@@ -229,7 +257,7 @@ it('keeps simultaneous native drafts, pending state, and errors independent per 
   const first = nativePrompt('native:first');
   const second = nativePrompt('native:second');
   install([first, second], []);
-  useSessionStore.setState({ sessionsById: { parent: liveRow('parent'), child: liveRow('child') } });
+  useSessionStore.setState({ sessionsById: { parent: liveRow('parent', { title: 'Parent session' }), child: liveRow('child', { title: 'Child session' }) } });
   let resolveFirst!: () => void;
   const firstFlight = new Promise<void>(resolve => { resolveFirst = resolve; });
   useSessionStore.setState({ dispatchAction: vi.fn(async action => {
@@ -249,6 +277,8 @@ it('keeps simultaneous native drafts, pending state, and errors independent per 
   await waitFor(() => expect(useUiStore.getState().replyDrafts[second.id]?.error).toBe('second failed'));
   expect(useUiStore.getState().replyDrafts[first.id]).toMatchObject({ draft: 'first draft', pending: true, error: null });
   expect(useUiStore.getState().replyDrafts[second.id]).toMatchObject({ draft: 'second draft', pending: false, error: 'second failed' });
+  // The toast names the session the card shows, not the child the prompt goes to.
+  expect(useUiStore.getState().toasts.map(toast => toast.text)).toEqual(['Could not send your Quick Reply in Parent session: second failed']);
   resolveFirst();
   await waitFor(() => expect(useUiStore.getState().replyDrafts[first.id]?.draft).toBe(''));
   expect(useUiStore.getState().replyDrafts[second.id]).toMatchObject({ draft: 'second draft', pending: false, error: 'second failed' });
@@ -299,7 +329,7 @@ it('dismisses a live launch alert and retains it as historical Activity', () => 
 
 it('shows an inert skeleton while a decision body streams without clearing its draft', () => {
   const item = priorityItem({ id: 'decision:d1', kind: 'decision', decision_id: 'd1', actions: { skip: true } });
-  useUiStore.getState().setDecisionDraft('d1', { draft: 'keep me', selected: null, pending: false, error: null });
+  useUiStore.getState().setDecisionDraft('d1', { draft: 'keep me', selected: null, pending: null, error: null });
   install([item], []);
   render(<NotificationsView />);
   expect(screen.getByText('Loading decision…')).toBeInTheDocument();
@@ -336,7 +366,7 @@ it('shows a skeleton only for a missing body and keeps a loaded card focused acr
     ...snapshot([row], { sequence: 1, meta: { priority_notifications: priorityNotifications([item, missing]) } }),
     decision_cards: [card],
   });
-  useUiStore.getState().setDecisionDraft('d1', { draft: 'preserve me', selected: null, pending: false, error: null });
+  useUiStore.getState().setDecisionDraft('d1', { draft: 'preserve me', selected: null, pending: null, error: null });
   render(<NotificationsView />);
   expect(screen.getByText('Loading decision…')).toBeInTheDocument();
   expect(screen.getByText('Original decision')).toBeInTheDocument();

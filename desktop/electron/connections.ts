@@ -8,7 +8,7 @@
 
 import { LOCAL_ID } from '../src/app/connectionState.ts';
 import { randomUUID } from 'node:crypto';
-import { cookiesFrom, DaemonError, discoverLocal, NotInstalledError, OutdatedError, signInLocal, type Fetch, type MjCommand } from './daemon.ts';
+import { cookiesFrom, DaemonError, discoverLocal, NotInstalledError, OutdatedError, signInLocal, type Fetch, type MjCommand, type Probe } from './daemon.ts';
 import { t, tf } from './l10n.ts';
 
 export interface StoredConnection {
@@ -71,6 +71,8 @@ export type ConnectRemoteResult =
 
 export interface ConnectionsOptions {
   fetch: Fetch;
+  /** Finds the address that answers for a remote being added. */
+  probe: Probe;
   /** Resolves the local `mj`, or rejects with a DaemonError when none is installed. */
   findLocal: () => Promise<MjCommand>;
   /** Told the `mj` that was found before it is asked for the daemon, which it may replace with another build until it resolves. `onProgress` is shown. */
@@ -82,6 +84,15 @@ export interface ConnectionsOptions {
   onSaveError?: (error: unknown) => void;
   /** Told whenever what state() answers may have changed. */
   onChange?: () => void;
+}
+
+/** Whether `body` is what a daemon answers to GET /auth/session. */
+function isSessionStatus(body: string): boolean {
+  try {
+    return typeof (JSON.parse(body) as { signed_in?: unknown } | null)?.signed_in === 'boolean';
+  } catch {
+    return false;
+  }
 }
 
 export class Connections {
@@ -275,25 +286,39 @@ export class Connections {
     this.pendingConnect = attempt;
     await this.ensureLoaded();
     if (this.pendingConnect !== attempt) return cancelled;
-    try {
-      const response = await this.options.fetch(`${origin}/auth/session`, { signal: attempt.abort.signal });
-      if (this.pendingConnect !== attempt) return cancelled;
-      const body = (await response.json().catch(() => null)) as { signed_in?: unknown } | null;
-      if (this.pendingConnect !== attempt) return cancelled;
-      if (!response.ok || typeof body?.signed_in !== 'boolean') {
-        this.pendingConnect = null;
-        return failure(tf('%s answered, but not as a Mjolnir daemon (HTTP %d).', origin, response.status));
+    const notDaemon = (next: string): string => tf('%s redirects to %s, which is not the address of a Mjolnir daemon.', origin, next.split(/[?#]/, 1)[0]);
+    // Requests go to the saved origin and never follow a redirect, so what is
+    // saved is the origin that answered. An address entered as https is not
+    // exchanged for one that is not encrypted.
+    const checkRedirect = (next: string): void => {
+      const to = new URL(next);
+      if (to.protocol === 'https:') return;
+      if (to.protocol !== 'http:') throw new DaemonError(notDaemon(next));
+      if (origin.startsWith('https:')) {
+        throw new DaemonError(tf('%s redirects to %s, which is not encrypted. To connect without encryption, enter that address.', origin, to.origin));
       }
+    };
+    let answer: Awaited<ReturnType<Probe>>;
+    try {
+      answer = await this.options.probe(`${origin}/auth/session`, { signal: attempt.abort.signal, checkRedirect });
     } catch (error) {
       if (this.pendingConnect !== attempt) return cancelled;
       this.pendingConnect = null;
+      if (error instanceof DaemonError) return failure(error.message);
       return failure(tf('Could not reach %s: %s', origin, error instanceof Error ? error.message : String(error)));
+    }
+    if (this.pendingConnect !== attempt) return cancelled;
+    this.pendingConnect = null;
+    const answered = new URL(answer.url).origin;
+    if (answer.url !== `${answered}/auth/session`) return failure(notDaemon(answer.url));
+    origin = answered;
+    if (answer.status !== 200 || !isSessionStatus(answer.body)) {
+      return failure(tf('%s answered, but not as a Mjolnir daemon (HTTP %d).', origin, answer.status));
     }
 
     // Commit in one turn. The host starts reloading inside `onCommit` before
     // disk persistence awaits, so there is no post-commit window where the old
     // form looks cancellable or a replacement document can be reloaded late.
-    this.pendingConnect = null;
     let remote = this.remotes.find(item => item.origin === origin);
     if (!remote) {
       remote = { id: `remote-${randomUUID()}`, name: input.name.trim() || new URL(origin).hostname, origin, cookie: null };

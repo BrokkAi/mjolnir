@@ -5604,10 +5604,19 @@ func TestDaemonRestartServesAClosedRelayWithoutStartingAcp(t *testing.T) {
 	config.BridgeCommand = filepath.Join(temp, "missing-acp-bridge")
 	config.Cwd = temp
 	root := temp
+	// Hard-won: #2212: a killed worker left its reviewer's private home, and
+	// the login in it, on disk. Vibe makes directories there read-only.
+	plugins := filepath.Join(root, reviewerHomesDirectory, "1", "plugins")
+	runtimeRelayMust(t, core.AtomicWrite(filepath.Join(plugins, "plugin.json"), []byte("{}")))
+	runtimeRelayMust(t, os.Chmod(plugins, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(plugins, 0o700) })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	daemon := core.Spawn(func() error { return RunDaemon(ctx, root, config) })
 	stream := runtimeRelayConnectWhileRunning(t, root, daemon, 10*time.Second, "closed relay daemon stopped during startup")
+	if runtimeRelayExists(filepath.Join(root, reviewerHomesDirectory)) {
+		t.Fatal("the restarted worker kept a killed worker's reviewer home")
+	}
 	defer stream.Close()
 	encoded := runtimeRelayFrame(t, core.RelayRequestEnvelope{
 		RequestID:       "status-after-closed-restart",
