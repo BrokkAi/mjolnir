@@ -955,6 +955,16 @@
         "desktop/src/app/Away.tsx"
       ]
     },
+    "%s redirects to %s, which is not encrypted. To connect without encryption, enter that address.": {
+      "in": [
+        "desktop/electron/connections.ts"
+      ]
+    },
+    "%s redirects to %s, which is not the address of a Mjolnir daemon.": {
+      "in": [
+        "desktop/electron/connections.ts"
+      ]
+    },
     "%s remaining": {
       "in": [
         "web/src/features/quota/QuotaView.tsx"
@@ -2416,6 +2426,11 @@
         "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
+    "Could not send your Quick Reply in %s: %s": {
+      "in": [
+        "web/src/features/notifications/FollowUpCard.tsx"
+      ]
+    },
     "Could not show desktop notification: %s": {
       "in": [
         "desktop/electron/main.ts"
@@ -2459,6 +2474,11 @@
         "web/src/features/dashboard/SessionCard.tsx",
         "web/src/features/notifications/FollowUpCard.tsx",
         "web/src/stores/useSessionStore.ts"
+      ]
+    },
+    "Could not update the decision in %s: %s": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
       ]
     },
     "Coverage": {

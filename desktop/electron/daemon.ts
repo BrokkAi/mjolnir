@@ -231,6 +231,14 @@ export async function updateMj(command: MjCommand, release: string, env: NodeJS.
 
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
+/**
+ * GET `url`, following redirects, and resolve with the address that answered.
+ * Each redirect is passed to `checkRedirect` before it is followed; what that
+ * throws ends the probe. `Fetch` cannot do this in the app: Electron's
+ * `net.fetch` reports neither a redirect nor the address it ended at.
+ */
+export type Probe = (url: string, options: { signal: AbortSignal; checkRedirect: (next: string) => void }) => Promise<{ url: string; status: number; body: string }>;
+
 /** The `name=value` pairs of a response's Set-Cookie headers, ready for a Cookie header. */
 export function cookiesFrom(response: Response): string | null {
   const pairs = response.headers

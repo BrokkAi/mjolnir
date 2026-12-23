@@ -2332,6 +2332,7 @@
     "Keeps every session": "Mantém todas as sessões",
     "Key pressed before global shortcuts. Use ctrl, alt, or cmd/super with a key, or use a function key.": "Tecla pressionada antes dos atalhos globais. Use ctrl, alt ou cmd/super com uma tecla, ou uma tecla de função.",
     "Kimi Code subscription": "Assinatura do Kimi Code",
+    "Kimi cannot stop a turn it started on its own, so Mjolnir is restarting it. Background tasks it left running stop too.": "O Kimi não consegue parar um turno que iniciou por conta própria, então o Mjolnir está reiniciando o Kimi. As tarefas que ele deixou em segundo plano também param.",
     "Known turn spend: %s USD (%s provider, %s estimated)%s": "Custo conhecido dos turnos: %s USD (%s do provedor, %s estimado)%s",
     "LAST ACTIVE": "ÚLTIMA ATIVIDADE",
     "Language": "Idioma",

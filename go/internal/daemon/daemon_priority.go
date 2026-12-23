@@ -91,7 +91,7 @@ func (h *runtimeHistory) refreshPrioritySessions(p *wiretypes.RuntimeProjection,
 		}
 		s.FailureGen, _ = currentFailureGeneration(p, id)
 		if verdict := p.Verdicts.GetShared(id); verdict != nil {
-			// verdict.WorkComplete already enforces Running, SubtreeIdle, unmuted,
+			// verdict.WorkComplete already enforces CanShowWorkComplete, SubtreeIdle, unmuted,
 			// non-subagent, and non-blocked attention while remaining present when
 			// only WorkCompleteIgnored is set (so Activity stays live).
 			s.WorkComplete = verdict.WorkComplete

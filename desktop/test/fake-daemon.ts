@@ -10,7 +10,7 @@ import { mkdtemp, rename, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
-import type { MjCommand } from '../electron/daemon.ts';
+import type { Fetch, MjCommand, Probe } from '../electron/daemon.ts';
 
 export interface FakeDaemon {
   origin: string;
@@ -123,6 +123,20 @@ export async function startFakeDaemon(code: string): Promise<FakeDaemon> {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   daemon.origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return daemon;
+}
+
+/** The app's probe over Node's `fetch`, which unlike Electron's hands a redirect back to follow by hand. */
+export function probeWith(fetchImpl: Fetch): Probe {
+  return async (url, { signal, checkRedirect }) => {
+    for (;;) {
+      const response = await fetchImpl(url, { signal, redirect: 'manual' });
+      const location = response.headers.get('location');
+      if (!location) return { url, status: response.status, body: await response.text() };
+      const next = new URL(location, url).href;
+      checkRedirect(next);
+      url = next;
+    }
+  };
 }
 
 /**

@@ -225,6 +225,10 @@ func viewerOperation(view *wiretypes.RuntimeLifecycleView) server.ViewerOperatio
 	}
 }
 
+func viewerParkedRoot(session *server.ViewerSession) bool {
+	return session.State == core.SessionStateParked.AsStr() && session.SubagentParentID == nil
+}
+
 // What the phone may do with one session.
 //
 // Everything here is a fact the controller holds and the browser cannot:
@@ -232,11 +236,12 @@ func viewerOperation(view *wiretypes.RuntimeLifecycleView) server.ViewerOperatio
 // supports, and whether a lifecycle operation already owns it.
 func viewerCapabilities(session *server.ViewerSession, operational *core.RelayOperationalState, operation *server.ViewerOperation, facts *core.AcpSessionFacts) server.ViewerSessionCapabilities {
 	live := session.Lifecycle == sessionruntime.ViewerLifecycleCategoryLive
-	// A session the manager is not driving cannot be talked to, whatever its
-	// durable state says.
+	// Input wakes a parked root. Controls for a live worker still need one.
+	parked := viewerParkedRoot(session)
 	attached := operational != nil
 	verdict := session.Verdict
 	mutationBusy := operation != nil || verdict.Transition != nil || verdict.MoveQueueHeld
+	acceptsInput := live && (attached || parked) && !mutationBusy
 	idle := operational != nil && operational.Execution == core.RelayExecutionStateIdle
 	destroy := true
 	if operation != nil {
@@ -253,15 +258,15 @@ func viewerCapabilities(session *server.ViewerSession, operational *core.RelayOp
 			session.Lifecycle == sessionruntime.ViewerLifecycleCategoryLive,
 		// Settled by the caller, which holds the state that defines it.
 		ReadHistory:         false,
-		Prompt:              live && attached && !mutationBusy,
-		RunShell:            live && attached && !mutationBusy,
+		Prompt:              acceptsInput,
+		RunShell:            acceptsInput,
 		InterruptTurn:       verdict.Interrupt,
 		CancelOperation:     operation != nil && operation.Cancellable,
 		Suspend:             verdict.Stop.Offered(),
 		Destroy:             destroy,
 		DismissNotification: session.NotificationDismissal != nil,
 		Rename:              !session.Transitioning,
-		Resume:              verdict.Resume.Offered(),
+		Resume:              !parked && verdict.Resume.Offered(),
 		MoveSession:         verdict.MoveSession.Offered(),
 		SetConfig:           live && attached && facts != nil && !mutationBusy,
 		// Plan mode is a turn boundary: the terminal offers it only while the
@@ -880,6 +885,9 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		}
 		// `conversation_available` is only known after the transcript loop
 		// above, so the capability that depends on it is settled here.
+		if viewerParkedRoot(session) {
+			session.ConversationAvailable = true
+		}
 		session.Capabilities.Open = session.ConversationAvailable && !session.Transitioning
 	}
 	snapshot.Capacity = slices.Clone(views.capacity)

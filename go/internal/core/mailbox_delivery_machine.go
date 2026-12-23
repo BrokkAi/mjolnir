@@ -357,7 +357,9 @@ const (
 	AdmissionUnavailable
 )
 
-func Admit(state SessionState, ownChild, managedChild, moving bool) Admission {
+// Admit reports whether a session message may be sent to a session in state. A
+// parked target takes it: the message starts its worker.
+func Admit(state SessionState, ownChild, moving bool) Admission {
 	switch {
 	case state == SessionStateDestroyedWithDataLoss:
 		return AdmissionDestroyed
@@ -367,8 +369,7 @@ func Admit(state SessionState, ownChild, managedChild, moving bool) Admission {
 		return AdmissionStopped
 	case state == SessionStateDestroying || state == SessionStateStartupCleanup ||
 		state == SessionStateLost || state == SessionStateError ||
-		(state == SessionStateClosing && !moving) ||
-		(state == SessionStateParked && !managedChild):
+		(state == SessionStateClosing && !moving):
 		return AdmissionUnavailable
 	}
 	return AdmissionAllowed

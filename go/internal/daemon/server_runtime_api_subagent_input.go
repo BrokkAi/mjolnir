@@ -246,7 +246,7 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 			moving = operation != nil && operation.IsActive()
 		}
 		if !peerBypass {
-			switch core.Admit(target.State, ownChild, managedChild, moving) {
+			switch core.Admit(target.State, ownChild, moving) {
 			case core.AdmissionAllowed:
 			case core.AdmissionDestroyed:
 				return authorization{}, core.RefusalPreconditionf("target session was destroyed and cannot receive messages")
@@ -346,7 +346,7 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 		if peerBypass {
 			peerRequestID = &requestID
 		}
-		targetGone, err := a.enqueueSessionMessage(ctx, targetSessionID, &event, eventKey, auth.managedChild, peerRequestID)
+		targetGone, err := a.enqueueSessionMessage(ctx, targetSessionID, &event, eventKey, peerRequestID)
 		if err != nil {
 			return server.SessionMessageResponse{}, err
 		}
@@ -403,7 +403,7 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 	// disconnected while transitioning to its destination worker. Queue the
 	// message durably in its mailbox instead of reporting Closing (#1341).
 	if core.MessageRouteFor(false, auth.moving, false, nil) == core.MessageRouteMailbox {
-		if _, err := a.enqueueSessionMessage(ctx, targetSessionID, &event, eventKey, auth.managedChild, nil); err != nil {
+		if _, err := a.enqueueSessionMessage(ctx, targetSessionID, &event, eventKey, nil); err != nil {
 			return server.SessionMessageResponse{}, err
 		}
 		mailboxDelivery := mailboxDeliveryModePtr(a.publishedMailboxDelivery(ctx, targetSessionID))
@@ -443,9 +443,12 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 	// route even before its relay protocol is published. That route waits
 	// in `mailbox_outbox` for the target and hits its Layer-1 command-ID
 	// dedup; a turn here would deliver the same text a second time.
-	mailboxSupported := protocol != nil && *protocol >= core.RelaySessionMessageProtocol
+	// A parked top-level target has no worker to ask. Its outbox keeps the
+	// message and starts it, on a worker that takes mailbox events.
+	parkedTopLevel := auth.targetState == core.SessionStateParked && !auth.managedChild
+	mailboxSupported := parkedTopLevel || (protocol != nil && *protocol >= core.RelaySessionMessageProtocol)
 	if core.MessageRouteFor(false, peerAccepted.Mailbox, false, &mailboxSupported) == core.MessageRouteMailbox {
-		if _, err := a.enqueueSessionMessage(ctx, targetSessionID, &event, eventKey, auth.managedChild, nil); err != nil {
+		if _, err := a.enqueueSessionMessage(ctx, targetSessionID, &event, eventKey, nil); err != nil {
 			return server.SessionMessageResponse{}, err
 		}
 		mailboxDelivery := mailboxDeliveryModePtr(a.publishedMailboxDelivery(ctx, targetSessionID))
@@ -532,10 +535,11 @@ func (a *ApiBackend) publishedMailboxDelivery(ctx context.Context, sessionID str
 	return *mode, true
 }
 
-// enqueueSessionMessage writes the message to the target's outbox. It answers
-// whether the target was gone, which only a peer message (peerRequestID set)
-// tolerates; any other message to a gone target is an error.
-func (a *ApiBackend) enqueueSessionMessage(ctx context.Context, target string, event *core.MailboxEvent, eventKey string, unpark bool, peerRequestID *string) (bool, error) {
+// enqueueSessionMessage writes the message to the target's outbox, where it
+// starts a parked target. It answers whether the target was gone, which only a
+// peer message (peerRequestID set) tolerates; any other message to a gone
+// target is an error.
+func (a *ApiBackend) enqueueSessionMessage(ctx context.Context, target string, event *core.MailboxEvent, eventKey string, peerRequestID *string) (bool, error) {
 	peerBypass := peerRequestID != nil
 	eventJSON, err := core.SerdeJSON(*event)
 	if err != nil {
@@ -548,9 +552,9 @@ func (a *ApiBackend) enqueueSessionMessage(ctx context.Context, target string, e
 	enqueued, err := apiBlocking(ctx, "enqueue session message", func() (store.Enqueued, error) {
 		defer admission.Release()
 		if peerRequestID != nil {
-			return store.EnqueuePeerMailboxEvent(eventKey, target, string(eventJSON), true, unpark, *peerRequestID)
+			return store.EnqueuePeerMailboxEvent(eventKey, target, string(eventJSON), true, true, *peerRequestID)
 		}
-		return store.EnqueueMailboxEvent(eventKey, target, string(eventJSON), true, unpark)
+		return store.EnqueueMailboxEvent(eventKey, target, string(eventJSON), true, true)
 	})
 	if err != nil {
 		return false, err

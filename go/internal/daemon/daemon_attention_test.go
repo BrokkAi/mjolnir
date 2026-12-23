@@ -33,7 +33,7 @@ func attnProject(runtime *wiretypes.RuntimeProjection) map[string]core.SessionAt
 // attnProjectIDs is `project_ids`.
 func attnProjectIDs(runtime *wiretypes.RuntimeProjection, ids map[string]struct{}) map[string]core.SessionAttention {
 	with := attnWithTestVerdicts(runtime)
-	return projectStates(&with, ids, nil).states
+	return projectStates(&with, ids, nil, nil).states
 }
 
 // attnWithTestVerdicts is `with_test_verdicts`: a projection without verdicts
@@ -51,7 +51,11 @@ func attnWithTestVerdicts(runtime *wiretypes.RuntimeProjection) wiretypes.Runtim
 // attnProjectStates is the tests module's `project_states` wrapper.
 func attnProjectStates(runtime *wiretypes.RuntimeProjection, ids map[string]struct{}) attentionProjection {
 	with := attnWithTestVerdicts(runtime)
-	return projectStates(&with, ids, nil)
+	return projectStates(&with, ids, nil, nil)
+}
+
+func update(previous, next *wiretypes.RuntimeProjection, committed *store.CommittedState) {
+	updateAttention(previous, next, committed, nil, nil)
 }
 
 // attnUpdate is the tests module's `update` wrapper.

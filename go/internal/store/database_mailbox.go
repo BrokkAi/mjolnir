@@ -176,6 +176,21 @@ func sessionHasUndeliveredMailboxEventsWith(conn Queryer, sessionID string) (boo
 	return undelivered, err
 }
 
+// SessionHasUndeliveredWakingMail reports whether a message that calls for a
+// turn still waits for the session. It ignores the unpark flag, because a
+// daemon from before top-level parking queued such messages without it: a
+// session parked over one would not start for it.
+func SessionHasUndeliveredWakingMail(sessionID string) (bool, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return false, err
+	}
+	defer connection.Close()
+	var waiting bool
+	err = connection.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE target_session_id=?1 AND accepted_at IS NULL AND wake=1)", sessionID).Scan(&waiting)
+	return waiting, err
+}
+
 const MailboxClearedReason = core.ClearedReason
 
 // MailboxDeliveryState is one outbox row's durable delivery status.
@@ -525,7 +540,7 @@ func EnqueueIdleAutoSuspendBlockedNotice(childSessionID, parentSessionID, episod
 		case core.RecipientDispositionClosedForGood:
 			return IdleAutoSuspendNoticeParentClosed, nil
 		}
-		result, err := enqueueMailboxEventWithAttempt(tx, eventKey, parentSessionID, eventJSON, true, false, nil)
+		result, err := EnqueueTurnMailboxEventWith(tx, eventKey, parentSessionID, eventJSON, true)
 		if err != nil {
 			return IdleAutoSuspendNoticeStale, err
 		}
@@ -551,23 +566,35 @@ func EnqueueIdleAutoSuspendBlockedNotice(childSessionID, parentSessionID, episod
 // target or payload is a producer error; silently treating it as the
 // original event could deliver the wrong message to the wrong session.
 func EnqueueMailboxEvent(eventKey, targetSessionID, eventJSON string, wake, unpark bool) (Enqueued, error) {
-	return enqueueMailboxEventFromRoute(eventKey, targetSessionID, eventJSON, wake, unpark, nil)
+	return submitMailboxEvent(targetSessionID, func(tx Queryer) (Enqueued, error) {
+		return EnqueueMailboxEventWith(tx, eventKey, targetSessionID, eventJSON, wake, unpark)
+	})
+}
+
+// EnqueueTurnMailboxEvent is EnqueueMailboxEvent for a message that calls for
+// a turn when wake is set (EnqueueTurnMailboxEventWith).
+func EnqueueTurnMailboxEvent(eventKey, targetSessionID, eventJSON string, wake bool) (Enqueued, error) {
+	return submitMailboxEvent(targetSessionID, func(tx Queryer) (Enqueued, error) {
+		return EnqueueTurnMailboxEventWith(tx, eventKey, targetSessionID, eventJSON, wake)
+	})
 }
 
 // EnqueuePeerMailboxEvent is EnqueueMailboxEvent for a peer request: the
 // request's attempt starts with the row.
 func EnqueuePeerMailboxEvent(eventKey, targetSessionID, eventJSON string, wake, unpark bool, requestID string) (Enqueued, error) {
-	return enqueueMailboxEventFromRoute(eventKey, targetSessionID, eventJSON, wake, unpark, &requestID)
+	return submitMailboxEvent(targetSessionID, func(tx Queryer) (Enqueued, error) {
+		return enqueueMailboxEventWithAttempt(tx, eventKey, targetSessionID, eventJSON, wake, unpark, &requestID)
+	})
 }
 
-func enqueueMailboxEventFromRoute(eventKey, targetSessionID, eventJSON string, wake, unpark bool, peerRequestID *string) (Enqueued, error) {
+func submitMailboxEvent(targetSessionID string, enqueue func(Queryer) (Enqueued, error)) (Enqueued, error) {
 	inserted, err := submitDatabaseWrite("enqueue_mailbox_event", func(connection *Connection) (Enqueued, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
 			return nil, err
 		}
 		defer tx.Rollback()
-		result, err := enqueueMailboxEventWithAttempt(tx, eventKey, targetSessionID, eventJSON, wake, unpark, peerRequestID)
+		result, err := enqueue(tx)
 		if err != nil {
 			return nil, err
 		}
@@ -593,6 +620,32 @@ func enqueueMailboxEventFromRoute(eventKey, targetSessionID, eventJSON string, w
 
 func EnqueueMailboxEventWith(conn Queryer, eventKey, targetSessionID, eventJSON string, wake, unpark bool) (Enqueued, error) {
 	return enqueueMailboxEventWithAttempt(conn, eventKey, targetSessionID, eventJSON, wake, unpark, nil)
+}
+
+// EnqueueTurnMailboxEventWith queues a message that calls for a turn when wake
+// is set. Such a message starts a parked top-level session, and a quiet one
+// waits for it. It does not start a parked sub-agent: that is for the
+// messages addressed to the child itself, which say so with unpark.
+func EnqueueTurnMailboxEventWith(conn Queryer, eventKey, targetSessionID, eventJSON string, wake bool) (Enqueued, error) {
+	unpark, err := unparksTopLevelWith(conn, targetSessionID, wake)
+	if err != nil {
+		return nil, err
+	}
+	return EnqueueMailboxEventWith(conn, eventKey, targetSessionID, eventJSON, wake, unpark)
+}
+
+func unparksTopLevelWith(conn Queryer, recipient string, wake bool) (bool, error) {
+	if !wake {
+		return false, nil
+	}
+	isSubagent, err := isSubagentWith(conn, recipient)
+	return !isSubagent && err == nil, err
+}
+
+func isSubagentWith(conn Queryer, sessionID string) (bool, error) {
+	var isSubagent bool
+	err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=?1)", sessionID).Scan(&isSubagent)
+	return isSubagent, err
 }
 
 func enqueueMailboxEventWithAttempt(conn Queryer, eventKey, targetSessionID, eventJSON string, wake, unpark bool, peerRequestID *string) (Enqueued, error) {
@@ -840,17 +893,20 @@ const (
 	safeOutboxBodyTypeSQL   = `CASE WHEN typeof(o.event_json)='text' AND json_valid(o.event_json) AND json_type(o.event_json, '$.body.type')='text' THEN json_extract(o.event_json, '$.body.type') END`
 	safeAutoSuspendedSQL    = `CASE WHEN typeof(a.record_json)='text' AND json_valid(a.record_json) AND json_type(a.record_json, '$.auto_suspended') IN ('true', 'integer') THEN json_extract(a.record_json, '$.auto_suspended') <> 0 ELSE 0 END`
 	safeResumeWithParentSQL = `CASE WHEN typeof(a.record_json)='text' AND json_valid(a.record_json) AND json_type(a.record_json, '$.resume_with_parent') IN ('true', 'integer') THEN json_extract(a.record_json, '$.resume_with_parent') <> 0 ELSE 0 END`
-	// Only extract body.type for unpark=0 rows whose recipient can be closed for
-	// good; live and resumable rows ignore body.type, and CASE guards malformed JSON.
-	closedCandidateOutboxBodyTypeSQL = `CASE WHEN o.unpark=0 AND (
+	// core.RecipientDispositionClosedForGood in SQL.
+	recipientClosedForGoodSQL = `COALESCE(
 		s.state IS NULL
 		OR s.close_kind='close'
 		OR s.state IN ('destroyed-with-data-loss', 'lost')
 		OR (s.state IN ('error', 'startup-cleanup') AND COALESCE(s.archived, 0) <> 0)
 		OR (s.state='stopped' AND s.close_kind IS NULL AND a.child_session_id IS NOT NULL AND ` + safeResumeWithParentSQL + `=0)
 		OR (s.state='destroying' AND COALESCE(s.close_kind, '') <> 'suspend')
-	) THEN ` + safeOutboxBodyTypeSQL + ` END`
-	safeSubagentFromIDSQL = `CASE WHEN typeof(mailbox_outbox.event_json)='text' AND json_valid(mailbox_outbox.event_json) THEN json_extract(mailbox_outbox.event_json, '$.body.from.id') END`
+	, 0)`
+	// A recipient closed for good refuses messages by their body type, and a
+	// sub-agent also refuses every unpark row. Only extract body.type where it
+	// decides; live and resumable rows ignore it, and CASE guards malformed JSON.
+	closedCandidateOutboxBodyTypeSQL = `CASE WHEN (o.unpark=0 OR a.child_session_id IS NULL) AND ` + recipientClosedForGoodSQL + ` THEN ` + safeOutboxBodyTypeSQL + ` END`
+	safeSubagentFromIDSQL            = `CASE WHEN typeof(mailbox_outbox.event_json)='text' AND json_valid(mailbox_outbox.event_json) THEN json_extract(mailbox_outbox.event_json, '$.body.from.id') END`
 )
 
 // DeliverableMailboxEvents omits held recipients while retaining up to limit
@@ -914,7 +970,8 @@ func deliverableMailboxEventsWith(connection Queryer, targets []string, limit in
             WHERE o.accepted_at IS NULL
               `+targetFilter+`
               AND (
-                ((o.unpark <> 0 OR `+closedCandidateOutboxBodyTypeSQL+` IN ('parent_message', 'session_message'))
+                (((o.unpark <> 0 AND (a.child_session_id IS NOT NULL OR NOT `+recipientClosedForGoodSQL+`))
+                  OR `+closedCandidateOutboxBodyTypeSQL+` IN ('parent_message', 'session_message'))
                  AND (s.state IS NULL OR NOT (
                    (s.state='error' AND COALESCE(s.archived, 0)=0 AND (s.close_kind IS NULL OR s.close_kind='suspend'))
                    OR (s.state='parked' AND o.unpark=0 AND (s.close_kind IS NULL OR s.close_kind='suspend'))
@@ -966,7 +1023,9 @@ func deliverableMailboxEventsWith(connection Queryer, targets []string, limit in
 			kindPtr = &parsed
 		}
 		disposition := core.RecipientDispositionOf(statePtr, kindPtr, nil, archived, isSubagent, resumeWithParent)
-		refuseClosed := entry.Unpark || (bodyType != nil && (*bodyType == "parent_message" || *bodyType == "session_message"))
+		// A top-level session closed for good can still be resumed, so its other
+		// mail waits for that.
+		refuseClosed := (entry.Unpark && isSubagent) || (bodyType != nil && (*bodyType == "parent_message" || *bodyType == "session_message"))
 		actionable := false
 		if disposition == core.RecipientDispositionClosedForGood {
 			actionable = refuseClosed

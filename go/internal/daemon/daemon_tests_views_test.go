@@ -184,7 +184,14 @@ func TestPublishedTranscriptsReachAClientAsItemChanges(t *testing.T) {
 	if cursor == nil {
 		t.Fatal("the replica holds no cursor")
 	}
-	reply := state.sessionTail("session-1", cursor)
+	fetch := func(cursor *wiretypes.RuntimeCursor) wiretypes.SessionTailReply {
+		reply, err := state.SessionTail(t.Context(), "session-1", *cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reply
+	}
+	reply := fetch(cursor)
 	if reply.Kind != wiretypes.SessionTailReplyTail || reply.Header == nil {
 		t.Fatalf("a published projection has a tail, got %+v", reply)
 	}
@@ -208,7 +215,7 @@ func TestPublishedTranscriptsReachAClientAsItemChanges(t *testing.T) {
 	if newest == nil {
 		t.Fatal("the replica holds no cursor after the delta")
 	}
-	if got, want := wiretypes.SessionTailReplyOf(replica.Projection.Transcripts.Index("session-1")), state.sessionTail("session-1", newest); !reflect.DeepEqual(got, want) {
+	if got, want := wiretypes.SessionTailReplyOf(replica.Projection.Transcripts.Index("session-1")), fetch(newest); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the replica's tail differs from the one the daemon serves: got %+v, want %+v", got, want)
 	}
 
@@ -219,5 +226,104 @@ func TestPublishedTranscriptsReachAClientAsItemChanges(t *testing.T) {
 	feedApply(t, &replica, feedMustChanges(t, state, newest, false))
 	if !replica.Projection.Transcripts.IsEmpty() {
 		t.Fatal("a retired session's tail is still in the replica")
+	}
+}
+
+func TestParkedRootViews(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	const id = "session-1"
+	record := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateParked)
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	view := readyStartupView()
+	m := &view.Snapshot.Materialized
+	m.AppliedEventOrdinal = 1
+	m.AppliedEventDigest = strings.Repeat("1", 64)
+	m.Transcript = []*core.TranscriptItem{{StableID: "prompt", Position: 1, Body: core.TranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"first message"}`)}}}}
+	view.Snapshot.Window = core.ProjectionWindowOf(m)
+	if err := store.SaveMaterializedSession(m); err != nil {
+		t.Fatal(err)
+	}
+	restart := func() *RuntimeState {
+		state := testRuntimeStateLoadingTheStore(t)
+		seed, err := loadMaterializedSeed()
+		if err != nil {
+			t.Fatal(err)
+		}
+		feedWithOwner(state, func(owner *runtimeStateOwner) { owner.seedMaterialized(seed) })
+		return state
+	}
+	state := restart()
+	setState := func(next core.SessionState) {
+		feedEditSessions(state, func(sessions *core.SnapshotMap[string, core.SessionRecord]) { sessions.GetMut(id).State = next })
+	}
+	setState(core.SessionStateRunning)
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.installRelaySessions(attnIDs(id))
+		owner.publishView(id, view)
+	})
+	setState(core.SessionStateParked)
+	// An actor can send one more view before the refresher removes it.
+	if err := state.publishSession(t.Context(), id, readyStartupView()); err != nil {
+		t.Fatal(err)
+	}
+	checkParked := func(owner *runtimeStateOwner) {
+		if tail := owner.transcripts.GetShared(id); tail == nil || tail.Header.AppliedEventOrdinal != 1 {
+			t.Error("parking lost or replaced the last tail")
+		}
+		if v := owner.sessions.GetShared(id); v == nil || !v.MaterializedOnly || v.Operational != nil || v.Connected {
+			t.Errorf("parked worker view: %+v", v)
+		}
+	}
+	feedWithOwner(state, checkParked)
+	// A fast wake may leave the refresher's membership unchanged.
+	setState(core.SessionStateRunning)
+	if err := state.publishSession(t.Context(), id, view); err != nil {
+		t.Fatal(err)
+	}
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		if v := owner.sessions.GetShared(id); v == nil || !v.Connected || v.Operational == nil {
+			t.Errorf("fast wake lost its actor: %+v", v)
+		}
+	})
+	setState(core.SessionStateParked)
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.installRelaySessions(nil)
+		checkParked(owner)
+	})
+	for _, surface := range []string{"dashboard", "browser"} {
+		state = restart()
+		browser, err := state.browserViews(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row, ok := browser.Current.Sessions.Get(id)
+		if !ok || row.RelayState != nil || !row.Capabilities.Open || !row.Capabilities.Prompt || !row.Capabilities.RunShell || row.Capabilities.Resume || row.Capabilities.SetConfig {
+			t.Fatalf("parked viewer row: %+v", row)
+		}
+		feedWithOwner(state, func(owner *runtimeStateOwner) {
+			if owner.transcripts.ContainsKey(id) {
+				t.Error("tail was loaded eagerly")
+			}
+		})
+		if surface == "dashboard" {
+			reply, err := state.SessionTail(t.Context(), id, browser.Cursor)
+			if err != nil || reply.Kind != wiretypes.SessionTailReplyTail || len(reply.Items) != 1 || reply.Items[0].StableID != "prompt" {
+				t.Fatalf("dashboard tail: %+v %v", reply, err)
+			}
+		} else {
+			result, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+			if err != nil || result == nil || len(result.Entries) != 1 || !strings.Contains(strings.Join(result.Entries[0].Lines, " "), "first message") {
+				t.Fatalf("web conversation: %+v %v", result, err)
+			}
+		}
+		feedWithOwner(state, func(owner *runtimeStateOwner) {
+			if len(owner.relaySessions) > 0 || !owner.transcripts.ContainsKey(id) || !owner.sessions.GetShared(id).MaterializedOnly {
+				t.Error("reading a parked conversation must only load its tail")
+			}
+		})
 	}
 }

@@ -1050,8 +1050,8 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		if err := workerstaging.FenceDeadWorker(ctx, owner, executor, backend, workerRoot); err != nil {
 			return err
 		}
-		if err := store.FailSubagentUnpark(ctx, sessionID, owner.BootID(),
-			store.SubagentUnparkFailureWorkingDirectoryUnavailable{Value: missingDirectory.Message}); err != nil {
+		if err := store.FailSessionUnpark(ctx, sessionID, owner.BootID(),
+			store.SessionUnparkFailureWorkingDirectoryUnavailable{Value: missingDirectory.Message}); err != nil {
 			return err
 		}
 		return fmt.Errorf("%s: %w", core.FailedChildCloseGuidance, *missingDirectory)
@@ -1075,8 +1075,8 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		if moveDestination != nil {
 			rollback = previousSession
 		}
-		if err := store.FailSubagentUnparkWithRollback(ctx, sessionID, owner.BootID(),
-			store.SubagentUnparkFailureRetryable{Detail: detail, Evidence: evidence}, rollback); err != nil {
+		if err := store.FailSessionUnparkWithRollback(ctx, sessionID, owner.BootID(),
+			store.SessionUnparkFailureRetryable{Detail: detail, Evidence: evidence}, rollback); err != nil {
 			return err
 		}
 		return errors.New(detail)

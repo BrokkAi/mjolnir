@@ -379,7 +379,7 @@ func TestPriorityFormReuseSameTimeAfterRestart(t *testing.T) {
 					committed.Turns.Insert("parent", store.CommittedTurn{PendingFormTimes: map[string]int64{"reused": 7}, PendingFormSeqs: map[string]uint64{"reused": seq}})
 				}
 				with := attnWithTestVerdicts(&p)
-				projected := projectStates(&with, attnIDs("parent"), &committed)
+				projected := projectStates(&with, attnIDs("parent"), &committed, nil)
 				p.ActivityForms = projected.forms
 				p.LiveFormSessions = core.SnapshotMap[string, struct{}]{}
 				for id, live := range projected.liveFormSessions {

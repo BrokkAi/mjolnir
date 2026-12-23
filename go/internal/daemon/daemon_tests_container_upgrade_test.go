@@ -542,7 +542,7 @@ func TestContainerReplacementSerializesWithChildWakeAndRegistration(t *testing.T
 		}
 		return commit
 	}
-	if err := store.BeginSubagentUnpark(scoped, "child-1", &wake, nil, nil); err != nil {
+	if err := store.BeginSessionUnpark(scoped, "child-1", &wake, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if commit().IsCommitted() {
@@ -570,7 +570,7 @@ func TestContainerReplacementSerializesWithChildWakeAndRegistration(t *testing.T
 	if !commit().IsCommitted() {
 		t.Fatal("the replacement did not commit once no child could start")
 	}
-	if err := store.BeginSubagentUnpark(scoped, "child-1", &wake, nil, nil); err == nil {
+	if err := store.BeginSessionUnpark(scoped, "child-1", &wake, nil, nil); err == nil {
 		t.Fatal("a child woke over a committed replacement")
 	}
 	newChild := runtimeTestSession("child-2", core.DefaultWorkspaceID, core.SessionStateProvisioning)

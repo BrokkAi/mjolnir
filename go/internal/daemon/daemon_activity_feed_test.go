@@ -1217,3 +1217,98 @@ func TestActivityDismissedEvictedAnswerIsCollected(t *testing.T) {
 		t.Fatalf("dismissed evicted answer retained: %+v", s.Rows)
 	}
 }
+
+func TestParkedRootActivityReplay(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	const id = "session-1"
+	record := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateParked)
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	restart := func() *RuntimeState {
+		state := testRuntimeStateLoadingTheStore(t)
+		feedInstallConfig(state, runtimeTestConfig())
+		rows, err := store.LoadActivityState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := state.initActivity(rows); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	state := restart()
+	view := readyStartupView()
+	view.Snapshot.Operational.Mut().NotificationStack.Entries = []core.NotificationStackEntry{{CompletedOrdinal: 7, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "r"}, Relevance: &core.TurnRelevance{Answer: true}}}
+	wake := func() {
+		feedEditSessions(state, func(sessions *core.SnapshotMap[string, core.SessionRecord]) {
+			sessions.GetMut(id).State = core.SessionStateRunning
+		})
+		feedWithOwner(state, func(owner *runtimeStateOwner) { owner.installRelaySessions(attnIDs(id)); owner.publishView(id, view) })
+	}
+	check := func(important, answer bool) {
+		t.Helper()
+		p, err := state.runtimePublication()
+		if err != nil {
+			t.Fatal(err)
+		}
+		card := p.Metadata.NotificationCards.GetShared(id)
+		attention, ok := p.Metadata.SessionAttention.Get(id)
+		if !ok || (attention == core.SessionAttentionImportant) != important || (card != nil) != important {
+			t.Fatalf("important=%v, attention=%v card=%+v", important, attention, card)
+		}
+		if (len(p.PriorityNotifications.Items) == 1) != answer || answer && !p.PriorityNotifications.Items[0].Actions.QuickReply {
+			t.Fatalf("answer=%v notifications=%+v", answer, p.PriorityNotifications)
+		}
+		for _, event := range liveActivity(&p) {
+			if event.Kind == core.ActivityCompletion && p.Records.GetShared(id).State == core.SessionStateParked {
+				t.Fatal("parked badge became a live completion")
+			}
+		}
+	}
+	wake()
+	live, err := state.runtimePublication()
+	if err != nil {
+		t.Fatal(err)
+	}
+	feedEditSessions(state, func(sessions *core.SnapshotMap[string, core.SessionRecord]) {
+		sessions.GetMut(id).State = core.SessionStateParked
+	})
+	feedWithOwner(state, func(owner *runtimeStateOwner) { owner.installRelaySessions(nil) })
+	check(false, false)
+	// A writer publication alone must update the parked badge.
+	if _, err := state.updateActivity(&live, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	check(true, true)
+	state = restart()
+	check(true, true)
+	wake()
+	check(true, true)
+	state = restart()
+	if err := state.dismissPriorityFollowUp(t.Context(), id, core.PriorityReplyItemID(id, "r")); err != nil {
+		t.Fatal(err)
+	}
+	check(true, false)
+	state = restart()
+	wake()
+	check(true, false)
+	state = restart()
+	check(true, false)
+	if _, err := state.MarkActivityRead(t.Context(), 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	check(false, false)
+	state = restart()
+	check(false, false)
+	wake()
+	check(false, false)
+	if err := state.flushActivity(); err != nil {
+		t.Fatal(err)
+	}
+	if feed := state.activity.current.Load().feed; len(feed.Entries) != 1 || len(feed.Answers) != 0 || feed.ReadThroughSeq != 1 {
+		t.Fatalf("replayed a read or dismissed item: %+v", feed)
+	}
+}

@@ -785,3 +785,103 @@ func TestCredentialFreeContainerWorkerNeverSeedsOrReusesAGithubToken(t *testing.
 		t.Fatalf("token %s", *token)
 	}
 }
+
+// Hard-won: #1907: a container session's mise shims lost the tools pinned under the container's own HOME.
+func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
+	const pin = "[tools]\nnode = \"24\"\n"
+	for _, test := range []struct {
+		name string
+		// files are created under the fixture directory, which holds the
+		// login account's home `login`, the container's `container` and the
+		// harness's staged config home `staged`.
+		files      []string
+		emptyLogin bool
+		explicit   map[string]string
+		bare       bool
+		want       string
+	}{
+		{name: "container only", files: []string{"container/.config/mise/config.toml"}, want: "container/.config/mise"},
+		{name: "empty login directory", files: []string{"container/.config/mise/config.toml"}, emptyLogin: true,
+			want: "container/.config/mise"},
+		// mise reads this layout, so the login account's pins must survive.
+		{name: "login configuration in a folder",
+			files: []string{"login/.config/mise/conf.d/node/mise.toml", "container/.config/mise/config.toml"},
+			want:  "login/.config/mise"},
+		{name: "no configuration yet", want: "login/.config/mise"},
+		{name: "login account wins", files: []string{"login/.config/mise/config.toml", "container/.config/mise/config.toml"},
+			want: "login/.config/mise"},
+		{name: "explicit directory", files: []string{"container/.config/mise/config.toml"},
+			explicit: map[string]string{"MISE_CONFIG_DIR": "/explicit"}, want: "/explicit"},
+		{name: "explicit file", files: []string{"container/.config/mise/config.toml"},
+			explicit: map[string]string{"MISE_GLOBAL_CONFIG_FILE": "/explicit.toml"}},
+		{name: "launcher home of a bare target", files: []string{"container/.config/mise/config.toml"}, bare: true,
+			want: "login/.config/mise"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			for _, directory := range []string{"login", "container", "staged/opencode", "worker"} {
+				if err := os.MkdirAll(filepath.Join(root, directory), 0o777); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.emptyLogin {
+				if err := os.MkdirAll(filepath.Join(root, "login/.config/mise"), 0o777); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, file := range test.files {
+				path := filepath.Join(root, file)
+				if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(pin), 0o666); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The target settings stand in for the account's login shell.
+			target := map[string]string{"MJ_INSTANCE": "mise-config-1907", "HOME": filepath.Join(root, "login")}
+			for name, value := range test.explicit {
+				target[name] = value
+			}
+			workerRoot := filepath.Join(root, "worker")
+			seen := filepath.Join(root, "seen")
+			config := filepath.Join(root, "launch.json")
+			writeJSON(t, config, map[string]any{
+				"session_id": stopTestSession, "harness": "open-code",
+				"seed_image_environment": !test.bare,
+				"bridge_command":         "/bin/sh",
+				"bridge_args":            []string{"-c", `printf '%s\n%s\n' "$XDG_CONFIG_HOME" "$MISE_CONFIG_DIR" >"$1"`, "sh", seen},
+				// OpenCode is launched with XDG_CONFIG_HOME naming its staged
+				// home's parent.
+				"environment":        map[string]any{"XDG_CONFIG_HOME": filepath.Join(root, "staged")},
+				"target_environment": target,
+				"cwd":                root, "execution_policy": "configured_approvals",
+				"harness_home": filepath.Join(root, "staged", "opencode"),
+			})
+			stageWorkers(t, workerRoot)
+			command := core.NewCommandSpec(workerExecutable, publishTestLaunch(t, workerRoot, config))
+			// A session's shell exports these, and the image's environment is
+			// carried into the worker.
+			command.Env = map[string]string{
+				"HOME": filepath.Join(root, "container"), "XDG_CONFIG_HOME": "",
+				"MISE_CONFIG_DIR": "", "MISE_GLOBAL_CONFIG_FILE": "",
+			}
+			// The bridge exits at once, so the worker reports it and exits.
+			output, err := core.NewBoundedProcessExecutor(60 * time.Second).Execute(&command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(seen)
+			if err != nil {
+				t.Fatalf("the harness never started: %v: %s", err, output.Stderr)
+			}
+			want := test.want
+			if want != "" && !filepath.IsAbs(want) {
+				want = filepath.Join(root, want)
+			}
+			if expected := filepath.Join(root, "staged") + "\n" + want + "\n"; string(got) != expected {
+				t.Fatalf("harness environment %q, want %q", got, expected)
+			}
+		})
+	}
+}

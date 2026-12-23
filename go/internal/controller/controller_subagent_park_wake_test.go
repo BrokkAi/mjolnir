@@ -482,7 +482,7 @@ func TestDeadUnparkReturnsToParkedAndReleasesItsBootAtomically(t *testing.T) {
 		destination.LastProfile = "moved-profile"
 		destination.HarnessKind = core.HarnessKindClaude
 		destination.NativeSessionID = nil
-		requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &intent, &destination, nil))
+		requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &intent, &destination, nil))
 		detail := "workspace routing discovery unauthorized (401)"
 		evidence := core.WakeFailure{
 			Kind:        core.WakeFailureAuthentication,
@@ -490,8 +490,8 @@ func TestDeadUnparkReturnsToParkedAndReleasesItsBootAtomically(t *testing.T) {
 			StagedLogin: core.LoginFingerprintFile{Value: "staged"},
 		}
 		// A stale completion must leave the current boot and state intact.
-		if store.FailSubagentUnpark(ctx, core.LatchRelaySession, "stale-owner",
-			store.SubagentUnparkFailureRetryable{Detail: detail, Evidence: &evidence}) == nil {
+		if store.FailSessionUnpark(ctx, core.LatchRelaySession, "stale-owner",
+			store.SessionUnparkFailureRetryable{Detail: detail, Evidence: &evidence}) == nil {
 			t.Fatal("a stale completion was accepted")
 		}
 		state, known, err := store.LoadSessionState(core.LatchRelaySession)
@@ -499,8 +499,8 @@ func TestDeadUnparkReturnsToParkedAndReleasesItsBootAtomically(t *testing.T) {
 		if !known || state != core.SessionStateRunning {
 			t.Fatalf("state = %q (known: %v)", state, known)
 		}
-		requireNoError(t, store.FailSubagentUnparkWithRollback(ctx, core.LatchRelaySession, owner.OperationID(),
-			store.SubagentUnparkFailureRetryable{Detail: detail, Evidence: &evidence}, &previous))
+		requireNoError(t, store.FailSessionUnparkWithRollback(ctx, core.LatchRelaySession, owner.OperationID(),
+			store.SessionUnparkFailureRetryable{Detail: detail, Evidence: &evidence}, &previous))
 		record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
 		requireNoError(t, err)
 		if record.State != core.SessionStateParked {
@@ -532,7 +532,7 @@ func TestDeadUnparkReturnsToParkedAndReleasesItsBootAtomically(t *testing.T) {
 			t.Fatal("the failed boot's intent survived")
 		}
 		// The same child can accept a later wake after login repair.
-		requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &intent, nil, nil))
+		requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &intent, nil, nil))
 		state, known, err = store.LoadSessionState(core.LatchRelaySession)
 		requireNoError(t, err)
 		if !known || state != core.SessionStateRunning {
@@ -819,7 +819,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 		}
 		destinationAws := "destination-aws"
 		stagedAws := &destinationAws
-		requireNoError(t, store.BeginSubagentUnpark(owner.ScopeBlocking(ctx), core.LatchRelaySession,
+		requireNoError(t, store.BeginSessionUnpark(owner.ScopeBlocking(ctx), core.LatchRelaySession,
 			&store.WorkerRestartIntent{
 				OperationID:  owner.OperationID(),
 				Target:       previous.Target,
@@ -1333,7 +1333,7 @@ func TestParkedMoveFailureSettlementUsesTheDurableBootState(t *testing.T) {
 			Target:       previous.Target,
 			DesiredBuild: "",
 		}
-		requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &intent, nil, nil))
+		requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &intent, nil, nil))
 		// The controller still caches Parked, while boot acceptance is durable.
 		if state := controller.State.Sessions.Index(core.LatchRelaySession).State; state != core.SessionStateParked {
 			t.Fatalf("cached state = %q", state)
@@ -1355,8 +1355,8 @@ func TestParkedMoveFailureSettlementUsesTheDurableBootState(t *testing.T) {
 		if operation.Error == nil || !strings.Contains(*operation.Error, "temporary readiness disconnect") {
 			t.Fatalf("error = %v", operation.Error)
 		}
-		requireNoError(t, store.FailSubagentUnparkWithRollback(ctx, core.LatchRelaySession, owner.OperationID(),
-			store.SubagentUnparkFailureRetryable{Detail: "worker exited", Evidence: nil}, &previous))
+		requireNoError(t, store.FailSessionUnparkWithRollback(ctx, core.LatchRelaySession, owner.OperationID(),
+			store.SessionUnparkFailureRetryable{Detail: "worker exited", Evidence: nil}, &previous))
 		// Conversely, a stale Running cache must not retain a rolled-back boot.
 		if state := controller.State.Sessions.Index(core.LatchRelaySession).State; state != core.SessionStateRunning {
 			t.Fatalf("cached state = %q", state)
@@ -1374,9 +1374,9 @@ func TestParkedMoveFailureSettlementUsesTheDurableBootState(t *testing.T) {
 			t.Fatalf("cached state = %q", state)
 		}
 		operation.Phase = core.MovePhaseDestinationStarting
-		requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &intent, nil, nil))
-		requireNoError(t, store.FailSubagentUnpark(ctx, core.LatchRelaySession, owner.OperationID(),
-			store.SubagentUnparkFailureWorkingDirectoryUnavailable{Value: "checkout disappeared"}))
+		requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &intent, nil, nil))
+		requireNoError(t, store.FailSessionUnpark(ctx, core.LatchRelaySession, owner.OperationID(),
+			store.SessionUnparkFailureWorkingDirectoryUnavailable{Value: "checkout disappeared"}))
 		controller.State.Sessions.GetMut(core.LatchRelaySession).State = core.SessionStateRunning
 		outcome, err = controller.FinishMoveResult(&operation,
 			async.Result[struct{}]{Err: errors.New("checkout disappeared")}, newWakeTarget(t))
@@ -1586,7 +1586,7 @@ func TestFailedWakePublicationRollsBackItsBootIntent(t *testing.T) {
 			t.Fatal("no worker permit")
 		}
 		defer owner.Release()
-		err = store.BeginSubagentUnpark(owner.ScopeBlocking(context.Background()), core.LatchRelaySession,
+		err = store.BeginSessionUnpark(owner.ScopeBlocking(context.Background()), core.LatchRelaySession,
 			&store.WorkerRestartIntent{
 				OperationID:  owner.OperationID(),
 				Target:       controller.State.Sessions.Index(core.LatchRelaySession).Target,

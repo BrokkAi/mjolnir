@@ -83,7 +83,7 @@ func testFailedWakeFencedExit(t *testing.T, matching, moving bool) {
 			V1 core.ParkedMoveLaunch
 		}{V0: destination, V1: core.ParkedMoveLaunch{OperationID: "missing-directory-move"}}
 	}
-	requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, destination, nil))
+	requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, destination, nil))
 	launchID := "previous-launch"
 	if matching {
 		launchID = owner.OperationID()
@@ -136,7 +136,7 @@ func TestFailedWakeAcceptedHeldRemainsRunning(t *testing.T) {
 	defer owner.Release()
 	ctx := owner.ScopeBlocking(context.Background())
 	target := controller.State.Sessions.Index(core.LatchRelaySession).Target
-	requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
+	requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
 	executor := newFenceFixtureExecutor(t, fencedWakeExecutor{})
 	executor.occupied = true
 	accepted := worker.LaunchRecord{Revision: 1, OperationID: owner.OperationID(), State: worker.LaunchAccepted}
@@ -169,7 +169,7 @@ func TestFailedWakeFencedExitPlaceholderNull(t *testing.T) {
 	defer owner.Release()
 	ctx := owner.ScopeBlocking(context.Background())
 	target := controller.State.Sessions.Index(core.LatchRelaySession).Target
-	requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
+	requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
 	placeholder := append([]byte("null"), bytes.Repeat([]byte{' '}, worker.ReservedExitRecordBytes-len("null"))...)
 	placeholder[worker.ReservedExitRecordBytes-1] = '\n'
 	requireNoError(t, os.WriteFile(filepath.Join(workerRoot, core.FencedWorkerExitFile), placeholder, 0600))
@@ -211,7 +211,7 @@ func TestFailedWakeLegacyExit(t *testing.T) {
 	defer owner.Release()
 	ctx := owner.ScopeBlocking(context.Background())
 	target := controller.State.Sessions.Index(core.LatchRelaySession).Target
-	requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
+	requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
 	data := []byte(`{"reason":"startup failed","harness_startup_failure":{"message":"workspace disappeared","kind":"working_directory_unavailable"}}`)
 	requireNoError(t, os.WriteFile(filepath.Join(root, core.WorkerExitFile), data, 0600))
 	executor := newFenceFixtureExecutor(t, fencedWakeExecutor{})

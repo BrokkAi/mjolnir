@@ -2710,6 +2710,34 @@ func TestRecordPermanentChildCloseIntentPreservesLiveStatesAndParks(t *testing.T
 	dtEqual(t, dtMust(ActorSubmissionCheck("closing", nil)).CloseKind, (*core.CloseKind)(nil))
 }
 
+func TestPermanentCloseLeavesParkedTopLevelBorrowerParked(t *testing.T) {
+	const child = "MJ_TEST_PERMANENT_TOP_LEVEL_CLOSE"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("database::tests",
+			"TestPermanentCloseLeavesParkedTopLevelBorrowerParked")).
+			Env(child, "1").
+			IsolatedStore(t.TempDir()).
+			Run()
+		return
+	}
+	_ = InstallIsolatedTestWriter()
+	parent := session("parent", "project")
+	dtOK(t, SaveSession(&parent))
+	record := session("top-level-borrower", "project")
+	record.State = core.SessionStateParked
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/worker/top-level-borrower")}
+	dtOK(t, SaveSession(&record))
+	connection := dtOpen(t, DatabasePath())
+	dtExec(t, connection, "UPDATE environment_bindings SET environment_id=(SELECT environment_id FROM environment_bindings WHERE session_id='parent') WHERE session_id=?1", record.ID)
+	var owns bool
+	dtOK(t, connection.QueryRow("SELECT EXISTS(SELECT 1 FROM environment_bindings b JOIN environments e USING (environment_id) WHERE b.session_id=?1 AND e.owner_session_id=?1)", record.ID).Scan(&owns))
+	dtTrue(t, !owns, "top-level fixture owns its environment")
+	dtOK(t, RecordPermanentChildCloseIntent(record.ID))
+	snapshot := dtMust(ActorSubmissionCheck(record.ID, nil))
+	dtTrue(t, snapshot.State != nil && *snapshot.State == core.SessionStateParked, snapshot)
+	dtTrue(t, !snapshot.IsSubagent, snapshot)
+}
+
 func TestChildProjectionSummariesAndMailboxMetadata(t *testing.T) {
 	path := dtDatabase(t, "store.sqlite3")
 	record := session("summary-child", "project-1")
