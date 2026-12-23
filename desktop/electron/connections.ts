@@ -236,10 +236,14 @@ export class Connections {
     this.cancelConnect();
     this.selection = { id };
     const scope = this.selectionScope();
+    // Arm local discovery synchronously before `onCommit` reloads the window
+    // so the fresh document sees `discovering` and waits in `settled()`.
+    const alreadyDiscovering = this.discovering !== null;
+    const discovery = id === LOCAL_ID ? this.refreshLocal() : null;
     onCommit?.();
-    this.emit();
+    if (!discovery || alreadyDiscovering) this.emit();
     await this.persist();
-    if (id === LOCAL_ID && scope()) await this.refreshLocal();
+    if (discovery) await discovery;
     return scope();
   }
 
@@ -307,15 +311,18 @@ export class Connections {
     if (!this.remotes.some(remote => remote.id === id)) return false;
     const wasActive = this.activeId === id;
     this.remotes = this.remotes.filter(remote => remote.id !== id);
+    const alreadyDiscovering = this.discovering !== null;
+    let discovery: Promise<void> | null = null;
     if (wasActive) {
       this.cancelConnect();
       this.selection = { id: LOCAL_ID };
+      discovery = this.refreshLocal();
       onDeactivate?.();
     }
     const scope = this.selectionScope();
-    this.emit();
+    if (!discovery || alreadyDiscovering) this.emit();
     await this.persist();
-    if (wasActive && scope()) await this.refreshLocal();
+    if (discovery) await discovery;
     return wasActive && scope();
   }
 

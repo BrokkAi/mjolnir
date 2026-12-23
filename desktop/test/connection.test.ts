@@ -858,24 +858,34 @@ for (const action of ['cancel', 'reselect', 'replace']) {
 }
 
 for (const action of ['select', 'remove']) {
-  test(`${action} publishes local selection before saving and skips superseded discovery`, async () => {
-    const writing = deferred();
+  test(`${action} arms local discovery before commit and lets a remote take over without waiting`, async () => {
+    const finding = deferred();
     const release = deferred();
-    let discoveries = 0;
+    const writing = deferred();
+    const releaseSave = deferred();
+    let committed = false;
     const { connections, changes } = controlledConnections({
-      save: async () => { writing.resolve(); await release.promise; },
-      findLocal: async () => { discoveries++; throw new Error('local unavailable'); },
+      save: async () => { writing.resolve(); await releaseSave.promise; },
+      findLocal: async () => { finding.resolve(); await release.promise; throw new Error('local unavailable'); },
     });
-    const local = action === 'select' ? connections.select('local') : connections.remove('one');
-    await writing.promise;
-    const transition = changes.at(-1)!;
-    assert.equal(transition.selectedId, 'local');
-    assert.equal(transition.activeId, null);
-    assert.equal(transition.connections.some(item => item.id === 'one'), action === 'select');
+    const onCommit = () => {
+      committed = true;
+      const state = connections.state();
+      assert.equal(state.selectedId, 'local');
+      assert.equal(state.activeId, null);
+      assert.equal(state.local.status, 'discovering');
+      assert.equal(state.connections.some(item => item.id === 'one'), action === 'select');
+    };
+    const local = action === 'select' ? connections.select('local', onCommit) : connections.remove('one', onCommit);
+    await Promise.all([finding.promise, writing.promise]);
+    assert.equal(committed, true);
+    assert.equal(changes.at(-1)?.local.status, 'discovering');
     const remote = connections.select('two');
+    releaseSave.resolve();
+    assert.equal(await remote, true);
+    await connections.settled();
+    assert.equal(connections.target()?.origin, 'https://two.invalid');
     release.resolve();
     assert.equal(await local, false);
-    assert.equal(await remote, true);
-    assert.equal(discoveries, 0);
   });
 }
