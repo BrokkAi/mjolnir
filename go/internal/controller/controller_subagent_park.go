@@ -525,6 +525,9 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 			return struct{}{}, errors.New("reconnect plan is empty")
 		}
 		reconnect := plan.Commands[0]
+		if err := startParkedTarget(sessionID, &backend, executor); err != nil {
+			return struct{}{}, err
+		}
 		liveness, err := workerstaging.ProbeWorkerLiveness(executor, &backend, sessionID, workerRoot)
 		if err != nil {
 			return struct{}{}, err
@@ -660,6 +663,76 @@ func (c *Controller) PrepareWindowsWake(ctx context.Context, sessionID string, e
 	return &PreparedWindowsWake{Backend: backend, Candidate: candidate, Seed: seed}, nil
 }
 
+// startParkedTarget starts the stopped container a parked sub-agent runs in.
+// The container may belong to a parent, so it is not started for one that is
+// closing, or while an upgrade replaces it. A close waits for this wake, and
+// BeginUnpark refuses an upgrade that commits after this check.
+func startParkedTarget(sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) error {
+	container, state, err := parkedContainerState(sessionID, backend, executor)
+	if err != nil || state == targets.ContainerStateRunning {
+		return err
+	}
+	upgrading, err := store.ContainerUpgradeOwnsTarget(sessionID)
+	if err != nil {
+		return err
+	}
+	if upgrading {
+		return core.BorrowRefusalContainerUpgrading{}
+	}
+	if core.IsBorrowed(backend) {
+		owner, known, err := store.LoadSessionState(*backend.BorrowedFrom)
+		if err != nil {
+			return err
+		}
+		if !known || !owner.CanReceiveChildWork() {
+			return core.BorrowRefusalParentNotAcceptingWork{}
+		}
+	}
+	if err := container.Start(executor); err != nil {
+		return fmt.Errorf("start the parked sub-agent's container: %w", err)
+	}
+	return nil
+}
+
+// parkedContainerState reads the container's state without changing it. A bare
+// target has no container and is always running.
+func parkedContainerState(sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) (*targets.ParkedContainer, targets.ContainerState, error) {
+	container, err := targets.ParkedContainerOf(backend, sessionID)
+	if err != nil || container == nil {
+		return nil, targets.ContainerStateRunning, err
+	}
+	state, err := container.State(executor)
+	if err != nil {
+		return nil, 0, fmt.Errorf("check the parked sub-agent's container: %w", err)
+	}
+	if state == targets.ContainerStateMissing {
+		return nil, 0, core.RefusalPreconditionf("The container of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.")
+	}
+	return container, state, nil
+}
+
+// checkParkedTarget is startParkedTarget for a Move that is only being
+// prepared: it refuses what a Move cannot repair and starts nothing. The
+// checkout of a stopped container is not readable until the Move starts it.
+func (c *Controller) checkParkedTarget(ctx context.Context, sessionID string, executor core.CommandExecutor) error {
+	backend, _, err := c.workerPlacement(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	_, state, err := parkedContainerState(sessionID, &backend, executor)
+	if err != nil || state != targets.ContainerStateRunning {
+		return err
+	}
+	present, err := resumeCheckoutsPresent(c, sessionID, &backend, executor)
+	if err != nil {
+		return err
+	}
+	if !present {
+		return core.RefusalPreconditionf("The working directory of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.")
+	}
+	return nil
+}
+
 func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, moveDestination *struct {
 	V0 *core.SessionRecord
 	V1 core.ParkedMoveLaunch
@@ -734,6 +807,9 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 			return struct{}{}, errors.New("reconnect plan is empty")
 		}
 		reconnect := plan.Commands[0]
+		if err := startParkedTarget(sessionID, &backend, executor); err != nil {
+			return struct{}{}, err
+		}
 		// An older failed wake may have left a parked record and boot
 		// intent. Only proved death permits retiring that intent.
 		pending, err := store.LoadWorkerRestart(sessionID)

@@ -17736,6 +17736,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The container of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
     "The container user cannot change the uploaded worker's permissions. If using a custom image, try the standard Mjolnir agent image. Include the diagnostic below when reporting this problem.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -18239,6 +18244,11 @@
     "The worker is closing; this shell command was not sent": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "The working directory of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
       ]
     },
     "The working tree at %s moved from %s (%s) to %s (%s) while this session was stopped.": {

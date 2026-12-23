@@ -36,6 +36,7 @@ func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
 	}
 	subtle := "subtle"
 	brief := "brief_writer"
+	placements := runningContainerPlacements(t, "subtle-child", "legacy-child", "writer-role", "writer-task")
 	for _, spec := range []struct {
 		id       string
 		category *string
@@ -43,7 +44,7 @@ func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
 		child := runtimeTestSession(spec.id, core.DefaultWorkspaceID, core.SessionStateParked)
 		child.HarnessKind = core.HarnessKindClaude
 		child.LastProfile = "source"
-		child.Target = posixContainerPlacement(spec.id)
+		child.Target = placements[spec.id]
 		relation := runtimeTestSubagent(spec.id, "parent")
 		if spec.id == "writer-role" {
 			relation.Kind = core.SubagentKindReviewer

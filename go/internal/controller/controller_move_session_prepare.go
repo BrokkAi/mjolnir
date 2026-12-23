@@ -321,6 +321,11 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		}
 		return none, core.RefusalPreconditionf("sub-agent sessions can only move in place on their current target: %s", detail)
 	}
+	if inPlace && source.State == core.SessionStateParked {
+		if err := c.checkParkedTarget(ctx, source.ID, executor); err != nil {
+			return none, err
+		}
+	}
 	// The resolved selection is what every later reader decides from --
 	// the sealed Move, capacity admission inside execution and the
 	// destination record -- so it is never put back to the unresolved

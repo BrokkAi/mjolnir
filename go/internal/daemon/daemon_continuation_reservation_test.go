@@ -29,16 +29,16 @@ func TestConcurrentQuotaDestinationReservationsSpillToPeerAndDropReleases(t *tes
 		}
 		config.Profiles[id] = core.NewHarnessProfile(core.HarnessKindClaude, home)
 	}
-	session := runtimeTestSession("one", core.DefaultWorkspaceID, core.SessionStateParked)
+	session := runtimeTestSession("quota-child", core.DefaultWorkspaceID, core.SessionStateParked)
 	session.HarnessKind = core.HarnessKindClaude
 	session.LastProfile = "source"
-	session.Target = posixContainerPlacement("one")
+	session.Target = runningContainerPlacements(t, session.ID)[session.ID]
 	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
 	parent.Target = posixContainerPlacement("parent")
 	if err := store.SaveSession(&parent); err != nil {
 		t.Fatal(err)
 	}
-	relation := runtimeTestSubagent("one", "parent")
+	relation := runtimeTestSubagent("quota-child", "parent")
 	if err := store.RegisterSubagentWithStartup(&session, &relation, nil, nil, nil, false); err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestConcurrentQuotaDestinationReservationsSpillToPeerAndDropReleases(t *tes
 	choose := func() planMove {
 		t.Helper()
 		fallback := core.QuotaRecovery{ProfileID: "source"}
-		selected, err := prepareQuotaMovePlan(t.Context(), state, "one", endedTurn{}, core.HarnessKindClaude, model, &fallback, quotaMoveShape{child: true}, nil, now*1000)
+		selected, err := prepareQuotaMovePlan(t.Context(), state, "quota-child", endedTurn{}, core.HarnessKindClaude, model, &fallback, quotaMoveShape{child: true}, nil, now*1000)
 		if err != nil {
 			t.Fatal(err)
 		}

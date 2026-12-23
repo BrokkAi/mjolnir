@@ -69,7 +69,12 @@ func (c *Controller) executeParkedInPlaceMove(ctx context.Context, admission *co
 		if err := executor.BeginResumableWork(); err != nil {
 			return err
 		}
-		prepared, preparedErr := c.prepareInPlaceHandoff(ctx, id, &previous, &backend, &profile, true, executor)
+		// The handoff reads the transcript inside the container.
+		preparedErr := startParkedTarget(id, &backend, executor)
+		var prepared string
+		if preparedErr == nil {
+			prepared, preparedErr = c.prepareInPlaceHandoff(ctx, id, &previous, &backend, &profile, true, executor)
+		}
 		held := executor.EndResumableWork("commit parked Move destination")
 		if preparedErr != nil {
 			return preparedErr

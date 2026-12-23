@@ -72,6 +72,7 @@ type wakeTarget struct {
 	cancelled         atomic.Bool
 	deadBeforeStart   atomic.Bool
 	failNoticeRemoval bool
+	missingDirectory  bool
 	noticePath        string
 	failedBootJournal *failedBootJournal
 	purposes          async.Mutex[[]string]
@@ -182,6 +183,11 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 	w.recordPurpose(command.Purpose)
 	if command.Purpose == "remove a parked sub-agent's daemon-return notice" && w.failNoticeRemoval {
 		return core.CommandOutput{}, errors.New("notice removal failed")
+	}
+	if w.container != nil {
+		if output, answered := w.container.engineAnswer(command); answered {
+			return output, nil
+		}
 	}
 	if command.Purpose == "remove a parked sub-agent's daemon-return notice" && w.noticePath != "" {
 		if err := os.Remove(w.noticePath); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -334,6 +340,11 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 			return core.CommandOutput{}, err
 		}
 		stdout = encoded
+	case command.Purpose == "probe retained environment directory":
+		stdout = []byte("present\n")
+		if w.missingDirectory {
+			stdout = []byte("absent\n")
+		}
 	case command.Purpose == "detect target platform":
 		system, architecture := "Linux", runtime.GOARCH
 		if runtime.GOOS == "darwin" {
@@ -1200,6 +1211,150 @@ func TestFailedParkedMoveLeavesTheChildParkedAndMovable(t *testing.T) {
 		requireNoError(t, err)
 		if moved.State != core.SessionStateRunning || moved.LastProfile != "destination" {
 			t.Fatalf("the retried Move left the child %s on %s", moved.State, moved.LastProfile)
+		}
+	})
+}
+
+// Hard-won: #1898: nothing started the stopped container of a parked sub-agent, so neither a Move nor a message could wake it.
+func TestWakeStartsTheStoppedContainerOfAParkedChild(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	if currentParkPlacement(t) != parkInContainer {
+		t.Skip("a bare target has no container to start")
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		ctx := context.Background()
+		controller := wakingController(t, t.TempDir(), 0)
+		controller.Config.Profiles["destination"] = controller.Config.Profiles["codex"]
+		channels, err := sessionruntime.SpawnSessionManager(ctx)
+		requireNoError(t, err)
+		admission := store.SessionAdmission(core.LatchRelaySession)
+		borrowed := *controller.State.Sessions.Index(core.LatchRelaySession)
+		owned := borrowed
+		name, err := core.ResourceName(core.LatchRelaySession)
+		requireNoError(t, err)
+		owned.Target = core.TargetLocatorLocalDocker{ContainerID: name}
+
+		// park puts the child back to sleep in a container of this status.
+		park := func(record core.SessionRecord, status string) *wakeTarget {
+			t.Helper()
+			requireNoError(t, store.SaveSession(&record))
+			controller.State.Sessions.Insert(core.LatchRelaySession, record)
+			executor := newWakeTarget(t)
+			executor.container.setStatus(status)
+			if record.Target.(core.TargetLocatorLocalDocker).BorrowedFrom == nil {
+				executor.container.owner = core.LatchRelaySession
+			}
+			return executor
+		}
+		wake := func(executor *wakeTarget) error {
+			return controller.UnparkSubagentWorker(ctx, &admission, core.LatchRelaySession, nil, executor, nil)
+		}
+		requireRefused := func(name string, executor *wakeTarget, err error, want string) {
+			t.Helper()
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s: error = %v, want %q", name, err, want)
+			}
+			if slices.Contains(executor.recordedPurposes(), "start stopped Mjolnir Docker session container") {
+				t.Fatalf("%s: the container was started", name)
+			}
+			record, err := store.LoadSessionRecord(core.LatchRelaySession)
+			requireNoError(t, err)
+			if record.State != core.SessionStateParked {
+				t.Fatalf("%s: the child is %s", name, record.State)
+			}
+		}
+
+		executor := park(borrowed, "missing")
+		requireRefused("missing", executor, wake(executor), "no longer exists")
+
+		executor = park(borrowed, "exited")
+		executor.container.owner = "another-session"
+		requireRefused("foreign", executor, wake(executor), "owned by another session")
+
+		parent, err := store.ReadDurableSessionRecord(parkParentID)
+		requireNoError(t, err)
+		closing := *parent
+		closing.State = core.SessionStateClosing
+		requireNoError(t, store.SaveSession(&closing))
+		executor = park(borrowed, "exited")
+		requireRefused("closing parent", executor, wake(executor), core.BorrowRefusalParentNotAcceptingWork{}.Error())
+		requireNoError(t, store.SaveSession(parent))
+
+		for _, record := range []core.SessionRecord{borrowed, owned} {
+			executor = park(record, "exited")
+			requireNoError(t, wake(executor))
+			requireAwake(t, "wake", "codex")
+
+			executor = park(record, "exited")
+			operation := SourceRecoveryOperation(&record)
+			operation.InPlace = true
+			operation.Selection.TargetTemplateID = &record.TargetTemplateID
+			requireNoError(t, store.SaveMoveOperation(&operation))
+			requireNoError(t, controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
+			requireAwake(t, "Move", "destination")
+		}
+		requireNoError(t, channels.Shutdown.Shutdown(ctx))
+
+		executor = park(borrowed, "exited")
+		_, err = store.BeginContainerUpgrade(parkParentID, "upgrade-test", new(atomic.Bool), targets.ContainerUpgradeTestPlan(parkParentID), nil)
+		requireNoError(t, err)
+		requireRefused("upgrading parent", executor, wake(executor), core.BorrowRefusalContainerUpgrading{}.Error())
+	})
+}
+
+func requireAwake(t *testing.T, after, profileID string) {
+	t.Helper()
+	record, err := store.LoadSessionRecord(core.LatchRelaySession)
+	requireNoError(t, err)
+	if record.State != core.SessionStateRunning || record.LastProfile != profileID {
+		t.Fatalf("%s left the child %s on %s", after, record.State, record.LastProfile)
+	}
+}
+
+// Hard-won: #1898: a dry run accepted a parked sub-agent's Move that could only fail.
+func TestDryRunRefusesAMoveWhoseEnvironmentIsGone(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		root := t.TempDir()
+		controller := wakingController(t, root, 0)
+		controller.Config.Profiles["destination"] = controller.Config.Profiles["codex"]
+		previous := *controller.State.Sessions.Index(core.LatchRelaySession)
+		operation := SourceRecoveryOperation(&previous)
+		operation.Selection.TargetTemplateID = &previous.TargetTemplateID
+		catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
+		executor := newWakeTarget(t)
+		want := "container of this sub-agent no longer exists"
+		if executor.container != nil {
+			// The fixture's host checkout belongs to the bare placement.
+			for _, id := range []string{parkParentID, core.LatchRelaySession} {
+				record := *controller.State.Sessions.Index(id)
+				record.ProjectDirectory = nil
+				requireNoError(t, store.SaveSession(&record))
+				controller.State.Sessions.Insert(id, record)
+			}
+			executor.container.setStatus("exited")
+			_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, operation.Selection, executor, nil)
+			requireNoError(t, err)
+			if status := executor.container.currentStatus(); status != "exited" {
+				t.Fatalf("the dry run left the container %s", status)
+			}
+			executor.container.setStatus("missing")
+		} else {
+			executor.missingDirectory = true
+			want = "working directory of this sub-agent no longer exists"
+		}
+		_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, operation.Selection, executor, nil)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %v, want %q", err, want)
+		}
+		if saved, err := store.LoadMoveOperation(core.LatchRelaySession); err != nil || saved != nil {
+			t.Fatalf("the refused dry run recorded a Move: %+v %v", saved, err)
 		}
 	})
 }
