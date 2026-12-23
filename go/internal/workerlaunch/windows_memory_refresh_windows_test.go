@@ -18,7 +18,8 @@ import (
 func TestWindowsRefreshAndCandidateStageProjectMemory(t *testing.T) {
 	const marker = "MJ_TEST_WINDOWS_MEMORY_REFRESH"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run()
+		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").
+			Env("MJ_WORKER_BINARY", core.TestWorkerExecutable()).Run()
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()

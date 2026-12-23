@@ -530,7 +530,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	// worker that can read the settings beside it (#2185).
 	if !preparation.BinaryInstalled {
 		if err := installCurrentWorker(executor, backend, sessionID, refresh); err != nil {
-			return fail(fmt.Errorf("install the current worker before its settings: %w", err))
+			return fail(err)
 		}
 	}
 	if refresh {
