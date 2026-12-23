@@ -611,6 +611,42 @@ func TestAntigravityArchiveIsVerifiedBeforeExtractingTheNativeEntrypoint(t *test
 	}
 }
 
+// The pinned Linux build needs glibc. On a target without its loader the kernel
+// answers ENOENT for a file that exists, as it does for this fixture.
+func TestAntigravityThatCannotRunOnTheTargetIsNotPublished(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only the Linux build depends on the target's C library")
+	}
+	temp := t.TempDir()
+	archive := filepath.Join(temp, "fixture.tar.gz")
+	harnessTestTarGz(t, archive, []harnessTarEntry{{name: "antigravity", body: "#!/missing/ld-linux.so\n", mode: 0o755}})
+	data, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := harnessTestMetadata(t, antigravityRuntimeJSON)
+	platform := harnessTestPlatform(t, metadata)
+	platform["url"] = harnessTestArtifactServer(t, data)
+	platform["sha256"] = harnessTestSHA(t, archive)
+	pinned := antigravityRuntimeJSON
+	t.Cleanup(func() { antigravityRuntimeJSON = pinned })
+	if antigravityRuntimeJSON, err = json.Marshal(metadata); err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(temp, "cache")
+	environment := map[string]string{"HOME": temp, "XDG_CACHE_HOME": cache, "MJ_ANTIGRAVITY_HOME": filepath.Join(temp, "login")}
+	policy := core.ExecutionPolicyConfiguredApprovals
+	command, args := core.FallbackLaunch(core.HarnessKindAntigravity, policy)
+	_, err = Locate(context.Background(), core.HarnessRuntimePolicyManaged, core.HarnessKindAntigravity, policy, command, args, environment)
+	if err == nil || !strings.Contains(err.Error(), "needs glibc 2.26 or later") {
+		t.Fatalf("the error does not name the requirement: %v", err)
+	}
+	install := filepath.Join(cache, "mjolnir/harnesses/antigravity", core.Pin(core.HarnessKindAntigravity).InstallID)
+	if _, err := os.Lstat(install); !os.IsNotExist(err) {
+		t.Fatalf("published an install that cannot run: %v", err)
+	}
+}
+
 // Hard-won: #1520: Antigravity bypassed managed preparation and failed on empty targets.
 func TestAntigravityRuntimePoliciesResolveOnePinnedCLIAndPreserveTheAccount(t *testing.T) {
 	skipHarnessInstallOnWindows(t)

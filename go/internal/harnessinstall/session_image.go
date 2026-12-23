@@ -405,6 +405,11 @@ func harnessStage(base *ImageBase, platform string, harnesses []core.HarnessKind
 				fmt.Fprintf(&stage, "ADD --checksum=sha256:%s %s /tmp/mj-native.tar.gz\n", artifact.Sha256, artifact.URL)
 				command = fmt.Sprintf("mkdir -p %s && tar -xzOf /tmp/mj-native.tar.gz %s > %s/%s && chmod 0755 %s/%s && rm /tmp/mj-native.tar.gz",
 					outputDir, member, dir, selected.Entrypoint, dir, selected.Entrypoint)
+				if kind == core.HarnessKindAntigravity {
+					// A glibc build, checked like Vibe's.
+					command += fmt.Sprintf(" && { AGY_CLI_DISABLE_AUTO_UPDATE=true %s/%s --version || { echo 'Antigravity %s does not run in this base image; it %s' >&2; exit 1; }; }",
+						dir, selected.Entrypoint, selected.DisplayVersion, antigravityLinuxRequirement)
+				}
 			default:
 				panic("unreachable")
 			}

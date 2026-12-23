@@ -1584,6 +1584,19 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 			return err
 		}
 	}
+	if harness == core.HarnessKindAntigravity && runtime.GOOS == "linux" {
+		// Run it, so a target without a suitable glibc fails here with the
+		// requirement and not when a session starts.
+		probeEnvironment := maps2Clone(environment)
+		probeEnvironment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+		probe := harnessCommand(filepath.Join(staging, selected.CLIEntrypoint), []string{"--version"}, probeEnvironment)
+		probe.Dir = staging
+		if err := runBoundedCommandChecked(ctx, probe,
+			fmt.Sprintf("verify that Antigravity %s runs on this target (it %s)", selected.DisplayVersion, antigravityLinuxRequirement),
+			harnessCommandTimeout); err != nil {
+			return err
+		}
+	}
 	leaseFile, err := openLock(filepath.Join(staging, core.LeaseFile))
 	if err != nil {
 		return err
@@ -1833,10 +1846,14 @@ func pendingInstallScripts(stdout string) ([]string, error) {
 	return pending, nil
 }
 
-// installAntigravity: the Linux artifacts are static musl builds, verified to
-// have no ELF program interpreter. They run on glibc and musl targets
-// regardless of the worker's own compilation target. Metadata acquisition
-// also verified Google's SHA-512.
+// antigravityLinuxRequirement completes "it ..." in the errors that report an
+// Antigravity runtime the target cannot run. The version is the newest GLIBC
+// symbol the pinned Linux builds import.
+const antigravityLinuxRequirement = "needs glibc 2.26 or later, so use a system such as Debian, Ubuntu or Fedora instead of Alpine"
+
+// installAntigravity: the Linux artifacts are the glibc builds from Google's
+// GitHub release and do not run on musl targets; Google withdrew its static
+// musl builds (#2215).
 func installAntigravity(ctx context.Context, staging string, environment map[string]string) error {
 	metadata, err := runtimeManifest("antigravity")
 	if err != nil {
