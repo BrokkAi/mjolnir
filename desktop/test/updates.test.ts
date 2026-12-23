@@ -40,8 +40,8 @@ async function setup(options: { release?: string | null; installersOwn?: boolean
     load: async () => saved,
     save: async () => undefined,
     onChange: () => {
-      const progress = connections.state().progress;
-      if (progress) steps.push({ step: progress.step, detail: progress.detail });
+      const { local } = connections.state();
+      if (local.status === 'discovering') steps.push({ step: local.progress.step, detail: local.progress.detail });
     },
   });
   return { daemon, mj, connections, steps, notices, installed: () => installed };
@@ -68,7 +68,7 @@ test('`mj` is brought to the release of the app before the daemon is asked for, 
   try {
     await connections.start();
     assert.deepEqual(await mj.calls(), [UPDATE, ENDPOINT]);
-    assert.equal(connections.state().error, null);
+    assert.equal(connections.state().local.status, 'ready');
     assert.deepEqual(notices, [{ kind: 'info', text: 'Mjolnir was updated to 3.5.0.' }]);
     // The window shows what `mj` says it does, without the package manager's own output.
     assert.deepEqual(steps, [
@@ -104,7 +104,7 @@ test('an `mj` that could not be updated still connects, and the person is told w
   try {
     await connections.start();
     await connections.refreshLocal();
-    assert.equal(connections.state().error, null);
+    assert.equal(connections.state().local.status, 'ready');
     assert.equal(daemon.signIns, 2);
     assert.deepEqual(await mj.calls(), [UPDATE, ENDPOINT, ENDPOINT]);
     assert.equal(notices.length, 1);
@@ -123,7 +123,7 @@ test('an `mj` that cannot update itself and is not the installer\'s is left alon
   try {
     await connections.start();
     assert.equal(installed(), 0);
-    assert.equal(connections.state().error, null);
+    assert.equal(connections.state().local.status, 'ready');
     assert.equal(notices.length, 1);
     assert.match(notices[0]?.text ?? '', /too old to update itself/);
   } finally {
@@ -147,7 +147,7 @@ test('the installer replaces its own `mj` that cannot update itself, and its fai
   const failing = await setup({ installersOwn: true, install: async () => 'The Mjolnir installer failed (exit 3).' });
   try {
     await failing.connections.start();
-    assert.equal(failing.connections.state().error, null);
+    assert.equal(failing.connections.state().local.status, 'ready');
     assert.equal(failing.notices.length, 1);
     assert.equal(failing.notices[0]?.kind, 'error');
     assert.match(failing.notices[0]?.text ?? '', /The Mjolnir installer failed \(exit 3\)\.$/);

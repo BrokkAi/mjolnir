@@ -13,7 +13,7 @@ import { t, tc, tf, tn } from '@/l10n';
 import { AwayButton, goAfk } from './Away';
 import { bridge, connectionName, MOD, type AppUpdateState } from './bridge';
 import { displayAttention, effectiveAttention, isSuspending, lastActivityMs, projectOf, rank, visibleDecisionCounts } from './model';
-import { useConnections } from './Runtimes';
+import { useActiveConnection } from './connectionsStore';
 import { openPriority } from './sessionNavigation';
 import { useDesktop } from './store';
 import { AttentionGlyph, IconButton } from './ui';
@@ -186,14 +186,13 @@ export function StatusBar() {
   const rows = useSessionStore(state => state.sessionsById);
   const meta = useSessionStore(state => state.meta);
   const status = useSessionStore(state => (state.upgrading ? 'upgrading' : state.streamStatus));
-  const connections = useConnections();
   const set = useDesktop(state => state.set);
   const all = Object.values(rows);
   const totalSessions = meta?.total_sessions ?? all.length;
   const activityCount = useActivitySinceViewed();
   const decisionCount = useDecisionInbox().count;
   const working = all.filter(row => row.verdict.working && !isSuspending(row)).length;
-  const active = connections?.connections.find(item => item.id === connections.activeId);
+  const active = useActiveConnection();
   const live = status === 'live';
   const quotas = quotaBars(meta?.profiles ?? []);
   return (

@@ -6,6 +6,7 @@
 // (on a new port, perhaps refusing the old session) is found again in one
 // place.
 
+import { LOCAL_ID } from '../src/app/connectionState.ts';
 import { randomUUID } from 'node:crypto';
 import { cookiesFrom, DaemonError, discoverLocal, NotInstalledError, OutdatedError, signInLocal, type Fetch, type MjCommand } from './daemon.ts';
 import { t, tf } from './l10n.ts';
@@ -41,16 +42,19 @@ export interface ConnectionProgress {
   since: number;
 }
 
+export type LocalStatus =
+  | { status: 'idle' }
+  | { status: 'discovering'; progress: ConnectionProgress }
+  | { status: 'ready'; origin: string }
+  | { status: 'unavailable'; reason: 'not-installed' | 'outdated' | 'failed'; message: string };
+
 export interface ConnectionState {
+  revision: number;
+  loaded: boolean;
   connections: ConnectionView[];
+  selectedId: string | null;
   activeId: string | null;
-  error: string | null;
-  /** The error is that Mjolnir is not installed here, which the app offers to fix. */
-  notInstalled: boolean;
-  /** The error is that Mjolnir here is older than this app, which installing fixes too. */
-  outdated: boolean;
-  /** Set while the local daemon is being found. */
-  progress: ConnectionProgress | null;
+  local: LocalStatus;
 }
 
 export interface Target {
@@ -58,10 +62,12 @@ export interface Target {
   cookie: string | null;
 }
 
-export const LOCAL_ID = 'local';
+export { LOCAL_ID };
 
-/** What adding a remote daemon came to: the new connection, or why there is none. */
-export type AddResult = { id: string; name: string } | { error: string };
+export type ConnectRemoteResult =
+  | { status: 'connected'; id: string; name: string }
+  | { status: 'cancelled' }
+  | { status: 'error'; error: string };
 
 export interface ConnectionsOptions {
   fetch: Fetch;
@@ -82,9 +88,6 @@ export class Connections {
   private readonly options: ConnectionsOptions;
   private selection: { id: string | null } = { id: null };
   private get activeId(): string | null { return this.selection.id; }
-  private set activeId(id: string | null) {
-    if (id !== this.selection.id) this.selection = { id };
-  }
 
   /** The selection cannot become current again after switching away and back. */
   selectionScope(): () => boolean {
@@ -93,43 +96,48 @@ export class Connections {
   }
   private remotes: StoredConnection[] = [];
   private local: Target | null = null;
-  private localError: string | null = null;
-  private localMissing = false;
-  private localOutdated = false;
-  private progress: ConnectionProgress | null = null;
+  private revision = 0;
+  private persistedReady = false;
+  private localStatus: LocalStatus = { status: 'idle' };
+  private pendingConnect: { token: string; abort: AbortController } | null = null;
   /** The discovery in flight, shared by every caller that needs it. */
   private discovering: Promise<void> | null = null;
+  private loading: Promise<void> | null = null;
   private started: Promise<void> | null = null;
 
   constructor(options: ConnectionsOptions) {
     this.options = options;
   }
 
+  private emit(): void {
+    this.revision++;
+    this.options.onChange?.();
+  }
+
+  private ensureLoaded(): Promise<void> {
+    this.loading ??= this.options.load().then(persisted => {
+      this.remotes = persisted.remotes;
+      if (this.activeId === null) {
+        const id = this.remotes.some(remote => remote.id === persisted.activeId) ? persisted.activeId : LOCAL_ID;
+        this.selection = { id };
+      }
+      this.persistedReady = true;
+      this.emit();
+    });
+    return this.loading;
+  }
+
   /** Load what was saved and connect. Safe to call more than once. */
   start(): Promise<void> {
-    this.started ??= this.load();
+    this.started ??= this.ensureLoaded().then(() => {
+      if (this.activeId === LOCAL_ID) return this.refreshLocal();
+    });
     return this.started;
   }
 
-  /**
-   * Resolves once the saved connections are loaded and no discovery is in
-   * flight. Every reader waits here first, so a window that opens while the
-   * daemon is still being found sees the answer, not the gap before it.
-   */
   async settled(): Promise<void> {
-    await this.start();
-    while (this.discovering) await this.discovering;
-  }
-
-  private async load(): Promise<void> {
-    const persisted = await this.options.load();
-    this.remotes = persisted.remotes;
-    this.activeId = persisted.activeId === LOCAL_ID || this.remotes.some(remote => remote.id === persisted.activeId)
-      ? persisted.activeId : LOCAL_ID;
-    // A window that asked before the saved connections were read learns
-    // which daemon it is waiting for.
-    this.options.onChange?.();
-    if (this.activeId === LOCAL_ID) await this.refreshLocal();
+    await this.ensureLoaded();
+    while (this.activeId === LOCAL_ID && this.discovering) await this.discovering;
   }
 
   state(): ConnectionState {
@@ -137,18 +145,18 @@ export class Connections {
     if (this.local) connections.push({ id: LOCAL_ID, name: 'This computer', origin: this.local.origin, local: true });
     for (const remote of this.remotes) connections.push({ id: remote.id, name: remote.name, origin: remote.origin, local: false });
     return {
+      revision: this.revision,
+      loaded: this.persistedReady,
       connections,
+      selectedId: this.activeId,
       activeId: this.activeId === LOCAL_ID && !this.local ? null : this.activeId,
-      error: this.activeId === LOCAL_ID ? this.localError : null,
-      notInstalled: this.activeId === LOCAL_ID && this.localMissing,
-      outdated: this.activeId === LOCAL_ID && this.localOutdated,
-      progress: this.activeId === LOCAL_ID ? this.progress : null,
+      local: this.localStatus,
     };
   }
 
-  private report(progress: ConnectionProgress | null): void {
-    this.progress = progress;
-    this.options.onChange?.();
+  private report(progress: ConnectionProgress): void {
+    this.localStatus = { status: 'discovering', progress };
+    this.emit();
   }
 
   /** Where the next request goes, or null when no daemon is connected. */
@@ -193,17 +201,15 @@ export class Connections {
           // is what every later request carries.
           const cookie = await signInLocal(this.options.fetch, daemon);
           this.local = { origin: daemon.origin, cookie };
-          this.localError = null;
-          this.localMissing = false;
-          this.localOutdated = false;
+          this.localStatus = { status: 'ready', origin: daemon.origin };
         } catch (error) {
           this.local = null;
-          this.localMissing = error instanceof NotInstalledError;
-          this.localOutdated = error instanceof OutdatedError;
-          this.localError = error instanceof DaemonError ? error.message : tf('Could not reach the local daemon: %s', String(error));
+          const reason = error instanceof NotInstalledError ? 'not-installed' : error instanceof OutdatedError ? 'outdated' : 'failed';
+          const message = error instanceof DaemonError ? error.message : tf('Could not reach the local daemon: %s', String(error));
+          this.localStatus = { status: 'unavailable', reason, message };
         } finally {
           this.discovering = null;
-          this.report(null);
+          this.emit();
         }
       })();
     }
@@ -224,55 +230,95 @@ export class Connections {
     await this.persist();
   }
 
-  async select(id: string): Promise<void> {
-    if (id !== LOCAL_ID && !this.remotes.some(remote => remote.id === id)) return;
-    this.activeId = id;
+  async select(id: string, onCommit?: () => void): Promise<boolean> {
+    await this.ensureLoaded();
+    if (id !== LOCAL_ID && !this.remotes.some(remote => remote.id === id)) return false;
+    this.cancelConnect();
+    this.selection = { id };
+    const scope = this.selectionScope();
+    onCommit?.();
+    this.emit();
     await this.persist();
-    if (id === LOCAL_ID) await this.refreshLocal();
+    if (id === LOCAL_ID && scope()) await this.refreshLocal();
+    return scope();
   }
 
-  /**
-   * Add a remote daemon after checking that a Mjolnir viewer answers there.
-   * It does not select it: only the person's choice changes the selection.
-   */
-  async add(input: { name: string; url: string }): Promise<AddResult> {
+  cancelConnect(token?: string): void {
+    const pending = this.pendingConnect;
+    if (!pending || (token !== undefined && pending.token !== token)) return;
+    this.pendingConnect = null;
+    pending.abort.abort();
+  }
+
+  async connectRemote(
+    input: { name: string; url: string; token: string },
+    onCommit?: (id: string) => void,
+  ): Promise<{ result: ConnectRemoteResult; current: boolean }> {
+    this.cancelConnect();
+    const failure = (error: string) => ({ result: { status: 'error' as const, error }, current: false });
+    const cancelled = { result: { status: 'cancelled' as const }, current: false };
     let origin: string;
     try {
-      const url = new URL(/^https?:\/\//i.test(input.url) ? input.url : `https://${input.url}`);
+      const address = input.url.trim();
+      const url = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(address) ? address : `https://${address}`);
+      if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error();
       origin = url.origin;
     } catch {
-      return { error: t('That is not a valid address. Use the form https://host:port.') };
+      return failure(t('That is not a valid address. Use the form https://host:port.'));
     }
+
+    const attempt = { token: input.token, abort: new AbortController() };
+    this.pendingConnect = attempt;
+    await this.ensureLoaded();
+    if (this.pendingConnect !== attempt) return cancelled;
     try {
-      const response = await this.options.fetch(`${origin}/auth/session`);
+      const response = await this.options.fetch(`${origin}/auth/session`, { signal: attempt.abort.signal });
+      if (this.pendingConnect !== attempt) return cancelled;
       const body = (await response.json().catch(() => null)) as { signed_in?: unknown } | null;
+      if (this.pendingConnect !== attempt) return cancelled;
       if (!response.ok || typeof body?.signed_in !== 'boolean') {
-        return { error: tf('%s answered, but not as a Mjolnir daemon (HTTP %d).', origin, response.status) };
+        this.pendingConnect = null;
+        return failure(tf('%s answered, but not as a Mjolnir daemon (HTTP %d).', origin, response.status));
       }
     } catch (error) {
-      return { error: tf('Could not reach %s: %s', origin, error instanceof Error ? error.message : String(error)) };
+      if (this.pendingConnect !== attempt) return cancelled;
+      this.pendingConnect = null;
+      return failure(tf('Could not reach %s: %s', origin, error instanceof Error ? error.message : String(error)));
     }
-    // One saved connection per address: adding it again, even while an
-    // earlier add of it is still being checked, answers with the one saved.
-    const existing = this.remotes.find(remote => remote.origin === origin);
-    if (existing) return { id: existing.id, name: existing.name };
-    // Unique even for two adds in the same millisecond, since each caller connects by it.
-    const id = `remote-${randomUUID()}`;
-    const name = input.name || new URL(origin).hostname;
-    this.remotes.push({ id, name, origin, cookie: null });
-    this.options.onChange?.();
+
+    // Commit in one turn. No other selection can intervene after the probe.
+    this.pendingConnect = null;
+    let remote = this.remotes.find(item => item.origin === origin);
+    if (!remote) {
+      remote = { id: `remote-${randomUUID()}`, name: input.name.trim() || new URL(origin).hostname, origin, cookie: null };
+      this.remotes.push(remote);
+    }
+    this.selection = { id: remote.id };
+    const scope = this.selectionScope();
+    onCommit?.(remote.id);
+    this.emit();
     await this.persist();
-    return { id, name };
+    return {
+      result: { status: 'connected', id: remote.id, name: remote.name },
+      current: scope() && this.remotes.some(item => item.id === remote.id),
+    };
   }
 
-  async remove(id: string): Promise<void> {
+  async remove(id: string, onDeactivate?: () => void): Promise<boolean> {
+    await this.ensureLoaded();
+    if (!this.remotes.some(remote => remote.id === id)) return false;
+    const wasActive = this.activeId === id;
     this.remotes = this.remotes.filter(remote => remote.id !== id);
-    this.options.onChange?.();
-    if (this.activeId === id) {
-      this.activeId = LOCAL_ID;
-      await this.refreshLocal();
+    if (wasActive) {
+      this.cancelConnect();
+      this.selection = { id: LOCAL_ID };
+      onDeactivate?.();
     }
+    const scope = this.selectionScope();
+    this.emit();
     await this.persist();
+    if (wasActive && scope()) await this.refreshLocal();
+    return wasActive && scope();
   }
 
   /** The save in progress, if any; the next one waits for it. */

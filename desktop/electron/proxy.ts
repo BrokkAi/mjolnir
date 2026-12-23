@@ -5,7 +5,7 @@
 // cookie, keeps a renewed one, and reacts when the local daemon was restarted
 // under the app.
 
-import type { Connections, Target } from './connections.ts';
+import { LOCAL_ID, type Connections, type Target } from './connections.ts';
 import type { Fetch } from './daemon.ts';
 import { t, tf } from './l10n.ts';
 
@@ -22,7 +22,8 @@ function failure(status: number, error: string): Response {
 }
 
 function unreachable(connections: Connections): Response {
-  const reason = connections.state().error ?? t('The Mjolnir daemon is not reachable.');
+  const state = connections.state();
+  const reason = state.selectedId === LOCAL_ID && state.local.status === 'unavailable' ? state.local.message : t('The Mjolnir daemon is not reachable.');
   return failure(502, reason);
 }
 

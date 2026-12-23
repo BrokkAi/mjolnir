@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { extname, join, normalize, sep } from 'node:path';
 import { autoUpdater } from 'electron-updater';
 import { AppUpdateTracker, IDLE_APP_UPDATE } from './appUpdate.ts';
-import { Connections, type AddResult, type Persisted, type StoredConnection } from './connections.ts';
+import { Connections, type ConnectRemoteResult, type Persisted, type StoredConnection } from './connections.ts';
 import { findMj, installerDirectory, type Fetch } from './daemon.ts';
 import { parseDeepLink, type DeepLinkTarget } from './deeplink.ts';
 import { installerEnvironment, installerFor, installMjolnir } from './installer.ts';
@@ -285,6 +285,7 @@ function invalidateDocument(): void {
 }
 
 function invalidateSelection(): number {
+  connections.cancelConnect();
   selectionGeneration++;
   pendingOpen.clear();
   invalidateDocument();
@@ -303,10 +304,9 @@ function showWindow(): void {
 }
 
 async function changeSelection(id: string, target?: DeepLinkTarget): Promise<void> {
-  if (!connections.destination(id)) return;
-  const generation = invalidateSelection();
-  await connections.select(id);
-  if (generation !== selectionGeneration || connections.selectedId !== id) return;
+  let generation: number | undefined;
+  const current = await connections.select(id, () => { generation = invalidateSelection(); });
+  if (!current || generation !== selectionGeneration || connections.selectedId !== id) return;
   if (target) pendingOpen.set(target, id);
   if (!window) { if (ready) createWindow(); }
   else window.webContents.reload();
@@ -674,28 +674,34 @@ function registerIpc(): void {
   ipcMain.on('mj:version', event => {
     event.returnValue = app.getVersion();
   });
-  ipcMain.handle('mj:state', async () => {
-    await connections.settled();
-    return connections.state();
-  });
   // What is known now, without waiting for a discovery in flight.
   ipcMain.handle('mj:state-now', () => connections.state());
   ipcMain.handle('mj:select', async (_event, id: unknown) => {
     if (typeof id !== 'string') return;
     await changeSelection(id);
   });
-  ipcMain.handle('mj:add', (_event, input: unknown): Promise<AddResult> | AddResult => {
-    const { name, url } = (input ?? {}) as { name?: unknown; url?: unknown };
-    if (typeof name !== 'string' || typeof url !== 'string') return { error: t('Give the daemon a name and an address.') };
-    return connections.add({ name: name.slice(0, 80), url: url.slice(0, 2000) });
+  ipcMain.handle('mj:connect-remote', async (_event, input: unknown): Promise<ConnectRemoteResult> => {
+    const { name, url, token } = (input ?? {}) as { name?: unknown; url?: unknown; token?: unknown };
+    if (typeof name !== 'string' || typeof url !== 'string' || typeof token !== 'string' || !token) {
+      return { status: 'error', error: t('Give the daemon a name and an address.') };
+    }
+    let generation: number | undefined;
+    const { result, current } = await connections.connectRemote(
+      { name: name.slice(0, 80), url: url.slice(0, 2000), token },
+      () => { generation = invalidateSelection(); },
+    );
+    if (result.status === 'connected' && current && generation === selectionGeneration) window?.webContents.reload();
+    return result;
+  });
+  ipcMain.on('mj:cancel-connect', (_event, token: unknown) => {
+    if (typeof token === 'string' && token) connections.cancelConnect(token);
   });
   ipcMain.handle('mj:remove', async (_event, id: unknown) => {
     if (typeof id !== 'string') return;
-    const wasActive = connections.selectedId === id;
-    const generation = wasActive ? invalidateSelection() : selectionGeneration;
     notifications?.clearConnection(id);
-    await connections.remove(id);
-    if (wasActive && generation === selectionGeneration) window?.webContents.reload();
+    let generation: number | undefined;
+    const reload = await connections.remove(id, () => { generation = invalidateSelection(); });
+    if (reload && generation === selectionGeneration) window?.webContents.reload();
   });
   ipcMain.handle('mj:install', async () => {
     const failure = await runInstaller(line => send('mj:install-output', line));

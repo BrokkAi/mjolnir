@@ -1,21 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { ArrowLeftRight, ChevronDown, ChevronRight, Plus, ScanSearch } from 'lucide-react';
 import type { ViewerTarget } from '@/api/types';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t } from '@/l10n';
-import { bridge, type ConnectionState } from './bridge';
+import { useActiveConnection } from './connectionsStore';
+import { bridge } from './bridge';
 import { useDesktop } from './store';
 import { TargetIcon, withElements } from './ui';
-
-/** The connection state, read once: choosing another connection reloads the window. */
-export function useConnections(): ConnectionState | null {
-  const [state, setState] = useState<ConnectionState | null>(null);
-  useEffect(() => {
-    void bridge?.state().then(setState);
-  }, []);
-  return state;
-}
 
 interface Machine {
   id: string;
@@ -60,9 +52,8 @@ export function WhereSessionsRun() {
   const noEngine = useSessionStore(state => state.meta?.no_container_engine ?? false);
   const folded = useDesktop(state => state.collapsed['group:where-sessions-run'] ?? false);
   const { setCollapsed } = useDesktop.getState();
-  const connections = useConnections();
   const machines = useMemo(() => machinesOf(targets ?? []), [targets]);
-  const active = connections?.connections.find(item => item.id === connections.activeId);
+  const active = useActiveConnection();
   const ui = () => useUiStore.getState();
   const runtimeCount = machines.reduce((count, machine) => count + machine.targets.length, 0);
 

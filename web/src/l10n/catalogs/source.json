@@ -1188,16 +1188,6 @@
         "desktop/electron/main.ts"
       ]
     },
-    "Add Mjolnir on another computer": {
-      "in": [
-        "desktop/src/app/Pages.tsx"
-      ]
-    },
-    "Add and test": {
-      "in": [
-        "desktop/src/app/Pages.tsx"
-      ]
-    },
     "Add entry": {
       "in": [
         "web/src/features/settings/SettingsView.tsx"
@@ -1213,7 +1203,7 @@
       "in": [
         "desktop/src/app/App.tsx",
         "desktop/src/app/Chrome.tsx",
-        "desktop/src/app/Pages.tsx",
+        "desktop/src/app/Connections.tsx",
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
@@ -1236,7 +1226,7 @@
     },
     "Address": {
       "in": [
-        "desktop/src/app/Pages.tsx",
+        "desktop/src/app/Connections.tsx",
         "desktop/src/app/PhoneDialog.tsx"
       ]
     },
@@ -1464,6 +1454,7 @@
     },
     "Back": {
       "in": [
+        "desktop/src/app/App.tsx",
         "desktop/src/app/Pages.tsx",
         "web/src/components/shell/MobileHeader.tsx",
         "web/src/features/elicitation/ElicitationCard.tsx",
@@ -1636,6 +1627,7 @@
     "Cancel": {
       "in": [
         "desktop/electron/main.ts",
+        "desktop/src/app/Connections.tsx",
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/LiveActivityBars.tsx",
         "web/src/features/elicitation/ElicitationCard.tsx",
@@ -1888,8 +1880,8 @@
     "Close": {
       "in": [
         "desktop/electron/main.ts",
+        "desktop/src/app/Connections.tsx",
         "desktop/src/app/FindBar.tsx",
-        "desktop/src/app/Pages.tsx",
         "desktop/src/app/PhoneDialog.tsx",
         "web/src/features/conversation/OverlaySheet.tsx",
         "web/src/features/lifecycle/SessionActionModal.tsx",
@@ -2000,12 +1992,17 @@
     },
     "Connect": {
       "in": [
-        "desktop/src/app/Pages.tsx"
+        "desktop/src/app/Connections.tsx"
       ]
     },
     "Connect to Mjolnir running on another computer to see and run its sessions here.": {
       "in": [
-        "desktop/src/app/App.tsx"
+        "desktop/src/app/Connections.tsx"
+      ]
+    },
+    "Connect to another computer": {
+      "in": [
+        "desktop/src/app/Connections.tsx"
       ]
     },
     "Connecting to %s…": {
@@ -2196,6 +2193,11 @@
     "Could not change notifications: %s": {
       "in": [
         "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Could not connect to %s": {
+      "in": [
+        "desktop/src/app/Connections.tsx"
       ]
     },
     "Could not copy session ID %s: %s": {
@@ -2523,6 +2525,7 @@
     },
     "Daemon": {
       "in": [
+        "desktop/src/app/App.tsx",
         "desktop/src/app/Chrome.tsx",
         "desktop/src/app/Conversation.tsx",
         "desktop/src/app/Pages.tsx"
@@ -2636,7 +2639,7 @@
     },
     "Details": {
       "in": [
-        "desktop/src/app/App.tsx",
+        "desktop/src/app/Connections.tsx",
         "web/src/features/conversation/TranscriptRow.tsx"
       ]
     },
@@ -3547,7 +3550,7 @@
     },
     "Install Mjolnir on this computer…": {
       "in": [
-        "desktop/src/app/App.tsx"
+        "desktop/src/app/Connections.tsx"
       ]
     },
     "Install and Restart": {
@@ -3908,9 +3911,14 @@
         "web/src/features/settings/ProfileLoginDialog.tsx"
       ]
     },
+    "Look on this computer": {
+      "in": [
+        "desktop/src/app/Connections.tsx"
+      ]
+    },
     "Look on this computer again": {
       "in": [
-        "desktop/src/app/App.tsx"
+        "desktop/src/app/Connections.tsx"
       ]
     },
     "Looking for Mjolnir on this computer…": {
@@ -4052,7 +4060,7 @@
     },
     "Mjolnir on other computers": {
       "in": [
-        "desktop/src/app/Pages.tsx"
+        "desktop/src/app/Connections.tsx"
       ]
     },
     "Mjolnir on this computer is older than this app, and cannot sign it in. Update Mjolnir, and the app connects.": {
@@ -4209,14 +4217,14 @@
     },
     "Name": {
       "in": [
-        "desktop/src/app/Pages.tsx",
+        "desktop/src/app/Connections.tsx",
         "web/src/features/settings/GitIdentityCard.tsx",
         "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Name (optional)": {
       "in": [
-        "desktop/src/app/Pages.tsx"
+        "desktop/src/app/Connections.tsx"
       ]
     },
     "Native sub-agents (%d)": {
@@ -4330,7 +4338,7 @@
     },
     "No Mjolnir daemon found on this computer": {
       "in": [
-        "desktop/src/app/App.tsx"
+        "desktop/src/app/Connections.tsx"
       ]
     },
     "No Podman or Docker on this computer. Install one to run sessions in containers here.": {
@@ -4370,7 +4378,7 @@
     },
     "No daemon found on this computer.": {
       "in": [
-        "desktop/src/app/Pages.tsx"
+        "desktop/src/app/Connections.tsx"
       ]
     },
     "No differences in %s.": {
@@ -4686,7 +4694,7 @@
     },
     "On that machine, %s prints the web viewer address and the viewer code. The address must be reachable from here; the code is asked for when you connect.": {
       "in": [
-        "desktop/src/app/Pages.tsx"
+        "desktop/src/app/Connections.tsx"
       ]
     },
     "On this computer:": {
@@ -5422,12 +5430,12 @@
     },
     "Remove": {
       "in": [
-        "desktop/src/app/Pages.tsx"
+        "desktop/src/app/Connections.tsx"
       ]
     },
     "Remove %s": {
       "in": [
-        "desktop/src/app/Pages.tsx",
+        "desktop/src/app/Connections.tsx",
         "web/src/features/conversation/Composer.tsx"
       ]
     },
@@ -7246,12 +7254,12 @@
     },
     "This window shows the sessions of one Mjolnir at a time. Connect to Mjolnir running on another computer to see and run its sessions here.": {
       "in": [
-        "desktop/src/app/Pages.tsx"
+        "desktop/src/app/Connections.tsx"
       ]
     },
     "To run this Mjolnir's sessions on another computer you can SSH to, add that computer instead.": {
       "in": [
-        "desktop/src/app/Pages.tsx"
+        "desktop/src/app/Connections.tsx"
       ]
     },
     "Toggle Changes Panel": {
@@ -7393,6 +7401,7 @@
     "Try again": {
       "in": [
         "desktop/src/app/App.tsx",
+        "desktop/src/app/Connections.tsx",
         "desktop/src/app/Conversation.tsx",
         "web/src/App.tsx",
         "web/src/features/conversation/ConversationView.tsx",
@@ -7528,7 +7537,7 @@
     },
     "Update Mjolnir on this computer…": {
       "in": [
-        "desktop/src/app/App.tsx"
+        "desktop/src/app/Connections.tsx"
       ]
     },
     "Update the connected daemon %s to use Priority.": {
@@ -7848,7 +7857,7 @@
     "connected": {
       "in": [
         "desktop/src/app/Chrome.tsx",
-        "desktop/src/app/Pages.tsx"
+        "desktop/src/app/Connections.tsx"
       ]
     },
     "credential expired": {

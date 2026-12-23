@@ -22,7 +22,10 @@ import { CommandPalette, SHORTCUTS, ShortcutsDialog, shortcutKeys, StatusBar, Ti
 import { Conversation, useSplitConversation } from './Conversation';
 import { FindBar, openFind } from './FindBar';
 import { openNewSession } from './newSession';
-import { AddRemoteForm, ConnectionsDialog, isPageRoute, Page, SavedConnections } from './Pages';
+import { isPageRoute, Page } from './Pages';
+import { ConnectionsDialog, ConnectScreen } from './Connections';
+import { LOCAL_ID } from './connectionState';
+import { useConnectionState } from './connectionsStore';
 import { PhoneDialog } from './PhoneDialog';
 import { openSessionMenuFromHeader, PushBranchModal, SessionMenuHost } from './SessionMenu';
 import { currentCommandContext, clearRecentSessions, cycleRecentSession, finishRecentSessionCycle, focusOtherPane, openPriority, recordFocusedSession } from './sessionNavigation';
@@ -217,7 +220,7 @@ function Welcome() {
  * First run for someone who installed only this app: offer to install Mjolnir
  * with the project's own installer, and show what it prints while it runs.
  */
-function InstallMjolnir({ outdated }: { outdated: boolean }) {
+function InstallMjolnir({ outdated, onBack }: { outdated: boolean; onBack: () => void }) {
   const [running, setRunning] = useState(false);
   const [lines, setLines] = useState<string[]>([]);
   const [failure, setFailure] = useState<string | null>(null);
@@ -254,8 +257,8 @@ function InstallMjolnir({ outdated }: { outdated: boolean }) {
             {running && <LoaderCircle size={13} className="animate-spin" aria-hidden />}
             {running ? (outdated ? t('Updating…') : t('Installing…')) : failure ? t('Try again') : outdated ? t('Update Mjolnir') : t('Install Mjolnir')}
           </Button>
-          <Button disabled={running} onClick={() => void bridge?.retryLocal()}>{outdated ? t('I updated it myself') : t('I installed it myself')}</Button>
-          <Button disabled={running} onClick={() => useDesktop.getState().openModal({ kind: 'connections' })}>{t('Use Mjolnir on another computer…')}</Button>
+          <Button disabled={running} onClick={() => { onBack(); void bridge?.retryLocal(); }}>{outdated ? t('I updated it myself') : t('I installed it myself')}</Button>
+          <Button disabled={running} onClick={onBack}>{t('Back')}</Button>
         </div>
         {failure && <p role="alert" className="select-text whitespace-pre-wrap text-left text-[12px] text-danger">{failure}</p>}
         {lines.length > 0 && (
@@ -266,26 +269,6 @@ function InstallMjolnir({ outdated }: { outdated: boolean }) {
       </div>
     </main>
   );
-}
-
-/**
- * The connection state, kept current: what is known at once, then every
- * change the main process reports while it finds and signs in to the daemon.
- */
-function useConnectionState(): ConnectionState | null {
-  const [state, setState] = useState<ConnectionState | null>(null);
-  useEffect(() => {
-    if (!bridge) return;
-    let live = true;
-    // A change reported while this was on its way is newer; keep it.
-    void bridge.stateNow().then(now => live && setState(current => current ?? now));
-    const off = bridge.onConnectionState(setState);
-    return () => {
-      live = false;
-      off();
-    };
-  }, []);
-  return state;
 }
 
 /** Seconds since `since`, counting while the screen shows. */
@@ -310,7 +293,7 @@ const OFFER_OTHERS_SECONDS = 15;
  * last reported while it waited (a slow start, an upgrade it is waiting for).
  */
 function Starting({ connection }: { connection: ConnectionState | null }) {
-  const progress = connection?.progress ?? null;
+  const progress = connection?.selectedId === LOCAL_ID && connection.local.status === 'discovering' ? connection.local.progress : null;
   // The count runs from when this wait began: the first attempt's start, or
   // this screen's when the main process has not said yet. It does not jump
   // back when the attempt ends and the sessions load.
@@ -323,7 +306,7 @@ function Starting({ connection }: { connection: ConnectionState | null }) {
   let hint: string | null = null;
   if (!progress && active && !active.local) {
     title = tf('Connecting to %s…', active.name);
-  } else if (!progress && connection) {
+  } else if (!progress && connection?.activeId) {
     title = t('Loading your sessions…');
   } else if (progress?.step === 'signing-in') {
     title = t('Signing in…');
@@ -349,7 +332,7 @@ function Starting({ connection }: { connection: ConnectionState | null }) {
         {detail && <p className="select-text whitespace-pre-wrap text-[12px]">{detail}</p>}
         {hint && <p className="text-[12px] text-muted">{hint}</p>}
         {elapsed >= SLOW_START_SECONDS && <p className="text-[11px] tabular-nums text-muted">{elapsed} s</p>}
-        {bridge && elapsed >= OFFER_OTHERS_SECONDS && (
+        {bridge && (connection?.connections.some(item => !item.local) || elapsed >= OFFER_OTHERS_SECONDS) && (
           <Button onClick={() => useDesktop.getState().openModal({ kind: 'connections' })}>{t('Use Mjolnir on another computer…')}</Button>
         )}
       </div>
@@ -367,11 +350,28 @@ function Boot() {
   const auth = useSessionStore(state => state.auth);
   const error = useSessionStore(state => state.bootError);
   const connection = useConnectionState();
-  // An attempt in progress is what the screen shows, not the failure of the
-  // attempt before it.
-  const finding = connection?.progress != null;
-  const noDaemon = finding ? null : (connection?.error ?? null);
-  if (auth === 'signed_out' && !noDaemon && !finding) {
+  if (bridge) {
+    if (!connection?.loaded) return <Starting connection={connection} />;
+    if (connection.selectedId === LOCAL_ID) {
+      const local = connection.local;
+      switch (local.status) {
+        case 'idle':
+        case 'discovering':
+          return <Starting connection={connection} />;
+        case 'unavailable':
+          if (installing && local.reason !== 'failed') {
+            return <InstallMjolnir outdated={local.reason === 'outdated'} onBack={() => setInstalling(false)} />;
+          }
+          return <ConnectScreen mode="local-unavailable" reason={local.reason} detail={local.message} onInstall={() => setInstalling(true)} />;
+        case 'ready':
+          break;
+      }
+    } else if (error) {
+      const remote = connection.connections.find(item => item.id === connection.selectedId);
+      return <ConnectScreen mode="remote-unreachable" targetName={remote?.name ?? t('Daemon')} detail={error} />;
+    }
+  }
+  if (auth === 'signed_out') {
     return (
       <div className="relative h-full">
         <LoginView />
@@ -384,42 +384,8 @@ function Boot() {
       </div>
     );
   }
-  // Without a usable `mj` here the person may well use Mjolnir on another
-  // computer, so installing or updating is offered beside connecting to it
-  // rather than ahead of it.
-  if (bridge && !finding && installing && (connection?.notInstalled || connection?.outdated)) {
-    return <InstallMjolnir outdated={connection.outdated} />;
-  }
-  const message = noDaemon ?? (error && !finding ? tf('Could not reach the Mjolnir daemon: %s', error) : null);
-  if (!message) return <Starting connection={connection} />;
-  if (bridge && noDaemon) {
-    // Not finding a daemon here is an ordinary start for a computer that uses
-    // Mjolnir on another one, so the screen leads with connecting to it. What
-    // `mj` printed is kept out of the way, for whoever needs it.
-    return (
-      <main className="grid h-full place-items-center overflow-y-auto bg-bg p-6 pt-12">
-        <div className="flex w-full max-w-lg flex-col gap-4 rounded-lg border border-line bg-surface p-6 shadow-xl">
-          <div>
-            <h1 className="text-[17px] font-semibold">{t('No Mjolnir daemon found on this computer')}</h1>
-            <p className="mt-1 text-[13px] text-muted">{t('Connect to Mjolnir running on another computer to see and run its sessions here.')}</p>
-          </div>
-          <SavedConnections remotesOnly />
-          <AddRemoteForm />
-          <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3 text-[12px] text-muted">
-            {connection?.outdated
-              ? <Button onClick={() => setInstalling(true)}>{t('Update Mjolnir on this computer…')}</Button>
-              : connection?.notInstalled
-                ? <Button onClick={() => setInstalling(true)}>{t('Install Mjolnir on this computer…')}</Button>
-                : <Button onClick={() => void bridge?.retryLocal()}>{t('Look on this computer again')}</Button>}
-          </div>
-          <details className="-mt-2 text-[12px] text-muted">
-            <summary className="cursor-pointer select-none">{t('Details')}</summary>
-            <pre className="mt-2 max-h-40 select-text overflow-y-auto whitespace-pre-wrap break-all rounded border border-line bg-bg p-2 font-mono text-[11px]">{noDaemon}</pre>
-          </details>
-        </div>
-      </main>
-    );
-  }
+  if (!error) return <Starting connection={connection} />;
+  const message = tf('Could not reach the Mjolnir daemon: %s', error);
   return (
     <main className="grid h-full place-items-center overflow-y-auto bg-bg p-6 pt-12">
       <div role="alert" className="flex max-w-md flex-col items-center gap-3 text-center">

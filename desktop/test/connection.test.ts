@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Connections, type ConnectionState, type Persisted } from '../electron/connections.ts';
+import { applyConnectionSnapshot } from '../src/app/connectionState.ts';
 import { forward } from '../electron/proxy.ts';
 import { installMjolnir } from '../electron/installer.ts';
 import { fakeMj, startFakeDaemon } from './fake-daemon.ts';
@@ -40,22 +41,27 @@ test('while mj waits for the daemon the window hears what it reports, then the a
   const { daemon, mj, connections, seen, started } = await setup('222222', { notices: [notice] });
   try {
     const deadline = Date.now() + 10_000;
-    while (!seen.some(state => state.progress?.detail === notice)) {
+    while (!seen.some(state => state.local.status === 'discovering' && state.local.progress.detail === notice)) {
       assert.ok(Date.now() < deadline, `the notice never reached the window: ${JSON.stringify(seen)}`);
       await new Promise(resolve => setTimeout(resolve, 20));
     }
     // Still waiting: nothing is signed in yet, and no failure is shown.
     assert.equal(daemon.signIns, 0);
-    assert.equal(connections.state().error, null);
+    assert.equal(connections.state().local.status, 'discovering');
     await mj.point(daemon);
     await started;
     await connections.settled();
     assert.equal(daemon.signIns, 1);
     const last = connections.state();
-    assert.equal(last.progress, null);
-    assert.equal(last.error, null);
+    assert.equal(last.local.status, 'ready');
+    assert.equal(last.selectedId, 'local');
+    assert.deepEqual(seen.map(state => state.revision), seen.map((_, i) => i + 1));
+    assert.equal(applyConnectionSnapshot(null, last), last);
+    assert.equal(applyConnectionSnapshot(last, seen[0]), last);
+    assert.equal(applyConnectionSnapshot(last, { ...last }), last);
+    assert.equal(applyConnectionSnapshot(seen[0], last), last);
     // The attempt's steps, in order, each once however often it was reported.
-    const steps = seen.map(state => state.progress?.step ?? 'done').filter((step, index, all) => step !== all[index - 1]);
+    const steps = seen.map(state => state.local.status === 'discovering' ? state.local.progress.step : 'done').filter((step, index, all) => step !== all[index - 1]);
     assert.deepEqual(steps.slice(steps.indexOf('finding')), ['finding', 'daemon', 'signing-in', 'done']);
   } finally {
     await daemon.close();
@@ -69,9 +75,9 @@ test('a daemon older than the app is reported as outdated, not as a failure to c
   const { daemon, connections } = await setup('333333', { predatesLocalSignIn: true });
   try {
     const state = connections.state();
-    assert.equal(state.outdated, true);
-    assert.equal(state.notInstalled, false);
-    assert.match(state.error ?? '', /older than this app/);
+    assert.equal(state.local.status, 'unavailable');
+    assert.equal(state.local.reason, 'outdated');
+    assert.match(state.local.message, /older than this app/);
     assert.equal(daemon.signIns, 0);
   } finally {
     await daemon.close();
@@ -174,10 +180,9 @@ test('a remote daemon is never rediscovered or signed in to behind the person\'s
   const { daemon, mj, connections, call, saved } = await setup();
   const remote = await startFakeDaemon('999999');
   try {
-    const added = await connections.add({ name: 'forge', url: remote.origin });
-    assert.ok('id' in added);
-    const id = added.id;
-    await connections.select(id);
+    const added = await connections.connectRemote({ name: 'forge', url: remote.origin, token: 'first' });
+    assert.equal(added.result.status, 'connected');
+    assert.equal(added.current, true);
     const runs = await mj.runs();
     // Not signed in yet: the refusal reaches the renderer, which asks for the code.
     assert.equal((await call('/api/v1/echo', { method: 'POST', body: 'x' })).status, 401);
@@ -188,7 +193,12 @@ test('a remote daemon is never rediscovered or signed in to behind the person\'s
     assert.equal(login.headers.get('set-cookie'), null);
     assert.equal((await call('/api/v1/echo', { method: 'POST', body: 'y' })).status, 200);
     assert.equal(saved().remotes[0]?.cookie, 'mj_session=s1-999999');
-    assert.ok('error' in await connections.add({ name: 'nothing', url: 'http://127.0.0.1:9' }));
+    const duplicate = await connections.connectRemote({ name: 'again', url: remote.origin, token: 'second' });
+    assert.deepEqual(duplicate, added);
+    assert.equal(saved().remotes.length, 1);
+    assert.equal(connections.target()?.cookie, 'mj_session=s1-999999');
+    const failed = await connections.connectRemote({ name: 'nothing', url: 'http://127.0.0.1:9', token: 'third' });
+    assert.equal(failed.result.status, 'error');
   } finally {
     await daemon.close();
     await remote.close();
@@ -511,42 +521,15 @@ test('connection changes and local discovery continue after persistence failures
   await connections.start();
   await connections.select('remote-2');
   assert.equal(connections.selectedId, 'remote-2');
-  assert.ok('id' in await connections.add({ name: 'third', url: 'http://third.invalid' }));
+  const { result } = await connections.connectRemote({ name: 'third', url: 'http://third.invalid', token: 'third' });
+  assert.equal(result.status, 'connected');
   assert.ok(connections.state().connections.some(item => item.name === 'third'));
-  await connections.noteCookies('http://second.invalid', new Response(null, { headers: { 'set-cookie': 'mj_session=new; Path=/' } }));
+  await connections.noteCookies('http://third.invalid', new Response(null, { headers: { 'set-cookie': 'mj_session=new; Path=/' } }));
   assert.equal(connections.target()?.cookie, 'mj_session=new');
-  await connections.remove('remote-2');
+  await connections.remove(result.id);
   assert.equal(connections.selectedId, 'local');
   assert.equal(discoveryAttempts, 1);
   assert.deepEqual(errors, [failure, failure, failure, failure]);
-});
-
-test('overlapping changes save one at a time and the last save holds them all', async () => {
-  const saves: Persisted[] = [];
-  let writing = 0;
-  let overlapped = false;
-  const connections = new Connections({
-    fetch: async () => new Response(JSON.stringify({ signed_in: false }), { status: 200 }),
-    findLocal: async () => { throw new Error('local unavailable'); },
-    env: process.env,
-    load: async () => ({ activeId: null, remotes: [] }),
-    save: async state => {
-      if (writing++ > 0) overlapped = true;
-      await new Promise(resolve => setTimeout(resolve, 5));
-      saves.push(structuredClone(state));
-      writing--;
-    },
-  });
-  await connections.start();
-  const results = await Promise.all(['first', 'second', 'third'].map(name => connections.add({ name, url: `http://${name}.invalid` })));
-  assert.ok(results.every(result => 'id' in result));
-  assert.equal(overlapped, false);
-  assert.deepEqual(saves.at(-1)?.remotes.map(remote => remote.name).sort(), ['first', 'second', 'third']);
-  // The same address submitted twice at once is saved once, and both answers name it.
-  const again = await Promise.all([1, 2].map(() => connections.add({ name: '', url: 'http://first.invalid' })));
-  assert.deepEqual(again[0], again[1]);
-  assert.deepEqual(again[0], results[0]);
-  assert.equal(connections.state().connections.filter(item => item.origin === 'http://first.invalid').length, 1);
 });
 
 test('document scope rejects queued old requests while permitting the new document to start', async () => {
@@ -751,3 +734,146 @@ test('terminal input is not sent after its daemon selection changes away and bac
   assert.equal((await response).status, 409);
   assert.equal(sends, 0);
 });
+
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+const input = { name: ' forge ', url: 'forge.invalid:3765', token: 'probe' };
+const viewer = () => Response.json({ signed_in: false });
+
+function controlledConnections(options: Partial<ConstructorParameters<typeof Connections>[0]> = {}) {
+  const saves: Persisted[] = [];
+  const changes: ConnectionState[] = [];
+  const connections: Connections = new Connections({
+    env: process.env,
+    fetch: async () => viewer(),
+    load: async () => ({
+      activeId: 'one',
+      remotes: ['one', 'two'].map(id => ({ id, name: id, origin: `https://${id}.invalid`, cookie: null })),
+    }),
+    findLocal: async () => { throw new Error('local unavailable'); },
+    save: async state => { saves.push(structuredClone(state)); },
+    onChange: () => changes.push(connections.state()),
+    ...options,
+  });
+  return { connections, saves, changes };
+}
+
+test('a remote request settles while local discovery is still waiting', async () => {
+  const finding = deferred();
+  const release = deferred();
+  const { connections } = controlledConnections({
+    findLocal: async () => { finding.resolve(); await release.promise; throw new Error('local unavailable'); },
+  });
+  const local = connections.select('local');
+  await finding.promise;
+  await connections.select('two');
+  await connections.settled();
+  assert.equal(connections.state().local.status, 'discovering');
+  assert.equal(connections.target()?.origin, 'https://two.invalid');
+  release.resolve();
+  assert.equal(await local, false);
+  assert.equal(connections.state().activeId, 'two');
+});
+
+test('the remote commit selects before notification and saves serialize across a later selection', async () => {
+  const writing = deferred();
+  const release = deferred();
+  const saves: Persisted[] = [];
+  const { connections, changes } = controlledConnections({
+    save: async state => {
+      saves.push(structuredClone(state));
+      writing.resolve();
+      await release.promise;
+    },
+  });
+  assert.equal(connections.state().loaded, false);
+  await connections.start();
+  let committed: string | undefined;
+  const probe = connections.connectRemote(input, id => {
+    committed = id;
+    assert.equal(connections.selectedId, id);
+    assert.equal(connections.target()?.origin, 'https://forge.invalid:3765');
+    assert.equal(changes.length, 1);
+    assert.equal(saves.length, 0);
+  });
+  await writing.promise;
+  assert.ok(committed);
+  assert.equal(changes.at(-1)?.activeId, committed);
+  assert.equal(saves[0].activeId, committed);
+  assert.equal(saves[0].remotes.at(-1)?.name, 'forge');
+  const later = connections.select('two');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(saves.length, 1);
+  release.resolve();
+  assert.deepEqual(await probe, { result: { status: 'connected', id: committed, name: 'forge' }, current: false });
+  assert.equal(await later, true);
+  assert.deepEqual(saves.map(state => state.activeId), [committed, 'two']);
+});
+
+test('invalid and failed probes leave the saved list and selection untouched', async () => {
+  const { connections, saves } = controlledConnections({ fetch: async () => Response.json({ signed_in: 'no' }) });
+  await connections.start();
+  const before = connections.state();
+  for (const url of ['ftp://host', 'http://', input.url]) {
+    assert.equal((await connections.connectRemote({ ...input, url })).result.status, 'error');
+  }
+  assert.deepEqual(connections.state(), before);
+  assert.deepEqual(saves, []);
+});
+
+for (const action of ['cancel', 'reselect', 'replace']) {
+  test(`a late successful response cannot commit after ${action}`, async () => {
+    const started = deferred<AbortSignal>();
+    const late = deferred<Response>();
+    const { connections, saves } = controlledConnections({
+      fetch: async (url, init) => {
+        if (url === 'https://two.invalid/auth/session') return viewer();
+        started.resolve(init!.signal!);
+        return late.promise;
+      },
+    });
+    const probe = connections.connectRemote(input);
+    const signal = await started.promise;
+    const before = connections.state();
+    const scope = connections.selectionScope();
+    connections.cancelConnect('other');
+    assert.equal(signal.aborted, false);
+    if (action === 'cancel') connections.cancelConnect(input.token);
+    if (action === 'reselect') await connections.select('one');
+    if (action === 'replace') await connections.connectRemote({ ...input, url: 'two.invalid', token: 'new' });
+    assert.equal(signal.aborted, true);
+    late.resolve(viewer());
+    assert.equal((await probe).result.status, 'cancelled');
+    assert.equal(scope(), action === 'cancel');
+    assert.equal(saves.length, action === 'cancel' ? 0 : 1);
+    assert.deepEqual(connections.state().connections, before.connections);
+    if (action === 'cancel') assert.deepEqual(connections.state(), before);
+  });
+}
+
+for (const action of ['select', 'remove']) {
+  test(`${action} publishes local selection before saving and skips superseded discovery`, async () => {
+    const writing = deferred();
+    const release = deferred();
+    let discoveries = 0;
+    const { connections, changes } = controlledConnections({
+      save: async () => { writing.resolve(); await release.promise; },
+      findLocal: async () => { discoveries++; throw new Error('local unavailable'); },
+    });
+    const local = action === 'select' ? connections.select('local') : connections.remove('one');
+    await writing.promise;
+    const transition = changes.at(-1)!;
+    assert.equal(transition.selectedId, 'local');
+    assert.equal(transition.activeId, null);
+    assert.equal(transition.connections.some(item => item.id === 'one'), action === 'select');
+    const remote = connections.select('two');
+    release.resolve();
+    assert.equal(await local, false);
+    assert.equal(await remote, true);
+    assert.equal(discoveries, 0);
+  });
+}

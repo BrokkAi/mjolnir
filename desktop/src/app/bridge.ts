@@ -7,7 +7,7 @@ import type { AttentionContext, DesktopNotification, NotificationAction } from '
 import type { SystemAttention } from '../../electron/attentionContext';
 import type { ShortcutStatus } from '../../electron/shortcuts';
 import type { AppUpdateState } from '../../electron/appUpdate';
-import type { AddResult } from '../../electron/connections';
+import type { ConnectionView as Connection, ConnectionState, ConnectRemoteResult } from '../../electron/connections';
 export type { AttentionContext, NotificationIntent } from '../../electron/notifications';
 export type { DesktopNotification, NotificationAction, SystemAttention };
 export type { ShortcutStatus } from '../../electron/shortcuts';
@@ -15,36 +15,8 @@ export type { AppUpdateState } from '../../electron/appUpdate';
 
 export type { DesktopPrefs } from '../../electron/prefs';
 
-export interface Connection {
-  id: string;
-  /** The name the person gave a remote daemon; draw a connection's name with `connectionName`. */
-  name: string;
-  /** The daemon's web address, for opening the browser viewer. */
-  origin: string;
-  local: boolean;
-}
-
-export interface ConnectionState {
-  connections: Connection[];
-  activeId: string | null;
-  /** Why no daemon is connected, when none is. */
-  error: string | null;
-  /** The error is that Mjolnir is not installed on this computer. */
-  notInstalled: boolean;
-  /** The error is that Mjolnir on this computer is older than this app. */
-  outdated: boolean;
-  /** Where finding the local daemon has got to, while it is under way. */
-  progress: ConnectionProgress | null;
-}
-
-export interface ConnectionProgress {
-  /** finding: looking for `mj`. updating: `mj` is being brought to this app's release. daemon: `mj` is starting the daemon, or waiting for one to serve. signing-in: the daemon serves. */
-  step: 'finding' | 'updating' | 'daemon' | 'signing-in';
-  /** The last thing `mj` reported during the step, if anything. */
-  detail: string | null;
-  /** When this attempt began, in milliseconds since the epoch. */
-  since: number;
-}
+export type { Connection, ConnectionState, ConnectRemoteResult };
+export type { LocalStatus } from '../../electron/connections';
 
 export interface OpenPriorityTarget {
   tab?: 'activity' | 'notifications' | null;
@@ -64,17 +36,14 @@ export interface DesktopBridge {
   onScreenLock(listener: (lockId: string | null) => void): () => void;
   platform: 'darwin' | 'win32' | 'linux';
   appVersion: string;
-  /** The connection state once any discovery in flight has finished. */
-  state(): Promise<ConnectionState>;
   /** The connection state now, mid-discovery included. */
   stateNow(): Promise<ConnectionState>;
   /** Called with the connection state whenever it changes. */
   onConnectionState(handler: (state: ConnectionState) => void): () => void;
   /** Connect to another daemon; the window reloads against it. */
   select(id: string): Promise<void>;
-  /** Resolves with what went wrong, or null when the daemon answered. */
-  /** Check the address and save it; selecting it is a separate choice. */
-  add(input: { name: string; url: string }): Promise<AddResult>;
+  connectRemote(input: { name: string; url: string; token: string }): Promise<ConnectRemoteResult>;
+  cancelConnect(token: string): void;
   remove(id: string): Promise<void>;
   /** Look for the local daemon again, starting it if needed. */
   retryLocal(): Promise<void>;

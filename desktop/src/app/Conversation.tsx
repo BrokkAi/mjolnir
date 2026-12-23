@@ -13,7 +13,7 @@ import { priorityDestination } from '@/features/notifications/notificationsLogic
 import { refreshSessionDetail, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
 import { resolveSendAndNext } from './decisionInbox';
 import { connectionName } from './bridge';
-import { useConnections } from './Runtimes';
+import { useActiveConnection } from './connectionsStore';
 import { isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
@@ -134,8 +134,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
   const focused = useDesktop(state => state.focused === pane);
   const { focus, open } = useDesktop.getState();
   const detail = session && !isSummaryRow(session) ? session : undefined;
-  const connections = useConnections();
-  const active = connections?.connections.find(item => item.id === connections.activeId);
+  const active = useActiveConnection();
   const daemonName = active ? connectionName(active) : t('Daemon');
   const sendAndNext = useCallback(() => {
     const desktop = useDesktop.getState();
