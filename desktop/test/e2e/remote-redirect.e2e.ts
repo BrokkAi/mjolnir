@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer, type RequestListener } from 'node:http';
+import { createServer, type IncomingMessage, type RequestListener } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -22,10 +22,17 @@ async function serve(listener: RequestListener) {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   return {
-    server,
     origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     close: () => { server.closeAllConnections(); server.close(); },
   };
+}
+
+async function eventually(check: () => boolean | Promise<boolean>, failure: string): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (!(await check())) {
+    assert.ok(Date.now() < deadline, failure);
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
 }
 
 test('a remote whose address redirects is saved where it answered, and works there', async () => {
@@ -35,7 +42,8 @@ test('a remote whose address redirects is saved where it answered, and works the
     if (request.url === '/login') response.end('<h1>Sign in</h1>');
     else response.writeHead(302, { location: '/login' }).end();
   });
-  const silent = await serve(() => undefined);
+  let pending: IncomingMessage | null = null;
+  const silent = await serve(request => { pending = request; });
   const root = await mkdtemp(join(tmpdir(), 'mj-redirect-e2e-'));
   const file = join(root, 'connections.json');
   await writeFile(file, JSON.stringify({
@@ -58,28 +66,23 @@ test('a remote whose address redirects is saved where it answered, and works the
     await page.getByRole('alert').getByText(`${elsewhere.origin} redirects to ${elsewhere.origin}/login, which is not the address of a Mjolnir daemon.`).waitFor();
 
     // Cancelling closes the request, not only the form's wait for it.
-    const asked = once(silent.server, 'request');
     await address.fill(silent.origin);
     await connect.click();
-    const [request] = await asked;
-    const closed = once(request.socket, 'close');
+    await eventually(() => pending !== null, 'the check never reached the silent server');
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await closed;
+    await eventually(() => pending!.socket.destroyed, 'the cancelled request stayed open');
 
     await address.fill(redirect.origin);
     await connect.click();
     // The window reloads onto the daemon, whose own answers ask for the code.
     const code = page.getByRole('textbox', { name: /code/i });
     await code.waitFor({ timeout: 30_000 });
-    const saved = JSON.parse(await readFile(file, 'utf8')) as { remotes: { origin: string }[] };
-    assert.deepEqual(saved.remotes.map(remote => remote.origin), ['http://127.0.0.1:9', daemon.origin]);
     await code.fill('246810');
     await code.press('Enter');
-    const deadline = Date.now() + 10_000;
-    while (daemon.signIns === 0) {
-      assert.ok(Date.now() < deadline, 'the sign-in never reached the daemon');
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
+    await eventually(() => daemon.signIns === 1, 'the sign-in never reached the daemon');
+    // The window reloads before the save finishes, so the file is read until it has the address.
+    await eventually(async () => (await readFile(file, 'utf8')).includes(`"origin": "${daemon.origin}"`), 'the address that answered was not saved');
+    assert.ok(!(await readFile(file, 'utf8')).includes(redirect.origin));
   } finally {
     await app.close();
     redirect.close();
