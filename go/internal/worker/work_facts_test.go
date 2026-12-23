@@ -383,8 +383,8 @@ func TestACaptureRunsTheScanAndTheTreeReadTogether(t *testing.T) {
 	}
 }
 
-// ps etime is whole seconds while the harness's readiness age is in
-// milliseconds, so a process that started near readiness reads younger or
+// The ages of a table can be coarser than the harness's readiness age, here
+// whole seconds, so a process that started near readiness reads younger or
 // older than it is. Uncertainty reports the process: one that started within
 // the resolution of readiness counts as the agent's work, and only one that
 // started clearly before it is a helper.

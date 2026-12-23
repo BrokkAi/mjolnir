@@ -372,10 +372,9 @@ func workFactsHarnessOwned(rows []ProcRow, rowByPid map[uint32]*ProcRow, childre
 		// A descendant that existed when the harness session was configured
 		// is part of the harness. Before that moment nothing is the agent's.
 		// A process is taken to be a helper only when its age puts its start
-		// before readiness by more than the ages' resolution (whole seconds
-		// on macOS): one that may have started on either side of it is
-		// reported as work, so uncertainty shows a process and never hides
-		// one.
+		// before readiness by more than the ages' resolution: one that may
+		// have started on either side of it is reported as work, so
+		// uncertainty shows a process and never hides one.
 		_, underBridge := bridge[row.Pid]
 		if scan.HarnessAgeMs == nil || row.Pid == scan.Launch.BridgePID ||
 			row.AgeMs >= core.SaturatingAddInt64(*scan.HarnessAgeMs, scan.ResolutionMs) &&
@@ -498,8 +497,8 @@ type ProcessTable struct {
 	// work.
 	SampledMs int64
 	// ResolutionMs is the resolution of the ages in Rows, in milliseconds:
-	// the true age of a process is somewhere within it of the age given. ps
-	// on macOS reports whole seconds; Linux gives the clock tick.
+	// the true age of a process is somewhere within it of the age given. Linux
+	// gives the clock tick; macOS and Windows give the start time itself.
 	ResolutionMs int64
 }
 
