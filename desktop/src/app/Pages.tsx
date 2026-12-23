@@ -96,29 +96,27 @@ export function AddRemoteForm({ onCancel }: { onCancel?: () => void }) {
   const [url, setUrl] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  // Closing the form while the address is being checked abandons the switch:
-  // the connection is still saved, but the window stays where it is.
+  // Closing the form abandons an address still being checked.
   const open = useRef(true);
   useEffect(() => {
     open.current = true;
     return () => {
       open.current = false;
+      void bridge?.cancelAdd();
     };
   }, []);
   const field = 'h-8 w-full rounded border border-line bg-bg px-2 text-[12px] outline-none focus:border-accent';
+  // Submitting again replaces a check still running, so a corrected address,
+  // or one whose server never answers, does not wait on the last one.
   const add = async () => {
-    if (!url.trim() || adding) return;
+    if (!url.trim()) return;
     setError(null);
     setAdding(true);
+    // On success the main process switches the window to the new connection.
     const result = await bridge?.add({ name: name.trim(), url: url.trim() });
-    if (!open.current || !result) return;
-    if ('error' in result) {
-      setError(result.error);
-      setAdding(false);
-      return;
-    }
-    await bridge?.select(result.id);
-    if (open.current) setAdding(false);
+    if (!open.current || !result || 'cancelled' in result) return;
+    setAdding(false);
+    if ('error' in result) setError(result.error);
   };
   return (
     <form className="text-left" onSubmit={event => { event.preventDefault(); void add(); }}>
@@ -137,7 +135,7 @@ export function AddRemoteForm({ onCancel }: { onCancel?: () => void }) {
         {onCancel && <Button onClick={onCancel}>{t('Close')}</Button>}
         <button
           type="submit"
-          disabled={!url.trim() || adding}
+          disabled={!url.trim()}
           className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-accent bg-accent px-2.5 text-[12px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-50"
         >
           {adding && <LoaderCircle size={13} className="animate-spin" aria-hidden />}

@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('mjDesktop', {
   onConnectionState: (handler: (state: unknown) => void) => listen('mj:connection-state', handler),
   select: (id: string) => ipcRenderer.invoke('mj:select', id),
   add: (input: { name: string; url: string }) => ipcRenderer.invoke('mj:add', input),
+  cancelAdd: () => ipcRenderer.invoke('mj:cancel-add'),
   remove: (id: string) => ipcRenderer.invoke('mj:remove', id),
   retryLocal: () => ipcRenderer.invoke('mj:retry-local'),
   install: () => ipcRenderer.invoke('mj:install'),

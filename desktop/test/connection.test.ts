@@ -521,6 +521,31 @@ test('connection changes and local discovery continue after persistence failures
   assert.deepEqual(errors, [failure, failure, failure, failure]);
 });
 
+test('an address check abandoned while the server has not answered saves nothing', async () => {
+  let answered!: () => void;
+  const reached = new Promise<void>(resolve => { answered = resolve; });
+  const saves: Persisted[] = [];
+  const connections = new Connections({
+    // A server that accepts the request and never answers, until aborted.
+    fetch: (_url, init) => new Promise<Response>((_resolve, reject) => {
+      answered();
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+    }),
+    findLocal: async () => { throw new Error('local unavailable'); },
+    env: process.env,
+    load: async () => ({ activeId: null, remotes: [] }),
+    save: async state => { saves.push(state); },
+  });
+  await connections.start();
+  const abandon = new AbortController();
+  const pending = connections.add({ name: 'stuck', url: 'http://stuck.invalid' }, abandon.signal);
+  await reached;
+  abandon.abort();
+  assert.deepEqual(await pending, { cancelled: true });
+  assert.equal(connections.state().connections.length, 0);
+  assert.deepEqual(saves, []);
+});
+
 test('document scope rejects queued old requests while permitting the new document to start', async () => {
   const connections = new Connections({
     fetch: async () => new Response(null, { status: 204 }),

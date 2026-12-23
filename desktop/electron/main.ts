@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { extname, join, normalize, sep } from 'node:path';
 import { autoUpdater } from 'electron-updater';
 import { AppUpdateTracker, IDLE_APP_UPDATE } from './appUpdate.ts';
-import { Connections, type Persisted, type StoredConnection } from './connections.ts';
+import { Connections, type AddResult, type Persisted, type StoredConnection } from './connections.ts';
 import { findMj, installerDirectory, type Fetch } from './daemon.ts';
 import { parseDeepLink, type DeepLinkTarget } from './deeplink.ts';
 import { installerEnvironment, installerFor, installMjolnir } from './installer.ts';
@@ -284,7 +284,15 @@ function invalidateDocument(): void {
   if (process.platform === 'win32' && window && !window.isDestroyed()) window.setOverlayIcon(null, '');
 }
 
+/**
+ * The one remote address being checked before the window switches to it.
+ * Any change of selection, a newer address or the form closing abandons it,
+ * so a check that finishes late never overrides a later choice.
+ */
+let pendingAdd: AbortController | null = null;
+
 function invalidateSelection(): number {
+  pendingAdd?.abort();
   selectionGeneration++;
   pendingOpen.clear();
   invalidateDocument();
@@ -684,10 +692,22 @@ function registerIpc(): void {
     if (typeof id !== 'string') return;
     await changeSelection(id);
   });
-  ipcMain.handle('mj:add', (_event, input: unknown) => {
+  // Check the address, save it and switch the window to it.
+  ipcMain.handle('mj:add', async (_event, input: unknown): Promise<AddResult> => {
     const { name, url } = (input ?? {}) as { name?: unknown; url?: unknown };
     if (typeof name !== 'string' || typeof url !== 'string') return { error: t('Give the daemon a name and an address.') };
-    return connections.add({ name: name.slice(0, 80), url: url.slice(0, 2000) });
+    pendingAdd?.abort();
+    const mine = new AbortController();
+    pendingAdd = mine;
+    const result = await connections.add({ name: name.slice(0, 80), url: url.slice(0, 2000) }, mine.signal);
+    if (pendingAdd !== mine) return { cancelled: true };
+    pendingAdd = null;
+    if ('id' in result) await changeSelection(result.id);
+    return result;
+  });
+  ipcMain.handle('mj:cancel-add', () => {
+    pendingAdd?.abort();
+    pendingAdd = null;
   });
   ipcMain.handle('mj:remove', async (_event, id: unknown) => {
     if (typeof id !== 'string') return;
