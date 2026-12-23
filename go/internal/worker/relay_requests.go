@@ -761,9 +761,10 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 			refusedIdle = !r.workerIdleVerdict(false, harnessPreparation, nil).IsIdle()
 		}
 		// A shell a person holds open is work a replacement nobody asked for
-		// must not end; it cannot be started again. A replacement the person
-		// asked for ends it, as it ends everything else the worker runs.
-		if request.Unrequested && r.sessionTerminals > 0 {
+		// must not end; it cannot be started again. Neither can a wakeup or a
+		// cron job the agent scheduled. A replacement the person asked for
+		// ends them, as it ends everything else the worker runs.
+		if request.Unrequested && (r.sessionTerminals > 0 || r.scheduledWakes > 0) {
 			refusedIdle = true
 		}
 		if refusedIdle {

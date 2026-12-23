@@ -92,6 +92,30 @@ func (relay *RelayCell) hostSessionTerminals(cwd string) {
 	})
 }
 
+// admitCounted counts work that an idle reservation must see, until release.
+// It counts on the relay writer, in the same step that checks the
+// reservation, so the work never starts under a barrier that was granted
+// because there was none.
+func admitCounted(relay *RelayCell, count func(*DurableRelay) *int, refusal string) (release func(), err error) {
+	_, err = RelayWriteResult(relay, func(owner *DurableRelay) (struct{}, error) {
+		if owner.isQuiesced() ||
+			owner.checkpointOnly ||
+			owner.snapshot.Execution == core.RelayExecutionStateClosed ||
+			owner.snapshot.CheckpointBarrier != nil ||
+			owner.pendingCheckpointBarrier() {
+			return struct{}{}, errors.New(refusal)
+		}
+		*count(owner)++
+		return struct{}{}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return func() {
+		relay.WriteDetached(func(owner *DurableRelay) { *count(owner)-- })
+	}, nil
+}
+
 // sessionTerminalAdmission is the admission of a worker's relay: refused
 // while the worker is quiesced or reserved, and counted by the idle
 // reservation that precedes an automatic upgrade.
@@ -103,26 +127,7 @@ func sessionTerminalAdmission(relay *RelayCell) sessionTerminalAdmit {
 			}
 			return &owner.sessionTerminals
 		}
-		// Counted on the relay writer, in the same step that checks the
-		// reservation, so a shell never starts under a barrier that was
-		// granted because there was none.
-		_, err := RelayWriteResult(relay, func(owner *DurableRelay) (struct{}, error) {
-			if owner.isQuiesced() ||
-				owner.checkpointOnly ||
-				owner.snapshot.Execution == core.RelayExecutionStateClosed ||
-				owner.snapshot.CheckpointBarrier != nil ||
-				owner.pendingCheckpointBarrier() {
-				return struct{}{}, errors.New("the session is being checkpointed or its worker replaced; open the terminal again in a moment")
-			}
-			*count(owner)++
-			return struct{}{}, nil
-		})
-		if err != nil {
-			return nil, err
-		}
-		return func() {
-			relay.WriteDetached(func(owner *DurableRelay) { *count(owner)-- })
-		}, nil
+		return admitCounted(relay, count, "the session is being checkpointed or its worker replaced; open the terminal again in a moment")
 	}
 }
 

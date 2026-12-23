@@ -132,9 +132,9 @@ type utilMCPService struct {
 	monitorDiscovery   sync.WaitGroup
 	monitorsMu         sync.Mutex
 	monitors           map[string]*utilMCPMonitor
-	// supervisors counts the monitor supervisors still running. A
-	// supervisor is added under monitorsMu while ctx is live, so Shutdown,
-	// which cancels ctx and then takes monitorsMu, waits for every one
+	// supervisors counts the monitor supervisors and timers still running.
+	// Each is added under its own map's lock while ctx is live, so Shutdown,
+	// which cancels ctx and then takes those locks, waits for every one
 	// started (Rust kills the group when the runtime drops the task).
 	supervisors sync.WaitGroup
 	jobsMu      sync.Mutex
@@ -184,6 +184,24 @@ func (s *utilMCPService) deliverWakeWithKey(key, text string) bool {
 	}
 	_ = s.dispatch.trySend()
 	return true
+}
+
+// admitScheduledWake counts one pending wakeup or cron job until release.
+// The caller holds the lock of the timer it is about to start.
+func (s *utilMCPService) admitScheduledWake() (release func(), err error) {
+	if s.ctx.Err() != nil {
+		return nil, errors.New("service is shutting down")
+	}
+	uncount, err := admitCounted(s.relay, func(owner *DurableRelay) *int { return &owner.scheduledWakes },
+		"the session is being checkpointed or its worker replaced; schedule this again in a moment")
+	if err != nil {
+		return nil, err
+	}
+	s.supervisors.Add(1)
+	return func() {
+		uncount()
+		s.supervisors.Done()
+	}, nil
 }
 
 func (s *utilMCPService) call(ctx context.Context, request core.UtilMcpRpcRequest) (any, error) {
@@ -292,6 +310,13 @@ func (s *utilMCPService) schedule(arguments any, minimum time.Duration) (any, er
 	}
 	s.wakeupMu.Lock()
 	defer s.wakeupMu.Unlock()
+	var release func()
+	if !stop {
+		var err error
+		if release, err = s.admitScheduledWake(); err != nil {
+			return nil, err
+		}
+	}
 	cancelled := 0
 	if task := s.wakeup; task != nil {
 		s.wakeup = nil
@@ -313,6 +338,7 @@ func (s *utilMCPService) schedule(arguments any, minimum time.Duration) (any, er
 	task := &utilMCPTask{generation: generation, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(task.done)
+		defer release()
 		timer := time.NewTimer(duration)
 		defer timer.Stop()
 		select {
@@ -468,7 +494,8 @@ func (g *UtilMCPShutdownGuard) Shutdown() {
 		}
 		s.jobsMu.Unlock()
 		// Every monitor started before the cancellation kills and reaps its
-		// process group before Shutdown returns; none starts after it.
+		// process group before Shutdown returns, and every timer ends; none
+		// starts after it.
 		s.monitorsMu.Lock()
 		s.monitorsMu.Unlock() //nolint:staticcheck // SA2001: waits for monitors still starting
 		s.supervisors.Wait()

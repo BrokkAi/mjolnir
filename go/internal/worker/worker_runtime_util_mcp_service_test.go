@@ -184,8 +184,11 @@ func TestUtilMcpCronFiringAndDeletion(t *testing.T) {
 		}
 		job.task()
 		job.NextFireAtMs = time.Now().UnixMilli() - 1
-		job.task = utilMCPCronArm(guard.service, id)
+		job.task, err = utilMCPCronArm(guard.service, id)
 		guard.service.jobsMu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
 		select {
 		case <-wake.wakes:
 		case <-time.After(2 * time.Second):

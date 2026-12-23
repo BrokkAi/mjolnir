@@ -4,7 +4,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 	"weak"
+
+	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -80,6 +83,97 @@ func TestALiveSessionTerminalRefusesAnAutomaticUpgradeAndNoShellStartsUnderARese
 	}
 	if ordinal := reserve(asked, "asked-replacement", false); ordinal == nil {
 		t.Fatal("a replacement the person asked for was refused for an open shell")
+	}
+}
+
+// A wakeup or cron job lives only in the worker process. While one is
+// pending, a replacement nobody asked for is refused, and one the person
+// asked for is not. Under a granted reservation nothing can be scheduled, so
+// no wakeup is lost between the decision and the stop.
+func TestAPendingWakeupOrCronJobRefusesAnUnrequestedReplacement(t *testing.T) {
+	root := t.TempDir()
+	cell := NewRelayCell(readySuspendRelay(t, root))
+	defer cell.Close()
+	guard := utilMCPTestService(t, root, cell, newDispatchWakeChannel())
+	defer guard.Shutdown()
+	reserve := func(commandID string, unrequested bool) *uint64 {
+		t.Helper()
+		response := RelayWriteValue(cell, func(owner *DurableRelay) core.RelayResponseEnvelope {
+			return owner.Handle(relayRequest(commandID, core.RelayRequestReserveIdle{CommandID: commandID, Unrequested: unrequested}))
+		})
+		return rtOkPayload(t, response).(core.RelayResponsePayloadIdleReservation).Ordinal
+	}
+	// The release is a write from the timer's own goroutine.
+	settled := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			pending := RelayWriteValue(cell, func(owner *DurableRelay) int { return owner.scheduledWakes })
+			if pending == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%d wakes stayed pending, want %d", pending, want)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	wakeup := func(stop bool) error {
+		_, err := guard.service.schedule(jsonvalue.Object{
+			{Key: "stop", Value: stop}, {Key: "delay_seconds", Value: int64(600)},
+			{Key: "prompt", Value: "check"}, {Key: "reason", Value: "test"},
+		}, time.Minute)
+		return err
+	}
+	cron := jsonvalue.Object{{Key: "cron", Value: "0 0 29 2 *"}, {Key: "prompt", Value: "leap"}}
+
+	// Replacing a wakeup leaves one pending, not two and not none.
+	for range 2 {
+		if err := wakeup(false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settled(1)
+	if reserve("over-wakeup", true) != nil {
+		t.Fatal("an unrequested replacement was reserved over a pending wakeup")
+	}
+	view, err := utilMCPCronCreate(guard.service, cron)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wakeup(true); err != nil {
+		t.Fatal(err)
+	}
+	settled(1)
+	if reserve("over-cron", true) != nil {
+		t.Fatal("an unrequested replacement was reserved over a cron job")
+	}
+	id, _ := view.(jsonvalue.Object).Get("id")
+	if _, err := utilMCPCronDelete(guard.service, id.(string)); err != nil {
+		t.Fatal(err)
+	}
+	settled(0)
+	if reserve("nothing-pending", true) == nil {
+		t.Fatal("an unrequested replacement was refused with nothing pending")
+	}
+	if err := wakeup(false); err == nil {
+		t.Fatal("a wakeup was scheduled under a reservation")
+	}
+	if _, err := utilMCPCronCreate(guard.service, cron); err == nil {
+		t.Fatal("a cron job was scheduled under a reservation")
+	}
+
+	askedRoot := t.TempDir()
+	asked := NewRelayCell(readySuspendRelay(t, askedRoot))
+	defer asked.Close()
+	askedGuard := utilMCPTestService(t, askedRoot, asked, newDispatchWakeChannel())
+	defer askedGuard.Shutdown()
+	if _, err := utilMCPCronCreate(askedGuard.service, cron); err != nil {
+		t.Fatal(err)
+	}
+	cell = asked
+	if reserve("asked-replacement", false) == nil {
+		t.Fatal("a replacement the person asked for was refused for a cron job")
 	}
 }
 

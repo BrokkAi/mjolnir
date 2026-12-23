@@ -2917,7 +2917,8 @@ type RelayRequestReserveIdle struct {
 	CommandID string `json:"command_id"`
 	// Unrequested: nobody asked for the replacement this reservation is for:
 	// an automatic upgrade, or the parking of an idle sub-agent. A worker
-	// refuses it while a session terminal's shell is live. Sent, and
+	// refuses it while a session terminal's shell is live or a wakeup or
+	// cron job of the utility service is pending. Sent, and
 	// understood, from RelaySessionTerminalProtocol on; an older worker
 	// hosts no terminal.
 	Unrequested bool `json:"unrequested,omitempty"`

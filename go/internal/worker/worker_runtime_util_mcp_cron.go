@@ -87,9 +87,14 @@ func utilMCPSortedJobs(jobs map[string]*utilMCPJob) []*utilMCPJob {
 }
 
 // utilMCPCronArm starts the timer of job id and returns what stops it.
-func utilMCPCronArm(s *utilMCPService, id string) context.CancelFunc {
+func utilMCPCronArm(s *utilMCPService, id string) (context.CancelFunc, error) {
+	release, err := s.admitScheduledWake()
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	go func() {
+		defer release()
 		defer cancel()
 		for {
 			s.jobsMu.Lock()
@@ -153,7 +158,7 @@ func utilMCPCronArm(s *utilMCPService, id string) context.CancelFunc {
 			}
 		}
 	}()
-	return cancel
+	return cancel, nil
 }
 
 func utilMCPCronCreate(s *utilMCPService, arguments any) (any, error) {
@@ -187,10 +192,14 @@ func utilMCPCronCreate(s *utilMCPService, arguments any) (any, error) {
 		at := time.Now().UnixMilli() + 7*86_400_000
 		expires = &at
 	}
+	task, err := utilMCPCronArm(s, id)
+	if err != nil {
+		return nil, err
+	}
 	job := &utilMCPJob{
 		ID: id, Cron: cron, Prompt: prompt, Recurring: recurring,
 		NextFireAtMs: next.UnixMilli(), ExpiresAtMs: expires,
-		task: utilMCPCronArm(s, id),
+		task: task,
 	}
 	s.jobs[id] = job
 	return job.view(), nil

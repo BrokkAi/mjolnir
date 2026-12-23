@@ -455,6 +455,10 @@ type DurableRelay struct {
 	// is hosted. It asks the registry, which never waits for this owner
 	// while it answers.
 	sessionTerminalJobs func() int
+	// scheduledWakes is the pending wakeups and cron jobs of the utility
+	// service. They live only in this process, so a replacement nobody asked
+	// for must not end it while one is pending.
+	scheduledWakes int
 	// activeMonitors are the utility monitors that are running, by task id.
 	activeMonitors        map[string]ActiveMonitor
 	nextReviewerAdmission uint64
