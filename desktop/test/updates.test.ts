@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { Connections, type ConnectionProgress, type Persisted } from '../electron/connections.ts';
 import { parseUpdate } from '../electron/daemon.ts';
 import { MjSync, type Notice } from '../electron/updates.ts';
-import { fakeMj, startFakeDaemon } from './fake-daemon.ts';
+import { fakeMj, probeWith, startFakeDaemon } from './fake-daemon.ts';
 
 const ENDPOINT = 'daemon endpoint --json';
 const UPDATE = 'update --to 3.5.0 --json';
@@ -34,6 +34,7 @@ async function setup(options: { release?: string | null; installersOwn?: boolean
   const steps: Pick<ConnectionProgress, 'step' | 'detail'>[] = [];
   const connections: Connections = new Connections({
     fetch: (url, init) => fetch(url, init),
+    probe: probeWith((url, init) => fetch(url, init)),
     findLocal: async () => mj.command,
     beforeDaemon: (command, onProgress) => sync.run(command, onProgress),
     env: process.env,

@@ -955,6 +955,16 @@
         "desktop/src/app/Away.tsx"
       ]
     },
+    "%s redirects to %s, which is not encrypted. To connect without encryption, enter that address.": {
+      "in": [
+        "desktop/electron/connections.ts"
+      ]
+    },
+    "%s redirects to %s, which is not the address of a Mjolnir daemon.": {
+      "in": [
+        "desktop/electron/connections.ts"
+      ]
+    },
     "%s remaining": {
       "in": [
         "web/src/features/quota/QuotaView.tsx"
