@@ -3156,3 +3156,71 @@ func TestAutoSuspendPreservesUnansweredChildQuestionsUntilPermanentClose(t *test
 		assertCount(0)
 	}
 }
+
+// Hard-won: #2229: input a worker had accepted but not started was in no place
+// the wait looked, so its session read as finished. The predicate must hold
+// from the enqueue to the end of the turn, whichever place the input is in.
+func TestATurnToComeIsSeenInEveryPlaceItsInputMoves(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestATurnToComeIsSeenInEveryPlaceItsInputMoves", "MJ_TEST_TURN_TO_COME") {
+		return
+	}
+	target := session("target", "project")
+	target.State = core.SessionStateRunning
+	mailboxTestMust(t, SaveSession(&target))
+	check := func(stage string, want bool) {
+		t.Helper()
+		if got, err := SessionHasTurnToCome(target.ID); err != nil || got != want {
+			t.Fatalf("%s: a turn to come = %v, %v, want %v", stage, got, err, want)
+		}
+	}
+	ordinal, digest := uint64(0), core.RelayEventGenesisDigest
+	project := func(mutation core.MaterializedSessionMutation) {
+		t.Helper()
+		ordinal++
+		next := fmt.Sprintf("%064x", ordinal)
+		_, err := ApplyProjectionEvent(target.ID, 0, ordinal, digest, next, &mutation)
+		mailboxTestMust(t, err)
+		digest = next
+	}
+	enqueue := func(key string, wake bool) {
+		t.Helper()
+		event := core.MailboxEvent{Key: key, Source: "mjolnir", Wake: wake, CreatedAtMs: 1, Body: core.MailboxEventBodyPlainText{Text: key}}
+		_, err := EnqueueTurnMailboxEvent(key, target.ID, mailboxTestEventJSON(t, event), wake)
+		mailboxTestMust(t, err)
+	}
+	accepted := func(key string) []core.MaterializedMailboxDeliveryEvent {
+		return []core.MaterializedMailboxDeliveryEvent{core.MaterializedMailboxDeliveryEventAccepted{EventKey: key, Ordinal: ordinal + 1}}
+	}
+	check("nothing asked", false)
+	enqueue("quiet", false)
+	check("quiet mail", false)
+
+	enqueue("question", true)
+	check("in the outbox", true)
+	begun, err := BeginMailboxAttempt("question", "deliver", "attempt")
+	if err != nil || !begun {
+		t.Fatalf("attempt = %v, %v", begun, err)
+	}
+	mailboxTestMust(t, MarkMailboxEventAcceptedForAttempt("question", "deliver", 1, "attempt"))
+	check("accepted, not projected", true)
+	project(core.MaterializedSessionMutation{MailboxDeliveries: accepted("question")})
+	check("in the worker's mailbox", true)
+	queue := []core.MaterializedQueuedPrompt{{CommandID: "wake", Content: []any{}, QueuedAtMs: 1}}
+	project(core.MaterializedSessionMutation{QueuedPrompts: &queue, MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
+		core.MaterializedMailboxDeliveryEventClaimedByCommand{EventKeys: []string{"question"}, CarrierCommandID: "wake", Path: core.ProjectedMailboxPathWake, Ordinal: 2},
+	}})
+	check("in the worker's queue", true)
+	queue = []core.MaterializedQueuedPrompt{}
+	running := &core.MaterializedTurn{CommandID: "wake", StartedAtMs: 1}
+	project(core.MaterializedSessionMutation{QueuedPrompts: &queue, ActiveTurn: &running})
+	check("running", true)
+	running = nil
+	project(core.MaterializedSessionMutation{ActiveTurn: &running})
+	check("ended", false)
+
+	// A session adopted from its worker has a report's pin and no carrier.
+	enqueue("subagent-finished-pinned", true)
+	project(core.MaterializedSessionMutation{MailboxDeliveries: accepted("subagent-finished-pinned"),
+		FinishedKeyPins: []core.FinishedKeyPin{{EventKey: "subagent-finished-pinned", PinID: "pin"}}})
+	check("a report already handed over", false)
+}

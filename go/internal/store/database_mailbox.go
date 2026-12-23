@@ -191,6 +191,34 @@ func SessionHasUndeliveredWakingMail(sessionID string) (bool, error) {
 	return waiting, err
 }
 
+// SessionHasTurnToCome reports whether a turn is running or will start
+// without anyone doing more: a message that calls for a turn has yet to reach
+// one, or a prompt is queued. One statement reads every place such input can
+// be, because it moves between them: the outbox, the worker's mailbox (its
+// acceptance may not be projected yet), the worker's queue, the running turn.
+func SessionHasTurnToCome(sessionID string) (bool, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return false, err
+	}
+	defer connection.Close()
+	var coming bool
+	// A pinned report was handed over, even where no carrier is recorded: a
+	// session adopted from its worker has only the pin.
+	err = connection.QueryRow(`SELECT EXISTS(SELECT 1 FROM materialized_sessions WHERE session_id=?1 AND active_turn_json IS NOT NULL)
+         OR EXISTS(SELECT 1 FROM materialized_queued_prompts WHERE session_id=?1)
+         OR EXISTS(SELECT 1 FROM mailbox_outbox o
+             LEFT JOIN mailbox_delivery_state d ON d.session_id=o.target_session_id AND d.event_key=o.event_key
+             WHERE o.target_session_id=?1 AND o.wake=1 AND o.failure IS NULL AND CASE
+                 WHEN o.accepted_at IS NULL THEN 1
+                 WHEN d.event_key IS NULL THEN o.accepted_ordinal >
+                     COALESCE((SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=?1), 0)
+                 ELSE d.carrier_command_id IS NULL AND d.explicitly_acknowledged=0
+                     AND d.discarded_reason IS NULL AND d.pin_id IS NULL
+             END)`, sessionID).Scan(&coming)
+	return coming, err
+}
+
 const MailboxClearedReason = core.ClearedReason
 
 // MailboxDeliveryState is one outbox row's durable delivery status.

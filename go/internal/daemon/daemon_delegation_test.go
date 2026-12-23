@@ -1847,21 +1847,36 @@ func TestOrchestratorWaitsForItsOraclesAnswer(t *testing.T) {
 		}
 		recordMailboxReceipt(t, mail[0].EventKey, "answer-command", 11)
 
+		waits("the turn that reads the answer has not started")
+
 		// The answered oracle no longer holds the orchestrator: the turn that
 		// read the answer without handing back is reminded.
-		turn = turnAt(t, "read", 12, core.EpochMillis(), nil)
+		turn = storeFinishedTurn(t, child.ID, "read", 12)
 		held.childEnded(&turn)
 		done, sent := held.settle(nil, &turn)
 		if _, waiting := done.(childCompletionAwaitingChildren); waiting || len(sent) != 1 {
 			t.Fatalf("after the answer: %T, sent %+v", done, sent)
 		}
 
+		// A second question holds it from the moment it is asked, also while
+		// the oracle's worker has it and no turn runs yet.
+		question := core.MailboxEvent{Key: core.ParentMessageEventKey("again"), Source: "mjolnir", Wake: true, CreatedAtMs: 1,
+			Body: core.MailboxEventBodyParentMessage{Text: "and this?"}}
+		encoded, err := core.SerdeJSON(&question)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.EnqueueTurnMailboxEvent(question.Key, oracle.ID, string(encoded), true); err != nil {
+			t.Fatal(err)
+		}
+		turn = storeFinishedTurn(t, child.ID, "handed-back", 14)
+		held.childEnded(&turn)
+		waits("the second question is not delivered")
+		recordMailboxReceipt(t, question.Key, "question-command", 6)
+		waits("the second question has not started a turn")
+
 		// A handback ends the wait even while an oracle is still answering: no
 		// agent can close an oracle that hangs.
-		storeFinishedTurn(t, oracle.ID, "second-answer", 20)
-		turn = turnAt(t, "handed-back", 14, core.EpochMillis(), nil)
-		held.childEnded(&turn)
-		waits("the second question is unanswered")
 		if recorded, err := store.RecordSubagentHandback("child", &core.SubagentHandback{CommandID: turn.CommandID, Message: "done", RecordedAtMs: 1}); err != nil || !recorded {
 			t.Fatalf("handback = %v, %v", recorded, err)
 		}

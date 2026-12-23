@@ -2344,9 +2344,9 @@ type orchestratorChild struct {
 }
 
 // orchestratorWaits reports whether an orchestrator whose turn ended is
-// waiting rather than finished: a child is still active, or a message that
-// calls for a turn has yet to reach it. Such an orchestrator is not reminded
-// to hand back, reported to its parent, or parked.
+// waiting rather than finished: a child is still active, or it has a turn to
+// come, such as the one that reads an answer. Such an orchestrator is not
+// reminded to hand back, reported to its parent, or parked.
 //
 // ended says the orchestrator handed back for that turn or has no worker any
 // more. Only its workers hold it then: nobody can close an oracle that never
@@ -2366,8 +2366,8 @@ func (a *ApiBackend) orchestratorWaits(ctx context.Context, orchestratorID strin
 	}
 	// The combined answer of several oracles names no child, and it is queued
 	// after the last of them was reported.
-	return apiBlocking(ctx, "read the orchestrator's undelivered mail", func() (bool, error) {
-		return store.SessionHasUndeliveredWakingMail(orchestratorID)
+	return apiBlocking(ctx, "read the orchestrator's next turn", func() (bool, error) {
+		return store.SessionHasTurnToCome(orchestratorID)
 	})
 }
 
@@ -2449,22 +2449,24 @@ func classifyActiveChildren(orchestratorID string, children []orchestratorChild)
 	return includePendingFinished(orchestratorID, active, stopped)
 }
 
-// oracleOwesAnswer reports whether a question to the oracle is on its way or
-// its last turn is unreported. A live worker does not say so: an oracle that
-// answered can keep running until the turn that reads its answer ends.
+// oracleOwesAnswer reports whether the oracle has a turn to come or its last
+// turn is unreported. The turn to come is read first: a turn that ends in
+// between is then read as unreported. A live worker does not say so: an oracle
+// that answered can keep running until the turn that reads its answer ends.
 func oracleOwesAnswer(oracle *orchestratorChild) (bool, error) {
 	if !oracle.state.CanReceiveChildWork() {
 		return false, nil
 	}
-	asked, err := store.SessionHasUndeliveredWakingMail(oracle.id)
-	if err != nil || asked {
-		return asked, err
+	coming, err := store.SessionHasTurnToCome(oracle.id)
+	if err != nil || coming {
+		return coming, err
 	}
-	last, running, err := loadChildTurns(oracle.id)
+	turns, err := store.LoadMaterializedTurnOutcome(oracle.id)
 	if err != nil {
 		return false, err
 	}
-	return running || last == nil || oracle.reported == nil || !oracle.reported.Covers(*last), nil
+	return turns == nil || turns.LastTurnOutcome == nil || oracle.reported == nil ||
+		!oracle.reported.Covers(turns.LastTurnOutcome.CompletedOrdinal), nil
 }
 
 func includePendingFinished(orchestratorID string, active, stopped []activeChildSummary) ([]activeChildSummary, error) {
