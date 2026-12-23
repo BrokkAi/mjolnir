@@ -248,7 +248,7 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 			undelivered = state.childInputRouting(sessionID)
 			if !undelivered {
 				var err error
-				undelivered, err = blocking(ctx, func() (bool, error) { return store.ChildHasUndeliveredMail(sessionID) })
+				undelivered, err = blocking(ctx, func() (bool, error) { return store.SessionHasUndeliveredWakingMail(sessionID) })
 				if err != nil {
 					return nil, err
 				}

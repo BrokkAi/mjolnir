@@ -173,7 +173,7 @@ func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, stat
 		if existing {
 			continue
 		}
-		if _, err := EnqueueMailboxEventWith(tx, event.Key, sessionID, string(encoded), event.Wake, subagent != nil || event.Wake); err != nil {
+		if _, err := EnqueueTurnMailboxEventWith(tx, event.Key, sessionID, string(encoded), event.Wake); err != nil {
 			return result, err
 		}
 	}
