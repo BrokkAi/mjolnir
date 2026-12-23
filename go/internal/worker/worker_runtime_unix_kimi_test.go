@@ -28,22 +28,33 @@ func kimiMonitorTestFixture(t *testing.T, wire string) kimiMonitorFixture {
 	t.Helper()
 	temp := t.TempDir()
 	home := filepath.Join(temp, "kimi")
-	session := filepath.Join(home, "sessions/workspace", kimiMonitorTestSession)
+	return kimiMonitorFixture{temp: temp, home: home, wire: kimiMonitorAddSession(t, home, kimiMonitorTestSession, wire)}
+}
+
+// kimiMonitorAddSession lays out one indexed native session and returns the
+// path of its journal.
+func kimiMonitorAddSession(t *testing.T, home, id, wire string) string {
+	t.Helper()
+	session := filepath.Join(home, "sessions/workspace", id)
 	wirePath := filepath.Join(session, "agents/main/wire.jsonl")
 	if err := os.MkdirAll(filepath.Dir(wirePath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(session, "state.json"), []byte(fmt.Sprintf(`{"id":%q}`, kimiMonitorTestSession)), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(session, "state.json"), []byte(fmt.Sprintf(`{"id":%q}`, id)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	index := fmt.Sprintf("{\"sessionId\":%q,\"sessionDir\":%q}\n", kimiMonitorTestSession, session)
-	if err := os.WriteFile(filepath.Join(home, "session_index.jsonl"), []byte(index), 0o644); err != nil {
+	index, err := os.OpenFile(filepath.Join(home, "session_index.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer index.Close()
+	if _, err := fmt.Fprintf(index, "{\"sessionId\":%q,\"sessionDir\":%q}\n", id, session); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(wirePath, []byte(wire), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return kimiMonitorFixture{temp: temp, home: home, wire: wirePath}
+	return wirePath
 }
 
 func kimiMonitorAppend(t *testing.T, wire string, records ...string) {
@@ -221,6 +232,44 @@ func TestAStartupNotificationTurnIsHeldUntilTheSessionOpens(t *testing.T) {
 	}
 }
 
+// /clear replaces the native session, so the old journal says nothing about
+// the work that follows.
+func TestAClearedContextFollowsTheNewSessionsJournal(t *testing.T) {
+	fixture := kimiMonitorTestFixture(t, "")
+	durable := rtMust(openRelay(t, filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0"))
+	durable.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
+	durable.SetHarnessTurnPolicy(HarnessTurnPolicyKimiNative)
+	setVerdictHarness(t, durable, core.HarnessKindKimi)
+	relay := NewRelayCell(durable)
+	monitor := newKimiTaskMonitor(kimiHome{path: fixture.home})
+	ctx := context.Background()
+	kimiMonitorFinishStartup(t, ctx, monitor, relay)
+	inFlight := map[string]core.RelayCommand{}
+	relay.Write(func(guard *DurableRelay) {
+		submitRelay(guard, "clear-request", core.RelayCommandClearContext{})
+		for _, claimed := range rtMust(guard.ClaimPendingCommands(true)) {
+			inFlight[claimed.CommandID] = claimed.Command
+		}
+	})
+	const replacement = "018f9dd2-a3b4-7c8d-9000-0000000000ff"
+	wire := kimiMonitorAddSession(t, fixture.home, replacement, "")
+
+	for _, event := range []core.RuntimeEvent{
+		core.RuntimeEventContextClearing{RequestID: "clear-request"},
+		core.RuntimeEventContextCleared{RequestID: "clear-request", NativeSessionID: replacement},
+		core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}},
+	} {
+		rtNoErr(prepareKimiRuntimeEvent(ctx, monitor, relay, &event))
+		rtMust(recordRuntimeEvent(relay, inFlight, event))
+	}
+	kimiMonitorAppend(t, wire, kimiMonitorTaskStarted("bash-new", core.EpochMillis()))
+	rtNoErr(monitor.refresh(ctx, relay, true))
+
+	relay.Read(func(guard *DurableRelay) {
+		rtEqual(t, rtBackgroundCommandIDs(guard), []string{"kimi:bash-new"})
+	})
+}
+
 func TestATaskThatStartsAndEndsBeforeSessionOpenArmsTheWindowAfterFlush(t *testing.T) {
 	fixture := kimiMonitorTestFixture(t, "")
 	durable, err := openRelay(t, filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
@@ -371,7 +420,7 @@ func TestANotificationAndDeferredTurnDonateNoQuotaToThePrompt(t *testing.T) {
 	relay := NewRelayCell(durable)
 	monitor := newKimiTaskMonitor(kimiHome{path: fixture.home})
 	ctx := context.Background()
-	if err := monitor.attach(ctx, kimiMonitorTestSession, relay); err != nil {
+	if err := monitor.attach(ctx, kimiMonitorTestSession, nil, relay); err != nil {
 		t.Fatal(err)
 	}
 	kimiMonitorFinishStartup(t, ctx, monitor, relay)
@@ -462,6 +511,63 @@ func TestATransientJournalAccessFailureKeepsTheCursorAcrossACompleteTurn(t *test
 	}
 }
 
+// Kimi answers a prompt before it has written the end of the turn, so a slow
+// disk can hold back the record of a task that is still running.
+func TestBackgroundWorkIsUnknownUntilTheJournalReachesTheEndOfTheTurn(t *testing.T) {
+	for _, opened := range []bool{false, true} {
+		fixture := kimiMonitorTestFixture(t, "")
+		durable := rtMust(openRelay(t, filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0"))
+		durable.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
+		durable.SetHarnessTurnPolicy(HarnessTurnPolicyKimiNative)
+		relay := NewRelayCell(durable)
+		monitor := newKimiTaskMonitor(kimiHome{path: fixture.home})
+		ctx := t.Context()
+		rtNoErr(monitor.attach(ctx, kimiMonitorTestSession, nil, relay))
+		kimiMonitorFinishStartup(t, ctx, monitor, relay)
+		relay.Write(func(state *DurableRelay) {
+			rtMust(state.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}))
+			submitRelay(state, "lagging-prompt", kimiMonitorPromptCommand("start a build"))
+			rtMust(state.ClaimPendingCommands(true))
+			rtMust(state.RecordSessionUpdate(acpschema.SessionUpdate{
+				Kind:     acpschema.SessionUpdateKindToolCall,
+				ToolCall: &acpschema.ToolCall{ToolCallID: "7:tool_bash", Title: "Launching background Bash"},
+			}))
+		})
+		now := core.EpochMillis()
+		if opened {
+			kimiMonitorAppend(t, fixture.wire, kimiMonitorPromptTurn(7, now))
+		}
+		finished := core.RuntimeEvent(core.RuntimeEventPromptFinished{RequestID: "lagging-prompt", StopReason: "end_turn"})
+		rtNoErr(prepareKimiRuntimeEvent(ctx, monitor, relay, &finished))
+		relay.Write(func(state *DurableRelay) {
+			rtMust(state.RecordCommandCompleted("lagging-prompt", rtPromptOutcome("end_turn")))
+		})
+		quiet := func() bool {
+			rtNoErr(monitor.refresh(ctx, relay, true))
+			state := RelayReadValue(relay, func(state *DurableRelay) core.RelayOperationalState { return state.OperationalState() })
+			return state.IsQuiet()
+		}
+		if quiet() {
+			t.Fatalf("opened=%t: idle before the end of the turn was read", opened)
+		}
+
+		if !opened {
+			kimiMonitorAppend(t, fixture.wire, kimiMonitorPromptTurn(7, now))
+		}
+		kimiMonitorAppend(t, fixture.wire, kimiMonitorTaskStarted("bash-build", now+1), kimiMonitorTurnEnded(7, now+2))
+		if quiet() {
+			t.Fatalf("opened=%t: idle with a detached task running", opened)
+		}
+		commands := RelayReadValue(relay, func(state *DurableRelay) []core.BackgroundCommand {
+			return state.OperationalState().BackgroundCommands
+		})
+		if len(commands) != 1 {
+			t.Fatalf("opened=%t: background commands = %#v", opened, commands)
+		}
+		relay.Close()
+	}
+}
+
 func TestPromptUsageAndFailureStayWithThePromptOwnedTurn(t *testing.T) {
 	fixture := kimiMonitorTestFixture(t, "")
 	durable, err := openRelay(t, filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
@@ -482,7 +588,7 @@ func TestPromptUsageAndFailureStayWithThePromptOwnedTurn(t *testing.T) {
 	relay := NewRelayCell(durable)
 	monitor := newKimiTaskMonitor(kimiHome{path: fixture.home})
 	ctx := context.Background()
-	if err := monitor.attach(ctx, kimiMonitorTestSession, relay); err != nil {
+	if err := monitor.attach(ctx, kimiMonitorTestSession, nil, relay); err != nil {
 		t.Fatal(err)
 	}
 	// Finish the startup handshake so later scans are live.

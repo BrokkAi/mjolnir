@@ -945,7 +945,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 		}
 	}
 	source := full
-	update(&history.attentionSource, &full, committed)
+	updateAttention(&history.attentionSource, &full, committed, history.lastActivityFeed, feed)
 	full.ActivityLaunches = history.launchArrivals
 	effectiveWork := filterDismissedWorkComplete(history.openWorkComplete, activity)
 	full.ActivityWork = effectiveWork
@@ -1207,12 +1207,6 @@ func (r *runtimeHistory) readOpenDecisionCards(records core.SnapshotMap[string, 
 		}
 	}
 	return fresh, nil
-}
-
-func (r *RuntimeState) sessionTail(sessionID string, cursor *wiretypes.RuntimeCursor) wiretypes.SessionTailReply {
-	history := r.feed.Lock()
-	defer r.feed.Unlock()
-	return history.sessionTail(cursor, sessionID)
 }
 
 func (r *RuntimeState) decisionCardsAt(from, cursor *wiretypes.RuntimeCursor) (wiretypes.KeyChanges[core.DecisionCard], bool) {

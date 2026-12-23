@@ -397,14 +397,12 @@ func (r *DurableRelay) cancellableHarnessTurn() *core.StoredHarnessTurn {
 	if r.snapshot.ActivePrompt != nil {
 		return nil
 	}
-	switch r.harnessTurns {
-	case HarnessTurnPolicyCodexAdapter:
+	if r.harnessTurns == HarnessTurnPolicyCodexAdapter {
 		return r.snapshot.HarnessTurn
-	case HarnessTurnPolicyClaudeAdapter, HarnessTurnPolicyAntigravity:
-		return r.snapshot.AutonomousHarnessTurn()
-	default:
-		return nil
 	}
+	// Every other harness that starts turns on its own can be stopped too: a
+	// running turn with no way to stop it would block restart for ever.
+	return r.snapshot.AutonomousHarnessTurn()
 }
 
 func goalResumeInFlight(dispatch core.RelayDispatchRecord) bool {

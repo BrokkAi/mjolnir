@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DecisionCard } from '../../../api/types';
 import { useSessionStore } from '../../../stores/useSessionStore';
@@ -19,7 +19,7 @@ const originalDispatch = useSessionStore.getState().dispatchAction;
 
 beforeEach(() => {
   useSessionStore.getState().handleSignedOut();
-  useUiStore.setState({ decisionDrafts: {} });
+  useUiStore.setState({ toasts: [] });
 });
 afterEach(() => {
   cleanup();
@@ -70,6 +70,18 @@ it('keeps a draft after a conflict', async () => {
   expect(screen.getByLabelText('Quick Reply')).toHaveValue('Keep this');
 });
 
+it.each(['Steer & resume', 'Ask (keep paused)'])('reports a failed %s by toast after the card is gone', async button => {
+  let reject!: (error: Error) => void;
+  useSessionStore.setState({ dispatchAction: vi.fn(() => new Promise<never>((_resolve, fail) => { reject = fail; })) });
+  const view = render(<DecisionCardItem card={{ ...card, kind: 'review_checkin' }} row={row} now={10} />);
+  fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'Keep this' } });
+  fireEvent.click(screen.getByText(button));
+  view.unmount();
+  await act(async () => reject(new Error('409 conflict')));
+  expect(useUiStore.getState().toasts.map(toast => toast.text)).toEqual(['Could not update the decision in Session one: 409 conflict']);
+  expect(useUiStore.getState().decisionDrafts.d1).toMatchObject({ draft: 'Keep this', pending: null, error: '409 conflict' });
+});
+
 it('coalesces duplicate submissions through the decision draft owner', async () => {
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
@@ -79,8 +91,48 @@ it('coalesces duplicate submissions through the decision draft owner', async () 
   const response = submitDecision(card, { kind: 'option', option_id: 'a' }, native);
   await submitDecision(card, { kind: 'dismiss' });
   expect(dispatch).not.toHaveBeenCalled();
-  expect(useUiStore.getState().decisionDrafts.d1?.pending).toBe(true);
+  expect(useUiStore.getState().decisionDrafts.d1?.pending).toBeTruthy();
   release();
   await response;
   expect(useUiStore.getState().decisionDrafts.d1).toBeUndefined();
+});
+
+it.each(['Send', 'Ask (keep paused)'])('leaves the next sign-in alone when %s fails after sign-out', async button => {
+  const flights: ((error: Error) => void)[] = [];
+  useSessionStore.setState({ dispatchAction: vi.fn(() => new Promise<never>((_resolve, reject) => { flights.push(reject); })) });
+  render(<DecisionCardItem card={{ ...card, kind: 'review_checkin' }} row={row} now={10} />);
+  const submit = (text: string) => {
+    fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: text } });
+    fireEvent.click(screen.getByText(button === 'Send' ? 'Steer & resume' : button));
+  };
+  submit('first viewer');
+  act(() => useSessionStore.getState().handleSignedOut());
+  expect(useUiStore.getState().decisionDrafts).toEqual({});
+  submit('second viewer');
+  const next = useUiStore.getState().decisionDrafts.d1;
+  expect(flights).toHaveLength(2);
+  await act(async () => flights[0](new Error('unauthorized')));
+  expect(useUiStore.getState().decisionDrafts.d1).toBe(next);
+  act(() => useSessionStore.getState().handleSignedOut());
+  await act(async () => flights[1](new Error('unauthorized')));
+  expect(useUiStore.getState().decisionDrafts).toEqual({});
+  expect(useUiStore.getState().toasts).toEqual([]);
+});
+
+it.each(['Steer & resume', 'Ask (keep paused)'])('leaves no toast when sign-out directly follows a failed %s', async button => {
+  let reject!: (error: Error) => void;
+  const flight = new Promise<never>((_resolve, fail) => { reject = fail; });
+  useSessionStore.setState({ auth: 'signed_in', dispatchAction: vi.fn(() => flight) });
+  render(<DecisionCardItem card={{ ...card, kind: 'review_checkin' }} row={row} now={10} />);
+  fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'reply' } });
+  fireEvent.click(screen.getByText(button));
+  // Sign out in the first moment after the draft records the failure.
+  const unsubscribe = useUiStore.subscribe(state => {
+    if (!state.decisionDrafts.d1?.error) return;
+    unsubscribe();
+    queueMicrotask(() => useSessionStore.getState().handleSignedOut());
+  });
+  await act(async () => reject(new Error('409 conflict')));
+  expect(useUiStore.getState().decisionDrafts).toEqual({});
+  expect(useUiStore.getState().toasts).toEqual([]);
 });

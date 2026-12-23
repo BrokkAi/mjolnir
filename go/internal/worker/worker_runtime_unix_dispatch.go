@@ -2326,12 +2326,29 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 			return core.RelayCommandKindOf(interrupted[i].command) == core.RelayCommandKindPrompt &&
 				core.RelayCommandKindOf(interrupted[j].command) != core.RelayCommandKindPrompt
 		})
+		var stops []string
 		for _, entry := range interrupted {
+			if stop, ok := entry.command.(core.RelayCommandCancelTurnTarget); ok {
+				// A stop the session has not accepted took no effect.
+				if _, autonomous := stop.Target.(core.TurnInterruptTargetAutonomous); autonomous && entry.commandID == relay.acpStopID {
+					stops = append(stops, entry.commandID)
+					continue
+				}
+			}
 			if _, err := relay.RecordCommandInterrupted(entry.commandID, core.OutcomeReasonWorkerRestarted, event.Message); err != nil {
 				return err
 			}
 		}
-		return observe(core.RelayObservationSessionRestarted{})
+		if err := observe(core.RelayObservationSessionRestarted{}); err != nil {
+			return err
+		}
+		// The turn ended with the process that ran it, so an accepted stop of
+		// it took effect. Until here the stop held every queued prompt back.
+		for _, commandID := range stops {
+			if err := complete(commandID, core.RelayCommandOutcomeCancelled{}); err != nil {
+				return err
+			}
+		}
 	case core.RuntimeEventTerminalClosed:
 		// Cap here rather than letting clampObservation fire: that keeps the
 		// head of a string, and a terminal's tail is what says how the

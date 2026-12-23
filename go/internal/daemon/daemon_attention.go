@@ -21,9 +21,25 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
+// The Activity window owns a parked root's badge. Answers have a
+// separate dismissal lifetime and can outlive both reading and eviction.
+func unreadParkedCompletions(p *wiretypes.RuntimeProjection, feed *core.ActivityFeed) map[string][]core.NotificationStackEntry {
+	if feed == nil {
+		return nil
+	}
+	entries := make(map[string][]core.NotificationStackEntry)
+	for i := range feed.Entries {
+		e := &feed.Entries[i]
+		if e.Seq > feed.ReadThroughSeq && e.Completion != nil && parkedRoot(p.Records.GetShared(e.SessionID), &p.Subagents) {
+			entries[e.SessionID] = append(entries[e.SessionID], *e.Completion)
+		}
+	}
+	return entries
+}
+
 // Only publication calls this rule. Raw owner views are compared before attention
 // is overlaid, so the overlay cannot make an unchanged input appear dirty.
-func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjection, committed *store.CommittedState) {
+func updateAttention(previous, next *wiretypes.RuntimeProjection, committed *store.CommittedState, before, feed *core.ActivityFeed) {
 	global := !previous.Metadata.Config.Equal(next.Metadata.Config, deepEqualValues[core.Config])
 	ids := map[string]struct{}{}
 	if global {
@@ -107,6 +123,20 @@ func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjec
 			ids[id] = struct{}{}
 		}
 	}
+	// Include parked ancestors even if only a child changed. Publication
+	// can also arrive after retirement or evict an item without a new cutoff.
+	var parked map[string][]core.NotificationStackEntry
+	if before != feed || len(ids) > 0 {
+		parked = unreadParkedCompletions(next, feed)
+	}
+	if before != feed {
+		for id := range unreadParkedCompletions(next, before) {
+			ids[id] = struct{}{}
+		}
+		for id := range parked {
+			ids[id] = struct{}{}
+		}
+	}
 	next.ActivityMutedCards = previous.ActivityMutedCards
 	next.ActivityForms = previous.ActivityForms
 	next.LiveFormSessions = previous.LiveFormSessions
@@ -143,7 +173,7 @@ func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjec
 			}
 		}
 	}
-	projected := projectStates(next, ids, committed)
+	projected := projectStates(next, ids, committed, parked)
 	next.ActivityForms = projected.forms
 	next.Metadata.FormHolders = previous.Metadata.FormHolders
 	next.Metadata.SessionAttention = previous.Metadata.SessionAttention
@@ -570,7 +600,7 @@ type attentionProjection struct {
 	cards            map[string]wiretypes.NotificationCard
 }
 
-func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struct{}, committed *store.CommittedState) attentionProjection {
+func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struct{}, committed *store.CommittedState, parked map[string][]core.NotificationStackEntry) attentionProjection {
 	// A session's reviews stand for it through the most notable one: a
 	// question, then work in progress, then the most severe settled state.
 	reviews := map[string]*wiretypes.RuntimeReviewView{}
@@ -867,7 +897,7 @@ func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struc
 						holder, form = &native.owner, &native.form
 					}
 				}
-				if built, ok := notificationCard(runtimeArg, id, state, raisedQuestion, holder, form); ok {
+				if built, ok := notificationCard(runtimeArg, id, state, raisedQuestion, holder, form, parked[id]); ok {
 					all := built
 					built.Entries = slices.DeleteFunc(slices.Clone(all.Entries), func(entry core.NotificationStackEntry) bool { return record.CompletionDiscarded(&entry) })
 					if len(built.Entries) != len(all.Entries) {
@@ -1074,7 +1104,7 @@ func jsonString(raw json.RawMessage) (string, bool) {
 	return text, true
 }
 
-func notificationCard(runtimeArg *wiretypes.RuntimeProjection, id string, attention core.SessionAttention, raisedQuestion *core.InferredQuestion, holder *string, form *wiretypes.CardForm) (wiretypes.NotificationCard, bool) {
+func notificationCard(runtimeArg *wiretypes.RuntimeProjection, id string, attention core.SessionAttention, raisedQuestion *core.InferredQuestion, holder *string, form *wiretypes.CardForm, entries []core.NotificationStackEntry) (wiretypes.NotificationCard, bool) {
 	record := runtimeArg.Records.GetShared(id)
 	if record == nil {
 		return wiretypes.NotificationCard{}, false
@@ -1084,7 +1114,6 @@ func notificationCard(runtimeArg *wiretypes.RuntimeProjection, id string, attent
 	if view := runtimeArg.Sessions.GetShared(id); view != nil && view.Operational != nil && record.State != core.SessionStateParked {
 		live = view.Operational.Get()
 	}
-	var entries []core.NotificationStackEntry
 	if live != nil && live.SupportsNotificationStack() {
 		for _, entry := range live.NotificationStack.Entries {
 			if entry.ReadOrdinal() > runtimeArg.ActivityCutoffs[id] && (entry.Kind == core.NotificationKindNeedsInput || entry.ReadOrdinal() > runtimeArg.LegacyImportant[id]) {
@@ -1092,7 +1121,7 @@ func notificationCard(runtimeArg *wiretypes.RuntimeProjection, id string, attent
 				entries = append(entries, entry)
 			}
 		}
-	} else {
+	} else if len(entries) == 0 {
 		var entry *core.NotificationStackEntry
 		if raisedQuestion != nil {
 			var message core.EntryMessage

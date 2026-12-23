@@ -733,9 +733,6 @@ func forwardRemoteSessionRequest(ctx context.Context, request sessionruntime.Rem
 			}
 			return daemon.SyncSession(ctx, request.SessionID)
 		}()
-		if err != nil {
-			err = errors.New(strings.Join(core.ErrorChain(err), ": "))
-		}
 		request.Reply.Send(err)
 	case sessionruntime.RemoteSessionRequestRespondElicitation:
 		err := func() error {
@@ -745,9 +742,6 @@ func forwardRemoteSessionRequest(ctx context.Context, request sessionruntime.Rem
 			}
 			return daemon.RespondElicitation(ctx, request.SessionID, request.ElicitationID, request.Response)
 		}()
-		if err != nil {
-			err = errors.New(strings.Join(core.ErrorChain(err), ": "))
-		}
 		request.Reply.Send(err)
 	case sessionruntime.RemoteSessionRequestStopBackgroundTask:
 		err := func() error {
@@ -761,9 +755,6 @@ func forwardRemoteSessionRequest(ctx context.Context, request sessionruntime.Rem
 			}
 			return api.StopBackgroundTask(ctx, request.SessionID, request.BackgroundTaskID)
 		}()
-		if err != nil {
-			err = errors.New(strings.Join(core.ErrorChain(err), ": "))
-		}
 		request.Reply.Send(err)
 	case sessionruntime.RemoteSessionRequestReviewer:
 		request.Reply.Send(async.Result[client.ReviewerOutcome]{Err: errors.New("review capture is owned by the daemon")})

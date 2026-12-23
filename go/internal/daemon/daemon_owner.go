@@ -268,9 +268,8 @@ type runtimeStateOwner struct {
 	sessionGate  *core.RecoveryGate
 	indexes      recordIndexes
 	sessions     core.SnapshotMap[string, wiretypes.RuntimeSessionView]
-	// The transcript tail of every view in `sessions` that has a projection.
-	// Only [`Self::publish_view`] and the removals beside `sessions` change
-	// it, so the two never disagree about which sessions are published.
+	// Actors publish tails here. Parked roots retain theirs and load
+	// it from the materialized projection on demand after a restart.
 	transcripts core.SnapshotMap[string, wiretypes.SessionTail]
 	// Sessions the session manager is told to run a relay actor for. Only
 	// these hold a live view: a retired actor publishes no final view.
@@ -503,6 +502,10 @@ func (r *runtimeStateOwner) controller() *controller.Controller {
 	return &r.controllerField
 }
 
+func parkedRoot(record *core.SessionRecord, subagents *core.SnapshotMap[string, core.SubagentMetadata]) bool {
+	return record != nil && record.State == core.SessionStateParked && !subagents.ContainsKey(record.ID)
+}
+
 // Record the sessions the manager now runs actors for and drop the view
 // of every other one. Returns whether the set of published views changed.
 func (r *runtimeStateOwner) installRelaySessions(sessions map[string]struct{}) bool {
@@ -511,16 +514,9 @@ func (r *runtimeStateOwner) installRelaySessions(sessions map[string]struct{}) b
 		if _, kept := sessions[id]; kept {
 			continue
 		}
-		if view := r.sessions.GetShared(id); view != nil && !view.MaterializedOnly {
-			durable := view.Materialized
-			r.sessions.Remove(id)
-			if durable != nil {
-				r.sessions.Insert(id, materializedOnly(id, *durable))
-			}
+		if r.retireRelayView(id) {
 			changed = true
 		}
-		r.transcripts.Remove(id)
-		delete(r.backgroundPolicies, id)
 	}
 	// The actor starts with a connecting view. Publish that same state
 	// with membership, before its first relay read or idle replacement.
@@ -535,11 +531,32 @@ func (r *runtimeStateOwner) installRelaySessions(sessions map[string]struct{}) b
 	return changed
 }
 
-// Whether a view for `session_id` comes from an actor the manager is
-// still meant to run. A late view from a retired actor does not.
+// Parking drops the worker view immediately. The refresher can retire
+// the actor later, or skip retirement altogether if input wakes it first.
+func (r *runtimeStateOwner) retireRelayView(id string) bool {
+	delete(r.backgroundPolicies, id)
+	state := &r.controllerField.State
+	if !parkedRoot(state.Sessions.GetShared(id), &state.Subagents) {
+		r.transcripts.Remove(id)
+	}
+	view := r.sessions.GetShared(id)
+	if view == nil || view.MaterializedOnly {
+		return false
+	}
+	if view.Materialized == nil {
+		r.sessions.Remove(id)
+	} else {
+		r.sessions.Insert(id, materializedOnly(id, *view.Materialized))
+	}
+	return true
+}
+
+// The record and actor membership are observed under the same owner lock.
+// A late view must not bring back a worker that has already parked.
 func (r *runtimeStateOwner) runsRelayActor(sessionID string) bool {
-	_, runs := r.relaySessions[sessionID]
-	return runs
+	_, installed := r.relaySessions[sessionID]
+	record := r.controllerField.State.Sessions.GetShared(sessionID)
+	return installed && record != nil && record.State != core.SessionStateParked
 }
 
 func (r *runtimeStateOwner) seedMaterialized(seed map[string]wiretypes.RuntimeMaterializedSession) {
@@ -548,6 +565,52 @@ func (r *runtimeStateOwner) seedMaterialized(seed map[string]wiretypes.RuntimeMa
 			r.sessions.Insert(id, materializedOnly(id, core.NewSharedSnapshot(materialized)))
 		}
 	}
+}
+
+// loadParkedTail fills the same cache the actor published before parking.
+// Neither the owner nor the feed lock is held over SQLite. A concurrent
+// wake or replacement of the record invalidates the requested version.
+func (r *RuntimeState) loadParkedTail(ctx context.Context, record *core.SessionRecord) (*wiretypes.SessionTail, error) {
+	id := record.ID
+	current := func(owner *runtimeStateOwner) bool {
+		state := &owner.controllerField.State
+		return !state.Subagents.ContainsKey(id) && sharedValuesEqual(record, state.Sessions.GetShared(id))
+	}
+	cached, ok := withOwner2(r, func(owner *runtimeStateOwner) (*wiretypes.SessionTail, bool) {
+		if !current(owner) {
+			return nil, false
+		}
+		return owner.transcripts.GetShared(id), true
+	})
+	if !ok || cached != nil {
+		return cached, nil
+	}
+	tail, err := blocking(ctx, func() (wiretypes.SessionTail, error) {
+		m, window, err := store.LoadMaterializedProjectionTail(id, store.ProjectionTailItems)
+		if err != nil {
+			return wiretypes.SessionTail{}, err
+		}
+		if m == nil {
+			// A new session may have parked before its first turn.
+			empty := core.MaterializedSessionEmpty(id)
+			return wiretypes.SessionTailOf(&empty, &core.ProjectionWindow{}, store.ProjectionTailItems), nil
+		}
+		return wiretypes.SessionTailOf(m, window, store.ProjectionTailItems), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return withOwner(r, func(owner *runtimeStateOwner) *wiretypes.SessionTail {
+		if !current(owner) {
+			return nil
+		}
+		if held := owner.transcripts.GetShared(id); held != nil {
+			return held
+		}
+		owner.transcripts.Insert(id, tail)
+		r.publishRevision()
+		return &tail
+	}), nil
 }
 
 // Record the view a relay actor published, and bring the session's
@@ -756,6 +819,11 @@ func (r *runtimeStateOwner) recordsChanged(before *core.StateState) {
 		// it is the one place a reviewer child's end is seen.
 		if reason, ended := reviewerChildEnd(before, id, record); ended {
 			r.reviewerEnded(id, reason)
+		}
+		if record != nil && record.State == core.SessionStateParked {
+			r.retireRelayView(id)
+		} else if record != nil && !record.State.IsActive() && !r.runsRelayActor(id) {
+			r.transcripts.Remove(id)
 		}
 		if record == nil {
 			// A lost parent was kept while it had children. Reconsider it
