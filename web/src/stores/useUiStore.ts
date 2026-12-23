@@ -50,11 +50,12 @@ export interface DecisionDraft {
   askId?: string;
   selected: string | null;
   draft: string;
-  pending: boolean;
+  /** The request in flight. Only the request that put its symbol here may settle this draft. */
+  pending: symbol | null;
   error: string | null;
 }
 
-const EMPTY_DRAFT: DecisionDraft = { selected: null, draft: '', pending: false, error: null };
+const EMPTY_DRAFT: DecisionDraft = { selected: null, draft: '', pending: null, error: null };
 
 /**
  * Parse a daemon-prefixed reviewer question id (`review.<role>.<inner>`),
@@ -272,10 +273,9 @@ interface UiState {
   /** A requested decision to scroll to and activate once its card renders in Priority → Decisions. */
   pendingDecisionId: string | null;
   setPendingDecisionId: (id: string | null) => void;
-  /** Deferred Priority items in FIFO order, cleared on sign-out. */
+  /** Deferred Priority items in FIFO order. */
   skippedPriorityIds: string[];
   skipPriority: (id: string) => void;
-  clearSkippedPriorityIds: () => void;
   replyDrafts: Record<string, ReplyDraft>;
   setReplyDraft: (key: string, patch: Partial<ReplyDraft>) => void;
   decisionDrafts: Record<string, DecisionDraft>;
@@ -289,7 +289,11 @@ interface UiState {
     submission: ElicitationSubmission | null,
   ) => void;
   pruneElicitationSubmissions: (isLive: (key: string) => boolean) => void;
-  clearElicitationSubmissions: () => void;
+  /**
+   * Drop what the signed-in viewer typed, sent or deferred. A request still in
+   * flight finds its entry gone and must not write it back.
+   */
+  clearViewerState: () => void;
   /** Per tab: the Priority entry in view, and its distance below the top of the scrollport. */
   priorityAnchor: Record<PriorityTab, PriorityAnchor | null>;
   setPriorityAnchor: (tab: PriorityTab, anchor: PriorityAnchor | null) => void;
@@ -369,7 +373,6 @@ export const useUiStore = create<UiState>((set, get) => ({
   skipPriority: id => set(state => ({
     skippedPriorityIds: [...state.skippedPriorityIds.filter(existing => existing !== id), id],
   })),
-  clearSkippedPriorityIds: () => set(state => state.skippedPriorityIds.length === 0 ? state : { skippedPriorityIds: [] }),
   replyDrafts: {},
   setReplyDraft: (key, patch) => set(state => {
     const existing = state.replyDrafts[key] ?? { draft: '' };
@@ -421,10 +424,8 @@ export const useUiStore = create<UiState>((set, get) => ({
       }
       return changed ? { elicitationSubmissions: next } : state;
     }),
-  clearElicitationSubmissions: () =>
-    set(state =>
-      Object.keys(state.elicitationSubmissions).length === 0 ? state : { elicitationSubmissions: {} },
-    ),
+  clearViewerState: () =>
+    set({ skippedPriorityIds: [], replyDrafts: {}, decisionDrafts: {}, elicitationSubmissions: {} }),
   priorityAnchor: { activity: null, notifications: null },
   setPriorityAnchor: (tab, anchor) =>
     set(state => ({ priorityAnchor: { ...state.priorityAnchor, [tab]: anchor } })),

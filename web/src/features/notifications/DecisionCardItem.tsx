@@ -7,7 +7,7 @@ import { t, tf } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { liveSessionStatusLabel, relativeTime } from './notificationsLogic';
-import { submitDecision } from './submitDecision';
+import { runDecisionRequest, submitDecision } from './submitDecision';
 
 export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip, conversation, showSession = !conversation, showHeadline = true }: {
   card: DecisionCard; row: SessionRow; workspaceName?: string; now: number; active?: boolean; onSkip?: () => void; conversation?: boolean; showSession?: boolean; showHeadline?: boolean;
@@ -22,27 +22,29 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
   const setSelected = (optionId: string) => setDecisionDraft(card.decision_id, { selected: optionId });
   const setDraft = (text: string) => setDecisionDraft(card.decision_id, { draft: text, askId: undefined });
   const [expanded, setExpanded] = useState<string[]>([]);
-  const pending = stored?.pending ?? false;
+  const pending = Boolean(stored?.pending);
   const error = stored?.error ?? '';
+  // The card may be gone or scrolled away; the toast still reaches the person.
+  const reportFailure = (message: string) => {
+    useUiStore.getState().pushToast('error', tf('Could not update the decision in %s: %s', row.title || row.id, message));
+  };
+  const ask = () => {
+    const requestId = stored?.askId ?? newCommandId();
+    return runDecisionRequest(card.decision_id, () => {
+      setDecisionDraft(card.decision_id, { askId: requestId });
+      return dispatch({ action: 'ask-decision-question', session_id: card.session_id,
+        decision_id: card.decision_id, request_id: requestId, question: draft });
+    }, () => {
+      const current = useUiStore.getState().decisionDrafts[card.decision_id];
+      setDecisionDraft(card.decision_id, { pending: null, askId: undefined,
+        ...(current?.draft === draft ? { draft: '' } : {}) });
+    }, reportFailure);
+  };
   const respond = async (kind: DecisionResponseKind | 'ask', optionId?: string) => {
     // The store, not this component, owns `pending`: a remounted card must not resubmit.
-    if (kind !== 'ask') {
-      await submitDecision(card,
-        kind === 'option' ? { kind: 'option', option_id: optionId ?? '' }
-          : kind === 'note' ? { kind: 'note', note: draft } : { kind: 'dismiss' });
-      return;
-    }
-    if (useUiStore.getState().decisionDrafts[card.decision_id]?.pending) return;
-    setDecisionDraft(card.decision_id, { pending: true, error: null });
-    try {
-      const requestId = stored?.askId ?? newCommandId();
-      setDecisionDraft(card.decision_id, { askId: requestId });
-      await dispatch({ action: 'ask-decision-question', session_id: card.session_id,
-        decision_id: card.decision_id, request_id: requestId, question: draft });
-      const current = useUiStore.getState().decisionDrafts[card.decision_id];
-      if (current) setDecisionDraft(card.decision_id, { pending: false, askId: undefined,
-        ...(current.draft === draft ? { draft: '' } : {}) });
-    } catch (e) { setDecisionDraft(card.decision_id, { pending: false, error: e instanceof Error ? e.message : String(e) }); }
+    await (kind === 'ask' ? ask() : submitDecision(card,
+      kind === 'option' ? { kind: 'option', option_id: optionId ?? '' }
+        : kind === 'note' ? { kind: 'note', note: draft } : { kind: 'dismiss' }, dispatch, reportFailure));
   };
   const qaCounts = new Map<string, number>();
   for (const qa of card.context_qa ?? []) {

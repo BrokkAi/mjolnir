@@ -18,6 +18,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"iter"
 	"log/slog"
 	"os"
@@ -176,6 +177,51 @@ func carriesImageVariable(name string) bool {
 	}
 	// The worker's own launcher and re-exec internals.
 	return !strings.HasPrefix(name, "MJ_")
+}
+
+// PinMiseConfigDirectory exports MISE_CONFIG_DIR, so that every program a
+// session starts reads and writes the same global mise configuration. mise
+// otherwise finds it through XDG_CONFIG_HOME and HOME, and both vary inside a
+// session: some harnesses get a staged XDG_CONFIG_HOME, and a container's own
+// HOME can differ from the login account's (Podman sessions run as root with
+// HOME=/home/hel). Tools pinned only in the directory mise misses are then
+// reported as having no version (#1907).
+//
+// environment is the login environment with the target settings applied.
+// containerHome is the HOME the container was created with, or "" outside a
+// container. The directory is the login account's, unless that is missing or
+// empty and the container's is not. An explicit choice is kept.
+//
+// Any entry in the login account's directory keeps it, whether or not mise
+// would read it. Which files mise reads depends on its version, MISE_ENV and
+// the project, and a rule here that missed one would take a working session's
+// pins away. Counting one too many leaves the session as it was before the
+// container's directory was considered, and the log names both.
+func PinMiseConfigDirectory(environment LoginEnvironmentEnvironment, containerHome string) {
+	if environment["MISE_CONFIG_DIR"] != "" || environment["MISE_GLOBAL_CONFIG_FILE"] != "" {
+		return
+	}
+	configHome := environment["XDG_CONFIG_HOME"]
+	if configHome == "" {
+		configHome = filepath.Join(environment["HOME"], ".config")
+	}
+	directory := filepath.Join(configHome, "mise")
+	if !filepath.IsAbs(directory) {
+		return
+	}
+	container := filepath.Join(containerHome, ".config", "mise")
+	if filepath.IsAbs(container) && container != directory {
+		if entries, _ := os.ReadDir(container); len(entries) > 0 {
+			entries, err := os.ReadDir(directory)
+			if len(entries) == 0 && (err == nil || errors.Is(err, fs.ErrNotExist)) {
+				directory = container
+			} else {
+				slog.Info("using the login account's mise configuration instead of the container's",
+					"login_config", directory, "container_config", container)
+			}
+		}
+	}
+	environment["MISE_CONFIG_DIR"] = directory
 }
 
 // Bootstrap is the minimal account identity for recovery that must not

@@ -81,7 +81,9 @@ func bootstrapLoginEnvironmentReexec(command workerCommand, needsLogin bool, own
 		// Restore it before the deliberate target settings, which win. This
 		// runs before the environment-clearing re-exec, so the ambient
 		// environment is still the container's.
+		containerHome := ""
 		if launch.SeedImageEnvironment {
+			containerHome = os.Getenv("HOME")
 			harnessinstall.OverlayImageEnvironment(environment, envVars())
 			if run, ok := command.(workerCommandRun); ok && !launch.NoGithubCredentials {
 				if err := worker.SeedContainerGithubToken(run.root, envMap()); err != nil {
@@ -109,6 +111,7 @@ func bootstrapLoginEnvironmentReexec(command workerCommand, needsLogin bool, own
 		for name, value := range targetEnvironment {
 			environment[name] = value
 		}
+		harnessinstall.PinMiseConfigDirectory(environment, containerHome)
 		if launch.NoGithubCredentials {
 			core.RemoveGithubAuthenticationEnvironment(environment)
 		}

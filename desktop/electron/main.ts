@@ -6,10 +6,11 @@ import { app, autoUpdater as nativeUpdater, BrowserWindow, clipboard, dialog, gl
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { extname, join, normalize, sep } from 'node:path';
+import { text } from 'node:stream/consumers';
 import { autoUpdater } from 'electron-updater';
 import { AppUpdateTracker, IDLE_APP_UPDATE } from './appUpdate.ts';
 import { Connections, type ConnectRemoteResult, type Persisted, type StoredConnection } from './connections.ts';
-import { findMj, installerDirectory, type Fetch } from './daemon.ts';
+import { findMj, installerDirectory, type Fetch, type Probe } from './daemon.ts';
 import { parseDeepLink, type DeepLinkTarget } from './deeplink.ts';
 import { installerEnvironment, installerFor, installMjolnir } from './installer.ts';
 import { activeLanguage, setLanguage, t, tc, tf } from './l10n.ts';
@@ -83,6 +84,35 @@ function instanceArgument(): string[] {
 // Requests to daemons go through Chromium's network stack, so system proxies
 // and certificate stores apply. They must skip this app's own protocol.
 const daemonFetch: Fetch = (url, init) => net.fetch(url, { ...init, bypassCustomProtocolHandlers: true });
+
+const probeDaemon: Probe = async (url, { signal, checkRedirect }) => {
+  signal.throwIfAborted();
+  const request = net.request({ url, redirect: 'manual' });
+  const abort = () => request.abort();
+  try {
+    return await new Promise((resolve, reject) => {
+      signal.addEventListener('abort', abort);
+      request.on('abort', () => reject(signal.reason));
+      request.on('error', reject);
+      request.on('redirect', (_status, _method, next) => {
+        try {
+          checkRedirect(next);
+          url = next;
+          request.followRedirect();
+        } catch (error) {
+          reject(error);
+          request.abort();
+        }
+      });
+      request.on('response', response => {
+        text(response as unknown as NodeJS.ReadableStream).then(body => resolve({ url, status: response.statusCode, body }), reject);
+      });
+      request.end();
+    });
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+};
 
 function connectionsFile(): string {
   return join(app.getPath('userData'), 'connections.json');
@@ -166,6 +196,7 @@ async function saveConnections(state: Persisted): Promise<void> {
 
 const connections = new Connections({
   fetch: daemonFetch,
+  probe: probeDaemon,
   findLocal: async () => ({ path: await findMj(process.env), prefix: instanceArgument() }),
   beforeDaemon: (command, onProgress) => mjSync.run(command, onProgress),
   env: process.env,
