@@ -708,7 +708,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 			retired = committed.RetiredContainerAllocations
 			native = committed.NativeAgents
 		}
-		lifecycles := runtimeStateActiveLifecyclesWith(owner)
+		lifecycles, waking := runtimeStateActiveLifecyclesWith(owner)
 		records := owner.projectedRecords()
 		var browser browserInputs
 		r.browser.With(func(state *browserState) {
@@ -733,6 +733,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 					MountHistory:          controllerView.State.MountHistory,
 					LaunchPreferences:     controllerView.State.LaunchPreferences(),
 					Lifecycles:            lifecycles,
+					WakingSessions:        waking,
 					ContainerCapacities: history.capacity.project(
 						r,
 						&controllerView.State.Sessions,

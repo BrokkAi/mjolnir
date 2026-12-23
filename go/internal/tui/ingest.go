@@ -1644,6 +1644,16 @@ func (d *DashboardState) SessionHarnessKind(sessionID string) (core.HarnessKind,
 	return record.HarnessKind, true
 }
 
+// Waking sessions still accept input, so this is separate from transitions.
+func (d *DashboardState) SetWakingSessions(ids wiretypes.SortedStringSet) {
+	d.wakingSessions = ids
+}
+
+func (d *DashboardState) SessionWaking(id string) bool {
+	_, ok := d.wakingSessions[id]
+	return ok
+}
+
 // SetSessionActivity records what a session is doing beyond its turn clock,
 // so a row can say that an idle agent still has a command of its own
 // running.

@@ -279,8 +279,27 @@ func TestParkedRootViews(t *testing.T) {
 		}
 	}
 	feedWithOwner(state, checkParked)
+	// A wake doesn't take ownership of the conversation like Resume does.
+	// The worker can still be absent after the record becomes Running.
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.lifecycle[id] = &activeLifecycle{kind: lifecycleKindUnpark, operationID: "wake", phase: lifecyclePhaseExecuting{}, control: NewLifecycleControl()}
+	})
+	state.publishRevision()
+	checkWake := func(want bool) {
+		t.Helper()
+		browser, err := state.browserViews(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row, ok := browser.Current.Sessions.Get(id)
+		if !ok || row.Waking != want || row.Transitioning || row.Operation != nil || (want && !row.Capabilities.Open) || !row.Capabilities.Prompt || !row.Capabilities.RunShell || row.Capabilities.Resume {
+			t.Fatalf("wake=%v: %+v", want, row)
+		}
+	}
+	checkWake(true)
 	// A fast wake may leave the refresher's membership unchanged.
 	setState(core.SessionStateRunning)
+	checkWake(true)
 	if err := state.publishSession(t.Context(), id, view); err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +307,10 @@ func TestParkedRootViews(t *testing.T) {
 		if v := owner.sessions.GetShared(id); v == nil || !v.Connected || v.Operational == nil {
 			t.Errorf("fast wake lost its actor: %+v", v)
 		}
+		delete(owner.lifecycle, id)
 	})
+	state.publishRevision()
+	checkWake(false)
 	setState(core.SessionStateParked)
 	feedWithOwner(state, func(owner *runtimeStateOwner) {
 		owner.installRelaySessions(nil)

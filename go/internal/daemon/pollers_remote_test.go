@@ -1098,19 +1098,21 @@ func TestADaemonRefusalIsARejectionAndALostExchangeIsUnconfirmed(t *testing.T) {
 // target list the dashboard derived from its records minus its own lifecycle
 // operations. A lifecycle that failed left an idle session in the list but
 // without a view, so it could never be opened again. The daemon's views are
-// now the only input: a handle exists exactly while one is published.
+// authoritative. Only a parked root retains its handle without a view.
 // Hard-won: 8b3a7286: a failed Move left the session unopenable until relay retry timed out
-func TestARemoteHandleExistsExactlyWhileTheDaemonPublishesItsView(t *testing.T) {
+func TestRemoteHandleSurvivesParkAndWakeUntilTheSessionStops(t *testing.T) {
 	channels, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(channels.Shutdown.Close)
 	wait := time.Second
-	var sessions core.SnapshotMap[string, wiretypes.RuntimeSessionView]
+	var projection wiretypes.RuntimeProjection
+	sessions := &projection.Sessions
+	var handles remoteSessionMirror
 	mirror := func() {
 		t.Helper()
-		if err := mirrorDaemonSessions(t.Context(), channels.Targets, channels.Publisher, sessions); err != nil {
+		if err := handles.update(t.Context(), channels.Targets, channels.Publisher, &projection); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1133,6 +1135,28 @@ func TestARemoteHandleExistsExactlyWhileTheDaemonPublishesItsView(t *testing.T) 
 		t.Fatalf("connecting handle did not receive the transcript: %v", err)
 	}
 	sessions.Remove("session-1")
+	record := core.SessionRecord{ID: "session-1", State: core.SessionStateParked}
+	projection.Records.Insert(record.ID, record)
+	mirror()
+	if err := handle.View.Changed(ctx); err != nil || handle.View.Borrow().Snapshot != nil {
+		t.Fatalf("park kept worker controls or closed handle: %v", err)
+	}
+	projection.Metadata.WakingSessions = wiretypes.SortedStringSet{record.ID: {}}
+	record.State = core.SessionStateRunning
+	projection.Records.Insert(record.ID, record)
+	mirror()
+	projection.Metadata.WakingSessions = nil
+	mirror()
+	sessions.Insert(record.ID, runtimeFeedView(record.ID, 2, "digest-2"))
+	mirror()
+	if err := channels.Publisher.Publish(ctx, record.ID, readyStartupView()); err != nil {
+		t.Fatal(err)
+	}
+	if err := handle.View.Changed(ctx); err != nil || handle.View.Borrow().Snapshot == nil {
+		t.Fatalf("original handle lost across wake: %v", err)
+	}
+	sessions.Remove(record.ID)
+	projection.Records.Remove(record.ID)
 	mirror()
 	deadline := time.Now().Add(wait)
 	for {

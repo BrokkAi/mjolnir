@@ -553,6 +553,46 @@ func TestQuestionPointerCaptureWinsWhenDraggedIntoTranscript(t *testing.T) {
 	chat.HandleMouse(tea.MouseReleaseMsg{X: drag.X, Y: drag.Y, Button: tea.MouseLeft})
 }
 
+func TestParkedChatKeepsTheStoredTailAndRestoresARefusedSend(t *testing.T) {
+	const id = "parked"
+	fixture := client.NewReplacementSessionTestFixture(id, 1)
+	handle, err := fixture.Control.Session(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := chatContext(id, nil)
+	ctx.Session.State = core.SessionStateParked
+	prepared := ActiveChatPrepareWithPersistence(handle, "bundle", ctx, fixture.Control, SessionHeaderIdentity{Target: "local", Profile: "codex"}, "continue", NewNotices(), nil)
+	tail := core.MaterializedSessionEmpty(id)
+	tail.AppliedEventOrdinal = 5
+	tail.Transcript = []*core.TranscriptItem{agentMessageItem("reply", 5, "stored reply")}
+	prepared.StoredTail = &tail
+	active := prepared.Open()
+	defer active.Close()
+	if active.transcriptLoading || active.LatestSeq() != 5 || active.input != "continue" || !remoteTranscriptShows(active.ChatState, "stored reply") {
+		t.Fatalf("parked chat: loading=%v seq=%d input=%q", active.transcriptLoading, active.LatestSeq(), active.input)
+	}
+	active.dispatch(ChatActionPrompt{Text: active.input})
+	active.setInput("new draft")
+	if !strings.Contains(transcriptTitle(active.ChatState, 0).String(), "Waking…") {
+		t.Fatal("send did not show wake immediately")
+	}
+	active.SetWaking(true)
+	active.setParked(false)
+	active.setParked(true)
+	active.SetWaking(false)
+	result := remoteRecv(t, active.remote, time.Second)
+	prompt, ok := result.(chatRemoteResultPrompt)
+	if !ok || prompt.Text != "continue" || prompt.Err != nil {
+		t.Fatalf("first operation on a parked chat: %#v", result)
+	}
+	prompt.Err = errors.New("wake failed")
+	active.applyRemoteResult(prompt)
+	if active.input != "continue\n\nnew draft" || !remoteTranscriptShows(active.ChatState, "wake failed") || !strings.Contains(transcriptTitle(active.ChatState, 0).String(), "Parked") {
+		t.Fatalf("refusal left input %q and header %s", active.input, transcriptTitle(active.ChatState, 0).String())
+	}
+}
+
 func TestAnOffScreenChatFollowsTheSessionView(t *testing.T) {
 	chat := activeTestSnapshotChat()
 	chat.setTranscriptLoading(true)

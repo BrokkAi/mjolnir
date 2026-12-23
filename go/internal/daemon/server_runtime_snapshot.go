@@ -225,8 +225,8 @@ func viewerOperation(view *wiretypes.RuntimeLifecycleView) server.ViewerOperatio
 	}
 }
 
-func viewerParkedRoot(session *server.ViewerSession) bool {
-	return session.State == core.SessionStateParked.AsStr() && session.SubagentParentID == nil
+func viewerCanWake(session *server.ViewerSession) bool {
+	return session.Waking || (session.State == core.SessionStateParked.AsStr() && session.SubagentParentID == nil)
 }
 
 // What the phone may do with one session.
@@ -237,7 +237,7 @@ func viewerParkedRoot(session *server.ViewerSession) bool {
 func viewerCapabilities(session *server.ViewerSession, operational *core.RelayOperationalState, operation *server.ViewerOperation, facts *core.AcpSessionFacts) server.ViewerSessionCapabilities {
 	live := session.Lifecycle == sessionruntime.ViewerLifecycleCategoryLive
 	// Input wakes a parked root. Controls for a live worker still need one.
-	parked := viewerParkedRoot(session)
+	parked := viewerCanWake(session)
 	attached := operational != nil
 	verdict := session.Verdict
 	mutationBusy := operation != nil || verdict.Transition != nil || verdict.MoveQueueHeld
@@ -644,6 +644,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 			}
 		}
 		session.PromptImagesSupported = live != nil && live.AcceptsPromptImages()
+		_, session.Waking = metadata.WakingSessions[session.ID]
 		session.Operation = nil
 		if operation, found := views.operations[session.ID]; found {
 			session.Operation = &operation
@@ -885,7 +886,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		}
 		// `conversation_available` is only known after the transcript loop
 		// above, so the capability that depends on it is settled here.
-		if viewerParkedRoot(session) {
+		if viewerCanWake(session) {
 			session.ConversationAvailable = true
 		}
 		session.Capabilities.Open = session.ConversationAvailable && !session.Transitioning

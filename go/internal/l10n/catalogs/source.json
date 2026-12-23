@@ -12590,6 +12590,7 @@
     },
     "Parked": {
       "in": [
+        "internal/chat/chat_transcript_render.go",
         "internal/core/state.go",
         "internal/tui/render_sessions.go"
       ]
@@ -19324,6 +19325,12 @@
     "Waiting for your input": {
       "in": [
         "internal/core/notification_message.go"
+      ]
+    },
+    "Waking…": {
+      "in": [
+        "internal/chat/chat_transcript_render.go",
+        "internal/tui/render_sessions.go"
       ]
     },
     "Walk the sessions that need a person in the other direction.": {
