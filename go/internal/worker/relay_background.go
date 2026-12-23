@@ -8,13 +8,13 @@ package worker
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -151,11 +151,6 @@ type KimiTaskEntry struct {
 	parentToolCallID *string
 }
 
-type KimiProvisionalTask struct {
-	command      core.BackgroundCommand
-	nativeTaskID *string
-}
-
 // isAgentOutput is whether this update is agent output, which is what
 // reveals that the harness is working. Everything else is session
 // bookkeeping the harness also sends while idle.
@@ -212,72 +207,6 @@ func kimiNativeToolCallID(toolCallID string) string {
 		return toolCallID[index+1:]
 	}
 	return toolCallID
-}
-
-func kimiRunningTaskID(rawOutput json.RawMessage) (string, bool) {
-	if len(rawOutput) == 0 {
-		return "", false
-	}
-	var value any
-	if json.Unmarshal(rawOutput, &value) != nil {
-		return "", false
-	}
-	output, ok := value.(string)
-	if !ok {
-		object, isObject := value.(map[string]any)
-		if !isObject {
-			return "", false
-		}
-		if output, ok = object["output"].(string); !ok {
-			return "", false
-		}
-	}
-	lines := relayRustLines(output)
-	if !slices.ContainsFunc(lines, func(line string) bool { return strings.TrimSpace(line) == "status: running" }) {
-		return "", false
-	}
-	for _, line := range lines {
-		if taskID, ok := strings.CutPrefix(strings.TrimSpace(line), "task_id:"); ok {
-			if taskID = strings.TrimSpace(taskID); taskID != "" {
-				return taskID, true
-			}
-		}
-	}
-	return "", false
-}
-
-// relayRustLines splits text as Rust's str::lines does: on "\n", dropping one
-// trailing "\r" from each line and the empty piece after a final newline.
-func relayRustLines(text string) []string {
-	if text == "" {
-		return nil
-	}
-	lines := strings.Split(text, "\n")
-	if lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	for i, line := range lines {
-		lines[i] = strings.TrimSuffix(line, "\r")
-	}
-	return lines
-}
-
-func kimiAgentDescription(title *string, rawInput json.RawMessage, taskID *string) string {
-	if len(rawInput) > 0 {
-		var input map[string]any
-		if json.Unmarshal(rawInput, &input) == nil {
-			if description, ok := input["description"].(string); ok && strings.TrimSpace(description) != "" {
-				return description
-			}
-		}
-	}
-	if title != nil {
-		return *title
-	}
-	if taskID != nil {
-		return *taskID
-	}
-	return "Kimi background agent"
 }
 
 // antigravityNeedsFastPoll reports whether the Antigravity task state may be
@@ -414,12 +343,6 @@ func (r *DurableRelay) backgroundCommands() []core.BackgroundCommand {
 				commands = append(commands, entry.command)
 			}
 		}
-		for _, toolCallID := range slices.Sorted(maps.Keys(r.kimiProvisionalTasks)) {
-			id := toolCallID
-			if _, bound := r.boundAgentTerminal(&id); !bound {
-				commands = append(commands, r.kimiProvisionalTasks[toolCallID].command)
-			}
-		}
 	}
 	if r.backgroundWork == BackgroundWorkPolicyAntigravityTasks {
 		commands = r.antigravityWork.appendCommands(commands, turnInFlight)
@@ -468,12 +391,6 @@ func (r *DurableRelay) detachedAgentTerminals() map[string]struct{} {
 	}
 	for _, entry := range r.kimiBackgroundTasks {
 		if terminal, bound := r.boundAgentTerminal(entry.parentToolCallID); bound {
-			detached[terminal] = struct{}{}
-		}
-	}
-	for toolCallID := range r.kimiProvisionalTasks {
-		id := toolCallID
-		if terminal, bound := r.boundAgentTerminal(&id); bound {
 			detached[terminal] = struct{}{}
 		}
 	}
@@ -716,7 +633,11 @@ func (r *DurableRelay) KimiNativeAgentsChanged(agents map[string]KimiNativeAgent
 	return nil
 }
 
-func (r *DurableRelay) KimiBackgroundTasksChanged(tasks []KimiBackgroundTask, observedToolCallIDs, observedTaskIDs map[string]struct{}) error {
+// KimiBackgroundTasksChanged replaces the level of Kimi's detached work with
+// the one its native journal reports, read as far as lastTurn. The journal is
+// the only owner of that fact: tool output can name commands that are not
+// detached (#2216).
+func (r *DurableRelay) KimiBackgroundTasksChanged(tasks []KimiBackgroundTask, lastTurn *KimiNativeTurn) error {
 	if err := r.flushPendingTextChunk(); err != nil {
 		return err
 	}
@@ -724,12 +645,6 @@ func (r *DurableRelay) KimiBackgroundTasksChanged(tasks []KimiBackgroundTask, ob
 		r.snapshot.Execution == core.RelayExecutionStateClosing ||
 		r.snapshot.Execution == core.RelayExecutionStateClosed {
 		return nil
-	}
-	if observedTaskIDs == nil {
-		observedTaskIDs = map[string]struct{}{}
-	}
-	if observedToolCallIDs == nil {
-		observedToolCallIDs = map[string]struct{}{}
 	}
 	// Kimi answers a finishing background task with a turn of its own. The
 	// first level of a scan is not evidence of a termination, so only a task
@@ -771,18 +686,6 @@ func (r *DurableRelay) KimiBackgroundTasksChanged(tasks []KimiBackgroundTask, ob
 			r.refreshKimiTaskWindow()
 		}
 	}
-	r.kimiObservedTaskIDs = observedTaskIDs
-	r.kimiObservedToolIDs = observedToolCallIDs
-	for toolCallID, task := range r.kimiProvisionalTasks {
-		_, observedTool := r.kimiObservedToolIDs[kimiNativeToolCallID(toolCallID)]
-		observedTask := false
-		if task.nativeTaskID != nil {
-			_, observedTask = r.kimiObservedTaskIDs[*task.nativeTaskID]
-		}
-		if observedTool || observedTask {
-			delete(r.kimiProvisionalTasks, toolCallID)
-		}
-	}
 	confirmed := map[string]KimiTaskEntry{}
 	for _, task := range tasks {
 		if task.IsAgent {
@@ -804,9 +707,22 @@ func (r *DurableRelay) KimiBackgroundTasksChanged(tasks []KimiBackgroundTask, ob
 		}
 	}
 	r.kimiBackgroundTasks = confirmed
-	known := true
+	known := r.kimiJournalReadThrough(lastTurn)
 	r.backgroundWorkKnown = &known
 	return r.persistActivityTransition()
+}
+
+// kimiJournalReadThrough reports whether a journal read as far as lastTurn
+// includes the end of the latest turn that ran a tool. Kimi numbers its turns
+// in order, so a later turn proves it too.
+func (r *DurableRelay) kimiJournalReadThrough(lastTurn *KimiNativeTurn) bool {
+	if r.kimiTurnToRead == nil {
+		return true
+	}
+	if lastTurn == nil || lastTurn.ID == nil || lastTurn.ID.IsText {
+		return false
+	}
+	return lastTurn.ID.Number > *r.kimiTurnToRead || lastTurn.ID.Number == *r.kimiTurnToRead && lastTurn.Ended
 }
 
 func (r *DurableRelay) KimiBackgroundTasksUnavailable() error {
@@ -1325,9 +1241,7 @@ func (r *DurableRelay) forgetHarnessProcesses() {
 	clear(r.claudePendingStops)
 	r.taskSettledAtMs = nil
 	clear(r.kimiBackgroundTasks)
-	clear(r.kimiProvisionalTasks)
-	clear(r.kimiObservedTaskIDs)
-	clear(r.kimiObservedToolIDs)
+	r.kimiTurnToRead = nil
 	r.kimiNativeTurn = nil
 	r.kimiHeldNativeTurns = nil
 	r.kimiTaskSettlementsPending = nil
@@ -1343,11 +1257,12 @@ func (r *DurableRelay) forgetHarnessProcesses() {
 	}
 }
 
-// trackAgentTerminalToolCall remembers which hosted terminal a tool call
-// embedded. Kimi launches a detached shell through a terminal of ours and
-// reports the terminal id on the launcher card, which is the only link
+// trackKimiToolCall remembers the native turn a tool call belongs to, which
+// Kimi puts before the first colon of the call's ID, and which hosted terminal
+// the call embedded. Kimi launches a detached shell through a terminal of ours
+// and reports the terminal id on the launcher card, which is the only link
 // between the ACP card and the process its native journal later names.
-func (r *DurableRelay) trackAgentTerminalToolCall(update *acpschema.SessionUpdate) {
+func (r *DurableRelay) trackKimiToolCall(update *acpschema.SessionUpdate) {
 	var toolCallID string
 	var content []acpschema.ToolCallContent
 	switch {
@@ -1358,108 +1273,15 @@ func (r *DurableRelay) trackAgentTerminalToolCall(update *acpschema.SessionUpdat
 	default:
 		return
 	}
+	if prefix, _, ok := strings.Cut(toolCallID, ":"); ok {
+		if turn, err := strconv.ParseUint(prefix, 10, 64); err == nil && (r.kimiTurnToRead == nil || turn > *r.kimiTurnToRead) {
+			known := false
+			r.kimiTurnToRead, r.backgroundWorkKnown = &turn, &known
+		}
+	}
 	for _, item := range content {
 		if item.Kind == acpschema.ToolCallContentKindTerminal && item.Terminal != nil {
 			r.agentTerminalToolCalls[kimiNativeToolCallID(toolCallID)] = string(item.Terminal.TerminalID)
 		}
-	}
-}
-
-// trackKimiBackgroundAgent keeps positive ACP evidence until Kimi's native
-// journal proves which detached task the launcher created. Kimi completes
-// the launcher card immediately, so a completed status is not a
-// child-liveness boundary.
-func (r *DurableRelay) trackKimiBackgroundAgent(update *acpschema.SessionUpdate) {
-	var (
-		toolCallID string
-		title      *string
-		status     *acpschema.ToolCallStatus
-		rawInput   json.RawMessage
-		rawOutput  json.RawMessage
-	)
-	switch {
-	case update.Kind == acpschema.SessionUpdateKindToolCall && update.ToolCall != nil:
-		call := update.ToolCall
-		callTitle := call.Title
-		// A tool call without a status is pending, its ACP default.
-		callStatus := acpschema.ToolCallStatusPending
-		if call.Status != nil {
-			callStatus = *call.Status
-		}
-		toolCallID, title, status = string(call.ToolCallID), &callTitle, &callStatus
-		rawInput, rawOutput = call.RawInput, call.RawOutput
-	case update.Kind == acpschema.SessionUpdateKindToolCallUpdate && update.ToolCallUpdate != nil:
-		call := update.ToolCallUpdate
-		toolCallID, title, status = string(call.ToolCallID), call.Title, call.Status
-		rawInput, rawOutput = call.RawInput, call.RawOutput
-	default:
-		return
-	}
-	if status != nil && *status == acpschema.ToolCallStatusFailed {
-		delete(r.kimiProvisionalTasks, toolCallID)
-		return
-	}
-	taskID, hasTaskID := kimiRunningTaskID(rawOutput)
-	explicitBackground := false
-	if len(rawInput) > 0 {
-		var input map[string]any
-		if json.Unmarshal(rawInput, &input) == nil {
-			background, ok := input["run_in_background"].(bool)
-			explicitBackground = ok && background
-		}
-	}
-	backgroundTitle := title != nil && strings.HasPrefix(*title, "Launching background ")
-	if !explicitBackground && !backgroundTitle && !hasTaskID {
-		return
-	}
-	_, observedTool := r.kimiObservedToolIDs[kimiNativeToolCallID(toolCallID)]
-	_, observedTask := r.kimiObservedTaskIDs[taskID]
-	if observedTool || (hasTaskID && observedTask) {
-		delete(r.kimiProvisionalTasks, toolCallID)
-		return
-	}
-	// Several TaskOutput/WaitFor calls may observe the same native task. Keep
-	// one provisional entry until its lifecycle stream catches up.
-	startedAtMs := core.EpochMillis()
-	if step := r.stepClock.StartedAtMs(); step != nil {
-		startedAtMs = *step
-	}
-	if hasTaskID {
-		for existingCall, task := range r.kimiProvisionalTasks {
-			if task.nativeTaskID != nil && *task.nativeTaskID == taskID {
-				startedAtMs = min(startedAtMs, task.command.StartedAtMs)
-				if existingCall != toolCallID {
-					delete(r.kimiProvisionalTasks, existingCall)
-				}
-			}
-		}
-	}
-	var nativeTaskID *string
-	if hasTaskID {
-		nativeTaskID = &taskID
-	}
-	command := kimiAgentDescription(title, rawInput, nativeTaskID)
-	if task, ok := r.kimiProvisionalTasks[toolCallID]; ok {
-		task.command.Command = command
-		if hasTaskID {
-			id := taskID
-			task.nativeTaskID = &id
-		}
-		r.kimiProvisionalTasks[toolCallID] = task
-		return
-	}
-	var provisionalTaskID *string
-	if hasTaskID {
-		id := taskID
-		provisionalTaskID = &id
-	}
-	r.kimiProvisionalTasks[toolCallID] = KimiProvisionalTask{
-		command: core.BackgroundCommand{
-			ID:          backgroundTaskID("kimi-provisional", toolCallID),
-			StartedAtMs: startedAtMs,
-			Command:     command,
-			CanStop:     false,
-		},
-		nativeTaskID: provisionalTaskID,
 	}
 }

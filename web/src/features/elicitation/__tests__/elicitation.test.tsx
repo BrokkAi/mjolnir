@@ -615,6 +615,26 @@ describe('permission draft safety and shortcuts', () => {
     expect(typing).toHaveFocus();
   });
 
+  it('leaves the next sign-in alone when an answer fails after sign-out', async () => {
+    const original = useSessionStore.getState().dispatchAction;
+    const flights: ((error: Error) => void)[] = [];
+    useSessionStore.setState({ dispatchAction: vi.fn(() => new Promise<never>((_resolve, reject) => { flights.push(reject); })) });
+    const name: ElicitationField = { id: 'name', title: 'Name', kind: 'text', required: false };
+    render(<ElicitationHost session={sessionFor(request([name]))} />);
+    const submissions = () => useUiStore.getState().elicitationSubmissions;
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm selection' }));
+    act(() => useSessionStore.getState().handleSignedOut());
+    expect(submissions()).toEqual({});
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm selection' }));
+    expect(flights).toHaveLength(2);
+    await act(async () => flights[0](new Error('unauthorized')));
+    expect(submissions()).toEqual({ 's1:e1': { status: 'submitting' } });
+    act(() => useSessionStore.getState().handleSignedOut());
+    await act(async () => flights[1](new Error('unauthorized')));
+    expect(submissions()).toEqual({});
+    act(() => useSessionStore.setState({ dispatchAction: original }));
+  });
+
   it('accepts keyboard selection and confirmation for permission', async () => {
     const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
     render(<ElicitationHost session={sessionFor(permission)} />);

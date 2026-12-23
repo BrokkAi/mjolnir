@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"weak"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
@@ -340,5 +341,186 @@ func TestKimiFakeAcpHoldsQueuedWorkThroughANativeFollowUpTurn(t *testing.T) {
 		starts[1] < settles[1].Ordinal && settles[1].Ordinal < nextStarted) {
 		t.Fatalf("journal order: wake completed %d, starts %v, settles %d %d, next started %d",
 			wakeCompleted, starts, settles[0].Ordinal, settles[1].Ordinal, nextStarted)
+	}
+}
+
+// kimiProcessFixture runs real bridge processes under the ACP runtime, the
+// relay coordinator and the Kimi monitor. Each process answers a prompt by
+// journalling a finished turn, and records every request it gets.
+type kimiProcessFixture struct {
+	relay    *RelayCell
+	wire     string
+	requests string
+	wakes    *dispatchWakeChannel
+}
+
+func startKimiProcessFixture(t *testing.T, journal ...string) *kimiProcessFixture {
+	t.Helper()
+	temp := t.TempDir()
+	home, wire := kimiWireFixture(t, temp)
+	appendKimiWire(t, wire, journal...)
+	requestLog := filepath.Join(temp, "requests.jsonl")
+	script := filepath.Join(temp, "bridge.py")
+	if err := os.WriteFile(script, []byte(`
+import json, os, sys, time
+wire, log = sys.argv[1], sys.argv[2]
+def journal(record):
+    record.update(agentId='main', time=int(time.time() * 1000))
+    with open(wire, 'a') as f: f.write(json.dumps(record) + '\n')
+turn = 100
+for line in sys.stdin:
+    request = json.loads(line)
+    method, ident = request.get('method'), request.get('id')
+    with open(log, 'a') as f: f.write(json.dumps({'pid': os.getpid(), 'method': method}) + '\n')
+    if ident is None: continue
+    result = {}
+    if method == 'initialize':
+        result = {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True}}
+    elif method == 'session/new':
+        result = {'sessionId': 'kimi-native'}
+    elif method == 'session/prompt':
+        turn += 1
+        journal({'type': 'turn.prompt', 'turnId': turn, 'trigger': 'normal', 'origin': {'kind': 'user'}})
+        journal({'type': 'turn.ended', 'turnId': turn, 'reason': 'completed'})
+        result = {'stopReason': 'end_turn'}
+    print(json.dumps({'jsonrpc': '2.0', 'id': ident, 'result': result}), flush=True)
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	durable := rtMust(openRelay(t, filepath.Join(temp, "relay"), kimiFakeNativeSession, "1.0.0"))
+	durable.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
+	durable.SetHarnessTurnPolicy(HarnessTurnPolicyKimiNative)
+	relay := NewRelayCell(durable)
+	t.Cleanup(relay.Close)
+
+	spec := silentBridgeSpec(core.StallPolicy{})
+	spec.Command = core.TestPython()
+	spec.Args = []string{script, wire, requestLog}
+	spec.Cwd = temp
+	spec.Harness = core.HarnessKindKimi
+	spec.Environment[core.HarnessKindKimi.HomeEnv()] = home
+	resume := kimiFakeNativeSession
+	spec.ResumeSession = &resume
+	owner := weak.Make(relay)
+	spec.TerminalOwner = &owner
+
+	commands := newCommandChannel(4)
+	eventsQueue := newRuntimeEventQueue(64)
+	wakes := newDispatchWakeChannel()
+	shells := NewUserShellRegistry(temp, map[string]string{}, RuntimeEventSenderFrom(newRuntimeEventQueue(1)))
+	ctx, cancel := context.WithCancel(context.Background())
+	var running sync.WaitGroup
+	t.Cleanup(func() {
+		cancel()
+		running.Wait()
+	})
+	running.Go(func() {
+		_ = RunWithShutdown(ctx, spec, commands.rx, RuntimeEventSenderFrom(eventsQueue))
+	})
+	running.Go(func() {
+		_ = runRelayCoordinatorWithVerdict(ctx, relay, runtimeEventReceiverFrom(eventsQueue), wakes, commands, shells, newKimiTaskMonitor(kimiHome{path: home}), nil, nil)
+	})
+	return &kimiProcessFixture{relay: relay, wire: wire, requests: requestLog, wakes: wakes}
+}
+
+func (f *kimiProcessFixture) submit(t *testing.T, commandID string, command core.RelayCommand) {
+	t.Helper()
+	f.relay.Write(func(guard *DurableRelay) { submitRelay(guard, commandID, command) })
+	rtNoErr(f.wakes.trySend())
+}
+
+func (f *kimiProcessFixture) waitCompleted(t *testing.T, commandID string) {
+	t.Helper()
+	waitForKimiRelay(t, f.relay, commandID+" completes", func(state *DurableRelay) bool {
+		return slices.ContainsFunc(kimiRelayEvents(t, state), func(event core.RelayEvent) bool {
+			completed, ok := event.Observation.(core.RelayObservationCommandCompleted)
+			return ok && completed.CommandID == commandID
+		})
+	})
+}
+
+// settled is the journal and the state now, read as one.
+func (f *kimiProcessFixture) settled(t *testing.T) (events []core.RelayEvent, state core.RelayOperationalState) {
+	t.Helper()
+	f.relay.Read(func(relay *DurableRelay) {
+		events, state = kimiRelayEvents(t, relay), relay.OperationalState()
+	})
+	return events, state
+}
+
+// A host reboot in the middle of a turn leaves the turn and its detached
+// tasks open in Kimi's journal. The next process neither resumes nor ends
+// them. The rebooted host's clock is behind the one that stamped them.
+//
+// Hard-won: #2221: a turn left open by a dead Kimi process kept the session running with nothing to stop.
+func TestKimiWorkLeftOpenByADeadProcessDoesNotHoldTheReloadedSession(t *testing.T) {
+	beforeReboot := core.EpochMillis() + time.Hour.Milliseconds()
+	fixture := startKimiProcessFixture(t,
+		fmt.Sprintf(`{"type":"turn.prompt","agentId":"main","turnId":3,"trigger":"normal","origin":{"kind":"user"},"time":%d}`, beforeReboot),
+		kimiMonitorTaskStarted("bash-lost", beforeReboot+1),
+		fmt.Sprintf(`{"type":"config.update","time":%d}`, core.EpochMillis()),
+		fmt.Sprintf(`{"type":"plan_mode.cancel","time":%d}`, core.EpochMillis()))
+	fixture.submit(t, "after-reboot", core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{acpFeaturesText("continue")}})
+	fixture.waitCompleted(t, "after-reboot")
+
+	events, state := fixture.settled(t)
+	if got := kimiCountObservations[core.RelayObservationHarnessTurnStarted](events); got != 0 {
+		t.Fatalf("the dead turn was reported as running %d times", got)
+	}
+	if !state.IsQuiet() {
+		t.Fatalf("the reloaded session is not idle: %#v", state)
+	}
+}
+
+// Kimi ignores session/cancel for a turn it started itself, so stopping one
+// replaces the process.
+//
+// Hard-won: #2221: a turn Kimi started on its own could not be interrupted, and that blocked restart too.
+func TestInterruptingATurnKimiStartedRestartsItAndReleasesTheQueue(t *testing.T) {
+	fixture := startKimiProcessFixture(t)
+	fixture.submit(t, "first-prompt", core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{acpFeaturesText("start")}})
+	fixture.waitCompleted(t, "first-prompt")
+	appendKimiWire(t, fixture.wire, kimiMonitorNotificationTurn(200, core.EpochMillis()))
+	waitForKimiRelay(t, fixture.relay, "the notification turn opens", func(state *DurableRelay) bool {
+		return state.OperationalState().HarnessTurn != nil
+	})
+
+	fixture.submit(t, "queued-prompt", core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{acpFeaturesText("next")}})
+	interrupt := RelayWriteValue(fixture.relay, func(state *DurableRelay) core.RelayCommand {
+		return state.OperationalState().TurnControls.Interrupt
+	})
+	if interrupt == nil {
+		t.Fatal("a running turn publishes how to stop it")
+	}
+	fixture.submit(t, "stop-turn", interrupt)
+	fixture.waitCompleted(t, "stop-turn")
+	fixture.waitCompleted(t, "queued-prompt")
+
+	events, state := fixture.settled(t)
+	var order []string
+	for _, event := range events {
+		switch observation := event.Observation.(type) {
+		case core.RelayObservationHarnessTurnStarted:
+			order = append(order, "turn opened")
+		case core.RelayObservationSessionRestarted:
+			order = append(order, "restarted")
+		case core.RelayObservationCommandInterrupted:
+			order = append(order, observation.CommandID+" interrupted")
+		case core.RelayObservationCommandCompleted:
+			order = append(order, observation.CommandID+" completed")
+		default:
+		}
+	}
+	rtEqual(t, order, []string{"first-prompt completed", "turn opened", "restarted", "stop-turn completed", "queued-prompt completed"})
+	if !state.IsQuiet() {
+		t.Fatalf("something of the stopped turn is left: %#v", state)
+	}
+	recorded := rtMust(os.ReadFile(fixture.requests))
+	if got := strings.Count(string(recorded), `"session/load"`) + strings.Count(string(recorded), `"session/resume"`); got != 2 {
+		t.Fatalf("the native session was opened %d times, want one reload:\n%s", got, recorded)
+	}
+	if strings.Contains(string(recorded), "session/cancel") {
+		t.Fatalf("Kimi ignores session/cancel for its own turn:\n%s", recorded)
 	}
 }

@@ -1082,6 +1082,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 			ExecutionMode:                 executionMode,
 			NativeContinuityLost:          nativeContinuityLost,
 			ReplacedUnusedNativeSessionID: replacedUnusedNativeSessionID,
+			WorkLeftOpen:                  sessionOpen.kimiLeftOpen,
 		}); err != nil {
 			return nil, err
 		}
@@ -1400,6 +1401,17 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 	case CommandRequestCancelUnpromptedTurn:
 		if !s.beginUnpromptedCancel(request) {
 			return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, core.InterruptTurnChanged)
+		}
+		if spec.Harness == core.HarnessKindKimi {
+			// Kimi's session/cancel stops only a prompt a client sent. A turn
+			// it started itself ends only with its process. The stop stays in
+			// flight, which holds queued prompts, until the restart ends the
+			// turn and completes it.
+			notice := l10n.Msg("Kimi cannot stop a turn it started on its own, so Mjolnir is restarting it. Background tasks it left running stop too.")
+			if err := s.emit(core.RuntimeEventNotice{Message: notice.English(), Words: &notice}); err != nil {
+				return nil, true, err
+			}
+			return SessionRestartResume{Value: string(s.sessionID)}, true, nil
 		}
 		outcome := finishPromptCancel(ctx, connection, s.sessionID, s.pending)
 		s.pending.endWithdrawal()

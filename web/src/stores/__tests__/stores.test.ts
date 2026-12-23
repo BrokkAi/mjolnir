@@ -253,10 +253,27 @@ describe('session store: snapshot and stream frames', () => {
     expect(useUiStore.getState().skippedPriorityIds).toEqual(['decision:two', 'decision:one']);
   });
 
-  it('clears skipped Priority IDs on sign-out', () => {
-    useUiStore.setState({ skippedPriorityIds: ['decision:one'] });
+  it('clears what the viewer typed, sent or deferred in Priority on sign-out', () => {
+    const ui = useUiStore.getState();
+    ui.skipPriority('decision:one');
+    ui.setReplyDraft('follow_up:s1', { draft: 'unsent reply' });
+    ui.setDecisionDraft('d1', { draft: 'unsent answer' });
+    ui.setElicitationSubmission('s1', 'e1', { status: 'submitting' });
     sessions().handleSignedOut();
-    expect(useUiStore.getState().skippedPriorityIds).toEqual([]);
+    const { skippedPriorityIds, replyDrafts, decisionDrafts, elicitationSubmissions } = useUiStore.getState();
+    expect({ skippedPriorityIds, replyDrafts, decisionDrafts, elicitationSubmissions })
+      .toEqual({ skippedPriorityIds: [], replyDrafts: {}, decisionDrafts: {}, elicitationSubmissions: {} });
+  });
+
+  it('drops the viewer’s toasts on sign-out but keeps the app’s own from before a sign-in', () => {
+    useSessionStore.setState({ auth: 'checking' });
+    useUiStore.getState().pushToast('success', 'Updated Mjolnir');
+    sessions().handleSignedOut();
+    expect(useUiStore.getState().toasts).toMatchObject([{ text: 'Updated Mjolnir' }]);
+    useSessionStore.setState({ auth: 'signed_in' });
+    useUiStore.getState().pushToast('error', 'Could not send your Quick Reply in Session one: failed');
+    sessions().handleSignedOut();
+    expect(useUiStore.getState().toasts).toEqual([]);
   });
 
   it('keeps pending Priority dismissals until both returned revisions arrive', async () => {

@@ -10060,6 +10060,11 @@
         "internal/client/settings_profiles.go"
       ]
     },
+    "Kimi cannot stop a turn it started on its own, so Mjolnir is restarting it. Background tasks it left running stop too.": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "Known turn spend: %s USD (%s provider, %s estimated)%s": {
       "in": [
         "internal/cli/api_commands.go"

@@ -306,7 +306,7 @@ func TestRetryDispatchesForEachHarnessAfterJevApproval(t *testing.T) {
 		setVerdictHarness(t, relay, configuration.harness)
 		relay.SetBackgroundWorkPolicy(configuration.policy)
 		if configuration.harness == core.HarnessKindKimi {
-			if err := relay.KimiBackgroundTasksChanged(nil, map[string]struct{}{}, map[string]struct{}{}); err != nil {
+			if err := relay.KimiBackgroundTasksChanged(nil, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
