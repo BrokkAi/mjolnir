@@ -612,7 +612,8 @@ func chatRemoteResultFeedbackKey(result chatRemoteResult) (string, bool) {
 }
 
 // chatRemoteResultFailureMessage is the failure a result reports, if it
-// failed (ChatRemoteResult::failure_message).
+// failed (ChatRemoteResult::failure_message). An answer to a question that had
+// already ended is not a failure.
 func chatRemoteResultFailureMessage(result chatRemoteResult) (string, bool) {
 	var err error
 	switch result := result.(type) {
@@ -647,7 +648,7 @@ func chatRemoteResultFailureMessage(result chatRemoteResult) (string, bool) {
 	case chatRemoteResultWorkerFailed:
 		return result.Error, true
 	}
-	if err == nil {
+	if err == nil || client.IsElicitationNotPending(err) {
 		return "", false
 	}
 	return err.Error(), true
@@ -1314,7 +1315,7 @@ func recordElicitationSubmissionOutcome(chat *ChatState, result chatRemoteResult
 	case chatRemoteResultRespondElicitation:
 		key := CanonicalElicitationKey(chat.sessionID, result.Request.ID)
 		sub.ClearPending(key, chat)
-		if result.Err == nil || result.Answered {
+		if result.Err == nil || result.Answered || client.IsElicitationNotPending(result.Err) {
 			sub.MarkAnswered(key)
 		}
 	case chatRemoteResultFollowupUnconfirmed:
@@ -1475,6 +1476,10 @@ func applyChatRemoteResultWith(chat *ChatState, result chatRemoteResult, recordO
 			return
 		}
 		chat.finishSubmission(feedback, false)
+		if client.IsElicitationNotPending(result.Err) {
+			// Answered elsewhere first: the conversation shows that answer.
+			return
+		}
 		if !result.Answered {
 			chat.restoreFailedElicitation(result.Request, l10n.F("Answer was not sent: %s", result.Err.Error()))
 		}

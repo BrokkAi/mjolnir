@@ -4043,6 +4043,7 @@
     "This profile does not support Mjolnir delegation.": "Este perfil não oferece suporte à delegação do Mjolnir.",
     "This profile needs no interactive sign-in.": "Este perfil não precisa de login interativo.",
     "This profile requires MFA. Mjolnir cannot prompt for a code or reuse the AWS CLI role cache. Use a signed-in IAM Identity Center profile or a noninteractive credential_process": "Este perfil exige MFA. O Mjolnir não pode solicitar um código nem reutilizar o cache de funções do AWS CLI. Use um perfil do IAM Identity Center com a sessão iniciada ou um credential_process não interativo",
+    "This question was already answered or has ended.": "Esta pergunta já foi respondida ou foi encerrada.",
     "This raw session has no Git origin remote and can only be resumed on its original target.": "Esta sessão sem isolamento não tem um remoto Git origin e só pode ser retomada no destino original.",
     "This session already has an operation in progress.": "Esta sessão já tem uma operação em andamento.",
     "This session and %d sub-agent have turns running.": {

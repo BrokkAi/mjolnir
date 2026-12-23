@@ -1986,7 +1986,7 @@ func (a *sessionActor) handleStopBackgroundTask(command ActorCommandStopBackgrou
 
 // relayOperation runs one request on the connection after a sync, publishes
 // the snapshot it leaves, drops a connection a failure left in doubt and
-// answers reply with the failure's text.
+// answers reply with the failure.
 func (a *sessionActor) relayOperation(operation string, failed string, receiverClosed string, reply *async.OneshotSender[error], request func(ctx context.Context) error) {
 	id := a.target.SessionID
 	if a.lifecycle.IsLeased() {
@@ -2011,9 +2011,11 @@ func (a *sessionActor) relayOperation(operation string, failed string, receiverC
 	case !IsFinalRejection(err):
 		a.dropConnection()
 	}
-	if err != nil {
+	if client.IsElicitationNotPending(err) {
+		// Expected: another client's answer reached the worker first.
+		slog.Debug("elicitation had already ended", "session_id", id, "operation", operation)
+	} else if err != nil {
 		slog.Warn("relay operation failed", "detail", failed, "session_id", id, "operation", operation, "error", err)
-		err = errors.New(err.Error())
 	}
 	if !reply.Send(err) {
 		slog.Debug("relay operation result receiver was already closed", "detail", receiverClosed, "session_id", id, "operation", operation)
