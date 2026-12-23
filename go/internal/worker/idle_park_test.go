@@ -168,15 +168,28 @@ func TestAParkMeasuresIdleTimeFromTheWorkersStart(t *testing.T) {
 	if ordinal, refused := parkRequest(t, relay, "just-idle-command", 4*time.Hour, parkNoProcesses); ordinal != nil || !strings.Contains(refused, "idle for") {
 		t.Fatalf("ordinal %v, refused %q", ordinal, refused)
 	}
-	// The journal and its idle clock do not show a terminal.
-	clock(5*time.Hour, 5*time.Hour)
-	release, err := sessionTerminalAdmission(relay)(core.RelaySessionTerminalEnsure)
-	if err != nil {
-		t.Fatal(err)
-	}
-	release()
-	if ordinal, refused := parkRequest(t, relay, "closed-terminal", 4*time.Hour, parkNoProcesses); ordinal != nil || !strings.Contains(refused, "idle for") {
-		t.Fatalf("ordinal %v, refused %q", ordinal, refused)
+	// The journal and its idle clock do not show when such work ends.
+	for name, work := range map[string]func(){
+		"closed-terminal": func() {
+			release, err := sessionTerminalAdmission(relay)(core.RelaySessionTerminalEnsure)
+			if err != nil {
+				t.Fatal(err)
+			}
+			release()
+		},
+		"stopped-monitor": func() {
+			relay.Write(func(owner *DurableRelay) {
+				rtMust(owner.registerMonitor("monitor", "watching"))
+				owner.cancelMonitor("monitor")
+				rtMust(owner.finishMonitorWithWake("monitor", "ended"))
+			})
+		},
+	} {
+		clock(5*time.Hour, 5*time.Hour)
+		work()
+		if ordinal, refused := parkRequest(t, relay, name, 4*time.Hour, parkNoProcesses); ordinal != nil || !strings.Contains(refused, "idle for") {
+			t.Fatalf("%s: ordinal %v, refused %q", name, ordinal, refused)
+		}
 	}
 	clock(5*time.Hour, 5*time.Hour)
 	if ordinal, refused := parkRequest(t, relay, "long-idle", 4*time.Hour, parkNoProcesses); ordinal == nil {

@@ -3614,7 +3614,7 @@ func (r *DurableRelay) finishMonitorWithWake(taskID, text string) (MonitorFinish
 		return MonitorFinishOutcomeCancelled, nil
 	}
 	if monitor.cancelled {
-		delete(r.activeMonitors, taskID)
+		r.unregisterMonitor(taskID)
 		return MonitorFinishOutcomeCancelled, nil
 	}
 	if r.snapshot.CheckpointBarrier != nil || r.pendingCheckpointBarrier() {
@@ -3623,6 +3623,6 @@ func (r *DurableRelay) finishMonitorWithWake(taskID, text string) (MonitorFinish
 	if err := r.DeliverAgentWake(core.UtilMCPServer, "monitor-finish-"+taskID, text); err != nil {
 		return MonitorFinishOutcomeRetry, err
 	}
-	delete(r.activeMonitors, taskID)
+	r.unregisterMonitor(taskID)
 	return MonitorFinishOutcomeDelivered, nil
 }
