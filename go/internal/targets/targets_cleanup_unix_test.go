@@ -62,39 +62,70 @@ func TestStoppedBorrowedCleanupCannotMaskWorkerRootRemovalFailure(t *testing.T) 
 	}
 }
 
-func TestStoppedBareCleanupRemovesReadOnlyProfileTreesWithoutFollowingLinks(t *testing.T) {
-	root := t.TempDir()
-	worker := filepath.Join(root, "worker")
-	profile := filepath.Join(root, "profile")
-	outside := filepath.Join(root, "outside")
-	for _, path := range []string{filepath.Join(worker, "profile", "plugins"), filepath.Join(profile, "plugins"), outside} {
-		if err := os.MkdirAll(path, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(path, "plugin.json"), []byte("{}"), 0o400); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(path, 0o500); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
-	}
-	if err := os.Symlink(outside, filepath.Join(worker, "profile", "outside")); err != nil {
-		t.Fatal(err)
-	}
-	command := core.NewCommandSpec("sh", []string{"-c", removeBareProfilesScript("", worker, profile, "")})
-	if _, err := ExecuteChecked(core.ProcessExecutor{}, command); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{worker, profile} {
-		if _, err := os.Lstat(path); !os.IsNotExist(err) {
-			t.Fatalf("cleanup left %s: %v", path, err)
-		}
-	}
-	if info, err := os.Stat(outside); err != nil || info.Mode().Perm() != 0o500 {
-		t.Fatalf("cleanup followed a link out of the profile: %v %v", info, err)
-	}
-	if _, err := os.Stat(filepath.Join(outside, "plugin.json")); err != nil {
-		t.Fatal(err)
+// Hard-won: #2212: the approval reviewer's home outlived a destroyed session.
+// It lies under the worker root, where Vibe leaves read-only directories that
+// stop an unprivileged `rm`.
+func TestStoppedCleanupRemovesReadOnlyTreesWithoutFollowingLinks(t *testing.T) {
+	for _, borrowed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("borrowed=%t", borrowed), func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("MJ_DATA_DIR", filepath.Join(root, "data"))
+			worker := filepath.Join(root, "child-123")
+			profile := LocalNestedProfileRoot("child-123")
+			outside := filepath.Join(root, "outside")
+			for _, path := range []string{
+				filepath.Join(worker, "guardian", "1", "plugins"),
+				filepath.Join(profile, "plugins"),
+				filepath.Join(outside, "plugins"),
+			} {
+				if err := os.MkdirAll(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(path, "plugin.json"), []byte("{}"), 0o400); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(path, 0o500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
+			}
+			// A session's profile can itself be a link to the person's home.
+			for _, link := range []string{filepath.Join(worker, "profile"), filepath.Join(worker, "guardian", "1", "credentials")} {
+				if err := os.Symlink(outside, link); err != nil {
+					t.Fatal(err)
+				}
+			}
+			script := removeBareProfilesScript("", worker, profile, "")
+			if borrowed {
+				plan, err := StoppedBorrowedWorkerCleanupPlan(&cleanupTestProof{
+					target: core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: worker},
+					root:   worker,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				commands, err := plan.plan.CommandsWithoutStaging()
+				if err != nil {
+					t.Fatal(err)
+				}
+				script = commands[0].Args[len(commands[0].Args)-1]
+			}
+			command := core.NewCommandSpec("sh", []string{"-c", script})
+			if _, err := ExecuteChecked(core.ProcessExecutor{}, command); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{worker, profile} {
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Fatalf("cleanup left %s: %v", path, err)
+				}
+			}
+			kept := filepath.Join(outside, "plugins")
+			if info, err := os.Stat(kept); err != nil || info.Mode().Perm() != 0o500 {
+				t.Fatalf("cleanup followed a link out of the worker root: %v %v", info, err)
+			}
+			if _, err := os.Stat(filepath.Join(kept, "plugin.json")); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

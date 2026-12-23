@@ -525,9 +525,13 @@ func reviewerStagesProfile(harness core.HarnessKind) bool {
 // environment from its spec file, so the reviewer gets a spec of its own
 // beside the session's.
 func reviewerLaunch(spec *LaunchSpec) (ReviewerLaunch, error) {
-	if reviewerStagesProfile(spec.Harness) && spec.BridgeSpecPath != nil {
-		path := *spec.BridgeSpecPath
-		supervisor, err := AcpSupervisorSpecRead(path)
+	if root, ok := spec.workerRoot(); ok && reviewerStagesProfile(spec.Harness) {
+		args := slices.Clone(spec.Args)
+		value := slices.Index(args, "--spec") + 1
+		if value == 0 || value >= len(args) {
+			return ReviewerLaunch{}, errors.New("the session's bridge command names no supervisor spec")
+		}
+		supervisor, err := AcpSupervisorSpecRead(*spec.BridgeSpecPath)
 		if err != nil {
 			return ReviewerLaunch{}, err
 		}
@@ -542,20 +546,14 @@ func reviewerLaunch(spec *LaunchSpec) (ReviewerLaunch, error) {
 			return ReviewerLaunch{}, err
 		}
 		supervisor.ExcludedEnvironment = append(supervisor.ExcludedEnvironment, reviewerSessionEnvironment...)
-		profile, err := reviewerProfileStage(spec.Harness, supervisor.Environment, supervisor.Args)
+		profile, err := reviewerProfileStage(root, spec.Harness, supervisor.Environment, supervisor.Args)
 		if err != nil {
 			return ReviewerLaunch{}, err
 		}
-		reviewerPath := filepath.Join(filepath.Dir(path), reviewerSupervisorSpec)
+		reviewerPath := filepath.Join(root, reviewerSupervisorSpec)
 		if err := supervisor.writeSpec(reviewerPath); err != nil {
 			reviewerRemoveProfile(profile)
 			return ReviewerLaunch{}, err
-		}
-		args := slices.Clone(spec.Args)
-		value := slices.Index(args, "--spec") + 1
-		if value == 0 || value >= len(args) {
-			reviewerRemoveProfile(profile)
-			return ReviewerLaunch{}, errors.New("the session's bridge command names no supervisor spec")
 		}
 		args[value] = reviewerPath
 		environment := maps.Clone(spec.Environment)
@@ -574,14 +572,7 @@ func reviewerLaunch(spec *LaunchSpec) (ReviewerLaunch, error) {
 	if err != nil {
 		return ReviewerLaunch{}, err
 	}
-	args := slices.Clone(spec.Args)
-	profile := ""
-	if reviewerStagesProfile(spec.Harness) {
-		if profile, err = reviewerProfileStage(spec.Harness, environment, args); err != nil {
-			return ReviewerLaunch{}, err
-		}
-	}
-	return ReviewerLaunch{command: spec.Command, args: args, environment: environment, profile: profile}, nil
+	return ReviewerLaunch{command: spec.Command, args: slices.Clone(spec.Args), environment: environment}, nil
 }
 
 func reviewerRemoveProfile(profile string) {
@@ -771,6 +762,13 @@ func reviewerHostStart(ctx context.Context, spec *LaunchSpec) (*ReviewerHost, er
 	if err != nil {
 		return nil, err
 	}
+	// The bridge's supervising task removes the home once it has started.
+	supervised := false
+	defer func() {
+		if !supervised {
+			reviewerRemoveProfile(launch.profile)
+		}
+	}()
 	command := exec.Command(launch.command, launch.args...)
 	command.Env = make([]string, 0, len(launch.environment))
 	for _, name := range slices.Sorted(maps.Keys(launch.environment)) {
@@ -781,14 +779,12 @@ func reviewerHostStart(ctx context.Context, spec *LaunchSpec) (*ReviewerHost, er
 	// closes a stream the connection still reads.
 	stdinRead, stdinWrite, err := os.Pipe()
 	if err != nil {
-		reviewerRemoveProfile(launch.profile)
 		return nil, err
 	}
 	stdoutRead, stdoutWrite, err := os.Pipe()
 	if err != nil {
 		stdinRead.Close()  //nolint:errcheck // pipe end: closing it cannot lose data
 		stdinWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
-		reviewerRemoveProfile(launch.profile)
 		return nil, err
 	}
 	stderrRead, stderrWrite, err := os.Pipe()
@@ -797,7 +793,6 @@ func reviewerHostStart(ctx context.Context, spec *LaunchSpec) (*ReviewerHost, er
 		stdinWrite.Close()  //nolint:errcheck // pipe end: closing it cannot lose data
 		stdoutRead.Close()  //nolint:errcheck // pipe end: closing it cannot lose data
 		stdoutWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
-		reviewerRemoveProfile(launch.profile)
 		return nil, err
 	}
 	command.Stdin, command.Stdout, command.Stderr = stdinRead, stdoutWrite, stderrWrite
@@ -811,7 +806,6 @@ func reviewerHostStart(ctx context.Context, spec *LaunchSpec) (*ReviewerHost, er
 		stdinWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		stdoutRead.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		stderrRead.Close() //nolint:errcheck // pipe end: closing it cannot lose data
-		reviewerRemoveProfile(launch.profile)
 		return nil, fmt.Errorf("start the reviewer's %s bridge %s: %w", spec.Harness.DisplayName(), launch.command, err)
 	}
 	waited := make(chan error, 1)
@@ -856,6 +850,7 @@ func reviewerHostStart(ctx context.Context, spec *LaunchSpec) (*ReviewerHost, er
 		})
 	harness := spec.Harness
 	taskDone := make(chan struct{})
+	supervised = true
 	go func() {
 		defer close(taskDone)
 		defer reviewerRemoveProfile(launch.profile)
