@@ -174,8 +174,9 @@ test('a remote daemon is never rediscovered or signed in to behind the person\'s
   const { daemon, mj, connections, call, saved } = await setup();
   const remote = await startFakeDaemon('999999');
   try {
-    assert.equal(await connections.add({ name: 'forge', url: remote.origin }), null);
-    const id = connections.state().connections.find(item => !item.local)!.id;
+    const added = await connections.add({ name: 'forge', url: remote.origin });
+    assert.ok('id' in added);
+    const id = added.id;
     await connections.select(id);
     const runs = await mj.runs();
     // Not signed in yet: the refusal reaches the renderer, which asks for the code.
@@ -187,7 +188,7 @@ test('a remote daemon is never rediscovered or signed in to behind the person\'s
     assert.equal(login.headers.get('set-cookie'), null);
     assert.equal((await call('/api/v1/echo', { method: 'POST', body: 'y' })).status, 200);
     assert.equal(saved().remotes[0]?.cookie, 'mj_session=s1-999999');
-    assert.equal(await connections.add({ name: 'nothing', url: 'http://127.0.0.1:9' }).then(Boolean), true);
+    assert.ok('error' in await connections.add({ name: 'nothing', url: 'http://127.0.0.1:9' }));
   } finally {
     await daemon.close();
     await remote.close();
@@ -510,7 +511,7 @@ test('connection changes and local discovery continue after persistence failures
   await connections.start();
   await connections.select('remote-2');
   assert.equal(connections.selectedId, 'remote-2');
-  assert.equal(await connections.add({ name: 'third', url: 'http://third.invalid' }), null);
+  assert.ok('id' in await connections.add({ name: 'third', url: 'http://third.invalid' }));
   assert.ok(connections.state().connections.some(item => item.name === 'third'));
   await connections.noteCookies('http://second.invalid', new Response(null, { headers: { 'set-cookie': 'mj_session=new; Path=/' } }));
   assert.equal(connections.target()?.cookie, 'mj_session=new');

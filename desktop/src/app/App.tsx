@@ -364,6 +364,7 @@ function Starting({ connection, onConnections }: { connection: ConnectionState |
  * same form the browser viewer uses.
  */
 function Boot({ onConnections }: { onConnections: () => void }) {
+  const [installing, setInstalling] = useState(false);
   const auth = useSessionStore(state => state.auth);
   const error = useSessionStore(state => state.bootError);
   const connection = useConnectionState();
@@ -385,7 +386,10 @@ function Boot({ onConnections }: { onConnections: () => void }) {
       </div>
     );
   }
-  if (bridge && !finding && (connection?.notInstalled || connection?.outdated)) {
+  // Without a usable `mj` here the person may well use Mjolnir on another
+  // computer, so installing or updating is offered beside connecting to it
+  // rather than ahead of it.
+  if (bridge && !finding && installing && (connection?.notInstalled || connection?.outdated)) {
     return <InstallMjolnir onConnections={onConnections} outdated={connection.outdated} />;
   }
   const message = noDaemon ?? (error && !finding ? tf('Could not reach the Mjolnir daemon: %s', error) : null);
@@ -404,7 +408,11 @@ function Boot({ onConnections }: { onConnections: () => void }) {
           </div>
           <AddRemoteForm />
           <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3 text-[12px] text-muted">
-            <Button onClick={() => void bridge?.retryLocal()}>{t('Look on this computer again')}</Button>
+            {connection?.outdated
+              ? <Button onClick={() => setInstalling(true)}>{t('Update Mjolnir on this computer…')}</Button>
+              : connection?.notInstalled
+                ? <Button onClick={() => setInstalling(true)}>{t('Install Mjolnir on this computer…')}</Button>
+                : <Button onClick={() => void bridge?.retryLocal()}>{t('Look on this computer again')}</Button>}
             {saved && <Button onClick={onConnections}>{t('Connections…')}</Button>}
           </div>
           <details className="-mt-2 text-[12px] text-muted">

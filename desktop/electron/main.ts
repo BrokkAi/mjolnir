@@ -686,7 +686,7 @@ function registerIpc(): void {
   });
   ipcMain.handle('mj:add', (_event, input: unknown) => {
     const { name, url } = (input ?? {}) as { name?: unknown; url?: unknown };
-    if (typeof name !== 'string' || typeof url !== 'string') return t('Give the daemon a name and an address.');
+    if (typeof name !== 'string' || typeof url !== 'string') return { error: t('Give the daemon a name and an address.') };
     return connections.add({ name: name.slice(0, 80), url: url.slice(0, 2000) });
   });
   ipcMain.handle('mj:remove', async (_event, id: unknown) => {

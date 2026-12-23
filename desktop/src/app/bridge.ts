@@ -7,6 +7,7 @@ import type { AttentionContext, DesktopNotification, NotificationAction } from '
 import type { SystemAttention } from '../../electron/attentionContext';
 import type { ShortcutStatus } from '../../electron/shortcuts';
 import type { AppUpdateState } from '../../electron/appUpdate';
+import type { AddResult } from '../../electron/connections';
 export type { AttentionContext, NotificationIntent } from '../../electron/notifications';
 export type { DesktopNotification, NotificationAction, SystemAttention };
 export type { ShortcutStatus } from '../../electron/shortcuts';
@@ -72,7 +73,7 @@ export interface DesktopBridge {
   /** Connect to another daemon; the window reloads against it. */
   select(id: string): Promise<void>;
   /** Resolves with what went wrong, or null when the daemon answered. */
-  add(input: { name: string; url: string }): Promise<string | null>;
+  add(input: { name: string; url: string }): Promise<AddResult>;
   remove(id: string): Promise<void>;
   /** Look for the local daemon again, starting it if needed. */
   retryLocal(): Promise<void>;

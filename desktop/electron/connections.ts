@@ -6,6 +6,7 @@
 // (on a new port, perhaps refusing the old session) is found again in one
 // place.
 
+import { randomUUID } from 'node:crypto';
 import { cookiesFrom, DaemonError, discoverLocal, NotInstalledError, OutdatedError, signInLocal, type Fetch, type MjCommand } from './daemon.ts';
 import { t, tf } from './l10n.ts';
 
@@ -58,6 +59,9 @@ export interface Target {
 }
 
 export const LOCAL_ID = 'local';
+
+/** What adding a remote daemon came to: the new connection, or why there is none. */
+export type AddResult = { id: string } | { error: string };
 
 export interface ConnectionsOptions {
   fetch: Fetch;
@@ -227,28 +231,29 @@ export class Connections {
     if (id === LOCAL_ID) await this.refreshLocal();
   }
 
-  /** Add a remote daemon after checking that a Mjolnir viewer answers there. Resolves with the problem, or null. */
-  async add(input: { name: string; url: string }): Promise<string | null> {
+  /** Add a remote daemon after checking that a Mjolnir viewer answers there. Resolves with the new connection's id, or the problem. */
+  async add(input: { name: string; url: string }): Promise<AddResult> {
     let origin: string;
     try {
       const url = new URL(/^https?:\/\//i.test(input.url) ? input.url : `https://${input.url}`);
       origin = url.origin;
     } catch {
-      return t('That is not a valid address. Use the form https://host:port.');
+      return { error: t('That is not a valid address. Use the form https://host:port.') };
     }
     try {
       const response = await this.options.fetch(`${origin}/auth/session`);
       const body = (await response.json().catch(() => null)) as { signed_in?: unknown } | null;
       if (!response.ok || typeof body?.signed_in !== 'boolean') {
-        return tf('%s answered, but not as a Mjolnir daemon (HTTP %d).', origin, response.status);
+        return { error: tf('%s answered, but not as a Mjolnir daemon (HTTP %d).', origin, response.status) };
       }
     } catch (error) {
-      return tf('Could not reach %s: %s', origin, error instanceof Error ? error.message : String(error));
+      return { error: tf('Could not reach %s: %s', origin, error instanceof Error ? error.message : String(error)) };
     }
-    const id = `remote-${Date.now().toString(36)}`;
+    // Unique even for two adds in the same millisecond, since each caller selects by it.
+    const id = `remote-${randomUUID()}`;
     this.remotes.push({ id, name: input.name || new URL(origin).hostname, origin, cookie: null });
     await this.persist();
-    return null;
+    return { id };
   }
 
   async remove(id: string): Promise<void> {

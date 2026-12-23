@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, LoaderCircle, Trash2 } from 'lucide-react';
 import { RouteErrorBoundary } from '@/components/shell/RouteOutlet';
 import { routeTitle } from '@/components/shell/routeMeta';
@@ -96,21 +96,29 @@ export function AddRemoteForm({ onCancel }: { onCancel?: () => void }) {
   const [url, setUrl] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  // Closing the form while the address is being checked abandons the switch:
+  // the connection is still saved, but the window stays where it is.
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
   const field = 'h-8 w-full rounded border border-line bg-bg px-2 text-[12px] outline-none focus:border-accent';
   const add = async () => {
     if (!url.trim() || adding) return;
     setError(null);
     setAdding(true);
-    const failure = await bridge?.add({ name: name.trim(), url: url.trim() });
-    if (failure) {
-      setError(failure);
+    const result = await bridge?.add({ name: name.trim(), url: url.trim() });
+    if (!open.current || !result) return;
+    if ('error' in result) {
+      setError(result.error);
       setAdding(false);
       return;
     }
-    const next = await bridge?.state();
-    const added = next?.connections.filter(item => !item.local).at(-1);
-    if (added) await bridge?.select(added.id);
-    setAdding(false);
+    await bridge?.select(result.id);
+    if (open.current) setAdding(false);
   };
   return (
     <form className="text-left" onSubmit={event => { event.preventDefault(); void add(); }}>

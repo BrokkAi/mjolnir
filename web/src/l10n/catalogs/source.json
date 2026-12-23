@@ -3540,6 +3540,11 @@
         "desktop/electron/main.ts"
       ]
     },
+    "Install Mjolnir on this computer…": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
     "Install and Restart": {
       "in": [
         "desktop/electron/main.ts"
@@ -7512,6 +7517,11 @@
       ]
     },
     "Update Mjolnir": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "Update Mjolnir on this computer…": {
       "in": [
         "desktop/src/app/App.tsx"
       ]
