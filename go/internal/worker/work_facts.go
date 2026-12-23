@@ -5,12 +5,14 @@
 // with the turn's outcome. WatchLiveness then republishes how many of those
 // processes are still alive.
 //
-// The processes of a session are those that descend from this worker (the
-// harness and everything its tools start) plus any process anywhere that
-// carries the session's MJ_SESSION_ID. The second set matters: a process
-// started with setsid, or whose launching shell exited, has been handed to
-// PID 1 and no walk of parent links finds it. The controller exports the
-// variable to every harness, and tool shells pass it on.
+// The processes of a session are those that a stop of this worker ends, which
+// are its descendants (the harness and everything its tools start) and the
+// process groups they are in, plus any process anywhere that carries the
+// session's MJ_SESSION_ID. The last set matters: a process started with
+// setsid, or whose launching shell exited, has been handed to PID 1 and no
+// walk of parent links finds it. The controller exports the variable to every
+// harness, and tool shells pass it on. The groups matter where the variable
+// cannot be read, as for the programs that come with macOS.
 //
 // Helpers the harness needs are not work, and they are identified by which
 // processes they are, never by which program they run: the harness's bridge
@@ -53,6 +55,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"os"
 	"runtime"
@@ -136,6 +139,8 @@ type bridgeStart struct {
 type ProcRow struct {
 	Pid  uint32
 	Ppid uint32
+	// Pgid is the process group; zero on Windows, which has none.
+	Pgid uint32
 	// AgeMs is the milliseconds the process has existed, on the host's
 	// monotonic clock, rounded down to the table's resolution.
 	AgeMs  int64
@@ -208,37 +213,47 @@ type ScanContext struct {
 // selectProcesses decides which rows are the agent's work. Pure: the
 // platform readers feed it.
 func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) Described) core.ProcessFacts {
-	children := map[uint32][]uint32{}
-	for _, row := range rows {
-		children[row.Ppid] = append(children[row.Ppid], row.Pid)
-	}
-	// descend adds every descendant of pending to set.
-	descend := func(set map[uint32]struct{}, pending []uint32) {
-		for len(pending) > 0 {
-			pid := pending[len(pending)-1]
-			pending = pending[:len(pending)-1]
-			for _, child := range children[pid] {
-				if _, seen := set[child]; !seen {
-					set[child] = struct{}{}
-					pending = append(pending, child)
-				}
-			}
-		}
-	}
-	tree := map[uint32]struct{}{}
-	descend(tree, []uint32{scan.WorkerPID})
-	// The observer's own subprocesses, with everything they started.
-	own := map[uint32]struct{}{}
-	pending := make([]uint32, 0, len(scan.ObserverChildren))
-	for pid := range scan.ObserverChildren {
-		own[pid] = struct{}{}
-		pending = append(pending, pid)
-	}
-	descend(own, pending)
+	children, groups := map[uint32][]uint32{}, map[uint32][]uint32{}
 	rowByPid := make(map[uint32]*ProcRow, len(rows))
 	for index := range rows {
-		rowByPid[rows[index].Pid] = &rows[index]
+		row := &rows[index]
+		rowByPid[row.Pid] = row
+		children[row.Ppid] = append(children[row.Ppid], row.Pid)
+		if row.Pgid > 1 {
+			groups[row.Pgid] = append(groups[row.Pgid], row.Pid)
+		}
 	}
+	workerGroup := uint32(0)
+	if worker := rowByPid[scan.WorkerPID]; worker != nil {
+		workerGroup = worker.Pgid
+	}
+	// reached is what stopSignalTree would signal from the seeds: them, their
+	// descendants and the groups of those. The worker's own group is no sign
+	// of who started a process, so it is not followed.
+	reached := func(seeds ...uint32) map[uint32]struct{} {
+		set := map[uint32]struct{}{}
+		for pending := seeds; len(pending) > 0; {
+			pid := pending[len(pending)-1]
+			pending = pending[:len(pending)-1]
+			if _, seen := set[pid]; seen {
+				continue
+			}
+			set[pid] = struct{}{}
+			pending = append(pending, children[pid]...)
+			if row := rowByPid[pid]; row != nil && row.Pgid != workerGroup {
+				pending = append(pending, groups[row.Pgid]...)
+			}
+		}
+		return set
+	}
+	seeds := []uint32{scan.WorkerPID}
+	if workerGroup == scan.WorkerPID {
+		// A worker that leads its group is stopped with all of it.
+		seeds = append(seeds, groups[workerGroup]...)
+	}
+	tree := reached(seeds...)
+	// The observer's own subprocesses, with everything they started.
+	own := reached(slices.Collect(maps.Keys(scan.ObserverChildren))...)
 	// One describe per survivor: the ownership closure below and the work
 	// loop both read a process, and a second read could disagree with the
 	// first about one that is exiting.
@@ -251,7 +266,11 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 		describedByPid[row.Pid] = described
 		return described
 	}
-	harnessOwned := workFactsHarnessOwned(rows, rowByPid, children, tree, own, scan, describeCached)
+	bridge := map[uint32]struct{}{}
+	if scan.Launch.BridgePID != 0 {
+		bridge = reached(scan.Launch.BridgePID)
+	}
+	harnessOwned := workFactsHarnessOwned(rows, rowByPid, children, tree, own, bridge, scan, describeCached)
 	type workItem struct {
 		row       *ProcRow
 		described Described
@@ -266,8 +285,8 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 		}
 		_, inTree := tree[row.Pid]
 		if !inTree && row.Marker == WorkFactsMarkerUnreadable {
-			// Not the harness's descendant and not readable: it may be work
-			// the agent detached, and it is counted rather than left out.
+			// Out of the worker's reach and not readable: it may be work the
+			// agent detached, and it is counted rather than left out.
 			if unattributed < math.MaxUint32 {
 				unattributed++
 			}
@@ -277,8 +296,8 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 			continue
 		}
 		// Harness-owned processes are not the agent's work, by either
-		// proof in workFactsHarnessOwned. Detached processes are
-		// never harness-owned: their parent is gone or not the harness's.
+		// proof in workFactsHarnessOwned. Processes out of the worker's reach
+		// are never harness-owned.
 		if _, owned := harnessOwned[row.Pid]; owned {
 			continue
 		}
@@ -295,7 +314,8 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 			slices.Equal(workFactsPathComponents(*described.Exe), workFactsPathComponents(*scan.OwnExe)) {
 			continue
 		}
-		work = append(work, workItem{row: row, described: described, detached: !inTree})
+		_, parentInTree := tree[row.Ppid]
+		work = append(work, workItem{row: row, described: described, detached: !parentInTree})
 	}
 	// Longest running first; the process ID makes the order total.
 	slices.SortStableFunc(work, func(a, b workItem) int {
@@ -343,20 +363,8 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 // The worker itself never seeds ownership: the only seeds are processes
 // of the first proof, so a process the agent orphaned onto the worker (its
 // subreaper) stays the agent's work, across a restart of the harness too.
-func workFactsHarnessOwned(rows []ProcRow, rowByPid map[uint32]*ProcRow, children map[uint32][]uint32, tree, own map[uint32]struct{}, scan *ScanContext, describe func(*ProcRow) Described) map[uint32]struct{} {
+func workFactsHarnessOwned(rows []ProcRow, rowByPid map[uint32]*ProcRow, children map[uint32][]uint32, tree, own, bridge map[uint32]struct{}, scan *ScanContext, describe func(*ProcRow) Described) map[uint32]struct{} {
 	owned := map[uint32]struct{}{}
-	bridge := map[uint32]struct{}{}
-	if scan.Launch.BridgePID != 0 {
-		bridge[scan.Launch.BridgePID] = struct{}{}
-		for pending := []uint32{scan.Launch.BridgePID}; len(pending) > 0; pending = pending[1:] {
-			for _, child := range children[pending[0]] {
-				if _, seen := bridge[child]; !seen {
-					bridge[child] = struct{}{}
-					pending = append(pending, child)
-				}
-			}
-		}
-	}
 	var queue []uint32
 	for index := range rows {
 		row := &rows[index]

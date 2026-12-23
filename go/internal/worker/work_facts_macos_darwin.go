@@ -81,6 +81,7 @@ func readTable(sessionID string) (ProcessTable, error) {
 		rows = append(rows, ProcRow{
 			Pid:    pid,
 			Ppid:   ppid,
+			Pgid:   uint32(process.Eproc.Pgid),
 			AgeMs:  max(sampledMs-(started.Sec*1000+int64(started.Usec)/1000), 0),
 			Zombie: process.Proc.P_stat == darwinZombie,
 			Marker: classifyMarker(environmentLine, command, process.Eproc.Ucred.Uid == me, wanted),
