@@ -997,7 +997,7 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 			missingDirectory = failure
 		}
 	}
-	switch core.ChildParkWakeFailureOf(liveness, missingDirectory != nil) {
+	switch core.ChildParkWakeFailureOf(liveness, missingDirectory != nil, moveDestination != nil) {
 	case core.ChildParkWakeFailureMarkError:
 		if err := workerstaging.FenceDeadWorker(ctx, owner, executor, backend, workerRoot); err != nil {
 			return err
@@ -1012,6 +1012,9 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 			return err
 		}
 		detail := observeErr.Error()
+		if missingDirectory != nil {
+			detail = missingDirectory.Message
+		}
 		var evidence *core.WakeFailure
 		if staged.Login != nil && core.TextReportsAuthFailure(detail) {
 			evidence = &core.WakeFailure{

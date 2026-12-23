@@ -91,27 +91,24 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 		workspace, err := store.CreateWorkspace("Superseded Move")
 		movesMust(t, err)
 		for index, scenario := range []struct {
-			inPlace                bool
 			restart                bool
 			sealed                 bool
 			hasPreparedDestination bool
 			checkoutOnly           bool
 			origin                 supersededMoveOrigin
 		}{
-			{false, false, true, false, false, supersededMoveSuspend},
-			{true, false, true, false, false, supersededMoveSuspend},
-			{false, true, true, true, false, supersededMoveSuspend},
-			{true, true, true, false, false, supersededMoveSuspend},
-			{false, false, false, false, false, supersededMoveSuspend},
-			{false, true, false, false, false, supersededMoveSuspend},
-			{false, true, true, true, false, supersededMoveCancel},
-			{false, true, true, true, false, supersededMoveStaleCancel},
-			{false, false, true, true, false, supersededMoveSuspend},
+			{false, true, false, false, supersededMoveSuspend},
+			{true, true, true, false, supersededMoveSuspend},
+			{false, false, false, false, supersededMoveSuspend},
+			{true, false, false, false, supersededMoveSuspend},
+			{true, true, true, false, supersededMoveCancel},
+			{true, true, true, false, supersededMoveStaleCancel},
+			{false, true, true, false, supersededMoveSuspend},
 			// Crash after creating a destination clone and binding its ledger
 			// environment, before runtime provisioning sets `destination.target`.
-			{false, true, true, false, true, supersededMoveSuspend},
+			{true, true, false, true, supersededMoveSuspend},
 		} {
-			inPlace, restart, sealed := scenario.inPlace, scenario.restart, scenario.sealed
+			restart, sealed := scenario.restart, scenario.sealed
 			hasPreparedDestination, checkoutOnly, origin := scenario.hasPreparedDestination, scenario.checkoutOnly, scenario.origin
 			requestedClose := origin == supersededMoveSuspend
 			root := t.TempDir()
@@ -128,10 +125,8 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 			if checkoutOnly {
 				movesMust(t, os.MkdirAll(destinationRepo, 0o777))
 			}
-			if !inPlace {
-				movesMust(t, os.MkdirAll(destinationRoot, 0o777))
-				movesMust(t, os.WriteFile(filepath.Join(destinationRoot, "clone.partial"), []byte("unfinished checkout"), 0o666))
-			}
+			movesMust(t, os.MkdirAll(destinationRoot, 0o777))
+			movesMust(t, os.WriteFile(filepath.Join(destinationRoot, "clone.partial"), []byte("unfinished checkout"), 0o666))
 			movesMust(t, os.WriteFile(filepath.Join(sourceRoot, "uncheckpointed-work"), []byte("keep source workspace"), 0o666))
 			checkpoint := controller.WriteCheckpointGateArchive(root, id, 7)
 			source := runtimeTestSession(id, workspace.ID, core.SessionStateStopped)
@@ -189,7 +184,7 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 				DeferredEnvironmentChanges:   nil,
 				SourceSnapshot:               nil,
 				SourceCheckpointOnly:         false,
-				InPlace:                      inPlace,
+				InPlace:                      false,
 				OperationID:                  "mid-clone-" + id,
 				Selection: core.MoveSelection{
 					SessionID:               id,
@@ -243,7 +238,7 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 					Target:                 core.ManagedWorktreeTargetLocal{},
 					BaseCommit:             nil,
 				}
-			} else if !inPlace {
+			} else {
 				destination.Target = core.TargetLocatorLocalBare{WorkerRoot: destinationRoot}
 			}
 			movesMust(t, store.SaveResumedSession(&destination, nil))
@@ -254,7 +249,7 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 				destination.State = core.SessionStateClosing
 				movesMust(t, store.SaveLifecycleSession(&destination))
 			}
-			if requestedClose && restart && sealed && !inPlace && !checkoutOnly {
+			if requestedClose && restart && sealed && !checkoutOnly {
 				// Restore can publish Running just before Move records StartingQueue.
 				// Closing and that destination's readiness must become durable together.
 				destination.State = core.SessionStateRunning
@@ -529,7 +524,7 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 				t.Fatalf("checkpoint = %+v, want %+v", record.Checkpoint, &checkpoint)
 			}
 			_, statErr := os.Stat(destinationRoot)
-			if destinationExists := statErr == nil; destinationExists != (!sealed && !inPlace) {
+			if destinationExists := statErr == nil; destinationExists == sealed {
 				t.Fatalf("an unsealed source keeps every placement; a sealed source permits destination cleanup (%s): destination exists = %v", id, destinationExists)
 			}
 			settled := movesLoadMove(t, id)
@@ -603,18 +598,16 @@ func TestSuspendSupersedingMoveBeforeWorkerInstallSettlesTheSource(t *testing.T)
 				if environment.Phase != store.EnvironmentPhaseActive {
 					t.Fatalf("environment phase = %v, want Active", environment.Phase)
 				}
-				if !inPlace {
-					environments, err := store.WorkerEnvironments(id)
-					movesMust(t, err)
-					index := slices.IndexFunc(environments, func(environment store.EnvironmentRecord) bool {
-						return reflect.DeepEqual(environment.Placement.Target, destination.Target)
-					})
-					if index < 0 {
-						t.Fatal("the provisional destination has a ledger entry")
-					}
-					if environments[index].Phase != store.EnvironmentPhaseReclaimed {
-						t.Fatalf("provisional environment phase = %v, want Reclaimed", environments[index].Phase)
-					}
+				environments, err := store.WorkerEnvironments(id)
+				movesMust(t, err)
+				index := slices.IndexFunc(environments, func(environment store.EnvironmentRecord) bool {
+					return reflect.DeepEqual(environment.Placement.Target, destination.Target)
+				})
+				if index < 0 {
+					t.Fatal("the provisional destination has a ledger entry")
+				}
+				if environments[index].Phase != store.EnvironmentPhaseReclaimed {
+					t.Fatalf("provisional environment phase = %v, want Reclaimed", environments[index].Phase)
 				}
 			}
 		}

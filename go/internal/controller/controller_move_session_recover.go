@@ -247,16 +247,8 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 		// A person's cancel must not cut the source's cleanup short,
 		// but daemon shutdown and the bound still do.
 		cleanup := core.NewCleanupTimeout(core.NewShutdownOnly(executor), moveSourceCleanupTimeout)
-		// An in-place Move writes `recovery_session` only after its
-		// relay reported Closed, so the seal is a durable fact of the
-		// Move. Asking the sealed relay again cannot change it and
-		// fails when its actor is gone, which left the record
-		// `Closing` (suspending) with nothing to finish it.
-		sealed := operation.InPlace && operation.RecoverySession != nil && session.State == core.SessionStateClosing
-		if !sealed {
-			if err := c.recoverMoveSourceStop(ctx, admission, operation, cleanup, manager); err != nil {
-				return err
-			}
+		if err := c.recoverMoveSourceStop(ctx, admission, operation, cleanup, manager); err != nil {
+			return err
 		}
 		// A Move that keeps the environment restores only from the
 		// handoff its seal recorded. Taking the source's older full
@@ -266,15 +258,6 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 		}
 		if operation.RetainsSourceEnvironment() && c.State.Sessions.Index(id).State == core.SessionStateClosing {
 			previous := *c.State.Sessions.Index(id)
-			if operation.InPlace {
-				recoverySession := core.DeepClone(previous)
-				operation.RecoverySession = &recoverySession
-				if operation.IsActive() && !operation.CancellationRequested {
-					return c.retryInterruptedInPlaceMove(ctx, admission, operation, &previous, executor, manager)
-				}
-				cause := errors.New("Move source sealed; environment retained for explicit retry")
-				return c.retainedInPlaceMoveFailure(ctx, id, &previous, cause)
-			}
 			restarted, err := c.restartRetainedMoveSource(ctx, admission, id, &previous, cleanup)
 			if err != nil {
 				return fmt.Errorf("could not restart retained Move source after stop settled: %w", err)
@@ -316,7 +299,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 			}
 			state := c.State.Sessions.Index(id).State
 			retained := false
-			if !operation.InPlace && state == core.SessionStateStopped &&
+			if state == core.SessionStateStopped &&
 				core.AfterReconciledSourceStop(operation.IsActive() && operation.Phase == core.MovePhaseCapturing, operation.CancellationRequested, operation.Error != nil) == core.ReconciledSourceStopActionContinueMove {
 				var err error
 				retained, err = moveCheckpointRetained(operation)
@@ -329,13 +312,10 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 				if operation.Error != nil {
 					return errors.New(*operation.Error)
 				}
-				return errors.New(interruptedSourceStopMessage(
-					"Move source stop recovered; no destination work was started. Retry Move or Resume with previous settings",
-					operation.InPlace,
-				))
+				return errors.New("Move source stop recovered; no destination work was started. Retry Move or Resume with previous settings")
 			}
-			// The stop was interrupted before the seal (or finished sealing
-			// a cross-target Move): resume the Move in the arm below.
+			// The stop was interrupted before the seal, or finished sealing:
+			// resume the Move in the arm below.
 			session = *c.State.Sessions.Index(id)
 		}
 	}
@@ -358,15 +338,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 			}
 			return errors.New("Move source stop recovered; no destination work was started")
 		}
-		var relay MoveSourceRelay
-		if operation.InPlace {
-			leased, err := moveSourceRelayLease(ctx, admission, manager, id)
-			if err != nil {
-				return err
-			}
-			relay = leased
-		}
-		return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, relay)
+		return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, MoveSourceRelay{})
 	case core.RecoveryContinuationCancelBeforeInterruption:
 		if !c.State.Sessions.ContainsKey(id) {
 			return errors.New("move source is missing")
@@ -411,13 +383,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 			return errors.New("move lacks its stopped recovery identity; retain resources for inspection")
 		}
 		previous := core.DeepClone(*operation.RecoverySession)
-		if operation.InPlace && !operation.CancellationRequested {
-			return c.retryInterruptedInPlaceMove(ctx, admission, operation, &previous, executor, manager)
-		}
 		cause := errors.New("destination restoration was interrupted before DestinationOwns; source retained for retry")
-		if operation.InPlace {
-			return c.retainedInPlaceMoveFailure(ctx, id, &previous, cause)
-		}
 		// Before DestinationOwns, source owns the session:
 		// tear down any destination environment FIRST, and ONLY
 		// restart the source agent in place once destination
@@ -505,12 +471,11 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 				return err
 			}
 		}
-		if !operation.InPlace &&
-			core.AfterReconciledSourceStop(
-				operation.IsActive() && operation.Phase == core.MovePhaseCapturing,
-				operation.CancellationRequested,
-				operation.Error != nil,
-			) == core.ReconciledSourceStopActionContinueMove {
+		if core.AfterReconciledSourceStop(
+			operation.IsActive() && operation.Phase == core.MovePhaseCapturing,
+			operation.CancellationRequested,
+			operation.Error != nil,
+		) == core.ReconciledSourceStopActionContinueMove {
 			retained, err := moveCheckpointRetained(operation)
 			if err != nil {
 				return err
@@ -522,10 +487,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 		if operation.Error != nil {
 			return errors.New(*operation.Error)
 		}
-		return errors.New(interruptedSourceStopMessage(
-			"source stop was recovered; verified checkpoint retained. Retry move or Resume with previous settings",
-			operation.InPlace,
-		))
+		return errors.New("source stop was recovered; verified checkpoint retained. Retry move or Resume with previous settings")
 	case core.RecoveryContinuationExplicitRetry:
 		return errors.New("Move requires an explicit retry after the daemon restarted")
 	}
@@ -565,42 +527,6 @@ func (c *Controller) cleanupStoppedTargetUnderSyncExclusion(ctx context.Context,
 	}
 	defer syncExclusion.Release()
 	return c.CleanupStoppedTarget(ctx, sessionID, executor, syncExclusion)
-}
-
-// Finish an in-place Move whose daemon stopped after the source was
-// sealed: right after the seal, before the swap, or during it. First give
-// the record the shape a failed attempt leaves (`Error`, source identity,
-// worker stopped, environment retained), then run the same restore the
-// manual retry runs from that shape. A failure of this attempt ends the
-// Move as `Failed`, where Destroy and a manual retry still work, and a
-// `Failed` Move is not recovered again, so each interruption gets one
-// automatic attempt.
-func (c *Controller) retryInterruptedInPlaceMove(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, previous *core.SessionRecord, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) error {
-	id := operation.Selection.SessionID
-	// Record the destination phase before the record leaves `Closing`, so
-	// a daemon that stops during this retry leaves a state that startup
-	// retries again: `ClosingSource` with an `Error` record does not.
-	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindRestoreStarted})
-	recoverySession := *previous
-	operation.RecoverySession = &recoverySession
-	operation.UpdatedAt = now()
-	if err := store.SaveMoveOperation(operation); err != nil {
-		return err
-	}
-	if _, err := c.retainFailedInPlaceMove(
-		ctx,
-		id,
-		previous,
-		errors.New("the daemon stopped during this in-place Move; retrying it"),
-	); err != nil {
-		return err
-	}
-	slog.Info("retrying an in-place Move the daemon stopped after sealing its source",
-		"session_id", id,
-		"reference", operation.OperationID,
-		"phase", operation.Phase,
-	)
-	return c.ExecuteMove(ctx, admission, operation, nil, executor, manager, MoveSourceRelay{})
 }
 
 func (c *Controller) recoverMoveSourceStop(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) error {

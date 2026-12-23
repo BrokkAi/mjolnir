@@ -256,16 +256,6 @@ func reopenSubagentAdmissionToleratingLegacy(ctx context.Context, conn *sessionr
 	return err
 }
 
-// What a recovered, interrupted source stop tells the person.
-//
-// Recovery keeps the environment promised by an in-place move.
-func interruptedSourceStopMessage(recovered string, inPlace bool) string {
-	if inPlace {
-		return fmt.Sprintf("%s; the in-place swap was interrupted; the environment was retained", recovered)
-	}
-	return recovered
-}
-
 // Whether the persisted record shows a source that has finished stopping with
 // a verified checkpoint to restore.
 //
@@ -319,16 +309,19 @@ func failedMoveRecovery(operation *core.MoveOperation, state *core.StateState, h
 	}
 	sourceLive := record != nil &&
 		(record.State == core.SessionStateRunning || record.State == core.SessionStateDisconnected)
-	environmentHeld := operation.HoldsSourceEnvironment() ||
-		(operation.InPlace && !sourceLive && record != nil && record.Target != nil)
-	if environmentHeld && !operation.CheckpointRetained() && !hasGeneration {
+	if operation.HoldsSourceEnvironment() && !operation.CheckpointRetained() && !hasGeneration {
 		return missingMoveCheckpointRecovery(state, operation.Selection.SessionID)
 	}
 	if operation.InPlace && record != nil && record.Target != nil {
-		if sourceLive {
+		switch {
+		case sourceLive:
 			return l10n.Msg("Source retained and still running. Retry Move when ready.")
+		case record.State == core.SessionStateParked:
+			return l10n.Msg("The sub-agent is still parked on its previous profile. Retry Move when ready.")
+		case operation.AwaitsWorkerReload():
+			return l10n.Msg("Environment retained. Retry Move on the same target; the checkout will not be recreated.")
 		}
-		return l10n.Msg("Environment and checkpoint retained. Retry Move on the same target; the checkout will not be recreated.")
+		return l10n.Msg("Environment retained. Resume the session before moving it again.")
 	}
 	if record != nil && sourceStoppedWithVerifiedCheckpoint(record) {
 		return stoppedSourceRecovery(
@@ -439,6 +432,28 @@ func forgetUnsealedMoveArchives(operation *core.MoveOperation, sourceLive bool) 
 	operation.Checkpoint = nil
 	operation.SourceSnapshot = nil
 	return []string{}, true
+}
+
+// Drop, at daemon startup, the sealed source that releases up to 3.5.0
+// recorded for the in-place Move of a parked sub-agent. An in-place Move has
+// no archive, so the record made every retry and Resume refuse. The published
+// guidance of a finished Move told the person to destroy the session.
+func releaseInPlaceMoveSources(state *core.StateState, operations []core.MoveOperation) error {
+	for i := range operations {
+		operation := &operations[i]
+		if !operation.InPlace || operation.RecoverySession == nil || operation.IsResolved() {
+			continue
+		}
+		operation.RecoverySession = nil
+		if record := state.Sessions.GetShared(operation.Selection.SessionID); record != nil &&
+			core.CancelledMoveLeftSourceIntact(operation, record.State, false) {
+			operation.QueueAdmissionFinished = true
+		}
+		if err := RecordFinishedMoveRecovery(state, operation); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Record, at daemon startup, every Move whose archive is missing. An active
