@@ -21,6 +21,14 @@ func TestWorkCompleteStampEligibility(t *testing.T) {
 	if got := verdictOf(t, &projection, "s").WorkComplete; got == nil || !got.CanIgnore || got.EpisodeID != "episode" {
 		t.Fatalf("notice = %+v", got)
 	}
+	projection.Records.GetMut("s").State = core.SessionStateParked
+	projection.Sessions.Remove("s")
+	stampWorkComplete(&projection, notices)
+	var history runtimeHistory
+	history.projectPriority(&projection, &core.ActivityFeed{Entries: liveActivity(&projection)})
+	if len(projection.PriorityNotifications.Items) != 1 || len(projection.PriorityActivity.Items) != 1 || projection.PriorityActivity.Items[0].Historical || !projection.PriorityNotifications.Items[0].Actions.AckWorkOnOpen {
+		t.Fatalf("parked Work Complete: %+v %+v", projection.PriorityNotifications, projection.PriorityActivity)
+	}
 	projection.Metadata.SessionAttention.Insert("s", core.SessionAttentionNeedsInput)
 	stampWorkComplete(&projection, notices)
 	if got := verdictOf(t, &projection, "s").WorkComplete; got != nil {

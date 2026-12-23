@@ -128,6 +128,10 @@ func liveActivity(p *wiretypes.RuntimeProjection) []core.ActivityFeedEntry {
 			w := v.WorkComplete
 			add(core.ActivityFeedEntry{Kind: core.ActivityWorkComplete, SessionID: id, EpisodeID: w.EpisodeID, ReplyID: w.ReplyID, CreatedAtMs: w.IdleSinceMs})
 		}
+		// A parked root's card is a view of this very feed.
+		if parkedRoot(record, &p.Subagents) {
+			continue
+		}
 		card := p.ActivityMutedCards.GetShared(id)
 		if card == nil && p.Metadata.NotificationCards != nil {
 			card = p.Metadata.NotificationCards.GetShared(id)
