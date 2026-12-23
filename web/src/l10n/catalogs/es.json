@@ -365,7 +365,6 @@
       "one": "El campo \"%s\" permite como máximo %d selección.",
       "other": "El campo \"%s\" permite como máximo %d selecciones."
     },
-    "%s answered and is saved.": "%s respondió y quedó guardado.",
     "%s answered, but not as a Mjolnir daemon (HTTP %d).": "%s respondió, pero no como un daemon de Mjolnir (HTTP %d).",
     "%s available": "%s disponibles",
     "%s does not match the required format.": "El campo \"%s\" no coincide con el formato requerido.",
@@ -594,7 +593,6 @@
     "Confirm selection": "Confirmar la selección",
     "Confirming interrupts the active turn and checkpoints the session.": "Confirmar interrumpe el turno activo y crea un punto de control de la sesión.",
     "Connect": "Conectar",
-    "Connect to %s": "Conectar a %s",
     "Connect to Mjolnir running on another computer to see and run its sessions here.": "Conéctate a Mjolnir en otro equipo para ver y ejecutar aquí sus sesiones.",
     "Connecting to %s…": "Conectando con %s…",
     "Connecting to the daemon…": "Conectando con el daemon…",

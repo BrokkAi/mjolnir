@@ -857,11 +857,6 @@
       ],
       "other": "%s allows at most %d selections."
     },
-    "%s answered and is saved.": {
-      "in": [
-        "desktop/src/app/Pages.tsx"
-      ]
-    },
     "%s answered, but not as a Mjolnir daemon (HTTP %d).": {
       "in": [
         "desktop/electron/connections.ts"
@@ -2004,11 +1999,6 @@
       ]
     },
     "Connect": {
-      "in": [
-        "desktop/src/app/Pages.tsx"
-      ]
-    },
-    "Connect to %s": {
       "in": [
         "desktop/src/app/Pages.tsx"
       ]

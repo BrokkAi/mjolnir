@@ -21,7 +21,7 @@ import { CommandPalette, SHORTCUTS, ShortcutsDialog, shortcutKeys, StatusBar, Ti
 import { Conversation, useSplitConversation } from './Conversation';
 import { FindBar, openFind } from './FindBar';
 import { openNewSession } from './newSession';
-import { AddRemoteForm, ConnectionsDialog, isPageRoute, Page } from './Pages';
+import { AddRemoteForm, ConnectionsDialog, isPageRoute, Page, SavedConnections } from './Pages';
 import { PhoneDialog } from './PhoneDialog';
 import { openSessionMenuFromHeader, SessionMenuHost } from './SessionMenu';
 import { canNavigate, clearRecentSessions, cycleRecentSession, finishRecentSessionCycle, focusOtherPane, openPriority, recordFocusedSession } from './sessionNavigation';
@@ -398,7 +398,6 @@ function Boot({ onConnections }: { onConnections: () => void }) {
     // Not finding a daemon here is an ordinary start for a computer that uses
     // Mjolnir on another one, so the screen leads with connecting to it. What
     // `mj` printed is kept out of the way, for whoever needs it.
-    const saved = connection?.connections.some(item => !item.local) ?? false;
     return (
       <main className="drag-region grid h-full place-items-center overflow-y-auto bg-bg p-6">
         <div className="no-drag flex w-full max-w-lg flex-col gap-4 rounded-lg border border-line bg-surface p-6 shadow-xl">
@@ -406,6 +405,7 @@ function Boot({ onConnections }: { onConnections: () => void }) {
             <h1 className="text-[17px] font-semibold">{t('No Mjolnir daemon found on this computer')}</h1>
             <p className="mt-1 text-[13px] text-muted">{t('Connect to Mjolnir running on another computer to see and run its sessions here.')}</p>
           </div>
+          <SavedConnections remotesOnly />
           <AddRemoteForm />
           <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3 text-[12px] text-muted">
             {connection?.outdated
@@ -413,7 +413,6 @@ function Boot({ onConnections }: { onConnections: () => void }) {
               : connection?.notInstalled
                 ? <Button onClick={() => setInstalling(true)}>{t('Install Mjolnir on this computer…')}</Button>
                 : <Button onClick={() => void bridge?.retryLocal()}>{t('Look on this computer again')}</Button>}
-            {saved && <Button onClick={onConnections}>{t('Connections…')}</Button>}
           </div>
           <details className="-mt-2 text-[12px] text-muted">
             <summary className="cursor-pointer select-none">{t('Details')}</summary>
@@ -641,13 +640,16 @@ export function App() {
   }, []);
 
   const connections = connectionsOpen && <ConnectionsDialog onClose={() => setConnectionsOpen(false)} />;
+  // While the dialog is open, what is behind it takes neither focus nor input.
   // A change of language draws the whole tree again, so no string translated
   // into the previous language survives in a component that did not re-render.
   // The terminal frames reload with it and attach to their shells again.
   if (auth !== 'signed_in' || !loaded) {
     return (
       <Fragment key={language}>
-        <Boot onConnections={() => setConnectionsOpen(true)} />
+        <div className="h-full" inert={connectionsOpen}>
+          <Boot onConnections={() => setConnectionsOpen(true)} />
+        </div>
         <ToastContainer />
         {connections}
       </Fragment>
@@ -656,7 +658,8 @@ export function App() {
 
   const page = isPageRoute(route) ? route : null;
   return (
-    <div key={language} className="flex h-full flex-col">
+    <Fragment key={language}>
+    <div className="flex h-full flex-col" inert={connectionsOpen}>
       <TitleBar />
       <FindBar />
       <UpgradeBanner />
@@ -711,8 +714,9 @@ export function App() {
       {paletteOpen && <CommandPalette onConnections={() => setConnectionsOpen(true)} />}
       {phoneOpen && <PhoneDialog onClose={() => set({ phoneOpen: false })} />}
       {shortcutsOpen && <ShortcutsDialog />}
-      {connections}
       <AwayScreen />
     </div>
+    {connections}
+    </Fragment>
   );
 }

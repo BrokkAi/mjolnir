@@ -88,16 +88,15 @@ export function Page({ route, onBack, hasConversation }: { route: PageRoute; onB
 }
 
 /**
- * The address of Mjolnir on another computer: checked and saved, then
- * connected to when the person chooses. Only that click changes which daemon
- * the window shows, so no check that finishes late can switch it.
+ * The address of Mjolnir on another computer, checked and saved. Connecting is
+ * the saved list's job: its rows come from the live connection list, so no
+ * Connect button outlives its connection.
  */
 export function AddRemoteForm({ onCancel }: { onCancel?: () => void }) {
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [added, setAdded] = useState<{ id: string; name: string } | null>(null);
   // The latest submission; an earlier one that finishes later is not shown.
   const attempt = useRef(0);
   const field = 'h-8 w-full rounded border border-line bg-bg px-2 text-[12px] outline-none focus:border-accent';
@@ -107,27 +106,20 @@ export function AddRemoteForm({ onCancel }: { onCancel?: () => void }) {
     if (!url.trim()) return;
     const mine = ++attempt.current;
     setError(null);
-    setAdded(null);
     setAdding(true);
     const result = await bridge?.add({ name: name.trim(), url: url.trim() });
     if (mine !== attempt.current || !result) return;
     setAdding(false);
-    if ('error' in result) setError(result.error);
-    else setAdded(result);
-  };
-  // The offer to connect lasts while the connection does; removing it from
-  // the list brings back the add action.
-  useEffect(() => bridge?.onConnectionState(state => {
-    setAdded(current => (current && !state.connections.some(item => item.id === current.id) ? null : current));
-  }), []);
-  const submit = () => (added ? void bridge?.select(added.id) : void add());
-  const edited = () => {
-    attempt.current++;
-    setAdding(false);
-    setAdded(null);
+    if ('error' in result) {
+      setError(result.error);
+      return;
+    }
+    // The new connection is in the list above, with its Connect button.
+    setName('');
+    setUrl('');
   };
   return (
-    <form className="text-left" onSubmit={event => { event.preventDefault(); submit(); }}>
+    <form className="text-left" onSubmit={event => { event.preventDefault(); void add(); }}>
       <p className="text-[12px] text-muted">
         {withElements(
           t('On that machine, %s prints the web viewer address and the viewer code. The address must be reachable from here; the code is asked for when you connect.'),
@@ -135,11 +127,10 @@ export function AddRemoteForm({ onCancel }: { onCancel?: () => void }) {
         )}
       </p>
       <div className="mt-2 grid grid-cols-2 gap-2">
-        <input className={field} autoFocus placeholder="https://host.tailnet.ts.net:3765" value={url} onChange={event => { setUrl(event.target.value); edited(); }} aria-label={t('Address')} /> {/* l10n-ignore: an example address, not words */}
-        <input className={field} placeholder={t('Name (optional)')} value={name} onChange={event => { setName(event.target.value); edited(); }} aria-label={t('Name')} />
+        <input className={field} autoFocus placeholder="https://host.tailnet.ts.net:3765" value={url} onChange={event => setUrl(event.target.value)} aria-label={t('Address')} /> {/* l10n-ignore: an example address, not words */}
+        <input className={field} placeholder={t('Name (optional)')} value={name} onChange={event => setName(event.target.value)} aria-label={t('Name')} />
       </div>
       {error && <p role="alert" className="mt-2 select-text text-[12px] text-danger">{error}</p>}
-      {added && <p role="status" className="mt-2 text-[12px] text-ok">{tf('%s answered and is saved.', added.name)}</p>}
       <div className="mt-3 flex justify-end gap-2">
         {onCancel && <Button onClick={onCancel}>{t('Close')}</Button>}
         <button
@@ -148,20 +139,61 @@ export function AddRemoteForm({ onCancel }: { onCancel?: () => void }) {
           className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-accent bg-accent px-2.5 text-[12px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-50"
         >
           {adding && <LoaderCircle size={13} className="animate-spin" aria-hidden />}
-          {added ? tf('Connect to %s', added.name) : t('Add and test')}
+          {t('Add and test')}
         </button>
       </div>
     </form>
   );
 }
 
+/** The connection list, as the main process reports it now and after every change. */
+function useLiveConnections(): ConnectionState | null {
+  const [state, setState] = useState<ConnectionState | null>(null);
+  useEffect(() => {
+    void bridge?.stateNow().then(setState);
+    return bridge?.onConnectionState(setState);
+  }, []);
+  return state;
+}
+
+/**
+ * Connections to pick from: each with Connect, or marked connected, and a
+ * remote one with Remove. `remotesOnly` leaves out this computer, for the
+ * screen that says no daemon was found on it, and draws nothing when there
+ * are no remotes.
+ */
+export function SavedConnections({ remotesOnly = false }: { remotesOnly?: boolean }) {
+  const state = useLiveConnections();
+  const items = state?.connections.filter(item => !remotesOnly || !item.local) ?? [];
+  if (remotesOnly && items.length === 0) return null;
+  return (
+    <ul className="divide-y divide-line rounded border border-line text-left">
+      {items.map(item => (
+        <li key={item.id} className="flex items-center gap-2 px-3 py-2">
+          <span className={`size-2 shrink-0 rounded-full ${item.id === state?.activeId ? 'bg-ok' : 'border border-muted'}`} aria-hidden />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate font-medium">{connectionName(item)}</span>
+            <span className="block truncate text-[11px] text-muted">{item.origin}</span>
+          </span>
+          {item.id === state?.activeId ? (
+            <span className="text-[11px] text-muted">{t('connected')}</span>
+          ) : (
+            <Button primary={remotesOnly} onClick={() => void bridge?.select(item.id)}>{t('Connect')}</Button>
+          )}
+          {!item.local && (
+            <button type="button" aria-label={tf('Remove %s', item.name)} title={t('Remove')} onClick={() => void bridge?.remove(item.id)} className="text-muted hover:text-danger">
+              <Trash2 size={14} />
+            </button>
+          )}
+        </li>
+      ))}
+      {state && items.length === 0 && <li className="px-3 py-3 text-muted">{t('No daemon found on this computer.')}</li>}
+    </ul>
+  );
+}
+
 /** Add, pick and remove daemons. Selecting one reloads the window against it. */
 export function ConnectionsDialog({ onClose }: { onClose: () => void }) {
-  const [state, setState] = useState<ConnectionState | null>(null);
-  const refresh = () => void bridge?.state().then(setState);
-  useEffect(refresh, []);
-  // A connection the form below adds appears in the list as soon as it is saved.
-  useEffect(() => bridge?.onConnectionState(setState), []);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
@@ -191,28 +223,7 @@ export function ConnectionsDialog({ onClose }: { onClose: () => void }) {
             {t('Add machine…')}
           </Button>
         </p>
-        <ul className="mt-3 divide-y divide-line rounded border border-line">
-          {state?.connections.map(item => (
-            <li key={item.id} className="flex items-center gap-2 px-3 py-2">
-              <span className={`size-2 shrink-0 rounded-full ${item.id === state.activeId ? 'bg-ok' : 'border border-muted'}`} aria-hidden />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium">{connectionName(item)}</span>
-                <span className="block truncate text-[11px] text-muted">{item.origin}</span>
-              </span>
-              {item.id === state.activeId ? (
-                <span className="text-[11px] text-muted">{t('connected')}</span>
-              ) : (
-                <Button onClick={() => void bridge?.select(item.id)}>{t('Connect')}</Button>
-              )}
-              {!item.local && (
-                <button type="button" aria-label={tf('Remove %s', item.name)} title={t('Remove')} onClick={() => void bridge?.remove(item.id).then(refresh)} className="text-muted hover:text-danger">
-                  <Trash2 size={14} />
-                </button>
-              )}
-            </li>
-          ))}
-          {state && state.connections.length === 0 && <li className="px-3 py-3 text-muted">{t('No daemon found on this computer.')}</li>}
-        </ul>
+        <div className="mt-3"><SavedConnections /></div>
         <h3 className="mt-4 mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted">{t('Add Mjolnir on another computer')}</h3>
         <AddRemoteForm onCancel={onClose} />
       </div>
