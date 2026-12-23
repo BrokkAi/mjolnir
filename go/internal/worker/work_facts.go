@@ -15,12 +15,12 @@
 // Helpers the harness needs are not work, and they are identified by which
 // processes they are, never by which program they run: the harness's bridge
 // and its helper processes (an MCP server, a language runtime the bridge
-// runs on) are the descendants of this worker that this launch of the
-// harness started before its session was configured, and Mjolnir's own
-// commands are processes of its own executable. A restart of the harness
+// runs on) are the descendants of this worker that existed before the
+// harness session was configured, and Mjolnir's own commands are processes
+// of its own executable. A restart of the harness
 // inside a running worker ends the bridge's process group and nothing else,
 // so what the agent detached under an earlier launch is still a descendant
-// of the worker: it is older than the launch that runs now, and it is work.
+// of the worker, outside the tree of the bridge that runs now, and it is work.
 // A descendant that started after the session was configured was
 // started by the agent, even when it runs the very node the bridge runs on
 // — with one exception the scan proves per process, parent first from the
@@ -182,8 +182,7 @@ type ScanContext struct {
 	// HarnessAgeMs is the age of the harness's configured session in ms;
 	// nil before it exists.
 	HarnessAgeMs *int64
-	// Launch is the start of the launch's bridge, as instants on the clock
-	// of SampledMs.
+	// Launch is the launch's bridge and its start, on the clock of SampledMs.
 	Launch bridgeStart
 	// SampledMs is the instant the ages in the table were measured at.
 	SampledMs int64
@@ -332,10 +331,11 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 // harness's own, computed parent first from the worker. Two proofs, each
 // per process and never a subtree:
 //
-//   - started by this launch before readiness: the descendant already ran
+//   - part of this launch before readiness: the descendant already ran
 //     when the harness session was configured, and no earlier launch can
-//     have left it (workFactsStartedByLaunch). Before that moment every
-//     tree process is a helper, so a nil harness age owns the whole tree;
+//     have left it (workFactsNotLeftBehind), or it is the bridge itself.
+//     Before that moment every tree process is a helper, so a nil harness
+//     age owns the whole tree;
 //   - provenance: the parent is harness-owned and the executable is one
 //     of the harness's declared lazy helpers inside this launch's managed
 //     harness install root.
@@ -377,8 +377,9 @@ func workFactsHarnessOwned(rows []ProcRow, rowByPid map[uint32]*ProcRow, childre
 		// reported as work, so uncertainty shows a process and never hides
 		// one.
 		_, underBridge := bridge[row.Pid]
-		if scan.HarnessAgeMs == nil || row.AgeMs >= core.SaturatingAddInt64(*scan.HarnessAgeMs, scan.ResolutionMs) &&
-			(underBridge || workFactsStartedByLaunch(row, scan)) {
+		if scan.HarnessAgeMs == nil || row.Pid == scan.Launch.BridgePID ||
+			row.AgeMs >= core.SaturatingAddInt64(*scan.HarnessAgeMs, scan.ResolutionMs) &&
+				(underBridge || workFactsNotLeftBehind(row, scan)) {
 			owned[row.Pid] = struct{}{}
 			queue = append(queue, row.Pid)
 		}
@@ -413,23 +414,19 @@ func workFactsHarnessOwned(rows []ProcRow, rowByPid map[uint32]*ProcRow, childre
 	return owned
 }
 
-// workFactsStartedByLaunch is whether row's age proves that no earlier launch
-// of the harness left it: this launch is the worker's first, or row started
-// after this launch began, or before the first one did. As at readiness, a
-// start within the ages' resolution of either instant proves nothing. The
-// bridge starts that close to the beginning of its launch, which is why it
-// and its descendants are recognized by its process ID instead.
-func workFactsStartedByLaunch(row *ProcRow, scan *ScanContext) bool {
+// workFactsNotLeftBehind is whether row, which is not under the bridge, can
+// still not be something an earlier launch of the harness left: this launch is
+// the worker's first, or row ran before the first one began. As at readiness, a
+// start within the ages' resolution of that instant proves nothing. A process
+// younger than this launch proves nothing either, because what an earlier
+// launch left can start another one at any time.
+func workFactsNotLeftBehind(row *ProcRow, scan *ScanContext) bool {
 	launch := scan.Launch
 	if launch.BeganMs == 0 {
 		return false
 	}
-	if launch.BeganMs == launch.FirstBeganMs {
-		return true
-	}
-	launchAge := core.SaturatingSubInt64(scan.SampledMs, launch.BeganMs)
 	firstAge := core.SaturatingSubInt64(scan.SampledMs, launch.FirstBeganMs)
-	return core.SaturatingAddInt64(row.AgeMs, scan.ResolutionMs) <= launchAge ||
+	return launch.BeganMs == launch.FirstBeganMs ||
 		row.AgeMs >= core.SaturatingAddInt64(firstAge, scan.ResolutionMs)
 }
 

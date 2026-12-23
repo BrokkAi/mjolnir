@@ -85,6 +85,11 @@ func reserveIdleForPark(ctx context.Context, relay *RelayCell, envelope core.Rel
 	learned.processes = processes
 
 	return RelayWriteValue(relay, func(guard *DurableRelay) core.RelayResponseEnvelope {
+		// The list takes long enough for the caller's connection to end
+		// meanwhile. Nobody would then release a barrier taken here.
+		if ctx.Err() != nil {
+			return *refuse("the connection that asked has ended")
+		}
 		if refused := blocked(guard, false); refused != nil {
 			return *refused
 		}

@@ -59,6 +59,24 @@ func TestAParkIsRefusedWhenTheProcessTableCannotBeRead(t *testing.T) {
 	}
 }
 
+// A reservation that nobody receives would hold its barrier for good.
+func TestAParkLeavesNoBarrierWhenItsConnectionEndsDuringTheScan(t *testing.T) {
+	relay := NewRelayCell(readySuspendRelay(t, t.TempDir()))
+	defer relay.Close()
+	connection, end := context.WithCancel(context.Background())
+	defer end()
+	observer := workFactsTestObserver("park", 4_000_000)
+	response := reserveIdleForPark(connection, relay, relayRequest("abandoned", core.RelayRequestReserveIdle{
+		CommandID: "abandoned-command", Park: &core.IdleParkTerms{},
+	}), nil, &observer, nil, func(*WorkObserver) core.Observed[core.ProcessFacts] {
+		end()
+		return parkNoProcesses(nil)
+	})
+	if ordinal, refused := parkAnswer(t, relay, "abandoned-command", response); ordinal != nil || parkHasBarrier(relay) {
+		t.Fatalf("an abandoned park took the reservation: ordinal %v, refused %q", ordinal, refused)
+	}
+}
+
 // Work that begins after the processes were listed can have started one that
 // the list does not show. That holds for work that is over again by the time
 // of the decision, and for work the journal does not record.
