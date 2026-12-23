@@ -64,13 +64,23 @@ var opencodeReviewerDroppedConfig = []string{
 	"formatter", "lsp",
 }
 
-// reviewerProfileStage stages the reviewer's private home from the
-// session's: the login and provider settings, without
+// reviewerHomesDirectory holds the private homes of a worker's reviewers,
+// under the worker root: whatever removes a stopped worker's root removes
+// them with it, however the worker ended.
+const reviewerHomesDirectory = "guardian"
+
+// clearReviewerHomes removes the reviewer homes a killed worker left in root.
+func clearReviewerHomes(root string) {
+	reviewerRemoveProfile(filepath.Join(root, reviewerHomesDirectory))
+}
+
+// reviewerProfileStage stages the reviewer's private home, under the worker
+// root, from the session's: the login and provider settings, without
 // the session's hooks, permission exceptions, or MCP registrations. It
 // points environment and args at the new home and returns its directory,
 // which the caller removes once the reviewer is gone; "" when the harness
 // keeps no staged home to copy.
-func reviewerProfileStage(harness core.HarnessKind, environment map[string]string, args []string) (string, error) {
+func reviewerProfileStage(root string, harness core.HarnessKind, environment map[string]string, args []string) (string, error) {
 	if harness == core.HarnessKindDsh || harness == core.HarnessKindMcode {
 		return "", nil
 	}
@@ -81,7 +91,13 @@ func reviewerProfileStage(harness core.HarnessKind, environment map[string]strin
 		return "", nil
 	}
 	source := harness.HomeFromEnvironment(value)
-	profile, err := os.MkdirTemp("", "mj-guardian-")
+	homes := filepath.Join(root, reviewerHomesDirectory)
+	if err := os.MkdirAll(homes, 0o700); err != nil {
+		return "", err
+	}
+	// Each reviewer has a home of its own: a replacement can start while the
+	// reviewer it replaces is still being stopped.
+	profile, err := os.MkdirTemp(homes, "")
 	if err != nil {
 		return "", err
 	}

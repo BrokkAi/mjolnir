@@ -353,6 +353,15 @@ func (s *LaunchSpec) Clone() LaunchSpec {
 	return clone
 }
 
+// workerRoot is the worker root this launch belongs to: the directory of its
+// supervisor spec. It is false for a launch without one.
+func (s *LaunchSpec) workerRoot() (string, bool) {
+	if s.BridgeSpecPath == nil {
+		return "", false
+	}
+	return workerRuntimePathParent(*s.BridgeSpecPath)
+}
+
 // StartupModel is the model the harness opens its session on: the one this
 // session accepted, else the one it was created for.
 //
