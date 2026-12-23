@@ -41,6 +41,7 @@ func reviewerAdmissionAcquire(relay *RelayCell, label string) (*ReviewerAdmissio
 		id := owner.nextReviewerAdmission + 1
 		owner.nextReviewerAdmission = id
 		owner.reviewerAdmissions[id] = label
+		owner.unjournaledAdmissions++
 		return &ReviewerAdmission{relay: relay, id: id}, nil
 	})
 }

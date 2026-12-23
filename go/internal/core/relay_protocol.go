@@ -1208,6 +1208,9 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 	case RelayRequestDrainMailbox, RelayRequestAckMailbox:
 		return 33
 	case RelayRequestReserveIdle:
+		if request.Park != nil {
+			return RelayIdleParkProtocol
+		}
 		return 21
 	case RelayRequestReserveSuspendIdle:
 		return RelayAtomicSuspendProtocol
@@ -2922,6 +2925,20 @@ type RelayRequestReserveIdle struct {
 	// understood, from RelaySessionTerminalProtocol on; an older worker
 	// hosts no terminal.
 	Unrequested bool `json:"unrequested,omitempty"`
+	// Park: the reservation is for stopping the worker because its session is
+	// idle, and nobody asked for that. The worker decides under stricter
+	// rules than for a replacement, whatever Unrequested says, and applies
+	// them again when an accepted command ID is repeated. Protocol
+	// RelayIdleParkProtocol.
+	Park *IdleParkTerms `json:"park,omitempty"`
+}
+
+// IdleParkTerms is what a session must meet, beyond being idle, for its
+// worker to be parked.
+type IdleParkTerms struct {
+	// MinIdleMs is how long the session must have been idle, measured by the
+	// worker from the later of its own start and the end of its last work.
+	MinIdleMs uint64 `json:"min_idle_ms"`
 }
 
 func (RelayRequestReserveIdle) isRelayRequest() {}
@@ -4188,6 +4205,9 @@ func (v RelayResponsePayloadCommandRetentionState) MarshalJSON() ([]byte, error)
 // Ordinal nil means work won the race; no barrier or other mutation occurred.
 type RelayResponsePayloadIdleReservation struct {
 	Ordinal *uint64 `json:"ordinal"`
+	// Refused says, in English for logs, why a reservation with park terms
+	// was refused. Nil for every other answer.
+	Refused *string `json:"refused,omitempty"`
 }
 
 func (RelayResponsePayloadIdleReservation) isRelayResponsePayload() {}

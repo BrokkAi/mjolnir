@@ -2015,16 +2015,19 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// work when a turn ends (SessionManagedSubagentEnv, set by the controller
 	// for every sub-agent, and no ReviewerLaunch): an ordinary session has
 	// no parent to report to, and a reviewer's verdict names no working tree.
+	// Every worker can look at its processes, to decide whether it may be
+	// parked.
+	observer := &WorkObserver{
+		SessionID:     config.SessionID,
+		WorkerPID:     uint32(os.Getpid()),
+		Directory:     config.Cwd,
+		Git:           "git",
+		HarnessLaunch: durableRelay.HarnessLaunchClock(),
+		Children:      &ObserverChildren{},
+	}
 	var capture *WorkObserver
 	if config.IsManagedSubagent() && config.ReviewerLaunch == nil {
-		capture = &WorkObserver{
-			SessionID:     config.SessionID,
-			WorkerPID:     uint32(os.Getpid()),
-			Directory:     config.Cwd,
-			Git:           "git",
-			HarnessLaunch: durableRelay.HarnessLaunchClock(),
-			Children:      &ObserverChildren{},
-		}
+		capture = observer
 	}
 	relay := NewRelayCell(durableRelay)
 	relay.rootOwner = owner
@@ -2219,6 +2222,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	runtime.preparationCancel = preparationCancel
 	runtime.hasSubagentTools = hasSubagentRole
 	runtime.presence = presence
+	runtime.observer = observer
 	antigravityRefresh := newAntigravityRefreshChannel()
 	runtime.antigravityRefresh = antigravityRefresh
 	monitors := newTaskMonitors(config.Harness, credentials)
@@ -4075,7 +4079,10 @@ type connectionRuntime struct {
 	// antigravityRefresh sends idle reservations' refresh requests to the
 	// relay coordinator; nil where no coordinator serves them.
 	antigravityRefresh *antigravityRefreshChannel
-	projectMemory      projectMemoryEndpoint
+	// observer looks at the worker's processes for a park reservation; nil
+	// where none is hosted, which refuses the park.
+	observer      *WorkObserver
+	projectMemory projectMemoryEndpoint
 	// commands is the ACP coordinator's command channel, or nil once the
 	// session is sealed and no ACP runtime is left to serve scratch prompts.
 	commands *commandChannel
@@ -5207,14 +5214,20 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 			var err error
 			var reservationCommandID string
 			isReservation, suspendReservation := false, false
+			var parkTerms *core.IdleParkTerms
 			switch reserve := envelope.Request.(type) {
 			case core.RelayRequestReserveIdle:
-				reservationCommandID, isReservation = reserve.CommandID, true
+				reservationCommandID, isReservation, parkTerms = reserve.CommandID, true, reserve.Park
 			case core.RelayRequestReserveSuspendIdle:
 				reservationCommandID, isReservation, suspendReservation = reserve.CommandID, true, true
 			default:
 			}
-			if isReservation {
+			if parkTerms != nil {
+				response = reserveIdleForPark(ctx, relay, envelope, attachPreparation, runtime.observer, antigravityRefresh, scanProcesses)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+			} else if isReservation {
 				// Admission and the reservation happen under the relay lock;
 				// a scan in between only supplies the epoch it synchronized
 				// to, which the second hold checks against the current one.

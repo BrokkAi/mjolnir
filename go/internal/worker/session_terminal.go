@@ -106,6 +106,7 @@ func admitCounted(relay *RelayCell, count func(*DurableRelay) *int, refusal stri
 			return struct{}{}, errors.New(refusal)
 		}
 		*count(owner)++
+		owner.unjournaledAdmissions++
 		return struct{}{}, nil
 	})
 	if err != nil {
