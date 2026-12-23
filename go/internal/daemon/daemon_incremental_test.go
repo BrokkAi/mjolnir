@@ -130,7 +130,7 @@ func TestIncrementalAttentionRelations(t *testing.T) {
 		next := p
 		edit(&next)
 		update(&p, &next, nil)
-		full := projectStates(&next, attnRecordIDs(&next), nil)
+		full := projectStates(&next, attnRecordIDs(&next), nil, nil)
 		if got := attnValues(next.Metadata.SessionAttention); !reflect.DeepEqual(got, full.states) {
 			t.Fatalf("step %d: attention got %v want %v", i, got, full.states)
 		}

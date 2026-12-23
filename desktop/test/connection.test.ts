@@ -2,9 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Connections, type ConnectionState, type Persisted } from '../electron/connections.ts';
 import { applyConnectionSnapshot } from '../src/app/connectionState.ts';
+import type { Fetch, Probe } from '../electron/daemon.ts';
 import { forward } from '../electron/proxy.ts';
 import { installMjolnir } from '../electron/installer.ts';
-import { fakeMj, startFakeDaemon } from './fake-daemon.ts';
+import { fakeMj, probeWith, startFakeDaemon } from './fake-daemon.ts';
+
+/** For tests that add no remote. */
+const unprobed: Probe = async url => { throw new Error(`unexpected probe of ${url}`); };
 
 async function setup(code = '111111', options: { notices?: string[]; predatesLocalSignIn?: boolean } = {}) {
   const daemon = await startFakeDaemon(code);
@@ -16,6 +20,7 @@ async function setup(code = '111111', options: { notices?: string[]; predatesLoc
   const seen: ConnectionState[] = [];
   const connections: Connections = new Connections({
     fetch: (url, init) => fetch(url, init),
+    probe: probeWith((url, init) => fetch(url, init)),
     findLocal: async () => mj.command,
     env: process.env,
     load: async () => saved,
@@ -227,7 +232,7 @@ test('the installer script is fed on standard input while its output is read, an
 // it before the caller reads the proxied response.
 test('forwarded responses own their upstream body stream and propagate cancellation and errors', async () => {
   const connections = new Connections({
-    fetch: async () => new Response(null, { status: 204 }),
+    fetch: async () => new Response(null, { status: 204 }), probe: unprobed,
     findLocal: async () => ({ path: 'mj', prefix: [] }),
     env: process.env,
     load: async () => ({
@@ -322,7 +327,7 @@ test('forwarded responses own their upstream body stream and propagate cancellat
 
 test('a scoped action is refused if the selected connection changes during admission', async () => {
   const connections = new Connections({
-    fetch: async () => new Response(null, { status: 204 }),
+    fetch: async () => new Response(null, { status: 204 }), probe: unprobed,
     findLocal: async () => ({ path: 'mj', prefix: [] }),
     env: process.env,
     load: async () => ({
@@ -378,7 +383,7 @@ for (const [method, path, payload] of [
 ] as const) {
   test(`a lost response cannot replay ${method} ${path}`, async () => {
     const connections = new Connections({
-      fetch: async () => new Response(null, { status: 204 }),
+      fetch: async () => new Response(null, { status: 204 }), probe: unprobed,
       findLocal: async () => { throw new Error('discovery unavailable'); },
       env: process.env,
       load: async () => ({ activeId: 'local', remotes: [] }),
@@ -403,7 +408,7 @@ for (const [method, path, payload] of [
 
 test('unlock expires a scoped renderer lock while daemon admission waits', async () => {
   const connections = new Connections({
-    fetch: async () => new Response(null, { status: 204 }),
+    fetch: async () => new Response(null, { status: 204 }), probe: unprobed,
     findLocal: async () => ({ path: 'mj', prefix: [] }), env: process.env,
     load: async () => ({ activeId: 'remote-1', remotes: [{ id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: null }] }),
     save: async () => undefined,
@@ -430,7 +435,7 @@ test('unlock expires a scoped renderer lock while daemon admission waits', async
 
 test('notification destinations include local even when discovery fails', async () => {
   const connections = new Connections({
-    fetch: async () => new Response(null, { status: 204 }),
+    fetch: async () => new Response(null, { status: 204 }), probe: unprobed,
     findLocal: async () => { throw new Error('daemon unavailable'); }, env: process.env,
     load: async () => ({ activeId: 'local', remotes: [
       { id: 'remote-1', name: 'forge', origin: 'http://first.invalid', cookie: null },
@@ -447,7 +452,7 @@ test('notification destinations include local even when discovery fails', async 
 
 test('a queued presence request cannot adopt a new daemon after selection changes', async () => {
   const connections = new Connections({
-    fetch: async () => new Response(null, { status: 204 }),
+    fetch: async () => new Response(null, { status: 204 }), probe: unprobed,
     findLocal: async () => ({ path: 'mj', prefix: [] }), env: process.env,
     load: async () => ({ activeId: 'remote-1', remotes: [
       { id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: null },
@@ -477,7 +482,7 @@ test('a queued presence request cannot adopt a new daemon after selection change
 
 test('a scoped lock request expires if unlocked during admission', async () => {
   const connections = new Connections({
-    fetch: async () => new Response(null, { status: 204 }),
+    fetch: async () => new Response(null, { status: 204 }), probe: unprobed,
     findLocal: async () => ({ path: 'mj', prefix: [] }), env: process.env,
     load: async () => ({ activeId: 'remote-1', remotes: [{ id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: null }] }),
     save: async () => undefined,
@@ -507,7 +512,8 @@ test('connection changes and local discovery continue after persistence failures
   let discoveryAttempts = 0;
   const failure = new Error('disk is full');
   const connections = new Connections({
-    fetch: async () => new Response(JSON.stringify({ signed_in: false }), { status: 200 }),
+    fetch: async () => new Response(null, { status: 204 }),
+    probe: probeWith(async () => viewer()),
     findLocal: async () => { discoveryAttempts++; throw new Error('local unavailable'); },
     env: process.env,
     load: async () => ({ activeId: 'remote-1', remotes: [
@@ -533,7 +539,7 @@ test('connection changes and local discovery continue after persistence failures
 
 test('document scope rejects queued old requests while permitting the new document to start', async () => {
   const connections = new Connections({
-    fetch: async () => new Response(null, { status: 204 }),
+    fetch: async () => new Response(null, { status: 204 }), probe: unprobed,
     findLocal: async () => ({ path: 'mj', prefix: [] }), env: process.env,
     load: async () => ({ activeId: 'remote-1', remotes: [
       { id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: null },
@@ -570,7 +576,7 @@ test('document scope rejects queued old requests while permitting the new docume
 
 test('late same-origin response cannot replace the new selection cookie', async () => {
   const connections = new Connections({
-    fetch: async () => new Response(null, { status: 204 }),
+    fetch: async () => new Response(null, { status: 204 }), probe: unprobed,
     findLocal: async () => ({ path: 'mj', prefix: [] }), env: process.env,
     load: async () => ({ activeId: 'remote-1', remotes: [
       { id: 'remote-1', name: 'first', origin: 'http://shared.invalid', cookie: 'mj_session=first' },
@@ -599,7 +605,7 @@ test('late same-origin response cannot replace the new selection cookie', async 
 
 test('notification action 401 reports stale without replaying or renewing cookies', async () => {
   const connections = new Connections({
-    fetch: async () => new Response(null, { status: 204 }),
+    fetch: async () => new Response(null, { status: 204 }), probe: unprobed,
     findLocal: async () => { throw new Error('discovery unavailable'); }, env: process.env,
     load: async () => ({ activeId: 'local', remotes: [] }), save: async () => undefined,
   });
@@ -625,7 +631,7 @@ test('new document requests can wait for the initial saved selection', async () 
   let load!: (value: Persisted) => void;
   const pending = new Promise<Persisted>(resolve => { load = resolve; });
   const connections = new Connections({
-    fetch: async () => new Response(null, { status: 204 }), findLocal: async () => ({ path: 'mj', prefix: [] }),
+    fetch: async () => new Response(null, { status: 204 }), probe: unprobed, findLocal: async () => ({ path: 'mj', prefix: [] }),
     env: process.env, load: () => pending, save: async () => undefined,
   });
   const { AttentionContexts, documentScope } = await import('../electron/attentionContext.ts');
@@ -643,7 +649,7 @@ test('new document requests can wait for the initial saved selection', async () 
 test('ordinary local transport recovery keeps its document guard through retry', async () => {
   for (const invalidate of [false, true]) {
     const connections = new Connections({
-      fetch: async () => new Response(null, { status: 204 }),
+      fetch: async () => new Response(null, { status: 204 }), probe: unprobed,
       findLocal: async () => { throw new Error('discovery unavailable'); }, env: process.env,
       load: async () => ({ activeId: 'local', remotes: [] }), save: async () => undefined,
     });
@@ -673,7 +679,7 @@ test('ordinary local transport recovery keeps its document guard through retry',
 
 test('remote notification action 401 keeps the ordinary signed-out response', async () => {
   const connections = new Connections({
-    fetch: async () => new Response(null, { status: 204 }),
+    fetch: async () => new Response(null, { status: 204 }), probe: unprobed,
     findLocal: async () => ({ path: 'mj', prefix: [] }), env: process.env,
     load: async () => ({ activeId: 'remote-1', remotes: [
       { id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: 'mj_session=old' },
@@ -688,7 +694,7 @@ test('remote notification action 401 keeps the ordinary signed-out response', as
 
 test('a lost response cannot replay terminal input', async () => {
   const connections = new Connections({
-    fetch: async () => new Response(null, { status: 204 }),
+    fetch: async () => new Response(null, { status: 204 }), probe: unprobed,
     findLocal: async () => { throw new Error('discovery unavailable'); },
     env: process.env,
     load: async () => ({ activeId: 'local', remotes: [] }),
@@ -708,7 +714,7 @@ test('a lost response cannot replay terminal input', async () => {
 
 test('terminal input is not sent after its daemon selection changes away and back', async () => {
   const connections = new Connections({
-    fetch: async () => new Response(null, { status: 204 }),
+    fetch: async () => new Response(null, { status: 204 }), probe: unprobed,
     findLocal: async () => ({ path: 'mj', prefix: [] }), env: process.env,
     load: async () => ({ activeId: 'remote-1', remotes: [
       { id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: null },
@@ -743,12 +749,13 @@ function deferred<T = void>() {
 const input = { name: ' forge ', url: 'forge.invalid:3765', token: 'probe' };
 const viewer = () => Response.json({ signed_in: false });
 
-function controlledConnections(options: Partial<ConstructorParameters<typeof Connections>[0]> = {}) {
+function controlledConnections({ fetch = async () => viewer(), ...options }: Partial<ConstructorParameters<typeof Connections>[0]> = {}) {
   const saves: Persisted[] = [];
   const changes: ConnectionState[] = [];
   const connections: Connections = new Connections({
     env: process.env,
-    fetch: async () => viewer(),
+    fetch,
+    probe: probeWith(fetch),
     load: async () => ({
       activeId: 'one',
       remotes: ['one', 'two'].map(id => ({ id, name: id, origin: `https://${id}.invalid`, cookie: null })),
@@ -823,6 +830,58 @@ test('invalid and failed probes leave the saved list and selection untouched', a
   for (const url of ['ftp://host', 'http://', input.url]) {
     assert.equal((await connections.connectRemote({ ...input, url })).status, 'error');
   }
+  assert.deepEqual(connections.state(), before);
+  assert.deepEqual(saves, []);
+});
+
+/** Redirects each listed address; every other one answers as a daemon. */
+const redirecting = (redirects: Record<string, string>): Fetch => async url =>
+  redirects[url] ? new Response(null, { status: 302, headers: { location: redirects[url] } }) : viewer();
+
+test('a redirected address is saved as the origin that answered, once', async () => {
+  const { connections, saves } = controlledConnections({
+    fetch: redirecting({
+      'http://forge.invalid/auth/session': 'https://forge.invalid/auth/session',
+      'https://forge.invalid/auth/session': 'https://canonical.invalid/auth/session',
+      'http://two.invalid/auth/session': 'https://two.invalid/auth/session',
+    }),
+  });
+  await connections.start();
+  const added = await connections.connectRemote({ ...input, name: '', url: 'http://forge.invalid' });
+  assert.deepEqual(added, { status: 'connected', id: connections.selectedId, name: 'canonical.invalid' });
+  assert.equal(connections.target()?.origin, 'https://canonical.invalid');
+  // It ends at a daemon already saved: that one is selected, not a second.
+  assert.deepEqual(await connections.connectRemote({ ...input, url: 'http://two.invalid' }), { status: 'connected', id: 'two', name: 'two' });
+  assert.deepEqual(saves.at(-1)?.remotes.map(remote => remote.origin), ['https://one.invalid', 'https://two.invalid', 'https://canonical.invalid']);
+});
+
+test('a redirect to an address the app could not use, or that drops encryption, saves nothing', async () => {
+  const asked: string[] = [];
+  const network = redirecting({
+    'https://plain.invalid/auth/session': 'http://plain.invalid/auth/session',
+    'https://detour.invalid/auth/session': 'https://hop.invalid/auth/session',
+    'https://hop.invalid/auth/session': 'http://detour.invalid/auth/session',
+    'https://scheme.invalid/auth/session': 'ftp://scheme.invalid/auth/session',
+    'https://path.invalid/auth/session': 'https://path.invalid/mjolnir/auth/session',
+    'https://query.invalid/auth/session': 'https://query.invalid/auth/session?next=secret',
+  });
+  const { connections, saves } = controlledConnections({ fetch: (url, init) => { asked.push(url); return network(url, init); } });
+  await connections.start();
+  const before = connections.state();
+  const refusal = async (url: string) => {
+    const result = await connections.connectRemote({ ...input, url });
+    assert.equal(result.status, 'error');
+    return result.status === 'error' ? result.error : '';
+  };
+  const plaintext = (from: string, to: string) => `${from} redirects to ${to}, which is not encrypted. To connect without encryption, enter that address.`;
+  const elsewhere = (from: string, to: string) => `${from} redirects to ${to}, which is not the address of a Mjolnir daemon.`;
+  assert.equal(await refusal('plain.invalid'), plaintext('https://plain.invalid', 'http://plain.invalid'));
+  assert.equal(await refusal('https://detour.invalid'), plaintext('https://detour.invalid', 'http://detour.invalid'));
+  assert.equal(await refusal('https://scheme.invalid'), elsewhere('https://scheme.invalid', 'ftp://scheme.invalid/auth/session'));
+  // Refused before the address is asked, not after.
+  assert.deepEqual(asked.filter(url => !url.startsWith('https:')), []);
+  assert.equal(await refusal('https://path.invalid'), elsewhere('https://path.invalid', 'https://path.invalid/mjolnir/auth/session'));
+  assert.equal(await refusal('https://query.invalid'), elsewhere('https://query.invalid', 'https://query.invalid/auth/session'));
   assert.deepEqual(connections.state(), before);
   assert.deepEqual(saves, []);
 });

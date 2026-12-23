@@ -492,6 +492,18 @@ func (r *RuntimeState) projectBrowserConversation(ctx context.Context, shutdown 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if parked := withOwner(r, func(owner *runtimeStateOwner) *core.SessionRecord {
+		state := &owner.controllerField.State
+		record := state.Sessions.GetShared(id)
+		if !owner.transcripts.ContainsKey(id) && parkedRoot(record, &state.Subagents) {
+			return record
+		}
+		return nil
+	}); parked != nil {
+		if _, err := r.loadParkedTail(ctx, parked); err != nil {
+			return nil, err
+		}
+	}
 	var (
 		capture   browserProjectionCapture
 		flightKey browserOneShotKey

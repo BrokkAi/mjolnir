@@ -805,6 +805,17 @@ func TestADecisionCardFollowsTheCapturedSessionRecord(t *testing.T) {
 	if card := published("dec_c1"); card.HiddenInPriority {
 		t.Fatalf("expected a visible card after stopping and unmuting: %+v", card)
 	}
+	movesRawExec(t, "UPDATE sessions SET state='parked' WHERE session_id=?1", lead.ID)
+	setRecord(core.SessionStateParked, false)
+	if published("dec_c1").HiddenInPriority {
+		t.Fatal("parking hid the question")
+	}
+	if _, err := state.RespondDecision(ctx, store.RespondDecisionInput{SessionID: lead.ID, DecisionID: "dec_c1", Kind: core.DecisionResponseKindOption, OptionID: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := state.runtimePublication(); err != nil || p.DecisionCards.ContainsKey("dec_c1") {
+		t.Fatalf("parked decision did not close: %v", err)
+	}
 }
 
 // A session destroyed with data loss has its cards deleted by the store

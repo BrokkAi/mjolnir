@@ -393,6 +393,8 @@
       "other": "Le champ « %s » exige au moins %d sélections."
     },
     "%s or %s": "%s ou %s",
+    "%s redirects to %s, which is not encrypted. To connect without encryption, enter that address.": "%s redirige vers %s, qui n’est pas chiffrée. Pour vous connecter sans chiffrement, saisissez cette adresse.",
+    "%s redirects to %s, which is not the address of a Mjolnir daemon.": "%s redirige vers %s, qui n’est pas l’adresse d’un démon Mjolnir.",
     "%s remaining": "%s restants",
     "%s reserved": "%s réservés",
     "%s runs a shell command in this session": "%s exécute une commande shell dans cette session",
