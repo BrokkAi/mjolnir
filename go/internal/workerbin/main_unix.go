@@ -19,13 +19,12 @@ import (
 )
 
 // acquireRootOwner takes ownership of a worker run's root: the lock
-// descriptor the login re-exec carried, or the lock itself, then prepares
-// startup.
-func acquireRootOwner(root string, lockFD *int32, loginEnvironmentReady bool) (*worker.WorkerRootOwner, error) {
+// descriptor and attempt the login re-exec carried, or the lock itself.
+func acquireRootOwner(root string, lockFD *int32, attempt string) (*worker.WorkerRootOwner, error) {
 	var owner *worker.WorkerRootOwner
 	var err error
 	if lockFD != nil {
-		owner, err = worker.WorkerRootOwnerFromReexec(root, int(*lockFD))
+		owner, err = worker.WorkerRootOwnerFromReexec(root, int(*lockFD), attempt)
 	} else {
 		owner, err = worker.WorkerRootOwnerAcquirePublished(root)
 	}
@@ -45,8 +44,8 @@ func prepareRootOwner(owner *worker.WorkerRootOwner, reexec bool) error {
 // checkpoint-only worker needs), applies the launch's image environment,
 // target settings and credential policy, and re-executes the worker with
 // exactly that environment, `--login-environment-ready` and, for a worker
-// run, `--worker-root-lock-fd`. It returns only when the exec failed; the
-// root lock is then no longer inheritable.
+// run, `--worker-root-lock-fd` and `--worker-attempt`. It returns only when
+// the exec failed; the root lock is then no longer inheritable.
 //
 // Lifecycle probes identify the installed `hel worker run --root` prefix,
 // so the re-exec keeps every argument intact, argv[0] included. On Linux it
@@ -128,9 +127,6 @@ func bootstrapLoginEnvironmentReexec(command workerCommand, needsLogin bool, own
 			return err
 		}
 	}
-	if owner != nil {
-		environment["MJ_WORKER_ATTEMPT"] = owner.Attempt()
-	}
 	// The worker consumes this setting from its launch map. It never enters
 	// the process environment where subprocesses could inherit it.
 	for _, name := range core.JevPrivateEnvironment {
@@ -170,7 +166,7 @@ func bootstrapLoginEnvironmentReexec(command workerCommand, needsLogin bool, own
 		if err != nil {
 			return err
 		}
-		arguments = append(arguments, "--worker-root-lock-fd", strconv.Itoa(fd))
+		arguments = append(arguments, "--worker-root-lock-fd", strconv.Itoa(fd), "--worker-attempt", owner.Attempt())
 	}
 	variables := make([]string, 0, len(environment))
 	for name, value := range environment {
