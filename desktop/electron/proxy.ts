@@ -120,7 +120,10 @@ export async function forward(request: Request, connections: Connections, fetchI
       headers: outgoing,
       body,
       signal: request.signal,
-      redirect: 'manual',
+      // A saved origin answers directly: connectRemote followed any redirect.
+      // Electron rejects 'manual' as well, but Node, which runs the unit
+      // tests, would pass the 3xx on.
+      redirect: 'error',
     });
     if (scope?.kind === 'notification' && usedLocal && response.status === 401) {
       await response.arrayBuffer().catch(() => undefined);
