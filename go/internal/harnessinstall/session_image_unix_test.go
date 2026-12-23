@@ -293,6 +293,9 @@ func TestGenericBaseBakesBothArchitecturesWithoutProjectLayers(t *testing.T) {
 					t.Fatalf("%s: %s", check.kind, layer)
 				}
 			}
+			if check.kind == core.HarnessKindAntigravity && !strings.Contains(layer, core.Pin(check.kind).Entrypoint+" --version || ") {
+				t.Fatalf("the image build does not run %s: %s", check.kind, layer)
+			}
 			if core.HarnessUsesNodeRuntime(check.kind) && !strings.Contains(layer, `mkdir -p "$HOME"`) {
 				t.Fatalf("%s: %s", check.kind, layer)
 			}
