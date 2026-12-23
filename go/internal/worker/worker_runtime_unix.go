@@ -1877,6 +1877,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	if err := clearSyncStaging(root); err != nil {
 		return err
 	}
+	clearReviewerHomes(root)
 	// A dead daemon can leave its socket inode behind. Remove it before
 	// journal recovery so controller liveness can distinguish a worker that
 	// is still starting from one that has published its endpoint.

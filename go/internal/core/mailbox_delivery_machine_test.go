@@ -1311,7 +1311,7 @@ func (m *mailModel) NextState(s mailState, action mailActionKind) (mailState, bo
 	case mailActionCheckMovingAdmission:
 		n.admissionChecked = true
 		moving := m.mutant != mailMutantRefuseMoving
-		n.movingRefused = Admit(SessionStateClosing, false, false, moving) != AdmissionAllowed
+		n.movingRefused = Admit(SessionStateClosing, false, moving) != AdmissionAllowed
 	case mailActionNotifyWhileBlocked:
 		n.paceChecked = true
 		effects := DeliveryStep(&n.machine, DeliveryEventPace{Sweep: false})

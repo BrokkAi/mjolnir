@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -200,15 +201,16 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		id                                        string
-		state                                     core.SessionState
-		noCopy, parked, mount, reviewer, borrowed bool
-		want                                      core.SessionState
+		id                                                    string
+		state                                                 core.SessionState
+		noCopy, parked, mount, reviewer, borrowed, autoResume bool
+		want                                                  core.SessionState
 	}{
 		{id: "unmirrored", state: core.SessionStateRunning, noCopy: true, want: core.SessionStateLost},
 		{id: "manual", state: core.SessionStateError, want: core.SessionStateError},
 		{id: "mounted", state: core.SessionStateRunning, mount: true, want: core.SessionStateError},
 		{id: "parked", state: core.SessionStateParked, parked: true, want: core.SessionStateLost},
+		{id: "parked-top-level", state: core.SessionStateParked, autoResume: true, want: core.SessionStateError},
 		{id: "reviewer", state: core.SessionStateRunning, reviewer: true, want: core.SessionStateLost},
 		{id: "borrowed", state: core.SessionStateRunning, borrowed: true, want: core.SessionStateLost},
 	} {
@@ -230,6 +232,15 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		}
 		if err := SaveSession(&member); err != nil {
 			t.Fatal(err)
+		}
+		if tc.autoResume {
+			_, err := submitDatabaseWrite("test publish parked top-level mirror", func(c *Connection) (struct{}, error) {
+				_, err := c.Exec(`INSERT INTO session_mirrors(session_id,generation,capture_ordinal,published_at,build_dir,manifest_json) VALUES (?,1,1,'2026-08-12T01:00:00Z','build','{}')`, member.ID)
+				return struct{}{}, err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
 		if tc.parked || tc.reviewer {
 			relation := testSubagent(parent.ID, member.ID)
@@ -287,6 +298,28 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		out, err := CommitEc2HostFenceGroup(group)
 		if err != nil || out.Skipped || len(out.Sessions) != 1 || out.Sessions[0].State != tc.want {
 			t.Fatalf("%s fence: %#v %v", tc.id, out, err)
+		}
+		if tc.autoResume {
+			replacement, err := LoadEc2HostReplacement("host")
+			if err != nil || replacement == nil {
+				t.Fatalf("load replacement: %#v, %v", replacement, err)
+			}
+			found := slices.ContainsFunc(replacement.SessionsToResume, func(candidate core.Ec2ResumeCandidate) bool {
+				return candidate.SessionID == member.ID && candidate.ExpectedUpdatedAt == out.Sessions[0].UpdatedAt
+			})
+			if !found {
+				t.Fatalf("parked top-level session is not an auto-resume candidate: %#v", replacement.SessionsToResume)
+			}
+			c, err := openReader(DatabasePath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var childRow bool
+			err = c.QueryRow("SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=?)", member.ID).Scan(&childRow)
+			c.Close()
+			if err != nil || childRow {
+				t.Fatalf("parked top-level fencing touched child metadata: %v, %v", childRow, err)
+			}
 		}
 		if tc.mount {
 			notices, err := LoadSessionNotices(member.ID)

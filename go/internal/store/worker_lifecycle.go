@@ -228,7 +228,7 @@ func (p *WorkerPermit) BeginUnpark(ctx context.Context, target core.TargetLocato
 		return err
 	}
 	return p.beginBoot(func(id string) error {
-		return BeginSubagentUnpark(ctx, p.SessionID(), &WorkerRestartIntent{OperationID: id, Target: target}, destination, stagedAwsProfile)
+		return BeginSessionUnpark(ctx, p.SessionID(), &WorkerRestartIntent{OperationID: id, Target: target}, destination, stagedAwsProfile)
 	})
 }
 

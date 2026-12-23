@@ -1521,12 +1521,9 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 			}
 		}
 		if strings.TrimSpace(text) != "" {
-			directory := ""
-			if socket := launch.SubagentMCPSocket; socket != nil {
-				if parent, ok := workerRuntimePathParent(socket.Path); ok {
-					directory = parent
-				}
-			}
+			// Under the worker root, which Destroy removes, for every launch
+			// that has one.
+			directory, _ := launch.workerRoot()
 			file, err := os.CreateTemp(directory, ".tmp")
 			if err != nil {
 				return nil, err

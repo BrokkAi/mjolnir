@@ -302,7 +302,10 @@ func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID 
 			return
 		}
 	}
+	// A parked sub-agent already reported its finish, so its loss is not news.
+	parkedSubagent := false
 	notify := withOwner(r, func(owner *runtimeStateOwner) bool {
+		parkedSubagent = changed.wasParked && owner.controller().State.IsSubagentSession(sessionID)
 		session := owner.controller().State.Sessions.GetShared(sessionID)
 		if session == nil || !changed.changed || session.State != changed.state || session.UpdatedAt != committedAt {
 			return false
@@ -315,8 +318,8 @@ func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID 
 		return true
 	})
 	if notify {
-		if changed.wasParked {
-			slog.Info("retired parked session on removed host", "session_id", sessionID)
+		if parkedSubagent {
+			slog.Info("retired parked sub-agent on removed host", "session_id", sessionID)
 		} else {
 			r.pushNotice(sessionID, detail)
 		}

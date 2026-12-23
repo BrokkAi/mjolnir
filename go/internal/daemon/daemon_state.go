@@ -1568,7 +1568,7 @@ func (r *RuntimeState) reportUndeliveredSessionMessage(ctx context.Context, targ
 		return err
 	}
 	enqueued, err := blocking(ctx, func() (store.Enqueued, error) {
-		return store.EnqueueMailboxEvent(eventKey, message.SenderID, string(eventJSON), true, false)
+		return store.EnqueueTurnMailboxEvent(eventKey, message.SenderID, string(eventJSON), true)
 	})
 	if err != nil {
 		return err
@@ -1613,7 +1613,7 @@ func (r *RuntimeState) deliverQueuedSessionMessage(ctx context.Context, sessionI
 			return 0, false, err
 		}
 		enqueued, err := blocking(ctx, func() (store.Enqueued, error) {
-			return store.EnqueueMailboxEvent(eventKey, sessionID, string(eventJSON), true, false)
+			return store.EnqueueTurnMailboxEvent(eventKey, sessionID, string(eventJSON), true)
 		})
 		if err != nil {
 			return 0, false, err

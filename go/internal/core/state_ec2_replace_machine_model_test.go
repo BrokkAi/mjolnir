@@ -630,7 +630,7 @@ func (a ec2FenceActor) Moves(s ec2FenceModel) iter.Seq2[string, ec2FenceModel] {
 				yield("resume candidate", s)
 			case 4:
 				if s.Parked && !s.ParkedLost {
-					d := Ec2FenceMemberDecision(Ec2FenceMemberInput{HasTarget: true, Parked: true})
+					d := Ec2FenceMemberDecision(Ec2FenceMemberInput{HasTarget: true, ParkedSubagent: true})
 					if d == Ec2FenceRetireToLostParkedSuppressed {
 						n := s
 						n.ParkedLost = true
@@ -1018,7 +1018,7 @@ func TestEc2ReplaceMachineSwapDestroyedRecords(t *testing.T) {
 			}
 		})
 	}
-	if got := Ec2FenceMemberDecision(Ec2FenceMemberInput{HasTarget: true, Reviewer: true, Parked: true}); got != Ec2FenceRetireToLostReviewer {
+	if got := Ec2FenceMemberDecision(Ec2FenceMemberInput{HasTarget: true, Reviewer: true, ParkedSubagent: true}); got != Ec2FenceRetireToLostReviewer {
 		t.Fatalf("reviewer classified as %v", got)
 	}
 }
@@ -1149,7 +1149,7 @@ func ec2FenceWithoutNilGuard(i Ec2FenceMemberInput) Ec2FenceDecision {
 	if i.Reviewer {
 		return Ec2FenceRetireToLostReviewer
 	}
-	if i.Parked {
+	if i.ParkedSubagent {
 		return Ec2FenceRetireToLostParkedSuppressed
 	}
 	if i.Borrowed || !i.HasRecoveryCopy {

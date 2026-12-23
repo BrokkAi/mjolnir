@@ -1370,7 +1370,9 @@ func deliverMailboxEventWithWakeRunner(ctx context.Context, state mailboxRecipie
 	} else {
 		detail = "recipient closed before delivery was confirmed"
 	}
-	refuseClosed := unparkParked
+	// As in store.DeliverableMailboxEvents: other mail to a top-level session
+	// waits, because the session can still be resumed.
+	refuseClosed := unparkParked && snapshot.IsSubagent
 	switch event.Body.(type) {
 	case core.MailboxEventBodyParentMessage, core.MailboxEventBodySessionMessage:
 		refuseClosed = true
