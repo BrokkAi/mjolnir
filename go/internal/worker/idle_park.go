@@ -119,16 +119,12 @@ func (r *DurableRelay) parkBlocker(request *core.RelayRequestReserveIdle, prepar
 	if r.verdictHarness == nil {
 		return "the session has no agent"
 	}
-	// A repeated command ID asks whether the reservation still holds. Its own
-	// barrier is the one thing that does not count against it.
-	var ownBarrier *string
+	// Submitting a command ID again answers with its first ordinal, which
+	// would grant a barrier that may be long gone.
 	if r.hasHandledCommand(request.CommandID) {
-		if !r.reservationBarrierLive(request.CommandID) {
-			return "this reservation was already cancelled or released"
-		}
-		ownBarrier = &request.CommandID
+		return "this reservation was already answered"
 	}
-	if busy := r.suspendBusyReasonIgnoringBarrier(preparation, ownBarrier); busy != nil {
+	if busy := r.suspendBusyReason(preparation); busy != nil {
 		if _, unknown := busy.(core.SuspendBusyReasonUnknownBackgroundWork); !unknown || !inventoryPending {
 			return busy.String()
 		}

@@ -21,8 +21,7 @@ import (
 
 // A process the agent started with setsid is ended by stopping the worker and
 // is known to nothing but the process table. Over a relay connection, it
-// refuses a park for as long as it lives, under a held reservation too, and
-// its exit allows the park.
+// refuses a park for as long as it lives, and its exit allows the park.
 func TestADetachedProcessRefusesAParkUntilItExits(t *testing.T) {
 	session := fmt.Sprintf("park-test-%d", os.Getpid())
 	durable := readySuspendRelay(t, t.TempDir())
@@ -81,11 +80,6 @@ func TestADetachedProcessRefusesAParkUntilItExits(t *testing.T) {
 	gone()
 	if ordinal, refused := request("after-exit"); ordinal == nil {
 		t.Fatalf("refused after the process exited: %s", refused)
-	}
-	pid = launch(302)
-	defer workFactsKill(pid)
-	if ordinal, refused := request("after-exit"); ordinal != nil || !strings.Contains(refused, "sleep 302") {
-		t.Fatalf("confirmed over a new process: ordinal %v, refused %q", ordinal, refused)
 	}
 }
 

@@ -2927,9 +2927,8 @@ type RelayRequestReserveIdle struct {
 	Unrequested bool `json:"unrequested,omitempty"`
 	// Park: the reservation is for stopping the worker because its session is
 	// idle, and nobody asked for that. The worker decides under stricter
-	// rules than for a replacement, whatever Unrequested says, and applies
-	// them again when an accepted command ID is repeated. Protocol
-	// RelayIdleParkProtocol.
+	// rules than for a replacement, whatever Unrequested says, and answers a
+	// command ID only once. Protocol RelayIdleParkProtocol.
 	Park *IdleParkTerms `json:"park,omitempty"`
 }
 

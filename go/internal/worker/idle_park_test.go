@@ -197,40 +197,16 @@ func TestAParkMeasuresIdleTimeFromTheWorkersStart(t *testing.T) {
 	}
 }
 
-// Repeating an accepted command ID asks again. It confirms the barrier while
-// nothing changed, and refuses for work that appeared under the barrier and
-// for a barrier that is gone.
-func TestARepeatedParkReservationIsCheckedAgain(t *testing.T) {
+// A command ID that was answered once must not be granted again: its barrier
+// may have been released since.
+func TestARepeatedParkReservationIsRefused(t *testing.T) {
 	relay := NewRelayCell(readySuspendRelay(t, t.TempDir()))
 	defer relay.Close()
-	first, refused := parkRequest(t, relay, "park-command", 0, parkNoProcesses)
-	if first == nil {
+	if ordinal, refused := parkRequest(t, relay, "park-command", 0, parkNoProcesses); ordinal == nil {
 		t.Fatal(refused)
 	}
-	relay.Write(func(owner *DurableRelay) {
-		rtMust(owner.ClaimPendingCommands(true))
-		rtMust(owner.RecordCheckpointReady("park-command"))
-	})
-	if again, refused := parkRequest(t, relay, "park-command", 0, parkNoProcesses); again == nil || *again != *first {
-		t.Fatalf("the held reservation was not confirmed: %v %q", again, refused)
-	}
-	if again, _ := parkRequest(t, relay, "park-command", 0, func(*WorkObserver) core.Observed[core.ProcessFacts] {
-		return core.ObservedKnown(core.ProcessFacts{Running: 1})
-	}); again != nil {
-		t.Fatal("confirmed over a process that appeared under the barrier")
-	}
-	relay.Write(func(owner *DurableRelay) { submitRelay(owner, "queued-command", prompt("next")) })
-	if again, _ := parkRequest(t, relay, "park-command", 0, parkNoProcesses); again != nil {
-		t.Fatal("confirmed over a prompt queued behind the barrier")
-	}
-
-	released := NewRelayCell(readySuspendRelay(t, t.TempDir()))
-	defer released.Close()
-	if ordinal, refused := parkRequest(t, released, "park-command", 0, parkNoProcesses); ordinal == nil {
-		t.Fatal(refused)
-	}
-	released.Write(func(owner *DurableRelay) { rtMust2(owner.CancelCheckpointBarrierOnDisconnect("park-command")) })
-	if again, _ := parkRequest(t, released, "park-command", 0, parkNoProcesses); again != nil {
-		t.Fatal("confirmed a reservation that was released")
+	relay.Write(func(owner *DurableRelay) { rtMust2(owner.CancelCheckpointBarrierOnDisconnect("park-command")) })
+	if again, _ := parkRequest(t, relay, "park-command", 0, parkNoProcesses); again != nil || parkHasBarrier(relay) {
+		t.Fatal("granted a reservation that was released")
 	}
 }
