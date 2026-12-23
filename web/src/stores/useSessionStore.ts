@@ -549,8 +549,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     useTranscriptStore.getState().clearAll();
     clearAllDraftState();
     clearAllElicitationDrafts();
-    useUiStore.getState().clearElicitationSubmissions();
-    useUiStore.getState().clearSkippedPriorityIds();
+    useUiStore.getState().clearViewerState();
     set({
       auth: 'signed_out',
       streamStatus: 'idle',

@@ -4,24 +4,42 @@ import { useUiStore } from '../../stores/useUiStore';
 
 type Answer = { kind: 'option'; option_id: string } | { kind: 'note'; note: string } | { kind: 'dismiss' };
 
-// Both native actions and mounted cards compete for the same pending slot.
-// Capture it synchronously so a remount or a second surface cannot submit twice.
+/**
+ * Run one request for a decision and return why it failed. Native actions and
+ * mounted cards compete for the same pending slot: it is taken synchronously,
+ * so a remount or a second surface cannot submit twice. A request that no
+ * longer holds the slot (the viewer signed out) settles nothing and returns null.
+ */
+export async function runDecisionRequest(
+  id: string,
+  request: () => Promise<unknown>,
+  onAccepted: () => void,
+): Promise<string | null> {
+  const ui = useUiStore.getState();
+  if (ui.decisionDrafts[id]?.pending) return null;
+  const flight = Symbol(id);
+  const owned = () => useUiStore.getState().decisionDrafts[id]?.pending === flight;
+  ui.setDecisionDraft(id, { pending: flight, error: null });
+  try {
+    await request();
+  } catch (error) {
+    if (!owned()) return null;
+    const message = error instanceof Error ? error.message : String(error);
+    ui.setDecisionDraft(id, { pending: null, error: message });
+    return message;
+  }
+  if (owned()) onAccepted();
+  return null;
+}
+
 export async function submitDecision(
   card: DecisionCard,
   answer: Answer,
   dispatch = useSessionStore.getState().dispatchAction,
 ): Promise<string | null> {
-  const ui = useUiStore.getState();
+  if (answer.kind === 'dismiss' && card.kind === 'review_checkin') return null;
   const id = card.decision_id;
-  if (ui.decisionDrafts[id]?.pending || (answer.kind === 'dismiss' && card.kind === 'review_checkin')) return null;
-  ui.setDecisionDraft(id, { pending: true, error: null });
-  try {
-    await dispatch({ action: 'respond-decision', session_id: card.session_id, decision_id: id, ...answer });
-    ui.clearDecisionDraft(id);
-    return null;
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    ui.setDecisionDraft(id, { pending: false, error: message });
-    return message;
-  }
+  return runDecisionRequest(id,
+    () => dispatch({ action: 'respond-decision', session_id: card.session_id, decision_id: id, ...answer }),
+    () => useUiStore.getState().clearDecisionDraft(id));
 }

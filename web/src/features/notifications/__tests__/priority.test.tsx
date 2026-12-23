@@ -299,7 +299,7 @@ it('dismisses a live launch alert and retains it as historical Activity', () => 
 
 it('shows an inert skeleton while a decision body streams without clearing its draft', () => {
   const item = priorityItem({ id: 'decision:d1', kind: 'decision', decision_id: 'd1', actions: { skip: true } });
-  useUiStore.getState().setDecisionDraft('d1', { draft: 'keep me', selected: null, pending: false, error: null });
+  useUiStore.getState().setDecisionDraft('d1', { draft: 'keep me', selected: null, pending: null, error: null });
   install([item], []);
   render(<NotificationsView />);
   expect(screen.getByText('Loading decision…')).toBeInTheDocument();
@@ -336,7 +336,7 @@ it('shows a skeleton only for a missing body and keeps a loaded card focused acr
     ...snapshot([row], { sequence: 1, meta: { priority_notifications: priorityNotifications([item, missing]) } }),
     decision_cards: [card],
   });
-  useUiStore.getState().setDecisionDraft('d1', { draft: 'preserve me', selected: null, pending: false, error: null });
+  useUiStore.getState().setDecisionDraft('d1', { draft: 'preserve me', selected: null, pending: null, error: null });
   render(<NotificationsView />);
   expect(screen.getByText('Loading decision…')).toBeInTheDocument();
   expect(screen.getByText('Original decision')).toBeInTheDocument();

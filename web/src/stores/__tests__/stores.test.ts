@@ -253,10 +253,16 @@ describe('session store: snapshot and stream frames', () => {
     expect(useUiStore.getState().skippedPriorityIds).toEqual(['decision:two', 'decision:one']);
   });
 
-  it('clears skipped Priority IDs on sign-out', () => {
-    useUiStore.setState({ skippedPriorityIds: ['decision:one'] });
+  it('clears what the viewer typed, sent or deferred in Priority on sign-out', () => {
+    const ui = useUiStore.getState();
+    ui.skipPriority('decision:one');
+    ui.setReplyDraft('follow_up:s1', { draft: 'unsent reply' });
+    ui.setDecisionDraft('d1', { draft: 'unsent answer' });
+    ui.setElicitationSubmission('s1', 'e1', { status: 'submitting' });
     sessions().handleSignedOut();
-    expect(useUiStore.getState().skippedPriorityIds).toEqual([]);
+    const { skippedPriorityIds, replyDrafts, decisionDrafts, elicitationSubmissions } = useUiStore.getState();
+    expect({ skippedPriorityIds, replyDrafts, decisionDrafts, elicitationSubmissions })
+      .toEqual({ skippedPriorityIds: [], replyDrafts: {}, decisionDrafts: {}, elicitationSubmissions: {} });
   });
 
   it('keeps pending Priority dismissals until both returned revisions arrive', async () => {

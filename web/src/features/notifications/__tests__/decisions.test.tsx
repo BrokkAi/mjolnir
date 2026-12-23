@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DecisionCard } from '../../../api/types';
 import { useSessionStore } from '../../../stores/useSessionStore';
@@ -19,7 +19,7 @@ const originalDispatch = useSessionStore.getState().dispatchAction;
 
 beforeEach(() => {
   useSessionStore.getState().handleSignedOut();
-  useUiStore.setState({ decisionDrafts: {} });
+  useUiStore.setState({ toasts: [] });
 });
 afterEach(() => {
   cleanup();
@@ -79,8 +79,30 @@ it('coalesces duplicate submissions through the decision draft owner', async () 
   const response = submitDecision(card, { kind: 'option', option_id: 'a' }, native);
   await submitDecision(card, { kind: 'dismiss' });
   expect(dispatch).not.toHaveBeenCalled();
-  expect(useUiStore.getState().decisionDrafts.d1?.pending).toBe(true);
+  expect(useUiStore.getState().decisionDrafts.d1?.pending).toBeTruthy();
   release();
   await response;
   expect(useUiStore.getState().decisionDrafts.d1).toBeUndefined();
+});
+
+it.each(['Send', 'Ask (keep paused)'])('leaves the next sign-in alone when %s fails after sign-out', async button => {
+  const flights: ((error: Error) => void)[] = [];
+  useSessionStore.setState({ dispatchAction: vi.fn(() => new Promise<never>((_resolve, reject) => { flights.push(reject); })) });
+  render(<DecisionCardItem card={{ ...card, kind: 'review_checkin' }} row={row} now={10} />);
+  const submit = (text: string) => {
+    fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: text } });
+    fireEvent.click(screen.getByText(button === 'Send' ? 'Steer & resume' : button));
+  };
+  submit('first viewer');
+  act(() => useSessionStore.getState().handleSignedOut());
+  expect(useUiStore.getState().decisionDrafts).toEqual({});
+  submit('second viewer');
+  const next = useUiStore.getState().decisionDrafts.d1;
+  expect(flights).toHaveLength(2);
+  await act(async () => flights[0](new Error('unauthorized')));
+  expect(useUiStore.getState().decisionDrafts.d1).toBe(next);
+  act(() => useSessionStore.getState().handleSignedOut());
+  await act(async () => flights[1](new Error('unauthorized')));
+  expect(useUiStore.getState().decisionDrafts).toEqual({});
+  expect(useUiStore.getState().toasts).toEqual([]);
 });

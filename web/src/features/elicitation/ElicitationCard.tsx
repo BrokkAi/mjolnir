@@ -8,7 +8,7 @@ import type { ElicitationRequest, ElicitationResponse, ViewerSession } from '../
 import { t, tf, tn } from '../../l10n';
 import { MarkdownContent } from '../../components/MarkdownContent';
 import { useSessionStore } from '../../stores/useSessionStore';
-import { elicitationSubmissionKey, useUiStore } from '../../stores/useUiStore';
+import { elicitationSubmissionKey, useUiStore, type ElicitationSubmission } from '../../stores/useUiStore';
 import { CompanionField, ElicitationFieldControl } from './ElicitationField';
 import {
   FREE_TEXT_CHOICE,
@@ -162,7 +162,10 @@ export function ElicitationCard({
     // a second response while the first is in flight or already answered.
     const live = useUiStore.getState().elicitationSubmissions[submissionKey];
     if (live?.status === 'submitting' || live?.status === 'answered') return;
-    useUiStore.getState().setElicitationSubmission(session.id, request.id, { status: 'submitting' });
+    const flight: ElicitationSubmission = { status: 'submitting' };
+    // Sign-out clears the entry; this response must not write it back.
+    const owned = () => useUiStore.getState().elicitationSubmissions[submissionKey] === flight;
+    useUiStore.getState().setElicitationSubmission(session.id, request.id, flight);
     setActionError(null);
     setStatusMessage(t('Sending answer…'));
     try {
@@ -172,11 +175,13 @@ export function ElicitationCard({
         elicitation_id: request.id,
         response,
       });
+      if (!owned()) return;
       clearElicitationDraft(session.id, request.id);
       useUiStore.getState().setElicitationSubmission(session.id, request.id, { status: 'answered' });
       setStatusMessage(t('Answer sent.'));
       onSubmitted();
     } catch (error) {
+      if (!owned()) return;
       const text = actionErrorText(error);
       useUiStore.getState().setElicitationSubmission(session.id, request.id, { status: 'error', error: text });
       setActionError(text);
