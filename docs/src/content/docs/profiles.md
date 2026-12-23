@@ -221,7 +221,9 @@ boundary. See
 
 Mjolnir pins Antigravity 1.6.1 for its managed runtime. The executable is
 `agy`; an ambient installation must be on PATH or at `~/.local/bin/agy` on
-the target. Profile discovery checks `MJ_ANTIGRAVITY_HOME` and `~/.gemini`;
+the target. On Linux the managed runtime needs glibc 2.26 or newer, so musl
+distributions such as Alpine cannot run it.
+Profile discovery checks `MJ_ANTIGRAVITY_HOME` and `~/.gemini`;
 use **Sign in** in Agent Profiles or `mj login --profile <profile>` to sign in.
 Sessions use a staged home, not the profile home directly.
 
