@@ -52,5 +52,6 @@ func (a *ReviewerAdmission) Release() {
 	id := a.id
 	a.relay.WriteDetached(func(owner *DurableRelay) {
 		delete(owner.reviewerAdmissions, id)
+		owner.endUnjournaledWork()
 	})
 }

@@ -463,10 +463,11 @@ type DurableRelay struct {
 	// service. They live only in this process, so a replacement nobody asked
 	// for must not end it while one is pending.
 	scheduledWakes int
-	// openedAtMs is when this worker opened its relay. A park measures idle
-	// time from here at the earliest, so a session that was just started or
-	// woken is not parked for what it did not do before.
-	openedAtMs int64
+	// idleFloorMs is the earliest instant from which a park counts idle time:
+	// when this worker opened its relay, so a session that was just started or
+	// woken is not parked for what it did not do before, and later the end of
+	// the last work the journal does not show (endUnjournaledWork).
+	idleFloorMs int64
 	// unjournaledAdmissions counts every admission of work the journal does
 	// not show: a terminal, a scheduled wakeup, a monitor, a reviewer. Such
 	// work can start and end, and leave a process behind, without moving the
@@ -1392,7 +1393,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		workerBuild:                   &workerBuild,
 		harnessLaunch:                 new(atomic.Pointer[harnessLaunchRecord]),
 		checkpointOnly:                checkpointOnly,
-		openedAtMs:                    core.EpochMillis(),
+		idleFloorMs:                   core.EpochMillis(),
 		pendingParkedMove:             pendingParkedMove,
 		reviewerAdmissions:            map[uint64]string{},
 		activeMonitors:                map[string]ActiveMonitor{},
@@ -3581,6 +3582,13 @@ func (r *DurableRelay) cancelMonitor(taskID string) bool {
 
 func (r *DurableRelay) unregisterMonitor(taskID string) {
 	delete(r.activeMonitors, taskID)
+	r.endUnjournaledWork()
+}
+
+// endUnjournaledWork restarts the time a park requires, at the end of work
+// that unjournaledAdmissions counted. The idle clock does not see it end.
+func (r *DurableRelay) endUnjournaledWork() {
+	r.idleFloorMs = core.EpochMillis()
 }
 
 // deliverMonitorOutputWake wakes the agent with a monitor's output. A wake

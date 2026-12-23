@@ -113,7 +113,10 @@ func admitCounted(relay *RelayCell, count func(*DurableRelay) *int, refusal stri
 		return nil, err
 	}
 	return func() {
-		relay.WriteDetached(func(owner *DurableRelay) { *count(owner)-- })
+		relay.WriteDetached(func(owner *DurableRelay) {
+			*count(owner)--
+			owner.endUnjournaledWork()
+		})
 	}, nil
 }
 

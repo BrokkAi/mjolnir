@@ -156,7 +156,7 @@ func TestAParkMeasuresIdleTimeFromTheWorkersStart(t *testing.T) {
 		relay.Write(func(owner *DurableRelay) {
 			now := core.EpochMillis()
 			since := now - idle.Milliseconds()
-			owner.openedAtMs = now - opened.Milliseconds()
+			owner.idleFloorMs = now - opened.Milliseconds()
 			owner.snapshot.IdleSinceMs = &since
 		})
 	}
@@ -166,6 +166,16 @@ func TestAParkMeasuresIdleTimeFromTheWorkersStart(t *testing.T) {
 	}
 	clock(5*time.Hour, 0)
 	if ordinal, refused := parkRequest(t, relay, "just-idle-command", 4*time.Hour, parkNoProcesses); ordinal != nil || !strings.Contains(refused, "idle for") {
+		t.Fatalf("ordinal %v, refused %q", ordinal, refused)
+	}
+	// The journal and its idle clock do not show a terminal.
+	clock(5*time.Hour, 5*time.Hour)
+	release, err := sessionTerminalAdmission(relay)(core.RelaySessionTerminalEnsure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if ordinal, refused := parkRequest(t, relay, "closed-terminal", 4*time.Hour, parkNoProcesses); ordinal != nil || !strings.Contains(refused, "idle for") {
 		t.Fatalf("ordinal %v, refused %q", ordinal, refused)
 	}
 	clock(5*time.Hour, 5*time.Hour)

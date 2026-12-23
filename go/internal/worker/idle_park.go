@@ -157,7 +157,7 @@ func (r *DurableRelay) parkIdleTimeBlocker(minIdleMs uint64) string {
 	}
 	// A nil IdleSinceMs beside an idle clock means the session was already
 	// idle when this worker opened.
-	since := r.openedAtMs
+	since := r.idleFloorMs
 	if idle := r.snapshot.IdleSinceMs; idle != nil {
 		since = max(since, *idle)
 	}
