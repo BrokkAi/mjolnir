@@ -9,9 +9,9 @@ This ExecPlan is a living document. The sections `Progress`, `Surprises & Discov
 
 Every open Mjolnir session keeps about 150 MiB of processes alive (the agent program, its protocol bridge, the session's worker and several helper processes) even when nobody has used it for days. On 2026-12-23 one host had 423 live Claude sessions, 316 of them finished evaluation sessions, holding about 75 GiB. The kernel ran out of memory and the host had to be rebooted, and on reboot every session's processes started again.
 
-After this change, a session that has been idle for a set time (four hours by default) is parked. Its processes stop, and nothing else changes: it stays in the session list, keeps its unread alerts and unsent draft, and can be opened and read. Sending a prompt, opening a terminal in it, or receiving a message that calls for a turn starts it again within a few seconds. Parked sessions stay parked across a daemon restart or a host reboot.
+After this change, Mjolnir asks the agent of a session that has been idle for a set time (50 minutes by default) whether it is finished. If the agent says so, the session is parked. Its processes stop, and nothing else changes: it stays in the session list, keeps its unread alerts and unsent draft, and can be opened and read. Sending a prompt, opening a terminal in it, or receiving a message that calls for a turn starts it again within a few seconds. Parked sessions stay parked across a daemon restart or a host reboot.
 
-To see it working, set `idle_park_after_minutes = 1` under `[advanced]` in an isolated instance's `config.toml`, create a session, let its turn finish, and wait two minutes. `mj --instance <name> list` shows it as `parked` and `ps` shows no process for it. Open it in the dashboard: the conversation is there and still no process runs. Send a prompt: the session runs and answers.
+To see it working, set `idle_park_after_minutes = 1` under `[advanced]` in an isolated instance's `config.toml`, create a session, let its turn finish, and wait three minutes. `mj --instance <name> list` shows it as `parked` and `ps` shows no process for it. Open it in the dashboard: the conversation is there and still no process runs. Send a prompt: the session runs and answers.
 
 
 ## Terms
@@ -30,11 +30,12 @@ The Activity feed is the daemon's stored, ordered list of things a person should
 - [x] (2026-12-23 21:35Z) Milestone 1 implemented and committed as d17e29e1b1: a pending wakeup or cron job refuses a worker stop nobody asked for.
 - [x] (2026-12-23 21:45Z) Read-only research into alerts, idle reservation and wake paths on master 773c637624.
 - [x] (2026-12-23) Milestone 1 reviewed. One finding declined: a worker from before the change still loses its timers on the automatic replacement that installs it, because it reports them nowhere.
-- [ ] Milestone 2: worker reservation for parking, relay protocol 129.
+- [ ] Milestone 2: worker reservation for parking, relay protocol 129 (completed: reservation, client, Windows reader, tests; remaining: a job that is older than an in-place agent restart must count as work, review).
 - [ ] Milestone 3: store, message flags and host-loss handling for parked top-level sessions.
 - [ ] Milestone 4: park and unpark in the controller and daemon, every input path wakes, stored alerts and transcript shown; off by default.
-- [ ] Milestone 5: dashboard, web viewer, Settings, documentation; on by default at 240 minutes.
-- [ ] Milestone 6: a session past the limit whose worker is already dead is parked instead of relaunched.
+- [ ] Milestone 4b: the question to the agent and the `park` tool; still off by default.
+- [ ] Milestone 5: dashboard, web viewer, Settings, documentation; on by default at 50 minutes, once agents' answers have been measured.
+- [ ] Milestone 6: a session past the limit that has no worker, or whose worker is due for an automatic upgrade, is parked instead of started.
 - [ ] Milestone 7: end-to-end proof in an isolated instance.
 
 
@@ -59,6 +60,18 @@ The Activity feed is the daemon's stored, ordered list of things a person should
 - Observation: `last_activity_at_ms` moves on maintenance, so it does not say when a session was last used. The finished evaluation sessions last spoke on 2026-12-20 and carried a last activity of 2026-12-23.
   Evidence: query of the `s58-judge` instance's `materialized_sessions`.
 
+- Observation: only for Codex does the worker see all pending work. Claude, Kimi, Muse and Antigravity have schedulers of their own that it cannot see. For OpenCode, DSH, Grok, Copilot, Vibe and Muse it knows only the terminals Mjolnir opened, and an agent that reports nothing counts as idle.
+  Evidence: `backgroundWorkPolicyFor` in `go/internal/worker/worker_runtime_unix.go`, `replacementProviderBlocker` in `go/internal/core/activity.go`, `UtilMcpCapabilitiesForLaunch` in `go/internal/core/util_mcp.go`. Issue #2222.
+
+- Observation: Claude's `CronCreate` writes a job to `.claude/scheduled_tasks.json` when it is created with `durable: true`, and such a job survives a restart. Other jobs are held in memory only.
+  Evidence: `CronCreateInput` in the pinned `claude-agent-sdk/sdk-tools.d.ts`.
+
+- Observation: a detached job survives an in-place restart of the agent program and was then counted as the program's own, because it is older than the new ready time.
+  Evidence: the probe of the Milestone 2 work: running=1 and refused before the restart, running=0 and granted after it.
+
+- Observation: agent programs do not start helpers late in practice. Of 107 Claude and 14 Codex sessions live on one host, the only processes started more than 45 seconds after the agent were test runs and a training job.
+  Evidence: a listing of `/proc` on 2026-12-23.
+
 - Observation: `TestUtilMcpSocketTimersSessionCronAndMonitorPipes` misses its 10-second limit under the race detector with this host at a load average near 80, on unmodified master as well.
   Evidence: three runs each on 773c637624 and on the change.
 
@@ -72,7 +85,11 @@ The Activity feed is the daemon's stored, ordered list of things a person should
 
 - Decision: the stored Activity feed is the only owner of a parked session's alerts. Nothing copies the worker's notification stack into the session record. Rationale: on the branch, two copies and a fallback between them caused about 6 of 10 review findings. Date/Author: 2026-12-23, owner accepted the recommendation.
 
-- Decision: the default is 240 minutes. Rationale: Claude Code's own scheduling tools do not go through Mjolnir, so a worker cannot see their timers. One wakeup is at most an hour away, which four hours covers; longer cron jobs of that kind are still lost, and this gets its own issue. Few sessions are used again between one and four hours after they go idle, so little memory is given up. Date/Author: 2026-12-23, owner accepted the recommendation.
+- Decision: parking needs the agent's own word. After 50 idle minutes Mjolnir asks once; the agent calls a `park` tool or the session stays running until it has had another real turn. This replaces the first design, a timer of 240 minutes that relied on the worker's view alone. Rationale: the worker cannot tell "finished" from "waiting" for most agent programs (see Surprises). Parking a waiting session loses work without notice, while leaving a finished one running only costs memory, so silence must mean "keep running". The worker's own checks stay as a second condition, because an agent can forget a job it started. 50 minutes keeps the question inside Claude's one-hour prompt cache. Date/Author: 2026-12-23, owner chose this from three options and left 50 minutes or 4 hours to Claude.
+
+- Decision: a session that never had a turn is parked without asking. Rationale: its agent has done nothing that could be pending, and the question would become the first message of an empty conversation. Date/Author: 2026-12-23, Claude.
+
+- Decision: a session past the limit is parked without asking when its worker is already dead, or when Mjolnir is about to replace the worker by an automatic upgrade. Rationale: in both cases the timers inside the agent program are lost anyway, so parking loses nothing more than today, and starting a worker only to ask would cause the mass start this plan is meant to prevent. The exception is a session with saved Claude jobs in `.claude/scheduled_tasks.json`, which a started agent would take up again: it is started as today. Date/Author: 2026-12-23, Claude.
 
 - Decision: one reservation request, not three. `ReserveIdle` gains optional park terms at protocol 129. The branch's reserve, check and confirm requests, and its separate seal, are dropped. Rationale: `ReserveIdle` already serves sub-agent parking and automatic upgrades, is decided on the relay writer, and already has a step that prepares facts off the writer before deciding (the Antigravity inventory). The process scan fits that step. Parking then has the same guarantee as an automatic upgrade, plus the scan. Date/Author: 2026-12-23, Claude.
 
@@ -143,23 +160,35 @@ Park: under the session's lifecycle admission check that it is a running top-lev
 
 Unpark: generalize `UnparkSubagentWorker`, start a stopped container first, and keep one joinable operation so that several callers wait for the same start. Add one function that every input path calls before it looks for a live worker, which counts the input as being routed until the worker or the outbox has it, so a park cannot slip in between. The callers are API prompts and messages, peer messages, events that ask for a turn, web prompts and shell commands, dashboard prompts and shell commands, queued startup prompts, opening a new terminal, starting a review, and `mj resume` with unchanged placement. Reattaching, resizing, reading and typing a draft do not wake. Move, Suspend, Destroy and workspace deletion work on a parked top-level session without waking it.
 
-A supervised sweep looks for candidates every minute from the daemon's index. A refusal is retried with a doubling delay per session, starting at five minutes and ending at the idle limit, and starts over when the session has a new turn. The sweep does no work while a daemon handoff is draining. A completed park or unpark logs one INFO line with elapsed time.
+A supervised sweep looks every minute for sessions that may be parked: the agent declared itself done, or the session never had a turn and is past the limit. It looks for them from the daemon's index. A refusal is retried with a doubling delay per session, starting at five minutes and ending at the idle limit, and starts over when the session has a new turn. The sweep does no work while a daemon handoff is draining. A completed park or unpark logs one INFO line with elapsed time.
 
 Display facts: derive a parked top-level session's list badge from its unread entries in the published Activity feed; let its Work Complete notice show; keep its transcript tail when the actor is retired and read it from SQLite on demand after a daemon restart; offer Prompt, Shell and Open but not Resume, because the web viewer takes Resume to mean suspended. Never present a worker that is not there.
 
 Tests: a prompt that arrives while a park is under way is delivered exactly once; two callers join one unpark; an unpark that fails returns the session to Parked and keeps the message; an unread alert and its badge survive park, daemon restart and wake, and a dismissed or read one does not return; a parked session is not polled or relaunched after a restart; Suspend, Move and Destroy of a parked top-level session.
 
 
+### Milestone 4b: ask the agent
+
+
+The worker-hosted `mj-util` tool server gets a tool `park` without arguments, offered by every agent program. Calling it records in the relay snapshot, on the relay writer, that the agent declared itself done after its latest real turn. Any later real turn clears the declaration. The tool's description says to call it only when Mjolnir asks or the user tells it to, so that agents do not park after every answer. A declaration made because the user asked for it is honoured even when `idle_park_after_minutes` is 0.
+
+When the sweep finds a session past the limit that the worker's own checks would let it park, and that has not been asked since its last real turn, the daemon sends one short question: if you are finished and wait for nothing except a message from a person or another agent, call `park`; otherwise say in one line what you are waiting for. That the question was asked is durable, so neither a worker nor a daemon restart repeats it.
+
+The question's turn carries one typed origin that every consumer reads. It raises no alert or unread mark, does not move the session in the list or change its last reply, starts no review, and is not judged by the attention classifier. The transcript shows it as a system line. If the turn fails, the session looks as it did before. A prompt that arrives meanwhile is delivered as usual and counts as a real turn. Mjolnir does not ask when it knows that the login's quota is used up.
+
+Before Milestone 5 turns the default on, measure the answers: for each agent program, run sessions that are finished and sessions that wait on a native timer, a background job, a sub-agent or the user, and count the wrong answers in each direction. A wrong "done" while something is pending is the one that matters.
+
+
 ### Milestone 5: show it and turn it on
 
 
-The dashboard keeps a parked session's pane open, shows its stored transcript, accepts a draft, and sends a prompt or a `!` command through the waking path. The web viewer's conversation header says Parked and its composer says that sending wakes the session. Add the setting to Settings with its help text, translate all new text into every catalog, document it in `go/internal/core/assets/skills/mj/references/configuration.md` and the public docs, rebuild the embedded web bundle, and set the default to 240.
+The dashboard keeps a parked session's pane open, shows its stored transcript, accepts a draft, and sends a prompt or a `!` command through the waking path. The web viewer's conversation header says Parked and its composer says that sending wakes the session. Add the setting to Settings with its help text, translate all new text into every catalog, document it in `go/internal/core/assets/skills/mj/references/configuration.md` and the public docs, rebuild the embedded web bundle, and set the default to 50.
 
 
-### Milestone 6: do not relaunch what would be parked
+### Milestone 6: do not start what would be parked
 
 
-When the daemon finds that a session's worker is dead, it relaunches it. If the session is past the idle limit, record it as Parked instead. The rule uses only stored facts, since there is no worker to ask: the last turn ended normally, `last_turn_outcome_json.completed_at_ms` is older than the limit, nothing is running, queued or waiting for an answer, and no waking message is undelivered. `last_activity_at_ms` must not be used. A session without these facts is relaunched as today. This is what keeps a reboot, or starting an old instance such as `s58-judge`, from launching hundreds of idle sessions at once.
+When the daemon finds that a session's worker is dead, it relaunches it, and when a worker is older than the daemon and idle, it replaces it. If the session is past the idle limit and has no saved Claude jobs, record it as Parked instead of starting a worker. The rule uses only stored facts, since there is no worker to ask: the last turn ended normally, `last_turn_outcome_json.completed_at_ms` is older than the limit, nothing is running, queued or waiting for an answer, and no waking message is undelivered. `last_activity_at_ms` must not be used. A session without these facts is relaunched as today. This is what keeps a reboot, or starting an old instance such as `s58-judge`, from launching hundreds of idle sessions at once.
 
 
 ### Milestone 7: prove it end to end
