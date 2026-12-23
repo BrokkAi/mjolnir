@@ -40,6 +40,8 @@ let skipUpdatePrompt = false;
 let quitPromptOpen = false;
 function beginQuit(): void {
   quitting = true;
+  frameActive = false;
+  connections.cancelConnect();
   invalidateScreenLock();
 }
 // An update can fail before quitting. On success the native updater closes
@@ -263,6 +265,8 @@ function invalidateScreenLock(): void {
 
 const pendingOpen = new PendingOpen();
 let documentActive = false;
+/** True while the primary frame is live and not reloading, crashed, closed or quitting. */
+let frameActive = false;
 let selectionGeneration = 0;
 let pendingCommand: string | null = null;
 let notificationDialogOpen = false;
@@ -303,20 +307,27 @@ function showWindow(): void {
   window.focus();
 }
 
+function reloadWindow(): void {
+  if (quitting || !window || window.isDestroyed()) return;
+  frameActive = false;
+  window.webContents.reload();
+}
+
 async function changeSelection(id: string, target?: DeepLinkTarget): Promise<void> {
+  if (quitting) return;
   let generation: number | undefined;
   const current = await connections.select(id, () => {
     generation = invalidateSelection();
     if (target) pendingOpen.set(target, id);
     if (id !== LOCAL_ID) {
       if (!window) { if (ready) createWindow(); }
-      else if (!window.isDestroyed()) window.webContents.reload();
+      else reloadWindow();
     }
   });
-  if (id !== LOCAL_ID) return;
+  if (id !== LOCAL_ID || quitting) return;
   if (!current || generation !== selectionGeneration || connections.selectedId !== id) return;
   if (!window) { if (ready) createWindow(); }
-  else if (!window.isDestroyed()) window.webContents.reload();
+  else reloadWindow();
 }
 
 function notificationNotice(text: string, kind: 'info' | 'error' = 'info'): void {
@@ -532,10 +543,12 @@ function createWindow(): void {
   });
   window = created;
   rendererReady = false;
+  frameActive = false;
   let crashReloadTimer: ReturnType<typeof setTimeout> | undefined;
   let crashPromptOpen = false;
   const reloadRenderer = () => {
     if (quitting || created.isDestroyed() || window !== created) return;
+    frameActive = false;
     if (created.webContents.getURL()) created.webContents.reload();
     else void created.loadURL(APP_URL);
   };
@@ -606,6 +619,7 @@ function createWindow(): void {
     void windowState.flush();
   });
   created.on('closed', () => {
+    frameActive = false;
     invalidateSelection();
     if (crashReloadTimer) clearTimeout(crashReloadTimer);
     window = null;
@@ -628,6 +642,7 @@ function createWindow(): void {
   });
   created.webContents.on('render-process-gone', (_event, details) => {
     if (quitting || created.isDestroyed() || window !== created) return;
+    frameActive = false;
     invalidateDocument();
     if (crashReloadTimer) clearTimeout(crashReloadTimer);
     const decision = crashRecovery.record(details.reason);
@@ -660,9 +675,17 @@ function createWindow(): void {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
   });
   window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) { invalidateDocument(); }
+    if (isMainFrame && !isInPlace) {
+      frameActive = false;
+      invalidateDocument();
+    }
   });
-  window.webContents.on('did-frame-navigate', (_event, _url, _status, _statusText, isMainFrame) => { if (isMainFrame) documentActive = true; });
+  window.webContents.on('did-frame-navigate', (_event, _url, _status, _statusText, isMainFrame) => {
+    if (isMainFrame) {
+      documentActive = true;
+      frameActive = !quitting;
+    }
+  });
   void window.loadURL(APP_ORIGIN + '/');
 }
 
@@ -683,12 +706,12 @@ function registerIpc(): void {
   });
   // What is known now, without waiting for a discovery in flight.
   ipcMain.handle('mj:state-now', () => connections.state());
-  ipcMain.handle('mj:select', async (_event, id: unknown) => {
-    if (typeof id !== 'string') return;
+  ipcMain.handle('mj:select', async (event, id: unknown) => {
+    if (quitting || !frameActive || !isPrimary(event) || typeof id !== 'string') return;
     await changeSelection(id);
   });
   ipcMain.handle('mj:connect-remote', (event, input: unknown): Promise<ConnectRemoteResult> | ConnectRemoteResult => {
-    if (!isPrimary(event)) return { status: 'cancelled' };
+    if (quitting || !frameActive || !isPrimary(event)) return { status: 'cancelled' };
     const { name, url, token } = (input ?? {}) as { name?: unknown; url?: unknown; token?: unknown };
     if (typeof name !== 'string' || typeof url !== 'string' || typeof token !== 'string' || !token) {
       return { status: 'error', error: t('Give the daemon a name and an address.') };
@@ -697,28 +720,30 @@ function registerIpc(): void {
       { name: name.slice(0, 80), url: url.slice(0, 2000), token },
       () => {
         invalidateSelection();
-        if (window && !window.isDestroyed()) window.webContents.reload();
+        reloadWindow();
       },
     );
   });
   ipcMain.on('mj:cancel-connect', (event, token: unknown) => {
     if (isPrimary(event) && typeof token === 'string' && token) connections.cancelConnect(token);
   });
-  ipcMain.handle('mj:remove', async (_event, id: unknown) => {
-    if (typeof id !== 'string') return;
+  ipcMain.handle('mj:remove', async (event, id: unknown) => {
+    if (quitting || !frameActive || !isPrimary(event) || typeof id !== 'string') return;
     notifications?.clearConnection(id);
     let generation: number | undefined;
     const reload = await connections.remove(id, () => { generation = invalidateSelection(); });
-    if (reload && generation === selectionGeneration) window?.webContents.reload();
+    if (reload && generation === selectionGeneration) reloadWindow();
   });
-  ipcMain.handle('mj:install', async () => {
+  ipcMain.handle('mj:install', async event => {
+    if (quitting || !frameActive || !isPrimary(event)) return null;
     const failure = await runInstaller(line => send('mj:install-output', line));
-    if (failure === null) {
+    if (failure === null && !quitting) {
       await changeSelection('local');
     }
     return failure;
   });
-  ipcMain.handle('mj:retry-local', async () => {
+  ipcMain.handle('mj:retry-local', async event => {
+    if (quitting || !frameActive || !isPrimary(event)) return;
     await changeSelection('local');
   });
   ipcMain.handle('mj:open-external', (_event, url: unknown) => {
