@@ -550,6 +550,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     clearAllDraftState();
     clearAllElicitationDrafts();
     useUiStore.getState().clearViewerState();
+    // Toasts name this viewer's sessions. Those raised before anyone signed in
+    // are the app's own, such as the desktop's report of a Mjolnir update.
+    if (get().auth === 'signed_in') useUiStore.setState({ toasts: [] });
     set({
       auth: 'signed_out',
       streamStatus: 'idle',

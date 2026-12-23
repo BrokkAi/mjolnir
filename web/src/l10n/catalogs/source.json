@@ -2416,6 +2416,11 @@
         "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
+    "Could not send your reply to %s: %s": {
+      "in": [
+        "web/src/features/notifications/FollowUpCard.tsx"
+      ]
+    },
     "Could not show desktop notification: %s": {
       "in": [
         "desktop/electron/main.ts"
@@ -2459,6 +2464,11 @@
         "web/src/features/dashboard/SessionCard.tsx",
         "web/src/features/notifications/FollowUpCard.tsx",
         "web/src/stores/useSessionStore.ts"
+      ]
+    },
+    "Could not update the decision in %s: %s": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
       ]
     },
     "Coverage": {

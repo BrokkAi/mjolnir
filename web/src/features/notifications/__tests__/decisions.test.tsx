@@ -70,6 +70,18 @@ it('keeps a draft after a conflict', async () => {
   expect(screen.getByLabelText('Quick Reply')).toHaveValue('Keep this');
 });
 
+it.each(['Steer & resume', 'Ask (keep paused)'])('reports a failed %s by toast after the card is gone', async button => {
+  let reject!: (error: Error) => void;
+  useSessionStore.setState({ dispatchAction: vi.fn(() => new Promise<never>((_resolve, fail) => { reject = fail; })) });
+  const view = render(<DecisionCardItem card={{ ...card, kind: 'review_checkin' }} row={row} now={10} />);
+  fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'Keep this' } });
+  fireEvent.click(screen.getByText(button));
+  view.unmount();
+  await act(async () => reject(new Error('409 conflict')));
+  expect(useUiStore.getState().toasts.map(toast => toast.text)).toEqual(['Could not update the decision in Session one: 409 conflict']);
+  expect(useUiStore.getState().decisionDrafts.d1).toMatchObject({ draft: 'Keep this', pending: null, error: '409 conflict' });
+});
+
 it('coalesces duplicate submissions through the decision draft owner', async () => {
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });

@@ -24,16 +24,9 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
   const [expanded, setExpanded] = useState<string[]>([]);
   const pending = Boolean(stored?.pending);
   const error = stored?.error ?? '';
-  const respond = async (kind: DecisionResponseKind | 'ask', optionId?: string) => {
-    // The store, not this component, owns `pending`: a remounted card must not resubmit.
-    if (kind !== 'ask') {
-      await submitDecision(card,
-        kind === 'option' ? { kind: 'option', option_id: optionId ?? '' }
-          : kind === 'note' ? { kind: 'note', note: draft } : { kind: 'dismiss' });
-      return;
-    }
+  const ask = () => {
     const requestId = stored?.askId ?? newCommandId();
-    await runDecisionRequest(card.decision_id, () => {
+    return runDecisionRequest(card.decision_id, () => {
       setDecisionDraft(card.decision_id, { askId: requestId });
       return dispatch({ action: 'ask-decision-question', session_id: card.session_id,
         decision_id: card.decision_id, request_id: requestId, question: draft });
@@ -42,6 +35,14 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
       setDecisionDraft(card.decision_id, { pending: null, askId: undefined,
         ...(current?.draft === draft ? { draft: '' } : {}) });
     });
+  };
+  const respond = async (kind: DecisionResponseKind | 'ask', optionId?: string) => {
+    // The store, not this component, owns `pending`: a remounted card must not resubmit.
+    const failure = await (kind === 'ask' ? ask() : submitDecision(card,
+      kind === 'option' ? { kind: 'option', option_id: optionId ?? '' }
+        : kind === 'note' ? { kind: 'note', note: draft } : { kind: 'dismiss' }));
+    // The card may be gone or scrolled away; the toast still reaches the person.
+    if (failure !== null) useUiStore.getState().pushToast('error', tf('Could not update the decision in %s: %s', row.title || row.id, failure));
   };
   const qaCounts = new Map<string, number>();
   for (const qa of card.context_qa ?? []) {

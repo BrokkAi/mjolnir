@@ -265,6 +265,17 @@ describe('session store: snapshot and stream frames', () => {
       .toEqual({ skippedPriorityIds: [], replyDrafts: {}, decisionDrafts: {}, elicitationSubmissions: {} });
   });
 
+  it('drops the viewer’s toasts on sign-out but keeps the app’s own from before a sign-in', () => {
+    useSessionStore.setState({ auth: 'checking' });
+    useUiStore.getState().pushToast('success', 'Updated Mjolnir');
+    sessions().handleSignedOut();
+    expect(useUiStore.getState().toasts).toMatchObject([{ text: 'Updated Mjolnir' }]);
+    useSessionStore.setState({ auth: 'signed_in' });
+    useUiStore.getState().pushToast('error', 'Could not send your reply to Session one: failed');
+    sessions().handleSignedOut();
+    expect(useUiStore.getState().toasts).toEqual([]);
+  });
+
   it('keeps pending Priority dismissals until both returned revisions arrive', async () => {
     const item = { id: 'reply:s1:r1', session_id: 's1', kind: 'follow_up' as const, created_at_ms: 1, episode_id: 'ep', actions: { dismiss: true } };
     const decisions = { incarnation: 'inc', revision: 1, items: [item], count: 1, waiting_session_ids: ['s1'] };
