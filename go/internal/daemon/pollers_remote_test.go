@@ -1100,7 +1100,7 @@ func TestADaemonRefusalIsARejectionAndALostExchangeIsUnconfirmed(t *testing.T) {
 // without a view, so it could never be opened again. The daemon's views are
 // authoritative. Only a parked root retains its handle without a view.
 // Hard-won: 8b3a7286: a failed Move left the session unopenable until relay retry timed out
-func TestRemoteHandleSurvivesParkAndWakeUntilTheSessionStops(t *testing.T) {
+func TestRemoteHandleSurvivesParkAndWakeUntilTheSessionLosesItsActor(t *testing.T) {
 	channels, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -1155,8 +1155,8 @@ func TestRemoteHandleSurvivesParkAndWakeUntilTheSessionStops(t *testing.T) {
 	if err := handle.View.Changed(ctx); err != nil || handle.View.Borrow().Snapshot == nil {
 		t.Fatalf("original handle lost across wake: %v", err)
 	}
+	// Still Running, but no wake is under way.
 	sessions.Remove(record.ID)
-	projection.Records.Remove(record.ID)
 	mirror()
 	deadline := time.Now().Add(wait)
 	for {

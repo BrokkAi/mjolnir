@@ -405,9 +405,12 @@ func (m *remoteSessionMirror) update(ctx context.Context, targets *async.WatchSe
 		if next[id] || p.Subagents.ContainsKey(id) {
 			continue
 		}
-		_, held := (*m)[id]
+		// The first view arrives a moment after the wake is over. A running
+		// session that loses a live view has lost its actor, and its handle
+		// goes with it.
+		wasLive, held := (*m)[id]
 		_, waking := p.Metadata.WakingSessions[id]
-		if record.State == core.SessionStateParked || (record.State == core.SessionStateRunning && (held || waking)) {
+		if record.State == core.SessionStateParked || (record.State == core.SessionStateRunning && (waking || held && !wasLive)) {
 			next[id] = false
 		}
 	}
