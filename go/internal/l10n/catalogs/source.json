@@ -10060,6 +10060,11 @@
         "internal/client/settings_profiles.go"
       ]
     },
+    "Kimi cannot stop a turn it started on its own, so Mjolnir is restarting it. Background tasks it left running stop too.": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "Known turn spend: %s USD (%s provider, %s estimated)%s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -18470,6 +18475,11 @@
     "This profile requires MFA. Mjolnir cannot prompt for a code or reuse the AWS CLI role cache. Use a signed-in IAM Identity Center profile or a noninteractive credential_process": {
       "in": [
         "internal/targets/aws_sdk.go"
+      ]
+    },
+    "This question was already answered or has ended.": {
+      "in": [
+        "internal/sessionruntime/worker_client_reviewer.go"
       ]
     },
     "This raw session has no Git origin remote and can only be resumed on its original target.": {

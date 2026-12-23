@@ -2331,6 +2331,7 @@
     "Keeps every session": "Conserva todas las sesiones",
     "Key pressed before global shortcuts. Use ctrl, alt, or cmd/super with a key, or use a function key.": "Tecla que se pulsa antes de los atajos globales. Usa ctrl, alt o cmd/super con una tecla, o una tecla de función.",
     "Kimi Code subscription": "Suscripción a Kimi Code",
+    "Kimi cannot stop a turn it started on its own, so Mjolnir is restarting it. Background tasks it left running stop too.": "Kimi no puede detener un turno que inició por su cuenta, así que Mjolnir lo está reiniciando. Las tareas en segundo plano que dejó en marcha también se detienen.",
     "Known turn spend: %s USD (%s provider, %s estimated)%s": "Costo conocido de turnos: %s USD (%s del proveedor, %s estimado)%s",
     "LAST ACTIVE": "ÚLTIMA ACTIVIDAD",
     "Language": "Idioma",
@@ -4043,6 +4044,7 @@
     "This profile does not support Mjolnir delegation.": "Este perfil no admite la delegación de Mjolnir.",
     "This profile needs no interactive sign-in.": "Este perfil no necesita un inicio de sesión interactivo.",
     "This profile requires MFA. Mjolnir cannot prompt for a code or reuse the AWS CLI role cache. Use a signed-in IAM Identity Center profile or a noninteractive credential_process": "Este perfil requiere MFA. Mjolnir no puede pedir un código ni reutilizar la caché de roles de AWS CLI. Usa un perfil de IAM Identity Center con la sesión iniciada o un credential_process no interactivo",
+    "This question was already answered or has ended.": "Esta pregunta ya se respondió o ha terminado.",
     "This raw session has no Git origin remote and can only be resumed on its original target.": "Esta sesión sin aislamiento no tiene un remoto Git origin y solo se puede reanudar en su destino original.",
     "This session already has an operation in progress.": "Esta sesión ya tiene una operación en curso.",
     "This session and %d sub-agent have turns running.": {

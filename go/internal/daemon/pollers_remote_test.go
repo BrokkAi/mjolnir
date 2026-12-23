@@ -402,6 +402,13 @@ func serveFakeDaemon(t *testing.T, api http.Handler) {
 	t.Helper()
 	httpServer := httptest.NewServer(api)
 	t.Cleanup(httpServer.Close)
+	publishFakeDaemon(t, httpServer.Listener.Addr(), "fake-daemon")
+}
+
+// publishFakeDaemon names the HTTP API at address, which takes token, as the
+// API of the daemon that ConnectExisting finds.
+func publishFakeDaemon(t *testing.T, address net.Addr, token string) {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -419,8 +426,8 @@ func serveFakeDaemon(t *testing.T, api http.Handler) {
 	}
 	writeDaemonMetadata(t, metadata)
 	if err := client.WriteAPIEndpoint(&client.APIEndpointMetadata{
-		Address:         netip.MustParseAddrPort(httpServer.Listener.Addr().String()),
-		Token:           metadata.Token,
+		Address:         netip.MustParseAddrPort(address.String()),
+		Token:           token,
 		Pid:             metadata.Pid,
 		InstanceID:      metadata.InstanceID,
 		ProtocolVersion: metadata.ProtocolVersion,

@@ -72,27 +72,25 @@ type KimiNativeAgent struct {
 	State core.NativeAgentState
 }
 
-// KimiTaskSnapshot is the materialized native task level and provider IDs
-// observed in its event history. ProviderToolIDs intentionally retains IDs
-// after termination: a relay may see the ACP tool call before it catches up
-// with this stream.
+// KimiTaskSnapshot is the materialized native task level.
 type KimiTaskSnapshot struct {
-	NativeAgents    map[string]KimiNativeAgent
-	Tasks           []KimiBackgroundTask
-	ProviderToolIDs map[string]struct{}
-	// ObservedTaskIDs are native task identities, retained after termination
-	// to reconcile late ACP queries.
-	ObservedTaskIDs map[string]struct{}
+	NativeAgents map[string]KimiNativeAgent
+	Tasks        []KimiBackgroundTask
+	// Turn is the latest turn the scan has read.
+	Turn *KimiNativeTurn
 }
 
 // clone is Rust's derived Clone: no slice or map is shared.
 func (s *KimiTaskSnapshot) clone() KimiTaskSnapshot {
-	return KimiTaskSnapshot{
-		NativeAgents:    maps.Clone(s.NativeAgents),
-		Tasks:           slices.Clone(s.Tasks),
-		ProviderToolIDs: maps.Clone(s.ProviderToolIDs),
-		ObservedTaskIDs: maps.Clone(s.ObservedTaskIDs),
+	snapshot := KimiTaskSnapshot{
+		NativeAgents: maps.Clone(s.NativeAgents),
+		Tasks:        slices.Clone(s.Tasks),
 	}
+	if s.Turn != nil {
+		turn := s.Turn.clone()
+		snapshot.Turn = &turn
+	}
+	return snapshot
 }
 
 func (s *KimiTaskSnapshot) IsEmpty() bool {
@@ -210,7 +208,9 @@ func (t KimiNativeTurn) clone() KimiNativeTurn {
 
 // KimiWireFollower incrementally follows one Kimi main-agent wire stream.
 type KimiWireFollower struct {
-	wirePath       string
+	wirePath string
+	// leftOpen is the work an earlier Kimi process left unfinished here.
+	leftOpen       *kimiOpenWork
 	offset         uint64
 	nextLineNumber uint64
 	partial        []byte
@@ -228,17 +228,18 @@ type KimiWireFollower struct {
 	stamp            *FileStamp
 }
 
-// NewKimiWireFollower constructs an unopened follower. The first Refresh
-// performs an initial scan; KimiWireFollowerOpen is convenient when the
-// caller wants that initial scan to be explicit. A live trailing line
-// without a newline is retained as partial input.
-func NewKimiWireFollower(wirePath string) *KimiWireFollower {
-	return &KimiWireFollower{wirePath: wirePath}
+// NewKimiWireFollower constructs an unopened follower for a journal in which
+// an earlier process left leftOpen unfinished. The first Refresh performs an
+// initial scan; KimiWireFollowerOpen is convenient when the caller wants that
+// initial scan to be explicit. A live trailing line without a newline is
+// retained as partial input.
+func NewKimiWireFollower(wirePath string, leftOpen *kimiOpenWork) *KimiWireFollower {
+	return &KimiWireFollower{wirePath: wirePath, leftOpen: leftOpen}
 }
 
 // KimiWireFollowerOpen opens and fully scans a wire stream into a follower.
-func KimiWireFollowerOpen(wirePath string) (*KimiWireFollower, error) {
-	follower := NewKimiWireFollower(wirePath)
+func KimiWireFollowerOpen(wirePath string, leftOpen *kimiOpenWork) (*KimiWireFollower, error) {
+	follower := NewKimiWireFollower(wirePath, leftOpen)
 	if _, err := follower.Rescan(); err != nil {
 		return nil, err
 	}
@@ -527,6 +528,7 @@ func (f *KimiWireFollower) Rescan() (KimiTaskSnapshot, error) {
 	if err := parseAppend(&tracker, &partial, &lineCount, bytes, f.wirePath, &changes, &[]string{}); err != nil {
 		return KimiTaskSnapshot{}, err
 	}
+	tracker.endLeftOpen(f.leftOpen)
 	finishChanges(&tracker, &changes)
 	stamp, err := fileStamp(f.wirePath)
 	if err != nil {
@@ -720,18 +722,14 @@ type TaskTracker struct {
 	nativeAgents map[string]KimiNativeAgent
 	turn         *NativeTurn
 	// active is ordered by task id when snapshotted (Rust BTreeMap).
-	active          map[string]KimiBackgroundTask
-	providerToolIDs map[string]struct{}
-	observedTaskIDs map[string]struct{}
+	active map[string]KimiBackgroundTask
 }
 
 // clone is a deep copy, so a failed refresh commits nothing.
 func (t *TaskTracker) clone() TaskTracker {
 	clone := TaskTracker{
-		nativeAgents:    maps.Clone(t.nativeAgents),
-		active:          maps.Clone(t.active),
-		providerToolIDs: maps.Clone(t.providerToolIDs),
-		observedTaskIDs: maps.Clone(t.observedTaskIDs),
+		nativeAgents: maps.Clone(t.nativeAgents),
+		active:       maps.Clone(t.active),
 	}
 	if t.turn != nil {
 		turn := t.turn.clone()
@@ -899,19 +897,15 @@ func (t *TaskTracker) snapshot() KimiTaskSnapshot {
 		tasks = append(tasks, t.active[id])
 	}
 	snapshot := KimiTaskSnapshot{
-		NativeAgents:    maps.Clone(t.nativeAgents),
-		Tasks:           tasks,
-		ProviderToolIDs: maps.Clone(t.providerToolIDs),
-		ObservedTaskIDs: maps.Clone(t.observedTaskIDs),
+		NativeAgents: maps.Clone(t.nativeAgents),
+		Tasks:        tasks,
 	}
 	if snapshot.NativeAgents == nil {
 		snapshot.NativeAgents = map[string]KimiNativeAgent{}
 	}
-	if snapshot.ProviderToolIDs == nil {
-		snapshot.ProviderToolIDs = map[string]struct{}{}
-	}
-	if snapshot.ObservedTaskIDs == nil {
-		snapshot.ObservedTaskIDs = map[string]struct{}{}
+	if t.turn != nil {
+		turn := t.turn.view()
+		snapshot.Turn = &turn
 	}
 	return snapshot
 }
@@ -923,19 +917,9 @@ func (t *TaskTracker) apply(event TaskEvent) {
 	if t.active == nil {
 		t.active = map[string]KimiBackgroundTask{}
 	}
-	if t.providerToolIDs == nil {
-		t.providerToolIDs = map[string]struct{}{}
-	}
-	if t.observedTaskIDs == nil {
-		t.observedTaskIDs = map[string]struct{}{}
-	}
-	if event.parentToolCallID != nil {
-		t.providerToolIDs[*event.parentToolCallID] = struct{}{}
-	}
 	switch kind := event.kind.(type) {
 	case TaskEventKindStarted:
 		task := kind.Value
-		t.observedTaskIDs[task.TaskID] = struct{}{}
 		if task.IsAgent {
 			t.nativeAgents[task.TaskID] = KimiNativeAgent{Task: task, State: core.NativeAgentStateRunning}
 		}
@@ -945,14 +929,65 @@ func (t *TaskTracker) apply(event TaskEvent) {
 			agent.State = kind.State
 			t.nativeAgents[kind.TaskID] = agent
 		}
-		t.observedTaskIDs[kind.TaskID] = struct{}{}
 		delete(t.active, kind.TaskID)
 	}
 }
 
+// kimiOpenWork is the turn and the tasks a Kimi journal shows unfinished.
+type kimiOpenWork struct {
+	turn  *NativeTurn
+	tasks map[string]KimiBackgroundTask
+}
+
+// readKimiOpenWork reads what the session that spec resumes has unfinished.
+// Called while no Kimi process runs, that is what dead processes left behind.
+func readKimiOpenWork(spec *LaunchSpec) (*kimiOpenWork, error) {
+	key := spec.Harness.HomeEnv()
+	home, ok := core.LookupEnvironment(spec.Environment, key)
+	if !ok {
+		return nil, fmt.Errorf("the Kimi launch has no %s", key)
+	}
+	sessionDir, err := ResolveSessionDir(spec.Harness.HomeFromEnvironment(home), *spec.ResumeSession)
+	if err != nil {
+		return nil, err
+	}
+	follower, err := KimiWireFollowerOpen(kimiMainWirePath(sessionDir), nil)
+	if err != nil {
+		return nil, err
+	}
+	work := &kimiOpenWork{tasks: follower.tracker.active}
+	if turn := follower.tracker.turn; turn != nil && !turn.ended {
+		work.turn = turn
+	}
+	return work, nil
+}
+
+// kimiMainWirePath is the main agent's journal in a Kimi session directory.
+func kimiMainWirePath(sessionDir string) string {
+	return filepath.Join(sessionDir, "agents/main/wire.jsonl")
+}
+
+// endLeftOpen ends the turn and the tasks an earlier Kimi process left open.
+// That process can no longer end them, and Kimi neither resumes them nor
+// journals their end when it loads the session (#2221). They are recognized by
+// ID and opening record, not by their place in the file or their age: Kimi can
+// rewrite the journal when it loads it, and the clock can be set back.
+func (t *TaskTracker) endLeftOpen(left *kimiOpenWork) {
+	if left == nil {
+		return
+	}
+	if t.turn != nil && left.turn != nil && t.turn.startedAtMs == left.turn.startedAtMs && t.turn.sameTurn(left.turn) {
+		t.turn.ended = true
+	}
+	for id, task := range left.tasks {
+		if active, ok := t.active[id]; ok && active.StartedAtMs == task.StartedAtMs {
+			t.apply(TaskEvent{kind: TaskEventKindTerminated{TaskID: id, State: core.NativeAgentStateDisconnected}})
+		}
+	}
+}
+
 type TaskEvent struct {
-	kind             TaskEventKind
-	parentToolCallID *string
+	kind TaskEventKind
 }
 
 //sumtype:decl
@@ -1439,10 +1474,6 @@ func parseTaskEvent(record any, eventKind TaskEventType) (*TaskEvent, error) {
 	if !ok || taskID == "" {
 		return nil, errors.New("task lifecycle record lacks non-empty taskId")
 	}
-	parentToolCallID, err := optionalString(info, "parentToolCallId")
-	if err != nil {
-		return nil, err
-	}
 	checkStatus := func() error {
 		if status, present := info.Get("status"); present {
 			if _, ok := status.(string); !ok {
@@ -1466,10 +1497,9 @@ func parseTaskEvent(record any, eventKind TaskEventType) (*TaskEvent, error) {
 			return nil, err
 		}
 		kind, _ := acpFeaturesString(info, "kind")
-		var parent *string
-		if parentToolCallID != nil {
-			copied := *parentToolCallID
-			parent = &copied
+		parentToolCallID, err := optionalString(info, "parentToolCallId")
+		if err != nil {
+			return nil, err
 		}
 		return &TaskEvent{
 			kind: TaskEventKindStarted{Value: KimiBackgroundTask{
@@ -1477,9 +1507,8 @@ func parseTaskEvent(record any, eventKind TaskEventType) (*TaskEvent, error) {
 				TaskID:           taskID,
 				Description:      description,
 				StartedAtMs:      startedAtMs,
-				ParentToolCallID: parent,
+				ParentToolCallID: parentToolCallID,
 			}},
-			parentToolCallID: parentToolCallID,
 		}, nil
 	default:
 		if err := checkStatus(); err != nil {
@@ -1495,8 +1524,7 @@ func parseTaskEvent(record any, eventKind TaskEventType) (*TaskEvent, error) {
 			state = core.NativeAgentStateCancelled
 		}
 		return &TaskEvent{
-			kind:             TaskEventKindTerminated{TaskID: taskID, State: state},
-			parentToolCallID: parentToolCallID,
+			kind: TaskEventKindTerminated{TaskID: taskID, State: state},
 		}, nil
 	}
 }
