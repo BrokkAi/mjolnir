@@ -181,8 +181,7 @@ test('a remote daemon is never rediscovered or signed in to behind the person\'s
   const remote = await startFakeDaemon('999999');
   try {
     const added = await connections.connectRemote({ name: 'forge', url: remote.origin, token: 'first' });
-    assert.equal(added.result.status, 'connected');
-    assert.equal(added.current, true);
+    assert.equal(added.status, 'connected');
     const runs = await mj.runs();
     // Not signed in yet: the refusal reaches the renderer, which asks for the code.
     assert.equal((await call('/api/v1/echo', { method: 'POST', body: 'x' })).status, 401);
@@ -198,7 +197,7 @@ test('a remote daemon is never rediscovered or signed in to behind the person\'s
     assert.equal(saved().remotes.length, 1);
     assert.equal(connections.target()?.cookie, 'mj_session=s1-999999');
     const failed = await connections.connectRemote({ name: 'nothing', url: 'http://127.0.0.1:9', token: 'third' });
-    assert.equal(failed.result.status, 'error');
+    assert.equal(failed.status, 'error');
   } finally {
     await daemon.close();
     await remote.close();
@@ -521,7 +520,7 @@ test('connection changes and local discovery continue after persistence failures
   await connections.start();
   await connections.select('remote-2');
   assert.equal(connections.selectedId, 'remote-2');
-  const { result } = await connections.connectRemote({ name: 'third', url: 'http://third.invalid', token: 'third' });
+  const result = await connections.connectRemote({ name: 'third', url: 'http://third.invalid', token: 'third' });
   assert.equal(result.status, 'connected');
   assert.ok(connections.state().connections.some(item => item.name === 'third'));
   await connections.noteCookies('http://third.invalid', new Response(null, { headers: { 'set-cookie': 'mj_session=new; Path=/' } }));
@@ -802,6 +801,7 @@ test('the remote commit selects before notification and saves serialize across a
   });
   await writing.promise;
   assert.ok(committed);
+  assert.equal(connections.hasPendingSave(), true);
   assert.equal(changes.at(-1)?.activeId, committed);
   assert.equal(saves[0].activeId, committed);
   assert.equal(saves[0].remotes.at(-1)?.name, 'forge');
@@ -809,8 +809,10 @@ test('the remote commit selects before notification and saves serialize across a
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(saves.length, 1);
   release.resolve();
-  assert.deepEqual(await probe, { result: { status: 'connected', id: committed, name: 'forge' }, current: false });
+  assert.deepEqual(await probe, { status: 'connected', id: committed, name: 'forge' });
   assert.equal(await later, true);
+  await connections.flush();
+  assert.equal(connections.hasPendingSave(), false);
   assert.deepEqual(saves.map(state => state.activeId), [committed, 'two']);
 });
 
@@ -819,7 +821,7 @@ test('invalid and failed probes leave the saved list and selection untouched', a
   await connections.start();
   const before = connections.state();
   for (const url of ['ftp://host', 'http://', input.url]) {
-    assert.equal((await connections.connectRemote({ ...input, url })).result.status, 'error');
+    assert.equal((await connections.connectRemote({ ...input, url })).status, 'error');
   }
   assert.deepEqual(connections.state(), before);
   assert.deepEqual(saves, []);
@@ -847,7 +849,7 @@ for (const action of ['cancel', 'reselect', 'replace']) {
     if (action === 'replace') await connections.connectRemote({ ...input, url: 'two.invalid', token: 'new' });
     assert.equal(signal.aborted, true);
     late.resolve(viewer());
-    assert.equal((await probe).result.status, 'cancelled');
+    assert.equal((await probe).status, 'cancelled');
     assert.equal(scope(), action === 'cancel');
     assert.equal(saves.length, action === 'cancel' ? 0 : 1);
     assert.deepEqual(connections.state().connections, before.connections);

@@ -253,10 +253,10 @@ export class Connections {
   async connectRemote(
     input: { name: string; url: string; token: string },
     onCommit?: (id: string) => void,
-  ): Promise<{ result: ConnectRemoteResult; current: boolean }> {
+  ): Promise<ConnectRemoteResult> {
     this.cancelConnect();
-    const failure = (error: string) => ({ result: { status: 'error' as const, error }, current: false });
-    const cancelled = { result: { status: 'cancelled' as const }, current: false };
+    const failure = (error: string): ConnectRemoteResult => ({ status: 'error', error });
+    const cancelled: ConnectRemoteResult = { status: 'cancelled' };
     let origin: string;
     try {
       const address = input.url.trim();
@@ -286,7 +286,9 @@ export class Connections {
       return failure(tf('Could not reach %s: %s', origin, error instanceof Error ? error.message : String(error)));
     }
 
-    // Commit in one turn. No other selection can intervene after the probe.
+    // Commit in one turn. The host starts reloading inside `onCommit` before
+    // disk persistence awaits, so there is no post-commit window where the old
+    // form looks cancellable or a replacement document can be reloaded late.
     this.pendingConnect = null;
     let remote = this.remotes.find(item => item.origin === origin);
     if (!remote) {
@@ -294,14 +296,10 @@ export class Connections {
       this.remotes.push(remote);
     }
     this.selection = { id: remote.id };
-    const scope = this.selectionScope();
     onCommit?.(remote.id);
     this.emit();
     await this.persist();
-    return {
-      result: { status: 'connected', id: remote.id, name: remote.name },
-      current: scope() && this.remotes.some(item => item.id === remote.id),
-    };
+    return { status: 'connected', id: remote.id, name: remote.name };
   }
 
   async remove(id: string, onDeactivate?: () => void): Promise<boolean> {
@@ -323,6 +321,15 @@ export class Connections {
 
   /** The save in progress, if any; the next one waits for it. */
   private saving: Promise<void> = Promise.resolve();
+  private pendingSaves = 0;
+
+  hasPendingSave(): boolean {
+    return this.pendingSaves > 0;
+  }
+
+  flush(): Promise<void> {
+    return this.saving;
+  }
 
   /**
    * Save the connections. Saves run one at a time, each writing the state as
@@ -330,7 +337,10 @@ export class Connections {
    * and the last write holds the latest state.
    */
   private persist(): Promise<void> {
-    const next = this.saving.then(() => this.write());
+    this.pendingSaves++;
+    const next = this.saving.then(() => this.write()).finally(() => {
+      this.pendingSaves--;
+    });
     this.saving = next;
     return next;
   }

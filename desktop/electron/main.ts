@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { extname, join, normalize, sep } from 'node:path';
 import { autoUpdater } from 'electron-updater';
 import { AppUpdateTracker, IDLE_APP_UPDATE } from './appUpdate.ts';
-import { Connections, type ConnectRemoteResult, type Persisted, type StoredConnection } from './connections.ts';
+import { Connections, LOCAL_ID, type ConnectRemoteResult, type Persisted, type StoredConnection } from './connections.ts';
 import { findMj, installerDirectory, type Fetch } from './daemon.ts';
 import { parseDeepLink, type DeepLinkTarget } from './deeplink.ts';
 import { installerEnvironment, installerFor, installMjolnir } from './installer.ts';
@@ -52,12 +52,12 @@ app.on('before-quit', event => {
     return;
   }
   beginQuit();
-  if (flushedBeforeQuit || !windowState.hasPendingWork()) return;
+  if (flushedBeforeQuit || (!windowState.hasPendingWork() && !connections.hasPendingSave())) return;
   event.preventDefault();
   flushedBeforeQuit = true;
   let timer: ReturnType<typeof setTimeout> | undefined;
   void Promise.race([
-    windowState.flush(),
+    Promise.all([windowState.flush(), connections.flush()]),
     new Promise<void>(resolve => { timer = setTimeout(resolve, 1500); }),
   ]).finally(() => {
     if (timer) clearTimeout(timer);
@@ -305,11 +305,18 @@ function showWindow(): void {
 
 async function changeSelection(id: string, target?: DeepLinkTarget): Promise<void> {
   let generation: number | undefined;
-  const current = await connections.select(id, () => { generation = invalidateSelection(); });
+  const current = await connections.select(id, () => {
+    generation = invalidateSelection();
+    if (target) pendingOpen.set(target, id);
+    if (id !== LOCAL_ID) {
+      if (!window) { if (ready) createWindow(); }
+      else if (!window.isDestroyed()) window.webContents.reload();
+    }
+  });
+  if (id !== LOCAL_ID) return;
   if (!current || generation !== selectionGeneration || connections.selectedId !== id) return;
-  if (target) pendingOpen.set(target, id);
   if (!window) { if (ready) createWindow(); }
-  else window.webContents.reload();
+  else if (!window.isDestroyed()) window.webContents.reload();
 }
 
 function notificationNotice(text: string, kind: 'info' | 'error' = 'info'): void {
@@ -680,19 +687,19 @@ function registerIpc(): void {
     if (typeof id !== 'string') return;
     await changeSelection(id);
   });
-  ipcMain.handle('mj:connect-remote', async (event, input: unknown): Promise<ConnectRemoteResult> => {
-    if (!isPrimary(event) || !documentActive) return { status: 'cancelled' };
+  ipcMain.handle('mj:connect-remote', (event, input: unknown): Promise<ConnectRemoteResult> | ConnectRemoteResult => {
+    if (!isPrimary(event)) return { status: 'cancelled' };
     const { name, url, token } = (input ?? {}) as { name?: unknown; url?: unknown; token?: unknown };
     if (typeof name !== 'string' || typeof url !== 'string' || typeof token !== 'string' || !token) {
       return { status: 'error', error: t('Give the daemon a name and an address.') };
     }
-    let generation: number | undefined;
-    const { result, current } = await connections.connectRemote(
+    return connections.connectRemote(
       { name: name.slice(0, 80), url: url.slice(0, 2000), token },
-      () => { generation = invalidateSelection(); },
+      () => {
+        invalidateSelection();
+        if (window && !window.isDestroyed()) window.webContents.reload();
+      },
     );
-    if (result.status === 'connected' && current && generation === selectionGeneration) window?.webContents.reload();
-    return result;
   });
   ipcMain.on('mj:cancel-connect', (event, token: unknown) => {
     if (isPrimary(event) && typeof token === 'string' && token) connections.cancelConnect(token);
