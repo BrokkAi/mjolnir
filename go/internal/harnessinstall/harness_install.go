@@ -1833,10 +1833,9 @@ func pendingInstallScripts(stdout string) ([]string, error) {
 	return pending, nil
 }
 
-// installAntigravity: the Linux artifacts are static musl builds, verified to
-// have no ELF program interpreter. They run on glibc and musl targets
-// regardless of the worker's own compilation target. Metadata acquisition
-// also verified Google's SHA-512.
+// installAntigravity: the Linux artifacts are the glibc builds from Google's
+// GitHub release. They need glibc 2.26 or later and do not run on musl
+// targets; Google withdrew its static musl builds (#2215).
 func installAntigravity(ctx context.Context, staging string, environment map[string]string) error {
 	metadata, err := runtimeManifest("antigravity")
 	if err != nil {
