@@ -102,12 +102,13 @@ your image's environment untouched. `[bootstrap.packages]` needs root or
 passwordless `sudo` and a package manager mise supports.
 
 Tools can also be pinned in a global mise configuration. A session uses the
-one in the login account's `~/.config/mise` (`/root/.config/mise` in a Podman
-session), or, if that has no TOML file, the one in `.config/mise` under the
-`HOME` the container was created with (`/home/hel` for Podman). It does not
-combine the two. Every harness and every command it runs gets the choice as
-`MISE_CONFIG_DIR`. To choose another configuration, set `MISE_CONFIG_DIR` or
-`MISE_GLOBAL_CONFIG_FILE` in the image or the target's environment.
+login account's `~/.config/mise` (`/root/.config/mise` in a Podman session). If
+that directory is missing or empty, and there is one with files under the `HOME`
+the container was created with (`/home/hel/.config/mise` for Podman), the session
+uses that one instead. It does not combine the two. Every harness and every
+command it runs gets the choice as `MISE_CONFIG_DIR`. To choose another
+configuration, set `MISE_CONFIG_DIR` or `MISE_GLOBAL_CONFIG_FILE` in the image or
+the target's environment.
 
 Mjolnir starts its own Node-based bridges with the Node it resolved for them,
 not whichever `node` comes first on `PATH`, so a project that pins an older

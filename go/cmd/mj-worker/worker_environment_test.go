@@ -794,30 +794,38 @@ func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
 		// files are created under the fixture directory, which holds the
 		// login account's home `login`, the container's `container` and the
 		// harness's staged config home `staged`.
-		files       []string
-		directories []string
-		explicit    map[string]string
-		bare        bool
-		want        string
+		files      []string
+		emptyLogin bool
+		explicit   map[string]string
+		bare       bool
+		want       string
 	}{
 		{name: "container only", files: []string{"container/.config/mise/config.toml"}, want: "container/.config/mise"},
-		{name: "login directory without configuration",
-			files:       []string{"login/.config/mise/README.md", "container/.config/mise/conf.d/tools.toml"},
-			directories: []string{"login/.config/mise/conf.d"}, want: "container/.config/mise"},
+		{name: "empty login directory", files: []string{"container/.config/mise/config.toml"}, emptyLogin: true,
+			want: "container/.config/mise"},
+		// mise reads this layout, so the login account's pins must survive.
+		{name: "login configuration in a folder",
+			files: []string{"login/.config/mise/conf.d/node/mise.toml", "container/.config/mise/config.toml"},
+			want:  "login/.config/mise"},
+		{name: "no configuration yet", want: "login/.config/mise"},
 		{name: "login account wins", files: []string{"login/.config/mise/config.toml", "container/.config/mise/config.toml"},
 			want: "login/.config/mise"},
 		{name: "explicit directory", files: []string{"container/.config/mise/config.toml"},
 			explicit: map[string]string{"MISE_CONFIG_DIR": "/explicit"}, want: "/explicit"},
 		{name: "explicit file", files: []string{"container/.config/mise/config.toml"},
 			explicit: map[string]string{"MISE_GLOBAL_CONFIG_FILE": "/explicit.toml"}},
-		{name: "launcher home of a bare target", files: []string{"container/.config/mise/config.toml"}, bare: true},
-		{name: "login account of a bare target", files: []string{"login/.config/mise/config.toml"}, bare: true,
+		{name: "launcher home of a bare target", files: []string{"container/.config/mise/config.toml"}, bare: true,
 			want: "login/.config/mise"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
-			for _, directory := range append([]string{"login", "container", "staged/opencode", "worker"}, test.directories...) {
+			for _, directory := range []string{"login", "container", "staged/opencode", "worker"} {
 				if err := os.MkdirAll(filepath.Join(root, directory), 0o777); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.emptyLogin {
+				if err := os.MkdirAll(filepath.Join(root, "login/.config/mise"), 0o777); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -852,7 +860,12 @@ func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
 			})
 			stageWorkers(t, workerRoot)
 			command := core.NewCommandSpec(workerExecutable, publishTestLaunch(t, workerRoot, config))
-			command.Env = map[string]string{"HOME": filepath.Join(root, "container")}
+			// A session's shell exports these, and the image's environment is
+			// carried into the worker.
+			command.Env = map[string]string{
+				"HOME": filepath.Join(root, "container"), "XDG_CONFIG_HOME": "",
+				"MISE_CONFIG_DIR": "", "MISE_GLOBAL_CONFIG_FILE": "",
+			}
 			// The bridge exits at once, so the worker reports it and exits.
 			output, err := core.NewBoundedProcessExecutor(60 * time.Second).Execute(&command)
 			if err != nil {

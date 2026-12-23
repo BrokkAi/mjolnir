@@ -26,7 +26,6 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -181,18 +180,23 @@ func carriesImageVariable(name string) bool {
 }
 
 // PinMiseConfigDirectory exports MISE_CONFIG_DIR, so that every program a
-// session starts reads the same global mise configuration. mise otherwise
-// finds it through XDG_CONFIG_HOME and HOME, and both vary inside a session:
-// some harnesses get a staged XDG_CONFIG_HOME, and a container's own HOME can
-// differ from the login account's (Podman sessions run as root with
+// session starts reads and writes the same global mise configuration. mise
+// otherwise finds it through XDG_CONFIG_HOME and HOME, and both vary inside a
+// session: some harnesses get a staged XDG_CONFIG_HOME, and a container's own
+// HOME can differ from the login account's (Podman sessions run as root with
 // HOME=/home/hel). Tools pinned only in the directory mise misses are then
 // reported as having no version (#1907).
 //
 // environment is the login environment with the target settings applied.
 // containerHome is the HOME the container was created with, or "" outside a
-// container. The login account's configuration wins over the container's. An
-// explicit choice of configuration is kept, and nothing is set when neither
-// directory holds a configuration file.
+// container. The directory is the login account's, unless that is missing or
+// empty and the container's is not. An explicit choice is kept.
+//
+// Any entry in the login account's directory keeps it, whether or not mise
+// would read it. Which files mise reads depends on its version, MISE_ENV and
+// the project, and a rule here that missed one would take a working session's
+// pins away. Counting one too many leaves the session as it was before the
+// container's directory was considered, and the log names both.
 func PinMiseConfigDirectory(environment LoginEnvironmentEnvironment, containerHome string) {
 	if environment["MISE_CONFIG_DIR"] != "" || environment["MISE_GLOBAL_CONFIG_FILE"] != "" {
 		return
@@ -201,37 +205,23 @@ func PinMiseConfigDirectory(environment LoginEnvironmentEnvironment, containerHo
 	if configHome == "" {
 		configHome = filepath.Join(environment["HOME"], ".config")
 	}
-	var found []string
-	for _, root := range []string{configHome, filepath.Join(containerHome, ".config")} {
-		directory := filepath.Join(root, "mise")
-		if filepath.IsAbs(directory) && !slices.Contains(found, directory) && holdsMiseConfiguration(directory) {
-			found = append(found, directory)
-		}
-	}
-	if len(found) == 0 {
+	directory := filepath.Join(configHome, "mise")
+	if !filepath.IsAbs(directory) {
 		return
 	}
-	environment["MISE_CONFIG_DIR"] = found[0]
-	if len(found) > 1 {
-		slog.Info("using the login account's mise configuration instead of the container's",
-			"login_config", found[0], "container_config", found[1])
-	}
-}
-
-// holdsMiseConfiguration reports whether mise would read a configuration file
-// in its config directory: a TOML file there or in conf.d.
-func holdsMiseConfiguration(directory string) bool {
-	files := os.DirFS(directory)
-	for _, pattern := range []string{"*.toml", "conf.d/*.toml"} {
-		// Glob's only error is a malformed pattern.
-		matches, _ := fs.Glob(files, pattern)
-		for _, match := range matches {
-			if info, err := fs.Stat(files, match); err == nil && !info.IsDir() {
-				return true
+	container := filepath.Join(containerHome, ".config", "mise")
+	if filepath.IsAbs(container) && container != directory {
+		if entries, _ := os.ReadDir(container); len(entries) > 0 {
+			entries, err := os.ReadDir(directory)
+			if len(entries) == 0 && (err == nil || errors.Is(err, fs.ErrNotExist)) {
+				directory = container
+			} else {
+				slog.Info("using the login account's mise configuration instead of the container's",
+					"login_config", directory, "container_config", container)
 			}
 		}
 	}
-	return false
+	environment["MISE_CONFIG_DIR"] = directory
 }
 
 // Bootstrap is the minimal account identity for recovery that must not
