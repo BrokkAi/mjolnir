@@ -1998,14 +1998,27 @@ func TestRemovedHostObservationPreservesCheckpointAsError(t *testing.T) {
 		disposable.Checkpoint = nil
 		disposable.Target = core.TargetLocatorSshBare{Host: "removed.example.test", Workspace: "/workspace/" + disposable.ID}
 		resumeSaveSession(t, &disposable)
+		parked := session
+		parked.ID = "removed-parked"
+		parked.State = core.SessionStateParked
+		parked.Target = core.TargetLocatorSshBare{Host: "removed.example.test", Workspace: "/workspace/" + parked.ID}
+		resumeSaveSession(t, &parked)
 		resumeMust(t, state.ReloadController(ctx))
 		clear(inflight)
+		noticesBefore := len(resumeNoticeTexts(state))
 		enqueueRemovedHosts(state, tasks, inflight)
 		for joinNext() {
 		}
 		record := resumeDurableRecord(t, disposable.ID)
 		if record == nil || record.State != core.SessionStateLost {
 			t.Fatalf("disposable record = %+v, want Lost", record)
+		}
+		// A parked top-level session is reported like the running one.
+		if got := resumeDurableRecord(t, parked.ID); got == nil || got.State != core.SessionStateError {
+			t.Fatalf("parked record = %+v, want Error", got)
+		}
+		if notices := resumeNoticeTexts(state)[noticesBefore:]; len(notices) != 2 {
+			t.Fatalf("removed-host notices = %v, want one for each session", notices)
 		}
 		state.discardLostSession(ctx, disposable.ID)
 		if resumeDurableRecord(t, disposable.ID) == nil {

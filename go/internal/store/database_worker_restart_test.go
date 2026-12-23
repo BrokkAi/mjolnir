@@ -148,7 +148,7 @@ func TestWorkerRestartAndSessionRestartGateOnlySameEnvironmentPeers(t *testing.T
 		if unpark {
 			team := "team"
 			staged := &team
-			if err := BeginSubagentUnpark(ctx, record.ID, &intent, nil, &staged); err != nil {
+			if err := BeginSessionUnpark(ctx, record.ID, &intent, nil, &staged); err != nil {
 				return err
 			}
 		} else if err := BeginWorkerRestart(ctx, record.ID, &intent); err != nil {
@@ -283,7 +283,7 @@ func TestWorkerRestartUnavailableDirectorySettlesOnlyUnrecoverableMail(t *testin
 		}
 		intent := WorkerRestartIntent{OperationID: permit.OperationID(), Target: record.Target, DesiredBuild: "fixture"}
 		ctx := permit.ScopeBlocking(context.Background())
-		if err := BeginSubagentUnpark(ctx, id, &intent, nil, nil); err != nil {
+		if err := BeginSessionUnpark(ctx, id, &intent, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		event := func(suffix string) core.MailboxEvent {
@@ -296,7 +296,7 @@ func TestWorkerRestartUnavailableDirectorySettlesOnlyUnrecoverableMail(t *testin
 		if _, err := EnqueuePeerMailboxEvent(attempted.Key, id, mailboxTestEventJSON(t, attempted), true, true, "peer"); err != nil {
 			t.Fatal(err)
 		}
-		if err := FailSubagentUnpark(ctx, id, intent.OperationID, SubagentUnparkFailureWorkingDirectoryUnavailable{Value: "checkout disappeared"}); err != nil {
+		if err := FailSessionUnpark(ctx, id, intent.OperationID, SessionUnparkFailureWorkingDirectoryUnavailable{Value: "checkout disappeared"}); err != nil {
 			t.Fatal(err)
 		}
 		stored, err := LoadSessionRecord(id)
@@ -326,5 +326,171 @@ func TestWorkerRestartUnavailableDirectorySettlesOnlyUnrecoverableMail(t *testin
 		}
 		permit.Release()
 		attempt.Release()
+	}
+}
+
+func TestSessionUnparkAndItsRollbackAreAtomicForEitherRole(t *testing.T) {
+	const childEnv = "MJ_TEST_SESSION_UNPARK"
+	if _, ok := os.LookupEnv(childEnv); !ok {
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_store::database::worker_restart::tests",
+			"TestSessionUnparkAndItsRollbackAreAtomicForEitherRole",
+		)).
+			Env(childEnv, "1").
+			IsolatedStore(t.TempDir()).
+			Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	connection := mailboxTestOpenDefault(t)
+	gate := core.NewRecoveryGate()
+	parent := session("parent", "project")
+	parent.State = core.SessionStateRunning
+	if err := SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	for _, subagent := range []bool{false, true} {
+		name := "top-level"
+		if subagent {
+			name = "subagent"
+		}
+		t.Run(name, func(t *testing.T) {
+			record := session(name, "project")
+			record.State = core.SessionStateParked
+			if subagent {
+				relation := testSubagent(parent.ID, record.ID)
+				relation.AutoSuspended = true
+				parkedAt := record.UpdatedAt
+				relation.ParkedAt = &parkedAt
+				if err := SaveSubagentSession(&record, &relation); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := SaveSession(&record); err != nil {
+				t.Fatal(err)
+			}
+			attempt, refusal := gate.TryStart(record.ID, core.BackgroundWorkWorkerReplacement)
+			if refusal != nil {
+				t.Fatal(refusal)
+			}
+			permit, err := WorkerPermitAcquire(context.Background(), record.ID, attempt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			intent := WorkerRestartIntent{OperationID: permit.OperationID(), Target: record.Target, DesiredBuild: "fixture"}
+			ctx := permit.ScopeBlocking(context.Background())
+			requireState := func(want core.SessionState, wantIntent bool) {
+				t.Helper()
+				stored, err := LoadSessionRecord(record.ID)
+				if err != nil || stored == nil || stored.State != want {
+					t.Fatalf("session: %#v, %v, want %s", stored, err, want)
+				}
+				if restart, err := LoadWorkerRestart(record.ID); err != nil || (restart != nil) != wantIntent {
+					t.Fatalf("restart intent: %#v, %v, want one %v", restart, err, wantIntent)
+				}
+			}
+			// The state and the boot intent change together or not at all.
+			mailboxTestExec(t, connection, "CREATE TRIGGER fail_wake BEFORE UPDATE OF state ON sessions BEGIN SELECT RAISE(ABORT,'injected'); END")
+			if err := BeginSessionUnpark(ctx, record.ID, &intent, nil, nil); err == nil {
+				t.Fatal("a failed state change woke the session")
+			}
+			requireState(core.SessionStateParked, false)
+			mailboxTestExec(t, connection, "DROP TRIGGER fail_wake")
+			if err := BeginSessionUnpark(ctx, record.ID, &intent, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			requireState(core.SessionStateRunning, true)
+			stored, err := LoadSessionRecord(record.ID)
+			if err != nil || stored == nil || stored.State != core.SessionStateRunning || stored.UpdatedAt == record.UpdatedAt {
+				t.Fatalf("woken session: %#v, %v", stored, err)
+			}
+			relation, err := LoadSubagent(record.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if subagent {
+				if relation == nil || relation.AutoSuspended || relation.ParkedAt != nil {
+					t.Fatalf("child park metadata was not cleared: %#v", relation)
+				}
+			} else if relation != nil {
+				t.Fatalf("top-level session gained child metadata: %#v", relation)
+			}
+			event := mailboxTestParentEvent("subagent-message-" + record.ID)
+			if _, err := EnqueueMailboxEvent(event.Key, record.ID, mailboxTestEventJSON(t, event), true, true); err != nil {
+				t.Fatal(err)
+			}
+			var failure SessionUnparkFailure = SessionUnparkFailureRetryable{Detail: "worker did not start"}
+			if !subagent {
+				// Only a child ends in Error over this; its parent replaces it.
+				failure = SessionUnparkFailureWorkingDirectoryUnavailable{Value: "worker did not start"}
+			}
+			mailboxTestExec(t, connection, "CREATE TRIGGER fail_settle BEFORE DELETE ON worker_restart_intents BEGIN SELECT RAISE(ABORT,'injected'); END")
+			if err := FailSessionUnpark(ctx, record.ID, intent.OperationID, failure); err == nil {
+				t.Fatal("a wake settled without retiring its boot intent")
+			}
+			requireState(core.SessionStateRunning, true)
+			mailboxTestExec(t, connection, "DROP TRIGGER fail_settle")
+			if err := FailSessionUnpark(ctx, record.ID, intent.OperationID, failure); err != nil {
+				t.Fatal(err)
+			}
+			stored, err = LoadSessionRecord(record.ID)
+			if err != nil || stored == nil || stored.State != core.SessionStateParked || stored.Archived || stored.LastError == nil || !strings.Contains(*stored.LastError, "worker did not start") {
+				t.Fatalf("rolled back session: %#v, %v", stored, err)
+			}
+			restart, err := LoadWorkerRestart(record.ID)
+			if err != nil || restart != nil {
+				t.Fatalf("restart intent survived rollback: %#v, %v", restart, err)
+			}
+			delivery, _, err := MailboxDeliveryStateAndUncertainty(record.ID, event.Key)
+			if err != nil || delivery != (MailboxDeliveryStatePending{}) {
+				t.Fatalf("wake mail was settled: %#v, %v", delivery, err)
+			}
+			entries, err := DeliverableMailboxEventsForTargets([]string{record.ID}, 10)
+			if err != nil || len(entries) != 1 || entries[0].EventKey != event.Key || !entries[0].Unpark {
+				t.Fatalf("wake mail is not deliverable: %#v, %v", entries, err)
+			}
+			permit.Release()
+			attempt.Release()
+		})
+	}
+}
+
+func TestParkedTopLevelSessionCommitsWithItsNativeSession(t *testing.T) {
+	const child = "MJ_TEST_PARK_TOP_LEVEL"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("mj_store::database::worker_restart::tests", "TestParkedTopLevelSessionCommitsWithItsNativeSession")).
+			Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	record := session("lead", "project")
+	record.State = core.SessionStateRunning
+	mailboxTestMust(t, SaveSession(&record))
+	connection := mailboxTestOpenDefault(t)
+	parked, native := record, "after-clear"
+	parked.State, parked.NativeSessionID = core.SessionStateParked, &native
+	mailboxTestExec(t, connection, "CREATE TRIGGER fail_native BEFORE UPDATE OF native_session_id ON sessions BEGIN SELECT RAISE(ABORT,'injected'); END")
+	if err := SaveParkedTopLevelSession(&parked); err == nil {
+		t.Fatal("parked without its native session")
+	}
+	stored, err := LoadSessionRecord(record.ID)
+	if err != nil || stored == nil || stored.State != core.SessionStateRunning {
+		t.Fatalf("failed park: %#v, %v, want Running", stored, err)
+	}
+	mailboxTestExec(t, connection, "DROP TRIGGER fail_native")
+	mailboxTestMust(t, SaveParkedTopLevelSession(&parked))
+	stored, err = LoadSessionRecord(record.ID)
+	if err != nil || stored == nil || stored.State != core.SessionStateParked || stored.NativeSessionID == nil || *stored.NativeSessionID != native {
+		t.Fatalf("parked: %#v, %v", stored, err)
+	}
+	// A sub-agent's park must also record when it was parked.
+	relation := testSubagent(record.ID, "child")
+	subagent := session("child", "project")
+	subagent.State = core.SessionStateRunning
+	mailboxTestMust(t, SaveSubagentSession(&subagent, &relation))
+	subagent.State = core.SessionStateParked
+	if err := SaveParkedTopLevelSession(&subagent); err == nil {
+		t.Fatal("parked a sub-agent without its park time")
 	}
 }

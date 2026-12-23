@@ -66,7 +66,7 @@ func testFailedWakeRealFence(t *testing.T, held bool) {
 		defer owner.Release()
 		ctx := owner.ScopeBlocking(context.Background())
 		target := controller.State.Sessions.Index(core.LatchRelaySession).Target
-		requireNoError(t, store.BeginSubagentUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
+		requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, nil, nil))
 		settings := []byte(`{"session_id":"test","harness":"codex","bridge_command":"codex-acp","bridge_args":[],"environment":{},"cwd":"/workspace","execution_policy":"configured_approvals"}`)
 		digest := sha256.Sum256(settings)
 		result, err := worker.PublishSettingsLaunch(root, 0, "", owner.OperationID(), "test-build", settings, hex.EncodeToString(digest[:]))

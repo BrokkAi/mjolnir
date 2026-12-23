@@ -125,16 +125,16 @@ func TestOraclePoolQuietSettlementPersistsAcrossMembers(t *testing.T) {
 			delegationMust(t, err)
 			defer connection.Close()
 			var encoded string
-			var wake bool
-			if err := connection.QueryRow("SELECT event_json, wake FROM mailbox_outbox WHERE event_key=?1", *loaded.DeliveredEventKey).Scan(&encoded, &wake); err != nil {
+			var wake, unpark bool
+			if err := connection.QueryRow("SELECT event_json, wake, unpark FROM mailbox_outbox WHERE event_key=?1", *loaded.DeliveredEventKey).Scan(&encoded, &wake, &unpark); err != nil {
 				t.Fatal(err)
 			}
 			var event core.MailboxEvent
 			if err := json.Unmarshal([]byte(encoded), &event); err != nil {
 				t.Fatal(err)
 			}
-			if wake != tc.wantWake || event.Wake != tc.wantWake {
-				t.Fatalf("outbox wake = %v, event wake = %v; want %v", wake, event.Wake, tc.wantWake)
+			if wake != tc.wantWake || event.Wake != tc.wantWake || unpark != tc.wantWake {
+				t.Fatalf("outbox wake = %v, event wake = %v, unpark = %v; want %v", wake, event.Wake, unpark, tc.wantWake)
 			}
 		})
 	}
