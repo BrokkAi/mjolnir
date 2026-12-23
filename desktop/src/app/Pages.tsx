@@ -105,6 +105,7 @@ export function AddRemoteForm({ onCancel }: { onCancel?: () => void }) {
   const add = async () => {
     if (!url.trim()) return;
     const mine = ++attempt.current;
+    const submitted = { name, url };
     setError(null);
     setAdding(true);
     const result = await bridge?.add({ name: name.trim(), url: url.trim() });
@@ -114,9 +115,10 @@ export function AddRemoteForm({ onCancel }: { onCancel?: () => void }) {
       setError(result.error);
       return;
     }
-    // The new connection is in the list above, with its Connect button.
-    setName('');
-    setUrl('');
+    // The new connection is in the list above, with its Connect button. A
+    // field edited while the check ran keeps the edit.
+    setName(current => (current === submitted.name ? '' : current));
+    setUrl(current => (current === submitted.url ? '' : current));
   };
   return (
     <form className="text-left" onSubmit={event => { event.preventDefault(); void add(); }}>
@@ -195,11 +197,15 @@ export function SavedConnections({ remotesOnly = false }: { remotesOnly?: boolea
 /** Add, pick and remove daemons. Selecting one reloads the window against it. */
 export function ConnectionsDialog({ onClose }: { onClose: () => void }) {
   useEffect(() => {
+    // Captured at the window, as the phone dialog does, so Escape closes this
+    // dialog and nothing under it, such as the page behind it.
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      onClose();
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose]);
   // The screens behind this dialog can be window-drag areas, which on Windows
   // and macOS take every click inside their bounds, whatever covers them,
