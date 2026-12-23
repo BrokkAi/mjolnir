@@ -46,9 +46,9 @@ func (c *dashboardContext) updateSubagentScope() bool {
 	})
 }
 
-func storedTranscriptTail(ctx context.Context, sessionID string) (*core.MaterializedSession, error) {
+func storedTranscriptTail(ctx context.Context, sessionID string, items int) (*core.MaterializedSession, error) {
 	return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (*core.MaterializedSession, error) {
-		return api.StoredProjectionTail(ctx, sessionID, chat.TailSeedItems)
+		return api.StoredProjectionTail(ctx, sessionID, items)
 	})
 }
 
@@ -65,7 +65,7 @@ func (c *dashboardContext) requestTranscriptTailSeed(sessionID string) {
 	updates := c.dashboardIoTx
 	spawnDetached("requestTranscriptTailSeed", func() struct{} {
 		ctx := context.Background()
-		seeded, err := storedTranscriptTail(ctx, sessionID)
+		seeded, err := storedTranscriptTail(ctx, sessionID, chat.TailSeedItems)
 		// A failed seed costs a blank conversation until the next poll,
 		// which is where the full projection comes from anyway. It is not
 		// worth failing a resume that otherwise succeeded.
