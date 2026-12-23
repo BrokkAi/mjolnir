@@ -271,7 +271,7 @@ describe('session store: snapshot and stream frames', () => {
     sessions().handleSignedOut();
     expect(useUiStore.getState().toasts).toMatchObject([{ text: 'Updated Mjolnir' }]);
     useSessionStore.setState({ auth: 'signed_in' });
-    useUiStore.getState().pushToast('error', 'Could not send your reply to Session one: failed');
+    useUiStore.getState().pushToast('error', 'Could not send your Quick Reply in Session one: failed');
     sessions().handleSignedOut();
     expect(useUiStore.getState().toasts).toEqual([]);
   });

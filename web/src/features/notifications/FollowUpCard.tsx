@@ -2,7 +2,7 @@ import { MarkdownContent } from '../../components/MarkdownContent';
 import type { PriorityItem, SessionRow } from '../../api/types';
 import { ActionCardBadge, ActionCardShell, CARD_BUTTON_CLASS } from '../../components/ActionCard';
 import { t, tc, tf } from '../../l10n';
-import { acknowledgeWorkOnOpen, priorityActionKey, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
+import { acknowledgeWorkOnOpen, priorityActionKey, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
 import { LazyMessage } from './NotificationItem';
@@ -39,6 +39,7 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
   const text = draft?.draft ?? '';
   const error = draft?.error;
   const replyPending = Boolean(draft?.pending);
+  const sessionName = row.title || row.id;
   const answer = item.reasons?.includes('answer') === true;
   const label = item.kind === 'native' ? t('Needs input') : answer ? t('Answer') : item.kind === 'update' ? t('Update') : t('Work complete');
   const showEditor = item.actions.quick_reply === true || (activity && keepEditor);
@@ -70,9 +71,9 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
         const message = error instanceof Error ? error.message : String(error);
         setDraft(draftKey, { pending: false, pendingCommandId: null, error: message });
         // The card may be gone, scrolled away or closed; the toast still reaches the person.
-        // It names the session the reply was for, which can be a child of the card's own.
-        const target = selectSessionRow(useSessionStore.getState(), targetSessionId) ?? row;
-        useUiStore.getState().pushToast('error', tf('Could not send your reply to %s: %s', target.title || target.id, message));
+        // It names the session as this card did when Send was pressed, not the child a native prompt goes to:
+        // the draft and its error are on this card.
+        useUiStore.getState().pushToast('error', tf('Could not send your Quick Reply in %s: %s', sessionName, message));
       }
     }
   };
@@ -101,7 +102,7 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
   return <ActionCardShell active={active} data-priority-kind={item.kind}>
     <div className="flex flex-wrap gap-2 text-xs text-muted">
       <ActionCardBadge tone="accent">{label}</ActionCardBadge>
-      <span data-priority-session-name>{row.title || row.id}</span>
+      <span data-priority-session-name>{sessionName}</span>
       {workspaceName && <span>{workspaceName}</span>}
       <span>{relativeTime(item.created_at_ms, now)}</span>
     </div>

@@ -118,3 +118,21 @@ it.each(['Send', 'Ask (keep paused)'])('leaves the next sign-in alone when %s fa
   expect(useUiStore.getState().decisionDrafts).toEqual({});
   expect(useUiStore.getState().toasts).toEqual([]);
 });
+
+it.each(['Steer & resume', 'Ask (keep paused)'])('leaves no toast when sign-out directly follows a failed %s', async button => {
+  let reject!: (error: Error) => void;
+  const flight = new Promise<never>((_resolve, fail) => { reject = fail; });
+  useSessionStore.setState({ auth: 'signed_in', dispatchAction: vi.fn(() => flight) });
+  render(<DecisionCardItem card={{ ...card, kind: 'review_checkin' }} row={row} now={10} />);
+  fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'reply' } });
+  fireEvent.click(screen.getByText(button));
+  // Sign out in the first moment after the draft records the failure.
+  const unsubscribe = useUiStore.subscribe(state => {
+    if (!state.decisionDrafts.d1?.error) return;
+    unsubscribe();
+    queueMicrotask(() => useSessionStore.getState().handleSignedOut());
+  });
+  await act(async () => reject(new Error('409 conflict')));
+  expect(useUiStore.getState().decisionDrafts).toEqual({});
+  expect(useUiStore.getState().toasts).toEqual([]);
+});

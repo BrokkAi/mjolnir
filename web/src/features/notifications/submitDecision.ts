@@ -9,11 +9,13 @@ type Answer = { kind: 'option'; option_id: string } | { kind: 'note'; note: stri
  * mounted cards compete for the same pending slot: it is taken synchronously,
  * so a remount or a second surface cannot submit twice. A request that no
  * longer holds the slot (the viewer signed out) settles nothing and returns null.
+ * `onFailed` runs in the same step as that check, so a sign-out cannot come between.
  */
 export async function runDecisionRequest(
   id: string,
   request: () => Promise<unknown>,
   onAccepted: () => void,
+  onFailed?: (message: string) => void,
 ): Promise<string | null> {
   const ui = useUiStore.getState();
   if (ui.decisionDrafts[id]?.pending) return null;
@@ -26,6 +28,7 @@ export async function runDecisionRequest(
     if (!owned()) return null;
     const message = error instanceof Error ? error.message : String(error);
     ui.setDecisionDraft(id, { pending: null, error: message });
+    onFailed?.(message);
     return message;
   }
   if (owned()) onAccepted();
@@ -36,10 +39,12 @@ export async function submitDecision(
   card: DecisionCard,
   answer: Answer,
   dispatch = useSessionStore.getState().dispatchAction,
+  onFailed?: (message: string) => void,
 ): Promise<string | null> {
   if (answer.kind === 'dismiss' && card.kind === 'review_checkin') return null;
   const id = card.decision_id;
   return runDecisionRequest(id,
     () => dispatch({ action: 'respond-decision', session_id: card.session_id, decision_id: id, ...answer }),
-    () => useUiStore.getState().clearDecisionDraft(id));
+    () => useUiStore.getState().clearDecisionDraft(id),
+    onFailed);
 }

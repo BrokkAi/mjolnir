@@ -2426,7 +2426,7 @@
         "web/src/features/profile-picker/ProfilePicker.tsx"
       ]
     },
-    "Could not send your reply to %s: %s": {
+    "Could not send your Quick Reply in %s: %s": {
       "in": [
         "web/src/features/notifications/FollowUpCard.tsx"
       ]

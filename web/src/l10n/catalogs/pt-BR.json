@@ -680,7 +680,7 @@
     "Could not save or load desktop settings.": "Não foi possível salvar ou carregar as configurações do aplicativo.",
     "Could not save the Git identity: %s": "Não foi possível salvar a identidade do Git: %s",
     "Could not select an account: %s": "Não foi possível selecionar uma conta: %s",
-    "Could not send your reply to %s: %s": "Não foi possível enviar sua resposta para %s: %s",
+    "Could not send your Quick Reply in %s: %s": "Não foi possível enviar sua resposta rápida em %s: %s",
     "Could not show desktop notification: %s": "Não foi possível exibir a notificação da área de trabalho: %s",
     "Could not show the tray icon: %s": "Não foi possível mostrar o ícone na bandeja do sistema: %s",
     "Could not sign out: %s": "Não foi possível sair: %s",

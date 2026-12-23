@@ -24,6 +24,10 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
   const [expanded, setExpanded] = useState<string[]>([]);
   const pending = Boolean(stored?.pending);
   const error = stored?.error ?? '';
+  // The card may be gone or scrolled away; the toast still reaches the person.
+  const reportFailure = (message: string) => {
+    useUiStore.getState().pushToast('error', tf('Could not update the decision in %s: %s', row.title || row.id, message));
+  };
   const ask = () => {
     const requestId = stored?.askId ?? newCommandId();
     return runDecisionRequest(card.decision_id, () => {
@@ -34,15 +38,13 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
       const current = useUiStore.getState().decisionDrafts[card.decision_id];
       setDecisionDraft(card.decision_id, { pending: null, askId: undefined,
         ...(current?.draft === draft ? { draft: '' } : {}) });
-    });
+    }, reportFailure);
   };
   const respond = async (kind: DecisionResponseKind | 'ask', optionId?: string) => {
     // The store, not this component, owns `pending`: a remounted card must not resubmit.
-    const failure = await (kind === 'ask' ? ask() : submitDecision(card,
+    await (kind === 'ask' ? ask() : submitDecision(card,
       kind === 'option' ? { kind: 'option', option_id: optionId ?? '' }
-        : kind === 'note' ? { kind: 'note', note: draft } : { kind: 'dismiss' }));
-    // The card may be gone or scrolled away; the toast still reaches the person.
-    if (failure !== null) useUiStore.getState().pushToast('error', tf('Could not update the decision in %s: %s', row.title || row.id, failure));
+        : kind === 'note' ? { kind: 'note', note: draft } : { kind: 'dismiss' }, dispatch, reportFailure));
   };
   const qaCounts = new Map<string, number>();
   for (const qa of card.context_qa ?? []) {

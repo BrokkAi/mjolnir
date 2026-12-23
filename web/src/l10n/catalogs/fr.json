@@ -680,7 +680,7 @@
     "Could not save or load desktop settings.": "Impossible d’enregistrer ou de charger les paramètres du bureau.",
     "Could not save the Git identity: %s": "Impossible d'enregistrer l'identité Git : %s",
     "Could not select an account: %s": "Impossible de sélectionner un compte : %s",
-    "Could not send your reply to %s: %s": "Impossible d'envoyer votre réponse à %s : %s",
+    "Could not send your Quick Reply in %s: %s": "Impossible d'envoyer votre réponse rapide dans %s : %s",
     "Could not show desktop notification: %s": "Impossible d’afficher la notification du bureau : %s",
     "Could not show the tray icon: %s": "Impossible d’afficher l’icône dans la zone de notification : %s",
     "Could not sign out: %s": "Impossible de se déconnecter : %s",

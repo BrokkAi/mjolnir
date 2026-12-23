@@ -191,7 +191,7 @@ it.each([false, true])('reports a Quick Reply that fails after Open Session unle
     expect(toasts).toEqual([]);
     expect(replyDrafts).toEqual({});
   } else {
-    expect(toasts.map(toast => toast.text)).toEqual(['Could not send your reply to Session one: send failed']);
+    expect(toasts.map(toast => toast.text)).toEqual(['Could not send your Quick Reply in Session one: send failed']);
     expect(replyDrafts['follow_up:s1']).toMatchObject({ draft: 'keep me', pending: false, error: 'send failed' });
   }
 });
@@ -257,7 +257,7 @@ it('keeps simultaneous native drafts, pending state, and errors independent per 
   const first = nativePrompt('native:first');
   const second = nativePrompt('native:second');
   install([first, second], []);
-  useSessionStore.setState({ sessionsById: { parent: liveRow('parent'), child: liveRow('child', { title: 'Child session' }) } });
+  useSessionStore.setState({ sessionsById: { parent: liveRow('parent', { title: 'Parent session' }), child: liveRow('child', { title: 'Child session' }) } });
   let resolveFirst!: () => void;
   const firstFlight = new Promise<void>(resolve => { resolveFirst = resolve; });
   useSessionStore.setState({ dispatchAction: vi.fn(async action => {
@@ -277,7 +277,8 @@ it('keeps simultaneous native drafts, pending state, and errors independent per 
   await waitFor(() => expect(useUiStore.getState().replyDrafts[second.id]?.error).toBe('second failed'));
   expect(useUiStore.getState().replyDrafts[first.id]).toMatchObject({ draft: 'first draft', pending: true, error: null });
   expect(useUiStore.getState().replyDrafts[second.id]).toMatchObject({ draft: 'second draft', pending: false, error: 'second failed' });
-  expect(useUiStore.getState().toasts.map(toast => toast.text)).toEqual(['Could not send your reply to Child session: second failed']);
+  // The toast names the session the card shows, not the child the prompt goes to.
+  expect(useUiStore.getState().toasts.map(toast => toast.text)).toEqual(['Could not send your Quick Reply in Parent session: second failed']);
   resolveFirst();
   await waitFor(() => expect(useUiStore.getState().replyDrafts[first.id]?.draft).toBe(''));
   expect(useUiStore.getState().replyDrafts[second.id]).toMatchObject({ draft: 'second draft', pending: false, error: 'second failed' });
