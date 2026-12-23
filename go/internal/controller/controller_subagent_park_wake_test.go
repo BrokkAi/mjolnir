@@ -1201,7 +1201,18 @@ func TestUnparkStartsTheWorkerWithTheProfilesCurrentLogin(t *testing.T) {
 		requireNoError(t, os.WriteFile(staged, []byte(`{"login":"the one the child parked with"}`), 0o666))
 		requireNoError(t, os.WriteFile(profile.AuthenticationMarker(), []byte(`{"login":"renewed while it was parked"}`), 0o666))
 		admission := store.SessionAdmission(core.LatchRelaySession)
-		requireNoError(t, controller.UnparkSubagentWorker(context.Background(), &admission, core.LatchRelaySession, nil, newWakeTarget(t), nil))
+		executor := newWakeTarget(t)
+		requireNoError(t, controller.UnparkSubagentWorker(context.Background(), &admission, core.LatchRelaySession, nil, executor, nil))
+		// An upgraded daemon's settings must not land beside the worker the
+		// child parked with (#2185).
+		purposes := executor.recordedPurposes()
+		checked := slices.Index(purposes, "identify installed Mjolnir worker binary")
+		published := slices.IndexFunc(purposes, func(purpose string) bool {
+			return purpose == "install local worker launch configuration" || purpose == "upload worker launch configuration"
+		})
+		if checked < 0 || published < checked {
+			t.Fatalf("worker checked at %d, settings published at %d: %q", checked, published, purposes)
+		}
 		contents, err := os.ReadFile(staged)
 		requireNoError(t, err)
 		if string(contents) != `{"login":"renewed while it was parked"}` {

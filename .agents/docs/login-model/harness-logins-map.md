@@ -163,8 +163,9 @@ Second predicate for target currency: `credential_sync_target_is_current` (`cred
 2. Claude Keychain staging (other slice).
 3. `shared_login = shared_profile_login(profile, backend)` (`:443`).
 4. By `WorkerFilePreparation`:
-   - `Install`: `install_worker_files`: LocalBare = `mkdir`, `install_local_profile_stage` (copy every entry, **then** `link_shared_login`: `remove_file` then `symlink`), `cp` launch/ownership/peer. Container and SSH targets: upload via tar over `podman cp` / SSH, no link. A **D** or **W**-equivalent crash between the copy and the link leaves the session with a private copy that sync will then treat as a copy (stale vs profile), until the next staging; between `remove_file` and `symlink` the staged home has **no login** (a harness start in that window sees none). **[confirmed]**
-   - `RefreshProfileOnly`: clear allowlisted paths, then install; records `staged_profile.login` (`LoginFingerprint::read_file`) only when it is a copy.
+   - Every kind below except `StageCandidate` installs the current worker binary before any live file, unless the caller already did (#2185).
+   - `Install`: LocalBare = `mkdir`, `install_local_profile_stage` (copy every entry, **then** `link_shared_login`: `remove_file` then `symlink`), `cp` launch/ownership/peer. Container and SSH targets: upload via tar over `podman cp` / SSH, no link. A **D** or **W**-equivalent crash between the copy and the link leaves the session with a private copy that sync will then treat as a copy (stale vs profile), until the next staging; between `remove_file` and `symlink` the staged home has **no login** (a harness start in that window sees none). **[confirmed]**
+   - `RefreshProfile`: clear allowlisted paths, then install; records `staged_profile.login` (`LoginFingerprint::read_file`) only when it is a copy.
    - `StageCandidate`: see 3.5.
 5. Remote and container targets get later logins only through the sync push (`InstallCredentials` over the relay) and carry the grant out only through the sync pull or park/Move harvest.
 

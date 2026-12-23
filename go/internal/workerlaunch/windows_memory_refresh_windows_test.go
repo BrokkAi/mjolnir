@@ -54,7 +54,7 @@ func TestWindowsRefreshAndCandidateStageProjectMemory(t *testing.T) {
 	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
 	var previousSequence string
 	for _, preparation := range []workerstaging.WorkerFilePreparation{
-		{Kind: workerstaging.WorkerFilePreparationRefreshProfileOnly},
+		{Kind: workerstaging.WorkerFilePreparationRefreshProfile},
 		{Kind: workerstaging.WorkerFilePreparationStageCandidate, OperationID: "move", ExpectedStoreID: "store", CandidateID: "candidate", WorkerProtocol: core.RelayProtocolVersion},
 	} {
 		var launch *core.WorkerLaunchConfig

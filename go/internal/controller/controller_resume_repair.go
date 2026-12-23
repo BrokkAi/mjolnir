@@ -530,7 +530,7 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 					&backend,
 					root,
 					executor,
-					workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationRefreshProfileOnly},
+					workerstaging.WorkerFilePreparation{Kind: workerstaging.WorkerFilePreparationRefreshProfile},
 					workerstaging.LaunchHistoryStored{},
 				)
 				if err != nil {

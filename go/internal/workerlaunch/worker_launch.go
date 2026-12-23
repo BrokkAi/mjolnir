@@ -200,36 +200,6 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if err := store.AdmitEnvironmentWorker(sessionID, target); err != nil {
 		return fail(err)
 	}
-	// A busy worker can outlive a daemon upgrade. Reusing its history
-	// does not imply that its executable can read this launch format.
-	upgradeRetainedWorker := false
-	if preparation.Kind == workerstaging.WorkerFilePreparationRefreshProfile {
-		var command core.CommandSpec
-		if ssh := workerstaging.WindowsHost(backend); ssh != nil {
-			command = targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, targets.WindowsWorkerBinary(workerRoot), []string{"build-id"}).WithPurpose("read retained worker build")
-		} else {
-			executable := core.Join(workerRoot, "hel")
-			var err error
-			command, err = core.CommandOnLocator(core.SshTrafficClassControl, backend, sessionID, []string{core.Text(executable), "worker", "build-id"}, "read retained worker build")
-			if err != nil {
-				return fail(err)
-			}
-		}
-
-		output, err := targets.ExecuteChecked(executor, command)
-		if err != nil {
-			return fail(err)
-		}
-		text, err := strFromUTF8(output.Stdout)
-		if err != nil {
-			return fail(fmt.Errorf("decode retained worker build: %w", err))
-		}
-		build := strings.TrimSpace(text)
-		if !core.IsWorkerBuild(build) {
-			return fail(errors.New("retained worker returned an invalid build identity"))
-		}
-		upgradeRetainedWorker = build != core.WorkerBuildID()
-	}
 	profile, ok := config.Profiles[session.LastProfile]
 	if !ok {
 		return fail(errors.New("session profile is missing"))
@@ -288,13 +258,18 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 			return fail(workerstaging.ErrWindowsWorkerNeedsPreparation)
 		}
 	}
-	installSeed := func(source string) error {
+	installSeed := func() error {
 		if projectMemory == nil {
 			return nil
 		}
 		destination := core.ProjectMemorySeedRootForTarget(projectMemory.BaselineRoot, targetOS)
 		if _, windows := targets.WindowsTargetOf(backend); windows {
 			if preparation.Kind == workerstaging.WorkerFilePreparationInstall {
+				worker, err := workerstaging.WorkerInstallForTarget(backend, executor)
+				if err != nil {
+					return err
+				}
+				source, _ := worker.HostBinary()
 				return workerstaging.InstallWindowsMemorySeed(executor, backend, sessionID, source, seedStage, destination)
 			}
 			return workerstaging.InstallPreparedWindowsMemorySeed(executor, backend, sessionID, seedStage, destination, preparation.WindowsMemorySeedRunner)
@@ -541,18 +516,27 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		); err != nil {
 			return fail(err)
 		}
-		if preparation.WorkerProtocol >= core.RelayProjectMemorySeedProtocol && projectMemory != nil {
-			if err := installSeed(""); err != nil {
+		if preparation.WorkerProtocol >= core.RelayProjectMemorySeedProtocol {
+			if err := installSeed(); err != nil {
 				return fail(err)
 			}
 		}
 		return &launch, stagedProfile, nil
 	}
-	if preparation.Kind != workerstaging.WorkerFilePreparationInstall {
+	refresh := preparation.Kind == workerstaging.WorkerFilePreparationRefreshProfile
+	// The current worker goes in before any live file changes. It reads the
+	// settings an earlier build wrote, but an earlier worker refuses settings
+	// with fields it does not know, so a failure at any point below leaves a
+	// worker that can read the settings beside it (#2185).
+	if !preparation.BinaryInstalled {
+		if err := installCurrentWorker(executor, backend, sessionID, refresh); err != nil {
+			return fail(fmt.Errorf("install the current worker before its settings: %w", err))
+		}
+	}
+	if refresh {
 		// A shared symlink stays live across boot. Only a copied login
 		// identifies the credentials staged for this specific launch.
-		if preparation.Kind == workerstaging.WorkerFilePreparationRefreshProfileOnly &&
-			core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthScheme())).HoldsPullableCopy() &&
+		if core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthScheme())).HoldsPullableCopy() &&
 			sharedLogin == nil {
 			stagedProfile.Login, err = core.LoginFingerprintReadFile(
 				profile.Kind,
@@ -562,16 +546,14 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 				return fail(err)
 			}
 		}
-		// The profile install below also replaces `launch.json`, whose
+		// The profile install below also replaces the settings, whose
 		// `MJ_MBX_CONFIG_DIR` names this session's private policy snapshot.
 		// Stage it, and the mbx the launchers run, before the file names them.
 		if err := InstallBuildCacheShim(session, backend, &launch, executor); err != nil {
 			return fail(fmt.Errorf("stage the session's mbx and configuration: %w", err))
 		}
-		if preparation.Kind == workerstaging.WorkerFilePreparationRefreshProfileOnly {
-			if err := workerstaging.UnlinkHostBareProfileHome(executor, backend, sessionID, targetProfileHome); err != nil {
-				return fail(err)
-			}
+		if err := workerstaging.UnlinkHostBareProfileHome(executor, backend, sessionID, targetProfileHome); err != nil {
+			return fail(err)
 		}
 		if err := workerstaging.ClearProfileConfiguration(
 			executor,
@@ -582,66 +564,33 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		); err != nil {
 			return fail(err)
 		}
-		layout, err := workerstaging.SettledWorkerRootLayout(executor, backend, workerRoot, "")
-		if err != nil {
-			return fail(err)
-		}
-		if err := workerstaging.InstallWorkerProfileFiles(
-			executor,
-			backend,
-			sessionID,
-			workerRoot,
-			targetProfileHome,
-			workerstaging.StagedWorkerProfile{
-				Launch:      launchPath,
-				Ownership:   ownershipPath,
-				Profile:     profileStage,
-				SharedLogin: sharedLogin,
-				SharedPaths: sharedPaths,
-			},
-			layout,
-		); err != nil {
-			return fail(err)
-		}
-		if projectMemory != nil {
-			if err := installSeed(""); err != nil {
-				return fail(err)
-			}
-		}
-		if upgradeRetainedWorker {
-			worker, err := workerstaging.WorkerInstallForTarget(backend, executor)
-			if err != nil {
-				return fail(err)
-			}
-			if err := workerstaging.InstallWorkerBinary(executor, backend, sessionID, worker, "hel"); err != nil {
-				return fail(err)
-			}
-			return &launch, stagedProfile, nil
-		}
-		return nil, stagedProfile, nil
-	}
-	worker, err := workerstaging.WorkerInstallForTarget(backend, executor)
-	if err != nil {
-		return fail(err)
 	}
 	layout, err := workerstaging.SettledWorkerRootLayout(executor, backend, workerRoot, "")
 	if err != nil {
 		return fail(err)
 	}
-	if preparation.BinaryInstalled {
-		err = workerstaging.InstallWorkerProfileFiles(executor, backend, sessionID, workerRoot, targetProfileHome, workerstaging.StagedWorkerProfile{
-			Launch: launchPath, Ownership: ownershipPath, Profile: profileStage,
-			SharedLogin: sharedLogin, SharedPaths: sharedPaths,
-		}, layout)
-	} else {
-		err = workerstaging.InstallWorkerFiles(executor, backend, sessionID, workerRoot, targetProfileHome, worker, launchPath, ownershipPath, profileStage, sharedLogin, sharedPaths, layout)
-	}
-	if err != nil {
+	if err := workerstaging.InstallWorkerProfileFiles(
+		executor,
+		backend,
+		sessionID,
+		workerRoot,
+		targetProfileHome,
+		workerstaging.StagedWorkerProfile{
+			Launch:      launchPath,
+			Ownership:   ownershipPath,
+			Profile:     profileStage,
+			SharedLogin: sharedLogin,
+			SharedPaths: sharedPaths,
+		},
+		layout,
+	); err != nil {
 		return fail(err)
 	}
-	source, _ := worker.HostBinary()
-	if err := installSeed(source); err != nil {
+	if err := installSeed(); err != nil {
 		return fail(err)
+	}
+	if refresh {
+		return nil, stagedProfile, nil
 	}
 	if session.BuildCache != nil {
 		if err := InstallBuildCacheShim(session, backend, &launch, executor); err != nil {
@@ -649,6 +598,19 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		}
 	}
 	return &launch, stagedProfile, nil
+}
+
+// installCurrentWorker puts this build's worker in the session's root. A
+// retained root usually has it already, so that case compares digests first.
+func installCurrentWorker(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID string, retained bool) error {
+	if retained {
+		return workerstaging.RefreshInstalledWorkerBinary(executor, backend, sessionID)
+	}
+	worker, err := workerstaging.WorkerInstallForTarget(backend, executor)
+	if err != nil {
+		return err
+	}
+	return workerstaging.InstallWorkerBinary(executor, backend, sessionID, worker, "hel")
 }
 
 // stageLegacyCandidateMemory stages the seed as the replica and baseline in
