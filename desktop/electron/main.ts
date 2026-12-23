@@ -274,6 +274,7 @@ let shortcutStatus: ShortcutStatus = { priority: 'disabled', dictate: 'disabled'
 let shortcuts: GlobalShortcutManager | null = null;
 
 function invalidateDocument(): void {
+  connections.cancelConnect();
   invalidateScreenLock();
   rendererReady = false;
   documentActive = false;
@@ -285,7 +286,6 @@ function invalidateDocument(): void {
 }
 
 function invalidateSelection(): number {
-  connections.cancelConnect();
   selectionGeneration++;
   pendingOpen.clear();
   invalidateDocument();
@@ -680,7 +680,8 @@ function registerIpc(): void {
     if (typeof id !== 'string') return;
     await changeSelection(id);
   });
-  ipcMain.handle('mj:connect-remote', async (_event, input: unknown): Promise<ConnectRemoteResult> => {
+  ipcMain.handle('mj:connect-remote', async (event, input: unknown): Promise<ConnectRemoteResult> => {
+    if (!isPrimary(event) || !documentActive) return { status: 'cancelled' };
     const { name, url, token } = (input ?? {}) as { name?: unknown; url?: unknown; token?: unknown };
     if (typeof name !== 'string' || typeof url !== 'string' || typeof token !== 'string' || !token) {
       return { status: 'error', error: t('Give the daemon a name and an address.') };
@@ -693,8 +694,8 @@ function registerIpc(): void {
     if (result.status === 'connected' && current && generation === selectionGeneration) window?.webContents.reload();
     return result;
   });
-  ipcMain.on('mj:cancel-connect', (_event, token: unknown) => {
-    if (typeof token === 'string' && token) connections.cancelConnect(token);
+  ipcMain.on('mj:cancel-connect', (event, token: unknown) => {
+    if (isPrimary(event) && typeof token === 'string' && token) connections.cancelConnect(token);
   });
   ipcMain.handle('mj:remove', async (_event, id: unknown) => {
     if (typeof id !== 'string') return;
