@@ -73,9 +73,8 @@ export interface DesktopBridge {
   /** Connect to another daemon; the window reloads against it. */
   select(id: string): Promise<void>;
   /** Resolves with what went wrong, or null when the daemon answered. */
-  /** Check the address, save it and switch the window to it; a newer add, a selection or `cancelAdd` abandons it. */
+  /** Check the address and save it; selecting it is a separate choice. */
   add(input: { name: string; url: string }): Promise<AddResult>;
-  cancelAdd(): Promise<void>;
   remove(id: string): Promise<void>;
   /** Look for the local daemon again, starting it if needed. */
   retryLocal(): Promise<void>;

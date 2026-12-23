@@ -365,6 +365,7 @@
       "one": "Le champ « %s » autorise au plus %d sélection.",
       "other": "Le champ « %s » autorise au plus %d sélections."
     },
+    "%s answered and is saved.": "%s a répondu et est enregistré.",
     "%s answered, but not as a Mjolnir daemon (HTTP %d).": "%s a répondu, mais pas comme un démon Mjolnir (HTTP %d).",
     "%s available": "%s disponibles",
     "%s does not match the required format.": "Le champ « %s » ne respecte pas le format requis.",
@@ -439,6 +440,7 @@
     "Activity (%d)": "Activité (%d)",
     "Actual Size": "Taille réelle",
     "Add Mjolnir on another computer": "Ajouter Mjolnir sur un autre ordinateur",
+    "Add and test": "Ajouter et tester",
     "Add entry": "Ajouter une entrée",
     "Add machine": "Ajouter une machine",
     "Add machine…": "Ajouter une machine…",
@@ -592,6 +594,7 @@
     "Confirm selection": "Confirmer la sélection",
     "Confirming interrupts the active turn and checkpoints the session.": "Confirmer interrompt le tour en cours et crée un point de contrôle de la session.",
     "Connect": "Se connecter",
+    "Connect to %s": "Se connecter à %s",
     "Connect to Mjolnir running on another computer to see and run its sessions here.": "Connectez-vous à Mjolnir sur un autre ordinateur pour voir et lancer ses sessions ici.",
     "Connecting to %s…": "Connexion à %s…",
     "Connecting to the daemon…": "Connexion au démon…",

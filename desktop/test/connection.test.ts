@@ -521,29 +521,27 @@ test('connection changes and local discovery continue after persistence failures
   assert.deepEqual(errors, [failure, failure, failure, failure]);
 });
 
-test('an address check abandoned while the server has not answered saves nothing', async () => {
-  let answered!: () => void;
-  const reached = new Promise<void>(resolve => { answered = resolve; });
+test('overlapping changes save one at a time and the last save holds them all', async () => {
   const saves: Persisted[] = [];
+  let writing = 0;
+  let overlapped = false;
   const connections = new Connections({
-    // A server that accepts the request and never answers, until aborted.
-    fetch: (_url, init) => new Promise<Response>((_resolve, reject) => {
-      answered();
-      init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
-    }),
+    fetch: async () => new Response(JSON.stringify({ signed_in: false }), { status: 200 }),
     findLocal: async () => { throw new Error('local unavailable'); },
     env: process.env,
     load: async () => ({ activeId: null, remotes: [] }),
-    save: async state => { saves.push(state); },
+    save: async state => {
+      if (writing++ > 0) overlapped = true;
+      await new Promise(resolve => setTimeout(resolve, 5));
+      saves.push(structuredClone(state));
+      writing--;
+    },
   });
   await connections.start();
-  const abandon = new AbortController();
-  const pending = connections.add({ name: 'stuck', url: 'http://stuck.invalid' }, abandon.signal);
-  await reached;
-  abandon.abort();
-  assert.deepEqual(await pending, { cancelled: true });
-  assert.equal(connections.state().connections.length, 0);
-  assert.deepEqual(saves, []);
+  const results = await Promise.all(['first', 'second', 'third'].map(name => connections.add({ name, url: `http://${name}.invalid` })));
+  assert.ok(results.every(result => 'id' in result));
+  assert.equal(overlapped, false);
+  assert.deepEqual(saves.at(-1)?.remotes.map(remote => remote.name).sort(), ['first', 'second', 'third']);
 });
 
 test('document scope rejects queued old requests while permitting the new document to start', async () => {

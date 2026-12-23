@@ -88,38 +88,41 @@ export function Page({ route, onBack, hasConversation }: { route: PageRoute; onB
 }
 
 /**
- * The address of Mjolnir on another computer, checked and then connected to
- * at once: the window reloads against it and asks for its viewer code.
+ * The address of Mjolnir on another computer: checked and saved, then
+ * connected to when the person chooses. Only that click changes which daemon
+ * the window shows, so no check that finishes late can switch it.
  */
 export function AddRemoteForm({ onCancel }: { onCancel?: () => void }) {
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  // Closing the form abandons an address still being checked.
-  const open = useRef(true);
-  useEffect(() => {
-    open.current = true;
-    return () => {
-      open.current = false;
-      void bridge?.cancelAdd();
-    };
-  }, []);
+  const [added, setAdded] = useState<{ id: string; name: string } | null>(null);
+  // The latest submission; an earlier one that finishes later is not shown.
+  const attempt = useRef(0);
   const field = 'h-8 w-full rounded border border-line bg-bg px-2 text-[12px] outline-none focus:border-accent';
-  // Submitting again replaces a check still running, so a corrected address,
-  // or one whose server never answers, does not wait on the last one.
+  // Submitting again starts a new check without waiting for the last one, so
+  // a corrected address, or one whose server never answers, is no dead end.
   const add = async () => {
     if (!url.trim()) return;
+    const mine = ++attempt.current;
     setError(null);
+    setAdded(null);
     setAdding(true);
-    // On success the main process switches the window to the new connection.
     const result = await bridge?.add({ name: name.trim(), url: url.trim() });
-    if (!open.current || !result || 'cancelled' in result) return;
+    if (mine !== attempt.current || !result) return;
     setAdding(false);
     if ('error' in result) setError(result.error);
+    else setAdded(result);
+  };
+  const submit = () => (added ? void bridge?.select(added.id) : void add());
+  const edited = () => {
+    attempt.current++;
+    setAdding(false);
+    setAdded(null);
   };
   return (
-    <form className="text-left" onSubmit={event => { event.preventDefault(); void add(); }}>
+    <form className="text-left" onSubmit={event => { event.preventDefault(); submit(); }}>
       <p className="text-[12px] text-muted">
         {withElements(
           t('On that machine, %s prints the web viewer address and the viewer code. The address must be reachable from here; the code is asked for when you connect.'),
@@ -127,10 +130,11 @@ export function AddRemoteForm({ onCancel }: { onCancel?: () => void }) {
         )}
       </p>
       <div className="mt-2 grid grid-cols-2 gap-2">
-        <input className={field} autoFocus placeholder="https://host.tailnet.ts.net:3765" value={url} onChange={event => setUrl(event.target.value)} aria-label={t('Address')} /> {/* l10n-ignore: an example address, not words */}
-        <input className={field} placeholder={t('Name (optional)')} value={name} onChange={event => setName(event.target.value)} aria-label={t('Name')} />
+        <input className={field} autoFocus placeholder="https://host.tailnet.ts.net:3765" value={url} onChange={event => { setUrl(event.target.value); edited(); }} aria-label={t('Address')} /> {/* l10n-ignore: an example address, not words */}
+        <input className={field} placeholder={t('Name (optional)')} value={name} onChange={event => { setName(event.target.value); edited(); }} aria-label={t('Name')} />
       </div>
       {error && <p role="alert" className="mt-2 select-text text-[12px] text-danger">{error}</p>}
+      {added && <p role="status" className="mt-2 text-[12px] text-ok">{tf('%s answered and is saved.', added.name)}</p>}
       <div className="mt-3 flex justify-end gap-2">
         {onCancel && <Button onClick={onCancel}>{t('Close')}</Button>}
         <button
@@ -139,7 +143,7 @@ export function AddRemoteForm({ onCancel }: { onCancel?: () => void }) {
           className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-accent bg-accent px-2.5 text-[12px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-50"
         >
           {adding && <LoaderCircle size={13} className="animate-spin" aria-hidden />}
-          {t('Connect')}
+          {added ? tf('Connect to %s', added.name) : t('Add and test')}
         </button>
       </div>
     </form>
@@ -151,6 +155,8 @@ export function ConnectionsDialog({ onClose }: { onClose: () => void }) {
   const [state, setState] = useState<ConnectionState | null>(null);
   const refresh = () => void bridge?.state().then(setState);
   useEffect(refresh, []);
+  // A connection the form below adds appears in the list as soon as it is saved.
+  useEffect(() => bridge?.onConnectionState(setState), []);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();

@@ -60,8 +60,8 @@ export interface Target {
 
 export const LOCAL_ID = 'local';
 
-/** What adding a remote daemon came to: the new connection, why there is none, or that it was abandoned before it was saved. */
-export type AddResult = { id: string } | { error: string } | { cancelled: true };
+/** What adding a remote daemon came to: the new connection, or why there is none. */
+export type AddResult = { id: string; name: string } | { error: string };
 
 export interface ConnectionsOptions {
   fetch: Fetch;
@@ -233,9 +233,9 @@ export class Connections {
 
   /**
    * Add a remote daemon after checking that a Mjolnir viewer answers there.
-   * Aborting `signal` abandons the check, and nothing is saved.
+   * It does not select it: only the person's choice changes the selection.
    */
-  async add(input: { name: string; url: string }, signal?: AbortSignal): Promise<AddResult> {
+  async add(input: { name: string; url: string }): Promise<AddResult> {
     let origin: string;
     try {
       const url = new URL(/^https?:\/\//i.test(input.url) ? input.url : `https://${input.url}`);
@@ -244,22 +244,21 @@ export class Connections {
       return { error: t('That is not a valid address. Use the form https://host:port.') };
     }
     try {
-      const response = await this.options.fetch(`${origin}/auth/session`, { signal });
+      const response = await this.options.fetch(`${origin}/auth/session`);
       const body = (await response.json().catch(() => null)) as { signed_in?: unknown } | null;
-      if (signal?.aborted) return { cancelled: true };
       if (!response.ok || typeof body?.signed_in !== 'boolean') {
         return { error: tf('%s answered, but not as a Mjolnir daemon (HTTP %d).', origin, response.status) };
       }
     } catch (error) {
-      if (signal?.aborted) return { cancelled: true };
       return { error: tf('Could not reach %s: %s', origin, error instanceof Error ? error.message : String(error)) };
     }
-    // Unique even for two adds in the same millisecond, since each caller selects by it.
+    // Unique even for two adds in the same millisecond, since each caller connects by it.
     const id = `remote-${randomUUID()}`;
-    this.remotes.push({ id, name: input.name || new URL(origin).hostname, origin, cookie: null });
+    const name = input.name || new URL(origin).hostname;
+    this.remotes.push({ id, name, origin, cookie: null });
     this.options.onChange?.();
     await this.persist();
-    return { id };
+    return { id, name };
   }
 
   async remove(id: string): Promise<void> {
@@ -272,7 +271,22 @@ export class Connections {
     await this.persist();
   }
 
-  private async persist(): Promise<void> {
+  /** The save in progress, if any; the next one waits for it. */
+  private saving: Promise<void> = Promise.resolve();
+
+  /**
+   * Save the connections. Saves run one at a time, each writing the state as
+   * it is when it starts, so overlapping changes never interleave their writes
+   * and the last write holds the latest state.
+   */
+  private persist(): Promise<void> {
+    const next = this.saving.then(() => this.write());
+    this.saving = next;
+    return next;
+  }
+
+  /** Never rejects: a failure is reported, and the change stays live. */
+  private async write(): Promise<void> {
     try {
       await this.options.save({ activeId: this.activeId, remotes: this.remotes });
     } catch (error) {
