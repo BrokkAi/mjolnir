@@ -84,7 +84,7 @@ func applyKimiScan(state *DurableRelay, turns []KimiNativeTurn, terminations []s
 	if err := state.KimiNativeAgentsChanged(agents); err != nil {
 		return err
 	}
-	return state.KimiBackgroundTasksChanged(snapshot.Tasks, snapshot.ProviderToolIDs, snapshot.ObservedTaskIDs)
+	return state.KimiBackgroundTasksChanged(snapshot.Tasks, snapshot.Turn)
 }
 
 // promptNativeTurn is the prompt-owned native turn while a prompt runs or
@@ -373,6 +373,9 @@ func (m *KimiTaskMonitor) recordFailure(relay *RelayCell, err error) error {
 // awaitTurnEnd waits, briefly, for the journal record that closes the turn
 // of a prompt started at started.
 //
+// The wait is for the turn's usage and failure only. Whether its background
+// work is known does not depend on it: kimiTurnToRead decides that.
+//
 // Kimi flushes its records asynchronously, so they can trail the ACP prompt
 // response. Normally the wait lasts only while Kimi is journalling the turn,
 // so a build that journals no turns costs nothing. A prompt that ended with
@@ -431,7 +434,8 @@ func prepareKimiRuntimeEvent(ctx context.Context, monitor *KimiTaskMonitor, rela
 	// event is prepared after the relay recorded SessionOpened, and before
 	// that event can release queued prompts, so flush it now.
 	switch (*event).(type) {
-	case core.RuntimeEventSessionStarted, core.RuntimeEventHarnessRestarting, core.RuntimeEventStopped:
+	case core.RuntimeEventSessionStarted, core.RuntimeEventContextCleared,
+		core.RuntimeEventHarnessRestarting, core.RuntimeEventContextClearing, core.RuntimeEventStopped:
 	default:
 		if err := monitor.flushStartupScan(relay); err != nil {
 			return err
@@ -439,6 +443,9 @@ func prepareKimiRuntimeEvent(ctx context.Context, monitor *KimiTaskMonitor, rela
 	}
 	switch current := (*event).(type) {
 	case core.RuntimeEventSessionStarted:
+		return monitor.attach(ctx, current.NativeSessionID, relay)
+	case core.RuntimeEventContextCleared:
+		// /clear opens a new native session, with a journal of its own.
 		return monitor.attach(ctx, current.NativeSessionID, relay)
 	case core.RuntimeEventSessionConfigured:
 		return monitor.refresh(ctx, relay, true)
@@ -502,7 +509,7 @@ func prepareKimiRuntimeEvent(ctx context.Context, monitor *KimiTaskMonitor, rela
 		}
 		*event = current
 		return nil
-	case core.RuntimeEventHarnessRestarting, core.RuntimeEventStopped:
+	case core.RuntimeEventHarnessRestarting, core.RuntimeEventContextClearing, core.RuntimeEventStopped:
 		monitor.detach()
 		return nil
 	default:

@@ -72,27 +72,25 @@ type KimiNativeAgent struct {
 	State core.NativeAgentState
 }
 
-// KimiTaskSnapshot is the materialized native task level and provider IDs
-// observed in its event history. ProviderToolIDs intentionally retains IDs
-// after termination: a relay may see the ACP tool call before it catches up
-// with this stream.
+// KimiTaskSnapshot is the materialized native task level.
 type KimiTaskSnapshot struct {
-	NativeAgents    map[string]KimiNativeAgent
-	Tasks           []KimiBackgroundTask
-	ProviderToolIDs map[string]struct{}
-	// ObservedTaskIDs are native task identities, retained after termination
-	// to reconcile late ACP queries.
-	ObservedTaskIDs map[string]struct{}
+	NativeAgents map[string]KimiNativeAgent
+	Tasks        []KimiBackgroundTask
+	// Turn is the latest turn the scan has read.
+	Turn *KimiNativeTurn
 }
 
 // clone is Rust's derived Clone: no slice or map is shared.
 func (s *KimiTaskSnapshot) clone() KimiTaskSnapshot {
-	return KimiTaskSnapshot{
-		NativeAgents:    maps.Clone(s.NativeAgents),
-		Tasks:           slices.Clone(s.Tasks),
-		ProviderToolIDs: maps.Clone(s.ProviderToolIDs),
-		ObservedTaskIDs: maps.Clone(s.ObservedTaskIDs),
+	snapshot := KimiTaskSnapshot{
+		NativeAgents: maps.Clone(s.NativeAgents),
+		Tasks:        slices.Clone(s.Tasks),
 	}
+	if s.Turn != nil {
+		turn := s.Turn.clone()
+		snapshot.Turn = &turn
+	}
+	return snapshot
 }
 
 func (s *KimiTaskSnapshot) IsEmpty() bool {
@@ -720,18 +718,14 @@ type TaskTracker struct {
 	nativeAgents map[string]KimiNativeAgent
 	turn         *NativeTurn
 	// active is ordered by task id when snapshotted (Rust BTreeMap).
-	active          map[string]KimiBackgroundTask
-	providerToolIDs map[string]struct{}
-	observedTaskIDs map[string]struct{}
+	active map[string]KimiBackgroundTask
 }
 
 // clone is a deep copy, so a failed refresh commits nothing.
 func (t *TaskTracker) clone() TaskTracker {
 	clone := TaskTracker{
-		nativeAgents:    maps.Clone(t.nativeAgents),
-		active:          maps.Clone(t.active),
-		providerToolIDs: maps.Clone(t.providerToolIDs),
-		observedTaskIDs: maps.Clone(t.observedTaskIDs),
+		nativeAgents: maps.Clone(t.nativeAgents),
+		active:       maps.Clone(t.active),
 	}
 	if t.turn != nil {
 		turn := t.turn.clone()
@@ -899,19 +893,15 @@ func (t *TaskTracker) snapshot() KimiTaskSnapshot {
 		tasks = append(tasks, t.active[id])
 	}
 	snapshot := KimiTaskSnapshot{
-		NativeAgents:    maps.Clone(t.nativeAgents),
-		Tasks:           tasks,
-		ProviderToolIDs: maps.Clone(t.providerToolIDs),
-		ObservedTaskIDs: maps.Clone(t.observedTaskIDs),
+		NativeAgents: maps.Clone(t.nativeAgents),
+		Tasks:        tasks,
 	}
 	if snapshot.NativeAgents == nil {
 		snapshot.NativeAgents = map[string]KimiNativeAgent{}
 	}
-	if snapshot.ProviderToolIDs == nil {
-		snapshot.ProviderToolIDs = map[string]struct{}{}
-	}
-	if snapshot.ObservedTaskIDs == nil {
-		snapshot.ObservedTaskIDs = map[string]struct{}{}
+	if t.turn != nil {
+		turn := t.turn.view()
+		snapshot.Turn = &turn
 	}
 	return snapshot
 }
@@ -923,19 +913,9 @@ func (t *TaskTracker) apply(event TaskEvent) {
 	if t.active == nil {
 		t.active = map[string]KimiBackgroundTask{}
 	}
-	if t.providerToolIDs == nil {
-		t.providerToolIDs = map[string]struct{}{}
-	}
-	if t.observedTaskIDs == nil {
-		t.observedTaskIDs = map[string]struct{}{}
-	}
-	if event.parentToolCallID != nil {
-		t.providerToolIDs[*event.parentToolCallID] = struct{}{}
-	}
 	switch kind := event.kind.(type) {
 	case TaskEventKindStarted:
 		task := kind.Value
-		t.observedTaskIDs[task.TaskID] = struct{}{}
 		if task.IsAgent {
 			t.nativeAgents[task.TaskID] = KimiNativeAgent{Task: task, State: core.NativeAgentStateRunning}
 		}
@@ -945,14 +925,12 @@ func (t *TaskTracker) apply(event TaskEvent) {
 			agent.State = kind.State
 			t.nativeAgents[kind.TaskID] = agent
 		}
-		t.observedTaskIDs[kind.TaskID] = struct{}{}
 		delete(t.active, kind.TaskID)
 	}
 }
 
 type TaskEvent struct {
-	kind             TaskEventKind
-	parentToolCallID *string
+	kind TaskEventKind
 }
 
 //sumtype:decl
@@ -1439,10 +1417,6 @@ func parseTaskEvent(record any, eventKind TaskEventType) (*TaskEvent, error) {
 	if !ok || taskID == "" {
 		return nil, errors.New("task lifecycle record lacks non-empty taskId")
 	}
-	parentToolCallID, err := optionalString(info, "parentToolCallId")
-	if err != nil {
-		return nil, err
-	}
 	checkStatus := func() error {
 		if status, present := info.Get("status"); present {
 			if _, ok := status.(string); !ok {
@@ -1466,10 +1440,9 @@ func parseTaskEvent(record any, eventKind TaskEventType) (*TaskEvent, error) {
 			return nil, err
 		}
 		kind, _ := acpFeaturesString(info, "kind")
-		var parent *string
-		if parentToolCallID != nil {
-			copied := *parentToolCallID
-			parent = &copied
+		parentToolCallID, err := optionalString(info, "parentToolCallId")
+		if err != nil {
+			return nil, err
 		}
 		return &TaskEvent{
 			kind: TaskEventKindStarted{Value: KimiBackgroundTask{
@@ -1477,9 +1450,8 @@ func parseTaskEvent(record any, eventKind TaskEventType) (*TaskEvent, error) {
 				TaskID:           taskID,
 				Description:      description,
 				StartedAtMs:      startedAtMs,
-				ParentToolCallID: parent,
+				ParentToolCallID: parentToolCallID,
 			}},
-			parentToolCallID: parentToolCallID,
 		}, nil
 	default:
 		if err := checkStatus(); err != nil {
@@ -1495,8 +1467,7 @@ func parseTaskEvent(record any, eventKind TaskEventType) (*TaskEvent, error) {
 			state = core.NativeAgentStateCancelled
 		}
 		return &TaskEvent{
-			kind:             TaskEventKindTerminated{TaskID: taskID, State: state},
-			parentToolCallID: parentToolCallID,
+			kind: TaskEventKindTerminated{TaskID: taskID, State: state},
 		}, nil
 	}
 }

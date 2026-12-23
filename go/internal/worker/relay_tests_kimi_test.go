@@ -19,7 +19,7 @@ func kimiNativeRelay(t *testing.T, root string) *DurableRelay {
 	setVerdictHarness(t, relay, core.HarnessKindKimi)
 	relay.setAcpReady(true)
 	rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: nil}))
-	rtNoErr(relay.KimiBackgroundTasksChanged(nil, map[string]struct{}{}, map[string]struct{}{}))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, nil))
 	return relay
 }
 
@@ -280,12 +280,8 @@ func TestKimiNativeLateOriginOnAHarnessTurnConsumesItsTerminationOnce(t *testing
 	// A normal deferred opener owns the harness turn before its notification
 	// origin is known.
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiPromptTurn(1, 1_000, false)}))
-	rtNoErr(relay.KimiBackgroundTasksChanged(
-		[]KimiBackgroundTask{kimiBuildTask("bash-a"), kimiBuildTask("bash-b")},
-		map[string]struct{}{},
-		kimiIDSet("bash-a", "bash-b"),
-	))
-	rtNoErr(relay.KimiBackgroundTasksChanged(nil, map[string]struct{}{}, kimiIDSet("bash-a", "bash-b")))
+	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-a"), kimiBuildTask("bash-b")}, nil))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, nil))
 	rtEqual(t, len(relay.kimiTaskSettlementsPending), 2)
 
 	upgraded := kimiPromptTurn(1, 1_000, false)
@@ -311,12 +307,8 @@ func TestKimiNativeLateOriginOnAHarnessTurnConsumesItsTerminationOnce(t *testing
 func TestKimiNativeLateUnnamedOriginConsumesTheOldestTerminationOnce(t *testing.T) {
 	relay := kimiNativeRelay(t, t.TempDir())
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiPromptTurn(1, 1_000, false)}))
-	rtNoErr(relay.KimiBackgroundTasksChanged(
-		[]KimiBackgroundTask{kimiBuildTask("bash-unnamed")},
-		map[string]struct{}{},
-		kimiIDSet("bash-unnamed"),
-	))
-	rtNoErr(relay.KimiBackgroundTasksChanged(nil, map[string]struct{}{}, kimiIDSet("bash-unnamed")))
+	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-unnamed")}, nil))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, nil))
 	upgraded := kimiPromptTurn(1, 1_000, false)
 	upgraded.Notification = true
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{upgraded.clone()}))
@@ -415,11 +407,11 @@ func TestKimiNativePromptTurnEndingBeforeItsResponseIsNotAHarnessTurn(t *testing
 func TestKimiTaskTerminationMarksTheNotificationGapUntilItExpiresOrTheTurnOpens(t *testing.T) {
 	relay := kimiNativeRelay(t, t.TempDir())
 	task := KimiBackgroundTask{TaskID: "bash-gap", Description: "background build", StartedAtMs: 500}
-	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{task}, map[string]struct{}{}, map[string]struct{}{"bash-gap": {}}))
+	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{task}, nil))
 	if relay.ActivityFacts().TaskSettledAtMs != nil {
 		t.Fatal("no task settled yet")
 	}
-	rtNoErr(relay.KimiBackgroundTasksChanged(nil, map[string]struct{}{"tool-gap": {}}, map[string]struct{}{"bash-gap": {}}))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, nil))
 	facts := relay.ActivityFacts()
 	if facts.TaskSettledAtMs == nil {
 		t.Fatal("a termination records when it settled")
@@ -455,8 +447,8 @@ func TestKimiTaskTerminationDuringAPromptWaitsForTheBoundary(t *testing.T) {
 	submitRelay(relay, "work-prompt", prompt("task"))
 	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
 	task := KimiBackgroundTask{TaskID: "bash-boundary", Description: "background build", StartedAtMs: 500}
-	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{task}, map[string]struct{}{}, map[string]struct{}{"bash-boundary": {}}))
-	rtNoErr(relay.KimiBackgroundTasksChanged(nil, map[string]struct{}{}, map[string]struct{}{"bash-boundary": {}}))
+	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{task}, nil))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, nil))
 	if relay.ActivityFacts().TaskSettledAtMs != nil {
 		t.Fatal("a prompt owns the boundary, so the gap cannot publish yet")
 	}
@@ -478,14 +470,6 @@ func kimiSettledCount(relay *DurableRelay) int {
 
 func kimiBuildTask(id string) KimiBackgroundTask {
 	return KimiBackgroundTask{TaskID: id, Description: "background build", StartedAtMs: 500}
-}
-
-func kimiIDSet(ids ...string) map[string]struct{} {
-	set := map[string]struct{}{}
-	for _, id := range ids {
-		set[id] = struct{}{}
-	}
-	return set
 }
 
 func TestKimiNativeSplitStartedThenNotificationPromptIsHeldWhileThePromptRuns(t *testing.T) {
@@ -648,8 +632,8 @@ func TestKimiNativeBoundaryBatchKeepsNotificationAndDeferredSuccessorsInOrder(t 
 
 func TestKimiNativeMultipleTaskTerminationsKeepTheGapUntilEachTurnAppears(t *testing.T) {
 	relay := kimiNativeRelay(t, t.TempDir())
-	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-a"), kimiBuildTask("bash-b")}, kimiIDSet(), kimiIDSet("bash-a", "bash-b")))
-	rtNoErr(relay.KimiBackgroundTasksChanged(nil, kimiIDSet(), kimiIDSet("bash-a", "bash-b")))
+	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-a"), kimiBuildTask("bash-b")}, nil))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, nil))
 	rtEqual(t, len(relay.kimiTaskSettlementsPending), 2)
 	if relay.ActivityFacts().TaskSettledAtMs == nil {
 		t.Fatal("the gap is open")
@@ -678,8 +662,8 @@ func TestKimiNativeMultipleTaskTerminationsKeepTheGapUntilEachTurnAppears(t *tes
 func TestKimiNativeTerminationDuringATurnSurvivesAnUnrelatedSuccessor(t *testing.T) {
 	relay := kimiNativeRelay(t, t.TempDir())
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(1, 1_000, false)}))
-	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-held")}, kimiIDSet(), kimiIDSet("bash-held")))
-	rtNoErr(relay.KimiBackgroundTasksChanged(nil, kimiIDSet(), kimiIDSet("bash-held")))
+	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-held")}, nil))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, nil))
 	rtEqual(t, len(relay.kimiTaskSettlementsPending), 1)
 	if relay.ActivityFacts().TaskSettledAtMs != nil {
 		t.Fatal("the autonomous turn itself covers the termination")
@@ -711,8 +695,8 @@ func TestKimiNativeTerminationDuringATurnSurvivesAnUnrelatedSuccessor(t *testing
 
 func TestKimiNativeNotificationIdentityConsumesOnlyItsOwnTermination(t *testing.T) {
 	relay := kimiNativeRelay(t, t.TempDir())
-	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-a"), kimiBuildTask("bash-b")}, kimiIDSet(), kimiIDSet("bash-a", "bash-b")))
-	rtNoErr(relay.KimiBackgroundTasksChanged(nil, kimiIDSet(), kimiIDSet("bash-a", "bash-b")))
+	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-a"), kimiBuildTask("bash-b")}, nil))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, nil))
 	rtEqual(t, len(relay.kimiTaskSettlementsPending), 2)
 
 	// A notification for an unrelated task consumes nothing.
@@ -810,14 +794,14 @@ func TestAProcessesExitedWakeWaitsOutAnImminentNotificationTurn(t *testing.T) {
 
 func TestKimiNativeTerminationAnsweredByTheSameScanDoesNotArmAWindow(t *testing.T) {
 	relay := kimiNativeRelay(t, t.TempDir())
-	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-same-scan")}, kimiIDSet(), kimiIDSet("bash-same-scan")))
+	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-same-scan")}, nil))
 	// The monitor feeds the notification opener before the task level; the
 	// task termination in the same scan is already answered.
 	turn := kimiNotificationTurn(1, 1_000, false)
 	named := "bash-same-scan"
 	turn.NotificationTaskID = &named
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{turn}))
-	rtNoErr(relay.KimiBackgroundTasksChanged(nil, kimiIDSet(), kimiIDSet("bash-same-scan")))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, nil))
 	if len(relay.kimiTaskSettlementsPending) != 0 {
 		t.Fatal("the opener in this scan already answered the termination")
 	}
@@ -829,8 +813,8 @@ func TestKimiNativeTerminationAnsweredByTheSameScanDoesNotArmAWindow(t *testing.
 
 func TestKimiNativeUnmatchedTerminationExpiresInsteadOfRearming(t *testing.T) {
 	relay := kimiNativeRelay(t, t.TempDir())
-	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-never-notified")}, kimiIDSet(), kimiIDSet("bash-never-notified")))
-	rtNoErr(relay.KimiBackgroundTasksChanged(nil, kimiIDSet(), kimiIDSet("bash-never-notified")))
+	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-never-notified")}, nil))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, nil))
 	rtEqual(t, len(relay.kimiTaskSettlementsPending), 1)
 	if relay.kimiTaskSettlementsPending[0].deadlineMs == nil || relay.ActivityFacts().TaskSettledAtMs == nil {
 		t.Fatal("the gap is open with a deadline")
@@ -999,7 +983,7 @@ func TestKimiNativeFreshTerminationStartedAndEndedBetweenScansIsCounted(t *testi
 	// The follower saw task.started + task.terminated in one append, so the
 	// active level never contained it.
 	rtNoErr(relay.KimiNativeTasksTerminated([]string{"bash-between-scans"}))
-	rtNoErr(relay.KimiBackgroundTasksChanged(nil, kimiIDSet(), kimiIDSet()))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, nil))
 	if got := kimiPendingTaskIDs(relay); !slices.Equal(got, []string{"bash-between-scans"}) {
 		t.Fatalf("pending %v", got)
 	}
@@ -1016,8 +1000,8 @@ func TestKimiNativeFreshTerminationStartedAndEndedBetweenScansIsCounted(t *testi
 
 func TestKimiNativeFixedWindowDoesNotResetOnALaterSettle(t *testing.T) {
 	relay := kimiNativeRelay(t, t.TempDir())
-	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-fixed-window")}, kimiIDSet(), kimiIDSet("bash-fixed-window")))
-	rtNoErr(relay.KimiBackgroundTasksChanged(nil, kimiIDSet(), kimiIDSet("bash-fixed-window")))
+	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-fixed-window")}, nil))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, nil))
 	if relay.kimiTaskWindowDeadlineAtMs == nil {
 		t.Fatal("the gap publishes a fixed deadline")
 	}

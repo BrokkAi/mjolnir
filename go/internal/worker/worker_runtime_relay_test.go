@@ -2528,7 +2528,11 @@ func TestKimiNativeTaskLevelBlocksReplacementUntilTermination(t *testing.T) {
 			"parentToolCallId": "tool-agent",
 		},
 	}
-	runtimeRelayWriteFile(t, wire, runtimeRelayJSONLines(t, started))
+	runtimeRelayWriteFile(t, wire, runtimeRelayJSONLines(t,
+		map[string]any{"type": "turn.prompt", "agentId": "main", "turnId": 0, "time": 1000},
+		started,
+		map[string]any{"type": "turn.ended", "agentId": "main", "turnId": 0, "reason": "completed", "time": 2000},
+	))
 
 	relay := runtimeRelayKimiConfigured(t, filepath.Join(temp, "relay"))
 	monitor := newKimiTaskMonitor(kimiHome{path: home})

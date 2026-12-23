@@ -192,41 +192,6 @@ func execCard(toolCallID string, command []string, exitCode *int64) schema.Sessi
 	return schema.SessionUpdate{Kind: schema.SessionUpdateKindToolCall, ToolCall: &call}
 }
 
-func kimiBackgroundAgentCard() schema.SessionUpdate {
-	status := schema.ToolCallStatusCompleted
-	call := schema.ToolCall{
-		ToolCallID: "1:tool_agent",
-		Title:      "Launching background coder agent: Fix memory use",
-		Status:     &status,
-		RawInput:   json.RawMessage(`{"description":"Fix memory use","prompt":"Fix the issue","run_in_background":true}`),
-		RawOutput:  json.RawMessage(`"task_id: agent-deadbeef\nstatus: running\nagent_id: agent-1"`),
-	}
-	return schema.SessionUpdate{Kind: schema.SessionUpdateKindToolCall, ToolCall: &call}
-}
-
-func kimiBackgroundAgentCardWithRunInBackgroundOnly() schema.SessionUpdate {
-	status := schema.ToolCallStatusCompleted
-	call := schema.ToolCall{
-		ToolCallID: "run-only",
-		Title:      "agent",
-		Status:     &status,
-		RawInput:   json.RawMessage(`{"description":"Run-only agent","run_in_background":true}`),
-	}
-	return schema.SessionUpdate{Kind: schema.SessionUpdateKindToolCall, ToolCall: &call}
-}
-
-func kimiBackgroundAgentCardWithRunningTaskIDOnly() schema.SessionUpdate {
-	status := schema.ToolCallStatusCompleted
-	call := schema.ToolCall{
-		ToolCallID: "task-only",
-		Title:      "agent",
-		Status:     &status,
-		RawInput:   json.RawMessage(`{"description":"Task-only agent"}`),
-		RawOutput:  json.RawMessage(`"task_id: agent-task-only\nstatus: running"`),
-	}
-	return schema.SessionUpdate{Kind: schema.SessionUpdateKindToolCall, ToolCall: &call}
-}
-
 // kimiBackgroundShellCard is Kimi's `Bash` launcher card with
 // `run_in_background`, optionally embedding the hosted terminal the detached
 // shell runs in.
@@ -3504,15 +3469,6 @@ func TestUnansweredStopEndsAnAnnouncedClaudeTurnAndReleasesItsTask(t *testing.T)
 	}
 }
 
-// rtStringSet is a BTreeSet<String> of the given members.
-func rtStringSet(members ...string) map[string]struct{} {
-	set := make(map[string]struct{}, len(members))
-	for _, member := range members {
-		set[member] = struct{}{}
-	}
-	return set
-}
-
 // R4-2: the adapter's answer to a model change is not a model cycle, so no
 // result ever follows it. A turn opened for that text stayed Running for
 // minutes and nothing could stop it.
@@ -3816,52 +3772,32 @@ func TestARestartClearsAHarnessTurn(t *testing.T) {
 	rtEqual(t, state.Execution, core.RelayExecutionStateIdle)
 }
 
-func TestKimiTaskQueriesReconcileByNativeIdentityInEitherEventOrder(t *testing.T) {
-	for _, nativeFirst := range []bool{false, true} {
-		temp := t.TempDir()
-		relay := rtMust(openRelay(t, temp, "kimi-queries", "test"))
-		relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
-		rtMust(relay.RecordObservation(rtSessionConfigured()))
-		query := func(callID, title string) schema.SessionUpdate {
-			status := schema.ToolCallStatusCompleted
-			call := schema.ToolCall{
-				ToolCallID: schema.ToolCallId(callID),
-				Title:      title,
-				Status:     &status,
-				RawInput:   json.RawMessage(`{"task_id":"bash-tlqj0v63"}`),
-				RawOutput:  json.RawMessage(`{"output":"retrieval_status: not_ready\ntask_id: bash-tlqj0v63\nstatus: running\nparent_tool_call_id: tool-launcher\n"}`),
-			}
-			return schema.SessionUpdate{Kind: schema.SessionUpdateKindToolCall, ToolCall: &call}
-		}
-		native := KimiBackgroundTask{
-			IsAgent:          false,
-			TaskID:           "bash-tlqj0v63",
-			Description:      "validation",
-			StartedAtMs:      1_000,
-			ParentToolCallID: rtString("tool-launcher"),
-		}
-		tools := rtStringSet("tool-launcher")
-		tasks := rtStringSet("bash-tlqj0v63")
-		if nativeFirst {
-			rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{native}, tools, tasks))
-		}
-		for _, card := range []struct{ id, title string }{{"0:query-one", "TaskOutput"}, {"0:query-two", "WaitFor"}} {
-			rtMust(relay.RecordSessionUpdate(query(card.id, card.title)))
-			rtEqual(t, len(relay.OperationalState().BackgroundCommands), 1)
-		}
-		rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{native}, tools, tasks))
-		rtEqual(t, len(relay.OperationalState().BackgroundCommands), 1)
-		rtNoErr(relay.KimiBackgroundTasksChanged(nil, tools, tasks))
-		if commands := relay.OperationalState().BackgroundCommands; len(commands) != 0 {
-			t.Fatalf("%#v", commands)
-		}
-		rtMust(relay.RecordSessionUpdate(query("0:late-query", "TaskOutput")))
-		if commands := relay.OperationalState().BackgroundCommands; len(commands) != 0 {
-			t.Fatalf("%#v", commands)
-		}
-		if state := relay.OperationalState(); !state.IsQuiet() {
-			t.Fatalf("%#v", state)
-		}
+// Kimi's TaskList names a foreground command that is running beside it exactly
+// as it names a detached one, but journals no task record for it.
+//
+// Hard-won: #2216: a foreground command listed by TaskList stayed in the background task list for ever.
+func TestAKimiForegroundCommandNamedByTaskListIsNotBackgroundWork(t *testing.T) {
+	temp := t.TempDir()
+	relay := kimiRelayWithPromptInFlight(t, temp)
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, nil))
+	status := schema.ToolCallStatusCompleted
+	output := "active_background_tasks: 1\nWall time: 2.020 seconds\ntask_id: bash-3sar7gkq\ndescription: Bash: git status\nstatus: running\n"
+	rtMust(relay.RecordSessionUpdate(schema.SessionUpdate{
+		Kind: schema.SessionUpdateKindToolCallUpdate,
+		ToolCallUpdate: &schema.ToolCallUpdate{
+			ToolCallID: "5:tool_list", Status: &status, RawOutput: rtMust(json.Marshal(output)),
+		},
+	}))
+	if commands := relay.OperationalState().BackgroundCommands; len(commands) != 0 {
+		t.Fatalf("%#v", commands)
+	}
+
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, &KimiNativeTurn{ID: KimiNativeTurnNumber(5), Ended: true}))
+	rtMust(relay.RecordCommandCompleted(relay.snapshot.ActivePrompt.CommandID, rtPromptOutcome("end_turn")))
+
+	state := relay.OperationalState()
+	if len(state.BackgroundCommands) != 0 || !state.IsQuiet() {
+		t.Fatalf("the finished turn left nothing running: %#v", state)
 	}
 }
 
@@ -3884,13 +3820,13 @@ func TestKimiDetachedShellIsListedOnceAsItsHostedTerminalDuringTheTurn(t *testin
 		Command:     "cargo build --release",
 		StartedAtMs: 2_000,
 	}))
-	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiProcessTask("tool_bash")}, rtStringSet("tool_bash"), rtStringSet()))
+	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiProcessTask("tool_bash")}, nil))
 
 	// The detached shell is one job, stoppable through its terminal.
 	rtEqual(t, rtBackgroundCommandIDs(relay), []string{"terminal:term-60"})
 
 	rtNoErr(relay.AgentTerminalClosed("term-60"))
-	rtNoErr(relay.KimiBackgroundTasksChanged(nil, rtStringSet("tool_bash"), rtStringSet()))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, nil))
 	if commands := relay.OperationalState().BackgroundCommands; len(commands) != 0 {
 		t.Fatalf("the shell exited, so nothing is left running: %#v", commands)
 	}
@@ -3900,29 +3836,10 @@ func TestKimiDetachedShellIsListedOnceAsItsHostedTerminalDuringTheTurn(t *testin
 func TestKimiDetachedShellWithoutABoundTerminalIsListedAsANativeTask(t *testing.T) {
 	temp := t.TempDir()
 	relay := kimiRelayWithPromptInFlight(t, temp)
-	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiProcessTask("tool_bash")}, rtStringSet("tool_bash"), rtStringSet()))
+	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiProcessTask("tool_bash")}, nil))
 
 	// Without ACP evidence the native record is all there is.
 	rtEqual(t, rtBackgroundCommandIDs(relay), []string{"kimi:bash-r5ae"})
-}
-
-func TestKimiAgentAcpEvidenceTracksEachBackgroundAlternativeIndependently(t *testing.T) {
-	for _, update := range []schema.SessionUpdate{
-		kimiBackgroundAgentCardWithRunInBackgroundOnly(),
-		kimiBackgroundAgentCardWithRunningTaskIDOnly(),
-	} {
-		temp := t.TempDir()
-		relay := rtMust(openRelay(t, temp, session, "1.0.0"))
-		relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
-		rtMust(relay.RecordSessionUpdate(update))
-
-		state := relay.OperationalState()
-		rtEqual(t, len(state.BackgroundCommands), 1)
-		rtEqual(t, state.BackgroundWorkKnown, rtBool(false))
-		if state.IsQuiet() {
-			t.Fatal("provisional work keeps the session busy")
-		}
-	}
 }
 
 func rtAgentDeadbeefTask() KimiBackgroundTask {
@@ -3935,31 +3852,17 @@ func rtAgentDeadbeefTask() KimiBackgroundTask {
 	}
 }
 
-func TestUnmatchedKimiProvisionalWorkSurvivesEmptyNativeScanUntilEvidenceOrTeardown(t *testing.T) {
-	temp := t.TempDir()
-	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
-	relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
-	rtMust(relay.RecordSessionUpdate(kimiBackgroundAgentCard()))
-
-	rtNoErr(relay.KimiBackgroundTasksChanged(nil, rtStringSet(), rtStringSet()))
-	rtEqual(t, len(relay.OperationalState().BackgroundCommands), 1)
-
-	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{rtAgentDeadbeefTask()}, rtStringSet("tool_agent"), rtStringSet()))
-	state := relay.OperationalState()
-	rtEqual(t, len(state.BackgroundCommands), 1)
-	rtEqual(t, state.BackgroundCommands[0].ID, "kimi:agent-deadbeef")
-
+func TestKimiNativeTasksEndWithTheHarnessProcess(t *testing.T) {
 	for _, observation := range []core.RelayObservation{
 		core.RelayObservationSessionRestarted{},
 		core.RelayObservationClosing{},
 		core.RelayObservationClosed{},
 	} {
 		temp := t.TempDir()
-		relay.Shutdown()
 		relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 		relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
-		rtMust(relay.RecordSessionUpdate(kimiBackgroundAgentCard()))
-		rtNoErr(relay.KimiBackgroundTasksChanged(nil, rtStringSet(), rtStringSet()))
+		rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{rtAgentDeadbeefTask()}, nil))
+		rtEqual(t, rtBackgroundCommandIDs(relay), []string{"kimi:agent-deadbeef"})
 		rtMust(relay.RecordObservation(observation))
 		state := relay.OperationalState()
 		if len(state.BackgroundCommands) != 0 {
@@ -3977,17 +3880,15 @@ func TestKimiBackgroundAgentSurvivesItsParentPromptUntilNativeTermination(t *tes
 	submitRelay(relay, "parent-command", prompt("delegate this"))
 	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
 
-	rtMust(relay.RecordSessionUpdate(kimiBackgroundAgentCard()))
 	rtMust(relay.RecordCommandCompleted("parent-command", rtPromptOutcome("end_turn")))
 
-	provisional := relay.OperationalState()
-	rtEqual(t, len(provisional.BackgroundCommands), 1)
-	rtEqual(t, provisional.BackgroundWorkKnown, rtBool(false))
-	if provisional.IsQuiet() {
-		t.Fatal("provisional work keeps the session busy")
+	unread := relay.OperationalState()
+	rtEqual(t, unread.BackgroundWorkKnown, rtBool(false))
+	if unread.IsQuiet() {
+		t.Fatal("work the journal has not reported yet keeps the session busy")
 	}
 
-	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{rtAgentDeadbeefTask()}, rtStringSet("tool_agent"), rtStringSet()))
+	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{rtAgentDeadbeefTask()}, nil))
 	running := relay.OperationalState()
 	rtEqual(t, len(running.BackgroundCommands), 1)
 	rtEqual(t, running.BackgroundWorkKnown, rtBool(true))
@@ -3995,7 +3896,7 @@ func TestKimiBackgroundAgentSurvivesItsParentPromptUntilNativeTermination(t *tes
 		t.Fatal("native work keeps the session busy")
 	}
 
-	rtNoErr(relay.KimiBackgroundTasksChanged(nil, rtStringSet("tool_agent"), rtStringSet()))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, nil))
 	terminated := relay.OperationalState()
 	if len(terminated.BackgroundCommands) != 0 {
 		t.Fatalf("%#v", terminated.BackgroundCommands)
@@ -4012,7 +3913,7 @@ func TestKimiTrackerFailureRetainsWorkAndBlocksReplacement(t *testing.T) {
 	relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
 	task := rtAgentDeadbeefTask()
 	task.ParentToolCallID = nil
-	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{task}, rtStringSet(), rtStringSet()))
+	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{task}, nil))
 
 	rtNoErr(relay.KimiBackgroundTasksUnavailable())
 

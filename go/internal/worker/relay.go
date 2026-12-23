@@ -569,12 +569,11 @@ type DurableRelay struct {
 	// kimiBackgroundTasks are Kimi detached agents and processes confirmed by
 	// its native journal.
 	kimiBackgroundTasks map[string]KimiTaskEntry
-	// kimiProvisionalTasks is positive ACP launch evidence retained until the
-	// native journal correlates it through native task identity or
-	// parentToolCallId.
-	kimiProvisionalTasks map[string]KimiProvisionalTask
-	kimiObservedTaskIDs  map[string]struct{}
-	kimiObservedToolIDs  map[string]struct{}
+	// kimiTurnToRead is the latest native turn this Kimi process ran a tool
+	// in. Only a tool call can detach a task, and Kimi journals the task
+	// before the end of that turn but can answer the prompt first. Background
+	// work is unknown until the journal has been read to that end.
+	kimiTurnToRead *uint64
 	// kimiNativeTurn is the native Kimi turn the active prompt or open
 	// harness turn owns. Process-local by design: a restart forgets it, and
 	// the first baseline scan reports the journalled turn without replaying
@@ -1399,9 +1398,6 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		airTasks:                      map[string]*AirTaskEntry{},
 		claudePendingStops:            map[string]map[string]struct{}{},
 		kimiBackgroundTasks:           map[string]KimiTaskEntry{},
-		kimiProvisionalTasks:          map[string]KimiProvisionalTask{},
-		kimiObservedTaskIDs:           map[string]struct{}{},
-		kimiObservedToolIDs:           map[string]struct{}{},
 		kimiActiveTaskIDs:             map[string]struct{}{},
 		kimiNotificationTasksThisScan: map[string]struct{}{},
 		kimiCountedTaskTerminations:   map[string]struct{}{},
