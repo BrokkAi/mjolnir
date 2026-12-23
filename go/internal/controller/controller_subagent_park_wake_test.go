@@ -72,7 +72,7 @@ type wakeTarget struct {
 	cancelled         atomic.Bool
 	deadBeforeStart   atomic.Bool
 	failNoticeRemoval bool
-	missingDirectory  bool
+	missingDirectory  string
 	noticePath        string
 	failedBootJournal *failedBootJournal
 	purposes          async.Mutex[[]string]
@@ -342,7 +342,7 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 		stdout = encoded
 	case command.Purpose == "probe retained environment directory":
 		stdout = []byte("present\n")
-		if w.missingDirectory {
+		if w.missingDirectory != "" && strings.Contains(strings.Join(command.Args, " "), "root="+core.PosixQuote(w.missingDirectory)+";") {
 			stdout = []byte("absent\n")
 		}
 	case command.Purpose == "detect target platform":
@@ -1346,7 +1346,11 @@ func TestDryRunRefusesAMoveWhoseEnvironmentIsGone(t *testing.T) {
 			}
 			executor.container.setStatus("missing")
 		} else {
-			executor.missingDirectory = true
+			// The owner's checkout is intact; only the child's directory is gone.
+			relation := *controller.State.Subagents.Index(core.LatchRelaySession)
+			relation.WorkingDirectory = "removed"
+			controller.State.Subagents.Insert(core.LatchRelaySession, relation)
+			executor.missingDirectory = filepath.Join(root, "removed")
 			want = "working directory of this sub-agent no longer exists"
 		}
 		_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, operation.Selection, executor, nil)

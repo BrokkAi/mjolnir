@@ -713,7 +713,8 @@ func parkedContainerState(sessionID string, backend *core.TargetsTargetLocator, 
 
 // checkParkedTarget is startParkedTarget for a Move that is only being
 // prepared: it refuses what a Move cannot repair and starts nothing. The
-// checkout of a stopped container is not readable until the Move starts it.
+// working directory in a stopped container is not readable until the Move
+// starts it.
 func (c *Controller) checkParkedTarget(ctx context.Context, sessionID string, executor core.CommandExecutor) error {
 	backend, _, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
@@ -723,7 +724,11 @@ func (c *Controller) checkParkedTarget(ctx context.Context, sessionID string, ex
 	if err != nil || state != targets.ContainerStateRunning {
 		return err
 	}
-	present, err := resumeCheckoutsPresent(c, sessionID, &backend, executor)
+	directory, err := workerlaunch.SessionWorkingDirectory(&c.Config, &c.State, sessionID, &backend)
+	if err != nil {
+		return err
+	}
+	present, err := directoryAvailable(&backend, directory, executor)
 	if err != nil {
 		return err
 	}

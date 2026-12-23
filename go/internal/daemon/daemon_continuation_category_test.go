@@ -22,6 +22,10 @@ func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
 	root := t.TempDir()
 	config := core.DefaultConfig()
 	config.Targets["local"] = posixContainerTarget()
+	github := "example/app"
+	config.Bundles["project"] = core.ProjectBundle{PrimaryRepo: "app", Repositories: []core.ProjectRepository{
+		{ID: "app", Github: &github, Destination: "app"},
+	}}
 	for _, id := range []string{"source", "subscription", "peer"} {
 		home := filepath.Join(root, id)
 		if err := os.MkdirAll(home, 0700); err != nil {
