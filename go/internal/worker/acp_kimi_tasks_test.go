@@ -143,7 +143,7 @@ func kimiAppendLines(t *testing.T, path string, records []any) {
 
 func kimiOpen(t *testing.T, path string) *KimiWireFollower {
 	t.Helper()
-	follower, err := KimiWireFollowerOpen(path)
+	follower, err := KimiWireFollowerOpen(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -977,6 +977,56 @@ func TestRescanWithATruncatedStreamBaselinesInsteadOfReplaying(t *testing.T) {
 	}
 	if !batch[0].Baseline {
 		t.Fatal("a truncated stream is history")
+	}
+}
+
+// The clock can be set back around a restart, and Kimi can rewrite its journal
+// when it loads it. Neither changes which work the dead process left open.
+func TestOnlyWorkTheDeadProcessLeftOpenIsEndedByAFullScan(t *testing.T) {
+	home, sessionID, sessionDir := kimiSessionFixture(t)
+	kimiWriteIndex(t, home, []any{map[string]any{"sessionId": sessionID, "sessionDir": sessionDir}})
+	path := kimiMainWirePath(sessionDir)
+	dropped := `{"type":"plan.revision","path":"legacy","time":4999}`
+	dead := []string{
+		`{"type":"turn.prompt","agentId":"main","turnId":4,"trigger":"normal","time":5000}`,
+		kimiMonitorTaskStarted("bash-dead", 5_001),
+		kimiMonitorTaskStarted("agent-reused", 5_002),
+	}
+	kimiAppendJSONL(t, path, kimiRecords(t, append([]string{dropped}, dead...)...))
+	left, err := readKimiOpenWork(&LaunchSpec{
+		Harness:       core.HarnessKindKimi,
+		Environment:   map[string]string{core.HarnessKindKimi.HomeEnv(): home},
+		ResumeSession: &sessionID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The next process rewrites the journal without the old plan record.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	kimiAppendJSONL(t, path, kimiRecords(t, dead...))
+	follower, err := KimiWireFollowerOpen(path, left)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot := follower.Snapshot(); !kimiCurrentTurn(t, follower, "the dead turn").Ended || !snapshot.IsEmpty() {
+		t.Fatalf("dead work is still open: %#v", snapshot)
+	}
+
+	// It then starts work of its own, stamped earlier by a clock set back.
+	kimiAppendJSONL(t, path, kimiRecords(t,
+		`{"type":"turn.prompt","agentId":"main","turnId":5,"trigger":"notify","time":3000}`,
+		kimiMonitorTaskStarted("bash-live", 3_001),
+		kimiMonitorTaskStarted("agent-reused", 3_002)))
+	snapshot, err := follower.Rescan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kimiCurrentTurn(t, follower, "the live turn").Ended || len(snapshot.Tasks) != 2 ||
+		snapshot.Task("bash-live") == nil || snapshot.Task("agent-reused") == nil {
+		t.Fatalf("live work was ended: %#v", snapshot)
 	}
 }
 

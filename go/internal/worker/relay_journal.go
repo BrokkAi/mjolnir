@@ -460,8 +460,7 @@ func (r *DurableRelay) observeCommittedTools(update *acpschema.SessionUpdate, re
 		r.foregroundTools.ObserveForOwner(update, started, owner)
 	}
 	if r.backgroundWork == BackgroundWorkPolicyKimiTasks {
-		r.trackAgentTerminalToolCall(update)
-		r.trackKimiBackgroundAgent(update)
+		r.trackKimiToolCall(update)
 	}
 }
 
