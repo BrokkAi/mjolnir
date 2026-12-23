@@ -115,6 +115,8 @@ The Activity feed is the daemon's stored, ordered list of things a person should
 
 - Decision: the scan counts exactly what stopping the worker would end: its descendants, the process groups of those, and processes that carry the session's marker. A process belongs to the agent program if it is the program itself, or if it ran before the session was ready and either sits under the running program or cannot be left over from an earlier start of it. Rationale: a rule stated in terms of the stop cannot miss something the stop reaches. Date/Author: 2026-12-23, Claude.
 
+- Decision: sessions past the limit whose worker is dead or due for an automatic upgrade are judged on stored facts alone; the worker's journal is not inspected first. Rationale: waking replays the journal, so nothing is lost, only announced later, and the inspection would start containers and add a second reader of the worker's state. EC2 host replacement is not a caller: its sessions are in Error and have no worker to replace. Date/Author: 2026-12-23, Claude.
+
 - Decision: fencing an EC2 Spot host gets an operation kind of its own. Clients see it as before; only a real park of a top-level session is hidden, because Work Complete is stored from the same projection before the worker stops. Date/Author: 2026-12-23, Claude.
 
 - Decision: clients learn from an optional `waking_sessions` field of the runtime metadata that a parked session is being started. There is no new wire kind and no protocol change. Rationale: an open dashboard from before the change refuses unknown kinds but tolerates unknown optional fields. Such a dashboard still closes the pane of a session that parks; restarting it cures that. Date/Author: 2026-12-23, Claude.
@@ -222,7 +224,18 @@ The dashboard keeps a parked session's pane open, shows its stored transcript, a
 ### Milestone 6: do not start what would be parked
 
 
-When the daemon finds that a session's worker is dead, it relaunches it, and when a worker is older than the daemon and idle, it replaces it. If the session is past the idle limit and has no saved Claude jobs, record it as Parked instead of starting a worker. The rule uses only stored facts, since there is no worker to ask: the last turn ended normally, `last_turn_outcome_json.completed_at_ms` is older than the limit, nothing is running, queued or waiting for an answer, and no waking message is undelivered. `last_activity_at_ms` must not be used. A session without these facts is relaunched as today. This is what keeps a reboot, or starting an old instance such as `s58-judge`, from launching hundreds of idle sessions at once.
+Once sessions are parked, a reboot or a dormant instance starts nothing for them. What remains is the backlog from before: sessions recorded as Running that have been idle for days when this version is installed, when the host reboots, or when an old instance such as `s58-judge` is started. Without this step the daemon starts or replaces the worker of each, then asks each of them, with a cold prompt cache, a limit later.
+
+The rule is one function in the daemon, on stored facts only: the limit is on; the session is top-level, Running and owns its environment; its last turn ended as completed, longer ago than the limit (`last_turn_outcome_json.completed_at_ms`; never `last_activity_at_ms`); the stored projection shows no turn, queued prompt or open question; and the stored refusals of an ordinary park (`idleParkRefusal`: a failure, a live borrower, a startup prompt, a waking message) do not apply. A missing fact means "start it as today". So does a Claude session whose launch directory holds `.claude/scheduled_tasks.json`, or for which that cannot be checked.
+
+Two places ask it, and both then run the same housekeeping park operation as the sweep, which checks the rule again under its own admission:
+
+1. Dead worker: in `session_manager_recovery.go`, after the worker is proven dead, no launch is pending and before a restart intent is written. Recovery hands the session to the daemon, releases its own admission first, and does nothing else in that pass. There is no worker to reserve or stop, so the park only records the session as Parked. If the park is refused, the next pass recovers the worker as today.
+2. Automatic upgrade: in the upgrade supervisor, for a worker it has established it would replace. The park takes the reservation the upgrade would have taken, not the one with park terms, because workers from before protocol 129 cannot answer that one, and it ends exactly what the upgrade would have ended.
+
+What this gives up: the daemon may not have read the last events of a worker that died with the machine. They stay in the worker's journal and appear when the session wakes; a reply that finished in the last moment before a power loss can therefore go unannounced until then. Inspecting the journal on the target before every park was considered and dropped: it would start stopped containers and needs a second reader of the worker's state, for a case that needs an hour-old last turn and a newer, unread one.
+
+Tests: a dead worker's session past the limit comes back parked, wakes with its native session, and its unread alert is still there; one with a newer unfinished turn, a queued prompt or the limit off is started; an old-protocol worker due for an upgrade is parked and not replaced; input held during recovery wins.
 
 
 ### Milestone 7: prove it end to end
