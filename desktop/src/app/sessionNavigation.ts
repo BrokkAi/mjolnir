@@ -67,7 +67,7 @@ export function openSessionResume(session: SessionRow): void {
 export function openPriority(target?: { tab?: 'activity' | 'notifications' | null; decisionId?: string | null }, sentPane?: Pane): boolean {
   if (!canLeaveConversations(sentPane)) return false;
   const desktop = useDesktop.getState();
-  if (desktop.modal) desktop.closeModal();
+  if (desktop.modal?.kind === 'palette' || desktop.modal?.kind === 'shortcuts') desktop.closeModal();
   const ui = useUiStore.getState();
   const decisionId = target?.decisionId ?? null;
   if (decisionId) ui.setPriorityTab('notifications');
