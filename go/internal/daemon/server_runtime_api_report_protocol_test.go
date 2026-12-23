@@ -149,7 +149,7 @@ func TestReportReconcileRecoversUnreportedFinishesAndIgnoresParentOptOut(t *test
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("pending = %#v, %v", pending, err)
 	}
-	if pending[0].TargetSessionID != "parent-1" || pending[0].Unpark {
+	if pending[0].TargetSessionID != "parent-1" || !pending[0].Unpark {
 		t.Fatalf("row = %#v", pending[0])
 	}
 	var event core.MailboxEvent

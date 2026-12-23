@@ -2414,7 +2414,7 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 }
 
 // transitionParkedForCloseWith moves a parked session to the state a close
-// of it starts from. A parked session without its own environment is
+// of it starts from. A parked sub-agent without its own environment is
 // destroyed, and commit runs first; one that owns its environment is
 // closed when allowOwnerClosing and it has a target.
 func transitionParkedForCloseWith(tx *Transaction, record *core.SessionRecord, allowOwnerClosing bool, commit func() error) error {
@@ -2425,15 +2425,19 @@ func transitionParkedForCloseWith(tx *Transaction, record *core.SessionRecord, a
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM environment_bindings b JOIN environments e USING (environment_id) WHERE b.session_id=?1 AND e.owner_session_id=?1)", record.ID).Scan(&owns); err != nil {
 		return err
 	}
+	isSubagent, err := isSubagentWith(tx, record.ID)
+	if err != nil {
+		return err
+	}
 	var next *core.SessionState
 	switch {
-	case !owns:
+	case !owns && isSubagent:
 		if err := commit(); err != nil {
 			return err
 		}
 		destroying := core.SessionStateDestroying
 		next = &destroying
-	case allowOwnerClosing && record.Target != nil:
+	case owns && allowOwnerClosing && record.Target != nil:
 		closing := core.SessionStateClosing
 		next = &closing
 	}
@@ -3215,7 +3219,7 @@ func MarkSessionTargetMissingIfCurrent(sessionID string, detail string, updatedA
 	return submitTargetMissing("mark_session_target_missing_if_current", sessionID, detail, updatedAt, &observedUpdatedAt, "", core.SessionFailureTargetMissing)
 }
 
-// MarkRemovedHostSessionMissingIfCurrent also retires parked children. Only
+// MarkRemovedHostSessionMissingIfCurrent also retires parked sessions. Only
 // the removed-host watcher calls this, under the configuration lock.
 func MarkRemovedHostSessionMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt string) (core.SessionState, bool, error) {
 	return submitTargetMissing("mark_removed_host_session_missing", sessionID, detail, updatedAt, &observedUpdatedAt, core.SessionStateParked, core.SessionFailureHostRemoved)
@@ -3266,17 +3270,23 @@ func markSessionTargetMissingWith(connection *Connection, sessionID, detail, upd
 	if err != nil || !found {
 		return "", false, err
 	}
-	parked := storedSessionState(previous) == core.SessionStateParked
-	state := core.SessionStateLost
-	if parked {
+	parkedSubagent := false
+	if storedSessionState(previous) == core.SessionStateParked {
 		move, err := loadMoveOperationWith(tx, sessionID)
 		if err != nil || (move != nil && !move.IsResolved()) {
 			return "", false, err
 		}
-	} else if hasCheckpoint, err := hasCheckpointWith(tx, sessionID); err != nil {
-		return "", false, err
-	} else if hasCheckpoint {
-		state = core.SessionStateError
+		if parkedSubagent, err = isSubagentWith(tx, sessionID); err != nil {
+			return "", false, err
+		}
+	}
+	state := core.SessionStateLost
+	if !parkedSubagent {
+		if hasCheckpoint, err := hasCheckpointWith(tx, sessionID); err != nil {
+			return "", false, err
+		} else if hasCheckpoint {
+			state = core.SessionStateError
+		}
 	}
 	if err := updateOneSession(tx, sessionID, "UPDATE sessions SET state=?2, last_error=?3, updated_at=?4 WHERE session_id=?1",
 		sessionID, state.AsStr(), detail, updatedAt); err != nil {
@@ -3292,7 +3302,7 @@ func markSessionTargetMissingWith(connection *Connection, sessionID, detail, upd
 	if err := settleRecipientKeep(tx, sessionID); err != nil {
 		return "", false, err
 	}
-	if parked {
+	if parkedSubagent {
 		if err := suppressParkedHostLossWith(tx, sessionID, detail); err != nil {
 			return "", false, err
 		}
@@ -4318,6 +4328,45 @@ func ClearSubagentParkedAt(id string) error {
 	})
 	return err
 }
+
+// SaveParkedTopLevelSession records a top-level session as parked together
+// with the native session its stopped worker was using, which the row does not
+// carry after a /clear. A failed write leaves the record Running, and ordinary
+// recovery starts its worker again.
+func SaveParkedTopLevelSession(session *core.SessionRecord) error {
+	copy := *session
+	_, err := submitDatabaseWrite("save parked session", func(c *Connection) (unitResult, error) {
+		if copy.State != core.SessionStateParked {
+			return unitResult{}, fmt.Errorf("session %s is %s, not parked", copy.ID, copy.State.AsStr())
+		}
+		if err := validateSessionRecord(&copy); err != nil {
+			return unitResult{}, err
+		}
+		tx, err := c.BeginWith(TransactionImmediate)
+		if err != nil {
+			return unitResult{}, err
+		}
+		defer tx.Rollback()
+		isSubagent, err := isSubagentWith(tx, copy.ID)
+		if err != nil {
+			return unitResult{}, err
+		}
+		if isSubagent {
+			return unitResult{}, fmt.Errorf("session %s is a sub-agent", copy.ID)
+		}
+		if err := updateLifecycleFields(tx, &copy); err != nil {
+			return unitResult{}, err
+		}
+		if copy.NativeSessionID != nil {
+			if err := updateOneSession(tx, copy.ID, "UPDATE sessions SET native_session_id=?2 WHERE session_id=?1", copy.ID, *copy.NativeSessionID); err != nil {
+				return unitResult{}, err
+			}
+		}
+		return unitResult{}, tx.Commit()
+	})
+	return err
+}
+
 func SaveParkedSubagentSession(session *core.SessionRecord, parkedAt string) error {
 	copy := *session
 	_, err := submitDatabaseWrite("save parked subagent", func(c *Connection) (unitResult, error) {

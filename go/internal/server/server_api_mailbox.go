@@ -56,7 +56,7 @@ func enqueueEvent(ctx context.Context, state *serverState, r *http.Request) (*Re
 		return nil, apiFailureShutdown(state)
 	}
 	defer admission.Release()
-	enqueued, err := store.EnqueueMailboxEvent(eventKey, sessionID, string(eventJSON), request.Wake, false)
+	enqueued, err := store.EnqueueTurnMailboxEvent(eventKey, sessionID, string(eventJSON), request.Wake)
 	if err != nil {
 		return nil, ApiFailureFromError(ctx, err)
 	}

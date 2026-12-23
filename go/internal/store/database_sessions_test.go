@@ -590,6 +590,35 @@ func TestMarkRemovedHostSessionMissingIfCurrent(t *testing.T) {
 	}
 	dtEqual(t, len(dtMust(PendingMailboxEvents(10))), 0)
 
+	// A top-level session has no parent that was told, so its loss follows the
+	// rule of a running one and stays visible.
+	for id, want := range map[string]core.SessionState{
+		"lead-moving": core.SessionStateParked, "lead-checkpoint": core.SessionStateError, "lead-no-copy": core.SessionStateLost,
+	} {
+		lead := CheckpointTestSession(id)
+		lead.State = core.SessionStateParked
+		lead.Checkpoint = nil
+		if id == "lead-checkpoint" {
+			lead.Checkpoint = session(id, "project").Checkpoint
+		}
+		dtOK(t, SaveSession(&lead))
+		if id == "lead-moving" {
+			move := moveTestOperation(&lead)
+			move.OperationID = "lead-move"
+			dtOK(t, SaveMoveOperation(&move))
+		}
+		marked := dtMarked(MarkRemovedHostSessionMissingIfCurrent(id, "removed", now, lead.UpdatedAt))
+		saved := loadedSession(ReadDurableSessionRecord(id))
+		dtEqual(t, saved.State, want, id)
+		if want == core.SessionStateParked {
+			dtEqual(t, marked, (*core.SessionState)(nil), id)
+			continue
+		}
+		dtEqual(t, marked, dtPtr(want), id)
+		dtEqual(t, saved.LastError, dtPtr("removed"), id)
+		dtEqual(t, saved.DismissedFailure, (*core.FailureIdentity)(nil), id)
+	}
+
 	round, _, err := OpenOraclePoolRound(parent.ID, "question", []core.SubagentChoice{{Model: "first"}})
 	dtOK(t, err)
 	oracle := CheckpointTestSession("oracle")
