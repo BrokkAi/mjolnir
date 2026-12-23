@@ -3999,7 +3999,6 @@
     "The worker is closing; this configuration change was not sent": "Le worker se ferme ; ce changement de configuration n'a pas été envoyé",
     "The worker is closing; this prompt was not sent": "Le worker se ferme ; ce prompt n'a pas été envoyé",
     "The worker is closing; this shell command was not sent": "Le worker se ferme ; cette commande shell n'a pas été envoyée",
-    "The working directory of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.": "Le répertoire de travail de ce sous-agent n'existe plus, son worker ne peut donc pas démarrer. Fermez le sous-agent et lancez-en un nouveau si vous en avez encore besoin.",
     "The working tree at %s moved from %s (%s) to %s (%s) while this session was stopped.": "L'arbre de travail dans %s est passé de %s (%s) à %s (%s) pendant que cette session était arrêtée.",
     "The working tree at %s moved from %s (%s) to %s (detached) while this session was stopped.": "L'arbre de travail dans %s est passé de %s (%s) à %s (HEAD détachée) pendant que cette session était arrêtée.",
     "The working tree at %s moved from %s (detached) to %s (%s) while this session was stopped.": "L'arbre de travail dans %s est passé de %s (HEAD détachée) à %s (%s) pendant que cette session était arrêtée.",

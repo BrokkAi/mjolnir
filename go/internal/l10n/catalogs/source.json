@@ -18246,11 +18246,6 @@
         "internal/chat/chat_input_state.go"
       ]
     },
-    "The working directory of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.": {
-      "in": [
-        "internal/controller/controller_subagent_park.go"
-      ]
-    },
     "The working tree at %s moved from %s (%s) to %s (%s) while this session was stopped.": {
       "in": [
         "internal/controller/controller_worktree.go"

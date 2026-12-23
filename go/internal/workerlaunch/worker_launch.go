@@ -945,35 +945,43 @@ func sessionLaunchConfigWithResolver(config *core.Config, state *core.StateState
 	return sessionLaunchConfigWithSourceAndResolver(config, state, sessionID, backend, history, targetEnvironment, awsSource, resolver)
 }
 
-// SessionWorkingDirectory is the directory the session's worker starts its
-// harness in, as a path on its target.
-func SessionWorkingDirectory(config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator) (string, error) {
-	workspace, bundle, err := launchWorkspace(config, state, sessionID)
-	if err != nil {
-		return "", err
-	}
-	directories, _, err := workerstaging.LaunchDirectories(workspace.Owner.RecordCheckout(), bundle, backend, &workspace)
-	if err != nil {
-		return "", err
-	}
-	return directories[len(directories)-1], nil
+// sessionLaunchConfigWithSource is SessionLaunchConfig with the AWS
+// credential source already resolved (nil when the session receives none)
+// and targetEnvironment, the target environment resolved once for this
+// launch.
+func sessionLaunchConfigWithSource(config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, history workerstaging.LaunchHistory, targetEnvironment map[string]string, awsSource *core.AwsCredentialSource) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
+	return sessionLaunchConfigWithSourceAndResolver(config, state, sessionID, backend, history, targetEnvironment, awsSource, nil)
 }
 
-// launchWorkspace is the workspace the session's worker launches in, which a
-// sub-agent may borrow from an ancestor, and the bundle that fills it; the
-// bundle is nil when the owner has a project directory.
-func launchWorkspace(config *core.Config, state *core.StateState, sessionID string) (workerstaging.LaunchWorkspace, *core.ProjectBundle, error) {
-	fail := func(err error) (workerstaging.LaunchWorkspace, *core.ProjectBundle, error) {
-		return workerstaging.LaunchWorkspace{}, nil, err
+func sessionLaunchConfigWithSourceAndResolver(config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, history workerstaging.LaunchHistory, targetEnvironment map[string]string, awsSource *core.AwsCredentialSource, resolver *core.CodexProviderResolver) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
+	fail := func(err error) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
+		return core.WorkerLaunchConfig{}, nil, "", err
+	}
+	session := state.Sessions.GetShared(sessionID)
+	if session == nil {
+		return fail(fmt.Errorf("unknown session %s", sessionID))
+	}
+	profile, ok := config.Profiles[session.LastProfile]
+	if !ok {
+		return fail(errors.New("session profile is missing"))
 	}
 	owner, err := state.WorkspaceOwner(sessionID)
 	if err != nil {
 		return fail(err)
 	}
+	checkout := owner.RecordCheckout()
+	if err := session.ValidateConfigurationIn(checkout, config); err != nil {
+		return fail(err)
+	}
 	var bundle *core.ProjectBundle
-	if _, hasDirectory := owner.RecordCheckout().ProjectDirectory(); !hasDirectory {
+	if _, hasDirectory := checkout.ProjectDirectory(); !hasDirectory {
 		bundle = owner.ProjectBundle(config)
 	}
+	target, err := session.TargetRuntimeSettings(config)
+	if err != nil {
+		return fail(err)
+	}
+	subagent := state.Subagents.GetShared(sessionID)
 	var workingDirectories []string
 	cursor := sessionID
 	visited := map[string]struct{}{}
@@ -995,49 +1003,6 @@ func launchWorkspace(config *core.Config, state *core.StateState, sessionID stri
 		}
 	}
 	slices.Reverse(workingDirectories)
-	return workerstaging.LaunchWorkspace{
-		SessionID:          owner.ID,
-		Container:          owner.ContainerWorkspace,
-		ParentWorktree:     owner.ManagedWorktree,
-		Owner:              owner,
-		WorkingDirectories: workingDirectories,
-	}, bundle, nil
-}
-
-// sessionLaunchConfigWithSource is SessionLaunchConfig with the AWS
-// credential source already resolved (nil when the session receives none)
-// and targetEnvironment, the target environment resolved once for this
-// launch.
-func sessionLaunchConfigWithSource(config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, history workerstaging.LaunchHistory, targetEnvironment map[string]string, awsSource *core.AwsCredentialSource) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
-	return sessionLaunchConfigWithSourceAndResolver(config, state, sessionID, backend, history, targetEnvironment, awsSource, nil)
-}
-
-func sessionLaunchConfigWithSourceAndResolver(config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, history workerstaging.LaunchHistory, targetEnvironment map[string]string, awsSource *core.AwsCredentialSource, resolver *core.CodexProviderResolver) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
-	fail := func(err error) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
-		return core.WorkerLaunchConfig{}, nil, "", err
-	}
-	session := state.Sessions.GetShared(sessionID)
-	if session == nil {
-		return fail(fmt.Errorf("unknown session %s", sessionID))
-	}
-	profile, ok := config.Profiles[session.LastProfile]
-	if !ok {
-		return fail(errors.New("session profile is missing"))
-	}
-	workspace, bundle, err := launchWorkspace(config, state, sessionID)
-	if err != nil {
-		return fail(err)
-	}
-	owner := workspace.Owner
-	checkout := owner.RecordCheckout()
-	if err := session.ValidateConfigurationIn(checkout, config); err != nil {
-		return fail(err)
-	}
-	target, err := session.TargetRuntimeSettings(config)
-	if err != nil {
-		return fail(err)
-	}
-	subagent := state.Subagents.GetShared(sessionID)
 	pinnedMemoryKey, err := pinnedLegacyMemoryKey(session, owner)
 	if err != nil {
 		return fail(err)
@@ -1048,7 +1013,13 @@ func sessionLaunchConfigWithSourceAndResolver(config *core.Config, state *core.S
 		&profile,
 		bundle,
 		backend,
-		workspace,
+		workerstaging.LaunchWorkspace{
+			SessionID:          owner.ID,
+			Container:          owner.ContainerWorkspace,
+			ParentWorktree:     owner.ManagedWorktree,
+			Owner:              owner,
+			WorkingDirectories: workingDirectories,
+		},
 		target,
 		maps.Clone(targetEnvironment),
 		config,

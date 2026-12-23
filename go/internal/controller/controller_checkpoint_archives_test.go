@@ -178,3 +178,26 @@ func TestRecoveryReferencedNamesAreMoveAndRestartArchivesOnly(t *testing.T) {
 		t.Fatalf("names = %v, want 3", names)
 	}
 }
+
+// Startup must not forget the sealed source of an in-place Move from before
+// 2.74.0: a later start would take the Move for one that never sealed its
+// source, drop the reference to its archive, and sweep the file.
+func TestStartupKeepsTheArchiveOfASealedInPlaceMove(t *testing.T) {
+	session := core.SessionRecord{ID: "sealed", State: core.SessionStateRunning}
+	operation := archiveTestMoveHolding(archiveTestCheckpoint("sessions/sealed.hel.zip"), core.MovePhaseFailed)
+	operation.InPlace = true
+	operation.Selection.SessionID = session.ID
+	operation.RecoverySession = &session
+	state := core.StateState{}
+	state.Sessions.Insert(session.ID, session)
+	operations := []core.MoveOperation{operation}
+	for range 2 {
+		forgetUnsealedMoveArchives(&operations[0], true)
+		if err := releaseInPlaceMoveSources(&state, operations); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(operations[0].RetainedArchives()) != 1 {
+		t.Fatalf("the Move forgot its archive: %+v", operations[0])
+	}
+}

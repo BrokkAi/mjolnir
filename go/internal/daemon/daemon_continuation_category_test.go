@@ -22,10 +22,6 @@ func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
 	root := t.TempDir()
 	config := core.DefaultConfig()
 	config.Targets["local"] = posixContainerTarget()
-	github := "example/app"
-	config.Bundles["project"] = core.ProjectBundle{PrimaryRepo: "app", Repositories: []core.ProjectRepository{
-		{ID: "app", Github: &github, Destination: "app"},
-	}}
 	for _, id := range []string{"source", "subscription", "peer"} {
 		home := filepath.Join(root, id)
 		if err := os.MkdirAll(home, 0700); err != nil {
@@ -40,7 +36,6 @@ func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
 	}
 	subtle := "subtle"
 	brief := "brief_writer"
-	placements := runningContainerPlacements(t, "subtle-child", "legacy-child", "writer-role", "writer-task")
 	for _, spec := range []struct {
 		id       string
 		category *string
@@ -48,7 +43,7 @@ func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
 		child := runtimeTestSession(spec.id, core.DefaultWorkspaceID, core.SessionStateParked)
 		child.HarnessKind = core.HarnessKindClaude
 		child.LastProfile = "source"
-		child.Target = placements[spec.id]
+		child.Target = posixContainerPlacement(spec.id)
 		relation := runtimeTestSubagent(spec.id, "parent")
 		if spec.id == "writer-role" {
 			relation.Kind = core.SubagentKindReviewer

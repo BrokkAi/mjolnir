@@ -211,7 +211,7 @@ func (c *Controller) executeMovePreAdmission(ctx context.Context, admission *cor
 			return false, errors.New("retained Move target is missing or changed; refusing to recreate the environment")
 		}
 	}
-	if c.State.Sessions.Index(id).State == core.SessionStateError && operation.RecoverySession != nil {
+	if c.State.Sessions.Index(id).State == core.SessionStateError && operation.HoldsSourceEnvironment() {
 		previous := operation.RecoverySession
 		// A prior failed teardown retains its exact partial checkout.
 		// Restore source identity only after that owner is stopped.

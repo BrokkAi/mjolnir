@@ -72,7 +72,6 @@ type wakeTarget struct {
 	cancelled         atomic.Bool
 	deadBeforeStart   atomic.Bool
 	failNoticeRemoval bool
-	missingDirectory  string
 	noticePath        string
 	failedBootJournal *failedBootJournal
 	purposes          async.Mutex[[]string]
@@ -340,11 +339,6 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 			return core.CommandOutput{}, err
 		}
 		stdout = encoded
-	case command.Purpose == "probe retained environment directory":
-		stdout = []byte("present\n")
-		if w.missingDirectory != "" && strings.Contains(strings.Join(command.Args, " "), "root="+core.PosixQuote(w.missingDirectory)+";") {
-			stdout = []byte("absent\n")
-		}
 	case command.Purpose == "detect target platform":
 		system, architecture := "Linux", runtime.GOARCH
 		if runtime.GOOS == "darwin" {
@@ -1312,55 +1306,6 @@ func requireAwake(t *testing.T, after, profileID string) {
 	if record.State != core.SessionStateRunning || record.LastProfile != profileID {
 		t.Fatalf("%s left the child %s on %s", after, record.State, record.LastProfile)
 	}
-}
-
-// Hard-won: #1898: a dry run accepted a parked sub-agent's Move that could only fail.
-func TestDryRunRefusesAMoveWhoseEnvironmentIsGone(t *testing.T) {
-	if !subagentParkInChild(t) {
-		return
-	}
-	installIsolatedWriter(t)
-	skipWhenUnported(t, func() {
-		root := t.TempDir()
-		controller := wakingController(t, root, 0)
-		controller.Config.Profiles["destination"] = controller.Config.Profiles["codex"]
-		previous := *controller.State.Sessions.Index(core.LatchRelaySession)
-		operation := SourceRecoveryOperation(&previous)
-		operation.Selection.TargetTemplateID = &previous.TargetTemplateID
-		catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
-		executor := newWakeTarget(t)
-		want := "container of this sub-agent no longer exists"
-		if executor.container != nil {
-			// The fixture's host checkout belongs to the bare placement.
-			for _, id := range []string{parkParentID, core.LatchRelaySession} {
-				record := *controller.State.Sessions.Index(id)
-				record.ProjectDirectory = nil
-				requireNoError(t, store.SaveSession(&record))
-				controller.State.Sessions.Insert(id, record)
-			}
-			executor.container.setStatus("exited")
-			_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, operation.Selection, executor, nil)
-			requireNoError(t, err)
-			if status := executor.container.currentStatus(); status != "exited" {
-				t.Fatalf("the dry run left the container %s", status)
-			}
-			executor.container.setStatus("missing")
-		} else {
-			// The owner's checkout is intact; only the child's directory is gone.
-			relation := *controller.State.Subagents.Index(core.LatchRelaySession)
-			relation.WorkingDirectory = "removed"
-			controller.State.Subagents.Insert(core.LatchRelaySession, relation)
-			executor.missingDirectory = filepath.Join(root, "removed")
-			want = "working directory of this sub-agent no longer exists"
-		}
-		_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, operation.Selection, executor, nil)
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("error = %v, want %q", err, want)
-		}
-		if saved, err := store.LoadMoveOperation(core.LatchRelaySession); err != nil || saved != nil {
-			t.Fatalf("the refused dry run recorded a Move: %+v %v", saved, err)
-		}
-	})
 }
 
 func TestParkedMoveFailureSettlementUsesTheDurableBootState(t *testing.T) {

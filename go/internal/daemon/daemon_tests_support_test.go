@@ -8,8 +8,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -431,39 +429,4 @@ func posixContainerTarget() core.TargetTemplate {
 
 func posixContainerPlacement(sessionID string) core.TargetLocator {
 	return core.TargetLocatorLocalPodman{ContainerID: "mj-" + sessionID, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
-}
-
-// runningContainerPlacements gives each session a container of its own, and
-// puts a stand-in `podman` on PATH that reports them all running with every
-// directory present.
-func runningContainerPlacements(t *testing.T, sessionIDs ...string) map[string]core.TargetLocator {
-	t.Helper()
-	placements := map[string]core.TargetLocator{}
-	owners := map[string]string{}
-	for _, id := range sessionIDs {
-		name, err := core.ResourceName(id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		owners[name] = id
-		placements[id] = core.TargetLocatorLocalPodman{ContainerID: name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
-	}
-	encoded, err := json.Marshal(owners)
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin := t.TempDir()
-	sessionruntime.StandInProgram(bin, "podman", fmt.Sprintf(`import json
-owners = json.loads(%q)
-args = sys.argv[1:]
-if args[:2] == ["container", "inspect"]:
-    print(json.dumps([{"Config": {"Labels": {%q: "true", %q: owners[args[2]]}}, "State": {"Status": "running"}}]))
-elif args[:2] == ["container", "ls"]:
-    for name in owners:
-        print("id", name)
-elif args[0] == "exec":
-    print("present")
-`, encoded, core.ManagedLabel, core.SessionLabel))
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return placements
 }

@@ -668,9 +668,20 @@ func (c *Controller) PrepareWindowsWake(ctx context.Context, sessionID string, e
 // closing, or while an upgrade replaces it. A close waits for this wake, and
 // BeginUnpark refuses an upgrade that commits after this check.
 func startParkedTarget(sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) error {
-	container, state, err := parkedContainerState(sessionID, backend, executor)
-	if err != nil || state == targets.ContainerStateRunning {
+	container, err := targets.ParkedContainerOf(backend, sessionID)
+	if err != nil || container == nil {
 		return err
+	}
+	state, err := container.State(executor)
+	if err != nil {
+		return fmt.Errorf("check the parked sub-agent's container: %w", err)
+	}
+	switch state {
+	case targets.ContainerStateRunning:
+		return nil
+	case targets.ContainerStateMissing:
+		return core.RefusalPreconditionf("The container of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.")
+	case targets.ContainerStateStopped:
 	}
 	upgrading, err := store.ContainerUpgradeOwnsTarget(sessionID)
 	if err != nil {
@@ -690,50 +701,6 @@ func startParkedTarget(sessionID string, backend *core.TargetsTargetLocator, exe
 	}
 	if err := container.Start(executor); err != nil {
 		return fmt.Errorf("start the parked sub-agent's container: %w", err)
-	}
-	return nil
-}
-
-// parkedContainerState reads the container's state without changing it. A bare
-// target has no container and is always running.
-func parkedContainerState(sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) (*targets.ParkedContainer, targets.ContainerState, error) {
-	container, err := targets.ParkedContainerOf(backend, sessionID)
-	if err != nil || container == nil {
-		return nil, targets.ContainerStateRunning, err
-	}
-	state, err := container.State(executor)
-	if err != nil {
-		return nil, 0, fmt.Errorf("check the parked sub-agent's container: %w", err)
-	}
-	if state == targets.ContainerStateMissing {
-		return nil, 0, core.RefusalPreconditionf("The container of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.")
-	}
-	return container, state, nil
-}
-
-// checkParkedTarget is startParkedTarget for a Move that is only being
-// prepared: it refuses what a Move cannot repair and starts nothing. The
-// working directory in a stopped container is not readable until the Move
-// starts it.
-func (c *Controller) checkParkedTarget(ctx context.Context, sessionID string, executor core.CommandExecutor) error {
-	backend, _, err := c.workerPlacement(ctx, sessionID)
-	if err != nil {
-		return err
-	}
-	_, state, err := parkedContainerState(sessionID, &backend, executor)
-	if err != nil || state != targets.ContainerStateRunning {
-		return err
-	}
-	directory, err := workerlaunch.SessionWorkingDirectory(&c.Config, &c.State, sessionID, &backend)
-	if err != nil {
-		return err
-	}
-	present, err := directoryAvailable(&backend, directory, executor)
-	if err != nil {
-		return err
-	}
-	if !present {
-		return core.RefusalPreconditionf("The working directory of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.")
 	}
 	return nil
 }

@@ -260,22 +260,6 @@ func LaunchWorkspacePaths(checkout core.Checkout, bundle *core.ProjectBundle, ba
 	return WorkspacePaths(backend, bundle, workerWorkspace.SessionID, workerWorkspace.Container)
 }
 
-// LaunchDirectories is the owner's primary workspace path followed by every
-// directory a borrowed child's launch moves to from there, below or away from
-// it; the last one is the launch's working directory. The second list is the
-// additional repository paths.
-func LaunchDirectories(checkout core.Checkout, bundle *core.ProjectBundle, backend *core.TargetsTargetLocator, workerWorkspace *LaunchWorkspace) ([]string, []string, error) {
-	primary, additional, err := LaunchWorkspacePaths(checkout, bundle, backend, workerWorkspace)
-	if err != nil {
-		return nil, nil, err
-	}
-	directories := []string{primary}
-	for _, directory := range workerWorkspace.WorkingDirectories {
-		directories = append(directories, core.ResolveChildDirectoryForSSH(backend.HostOS(), directories[len(directories)-1], directory))
-	}
-	return directories, additional, nil
-}
-
 // ApplyAwsLaunchEnvironment points the harness at the AWS provider files
 // installed by staging.
 func ApplyAwsLaunchEnvironment(environment map[string]string, targetProfileHome string, source *core.AwsCredentialSource, targetOS core.SshHostOs) {
@@ -322,15 +306,20 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 	sessionID := session.ID
 	executionPolicy := target.ExecutionPolicy
 	targetProfileHome := targets.TargetProfileHome(backend, sessionID, profile)
-	visited, additional, err := LaunchDirectories(checkout, bundle, backend, &workerWorkspace)
+	primary, additional, err := LaunchWorkspacePaths(checkout, bundle, backend, &workerWorkspace)
 	if err != nil {
 		return fail(err)
 	}
-	// Every directory the launch leaves on its way to cwd, the owner's root
+	// A borrowed child's working directory moves cwd below (or away from)
+	// its owner's checkout. Every directory the fold leaves, the owner's root
 	// included, stays writable so the repository the child works in keeps a
 	// writable Git directory. They are not additional directories: review
 	// discovery and Muse's single-repository check read that list.
-	primary, cwd := visited[0], visited[len(visited)-1]
+	visited := []string{primary}
+	for _, directory := range workerWorkspace.WorkingDirectories {
+		visited = append(visited, core.ResolveChildDirectoryForSSH(backend.HostOS(), visited[len(visited)-1], directory))
+	}
+	cwd := visited[len(visited)-1]
 	visited = visited[:len(visited)-1]
 	additionalDirectories := slices.Clone(additional)
 	if additionalDirectories == nil {

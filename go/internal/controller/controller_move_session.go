@@ -435,13 +435,16 @@ func forgetUnsealedMoveArchives(operation *core.MoveOperation, sourceLive bool) 
 }
 
 // Drop, at daemon startup, the sealed source that releases up to 3.5.0
-// recorded for the in-place Move of a parked sub-agent. An in-place Move has
-// no archive, so the record made every retry and Resume refuse. The published
-// guidance of a finished Move told the person to destroy the session.
+// recorded for the in-place Move of a parked sub-agent. That Move has no
+// archive, so the record made every retry and Resume refuse. The published
+// guidance of a finished Move told the person to destroy the session. A row
+// with an archive is older: its source really was sealed, and the record is
+// what keeps forgetUnsealedMoveArchives from releasing that archive.
 func releaseInPlaceMoveSources(state *core.StateState, operations []core.MoveOperation) error {
 	for i := range operations {
 		operation := &operations[i]
-		if !operation.InPlace || operation.RecoverySession == nil || operation.IsResolved() {
+		if !operation.InPlace || operation.RecoverySession == nil || operation.IsResolved() ||
+			operation.CheckpointRetained() {
 			continue
 		}
 		operation.RecoverySession = nil

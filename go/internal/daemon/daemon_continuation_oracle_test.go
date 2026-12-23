@@ -17,7 +17,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
-	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -399,8 +398,8 @@ func TestContinuationQuotaRecoveryOffMoveAdmissionRefusalRecordsFallback(t *test
 		return
 	}
 	kind := core.SubagentKindOracle
-	state, blocked := continuationOracleView(t, continuationOraclePlanOptions{id: "oracle-child", childKind: &kind, resetAfterHours: 4})
-	planned, err := prepare(t.Context(), state, "oracle-child", &blocked, false)
+	state, blocked := continuationOracleView(t, continuationOraclePlanOptions{id: "one", childKind: &kind, resetAfterHours: 4})
+	planned, err := prepare(t.Context(), state, "one", &blocked, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -416,19 +415,17 @@ func TestContinuationQuotaRecoveryOffMoveAdmissionRefusalRecordsFallback(t *test
 	})
 
 	remote := continuationRemote(t)
-	remote.Targets.SendReplace([]sessiontypes.RelaySessionTarget{{SessionID: "oracle-child", Spec: core.NewCommandSpec("unused", nil)}})
 	env := continuationEnvironment(remote)
-	env.live = func() liveSessions { return continuationLiveSessions("oracle-child") }
 	env.claim = func(id string) claim { return continuationClaim(state, id) }
 	env.profile = func(string) (string, bool) { return "source", true }
 	env.startQuotaMove = func(_ context.Context, _ core.MoveSessionRequest, _ string, _ core.QuotaMoveContinuation, work *core.UpgradeWork) (core.MoveOutcome, error) {
 		work.Release()
 		return core.MoveOutcome{}, errAutomaticQuotaRecoveryDisabled
 	}
-	if err := remote.Publisher.Publish(t.Context(), "oracle-child", core.DeepClone(blocked)); err != nil {
+	if err := remote.Publisher.Publish(t.Context(), "one", core.DeepClone(blocked)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.control.WaitForSession(t.Context(), "oracle-child", 5*time.Second); err != nil {
+	if _, err := env.control.WaitForSession(t.Context(), "one", 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	gate := core.NewGate()
@@ -438,7 +435,7 @@ func TestContinuationQuotaRecoveryOffMoveAdmissionRefusalRecordsFallback(t *test
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := quotaSchedule(t.Context(), &env, "oracle-child", blocked, planned, gate, work)
+		_, err := quotaSchedule(t.Context(), &env, "one", blocked, planned, gate, work)
 		done <- err
 	}()
 	request, ok := continuationRequest(t, remote, 3*time.Second)
