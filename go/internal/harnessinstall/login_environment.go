@@ -192,7 +192,7 @@ func carriesImageVariable(name string) bool {
 // containerHome is the HOME the container was created with, or "" outside a
 // container. The login account's configuration wins over the container's. An
 // explicit choice of configuration is kept, and nothing is set when neither
-// directory holds any configuration.
+// directory holds a configuration file.
 func PinMiseConfigDirectory(environment LoginEnvironmentEnvironment, containerHome string) {
 	if environment["MISE_CONFIG_DIR"] != "" || environment["MISE_GLOBAL_CONFIG_FILE"] != "" {
 		return
@@ -204,7 +204,7 @@ func PinMiseConfigDirectory(environment LoginEnvironmentEnvironment, containerHo
 	var found []string
 	for _, root := range []string{configHome, filepath.Join(containerHome, ".config")} {
 		directory := filepath.Join(root, "mise")
-		if filepath.IsAbs(directory) && !slices.Contains(found, directory) && containsFile(directory) {
+		if filepath.IsAbs(directory) && !slices.Contains(found, directory) && holdsMiseConfiguration(directory) {
 			found = append(found, directory)
 		}
 	}
@@ -218,28 +218,21 @@ func PinMiseConfigDirectory(environment LoginEnvironmentEnvironment, containerHo
 	}
 }
 
-// containsFile reports whether directory holds a file at any depth. A
-// directory with only empty directories in it configures nothing.
-func containsFile(directory string) bool {
-	// WalkDir does not follow a link given as its root, and dotfile managers
-	// link whole configuration directories.
-	resolved, err := filepath.EvalSymlinks(directory)
-	if err == nil {
-		err = filepath.WalkDir(resolved, func(_ string, entry fs.DirEntry, err error) error {
-			if err == nil && !entry.IsDir() {
-				return errFoundFile
+// holdsMiseConfiguration reports whether mise would read a configuration file
+// in its config directory: a TOML file there or in conf.d.
+func holdsMiseConfiguration(directory string) bool {
+	files := os.DirFS(directory)
+	for _, pattern := range []string{"*.toml", "conf.d/*.toml"} {
+		// Glob's only error is a malformed pattern.
+		matches, _ := fs.Glob(files, pattern)
+		for _, match := range matches {
+			if info, err := fs.Stat(files, match); err == nil && !info.IsDir() {
+				return true
 			}
-			return err
-		})
+		}
 	}
-	if err != nil && !errors.Is(err, errFoundFile) && !errors.Is(err, fs.ErrNotExist) {
-		slog.Warn("could not read a mise configuration directory; ignoring it", "path", directory, "error", err)
-	}
-	return errors.Is(err, errFoundFile)
+	return false
 }
-
-// errFoundFile ends containsFile's walk at the first file.
-var errFoundFile = errors.New("found a file")
 
 // Bootstrap is the minimal account identity for recovery that must not
 // depend on shell startup. It requires a Unix account.

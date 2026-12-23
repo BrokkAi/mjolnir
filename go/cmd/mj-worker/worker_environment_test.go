@@ -801,7 +801,8 @@ func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
 		want        string
 	}{
 		{name: "container only", files: []string{"container/.config/mise/config.toml"}, want: "container/.config/mise"},
-		{name: "empty login directory", files: []string{"container/.config/mise/conf.d/tools.toml"},
+		{name: "login directory without configuration",
+			files:       []string{"login/.config/mise/README.md", "container/.config/mise/conf.d/tools.toml"},
 			directories: []string{"login/.config/mise/conf.d"}, want: "container/.config/mise"},
 		{name: "login account wins", files: []string{"login/.config/mise/config.toml", "container/.config/mise/config.toml"},
 			want: "login/.config/mise"},
