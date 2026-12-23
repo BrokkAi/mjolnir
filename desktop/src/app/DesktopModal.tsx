@@ -1,8 +1,27 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { operatorAwayShown } from '@/features/notifications/operatorPresence';
 
 const FOCUSABLE =
   'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Capture the focused element during render (before React commits `inert`
+ * onto underlying surfaces or runs `autoFocus`), ensure focus enters `panel`,
+ * and restore it synchronously on unmount.
+ */
+export function useModalFocus(panel: RefObject<HTMLElement | null>): void {
+  const [opener] = useState(() => document.activeElement instanceof HTMLElement ? document.activeElement : null);
+  useLayoutEffect(() => {
+    const dialog = panel.current;
+    if (!dialog) return;
+    if (!dialog.contains(document.activeElement)) dialog.focus();
+    return () => {
+      if (opener?.isConnected && (!document.activeElement || document.activeElement === document.body || dialog.contains(document.activeElement))) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, [opener, panel]);
+}
 
 export function DesktopModal({ label, onClose, className, top = 'pt-[10vh]', children }: {
   label: string;
@@ -14,18 +33,7 @@ export function DesktopModal({ label, onClose, className, top = 'pt-[10vh]', chi
   const panel = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
-  // Capture before React commits `inert` onto the background or runs autoFocus.
-  const [opener] = useState(() => document.activeElement instanceof HTMLElement ? document.activeElement : null);
-  useLayoutEffect(() => {
-    const dialog = panel.current;
-    if (!dialog) return;
-    if (!dialog.contains(document.activeElement)) dialog.focus();
-    return () => {
-      if (opener?.isConnected && (!document.activeElement || document.activeElement === document.body || dialog.contains(document.activeElement))) {
-        opener.focus({ preventScroll: true });
-      }
-    };
-  }, [opener]);
+  useModalFocus(panel);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

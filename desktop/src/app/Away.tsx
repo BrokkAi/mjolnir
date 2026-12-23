@@ -8,6 +8,7 @@ import { Hammer, LoaderCircle } from 'lucide-react';
 import { afkExplanation, setOperatorAway, useOperatorAway } from '@/features/notifications/operatorPresence';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf, tn } from '@/l10n';
+import { useModalFocus } from './DesktopModal';
 import { useDecisionInbox } from './useDecisionInbox';
 import { Button, DragStrip, withElements } from './ui';
 
@@ -25,16 +26,13 @@ function comeBack(): void {
 
 const LISTED = 5;
 
-export function AwayScreen() {
-  const { away, error } = useOperatorAway();
+function AwayOverlay({ failed }: { failed: string | null }) {
   const { waiting } = useDecisionInbox();
   const dialog = useRef<HTMLDivElement>(null);
+  // Take the keyboard from the message box, dialog or terminal frame, and
+  // capture the opener before React commits `inert` onto underlying surfaces.
+  useModalFocus(dialog);
   useEffect(() => {
-    if (!away) return;
-    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    // Take the keyboard from the message box or the terminal frame, whose
-    // keys would otherwise never reach this window's handler.
-    dialog.current?.focus();
     // The screen owns every key that reaches the page while it shows, so
     // nothing typed reaches the message box or a shortcut under it; menu
     // accelerators skip this handler and `runCommand` refuses them instead.
@@ -47,13 +45,8 @@ export function AwayScreen() {
       if (event.key === 'Enter' || event.key === 'Escape') comeBack();
     };
     window.addEventListener('keydown', onKey, true);
-    return () => {
-      window.removeEventListener('keydown', onKey, true);
-      if (before?.isConnected) before.focus();
-    };
-  }, [away]);
-  if (!away) return null;
-  const failed = error && !error.away ? error.message : null;
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
   return (
     <div className="fixed inset-0 z-[70] grid place-items-center overflow-y-auto bg-bg/95 p-6 pt-12">
       <DragStrip />
@@ -84,6 +77,12 @@ export function AwayScreen() {
       </div>
     </div>
   );
+}
+
+export function AwayScreen() {
+  const { away, error } = useOperatorAway();
+  if (!away) return null;
+  return <AwayOverlay failed={error && !error.away ? error.message : null} />;
 }
 
 /** The title bar's AFK control: always visible, one click to go AFK. */
