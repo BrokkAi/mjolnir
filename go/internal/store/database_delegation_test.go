@@ -194,8 +194,8 @@ func TestFinishedReportOutboxAndMarkerCommitOrRollBackTogether(t *testing.T) {
 	execute("clear report marker failure", "DROP TRIGGER fail_report_marker;")
 	delegationMust(t, EnqueueSubagentReports("parent", []SubagentFinishReport{{Identity: identity, Report: report}}, nil))
 	delegationMust(t, EnqueueSubagentReports("parent", []SubagentFinishReport{{Identity: identity, Report: report}}, nil))
-	if len(pending()) != 1 {
-		t.Fatalf("reports = %d", len(pending()))
+	if rows := pending(); len(rows) != 1 || !rows[0].Unpark {
+		t.Fatalf("reports = %+v", rows)
 	}
 	if marker := reportedFinish(); marker == nil || !reflect.DeepEqual(*marker, identity) {
 		t.Fatalf("marker = %+v", marker)
@@ -579,6 +579,11 @@ func TestRetiringLegacyWaitTransfersReportsAtomically(t *testing.T) {
 	delegationMust(t, err)
 	if replaced == nil {
 		t.Fatal("the legacy wait must be retired")
+	}
+	retiredMail, err := PendingMailboxEvents(10)
+	delegationMust(t, err)
+	if len(retiredMail) == 0 || slices.ContainsFunc(retiredMail, func(entry MailboxOutboxEntry) bool { return !entry.Unpark }) {
+		t.Fatalf("retired reports cannot start a parked parent: %+v", retiredMail)
 	}
 	again, err := RetireLegacyWait("parent", "old-wait")
 	delegationMust(t, err)

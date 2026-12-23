@@ -34,7 +34,7 @@ func finalizeSessionBridge(launch *LaunchSpec) error {
 		return nil
 	}
 	path := *launch.BridgeSpecPath
-	root, ok := workerRuntimePathParent(path)
+	root, ok := launch.workerRoot()
 	if !ok {
 		return errors.New("ACP supervisor spec needs a worker root")
 	}

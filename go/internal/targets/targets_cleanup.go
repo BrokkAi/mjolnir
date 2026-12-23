@@ -257,14 +257,16 @@ fi
 exit "$status"`
 
 // Path arguments are the same session-owned roots that the stopped cleanup
-// already removes. Some harnesses leave read-only directories there (Vibe's
-// unpacked plugins), so those are made writable first. The removal decides
-// whether cleanup worked: a permission step that fails does not stop it.
+// already removes. Some harnesses leave read-only directories in the homes
+// there, the session's and its approval reviewer's (Vibe's unpacked plugins),
+// so those are made writable first, without following links. The removal
+// decides whether cleanup worked: a permission step that fails does not stop
+// it.
 func removeBareProfilesScript(stop, workerRoot, profileRoot, workspace string) string {
 	worker := core.PosixQuote(workerRoot)
 	profile := core.PosixQuote(profileRoot)
-	script := fmt.Sprintf("%s\n%s\nif [ ! -L %s ]; then make_owned_tree_writable %s; fi\nmake_owned_tree_writable %s\n",
-		stop, makeOwnedTreeWritableScript, worker, core.PosixQuote(core.JoinForSSH(core.SshHostOsPosix, workerRoot, "profile")), profile)
+	script := fmt.Sprintf("%s\n%s\nmake_owned_tree_writable %s\nmake_owned_tree_writable %s\n",
+		stop, makeOwnedTreeWritableScript, worker, profile)
 	var prefix string
 	if workspace != "" {
 		prefix = core.PosixQuote(workspace) + " "
@@ -324,10 +326,7 @@ func borrowedWorkerCleanupPlanScoped(locator *core.TargetsTargetLocator, childSe
 		script = ControlScriptWithoutControl("")
 	}
 	script = script.MapScript(func(script string) string {
-		return fmt.Sprintf("%srm -rf -- %s %s\n",
-			script,
-			core.PosixQuote(workerRoot),
-			core.PosixQuote(sessionProfileRoot(locator, childSessionID)))
+		return removeBareProfilesScript(script, workerRoot, sessionProfileRoot(locator, childSessionID), "")
 	})
 	purpose := "stop a borrowed-target sub-agent and remove its private worker state"
 	if stopped != nil {

@@ -177,7 +177,7 @@ func (r *RuntimeState) fenceConfirmedDeadEc2Host(ctx context.Context, row core.E
 				r.wakeMailboxChildParent(member.ID)
 			}
 			old := before[member.ID]
-			if member.State == core.SessionStateError && (old.State == core.SessionStateRunning || old.State == core.SessionStateDisconnected) && old.PublishedMirrorAtMs != nil && len(old.AdditionalMounts) == 0 {
+			if member.State == core.SessionStateError && core.Ec2AutoResumeEligible(&old, relation != nil) {
 				summary.AutoResumeCandidates = append(summary.AutoResumeCandidates, member.ID)
 			}
 			children, err := store.ListSubagentIDs(member.ID)

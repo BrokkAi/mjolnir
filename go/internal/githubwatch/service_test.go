@@ -2027,6 +2027,41 @@ func TestQuerySubscriptionReportsEachNewItemOnceWhenItFirstMatches(t *testing.T)
 	assertTrue(t, slices.Equal(fixture.reported(), []uint64{4, 5}), "reported ", fixture.reported())
 }
 
+func TestParkedTopLevelQuerySubscriptionIsPolledAndWakes(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	fixture := startQueryFixture(t, "parked-query")
+	fixture.subscribe("is:issue label:bug", false)
+	fixture.session.State = core.SessionStateParked
+	mustNil(t, store.SaveSession(&fixture.session))
+	fixture.host.state.Sessions.GetMut(fixture.session.ID).State = core.SessionStateParked
+	fixture.add(queryItem(1, []string{"bug"}, "2090-01-01T00:00:03Z", "2090-01-01T00:00:03Z", false))
+	fixture.poll()
+	assertTrue(t, slices.Equal(fixture.reported(), []uint64{1}), "parked top-level query matches ", fixture.reported())
+	var wakeKey string
+	for _, entry := range pendingMailboxEvents(t, 100) {
+		if entry.TargetSessionID == fixture.session.ID && strings.HasPrefix(entry.EventKey, "github-query:") {
+			assertTrue(t, entry.Unpark, "GitHub query match cannot wake a parked top-level session")
+			wakeKey = entry.EventKey
+		}
+	}
+	assertTrue(t, wakeKey != "", "parked top-level session received no GitHub alert")
+	deliverable := must(store.DeliverableMailboxEvents(100))
+	assertTrue(t, slices.ContainsFunc(deliverable, func(entry store.MailboxOutboxEntry) bool {
+		return entry.EventKey == wakeKey && entry.Unpark
+	}), "parked top-level GitHub alert is held: ", deliverable)
+
+	parkedChild := store.TestSession("parked-orchestrator", "project")
+	parkedChild.State = core.SessionStateParked
+	fixture.host.state.Sessions.Insert(parkedChild.ID, parkedChild)
+	fixture.host.state.Subagents.Insert(parkedChild.ID, core.SubagentMetadata{
+		Kind: core.SubagentKindWorker, ChildSessionID: parkedChild.ID, ParentSessionID: fixture.session.ID, Orchestrator: true,
+	})
+	assertTrue(t, !isLiveGithubSession(&fixture.host.state, &parkedChild), "a parked sub-agent was re-enabled for GitHub polling")
+}
+
 func TestQuerySubscriptionsCoverOnlyTheSessionsOwnRepositories(t *testing.T) {
 	if !runIsolatedChild(t) {
 		return
