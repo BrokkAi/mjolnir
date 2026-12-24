@@ -296,7 +296,7 @@ func windowsLifecycleAudit(t *testing.T, changeDuringProvisioning, queueBehindSu
 		}
 		t.Setenv(name, encoded)
 	}
-	gitRequestBare("MJ_TEST_WINDOWS_AUDIT_HEAD_BARE_REQUEST", "rev-parse", "HEAD")
+	gitRequestBare("MJ_TEST_WINDOWS_AUDIT_HEAD_BARE_REQUEST", "rev-parse", "--verify", "--quiet", "HEAD")
 	gitRequestBare("MJ_TEST_WINDOWS_AUDIT_BRANCH_BARE_REQUEST", "symbolic-ref", "--quiet", "--short", "HEAD")
 	for _, path := range []string{workerRoot, relayRoot} {
 		liveMust(t, os.MkdirAll(path, 0o777))

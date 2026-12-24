@@ -172,9 +172,8 @@ func TestAStoredImageStartsWithTheEntrypointThatDockerAndPodmanWouldRun(t *testi
 			harness := newMicrovmHarness()
 			_, err = harness.client(t).Start(MicrovmStartRequest{Argv: argv})
 			if err == nil {
-				// The agent logs the command's exit to stderr, which a later
-				// test captures.
-				microvmWaitFor(t, harness.system.poweredOff.Load)
+				// The command's monitor must not outlive the test.
+				microvmWaitFor(t, func() bool { return harness.system.powerOffs.Load() == 1 })
 			}
 		}
 		if testCase.refusal == "" && err != nil ||

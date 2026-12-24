@@ -422,7 +422,7 @@ func (c *Controller) finishMoveResultWithSubagentRecovery(ctx context.Context, a
 // entries and staged private-key/`known_hosts` files) still recorded on
 // `operation.granted_keys`, and persist the updated key list when entries
 // are cleared.
-func (c *Controller) CleanupMoveGrantedKeys(operation *core.MoveOperation, executor core.CommandExecutor) {
+func (c *Controller) CleanupMoveGrantedKeys(operation *core.MoveOperation, executor core.CommandExecutor, failures *core.FailureLog) {
 	if len(operation.GrantedKeys) == 0 {
 		return
 	}
@@ -458,6 +458,7 @@ func (c *Controller) CleanupMoveGrantedKeys(operation *core.MoveOperation, execu
 		operation.GrantedKeys,
 		backendTargets,
 		executor,
+		failures,
 	)
 	if len(remaining) != len(operation.GrantedKeys) {
 		var revoked []core.GrantedMoveKey
@@ -468,12 +469,15 @@ func (c *Controller) CleanupMoveGrantedKeys(operation *core.MoveOperation, execu
 				revoked = append(revoked, key)
 			}
 		}
-		operation.GrantedKeys = remaining
 		timestamp := now()
+		if err := store.RemoveRevokedMoveGrantedKeys(id, revoked, timestamp); err != nil {
+			// The keys are still recorded, so they still count as remaining.
+			// Revoking a key again is harmless.
+			slog.Log(context.Background(), failures.Level(err.Error()), "could not record revoked Move SSH grants; keeping them for the next cleanup", "session_id", id, "error", err)
+			return
+		}
+		operation.GrantedKeys = remaining
 		operation.UpdatedAt = timestamp
-		// Rust: `let _ = ...`; a failed removal leaves the keys for the next
-		// cleanup pass.
-		_ = store.RemoveRevokedMoveGrantedKeys(id, revoked, timestamp)
 	}
 }
 

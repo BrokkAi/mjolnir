@@ -13,7 +13,10 @@
 
 package core
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // pathText is the single place path text crosses into an execution plan.
 func pathText(path string) string {
@@ -97,6 +100,22 @@ func SSHArgsWithIdentity(args []string, identity *string) []string {
 		result = append(result, "-i", pathText(*identity))
 	}
 	return result
+}
+
+// SSHMachineIdentity is the inverse of SSHArgsWithIdentity: the machine's own
+// identity file. The user's `extra_args` come before the defaults, so an `-i`
+// among them is never taken for it.
+func SSHMachineIdentity(ssh *SshTarget) (string, bool) {
+	if ssh == nil || len(ssh.SSHArgs) == 0 {
+		return "", false
+	}
+	identity := ssh.SSHArgs[len(ssh.SSHArgs)-1]
+	appended := SSHArgsWithIdentity(nil, &identity)
+	start := len(ssh.SSHArgs) - len(appended)
+	if start < 0 || !slices.Equal(ssh.SSHArgs[start:], appended) {
+		return "", false
+	}
+	return identity, true
 }
 
 // SshTargetFromSshConnection is the execution-plan form of a configured SSH
