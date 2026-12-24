@@ -19,7 +19,7 @@ After this change the time Suspend takes no longer depends on how much disposabl
 - [x] (2026-12-24) Milestone 1: rename the clone aside and delete it in the background.
 - [x] (2026-12-24) Milestone 2: consent covers paths, not contents; `.mj/keep` is one yes or no.
 - [x] (2026-12-24) Milestone 3, listing route: newest first, one page at a time.
-- [ ] Milestone 3, dialogs: browsable keep listing in the terminal, web viewer and desktop app.
+- [x] (2026-12-24) Milestone 3, dialogs: browsable keep listing in the terminal, web viewer and desktop app.
 
 
 ## Surprises & Discoveries
@@ -54,7 +54,15 @@ After this change the time Suspend takes no longer depends on how much disposabl
 ## Outcomes & Retrospective
 
 
-Not finished yet.
+Suspend no longer takes longer when a clone holds more disposable files. On a local Linux disk, with 200,000 files in `.mj/keep`, a 1 GB file and a sparse 2 GB file, the suspend dialog had its data in 0.4 s, the session was stopped after 2.1 s, and the background delete finished at 3.9 s. Neither large file was opened. With 700,000 ignored files the session was stopped after 1.8 s, and a Resume was running before the delete finished. In a Podman session that still had an older worker, the preflight took 1.2 s the first time and 0.7 s after that.
+
+The dialogs in the terminal, web viewer and desktop app list the keep directory newest first, 30 entries and then 100 at a time, and open subdirectories in place. The desktop app shares the web dialog, so it needed no code of its own.
+
+Suspend also asks about untracked files in linked worktrees now (#2478). It used to delete them without a question.
+
+What remains: SSH clones are still deleted in the foreground (#2452), a web suspend request is limited to 32 MiB (#2470), a Move exclusion typed in the wrong case is still moved on a file system that ignores case (#2483), and a dry run reports too small a size when part of the keep directory cannot be read (#2494). Nothing here has run on a real Windows or macOS machine outside CI.
+
+Lesson: most review findings came from two causes, the daemon interpreting a path that belongs to another machine and the same check written twice. Moving the check to the machine that holds the files removed both. Starting there would have saved three review rounds.
 
 
 ## Context and Orientation
