@@ -901,9 +901,11 @@ func (c *dashboardContext) drainDashboardIo() bool {
 	for _, waiting := range pending {
 		if !awaitingRuntime(waiting.update, &c.controller.Config, &c.controller.State) {
 			completed = true
+			c.dashboard.ClearNotice(waiting.notice)
 			c.applyDashboardIoUpdate(waiting.update)
 		} else if !time.Now().Before(waiting.deadline) {
 			completed = true
+			c.dashboard.ClearNotice(waiting.notice)
 			c.applyDashboardIoUpdate(runtimeWaitExpired(waiting.update))
 		} else {
 			c.pendingRuntimeUpdates = append(c.pendingRuntimeUpdates, waiting)
