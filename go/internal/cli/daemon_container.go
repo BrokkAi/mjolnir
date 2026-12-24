@@ -26,6 +26,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"log/slog"
+	"math"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -45,13 +46,6 @@ import (
 // containerInstanceLabel is the label carrying the instance identity,
 // shared by every container this instance's daemons ever ran in.
 const containerInstanceLabel = "ai.brokk.mjolnir.daemon-instance"
-
-// containerQueryTimeout bounds short engine queries: inspect, top, port,
-// exec of the launch script.
-const containerQueryTimeout = 60 * time.Second
-
-// containerPullTimeout: pulls can take longer than local engine queries.
-const containerPullTimeout = 30 * 60 * time.Second
 
 const containerOutputLimit = 1024 * 1024
 
@@ -158,7 +152,7 @@ func launchContainerDaemon(ctx context.Context, spec *containerSpec, priorUnpubl
 			slog.Info("kept existing container ports to preserve active workers or a pending daemon launch",
 				"container", spec.name, "pending_prior", pendingPrior)
 		} else {
-			removed, err := containerEngine(ctx, program, []string{"rm", "--force", containerID}, containerQueryTimeout)
+			removed, err := containerEngine(ctx, program, []string{"rm", "--force", containerID})
 			if err != nil {
 				return nil, err
 			}
@@ -394,8 +388,7 @@ func listContainerIDs(ctx context.Context, program, filter string) (string, erro
 
 func listContainers(ctx context.Context, program, filter, format string) (string, error) {
 	output, err := containerEngine(ctx, program,
-		[]string{"ps", "--all", "--no-trunc", "--filter", filter, "--format", format},
-		containerQueryTimeout)
+		[]string{"ps", "--all", "--no-trunc", "--filter", filter, "--format", format})
 	if err != nil {
 		return "", l10n.Errorf("list containers matching %s: %w", filter, err)
 	}
@@ -411,7 +404,7 @@ func listContainers(ctx context.Context, program, filter, format string) (string
 
 func containerIsRunning(ctx context.Context, program, id string) (bool, error) {
 	output, err := containerEngine(ctx, program,
-		[]string{"inspect", "--format={{.State.Running}}", id}, containerQueryTimeout)
+		[]string{"inspect", "--format={{.State.Running}}", id})
 	if err != nil {
 		return false, l10n.Errorf("inspect container %s: %w", id, err)
 	}
@@ -438,7 +431,7 @@ func containerTop(ctx context.Context, program, id, field string) (string, error
 		args = append(args, "-o")
 	}
 	args = append(args, field)
-	output, err := containerEngine(ctx, program, args, containerQueryTimeout)
+	output, err := containerEngine(ctx, program, args)
 	if err != nil {
 		return "", l10n.Errorf("list processes in container %s: %w", id, err)
 	}
@@ -561,7 +554,7 @@ func stopContainer(ctx context.Context, runtime core.DaemonRuntime, name string)
 	if !ok {
 		return errors.New("the daemon container has no engine") //l10n:ignore invariant: a container runtime always has an engine
 	}
-	output, err := containerEngine(ctx, program, []string{"stop", name}, containerQueryTimeout)
+	output, err := containerEngine(ctx, program, []string{"stop", name})
 	if err != nil {
 		return err
 	}
@@ -574,18 +567,17 @@ func stopContainer(ctx context.Context, runtime core.DaemonRuntime, name string)
 
 // containerLogTail is the last part of the daemon log inside the container,
 // for a launch failure (Rust `container::log_tail`).
-func containerLogTail(ctx context.Context, program, name string) string {
+func containerLogTail(ctx context.Context, program, name string) (string, error) {
 	output, err := containerEngine(ctx, program,
-		[]string{"exec", name, "tail", "-c", "65536", containerVolumeMount + "/daemon.log"},
-		containerQueryTimeout)
+		[]string{"exec", name, "tail", "-c", "65536", containerVolumeMount + "/daemon.log"})
 	if err == nil && output.Status.Success() {
-		return core.LossyUTF8(output.Stdout)
+		return core.LossyUTF8(output.Stdout), nil
 	}
-	logs, err := containerEngine(ctx, program, []string{"logs", "--tail", "60", name}, containerQueryTimeout)
+	logs, err := containerEngine(ctx, program, []string{"logs", "--tail", "60", name})
 	if err != nil {
-		return ""
+		return "", err
 	}
-	return core.LossyUTF8(logs.Stdout)
+	return core.LossyUTF8(logs.Stdout), nil
 }
 
 // execInContainer runs `mj <args>` inside the configured daemon container,
@@ -666,7 +658,7 @@ func thisRevision() (string, bool) {
 // was built from (nil when unlabelled), or found false.
 func inspectImage(ctx context.Context, program, image string) (id string, revision *string, found bool, err error) {
 	format := "--format={{.Id}}|{{index .Config.Labels \"" + containerRevisionLabel + "\"}}"
-	output, err := containerEngine(ctx, program, []string{"image", "inspect", format, image}, containerQueryTimeout)
+	output, err := containerEngine(ctx, program, []string{"image", "inspect", format, image})
 	if err != nil {
 		return "", nil, false, err
 	}
@@ -711,7 +703,7 @@ func resolveImage(ctx context.Context, program string, config *core.DaemonConfig
 			"--no-trunc",
 			"--format={{.ID}}",
 			"--filter=label=" + containerRevisionLabel + "=" + wanted,
-		}, containerQueryTimeout)
+		})
 		if err != nil {
 			return "", "", err
 		}
@@ -726,7 +718,7 @@ func resolveImage(ctx context.Context, program string, config *core.DaemonConfig
 	var pullError error
 	if !found {
 		startupNotice(l10n.F("Pulling the daemon container image %s; the first start waits for it.", candidate))
-		pulled, err := containerEngine(ctx, program, []string{"pull", candidate}, containerPullTimeout)
+		pulled, err := containerEngine(ctx, program, []string{"pull", candidate})
 		if err != nil {
 			return "", "", err
 		}
@@ -863,7 +855,7 @@ func publishedPort(ctx context.Context, program, name string, insidePort uint16)
 // when the container publishes none.
 func publishedPortOptional(ctx context.Context, program, name string, insidePort uint16) (*uint16, error) {
 	// Listing all mappings distinguishes an absent mapping from engine errors.
-	output, err := containerEngine(ctx, program, []string{"port", name}, containerQueryTimeout)
+	output, err := containerEngine(ctx, program, []string{"port", name})
 	if err != nil {
 		return nil, err
 	}
@@ -899,13 +891,15 @@ func shortDigest(bytes []byte) string {
 }
 
 // containerEngine runs the engine through core.RunBounded (Rust `engine`).
-func containerEngine(ctx context.Context, program string, args []string, timeout time.Duration) (core.ProcessOutput, error) {
-	return containerEngineWithEnv(ctx, program, args, nil, timeout)
+func containerEngine(ctx context.Context, program string, args []string) (core.ProcessOutput, error) {
+	return containerEngineWithEnv(ctx, program, args, nil)
 }
 
 // containerEngineWithEnv is containerEngine with environment added (Rust
-// `engine_with_env`).
-func containerEngineWithEnv(ctx context.Context, program string, args []string, environment [][2]string, timeout time.Duration) (core.ProcessOutput, error) {
+// `engine_with_env`). It has no deadline of its own, because how long an
+// engine takes depends on the machine and the network: cancelling ctx stops
+// the command, and a slow one is announced.
+func containerEngineWithEnv(ctx context.Context, program string, args []string, environment [][2]string) (core.ProcessOutput, error) {
 	command := exec.Command(program, args...)
 	if len(environment) > 0 {
 		command.Env = os.Environ()
@@ -913,7 +907,11 @@ func containerEngineWithEnv(ctx context.Context, program string, args []string, 
 			command.Env = append(command.Env, variable[0]+"="+variable[1])
 		}
 	}
-	output, err := core.RunBounded(ctx, command, containerOutputLimit, timeout)
+	slow := time.AfterFunc(startNoticeDelay, func() {
+		startupNotice(l10n.F("Mjolnir is still waiting for `%s`.", program+" "+args[0]))
+	})
+	defer slow.Stop()
+	output, err := core.RunBounded(ctx, command, containerOutputLimit, time.Duration(math.MaxInt64))
 	if err != nil {
 		return core.ProcessOutput{}, l10n.Errorf("run %s: %w", program, err)
 	}
@@ -936,7 +934,7 @@ func removeIdlePredecessors(ctx context.Context, program string, spec *container
 		"--all",
 		"--format={{.Names}}",
 		"--filter=label=" + containerInstanceLabel + "=" + spec.instance,
-	}, containerQueryTimeout)
+	})
 	if err != nil {
 		return err
 	}
@@ -963,7 +961,7 @@ func removeIdlePredecessors(ctx context.Context, program string, spec *container
 		if running && count > 1 {
 			return l10n.Errorf("an earlier daemon container %s still runs workers; finish or destroy those sessions before changing the daemon container", name)
 		}
-		removed, err := containerEngine(ctx, program, []string{"rm", "--force", id}, containerQueryTimeout)
+		removed, err := containerEngine(ctx, program, []string{"rm", "--force", id})
 		if err != nil {
 			return err
 		}
@@ -1018,7 +1016,7 @@ func ensureContainerRunning(ctx context.Context, program string, spec *container
 		if running {
 			return nil
 		}
-		started, err := containerEngine(ctx, program, []string{"start", id}, containerQueryTimeout)
+		started, err := containerEngine(ctx, program, []string{"start", id})
 		if err != nil {
 			return err
 		}
@@ -1029,7 +1027,7 @@ func ensureContainerRunning(ctx context.Context, program string, spec *container
 		slog.Info("restarted the daemon container", "container", spec.name)
 		return nil
 	}
-	volume, err := containerEngine(ctx, program, []string{"volume", "create", spec.volume}, containerQueryTimeout)
+	volume, err := containerEngine(ctx, program, []string{"volume", "create", spec.volume})
 	if err != nil {
 		return err
 	}
@@ -1037,7 +1035,7 @@ func ensureContainerRunning(ctx context.Context, program string, spec *container
 		exit, stderr := engineExit(&volume)
 		return l10n.Errorf("%s could not create data volume %s (%s): %s", program, spec.volume, exit, stderr)
 	}
-	created, err := containerEngine(ctx, program, spec.runCommand(), containerQueryTimeout)
+	created, err := containerEngine(ctx, program, spec.runCommand())
 	if err != nil {
 		return err
 	}
@@ -1095,7 +1093,7 @@ func execContainerDaemon(ctx context.Context, program string, spec *containerSpe
 		"-c",
 		script,
 	)
-	output, err := containerEngineWithEnv(ctx, program, args, environment, containerQueryTimeout)
+	output, err := containerEngineWithEnv(ctx, program, args, environment)
 	if err != nil {
 		return err
 	}

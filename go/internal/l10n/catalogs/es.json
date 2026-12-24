@@ -2502,6 +2502,7 @@
     "Mjolnir disables Mistral Vibe experiments and telemetry": "Mjolnir desactiva los experimentos y la telemetría de Mistral Vibe",
     "Mjolnir guardian": "Guardián de Mjolnir",
     "Mjolnir has fixable prerequisites; follow the remediation lines under each `fixable` check above.": "Mjolnir tiene requisitos previos corregibles; sigue las líneas de corrección bajo cada comprobación `fixable` de arriba.",
+    "Mjolnir is still waiting for `%s`.": "Mjolnir sigue esperando a `%s`.",
     "Mjolnir is using the %s profile with model %s for its own work. Change its internal-use permission under Agent Profiles in Settings.": "Mjolnir est? usando el perfil %s con el modelo %s para su propio trabajo. Cambia su permiso de uso interno en Perfiles de agente, en Configuraci?n.",
     "Mjolnir is waiting for another client to finish the daemon handoff.": "Mjolnir está esperando a que otro cliente termine el traspaso del daemon.",
     "Mjolnir is waiting for another client to finish the daemon handoff; the running daemon is finishing: %s.": "Mjolnir está esperando a que otro cliente termine el traspaso del daemon; el daemon en ejecución está terminando: %s.",
