@@ -476,7 +476,7 @@ const (
 	linksFollow
 )
 
-// CollectSkills snapshots the synced skills trees of one home. A home without
+// CollectSkills snapshots the synced skills trees of one staged home. A home without
 // any synced directory collects as an empty archive, which compares equal to
 // a session in the same state. Symlinks inside the tree are skipped: this is
 // how a worker reads its session's staged home. CollectProfileSkills reads
@@ -493,7 +493,7 @@ func CollectSkills(kind HarnessKind, home string) (SkillsArchive, error) {
 	// folding names. Only omit the actual paths InstallSkills preserves.
 	var archive SkillsArchive
 	for _, dir := range kind.SyncedSkillDirs() {
-		root := filepath.Join(home, dir)
+		root := filepath.Join(home, kind.StagedUserPath(dir))
 		info, err := os.Lstat(root)
 		if errors.Is(err, fs.ErrNotExist) || (err == nil && !info.IsDir()) {
 			continue
@@ -503,7 +503,7 @@ func CollectSkills(kind HarnessKind, home string) (SkillsArchive, error) {
 		}
 		w := walk{links: linksSkip, format: SkillsArchiveFormatGzip}
 		for _, path := range kind.HarnessOwnedSkillPaths() {
-			owned, err := os.Lstat(filepath.Join(home, filepath.FromSlash(path)))
+			owned, err := os.Lstat(filepath.Join(home, filepath.FromSlash(kind.StagedUserPath(path))))
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
@@ -853,8 +853,9 @@ func InstallSkills(kind HarnessKind, home string, archive *SkillsArchive) error 
 				kept = append(kept, name)
 			}
 		}
-		if err := installTree(home, dir, entries, kept); err != nil {
-			return fmt.Errorf("install skills into %s: %w", filepath.Join(home, dir), err)
+		destination := filepath.Join(home, kind.StagedUserPath(dir))
+		if err := installTree(destination, dir, entries, kept); err != nil {
+			return fmt.Errorf("install skills into %s: %w", destination, err)
 		}
 	}
 	return nil
@@ -866,12 +867,12 @@ func within(path, directory string) bool {
 	return ok && (rest == "" || strings.HasPrefix(rest, "/"))
 }
 
-// installTree swaps entries in as the tree at dir, carrying the destination's
-// kept children (names directly under dir) into the new tree as they are.
-func installTree(home string, dir string, entries []*SkillsEntry, kept []string) error {
-	destination := filepath.Join(home, dir)
-	incoming := filepath.Join(home, dir+".hel-incoming")
-	retired := filepath.Join(home, dir+".hel-retired")
+// installTree swaps entries, whose paths lie under dir, in as the tree at
+// destination, carrying the destination's kept children (names directly under
+// it) into the new tree as they are.
+func installTree(destination string, dir string, entries []*SkillsEntry, kept []string) error {
+	incoming := destination + ".hel-incoming"
+	retired := destination + ".hel-retired"
 	if metadata, err := os.Lstat(destination); err == nil && ModeIsLink(metadata.Mode()) {
 		return fmt.Errorf("skills destination %s is a symbolic link", destination)
 	}
