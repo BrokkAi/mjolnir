@@ -22,6 +22,7 @@ export interface FakeDaemon {
   sessions: Set<string>;
   /** Bodies received by POST /api/v1/echo, in order. */
   received: Buffer[];
+  dropReply?: boolean;
   /** Make the next accepted /api response renew the session cookie to this value. */
   renewTo: string | null;
   /** Answer the local sign-in route with 404, as a daemon that predates it does. */
@@ -108,6 +109,10 @@ export async function startFakeDaemon(code: string): Promise<FakeDaemon> {
     if (url.pathname === '/api/v1/echo') {
       const body = await read(request);
       daemon.received.push(body);
+      if (daemon.dropReply) {
+        response.destroy();
+        return;
+      }
       response.writeHead(200, { ...headers, 'content-type': 'application/json' }).end(JSON.stringify({ bytes: body.length, session, origin: request.headers.origin ?? null }));
       return;
     }
