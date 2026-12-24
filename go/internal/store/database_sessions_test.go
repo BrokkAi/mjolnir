@@ -217,6 +217,62 @@ func TestAdoptionRebuildsAMissingProjectionRowForAnExistingSession(t *testing.T)
 	}
 }
 
+// A retry repeats the workspace guess of the adoption that installed the
+// record, as the daemon's published state gives it. The saves in between carry
+// records that do not know the guess, and another adoption of the same path
+// must not replace it (#2482).
+func TestAdoptionKeepsTheWorkspaceGuessItInstalledWith(t *testing.T) {
+	if !delegationIsolated(t, "MJ_TEST_ADOPTION_GUESS", "adoption-guess", t.Name()) {
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	install := func(record core.SessionRecord) core.SessionRecord {
+		t.Helper()
+		accepted := dtMust(EnqueueAdoptedSession(t.Context(), record, nil, nil, "2030-01-01T00:00:00Z", struct{}{}))
+		reply := dtMust(accepted.Finish())
+		dtOK(t, reply.Err)
+		return reply.Value
+	}
+	for id, guess := range map[string]string{"guessed": "/srv/guessed", "recorded": ""} {
+		record := session(id, "project")
+		record.State = core.SessionStateDisconnected
+		record.NativeSessionID = nil
+		record.Checkpoint = nil
+		record.Target = core.TargetLocatorSshBare{Host: "box.test", Workspace: "/srv/" + id}
+		record.AdoptedWorkspaceGuess = guess
+		published := func(after string) core.SessionRecord {
+			t.Helper()
+			committed := dtMust(WriterCommittedState())
+			if committed == nil {
+				t.Fatal("the writer publishes no state")
+			}
+			current, _ := committed.State.Sessions.Get(id)
+			if current.AdoptedWorkspaceGuess != guess {
+				t.Fatalf("after %s the published guess is %q, want %q", after, current.AdoptedWorkspaceGuess, guess)
+			}
+			return current
+		}
+		installed := install(record)
+		dtEqual(t, installed.AdoptedWorkspaceGuess, guess)
+		published("the installation")
+
+		unaware := installed
+		unaware.AdoptedWorkspaceGuess = ""
+		dtOK(t, SaveSession(&unaware))
+		published("a session save")
+		failed := dtMust(RecordAdoptionFailureIfCurrent(&installed, "unreachable", "2030-01-01T00:00:01Z"))
+		if failed == nil || failed.LastError == nil || *failed.LastError != "unreachable" {
+			t.Fatalf("recorded failure: %+v", failed)
+		}
+
+		other := published("a failed attachment")
+		other.AdoptedWorkspaceGuess = "/srv/another"
+		dtEqual(t, install(other).AdoptedWorkspaceGuess, guess)
+		published("the retry")
+	}
+}
+
 // The unguarded catch-up must not resurrect a lifecycle that won before
 // publication.
 func TestAdoptionConnectionPublicationDoesNotResurrectAStoppedWorker(t *testing.T) {
