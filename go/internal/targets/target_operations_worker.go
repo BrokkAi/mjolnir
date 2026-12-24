@@ -108,14 +108,7 @@ func (o Operations) ReadWindowsWorkerOwnership(executor core.CommandExecutor, wo
 func (o Operations) DirectoryExists(executor core.CommandExecutor, sessionID, directory string) (bool, error) {
 	if windows, ok := WindowsTargetOf(o.locator); ok {
 		if windows.Local() {
-			info, err := os.Stat(directory)
-			if errors.Is(err, os.ErrNotExist) {
-				return false, nil
-			}
-			if err != nil {
-				return false, err
-			}
-			return info.IsDir(), nil
+			return core.DirectoryPresent(directory)
 		}
 		output, err := o.stager.RunWindowsStoreOperation(executor, o.locator, []string{"windows-probe", "--root", core.TextForSSH(core.SshHostOsWindows, directory), "--mode", "directory"})
 		if err != nil {

@@ -9,6 +9,24 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// Suspend may remove a managed checkout that this check reports missing.
+func TestDirectoryExistsNativeWindowsReportsAFileAsAnError(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "file")
+	if err := os.WriteFile(file, []byte("unsaved"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ops := OperationsFor(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}, nil)
+	for _, path := range []string{file, filepath.Join(file, "below")} {
+		if exists, err := ops.DirectoryExists(core.ProcessExecutor{}, "", path); err == nil {
+			t.Errorf("%s: exists=%v, want an error", path, exists)
+		}
+	}
+	if exists, err := ops.DirectoryExists(core.ProcessExecutor{}, "", filepath.Join(root, "missing")); err != nil || exists {
+		t.Errorf("missing: exists=%v err=%v", exists, err)
+	}
+}
+
 func TestWorkerOperationsNativeWindows(t *testing.T) {
 	worker := os.Getenv("MJ_TEST_WORKER_EXE")
 	if worker == "" {
