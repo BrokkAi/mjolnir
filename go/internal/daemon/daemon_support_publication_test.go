@@ -33,8 +33,7 @@ func TestResultPublicationDoesNotWaitForConfiguration(t *testing.T) {
 	defer cancelToken(cancellation)
 	served := make(chan error, 1)
 	go func() {
-		failure := "durably failed"
-		publishBackgroundResults(state, slices.Values([]WorkerUpgradeResult{{SessionID: "finished-upgrade", Outcome: async.Result[controller.WorkerUpgradeOutcome]{Err: errors.New("harness preparation failed")}, appliedPreparationFailure: &failure}}))
+		publishBackgroundResults(state, slices.Values([]WorkerUpgradeResult{{SessionID: "finished-upgrade", Outcome: async.Result[controller.WorkerUpgradeOutcome]{Err: errors.New("harness preparation failed")}}}))
 		stream, err := listener.Accept()
 		if err != nil {
 			served <- err
