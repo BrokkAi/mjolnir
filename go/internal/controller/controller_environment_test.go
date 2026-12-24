@@ -1002,21 +1002,6 @@ func TestRecordedPlacementLossRotatedIdentity(t *testing.T) {
 	if loss != nil || err != nil {
 		t.Fatalf("template-backed live key rotation: loss=%v err=%v", loss, err)
 	}
-
-	// Machine-backed hand key rotation that keeps the operation's known_hosts
-	// still identifies the same live EC2 operation without hitting AWS.
-	rotatedMachine := boxSession(t)
-	rotatedMachine.TargetRuntime = &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{Host: "box.example.test", IdentityFile: &templateOld}}}
-	rotatedConfig := core.DefaultConfig()
-	rotatedConfig.Machines[*rotatedMachine.MachineID] = core.MachineSsh{SSH: core.SshConnection{
-		Host:         "box.example.test",
-		IdentityFile: &newKey,
-		ExtraArgs:    []string{"-o", "UserKnownHostsFile=" + filepath.Join(core.Ec2RecordsDir(), templateOp, "known_hosts")},
-	}}
-	loss, err = recordedPlacementLoss(&rotatedMachine, &rotatedConfig, newControlledExecutor(nil, false))
-	if loss != nil || err != nil {
-		t.Fatalf("same-operation known_hosts rotation: loss=%v err=%v", loss, err)
-	}
 }
 
 func TestRecordedEc2MixedWorkerReclamation(t *testing.T) {
@@ -1034,7 +1019,7 @@ func TestRecordedEc2MixedWorkerReclamation(t *testing.T) {
 	child.Target = core.TargetLocatorSshBare{Host: "live.test", Workspace: "/workspace/" + child.ID}
 	child.MachineID = nil
 	child.TargetTemplateID = "live"
-	child.TargetRuntime = &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{Host: "live.test"}}, ExecutionPolicy: core.ExecutionPolicyUnconstrained}
+	child.TargetRuntime = &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{Host: "live.test", ExtraArgs: []string{"-o", "UserKnownHostsFile=/etc/ssh/known_hosts " + filepath.Join(core.Ec2RecordsDir(), "old", "known_hosts")}}}, ExecutionPolicy: core.ExecutionPolicyUnconstrained}
 	child.TargetRuntime.Kind = core.LocatorKindName(child.Target)
 	relation := core.SubagentRecord{Kind: core.SubagentKindWorker, ChildSessionID: child.ID, ParentSessionID: parent.ID, TaskName: "live", ProfileID: "codex", InitialPrompt: "work", RequestKey: "live", CreatedAt: parent.CreatedAt}
 	requireNoError(t, store.SaveSubagentSession(&child, &relation))
@@ -1090,6 +1075,15 @@ func TestWorkerSharesPlacementDoesNotMatchNonEc2WorkerByMachineID(t *testing.T) 
 	}
 	if workerSharesPlacement(ec2Placement, manualWorker) {
 		t.Fatal("EC2 placement matched non-EC2 worker by machine name")
+	}
+	sharedKnownHostsWorker := *manualWorker
+	sharedKnownHostsWorker.Runtime = &core.TargetRuntimeSettings{Connection: core.TargetConnectionSsh{SSH: core.SshConnection{
+		Host:         "other.example.test",
+		IdentityFile: &manualKey,
+		ExtraArgs:    []string{"-o", "UserKnownHostsFile=/etc/ssh/known_hosts " + filepath.Join(core.Ec2RecordsDir(), strings.Repeat("a", 32), "known_hosts")},
+	}}}
+	if workerSharesPlacement(ec2Placement, &sharedKnownHostsWorker) {
+		t.Fatal("EC2 placement matched unrelated worker sharing UserKnownHostsFile")
 	}
 	sameOpWorker := *manualWorker
 	sameOpWorker.Runtime = ec2Placement.Runtime

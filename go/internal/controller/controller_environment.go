@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -1358,17 +1357,11 @@ func runtimeSSHIdentity(runtime *core.TargetRuntimeSettings) (string, bool) {
 // RecordedEc2HostForSession resolves the identity captured with the session,
 // without following the current machine configuration.
 func RecordedEc2HostForSession(session *core.SessionRecord, recordsRoot string) (core.Ec2InstanceRef, bool) {
-	if session == nil || session.TargetRuntime == nil {
-		return core.Ec2InstanceRef{}, false
-	}
-	connection, ok := session.TargetRuntime.Connection.(core.TargetConnectionSsh)
+	identity, ok := recordedSSHIdentity(session)
 	if !ok {
 		return core.Ec2InstanceRef{}, false
 	}
-	if op, ok := core.Ec2OperationOfInRoot(connection.SSH, recordsRoot); ok {
-		return core.LookupEc2HostForIdentity(filepath.Join(recordsRoot, op, "id_ed25519"), recordsRoot)
-	}
-	return core.Ec2InstanceRef{}, false
+	return core.LookupEc2HostForIdentity(identity, recordsRoot)
 }
 
 func (c *ConfirmedTargetLoss) StillMatches(session *core.SessionRecord, config *core.Config) bool {
@@ -1491,19 +1484,8 @@ func (TargetLossClassificationLost) isTargetLossClassification()      {}
 // recordedPlacementLoss never refreshes an SSH identity when deciding whether
 // the recorded placement is gone.
 func recordedPlacementLoss(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) (*ConfirmedTargetLoss, error) {
-	if session == nil || session.TargetRuntime == nil {
-		return nil, nil
-	}
-	recordedConn, ok := session.TargetRuntime.Connection.(core.TargetConnectionSsh)
-	if !ok {
-		return nil, nil
-	}
-	identity := ""
-	if recordedConn.SSH.IdentityFile != nil {
-		identity = *recordedConn.SSH.IdentityFile
-	}
-	recOp := placementEc2Operation(session.TargetRuntime)
-	if identity == "" && recOp == "" {
+	identity, recorded := recordedSSHIdentity(session)
+	if !recorded {
 		return nil, nil
 	}
 	var machine core.Machine
@@ -1520,11 +1502,8 @@ func recordedPlacementLoss(session *core.SessionRecord, config *core.Config, exe
 		evidence.ec2Operation = term.Operation
 		return evidence, nil
 	}
+	recOp := placementEc2Operation(session.TargetRuntime)
 	sameConfiguredHost := func(conn core.SshConnection) bool {
-		if recOp != "" {
-			op, ok := core.Ec2OperationOf(conn)
-			return ok && op == recOp
-		}
 		return conn.IdentityFile != nil && core.HostPathEqual(identity, *conn.IdentityFile)
 	}
 	configured, ssh := machine.(core.MachineSsh)
