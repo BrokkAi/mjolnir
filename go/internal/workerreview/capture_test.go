@@ -1909,3 +1909,25 @@ func TestTheSessionStartWaitsForAnotherProcessToReleaseTheRefLock(t *testing.T) 
 		t.Fatalf("the start was not recorded: %v, %v", start, err)
 	}
 }
+
+// answeringGit ends every command with one recorded failure.
+type answeringGit struct{ stderr string }
+
+func (g answeringGit) Run(string, *checkpoint.GitCommand) (checkpoint.GitOutput, error) {
+	return checkpoint.GitOutput{Status: 128, Stderr: []byte(g.stderr)}, nil
+}
+
+// A workspace directory whose repository is out of reach must not be taken for
+// one that has nothing to review, whichever Git reports it.
+func TestAMissingRepositoryIsAnErrorAndAPlainDirectoryIsNot(t *testing.T) {
+	for stderr, wantError := range map[string]bool{
+		"fatal: not a git repository (or any of the parent directories): .git\n": false,
+		"fatal: not a git repository: /unmounted\n":                              true,
+		"fatal: gitfile does not point to a valid repository: /project/.git\n":   true,
+	} {
+		root, found, err := RepositoryRoot(answeringGit{stderr}, t.TempDir())
+		if found || (err != nil) != wantError {
+			t.Errorf("%q: root = %q, %v, %v", stderr, root, found, err)
+		}
+	}
+}
