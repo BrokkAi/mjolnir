@@ -106,7 +106,7 @@ func (a *ForegroundAdmission) Admission() SessionAdmission {
 
 // BackgroundWork is what a background admission is for. Background
 // operations exclude each other and every connection lease, except
-// worker-upgrade preparation, which leaves the running worker alone;
+// worker preparation, which leaves the running worker alone;
 // foreground lifecycle operations preempt each background holder.
 type BackgroundWork int
 
@@ -120,6 +120,11 @@ const (
 	// the same admission to BackgroundWorkWorkerReplacement with
 	// RecoveryAttempt.WidenForSwap.
 	BackgroundWorkWorkerPreparation
+	// BackgroundWorkWakePreparation prepares the worker of a parked session
+	// for the foreground lifecycle that starts it. It leaves the worker alone
+	// as an upgrade's preparation does, and like that lifecycle it shares the
+	// session with a review.
+	BackgroundWorkWakePreparation
 	BackgroundWorkRelayRecovery
 	BackgroundWorkWorkerObservation
 	BackgroundWorkDelegationDelivery
@@ -133,6 +138,8 @@ func (w BackgroundWork) Label() string { //l10n:ignore names daemon work in logs
 		return "worker upgrade"
 	case BackgroundWorkWorkerPreparation:
 		return "worker upgrade preparation"
+	case BackgroundWorkWakePreparation:
+		return "parked worker preparation"
 	case BackgroundWorkRelayRecovery:
 		return "relay recovery"
 	case BackgroundWorkWorkerObservation:
@@ -146,19 +153,22 @@ func (w BackgroundWork) Label() string { //l10n:ignore names daemon work in logs
 }
 
 // ActsOnWorker is whether an admission of this kind may take the relay or a
-// worker permit. Upgrade preparation shares the session, so it may not.
+// worker permit. Preparation shares the session, so it may not.
 func (w BackgroundWork) ActsOnWorker() bool {
-	return w != BackgroundWorkWorkerPreparation
+	return !w.prepares()
 }
 
-// runsBeside is whether two kinds may hold one session at once. Only upgrade
-// preparation shares it, and never with another upgrade.
+func (w BackgroundWork) prepares() bool {
+	return w == BackgroundWorkWorkerPreparation || w == BackgroundWorkWakePreparation
+}
+
+// runsBeside is whether two kinds may hold one session at once. Only
+// preparation shares it, and never with a replacement or other preparation.
 func (w BackgroundWork) runsBeside(other BackgroundWork) bool {
 	upgrade := func(work BackgroundWork) bool {
-		return work == BackgroundWorkWorkerPreparation || work == BackgroundWorkWorkerReplacement
+		return work.prepares() || work == BackgroundWorkWorkerReplacement
 	}
-	return (w == BackgroundWorkWorkerPreparation && !upgrade(other)) ||
-		(other == BackgroundWorkWorkerPreparation && !upgrade(w))
+	return (w.prepares() && !upgrade(other)) || (other.prepares() && !upgrade(w))
 }
 
 // RecoveryRefusal (Rust's recovery_gate::Refusal) says why an admission was
@@ -862,7 +872,7 @@ func (s *recoveryGateState) sessionRefusal(sessionID string, kind BackgroundWork
 			return true
 		case reservationReview:
 			return kind != BackgroundWorkDelegationDelivery && kind != BackgroundWorkRelayRecovery &&
-				kind != BackgroundWorkWorkerObservation
+				kind != BackgroundWorkWorkerObservation && kind != BackgroundWorkWakePreparation
 		case reservationForegroundDelegationDrain:
 			return kind != BackgroundWorkDelegationDelivery
 		}

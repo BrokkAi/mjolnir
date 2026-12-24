@@ -99,7 +99,7 @@ func TestSuspendIntentAtomicallyChecksMailboxAndStartup(t *testing.T) {
 			Env(child, "1").
 			Env("MJ_INSTANCE", "atomic-suspend-queues").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	_ = InstallIsolatedTestWriter()
@@ -1233,7 +1233,7 @@ func mailboxIsolatedChild(t *testing.T, name, variable string, environment ...st
 	for index := 0; index+1 < len(environment); index += 2 {
 		isolated = isolated.Env(environment[index], environment[index+1])
 	}
-	isolated.IsolatedStore(t.TempDir()).Run()
+	isolated.IsolatedStore(t.TempDir()).Run(t)
 	return false
 }
 

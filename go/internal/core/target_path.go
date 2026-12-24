@@ -247,18 +247,75 @@ func WritablePathForSSH(os SshHostOs, entry string) (path string, belowHome, ok 
 	if HasParentDirForSSH(os, entry) {
 		return "", false, false
 	}
-	rest, belowHome := strings.CutPrefix(entry, "~/")
-	if !belowHome && os.IsWindows() {
-		rest, belowHome = strings.CutPrefix(entry, `~\`)
-	}
+	rest, belowHome := cutHomeForSSH(os, entry)
 	if !belowHome {
 		return entry, false, IsAbsoluteIncludingUNCForSSH(os, entry)
 	}
-	components := slices.DeleteFunc(ComponentsForSSH(os, rest), func(component string) bool { return component == "." })
-	if len(components) == 0 || os.IsWindows() && strings.Contains(rest, ":") {
-		return "", false, false
+	path, ok = pathBelowHomeForSSH(os, rest)
+	return path, ok, ok
+}
+
+// WorkspacePrefixForSSH reads the workspace_prefix of a machine running os. ok
+// is false for one that names no directory of its own there: a root, the home
+// directory itself, a path with `..`, or on Windows a path below home with a
+// `:` or a root without a drive. An absolute path is returned without trailing
+// separators. Any other path, with or without a leading `~/`, is below the
+// login's home and is returned relative to it, where ssh and scp start. That
+// path goes to programs as an argument, so one whose first name would read as
+// an option or as home itself starts with `./`.
+func WorkspacePrefixForSSH(os SshHostOs, prefix string) (path string, ok bool) {
+	if strings.ContainsRune(prefix, 0) || HasParentDirForSSH(os, prefix) {
+		return "", false
 	}
-	return strings.Join(components, "/"), true, true
+	separators, belowRoot := "/", prefix
+	if os.IsWindows() {
+		separators = `/\`
+	}
+	if !IsAbsoluteForSSH(os, prefix) {
+		rest, belowHome := cutHomeForSSH(os, prefix)
+		if !belowHome && (prefix == "~" || strings.IndexAny(prefix, separators) == 0) {
+			return "", false
+		}
+		path, ok = pathBelowHomeForSSH(os, rest)
+		if strings.HasPrefix(path, "-") || strings.HasPrefix(path, "~") {
+			path = "./" + path
+		}
+		return path, ok
+	}
+	if os.IsWindows() {
+		belowRoot = prefix[len(`C:\`):]
+	}
+	if len(namedComponentsForSSH(os, belowRoot)) == 0 {
+		return "", false
+	}
+	return strings.TrimRight(prefix, separators), true
+}
+
+// cutHomeForSSH is what follows a leading `~/` in target text, and whether
+// there is one. Windows also spells it `~\`.
+func cutHomeForSSH(os SshHostOs, path string) (rest string, belowHome bool) {
+	rest, belowHome = strings.CutPrefix(path, "~/")
+	if !belowHome && os.IsWindows() {
+		rest, belowHome = strings.CutPrefix(path, `~\`)
+	}
+	return rest, belowHome
+}
+
+// pathBelowHomeForSSH builds a path relative to the login's home from the
+// components of rest, so the result cannot be read as an absolute path. ok is
+// false when rest names home itself, or on Windows a drive or a file stream.
+// The caller has refused `..`.
+func pathBelowHomeForSSH(os SshHostOs, rest string) (path string, ok bool) {
+	components := namedComponentsForSSH(os, rest)
+	if len(components) == 0 || os.IsWindows() && strings.Contains(rest, ":") {
+		return "", false
+	}
+	return strings.Join(components, "/"), true
+}
+
+// namedComponentsForSSH is ComponentsForSSH without `.` components.
+func namedComponentsForSSH(os SshHostOs, path string) []string {
+	return slices.DeleteFunc(ComponentsForSSH(os, path), func(component string) bool { return component == "." })
 }
 
 // ComponentsForSSH splits a target path without discarding dot components.

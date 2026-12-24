@@ -55,6 +55,9 @@ const (
 type failedBootJournal struct {
 	path   string
 	marker failedBootMarker
+	// nextBootStarts lets the next launch succeed: the journal belongs to a
+	// boot that failed before this executor was made.
+	nextBootStarts bool
 }
 
 // Target command boundaries are controlled; the store and relay journal
@@ -80,6 +83,9 @@ type wakeTarget struct {
 	observing         *async.Notify
 	launch            async.Mutex[worker.LaunchRecord]
 	settings          async.Mutex[[]byte]
+	// launchAtReceiptCheck is the launch record as it was when the journal was
+	// first read for a Move's receipts, and nil if that never happened.
+	launchAtReceiptCheck async.Mutex[*worker.LaunchRecord]
 }
 
 func newWakeTarget(t *testing.T) *wakeTarget {
@@ -261,7 +267,7 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 				}
 			}
 		})
-		if journal := w.failedBootJournal; journal != nil {
+		if journal := w.failedBootJournal; journal != nil && !journal.nextBootStarts {
 			snapshot := core.NewRelaySnapshot(core.LatchRelaySession)
 			if journal.marker == failedBootMarkerPresent || journal.marker == failedBootMarkerStarted {
 				receipt := "parked-move:failed-boot-move"
@@ -316,6 +322,15 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 	var stdout []byte
 	switch {
 	case command.Purpose == "inspect stopped worker":
+		if strings.Contains(strings.Join(command.Args, " "), "receipt-check") {
+			var launch worker.LaunchRecord
+			w.launch.With(func(record *worker.LaunchRecord) { launch = *record })
+			w.launchAtReceiptCheck.With(func(first **worker.LaunchRecord) {
+				if *first == nil {
+					*first = &launch
+				}
+			})
+		}
 		journal := w.failedBootJournal
 		if journal == nil {
 			panic("called `Option::unwrap()` on a `None` value")
@@ -504,8 +519,8 @@ func TestDeadUnparkReturnsToParkedAndReleasesItsBootAtomically(t *testing.T) {
 		if !known || state != core.SessionStateRunning {
 			t.Fatalf("state = %q (known: %v)", state, known)
 		}
-		requireNoError(t, store.FailSessionUnparkWithRollback(ctx, core.LatchRelaySession, owner.OperationID(),
-			store.SessionUnparkFailureRetryable{Detail: detail, Evidence: &evidence}, &previous))
+		requireNoError(t, store.FailSessionUnpark(ctx, core.LatchRelaySession, owner.OperationID(),
+			store.SessionUnparkFailureRetryable{Detail: detail, Evidence: &evidence}))
 		record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
 		requireNoError(t, err)
 		if record.State != core.SessionStateParked {
@@ -567,7 +582,7 @@ func TestUnparkAcceptsNativeReadinessWhileDurableWorkIsRunning(t *testing.T) {
 		bounded, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		admission := store.SessionAdmission(core.LatchRelaySession)
-		err = controller.UnparkSession(bounded, &admission, core.LatchRelaySession, nil, executor, nil)
+		err = controller.UnparkSession(bounded, &admission, core.LatchRelaySession, nil, executor, prepareTestWake(t, &controller, bounded, executor))
 		if bounded.Err() != nil {
 			t.Fatal("a running turn must not delay readiness")
 		}
@@ -813,6 +828,14 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 				Target:       previous.Target,
 				DesiredBuild: "",
 			}, &destination, &stagedAws))
+		if deadBoot {
+			// An older daemon stored no source to return to.
+			connection, err := store.OpenConnection(store.DatabasePath())
+			requireNoError(t, err)
+			_, err = connection.Exec("UPDATE worker_restart_intents SET parked_source_json = NULL")
+			requireNoError(t, err)
+			requireNoError(t, connection.Close())
+		}
 		owner.Release()
 		state, err := store.LoadState()
 		requireNoError(t, err)
@@ -1050,7 +1073,7 @@ func failedParkedBootCase(t *testing.T, marker failedBootMarker) {
 		unparkErr := controller.UnparkSession(ctx, &admission, core.LatchRelaySession, &struct {
 			V0 *core.SessionRecord
 			V1 core.ParkedMoveLaunch
-		}{&destination, parked}, executor, nil)
+		}{&destination, parked}, executor, prepareTestWake(t, &controller, ctx, executor))
 		if unparkErr == nil {
 			t.Fatal("the failed boot was reported as a success")
 		}
@@ -1231,7 +1254,7 @@ func TestWakeStartsTheStoppedContainerOfAParkedChild(t *testing.T) {
 			return executor
 		}
 		wake := func(executor *wakeTarget) error {
-			return controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, executor, nil)
+			return controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, executor, prepareTestWake(t, &controller, ctx, executor))
 		}
 		requireRefused := func(name string, executor *wakeTarget, err error, want string) {
 			t.Helper()
@@ -1283,6 +1306,24 @@ func TestWakeStartsTheStoppedContainerOfAParkedChild(t *testing.T) {
 		_, err = store.BeginContainerUpgrade(parkParentID, "upgrade-test", new(atomic.Bool), targets.ContainerUpgradeTestPlan(parkParentID), nil)
 		requireNoError(t, err)
 		requireRefused("upgrading parent", executor, wake(executor), core.BorrowRefusalContainerUpgrading{}.Error())
+
+		// The upgrade waits for a wake that comes before its commit. After the
+		// commit the running container is the replacement, which is not ready.
+		executor = park(borrowed, "running")
+		requireNoError(t, wake(executor))
+		requireAwake(t, "wake before the commit", "codex")
+		executor = park(borrowed, "running")
+		commit, err := store.TryCommitContainerUpgrade(parkParentID, "upgrade-test", nil)
+		requireNoError(t, err)
+		if !commit.IsCommitted() {
+			t.Fatalf("the upgrade did not commit: %+v", commit)
+		}
+		requireRefused("replaced container", executor, wake(executor), core.BorrowRefusalContainerUpgrading{}.Error())
+		for _, purpose := range executor.recordedPurposes() {
+			if !strings.HasSuffix(purpose, "Mjolnir Docker session container") {
+				t.Fatalf("the refused wake touched the replacement: %q", purpose)
+			}
+		}
 	})
 }
 
@@ -1342,8 +1383,8 @@ func TestParkedMoveFailureSettlementUsesTheDurableBootState(t *testing.T) {
 		if operation.Error == nil || !strings.Contains(*operation.Error, "temporary readiness disconnect") {
 			t.Fatalf("error = %v", operation.Error)
 		}
-		requireNoError(t, store.FailSessionUnparkWithRollback(ctx, core.LatchRelaySession, owner.OperationID(),
-			store.SessionUnparkFailureRetryable{Detail: "worker exited", Evidence: nil}, &previous))
+		requireNoError(t, store.FailSessionUnpark(ctx, core.LatchRelaySession, owner.OperationID(),
+			store.SessionUnparkFailureRetryable{Detail: "worker exited", Evidence: nil}))
 		// Conversely, a stale Running cache must not retain a rolled-back boot.
 		if state := controller.State.Sessions.Index(core.LatchRelaySession).State; state != core.SessionStateRunning {
 			t.Fatalf("cached state = %q", state)
@@ -1399,7 +1440,7 @@ func TestUnparkStartsTheWorkerWithTheProfilesCurrentLogin(t *testing.T) {
 		requireNoError(t, os.WriteFile(profile.AuthenticationMarker(), []byte(`{"login":"renewed while it was parked"}`), 0o666))
 		admission := store.SessionAdmission(core.LatchRelaySession)
 		executor := newWakeTarget(t)
-		requireNoError(t, controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, executor, nil))
+		requireNoError(t, controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, executor, prepareTestWake(t, &controller, context.Background(), executor)))
 		// An upgraded daemon's settings must not land beside the worker the
 		// session parked with (#2185).
 		purposes := executor.recordedPurposes()
@@ -1445,7 +1486,7 @@ func TestSlowUnparkReleasesHandoffAndItsNextActorPreservesTheLiveBoot(t *testing
 				results <- result
 			}()
 			admission := store.SessionAdmission(core.LatchRelaySession)
-			result.err = controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, executor, nil)
+			result.err = controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, executor, prepareTestWake(t, &controller, ctx, executor))
 		}()
 		waiting, cancelWaiting := context.WithTimeout(ctx, 10*time.Second)
 		defer cancelWaiting()
@@ -1617,7 +1658,7 @@ func TestUnparkNoticeRemovalFailureStopsWake(t *testing.T) {
 		executor.failNoticeRemoval = true
 		admission := store.SessionAdmission(core.LatchRelaySession)
 		defer admission.Release()
-		err := controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, executor, nil)
+		err := controller.UnparkSession(context.Background(), &admission, core.LatchRelaySession, nil, executor, prepareTestWake(t, &controller, context.Background(), executor))
 		if err == nil || !strings.Contains(err.Error(), "notice removal failed") {
 			t.Fatalf("wake error: %v", err)
 		}
@@ -1625,4 +1666,13 @@ func TestUnparkNoticeRemovalFailureStopsWake(t *testing.T) {
 			t.Fatal("worker started despite notice removal failure")
 		}
 	})
+}
+
+func prepareTestWake(t *testing.T, c *Controller, ctx context.Context, executor core.CommandExecutor) *PreparedWorker {
+	if c.State.Sessions.Index(core.LatchRelaySession).State != core.SessionStateParked {
+		return nil
+	}
+	prepared := c.PrepareWake(ctx, core.LatchRelaySession, executor)
+	t.Cleanup(prepared.Close)
+	return prepared
 }

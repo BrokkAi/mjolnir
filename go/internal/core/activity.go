@@ -32,6 +32,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ActivityFacts is every fact that bears on whether a session is working.
@@ -475,12 +477,19 @@ func SilentForMs(facts *ActivityFacts, nowMs int64) (uint64, bool) {
 //
 // A bound shortened for a test trips in seconds, and reporting that as
 // "about 1 minute" makes the message read like a bug in itself.
-func DescribeDuration(millis uint64) string { //l10n:ignore English for the worker's notices and the text the agent is told
+func DescribeDuration(millis uint64) string {
+	return DurationWords(millis).English()
+}
+
+// DurationWords is DescribeDuration in pieces, for a line each reader words in
+// its own language.
+func DurationWords(millis uint64) l10n.Message {
 	seconds := millis / 1_000
 	if seconds < 90 {
-		return Counted(seconds, "second", "seconds")
+		return l10n.CountMsg(seconds, "%d second", "%d seconds", seconds)
 	}
-	return "about " + Counted(seconds/60, "minute", "minutes")
+	minutes := seconds / 60
+	return l10n.CountMsg(minutes, "about %d minute", "about %d minutes", minutes)
 }
 
 // SilenceWorthReporting: below this, silence is ordinary and saying so is

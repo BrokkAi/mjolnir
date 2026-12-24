@@ -988,6 +988,15 @@ type RuntimeEventSessionFault struct {
 
 type RuntimeEventWarning struct {
 	Message string `json:"message"`
+	// Words is Message in pieces, for a reader to word in its own language;
+	// nil for a diagnostic that stays English.
+	Words *l10n.Message `json:"words,omitempty"`
+}
+
+// RuntimeWarningOf is the warning words says: its English text, and the words
+// each reader words it from.
+func RuntimeWarningOf(words l10n.Message) RuntimeEventWarning {
+	return RuntimeEventWarning{Message: words.English(), Words: &words}
 }
 
 // RuntimeEventTerminalStarted is a terminal's ordered fallback card, queued
@@ -1100,6 +1109,8 @@ type RuntimeEventCloseApplied struct {
 // value only the worker sets and reads.
 type RuntimeEventHarnessRestarting struct {
 	Message string `json:"message"`
+	// Words is Message in pieces, as RuntimeEventWarning keeps it.
+	Words *l10n.Message `json:"words,omitempty"`
 	// Reload is the worker-local transition, acknowledged before the
 	// replacement spawns; never serialized (serde skip).
 	Reload any `json:"-"`

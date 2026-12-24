@@ -791,7 +791,7 @@ func TestCachedInstallsCollectAndLinkOnFullTargetsButUploadsAndFallbackCopiesAre
 		temp := t.TempDir()
 		targets.NewIsolatedTest(targets.TestName("workerstaging::worker_binary::store::tests",
 			"TestCachedInstallsCollectAndLinkOnFullTargetsButUploadsAndFallbackCopiesAreRefused")).
-			IsolatedStore(temp).Env("MJ_WORKER_STORE_CAPACITY_CHILD", "1").Run()
+			IsolatedStore(temp).Env("MJ_WORKER_STORE_CAPACITY_CHILD", "1").Run(t)
 		return
 	}
 	temp := t.TempDir()
@@ -1032,7 +1032,7 @@ func TestSSHContainerScriptReusesVerifiedPinsHealsCorruptionAndCleansFailedCopie
 		temp := t.TempDir()
 		targets.NewIsolatedTest(targets.TestName("workerstaging::worker_binary::store::tests",
 			"TestSSHContainerScriptReusesVerifiedPinsHealsCorruptionAndCleansFailedCopies")).
-			IsolatedStore(temp).Env("MJ_SSH_CONTAINER_STORE_CHILD", "1").Run()
+			IsolatedStore(temp).Env("MJ_SSH_CONTAINER_STORE_CHILD", "1").Run(t)
 		return
 	}
 	temp := t.TempDir()
@@ -1196,7 +1196,7 @@ func TestInstallWorkerFilesUsesCutoverLayout(t *testing.T) {
 	const child = "MJ_TEST_INSTALL_CUTOVER_LAYOUT"
 	if _, ok := os.LookupEnv(child); !ok {
 		targets.NewIsolatedTest(targets.TestName("workerstaging::worker_binary::store::tests", t.Name())).
-			IsolatedStore(t.TempDir()).Env(child, "1").Run()
+			IsolatedStore(t.TempDir()).Env(child, "1").Run(t)
 		return
 	}
 	temp := t.TempDir()

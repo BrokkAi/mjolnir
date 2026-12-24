@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -18,7 +17,7 @@ type RelayEventPage struct {
 	ThroughOrdinal uint64
 	ThroughDigest  string
 	// Clock places the times in Events on this host's clock.
-	Clock client.WorkerClock
+	Clock core.WorkerClock
 }
 
 // RelayCatchUp is the first page of a catch-up and the fixed frontier it
