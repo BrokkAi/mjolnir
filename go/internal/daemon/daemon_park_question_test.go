@@ -169,3 +169,62 @@ func TestAParkQuestionDoesNotDisturbTheSessionsRow(t *testing.T) {
 		t.Fatalf("the working turn's end is not shown: %+v", after)
 	}
 }
+
+func TestIdleRowShowsTheAgentsWaitUntilARealTurn(t *testing.T) {
+	relay := core.NewRelaySnapshot("parent")
+	relay.Execution = core.RelayExecutionStateIdle
+	relay.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
+	runtime := attnRuntime()
+	var previous wiretypes.RuntimeProjection
+	check := func(want string, attention core.SessionAttention) {
+		t.Helper()
+		live := relay.OperationalState()
+		attnSetOperational(&runtime, "parent", &live)
+		attnUpdate(&previous, &runtime)
+		stampNeedsPerson(&runtime, &previous)
+		previous = runtime
+		data, err := json.Marshal(runtime.Verdicts.GetShared("parent"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var row struct {
+			WaitingFor string `json:"waiting_for"`
+			Working    bool   `json:"working"`
+		}
+		if err := json.Unmarshal(data, &row); err != nil {
+			t.Fatal(err)
+		}
+		got := runtime.Metadata.SessionAttention.GetShared("parent")
+		if row.WaitingFor != want || *got != attention || row.Working != (attention == core.SessionAttentionWorking) {
+			t.Fatalf("row %s attention %s, want %q and %s", data, *got, want, attention)
+		}
+	}
+	start := func(id string, command core.RelayCommand, n uint64) {
+		t.Helper()
+		if err := relay.ApplyCommandQueued(id, command, 100, false, n, 100, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := relay.ApplyCommandStarted(id, 200, n+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	question := core.ParkQuestionCommandID(0)
+	start(question, core.RelayCommandParkQuestion{}, 1)
+	relay.RecordParkAnswer("  CI\t\n\x1b[31mresults\x1b[0m ")
+	check("", core.SessionAttentionIdle)
+	if err := relay.ApplyCommandCompleted(question, nil, nil, core.RelayCommandOutcomePrompt{StopReason: "end_turn", Quiet: true}, 3, 300); err != nil {
+		t.Fatal(err)
+	}
+	check("CI results", core.SessionAttentionIdle)
+	runtime.DecisionCards.Insert("decision", core.DecisionCard{DecisionID: "decision", SessionID: "parent"})
+	check("", core.SessionAttentionNeedsInput)
+	runtime.DecisionCards.Remove("decision")
+	check("CI results", core.SessionAttentionIdle)
+	start("person", core.RelayCommandPrompt{}, 4)
+	check("", core.SessionAttentionWorking)
+	if err := relay.ApplyCommandCompleted("person", nil, nil, core.RelayCommandOutcomePrompt{StopReason: "end_turn"}, 6, 600); err != nil {
+		t.Fatal(err)
+	}
+	relay.Assessment = nil // The real turn has finished assessment.
+	check("", core.SessionAttentionIdle)
+}
