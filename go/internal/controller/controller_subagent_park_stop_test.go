@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -94,6 +95,28 @@ func (r *racingStop) Execute(command *core.CommandSpec) (core.CommandOutput, err
 	}
 	return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
 }
+
+// shutdownAfterStop is a racingStop whose daemon shuts down once the worker
+// has been told to stop: every later command is cancelled.
+type shutdownAfterStop struct {
+	*racingStop
+	shutdown context.CancelFunc
+	stopped  atomic.Bool
+}
+
+func (s *shutdownAfterStop) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if s.stopped.Load() {
+		return core.CommandOutput{}, core.OperationCancelled("operation cancelled while " + command.Purpose)
+	}
+	output, err := s.racingStop.Execute(command)
+	if command.Purpose == "stop Mjolnir worker daemon" {
+		s.stopped.Store(true)
+		s.shutdown()
+	}
+	return output, err
+}
+
+func (s *shutdownAfterStop) ShutdownInterrupted() bool { return s.stopped.Load() }
 
 func (r *racingStop) recordedPurposes() []string {
 	var purposes []string
@@ -543,8 +566,30 @@ func TestParkingCodexSubagentPullsRefreshedLoginKeyedByStagedProfile(t *testing.
 		stopRefresher := startTargetRefresher(t, channels, core.SessionStateParked)
 		defer stopRefresher()
 
-		executor := newRacingStop(t)
 		admission := store.SessionAdmission(core.LatchRelaySession)
+		if currentParkPlacement(t) == parkInContainer {
+			// Hard-won: #2173: a shutdown between the stop and the pull must not record Parked, or the next unpark overwrites the login nobody pulled.
+			// Only a container's login is read with a command, which shutdown can stop.
+			interruptedCtx, shutdown := context.WithCancel(ctx)
+			defer shutdown()
+			interrupted := &shutdownAfterStop{racingStop: newRacingStop(t), shutdown: shutdown}
+			outcome, err := controller.ParkSubagentWorker(interruptedCtx, &admission, core.LatchRelaySession, interrupted, &channels.Control, nil, nil)
+			if !errors.Is(err, core.ErrOperationCancelled) || !interrupted.stopped.Load() {
+				t.Fatalf("interrupted park = %v, %v (worker stopped: %v), want a cancellation after the stop", outcome, err, interrupted.stopped.Load())
+			}
+			if current, _, err := store.LoadSessionState(core.LatchRelaySession); err != nil || current != child.State {
+				t.Fatalf("state after the interrupted park = %v, %v, want %v", current, err, child.State)
+			}
+			// On an SSH host, shutdown can stop the probe of who owns the staged
+			// home, which then answers that there is nothing to pull.
+			onHost := child
+			onHost.Target = core.TargetLocatorSshHostBare{Host: "host.example", DataRoot: root}
+			if err := controller.harvestParkedLogin(interruptedCtx, core.LatchRelaySession, &onHost, &backend, interrupted); !errors.Is(err, core.ErrOperationCancelled) {
+				t.Fatalf("a pull whose ownership probe was interrupted = %v, want a cancellation", err)
+			}
+		}
+
+		executor := newRacingStop(t)
 		outcome, err := controller.ParkSubagentWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, nil, nil)
 		requireNoError(t, err)
 		if outcome != ParkOutcomeParked {

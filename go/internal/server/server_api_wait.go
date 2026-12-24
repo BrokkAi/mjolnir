@@ -567,7 +567,7 @@ func buildObservation(
 		// can lag a Jev verdict; a disconnected actor cannot confirm idle.
 		if live.Connected {
 			operational := worker.Operational.Get()
-			observation.Activity = operational.ActivityState()
+			observation.Activity = operational.WithoutParkQuestion().ActivityState()
 			dash := operational.DashboardIdle(core.HarnessKind(session.HarnessKind))
 			state := dash.State
 			observation.DashboardIdle = &state

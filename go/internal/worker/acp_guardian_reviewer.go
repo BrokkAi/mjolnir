@@ -11,10 +11,11 @@
 // The reviewer's launch is narrowed for it (see reviewerLaunch): an OpenCode
 // reviewer gets none of the session's Mjolnir plugins, so it can never
 // drain the session's mailbox, and its hook and rules let it read and
-// nothing else. Every harness's reviewer runs under the session's execution
-// enforcement, its connection advertises no client terminal, file system,
-// or elicitation, Mjolnir passes it no MCP servers, and every permission
-// request it raises is refused once.
+// nothing else. Every harness's reviewer works in an empty directory of its
+// own, reads the workspace by absolute path, and runs under the session's
+// execution enforcement or a stricter one. Its connection advertises no client
+// terminal, file system, or elicitation, Mjolnir passes it no MCP servers, and
+// every permission request it raises is refused once.
 
 package worker
 
@@ -28,7 +29,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -89,9 +89,9 @@ const staleAuthorizationRetryReason = "New authorization arrived while the previ
 // cfg(test)).
 var reviewerExitGrace = 5 * time.Second
 
-// reviewerSupervisorSpec is the reviewer's supervisor spec, beside the
-// session's, when the reviewer stages a private profile.
-const reviewerSupervisorSpec = "acp-supervisor-guardian.json"
+// reviewerSupervisorSpec is the reviewer's supervisor spec, in its own
+// directory.
+const reviewerSupervisorSpec = "acp-supervisor.json"
 
 // HostSlot is a held lock on a guardian's reviewer host (Rust a tokio
 // MutexGuard over `Option<Arc<ReviewerHost>>`). Release it when done.
@@ -511,74 +511,95 @@ type ReviewerLaunch struct {
 	command     string
 	args        []string
 	environment map[string]string
-	// profile is the reviewer's private home, removed once the reviewer is
-	// gone (Rust a TempDir); "" for none.
-	profile string
+	// directory is the reviewer's own directory, removed once the reviewer
+	// is gone. It holds the supervisor spec, the private home and cwd.
+	directory string
+	// cwd is the empty directory the reviewer works in: the working directory
+	// of its supervisor, its harness and its sessions. Harnesses load
+	// instructions, settings, MCP servers and hooks from there, so it is
+	// never the workspace, which the reviewed agent can edit.
+	cwd string
 }
 
-func reviewerStagesProfile(harness core.HarnessKind) bool {
-	return runtime.GOOS != "windows" || harness == core.HarnessKindKimi || harness == core.HarnessKindOpenCode || harness == core.HarnessKindVibe
-}
-
-// reviewerLaunch is the session's launch, narrowed for a reviewer. A
-// production bridge is the worker's ACP supervisor, which takes the harness
-// environment from its spec file, so the reviewer gets a spec of its own
-// beside the session's.
+// reviewerLaunch is the session's launch, narrowed for a reviewer. The bridge
+// is the worker's ACP supervisor, which takes the harness environment from its
+// spec file, so the reviewer gets a spec of its own.
 func reviewerLaunch(spec *LaunchSpec) (ReviewerLaunch, error) {
-	if root, ok := spec.workerRoot(); ok && reviewerStagesProfile(spec.Harness) {
-		args := slices.Clone(spec.Args)
-		value := slices.Index(args, "--spec") + 1
-		if value == 0 || value >= len(args) {
-			return ReviewerLaunch{}, errors.New("the session's bridge command names no supervisor spec")
-		}
-		supervisor, err := AcpSupervisorSpecRead(*spec.BridgeSpecPath)
-		if err != nil {
-			return ReviewerLaunch{}, err
-		}
-		// mcode's session instructions ride on the supervisor's arguments;
-		// the reviewer judges that session and must not inherit them.
-		if spec.Harness == core.HarnessKindMcode {
-			if index := slices.Index(supervisor.Args, "--append-system-prompt-file"); index >= 0 {
-				supervisor.Args = slices.Delete(supervisor.Args, index, min(index+2, len(supervisor.Args)))
-			}
-		}
-		if supervisor.Environment, err = reviewerEnvironment(spec.Harness, supervisor.Environment); err != nil {
-			return ReviewerLaunch{}, err
-		}
-		supervisor.ExcludedEnvironment = append(supervisor.ExcludedEnvironment, reviewerSessionEnvironment...)
-		profile, err := reviewerProfileStage(root, spec.Harness, supervisor.Environment, supervisor.Args)
-		if err != nil {
-			return ReviewerLaunch{}, err
-		}
-		reviewerPath := filepath.Join(root, reviewerSupervisorSpec)
-		if err := supervisor.writeSpec(reviewerPath); err != nil {
-			reviewerRemoveProfile(profile)
-			return ReviewerLaunch{}, err
-		}
-		args[value] = reviewerPath
-		environment := maps.Clone(spec.Environment)
-		if environment == nil {
-			environment = map[string]string{}
-		}
-		reviewerRemoveSessionEnvironment(environment)
-		if spec.Harness == core.HarnessKindVibe {
-			// The supervisor adopts this target login environment, then
-			// merges the separately filtered environment from its spec.
-			reviewerStripVibeEnvironment(environment)
-		}
-		return ReviewerLaunch{command: spec.Command, args: args, environment: environment, profile: profile}, nil
+	root, ok := spec.workerRoot()
+	if !ok {
+		return ReviewerLaunch{}, errors.New("the session's bridge has no supervisor spec")
 	}
-	environment, err := reviewerEnvironment(spec.Harness, spec.Environment)
+	// The reviewer does not start in the worker's directory.
+	root, err := core.AbsolutePath(root)
 	if err != nil {
 		return ReviewerLaunch{}, err
 	}
-	return ReviewerLaunch{command: spec.Command, args: slices.Clone(spec.Args), environment: environment}, nil
+	args := slices.Clone(spec.Args)
+	value := slices.Index(args, "--spec") + 1
+	if value == 0 || value >= len(args) {
+		return ReviewerLaunch{}, errors.New("the session's bridge command names no supervisor spec")
+	}
+	supervisor, err := AcpSupervisorSpecRead(*spec.BridgeSpecPath)
+	if err != nil {
+		return ReviewerLaunch{}, err
+	}
+	switch spec.Harness {
+	case core.HarnessKindMcode:
+		// mcode's session instructions ride on the supervisor's arguments;
+		// the reviewer judges that session and must not inherit them.
+		if index := slices.Index(supervisor.Args, "--append-system-prompt-file"); index >= 0 {
+			supervisor.Args = slices.Delete(supervisor.Args, index, min(index+2, len(supervisor.Args)))
+		}
+	case core.HarnessKindCopilot:
+		supervisor.Args = reviewerCopilotArgs(supervisor.Args)
+	default:
+	}
+	if supervisor.Environment, err = reviewerEnvironment(spec.Harness, supervisor.Environment); err != nil {
+		return ReviewerLaunch{}, err
+	}
+	supervisor.ExcludedEnvironment = append(supervisor.ExcludedEnvironment, reviewerSessionEnvironment...)
+	directory, cwd, err := reviewerDirectoryCreate(root)
+	if err != nil {
+		return ReviewerLaunch{}, err
+	}
+	supervisor.Cwd = cwd
+	reviewerPath := filepath.Join(directory, reviewerSupervisorSpec)
+	if err = reviewerStageHome(directory, spec, supervisor.Environment, supervisor.Args); err == nil {
+		err = supervisor.writeSpec(reviewerPath)
+	}
+	if err != nil {
+		reviewerRemoveDirectory(directory)
+		return ReviewerLaunch{}, err
+	}
+	args[value] = reviewerPath
+	environment := maps.Clone(spec.Environment)
+	if environment == nil {
+		environment = map[string]string{}
+	}
+	reviewerRemoveSessionEnvironment(environment)
+	if spec.Harness == core.HarnessKindVibe {
+		// The supervisor adopts this target login environment, then
+		// merges the separately filtered environment from its spec.
+		reviewerStripVibeEnvironment(environment)
+	}
+	return ReviewerLaunch{command: spec.Command, args: args, environment: environment, directory: directory, cwd: cwd}, nil
 }
 
-func reviewerRemoveProfile(profile string) {
-	if profile != "" {
-		core.RemoveAllLeftover(profile, core.LeftoverSecret)
+// reviewerCopilotArgs lets a Copilot reviewer read outside its working
+// directory. Copilot CLI 1.0.128 asks about every such path, `--add-dir` and
+// ACP's additional directories included. This flag drops only that question:
+// every edit and shell command still asks, and is refused.
+func reviewerCopilotArgs(args []string) []string {
+	const acp, readable = " --acp", " --acp --allow-all-paths"
+	if len(args) == 2 && args[0] == "-c" {
+		// The launch script for a target's own Copilot.
+		return []string{args[0], strings.ReplaceAll(args[1], acp, readable)}
 	}
+	return append(slices.Clone(args), "--allow-all-paths")
+}
+
+func reviewerRemoveDirectory(directory string) {
+	core.RemoveAllLeftover(directory, core.LeftoverSecret)
 }
 
 // Vibe loads configuration from VIBE_* variables, including variables
@@ -737,6 +758,8 @@ func (r *Replies) close(sessionID string) {
 // stops a host dropped without shutdown: its task closes the transport and
 // reaps the bridge, logging what fails (Rust Drop).
 type ReviewerHost struct {
+	// cwd is the reviewer's own empty directory (ReviewerLaunch.cwd).
+	cwd           string
 	connection    *acp.Connection
 	supportsClose bool
 	replies       *Replies
@@ -762,11 +785,11 @@ func reviewerHostStart(ctx context.Context, spec *LaunchSpec) (*ReviewerHost, er
 	if err != nil {
 		return nil, err
 	}
-	// The bridge's supervising task removes the home once it has started.
+	// The bridge's supervising task removes the directory once it has started.
 	supervised := false
 	defer func() {
 		if !supervised {
-			reviewerRemoveProfile(launch.profile)
+			reviewerRemoveDirectory(launch.directory)
 		}
 	}()
 	command := exec.Command(launch.command, launch.args...)
@@ -774,7 +797,7 @@ func reviewerHostStart(ctx context.Context, spec *LaunchSpec) (*ReviewerHost, er
 	for _, name := range slices.Sorted(maps.Keys(launch.environment)) {
 		command.Env = append(command.Env, name+"="+launch.environment[name])
 	}
-	command.Dir = spec.Cwd
+	command.Dir = launch.cwd
 	// The worker keeps its own ends of the pipes, so reaping the child never
 	// closes a stream the connection still reads.
 	stdinRead, stdinWrite, err := os.Pipe()
@@ -798,7 +821,11 @@ func reviewerHostStart(ctx context.Context, spec *LaunchSpec) (*ReviewerHost, er
 	command.Stdin, command.Stdout, command.Stderr = stdinRead, stdoutWrite, stderrWrite
 	// Register the bridge with the worker's orphan reaper as it spawns, so
 	// the reaper never takes the exit status its owner awaits.
-	err = core.SpawnChild(command)
+	children := spec.OwnChildren
+	if children == nil {
+		children = &ObserverChildren{}
+	}
+	release, err := children.Start(ctx, command)
 	stdinRead.Close()   //nolint:errcheck // pipe end: closing it cannot lose data
 	stdoutWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 	stderrWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
@@ -809,7 +836,11 @@ func reviewerHostStart(ctx context.Context, spec *LaunchSpec) (*ReviewerHost, er
 		return nil, fmt.Errorf("start the reviewer's %s bridge %s: %w", spec.Harness.DisplayName(), launch.command, err)
 	}
 	waited := make(chan error, 1)
-	go func() { waited <- command.Wait() }()
+	go func() {
+		err := command.Wait()
+		release()
+		waited <- err
+	}()
 
 	replies := &Replies{}
 	stopped, stop := context.WithCancel(context.Background())
@@ -853,7 +884,7 @@ func reviewerHostStart(ctx context.Context, spec *LaunchSpec) (*ReviewerHost, er
 	supervised = true
 	go func() {
 		defer close(taskDone)
-		defer reviewerRemoveProfile(launch.profile)
+		defer reviewerRemoveDirectory(launch.directory)
 		stderrTail := make(chan string, 1)
 		go func() {
 			tail, err := readStderrTail(stderrRead)
@@ -935,6 +966,7 @@ func reviewerHostStart(ctx context.Context, spec *LaunchSpec) (*ReviewerHost, er
 		return nil, outcome.err
 	}
 	return &ReviewerHost{
+		cwd:           launch.cwd,
 		connection:    connection,
 		supportsClose: outcome.supportsClose,
 		replies:       replies,
@@ -992,15 +1024,35 @@ func reviewerHostUntilExit[T any](ctx context.Context, host *ReviewerHost, work 
 	return result.value, result.err
 }
 
+// reviewerEnforcement is the execution policy a reviewer session runs under:
+// the reviewed session's, so whatever would ask there asks here and is
+// refused. DSH's `ask` lets writes and commands change its working directory
+// without asking, so its reviewer takes the read-only preset instead.
+func reviewerEnforcement(spec *LaunchSpec) *core.ExecutionEnforcement {
+	if spec.Harness == core.HarnessKindDsh {
+		enforcement := core.DshReadOnlyEnforcement()
+		return &enforcement
+	}
+	return sessionEnforcement(spec)
+}
+
 // openSession opens a reviewer session configured like the reviewed one.
 func (h *ReviewerHost) openSession(ctx context.Context, spec *LaunchSpec) (*ReviewerSession, error) {
-	request := schema.NewSessionRequest{Cwd: spec.Cwd, MCPServers: []schema.McpServer{}}
+	// The workspace is deliberately not one of AdditionalDirectories. A harness
+	// may load project settings from those or let a session write there, as
+	// dsh-acp 0.8.4 does. DSH needs no such entry to read: with this private
+	// working directory it reads the workspace by absolute path without asking.
+	request := schema.NewSessionRequest{Cwd: h.cwd, MCPServers: []schema.McpServer{}}
 	if spec.Harness == core.HarnessKindClaude {
+		// Outside its working directory Claude asks before each of these
+		// tools, so they are allowed by name as well as being the only ones.
+		reads := []any{"Read", "Glob", "Grep"}
 		request.Meta = jsonvalue.Object{{Key: "claudeCode", Value: jsonvalue.Object{{Key: "options", Value: jsonvalue.Object{
 			{Key: "settingSources", Value: []any{"user"}},
 			{Key: "settings", Value: jsonvalue.Object{{Key: "disableAllHooks", Value: true}}},
 			{Key: "strictMcpConfig", Value: true},
-			{Key: "tools", Value: []any{"Read", "Glob", "Grep"}},
+			{Key: "tools", Value: reads},
+			{Key: "allowedTools", Value: reads},
 		}}}}}
 	}
 	var created schema.NewSessionResponse
@@ -1014,10 +1066,8 @@ func (h *ReviewerHost) openSession(ctx context.Context, spec *LaunchSpec) (*Revi
 		return nil, err
 	}
 	modes := created.Modes
-	// The reviewed session's policy, so whatever would ask there asks here
-	// and is refused.
 	refusal, err := reassertExecutionPolicy(ctx, h.connection, session.id, spec.Harness,
-		sessionEnforcement(spec), &options, modes, PolicySyncAlways)
+		reviewerEnforcement(spec), &options, modes, PolicySyncAlways)
 	if err != nil {
 		session.Close()
 		return nil, err

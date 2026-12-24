@@ -498,6 +498,27 @@ const DshHomeDirectory = "dsh-home"
 // reads.
 const DshSdkProfilePatchPath = "dsh-home/profiles/sdk/cordis.patch.yml"
 
+// McodeConfigFile is mcode's configuration in its data directory.
+const McodeConfigFile = "config.yaml"
+
+// McodeProviderConfig is the provider part of that file for every mcode home
+// Mjolnir writes: the key comes from the environment.
+const McodeProviderConfig = "minimax_api:\n  apiKey: '${MINIMAX_API_KEY}'\nminimaxModelSource: minimax_api_key\ndefaultModel: minimax_api/MiniMax-M4\n"
+
+// WriteMcodeHome writes the files every mcode home needs into home: its
+// configuration, and the region that picks mcode's default endpoint.
+func WriteMcodeHome(home, config string) error {
+	if err := os.WriteFile(filepath.Join(home, McodeConfigFile), []byte(config), 0o666); err != nil {
+		return err
+	}
+	preferences := filepath.Join(home, "preferences")
+	if err := os.MkdirAll(preferences, 0o777); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(preferences, "mcode-region.json"),
+		[]byte(`{"version":1,"regions":{"prod":"en"},"updatedAtMs":0}`), 0o666)
+}
+
 // DshHomePatchFile is the home-level patch layer DSH applies over every
 // profile's composition.
 const DshHomePatchFile = "cordis.patch.yml"

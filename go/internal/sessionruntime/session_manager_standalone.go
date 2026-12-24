@@ -488,7 +488,7 @@ func reconcileCommandRetentionOwners(ctx context.Context, sessionID string, stat
 			return retentionReconciliation{}, err
 		}
 		var pending *core.MoveOperation
-		if operation != nil && operation.QueueAdmissionStarted && !operation.QueueAdmissionFinished {
+		if operation != nil && operation.QueueAdmissionIncomplete() {
 			pending = operation
 		}
 		var completed []string
@@ -685,6 +685,11 @@ func (s *StandaloneSession) ReserveIdle(ctx context.Context, commandID string, u
 // ReserveIdleForPark is RelayClient.ReserveIdleForPark.
 func (s *StandaloneSession) ReserveIdleForPark(ctx context.Context, commandID string, terms core.IdleParkTerms) (refused string, err error) {
 	return s.Client.ReserveIdleForPark(ctx, commandID, terms)
+}
+
+// AskParkQuestion is RelayClient.AskParkQuestion.
+func (s *StandaloneSession) AskParkQuestion(ctx context.Context, since uint64, terms core.IdleParkTerms) (refused string, err error) {
+	return s.Client.AskParkQuestion(ctx, since, terms)
 }
 
 // Detach consumes the connection: it detaches the client and retires the

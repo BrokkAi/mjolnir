@@ -1370,8 +1370,8 @@ func TestCrashReportsProtocolBoundary(t *testing.T) {
 }
 
 func TestRetireFinishedKeysProtocolBoundary(t *testing.T) {
-	if RelayProtocolVersion != RelayIdleParkProtocol || RelayIdleParkProtocol != 129 || RelayLastReplyIDProtocol != 128 || RelayChildOracleProtocol != 127 || RelayHistoryV4Protocol != 126 || RelayIdleMoveProtocol != 125 || RelayHistoryV3Protocol != 124 || RelaySessionTerminalInputProtocol != 123 || RelayOverrideTreesProtocol != 122 || RelaySkipCheckoutHoldersProtocol != 121 || RelayKeepS3Protocol != 120 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
-		t.Fatalf("protocol version = %d, keep S3 gate = %d, retirement gate = %d, notice words = %d; want 129, 120, 117, 118", RelayProtocolVersion, RelayKeepS3Protocol, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
+	if RelayProtocolVersion != RelayIdleParkProtocol || RelayIdleParkProtocol != 130 || RelayLastReplyIDProtocol != 128 || RelayChildOracleProtocol != 127 || RelayHistoryV4Protocol != 126 || RelayIdleMoveProtocol != 125 || RelayHistoryV3Protocol != 124 || RelaySessionTerminalInputProtocol != 123 || RelayOverrideTreesProtocol != 122 || RelaySkipCheckoutHoldersProtocol != 121 || RelayKeepS3Protocol != 120 || RelayRetireFinishedKeysProtocol != 117 || RelayNoticeWordsProtocol != 118 {
+		t.Fatalf("protocol version = %d, keep S3 gate = %d, retirement gate = %d, notice words = %d; want 130, 120, 117, 118", RelayProtocolVersion, RelayKeepS3Protocol, RelayRetireFinishedKeysProtocol, RelayNoticeWordsProtocol)
 	}
 	for _, request := range []RelayRequest{RelayRequestRetireFinishedKeys{}, RelayRequestListPinnedFinishedKeys{}} {
 		if RelayRequestSupportedAt(request, 116) || !RelayRequestSupportedAt(request, 117) {
@@ -1401,8 +1401,8 @@ func TestFinishedPinPageWireRoundTrip(t *testing.T) {
 	}
 }
 
-// Park terms and the reason of a refusal exist from protocol 129. A
-// reservation without them is, byte for byte, what a protocol 128 peer sends
+// Park terms, the reason of a refusal and the park question exist from protocol
+// 130. A reservation without them is, byte for byte, what an older peer sends
 // and expects.
 func TestIdleParkMembersAreAbsentUnlessTheReservationIsForParking(t *testing.T) {
 	ordinal, reason := uint64(7), "2 process(es) are still running"
@@ -1438,7 +1438,12 @@ func TestIdleParkMembersAreAbsentUnlessTheReservationIsForParking(t *testing.T) 
 	if err != nil || !ValueEqual(payload, RelayResponsePayload(refused)) {
 		t.Fatalf("decoded %#v, %v", payload, err)
 	}
-	if RelayRequestSupportedAt(parked, 128) || !RelayRequestSupportedAt(parked, 129) ||
+	question := RelayRequestSubmit{CommandID: ParkQuestionCommandID(7), Command: RelayCommandParkQuestion{MinIdleMs: 60_000}}
+	if request, err := UnmarshalRelayRequestJSON([]byte(encode(question))); err != nil || !ValueEqual(request, RelayRequest(question)) {
+		t.Fatalf("decoded %#v, %v", request, err)
+	}
+	if RelayRequestSupportedAt(question, 129) || !RelayRequestSupportedAt(question, 130) ||
+		RelayRequestSupportedAt(parked, 129) || !RelayRequestSupportedAt(parked, 130) ||
 		!RelayRequestSupportedAt(RelayRequestReserveIdle{CommandID: "c"}, 128) {
 		t.Fatal("park protocol boundary")
 	}

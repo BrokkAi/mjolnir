@@ -197,7 +197,7 @@ describe('Workspaces dashboard', () => {
   it('shows active counts and keeps historical children reachable in actions', () => {
     const base = liveRow('idle');
     hydrate([
-      liveRow('idle', { title: 'Idle parent', subagent_session_ids: ['child', 'review'], reviewer_session_ids: ['review'], verdict: { ...base.verdict, working_descendants: 0, working_children: 0 } }),
+      liveRow('idle', { title: 'Idle parent', subagent_session_ids: ['child', 'review'], reviewer_session_ids: ['review'], verdict: { ...base.verdict, waiting_for: 'CI results', working_descendants: 0, working_children: 0 } }),
       liveRow('child', { subagent_parent_id: 'idle', active: false }),
       liveRow('review', { subagent_parent_id: 'idle', active: true, verdict: { ...base.verdict, working: false } }),
       liveRow('busy', { title: 'Busy parent', subagent_session_ids: ['managed'], verdict: { ...base.verdict, working_descendants: 3, working_children: 2 } }),
@@ -205,6 +205,7 @@ describe('Workspaces dashboard', () => {
     mockFetch({});
     render(<DashboardView />);
     const idle = within(screen.getByTestId('session-card-idle'));
+    expect(idle.getByText('Waiting for: CI results')).toBeInTheDocument();
     expect(idle.queryByRole('button', { name: /sub-agent|reviewer/i })).not.toBeInTheDocument();
     fireEvent.click(idle.getByRole('button', { name: 'Actions for Idle parent' }));
     fireEvent.click(idle.getByRole('menuitem', { name: 'Sub-agents' }));
@@ -305,6 +306,24 @@ describe('Workspaces dashboard', () => {
     expect(screen.getByTestId('session-card-c2')).toBeInTheDocument();
     expect(screen.queryByTestId('session-card-c1')).not.toBeInTheDocument();
     expect(screen.getByText('Reviewers')).toBeInTheDocument();
+  });
+
+  it.each([true, false])('gates Retry move on the Move capability (%s)', offered => {
+    const row = liveRow('s1');
+    row.capabilities.move_session = offered;
+    row.verdict.move_session = 'move_queue_held';
+    row.verdict.move_queue_held = true;
+    row.verdict.move_retry = true;
+    hydrate([row]);
+    render(<DashboardView workspaceId="w1" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Session s1' }));
+    if (!offered) {
+      expect(screen.queryByRole('menuitem', { name: /move/i })).not.toBeInTheDocument();
+      return;
+    }
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Retry move' }));
+    expect(useUiStore.getState().route).toEqual({ name: 'move', workspaceId: 'w1', sessionId: 's1' });
   });
 
   it('renders only capability-gated quick actions and routes modal and direct actions', async () => {

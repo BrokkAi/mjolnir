@@ -6,12 +6,24 @@
 // left behind, such as a server started with nohup. Listing them takes too
 // long for the writer, so the list is read first, and the decision then
 // refuses when anything that could have started a process has happened since.
+//
+// Nor does the worker know what the agent expects to happen without Mjolnir,
+// such as a timer of its own. So an idle session's agent is asked first, and
+// parked unless it names what it waits for (core.ParkInquiry). The question is
+// asked only when nothing but its answer is missing, so it and the reservation
+// are one decision.
+//
+// The idle time is a condition for asking, not for the parking that follows:
+// the question's own turn restarts the idle clock. A session that never had a
+// turn is not asked, so there the idle time is the condition for parking.
 
 package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -30,15 +42,40 @@ type parkScan struct {
 	hookEpoch *uint64
 }
 
-// reserveIdleForPark answers a ReserveIdle that carries park terms. scan is
-// scanProcesses outside tests. The caller checks ctx: an answer given after it
-// ended is worth nothing.
-func reserveIdleForPark(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, preparation core.HarnessPreparation, observer *WorkObserver, refresh *antigravityRefreshChannel, scan func(*WorkObserver) core.Observed[core.ProcessFacts]) core.RelayResponseEnvelope {
-	request := envelope.Request.(core.RelayRequestReserveIdle)
+// parkRequest is what one request asks of the park decision: the reservation
+// itself, or the question to the agent that has to precede it.
+type parkRequest struct {
+	commandID string
+	minIdleMs uint64
+	question  bool
+}
+
+// parkRequestOf is the park request a relay request carries, or nil.
+func parkRequestOf(request core.RelayRequest) *parkRequest {
+	switch request := request.(type) {
+	case core.RelayRequestReserveIdle:
+		if request.Park != nil {
+			return &parkRequest{commandID: request.CommandID, minIdleMs: request.Park.MinIdleMs}
+		}
+	case core.RelayRequestSubmit:
+		if question, ok := request.Command.(core.RelayCommandParkQuestion); ok {
+			return &parkRequest{commandID: request.CommandID, minIdleMs: question.MinIdleMs, question: true}
+		}
+	default:
+	}
+	return nil
+}
+
+// decidePark answers a park request. scan is scanProcesses outside tests. The
+// caller checks ctx: an answer given after it ended is worth nothing.
+func decidePark(ctx context.Context, relay *RelayCell, envelope core.RelayRequestEnvelope, request parkRequest, preparation core.HarnessPreparation, observer *WorkObserver, refresh *antigravityRefreshChannel, scan func(*WorkObserver) core.Observed[core.ProcessFacts]) core.RelayResponseEnvelope {
 	answer := func(body core.RelayResponseBody) *core.RelayResponseEnvelope {
 		return &core.RelayResponseEnvelope{RequestID: envelope.RequestID, ProtocolVersion: envelope.ProtocolVersion, Body: body}
 	}
 	refuse := func(reason string) *core.RelayResponseEnvelope {
+		if request.question {
+			return answer(core.RelayResponseBodyError{Error: *relayProtocolRefusal(core.RelayErrorCodeInvalidState, reason, false)})
+		}
 		return answer(core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadIdleReservation{Refused: &reason}})
 	}
 	// blocked is the answer when no list of processes could change it.
@@ -46,7 +83,8 @@ func reserveIdleForPark(ctx context.Context, relay *RelayCell, envelope core.Rel
 		if rejection := guard.envelopeRejection(&envelope); rejection != nil {
 			return answer(rejection)
 		}
-		if guard.isQuiesced() {
+		// A question already accepted is answered like any repeated command.
+		if guard.isQuiesced() || (request.question && guard.hasHandledCommand(request.commandID)) {
 			handled := guard.Handle(envelope)
 			return &handled
 		}
@@ -96,10 +134,20 @@ func reserveIdleForPark(ctx context.Context, relay *RelayCell, envelope core.Rel
 		if reason := guard.parkScanBlocker(&learned); reason != "" {
 			return *refuse(reason)
 		}
+		if request.question {
+			guard.parkQuestionGranted = request.commandID
+			defer func() { guard.parkQuestionGranted = "" }()
+			return guard.handleWithPreparation(envelope, nil, preparation)
+		}
+		next := relayStagedSnapshot(&guard.snapshot)
+		next.ReserveParking()
+		if err := guard.commitSnapshot(next); err != nil {
+			return *refuse(fmt.Sprintf("the reservation could not be saved: %s", err))
+		}
 		// The terms are met; what is left is the reservation every
 		// replacement nobody asked for takes.
 		granted := envelope
-		granted.Request = core.RelayRequestReserveIdle{CommandID: request.CommandID, Unrequested: true}
+		granted.Request = core.RelayRequestReserveIdle{CommandID: request.commandID, Unrequested: true}
 		response := guard.handleWithPreparation(granted, nil, preparation)
 		if ok, isOk := response.Body.(core.RelayResponseBodyOk); isOk {
 			if reservation, isReservation := ok.Payload.(core.RelayResponsePayloadIdleReservation); isReservation && reservation.Ordinal == nil {
@@ -115,13 +163,13 @@ func reserveIdleForPark(ctx context.Context, relay *RelayCell, envelope core.Rel
 // takes up an armed retry or an open review at once, a parked one does not.
 // With inventoryPending, a task inventory that is only unknown does not count,
 // because the caller is about to refresh it.
-func (r *DurableRelay) parkBlocker(request *core.RelayRequestReserveIdle, preparation core.HarnessPreparation, inventoryPending bool) string {
+func (r *DurableRelay) parkBlocker(request *parkRequest, preparation core.HarnessPreparation, inventoryPending bool) string {
 	if r.verdictHarness == nil {
 		return "the session has no agent"
 	}
 	// Submitting a command ID again answers with its first ordinal, which
 	// would grant a barrier that may be long gone.
-	if r.hasHandledCommand(request.CommandID) {
+	if r.hasHandledCommand(request.commandID) {
 		return "this reservation was already answered"
 	}
 	if busy := r.suspendBusyReason(preparation); busy != nil {
@@ -135,7 +183,98 @@ func (r *DurableRelay) parkBlocker(request *core.RelayRequestReserveIdle, prepar
 	if r.scheduledWakes > 0 {
 		return fmt.Sprintf("%d wakeup(s) or cron job(s) are scheduled", r.scheduledWakes)
 	}
-	return r.parkIdleTimeBlocker(request.Park.MinIdleMs)
+	inquiry := r.snapshot.CurrentParkInquiry()
+	if !request.question && inquiry != nil {
+		return inquiry.ParkBlocker()
+	}
+	if !request.question {
+		return r.parkIdleTimeBlocker(request.minIdleMs)
+	}
+	if reason := r.parkQuestionBlocker(request.commandID, inquiry); reason != "" {
+		return reason
+	}
+	return r.parkIdleTimeBlocker(request.minIdleMs)
+}
+
+// parkQuestionBlocker is why the agent may not be asked what it waits for, or
+// "". An agent that has no way to answer is not asked: its silence would say
+// nothing.
+func (r *DurableRelay) parkQuestionBlocker(commandID string, inquiry *core.ParkInquiry) string {
+	if r.snapshot.ManagedSubagent {
+		return "a sub-agent is parked by its hand-back, without a question"
+	}
+	if reason := inquiry.QuestionBlocker(); reason != "" {
+		return reason
+	}
+	if commandID != core.ParkQuestionCommandID(inquiry.Since) {
+		return "the session did something since the question was prepared"
+	}
+	if r.parkToolBlocker == nil {
+		return "the agent is not connected"
+	}
+	if *r.parkToolBlocker != "" {
+		return *r.parkToolBlocker
+	}
+	// Claude Code asks a person before every MCP tool call that is not marked
+	// read-only while it plans, whatever its allowed tools say. What the other
+	// agents do in their plan modes is not known.
+	if mode := r.sessionMode(); mode == r.verdictHarness.PlanModeID() {
+		return "the agent is in plan mode, in which a person may have to approve its answer"
+	}
+	return ""
+}
+
+// sessionMode is the agent's current session mode, or "".
+func (r *DurableRelay) sessionMode() string {
+	if mode, ok := r.snapshot.Config["mode"]; ok {
+		return mode
+	}
+	if r.snapshot.Modes != nil {
+		return string(r.snapshot.Modes.CurrentModeID)
+	}
+	return ""
+}
+
+// recordParkAnswer records a call of the park tool: what the agent waits for, or
+// "" when nothing is pending. Only a running turn can make the call: one that
+// arrived later could speak for a turn the agent has not seen.
+func (r *DurableRelay) recordParkAnswer(waitingFor string) error {
+	if r.snapshot.ActivePrompt == nil && r.snapshot.HarnessTurn == nil && !r.snapshot.Goal.Running() {
+		return errors.New("park can be called only while a turn is running")
+	}
+	next := relayStagedSnapshot(&r.snapshot)
+	next.RecordParkAnswer(waitingFor)
+	return r.commitSnapshot(next)
+}
+
+// logParkQuestionEnd reports how the question's turn ended. It is the only
+// report of a failure: the turn was Mjolnir's, not the person's.
+func (r *DurableRelay) logParkQuestionEnd(commandID, outcome string) {
+	inquiry := core.ParkInquiry{}
+	if current := r.snapshot.ParkInquiry; current != nil {
+		inquiry = *current
+	}
+	slog.Info("park question ended", "command_id", commandID, "outcome", outcome,
+		"may_park", inquiry.State == core.ParkStateDone, "waiting_for", inquiry.WaitingFor)
+}
+
+// annotateParkQuestion marks what the park question's turn does, so that every
+// reader of the journal tells an agent that only answers from one that works.
+func (r *DurableRelay) annotateParkQuestion(observation core.RelayObservationSessionUpdate) core.RelayObservationSessionUpdate {
+	active := r.snapshot.ActivePrompt
+	if r.parkAnswerCallsOf != active.CommandID {
+		r.parkAnswerCallsOf, r.parkAnswerCalls = active.CommandID, core.ParkToolCalls{}
+	}
+	if !r.parkAnswerCalls.UsesOtherTool(&observation.Update) {
+		observation.Quiet = true
+		return observation
+	}
+	observation.ParkWork = &core.ParkWork{
+		CommandID:       active.CommandID,
+		AcceptedOrdinal: r.snapshot.HandledCommands[active.CommandID].AcceptedOrdinal,
+		StartedAtMs:     active.StartedAtMs,
+	}
+	return observation
 }
 
 // parkIdleTimeBlocker is why the session has not been idle for minIdleMs, or

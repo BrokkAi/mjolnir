@@ -622,13 +622,15 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		connected.AgentName = &name
 		connected.AgentVersion = agentVersion
 	}
+	mcpHTTP := agentCapabilities.MCPCapabilities != nil && agentCapabilities.MCPCapabilities.HTTP != nil &&
+		*agentCapabilities.MCPCapabilities.HTTP
+	mcpAvailable := !harness.MCPServersNeedAdvertisedHTTP() || mcpHTTP
+	parkBlocker := parkToolBlockerForLaunch(spec, mcpAvailable)
+	connected.ParkToolBlocker = &parkBlocker
 	if err := emit(connected); err != nil {
 		return nil, err
 	}
 
-	mcpHTTP := agentCapabilities.MCPCapabilities != nil && agentCapabilities.MCPCapabilities.HTTP != nil &&
-		*agentCapabilities.MCPCapabilities.HTTP
-	mcpAvailable := !harness.MCPServersNeedAdvertisedHTTP() || mcpHTTP
 	instructions, err := compose(ctx, spec, mcpAvailable, events)
 	if err != nil {
 		return nil, err

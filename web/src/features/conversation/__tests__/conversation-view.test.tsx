@@ -99,6 +99,10 @@ describe('ConversationView', () => {
     expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
     act(() => useSessionStore.getState().applySnapshot(snapshot([liveRow('s1', { waking: true })])));
     expect(screen.getByText('Waking…')).toBeInTheDocument();
+    const idle = liveRow('s1');
+    idle.verdict.waiting_for = 'CI results';
+    act(() => useSessionStore.getState().applySnapshot(snapshot([idle])));
+    expect(screen.getByText('Waiting for: CI results')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('Message the agent…')).toBeEnabled();
   });
 
@@ -543,6 +547,27 @@ describe('ConversationView', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Refresh' }));
     await waitFor(() => expect(useSessionStore.getState().missingSessions.s1).toBeUndefined());
     expect(rowReads).toBe(2);
+  });
+
+  it.each([true, false])('gates Retry move on the Move capability (%s)', offered => {
+    const row = liveRow('s1');
+    row.capabilities.move_session = offered;
+    row.verdict.move_session = 'move_queue_held';
+    row.verdict.move_queue_held = true;
+    row.verdict.move_retry = true;
+    useSessionStore.getState().applySnapshot(snapshot([row]));
+    mockFetch({
+      '/api/v1/sessions/s1/client-state': () => jsonResponse({ draft: '', through_event_ordinal: 0 }),
+    });
+    render(<ConversationView sessionId="s1" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+    if (!offered) {
+      expect(screen.queryByRole('menuitem', { name: /move/i })).not.toBeInTheDocument();
+      return;
+    }
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Retry move' }));
+    expect(useUiStore.getState().route).toEqual({ name: 'move', workspaceId: 'w1', sessionId: 's1' });
   });
 
   it('offers Unmute and Mute in the conversation actions menu', async () => {

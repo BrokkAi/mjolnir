@@ -1177,15 +1177,21 @@ func (t *lifecycleTask) run() {
 	// before BeginUnpark and StartWorkerDurably. A handoff refusal therefore
 	// means no launch was committed; wake does not re-enter the gate afterward.
 	handedOff := kind == lifecycleKindUnpark && result.Err != nil && isUpgradeHandoffRefusal(lifecycleResultError(result.Err))
-	switch kind {
-	case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer, lifecycleKindCreate, lifecycleKindCleanup, lifecycleKindArchiveStopped:
-		handedOff = withOwner(state, func(owner *runtimeStateOwner) bool {
+	stoppedForShutdown := func() bool {
+		return withOwner(state, func(owner *runtimeStateOwner) bool {
 			active, ok := owner.lifecycle[sessionID]
 			return ok && active.control.StoppedForShutdown()
 		})
+	}
+	switch kind {
+	case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer, lifecycleKindCreate, lifecycleKindCleanup, lifecycleKindArchiveStopped:
+		handedOff = stoppedForShutdown()
+	case lifecycleKindPark, lifecycleKindStartupCleanup:
+		// One that finished anyway left nothing for the replacement.
+		handedOff = result.Err != nil && stoppedForShutdown()
 	default:
 	}
-	if handedOff && kind == lifecycleKindCleanup {
+	if handedOff && (kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup) {
 		// The replacement owns the retained locator. This is
 		// neither a teardown failure nor a caller refusal.
 		result = lifecycleResult{Value: daemonLifecycleResultDone{}}

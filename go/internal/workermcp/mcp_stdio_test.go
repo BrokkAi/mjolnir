@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -202,5 +203,36 @@ func TestSocketRequestReportsAClosedSocketAsAnError(t *testing.T) {
 	_, err := SocketRequest[any](socket, jsonvalue.Object{{Key: "ping", Value: true}}, "test", 5*time.Second)
 	if err == nil || !strings.Contains(err.Error(), "closed without a reply") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+// Claude Code rejects a whole reply whose structured content is not an object,
+// and its agent then takes the call for failed.
+func TestOnlyAnObjectIsSentAsStructuredContent(t *testing.T) {
+	for _, check := range []struct {
+		result     any
+		text       string
+		structured any
+	}{
+		{"Recorded. It keeps running.", "Recorded. It keeps running.", nil},
+		{"{not JSON", "{not JSON", nil},
+		{[]any{"one"}, "[\n  \"one\"\n]", nil},
+		{jsonvalue.Object{{Key: "done", Value: true}}, "{\n  \"done\": true\n}", map[string]any{"done": true}},
+	} {
+		output := &mcpSharedWriter{}
+		if err := Serve(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tool","arguments":{}}}`+"\n"), output, MCPServer{
+			Name:  "test",
+			Tools: []any{jsonvalue.Object{{Key: "name", Value: "tool"}, {Key: "inputSchema", Value: jsonvalue.Object{{Key: "type", Value: "object"}}}}},
+			Call:  func(any, bool, *Progress) (any, bool, error) { return check.result, false, nil },
+		}); err != nil {
+			t.Fatal(err)
+		}
+		lines := mcpWrittenLines(t, output)
+		reply, _ := mcpField(lines[len(lines)-1], "result").(map[string]any)
+		structured, sent := reply["structuredContent"]
+		content, _ := reply["content"].([]any)
+		if len(content) != 1 || mcpField(content[0], "text") != check.text || sent != (check.structured != nil) || !reflect.DeepEqual(structured, check.structured) {
+			t.Errorf("%v is sent as %v", check.result, reply)
+		}
 	}
 }

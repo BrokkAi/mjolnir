@@ -694,24 +694,22 @@ func TestUtilMcpAcpRegistrationAndOwnedMcpContract(t *testing.T) {
 		spec.UtilMCPSocket = &UtilMcpSocket{Path: "/worker/util-mcp.sock", GithubSubscribe: false, ProfileRegistration: false}
 		server := claudeServer()
 		capabilities := core.UtilMcpCapabilitiesForHarness(harness)
-		if (server == nil) != capabilities.IsEmpty() {
-			t.Fatalf("%s: server %v", harness, server)
+		if server == nil {
+			t.Fatalf("%s: no server", harness)
 		}
 		owned := ownedACPMCPTools(&spec)
-		if server != nil {
-			if !slices.Equal(server.Args, core.UtilMcpServerArgs("/worker/util-mcp.sock", harness, false)) {
-				t.Fatalf("%s: args %q", harness, server.Args)
-			}
-			index := slices.IndexFunc(owned, func(entry ownedMcpServerTools) bool { return entry.server == core.UtilMCPServer })
-			if index < 0 || !slices.Equal(owned[index].tools, capabilities.ToolNames()) {
-				t.Fatalf("%s: owned %v", harness, owned)
-			}
-			if harness == core.HarnessKindCodex {
-				codex, _ := server.Meta.Get("codex")
-				mode, _ := codex.(jsonvalue.Object).Get("defaultToolsApprovalMode")
-				if mode != "approve" {
-					t.Fatalf("meta %v", server.Meta)
-				}
+		if !slices.Equal(server.Args, core.UtilMcpServerArgs("/worker/util-mcp.sock", harness, false)) {
+			t.Fatalf("%s: args %q", harness, server.Args)
+		}
+		index := slices.IndexFunc(owned, func(entry ownedMcpServerTools) bool { return entry.server == core.UtilMCPServer })
+		if index < 0 || !slices.Equal(owned[index].tools, capabilities.ToolNames()) {
+			t.Fatalf("%s: owned %v", harness, owned)
+		}
+		if harness == core.HarnessKindCodex {
+			codex, _ := server.Meta.Get("codex")
+			mode, _ := codex.(jsonvalue.Object).Get("defaultToolsApprovalMode")
+			if mode != "approve" {
+				t.Fatalf("meta %v", server.Meta)
 			}
 		}
 		if harness == core.HarnessKindAntigravity {

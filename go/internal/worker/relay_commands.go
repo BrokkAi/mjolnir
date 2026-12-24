@@ -524,7 +524,8 @@ func (r *DurableRelay) turnControls() core.TurnControls {
 		controls.Primary = &primary
 		return controls
 	}
-	if len(r.snapshot.QueuedPrompts) > 0 {
+	// Input that waits for the park question to end can only wait for it.
+	if len(r.snapshot.QueuedPrompts) > 0 && !core.IsParkQuestion(r.snapshot.ActivePrompt.CommandID) {
 		head := r.snapshot.QueuedPrompts[0]
 		dispatch, dispatched := r.snapshot.Dispatches[head.CommandID]
 		canSteer := false
@@ -1219,6 +1220,14 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 	}
 	if misnamed {
 		return invalidRequest("a mailbox-wake command ID names only a mailbox wake or the prompt it was saved as")
+	}
+	// The park question is known by its ID as well.
+	_, parkQuestion := command.(core.RelayCommandParkQuestion)
+	if parkQuestion != core.IsParkQuestion(commandID) {
+		return invalidRequest("a park-question command ID names only the park question")
+	}
+	if parkQuestion && r.parkQuestionGranted != commandID {
+		return invalidState("this worker did not look at its processes")
 	}
 	if invalidContext {
 		return invalidRequest("This context command does not support these arguments or attachments")
@@ -2234,7 +2243,7 @@ func (r *DurableRelay) dispatchRelayLocalLifecycle() error {
 			if _, err := r.RecordCommandCompleted(id, core.RelayCommandOutcomeClosed{}); err != nil {
 				return err
 			}
-		case core.RelayCommandAdvanceRecoveryFloor, core.RelayCommandApplyQueuedFor, core.RelayCommandCancel, core.RelayCommandCancelTurn, core.RelayCommandCancelTurnFor, core.RelayCommandCancelTurnTarget, core.RelayCommandCancelUserShell, core.RelayCommandClearContext, core.RelayCommandClearNotifications, core.RelayCommandClearQueuedPrompts, core.RelayCommandCompleteCheckpoint, core.RelayCommandContinueAuthorizedWork, core.RelayCommandDeliverMailboxEvent, core.RelayCommandDismissQuestion, core.RelayCommandGoalControl, core.RelayCommandHandbackReminder, core.RelayCommandHoldFollowUp, core.RelayCommandInstallPromptContext, core.RelayCommandMailboxWake, core.RelayCommandNotificationsRead, core.RelayCommandPrompt, core.RelayCommandRecordLocalFinish, core.RelayCommandRecordLocalHandback, core.RelayCommandRecordNotice, core.RelayCommandReleaseCheckpoint, core.RelayCommandRemoveQueuedPrompt, core.RelayCommandResolveSteering, core.RelayCommandRestoreExecutionMode, core.RelayCommandResumeAfterQuota, core.RelayCommandRunUserShell, core.RelayCommandSeedAssessmentContext, core.RelayCommandSetConfig, core.RelayCommandSetQuotaRecovery, core.RelayCommandSetReviewOpen, core.RelayCommandSetSessionMode, core.RelayCommandSetSubagentWait, core.RelayCommandSteer:
+		case core.RelayCommandAdvanceRecoveryFloor, core.RelayCommandApplyQueuedFor, core.RelayCommandCancel, core.RelayCommandCancelTurn, core.RelayCommandCancelTurnFor, core.RelayCommandCancelTurnTarget, core.RelayCommandCancelUserShell, core.RelayCommandClearContext, core.RelayCommandClearNotifications, core.RelayCommandClearQueuedPrompts, core.RelayCommandCompleteCheckpoint, core.RelayCommandContinueAuthorizedWork, core.RelayCommandDeliverMailboxEvent, core.RelayCommandDismissQuestion, core.RelayCommandGoalControl, core.RelayCommandHandbackReminder, core.RelayCommandHoldFollowUp, core.RelayCommandInstallPromptContext, core.RelayCommandMailboxWake, core.RelayCommandNotificationsRead, core.RelayCommandParkQuestion, core.RelayCommandPrompt, core.RelayCommandRecordLocalFinish, core.RelayCommandRecordLocalHandback, core.RelayCommandRecordNotice, core.RelayCommandReleaseCheckpoint, core.RelayCommandRemoveQueuedPrompt, core.RelayCommandResolveSteering, core.RelayCommandRestoreExecutionMode, core.RelayCommandResumeAfterQuota, core.RelayCommandRunUserShell, core.RelayCommandSeedAssessmentContext, core.RelayCommandSetConfig, core.RelayCommandSetQuotaRecovery, core.RelayCommandSetReviewOpen, core.RelayCommandSetSessionMode, core.RelayCommandSetSubagentWait, core.RelayCommandSteer:
 			panic("unreachable")
 		}
 	}
@@ -2673,6 +2682,9 @@ func (r *DurableRelay) RecordCommandCompleted(commandID string, outcome core.Rel
 	if err != nil {
 		return 0, err
 	}
+	if finishesTurn && core.IsParkQuestion(commandID) {
+		r.logParkQuestionEnd(commandID, prompt.StopReason)
+	}
 	if finishesTurn && !r.snapshot.Goal.Running() {
 		if err := r.persistActivityTransition(); err != nil {
 			return 0, err
@@ -2721,6 +2733,9 @@ func (r *DurableRelay) RecordCommandRejected(commandID string, reason core.Outco
 	ordinal, err := r.appendRelayEvent(&commandID, rejected.Observation)
 	if err != nil {
 		return 0, err
+	}
+	if core.IsParkQuestion(commandID) {
+		r.logParkQuestionEnd(commandID, message)
 	}
 	if err := r.ensureInitialCommandsSucceeded(); err != nil {
 		return 0, err
@@ -2812,6 +2827,9 @@ func (r *DurableRelay) RecordCommandInterrupted(commandID string, reason core.Ou
 	}
 	if err := r.ensureInitialCommandsSucceeded(); err != nil {
 		return 0, err
+	}
+	if core.IsParkQuestion(commandID) {
+		r.logParkQuestionEnd(commandID, message)
 	}
 	if command == core.RelayCommandKindPrompt {
 		if err := r.persistActivityTransition(); err != nil {
@@ -3270,6 +3288,10 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 		return nil, errors.New("unsupported mailbox hook event")
 	}
 	empty := core.RelayResponsePayloadMailboxDrained{}
+	// The park question takes no mail with it.
+	if r.snapshot.ActivePrompt != nil && core.IsParkQuestion(r.snapshot.ActivePrompt.CommandID) {
+		return empty, nil
+	}
 	if gate := r.drainGateSnapshot(); !drainNeedsLock(&gate, hookEvent, conversationID) {
 		return empty, nil
 	}

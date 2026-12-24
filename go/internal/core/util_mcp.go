@@ -31,10 +31,11 @@ const (
 	UtilMcpCapabilityCron
 	UtilMcpCapabilityScheduleWakeup
 	UtilMcpCapabilityGithubSubscribe
+	UtilMcpCapabilityPark
 )
 
 // UtilMcpCapabilities is the utility tools a harness lacks a native
-// equivalent for.
+// equivalent for, and park, which every harness gets.
 type UtilMcpCapabilities struct {
 	capabilities []UtilMcpCapability
 }
@@ -65,10 +66,8 @@ func UtilMcpCapabilitiesForLaunch(harness HarnessKind, githubSubscribe bool) Uti
 	if githubSubscribe {
 		capabilities = append(capabilities, UtilMcpCapabilityGithubSubscribe)
 	}
-	return UtilMcpCapabilities{capabilities: capabilities}
+	return UtilMcpCapabilities{capabilities: append(capabilities, UtilMcpCapabilityPark)}
 }
-
-func (c UtilMcpCapabilities) IsEmpty() bool { return len(c.capabilities) == 0 }
 
 func (c UtilMcpCapabilities) Contains(capability UtilMcpCapability) bool {
 	return slices.Contains(c.capabilities, capability)
@@ -93,6 +92,8 @@ func (c UtilMcpCapabilities) ToolNames() []string {
 			names = append(names, "schedule_wakeup")
 		case UtilMcpCapabilityGithubSubscribe:
 			names = append(names, GithubSubscribeTools[:]...)
+		case UtilMcpCapabilityPark:
+			names = append(names, ParkToolName)
 		}
 	}
 	return names

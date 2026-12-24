@@ -157,6 +157,8 @@ func (b RuntimeBootstrap) IntoReplica() RuntimeReplica {
 // SessionVerdict is session facts and action offers from the daemon's
 // capture. Every field defaults when absent (serde default).
 type SessionVerdict struct {
+	// WaitingFor is the agent's answer for an otherwise idle row.
+	WaitingFor        string                      `json:"waiting_for,omitempty"`
 	Transition        *core.SessionTransitionKind `json:"transition"`
 	TransitionFailure *core.SessionTransitionKind `json:"transition_failure"`
 	LiveDashboard     bool                        `json:"live_dashboard"`

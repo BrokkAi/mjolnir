@@ -257,6 +257,9 @@ type LaunchSpec struct {
 	AdditionalDirectories []string
 	ToolCacheDirectories  []string
 	ProjectMemory         *core.ProjectMemoryLaunchConfig
+	// KimiRulesStaged is whether the session's private Kimi home allows the
+	// tools of Mjolnir's servers.
+	KimiRulesStaged bool
 
 	// ExtraMCPServers are the configured stdio MCP servers this session gets
 	// beyond Mjolnir's own: those of the global `[mcp]` configuration, and for
@@ -321,7 +324,11 @@ type LaunchSpec struct {
 	// this nil; a non-nil pointer whose value is gone means the owner went
 	// away.
 	TerminalOwner *weak.Pointer[RelayCell]
-	TurnContext   *transcript.TurnContext
+	// OwnChildren records the guardian's reviewer as Mjolnir's own process,
+	// so no scan reports it as the agent's work. Nil on a connection whose
+	// processes nothing scans.
+	OwnChildren *ObserverChildren
+	TurnContext *transcript.TurnContext
 	// Verdict is retained for source compatibility. Active ACP turns never
 	// consult Jev; completed-turn classification belongs to the durable relay
 	// coordinator.
@@ -567,10 +574,7 @@ func extraMCP(spec *LaunchSpec) []schema.McpServer {
 // ACP rather than through the staged profile.
 func claudeACPMCP(spec *LaunchSpec) *schema.McpServer {
 	socket := spec.UtilMCPSocket
-	if socket == nil {
-		return nil
-	}
-	if socket.ProfileRegistration || core.UtilMcpCapabilitiesForLaunch(spec.Harness, socket.GithubSubscribe).IsEmpty() {
+	if socket == nil || socket.ProfileRegistration {
 		return nil
 	}
 	server := stdioMCPServer(approveOwnedMCP(spec, schema.McpServerStdio{
@@ -677,6 +681,37 @@ func ownedACPMCPTools(spec *LaunchSpec) []ownedMcpServerTools {
 		})
 	}
 	return owned
+}
+
+// parkToolBlockerForLaunch is why the agent of this launch cannot call the park
+// tool, or not without a person's approval, or "". mcpAvailable is whether its
+// bridge takes the servers it is offered.
+func parkToolBlockerForLaunch(spec *LaunchSpec, mcpAvailable bool) string {
+	const approval = "a person would have to approve the agent's answer"
+	if spec.UtilMCPSocket == nil || !mcpAvailable {
+		return "the agent is not offered the park tool"
+	}
+	if spec.ExecutionPolicy != core.ExecutionPolicyConfiguredApprovals {
+		return ""
+	}
+	switch spec.Harness {
+	// Mjolnir's servers are trusted by the session's allowed tools (Claude),
+	// the server's approval mode (Codex), a grant (Antigravity) and the
+	// worker's own answer (DSH). Muse's reviewer answers, never a person.
+	case core.HarnessKindClaude, core.HarnessKindCodex, core.HarnessKindAntigravity, core.HarnessKindDsh, core.HarnessKindMuse:
+		return ""
+	case core.HarnessKindKimi:
+		if spec.KimiRulesStaged {
+			return ""
+		}
+		return approval
+	// These send the call to Mjolnir as a permission request, which a person
+	// may have to answer.
+	case core.HarnessKindOpenCode, core.HarnessKindGrok, core.HarnessKindCopilot, core.HarnessKindVibe,
+		core.HarnessKindMcode, core.HarnessKindMuseNative:
+		return approval
+	}
+	panic(fmt.Sprintf("unknown harness kind %q", string(spec.Harness)))
 }
 
 // approveOwnedMCP: only owned registrations opt in; yolo and other

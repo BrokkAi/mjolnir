@@ -19,6 +19,23 @@ func stageVibeWorkspaceTrust(spec *LaunchSpec) error {
 	if home == "" {
 		return nil // A standalone bridge can manage its own home.
 	}
+	trusted, err := vibeWorkspaceRoots(spec)
+	if err != nil {
+		return err
+	}
+	var body bytes.Buffer
+	if err := toml.NewEncoder(&body).Encode(map[string][]string{"trusted": trusted}); err != nil {
+		return fmt.Errorf("encode Mistral Vibe workspace trust: %w", err)
+	}
+	if err := core.AtomicWrite(filepath.Join(home, "trusted_folders.toml"), body.Bytes()); err != nil {
+		return fmt.Errorf("write Mistral Vibe workspace trust: %w", err)
+	}
+	return nil
+}
+
+// vibeWorkspaceRoots are the session's workspace directories as Vibe resolves
+// them, the working directory first.
+func vibeWorkspaceRoots(spec *LaunchSpec) ([]string, error) {
 	resolve := func(directory string) (string, error) {
 		absolute, err := core.AbsolutePath(directory)
 		if err != nil {
@@ -28,9 +45,9 @@ func stageVibeWorkspaceTrust(spec *LaunchSpec) error {
 	}
 	cwd, err := resolve(spec.Cwd)
 	if err != nil {
-		return fmt.Errorf("resolve Mistral Vibe workspace %q: %w", spec.Cwd, err)
+		return nil, fmt.Errorf("resolve Mistral Vibe workspace %q: %w", spec.Cwd, err)
 	}
-	trusted := []string{cwd}
+	roots := []string{cwd}
 	for _, directory := range spec.AdditionalDirectories {
 		path := directory
 		if !filepath.IsAbs(path) {
@@ -42,16 +59,9 @@ func stageVibeWorkspaceTrust(spec *LaunchSpec) error {
 				"directory", directory, "error", err)
 			continue
 		}
-		if !slices.Contains(trusted, resolved) {
-			trusted = append(trusted, resolved)
+		if !slices.Contains(roots, resolved) {
+			roots = append(roots, resolved)
 		}
 	}
-	var body bytes.Buffer
-	if err := toml.NewEncoder(&body).Encode(map[string][]string{"trusted": trusted}); err != nil {
-		return fmt.Errorf("encode Mistral Vibe workspace trust: %w", err)
-	}
-	if err := core.AtomicWrite(filepath.Join(home, "trusted_folders.toml"), body.Bytes()); err != nil {
-		return fmt.Errorf("write Mistral Vibe workspace trust: %w", err)
-	}
-	return nil
+	return roots, nil
 }

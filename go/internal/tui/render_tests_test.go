@@ -3708,7 +3708,15 @@ func TestGoldenDashboardSessionRender(t *testing.T) {
 
 	dashboard := dashboardWithSession(runningSession())
 	applyMaterializedTranscript(dashboard, numberedConversation(2))
-	clearSessionActivity(dashboard, "session-1")
+	clearSessionActivity(dashboard, id)
+	dashboard.SetSessionAttentionFor(id, core.SessionAttentionIdle)
+	idle := dashboard.verdict(id)
+	waiting := idle
+	waiting.OwnIdle, waiting.SubtreeIdle = true, true
+	waiting.WaitingFor = "CI results"
+	dashboard.setSessionVerdict(id, waiting)
+	renderAppendDashboardGolden(&output, "waiting for a job", 120, 30, dashboard)
+	dashboard.setSessionVerdict(id, idle)
 	dashboard.SetSessionAttentionFor("session-1", core.SessionAttentionUnread)
 	detail := (*dashboard.sessionDetails.Mut())["session-1"]
 	detail.queuedPrompts = append(detail.queuedPrompts, queuedPrompt("queued-1", "later"))
