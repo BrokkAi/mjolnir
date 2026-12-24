@@ -5227,13 +5227,18 @@ func (l *TargetsTargetLocator) ContainerEngine() (string, bool) {
 // even though OCI exec fails and `podman start` is a no-op; Probe verifies a
 // reported-running container accepts exec, and Stop reconciles a proven-dead
 // container back to a startable stopped state before Start runs.
+//
+// ContainerKey uniquely identifies the container across every session sharing
+// it (owner and borrowed sub-agents) so recovery transitions serialize on one
+// decision point per container.
 type TargetRecoveryPlan struct {
-	Exists    CommandSpec
-	Inspect   CommandSpec
-	Probe     *CommandSpec
-	Stop      *CommandSpec
-	Start     CommandSpec
-	SessionID string
+	Exists       CommandSpec
+	Inspect      CommandSpec
+	Probe        *CommandSpec
+	Stop         *CommandSpec
+	Start        CommandSpec
+	SessionID    string
+	ContainerKey string
 }
 
 // TargetRecoveryOutcome is what recovering a target did.

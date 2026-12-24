@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -468,6 +469,293 @@ func TestDockerTargetRecoveryHasNoPodmanProbeOrStop(t *testing.T) {
 	}
 	if plan.Probe != nil || plan.Stop != nil {
 		t.Fatalf("Docker recovery plan should not set Probe/Stop: %+v", plan)
+	}
+}
+
+type stalePodmanRaceEngine struct {
+	mu             sync.Mutex
+	ownerSession   string
+	dbStatus       string
+	alive          bool
+	stops          int
+	starts         int
+	stoppedLive    bool
+	sawStopping    bool
+	stopEntered    chan struct{}
+	releaseStop    chan struct{}
+	stopSignalOnce sync.Once
+}
+
+func (e *stalePodmanRaceEngine) newExecutor() *testExecutor {
+	exec := &testExecutor{}
+	exec.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		switch command.Purpose {
+		case "check for Mjolnir session container":
+			return podmanOutput(""), nil
+		case "inspect Mjolnir session container":
+			e.mu.Lock()
+			status := e.dbStatus
+			if status == "stopping" {
+				e.sawStopping = true
+			}
+			owner := e.ownerSession
+			e.mu.Unlock()
+			return podmanInspection(status, owner, "true"), nil
+		case "probe running Mjolnir session container":
+			e.mu.Lock()
+			alive := e.alive
+			e.mu.Unlock()
+			if alive {
+				return podmanOutput(""), nil
+			}
+			return core.CommandOutput{
+				Status: 255,
+				Stderr: []byte("Error: OCI runtime error: crun: the container `84f944b60b4915baffae59f396d346335349024ae71327efa37ab6d395c540b1` is not running"),
+			}, nil
+		case "stop stale Mjolnir session container":
+			e.mu.Lock()
+			if e.alive {
+				e.stoppedLive = true
+			}
+			e.stops++
+			e.dbStatus = "stopping"
+			e.mu.Unlock()
+			if e.stopEntered != nil {
+				e.stopSignalOnce.Do(func() { close(e.stopEntered) })
+			}
+			if e.releaseStop != nil {
+				<-e.releaseStop
+			}
+			e.mu.Lock()
+			e.dbStatus = "exited"
+			e.alive = false
+			e.mu.Unlock()
+			return core.CommandOutput{
+				Status: 255,
+				Stderr: []byte("Error: container 84f944b6 conmon exited prematurely, exit code could not be retrieved: conmon process killed"),
+			}, nil
+		case "start stopped Mjolnir session container":
+			e.mu.Lock()
+			e.starts++
+			e.dbStatus = "running"
+			e.alive = true
+			e.mu.Unlock()
+			return podmanOutput("container-id\n"), nil
+		default:
+			return core.CommandOutput{}, fmt.Errorf("unexpected command purpose %q", command.Purpose)
+		}
+	}
+	return exec
+}
+
+func TestConcurrentStalePodmanRecoverySerializesAcrossSharedContainer(t *testing.T) {
+	ownerSession := "018f9dd2-a3b4-7c8d-9000-123456789aa1"
+	childA := "018f9dd2-a3b4-7c8d-9000-123456789aa2"
+	childB := "018f9dd2-a3b4-7c8d-9000-123456789aa3"
+	name := mustResourceName(t, ownerSession)
+
+	parentLocator := localPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{})
+	childALocator := localPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{})
+	childALocator.BorrowedFrom = &ownerSession
+	childBLocator := localPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{})
+	childBLocator.BorrowedFrom = &ownerSession
+
+	parentPlan, err := TargetRecoveryPlan(parentLocator, ownerSession)
+	if err != nil || parentPlan == nil {
+		t.Fatalf("%v %v", parentPlan, err)
+	}
+	parkedA, err := ParkedContainerOf(childALocator, childA)
+	if err != nil || parkedA == nil {
+		t.Fatalf("%v %v", parkedA, err)
+	}
+	parkedB, err := ParkedContainerOf(childBLocator, childB)
+	if err != nil || parkedB == nil {
+		t.Fatalf("%v %v", parkedB, err)
+	}
+	if parentPlan.ContainerKey == "" || parentPlan.ContainerKey != parkedA.plan.ContainerKey || parentPlan.ContainerKey != parkedB.plan.ContainerKey {
+		t.Fatalf("shared container must produce identical lock keys: parent=%q a=%q b=%q",
+			parentPlan.ContainerKey, parkedA.plan.ContainerKey, parkedB.plan.ContainerKey)
+	}
+
+	engine := &stalePodmanRaceEngine{
+		ownerSession: ownerSession,
+		dbStatus:     "running",
+		alive:        false,
+		stopEntered:  make(chan struct{}),
+		releaseStop:  make(chan struct{}),
+	}
+
+	// Start child A's recovery and pause it mid-stop.
+	errA := make(chan error, 1)
+	go func() {
+		errA <- parkedA.Start(engine.newExecutor())
+	}()
+	<-engine.stopEntered
+
+	// Concurrently wake sibling child B and recover the owning parent while A is
+	// mid-reconciliation, plus observe parked state.
+	errB := make(chan error, 1)
+	go func() {
+		errB <- parkedB.Start(engine.newExecutor())
+	}()
+	type parentResult struct {
+		outcome core.TargetRecoveryOutcome
+		err     error
+	}
+	resP := make(chan parentResult, 1)
+	go func() {
+		outcome, err := EnsureRecoveryTargetRunning(engine.newExecutor(), parentPlan)
+		resP <- parentResult{outcome: outcome, err: err}
+	}()
+	type stateResult struct {
+		state ContainerState
+		err   error
+	}
+	resState := make(chan stateResult, 1)
+	go func() {
+		state, err := parkedB.State(engine.newExecutor())
+		resState <- stateResult{state: state, err: err}
+	}()
+
+	// Wait until all three concurrent contenders have registered as waiters on
+	// the same recovery lock entry.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		containerRecoveryLockMu.Lock()
+		entry := containerRecoveryLockTable[parentPlan.ContainerKey]
+		refs := 0
+		if entry != nil {
+			refs = entry.refs
+		}
+		containerRecoveryLockMu.Unlock()
+		if refs == 4 {
+			break
+		}
+		if time.Now().After(deadline) {
+			close(engine.releaseStop)
+			t.Fatalf("expected 4 serialized contenders on %q, got refs=%d", parentPlan.ContainerKey, refs)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	close(engine.releaseStop)
+
+	if err := <-errA; err != nil {
+		t.Fatalf("child A Start: %v", err)
+	}
+	if err := <-errB; err != nil {
+		t.Fatalf("child B Start: %v", err)
+	}
+	if r := <-resP; r.err != nil || r.outcome != core.TargetRecoveryOutcomeAlreadyRunning {
+		t.Fatalf("parent EnsureRecoveryTargetRunning = (%v, %v), want AlreadyRunning", r.outcome, r.err)
+	}
+	if r := <-resState; r.err != nil || r.state != ContainerStateRunning {
+		t.Fatalf("concurrent State = (%v, %v), want ContainerStateRunning", r.state, r.err)
+	}
+
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	if engine.stoppedLive {
+		t.Fatal("a concurrent caller stopped the freshly restarted live container")
+	}
+	if engine.sawStopping {
+		t.Fatal("a concurrent caller observed transient \"stopping\" state during reconciliation")
+	}
+	if engine.stops != 1 || engine.starts != 1 {
+		t.Fatalf("expected exactly 1 stop and 1 start across all callers, got stops=%d starts=%d", engine.stops, engine.starts)
+	}
+
+	containerRecoveryLockMu.Lock()
+	_, leaked := containerRecoveryLockTable[parentPlan.ContainerKey]
+	containerRecoveryLockMu.Unlock()
+	if leaked {
+		t.Fatal("container recovery lock entry leaked after all callers finished")
+	}
+}
+
+type cancellingRecoveryExecutor struct {
+	testExecutor
+	cancelled atomic.Bool
+	paused    atomic.Bool
+}
+
+func (e *cancellingRecoveryExecutor) CancellationRequested() bool {
+	return e.cancelled.Load()
+}
+
+func (e *cancellingRecoveryExecutor) CancellationRequestedWithoutDeadline() bool {
+	return e.cancelled.Load()
+}
+
+func (e *cancellingRecoveryExecutor) PauseDeadline() *core.DeadlinePause {
+	e.paused.Store(true)
+	return core.DeadlinePauseNone()
+}
+
+func TestContainerRecoveryLockHonorsCancellationAndPausesDeadline(t *testing.T) {
+	ownerSession := "018f9dd2-a3b4-7c8d-9000-123456789ab1"
+	name := mustResourceName(t, ownerSession)
+	plan, err := TargetRecoveryPlan(localPodmanLocator(name, core.TargetsPodmanWorkspaceLocator{}), ownerSession)
+	if err != nil || plan == nil {
+		t.Fatalf("%v %v", plan, err)
+	}
+	engine := &stalePodmanRaceEngine{
+		ownerSession: ownerSession,
+		dbStatus:     "running",
+		alive:        false,
+		stopEntered:  make(chan struct{}),
+		releaseStop:  make(chan struct{}),
+	}
+
+	holderDone := make(chan error, 1)
+	go func() {
+		_, err := EnsureRecoveryTargetRunning(engine.newExecutor(), plan)
+		holderDone <- err
+	}()
+	<-engine.stopEntered
+
+	waiterExec := &cancellingRecoveryExecutor{}
+	waiterExec.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		t.Errorf("cancelled waiter must not execute %q", command.Purpose)
+		return core.CommandOutput{}, nil
+	}
+	waiterDone := make(chan error, 1)
+	go func() {
+		_, err := EnsureRecoveryTargetRunning(waiterExec, plan)
+		waiterDone <- err
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !waiterExec.paused.Load() {
+		if time.Now().After(deadline) {
+			close(engine.releaseStop)
+			t.Fatal("contended waiter did not pause its deadline")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	waiterExec.cancelled.Store(true)
+
+	select {
+	case err := <-waiterDone:
+		if !errors.Is(err, core.ErrOperationCancelled) {
+			close(engine.releaseStop)
+			t.Fatalf("expected ErrOperationCancelled, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		close(engine.releaseStop)
+		t.Fatal("cancelled waiter did not abort promptly")
+	}
+
+	close(engine.releaseStop)
+	if err := <-holderDone; err != nil {
+		t.Fatalf("holder failed: %v", err)
+	}
+
+	containerRecoveryLockMu.Lock()
+	_, leaked := containerRecoveryLockTable[plan.ContainerKey]
+	containerRecoveryLockMu.Unlock()
+	if leaked {
+		t.Fatal("container recovery lock entry leaked after cancelled waiter")
 	}
 }
 

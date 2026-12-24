@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -205,7 +207,115 @@ func containerRecoveryPlan(locator *core.TargetsTargetLocator, ownerID string) *
 	exists = endpoint.HostCommand(core.SshTrafficClassControl, exists)
 	inspect = endpoint.HostCommand(core.SshTrafficClassControl, inspect)
 	start = endpoint.HostCommand(core.SshTrafficClassControl, start)
-	return &core.TargetRecoveryPlan{Exists: exists, Inspect: inspect, Probe: probe, Stop: stop, Start: start, SessionID: ownerID}
+	return &core.TargetRecoveryPlan{
+		Exists:       exists,
+		Inspect:      inspect,
+		Probe:        probe,
+		Stop:         stop,
+		Start:        start,
+		SessionID:    ownerID,
+		ContainerKey: containerRecoveryKey(endpoint),
+	}
+}
+
+func containerRecoveryKey(endpoint core.ContainerEndpoint) string {
+	var b strings.Builder
+	b.WriteString(endpoint.Engine)
+	b.WriteByte(0)
+	if endpoint.SSH != nil {
+		b.WriteString(endpoint.SSH.Destination)
+		for _, arg := range endpoint.SSH.SSHArgs {
+			b.WriteByte(0)
+			b.WriteString(arg)
+		}
+	}
+	b.WriteByte(0)
+	b.WriteString(endpoint.ContainerID)
+	return b.String()
+}
+
+func recoveryLockKey(plan *core.TargetRecoveryPlan) string {
+	if plan.ContainerKey != "" {
+		return plan.ContainerKey
+	}
+	if plan.SessionID != "" {
+		return "session\x00" + plan.SessionID
+	}
+	return ""
+}
+
+type containerRecoveryLockEntry struct {
+	ch   chan struct{}
+	refs int
+}
+
+var (
+	containerRecoveryLockMu    sync.Mutex
+	containerRecoveryLockTable = map[string]*containerRecoveryLockEntry{}
+)
+
+// acquireContainerRecoveryLock serializes target recovery observations and
+// transitions per shared container so concurrent wakes or recoveries on the
+// same container cannot observe a stale state and stop a freshly restarted one.
+func acquireContainerRecoveryLock(key string, executor core.CommandExecutor) (func(), error) {
+	if key == "" {
+		return func() {}, nil
+	}
+	if executor.CancellationRequested() {
+		return nil, core.OperationCancelled("container recovery cancelled")
+	}
+
+	containerRecoveryLockMu.Lock()
+	entry := containerRecoveryLockTable[key]
+	if entry == nil {
+		entry = &containerRecoveryLockEntry{ch: make(chan struct{}, 1)}
+		entry.ch <- struct{}{}
+		containerRecoveryLockTable[key] = entry
+	}
+	entry.refs++
+	containerRecoveryLockMu.Unlock()
+
+	releaseRef := func() {
+		containerRecoveryLockMu.Lock()
+		entry.refs--
+		if entry.refs == 0 && containerRecoveryLockTable[key] == entry {
+			delete(containerRecoveryLockTable, key)
+		}
+		containerRecoveryLockMu.Unlock()
+	}
+
+	select {
+	case <-entry.ch:
+		return func() {
+			entry.ch <- struct{}{}
+			releaseRef()
+		}, nil
+	default:
+	}
+
+	pause := executor.PauseDeadline()
+	defer pause.End()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if executor.CancellationRequestedWithoutDeadline() {
+			releaseRef()
+			return nil, core.OperationCancelled("container recovery cancelled")
+		}
+		select {
+		case <-entry.ch:
+			if executor.CancellationRequestedWithoutDeadline() {
+				entry.ch <- struct{}{}
+				releaseRef()
+				return nil, core.OperationCancelled("container recovery cancelled")
+			}
+			return func() {
+				entry.ch <- struct{}{}
+				releaseRef()
+			}, nil
+		case <-ticker.C:
+		}
+	}
 }
 
 // ParkedContainer is the container a parked session's worker runs in, its
@@ -233,11 +343,18 @@ func ParkedContainerOf(locator *core.TargetsTargetLocator, sessionID string) (*P
 	return &ParkedContainer{endpoint: endpoint, plan: containerRecoveryPlan(locator, owner)}, nil
 }
 
-// State inspects the container without starting it.
+// State inspects the container without starting it. It serializes behind any
+// in-flight recovery of the same container so callers do not observe transient
+// states such as "stopping" during stale-container reconciliation.
 func (p *ParkedContainer) State(executor core.CommandExecutor) (ContainerState, error) {
 	if p.plan == nil {
 		return appleContainerState(p.endpoint, executor)
 	}
+	unlock, err := acquireContainerRecoveryLock(recoveryLockKey(p.plan), executor)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	return recoveryTargetState(executor, p.plan)
 }
 
@@ -287,6 +404,11 @@ func EnsureRecoveryTargetRunning(executor core.CommandExecutor, plan *core.Targe
 	if plan == nil {
 		return core.TargetRecoveryOutcomeNotRequired, nil
 	}
+	unlock, err := acquireContainerRecoveryLock(recoveryLockKey(plan), executor)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	state, err := recoveryTargetDetailedState(executor, plan)
 	if err != nil {
 		return 0, err
