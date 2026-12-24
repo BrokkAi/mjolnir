@@ -13602,6 +13602,7 @@
     },
     "Project %s is no longer configured.": {
       "in": [
+        "internal/tui/availability.go",
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },

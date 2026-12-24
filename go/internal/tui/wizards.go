@@ -185,7 +185,8 @@ type NewWizard struct {
 	step        WizardStep
 
 	profilePicker
-	bundle int
+	// bundle is the chosen project, by id; empty while none is configured.
+	bundle string
 	// target is the chosen target template, by id.
 	target string
 	// targetStepSkipped says the draft passed the target step without
@@ -1006,7 +1007,9 @@ type ResumeWizard struct {
 	step             WizardStep
 
 	picker profilePicker
-	target int
+	// target is the chosen target template, by id. TargetID also applies the
+	// destination a retry or a sub-agent's Move is held to.
+	target string
 	// targetStepSkipped says the draft passed the target step without
 	// showing it, because that step offered one target and nothing else to
 	// decide. Back and the step numbers in the title then leave that step
@@ -1194,12 +1197,10 @@ func (w *NewWizard) newBundleSourcesForSubmit() []string {
 	return sources
 }
 
-func nthBundleKey(config *core.Config, recency []wiretypes.LaunchRecency, index int) string {
-	ids := bundleIDsByRecentCreation(config, recency)
-	if index < 0 || index >= len(ids) {
-		panic("wizard is only opened for non-empty configuration")
-	}
-	return ids[index]
+// bundleRow is where the chosen project is drawn in the project list, which
+// moves as projects are added and launched.
+func (w *NewWizard) bundleRow(dashboard *DashboardState) int {
+	return max(slices.Index(bundleIDsByRecentCreation(dashboard.config.Get(), dashboard.launchRecency), w.bundle), 0)
 }
 
 // mostRecentConfiguredSession is the newest launch whose profile, project
