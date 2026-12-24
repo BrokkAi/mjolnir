@@ -738,7 +738,7 @@ func configureAntigravityMailboxHook(root string, sessionID string, home string)
 		regularFileOrAbsent(pluginJSONPath) &&
 		regularFileOrAbsent(hooksJSONPath)
 	if !safe {
-		slog.Warn("skipping Antigravity mailbox hook setup: profile path is not a private staged directory", "path", home)
+		slog.Warn("skipping Antigravity mailbox hook setup: profile path is not a private staged directory; mailbox events will deliver at turn boundaries", "path", home)
 		return false, nil
 	}
 

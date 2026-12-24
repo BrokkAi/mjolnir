@@ -644,3 +644,41 @@ func TestYankKeepsTheDraftWithinTheImageLimit(t *testing.T) {
 		t.Fatalf("notice = %q", notice)
 	}
 }
+
+func TestChatHidesMailboxWakesFromVisibleQueue(t *testing.T) {
+	wakeID := "mailbox-wake-12345678"
+	restartWakeID := core.RestartContinuationID(wakeID)
+	materialized := core.MaterializedSessionEmpty("test")
+	materialized.QueuedPrompts = []core.MaterializedQueuedPrompt{
+		{CommandID: wakeID, Kind: core.QueuedCommandKindPrompt{}, Content: []any{}, QueuedAtMs: 1},
+		{CommandID: "user-prompt-1", Kind: core.QueuedCommandKindPrompt{}, Content: []any{map[string]any{"type": "text", "text": "hello"}}, QueuedAtMs: 2},
+		{CommandID: restartWakeID, Kind: core.QueuedCommandKindPrompt{}, Content: []any{}, QueuedAtMs: 3},
+	}
+	chat := newSubmissionChat()
+	chat.ApplyMaterialized(&materialized, nil, nil)
+	if len(chat.queuedPrompts) != 1 || chat.queuedPrompts[0].id != "user-prompt-1" || chat.queuedPrompts[0].text != "hello" {
+		t.Fatalf("materialized visible queue = %#v", chat.queuedPrompts)
+	}
+
+	snapshot := core.WorkerSnapshotSummary("test", core.WorkerPhaseRunning, 1)
+	snapshot.QueuedPrompts = []core.QueuedPrompt{
+		{ID: wakeID, Kind: core.QueuedCommandKindPrompt{}, Text: ""},
+		{ID: "user-prompt-2", Kind: core.QueuedCommandKindPrompt{}, Text: "follow up"},
+	}
+	fromSnap := NewChatState(&snapshot, nil)
+	if len(fromSnap.queuedPrompts) != 1 || fromSnap.queuedPrompts[0].id != "user-prompt-2" {
+		t.Fatalf("snapshot visible queue = %#v", fromSnap.queuedPrompts)
+	}
+	fromSnap.ApplyEvents([]core.SequencedEvent{
+		{Seq: 2, Event: core.WorkerEventQueuedPromptAdded{Prompt: core.QueuedPrompt{ID: restartWakeID, Kind: core.QueuedCommandKindPrompt{}}}},
+		{Seq: 3, Event: core.WorkerEventQueuedPromptPromoted{Prompt: core.QueuedPrompt{ID: restartWakeID, Kind: core.QueuedCommandKindPrompt{}}}},
+	})
+	if len(fromSnap.queuedPrompts) != 1 || fromSnap.queuedPrompts[0].id != "user-prompt-2" {
+		t.Fatalf("post-event visible queue = %#v", fromSnap.queuedPrompts)
+	}
+	for _, entry := range fromSnap.entries.All() {
+		if entry.Role == core.ChatRoleUser {
+			t.Fatalf("wake promotion emitted user entry: %#v", entry)
+		}
+	}
+}
