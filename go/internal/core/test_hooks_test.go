@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -37,11 +38,15 @@ func TestReachTestHookPublishesAWholeMarkerAndKeepsTheFirst(t *testing.T) {
 		reached := filepath.Join(directory, name+".reached")
 		// Each reader takes the marker the moment it appears, as a waiting
 		// test does. ReadSharedFile lets Windows remove the staged file meanwhile.
+		// Once the hook has returned, a missing marker is a failure.
+		var returned atomic.Bool
 		var readers sync.WaitGroup
 		for range 4 {
 			readers.Go(func() {
+				last := returned.Load()
 				body, err := ReadSharedFile(reached)
-				for errors.Is(err, fs.ErrNotExist) && t.Context().Err() == nil {
+				for errors.Is(err, fs.ErrNotExist) && !last {
+					last = returned.Load()
 					body, err = ReadSharedFile(reached)
 				}
 				if err != nil || string(body) != want {
@@ -49,10 +54,12 @@ func TestReachTestHookPublishesAWholeMarkerAndKeepsTheFirst(t *testing.T) {
 				}
 			})
 		}
-		if err := ReachTestHook(name); err != nil {
+		err := ReachTestHook(name)
+		returned.Store(true)
+		readers.Wait()
+		if err != nil {
 			t.Fatal(err)
 		}
-		readers.Wait()
 		if entries, err := os.ReadDir(directory); err != nil || len(entries) != 2 {
 			t.Fatalf("hook directory holds %v, error %v; want the marker and its continuation", entries, err)
 		}
