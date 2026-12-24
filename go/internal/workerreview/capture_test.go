@@ -657,10 +657,11 @@ func TestPushCaptureShowsSubmoduleChangesThatDiffSettingsIgnore(t *testing.T) {
 	temp := pushTestRepository(t)
 	root := filepath.Join(temp, "checkout")
 	start := testsGit(root, "rev-parse", "HEAD")
-	testsGit(root, "config", "diff.ignoreSubmodules", "all")
 	testsGit(root, "checkout", "-qb", "feature")
 	testsGit(root, "update-index", "--add", "--cacheinfo", "160000,"+start+",vendored")
 	testsGit(root, "commit", "-qm", "point at a submodule commit")
+	// Set after the commit: older Git refuses to commit a change it ignores.
+	testsGit(root, "config", "diff.ignoreSubmodules", "all")
 
 	captured := pushTestCapture(t, root, start)
 	if files := pushTestFilePaths(captured); !slices.Equal(files, []string{"vendored"}) {
