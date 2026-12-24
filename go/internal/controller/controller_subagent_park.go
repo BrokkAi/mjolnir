@@ -35,6 +35,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/launchfence"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -610,8 +611,8 @@ func (c *Controller) harvestParkedLogin(ctx context.Context, sessionID string, s
 
 // Finish a durable parked Move boot before admitting destination work. A boot
 // that failed before the Move took effect returns the session to Parked on its
-// source, as it does while one daemon watches it. rerun is true when that boot
-// had not launched its worker, so the Move can start over.
+// source, as it does while one daemon watches it. rerun is true when no worker
+// had accepted that boot's launch, so the Move can start over.
 func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission *core.SessionAdmission, sessionID, moveOperationID string, executor core.CommandExecutor) (rerun bool, err error) {
 	intent, err := store.LoadWorkerRestart(sessionID)
 	if err != nil {
@@ -649,11 +650,13 @@ func (c *Controller) settlePendingParkedMoveBoot(ctx context.Context, admission 
 		// boot only starts the destination again.
 		canReturn := intent.HasParkedSource
 		if canReturn && workerProvedDead(liveness) {
-			phase, err := store.WorkerRestartPhaseOf(sessionID)
+			// The intent's phase advances before the start command runs, so only
+			// the worker's own acceptance proves that the launch reached it.
+			record, _, err := workerstaging.ReadWorkerRootFence(executor, &backend, workerRoot)
 			if err != nil {
 				return false, err
 			}
-			launched := phase != nil && *phase == store.WorkerRestartPhaseAwaitingReadiness
+			launched := record.OperationID == intent.OperationID && record.State == launchfence.LaunchAccepted
 			failure := errors.New("the daemon stopped before it started the moved session's worker")
 			if launched {
 				failure = workerstaging.WorkerProbeDiagnosis(executor, &backend, workerRoot, sessionID,
@@ -1182,6 +1185,14 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 	liveness := core.ChildParkLivenessFromProbe(int32(probe.Status), core.LossyUTF8(probe.Stdout))
 	dead := liveness.IsDead()
 	moving := boot.MoveOperationID != ""
+	if dead {
+		// The start command returns before its worker takes the root, so a dead
+		// probe alone does not stop that worker from starting later. Once the
+		// launch is fenced, what the journal and the exit record say is final.
+		if err := workerstaging.FenceDeadWorker(ctx, owner, executor, backend, workerRoot); err != nil {
+			return failedWakePending, err
+		}
+	}
 	// The working-directory failure is written before the relay
 	// opens. If the marker is already present while the worker is
 	// still exiting, it is safe to settle without waiting for death.
@@ -1249,11 +1260,14 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 			missingDirectory = failure
 		}
 	}
-	switch core.ChildParkWakeFailureOf(liveness, missingDirectory != nil, moving) {
-	case core.ChildParkWakeFailureMarkError:
+	settlement := core.ChildParkWakeFailureOf(liveness, missingDirectory != nil, moving)
+	if !dead && settlement != core.ChildParkWakeFailureLeaveForActor {
 		if err := workerstaging.FenceDeadWorker(ctx, owner, executor, backend, workerRoot); err != nil {
 			return failedWakePending, err
 		}
+	}
+	switch settlement {
+	case core.ChildParkWakeFailureMarkError:
 		if err := store.FailSessionUnpark(ctx, sessionID, boot.ID,
 			store.SessionUnparkFailureWorkingDirectoryUnavailable{Value: missingDirectory.Message}); err != nil {
 			return failedWakePending, err
@@ -1263,9 +1277,6 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		}
 		return failedWakeSettled, fmt.Errorf("%s: %w", core.FailedChildCloseGuidance, *missingDirectory)
 	case core.ChildParkWakeFailureRollbackToParked:
-		if err := workerstaging.FenceDeadWorker(ctx, owner, executor, backend, workerRoot); err != nil {
-			return failedWakePending, err
-		}
 		detail := observeErr.Error()
 		if missingDirectory != nil {
 			detail = missingDirectory.Message

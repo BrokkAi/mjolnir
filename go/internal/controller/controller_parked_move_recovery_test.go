@@ -30,11 +30,25 @@ type interruptedParkedMove struct {
 	executor   core.CommandExecutor
 }
 
+// parkedMoveStage is how far the replaced daemon got with the wake.
+type parkedMoveStage int
+
+const (
+	// wakeCommitted: only the store knows about the wake.
+	wakeCommitted parkedMoveStage = iota
+	// launchPublished: the worker's root holds the launch, and the intent waits
+	// for a worker that was never started.
+	launchPublished
+	// workerDied: a worker accepted the launch and exited, because its
+	// directory was gone.
+	workerDied
+)
+
 // interruptParkedMove commits the wake of a Move that changes every setting a
-// Move can change. launched says whether the first daemon got as far as
-// launching the worker, which then died because its directory was gone.
-func interruptParkedMove(t *testing.T, topLevel, launched bool, marker failedBootMarker) interruptedParkedMove {
+// Move can change, and stops at the given stage.
+func interruptParkedMove(t *testing.T, topLevel bool, stage parkedMoveStage, marker failedBootMarker) interruptedParkedMove {
 	t.Helper()
+	launched := stage == workerDied
 	ctx := context.Background()
 	root := t.TempDir()
 	target := newWakeTarget(t)
@@ -102,29 +116,32 @@ func interruptParkedMove(t *testing.T, topLevel, launched bool, marker failedBoo
 	scoped := owner.ScopeBlocking(ctx)
 	requireNoError(t, store.BeginSessionUnpark(scoped, core.LatchRelaySession,
 		&store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: source.Target}, &destination, nil))
-	if launched {
+	if stage != wakeCommitted {
 		for _, phase := range []store.WorkerRestartPhase{store.WorkerRestartPhaseSwapping, store.WorkerRestartPhaseAwaitingReadiness} {
 			requireNoError(t, store.AdvanceWorkerRestart(scoped, core.LatchRelaySession, owner.OperationID(), phase))
 		}
 		launch, err := moved.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
 		requireNoError(t, err)
-		launch.ParkedMove = &core.ParkedMoveLaunch{OperationID: operation.OperationID, DiscardNativeSessionID: &thread}
+		launch.ParkedMove = &core.ParkedMoveLaunch{OperationID: operation.OperationID}
+		if launched {
+			launch.ParkedMove.DiscardNativeSessionID = &thread
+		}
 		settings, err := json.Marshal(launch)
 		requireNoError(t, err)
-		accepted := worker.LaunchRecord{Revision: 1, OperationID: owner.OperationID(), State: worker.LaunchAccepted, BuildID: core.WorkerBuildID(), BootInputs: "/fixture/boot.json"}
-		encoded, err := json.Marshal(accepted)
+		published := worker.LaunchRecord{Revision: 1, OperationID: owner.OperationID(), State: worker.LaunchPending, BuildID: core.WorkerBuildID(), BootInputs: "/fixture/boot.json"}
+		files := map[string][]byte{core.FencedWorkerSettingsFile: settings}
+		if launched {
+			published.State = worker.LaunchAccepted
+			files[core.FencedWorkerExitFile], err = json.Marshal(map[string]any{"launch_id": owner.OperationID(), "reason": "startup failed",
+				"harness_startup_failure": map[string]string{"message": "workspace disappeared", "kind": "working_directory_unavailable"}})
+			requireNoError(t, err)
+		}
+		files[core.WorkerLaunchStateFile], err = json.Marshal(published)
 		requireNoError(t, err)
-		exit, err := json.Marshal(map[string]any{"launch_id": owner.OperationID(), "reason": "startup failed",
-			"harness_startup_failure": map[string]string{"message": "workspace disappeared", "kind": "working_directory_unavailable"}})
-		requireNoError(t, err)
-		for name, data := range map[string][]byte{
-			core.FencedWorkerSettingsFile: settings,
-			core.WorkerLaunchStateFile:    encoded,
-			core.FencedWorkerExitFile:     exit,
-		} {
+		for name, data := range files {
 			requireNoError(t, os.WriteFile(filepath.Join(workerRoot, name), data, 0o600))
 		}
-		target.launch.With(func(record *worker.LaunchRecord) { *record = accepted })
+		target.launch.With(func(record *worker.LaunchRecord) { *record = published })
 	} else {
 		requireNoError(t, parkedWith.Write(filepath.Join(workerRoot, "launch.json")))
 	}
@@ -212,7 +229,7 @@ func eachParkedRole(t *testing.T, run func(t *testing.T, topLevel bool)) {
 // Hard-won: #2228: a daemon replaced during the boot of a parked Move restarted the dead destination forever instead of returning to the source.
 func TestRecoveredParkedMoveWhoseWorkerDiedReturnsToTheSource(t *testing.T) {
 	eachParkedRole(t, func(t *testing.T, topLevel bool) {
-		move := interruptParkedMove(t, topLevel, true, failedBootMarkerAbsent)
+		move := interruptParkedMove(t, topLevel, workerDied, failedBootMarkerAbsent)
 		outcome := move.recoverMove(t)
 		if outcome.Outcome != "failed" || !strings.Contains(optionalString(outcome.Error), "workspace disappeared") {
 			t.Fatalf("outcome = %+v, error %s", outcome, optionalString(outcome.Error))
@@ -263,7 +280,7 @@ func TestRecoveredParkedMoveWhoseWorkerDiesWhileObservedReturnsToTheSource(t *te
 			// The container's stand-in relay always answers.
 			return
 		}
-		move := interruptParkedMove(t, topLevel, true, failedBootMarkerAbsent)
+		move := interruptParkedMove(t, topLevel, workerDied, failedBootMarkerAbsent)
 		// The root has no holder and refuses every connection.
 		core.InstallScriptOnlyFake(parkWorkerRootOnHost(t, &move.controller), "hel",
 			"#!/bin/sh\ncase \" $* \" in *\" holder \"*) exit 0 ;; esac\nexit 1\n")
@@ -281,7 +298,7 @@ func TestRecoveredParkedMoveWhoseWorkerDiesWhileObservedReturnsToTheSource(t *te
 
 func TestRecoveredParkedMoveThatTookEffectKeepsTheDestination(t *testing.T) {
 	eachParkedRole(t, func(t *testing.T, topLevel bool) {
-		move := interruptParkedMove(t, topLevel, true, failedBootMarkerStarted)
+		move := interruptParkedMove(t, topLevel, workerDied, failedBootMarkerStarted)
 		if outcome := move.recoverMove(t); outcome.Outcome != "interrupted" {
 			t.Fatalf("outcome = %+v", outcome)
 		}
@@ -300,7 +317,7 @@ func TestRecoveredParkedMoveThatTookEffectKeepsTheDestination(t *testing.T) {
 // the boot stays as it is for a recovery that can read it.
 func TestRecoveredParkedMoveWithAnUnreadableJournalStaysPending(t *testing.T) {
 	eachParkedRole(t, func(t *testing.T, topLevel bool) {
-		move := interruptParkedMove(t, topLevel, true, failedBootMarkerUnreadable)
+		move := interruptParkedMove(t, topLevel, workerDied, failedBootMarkerUnreadable)
 		before, err := store.LoadWorkerRestart(core.LatchRelaySession)
 		requireNoError(t, err)
 		if outcome := move.recoverMove(t); outcome.Outcome != "interrupted" {
@@ -314,30 +331,64 @@ func TestRecoveredParkedMoveWithAnUnreadableJournalStaysPending(t *testing.T) {
 	})
 }
 
-// Launch settings are published after the wake commits. A daemon that stops
-// between the two leaves the settings the session parked with, and starting
-// those would run the source under a record that names the destination.
+// lateWorker is a target where the worker of a published launch starts as soon
+// as recovery has read a journal without the Move, takes the Move and exits.
+type lateWorker struct {
+	core.CommandExecutor
+	target *wakeTarget
+	took   *atomic.Bool
+}
+
+func (w lateWorker) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	output, err := w.CommandExecutor.Execute(command)
+	if command.Purpose == "inspect worker command receipts" {
+		w.target.launch.With(func(record *worker.LaunchRecord) {
+			if record.State == worker.LaunchPending {
+				record.State = worker.LaunchAccepted
+				w.took.Store(true)
+			}
+		})
+	}
+	return output, err
+}
+
+// A daemon can stop at any point between the wake's commit and the worker's
+// start. Before the launch is published, the root still holds the settings the
+// session parked with, and starting those would run the source under a record
+// that names the destination.
 func TestRecoveredParkedMoveThatNeverLaunchedRunsAgainWithItsOwnSettings(t *testing.T) {
-	eachParkedRole(t, func(t *testing.T, topLevel bool) {
-		move := interruptParkedMove(t, topLevel, false, failedBootMarkerAbsent)
-		outcome := move.recoverMove(t)
-		if outcome.Outcome != "completed" {
-			t.Fatalf("outcome = %+v, error %s, purposes %v", outcome, optionalString(outcome.Error), move.target.recordedPurposes())
-		}
-		if starts := move.workerStarts(); starts != 1 {
-			t.Fatalf("recovery started the destination %d times, want 1", starts)
-		}
-		var launch core.WorkerLaunchConfig
-		var err error
-		move.target.settings.With(func(data *[]byte) { err = json.Unmarshal(*data, &launch) })
-		requireNoError(t, err)
-		if launch.ParkedMove == nil || launch.ParkedMove.OperationID != move.operation.OperationID {
-			t.Fatalf("the launch does not carry the Move: %+v", launch.ParkedMove)
-		}
-		record, err := store.LoadSessionRecord(core.LatchRelaySession)
-		requireNoError(t, err)
-		if record.State != core.SessionStateRunning || record.LastProfile != "destination" {
-			t.Fatalf("the session is %s on %s", record.State, record.LastProfile)
-		}
-	})
+	for _, stage := range []struct {
+		name  string
+		stage parkedMoveStage
+	}{{"wake committed", wakeCommitted}, {"launch published", launchPublished}} {
+		t.Run(stage.name, func(t *testing.T) {
+			eachParkedRole(t, func(t *testing.T, topLevel bool) {
+				move := interruptParkedMove(t, topLevel, stage.stage, failedBootMarkerAbsent)
+				took := new(atomic.Bool)
+				move.executor = lateWorker{CommandExecutor: move.executor, target: move.target, took: took}
+				outcome := move.recoverMove(t)
+				if took.Load() {
+					t.Fatal("a late worker took the Move after recovery decided that none had")
+				}
+				if outcome.Outcome != "completed" {
+					t.Fatalf("outcome = %+v, error %s, purposes %v", outcome, optionalString(outcome.Error), move.target.recordedPurposes())
+				}
+				if starts := move.workerStarts(); starts != 1 {
+					t.Fatalf("recovery started the destination %d times, want 1", starts)
+				}
+				var launch core.WorkerLaunchConfig
+				var err error
+				move.target.settings.With(func(data *[]byte) { err = json.Unmarshal(*data, &launch) })
+				requireNoError(t, err)
+				if launch.ParkedMove == nil || launch.ParkedMove.OperationID != move.operation.OperationID {
+					t.Fatalf("the launch does not carry the Move: %+v", launch.ParkedMove)
+				}
+				record, err := store.LoadSessionRecord(core.LatchRelaySession)
+				requireNoError(t, err)
+				if record.State != core.SessionStateRunning || record.LastProfile != "destination" {
+					t.Fatalf("the session is %s on %s", record.State, record.LastProfile)
+				}
+			})
+		})
+	}
 }
