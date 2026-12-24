@@ -101,9 +101,10 @@ func TestQuietTurnIsCountedAsUsageAndNotAsATurn(t *testing.T) {
 	if model := live.Configuration.Values["model"]; model != "gpt-6-sol" {
 		t.Fatalf("the model during the question is %v", model)
 	}
-	running := dtMust(loadSessionUsageFrom(path, quietTurnSession, 0, 10))
-	if running.Coverage.RecordedTurns != 1 || running.Coverage.UnfinishedTurns != 1 {
-		t.Fatalf("while the question runs the usage is %+v", running.Coverage)
+	for reader, coverage := range usageCoverages(t, path, quietTurnSession, quietTurnHour+1000) {
+		if coverage.RecordedTurns != 1 || coverage.UnfinishedTurns != 1 {
+			t.Fatalf("while the question runs the %s has %+v", reader, coverage)
+		}
 	}
 	commit(&live, events[6:])
 
@@ -182,6 +183,7 @@ func TestQuietTurnUsageMigrationKeepsRecordedTurns(t *testing.T) {
 	fresh := schemaTestTexts(t, connection, "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name")
 	floor := *schemaTestState(t, connection).minimumCompatible
 	body := schemaTestText(t, connection, "SELECT body FROM session_turn_usage")
+	schemaTestExec(t, connection, dropUnfinishedTurnsSQL)
 	schemaTestExec(t, connection, fmt.Sprintf("DROP TABLE session_quiet_turn_usage; DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d;",
 		quietTurnUsageRevision-1))
 

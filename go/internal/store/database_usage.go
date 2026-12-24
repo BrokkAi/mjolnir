@@ -704,68 +704,10 @@ func sessionSummary(connection Queryer, session string, contexts ...UsagePricing
 		return core.UsageSummary{}, err
 	}
 
-	legacy := map[string]struct{}{}
-	err = func() error {
-		rows, err := connection.Query(`SELECT command_id, started_at_ms FROM session_turn_selections s
-        WHERE session_id=?1 AND NOT EXISTS(SELECT 1 FROM `+tokenUsageRows+` u WHERE u.session_id=s.session_id AND u.command_id=s.command_id)`, session)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var command string
-			var startedAtMs *int64
-			if err := rows.Scan(&command, &startedAtMs); err != nil {
-				return err
-			}
-			if startedAtMs != nil {
-				summary.Coverage.UnfinishedTurns++
-			} else {
-				legacy[command] = struct{}{}
-			}
-		}
-		return rows.Err()
-	}()
-	if err != nil {
+	if err := connection.QueryRow("SELECT count(*) FROM "+unfinishedTurnsSQL+" WHERE session_id=?1",
+		session).Scan(&summary.Coverage.UnfinishedTurns); err != nil {
 		return core.UsageSummary{}, err
 	}
-	if len(legacy) != 0 {
-		var active *string
-		err := connection.QueryRow("SELECT COALESCE(json_extract(active_turn_json, '$.steered_into'), json_extract(active_turn_json, '$.command_id')) FROM materialized_sessions WHERE session_id=?1",
-			session).Scan(&active)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return core.UsageSummary{}, err
-		}
-		if active != nil {
-			if _, ok := legacy[*active]; ok {
-				delete(legacy, *active)
-				summary.Coverage.UnfinishedTurns++
-			}
-		}
-	}
-	if len(legacy) != 0 {
-		err := func() error {
-			rows, err := connection.Query(`SELECT json_extract(body, '$.data.turn.command_id') FROM api_events
-            WHERE session_id=?1 AND json_extract(body, '$.type')='turn_started'
-              AND json_extract(body, '$.data.turn.steered_into') IS NOT NULL`, session)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var command string
-				if err := rows.Scan(&command); err != nil {
-					return err
-				}
-				delete(legacy, command)
-			}
-			return rows.Err()
-		}()
-		if err != nil {
-			return core.UsageSummary{}, err
-		}
-	}
-	summary.Coverage.UnfinishedTurns += uint64(len(legacy))
 	summary.Valuation.CostSources.IncompleteReportTurns = summary.Coverage.RecordedTurns - summary.Coverage.FullTurnReports
 	summary.ByModel = groups.modelTotals()
 	cost, err := environmentOptionalString(connection, "SELECT body FROM session_provider_cost WHERE session_id=?1", session)
