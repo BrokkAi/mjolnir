@@ -1098,6 +1098,7 @@ func (f *formCore) Clear() {
 	f.order = f.order[:0]
 	f.lastOrder = f.lastOrder[:0]
 	f.pendingFocus = nil
+	f.blockedActivation = nil
 	f.pointerOwner = nil
 	f.dismissArea = uv.Rectangle{}
 	f.dismissEnabled = false
@@ -1200,7 +1201,7 @@ func (f *formCore) EndFrame(initial any) {
 		}
 	}
 	if wanted != nil && f.isEligible(*wanted) {
-		f.Focus(*wanted)
+		f.setFocus(*wanted)
 	} else {
 		f.focusTree.none()
 		f.pendingFocus = nil
@@ -1225,10 +1226,20 @@ func (f *formCore) Focused() (any, bool) {
 	return none, false
 }
 
-// Focus requests focus for a stable control id.
+// Focus requests focus for a stable control id. Enter then acts on that
+// control, not on another button it was waiting for.
 //
 //go:noinline
 func (f *formCore) Focus(id any) {
+	if f.blockedActivation != nil && *f.blockedActivation != id {
+		f.blockedActivation = nil
+	}
+	f.setFocus(id)
+}
+
+// setFocus is Focus for the form's own repairs, which must not end the wait
+// for a disabled button: nobody chose the control they focus.
+func (f *formCore) setFocus(id any) {
 	if current, ok := f.Focused(); !ok || current != id {
 		f.viewportReveal = true
 	}
@@ -1740,6 +1751,7 @@ func (f *formCore) focusPendingSibling(forward bool) bool {
 		}
 		if !optionalKeysEqual(f.focusedKey(), previous) {
 			f.viewportReveal = true
+			f.blockedActivation = nil
 		}
 		return changed
 	}
@@ -2285,7 +2297,7 @@ func (f *formCore) Clone() formCore {
 	}
 	clone.rebuildWithoutPreviousFocus()
 	if focused != nil && clone.isEligible(*focused) {
-		clone.Focus(*focused)
+		clone.setFocus(*focused)
 	}
 	return clone
 }

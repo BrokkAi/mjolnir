@@ -151,11 +151,12 @@ child sessions in the same target and filesystem:
 - `ask_oracle` — available to workspace owners with Oracle checked and a
   configured oracle. Workers are optional. Both `native` and `none` disable it. Consult a
   strong read-only advisor before a hard-to-reverse decision; send the decision,
-  facts, explicit constraints, and file:line evidence (for open design choices
-  and review check-ins, consult blind first without pitching a preferred fix
-  or candidate menu). The oracle keeps its context between questions, and its
-  answer arrives later as a message from Mjolnir. It is also consulted for a
-  second opinion when before-push review pauses at a check-in.
+  facts, explicit constraints, and file:line evidence (when consulting on open
+  design choices or review check-ins, consult blind first without pitching a
+  preferred fix or candidate menu). The oracle keeps its context between
+  questions, and its answer arrives later as a message from Mjolnir. During
+  before-push review, the review instructions and review verdict messages
+  govern when to consult it.
 
 Finished child reports arrive as messages from Mjolnir. Do independent work
 while children run. When none remains, end your turn with a brief waiting

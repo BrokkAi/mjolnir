@@ -1791,8 +1791,8 @@ func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *r
 
 // The conversion snapshot carries each gitlink as the commit it points to,
 // so uncommitted work in a submodule would not arrive. A gitlink with no
-// `.gitmodules` entry never blocks the move; it is logged because its files
-// stay behind.
+// `.gitmodules` entry blocks the move only while that file is in conflict; it
+// is logged because its files stay behind.
 func rejectDirtySubmodulesForMove(git checkpoint.GitCommandRunner, checkoutPath string) error {
 	inspection, err := checkpoint.InspectSubmodules(git, checkoutPath)
 	if err != nil {

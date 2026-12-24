@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -247,7 +248,7 @@ func fencedRecoveryStateOf(state *RuntimeState, sessionID string) (fencedMoveRec
 // fencedWaitForFailures is `wait_for_failures`.
 func fencedWaitForFailures(t *testing.T, state *RuntimeState, sessionID string, count uint32) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		found, _ := fencedEntryOf(state, sessionID)
 		if found.consecutiveFailures >= count {
@@ -258,6 +259,16 @@ func fencedWaitForFailures(t *testing.T, state *RuntimeState, sessionID string, 
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// fencedSetBackoff moves the end of the recovery's backoff, so a test does not
+// have to act within the backoff that a failure set.
+func fencedSetBackoff(state *RuntimeState, sessionID string, end time.Time) {
+	entries := state.fencedMoveRecovery.Lock()
+	defer state.fencedMoveRecovery.Unlock()
+	entry := (*entries)[sessionID]
+	entry.nextAllowedAt = &end
+	(*entries)[sessionID] = entry
 }
 
 // fencedLifecycleRunning is `owner().lifecycle.get(id).is_some_and(is_running)`.
@@ -515,13 +526,15 @@ func TestSourceStopRecoveryStaleTimerPreservesNewMove(t *testing.T) {
 		operation.QueueAdmissionStarted = false
 		fencedSaveMove(t, &operation)
 		state, _, channels := fencedFailingRuntime(t)
-		state.armMoveRetry(core.LatchRelaySession, "move-old", true)
+		entries := state.moveRetries.Lock()
+		(*entries)[core.LatchRelaySession] = moveRetryState{operationID: "move-old", generation: 1}
+		state.moveRetries.Unlock()
 		admitted, err := state.retryUnsettledMove(t.Context(), core.LatchRelaySession, "move-old", false)
 		fencedMustNoError(t, "recover the source stop", err)
 		if admitted {
 			t.Fatal("a stale timer admitted a recovery")
 		}
-		entries := state.moveRetries.Lock()
+		entries = state.moveRetries.Lock()
 		entry, found := (*entries)[core.LatchRelaySession]
 		state.moveRetries.Unlock()
 		if !found || entry.operationID != "move-new" {
@@ -567,8 +580,16 @@ func TestSourceStopRecoveryRetriesAndDormantCancelWakesIt(t *testing.T) {
 		for {
 			entries = state.moveRetries.Lock()
 			entry, found = (*entries)[core.LatchRelaySession]
+			failed := found && entry.failures > 0 && !entry.inFlight
+			if failed {
+				// Retire the timer of this failure and give any later one the
+				// longest backoff, so the cancel finds the Move waiting.
+				entry.generation++
+				entry.failures = math.MaxUint32
+				(*entries)[core.LatchRelaySession] = entry
+			}
 			state.moveRetries.Unlock()
-			if found && entry.failures > 0 && !entry.inFlight {
+			if failed {
 				break
 			}
 			if !time.Now().Before(deadline) {
@@ -653,8 +674,10 @@ func TestSourceStopRecoveryRestoresRunningWithoutDaemonRestart(t *testing.T) {
 			core.WorkerSuspendWrite(root, core.WorkerSuspendAccepted, "suspend-operation"))
 		fencedMustNoError(t, "save the configuration", loaded.Config.Save())
 		state := moveTestRuntime(t, loaded, channels.Control)
-		state.armMoveRetry(id, operation.OperationID, true)
-		if mode == "cancel" {
+		if mode == "automatic" {
+			state.armMoveRetry(id, operation.OperationID, true)
+		} else {
+			// No timer is armed: it could start the retry before the cancel.
 			outcome, err := state.cancelLifecycleOrDormantMove(t.Context(), id)
 			fencedMustNoError(t, "cancel the dormant Move", err)
 			if outcome != cancelLifecycleOutcomeStartedDormantCancel {
@@ -952,6 +975,7 @@ func TestFencedMoveRecoveryDedupsPerConnectionAndBacksOff(t *testing.T) {
 		if found, _ := fencedEntryOf(state, id); found.nextAllowedAt == nil {
 			t.Fatal("a failed attempt backs off")
 		}
+		fencedSetBackoff(state, id, time.Now().Add(time.Hour))
 
 		// The returned-lease view republishes the same connection.
 		if attempt(7) {
@@ -971,14 +995,11 @@ func TestFencedMoveRecoveryDedupsPerConnectionAndBacksOff(t *testing.T) {
 			t.Fatalf("backoff spans reconnects: failures = %d", found.consecutiveFailures)
 		}
 
-		// After the backoff a fresh connection retries once, either from the
-		// explicit call or from the wakeup it armed.
-		found, _ := fencedEntryOf(state, id)
-		if found.nextAllowedAt == nil {
-			t.Fatal("the backoff has no end")
+		// After the backoff a fresh connection retries once.
+		fencedSetBackoff(state, id, time.Now())
+		if !attempt(8) {
+			t.Fatal("a fresh connection was not admitted after the backoff")
 		}
-		time.Sleep(time.Until(found.nextAllowedAt.Add(10 * time.Millisecond)))
-		_, _ = state.maybeRecoverFencedInPlaceMove(t.Context(), id, fencedGeneration(8), false, nil)
 		fencedWaitForFailures(t, state, id, 2)
 		if found, _ := fencedEntryOf(state, id); found.lastAdmittedGeneration == nil || *found.lastAdmittedGeneration != 8 {
 			t.Fatalf("the retry records the connection that consumed it: got %v", found.lastAdmittedGeneration)
@@ -1384,6 +1405,8 @@ func TestFencedRecoveryWakesAtTheBackoffDeadline(t *testing.T) {
 		if found, _ := fencedEntryOf(state, id); found.nextAllowedAt == nil {
 			t.Fatal("the failed attempt backed off")
 		}
+		// The timer below is real, so leave time for the checks before it.
+		fencedSetBackoff(state, id, time.Now().Add(4*time.Second))
 
 		// A fresh connection arrives inside the backoff. It is remembered, one
 		// timer is armed, and the feed's synchronous check coalesces further

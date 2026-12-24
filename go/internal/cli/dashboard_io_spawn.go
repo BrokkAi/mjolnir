@@ -1682,6 +1682,7 @@ func spawnOpenVerification(url string, updates *async.Unbounded[dashboardIoUpdat
 }
 
 func spawnCreateBundle(
+	requestID uint64,
 	sources []string,
 	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
@@ -1701,7 +1702,7 @@ func spawnCreateBundle(
 			})
 		},
 		func(created createdBundleUpdate, err error) dashboardIoUpdate {
-			return dashboardIoUpdateCreatedBundle{created: created, err: err}
+			return dashboardIoUpdateCreatedBundle{requestID: requestID, created: created, err: err}
 		},
 	)
 }
@@ -1711,6 +1712,7 @@ func spawnCreateBundle(
 const createProjectWait = 90 * time.Second
 
 func spawnCreateProject(
+	requestID uint64,
 	request core.CreateProjectRequest,
 	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
@@ -1726,22 +1728,29 @@ func spawnCreateProject(
 			})
 		},
 		func(created core.CreatedProject, err error) dashboardIoUpdate {
-			switch {
-			case err != nil:
-				return dashboardIoUpdateCreatedProject{err: err}
-			case created.Project != nil:
-				return dashboardIoUpdateCreatedBundle{created: createdBundleUpdate{
-					bundle: created.Project.Project.Bundle, bundleID: created.Project.BundleID,
-				}}
-			case created.Directory != nil:
-				return dashboardIoUpdateCreatedProject{directory: *created.Directory}
-			}
-			return dashboardIoUpdateCreatedProject{err: errors.New("the created project names neither a project nor a directory")} //l10n:ignore internal invariant that never reaches a person
+			return createdProjectUpdate(requestID, created, err)
 		},
 	)
 }
 
+// createdProjectUpdate is the daemon's answer to project request requestID as
+// the dashboard takes it.
+func createdProjectUpdate(requestID uint64, created core.CreatedProject, err error) dashboardIoUpdate {
+	switch {
+	case err != nil:
+		return dashboardIoUpdateCreatedProject{requestID: requestID, err: err}
+	case created.Project != nil:
+		return dashboardIoUpdateCreatedBundle{requestID: requestID, created: createdBundleUpdate{
+			bundle: created.Project.Project.Bundle, bundleID: created.Project.BundleID,
+		}}
+	case created.Directory != nil:
+		return dashboardIoUpdateCreatedProject{requestID: requestID, repository: created.Repository, directory: *created.Directory}
+	}
+	return dashboardIoUpdateCreatedProject{requestID: requestID, err: errors.New("the created project names neither a project nor a directory")} //l10n:ignore internal invariant that never reaches a person
+}
+
 func spawnRemoveBundle(
+	requestID uint64,
 	bundleID string,
 	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
@@ -1758,7 +1767,7 @@ func spawnRemoveBundle(
 			})
 		},
 		func(_ struct{}, err error) dashboardIoUpdate {
-			return dashboardIoUpdateRemovedBundle{bundleID: removed, err: err}
+			return dashboardIoUpdateRemovedBundle{requestID: requestID, bundleID: removed, err: err}
 		},
 	)
 }

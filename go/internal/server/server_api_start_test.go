@@ -22,6 +22,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // acceptedSession is `ActionOutcome::Accepted { session_id: Some(id), notice: None }`.
@@ -1023,5 +1024,33 @@ func TestStartHarnessModelRoutesToMatchingProfile(t *testing.T) {
 	request.Reply.Send(acceptedSession("session-anti"))
 	if got := response.Await(t); got.Code != http.StatusCreated {
 		t.Fatalf("status %d: %s", got.Code, got.Body.String())
+	}
+}
+
+// A device's notifications are worded in the language its enrollment asked for,
+// which is the request's: the subscription itself carries none.
+func TestPushEnrollmentCarriesTheLanguageOfItsRequest(t *testing.T) {
+	const subscription = `"subscription":{"endpoint":"https://push.example/1","keys":{"p256dh":"BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4","auth":"BTBZMqHH6r4Tts7J_aSIgg"},"expirationTime":null}`
+	for _, body := range []string{
+		`{"action":"push-subscribe",` + subscription + `}`,
+		`{"action":"push-renew","old_endpoint":"https://push.example/0",` + subscription + `}`,
+	} {
+		app, server := apiApp(t, &FakeBackend{}, nil)
+		headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": "pt-BR"}
+		response := spawnRequest(func() *httptest.ResponseRecorder { return postJSON(app, "/api/v1/actions", headers, body) })
+		request := receiveAction(t, server.actions)
+		request.Reply.Send(ActionOutcomeAccepted{})
+		if got := response.Await(t); got.Code >= 300 {
+			t.Fatalf("%s: %d %s", body, got.Code, got.Body)
+		}
+		var language l10n.Language
+		if action, ok := request.Action.(ControllerActionPushSubscribe); ok {
+			language = action.Language
+		} else if action, ok := request.Action.(ControllerActionPushRenew); ok {
+			language = action.Language
+		}
+		if language != "pt-BR" {
+			t.Errorf("%s: the action %+v has the language %q", body, request.Action, language)
+		}
 	}
 }
