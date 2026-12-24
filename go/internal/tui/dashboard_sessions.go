@@ -1892,9 +1892,14 @@ func (d *DashboardState) ApplySuspendPreflight(requestID uint64, preflight core.
 	suspend.ChildWarningTitles = titles
 	received := preflight
 	suspend.Preflight = &received
+	var action DashboardAction = DashboardActionNone{}
+	if !preflight.Raw && len(preflight.KeepDirs) > 0 {
+		suspend.keep = &keepBrowser{sessionID: suspend.SessionID, roots: preflight.KeepDirs}
+		action = suspend.keep.start()
+	}
 	confirm.confirmation = suspend
 	confirm.refreshForm()
-	return DashboardActionNone{}
+	return action
 }
 
 // DismissSuspendPreflight closes the suspend confirmation dialog if it is
@@ -1913,6 +1918,11 @@ func (d *DashboardState) DismissSuspendPreflight(sessionID string, requestID uin
 }
 
 func (d *DashboardState) CancelModal() {
+	if dialog, ok := d.mode.(ModeConfirm); ok {
+		if c, ok := dialog.confirmation.(ConfirmationSuspendSession); ok && c.keep != nil {
+			c.keep.stop()
+		}
+	}
 	d.sessionPreflightGeneration++
 	if _, ok := d.mode.(ModeWorkspaceManager); ok {
 		d.workspaceManagementGeneration++

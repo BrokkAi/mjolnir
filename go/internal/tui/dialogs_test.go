@@ -147,21 +147,17 @@ func dialogsDebugAction(action DashboardAction) string {
 }
 
 func dialogsDebugConsent(consent core.SuspendConsent) string {
-	kind := func(kind core.ConsentKind, shown any) string {
-		switch kind {
-		case core.ConsentNone:
-			return "None"
-		case core.ConsentAny:
+	kind := func(yes core.DiscardConsent) string {
+		if yes {
 			return "Some(Any)"
-		default:
-			return fmt.Sprintf("Some(Shown(%#v))", shown)
 		}
+		return "None"
 	}
 	return fmt.Sprintf(
 		"SuspendConsent { interrupt: %t, discard_untracked: %s, abort_operations: %s, without_checkpoint: %t, confirm_no_checkpoint: %t, history_only: %t }",
 		consent.Interrupt,
-		kind(consent.DiscardUntracked.Kind, consent.DiscardUntracked.Shown),
-		kind(consent.AbortOperations.Kind, consent.AbortOperations.Shown),
+		kind(consent.DiscardUntracked),
+		kind(consent.AbortOperations),
 		consent.WithoutCheckpoint,
 		consent.ConfirmNoCheckpoint,
 		consent.HistoryOnly,
@@ -995,8 +991,6 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		untracked = append(untracked, core.UntrackedPath{
 			Checkout: core.DefaultCheckoutKey(),
 			Path:     fmt.Sprintf("scratch-%d.txt", index),
-			Bytes:    128,
-			Identity: core.NewFileIdentity(fmt.Sprintf("id-%d", index)),
 		})
 	}
 	for _, preflight := range []struct {
@@ -1004,9 +998,10 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		preflight core.SuspendPreflight
 	}{
 		{"suspend dialog with untracked files", core.SuspendPreflight{SessionID: "session-1", Untracked: untracked}},
+		{"suspend dialog with keep directories", core.SuspendPreflight{SessionID: "session-1", KeepDirs: []core.KeepDir{{SessionID: "session-1", Title: "This session", Path: "/repo/.mj/keep/session-1"}, {SessionID: "review", Title: "Review changes", Path: "/repo/.mj/keep/review"}}}},
 		{"suspend dialog with in-progress operation", core.SuspendPreflight{
 			SessionID: "session-1",
-			Operations: []core.ShownOperation{{
+			Operations: []core.GitOperation{{
 				Checkout: core.DefaultCheckoutKey(),
 				Kind:     core.GitOperationKindRebase,
 			}},
@@ -1045,7 +1040,33 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 			CanPrompt:           true,
 		})
 		dashboard.mode = ModeConfirm{&dialog}
-		if action := dashboard.ApplySuspendPreflight(requestID, preflight.preflight); !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
+		action := dashboard.ApplySuspendPreflight(requestID, preflight.preflight)
+		if len(preflight.preflight.KeepDirs) > 0 {
+			appendDialogRender(&output, preflight.label, 80, 24, drawn(dashboard, 80, 24))
+			dashboard.HandleKey(key(tea.KeyTab))
+			request := dashboard.HandleKey(key(tea.KeyEnter)).(*DashboardActionListKeep)
+			total := uint64(164)
+			entries := make([]wiretypes.ListedEntry, 30)
+			for i := range entries {
+				entries[i] = wiretypes.ListedEntry{Name: fmt.Sprintf("report-%d.log", i), Kind: wiretypes.ListedKindFile, Size: 12345, Modified: optionalText("2026-12-23T13:00:00Z")}
+			}
+			entries[26] = wiretypes.ListedEntry{Name: "evidence", Kind: wiretypes.ListedKindDirectory, Modified: optionalText("2026-12-23T13:00:00Z")}
+			entries[28].Name = "ログ\n2026-12-23-long-build-report.log"
+			dashboard.ApplyKeepListing(request, wiretypes.SessionListing{Entries: entries, Total: &total}, nil)
+			drawn(dashboard, 80, 24)
+			dashboard.HandleKey(key(tea.KeyEnd))
+			// Also a terminal with room to spare, and one too short for the list.
+			for _, size := range [][2]int{{80, 24}, {100, 36}, {80, 9}} {
+				appendDialogRender(&output, preflight.label+", one open", size[0], size[1], drawn(dashboard, size[0], size[1]))
+			}
+			// All of the text must stay in reach when the list is not there.
+			for page := range 5 {
+				dashboard.HandleKey(key(tea.KeyPgDown))
+				appendDialogRender(&output, fmt.Sprintf("%s, page %d", preflight.label, page+2), 80, 9, drawn(dashboard, 80, 9))
+			}
+			continue
+		}
+		if !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
 			t.Fatalf("%s: action %#v, want None", preflight.label, action)
 		}
 		lines := drawn(dashboard, 100, 28)
@@ -2406,7 +2427,7 @@ func TestSuspendSafeFixEntersPendingStateAndRefreshRequiresConfirmation(t *testi
 		return suspend
 	}
 	if suspend := pending(); !suspend.ResolvingBlockers || suspend.ConfirmingHistoryOnly ||
-		suspend.ConfirmingDiscardAllUntracked || suspend.Preflight != nil {
+		suspend.Preflight != nil {
 		t.Fatalf("%+v", suspend)
 	}
 	action = dashboard.ApplySuspendPreflight(requestID, core.SuspendPreflight{SessionID: "session-1"})
@@ -2414,7 +2435,7 @@ func TestSuspendSafeFixEntersPendingStateAndRefreshRequiresConfirmation(t *testi
 		t.Fatalf("%#v", action)
 	}
 	if suspend := pending(); suspend.ResolvingBlockers || suspend.ConfirmingHistoryOnly ||
-		suspend.ConfirmingDiscardAllUntracked || suspend.Preflight == nil {
+		suspend.Preflight == nil {
 		t.Fatalf("%+v", suspend)
 	}
 	confirm, ok := dashboard.mode.(ModeConfirm)
@@ -2855,14 +2876,7 @@ func TestUsageDryForecastAtASafePaceIsStyledAsAWarning(t *testing.T) {
 // Hard-won: #1765: retrying an interrupt refusal must preserve the user's consent.
 func TestSuspendInterruptConfirmationPreservesConsentAndShortcuts(t *testing.T) {
 	consent := core.SuspendConsent{
-		DiscardUntracked: core.UntrackedConsent{Kind: core.ConsentShown, Shown: []core.UntrackedItem{{
-			Kind:    core.UntrackedItemStash,
-			Commit:  "stash-commit",
-			Message: "untracked",
-		}}},
-		AbortOperations: core.OperationConsent{Kind: core.ConsentShown, Shown: []core.ShownOperation{{
-			Kind: core.GitOperationKindMerge,
-		}}},
+		DiscardUntracked: true, AbortOperations: true,
 		HistoryOnly: true,
 	}
 	dashboard := dashboardWithSession(stoppedSession())
@@ -2920,15 +2934,14 @@ func TestSuspendHistoryOnlyConfirmationRequiresExplicitInterrupt(t *testing.T) {
 	}
 }
 
-// Hard-won: #1765: unreadable untracked files need explicit discard-all consent.
-func TestSuspendUnreadableRequiresDiscardAllConfirmation(t *testing.T) {
+// Hard-won: #1765: untracked files need explicit discard consent.
+func TestSuspendConfirmsDiscardAndAbortWithoutInterrupt(t *testing.T) {
 	operation := core.GitOperation{Kind: core.GitOperationKindMerge}
 	preflight := core.SuspendPreflight{
 		Untracked: []core.UntrackedPath{{
-			Path:     "secret",
-			Bytes:    0,
-			Identity: core.NewFileIdentity("unreadable:secret"),
+			Path: "secret",
 		}},
+		KeepDirs:     []core.KeepDir{{Title: "This session"}},
 		Operations:   []core.GitOperation{operation},
 		Interrupting: true,
 	}
@@ -2941,51 +2954,84 @@ func TestSuspendUnreadableRequiresDiscardAllConfirmation(t *testing.T) {
 		CanPrompt:          true,
 	})
 	dashboard.mode = ModeConfirm{&dialog}
-	if text := strings.Join(drawn(dashboard, 120, 30), " "); !strings.Contains(text, "contents cannot be verified") {
-		t.Fatal(text)
-	}
-	current := func() Confirmation {
-		t.Helper()
-		confirm, ok := dashboard.mode.(ModeConfirm)
-		if !ok {
-			t.Fatalf("mode %#v", dashboard.mode)
-		}
-		return confirm.confirmation
-	}
-	if buttons := confirmationButtons(current()); !slices.Equal(buttons, []string{"Cancel", "Discard all untracked…"}) {
-		t.Fatalf("%q", buttons)
-	}
-	dashboard.HandleKey(key(tea.KeyRight))
-	if action := dashboard.HandleKey(key(tea.KeyEnter)); !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
-		t.Fatalf("%#v", action)
-	}
-	if text := strings.Join(drawn(dashboard, 120, 30), " "); !strings.Contains(text, "Confirming discards all untracked files across this session") {
-		t.Fatal(text)
-	}
-	if buttons := confirmationButtons(current()); !slices.Equal(buttons, []string{"Back", "Discard all untracked and suspend"}) {
-		t.Fatalf("%q", buttons)
-	}
-	if action := dashboard.HandleKey(key(tea.KeyEnter)); !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
-		t.Fatalf("%#v", action)
-	}
-	if suspend, ok := current().(ConfirmationSuspendSession); !ok || suspend.ConfirmingDiscardAllUntracked {
-		t.Fatalf("%#v", current())
-	}
-	dashboard.HandleKey(key(tea.KeyRight))
-	dashboard.HandleKey(key(tea.KeyEnter))
 	dashboard.HandleKey(key(tea.KeyRight))
 	suspend, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionSuspend)
 	if !ok {
-		t.Fatal("the second confirmation suspends")
+		t.Fatal("expected suspend after confirmation")
 	}
 	consent := suspend.Consent
-	if !reflect.DeepEqual(consent.DiscardUntracked, core.UntrackedConsent{Kind: core.ConsentAny}) {
-		t.Fatalf("%#v", consent.DiscardUntracked)
-	}
-	if !reflect.DeepEqual(consent.AbortOperations, core.OperationConsent{Kind: core.ConsentShown, Shown: []core.ShownOperation{operation}}) {
-		t.Fatalf("%#v", consent.AbortOperations)
+	if !consent.DiscardUntracked || !consent.AbortOperations {
+		t.Fatalf("%#v", consent)
 	}
 	if consent.Interrupt || consent.WithoutCheckpoint || consent.HistoryOnly {
 		t.Fatalf("%#v", consent)
+	}
+}
+
+func suspendWithKeep(t *testing.T) (*DashboardState, *DashboardActionListKeep) {
+	t.Helper()
+	d := dashboardWithSession(runningSession())
+	d.FocusSessions()
+	id := suspendPreflightRequest(t, d.DispatchCommand(CommandIdSuspendSession), "session-1")
+	a := d.ApplySuspendPreflight(id, core.SuspendPreflight{SessionID: "session-1", KeepDirs: []core.KeepDir{{SessionID: "session-1", Title: "This session", Path: "/repo/.mj/keep/session-1"}}})
+	drawn(d, 80, 24)
+	return d, a.(*DashboardActionListKeep)
+}
+
+func TestSuspendKeepDropsLateListings(t *testing.T) {
+	d, first := suspendWithKeep(t)
+	d.HandleKey(key(tea.KeyTab))
+	d.HandleKey(key(tea.KeyLeft))
+	if first.Context.Err() == nil {
+		t.Fatal("left directory without cancelling request")
+	}
+	second := d.HandleKey(key(tea.KeyEnter)).(*DashboardActionListKeep)
+	d.ApplyKeepListing(first, wiretypes.SessionListing{}, errors.New("stale"))
+	if lines := strings.Join(drawn(d, 80, 24), "\n"); !strings.Contains(lines, "Loading…") || strings.Contains(lines, "stale") {
+		t.Fatal(lines)
+	}
+	d.HandleKey(key(tea.KeyEscape))
+	d.ApplyKeepListing(second, wiretypes.SessionListing{}, errors.New("closed"))
+	if second.Context.Err() == nil || !isDashboardMode(d) {
+		t.Fatal("listing survived closing the dialog")
+	}
+}
+
+func TestSuspendKeepRepeatedNameAcrossPages(t *testing.T) {
+	d, first := suspendWithKeep(t)
+	total := uint64(102)
+	duplicate := wiretypes.ListedEntry{Name: "twice.txt", Kind: wiretypes.ListedKindFile}
+	d.ApplyKeepListing(first, wiretypes.SessionListing{Entries: []wiretypes.ListedEntry{duplicate}, Total: &total}, nil)
+	at := point(drawn(d, 80, 24), "... and 101 more")
+	more := paneControlsClick(d, at).(*DashboardActionListKeep)
+	d.ApplyKeepListing(more, wiretypes.SessionListing{Entries: []wiretypes.ListedEntry{duplicate, {Name: "once.txt", Kind: wiretypes.ListedKindFile}}, Total: &total}, nil)
+	lines := strings.Join(drawn(d, 80, 24), "\n")
+	if strings.Count(lines, "twice.txt") != 1 || !strings.Contains(lines, "once.txt") || !strings.Contains(lines, "... and 99 more") {
+		t.Fatal(lines)
+	}
+	d.HandleKey(key(tea.KeyEnd))
+	next := d.HandleKey(key(tea.KeyEnter)).(*DashboardActionListKeep)
+	if next.Offset != 3 || next.Limit != 100 {
+		t.Fatalf("wrong page after duplicate: %#v", next)
+	}
+	d.CancelModal()
+}
+
+func TestSuspendKeepFailureAllowsRetryAndSuspend(t *testing.T) {
+	d, first := suspendWithKeep(t)
+	failure := errors.New("listing failed")
+	d.ApplyKeepListing(first, wiretypes.SessionListing{}, failure)
+	if lines := strings.Join(drawn(d, 80, 24), "\n"); !strings.Contains(lines, "listing failed") || !strings.Contains(lines, "Retry") {
+		t.Fatal(lines)
+	}
+	d.HandleKey(key(tea.KeyTab))
+	retry := d.HandleKey(key(tea.KeyEnter)).(*DashboardActionListKeep)
+	if retry.Path != first.Path || retry.Offset != 0 || retry.Limit != 30 {
+		t.Fatalf("retry: %#v", retry)
+	}
+	d.ApplyKeepListing(retry, wiretypes.SessionListing{}, failure)
+	// The list still has the focus; the button's letter works from there.
+	if a, ok := d.HandleKey(key('d')).(DashboardActionSuspend); !ok || a.SessionID != "session-1" {
+		t.Fatalf("listing failure prevented suspend: %#v", a)
 	}
 }

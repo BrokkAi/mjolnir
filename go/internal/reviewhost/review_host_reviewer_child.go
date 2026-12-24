@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -169,7 +170,7 @@ func reviewerStanding(ctx context.Context, environment ReviewEnvironment, child 
 // nil) does its role fail. Both go to the host as a report, the way a finished
 // turn's does, so the host decides them one at a time. Both are idempotent in
 // the host.
-func settleEndedReviewer(ctx context.Context, events *async.Unbounded[HostEvent], sessionID string, child string, reason string, handback *string) {
+func settleEndedReviewer(ctx context.Context, events *async.Unbounded[HostEvent], sessionID string, child string, reason l10n.Message, handback *string) {
 	var report ReviewerReport = ReviewerReportFailed{Reason: reason}
 	if handback != nil {
 		report = ReviewerReportAnswer{Text: *handback}
@@ -278,7 +279,7 @@ func (s *HostState) RegisterReviewerChild(key ReviewKey, role string, prompt str
 
 func (s *HostState) ChildRegistered(sessionID string, epoch uint64, role string, result async.Result[string]) {
 	if result.Err != nil {
-		s.RoleFailed(sessionID, epoch, role, nil, result.Err.Error())
+		s.RoleFailed(sessionID, epoch, role, nil, l10n.Msg("%s", result.Err))
 		return
 	}
 	child := result.Value
@@ -306,7 +307,7 @@ func (s *HostState) ChildRegistered(sessionID string, epoch uint64, role string,
 	}
 	registration.ChildSessionID = &child
 	if err := s.Persist(sessionID, PersistenceCompletionLaunchChild{ReviewID: key.ReviewID, Role: role}); err != nil {
-		s.Fail(key, err.Error())
+		s.Fail(key, l10n.Msg("%s", err))
 		s.CloseReviewerChild(key)
 	}
 	s.Publish(sessionID)
@@ -356,7 +357,7 @@ func (s *HostState) LaunchReviewerChild(key ReviewKey, role string, fresh bool) 
 			}
 			if standing.Ended != nil {
 				settleEndedReviewer(ctx, events, sessionID, child,
-					fmt.Sprintf("the reviewer's session ended before the review was restored (%s)", *standing.Ended),
+					l10n.Msg("the reviewer's session ended before the review was restored (%s)", *standing.Ended),
 					standing.answerToStartup(requestKey))
 				return
 			}
@@ -369,7 +370,7 @@ func (s *HostState) LaunchReviewerChild(key ReviewKey, role string, fresh bool) 
 					Epoch:          epoch,
 					Role:           role,
 					ChildSessionID: &child,
-					Reason:         fmt.Sprintf("the reviewer failed to start: %s", err),
+					Reason:         l10n.Msg("the reviewer failed to start: %s", err),
 				})
 			} else {
 				slog.Warn("reviewer child startup reconciliation did not finish", "child_session_id", child, "error", err)
@@ -402,7 +403,7 @@ func (s *HostState) ReviewerStandingUnread(sessionID string, epoch uint64, role 
 // ReviewerEndNotSaved: an ended reviewer's report did not save. Report it
 // again after the review's retry delay; the host holds no other record that it
 // ended.
-func (s *HostState) ReviewerEndNotSaved(child string, reason string, errorText string) {
+func (s *HostState) ReviewerEndNotSaved(child string, reason l10n.Message, errorText string) {
 	var slot *ReviewSlot
 	for _, key := range sortedKeys(s.Reviews) {
 		if registeredChild(&s.Reviews[key].Open, child) {
@@ -537,7 +538,7 @@ func sameDriverSnapshot(left, right core.ReviewDriverSnapshot) bool {
 	return leftErr == nil && rightErr == nil && bytes.Equal(leftJSON, rightJSON)
 }
 
-func (s *HostState) RoleFailed(sessionID string, epoch uint64, role string, child *string, reason string) {
+func (s *HostState) RoleFailed(sessionID string, epoch uint64, role string, child *string, reason l10n.Message) {
 	key, found := s.KeyForEpoch(sessionID, epoch)
 	if !found {
 		return
@@ -548,7 +549,7 @@ func (s *HostState) RoleFailed(sessionID string, epoch uint64, role string, chil
 	// start without a brief.
 	var requests []core.ReviewRequest
 	if role == core.BriefWriterRole {
-		requests = slot.Driver.BriefFailed(reason)
+		requests = slot.Driver.BriefFailed(reason.English())
 	} else {
 		requests = slot.Driver.RoleFailed(role, child, reason)
 	}
@@ -564,7 +565,7 @@ func (s *HostState) RoleFailed(sessionID string, epoch uint64, role string, chil
 		slot.Open.Active = nil
 	}
 	if err := s.Persist(sessionID, nil); err != nil {
-		s.Fail(key, err.Error())
+		s.Fail(key, l10n.Msg("%s", err))
 		return
 	}
 	s.Run(key, requests)
@@ -574,7 +575,7 @@ func (s *HostState) RoleFailed(sessionID string, epoch uint64, role string, chil
 // is its outcome; without one its role fails, through ReviewerFinished like
 // every other reviewer outcome, so the group resolves like any other reviewer
 // failure.
-func (s *HostState) ChildEnded(child string, reason string) {
+func (s *HostState) ChildEnded(child string, reason l10n.Message) {
 	var (
 		key        ReviewKey
 		slot       *ReviewSlot
@@ -605,7 +606,7 @@ func (s *HostState) ChildEnded(child string, reason string) {
 	// again.
 	if slices.ContainsFunc(slot.QueuedOutcomes, func(queued ReviewerHandback) bool { return queued.ChildSessionID == child }) {
 		if slot.EndedWhileQueued == nil {
-			slot.EndedWhileQueued = map[string]string{}
+			slot.EndedWhileQueued = map[string]l10n.Message{}
 		}
 		slot.EndedWhileQueued[child] = reason
 		return
@@ -630,7 +631,7 @@ func (s *HostState) ChildEnded(child string, reason string) {
 			return
 		}
 		handback := standing.answerToStartup(requestKey)
-		slog.Info("reviewer child ended", "child_session_id", child, "session_id", sessionID, "role", role, "reason", reason, "found_handback", handback != nil)
+		slog.Info("reviewer child ended", "child_session_id", child, "session_id", sessionID, "role", role, "reason", reason.English(), "found_handback", handback != nil)
 		settleEndedReviewer(ctx, events, sessionID, child, reason, handback)
 	})
 }
@@ -703,7 +704,7 @@ func (s *HostState) ReviewerFinished(sessionID string, childSessionID string, re
 		}
 	case ReviewerReportFailed:
 		if role == core.BriefWriterRole {
-			requests = slot.Driver.BriefFailed(report.Reason)
+			requests = slot.Driver.BriefFailed(report.Reason.English())
 		} else {
 			requests = slot.Driver.RoleFailed(role, &childSessionID, report.Reason)
 		}
@@ -723,7 +724,7 @@ func (s *HostState) ReviewerFinished(sessionID string, childSessionID string, re
 	state, err := s.Compose(sessionID)
 	if err != nil {
 		reply.Send(err)
-		s.Fail(key, "review state is not loaded")
+		s.Fail(key, l10n.Msg("review state is not loaded"))
 		return
 	}
 	request := PersistenceRequestSaveReviewerOutcome{
@@ -736,7 +737,7 @@ func (s *HostState) ReviewerFinished(sessionID string, childSessionID string, re
 	}
 	if s.Persistence == nil || s.Persistence.Send(request) != nil {
 		reply.Send(errors.New("review persistence stopped"))
-		s.Fail(key, "review persistence stopped")
+		s.Fail(key, l10n.Msg("review persistence stopped"))
 	}
 }
 

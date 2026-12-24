@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import { ApiError, prepareMove, selectProviderProfile } from '../../api/client';
 import {
+  checkoutLabel,
   isSummaryRow,
   normalizeMountAccess,
   serializeAdditionalMount,
@@ -18,7 +19,7 @@ import { t, tf, tfc, tn } from '../../l10n';
 import { selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { DelegationCheckboxes, delegation, delegationPolicy, type Delegation } from '../Delegation';
-import { UntrackedLists, untrackedCount } from '../lifecycle/UntrackedLists';
+import { UntrackedLists, countUntracked } from '../lifecycle/UntrackedLists';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { ProfilePicker, useProfilePicker } from '../profile-picker/ProfilePicker';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
@@ -461,7 +462,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const discardAgreed = consent?.discard_untracked === 'Any';
   const abortAgreed = consent?.abort_operations === 'Any';
   // An answer that will be sent stays on screen, even once nothing is listed, so it can be withdrawn.
-  const lost = suspend && !suspend.raw ? untrackedCount(suspend) : 0;
+  const lost = suspend && !suspend.raw ? countUntracked(suspend) : 0;
   const asksDiscard = !sealedRetry && (lost > 0 || discardAgreed);
   const asksAbort = !sealedRetry && (!!suspend?.operations.length || abortAgreed);
   // An unavailable source is recovered from its saved data, so its checkout blocks nothing.
@@ -823,13 +824,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                         '%d nested repositories',
                         suspend.nested_repositories.length,
                       ),
-                      tn(
-                        suspend.keep_dir_entries.length,
-                        '%d keep-dir entry (%s)',
-                        '%d keep-dir entries (%s)',
-                        suspend.keep_dir_entries.length,
-                        formatBytes(suspend.keep_dir_bytes),
-                      ),
                     ].join(' · ')}
                   </p>
                   {suspend.interrupting && (
@@ -849,7 +843,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   )}
                   {suspend.operations.map((operation, index) => (
                     <p key={`${operation.kind}:${index}`} className="text-sm text-warn">
-                      {tf('In-flight %s in %s.', operation.kind, operation.checkout.repository_id)}
+                      {tf('In-flight %s in %s.', operation.kind, checkoutLabel(operation.checkout, operation.checkout.repository_id))}
                     </p>
                   ))}
                   {suspend.blockers.map(blocker => (
@@ -889,6 +883,14 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                             {tn(lost, '%d untracked item will not be kept', '%d untracked items will not be kept', lost)}
                           </p>
                           <UntrackedLists preflight={suspend} />
+                          {suspend.keep_dirs.length > 0 && (
+                            <div className="text-xs text-warn">
+                              <p>{tf('Keep directory contents to discard (%s):', formatBytes(suspend.keep_dir_bytes ?? 0))}</p>
+                              <ul className="ml-4 list-disc break-all">
+                                {suspend.keep_dirs.map(dir => <li key={dir.path}>{dir.title}</li>)}
+                              </ul>
+                            </div>
+                          )}
                         </>
                       )}
                       <label className="flex items-start gap-2 text-sm text-fg">
