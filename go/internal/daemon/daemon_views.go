@@ -321,15 +321,13 @@ func runtimeStateActiveLifecyclesWith(owner *runtimeStateOwner) ([]wiretypes.Run
 		if !active.isVisible() {
 			continue
 		}
-		// Parking a root never takes its composer away. A wake is visible
-		// progress, but input can join it, unlike a Resume.
-		if (active.kind == lifecycleKindPark || active.kind == lifecycleKindUnpark) && !ctrl.State.Subagents.ContainsKey(sessionID) {
-			if active.kind == lifecycleKindUnpark {
-				if waking == nil {
-					waking = wiretypes.SortedStringSet{}
-				}
-				waking[sessionID] = struct{}{}
+		// Waking a top-level session is visible progress, but input can join
+		// it, unlike a Resume.
+		if active.kind == lifecycleKindUnpark && !ctrl.State.Subagents.ContainsKey(sessionID) {
+			if waking == nil {
+				waking = wiretypes.SortedStringSet{}
 			}
+			waking[sessionID] = struct{}{}
 			continue
 		}
 		var durablePtr *core.SessionState
