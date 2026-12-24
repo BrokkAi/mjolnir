@@ -123,10 +123,7 @@ func (g SystemGit) Run(repository string, command *GitCommand) (GitOutput, error
 	} else {
 		output, err = core.RunWithInput(process, command.Stdin)
 	}
-	if err != nil {
-		return GitOutput{}, fmt.Errorf("run git in %s: %w", repository, err)
-	}
-	return GitOutput{Status: output.Status.ExitCode(), Stdout: output.Stdout, Stderr: output.Stderr}, nil
+	return finishedGit(repository, output, err)
 }
 
 // RunToFile runs Git with its stdout written directly to output. The caller
@@ -140,10 +137,24 @@ func (g SystemGit) RunToFile(repository string, command *GitCommand, output *os.
 	} else {
 		result, err = core.RunWithInputToFile(process, command.Stdin, output)
 	}
+	return finishedGit(repository, result, err)
+}
+
+// finishedGit is a command's result. A repository that Git could not enter is
+// an error, not a status: callers read a nonzero status as an answer about the
+// repository, such as "it has no origin".
+func finishedGit(repository string, output core.ProcessOutput, err error) (GitOutput, error) {
 	if err != nil {
 		return GitOutput{}, fmt.Errorf("run git in %s: %w", repository, err)
 	}
-	return GitOutput{Status: result.Status.ExitCode(), Stdout: result.Stdout, Stderr: result.Stderr}, nil
+	result := GitOutput{Status: output.Status.ExitCode(), Stdout: output.Stdout, Stderr: output.Stderr}
+	// Git's own message decides, because looking at the directory from here
+	// could wait for its file system. 128 is the status of every fatal error.
+	// Git translates the "fatal: " before this message but not the message.
+	if result.Status == 128 && bytes.Contains(result.Stderr, []byte("cannot change to '"+repository+"'")) {
+		return GitOutput{}, gitFailure("run git in "+repository, &result)
+	}
+	return result, nil
 }
 
 // HostGitLongPathsConfig is also used by the self-contained review hook.
@@ -179,9 +190,20 @@ func hostGitEnvironment() []string {
 	return append(environment, "MSYS="+strings.TrimSpace(os.Getenv("MSYS")+" noglob"))
 }
 
+// prepareGitCommand is command run in repository; an empty repository is this
+// process's own directory.
+//
+// Git changes to the repository itself. On Linux a child that changes to
+// exec.Cmd.Dir does so before it starts its program, while the thread that
+// started it waits in a call the Go runtime cannot interrupt. If the
+// directory's file system does not answer, the start cannot be cancelled and
+// the next garbage collection stops the whole process (#2356).
 func prepareGitCommand(repository string, command *GitCommand) *exec.Cmd {
-	process := exec.Command("git", HostGitArguments(command.Arguments)...)
-	process.Dir = repository
+	arguments := command.Arguments
+	if repository != "" {
+		arguments = append([]string{"-C", repository}, arguments...)
+	}
+	process := exec.Command("git", HostGitArguments(arguments)...)
 	// Later entries win in os/exec, as later `Command::env` calls do in Rust.
 	process.Env = hostGitEnvironment()
 	for _, pair := range RunnerGitEnv {
