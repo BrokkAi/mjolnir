@@ -2465,12 +2465,9 @@ func (c *Controller) restartAfterRefusedOriginDelta(ctx context.Context, admissi
 	}
 	cleanup := core.NewShutdownOnly(executor)
 	if attempt.alreadyQuiescent() {
-		// Bounded like the failed-launch cleanup it replaces, and ending
-		// for daemon shutdown.
-		parkedCleanup := core.NewCleanupTimeout(cleanup, FailedStartupCleanupTimeout)
-		parked := c.parkQuiescentSession(ctx, sessionID, executor, parkedCleanup, errorArg)
+		parked := c.parkQuiescentSession(ctx, sessionID, executor, cleanup, errorArg)
 		if parked == nil {
-			parked = controllerClearSuspendRecords(attempt, executor, parkedCleanup)
+			parked = controllerClearSuspendRecords(attempt, executor, cleanup)
 		}
 		switch {
 		case parked == nil, executor.ShutdownInterrupted():
@@ -2607,7 +2604,7 @@ func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *c
 		// checkpoint-only worker the capture launched before publishing.
 		// Like the restart below, it changes only the lifecycle state of
 		// the current record, whose placement the rollback already restored.
-		cleanup := core.NewCleanupTimeout(core.NewShutdownOnly(executor), FailedStartupCleanupTimeout)
+		cleanup := core.NewShutdownOnly(executor)
 		if err := c.parkQuiescentSession(ctx, sessionID, executor, cleanup, errors.New("Move failed; source returned to Parked")); err != nil {
 			return false, err
 		}

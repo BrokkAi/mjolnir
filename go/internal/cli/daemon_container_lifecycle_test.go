@@ -21,9 +21,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
 const (
@@ -40,7 +42,12 @@ state=$(cat "$MJ_DATA_DIR/engine.state")
 id=test-container-id
 [ ! -e "$MJ_DATA_DIR/engine.recreated" ] || id=recreated-container-id
 case "$1" in
-  image) printf 'test-image|%s\n' "$MJ_TEST_IMAGE_REVISION" ;;
+  image)
+    if [ "$state" = image-hang ]; then
+      echo hanging > "$MJ_DATA_DIR/engine.hanging"
+      exec sleep 300
+    fi
+    printf 'test-image|%s\n' "$MJ_TEST_IMAGE_REVISION" ;;
   ps)
     if [ "$state" = "ps-error" ]; then
       echo 'simulated engine ps failure' >&2
@@ -109,6 +116,7 @@ case "$1" in
     touch "$MJ_DATA_DIR/engine.recreated"
     echo idle > "$MJ_DATA_DIR/engine.state" ;;
   exec)
+    [ "$state" != exec-hang ] || exec sleep 300
     [ "$2" = '--detach' ] || exit 64
     [ -s "$MJ_DATA_DIR/daemon-container.json" ] || exit 65
     [ ! -e "$MJ_DATA_DIR/daemon.json" ] || exit 66
@@ -1174,6 +1182,127 @@ func TestLegacyContainerStopRefusesSilenceAndSeedsAnAnsweringOwner(t *testing.T)
 	}
 	if pathExists(client.MetadataPath()) || pathExists(client.ContainerOwnerPath()) {
 		t.Fatal("the stop left a record")
+	}
+}
+
+// awaitHangingEngine waits until the engine stand-in is in a call that does not
+// return.
+func awaitHangingEngine(t *testing.T) {
+	t.Helper()
+	path := filepath.Join(core.CurrentDataLayout().Root(), "engine.hanging")
+	for deadline := time.Now().Add(10 * time.Second); !pathExists(path); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the engine was not asked for the image: %s", engineCalls())
+		}
+	}
+}
+
+// Quitting the dashboard waits for critical operations, and engine calls have
+// no deadline, so only cancellation ends a move whose engine hangs.
+func TestQuittingCancelsADaemonMoveWhoseEngineHangs(t *testing.T) {
+	if fakePodman(t, "MJ_TEST_CANCEL_DAEMON_MOVE") {
+		return
+	}
+	engineState(t, "worker")
+	configureContainer(t)
+	engineState(t, "image-hang")
+	tracker, _ := client.NewCriticalOperationTracker()
+	updates := async.NewUnbounded[dashboardIoUpdate]()
+	spawnDaemonPlacement(&dashboardContext{
+		dashboard:          tui.NewDashboardState(core.Config{}, core.NewStateState(), nil),
+		dashboardIoTx:      updates,
+		criticalOperations: tracker,
+	})
+	awaitHangingEngine(t)
+	if blockers := tracker.Blockers(); len(blockers) != 1 {
+		t.Fatalf("blockers = %q", blockers)
+	}
+	tracker.CancelAll()
+	bounded, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	update, ok := updates.Recv(bounded)
+	if moved, isMove := update.(dashboardIoUpdateDaemonRestarted); !ok || !isMove || !errors.Is(moved.err, errDaemonRestartCancelled) {
+		t.Fatalf("update = %#v, %t", update, ok)
+	}
+	for len(tracker.Blockers()) > 0 {
+		if bounded.Err() != nil {
+			t.Fatalf("quit still waits for %q", tracker.Blockers())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A cancelled placement check must not pass for "the running daemon is where
+// Settings say".
+func TestCancellingThePlacementCheckOfARunningDaemonIsNotAnAnswer(t *testing.T) {
+	if fakePodman(t, "MJ_TEST_CANCEL_PLACEMENT_CHECK") {
+		return
+	}
+	engineState(t, "worker")
+	spec := configureContainer(t)
+	engineState(t, "image-hang")
+	listener, metadata := fakeDaemon(t, 0)
+	defer listener.Close()
+	owner := testOwner(&metadata, testContainerID, spec.name)
+	check(t, client.WriteContainerOwner(&owner))
+	writeMetadata(t, &metadata)
+	runtime := testContainerRuntime
+	wait := runBeside(t, func() {
+		stream := serveContainerReadiness(t, listener, client.DaemonIdentity{
+			InstanceID:   "running",
+			BuildVersion: metadata.BuildVersion,
+			Placement:    client.DaemonPlacement{Kind: client.DaemonPlacementKindContainer, Name: spec.name, Runtime: &runtime},
+		})
+		if stream != nil {
+			stream.Close()
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type decision struct {
+		existing existingDaemon
+		err      error
+	}
+	decided := make(chan decision, 1)
+	go func() {
+		existing, err := decideExistingDaemon(ctx)
+		decided <- decision{existing, err}
+	}()
+	awaitHangingEngine(t)
+	wait(10 * time.Second)
+	cancel()
+	select {
+	case got := <-decided:
+		if !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("decision = %#v, %v", got.existing, got.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancelling did not end the placement check")
+	}
+}
+
+// The client holds the startup lock while it reads the log of a failed launch,
+// so an engine that hangs then must not keep the failure from being reported.
+func TestAFailedLaunchIsReportedWhenTheEngineHangsOnItsLog(t *testing.T) {
+	if fakePodman(t, "MJ_TEST_HUNG_LAUNCH_LOG") {
+		return
+	}
+	engineState(t, "exec-hang")
+	launched := &launchedDaemon{container: &containerLaunch{
+		runtime: testContainerRuntime, containerID: testContainerID, containerName: "daemon",
+	}}
+	reported := make(chan error, 1)
+	go func() {
+		path, output := launched.outputSinceLaunch(context.Background(), "")
+		reported <- launched.failure("the launch failed", output, path)
+	}()
+	select {
+	case err := <-reported:
+		if !strings.Contains(err.Error(), "the launch failed; it reported:\ncould not read daemon logs: ") {
+			t.Fatalf("failure = %v", err)
+		}
+	case <-time.After(startNoticeDelay + 20*time.Second):
+		t.Fatal("the launch failure was never reported")
 	}
 }
 

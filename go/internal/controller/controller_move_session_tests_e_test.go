@@ -198,6 +198,36 @@ func teProbeFrame(name string, value string, status uint8) string {
 }
 
 func (p *teRemoteProbe) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if p.parked {
+		switch command.Purpose {
+		case "stop Mjolnir worker daemon", "clear worker suspend records":
+			// Nothing but daemon shutdown ends these: they have no deadline.
+			if !command.IsShutdownOnly() {
+				p.t.Errorf("%s stops for more than daemon shutdown", command.Purpose)
+			}
+		}
+		switch command.Purpose {
+		case "stop Mjolnir worker daemon":
+			record, err := store.LoadSessionRecord(core.LatchRelaySession)
+			if err != nil || record == nil || record.State != core.SessionStateClosing {
+				p.t.Errorf("worker stopped after parked publication: record=%+v err=%v", record, err)
+			}
+			p.stopped = true
+			return core.CommandOutput{Status: 0}, nil
+		case "clear worker suspend records":
+			for _, name := range allSuspendWireFiles {
+				if !strings.Contains(strings.Join(command.Args, " "), name) {
+					p.t.Errorf("suspend cleanup omitted %s", name)
+				}
+			}
+			record, err := store.LoadSessionRecord(core.LatchRelaySession)
+			if err != nil || record == nil || record.State != core.SessionStateParked || !p.stopped {
+				p.t.Errorf("suspend records cleared before stop and parked publication: record=%+v err=%v", record, err)
+			}
+			p.cleared = true
+			return core.CommandOutput{Status: 0}, nil
+		}
+	}
 	var stdout string
 	operation := "test-stop"
 	if p.parked {
@@ -247,29 +277,6 @@ func (p *teRemoteProbe) ExecuteCleanup(command *core.CommandSpec) (core.CommandO
 }
 
 func (p *teRemoteProbe) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time.Duration) (core.CommandOutput, error) {
-	if p.parked {
-		switch command.Purpose {
-		case "stop Mjolnir worker daemon":
-			record, err := store.LoadSessionRecord(core.LatchRelaySession)
-			if err != nil || record == nil || record.State != core.SessionStateClosing {
-				p.t.Errorf("worker stopped after parked publication: record=%+v err=%v", record, err)
-			}
-			p.stopped = true
-			return core.CommandOutput{Status: 0}, nil
-		case "clear worker suspend records":
-			for _, name := range allSuspendWireFiles {
-				if !strings.Contains(strings.Join(command.Args, " "), name) {
-					p.t.Errorf("suspend cleanup omitted %s", name)
-				}
-			}
-			record, err := store.LoadSessionRecord(core.LatchRelaySession)
-			if err != nil || record == nil || record.State != core.SessionStateParked || !p.stopped {
-				p.t.Errorf("suspend records cleared before stop and parked publication: record=%+v err=%v", record, err)
-			}
-			p.cleared = true
-			return core.CommandOutput{Status: 0}, nil
-		}
-	}
 	return p.ExecuteCleanup(command)
 }
 

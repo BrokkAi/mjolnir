@@ -1568,14 +1568,15 @@ func spawnDaemonRestart(c *dashboardContext) {
 // Startup owns that decision: it compares where the daemon runs with the
 // configuration and hands off to a daemon launched in the right place, so
 // workers keep running. This only asks it now rather than at the next
-// start.
+// start, so quitting cancels it: the next start finishes the move.
 func spawnDaemonPlacement(c *dashboardContext) {
 	updates := c.dashboardIoTx
-	guard := c.criticalOperations.Begin(l10n.T("moving the Mjolnir daemon"))
+	cancelled := new(atomic.Bool)
+	guard := c.criticalOperations.BeginCancellable(l10n.T("moving the Mjolnir daemon"), cancelled)
 	c.dashboard.SetNotice(l10n.T("Moving the Mjolnir daemon where Settings say..."))
 	core.Spawn(func() struct{} {
 		update := dashboardIoUpdateDaemonRestarted{sentence: l10n.T("The Mjolnir daemon runs where Settings say.")}
-		daemonClient, err := ConnectOrStart(context.Background())
+		daemonClient, err := runCancellable(context.Background(), cancelled, ConnectOrStart)
 		if err != nil {
 			update = dashboardIoUpdateDaemonRestarted{err: l10n.Errorf("Could not move the Mjolnir daemon: %w", err)}
 		} else {

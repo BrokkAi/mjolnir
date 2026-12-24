@@ -103,7 +103,10 @@ func events(ctx context.Context, args eventsArgs, requestedWorkspace *string) er
 			}
 			// Reached the old daemon again while it exits: ask once more.
 			if isDaemonHandoff(err) {
-				if api, err = followHandoff(ctx, eventsContinuation(&filter, lastSeq)); err != nil {
+				if api, err = followHandoff(interrupted, eventsContinuation(&filter, lastSeq)); err != nil {
+					if interrupted.Err() != nil && ctx.Err() == nil {
+						return nil
+					}
 					return err
 				}
 				continue
@@ -159,7 +162,10 @@ func events(ctx context.Context, args eventsArgs, requestedWorkspace *string) er
 		// event is lost or printed twice.
 		fmt.Fprintln(os.Stderr, l10n.T("The Mjolnir daemon is being replaced by an upgrade; following the new daemon."))
 		lastSeq = &resume
-		if api, err = followHandoff(ctx, eventsContinuation(&filter, lastSeq)); err != nil {
+		if api, err = followHandoff(interrupted, eventsContinuation(&filter, lastSeq)); err != nil {
+			if interrupted.Err() != nil && ctx.Err() == nil {
+				return nil
+			}
 			return err
 		}
 	}
@@ -2405,6 +2411,9 @@ func followHandoff(ctx context.Context, continuation []string) (*apiClient, erro
 	connected, connectErr := apiClientConnectAfterHandoff(ctx)
 	if connectErr == nil {
 		return connected, nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	target, err := upgradedDaemonExecutable(ctx)
 	if err != nil {
