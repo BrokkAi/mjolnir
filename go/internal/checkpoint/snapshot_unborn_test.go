@@ -227,3 +227,27 @@ func TestRestoreMakesRoomForSavedRefsThatDifferInCase(t *testing.T) {
 		})
 	}
 }
+
+// core.ignorecase in the user's own configuration says nothing about the disk,
+// so the clone's main stays beside a saved Main.
+func TestRestoreIgnoresTheUsersSettingForCase(t *testing.T) {
+	r := newSnapRepo(t)
+	settings := filepath.Join(r.temp, "settings")
+	snapMustDo(os.WriteFile(settings, []byte("[core]\n\tignorecase = true\n"), 0o644))
+	t.Setenv("GIT_CONFIG_GLOBAL", settings)
+	snapGit(r.checkout, "checkout", "--detach")
+	snapGit(r.checkout, "branch", "-D", "main")
+	snapGit(r.checkout, "checkout", "-b", "Main")
+	restored, err := captureAndRestore(r, false, func(checkout string) {
+		// Have the clone's own setting and refs as on a disk that minds case,
+		// on every platform: packed refs are lines of a file.
+		snapMust(runGit(fileGit{}, checkout, []string{"config", "--local", "--unset-all", "core.ignorecase"}, nil))
+		snapGit(checkout, "pack-refs", "--all")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := snapGit(restored, "for-each-ref", "--format=%(refname)", "refs/heads"), "refs/heads/Main\nrefs/heads/main"; got != want {
+		t.Fatalf("restored branches %q, want %q", got, want)
+	}
+}

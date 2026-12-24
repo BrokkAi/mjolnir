@@ -5817,7 +5817,7 @@ func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnaps
 // had such a ref beside its own. A ref the snapshot also has is written again
 // by the caller; every other ref of the seed stays.
 func removeSeedRefsInTheWay(runner GitCommandRunner, destination string, metadata WorkspaceSnapshotMetadata) error {
-	configured, err := runGit(runner, destination, []string{"config", "--type=bool", "--get", "core.ignorecase"}, nil)
+	configured, err := runGit(runner, destination, []string{"config", "--local", "--type=bool", "--get", "core.ignorecase"}, nil)
 	if err != nil {
 		return err
 	}
@@ -5826,7 +5826,8 @@ func removeSeedRefsInTheWay(runner GitCommandRunner, destination string, metadat
 		return gitFailure("read core.ignorecase", &configured)
 	}
 	// Refs are files, so names that differ only in case are one ref on a disk
-	// that ignores case. Git finds that out when it makes the clone.
+	// that ignores case. Git finds that out when it makes the clone and records
+	// it there; the same setting elsewhere says nothing about this disk.
 	place := func(name string) string { return name }
 	if strings.TrimSpace(checkpointLossy(configured.Stdout)) == "true" {
 		place = strings.ToLower
