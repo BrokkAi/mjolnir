@@ -1,6 +1,7 @@
 package checkpoint
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -45,6 +46,21 @@ func TestACheckoutWhoseBranchHasNoCommitIsCapturedAndRestored(t *testing.T) {
 		{name: "branch named like a directory of branches", prepare: func(_ *testing.T, r *snapRepo) {
 			snapGit(r.checkout, "branch", "topic/one")
 			snapGit(r.checkout, "symbolic-ref", "HEAD", "refs/heads/topic")
+		}},
+		{name: "branch with a branch below its name", prepare: func(_ *testing.T, r *snapRepo) {
+			snapGit(r.checkout, "update-ref", "-d", "refs/heads/main")
+			snapGit(r.checkout, "branch", "main/topic", "origin/main")
+		}},
+		{name: "branch below the name of one that origin has", prepare: func(_ *testing.T, r *snapRepo) {
+			snapGit(r.checkout, "update-ref", "-d", "refs/heads/main")
+			snapGit(r.checkout, "symbolic-ref", "HEAD", "refs/heads/main/topic")
+		}},
+		{name: "linked worktree on a branch with a branch below its name", checkout: "lane", prepare: func(_ *testing.T, r *snapRepo) {
+			snapGit(r.checkout, "worktree", "add", "--detach", "lane")
+			snapGit(r.checkout, "checkout", "--detach")
+			snapGit(r.checkout, "update-ref", "-d", "refs/heads/main")
+			snapGit(r.checkout, "checkout", "-b", "main/topic")
+			snapGit(filepath.Join(r.checkout, "lane"), "symbolic-ref", "HEAD", "refs/heads/main")
 		}},
 		{name: "linked worktree", checkout: "lane", prepare: func(_ *testing.T, r *snapRepo) {
 			snapGit(r.checkout, "worktree", "add", "--detach", "lane")
@@ -118,12 +134,58 @@ func TestACheckoutWhoseBranchHasNoCommitIsCapturedAndRestored(t *testing.T) {
 }
 
 // A zero-length ref, as a crash leaves, also has no commit to read. Taking it
-// for a branch without commits would drop the branch's work.
-func TestADamagedBranchIsNotTakenForOneWithNoCommit(t *testing.T) {
+// for a branch without commits would drop the branch's work. A missing ref that
+// is not a branch could not be restored as one.
+func TestAnUnreadableHeadIsNotTakenForABranchWithNoCommit(t *testing.T) {
 	t.Parallel()
-	r := newSnapRepo(t)
-	snapMustDo(os.WriteFile(filepath.Join(r.checkout, ".git", "refs", "heads", "main"), nil, 0o644))
-	if _, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "snapshot"), anyConsent(), nil); err == nil {
-		t.Fatal("captured a checkout whose branch cannot be read")
+	for name, damage := range map[string]func(r *snapRepo){
+		"zero-length branch": func(r *snapRepo) {
+			snapMustDo(os.WriteFile(filepath.Join(r.checkout, ".git", "refs", "heads", "main"), nil, 0o644))
+		},
+		"missing tag": func(r *snapRepo) { snapGit(r.checkout, "symbolic-ref", "HEAD", "refs/tags/missing") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			damage(r)
+			if _, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "snapshot"), anyConsent(), nil); err == nil {
+				t.Fatal("captured a checkout whose HEAD cannot be read")
+			}
+		})
+	}
+}
+
+// The clone a snapshot is restored into has origin's branch and tags. Git
+// cannot hold a ref whose name is a directory of another one, so the clone's
+// has to make room; its other refs stay.
+func TestRestoreMakesRoomForSavedRefs(t *testing.T) {
+	t.Parallel()
+	for _, live := range []bool{false, true} {
+		t.Run(fmt.Sprintf("live=%t", live), func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			for _, tag := range []string{"v1", "v2/first", "v2/second", "v20", "unrelated"} {
+				snapGit(r.checkout, "tag", tag)
+			}
+			snapGit(r.checkout, "push", "origin", "--tags")
+			snapGit(r.checkout, "tag", "-d", "v1", "v2/first", "v2/second", "v20", "unrelated")
+			snapGit(r.checkout, "checkout", "--detach")
+			snapGit(r.checkout, "branch", "-D", "main")
+			snapGit(r.checkout, "checkout", "-b", "main/topic")
+			r.commit("not pushed\n")
+			snapGit(r.checkout, "tag", "v1/one")
+			snapGit(r.checkout, "tag", "v2")
+			restored, err := captureAndRestore(r, live, func(string) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := snapGit(restored, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/tags")
+			if want := "refs/heads/main/topic\nrefs/tags/unrelated\nrefs/tags/v1/one\nrefs/tags/v2\nrefs/tags/v20"; got != want {
+				t.Fatalf("restored refs\n%s\nwant\n%s", got, want)
+			}
+			if got, want := snapGit(restored, "rev-parse", "HEAD"), snapGit(r.checkout, "rev-parse", "HEAD"); got != want {
+				t.Fatalf("restored HEAD = %s, want %s", got, want)
+			}
+		})
 	}
 }

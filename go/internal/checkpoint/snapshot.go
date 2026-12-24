@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"iter"
 	"log/slog"
 	"maps"
 
@@ -1424,7 +1425,10 @@ func headOID(runner GitCommandRunner, checkout string) (string, error) {
 	case 1:
 		// Git answers the same for a branch whose ref is damaged, but refuses
 		// to name that branch.
-		_, err := gitText(runner, checkout, []string{"symbolic-ref", "HEAD"})
+		name, err := gitText(runner, checkout, []string{"symbolic-ref", "HEAD"})
+		if err == nil && !strings.HasPrefix(name, "refs/heads/") {
+			err = fmt.Errorf("HEAD names %s, which does not exist and is not a branch", name)
+		}
 		return "", err
 	}
 	return "", gitFailure("read HEAD", &output)
@@ -5419,7 +5423,7 @@ func checkoutHead(runner GitCommandRunner, destination string, head SnapshotHead
 }
 
 // checkoutUnbornHead empties the index and the working tree and leaves HEAD
-// naming branch, which then has no commit.
+// naming branch, which removeSeedRefsInTheWay left without a commit.
 func checkoutUnbornHead(runner GitCommandRunner, destination string, branch string) error {
 	empty, err := emptyCommit(runner, destination)
 	if err != nil {
@@ -5427,16 +5431,6 @@ func checkoutUnbornHead(runner GitCommandRunner, destination string, branch stri
 	}
 	if err := checkoutHead(runner, destination, SnapshotHead{Kind: core.SnapshotHeadDetached, Commit: empty}); err != nil {
 		return err
-	}
-	// The clone being restored into can have the branch from origin.
-	existing, err := runGit(runner, destination, []string{"show-ref", "--verify", "--quiet", branch}, nil)
-	if err != nil {
-		return err
-	}
-	if existing.Status == 0 {
-		if _, err := gitText(runner, destination, []string{"update-ref", "--no-deref", "-d", branch}); err != nil {
-			return err
-		}
 	}
 	_, err = gitText(runner, destination, []string{"symbolic-ref", "HEAD", branch})
 	return err
@@ -5718,6 +5712,9 @@ func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnaps
 		}
 		return nil, fmt.Errorf("restore snapshot prerequisites from origin %s: %w", core.RustDebugString(origin), err)
 	}
+	if err := removeSeedRefsInTheWay(runner, destination, metadata); err != nil {
+		return nil, err
+	}
 	for _, name := range slices.Sorted(maps.Keys(metadata.Refs)) {
 		if !localSnapshotRef(name) {
 			return nil, fmt.Errorf("snapshot ref %s is outside its local namespaces", name)
@@ -5812,6 +5809,65 @@ func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnaps
 		}
 	}
 	return notices, nil
+}
+
+// removeSeedRefsInTheWay removes the seed's refs whose place the snapshot
+// needs: Git cannot hold both refs/heads/main and refs/heads/main/topic, and a
+// branch saved with no commit must not exist. The saved checkout cannot have
+// had such a ref beside its own. A ref the snapshot also has is written again
+// by the caller; every other ref of the seed stays.
+func removeSeedRefsInTheWay(runner GitCommandRunner, destination string, metadata WorkspaceSnapshotMetadata) error {
+	saved := map[string]bool{}
+	for name := range metadata.Refs {
+		saved[name] = true
+	}
+	heads := []SnapshotHead{metadata.Head}
+	for _, tree := range metadata.Worktrees {
+		heads = append(heads, tree.Head)
+	}
+	for _, head := range heads {
+		if head.Kind == core.SnapshotHeadBranch && head.Commit == "" {
+			saved[head.Name] = true
+		}
+	}
+	// Every directory of a saved name is a name no ref can have.
+	directories := map[string]bool{}
+	for name := range saved {
+		for directory := range refDirectories(name) {
+			directories[directory] = true
+		}
+	}
+	listed, err := gitBytes(runner, destination, []string{"for-each-ref", "--format=%(refname)"}, nil, "list the seed's refs")
+	if err != nil {
+		return err
+	}
+	var remove []byte
+	for line := range bytes.Lines(listed) {
+		name := string(bytes.TrimSuffix(line, []byte("\n")))
+		inTheWay := saved[name] || directories[name]
+		for directory := range refDirectories(name) {
+			inTheWay = inTheWay || saved[directory]
+		}
+		if inTheWay {
+			remove = append(remove, "delete "+name+"\n"...)
+		}
+	}
+	if len(remove) == 0 {
+		return nil
+	}
+	_, err = gitBytes(runner, destination, []string{"update-ref", "--no-deref", "--stdin"}, remove, "remove the seed's refs in the way of saved ones")
+	return err
+}
+
+// refDirectories yields the directories a ref's name lies in, longest first.
+func refDirectories(name string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for index := strings.LastIndexByte(name, '/'); index > 0; index = strings.LastIndexByte(name[:index], '/') {
+			if !yield(name[:index]) {
+				return
+			}
+		}
+	}
 }
 
 // installSnapshotPack copies the pack into the destination's object store
