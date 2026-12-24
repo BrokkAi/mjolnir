@@ -2963,11 +2963,15 @@ func initializeLaunchEnvironment(config *core.WorkerLaunchConfig, startupDirecto
 	for _, directive := range append([]string{core.SessionNitroMbxEnv, core.SessionGitConfigIncludePath}, core.JevPrivateEnvironment...) {
 		removeEnvKey(environment, directive)
 	}
-	// mise reads an empty value as unset. These settings go on top of the
-	// login environment, where an empty one would replace the directory the
-	// worker chose at startup (harnessinstall.ApplyTargetSettings).
-	if directory, _ := core.LookupEnvironment(environment, "MISE_CONFIG_DIR"); directory == "" {
-		removeEnvKey(environment, "MISE_CONFIG_DIR")
+	// mise reads an empty value as unset, and the worker read the target's
+	// that way when it chose a directory at startup
+	// (harnessinstall.ApplyTargetSettings). These settings go on top of that
+	// choice, so the target's empty value must not replace it. An empty value
+	// from the profile alone still clears the target's directory.
+	if target, ok := core.LookupEnvironment(config.TargetEnvironment, "MISE_CONFIG_DIR"); ok && target == "" {
+		if directory, _ := core.LookupEnvironment(environment, "MISE_CONFIG_DIR"); directory == "" {
+			removeEnvKey(environment, "MISE_CONFIG_DIR")
+		}
 	}
 	config.Environment = environment
 	resolveRelativeHarnessHome(config, startupDirectory)
