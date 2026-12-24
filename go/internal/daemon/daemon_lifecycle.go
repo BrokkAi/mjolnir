@@ -1094,58 +1094,72 @@ func (t *lifecycleTask) run() {
 	// publishes the result; the daemon's `blocking` helper is not used
 	// because it would add an admission hold of its own.
 	executor := newDaemonStageReportingExecutor(t.operationControl.executor(), state, sessionID)
-	var preparedWake *controller.PreparedWorker
-	defer func() { preparedWake.Close() }()
-	var admission *core.ForegroundAdmission
-	var foregroundErr error
-	if t.parkAdmission != nil {
-		admission = t.parkAdmission
-	} else {
-		if kind == lifecycleKindUnpark {
-			foregroundErr = executor.BeginResumableWork()
-			if foregroundErr == nil {
-				watchCtx, stopWatch := context.WithCancel(ctx)
-				stalled := t.watchStall(watchCtx)
-				preparedWake, foregroundErr = t.prepareUnparkWorker(ctx, unparkTimeout)
-				stopWatch()
-				if stall := <-stalled; stall != nil {
-					foregroundErr = errors.New(*stall)
-				}
-			}
-		}
-		if foregroundErr == nil {
-			label := kind.label()
-			if kind == lifecycleKindMove && t.origin == core.LifecycleOriginAutomatic {
-				label = "automatic Move"
-			}
-			admission, foregroundErr = state.sessionGate().EnterForeground(ctx, sessionID, label, t.origin, t.cancelled, &executor)
-		}
-	}
+	var prepared *controller.PreparedWorker
+	defer func() { prepared.Close() }()
 	var foregroundHold *core.ForegroundAdmission
 	defer func() { foregroundHold.Release() }()
 	var result lifecycleResult
-	switch {
-	// A Move cancelled before it owned the session did no source work. It
-	// ends as it does when the cancel lands in the startup delivery wait
-	// below: cancelled, not failed.
-	case foregroundErr != nil && kind == lifecycleKindMove && t.cancelled.Load():
-		result = lifecycleResult{Value: daemonLifecycleResultDone{}}
-	case foregroundErr != nil:
-		result = failedLifecycleResult(lifecycleFailureOf(foregroundErr))
-	default:
-		if t.watchCreateStall {
-			withOwner(state, func(owner *runtimeStateOwner) struct{} {
-				if active, ok := owner.lifecycle[sessionID]; ok {
-					active.progress.lastStageChange = time.Now()
+	for {
+		var admission *core.ForegroundAdmission
+		var foregroundErr error
+		if t.parkAdmission != nil {
+			admission = t.parkAdmission
+		} else {
+			if kind == lifecycleKindUnpark {
+				foregroundErr = executor.BeginResumableWork()
+				if foregroundErr == nil {
+					watchCtx, stopWatch := context.WithCancel(ctx)
+					stalled := t.watchStall(watchCtx)
+					prepared, foregroundErr = t.prepareUnparkWorker(ctx, unparkTimeout)
+					stopWatch()
+					if stall := <-stalled; stall != nil {
+						foregroundErr = errors.New(*stall)
+					}
 				}
-				return struct{}{}
-			})
+			}
+			if foregroundErr == nil {
+				label := kind.label()
+				if kind == lifecycleKindMove && t.origin == core.LifecycleOriginAutomatic {
+					label = "automatic Move"
+				}
+				admission, foregroundErr = state.sessionGate().EnterForeground(ctx, sessionID, label, t.origin, t.cancelled, &executor)
+			}
 		}
-		foregroundHold = admission
-		sessionAdmission := admission.Admission()
-		ownedWake := preparedWake
-		preparedWake = nil
-		result = t.execute(ctx, sessionAdmission, ownedWake)
+		switch {
+		// A Move cancelled before it owned the session did no source work. It
+		// ends as it does when the cancel lands in the startup delivery wait
+		// below: cancelled, not failed.
+		case foregroundErr != nil && kind == lifecycleKindMove && t.cancelled.Load():
+			result = lifecycleResult{Value: daemonLifecycleResultDone{}}
+		case foregroundErr != nil:
+			result = failedLifecycleResult(lifecycleFailureOf(foregroundErr))
+		default:
+			if t.watchCreateStall {
+				withOwner(state, func(owner *runtimeStateOwner) struct{} {
+					if active, ok := owner.lifecycle[sessionID]; ok {
+						active.progress.lastStageChange = time.Now()
+					}
+					return struct{}{}
+				})
+			}
+			foregroundHold = admission
+			sessionAdmission := admission.Admission()
+			owned := prepared
+			prepared = nil
+			var request *lifecyclePreparation
+			result, request = t.execute(ctx, sessionAdmission, owned)
+			if request == nil {
+				break
+			}
+			foregroundHold.Release()
+			foregroundHold = nil
+			prepared, foregroundErr = t.prepareBetweenPasses(ctx, &executor, request)
+			if foregroundErr == nil {
+				continue
+			}
+			result = failedLifecycleResult(lifecycleFailureOf(foregroundErr))
+		}
+		break
 	}
 	if kind == lifecycleKindRestart || kind == lifecycleKindUpgradeContainer {
 		// End cancellation and decide durable release under the same owner
@@ -1524,11 +1538,38 @@ func (t *lifecycleTask) watchStall(ctx context.Context) <-chan *string {
 	return stalled
 }
 
+// lifecyclePreparation ends only this admission pass. The lifecycle keeps
+// its registry entry and waiters while the session is free.
+type lifecyclePreparation struct{ prepare workerPreparation }
+
+func (*lifecyclePreparation) Error() string { return "lifecycle needs preparation" }
+
+// A handoff interrupts preparation. If the drain lapses instead of closing
+// the gate, the accepted operation still owns the request and must retry.
+func (t *lifecycleTask) prepareBetweenPasses(ctx context.Context, executor core.CommandExecutor, request *lifecyclePreparation) (*controller.PreparedWorker, error) {
+	for {
+		if err := executor.BeginResumableWork(); err != nil {
+			return nil, err
+		}
+		prepared, err := t.prepareWorker(ctx, request.prepare)
+		if endErr := executor.EndResumableWork(t.kind.label()); endErr != nil {
+			prepared.Close()
+			return nil, endErr
+		}
+		if !isUpgradeHandoffRefusal(err) {
+			return prepared, err
+		}
+		if t.cancelled.Load() {
+			return nil, core.OperationCancelled("worker preparation interrupted")
+		}
+	}
+}
+
 // execute runs the lifecycle's work under the session's foreground admission
 // and answers how it ended. The work runs off the async workers (see run).
-func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.SessionAdmission, prepared *controller.PreparedWorker) lifecycleResult {
+func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.SessionAdmission, prepared *controller.PreparedWorker) (lifecycleResult, *lifecyclePreparation) {
 	var lease *wakeExecutionLease
-	if t.kind == lifecycleKindUnpark {
+	if prepared != nil {
 		lease = &wakeExecutionLease{prepared: prepared}
 		defer lease.closeUnclaimed()
 	}
@@ -1646,6 +1687,13 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 		// its handle on the admission back.
 		sessionAdmission.Release()
 	}
+	var request *lifecyclePreparation
+	if joinErr == nil && errors.As(completed.err, &request) {
+		if stall != nil {
+			return failedLifecycleResult(lifecycleFailureInternal(*stall)), nil
+		}
+		return lifecycleResult{}, request
+	}
 	var result lifecycleResult
 	switch {
 	case joinErr == nil && completed.err == nil:
@@ -1662,9 +1710,9 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 		if failure, failed := lifecycleFailureOfResult(result); failed {
 			detail = fmt.Sprintf("%s: %s", *stall, failure.detail)
 		}
-		return failedLifecycleResult(lifecycleFailureInternal(detail))
+		return failedLifecycleResult(lifecycleFailureInternal(detail)), nil
 	}
-	return result
+	return result, nil
 }
 
 // lockStartupDelivery takes the session's startup delivery gate, polling the

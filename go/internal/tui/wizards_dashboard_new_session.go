@@ -295,16 +295,7 @@ func (d *DashboardState) preflightCreateSessionAction(wizard *NewWizard) Dashboa
 		d.mode = ModeNew{wizard}
 		return DashboardActionNone{}
 	}
-	if len(wizard.mounts.mounts) == 0 {
-		return d.createSessionAction(wizard)
-	}
-	action := DashboardActionValidateSessionMounts{
-		TargetTemplateID: targetTemplateID,
-		Mounts:           slices.Clone(wizard.mounts.mounts),
-		Launch:           d.createSessionActionWithoutClosing(wizard),
-	}
-	d.mode = ModeNew{wizard}
-	return action
+	return d.createSessionAction(wizard)
 }
 
 // TakePrerequisiteCheck starts the prerequisite check an isolated creation
@@ -440,17 +431,46 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 	}
 	launch := d.createSessionActionWithoutClosing(wizard)
 	var check DashboardAction
-	if len(wizard.mounts.mounts) == 0 {
+	if mounts, _ := d.launchMounts(wizard); len(mounts) == 0 {
 		check = DashboardActionPreflightCreateSession{Launch: launch}
 	} else {
 		check = DashboardActionValidateSessionMounts{
 			TargetTemplateID: targetTemplateID,
-			Mounts:           slices.Clone(wizard.mounts.mounts),
+			Mounts:           mounts,
 			Launch:           launch,
 		}
 	}
 	wizard.remotePreflightInFlight = true
 	return check, true
+}
+
+// launchMounts is the draft's attached directories that its launch sends, and
+// the ones it leaves out. The draft keeps its directories when another target
+// is chosen, so going back to the first one finds them again. A new session
+// on a target that cannot attach directories leaves them all out, and the
+// review names them. A resume or move sends what it has: the daemon settles
+// those against the session's own record.
+func (d *DashboardState) launchMounts(wizard WizardDraft) (sent, leftOut []core.AdditionalMount) {
+	mounts := slices.Clone(wizard.Mounts().mounts)
+	target := d.config.Get().Targets[wizard.TargetID(d)]
+	if wizard.StartsNewSession() && target != nil && !core.OffersAttachedDirectories(target) {
+		return nil, mounts
+	}
+	return mounts, nil
+}
+
+// leftOutMountsWarning names the attached directories the launch leaves out,
+// empty when it sends them all.
+func (d *DashboardState) leftOutMountsWarning(wizard WizardDraft) string {
+	_, leftOut := d.launchMounts(wizard)
+	if len(leftOut) == 0 {
+		return ""
+	}
+	sources := make([]string, len(leftOut))
+	for index, mount := range leftOut {
+		sources[index] = mount.Source
+	}
+	return l10n.F("This target cannot attach directories. The session starts without these: %s", strings.Join(sources, ", "))
 }
 
 func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) DashboardAction {
@@ -470,14 +490,13 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 	}
 	var bundleID string
 	var projectDirectory *string
-	var mounts []core.AdditionalMount
+	mounts, _ := d.launchMounts(wizard)
 	if rawProject {
 		bundleID = core.RawProjectContextID(wizard.projectDirectory.Value())
 		directory := strings.TrimSpace(wizard.projectDirectory.Value())
 		projectDirectory = &directory
 	} else {
 		bundleID = nthBundleKey(config, d.launchRecency, wizard.bundle)
-		mounts = slices.Clone(wizard.mounts.mounts)
 	}
 	return DashboardActionCreateSession{
 		RememberContainerSize: wizard.rememberContainerSize,

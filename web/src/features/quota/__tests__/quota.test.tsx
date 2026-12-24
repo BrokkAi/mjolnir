@@ -45,6 +45,7 @@ const profile = (overrides: Partial<ViewerProfile> = {}): ViewerProfile => ({
 });
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: NOW_SECONDS * 1000 });
   useSessionStore.setState({
     meta: metadata({
       server_time_ms: NOW_SECONDS * 1000,
@@ -71,6 +72,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useSessionStore.setState({ meta: null });
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 

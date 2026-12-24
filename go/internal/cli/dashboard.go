@@ -224,16 +224,17 @@ func (detachedSessionsUnknown) isDetachedSessions()          {}
 // callers use client.CriticalOperationTracker.
 
 // shutdownWaitNotice names what a quit is still waiting for; nil when
-// nothing.
+// nothing. The notice bar is one row and clips what does not fit, so the way
+// out comes before the name.
 func shutdownWaitNotice(blockers []string) *string {
 	var notice string
 	switch len(blockers) {
 	case 0:
 		return nil
 	case 1:
-		notice = l10n.F("Waiting for %s to complete before exiting", blockers[0])
+		notice = l10n.F("Ctrl-C exits now; this may not be saved. Waiting for %s", blockers[0])
 	default:
-		notice = l10n.F("Waiting for %d operations to complete before exiting", len(blockers))
+		notice = l10n.F("Ctrl-C exits now; these may not be saved. Waiting for %d operations", len(blockers))
 	}
 	return &notice
 }
@@ -1020,11 +1021,11 @@ func (c *dashboardContext) beginShutdown(detached bool) {
 // not blockers.
 func (c *dashboardContext) refreshShutdownNotice() bool {
 	if c.composerDrafts.isSaving() {
-		c.dashboard.SetNotice(l10n.T("Saving drafts…"))
+		c.dashboard.SetNotice(l10n.T("Ctrl-C exits now; drafts may not be saved. Saving drafts…"))
 		return false
 	}
 	if c.readReceipts.isSaving() {
-		c.dashboard.SetNotice(l10n.T("Saving read status…"))
+		c.dashboard.SetNotice(l10n.T("Ctrl-C exits now; read status may not be saved. Saving read status…"))
 		return false
 	}
 	if notice := shutdownWaitNotice(c.criticalOperations.Blockers()); notice != nil {

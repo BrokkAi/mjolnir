@@ -27,6 +27,17 @@ type WorkCompleteRow struct {
 	UpdatedAtMs      int64
 }
 
+// WorkEndedAtMs is when the daemon saw the work up to CompletedOrdinal end, on
+// the daemon's clock, unlike CompletedAtMs, which is the worker's. It is never
+// before the end. It means nothing for an armed row, whose work goes on.
+func (r *WorkCompleteRow) WorkEndedAtMs() int64 {
+	if r.IdleSinceMs != 0 {
+		return r.IdleSinceMs
+	}
+	// A completion that opened no episode has only the time it was decided.
+	return r.UpdatedAtMs
+}
+
 // WorkCompleteSessionFact is read under the same write lock as transitions.
 type WorkCompleteSessionFact struct {
 	State             core.SessionState

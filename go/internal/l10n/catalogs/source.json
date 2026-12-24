@@ -7290,6 +7290,26 @@
         "internal/chat/chat_submissions.go"
       ]
     },
+    "Ctrl-C exits now; drafts may not be saved. Saving drafts…": {
+      "in": [
+        "internal/cli/dashboard.go"
+      ]
+    },
+    "Ctrl-C exits now; read status may not be saved. Saving read status…": {
+      "in": [
+        "internal/cli/dashboard.go"
+      ]
+    },
+    "Ctrl-C exits now; these may not be saved. Waiting for %d operations": {
+      "in": [
+        "internal/cli/dashboard.go"
+      ]
+    },
+    "Ctrl-C exits now; this may not be saved. Waiting for %s": {
+      "in": [
+        "internal/cli/dashboard.go"
+      ]
+    },
     "Current image: %s (%s)": {
       "in": [
         "internal/cli/main.go",
@@ -8745,6 +8765,16 @@
     "Existing directory on the bare target, or a checkout on the controller host for discovering an isolated project": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Exited before the quit had finished. Changes may not have been saved.": {
+      "in": [
+        "internal/cli/dashboard_run.go"
+      ]
+    },
+    "Exited without waiting for: %s. Changes may not have been saved.": {
+      "in": [
+        "internal/cli/dashboard_run.go"
       ]
     },
     "Expand or collapse the selected provider pool's next 24 hours.": {
@@ -15568,20 +15598,10 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
-    "Saving drafts…": {
-      "in": [
-        "internal/cli/dashboard.go"
-      ]
-    },
     "Saving imported session…": {
       "in": [
         "internal/cli/dashboard_drains.go",
         "internal/cli/import_dashboard.go"
-      ]
-    },
-    "Saving read status…": {
-      "in": [
-        "internal/cli/dashboard.go"
       ]
     },
     "Saving settings…": {
@@ -19053,6 +19073,11 @@
         "internal/tui/stopped_subagents.go"
       ]
     },
+    "This target cannot attach directories. The session starts without these: %s": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
     "This target kind cannot share a build cache.": {
       "in": [
         "internal/tui/setup_results.go"
@@ -19689,19 +19714,9 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "Waiting for %d operations to complete before exiting": {
-      "in": [
-        "internal/cli/dashboard.go"
-      ]
-    },
     "Waiting for %s": {
       "in": [
         "internal/daemon/daemon_lifecycle.go"
-      ]
-    },
-    "Waiting for %s to complete before exiting": {
-      "in": [
-        "internal/cli/dashboard.go"
       ]
     },
     "Waiting for %s.": {
