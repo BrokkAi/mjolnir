@@ -24,24 +24,6 @@ export function isLiveFailureSession(row: SessionRow): boolean {
     row.verdict.needs_person === true;
 }
 
-/**
- * Sessions that need the person: a published notification card (a live
- * vanilla elicitation always publishes one), or a failed or unreachable
- * session that needs a person. Sessions the person muted are excluded.
- */
-export function attentionSessions(rows: Iterable<SessionRow>): SessionRow[] {
-  const result: SessionRow[] = [];
-  for (const row of rows) {
-    if (row.notifications_ignored === true) continue;
-    if (row.notification_card) {
-      result.push(row);
-      continue;
-    }
-    if (isLiveFailureSession(row)) result.push(row);
-  }
-  return result;
-}
-
 /** Launch failures from the daemon that have not been dismissed in this client. */
 export function visibleLaunchFailures(
   failures: readonly ViewerLaunchFailure[] | undefined,

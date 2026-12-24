@@ -2807,7 +2807,6 @@
     },
     "Dismiss failure": {
       "in": [
-        "desktop/electron/main.ts",
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/dashboard/SessionCard.tsx"
@@ -6949,11 +6948,6 @@
     "The server returned an invalid session detail row": {
       "in": [
         "web/src/stores/useSessionStore.ts"
-      ]
-    },
-    "The session failed.": {
-      "in": [
-        "desktop/src/app/systemAttention.ts"
       ]
     },
     "The session needs you.": {

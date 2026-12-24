@@ -812,18 +812,12 @@ function validTarget(value: unknown): value is DeepLinkTarget {
   return value.kind === 'priority' && (value.tab === null || value.tab === 'activity' || value.tab === 'notifications') && (value.decisionId === null || id(value.decisionId));
 }
 
-function validFailure(value: unknown): boolean {
-  return isRecord(value) && Number.isSafeInteger(value.generation) && typeof value.state === 'string' &&
-    (value.last_error == null || typeof value.last_error === 'string');
-}
-
 function validOffer(value: unknown): value is NotificationOffer & { foregroundRelevant: boolean } {
   if (!isRecord(value) || !validContext(value.context) || !validTarget(value.target)
     || typeof value.incarnation !== 'string' || !value.incarnation || typeof value.sessionId !== 'string' || !value.sessionId
     || typeof value.title !== 'string' || typeof value.body !== 'string' || typeof value.foregroundRelevant !== 'boolean'
     || !['decision', 'ready', 'completed'].includes(String(value.category))
-    || (value.canMute !== undefined && typeof value.canMute !== 'boolean')
-    || (value.failure !== undefined && !validFailure(value.failure))) return false;
+    || (value.canMute !== undefined && typeof value.canMute !== 'boolean')) return false;
   if (value.decision !== undefined) {
     if (!isRecord(value.decision) || typeof value.decision.decisionId !== 'string' || !value.decision.decisionId
       || typeof value.decision.canReply !== 'boolean'
@@ -898,7 +892,7 @@ function setupSystemIntegration(): void {
   });
   notificationsReady = NotificationManager.create(Notification, process.platform, () => ({
       urgentDecisions: t('Urgent decisions'), readyForInput: t('Ready for input'), completedSessions: t('Completed sessions'),
-      acceptRecommendation: t('Accept recommendation'), dismiss: t('Dismiss'), dismissFailure: t('Dismiss failure'), muteSession: t('Mute session'), reply: t('Reply'),
+      acceptRecommendation: t('Accept recommendation'), dismiss: t('Dismiss'), muteSession: t('Mute session'), reply: t('Reply'),
     }), {
       onOpen: (connectionId, target) => {
         void openNotification(connectionId, target).catch((error: unknown) => reportSystemError(tf('Could not open notification: %s', String(error))));

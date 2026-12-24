@@ -1,15 +1,13 @@
 import { submitDecision } from '@/features/notifications/submitDecision';
 import { useEffect, useRef, useState } from 'react';
-import { failureDismissalTarget } from '@/features/notifications/notificationsLogic';
 import { useOperatorAway } from '@/features/notifications/operatorPresence';
 import { t, tf } from '@/l10n';
 import { useActivitySinceViewed } from '@/stores/activitySinceViewed';
-import { attentionSessions } from '@/stores/selectors';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { badgeImage } from './badge';
-import { advanceAttention, decisionAttentionIdentity, decisionOfferControls, muteDisposition, failureIsCurrent, type AttentionBaseline } from './attentionModel';
-import { countsDecisionCard, isSuspending } from './model';
+import { advanceAttention, decisionOfferControls, muteDisposition, waitingNotifications, type AttentionBaseline } from './attentionModel';
+import { isSuspending } from './model';
 import { bridge, type AttentionContext, type NotificationAction } from './bridge';
 import { openPriority } from './sessionNavigation';
 import { useDesktop } from './store';
@@ -33,22 +31,17 @@ export async function performAction(event: NotificationAction, context: Attentio
       state.cursor.incarnation !== event.incarnation) return stale();
   const row = state.sessionsById[intent.sessionId];
   if (!row) return stale();
+  const waiting = state.meta?.priority_notifications?.items.filter(item => item.session_id === row.id) ?? [];
   const headers = { 'x-mj-desktop-action': context.epoch };
   // The notification was validated against this snapshot. A handoff can
   // change it before the replacement daemon is ready, so never replay it.
   const options = { headers, retryOnUpgrade: false };
   try {
     if (intent.kind === 'mute') {
-      const disposition = muteDisposition(row.notifications_ignored === true, attentionSessions([row]).length > 0);
+      const disposition = muteDisposition(row.notifications_ignored === true, waiting.length > 0);
       if (disposition === 'done') return;
       if (disposition === 'stale') return stale();
       await state.dispatchAction({ action: 'set-session-notifications-ignored', session_id: row.id, ignored: true }, options);
-      return;
-    }
-    if (intent.kind === 'dismiss-failure') {
-      const target = failureDismissalTarget(row);
-      if (!target || !attentionSessions([row]).length || !failureIsCurrent(target.failure, intent.failure)) return stale();
-      await state.dispatchAction({ action: 'dismiss-notification', session_id: row.id, target }, options);
       return;
     }
     const cursor = state.decisionCardsCursor;
@@ -57,7 +50,7 @@ export async function performAction(event: NotificationAction, context: Attentio
     const card = state.decisionCards.find(item =>
       item.decision_id === intent.decisionId && item.session_id === row.id);
     const ui = useUiStore.getState();
-    if (!card || !countsDecisionCard(card, row) ||
+    if (!card || !waiting.some(item => item.decision_id === card.decision_id) ||
         ui.decisionDrafts[card.decision_id]?.pending) return stale();
     if (intent.kind === 'dismiss-decision' && card.kind === 'review_checkin') return stale();
     if (intent.kind === 'accept' && card.options.find(option => option.recommended)?.id !== intent.optionId) return stale();
@@ -78,6 +71,7 @@ export async function performAction(event: NotificationAction, context: Attentio
 export function useSystemAttention(): void {
   const [context, setContext] = useState<AttentionContext | null>(null);
   const rows = useSessionStore(state => state.sessionsById);
+  const items = useSessionStore(state => state.meta?.priority_notifications?.items);
   const cards = useSessionStore(state => state.decisionCards);
   const cursor = useSessionStore(state => state.cursor);
   const cardsCursor = useSessionStore(state => state.decisionCardsCursor);
@@ -86,8 +80,7 @@ export function useSystemAttention(): void {
   const count = useActivitySinceViewed();
   const { away } = useOperatorAway();
   const lastReport = useRef<string | null>(null);
-  const seenSessions = useRef<AttentionBaseline | null>(null);
-  const seenDecisions = useRef<AttentionBaseline | null>(null);
+  const seen = useRef<AttentionBaseline | null>(null);
   useEffect(() => {
     let active = true;
     void bridge?.getAttentionContext().then(value => {
@@ -99,8 +92,6 @@ export function useSystemAttention(): void {
   }, []);
   useEffect(() => {
     if (!bridge || !context) return;
-    const waiting = attentionSessions(Object.values(rows));
-    const decisions = cards.filter(card => countsDecisionCard(card, rows[card.session_id]));
     const connected = auth === 'signed_in' && stream === 'live';
     const activeCount = connected ? count : 0;
     const report = {
@@ -108,10 +99,12 @@ export function useSystemAttention(): void {
       connected,
       count: activeCount,
       working: connected ? Object.values(rows).filter(row => row.verdict.working && !isSuspending(row)).length : 0,
-      urgent: connected ? [
-        ...decisions.map(card => ({ sessionId: card.session_id, decisionId: card.decision_id, label: card.headline })),
-        ...waiting.map(row => ({ sessionId: row.id, label: row.title || row.id })),
-      ] : [],
+      // One entry per decision, and one per session for everything else.
+      urgent: connected ? [...new Map(waitingNotifications(items ?? [], cards).map(({ item, card }) => [
+        card?.decision_id ?? item.session_id,
+        card ? { sessionId: item.session_id, decisionId: card.decision_id, label: card.headline }
+          : { sessionId: item.session_id, label: rows[item.session_id]?.title || item.session_id },
+      ])).values()] : [],
       away: connected && away,
     };
     const key = JSON.stringify(report);
@@ -121,64 +114,48 @@ export function useSystemAttention(): void {
       ...report,
       image: bridge.platform === 'win32' ? badgeImage(activeCount) : null,
     });
-  }, [context, rows, cards, count, auth, stream, away]);
+  }, [context, rows, items, cards, count, auth, stream, away]);
   // A disconnected stream may catch up: retain its baseline until it is live
   // again, but never compare snapshots from different daemon incarnations.
   useEffect(() => {
     if (!bridge || !context) return;
-    if (auth === 'signed_out') { seenSessions.current = null; return; }
-    if (auth !== 'signed_in' || stream !== 'live' || !cursor) return;
-    const waiting = attentionSessions(Object.values(rows));
-    const identity = (row: (typeof waiting)[number]) =>
-      JSON.stringify([failureDismissalTarget(row), row.notification_card?.dismissal,
-        row.notification_card?.form?.request_id, row.notification_card?.form?.raised_at_ms,
-        row.notification_card?.entries.at(-1)?.completed_ordinal]);
-    const next = advanceAttention(
-      seenSessions.current, cursor.incarnation, new Map(waiting.map(row => [row.id, identity(row)])),
-    );
-    const changed = new Set(next.changed);
-    for (const row of waiting) {
-      const dismissal = failureDismissalTarget(row);
-      if (!changed.has(row.id)) continue;
-      bridge.notify({
-        context, incarnation: cursor.incarnation, sessionId: row.id,
-        target: { kind: 'session', sessionId: row.id },
-        category: row.notification_card && !row.notification_card.form &&
-          row.attention !== 'failed' && row.attention !== 'unreachable' ? 'completed' : 'ready',
-        title: row.title || 'Mjolnir',
-        body: row.question_message || row.notification_card?.form?.message ||
-          (row.attention === 'failed' ? t('The session failed.') : t('The session needs you.')),
-        foregroundRelevant: foregroundRelevant(row.id),
-        canMute: true,
-        failure: dismissal?.failure,
-      });
-    }
-    seenSessions.current = next.baseline;
-  }, [context, auth, stream, cursor, rows]);
-  useEffect(() => {
-    if (!bridge || !context) return;
-    if (auth === 'signed_out') { seenDecisions.current = null; return; }
-    if (auth !== 'signed_in' || stream !== 'live' || !cursor || !cardsCursor ||
+    if (auth === 'signed_out') { seen.current = null; return; }
+    if (auth !== 'signed_in' || stream !== 'live' || !items || !cursor || !cardsCursor ||
         cursor.incarnation !== cardsCursor.incarnation || cursor.sequence !== cardsCursor.sequence) return;
-    const decisions = cards.filter(card => countsDecisionCard(card, rows[card.session_id]));
+    const waiting = waitingNotifications(items, cards);
     const next = advanceAttention(
-      seenDecisions.current, cursor.incarnation,
-      new Map(decisions.map(card => [card.decision_id, decisionAttentionIdentity(card)])),
+      seen.current, cursor.incarnation, new Map(waiting.map(({ item, identity }) => [item.id, identity])),
     );
     const changed = new Set(next.changed);
-    for (const card of decisions) {
-      if (!changed.has(card.decision_id)) continue;
-      bridge.notify({
-        context, incarnation: cursor.incarnation, sessionId: card.session_id,
-        target: { kind: 'priority', tab: 'notifications', decisionId: card.decision_id },
-        category: 'decision', title: rows[card.session_id]?.title || 'Mjolnir', body: card.headline,
-        foregroundRelevant: foregroundRelevant(card.session_id),
-        canMute: false,
-        decision: { decisionId: card.decision_id, ...decisionOfferControls(card) },
-      });
+    // A session has one alert besides its decisions; the daemon lists its most urgent item first.
+    const alerted = new Set<string>();
+    for (const { item, card } of waiting) {
+      if (!changed.has(item.id)) continue;
+      const row = rows[item.session_id];
+      const shared = {
+        context, incarnation: cursor.incarnation, sessionId: item.session_id,
+        title: row?.title || 'Mjolnir', foregroundRelevant: foregroundRelevant(item.session_id),
+      };
+      if (card) {
+        bridge.notify({
+          ...shared,
+          target: { kind: 'priority', tab: 'notifications', decisionId: card.decision_id },
+          category: 'decision', body: card.headline, canMute: false,
+          decision: { decisionId: card.decision_id, ...decisionOfferControls(card) },
+        });
+      } else if (!alerted.has(item.session_id)) {
+        alerted.add(item.session_id);
+        bridge.notify({
+          ...shared,
+          target: { kind: 'session', sessionId: item.session_id },
+          category: item.form ? 'ready' : 'completed',
+          body: item.form?.message || row?.question_message || t('The session needs you.'),
+          canMute: true,
+        });
+      }
     }
-    seenDecisions.current = next.baseline;
-  }, [context, auth, stream, cursor, cardsCursor, rows, cards]);
+    seen.current = next.baseline;
+  }, [context, auth, stream, cursor, cardsCursor, rows, items, cards]);
   useEffect(() => {
     if (!bridge || !context) return;
     return bridge.onNotificationAction(event => { void performAction(event, context); });

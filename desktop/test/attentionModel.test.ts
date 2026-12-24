@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { advanceAttention, decisionAttentionIdentity, decisionOfferControls, failureIsCurrent, muteDisposition } from '../src/app/attentionModel.ts';
+import type { DecisionCard, PriorityItem } from '../../web/src/api/types.ts';
+import { advanceAttention, decisionOfferControls, muteDisposition, waitingNotifications } from '../src/app/attentionModel.ts';
 
 test('first snapshot and a new incarnation establish baselines; catch-up reports changed entries', () => {
   const first = advanceAttention(null, 'a', new Map([['one', 'v1']]));
@@ -11,33 +12,25 @@ test('first snapshot and a new incarnation establish baselines; catch-up reports
   assert.deepEqual(restarted.changed, []);
 });
 
-test('an alert can only dismiss the same recorded failure', () => {
-  const offered = { generation: 2, state: 'error', last_error: 'closed' };
-  assert.equal(failureIsCurrent({ ...offered }, offered), true);
-  assert.equal(failureIsCurrent({ ...offered, generation: 3 }, offered), false);
-  assert.equal(failureIsCurrent({ ...offered, last_error: 'other' }, offered), false);
-  assert.equal(failureIsCurrent({ ...offered, state: 'failed' }, offered), false);
-});
-
 test('mute acts only on alerts that remain visible', () => {
   assert.equal(muteDisposition(false, false), 'stale');
   assert.equal(muteDisposition(false, true), 'mute');
   assert.equal(muteDisposition(true, false), 'done');
 });
 
-test('a decision whose controls change updates its alert once and review check-ins never offer Dismiss', () => {
-  const card = { kind: 'decision', options: [{ id: 'a' }] };
-  assert.deepEqual(decisionOfferControls(card), { canReply: true, canDismiss: true });
-  const first = advanceAttention(null, 'a', new Map([['d1', decisionAttentionIdentity(card)]]));
-  assert.deepEqual(first.changed, []);
-  const unchanged = advanceAttention(first.baseline, 'a', new Map([['d1', decisionAttentionIdentity(card)]]));
-  assert.deepEqual(unchanged.changed, []);
-  const recommended = { ...card, options: [{ id: 'a', recommended: true }] };
-  assert.deepEqual(decisionOfferControls(recommended), { recommendedOptionId: 'a', canReply: true, canDismiss: true });
-  const changed = advanceAttention(unchanged.baseline, 'a', new Map([['d1', decisionAttentionIdentity(recommended)]]));
-  assert.deepEqual(changed.changed, ['d1']);
-  const again = advanceAttention(changed.baseline, 'a', new Map([['d1', decisionAttentionIdentity(recommended)]]));
-  assert.deepEqual(again.changed, []);
-  const checkin = { kind: 'review_checkin', options: [{ id: 'b', recommended: true }] };
-  assert.deepEqual(decisionOfferControls(checkin), { recommendedOptionId: 'b', canReply: true, canDismiss: false });
+test('a decision alerts once its card arrives and again only when its controls change', () => {
+  const items = [{ id: 'reply:s1:m1', session_id: 's1', kind: 'follow_up' }, { id: 'decision:d1', session_id: 's1', kind: 'decision', decision_id: 'd1' }] as PriorityItem[];
+  const card = { decision_id: 'd1', session_id: 's1', kind: 'decision', status: 'open', headline: 'Pick', options: [{ id: 'a' }] } as unknown as DecisionCard;
+  const entries = (cards: DecisionCard[]) => new Map(waitingNotifications(items, cards).map(({ item, identity }) => [item.id, identity]));
+  const first = advanceAttention(null, 'a', entries([]));
+  const arrived = advanceAttention(first.baseline, 'a', entries([card]));
+  assert.deepEqual(arrived.changed, ['decision:d1']);
+  assert.deepEqual(advanceAttention(arrived.baseline, 'a', entries([{ ...card }])).changed, []);
+  const recommended = { ...card, options: [{ id: 'a', recommended: true }] } as DecisionCard;
+  const changed = advanceAttention(arrived.baseline, 'a', entries([recommended]));
+  assert.deepEqual(changed.changed, ['decision:d1']);
+});
+
+test('review check-ins never offer Dismiss', () => {
+  assert.deepEqual(decisionOfferControls({ kind: 'review_checkin', options: [{ id: 'b', recommended: true }] }), { recommendedOptionId: 'b', canReply: true, canDismiss: false });
 });

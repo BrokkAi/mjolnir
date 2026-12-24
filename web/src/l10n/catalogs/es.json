@@ -1560,7 +1560,6 @@
     "The selected provider is no longer available.": "El proveedor seleccionado ya no está disponible.",
     "The server reports that this replacement is not currently available.": "El servidor informa que este reemplazo no está disponible por ahora.",
     "The server returned an invalid session detail row": "El servidor devolvió una fila de detalle de sesión no válida",
-    "The session failed.": "La sesión falló.",
     "The session needs you.": "La sesión te necesita.",
     "The session reported an error.": "La sesión informó de un error.",
     "The shell exited with status %d.": "El shell terminó con el estado %d.",
