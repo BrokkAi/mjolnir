@@ -103,6 +103,7 @@ func TestAnOversizedLineIsRecordedInEnglishAlone(t *testing.T) {
 				t.Error("an oversized notice kept its words")
 			}
 			lines = append(lines, line.Message)
+		default:
 		}
 	}
 	if len(lines) != 4 {
