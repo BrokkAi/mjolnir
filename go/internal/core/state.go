@@ -3443,6 +3443,42 @@ func ResolveDefaultContainerSize(defaults ContainerSizeDefaults) ResolvedContain
 	return ResolvedContainerSize{Size: ClampContainerSize(size, defaults.Limits), Source: source}
 }
 
+// DefaultContainerSize resolves the default size of a container on target:
+// it reads the target's configured size and the size remembered for its host,
+// and applies ResolveDefaultContainerSize. False for a target that is not a
+// container.
+func DefaultContainerSize(target TargetTemplate, bundle *HostContainerSize, remembered SnapshotMap[string, HostContainerSize], limits *HostContainerSize) (ResolvedContainerSize, bool) {
+	container := target.Container()
+	if container == nil {
+		return ResolvedContainerSize{}, false
+	}
+	defaults := ContainerSizeDefaults{Bundle: bundle, Target: container.DefaultHostContainerSize(), Limits: limits}
+	if host, ok := ContainerSizeHost(target); ok {
+		if size, found := remembered.Get(host); found {
+			defaults.Remembered = &size
+		}
+	}
+	return ResolveDefaultContainerSize(defaults), true
+}
+
+// ContainerSizeOverride is the part of a container size a caller named. A nil
+// field takes the default size's value.
+type ContainerSizeOverride struct {
+	Cpus        *uint64
+	MemoryBytes *uint64
+}
+
+// Apply is size with the named fields replaced.
+func (o ContainerSizeOverride) Apply(size HostContainerSize) HostContainerSize {
+	if o.Cpus != nil {
+		size.Cpus = *o.Cpus
+	}
+	if o.MemoryBytes != nil {
+		size.MemoryBytes = *o.MemoryBytes
+	}
+	return size
+}
+
 func defaultSessionWorkspaceID() string { return DefaultWorkspaceID }
 
 // DestructionFailurePrefix and its siblings are how a failed lifecycle

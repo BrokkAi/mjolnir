@@ -1423,6 +1423,12 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		notice := off.Notice()
 		reviewNotice = &notice
 	}
+	// Daemon admission passes the size it admitted. A caller that made no
+	// admission decision gets the same default here, unclamped, so a container
+	// session always records its size.
+	if options.ResourceAllocation == nil {
+		options.ResourceAllocation = DefaultContainerAllocation(&c.State, template, c.Config.BundleContainerSize(bundleID), nil)
+	}
 	if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(template), options.ResourceAllocation); err != nil {
 		return SessionRegistration{}, err
 	}

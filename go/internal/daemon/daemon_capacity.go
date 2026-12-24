@@ -102,6 +102,10 @@ type containerAdmission struct {
 	held    *admissionGuard
 	lease   *containerCapacityLease
 	warning *string
+	// allocation is the size this admission decided: the launch's own, or the
+	// default resolved from this admission's capacity sample. The caller
+	// provisions exactly this size.
+	allocation core.SessionResourceAllocation
 }
 
 // admissionGuard is the held `container_admission` lock, released once.
@@ -588,9 +592,6 @@ func (r *RuntimeState) reserveContainerCapacityWithSource(sessionID string, inpu
 	return r.newContainerCapacityLease(sessionID)
 }
 
-// One serialized decision for create, resume and Move. Create under a hard
-// RAM limit retains the guard until registration; existing sessions
-// install a lease before unlock.
 func (r *RuntimeState) validateContainerSettingsSize(ctx context.Context, sessionID string, allocation core.SessionResourceAllocation) error {
 	container, sized := allocation.(core.SessionResourceAllocationContainer)
 	if !sized {
@@ -610,29 +611,37 @@ func (r *RuntimeState) validateContainerSettingsSize(ctx context.Context, sessio
 	return nil
 }
 
-// RAM limit retains the guard until registration;
-// install a lease before unlock.
-func (r *RuntimeState) admitContainerLaunch(ctx context.Context, targetID string, allocation core.SessionResourceAllocation, sessionID *string, replaced map[string]struct{}, source *containerCapacityCommitment) (containerAdmission, error) {
-	admission, _, err := r.admitContainerLaunchSized(ctx, targetID, allocation, nil, sessionID, replaced, source)
-	return admission, err
+// containerLaunch is a launch asking for admission.
+type containerLaunch struct {
+	targetID string
+	// allocation is the size this launch already has; nil for none.
+	allocation core.SessionResourceAllocation
+	// defaultForBundle is set when a launch with no size takes the default:
+	// it names the session's bundle, whose configured size ranks first. Nil
+	// for a launch that must already have a size.
+	defaultForBundle *string
+	// override replaces the fields of that default the caller named.
+	override  core.ContainerSizeOverride
+	sessionID *string
+	replaced  map[string]struct{}
+	source    *containerCapacityCommitment
 }
 
-// admitContainerLaunchResolvingDefault is admission for a launch whose
-// size is a default to resolve (a sizeless resume, an orchestrator
-// child): resolve is invoked exactly once, with this admission's own
-// capacity sample totals (nil when no reading is ready and the limit is
-// soft), and the allocation it returns is both what the lease reserves
-// and what the caller carries into provisioning. Resolving here — rather
-// than from a separately published reading beforehand — means the size
-// can never be clamped to staler totals than the lease was checked
-// against, nor left unclamped when admission could sample totals itself.
-func (r *RuntimeState) admitContainerLaunchResolvingDefault(ctx context.Context, targetID string, resolve func(limits *core.HostContainerSize) (core.SessionResourceAllocation, error), sessionID *string, replaced map[string]struct{}, source *containerCapacityCommitment) (containerAdmission, core.SessionResourceAllocation, error) {
-	return r.admitContainerLaunchSized(ctx, targetID, nil, resolve, sessionID, replaced, source)
-}
-
-func (r *RuntimeState) admitContainerLaunchSized(ctx context.Context, targetID string, allocation core.SessionResourceAllocation, resolve func(limits *core.HostContainerSize) (core.SessionResourceAllocation, error), sessionID *string, replaced map[string]struct{}, source *containerCapacityCommitment) (containerAdmission, core.SessionResourceAllocation, error) {
+// admitContainerLaunch is the one serialized decision for create, resume and
+// Move, and the one place a new container's default size is resolved. Create
+// under a hard RAM limit retains the guard until registration; existing
+// sessions install a lease before unlock.
+//
+// The default is resolved with this admission's own capacity sample (no
+// totals when no reading is ready and the limit is soft). Resolving it here,
+// rather than from a separately published reading beforehand, means the size
+// can never be clamped to staler totals than the launch was checked against,
+// nor left unclamped when admission could sample totals itself.
+func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containerLaunch) (containerAdmission, error) {
+	targetID, allocation, sessionID := launch.targetID, launch.allocation, launch.sessionID
 	type checkedTemplate struct {
-		container bool
+		loaded    controller.Controller
+		template  core.TargetTemplate
 		reason    core.MemoryHardLimitReason
 		hardLimit bool
 	}
@@ -646,66 +655,62 @@ func (r *RuntimeState) admitContainerLaunchSized(ctx context.Context, targetID s
 			return checkedTemplate{}, fmt.Errorf("unknown target %s", core.RustDebugString(targetID))
 		}
 		reason, hardLimit := core.ContainerMemoryHardLimitReason(template)
-		return checkedTemplate{container: core.IsContainerTarget(template), reason: reason, hardLimit: hardLimit}, nil
+		return checkedTemplate{loaded: loaded, template: template, reason: reason, hardLimit: hardLimit}, nil
 	})
 	if err != nil {
-		return containerAdmission{}, nil, err
+		return containerAdmission{}, err
 	}
-	if !template.container {
-		return containerAdmission{}, nil, nil
+	if !core.IsContainerTarget(template.template) {
+		return containerAdmission{allocation: allocation}, nil
 	}
 	hardMemory := template.hardLimit
-	// A resolved default is refused below the same launch minimum an
-	// explicit allocation faces: clamping to a tiny host's totals can
-	// otherwise produce a size no launch may use, silently, on every
-	// resolving admission (sizeless resume, orchestrator child).
-	applyResolve := func(limits *core.HostContainerSize) error {
-		resolved, resolveErr := resolve(limits)
-		if resolveErr != nil {
-			return resolveErr
+	resolveDefault := func(limits *core.HostContainerSize) error {
+		if allocation != nil || launch.defaultForBundle == nil {
+			return nil
 		}
-		if resolved != nil {
-			if err := validateMinimumContainerAllocation(resolved); err != nil {
-				return err
-			}
+		bundle := template.loaded.Config.BundleContainerSize(*launch.defaultForBundle)
+		resolved, _ := core.DefaultContainerSize(template.template, bundle, template.loaded.State.ContainerSizes, limits)
+		size := launch.override.Apply(resolved.Size)
+		allocation = core.SessionResourceAllocationContainer(size)
+		// Clamping to a tiny host's totals can produce a size no launch may
+		// use, so the result faces the same minimum an explicit size does.
+		if err := validateMinimumContainerAllocation(allocation); err != nil {
+			return err
 		}
-		allocation = resolved
+		if limits != nil && (size.Cpus > limits.Cpus || size.MemoryBytes > limits.MemoryBytes) {
+			return core.RefusalUnusablef("container resource allocation exceeds this host's reported CPU or memory limit")
+		}
 		return nil
 	}
 	input, ready, err := r.containerCapacityInput(ctx, targetID)
 	if err != nil || !ready {
 		switch {
 		case hardMemory && err != nil:
-			return containerAdmission{}, nil, core.RefusalPreconditionf(
+			return containerAdmission{}, core.RefusalPreconditionf(
 				"Mjolnir could not read this host's CPU and RAM capacity; check the target and retry",
 			).Wrap(err)
 		case hardMemory:
-			return containerAdmission{}, nil, core.RefusalPreconditionf(
+			return containerAdmission{}, core.RefusalPreconditionf(
 				"this target's host capacity is not ready yet; refresh the target and retry",
 			).WithCode("container-capacity-unavailable")
 		case err != nil:
 			slog.Warn("host capacity is unavailable; allowing container launch", "target_id", targetID, "error", errorChainText(err))
 		}
-		if resolve != nil {
-			if resolveErr := applyResolve(nil); resolveErr != nil {
-				return containerAdmission{}, nil, resolveErr
-			}
+		if err := resolveDefault(nil); err != nil {
+			return containerAdmission{}, err
 		}
-		return containerAdmission{}, allocation, nil
+		return containerAdmission{allocation: allocation}, nil
 	}
-	if resolve != nil {
-		totals := input.total
-		if resolveErr := applyResolve(&totals); resolveErr != nil {
-			return containerAdmission{}, nil, resolveErr
-		}
+	if err := resolveDefault(&input.total); err != nil {
+		return containerAdmission{}, err
 	}
 	if _, sized := allocation.(core.SessionResourceAllocationContainer); !sized {
-		return containerAdmission{}, nil, core.RefusalUnusablef(
+		return containerAdmission{}, core.RefusalUnusablef(
 			"container sessions require an explicit CPU and RAM allocation; choose a size before continuing",
 		).WithCode("container-size-required")
 	}
 	if _, locked := lockUnlessDone(ctx, &r.containerAdmission); !locked {
-		return containerAdmission{}, nil, ctx.Err()
+		return containerAdmission{}, ctx.Err()
 	}
 	guard := &admissionGuard{mutex: &r.containerAdmission}
 	// The lock is the create admission itself: it ends here unless the
@@ -719,10 +724,10 @@ func (r *RuntimeState) admitContainerLaunchSized(ctx context.Context, targetID s
 	if sessionID != nil {
 		lease, joined, err := r.joinedContainerCapacityLease(*sessionID, &input, allocation, hardMemory)
 		if err != nil {
-			return containerAdmission{}, nil, err
+			return containerAdmission{}, err
 		}
 		if joined {
-			return containerAdmission{lease: &lease}, allocation, nil
+			return containerAdmission{lease: &lease, allocation: allocation}, nil
 		}
 	}
 	capacity, err := blocking(ctx, func() (core.HostContainerCapacity, error) {
@@ -737,13 +742,13 @@ func (r *RuntimeState) admitContainerLaunchSized(ctx context.Context, targetID s
 			return core.HostContainerCapacity{}, errors.New("committed state is unavailable")
 		}
 		sessions := slices.Collect(captured.records(captured.indexes.active))
-		return capacityWithReservationsAfter(&input, sessions, r.containerCapacityReservations(), replaced, captured.committed.RetiredContainerAllocations), nil
+		return capacityWithReservationsAfter(&input, sessions, r.containerCapacityReservations(), launch.replaced, captured.committed.RetiredContainerAllocations), nil
 	})
 	if err != nil {
-		return containerAdmission{}, nil, err
+		return containerAdmission{}, err
 	}
 	if template.hardLimit && capacity.Refuses(allocation, true) {
-		return containerAdmission{}, nil, capacityRefusal(capacity, allocation, template.reason)
+		return containerAdmission{}, capacityRefusal(capacity, allocation, template.reason)
 	}
 	var warning *string
 	if words, overcommitted := capacity.OvercommitWords(allocation); overcommitted {
@@ -759,18 +764,18 @@ func (r *RuntimeState) admitContainerLaunchSized(ctx context.Context, targetID s
 		}
 	}
 	if sessionID != nil {
-		lease := r.reserveContainerCapacityWithSource(*sessionID, &input, allocation, source, hardMemory)
-		return containerAdmission{lease: &lease, warning: warning}, allocation, nil
+		lease := r.reserveContainerCapacityWithSource(*sessionID, &input, allocation, launch.source, hardMemory)
+		return containerAdmission{lease: &lease, warning: warning, allocation: allocation}, nil
 	}
 	// Only a hard limit needs the check and the durable record to be one
 	// decision; a warning may be computed concurrently, so batches of
 	// other launches do not wait on each other's registration.
-	admission := containerAdmission{warning: warning}
+	admission := containerAdmission{warning: warning, allocation: allocation}
 	if hardMemory {
 		admission.held = guard
 		retained = true
 	}
-	return admission, allocation, nil
+	return admission, nil
 }
 
 func capacityRefusal(capacity core.HostContainerCapacity, allocation core.SessionResourceAllocation, reason core.MemoryHardLimitReason) error {

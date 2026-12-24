@@ -156,7 +156,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 		expectedHarness = core.CloneHarness(&primary.selected.SelectedHarness)
 	}
 	allowFallback := request.ProviderOfProfile != nil || (primary != nil && primary.selected.DelegationFallback)
-	registered, _, warning, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, allowFallback, expectedHarness)
+	registered, _, warning, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, allowFallback, expectedHarness, core.ContainerSizeOverride{})
 	if err != nil {
 		return client.RegisteredSession{}, err
 	}
@@ -378,21 +378,9 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		}
 		selection = &chosen
 	}
-	// Admission resolves the child's default from its own capacity sample
-	// (see admitContainerLaunchResolvingDefault); the allocation it returns
-	// is the one the placement below stores on the child.
-	var allocation core.SessionResourceAllocation
-	var capacity containerAdmission
-	if sized {
-		capacity, allocation, err = r.admitContainerLaunchResolvingDefault(ctx, targetID, func(limits *core.HostContainerSize) (core.SessionResourceAllocation, error) {
-			// The launch minimum is enforced by the shared resolving
-			// admission on this candidate; no duplicate check here.
-			resolved := sizing.resolveWithLimits(limits)
-			return core.SessionResourceAllocationContainer{Cpus: resolved.Size.Cpus, MemoryBytes: resolved.Size.MemoryBytes}, nil
-		}, nil, nil, nil)
-	} else {
-		capacity, err = r.admitContainerLaunch(ctx, targetID, nil, nil, nil, nil)
-	}
+	// Admission resolves the child's default from its own capacity sample; the
+	// allocation it returns is the one the placement below stores on the child.
+	capacity, err := r.admitContainerLaunch(ctx, containerLaunch{targetID: targetID, defaultForBundle: &bundleID})
 	if err != nil {
 		return core.SubagentRecord{}, err
 	}
@@ -440,7 +428,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 			BundleID:   bundleID,
 			Project:    project,
 			Directory:  resolved,
-			Allocation: allocation,
+			Allocation: capacity.allocation,
 		}, &r.sessionManager)
 	})
 	if err != nil {
@@ -789,8 +777,8 @@ func (r *RuntimeState) startReviewerChild(ctx context.Context, child string) err
 	return err
 }
 
-func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], expectedHarness *core.HarnessKind, allowFallback bool) (client.RegisteredSession, *string, *string, error) {
-	return r.startCreateSessionInner(ctx, request, control, publication, createDefaultsInteractive, allowFallback, expectedHarness)
+func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], expectedHarness *core.HarnessKind, allowFallback bool, sizeOverride core.ContainerSizeOverride) (client.RegisteredSession, *string, *string, error) {
+	return r.startCreateSessionInner(ctx, request, control, publication, createDefaultsInteractive, allowFallback, expectedHarness, sizeOverride)
 }
 
 // What the registration step read before the session exists: the
@@ -810,7 +798,7 @@ type createRegistration struct {
 	reviewNotice *string
 }
 
-func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, expectedHarness *core.HarnessKind) (client.RegisteredSession, *string, *string, error) {
+func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, expectedHarness *core.HarnessKind, sizeOverride core.ContainerSizeOverride) (client.RegisteredSession, *string, *string, error) {
 	// The registration step is the one the publication's owner waits on: an
 	// admission refused before a create owns the receiver drops it here, as
 	// Rust drops it with the failed future.
@@ -952,7 +940,12 @@ prepareDestination:
 		}
 		config = checked.Config
 	}
-	containerAdmission, err := r.admitContainerLaunch(ctx, request.TargetTemplateID, request.ResourceAllocation, nil, nil, nil)
+	containerAdmission, err := r.admitContainerLaunch(ctx, containerLaunch{
+		targetID:         request.TargetTemplateID,
+		allocation:       request.ResourceAllocation,
+		defaultForBundle: &request.BundleID,
+		override:         sizeOverride,
+	})
 	if err != nil {
 		return client.RegisteredSession{}, nil, nil, err
 	}
@@ -1035,7 +1028,7 @@ prepareDestination:
 			InitialPrompt:         request.InitialPrompt,
 			WorkspaceID:           request.WorkspaceID,
 			AdditionalMounts:      request.AdditionalMounts,
-			ResourceAllocation:    request.ResourceAllocation,
+			ResourceAllocation:    containerAdmission.allocation,
 			ProjectDirectory:      projectDirectory,
 			SessionTitleOverride:  request.SessionTitleOverride,
 		})
@@ -1293,7 +1286,12 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 				return nil, err
 			}
 			cancelled := control.Cancelled
-			capacity, err := state.admitContainerLaunch(ctx, record.TargetTemplateID, record.ResourceAllocation, &sessionID, map[string]struct{}{sessionID: {}}, nil)
+			capacity, err := state.admitContainerLaunch(ctx, containerLaunch{
+				targetID:   record.TargetTemplateID,
+				allocation: record.ResourceAllocation,
+				sessionID:  &sessionID,
+				replaced:   map[string]struct{}{sessionID: {}},
+			})
 			if err != nil {
 				return nil, err
 			}
