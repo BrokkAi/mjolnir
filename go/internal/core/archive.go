@@ -206,7 +206,7 @@ type SnapshotHead struct {
 	// Name is the branch; empty for a detached HEAD.
 	Name string
 	// Commit is the commit HEAD names, for either variant (Rust's
-	// SnapshotHead::commit).
+	// SnapshotHead::commit). It is empty for a branch that had no commit.
 	Commit string
 }
 

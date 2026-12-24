@@ -1540,7 +1540,7 @@ func (r gitRevisions) bundleCommand() GitCommand {
 // list of tips, which would read as "no commits to save", so that is an
 // error here.
 func (r gitRevisions) count(runner GitCommandRunner, repository string, action string) (uint64, error) {
-	if len(r.tips) == 0 {
+	if len(r.tips) == 0 && !r.branchesAndTags {
 		return 0, fmt.Errorf("%s: no revisions to count", action)
 	}
 	command := r.command("rev-list", "--count")
@@ -4733,8 +4733,17 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 	if err != nil {
 		return failed(err)
 	}
+	head, err := headOID(runner, topLevel)
+	if err != nil {
+		return failed(err)
+	}
+	if head != "" {
+		revisions.tips = []string{"HEAD"}
+	}
 	ownRefs := selectedRefs
-	if selectedRefs == nil && !ownsGitDir {
+	if selectedRefs == nil && !ownsGitDir && head == "" {
+		ownRefs = []string{}
+	} else if selectedRefs == nil && !ownsGitDir {
 		// Git lets one worktree hold a branch, and it names the same commit
 		// as `HEAD`; a detached `HEAD` has none.
 		branch, err := runGit(runner, topLevel, []string{"symbolic-ref", "--quiet", "HEAD"}, nil)
@@ -4754,12 +4763,14 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 			return failed(gitFailure("read the checked-out branch", &branch))
 		}
 	}
-	revisions.tips = []string{"HEAD"}
 	if ownRefs == nil {
 		revisions.branchesAndTags = true
 	} else {
 		// A BTreeSet in Rust: each ref once, in byte order.
 		revisions.tips = append(revisions.tips, slices.Compact(slices.Sorted(slices.Values(ownRefs)))...)
+	}
+	if len(revisions.tips) == 0 && !revisions.branchesAndTags {
+		return nil, SessionExportErrorRefused(noneMessage)
 	}
 	count, err := revisions.count(runner, topLevel, "count commits beyond the session base")
 	if err != nil {

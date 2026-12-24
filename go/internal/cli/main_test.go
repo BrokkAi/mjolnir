@@ -58,6 +58,13 @@ func TestGoldenMoveDryRunReportsSnapshotBlockers(t *testing.T) {
 			Remedy: "let the session's user read each file, and list and search each directory, or leave it out of the Move with `mj move --skip <path>` (Skip path on the web Move page), where <path> is relative to /workspace/.mj/keep/session-1",
 		}},
 	})
+	rebase := core.SuspendPreflight{Operations: []core.GitOperation{
+		{Checkout: core.DefaultCheckoutKey(), Kind: core.GitOperationKindRebase},
+		{Checkout: core.CheckoutKey{RepositoryID: core.DefaultCheckoutKey().RepositoryID, CheckoutPath: "linked"}, Kind: core.GitOperationKindMerge},
+	}}
+	output += "\n=== Git operations in progress ===\n" + formatMoveDryRun(&route, nil, &rebase)
+	rebase.Raw = true
+	output += "\n=== Git operations in progress in a raw checkout ===\n" + formatMoveDryRun(&route, nil, &rebase)
 	core.AssertGolden(t, "testdata", "move-dry-run", output)
 }
 

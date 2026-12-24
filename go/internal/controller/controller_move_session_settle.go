@@ -612,7 +612,7 @@ func (c *Controller) validateMoveDestinationPaths(source *core.SessionRecord, ta
 	case client.ResumePlanInPlace:
 		if _, attached := checkout.(core.CheckoutAttached); attached {
 			if path, ok := checkout.ProjectDirectory(); ok {
-				if err := c.ValidateProjectDirectory(targetID, path, executor); err != nil {
+				if err := c.validateExistingProjectDirectory(source, targetID, path, executor); err != nil {
 					return rawToWorkspaceConversion{}, false, err
 				}
 			}
