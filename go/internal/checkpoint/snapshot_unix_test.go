@@ -5,6 +5,7 @@
 package checkpoint
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -383,5 +384,36 @@ func TestKeepDirScanPreservesParentAfterLink(t *testing.T) {
 	keep.Scan(core.DefaultCheckoutKey(), root, true)
 	if len(keep.Dirs) != 1 || keep.Dirs[0].Path != root+"/session" || keep.Bytes != 4 {
 		t.Fatalf("wrong checkout: %+v", keep)
+	}
+}
+
+// Consent travels as JSON, which cannot carry these names as they are.
+func TestShownPathsStayDistinctWhenNamesAreNotUTF8(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skip("the file system may refuse names that are not UTF-8")
+	}
+	root := newSnapRepo(t)
+	shown := filepath.Join(root.checkout, "n-\xff")
+	snapMustDo(os.WriteFile(shown, []byte("scratch"), 0o600))
+	spec := core.WorkerSuspendPreflightSpec{SessionID: "s", Repositories: []core.WorkerPreflightRepo{{ID: "workspace", Path: root.checkout}}}
+	result := snapMust(SuspendPreflight(&spec, fileGit{}))
+	preflight := core.SuspendPreflight{Untracked: result.Untracked}
+	consent := preflight.ShownConsent()
+	encoded := snapMust(json.Marshal(consent.CaptureConsent()))
+	var received CaptureConsent
+	snapMustDo(json.Unmarshal(encoded, &received))
+	capture := func() error {
+		_, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(), filepath.Join(root.temp, "snapshot"), received, nil)
+		return err
+	}
+	snapMustDo(capture())
+	for _, name := range []string{"n-\xfe", "n-\uFFFD", `"n-\xFF"`} {
+		other := filepath.Join(root.checkout, name)
+		snapMustDo(os.Rename(shown, other))
+		if _, ok := refusedAs[SnapshotRefusedUntracked](capture()); !ok {
+			t.Fatalf("consent for n-\\xff also covered %q", name)
+		}
+		snapMustDo(os.Rename(other, shown))
 	}
 }

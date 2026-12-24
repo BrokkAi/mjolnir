@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -51,24 +52,10 @@ func (k *KeepInventory) Scan(checkout CheckoutKey, root string, dryRun bool) {
 		}
 	}
 	loose := core.KeepDir{Checkout: checkout, Path: absolute}
-	// Split without cleaning: a symlink followed by .. can lead to a
-	// different checkout. Lstat both components without a trailing slash.
-	parent, _ := filepath.Split(absolute)
-	if parent != "" {
-		info, err := os.Lstat(parent[:len(parent)-1])
-		if err != nil {
-			if unreadableKeep(err) {
-				k.Dirs = append(k.Dirs, loose)
-			}
-			return
-		}
-		if !info.IsDir() {
-			return
-		}
-	}
 	info, err := os.Lstat(absolute)
 	if err != nil {
-		if unreadableKeep(err) {
+		// With a regular file named .mj there is no keep directory.
+		if !errors.Is(err, syscall.ENOTDIR) && unreadableKeep(err) {
 			k.Dirs = append(k.Dirs, loose)
 		}
 		return

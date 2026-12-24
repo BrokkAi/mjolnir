@@ -2388,17 +2388,35 @@ func inventoryTrees(inventory *WorkspaceInventory) []*WorkspaceInventory {
 	return trees
 }
 
+// consentPath is path as the user is asked about it. JSON cannot carry a name
+// that is not valid UTF-8, so such a name is quoted and escaped, as is one that
+// begins with a quote. Two different names therefore never read the same.
+func consentPath(path string) string {
+	if utf8.ValidString(path) && !strings.HasPrefix(path, `"`) {
+		return path
+	}
+	return core.RustOsStrDebug(path)
+}
+
 // appendInventoryConsent projects the same paths and operations for the dialog
 // and for the last check before capture, including linked worktrees.
 func appendInventoryConsent(items *core.SuspendPreflight, inventory *WorkspaceInventory) {
+	named := func(key CheckoutKey) CheckoutKey {
+		key.CheckoutPath = consentPath(key.CheckoutPath)
+		return key
+	}
 	for _, tree := range inventoryTrees(inventory) {
-		items.Untracked = append(items.Untracked, tree.Untracked...)
-		items.NestedRepositories = append(items.NestedRepositories, tree.NestedRepositories...)
+		for _, entry := range tree.Untracked {
+			items.Untracked = append(items.Untracked, UntrackedPath{Checkout: named(entry.Checkout), Path: consentPath(entry.Path)})
+		}
+		for _, entry := range tree.NestedRepositories {
+			items.NestedRepositories = append(items.NestedRepositories, UntrackedPath{Checkout: named(entry.Checkout), Path: consentPath(entry.Path)})
+		}
 		for _, stash := range tree.UntrackedStashes {
-			items.UntrackedStashes = append(items.UntrackedStashes, core.SuspendUntrackedStash{Checkout: stash.Checkout, Commit: stash.Value.Commit, Message: stash.Value.Message})
+			items.UntrackedStashes = append(items.UntrackedStashes, core.SuspendUntrackedStash{Checkout: named(stash.Checkout), Commit: stash.Value.Commit, Message: stash.Value.Message})
 		}
 		if tree.Operation != nil {
-			items.Operations = append(items.Operations, *tree.Operation)
+			items.Operations = append(items.Operations, core.ShownOperation{Checkout: named(tree.Operation.Checkout), Kind: tree.Operation.Kind})
 		}
 	}
 }
@@ -4535,17 +4553,6 @@ func SessionInventoryWithAcceptedOrigin(inner GitCommandRunner, repositories []R
 					Checkout: inventory.Checkout,
 					Path:     path,
 				})
-			}
-		}
-		if inventory.Raw {
-			// These paths are display-only. Escape non-UTF-8 names before
-			// sending the inventory over the JSON preflight interface.
-			for _, entries := range [][]UntrackedPath{inventory.Untracked, inventory.NestedRepositories} {
-				for i := range entries {
-					if !utf8.ValidString(entries[i].Path) {
-						entries[i].Path = core.RustOsStrDebug(entries[i].Path)
-					}
-				}
 			}
 		}
 		result[repository.ID] = &inventory
