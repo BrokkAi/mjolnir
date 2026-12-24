@@ -1028,7 +1028,7 @@ func downloadAndApplyTo(ctx context.Context, update *updateInfo, currentExe stri
 	if err := verifyChecksum(ctx, update, archive); err != nil {
 		return "", err
 	}
-	replacement, err := installReleaseArchive(currentExe, update.asset.Name, archive)
+	replacement, err := installReleaseArchive(ctx, currentExe, update.asset.Name, archive)
 	if err != nil {
 		return "", fmt.Errorf("install release bundle: %w", err)
 	}
@@ -1205,7 +1205,7 @@ func sha256Hex(bytesArg []byte) string {
 
 // Extract the complete application bundle before changing any installed file.
 // Companions can be retired in future releases, but mj itself is mandatory.
-func installReleaseArchive(currentExe string, archiveName string, archiveBytes []byte) (string, error) {
+func installReleaseArchive(ctx context.Context, currentExe string, archiveName string, archiveBytes []byte) (string, error) {
 	targetExe, err := core.Canonicalize(currentExe)
 	if err != nil {
 		return "", fmt.Errorf("resolve executable target %s: %w", currentExe, err)
@@ -1220,7 +1220,7 @@ func installReleaseArchive(currentExe string, archiveName string, archiveBytes [
 	if err != nil {
 		return "", fmt.Errorf("open update lock %s: %w", lockPath, err)
 	}
-	lock, err := core.AcquireFileLockCancellable(lockFile, func() bool { return false })
+	lock, err := core.AcquireFileLockCancellable(lockFile, func() bool { return ctx.Err() != nil })
 	if err != nil {
 		_ = lockFile.Close()
 		return "", fmt.Errorf("acquire update lock %s: %w", lockPath, err)
@@ -1269,7 +1269,7 @@ func installReleaseArchive(currentExe string, archiveName string, archiveBytes [
 		if name == executableName {
 			target = targetExe
 		}
-		if err := replaceInstalledFile(binary, target); err != nil {
+		if err := replaceInstalledFile(ctx, binary, target); err != nil {
 			return "", fmt.Errorf("install %s: %w", target, err)
 		}
 	}
@@ -1297,9 +1297,9 @@ func sweepReplacedFiles(directory string) {
 }
 
 // Rust: #[cfg(not(windows))]
-func replaceInstalledFile(staged string, target string) error {
+func replaceInstalledFile(ctx context.Context, staged string, target string) error {
 	if runtime.GOOS == "windows" {
-		return replaceInstalledFileRenameAside(staged, target)
+		return replaceInstalledFileRenameAside(ctx, staged, target, os.Rename)
 	}
 	return os.Rename(staged, target)
 }
@@ -1307,7 +1307,14 @@ func replaceInstalledFile(staged string, target string) error {
 // Rust also defines `replace_installed_file` under #[cfg(windows)]; one Go declaration covers both.
 
 // Rust: #[cfg(any(windows, test))]
-func replaceInstalledFileRenameAside(staged string, target string) error {
+//
+// Windows refuses to rename a file another program has open without sharing it
+// for deletion, as one that scans new files may (#2282), so each move goes
+// through move, which waits for a short hold to end. rename makes one attempt.
+func replaceInstalledFileRenameAside(ctx context.Context, staged string, target string, rename func(from, to string) error) error {
+	move := func(ctx context.Context, from, to string) error {
+		return core.RetryWhileBusyContext(ctx, func() error { return rename(from, to) })
+	}
 	metadata, err := os.Lstat(target)
 	switch {
 	case err == nil:
@@ -1315,7 +1322,7 @@ func replaceInstalledFileRenameAside(staged string, target string) error {
 			return fmt.Errorf("%s is a directory", target)
 		}
 	case errors.Is(err, fs.ErrNotExist):
-		if err := os.Rename(staged, target); err != nil {
+		if err := move(ctx, staged, target); err != nil {
 			return fmt.Errorf("promote staged binary: %w", err)
 		}
 		return nil
@@ -1330,21 +1337,19 @@ func replaceInstalledFileRenameAside(staged string, target string) error {
 	if !ok {
 		return errors.New("installed binary has no file name")
 	}
-	aside, err := reserveAsideName(parent, replacedPrefix+name+"-")
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(target, aside); err != nil {
+	aside := core.PathPush(parent, replacedPrefix+name+"-"+rand.Text())
+	if err := move(ctx, target, aside); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			if err := os.Rename(staged, target); err != nil {
+			if err := move(ctx, staged, target); err != nil {
 				return fmt.Errorf("promote staged binary: %w", err)
 			}
 			return nil
 		}
 		return fmt.Errorf("move installed binary aside: %w", err)
 	}
-	if err := os.Rename(staged, target); err != nil {
-		if restore := os.Rename(aside, target); restore != nil {
+	if err := move(ctx, staged, target); err != nil {
+		// Cancelling the update must not leave the install without this file.
+		if restore := move(context.WithoutCancel(ctx), aside, target); restore != nil {
 			return fmt.Errorf("promote staged binary and restore %s: %s: %w", aside, core.IOErrorDisplay(restore), err)
 		}
 		return fmt.Errorf("promote staged binary: %w", err)
@@ -1353,37 +1358,6 @@ func replaceInstalledFileRenameAside(staged string, target string) error {
 	// cannot go yet.
 	_ = os.Remove(aside)
 	return nil
-}
-
-// reserveAsideName is a name beside the installed binary that nothing else
-// uses: the prefix and 32 random alphanumeric characters, reserved by
-// creating and removing a placeholder.
-func reserveAsideName(parent string, prefix string) (string, error) {
-	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-	for {
-		random := make([]byte, 32)
-		if _, err := rand.Read(random); err != nil {
-			return "", fmt.Errorf("reserve name for replaced binary: %w", err)
-		}
-		for index := range random {
-			random[index] = alphabet[int(random[index])%len(alphabet)]
-		}
-		path := core.PathPush(parent, prefix+string(random))
-		placeholder, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if errors.Is(err, fs.ErrExist) {
-			continue
-		}
-		if err != nil {
-			return "", fmt.Errorf("reserve name for replaced binary: %w", err)
-		}
-		if err := placeholder.Close(); err != nil {
-			return "", fmt.Errorf("reserve name for replaced binary: %w", err)
-		}
-		if err := os.Remove(path); err != nil {
-			return "", fmt.Errorf("remove placeholder file: %w", err)
-		}
-		return path, nil
-	}
 }
 
 func stageReleaseArchive(archiveName string, archiveBytes []byte, directory string) ([]string, error) {

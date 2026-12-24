@@ -6,10 +6,12 @@ package controller
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,6 +30,37 @@ func openWithoutSharing(t *testing.T, path string) windows.Handle {
 	handle, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
 	requireNoError(t, err)
 	return handle
+}
+
+// Hard-won: #2282: another program briefly holding the installed file failed the update.
+func TestRenameAsideWaitsForAnotherProgramToReleaseTheInstalledFile(t *testing.T) {
+	root := t.TempDir()
+	executable := fakeUpdateExecutable(t, filepath.Join(root, windowsBinName))
+	staged := filepath.Join(root, "staged")
+	requireNoError(t, os.WriteFile(staged, []byte("new executable"), 0o666))
+	lock := openWithoutSharing(t, executable)
+	release := sync.OnceValue(func() error { return windows.CloseHandle(lock) })
+	defer func() { _ = release() }()
+
+	// The holder lets go once Windows has refused the first move.
+	refusals := 0
+	requireNoError(t, replaceInstalledFileRenameAside(t.Context(), staged, executable, func(from, to string) error {
+		err := os.Rename(from, to)
+		if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+			refusals++
+			if closeErr := release(); closeErr != nil {
+				t.Errorf("release the installed file: %v", closeErr)
+			}
+		}
+		return err
+	}))
+	if refusals == 0 {
+		t.Fatal("Windows did not refuse to move a file that is held open")
+	}
+	requireFileText(t, executable, "new executable")
+	if got := directoryEntryCount(t, root); got != 1 {
+		t.Fatalf("directory entries = %d, want 1", got)
+	}
 }
 
 // Hard-won: #1310: a permanently blocked fixture triggers Go deadlock detection.
@@ -67,7 +100,7 @@ func TestZipReleaseReplacesARunningWindowsExecutable(t *testing.T) {
 		staged := filepath.Join(staging, windowsBinName)
 		lock := openWithoutSharing(t, staged)
 		defer windows.CloseHandle(lock)
-		err = replaceInstalledFile(staged, executable)
+		err = replaceInstalledFile(t.Context(), staged, executable)
 		if err == nil {
 			t.Fatal("a locked staged binary was promoted")
 		}
@@ -122,7 +155,10 @@ func TestZipReleaseReplacesARunningWindowsExecutable(t *testing.T) {
 	// sweep's failure handling on systems that can unlink a mapped image.
 	stale := fakeUpdateExecutable(t, filepath.Join(root, ".mj-replaced-mj.exe-locked"))
 	lock := openWithoutSharing(t, stale)
-	_, err = installReleaseArchive(executable, "release.zip", archive)
+	unlock := sync.OnceValue(func() error { return windows.CloseHandle(lock) })
+	// A failure below must not keep the directory from being removed.
+	defer func() { _ = unlock() }()
+	_, err = installReleaseArchive(t.Context(), executable, "release.zip", archive)
 	requireNoError(t, err)
 	requireFileText(t, executable, "replacement executable")
 	if metadata, err := os.Stat(stale); err != nil || !metadata.Mode().IsRegular() {
@@ -141,7 +177,7 @@ func TestZipReleaseReplacesARunningWindowsExecutable(t *testing.T) {
 	if !child.ProcessState.Success() {
 		t.Fatalf("the old executable did not leave cleanly once replaced (%s): %s", child.ProcessState, childOutput.String())
 	}
-	requireNoError(t, windows.CloseHandle(lock))
+	requireNoError(t, unlock())
 	sweepReplacedFiles(root)
 	if got := directoryEntryCount(t, root); got != 2 {
 		t.Fatalf("directory entries = %d, want 2", got)
