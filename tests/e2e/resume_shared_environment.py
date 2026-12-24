@@ -74,21 +74,28 @@ class ResumeRegression(Regression):
         print(json.dumps({"result": "passed", "scenario": "origin-delta-resume",
                           "instance": self.instance, "artifacts": str(self.root)}), flush=True)
 
-    def recovery_copy(self, session):
-        """The published recovery copy's capture ordinal and time, or None."""
+    def recovery_copy_time(self, session):
+        """Read it with the daemon stopped: live sync can publish at any time."""
         with sqlite3.connect(f"file:{self.data / 'mj.sqlite3'}?mode=ro", uri=True) as database:
-            return database.execute("SELECT capture_ordinal, published_at FROM session_mirrors WHERE session_id=?",
-                                    (session,)).fetchone()
+            return database.execute("SELECT published_at FROM session_mirrors WHERE session_id=?", (session,)).fetchone()[0]
 
-    def save_recovery_point(self, session):
-        # Live sync publishes a recovery copy when a turn settles. Only a copy
-        # captured after this point is known to hold the caller's changes.
+    def save_recovery_point(self, session, repositories=()):
+        """Save the session's primary repository, or every one named."""
+        # Live sync publishes a recovery copy when a turn settles. When a Git
+        # capture fails, the copy reuses that repository's older one, so each
+        # repository must itself be captured after this point.
         seen = self.worker_status(session)["state"]["latest_ordinal"]
         text = "publish a recovery copy " + uuid.uuid4().hex
         self.prompt(session, text)
         self.release(session, text)
-        self.wait(lambda: (copy := self.recovery_copy(session)) and copy[0] > seen,
-                  "recovery copy of the settled turn")
+        def saved():
+            mirror = read_mirror(self.data, session, live=True)
+            if not mirror:
+                return False
+            manifest = mirror[2]
+            return all(manifest["git_ordinals"].get(name, 0) > seen
+                       for name in repositories or (manifest["primary_repository"],))
+        self.wait(saved, "recovery copy of the settled turn")
 
     def worker_python(self, session, script, *arguments):
         target = self.record(session).get("target")
@@ -228,8 +235,8 @@ with socket.socket(socket.AF_UNIX) as connection:
         assert self.working(child)["command_id"] == active["command_id"]
         # The checkout and child remain current when only the parent runtime
         # and native home disappear. Restore parent history, never the worktree.
-        copy_time = self.recovery_copy(parent)[1]
         self.cli("daemon", "stop")
+        copy_time = self.recovery_copy_time(parent)
         assert not child_root.is_relative_to(root)
         self.lose_bare_parent_root(parent, root, child_pid)
         with sqlite3.connect(self.data / "mj.sqlite3") as database:
@@ -303,7 +310,7 @@ with socket.socket(socket.AF_UNIX) as connection:
         container = self.container(parent)
         root = self.record(parent)["container_workspace"]
         self.podman("exec", container, "sh", "-c", 'printf archived-second >"$1/second/README.md"', "fixture", root)
-        self.save_recovery_point(parent)
+        self.save_recovery_point(parent, ("fixture", "second", "current"))
         self.podman("exec", container, "sh", "-c", 'printf current-third >"$1/current/README.md"', "fixture", root)
         text = "hold parent work while its checkout is reconstructed"
         command = self.prompt(parent, text)
@@ -350,8 +357,7 @@ with socket.socket(socket.AF_UNIX) as connection:
                          if row.get("title") == "resume-bound" and row.get("state") == "running"), None)
         parent = self.wait(ready, "bound checkout parent ready")
         self.sessions.append(parent)
-        self.save_recovery_point(parent)
-        copy_time = self.recovery_copy(parent)[1]
+        self.save_recovery_point(parent, ("fixture", "current"))
         checkout = directory / Path(self.record(parent)["container_workspace"]).relative_to("/workspace") / "fixture"
         readme = checkout / "README.md"
         assert readme.is_file()
@@ -361,6 +367,7 @@ with socket.socket(socket.AF_UNIX) as connection:
         index = self.git_output(["ls-files", "--stage"], secondary)
         container = self.container(parent)
         self.cli("daemon", "stop")
+        copy_time = self.recovery_copy_time(parent)
         self.podman("container", "rm", "--force", container)
         # Only the secondary checkout survives; its mount still owns current work.
         shutil.rmtree(checkout)
@@ -523,13 +530,13 @@ print(reply["result"]["message"])
         # A missing container does not authorize replacing a surviving volume.
         self.save_recovery_point(parent)
         volume = self.record(parent)["target"]["workspace_storage"]["name"]
-        copy_time = self.recovery_copy(parent)[1]
         old_container = self.inspect(parent)["Id"]
         self.prompt(parent, "work lost with removed fixture container")
         discarded = self.prompt(parent, "queued prompt explicitly discarded during replacement")
         self.wait(lambda: any(item["command_id"] == discarded for item in self.worker_status(parent)["state"]["queued_prompts"]), "prompt queued before container loss")
         container_name = self.container(parent)
         self.cli("daemon", "stop")
+        copy_time = self.recovery_copy_time(parent)
         self.podman("container", "rm", "--force", container_name)
         with sqlite3.connect(self.data / "mj.sqlite3") as database:
             database.execute("UPDATE sessions SET state='error' WHERE session_id=?", (parent,))
