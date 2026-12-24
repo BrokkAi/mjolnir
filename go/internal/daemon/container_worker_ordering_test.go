@@ -1,0 +1,247 @@
+//go:build !windows
+
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
+)
+
+// Hard-won: #1991: the replacement uploaded a worker after stopping the source.
+func TestContainerWorkerUpload(t *testing.T) {
+	for _, mode := range []string{"custom", "release-image", "development-image", "no-host-worker", "architecture", "missing-worker", "committed", "committed-stopped", "committed-upload-error", "recovered", "cancel", "fail", "drain", "config", "restored-link"} {
+		// The isolated child's filter matches suffixes, so no mode may end with another.
+		t.Run(mode, func(t *testing.T) { checkContainerWorkerUpload(t, mode) })
+	}
+}
+
+func checkContainerWorkerUpload(t *testing.T, mode string) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	if mode == "release-image" || mode == "missing-worker" {
+		build := fmt.Sprintf("%s+%040x", core.PackageVersion, 0)
+		core.Install(core.BuildIdentity{BuildID: build, WorkerBuildID: build, ReleaseImageCarriesWorker: true})
+	}
+	const id = core.LatchRelaySession
+	recovered := mode == "recovered" || mode == "restored-link"
+	// The previous daemon stopped after the commit. The source still exists.
+	committed := strings.HasPrefix(mode, "committed")
+	// The replacement lacks the worker that its image reported.
+	late := mode == "missing-worker"
+	uploads := mode != "release-image" && mode != "no-host-worker" && mode != "restored-link"
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	dir := t.TempDir()
+	path := func(name string) string { return filepath.Join(dir, name) }
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := make([]byte, 128<<10)
+	_, err := rand.Read(data)
+	must(err)
+	data = append(data, core.WorkerBuildStamp()...)
+	must(os.WriteFile(path("source"), data, 0600))
+	must(os.Symlink(path("source"), path("hel")))
+	var source workerstaging.WorkerBinaryAvailability = workerstaging.WorkerBinaryAvailabilityLocal{Path: path("source")}
+	if mode == "no-host-worker" { // A download that cannot succeed.
+		source = workerstaging.WorkerBinaryAvailabilityRemote{URL: "http://127.0.0.1:1/worker", SHA256: strings.Repeat("a", 64), Triple: "x86_64-unknown-linux-musl"}
+	}
+	arch := "x86_64"
+	if mode == "architecture" { // The source still runs x86_64.
+		arch = "aarch64"
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: arch, Requirement: workerstaging.WorkerBinaryRequirementPortableLinux}: {Availability: source},
+	}})
+	plan := targets.ContainerUpgradeTestPlan(id)
+	t.Setenv("MJ_TEST_REMOTE", dir)
+	t.Setenv("MJ_TEST_ID", id)
+	t.Setenv("MJ_TEST_NAME", plan.Name)
+	t.Setenv("MJ_TEST_MODE", mode)
+	t.Setenv("MJ_TEST_BUILD", core.WorkerBuildID())
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
+	engine, err := os.ReadFile("testdata/container-upgrade.sh")
+	must(err)
+	must(os.WriteFile(path("podman"), engine, 0700))
+	ctl, channels, handle := controller.CloseCutControllerPlaced(t, ctx, core.SessionStateRunning, false, func(session *core.SessionRecord, config *core.Config) {
+		session.Target = core.TargetLocatorLocalPodman{ContainerID: plan.Name, WorkspaceStorage: core.PodmanWorkspaceLocatorVolume{Name: plan.Name + "-workspace"}}
+		var container core.ContainerTemplate
+		must(json.Unmarshal([]byte("{}"), &container))
+		container.Image = plan.TargetImage
+		template := core.TargetTemplateLocalPodman{ContainerTemplate: container}
+		config.Targets["podman"] = template
+		session.TargetTemplateID = "podman"
+		runtime := core.TargetRuntimeSettingsFromTemplate(template)
+		session.TargetRuntime = &runtime
+	})
+	controller.WaitUntilTheActorServesAgain(ctx, handle)
+	must(ctl.Config.Save())
+	gate := channels.Control.SessionGate
+	// No daemon update reader runs in this fixture.
+	channels.Updates.Wake.Close()
+	for {
+		if _, ok := channels.Updates.TryRecv(); !ok {
+			break
+		}
+	}
+	state := moveTestRuntime(t, ctl, channels.Control)
+	write := func(name string, value string) { t.Helper(); must(os.WriteFile(path(name), []byte(value), 0600)) }
+	if recovered {
+		write("replaced", plan.OperationID)
+		if mode == "recovered" {
+			must(os.Remove(path("hel")))
+		}
+	}
+	if mode == "committed-stopped" {
+		write("killed", "")
+	}
+	_, err = store.BeginContainerUpgrade(id, plan.OperationID, new(atomic.Bool), plan, nil)
+	must(err)
+	if recovered || committed {
+		commit, err := store.TryCommitContainerUpgrade(id, plan.OperationID, nil)
+		must(err)
+		if !commit.IsCommitted() {
+			t.Fatal("commit refused")
+		}
+		intents, err := store.LoadSessionRestarts()
+		must(err)
+		_, err = state.recoverRestarts(ctx, intents)
+		must(err)
+	} else {
+		must(state.UpgradeContainer(ctx, core.ContainerUpgradeRequest{Selection: plan.Preview(id), AcknowledgeWritableLayerLoss: true}))
+	}
+	exists := func(name string) bool { _, err := os.Stat(path(name)); return err == nil }
+	defer func() {
+		if t.Failed() {
+			log, _ := os.ReadFile(path("log"))
+			t.Logf("%s %v", log, resumeNoticeTexts(state))
+		}
+	}()
+	defer func() { _ = os.WriteFile(path("release"), nil, 0600); _ = os.WriteFile(path("continue"), nil, 0600) }()
+	wait := func(name string) {
+		t.Helper()
+		startupTestWaitUntil(t, daemonTestWait, name, func() bool { return exists(name) || !fencedLifecycleRunning(state, id) })
+		if !exists(name) {
+			t.Fatalf("missing %s", name)
+		}
+	}
+	checkUpload := func() {
+		t.Helper()
+		wait("upload")
+		if labels := gate.ForegroundReservationLabels(id); len(labels) != 0 || (exists("killed") || exists("stopped")) != late {
+			t.Fatalf("upload under foreground %v source killed %v", labels, exists("killed"))
+		}
+		waitForUploadWithoutHandoffAdmission(t)
+		saved, err := store.LoadSessionRestart(id)
+		must(err)
+		if saved == nil || saved.OperationID != plan.OperationID || (saved.Phase == store.SessionRestartPhaseRecreatingContainer) != (recovered || late || committed) || saved.ContainerUpgrade.ControlStateRestored != (recovered || late) {
+			t.Fatalf("wrong intent during upload: %+v", saved)
+		}
+	}
+	if uploads {
+		checkUpload()
+		switch mode {
+		case "config":
+			must(os.WriteFile(core.ConfigPath(), []byte("not = [toml"), 0600))
+		case "cancel":
+			must(state.CancelContainerUpgrade(ctx, id))
+		case "drain":
+			upgrade := core.UpgradeGate()
+			upgrade.BeginDraining()
+			defer upgrade.ExpireDrainForTest()
+			timeout, stop := context.WithTimeout(ctx, daemonTestWait)
+			defer stop()
+			must(upgrade.WaitForResumableWaiterForTest(timeout))
+			must(os.Remove(path("upload")))
+			upgrade.ExpireDrainForTest()
+			checkUpload()
+		}
+	}
+	write("release", "")
+	aborted := mode == "cancel" || mode == "fail" || mode == "committed-upload-error"
+	if !aborted && mode != "restored-link" {
+		wait("promote")
+		if len(gate.ForegroundReservationLabels(id)) == 0 {
+			t.Fatal("promotion without foreground admission")
+		}
+		if mode == "config" {
+			// The shared launch checks still read the current config after promotion.
+			must(ctl.Config.Save())
+		}
+		write("continue", "")
+	}
+	startupTestWaitUntil(t, daemonTestWait, "end", func() bool { return !fencedLifecycleRunning(state, id) })
+	saved, err := store.LoadSessionRestart(id)
+	must(err)
+	if aborted {
+		if exists("stopped") || exists("killed") || exists("promote") || exists("replaced") || exists("start") {
+			t.Fatal("source disturbed")
+		}
+		phase := store.SessionRestartPhaseStopping
+		if committed {
+			phase = store.SessionRestartPhaseRecreatingContainer
+		}
+		if mode == "cancel" && saved != nil || mode != "cancel" && (saved == nil || saved.Phase != phase) {
+			t.Fatalf("unexpected intent %+v", saved)
+		}
+		return
+	}
+	count := func(name string, want int) {
+		t.Helper()
+		data, err := os.ReadFile(path(name))
+		if !os.IsNotExist(err) {
+			must(err)
+		}
+		if bytes.Count(data, []byte("x")) != want {
+			t.Errorf("%s: %q, want %d", name, data, want)
+		}
+	}
+	if uploads {
+		count("upload", 1)
+	} else {
+		count("upload", 0)
+	}
+	if mode == "restored-link" {
+		count("promote", 0)
+	} else {
+		count("promote", 1)
+	}
+	if recovered {
+		count("replace", 0)
+	} else {
+		count("replace", 1)
+	}
+	if mode == "committed-stopped" && !exists("started") {
+		t.Error("the stopped source was not started for preparation")
+	}
+	count("restore", 1)
+	count("start", 1)
+	if uploads {
+		info, err := os.Lstat(path("hel"))
+		must(err)
+		installed, err := os.ReadFile(path("hel"))
+		must(err)
+		if !info.Mode().IsRegular() || !bytes.Equal(installed, data) {
+			t.Fatal("replacement did not start from the host file")
+		}
+	}
+}

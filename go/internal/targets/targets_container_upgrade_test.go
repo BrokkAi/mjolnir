@@ -366,6 +366,21 @@ func TestUpgradeShedsEnvironmentTheSessionNowDeliversFromASecretReference(t *tes
 	if want := []string{"MODE=fast", "PATH=/usr/bin"}; !slices.Equal(retained.environment, want) {
 		t.Fatalf("environment %q, want %q", retained.environment, want)
 	}
+
+	// A check in the new image finds commands as the replacement will, and
+	// puts no other value of the session's environment on a command line.
+	image := "sha256:target"
+	retained.PreparedImage = &image
+	var args []string
+	if _, err := retained.RunInPreparedImage("true", &testExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		args = command.Args
+		return core.CommandOutput{}, nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if text := strings.Join(args, " "); !strings.Contains(text, "--env PATH=/usr/bin ") || strings.Contains(text, "MODE") {
+		t.Fatalf("image check arguments %q", args)
+	}
 }
 
 func TestRetainedContainerRejectsASecurityOptionTheReplacementWouldDrop(t *testing.T) {
