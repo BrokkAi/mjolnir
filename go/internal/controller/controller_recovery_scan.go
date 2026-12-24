@@ -81,8 +81,7 @@ func (c *Controller) ScanOrphanWorkers(executor core.CommandExecutor, allInstanc
 		scan.Warnings = append(scan.Warnings, fmt.Sprintf("cannot read Move resource ownership: %s", err))
 		return scan
 	}
-	accounts := recoveryAWSAccounts(c.Config.Targets, executor)
-	for _, group := range recoveryScanGroups(&c.Config, accounts) {
+	for _, group := range recoveryScanGroups(&c.Config) {
 		candidates, err := scanTargetWorkers(group, c.Config.Targets, executor)
 		if err != nil {
 			label := "target"
@@ -98,38 +97,15 @@ func (c *Controller) ScanOrphanWorkers(executor core.CommandExecutor, allInstanc
 	return scan
 }
 
-// Resolve each profile once. If STS is unavailable, keep scanning by profile
-// name so DescribeInstances can still return workers or report its own error.
-func recoveryAWSAccounts(templates map[string]core.TargetTemplate, executor core.CommandExecutor) map[string]string {
-	regions := make(map[string]string)
-	for _, id := range slices.Sorted(maps.Keys(templates)) {
-		if template, ok := templates[id].(core.TargetTemplateAwsEc2); ok {
-			regions[recoveryAWSProfile(template)] = template.Region
-		}
-	}
-	accounts := make(map[string]string)
-	for profile, region := range regions {
-		ctx, finish := core.CommandExecutorContext(context.Background(), executor, "resolve EC2 recovery account")
-		account, err := NewEc2Cloud(&region, &profile, executor).Account(ctx)
-		finish(&err)
-		if err != nil {
-			slog.Debug("scanning EC2 by profile because account lookup failed", "profile", profile, "error", err)
-			continue
-		}
-		accounts[profile] = account
-	}
-	return accounts
-}
-
 // recoveryScanGroups is the configured targets in sorted order, with the ones
 // that share a scan together. A full scan reads each group once, so that one
 // worker is one row and one count, instead of reading it through every target
 // and choosing between the answers.
-func recoveryScanGroups(config *core.Config, accounts map[string]string) [][]string {
+func recoveryScanGroups(config *core.Config) [][]string {
 	var groups [][]string
 	for _, targetID := range slices.Sorted(maps.Keys(config.Targets)) {
 		index := slices.IndexFunc(groups, func(group []string) bool {
-			return sharesRecoveryScan(config, accounts, group[0], targetID)
+			return sharesRecoveryScan(config, group[0], targetID)
 		})
 		if index < 0 {
 			groups = append(groups, []string{targetID})
@@ -140,18 +116,21 @@ func recoveryScanGroups(config *core.Config, accounts map[string]string) [][]str
 	return groups
 }
 
+// sharesRecoveryScan reports whether a scan runs the same commands for both
+// targets, so that either reads all there is to read for the other.
+//
 // The configured machine says which SSH targets share a host. Their host, user
 // and port do not: SSH options can send one host name to different machines.
-// EC2 lists an account and region before trying the group's SSH logins.
-func sharesRecoveryScan(config *core.Config, accounts map[string]string, left, right string) bool {
+// An EC2 machine also names what it launches, which no scan asks about, so EC2
+// targets compare the account access and the login the scan uses.
+func sharesRecoveryScan(config *core.Config, left, right string) bool {
 	leftEC2, leftIsEC2 := config.Targets[left].(core.TargetTemplateAwsEc2)
 	rightEC2, rightIsEC2 := config.Targets[right].(core.TargetTemplateAwsEc2)
 	if leftIsEC2 || rightIsEC2 {
-		if !leftIsEC2 || !rightIsEC2 || leftEC2.Region != rightEC2.Region {
-			return false
-		}
-		a, b := recoveryAWSProfile(leftEC2), recoveryAWSProfile(rightEC2)
-		return a == b || (accounts[a] != "" && accounts[a] == accounts[b])
+		return leftIsEC2 && rightIsEC2 &&
+			recoveryAWSProfile(leftEC2) == recoveryAWSProfile(rightEC2) && leftEC2.Region == rightEC2.Region &&
+			leftEC2.AddressSource == rightEC2.AddressSource && leftEC2.SSHUser == rightEC2.SSHUser &&
+			slices.Equal(core.SSHArgsWithIdentity(leftEC2.SSHArgs, leftEC2.IdentityFile), core.SSHArgsWithIdentity(rightEC2.SSHArgs, rightEC2.IdentityFile))
 	}
 	leftMachine, leftKnown := config.TemplateMachineID(left)
 	rightMachine, rightKnown := config.TemplateMachineID(right)
@@ -226,13 +205,66 @@ func (c *Controller) finishOrphanScan(scan *core.RecoveryScan, allInstances bool
 		}
 		return strings.Compare(left.TargetTemplateID, right.TargetTemplateID)
 	})
+	scan.Candidates = mergeRecoveryEC2(scan.Candidates, c.Config.Targets)
 	scan.Candidates = slices.CompactFunc(scan.Candidates, func(right, left core.RecoveryCandidate) bool {
-		return left.SessionID == right.SessionID && left.TargetTemplateID == right.TargetTemplateID
+		_, ec2 := left.Locator.(core.TargetLocatorAwsEc2)
+		return !ec2 && left.SessionID == right.SessionID && left.TargetTemplateID == right.TargetTemplateID
 	})
 	if !allInstances {
 		restrictToInstance(scan)
 	}
 	c.settleBareWorkspaces(scan)
+}
+
+// Keep the best observation of each EC2 worker before counting hidden workers.
+// Each profile and login has already run the same scan a named adoption would.
+// Only equally successful scans can offer alternative targets.
+func mergeRecoveryEC2(rows []core.RecoveryCandidate, targets map[string]core.TargetTemplate) []core.RecoveryCandidate {
+	type worker struct{ session, region, instance string }
+	best := make(map[worker]int)
+	drop := make(map[int]bool)
+	for i, row := range rows {
+		locator, ok := row.Locator.(core.TargetLocatorAwsEc2)
+		if !ok {
+			continue
+		}
+		key := worker{row.SessionID, targets[row.TargetTemplateID].(core.TargetTemplateAwsEc2).Region, locator.InstanceID}
+		j, found := best[key]
+		if !found || recoveryEC2Rank(row) < recoveryEC2Rank(rows[j]) {
+			if found {
+				drop[j] = true
+			}
+			best[key] = i
+			continue
+		}
+		drop[i] = true
+		kept := &rows[j]
+		if rank := recoveryEC2Rank(row); rank > 0 && rank == recoveryEC2Rank(*kept) {
+			others := slices.Concat(kept.OtherTargets, []string{row.TargetTemplateID}, row.OtherTargets)
+			slices.Sort(others)
+			kept.OtherTargets = slices.DeleteFunc(slices.Compact(others), func(id string) bool { return id == kept.TargetTemplateID })
+		}
+	}
+	kept := rows[:0]
+	for i, row := range rows {
+		if !drop[i] {
+			kept = append(kept, row)
+		}
+	}
+	return kept
+}
+
+func recoveryEC2Rank(row core.RecoveryCandidate) int {
+	switch {
+	case row.Ownership != nil && row.TargetTemplateID == row.Ownership.TargetTemplateID:
+		return 0
+	case row.Ownership != nil:
+		return 1
+	case row.Locator.(core.TargetLocatorAwsEc2).Address != nil:
+		return 2
+	default:
+		return 3
+	}
 }
 
 // settleBareWorkspaces reports what the scan could not learn about the
@@ -1227,7 +1259,9 @@ func adoptionUnfinished(record *core.SessionRecord, targetID string) (bool, erro
 }
 
 // scanTargetWorkers lists the workers that group reaches, reading through its
-// first target. EC2 may need another target's login to read a marker.
+// first target. The targets of a group share a scan (sharesRecoveryScan), or
+// group is the one target the caller named. Each worker is listed under the
+// target its marker names when that is in the group, else under the first.
 func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate, executor core.CommandExecutor) (_ []core.RecoveryCandidate, err error) {
 	targetID := group[0]
 	template := templates[targetID]
@@ -1266,27 +1300,17 @@ func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate,
 	case core.TargetTemplateSshAppleContainer:
 		candidates, err = remoteScan(&template.SSH, []string{"container", "list", "--all", "--format", "json"}, "scan remote Apple container workers")
 	case core.TargetTemplateAwsEc2:
+		profile := recoveryAWSProfile(template)
 		ctx, finish := core.CommandExecutorContext(context.Background(), executor, "EC2 recovery scan")
 		defer finish(&err)
-		var profiles []string
-		for _, id := range group {
-			profile := recoveryAWSProfile(templates[id].(core.TargetTemplateAwsEc2))
-			if !slices.Contains(profiles, profile) {
-				profiles = append(profiles, profile)
-			}
-		}
-		input := &ec2.DescribeInstancesInput{Filters: []types.Filter{
+		cloud := NewEc2Cloud(&template.Region, &profile, executor).withContext(ctx)
+		var instances []types.Instance
+		instances, err = cloud.DescribeInstances(&ec2.DescribeInstancesInput{Filters: []types.Filter{
 			{Name: aws.String("tag:" + core.ManagedTag), Values: []string{"true"}},
 			{Name: aws.String("instance-state-name"), Values: []string{"pending", "running", "stopping", "stopped"}},
-		}}
-		var instances []types.Instance
-		for _, profile := range profiles {
-			p := profile
-			cloud := NewEc2Cloud(&template.Region, &p, executor).withContext(ctx)
-			instances, err = cloud.DescribeInstances(input)
-			if err == nil {
-				return candidatesFromAwsInstances(group, templates, instances, executor)
-			}
+		}})
+		if err == nil {
+			candidates, err = candidatesFromAwsInstances(targetID, template.AddressSource, instances)
 		}
 	case core.TargetTemplateSshBare:
 		if template.SSH.Os.IsWindows() {
@@ -1328,13 +1352,6 @@ func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate,
 	return placed, nil
 }
 
-func otherRecoveryTargets(group []string, id string) []string {
-	if id == group[0] {
-		return group[1:]
-	}
-	return slices.DeleteFunc(slices.Clone(group), func(other string) bool { return other == id })
-}
-
 // applyRecoveryOwnership takes a candidate's metadata from its worker's marker,
 // when marked says it has one, and lists the candidate under the target the
 // marker names when that is in group. The marker comes from the worker's own
@@ -1346,7 +1363,7 @@ func applyRecoveryOwnership(candidate *core.RecoveryCandidate, marker core.Worke
 	if marked && slices.Contains(group, marker.TargetTemplateID) {
 		candidate.TargetTemplateID = marker.TargetTemplateID
 	} else {
-		candidate.OtherTargets = otherRecoveryTargets(group, candidate.TargetTemplateID)
+		candidate.OtherTargets = group[1:]
 	}
 	if !marked {
 		return
@@ -1550,32 +1567,7 @@ func candidatesFromContainerJSON(targetID string, template core.TargetTemplate, 
 	return candidates, nil
 }
 
-func recoveryAWSAddress(instance *types.Instance, source core.AwsAddressSource) *string {
-	switch source {
-	case core.AwsAddressSourcePublicDNS:
-		return instance.PublicDnsName
-	case core.AwsAddressSourcePublicIP:
-		return instance.PublicIpAddress
-	case core.AwsAddressSourcePrivateDNS:
-		return instance.PrivateDnsName
-	default:
-		return instance.PrivateIpAddress
-	}
-}
-
-func sameRecoveryLogin(a, b core.TargetTemplateAwsEc2) bool {
-	return a.AddressSource == b.AddressSource && a.SSHUser == b.SSHUser &&
-		slices.Equal(core.SSHArgsWithIdentity(a.SSHArgs, a.IdentityFile), core.SSHArgsWithIdentity(b.SSHArgs, b.IdentityFile))
-}
-
-func candidatesFromAwsInstances(group []string, templates map[string]core.TargetTemplate, instances []types.Instance, executor core.CommandExecutor) ([]core.RecoveryCandidate, error) {
-	template := func(id string) core.TargetTemplateAwsEc2 { return templates[id].(core.TargetTemplateAwsEc2) }
-	var logins []string
-	for _, id := range group {
-		if !slices.ContainsFunc(logins, func(prev string) bool { return sameRecoveryLogin(template(prev), template(id)) }) {
-			logins = append(logins, id)
-		}
-	}
+func candidatesFromAwsInstances(targetID string, addressSource core.AwsAddressSource, instances []types.Instance) ([]core.RecoveryCandidate, error) {
 	var result []core.RecoveryCandidate
 	for _, instance := range instances {
 		tag := func(key string) (string, bool) {
@@ -1599,42 +1591,25 @@ func candidatesFromAwsInstances(group []string, templates map[string]core.Target
 		if instance.InstanceId == nil {
 			return nil, errors.New("managed EC2 instance omitted InstanceId")
 		}
+		var address *string
+		switch addressSource {
+		case core.AwsAddressSourcePublicDNS:
+			address = instance.PublicDnsName
+		case core.AwsAddressSourcePublicIP:
+			address = instance.PublicIpAddress
+		case core.AwsAddressSourcePrivateDNS:
+			address = instance.PrivateDnsName
+		default:
+			address = instance.PrivateIpAddress
+		}
+		if address != nil && *address == "" {
+			address = nil
+		}
 		var createdBy *string
 		if value, ok := tag(core.InstanceTag); ok {
 			createdBy = &value
 		}
-		// Keep even an addressless instance so it can be destroyed via EC2.
-		locator := core.TargetLocatorAwsEc2{InstanceID: *instance.InstanceId}
-		candidate := core.RecoveryCandidate{SessionID: sessionID, TargetTemplateID: group[0], Locator: locator, InstanceID: createdBy}
-		for _, id := range logins {
-			login := template(id)
-			address := recoveryAWSAddress(&instance, login.AddressSource)
-			if aws.ToString(address) == "" {
-				continue
-			}
-			probe := candidate
-			probe.TargetTemplateID = id
-			probe.Locator = core.TargetLocatorAwsEc2{InstanceID: locator.InstanceID, Address: address}
-			marker, ok := readRecoveryOwnership(login, &probe, executor)
-			if ok {
-				candidate = probe
-				applyRecoveryOwnership(&candidate, marker, true, group)
-				// A named scan uses only that target's login. Don't point adoption
-				// at another login that may no longer reach this worker.
-				if !sameRecoveryLogin(login, template(candidate.TargetTemplateID)) {
-					candidate.TargetTemplateID = id
-					candidate.OtherTargets = otherRecoveryTargets(group, id)
-				}
-				break
-			}
-			if candidate.Locator.(core.TargetLocatorAwsEc2).Address == nil {
-				candidate = probe
-			}
-		}
-		if candidate.Ownership == nil {
-			candidate.OtherTargets = otherRecoveryTargets(group, candidate.TargetTemplateID)
-		}
-		result = append(result, candidate)
+		result = append(result, core.RecoveryCandidate{SessionID: sessionID, TargetTemplateID: targetID, Locator: core.TargetLocatorAwsEc2{InstanceID: *instance.InstanceId, Address: address}, InstanceID: createdBy})
 	}
 	return result, nil
 }
