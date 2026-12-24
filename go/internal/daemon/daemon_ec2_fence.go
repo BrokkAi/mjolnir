@@ -281,48 +281,53 @@ func (r *RuntimeState) finishEc2FenceGroup(ctx context.Context, group ec2FenceGr
 }
 
 func (r *RuntimeState) fenceEc2Group(ctx context.Context, row *core.Ec2HostReplacementRecord, identity string, group ec2FenceGroup) (store.Ec2HostFenceGroupOutcome, bool, error) {
-	var empty store.Ec2HostFenceGroupOutcome
 	// A foreground owner makes the group contested. Background leases are
 	// retried after releasing every resource acquired for the group.
 	for {
-		if err := ctx.Err(); err != nil {
-			return empty, false, err
-		}
-		contested := withOwner(r, func(owner *runtimeStateOwner) bool {
-			for _, id := range group.ids {
-				active := owner.lifecycle[id]
-				_, closing := owner.inProgressCloseKind(id)
-				if closing || len(owner.lifecycleIntents[id]) > 0 || (active != nil && (active.isRunning() || active.restartIntent != nil)) {
-					return true
-				}
-			}
-			return false
-		})
-		if contested {
-			return empty, true, nil
-		}
-		gates, release, ok := r.reserveFenceGroup(group.ids)
-		if !ok {
-			if core.UpgradeIsDraining() || r.sessionGate().IsClosed() {
-				return empty, false, core.OperationCancelled("daemon is stopping")
-			}
-			if !sleepUnlessDone(ctx, 100*time.Millisecond) {
-				return empty, false, ctx.Err()
-			}
-			continue
-		}
-		result, busy, err := r.fenceReservedEc2Group(ctx, row, identity, group, gates)
-		release()
-		if err != nil {
-			return empty, false, err
-		}
-		if !busy {
-			return result, result.Skipped, nil
+		result, skipped, busy, err := r.tryFenceEc2Group(ctx, row, identity, group)
+		if err != nil || !busy {
+			return result, skipped, err
 		}
 		if !sleepUnlessDone(ctx, 100*time.Millisecond) {
-			return empty, false, ctx.Err()
+			return store.Ec2HostFenceGroupOutcome{}, false, ctx.Err()
 		}
 	}
+}
+
+func (r *RuntimeState) tryFenceEc2Group(ctx context.Context, row *core.Ec2HostReplacementRecord, identity string, group ec2FenceGroup) (store.Ec2HostFenceGroupOutcome, bool, bool, error) {
+	var empty store.Ec2HostFenceGroupOutcome
+	if err := ctx.Err(); err != nil {
+		return empty, false, false, err
+	}
+	contested := withOwner(r, func(owner *runtimeStateOwner) bool {
+		for _, id := range group.ids {
+			active := owner.lifecycle[id]
+			_, closing := owner.inProgressCloseKind(id)
+			if closing || len(owner.lifecycleIntents[id]) > 0 || (active != nil && (active.isRunning() || active.restartIntent != nil)) {
+				return true
+			}
+		}
+		return false
+	})
+	if contested {
+		return empty, true, false, nil
+	}
+	gates, release, ok := r.reserveFenceGroup(group.ids)
+	if !ok {
+		if core.UpgradeIsDraining() || r.sessionGate().IsClosed() {
+			return empty, false, false, core.OperationCancelled("daemon is stopping")
+		}
+		return empty, false, true, nil
+	}
+	result, busy, err := r.fenceReservedEc2Group(ctx, row, identity, group, gates)
+	release()
+	if err != nil {
+		return empty, false, false, err
+	}
+	if busy {
+		return empty, false, true, nil
+	}
+	return result, result.Skipped, false, nil
 }
 
 // Both entry points take worker permits and memory guards in the same

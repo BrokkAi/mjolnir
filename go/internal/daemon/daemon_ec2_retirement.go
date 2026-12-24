@@ -115,11 +115,11 @@ func (s *ec2ReplacementService) retireDeadHost(ctx context.Context, identity str
 		if ctx.Err() != nil {
 			return true, ctx.Err()
 		}
-		outcome, skipped, err := s.state.fenceEc2Group(ctx, nil, identity, group)
-		if err == nil && !skipped {
+		outcome, skipped, busy, err := s.state.tryFenceEc2Group(ctx, nil, identity, group)
+		if err == nil && !skipped && !busy {
 			err = s.state.finishEc2FenceGroup(ctx, group, outcome, nil)
 		}
-		pending = pending || skipped
+		pending = pending || skipped || busy
 		failures = errors.Join(failures, err)
 	}
 	if pending || failures != nil {

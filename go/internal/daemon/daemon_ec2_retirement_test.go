@@ -145,8 +145,13 @@ func TestDeadHostRetirementRetriesBusyAndStaleGroup(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	identity := filepath.Join(core.Ec2RecordsDir(), "busy", "id_ed25519")
-	owner := ec2PodmanTestSession(identity, "busy", "busy", core.SessionStateRunning, nil)
+	owner := ec2PodmanTestSession(identity, "a-busy", "busy", core.SessionStateRunning, nil)
+	later := ec2PodmanTestSession(identity, "z-uncontested", "uncontested", core.SessionStateRunning, nil)
 	resumeSaveSession(t, &owner)
+	resumeSaveSession(t, &later)
+	otherID := filepath.Join(core.Ec2RecordsDir(), "z-other-host", "id_ed25519")
+	otherHost := ec2PodmanTestSession(otherID, "z-other-host", "other-host", core.SessionStateRunning, nil)
+	resumeSaveSession(t, &otherHost)
 	state := testRuntimeStateLoadingTheStore(t)
 	s := retirementService(t, state, 10*time.Millisecond)
 	guard, ok := state.sessionGate().ProjectMemorySyncSlot(owner.ID).TryExclusive()
@@ -154,13 +159,17 @@ func TestDeadHostRetirementRetriesBusyAndStaleGroup(t *testing.T) {
 		t.Fatal("memory slot busy")
 	}
 	defer guard.Release()
-	row := releaseTestFence(t, owner.ID, nil)
+	row := releaseTestFence(t, "busy", nil)
+	otherRow := releaseTestFence(t, "z-other-host", nil)
 	s.trackReleasedFence(&row)
-	lifecycleRegistryWait(t, "busy group discovery", func() bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return len(s.pendingDeadHosts[identity]) == 1
+	s.trackReleasedFence(&otherRow)
+	// Later groups on the same host and other hosts must retire while the first group's guard is still held.
+	lifecycleRegistryWait(t, "uncontested group and other host retired while first group busy", func() bool {
+		return resumeDurableRecord(t, later.ID).Target == nil && resumeDurableRecord(t, otherHost.ID).Target == nil
 	})
+	if resumeDurableRecord(t, owner.ID).Target == nil {
+		t.Fatal("busy group retired while memory guard was held")
+	}
 	// Make the already discovered version stale. No lifecycle sends a wake.
 	owner.UpdatedAt = "2026-12-02T00:00:00Z"
 	resumeMust(t, store.SaveLifecycleSession(&owner))
