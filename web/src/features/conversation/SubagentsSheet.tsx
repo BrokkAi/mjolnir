@@ -9,13 +9,14 @@ import {
 } from 'lucide-react';
 import { getNativeAgentHistory, getToolDetail } from '../../api/client';
 import type { NativeAgent, NativeHistoryItem, SessionAttention, SessionRow, ToolCallDetailResponse } from '../../api/types';
-import { useSessionStore } from '../../stores/useSessionStore';
+import { selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { isIdleAttention } from '../../stores/selectors';
 import { OverlaySheet } from './OverlaySheet';
 import { ToolDetailBody } from './ToolCard';
+import { compareSessionCreation } from './sessionOrder';
 import { describeError } from './format';
-import { t, tf, tn } from '../../l10n';
+import { t, tc, tf, tn } from '../../l10n';
 
 /**
  * The sub-agent and reviewer switcher. Mjolnir children are real sessions and
@@ -37,20 +38,13 @@ function StateDot({ className }: { className: string }) {
   return <span className={`size-1.5 shrink-0 rounded-full ${className}`} aria-hidden />;
 }
 
-function nativeStateDot(state: string): string {
-  switch (state) {
-    case 'running':
-      return 'bg-ok animate-pulse';
-    case 'completed':
-      return 'bg-ok';
-    case 'failed':
-      return 'bg-danger';
-    case 'cancelled':
-      return 'bg-warn';
-    default:
-      return 'bg-muted';
-  }
-}
+const nativeState: Record<NativeAgent['state'], { dot: string; label: () => string }> = {
+  running: { dot: 'bg-ok animate-pulse', label: () => tc('sub-agent state', 'running') },
+  completed: { dot: 'bg-ok', label: () => tc('sub-agent state', 'completed') },
+  failed: { dot: 'bg-danger', label: () => tc('sub-agent state', 'failed') },
+  cancelled: { dot: 'bg-warn', label: () => tc('sub-agent state', 'cancelled') },
+  disconnected: { dot: 'bg-muted', label: () => tc('sub-agent state', 'disconnected') },
+};
 
 function NativeHistoryRow({ item, ownerSessionId, nativeChildId }: { item: NativeHistoryItem; ownerSessionId: string; nativeChildId: string }) {
   const [detail, setDetail] = useState<ToolCallDetailResponse | null>(null);
@@ -131,7 +125,7 @@ function NativeHistoryRow({ item, ownerSessionId, nativeChildId }: { item: Nativ
   );
 }
 
-function NativeAgentRow({ agent, ownerSessionId }: { agent: NativeAgent; ownerSessionId: string }) {
+export function NativeAgentRow({ agent, ownerSessionId }: { agent: NativeAgent; ownerSessionId: string }) {
   const [expanded, setExpanded] = useState(false);
   const [items, setItems] = useState<NativeHistoryItem[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -177,9 +171,9 @@ function NativeAgentRow({ agent, ownerSessionId }: { agent: NativeAgent; ownerSe
         aria-expanded={expanded}
         className="flex min-h-10 w-full items-center gap-2 px-2.5 py-1.5 text-left"
       >
-        <StateDot className={nativeStateDot(agent.state)} />
+        <StateDot className={nativeState[agent.state]?.dot ?? 'bg-muted'} />
         <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-fg">{agent.name || agent.session_id}</span>
-        <span className="shrink-0 text-[11px] text-muted">{agent.state}</span>
+        <span className="shrink-0 text-[11px] text-muted">{nativeState[agent.state]?.label() ?? agent.state}</span>
         {agent.availability !== 'available' && (
           <span className="shrink-0 text-[10.5px] text-warn">
             {agent.availability_reason || agent.availability}
@@ -239,54 +233,35 @@ function NativeAgentRow({ agent, ownerSessionId }: { agent: NativeAgent; ownerSe
   );
 }
 
-export function SubagentsSheet({
+export function useChildRows(sessionId: string, childKind?: 'reviewer') {
+  const rows = useSessionStore(state => state.sessionsById);
+  const page = useViewerSessionsPage({ scope: 'children', parent_id: sessionId, child_kind: childKind });
+  const paged = new Map(page.rows.map(row => [row.id, row]));
+  // The parent's IDs decide membership even while a page is stale.
+  const loaded = (ids: string[]) => [...new Set(ids)]
+    .map(id => rows[id] ?? paged.get(id))
+    .filter((row): row is SessionRow => Boolean(row))
+    .sort(compareSessionCreation);
+  return { page, loaded };
+}
+
+export function useSessionChildren({
   sessionId,
   subagentSessionIds = [],
   reviewerSessionIds = [],
   nativeAgents = [],
   nativeAttention = {},
-  onClose,
-}: SubagentsSheetProps) {
-  const rows = useSessionStore(state => state.sessionsById);
+}: Omit<SubagentsSheetProps, 'onClose'>) {
+  const detailsUnknown = useSessionStore(state => selectSessionRow(state, sessionId)?.detail === false);
   // Like the TUI's Sub-agents view, the list opens narrowed to sub-agents
   // that are not idle. Reviewers are not narrowed, as in the TUI.
   const [showIdle, setShowIdle] = useState(false);
-  const page = useViewerSessionsPage({ scope: 'children', parent_id: sessionId });
-  const navigating = useRef(false);
+  const { page, loaded } = useChildRows(sessionId);
   const reviewerSet = new Set(reviewerSessionIds);
   const subagentIds = subagentSessionIds.filter(id => !reviewerSet.has(id));
-  const subagentSet = new Set(subagentIds);
   const total = subagentIds.length + reviewerSessionIds.length + nativeAgents.length;
-
-  const loadedSubagents: SessionRow[] = [];
-  const loadedReviewers: SessionRow[] = [];
-  const seen = new Set<string>();
-  for (const id of subagentIds) {
-    const row = rows[id];
-    if (row && !seen.has(id)) {
-      seen.add(id);
-      loadedSubagents.push(row);
-    }
-  }
-  for (const id of reviewerSessionIds) {
-    const row = rows[id];
-    if (row && !seen.has(id)) {
-      seen.add(id);
-      loadedReviewers.push(row);
-    }
-  }
-  for (const pageRow of page.rows) {
-    const row = rows[pageRow.id] ?? pageRow;
-    if (seen.has(row.id)) continue;
-    if (reviewerSet.has(row.id)) {
-      seen.add(row.id);
-      loadedReviewers.push(row);
-    } else if (subagentSet.has(row.id)) {
-      seen.add(row.id);
-      loadedSubagents.push(row);
-    }
-  }
-
+  const loadedSubagents = loaded(subagentIds);
+  const loadedReviewers = loaded(reviewerSessionIds);
   const shownSubagents = showIdle ? loadedSubagents : loadedSubagents.filter(row => !isIdleAttention(row.attention));
   const shownNatives = showIdle ? nativeAgents : nativeAgents.filter(agent => !isIdleAttention(nativeAttention[agent.session_id]));
   const idleCount = loadedSubagents.length - shownSubagents.length + nativeAgents.length - shownNatives.length;
@@ -300,6 +275,23 @@ export function SubagentsSheet({
     </button>
   ) : null;
 
+  const empty = total === 0 && !detailsUnknown && !page.loading && !page.error && !page.hasMore;
+  const loading = page.loading && loadedSubagents.length === 0 && loadedReviewers.length === 0 && nativeAgents.length === 0;
+  return {
+    page, total, empty, loading, loadedReviewers, shownSubagents, shownNatives, idleToggle,
+    subagentCount: subagentIds.length,
+    reviewerCount: reviewerSessionIds.length,
+    nativeCount: nativeAgents.length,
+  };
+}
+
+export function SubagentsSheet({ onClose, ...props }: SubagentsSheetProps) {
+  const { sessionId } = props;
+  const {
+    page, total, empty, loading, loadedReviewers, shownSubagents, shownNatives, idleToggle,
+    subagentCount, reviewerCount, nativeCount,
+  } = useSessionChildren(props);
+  const navigating = useRef(false);
   const openChild = (childId: string, kind: 'subagent' | 'reviewer') => {
     navigating.current = true;
     useUiStore.getState().navigate({
@@ -320,9 +312,9 @@ export function SubagentsSheet({
       navigatingRef={navigating}
       testId="subagents-sheet"
     >
-      {total === 0 && <p className="py-6 text-center text-sm text-muted">{t('No sub-agents or reviewers.')}</p>}
+      {empty && <p className="py-6 text-center text-sm text-muted">{t('No sub-agents or reviewers.')}</p>}
 
-      {page.loading && loadedSubagents.length === 0 && loadedReviewers.length === 0 && (subagentIds.length > 0 || reviewerSessionIds.length > 0) && (
+      {loading && (
         <p className="py-4 text-center text-sm text-muted" role="status">{t('Loading…')}</p>
       )}
 
@@ -332,7 +324,7 @@ export function SubagentsSheet({
         <section className="mb-4">
           <h3 className="mb-1 flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-muted">
             <Users className="size-3.5" aria-hidden />
-            {tf('Sub-agents (%d)', subagentIds.length)}
+            {tf('Sub-agents (%d)', subagentCount)}
           </h3>
           <ul className="divide-y divide-line/60 overflow-hidden rounded-lg border border-line">
             {shownSubagents.map(row => (
@@ -356,7 +348,7 @@ export function SubagentsSheet({
         <section className="mb-4">
           <h3 className="mb-1 flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-muted">
             <MessagesSquare className="size-3.5" aria-hidden />
-            {tf('Reviewers (%d)', reviewerSessionIds.length)}
+            {tf('Reviewers (%d)', reviewerCount)}
           </h3>
           <ul className="divide-y divide-line/60 overflow-hidden rounded-lg border border-line">
             {loadedReviewers.map(row => (
@@ -381,7 +373,7 @@ export function SubagentsSheet({
       {shownNatives.length > 0 && (
         <section>
           <h3 className="mb-1 text-[11px] uppercase tracking-wide text-muted">
-            {tf('Native sub-agents (%d)', nativeAgents.length)}
+            {tf('Native sub-agents (%d)', nativeCount)}
           </h3>
           <div className="space-y-1.5">
             {shownNatives.map(agent => (

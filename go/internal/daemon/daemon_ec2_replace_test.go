@@ -230,6 +230,9 @@ func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
 }
 
 type ec2FiveEIPExecutor struct {
+	reclaimed bool
+	verdict   string
+	running   bool
 	core.ProcessExecutor
 	mu                                                        sync.Mutex
 	oldOp                                                     string
@@ -248,8 +251,26 @@ func (e *ec2FiveEIPExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput,
 	case strings.Contains(args, "get-caller-identity"):
 		return output(`{"Account":"123"}`)
 	case strings.Contains(args, "describe-instances"):
+		if strings.Contains(args, "InstanceId.1=i-new-1") {
+			state := "running"
+			if e.reclaimed {
+				state = "terminated"
+			}
+			return output(fmt.Sprintf(`{"Reservations":[{"Instances":[{"InstanceId":"i-new-1","State":{"Name":%q}}]}]}`, state))
+		}
 		if !e.released {
 			e.confirmAttempts++
+			switch e.verdict {
+			case "auth":
+				return core.CommandOutput{Status: 1, Stderr: []byte("An error occurred (ExpiredToken) when calling DescribeInstances")}, nil
+			case "manual":
+				return output(`{"Reservations":[{"Instances":[{"InstanceId":"i-old","State":{"Name":"terminated"},"StateReason":{"Code":"Client.UserInitiatedShutdown"}}]}]}`)
+			case "shutting":
+				return output(`{"Reservations":[{"Instances":[{"InstanceId":"i-old","State":{"Name":"shutting-down"}}]}]}`)
+			}
+			if e.running {
+				return output(`{"Reservations":[{"Instances":[{"InstanceId":"i-old","State":{"Name":"running"}}]}]}`)
+			}
 			if e.transientConfirm && e.confirmAttempts == 1 {
 				return core.CommandOutput{Status: 1, Stderr: []byte("An error occurred (RequestLimitExceeded) when calling Test: retry")}, nil
 			}

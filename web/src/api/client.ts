@@ -54,6 +54,7 @@ import type {
   SettingsEditResponse,
   SettingsPageResponse,
   SubagentOptions,
+  SessionListing,
   SuspendPreflight,
   SuspendPreflightQuery,
   ToolCallDetailResponse,
@@ -332,6 +333,19 @@ export async function logout(): Promise<void> {
 
 export const getSnapshot = (signal?: AbortSignal) =>
   apiFetch<ViewerSnapshotWire>('/api/v1/snapshot', { signal });
+
+export const listSessionFiles = (
+  id: string,
+  path: string,
+  sort: 'newest' | undefined,
+  offset: number,
+  limit: number,
+  signal?: AbortSignal,
+) =>
+  apiFetch<SessionListing>(`/api/v1/sessions/${seg(id)}/files`, {
+    query: { path, list: true, sort, offset, limit },
+    signal,
+  });
 
 export const getSessionRow = (id: string, signal?: AbortSignal) =>
   apiFetch<SessionRowResponse>(`/api/v1/sessions/${seg(id)}/row`, { signal });

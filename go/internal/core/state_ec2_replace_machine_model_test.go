@@ -140,6 +140,11 @@ func TestEc2ReplaceMachineProvisionRecovery(t *testing.T) {
 		{"refusal first records disposition", func(i *Ec2ProvisionStepInput) { i.PlacementRefused = true }, Ec2ProvisionMarkRefusedCleaning, "", 0},
 		{"refusal waits for cleanup", func(i *Ec2ProvisionStepInput) { i.Disposition = &refused }, Ec2ProvisionCleanAttempt, "", 0},
 		{"refusal advances after cleanup", func(i *Ec2ProvisionStepInput) { i.Disposition = &refused; i.CleanupSettled = true }, Ec2ProvisionAdvancePlacement, "", 1},
+		{"standby failure advances after cleanup", func(i *Ec2ProvisionStepInput) {
+			i.InstanceID = "i-1"
+			i.Preprovisioning = true
+			i.DeterministicFailure = true
+		}, Ec2ProvisionMarkRefusedCleaning, "", 0},
 		{"post launch failure records disposition", func(i *Ec2ProvisionStepInput) { i.InstanceID = "i-1"; i.DeterministicFailure = true }, Ec2ProvisionMarkFailedCleaning, "", 0},
 		{"failure waits for cleanup", func(i *Ec2ProvisionStepInput) { i.Disposition = &failed }, Ec2ProvisionCleanAttempt, "", 0},
 		{"failure after cleanup", func(i *Ec2ProvisionStepInput) { i.Disposition = &failed; i.CleanupSettled = true }, Ec2ProvisionFail, "", 0},
@@ -1167,4 +1172,204 @@ func ec2ResumeWithoutPreserve(i Ec2ResumeOriginInput) Ec2ResumeDecision {
 
 func ec2FinishWithoutVersion(i Ec2ChildFinishDeliveryInput) bool {
 	return i.ObservedState == i.CurrentState && !i.AlreadyDelivered && !i.ParkedSuppressed && !(i.PendingAutoResumeMatch && i.CurrentState == SessionStateError)
+}
+
+func TestEc2PreprovisionGuards(t *testing.T) {
+	for _, tc := range []struct {
+		body            string
+		parsed, trigger bool
+	}{
+		{`{"action":" Terminate ","time":"t"}`, true, true}, {`{"action":"stop"}`, true, false}, {`{"action":"hibernate"}`, true, false}, {`{"action":" "}`, false, false}, {"bad", false, false},
+	} {
+		a, when, ok := ParseEc2SpotInstanceAction([]byte(tc.body))
+		if ok != tc.parsed || Ec2SpotActionTriggersPreprovision(a) != tc.trigger || tc.trigger && (a != "Terminate" || when != "t") {
+			t.Fatal(tc.body)
+		}
+	}
+	now := "2026-01-01T01:00:00Z"
+	exceeded, recent := Ec2SpendCapPeek([]string{"2025-12-31T23:59:59Z", now}, now)
+	if exceeded || len(recent) != 1 || recent[0] != now {
+		t.Fatal(recent)
+	}
+	if exceeded, _ := Ec2SpendCapPeek([]string{now, now}, now); !exceeded {
+		t.Fatal("cap ignored")
+	}
+	for _, phase := range []Ec2HostReplacementPhase{Ec2ReplacementPhasePreprovisioning, Ec2ReplacementPhasePreprovisionAborted, Ec2ReplacementPhaseCompleted, Ec2ReplacementPhaseFencing, Ec2ReplacementPhasePaused} {
+		watch := phase == Ec2ReplacementPhasePreprovisioning || phase == Ec2ReplacementPhasePreprovisionAborted
+		if Ec2ReplacementAllowsImdsWatcher(phase) != watch || Ec2ReplacementBlocksAdmission(phase) != (!watch && phase != Ec2ReplacementPhaseCompleted) {
+			t.Fatal(phase)
+		}
+	}
+	if Ec2PreprovisionConfirmDecision(Ec2PreprovisionShuttingDown, true) != Ec2PreprovisionWait || Ec2PreprovisionConfirmDecision(Ec2PreprovisionRejected, false) != Ec2PreprovisionCancel || Ec2PreprovisionConfirmDecision(Ec2PreprovisionAuthFailed, false) != Ec2PreprovisionAbort {
+		t.Fatal("incorrect AWS verdict")
+	}
+}
+
+type ec2PreModel struct {
+	Phase                                                  Ec2HostReplacementPhase
+	Attempt                                                Ec2AttemptDisposition
+	Paid                                                   int
+	Confirmed, Exhausted, Deferred, Released, Fenced, Done bool
+}
+
+func (s ec2PreModel) Clone() ec2PreModel { return s }
+func (s ec2PreModel) Key() string        { return fmt.Sprintf("%+v", s) }
+
+type ec2PreActor string
+
+func (a ec2PreActor) Name() string { return "Runner" }
+func (a ec2PreActor) Moves(s ec2PreModel) iter.Seq2[string, ec2PreModel] {
+	return func(yield func(string, ec2PreModel) bool) {
+		if s.Done {
+			return
+		}
+		op := "attempt"
+		input := Ec2ProvisionStepInput{Preprovisioning: s.Phase == Ec2ReplacementPhasePreprovisioning, PlacementCount: 1}
+		if s.Exhausted {
+			input.CurrentAttemptIndex = 1
+		}
+		if s.Paid > 0 {
+			input.CurrentAttemptOperation = &op
+			input.Disposition = &s.Attempt
+			input.AttemptExists = true
+			input.InstanceID = "i"
+			input.HostReady = s.Attempt == Ec2AttemptReady
+		}
+		step := Ec2ProvisionStepDecision(input)
+		switch s.Phase {
+		case Ec2ReplacementPhasePreprovisioning:
+			if step.Effect == Ec2ProvisionSweepAndPrepare {
+				ready := s
+				ready.Paid++
+				ready.Attempt = Ec2AttemptReady
+				yield("ready", ready)
+				uncertain := ready
+				uncertain.Attempt = Ec2AttemptDispositionPreprovisionPaused
+				yield("uncertain", uncertain)
+				ready.Deferred = true
+				ready.Attempt = Ec2AttemptDispositionEipDeferred
+				yield("quota", ready)
+				s.Exhausted = true
+				yield("refused", s)
+				return
+			}
+			if s.Attempt == Ec2AttemptDispositionPreprovisionPaused && (step.Effect != Ec2ProvisionWait || a == "uncertain") {
+				s.Done = true
+				yield("abandoned confirmation", s)
+				return
+			}
+			if step.Effect != Ec2ProvisionWait && step.Effect != Ec2ProvisionReady {
+				s.Phase = Ec2ReplacementPhaseFailed
+				s.Done = true
+				yield("failed", s)
+				return
+			}
+			for _, confirmed := range []bool{false, true} {
+				n := s
+				if !confirmed && s.Attempt == Ec2AttemptDispositionPreprovisionPaused {
+					continue
+				}
+				n.Confirmed = confirmed
+				status := Ec2PreprovisionLive
+				if confirmed {
+					status = Ec2PreprovisionConfirmed
+				}
+				switch Ec2PreprovisionConfirmDecision(status, !confirmed) {
+				case Ec2PreprovisionFence:
+					n.Phase = Ec2ReplacementPhaseFencing
+					if a == "admission" {
+						n.Confirmed = false
+					}
+					if a == "exhaustion" && n.Exhausted {
+						n.Done = true
+					}
+				case Ec2PreprovisionAbort:
+					n.Phase = Ec2ReplacementPhasePreprovisionAborted
+					n.Done = true
+					if a != "cleanup" {
+						n.Paid = 0
+					}
+				}
+				yield("AWS verdict", n)
+			}
+		case Ec2ReplacementPhaseFencing:
+			s.Fenced = true
+			s.Phase = Ec2ReplacementPhaseReleasingOldEIP
+			yield("fence", s)
+		case Ec2ReplacementPhaseReleasingOldEIP:
+			s.Released = true
+			s.Phase = Ec2ReplacementPhaseProvisioning
+			yield("release", s)
+		case Ec2ReplacementPhaseProvisioning:
+			if s.Attempt == Ec2AttemptDispositionPreprovisionPaused && step.Effect != Ec2ProvisionPause {
+				s.Paid++
+			}
+			if a == "duplicate" {
+				s.Paid++
+			}
+			if s.Deferred && (a == "resume" || step.Effect != Ec2ProvisionLaunchOrContinue || step.Operation != op) {
+				s.Released = false
+			}
+			s.Done = true
+			yield("finish", s)
+		}
+	}
+}
+func TestEc2PreprovisionModel(t *testing.T) {
+	checks := map[ec2PreActor]func(ec2PreModel) bool{
+		"uncertain": func(s ec2PreModel) bool {
+			return s.Attempt != Ec2AttemptDispositionPreprovisionPaused || !s.Done || s.Confirmed && s.Fenced && s.Released && s.Paid == 1
+		},
+		"admission": func(s ec2PreModel) bool { return s.Confirmed || !Ec2ReplacementBlocksAdmission(s.Phase) },
+		"duplicate": func(s ec2PreModel) bool { return s.Paid <= 1 },
+		"cleanup": func(s ec2PreModel) bool {
+			if s.Phase != Ec2ReplacementPhasePreprovisionAborted {
+				return true
+			}
+			prev := Ec2HostReplacementRecord{Phase: s.Phase, OldOperation: "old", ReapTimestamps: []string{"first"}}
+			d := Ec2ClaimLineageDecision(&prev, "old", "next", "now")
+			return s.Paid == 0 && d.Allowed && len(d.ReapTimestamps) == 1 && d.ReapTimestamps[0] == "first"
+		},
+		"resume": func(s ec2PreModel) bool { return !s.Done || !s.Deferred || !s.Confirmed || s.Released && s.Paid == 1 },
+		"exhaustion": func(s ec2PreModel) bool {
+			return !s.Exhausted || !s.Done || s.Fenced || s.Phase == Ec2ReplacementPhasePreprovisionAborted
+		},
+	}
+	for _, mutant := range []ec2PreActor{"", "admission", "duplicate", "cleanup", "resume", "exhaustion", "uncertain"} {
+		sys := modelcheck.New(ec2PreModel{Phase: Ec2ReplacementPhasePreprovisioning})
+		sys.Actor(mutant)
+		for name, check := range checks {
+			sys.Invariant(string(name), func(s ec2PreModel) error {
+				if !check(s) {
+					return fmt.Errorf("invalid state %+v", s)
+				}
+				return nil
+			})
+		}
+		result := sys.Explore(modelcheck.Options{Workers: 1})
+		if mutant == "" {
+			if result.Truncated || len(result.Violations) > 0 {
+				t.Fatalf("model: %+v", result.Violations)
+			}
+		} else if _, ok := result.Violation(string(mutant)); !ok {
+			t.Fatalf("mutant %s survived", mutant)
+		}
+	}
+}
+
+func TestEc2PausedBeforeFencing(t *testing.T) {
+	op, msg := "attempt", "cleanup required"
+	paused := Ec2AttemptDispositionPreprovisionPaused
+	row := Ec2HostReplacementRecord{Phase: Ec2ReplacementPhasePaused, CurrentAttemptDisposition: &paused, CurrentAttemptOperation: &op, LastError: &msg}
+	if !row.PausedBeforeFencing() {
+		t.Fatal("lost outstanding fence")
+	}
+	for _, phase := range []Ec2HostReplacementPhase{Ec2ReplacementPhaseFencing, Ec2ReplacementPhaseReleasingOldEIP, Ec2ReplacementPhaseProvisioning} {
+		next := row
+		next.Phase = phase
+		next.PauseAfterFencing()
+		if next.Phase != Ec2ReplacementPhasePaused || next.PausedBeforeFencing() || next.CurrentAttemptDisposition != nil || next.CurrentAttemptOperation != &op || next.LastError != &msg {
+			t.Fatalf("pause from %s: %+v", phase, next)
+		}
+	}
 }

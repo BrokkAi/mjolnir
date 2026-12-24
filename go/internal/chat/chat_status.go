@@ -443,7 +443,6 @@ func (c *ChatState) SetDetailedActivityClocks(detailed bool) {
 func (c *ChatState) SetToolDisplay(tools ToolDisplay) {
 	if c.toolDisplay != tools {
 		c.toolDisplay = tools
-		c.invalidateRenderCache()
 	}
 }
 
@@ -590,10 +589,6 @@ func (c *ChatState) pursuingGoal() bool {
 		(c.goalPromptActive && c.acpSurface.AdvertisesCommand("goal"))
 }
 
-func (c *ChatState) Entries() []core.ChatEntry {
-	return c.entries
-}
-
 // MaterializedSession converts a legacy/import transcript projection into
 // the controller's canonical logical-session model. Native importers use
 // this at their boundary; live relay sessions are projected directly from
@@ -622,7 +617,7 @@ func (c *ChatState) MaterializedSession() core.MaterializedSession {
 	}
 	return transcript.MaterializedSessionFromEntries(
 		c.sessionID,
-		c.entries,
+		c.entries.Range(0, c.entries.Len()),
 		c.latestSeq,
 		c.phase,
 		core.SessionConfiguration{Values: configuration},

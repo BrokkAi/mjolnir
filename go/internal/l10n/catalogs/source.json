@@ -6635,6 +6635,11 @@
         "internal/tui/wizards_new_repository.go"
       ]
     },
+    "Could not delete %s: %v. Mjolnir will try again when the daemon restarts.": {
+      "in": [
+        "internal/daemon/daemon_tree_removals.go"
+      ]
+    },
     "Could not determine the Git version from %s; Git %s or newer is required.": {
       "in": [
         "internal/setup/doctor.go"
@@ -25820,6 +25825,16 @@
     "some similar values exist: %s": {
       "in": [
         "internal/cli/clapstyle.go"
+      ]
+    },
+    "sort must be newest": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
+      ]
+    },
+    "sort, offset and limit require list=true": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
       ]
     },
     "spool fetched payload: %w": {

@@ -134,7 +134,7 @@ func TestWindowsFetchKeepsAPercentPath(t *testing.T) {
 		Repositories: []checkpoint.CheckpointRepositorySpec{{ID: "app", RelativeDestination: "."}},
 		ReportRoot:   `C:\Users\dev\reports`,
 	}
-	arguments, err := fetchArguments(layout, checkout+`\%TEMP%\notes.txt`, checkpoint.FetchModeContent)
+	arguments, err := fetchArguments(layout, checkout+`\%TEMP%\notes.txt`, checkpoint.FetchMode{})
 	if err != nil {
 		t.Fatal(err)
 	}

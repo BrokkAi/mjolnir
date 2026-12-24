@@ -329,7 +329,7 @@ func TestACleanStandaloneTerminalItemBetweenCompletedToolsKeepsOneRun(t *testing
 		fixtureToolItem(3),
 	}
 	chat := ChatStateFromMaterialized(&session, nil, nil)
-	chat.entries = append(chat.entries, core.ChatEntryPlain(4, core.ChatRoleUser, "now ship it"))
+	chat.entries.Append(core.ChatEntryPlain(4, core.ChatRoleUser, "now ship it"))
 
 	text := transcriptText(chat, 80)
 
@@ -700,13 +700,13 @@ func TestAWidthChangeOrARebuiltCacheInvalidatesAFrozenRowSpace(t *testing.T) {
 func TestAJumpAcrossTheDeepPastInvalidatesInsteadOfWalkingIt(t *testing.T) {
 	chat := newTranscriptChat()
 	chat.renderMode = client.TranscriptRenderModeRaw
-	chat.entries = make([]core.ChatEntry, 0, 40)
+	chat.entries = client.NewEntryList(nil)
 	for index := range uint64(40) {
 		rows := make([]string, 0, 700)
 		for row := range 700 {
 			rows = append(rows, fmt.Sprintf("entry %d row %d", index, row))
 		}
-		chat.entries = append(chat.entries, core.ChatEntryPlain(index, core.ChatRoleUser, strings.Join(rows, "\n")))
+		chat.entries.Append(core.ChatEntryPlain(index, core.ChatRoleUser, strings.Join(rows, "\n")))
 	}
 	drawnTranscript(chat, 40, 12)
 	drawnTranscriptSelecting(chat, 40, 12, true)
@@ -726,7 +726,7 @@ func TestAJumpAcrossTheDeepPastInvalidatesInsteadOfWalkingIt(t *testing.T) {
 // grapheme is never split into half a character.
 func TestATranscriptEndpointRowIsCutOnTheCellsItOccupies(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries, core.ChatEntryPlain(1, core.ChatRoleAgent, "世界 wide row"))
+	chat.entries.Append(core.ChatEntryPlain(1, core.ChatRoleAgent, "世界 wide row"))
 	drawnTranscript(chat, 40, 24)
 	// The body row follows the entry's header; its gutter takes two columns
 	// and each of the wide graphemes after it takes two more.
@@ -752,7 +752,7 @@ func scrollbarChat() *ChatState {
 	for line := range 200 {
 		fmt.Fprintf(&reply, "line %d\n", line)
 	}
-	chat.entries = []core.ChatEntry{core.ChatEntryPlain(1, core.ChatRoleAgent, reply.String())}
+	chat.entries = client.NewEntryList([]core.ChatEntry{core.ChatEntryPlain(1, core.ChatRoleAgent, reply.String())})
 	drawnTranscript(chat, 60, 24)
 	return chat
 }
@@ -791,7 +791,7 @@ func markedScrollbarChat() *ChatState {
 	item.StableID = "user:auto-continue-1-1"
 	generated.Source = core.TranscriptSource{Item: &item}
 	chat := newTranscriptChat()
-	chat.entries = []core.ChatEntry{
+	chat.entries = client.NewEntryList([]core.ChatEntry{
 		core.ChatEntryPlain(1, core.ChatRoleUser, "first request"),
 		longReply(2),
 		generated,
@@ -799,7 +799,7 @@ func markedScrollbarChat() *ChatState {
 		core.ChatEntryPlain(5, core.ChatRoleUser, "second request"),
 		longReply(6),
 		longReply(7),
-	}
+	})
 	return chat
 }
 
@@ -969,11 +969,11 @@ func TestAltPageKeysJumpBetweenTheMessagesTheUserWrote(t *testing.T) {
 
 func TestAConversationThatFitsHasNoScrollbarMarks(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = []core.ChatEntry{
+	chat.entries = client.NewEntryList([]core.ChatEntry{
 		core.ChatEntryPlain(1, core.ChatRoleUser, "first request"),
 		core.ChatEntryPlain(2, core.ChatRoleAgent, "done"),
 		core.ChatEntryPlain(3, core.ChatRoleUser, "second request"),
-	}
+	})
 	rows := drawnTranscript(chat, 60, 24)
 	geometry := transcriptScrollbarGeometry(t, chat)
 	if geometry.MaxScroll != 0 {
@@ -1064,7 +1064,7 @@ func TestScrollbarDragReachesBothEndsAndReleaseStopsCapture(t *testing.T) {
 	if !anchorIsBottom(chat.anchor) {
 		t.Fatalf("anchor %#v", chat.anchor)
 	}
-	chat.entries = append(chat.entries, core.ChatEntryPlain(2, core.ChatRoleAgent, "new output"))
+	chat.entries.Append(core.ChatEntryPlain(2, core.ChatRoleAgent, "new output"))
 	rows := drawnTranscript(chat, 60, 24)
 	if !shows(rows, "new output") {
 		t.Fatalf("%#v", rows)
@@ -1077,8 +1077,7 @@ func TestGrabbingScrollbarThumbDoesNotJumpAndPreservesGrabOffset(t *testing.T) {
 	for line := range 40 {
 		fmt.Fprintf(&reply, "line %d\n", line)
 	}
-	chat.entries[0] = core.ChatEntryPlain(1, core.ChatRoleAgent, reply.String())
-	chat.invalidateRenderCache()
+	editEntry(chat, 0, func(entry *core.ChatEntry) { *entry = core.ChatEntryPlain(1, core.ChatRoleAgent, reply.String()) })
 	chat.anchor = TranscriptAnchorBottom{}
 	drawnTranscript(chat, 60, 24)
 	geometry := transcriptScrollbarGeometry(t, chat)
@@ -1088,8 +1087,7 @@ func TestGrabbingScrollbarThumbDoesNotJumpAndPreservesGrabOffset(t *testing.T) {
 	grabRow := geometry.Thumb.Max.Y - 1
 	scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Track.Min.X, grabRow)
 	// The bottom of the scrollbar follows new output, held or not.
-	chat.entries = append(chat.entries, core.ChatEntryPlain(2, core.ChatRoleAgent, "new output"))
-	chat.invalidateRenderCache()
+	chat.entries.Append(core.ChatEntryPlain(2, core.ChatRoleAgent, "new output"))
 	if rows := drawnTranscript(chat, 60, 24); !shows(rows, "new output") {
 		t.Fatalf("%#v", rows)
 	}
@@ -1110,9 +1108,9 @@ func TestGrabbingScrollbarThumbDoesNotJumpAndPreservesGrabOffset(t *testing.T) {
 
 func TestScrollbarKeepsUnseenHistoryLazyAndCancelsDragOnResize(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = make([]core.ChatEntry, 0, 1000)
+	chat.entries = client.NewEntryList(nil)
 	for index := range uint64(1000) {
-		chat.entries = append(chat.entries, core.ChatEntryPlain(index, core.ChatRoleUser, "message"))
+		chat.entries.Append(core.ChatEntryPlain(index, core.ChatRoleUser, "message"))
 	}
 	drawnTranscript(chat, 60, 24)
 	drawn := 0
@@ -1134,9 +1132,9 @@ func TestScrollbarKeepsUnseenHistoryLazyAndCancelsDragOnResize(t *testing.T) {
 
 func TestScrollbarDragKeepsItsMappingWhenHistoryRendersOrOutputArrives(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = make([]core.ChatEntry, 0, 100)
+	chat.entries = client.NewEntryList(nil)
 	for index := range uint64(100) {
-		chat.entries = append(chat.entries, core.ChatEntryPlain(index, core.ChatRoleUser, strings.Repeat("long message\n", 20)))
+		chat.entries.Append(core.ChatEntryPlain(index, core.ChatRoleUser, strings.Repeat("long message\n", 20)))
 	}
 	drawnTranscript(chat, 60, 24)
 	geometry := transcriptScrollbarGeometry(t, chat)
@@ -1145,7 +1143,7 @@ func TestScrollbarDragKeepsItsMappingWhenHistoryRendersOrOutputArrives(t *testin
 	row := geometry.Track.Min.Y + geometry.Track.Dy()/2
 	scrollbarMouse(chat, tea.MouseMotionMsg{}, geometry.Track.Min.X, row)
 	drawnTranscript(chat, 60, 24)
-	chat.entries = append(chat.entries, core.ChatEntryPlain(100, core.ChatRoleAgent, "new output"))
+	chat.entries.Append(core.ChatEntryPlain(100, core.ChatRoleAgent, "new output"))
 	drawnTranscript(chat, 60, 24)
 	if !chat.TranscriptScrollbarDragging() {
 		t.Fatal("the drag survives")
@@ -1229,7 +1227,7 @@ func TestAHeldScrollbarThumbMovesOnlyWithThePointer(t *testing.T) {
 					if !ok {
 						return math.MaxUint64
 					}
-					return chat.entries[anchor.Entry].StartSeq
+					return chat.entries.At(anchor.Entry).StartSeq
 				}
 				scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Thumb.Min.X, geometry.Thumb.Min.Y)
 				var messages []uint64
@@ -1256,7 +1254,7 @@ func TestAHeldScrollbarThumbMovesOnlyWithThePointer(t *testing.T) {
 				}
 				for index, before := range messages {
 					got := messageAt(geometry.Track.Min.Y + index)
-					remains := slices.ContainsFunc(chat.entries, func(entry core.ChatEntry) bool { return entry.StartSeq == before })
+					remains := slices.ContainsFunc(chat.entries.Range(0, chat.entries.Len()), func(entry core.ChatEntry) bool { return entry.StartSeq == before })
 					if remains && got != before || got < before {
 						t.Fatalf("track row %d shows message %d, was %d", index, got, before)
 					}
@@ -1382,7 +1380,7 @@ func TestUpdatesWhileOlderHistoryLoadsKeepTheViewAndTheHistory(t *testing.T) {
 					return
 				}
 				anchor, ok := chat.anchor.(TranscriptAnchorRow)
-				if !ok || *chat.entries[anchor.Entry].StableID != opened[256].StableID {
+				if !ok || *chat.entries.At(anchor.Entry).StableID != opened[256].StableID {
 					t.Fatalf("%s: anchor %#v", when, chat.anchor)
 				}
 				if got := transcriptScrollbarGeometry(t, chat); got != geometry || !chat.TranscriptScrollbarDragging() {
@@ -1408,7 +1406,7 @@ func TestUpdatesWhileOlderHistoryLoadsKeepTheViewAndTheHistory(t *testing.T) {
 			want := client.MaterializedChatEntriesWithDiffstats(&session, diffstats)
 			activePumpUntil(t, active, 30*time.Second, func() bool {
 				check("while the history arrives")
-				return len(chat.pendingHistory) == 0 && chatEntriesEqual(t, chat.entries, want)
+				return len(chat.pendingHistory) == 0 && chatEntriesEqual(t, chat.entries.Range(0, chat.entries.Len()), want)
 			}, "the older history or its diff summaries never matched the transcript")
 			if notice, ok := chat.Notice(); ok {
 				t.Fatalf("notice %q", notice)
@@ -1426,7 +1424,7 @@ func TestTheScrollbarPassesOverHiddenEntriesWhereMessagesWereRemoved(t *testing.
 			for index := range uint64(100) {
 				entry := core.ChatEntryPlain(index, core.ChatRoleAgent, strings.Repeat("a line\n", 20))
 				entry.RawOnly = index%2 == 1
-				chat.entries = append(chat.entries, entry)
+				chat.entries.Append(entry)
 			}
 			chat.setAnchor(TranscriptAnchorRow{Entry: 40, Row: 0})
 			drawnTranscript(chat, 60, 24)
@@ -1435,8 +1433,7 @@ func TestTheScrollbarPassesOverHiddenEntriesWhereMessagesWereRemoved(t *testing.
 			if drag {
 				scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Thumb.Min.X, geometry.Thumb.Min.Y)
 			}
-			chat.entries = slices.Delete(chat.entries, 0, 1)
-			chat.invalidateRenderCache()
+			chat.entries.Update(func(entries []core.ChatEntry) []core.ChatEntry { return slices.Delete(entries, 0, 1) })
 			if drag && drawFirst {
 				drawnTranscript(chat, 60, 24)
 			}
@@ -1446,7 +1443,7 @@ func TestTheScrollbarPassesOverHiddenEntriesWhereMessagesWereRemoved(t *testing.
 				scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Track.Min.X, top)
 			}
 			anchor, ok := chat.anchor.(TranscriptAnchorRow)
-			if !ok || anchor.Row != 0 || chat.entries[anchor.Entry].StartSeq != 2 {
+			if !ok || anchor.Row != 0 || chat.entries.At(anchor.Entry).StartSeq != 2 {
 				t.Fatalf("drawn first %v, drag %v: anchor %#v", drawFirst, drag, chat.anchor)
 			}
 		}
@@ -1471,7 +1468,7 @@ func TestADragTellsMessagesOfOneDeliveryApartWhenHistoryArrives(t *testing.T) {
 		if !ok {
 			t.Fatalf("anchor %#v", chat.anchor)
 		}
-		return *chat.entries[anchor.Entry].StableID
+		return *chat.entries.At(anchor.Entry).StableID
 	}
 	scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Thumb.Min.X, geometry.Thumb.Min.Y)
 	if got := top(); got != "message 1" {
@@ -1491,8 +1488,8 @@ func TestAMarkClickedBeforeTheNextDrawOpensOnlyItsOwnMessage(t *testing.T) {
 		drawnTranscript(chat, 60, 24)
 		geometry := transcriptScrollbarGeometry(t, chat)
 		mark := chat.transcriptScrollbar.marks[1]
-		message := chat.entries[mark.entry].StartSeq
-		before := chat.entries[chat.anchor.(TranscriptAnchorRow).Entry].StartSeq
+		message := chat.entries.At(mark.entry).StartSeq
+		before := chat.entries.At(chat.anchor.(TranscriptAnchorRow).Entry).StartSeq
 		gone := mark.entry
 		want := before
 		if removed == 0 {
@@ -1500,14 +1497,13 @@ func TestAMarkClickedBeforeTheNextDrawOpensOnlyItsOwnMessage(t *testing.T) {
 			gone, want = 0, message
 		}
 		position := chat.TranscriptPosition()
-		chat.entries = slices.Delete(chat.entries, gone, gone+1)
-		chat.invalidateRenderCache()
+		chat.entries.Update(func(entries []core.ChatEntry) []core.ChatEntry { return slices.Delete(entries, gone, gone+1) })
 		chat.RestoreTranscriptPosition(position)
 		scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Track.Min.X, mark.trackRow)
 		if chat.TranscriptScrollbarDragging() {
 			t.Fatal("a mark click starts no drag")
 		}
-		if got := chat.entries[chat.anchor.(TranscriptAnchorRow).Entry].StartSeq; got != want {
+		if got := chat.entries.At(chat.anchor.(TranscriptAnchorRow).Entry).StartSeq; got != want {
 			t.Fatalf("the click on message %d's mark shows message %d, want %d", message, got, want)
 		}
 	}
@@ -1525,8 +1521,7 @@ func TestHoldingTheScrollbarThumbStopsTheOpeningReveal(t *testing.T) {
 	anchor := chat.anchor
 	geometry := transcriptScrollbarGeometry(t, chat)
 	scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Thumb.Min.X, geometry.Thumb.Min.Y)
-	chat.entries = append(chat.entries, longReply(100))
-	chat.invalidateRenderCache()
+	chat.entries.Append(longReply(100))
 	drawnTranscript(chat, 60, 24)
 	if chat.anchor != anchor {
 		t.Fatalf("anchor %#v, was %#v", chat.anchor, anchor)
@@ -1556,7 +1551,7 @@ func TestTheASCIISymbolSetReachesTheTranscriptRoleMarksAndTimestamps(t *testing.
 		entry.RecordedAtMs = transcriptPtr(int64(75_600_000))
 		return entry
 	}
-	chat.entries = []core.ChatEntry{
+	chat.entries = client.NewEntryList([]core.ChatEntry{
 		timed(1, core.ChatRoleUser, "ask"),
 		timed(2, core.ChatRoleAgent, "answer"),
 		core.ChatEntryPlain(3, core.ChatRoleThought, "consider"),
@@ -1564,7 +1559,7 @@ func TestTheASCIISymbolSetReachesTheTranscriptRoleMarksAndTimestamps(t *testing.
 		core.ChatEntryTool(5, "Edit", nil, core.ToolStatusCompleted),
 		core.ChatEntryPlain(6, core.ChatRolePlan, "step one"),
 		core.ChatEntryPlain(7, core.ChatRolePlanProposal, "step two"),
-	}
+	})
 	chat.latestSeq = 7
 
 	unicodeRows := transcriptText(chat, 60)
@@ -1573,7 +1568,7 @@ func TestTheASCIISymbolSetReachesTheTranscriptRoleMarksAndTimestamps(t *testing.
 	}
 
 	asciiChat := newTranscriptChat()
-	asciiChat.entries = slices.Clone(chat.entries)
+	asciiChat.entries = client.NewEntryList(chat.entries.Range(0, chat.entries.Len()))
 	asciiChat.latestSeq = 7
 	var ascii []string
 	WithSymbols(core.SymbolSetAscii, func() {
@@ -1718,7 +1713,7 @@ func assertAction(t *testing.T, got ChatAction, want ChatAction) {
 // Hard-won: 743ae5d4: underlined transcript links dropped their destinations and did nothing on click.
 func TestClickingLinkTextOpensThatLinksDestination(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries, core.ChatEntryPlain(
+	chat.entries.Append(core.ChatEntryPlain(
 		1,
 		core.ChatRoleAgent,
 		"See [the report](https://example.com/one) and [the notes](https://example.com/two).",
@@ -1732,7 +1727,7 @@ func TestClickingLinkTextOpensThatLinksDestination(t *testing.T) {
 
 func TestLinksWithTheSameTextOpenTheirOwnDestinations(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries, core.ChatEntryPlain(
+	chat.entries.Append(core.ChatEntryPlain(
 		1,
 		core.ChatRoleAgent,
 		"First [issue](https://example.com/a)\n\nSecond [issue](https://example.com/b)",
@@ -1751,7 +1746,7 @@ func TestLinksWithTheSameTextOpenTheirOwnDestinations(t *testing.T) {
 
 func TestClickingANonWebLinkCopiesItInsteadOfOpeningIt(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries, core.ChatEntryPlain(
+	chat.entries.Append(core.ChatEntryPlain(
 		1,
 		core.ChatRoleAgent,
 		"Run [this helper](file:///tmp/helper.sh) now.",
@@ -1764,7 +1759,7 @@ func TestClickingANonWebLinkCopiesItInsteadOfOpeningIt(t *testing.T) {
 // Hard-won: 743ae5d4: underlined transcript links did nothing on click, including wrapped spans.
 func TestALinkWrappedAcrossRowsOpensFromItsContinuationRow(t *testing.T) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries, core.ChatEntryPlain(
+	chat.entries.Append(core.ChatEntryPlain(
 		1,
 		core.ChatRoleAgent,
 		"Please read [the open upstream report about integer division](https://example.com/issue) today.",
@@ -1781,7 +1776,7 @@ func TestALinkWrappedAcrossRowsOpensFromItsContinuationRow(t *testing.T) {
 	assertAction(t, clickTextAction(t, chat, rows, "today"), ChatActionNone{})
 
 	standalone := newTranscriptChat()
-	standalone.entries = append(standalone.entries, core.ChatEntryPlain(
+	standalone.entries.Append(core.ChatEntryPlain(
 		1,
 		core.ChatRoleAgent,
 		"[alpha bravo charlie delta echo foxtrot golf](https://example.com/only)",
@@ -1799,7 +1794,7 @@ func TestALinkWrappedAcrossRowsOpensFromItsContinuationRow(t *testing.T) {
 
 func agentRows(text string, width int) (*ChatState, []string) {
 	chat := newTranscriptChat()
-	chat.entries = append(chat.entries, core.ChatEntryPlain(1, core.ChatRoleAgent, text))
+	chat.entries.Append(core.ChatEntryPlain(1, core.ChatRoleAgent, text))
 	rows := drawnTranscript(chat, width, 24)
 	return chat, rows
 }
@@ -1833,7 +1828,7 @@ func assertDrawsLikeAFreshView(t *testing.T, step string, chat *ChatState) {
 	// the conversation have to stay off screen.
 	chat.setAnchor(TranscriptAnchorRow{Entry: 0, Row: 0})
 	fresh := newTranscriptChat()
-	fresh.entries = slices.Clone(chat.entries)
+	fresh.entries = client.NewEntryList(chat.entries.Range(0, chat.entries.Len()))
 	fresh.renderMode = chat.renderMode
 	fresh.toolDisplay = chat.toolDisplay
 	fresh.anchor = chat.anchor
@@ -1912,8 +1907,8 @@ func TestRowEstimatesFollowEveryTranscriptChangeAndOutliveTheOthers(t *testing.T
 	apply(func(items []*core.TranscriptItem) []*core.TranscriptItem { return slices.Delete(items, 30, 33) })
 	assertDrawsLikeAFreshView(t, "removed items", chat)
 
-	tool := slices.IndexFunc(chat.entries, func(entry core.ChatEntry) bool { return entry.StartSeq == 50 })
-	chat.applyDiffstats(chat.entries[tool].Source.Item,
+	tool := slices.IndexFunc(chat.entries.Range(0, chat.entries.Len()), func(entry core.ChatEntry) bool { return entry.StartSeq == 50 })
+	chat.applyDiffstats(chat.entries.At(tool).Source.Item,
 		[]string{"a.go +1 -1", "b.go +2 -2", "c.go +3 -3"}, nil)
 	assertDrawsLikeAFreshView(t, "late diffstats", chat)
 
@@ -1932,8 +1927,8 @@ func TestRowEstimatesFollowEveryTranscriptChangeAndOutliveTheOthers(t *testing.T
 		assertDrawsLikeAFreshView(t, "unconfirmed submission "+id, chat)
 	}
 	shared := 0
-	for index := range chat.entries {
-		if chat.entries[index].StartSeq == 70 {
+	for index := range chat.entries.All() {
+		if chat.entries.At(index).StartSeq == 70 {
 			shared++
 		}
 	}
@@ -1948,17 +1943,17 @@ func TestRowEstimatesFollowEveryTranscriptChangeAndOutliveTheOthers(t *testing.T
 	assertDrawsLikeAFreshView(t, "the plan above the submissions gone", chat)
 
 	// Entries without a source item, as a live replay builds them.
-	last := &chat.entries[len(chat.entries)-1]
+	last := chat.entries.Len() - 1
 	for _, lines := range [][]core.PlanLine{{{Text: "one"}}, {{Text: "one"}, {Text: "two"}, {Text: "three"}}} {
-		*last = core.ChatEntryPlan(70, lines)
-		chat.invalidateRenderCache()
+		editEntry(chat, last, func(entry *core.ChatEntry) { *entry = core.ChatEntryPlan(70, lines) })
 		assertDrawsLikeAFreshView(t, "a sourceless plan in a submission's place", chat)
 	}
 	for _, role := range []core.ChatRole{core.ChatRoleAgent, core.ChatRoleMessage} {
-		*last = core.ChatEntryPlain(70, role, strings.Repeat("a line\n", 5))
-		id := "message"
-		last.MessageID = &id
-		chat.invalidateRenderCache()
+		editEntry(chat, last, func(entry *core.ChatEntry) {
+			*entry = core.ChatEntryPlain(70, role, strings.Repeat("a line\n", 5))
+			id := "message"
+			entry.MessageID = &id
+		})
 		assertDrawsLikeAFreshView(t, "one text under another role", chat)
 	}
 
@@ -1974,7 +1969,6 @@ func TestRowEstimatesFollowEveryTranscriptChangeAndOutliveTheOthers(t *testing.T
 	assertDrawsLikeAFreshView(t, "more output under the same title", chat)
 	chat.renderMode = client.TranscriptRenderModeRich
 	chat.toolDisplay = ToolDisplay{Layout: core.ToolOutputInline, OutputLines: 5}
-	chat.invalidateRenderCache()
 	assertDrawsLikeAFreshView(t, "inline tool output", chat)
 
 	// An update measures only what it changed. A mark on each kept estimate
@@ -1989,7 +1983,7 @@ func TestRowEstimatesFollowEveryTranscriptChangeAndOutliveTheOthers(t *testing.T
 	var measured []uint64
 	for index, estimate := range chat.transcriptScrollbar.estimates {
 		if estimate.rows > 0 && estimate.rows < mark && chat.renderCache.entries[index] == nil {
-			measured = append(measured, chat.entries[index].StartSeq)
+			measured = append(measured, chat.entries.At(index).StartSeq)
 		}
 	}
 	if !slices.Contains(measured, position) || len(measured) > 3 {
@@ -2043,14 +2037,14 @@ func TestOlderHistoryArrivesWhileOneOfItsMessagesKeepsChanging(t *testing.T) {
 				}
 				active.applyIoUpdate(update)
 			}
-			if !chatEntriesEqual(t, active.entries, client.MaterializedChatEntries(session)) {
+			if !chatEntriesEqual(t, active.entries.Range(0, active.entries.Len()), client.MaterializedChatEntries(session)) {
 				t.Fatal("the entries do not match the transcript")
 			}
 			if rows := drawnTranscript(active.ChatState, 60, 24); shows(rows, "Loading") {
 				t.Fatalf("the view still waits for history:\n%s", strings.Join(rows, "\n"))
 			}
 			anchor, ok := active.anchor.(TranscriptAnchorRow)
-			if !ok || *active.entries[anchor.Entry].StableID != top {
+			if !ok || *active.entries.At(anchor.Entry).StableID != top {
 				t.Fatalf("anchor %#v, want %s", active.anchor, top)
 			}
 		})
