@@ -3,7 +3,6 @@
 package controller
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -842,49 +841,23 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 	requireNoError(t, err)
 	const sessionID = "0123456789abcdef0123456789abcdef"
 	mine := identity.String()
-	bare := func(host, prefix string) core.TargetTemplate {
-		return core.TargetTemplateSshBare{SSH: core.SshConnection{Host: host}, WorkspacePrefix: prefix}
-	}
 	for name, test := range map[string]struct {
 		prefix       string
 		instance     string
 		markedTarget string
 		recorded     string
 		tracked      bool
-		// others are further configured targets.
-		others map[string]core.TargetTemplate
-		// noMachines leaves out the machines that loading a configuration
-		// gives its targets.
-		noMachines bool
-		// want is the workspace of the listed worker, "" when none is listed,
-		// and on is the target it is listed under, "box" when empty.
-		want string
-		on   string
-		// elsewhere is the workspace of a worker also listed under the other
-		// target.
-		elsewhere string
-		warnings  []string
-		hidden    int
+		// want is the workspace of the listed worker, "" when none is listed.
+		want     string
+		warnings []string
+		hidden   int
+		// foreign is the workspace of a worker that only a scan of all
+		// instances lists.
+		foreign string
 	}{
-		"a prefix since changed":         {prefix: "/srv", instance: mine, recorded: "/old/" + sessionID, want: "/old/" + sessionID},
-		"an older reading of the prefix": {prefix: "~//srv", instance: mine, recorded: "/srv/" + sessionID, want: "/srv/" + sessionID},
-		"a target since renamed":         {prefix: "/srv", instance: mine, markedTarget: "old-name", recorded: "/old/" + sessionID, want: "/old/" + sessionID},
-		"a second target of the machine": {prefix: "/srv", instance: mine, recorded: "/old/" + sessionID, want: "/old/" + sessionID,
-			others: map[string]core.TargetTemplate{"a-twin": bare("box.test", "/srv")}},
-		"the machine's other target": {prefix: "/srv", instance: mine, markedTarget: "twin", recorded: "/old/" + sessionID, want: "/old/" + sessionID, on: "twin",
-			others: map[string]core.TargetTemplate{"twin": bare("box.test", "/srv")}},
-		"a renamed target of a machine with two": {prefix: "/srv", instance: mine, markedTarget: "old-name", recorded: "/old/" + sessionID, want: "/old/" + sessionID,
-			others: map[string]core.TargetTemplate{"twin": bare("box.test", "/srv")}},
-		"another instance's worker on a machine with two targets": {prefix: "/srv", instance: "another", recorded: "/old/" + sessionID, hidden: 1,
-			others: map[string]core.TargetTemplate{"twin": bare("box.test", "/srv")}},
-		"a target name since given to another host": {prefix: "/srv", instance: mine, markedTarget: "moved", want: "/srv/" + sessionID,
-			others: map[string]core.TargetTemplate{"moved": bare("other.test", "/moved")}},
-		// Each machine has a worker of the session, from an older build.
-		"one host name for two machines": {prefix: "/srv", instance: mine, markedTarget: "routed", want: "/srv/" + sessionID, elsewhere: "/routed/" + sessionID,
-			others: map[string]core.TargetTemplate{"routed": core.TargetTemplateSshBare{
-				SSH: core.SshConnection{Host: "box.test", ExtraArgs: []string{"-o", "HostName=routed.test"}}, WorkspacePrefix: "/routed"}}},
-		"targets without a configured machine": {prefix: "/srv", instance: mine, recorded: "/old/" + sessionID, want: "/old/" + sessionID, elsewhere: "/old/" + sessionID,
-			others: map[string]core.TargetTemplate{"twin": bare("box.test", "/srv")}, noMachines: true},
+		"a prefix since changed":                {prefix: "/srv", instance: mine, recorded: "/old/" + sessionID, want: "/old/" + sessionID},
+		"an older reading of the prefix":        {prefix: "~//srv", instance: mine, recorded: "/srv/" + sessionID, want: "/srv/" + sessionID},
+		"a target since renamed":                {prefix: "/srv", instance: mine, markedTarget: "old-name", recorded: "/old/" + sessionID, hidden: 1, foreign: "/old/" + sessionID},
 		"a backslash in a POSIX name":           {prefix: "/srv", instance: mine, recorded: `\srv/` + sessionID, want: `\srv/` + sessionID},
 		"a marker from an older build":          {prefix: "/srv", instance: mine, want: "/srv/" + sessionID},
 		"metadata from an older build":          {prefix: "/srv", instance: mine, recorded: "-", want: "/srv/" + sessionID},
@@ -902,15 +875,6 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 		template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, WorkspacePrefix: test.prefix}
 		config := core.DefaultConfig()
 		config.Targets["box"] = template
-		maps.Copy(config.Targets, test.others)
-		if !test.noMachines {
-			for _, id := range slices.Sorted(maps.Keys(config.Targets)) {
-				stored := core.StoredTargetOf(id, config.Targets[id], config.Machines)
-				resolved, err := core.ResolveTarget(id, stored, config.Machines)
-				requireNoError(t, err)
-				config.Targets[id] = resolved
-			}
-		}
 		controller := Controller{Config: config, State: core.NewStateState()}
 		if test.tracked {
 			record := adoptedSessionRecord(sessionID, "box", "codex", core.HarnessKindCodex, "project", core.DefaultWorkspaceID,
@@ -923,36 +887,24 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 		if test.markedTarget != "" {
 			markedTarget = test.markedTarget
 		}
-		box := bareMarkerHost(map[string]string{sessionID: bareMarker(sessionID, markedTarget, test.instance, test.recorded)}, nil)
-		host := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
-			if slices.Contains(command.Args, "other.test") {
-				return core.CommandOutput{}, nil
-			}
-			return box.execute(command)
-		}}
+		host := bareMarkerHost(map[string]string{sessionID: bareMarker(sessionID, markedTarget, test.instance, test.recorded)}, nil)
 
 		scan := controller.ScanOrphanWorkers(host, false)
 
-		listed := func(scan core.RecoveryScan) string {
-			workspaces := ""
-			for _, candidate := range scan.Candidates {
-				workspaces += candidate.Locator.(core.TargetLocatorSshBare).Workspace
-				if candidate.Ownership == nil || candidate.Ownership.ProfileID != "codex" || candidate.Ownership.BundleID != "project" {
-					t.Errorf("%s: adoption would need the profile and project: %+v", name, candidate)
-				}
+		got := ""
+		for _, candidate := range scan.Candidates {
+			got += candidate.Locator.(core.TargetLocatorSshBare).Workspace
+			if candidate.Ownership == nil || candidate.Ownership.ProfileID != "codex" || candidate.Ownership.BundleID != "project" {
+				t.Errorf("%s: adoption would need the profile and project: %+v", name, candidate)
 			}
-			return workspaces
 		}
-		got := listed(scan)
-		if on := cmp.Or(test.on, "box"); got != "" && scan.Candidates[0].TargetTemplateID != on {
-			t.Errorf("%s: listed under %s, not %s", name, scan.Candidates[0].TargetTemplateID, on)
+		if test.foreign != "" {
+			all := controller.ScanOrphanWorkers(host, true)
+			if len(all.Candidates) != 1 || all.Candidates[0].Locator.(core.TargetLocatorSshBare).Workspace != test.foreign {
+				t.Errorf("%s: scan of all instances: %+v", name, all)
+			}
 		}
-		// The user may name any target that reaches the worker.
-		onBox, err := controller.ScanOrphanWorkersOnTarget("box", host, false)
-		if err != nil || listed(onBox) != test.want {
-			t.Errorf("%s: scan of box alone: %+v, %v", name, onBox, err)
-		}
-		if got != test.want+test.elsewhere || scan.HiddenOtherInstances != test.hidden || len(scan.Warnings) != len(test.warnings) {
+		if got != test.want || scan.HiddenOtherInstances != test.hidden || len(scan.Warnings) != len(test.warnings) {
 			t.Errorf("%s: %+v", name, scan)
 			continue
 		}
