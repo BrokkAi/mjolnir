@@ -1191,10 +1191,6 @@ func (d *elicitationDialog) applyInteraction(interaction Interaction[elicitation
 	return nil
 }
 
-func (d *elicitationDialog) handleMouse(mouse tea.MouseMsg) *core.ElicitationResponse {
-	return d.handleMouseAt(mouse, time.Now())
-}
-
 // handleMouseAt handles a mouse event at an explicit monotonic time, so the
 // double-click interval is deterministic in tests.
 func (d *elicitationDialog) handleMouseAt(mouse tea.MouseMsg, now time.Time) *core.ElicitationResponse {

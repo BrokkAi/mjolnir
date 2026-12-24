@@ -14,6 +14,7 @@ package chat
 import (
 	"math"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -39,7 +40,7 @@ func (s *ChatState) HandleSingleLinePromptKey(key tea.KeyPressMsg) EventResult[C
 	}
 	action := s.HandleKey(key)
 	return EventResult[ChatAction]{
-		Consumed: s.eventConsumed(key, action),
+		Consumed: s.eventConsumed(key, action, time.Now()),
 		Action:   action,
 	}
 }
