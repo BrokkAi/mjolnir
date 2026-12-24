@@ -992,3 +992,116 @@ func TestRemoveProjectHTTPRemovesMissingDirectoryFromConfigAndRuntimeFeed(t *tes
 		}
 	}
 }
+
+// forwardedListener is a listener behind a container engine's published port:
+// its connections are real, and each reports the engine's address as its peer.
+type forwardedListener struct {
+	net.Listener
+	peer net.Addr
+}
+
+type forwardedConn struct {
+	net.Conn
+	peer net.Addr
+}
+
+func (l forwardedListener) Accept() (net.Conn, error) {
+	connection, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return forwardedConn{Conn: connection, peer: l.peer}, nil
+}
+
+func (c forwardedConn) RemoteAddr() net.Addr { return c.peer }
+
+// Hard-won: #2586: a daemon in a container refused its own client, whose connections the engine forwards from a non-loopback address.
+func TestOnlyAContainerDaemonServesNonLoopbackPeersAndStillRequiresTheToken(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::daemon::serve::tests") {
+		return
+	}
+	const refused = "connection closed"
+	const unauthenticated = "daemon authentication failed"
+	host := client.DaemonPlacement{Kind: client.DaemonPlacementKindHost}
+	container := client.DaemonPlacement{Kind: client.DaemonPlacementKindContainer, Name: "mj-daemon-test"}
+	state := testRuntimeState(t)
+	for _, test := range []struct {
+		name      string
+		placement client.DaemonPlacement
+		peer      string
+		token     string
+		want      string
+	}{
+		{"host, loopback", host, "127.0.0.1", "right-token", ""},
+		{"host, IPv6 loopback", host, "::1", "right-token", ""},
+		{"host, slirp4netns", host, "10.0.2.100", "right-token", refused},
+		{"host, Docker bridge", host, "172.17.0.1", "right-token", refused},
+		{"host, IPv6", host, "fd00::1", "right-token", refused},
+		{"container, pasta", container, "127.0.0.1", "right-token", ""},
+		{"container, slirp4netns", container, "10.0.2.100", "right-token", ""},
+		{"container, Docker bridge", container, "172.17.0.1", "right-token", ""},
+		{"container, neighbour without the token", container, "172.17.0.3", "", unauthenticated},
+		{"container, neighbour with a wrong token", container, "172.17.0.3", "wrong-token", unauthenticated},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			listener, metadata := protocolTestListener(t, "right-token")
+			metadata.Placement = test.placement
+			cancellation := newCancellationToken(context.Background())
+			defer cancelToken(cancellation)
+			stopped := make(chan struct{})
+			accepted := make(chan error, 1)
+			var clients sync.WaitGroup
+			go func() {
+				forwarded := forwardedListener{Listener: listener, peer: &net.TCPAddr{IP: net.ParseIP(test.peer), Port: 34162}}
+				accepted <- acceptClients(forwarded, metadata.Placement, stopped, func(connection net.Conn) {
+					clients.Go(func() {
+						_ = serveClient(context.Background(), connection, metadata, state, cancellation)
+					})
+				})
+			}()
+
+			stream, err := net.DialTimeout("tcp", listener.Addr().String(), 5*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := stream.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			// Ping is in the management subset, which is served whatever the
+			// protocol version: the token is its only check. A refused
+			// connection can fail the write or the read.
+			err = client.WriteFrame(stream, client.RequestEnvelope{
+				ProtocolVersion: client.ProtocolVersion,
+				RequestID:       1,
+				Token:           test.token,
+				Action:          client.DaemonActionPing{},
+			})
+			var response client.ResponseEnvelope
+			if err == nil {
+				response, err = client.ReadFrame[client.ResponseEnvelope](stream)
+			}
+			got := ""
+			switch {
+			case errors.Is(err, os.ErrDeadlineExceeded):
+				t.Fatal("the daemon neither answered nor closed the connection")
+			case err != nil:
+				got = refused
+			case response.Result.Err != nil:
+				got = *response.Result.Err
+			}
+			if got != test.want {
+				t.Errorf("answer = %q, want %q", got, test.want)
+			}
+			_ = stream.Close()
+
+			close(stopped)
+			if err := listener.(*net.TCPListener).SetDeadline(time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-accepted; err != nil {
+				t.Errorf("accept loop: %v", err)
+			}
+			clients.Wait()
+		})
+	}
+}

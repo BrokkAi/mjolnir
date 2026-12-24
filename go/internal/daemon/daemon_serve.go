@@ -4,12 +4,14 @@ package daemon
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"sync"
 	"syscall"
 
@@ -168,6 +170,34 @@ func (r *replyFirst) written() {
 	}
 }
 
+// acceptClients hands each connection the daemon accepts to serve, until
+// stopped is closed and the listener's deadline passes, or accepting fails. It
+// closes a connection from a non-loopback peer unless placement allows those.
+func acceptClients(listener net.Listener, placement client.DaemonPlacement, stopped <-chan struct{}, serve func(net.Conn)) error {
+	for {
+		connection, err := listener.Accept()
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("accept Mjolnir daemon client: %w", err)
+		}
+		select {
+		case <-stopped:
+			connection.Close()
+			return nil
+		default:
+		}
+		peer, _ := connection.RemoteAddr().(*net.TCPAddr)
+		if peer == nil || (!peer.IP.IsLoopback() && !allowsNonLoopback(placement)) {
+			slog.Warn("rejected non-loopback daemon client", "peer", connection.RemoteAddr())
+			connection.Close()
+			continue
+		}
+		serve(connection)
+	}
+}
+
 // serveClient answers one client's requests until it disconnects, and closes
 // stream when it returns, as Rust's by-value stream is dropped. Ending ctx
 // closes the stream too, which stops a read the way dropping the task does.
@@ -207,7 +237,7 @@ func serveClient(ctx context.Context, stream net.Conn, metadata client.DaemonMet
 			result = client.DaemonOk[client.DaemonReply](client.DaemonReplyIdentityProof{
 				Mac: client.IdentityProof(metadata.Token, prove.Nonce).Sum(nil),
 			})
-		} else if request.Token != metadata.Token {
+		} else if subtle.ConstantTimeCompare([]byte(request.Token), []byte(metadata.Token)) != 1 {
 			result = client.DaemonErr[client.DaemonReply]("daemon authentication failed")
 		} else if request.ProtocolVersion != client.ProtocolVersion && !isManagement {
 			result = client.DaemonErr[client.DaemonReply](fmt.Sprintf(

@@ -364,6 +364,17 @@ func apiToken(overrideToken *string) (string, error) {
 	return randomHex(32)
 }
 
+// allowsNonLoopback reports whether this daemon may listen on, and accept
+// clients from, addresses other than loopback. Only a daemon in a container
+// may. Its launcher publishes its ports on the host's loopback address alone,
+// but the engine forwards those connections from an address of its own (Docker
+// uses the bridge gateway, slirp4netns the container's address). The token
+// each request carries, not the peer address, keeps other containers on the
+// same network out.
+func allowsNonLoopback(placement client.DaemonPlacement) bool {
+	return placement.Kind == client.DaemonPlacementKindContainer
+}
+
 // Parse `MJ_DAEMON_API_LISTEN` and refuse non-loopback plain HTTP outside a
 // container daemon whose host port publication binds exclusively to loopback.
 func parseAPIListenAddress(overrideValue *string, placementArg *client.DaemonPlacement) (string, error) {
@@ -374,7 +385,7 @@ func parseAPIListenAddress(overrideValue *string, placementArg *client.DaemonPla
 	if err != nil {
 		return "", fmt.Errorf("MJ_DAEMON_API_LISTEN is not an address: %s: %w", core.RustDebugString(*overrideValue), err)
 	}
-	if !address.Addr().IsLoopback() && placementArg.Kind != client.DaemonPlacementKindContainer {
+	if !address.Addr().IsLoopback() && !allowsNonLoopback(*placementArg) {
 		return "", fmt.Errorf("MJ_DAEMON_API_LISTEN must use a loopback address outside a container daemon: %s", address)
 	}
 	return address.String(), nil
