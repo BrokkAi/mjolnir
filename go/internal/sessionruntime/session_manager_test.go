@@ -432,6 +432,40 @@ func TestHarnessSilenceSurvivesClockSkew(t *testing.T) {
 	}
 }
 
+// How long a session has been idle is judged on this host's clock from the
+// worker's published state, by the idle sweep and by a replacement.
+func TestTheIdleLimitSurvivesClockSkew(t *testing.T) {
+	const limit = 50 * time.Minute
+	for _, worker := range []struct {
+		skew       time.Duration
+		sendsClock bool
+	}{{0, true}, {time.Hour, true}, {-time.Hour, true}, {0, false}} {
+		for _, idleFor := range []time.Duration{40 * time.Minute, time.Hour} {
+			relay := &RelayClient{protocolVersion: core.RelayProtocolVersion}
+			workerNow := time.Now().Add(worker.skew)
+			since := workerNow.Add(-idleFor).UnixMilli()
+			state := (&core.RelaySnapshot{Execution: core.RelayExecutionStateIdle, IdleSinceMs: &since}).OperationalState()
+			state.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
+			answer := core.RelayResponsePayloadAttached{State: state, ThroughDigest: "digest"}
+			if worker.sendsClock {
+				workerMs := workerNow.UnixMilli()
+				answer.WorkerTimeMs = &workerMs
+			}
+			attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, smReply(answer))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ""
+			if idleFor < limit {
+				want = "the session has not been idle for the limit"
+			}
+			if got := attachment.State.Get().UnaskedParkBlocker(core.HarnessKindCodex, limit); got != want {
+				t.Errorf("worker %+v, idle for %v: refused because %q, want %q", worker, idleFor, got, want)
+			}
+		}
+	}
+}
+
 // Failures replayed after a reconnect mark a profile only when they are
 // recent, and a later success clears the mark, whatever the worker's clock says.
 func TestReplayedFailuresAreRecentByThisHostsClock(t *testing.T) {

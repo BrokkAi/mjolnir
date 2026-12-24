@@ -528,7 +528,7 @@ func (r *RuntimeState) parkIdleSession(ctx context.Context, sessionID string, pa
 		park.Settle = state.settlePublishedSession
 		park.TookIn = state.activity.tookIn
 		park.Recheck = func() (string, error) {
-			return state.replacementParkRefusal(ctx, &loaded, sessionID, target, park.Mode, bounded)
+			return state.replacementParkRefusal(ctx, &loaded, sessionID, target, bounded)
 		}
 		outcome, refused, err := loaded.ParkIdleSession(ctx, &sessionAdmission, sessionID, park, bounded, &state.sessionManager)
 		if err != nil {
