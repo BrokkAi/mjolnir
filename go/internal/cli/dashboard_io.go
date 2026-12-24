@@ -1863,7 +1863,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		// record globally visible, but only open the resume modal in the
 		// workspace that owns it.
 		if c.sessionInActiveWorkspace(sessionID) {
-			c.dashboard.BeginResumeFor(sessionID)
+			c.uiRequestActions = append(c.uiRequestActions, c.dashboard.BeginResumeImported(sessionID))
 		}
 	case dashboardIoUpdateLifecycleReloaded:
 		c.applyLifecycleReloaded(update.reloaded)

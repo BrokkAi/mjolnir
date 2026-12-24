@@ -548,10 +548,10 @@ type ConfirmationForceDestroy struct {
 
 type ConfirmationDestroyStopped struct {
 	SessionID string
-	// Reopen is the resume dialog to restore afterwards, so confirming or
-	// cancelling destruction leaves the user where they were; nil when the
-	// confirmation did not come from one.
-	Reopen *ResumeDialog
+	// Previous is the resume dialog to return to, so confirming or cancelling
+	// destruction leaves the user where they were; nil when the confirmation
+	// did not come from one.
+	Previous Mode
 }
 
 // ConfirmationRecoverFailed is Enter on a failed session. Opening its
@@ -652,6 +652,9 @@ func (d *ConfirmDialog) updatePrevious(update func(Mode) Mode) {
 		c.Previous = update(c.Previous)
 		d.confirmation = c
 	case ConfirmationConvertRawCheckout:
+		c.Previous = update(c.Previous)
+		d.confirmation = c
+	case ConfirmationDestroyStopped:
 		c.Previous = update(c.Previous)
 		d.confirmation = c
 	default:
@@ -862,7 +865,7 @@ func (d *DashboardState) confirmDialog(confirmation Confirmation) ConfirmDialog 
 }
 
 func (d *DashboardState) ApplyWebAccess(access client.WebViewerAccess) {
-	current, ok := d.mode.(ModeWeb)
+	current, ok := openMode[ModeWeb](d.mode)
 	if !ok {
 		return
 	}
@@ -900,7 +903,7 @@ func (d *DashboardState) ApplyWebAccess(access client.WebViewerAccess) {
 		dialog.message = &message
 	}
 	dialog.resetForm()
-	d.mode = ModeWeb{&dialog}
+	*current.WebDialog = dialog
 }
 
 // dialogsCloneString is a copy of an optional string, so the copy owns its value
@@ -916,7 +919,7 @@ func dialogsCloneString(value *string) *string {
 // ApplyWebListeners takes the processes found listening on the web viewer's
 // port, or the error that stopped the inspection.
 func (d *DashboardState) ApplyWebListeners(processes []client.WebListenerProcess, err error) {
-	current, ok := d.mode.(ModeWeb)
+	current, ok := openMode[ModeWeb](d.mode)
 	if !ok {
 		return
 	}
@@ -938,7 +941,7 @@ func (d *DashboardState) ApplyWebListeners(processes []client.WebListenerProcess
 }
 
 func (d *DashboardState) ApplyWebError(message string) {
-	current, ok := d.mode.(ModeWeb)
+	current, ok := openMode[ModeWeb](d.mode)
 	if !ok {
 		return
 	}
@@ -1239,7 +1242,7 @@ func (d *DashboardState) handleConfigIDEvent(event tea.Msg, editor ConfigIdEdito
 // ApplyTargetTest takes the result of testing targetID; err is nil when the
 // target was ready.
 func (d *DashboardState) ApplyTargetTest(targetID string, err error) {
-	mode, ok := d.mode.(ModeTargetActions)
+	mode, ok := openMode[ModeTargetActions](d.mode)
 	if !ok || mode.testing == nil || *mode.testing != targetID {
 		return
 	}
@@ -1421,30 +1424,45 @@ func (d *DashboardState) ShowImportProgress(sessionTitle string) {
 }
 
 func (d *DashboardState) ShowImportUpload() {
-	if progress := importProgressMut(&d.mode); progress != nil {
-		progress.cancellable = true
-		progress.message = l10n.T("Uploading archive…")
-		progress.lastUpdated = time.Now()
-		shown := progress.Clone()
-		d.mode = ModeImporting{&shown}
-	}
+	d.showImportPhase(true, l10n.T("Uploading archive…"))
 }
 
 func (d *DashboardState) ShowImportRegistration() {
-	if progress := importProgressMut(&d.mode); progress != nil {
-		progress.cancellable = false
-		progress.message = l10n.T("Registering on the daemon — cannot be cancelled.")
+	// An upload-cancel confirmation cannot outlive that upload phase.
+	d.showImportPhase(false, l10n.T("Registering on the daemon — cannot be cancelled."))
+}
+
+func (d *DashboardState) showImportPhase(cancellable bool, message string) {
+	d.inMode(isImport, func() {
+		progress, ok := openMode[ModeImporting](d.mode)
+		if !ok {
+			return
+		}
+		progress.cancellable = cancellable
+		progress.message = message
 		progress.lastUpdated = time.Now()
-		// An upload-cancel confirmation cannot outlive that upload phase.
-		shown := progress.Clone()
-		d.mode = ModeImporting{&shown}
+		d.mode = progress
+	})
+}
+
+// isImport says whether mode belongs to an import: its progress, the question
+// it asks, or the confirmation that cancels it.
+func isImport(mode Mode) bool {
+	switch mode := mode.(type) {
+	case ModeImporting, ModeConfirmImportBundle:
+		return true
+	case ModeConfirm:
+		dismiss, ok := mode.confirmation.(ConfirmationDismiss)
+		return ok && dismiss.Intent == DismissalIntentCancelImport
+	default:
+		return false
 	}
 }
 
 // UpdateImportProgress records an import step; total is nil while unknown.
 func (d *DashboardState) UpdateImportProgress(step int, total *int, message string) {
-	progress := importProgressMut(&d.mode)
-	if progress == nil {
+	progress, ok := openMode[ModeImporting](d.mode)
+	if !ok {
 		return
 	}
 	progress.step = step
@@ -1453,7 +1471,10 @@ func (d *DashboardState) UpdateImportProgress(step int, total *int, message stri
 	progress.lastUpdated = time.Now()
 }
 
-func (d *DashboardState) ShowImportBundleConfirmation(dirtyGitRoots []string, omittedNonGitDirs []string, scratchGitRoots []string, managedWorktree core.ManagedWorktreeOptions, recordedRoot string) {
+// ShowImportBundleConfirmation asks what an import needs to know, in place of
+// the import's progress. It reports false, asking nothing, when the person has
+// left the import: another screen must not be replaced by its question.
+func (d *DashboardState) ShowImportBundleConfirmation(dirtyGitRoots []string, omittedNonGitDirs []string, scratchGitRoots []string, managedWorktree core.ManagedWorktreeOptions, recordedRoot string) bool {
 	form := dialogForm(
 		[]DialogControl{DialogControlField, DialogControlImportCancel, DialogControlImportContinue},
 		DialogControlImportContinue,
@@ -1461,15 +1482,17 @@ func (d *DashboardState) ShowImportBundleConfirmation(dirtyGitRoots []string, om
 	if managedWorktree.Available {
 		form.DeclareWithEnabled(DialogControlImportManagedWorktree, chat.ControlKindCheckbox{}, true)
 	}
-	d.mode = ModeConfirmImportBundle{&ImportBundleConfirmation{
-		projectRoot:           chat.TextInputFromValue(recordedRoot),
-		managedWorktree:       managedWorktree,
-		createManagedWorktree: managedWorktree.DefaultCreate,
-		dirtyGitRoots:         dirtyGitRoots,
-		omittedNonGitDirs:     omittedNonGitDirs,
-		scratchGitRoots:       scratchGitRoots,
-		form:                  form,
-	}}
+	return d.inMode(isImport, func() {
+		d.mode = ModeConfirmImportBundle{&ImportBundleConfirmation{
+			projectRoot:           chat.TextInputFromValue(recordedRoot),
+			managedWorktree:       managedWorktree,
+			createManagedWorktree: managedWorktree.DefaultCreate,
+			dirtyGitRoots:         dirtyGitRoots,
+			omittedNonGitDirs:     omittedNonGitDirs,
+			scratchGitRoots:       scratchGitRoots,
+			form:                  form,
+		}}
+	})
 }
 
 // ShowRawConversionConfirmation asks before a resume moves a local checkout
@@ -1491,8 +1514,10 @@ func (d *DashboardState) ShowRawConversionConfirmation(launch DashboardAction, r
 	})
 }
 
+// FinishImport closes the import, on screen or under a confirmation. Whatever
+// else is open stays: the person may have left the import already.
 func (d *DashboardState) FinishImport() {
-	d.CancelModal()
+	d.inMode(isImport, d.CancelModal)
 }
 
 func (d *DashboardState) handleImportProgressEvent(event tea.Msg, progress ImportProgress) DashboardAction {
@@ -1908,7 +1933,7 @@ func (d *DashboardState) handleConfirmationEvent(event tea.Msg, dialog ConfirmDi
 		case ConfirmationSuspendInterrupt:
 			d.restoreDismissedMode(confirmation.Previous)
 		case ConfirmationDestroyStopped:
-			d.restoreAfterConfirmation(confirmation.Reopen)
+			d.restoreDismissedMode(confirmation.Previous)
 		default:
 			d.CancelModal()
 		}
@@ -2011,7 +2036,7 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 			return DashboardActionForceDestroy{SessionID: c.SessionID}
 		}
 	case ConfirmationDestroyStopped:
-		d.restoreAfterConfirmation(c.Reopen)
+		d.restoreDismissedMode(c.Previous)
 		if index == 1 {
 			return DashboardActionDestroyStopped{SessionID: c.SessionID}
 		}
@@ -2165,18 +2190,6 @@ func (d *DashboardState) restoreDismissedMode(mode Mode) DashboardAction {
 	return DashboardActionNone{}
 }
 
-// restoreAfterConfirmation returns to the resume dialog a confirmation
-// interrupted, or to the dashboard when the confirmation did not come from
-// one (reopen nil).
-func (d *DashboardState) restoreAfterConfirmation(reopen *ResumeDialog) {
-	if reopen == nil {
-		d.CancelModal()
-		return
-	}
-	d.mode = ModeResumeDialog{reopen}
-	d.RebuildResumeRows()
-}
-
 // focusedPathInput is CompletesPaths::focused_path_input. The replacement
 // origin may be a URL, so it completes only while it reads as a path on the
 // controller.
@@ -2292,6 +2305,8 @@ func selectSessionCpuReportRow(dialog *SessionCpuReportDialog, group *MachineRep
 	dialog.form.Focus(DialogControlSessionCpuReportRows)
 }
 
+// ShowContainerUpgradePreview asks about the restart or upgrade that preview is
+// for, once its check has answered.
 func (d *DashboardState) ShowContainerUpgradePreview(preview core.ContainerUpgradePreview, upgradeOnly bool) {
 	if !preview.Available {
 		if upgradeOnly {
@@ -2301,16 +2316,32 @@ func (d *DashboardState) ShowContainerUpgradePreview(preview core.ContainerUpgra
 		}
 		return
 	}
-	dialog := newConfirmDialog(ConfirmationRestartContainer{
+	d.showRestartQuestion(preview.SessionID, upgradeOnly, ConfirmationRestartContainer{
 		SessionID:   preview.SessionID,
 		Preview:     preview,
 		UpgradeOnly: upgradeOnly,
 	})
-	d.mode = ModeConfirm{&dialog}
 }
 
 func (d *DashboardState) ShowNormalRestart(sessionID string) {
 	interrupting := d.hasActiveWork(sessionID)
-	dialog := newConfirmDialog(ConfirmationRestartAgent{SessionID: sessionID, Interrupting: interrupting})
-	d.mode = ModeConfirm{&dialog}
+	d.showRestartQuestion(sessionID, false, ConfirmationRestartAgent{SessionID: sessionID, Interrupting: interrupting})
+}
+
+// showRestartQuestion opens question unless the person has opened something
+// else since they chose the command. Then a notice says that nothing was
+// restarted and which command asks again.
+func (d *DashboardState) showRestartQuestion(sessionID string, upgradeOnly bool, question Confirmation) {
+	if d.openLate(func() {
+		dialog := newConfirmDialog(question)
+		d.mode = ModeConfirm{&dialog}
+	}) {
+		return
+	}
+	name := FitSessionName(d.state.Get().SessionNoticeName(sessionID), NoticeNameCells)
+	if upgradeOnly {
+		d.SetNotice(l10n.F("The container upgrade of %s needs your confirmation. Choose Upgrade container again.", name))
+	} else {
+		d.SetNotice(l10n.F("The restart of %s needs your confirmation. Choose Restart agent again.", name))
+	}
 }

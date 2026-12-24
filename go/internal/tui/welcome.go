@@ -36,10 +36,8 @@ type WelcomeDialog struct {
 }
 
 func openWelcome(mode Mode) *WelcomeDialog {
-	if welcome, ok := mode.(ModeWelcome); ok {
-		return welcome.WelcomeDialog
-	}
-	return nil
+	welcome, _ := openMode[ModeWelcome](mode)
+	return welcome.WelcomeDialog
 }
 
 func (d *DashboardState) BeginWelcome() {
@@ -105,9 +103,7 @@ func welcomeStrLines(text string) []string {
 
 func (d *DashboardState) WelcomeNotNeeded() {
 	d.pendingWelcome = nil
-	if _, welcome := d.mode.(ModeWelcome); welcome {
-		d.CancelModal()
-	}
+	d.inMode(isMode[ModeWelcome], d.CancelModal)
 }
 
 // handleWelcomeEvent routes an event to the welcome, which the caller took

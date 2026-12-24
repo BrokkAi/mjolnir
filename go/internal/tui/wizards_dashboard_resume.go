@@ -460,7 +460,10 @@ func (d *DashboardState) applyMovePreparation(requestID uint64, preparation core
 		wizard.preparationError = PreparationIssueRecoveryHint(hint)
 		return true
 	}
-	if preview := preparation.ContainerUpgrade; preview != nil {
+	if preview := preparation.ContainerUpgrade; preview != nil && preview.Available {
+		// The upgrade is what this Move came to, so its question takes the
+		// wizard's place.
+		d.mode = ModeDashboard{}
 		d.ShowContainerUpgradePreview(*preview, true)
 		return true
 	}
