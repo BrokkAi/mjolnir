@@ -90,7 +90,12 @@ func TestEc2ImdsWatcherFlushWakeAndSwap(t *testing.T) {
 		return &imdsFixtureExecutor{ctx: ctx, calls: calls, responses: responses}
 	}, triggerLiveSync: func(_ context.Context, id, trigger string) bool { flush <- id + ":" + trigger; return true }, notify: func(msg string) { notices <- msg }})
 	s.wakes.stop()
-	s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(_ context.Context, _ string, hint bool) { wakes <- hint })
+	s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(ctx context.Context, _ string, hint bool) {
+		select {
+		case wakes <- hint:
+		case <-ctx.Done():
+		}
+	})
 	r.setEc2ReplacementService(s)
 	defer func() { r.setEc2ReplacementService(nil); s.stop() }()
 	s.ensureImdsWatcher("spot", op1)
@@ -409,7 +414,12 @@ func TestEc2ImdsFallbackRetriesAfterDisconnectUntilClaimOrSuppression(t *testing
 				return &imdsFixtureExecutor{ctx: ctx, calls: calls, responses: responses}
 			}, triggerLiveSync: func(context.Context, string, string) bool { return true }, notify: func(string) {}})
 			s.wakes.stop()
-			s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(_ context.Context, _ string, hint bool) { wakes <- hint })
+			s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(ctx context.Context, _ string, hint bool) {
+		select {
+		case wakes <- hint:
+		case <-ctx.Done():
+		}
+	})
 			defer s.stop()
 			s.ensureImdsWatcher("spot", op)
 			select {
@@ -515,7 +525,12 @@ func TestEc2ImdsParkedOnlyWatcherEligibilityAndStop(t *testing.T) {
 		return &imdsFixtureExecutor{ctx: ctx, calls: calls, responses: responses}
 	}, triggerLiveSync: func(_ context.Context, id, trigger string) bool { flushes <- id + ":" + trigger; return true }, notify: func(msg string) { notices <- msg }})
 	s.wakes.stop()
-	s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(_ context.Context, _ string, hint bool) { wakes <- hint })
+	s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(ctx context.Context, _ string, hint bool) {
+		select {
+		case wakes <- hint:
+		case <-ctx.Done():
+		}
+	})
 	defer s.stop()
 	// Parked-only keeps the watcher eligible but contributes no live session
 	// to mirror-flush (its worker tree is stopped; durable state is current).
@@ -628,7 +643,12 @@ func TestEc2ImdsParkedOnlyFallbackConfirmsWithoutPreprovision(t *testing.T) {
 		return &imdsFixtureExecutor{ctx: ctx, calls: calls, responses: responses}
 	}, executorFactory: func(context.Context) core.CommandExecutor { return awsExec }, isAttached: func(context.Context, string) (bool, error) { return false, nil }, triggerLiveSync: func(_ context.Context, id, trigger string) bool { flushes <- id + ":" + trigger; return true }, notify: func(string) {}})
 	s.wakes.stop()
-	s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(_ context.Context, _ string, hint bool) { wakes <- hint })
+	s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(ctx context.Context, _ string, hint bool) {
+		select {
+		case wakes <- hint:
+		case <-ctx.Done():
+		}
+	})
 	defer s.stop()
 	s.ensureImdsWatcher("spot", op)
 	select {
@@ -946,7 +966,12 @@ func TestEc2ImdsWatcherStalledFlushDoesNotBlockOtherSessionsOrFallbackWake(t *te
 	}
 	s := newEc2ReplacementServiceWithConfig(f.runtime, t.Context(), c)
 	s.wakes.stop()
-	s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(_ context.Context, _ string, hint bool) { wakes <- hint })
+	s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(ctx context.Context, _ string, hint bool) {
+		select {
+		case wakes <- hint:
+		case <-ctx.Done():
+		}
+	})
 	defer s.stop()
 	s.ensureImdsWatcher("spot", f.newOp)
 	f.waitProbe(t)
@@ -1117,7 +1142,12 @@ func TestEc2ImdsWatcherWithoutAutoReplaceFlushesWithoutReplacementWake(t *testin
 	}
 	s := newEc2ReplacementServiceWithConfig(r, t.Context(), cfg)
 	s.wakes.stop()
-	s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(_ context.Context, _ string, hint bool) { wakes <- hint })
+	s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(ctx context.Context, _ string, hint bool) {
+		select {
+		case wakes <- hint:
+		case <-ctx.Done():
+		}
+	})
 	r.setEc2ReplacementService(s)
 	defer func() { r.setEc2ReplacementService(nil); s.stop() }()
 	s.ensureImdsWatcher("spot", f.newOp)
@@ -1248,7 +1278,12 @@ func TestEc2ImdsNitroSpotFlushWithoutReplacement(t *testing.T) {
 			serviceCfg.triggerLiveSync = func(_ context.Context, id, trigger string) bool { flush <- id + ":" + trigger; return true }
 			s := newEc2ReplacementServiceWithConfig(r, t.Context(), serviceCfg)
 			s.wakes.stop()
-			s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(_ context.Context, _ string, hint bool) { wakes <- hint })
+			s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(ctx context.Context, _ string, hint bool) {
+		select {
+		case wakes <- hint:
+		case <-ctx.Done():
+		}
+	})
 			r.setEc2ReplacementService(s)
 			defer func() { r.setEc2ReplacementService(nil); s.stop() }()
 			switch mode {
@@ -1334,7 +1369,12 @@ func TestEc2ReplacementImdsMonitorsDifferentlyNamedRuntime(t *testing.T) {
 			serviceCfg.triggerLiveSync = func(_ context.Context, id, trigger string) bool { flush <- id + ":" + trigger; return true }
 			s := newEc2ReplacementServiceWithConfig(r, t.Context(), serviceCfg)
 			s.wakes.stop()
-			s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(_ context.Context, _ string, hint bool) { wakes <- hint })
+			s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(ctx context.Context, _ string, hint bool) {
+		select {
+		case wakes <- hint:
+		case <-ctx.Done():
+		}
+	})
 			r.setEc2ReplacementService(s)
 			defer func() { r.setEc2ReplacementService(nil); s.stop() }()
 
