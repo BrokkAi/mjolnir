@@ -1,0 +1,9 @@
+- id: agent-instructions
+  disabled: false
+  config:
+    maxBytes: 3145728
+    projectRootMarkers: [".hg","yes: no","Größe 📦"]
+    instructionFileCandidates: ["AGENTS.md","Größe 📦"]
+    localInstructionFileCandidates: ["AGENTS.md","Größe 📦"]
+# not kept: agent-instructions stays on: it delivers the session's instructions
+# not kept: agent-instructions setting "retry" is not one Mjolnir knows
