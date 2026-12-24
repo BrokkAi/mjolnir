@@ -779,17 +779,24 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 			activityDetails := activity.Details(turnStartedAtMs, connected.CurrentStepStartedAtMs)
 			details := viewerActivityDetails(&activityDetails)
 			session.ActivityDetails = &details
-			// Keep the legacy label tied to worker observations. Current
-			// viewers use the timestamps above to render their own clocks.
+			// The web viewer shows this label as it is, so measure it from when
+			// the worker's state arrived and not from now: a row nobody touched
+			// stays the same.
+			observations := []*int64{view.OperationalArrivedAtMs}
+			if view.OperationalArrivedAtMs == nil {
+				// The worker sent no time, so every time is on its own clock. The
+				// newest of them is the closest to when it reported.
+				observations = []*int64{
+					activityDetails.LastActivityAtMs,
+					activityDetails.StepStartedAtMs,
+					activityDetails.TurnStartedAtMs,
+					activityDetails.BackgroundStartedAtMs,
+					activityDetails.IdleSinceMs,
+					session.LastActivityAtMs,
+				}
+			}
 			var observedAt uint64
-			for _, ms := range []*int64{
-				activityDetails.LastActivityAtMs,
-				activityDetails.StepStartedAtMs,
-				activityDetails.TurnStartedAtMs,
-				activityDetails.BackgroundStartedAtMs,
-				activityDetails.IdleSinceMs,
-				session.LastActivityAtMs,
-			} {
+			for _, ms := range observations {
 				if ms != nil && *ms >= 0 {
 					observedAt = max(observedAt, uint64(*ms))
 				}

@@ -117,7 +117,7 @@ func testMoveRejectsChangedProviderAfterPreflight(t *testing.T, changeKind strin
 	accepted := false
 	_, err = controller.MoveSessionManagedControlledWithAdmission(ctx, &admission, catalog, core.MoveSessionRequest{
 		Preparation: preparation, ExpectedProvider: core.QuotaProviderOpenAI{}, AcknowledgeInterruption: true,
-	}, nil, executor, &channels.Control, func() { accepted = true })
+	}, nil, executor, &channels.Control, func() { accepted = true }, LifecycleWorker{})
 	if changeKind == "home" {
 		if err == nil || !strings.Contains(err.Error(), "prepare and confirm Move again") {
 			t.Fatalf("expected reprepare refusal, got %v", err)
@@ -910,6 +910,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 		executor,
 		&channels.Control,
 		func() { rejectedAccepted.Store(true) },
+		LifecycleWorker{},
 	)
 	if mismatch == nil {
 		t.Fatal("a conflicting queue choice on a locked retry must be refused")
@@ -947,6 +948,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 				t.Errorf("stored queue = %v, want Start", stored.Queue)
 			}
 		},
+		LifecycleWorker{},
 	)
 	if !omittedAccepted.Load() {
 		t.Fatal("omitting queue on a locked retry should inherit the original Start choice")
@@ -993,6 +995,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 				t.Errorf("stored queue = %v, want Start", stored.Queue)
 			}
 		},
+		LifecycleWorker{},
 	)
 	if !queuedOmittedAccepted.Load() {
 		t.Fatal("omitting queue on a locked retry with captured prompts should inherit Start")
@@ -1149,7 +1152,7 @@ func TestCrossTargetMoveYieldsHandoffAdmissionDuringSourceStopAndTransfer(t *tes
 	// Handoff closes the gate during stop_borrowed_workers_before_quiesce without waiting;
 	// execute_move fails on end_resumable_work, and finish_move_result
 	// preserves the durable Move as "interrupted" instead of Failed.
-	result := controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{})
+	result := controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}, LifecycleWorker{})
 	if result == nil {
 		t.Fatal("the Move must fail when the handoff has closed the gate")
 	}
@@ -1180,7 +1183,7 @@ func TestCrossTargetMoveYieldsHandoffAdmissionDuringSourceStopAndTransfer(t *tes
 	// by re-entering execute_move (running stop_borrowed_workers_before_quiesce again)
 	// instead of failing and demanding an explicit retry.
 	recoveryExecutor := newHandoffObservingExecutor(t, true)
-	recovered, err := controller.RecoverMoveManagedControlled(ctx, &admission, *stored, recoveryExecutor, &channels.Control)
+	recovered, err := controller.RecoverMoveManagedControlled(ctx, &admission, *stored, recoveryExecutor, &channels.Control, LifecycleWorker{})
 	requireNoError(t, err)
 	if recovered.Outcome != "interrupted" {
 		t.Fatalf("recovered = %+v", recovered)
@@ -1212,7 +1215,7 @@ func TestCrossTargetMoveYieldsHandoffAdmissionDuringSourceStopAndTransfer(t *tes
 	}
 	requireNoError(t, store.SaveMoveOperation(&transferring))
 	transferExecutor := newHandoffObservingExecutor(t, false)
-	resumedTransfer, err := controller.RecoverMoveManagedControlled(ctx, &admission, transferring, transferExecutor, &channels.Control)
+	resumedTransfer, err := controller.RecoverMoveManagedControlled(ctx, &admission, transferring, transferExecutor, &channels.Control, LifecycleWorker{})
 	requireNoError(t, err)
 	resumedError := ""
 	if resumedTransfer.Error != nil {
@@ -1224,7 +1227,7 @@ func TestCrossTargetMoveYieldsHandoffAdmissionDuringSourceStopAndTransfer(t *tes
 
 	transferring.CancellationRequested = true
 	requireNoError(t, store.SaveMoveOperation(&transferring))
-	cancelledTransfer, err := controller.RecoverMoveManagedControlled(ctx, &admission, transferring, transferExecutor, &channels.Control)
+	cancelledTransfer, err := controller.RecoverMoveManagedControlled(ctx, &admission, transferring, transferExecutor, &channels.Control, LifecycleWorker{})
 	requireNoError(t, err)
 	if cancelledTransfer.Outcome != "cancelled" {
 		t.Fatalf("cancelled transfer = %+v", cancelledTransfer)
@@ -1294,7 +1297,7 @@ func TestRecoveringAReadyCrossTargetMoveRetiresClosedSourceTranscripts(t *testin
 	admission := store.SessionAdmission(sessionID)
 	// Recovery will fail at queue admission because there is no relay fixture
 	// on the ready destination. The ownership cut precedes queue admission.
-	_, err = controller.RecoverMoveManagedControlled(ctx, &admission, operation, core.ProcessExecutor{}, &channels.Control)
+	_, err = controller.RecoverMoveManagedControlled(ctx, &admission, operation, core.ProcessExecutor{}, &channels.Control, LifecycleWorker{})
 	requireNoError(t, err)
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	stored, err := store.LoadMoveOperation(sessionID)

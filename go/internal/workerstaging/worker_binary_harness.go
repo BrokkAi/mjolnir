@@ -164,10 +164,7 @@ type profileConfigurationEntry struct {
 // stagedPath is where a staged home holds the entry; path is where the profile
 // home does.
 func (e profileConfigurationEntry) stagedPath(harness core.HarnessKind) string {
-	if e.kind == personalInstructions || e.kind == layeredSkills {
-		return harness.StagedUserPath(e.path)
-	}
-	return e.path
+	return harness.StagedUserPath(e.path)
 }
 
 func profileConfigurationEntries(harness core.HarnessKind) []profileConfigurationEntry {
@@ -231,7 +228,7 @@ func profileConfigurationEntries(harness core.HarnessKind) []profileConfiguratio
 	case core.HarnessKindDsh:
 		// Stage only the SDK composition patch, never sessions or credentials.
 		// Mjolnir owns the separate home-level patch for subagent policy.
-		entries = []profileConfigurationEntry{{core.DshSdkProfilePatchPath, profileOnly}}
+		entries = []profileConfigurationEntry{{core.DshSdkPatchFile, profileOnly}}
 	case core.HarnessKindMcode:
 	case core.HarnessKindVibe:
 		entries = []profileConfigurationEntry{{"config.toml", profileOnly}}
@@ -306,6 +303,9 @@ func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, 
 		group.Go(func() {
 			name := entry.path
 			from := pathJoin(source, name)
+			if name == core.DshSdkPatchFile {
+				from = core.DshSdkPatchSource(source)
+			}
 			if entry.kind == profileOnly {
 				if _, err := os.Stat(from); err != nil {
 					return

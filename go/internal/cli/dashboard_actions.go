@@ -716,6 +716,8 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		c.startupPrompts.withdraw(
 			namedSession{name: sessionNoticeName(&c.controller.State, action.SessionID), id: action.SessionID},
 			action.Prompt,
+			c.dashboard,
+			c.chats,
 			c.dashboardIoTx,
 			c.criticalOperations,
 		)

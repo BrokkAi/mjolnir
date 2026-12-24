@@ -201,7 +201,7 @@ pattern = "/etc/**"
 `, []string{"/data/**", "/home/me/**"},
 		},
 		{
-			"DSH", core.HarnessKindDsh, core.DshSdkProfilePatchPath, `# mine
+			"DSH", core.HarnessKindDsh, core.HarnessKindDsh.StagedUserPath(core.DshSdkPatchFile), `# mine
 - id: cache
   config: {root: &scratch /scratch, roots: &roots [/shared, ./out]}
 - id: sandbox-policy
@@ -265,26 +265,194 @@ pattern = "/etc/**"
 				if !slices.Equal(omitted, test.omitted) {
 					t.Errorf("omitted %q, want %q", omitted, test.omitted)
 				}
+				requireStagedProfileFile(t, path, test.want)
 				staged := readFixture(t, path)
-				if strings.HasSuffix(test.file, ".toml") {
-					var got, want map[string]any
-					if _, err := toml.Decode(staged, &got); err != nil {
-						t.Fatal(err)
-					}
-					if _, err := toml.Decode(test.want, &want); err != nil {
-						t.Fatal(err)
-					}
-					if !reflect.DeepEqual(got, want) {
-						t.Errorf("staged %v\nwant %v", got, want)
-					}
-				} else if staged != test.want {
-					t.Errorf("staged:\n%s\nwant:\n%s", staged, test.want)
-				}
 				if omitted, err := OmitProfilePathGrants(test.harness, home, &backend); err != nil || len(omitted) != 0 || readFixture(t, path) != staged {
 					t.Errorf("a file with nothing to leave out changed: %q, %v", omitted, err)
 				}
 			}
 		})
+	}
+}
+
+// requireStagedProfileFile compares a staged file with the text it should
+// have, or a TOML file, which is written anew, with the values.
+func requireStagedProfileFile(t *testing.T, path, text string) {
+	t.Helper()
+	staged := readFixture(t, path)
+	if !strings.HasSuffix(path, ".toml") {
+		if staged != text {
+			t.Errorf("staged:\n%s\nwant:\n%s", staged, text)
+		}
+		return
+	}
+	var got, want map[string]any
+	if _, err := toml.Decode(staged, &got); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := toml.Decode(text, &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("staged %v\nwant %v", got, want)
+	}
+}
+
+// Trust in a folder is given to a path on the profile's own machine. What
+// surrounds it has to survive: a refusal to trust, and a project's other data.
+func TestProfileFolderTrustStaysOnTheProfilesOwnMachine(t *testing.T) {
+	muse := `{"schema_version":1,"projects":{"/home/me/app":{"decision":"trusted"},"/home/me/bad":{"decision":"untrusted"}}}`
+	museWant := `{"schema_version":1,"projects":{"/home/me/bad":{"decision":"untrusted"}}}`
+	for _, test := range []struct {
+		name          string
+		harness       core.HarnessKind
+		file          string
+		profile, want string
+		omitted       int
+	}{
+		{
+			"Codex", core.HarnessKindCodex, "config.toml", `
+model = "m"
+[projects."/home/me/app"]
+trust_level = "trusted"
+[projects."/home/me/bad"]
+trust_level = "untrusted"
+[projects.'C:\work']
+trust_level = "trusted"
+note = "kept"
+[hooks.state."/home/me/app/.codex/hooks.json:stop:0:0"]
+trusted_hash = "sha256:1"
+`, `
+model = "m"
+[projects."/home/me/bad"]
+trust_level = "untrusted"
+[projects.'C:\work']
+note = "kept"
+[hooks.state."/home/me/app/.codex/hooks.json:stop:0:0"]
+trusted_hash = "sha256:1"
+`, 2,
+		},
+		{
+			"Claude", core.HarnessKindClaude, ".claude.json", `{
+  "numStartups": 9007199254740993,
+  "projects": {
+    "/home/me/app": {
+      "allowedTools": [],
+      "mcpServers": {"notes": {"command": "notes", "hasTrustDialogAccepted": true}},
+      "hasTrustDialogAccepted": true,
+      "hasClaudeMdExternalIncludesApproved": true
+    },
+    "C:/work": {"hasTrustDialogAccepted": true, "projectOnboardingSeenCount": 4},
+    "/home/me/new": {"hasTrustDialogAccepted": false, "hasClaudeMdExternalIncludesApproved": false}
+  },
+  "hasTrustDialogAccepted": true
+}
+`, `{
+  "numStartups": 9007199254740993,
+  "projects": {
+    "/home/me/app": {
+      "allowedTools": [],
+      "mcpServers": {"notes": {"command": "notes", "hasTrustDialogAccepted": true}}
+    },
+    "C:/work": { "projectOnboardingSeenCount": 4},
+    "/home/me/new": {"hasTrustDialogAccepted": false, "hasClaudeMdExternalIncludesApproved": false}
+  },
+  "hasTrustDialogAccepted": true
+}
+`, 3,
+		},
+		{
+			"Copilot", core.HarnessKindCopilot, "config.json",
+			"// Managed by Copilot.\n// Do not edit.\n" + `{"trustedFolders":["/home/me/app","C:\\work"],"trusted_folders":["/home/me/old"],"firstLaunchAt":"2026-12-24"}`,
+			"// Managed by Copilot.\n// Do not edit.\n" + `{"trustedFolders":[],"trusted_folders":[],"firstLaunchAt":"2026-12-24"}`, 3,
+		},
+		{"Muse", core.HarnessKindMuse, "trust.json", muse, museWant, 1},
+		{"Muse, native ACP", core.HarnessKindMuseNative, "trust.json", muse, museWant, 1},
+		{
+			"Antigravity", core.HarnessKindAntigravity, "antigravity-cli/settings.json",
+			`{"trustedWorkspaces":["/home/me/app"],"model":"m"}`, `{"trustedWorkspaces":[],"model":"m"}`, 1,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home := t.TempDir()
+			path := filepath.Join(home, filepath.FromSlash(test.file))
+			ssh := core.SshTargetFromSshConnection(&core.SshConnection{Host: "host.test"})
+			for _, backend := range []core.TargetsTargetLocator{
+				{Kind: core.TargetsTargetLocatorLocalBare},
+				{Kind: core.TargetsTargetLocatorLocalPodman},
+				{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh},
+			} {
+				writeFixture(t, path, []byte(test.profile))
+				want, count := test.want, test.omitted
+				if backend.Kind == core.TargetsTargetLocatorLocalBare {
+					want, count = test.profile, 0
+				}
+				if omitted, err := OmitProfileFolderTrust(test.harness, home, &backend); err != nil || omitted != count {
+					t.Fatalf("%v: omitted %d, %v, want %d", backend.Kind, omitted, err, count)
+				}
+				requireStagedProfileFile(t, path, want)
+				staged := readFixture(t, path)
+				if omitted, err := OmitProfileFolderTrust(test.harness, home, &backend); err != nil || omitted != 0 || readFixture(t, path) != staged {
+					t.Errorf("%v: a file with nothing to leave out changed: %d, %v", backend.Kind, omitted, err)
+				}
+			}
+		})
+	}
+}
+
+// Hard-won: #2269: a patch in DSH's own home, `~/.dsh`, never reached sessions,
+// which read only a `dsh-home` directory inside the profile home. Both places
+// give a session its patch, whole and never combined, and leave out the same
+// grants. The empty list that DSH generates does not hide the other place.
+func TestADshProfilePatchIsStagedFromEitherPlaceWithoutItsPathGrants(t *testing.T) {
+	const native, earlier = "profiles/sdk/cordis.patch.yml", "dsh-home/profiles/sdk/cordis.patch.yml"
+	const generated = "# Your patch layer for this dsh profile\n[]\n"
+	patch := func(name, root string) string {
+		return "- id: llm-deepseek\n  config: {baseURL: 'https://" + name + ".invalid'}\n" +
+			"- id: sandbox-policy\n  config: {additionalWritableRoots: [" + root + "./out]}\n"
+	}
+	ssh := core.SshTargetFromSshConnection(&core.SshConnection{Host: "host.test", Os: core.SshHostOsPosix})
+	for _, profileCase := range []struct {
+		files map[string]string
+		used  string
+	}{
+		{map[string]string{native: patch("native", "/data, ")}, "native"},
+		{map[string]string{earlier: patch("earlier", "/data, ")}, "earlier"},
+		{map[string]string{native: patch("native", "/data, "), earlier: patch("earlier", "/data, ")}, "native"},
+		{map[string]string{native: generated, earlier: patch("earlier", "/data, ")}, "earlier"},
+	} {
+		home := t.TempDir()
+		for place, text := range profileCase.files {
+			writeFixture(t, filepath.Join(home, place), []byte(text))
+		}
+		profile := core.NewHarnessProfile(core.HarnessKindDsh, home)
+		for _, test := range []struct {
+			backend core.TargetsTargetLocator
+			want    string
+		}{
+			{core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}, patch(profileCase.used, "/data, ")},
+			{core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman}, patch(profileCase.used, "")},
+			{core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}, patch(profileCase.used, "")},
+		} {
+			staged := t.TempDir()
+			if err := StageProfile(&profile, core.SkillSources{}, staged); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := OmitProfilePathGrants(core.HarnessKindDsh, staged, &test.backend); err != nil {
+				t.Fatal(err)
+			}
+			if got := filesUnder(t, staged); !slices.Equal(got, []string{earlier}) {
+				t.Errorf("%q staged %q", profileCase.files, got)
+			}
+			if got := readFixture(t, filepath.Join(staged, earlier)); got != test.want {
+				t.Errorf("%q on %v staged:\n%s\nwant:\n%s", profileCase.files, test.backend.Kind, got, test.want)
+			}
+		}
+		for place, text := range profileCase.files {
+			if got := readFixture(t, filepath.Join(home, place)); got != text {
+				t.Errorf("the profile's own %s changed:\n%s", place, got)
+			}
+		}
 	}
 }
 
@@ -302,11 +470,15 @@ func TestAProfileFileMjolnirCannotReadDoesNotStopTheSession(t *testing.T) {
 	}{
 		{core.HarnessKindOpenCode, "opencode.json", `{"timeout": , "permission": {"read": {"/data/*": "allow"}}}`},
 		{core.HarnessKindGrok, "config.toml", "permission = {\n  allow = [\"Read(/data/**)\"],\n}\n"},
+		{core.HarnessKindClaude, ".claude.json", `{"projects": {"/data": {"hasTrustDialogAccepted": true}`},
 	} {
 		path := filepath.Join(home, test.file)
 		writeFixture(t, path, []byte(test.profile))
 		if omitted, err := OmitProfilePathGrants(test.harness, home, &backend); err != nil || len(omitted) != 0 || readFixture(t, path) != test.profile {
 			t.Errorf("%s: omitted %q, %v; the file is now %s", test.file, omitted, err, readFixture(t, path))
+		}
+		if omitted, err := OmitProfileFolderTrust(test.harness, home, &backend); err != nil || omitted != 0 || readFixture(t, path) != test.profile {
+			t.Errorf("%s: omitted %d trusted folders, %v; the file is now %s", test.file, omitted, err, readFixture(t, path))
 		}
 	}
 }

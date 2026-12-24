@@ -114,7 +114,7 @@ func (g *collectionGit) Run(repository string, command *GitCommand) (GitOutput, 
 		stdout = []byte(strings.Repeat("d", 40) + "\n")
 	// No tracked file changed, so the index is the working tree.
 	case first == "diff" && has("--name-only"):
-	case first == "diff":
+	case first == "diff-index":
 		if g.payloadBarrier != nil {
 			g.payloadBarrier.wait()
 		}

@@ -536,6 +536,18 @@ func (c *ChatState) InputGeneration() uint64 {
 	return c.inputGeneration
 }
 
+// ComposerVersion stands for what one composer holds. It differs once the
+// text or attachments may have changed, or another composer has taken over.
+type ComposerVersion struct {
+	composer   *ChatState
+	generation uint64
+}
+
+// ComposerVersion is the composer's present version.
+func (c *ChatState) ComposerVersion() ComposerVersion {
+	return ComposerVersion{composer: c, generation: c.inputGeneration}
+}
+
 func (c *ChatState) encodedDraft() string {
 	composer := c.draftPayload()
 	// Already-durable legacy bytes stay durable until installation succeeds.

@@ -30,6 +30,7 @@ func TestWindowsStaleWorkerPreparationUploadsBeforePermitAndPromotionDoesNot(t *
 	}
 	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, Workspace: `workspaces\` + id, SSH: &core.SshTarget{Destination: "win.test", Os: core.SshHostOsWindows}}
 	held := false
+	missingRoot := false
 	uploads, promotions := 0, 0
 	executor := &workerTestExecutor{}
 	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -37,9 +38,16 @@ func TestWindowsStaleWorkerPreparationUploadsBeforePermitAndPromotionDoesNot(t *
 		case "detect target platform":
 			return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 		case "identify installed Mjolnir worker binary":
+			if missingRoot {
+				return core.CommandOutput{Status: 1}, nil
+			}
 			return core.CommandOutput{Stdout: []byte(strings.Repeat("0", 64))}, nil
 		case "verify shared Mjolnir worker":
 			return core.CommandOutput{Status: 1}, nil
+		case "publish and link Mjolnir worker":
+			if missingRoot && strings.Contains(strings.Join(command.Args, " "), "--require-root") {
+				return core.CommandOutput{}, errors.New("worker root does not exist")
+			}
 		case "install the prepared Mjolnir worker":
 			if !held {
 				return core.CommandOutput{}, errors.New("promotion without permit")
@@ -92,5 +100,29 @@ func TestWindowsStaleWorkerPreparationUploadsBeforePermitAndPromotionDoesNot(t *
 	}
 	if uploads != 1 || promotions != 1 {
 		t.Fatalf("uploads=%d promotions=%d", uploads, promotions)
+	}
+
+	// Unlike a wake, Resume may be reconstructing the worker root.
+	permit.Release()
+	held = false
+	missingRoot = true
+	cache := t.TempDir()
+	pin := filepath.Join(cache, digest, pinnedWorkerFileName())
+	if err := os.MkdirAll(filepath.Dir(pin), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pin, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{cacheRoot: cache, Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}: {Availability: WorkerBinaryAvailabilityLocal{Path: pin}},
+	}})
+	replacement, err := PrepareResumeWorkerBinary(executor, &deferred.Refresh)
+	if err != nil || replacement == nil {
+		t.Fatalf("prepare missing root: %v", err)
+	}
+	replacement.Close()
+	if uploads != 2 {
+		t.Fatalf("missing root uploads = %d", uploads-1)
 	}
 }

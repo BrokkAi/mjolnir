@@ -1748,6 +1748,10 @@ func (a *sessionActor) recoverWorker(cause error) {
 		slog.Debug("relay worker is still starting; leaving it running", "session_id", id)
 		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; relay worker is still recovering its durable state, so it was not restarted", cause)))
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
+	case WorkerRecoveryOutcomeKindMoveOwnsBoot:
+		slog.Debug("Move recovery owns the pending worker start; leaving it", "session_id", id)
+		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; the session's Move is still starting the worker, so it was not restarted", cause)))
+		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindAdmissionRefused:
 		refusal := outcome.AdmissionRefused
 		waiting := refusal.Cause
