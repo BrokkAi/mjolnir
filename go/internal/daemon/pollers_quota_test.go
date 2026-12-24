@@ -63,10 +63,11 @@ func quotaPollerWithStore(t *testing.T, stored []wiretypes.ProfileQuota) (*async
 
 // quotaPollerWithLauncher is quotaPollerWithStore whose Claude grant renewals
 // run launcher, so a test never reaches the managed Claude Code installation.
-// The poller ends with the test.
+// The poller and its checks end with the test, before the directories they use
+// are removed.
 func quotaPollerWithLauncher(t *testing.T, stored []wiretypes.ProfileQuota, launcher accounts.ClaudeLauncher) (*async.WatchSender[QuotaRefreshBatch], *async.MpscReceiver[QuotaUpdate]) {
 	t.Helper()
-	profiles, updates, _ := spawnQuotaRefresherWith(func(request *accounts.QuotaRefreshRequest) (wiretypes.ProfileQuota, bool) {
+	profiles, updates, stopped := spawnQuotaRefresherWith(func(request *accounts.QuotaRefreshRequest) (wiretypes.ProfileQuota, bool) {
 		for _, report := range stored {
 			if report.ProfileID == request.ProfileID {
 				return report, true
@@ -77,6 +78,7 @@ func quotaPollerWithLauncher(t *testing.T, stored []wiretypes.ProfileQuota, laun
 	t.Cleanup(func() {
 		profiles.Close()
 		updates.Close()
+		<-stopped
 	})
 	return profiles, updates
 }
@@ -263,13 +265,32 @@ func TestExtraProfilesAreProbedOnceAndNeverOnTheBatchSchedule(t *testing.T) {
 }
 
 // A Codex profile whose check hangs in its app-server until the test
-// creates `release` in `directory`, and a count of the checks started.
+// creates `release` in `directory`, and a count of the checks started. Closing
+// the poller waits for a running check instead of cancelling it, so the end of
+// the test creates `release` before any cleanup runs. The check also ends by
+// itself once the directory or this process is gone, or after a little over a
+// minute, so a killed test leaves nothing running.
 func hangingCodexProfile(t *testing.T, directory, profileID string) (accounts.QuotaRefreshRequest, func() int) {
 	t.Helper()
 	release := filepath.Join(directory, "release")
 	starts := filepath.Join(directory, "starts")
+	released := make(chan struct{})
+	context.AfterFunc(t.Context(), func() {
+		defer close(released)
+		_ = os.WriteFile(release, nil, 0o666)
+	})
+	t.Cleanup(func() { <-released })
+	// The product stops a check that has not answered within a minute
+	// (codexUsageRequestTimeout in internal/accounts), so none is held longer.
+	const pause = 50 * time.Millisecond
+	held := fmt.Sprintf("[ ! -e '%s' ] && [ -d '%s' ] && [ \"$n\" -lt %d ]", release, directory, time.Minute/pause)
+	if runtime.GOOS != "windows" {
+		// Git's shell on Windows may not know this process by its Windows id,
+		// so there only the limit ends the check of a killed test.
+		held += fmt.Sprintf(" && kill -0 %d 2>/dev/null", os.Getpid())
+	}
 	core.InstallFakeCommand(directory, "codex", fmt.Sprintf(
-		"#!/bin/sh\necho started >> '%s'\nwhile [ ! -e '%s' ]; do sleep 0.05; done\nexit 1\n", starts, release))
+		"#!/bin/sh\necho started >> '%s'\nn=0\nwhile %s; do n=$((n+1)); sleep %g; done\nexit 1\n", starts, held, pause.Seconds()))
 	request := probelessRequest(profileID)
 	request.AuthScheme = core.AuthSchemeNativeLogin{}
 	request.CodexSource = core.CodexQuotaSourceChatGptLogin{}
@@ -312,8 +333,6 @@ func TestASlowQuotaCheckHoldsUpNoOtherProfile(t *testing.T) {
 	release := filepath.Join(directory, "release")
 	slow, started := hangingCodexProfile(t, directory, "slow")
 	profiles, updates := quotaPollerWithStore(t, nil)
-	// A released check must not outlive the test: the poller waits for it.
-	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o666) })
 	first := quotaBatch(1, false, "fast")
 	first.Profiles = slices.Insert(first.Profiles, 0, slow)
 	profiles.SendReplace(first)
@@ -381,7 +400,6 @@ func TestARefreshAllRechecksAOneShotProbeThatWasRunning(t *testing.T) {
 	directory := t.TempDir()
 	extra, started := hangingCodexProfile(t, directory, "extra")
 	profiles, updates := quotaPollerWithStore(t, nil)
-	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(directory, "release"), nil, 0o666) })
 	first := quotaBatch(1, false, "a")
 	first.Extra = []accounts.QuotaRefreshRequest{extra}
 	profiles.SendReplace(first.clone())

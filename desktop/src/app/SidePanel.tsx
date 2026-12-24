@@ -3,7 +3,7 @@ import { Bot, Eye, FileDiff, Info, LoaderCircle, RotateCw, ShieldAlert, ShieldCh
 import { getSessionDiff } from '@/api/client';
 import type { NativeAgent, SessionDiff, SessionRow } from '@/api/types';
 import { describeError } from '@/features/conversation/format';
-import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
+import { selectSessionRow, serverNow, useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { isIdleAttention } from '@/stores/selectors';
 import { activeLocale, t, tc, tf, tn } from '@/l10n';
@@ -193,7 +193,7 @@ function SessionLine({ row, label, active }: { row: SessionRow; label: string; a
       <span className="mt-0.5"><AttentionGlyph {...displayAttention(row)} /></span>
       <span className="min-w-0 flex-1">
         <span className="block truncate font-medium">{row.title || row.id}</span>
-        <span className="block truncate text-[12px] text-muted">{snippet(row)}</span>
+        <span className="block truncate text-[12px] text-muted">{snippet(row, serverNow())}</span>
         <span className="block truncate text-[11px] text-muted">{label} · {row.profile_id} · {row.target_id}</span>
       </span>
     </button>
