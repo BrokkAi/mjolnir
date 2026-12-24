@@ -116,6 +116,7 @@ case "$1" in
     touch "$MJ_DATA_DIR/engine.recreated"
     echo idle > "$MJ_DATA_DIR/engine.state" ;;
   exec)
+    [ "$state" != exec-hang ] || exec sleep 300
     [ "$2" = '--detach' ] || exit 64
     [ -s "$MJ_DATA_DIR/daemon-container.json" ] || exit 65
     [ ! -e "$MJ_DATA_DIR/daemon.json" ] || exit 66
@@ -1277,6 +1278,31 @@ func TestCancellingThePlacementCheckOfARunningDaemonIsNotAnAnswer(t *testing.T) 
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("cancelling did not end the placement check")
+	}
+}
+
+// The client holds the startup lock while it reads the log of a failed launch,
+// so an engine that hangs then must not keep the failure from being reported.
+func TestAFailedLaunchIsReportedWhenTheEngineHangsOnItsLog(t *testing.T) {
+	if fakePodman(t, "MJ_TEST_HUNG_LAUNCH_LOG") {
+		return
+	}
+	engineState(t, "exec-hang")
+	launched := &launchedDaemon{container: &containerLaunch{
+		runtime: testContainerRuntime, containerID: testContainerID, containerName: "daemon",
+	}}
+	reported := make(chan error, 1)
+	go func() {
+		path, output := launched.outputSinceLaunch(context.Background(), "")
+		reported <- launched.failure("the launch failed", output, path)
+	}()
+	select {
+	case err := <-reported:
+		if !strings.Contains(err.Error(), "the launch failed; it reported:\ncould not read daemon logs: ") {
+			t.Fatalf("failure = %v", err)
+		}
+	case <-time.After(startNoticeDelay + 20*time.Second):
+		t.Fatal("the launch failure was never reported")
 	}
 }
 

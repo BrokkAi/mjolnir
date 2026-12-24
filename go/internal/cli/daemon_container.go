@@ -567,17 +567,17 @@ func stopContainer(ctx context.Context, runtime core.DaemonRuntime, name string)
 
 // containerLogTail is the last part of the daemon log inside the container,
 // for a launch failure (Rust `container::log_tail`).
-func containerLogTail(ctx context.Context, program, name string) string {
+func containerLogTail(ctx context.Context, program, name string) (string, error) {
 	output, err := containerEngine(ctx, program,
 		[]string{"exec", name, "tail", "-c", "65536", containerVolumeMount + "/daemon.log"})
 	if err == nil && output.Status.Success() {
-		return core.LossyUTF8(output.Stdout)
+		return core.LossyUTF8(output.Stdout), nil
 	}
 	logs, err := containerEngine(ctx, program, []string{"logs", "--tail", "60", name})
 	if err != nil {
-		return ""
+		return "", err
 	}
-	return core.LossyUTF8(logs.Stdout)
+	return core.LossyUTF8(logs.Stdout), nil
 }
 
 // execInContainer runs `mj <args>` inside the configured daemon container,
