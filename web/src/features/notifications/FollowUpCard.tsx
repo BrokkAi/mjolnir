@@ -6,7 +6,7 @@ import { acknowledgeWorkOnOpen, priorityActionKey, useSessionStore } from '../..
 import { useUiStore } from '../../stores/useUiStore';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
 import { LazyMessage } from './NotificationItem';
-import { priorityDestination, priorityMessageSelector, relativeTime } from './notificationsLogic';
+import { followUpLabel, priorityDestination, priorityMessageSelector, priorityTargetSessionId, relativeTime } from './notificationsLogic';
 import { newCommandId } from '../conversation/Composer';
 import { useState } from 'react';
 
@@ -25,7 +25,7 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
   workspaceName?: string;
   activity?: boolean;
 }) {
-  const targetSessionId = item.target_session_id || item.form?.holder || item.session_id;
+  const targetSessionId = priorityTargetSessionId(item);
   const draftKey = item.kind === 'native' ? item.id : `follow_up:${targetSessionId}`;
   const draft = useUiStore(state => state.replyDrafts[draftKey]);
   const pendingPriority = useSessionStore(state => Boolean(state.pendingPriorityActions[priorityActionKey(item, 'dismiss')]));
@@ -40,8 +40,7 @@ export function FollowUpCard({ item, row, now, onSkip, active, workspaceName, ac
   const error = draft?.error;
   const replyPending = Boolean(draft?.pending);
   const sessionName = row.title || row.id;
-  const answer = item.reasons?.includes('answer') === true;
-  const label = item.kind === 'native' ? t('Needs input') : answer ? t('Answer') : item.kind === 'update' ? t('Update') : t('Work complete');
+  const { label } = followUpLabel(item);
   const showEditor = item.actions.quick_reply === true || (activity && keepEditor);
   const reportError = (error: unknown) => useUiStore.getState().pushToast('error',
     tf('Could not update notifications: %s', error instanceof Error ? error.message : String(error)));

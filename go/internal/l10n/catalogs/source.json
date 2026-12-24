@@ -549,6 +549,28 @@
         ]
       }
     },
+    "question reply": {
+      "Accepted": {
+        "in": [
+          "internal/core/elicitation.go"
+        ]
+      },
+      "Cancelled": {
+        "in": [
+          "internal/core/elicitation.go"
+        ]
+      },
+      "Skipped": {
+        "in": [
+          "internal/core/elicitation.go"
+        ]
+      },
+      "[hidden]": {
+        "in": [
+          "internal/core/elicitation.go"
+        ]
+      }
+    },
     "queued command kind": {
       "config": {
         "in": [
@@ -751,6 +773,38 @@
       "Apple container": {
         "in": [
           "internal/client/settings_schema.go"
+        ]
+      }
+    },
+    "session end": {
+      "destroyed-with-data-loss": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "error": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "lost": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "parked": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "removed": {
+        "in": [
+          "internal/daemon/review_host_controller_environment.go"
+        ]
+      },
+      "stopped": {
+        "in": [
+          "internal/core/state.go"
         ]
       }
     },
@@ -1129,6 +1183,38 @@
       "same-host pipe": {
         "in": [
           "internal/core/state_session_move.go"
+        ]
+      }
+    },
+    "turn outcome": {
+      "completed, end of turn": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "completed, waiting for input": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "failed: %s": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "failed: quota limit reached": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "failed: unknown failure": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "interrupted": {
+        "in": [
+          "internal/core/state.go"
         ]
       }
     },
@@ -2301,17 +2387,31 @@
     "%s": {
       "in": [
         "internal/controller/controller_resume_restore.go",
+        "internal/core/review_verdict.go",
+        "internal/core/state.go",
         "internal/daemon/daemon_create.go",
         "internal/daemon/daemon_lifecycle.go",
         "internal/daemon/daemon_session_move.go",
         "internal/daemon/daemon_state.go",
+        "internal/reviewhost/review_host_dispatch.go",
         "internal/reviewhost/review_host_persist.go",
+        "internal/reviewhost/review_host_reviewer_child.go",
         "internal/server/server_actions.go",
         "internal/server/server_viewer_types.go",
         "internal/sessiontypes/lib.go",
         "internal/worker/acp_instructions.go",
         "internal/worker/acp_session_config.go",
         "internal/worker/worker_runtime_harness_launch.go"
+      ]
+    },
+    "%s\n\n%s": {
+      "in": [
+        "internal/core/elicitation.go"
+      ]
+    },
+    "%s\n%s": {
+      "in": [
+        "internal/core/elicitation.go"
       ]
     },
     "%s\nRunning · %s": {
@@ -3379,6 +3479,7 @@
     },
     "%s, %s": {
       "in": [
+        "internal/core/elicitation.go",
         "internal/core/state.go",
         "internal/profilecatalog/profile_catalog.go"
       ]
@@ -3475,6 +3576,10 @@
         "internal/cli/main.go",
         "internal/client/settings_detection.go",
         "internal/client/settings_machine_check.go",
+        "internal/controller/controller_lifecycle.go",
+        "internal/core/elicitation.go",
+        "internal/daemon/review_host_controller_environment.go",
+        "internal/review/driver.go",
         "internal/setup/doctor.go",
         "internal/setup/doctor_internal_inference.go",
         "internal/setup/doctor_ssh.go",
@@ -3829,11 +3934,11 @@
         "internal/cli/ec2_create.go"
       ]
     },
-    ".mj/keep/ size: %d byte (not saved on suspend)": {
+    "... and %d more": {
       "in": [
-        "internal/tui/dialogs_render.go"
+        "internal/tui/suspend_keep.go"
       ],
-      "other": ".mj/keep/ size: %d bytes (not saved on suspend)"
+      "other": "... and %d more"
     },
     ".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`": {
       "in": [
@@ -6169,11 +6274,6 @@
         "internal/tui/priority_cards.go"
       ]
     },
-    "Confirming discards all untracked files across this session (all repositories, linked worktrees, and files changed since preflight) while saving your Git checkpoint.": {
-      "in": [
-        "internal/tui/dialogs_render.go"
-      ]
-    },
     "Connect another computer over SSH so sessions can run there, bare or in its Podman or Docker.": {
       "in": [
         "internal/tui/actions.go"
@@ -7877,12 +7977,7 @@
         "internal/tui/workspaces.go"
       ]
     },
-    "Discard all untracked and suspend": {
-      "in": [
-        "internal/tui/dialogs_render.go"
-      ]
-    },
-    "Discard all untracked…": {
+    "Discard and suspend": {
       "in": [
         "internal/tui/dialogs_render.go"
       ]
@@ -8364,6 +8459,11 @@
     "Emit exactly one JSON object containing control credentials": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Empty directory": {
+      "in": [
+        "internal/tui/suspend_keep.go"
       ]
     },
     "Empty keeps the target's value.": {
@@ -9869,6 +9969,11 @@
         "internal/setup/doctor_sshd.go"
       ]
     },
+    "In the new image %s, Mjolnir found no working copy of these commands: %s. This upgrade is already committed, so it cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session": {
+      "in": [
+        "internal/daemon/daemon_restart.go"
+      ]
+    },
     "In workspace %s: %s": {
       "in": [
         "internal/tui/dashboard_standby.go"
@@ -10270,6 +10375,11 @@
         "internal/tui/wizards_picker.go"
       ]
     },
+    "Keep directory contents to discard (%s):": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Keep editing": {
       "in": [
         "internal/chat/components_dialog_core.go",
@@ -10639,7 +10749,8 @@
     },
     "Loading…": {
       "in": [
-        "internal/chat/chat_transcript_render.go"
+        "internal/chat/chat_transcript_render.go",
+        "internal/tui/suspend_keep.go"
       ]
     },
     "Local (Wolf)": {
@@ -10686,6 +10797,11 @@
     "Looking for usable runtimes on every machine…": {
       "in": [
         "internal/tui/setup_events.go"
+      ]
+    },
+    "Loose files in .mj/keep": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
       ]
     },
     "Lossy: text only; tool calls + reasoning dropped.": {
@@ -11043,6 +11159,11 @@
     "Mjolnir could not remove the worktree at %s: %s. Remove it with `git worktree remove --force %s`.": {
       "in": [
         "internal/controller/controller_resume_session.go"
+      ]
+    },
+    "Mjolnir could not tell which target created worker %s. It is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Mjolnir daemon %d is using an older development build; restarting it.": {
@@ -11802,7 +11923,8 @@
     },
     "No": {
       "in": [
-        "internal/chat/chat_elicitation.go"
+        "internal/chat/chat_elicitation.go",
+        "internal/core/elicitation.go"
       ]
     },
     "No %s home was found in the default or environment-overridden locations.": {
@@ -13602,6 +13724,7 @@
     },
     "Project %s is no longer configured.": {
       "in": [
+        "internal/tui/availability.go",
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
@@ -14995,6 +15118,7 @@
       "in": [
         "internal/tui/dialogs.go",
         "internal/tui/dialogs_render.go",
+        "internal/tui/suspend_keep.go",
         "internal/tui/wizards_projects.go",
         "internal/tui/wizards_render.go"
       ]
@@ -15182,7 +15306,13 @@
     },
     "Reviewer %d": {
       "in": [
+        "internal/review/driver.go",
         "internal/tui/review_settings.go"
+      ]
+    },
+    "Reviewer %d (session %s)": {
+      "in": [
+        "internal/review/driver.go"
       ]
     },
     "Reviewer %d effort": {
@@ -16796,16 +16926,6 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "Some untracked files could not be read to verify their contents.": {
-      "in": [
-        "internal/tui/dialogs_render.go"
-      ]
-    },
-    "Some untracked files could not be read, so their contents cannot be verified before discarding.": {
-      "in": [
-        "internal/tui/dialogs_render.go"
-      ]
-    },
     "Sort: Best match": {
       "in": [
         "internal/tui/resume.go"
@@ -17356,6 +17476,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Suspend deletes the keep directory without saving its contents.": {
+      "in": [
+        "internal/tui/suspend_keep.go"
+      ]
+    },
     "Suspend every active session first, saving a recovery copy of each, then stop the daemon. A session that does not suspend keeps the daemon running and is named": {
       "in": [
         "internal/cli/main.go"
@@ -17653,6 +17778,11 @@
     "TYPE": {
       "in": [
         "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "Tab browse · Enter open · ← up": {
+      "in": [
+        "internal/tui/suspend_keep.go"
       ]
     },
     "Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions": {
@@ -18380,6 +18510,16 @@
         "internal/cli/dashboard_startup_prompts.go"
       ]
     },
+    "The new image %s must have a working copy of each of these commands on its PATH: %s. A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image, then upgrade again": {
+      "in": [
+        "internal/daemon/daemon_restart.go"
+      ]
+    },
+    "The new image %s must have a working copy of each of these commands: %s. The replacement keeps the PATH of the session's current container, so Mjolnir looks for them only in these directories of the image: %s. A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image in one of those directories, then upgrade again": {
+      "in": [
+        "internal/daemon/daemon_restart.go"
+      ]
+    },
     "The operation ended before the prompt was ready; the draft is kept.": {
       "in": [
         "internal/chat/chat_composer.go"
@@ -18485,6 +18625,11 @@
       "in": [
         "internal/controller/controller_resume_in_place.go",
         "internal/controller/controller_resume_session.go"
+      ]
+    },
+    "The replacement keeps the PATH of the session's current container, which is empty, so it cannot find these commands in the new image %s: %s. Cancel this upgrade to keep the current container, or create a new session to use the image": {
+      "in": [
+        "internal/daemon/daemon_restart.go"
       ]
     },
     "The reply remains in the Notifications pane and this notice.": {
@@ -18973,6 +19118,11 @@
         "internal/controller/controller_resume_session.go"
       ]
     },
+    "This session": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "This session already has an operation in progress.": {
       "in": [
         "internal/tui/wizards_dashboard_begin.go"
@@ -18997,6 +19147,11 @@
     "This session failed without a recorded error.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "This session has no verified recovery copy to resume.": {
@@ -19026,6 +19181,11 @@
     "This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.": {
       "in": [
         "internal/daemon/daemon_resume.go"
+      ]
+    },
+    "This session is still starting, so it has no agent to restart yet. Wait for it to start, then retry.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
@@ -20339,7 +20499,8 @@
     },
     "Yes": {
       "in": [
-        "internal/chat/chat_elicitation.go"
+        "internal/chat/chat_elicitation.go",
+        "internal/core/elicitation.go"
       ]
     },
     "You asked": {
@@ -21053,6 +21214,11 @@
         "internal/chat/chat.go"
       ]
     },
+    "approval recording failed: %s": {
+      "in": [
+        "internal/reviewhost/review_host_resolve.go"
+      ]
+    },
     "archive yielded to daemon handoff": {
       "in": [
         "internal/daemon/daemon_lifecycle.go"
@@ -21063,6 +21229,11 @@
         "internal/tui/resume.go"
       ],
       "other": "archived · %d messages"
+    },
+    "at least %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
     },
     "at most 32 attached directories are allowed": {
       "in": [
@@ -24057,7 +24228,13 @@
     },
     "note: %s": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
+    "note: if a target's workspace_prefix has changed, put the old value back before you adopt the worker": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "nothing needs you": {
@@ -25330,6 +25507,11 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
+    "review persistence stopped": {
+      "in": [
+        "internal/reviewhost/review_host_reviewer_child.go"
+      ]
+    },
     "review profile %s is unavailable: %v": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -25348,6 +25530,11 @@
     "review started on %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "review state is not loaded": {
+      "in": [
+        "internal/reviewhost/review_host_reviewer_child.go"
       ]
     },
     "review: %s": {
@@ -25823,6 +26010,11 @@
     "since is after until": {
       "in": [
         "internal/server/server_api_turns.go"
+      ]
+    },
+    "size unknown": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "sizing failed": {
@@ -26424,6 +26616,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "the change could not be captured: %s": {
+      "in": [
+        "internal/reviewhost/review_host_dispatch.go"
+      ]
+    },
     "the container daemon no longer has a matching daemon-container.json owner record": {
       "in": [
         "internal/cli/daemon.go"
@@ -26592,7 +26789,7 @@
         "internal/cli/clapparse.go"
       ]
     },
-    "the harness made no session startup progress for %ds; use Restart agent to retry in the existing environment": {
+    "the harness made no session startup progress for %ds": {
       "in": [
         "internal/worker/worker_runtime_unix_dispatch.go"
       ]
@@ -26685,6 +26882,56 @@
     "the request body is larger than this request accepts (%d bytes)": {
       "in": [
         "internal/server/server_errors.go"
+      ]
+    },
+    "the reviewer failed to start: %s": {
+      "in": [
+        "internal/reviewhost/review_host_reviewer_child.go"
+      ]
+    },
+    "the reviewer finished without calling handback": {
+      "in": [
+        "internal/reviewhost/review_host_host.go"
+      ]
+    },
+    "the reviewer reported the review was blocked": {
+      "in": [
+        "internal/review/verdict.go"
+      ]
+    },
+    "the reviewer returned an empty report": {
+      "in": [
+        "internal/review/verdict.go"
+      ]
+    },
+    "the reviewer's session ended (%s)": {
+      "in": [
+        "internal/daemon/daemon_owner.go"
+      ]
+    },
+    "the reviewer's session ended (%s): %s": {
+      "in": [
+        "internal/daemon/daemon_owner.go"
+      ]
+    },
+    "the reviewer's session ended before the review was restored (%s)": {
+      "in": [
+        "internal/reviewhost/review_host_reviewer_child.go"
+      ]
+    },
+    "the reviewer's session was destroyed": {
+      "in": [
+        "internal/daemon/daemon_owner.go"
+      ]
+    },
+    "the reviewer's startup failed: %s": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
+    "the reviewer's turn ended (%s) without a handback": {
+      "in": [
+        "internal/daemon/daemon_delegation.go"
       ]
     },
     "the saved default names an unknown profile \"%s\"; name a profile_id": {
@@ -27650,6 +27897,16 @@
     "work completion acknowledgement": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "worker %s was created on target %s, but it is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "worker adopted; reattaching interrupted; check this instance's session state": {

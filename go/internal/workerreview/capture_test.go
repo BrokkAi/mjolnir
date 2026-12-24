@@ -3,8 +3,11 @@
 package workerreview
 
 import (
+	"bufio"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -12,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -1816,5 +1820,92 @@ func TestCommitLandedOnRemoteDefaultFollowsANonStandardRemoteHead(t *testing.T) 
 	otherCapture := PushCapture{Base: PushBaseMergeBase{Commit: other}, HeadCommit: afterOther}
 	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, other, otherCapture); err != nil || ok {
 		t.Fatalf("origin/main is not this remote's default branch: %v %v", ok, err)
+	}
+}
+
+// refWriteGit reports each update-ref just before it starts.
+type refWriteGit struct {
+	starting chan<- struct{}
+}
+
+func (g refWriteGit) Run(root string, command *checkpoint.GitCommand) (checkpoint.GitOutput, error) {
+	if command.Arguments[0] == "update-ref" {
+		g.starting <- struct{}{}
+	}
+	return checkpoint.SystemGit{}.Run(root, command)
+}
+
+// Another process that holds the lock of a reftable repository's refs, which
+// is one lock for all of them, must not make a launch fail (#2495).
+func TestTheSessionStartWaitsForAnotherProcessToReleaseTheRefLock(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	root := filepath.Join(t.TempDir(), "checkout")
+	git := checkpoint.SystemGit{}
+	version, err := CheckedGit(git, "", []string{"version"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Git has the setting since 2.47. An older Git runs the same steps on the
+	// files format, where the other process holds the lock of its own ref only.
+	format := []string{}
+	if parsed, ok := core.ParseGitVersion(string(version)); ok && slices.Compare(parsed[:], []uint32{2, 47, 0}) >= 0 {
+		format = []string{"--ref-format=reftable"}
+	}
+	testsGit("", append(append([]string{"init", "-q"}, format...), root)...)
+	testsGit(root, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "base")
+	linked := filepath.Join(filepath.Dir(root), "linked")
+	testsGit(root, "worktree", "add", "-q", "--detach", linked)
+
+	// The other process prepares a transaction in a linked worktree, which
+	// takes the lock, and holds it until it is told to commit.
+	holder := exec.Command("git", "-C", linked, "update-ref", "--stdin")
+	input, err := holder.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := holder.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = input.Close()
+		_ = holder.Wait()
+	}()
+	if _, err := io.WriteString(input, "start\ncreate refs/heads/other HEAD\nprepare\n"); err != nil {
+		t.Fatal(err)
+	}
+	answers := bufio.NewReader(output)
+	for _, want := range []string{"start: ok\n", "prepare: ok\n"} {
+		if answer, err := answers.ReadString('\n'); err != nil || answer != want {
+			t.Fatalf("the other process answered %q, %v; want %q", answer, err, want)
+		}
+	}
+	starting, result := make(chan struct{}, 1), make(chan error, 1)
+	go func() {
+		head, err := EnsureSessionStartHead(refWriteGit{starting}, root, "session")
+		if err == nil && head == nil {
+			err = errors.New("no start was recorded")
+		}
+		result <- err
+	}()
+	select {
+	case <-starting:
+	case err := <-result:
+		t.Fatalf("no start was written: %v", err)
+	}
+	// Time for Git to start, and well over the 100 ms that it waits by default.
+	time.Sleep(time.Second)
+	if _, err := io.WriteString(input, "commit\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatalf("the launch cannot record its start: %v", err)
+	}
+	if start, err := SessionStartHead(git, root, "session"); err != nil || start == nil {
+		t.Fatalf("the start was not recorded: %v, %v", start, err)
 	}
 }

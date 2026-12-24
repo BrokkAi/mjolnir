@@ -417,6 +417,15 @@ func TestMovePreparationWireOmitsRecoveryFieldForOlderClients(t *testing.T) {
 	requireNoError(t, decodeOlderMovePreparation(oldWire))
 	var roundTripped core.MovePreparation
 	requireNoError(t, json.Unmarshal(oldWire, &roundTripped))
+	unreadable := ordinary
+	unreadable.SkipKeepSizes = []core.SkipKeepSize{{Path: "cache", Bytes: 1}}
+	unreadable.SuspendPreflight = &core.SuspendPreflight{
+		KeepSizeGaps: core.KeepSizeGaps{KeepDirBytesIncomplete: true, IncompleteSkipKeepPaths: []string{"cache"}},
+		DryRun:       &core.DryRunEstimate{},
+	}
+	unreadableWire, err := core.SerdeJSON(unreadable)
+	requireNoError(t, err)
+	requireNoError(t, decodeOlderMovePreparation(unreadableWire))
 	if !reflect.DeepEqual(roundTripped, ordinary) {
 		t.Fatalf("%+v != %+v", roundTripped, ordinary)
 	}

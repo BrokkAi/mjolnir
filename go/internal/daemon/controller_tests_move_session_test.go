@@ -366,7 +366,7 @@ func TestMoveOutcomePublishesSafeRecoveryAndClearsItAfterASuccessfulRetry(t *tes
 	operation.Selection.AdditionalMounts = &requestedSelection
 	for attempt := range 2 {
 		operation.CaptureContainerSettings(ctl.State.Sessions.Index(session.ID))
-		moveSessionMust(t, store.AcceptMoveOperation(&operation, attempt == 0))
+		moveSessionMust(t, store.AcceptMoveOperation(&operation, attempt == 0, nil))
 		current := ctl.State.Sessions.GetMut(session.ID)
 		current.ResourceAllocation = requestedSize
 		current.AdditionalMounts = slicesClone(requestedMounts)
@@ -602,6 +602,175 @@ func TestRetryingAnInterruptedInPlaceMoveResumesTheSameOperation(t *testing.T) {
 	if hold := moveSessionSnapshot(t, relayRoot).InPlaceMoveHold; hold != nil {
 		t.Fatalf("the relay still holds the dispatch: %+v", hold)
 	}
+}
+
+// A session on a bare target can keep container settings saved for a later
+// container. Accepting an in-place Move removes them, and nothing else records
+// what they were, so the conversation says it once however the Move ends: on
+// its own, by a retry, or under the next daemon.
+func TestInPlaceMoveOnABareTargetSaysOnceWhichContainerSettingsItDropped(t *testing.T) { //nolint:tparallel // the defers run only in the serial child; the parent runs parallel subtests
+	skipLocalBareOnWindows(t)
+	const marker = "MJ_IN_PLACE_DROPPED_SETTINGS_CHILD"
+	if _, isChild := os.LookupEnv(marker); !isChild {
+		t.Parallel()
+		testName := t.Name()
+		cases := [][2]string{{"both", "unchanged"}, {"both", "other bare target"}}
+		for _, saved := range []string{"none", "size", "directories", "both"} {
+			for _, flow := range []string{"completed", "retried", "recovered"} {
+				cases = append(cases, [2]string{saved, flow})
+			}
+		}
+		for _, test := range cases {
+			t.Run(test[0]+"/"+test[1], func(t *testing.T) {
+				t.Parallel()
+				runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(moveSessionModule, testName)).
+					Env("MJ_WORKER_BINARY", controller.FakeWorkerDispatcher()).
+					IsolatedStore(t.TempDir()).
+					Env(marker, "1").
+					Env("MJ_DROPPED_SETTINGS_SAVED", test[0]).
+					Env("MJ_DROPPED_SETTINGS_FLOW", test[1]).
+					Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10)))
+			})
+		}
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	saved, flow := os.Getenv("MJ_DROPPED_SETTINGS_SAVED"), os.Getenv("MJ_DROPPED_SETTINGS_FLOW")
+	fixture := controller.TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	defer fixture.Drop()
+	ctl := &fixture.Controller
+	ctl.Config.Targets["other-bare"] = core.TargetTemplateLocalBare{}
+	moveSessionMust(t, ctl.Config.Save())
+	record := *ctl.State.Sessions.Index(core.LatchRelaySession)
+	if saved == "size" || saved == "both" {
+		record.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
+	}
+	if saved == "directories" || saved == "both" {
+		record.AdditionalMounts = []core.AdditionalMount{
+			{Source: "/saved/library", Destination: "/library", Access: core.MountAccessRo},
+			{Source: "/saved/data", Destination: "/data", Access: core.MountAccessRw},
+		}
+	}
+	moveSessionMust(t, store.SaveSession(&record))
+	ctl.State.Sessions.Insert(record.ID, record)
+	want := map[string]string{
+		"size":        "This session's container size doesn't apply on a bare target and was dropped.",
+		"directories": "This session's attached directories /saved/library, /saved/data don't apply on a bare target and were dropped.",
+		"both":        "This session's container size and attached directories /saved/library, /saved/data don't apply on a bare target and were dropped.",
+	}[saved]
+
+	relayRoot := worker.SeedSourceRelay(fixture.WorkerRoot)
+	channels := controller.StartSourceRelayManager(ctx, relayRoot)
+	runtime := func() *RuntimeState {
+		return moveTestRuntime(t, controller.Controller{Config: core.DeepClone(ctl.Config), State: ctl.State}, channels.Control)
+	}
+	profile := controller.InPlaceDestinationProfile
+	selection := core.MoveSelection{SessionID: record.ID, ProfileID: &profile, SkipKeepPaths: []string{}}
+	outcome, operationID := "completed", ""
+	switch flow {
+	case "unchanged":
+		outcome, profile = "unchanged", controller.InPlaceSourceProfile
+	case "other bare target":
+		other := "other-bare"
+		selection.TargetTemplateID = &other
+	case "retried", "recovered":
+		// The daemon that accepted the Move ends before the worker's answer
+		// reaches it, and so before it delivers a notice.
+		moveSessionMust(t, os.WriteFile(filepath.Join(relayRoot, "lose-in-place-restart-reply"), []byte("test"), 0o666))
+		preparation, err := runtime().PrepareMoveSession(ctx, selection)
+		moveSessionMust(t, err)
+		admission := store.SessionAdmission(record.ID)
+		interrupted, err := ctl.MoveSessionManagedControlledWithAdmission(ctx, &admission, profilecatalog.NewProfileCatalog(ctx),
+			core.MoveSessionRequest{Preparation: preparation}, nil, moveSessionRecordingExecutor(), &channels.Control, func() {}, controller.LifecycleWorker{})
+		moveSessionMust(t, err)
+		if interrupted.Outcome != "interrupted" {
+			t.Fatalf("outcome = %+v, want interrupted", interrupted)
+		}
+		operationID = interrupted.OperationID
+		moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
+		ctl.State, err = store.LoadState()
+		moveSessionMust(t, err)
+		channels = controller.StartSourceRelayManager(ctx, relayRoot)
+	}
+
+	state := runtime()
+	if flow == "recovered" {
+		_, err := state.recoverMoves(ctx, []core.MoveOperation{moveSessionLoadMove(t)}, nil, nil)
+		moveSessionMust(t, err)
+		for deadline := time.Now().Add(20 * time.Second); moveSessionLoadMove(t).Phase != core.MovePhaseCompleted; {
+			if time.Now().After(deadline) {
+				t.Fatalf("the Move was not recovered: %+v", moveSessionLoadMove(t))
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	} else {
+		preparation, err := state.PrepareMoveSession(ctx, selection)
+		moveSessionMust(t, err)
+		moved, err := state.MoveSession(ctx, core.MoveSessionRequest{Preparation: preparation})
+		moveSessionMust(t, err)
+		if moved.Outcome != outcome {
+			t.Fatalf("outcome = %+v, want %s", moved, outcome)
+		}
+		if operationID != "" && moved.OperationID != operationID {
+			t.Fatalf("the retry ran as %s, want %s", moved.OperationID, operationID)
+		}
+		operationID = moved.OperationID
+	}
+	if stored := moveSessionLoadSession(t); stored.ResourceAllocation != nil || len(stored.AdditionalMounts) != 0 {
+		t.Fatalf("the settings stayed saved: %+v, %+v", stored.ResourceAllocation, stored.AdditionalMounts)
+	}
+
+	handle, err := channels.Control.WaitForSession(ctx, record.ID, 5*time.Second)
+	moveSessionMust(t, err)
+	// lines are the conversation's lines about the settings, by command, and
+	// words is the last of them as it is translated.
+	var words *l10n.Message
+	lines := func() map[string]string {
+		moveSessionMust(t, handle.SyncNow(ctx))
+		projection, err := store.LoadMaterializedSession(record.ID)
+		moveSessionMust(t, err)
+		found := map[string]string{}
+		for _, item := range projection.Transcript {
+			if body, ok := item.Body.(core.TranscriptBodySystem); ok && strings.Contains(body.Text, "dropped") {
+				if body.Words == nil || body.Words.English() != body.Text {
+					t.Fatalf("the line cannot be translated: %+v", body)
+				}
+				words, found[item.StableID] = body.Words, body.Text
+			}
+		}
+		return found
+	}
+	command := operationID + "-settings-notice"
+	expected := map[string]string{}
+	if want != "" {
+		expected["system:notice:"+command] = want
+	}
+	// The Move's own end delivers the line; nothing else asks for it here.
+	queued := func() []store.SessionNotice {
+		notices, err := store.LoadSessionNotices(record.ID)
+		moveSessionMust(t, err)
+		return notices
+	}
+	for deadline := time.Now().Add(20 * time.Second); len(queued()) != 0; {
+		if time.Now().After(deadline) {
+			t.Fatalf("the notice was not delivered: %+v", queued())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := lines(); !reflect.DeepEqual(got, expected) {
+		t.Fatalf("the conversation says %q, want %q", got, expected)
+	}
+	if want != "" {
+		// A daemon that ends between recording the line and forgetting the
+		// notice delivers it again.
+		_, err := handle.Submit(ctx, command, core.RecordNoticeOf(*words))
+		moveSessionMust(t, err)
+		if got := lines(); !reflect.DeepEqual(got, expected) {
+			t.Fatalf("after a second delivery the conversation says %q, want %q", got, expected)
+		}
+	}
+	moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
 }
 
 // A worker that predates staged reloads can hold a Move whose restart already

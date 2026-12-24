@@ -1018,7 +1018,7 @@ func suspendAllSessions(ctx context.Context, discardUntracked bool) (int, error)
 				defer existing.Close()
 				consent := core.SuspendConsent{}
 				if discardUntracked {
-					consent.DiscardUntracked = core.UntrackedConsent{Kind: core.ConsentAny}
+					consent.DiscardUntracked = true
 				}
 				return existing.SuspendSessionWithConsent(ctx, id, consent)
 			}()
@@ -1613,10 +1613,10 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		ClearResourceAllocation: args.clearResources,
 	}
 	if args.discardUntracked {
-		selection.Consent.DiscardUntracked = core.UntrackedConsent{Kind: core.ConsentAny}
+		selection.Consent.DiscardUntracked = true
 	}
 	if args.abortOperation {
-		selection.Consent.AbortOperations = core.OperationConsent{Kind: core.ConsentAny}
+		selection.Consent.AbortOperations = true
 	}
 	preparation, err := func() (core.MovePreparation, error) {
 		api, err := daemon.HTTP(ctx)
@@ -1692,9 +1692,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 	}
 	if !args.json && len(preparation.SkipKeepSizes) > 0 {
 		fmt.Fprintln(os.Stderr, l10n.T("Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw checkout):"))
-		for _, skipped := range preparation.SkipKeepSizes {
-			fmt.Fprintf(os.Stderr, "  %s (%s)\n", skipped.Path, core.FormatBytes(skipped.Bytes))
-		}
+		fmt.Fprint(os.Stderr, formatSkipKeepSizes(preparation.SkipKeepSizes, preparation.SuspendPreflight))
 	}
 	pending := len(preparation.QueuedCommands)
 	var queue *core.ResumeQueueDisposition
@@ -2162,6 +2160,16 @@ func confirmMovePrompt(ctx context.Context) (bool, error) {
 	return strings.EqualFold(strings.TrimSpace(line), "y"), nil
 }
 
+// formatSkipKeepSizes is one line for each keep path a Move leaves out.
+func formatSkipKeepSizes(sizes []core.SkipKeepSize, preflight *core.SuspendPreflight) string {
+	var out strings.Builder
+	for _, skipped := range sizes {
+		incomplete := preflight != nil && slices.Contains(preflight.IncompleteSkipKeepPaths, skipped.Path)
+		fmt.Fprintf(&out, "  %s (%s)\n", skipped.Path, keepSizeLabel(skipped.Bytes, incomplete, core.FormatBytes, core.FormatBytesDown))
+	}
+	return out.String()
+}
+
 // formatMoveDryRun is what `mj move --dry-run` prints without `--json`.
 func formatMoveDryRun(route *core.RoutePreview, skipKeepSizes []core.SkipKeepSize, preflight *core.SuspendPreflight) string {
 	var out strings.Builder
@@ -2170,13 +2178,18 @@ func formatMoveDryRun(route *core.RoutePreview, skipKeepSizes []core.SkipKeepSiz
 	}
 	if len(skipKeepSizes) > 0 {
 		out.WriteString(l10n.T("Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw checkout):") + "\n")
-		for _, skipped := range skipKeepSizes {
-			fmt.Fprintf(&out, "  %s (%s)\n", skipped.Path, core.FormatBytes(skipped.Bytes))
-		}
+		out.WriteString(formatSkipKeepSizes(skipKeepSizes, preflight))
 	}
 	if preflight != nil {
 		out.WriteString(l10n.F("Untracked files: %d, nested repositories: %d, untracked stashes: %d",
-			len(preflight.Untracked)+len(preflight.KeepDirEntries), len(preflight.NestedRepositories), len(preflight.UntrackedStashes)) + "\n")
+			len(preflight.Untracked), len(preflight.NestedRepositories), len(preflight.UntrackedStashes)) + "\n")
+		if len(preflight.KeepDirs) > 0 && preflight.DryRun != nil {
+			out.WriteString(l10n.F("Keep directory contents to discard (%s):",
+				keepSizeLabel(preflight.DryRun.KeepDirBytes, preflight.KeepDirBytesIncomplete, core.FormatBytes, core.FormatBytesDown)) + "\n")
+			for _, dir := range preflight.KeepDirs {
+				fmt.Fprintf(&out, "  - %s\n", dir.Title)
+			}
+		}
 		if preflight.HasBlockers() {
 			out.WriteString(l10n.T("Blockers:") + "\n")
 			for _, blocker := range preflight.Blockers {
@@ -3109,6 +3122,23 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 			}
 			fmt.Printf("%s\t%s\t%s\t%s\n", candidate.SessionID, candidate.TargetTemplateID, instance, metadata)
 		}
+		guessed := false
+		for _, candidate := range scan.Candidates {
+			// Only adopting a worker acts on the target and the guess.
+			if candidate.TrackedSession != nil {
+				continue
+			}
+			if len(candidate.OtherTargets) != 0 {
+				fmt.Fprintln(os.Stderr, l10n.F("note: %s", chosenTargetNote(&candidate)))
+			}
+			if candidate.GuessedWorkspace != "" {
+				guessed = true
+				warnGuessedWorkspace(candidate.SessionID, candidate.TargetTemplateID, candidate.GuessedWorkspace)
+			}
+		}
+		if guessed {
+			fmt.Fprintln(os.Stderr, l10n.T("note: if a target's workspace_prefix has changed, put the old value back before you adopt the worker"))
+		}
 		if scan.HiddenOtherInstances > 0 {
 			fmt.Fprintln(os.Stderr, l10n.Count(scan.HiddenOtherInstances,
 				"note: %d worker created by other or unknown instances were not listed; pass --all-instances to include them",
@@ -3142,6 +3172,9 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 				installed = true
 				mu.Unlock()
 				fmt.Fprintln(os.Stderr, l10n.F("adopted worker %s; reattaching", event.SessionID))
+				if event.GuessedWorkspace != "" {
+					warnGuessedWorkspace(event.SessionID, command.target, event.GuessedWorkspace)
+				}
 			}
 		})
 		if interrupted.Err() != nil && ctx.Err() == nil {
@@ -3166,6 +3199,25 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 		return nil
 	}
 	return nil
+}
+
+// chosenTargetNote says that a scan chose the target it lists a worker under,
+// and which others it could be.
+func chosenTargetNote(candidate *core.RecoveryCandidate) string {
+	others := strings.Join(candidate.OtherTargets, ", ")
+	if candidate.Ownership == nil {
+		return l10n.F("Mjolnir could not tell which target created worker %s. It is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.",
+			candidate.SessionID, candidate.TargetTemplateID, others)
+	}
+	return l10n.F("worker %s was created on target %s, but it is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.",
+		candidate.SessionID, core.SanitizeTerminalText(candidate.Ownership.TargetTemplateID), candidate.TargetTemplateID, others)
+}
+
+// warnGuessedWorkspace says that recovery assumed a worker's workspace, for
+// scan and adopt alike.
+func warnGuessedWorkspace(sessionID, targetID, workspace string) {
+	fmt.Fprintln(os.Stderr, l10n.F("warning: %s", l10n.F("worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.",
+		sessionID, core.SanitizeTerminalText(workspace), targetID)))
 }
 
 // printSetupInstructions prints mj-setup's host preparation instructions for

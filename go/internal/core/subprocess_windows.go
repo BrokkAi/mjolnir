@@ -38,6 +38,11 @@ func prepareOwnedGroup(command *exec.Cmd) {
 // descendants.
 func killProcessGroup(int) {}
 
+// terminateProcessGroup asks nothing on Windows: the only request a console
+// program gets is a console event, and a captured child does not share this
+// process's console.
+func terminateProcessGroup(int) bool { return false }
+
 // OwnedJob is a Windows job object that kills its processes when closed
 // (Rust's OwnedJob).
 type OwnedJob struct {
@@ -72,8 +77,13 @@ func spawnOwnedChild(command *exec.Cmd) (*childJob, error) {
 // command does that here: Windows closes it when this process ends. A process
 // that is killed after it created the command and before it assigned the job
 // leaves the command behind, suspended, with none of its code run (#2349).
-func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd) (ProcessOutput, error) {
-	return Capture(ctx, command)
+//
+// Once stdout or stderr passes maxBytes, the job is closed and the call fails.
+func CaptureUntilOwnerExits(ctx context.Context, command *exec.Cmd, maxBytes int) (ProcessOutput, error) {
+	// A descendant can hold the output pipes for as long as it runs. Closing
+	// the job then ends it.
+	command.WaitDelay = ioDrainTimeout
+	return captureLimited(ctx, command, maxBytes)
 }
 
 // killAndReap kills a started command and waits for it.

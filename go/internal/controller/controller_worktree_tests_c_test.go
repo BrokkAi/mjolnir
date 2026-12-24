@@ -127,8 +127,9 @@ func TestManagedRawWorktreeInheritsUpstreamAndCleansUpOwnedArtifacts(t *testing.
 	if wtcExists(worktree.WorktreeRoot) {
 		t.Fatal("the worktree was not removed")
 	}
-	if wtcExists(filepath.Join(repository, ".mj")) {
-		t.Fatal(".mj was not removed")
+	// Another session can be about to create its checkout there.
+	if !wtcExists(filepath.Join(repository, ".mj/worktrees")) {
+		t.Fatal("the shared .mj/worktrees directory was removed")
 	}
 	if branchExists(repository, worktree.Branch) {
 		t.Fatal("the session branch was not deleted")
@@ -147,8 +148,9 @@ func TestRetiredWorktreeCanBeRecreatedFromItsRetainedBranch(t *testing.T) {
 	if wtcExists(worktree.WorktreeRoot) {
 		t.Fatal("the worktree was not removed")
 	}
-	if wtcExists(filepath.Join(repository, ".mj")) {
-		t.Fatal(".mj was not removed")
+	// Another session can be about to create its checkout there.
+	if !wtcExists(filepath.Join(repository, ".mj/worktrees")) {
+		t.Fatal("the shared .mj/worktrees directory was removed")
 	}
 	if !branchExists(repository, worktree.Branch) {
 		t.Fatal("the session branch must survive: later checkpoints are deltas against it")
@@ -207,7 +209,6 @@ func TestRetiringARemoteWorktreePrunesRegistrationAfterTargetRemovedCheckout(t *
 		"check managed worktree path",
 		"check managed worktree path",
 		"remove missing managed worktree registration",
-		"remove empty managed worktree directories",
 	}
 	if !slices.Equal(purposes, want) {
 		t.Fatalf("purposes = %q, want %q", purposes, want)
@@ -682,8 +683,9 @@ func TestCancelledNewSessionCleanupRemovesManagedWorktreeAndBranch(t *testing.T)
 	if wtcExists(worktree.WorktreeRoot) {
 		t.Fatal("the worktree was not removed")
 	}
-	if wtcExists(filepath.Join(repository, ".mj")) {
-		t.Fatal(".mj was not removed")
+	// Another session can be about to create its checkout there.
+	if !wtcExists(filepath.Join(repository, ".mj/worktrees")) {
+		t.Fatal("the shared .mj/worktrees directory was removed")
 	}
 	if branchExists(repository, worktree.Branch) {
 		t.Fatal("the session branch was not deleted")

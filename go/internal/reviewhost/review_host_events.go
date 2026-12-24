@@ -13,6 +13,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -89,6 +90,9 @@ type HostEventView struct {
 	// WorkerReviewOpen is whether the worker's relay currently considers a
 	// review open.
 	WorkerReviewOpen *bool
+	// ReviewTools is whether the worker gave its harness the review tools,
+	// nil when its view does not say.
+	ReviewTools *bool
 }
 
 // HostEventReviewOpenPublished: a `SetReviewOpen` publication finished.
@@ -218,7 +222,7 @@ type HostEventCloseChild struct {
 // The role it served fails unless it already has an outcome.
 type HostEventChildEnded struct {
 	ChildSessionID string
-	Reason         string
+	Reason         l10n.Message
 }
 
 // HostEventReviewerFinished is a reviewer's report.
@@ -233,7 +237,7 @@ type HostEventReviewerFinished struct {
 // saved.
 type HostEventReviewerEndNotSaved struct {
 	ChildSessionID string
-	Reason         string
+	Reason         l10n.Message
 	Error          string
 }
 
@@ -259,7 +263,7 @@ type HostEventRoleFailed struct {
 	Epoch          uint64
 	Role           string
 	ChildSessionID *string
-	Reason         string
+	Reason         l10n.Message
 }
 
 // HostEventRetryPushDelivery: delivery of a push verdict is tried again.
@@ -482,7 +486,7 @@ type StandingReadRestored struct{}
 // outcome.
 type StandingReadEnded struct {
 	ChildSessionID string
-	Reason         string
+	Reason         l10n.Message
 }
 
 func (StandingReadRestored) isStandingRead() {}
@@ -491,7 +495,7 @@ func (StandingReadEnded) isStandingRead()    {}
 func (StandingReadRestored) String() string { return "Restored" }
 
 func (r StandingReadEnded) String() string {
-	return fmt.Sprintf("Ended { child_session_id: %s, reason: %s }", core.RustDebugString(r.ChildSessionID), core.RustDebugString(r.Reason))
+	return fmt.Sprintf("Ended { child_session_id: %s, reason: %s }", core.RustDebugString(r.ChildSessionID), core.RustDebugString(r.Reason.English()))
 }
 
 // PersistenceCompletion is what the host does when a save finishes. Each names
@@ -881,7 +885,7 @@ type ReviewerReport interface{ isReviewerReport() }
 type ReviewerReportAnswer struct{ Text string }
 
 // ReviewerReportFailed: it ended without one; Reason says why.
-type ReviewerReportFailed struct{ Reason string }
+type ReviewerReportFailed struct{ Reason l10n.Message }
 
 func (ReviewerReportAnswer) isReviewerReport() {}
 func (ReviewerReportFailed) isReviewerReport() {}
@@ -921,7 +925,7 @@ type ReviewSlot struct {
 	// waited in QueuedOutcomes, with the reason. That handback is their
 	// outcome, so no standing read is made yet; the entry moves to the save
 	// of that handback, which reports the end again if the save fails.
-	EndedWhileQueued map[string]string
+	EndedWhileQueued map[string]l10n.Message
 }
 
 // release is Rust dropping a ReviewSlot: the background hold is released and
@@ -974,7 +978,7 @@ type PendingOutcome struct {
 // `(String, String)`).
 type ChildEnd struct {
 	ChildSessionID string
-	Reason         string
+	Reason         l10n.Message
 }
 
 // TakeRetryDelay is the wait before the next retry of anything this review
@@ -1236,6 +1240,9 @@ type SessionWatch struct {
 	Materialized *core.MaterializedSession
 	// Protocol is the worker's protocol as of the latest view.
 	Protocol *uint32
+	// ReviewTools is whether the worker gave its harness the review tools;
+	// nil when the latest view does not say.
+	ReviewTools *bool
 }
 
 // HostLoop is the host's task: it processes events in order until a shutdown

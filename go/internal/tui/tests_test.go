@@ -3045,9 +3045,7 @@ func TestIdleManagedCloneSuspensionPreflightsUntrackedInventory(t *testing.T) {
 	preflight := suspendPreflight("session-1")
 	preflight.Interrupting = true
 	preflight.Untracked = append(preflight.Untracked, core.UntrackedPath{
-		Path:     "notes.txt",
-		Bytes:    0,
-		Identity: core.NewFileIdentity(""),
+		Path: "notes.txt",
 	})
 	expectedConsent := preflight.ShownConsent()
 	requireDashboardAction(t, dashboard.ApplySuspendPreflight(requestID, preflight), DashboardActionNone{})

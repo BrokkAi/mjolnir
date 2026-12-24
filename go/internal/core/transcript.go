@@ -569,6 +569,12 @@ type TranscriptBodyMessage struct {
 
 type TranscriptBodyUser struct {
 	Content []json.RawMessage `json:"content"`
+	// Words is Content's text in pieces, for the reply to a question. Only
+	// the session's worker writes them, in the event that resolves the
+	// question: the worker also packs the session's archive, and one that
+	// does not know the field refuses it there. Agents read Content, which
+	// is English.
+	Words *l10n.Message `json:"words,omitempty"`
 }
 
 type TranscriptBodyAgent struct {

@@ -275,6 +275,7 @@ func (p PendingElicitations) registerCommandLoop(request core.ElicitationRequest
 	}
 	return &CommandLoopQuestion{
 		ElicitationRequest: request,
+		words:              words,
 		bridge:             p.bridge,
 		lifetime:           lifetime,
 	}
@@ -585,6 +586,8 @@ type commandLoopLifetime struct {
 // request (Rust Deref).
 type CommandLoopQuestion struct {
 	core.ElicitationRequest
+	// words is the request's texts in pieces.
+	words    *core.ElicitationWords
 	bridge   *PendingBridge
 	lifetime *commandLoopLifetime
 }

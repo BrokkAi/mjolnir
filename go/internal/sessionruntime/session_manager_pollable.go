@@ -48,14 +48,5 @@ func SessionTargetIsPollable(session *core.SessionRecord) bool {
 	if core.TestFixturesEnabled() {
 		pollabilityVisits.Add(1)
 	}
-	if !session.State.IsActive() {
-		return false
-	}
-	switch session.State {
-	case core.SessionStateError, core.SessionStateStartupCleanup, core.SessionStateProvisioning,
-		core.SessionStateDestroying, core.SessionStateParked:
-		return false
-	default:
-	}
-	return session.Target != nil
+	return session.State.HasRelayActor() && session.Target != nil
 }

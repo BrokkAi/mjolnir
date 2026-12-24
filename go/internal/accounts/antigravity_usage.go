@@ -116,7 +116,7 @@ func AntigravityUsageQuery(ctx context.Context, home string, environment map[str
 	// agy does not notice that the daemon died (#2272). Its updater runs in a
 	// session of its own, which this would not end; ConfigureHomeEnvironment
 	// has turned the updater off.
-	output, err := core.CaptureUntilOwnerExits(ctx, command)
+	output, err := core.CaptureUntilOwnerExits(ctx, command, math.MaxInt)
 	if err != nil {
 		return nil, fmt.Errorf("run agy /usage: %w", err)
 	}

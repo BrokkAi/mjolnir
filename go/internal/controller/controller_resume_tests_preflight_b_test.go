@@ -344,3 +344,49 @@ type preflightPrepared struct {
 }
 
 func (p preflightPrepared) unpack() (preparedMirrorArchive, error) { return p.archive, p.err }
+
+// Resume builds its archive from the published mirror, and the archive refuses
+// a plain directory that carries Git state.
+func TestHistoryOnlyMirrorOfPlainDirectoryPreparesResumeArchive(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	directory := t.TempDir()
+	resolved, err := core.ResolveLocalDirectory(directory, core.ProcessExecutor{})
+	requireNoError(t, err)
+	project := mjimport.DirectorySnapshot(&resolved)
+	session := RawSessionOn("local-bare", directory)
+	session.Project = &project
+	id := session.ID
+	controller := preflightController(ResumeCompatibilityConfig(), session)
+	requireNoError(t, store.SaveState(&controller.State))
+	projection := core.MaterializedSessionEmpty(id)
+	requireNoError(t, store.SaveMaterializedSession(&projection))
+	preflightPublishManifest(t, id, 1, "one", &checkpoint.Manifest{
+		Files:       MirrorGitParts(id, nil),
+		Trigger:     "test",
+		Git:         core.GitCaptureCaptured{},
+		HistoryOnly: true,
+	})
+	current := controller.State.Sessions.GetShared(id)
+	selected, err := selectRestoreSource(current, &controller.Config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	prepared, err := store.WorkerTestScopeAsync(ctx, id, func(ctx context.Context) preflightPrepared {
+		owner, err := store.Require(ctx, id)
+		requireNoError(t, err)
+		gate, _ := owner.Admission().GateAndSession()
+		guard, err := gate.ProjectMemorySyncSlot(id).Checkpoint(ctx)
+		requireNoError(t, err)
+		defer guard.Release()
+		archive, err := controller.prepareMirrorArchive(current, &selected, false, nil, guard)
+		return preflightPrepared{archive: archive, err: err}
+	}).unpack()
+	requireNoError(t, err)
+	defer prepared.Archive.Close()
+	repositories := prepared.Archive.Manifest.Repositories
+	if len(repositories) != 1 || !repositories[0].Metadata.PlainDirectory {
+		t.Fatalf("repositories = %+v, want one plain directory", repositories)
+	}
+}

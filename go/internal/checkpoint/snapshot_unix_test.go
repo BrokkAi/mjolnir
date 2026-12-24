@@ -10,7 +10,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -102,7 +104,7 @@ func TestLegacyGitIgnoresExternalNewlineRegistrationOnlyForInCloneScope(t *testi
 	}
 }
 
-func TestUntrackedRawInventoryUsesMetadataForUnreadableEntries(t *testing.T) {
+func TestUntrackedRawInventoryNamesUnreadableEntries(t *testing.T) {
 	t.Parallel()
 	root := newSnapRepo(t)
 	file := filepath.Join(root.checkout, "unreadable")
@@ -132,28 +134,12 @@ func TestUntrackedRawInventoryUsesMetadataForUnreadableEntries(t *testing.T) {
 		if index < 0 {
 			t.Fatalf("no inventory entry for %s", path)
 		}
-		want := snapMust(FileIdentityOf(snapMust(os.Lstat(path))))
-		if entries[index].Identity != want {
-			t.Fatalf("%s: identity %q, want %q", path, entries[index].Identity, want)
-		}
-	}
-}
 
-// untrackedItems is every untracked path and nested repository of the
-// inventory as the items a person's consent names.
-func untrackedItems(inventory *WorkspaceInventory) []UntrackedItem {
-	var items []UntrackedItem
-	for _, item := range inventory.Untracked {
-		items = append(items, core.UntrackedItem{Kind: core.UntrackedItemPath, Checkout: item.Checkout, Path: item.Path, Identity: item.Identity})
 	}
-	for _, item := range inventory.NestedRepositories {
-		items = append(items, core.UntrackedItem{Kind: core.UntrackedItemNestedRepository, Checkout: item.Checkout, Path: item.Path, Identity: item.Identity})
-	}
-	return items
 }
 
 // Hard-won: #1765: unreadable untracked files must be discardable with explicit consent.
-func TestUntrackedUnreadableFileRequiresAndInvalidatesConsent(t *testing.T) {
+func TestUntrackedUnreadableFileAcceptsConsent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		mode   os.FileMode
@@ -176,33 +162,25 @@ func TestUntrackedUnreadableFileRequiresAndInvalidatesConsent(t *testing.T) {
 			return
 		}
 		inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
-		items := untrackedItems(&inventory)
-		if len(items) == 0 {
+		if len(inventory.Untracked)+len(inventory.NestedRepositories) == 0 {
 			t.Fatal("no untracked items")
 		}
-		if !slices.ContainsFunc(items, func(item UntrackedItem) bool { return item.HasUnreadableIdentity() }) {
-			t.Fatalf("no unreadable identity in %+v", items)
-		}
-		capture := func(untracked UntrackedConsent) error {
+		capture := func(untracked core.DiscardConsent) error {
 			_, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
 				filepath.Join(root.temp, "unreadable-pack"),
-				CaptureConsent{Untracked: untracked, Operations: OperationConsent{Kind: core.ConsentNone}}, nil)
+				CaptureConsent{Untracked: untracked, Operations: false}, nil)
 			return err
 		}
-		for _, consent := range []UntrackedConsent{
-			{Kind: core.ConsentNone},
-			{Kind: core.ConsentShown, Shown: items},
-		} {
-			if _, ok := refusedAs[SnapshotRefusedUntracked](capture(consent)); !ok {
-				t.Fatalf("mode %o nested %v: consent %v was accepted", tc.mode, tc.nested, consent.Kind)
-			}
+		if _, ok := refusedAs[SnapshotRefusedUntracked](capture(false)); !ok {
+			t.Fatal("accepted without consent")
 		}
-		snapMustDo(capture(UntrackedConsent{Kind: core.ConsentAny}))
+
+		snapMustDo(capture(true))
 		snapMustDo(os.Chmod(path, 0o600))
 	}
 }
 
-func TestUntrackedNestedRepositoryUnreadableDirectoryRequiresDiscardAll(t *testing.T) {
+func TestUntrackedNestedRepositoryUnreadableDirectoryAcceptsConsent(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []os.FileMode{0o000, 0o444} {
 		root := newSnapRepo(t)
@@ -232,55 +210,125 @@ func TestUntrackedNestedRepositoryUnreadableDirectoryRequiresDiscardAll(t *testi
 			return
 		}
 		inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
-		items := untrackedItems(&inventory)
-		if len(items) == 0 {
+		if len(inventory.Untracked)+len(inventory.NestedRepositories) == 0 {
 			t.Fatal("no untracked items")
 		}
-		if !slices.ContainsFunc(items, func(item UntrackedItem) bool { return item.HasUnreadableIdentity() }) {
-			t.Fatalf("no unreadable identity in %+v", items)
-		}
-		capture := func(untracked UntrackedConsent) error {
+		capture := func(untracked core.DiscardConsent) error {
 			_, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
 				filepath.Join(root.temp, "unreadable-dir-pack"),
-				CaptureConsent{Untracked: untracked, Operations: OperationConsent{Kind: core.ConsentNone}}, nil)
+				CaptureConsent{Untracked: untracked, Operations: false}, nil)
 			return err
 		}
-		for _, consent := range []UntrackedConsent{
-			{Kind: core.ConsentNone},
-			{Kind: core.ConsentShown, Shown: items},
-		} {
-			if _, ok := refusedAs[SnapshotRefusedUntracked](capture(consent)); !ok {
-				t.Fatalf("mode %o: consent %v was accepted", mode, consent.Kind)
-			}
+		if _, ok := refusedAs[SnapshotRefusedUntracked](capture(false)); !ok {
+			t.Fatal("accepted without consent")
 		}
-		snapMustDo(capture(UntrackedConsent{Kind: core.ConsentAny}))
+
+		snapMustDo(capture(true))
 	}
 }
 
-// Hard-won: #1765: equal-length restored-mtime untracked edits must invalidate shown discard consent.
-func TestUntrackedSymlinkTargetChangeInvalidatesShownDiscardConsent(t *testing.T) {
+// Hard-won: #1765: discard consent used to depend on content changes.
+func TestUnreadableKeepDirectoryNeedsConsentButDoesNotBlock(t *testing.T) {
 	t.Parallel()
-	root := newSnapRepo(t)
-	path := filepath.Join(root.checkout, "link")
-	snapMustDo(os.Symlink("first", path))
-	original := snapMust(untrackedFileIdentity(path, snapMust(os.Lstat(path))))
-	inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
-	item := inventory.Untracked[0]
-	consent := CaptureConsent{
-		Untracked: UntrackedConsent{Kind: core.ConsentShown, Shown: []UntrackedItem{{
-			Kind: core.UntrackedItemPath, Checkout: item.Checkout, Path: item.Path, Identity: item.Identity,
-		}}},
-		Operations: OperationConsent{Kind: core.ConsentNone},
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every directory")
 	}
-	snapMustDo(os.Remove(path))
-	snapMustDo(os.Symlink("other", path))
-	if changed := snapMust(untrackedFileIdentity(path, snapMust(os.Lstat(path)))); original == changed {
-		t.Fatal("the symlink identity ignored a target change")
+	for _, mode := range []os.FileMode{0o000, 0o444} {
+		keepDir := t.TempDir()
+		locked := filepath.Join(keepDir, "session")
+		if mode == 0o444 {
+			locked = filepath.Join(locked, "locked")
+		}
+		snapMustDo(os.MkdirAll(filepath.Join(locked, "nested"), 0o755))
+		snapMustDo(os.Chmod(locked, mode))
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+		checkout := core.DefaultCheckoutKey()
+		for _, dryRun := range []bool{false, true} {
+			keep := NewKeepInventory(nil)
+			keep.Scan(checkout, keepDir, dryRun)
+			if len(keep.Dirs) != 1 || filepath.Base(keep.Dirs[0].Path) != "session" {
+				t.Fatalf("mode %o, dry run %v: %+v", mode, dryRun, keep.Dirs)
+			}
+			if !keep.Incomplete {
+				t.Fatalf("mode %o, dry run %v: the size was reported as exact", mode, dryRun)
+			}
+		}
+		if _, ok := refusedAs[SnapshotRefusedUntracked](CheckKeepDirConsent(checkout, keepDir, false, nil)); !ok {
+			t.Fatal("accepted without consent")
+		}
+		// A Move without exclusions discards nothing, so it reads nothing here.
+		move := snapMust((&core.MoveKeepSpec{Directory: filepath.Join(keepDir, "session")}).OnSource())
+		snapMustDo(CheckKeepDirConsent(checkout, keepDir, false, move))
 	}
-	_, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
-		filepath.Join(root.temp, "symlink-pack"), consent, nil)
-	if _, ok := refusedAs[SnapshotRefusedUntracked](err); !ok {
-		t.Fatalf("%v", err)
+	testMoveKeepSizesWithUnreadableFiles(t)
+}
+
+func testMoveKeepSizesWithUnreadableFiles(t *testing.T) {
+	root := filepath.Join(t.TempDir(), ".mj", "keep")
+	session := filepath.Join(root, "session")
+	for _, file := range []string{"build/a", "build/locked/b", "sealed/c", "parent/cache/d", "open/e", "carried/f"} {
+		path := filepath.Join(session, file)
+		snapMustDo(os.MkdirAll(filepath.Dir(path), 0o755))
+		snapMustDo(os.WriteFile(path, []byte("x"), 0o600))
+	}
+	lock := func(path string, mode os.FileMode) {
+		snapMustDo(os.Chmod(path, mode))
+		t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
+	}
+	scan := func(skipped ...string) KeepInventory {
+		keep := NewKeepInventory(snapMust((&core.MoveKeepSpec{Directory: session, Skipped: skipped}).OnSource()))
+		keep.Scan(core.DefaultCheckoutKey(), root, true)
+		return keep
+	}
+	lock(filepath.Join(session, "build/locked"), 0)
+	lock(filepath.Join(session, "sealed"), 0)
+	lock(filepath.Join(session, "parent"), 0o111)
+	lock(filepath.Join(session, "carried"), 0)
+
+	keep := scan("build", "sealed", "parent/cache", "open")
+	slices.Sort(keep.IncompleteSkips)
+	if want := []string{"build", "parent/cache", "sealed"}; !keep.Incomplete || keep.Bytes != 2 || !slices.Equal(keep.IncompleteSkips, want) {
+		t.Fatalf("%+v", keep)
+	}
+	// What the Move carries is not part of the size.
+	for _, skipped := range [][]string{{"open"}, nil} {
+		if keep := scan(skipped...); keep.Incomplete || len(keep.IncompleteSkips) != 0 {
+			t.Fatalf("skipping %v: %+v", skipped, keep)
+		}
+	}
+	// Another session's directory is discarded, but holds no excluded path.
+	other := filepath.Join(root, "other")
+	snapMustDo(os.Mkdir(other, 0o755))
+	lock(other, 0)
+	if keep := scan("open"); !keep.Incomplete || len(keep.IncompleteSkips) != 0 {
+		t.Fatalf("%+v", keep)
+	}
+	// Nothing below an unreadable session or keep directory was measured.
+	for _, path := range []string{session, root} {
+		lock(path, 0)
+		if keep := scan("build", "open"); !slices.Equal(keep.IncompleteSkips, []string{"build", "open"}) {
+			t.Fatalf("%+v", keep)
+		}
+	}
+}
+
+// A running agent can replace a listed directory before the scan opens it.
+func TestKeepScanDoesNotWaitOnAPipeThatReplacedADirectory(t *testing.T) {
+	t.Parallel()
+	pipe := filepath.Join(t.TempDir(), "session")
+	snapMustDo(syscall.Mkfifo(pipe, 0o600))
+	found := make(chan bool, 1)
+	go func() {
+		keep := NewKeepInventory(nil)
+		found <- keep.scanSession(pipe, false, false)
+	}()
+	select {
+	case present := <-found:
+		if !present {
+			t.Fatal("the pipe was not reported as something to discard")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the scan waited for a writer")
 	}
 }
 
@@ -360,5 +408,23 @@ func TestRestoreAnchorsALegacyRelativeOriginAtTheFinalCheckout(t *testing.T) {
 	}
 	if got := snapGit(staging, "rev-parse", "HEAD"); got != snapshot.Metadata.Head.Commit {
 		t.Fatalf("%q != %q", got, snapshot.Metadata.Head.Commit)
+	}
+}
+
+// Resolving ".." before following a symlink inspects a different checkout.
+func TestKeepDirScanPreservesParentAfterLink(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	target := filepath.Join(base, "target")
+	snapMustDo(os.MkdirAll(filepath.Join(target, "child"), 0o755))
+	snapMustDo(os.Symlink(filepath.Join(target, "child"), filepath.Join(base, "link")))
+	actual := filepath.Join(target, ".mj/keep/session")
+	snapMustDo(os.MkdirAll(actual, 0o755))
+	snapMustDo(os.WriteFile(filepath.Join(actual, "scratch"), []byte("data"), 0o600))
+	root := base + "/link/../.mj/keep"
+	keep := NewKeepInventory(nil)
+	keep.Scan(core.DefaultCheckoutKey(), root, true)
+	if len(keep.Dirs) != 1 || keep.Dirs[0].Path != root+"/session" || keep.Bytes != 4 {
+		t.Fatalf("wrong checkout: %+v", keep)
 	}
 }

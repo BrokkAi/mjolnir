@@ -942,6 +942,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }),
 }));
 
+// Follows the list itself, so no frame that removes a card can miss it.
+useSessionStore.subscribe((state, previous) => {
+  if (state.decisionCards !== previous.decisionCards) useUiStore.getState().retireAnsweredDecisions(state.decisionCards);
+});
+
 export function acknowledgeWorkOnOpen(item: PriorityItem): void {
   if (!item.actions.ack_work_on_open || !item.episode_id) return;
   void useSessionStore.getState().priorityAction(item, 'acknowledge_work').catch(error =>

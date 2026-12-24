@@ -3293,7 +3293,10 @@ func applyProfileConfiguration(
 			return false, false, nil, fmt.Errorf("prepare Antigravity profile: %w", err)
 		}
 		boundaryMailboxHookAvailable = available
-		mode := core.MailboxDeliveryModeToolBoundary
+		mode := core.MailboxDeliveryModeTurnBoundary
+		if available {
+			mode = core.MailboxDeliveryModeToolBoundary
+		}
 		mailboxDeliveryMode = &mode
 		// Antigravity receives its MCP servers through ACP.
 		profileRegistration = false
@@ -4252,6 +4255,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 			if environment.mailboxDeliveryMode != nil {
 				guard.SetMailboxDeliveryMode(*environment.mailboxDeliveryMode)
 			}
+			guard.SetReviewTools(launchSubagentMcpSocket(root, &config, subagentRole, profileRegistration).givesReviewTools(config.Harness))
 		})
 	}
 	var managedCacheRoot *string
@@ -6150,8 +6154,11 @@ type HarnessReloadTransition struct {
 	claudeLoginPath              *string
 	boundaryMailboxHookAvailable bool
 	mailboxDeliveryMode          *core.MailboxDeliveryMode
-	credentials                  credentialEndpointResult
-	sharedCredentials            *sharedCredentials
+	// reviewTools is whether the committed launch gives the harness the
+	// `mj-review` tools; set when the reload commits.
+	reviewTools       *bool
+	credentials       credentialEndpointResult
+	sharedCredentials *sharedCredentials
 }
 
 // sharedCredentials is the worker-wide credential endpoint shared across

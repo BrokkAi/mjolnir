@@ -650,7 +650,7 @@ func (s *HostState) view(event HostEventView) {
 			WorkerOpen: event.WorkerReviewOpen,
 		}
 	}
-	s.Observe(event.SessionID, event.Snapshot, event.Protocol)
+	s.Observe(event.SessionID, event.Snapshot, event.Protocol, event.ReviewTools)
 }
 
 // reviewOpenPublished records how a `SetReviewOpen` publication ended.
@@ -832,7 +832,7 @@ func (s *HostState) Step(sessionID string, epoch uint64, step ReviewStep) {
 		}
 		if slot, held := s.Reviews[key]; held {
 			if failed, isFailed := step.Result.Value.(core.ReviewVerdictFailed); isFailed {
-				slot.Driver.RequestFailed(failed.Reason)
+				slot.Driver.RequestFailed(failed.Message())
 			}
 			logPushReviewCompleted(sessionID, key.ReviewID, slot, step.State.ReviewChains, step.Chains, step.Runs)
 			slot.Driver.Complete()
@@ -852,7 +852,7 @@ func (s *HostState) Step(sessionID string, epoch uint64, step ReviewStep) {
 	case ReviewStepDelta:
 		var requests []core.ReviewRequest
 		if step.Result.Err != nil {
-			s.Fail(key, "the change could not be captured: "+step.Result.Err.Error())
+			s.Fail(key, l10n.Msg("the change could not be captured: %s", step.Result.Err))
 			return
 		}
 		deltas := step.Result.Value
@@ -868,7 +868,7 @@ func (s *HostState) Step(sessionID string, epoch uint64, step ReviewStep) {
 			s.AwaitingCapturePersistence[key] = requests
 			if err := s.Persist(sessionID, PersistenceCompletionCaptured{ReviewID: key.ReviewID}); err != nil {
 				delete(s.AwaitingCapturePersistence, key)
-				s.Fail(key, err.Error())
+				s.Fail(key, l10n.Msg("%s", err))
 			}
 		}
 	}

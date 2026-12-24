@@ -322,6 +322,11 @@ type MailboxEventBodyReviewVerdict struct {
 	HeadCommit string        `json:"head_commit"`
 	Tree       string        `json:"tree"`
 	Verdict    ReviewVerdict `json:"verdict"`
+	// ReviewToolsUnavailable is whether the agent could not use the
+	// `mj-review` tools when the verdict was saved, so the message must not
+	// ask for them. It is saved because a delivery retry must carry the same
+	// text. Rows from older daemons lack it and read as available.
+	ReviewToolsUnavailable bool `json:"review_tools_unavailable,omitempty"`
 }
 
 type MailboxEventBodySubagentFinished struct {
@@ -621,6 +626,8 @@ func DecodeMailboxEventBody(data []byte) (MailboxEventBody, error) {
 			HeadCommit string          `json:"head_commit"`
 			Tree       string          `json:"tree"`
 			Verdict    json.RawMessage `json:"verdict"`
+
+			ReviewToolsUnavailable bool `json:"review_tools_unavailable" serde:"default"`
 		}
 		if err = transcriptStrictDecode(data, &v, true, "type"); err != nil {
 			return nil, err
@@ -636,6 +643,8 @@ func DecodeMailboxEventBody(data []byte) (MailboxEventBody, error) {
 			HeadCommit: v.HeadCommit,
 			Tree:       v.Tree,
 			Verdict:    verdict,
+
+			ReviewToolsUnavailable: v.ReviewToolsUnavailable,
 		}, nil
 	case "subagent_finished":
 		type plain MailboxEventBodySubagentFinished
@@ -997,16 +1006,27 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 			text = fmt.Sprintf("Review clean for commits %s. Tree %s is recorded as reviewed.", rangeText, short(b.Tree))
 		case ReviewVerdictFindings:
 			if !verdict.IsComplete() {
-				text = fmt.Sprintf("Review incomplete for commits %s:\n%s\nA reviewer failed, so override_review is unavailable. Address valid findings and call request_review again.", rangeText, verdict.Synthesis)
+				footer := "A reviewer failed, so override_review is unavailable. Address valid findings and call request_review again."
+				if b.ReviewToolsUnavailable {
+					footer = "A reviewer failed, so this review is incomplete. Fix the findings you agree with and commit the fixes. In your final message or report, list each finding you did not fix with your reason, and say that a reviewer failed and that the user can start another review. You cannot start it yourself."
+				}
+				text = fmt.Sprintf("Review incomplete for commits %s:\n%s\n%s", rangeText, verdict.Synthesis, footer)
 			} else {
 				evidence := verdict.Evidence
 				round := ""
 				if evidence.ChainRound != nil {
-					round = fmt.Sprintf(" (round %d since last clean review or set_baseline)", *evidence.ChainRound)
+					since := "last clean review or set_baseline"
+					if b.ReviewToolsUnavailable {
+						since = "last clean review"
+					}
+					round = fmt.Sprintf(" (round %d since %s)", *evidence.ChainRound, since)
 				}
 				var footer string
 				if evidence.Checkin == nil {
 					footer = "Call override_review once now with all findings you will not fix and a reason for each, before committing any changed tree. Fix the rest, commit, and call request_review again."
+					if b.ReviewToolsUnavailable {
+						footer = "Fix the findings you agree with and commit the fixes. In your final message or report, list each finding you did not fix with your reason, and say that the user can start another review of the committed work. You cannot record declined findings or start that review yourself."
+					}
 					if evidence.ChainRound != nil && *evidence.ChainRound == 2 {
 						footer += "\nRound 2 non-clean: before making further changes, check whether rounds 1 and 2 hit the same mechanism, unswept sibling sites, or a fix-induced regression. If so and `ask_oracle` is available, consult it blind (neutral facts, user goal, diff size, file:line pointers, and R1–R2 findings—without pitching a preferred fix) before coding the round 3 fix."
 					}
@@ -1015,11 +1035,16 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 					if evidence.ChainRound != nil {
 						n = *evidence.ChainRound
 					}
-					prefix := fmt.Sprintf("STOP — Round %d of this review chain without a clean verdict. Repeated rounds usually signal a fragile design, not just isolated bugs. Further `request_review`, `override_review`, and `set_baseline` calls for %s are paused until", n, b.Repository)
-					options := "When you form options, look for: a structural change that removes the whole category of recurring findings by design, not one more patch per case; a simpler design that accepts a stated limitation in rare corner cases; paths that are almost the same and could become one shared path; and a clean subset that could be pushed first while the tricky pieces keep iterating. If `ask_oracle` is available, consult it blind first—before proposing options or naming your preferred fix—giving only the user's literal goal and explicit constraints, repo/base/HEAD and diff size, exact file:line pointers, and factual findings and attempts across rounds, and ask for its independent recommendation. " + reviewOracleSkip + " When you consult the oracle, include its independent position in the check-in (when multiple oracles answer and split, report each distinct position and reason separately, including dissents, rather than collapsing them into one label). After checking the code, explain why your recommendation beats the strongest feasible alternative and name what it gives up."
-					if n >= 5 {
-						options += " At round 5 or later on this review chain: do not recommend \"fix these findings and run another round\" as the default unless the remaining diff is small and bounded—lead with splitting a clean subset, deleting or simplifying the recurring mechanism, or (for genuinely unrelated or shared limitations) overriding with a tracking issue."
+					paused := fmt.Sprintf("`request_review`, `override_review`, and `set_baseline` calls for %s", b.Repository)
+					if b.ReviewToolsUnavailable {
+						paused = "reviews of " + b.Repository
 					}
+					prefix := fmt.Sprintf("STOP — Round %d of this review chain without a clean verdict. Repeated rounds usually signal a fragile design, not just isolated bugs. Further %s are paused until", n, paused)
+					options := "When you form options, look for: a structural change that removes the whole category of recurring findings by design, not one more patch per case; a simpler design that accepts a stated limitation in rare corner cases; paths that are almost the same and could become one shared path; and a clean subset that could be pushed first while the tricky pieces keep iterating. If `ask_oracle` is available, consult it blind first—before proposing options or naming your preferred fix—giving only the user's literal goal and explicit constraints, repo/base/HEAD and diff size, exact file:line pointers, and factual findings and attempts across rounds, and ask for its independent recommendation. " + reviewOracleSkip + " When you consult the oracle, fold any relevant oracle argument or dissent into the proposed options and trade-offs rather than reporting separately what individual oracles told you. After checking the code, explain why your recommendation beats the strongest feasible alternative and name what it gives up."
+					if n >= 5 {
+						options += " At round 5 or later on this review chain: do not recommend \"fix these findings and run another round\" as the default unless the remaining diff is small and bounded—lead with splitting a clean subset, deleting or simplifying the recurring mechanism, or (for genuinely unrelated or shared limitations) declining them with a tracking issue."
+					}
+					cardFields := "put the current open problem and its root cause in `summary` (skipping what earlier rounds already fixed, commit SHAs, file:line lists, test results, and pause boilerplate), concrete options with trade-offs in `options`, and your pick in `recommendation`; omit `evidence` unless a brief table or measurement directly informs the choice"
 					switch *evidence.Checkin {
 					case ReviewCheckinTargetUser:
 						if len(evidence.CheckinDecisionIDs) != 0 {
@@ -1032,20 +1057,24 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 							for _, root := range roots {
 								cards = append(cards, fmt.Sprintf("%s: %s", root, evidence.CheckinDecisionIDs[root]))
 							}
-							footer = fmt.Sprintf("%s the user answers the check-in card. Freeze edits to the paused roots. %s Enrich each existing card using `append_decision_context` with recurring findings and your recommendation: %s. Continue independent work on other worktrees, subagents, or disjoint tasks while waiting.", prefix, options, strings.Join(cards, "; "))
+							footer = fmt.Sprintf("%s the user answers the check-in card. Freeze edits to the paused roots. %s Check each existing card (%s): if the current open problem, root cause, options, or recommendation changed, call `withdraw_decision` and propose a fresh check-in card with `propose_decision` (`review_checkin: true`, and `review_root` if multiple roots are paused): %s. Otherwise use `append_decision_context` only for concise late evidence or Q&A. Continue independent work on other worktrees, subagents, or disjoint tasks while waiting.", prefix, options, strings.Join(cards, "; "), cardFields)
 							break
 						}
-						footer = fmt.Sprintf("%s the user replies. Do not patch further or start a redesign on your own. Review the recurring findings across rounds. %s Report the evidence and options to the user (even if you judge a design rethink is required), ask for approval on how to proceed, and end your turn with that report (an answer to a question tool does not resume reviews).", prefix, options)
+						footer = fmt.Sprintf("%s the user replies. Do not patch further or start a redesign on your own. Diagnose the underlying cause across rounds. %s Report the current open problem, its root cause (skipping what earlier rounds already fixed), concrete options with trade-offs, and your recommendation to the user (even if you judge a design rethink is required), ask for approval on how to proceed, and end your turn with that report (an answer to a question tool does not resume reviews).", prefix, options)
 					case ReviewCheckinTargetCard:
-						footer = fmt.Sprintf("%s the user answers a review check-in card. Freeze edits to the paused root and review recurring findings across rounds. %s Call `propose_decision` with `review_checkin: true` (and `review_root` if multiple roots are paused), concrete situation-specific options and trade-offs, recurring findings, evidence, and your recommendation. Continue independent work on other worktrees, subagents, or disjoint tasks while waiting.", prefix, options)
+						footer = fmt.Sprintf("%s the user answers a review check-in card. Freeze edits to the paused root and diagnose the underlying cause across rounds. %s Call `propose_decision` with `review_checkin: true` (and `review_root` if multiple roots are paused): %s. Continue independent work on other worktrees, subagents, or disjoint tasks while waiting.", prefix, options, cardFields)
 					case ReviewCheckinTargetParent:
-						footer = fmt.Sprintf("%s your parent replies. Do not patch further or start a redesign on your own. Wait for or close any running workers. %s Summarize the recurring findings, evidence, and recommendation (even if you judge a design rethink is required), and call `handback` to check in with your parent agent for approval.", prefix, options)
+						footer = fmt.Sprintf("%s your parent replies. Do not patch further or start a redesign on your own. Wait for or close any running workers. %s Summarize the current open problem, its root cause (skipping what earlier rounds already fixed), concrete options with trade-offs, and your recommendation (even if you judge a design rethink is required), and call `handback` to check in with your parent agent for approval.", prefix, options)
 					}
 				}
 				text = fmt.Sprintf("Review of commits %s%s found:\n%s\n%s", rangeText, round, verdict.Synthesis, footer)
 			}
 		case ReviewVerdictFailed:
-			text = fmt.Sprintf("Review of commits %s failed: %s. Call request_review again.", rangeText, verdict.Reason)
+			next := "Call request_review again."
+			if b.ReviewToolsUnavailable {
+				next = "Tell the user that the review failed and why, and that they can start another one. You cannot start it yourself."
+			}
+			text = fmt.Sprintf("Review of commits %s failed: %s. %s", rangeText, verdict.Reason, next)
 		}
 		text += "\nReview finished; this is the final result. No reviewers are still running."
 		header, transcriptLine = text, text
@@ -1383,6 +1412,7 @@ const (
 	MailboxDeliveryPathToolHook MailboxDeliveryPath = "tool_hook"
 	MailboxDeliveryPathPrompt   MailboxDeliveryPath = "prompt"
 	MailboxDeliveryPathWake     MailboxDeliveryPath = "wake"
+	MailboxDeliveryPathSteering MailboxDeliveryPath = "steering"
 )
 
 // MailboxDeliveryMode is when a mailbox message reaches a recipient that is

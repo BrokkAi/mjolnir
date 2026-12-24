@@ -8,6 +8,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -140,6 +141,39 @@ func IsBusyError(err error) bool {
 	}
 	return false
 }
+
+// IsLocalFailure reports whether err comes from a failed access to this
+// process's own store. That says nothing about a session or its worker, nor
+// whether a command was sent to one: a submission's delivery stays uncertain
+// beside it. A missing row, a stored value that cannot be decoded, a refusal
+// and a broken constraint are answers, and an interrupted statement is a
+// cancellation.
+//
+// Any SQLite error counts, so code that opens another program's database
+// returns its errors as text.
+func IsLocalFailure(err error) bool {
+	var carried *LocalFailure
+	if errors.As(err, &carried) {
+		return true
+	}
+	var failure *sqlite.Error
+	if !errors.As(err, &failure) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	// The low byte is the primary code of an extended one.
+	switch failure.Code() & 0xff {
+	case sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_CONSTRAINT:
+		return false
+	}
+	return true
+}
+
+// LocalFailure carries what IsLocalFailure found to a reader that gets the
+// error only as text.
+type LocalFailure struct{ Cause error }
+
+func (e *LocalFailure) Error() string { return e.Cause.Error() }
+func (e *LocalFailure) Unwrap() error { return e.Cause }
 
 // databaseMarshalJSON is serde_json::to_vec: core.SerdeJSON, so stored JSON
 // also gets serde's nil-collection normalization and minimal string escaping

@@ -77,12 +77,12 @@ func (s *HostState) cancelReview(key ReviewKey) error {
 }
 
 // Fail ends a review that cannot continue without advancing its baseline.
-func (s *HostState) Fail(key ReviewKey, message string) {
+func (s *HostState) Fail(key ReviewKey, message l10n.Message) {
 	slot, found := s.Reviews[key]
 	if !found {
 		return
 	}
-	Answer(slot.StartReply, StartRefusal(message))
+	Answer(slot.StartReply, StartRefusal(message.English()))
 	slot.StartReply = nil
 	slot.Open.Active = nil
 	requests := slot.Driver.RequestFailed(message)
@@ -272,7 +272,7 @@ func (s *HostState) Deliver(key ReviewKey, approval Approval) {
 				SessionID:  key.SessionID,
 				Epoch:      epoch,
 				ReviewID:   key.ReviewID,
-				Events:     verdictEvents(key.SessionID, key.ReviewID, deltas, verdict, &state),
+				Events:     verdictEvents(key.SessionID, key.ReviewID, deltas, verdict, &state, s.reviewToolsUsable(key.SessionID)),
 				State:      state,
 				Runs:       runs,
 				Verdict:    verdict,
@@ -349,8 +349,9 @@ func sleep(ctx context.Context, delay time.Duration) bool {
 }
 
 // verdictEvents are the messages that tell the requester what a review
-// decided, one per repository.
-func verdictEvents(owner string, reviewID string, deltas []core.RepoDelta, verdict core.ReviewVerdict, state *core.TurnReviewState) []core.MailboxEvent {
+// decided, one per repository. toolsUsable is whether the requester can use
+// the review tools, which decides what the messages ask of it.
+func verdictEvents(owner string, reviewID string, deltas []core.RepoDelta, verdict core.ReviewVerdict, state *core.TurnReviewState, toolsUsable bool) []core.MailboxEvent {
 	events := make([]core.MailboxEvent, 0, len(deltas))
 	for _, delta := range deltas {
 		verdict := verdict
@@ -388,7 +389,10 @@ func verdictEvents(owner string, reviewID string, deltas []core.RepoDelta, verdi
 				BaseCommit: baseCommit,
 				HeadCommit: headCommit,
 				Tree:       delta.CurrentTree,
-				Verdict:    verdict,
+				// Only agents read this copy, in English.
+				Verdict: core.ReviewVerdictIn(verdict, l10n.Localizer{}),
+
+				ReviewToolsUnavailable: !toolsUsable,
 			},
 		})
 	}
@@ -439,7 +443,7 @@ func RecordApproval(ctx context.Context, completion PushCompletion) (Approval, e
 	var rejected *sessionruntime.RelayRejected
 	if errors.As(err, &rejected) && !rejected.IsRetryable() {
 		return Approval{
-			Verdict:  core.ReviewVerdictFailed{Reason: fmt.Sprintf("approval recording failed: %s", err)},
+			Verdict:  core.ReviewFailureOf(l10n.Msg("approval recording failed: %s", err)),
 			Recorded: false,
 		}, nil
 	}

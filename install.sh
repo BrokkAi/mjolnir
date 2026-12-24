@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_VERSION="1.0.11"
+SCRIPT_VERSION="1.0.12"
 
 OWNER="${MJOLNIR_GITHUB_OWNER:-BrokkAi}"
 INSTALL_DIR="${MJOLNIR_INSTALL_DIR:-${INSTALL_DIR:-$HOME/.local/bin}}"
@@ -10,6 +10,8 @@ TMP_DIR=""
 STAGE_DIR=""
 # The names of the installed files that STAGE_DIR/old has a copy of.
 KEPT=""
+# The descriptor of the lock on INSTALL_DIR while this run holds it.
+LOCK_FD=""
 OS_FAMILY=""
 ARCH=""
 RUST_TARGET=""
@@ -444,9 +446,110 @@ ensure_install_dir_on_path() {
 in_install_dir() {
   if [[ -w "$INSTALL_DIR" ]]; then
     "$@"
+  elif [[ -n "$LOCK_FD" ]]; then
+    # sudo closes every descriptor above 2 for the command. As its standard
+    # input, which none of them reads, the lock lasts until the command ends,
+    # even if this shell is killed.
+    sudo "$@" <&"$LOCK_FD"
   else
     sudo "$@"
   fi
+}
+
+# flock_fd9 -n|-x: lock file descriptor 9. With -n it does not wait, and its
+# status is 1 when another process has the lock. Both commands call flock(2), as
+# `mj update` does. macOS has no flock command, but it has Perl.
+flock_fd9() {
+  if command -v flock >/dev/null 2>&1; then
+    flock "$1" 9
+  else
+    # Without the Fcntl and Errno modules, which some systems package apart from
+    # Perl: 2 is LOCK_EX, 4 is LOCK_NB, and EWOULDBLOCK is 11 on Linux and 35 on
+    # macOS.
+    perl -e '
+      open(LOCK, "<&=", 9) && flock(LOCK, $ARGV[0] eq "-n" ? 2 | 4 : 2) and exit 0;
+      exit 1 if $! == 11 || $! == 35;
+      warn "flock: $!\n";
+      exit 2;
+    ' -- "$1"
+  fi
+}
+
+# lock_install_dir: wait until no other installer and no `mj update` works in
+# INSTALL_DIR, and keep them out until unlock_install_dir. The lock
+# belongs to the open file, not to the command that takes it, so the system
+# releases it when this shell and the command it was running are gone, however
+# they end. It fails when this system cannot lock the file, and ends the
+# installer when another process has the lock and waiting for it fails.
+lock_install_dir() {
+  # Shared with mj's own updater (updateLockName), which also leaves it in place.
+  local lock="${INSTALL_DIR}/.mj-self-update.lock"
+  local mask=022
+  local status
+
+  command -v flock >/dev/null 2>&1 || command -v perl >/dev/null 2>&1 || return 1
+  # Opening a named pipe can wait forever, and a link can lead anywhere.
+  if [[ -L "$lock" || (-e "$lock" && ! -f "$lock") ]]; then
+    warn "${lock} is not a regular file"
+    return 1
+  fi
+  # Every user can read the file, and whoever may write the directory by its
+  # group can write the file: NFS locks it only for those, and an older
+  # `mj update` needs it everywhere. The caller's umask does not decide that.
+  if [[ -n "$(find -H "$INSTALL_DIR" -prune -perm -020 2>/dev/null)" ]]; then
+    mask=002
+  fi
+  # When this needs sudo, it asks for the password here, before anything waits
+  # for this installer. It can fail because another user has created the file
+  # since the check, and that one serves as well.
+  # shellcheck disable=SC2016 # expanded by the inner shell
+  in_install_dir bash -c '[[ -e "$2" ]] || { umask "$1"; : >>"$2"; }' bash "$mask" "$lock" ||
+    [[ -f "$lock" && ! -L "$lock" ]] || return 1
+  # For writing where possible: NFS refuses an exclusive lock otherwise.
+  if [[ -w "$lock" ]]; then
+    exec 9<>"$lock" || return 1
+  else
+    exec 9<"$lock" || return 1
+  fi
+
+  if flock_fd9 -n; then
+    LOCK_FD=9
+    return 0
+  else
+    status=$?
+  fi
+  if ((status == 1)); then
+    log "waiting for another install or update of mj to finish"
+    if flock_fd9 -x; then
+      LOCK_FD=9
+      return 0
+    fi
+  fi
+  exec 9>&-
+  # Another process has the lock, or a signal ended the command before it could
+  # tell. Never install over a run that may be going on.
+  if ((status == 1 || status > 128)); then
+    die "could not wait for another install or update of mj in ${INSTALL_DIR}. The existing installation was not changed; run this installer again."
+  fi
+  return 1
+}
+
+unlock_install_dir() {
+  exec 9>&-
+  LOCK_FD=""
+}
+
+# sweep_staging [new]: remove the staging directories in INSTALL_DIR, or only
+# the new files in them. Only a run that holds the lock gives them this name, and
+# the caller holds it now, so no other run needs them.
+sweep_staging() {
+  local dir
+
+  for dir in "${INSTALL_DIR}"/.mj-install-locked-??????; do
+    if [[ -d "$dir" && ! -L "$dir" ]]; then
+      in_install_dir rm -rf "${dir}${1:+/$1}" || true
+    fi
+  done
 }
 
 # stage_binary <source> <name>: copy a new file into the staging directory, and
@@ -496,7 +599,7 @@ replace_binaries() {
     if [[ -n "$failed" ]]; then
       local kept="$STAGE_DIR"
       STAGE_DIR=""
-      die "cannot replace ${INSTALL_DIR}/${name}, and could not restore${failed}. Files of two releases are installed; run this installer again to repair this. The old files are in ${kept}/old; delete ${kept} after that."
+      die "cannot replace ${INSTALL_DIR}/${name}, and could not restore${failed}. Files of two releases are installed; run this installer again to repair this. The old files are in ${kept}/old until then."
     fi
     die "cannot replace ${INSTALL_DIR}/${name}. The existing installation was put back."
   done
@@ -609,7 +712,16 @@ install_from_asset() {
   # rename.
   [[ -w "$INSTALL_DIR" ]] || command -v sudo >/dev/null 2>&1 ||
     die "cannot write ${INSTALL_DIR}; set INSTALL_DIR to a writable directory"
-  STAGE_DIR="$(in_install_dir mktemp -d "${INSTALL_DIR}/.mj-install-XXXXXX")"
+  local stage="${INSTALL_DIR}/.mj-install-XXXXXX"
+  if lock_install_dir; then
+    stage="${INSTALL_DIR}/.mj-install-locked-XXXXXX"
+    # What a killed run left. Its old files can be the only copy of what was
+    # installed, so they stay until this installation is complete.
+    sweep_staging new
+  else
+    warn "cannot lock ${INSTALL_DIR}; installing without the lock. Do not run another install or update of mj until this one is done."
+  fi
+  STAGE_DIR="$(in_install_dir mktemp -d "$stage")"
   in_install_dir mkdir "${STAGE_DIR}/new" "${STAGE_DIR}/old"
   local name
   for name in $names; do
@@ -633,6 +745,11 @@ install_from_asset() {
   done
   mkdir -p "$(dirname "$record")"
   printf '%s\n' "$current" >"$record"
+  if [[ -n "$LOCK_FD" ]]; then
+    sweep_staging
+    STAGE_DIR=""
+    unlock_install_dir
+  fi
 }
 
 install_mjolnir() {

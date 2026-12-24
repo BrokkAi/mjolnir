@@ -10,6 +10,8 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ReviewVerdict is what one review concluded. Internally tagged by
@@ -39,7 +41,37 @@ type ReviewVerdictClean struct{}
 // ReviewVerdictFailed: the review could not reach a verdict. It never
 // advances the baseline, so the same change is reviewed again next time.
 type ReviewVerdictFailed struct {
+	// Reason is the English text, which agents and logs read.
 	Reason string `json:"reason"`
+	// Words is Reason in pieces, for each person to read in their own language.
+	// Nil for a verdict stored without them, and for one that only an agent
+	// reads. Older readers ignore the field.
+	Words *l10n.Message `json:"words,omitempty"`
+}
+
+// ReviewFailureOf is the failure words says: its English text, and the words
+// each person's reader words it from.
+func ReviewFailureOf(words l10n.Message) ReviewVerdictFailed {
+	return ReviewVerdictFailed{Reason: words.English(), Words: &words}
+}
+
+// Message is the reason in pieces; one stored without its words is a single
+// piece, its English text.
+func (v ReviewVerdictFailed) Message() l10n.Message {
+	if v.Words != nil && v.Words.English() == v.Reason {
+		return *v.Words
+	}
+	return l10n.Msg("%s", v.Reason)
+}
+
+// ReviewVerdictIn is verdict as its reader is told it: a failure's reason in
+// l's language, without the words it was made from. Agents read the verdict in
+// English, the zero Localizer.
+func ReviewVerdictIn(verdict ReviewVerdict, l l10n.Localizer) ReviewVerdict {
+	if failed, ok := verdict.(ReviewVerdictFailed); ok {
+		return ReviewVerdictFailed{Reason: failed.Words.WordedAs(failed.Reason, l)}
+	}
+	return verdict
 }
 
 func (ReviewVerdictFindings) isReviewVerdict() {}

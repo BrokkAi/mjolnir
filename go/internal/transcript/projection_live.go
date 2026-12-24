@@ -80,6 +80,9 @@ func MaterializedSessionFromLiveBaseline(baseline *core.LiveSessionBaseline) (co
 	beforeLatest := max(state.LatestOrdinal-1, 1)
 	for i := range baseline.DeliveredInitialPrompts {
 		initial := &baseline.DeliveredInitialPrompts[i]
+		if core.CarriesMailboxWake(initial.CommandID) {
+			continue
+		}
 		content, err := QueuedCommandContent(initial.CommandID, initial.Command)
 		if err != nil {
 			return core.MaterializedSession{}, err
