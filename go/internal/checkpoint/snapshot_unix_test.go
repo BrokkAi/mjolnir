@@ -5,6 +5,7 @@
 package checkpoint
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -426,5 +427,65 @@ func TestKeepDirScanPreservesParentAfterLink(t *testing.T) {
 	keep.Scan(core.DefaultCheckoutKey(), root, true)
 	if len(keep.Dirs) != 1 || keep.Dirs[0].Path != root+"/session" || keep.Bytes != 4 {
 		t.Fatalf("wrong checkout: %+v", keep)
+	}
+}
+
+// Hard-won: #2476: Git refuses to record a path below a symbolic link, so the capture failed when a link had taken the place of a tracked directory.
+func TestALinkReplacesATrackedDirectoryInALiveCapture(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]struct {
+		target string
+		// stage runs after the link is in place, and before runs first.
+		before, stage func(t *testing.T, checkout string)
+		status        string
+	}{
+		"to a directory with the same file": {target: "target", status: " D foo/bar\n D foo/deep/baz"},
+		"to a directory without it":         {target: "other", status: " D foo/bar\n D foo/deep/baz"},
+		"dangling":                          {target: "nowhere", status: " D foo/bar\n D foo/deep/baz"},
+		"staged": {target: "target", status: "A  foo\nD  foo/bar\nD  foo/deep/baz",
+			stage: func(_ *testing.T, checkout string) { snapGit(checkout, "add", "-A") }},
+		"deletion staged": {target: "target", status: "D  foo/bar\nD  foo/deep/baz",
+			before: func(_ *testing.T, checkout string) { snapGit(checkout, "rm", "-r", "foo") }},
+		"over a staged edit": {target: "target", status: "MD foo/bar\n D foo/deep/baz",
+			before: func(_ *testing.T, checkout string) {
+				snapMustDo(os.WriteFile(filepath.Join(checkout, "foo/bar"), []byte("staged\n"), 0o644))
+				snapGit(checkout, "add", "foo")
+			}},
+		"over a conflict": {target: "target", status: "MD foo/bar\n D foo/deep/baz",
+			before: func(t *testing.T, checkout string) { conflictPaths(t, checkout, "foo/bar") }},
+	} {
+		for _, live := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/live=%v", name, live), func(t *testing.T) {
+				t.Parallel()
+				r := newSnapRepo(t)
+				for file, content := range map[string]string{
+					"foo/bar": "bar\n", "foo/deep/baz": "baz\n", "target/bar": "behind the link\n", "other/x": "x\n",
+				} {
+					removedTestFile(t, filepath.Join(r.checkout, file), content)
+				}
+				snapGit(r.checkout, "add", ".")
+				snapGit(r.checkout, "commit", "-m", "files")
+				snapGit(r.checkout, "push", "origin", "main")
+				if change.before != nil {
+					change.before(t, r.checkout)
+				}
+				removedTestLink(t, change.target, filepath.Join(r.checkout, "foo"))
+				if change.stage != nil {
+					change.stage(t, r.checkout)
+				}
+				restored, err := captureAndRestore(r, live, func(string) {})
+				snapMustDo(err)
+				// The link is untracked until it is staged, so it does not travel.
+				if got := snapGit(restored, "status", "--porcelain"); got != change.status {
+					t.Fatalf("restored status:\n%s\nwant:\n%s", got, change.status)
+				}
+				if change.stage != nil {
+					requireSameEntry(t, r.checkout, restored, "foo")
+				} else if _, err := os.Lstat(filepath.Join(restored, "foo")); !os.IsNotExist(err) {
+					t.Fatalf("foo was restored (%v)", err)
+				}
+				requireSameFile(t, r.checkout, restored, "target/bar")
+			})
+		}
 	}
 }

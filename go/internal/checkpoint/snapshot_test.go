@@ -315,6 +315,32 @@ func replaceWithDirectory(checkout string, path string) {
 	snapMustDo(os.WriteFile(filepath.Join(checkout, path, "nested"), []byte("nested\n"), 0o644))
 }
 
+// Hard-won: #2477: git stash create keeps a file that a directory has replaced, so the capture failed or brought the file back.
+func TestADirectoryThatReplacesATrackedFileStaysOutOfALiveCapture(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]struct {
+		staged bool
+		status string
+	}{"unstaged": {false, " D file"}, "after a staged edit": {true, "MD file"}} {
+		for _, live := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/live=%v", name, live), func(t *testing.T) {
+				t.Parallel()
+				r := newSnapRepo(t)
+				if change.staged {
+					snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("staged\n"), 0o644))
+					snapGit(r.checkout, "add", "file")
+				}
+				replaceWithDirectory(r.checkout, "file")
+				restored, err := captureAndRestore(r, live, func(string) {})
+				snapMustDo(err)
+				if got := snapGit(restored, "status", "--porcelain"); got != change.status {
+					t.Fatalf("restored status %q, want %q", got, change.status)
+				}
+			})
+		}
+	}
+}
+
 // Git lists an untracked repository, but not one that stands where the index
 // holds a file, so a suspend would have discarded it without asking.
 func TestARepositoryThatReplacesATrackedFileNeedsConsent(t *testing.T) {
@@ -792,7 +818,7 @@ func TestRecordedOriginResolutionKeepsNetworkURLsVerbatim(t *testing.T) {
 }
 
 // liveCaptureWriter commits to the repository once, right after the first
-// stash create, the way a running agent writes during a live capture.
+// commit of the working state, the way a running agent writes during a live capture.
 type liveCaptureWriter struct{ written atomic.Bool }
 
 func (w *liveCaptureWriter) Run(repo string, command *GitCommand) (GitOutput, error) {
@@ -800,13 +826,7 @@ func (w *liveCaptureWriter) Run(repo string, command *GitCommand) (GitOutput, er
 	if err != nil {
 		return GitOutput{}, err
 	}
-	stashCreate := false
-	for index := 0; index+1 < len(command.Arguments); index++ {
-		if command.Arguments[index] == "stash" && command.Arguments[index+1] == "create" {
-			stashCreate = true
-		}
-	}
-	if stashCreate && !w.written.Swap(true) {
+	if slices.Contains(command.Arguments, "commit-tree") && !w.written.Swap(true) {
 		snapMustDo(os.WriteFile(filepath.Join(repo, "file"), []byte("writer"), 0o644))
 		snapGit(repo, "commit", "-am", "writer")
 	}
