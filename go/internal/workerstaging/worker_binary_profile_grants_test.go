@@ -125,6 +125,7 @@ func TestProfilePathGrantsStayOnTheProfilesOwnMachine(t *testing.T) {
 		},
 		{
 			"Vibe", core.HarnessKindVibe, "config.toml", `
+since = 2026-12-24
 [tools.read_file]
 allowlist = ["/tmp/*", "src/*", 'vibe-path-read:directory_recursive:C:\data']
 denylist = ["/etc/*"]
@@ -134,6 +135,7 @@ allowlist_extra = ["~/notes.md"]
 allowlist = ["vibe-path:exact:/data/x"]
 allowlist_extra = ["cat /tmp/x", "/usr/bin/make"]
 `, `
+since = 2026-12-24
 [tools.read_file]
 allowlist = ["src/*"]
 denylist = ["/etc/*"]
@@ -211,6 +213,11 @@ pattern = "/etc/**"
   config:
     root: *data
     additionalWritableRoots: [/kept]
+    example: {id: sandbox-policy, config: {additionalWritableRoots: [/kept]}}
+- id: tools
+  config:
+    - id: sandbox-policy
+      config: {additionalWritableRoots: [/group, ./out]}
 `, `# mine
 - id: cache
   config: {root: /scratch, roots: [/shared, ./out]}
@@ -224,7 +231,12 @@ pattern = "/etc/**"
   config:
     root: /data
     additionalWritableRoots: [/kept]
-`, []string{"/data", "/scratch", "/shared"},
+    example: {id: sandbox-policy, config: {additionalWritableRoots: [/kept]}}
+- id: tools
+  config:
+    - id: sandbox-policy
+      config: {additionalWritableRoots: [./out]}
+`, []string{"/data", "/group", "/scratch", "/shared"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

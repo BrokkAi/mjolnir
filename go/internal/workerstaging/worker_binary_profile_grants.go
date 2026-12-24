@@ -433,10 +433,6 @@ func omitTOMLEntries(value any, at []string, omit func(key string, entry any) bo
 		if len(at) == 0 {
 			return slices.DeleteFunc(value, func(entry any) bool { return omit("", entry) })
 		}
-	case []map[string]any:
-		if len(at) == 0 {
-			return slices.DeleteFunc(value, func(entry map[string]any) bool { return omit("", entry) })
-		}
 	}
 	return value
 }
@@ -444,8 +440,8 @@ func omitTOMLEntries(value any, at []string, omit func(key string, entry any) bo
 // editTOML leaves out of a TOML file what omit takes out of its table.
 func editTOML(omit func(config map[string]any) (omitted []string)) func([]byte) ([]byte, []string, error) {
 	return func(data []byte) ([]byte, []string, error) {
-		var config map[string]any
-		if _, err := core.DecodeTOML(string(data), &config); err != nil {
+		config, err := core.TOMLTableFromStr(string(data))
+		if err != nil {
 			return nil, nil, err
 		}
 		omitted := omit(config)
@@ -477,10 +473,17 @@ func omitDshWritableRoots(data []byte) ([]byte, []string, error) {
 		return nil
 	}
 	var omitted []string
-	var visit func(node *yaml.Node)
-	visit = func(node *yaml.Node) {
-		if id := member(node, "id"); id != nil && id.Value == "sandbox-policy" {
-			if roots := member(member(node, "config"), "additionalWritableRoots"); roots != nil {
+	// The file is a list of plugin entries. An entry can insert more of them,
+	// and a group's settings are a list of its own; other settings are data.
+	var visit func(entries *yaml.Node)
+	visit = func(entries *yaml.Node) {
+		if entries == nil || entries.Kind != yaml.SequenceNode {
+			return
+		}
+		for _, entry := range entries.Content {
+			config := member(entry, "config")
+			roots := member(config, "additionalWritableRoots")
+			if id := member(entry, "id"); id != nil && id.Value == "sandbox-policy" && roots != nil && roots.Kind == yaml.SequenceNode {
 				roots.Content = slices.DeleteFunc(roots.Content, func(root *yaml.Node) bool {
 					literal := root.Kind == yaml.ScalarNode && root.Tag == "!!str" && machinePath(root.Value)
 					if literal {
@@ -489,12 +492,13 @@ func omitDshWritableRoots(data []byte) ([]byte, []string, error) {
 					return literal
 				})
 			}
-		}
-		for _, child := range node.Content {
-			visit(child)
+			visit(member(entry, "insert"))
+			visit(config)
 		}
 	}
-	visit(document)
+	for _, entries := range document.Content {
+		visit(entries)
+	}
 	output, err := yaml.Marshal(document)
 	return output, omitted, err
 }
