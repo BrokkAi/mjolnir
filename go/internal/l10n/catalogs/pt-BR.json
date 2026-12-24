@@ -1773,6 +1773,7 @@
     "DSH in %s is signed in to a DeepSeek account but holds no API key; dsh-acp authenticates only with an API key, so save one in DSH's Models settings, or export %s and run `mj daemon restart`": "o DSH em %s está conectado a uma conta DeepSeek, mas não tem chave de API; o dsh-acp só se autentica com uma chave de API, então salve uma nas configurações Models do DSH, ou exporte %s e execute `mj daemon restart`",
     "DSH profile patch %s is not a regular file; replace it with a regular YAML file": "o patch de perfil do DSH %s não é um arquivo comum; substitua-o por um arquivo YAML comum",
     "DSH profile patch %s is not valid YAML at line %d, column %d: %s; fix the profile configuration": "o patch de perfil do DSH %s não é um YAML válido na linha %d, coluna %d: %s; corrija a configuração do perfil",
+    "DSH profile patch %s must hold one YAML list of plugin entries; fix the profile configuration, or delete the file if it changes nothing": "o patch de perfil do DSH %s deve conter uma única lista YAML de entradas de plugins; corrija a configuração do perfil ou exclua o arquivo se ele não mudar nada",
     "Daemon": "Daemon",
     "Daemon %d is recorded but not running; the next command starts one from this build.": "O daemon %d está registrado, mas não está em execução; o próximo comando iniciará um a partir deste build.",
     "Daemon %d runs %s (version %s), while this client runs %s (version %s)": "O daemon %d executa %s (versão %s), enquanto este cliente executa %s (versão %s)",

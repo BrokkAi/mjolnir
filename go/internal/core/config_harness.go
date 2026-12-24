@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
@@ -1300,7 +1301,7 @@ func (k HarnessKind) CatalogInputPaths() []string {
 	case HarnessKindAntigravity:
 		return []string{"antigravity-cli/settings.json", "config/projects/default-cli-project.json"}
 	case HarnessKindDsh:
-		return []string{DshSdkProfilePatchPath, k.AgentInstructionsFile()}
+		return append(slices.Clone(dshSdkPatchSources), k.AgentInstructionsFile())
 	case HarnessKindMcode:
 		return []string{}
 	case HarnessKindVibe:
@@ -1351,8 +1352,8 @@ func (k HarnessKind) AgentInstructionsFile() string {
 	return "AGENTS.md"
 }
 
-// StagedUserPath is where a session's staged home holds the instruction file
-// or skills path that a profile home holds at name. They differ only for DSH.
+// StagedUserPath is where a session's staged home holds the file or directory
+// of the person's that a profile home holds at name. They differ only for DSH.
 // A DSH profile home is DSH's own home, while a session's DSH home is
 // DshHomeDirectory inside the staged home, dsh-acp's data directory. DSH
 // passes nothing in that data directory to the model.
@@ -3272,9 +3273,10 @@ func (h HarnessProfile) ready(id string) error {
 	return h.ensureDshProfilePatchValid()
 }
 
-// ensureDshProfilePatchValid: dsh-acp aborts startup on a malformed SDK
-// profile patch, with an error only its stderr carries. Parse it here so the
-// person is told which file, line and column to fix.
+// ensureDshProfilePatchValid: dsh-acp aborts startup on an SDK profile patch
+// that is malformed or not a list of entries, with an error only its stderr
+// carries. Parse it here so the person is told which file, line and column to
+// fix.
 func (h HarnessProfile) ensureDshProfilePatchValid() error {
 	if h.Kind != HarnessKindDsh {
 		return nil
@@ -3283,7 +3285,7 @@ func (h HarnessProfile) ensureDshProfilePatchValid() error {
 	if expanded, err := ExpandLocal(h.Home); err == nil {
 		home = expanded
 	}
-	path := filepath.Join(home, DshSdkProfilePatchPath)
+	path := DshSdkPatchSource(home)
 	unreadable := func(err error) error {
 		return l10n.NewError("read DSH profile patch %s: %s; fix the file's permissions or contents", path, ioErrorDisplay(err))
 	}
@@ -3306,17 +3308,36 @@ func (h HarnessProfile) ensureDshProfilePatchValid() error {
 		return unreadable(err)
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(text))
+	documents, lists := 0, 0
 	for {
 		var document yaml.Node
 		err := decoder.Decode(&document)
 		if errors.Is(err, io.EOF) {
-			return nil
+			break
 		}
 		if err != nil {
 			line, column, info := yamlErrorPosition(err)
 			return l10n.NewError("DSH profile patch %s is not valid YAML at line %d, column %d: %s; fix the profile configuration", path, line, column, info)
 		}
+		documents++
+		if isYAMLListOfMappings(&document) {
+			lists++
+		}
 	}
+	if documents != 1 || lists != 1 {
+		return l10n.NewError("DSH profile patch %s must hold one YAML list of plugin entries; fix the profile configuration, or delete the file if it changes nothing", path)
+	}
+	return nil
+}
+
+func isYAMLListOfMappings(document *yaml.Node) bool {
+	return len(document.Content) == 1 && document.Content[0].Kind == yaml.SequenceNode &&
+		!slices.ContainsFunc(document.Content[0].Content, func(entry *yaml.Node) bool {
+			if entry.Kind == yaml.AliasNode {
+				entry = entry.Alias
+			}
+			return entry.Kind != yaml.MappingNode
+		})
 }
 
 // EnsureStagedInstructionsDeliverable checks the file after Mjolnir adds

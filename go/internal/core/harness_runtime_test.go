@@ -4,6 +4,7 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -208,5 +209,46 @@ func TestManagedCacheRootWindowsEnvironment(t *testing.T) {
 	}
 	if want := filepath.Join(root, managedRuntimesDir, managedNodeDir); node != want {
 		t.Fatalf("got %q, want %q", node, want)
+	}
+}
+
+// DSH replaces a plugin's whole config with that of the home patch, and does
+// not load the plugin when a setting is invalid. Either way the model would
+// lose instructions without a word, so the patch repeats what the person set,
+// and only what cannot stop the plugin.
+// tests/e2e/dsh_native_subagent_patch.py runs both files with the pinned DSH.
+func TestTheDshHomePatchKeepsThePersonsInstructionSettingsGolden(t *testing.T) {
+	personal, err := os.ReadFile("testdata/dsh_home_patch/personal.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch, omitted := DshSessionHomePatch(personal, false)
+	for line := range strings.Lines(fmt.Sprintln(omitted)) {
+		patch += "# not kept: " + line
+	}
+	AssertGolden(t, "testdata", "dsh-session-home-patch", patch)
+
+	plain, err := DshSessionHomePatch(nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := "- id: agent-instructions\n  config: "
+	for _, personal := range []string{
+		"- id: [",
+		"agent-instructions: {}",
+		"- id: agent-instructions\n  disabled: !!js process.env.QUIET\n",
+		row + "!!js process.env.CONFIG",
+		row + "{projectRootMarkers: .hg}",
+		row + "{projectRootMarkers: [.hg, !!js process.env.MARKER]}",
+		row + "{projectRootMarkers: [.hg, 1]}",
+		row + "{projectRootMarkers: [[.hg]]}",
+		row + "{projectRootMarkers: &self [*self]}",
+		row + "{<<: {projectRootMarkers: [.hg]}}",
+		// The last config counts, also when it cannot be kept.
+		row + "{projectRootMarkers: [.hg]}\n" + row + "~",
+	} {
+		if patch, err := DshSessionHomePatch([]byte(personal), true); err == nil || patch != plain {
+			t.Errorf("%s\ngave %v and:\n%s", personal, err, patch)
+		}
 	}
 }

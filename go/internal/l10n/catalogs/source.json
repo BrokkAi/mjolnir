@@ -7366,6 +7366,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "DSH profile patch %s must hold one YAML list of plugin entries; fix the profile configuration, or delete the file if it changes nothing": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "Daemon": {
       "in": [
         "internal/client/settings_schema.go"

@@ -201,7 +201,7 @@ pattern = "/etc/**"
 `, []string{"/data/**", "/home/me/**"},
 		},
 		{
-			"DSH", core.HarnessKindDsh, core.DshSdkProfilePatchPath, `# mine
+			"DSH", core.HarnessKindDsh, core.HarnessKindDsh.StagedUserPath(core.DshSdkPatchFile), `# mine
 - id: cache
   config: {root: &scratch /scratch, roots: &roots [/shared, ./out]}
 - id: sandbox-policy
@@ -285,6 +285,53 @@ pattern = "/etc/**"
 				}
 			}
 		})
+	}
+}
+
+// Hard-won: #2269: a patch in DSH's own home, `~/.dsh`, never reached sessions,
+// which read only a `dsh-home` directory inside the profile home. Both places
+// give a session its patch, DSH's own first, and leave out the same grants.
+func TestADshProfilePatchIsStagedFromEitherPlaceWithoutItsPathGrants(t *testing.T) {
+	const native, earlier = "profiles/sdk/cordis.patch.yml", "dsh-home/profiles/sdk/cordis.patch.yml"
+	patch := func(name, root string) string {
+		return "- id: llm-deepseek\n  config: {baseURL: 'https://" + name + ".invalid'}\n" +
+			"- id: sandbox-policy\n  config: {additionalWritableRoots: [" + root + "./out]}\n"
+	}
+	ssh := core.SshTargetFromSshConnection(&core.SshConnection{Host: "host.test", Os: core.SshHostOsPosix})
+	for _, places := range [][]string{{native}, {earlier}, {native, earlier}} {
+		home := t.TempDir()
+		for _, place := range places {
+			writeFixture(t, filepath.Join(home, place), []byte(patch(strings.ReplaceAll(place, "/", "-"), "/data, ")))
+		}
+		used := strings.ReplaceAll(places[0], "/", "-")
+		profile := core.NewHarnessProfile(core.HarnessKindDsh, home)
+		for _, test := range []struct {
+			backend core.TargetsTargetLocator
+			want    string
+		}{
+			{core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}, patch(used, "/data, ")},
+			{core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman}, patch(used, "")},
+			{core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}, patch(used, "")},
+		} {
+			staged := t.TempDir()
+			if err := StageProfile(&profile, core.SkillSources{}, staged); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := OmitProfilePathGrants(core.HarnessKindDsh, staged, &test.backend); err != nil {
+				t.Fatal(err)
+			}
+			if got := filesUnder(t, staged); !slices.Equal(got, []string{earlier}) {
+				t.Errorf("%q staged %q", places, got)
+			}
+			if got := readFixture(t, filepath.Join(staged, earlier)); got != test.want {
+				t.Errorf("%q on %v staged:\n%s\nwant:\n%s", places, test.backend.Kind, got, test.want)
+			}
+		}
+		for _, place := range places {
+			if got := readFixture(t, filepath.Join(home, place)); got != patch(strings.ReplaceAll(place, "/", "-"), "/data, ") {
+				t.Errorf("the profile's own %s changed:\n%s", place, got)
+			}
+		}
 	}
 }
 

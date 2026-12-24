@@ -608,12 +608,18 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 
 // dsh-acp aborts on a malformed SDK profile patch and only its stderr says
 // why; the profile is refused up front with the file, line and YAML error.
+// The same goes for one that is not a list of entries. DSH's own home comes
+// first, then the place releases through 3.15.0 read.
 // Hard-won: #1801: an unquoted `model: @preset/...` crashed DSH discovery with no actionable error
+// Hard-won: #2269: the patch in DSH's own home was neither checked nor staged
 func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 	home := t.TempDir()
-	patch := filepath.Join(home, DshSdkProfilePatchPath)
-	if err := os.MkdirAll(filepath.Dir(patch), 0o755); err != nil {
-		t.Fatalf("create the SDK profile directory: %v", err)
+	patch := filepath.Join(home, "profiles/sdk/cordis.patch.yml")
+	earlier := filepath.Join(home, "dsh-home/profiles/sdk/cordis.patch.yml")
+	for _, path := range []string{patch, earlier} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("create the SDK profile directory: %v", err)
+		}
 	}
 	text := fmt.Sprintf("version = %d\n\n[profiles.dsh]\nkind = \"dsh\"\nhome = %s\n\n"+
 		"[profiles.dsh.environment]\nDEEPSEEK_API_KEY = \"sk-test\"\n", ConfigVersion, debugString(home))
@@ -623,8 +629,16 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 		t.Fatalf("no patch is fine: %v", err)
 	}
 
-	configTestWrite(t, patch, "plugins: []\nmodel: @preset/example\n")
+	const invalid = "- id: llm\n  config: {model: @preset/example}\n"
+	configTestWrite(t, earlier, invalid)
 	err := profile.EnsureReady("dsh")
+	if err == nil {
+		t.Fatal("invalid YAML was accepted in the earlier place")
+	}
+	configTestContains(t, err.Error(), earlier)
+
+	configTestWrite(t, patch, invalid)
+	err = profile.EnsureReady("dsh")
 	if err == nil {
 		t.Fatal("invalid YAML was accepted")
 	}
@@ -662,7 +676,17 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 		}
 	}
 
-	configTestWrite(t, patch, "plugins: []\nmodel: \"@preset/example\"\n")
+	for _, text := range []string{"", "# nothing\n", "plugins: []\n", "- text\n", "[]\n---\n[]\n"} {
+		configTestWrite(t, patch, text)
+		err = profile.EnsureReady("dsh")
+		if err == nil {
+			t.Fatalf("%q was accepted, which DSH refuses", text)
+		}
+		configTestContains(t, err.Error(), patch+" must hold one YAML list")
+	}
+
+	// The invalid file in the earlier place no longer counts.
+	configTestWrite(t, patch, "- id: llm\n  config: {model: \"@preset/example\"}\n")
 	if err := profile.EnsureReady("dsh"); err != nil {
 		t.Fatalf("quoted model is valid: %v", err)
 	}

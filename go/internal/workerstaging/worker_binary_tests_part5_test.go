@@ -569,7 +569,9 @@ func fixtureHomeEntries(kind core.HarnessKind) []fixtureEntry {
 		// dsh-acp keeps only its sessions, written atomically through a
 		// temporary file beside each record.
 		return []fixtureEntry{
-			{"dsh-home/profiles/sdk/cordis.patch.yml", true},
+			{"profiles/sdk/cordis.patch.yml", true},
+			{"profiles/sdk/package.json", false},
+			{"cordis.patch.yml", false},
 			{"dsh-home/cordis.patch.yml", false},
 			{"AGENTS.md", true},
 			{"skills/review/SKILL.md", true},
@@ -660,7 +662,7 @@ func TestAStagedHomeGetsTheLoginAndSettingsAndNoNativeHistory(t *testing.T) {
 		for _, entry := range fixtureHomeEntries(kind) {
 			if entry.staged {
 				path := entry.path
-				if kind == core.HarnessKindDsh && !strings.HasPrefix(path, "dsh-home/") {
+				if kind == core.HarnessKindDsh {
 					path = "dsh-home/" + path
 				}
 				expected = append(expected, path)
