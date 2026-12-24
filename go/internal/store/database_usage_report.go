@@ -28,6 +28,8 @@ const reportTurnsSQL = `SELECT u.session_id, u.body, s.model, s.effort, s.profil
     WHERE json_extract(u.body, '$.completed_at_ms') >= ?1
     AND json_extract(u.body, '$.completed_at_ms') <= ?2`
 
+// reportActiveSQL finds sessions by their active turn, which a park question
+// never is: the report shows one only when it has ended (#2279).
 const reportActiveSQL = `SELECT m.session_id, s.profile FROM materialized_sessions m
     LEFT JOIN session_turn_selections s ON s.session_id=m.session_id
         AND s.command_id=COALESCE(json_extract(m.active_turn_json, '$.steered_into'),

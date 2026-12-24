@@ -41,8 +41,9 @@ func recordChildAccounting(connection Queryer, child *core.SubagentRecord, categ
 // tokenUsageRows is every turn that used tokens: the session's own turns and
 // the quiet ones, which session_turn_usage leaves out because it is also the
 // list of the session's turns. Whatever counts usage reads this; whatever asks
-// about turns reads session_turn_usage. An ordered query that selects
-// completed_ordinal merges the two tables' indexes instead of sorting bodies.
+// about turns reads session_turn_usage. An ordered query selects
+// completed_ordinal, so that SQLite reads session_turn_usage in index order and
+// sorts only the session's few quiet turns.
 const tokenUsageRows = `(SELECT session_id, command_id, completed_ordinal, body FROM session_turn_usage
     UNION ALL SELECT session_id, command_id, completed_ordinal, body FROM session_quiet_turn_usage)`
 
