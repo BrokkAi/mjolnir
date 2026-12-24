@@ -16,6 +16,7 @@ A contributor can observe this end-to-end without spending AWS money by running 
 
 ## Progress
 
+- [x] (2026-12-24 13:34Z) Round 5 check-in (`fix_p1_override_p2_r6`) and Round 6 fix. Overrode the shared parked-only Spot polling P2 (tracked in `#2434`), added atomic CAS precedence in `commitPreprovisionLocked` and `runEc2ReplacementProvisionPhase`'s `finish` so confirmed Spot loss / fenced `SessionsToResume` can never be overwritten by `PreprovisionAborted` (plus a wake fallback if confirmation arrives after `PreprovisionAborted` committed), and added deterministic regression `TestEc2PreprovisionAbortRacePreservesConfirmedLoss`.
 - [x] (2026-12-24 13:06Z) Round 3 check-in (`in_memory_with_restart_recovery`) and Round 4 fixes. Added an immediate `ConfirmSpotInterruption` pre-check before entering provisioning so restart recovery after a zero-mirror fence notices confirmed Spot loss right away without starting another placement step; kept AWS confirmation wakes active with exponential backoff (and on SSH probe failure) after aborting a repeated expired IMDS notice; added `zero-mirror-handoff` and confirmation-wake regression tests.
 - [x] (2026-12-24 05:05Z) Round 2 review fixes. Added restart recovery for a tombstoned paused host, revalidation for deferred standbys, explicit retryable cleanup, durable cleanup receipts, and suppression of repeated expired IMDS notices. Added regression tests for all five cases.
 

@@ -133,7 +133,13 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 			phase = core.Ec2ReplacementPhasePreprovisionAborted
 		}
 		park := pre && phase == core.Ec2ReplacementPhasePaused
+		confirmedAbort := false
 		updated, changed, err := cas(func(next *core.Ec2HostReplacementRecord) {
+			confirmedAbort = pre && phase == core.Ec2ReplacementPhasePreprovisionAborted &&
+				(len(next.SessionsToResume) > 0 || d.confirmedDuringProvision != nil && d.confirmedDuringProvision.Load())
+			if confirmedAbort {
+				return
+			}
 			if park {
 				disp := core.Ec2AttemptDispositionPreprovisionPaused
 				next.CurrentAttemptDisposition = &disp
@@ -146,7 +152,7 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 				next.LastError = &msg
 			}
 		})
-		if changed {
+		if changed && !confirmedAbort {
 			wake(msg)
 		}
 		return updated, changed && park, err

@@ -108,7 +108,7 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 				stop()
 				unsubscribe()
 				wg.Wait()
-				if !observed.Load() || ctx.Err() != nil || core.UpgradeIsDraining() {
+				if (!observed.Load() && !ec2PreprovisionFenced(next)) || ctx.Err() != nil || core.UpgradeIsDraining() {
 					return next, cont, err
 				}
 				if err != nil {
@@ -125,6 +125,11 @@ func (s *ec2ReplacementService) runEc2ReplacementPreprovisionPhase(ctx context.C
 					return updated, handled && updated.Phase == core.Ec2ReplacementPhaseFencing, nil
 				}
 				if next.Phase != row.Phase {
+					if next.Phase == core.Ec2ReplacementPhasePreprovisionAborted {
+						// Confirmation arrived after PreprovisionAborted committed and
+						// monitorSpotLoss already stopped the IMDS watcher.
+						s.wakes.wake(row.TargetName, true)
+					}
 					return next, cont, err
 				}
 				row = next
@@ -211,10 +216,20 @@ func (d ec2ProvisionDeps) commitPreprovisionLocked(ctx context.Context, cloud *c
 	if ctx.Err() != nil {
 		return row, false, ctx.Err()
 	}
+	confirmedAbort := false
 	next, changed, err := store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, row.Phase, func(next *core.Ec2HostReplacementRecord) error {
-		next.Phase = phase
+		confirmedAbort = (phase == core.Ec2ReplacementPhasePreprovisionAborted || phase == core.Ec2ReplacementPhaseCancelled) &&
+			(len(next.SessionsToResume) > 0 || d.confirmedDuringProvision != nil && d.confirmedDuringProvision.Load())
+		if !confirmedAbort {
+			next.Phase = phase
+		}
 		next.UpdatedAt = d.nowFunc().UTC().Format(time.RFC3339Nano)
-		if phase == core.Ec2ReplacementPhasePaused {
+		if confirmedAbort {
+			next.CompletedNewOperation = nil
+			next.CurrentAttemptOperation = nil
+			next.CurrentAttemptDisposition = nil
+			next.LastError = nil
+		} else if phase == core.Ec2ReplacementPhasePaused {
 			disp := core.Ec2AttemptDispositionPreprovisionPaused
 			next.CurrentAttemptDisposition = &disp
 			next.LastError = &msg
@@ -236,7 +251,7 @@ func (d ec2ProvisionDeps) commitPreprovisionLocked(ctx context.Context, cloud *c
 			slog.Warn("EC2 standby tombstone removal failed, startup will retry", "path", cleanedDir, "error", err)
 		}
 	}
-	if changed && msg != "" && d.notify != nil {
+	if changed && !confirmedAbort && msg != "" && d.notify != nil {
 		d.notify(msg)
 	}
 	return next, changed && phase == core.Ec2ReplacementPhaseFencing, err

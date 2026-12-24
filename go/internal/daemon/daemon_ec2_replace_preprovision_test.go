@@ -541,3 +541,164 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		t.Fatalf("unfenced session %+v %v", session, err)
 	}
 }
+
+func TestEc2PreprovisionAbortRacePreservesConfirmedLoss(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newImdsRound2Fixture(t)
+	oldOp := f.newOp
+	old, found, err := controller.LoadEc2Record(f.root, oldOp)
+	if err != nil || !found {
+		t.Fatal(err)
+	}
+	oldID := "i-old"
+	old.InstanceID = &oldID
+	old.Region = "us-east-1"
+	old.LaunchSpec.Zones = []string{"us-east-1a"}
+	old.LaunchSpec.InstanceTypes = []string{"c7i.large"}
+	if err := old.Save(f.root); err != nil {
+		t.Fatal(err)
+	}
+	f.session.TargetRuntime.Kind = core.LocatorKindName(f.session.Target)
+	mirror := int64(1)
+	f.session.PublishedMirrorAtMs = &mirror
+	if err := store.SaveSession(&f.session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PublishGeneration("session", 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false); err != nil {
+		t.Fatal(err)
+	}
+	r := testRuntimeStateFollowingStore(t)
+	fake := &ec2FiveEIPExecutor{oldOp: oldOp, running: true, allocated: 4}
+	ec2ReplacementAWSFixture(t, fake)
+
+	start := time.Now().UTC()
+	stamp := start.Format(time.RFC3339Nano)
+	destroyedOp := "cccccccccccccccccccccccccccccccc"
+	job := "rep-race:0"
+	attempt, err := controller.Ec2PrepareInertAttemptLocked(f.root, destroyedOp, "spot", "us-east-1", old.Account, nil, job, old.LaunchSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	standbyID := "i-standby-destroyed"
+	attempt.InstanceID = &standbyID
+	attempt.State = controller.Ec2RecordStateActive
+	attempt.LaunchAcknowledged = true
+	attempt.DestroyRequested = true
+	if err := attempt.Save(f.root); err != nil {
+		t.Fatal(err)
+	}
+	launching := core.Ec2AttemptLaunching
+	row := core.Ec2HostReplacementRecord{
+		TargetName:                "spot",
+		ReplacementID:             "rep-race",
+		OldOperation:              oldOp,
+		OldInstanceID:             oldID,
+		Region:                    "us-east-1",
+		Account:                   old.Account,
+		Phase:                     core.Ec2ReplacementPhasePreprovisioning,
+		StartedAt:                 stamp,
+		UpdatedAt:                 stamp,
+		CurrentAttemptIndex:       0,
+		CurrentAttemptOperation:   &destroyedOp,
+		CurrentAttemptDisposition: &launching,
+		Placements:                []core.Ec2PlacementAttempt{{Zone: "us-east-1a", InstanceType: "c7i.large"}},
+	}
+	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+
+	cleanupStarted := make(chan struct{})
+	releaseCleanup := make(chan struct{})
+	var cleanups, launches atomic.Int32
+	c := f.config()
+	c.nowFunc = func() time.Time { return start }
+	c.triggerLiveSync = func(context.Context, string, string) bool { return true }
+	c.executorFactory = func(context.Context) core.CommandExecutor { return fake }
+	c.isAttached = func(context.Context, string) (bool, error) { return false, nil }
+	c.prestageFunc = func(context.Context, core.Ec2HostReplacementRecord) {}
+	c.resumeFunc = func(_ context.Context, candidate core.Ec2ResumeCandidate, target, _, _ string) (ec2HostResumeOutcome, error) {
+		if candidate.SessionID != "session" || target != "spot" {
+			return "", fmt.Errorf("unexpected resume %v", candidate)
+		}
+		return "resumed", nil
+	}
+	c.notify = func(msg string) { t.Log(msg) }
+	c.cleanupLocked = func(ctx context.Context, root, _ string, _ *controller.Ec2Cloud, rec *controller.Ec2Record, retain bool) error {
+		if rec.Operation == destroyedOp {
+			close(cleanupStarted)
+			select {
+			case <-releaseCleanup:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		cleanups.Add(1)
+		rec.State = controller.Ec2RecordStateCleanedUp
+		rec.InstanceTerminated = true
+		rec.ReplacementTombstone = retain
+		return rec.Save(root)
+	}
+	c.provisionLocked = func(_ context.Context, root string, cloud *controller.Ec2Cloud, _ core.CommandExecutor, opts controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error) {
+		rec, ok, err := controller.LoadEc2Record(root, opts.OperationID)
+		if err != nil || !ok {
+			return controller.Ec2Record{}, fmt.Errorf("missing attempt: %v", err)
+		}
+		if rec.InstanceID == nil {
+			instance := fmt.Sprintf("i-fresh-%d", launches.Add(1))
+			rec.InstanceID = &instance
+			rec.State = controller.Ec2RecordStateActive
+			rec.LaunchAcknowledged = true
+			if err := rec.Save(root); err != nil {
+				return *rec, err
+			}
+		}
+		if _, _, err := controller.Ec2AllocateAddressLocked(cloud, rec, root); err != nil {
+			return *rec, err
+		}
+		platform := "linux/amd64"
+		rec.Platform = &platform
+		rec.HostReady = true
+		return *rec, rec.Save(root)
+	}
+
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), c)
+	r.setEc2ReplacementService(s)
+	defer func() { r.setEc2ReplacementService(nil); s.stop() }()
+	if err := s.runStartupRecovery(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-cleanupStarted:
+	case <-time.After(8 * time.Second):
+		t.Fatal("standby cleanup did not start")
+	}
+	fake.mu.Lock()
+	fake.running = false
+	fake.mu.Unlock()
+	r.NotifySessionUnreachable("session")
+	load := func() *core.Ec2HostReplacementRecord {
+		got, err := store.LoadEc2HostReplacement("spot")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	pollDaemonTest(t, 5*time.Second, "monitor fences session during standby cleanup", func() bool {
+		got := load()
+		return got != nil && got.Phase == core.Ec2ReplacementPhasePreprovisioning && len(got.SessionsToResume) == 1
+	})
+	close(releaseCleanup)
+	pollDaemonTest(t, 8*time.Second, "replacement completes after abort race", func() bool {
+		got := load()
+		return got != nil && got.Phase == core.Ec2ReplacementPhaseCompleted
+	})
+	final := load()
+	if final.ResumedSessions["session"] != "resumed" || launches.Load() != 1 || cleanups.Load() < 1 {
+		t.Fatalf("unexpected final state: launches=%d cleanups=%d final=%+v", launches.Load(), cleanups.Load(), final)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, destroyedOp)); !os.IsNotExist(err) {
+		t.Fatalf("cleaned destroyed standby dir remained: %v", err)
+	}
+}
