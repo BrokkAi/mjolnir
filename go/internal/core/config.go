@@ -2157,7 +2157,7 @@ func newlyUnknownTargetKeys(id, kind string, table map[string]any) []string {
 		}
 		switch kind {
 		case "bare":
-			return key == "permissions"
+			return key == "permissions" || key == "writable_paths"
 		case "podman", "docker", "apple-container", "nitro":
 			for _, setting := range containerTemplateKeys {
 				if key == setting {
@@ -2196,6 +2196,9 @@ func interpretTarget(id string, value any, version uint32) (interpretedTarget, e
 	}
 	if _, ok := table["permissions"]; ok && kind != "bare" && kind != "ssh-bare" {
 		return nil, l10n.NewError("target %s sets `permissions`, which only applies to a bare runtime", debugString(id))
+	}
+	if _, ok := table["writable_paths"]; ok && kind != "bare" {
+		return nil, l10n.NewError("target %s sets `writable_paths`, which only applies to a bare runtime; attach the directory to the session's container instead", debugString(id))
 	}
 	// The message must stand alone: a failure here becomes a plain string
 	// inside the TOML or JSON deserializer's own error, which keeps no source

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"slices"
@@ -213,16 +214,8 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 			})
 		}
 		defer closeReads()
-		// pipeDrain stops pipe reads but lets unsent output keep applying
-		// mailbox backpressure.
-		pipeDrain := make(chan struct{})
-		var pipeDrainOnce sync.Once
-		stopPipeReads := func() {
-			pipeDrainOnce.Do(func() {
-				close(pipeDrain)
-				closeReads()
-			})
-		}
+		// exited is closed once the command and its process group are gone.
+		exited := make(chan struct{})
 		output := make(chan struct{})
 		go func() {
 			defer close(output)
@@ -230,15 +223,34 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 			go func() {
 				defer close(chunks)
 				buffer := make([]byte, 4096)
-				for {
+				// Until the command exits, the reader waits for delivery, which
+				// holds the command back. Afterwards it reads what the pipe
+				// still holds without waiting, so the time allowed for that is
+				// not spent on delivery. What the command left there is at most
+				// the pipe's capacity.
+				var rest []byte
+				limit := math.MaxInt
+				defer func() {
+					for chunk := range slices.Chunk(rest, len(buffer)) {
+						select {
+						case chunks <- chunk:
+						case <-ctx.Done():
+							return
+						}
+					}
+				}()
+				for len(rest) < limit {
 					n, err := stdout.Read(buffer)
-					if n > 0 {
+					if n > 0 && len(rest) > 0 {
+						rest = append(rest, buffer[:n]...)
+					} else if n > 0 {
 						select {
 						case chunks <- slices.Clone(buffer[:n]):
 						case <-ctx.Done():
 							return
-						case <-pipeDrain:
-							return
+						case <-exited:
+							rest = append(rest, buffer[:n]...)
+							limit = n + monitorPipeCapacity(stdout)
 						}
 					}
 					if err != nil {
@@ -257,8 +269,6 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 				select {
 				case <-ctx.Done():
 					return
-				case <-pipeDrain:
-					end = true
 				case chunk, ok := <-chunks:
 					if ok {
 						batch = append(batch, chunk...)
@@ -336,12 +346,6 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 			var tail []byte
 			buffer := make([]byte, 4096)
 			for ctx.Err() == nil {
-				select {
-				case <-pipeDrain:
-					tails <- tail
-					return
-				default:
-				}
 				n, err := stderr.Read(buffer)
 				if n > 0 {
 					tail = append(tail, buffer[:n]...)
@@ -382,6 +386,7 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 		case waitErr = <-waited:
 		}
 		group.Close()
+		close(exited)
 		// Escaped descendants can retain pipes after the owned group
 		// exits. Bound only the pipe reads; cancellation always remains
 		// responsive.
@@ -395,7 +400,7 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 				case <-ctx.Done():
 					return false
 				case <-drainC:
-					stopPipeReads()
+					closeReads()
 					drainC = nil
 				case <-output:
 					output = nil

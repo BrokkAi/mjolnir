@@ -36,6 +36,7 @@ type systemTar struct {
 	bin                    *string
 	disconnectAfterReceive bool
 	collectBeforePublish   int
+	unlinkStoreBeforeCopy  bool
 }
 
 func newSystemTar(home string) *systemTar { return &systemTar{home: home} }
@@ -116,6 +117,17 @@ func (s *systemTar) ExecuteWithStdin(command *core.CommandSpec, input io.Reader)
 			// The real receiver already exited quiescently. Model a
 			// different daemon collecting the inter-phase gap.
 			if err := os.RemoveAll(path); err != nil {
+				return core.CommandOutput{}, err
+			}
+		}
+	}
+	if command.Purpose == "materialize profile content" && s.unlinkStoreBeforeCopy {
+		stages, err := s.stagingDirectories()
+		if err != nil {
+			return core.CommandOutput{}, err
+		}
+		for _, path := range stages {
+			if err := os.Remove(filepath.Join(path, ".mj-store")); err != nil {
 				return core.CommandOutput{}, err
 			}
 		}
@@ -895,15 +907,10 @@ func TestStoredProfileContentThatCannotBeCopiedFailsTheUpload(t *testing.T) {
 	if err := legacyProfileUpload(executor, source, filepath.Join(temp, "initial")); err != nil {
 		t.Fatal(err)
 	}
-	files := executor.storedFiles()
-	stored := files[len(files)-1]
-	if err := os.Chmod(stored, 0o000); err != nil {
-		t.Fatal(err)
-	}
-	err := legacyProfileUpload(executor, source, filepath.Join(temp, "unreadable"))
-	if chmodErr := os.Chmod(stored, 0o600); chmodErr != nil {
-		t.Fatal(chmodErr)
-	}
+	// The stored file and its pin still exist, so only the copy itself can
+	// notice. File permissions would not stop a copy made by root.
+	executor.unlinkStoreBeforeCopy = true
+	err := legacyProfileUpload(executor, source, filepath.Join(temp, "uncopied"))
 	if err == nil || !strings.Contains(err.Error(), "could not copy stored profile content") {
 		t.Fatalf("%v", err)
 	}

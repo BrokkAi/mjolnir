@@ -1677,6 +1677,42 @@ func TestRestartRefusesWhileATimedOutPreparationWriterIsLive(t *testing.T) {
 	}
 }
 
+// A failed in-place reload leaves the worker running, so a check stuck on a
+// file system that does not answer must hold up neither the next reload nor a
+// suspend, which joins the preparation gate.
+func TestAWritableDirectoryThatDoesNotRespondReleasesThePreparation(t *testing.T) {
+	gate := &preparationGate{}
+	writer, refusal := tryAcquirePreparationWriter(gate, "in-place harness restart move-a")
+	if refusal != nil {
+		t.Fatal(refusal.Message)
+	}
+	answer := make(chan struct{})
+	defer close(answer)
+	err := preparationWriterTrack(context.Background(), writer, func(prepCtx context.Context) error {
+		checkCtx, cancel := context.WithTimeout(prepCtx, 50*time.Millisecond)
+		defer cancel()
+		_, _, err := existingDirectories(checkCtx, []string{"/stalled"}, func(string) (os.FileInfo, error) {
+			<-answer
+			return nil, os.ErrNotExist
+		})
+		return err
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "/stalled") {
+		t.Fatalf("error = %v", err)
+	}
+	writer.release()
+	next, refusal := tryAcquirePreparationWriter(gate, "in-place harness restart move-b")
+	if refusal != nil {
+		t.Fatal(refusal.Message)
+	}
+	next.release()
+	select {
+	case <-gate.close():
+	case <-time.After(ioTimeout):
+		t.Fatal("a suspend waits for the stuck check")
+	}
+}
+
 // A panic inside a bounded step runs on the step's goroutine. It must fail
 // the step as Rust's catch_preparation_panic fails the preparation, not end
 // the worker.

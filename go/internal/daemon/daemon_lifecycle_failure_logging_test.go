@@ -239,10 +239,24 @@ func TestChildCreateKeepsProvisionFailureWhenParentReloadFails(t *testing.T) {
 		}
 		return controller.ControllerLoad()
 	}
-	if err := state.startCreateLifecycle(t.Context(), child.ID, NewLifecycleControl(), createInputs{child: &relation}, nil); err != nil {
+	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
+	defer publisher.Drop()
+	if err := state.startCreateLifecycle(t.Context(), child.ID, NewLifecycleControl(), createInputs{child: &relation, publication: publication}, nil); err != nil {
 		t.Fatal(err)
 	}
-	result := state.waitCreateOutcome(t.Context(), child.ID)
+	// The pending publication keeps the admitted lifecycle registered until we capture its result.
+	lifecycle := withOwner(state, func(owner *runtimeStateOwner) lifecycleWatch { return owner.lifecycle[child.ID].result.Clone() })
+	defer lifecycle.Close()
+	if !publisher.Send(async.Result[struct{}]{}) {
+		t.Fatal("publication receiver dropped")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	result := state.waitCreateOutcome(ctx, child.ID)
+	// The stored create outcome can precede the lifecycle outcome log.
+	if _, err := runtimeStateWaitLifecycleResult(ctx, lifecycle); err == nil || ctx.Err() != nil {
+		t.Fatalf("lifecycle result error = %v, context error = %v", err, ctx.Err())
+	}
 	failed, ok := result.(createWaitFailed)
 	if !ok || failed.value == nil || !strings.Contains(failed.value.Error(), "session target is missing") || strings.Contains(failed.value.Error(), "fixture parent reload failure") {
 		t.Fatalf("caller outcome = %#v, want the provisioning failure", result)

@@ -894,7 +894,7 @@ export function Composer({ session, onFollowBottom, offerDictation = false, onSe
               onPaste={onPaste}
               placeholder={placeholder}
               aria-label={t('Message')}
-              className="min-h-9 max-h-40 min-w-0 flex-1 resize-none bg-transparent px-1 py-2 text-[15px] leading-snug text-fg outline-none placeholder:text-muted disabled:opacity-60"
+              className="min-h-9 max-h-composer-input min-w-0 flex-1 resize-none bg-transparent px-1 py-2 text-[15px] leading-snug text-fg outline-none placeholder:text-muted disabled:opacity-60"
             />
             {canDictate && canType && (
               <div className="flex shrink-0 items-center gap-1 self-end pb-0.5">

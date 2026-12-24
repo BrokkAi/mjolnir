@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useUiStore } from '../../stores/useUiStore';
 import { t } from '../../l10n';
@@ -52,7 +53,7 @@ export function OverlaySheet({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center"
       role="dialog"
@@ -79,6 +80,7 @@ export function OverlaySheet({
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3">{children}</div>
         {footer && <footer className="shrink-0 border-t border-line px-4 py-2 pb-safe">{footer}</footer>}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
