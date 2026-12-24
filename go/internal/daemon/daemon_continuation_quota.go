@@ -482,16 +482,20 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 	if turn.CompletedAtMs < chronoMinMs || turn.CompletedAtMs > chronoMaxMs {
 		return nil, errors.New("invalid completion timestamp")
 	}
-	now := time.UnixMilli(turn.CompletedAtMs).In(time.Local)
+	nowMs := core.EpochMillis()
+	// The turn has ended. A later time is the clock of a worker too old to
+	// send its time, running ahead of this host's.
+	completedAtMs := min(turn.CompletedAtMs, nowMs)
+	completedAt := time.UnixMilli(completedAtMs).In(time.Local)
 	var stated *accounts.StatedReset
 	if turn.Diagnostic != nil && turn.Diagnostic.ResetAt != nil {
-		if normalized, ok := accounts.NormalizeResetAt(*turn.Diagnostic.ResetAt, now); ok {
+		if normalized, ok := accounts.NormalizeResetAt(*turn.Diagnostic.ResetAt, completedAt); ok {
 			stated = &accounts.StatedReset{At: normalized.Unix(), Relative: false}
 		}
 	}
 	if stated == nil {
 		if text, ok := message(snapshot); ok {
-			stated = accounts.MessageReset(text, turn.CompletedAtMs)
+			stated = accounts.MessageReset(text, completedAtMs)
 		}
 	}
 	operational := snapshot.Operational.Get()
@@ -506,7 +510,6 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 	windows = slices.DeleteFunc(windows, func(window wiretypes.QuotaWindow) bool {
 		return model != nil && !accounts.WindowApplies(&window, *model)
 	})
-	nowMs := core.EpochMillis()
 	reset := accounts.RetryDeadline(windows, stated, nowMs/1000, consumed)
 	if reset == nil && !handedBack && wait != nil && !answerOnly {
 		return planPending{value: *wait}, nil

@@ -64,38 +64,7 @@ type RelayAttachment struct {
 	ThroughOrdinal uint64                                          `json:"through_ordinal"`
 	ThroughDigest  string                                          `json:"through_digest"`
 	// Clock places the times in Events on this host's clock.
-	Clock WorkerClock `json:"-"`
-}
-
-// WorkerClock places the times in one answer of a worker on this host's clock.
-// The worker read its clock after this host made the request and before the
-// answer arrived, so each time is known only to within that exchange. Nothing
-// is carried from one answer to the next. The zero value, for a worker too old
-// to send its time, leaves every time as it is.
-type WorkerClock struct {
-	// earliest and latest are the bounds of this host's clock minus the
-	// worker's.
-	earliest, latest int64
-}
-
-// NewWorkerClock is the clock of a worker that read workerMs between sentMs
-// and receivedMs. A sentMs that is too early or a receivedMs that is too late
-// makes the bounds wider, never wrong.
-func NewWorkerClock(sentMs, workerMs, receivedMs int64) WorkerClock {
-	return WorkerClock{
-		earliest: core.SaturatingSubInt64(sentMs, workerMs),
-		latest:   core.SaturatingSubInt64(receivedMs, workerMs),
-	}
-}
-
-// Earliest is the earliest this host's time can have been at workerMs.
-func (c WorkerClock) Earliest(workerMs int64) int64 {
-	return core.SaturatingAddInt64(workerMs, c.earliest)
-}
-
-// Latest is the latest this host's time can have been at workerMs.
-func (c WorkerClock) Latest(workerMs int64) int64 {
-	return core.SaturatingAddInt64(workerMs, c.latest)
+	Clock core.WorkerClock `json:"-"`
 }
 
 func (v RelayAttachment) MarshalJSON() ([]byte, error) {
