@@ -323,7 +323,11 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 					return errors.New("invalid submodule key")
 				}
 				urlKey := stem + ".url"
-				if url, ok := config.urls[urlKey]; ok {
+				if value, ok := config.urls[urlKey]; ok {
+					url, err := gitDecodeUTF8([]byte(value))
+					if err != nil {
+						return err
+					}
 					resolved, err := resolveSubmoduleURL(runner, checkout, url, originOverride)
 					if err != nil {
 						return err
@@ -468,7 +472,9 @@ type snapshotModulesConfig struct {
 	// paths maps each registered path to its `submodule.<name>.path` key,
 	// sorted by path as a BTreeMap<PathBuf, _>.
 	paths []snapshotModulePath
-	urls  map[string]string
+	// urls maps each `submodule.<name>.url` key to its value. Either can hold
+	// bytes that are not UTF-8.
+	urls map[string]string
 	// untrackedRegistration is a working-tree .gitmodules Git does not track.
 	untrackedRegistration bool
 }
@@ -504,13 +510,7 @@ func registeredSubmodules(runner GitCommandRunner, checkout string, everySide bo
 	if err != nil {
 		return snapshotModulesConfig{}, err
 	}
-	versions := []struct {
-		listed []string
-		blob   string
-	}{
-		{[]string{"ls-files", "--stage", "-z", "--", ".gitmodules"}, ":.gitmodules"},
-		{[]string{"ls-tree", "HEAD", "--", ".gitmodules"}, "HEAD:.gitmodules"},
-	}
+	versions := []string{":.gitmodules", "HEAD:.gitmodules"}
 	switch {
 	case len(unmerged) != 0 && !everySide:
 		versions = versions[1:]
@@ -541,13 +541,18 @@ func registeredSubmodules(runner GitCommandRunner, checkout string, everySide bo
 	// Match Git's registration fallback when working-tree deletion leaves
 	// the index or HEAD version available, including staged deletions.
 	for _, version := range versions {
-		listed, err := submoduleGit(runner, checkout, version.listed)
+		// The version can be missing, and so can HEAD in a new repository.
+		found, err := runner.Run(checkout, new(gitCommand([]string{"rev-parse", "--verify", "--quiet", version})))
 		if err != nil {
 			return snapshotModulesConfig{}, err
 		}
-		if len(listed) != 0 {
-			return config, config.read(runner, checkout, "--blob", version.blob)
+		if found.Status == 1 {
+			continue
 		}
+		if err := ensureInspected(&found); err != nil {
+			return snapshotModulesConfig{}, err
+		}
+		return config, config.read(runner, checkout, "--blob", version)
 	}
 	return config, nil
 }
@@ -573,15 +578,7 @@ func (c *snapshotModulesConfig) read(runner GitCommandRunner, checkout string, s
 		}
 		key, value := entry[:newline], entry[newline+1:]
 		if !bytes.HasSuffix(key, []byte(".path")) {
-			keyText, err := gitDecodeUTF8(key)
-			if err != nil {
-				return err
-			}
-			valueText, err := gitDecodeUTF8(value)
-			if err != nil {
-				return err
-			}
-			c.urls[keyText] = valueText
+			c.urls[string(key)] = string(value)
 			continue
 		}
 		path, err := core.FromGitBytes(value)

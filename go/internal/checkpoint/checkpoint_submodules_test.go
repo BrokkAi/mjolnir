@@ -230,6 +230,24 @@ func TestARealCheckoutRefusesADirtySubmoduleButNotAnUnregisteredGitlink(t *testi
 	}
 }
 
+// HEAD names no commit yet, so there is no version of .gitmodules to fall back
+// to.
+func TestAGitlinkInARepositoryWithoutCommitsIsUnregistered(t *testing.T) {
+	t.Parallel()
+	top := filepath.Join(t.TempDir(), "checkout")
+	initRepository(t, top)
+	git(top, "update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat("a", 40)+",nested")
+
+	inspection := checkpointMust(InspectSubmodules(SystemGit{}, top))(t)
+	if len(inspection.Dirty) != 0 || !checkpointSamePaths(inspection.Unregistered, []string{"nested"}) {
+		t.Fatalf("inspection = %+v", inspection)
+	}
+	live := checkpointMust(inspectSnapshotSubmodules(SystemGit{}, top, nil, true))(t)
+	if !checkpointSamePaths(live.unregistered, []string{"nested"}) {
+		t.Fatalf("live inspection = %+v", live)
+	}
+}
+
 // Hard-won: #2386: Git cannot read conflict markers in .gitmodules, so the submodule check failed.
 func TestAConflictInGitmodulesKeepsTheSubmodulesOfBothSides(t *testing.T) {
 	t.Parallel()

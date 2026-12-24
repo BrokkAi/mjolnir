@@ -168,3 +168,23 @@ func TestALinkReplacesTheDirectoryOfAConflictedPath(t *testing.T) {
 		}
 	}
 }
+
+// A URL can name a directory whose name is not UTF-8. Work in the submodule
+// must still be found.
+func TestASubmoduleWhoseURLIsNotUTF8IsInspected(t *testing.T) {
+	t.Parallel()
+	top := filepath.Join(t.TempDir(), "checkout")
+	initRepository(t, top)
+	module := filepath.Join(top, "module")
+	initRepository(t, module)
+	git(module, "commit", "-q", "--allow-empty", "-m", "module")
+	archiveWriteFile(t, filepath.Join(top, ".gitmodules"), []byte("[submodule \"module\"]\n\tpath = module\n\turl = /tmp/\xff\n"))
+	git(top, "add", ".gitmodules", "module")
+	git(top, "commit", "-q", "-m", "submodule")
+	archiveWriteFile(t, filepath.Join(module, "unsaved.txt"), []byte("unsaved\n"))
+
+	inspection := checkpointMust(InspectSubmodules(SystemGit{}, top))(t)
+	if !checkpointSamePaths(inspection.Dirty, []string{"module"}) || len(inspection.Unregistered) != 0 {
+		t.Fatalf("inspection = %+v", inspection)
+	}
+}
