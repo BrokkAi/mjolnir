@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -67,7 +68,7 @@ func TestGitDirectoriesResolveFromACloneASubdirectoryAndALinkedWorktree(t *testi
 		filepath.Join(repositories.base, "missing"),
 		"relative",
 	}
-	targets := resolveGitSandboxTargets(roots, roots, func(string) {})
+	targets := gitSandboxTestTargets(roots, roots)
 	// The scratch directory may itself sit inside a repository; the plain
 	// directory resolves to that one, which is not under test.
 	targets = slices.DeleteFunc(targets, func(target gitSandboxTarget) bool {
@@ -82,4 +83,22 @@ func TestGitDirectoriesResolveFromACloneASubdirectoryAndALinkedWorktree(t *testi
 	if !reflect.DeepEqual(targets, want) {
 		t.Fatalf("%+v, want %+v", targets, want)
 	}
+}
+
+// gitSandboxTestPasses is how a test's lookup reads.
+func gitSandboxTestPasses() gitSandboxPasses {
+	return gitSandboxPasses{
+		begin: func(step string) (preparationStepBudget, error) {
+			return newPreparationStepBudget(context.Background(), step, localPreparationStepTimeout), nil
+		},
+		reading: func(string) {},
+	}
+}
+
+func gitSandboxTestTargets(roots, approvedRoots []string) []gitSandboxTarget {
+	found, err := findGitSandboxTargets(context.Background(), gitSandboxTestPasses(), roots, approvedRoots)
+	if err != nil {
+		panic(err)
+	}
+	return gitSandboxTargetSet(found)
 }
