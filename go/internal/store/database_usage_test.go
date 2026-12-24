@@ -1178,6 +1178,10 @@ func TestHistoricalSteeredSelectionsAreExcludedFromSessionAndTree(t *testing.T) 
 	body, err := serializeTurnOutcome(&outcome)
 	usageMust(t, err)
 	exec("INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('root','T0',4,?1)", body)
+	// The daemon's reconciliation at startup alone decides that a selection is a
+	// wake (#1763). The usage readers do not look at the events again (#2279).
+	_, err = reconcileLegacyTurnSelectionsWith(connection, "root", 0, math.MaxInt64)
+	usageMust(t, err)
 	usageMust(t, connection.Close())
 	page, err := loadSessionUsageFrom(path, "root", 0, 100)
 	usageMust(t, err)
