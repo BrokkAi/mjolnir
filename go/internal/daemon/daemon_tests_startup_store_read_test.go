@@ -198,6 +198,9 @@ func TestAnUnreadableStoreKeepsAPromptForAParkedSession(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
 	}
+	// Every attempt prepares a whole worker launch, which takes seconds on a busy
+	// machine under the race detector. The bound only ends a test that hangs.
+	const wakeBound = time.Minute
 	logs := startupRetryLogs(t)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -218,7 +221,7 @@ func TestAnUnreadableStoreKeepsAPromptForAParkedSession(t *testing.T) {
 	deliver := func(t *testing.T, commandID string) {
 		t.Helper()
 		for {
-			submit := startupTestRecvSubmit(t, manager, 10*time.Second, commandID)
+			submit := startupTestRecvSubmit(t, manager, wakeBound, commandID)
 			startupTestAccept(submit.Reply, 7)
 			if submit.CommandID == commandID {
 				return
@@ -252,7 +255,7 @@ func TestAnUnreadableStoreKeepsAPromptForAParkedSession(t *testing.T) {
 			if err := state.TerminalQueueStartupPrompt(t.Context(), record.ID, request, startupCancellation(t)); err != nil {
 				t.Fatal(err)
 			}
-			startupTestWaitUntil(t, 10*time.Second, "the wake to be tried past the step's attempts", func() bool {
+			startupTestWaitUntil(t, wakeBound, "the wake to be tried past the step's attempts", func() bool {
 				return startupLogLines(logs, "DEBUG", "command_id="+request.CommandID+" ") > int(startupStepAttempts)
 			})
 			if phase := startupStorePhase(t, request.CommandID); phase != "pending" {
@@ -269,7 +272,7 @@ func TestAnUnreadableStoreKeepsAPromptForAParkedSession(t *testing.T) {
 			}
 			// Another daemon finds the session started, so the prompt can go on.
 			startupTestCancelAndJoin(t, state)
-			startupTestWaitUntil(t, 10*time.Second, "the last wake to end", func() bool {
+			startupTestWaitUntil(t, wakeBound, "the last wake to end", func() bool {
 				return withOwner(state, func(owner *runtimeStateOwner) bool {
 					active := owner.lifecycle[record.ID]
 					return active == nil || !active.isRunning()
@@ -289,7 +292,7 @@ func TestAnUnreadableStoreKeepsAPromptForAParkedSession(t *testing.T) {
 				t.Fatal(err)
 			}
 			deliver(t, request.CommandID)
-			startupTestWaitUntil(t, 5*time.Second, "the queue to finish", func() bool { return len(startupTestDeliveries(t)) == 0 })
+			startupTestWaitUntil(t, wakeBound, "the queue to finish", func() bool { return len(startupTestDeliveries(t)) == 0 })
 		})
 	}
 	t.Run("failed wake", func(t *testing.T) {
@@ -310,7 +313,7 @@ func TestAnUnreadableStoreKeepsAPromptForAParkedSession(t *testing.T) {
 		if err := state.TerminalQueueStartupPrompt(t.Context(), record.ID, request, startupCancellation(t)); err != nil {
 			t.Fatal(err)
 		}
-		startupTestWaitUntil(t, 10*time.Second, "the prompt to be returned", func() bool {
+		startupTestWaitUntil(t, wakeBound, "the prompt to be returned", func() bool {
 			_, refused := startupTestOutcomes(t, record.ID, request.CommandID)[request.CommandID].(wiretypes.StartupPromptOutcomeRefused)
 			return refused
 		})

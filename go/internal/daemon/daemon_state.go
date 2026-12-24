@@ -1698,12 +1698,8 @@ func (r *RuntimeState) deliverQueuedSessionMessage(ctx context.Context, sessionI
 		enqueued, err := blocking(ctx, func() (store.Enqueued, error) {
 			return store.EnqueueTurnMailboxEvent(eventKey, sessionID, string(eventJSON), true)
 		})
-		var refusal core.Refusal
-		switch {
-		case errors.As(err, &refusal), err != nil && ctx.Err() != nil:
+		if err != nil {
 			return 0, false, err
-		case err != nil:
-			return 0, false, &store.LocalFailure{Cause: err}
 		}
 		if _, gone := enqueued.(store.EnqueuedTargetGone); gone {
 			return 0, false, fmt.Errorf("session %s no longer exists, so the message was not delivered", sessionID)
@@ -1899,6 +1895,9 @@ func (r *RuntimeState) reportReviewerStartupRejection(sessionID string, reason s
 	}
 }
 
+// errStartupDrainSlow reports a drain that ended, but only after the bound.
+var errStartupDrainSlow = errors.New("a startup prompt delivery task did not stop within 1s; durable work retained")
+
 // Stop every startup queue and wait for its drain to report, so the text
 // it holds reaches the database while the writer is still running.
 func (r *RuntimeState) cancelAndJoinStartupPrompts(ctx context.Context) error {
@@ -1929,7 +1928,7 @@ func (r *RuntimeState) cancelAndJoinStartupPrompts(ctx context.Context) error {
 			if _, abortedErr := task.Join(ctx); abortedErr != nil {
 				slog.Warn("a startup prompt delivery task ended with an error after it was told to stop", "error", abortedErr)
 			}
-			joined = errors.New("a startup prompt delivery task did not stop within 1s; durable work retained")
+			joined = errStartupDrainSlow
 		default:
 			joined = fmt.Errorf("startup prompt delivery task failed: %w", err)
 		}

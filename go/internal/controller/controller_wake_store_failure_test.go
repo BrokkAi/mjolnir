@@ -64,7 +64,8 @@ func TestAWakeReportsEveryUnreadableTableAsAStoreFailure(t *testing.T) {
 }
 
 // A wake whose worker did not run is undone. When the store stopped the wake,
-// it can be tried again, unless the worker left a failure of its own.
+// it can be tried again and the session records no error, unless the worker
+// left a failure of its own.
 func TestAnUndoneWakeKeepsItsStoreFailure(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !subagentParkInChild(t, parkOnLocalBare) {
@@ -110,6 +111,11 @@ func TestAnUndoneWakeKeepsItsStoreFailure(t *testing.T) {
 			}
 			if local := store.IsLocalFailure(err); local != wake.local {
 				t.Errorf("local store failure = %v, want %v", local, wake.local)
+			}
+			undone, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
+			requireNoError(t, err)
+			if undone.State != core.SessionStateParked || (undone.LastError == nil) != wake.local {
+				t.Errorf("the undone wake left state %v and error %v", undone.State, undone.LastError)
 			}
 		})
 	}

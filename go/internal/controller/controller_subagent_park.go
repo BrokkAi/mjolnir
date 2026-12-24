@@ -1414,6 +1414,14 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		}
 		return failedWakeSettled, fmt.Errorf("%s: %w", core.FailedChildCloseGuidance, *missingDirectory)
 	case core.ChildParkWakeFailureRollbackToParked:
+		if matchingExit == nil && store.IsLocalFailure(observeErr) {
+			// The worker left no failure of its own, so the wake can be
+			// tried again once this daemon's store answers.
+			if err := store.FailSessionUnpark(ctx, sessionID, boot.ID, store.SessionUnparkFailureStore{}); err != nil {
+				return failedWakePending, err
+			}
+			return failedWakeSettled, observeErr
+		}
 		detail := observeErr.Error()
 		if missingDirectory != nil {
 			detail = missingDirectory.Message
@@ -1429,11 +1437,6 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		if err := store.FailSessionUnpark(ctx, sessionID, boot.ID,
 			store.SessionUnparkFailureRetryable{Detail: detail, Evidence: evidence}); err != nil {
 			return failedWakePending, err
-		}
-		if matchingExit == nil && store.IsLocalFailure(observeErr) {
-			// The worker left no failure of its own, so the wake can be
-			// tried again once this daemon's store answers.
-			return failedWakeSettled, observeErr
 		}
 		return failedWakeSettled, errors.New(detail)
 	case core.ChildParkWakeFailureLeaveForActor:
