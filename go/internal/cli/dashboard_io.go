@@ -1954,6 +1954,12 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 				}
 				return
 			}
+			if restore, ok := update.launch.(tui.DashboardActionRestoreArchivedSession); ok {
+				if c.dashboard.StartArchiveRestore(restore) {
+					startArchiveRestore(c, restore)
+				}
+				return
+			}
 			if _, ok := update.launch.(tui.DashboardActionCreateSession); ok {
 				startCreateSessionPreflight(c, update.launch)
 			} else {

@@ -8,10 +8,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -252,5 +257,71 @@ func TestTheDictationChordReportsWhyItCannotRunInTheSharedNotices(t *testing.T) 
 	}
 	if own, ok := activeChat.Notice(); ok && strings.HasPrefix(own, "Dictation") {
 		t.Fatal("not in the conversation's own line")
+	}
+}
+
+// The size and directories chosen in the restore wizard reach the daemon, and
+// a size nobody typed is left out for the daemon to resolve.
+func TestArchiveRestoreRequestCarriesTheWizardsSizeAndDirectories(t *testing.T) {
+	bodies := make(chan client.WikiRestoreBody, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/wiki/sessions/wiki-1/restore" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		var body client.WikiRestoreBody
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		bodies <- body
+		http.Error(w, "refused", http.StatusBadRequest)
+	}))
+	defer server.Close()
+	api, err := client.NewHttpDaemonClient(server.URL, "restore-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(action tui.DashboardActionRestoreArchivedSession) client.WikiRestoreBody {
+		if _, err := api.WikiRestore(t.Context(), archiveRestoreRequest(action)); err == nil {
+			t.Fatal("the test server refuses every restore")
+		}
+		return <-bodies
+	}
+	action := tui.DashboardActionRestoreArchivedSession{WikiID: "wiki-1", ProfileID: "codex-1", TargetTemplateID: "podman"}
+	if body := send(action); body.ResourceAllocation != nil || len(body.AdditionalMounts) != 0 {
+		t.Fatalf("untouched restore sends %+v", body)
+	}
+	action.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 3, MemoryBytes: 8 << 30}
+	action.AdditionalMounts = []core.AdditionalMount{{Source: "/opt/cache", Destination: "/mnt/cache", Access: core.MountAccessCow}}
+	body := send(action)
+	if body.ResourceAllocation != action.ResourceAllocation || !slices.Equal(body.AdditionalMounts, action.AdditionalMounts) {
+		t.Fatalf("restore sends %+v, want the size and directories of %+v", body, action)
+	}
+}
+
+// A restore whose attached directories passed their check starts. The data
+// directory is unusable, so no daemon can start and the attempt reports back with the restore for Retry.
+func TestACheckedArchiveRestoreStarts(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_DATA_DIR", filepath.Join(file, "data"))
+	updates := async.NewUnbounded[dashboardIoUpdate]()
+	tracker, _ := client.NewCriticalOperationTracker()
+	c := dashboardContext{dashboard: actionsPopulatedDashboard(), dashboardIoTx: updates, criticalOperations: tracker}
+	c.applyDashboardIoUpdate(dashboardIoUpdateSessionMountValidation{
+		generation: c.dashboard.SessionPreflightGeneration(),
+		launch:     tui.DashboardActionRestoreArchivedSession{WikiID: "wiki-1"},
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	update, ok := updates.Recv(ctx)
+	if !ok {
+		t.Fatal("the restore was not sent")
+	}
+	created, _ := update.(dashboardIoUpdateCreateSession)
+	failed, _ := created.update.(dashboardCreateSessionUpdateFailed)
+	if restore, ok := failed.retryLaunch.(tui.DashboardActionRestoreArchivedSession); !ok || restore.WikiID != "wiki-1" {
+		t.Fatalf("update %#v, want the restore's failure", update)
 	}
 }

@@ -3285,6 +3285,127 @@ func TestAFailedRestoreReportsTheFailureAndRetriesItOnce(t *testing.T) {
 	}
 }
 
+// openSizedArchiveRestore opens the restore wizard for wiki-1 on its target
+// step, with the CPU field focused.
+func openSizedArchiveRestore(t testing.TB, configuration core.Config) *DashboardState {
+	t.Helper()
+	dashboard := wzNewDashboard(configuration, core.NewStateState())
+	wzAction(t, dashboard.beginArchiveRestore("wiki-1", "Pomegranate work", nil, wzPtr("podman")), DashboardActionNone{})
+	readyKey(dashboard, key(tea.KeyEnter))
+	resumeWizard(dashboard).form.Focus(WizardControlResourceCpu)
+	capturedDrawn(dashboard, 120, 30)
+	return dashboard
+}
+
+// submitRestoreReview goes on from the target step and presses Restore.
+func submitRestoreReview(t testing.TB, dashboard *DashboardState, mounts ...core.AdditionalMount) DashboardAction {
+	t.Helper()
+	readyKey(dashboard, key(tea.KeyEnter))
+	wizard := resumeWizard(dashboard)
+	if wizard.step != WizardStepReview {
+		t.Fatalf("step %v, want Review", wizard.step)
+	}
+	wizard.mounts.mounts = append(wizard.mounts.mounts, mounts...)
+	wizard.form.Focus(WizardControlSubmit)
+	return readyKey(dashboard, key(tea.KeyEnter))
+}
+
+// A restore carries the size typed for it, and none when none was typed, so
+// the daemon still picks the default. It starts a new session, so a size the
+// daemon would refuse for one keeps the wizard on the target step.
+func TestArchiveRestoreCarriesOnlyATypedSize(t *testing.T) {
+	dashboard := openSizedArchiveRestore(t, config())
+	restore, ok := submitRestoreReview(t, dashboard).(DashboardActionRestoreArchivedSession)
+	if !ok || restore.ResourceAllocation != nil || len(restore.AdditionalMounts) != 0 {
+		t.Fatalf("untouched restore %+v, want one without a size or directories", restore)
+	}
+
+	dashboard = openSizedArchiveRestore(t, config())
+	readyKey(dashboard, key(tea.KeyBackspace))
+	readyKey(dashboard, key('1'))
+	wizard := resumeWizard(dashboard)
+	if targetAdvanceEnabled(dashboard, wizard) || wizard.resourceAllocation != nil {
+		t.Fatalf("a restore with 1 CPU can go on: %s", wzDebugAllocation(wizard.resourceAllocation))
+	}
+	readyKey(dashboard, key('2'))
+	restore, ok = submitRestoreReview(t, dashboard).(DashboardActionRestoreArchivedSession)
+	want := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 12, MemoryBytes: 8 * gib})
+	if !ok || !wzEqual(restore.ResourceAllocation, want) {
+		t.Fatalf("restore %+v, want the typed size %s", restore, wzDebugAllocation(want))
+	}
+}
+
+// Attached directories are checked on the chosen target before the restore
+// starts. The archive is held only once it does, so a failed check, a changed
+// draft or Esc leaves it free to restore, and a late answer starts nothing.
+func TestArchiveRestoreChecksAttachedDirectoriesBeforeItStarts(t *testing.T) {
+	press := func() (*DashboardState, DashboardActionValidateSessionMounts, uint64) {
+		dashboard := openSizedArchiveRestore(t, config())
+		check, ok := submitRestoreReview(t, dashboard, cacheMount()).(DashboardActionValidateSessionMounts)
+		if !ok || check.TargetTemplateID != "podman" || !wzEqual(check.Mounts, []core.AdditionalMount{cacheMount()}) {
+			t.Fatalf("check %+v", check)
+		}
+		wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionNone{})
+		wzNotice(t, dashboard, "Restore already started.")
+		if dashboard.archiveRestoreInFlight("wiki-1") {
+			t.Fatal("the archive is held before its restore starts")
+		}
+		return dashboard, check, dashboard.SessionPreflightGeneration()
+	}
+
+	dashboard, check, _ := press()
+	restore, ok := check.Launch.(DashboardActionRestoreArchivedSession)
+	if !ok || !wzEqual(restore.AdditionalMounts, []core.AdditionalMount{cacheMount()}) {
+		t.Fatalf("launch %s", wzDebug(check.Launch))
+	}
+	if !dashboard.StartArchiveRestore(restore) || !dashboard.archiveRestoreInFlight("wiki-1") {
+		t.Fatal("the checked restore did not start")
+	}
+	wzInDashboard(t, dashboard)
+
+	dashboard, _, _ = press()
+	dashboard.ApplySessionMountPreflightFailure("/opt/cache", "source path /opt/cache does not exist or is not a directory")
+	if wizard := resumeWizard(dashboard); wizard.step != WizardStepMounts || wizard.mounts.error == nil {
+		t.Fatalf("step %v, want the directory editor with the failure", wizard.step)
+	}
+	readyKey(dashboard, key(tea.KeyEscape))
+	if dashboard.archiveRestoreInFlight("wiki-1") {
+		t.Fatal("a failed check holds the archive")
+	}
+
+	for name, leave := range map[string]func(*DashboardState){
+		"cancel": func(dashboard *DashboardState) {
+			dashboard.activateWizardControl(resumeWizard(dashboard), WizardControlCancel)
+		},
+		"back": func(dashboard *DashboardState) {
+			dashboard.activateWizardControl(resumeWizard(dashboard), WizardControlBack)
+		},
+	} {
+		dashboard, _, generation := press()
+		leave(dashboard)
+		if deliverResumeCheckResult(dashboard, generation, func(*DashboardState) {}) || dashboard.archiveRestoreInFlight("wiki-1") {
+			t.Fatalf("%s: the check still counts", name)
+		}
+	}
+}
+
+// Going back to a bare target leaves behind the size and directories chosen
+// for a container, which the daemon would refuse there.
+func TestArchiveRestoreOnABareTargetLeavesContainerSettingsBehind(t *testing.T) {
+	configuration := config()
+	configuration.Targets["bare"] = core.TargetTemplateLocalBare{}
+	dashboard := openSizedArchiveRestore(t, configuration)
+	readyKey(dashboard, key('2'))
+	wizard := resumeWizard(dashboard)
+	wizard.mounts.mounts = []core.AdditionalMount{cacheMount()}
+	dashboard.selectWizardTarget(wizard, slices.Index(slices.Sorted(maps.Keys(configuration.Targets)), "bare"))
+	wizard.form.Focus(WizardControlTargetList)
+	restore, ok := submitRestoreReview(t, dashboard).(DashboardActionRestoreArchivedSession)
+	if !ok || restore.TargetTemplateID != "bare" || restore.ResourceAllocation != nil || len(restore.AdditionalMounts) != 0 {
+		t.Fatalf("restore %+v, want a bare one without container settings", restore)
+	}
+}
+
 func cacheMount() core.AdditionalMount {
 	return core.AdditionalMount{
 		Source:      "/opt/cache",
