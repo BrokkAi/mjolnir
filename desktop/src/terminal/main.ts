@@ -215,6 +215,11 @@ function ended(message: string): void {
   if (retryTimer !== null) window.clearTimeout(retryTimer);
   retryTimer = null;
   phase = 'ended';
+  // Enter starts a new shell, so it must not ask for the old one again.
+  if (shell) {
+    shell = null;
+    tell('exited');
+  }
   attempt = null;
   typed = [];
   terminal.write(`\r\n${DIM}${tf('%s Press Enter to start a new shell.', message)}${RESET}\r\n`);

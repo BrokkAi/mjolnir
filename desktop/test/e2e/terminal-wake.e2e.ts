@@ -329,6 +329,22 @@ test('wake reattaches a live shell by terminal id and output offset, and recover
   assert.deepEqual(running.failures, []);
 });
 
+test('Enter after a refused reattachment starts a new shell instead of asking for the old one', async t => {
+  const { daemon, frame } = await openTerminalForScenario(t, {
+    onAttach: (body, response, attempt, daemon) => {
+      if (attempt === 2) response.writeHead(409).end(JSON.stringify({ error: 'no running worker' }));
+      else daemon.attachDefault(body, response);
+    },
+  });
+  await frame.getByText('ready', { exact: false }).waitFor({ timeout: 10_000 });
+  for (const stream of [...daemon.streams]) stream.end();
+  await waitFor(async () => (await terminalText(frame)).includes('Press Enter to start a new shell'));
+  assert.equal(daemon.attaches[1].body.terminal_id, 't1');
+  await frame.locator('textarea').press('Enter');
+  await waitFor(() => daemon.attaches.length === 3);
+  assert.equal('terminal_id' in daemon.attaches[2].body, false);
+});
+
 test('wake recovers a stalled first open and ignores its late response', async t => {
   const held: { response: ServerResponse | null } = { response: null };
   const { daemon, running, frame } = await openTerminalForScenario(t, {
