@@ -9474,6 +9474,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "Git tracking repaired.": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "GitHub Copilot subscription": {
       "in": [
         "internal/client/settings_profiles.go"
@@ -10777,14 +10782,12 @@
     },
     "Loading reviewers…": {
       "in": [
-        "internal/cli/dashboard_chat_tasks.go",
-        "internal/cli/dashboard_drains.go"
+        "internal/cli/dashboard_chat_tasks.go"
       ]
     },
     "Loading sub-agents…": {
       "in": [
-        "internal/cli/dashboard_chat_tasks.go",
-        "internal/cli/dashboard_drains.go"
+        "internal/cli/dashboard_chat_tasks.go"
       ]
     },
     "Loading suspended sessions…": {
@@ -11288,8 +11291,7 @@
     },
     "Mjolnir daemon is running again.": {
       "in": [
-        "internal/cli/dashboard.go",
-        "internal/cli/dashboard_run.go"
+        "internal/cli/dashboard.go"
       ]
     },
     "Mjolnir daemon is stopped (no %s).": {
@@ -14414,8 +14416,7 @@
     },
     "Refreshing targets and quotas…": {
       "in": [
-        "internal/cli/dashboard_actions.go",
-        "internal/cli/dashboard_drains.go"
+        "internal/cli/dashboard_actions.go"
       ]
     },
     "Refuse container launches that ask for more RAM than the host has left or when the RAM left is unknown. Turn off to allow RAM overcommit.": {

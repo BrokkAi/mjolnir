@@ -58,6 +58,9 @@ type GitIdentityGate struct {
 	// Resume is the request the check holds; set only while Kind is
 	// GitIdentityGateChecking.
 	Resume GitIdentityResume
+	// Notice says that the check is running; set only while Kind is
+	// GitIdentityGateChecking.
+	Notice chat.NoticeID
 }
 
 // GitIdentityResume is the new-session request a check or the dialog holds,
@@ -186,11 +189,14 @@ func (d *DashboardState) GateLaunchOnGitIdentity(launch DashboardAction) Dashboa
 func (d *DashboardState) holdForGitIdentity(resume GitIdentityResume) DashboardAction {
 	switch d.gitIdentityGate.Kind {
 	case GitIdentityGateUnchecked:
-		d.gitIdentityGate = GitIdentityGate{Kind: GitIdentityGateChecking, Resume: resume}
-		d.SetNotice(l10n.T("Checking the Git identity on this host…"))
+		d.gitIdentityGate = GitIdentityGate{
+			Kind:   GitIdentityGateChecking,
+			Resume: resume,
+			Notice: d.SetNotice(l10n.T("Checking the Git identity on this host…")),
+		}
 		return DashboardActionCheckGitIdentity{}
 	case GitIdentityGateChecking:
-		d.SetNotice(l10n.T("Still checking the Git identity on this host…"))
+		d.gitIdentityGate.Notice = d.SetNotice(l10n.T("Still checking the Git identity on this host…"))
 		return DashboardActionNone{}
 	default:
 		return nil
@@ -208,17 +214,16 @@ func (d *DashboardState) ApplyGitIdentityCheck(identity client.GitIdentity, err 
 	if gate.Kind != GitIdentityGateChecking {
 		return
 	}
+	d.ClearNotice(gate.Notice)
 	resume := gate.Resume
 	switch {
 	case err == nil && !identity.NeedsSetup():
-		d.ClearNotice()
 		d.settleGitIdentity(resume)
 	case err == nil:
 		if _, dashboard := d.mode.(ModeDashboard); dashboard {
 			// The dialog settles the gate; until then, the next new session
 			// checks again.
 			d.gitIdentityGate = GitIdentityGate{Kind: GitIdentityGateUnchecked}
-			d.ClearNotice()
 			dialog := newGitIdentityDialog(resume, identity.Name, identity.Email)
 			d.mode = ModeGitIdentity{&dialog}
 		} else {

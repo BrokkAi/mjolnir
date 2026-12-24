@@ -141,13 +141,13 @@ func (c *ChatState) resetInteraction() {
 	c.renderMode = client.TranscriptRenderModeRich
 	c.transcriptScrollbar.clear()
 	if _, ok := c.feedback.Current(); ok {
-		c.feedback.Clear()
+		c.feedback.ClearAny()
 	}
 	c.voiceActive = false
 	c.submittingImages = nil
 	c.submittingFiles = nil
 	c.inputGeneration++
-	c.feedback.Clear()
+	c.feedback.ClearAny()
 }
 
 func (c *ChatState) setInput(input string) {
@@ -178,7 +178,7 @@ func (c *ChatState) setInputPayload(payload PromptPayload) {
 	c.advanceFileNumber()
 	c.inputCursor = len(payload.Text)
 	c.inputGeneration++
-	c.feedback.Clear()
+	c.feedback.ClearAny()
 	c.historyIndex = nil
 	c.preferredColumn = nil
 	c.updateAutocomplete()
@@ -299,7 +299,7 @@ func (c *ChatState) handleClipboardContent(content ClipboardContent) {
 		c.inputCursor = insertImage(&c.input, &c.inputImages, &c.inputFiles, c.inputCursor, c.nextImageNumber, content.Image)
 		c.nextImageNumber++
 		c.inputGeneration++
-		c.feedback.Clear()
+		c.feedback.ClearAny()
 		c.historyIndex = nil
 		c.preferredColumn = nil
 		c.updateAutocomplete()
@@ -322,7 +322,7 @@ func (c *ChatState) reserveAttachment(sequence uint64) bool {
 	}
 	c.pendingAttachmentMarkers[sequence] = pendingMarker{number: number}
 	c.inputGeneration++
-	c.feedback.Clear()
+	c.feedback.ClearAny()
 	return true
 }
 
@@ -364,7 +364,7 @@ func (c *ChatState) reserveFileAttachment(sequence uint64, path PastedPath) bool
 	}
 	c.pendingAttachmentMarkers[sequence] = pendingMarker{file: true, number: number}
 	c.inputGeneration++
-	c.feedback.Clear()
+	c.feedback.ClearAny()
 	return true
 }
 
@@ -396,7 +396,7 @@ func (c *ChatState) finishAttachment(sequence uint64, ready readyAttachment, fai
 		if _, failed := fallback.(attachmentFallbackFailedMarker); failed {
 			image.Image = clipboardImageFailed()
 			c.inputGeneration++
-			c.feedback.Clear()
+			c.feedback.ClearAny()
 		}
 		r = image.Range
 	} else {
@@ -423,7 +423,7 @@ func (c *ChatState) finishAttachment(sequence uint64, ready readyAttachment, fai
 		if _, failed := fallback.(attachmentFallbackFailedMarker); failed {
 			file.File = AttachedFileFailed(file.File.Filename)
 			c.inputGeneration++
-			c.feedback.Clear()
+			c.feedback.ClearAny()
 		}
 	}
 	if failure == nil {

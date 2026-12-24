@@ -279,6 +279,13 @@ type ProviderSelection struct {
 	Request    client.ProviderProfileSelectionRequest
 }
 
+// profileSelectionNotice is the "Selecting profile" notice of the provider
+// selection asked for under generation.
+type profileSelectionNotice struct {
+	generation uint64
+	notice     chat.NoticeID
+}
+
 // providerSelectionRequestsEqual is Rust's derived PartialEq of
 // ProviderProfileSelectionRequest: the provider and optional ids.
 func providerSelectionRequestsEqual(a, b *client.ProviderProfileSelectionRequest) bool {

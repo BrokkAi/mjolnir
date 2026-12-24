@@ -3984,7 +3984,7 @@ func TestGoldenDashboardFooterRender(t *testing.T) {
 	dashboard.SetWorkspaceName("personal")
 	dashboard.SetNotice("Transient dashboard message")
 	renderAppendDashboardGolden(&output, "notice takes over the one-row footer", 120, 24, dashboard)
-	dashboard.notices.Clear()
+	dashboard.notices.ClearAny()
 	renderAppendDashboardGolden(&output, "footer hints after notice", 120, 24, dashboard)
 
 	focusNames := map[Focus]string{
