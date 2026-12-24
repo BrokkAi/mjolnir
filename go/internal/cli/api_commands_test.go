@@ -108,18 +108,18 @@ func TestFetchLsRendersARealDirectoryListing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	list := func(path string) checkpoint.SessionListing {
+	list := func(path string) wiretypes.SessionListing {
 		t.Helper()
 		payload, err := os.CreateTemp(t.TempDir(), "payload")
 		if err != nil {
 			t.Fatal(err)
 		}
-		fetched, err := checkpoint.FetchSessionPath(path, []string{root}, false, checkpoint.FetchModeListing, payload)
+		fetched, err := checkpoint.FetchSessionPath(path, []string{root}, false, checkpoint.FetchMode{List: true}, payload)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer fetched.Close()
-		var listing checkpoint.SessionListing
+		var listing wiretypes.SessionListing
 		if err := json.NewDecoder(fetched.Reader()).Decode(&listing); err != nil {
 			t.Fatal(err)
 		}
@@ -127,8 +127,8 @@ func TestFetchLsRendersARealDirectoryListing(t *testing.T) {
 	}
 	directory := list(probes)
 	if runtime.GOOS == "windows" {
-		directory.Entries = slices.Insert(directory.Entries, 0, checkpoint.ListedEntry{
-			Name: "latest", Kind: checkpoint.ListedKindSymlink, Size: 9, Target: stringPointer("report.md"),
+		directory.Entries = slices.Insert(directory.Entries, 0, wiretypes.ListedEntry{
+			Name: "latest", Kind: wiretypes.ListedKindSymlink, Size: 9, Target: stringPointer("report.md"),
 		})
 	}
 	// The standard library cannot set a symlink's own time, so the link's

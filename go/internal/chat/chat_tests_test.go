@@ -1227,11 +1227,11 @@ func TestHydratedTailContinuesTheLastStreamedMessage(t *testing.T) {
 		"content": {"type": "text", "text": " world"}
 	}`)})
 
-	if len(tail.entries) != 1 {
-		t.Fatalf("entries = %d, want 1", len(tail.entries))
+	if tail.entries.Len() != 1 {
+		t.Fatalf("entries = %d, want 1", tail.entries.Len())
 	}
-	if tail.entries[0].Text != "hello world" {
-		t.Fatalf("text = %q", tail.entries[0].Text)
+	if tail.entries.At(0).Text != "hello world" {
+		t.Fatalf("text = %q", tail.entries.At(0).Text)
 	}
 	materialized := tail.MaterializedSession()
 	if materialized.Transcript[0].Position != 1 {
@@ -1262,17 +1262,17 @@ func TestStreamedMessageChunksCoalesceIntoOneEntry(t *testing.T) {
 		"sessionUpdate": "agent_thought_chunk",
 		"content": {"type": "text", "text": "hmm"}
 	}`))
-	if len(chat.entries) != 2 {
-		t.Fatalf("entries = %d, want 2", len(chat.entries))
+	if chat.entries.Len() != 2 {
+		t.Fatalf("entries = %d, want 2", chat.entries.Len())
 	}
-	if chat.entries[0].Role != core.ChatRoleAgent {
-		t.Fatalf("first role = %v", chat.entries[0].Role)
+	if chat.entries.At(0).Role != core.ChatRoleAgent {
+		t.Fatalf("first role = %v", chat.entries.At(0).Role)
 	}
-	if chat.entries[0].Text != "gpt-5.6-terra" {
-		t.Fatalf("first text = %q", chat.entries[0].Text)
+	if chat.entries.At(0).Text != "gpt-5.6-terra" {
+		t.Fatalf("first text = %q", chat.entries.At(0).Text)
 	}
-	if chat.entries[1].Role != core.ChatRoleThought {
-		t.Fatalf("second role = %v", chat.entries[1].Role)
+	if chat.entries.At(1).Role != core.ChatRoleThought {
+		t.Fatalf("second role = %v", chat.entries.At(1).Role)
 	}
 }
 
@@ -1297,15 +1297,15 @@ func TestPartialToolUpdatesPreserveUnchangedStructuredFields(t *testing.T) {
 		}]
 	}`))
 
-	requireEqual(t, chat.entries[0].ToolContent, []string{"replacement result"})
-	requireEqual(t, chat.entries[0].ToolLocations, []string{"src/lib.rs:7"})
+	requireEqual(t, chat.entries.At(0).ToolContent, []string{"replacement result"})
+	requireEqual(t, chat.entries.At(0).ToolLocations, []string{"src/lib.rs:7"})
 }
 
 func TestUnknownJSONDoesNotLeakNestedTextIntoTheTranscript(t *testing.T) {
 	chat := newTestChat()
 	chat.applySessionUpdate(1, json.RawMessage(`{"items": [{"text": "not an ACP message"}]}`))
-	if len(chat.entries) != 0 {
-		t.Fatalf("entries = %d, want 0", len(chat.entries))
+	if chat.entries.Len() != 0 {
+		t.Fatalf("entries = %d, want 0", chat.entries.Len())
 	}
 }
 
@@ -1322,11 +1322,11 @@ func TestMessageIDsKeepAdjacentAgentMessagesSeparate(t *testing.T) {
 		})
 		chat.applySessionUpdate(message.seq, update)
 	}
-	if len(chat.entries) != 2 {
-		t.Fatalf("entries = %d, want 2", len(chat.entries))
+	if chat.entries.Len() != 2 {
+		t.Fatalf("entries = %d, want 2", chat.entries.Len())
 	}
-	if chat.entries[0].Text != "first" || chat.entries[1].Text != "second" {
-		t.Fatalf("texts = %q, %q", chat.entries[0].Text, chat.entries[1].Text)
+	if chat.entries.At(0).Text != "first" || chat.entries.At(1).Text != "second" {
+		t.Fatalf("texts = %q, %q", chat.entries.At(0).Text, chat.entries.At(1).Text)
 	}
 }
 
@@ -1343,8 +1343,8 @@ func TestSameOrdinalMaterializedUpdateKeepsTranscriptCacheButRefreshesQueue(t *t
 	})
 
 	chat := ChatStateFromMaterialized(&session, nil, nil)
-	if chat.entries[0].Text != "first" {
-		t.Fatalf("text = %q", chat.entries[0].Text)
+	if chat.entries.At(0).Text != "first" {
+		t.Fatalf("text = %q", chat.entries.At(0).Text)
 	}
 
 	// Arc::make_mut: the chat may still share the original item.
@@ -1360,8 +1360,8 @@ func TestSameOrdinalMaterializedUpdateKeepsTranscriptCacheButRefreshesQueue(t *t
 	})
 	chat.ApplyMaterialized(&session, nil, nil)
 
-	if chat.entries[0].Text != "first" {
-		t.Fatalf("text after same-ordinal update = %q", chat.entries[0].Text)
+	if chat.entries.At(0).Text != "first" {
+		t.Fatalf("text after same-ordinal update = %q", chat.entries.At(0).Text)
 	}
 	if len(chat.queuedPrompts) != 1 || chat.queuedPrompts[0].text != "queued prompt" {
 		t.Fatalf("queued prompts = %#v", chat.queuedPrompts)
@@ -1396,7 +1396,7 @@ func TestMaterializedDiffCountsArriveAfterThePathAndIgnoreAnOlderVersion(t *test
 	})
 
 	chat := ChatStateFromMaterialized(&session, nil, nil)
-	requireEqual(t, chat.entries[0].ToolDiffstats, []string{"/workspace/src/lib.rs"})
+	requireEqual(t, chat.entries.At(0).ToolDiffstats, []string{"/workspace/src/lib.rs"})
 	older := chat.takeDiffstatRequests(1)[0]
 	olderSummary, _ := transcript.MaterializedToolDiffstats(older)
 
@@ -1413,11 +1413,11 @@ func TestMaterializedDiffCountsArriveAfterThePathAndIgnoreAnOlderVersion(t *test
 	session.AppliedEventOrdinal = 2
 	chat.ApplyMaterialized(&session, nil, nil)
 	chat.applyDiffstats(older, olderSummary, nil)
-	requireEqual(t, chat.entries[0].ToolDiffstats, []string{"/workspace/src/lib.rs"})
+	requireEqual(t, chat.entries.At(0).ToolDiffstats, []string{"/workspace/src/lib.rs"})
 	current := chat.takeDiffstatRequests(1)[0]
 	summary, _ := transcript.MaterializedToolDiffstats(current)
 	chat.applyDiffstats(current, summary, nil)
-	requireEqual(t, chat.entries[0].ToolDiffstats, []string{"/workspace/src/lib.rs  +2 −0"})
+	requireEqual(t, chat.entries.At(0).ToolDiffstats, []string{"/workspace/src/lib.rs  +2 −0"})
 
 	// A summary is computed once.
 	session.AppliedEventOrdinal = 3
@@ -1425,7 +1425,7 @@ func TestMaterializedDiffCountsArriveAfterThePathAndIgnoreAnOlderVersion(t *test
 	if requests := chat.takeDiffstatRequests(1); len(requests) != 0 {
 		t.Fatalf("%d summaries were asked for again", len(requests))
 	}
-	requireEqual(t, chat.entries[0].ToolDiffstats, []string{"/workspace/src/lib.rs  +2 −0"})
+	requireEqual(t, chat.entries.At(0).ToolDiffstats, []string{"/workspace/src/lib.rs  +2 −0"})
 }
 
 func TestClearRequiresCapabilityAndIdleStateBeforeSubmission(t *testing.T) {

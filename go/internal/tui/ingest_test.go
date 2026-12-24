@@ -625,11 +625,11 @@ func TestIncrementalProjectionMatchesAFullRescanThroughTranscriptChanges(t *test
 		}
 		for _, id := range ids {
 			var want string
-			first := slices.IndexFunc(projection.convertedEntries, func(entry core.ChatEntry) bool {
+			first := slices.IndexFunc(projection.convertedEntries.Range(0, projection.convertedEntries.Len()), func(entry core.ChatEntry) bool {
 				return entry.Role == core.ChatRoleAgent && entry.Source.Item.StableID == id
 			})
 			if first >= 0 {
-				want = projection.convertedEntries[first].Text
+				want = projection.convertedEntries.At(first).Text
 			}
 			if got, found := projection.agentMessageText(id); got != want || found != (first >= 0) {
 				t.Fatalf("message %s after update %d: %q, %t, want %q, %t", id, index, got, found, want, first >= 0)

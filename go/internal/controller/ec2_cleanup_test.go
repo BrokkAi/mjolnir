@@ -237,3 +237,52 @@ func TestEc2CleanupSavedAllocationReplayAndAssociation(t *testing.T) {
 		})
 	}
 }
+
+func TestEc2CleanupListedTerminatedSpotStandbyWithoutPreWrite(t *testing.T) {
+	root, cfg := ec2CleanupTestPaths(t)
+	op := strings.Repeat("b", 32)
+	id := "i-standby-reclaimed"
+	spotReq := "sir-standby"
+	rec := &Ec2Record{
+		Operation:          op,
+		Target:             "box",
+		Region:             "us-east-1",
+		Account:            "123",
+		InstanceID:         &id,
+		SpotRequestID:      &spotReq,
+		State:              Ec2RecordStateActive,
+		Spot:               true,
+		LaunchAcknowledged: true,
+		HostReady:          true,
+		InstanceTerminated: false,
+	}
+	if err := Ec2SaveAttempt(rec, root); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := rec.Directory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instances := fmt.Sprintf(
+		`<Response><reservationSet><item><instancesSet><item><instanceId>%s</instanceId><instanceState><name>terminated</name></instanceState><tagSet><item><key>mj:managed-by</key><value>%s</value></item><item><key>mj:operation</key><value>%s</value></item></tagSet></item></instancesSet></item></reservationSet></Response>`,
+		id, ec2Manager, op,
+	)
+	exec := &spotFixtureExecutor{responses: map[string]string{
+		"describe-instances":            instances,
+		"cancel-spot-instance-requests": "ERROR:IncorrectState",
+		"describe-addresses":            `<Response><addressesSet/></Response>`,
+		"describe-security-groups":      `<Response><securityGroupInfo/></Response>`,
+		"describe-key-pairs":            `<Response><keySet/></Response>`,
+	}}
+	if err := Ec2CleanupReplacedRecordLocked(t.Context(), root, cfg, exec.cloud(t), rec, false); err != nil {
+		t.Fatalf("cleanup of listed terminated standby failed: %v", err)
+	}
+	for _, call := range exec.calls {
+		if strings.Contains(call, "terminate-instances") {
+			t.Fatalf("unexpected TerminateInstances on already-terminated standby: %v", exec.calls)
+		}
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("standby directory survived cleanup: %v", err)
+	}
+}

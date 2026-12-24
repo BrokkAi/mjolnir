@@ -655,7 +655,7 @@ func DefaultSubagentHandedBack(ctx context.Context, backend SubagentBackend, chi
 // content, read through ReadFile. A directory is refused; the error is an
 // ExportError.
 func DefaultReadContextFile(ctx context.Context, backend SubagentBackend, sessionID, path string) ([]byte, error) {
-	fetched, err := backend.ReadFile(ctx, sessionID, path, checkpoint.FetchModeContent)
+	fetched, err := backend.ReadFile(ctx, sessionID, path, checkpoint.FetchMode{})
 	if err != nil {
 		return nil, err
 	}
