@@ -89,14 +89,13 @@ function preparation(skip: string[]): MovePreparation {
       untracked: [],
       nested_repositories: [],
       untracked_stashes: [],
-      keep_dirs: [{ checkout: { repository_id: 'workspace', checkout_path: '' }, path: '/repo/.mj/keep/s1', title: 'This session' }],
-      keep_dir_bytes: 1234,
+      keep_dirs: [],
       operations: [],
       raw: false,
       interrupting: true,
       children_not_handed_back: [],
       blockers: [],
-      dry_run: { transfer_route: 'direct_push', keep_dir_bytes: 1234 },
+      dry_run: { transfer_route: 'direct_push', keep_dir_bytes: 0 },
     },
     selection: { ...baseSelection(), skip_keep_paths: skip },
     source_profile_id: 'p1',
@@ -289,7 +288,13 @@ describe('move session', () => {
       '/api/v1/moves/prepare': (_url, init) => {
         selections.push(JSON.parse(String(init?.body)));
         return jsonResponse(queued
-          ? { ...preparation([]), active: false, selection: accepted, locked_queue: 'start' }
+          ? {
+              ...preparation([]), operation_id: 'op', active: false, selection: accepted, locked_queue: 'start',
+              suspend_preflight: {
+                ...preparation([]).suspend_preflight!,
+                untracked: [{ checkout: { repository_id: 'main', checkout_path: '' }, path: 'left.txt' }],
+              },
+            }
           : preparation([]));
       },
       '/api/v1/actions': (_url, init) => {
@@ -306,6 +311,8 @@ describe('move session', () => {
     expect(screen.getByText(/Container: 3 CPUs/)).toBeVisible();
     if (queued) {
       expect(await screen.findByText(/Queue choice locked to start/)).toBeVisible();
+      // The sealed retry keeps its consent, so there is no question to answer.
+      expect(screen.queryByLabelText(/^I understand all untracked files/)).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Confirm move' }));
       await waitFor(() => expect(actions).toMatchObject([
         { action: 'move', request: { queue: 'start', preparation: { selection: accepted } } },
@@ -318,6 +325,207 @@ describe('move session', () => {
     fireEvent.click(screen.getByLabelText('Workers'));
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
     await waitFor(() => expect(selections[1]).toEqual({ ...accepted, subagents: source }));
+  });
+
+  describe('consent to lose what Git does not track', () => {
+    type Preflight = NonNullable<MovePreparation['suspend_preflight']>;
+    const DISCARD = /^I understand all untracked files/;
+    const ABORT = /^I understand that Git operations in progress/;
+
+    // Answers like the daemon: the preparation repeats the selection it was asked for.
+    function daemon(found: () => Partial<Preflight> | null | 'fails', change: Partial<MovePreparation> = {}) {
+      const selections: MoveSelection[] = [];
+      const moves: { request: { preparation: MovePreparation; acknowledge_interruption: boolean } }[] = [];
+      mockFetch({
+        '/api/v1/moves/prepare': (_url, init) => {
+          const selection = JSON.parse(String(init?.body)) as MoveSelection;
+          selections.push(selection);
+          const base = preparation([]);
+          const listed = found();
+          if (listed === 'fails') return jsonResponse({ error: 'prepare failed' }, { status: 500 });
+          return jsonResponse({
+            ...base, active: false, ...change, selection, fingerprint: `fingerprint-${selections.length}`,
+            suspend_preflight: listed && { ...base.suspend_preflight!, ...listed },
+          });
+        },
+        '/api/v1/actions': (_url, init) => {
+          moves.push(JSON.parse(String(init?.body)));
+          return new Response(null, { status: 202 });
+        },
+      });
+      return { selections, moves };
+    }
+    const openPrepared = async () => {
+      render(<MoveView workspaceId="w1" sessionId="s1" />);
+      fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+      return screen.findByRole('button', { name: 'Confirm move' });
+    };
+    const checkout = { repository_id: 'main', checkout_path: '' };
+    const file = (path: string) => ({ checkout, path });
+    const keepDir = { checkout, path: '/repo/.mj/keep/child', title: 'Review the parser' };
+
+    // Hard-won: #2459: the Move page never sent consent, so the Move failed after it was confirmed
+    it.each<[string, Partial<Preflight>, string]>([
+      ['file', { untracked: [file('notes.txt')] }, 'notes.txt'],
+      ['nested repository', { nested_repositories: [file('vendor/lib')] }, 'vendor/lib (nested repository)'],
+      ['stash', { untracked_stashes: [{ checkout, commit: '0123456789ab', message: 'WIP' }] }, 'stash 01234567 (WIP)'],
+      ['keep directory', { keep_dirs: [keepDir], keep_dir_bytes: 2048 }, 'Review the parser'],
+      ['file in a linked worktree', { untracked: [{ checkout: { ...checkout, checkout_path: 'wt/x' }, path: 'notes.txt' }] }, 'wt/x/notes.txt'],
+    ])('asks once before discarding a %s and sends the answer', async (_kind, found, shown) => {
+      const { selections, moves } = daemon(() => found);
+      const confirm = await openPrepared();
+      expect(screen.getByText(shown)).toBeVisible();
+      expect(confirm).toBeDisabled();
+      expect(selections[0].consent).toBeUndefined();
+      fireEvent.click(screen.getByLabelText(DISCARD));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
+      expect(selections[1].consent).toEqual({ discard_untracked: 'Any' });
+      expect(screen.queryByLabelText(ABORT)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm move' }));
+      await waitFor(() => expect(moves).toHaveLength(1));
+      expect(moves[0].request.preparation).toMatchObject({ fingerprint: 'fingerprint-2', selection: selections[1] });
+    });
+
+    it('keeps every earlier answer when another one, or a changed file list, prepares again', async () => {
+      const files = [file('first.txt')];
+      const { selections, moves } = daemon(
+        () => ({ untracked: [...files], operations: [{ kind: 'Merge', checkout }] }),
+        { active: true },
+      );
+      await openPrepared();
+      fireEvent.click(screen.getByLabelText(/^I understand the active turn/));
+      fireEvent.click(screen.getByLabelText(DISCARD));
+      await waitFor(() => expect(screen.getByLabelText(ABORT)).toBeEnabled());
+      expect(screen.getByRole('button', { name: 'Confirm move' })).toBeDisabled();
+      files.push(file('second.txt'));
+      fireEvent.click(screen.getByLabelText(ABORT));
+      expect(await screen.findByText('second.txt')).toBeVisible();
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
+      expect(selections[2].consent).toEqual({ discard_untracked: 'Any', abort_operations: 'Any' });
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm move' }));
+      await waitFor(() => expect(moves).toHaveLength(1));
+      expect(moves[0].request.acknowledge_interruption).toBe(true);
+    });
+
+    it('drops the answer when it is withdrawn or the destination changes, and never asks about nothing', async () => {
+      let found: Partial<Preflight> = { untracked: [file('notes.txt')] };
+      const { selections } = daemon(() => found);
+      await openPrepared();
+      fireEvent.click(screen.getByLabelText(DISCARD));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
+      fireEvent.click(screen.getByLabelText(DISCARD));
+      await waitFor(() => expect(selections).toHaveLength(3));
+      expect(selections[2].consent).toEqual({ discard_untracked: 'None' });
+      await waitFor(() => expect(screen.getByLabelText(DISCARD)).toBeEnabled());
+      expect(screen.getByRole('button', { name: 'Confirm move' })).toBeDisabled();
+      fireEvent.click(screen.getByLabelText(DISCARD));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
+
+      fireEvent.change(screen.getByLabelText('CPU cores'), { target: { value: '4' } });
+      expect(screen.queryByLabelText(DISCARD)).toBeNull();
+      found = {};
+      fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+      expect(await screen.findByRole('button', { name: 'Confirm move' })).toBeEnabled();
+      expect(selections.at(-1)!.consent).toBeUndefined();
+      expect(screen.queryByLabelText(DISCARD)).toBeNull();
+    });
+
+    it('stays unconfirmable when preparing without a withdrawn answer fails', async () => {
+      let found: Partial<Preflight> | 'fails' = { untracked: [file('notes.txt')] };
+      const { selections } = daemon(() => found);
+      await openPrepared();
+      fireEvent.click(screen.getByLabelText(DISCARD));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
+      found = 'fails';
+      fireEvent.click(screen.getByLabelText(DISCARD));
+      await waitFor(() => expect(screen.getByLabelText(DISCARD)).toBeEnabled());
+      expect(selections).toHaveLength(3);
+      expect(screen.getByLabelText(DISCARD)).not.toBeChecked();
+      expect(screen.getByRole('button', { name: 'Confirm move' })).toBeDisabled();
+      // The source is clean by the next attempt, which must not bring the answer back.
+      found = {};
+      fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
+      expect(selections[3].consent?.discard_untracked).not.toBe('Any');
+    });
+
+    it('takes no answer on a preparation outdated by a background refresh', async () => {
+      const row = liveRow('s1', { ...SESSION, subagents: { mode: 'mjolnir' }, oracle_choice: undefined });
+      const refresh = (configured: boolean) => useSessionStore.getState().applySnapshot(snapshot([row], {
+        meta: { profiles: [viewerProfile('p1')], targets: [viewerTarget('t2', { oracle_configured: configured })], bundles: [] },
+      }));
+      refresh(true);
+      const { selections } = daemon(() => ({ untracked: [file('notes.txt')] }), { active: true });
+      await openPrepared();
+      const interrupt = () => screen.getByLabelText(/^I understand the active turn/);
+      fireEvent.click(interrupt());
+      fireEvent.click(screen.getByLabelText(DISCARD));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
+
+      act(() => refresh(false));
+      expect(screen.getByText('The destination changed. Prepare the move again.')).toBeVisible();
+      const card = screen.getByRole('heading', { name: 'Preparation' }).closest('fieldset')!;
+      for (const control of card.querySelectorAll('input, button')) expect(control).toBeDisabled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+      await waitFor(() => expect(screen.getByLabelText(DISCARD)).toBeEnabled());
+      expect(selections).toHaveLength(3);
+      expect(selections[2].consent).toBeUndefined();
+      expect(screen.getByLabelText(DISCARD)).not.toBeChecked();
+      expect(interrupt()).not.toBeChecked();
+      expect(screen.getByRole('button', { name: 'Confirm move' })).toBeDisabled();
+    });
+
+    it('does not confirm the earlier preparation when changing a skipped keep path fails', async () => {
+      let found: Partial<Preflight> | 'fails' = { keep_dirs: [keepDir] };
+      const { selections } = daemon(() => found);
+      await openPrepared();
+      const skip = () => screen.getByRole('checkbox', { name: /^Skip cache\/big\.bin/ });
+      fireEvent.click(skip());
+      await waitFor(() => expect(selections).toHaveLength(2));
+      await waitFor(() => expect(screen.getByLabelText(DISCARD)).toBeEnabled());
+      fireEvent.click(screen.getByLabelText(DISCARD));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
+
+      found = 'fails';
+      fireEvent.click(skip());
+      expect(await screen.findByText('prepare failed')).toBeVisible();
+      expect(skip()).not.toBeChecked();
+      expect(screen.getByRole('button', { name: 'Confirm move' })).toBeDisabled();
+
+      found = {};
+      fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
+      expect(selections.at(-1)!.skip_keep_paths).toEqual([]);
+    });
+
+    it('keeps a given answer on screen when the source can no longer be listed', async () => {
+      let found: Partial<Preflight> | null = {
+        untracked: [file('notes.txt')], operations: [{ kind: 'Merge', checkout }],
+      };
+      const { selections } = daemon(() => found);
+      await openPrepared();
+      fireEvent.click(screen.getByLabelText(DISCARD));
+      await waitFor(() => expect(screen.getByLabelText(ABORT)).toBeEnabled());
+      fireEvent.click(screen.getByLabelText(ABORT));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
+      found = null;
+      fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+      await waitFor(() => expect(screen.queryByText('Suspend preflight')).toBeNull());
+      await waitFor(() => expect(screen.getByLabelText(DISCARD)).toBeEnabled());
+      expect(screen.getByLabelText(DISCARD)).toBeChecked();
+      expect(screen.getByLabelText(ABORT)).toBeChecked();
+      fireEvent.click(screen.getByLabelText(DISCARD));
+      await waitFor(() => expect(screen.queryByLabelText(DISCARD)).toBeNull());
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm move' })).toBeEnabled());
+      expect(selections.at(-1)!.consent).toEqual({ discard_untracked: 'None', abort_operations: 'Any' });
+    });
+
+    it('cannot be confirmed while the preflight lists a blocker', async () => {
+      daemon(() => ({ blockers: [{ kind: 'conflict', paths: ['a.txt'], remedy: 'resolve it' }] }));
+      expect(await openPrepared()).toBeDisabled();
+      expect(screen.getByText(/a\.txt/)).toBeVisible();
+    });
   });
 
   it('offers only eligible accounts in provider groups and defaults to an eligible profile', async () => {
@@ -1145,7 +1353,6 @@ describe('move session', () => {
     expect(screen.getByText('Direct push to the destination')).toBeInTheDocument();
     expect(screen.getByText(/different harness or model service/)).toBeInTheDocument();
     expect(screen.getByText(/Live sub-agents are stopped/)).toBeInTheDocument();
-    expect(screen.getByText('This session')).toBeInTheDocument();
     expect(screen.getByText(/interrupts the active turn/)).toBeInTheDocument();
     expect(screen.getByText(/1 queued command/)).toBeInTheDocument();
     expect(screen.getByText(/do the thing/)).toBeInTheDocument();

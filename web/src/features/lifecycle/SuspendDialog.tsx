@@ -1,7 +1,7 @@
 import { AlertTriangle, CheckCircle2, LoaderCircle, RefreshCw } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { suspendPreflight } from '../../api/client';
-import { checkoutLabel, checkoutPath } from '../../api/types';
+import { checkoutLabel } from '../../api/types';
 import type {
   ControllerAction,
   ExistingCheckpointSummary,
@@ -12,8 +12,10 @@ import { activeLocale, t, tc, tf, tn } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { DialogButton, ModalFrame } from './ModalFrame';
+import { UntrackedLists, countUntracked, pathList } from './UntrackedLists';
 
 const INTERRUPT_REFUSAL_HINT = 'pass --interrupt';
+
 export function isInterruptSuspendRefusal(message: string): boolean {
   return message.includes(INTERRUPT_REFUSAL_HINT);
 }
@@ -29,25 +31,6 @@ export function formatBytes(bytes: number): string {
   }
   const shown = unit === 0 || value >= 10 ? Math.round(value) : Math.round(value * 10) / 10;
   return `${shown.toLocaleString(activeLocale(), { useGrouping: false })} ${units[unit]}`;
-}
-
-function pathList(paths: string[], empty: string) {
-  if (paths.length === 0) return <p className="text-xs text-muted">{empty}</p>;
-  const shown = paths.slice(0, 20);
-  return (
-    <div className="flex flex-col gap-1">
-      <ul className="ml-4 list-disc break-all text-xs text-fg">
-        {shown.map((path, index) => (
-          <li key={`${path}-${index}`}>{path}</li>
-        ))}
-      </ul>
-      {paths.length > shown.length && (
-        <p className="text-xs text-muted">
-          {tn(paths.length - shown.length, 'and %d more', 'and %d more', paths.length - shown.length)}
-        </p>
-      )}
-    </div>
-  );
 }
 
 function KeepDirectories({ dirs }: { dirs: SuspendPreflight['keep_dirs'] }) {
@@ -133,10 +116,7 @@ export function SuspendDialog({
     };
   }, [session.id, withoutCheckpoint, historyOnly, reloadKey]);
 
-  const untrackedCount = preflight
-    ? preflight.untracked.length + preflight.nested_repositories.length + preflight.untracked_stashes.length +
-      new Set(preflight.keep_dirs.map(({ checkout }) => JSON.stringify([checkout.repository_id, checkout.checkout_path]))).size
-    : 0;
+  const untrackedCount = preflight ? countUntracked(preflight) : 0;
   const operations = preflight?.operations ?? [];
   const blockers = preflight?.blockers ?? [];
   const needsUntracked = untrackedCount > 0 && !preflight?.raw;
@@ -283,35 +263,7 @@ export function SuspendDialog({
                 tone={preflight.raw ? 'normal' : 'danger'}
               >
                 {needsUntracked && <p className="text-xs text-muted">{t('Ignored files are never kept.')}</p>}
-                {preflight.untracked.length > 0 && (
-                  <div>
-                    <p className="text-xs font-medium text-fg">{t('Files')}</p>
-                    {pathList(
-                      preflight.untracked.map(checkoutPath),
-                      tc('file list', 'None'),
-                    )}
-                  </div>
-                )}
-                {preflight.nested_repositories.length > 0 && (
-                  <div>
-                    <p className="text-xs font-medium text-fg">{t('Nested repositories')}</p>
-                    {pathList(
-                      preflight.nested_repositories.map(entry => tf('%s (nested repository)', checkoutPath(entry))),
-                      tc('file list', 'None'),
-                    )}
-                  </div>
-                )}
-                {preflight.untracked_stashes.length > 0 && (
-                  <div>
-                    <p className="text-xs font-medium text-fg">{t('Untracked stashes')}</p>
-                    {pathList(
-                      preflight.untracked_stashes.map(entry =>
-                        checkoutLabel(entry.checkout, tf('stash %s (%s)', entry.commit.slice(0, 8), entry.message)),
-                      ),
-                      tc('file list', 'None'),
-                    )}
-                  </div>
-                )}
+                <UntrackedLists preflight={preflight} />
                 <KeepDirectories dirs={preflight.keep_dirs} />
                 {needsUntracked && (
                   <label className="mt-1 flex items-start gap-2 rounded-lg bg-danger/5 p-2 text-xs text-fg">
