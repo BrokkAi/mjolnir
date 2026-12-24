@@ -15,7 +15,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -154,14 +156,132 @@ func RemoveEnvironmentForTarget(environment map[string]string, name string, targ
 	}
 }
 
-// ApplyEnvironmentForTarget applies each overriding layer's winning spelling.
+// ApplyEnvironmentForTarget lays overrides over environment, replacing every
+// spelling of each name. The spellings are applied in order, so when overrides
+// itself holds several of one name the last one wins, as LookupEnvironment
+// reads it.
 func ApplyEnvironmentForTarget(environment, overrides map[string]string, target SshHostOs) {
-	for name := range overrides {
-		winner, value, _ := LookupEnvironmentKeyForTarget(overrides, name, target)
-		if winner == name {
+	for _, name := range slices.Sorted(maps.Keys(overrides)) {
+		SetEnvironmentForTarget(environment, name, overrides[name], target)
+	}
+}
+
+// LayerEnvironmentForTarget is the process environment ambient, a list such as
+// os.Environ returns, with layers applied over it in order. A repeated name in
+// ambient takes its last entry, as starting a process does. The result holds
+// one spelling of each name.
+func LayerEnvironmentForTarget(ambient []string, target SshHostOs, layers ...map[string]string) map[string]string {
+	environment := make(map[string]string, len(ambient))
+	for _, entry := range ambient {
+		if name, value, ok := cutEnvironmentEntry(entry); ok {
 			SetEnvironmentForTarget(environment, name, value, target)
 		}
 	}
+	for _, layer := range layers {
+		ApplyEnvironmentForTarget(environment, layer, target)
+	}
+	return environment
+}
+
+// ChildEnvironmentForTarget is a child's environment list: the entries of
+// inherited that are neither set nor removed, then set in name order. A name
+// that is both set and removed is removed. The list is never nil, so an empty
+// one makes exec.Cmd inherit nothing.
+func ChildEnvironmentForTarget(inherited []string, set map[string]string, remove []string, target SshHostOs) []string {
+	layer := make(map[string]string, len(set))
+	ApplyEnvironmentForTarget(layer, set, target)
+	removed := make(map[string]string, len(remove))
+	for _, name := range remove {
+		RemoveEnvironmentForTarget(layer, name, target)
+		removed[name] = ""
+	}
+	list := make([]string, 0, len(inherited)+len(layer))
+	for _, entry := range inherited {
+		name, _, _ := cutEnvironmentEntry(entry)
+		_, isSet := LookupEnvironmentForTarget(layer, name, target)
+		_, isRemoved := LookupEnvironmentForTarget(removed, name, target)
+		if !isSet && !isRemoved {
+			list = append(list, entry)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(layer)) {
+		list = append(list, name+"="+layer[name])
+	}
+	return list
+}
+
+// cutEnvironmentEntry splits an environment list's entry. A name may start
+// with "=", as Windows' drive directories do ("=C:=C:\work"), so the separator
+// is the first "=" after the first character. An entry without one is all name.
+func cutEnvironmentEntry(entry string) (name, value string, ok bool) {
+	start := min(1, len(entry))
+	name, value, ok = strings.Cut(entry[start:], "=")
+	return entry[:start] + name, value, ok
+}
+
+// SplitPathListForTarget is the entries of a PATH-like list, the empty ones
+// included; an empty list is one empty entry. On Windows a double quote starts
+// or ends a run that may hold semicolons, and is itself dropped, as
+// filepath.SplitList reads it.
+func SplitPathListForTarget(path string, target SshHostOs) []string {
+	if !target.IsWindows() {
+		return strings.Split(path, ":")
+	}
+	var entries []string
+	var current strings.Builder
+	quoted := false
+	for _, character := range []byte(path) {
+		switch {
+		case character == '"':
+			quoted = !quoted
+		case character == ';' && !quoted:
+			entries = append(entries, current.String())
+			current.Reset()
+		default:
+			current.WriteByte(character)
+		}
+	}
+	return append(entries, current.String())
+}
+
+// JoinPathListForTarget is the list SplitPathListForTarget reads back as
+// entries. Windows quotes an entry that holds a semicolon, and only that one:
+// some Windows searches take the quotes as part of the directory's name. An
+// entry no list can hold is refused.
+func JoinPathListForTarget(entries []string, target SshHostOs) (string, error) {
+	if !target.IsWindows() {
+		for _, entry := range entries {
+			if strings.Contains(entry, ":") {
+				return "", errors.New("path segment contains separator `:`")
+			}
+		}
+		return strings.Join(entries, ":"), nil
+	}
+	quoted := make([]string, len(entries))
+	for index, entry := range entries {
+		if strings.Contains(entry, `"`) {
+			return "", errors.New("path segment contains quote")
+		}
+		if strings.Contains(entry, ";") {
+			entry = `"` + entry + `"`
+		}
+		quoted[index] = entry
+	}
+	return strings.Join(quoted, ";"), nil
+}
+
+// LookPathIn is the program a bare name runs as when path is the PATH to
+// search, on this machine. An empty entry is the current directory.
+func LookPathIn(program, path string) (string, bool) {
+	for _, directory := range filepath.SplitList(path) {
+		if directory == "" {
+			directory = "."
+		}
+		if resolved, err := exec.LookPath(filepath.Join(directory, program)); err == nil {
+			return resolved, true
+		}
+	}
+	return "", false
 }
 
 // ManagedHarnessCacheRoot resolves the shared managed-harness cache root from
