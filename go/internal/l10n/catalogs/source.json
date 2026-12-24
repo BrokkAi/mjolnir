@@ -24527,7 +24527,8 @@
     },
     "prompt failed: %s": {
       "in": [
-        "internal/worker/acp_drive.go"
+        "internal/worker/acp_drive.go",
+        "internal/worker/worker_runtime_unix_kimi.go"
       ]
     },
     "prompt must contain text or an attachment": {
