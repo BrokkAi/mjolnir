@@ -3465,11 +3465,13 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 		p.pendingTurns = append(p.pendingTurns, outcome)
 		p.pending.LastTurnOutcome = &outcome
 	}
-	if turn := mutation.QuietTurn; turn != nil {
-		if err := recordTurnSelectionAt(p.transaction, sessionID, turn.Outcome.CommandID, &p.usageConfiguration, &turn.StartedAtMs); err != nil {
+	if turn := mutation.QuietTurnStarted; turn != nil {
+		if err := recordTurnSelectionAt(p.transaction, sessionID, turn.CommandID, &p.usageConfiguration, &turn.StartedAtMs); err != nil {
 			return 0, err
 		}
-		p.pendingQuietTurns = append(p.pendingQuietTurns, turn.Outcome)
+	}
+	if mutation.QuietTurn != nil {
+		p.pendingQuietTurns = append(p.pendingQuietTurns, *mutation.QuietTurn)
 	}
 	if mutation.LastCommandResult != nil {
 		result := *mutation.LastCommandResult

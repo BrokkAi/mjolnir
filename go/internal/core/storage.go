@@ -314,22 +314,17 @@ type MaterializedSessionMutation struct {
 	// is adopted.
 	ClearMailbox    bool
 	LastTurnOutcome *MaterializedTurnOutcome
-	// QuietTurn is a finished turn that only the usage accounting may see. It
-	// is never the session's last turn.
-	QuietTurn         *MaterializedQuietTurn
+	// QuietTurnStarted and QuietTurn are the start and the outcome of a turn
+	// that only the usage accounting may see: a park question's that does
+	// nothing but answer. It is never the session's active or last turn.
+	QuietTurnStarted  *MaterializedTurn
+	QuietTurn         *MaterializedTurnOutcome
 	LastCommandResult *CommandResult
 	ConfigResults     []MaterializedConfigResult
 	AcceptedCommands  []MaterializedAcceptedCommand
 	CompletedCommands []MaterializedCompletedCommand
 	ProviderCost      *ProviderCost
 	APIEvents         []ApiEventData
-}
-
-// MaterializedQuietTurn is a park question's turn that did nothing but answer,
-// or that failed before it did more.
-type MaterializedQuietTurn struct {
-	StartedAtMs int64
-	Outcome     MaterializedTurnOutcome
 }
 
 // ClientSessionState is one viewer's stored state for one session.

@@ -40,6 +40,9 @@ func projectParkQuestionStarted(index *ProjectionIndex, event *core.RelayEvent, 
 		LastChangedAtMs: observation.StartedAtMs,
 		Body:            core.TranscriptBodySystem{Text: core.ParkQuestionText(0)},
 	})
+	mutation.QuietTurnStarted = &core.MaterializedTurn{
+		CommandID: observation.CommandID, TurnStartPosition: event.Ordinal, StartedAtMs: observation.StartedAtMs,
+	}
 }
 
 // projectParkWork starts the turn that the question's has become. It began with
@@ -76,7 +79,7 @@ func endParkQuestion(index *ProjectionIndex, event *core.RelayEvent, commandID s
 	outcome.TurnStartPosition = &start
 	outcome.CompletedOrdinal = event.Ordinal
 	outcome.CompletedAtMs = event.RecordedAtMs
-	mutation.QuietTurn = &core.MaterializedQuietTurn{StartedAtMs: question.CreatedAtMs, Outcome: outcome}
+	mutation.QuietTurn = &outcome
 	settleForegroundTools(index, mutation, &start, event)
 	closeStreams(index, mutation, event.RecordedAtMs)
 }

@@ -2,9 +2,12 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"testing"
+
+	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
@@ -18,7 +21,12 @@ const (
 
 // quietTurnEvents is a person's turn followed by the park question's, each
 // with the usage its worker reported.
-func quietTurnEvents(question string) []core.RelayObservation {
+// While the agent answers, the harness changes the session's model.
+func quietTurnEvents(t *testing.T, question string) []core.RelayObservation {
+	t.Helper()
+	var changed acpschema.SessionUpdate
+	dtOK(t, json.Unmarshal([]byte(`{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","name":"Model","category":"model",
+		"type":"select","currentValue":"gpt-6-sol","options":[{"value":"gpt-6-sol","name":"Sol"}]}]}`), &changed))
 	usage := func(input, output uint64) *core.TokenUsage {
 		return &core.TokenUsage{Scope: core.UsageScopeTurn, TotalTokens: input + output, InputTokens: input, OutputTokens: output}
 	}
@@ -28,6 +36,7 @@ func quietTurnEvents(question string) []core.RelayObservation {
 		core.RelayObservationCommandCompleted{CommandID: "person", Outcome: core.RelayCommandOutcomePrompt{StopReason: "end_turn", Usage: usage(1000, 100)}},
 		core.RelayObservationCommandQueued{CommandID: question, Command: core.RelayCommandParkQuestion{}, CreatedAtMs: quietTurnHour},
 		core.RelayObservationCommandStarted{CommandID: question, StartedAtMs: quietTurnHour},
+		core.RelayObservationSessionUpdate{Quiet: true, Update: changed},
 		core.RelayObservationCommandCompleted{CommandID: question, Outcome: core.RelayCommandOutcomePrompt{StopReason: "end_turn", Usage: usage(30, 7), Quiet: true}},
 	}
 }
@@ -39,7 +48,7 @@ func TestQuietTurnIsCountedAsUsageAndNotAsATurn(t *testing.T) {
 	record := session(quietTurnSession, "project")
 	dtOK(t, SaveSessionTo(path, &record))
 	question := core.ParkQuestionCommandID(3)
-	events := quietTurnEvents(question)
+	events := quietTurnEvents(t, question)
 	empty := core.MaterializedSessionEmpty(quietTurnSession)
 	empty.Configuration = *usageConfiguration(t, map[string]string{"model": "gpt-6-astra", "effort": "high"})
 	commit := func(live *core.MaterializedSession, observations []core.RelayObservation) {
@@ -88,12 +97,15 @@ func TestQuietTurnIsCountedAsUsageAndNotAsATurn(t *testing.T) {
 	}
 	before := observeTurns()
 
-	commit(&live, events[3:5])
+	commit(&live, events[3:6])
+	if model := live.Configuration.Values["model"]; model != "gpt-6-sol" {
+		t.Fatalf("the model during the question is %v", model)
+	}
 	running := dtMust(loadSessionUsageFrom(path, quietTurnSession, 0, 10))
-	if running.Coverage.RecordedTurns != 1 || running.Coverage.UnfinishedTurns != 0 {
+	if running.Coverage.RecordedTurns != 1 || running.Coverage.UnfinishedTurns != 1 {
 		t.Fatalf("while the question runs the usage is %+v", running.Coverage)
 	}
-	commit(&live, events[5:])
+	commit(&live, events[6:])
 
 	check := func(when string) {
 		t.Helper()
@@ -102,7 +114,7 @@ func TestQuietTurnIsCountedAsUsageAndNotAsATurn(t *testing.T) {
 		}
 		page := dtMust(loadSessionUsageFrom(path, quietTurnSession, 0, 10))
 		if len(page.Turns) != 2 || page.Turns[0].CommandID != "person" || page.Turns[1].CommandID != question ||
-			page.LatestSeq != 6 || page.NextAfterSeq != 6 {
+			page.LatestSeq != 7 || page.NextAfterSeq != 7 {
 			t.Fatalf("%s the usage page lists %+v", when, page)
 		}
 		if usage := page.Turns[1].Usage; usage == nil || usage.TotalTokens != 37 {

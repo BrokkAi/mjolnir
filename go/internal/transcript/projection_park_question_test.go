@@ -41,7 +41,7 @@ func parkQuestionExecution(t *testing.T, status string) core.RelayObservationSes
 // events carry its ID, and so does what happens in the turn of the question
 // that during names.
 // It returns the quiet turn that the event ended.
-func parkQuestionApply(t *testing.T, session *core.MaterializedSession, observation core.RelayObservation, during ...string) *core.MaterializedQuietTurn {
+func parkQuestionApply(t *testing.T, session *core.MaterializedSession, observation core.RelayObservation, during ...string) *core.MaterializedTurnOutcome {
 	t.Helper()
 	event := projectionEvent(t, session, observation)
 	for _, question := range during {
@@ -128,10 +128,10 @@ func TestAParkQuestionThatOnlyAnswersOrFailsLeavesTheSessionAsItWas(t *testing.T
 			}
 			quiet := parkQuestionApply(t, &session, test.end(question))
 			start := before.AppliedEventOrdinal + 2
-			want := &core.MaterializedQuietTurn{StartedAtMs: parkQuestionTestTime, Outcome: core.MaterializedTurnOutcome{
+			want := &core.MaterializedTurnOutcome{
 				CommandID: question, Usage: test.usage, Outcome: test.outcome,
 				TurnStartPosition: &start, CompletedOrdinal: session.AppliedEventOrdinal, CompletedAtMs: int64(session.AppliedEventOrdinal) * 100,
-			}}
+			}
 			if !reflect.DeepEqual(quiet, want) {
 				t.Fatalf("the usage record is %+v, want %+v", quiet, want)
 			}
