@@ -66,9 +66,6 @@ func confirmationButtons(confirmation Confirmation) []string {
 	case ConfirmationCloseFailed:
 		return []string{l10n.T("Cancel"), l10n.T("Retry suspension"), l10n.T("Suspend without checkpoint…")}
 	case ConfirmationSuspendSession:
-		if c.ConfirmingDiscardAllUntracked {
-			return []string{l10n.T("Back"), l10n.T("Discard all untracked and suspend")}
-		}
 		if c.ConfirmingHistoryOnly {
 			return []string{l10n.T("Back"), l10n.T("Suspend with history only")}
 		}
@@ -87,8 +84,8 @@ func confirmationButtons(confirmation Confirmation) []string {
 			buttons = append(buttons, l10n.T("Suspend (history only)…"))
 			return buttons
 		}
-		if preflight.HasUnreadableUntracked() {
-			return []string{l10n.T("Cancel"), l10n.T("Discard all untracked…")}
+		if !preflight.Raw && len(preflight.KeepDirs) > 0 {
+			return []string{l10n.T("Cancel"), l10n.T("Discard and suspend")}
 		}
 		if untracked := preflight.UntrackedDiscardCount(); untracked > 0 {
 			return []string{l10n.T("Cancel"), l10n.Count(untracked, "Discard %d file and continue", "Discard %d files and continue", untracked)}
@@ -1581,7 +1578,7 @@ func (dashboard *DashboardState) confirmationBody(confirmation Confirmation, ses
 			chat.RawLine(""),
 			chat.RawLine(l10n.T("Wait for active work to finish and retry, or interrupt it and suspend now.")),
 		}
-		if c.Consent.DiscardUntracked.Kind != core.ConsentNone || c.Consent.AbortOperations.Kind != core.ConsentNone {
+		if c.Consent.DiscardUntracked || c.Consent.AbortOperations {
 			lines = append(lines, chat.RawLine(l10n.T("Previously confirmed workspace discard and operation consent is preserved.")))
 		}
 		return l10n.T(" Interrupt work to suspend? "), lines
@@ -1765,12 +1762,6 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 	warning := dialogsWarningStyle()
 	lines := []chat.Line{sessionLine(c.SessionID, sessionName, width)}
 	preflight := c.Preflight
-	if c.ConfirmingDiscardAllUntracked {
-		lines = append(lines,
-			chat.RawLine(l10n.T("Some untracked files could not be read to verify their contents.")),
-			chat.RawLine(l10n.T("Confirming discards all untracked files across this session (all repositories, linked worktrees, and files changed since preflight) while saving your Git checkpoint.")),
-		)
-	}
 	if c.ConfirmingHistoryOnly {
 		lines = append(lines,
 			chat.RawLine(l10n.T("Discard workspace Git changes and save session history only?")),
@@ -1814,14 +1805,7 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 			}
 			lines = append(lines, chat.RawLine(l10n.F("  Fix: %s", blocker.Remedy)))
 		}
-	case c.ConfirmingDiscardAllUntracked:
 	default:
-		if preflight.HasUnreadableUntracked() {
-			lines = append(lines, chat.StyledLine(
-				l10n.T("Some untracked files could not be read, so their contents cannot be verified before discarding."),
-				chat.Style{}.Foreground(chat.ThemePalette().Warning),
-			))
-		}
 		lines = append(lines,
 			chat.RawLine(l10n.T("Save a recovery copy and release the environment.")),
 			chat.RawLine(l10n.T("You can resume this session later.")),
@@ -1835,7 +1819,7 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 		if len(preflight.Operations) > 0 {
 			kinds := make([]string, 0, len(preflight.Operations))
 			for _, operation := range preflight.Operations {
-				kinds = append(kinds, operation.Kind.String())
+				kinds = append(kinds, operation.DisplayName())
 			}
 			lines = append(lines, chat.StyledLine(
 				l10n.F("In-progress Git operation (%s) will be aborted, discarding conflict resolution.", strings.Join(kinds, ", ")),
@@ -1869,12 +1853,6 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 					chat.Style{}.Foreground(chat.ThemePalette().Muted),
 				))
 			}
-		}
-		if preflight.KeepDirBytes > 0 {
-			lines = append(lines, chat.RawLine(l10n.Count(preflight.KeepDirBytes,
-				".mj/keep/ size: %d byte (not saved on suspend)",
-				".mj/keep/ size: %d bytes (not saved on suspend)",
-				preflight.KeepDirBytes)))
 		}
 	}
 	if warningText, ok := core.DisplayOwningChildrenSuspendWarning(preflight.OwningChildrenToSuspend); ok {
@@ -1939,7 +1917,12 @@ func renderConfirmation(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	if stacked {
 		controlsHeight = len(buttons)
 	}
-	height := popupHeight(&paragraph, 72, nominal, area) + controlsHeight + 2
+	suspend, _ := confirmation.(ConfirmationSuspendSession)
+	keepHeight := 0
+	if suspend.keep != nil {
+		nominal, keepHeight = 0, suspend.keep.height(innerWidth)
+	}
+	height := popupHeight(&paragraph, 72, nominal, area) + keepHeight + controlsHeight + 2
 	popup := centeredModal(frame, surfaces, 72, height, area)
 	inner := dialogsInner(popup)
 	if inner.Dy() == 0 {
@@ -1947,11 +1930,21 @@ func renderConfirmation(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		return
 	}
 	body := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(inner.Dy()-controlsHeight, 0))
-	maxScroll := max(min(paragraph.LineCount(max(body.Dx(), 1)), dialogsMaxU16)-body.Dy(), 0)
-	dialog.maxScroll = maxScroll
-	frame.RenderWidget(paragraph.WithScroll(min(dialog.scroll, maxScroll), 0), body)
 	form := &dialog.form
 	form.BeginFrame()
+	if suspend.keep != nil {
+		suspend.keep.hidden = !suspend.keep.fits(body)
+		if suspend.keep.hidden {
+			// Scroll one text, so that no warning is out of reach.
+			paragraph = dialogsParagraph(suspend.keep.text(lines)).WithWrap(chat.Wrap{Trim: false})
+		} else {
+			body = suspend.keep.render(frame, body, form)
+		}
+	}
+	maxScroll := max(min(paragraph.LineCount(max(body.Dx(), 1)), dialogsMaxU16)-body.Dy(), 0)
+	dialog.maxScroll = maxScroll
+	dialog.pageRows = min(max(body.Dy(), 1), 5)
+	frame.RenderWidget(paragraph.WithScroll(min(dialog.scroll, maxScroll), 0), body)
 	errorStyle := chat.Style{}.Foreground(chat.ThemePalette().Error).Bold()
 	titleLine := dismissibleModalTitle(&form.Form, popup, strings.TrimSpace(title), errorStyle, true)
 	frame.RenderWidget(

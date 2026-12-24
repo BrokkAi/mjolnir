@@ -1018,7 +1018,7 @@ func suspendAllSessions(ctx context.Context, discardUntracked bool) (int, error)
 				defer existing.Close()
 				consent := core.SuspendConsent{}
 				if discardUntracked {
-					consent.DiscardUntracked = core.UntrackedConsent{Kind: core.ConsentAny}
+					consent.DiscardUntracked = true
 				}
 				return existing.SuspendSessionWithConsent(ctx, id, consent)
 			}()
@@ -1613,10 +1613,10 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		ClearResourceAllocation: args.clearResources,
 	}
 	if args.discardUntracked {
-		selection.Consent.DiscardUntracked = core.UntrackedConsent{Kind: core.ConsentAny}
+		selection.Consent.DiscardUntracked = true
 	}
 	if args.abortOperation {
-		selection.Consent.AbortOperations = core.OperationConsent{Kind: core.ConsentAny}
+		selection.Consent.AbortOperations = true
 	}
 	preparation, err := func() (core.MovePreparation, error) {
 		api, err := daemon.HTTP(ctx)
@@ -2176,7 +2176,13 @@ func formatMoveDryRun(route *core.RoutePreview, skipKeepSizes []core.SkipKeepSiz
 	}
 	if preflight != nil {
 		out.WriteString(l10n.F("Untracked files: %d, nested repositories: %d, untracked stashes: %d",
-			len(preflight.Untracked)+len(preflight.KeepDirEntries), len(preflight.NestedRepositories), len(preflight.UntrackedStashes)) + "\n")
+			len(preflight.Untracked), len(preflight.NestedRepositories), len(preflight.UntrackedStashes)) + "\n")
+		if len(preflight.KeepDirs) > 0 && preflight.DryRun != nil {
+			out.WriteString(l10n.F("Keep directory contents to discard (%s):", core.FormatBytes(preflight.DryRun.KeepDirBytes)) + "\n")
+			for _, dir := range preflight.KeepDirs {
+				fmt.Fprintf(&out, "  - %s\n", dir.Title)
+			}
+		}
 		if preflight.HasBlockers() {
 			out.WriteString(l10n.T("Blockers:") + "\n")
 			for _, blocker := range preflight.Blockers {
