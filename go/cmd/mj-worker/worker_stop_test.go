@@ -114,11 +114,11 @@ root, cleaner = sys.argv[1], sys.argv[2] == "1"
 lock = open(os.path.join(root, "worker.lock"), "w")
 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 subprocess.Popen(
-    ["sh", "-c", "trap '' TERM; echo $$ > descendant; while :; do sleep 0.05; done"],
+    ["sh", "-c", "trap '' TERM; echo $$ > descendant.new; mv descendant.new descendant; while :; do sleep 0.05; done"],
     cwd=root, start_new_session=True)
 if cleaner:
     subprocess.Popen(
-        ["sh", "-c", "trap 'echo 1 > cleaned; exit 0' TERM; echo $$ > cleaner; while :; do sleep 0.05; done"],
+        ["sh", "-c", "trap 'echo 1 > cleaned; exit 0' TERM; echo $$ > cleaner.new; mv cleaner.new cleaner; while :; do sleep 0.05; done"],
         cwd=root, start_new_session=True)
 while not (os.path.exists(os.path.join(root, "descendant")) and (not cleaner or os.path.exists(os.path.join(root, "cleaner")))):
     time.sleep(0.01)
