@@ -81,17 +81,6 @@ type ChatIoUpdateEarlierMessages struct {
 	Err        error
 }
 
-// ChatIoUpdateTranscriptHistory is the history a large session did not
-// convert when it opened, built off the event loop.
-type ChatIoUpdateTranscriptHistory struct {
-	Items   []*core.TranscriptItem
-	Entries []core.ChatEntry
-	// Again is whether this was the second conversion, which only had to
-	// convert what changed during the first.
-	Again bool
-	Err   error
-}
-
 type ChatIoUpdateToolDiffstats struct {
 	Item      *core.TranscriptItem
 	Diffstats []string
@@ -112,7 +101,6 @@ type ChatIoUpdateLinkOpenFailed struct {
 
 func (ChatIoUpdateToolCallDetail) isChatIoUpdate()     {}
 func (ChatIoUpdateEarlierMessages) isChatIoUpdate()    {}
-func (ChatIoUpdateTranscriptHistory) isChatIoUpdate()  {}
 func (ChatIoUpdateToolDiffstats) isChatIoUpdate()      {}
 func (ChatIoUpdateSessionReconnected) isChatIoUpdate() {}
 func (ChatIoUpdateLinkOpenFailed) isChatIoUpdate()     {}
@@ -148,25 +136,6 @@ func dispatchDiffstatRequests(chat *ChatState, updates *async.Unbounded[ChatIoUp
 	}
 }
 
-// spawnTranscriptHistory converts the unloaded history on a blocking thread
-// and reports it back over the chat's I/O feed, including the failure of the
-// conversion itself. previous is what an earlier conversion made of it.
-func spawnTranscriptHistory(items []*core.TranscriptItem, frontier uint64, previous []core.ChatEntry, updates *async.Unbounded[ChatIoUpdate]) {
-	core.Spawn(func() struct{} {
-		entries, err := core.SpawnBlocking(func() []core.ChatEntry {
-			return client.TranscriptEntriesReusing(items, frontier, previous)
-		}).Join(context.Background())
-		update := ChatIoUpdateTranscriptHistory{Items: items, Entries: entries, Again: previous != nil}
-		if err != nil {
-			update = ChatIoUpdateTranscriptHistory{Err: fmt.Errorf("history conversion task failed: %w", err)}
-		}
-		if sendErr := updates.Send(update); sendErr != nil {
-			slog.Debug("transcript conversion result dropped because the chat closed", "error", sendErr)
-		}
-		return struct{}{}
-	})
-}
-
 func applyChatIoUpdate(chat *ChatState, update ChatIoUpdate) {
 	switch update := update.(type) {
 	case ChatIoUpdateToolCallDetail:
@@ -185,14 +154,6 @@ func applyChatIoUpdate(chat *ChatState, update ChatIoUpdate) {
 				reader.Error = &message
 			}
 		}
-	case ChatIoUpdateTranscriptHistory:
-		if update.Err != nil {
-			slog.Warn("earlier chat history could not be converted", "error", update.Err)
-			chat.cancelTranscriptPositionRestore()
-			chat.SetNotice(l10n.F("Earlier messages failed to load: %v", update.Err))
-			break
-		}
-		chat.spliceTranscriptHistory(update)
 	case ChatIoUpdateToolDiffstats:
 		chat.applyDiffstats(update.Item, update.Diffstats, update.Err)
 	case ChatIoUpdateLinkOpenFailed:
@@ -210,8 +171,9 @@ func applyChatIoUpdate(chat *ChatState, update ChatIoUpdate) {
 //
 // This runs whether or not the chat is on screen: a warm chat behind the
 // session list stays as current as one the user is watching.
-func applySessionView(state *ChatState, view client.ManagedSessionView, err error) bool {
-	if err != nil {
+func applySessionView(state *ChatState, prepared preparedView) bool {
+	view := prepared.view
+	if err := prepared.err; err != nil {
 		// Keep the transcript readable rather than tearing the surface
 		// down around a stopped manager.
 		state.activityConnection = client.RelayUnreachable
@@ -226,34 +188,7 @@ func applySessionView(state *ChatState, view client.ManagedSessionView, err erro
 	if state.activityConnection == client.RelayConnected {
 		state.connectionFeedback = nil
 	}
-	if view.Snapshot != nil {
-		state.setTranscriptLoading(false)
-	}
-	if view.Snapshot == nil {
-		state.setPromptImagesSupported(state.parked)
-	}
-	if snapshot := view.Snapshot; snapshot != nil {
-		operational := snapshot.Operational.Get()
-		state.clearContextSupported = operational.ClearContext
-		state.setPromptImagesSupported(operational.AcceptsPromptImages())
-		goal := operational.Goal
-		state.applyMaterializedWithGoal(
-			&snapshot.Materialized,
-			operational.ConfigOptions,
-			operational.AvailableCommands,
-			&goal,
-		)
-		state.SetSessionModes(cloneSessionModes(operational.Modes))
-		state.setActiveUserShells(operational.ActiveUserShells)
-		state.setActiveAgentTerminals(operational.ActiveAgentTerminals, &snapshot.Materialized)
-		state.setCurrentStepStart(operational.CurrentStepStartedAtMs)
-		state.syncTurnControl(operational)
-		state.setPromptInFlight(operational.ActivePrompt != nil)
-		if !optionalBoolEqual(state.steeringSupported, operational.SteeringSupported) {
-			state.steeringSupported = cloneBool(operational.SteeringSupported)
-		}
-		state.setSessionActivity(client.SessionActivityOf(operational))
-	}
+	applySessionSnapshot(state, view.Snapshot, prepared.entries)
 	if view.Error != nil {
 		detail := view.Error.Detail()
 		switch view.Error.Kind {
@@ -272,6 +207,37 @@ func applySessionView(state *ChatState, view client.ManagedSessionView, err erro
 		}
 	}
 	return true
+}
+
+// applySessionSnapshot applies what a view says about the session itself: its
+// transcript, queue and settings. It leaves the state of the connection alone.
+func applySessionSnapshot(state *ChatState, snapshot *core.ManagedSessionSnapshot, entries []core.ChatEntry) {
+	if snapshot == nil {
+		state.setPromptImagesSupported(state.parked)
+		return
+	}
+	state.setTranscriptLoading(false)
+	operational := snapshot.Operational.Get()
+	state.clearContextSupported = operational.ClearContext
+	state.setPromptImagesSupported(operational.AcceptsPromptImages())
+	goal := operational.Goal
+	state.applyPrepared(
+		&snapshot.Materialized,
+		entries,
+		operational.ConfigOptions,
+		operational.AvailableCommands,
+		&goal,
+	)
+	state.SetSessionModes(cloneSessionModes(operational.Modes))
+	state.setActiveUserShells(operational.ActiveUserShells)
+	state.setActiveAgentTerminals(operational.ActiveAgentTerminals, &snapshot.Materialized)
+	state.setCurrentStepStart(operational.CurrentStepStartedAtMs)
+	state.syncTurnControl(operational)
+	state.setPromptInFlight(operational.ActivePrompt != nil)
+	if !optionalBoolEqual(state.steeringSupported, operational.SteeringSupported) {
+		state.steeringSupported = cloneBool(operational.SteeringSupported)
+	}
+	state.setSessionActivity(client.SessionActivityOf(operational))
 }
 
 // cloneSessionModes is Option<SessionModeState>::clone: the chat keeps its
@@ -340,7 +306,10 @@ func newChatInstance() ChatInstance {
 type ActiveChat struct {
 	instance ChatInstance
 	*ChatState
-	session        client.SessionHandle
+	session client.SessionHandle
+	// feed prepares session's views. applied is the last one shown.
+	feed           *sessionFeed
+	applied        client.ManagedSessionView
 	sessionManager client.SessionControl
 	context        *ChatSessionContext
 	remote         *chatRemoteSupervisor
@@ -388,9 +357,12 @@ type ActiveChat struct {
 // thread, then call Open on the UI thread to create thread-local control
 // identities.
 type PreparedChat struct {
-	// StoredTail seeds an input-only handle until a live view arrives.
-	StoredTail  *core.MaterializedSession
-	session     client.SessionHandle
+	// storedTail seeds an input-only handle until a live view arrives.
+	storedTail *core.MaterializedSession
+	session    client.SessionHandle
+	// view is what the chat opens on, and entries its transcript.
+	view        client.ManagedSessionView
+	entries     []core.ChatEntry
 	bundleID    string
 	context     *ChatSessionContext
 	control     client.SessionControl
@@ -398,6 +370,18 @@ type PreparedChat struct {
 	draft       string
 	notices     Notices
 	persistence ChatDaemonSender
+}
+
+// WithStoredTail opens the chat on a stored transcript, for a session that has
+// no live view. Like the preparation it belongs off the UI thread.
+func (p PreparedChat) WithStoredTail(tail *core.MaterializedSession) PreparedChat {
+	if tail != nil {
+		p.storedTail = tail
+		if p.view.Snapshot == nil {
+			p.entries = client.MaterializedChatEntries(tail)
+		}
+	}
+	return p
 }
 
 // WithDraft refreshes the local composer after asynchronous preparation. A
@@ -451,11 +435,18 @@ func ActiveChatOpenWithPersistence(session client.SessionHandle, bundleID string
 	return ActiveChatPrepareWithPersistence(session, bundleID, sessionContext, control, header, draft, notices, persistence).Open()
 }
 
-// ActiveChatPrepareWithPersistence prepares sendable chat data; live focus
-// flags are created by PreparedChat.Open.
+// ActiveChatPrepareWithPersistence prepares sendable chat data, the converted
+// transcript included; live focus flags are created by PreparedChat.Open.
 func ActiveChatPrepareWithPersistence(session client.SessionHandle, bundleID string, sessionContext *ChatSessionContext, control client.SessionControl, header SessionHeaderIdentity, draft string, notices Notices, persistence ChatDaemonSender) PreparedChat {
+	view := session.View()
+	var entries []core.ChatEntry
+	if view.Snapshot != nil {
+		entries = client.MaterializedChatEntries(&view.Snapshot.Materialized)
+	}
 	return PreparedChat{
 		session:     session,
+		view:        view,
+		entries:     entries,
 		bundleID:    bundleID,
 		context:     sessionContext,
 		control:     control,
@@ -471,17 +462,14 @@ func activeChatFromPrepared(prepared PreparedChat, composer *LiveComposer) *Acti
 	sessionContext := prepared.context
 	header := prepared.header
 	persistence := prepared.persistence
-	view := session.View()
+	view := prepared.view
 	parked := sessionContext != nil && sessionContext.Session.State == core.SessionStateParked
-	needsInitialSync := view.Snapshot == nil && !parked && prepared.StoredTail == nil
-	// The history a tail-first open leaves behind is converted off the
-	// loop; those entries arrive over the I/O feed and are spliced in front
-	// of the tail.
+	needsInitialSync := view.Snapshot == nil && !parked && prepared.storedTail == nil
 	empty := core.MaterializedSessionEmpty(session.SessionID())
 	snapshot := view.Snapshot
 	materialized := &empty
-	if prepared.StoredTail != nil {
-		materialized = prepared.StoredTail
+	if prepared.storedTail != nil {
+		materialized = prepared.storedTail
 	}
 	var operational *core.RelayOperationalState
 	if snapshot != nil {
@@ -494,7 +482,7 @@ func activeChatFromPrepared(prepared PreparedChat, composer *LiveComposer) *Acti
 		configOptions = operational.ConfigOptions
 		availableCommands = operational.AvailableCommands
 	}
-	state := ChatStateFromMaterializedTail(materialized, configOptions, availableCommands)
+	state := chatStateFromPrepared(materialized, prepared.entries, configOptions, availableCommands)
 	state.parked = parked
 	state.activityConnection = view.Connectivity()
 	state.clearContextSupported = operational != nil && operational.ClearContext
@@ -548,9 +536,6 @@ func activeChatFromPrepared(prepared PreparedChat, composer *LiveComposer) *Acti
 	state.DispatchComposerRequests(func(context.Context) (client.SessionHandle, error) {
 		return session.Clone(), nil
 	}, persistence)
-	if len(state.pendingHistory) > 0 {
-		spawnTranscriptHistory(state.pendingHistory, state.latestSeq, nil, chatIo)
-	}
 	voiceUpdates := async.NewUnbounded[VoiceUpdate]()
 	remote := spawnChatRemoteSupervisor(session.Clone(), prepared.control)
 	if needsInitialSync {
@@ -572,6 +557,8 @@ func activeChatFromPrepared(prepared PreparedChat, composer *LiveComposer) *Acti
 		instance:          newChatInstance(),
 		ChatState:         state,
 		session:           session,
+		feed:              followSession(session, state.entries),
+		applied:           view,
 		sessionManager:    prepared.control,
 		context:           sessionContext,
 		remote:            remote,
@@ -583,9 +570,7 @@ func activeChatFromPrepared(prepared PreparedChat, composer *LiveComposer) *Acti
 		persistence:       persistence,
 	}
 	if adopted {
-		// As in AdoptLiveComposer: the view may have advanced while the
-		// composer was parked.
-		chat.applySessionView(chat.session.View(), nil)
+		chat.reconcileAdoptedComposer()
 	}
 	chat.refreshVoiceAvailability()
 	return chat
@@ -602,10 +587,17 @@ func (c *ActiveChat) AdoptLiveComposer(composer LiveComposer) {
 		c.RequestSessionHistory()
 		c.dispatchComposerRequests()
 	}
-	// The view may have advanced while the composer was parked. Applying it
-	// restores the authoritative queue and uses the same submission
-	// reconciliation as every feed update, without retaining another copy.
-	c.applySessionView(c.session.View(), nil)
+	c.reconcileAdoptedComposer()
+}
+
+// reconcileAdoptedComposer applies the shown session content again. It restores
+// the authoritative queue and uses the same submission reconciliation as every
+// feed update. The transcript is already on screen, so nothing is converted;
+// a newer view comes from the feed, in order. Only the feed says how the
+// connection is: the shown view can be older than a reconnect.
+func (c *ActiveChat) reconcileAdoptedComposer() {
+	applySessionSnapshot(c.ChatState, c.applied.Snapshot, nil)
+	c.surfaceReviewerElicitations()
 }
 
 // TakeLiveComposer transfers native result ownership together with its
@@ -834,6 +826,7 @@ func (c *ActiveChat) Close() {
 		c.earlierTask()
 		c.earlierTask = nil
 	}
+	c.feed.stop()
 	c.cancelDictation()
 	c.dropComposerRuntime()
 	c.remote.close()

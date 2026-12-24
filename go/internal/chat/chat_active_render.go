@@ -336,7 +336,7 @@ func renderComposerBand(frame *Frame, promptArea uv.Rectangle, chat *ChatState, 
 			placeholder = l10n.T("Type a draft · sending opens when the session is live")
 		case chat.phase == core.WorkerPhaseRunning:
 			placeholder = l10n.T("Add a follow-up while the agent works…")
-		case chat.entries.Len() == 0 && len(chat.pendingHistory) == 0 && !chat.transcriptLoading:
+		case chat.entries.Len() == 0 && !chat.transcriptLoading:
 			placeholder = l10n.T("What would you like to build?")
 		}
 		promptLines = append(promptLines, LineFrom(StyledSpan(placeholder, Muted())))

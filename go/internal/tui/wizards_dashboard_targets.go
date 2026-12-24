@@ -380,6 +380,10 @@ func (d *DashboardState) skipTargetStep(wizard WizardDraft) bool {
 // keystrokes; they never replace typed values with a silently clamped
 // allocation.
 func (d *DashboardState) refreshWizardResourceLimits(affected []string) {
+	d.underConfirmations(func() { d.refreshOpenWizardLimits(affected) })
+}
+
+func (d *DashboardState) refreshOpenWizardLimits(affected []string) {
 	wizard := d.openWizard()
 	if wizard == nil || wizard.ResourceEditor().targetID == nil {
 		return
