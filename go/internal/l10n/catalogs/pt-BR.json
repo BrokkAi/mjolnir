@@ -720,6 +720,10 @@
       "one": "%d arquivo não rastreado não será mantido (arquivos ignorados nunca são mantidos):",
       "other": "%d arquivos não rastreados não serão mantidos (arquivos ignorados nunca são mantidos):"
     },
+    "%d untracked item will not be kept": {
+      "one": "%d item não rastreado não será mantido",
+      "other": "%d itens não rastreados não serão mantidos"
+    },
     "%d update": {
       "one": "%d novidade",
       "other": "%d novidades"
@@ -2271,6 +2275,8 @@
     "Hourly": "Por hora",
     "How new sessions on runtimes that ask for approvals handle Claude's permissions. Auto: Claude's classifier approves or denies each action. Accept edits: file edits run, everything else asks you. Manual: every action that needs permission asks you. Runtimes that allow all actions always bypass permissions.": "Como as novas sessões em ambientes de execução que pedem aprovações lidam com as permissões do Claude. Auto: o classificador do Claude aprova ou nega cada ação. Aceitar edições: edições de arquivos rodam, todo o resto pergunta a você. Manual: toda ação que precisa de permissão pergunta a você. Ambientes de execução que permitem todas as ações sempre ignoram as permissões.",
     "How to be told when a session you are not looking at asks a question, fails, or finishes.": "Como ser avisado quando uma sessão que você não está olhando faz uma pergunta, falha ou termina.",
+    "I understand all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files, will be discarded.": "Entendo que todos os arquivos não rastreados, repositórios aninhados e stashes desta sessão (todos os repositórios e árvores de trabalho vinculadas), e os arquivos de conservação que esta movimentação não levar, incluindo arquivos ilegíveis ou alterados recentemente, serão descartados.",
+    "I understand that Git operations in progress across this session will be aborted.": "Entendo que as operações do Git em andamento em toda esta sessão serão abortadas.",
     "IAM instance profile %s has an unexpected role": "O perfil de instância do IAM %s tem uma função inesperada",
     "IAM role %s already exists for a different purpose": "A função do IAM %s já existe para outra finalidade",
     "ID": "ID",
@@ -5759,6 +5765,7 @@
     "the session's worker did not answer: %s": "o worker da sessão não respondeu: %s",
     "the suspension did not finish": "a suspensão não terminou",
     "the target's permission mode decides it": "quem decide é o modo de permissão do destino",
+    "the terminal closed while the dashboard was open": "o terminal foi fechado enquanto o dashboard estava aberto",
     "the tool call %s ran for %s, with no activity from the harness for %s, which is past the limit on a single tool call, so mj failed the turn. Raise or remove that limit with %s (milliseconds, 0 removes it)": "a chamada de ferramenta %s foi executada por %s, sem atividade do harness por %s, o que ultrapassa o limite de uma única chamada de ferramenta, então o mj marcou o turno como falho. Aumente ou remova esse limite com %s (milissegundos, 0 o remove)",
     "the turn ended as %s": "o turno terminou como %s",
     "the workspace name \"default\" is reserved: it holds sessions made before Mjolnir had workspaces; choose another name": "o nome de espaço de trabalho \"default\" é reservado: ele contém as sessões criadas antes de o Mjolnir ter espaços de trabalho; escolha outro nome",

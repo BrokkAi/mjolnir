@@ -1042,8 +1042,16 @@ func (w *ResumeWizard) ApplyExtraInteraction(dashboard *DashboardState, interact
 			return
 		}
 	}
-	if toggle, ok := interaction.(chat.InteractionToggle[WizardControl]); ok && toggle.ID == WizardControlDiscardQueue {
+	toggle, ok := interaction.(chat.InteractionToggle[WizardControl])
+	if !ok {
+		return
+	}
+	switch toggle.ID {
+	case WizardControlDiscardQueue:
 		w.toggleQueue(dashboard)
+	case WizardControlDiscardUntracked, WizardControlAbortOperations:
+		w.toggleMoveConsent(toggle.ID)
+	default:
 	}
 }
 
@@ -1062,8 +1070,14 @@ func (w *ResumeWizard) HandleExtraShortcut(dashboard *DashboardState, key tea.Ke
 		}
 	}
 	press, ok := key.(tea.KeyPressMsg)
-	if ok && chat.KeyPressCode(press) == 'q' && w.step == WizardStepReview {
+	if !ok || w.step != WizardStepReview {
+		return
+	}
+	switch chat.KeyPressCode(press) {
+	case 'q':
 		w.toggleQueue(dashboard)
+	case 'v':
+		w.consent.viewingAll = !w.consent.viewingAll
 	}
 }
 
@@ -1141,6 +1155,9 @@ func (w *ResumeWizard) FocusedExtraPathInput(dashboard *DashboardState) (*chat.P
 }
 
 func (w *ResumeWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat.Dialog[WizardControl]) bool {
+	for _, box := range w.consent.boxes() {
+		form.DeclareWithEnabled(box.id, chat.ControlKindCheckbox{}, box.enabled)
+	}
 	if w.subagentChoiceApplies(dashboard) {
 		w.subagents.declare(form)
 	}
@@ -1152,8 +1169,21 @@ func (w *ResumeWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat
 	if queue := w.reviewQueue(dashboard); queue != nil {
 		form.DeclareWithEnabled(WizardControlDiscardQueue, chat.ControlKindCheckbox{}, !queue.locked)
 	}
-	return !w.invalidDelegation(dashboard) &&
-		(!w.moving || (w.picker.profileSelectionRequest == nil && w.picker.focusedProvider == nil && w.picker.moveAccountEligible(dashboard) && (w.preparation != nil || w.preparationError != nil)))
+	return w.submitEnabled(dashboard)
+}
+
+// submitEnabled reports whether the review's Resume, Move or Retry can be
+// pressed.
+func (w *ResumeWizard) submitEnabled(dashboard *DashboardState) bool {
+	if w.invalidDelegation(dashboard) {
+		return false
+	}
+	if !w.moving {
+		return true
+	}
+	ready := w.preparation != nil && !w.consent.missing()
+	return w.picker.profileSelectionRequest == nil && w.picker.focusedProvider == nil && w.picker.moveAccountEligible(dashboard) &&
+		(ready || w.preparationError != nil)
 }
 
 // expireMoveHandoff expires a deferred handoff when the draft changes.
