@@ -159,6 +159,12 @@
     "push destinations": {
       "none": "aucun"
     },
+    "question reply": {
+      "Accepted": "Accepté",
+      "Cancelled": "Annulé",
+      "Skipped": "Ignoré",
+      "[hidden]": "[masqué]"
+    },
     "queued command kind": {
       "config": "configuration",
       "prompt": "prompt"
@@ -768,6 +774,8 @@
       "other": "il y a %d s"
     },
     "%s": "%s",
+    "%s\n\n%s": "%s\n\n%s",
+    "%s\n%s": "%s\n%s",
     "%s\nRunning · %s": "%s\nEn cours · %s",
     "%s  %s  %s": "%s  %s  %s",
     "%s  %s  (choices: %s)": "%s  %s  (choix : %s)",
@@ -4602,6 +4610,7 @@
       "one": "archivée · %d message",
       "other": "archivée · %d messages"
     },
+    "at least %s": "au moins %s",
     "at most 32 attached directories are allowed": "32 répertoires attachés au maximum sont autorisés",
     "at most three --reviewer values are allowed": "au plus trois valeurs --reviewer sont autorisées",
     "attached directories are unsupported for bare targets": "les répertoires attachés ne sont pas pris en charge pour les cibles bare",
@@ -5550,6 +5559,7 @@
     "signed in": "connecté",
     "signed out": "déconnecté",
     "since is after until": "since est postérieur à until",
+    "size unknown": "taille inconnue",
     "sizing failed": "échec du dimensionnement",
     "skip": "passer",
     "skipped": "omise",

@@ -549,6 +549,28 @@
         ]
       }
     },
+    "question reply": {
+      "Accepted": {
+        "in": [
+          "internal/core/elicitation.go"
+        ]
+      },
+      "Cancelled": {
+        "in": [
+          "internal/core/elicitation.go"
+        ]
+      },
+      "Skipped": {
+        "in": [
+          "internal/core/elicitation.go"
+        ]
+      },
+      "[hidden]": {
+        "in": [
+          "internal/core/elicitation.go"
+        ]
+      }
+    },
     "queued command kind": {
       "config": {
         "in": [
@@ -2382,6 +2404,16 @@
         "internal/worker/worker_runtime_harness_launch.go"
       ]
     },
+    "%s\n\n%s": {
+      "in": [
+        "internal/core/elicitation.go"
+      ]
+    },
+    "%s\n%s": {
+      "in": [
+        "internal/core/elicitation.go"
+      ]
+    },
     "%s\nRunning · %s": {
       "in": [
         "internal/chat/chat_transcript.go"
@@ -3447,6 +3479,7 @@
     },
     "%s, %s": {
       "in": [
+        "internal/core/elicitation.go",
         "internal/core/state.go",
         "internal/profilecatalog/profile_catalog.go"
       ]
@@ -3544,6 +3577,7 @@
         "internal/client/settings_detection.go",
         "internal/client/settings_machine_check.go",
         "internal/controller/controller_lifecycle.go",
+        "internal/core/elicitation.go",
         "internal/daemon/review_host_controller_environment.go",
         "internal/review/driver.go",
         "internal/setup/doctor.go",
@@ -11884,7 +11918,8 @@
     },
     "No": {
       "in": [
-        "internal/chat/chat_elicitation.go"
+        "internal/chat/chat_elicitation.go",
+        "internal/core/elicitation.go"
       ]
     },
     "No %s home was found in the default or environment-overridden locations.": {
@@ -20444,7 +20479,8 @@
     },
     "Yes": {
       "in": [
-        "internal/chat/chat_elicitation.go"
+        "internal/chat/chat_elicitation.go",
+        "internal/core/elicitation.go"
       ]
     },
     "You asked": {
@@ -21173,6 +21209,11 @@
         "internal/tui/resume.go"
       ],
       "other": "archived · %d messages"
+    },
+    "at least %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
     },
     "at most 32 attached directories are allowed": {
       "in": [
@@ -25943,6 +25984,11 @@
     "since is after until": {
       "in": [
         "internal/server/server_api_turns.go"
+      ]
+    },
+    "size unknown": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "sizing failed": {

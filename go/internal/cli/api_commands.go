@@ -3444,6 +3444,34 @@ func formatHumanBytes(bytes uint64) string {
 	return fmt.Sprintf("%.1f %s", size, units[unit])
 }
 
+// formatHumanBytesDown is formatHumanBytes for a size that is a minimum: it
+// never shows more than bytes.
+func formatHumanBytesDown(bytes uint64) string {
+	units := [...]string{"KiB", "MiB", "GiB", "TiB"}
+	if bytes < 1024 {
+		return formatHumanBytes(bytes)
+	}
+	size, unit := uint64(1024), 0
+	for bytes/size >= 1024 && unit+1 < len(units) {
+		size *= 1024
+		unit++
+	}
+	return fmt.Sprintf("%d.%d %s", bytes/size, bytes%size*10/size, units[unit])
+}
+
+// keepSizeLabel is a size of keep files. An incomplete size leaves out files
+// that could not be read, so formatDown rounds it down.
+func keepSizeLabel(bytes uint64, incomplete bool, format, formatDown func(uint64) string) string {
+	switch {
+	case !incomplete:
+		return format(bytes)
+	case bytes == 0:
+		return l10n.T("size unknown")
+	default:
+		return l10n.F("at least %s", formatDown(bytes))
+	}
+}
+
 // formatSuspendDryRun is what `mj suspend --dry-run` prints without
 // `--json`.
 func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
@@ -3472,7 +3500,8 @@ func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 		if len(preflight.KeepDirs) == 0 && estimate.KeepDirBytes == 0 {
 			out.WriteString(".mj/keep/: 0 B\n")
 		} else {
-			line(l10n.F(".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`", formatHumanBytes(estimate.KeepDirBytes)))
+			line(l10n.F(".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`",
+				keepSizeLabel(estimate.KeepDirBytes, preflight.KeepDirBytesIncomplete, formatHumanBytes, formatHumanBytesDown)))
 		}
 		for _, dir := range preflight.KeepDirs {
 			fmt.Fprintf(&out, "  - %s\n", dir.Title)

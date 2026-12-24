@@ -186,7 +186,7 @@ export function ConversationHeader({
     (session.reviewer_session_ids?.length ?? 0) +
     nativeSubagentCount > 0;
   const detail =
-    session.activity_details?.label || session.question_message || session.activity || '';
+    session.activity_details?.label || session.activity || '';
 
   const navigate = useCallback((route: Route) => useUiStore.getState().navigate(route), []);
 

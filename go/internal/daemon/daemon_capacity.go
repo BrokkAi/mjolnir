@@ -956,26 +956,10 @@ var closedSignal = func() <-chan struct{} {
 
 func spawnCapacityService(state *RuntimeState, cancellation context.Context) *core.JoinHandle[struct{}] {
 	probes := newCapacityProbeState()
-	targetsTx, storageRefresh, readings := spawnDaemonCapacityPoller(probes)
+	targetsTx, fullHostReports, readings := spawnDaemonCapacityPoller(probes)
 	refresh, refreshRequests := async.NewWatch(uint64(0))
 	targets.InstallNoSpaceObserver()
-	// The storage board wakes the service with a plain channel; its sends
-	// never block, because a full channel already holds a request, so the
-	// poller's trigger only needs the first one.
-	refreshWake := make(chan struct{}, 1)
-	targets.AttachRefresh(refreshWake)
-	goLogged("the capacity storage refresh forwarder", func() {
-		for {
-			select {
-			case <-cancellation.Done():
-				return
-			case <-refreshWake:
-				// A full trigger already holds a request, and a closed one
-				// means the poller stopped, which the service reports.
-				_ = storageRefresh.TrySend(struct{}{})
-			}
-		}
-	})
+	detachReports := targets.AttachRefresh(fullHostReports)
 	projection := state.activeControllerProjection()
 	targetsTx.SendReplace(capacityProbeSet{targets: projection.DeploymentCapacityTargets(), refreshGeneration: 0})
 	statesTx, statesRx := async.NewWatch(capacityReadings{})
@@ -990,6 +974,7 @@ func spawnCapacityService(state *RuntimeState, cancellation context.Context) *co
 		slog.Error("the daemon capacity service was started twice")
 	}
 	return core.Spawn(func() struct{} {
+		defer detachReports()
 		revisions := state.revisions.subscribe()
 		storage := targets.Subscribe()
 		_, storageSeen, _ := storage.Read()
