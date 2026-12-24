@@ -20,23 +20,37 @@ export interface SessionDiffSheetProps {
 
 type DiffRequest = { sessionId: string; paths?: string[] };
 
-function useDiffRequest(request: DiffRequest | null) {
+function sameQuery(a: DiffRequest | undefined, b: DiffRequest | null) {
+  return a && b && a.sessionId === b.sessionId && a.paths?.length === b.paths?.length &&
+    (!a.paths || a.paths.every((path, i) => path === b.paths?.[i]));
+}
+
+function useDiffRequest(request: DiffRequest | null, enabled = true) {
   const [result, setResult] = useState<{ request: DiffRequest; diff?: SessionDiff; error?: string }>();
   useEffect(() => {
-    if (!request) return;
+    if (!enabled || !request) return;
     const abort = new AbortController();
     getSessionDiff(request.sessionId, { paths: request.paths }, abort.signal)
       .then(diff => {
         if (!abort.signal.aborted) setResult({ request, diff });
       })
       .catch(failure => {
-        if (!abort.signal.aborted) setResult({ request, error: describeError(failure) });
+        if (abort.signal.aborted) return;
+        setResult(previous => ({
+          request,
+          error: describeError(failure),
+          diff: sameQuery(previous?.request, request) ? previous?.diff : undefined,
+        }));
       });
     return () => abort.abort();
-  }, [request]);
-  // Invalidate the old response during render, before the next effect can
-  // use its paths to request a patch for a different session.
-  return result?.request === request ? result : undefined;
+  }, [request, enabled]);
+  // A refresh can keep the previous answer for these exact paths. Only
+  // completion of this particular request can end loading or report an error.
+  return {
+    diff: sameQuery(result?.request, request) ? result?.diff : undefined,
+    loading: enabled && request !== null && result?.request !== request,
+    error: enabled && result?.request === request ? result.error : undefined,
+  };
 }
 
 export function useSessionDiff(sessionId: string, wholeDiffLimit = 0) {
@@ -44,23 +58,26 @@ export function useSessionDiff(sessionId: string, wholeDiffLimit = 0) {
   const [selection, setSelection] = useState<{ sessionId: string; path: string } | null>(null);
   const summary = useMemo(() => ({ sessionId }), [sessionId, reloadToken]);
   const indexResult = useDiffRequest(summary);
-  const index = indexResult?.diff;
+  const index = indexResult.diff;
   const selectedPath = selection?.sessionId === sessionId && index?.tracked_files?.some(file => file.path === selection.path)
     ? selection.path : null;
+  if (selection && !selectedPath) setSelection(null);
   const patchRequest = useMemo(() => {
     const files = index?.tracked_files ?? [];
     if (!selectedPath && files.length > wholeDiffLimit) return null;
     const paths = selectedPath ? [selectedPath] : files.filter(file => !file.binary).map(file => file.path);
     return paths.length ? { sessionId, paths } : null;
   }, [index, selectedPath, sessionId, wholeDiffLimit]);
-  const patch = useDiffRequest(patchRequest);
+  // During refresh the old index is for display only. Wait for the new
+  // list before sending paths, even if the user changes selection.
+  const patch = useDiffRequest(patchRequest, !indexResult.loading && !indexResult.error);
   return {
     index,
-    metadata: patch?.diff ?? index,
-    text: patchRequest ? patch?.diff?.diff : index?.diff,
+    metadata: patch.loading || patch.error ? index : patch.diff ?? index,
+    text: patchRequest ? patch.diff?.diff : index?.diff,
     hasPatchRequest: Boolean(patchRequest),
-    loading: !indexResult || Boolean(patchRequest && !patch),
-    error: indexResult?.error ?? patch?.error,
+    loading: indexResult.loading || patch.loading,
+    error: indexResult.error ?? patch.error,
     selectedPath,
     setSelectedPath: (path: string | null) => setSelection(path ? { sessionId, path } : null),
     refresh,
@@ -210,9 +227,9 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
 
           <section>
             <h3 className="mb-1 text-[11px] uppercase tracking-wide text-muted">{t('Diff')}</h3>
-            {loading ? t('Loading diff…') : error ? null : text?.trim() ? (
+            {text?.trim() ? (
               <UnifiedDiffView text={text} />
-            ) : (
+            ) : loading ? t('Loading diff…') : error ? null : (
               <p className="rounded-md border border-line bg-surface px-3 py-2 text-[13px] text-muted">
                 {selectedPath ? t('No tracked changes for this file.') : t('No tracked changes.')}
               </p>

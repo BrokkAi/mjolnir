@@ -29,3 +29,45 @@ it('never requests the previous session’s files or keeps a failed patch after 
   await waitFor(() => expect(result.current.text).toBe('b patch'));
   expect(result.current.error).toBeUndefined();
 });
+
+it('keeps matching results through a refresh but waits for the new index before requesting paths', async () => {
+  let files = ['one', 'two'];
+  let patch = Promise.resolve(jsonResponse({ diff: 'first' }));
+  const { urls } = mockFetch({
+    '/api/v1/sessions/a/diff': url => url.includes('path=')
+      ? patch
+      : jsonResponse({ tracked_files: files.map(path => ({ path })) }),
+  });
+  const { result } = renderHook(() => useSessionDiff('a'));
+  await waitFor(() => expect(result.current.index).toBeDefined());
+  act(() => result.current.setSelectedPath('one'));
+  await waitFor(() => expect(result.current.text).toBe('first'));
+
+  const index = result.current.index;
+  let finish!: (response: Response) => void;
+  patch = new Promise(resolve => { finish = resolve; });
+  act(() => result.current.refresh());
+  expect(result.current.index).toBe(index);
+  expect(result.current.text).toBe('first');
+  expect(result.current.loading).toBe(true);
+  await waitFor(() => expect(result.current.index).not.toBe(index));
+  expect(result.current.text).toBe('first');
+  expect(result.current.loading).toBe(true);
+  finish(jsonResponse({ error: 'read failed' }, { status: 400 }));
+  await waitFor(() => expect(result.current.error).toBeTruthy());
+  expect(result.current.loading).toBe(false);
+
+  patch = Promise.resolve(jsonResponse({ diff: 'second' }));
+  act(() => result.current.refresh());
+  await waitFor(() => expect(result.current.text).toBe('second'));
+  expect(result.current.error).toBeUndefined();
+
+  const priorRequests = urls().length;
+  files = ['one'];
+  act(() => result.current.refresh());
+  act(() => result.current.setSelectedPath('two'));
+  expect(result.current.text).toBeUndefined();
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  expect(result.current.selectedPath).toBeNull();
+  expect(urls().slice(priorRequests).some(url => url.includes('path='))).toBe(false);
+});
