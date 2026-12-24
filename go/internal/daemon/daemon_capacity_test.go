@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -1093,5 +1094,54 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 	_, err = create("bare", core.ContainerSizeOverride{Cpus: ptrTo(uint64(2))})
 	if refusal, refused := core.RefusalOf(err); !refused || !strings.Contains(refusal.Message(), "not a container target") {
 		t.Fatalf("a named size on a target that takes none: %v, want a refusal", err)
+	}
+
+	// The RAM limit becomes enforced between admission and registration: the
+	// launch is admitted again under the new rule and refused.
+	busy := runtimeTestSession("busy", workspace.ID, core.SessionStateProvisioning)
+	busy.TargetTemplateID = "podman"
+	busy.Target = nil
+	busy.ResourceAllocation = container(2, 24<<30)
+	if err := store.SaveSession(&busy); err != nil {
+		t.Fatal(err)
+	}
+	const hook = "fresh_create_after_capacity"
+	hooks := t.TempDir()
+	core.EnableTestHooks()
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	t.Setenv("MJ_TEST_HOOK", hook)
+	t.Setenv("MJ_TEST_HOOK_DIR", hooks)
+	before, err := store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := make(chan error, 1)
+	go func() {
+		_, err := create("podman", core.ContainerSizeOverride{})
+		refused <- err
+	}()
+	pollDaemonTest(t, daemonTestWait, "capacity admission", func() bool {
+		_, err := os.Stat(filepath.Join(hooks, hook+".reached"))
+		return err == nil
+	})
+	config.Targets["podman"] = config.Targets["strict"]
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hooks, hook+".continue"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = <-refused
+	if refusal, ok := core.RefusalOf(err); !ok {
+		t.Fatalf("the reconfigured target: %v, want a refusal", err)
+	} else if code, _ := refusal.Code(); code != "container-capacity-exceeded" {
+		t.Fatalf("code = %q", code)
+	}
+	after, err := store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Sessions.Len() != before.Sessions.Len() {
+		t.Fatal("a refused launch registered a session")
 	}
 }

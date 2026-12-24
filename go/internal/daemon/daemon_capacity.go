@@ -106,6 +106,18 @@ type containerAdmission struct {
 	// default resolved from this admission's capacity sample. The caller
 	// provisions exactly this size.
 	allocation core.SessionResourceAllocation
+	// target is the configuration this admission was decided for.
+	target core.TargetTemplate
+}
+
+// holdsFor is whether this admission still applies to the target as
+// configured now. Its size and RAM check mean nothing for a container target
+// that was reconfigured since, or one that only now is a container.
+func (c *containerAdmission) holdsFor(current core.TargetTemplate) bool {
+	if !core.IsContainerTarget(c.target) && !core.IsContainerTarget(current) {
+		return true
+	}
+	return reflect.DeepEqual(c.target, current)
 }
 
 // admissionGuard is the held `container_admission` lock, released once.
@@ -666,7 +678,7 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 			return containerAdmission{}, core.RefusalUnusablef(
 				"target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only", targetID)
 		}
-		return containerAdmission{allocation: allocation}, nil
+		return containerAdmission{target: template.template, allocation: allocation}, nil
 	}
 	hardMemory := template.hardLimit
 	resolveDefault := func(limits *core.HostContainerSize) error {
@@ -704,7 +716,7 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 		if err := resolveDefault(nil); err != nil {
 			return containerAdmission{}, err
 		}
-		return containerAdmission{allocation: allocation}, nil
+		return containerAdmission{target: template.template, allocation: allocation}, nil
 	}
 	if err := resolveDefault(&input.total); err != nil {
 		return containerAdmission{}, err
@@ -732,7 +744,7 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 			return containerAdmission{}, err
 		}
 		if joined {
-			return containerAdmission{lease: &lease, allocation: allocation}, nil
+			return containerAdmission{target: template.template, lease: &lease, allocation: allocation}, nil
 		}
 	}
 	capacity, err := blocking(ctx, func() (core.HostContainerCapacity, error) {
@@ -770,12 +782,12 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 	}
 	if sessionID != nil {
 		lease := r.reserveContainerCapacityWithSource(*sessionID, &input, allocation, launch.source, hardMemory)
-		return containerAdmission{lease: &lease, warning: warning, allocation: allocation}, nil
+		return containerAdmission{target: template.template, lease: &lease, warning: warning, allocation: allocation}, nil
 	}
 	// Only a hard limit needs the check and the durable record to be one
 	// decision; a warning may be computed concurrently, so batches of
 	// other launches do not wait on each other's registration.
-	admission := containerAdmission{warning: warning, allocation: allocation}
+	admission := containerAdmission{target: template.template, warning: warning, allocation: allocation}
 	if hardMemory {
 		admission.held = guard
 		retained = true

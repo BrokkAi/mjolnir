@@ -392,10 +392,9 @@ func moveRequestedAllocation(source *core.SessionRecord, selection *core.MoveSel
 }
 
 // DefaultContainerAllocation is the size a session gets on a container
-// target when it has none of its own: a new session whose creator named no
-// size, a Move destination, or a resumed imported session. It is its
-// bundle's configured size, the destination target's configured size, the
-// host's remembered size, or the baseline. Limits are
+// target when it has none of its own, as a Move destination or a resumed
+// imported session: its bundle's configured size, the destination target's
+// configured size, the host's remembered size, or the baseline. Limits are
 // the destination host's latest totals when a reading is available, so the
 // result never asks a smaller host for more than it has — the same clamp a
 // new launch on that target gets. Nil limits (no reading yet) leave the

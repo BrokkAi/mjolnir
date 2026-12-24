@@ -916,7 +916,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	}
 	// A Windows destination is published before admission and its checked
 	// configuration is carried through registration and provisioning.
-	unpreparedWindows := errors.New("Windows destination requires preparation")
+	destinationChanged := errors.New("the destination changed while the launch was admitted")
 	missingProjectHelperRetries := 0
 prepareDestination:
 	var preparedTarget *preparedCreateTarget
@@ -987,11 +987,15 @@ prepareDestination:
 				return createRegistration{}, fmt.Errorf("profile %s harness changed from %s to %s", request.ProfileID, *expectedHarness, profile.Kind)
 			}
 		}
+		if current, found := loaded.Config.Targets[request.TargetTemplateID]; found && !containerAdmission.holdsFor(current) {
+			retryConfig = loaded.Config
+			return createRegistration{}, destinationChanged
+		}
 		if preparedTarget != nil {
 			preparedTarget.apply(&loaded.Config)
 		} else if template, ok := loaded.Config.Targets[request.TargetTemplateID].(core.TargetTemplateSshBare); ok && template.SSH.Os.IsWindows() {
 			retryConfig = loaded.Config
-			return createRegistration{}, unpreparedWindows
+			return createRegistration{}, destinationChanged
 		}
 		releaseEc2Admission, err := r.acquireEc2AdmissionGuard(&loaded.Config, request.TargetTemplateID)
 		if err != nil {
@@ -1076,7 +1080,7 @@ prepareDestination:
 	if err != nil {
 		upgradeWork.Release()
 		containerAdmission.Drop()
-		if errors.Is(err, unpreparedWindows) {
+		if errors.Is(err, destinationChanged) {
 			config = retryConfig
 			goto prepareDestination
 		}
