@@ -15,11 +15,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -1107,57 +1110,154 @@ func TestOnlyAContainerDaemonServesNonLoopbackPeersAndStillRequiresTheToken(t *t
 }
 
 // The body of a request is buffered before its token is checked, so a peer
-// without the token must not decide how much memory that takes.
+// without the token must not decide how much memory that takes. The token
+// itself can be of any length: a person writes it for the Kubernetes manifest.
 func TestDaemonRefusesAnOversizedRequestWithoutWaitingForItsBody(t *testing.T) {
 	if !isolatedTestStore(t, "mj_daemon::daemon::serve::tests") {
 		return
 	}
 	state := testRuntimeState(t)
-	listener, metadata := protocolTestListener(t, "right-token")
-	cancellation := newCancellationToken(context.Background())
-	defer cancelToken(cancellation)
-	served := protocolTestServe(listener, metadata, state, cancellation)
-	stream, err := net.DialTimeout("tcp", listener.Addr().String(), 5*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stream.Close()
-	if err := stream.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
+	for name, token := range map[string]string{
+		"short token": "right-token",
+		// Longer than 4 KiB, and JSON writes each byte as six.
+		"long token that JSON escapes": strings.Repeat("\x01", 5000),
+	} {
+		t.Run(name, func(t *testing.T) {
+			listener, metadata := protocolTestListener(t, token)
+			cancellation := newCancellationToken(context.Background())
+			defer cancelToken(cancellation)
+			served := protocolTestServe(listener, metadata, state, cancellation)
+			stream, err := net.DialTimeout("tcp", listener.Addr().String(), 5*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.Close()
+			if err := stream.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
 
-	// The largest request the limit allows is answered.
-	request, err := json.Marshal(client.RequestEnvelope{
-		ProtocolVersion: client.ProtocolVersion,
-		RequestID:       1,
-		Token:           "right-token",
-		Action:          client.DaemonActionPing{},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	padding := strings.Repeat(" ", client.MaxRequestFrameBytes-len(request))
-	if err := client.WriteEncodedFrame(stream, append(request, padding...)); err != nil {
-		t.Fatal(err)
-	}
-	response, err := client.ReadFrame[client.ResponseEnvelope](stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, pong := response.Result.Ok.(client.DaemonReplyPong); !pong {
-		t.Fatalf("ping result = %+v, want Pong", response.Result)
-	}
+			// The client's own request fits, and so does the largest one the
+			// limit allows.
+			request := client.RequestEnvelope{
+				ProtocolVersion: client.ProtocolVersion,
+				RequestID:       1,
+				Token:           token,
+				Action:          client.DaemonActionPing{},
+			}
+			encoded, err := marshalFrameBody(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			limit := client.MaxRequestFrameBytes(token)
+			padding := strings.Repeat(" ", int(limit)-len(encoded))
+			for _, write := range []func() error{
+				func() error { return client.WriteFrame(stream, request) },
+				func() error { return client.WriteEncodedFrame(stream, append(encoded, padding...)) },
+			} {
+				if err := write(); err != nil {
+					t.Fatal(err)
+				}
+				response, err := client.ReadFrame[client.ResponseEnvelope](stream)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, pong := response.Result.Ok.(client.DaemonReplyPong); !pong {
+					t.Fatalf("ping result = %+v, want Pong", response.Result)
+				}
+			}
 
-	// One byte more is refused from its length alone: the body never comes.
-	if err := binary.Write(stream, binary.BigEndian, uint32(client.MaxRequestFrameBytes+1)); err != nil {
-		t.Fatal(err)
+			// One byte more is refused from its length alone: the body never
+			// comes.
+			if err := binary.Write(stream, binary.BigEndian, limit+1); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-served:
+				if err == nil || !strings.Contains(err.Error(), "daemon frame exceeds") {
+					t.Fatalf("serving ended with %v, want the frame limit", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the daemon waited for the body of an oversized request")
+			}
+		})
 	}
-	select {
-	case err := <-served:
-		if err == nil || !strings.Contains(err.Error(), "daemon frame exceeds") {
-			t.Fatalf("serving ended with %v, want the frame limit", err)
+}
+
+// acceptScript is a listener whose Accept is a function.
+type acceptScript struct {
+	net.Listener
+	accept func() (net.Conn, error)
+}
+
+func (l acceptScript) Accept() (net.Conn, error) { return l.accept() }
+
+func acceptError(cause error) error {
+	return &net.OpError{Op: "accept", Net: "tcp", Err: os.NewSyscallError("accept4", cause)}
+}
+
+// Idle connections can use up the daemon's file descriptors. That ended the
+// daemon, because any accept error does.
+func TestAcceptingClientsResumesAfterFileDescriptorsRunOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		loopback := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 34162}
+		results := []error{
+			acceptError(syscall.EMFILE), acceptError(syscall.ENFILE), acceptError(syscall.EMFILE), nil,
+			acceptError(syscall.EMFILE), nil,
+			acceptError(syscall.EINVAL),
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the daemon waited for the body of an oversized request")
-	}
+		next := 0
+		began := time.Now()
+		var servedAt []time.Duration
+		err := acceptClients(acceptScript{accept: func() (net.Conn, error) {
+			result := results[next]
+			next++
+			if result != nil {
+				return nil, result
+			}
+			ours, theirs := net.Pipe()
+			t.Cleanup(func() { _ = ours.Close(); _ = theirs.Close() })
+			return forwardedConn{Conn: ours, peer: loopback}, nil
+		}}, client.DaemonPlacement{Kind: client.DaemonPlacementKindHost}, make(chan struct{}), func(net.Conn) {
+			servedAt = append(servedAt, time.Since(began))
+		})
+		// 5, 10 and 20 ms, and then 5 ms again: an accepted client ends the
+		// episode.
+		if want := []time.Duration{35 * time.Millisecond, 40 * time.Millisecond}; !slices.Equal(servedAt, want) {
+			t.Errorf("clients were served after %v, want %v", servedAt, want)
+		}
+		if !errors.Is(err, syscall.EINVAL) || next != len(results) {
+			t.Errorf("accepting ended with %v after %d results, want EINVAL after %d", err, next, len(results))
+		}
+	})
+}
+
+func TestStoppingEndsTheWaitForFileDescriptorsAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		stopped := make(chan struct{})
+		ended := make(chan error, 1)
+		go func() {
+			ended <- acceptClients(acceptScript{accept: func() (net.Conn, error) {
+				attempts++
+				return nil, acceptError(syscall.EMFILE)
+			}}, client.DaemonPlacement{Kind: client.DaemonPlacementKindHost}, stopped, func(net.Conn) {
+				t.Error("a client was served")
+			})
+		}()
+		// Long enough for the delay to have reached its one-second cap.
+		time.Sleep(10*time.Second + 500*time.Millisecond)
+		synctest.Wait()
+		before := attempts
+		if before > 20 {
+			t.Errorf("%d attempts in ten seconds: accepting does not back off", before)
+		}
+		stoppedAt := time.Now()
+		close(stopped)
+		if err := <-ended; err != nil {
+			t.Errorf("accepting ended with %v", err)
+		}
+		if waited := time.Since(stoppedAt); waited != 0 || attempts != before {
+			t.Errorf("accepting ended %v after the stop, with %d more attempts", waited, attempts-before)
+		}
+	})
 }

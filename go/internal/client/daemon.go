@@ -2189,6 +2189,16 @@ func ReadFrame[T any](r io.Reader) (T, error) {
 	return ReadFrameLimited[T](r, MaxFrameBytes)
 }
 
+// MaxRequestFrameBytes is the largest request a daemon whose token is token
+// reads. A request is buffered before its token is checked, so the limit stays
+// near what a request needs. Apart from the token that is at most one nonce of
+// 128 characters and the envelope's names and numbers, well under 4 KiB. JSON
+// writes a byte of the token as at most six (\u0001). Only responses need
+// MaxFrameBytes.
+func MaxRequestFrameBytes(token string) uint32 {
+	return uint32(min(MaxFrameBytes, 4*1024+6*uint64(len(token))))
+}
+
 // ReadFrameLimited reads one length-prefixed JSON frame. It refuses a frame
 // that declares more than maxBytes before it allocates or reads the body.
 func ReadFrameLimited[T any](r io.Reader, maxBytes uint32) (T, error) {
@@ -3361,11 +3371,6 @@ const (
 	PriorityOnlyProtocol         = PriorityViewProtocol + 1
 	ProtocolVersion              = PriorityOnlyProtocol
 	MaxFrameBytes                = 8 * 1024 * 1024
-	// MaxRequestFrameBytes is the largest request the daemon reads. The frame
-	// is buffered before its token is checked, so it stays near what a
-	// request needs: a 64-character token and at most one 64-character nonce,
-	// a few hundred bytes in all. Only responses need MaxFrameBytes.
-	MaxRequestFrameBytes = 4 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.
 	//

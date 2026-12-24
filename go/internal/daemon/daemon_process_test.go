@@ -345,6 +345,28 @@ func TestAPIListenAddressRejectsNonLoopbackOutsideContainer(t *testing.T) {
 	}
 }
 
+// A container daemon accepts clients from its whole network, so the token the
+// Kubernetes manifest publishes must not work as one.
+func TestTheDaemonRefusesTheKubernetesManifestsPlaceholderToken(t *testing.T) {
+	manifest, err := os.ReadFile(filepath.Join("..", "..", "..", "containers", "k8s", "daemon.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, found := strings.Cut(string(manifest), "stringData:\n  token: ")
+	if !found {
+		t.Fatal("the manifest has no Secret token")
+	}
+	shipped, _, _ := strings.Cut(rest, "\n")
+	for _, token := range []string{shipped, shipped + "\n"} {
+		if got, err := controlToken(token); err == nil || !strings.Contains(err.Error(), "MJ_DAEMON_TOKEN") {
+			t.Errorf("controlToken(%q) = %q, %v; want a refusal that names the setting", token, got, err)
+		}
+	}
+	if got, err := controlToken("chosen-token"); err != nil || got != "chosen-token" {
+		t.Errorf("a chosen token = %q, %v", got, err)
+	}
+}
+
 func ptr[T any](value T) *T { return &value }
 
 func TestStartupSelectsEveryRecordThatIsOnlyATombstone(t *testing.T) {

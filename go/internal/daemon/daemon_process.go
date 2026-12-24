@@ -357,6 +357,24 @@ func placement() client.DaemonPlacement {
 	return client.DaemonPlacement{Kind: client.DaemonPlacementKindContainer, Name: name, Runtime: runtime}
 }
 
+// placeholderToken is the token containers/k8s/daemon.yaml ships with, for the
+// person deploying it to replace.
+const placeholderToken = "replace-with-a-long-random-token"
+
+// controlToken is the token clients of the control port present: the one the
+// container's launcher chose, or a random one. It refuses the published
+// placeholder, which anyone who can reach the port would know.
+func controlToken(overrideToken string) (string, error) {
+	if overrideToken == "" {
+		return randomHex(32)
+	}
+	if strings.TrimSpace(overrideToken) == placeholderToken {
+		return "", errors.New("MJ_DAEMON_TOKEN is still the placeholder from containers/k8s/daemon.yaml, which is public; " +
+			"put a long random token in the mjolnir-daemon Secret, for example the output of `openssl rand -hex 32`, and restart the daemon")
+	}
+	return overrideToken, nil
+}
+
 func apiToken(overrideToken *string) (string, error) {
 	if overrideToken != nil && *overrideToken != "" {
 		return *overrideToken, nil
@@ -366,11 +384,11 @@ func apiToken(overrideToken *string) (string, error) {
 
 // allowsNonLoopback reports whether this daemon may listen on, and accept
 // clients from, addresses other than loopback. Only a daemon in a container
-// may. Its launcher publishes its ports on the host's loopback address alone,
-// but the engine forwards those connections from an address of its own (Docker
-// uses the bridge gateway, slirp4netns the container's address). The token
-// each request carries, not the peer address, keeps other containers on the
-// same network out.
+// may, because its clients reach it through a published port or a Kubernetes
+// Service. A container engine forwards a published port from an address of its
+// own (Docker uses the bridge gateway, slirp4netns the container's address),
+// and a Service's clients are other pods. The token each request carries, not
+// the peer address, keeps everyone else on the container's network out.
 func allowsNonLoopback(placement client.DaemonPlacement) bool {
 	return placement.Kind == client.DaemonPlacementKindContainer
 }

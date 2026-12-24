@@ -14,6 +14,7 @@ import (
 	"os"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -173,15 +174,33 @@ func (r *replyFirst) written() {
 // acceptClients hands each connection the daemon accepts to serve, until
 // stopped is closed and the listener's deadline passes, or accepting fails. It
 // closes a connection from a non-loopback peer unless placement allows those.
+//
+// Running out of file descriptors passes when some are closed, so accepting
+// then resumes after a delay, on the schedule net/http's Server uses. Ending
+// instead would end the daemon.
 func acceptClients(listener net.Listener, placement client.DaemonPlacement, stopped <-chan struct{}, serve func(net.Conn)) error {
+	exhausted := uint32(0)
 	for {
 		connection, err := listener.Accept()
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			return nil
 		}
+		if errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) {
+			if exhausted == 0 {
+				slog.Warn("no file descriptor is free to accept daemon clients; retrying until one is", "error", err)
+			}
+			exhausted++
+			select {
+			case <-stopped:
+				return nil
+			case <-time.After(core.BackoffDelay(5*time.Millisecond, time.Second, exhausted)):
+			}
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("accept Mjolnir daemon client: %w", err)
 		}
+		exhausted = 0
 		select {
 		case <-stopped:
 			connection.Close()
@@ -207,13 +226,14 @@ func serveClient(ctx context.Context, stream net.Conn, metadata client.DaemonMet
 	// A request whose reply is not written yet; whatever way serveClient
 	// leaves, a stop its handler asked for still takes effect.
 	var held *replyFirst
+	requestLimit := client.MaxRequestFrameBytes(metadata.Token)
 	defer func() {
 		if held != nil {
 			held.written()
 		}
 	}()
 	for {
-		request, err := client.ReadFrameLimited[client.RequestEnvelope](stream, client.MaxRequestFrameBytes)
+		request, err := client.ReadFrameLimited[client.RequestEnvelope](stream, requestLimit)
 		if err != nil {
 			if closedPeer(err) {
 				return nil
