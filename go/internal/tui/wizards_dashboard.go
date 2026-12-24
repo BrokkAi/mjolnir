@@ -168,7 +168,7 @@ func (d *DashboardState) handleWizardEvent(event tea.Msg, wizard WizardDraft) Da
 		fresh.IsRepeat = false
 		formEvent = fresh
 	}
-	result := wizard.Form().Handle(formEvent)
+	result := wizard.Form().HandleAt(formEvent, d.now())
 	d.lastEventConsumed = result.Consumed
 	action, rest, consumed := routePathCompletion(d, wizard, result.Action)
 	if consumed {

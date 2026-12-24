@@ -844,3 +844,60 @@ func TestEc2ReplacementFencingPreservesWakeAfterPlacementChange(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestEc2ReplacementFencingParkedOrchestrators(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	row := core.Ec2HostReplacementRecord{TargetName: "host", ReplacementID: "replacement", OldOperation: "old", Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+	_, _, err := store.ClaimEc2HostReplacement(row)
+	resumeMust(t, err)
+	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	identity := "/ec2/old/id_ed25519"
+	for _, id := range []string{"mirrored", "mounted", "unmirrored"} {
+		child := ec2PodmanTestSession(identity, id, id, core.SessionStateParked, nil)
+		if id == "mounted" {
+			child.AdditionalMounts = []core.AdditionalMount{{Source: "/host", Destination: "/guest", Access: core.MountAccessRw}}
+		}
+		relation := runtimeTestSubagent(id, parent.ID)
+		relation.Orchestrator = true
+		resumeRegisterSubagent(t, &child, relation, true)
+		if id != "unmirrored" {
+			_, err := store.PublishGeneration(id, 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false)
+			resumeMust(t, err)
+		}
+	}
+	state, _, _ := testRuntimeStateLoadingTheStoreWithLiveRecovery(t)
+	summary, err := state.fenceConfirmedDeadEc2Host(t.Context(), row, identity)
+	resumeMust(t, err)
+	if !slices.Equal(summary.AutoResumeCandidates, []string{"mirrored"}) {
+		t.Fatalf("fence summary: %+v", summary)
+	}
+	replacement, err := store.LoadEc2HostReplacement(row.TargetName)
+	resumeMust(t, err)
+	mirrored := resumeDurableRecord(t, "mirrored")
+	if mirrored.State != core.SessionStateError || mirrored.Target != nil || mirrored.PublishedMirrorAtMs == nil ||
+		!slices.Equal(replacement.SessionsToResume, []core.Ec2ResumeCandidate{{SessionID: mirrored.ID, ExpectedUpdatedAt: mirrored.UpdatedAt}}) {
+		t.Fatalf("mirrored child = %+v, replacement = %+v", mirrored, replacement)
+	}
+	if lost := resumeDurableRecord(t, "unmirrored"); lost.State != core.SessionStateLost || lost.Target != nil {
+		t.Fatalf("unmirrored child = %+v", lost)
+	}
+	db, err := store.OpenConnectionReadOnly(store.DatabasePath())
+	resumeMust(t, err)
+	var suppressed string
+	err = db.QueryRow("SELECT group_concat(child_session_id) FROM subagent_sessions WHERE parked_host_loss_suppressed=1").Scan(&suppressed)
+	resumeMust(t, db.Close())
+	resumeMust(t, err)
+	if suppressed != "unmirrored" {
+		t.Fatalf("suppressed children = %q", suppressed)
+	}
+	reviewHostReady(t, state)
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	resumeMust(t, backend.reconcileParentReports(t.Context(), parent.ID))
+	if reports := reportsByChild(t); reports["mirrored"] != 0 || reports["unmirrored"] != 0 || reports["mounted"] != 1 {
+		t.Fatalf("reports during auto-resume = %v", reports)
+	}
+}

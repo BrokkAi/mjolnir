@@ -149,7 +149,7 @@ func TestQuiescenceACPExitDrainsEventsDespiteLiveShellSender(t *testing.T) {
 	}
 	finished := make(chan outcome, 1)
 	go func() {
-		accepted, err := awaitCoordinatorAfterACP(coordinator, acpExited)
+		accepted, err := awaitCoordinatorAfterACP(relay, abort, coordinator, acpExited, nil)
 		finished <- outcome{accepted, err}
 	}()
 	select {
