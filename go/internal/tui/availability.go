@@ -558,6 +558,18 @@ func (d *DashboardState) underConfirmations(run func()) {
 	d.mode = confirm
 }
 
+// openBeneath runs open, which opens a dialog, beneath the confirmations on
+// screen, so a key meant for them cannot answer the new dialog. A confirmation
+// that returns to nothing has no place beneath it; the dialog then opens on
+// top, because a launch in progress must not lose it.
+func (d *DashboardState) openBeneath(open func()) {
+	opened := false
+	d.underConfirmations(func() { opened = true; open() })
+	if !opened {
+		open()
+	}
+}
+
 // openWizard is the session wizard on screen, nil for none.
 func (d *DashboardState) openWizard() WizardDraft {
 	switch mode := d.mode.(type) {

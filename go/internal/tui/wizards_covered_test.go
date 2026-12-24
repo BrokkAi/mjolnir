@@ -60,6 +60,12 @@ func TestAnAnswerUnderDialogsReachesItsWizard(t *testing.T) {
 		"new: repositories asked": {attached("new session"), func(d *DashboardState) {
 			d.BeginRemoteSessionPreflight(d.SessionPreflightGeneration())
 		}},
+		"new: tracking needs repair": {checking("new session"), func(d *DashboardState) {
+			d.ShowRemoteRepairConfirmation("hel", []core.LocalRemoteRepair{dialogsTestRepair()}, DashboardActionNone{})
+		}},
+		"new: tracking repair failed": {checking("new session"), func(d *DashboardState) {
+			d.ShowRemoteRepairFailure("no remote", DashboardActionNone{})
+		}},
 		"new: directory failed": {checking("new session"), func(d *DashboardState) {
 			d.ApplySessionMountPreflightFailure("/opt/cache", "missing")
 		}},

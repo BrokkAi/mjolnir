@@ -1397,7 +1397,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			if update.generation != nil {
 				c.dashboard.ApplyRemoteSessionPreflight(*update.generation, nil, update.err)
 			}
-			c.dashboard.ShowLaunchFailure(update.err.Error(), update.retry)
+			c.dashboard.ShowRemoteRepairFailure(update.err.Error(), update.retry)
 			return
 		}
 		if preflight, ok := update.retry.(tui.DashboardActionPreflightCreateSession); ok {

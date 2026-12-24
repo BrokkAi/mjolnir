@@ -1357,14 +1357,21 @@ func (d *DashboardState) ShowImportFailure(message string) {
 }
 
 func (d *DashboardState) ShowRemoteRepairConfirmation(bundleID string, repairs []core.LocalRemoteRepair, retry DashboardAction) {
-	previous := d.mode
 	action := DashboardActionRepairRepositoryRemotes{
 		BundleID: bundleID,
 		Repairs:  slices.Clone(repairs),
 		Retry:    retry,
 	}
-	dialog := newConfirmDialog(ConfirmationRepairRepositoryRemotes{Action: action, Repairs: repairs, Previous: previous})
-	d.mode = ModeConfirm{&dialog}
+	d.openBeneath(func() {
+		dialog := newConfirmDialog(ConfirmationRepairRepositoryRemotes{Action: action, Repairs: repairs, Previous: d.mode})
+		d.mode = ModeConfirm{&dialog}
+	})
+}
+
+// ShowRemoteRepairFailure reports a repair that failed. retry checks or
+// launches the session again.
+func (d *DashboardState) ShowRemoteRepairFailure(message string, retry DashboardAction) {
+	d.openBeneath(func() { d.ShowLaunchFailure(message, retry) })
 }
 
 // ShowCloseFailure shows the recovery choices after a checkpointed close
