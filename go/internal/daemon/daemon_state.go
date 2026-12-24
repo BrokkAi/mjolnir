@@ -853,10 +853,16 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 		}
 		if tried.parked {
 			// The queued step itself keeps the session from being parked again.
-			if err := r.UnparkSession(ctx, sessionID); err != nil {
+			started, err := r.unparkSession(ctx, sessionID)
+			if err != nil {
 				return sessionruntime.ManagedSessionHandle{}, nil, &startupWakeFailure{cause: err}
 			}
-			continue
+			if started {
+				continue
+			}
+			// An operation such as a close owns the session. Its end is waited
+			// for like that of any other.
+			tried.checkDeadline = true
 		}
 		if tried.checkDeadline && !time.Now().Before(deadline) {
 			return sessionruntime.ManagedSessionHandle{}, nil, fmt.Errorf("session %s was not ready for its hand-off within 30 minutes", sessionID)

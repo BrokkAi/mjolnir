@@ -9,10 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/acp-go/schema"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -358,41 +360,85 @@ func TestAQueuedPromptReturnsToTheDraftWhenTheSessionCannotStart(t *testing.T) {
 	})
 }
 
-// The browser's prompt and shell command reach the worker of a parked session
-// once it runs, and no park of it begins before the worker has them.
-func TestABrowserPromptAndShellCommandReachAParkedSession(t *testing.T) {
+// Input to a parked session reaches its worker once it runs, also when the start
+// ends before the session's new actor is installed, and no park of it begins
+// before the worker has the input. Whether the agent takes images is known only
+// then; a prompt it cannot take is refused.
+func TestInputReachesAParkedSessionOnceItsNewActorIsThere(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
 	}
-	for name, action := range map[string]server.ControllerAction{
-		"prompt": server.ControllerActionPrompt{SessionID: "session-1", Text: "hello"},
-		"shell":  server.ControllerActionRunShell{SessionID: "session-1", Command: "true"},
+	image := server.ViewerPromptImage{DataBase64: "aGk=", MimeType: "image/png", Width: 1, Height: 1}
+	web := func(action server.ControllerAction) func(context.Context, *RuntimeState) error {
+		return func(ctx context.Context, state *RuntimeState) error {
+			return applyPhoneAction(ctx, nil, phoneActionServices{sessions: &state.sessionManager, daemonRuntime: state}, action, 0, nil, nil)
+		}
+	}
+	webImage := web(server.ControllerActionPrompt{SessionID: "session-1", Text: "look", Images: []server.ViewerPromptImage{image}})
+	terminalImage := func(ctx context.Context, state *RuntimeState) error {
+		_, err := state.TerminalSubmitSessionCommand(ctx, "session-1", client.SessionCommandRequest{CommandID: "image",
+			Command: core.RelayCommandPrompt{Prompt: server.PhonePromptBlocks("look", []server.ViewerPromptImage{image}, nil)}})
+		return err
+	}
+	for _, test := range []struct {
+		name         string
+		input        func(context.Context, *RuntimeState) error
+		takesImages  bool
+		wantsRefusal bool
+	}{
+		{name: "web prompt", input: web(server.ControllerActionPrompt{SessionID: "session-1", Text: "hello"})},
+		{name: "web shell command", input: web(server.ControllerActionRunShell{SessionID: "session-1", Command: "true"})},
+		{name: "web image", input: webImage, takesImages: true},
+		{name: "web image the agent cannot take", input: webImage, wantsRefusal: true},
+		{name: "terminal image", input: terminalImage, takesImages: true},
+		{name: "terminal image the agent cannot take", input: terminalImage, wantsRefusal: true},
 	} {
-		t.Run(name, func(t *testing.T) {
-			manager := newTestRemoteManager(t, "session-1")
+		t.Run(test.name, func(t *testing.T) {
+			manager := newTestRemoteManager(t)
 			state := durableRuntimeStateWithManager(t, manager)
 			record := saveTopLevel(t, "session-1", core.SessionStateParked)
 			_, finish := heldUnpark(t, state, record)
-			done := make(chan error, 1)
+			awake, done := make(chan error, 1), make(chan error, 1)
 			go func() {
-				done <- applyPhoneAction(t.Context(), nil, phoneActionServices{sessions: &state.sessionManager, daemonRuntime: state}, action, 0, nil, nil)
+				release, err := state.EnsureSessionAwakeForInput(t.Context(), record.ID)
+				if err == nil {
+					release()
+				}
+				awake <- err
 			}()
-			stillWaiting(t, done, name)
-			publishStartupView(t, manager, readyStartupView())
+			go func() { done <- test.input(t.Context(), state) }()
+			stillWaiting(t, done, test.name)
 			finish(nil)
-			submit := nextRawSubmit(t, manager)
-			if !state.sessionInputRouting(record.ID) {
-				t.Fatal("the session could be parked before its worker had the input")
-			}
-			answerStartupSubmit(t, submit.Reply, replyAccepted(7))
-			if err := waitForResult(t, done, name); err != nil {
+			stillWaiting(t, awake, "a wake whose actor is missing")
+			stillWaiting(t, done, test.name)
+			view := readyStartupView()
+			operational := *view.Snapshot.Operational.Get()
+			operational.AgentCapabilities = &schema.AgentCapabilities{PromptCapabilities: &schema.PromptCapabilities{Image: &test.takesImages}}
+			view.Snapshot.Operational = core.NewSharedSnapshot(operational)
+			manager.targets.SendReplace([]sessiontypes.RelaySessionTarget{{SessionID: record.ID, Spec: core.NewCommandSpec("true", nil)}})
+			publishStartupView(t, manager, view)
+			if err := waitForResult(t, awake, "the wake"); err != nil {
 				t.Fatal(err)
 			}
+			if test.wantsRefusal {
+				if err := waitForResult(t, done, test.name); err == nil || !strings.Contains(err.Error(), "does not support image prompts") {
+					t.Fatalf("refusal = %v", err)
+				}
+			} else {
+				submit := nextRawSubmit(t, manager)
+				if !state.sessionInputRouting(record.ID) {
+					t.Fatal("the session could be parked before its worker had the input")
+				}
+				answerStartupSubmit(t, submit.Reply, replyAccepted(7))
+				if err := waitForResult(t, done, test.name); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if state.sessionInputRouting(record.ID) {
-				t.Fatal("delivered input still keeps the session from being parked")
+				t.Fatal("settled input still keeps the session from being parked")
 			}
 			if !manager.noRequestWithin(100 * time.Millisecond) {
-				t.Fatal("the input was delivered twice")
+				t.Fatal("the input was delivered twice, or despite its refusal")
 			}
 		})
 	}

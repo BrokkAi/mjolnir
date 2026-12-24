@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -44,15 +45,21 @@ func (r *RuntimeState) TerminalSubmitSessionCommand(ctx context.Context, session
 	}
 	// Any other command changes a worker that runs; it is no reason to start
 	// one.
-	switch command.(type) {
-	case core.RelayCommandPrompt, core.RelayCommandRunUserShell:
-		release, err := r.EnsureSessionAwakeForInput(ctx, sessionID)
-		if err != nil {
-			return 0, err
-		}
-		defer release()
+	var release func()
+	var err error
+	switch command := command.(type) {
+	case core.RelayCommandPrompt:
+		images := slices.ContainsFunc(command.Prompt, func(block schema.ContentBlock) bool { return block.Image != nil })
+		release, err = r.wakeForPrompt(ctx, sessionID, images)
+	case core.RelayCommandRunUserShell:
+		release, err = r.EnsureSessionAwakeForInput(ctx, sessionID)
 	default:
+		release = func() {}
 	}
+	if err != nil {
+		return 0, err
+	}
+	defer release()
 	// A completed restore is ready before the background target feed
 	// has necessarily installed its new actor. Match local control
 	// surfaces by awaiting that bounded handoff, not losing the first

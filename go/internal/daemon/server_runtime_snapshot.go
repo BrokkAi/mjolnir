@@ -644,7 +644,10 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 				session.PendingElicitations = append(session.PendingElicitations, question.SessionRequest())
 			}
 		}
-		session.PromptImagesSupported = live != nil && live.AcceptsPromptImages()
+		// The agent of a parked session says whether it takes images once it
+		// runs; the prompt that starts it is checked then (wakeForPrompt).
+		session.PromptImagesSupported = live != nil && live.AcceptsPromptImages() ||
+			session.State == core.SessionStateParked.AsStr() && !controllerArg.State.IsSubagentSession(session.ID)
 		_, session.Waking = metadata.WakingSessions[session.ID]
 		session.Operation = nil
 		if operation, found := views.operations[session.ID]; found {

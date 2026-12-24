@@ -223,7 +223,7 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 			return nil
 		}
 	case server.ControllerActionPrompt:
-		release, err := services.daemonRuntime.EnsureSessionAwakeForInput(ctx, action.SessionID)
+		release, err := services.daemonRuntime.wakeForPrompt(ctx, action.SessionID, len(action.Images) > 0)
 		if err != nil {
 			return err
 		}

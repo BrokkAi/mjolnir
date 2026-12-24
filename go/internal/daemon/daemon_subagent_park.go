@@ -445,8 +445,8 @@ func unparkWork(ctx context.Context, state *RuntimeState, sessionID string, cont
 
 // EnsureSessionAwakeForInput is what every path calls that hands input to a
 // session's worker, before it looks for that worker: it starts a parked
-// session, and until release is called no housekeeping park of it begins. The
-// caller releases once the worker or a durable queue has the input. Input that
+// session and waits until its new actor can take the input, and until release
+// is called no housekeeping park of it begins. The caller releases once the worker or a durable queue has the input. Input that
 // starts in a durable queue needs no hold, because a park refuses while such a
 // queue holds something for the session. A sub-agent is left as it is: a
 // person's input does not start a parked one, and messages from agents take the
@@ -464,11 +464,41 @@ func (r *RuntimeState) ensureSessionAwake(ctx context.Context, sessionID string)
 		return func() {}, false, nil
 	}
 	release = r.HoldSessionInput(sessionID)
-	if started, err = r.unparkSession(ctx, sessionID); err != nil {
+	started, err = r.unparkSession(ctx, sessionID)
+	if err == nil && started {
+		// The start has ended before the target feed installs the actor.
+		_, err = r.sessionManager.WaitForSession(ctx, sessionID, 5*time.Second)
+	}
+	if err != nil {
 		release()
 		return nil, false, err
 	}
 	return release, started, nil
+}
+
+// wakeForPrompt is EnsureSessionAwakeForInput for a person's prompt. Nobody
+// knows whether the agent of a parked session takes images, so a prompt that
+// has some is checked once the agent has said so.
+func (r *RuntimeState) wakeForPrompt(ctx context.Context, sessionID string, images bool) (release func(), err error) {
+	release, started, err := r.ensureSessionAwake(ctx, sessionID)
+	if err != nil || !started || !images {
+		return release, err
+	}
+	sessions := r.sessionManager.Client()
+	err = waitForStartedWorker(ctx, sessions, sessionID)
+	if err == nil {
+		var handle client.SessionHandle
+		if handle, err = sessions.Session(ctx, sessionID); err == nil {
+			if view := handle.View(); view.Snapshot != nil && !view.Snapshot.Operational.Get().AcceptsPromptImages() {
+				err = core.RefusalPreconditionf("this session does not support image prompts")
+			}
+		}
+	}
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
 }
 
 const (
