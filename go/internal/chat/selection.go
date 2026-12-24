@@ -18,6 +18,7 @@ package chat
 
 import (
 	"fmt"
+	"hash/maphash"
 	"strings"
 	"unicode"
 
@@ -104,6 +105,30 @@ func (t *SelectableText) Matches(source string, width int) bool {
 // Rows is the wrapped rows for rendering and scroll extent.
 func (t *SelectableText) Rows() []Line {
 	return t.rows
+}
+
+// copySignatureSeed is one per process: a signature is never stored.
+var copySignatureSeed = maphash.MakeSeed()
+
+// CopySignature hashes everything SelectionText reads, so two texts with the
+// same signature copy the same for every range. It stands beside SelectionText
+// because a change to what that reads must change this too.
+func (t *SelectableText) CopySignature() uint64 {
+	var hash maphash.Hash
+	hash.SetSeed(copySignatureSeed)
+	maphash.WriteComparable(&hash, t.width)
+	for index, row := range t.rows {
+		// The joins texts are two shared strings, so their address is enough.
+		maphash.WriteComparable(&hash, t.copies[index])
+		// Each span apart: a character never joins text from two spans, so
+		// moving the boundary between them can move the columns.
+		maphash.WriteComparable(&hash, len(row.Spans))
+		for _, span := range row.Spans {
+			maphash.WriteComparable(&hash, len(span.Content))
+			hash.WriteString(span.Content)
+		}
+	}
+	return hash.Sum64()
 }
 
 // SelectionText extracts with the transcript's word/line boundary and

@@ -129,8 +129,8 @@ type cardLayout struct {
 	// text is the rows a selection copies from, one for each of rows.
 	text       chat.SelectableText
 	selectable bool
-	// signature hashes the text of the rows, so a stream can tell whether
-	// its text changed without reading it.
+	// signature is text's, so a stream can tell whether what it copies
+	// changed without reading it.
 	signature uint64
 }
 
@@ -174,7 +174,7 @@ func layoutCard(previous *cardLayout, inputs cardInputs) *cardLayout {
 		previous.inputs = inputs
 		return previous
 	}
-	l := &cardLayout{inputs: inputs, reply: -1, signature: fnvOffsetBasis64}
+	l := &cardLayout{inputs: inputs, reply: -1}
 	if previous != nil {
 		l.content = previous.content
 	}
@@ -189,6 +189,7 @@ func layoutCard(previous *cardLayout, inputs cardInputs) *cardLayout {
 		l.buildNotification()
 	}
 	l.text, l.selectable = joinRowText(l.rows, inputs.width)
+	l.signature = l.text.CopySignature()
 	return l
 }
 
@@ -219,22 +220,7 @@ func (l *cardLayout) preview() *priorityPreviewKey {
 	return &priorityPreviewKey{card: l.inputs.key, sessionID: l.inputs.sessionID, requestID: l.inputs.requestID}
 }
 
-// appendRow adds a row and folds its text into the signature.
-func (l *cardLayout) appendRow(row streamRow) {
-	hash := l.signature
-	if row.continuation {
-		hash = foldByte(hash, 1)
-	} else {
-		hash = foldByte(hash, 0)
-	}
-	hash = foldUint(hash, uint64(row.selectionWidth))
-	hash = foldUint(hash, uint64(len(row.text)))
-	for index := range len(row.text) {
-		hash = foldByte(hash, row.text[index])
-	}
-	l.signature = hash
-	l.rows = append(l.rows, row)
-}
+func (l *cardLayout) appendRow(row streamRow) { l.rows = append(l.rows, row) }
 
 func (l *cardLayout) add(paint cardPaint) { l.appendRow(streamRow{paint: paint}) }
 
@@ -921,7 +907,6 @@ func (l *cardLayout) addMessagePreview() {
 			if i == 0 {
 				row.text = wrapped.logical[group]
 				row.selectable = &selected
-				row.selectionWidth = selectionWidth
 			}
 			l.appendRow(row)
 		}
