@@ -61,7 +61,7 @@ func wtcRequirePath(t *testing.T, got string, want string, what string) {
 // apply_failed_resume_rollback of resume.rs.
 func wtcApplyFailedResumeRollback(current *core.SessionRecord, previous *core.SessionRecord, originalError string, cleanupError *string) error {
 	currentOwnsManagedCheckout := current.RecordCheckout().ManagedWorktree() != nil
-	return applyFailedResumeRollbackWithOwnership(current, previous, currentOwnsManagedCheckout, originalError, cleanupError)
+	return applyFailedResumeRollbackWithOwnership(current, previous, currentOwnsManagedCheckout, originalError, cleanupError, false)
 }
 
 // wtcStateWith is `State { sessions: [(id, session)], ..default }`.

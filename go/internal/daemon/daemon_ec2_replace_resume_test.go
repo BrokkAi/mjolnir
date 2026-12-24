@@ -3,9 +3,11 @@ package daemon
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -89,5 +91,99 @@ func TestEc2ReplacementResumeHandoffLeavesCandidatePending(t *testing.T) {
 	got := persisted.Sessions.GetShared("one")
 	if got == nil || got.LastError == nil || *got.LastError != old {
 		t.Fatalf("session: %+v", got)
+	}
+}
+
+func TestEc2ReplacementResumeRetriesAfterShutdownRollback(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	session := runtimeTestSession("replacement", core.DefaultWorkspaceID, core.SessionStateError)
+	session.SetLastFailure(core.SessionFailureTargetMissing, "spot host lost")
+	resumeSaveSession(t, &session)
+	_, err := store.PublishGeneration(session.ID, 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false)
+	requireNoError(t, err)
+	state := testRuntimeStateLoadingTheStore(t)
+	newOp := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	row := core.Ec2HostReplacementRecord{
+		TargetName: "host", ReplacementID: "replacement", OldOperation: "old", CompletedNewOperation: &newOp,
+		Phase: core.Ec2ReplacementPhaseResumingSessions, StartedAt: session.UpdatedAt, UpdatedAt: session.UpdatedAt,
+		SessionsToResume: []core.Ec2ResumeCandidate{{SessionID: session.ID, ExpectedUpdatedAt: session.UpdatedAt}},
+	}
+	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+
+	// Exercise the real lifecycle result channel while simulating provisioning
+	// on the replacement host. Only the lifecycle sees shutdown.
+	interrupt := true
+	resume := func(ctx context.Context, candidate core.Ec2ResumeCandidate, target, replacement, operation string) (ec2HostResumeOutcome, error) {
+		control := NewLifecycleControl()
+		started, err := state.admitPreparedLifecycle(ctx, candidate.SessionID, lifecycleKindResume,
+			lifecycleStartRequest("host-replacement:"+replacement, &session.WorkspaceID, &control), nil,
+			func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				c, err := controller.ControllerLoad()
+				if err != nil {
+					return nil, err
+				}
+				key := filepath.Join(core.Ec2RecordsDir(), operation, "id_ed25519")
+				ssh := core.SshConnection{Host: target, IdentityFile: &key}
+				c.Config.Machines[core.MachineID(target)] = core.MachineSsh{SSH: ssh}
+				c.Config.Targets[target] = core.TargetTemplateSshPodman{SSH: ssh}
+				origin := &hostReplacementResume{replacement, candidate.ExpectedUpdatedAt, operation}
+				eligible, err := replacementResumeEligible(&c, id, target, origin)
+				if err != nil || !eligible {
+					return daemonLifecycleResultDone{idleSkipped: true}, err
+				}
+				source, err := store.SessionEnvironment(id)
+				if err != nil {
+					return nil, err
+				}
+				current := c.State.Sessions.GetMut(id)
+				previous := *current
+				current.TargetTemplateID = target
+				current.State = core.SessionStateProvisioning
+				current.LastError = nil
+				current.UpdatedAt = "2026-09-03T01:00:00Z"
+				if err := store.AcceptResumedSession(current, &store.SessionResumeOptions{RequireVerifiedMirror: true}); err != nil {
+					return nil, err
+				}
+				if interrupt {
+					control.cancelForShutdown()
+					executor := newDaemonStageReportingExecutor(control.executor(), state, id)
+					failure, err := c.RollbackFailedResume(ctx, id, &previous, source, false, errors.New("upload interrupted"), executor.ShutdownInterrupted())
+					return nil, errors.Join(failure, err)
+				}
+				current.State = core.SessionStateRunning
+				current.Target = core.TargetLocatorSshPodman{Host: target, ContainerID: id, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+				return daemonLifecycleResultDone{}, store.SaveResumedSession(current, nil)
+			})
+		if err != nil {
+			return "failed", err
+		}
+		return waitHostReplacementResume(ctx, candidate, started, control)
+	}
+	if err := state.resumeEc2ReplacementSessions(t.Context(), row, resume); !errors.Is(err, core.ErrOperationCancelled) {
+		t.Fatalf("shutdown: %v", err)
+	}
+	saved, err := store.LoadEc2HostReplacement(row.TargetName)
+	requireNoError(t, err)
+	got, err := store.ReadDurableSessionRecord(session.ID)
+	requireNoError(t, err)
+	if saved.Phase != core.Ec2ReplacementPhaseResumingSessions || len(saved.ResumedSessions) != 0 ||
+		got.State != core.SessionStateError || got.Target != nil || got.UpdatedAt != session.UpdatedAt ||
+		!reflect.DeepEqual(got.LastError, session.LastError) || !reflect.DeepEqual(got.LastFailure, session.LastFailure) {
+		t.Fatalf("interrupted replacement: %+v session %+v", saved, got)
+	}
+	interrupt = false
+	requireNoError(t, state.resumeEc2ReplacementSessions(t.Context(), *saved, resume))
+	saved, err = store.LoadEc2HostReplacement(row.TargetName)
+	requireNoError(t, err)
+	got, err = store.ReadDurableSessionRecord(session.ID)
+	requireNoError(t, err)
+	if saved.Phase != core.Ec2ReplacementPhaseCleaningOldHost || saved.ResumedSessions[session.ID] != "resumed" ||
+		got.State != core.SessionStateRunning || got.Target == nil {
+		t.Fatalf("retry: %+v session %+v", saved, got)
 	}
 }

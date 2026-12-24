@@ -1601,6 +1601,9 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if moveOperation != nil {
 		CleanupLocalMoveKeyFiles(moveOperation.GrantedKeys)
 	}
+	// Only host replacement requires a verified mirror. Its pending retry
+	// is fenced by the timestamp on the detached source.
+	preserveSourceOnShutdown := options.RequireVerifiedMirror && executor.ShutdownInterrupted()
 	failure, err := c.RollbackFailedResume(
 		ctx,
 		sessionID,
@@ -1608,7 +1611,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		sourceEnvironment,
 		recreatedManagedWorktree,
 		resultErr,
-		executor,
+		preserveSourceOnShutdown,
 	)
 	if err != nil {
 		return none, err
@@ -1700,7 +1703,7 @@ func (c *Controller) keepStartedResumeAfterFailure(sessionID string, errorArg er
 // Go: ctx carries the worker permit that Rust reads from its task-local
 // owner; the target teardown below requires it. The first result is Rust's
 // `Ok(error)`, the second its `Err`.
-func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string, previous *core.SessionRecord, sourceEnvironment *store.EnvironmentRecord, recreatedManagedWorktree bool, errorArg error, executor core.CommandExecutor) (error, error) {
+func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string, previous *core.SessionRecord, sourceEnvironment *store.EnvironmentRecord, recreatedManagedWorktree bool, errorArg error, preserveSourceOnShutdown bool) (error, error) {
 	hasBootOwner, err := c.resumeRuntimeHasBootOwner(sessionID)
 	if err != nil {
 		return nil, err
@@ -1818,7 +1821,7 @@ func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string,
 	if cleanupError != "" {
 		cleanupErrorText = &cleanupError
 	}
-	failure := applyFailedResumeRollbackWithOwnership(record, previous, currentOwnsManagedCheckout, original, cleanupErrorText)
+	failure := applyFailedResumeRollbackWithOwnership(record, previous, currentOwnsManagedCheckout, original, cleanupErrorText, preserveSourceOnShutdown)
 	// Rollback restores only resources owned by this attempt, preserving
 	// client edits committed while provisioning was in flight.
 	if rollbackClean && sourceEnvironment != nil {
@@ -1868,7 +1871,7 @@ func worktreeCleanupNotice(worktreeRoot string, errorArg error) l10n.Message {
 	)
 }
 
-func applyFailedResumeRollbackWithOwnership(current *core.SessionRecord, previous *core.SessionRecord, currentOwnsManagedCheckout bool, originalError string, cleanupError *string) error {
+func applyFailedResumeRollbackWithOwnership(current *core.SessionRecord, previous *core.SessionRecord, currentOwnsManagedCheckout bool, originalError string, cleanupError *string, preserveSourceOnShutdown bool) error {
 	if cleanupError == nil {
 		// A resume that was accepted already moved the session to the
 		// destination workspace; rolling back target resources must not
@@ -1876,6 +1879,9 @@ func applyFailedResumeRollbackWithOwnership(current *core.SessionRecord, previou
 		workspaceID := current.WorkspaceID
 		*current = *previous
 		current.WorkspaceID = workspaceID
+		if preserveSourceOnShutdown && previous.State == core.SessionStateError && previous.Target == nil {
+			return core.OperationCancelled(originalError)
+		}
 		if (previous.State == core.SessionStateClosing || previous.State == core.SessionStateParked) && previous.Target != nil {
 			// Cross-target Move retained the source environment across
 			// destination provisioning: preserve the source state and target
