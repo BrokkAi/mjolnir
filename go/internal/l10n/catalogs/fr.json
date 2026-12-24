@@ -1962,7 +1962,6 @@
     "EC2 selector changed targets while waiting for its lock": "Le sélecteur EC2 a changé de cible pendant l'attente de son verrou",
     "EC2 still lists instance %s; run destroy without --forget-uncertain": "EC2 liste toujours l'instance %s ; exécutez destroy sans --forget-uncertain",
     "Earlier messages": "Messages précédents",
-    "Earlier messages could not be loaded; showing the recent history only.": "Impossible de charger les messages précédents ; seul l'historique récent est affiché.",
     "Earlier messages failed to load: %v": "Le chargement des messages précédents a échoué : %v",
     "Earlier turns were compacted by the native harness.": "Les tours précédents ont été compactés par le harness natif.",
     "Earliest action start (use session overlap if unknown)": "Début au plus tôt de l’action (si inconnu, utiliser le chevauchement de la session)",

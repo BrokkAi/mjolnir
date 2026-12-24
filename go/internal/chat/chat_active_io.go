@@ -299,26 +299,8 @@ func (c *ActiveChat) applyIoUpdate(update ChatIoUpdate) {
 	if _, ok := update.(ChatIoUpdateToolDiffstats); ok {
 		c.diffstatsInFlight = max(c.diffstatsInFlight-1, 0)
 	}
-	if rebuild, ok := applyChatIoUpdate(c.ChatState, update).(PrefixRebuildNeeded); ok {
-		c.rebuildTranscriptPrefix(rebuild.Attempt)
-	}
+	applyChatIoUpdate(c.ChatState, update)
 	dispatchDiffstatRequests(c.ChatState, c.chatIo, &c.diffstatsInFlight)
-}
-
-// rebuildTranscriptPrefix restarts the history conversion against the
-// session's current snapshot, after the transcript changed under the last
-// one. Only the spawn happens here; the conversion itself stays off the event
-// loop.
-func (c *ActiveChat) rebuildTranscriptPrefix(attempt uint32) {
-	view := c.session.View()
-	if view.Snapshot == nil {
-		return
-	}
-	pending := pendingPrefixOf(&view.Snapshot.Materialized, c.unconvertedPrefix)
-	if pending == nil {
-		return
-	}
-	spawnTranscriptPrefix(*pending, attempt, c.chatIo)
 }
 
 // dictationUnavailableNotice is the sentence the dictation key shows when

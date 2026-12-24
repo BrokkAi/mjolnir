@@ -701,8 +701,8 @@ type ReviewerPendingElicitation struct {
 //
 // Field note: Rust also has same-named private getters for inputGeneration,
 // promptInFlight, reviewConfig, sessionActivity, subagentCount,
-// taskDialogOpen, turnReviews and unconvertedPrefix. Go forbids a field and a
-// method of the same name, so the plain getters read the field directly here.
+// taskDialogOpen and turnReviews. Go forbids a field and a method of the same
+// name, so the plain getters read the field directly here.
 type ChatState struct {
 	clearContextSupported bool
 	promptImagesSupported bool
@@ -716,16 +716,10 @@ type ChatState struct {
 	earlierGeneration     uint64
 	pendingDiffstats      []ToolDiffstatRequest
 	scheduledDiffstats    map[diffstatKey]struct{}
-	// unconvertedPrefix is the leading transcript items that are not
-	// converted to entries yet, because a large session opens on its tail
-	// and converts the rest off the event loop. Zero whenever the projection
-	// is complete.
-	unconvertedPrefix int
-	// prefixSeam is the last unconverted transcript item: the projection item
-	// a pending prefix has to end at to be spliced in front of the tail. Nil
-	// whenever the projection is complete. Explicitly loaded history stays
-	// available when the live tail slides.
-	prefixSeam *core.TranscriptItem
+	// pendingHistory is the transcript items older than entries that are not
+	// converted yet, because a large session opens on its tail and converts
+	// the rest off the event loop. Empty once the projection is complete.
+	pendingHistory []*core.TranscriptItem
 	// Only the first session snapshot can establish that a transcript is empty.
 	transcriptLoading bool
 	// standby is a composer parked in front of a session that is not attached
@@ -1125,26 +1119,45 @@ func ChatStateFromTail(sessionID string, phase core.WorkerPhase, latestSeq uint6
 }
 
 func ChatStateFromMaterialized(session *core.MaterializedSession, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand) *ChatState {
-	return chatStateFromMaterializedWithPrefix(session, configOptions, availableCommands, 0)
+	return chatStateFromMaterializedWithHistory(session, configOptions, availableCommands, nil)
 }
 
 // ChatStateFromMaterializedTail is like ChatStateFromMaterialized, but a
 // session longer than TailSeedItems converts only its tail here. The caller
-// converts the recorded prefix off the event loop and hands it back to
-// spliceTranscriptPrefix, so opening a long conversation costs the tail
+// converts pendingHistory off the event loop and hands it back to
+// spliceTranscriptHistory, so opening a long conversation costs the tail
 // rather than the history.
 func ChatStateFromMaterializedTail(session *core.MaterializedSession, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand) *ChatState {
 	prefix := max(len(session.Transcript)-client.TailSeedItems, 0)
-	return chatStateFromMaterializedWithPrefix(session, configOptions, availableCommands, prefix)
+	return chatStateFromMaterializedWithHistory(session, configOptions, availableCommands, session.Transcript[:prefix])
 }
 
-func chatStateFromMaterializedWithPrefix(session *core.MaterializedSession, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand, unconvertedPrefix int) *ChatState {
+func chatStateFromMaterializedWithHistory(session *core.MaterializedSession, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand, history []*core.TranscriptItem) *ChatState {
 	snapshot := core.WorkerSnapshotSummary(session.SessionID, materializedPhase(session.Execution), session.AppliedEventOrdinal)
 	state := NewChatState(&snapshot, nil)
 	state.latestSeq = math.MaxUint64
-	state.unconvertedPrefix = unconvertedPrefix
+	state.pendingHistory = history
 	state.ApplyMaterialized(session, configOptions, availableCommands)
 	return state
+}
+
+// pendingHistoryEnd is where the history still to convert ends in an updated
+// transcript: at the first item the view already shows, so that no update
+// takes a loaded message away. A transcript with none of them was rewritten,
+// and the view starts again on its tail.
+func pendingHistoryEnd(transcript []*core.TranscriptItem, entries []core.ChatEntry) int {
+	loaded := make(map[string]struct{}, len(entries))
+	for index := range entries {
+		if item := entries[index].Source.Item; item != nil {
+			loaded[item.StableID] = struct{}{}
+		}
+	}
+	for index, item := range transcript {
+		if _, ok := loaded[item.StableID]; ok {
+			return index
+		}
+	}
+	return max(len(transcript)-client.TailSeedItems, 0)
 }
 
 // materializedPhase is the worker phase a materialized execution state shows.
@@ -1200,20 +1213,12 @@ func (s *ChatState) applyMaterializedWithGoal(session *core.MaterializedSession,
 			saved := s.TranscriptPosition()
 			position = &saved
 		}
-		// While a prefix conversion is in flight the entries stand for the
-		// tail only, so the rebuild has to line up with the same tail.
-		// Compaction can shrink the transcript under the recorded prefix;
-		// reseat it on the current tail rather than rebuilding the whole
-		// history here. The pending prefix then fails its alignment check
-		// and is rebuilt off the loop.
-		if s.unconvertedPrefix > len(session.Transcript) {
-			s.unconvertedPrefix = max(len(session.Transcript)-client.TailSeedItems, 0)
-			s.entries = nil
-			s.invalidateRenderCache()
+		if len(s.pendingHistory) > 0 {
+			s.pendingHistory = session.Transcript[:pendingHistoryEnd(session.Transcript, s.entries)]
 		}
 		previous := s.entries
 		s.entries = nil
-		s.entries = client.MaterializedChatEntriesReusing(session, s.unconvertedPrefix, previous)
+		s.entries = client.MaterializedChatEntriesReusing(session, len(s.pendingHistory), previous)
 		if s.hasInlineSubmissions() {
 			s.syncInlineSubmissions()
 		}
@@ -1225,26 +1230,7 @@ func (s *ChatState) applyMaterializedWithGoal(session *core.MaterializedSession,
 		if position != nil {
 			s.RestoreTranscriptPosition(*position)
 		}
-		// Re-read the seam from the projection that produced this tail, so
-		// a prefix converted against replaced history is refused.
-		s.prefixSeam = nil
-		if index := s.unconvertedPrefix - 1; index >= 0 && index < len(session.Transcript) {
-			s.prefixSeam = session.Transcript[index]
-		}
-		if s.unconvertedPrefix < len(session.Transcript) {
-			for _, item := range session.Transcript[s.unconvertedPrefix:] {
-				request, ok := toolDiffstatRequestFromItem(item)
-				if !ok {
-					continue
-				}
-				key := diffstatKey{toolCallID: request.toolCallID, revision: request.revision}
-				if _, scheduled := s.scheduledDiffstats[key]; scheduled {
-					continue
-				}
-				s.scheduledDiffstats[key] = struct{}{}
-				s.pendingDiffstats = append(s.pendingDiffstats, request)
-			}
-		}
+		s.queueDiffstatRequests(toolDiffstatRequests(session.Transcript[len(s.pendingHistory):]))
 	}
 	// Queue persistence can reach the materialized view independently of
 	// transcript projection. Keep the small queue authoritative even when

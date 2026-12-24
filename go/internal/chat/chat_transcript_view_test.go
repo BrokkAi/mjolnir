@@ -1185,10 +1185,7 @@ func TestAHeldScrollbarThumbMovesOnlyWithThePointer(t *testing.T) {
 		update func(chat *ChatState, session *core.MaterializedSession)
 	}{
 		{"older history arrives", func(chat *ChatState, session *core.MaterializedSession) {
-			pending := pendingPrefixOf(session, chat.unconvertedPrefix)
-			if !chat.spliceTranscriptPrefix(client.MaterializedPrefixEntries(pending.items, pending.frontier)) {
-				t.Fatal("the prefix was refused")
-			}
+			chat.spliceTranscriptHistory(convertedHistory(chat))
 		}},
 		{"a message arrives", func(chat *ChatState, _ *core.MaterializedSession) {
 			apply(chat, append(slices.Clone(items), reply(601, strings.Repeat("new\n", 80))))
@@ -1207,10 +1204,7 @@ func TestAHeldScrollbarThumbMovesOnlyWithThePointer(t *testing.T) {
 			apply(chat, slices.Delete(slices.Clone(items), 560, 590))
 		}},
 		{"older history arrives, the thumb moves, and messages above the view go", func(chat *ChatState, session *core.MaterializedSession) {
-			pending := pendingPrefixOf(session, chat.unconvertedPrefix)
-			if !chat.spliceTranscriptPrefix(client.MaterializedPrefixEntries(pending.items, pending.frontier)) {
-				t.Fatal("the prefix was refused")
-			}
+			chat.spliceTranscriptHistory(convertedHistory(chat))
 			geometry := transcriptScrollbarGeometry(t, chat)
 			scrollbarMouse(chat, tea.MouseMotionMsg{}, geometry.Track.Min.X, geometry.Track.Min.Y)
 			apply(chat, slices.Delete(slices.Clone(items), 350, 440))
@@ -1274,6 +1268,132 @@ func TestAHeldScrollbarThumbMovesOnlyWithThePointer(t *testing.T) {
 	}
 }
 
+// The live transcript is the newest 512 items, so each new item drops the
+// oldest one, also while older history is still being converted.
+//
+// Hard-won: #2355: a removal before the loaded items left the view on
+// "loading", and history that kept changing was never loaded.
+// Hard-won: 93fa5d9a: a same-size compaction rewrite let stale history match
+// the current transcript.
+func TestUpdatesWhileOlderHistoryLoadsKeepTheViewAndTheHistory(t *testing.T) {
+	tool := func(position uint64, status string) *core.TranscriptItem {
+		return fixtureItem(position, fmt.Sprintf("item %04d", position), core.TranscriptBodyTool{
+			Call: core.OpaqueToolCallFromValue(json.RawMessage(fmt.Sprintf(
+				`{"toolCallId":"%d","title":"go test ./pkg-%d","kind":"execute","status":"%s"}`, position, position, status))),
+		})
+	}
+	reply := func(position uint64, id int, text string) *core.TranscriptItem {
+		return agentMessageItem(fmt.Sprintf("item %04d", id), position, text+strings.Repeat("\na line", id%5))
+	}
+	var opened []*core.TranscriptItem
+	for id := 1; id <= 512; id++ {
+		switch {
+		case id == 256 || id == 257:
+			// One delivery, so one position, split between the pending and the
+			// loaded items.
+			key := fmt.Sprintf("mail %d", id)
+			opened = append(opened, fixtureItem(256, core.MessageItemID(key), core.TranscriptBodyMessage{
+				Event: &core.MailboxEvent{Key: key, Body: core.MailboxEventBodyParentMessage{Text: key}},
+			}))
+		case id%10 == 0:
+			opened = append(opened, tool(uint64(id), "in_progress"))
+		default:
+			opened = append(opened, reply(uint64(id), id, fmt.Sprintf("message %d", id)))
+		}
+	}
+	without := func(from, to int) []*core.TranscriptItem {
+		return slices.Delete(slices.Clone(opened), from-1, to)
+	}
+	replacing := func(item *core.TranscriptItem) []*core.TranscriptItem {
+		items := slices.Clone(opened)
+		items[item.Position-1] = item
+		return items
+	}
+	after := func(removed, added int) []*core.TranscriptItem {
+		items := slices.Clone(opened[removed:])
+		for id := 513; id < 513+added; id++ {
+			items = append(items, reply(uint64(id), id, "new"))
+		}
+		return items
+	}
+	var rewritten []*core.TranscriptItem
+	for id := 1001; id <= 1512; id++ {
+		rewritten = append(rewritten, reply(uint64(id), id, "rewritten"))
+	}
+	for _, step := range []struct {
+		name    string
+		session string
+		updates [][]*core.TranscriptItem
+		// gone is whether the message at the top of the view was removed.
+		gone bool
+	}{
+		{name: "a new message drops the oldest", updates: [][]*core.TranscriptItem{after(1, 1)}},
+		{name: "three new messages drop one each", updates: [][]*core.TranscriptItem{after(1, 1), after(2, 2), after(3, 3)}},
+		{name: "every pending item goes", updates: [][]*core.TranscriptItem{after(256, 256)}},
+		{name: "an older item returns", updates: [][]*core.TranscriptItem{append([]*core.TranscriptItem{reply(0, 0, "older")}, opened...)}},
+		{name: "the item before the view goes", updates: [][]*core.TranscriptItem{without(256, 256)}},
+		{name: "the top message goes", updates: [][]*core.TranscriptItem{without(257, 257)}, gone: true},
+		{name: "the newest messages go", updates: [][]*core.TranscriptItem{opened[:300]}},
+		{name: "every loaded message goes", updates: [][]*core.TranscriptItem{opened[:256]}, gone: true},
+		{name: "a rewrite of the same length", updates: [][]*core.TranscriptItem{rewritten}, gone: true},
+		{name: "a shorter rewrite", updates: [][]*core.TranscriptItem{rewritten[:100]}, gone: true},
+		{name: "a cleared conversation", updates: [][]*core.TranscriptItem{nil}, gone: true},
+		{name: "a pending message is edited", updates: [][]*core.TranscriptItem{replacing(reply(99, 99, "edited"))}},
+		// Same revision time, so only the content differs.
+		{name: "a pending tool call ends", updates: [][]*core.TranscriptItem{replacing(tool(100, "completed"))}},
+		{name: "another session", session: "other", updates: [][]*core.TranscriptItem{rewritten}, gone: true},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			session := core.MaterializedSessionEmpty("history")
+			session.Transcript = opened
+			session.AppliedEventOrdinal = 2000
+			chat := ChatStateFromMaterializedTail(&session, nil, nil)
+			chat.setAnchor(TranscriptAnchorRow{Entry: 0, Row: 0})
+			drawnTranscript(chat, 60, 24)
+			geometry := transcriptScrollbarGeometry(t, chat)
+			scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Thumb.Min.X, geometry.Thumb.Min.Y)
+			converted := convertedHistory(chat)
+
+			check := func(when string) {
+				t.Helper()
+				if rows := drawnTranscript(chat, 60, 24); shows(rows, "Loading") {
+					t.Fatalf("%s: the view waits for history:\n%s", when, strings.Join(rows, "\n"))
+				}
+				if step.gone {
+					if !anchorIsBottom(chat.anchor) {
+						t.Fatalf("%s: anchor %#v", when, chat.anchor)
+					}
+					return
+				}
+				anchor, ok := chat.anchor.(TranscriptAnchorRow)
+				if !ok || *chat.entries[anchor.Entry].StableID != opened[256].StableID {
+					t.Fatalf("%s: anchor %#v", when, chat.anchor)
+				}
+				if got := transcriptScrollbarGeometry(t, chat); got != geometry || !chat.TranscriptScrollbarDragging() {
+					t.Fatalf("%s: thumb %+v, was %+v, dragging %v", when, got, geometry, chat.TranscriptScrollbarDragging())
+				}
+			}
+			for _, items := range step.updates {
+				if step.session != "" {
+					session.SessionID = step.session
+				}
+				session.Transcript = items
+				session.AppliedEventOrdinal++
+				chat.ApplyMaterialized(&session, nil, nil)
+				check("after an update")
+			}
+			applyChatIoUpdate(chat, ChatIoUpdateTranscriptHistory{Entries: converted})
+			check("after the history arrived")
+			if !chatEntriesEqual(t, chat.entries, client.MaterializedChatEntries(&session)) {
+				t.Fatalf("got %q", entryTexts(chat.entries))
+			}
+			if notice, ok := chat.Notice(); ok {
+				t.Fatalf("notice %q", notice)
+			}
+		})
+	}
+}
+
 // The place of a removed message can lead to one that takes no rows, which
 // must be passed over.
 func TestTheScrollbarPassesOverHiddenEntriesWhereMessagesWereRemoved(t *testing.T) {
@@ -1334,10 +1454,7 @@ func TestADragTellsMessagesOfOneDeliveryApartWhenHistoryArrives(t *testing.T) {
 	if got := top(); got != "message 1" {
 		t.Fatalf("the drag reached %q", got)
 	}
-	pending := pendingPrefixOf(&session, chat.unconvertedPrefix)
-	if !chat.spliceTranscriptPrefix(client.MaterializedPrefixEntries(pending.items, pending.frontier)) {
-		t.Fatal("the prefix was refused")
-	}
+	chat.spliceTranscriptHistory(convertedHistory(chat))
 	if got := top(); got != "message 1" {
 		t.Fatalf("the same pointer row shows %q", got)
 	}
