@@ -479,6 +479,12 @@ func (r *RuntimeState) prepareQuotaMove(ctx context.Context, sessionID string, p
 		reason  string
 	}{
 		{!preparation.InPlace, "the environment would change"},
+		// This selection names no container settings, so preparation set them
+		// only to drop the session's saved ones. Nobody agreed to that here.
+		{
+			preparation.Selection.ClearResourceAllocation || preparation.Selection.AdditionalMounts != nil,
+			"the Move would remove the session's saved container settings",
+		},
 		{preparation.CrossHarness, "the native conversation cannot be kept"},
 		{preparation.Active, "the session has active work or its worker is unavailable"},
 		{preparation.StopsSubagents, "the Move cannot guarantee that sub-agents stay running"},
