@@ -66,3 +66,11 @@ test('splits a git diff into files with numbered lines', () => {
   );
   assert.equal(lines[4]!.text, '# --- not a header');
 });
+
+test('keeps the entire change when git diff reports only a chmod', () => {
+  const [file] = parseUnifiedDiff(`diff --git a/run b/run
+old mode 100644
+new mode 100755
+`);
+  assert.deepEqual(file?.modes, ['old mode 100644', 'new mode 100755']);
+});

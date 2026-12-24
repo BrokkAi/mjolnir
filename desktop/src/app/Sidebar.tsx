@@ -12,7 +12,7 @@ import { openSessionMenuAt, SessionMenuButton, useSessionMenuOpen } from './Sess
 import { openPriority } from './sessionNavigation';
 import { useDesktop, useFocusedSessionId, type GroupBy } from './store';
 import { AttentionGlyph, TargetIcon } from './ui';
-import { compareSessionCreation } from './sessionOrder';
+import { compareSessionCreation } from '../../../web/src/features/conversation/sessionOrder';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
 
 let mountedStoppedRows: SessionRow[] = [];

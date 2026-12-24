@@ -2064,10 +2064,24 @@ func stashWithTree(runner GitCommandRunner, checkout string, state string, tree 
 // applyWorkingState restores a working state onto the HEAD it was captured
 // at, then writes the bytes on disk it carries for each changed file over
 // the files Git converted (raw_worktree.go).
+//
+// The state's tree is the files and its second parent is the index, so both
+// are read as they are. `git stash apply --index` would instead make a patch
+// of the staged changes, which leaves out a submodule marked `ignore = all`,
+// and merge the files (#2437).
+//
+// --reset also takes a file that Git reports as modified straight after
+// checking it out, as it does a committed CRLF file under eol=crlf, where -m
+// refuses. With -u it overwrites an untracked file in the way of a tracked
+// one, as the `git reset --hard` of checkoutHead already did. That loses
+// nothing: every caller restores into a checkout Mjolnir made for this
+// restore, never into a person's own directory. The only other files there by
+// then are those a Move brought for `.mj/keep`, from the captured checkout.
 func applyWorkingState(runner GitCommandRunner, checkout string, state string) error {
-	// stash apply hands the staged changes to git apply, whose
-	// apply.whitespace=fix or error must not edit or refuse them.
-	if _, err := gitText(runner, checkout, []string{"-c", "apply.whitespace=nowarn", "stash", "apply", "--index", state}); err != nil {
+	if _, err := gitText(runner, checkout, []string{"read-tree", "--reset", "-u", "--no-recurse-submodules", state}); err != nil {
+		return err
+	}
+	if _, err := gitText(runner, checkout, []string{"read-tree", "--reset", state + "^2"}); err != nil {
 		return err
 	}
 	return writeRawWorktreeFiles(runner, checkout, nil, state+"^1", state+"^2", state)

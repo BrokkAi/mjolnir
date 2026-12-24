@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useReducer, useState } from 'react';
 import { FileDiff, LoaderCircle, RotateCw } from 'lucide-react';
 import { getSessionDiff } from '../../api/client';
 import type { SessionDiff } from '../../api/types';
@@ -18,34 +18,85 @@ export interface SessionDiffSheetProps {
   onClose: () => void;
 }
 
-export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) {
-  const [diff, setDiff] = useState<SessionDiff | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
-  const [reloadToken, setReloadToken] = useState(0);
+type DiffRequest = { sessionId: string; paths?: string[] };
 
+function useDiffRequest(request: DiffRequest | null, enabled = true) {
+  const [result, setResult] = useState<{ request: DiffRequest; diff?: SessionDiff; error?: string }>();
+  // Keep the session's index until a new one succeeds. A patch belongs
+  // only to the request created from that index and the current selection.
+  const keptIndex = request && !request.paths && request.sessionId === result?.request.sessionId ? result.diff : undefined;
+  const current = result?.request === request;
+  const pending = enabled && !current ? request : null;
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    getSessionDiff(sessionId, selectedPath ? { paths: [selectedPath] } : {})
-      .then(result => {
-        if (!cancelled) setDiff(result);
+    if (!pending) return;
+    const abort = new AbortController();
+    getSessionDiff(pending.sessionId, { paths: pending.paths }, abort.signal)
+      .then(diff => {
+        if (!abort.signal.aborted) setResult({ request: pending, diff });
       })
       .catch(failure => {
-        if (!cancelled) setError(describeError(failure));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!abort.signal.aborted) setResult({ request: pending, error: describeError(failure), diff: keptIndex });
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [sessionId, selectedPath, reloadToken]);
+    return () => abort.abort();
+  }, [pending, keptIndex]);
+  return {
+    diff: current ? result?.diff : keptIndex,
+    loading: Boolean(pending),
+    error: enabled && current ? result?.error : undefined,
+  };
+}
 
+export function useSessionDiff(sessionId: string, wholeDiffLimit = 0) {
+  const [reloadToken, refresh] = useReducer(value => value + 1, 0);
+  const [selection, setSelection] = useState<{ sessionId: string; path: string } | null>(null);
+  const summary = useMemo(() => ({ sessionId }), [sessionId, reloadToken]);
+  const indexResult = useDiffRequest(summary);
+  const index = indexResult.diff;
+  const selectedPath = selection?.sessionId === sessionId && index?.tracked_files?.some(file => file.path === selection.path)
+    ? selection.path : null;
+  if (selection && !selectedPath) setSelection(null);
+  const patchRequest = useMemo(() => {
+    const files = index?.tracked_files ?? [];
+    if (!selectedPath && files.length > wholeDiffLimit) return null;
+    const paths = selectedPath ? [selectedPath] : files.filter(file => !file.binary).map(file => file.path);
+    return paths.length ? { sessionId, paths } : null;
+  }, [index, selectedPath, sessionId, wholeDiffLimit]);
+  const patch = useDiffRequest(patchRequest, !indexResult.loading);
+  return {
+    index,
+    // The response on screen: its text, commits and ancestry belong together,
+    // because the list and a patch are read at different times.
+    shown: patchRequest ? patch.diff : index,
+    hasPatchRequest: Boolean(patchRequest),
+    loading: indexResult.loading || patch.loading,
+    error: patch.error ?? indexResult.error,
+    selectedPath,
+    setSelectedPath: (path: string | null) => setSelection(path ? { sessionId, path } : null),
+    refresh,
+  };
+}
+
+export function DiffWarning({ diff }: { diff: SessionDiff }) {
+  if (diff.head_descends_from_base !== false) return null;
+  return (
+    <p className="rounded-md border border-warn/40 bg-warn/10 px-2.5 py-1.5 text-[12px] text-warn">
+      {t('The head does not descend from the base commit.')}
+    </p>
+  );
+}
+
+export function untrackedLabel(diff: SessionDiff) {
+  const count = diff.untracked_files?.length ?? 0;
+  return diff.untracked_total && diff.untracked_total > count
+    ? tf('Untracked files (%d of %d)', count, diff.untracked_total)
+    : tf('Untracked files (%d)', count);
+}
+
+export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) {
+  const { index: diff, shown, loading, error, selectedPath, setSelectedPath, refresh } = useSessionDiff(sessionId);
   const tracked = diff?.tracked_files ?? [];
   const untracked = diff?.untracked_files ?? [];
+  const described = shown ?? diff;
 
   return (
     <OverlaySheet
@@ -56,10 +107,10 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
       footer={
         <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
           <span>
-            {diff ? (
+            {described ? (
               <>
-                <span className="font-mono">{diff.base || t('base')}</span> →{' '}
-                <span className="font-mono">{diff.head || t('working tree')}</span>
+                <span className="font-mono">{described.base || t('base')}</span> →{' '}
+                <span className="font-mono">{described.head || t('working tree')}</span>
               </>
             ) : (
               t('Loading…')
@@ -67,7 +118,7 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
           </span>
           <button
             type="button"
-            onClick={() => setReloadToken(value => value + 1)}
+            onClick={refresh}
             disabled={loading}
             className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line px-2 py-1 text-[11px] text-fg disabled:opacity-60"
           >
@@ -90,7 +141,7 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
           </p>
           <button
             type="button"
-            onClick={() => setReloadToken(value => value + 1)}
+            onClick={refresh}
             className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-2 py-1 text-xs text-fg"
           >
             <RotateCw className="size-3.5" aria-hidden />
@@ -100,11 +151,7 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
       )}
       {diff && (
         <div className="space-y-4">
-          {diff.head_descends_from_base === false && (
-            <p className="rounded-md border border-warn/40 bg-warn/10 px-2.5 py-1.5 text-[12px] text-warn">
-              {t('The head does not descend from the base commit.')}
-            </p>
-          )}
+          <DiffWarning diff={shown ?? diff} />
 
           {tracked.length > 0 && (
             <section>
@@ -156,9 +203,7 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
           {untracked.length > 0 && (
             <section>
               <h3 className="mb-1 text-[11px] uppercase tracking-wide text-muted">
-                {typeof diff.untracked_total === 'number' && diff.untracked_total > untracked.length
-                  ? tf('Untracked files (%d of %d)', untracked.length, diff.untracked_total)
-                  : tf('Untracked files (%d)', untracked.length)}
+                {untrackedLabel(diff)}
               </h3>
               <ul className="space-y-1">
                 {untracked.map(path => (
@@ -175,9 +220,9 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
 
           <section>
             <h3 className="mb-1 text-[11px] uppercase tracking-wide text-muted">{t('Diff')}</h3>
-            {diff.diff.trim() ? (
-              <UnifiedDiffView text={diff.diff} />
-            ) : (
+            {shown?.diff?.trim() ? (
+              <UnifiedDiffView text={shown.diff} />
+            ) : loading ? t('Loading diff…') : error ? null : (
               <p className="rounded-md border border-line bg-surface px-3 py-2 text-[13px] text-muted">
                 {selectedPath ? t('No tracked changes for this file.') : t('No tracked changes.')}
               </p>
