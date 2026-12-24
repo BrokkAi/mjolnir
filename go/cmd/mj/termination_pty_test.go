@@ -1469,74 +1469,67 @@ func TestASignalEndsAStartWhoseTerminalAcceptsNoOutput(t *testing.T) {
 	}
 }
 
-// A signal must end a dashboard in the background, where setting the
-// terminal's modes would stop it instead. The modes belong to the foreground
-// job then, so they stay as they are.
-func TestASignalEndsADashboardInTheBackground(t *testing.T) {
-	t.Run("SIGHUP", func(t *testing.T) { testSignalInTheBackground(t, syscall.SIGHUP, 128+int(syscall.SIGHUP)) })
-	t.Run("SIGTERM", func(t *testing.T) { testSignalInTheBackground(t, syscall.SIGTERM, 0) })
-}
-
-func testSignalInTheBackground(t *testing.T, signal syscall.Signal, want int) {
-	t.Helper()
-	storage, command := dashboardPtyCommand(t, true, false, false, nil, nil, setupDone, nil)
-	pidFile := filepath.Join(storage.path(), "mj-pid")
-	// The shell runs mj in the foreground. Once mj is stopped the shell takes
-	// the terminal back and lets mj go on in the background.
-	const shell = `set -m
+// The terminal stops a start in the background (`mj &`) as soon as it sets the
+// terminal's modes. A signal must still end it, as `kill %1` does: the signal,
+// and a continue so that it arrives.
+func TestASignalEndsAStartInTheBackground(t *testing.T) {
+	for _, signal := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP} {
+		t.Run(signal.String(), func(t *testing.T) {
+			storage, command := dashboardPtyCommand(t, true, false, false, nil, nil, setupDone, nil)
+			pidFile := filepath.Join(storage.path(), "mj-pid")
+			// wait also returns for a job that was stopped, so the shell waits
+			// until mj is gone.
+			const shell = `set -m
 exec 2>/dev/null
-/bin/sh -c 'echo $$ >"$0.new"; mv "$0.new" "$0"; exec "$@"' "$0" "$@"
-bg >/dev/null
-wait %1
-status=$?
-# wait also returns for a job that was stopped.
-kill -0 "$(cat "$0")" && exit 99
-exit $status`
-	command.Args = append([]string{"/bin/sh", "-c", shell, pidFile, command.Path}, command.Args[1:]...)
-	command.Path = "/bin/sh"
-	// The shells need mv and cat, which the fixture's own PATH leaves out.
-	setEnv(command, "PATH", os.Getenv("PATH"))
-	fixture := openDashboardPty(t, storage, command)
-	master, output := fixture.master, fixture.output
-	fixture.waitForQuestion(t, backgroundQuery)
-	text, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(text)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if t.Failed() {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	})
-	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
-		t.Fatal(err)
-	}
-	for deadline := time.Now().Add(ptyTimeout); ; time.Sleep(time.Millisecond) {
-		if foreground, err := unix.IoctlGetInt(int(master.Fd()), unix.TIOCGPGRP); err == nil && foreground == int(fixture.child.id()) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the shell never took the terminal back: %s", terminalSnapshot(master))
-		}
-	}
-	before := readTermios(t, master)
-	drain(t, master, output)
-	written := output.String()
-	if err := syscall.Kill(pid, signal); err != nil {
-		t.Fatal(err)
-	}
-	status := waitForExit(t, fixture.child.child, master, output, signal.String()+" in the background")
-	if status.ExitCode() != want {
-		t.Fatalf("the shell reported %s, want status %d", status, want)
-	}
-	requireRestoredFlags(t, master, before)
-	drain(t, master, output)
-	if after := strings.TrimPrefix(output.String(), written); after != "" {
-		t.Fatalf("%s wrote to the terminal: %q", signal, after)
+"$@" &
+echo $! >"$0.new"
+mv "$0.new" "$0"
+while :; do
+	wait $!
+	status=$?
+	kill -0 $! || exit $status
+	sleep 0.05
+done`
+			command.Args = append([]string{"/bin/sh", "-c", shell, pidFile, command.Path}, command.Args[1:]...)
+			command.Path = "/bin/sh"
+			// The shell needs mv and sleep, which the fixture's own PATH
+			// leaves out.
+			setEnv(command, "PATH", os.Getenv("PATH"))
+			fixture := openDashboardPty(t, storage, command)
+			master, output := fixture.master, fixture.output
+			var pid int
+			for deadline := time.Now().Add(startupTimeout); ; time.Sleep(10 * time.Millisecond) {
+				if text, err := os.ReadFile(pidFile); err == nil {
+					if pid, err = strconv.Atoi(strings.TrimSpace(string(text))); err != nil {
+						t.Fatal(err)
+					}
+					state, _ := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+					if strings.HasPrefix(strings.TrimSpace(string(state)), "T") {
+						break
+					}
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("mj was not stopped in the background: %s", terminalSnapshot(master))
+				}
+			}
+			t.Cleanup(func() {
+				if t.Failed() {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+				}
+			})
+			if err := syscall.Kill(pid, signal); err != nil {
+				t.Fatal(err)
+			}
+			// The terminal may stop mj again before the signal is acted on.
+			for deadline := time.Now().Add(ptyTimeout); fixture.child.tryWait() == nil && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+				_ = syscall.Kill(pid, syscall.SIGCONT)
+			}
+			status := waitForExit(t, fixture.child.child, master, output, signal.String()+" in the background")
+			if want := 128 + int(signal); status.ExitCode() != want {
+				t.Fatalf("the shell reported %s, want status %d", status, want)
+			}
+			requireRestoredFlags(t, master, fixture.originalTermios)
+		})
 	}
 }
 

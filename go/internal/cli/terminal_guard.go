@@ -528,12 +528,6 @@ func (g *terminalGuard) enterRawMode() error {
 
 // leaveRawMode puts the terminal's own input and output modes back, if raw
 // mode was turned on, and keeps it from being turned on again.
-//
-// Every way out of the dashboard comes through here, and must end the process
-// even in the background. When another job has the terminal, the modes are
-// that job's, so they are left alone: setting them would also stop this
-// process. It must not be stopped either if the terminal changes hands just
-// after the check, so the signal that would do that is blocked.
 func (g *terminalGuard) leaveRawMode() error {
 	g.rawMu.Lock()
 	defer g.rawMu.Unlock()
@@ -541,10 +535,7 @@ func (g *terminalGuard) leaveRawMode() error {
 		return nil
 	}
 	g.rawModeLeft = true
-	if anotherJobHasTheTerminal(g.console) {
-		return nil
-	}
-	return core.WithSIGTTOUBlocked(g.console.Restore)
+	return g.console.Restore()
 }
 
 // terminalInput is what reads and decodes the terminal's input.

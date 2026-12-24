@@ -893,7 +893,3 @@ func (j *OwnedJob) TerminateWorkerMember(identity WorkerIdentity) error {
 	}
 	return nil
 }
-
-// WithSIGTTOUBlocked runs change. Windows has no job control that could stop
-// this process for it.
-func WithSIGTTOUBlocked(change func() error) error { return change() }
