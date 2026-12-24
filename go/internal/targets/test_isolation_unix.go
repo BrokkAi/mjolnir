@@ -5,12 +5,12 @@
 package targets
 
 import (
-	"context"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -42,30 +42,22 @@ func MakeTreeWritable(root string) {
 	})
 }
 
-func runIsolated(ctx context.Context, command *exec.Cmd) error {
+func startIsolatedTree(command *exec.Cmd) (*isolatedProcessGroupGuard, error) {
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := command.Start(); err != nil {
-		return err
+		return nil, err
 	}
-	guard := newIsolatedProcessGroupGuard(command.Process.Pid)
-	defer guard.close()
-	// Keep the leader unreaped until the group has been killed so the
-	// process group ID cannot be recycled under us.
-	done := make(chan struct{})
-	go func() {
-		waitForExitWithoutReaping(command.Process.Pid)
-		close(done)
-	}()
-	select {
-	case <-done:
-		guard.terminate()
-		return command.Wait()
-	case <-ctx.Done():
-		guard.terminate()
-		<-done
-		_ = command.Wait() // Expected signal exit. Report the cancellation instead.
-		return ctx.Err()
-	}
+	return newIsolatedProcessGroupGuard(command.Process.Pid), nil
+}
+
+func waitForIsolatedExit(process *os.Process) error {
+	waitForExitWithoutReaping(process.Pid)
+	return nil
+}
+
+func (g *isolatedProcessGroupGuard) kill(time.Duration) error {
+	g.terminate()
+	return nil
 }
 
 type isolatedProcessGroupGuard struct {

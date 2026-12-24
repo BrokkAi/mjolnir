@@ -2,7 +2,10 @@ package targets
 
 import (
 	"fmt"
+	"io"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -60,6 +63,21 @@ func TestIsolatedTestDoesNotInheritTheHostConfigDir(t *testing.T) {
 	}
 }
 
+type isolatedTestDeadline struct {
+	*testing.T
+	deadline time.Time
+}
+
+func (t isolatedTestDeadline) Deadline() (time.Time, bool) {
+	if t.deadline.IsZero() {
+		return t.T.Deadline()
+	}
+	if parent, ok := t.T.Deadline(); ok && parent.Before(t.deadline) {
+		return parent, true
+	}
+	return t.deadline, true
+}
+
 // fatalRecorder is a test that Run may fail: it keeps the message and ends its
 // goroutine, as a real one does.
 type fatalRecorder struct {
@@ -69,10 +87,7 @@ type fatalRecorder struct {
 }
 
 func (r *fatalRecorder) Deadline() (time.Time, bool) {
-	if !r.deadline.IsZero() {
-		return r.deadline, true
-	}
-	return r.T.Deadline()
+	return (isolatedTestDeadline{r.T, r.deadline}).Deadline()
 }
 
 func (r *fatalRecorder) Fatalf(format string, args ...any) {
@@ -186,5 +201,83 @@ func TestIsolatedTestReportsChildTimeout(t *testing.T) {
 	failure := recorder.run(NewIsolatedTest(t.Name()).Env(child, "1"))
 	if !strings.Contains(failure, "panic: test timed out") || !strings.Contains(failure, "."+t.Name()+"(") {
 		t.Fatalf("missing child timeout or stack:\n%s", failure)
+	}
+}
+
+// #2421: waiting for the output pipes before killing descendants turns a
+// successful test into a timeout when a descendant inherits both streams.
+func TestIsolatedTestTerminatesDescendantHoldingOutputOnExit(t *testing.T) {
+	const address = "MJ_TEST_ISOLATED_OUTPUT_ADDR"
+	const descendant = "MJ_TEST_ISOLATED_OUTPUT_DESCENDANT"
+	const stdout, stderr = "isolated stdout complete", "isolated stderr complete"
+	if addr := os.Getenv(address); addr != "" {
+		if os.Getenv(descendant) != "" {
+			conn, err := net.Dial("tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if _, err := conn.Write([]byte{1}); err != nil {
+				t.Fatal(err)
+			}
+			// The child uses the remaining standard handle for readiness.
+			if _, err := os.Stdin.Write([]byte{1}); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Minute)
+			return
+		}
+
+		ready, signal, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ready.Close()
+		cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(os.Environ(), descendant+"=1")
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = signal, os.Stdout, os.Stderr
+		err = cmd.Start()
+		_ = signal.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Exit without waiting only after the descendant has connected.
+		if _, err := io.ReadFull(ready, make([]byte, 1)); err != nil {
+			t.Fatalf("descendant readiness: %v", err)
+		}
+		fmt.Println(stdout)
+		fmt.Fprintln(os.Stderr, stderr)
+		return
+	}
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	// The descendant must not have time to exit naturally.
+	parent := isolatedTestDeadline{t, time.Now().Add(10 * time.Second)}
+	output := NewIsolatedTest(t.Name()).Env(address, listener.Addr().String()).Run(parent)
+	if !strings.Contains(string(output.Stdout), stdout) || !strings.Contains(string(output.Stderr), stderr) {
+		t.Fatalf("missing child output: stdout %q, stderr %q", output.Stdout, output.Stderr)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	if err := listener.(*net.TCPListener).SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	var b [1]byte
+	if _, err := io.ReadFull(conn, b[:]); err != nil || b[0] != 1 {
+		t.Fatalf("descendant readiness: %v, %v", b, err)
+	}
+	if n, err := conn.Read(b[:]); n != 0 || err != io.EOF {
+		t.Fatalf("descendant connection: read %d, %v, want EOF", n, err)
 	}
 }

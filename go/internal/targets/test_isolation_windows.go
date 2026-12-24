@@ -3,36 +3,62 @@
 package targets
 
 import (
-	"context"
+	"fmt"
+	"os"
 	"os/exec"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"golang.org/x/sys/windows"
 )
 
-func runIsolated(ctx context.Context, command *exec.Cmd) error {
-	job, err := core.SpawnOwnedChild(command)
-	if err != nil {
-		return err
-	}
-	defer job.Close()
-	done := make(chan error, 1)
-	go func() { done <- command.Wait() }()
-	wait := command.WaitDelay
-	if wait <= 0 {
-		wait = time.Second
-	}
-	select {
-	case err := <-done:
-		_ = job.TerminateAndWait(1, wait)
-		return err
-	case <-ctx.Done():
-		_ = job.TerminateAndWait(1, wait)
-		<-done
-		return ctx.Err()
-	}
+type isolatedJob struct {
+	job *core.OwnedJob
 }
 
-// MakeTreeWritable does nothing off Unix: a read-only file is removed there
-// without changing its permissions first.
+func startIsolatedTree(command *exec.Cmd) (*isolatedJob, error) {
+	job, err := core.SpawnChildInJob(command)
+	if err != nil {
+		// On a resume failure SpawnChildInJob kills the suspended child
+		// but leaves its process handle and pipe readers to the caller.
+		if command.Process != nil {
+			_ = command.Wait()
+		}
+		return nil, err
+	}
+	return &isolatedJob{job: job}, nil
+}
+
+func waitForIsolatedExit(process *os.Process) error {
+	var event uint32
+	var waitErr error
+	err := process.WithHandle(func(h uintptr) {
+		event, waitErr = windows.WaitForSingleObject(windows.Handle(h), windows.INFINITE)
+	})
+	if err != nil {
+		return fmt.Errorf("access isolated child handle: %w", err)
+	}
+	if waitErr != nil {
+		return fmt.Errorf("wait for isolated child: %w", waitErr)
+	}
+	if event != windows.WAIT_OBJECT_0 {
+		return fmt.Errorf("wait for isolated child: unexpected result %d", event)
+	}
+	return nil
+}
+
+func (j *isolatedJob) kill(waitDelay time.Duration) error {
+	if waitDelay <= 0 {
+		waitDelay = 2 * time.Second
+	}
+	// Trigger kill-on-close even if termination failed, before joining
+	// the exit observer or waiting for inherited output handles.
+	defer j.close()
+	return j.job.TerminateAndWait(1, waitDelay)
+}
+
+func (j *isolatedJob) close() { j.job.Close() }
+
+// MakeTreeWritable does nothing on Windows: a read-only file is removed
+// there without changing its permissions first.
 func MakeTreeWritable(string) {}

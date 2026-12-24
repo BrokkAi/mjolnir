@@ -249,6 +249,34 @@ func (t *IsolatedTest) output(ctx context.Context) (core.ProcessOutput, error) {
 	return t.requireRan(output)
 }
 
+// Observe the leader without reaping it or waiting for output. Descendants
+// may keep both pipes open until we kill the tree, and on Unix reaping the
+// leader first would allow its process group ID to be recycled.
+func runIsolated(ctx context.Context, command *exec.Cmd) error {
+	tree, err := startIsolatedTree(command)
+	if err != nil {
+		return err
+	}
+	defer tree.close()
+	exited := make(chan error, 1)
+	go func() { exited <- waitForIsolatedExit(command.Process) }()
+	var canceled error
+	select {
+	case err = <-exited:
+	case <-ctx.Done():
+		canceled = ctx.Err()
+	}
+	killErr := tree.kill(command.WaitDelay)
+	if canceled != nil {
+		err = <-exited
+	}
+	waitErr := command.Wait()
+	if cause := errors.Join(canceled, err, killErr); cause != nil {
+		return cause
+	}
+	return waitErr
+}
+
 // requireRan is an error when the child exited successfully without running the
 // selected test. Go's test binary exits 0 when -test.run matches nothing, so
 // a misspelled or renamed selection would otherwise skip the isolated body
