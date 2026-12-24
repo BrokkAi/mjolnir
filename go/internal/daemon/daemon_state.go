@@ -756,7 +756,8 @@ type readySession struct {
 // Hold the delivery reservation until worker acceptance, never across the
 // wait for a destination to appear. Each attempt uses the current actor.
 func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string, commandID string, moveOrigin *string) (readySession, *async.Mutex[struct{}], error) {
-	deadline := time.Now().Add(30 * time.Minute)
+	const readyWithin = 30 * time.Minute
+	deadline := time.Now().Add(readyWithin)
 	// One attempt: the delivery gate is held for it, and handed to the caller
 	// only with a ready session.
 	type attempt struct {
@@ -766,6 +767,10 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 		// checkDeadline: the attempt found the session not ready yet, so the
 		// wait is bounded; a Move still owning the source only waits.
 		checkDeadline bool
+		// storeOutage: the daemon cannot read its own store, so the session
+		// cannot become ready. The session's actor reports that; the wait
+		// goes on, and its time starts again when the outage ends.
+		storeOutage bool
 		// parked: the session has to be started first, without the gate, which
 		// a Move that waits for the session's lifecycle may hold.
 		parked bool
@@ -813,8 +818,8 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 				if view.Error != nil && view.Error.Kind == wiretypes.ViewErrorKindTargetMissing {
 					return attempt{}, fmt.Errorf("session %s lost its target: %s", sessionID, view.Error.Detail())
 				}
-				if err := storeOutage(view.Error); err != nil {
-					return attempt{}, err
+				if storeOutage(view.Error) != nil {
+					return attempt{storeOutage: true}, nil
 				}
 				if view.Connected && view.Snapshot != nil && view.Snapshot.Operational.Get().NativeSessionIsReady() {
 					operational := view.Snapshot.Operational.Get()
@@ -848,6 +853,9 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 			// Another request started it, or an operation such as a close took
 			// it, since it was read: the next attempt sees which.
 			tried.checkDeadline = true
+		}
+		if tried.storeOutage {
+			deadline = time.Now().Add(readyWithin)
 		}
 		if tried.checkDeadline && !time.Now().Before(deadline) {
 			return readySession{}, nil, fmt.Errorf("session %s was not ready for its hand-off within 30 minutes", sessionID)
