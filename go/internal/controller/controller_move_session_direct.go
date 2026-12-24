@@ -214,6 +214,7 @@ func transferMoveSnapshotToDestination(ctx context.Context, operation *core.Move
 				operation.GrantedKeys,
 				[]*core.TargetsTargetLocator{source, destination},
 				executor,
+				nil,
 			)
 		}
 		operation.UpdatedAt = now()

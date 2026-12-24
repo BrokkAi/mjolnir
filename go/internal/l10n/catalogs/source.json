@@ -16332,7 +16332,7 @@
         "internal/daemon/daemon_resume.go"
       ]
     },
-    "Session %s was lost because its managed target no longer exists; its record was removed. Its checkout has uncommitted changes, so it was kept at %s.": {
+    "Session %s was lost because its managed target no longer exists; its record was removed. Its checkout has uncommitted changes, or commits or stashes in a submodule that are nowhere else, so it was kept at %s.": {
       "in": [
         "internal/daemon/daemon_resume.go"
       ]

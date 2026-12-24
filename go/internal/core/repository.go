@@ -491,11 +491,12 @@ func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) 
 	if err != nil {
 		return directoryRoots{}, err
 	}
+	// Files whose repository is gone can still be used as a plain directory.
+	if ReadGitRepositoryAbsence(output.Status, output.Stderr) != GitRepositoryNotAbsent {
+		return directoryRoots{}, RepositoryUnavailableNotRepository{Path: path}
+	}
 	if output.Status == 128 {
 		diagnostic := strings.TrimSpace(fromUTF8Lossy(output.Stderr))
-		if strings.HasPrefix(diagnostic, "fatal: not a git repository") {
-			return directoryRoots{}, RepositoryUnavailableNotRepository{Path: path}
-		}
 		// Remote paths cannot be inspected on the controller. Git's explicit
 		// absence diagnosis is distinct from SSH or filesystem access errors.
 		if strings.HasPrefix(diagnostic, "fatal: cannot change to '") &&
