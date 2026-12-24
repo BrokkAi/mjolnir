@@ -160,8 +160,7 @@ func runEc2ReplacementSwapPhase(ctx context.Context, r *RuntimeState, row core.E
 	if d.prestageFunc != nil {
 		d.prestageFunc(ctx, row)
 	}
-	updated, changed, err := ec2SwapCleanCAS(row, core.Ec2ReplacementPhaseResumingSessions, nil, d)
-	return updated, changed, err
+	return ec2SwapCleanCAS(row, core.Ec2ReplacementPhaseResumingSessions, nil, d)
 }
 
 func runEc2ReplacementCleanOldHostPhase(ctx context.Context, row core.Ec2HostReplacementRecord, d ec2SwapCleanDeps) (core.Ec2HostReplacementRecord, error) {

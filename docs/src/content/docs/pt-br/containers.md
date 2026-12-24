@@ -42,11 +42,11 @@ pela rede. Uma sessão local que executa o agente em um diretório desta máquin
 ainda pode ser movida ou retomada em um contêiner: o Mjolnir tira um novo
 snapshot dessa cópia de trabalho, o contêiner clona o próprio remoto de rede da
 cópia de trabalho, e o snapshot restaura os commits sem push da cópia de
-trabalho e os arquivos preparados, não preparados e não rastreados dela sobre o
+trabalho e as alterações preparadas e não preparadas dela em arquivos rastreados sobre o
 clone em `/workspace/<session id>/<directory name>`. Cada sessão recebe o
 próprio diretório em `/workspace`, de modo que duas sessões em um mesmo host
 nunca trabalham no mesmo caminho; as sessões cujo contêiner foi criado antes
-desta versão mantêm o `/workspace` compartilhado. Os arquivos que o Git ignora e
+desta versão mantêm o `/workspace` compartilhado. Os arquivos não rastreados, os que o Git ignora e
 tudo o que está fora da cópia de trabalho não são levados, e uma cópia de
 trabalho sem remoto de rede não pode se tornar um espaço de trabalho de
 contêiner. Consulte

@@ -248,7 +248,12 @@ export function configureLanguage(choice: string | undefined): Promise<void> {
   return show(language);
 }
 
-function subscribe(listener: () => void): () => void {
+/**
+ * Run `listener` each time the active language changes, once `activeLanguage`
+ * answers the new one: a cache of text the daemon worded for one language
+ * empties itself here. Returns the unsubscribe function.
+ */
+export function onLanguageChange(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
@@ -259,5 +264,5 @@ function subscribe(listener: () => void): () => void {
  * translated string from the previous language survives.
  */
 export function useLanguage(): Language {
-  return useSyncExternalStore(subscribe, activeLanguage);
+  return useSyncExternalStore(onLanguageChange, activeLanguage);
 }
