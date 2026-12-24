@@ -69,7 +69,7 @@ export type ConnectRemoteResult =
   | { status: 'cancelled' }
   | { status: 'error'; error: string };
 
-export interface ConnectionsOptions {
+interface ConnectionsOptions {
   fetch: Fetch;
   /** Finds the address that answers for a remote being added. */
   probe: Probe;

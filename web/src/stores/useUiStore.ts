@@ -102,8 +102,6 @@ export interface PriorityAnchor {
 /** Priority's two views: everything chronologically, or Decision Cards grouped by session. */
 export type PriorityTab = 'activity' | 'notifications';
 
-export type RouteName = Route['name'];
-
 const ID = '[A-Za-z0-9_-]+';
 const ROUTE_PATTERNS: [RegExp, (m: string[]) => Route][] = [
   [new RegExp(`^subagents/(${ID})/(${ID})$`), ([p, s]) => ({ name: 'conversation', sessionId: s, subagentParentId: p })],

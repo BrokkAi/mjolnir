@@ -24,6 +24,7 @@ import {
   decisionSessionStatusLabel,
   openRouteFor,
   priorityDestination,
+  priorityTargetSessionId,
   relativeTime,
 } from './notificationsLogic';
 
@@ -286,7 +287,7 @@ function ActivityItem({ item, row, previous, workspaceName, now, onOpenDecision,
   }
   if (item.kind === 'failure') {
     const badge = item.failure_attention === 'unreachable' ? 'unreachable' : 'failed';
-    const detail = item.headline || (!item.historical ? row.launch_error || row.question_message || row.activity || '' : '');
+    const detail = item.headline || (!item.historical ? row.launch_error || row.activity || '' : '');
     return <li role="listitem" data-priority-entry={item.id} data-priority-session-title={sessionName} data-priority-live-failure={!item.historical ? 'true' : undefined} className={`min-w-0 break-words text-sm ${showHeader ? 'border-t border-line pt-3' : ''}`}>
       {header(badgeLabel(badge), item.historical ? undefined : badge)}
       {detail && <MarkdownContent compact className={item.headline ? 'font-semibold' : 'line-clamp-3'} text={detail} />}
@@ -626,11 +627,12 @@ export default function NotificationsView({ emptyAction }: NotificationsViewProp
                     </ActionCardShell>}</li>;
                   }
                   if (item.kind === 'elicitation' && item.form) {
+                    const holder = priorityTargetSessionId(item);
                     const notificationCard: NotificationCard = {
-                      badge: 'needs_input', entries: [], dismissal: null, holder: item.form.holder, has_decision_form: true,
+                      badge: 'needs_input', entries: [], dismissal: null, holder, has_decision_form: true,
                       form: { source: 'elicitation', request_id: item.form.request_id, raised_at_ms: item.form.raised_at_ms, message: item.form.message },
                     };
-                    const formRow = { ...row, form_holder: item.target_session_id || item.form.holder, notification_card: notificationCard };
+                    const formRow = { ...row, form_holder: holder, notification_card: notificationCard };
                     return <li key={item.id} {...shared}><InlineElicitationCard row={formRow} workspaceName={workspaceName} now={now} active={id === activeId} onSkip={item.actions.skip ? () => skip(item) : undefined} /></li>;
                   }
                   return <li key={item.id} {...shared}><FollowUpCard item={item} row={row} workspaceName={workspaceName} now={now} active={id === activeId} onSkip={() => skip(item)} /></li>;

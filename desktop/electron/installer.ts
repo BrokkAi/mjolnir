@@ -12,7 +12,7 @@ import { t, tf } from './l10n.ts';
 
 const SCRIPTS = 'https://raw.githubusercontent.com/BrokkAi/mjolnir/master';
 
-export interface InstallerCommand {
+interface InstallerCommand {
   url: string;
   program: string;
   args: string[];
