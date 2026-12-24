@@ -534,10 +534,10 @@ func TestCancelledLeaseRequestIsSkippedBeforeSync(t *testing.T) {
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 	smFailIfTheActorStalls(t, "cancelled lease blocked the actor")
-	actor, leaseID, connection := smLeaseALiveActor(t)
-	log := filepath.Join(actor.relayRoot, core.RelayRequestLog)
+	relayRoot := smRelayRoot(t)
+	actor, _ := smActorWithoutLoop(t, relayRoot)
 	syncs := func() int {
-		text, err := os.ReadFile(log)
+		text, err := os.ReadFile(filepath.Join(relayRoot, core.RelayRequestLog))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -549,40 +549,45 @@ func TestCancelledLeaseRequestIsSkippedBeforeSync(t *testing.T) {
 		}
 		return attached
 	}
+	requestLease := func(reply *async.OneshotSender[async.Result[*ManagedSessionLease]]) {
+		actor.handleCommand(ActorCommandLease{
+			Returns:   actor.releases,
+			Admission: store.RelayAdmission(core.LeasedRelaySession),
+			Reply:     reply,
+			Mode:      LeaseModeNormal{},
+		})
+	}
+	sync := func() error {
+		reply, response := async.NewOneshot[error]()
+		actor.handleCommand(ActorCommandSync{Reply: reply})
+		return smMustRecv(t, response, 30*time.Second, "the sync was answered")
+	}
 	before := syncs()
-	smReturn(t, actor, leaseID, connection)
-	abandoned := smLease(t, actor)
+	reply, abandoned := async.NewOneshot[async.Result[*ManagedSessionLease]]()
 	abandoned.Drop()
-	syncReply, syncResponse := async.NewOneshot[error]()
-	if err := actor.commands.TrySend(ActorCommandSync{Reply: syncReply}); err != nil {
-		t.Fatal(err)
+	requestLease(reply)
+	if got := syncs(); got != before {
+		t.Fatalf("syncs = %d, want %d: an abandoned request may not contact the worker", got, before)
 	}
-	if err := smMustRecv(t, syncResponse, 30*time.Second, "the sync was answered"); err != nil {
+	if err := sync(); err != nil {
 		t.Fatal(err)
-	}
-	if got := syncs(); got != before+1 {
-		t.Fatalf("syncs = %d, want %d: only the explicit Sync may contact the worker", got, before+1)
 	}
 	// Also cancel after the actor has sent a successful grant but before the
 	// receiver consumes it. A lease that nobody takes returns itself.
-	granted := smLease(t, actor)
-	syncReply, synced := async.NewOneshot[error]()
-	if err := actor.commands.Send(context.Background(), ActorCommandSync{Reply: syncReply}); err != nil {
-		t.Fatal(err)
-	}
-	if err := smMustRecv(t, synced, 30*time.Second, "the sync was answered"); err == nil {
+	reply, granted := async.NewOneshot[async.Result[*ManagedSessionLease]]()
+	requestLease(reply)
+	if err := sync(); err == nil {
 		t.Fatal("the grant must be active before its receiver is dropped")
 	}
-	lease := smMustRecv(t, granted, time.Second, "the grant").Value
-	lease.Close()
-	syncReply, synced = async.NewOneshot[error]()
-	if err := actor.commands.Send(context.Background(), ActorCommandSync{Reply: syncReply}); err != nil {
+	smMustRecv(t, granted, 30*time.Second, "the grant").Value.Close()
+	returned, ok, _ := actor.releases.TryRecv()
+	if !ok {
+		t.Fatal("the dropped grant did not return its connection")
+	}
+	actor.handleReturned(returned)
+	if err := sync(); err != nil {
 		t.Fatal(err)
 	}
-	if err := smMustRecv(t, synced, 5*time.Second, "the sync after the dropped grant"); err != nil {
-		t.Fatal(err)
-	}
-	actor.retirement.SendReplace(true)
 }
 
 func TestFullLeasedQueueRefusesExcessAndStillProcessesRelease(t *testing.T) {
@@ -697,6 +702,30 @@ func TestReturnedLeasePublishesWhatItLearnedWhileItHeldTheConnection(t *testing.
 	}
 }
 
+// smActorWithoutLoop is an actor connected to a live relay in relayRoot. The
+// test is the actor's loop: it calls the handlers itself, so no scheduled
+// sync can come between them.
+func smActorWithoutLoop(t *testing.T, relayRoot string) (*sessionActor, *async.WatchReceiver[client.ManagedSessionView]) {
+	t.Helper()
+	RegisterLeasedRelaySession()
+	target := LeasedRelayTarget(relayRoot)
+	_, commands := async.NewMpsc[ActorCommand](1)
+	_, retirement := async.NewWatch(false)
+	viewTx, views := async.NewWatch(client.ManagedSessionView{})
+	updates, _ := CoalescedUpdateChannel()
+	_, recovery := async.NewWatch(target.WorkerRecovery)
+	actor := newSessionActor(t.Context(), target, NewActorCommandQueue(commands, target.SessionID), async.NewUnbounded[ReturnedConnection](), retirement, viewTx, updates, recovery)
+	t.Cleanup(func() {
+		actor.shutdown()
+		WaitForRelayProxiesForTest(t)
+	})
+	actor.handleTick()
+	if actor.connection == nil || views.Borrow().Snapshot == nil {
+		t.Fatal("the first tick did not connect and publish")
+	}
+	return actor, views
+}
+
 // Hard-won: 0dcc357a49: a turn that ended while a live sync caught the
 // projection up stayed "in flight" for every reader, and its quota stop was
 // never recovered, until some later event arrived.
@@ -708,23 +737,9 @@ func TestATickPublishesWhatALiveSyncCatchUpApplied(t *testing.T) {
 	}
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
-	RegisterLeasedRelaySession()
-	defer WaitForRelayProxiesForTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	target := LeasedRelayTarget(smRelayRoot(t))
-	_, commands := async.NewMpsc[ActorCommand](1)
-	_, retirement := async.NewWatch(false)
-	viewTx, views := async.NewWatch(client.ManagedSessionView{})
-	updates, _ := CoalescedUpdateChannel()
-	_, recovery := async.NewWatch(target.WorkerRecovery)
-	// The test is the actor's loop, so nothing else can sync in between.
-	actor := newSessionActor(ctx, target, NewActorCommandQueue(commands, target.SessionID), async.NewUnbounded[ReturnedConnection](), retirement, viewTx, updates, recovery)
-	defer actor.shutdown()
-	actor.handleTick()
-	if actor.connection == nil || views.Borrow().Snapshot == nil {
-		t.Fatal("the first tick did not connect and publish")
-	}
+	actor, views := smActorWithoutLoop(t, smRelayRoot(t))
 
 	ordinal, err := actor.connection.SubmitAccepted(ctx, smNewCommandID(t, "prompt"), smPrompt("hello"))
 	if err != nil {
