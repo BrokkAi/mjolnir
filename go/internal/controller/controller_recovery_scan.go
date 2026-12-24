@@ -207,8 +207,7 @@ func (c *Controller) finishOrphanScan(scan *core.RecoveryScan, allInstances bool
 	})
 	scan.Candidates = mergeRecoveryEC2(scan.Candidates, c.Config.Targets)
 	scan.Candidates = slices.CompactFunc(scan.Candidates, func(right, left core.RecoveryCandidate) bool {
-		_, ec2 := left.Locator.(core.TargetLocatorAwsEc2)
-		return !ec2 && left.SessionID == right.SessionID && left.TargetTemplateID == right.TargetTemplateID
+		return left.SessionID == right.SessionID && left.TargetTemplateID == right.TargetTemplateID
 	})
 	if !allInstances {
 		restrictToInstance(scan)

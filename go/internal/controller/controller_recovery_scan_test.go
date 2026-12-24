@@ -1312,6 +1312,7 @@ aws_secret_access_key = fixture
 		describes, reads        int
 		failLogin, denyDescribe string
 		hidden, namedScan       bool
+		duplicateInstance       bool
 		marker, address         string
 		unmarked                bool
 		others                  []string
@@ -1329,6 +1330,7 @@ aws_secret_access_key = fixture
 		{name: "first address missing", targets: []core.TargetTemplateAwsEc2{dns, template}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "ubuntu@", unmarked: true, address: "10.0.0.7"},
 		{name: "renamed target", targets: []core.TargetTemplateAwsEc2{template, admin, large, alias}, rows: []string{"a"}, describes: 3, reads: 3, marker: "old", others: []string{"b", "c", "d"}},
 		{name: "named scan", targets: []core.TargetTemplateAwsEc2{template, admin}, rows: []string{"a"}, describes: 1, reads: 1, failLogin: "ubuntu@", namedScan: true, unmarked: true},
+		{name: "duplicate session tag in one target", targets: []core.TargetTemplateAwsEc2{template}, rows: []string{"a"}, describes: 1, reads: 2, duplicateInstance: true, marker: "a"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var described atomic.Int64
@@ -1357,6 +1359,9 @@ aws_secret_access_key = fixture
 					instanceID = "i-0123456789abcdef3"
 				}
 				workers := worker(instanceID, sessionID, identity.String(), "<privateIpAddress>10.0.0.7</privateIpAddress><ipAddress>192.0.2.7</ipAddress>")
+				if test.duplicateInstance {
+					workers += worker("i-0123456789abcdef9", sessionID, identity.String(), "<privateIpAddress>10.0.0.8</privateIpAddress><ipAddress>192.0.2.8</ipAddress>")
+				}
 				if test.hidden {
 					workers += worker("i-0123456789abcdef1", "1123456789abcdef0123456789abcdef", "other", "")
 				}
