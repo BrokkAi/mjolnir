@@ -5759,6 +5759,7 @@
     "the session's worker did not answer: %s": "el worker de la sesión no respondió: %s",
     "the suspension did not finish": "la suspensión no terminó",
     "the target's permission mode decides it": "lo decide el modo de permisos del destino",
+    "the terminal closed while the dashboard was open": "el terminal se cerró mientras el tablero estaba abierto",
     "the tool call %s ran for %s, with no activity from the harness for %s, which is past the limit on a single tool call, so mj failed the turn. Raise or remove that limit with %s (milliseconds, 0 removes it)": "la llamada a herramienta %s se ejecutó durante %s, sin actividad del harness durante %s, lo que supera el límite de una sola llamada a herramienta, así que mj dio el turno por fallido. Aumenta o quita ese límite con %s (milisegundos, 0 lo quita)",
     "the turn ended as %s": "el turno terminó como %s",
     "the workspace name \"default\" is reserved: it holds sessions made before Mjolnir had workspaces; choose another name": "el nombre de espacio de trabajo \"default\" está reservado: contiene las sesiones creadas antes de que Mjolnir tuviera espacios de trabajo; elige otro nombre",

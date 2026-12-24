@@ -754,7 +754,7 @@ loop:
 		// That includes a quit still waiting for its saves, which this cut
 		// short; a quit that has finished leaves the loop by its own way out.
 		// A restart goes on to the upgraded executable.
-		return nil, errors.New("the terminal closed while the dashboard was open") //l10n:ignore the terminal that would show it is gone
+		return nil, l10n.Errorf("the terminal closed while the dashboard was open")
 	}
 	return exit, err
 }

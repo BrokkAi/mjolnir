@@ -26985,6 +26985,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "the terminal closed while the dashboard was open": {
+      "in": [
+        "internal/cli/dashboard_run.go"
+      ]
+    },
     "the tool call %s ran for %s, with no activity from the harness for %s, which is past the limit on a single tool call, so mj failed the turn. Raise or remove that limit with %s (milliseconds, 0 removes it)": {
       "in": [
         "internal/worker/acp_drive.go"
