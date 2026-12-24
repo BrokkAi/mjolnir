@@ -350,14 +350,14 @@ esac
 			t.Error("wake did not finish after release")
 		}
 	})
-	go func() { defer close(finished); done <- state.UnparkSubagent(ctx, child.ID) }()
+	go func() { defer close(finished); done <- state.UnparkSession(ctx, child.ID) }()
 	pollDaemonTest(t, daemonTestWait, "wake helper upload", func() bool { _, err := os.Stat(marker); return err == nil })
 	if labels := core.UpgradeGate().ActiveLabels(); len(labels) != 0 {
 		t.Fatalf("wake upload held upgrade admission: %v", labels)
 	}
 	waiterCtx, cancelWaiter := context.WithCancel(ctx)
 	waiterDone := make(chan error, 1)
-	go func() { waiterDone <- state.UnparkSubagent(waiterCtx, child.ID) }()
+	go func() { waiterDone <- state.UnparkSession(waiterCtx, child.ID) }()
 	select {
 	case err := <-waiterDone:
 		t.Fatalf("second wake did not join preparation: %v", err)
@@ -377,7 +377,7 @@ esac
 		t.Fatalf("preparation uploads = %q, %v", upload, err)
 	}
 	joinedDone := make(chan error, 1)
-	go func() { joinedDone <- state.UnparkSubagent(ctx, child.ID) }()
+	go func() { joinedDone <- state.UnparkSession(ctx, child.ID) }()
 	select {
 	case err := <-joinedDone:
 		t.Fatalf("joined wake returned before preparation ended: %v", err)
@@ -385,7 +385,7 @@ esac
 	}
 	core.UpgradeGate().BeginDraining()
 	defer core.UpgradeGate().ExpireDrainForTest()
-	if err := state.UnparkSubagent(ctx, child.ID); err == nil {
+	if err := state.UnparkSession(ctx, child.ID); err == nil {
 		t.Fatal("wake admitted during handoff")
 	} else if refusal, ok := core.RefusalOf(err); !ok {
 		t.Fatalf("wake during handoff = %v", err)
@@ -675,7 +675,7 @@ esac
 			t.Error("wake did not finish")
 		}
 	})
-	go func() { defer close(finished); done <- state.UnparkSubagent(ctx, child.ID) }()
+	go func() { defer close(finished); done <- state.UnparkSession(ctx, child.ID) }()
 	deadline := time.NewTimer(10 * time.Second)
 	defer deadline.Stop()
 	tick := time.NewTicker(10 * time.Millisecond)
@@ -815,7 +815,7 @@ esac
 		owner.lifecycleIntents[child.ID] = append(owner.lifecycleIntents[child.ID], person)
 		return struct{}{}
 	})
-	err = state.UnparkSubagent(ctx, child.ID)
+	err = state.UnparkSession(ctx, child.ID)
 	(&lifecycleIntent{state: state, sessionID: child.ID, ticket: person}).Drop()
 	if err == nil || !strings.Contains(err.Error(), "a person's lifecycle request is waiting") {
 		t.Fatalf("wake with a person waiting: %v", err)
@@ -833,7 +833,7 @@ esac
 	defer cancelFirst()
 	first, second := make(chan error, 1), make(chan error, 1)
 	baseline := acceptance.ReceiverCount()
-	go func() { first <- state.UnparkSubagent(firstCtx, child.ID) }()
+	go func() { first <- state.UnparkSession(firstCtx, child.ID) }()
 	pollDaemonTest(t, daemonTestWait, "first wake joins lifecycle", func() bool {
 		select {
 		case err := <-first:
@@ -843,7 +843,7 @@ esac
 		return acceptance.ReceiverCount() > baseline
 	})
 	baseline = acceptance.ReceiverCount()
-	go func() { second <- state.UnparkSubagent(ctx, child.ID) }()
+	go func() { second <- state.UnparkSession(ctx, child.ID) }()
 	pollDaemonTest(t, daemonTestWait, "second wake joins lifecycle", func() bool {
 		select {
 		case err := <-second:
@@ -946,7 +946,7 @@ esac
 	state := testRuntimeStateLoadingTheStore(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	err = state.UnparkSubagent(ctx, child.ID)
+	err = state.UnparkSession(ctx, child.ID)
 	if err == nil || !strings.Contains(err.Error(), "fixture notice failure") {
 		t.Fatalf("wake did not reach notice removal: %v", err)
 	}
@@ -1357,7 +1357,7 @@ esac
 	if err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("wake preparation timeout = %v", err)
 	}
-	if err := state.UnparkSubagent(t.Context(), child.ID); err == nil {
+	if err := state.UnparkSession(t.Context(), child.ID); err == nil {
 		t.Fatal("wake with failed probe unexpectedly succeeded")
 	}
 	data, err := os.ReadFile(marker)
@@ -1769,7 +1769,7 @@ func TestWindowsWakeWithMissingPinnedWorkerGivesNeutralGuidance(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := testRuntimeStateLoadingTheStore(t)
-	err = state.UnparkSubagent(t.Context(), child.ID)
+	err = state.UnparkSession(t.Context(), child.ID)
 	refusal, ok := core.RefusalOf(err)
 	if !ok {
 		t.Fatalf("wake error is not a refusal: %v", err)

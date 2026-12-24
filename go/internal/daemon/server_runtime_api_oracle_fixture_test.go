@@ -91,7 +91,7 @@ func (e *oracleTestExports) setState(t *testing.T, id string, state core.Session
 		t.Fatal(err)
 	}
 }
-func (e *oracleTestExports) UnparkSubagent(_ context.Context, id string) error {
+func (e *oracleTestExports) UnparkSession(_ context.Context, id string) error {
 	e.unparks.Add(1)
 	e.mu.Lock()
 	record := e.records[id]

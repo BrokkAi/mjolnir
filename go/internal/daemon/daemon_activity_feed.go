@@ -660,9 +660,13 @@ func (h *runtimeHistory) recordActivityTransitions(next *wiretypes.RuntimeProjec
 	}
 }
 
-// Only the tracker consumes this queue. Concurrent publications append to
-// its tail. A failed commit or a racing read leaves the whole prefix intact.
-func (r *RuntimeState) flushActivity() error {
+// One consumer at a time takes from this queue: the tracker, or a park that
+// needs a session's notices stored. Concurrent publications append to its
+// tail. A failed commit or a racing read leaves the whole prefix intact;
+// stored is false after a racing read.
+func (r *RuntimeState) flushActivity() (stored bool, err error) {
+	r.activityFlush.Lock()
+	defer r.activityFlush.Unlock()
 	h := r.feed.Lock()
 	pending, latest, expected := h.pendingActivity, h.full, h.lastActivityFeed
 	r.feed.Unlock()
@@ -675,7 +679,7 @@ func (r *RuntimeState) flushActivity() error {
 		h.pendingActivity = slices.Delete(h.pendingActivity, 0, len(pending))
 		r.feed.Unlock()
 	}
-	return err
+	return feed != nil, err
 }
 
 // After the producers stop there is no competing reader or writer.
@@ -685,7 +689,8 @@ func (r *RuntimeState) drainActivity() error {
 	if _, err := r.captureRuntime(); err != nil {
 		return err
 	}
-	return r.flushActivity()
+	_, err := r.flushActivity()
+	return err
 }
 
 func runActivityFeedTracker(ctx context.Context, state *RuntimeState, cancellation context.Context) error {
@@ -697,7 +702,7 @@ func runActivityFeedTracker(ctx context.Context, state *RuntimeState, cancellati
 		if err != nil {
 			return notificationObservationDeferred{}, nil
 		}
-		err = state.flushActivity()
+		_, err = state.flushActivity()
 		admission.Release()
 		if err != nil {
 			slog.Warn("Activity reconciliation failed, retrying", "error", err)

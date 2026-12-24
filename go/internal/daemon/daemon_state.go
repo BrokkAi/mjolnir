@@ -36,6 +36,13 @@ import (
 // Consecutive failed delivery rounds before a startup step is given up.
 const startupStepAttempts uint32 = 5
 
+// startupWakeFailure is why a parked session that a queued step needs could not
+// be started.
+type startupWakeFailure struct{ cause error }
+
+func (e *startupWakeFailure) Error() string { return e.cause.Error() }
+func (e *startupWakeFailure) Unwrap() error { return e.cause }
+
 type startupQueueChanged struct{}
 
 // Rust: `Display::fmt`.
@@ -776,6 +783,9 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 		// checkDeadline: the attempt found the session not ready yet, so the
 		// wait is bounded; a Move still owning the source only waits.
 		checkDeadline bool
+		// parked: the session has to be started first, without the gate, which
+		// a Move that waits for the session's lifecycle may hold.
+		parked bool
 	}
 	for {
 		tried, err := func() (attempt, error) {
@@ -810,6 +820,8 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 			switch {
 			case !known:
 				return attempt{}, fmt.Errorf("session %s disappeared before its hand-off", sessionID)
+			case r.parkedTopLevel(sessionID):
+				return attempt{parked: true}, nil
 			case state != core.SessionStateProvisioning && state != core.SessionStateRunning &&
 				state != core.SessionStateDisconnected && state != core.SessionStateCheckpointing:
 				return attempt{}, fmt.Errorf("session %s is %s before its hand-off", sessionID, sessionStateVariantName(state))
@@ -839,6 +851,13 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 		if tried.ready {
 			return tried.handle, tried.gate, nil
 		}
+		if tried.parked {
+			// The queued step itself keeps the session from being parked again.
+			if err := r.UnparkSession(ctx, sessionID); err != nil {
+				return sessionruntime.ManagedSessionHandle{}, nil, &startupWakeFailure{cause: err}
+			}
+			continue
+		}
 		if tried.checkDeadline && !time.Now().Before(deadline) {
 			return sessionruntime.ManagedSessionHandle{}, nil, fmt.Errorf("session %s was not ready for its hand-off within 30 minutes", sessionID)
 		}
@@ -846,6 +865,15 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 			return sessionruntime.ManagedSessionHandle{}, nil, ctx.Err()
 		}
 	}
+}
+
+// parkedTopLevel is whether the session is parked and a person's input may start
+// it. A parked sub-agent is started only by a message from an agent.
+func (r *RuntimeState) parkedTopLevel(sessionID string) bool {
+	return withOwner(r, func(owner *runtimeStateOwner) bool {
+		record := owner.controller().State.Sessions.GetShared(sessionID)
+		return record != nil && record.State == core.SessionStateParked && !owner.controller().State.Subagents.ContainsKey(sessionID)
+	})
 }
 
 // Nested in `wait_for_ready_session` in Rust.
@@ -1132,6 +1160,7 @@ func (r *RuntimeState) queueStartupStepsAdmitted(ctx context.Context, sessionID 
 		}
 		if submit {
 			switch {
+			case r.parkedTopLevel(sessionID):
 			case known && (state == core.SessionStateProvisioning || state == core.SessionStateRunning ||
 				state == core.SessionStateDisconnected || state == core.SessionStateCheckpointing):
 			case known:
@@ -2003,14 +2032,18 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 		ready, gate, err := r.waitForReadySession(cancel, sessionID, step.CommandID, moveOrigin)
 		if err != nil {
 			var changed *startupQueueChanged
+			var wake *startupWakeFailure
 			var refused client.Refused
+			// A handoff or a cancelled wake is tried again; any other failure
+			// to start the session gives the prompt back to the person.
+			wakeFailed := errors.As(err, &wake) && !isUpgradeHandoffRefusal(err) && !errors.Is(err, core.ErrOperationCancelled)
 			switch {
 			case cancel.Err() != nil:
 				r.failStartupQueue(ctx, sessionID, "the daemon stopped before the session was ready")
 				return false
 			case errors.As(err, &changed):
 				return true
-			case errors.As(err, &refused) && step.Phase == "pending" && step.GroupID == nil:
+			case (wakeFailed || errors.As(err, &refused)) && step.Phase == "pending" && step.GroupID == nil:
 				if prompt, ok := decoded.(store.StartupStepPrompt); ok {
 					if recovery := r.returnStartupPromptToDraft(ctx, sessionID, step.CommandID, promptDraftText(prompt), errorChainText(err)); recovery != nil {
 						r.failStartupQueue(ctx, sessionID, fmt.Sprintf("draft recovery remains saved: %s", errorChainText(recovery)))

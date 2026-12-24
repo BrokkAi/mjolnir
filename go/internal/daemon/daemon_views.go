@@ -304,6 +304,12 @@ func runtimeStateActiveLifecyclesWith(owner *runtimeStateOwner) ([]wiretypes.Run
 		if !active.isVisible() {
 			continue
 		}
+		// An idle top-level session looks the same until it is parked. Its
+		// worker still answers, and the park reads from this projection
+		// whether the session's work is complete, which an operation hides.
+		if active.kind == lifecycleKindPark && !ctrl.State.Subagents.ContainsKey(sessionID) {
+			continue
+		}
 		// Waking a top-level session is visible progress, but input can join
 		// it, unlike a Resume.
 		if active.kind == lifecycleKindUnpark && !ctrl.State.Subagents.ContainsKey(sessionID) {
