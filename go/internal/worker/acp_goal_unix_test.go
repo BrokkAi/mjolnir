@@ -30,6 +30,7 @@ import (
 
 const goalRecoveryScript = `
 import json, os, sys, time
+parent = os.getppid()
 asking = os.environ['ASKING'] == 'true'
 running = os.environ['RUNNING'] == 'true'
 open_method = 'session/' + os.environ['OPEN_METHOD']
@@ -63,7 +64,8 @@ for line in sys.stdin:
             assert p['expectedGoal']=={'objective':'finish campaign','createdAt':123}
             with open('resumes','a') as f: f.write('resume\n')
             if os.environ.get('WAIT_FOR_CUT') == 'true':
-                while not os.path.exists('release-resume'): time.sleep(0.01)
+                # Also ends once the test removed the directory, or died.
+                while os.path.exists('resumes') and os.getppid() == parent and not os.path.exists('release-resume'): time.sleep(0.01)
             if os.environ.get('REJECT_CODE'):
                 emit({'jsonrpc':'2.0','id':ident,'error':{'code':int(os.environ['REJECT_CODE']),'message':'recorded rejection'}})
                 continue
@@ -346,7 +348,34 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 			sendTestCommand(requests, CommandRequestPrompt{RequestID: "queued-work", Prompt: []schema.ContentBlock{acpTestsText("queued work")}})
 		}
 		runtime := make(chan error, 1)
-		go func() { runtime <- Run(spec, requests.rx, RuntimeEventSenderFrom(eventsQueue)) }()
+		ended := make(chan struct{})
+		go func() {
+			defer close(ended)
+			runtime <- Run(spec, requests.rx, RuntimeEventSenderFrom(eventsQueue))
+		}()
+		// A failed test stops the runtime and its bridge before their
+		// directory is removed.
+		t.Cleanup(func() {
+			select {
+			case <-ended:
+				return
+			default:
+			}
+			_ = os.WriteFile(filepath.Join(root, "release-resume"), nil, 0o644)
+			requests.rx.Close()
+			deadline := time.After(ioTimeout)
+			for {
+				select {
+				case <-events.Ready():
+					events.TryRecv()
+				case <-ended:
+					return
+				case <-deadline:
+					t.Error("the runtime did not stop during cleanup")
+					return
+				}
+			}
+		})
 		if refuseOpen {
 			// Rust reads events until the runtime drops its sender; Run never
 			// closes events, so read until it returns and then drain what it
