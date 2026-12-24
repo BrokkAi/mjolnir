@@ -134,7 +134,8 @@ func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
 	executor.deadBeforeStart.Store(true)
 	executor.started = true
 	parkAdmission := store.SessionAdmission(core.LatchRelaySession)
-	deadPark := IdlePark{Mode: IdleParkDeadWorker, Recheck: func() (string, error) { return "", nil }}
+	deadPark := IdlePark{Mode: IdleParkDeadWorker, Recheck: func() (string, error) { return "", nil },
+		TookIn: func(_ string, notices *core.NotificationStack) bool { return len(notices.Entries) == 0 }}
 	idle := (&core.RelaySnapshot{Execution: core.RelayExecutionStateIdle, LatestDigest: core.RelayEventGenesisDigest}).OperationalState()
 	for _, test := range []struct {
 		reason string
@@ -144,6 +145,9 @@ func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
 		{"does not end with", func(s *core.RelayOperationalState) { s.LatestOrdinal = 1 }},
 		// It ends at the same place in another history.
 		{"does not end with", func(s *core.RelayOperationalState) { s.LatestDigest = strings.Repeat("2", 64) }},
+		{"not in the Activity feed", func(s *core.RelayOperationalState) {
+			s.NotificationStack.Entries = []core.NotificationStackEntry{{CompletedOrdinal: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}
+		}},
 		{"a review", func(s *core.RelayOperationalState) { s.ReviewOpen = true }},
 		{"the nightly build", func(s *core.RelayOperationalState) {
 			s.ParkInquiry = &core.ParkInquiry{State: core.ParkStateWaiting, WaitingFor: "the nightly build"}

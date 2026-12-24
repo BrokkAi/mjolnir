@@ -40,7 +40,7 @@ func TestClaudeRecoveryChecksTheLaunchDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := testRuntimeStateLoadingTheStore(t)
-	feedCompletion(t, state, id, 7)
+	decideWorkComplete(t, id, store.WorkCompleteStateOpen, 7)
 	offer := func() bool {
 		return state.offerDeadWorkerPark(t.Context(), id, record.Target, core.ProcessExecutor{}) != nil
 	}

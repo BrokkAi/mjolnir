@@ -165,6 +165,9 @@ type IdlePark struct {
 	// Settle returns once the daemon has stored what the session's view up to
 	// ordinal shows. Nothing reads the worker after it is stopped.
 	Settle func(ctx context.Context, sessionID string, ordinal uint64) error
+	// TookIn is whether the daemon has stored every unread notice of a dead
+	// worker. Only a restart of the worker shows a missing one to a person.
+	TookIn func(sessionID string, notices *core.NotificationStack) bool
 }
 
 // ParkIdleSession stops the worker of a top-level session that nobody uses,
@@ -324,6 +327,8 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 					// A prompt it accepted or a turn it ran. Only a restart
 					// shows that to a person.
 					refused = "the dead worker's journal does not end with the last event that was read"
+				case !request.idle.TookIn(sessionID, &stopped.NotificationStack):
+					refused = "a notice of the dead worker is not in the Activity feed"
 				default:
 					refused = stopped.UnaskedParkBlocker(session.HarnessKind)
 				}

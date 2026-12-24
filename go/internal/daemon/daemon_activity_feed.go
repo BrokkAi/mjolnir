@@ -65,15 +65,28 @@ func (r *RuntimeState) initActivity(activity *store.ActivityState) error {
 	return nil
 }
 
-// hasCompletion is whether the feed took in the session's completion at
-// ordinal. Its row stays until it is read, and then the cutoff covers it.
-func (o *activityOwner) hasCompletion(sessionID string, ordinal uint64) bool {
+// unreadNotice is whether a notice on a session's stack is past what was read.
+func unreadNotice(entry *core.NotificationStackEntry, cutoff, legacyImportant uint64) bool {
+	return entry.ReadOrdinal() > cutoff && (entry.Kind == core.NotificationKindNeedsInput || entry.ReadOrdinal() > legacyImportant)
+}
+
+// tookIn is whether the feed holds every unread notice of a session's stack as
+// it was last published.
+func (o *activityOwner) tookIn(sessionID string, stack *core.NotificationStack) bool {
 	current := o.current.Load()
 	if current == nil {
 		return false
 	}
-	_, listed := current.state.Rows[activityKey(core.ActivityFeedEntry{Kind: core.ActivityCompletion, SessionID: sessionID, Completion: &core.NotificationStackEntry{CompletedOrdinal: ordinal}})]
-	return listed || ordinal <= max(current.state.Cutoffs[sessionID], current.state.LegacyImportant[sessionID])
+	for _, entry := range stack.Entries {
+		if !unreadNotice(&entry, current.state.Cutoffs[sessionID], current.state.LegacyImportant[sessionID]) {
+			continue
+		}
+		row, listed := current.state.Rows[activityKey(core.ActivityFeedEntry{Kind: core.ActivityCompletion, SessionID: sessionID, Completion: &entry})]
+		if !listed || row.Completion.ReadOrdinal() < entry.ReadOrdinal() {
+			return false
+		}
+	}
+	return true
 }
 
 func activityKey(e core.ActivityFeedEntry) string {

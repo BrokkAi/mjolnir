@@ -527,6 +527,16 @@ func TestDestroyingAParkedTopLevelSessionDoesNotStartItsWorker(t *testing.T) {
 	}
 }
 
+// decideWorkComplete stores that a session's completion at ordinal was judged.
+func decideWorkComplete(t *testing.T, id string, state store.WorkCompleteState, ordinal uint64) {
+	t.Helper()
+	if _, err := store.ReconcileWorkComplete(func(map[string]store.WorkCompleteRow, map[string]store.WorkCompleteSessionFact) ([]store.WorkCompleteMutation, error) {
+		return []store.WorkCompleteMutation{{SessionID: id, Row: store.WorkCompleteRow{SessionID: id, State: state, EpisodeID: "finished", CompletedOrdinal: ordinal}}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // feedCompletion lets the Activity feed take in a session's completion as an
 // unread alert.
 func feedCompletion(t *testing.T, state *RuntimeState, id string, ordinal uint64) {
@@ -563,7 +573,8 @@ func TestDeadWorkerParkRechecksPendingWorkAndInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The dead worker's journal ends where the stored projection does.
-	journal := (&core.RelaySnapshot{Execution: core.RelayExecutionStateIdle, LatestOrdinal: 9, LatestDigest: strings.Repeat("1", 64)}).OperationalState()
+	journal := (&core.RelaySnapshot{Execution: core.RelayExecutionStateIdle, LatestOrdinal: 9, LatestDigest: strings.Repeat("1", 64),
+		NotificationStack: core.NotificationStack{Revision: 8, Entries: []core.NotificationStackEntry{{CompletedOrdinal: 7, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "unread"}}}}}).OperationalState()
 	summary, err := json.Marshal(map[string]any{"operational": journal})
 	if err != nil {
 		t.Fatal(err)
@@ -604,15 +615,26 @@ func TestDeadWorkerParkRechecksPendingWorkAndInput(t *testing.T) {
 		t.Fatal("parking offered with the limit off")
 	}
 	limit(50)
-	// The daemon stored the completion but ended before its feed took it in.
-	if offer() != nil {
-		t.Fatal("offered a park that would lose the unread alert")
+	// The daemon stored the completion but ended before it judged it.
+	for _, work := range []struct {
+		state   store.WorkCompleteState
+		ordinal uint64
+	}{{store.WorkCompleteStateDismissed, 6}, {store.WorkCompleteStateArmed, 7}} {
+		decideWorkComplete(t, id, work.state, work.ordinal)
+		if offer() != nil {
+			t.Fatalf("offered a park that would lose the finished work: %+v", work)
+		}
 	}
-	feedCompletion(t, state, id, 7)
+	decideWorkComplete(t, id, store.WorkCompleteStateOpen, 7)
 	park := offer()
 	if park == nil {
 		t.Fatal("old normal completion did not offer a park")
 	}
+	// It ended before its feed took in the worker's notice.
+	if !park(t.Context()) {
+		t.Fatal("parked and lost the unread alert")
+	}
+	feedCompletion(t, state, id, 7)
 	release := state.HoldSessionInput(id)
 	if !park(t.Context()) {
 		t.Fatal("parked while input was being routed")

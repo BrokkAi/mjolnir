@@ -36,10 +36,16 @@ func (r *RuntimeState) replacementParkRefusal(ctx context.Context, c *controller
 	if _, idle := projection.Execution.(core.MaterializedExecutionStateIdle); !idle || projection.ActiveTurn != nil || len(projection.QueuedPrompts) != 0 || len(projection.PendingElicitations) != 0 {
 		return "work or a question is pending", nil
 	}
-	// A live worker's completion is taken in when the park settles its view. A
-	// dead worker shows no view, and only a restart publishes it again.
-	if mode == controller.IdleParkDeadWorker && !r.activity.hasCompletion(id, last.CompletedOrdinal) {
-		return "its last completion is not in the Activity feed", nil
+	// The park of a live worker settles this from its view. A dead worker shows
+	// no view, and only a restart lets the daemon decide it.
+	if mode == controller.IdleParkDeadWorker {
+		work, err := store.LoadWorkCompleteStates()
+		if err != nil {
+			return "", err
+		}
+		if row, decided := work[id]; !decided || row.State == store.WorkCompleteStateArmed || row.CompletedOrdinal < last.CompletedOrdinal {
+			return "whether its work is complete is not decided", nil
+		}
 	}
 	if why, err := c.IdleParkRefusal(session); why != "" || err != nil {
 		return why, err
