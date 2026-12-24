@@ -231,7 +231,7 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 	// descendants and the groups of those. The worker's own group is no sign
 	// of who started a process, so it is not followed.
 	reached := func(seeds ...uint32) map[uint32]struct{} {
-		set := map[uint32]struct{}{}
+		set, expanded := map[uint32]struct{}{}, map[uint32]struct{}{workerGroup: {}}
 		for pending := seeds; len(pending) > 0; {
 			pid := pending[len(pending)-1]
 			pending = pending[:len(pending)-1]
@@ -240,8 +240,12 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 			}
 			set[pid] = struct{}{}
 			pending = append(pending, children[pid]...)
-			if row := rowByPid[pid]; row != nil && row.Pgid != workerGroup {
-				pending = append(pending, groups[row.Pgid]...)
+			if row := rowByPid[pid]; row != nil {
+				// Once for each group, or a group of n would add n*n entries.
+				if _, seen := expanded[row.Pgid]; !seen {
+					expanded[row.Pgid] = struct{}{}
+					pending = append(pending, groups[row.Pgid]...)
+				}
 			}
 		}
 		return set
