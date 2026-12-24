@@ -242,7 +242,9 @@ func TestEndingTheReviewGateKillsItsGitCommands(t *testing.T) {
 			if pid == 0 {
 				t.Fatalf("Git never stalled: %v", err)
 			}
-			if cancelled && (err == nil || err.Error() != "worker preparation step review-gate cancelled") {
+			// The step reports its cancellation, or the one that Git reported if
+			// Git ended first.
+			if cancelled && !errors.Is(err, context.Canceled) && (err == nil || err.Error() != "worker preparation step review-gate cancelled") {
 				t.Fatalf("error = %v, want the cancellation", err)
 			}
 			if !cancelled && (err == nil || !strings.HasPrefix(err.Error(), repositories[1]+" did not respond")) {
