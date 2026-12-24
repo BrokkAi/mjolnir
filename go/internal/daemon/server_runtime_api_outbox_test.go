@@ -273,10 +273,6 @@ type unparkingStoreExports struct {
 	sessionID string
 }
 
-func (e *unparkingStoreExports) RetryUnparkSession(ctx context.Context, id string) error {
-	return e.UnparkSession(ctx, id)
-}
-
 func (e *unparkingStoreExports) UnparkSession(ctx context.Context, id string) error {
 	if err := e.parkingTestExports.UnparkSession(ctx, id); err != nil {
 		return err

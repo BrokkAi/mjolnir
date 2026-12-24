@@ -91,10 +91,6 @@ func (e *parkingTestExports) EnsureSessionAwakeForInput(ctx context.Context, id 
 	}
 	return release, nil
 }
-func (e *parkingTestExports) RetryUnparkSession(ctx context.Context, id string) error {
-	return e.UnparkSession(ctx, id)
-}
-
 func (e *parkingTestExports) UnparkSession(_ context.Context, id string) error {
 	e.mu.Lock()
 	if e.holds[id] == 0 {

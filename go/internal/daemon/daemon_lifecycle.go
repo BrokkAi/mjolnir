@@ -65,9 +65,6 @@ type lifecycleStart struct {
 	// to replace, and joins a wake that is running (#2340). The admission
 	// decides, under the owner lock, so that no park or wake can come between.
 	wakesParked bool
-	// The requester tries a wake again that the daemon's store stopped, and
-	// reports that itself.
-	requesterRetries bool
 }
 
 // automatic and holdingThroughDrain take Rust's `self` by value: they return
@@ -717,7 +714,6 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 			}
 			active.upgradeWork.Unlock()
 		}
-		active.requesterRetries = active.requesterRetries || start.requesterRetries
 		return startedLifecycle{
 			receipt:          client.LifecycleReceipt{SessionID: sessionID, OperationID: active.operationID},
 			result:           active.result.Clone(),
@@ -930,7 +926,6 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		result:            resultRx.Clone(),
 		acceptance:        acceptance.Clone(),
 		wakeAccepted:      wakeAccepted,
-		requesterRetries:  start.requesterRetries,
 	}
 	r.wakeMailboxSessionLocked(lifecycleOwner, sessionID)
 	r.publishRevision()
@@ -1337,11 +1332,20 @@ func (t *lifecycleTask) run() {
 		if !ok {
 			return true
 		}
-		// Input can be waiting on a wake without a receipt, so the
-		// conversation hears of every failed one.
 		accepted := active.acceptance.Borrow()
-		return kind == lifecycleKindUnpark || accepted != nil && accepted.Err == nil
+		return accepted != nil && accepted.Err == nil
 	})
+	// Input can be waiting on a wake without a receipt, so the conversation
+	// hears of every failed one, except when the daemon's store stopped it
+	// before its start was saved. Whoever asked for it is then still waiting:
+	// queued input and mail try again and report that themselves, and anyone
+	// else gets the error.
+	unsavedWake := false
+	if kind == lifecycleKindUnpark {
+		failure, failed := lifecycleFailureOfResult(outcome)
+		unsavedWake = failed && failure.localStore && !lifecycleWasAccepted
+		lifecycleWasAccepted = true
+	}
 	if failed && !handedOff && lifecycleWasAccepted {
 		switch kind {
 		case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer:
@@ -1377,13 +1381,6 @@ func (t *lifecycleTask) run() {
 			slog.Info("session launch finished", "session_id", sessionID, "elapsed_ms", elapsed, "outcome", "succeeded")
 		}
 	}
-	// Queued input and mail try such a wake again until the store answers, and
-	// report that themselves. Nobody does so for a Resume, whose client may
-	// have left once the wake was accepted.
-	retriedWake := outcomeFailed && outcomeFailure.localStore && withOwner(state, func(owner *runtimeStateOwner) bool {
-		active := owner.lifecycle[sessionID]
-		return active != nil && active.requesterRetries
-	})
 	_, deferredCleanup := result.Value.(daemonLifecycleResultDeferredCleanup)
 	deferredCleanup = deferredCleanup && result.Err == nil
 	if handedOff {
@@ -1418,8 +1415,8 @@ func (t *lifecycleTask) run() {
 			// an expected interruption here, even when a rollback turned
 			// the cancellation into text (#2050).
 			slog.Info("lifecycle operation stopped by daemon exit", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "error", outcomeFailure.detail)
-		case retriedWake:
-			slog.Debug("a session wake could not use the daemon's store; its requester retries", "session_id", sessionID, "reference", t.operationReference, "error", outcomeFailure.detail)
+		case unsavedWake:
+			slog.Debug("a session wake could not use the daemon's store; its requester retries or is told", "session_id", sessionID, "reference", t.operationReference, "error", outcomeFailure.detail)
 		default:
 			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		}
@@ -1457,7 +1454,7 @@ func (t *lifecycleTask) run() {
 		}
 	}
 	var failureNotice *l10n.Message
-	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !handedOff && lifecycleWasAccepted && !retriedWake {
+	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !handedOff && lifecycleWasAccepted && !unsavedWake {
 		notice := failure.publicWords(kind.failurePrefixWords(), t.operationReference)
 		failureNotice = &notice
 	} else if result.Err == nil && isMove && moved.value.Outcome == "failed" {

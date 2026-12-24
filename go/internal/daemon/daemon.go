@@ -780,9 +780,6 @@ type activeLifecycle struct {
 	acceptance        lifecycleAcceptance
 	// wakeAccepted confirms an Unpark once its start is durable (acceptWake).
 	wakeAccepted *async.WatchSender[*async.Result[struct{}]]
-	// requesterRetries is whether anyone who started or joined this operation
-	// set lifecycleStart.requesterRetries.
-	requesterRetries bool
 }
 
 //sumtype:decl

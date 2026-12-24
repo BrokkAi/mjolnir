@@ -722,7 +722,7 @@ func (p *idleMailboxProbe) ChildParkSnapshot(id string) (core.SessionRecord, cor
 	life := core.ChildLifeOfWithAutoSuspend(r.State, false, false, snapshot.AutoSuspended, snapshot.CloseKind)
 	return r, life, life == core.ChildLifeClosing, true
 }
-func (p *idleMailboxProbe) RetryUnparkSession(context.Context, string) error {
+func (p *idleMailboxProbe) UnparkSession(context.Context, string) error {
 	p.wakes++
 	return errors.New("wake observed")
 }

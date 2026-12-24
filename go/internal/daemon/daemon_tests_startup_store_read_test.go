@@ -247,9 +247,8 @@ func TestAnUnreadableStoreKeepsAPromptForAParkedSession(t *testing.T) {
 	}
 
 	// The wake reads the first table before it starts anything, the second while
-	// it prepares the worker, the third while it takes the session, and the last
-	// also after its start is stored.
-	for _, table := range []string{"worker_restart_intents", "session_memory_keys", "session_restart_intents", "environment_workers"} {
+	// it prepares the worker, and the third while it takes the session.
+	for _, table := range []string{"worker_restart_intents", "session_memory_keys", "session_restart_intents"} {
 		t.Run("unreadable "+table, func(t *testing.T) {
 			if err := store.SaveLifecycleSession(&record); err != nil {
 				t.Fatal(err)
@@ -285,12 +284,12 @@ func TestAnUnreadableStoreKeepsAPromptForAParkedSession(t *testing.T) {
 					return active == nil || !active.isRunning()
 				})
 			})
-			repair()
 			running := record
 			running.State = core.SessionStateRunning
 			if err := store.SaveLifecycleSession(&running); err != nil {
 				t.Fatal(err)
 			}
+			repair()
 			startupTestPublish(t, manager, record.ID, readyStartupView())
 			if err := state.ReloadController(t.Context()); err != nil {
 				t.Fatal(err)

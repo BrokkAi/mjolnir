@@ -1375,8 +1375,16 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		}
 	}
 	var matchingExit *workerstaging.WorkerExitRecord
-	if found && exitErr == nil && (!layout.RequireLaunchID || wakeExitMatchesLaunch(&exit, boot.ID)) {
-		matchingExit = &exit
+	if found && exitErr == nil {
+		if !layout.RequireLaunchID {
+			matchingExit = &exit
+		} else {
+			var launchID string
+			launchID, exitErr = workerstaging.ExpectedWorkerLaunchID(executor, backend, workerRoot, sessionID)
+			if exitErr == nil && wakeExitMatchesLaunch(&exit, launchID) {
+				matchingExit = &exit
+			}
+		}
 	}
 
 	var missingDirectory *core.WorkerHarnessStartupFailure
@@ -1406,23 +1414,9 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		}
 		return failedWakeSettled, fmt.Errorf("%s: %w", core.FailedChildCloseGuidance, *missingDirectory)
 	case core.ChildParkWakeFailureRollbackToParked:
-		storeFailed := store.IsLocalFailure(observeErr)
-		if storeFailed && matchingExit == nil {
-			// Nothing shows that the worker failed as well, so the wake can be
-			// tried again once this daemon's store answers. A record that
-			// cannot be read shows nothing: it may be from an earlier launch.
-			if err := store.FailSessionUnpark(ctx, sessionID, boot.ID, store.SessionUnparkFailureStore{}); err != nil {
-				return failedWakePending, err
-			}
-			return failedWakeSettled, observeErr
-		}
 		detail := observeErr.Error()
-		switch {
-		case missingDirectory != nil:
+		if missingDirectory != nil {
 			detail = missingDirectory.Message
-		case storeFailed && matchingExit != nil:
-			// The worker failed as well, and trying again would not help it.
-			detail = "the worker exited: " + matchingExit.Reason
 		}
 		var evidence *core.WakeFailure
 		if boot.Login != nil && core.TextReportsAuthFailure(detail) {

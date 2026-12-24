@@ -462,13 +462,7 @@ type SessionUnparkFailureRetryable struct {
 
 type SessionUnparkFailureWorkingDirectoryUnavailable struct{ Value string }
 
-// SessionUnparkFailureStore undoes a wake that only this daemon's store
-// stopped. It records no error: a parent would read one as the child's failure,
-// and the wake is tried again.
-type SessionUnparkFailureStore struct{}
-
 func (SessionUnparkFailureRetryable) isSessionUnparkFailure()                   {}
-func (SessionUnparkFailureStore) isSessionUnparkFailure()                       {}
 func (SessionUnparkFailureWorkingDirectoryUnavailable) isSessionUnparkFailure() {}
 
 // FailSessionUnpark settles a failed wake and its boot intent in one
@@ -484,9 +478,7 @@ func FailSessionUnpark(ctx context.Context, sessionID, operationID string, failu
 	}
 	failsSubagent := false
 	var detail string
-	var lastError any
 	switch failure := failure.(type) {
-	case SessionUnparkFailureStore:
 	case SessionUnparkFailureRetryable:
 		if failure.Evidence != nil {
 			detail, err = failure.Evidence.Encode(failure.Detail)
@@ -496,10 +488,8 @@ func FailSessionUnpark(ctx context.Context, sessionID, operationID string, failu
 		} else {
 			detail = failure.Detail
 		}
-		lastError = detail
 	case SessionUnparkFailureWorkingDirectoryUnavailable:
 		failsSubagent, detail = true, failure.Value
-		lastError = detail
 	}
 	_, err = submitDatabaseWrite("fail_session_unpark", func(connection *Connection) (struct{}, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
@@ -527,7 +517,7 @@ func FailSessionUnpark(ctx context.Context, sessionID, operationID string, failu
 		result, err := tx.Exec(`UPDATE sessions SET state=?5, last_error=?3, updated_at=?4, archived=CASE WHEN ?6 THEN 1 ELSE archived END
              WHERE session_id=?1 AND state='running'
              AND EXISTS (SELECT 1 FROM worker_restart_intents WHERE session_id=?1 AND operation_id=?2)`,
-			sessionID, operationID, lastError, core.FormatChronoRFC3339(time.Now()), state.AsStr(), archive)
+			sessionID, operationID, detail, core.FormatChronoRFC3339(time.Now()), state.AsStr(), archive)
 		if err != nil {
 			return struct{}{}, err
 		}
