@@ -147,7 +147,10 @@ type refMonitor struct {
 	// not yet seen, however many completions that is.
 	trigger *async.WatchCell[uint64]
 	stop    context.CancelFunc
-	done    chan struct{}
+	// done is closed when the loop has ended.
+	done chan struct{}
+	// killWait is how long close waits for a probe it cancelled.
+	killWait time.Duration
 }
 
 // gitRefProbe is the exit status and output of one of git_refs's commands.
@@ -164,11 +167,16 @@ func gitRefsEqual(left, right []gitRefProbe) bool {
 
 // startRefMonitor probes root's refs now and after every tool completion
 // reported to it, and bumps the relay's ref-change count when they differ
-// from the previous probe. stop ends it and waits: Rust ends the task by
-// dropping the trigger and its runtime joins what is left, Go has no drop.
+// from the previous probe. close ends it.
 func startRefMonitor(root string, relay *RelayCell) *refMonitor {
+	probe := func(ctx context.Context) ([]gitRefProbe, error) { return gitRefs(ctx, root) }
+	return startRefMonitorWith(relay, probe, workerStopKillWait)
+}
+
+// startRefMonitorWith is startRefMonitor with its probe and killWait given.
+func startRefMonitorWith(relay *RelayCell, probe func(ctx context.Context) ([]gitRefProbe, error), killWait time.Duration) *refMonitor {
 	ctx, cancel := context.WithCancel(context.Background())
-	monitor := &refMonitor{trigger: async.NewWatchCell[uint64](0), stop: cancel, done: make(chan struct{})}
+	monitor := &refMonitor{trigger: async.NewWatchCell[uint64](0), stop: cancel, done: make(chan struct{}), killWait: killWait}
 	changes := relay.gitRefChanges
 	go func() {
 		defer close(monitor.done)
@@ -199,7 +207,12 @@ func startRefMonitor(root string, relay *RelayCell) *refMonitor {
 			}
 			seen = monitor.trigger.Borrow()
 			requested := seen
-			current, stopped, err := probeGitRefs(root)
+			current, stopped, err := probeGitRefs(ctx, probe)
+			if ctx.Err() != nil {
+				// The monitor is closed: a cancelled probe did not fail, and
+				// nobody waits for a late one's answer.
+				return
+			}
 			if stopped != nil {
 				// Rust runs the probe on a blocking task, so a panic in it
 				// ends that task and not the monitor.
@@ -218,19 +231,16 @@ func startRefMonitor(root string, relay *RelayCell) *refMonitor {
 				previous, havePrevious = current, true
 			}
 			first = false
-			if ctx.Err() != nil {
-				return
-			}
 		}
 	}()
 	return monitor
 }
 
-// probeGitRefs is one gitRefs probe as Rust's spawn_blocking runs it: a
-// panic inside the probe is returned as stopped and the monitor loops on.
-func probeGitRefs(root string) (refs []gitRefProbe, stopped any, err error) {
+// probeGitRefs is one probe as Rust's spawn_blocking runs it: a panic inside
+// it is returned as stopped and the monitor loops on.
+func probeGitRefs(ctx context.Context, probe func(ctx context.Context) ([]gitRefProbe, error)) (refs []gitRefProbe, stopped any, err error) {
 	defer func() { stopped = recover() }()
-	refs, err = gitRefs(root)
+	refs, err = probe(ctx)
 	return refs, nil, err
 }
 
@@ -239,20 +249,32 @@ func (m *refMonitor) toolFinished() {
 	m.trigger.SendModify(func(value *uint64) { *value++ })
 }
 
-// close stops the monitor and waits for its loop to end.
+// close stops the monitor. It kills a probe's Git and waits for its loop to
+// end, but not for a Git that the kernel holds in a file system that does not
+// answer: such a process ends only when the file system does. A probe only
+// reads, so that one is left behind and must not hold up the worker's exit.
 func (m *refMonitor) close() {
 	m.stop()
-	<-m.done
+	timer := time.NewTimer(m.killWait)
+	defer timer.Stop()
+	select {
+	case <-m.done:
+	case <-timer.C:
+		slog.Warn("git ref probe is still running after it was killed; it is left behind", "waited", m.killWait)
+	}
 }
 
-func gitRefs(root string) ([]gitRefProbe, error) {
+// gitRefs reads root's HEAD and refs. Ending ctx kills the Git command in
+// progress.
+func gitRefs(ctx context.Context, root string) ([]gitRefProbe, error) {
+	git := checkpoint.SystemGit{Context: ctx}
 	result := []gitRefProbe{}
 	for _, args := range [][]string{
 		{"symbolic-ref", "-q", "HEAD"},
 		{"rev-parse", "--verify", "-q", "HEAD"},
 		{"for-each-ref", "--format=%(refname) %(objectname)"},
 	} {
-		output, err := checkpoint.SystemGit{}.Run(root, &checkpoint.GitCommand{Arguments: args})
+		output, err := git.Run(root, &checkpoint.GitCommand{Arguments: args})
 		if err != nil {
 			return nil, err
 		}

@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -1878,6 +1879,26 @@ func TestSystemGitChildrenCannotStopOnAPrompt(t *testing.T) {
 	// An operator's own SSH command wins; otherwise SSH runs in batch mode.
 	if got, ok := value("GIT_SSH_COMMAND"); !ok || got != want {
 		t.Fatalf("GIT_SSH_COMMAND = %q, want %q", got, want)
+	}
+}
+
+// Callers read a nonzero status as an answer about the repository, so a
+// repository Git cannot enter must not look like one that has, say, no origin.
+func TestSystemGitReportsARepositoryItCannotEnterAsAnError(t *testing.T) {
+	t.Parallel()
+	temp := t.TempDir()
+	file := filepath.Join(temp, "file")
+	archiveWriteFile(t, file, nil)
+	command := &GitCommand{Arguments: []string{"config", "--get", "remote.origin.url"}}
+	for path, want := range map[string]error{
+		filepath.Join(temp, "missing"): fs.ErrNotExist,
+		file:                           syscall.ENOTDIR,
+	} {
+		for _, runner := range []SystemGit{{}, {Context: t.Context()}} {
+			if output, err := runner.Run(path, command); !errors.Is(err, want) {
+				t.Errorf("%s: status %d, error %v, want %v", path, output.Status, err, want)
+			}
+		}
 	}
 }
 
