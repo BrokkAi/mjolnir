@@ -816,15 +816,14 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 				}
 				return attempt{}, nil
 			}
-			state, known := r.SessionState(sessionID)
+			destination := r.startupDestination(sessionID)
 			switch {
-			case !known:
+			case !destination.known:
 				return attempt{}, fmt.Errorf("session %s disappeared before its hand-off", sessionID)
-			case r.parkedTopLevel(sessionID):
+			case !destination.takesSteps:
+				return attempt{}, fmt.Errorf("session %s is %s before its hand-off", sessionID, sessionStateVariantName(destination.state))
+			case destination.state == core.SessionStateParked:
 				return attempt{parked: true}, nil
-			case state != core.SessionStateProvisioning && state != core.SessionStateRunning &&
-				state != core.SessionStateDisconnected && state != core.SessionStateCheckpointing:
-				return attempt{}, fmt.Errorf("session %s is %s before its hand-off", sessionID, sessionStateVariantName(state))
 			}
 			if handle, err := r.sessionManager.Session(ctx, sessionID); err == nil {
 				view := handle.View.Borrow()
@@ -860,8 +859,8 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 			if started {
 				continue
 			}
-			// An operation such as a close owns the session. Its end is waited
-			// for like that of any other.
+			// Another request started it, or an operation such as a close took
+			// it, since it was read: the next attempt sees which.
 			tried.checkDeadline = true
 		}
 		if tried.checkDeadline && !time.Now().Before(deadline) {
@@ -873,12 +872,30 @@ func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string
 	}
 }
 
-// parkedTopLevel is whether the session is parked and a person's input may start
-// it. A parked sub-agent is started only by a message from an agent.
-func (r *RuntimeState) parkedTopLevel(sessionID string) bool {
-	return withOwner(r, func(owner *runtimeStateOwner) bool {
-		record := owner.controller().State.Sessions.GetShared(sessionID)
-		return record != nil && record.State == core.SessionStateParked && !owner.controller().State.Subagents.ContainsKey(sessionID)
+// startupDestination is the session that a queued step is for. takesSteps is
+// whether the step can be handed to it now or later; a parked session has to be
+// started for that. All of it is read at once, because a session can start
+// between two reads.
+type startupDestination struct {
+	state      core.SessionState
+	known      bool
+	takesSteps bool
+}
+
+func (r *RuntimeState) startupDestination(sessionID string) startupDestination {
+	return withOwner(r, func(owner *runtimeStateOwner) startupDestination {
+		state, known := owner.sessionState(sessionID)
+		takes := false
+		switch state {
+		case core.SessionStateProvisioning, core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateCheckpointing:
+			takes = true
+		case core.SessionStateParked:
+			// A parked sub-agent is started only by a message from an agent.
+			takes = !owner.controller().State.Subagents.ContainsKey(sessionID)
+		case core.SessionStateStartupCleanup, core.SessionStateStopped, core.SessionStateClosing, core.SessionStateDestroying,
+			core.SessionStateDestroyedWithDataLoss, core.SessionStateLost, core.SessionStateError:
+		}
+		return startupDestination{state: state, known: known, takesSteps: takes}
 	})
 }
 
@@ -1150,29 +1167,26 @@ func (r *RuntimeState) queueStartupStepsAdmitted(ctx context.Context, sessionID 
 	V0 string
 	V1 store.StartupStep
 }, groupID *string, cancellation context.Context) error {
-	// The same set `wait_for_ready_session` accepts: anything else will
-	// never become ready, so queueing would only lose the text later.
-	state, known := r.SessionState(sessionID)
+	// A session that takes no steps will never become ready, so queueing
+	// would only lose the text later.
+	destination := r.startupDestination(sessionID)
 	movePrompt := false
 	for _, step := range steps {
 		if prompt, ok := step.V1.(store.StartupStepPrompt); ok && prompt.MoveOperationID != nil {
 			movePrompt = true
 		}
 	}
-	if !(known && movePrompt) {
+	if !(destination.known && movePrompt) {
 		submit, err := r.startupCanSubmit(sessionID, nil, nil)
 		if err != nil {
 			return err
 		}
 		if submit {
 			switch {
-			case r.parkedTopLevel(sessionID):
-			case known && (state == core.SessionStateProvisioning || state == core.SessionStateRunning ||
-				state == core.SessionStateDisconnected || state == core.SessionStateCheckpointing):
-			case known:
-				return fmt.Errorf("session %s is %s; it cannot take a queued prompt", sessionID, sessionStateVariantName(state))
-			default:
+			case !destination.known:
 				return fmt.Errorf("unknown session %s", sessionID)
+			case !destination.takesSteps:
+				return fmt.Errorf("session %s is %s; it cannot take a queued prompt", sessionID, sessionStateVariantName(destination.state))
 			}
 		}
 	}
