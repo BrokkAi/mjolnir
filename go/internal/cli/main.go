@@ -1809,6 +1809,15 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		stopPolling()
 		polling.Wait()
 		if result.err != nil {
+			// An answer is a refusal. A lost connection leaves the outcome
+			// unknown, so none is printed.
+			var refused *client.HttpApiError
+			if args.json && errors.As(result.err, &refused) {
+				outcome := moveErrorOutcome(&preparation, result.err.Error())
+				if printErr := printMoveJSON(&outcome); printErr != nil {
+					return printErr
+				}
+			}
 			return withDaemonHandoffMoveHint(result.err)
 		}
 		outcome = result.outcome
