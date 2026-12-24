@@ -54,7 +54,8 @@ func workFactsRealObserver(session string) WorkObserver {
 func TestARealSetsidOrphanIsFoundByItsSessionMarkerAndIdentifiedLikeTheParkScript(t *testing.T) {
 	session := fmt.Sprintf("work-facts-test-%d", os.Getpid())
 	workFactsLaunchOrphan(t, session, 61)
-	observer := workFactsRealObserver(session)
+	// No process has this worker's ID, so only the marker finds the orphan.
+	observer := workFactsTestObserver(session, 4_000_000)
 	// The orphan carries the marker from the moment the shell forks it, but
 	// it is sleep only after sh and then setsid have exec'd. A scan between
 	// the fork and the last exec rightly reports the forked shell.
@@ -96,7 +97,7 @@ func TestTheWatcherCountsRealProcessesAndIgnoresAReusedPid(t *testing.T) {
 	for range 2 {
 		workFactsLaunchOrphan(t, session, 62)
 	}
-	observer := workFactsRealObserver(session)
+	observer := workFactsTestObserver(session, 4_000_000)
 	var facts *core.ProcessFacts
 	for range 100 {
 		if scanned := scanProcesses(&observer); scanned.Value != nil && scanned.Value.Running == 2 {
@@ -350,7 +351,6 @@ func TestAHelperStartedThroughASymlinkedCacheMatchesTheResolvedInstallRoot(t *te
 		t.Fatalf("helper exe %q, want %q", exe, wantExe)
 	}
 	worker, parent := uint32(4_000_000), uint32(4_000_001)
-	harnessAge := int64(700_000)
 	rows := []ProcRow{
 		{Pid: parent, Ppid: worker, AgeMs: 800_000, Marker: WorkFactsMarkerAbsent},
 		{Pid: pid, Ppid: parent, AgeMs: 100, Marker: WorkFactsMarkerAbsent},
@@ -363,7 +363,7 @@ func TestAHelperStartedThroughASymlinkedCacheMatchesTheResolvedInstallRoot(t *te
 	scanWith := func(installRoot string) []uint32 {
 		facts := selectProcesses(rows, &ScanContext{
 			WorkerPID:      worker,
-			HarnessAgeMs:   &harnessAge,
+			HarnessAgeMs:   700_000,
 			Launch:         workFactsFirstLaunch,
 			HarnessRoot:    installRoot,
 			HarnessHelpers: []string{"codex-code-mode-host"},
