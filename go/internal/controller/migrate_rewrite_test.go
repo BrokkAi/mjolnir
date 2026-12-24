@@ -233,7 +233,7 @@ func TestStagedConfigRewritesProfileHomesAndEc2PathsWithNativeDaemon(t *testing.
 	if reloaded.Github.App == nil || reloaded.Github.App.PrivateKeyPath != filepath.Join(newHome, ".secrets/app.pem") {
 		t.Fatalf("app = %+v", reloaded.Github.App)
 	}
-	if got := reloaded.Profiles["personal"].Environment.Resolved()["API_KEY"]; got != "retained-secret" {
+	if got := reloaded.Profiles["personal"].Environment.Resolved(core.ThisMachineOS())["API_KEY"]; got != "retained-secret" {
 		t.Fatalf("API_KEY = %q, want retained-secret", got)
 	}
 	if reloaded.Daemon.Runtime != core.DaemonRuntimeHost {

@@ -251,12 +251,11 @@ func (c *Controller) executeMovePreAdmission(ctx context.Context, admission *cor
 		previous := *operation.RecoverySession
 		if c.State.Sessions.Index(id).State == core.SessionStateClosing &&
 			executeTargetsEqual(c.State.Sessions.Index(id).Target, previous.Target) {
-			restarted, err := c.restartRetainedMoveSource(ctx, admission, id, &previous, executor)
+			restarted, err := c.restartRetainedMoveSource(ctx, admission, operation, &previous, executor)
 			if err != nil {
 				return false, err
 			}
 			if restarted {
-				operation.RecoverySession = nil
 				return false, errors.New("The Move snapshot is missing. The source is running again; prepare a fresh Move to capture it.")
 			}
 		}
@@ -279,7 +278,7 @@ func (c *Controller) executeMovePreAdmission(ctx context.Context, admission *cor
 			}
 			if generation == nil && !operation.CheckpointRetained() {
 				previous := *c.State.Sessions.Index(id)
-				restarted, err := c.restartRetainedMoveSource(ctx, admission, id, &previous, executor)
+				restarted, err := c.restartRetainedMoveSource(ctx, admission, operation, &previous, executor)
 				if err != nil {
 					return false, err
 				}
@@ -296,9 +295,6 @@ func (c *Controller) executeMovePreAdmission(ctx context.Context, admission *cor
 					}
 					return false, failure
 				}
-				operation.SourceCheckpointOnly = false
-				operation.RecoverySession = nil
-				operation.SourceSnapshot = nil
 			}
 		}
 	}
@@ -576,7 +572,7 @@ func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.Ses
 	if err != nil {
 		return err
 	}
-	_, drainErr := sessionruntime.DrainRetiredLogins(ctx, conn.Client, pending,
+	_, drainErr := sessionruntime.DrainRetiredLogins(ctx, conn.Client, sourceSession.HostOS(&c.Config), pending,
 		func(profileID string) (*core.HarnessProfile, bool) {
 			profile, ok := c.Config.Profiles[profileID]
 			if !ok {
@@ -602,7 +598,7 @@ func (c *Controller) executeInPlaceSwap(ctx context.Context, admission *core.Ses
 	}
 	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindDispatchReleaseCompleted})
 	operation.UpdatedAt = now()
-	if err := store.SaveMoveOperation(operation); err != nil {
+	if err := store.CompleteInPlaceMove(operation); err != nil {
 		return err
 	}
 	for _, change := range operation.DeferredEnvironmentChanges {
@@ -1128,7 +1124,7 @@ func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core
 		if err := c.validateMoveGeneration(ctx, operation, preparation, manager, executor); err != nil {
 			if operation.RecoverySession != nil {
 				previous := *operation.RecoverySession
-				if _, restartErr := c.restartRetainedMoveSource(ctx, admission, id, &previous, executor); restartErr != nil {
+				if _, restartErr := c.restartRetainedMoveSource(ctx, admission, operation, &previous, executor); restartErr != nil {
 					return restartErr
 				}
 			}
@@ -1203,16 +1199,12 @@ func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core
 			previous := *operation.RecoverySession
 			destinationTeardownConfirmed := core.DestinationTeardownConfirmed(preparedCleaned, c.State.Sessions.GetShared(id), &previous)
 			if destinationTeardownConfirmed {
-				restarted, restartErr := c.restartRetainedMoveSource(ctx, admission, id, &previous, executor)
-				switch {
-				case restartErr != nil:
+				_, restartErr := c.restartRetainedMoveSource(ctx, admission, operation, &previous, executor)
+				if restartErr != nil {
 					slog.Warn("could not restart source agent in place after failed cross-target Move",
 						"session_id", id,
 						"operation_id", operation.OperationID,
 						"error", restartErr)
-				case restarted:
-					operation.RecoverySession = nil
-					operation.SourceSnapshot = nil
 				}
 			} else {
 				slog.Warn("skipping source restart because destination teardown was not confirmed",

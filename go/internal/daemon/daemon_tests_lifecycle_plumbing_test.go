@@ -70,6 +70,16 @@ func TestALifecycleFailureCarriesARefusalAcrossItsResultChannel(t *testing.T) {
 		t.Fatalf("a waiter reading the channel must still see the reason, not a bare string: %q", got.Message())
 	}
 
+	final := core.RefusalPrecondition("Start a new session.").Final()
+	failure := lifecycleFailureOf(final.Wrap(fmt.Errorf("target missing")))
+	got, ok = core.RefusalOf(failure.intoError())
+	if !ok || !got.IsFinal() {
+		t.Fatal("the waiter lost the final refusal")
+	}
+	if text := failure.publicMessage("Wake failed", "123"); text != "Wake failed: Start a new session. Reference 123." {
+		t.Fatalf("unexpected final guidance: %q", text)
+	}
+
 	internal := lifecycleFailureOf(fmt.Errorf("ssh host build-07 refused"))
 	if internal.refusal != nil {
 		t.Fatalf("an internal failure carries a refusal: %v", internal.refusal)

@@ -217,6 +217,7 @@ func (d *DashboardState) dialogLayerKey() string {
 
 func (d *DashboardState) prepareDialogState() {
 	d.showPendingWelcome()
+	d.settlePathCheck()
 	if modal := d.activeModalMut(); modal != nil {
 		modal.prepareDialogState()
 	}
@@ -326,6 +327,10 @@ func (d *DashboardState) handleComponentEvent(event tea.Msg) DashboardAction {
 		return d.handleAwayEvent(event)
 	}
 	d.prepareDialogState()
+	if modal := d.activeModal(); modal != nil && modal.withholdsInput(event) {
+		d.recordEventHandled()
+		return DashboardActionNone{}
+	}
 	switch d.mode.(type) {
 	case ModePalette:
 		return d.handlePaletteEvent(event)

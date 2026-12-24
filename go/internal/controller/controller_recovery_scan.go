@@ -553,13 +553,18 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		if candidate.Ownership != nil {
 			workspaceID = candidate.Ownership.WorkspaceID
 		}
+		template := c.Config.Targets[targetID]
+		candidate.Locator, err = adoptedWorkspaceStorage(template, candidate.Locator, sessionID, targetID, executor)
+		if err != nil {
+			return err
+		}
+		backend, err := recoveryBackendLocator(template, candidate.Locator, sessionID)
+		if err != nil {
+			return err
+		}
 		var containerWorkspace *string
-		if template, ok := c.Config.Targets[targetID]; ok {
-			if backend, err := recoveryBackendLocator(template, candidate.Locator, sessionID); err == nil {
-				if workspace, ok := adoptedContainerWorkspace(&backend, sessionID, executor); ok {
-					containerWorkspace = &workspace
-				}
-			}
+		if workspace, ok := adoptedContainerWorkspace(&backend, sessionID, executor); ok {
+			containerWorkspace = &workspace
 		}
 		noGithubCredentials := !c.Config.Github.SessionCredentials
 		if candidate.Ownership != nil {
@@ -1187,6 +1192,45 @@ func ensureAdoptableWorker(state *core.RelayOperationalState) error {
 	return nil
 }
 
+// adoptedWorkspaceStorage is locator with the workspace storage its Podman
+// container has. Closing the session removes the storage its record names, and
+// nothing else finds it once the container is gone, so a worker whose storage
+// is unknown is refused before a record is saved. Another locator is returned
+// as it is: no other engine records a workspace storage.
+func adoptedWorkspaceStorage(template core.TargetTemplate, locator core.TargetLocator, sessionID, targetID string, executor core.CommandExecutor) (core.TargetLocator, error) {
+	inspect := func() (core.PodmanWorkspaceLocator, error) {
+		backend, err := recoveryBackendLocator(template, locator, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		target, err := backendTarget(template, nil, containerOverrides{})
+		if err != nil {
+			return nil, err
+		}
+		storage, err := targets.InspectPodmanWorkspaceStorage(&backend, sessionID, target.Container, executor)
+		var unmanaged *targets.UnmanagedWorkspaceDirectoryError
+		if errors.As(err, &unmanaged) {
+			return nil, fmt.Errorf("worker %s keeps its workspace in %s, which the workspace_storage of target %q does not manage, so closing the adopted session would leave it behind; worker continues running; retry recover adopt with a --target whose workspace_storage is a host-helper with root %q",
+				sessionID, unmanaged.Path, targetID, unmanaged.Root)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("could not read where worker %s keeps its workspace; worker continues running; retry recover adopt: %w", sessionID, err)
+		}
+		return core.PodmanWorkspaceLocatorFromTargetsPodmanWorkspaceLocator(storage), nil
+	}
+	var err error
+	switch podman := locator.(type) {
+	case core.TargetLocatorLocalPodman:
+		podman.WorkspaceStorage, err = inspect()
+		locator = podman
+	case core.TargetLocatorSshPodman:
+		podman.WorkspaceStorage, err = inspect()
+		locator = podman
+	default:
+	}
+	return locator, err
+}
+
 // The workspace a running container actually holds. A container created
 // before per-session workspaces has only the shared `/workspace`, so an
 // adoption that cannot see `/workspace/<session id>` keeps the legacy path
@@ -1341,17 +1385,11 @@ func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate,
 	if err != nil {
 		return nil, err
 	}
-	placed := make([]core.RecoveryCandidate, 0, len(candidates))
-	for _, candidate := range candidates {
-		marker, marked := readRecoveryOwnership(template, &candidate, executor)
-		applyRecoveryOwnership(&candidate, marker, marked, group)
-		if err := placeWorkspaceStorage(&candidate, templates[candidate.TargetTemplateID]); err != nil {
-			slog.Debug("recovery scan could not derive the Podman workspace storage", "session_id", candidate.SessionID, "error", err.Error())
-			continue
-		}
-		placed = append(placed, candidate)
+	for index := range candidates {
+		marker, marked := readRecoveryOwnership(template, &candidates[index], executor)
+		applyRecoveryOwnership(&candidates[index], marker, marked, group)
 	}
-	return placed, nil
+	return candidates, nil
 }
 
 // applyRecoveryOwnership takes a candidate's metadata from its worker's marker,
@@ -1485,48 +1523,9 @@ func scanContainerEngine(targetID string, template core.TargetTemplate, engine s
 	return candidatesFromContainerJSON(targetID, template, output.Stdout)
 }
 
-// Where a Podman session's workspace really lives, derived the same way
-// provisioning derives it: the backend container template plus the session id.
-func recoveryWorkspaceStorage(template core.TargetTemplate, sessionID string) (core.PodmanWorkspaceLocator, error) {
-	backend, err := backendTarget(template, nil, containerOverrides{})
-	if err != nil {
-		return nil, err
-	}
-	switch backend.Kind {
-	case core.TargetsTargetTemplateLocalPodman, core.TargetsTargetTemplateSshPodman:
-	default:
-		return nil, errors.New("target template is not a Podman target")
-	}
-	locator, err := core.PodmanWorkspaceLocatorFor(backend.Container, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	return core.PodmanWorkspaceLocatorFromTargetsPodmanWorkspaceLocator(locator), nil
-}
-
-// placeWorkspaceStorage gives a Podman candidate the workspace storage of
-// template, the target it is listed under. A Podman workspace may live in a
-// volume or a host directory, and destroying the container alone would leave it
-// behind. The storage follows the target's current settings; the scan does not
-// compare them with the container's mounts (#2444). Another candidate is left
-// alone.
-func placeWorkspaceStorage(candidate *core.RecoveryCandidate, template core.TargetTemplate) error {
-	var err error
-	switch locator := candidate.Locator.(type) {
-	case core.TargetLocatorLocalPodman:
-		locator.WorkspaceStorage, err = recoveryWorkspaceStorage(template, candidate.SessionID)
-		candidate.Locator = locator
-	case core.TargetLocatorSshPodman:
-		locator.WorkspaceStorage, err = recoveryWorkspaceStorage(template, candidate.SessionID)
-		candidate.Locator = locator
-	default:
-	}
-	return err
-}
-
 // candidatesFromContainerJSON is the managed workers in an engine's listing. A
-// Podman worker's workspace storage waits for placeWorkspaceStorage, because
-// the worker's marker decides whose storage it is.
+// listing does not say where a Podman worker keeps its workspace; adoption
+// reads that from the container (adoptedWorkspaceStorage).
 func candidatesFromContainerJSON(targetID string, template core.TargetTemplate, stdout []byte) ([]core.RecoveryCandidate, error) {
 	sessions, err := targets.ManagedSessionsFromContainerJSON(stdout)
 	if err != nil {

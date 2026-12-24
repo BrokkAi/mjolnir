@@ -1344,6 +1344,10 @@ type DashboardPasteTarget struct {
 	session    *string
 	pane       PaneId
 	focus      Focus
+	// takesText is whether a text field of the open dialog could take the
+	// text. Text asked for while a dialog was busy does not land in a field
+	// that takes text again when it arrives.
+	takesText bool
 }
 
 // quotaRenderedSelection is the selected quota row and the first and last
@@ -1832,8 +1836,9 @@ type DashboardState struct {
 	// lastEventConsumed is whether a handler took responsibility for the
 	// event being dispatched.
 	lastEventConsumed bool
-	// nowFunc overrides time.Now for Priority age rendering and for every
-	// click window when tests need deterministic time.
+	// nowFunc overrides time.Now for Priority age rendering, for every click
+	// window and for the dashboard's own notifications bar when tests need
+	// deterministic time.
 	nowFunc func() time.Time
 }
 
@@ -1961,7 +1966,6 @@ func NewDashboardState(config core.Config, state core.StateState, quotas map[str
 		mode:                       ModeDashboard{},
 		operatorPresence:           defaultOperatorPresence(),
 		archiveRestoresInFlight:    map[string]struct{}{},
-		notices:                    chat.NewNotices(),
 		workspaceNames:             map[string]string{},
 		workspaceOrder:             []string{core.DefaultWorkspaceID},
 		activeWorkspaceID:          NewTracked(&defaultWorkspace),
@@ -1974,6 +1978,7 @@ func NewDashboardState(config core.Config, state core.StateState, quotas map[str
 		workspaceLayoutsModified:   map[string]struct{}{},
 		workspaceControlFocus:      WorkspaceControlFocusTabs,
 	}
+	dashboard.notices = chat.NewNoticesWithClock(dashboard.now)
 	details := dashboard.sessionDetails.Mut()
 	for id := range dashboard.state.Get().Sessions.Keys() {
 		(*details)[id] = &SessionDetail{}

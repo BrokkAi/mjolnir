@@ -395,7 +395,7 @@ home = `+jsonString(home)+`
 	if err != nil {
 		t.Fatal(err)
 	}
-	reference, ok := config.Profiles["dsh"].Environment.Get("DEEPSEEK_API_KEY")
+	reference, ok := config.Profiles["dsh"].Environment.Get("DEEPSEEK_API_KEY", core.ThisMachineOS())
 	if !ok || reference != key {
 		t.Fatalf("DSH environment = %v (%v)", reference, ok)
 	}

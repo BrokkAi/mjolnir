@@ -308,6 +308,116 @@ func expectConflict(t *testing.T, checkout string, arguments ...string) {
 	}
 }
 
+// replaceWithDirectory puts a directory with a new file where path was a file.
+func replaceWithDirectory(checkout string, path string) {
+	snapMustDo(os.RemoveAll(filepath.Join(checkout, path)))
+	snapMustDo(os.Mkdir(filepath.Join(checkout, path), 0o777))
+	snapMustDo(os.WriteFile(filepath.Join(checkout, path, "nested"), []byte("nested\n"), 0o644))
+}
+
+// Hard-won: #2477: git stash create keeps a file that a directory has replaced, so the capture failed or brought the file back.
+func TestADirectoryThatReplacesATrackedFileStaysOutOfALiveCapture(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]struct {
+		staged bool
+		status string
+	}{"unstaged": {false, " D file"}, "after a staged edit": {true, "MD file"}} {
+		for _, live := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/live=%v", name, live), func(t *testing.T) {
+				t.Parallel()
+				r := newSnapRepo(t)
+				if change.staged {
+					snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("staged\n"), 0o644))
+					snapGit(r.checkout, "add", "file")
+				}
+				replaceWithDirectory(r.checkout, "file")
+				restored, err := captureAndRestore(r, live, func(string) {})
+				snapMustDo(err)
+				if got := snapGit(restored, "status", "--porcelain"); got != change.status {
+					t.Fatalf("restored status %q, want %q", got, change.status)
+				}
+			})
+		}
+	}
+}
+
+// Git lists an untracked repository, but not one that stands where the index
+// holds a file, so a suspend would have discarded it without asking.
+func TestARepositoryThatReplacesATrackedFileNeedsConsent(t *testing.T) {
+	t.Parallel()
+	for name, prepare := range map[string]func(t *testing.T, checkout string){
+		"tracked":    func(*testing.T, string) {},
+		"conflicted": func(t *testing.T, checkout string) { conflictPaths(t, checkout, "file") },
+	} {
+		// Git reports the file as deleted if the repository has no commit, and
+		// as changed to a submodule if it has one.
+		for _, commit := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/commit=%v", name, commit), func(t *testing.T) {
+				t.Parallel()
+				r := newSnapRepo(t)
+				touched := filepath.Join(r.checkout, "touched")
+				snapMustDo(os.WriteFile(touched, []byte("touched\n"), 0o644))
+				snapGit(r.checkout, "add", "touched")
+				snapGit(r.checkout, "commit", "-m", "touched")
+				prepare(t, r.checkout)
+				replaceWithDirectory(r.checkout, "file")
+				nested := filepath.Join(r.checkout, "file")
+				snapGit(nested, "init")
+				if commit {
+					snapGit(nested, "add", "nested")
+					snapGit(nested, "commit", "-m", "nested")
+				}
+				snapMustDo(os.Chtimes(touched, time.Unix(1, 0), time.Unix(1, 0)))
+				index := snapMust(os.ReadFile(filepath.Join(r.checkout, ".git/index")))
+				inventory := snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged()))
+				if len(inventory.Untracked) != 1 || inventory.Untracked[0].Path != "file/" {
+					t.Fatalf("untracked %+v", inventory.Untracked)
+				}
+				if !bytes.Equal(index, snapMust(os.ReadFile(filepath.Join(r.checkout, ".git/index")))) {
+					t.Fatal("the inventory rewrote the index")
+				}
+			})
+		}
+	}
+}
+
+// A capture records the commit of a submodule, so it does not need a submodule
+// whose Git directory is missing or damaged.
+func TestLiveCaptureOfARawCheckoutWithADamagedSubmodule(t *testing.T) {
+	t.Parallel()
+	for name, gitfile := range map[string]string{"missing": "gitdir: missing\n", "damaged": "nonsense\n"} {
+		for content, status := range map[string]string{"first\nsecond\nthird\n": "", "edited\n": " M file"} {
+			t.Run(fmt.Sprintf("%s/edited=%v", name, status != ""), func(t *testing.T) {
+				t.Parallel()
+				r := newSnapRepo(t)
+				directory := addSubmodule(r, newSnapRepo(t))
+				want := snapGit(r.checkout, "rev-parse", ":sub")
+				snapMustDo(os.WriteFile(filepath.Join(directory, ".git"), []byte(gitfile), 0o644))
+				snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte(content), 0o644))
+
+				snapshot := snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"),
+					nil, nil, nil, false, false))
+
+				restored := r.provision("restored")
+				snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored))
+				if got := snapGit(restored, "status", "--porcelain"); got != status {
+					t.Fatalf("restored status %q, want %q", got, status)
+				}
+				if got := snapGit(restored, "rev-parse", ":sub"); got != want {
+					t.Fatalf("restored gitlink %s, want %s", got, want)
+				}
+				want = content
+				if status == "" {
+					want = checkedOut(t, restored, "file", []byte(content))
+				}
+				if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != want {
+					t.Fatalf("restored file %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
 // Git refuses to stash an unmerged index, so these checkouts could not be
 // captured, and a final sync kept a session from being suspended (#2393). The
 // restored checkout has the files as they were on disk, as ordinary edits.
@@ -368,6 +478,35 @@ func TestCaptureKeepsConflictsWithNoOperationInProgress(t *testing.T) {
 			status: "",
 			files:  []string{"binary"},
 			notice: "binary",
+		},
+		// The files in the directory are untracked, so the snapshot leaves them out.
+		"a directory replaces a file after a stash pop": {
+			make: func(t *testing.T, checkout string, write func(name, content string)) {
+				write("file", "stashed\n")
+				snapGit(checkout, "stash", "push")
+				write("file", "head\n")
+				snapGit(checkout, "commit", "-am", "head")
+				expectConflict(t, checkout, "stash", "pop")
+				replaceWithDirectory(checkout, "file")
+			},
+			status: " D file",
+			notice: "file",
+		},
+		"a directory replaces a file with an edit in its entry": {
+			make: func(t *testing.T, checkout string, write func(name, content string)) {
+				conflictPaths(t, checkout, "file")
+				replaceWithDirectory(checkout, "file")
+			},
+			status: "MD file",
+			notice: "file",
+		},
+		"a directory replaces a file deleted by us": {
+			make: func(t *testing.T, checkout string, write func(name, content string)) {
+				pickConflict(t, checkout, func() { write("file", "theirs\n") }, func() { snapGit(checkout, "rm", "file") })
+				replaceWithDirectory(checkout, "file")
+			},
+			status: "",
+			notice: "file",
 		},
 		// The old name is deleted on both sides, and a file is there again.
 		"renamed on both sides": {
@@ -763,7 +902,7 @@ func TestRecordedOriginResolutionKeepsNetworkURLsVerbatim(t *testing.T) {
 }
 
 // liveCaptureWriter commits to the repository once, right after the first
-// stash create, the way a running agent writes during a live capture.
+// commit of the working state, the way a running agent writes during a live capture.
 type liveCaptureWriter struct{ written atomic.Bool }
 
 func (w *liveCaptureWriter) Run(repo string, command *GitCommand) (GitOutput, error) {
@@ -771,13 +910,7 @@ func (w *liveCaptureWriter) Run(repo string, command *GitCommand) (GitOutput, er
 	if err != nil {
 		return GitOutput{}, err
 	}
-	stashCreate := false
-	for index := 0; index+1 < len(command.Arguments); index++ {
-		if command.Arguments[index] == "stash" && command.Arguments[index+1] == "create" {
-			stashCreate = true
-		}
-	}
-	if stashCreate && !w.written.Swap(true) {
+	if slices.Contains(command.Arguments, "commit-tree") && !w.written.Swap(true) {
 		snapMustDo(os.WriteFile(filepath.Join(repo, "file"), []byte("writer"), 0o644))
 		snapGit(repo, "commit", "-am", "writer")
 	}

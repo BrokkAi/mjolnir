@@ -4,6 +4,7 @@ package tui
 
 import (
 	"encoding/json"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"reflect"
 	"slices"
 	"strings"
@@ -762,5 +763,24 @@ func TestApplyMaterializedSessionHidesQueuedMailboxWakes(t *testing.T) {
 	queued := ingestDetail(t, dashboard, "session-1").queuedPrompts
 	if len(queued) != 1 || queued[0].ID != "user-prompt-1" || queued[0].Text != "hello" {
 		t.Fatalf("dashboard queued prompts = %#v", queued)
+	}
+}
+
+// The row's "You: …" line shows the user's reply to a question in the reader's
+// language, and a typed prompt as it was typed.
+func TestTheLastMessagePreviewWordsAReplyInTheReadersLanguage(t *testing.T) {
+	l10n.Configure("fr")
+	t.Cleanup(func() { l10n.Configure("") })
+	words := l10n.MsgC("question reply", "Skipped")
+	content := []json.RawMessage{json.RawMessage(`{"type":"text","text":"Skipped"}`)}
+	reply := transcriptItem(3, core.TranscriptBodyUser{Content: content, Words: &words})
+	dashboard := dashboardWithSession(runningSession())
+	applyMaterializedTranscript(dashboard, []*core.TranscriptItem{reply})
+	if got := ingestText(ingestDetail(t, dashboard, "session-1").lastUserMessage); got != "Ignoré" {
+		t.Fatalf("the reply's preview = %q", got)
+	}
+	applyMaterializedTranscript(dashboard, []*core.TranscriptItem{transcriptItem(4, core.TranscriptBodyUser{Content: content})})
+	if got := ingestText(ingestDetail(t, dashboard, "session-1").lastUserMessage); got != "Skipped" {
+		t.Fatalf("the typed prompt's preview = %q", got)
 	}
 }

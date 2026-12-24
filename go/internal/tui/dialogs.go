@@ -615,9 +615,6 @@ const (
 // ConfirmDialog is a confirmation dialog and its persistent standard-control
 // state.
 type ConfirmDialog struct {
-	scroll       int
-	maxScroll    int
-	pageRows     int // how far a page key scrolls, measured with maxScroll
 	confirmation Confirmation
 	// sessionName is the name the Sessions list shows for the session the
 	// confirmation is about. The body names the session by it, and falls back
@@ -1254,40 +1251,40 @@ func (d *DashboardState) ApplyTargetTest(targetID string, err error) {
 		result.failure = &failure
 	}
 	dialog.result = result
+	dialog.form.RevealTop()
 	syncTargetActionsForm(dialog)
 }
 
 func (d *DashboardState) ShowRepositoryOriginDialog(sessionID string, repositoryID string, missingCommit string, archivedOrigin string, configuredOrigin string, launch DashboardAction) {
-	// This dialog is a result of the resume check. Moving the generation on
-	// ends the check, so any other result sent under it is dropped instead of
-	// replacing this dialog or launching behind it.
-	d.invalidateSessionPreflight()
-	d.mode = ModeRepositoryOrigin{&RepositoryOriginDialog{
-		sessionID:        sessionID,
-		repositoryID:     repositoryID,
-		missingCommit:    missingCommit,
-		archivedOrigin:   archivedOrigin,
-		replacement:      chat.NewPathInput(),
-		configuredOrigin: configuredOrigin,
-		form: dialogForm(
-			[]DialogControl{DialogControlField, DialogControlCancel, DialogControlPrimary},
-			DialogControlField,
-		),
-		launch: launch,
-	}}
+	d.underConfirmations(func() {
+		// This dialog is a result of the resume check. Moving the generation on
+		// ends the check, so any other result sent under it is dropped instead of
+		// replacing this dialog or launching behind it.
+		d.invalidateSessionPreflight()
+		d.mode = ModeRepositoryOrigin{&RepositoryOriginDialog{
+			sessionID:        sessionID,
+			repositoryID:     repositoryID,
+			missingCommit:    missingCommit,
+			archivedOrigin:   archivedOrigin,
+			replacement:      chat.NewPathInput(),
+			configuredOrigin: configuredOrigin,
+			form: dialogForm(
+				[]DialogControl{DialogControlField, DialogControlCancel, DialogControlPrimary},
+				DialogControlField,
+			),
+			launch: launch,
+		}}
+	})
 }
 
 func (d *DashboardState) ApplyRepositoryOriginFailure(repositoryID string, message string) {
-	mode, ok := d.mode.(ModeRepositoryOrigin)
-	if !ok || mode.repositoryID != repositoryID {
-		return
-	}
-	mode.error = &message
-	mode.form.Focus(DialogControlField)
-}
-
-func (d *DashboardState) FinishResumeRepositoryPreflight() {
-	d.CancelModal()
+	d.underConfirmations(func() {
+		if mode, ok := d.mode.(ModeRepositoryOrigin); ok && mode.repositoryID == repositoryID {
+			mode.error = &message
+			mode.form.Focus(DialogControlField)
+			mode.form.RevealTop()
+		}
+	})
 }
 
 func (d *DashboardState) handleRepositoryOriginEvent(event tea.Msg, dialog RepositoryOriginDialog) DashboardAction {
@@ -1313,6 +1310,7 @@ func (d *DashboardState) handleRepositoryOriginEvent(event tea.Msg, dialog Repos
 				message := l10n.T("Enter the repository's new origin.")
 				dialog.error = &message
 				dialog.form.Focus(DialogControlField)
+				dialog.form.RevealTop()
 				d.mode = ModeRepositoryOrigin{&dialog}
 			} else {
 				action := DashboardActionReplaceResumeRepositoryOrigin{
@@ -1365,14 +1363,34 @@ func (d *DashboardState) ShowImportFailure(message string) {
 }
 
 func (d *DashboardState) ShowRemoteRepairConfirmation(bundleID string, repairs []core.LocalRemoteRepair, retry DashboardAction) {
-	previous := d.mode
 	action := DashboardActionRepairRepositoryRemotes{
 		BundleID: bundleID,
 		Repairs:  slices.Clone(repairs),
 		Retry:    retry,
 	}
-	dialog := newConfirmDialog(ConfirmationRepairRepositoryRemotes{Action: action, Repairs: repairs, Previous: previous})
-	d.mode = ModeConfirm{&dialog}
+	d.openForRetry(retry, func() {
+		dialog := newConfirmDialog(ConfirmationRepairRepositoryRemotes{Action: action, Repairs: repairs, Previous: d.mode})
+		d.mode = ModeConfirm{&dialog}
+	})
+}
+
+// ShowRemoteRepairFailure reports a repair that failed. retry checks or
+// launches the session again.
+func (d *DashboardState) ShowRemoteRepairFailure(message string, retry DashboardAction) {
+	d.openForRetry(retry, func() { d.ShowLaunchFailure(message, retry) })
+}
+
+// openForRetry runs open, which opens a dialog about the launch that retry
+// repeats, where that launch waits. A wizard's check waits in the wizard, so
+// its dialog opens there, beneath the confirmations over it. A launch already
+// submitted has no screen, so its dialog opens on top: beneath a confirmation,
+// a button that does not return, such as discarding Settings, would lose it.
+func (d *DashboardState) openForRetry(retry DashboardAction, open func()) {
+	if _, check := retry.(DashboardActionPreflightCreateSession); check {
+		d.underConfirmations(open)
+	} else {
+		open()
+	}
 }
 
 // ShowCloseFailure shows the recovery choices after a checkpointed close
@@ -1458,18 +1476,19 @@ func (d *DashboardState) ShowImportBundleConfirmation(dirtyGitRoots []string, om
 // into an isolated workspace. Cancelling returns to the wizard the preflight
 // was started from.
 func (d *DashboardState) ShowRawConversionConfirmation(launch DashboardAction, receipt core.ResumeRepositorySourceReceipt, preview core.RawConversionPreview) {
-	// This confirmation is a result of the resume check. Moving the
-	// generation on ends the check, so any other result sent under it is
-	// dropped instead of opening a second confirmation over this one.
-	d.invalidateSessionPreflight()
-	previous := d.mode
-	dialog := newConfirmDialog(ConfirmationConvertRawCheckout{
-		Launch:   launch,
-		Receipt:  receipt,
-		Preview:  preview,
-		Previous: previous,
+	d.underConfirmations(func() {
+		// This confirmation is a result of the resume check. Moving the
+		// generation on ends the check, so any other result sent under it is
+		// dropped instead of opening a second confirmation over this one.
+		d.invalidateSessionPreflight()
+		dialog := newConfirmDialog(ConfirmationConvertRawCheckout{
+			Launch:   launch,
+			Receipt:  receipt,
+			Preview:  preview,
+			Previous: d.mode,
+		})
+		d.mode = ModeConfirm{&dialog}
 	})
-	d.mode = ModeConfirm{&dialog}
 }
 
 func (d *DashboardState) FinishImport() {
@@ -1477,10 +1496,6 @@ func (d *DashboardState) FinishImport() {
 }
 
 func (d *DashboardState) handleImportProgressEvent(event tea.Msg, progress ImportProgress) DashboardAction {
-	if !progress.cancellable {
-		d.mode = ModeImporting{&progress}
-		return DashboardActionNone{}
-	}
 	result := progress.form.Handle(event)
 	d.lastEventConsumed = result.Consumed
 	cancel := false
@@ -1490,7 +1505,7 @@ func (d *DashboardState) handleImportProgressEvent(event tea.Msg, progress Impor
 	case chat.InteractionActivate[DialogControl]:
 		cancel = interaction.ID == DialogControlCancel
 	}
-	if cancel {
+	if cancel && progress.cancellable {
 		dialog := newConfirmDialog(ConfirmationDismiss{
 			Mode:   ModeImporting{&progress},
 			Intent: DismissalIntentCancelImport,
@@ -1842,11 +1857,6 @@ func (d *DashboardState) handleConfirmationEvent(event tea.Msg, dialog ConfirmDi
 				}
 			}
 		}
-		// The list takes the keys that would scroll the text, but the buttons'
-		// letters work wherever the focus is.
-		if press, ok := event.(tea.KeyPressMsg); focused && (!ok || !chat.IsCharKeyCode(chat.KeyPressCode(press))) {
-			return d.handleConfirmationControls(dialog, event)
-		}
 	}
 	// Every button has a letter, derived from its label by
 	// confirmationAccelerators, so a confirmation never needs Tab.
@@ -1872,29 +1882,6 @@ func (d *DashboardState) handleConfirmationEvent(event tea.Msg, dialog ConfirmDi
 			}
 		}
 	}
-	switch dialog.confirmation.(type) {
-	case ConfirmationConfigurationRepair, ConfirmationLaunchFailed, ConfirmationImportFailed,
-		ConfirmationRepairRepositoryRemotes, ConfirmationConvertRawCheckout, ConfirmationSuspendSession:
-		if press, ok := event.(tea.KeyPressMsg); ok {
-			switch chat.KeyPressCode(press) {
-			case tea.KeyPgDown:
-				dialog.scroll = min(dialog.scroll+dialog.pageRows, dialog.maxScroll)
-			case tea.KeyPgUp:
-				dialog.scroll = max(dialog.scroll-dialog.pageRows, 0)
-			case tea.KeyHome:
-				dialog.scroll = 0
-			default:
-				return d.handleConfirmationControls(dialog, event)
-			}
-			d.mode = ModeConfirm{&dialog}
-			return DashboardActionNone{}
-		}
-	default:
-	}
-	return d.handleConfirmationControls(dialog, event)
-}
-
-func (d *DashboardState) handleConfirmationControls(dialog ConfirmDialog, event tea.Msg) DashboardAction {
 	// The field's kind carries its popup state, so it is re-declared on every
 	// event before the form reads keys against it.
 	result := dialog.form.Handle(event)

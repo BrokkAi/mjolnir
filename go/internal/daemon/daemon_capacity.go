@@ -87,8 +87,7 @@ func (r *RuntimeState) newContainerCapacityLease(sessionID string) containerCapa
 // Keeps create admission locked until its durable record exists, or owns an
 // existing session's reservation through its lifecycle.
 //
-// Rust releases both when the admission is dropped; here its owner calls Drop
-// (or IntoLease) on every exit path. Copies share one release.
+// Its owner calls Drop on every exit path. Copies share one release.
 type containerAdmission struct {
 	// held is the create admission lock while this admission keeps it.
 	held    *admissionGuard
@@ -112,6 +111,14 @@ func (c *containerAdmission) holdsFor(current core.TargetTemplate) bool {
 	return reflect.DeepEqual(c.target, current)
 }
 
+func (c *containerAdmission) validateDestination(config *core.Config, targetID string) error {
+	destination, found := config.Targets[targetID]
+	if !found || !c.holdsFor(destination) {
+		return core.RefusalPreconditionf("Target %s configuration changed during launch admission", targetID)
+	}
+	return nil
+}
+
 // admissionGuard is the held `container_admission` lock, released once.
 type admissionGuard struct {
 	once  sync.Once
@@ -122,16 +129,6 @@ func (g *admissionGuard) release() {
 	if g != nil {
 		g.once.Do(g.mutex.Unlock)
 	}
-}
-
-func (c *containerAdmission) intoLease() (containerCapacityLease, bool) {
-	c.held.release()
-	if c.lease == nil {
-		return containerCapacityLease{}, false
-	}
-	lease := *c.lease
-	c.lease = nil
-	return lease, true
 }
 
 // Drop releases the create admission and the lease the admission still owns.
@@ -1059,29 +1056,37 @@ func spawnCapacityService(state *RuntimeState, cancellation context.Context) *co
 				}) {
 					continue
 				}
-				statesTx.SendModify(func(states *capacityReadings) {
-					// Publish an edited copy: readers hold the old map.
-					next := maps.Clone(*states)
-					if next == nil {
-						next = capacityReadings{}
-					}
-					entry, known := readingOf(next, &reading.target)
-					if known {
-						entry = entry.clone()
-					} else {
-						entry = defaultCapacityReading()
-						entry.source = reading.target.StableIdentity
-					}
-					entry.apply(reading.target.Kind, reading.Result, reading.SampledAtEpochSeconds, reading.RefreshGeneration)
-					next[reading.target.ID] = entry
-					*states = next
-					if reading.Result.Err == nil && reading.Result.Value != nil {
-						targets.RecordSamples(reading.Result.Value.Storage, reading.SampledAtEpochSeconds)
-					}
-				})
+				recordCapacityUpdate(statesTx, &reading)
 				state.publishRevision()
 			}
 		}
+	})
+}
+
+// recordCapacityUpdate gives the storage owner what the probe measured, and
+// readers the reading of the whole target when there is one.
+func recordCapacityUpdate(statesTx *async.WatchSender[capacityReadings], update *capacityPollUpdate) {
+	if update.Result == nil {
+		targets.RecordSamples(update.Storage, update.StorageSampledAtEpochSeconds)
+		return
+	}
+	statesTx.SendModify(func(states *capacityReadings) {
+		// Publish an edited copy: readers hold the old map.
+		next := maps.Clone(*states)
+		if next == nil {
+			next = capacityReadings{}
+		}
+		entry, known := readingOf(next, &update.target)
+		if known {
+			entry = entry.clone()
+		} else {
+			entry = defaultCapacityReading()
+			entry.source = update.target.StableIdentity
+		}
+		entry.apply(update.target.Kind, *update.Result, update.SampledAtEpochSeconds, update.RefreshGeneration)
+		next[update.target.ID] = entry
+		*states = next
+		targets.RecordSamples(update.Storage, update.StorageSampledAtEpochSeconds)
 	})
 }
 

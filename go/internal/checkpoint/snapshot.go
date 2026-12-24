@@ -1670,7 +1670,7 @@ func removeTemporaryGitIndex(path string) {
 
 // privateIndex is a private index beside the real one, which preserves
 // split-index lookup while letting snapshot inspection remove gitlinks or
-// create stashes safely. The caller removes it.
+// record a working state safely. The caller removes it.
 func privateIndex(runner GitCommandRunner, checkout string) (snapshotTempFile, error) {
 	index, err := gitPath(runner, checkout, "index")
 	if err != nil {
@@ -1736,7 +1736,6 @@ func workingState(runner GitCommandRunner, checkout string, skipped bool) (*stri
 	if skipped {
 		return nil, nil, nil
 	}
-	// stash create writes its index even with optional locks disabled.
 	temporary, err := privateIndex(runner, checkout)
 	if err != nil {
 		return nil, nil, err
@@ -1746,36 +1745,44 @@ func workingState(runner GitCommandRunner, checkout string, skipped bool) (*stri
 	if err != nil {
 		return nil, nil, err
 	}
-	env := append(syntheticGitCommitIdentity(), [2]string{"GIT_INDEX_FILE", temporary.path})
-	// Editing files needs no user identity; synthetic stash commits use ours.
-	// core.safecrlf=true refuses to store a file whose line endings do not
-	// survive the conversion. rawWorktreeTree keeps the bytes on disk.
-	output, err := runner.Run(checkout, &GitCommand{Arguments: []string{"-c", "core.safecrlf=false", "stash", "create"}, Env: env})
+	head, err := gitText(runner, checkout, []string{"rev-parse", "--verify", "HEAD^{commit}"})
 	if err != nil {
 		return nil, nil, err
 	}
-	if output.Status != 0 {
-		return nil, nil, gitFailure("capture tracked working state", &output)
-	}
-	text, err := gitDecodeUTF8(output.Stdout)
+	// Restore writes the working tree and then the index over it, which leaves
+	// a file `git rm --cached` left on disk untracked again.
+	removed, err := removedFiles(runner, checkout, nil)
 	if err != nil {
 		return nil, nil, err
 	}
-	state := strings.TrimSpace(text)
-	if state == "" {
+	trees, err := workingTrees(runner, checkout, temporary.path, head, removed, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	// A snapshot records the index's submodules on their own.
+	if !trees.filesChanged {
 		return nil, conflicts, nil
 	}
-	// stash create stores each changed file converted; the state carries the
-	// file's bytes on disk instead (raw_worktree.go).
-	work := state + "^{tree}"
-	tree, err := rawWorktreeTree(runner, checkout, nil, state+"^1", state+"^2", work)
+	// The commits are the ones `git stash create` makes.
+	commit := func(tree string, message string, parents ...string) (string, error) {
+		arguments := []string{"commit-tree", tree, "-m", message}
+		for _, parent := range parents {
+			arguments = append(arguments, "-p", parent)
+		}
+		output, err := gitSuccess(runner, checkout, &GitCommand{Arguments: arguments, Env: syntheticGitCommitIdentity()},
+			"record the working state")
+		if err != nil {
+			return "", err
+		}
+		return trimOutput(output, "decode the working state commit id")
+	}
+	staged, err := commit(trees.index, "index", head)
 	if err != nil {
 		return nil, nil, err
 	}
-	if tree != work {
-		if state, err = stashWithTree(runner, checkout, state, tree); err != nil {
-			return nil, nil, err
-		}
+	state, err := commit(trees.work, "WIP", head, staged)
+	if err != nil {
+		return nil, nil, err
 	}
 	return &state, conflicts, nil
 }
@@ -1787,7 +1794,8 @@ func workingState(runner GitCommandRunner, checkout string, skipped bool) (*stri
 // edit of it. A path its own side does not hold keeps the entry of another
 // side while there is something on disk, which would otherwise be untracked and
 // left out. When there is nothing, the entry's mode is 0, which removes the
-// path from an index.
+// path from an index. A directory is something only for a submodule: the files
+// in one that has replaced a file have paths of their own (#2477).
 func conflictEntries(runner GitCommandRunner, checkout string, env [][2]string) ([]core.SavedUnmergedEntry, error) {
 	unmerged, err := unmergedEntries(runner, checkout, env)
 	if err != nil {
@@ -1807,7 +1815,7 @@ func conflictEntries(runner GitCommandRunner, checkout string, env [][2]string) 
 			if err != nil {
 				return nil, err
 			}
-			if entry == nil {
+			if entry == nil || entry.IsDir() && chosen.Mode != "160000" {
 				chosen.Mode = "0"
 			}
 		}
@@ -1817,8 +1825,8 @@ func conflictEntries(runner GitCommandRunner, checkout string, env [][2]string) 
 }
 
 // mergeConflictsAsEdits gives each unmerged path of index, a private index of
-// checkout, the ordinary entry conflictEntries chooses, because stash create
-// refuses an unmerged one. It returns the paths.
+// checkout, the ordinary entry conflictEntries chooses, because Git writes no
+// tree from an index with an unmerged one. It returns the paths.
 //
 // Conflicts reach here when no operation is in progress, as after a
 // conflicted `git stash pop`, `git cherry-pick -n` or `git merge --squash`.
@@ -1840,13 +1848,6 @@ func mergeConflictsAsEdits(runner GitCommandRunner, checkout string, index strin
 	}, "record conflicted files as edits"); err != nil {
 		return nil, err
 	}
-	// The new entries hold no file data, so Git takes their files for changed.
-	// If all of them are unchanged, stash create then fails without a message.
-	if _, err := gitSuccess(runner, checkout, &GitCommand{
-		Arguments: []string{"update-index", "-q", "--refresh"}, Env: env,
-	}, "compare conflicted files"); err != nil {
-		return nil, err
-	}
 	return paths, nil
 }
 
@@ -1860,26 +1861,6 @@ func conflictNotice(paths []string) string {
 	}
 	return fmt.Sprintf("Unresolved conflicts were saved as ordinary edits; Git no longer marks these files as conflicted: %s%s",
 		checkpointLossy([]byte(paths[0])), more)
-}
-
-// stashWithTree is the stash commit state with its tree replaced, keeping
-// its parents, identity, dates and message.
-func stashWithTree(runner GitCommandRunner, checkout string, state string, tree string) (string, error) {
-	commit, err := gitBytes(runner, checkout, []string{"cat-file", "commit", state}, nil, "read the working state commit")
-	if err != nil {
-		return "", err
-	}
-	header, rest, found := bytes.Cut(commit, []byte("\n"))
-	if !found || !bytes.HasPrefix(header, []byte("tree ")) {
-		return "", fmt.Errorf("working state commit %s does not begin with its tree", state)
-	}
-	replaced := append([]byte("tree "+tree+"\n"), rest...)
-	output, err := gitBytes(runner, checkout, []string{"hash-object", "-t", "commit", "-w", "--stdin"}, replaced,
-		"record the working state commit")
-	if err != nil {
-		return "", err
-	}
-	return trimOutput(output, "decode the working state commit id")
 }
 
 // applyWorkingState restores a working state onto the HEAD it was captured

@@ -334,9 +334,6 @@ func miseCommand(mise string, root string, environment map[string]string, args [
 
 func projectToolsStatusOutput(ctx context.Context, mise string, root string, environment map[string]string, args []string) ([]byte, error) {
 	joined := strings.Join(args, " ")
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("mise %s: %w", joined, err)
-	}
 	// The preparation does not wait for a command it gave up on, so the worker
 	// may exit first.
 	output, err := core.CaptureUntilOwnerExits(ctx, miseCommand(mise, root, environment, args), math.MaxInt)

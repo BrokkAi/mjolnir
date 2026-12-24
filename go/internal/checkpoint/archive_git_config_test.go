@@ -151,8 +151,7 @@ func TestASessionPatchAppliesWhateverTheDiffConfiguration(t *testing.T) {
 			t.Errorf("%s: patch:\n%s\nwithout the setting:\n%s", name, patch, plain)
 		}
 		archiveWriteFile(t, patchFile, patch)
-		fresh := filepath.Join(lab.directory, fmt.Sprintf("fresh-%d", index))
-		git(lab.directory, "clone", "-q", "-c", "core.autocrlf=false", lab.origin, fresh)
+		fresh := cloneWithoutConversion(t, lab.directory, lab.origin, fmt.Sprintf("fresh-%d", index))
 		if output, err := (SystemGit{}).Run(fresh, &GitCommand{Arguments: []string{"apply", "--check", patchFile}}); err != nil || output.Status != 0 {
 			t.Errorf("%s: git apply --check: %v %s", name, err, output.Stderr)
 			continue

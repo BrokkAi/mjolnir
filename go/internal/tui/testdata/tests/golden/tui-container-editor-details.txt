@@ -47,13 +47,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │                                      ││                                                                              │
-│  Priority — nothing needs you        ││                                                                              │
+│  Priority — no                                                                                                       │
 │                                                                                                                      │
-│hel ───────────                                                                                                       │
-│› · ACP pretty   ╭ × Edit container size and mounts ────────────────────────────────────────────────╮                 │
-│  Idle  podman   │Session: ACP pretty name                                                          │                 │
-│  │ No messages  │Replace the container where supported, or save for its next creation.             │                 │
-│  │              │                                                                                  │                 │
+│hel ───────────  ╭ × Edit container size and mounts ────────────────────────────────────────────────╮                 │
+│› · ACP pretty   │CPU must be a positive whole number.                                              │                 │
+│  Idle  podman   │                                                                                  │                 │
+│  │ No messages  │Session: ACP pretty name                                                          │                 │
+│  │              │Replace the container where supported, or save for its next creation.             │                 │
+│                 │                                                                                  │                 │
 │                 │CPUs: 1.5                                                                         │                 │
 │                 │Memory (GiB): 8                                                                   │                 │
 │                 │Empty keeps the target's value.                                                   │                 │
@@ -65,9 +66,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                 │Container destination:                                                            │                 │
 │                 │Access: ro · read-only ▾                                                          │                 │
 │                 │                                                                                  │                 │
-│                 │Build cache                                                                       │                 │
-│                 │  /mnt/nvme/mbx                                                                   │  ───────────────╯
-│                 │CPU must be a positive whole number.                                              │  ───────────────╮
+│                 │Build cache                                                                       │  ───────────────╯
+│                 │  /mnt/nvme/mbx                                                                   │  ───────────────╮
 │                 │                                                                                  │                 │
 │                 │Enter attaches/accepts · Space edits · d removes · Tab moves                      │                 │
 │                 │  Cancel     Save                                                                 │  ───────────────╯
@@ -130,12 +130,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                                                          │
-│                                      ││                                                          │
-│  Priority —                                                                                      │
 │                                                                                                  │
-│hel ────────  ╭ × Edit container size and mounts ──────────────────────────────────╮              │
-│› · ACP pret  │Session: ACP pretty name                                            │              │
-│  Idle  podm  │Replace the container where supported, or save for its next creation│              │
+│  Priority —                                                                                      │
+│              ╭ × Edit container size and mounts ──────────────────────────────────╮              │
+│hel ────────  │Session: ACP pretty name                                            │              │
+│› · ACP pret  │Replace the container where supported, or save for its next         │              │
+│  Idle  podm  │creation.                                                           │              │
 │  │ No messa  │                                                                    │              │
 │  │           │CPUs:                                                               │  ion.        │
 │              │Memory (GiB):                                                       │              │

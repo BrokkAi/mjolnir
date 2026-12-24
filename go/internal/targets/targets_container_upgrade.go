@@ -228,9 +228,40 @@ type inspectConfig struct {
 	Env        []string          `json:"Env"`
 	WorkingDir string            `json:"WorkingDir"`
 	// CreateCommand is the command line Podman recorded for the container.
-	CreateCommand []string `json:"CreateCommand"`
-	Cmd           []string `json:"Cmd"`
-	Entrypoint    []string `json:"Entrypoint"`
+	CreateCommand []string          `json:"CreateCommand"`
+	Cmd           []string          `json:"Cmd"`
+	Entrypoint    inspectEntrypoint `json:"Entrypoint"`
+}
+
+// inspectEntrypoint is a container's entrypoint, empty when it has none.
+// Docker and Podman 5 write a list or null. Podman 4 writes one string, the
+// words joined with spaces. The string is kept as one word, because joining
+// loses where a word ends: an entrypoint of several words then matches
+// nothing Mjolnir starts, as its list does not either.
+//
+// An entrypoint cleared with --entrypoint "" is one empty word, which every
+// engine skips when it starts the container: "" on Podman 4, [""] on Podman 5
+// (#2561). An empty word among others is not skipped, so it stays.
+type inspectEntrypoint []string
+
+func (e *inspectEntrypoint) UnmarshalJSON(data []byte) error {
+	var words []string
+	var err error
+	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && trimmed[0] == '"' {
+		var joined string
+		err = json.Unmarshal(trimmed, &joined)
+		words = []string{joined}
+	} else {
+		err = json.Unmarshal(data, &words)
+	}
+	if err != nil {
+		return fmt.Errorf("container entrypoint: %w", err)
+	}
+	if len(words) == 1 && words[0] == "" {
+		words = nil
+	}
+	*e = words
+	return nil
 }
 
 func (c *inspectConfig) UnmarshalJSON(data []byte) error {

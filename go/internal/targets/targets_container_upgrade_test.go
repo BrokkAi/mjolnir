@@ -195,6 +195,60 @@ func inspectFixture(locator *core.TargetsTargetLocator, securityOpt []string) (R
 	)
 }
 
+// Hard-won: #2555: Podman 4 writes the entrypoint as a string, so no container it made could be replaced.
+//
+// Podman 5 writes an entrypoint cleared with --entrypoint "" as [""] (#2561).
+func TestRetainedInspectionReadsEachEnginesEntrypoint(t *testing.T) {
+	shell := []string{"sh", "-c", keepaliveScript}
+	for _, testCase := range []struct {
+		name, entrypoint string
+		command          []string
+		// refusal is part of the expected error, "" when the container is accepted.
+		refusal string
+	}{
+		{"Podman 4 none", `""`, shell, ""},
+		{"Podman 4 replacement", `"sh"`, shell[1:], ""},
+		{"Podman 4 image entrypoint", `"/bin/echo"`, shell, "custom container entrypoint"},
+		{"Podman 4 joined words", `"sh -c"`, shell[2:], "custom container entrypoint"},
+		{"null", `null`, shell, ""},
+		{"empty list", `[]`, shell, ""},
+		{"Podman 5 cleared", `[""]`, shell, ""},
+		{"list replacement", `["sh"]`, shell[1:], ""},
+		{"list image entrypoint", `["/bin/echo"]`, shell, "custom container entrypoint"},
+		// An engine skips only a lone empty word; it would run these as written.
+		{"two empty words", `["", ""]`, shell, "custom container entrypoint"},
+		{"empty word before sh", `["", "sh"]`, shell[1:], "custom container entrypoint"},
+		{"blank word", `[" "]`, shell, "custom container entrypoint"},
+	} {
+		var inspection []map[string]any
+		if err := json.Unmarshal([]byte(retainedInspection([]string{})), &inspection); err != nil {
+			t.Fatal(err)
+		}
+		config := inspection[0]["Config"].(map[string]any)
+		config["Entrypoint"], config["Cmd"] = json.RawMessage(testCase.entrypoint), testCase.command
+		encoded, err := json.Marshal(inspection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = InspectRetainedContainer(
+			localPodmanLocator("container-name", core.TargetsPodmanWorkspaceLocator{}),
+			"session-fixture",
+			"example/image:new",
+			"operation-fixture",
+			"/workspace/session-fixture",
+			"/var/lib/hel/workers/session-fixture",
+			map[string]struct{}{},
+			retainedInspectionExecutor(string(encoded)),
+		)
+		if testCase.refusal == "" && err != nil {
+			t.Errorf("%s: %v", testCase.name, err)
+		}
+		if testCase.refusal != "" && (err == nil || !strings.Contains(err.Error(), testCase.refusal)) {
+			t.Errorf("%s: %v, want %q", testCase.name, err, testCase.refusal)
+		}
+	}
+}
+
 func TestRetainedGpuOverridesRequireALabelAndOnlyAllowGpuDevices(t *testing.T) {
 	for _, docker := range []bool{false, true} {
 		locator := localPodmanLocator("container-name", core.TargetsPodmanWorkspaceLocator{})

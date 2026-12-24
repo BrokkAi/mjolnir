@@ -2477,6 +2477,16 @@ func TranscriptItemText(item *core.TranscriptItem) string {
 	return TranscriptItemTextWithOutputs(item, core.TerminalOutputsOf([]core.TranscriptItem{*item}))
 }
 
+// TranscriptItemTextIn is TranscriptItemText as a person who reads l's language
+// is shown it: what Mjolnir wrote itself is worded in l. Agents read
+// TranscriptItemText, which is English.
+func TranscriptItemTextIn(item *core.TranscriptItem, l l10n.Localizer) string {
+	if words := core.TranscriptBodyWords(item.Body); words != nil {
+		return core.SanitizeTerminalText(words.In(l))
+	}
+	return TranscriptItemText(item)
+}
+
 func TranscriptItemTextWithOutputs(item *core.TranscriptItem, outputs *core.TerminalOutputs[core.TerminalOutputRecord]) string {
 	switch body := item.Body.(type) {
 	case core.TranscriptBodyUser:

@@ -26,9 +26,7 @@ func (d *DashboardState) validateNewProject(wizard *NewWizard) DashboardAction {
 	} else {
 		targetTemplateID := wizard.target
 		wizard.projectDirectoryError = nil
-		wizard.form.SetSubmissionPending(true)
-		d.startPathCheck(&wizard.projectDirectory)
-		d.mode = ModeNew{wizard}
+		d.startWizardPathCheck(wizard, &wizard.projectDirectory)
 		return DashboardActionValidateProjectDirectory{
 			TargetTemplateID: targetTemplateID,
 			Directory:        directory,
@@ -169,7 +167,13 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 
 // ApplyProviderProfileSelection: only the current provider request may
 // choose a profile or advance its page.
-func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profileID string, err error) DashboardAction {
+func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profileID string, err error) (action DashboardAction) {
+	action = DashboardActionNone{}
+	d.underConfirmations(func() { action = d.applyProviderProfileSelection(generation, profileID, err) })
+	return action
+}
+
+func (d *DashboardState) applyProviderProfileSelection(generation uint64, profileID string, err error) DashboardAction {
 	if mode, ok := d.mode.(ModeResume); ok && mode.moving {
 		wizard, picker := mode.ResumeWizard, &mode.picker
 		stamp := picker.profileSelectionRequest
@@ -430,7 +434,7 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 		}
 		directory := strings.TrimSpace(wizard.projectDirectory.Value())
 		wizard.remotePreflightInFlight = true
-		d.startPathCheck(&wizard.projectDirectory)
+		d.startWizardPathCheck(wizard, &wizard.projectDirectory)
 		return DashboardActionValidateProjectDirectory{
 			TargetTemplateID: targetTemplateID,
 			Directory:        directory,

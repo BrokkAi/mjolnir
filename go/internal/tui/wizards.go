@@ -93,6 +93,9 @@ const (
 	WizardControlOracle
 	WizardControlCreateManagedWorktree
 	WizardControlDiscardQueue
+	// The Move review's two questions about what the Move loses.
+	WizardControlDiscardUntracked
+	WizardControlAbortOperations
 	WizardControlCancel
 	WizardControlBack
 	WizardControlNext
@@ -223,7 +226,10 @@ type NewWizard struct {
 	// attached-directory validation, then network source resolution.
 	remotePreflightInFlight bool
 	remotePreflightError    *string
-	form                    chat.Dialog[WizardControl]
+	// pathCheck is the PathInputContext of the path check this draft waits for,
+	// empty for none. Only that check's answer counts.
+	pathCheck string
+	form      chat.Dialog[WizardControl]
 }
 
 // profilePicker owns the provider and account choice shared by Create and Move.
@@ -665,6 +671,7 @@ func (w *NewWizard) equal(other *NewWizard) bool {
 		wizardOptionalStringsEqual(w.sizingError, other.sizingError) &&
 		w.resourceEditor.Equal(&other.resourceEditor) &&
 		wizardRemoteRepositoriesEqual(w.remoteRepositories, other.remoteRepositories) &&
+		w.pathCheck == other.pathCheck &&
 		w.remotePreflightInFlight == other.remotePreflightInFlight &&
 		wizardOptionalStringsEqual(w.remotePreflightError, other.remotePreflightError)
 }
@@ -954,8 +961,8 @@ const (
 )
 
 // PreparationIssue is why a Move preparation is not ready: a failure, which
-// the review shows after "Move preparation failed:", or a recovery hint,
-// which it shows alone.
+// the review shows after "Move preparation failed:", a recovery hint, which it
+// shows alone, or the source's blockers, which it lists.
 //
 //sumtype:decl
 type PreparationIssue interface {
@@ -970,6 +977,18 @@ type PreparationIssueFailed string
 // PreparationIssueRecoveryHint is what a person can do about a Move that
 // cannot be prepared.
 type PreparationIssueRecoveryHint string
+
+// PreparationIssueBlocked is a source the daemon would refuse to capture.
+type PreparationIssueBlocked struct{ preflight *core.SuspendPreflight }
+
+func (i PreparationIssueBlocked) Text() string {
+	titles := make([]string, 0, len(i.preflight.Blockers))
+	for index := range i.preflight.Blockers {
+		titles = append(titles, i.preflight.Blockers[index].DisplayTitle())
+	}
+	return strings.Join(titles, ", ")
+}
+func (PreparationIssueBlocked) isPreparationIssue() {}
 
 func (i PreparationIssueFailed) Text() string            { return string(i) }
 func (i PreparationIssueRecoveryHint) Text() string      { return string(i) }
@@ -1003,6 +1022,7 @@ type ResumeWizard struct {
 	// preparationError is a failed preparation, which remains visible in the
 	// review modal so retry is an explicit, single action.
 	preparationError PreparationIssue
+	consent          moveConsent
 	preflightError   *string
 	step             WizardStep
 
@@ -1027,7 +1047,9 @@ type ResumeWizard struct {
 	sizingError        *string
 	resourceEditor     ResourceEditor
 	discardQueue       bool
-	form               chat.Dialog[WizardControl]
+	// pathCheck is as in NewWizard.
+	pathCheck string
+	form      chat.Dialog[WizardControl]
 }
 
 // equal is Rust's PartialEq for ResumeWizard: every field but the form.
@@ -1041,8 +1063,10 @@ func (w *ResumeWizard) equal(other *ResumeWizard) bool {
 		reflect.DeepEqual(w.preparation, other.preparation) &&
 		w.preparing == other.preparing &&
 		wizardOptionalEqual(w.preparationRequestID, other.preparationRequestID) &&
+		w.pathCheck == other.pathCheck &&
 		wizardOptionalStringsEqual(w.preflightError, other.preflightError) &&
 		w.preparationError == other.preparationError &&
+		reflect.DeepEqual(w.consent, other.consent) &&
 		w.step == other.step &&
 		profilePickersEqual(w.picker, other.picker) &&
 		w.target == other.target &&

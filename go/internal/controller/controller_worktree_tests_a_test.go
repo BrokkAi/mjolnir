@@ -1079,7 +1079,7 @@ func TestAPlainLocalDirectoryCannotConvertIntoABundleWorkspace(t *testing.T) {
 func TestManagedWorktreeOriginUsesSourceRepositoryWhileCheckoutIsRetired(t *testing.T) {
 	executor := &ctlTestExecutor{}
 	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
-		want := []string{"-C", "/home/dev/project", "config", "--get", "remote.origin.url"}
+		want := []string{"-C", "/home/dev/project", "-c", core.GitRefLockWaitConfig, "config", "--get", "remote.origin.url"}
 		if !slices.Equal(command.Args, want) {
 			t.Errorf("args = %q, want %q", command.Args, want)
 		}

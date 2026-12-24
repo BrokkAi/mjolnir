@@ -369,8 +369,7 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 					return nil, err
 				}
 				admitted <- nil
-				lease, _ := admission.intoLease()
-				defer lease.Drop()
+				defer admission.Drop()
 				select {
 				case <-finish:
 				case <-ctx.Done():
@@ -1165,7 +1164,7 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 	// The poller is waiting before it tries this host again. A launch that uses
 	// the older reading still ends the wait.
 	for range 2 {
-		probes.settle(newHost, 0, errors.New("unreachable"))
+		probes.settle(newHost, 0, nil, errors.New("unreachable"))
 	}
 	admission, err := state.admitContainerLaunch(t.Context(), moved)
 	if err != nil {
@@ -1175,7 +1174,7 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 	if want := container(2, 16<<30); admission.allocation != want {
 		t.Fatalf("size on the new host = %#v, want %#v", admission.allocation, want)
 	}
-	if !probes.admitRound(newHost.ID) {
+	if admitted, _ := probes.admitRound(newHost.ID); !admitted {
 		t.Fatal("a launch on a failing host left its wait in place")
 	}
 	// The host keeps its name but is reached another way, or runs another

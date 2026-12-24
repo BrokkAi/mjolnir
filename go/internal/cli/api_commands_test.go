@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"io"
 	"net"
 	"net/http"
@@ -2949,5 +2950,42 @@ func TestHistorySearchDiagnostics(t *testing.T) {
 		if !strings.Contains(output, field) {
 			t.Fatalf("missing %q in %q", field, output)
 		}
+	}
+}
+
+// `mj transcript` and `mj review status` read in the person's language, from
+// the words beside the API's English text and from its fixed state words.
+func TestTheTranscriptAndALiveReviewPrintInTheReadersLanguage(t *testing.T) {
+	l10n.Configure("fr")
+	t.Cleanup(func() { l10n.Configure("") })
+	words := l10n.Msg("Settings")
+	page := server.TranscriptResponse{SessionID: "s1", Execution: core.MaterializedExecutionStateIdle{}, Items: []server.TranscriptItemView{
+		{StableID: "system:1", Seq: 1, Role: "system", Text: "Settings", Body: core.TranscriptBodySystem{Text: "Settings", Words: &words}},
+		{StableID: "system:2", Seq: 2, Role: "system", Text: "Settings", Body: core.TranscriptBodySystem{Text: "Settings"}},
+	}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/sessions/s1/transcript", func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("content-type", "application/json")
+		_ = json.NewEncoder(writer).Encode(page)
+	})
+	daemon := httptest.NewServer(withAPIVersion(mux))
+	defer daemon.Close()
+	api, err := newAPIClient(daemon.URL, "test-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	printed := captureStdout(t, func() error {
+		return printTranscript(context.Background(), api, transcriptArgs{session: "s1"}, nil)
+	})
+	if !strings.HasPrefix(printed, "[1] system\nParamètres\n\n[2] system\nSettings\n") {
+		t.Errorf("printed %q", printed)
+	}
+	lines := reviewLines(&server.ViewerTurnReview{
+		Status:  "codex-1",
+		Roles:   []server.ViewerReviewRole{{Label: "Relecteur 1", State: "running"}, {Label: "Relecteur 2", State: "unheard-of"}},
+		Verdict: &server.ViewerReviewVerdict{Kind: "failed", Text: "raison"},
+	})
+	if want := []string{"relecture : codex-1", "  Relecteur 1: en cours", "  Relecteur 2: unheard-of", "verdict : échec", "", "raison"}; !slices.Equal(lines, want) {
+		t.Errorf("lines = %q, want %q", lines, want)
 	}
 }

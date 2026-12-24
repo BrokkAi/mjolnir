@@ -64,7 +64,8 @@ type providerAuthEntry struct {
 
 // Rust derives: Clone, Default
 type providerAuthCache struct {
-	files   map[configSource]providerAuthEntry
+	files map[configSource]providerAuthEntry
+	// schemes is, per Codex profile, whether the login file sync skips it.
 	schemes map[string]bool
 	parses  int
 }
@@ -127,19 +128,15 @@ func (p *providerAuthCache) refresh(config *core.Config) bool {
 	}
 	schemes := map[string]bool{}
 	for id, profile := range config.Profiles {
-		// Only a Codex profile's answer needs its parsed files; every
-		// other profile's comes from its auth scheme, which reads none.
-		var scheme bool
-		if profile.Kind == core.HarnessKindCodex {
-			entry, found := p.files[configSourceOf(&profile)]
-			if !found || entry.scheme == nil {
-				continue
-			}
-			scheme = *entry.scheme
-		} else {
-			scheme = !profile.AuthScheme().SyncsLogin()
+		// Only a Codex profile's answer needs its parsed files. Every other
+		// profile's reads none and depends on the session's host, so
+		// CredentialSyncTargetsFromSources asks for it there.
+		if profile.Kind != core.HarnessKindCodex {
+			continue
 		}
-		schemes[id] = scheme
+		if entry := p.files[configSourceOf(&profile)]; entry.scheme != nil {
+			schemes[id] = *entry.scheme
+		}
 	}
 	if maps.Equal(p.schemes, schemes) {
 		return false
