@@ -1428,7 +1428,14 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 		clearDialogFormGeometry(&dialog.form)
 		return
 	}
-	text := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(inner.Dy()-controlsHeight, 0))
+	// When the text does not fit, it takes the rows of the hint and its blank
+	// lines, leaving the field and the buttons.
+	total := bodyParagraph.LineCount(inner.Dx())
+	controls := controlsHeight
+	if total+controlsHeight > inner.Dy() {
+		controls = 2
+	}
+	text := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(inner.Dy()-controls, 0))
 	fieldY := inner.Min.Y + text.Dy()
 	// The field starts one column after the label, however long the
 	// language makes it.
@@ -1437,19 +1444,25 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 	labelWidth := min(labelCells, inner.Dx())
 	frame.RenderWidget(dialogsTextParagraph(label), uv.Rect(inner.Min.X, fieldY, labelWidth, 1))
 	field := uv.Rect(inner.Min.X+labelWidth, fieldY, max(inner.Dx()-labelCells, 0), 1)
-	hintY := max(inner.Max.Y-3, 0)
-	frame.RenderWidget(
-		dialogsTextParagraph(l10n.T("Type or paste into Source · Tab moves · Enter checks")).
-			WithStyle(chat.Style{}.Foreground(chat.ThemePalette().Muted)),
-		uv.Rect(inner.Min.X, hintY, inner.Dx(), 1),
-	)
+	if controls == controlsHeight {
+		frame.RenderWidget(
+			dialogsTextParagraph(l10n.T("Type or paste into Source · Tab moves · Enter checks")).
+				WithStyle(chat.Style{}.Foreground(chat.ThemePalette().Muted)),
+			uv.Rect(inner.Min.X, inner.Max.Y-3, inner.Dx(), 1),
+		)
+	}
 	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1)
 	form := &dialog.form
 	form.BeginFrame()
-	viewport := form.Viewport(text, bodyParagraph.LineCount(text.Dx()), &chat.RowRange{Start: 0, End: 1})
+	// Moving focus scrolls back to the top, where the reason is.
+	viewport := form.Viewport(text, total, &chat.RowRange{Start: 0, End: 1})
 	frame.RenderWidget(bodyParagraph.WithScroll(viewport.Offset(), 0), text)
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Repository history is missing"), chat.Title(true), true)
-	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
+	modal := chat.Modal().WithTitle(title)
+	if total > text.Dy() {
+		modal = modal.WithTitleBottom(chat.StyledLine(" "+l10n.T("PgUp/PgDn scroll")+" ", chat.Muted()))
+	}
+	frame.RenderWidget(modal, popup)
 	chat.PathFieldRender(frame, field, &dialog.replacement, &form.Form, DialogControlField)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
 		{ID: DialogControlCancel, Label: l10n.T("Cancel"), Enabled: true},

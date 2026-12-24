@@ -96,12 +96,30 @@ Cancel action focused: false
        │"https://github.com/BrokkAi/bifrost-nope.gi│
        │t": remote: Repository not found.          │
        │fatal: repository                          │
+       │'https://github.com/BrokkAi/bifrost-nope.gi│
+       │t/' not found                              │
+       │                                           │
        │Source:                                    │
-       │                                           │
-       │Type or paste into Source · Tab moves · Ent│
-       │                                           │
        │  Cancel     Check origin                  │
-       ╰───────────────────────────────────────────╯
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
+
+
+cursor: (16, 10)
+source field focused: true
+both actions selected: true
+Cancel action focused: false
+
+=== Git error cut off on a shorter terminal (60x12) ===
+
+                                                      ).
+       ╭ × Repository history is missing ──────────╮
+       │could not check configured source          │
+       │"https://github.com/BrokkAi/bifrost-nope.gi│
+       │t": remote: Repository not found.          │
+       │fatal: repository                          │
+       │Source:                                    │
+       │  Cancel     Check origin                  │
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
 
 
 cursor: (16, 7)
@@ -109,7 +127,7 @@ source field focused: true
 both actions selected: true
 Cancel action focused: false
 
-=== wheel reaches the end of the error (60x15) ===
+=== wheel reaches the end of the error (60x12) ===
 
                                                       ).
        ╭ × Repository history is missing ──────────╮
@@ -118,11 +136,8 @@ Cancel action focused: false
        │'https://github.com/BrokkAi/bifrost-nope.gi│
        │t/' not found                              │
        │Source:                                    │
-       │                                           │
-       │Type or paste into Source · Tab moves · Ent│
-       │                                           │
        │  Cancel     Check origin                  │
-       ╰───────────────────────────────────────────╯
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
 
 
 cursor: (16, 7)
@@ -130,7 +145,7 @@ source field focused: true
 both actions selected: true
 Cancel action focused: false
 
-=== Page Down reaches the repository details (60x15) ===
+=== Page Down reaches the repository details (60x12) ===
 
                                                       ).
        ╭ × Repository history is missing ──────────╮
@@ -139,11 +154,8 @@ Cancel action focused: false
        │                                           │
        │The configured source does not contain     │
        │Source:                                    │
-       │                                           │
-       │Type or paste into Source · Tab moves · Ent│
-       │                                           │
        │  Cancel     Check origin                  │
-       ╰───────────────────────────────────────────╯
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
 
 
 cursor: (16, 7)
@@ -151,7 +163,7 @@ source field focused: true
 both actions selected: true
 Cancel action focused: false
 
-=== a new error returns to the top (60x15) ===
+=== a new error returns to the top (60x12) ===
 
                                                       ).
        ╭ × Repository history is missing ──────────╮
@@ -160,11 +172,8 @@ Cancel action focused: false
        │0123456789012345678901234567890123456789.  │
        │                                           │
        │Source:                                    │
-       │                                           │
-       │Type or paste into Source · Tab moves · Ent│
-       │                                           │
        │  Cancel     Check origin                  │
-       ╰───────────────────────────────────────────╯
+       ╰ PgUp/PgDn scroll ─────────────────────────╯
 
 
 cursor: (16, 7)

@@ -2274,19 +2274,23 @@ func TestGoldenTuiCheckpointOriginDialog(t *testing.T) {
 	terminal.draw(dashboard)
 	appendState(&output, "two-line Git error on a short terminal", terminal, 60, 15)
 
+	terminal = newDialogsTerminal(60, 12)
+	terminal.draw(dashboard)
+	appendState(&output, "Git error cut off on a shorter terminal", terminal, 60, 12)
+
 	for range 2 {
 		dashboard.HandleMouse(tea.MouseWheelMsg{X: 20, Y: 5, Button: tea.MouseWheelDown})
 	}
 	terminal.draw(dashboard)
-	appendState(&output, "wheel reaches the end of the error", terminal, 60, 15)
+	appendState(&output, "wheel reaches the end of the error", terminal, 60, 12)
 
 	dashboard.HandleKey(key(tea.KeyPgDown))
 	terminal.draw(dashboard)
-	appendState(&output, "Page Down reaches the repository details", terminal, 60, 15)
+	appendState(&output, "Page Down reaches the repository details", terminal, 60, 12)
 
 	dashboard.ApplyRepositoryOriginFailure("bifrost", rejected)
 	terminal.draw(dashboard)
-	appendState(&output, "a new error returns to the top", terminal, 60, 15)
+	appendState(&output, "a new error returns to the top", terminal, 60, 12)
 
 	core.AssertGolden(t, "testdata", "tui-checkpoint-origin-dialog", output.String())
 }
