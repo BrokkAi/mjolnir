@@ -25847,6 +25847,16 @@
         "internal/cli/clapstyle.go"
       ]
     },
+    "sort must be newest": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
+      ]
+    },
+    "sort, offset and limit require list=true": {
+      "in": [
+        "internal/checkpoint/archive_fetch.go"
+      ]
+    },
     "spool fetched payload: %w": {
       "in": [
         "internal/cli/api_client_fetch.go"

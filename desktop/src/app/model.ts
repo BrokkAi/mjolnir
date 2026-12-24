@@ -5,7 +5,7 @@
 import { isParkedRoot, type DecisionCard, type SessionAttention, type SessionRow, type SnapshotMetadata } from '@/api/types';
 import { sessionActivityLabel } from '@/features/dashboard/SessionCard';
 import { t, tf } from '@/l10n';
-import { compareSessionCreation } from './sessionOrder';
+import { compareSessionCreation } from '../../../web/src/features/conversation/sessionOrder';
 
 export function countsDecisionCard(card: DecisionCard, row: SessionRow | undefined): row is SessionRow {
   return row !== undefined && card.status === 'open' && card.hidden_in_priority !== true;

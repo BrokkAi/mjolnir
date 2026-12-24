@@ -5530,6 +5530,8 @@
     "some similar arguments exist: %s": "existem alguns argumentos semelhantes: %s",
     "some similar subcommands exist: %s": "existem alguns subcomandos semelhantes: %s",
     "some similar values exist: %s": "existem alguns valores semelhantes: %s",
+    "sort must be newest": "sort deve ser newest",
+    "sort, offset and limit require list=true": "sort, offset e limit exigem list=true",
     "spool fetched payload: %w": "escrever em disco os dados obtidos: %w",
     "spool not opened": "não foi possível abrir o spool",
     "spot request has an unknown state; retain the operation for inspection": "a solicitação Spot tem um estado desconhecido; mantenha a operação para inspeção",

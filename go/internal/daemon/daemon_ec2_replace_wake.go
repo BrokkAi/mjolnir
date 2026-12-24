@@ -20,6 +20,7 @@ type ec2ReplacementWakes struct {
 }
 
 type ec2ReplacementWakeTarget struct {
+	monitor         chan struct{}
 	running         bool
 	pending         bool
 	hint            bool
@@ -43,6 +44,25 @@ func (w *ec2ReplacementWakes) targetLocked(name string) *ec2ReplacementWakeTarge
 	return t
 }
 
+// The target runner owns at most one termination monitor. Wakes also stay
+// pending for the runner so cancellation of a probe cannot consume a wake.
+func (w *ec2ReplacementWakes) monitorWakes(name string) (<-chan struct{}, func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	t := w.targetLocked(name)
+	t.monitor = make(chan struct{}, 1)
+	if t.pending {
+		t.signalMonitor()
+	}
+	return t.monitor, func() { w.mu.Lock(); defer w.mu.Unlock(); t.monitor = nil }
+}
+func (t *ec2ReplacementWakeTarget) signalMonitor() {
+	select {
+	case t.monitor <- struct{}{}:
+	default:
+	}
+}
+
 func (w *ec2ReplacementWakes) unreachable(name string) {
 	w.schedule(name, w.debounce)
 }
@@ -55,6 +75,7 @@ func (w *ec2ReplacementWakes) schedule(name string, delay time.Duration) {
 		return
 	}
 	t := w.targetLocked(name)
+	t.signalMonitor()
 	// Repeated unreachable notifications do not extend the debounce.
 	if t.timer != nil {
 		return
@@ -139,6 +160,7 @@ func (w *ec2ReplacementWakes) wake(name string, hint bool) {
 
 func (w *ec2ReplacementWakes) wakeLocked(name string, t *ec2ReplacementWakeTarget, hint bool) {
 	w.clearRetryLocked(t)
+	t.signalMonitor()
 	t.pending = true
 	t.hint = t.hint || hint
 	if t.running {
