@@ -981,8 +981,9 @@ func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) erro
 		worker.RecordStartupStep(exitRoot, core.WorkerStartupStepLoginEnvironment)
 	}
 	ctx := context.Background()
-	if _, discovery := parsed.command.(commandWorker).command.(workerCommandDiscoverConfig); discovery {
-		// The daemon holds the probe's input open and sends nothing on it, so
+	switch parsed.command.(commandWorker).command.(type) {
+	case workerCommandDiscoverConfig, workerCommandPrepareHarness:
+		// The daemon holds this command's input open and sends it nothing, so
 		// its end means the daemon is gone. The login re-exec keeps the input,
 		// and the re-executed process watches it again.
 		var stop context.CancelFunc
@@ -991,6 +992,7 @@ func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) erro
 		// Installer locks, downloads and commands watch the preparation's
 		// token, not the context.
 		ctx = core.WithPreparationCancellation(ctx, ctx)
+	default:
 	}
 	if err := bootstrapLoginEnvironment(ctx, parsed, owner); err != nil {
 		return fmt.Errorf("initialize worker environment: %w", err)

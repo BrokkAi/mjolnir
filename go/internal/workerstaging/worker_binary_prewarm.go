@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -77,7 +76,7 @@ func PrewarmProfileContent(config *core.Config, session *core.SessionRecord, pro
 	if !ok {
 		return nil, fmt.Errorf("profile %s is unavailable", core.RustDebugString(profileID))
 	}
-	staging, err := os.MkdirTemp("", ".tmp")
+	staging, err := core.CreateSecretStaging()
 	if err != nil {
 		return nil, fmt.Errorf("create profile prewarm staging: %w", rustIOError(err))
 	}

@@ -246,6 +246,7 @@ func TestLiveAntigravityProfileDiscoveryReadsBaseModelsAndEfforts(t *testing.T) 
 	if !ok {
 		t.Fatal("set copied Google login home")
 	}
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	profile := core.NewHarnessProfile(core.HarnessKindAntigravity, home)
 	choices, err := probeProfile("antigravity-discovery-test", &profile, map[string]string{}, nil, new(atomic.Bool))
 	if err != nil {
@@ -303,6 +304,7 @@ func TestLiveMuseProfileDiscoveryReadsStagedLoginAndCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	profile := core.NewHarnessProfile(core.HarnessKindMuse, home)
 	profile.LegacySubagents = nil
 	choices, err := probeProfile("muse-discovery-1284-test", &profile, map[string]string{}, nil, new(atomic.Bool))
@@ -372,6 +374,7 @@ func TestLiveOpencodeProfileDiscoveryOffersLoginsFromItsDatabase(t *testing.T) {
 		[]byte(`{"deepseek":{"type":"api","key":"sk-mjolnir-live-legacy"}}`), 0o666); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	for _, home := range []string{stored, legacy} {
 		profile := core.NewHarnessProfile(core.HarnessKindOpenCode, home)
 		profile.LegacySubagents = nil
