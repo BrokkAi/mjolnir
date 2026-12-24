@@ -76,7 +76,7 @@ func (w *HarnessStartupWatch) ObserveWorker(now time.Time, protocol uint32, oper
 		return "", false
 	}
 	return fmt.Sprintf(
-		"the daemon did not observe a usable harness within %ds after hearing from the legacy worker; use Restart agent to retry in the existing environment",
+		"the daemon did not observe a usable harness within %ds after hearing from the legacy worker",
 		int64(waited/time.Second),
 	), true
 }

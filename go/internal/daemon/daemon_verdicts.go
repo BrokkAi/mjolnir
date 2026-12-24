@@ -499,8 +499,7 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 	if _, failed := runtimeArg.Metadata.FailedLaunchRetries[id]; failed {
 		failedFirstLaunch = true
 	}
-	hasRecoveryCopy := record.HasRecoveryCopy()
-	recoveryAvailable := hasRecoveryCopy || (state == core.SessionStateError && record.Target != nil)
+	recoveryAvailable := record.HasResumeSource()
 	var resume wiretypes.SessionOffer
 	switch {
 	case failedFirstLaunch && operation == wiretypes.SessionOfferReady:

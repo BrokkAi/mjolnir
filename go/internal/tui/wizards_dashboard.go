@@ -11,7 +11,6 @@
 package tui
 
 import (
-	"maps"
 	"slices"
 
 	tea "charm.land/bubbletea/v2"
@@ -41,18 +40,15 @@ func declareWizardControls(dashboard *DashboardState, wizard WizardDraft) {
 		declareWizardButtons(form, false, wizard.ProfileAdvanceEnabled(dashboard))
 	case WizardStepTarget:
 		enabled := targetAdvanceEnabled(dashboard, wizard)
-		offered := dashboard.offeredTargetIndices()
+		offered := dashboard.offeredTargets()
 		form.DeclareWithEnabled(
 			WizardControlTargetList,
-			chat.ControlKindChoiceList{Len: len(offered), Selected: dashboard.targetRow(wizard.Target(dashboard))},
+			chat.ControlKindChoiceList{Len: len(offered), Selected: dashboard.targetRow(wizard.TargetID(dashboard))},
 			true,
 		)
 		// Indexed by display row, so the table's heading comes first.
 		rows := []bool{false}
-		for index, id := range slices.Sorted(maps.Keys(targets)) {
-			if !slices.Contains(offered, index) {
-				continue
-			}
+		for _, id := range offered {
 			_, rejected := wizard.TargetRejection(dashboard, id)
 			rows = append(rows, !rejected)
 		}
@@ -228,13 +224,10 @@ func (d *DashboardState) applyWizardInteraction(wizard WizardDraft, interaction 
 			wizard.SelectProfileRow(d, it.Index, isClick)
 			return d.keep(wizard)
 		case WizardControlTargetList:
-			// The list shows only the offered targets; the wizard keeps
-			// indexing the full configuration.
-			selected := wizard.Target(d)
-			if offered := d.offeredTargetIndices(); it.Index >= 0 && it.Index < len(offered) {
-				selected = offered[it.Index]
+			if offered := d.offeredTargets(); it.Index >= 0 && it.Index < len(offered) {
+				return d.selectWizardTarget(wizard, offered[it.Index])
 			}
-			return d.selectWizardTarget(wizard, selected)
+			return d.keep(wizard)
 		case WizardControlMountHistory:
 			if length := len(wizard.Mounts().availableHistory()); length > 0 {
 				wizard.MountsMut().historySelection = min(it.Index, length-1)

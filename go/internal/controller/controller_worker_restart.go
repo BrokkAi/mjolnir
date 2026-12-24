@@ -974,11 +974,26 @@ func interruptRunningTurn(ctx context.Context, admission *core.SessionAdmission,
 	return nil
 }
 
+// RefuseRestartOfState refuses a session whose state does not admit replacing
+// its worker, and says what to do instead. A new container upgrade asks it too.
+// Call it under the session's admission, so a suspend that finished while the
+// request waited is seen.
+func RefuseRestartOfState(session *core.SessionRecord) error {
+	if session == nil || session.State.AdmitsRestart() {
+		return nil
+	}
+	failedLaunch, err := store.ReadFailedLaunchRecord(session.ID)
+	if err != nil {
+		return err
+	}
+	return core.RestartRefusal(session.ID, session.State, failedLaunch != nil || session.HasResumeSource())
+}
+
 // Replace the worker in its existing environment and retain its journal.
 func (c *Controller) RestartSessionWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, interrupt bool, onAccepted func(), worker LifecycleWorker) error {
 	_, err := store.RunAdmitted(ctx, admission, sessionID, func(ctx context.Context) (struct{}, error) {
-		if session := c.State.Sessions.GetShared(sessionID); session != nil && !session.State.AdmitsRestart() {
-			return struct{}{}, core.RestartRefusal(sessionID, session.State, session.HasRecoveryCopy())
+		if err := RefuseRestartOfState(c.State.Sessions.GetShared(sessionID)); err != nil {
+			return struct{}{}, err
 		}
 		replace := c.replaceSessionWorkerFor(ctx, admission, sessionID, executor, manager, workerSwap{
 			purpose:   workerSwapPurposeRestart,

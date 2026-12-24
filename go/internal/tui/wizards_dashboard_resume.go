@@ -6,13 +6,11 @@
 package tui
 
 import (
-	"maps"
 	"slices"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
-	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // archiveRestoreInFlight is the answer to a second restore of an archive
@@ -30,10 +28,8 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 	switch wizard.step {
 	case WizardStepProfile:
 		targetID, locked := d.fixedMoveTargetID(wizard.sessionID)
-		target := -1
 		if wizard.moving && locked {
-			target = slices.Index(slices.Sorted(maps.Keys(targets)), targetID)
-			if target < 0 {
+			if _, configured := targets[targetID]; !configured {
 				d.notices.Set(subagentMoveTargetMissing.T())
 				d.mode = ModeResume{wizard}
 				return DashboardActionNone{}
@@ -56,7 +52,7 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 			}
 		}
 		if wizard.moving && locked {
-			wizard.target = target
+			wizard.target = targetID
 			wizard.targetStepSkipped = true
 			wizard.step = WizardStepReview
 			wizard.form.Focus(WizardControlSubmit)
@@ -71,7 +67,7 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 		d.mode = ModeResume{wizard}
 		return DashboardActionNone{}
 	case WizardStepTarget:
-		targetID := nthKey(targets, wizard.target)
+		targetID := wizard.target
 		if reason, ok := d.resumeTargetRejection(wizard.sessionID, targetID); ok {
 			d.notices.Set(reason)
 			d.mode = ModeResume{wizard}
@@ -131,10 +127,9 @@ func (d *DashboardState) ensureMoveAccount(wizard *ResumeWizard) bool {
 		return true
 	}
 	if targetID, locked := d.fixedMoveTargetID(wizard.sessionID); locked {
-		target := slices.Index(slices.Sorted(maps.Keys(d.config.Get().Targets)), targetID)
-		if target < 0 {
+		wizard.target = targetID
+		if _, configured := d.config.Get().Targets[targetID]; !configured {
 			invalidateMovePreparation(wizard)
-			wizard.target = -1
 			wizard.step = WizardStepProfile
 			wizard.profileStepSkipped = false
 			wizard.form.Focus(WizardControlProfileList)
@@ -142,7 +137,6 @@ func (d *DashboardState) ensureMoveAccount(wizard *ResumeWizard) bool {
 			d.mode = ModeResume{wizard}
 			return false
 		}
-		wizard.target = target
 	}
 	wizard.picker.observeMoveAccount(d)
 	if wizard.picker.focusedProvider == nil && wizard.picker.moveAccountEligible(d) {
@@ -516,21 +510,14 @@ func (d *DashboardState) TakeMovePreparation(sessionID string, expected *core.Mo
 	if selection.TargetTemplateID != nil {
 		oldTarget = *selection.TargetTemplateID
 	}
-	currentTarget, locked := d.fixedMoveTargetID(sessionID)
-	if wizard.destinationLocked() {
-		currentTarget, locked = wizard.TargetID(d), true
-	}
-	validTarget := false
-	if locked {
-		_, configured := d.config.Get().Targets[currentTarget]
-		validTarget = configured && oldTarget != "" && oldTarget == currentTarget
-	} else {
-		keys := slices.Sorted(maps.Keys(d.config.Get().Targets))
-		if wizard.target >= 0 && wizard.target < len(keys) {
-			currentTarget = keys[wizard.target]
-			_, rejected := d.resumeTargetRejection(sessionID, currentTarget)
-			validTarget = oldTarget != "" && oldTarget == currentTarget && !rejected
-		}
+	_, locked := d.fixedMoveTargetID(sessionID)
+	locked = locked || wizard.destinationLocked()
+	currentTarget := wizard.TargetID(d)
+	_, validTarget := d.config.Get().Targets[currentTarget]
+	validTarget = validTarget && oldTarget == currentTarget
+	if !locked && validTarget {
+		_, rejected := d.resumeTargetRejection(sessionID, currentTarget)
+		validTarget = !rejected
 	}
 	if !validTarget {
 		invalidateMovePreparation(wizard)
@@ -542,8 +529,7 @@ func (d *DashboardState) TakeMovePreparation(sessionID string, expected *core.Mo
 			wizard.step = WizardStepTarget
 			wizard.targetStepSkipped = false
 			wizard.form.Focus(WizardControlTargetList)
-			profile := wizard.destinationProfile()
-			d.reselectResumeWizard(&wiretypes.DaemonPair[*string, string]{First: &profile, Second: oldTarget})
+			d.reconcileResumeWizard()
 		}
 		return nil
 	}

@@ -480,6 +480,7 @@ func TestInterruptAllOfferAndExecutionCoverTheOnlyCancellableNativeChild(t *test
 	}
 }
 
+// Hard-won: #2378: Restart was offered in states whose worker it cannot reach.
 func TestMirrorOnlyErrorSessionOffersRecovery(t *testing.T) {
 	var capture wiretypes.RuntimeProjection
 	record := runtimeTestSession("mirror", "default", core.SessionStateError)
@@ -495,8 +496,8 @@ func TestMirrorOnlyErrorSessionOffersRecovery(t *testing.T) {
 	capture.Records.GetMut("mirror").PublishedMirrorAtMs = &zero
 	verdProject(&capture, &before, nil, nil)
 	mirror := verdictOf(t, &capture, "mirror")
-	if mirror.Resume != wiretypes.SessionOfferReady || mirror.Restart != wiretypes.SessionOfferReady {
-		t.Fatalf("resume = %v, restart = %v; want Ready, Ready", mirror.Resume, mirror.Restart)
+	if mirror.Resume != wiretypes.SessionOfferReady || mirror.Restart != wiretypes.SessionOfferHidden {
+		t.Fatalf("resume = %v, restart = %v; want Ready, Hidden", mirror.Resume, mirror.Restart)
 	}
 	encoded, err := json.Marshal(capture)
 	if err != nil {
@@ -537,6 +538,17 @@ func TestMirrorOnlyErrorSessionOffersRecovery(t *testing.T) {
 	verdProject(&capture, &before, nil, nil)
 	if got := verdictOf(t, &capture, "mirror").Restart; got != wiretypes.SessionOfferReady {
 		t.Fatalf("parked without a recovery copy: restart = %v, want Ready", got)
+	}
+	// A recorded failure ends the transition these states otherwise show.
+	failure := "the launch failed"
+	for _, state := range []core.SessionState{core.SessionStateProvisioning, core.SessionStateStartupCleanup, core.SessionStateDestroying} {
+		before = capture
+		capture.Records.GetMut("mirror").State = state
+		capture.Records.GetMut("mirror").LastError = &failure
+		verdProject(&capture, &before, nil, nil)
+		if got := verdictOf(t, &capture, "mirror").Restart; got != wiretypes.SessionOfferHidden {
+			t.Fatalf("failed %s: restart = %v, want Hidden", state, got)
+		}
 	}
 }
 
