@@ -61,9 +61,9 @@ func TestWindowsWakePreparesSeedHelperBeforeSessionPermit(t *testing.T) {
 	defer cancel()
 	finished := make(chan error, 1)
 	go func() {
-		prepared, err := controller.PrepareWindowsWake(ctx, id, executor)
+		prepared := controller.PrepareWake(ctx, id, executor)
 		prepared.Close()
-		finished <- err
+		finished <- prepared.Err
 	}()
 	select {
 	case <-probe:
@@ -156,7 +156,7 @@ func TestWindowsWakePromotesThePreparedWorkerBeforePublishingSettings(t *testing
 	}})
 	candidate, err := workerstaging.StageWorkerBinaryForUpgrade(executor, &backend, id, workerstaging.WorkerInstallHost{Path: source})
 	requireNoError(t, err)
-	prepared := &PreparedWindowsWake{Backend: backend, Candidate: candidate}
+	prepared := &PreparedWorker{Backend: backend, Candidate: candidate}
 	defer prepared.Close()
 	purposes = nil
 	admission := store.SessionAdmission(id)
