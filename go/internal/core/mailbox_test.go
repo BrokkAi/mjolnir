@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	acpschema "github.com/BrokkAi/acp-go/schema"
 )
 
 func mailboxTestEvent(body MailboxEventBody) MailboxEvent {
@@ -654,6 +655,138 @@ func TestLargeFinishedDeliveryPinsBeforeTrim(t *testing.T) {
 			}
 			if len(snapshot.DeliveredMailboxEventKeys) != len(keys) || len(snapshot.PinnedFinishedKeys()) != len(keys) {
 				t.Fatalf("delivered %d pinned %d want %d", len(snapshot.DeliveredMailboxEventKeys), len(snapshot.PinnedFinishedKeys()), len(keys))
+			}
+		})
+	}
+}
+
+func TestMailboxDeliveryPathSteeringRecordsContextAndInstructions(t *testing.T) {
+	snapshot := NewRelaySnapshot("steer-mail")
+	activeID := "prompt-active"
+	applyTestObservation(t, &snapshot, RelayObservationCommandQueued{
+		CommandID:   activeID,
+		Command:     RelayCommandPrompt{Prompt: []acpschema.ContentBlock{relayTextBlock("work")}},
+		CreatedAtMs: 1,
+	})
+	applyTestObservation(t, &snapshot, RelayObservationCommandStarted{CommandID: activeID, StartedAtMs: 2})
+	event := MailboxEvent{
+		Key:         "parent-steer-1",
+		Source:      "parent",
+		Wake:        true,
+		CreatedAtMs: 3,
+		Body:        MailboxEventBodyParentMessage{Text: "focus on tests"},
+	}
+	applyTestObservation(t, &snapshot, RelayObservationCommandQueued{
+		CommandID:   "deliver-1",
+		Command:     RelayCommandDeliverMailboxEvent{Event: event},
+		CreatedAtMs: 3,
+	})
+
+	// Mismatched active prompt or hook metadata must be rejected.
+	wrong := "other-prompt"
+	if err := snapshot.ApplyMailboxEventsDelivered([]string{event.Key}, MailboxDeliveryPathSteering, &wrong, nil, []MailboxEvent{event}, nil, nil, snapshot.LatestOrdinal+1, nil); err == nil {
+		t.Fatal("expected mismatched active prompt error")
+	}
+	hook := "PostToolUse"
+	if err := snapshot.ApplyMailboxEventsDelivered([]string{event.Key}, MailboxDeliveryPathSteering, &activeID, &hook, []MailboxEvent{event}, nil, nil, snapshot.LatestOrdinal+1, nil); err == nil {
+		t.Fatal("expected hook metadata error")
+	}
+
+	obs := RelayObservationMailboxEventsDelivered{
+		EventKeys:       []string{event.Key},
+		Path:            MailboxDeliveryPathSteering,
+		PromptCommandID: &activeID,
+		Events:          []MailboxEvent{event},
+	}
+	applyTestObservation(t, &snapshot, obs)
+
+	if len(snapshot.PendingMailboxEvents) != 0 {
+		t.Fatalf("pending = %#v, want empty", snapshot.PendingMailboxEvents)
+	}
+	if _, ok := snapshot.DeliveredMailboxEventKeys[event.Key]; !ok {
+		t.Fatalf("delivered keys missing %q", event.Key)
+	}
+	if len(snapshot.QueuedPrompts) != 0 {
+		t.Fatalf("queued prompts = %#v, want empty", snapshot.QueuedPrompts)
+	}
+	if snapshot.Steering != nil {
+		t.Fatalf("steering = %#v, want nil", snapshot.Steering)
+	}
+	if len(snapshot.DelegatedParentInstructions) != 1 || snapshot.DelegatedParentInstructions[0].Text != "focus on tests" {
+		t.Fatalf("delegated parent instructions = %#v", snapshot.DelegatedParentInstructions)
+	}
+	if blocks := snapshot.SteeredPromptContexts[activeID]; len(blocks) != 1 || blocks[0].Text == nil || !strings.Contains(blocks[0].Text.Text, "focus on tests") {
+		t.Fatalf("steered prompt contexts = %#v", blocks)
+	}
+	if !snapshot.NativeSessionUsed {
+		t.Fatal("expected NativeSessionUsed to be true")
+	}
+
+	// Digest + JSON round-trip for MailboxDeliveryPathSteering.
+	relayEvent := RelayEvent{Format: RelayEventFormatV2, Ordinal: 99, RecordedAtMs: 99, Observation: obs}
+	digest, err := RelayEventDigest(&relayEvent)
+	if err != nil {
+		t.Fatalf("RelayEventDigest failed: %v", err)
+	}
+	if err := ValidateRelayDigest(digest, "steering event digest"); err != nil {
+		t.Fatalf("ValidateRelayDigest failed: %v", err)
+	}
+	relayEvent.Digest = digest
+	encoded, err := json.Marshal(relayEvent)
+	if err != nil {
+		t.Fatalf("marshal relayEvent: %v", err)
+	}
+	var decoded RelayEvent
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("unmarshal relayEvent: %v", err)
+	}
+	recomputed, err := RelayEventDigest(&decoded)
+	if err != nil || recomputed != digest {
+		t.Fatalf("recomputed digest = %q (%v), want %q", recomputed, err, digest)
+	}
+}
+
+func TestClearQueuedPromptsAcceptsPreservingMailboxWakeAndLegacyAll(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		removed     []string
+		wantLeftIDs []string
+	}{
+		{name: "preserves_wake", removed: []string{"user-1"}, wantLeftIDs: []string{"mailbox-wake-1"}},
+		{name: "legacy_clears_all", removed: []string{"mailbox-wake-1", "user-1"}, wantLeftIDs: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := NewRelaySnapshot("clear-" + tc.name)
+			wakeEvent := MailboxEvent{Key: "w1", Source: "parent", Wake: true, CreatedAtMs: 1, Body: MailboxEventBodyParentMessage{Text: "hi"}}
+			snapshot.PendingMailboxEvents = []MailboxEvent{wakeEvent}
+			applyTestObservation(t, &snapshot, RelayObservationCommandQueued{
+				CommandID:   "mailbox-wake-1",
+				Command:     RelayCommandMailboxWake{Events: []MailboxEvent{wakeEvent}},
+				CreatedAtMs: 1,
+			})
+			applyTestObservation(t, &snapshot, RelayObservationCommandQueued{
+				CommandID:   "user-1",
+				Command:     RelayCommandPrompt{Prompt: []acpschema.ContentBlock{relayTextBlock("user")}},
+				CreatedAtMs: 2,
+			})
+			applyTestObservation(t, &snapshot, RelayObservationCommandQueued{
+				CommandID:   "clear-1",
+				Command:     RelayCommandClearQueuedPrompts{},
+				CreatedAtMs: 3,
+			})
+			applyTestObservation(t, &snapshot, RelayObservationCommandStarted{CommandID: "clear-1", StartedAtMs: 3})
+			kind := RelayCommandKindClearQueuedPrompts
+			applyTestObservation(t, &snapshot, RelayObservationCommandCompleted{
+				CommandID: "clear-1",
+				Command:   &kind,
+				Outcome:   RelayCommandOutcomeQueueChanged{RemovedCommandIds: tc.removed},
+			})
+			var gotLeft []string
+			for _, q := range snapshot.QueuedPrompts {
+				gotLeft = append(gotLeft, q.CommandID)
+			}
+			if !slices.Equal(gotLeft, tc.wantLeftIDs) {
+				t.Fatalf("remaining queued = %v, want %v", gotLeft, tc.wantLeftIDs)
 			}
 		})
 	}

@@ -1484,6 +1484,8 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 			err = s.sendCancel(stopped)
 		}
 		return nil, false, s.reportCancel(request.RequestID, err)
+	case CommandRequestSteerMailbox:
+		return nil, false, s.emit(core.RuntimeEventMailboxSteerReturned{LeaseID: request.LeaseID})
 	case CommandRequestSteer:
 		return nil, false, s.reject(core.OutcomeReasonAdmissionRejected, request.RequestID, "The requested turn is no longer running")
 	case CommandRequestCancel:
@@ -2236,6 +2238,9 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			return SessionRestartResume{Value: string(s.sessionID)}, true, nil
 		case turnSteeringTimeout:
 			stopTimer(&steeringDeadline)
+			if pendingSteer == nil || pendingSteer.isMailbox() {
+				continue
+			}
 			if err := s.emit(core.RuntimeEventSteeringUnconfirmed{
 				RequestID: pendingSteer.requestID,
 				Message:   "No steering acknowledgment after 30s. Delivery is unconfirmed; the prompt remains held.",
@@ -2323,6 +2328,18 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					core.InterruptTurnChanged); err != nil {
 					return nil, true, err
 				}
+			case CommandRequestSteerMailbox:
+				if command.ActivePromptID != requestID || !promptRunning || cancelDeadline != nil || pendingSteer != nil ||
+					completedSteerResponse != nil || unsettledPromotedSteer != nil || !s.steeringSupported || s.usePromptSteering {
+					if err := s.emit(core.RuntimeEventMailboxSteerReturned{LeaseID: command.LeaseID}); err != nil {
+						return nil, true, err
+					}
+					continue
+				}
+				steer := startSteer(ctx, connection, s.sessionID, command.LeaseID, core.ClaimedSteeringPrompt{Prompt: command.Prompt}, false, send)
+				steer.mailboxLeaseID = command.LeaseID
+				steer.mailboxActivePromptID = requestID
+				pendingSteer = &steer
 			case CommandRequestSteer:
 				if command.ActivePromptID != requestID || !promptRunning || cancelDeadline != nil || pendingSteer != nil ||
 					completedSteerResponse != nil || unsettledPromotedSteer != nil || !s.steeringSupported {

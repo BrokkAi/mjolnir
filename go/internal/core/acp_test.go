@@ -232,3 +232,24 @@ func TestEffectiveSelectorsReconcileLiveCatalogueAndAcceptedOverrides(t *testing
 		}
 	}
 }
+
+func TestRuntimeEventMailboxSteerRoundTrip(t *testing.T) {
+	events := []RuntimeEvent{
+		RuntimeEventMailboxSteerApplied{LeaseID: "mailbox-steer-1", ActivePromptID: "prompt-1"},
+		RuntimeEventMailboxSteerReturned{LeaseID: "mailbox-steer-2"},
+		RuntimeEventMailboxSteerRejected{LeaseID: "mailbox-steer-3", ActivePromptID: "prompt-3"},
+	}
+	for _, want := range events {
+		encoded, err := json.Marshal(want)
+		if err != nil {
+			t.Fatalf("marshal %T: %v", want, err)
+		}
+		got, err := UnmarshalRuntimeEvent(encoded)
+		if err != nil {
+			t.Fatalf("unmarshal %s: %v", encoded, err)
+		}
+		if got != want {
+			t.Fatalf("round-trip %s: got %#v, want %#v", encoded, got, want)
+		}
+	}
+}

@@ -1965,6 +1965,8 @@ func steeringBridge(t *testing.T, stream io.ReadWriteCloser, observed chan<- any
 			case method == sessionSteeringMethod && steeringOutcome == "hold":
 				heldSteeringID, haveHeldSteering = id, true
 				continue
+			case method == sessionSteeringMethod && steeringOutcome == "rpcError":
+				response = map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32603, "message": "refused"}}
 			case method == sessionSteeringMethod:
 				response = acpTestsResult(id, map[string]any{"outcome": steeringOutcome})
 			default:
@@ -1993,6 +1995,65 @@ func steeringBridge(t *testing.T, stream io.ReadWriteCloser, observed chan<- any
 				return
 			}
 		}
+	}
+}
+
+func TestMailboxSteeringReportsOnlyLeaseOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		outcome string
+		want    core.RuntimeEvent
+	}{
+		{"injected", core.RuntimeEventMailboxSteerApplied{LeaseID: "lease", ActivePromptID: "prompt"}},
+		{"promptRequired", core.RuntimeEventMailboxSteerReturned{LeaseID: "lease"}},
+		{"rpcError", core.RuntimeEventMailboxSteerRejected{LeaseID: "lease", ActivePromptID: "prompt"}},
+	} {
+		t.Run(tc.outcome, func(t *testing.T) {
+			client, stream := acpTestsDuplex(64 * 1024)
+			observed := make(chan any, 256)
+			complete := make(chan struct{}, 1)
+			go steeringBridge(t, stream, observed, complete, tc.outcome)
+			requests := newCommandChannel(4)
+			events := newRuntimeEventQueue(64)
+			spec := acpTestsSpec(core.HarnessKindCodex, "scripted", acpTestsCurrentDir(t))
+			driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, events, NewShared[*OpenedSession](nil), false)
+			defer func() {
+				stream.Close()
+				driver.abort()
+			}()
+			waitForRuntimeEvent(t, events.rx, func(e core.RuntimeEvent) bool {
+				_, ok := e.(core.RuntimeEventConnected)
+				return ok
+			})
+			sendTestCommand(requests, CommandRequestPrompt{RequestID: "prompt", Prompt: []schema.ContentBlock{acpTestsText("work")}})
+			for {
+				request := acpTestsReceive(t, observed, ioTimeout, "prompt reaches bridge")
+				if acpTestsGet(request, "method") == "session/prompt" {
+					break
+				}
+			}
+			sendTestCommand(requests, CommandRequestSteerMailbox{LeaseID: "lease", ActivePromptID: "prompt", Prompt: []schema.ContentBlock{acpTestsText("mail")}})
+			settled := false
+			waitForRuntimeEvent(t, events.rx, func(e core.RuntimeEvent) bool {
+				switch e.(type) {
+				case core.RuntimeEventMailboxSteerApplied, core.RuntimeEventMailboxSteerReturned, core.RuntimeEventMailboxSteerRejected:
+					if settled || e != tc.want {
+						t.Fatalf("unexpected mailbox response %#v", e)
+					}
+					settled = true
+					complete <- struct{}{}
+				case core.RuntimeEventSteeringUnconfirmed, core.RuntimeEventCommandRejected, core.RuntimeEventCommandInterrupted:
+					t.Fatalf("mailbox steering affected user commands: %#v", e)
+				case core.RuntimeEventPromptFinished:
+					return settled
+				default:
+				}
+				return false
+			})
+			requests.rx.Close()
+			if _, err := driver.wait(t, 5*time.Second, "runtime exits"); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

@@ -729,6 +729,12 @@ type CommandRequestCancelUnpromptedTurn struct {
 	Target    core.TurnInterruptTarget
 }
 
+type CommandRequestSteerMailbox struct {
+	LeaseID        string
+	ActivePromptID string
+	Prompt         []schema.ContentBlock
+}
+
 type CommandRequestSteer struct {
 	RequestID      string
 	ActivePromptID string
@@ -755,6 +761,7 @@ func (CommandRequestStopBackgroundTask) isCommandRequest()   {}
 func (CommandRequestReloadLaunchConfig) isCommandRequest()   {}
 func (CommandRequestCancelTurnFor) isCommandRequest()        {}
 func (CommandRequestCancelUnpromptedTurn) isCommandRequest() {}
+func (CommandRequestSteerMailbox) isCommandRequest()         {}
 func (CommandRequestSteer) isCommandRequest()                {}
 func (CommandRequestCancel) isCommandRequest()               {}
 func (CommandRequestClose) isCommandRequest()                {}

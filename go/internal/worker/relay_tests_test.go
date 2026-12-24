@@ -1235,7 +1235,7 @@ func TestAntigravityAutomaticSteeringWaitsForElicitationResolution(t *testing.T)
 	temp := t.TempDir()
 	relay := relaySteeringAutomatically(t, temp)
 	setVerdictHarness(t, relay, core.HarnessKindAntigravity)
-	relay.steeringDeliveryMode = SteeringDeliveryModeAcpWithMailbox
+	relay.SetSteeringDeliveryMode(core.HarnessKindAntigravity, true)
 	question := rtMust(core.ElicitationRequestFromACPParams("question", json.RawMessage(fmt.Sprintf(`{
 		"mode":"form", "sessionId":%q, "message":"Which option?", "requestedSchema":{"type":"object","properties":{}}
 	}`, session))))
@@ -1266,9 +1266,8 @@ func TestAcpMailboxOwnsActivePromptButHookDrainsAutonomousTurn(t *testing.T) {
 	}
 }
 
-func TestAntigravityAutonomousMailboxLeaseBlocksWakingSteerUntilAck(t *testing.T) {
-	temp := t.TempDir()
-	relay := rtMust(openRelayForHarness(t, temp, session, "test", core.HarnessKindAntigravity, nil))
+func TestDshMailboxHookLeaseBlocksWakingSteerUntilAck(t *testing.T) {
+	relay := rtMust(openRelayForHarness(t, t.TempDir(), session, "test", core.HarnessKindDsh, nil))
 	relay.SetSteeringSupported(rtBool(true))
 	relay.SetAutomaticSteering(true)
 	queuePrompt(t, relay, "prompt-first", "work")
@@ -1286,76 +1285,90 @@ func TestAntigravityAutonomousMailboxLeaseBlocksWakingSteerUntilAck(t *testing.T
 	if _, count := drainMailboxForTest(t, relay, "waking-hook"); count != 0 {
 		t.Fatalf("drained %d", count)
 	}
+	if rtMust(relay.ClaimPendingMailboxSteer(true)) != nil {
+		t.Fatal("steered during hook lease")
+	}
 	rtMust(relay.ackMailbox(*lease))
-	claimed := rtMust(relay.ClaimPendingCommands(true))
-	if len(claimed) != 1 || claimed[0].SteeringPrompt == nil {
-		t.Fatalf("%#v", claimed)
+	if rtMust(relay.ClaimPendingMailboxSteer(true)) == nil {
+		t.Fatal("waking mail was not released after hook acknowledgement")
 	}
 }
 
+func TestAntigravityPreInvocationDrainsWakingMailDuringTurn(t *testing.T) {
+	relay := relaySteeringAutomatically(t, t.TempDir())
+	setVerdictHarness(t, relay, core.HarnessKindAntigravity)
+	relay.SetSteeringDeliveryMode(core.HarnessKindAntigravity, true)
+	relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
+	relay.SetHarnessTurnPolicy(HarnessTurnPolicyAntigravity)
+	submitRelay(relay, "deliver-wake-1", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("wake", true)})
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 0)
+	if rtMust(relay.ClaimPendingMailboxSteer(true)) != nil || relay.snapshot.Steering != nil || len(relay.snapshot.QueuedPrompts) != 0 {
+		t.Fatal("PreInvocation mail entered ACP steering or the queue")
+	}
+	_, count, lease := drainPostToolBatch(t, relay)
+	rtEqual(t, count, 1)
+	acknowledgeMailboxForTest(t, relay, "ack", *lease)
+	rtEqual(t, len(relay.snapshot.PendingMailboxEvents), 0)
+}
+
 // Hard-won: #1473: DSH held ready oracle answers until the lead's hours-long turn ended.
-func TestDshMailboxUsesDurableSteeringAndKeepsReturnedInputQueued(t *testing.T) {
-	exerciseMailboxSteering(t, core.HarnessKindDsh)
-}
-
-func TestAntigravityMailboxUsesDurableSteeringAndKeepsReturnedInputQueued(t *testing.T) {
-	exerciseMailboxSteering(t, core.HarnessKindAntigravity)
-}
-
-func exerciseMailboxSteering(t *testing.T, harness core.HarnessKind) {
-	for _, returned := range []bool{false, true} {
-		temp := t.TempDir()
-		relay := rtMust(openRelayForHarness(t, temp, session, "test", harness, nil))
-		relay.SetSteeringSupported(rtBool(true))
-		relay.SetAutomaticSteering(true)
-		queuePrompt(t, relay, "prompt-first", "work continues")
-		rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
-		first := mailboxFixtureEvent("oracle-answer", true)
-		submitRelay(relay, "mailbox-first", core.RelayCommandDeliverMailboxEvent{Event: first})
-		claimed := rtMust(relay.ClaimPendingCommands(true))
-		wake := claimed[0].SteeringPrompt.QueuedCommandID
-		steer := claimedSteerOf(t, claimed, wake)
-		firstWake, _ := core.RelayCommandPromptBlocks(core.RelayCommandMailboxWake{Events: []core.MailboxEvent{first}})
-		rtEqual(t, claimed[0].SteeringPrompt.Prompt, firstWake)
-		rtEqual(t, relay.snapshot.ActivePrompt.CommandID, "prompt-first")
-		if _, count := drainMailboxForTest(t, relay, "competing-hook"); count != 0 {
-			t.Fatalf("a competing hook drained %d events", count)
-		}
-
-		submitRelay(relay, "mailbox-first-retry", core.RelayCommandDeliverMailboxEvent{Event: first})
-		second := mailboxFixtureEvent("child-handback", true)
-		submitRelay(relay, "mailbox-second", core.RelayCommandDeliverMailboxEvent{Event: second})
-		if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
-			t.Fatalf("%#v", claimed)
-		}
-		var outcome core.RelayCommandOutcome = core.RelayCommandOutcomeSteered{QueuedCommandID: wake}
-		if returned {
-			outcome = core.RelayCommandOutcomeSteeringReturned{QueuedCommandID: wake}
-		}
-		rtMust(relay.RecordCommandCompleted(steer, outcome))
-		if returned {
-			if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
-				t.Fatalf("%#v", claimed)
+func TestDshMailboxSteersPendingEventsWithoutQueueing(t *testing.T) {
+	for _, outcome := range []string{"injected", "returned", "rejected"} {
+		t.Run(outcome, func(t *testing.T) {
+			relay := rtMust(openRelayForHarness(t, t.TempDir(), session, "test", core.HarnessKindDsh, nil))
+			relay.SetSteeringSupported(rtBool(true))
+			relay.SetAutomaticSteering(true)
+			relay.setAcpReady(true)
+			queuePrompt(t, relay, "prompt-first", "work continues")
+			rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+			first := mailboxFixtureEvent("oracle-answer", true)
+			submitRelay(relay, "mailbox-first", core.RelayCommandDeliverMailboxEvent{Event: first})
+			rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 0)
+			steer := rtMust(relay.ClaimPendingMailboxSteer(true))
+			if steer == nil {
+				t.Fatal("missing mailbox steer")
 			}
-			rtMust(relay.RecordCommandCompleted("prompt-first", rtPromptOutcome("EndTurn")))
+			rtEqual(t, steer.ActivePromptID, "prompt-first")
+			rtEqual(t, steer.Prompt, []schema.ContentBlock{relayTextBlock(core.RenderMailboxEvents([]core.MailboxEvent{first}))})
+			if _, count := drainMailboxForTest(t, relay, "competing-hook"); count != 0 {
+				t.Fatalf("drained %d events", count)
+			}
+			submitRelay(relay, "mailbox-first-retry", core.RelayCommandDeliverMailboxEvent{Event: first})
+			second := mailboxFixtureEvent("child-handback", true)
+			submitRelay(relay, "mailbox-second", core.RelayCommandDeliverMailboxEvent{Event: second})
+			if rtMust(relay.ClaimPendingMailboxSteer(true)) != nil || relay.snapshot.Steering != nil || len(relay.snapshot.QueuedPrompts) != 0 {
+				t.Fatal("duplicate steer or queued mail")
+			}
+			batch := []core.MailboxEvent{first, second}
+			rtEqual(t, relay.snapshot.PendingMailboxEvents, batch)
+			if outcome == "injected" {
+				rtEqual(t, rtMust(relay.AckMailboxSteer(steer.LeaseID, steer.ActivePromptID)), true)
+				rtEqual(t, relay.snapshot.SteeredPromptContexts["prompt-first"], steer.Prompt)
+				next := rtMust(relay.ClaimPendingMailboxSteer(true))
+				if next == nil || next.LeaseID == steer.LeaseID {
+					t.Fatal("missing fresh lease")
+				}
+				rtEqual(t, next.Prompt, []schema.ContentBlock{relayTextBlock(core.RenderMailboxEvents(batch[1:]))})
+				return
+			}
+			blocked := ""
+			if outcome == "rejected" {
+				blocked = steer.ActivePromptID
+			}
+			rtNoErr(relay.ReleaseMailboxSteer(steer.LeaseID, blocked))
+			if rtMust(relay.ClaimPendingMailboxSteer(true)) != nil {
+				t.Fatal("retried released steer on the same active prompt")
+			}
+			rtEqual(t, relay.snapshot.PendingMailboxEvents, batch)
+			if relay.snapshot.Steering != nil || len(relay.snapshot.QueuedPrompts) != 0 {
+				t.Fatal("released mail entered the prompt queue")
+			}
+			finishPrompt(relay, "prompt-first")
 			claimed := rtMust(relay.ClaimPendingCommands(true))
 			rtEqual(t, len(claimed), 1)
-			rtEqual(t, claimed[0].CommandID, wake)
-			rtEqual(t, claimed[0].HiddenPromptContext, rtString(core.RenderMailboxEvents([]core.MailboxEvent{second})))
-		} else {
-			claimed := rtMust(relay.ClaimPendingCommands(true))
-			rtEqual(t, len(claimed), 1)
-			steering := claimed[0].SteeringPrompt
-			secondWake, _ := core.RelayCommandPromptBlocks(core.RelayCommandMailboxWake{Events: []core.MailboxEvent{second}})
-			rtEqual(t, steering.Prompt, secondWake)
-			if steering.QueuedCommandID == wake {
-				t.Fatalf("the second wake reused %s", wake)
-			}
-			rtEqual(t, relay.snapshot.ActivePrompt.CommandID, "prompt-first")
-		}
-		if len(relay.snapshot.PendingMailboxEvents) != 0 {
-			t.Fatalf("mail is still pending: %#v", relay.snapshot.PendingMailboxEvents)
-		}
+			rtEqual(t, claimed[0].Command, core.RelayCommandMailboxWake{Events: batch})
+			rtEqual(t, len(relay.snapshot.PendingMailboxEvents), 0)
+		})
 	}
 }
 
@@ -6225,6 +6238,11 @@ func TestCodexParentMailboxKeepsPeerTextOutOfSteersAndReturnedWakes(t *testing.T
 			submitRelay(relay, "deliver-"+event.Key, core.RelayCommandDeliverMailboxEvent{Event: event})
 		}
 
+		rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 0)
+		steer := rtMust(relay.ClaimPendingMailboxSteer(true))
+		if len(relay.snapshot.QueuedPrompts) != 0 || relay.snapshot.Steering != nil {
+			t.Fatal("mail entered the prompt queue")
+		}
 		payload := rtMust(relay.DrainMailbox("PostToolUse", nil))
 		drained, ok := payload.(core.RelayResponsePayloadMailboxDrained)
 		if !ok {
@@ -6232,8 +6250,6 @@ func TestCodexParentMailboxKeepsPeerTextOutOfSteersAndReturnedWakes(t *testing.T
 		}
 		steerSafe := tc.mode == core.MailboxDeliveryModeToolBoundary
 		parentCommand := core.RelayCommandMailboxWake{Events: []core.MailboxEvent{parent}}
-		claims := rtMust(relay.ClaimPendingCommands(true))
-		var wake *string
 		if steerSafe {
 			keys := make([]string, 0, len(drained.Contexts))
 			for _, context := range drained.Contexts {
@@ -6244,26 +6260,16 @@ func TestCodexParentMailboxKeepsPeerTextOutOfSteersAndReturnedWakes(t *testing.T
 				t.Fatal("expected a lease")
 			}
 			acknowledgeMailboxForTest(t, relay, "hook-ack", *drained.LeaseID)
-			if len(claims) != 1 {
-				t.Fatalf("expected the exclusive parent steer: %#v", claims)
+			if steer == nil {
+				t.Fatal("missing parent steer")
 			}
-			steer := claims[0]
-			prompt := steer.SteeringPrompt
-			if prompt == nil {
-				t.Fatalf("the steer carries no prompt: %#v", steer)
-			}
-			wantPrompt, _ := core.RelayCommandPromptBlocks(parentCommand)
-			rtEqual(t, prompt.Prompt, wantPrompt)
-			queuedCommandID := prompt.QueuedCommandID
-			wake = &queuedCommandID
-			if len(relay.snapshot.DelegatedParentInstructions) != 0 {
-				t.Fatalf("instructions before the steer completed: %#v", relay.snapshot.DelegatedParentInstructions)
-			}
-			var outcome core.RelayCommandOutcome = core.RelayCommandOutcomeSteered{QueuedCommandID: queuedCommandID}
+			rtEqual(t, steer.Prompt, []schema.ContentBlock{relayTextBlock(core.RenderMailboxEvents(parentCommand.Events))})
+			rtEqual(t, len(relay.snapshot.DelegatedParentInstructions), 0)
 			if tc.returned {
-				outcome = core.RelayCommandOutcomeSteeringReturned{QueuedCommandID: queuedCommandID}
+				rtNoErr(relay.ReleaseMailboxSteer(steer.LeaseID, ""))
+			} else {
+				rtEqual(t, rtMust(relay.AckMailboxSteer(steer.LeaseID, steer.ActivePromptID)), true)
 			}
-			rtMust(relay.RecordCommandCompleted(steer.CommandID, outcome))
 			want := 1
 			if tc.returned {
 				want = 0
@@ -6285,8 +6291,8 @@ func TestCodexParentMailboxKeepsPeerTextOutOfSteersAndReturnedWakes(t *testing.T
 			if drained.LeaseID != nil {
 				t.Fatalf("lease %q", *drained.LeaseID)
 			}
-			if len(claims) != 0 {
-				t.Fatalf("claimed %#v", claims)
+			if steer != nil {
+				t.Fatalf("unexpected steer %#v", steer)
 			}
 		}
 		rtMust(relay.RecordCommandCompleted("initial-prompt", core.RelayCommandOutcomePrompt{StopReason: "EndTurn"}))
@@ -6300,9 +6306,6 @@ func TestCodexParentMailboxKeepsPeerTextOutOfSteersAndReturnedWakes(t *testing.T
 			rtEqual(t, claim.Command, core.RelayCommand(parentCommand))
 			if claim.HiddenPromptContext != nil {
 				t.Fatalf("hidden context %q", *claim.HiddenPromptContext)
-			}
-			if wake != nil {
-				rtEqual(t, claim.CommandID, *wake)
 			}
 			if !steerSafe {
 				rtEqual(t, relay.snapshot.PendingMailboxEvents, []core.MailboxEvent{peer})
@@ -7111,6 +7114,35 @@ func TestHeldClaudeInterruptRemainsValidAcrossThePromptBoundary(t *testing.T) {
 		rtEqual(t, claimed[0].Command, core.RelayCommand(core.RelayCommandCancelTurn{}))
 		rtEqual(t, queuedCommandIDs(relay), []string{"queued-followup"})
 	}
+}
+
+func TestQueueEditsPreserveRestartedMailboxWake(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(openRelay(t, temp, session, "test"))
+	relay.setAcpReady(true)
+	event := mailboxFixtureEvent("wake", true)
+	submitRelay(relay, "deliver-wake-1", core.RelayCommandDeliverMailboxEvent{Event: event})
+	wake := rtMust(relay.ClaimPendingCommands(true))[0]
+	submitRelay(relay, "user-prompt-1", prompt("later"))
+	relay.Shutdown()
+	relay = rtMust(openRelay(t, temp, session, "test"))
+	recovery := core.RestartContinuationID(wake.CommandID)
+	rtEqual(t, len(relay.snapshot.QueuedPrompts), 2)
+	rtEqual(t, relay.snapshot.QueuedPrompts[0].CommandID, recovery)
+	_, refusal, err := relay.submitCommand("remove-wake-1", core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: recovery})
+	rtNoErr(err)
+	if refusal == nil || refusal.Message != "cannot remove a mailbox wake" {
+		t.Fatalf("remove refusal %#v", refusal)
+	}
+	rtEqual(t, len(relay.snapshot.QueuedPrompts), 2)
+	submitRelay(relay, "clear-queue-1", core.RelayCommandClearQueuedPrompts{})
+	rtEqual(t, len(relay.snapshot.QueuedPrompts), 1)
+	rtEqual(t, relay.snapshot.QueuedPrompts[0].CommandID, recovery)
+	rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}}))
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].CommandID, recovery)
+	rtEqual(t, claimed[0].Command, core.RelayCommandMailboxWake{Events: []core.MailboxEvent{event}})
 }
 
 func TestInterruptQueuedRecoveryFollowsOnlyTheSamePromotedPrompt(t *testing.T) {
@@ -8911,6 +8943,10 @@ func TestAntigravityReturnedSteerAllowsWakingMailboxAtToolBoundary(t *testing.T)
 		Body:        core.MailboxEventBodyPlainText{Text: "wake message"},
 	}
 	submitRelay(relay, "agy-mail-event", core.RelayCommandDeliverMailboxEvent{Event: event})
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 0)
+	if rtMust(relay.ClaimPendingMailboxSteer(true)) != nil || len(relay.snapshot.QueuedPrompts) != 0 {
+		t.Fatal("waking mail entered steering or the queue")
+	}
 	drained, ok := rtMust(relay.DrainMailbox("PostToolBatch", nil)).(core.RelayResponsePayloadMailboxDrained)
 	if !ok || drained.Count != 1 {
 		t.Fatalf("%#v", drained)

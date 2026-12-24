@@ -1954,7 +1954,7 @@ func TestMailboxDeliveryStateSurvivesCheckpointProjectionReplacement(t *testing.
 	var restoredArchive core.CanonicalSessionSnapshot
 	dtOK(t, json.Unmarshal(archiveBytes, &restoredArchive))
 	restored := dtMust(transcript.MaterializedSessionFromCanonical("session-1", &restoredArchive))
-	dtEqual(t, restored.QueuedPrompts[0].CommandID, wake)
+	dtEqual(t, len(restored.QueuedPrompts), 0)
 	dtOK(t, SaveMaterializedSessionTo(path, &restored))
 	connection := dtOpen(t, path)
 	deliveries := dtMust(LoadProjectedMailboxDeliveries(connection, "session-1"))

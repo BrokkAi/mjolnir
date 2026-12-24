@@ -1109,6 +1109,26 @@ type RuntimeEventSteerReturned struct {
 	QueuedCommandID string `json:"queued_command_id"`
 }
 
+// RuntimeEventMailboxSteerApplied: mid-turn mailbox events leased for direct
+// ACP steering were injected into ActivePromptID.
+type RuntimeEventMailboxSteerApplied struct {
+	LeaseID        string `json:"lease_id"`
+	ActivePromptID string `json:"active_prompt_id"`
+}
+
+// RuntimeEventMailboxSteerReturned: the bridge had no running turn for a
+// leased mid-turn mailbox steer and returned the events to pending.
+type RuntimeEventMailboxSteerReturned struct {
+	LeaseID string `json:"lease_id"`
+}
+
+// RuntimeEventMailboxSteerRejected: the bridge refused a leased mid-turn
+// mailbox steer on ActivePromptID; the events stay pending for later delivery.
+type RuntimeEventMailboxSteerRejected struct {
+	LeaseID        string `json:"lease_id"`
+	ActivePromptID string `json:"active_prompt_id"`
+}
+
 type RuntimeEventCloseApplied struct {
 	RequestID string `json:"request_id"`
 }
@@ -1169,6 +1189,9 @@ func (RuntimeEventCancelApplied) isRuntimeEvent()                 {}
 func (RuntimeEventSteeringUnconfirmed) isRuntimeEvent()           {}
 func (RuntimeEventSteerApplied) isRuntimeEvent()                  {}
 func (RuntimeEventSteerReturned) isRuntimeEvent()                 {}
+func (RuntimeEventMailboxSteerApplied) isRuntimeEvent()           {}
+func (RuntimeEventMailboxSteerReturned) isRuntimeEvent()          {}
+func (RuntimeEventMailboxSteerRejected) isRuntimeEvent()          {}
 func (RuntimeEventCloseApplied) isRuntimeEvent()                  {}
 func (RuntimeEventHarnessRestarting) isRuntimeEvent()             {}
 func (RuntimeEventStopped) isRuntimeEvent()                       {}
@@ -1381,6 +1404,21 @@ func (v RuntimeEventSteerReturned) MarshalJSON() ([]byte, error) {
 	return agentTaggedJSON("type", "steer_returned", body(v))
 }
 
+func (v RuntimeEventMailboxSteerApplied) MarshalJSON() ([]byte, error) {
+	type body RuntimeEventMailboxSteerApplied
+	return agentTaggedJSON("type", "mailbox_steer_applied", body(v))
+}
+
+func (v RuntimeEventMailboxSteerReturned) MarshalJSON() ([]byte, error) {
+	type body RuntimeEventMailboxSteerReturned
+	return agentTaggedJSON("type", "mailbox_steer_returned", body(v))
+}
+
+func (v RuntimeEventMailboxSteerRejected) MarshalJSON() ([]byte, error) {
+	type body RuntimeEventMailboxSteerRejected
+	return agentTaggedJSON("type", "mailbox_steer_rejected", body(v))
+}
+
 func (v RuntimeEventCloseApplied) MarshalJSON() ([]byte, error) {
 	type body RuntimeEventCloseApplied
 	return agentTaggedJSON("type", "close_applied", body(v))
@@ -1472,6 +1510,12 @@ func UnmarshalRuntimeEvent(data []byte) (RuntimeEvent, error) {
 		return agentDecodeInto[RuntimeEventSteerApplied, RuntimeEvent](data)
 	case "steer_returned":
 		return agentDecodeInto[RuntimeEventSteerReturned, RuntimeEvent](data)
+	case "mailbox_steer_applied":
+		return agentDecodeInto[RuntimeEventMailboxSteerApplied, RuntimeEvent](data)
+	case "mailbox_steer_returned":
+		return agentDecodeInto[RuntimeEventMailboxSteerReturned, RuntimeEvent](data)
+	case "mailbox_steer_rejected":
+		return agentDecodeInto[RuntimeEventMailboxSteerRejected, RuntimeEvent](data)
 	case "close_applied":
 		return agentDecodeInto[RuntimeEventCloseApplied, RuntimeEvent](data)
 	case "harness_restarting":

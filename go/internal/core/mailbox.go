@@ -1383,6 +1383,7 @@ const (
 	MailboxDeliveryPathToolHook MailboxDeliveryPath = "tool_hook"
 	MailboxDeliveryPathPrompt   MailboxDeliveryPath = "prompt"
 	MailboxDeliveryPathWake     MailboxDeliveryPath = "wake"
+	MailboxDeliveryPathSteering MailboxDeliveryPath = "steering"
 )
 
 // MailboxDeliveryMode is when a mailbox message reaches a recipient that is

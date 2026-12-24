@@ -1086,11 +1086,15 @@ func (s *RelaySnapshot) ApplyCommandCompleted(commandID string, observedKind *Re
 		if !ok {
 			return incompatible()
 		}
-		expected := make([]string, 0, len(snapshot.QueuedPrompts))
+		all := make([]string, 0, len(snapshot.QueuedPrompts))
+		nonWake := make([]string, 0, len(snapshot.QueuedPrompts))
 		for _, queued := range snapshot.QueuedPrompts {
-			expected = append(expected, queued.CommandID)
+			all = append(all, queued.CommandID)
+			if !CarriesMailboxWake(queued.CommandID) {
+				nonWake = append(nonWake, queued.CommandID)
+			}
 		}
-		if !slices.Equal(expected, changed.RemovedCommandIds) {
+		if !slices.Equal(nonWake, changed.RemovedCommandIds) && !slices.Equal(all, changed.RemovedCommandIds) {
 			return errors.New("cleared queue outcome does not match the durable queue")
 		}
 		if err := terminalizeRemovedPrompts(snapshot, changed.RemovedCommandIds, ordinal); err != nil {

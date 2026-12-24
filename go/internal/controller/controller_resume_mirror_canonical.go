@@ -214,6 +214,19 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 	droppedWakes := restoreQueue(&canonical.QueuedPrompts, fields.Mailbox.WakePrompts)
 	seedMailbox := cloneCanonicalMailbox(fields.Mailbox.Mailbox)
 	if fields.QueuedPrompts == nil {
+		// Legacy mirrors recorded queued wakes separately. The projection
+		// now contains only the visible queue, so restore missing wakes here.
+		for _, id := range slices.Sorted(maps.Keys(fields.Mailbox.WakePrompts)) {
+			blocks := fields.Mailbox.WakePrompts[id]
+			if len(blocks) == 0 || slices.ContainsFunc(canonical.QueuedPrompts, func(p core.CanonicalQueuedPrompt) bool {
+				return p.CommandID == id
+			}) {
+				continue
+			}
+			canonical.QueuedPrompts = append(canonical.QueuedPrompts, core.CanonicalQueuedPrompt{
+				CommandID: id, Content: slices.Clone(blocks),
+			})
+		}
 		if activeToSettle != "" && core.IsRestartContinuation(activeToSettle) {
 			// A legacy mirror may have captured context under an earlier
 			// generation of the active turn before a restart continuation
@@ -239,24 +252,35 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 		dedupeMirrorReplayQueuedPrompts(&projection, canonical.QueuedPrompts, &seedMailbox)
 	}
 	droppedMailboxKeys := []string{}
-	if len(droppedWakes) != 0 {
+	if fields.QueuedPrompts == nil || len(droppedWakes) != 0 {
 		deliveries, err := store.ProjectedMailboxDeliveries(sessionID)
 		if err != nil {
 			return MirrorCanonical{}, err
 		}
+		queued := make(map[string]bool, len(canonical.QueuedPrompts))
+		for _, prompt := range canonical.QueuedPrompts {
+			queued[core.CarriedCommand(prompt.CommandID)] = true
+		}
+		seen := make(map[string]bool, len(seedMailbox.PendingEvents))
+		for _, event := range seedMailbox.PendingEvents {
+			seen[event.Key] = true
+		}
 		for _, delivery := range deliveries {
-			if delivery.CarrierCommandID == nil {
+			if delivery.DeliveryPath == nil || *delivery.DeliveryPath != core.ProjectedMailboxPathWake || delivery.CarrierCommandID == nil {
 				continue
 			}
-			if _, dropped := droppedWakes[*delivery.CarrierCommandID]; !dropped {
+			carrier := *delivery.CarrierCommandID
+			// A wake accepted after a legacy mirror's cut has no payload
+			// in that mirror and no queue entry in the projection.
+			_, dropped := droppedWakes[carrier]
+			late := fields.QueuedPrompts == nil && delivery.AcceptedOrdinal != nil && *delivery.AcceptedOrdinal > fields.Ordinal
+			if queued[carrier] || (!dropped && !late) {
 				continue
 			}
-			if _, delivered := seedMailbox.DeliveredEventKeys[delivery.EventKey]; delivered {
+			if _, delivered := seedMailbox.DeliveredEventKeys[delivery.EventKey]; delivered || seen[delivery.EventKey] {
 				continue
 			}
-			if slices.ContainsFunc(seedMailbox.PendingEvents, func(event core.MailboxEvent) bool { return event.Key == delivery.EventKey }) {
-				continue
-			}
+			seen[delivery.EventKey] = true
 			droppedMailboxKeys = append(droppedMailboxKeys, delivery.EventKey)
 		}
 	}

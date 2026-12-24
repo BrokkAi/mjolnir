@@ -1665,6 +1665,121 @@ func TestInterruptedPromptBeforeRestartProducesOneUnreadInterruption(t *testing.
 }
 
 // Hard-won: d8947861e: interrupting a mailbox wake left the projected session running.
+func assertNoMailboxUserRows(t *testing.T, session *core.MaterializedSession) {
+	t.Helper()
+	for _, item := range session.Transcript {
+		if _, user := item.Body.(core.TranscriptBodyUser); user {
+			t.Fatalf("mailbox produced a user row: %#v", item)
+		}
+	}
+}
+
+func TestMailboxWakeStartsWithoutVisibleQueueEntry(t *testing.T) {
+	const id = "mailbox-wake-parent"
+	message := projectionMailboxEvent("parent:1", "parent", true, 10, core.MailboxEventBodyParentMessage{Text: "Check the review."})
+	for name, command := range map[string]core.RelayCommand{
+		"live":     core.RelayCommandMailboxWake{Events: []core.MailboxEvent{message}},
+		"restored": projectionPrompt("Check the review."),
+	} {
+		t.Run(name, func(t *testing.T) {
+			session := core.MaterializedSessionEmpty("session")
+			mutation := projectionApply(t, &session, projectionEvent(t, &session, projectionQueued(id, command, 10)))
+			if len(session.QueuedPrompts) != 0 || len(mutation.AcceptedCommands) != 1 {
+				t.Fatalf("queue = %#v, accepted = %#v", session.QueuedPrompts, mutation.AcceptedCommands)
+			}
+			if name == "live" {
+				if len(mutation.MailboxDeliveries) != 2 || projectionFindItem(&session, core.MessageItemID(message.Key)) == nil {
+					t.Fatalf("deliveries = %#v, transcript = %#v", mutation.MailboxDeliveries, session.Transcript)
+				}
+			} else if len(mutation.MailboxDeliveries) != 0 {
+				t.Fatalf("restore repeated deliveries: %#v", mutation.MailboxDeliveries)
+			}
+			projectionApplyObservation(t, &session, projectionStarted(id, 20))
+			want := &core.MaterializedTurn{CommandID: id, StartedAtMs: 20, TurnStartPosition: session.AppliedEventOrdinal}
+			if !projectionIsRunning(&session) || !reflect.DeepEqual(session.ActiveTurn, want) {
+				t.Fatalf("execution = %#v, active = %#v", session.Execution, session.ActiveTurn)
+			}
+			item := projectionFindItem(&session, core.HarnessTurnItemPrefix+id)
+			if item == nil || item.Position != want.TurnStartPosition || item.CreatedAtMs != 20 || item.LastChangedAtMs != 20 {
+				t.Fatalf("turn marker = %#v", item)
+			}
+			if text, ok := projectionSystemText(item); !ok || text != core.HarnessTurnText {
+				t.Fatalf("turn marker body = %#v", item.Body)
+			}
+			assertNoMailboxUserRows(t, &session)
+		})
+	}
+}
+
+func TestDirectMailboxSteeringKeepsTurnAndQueue(t *testing.T) {
+	session := core.MaterializedSessionEmpty("session")
+	projectionApplyObservation(t, &session, projectionStarted("mailbox-wake-first", 10))
+	projectionApplyObservation(t, &session, projectionQueued("next", projectionPrompt("later"), 20))
+	before := projectionClone(&session)
+	events := []core.MailboxEvent{
+		projectionMailboxEvent("parent:1", "parent", true, 30, core.MailboxEventBodyParentMessage{Text: "Check the review."}),
+		projectionMailboxEvent("api:1", "api", true, 31, core.MailboxEventBodyPlainText{Text: "An update."}),
+	}
+	keys := []string{events[0].Key, events[1].Key}
+	event := projectionEvent(t, &session, core.RelayObservationMailboxEventsDelivered{
+		Path: core.MailboxDeliveryPathSteering, EventKeys: keys, Events: events,
+	})
+	mutation := projectionApply(t, &session, event)
+	want := core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
+		EventKeys: keys, Path: core.ProjectedMailboxPathSteering, Ordinal: event.Ordinal,
+	}
+	if len(mutation.MailboxDeliveries) != 3 || !reflect.DeepEqual(mutation.MailboxDeliveries[2], want) {
+		t.Fatalf("deliveries = %#v", mutation.MailboxDeliveries)
+	}
+	if !reflect.DeepEqual(session.ActiveTurn, before.ActiveTurn) || !reflect.DeepEqual(session.QueuedPrompts, before.QueuedPrompts) {
+		t.Fatalf("active = %#v, queue = %#v", session.ActiveTurn, session.QueuedPrompts)
+	}
+	for _, id := range []string{core.MessageItemID(keys[0]), core.MailboxEventsItemPrefix + keys[1]} {
+		if projectionFindItem(&session, id) == nil {
+			t.Fatalf("missing %s in %#v", id, session.Transcript)
+		}
+	}
+	assertNoMailboxUserRows(t, &session)
+}
+
+func TestHistoricalMailboxSteerKeepsOriginalTurn(t *testing.T) {
+	const id = "mailbox-wake-second"
+	for _, legacyEntry := range []bool{false, true} {
+		session := core.MaterializedSessionEmpty("session")
+		projectionApplyObservation(t, &session, projectionStarted("mailbox-wake-first", 10))
+		original := *session.ActiveTurn
+		projectionApplyObservation(t, &session, projectionQueued(id, projectionPrompt("update"), 20))
+		if legacyEntry {
+			session.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: id, Kind: core.QueuedCommandKindPrompt{}}}
+		}
+		projectionApplyObservation(t, &session, core.RelayObservationCommandCompleted{
+			CommandID: "steer", Outcome: core.RelayCommandOutcomeSteered{QueuedCommandID: id},
+		})
+		if !reflect.DeepEqual(session.ActiveTurn, &original) || len(session.QueuedPrompts) != 0 {
+			t.Fatalf("legacy entry %t: active = %#v, queue = %#v", legacyEntry, session.ActiveTurn, session.QueuedPrompts)
+		}
+		assertNoMailboxUserRows(t, &session)
+	}
+}
+
+func TestMaterializedQueueOmitsMailboxWakes(t *testing.T) {
+	const id = "mailbox-wake-parent"
+	block := projectionRawJSON(t, textBlock("next"))
+	got := MaterializedQueuedPromptsFromCanonical([]core.CanonicalQueuedPrompt{
+		{CommandID: id, Content: []json.RawMessage{block}},
+		{CommandID: "user", Content: []json.RawMessage{block}, QueuedAtMs: 10},
+		{CommandID: core.RestartContinuationID(id)},
+		{CommandID: "config", Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindSetConfig, Key: "model", Value: "new"}},
+	})
+	want := []core.MaterializedQueuedPrompt{
+		{CommandID: "user", Kind: core.QueuedCommandKindPrompt{}, Content: []any{block}, QueuedAtMs: 10},
+		{CommandID: "config", Kind: core.QueuedCommandKindSetConfig{Key: "model", Value: "new"}, Content: []any{}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("queue = %#v, want %#v", got, want)
+	}
+}
+
 func TestInterruptedMailboxWakeWithContinuationReturnsToIdle(t *testing.T) {
 	session := core.MaterializedSessionEmpty("session")
 	const commandID = "mailbox-wake-parent"
@@ -1694,9 +1809,14 @@ func TestInterruptedMailboxWakeWithContinuationReturnsToIdle(t *testing.T) {
 	if session.ActiveTurn != nil {
 		t.Fatal("the wake kept running")
 	}
-	if session.QueuedPrompts[0].CommandID != continuationID {
+	if len(session.QueuedPrompts) != 0 {
 		t.Fatalf("queue = %#v", session.QueuedPrompts)
 	}
+	projectionApplyObservation(t, &session, projectionStarted(continuationID, 30))
+	if session.ActiveTurn == nil || session.ActiveTurn.CommandID != continuationID {
+		t.Fatalf("continuation = %#v", session.ActiveTurn)
+	}
+	assertNoMailboxUserRows(t, &session)
 }
 
 // I1-17: a turn the user cancelled ends with an "Interrupted" row, so a
@@ -2178,13 +2298,20 @@ func TestMessageTimeIsDerivedFromTheTranscriptWhenThereIsNoEventStream(t *testin
 	}
 	// A prompt still waiting in the queue was sent when it was queued.
 	waiting, err := MaterializedSessionFromLiveBaseline(&core.LiveSessionBaseline{
-		State:                   state,
-		Queue:                   []core.LiveQueuedCommand{{CommandID: "prompt-2", Command: projectionPrompt("next"), CreatedAtMs: 77}, {CommandID: "auto-continue-1-1", Command: projectionPrompt("Continue."), CreatedAtMs: 99}},
+		State: state,
+		Queue: []core.LiveQueuedCommand{
+			{CommandID: "prompt-2", Command: projectionPrompt("next"), CreatedAtMs: 77},
+			{CommandID: "auto-continue-1-1", Command: projectionPrompt("Continue."), CreatedAtMs: 99},
+			{CommandID: "mailbox-wake-live", Command: projectionPrompt("update"), CreatedAtMs: 100},
+		},
 		Questions:               []core.ElicitationRequest{},
 		DeliveredInitialPrompts: []core.LiveQueuedCommand{{CommandID: "prompt-1", Command: projectionPrompt("the brief"), CreatedAtMs: 55}},
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(waiting.QueuedPrompts) != 2 {
+		t.Fatalf("adopted queue = %#v", waiting.QueuedPrompts)
 	}
 	if got := projectionMessageAt(&waiting); got != 77 {
 		t.Fatalf("adopted message time with a queued prompt = %d, want 77", got)

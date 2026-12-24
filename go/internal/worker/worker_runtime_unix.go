@@ -3279,7 +3279,10 @@ func applyProfileConfiguration(
 			return false, false, nil, fmt.Errorf("prepare Antigravity profile: %w", err)
 		}
 		boundaryMailboxHookAvailable = available
-		mode := core.MailboxDeliveryModeToolBoundary
+		mode := core.MailboxDeliveryModeTurnBoundary
+		if available {
+			mode = core.MailboxDeliveryModeToolBoundary
+		}
 		mailboxDeliveryMode = &mode
 		// Antigravity receives its MCP servers through ACP.
 		profileRegistration = false

@@ -2195,8 +2195,10 @@ func steeringSupportedFromMeta(meta schema.Meta) bool {
 // acknowledgement (Rust's PendingSteer with its PendingSteerMode): exactly
 // one of response, preparing and sent is set.
 type PendingSteer struct {
-	requestID       string
-	queuedCommandID string
+	mailboxLeaseID        string
+	mailboxActivePromptID string
+	requestID             string
+	queuedCommandID       string
 	// response is a `_session/steering` request's answer (Rpc).
 	response <-chan asyncResult[any]
 	// preparing is the steering prompt being prepared for a concurrent
@@ -2212,6 +2214,8 @@ type PendingSteer struct {
 // isRPC is whether the steer is a `_session/steering` request, as opposed to
 // a concurrent prompt.
 func (p *PendingSteer) isRPC() bool { return p.response != nil }
+
+func (p *PendingSteer) isMailbox() bool { return p.mailboxLeaseID != "" }
 
 // resolveAttachments loads the attachments a prompt references. The
 // attachment store reads prompts as the unstable ACP schema; the two schemas
@@ -2360,6 +2364,17 @@ func settleSteer(ctx context.Context, events *RuntimeEventSender, pending Pendin
 	if outcome.err == nil {
 		status, _ = jsonGetString(outcome.value, "outcome")
 	}
+	if pending.isMailbox() {
+		switch {
+		case status != nil && *status == "injected":
+			return emitRuntimeEvent(ctx, events, core.RuntimeEventMailboxSteerApplied{LeaseID: pending.mailboxLeaseID, ActivePromptID: pending.mailboxActivePromptID})
+		case status != nil && *status == "promptRequired":
+			return emitRuntimeEvent(ctx, events, core.RuntimeEventMailboxSteerReturned{LeaseID: pending.mailboxLeaseID})
+		default:
+			slog.Warn("ACP mailbox steering failed, leaving mail pending for the next turn", "response", steerOutcomeDebug(outcome))
+			return emitRuntimeEvent(ctx, events, core.RuntimeEventMailboxSteerRejected{LeaseID: pending.mailboxLeaseID, ActivePromptID: pending.mailboxActivePromptID})
+		}
+	}
 	switch {
 	case status != nil && *status == "injected":
 		return emitRuntimeEvent(ctx, events, core.RuntimeEventSteerApplied{
@@ -2421,6 +2436,9 @@ func settleSteerAtTurnEnd(ctx context.Context, events *RuntimeEventSender, pendi
 		return settleSteer(ctx, events, *pending, outcome)
 	case <-timer.C:
 		pending.drop()
+		if pending.isMailbox() {
+			return emitRuntimeEvent(ctx, events, core.RuntimeEventMailboxSteerReturned{LeaseID: pending.mailboxLeaseID})
+		}
 		return emitRuntimeEvent(ctx, events, core.RuntimeInterruptionOf(pending.requestID, core.OutcomeReasonRuntimeFailure,
 			l10n.Msg("Steering delivery unconfirmed after the turn ended; queued input is held for review")))
 	case <-ctx.Done():
@@ -2457,6 +2475,8 @@ func drainRequestsFromThePreviousBridge(requests *async.MpscReceiver[CommandRequ
 			variant, requestID = "CancelTurnFor", request.RequestID
 		case CommandRequestCancelUnpromptedTurn:
 			variant, requestID = "CancelUnpromptedTurn", request.RequestID
+		case CommandRequestSteerMailbox:
+			variant, requestID = "SteerMailbox", request.LeaseID
 		case CommandRequestSteer:
 			variant, requestID = "Steer", request.RequestID
 		case CommandRequestCancel:

@@ -2277,6 +2277,13 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 	case core.RuntimeEventCancelApplied:
 		delete(inFlight, event.RequestID)
 		return complete(event.RequestID, core.RelayCommandOutcomeCancelled{})
+	case core.RuntimeEventMailboxSteerApplied:
+		_, err := relay.AckMailboxSteer(event.LeaseID, event.ActivePromptID)
+		return err
+	case core.RuntimeEventMailboxSteerReturned:
+		return relay.ReleaseMailboxSteer(event.LeaseID, "")
+	case core.RuntimeEventMailboxSteerRejected:
+		return relay.ReleaseMailboxSteer(event.LeaseID, event.ActivePromptID)
 	case core.RuntimeEventSteeringUnconfirmed:
 		return observe(core.RelayObservationSteeringUnconfirmed{CommandID: event.RequestID, Message: event.Message})
 	case core.RuntimeEventSteerApplied:
@@ -2520,11 +2527,15 @@ func dispatchPendingAsync(checkpointWatermark *uint64, events *async.MpscReceive
 		return err
 	}
 	pending, root := claim.pending, claim.root
+	used := len(pending)
+	if claim.mailboxSteer != nil {
+		used++
+	}
 	// Hand back capacity the claim did not need before doing anything else.
-	for _, permit := range permits[min(len(pending), len(permits)):] {
+	for _, permit := range permits[used:] {
 		permit.Drop()
 	}
-	permits = permits[:min(len(pending), len(permits))]
+	permits = permits[:used]
 	for _, claimed := range pending {
 		command := claimed.command
 		switch request := command.(type) {
@@ -2549,6 +2560,10 @@ func dispatchPendingAsync(checkpointWatermark *uint64, events *async.MpscReceive
 		permits = permits[1:]
 		inFlight[claimed.relayCommand.CommandID] = claimed.relayCommand.Command
 	}
+	if steer := claim.mailboxSteer; steer != nil {
+		permits[0].Send(CommandRequestSteerMailbox{LeaseID: steer.LeaseID, ActivePromptID: steer.ActivePromptID, Prompt: steer.Prompt})
+		permits = permits[1:]
+	}
 	return nil
 }
 
@@ -2556,8 +2571,9 @@ func dispatchPendingAsync(checkpointWatermark *uint64, events *async.MpscReceive
 // ACP commands to send, in the order they were accepted, and the relay root
 // attachments resolve under.
 type dispatchClaim struct {
-	pending []claimedACPCommand
-	root    string
+	mailboxSteer *ClaimedMailboxSteer
+	pending      []claimedACPCommand
+	root         string
 }
 
 // claimedACPCommand is a claimed relay command and the ACP command it becomes.
@@ -2593,7 +2609,14 @@ func claimPendingForDispatch(relay *RelayCell, sessionConfigured bool, maximum i
 				return dispatchClaim{}, err
 			}
 		}
-		return dispatchClaim{pending: pending, root: guard.Root()}, nil
+		claim := dispatchClaim{pending: pending, root: guard.Root()}
+		if len(pending) < maximum {
+			claim.mailboxSteer, err = guard.ClaimPendingMailboxSteer(sessionConfigured)
+			if err != nil {
+				return dispatchClaim{}, err
+			}
+		}
+		return claim, nil
 	})
 }
 
