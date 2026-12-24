@@ -66,9 +66,12 @@ func heldCommandPIDs(t *testing.T, directory string) []uint32 {
 // The runtime has two async worker threads and four launches hang in their
 // harness preflight, a real child process that waits for a file. A daemon
 // that waits for target commands on its async workers stops answering once
-// two of them hang. A watchdog thread releases the commands if the daemon
-// stalls, so that implementation fails the timing assertions instead of
-// hanging the suite.
+// two of them hang.
+//
+// Nothing here measures speed. The commands hang until they are cancelled, so
+// an answer that arrives while they still run did not wait for them. Only if
+// hangGuard passes, which means the daemon stalled, are they released, and
+// then the test fails instead of hanging the suite.
 //
 // Hard-won: 34e86406: hung lifecycle subprocesses exhausted async workers and blocked cancellation.
 func TestHungLaunchCommandsLeaveTheDaemonServingAndEndWhenCancelled(t *testing.T) {
@@ -76,7 +79,7 @@ func TestHungLaunchCommandsLeaveTheDaemonServingAndEndWhenCancelled(t *testing.T
 		t.Skip("the Rust test is Linux only")
 	}
 	const child = "MJ_TEST_HUNG_LAUNCH_COMMANDS"
-	const bound = 5 * time.Second
+	const hangGuard = 2 * time.Minute
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
 			Env(child, "1").
@@ -106,31 +109,19 @@ func TestHungLaunchCommandsLeaveTheDaemonServingAndEndWhenCancelled(t *testing.T
 	}
 	core.InstallFakeCommand(tools, "node", "#!/bin/sh\nexit 0\n")
 	// Every launch's preflight runs npm, which records its process id and
-	// waits for the release file.
+	// hangs. The daemon starts it in a process group of its own, which
+	// killing this process does not end, so it also ends by itself once this
+	// process or its directory is gone.
 	core.InstallFakeCommand(tools, "npm", fmt.Sprintf(
-		"#!/bin/sh\necho > '%s/'$$\nwhile [ ! -e '%s' ]; do /bin/sleep 0.05; done\nexit 0\n", held, release))
-	// Rust's `Release` guard writes the release file when the test ends, so
-	// no hung command outlives it.
-	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o666) })
-	finished := make(chan struct{})
-	watchdogEnded := make(chan struct{})
-	go func() {
-		defer close(watchdogEnded)
-		select {
-		case <-finished:
-		case <-time.After(30 * time.Second):
+		"#!/bin/sh\necho > '%[1]s/'$$\nwhile [ ! -e '%[2]s' ] && [ -d '%[1]s' ] && kill -0 %[3]d 2>/dev/null; do /bin/sleep 0.05; done\nexit 0\n",
+		held, release, os.Getpid()))
+	guard, endGuard := context.WithTimeout(t.Context(), hangGuard)
+	defer endGuard()
+	context.AfterFunc(guard, func() {
+		if errors.Is(guard.Err(), context.DeadlineExceeded) {
 			_ = os.WriteFile(release, nil, 0o666)
 		}
-	}()
-	var finishOnce bool
-	endWatchdog := func() {
-		if !finishOnce {
-			finishOnce = true
-			close(finished)
-		}
-		<-watchdogEnded
-	}
-	t.Cleanup(endWatchdog)
+	})
 
 	config := core.DefaultConfig()
 	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
@@ -151,6 +142,18 @@ func TestHungLaunchCommandsLeaveTheDaemonServingAndEndWhenCancelled(t *testing.T
 	state := testRuntimeStateLoadingTheStore(t)
 	// Hard-won: 5e70f76a1: admission fixtures omitted the serving profile catalog.
 	state.profileCatalog.Set(profilecatalog.NewProfileCatalog(t.Context()))
+	// However the test ends, its launches end before the store and the
+	// directories they use go. Joining them also means none starts a command
+	// later. The release frees a launch that ignores its cancellation, so a
+	// failed test does not wait for it. t.Context() is already cancelled here.
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, nil, 0o666)
+		ctx, cancel := context.WithTimeout(context.Background(), hangGuard)
+		defer cancel()
+		if err := state.cancelAndWaitLifecycles(ctx); err != nil {
+			t.Errorf("stop the hung launches: %v", err)
+		}
+	})
 	metadata := testMetadata(netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), 0))
 	shutdown, cancelShutdown := context.WithCancel(t.Context())
 	defer cancelShutdown()
@@ -187,21 +190,11 @@ func TestHungLaunchCommandsLeaveTheDaemonServingAndEndWhenCancelled(t *testing.T
 	}
 	registered := func(request client.CreateSessionRequest) string {
 		t.Helper()
-		reply, err := state.startCreateSession(t.Context(), request)
+		reply, err := state.startCreateSession(guard, request)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return reply.Session.ID
-	}
-	waitForHeld := func(count int) {
-		t.Helper()
-		deadline := time.Now().Add(bound)
-		for len(heldCommandPIDs(t, held)) < count {
-			if time.Now().After(deadline) {
-				t.Fatalf("only %d of %d launches reached their preflight", len(heldCommandPIDs(t, held)), count)
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
 	}
 	runningHeld := func() int {
 		count := 0
@@ -212,48 +205,60 @@ func TestHungLaunchCommandsLeaveTheDaemonServingAndEndWhenCancelled(t *testing.T
 		}
 		return count
 	}
+	// waitForRunning waits until exactly count of the hung commands run.
+	waitForRunning := func(count int, what string) {
+		t.Helper()
+		for runningHeld() != count {
+			if guard.Err() != nil {
+				t.Fatalf("%s: %d hung commands run, want %d", what, runningHeld(), count)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	// requireHeld fails unless count commands still hang. A command that has
+	// ended never runs again, so one that runs now hung through every step
+	// before this one.
+	requireHeld := func(count int, what string) {
+		t.Helper()
+		if _, err := os.Stat(release); err == nil {
+			t.Fatalf("%s only after the hung commands were released", what)
+		}
+		if running := runningHeld(); running != count {
+			t.Fatalf("%s: %d hung commands run, want %d", what, running, count)
+		}
+	}
 
-	started := time.Now()
 	var sessions []string
 	for _, title := range []string{"first", "second", "third"} {
 		sessions = append(sessions, registered(create(title)))
 	}
-	waitForHeld(3)
+	waitForRunning(3, "three launches reach their preflight")
 	// Three commands hang on a runtime with two async workers. An unrelated
 	// request and another launch are still answered.
-	reply, err := handleAction(t.Context(), client.DaemonActionPing{}, &metadata, state, shutdown)
+	reply, err := handleAction(guard, client.DaemonActionPing{}, &metadata, state, shutdown)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, pong := reply.(client.DaemonReplyPong); !pong {
 		t.Fatalf("ping answered %#v", reply)
 	}
+	requireHeld(3, "the ping was answered")
 	sessions = append(sessions, registered(create("fourth")))
-	waitForHeld(4)
-	if elapsed := time.Since(started); elapsed >= bound {
-		t.Fatalf("the daemon stalled behind hung launch commands for %v", elapsed)
-	}
-	if _, err := os.Stat(release); err == nil {
-		t.Fatal("the watchdog had to release the hung commands")
-	}
+	waitForRunning(4, "the fourth launch reaches its preflight")
+	requireHeld(4, "the fourth launch reached its preflight")
 
 	// Cancelling one launch kills its command, and that launch reports the
 	// cancellation while the others keep waiting.
-	if before := runningHeld(); before != 4 {
-		t.Fatalf("running held commands = %d, want 4", before)
-	}
-	cancelled := time.Now()
 	api := startTestDashboardHTTPAPI(t, state)
 	core.UpgradeGate().BeginDraining()
-	if err := api.HTTP.CancelLifecycle(t.Context(), sessions[0]); err != nil {
+	result := withOwner(state, func(owner *runtimeStateOwner) lifecycleWatch { return owner.lifecycle[sessions[0]].result.Clone() })
+	defer result.Close()
+	if err := api.HTTP.CancelLifecycle(guard, sessions[0]); err != nil {
 		t.Fatal(err)
 	}
-	waitCtx, cancelWait := context.WithTimeout(t.Context(), bound)
-	waitErr := api.HTTP.WaitCreateSession(waitCtx, sessions[0])
-	waited := waitCtx.Err()
-	cancelWait()
-	if waited != nil {
-		t.Fatalf("a cancelled launch finishes promptly: %v", waitErr)
+	waitErr := api.HTTP.WaitCreateSession(guard, sessions[0])
+	if guard.Err() != nil {
+		t.Fatalf("a cancelled launch must finish: %v", waitErr)
 	}
 	if waitErr == nil {
 		t.Fatal("a cancelled launch must not succeed")
@@ -261,6 +266,10 @@ func TestHungLaunchCommandsLeaveTheDaemonServingAndEndWhenCancelled(t *testing.T
 	var refusal client.DaemonRefusal
 	if !errors.As(waitErr, &refusal) {
 		t.Fatalf("a cancelled launch answers with a refusal, got %T: %v", waitErr, waitErr)
+	}
+	// The stored create outcome can precede the lifecycle outcome log.
+	if _, err := runtimeStateWaitLifecycleResult(guard, result); err == nil || guard.Err() != nil {
+		t.Fatalf("lifecycle result error = %v, guard error = %v", err, guard.Err())
 	}
 	foundCancellation := false
 	for _, line := range strings.Split(logs.String(), "\n") {
@@ -276,44 +285,16 @@ func TestHungLaunchCommandsLeaveTheDaemonServingAndEndWhenCancelled(t *testing.T
 	}
 	core.UpgradeGate().ExpireDrainForTest()
 	api.Stop(t)
-	for runningHeld() > 3 {
-		if time.Since(cancelled) >= bound {
-			t.Fatal("the cancelled launch left its command running")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if running := runningHeld(); running != 3 {
-		t.Fatalf("cancelling one launch ends exactly its command: %d running, want 3", running)
-	}
+	waitForRunning(3, "cancelling one launch ends exactly its command")
+	requireHeld(3, "the cancelled launch finished")
 
 	// Stopping the daemon cancels the rest the same way.
-	stopping := time.Now()
-	stopCtx, cancelStop := context.WithTimeout(t.Context(), shutdownForceExitTimeout)
+	// The join must finish before the shutdown watchdog forces the exit.
+	stopCtx, cancelStop := context.WithTimeout(guard, shutdownForceExitTimeout)
 	defer cancelStop()
 	if err := state.cancelAndWaitLifecycles(stopCtx); err != nil {
 		t.Fatal(err)
 	}
-	if elapsed := time.Since(stopping); elapsed >= bound {
-		t.Fatalf("stopping waited %v for hung commands", elapsed)
-	}
-	deadline := time.Now().Add(bound)
-	for {
-		var survivors []uint32
-		for _, pid := range heldCommandPIDs(t, held) {
-			if processIsRunning(pid) {
-				survivors = append(survivors, pid)
-			}
-		}
-		if len(survivors) == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("stopping left hung commands running: %v", survivors)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if _, err := os.Stat(release); err == nil {
-		t.Fatal("cancellation, not the release, ended them")
-	}
-	endWatchdog()
+	waitForRunning(0, "stopping ends every hung command")
+	requireHeld(0, "stopping ended the hung commands")
 }
