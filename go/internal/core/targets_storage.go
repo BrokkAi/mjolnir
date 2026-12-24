@@ -702,13 +702,15 @@ func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) 
 }
 
 // CapacityStorageHosts are the storage hosts a capacity row stands for: the
-// host itself, or each instance a fleet's last reading measured.
+// host itself, or each instance a fleet's last reading measured. A row with no
+// reading has none: storage is kept by host name, so what is known for that
+// name can be from another machine the name reached before.
 func CapacityStorageHosts(target *DeploymentCapacityTarget, usage *DeploymentCapacityUsage) []string {
-	if target.Kind == DeploymentCapacityKindHost {
-		return []string{target.Host}
-	}
 	if usage == nil {
 		return nil
+	}
+	if target.Kind == DeploymentCapacityKindHost {
+		return []string{target.Host}
 	}
 	hosts := make([]string, 0, len(usage.Storage))
 	for _, sample := range usage.Storage {
