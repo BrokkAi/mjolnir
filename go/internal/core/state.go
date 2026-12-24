@@ -536,6 +536,21 @@ func (o *MaterializedTurnOutcome) DiagnosticIn(localizer l10n.Localizer) *TurnDi
 	return &worded
 }
 
+// In is the turn with the reason it ended in the localizer's language, whether
+// that is a diagnostic or an interruption.
+func (o MaterializedTurnOutcome) In(localizer l10n.Localizer) MaterializedTurnOutcome {
+	if o.Words == nil {
+		return o
+	}
+	if o.Diagnostic != nil {
+		o.Diagnostic = o.DiagnosticIn(localizer)
+	} else if interrupted, ok := o.Outcome.(TurnOutcomeKindInterrupted); ok {
+		interrupted.Message = o.Words.In(localizer)
+		o.Outcome = interrupted
+	}
+	return o
+}
+
 func (o *MaterializedTurnOutcome) UnmarshalJSON(data []byte) error {
 	type plain MaterializedTurnOutcome
 	aux := struct {

@@ -13,6 +13,7 @@ import (
 	"fmt"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // storedTurnOutcome is a turn's stored body: the semantic outcome's fields
@@ -74,12 +75,53 @@ func deserializeTurnOutcome(body string) (core.MaterializedTurnOutcome, error) {
 	}
 	// The words count only while they say the stored message; a body rewritten
 	// by a build that did not know them reads in English.
-	if words := decodeSessionNoticeWords(sql.NullString{String: string(raw.Words), Valid: raw.Words != nil}); words != nil {
-		if message := raw.RawOutcome.Result().Message; message != nil && *message == words.English() {
-			raw.RawOutcome.Words = words
-		}
-	}
+	raw.RawOutcome.Words = wordsSaying(raw.RawOutcome.Result().Message, raw.Words)
 	return *raw.RawOutcome, nil
+}
+
+// commandResultColumn is a session's last command result as
+// last_command_result_json stores it, with its words beside its fields; nil
+// for none. Older readers ignore the words.
+func commandResultColumn(result *core.CommandResult) (any, error) {
+	if result == nil {
+		return nil, nil
+	}
+	encoded, err := databaseMarshalJSON(struct {
+		*core.CommandResult
+		Words *l10n.Message `json:"words,omitempty"`
+	}{result, result.Words})
+	if err != nil {
+		return nil, err
+	}
+	return string(encoded), nil
+}
+
+// parseCommandResult reads that column. Like a turn's, the words count only
+// while they say the stored message.
+func parseCommandResult(column *string) (*core.CommandResult, error) {
+	if column == nil {
+		return nil, nil
+	}
+	result := new(core.CommandResult)
+	stored := struct {
+		*core.CommandResult
+		Words json.RawMessage `json:"words"`
+	}{CommandResult: result}
+	if err := json.Unmarshal([]byte(*column), &stored); err != nil {
+		return nil, err
+	}
+	result.Words = wordsSaying(result.Message, stored.Words)
+	return result, nil
+}
+
+// wordsSaying is stored words that say text in English; nil otherwise, as when
+// a build that did not know them rewrote the text.
+func wordsSaying(text *string, stored json.RawMessage) *l10n.Message {
+	words := decodeSessionNoticeWords(sql.NullString{String: string(stored), Valid: stored != nil})
+	if words == nil || text == nil || *text != words.English() {
+		return nil
+	}
+	return words
 }
 
 // migrateTurnOutcomes rewrites legacy turn bodies in the semantic form.

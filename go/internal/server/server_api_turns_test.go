@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -540,7 +541,14 @@ func TestFinishedReviewApiReturnsReviewerOutputAfterTheChildIsGone(t *testing.T)
 	child := store.CheckpointTestSession("review-child-1")
 	must(store.SaveSession(&parent))
 	must(store.SaveSession(&child))
+	reason := l10n.Msg("worker restarted while the ACP command was in flight; it was not replayed")
+	childState := store.MaterializedSession(child.ID)
+	childState.LastTurnOutcome = &core.MaterializedTurnOutcome{
+		CommandID: "review-prompt", CompletedOrdinal: 1, CompletedAtMs: 100,
+		Outcome: core.TurnOutcomeKindInterrupted{Message: reason.English()}, Words: &reason,
+	}
 	database := store.DatabasePath()
+	must(store.SaveMaterializedSessionTo(database, &childState))
 	_, err := store.RecordSubagentHandback(child.ID, &core.SubagentHandback{
 		CommandID:    "review-prompt",
 		Message:      "The parser drops queued input.",
@@ -592,9 +600,17 @@ func TestFinishedReviewApiReturnsReviewerOutputAfterTheChildIsGone(t *testing.T)
 	closed := state
 	closed.OpenReviews = []core.OpenReview{}
 	must(store.CloseTurnReviewState(parent.ID, "api-review", &closed, core.FinishedReviewResolutionCompleted))
-	must(store.DeleteSession(child.ID))
 	connection, err := store.OpenConnection(database)
 	must(err)
+	// The projection records each finished turn in its accounting with the body
+	// the session's own row holds, and only the accounting outlives the child.
+	recorded, err := connection.Exec(`INSERT INTO session_turn_usage(session_id, command_id, completed_ordinal, body)
+		SELECT session_id, 'review-prompt', 1, last_turn_outcome_json FROM materialized_sessions WHERE session_id = ?1`, child.ID)
+	must(err)
+	if rows, err := recorded.RowsAffected(); err != nil || rows != 1 {
+		t.Fatalf("recorded %d reviewer turns (%v), want 1", rows, err)
+	}
+	must(store.DeleteSession(child.ID))
 	_, err = connection.Exec("DELETE FROM subagent_sessions")
 	must(err)
 	_, err = connection.Exec("DELETE FROM subagent_handbacks")
@@ -616,6 +632,18 @@ func TestFinishedReviewApiReturnsReviewerOutputAfterTheChildIsGone(t *testing.T)
 	turnsRequireJSON(t, body, `"xhigh"`, "review", "roles", 0, "effort")
 	turnsRequireJSON(t, body, `"The parser drops queued input."`, "review", "roles", 0, "handback")
 	turnsRequireJSON(t, body, `"findings"`, "review", "roles", 0, "verdict", "verdict")
+	// The reviewer's turn says why it ended in the caller's language, and its
+	// words are not in the answer: an older client refuses them inside a turn.
+	for _, language := range []l10n.Language{l10n.English, "fr", "es"} {
+		headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": string(language)}
+		worded := mustParse(t, getWith(app, "/api/v1/sessions/session-1/reviews", headers).Body.String())
+		said := mustMarshal(t, reason.In(l10n.For(language)))
+		turnsRequireJSON(t, worded, `{"kind":"interrupted","message":`+string(said)+`}`, "review", "roles", 0, "turn", "outcome")
+		var response FinishedReviewResponse
+		if err := json.Unmarshal(getWith(app, "/api/v1/sessions/session-1/reviews", headers).Body.Bytes(), &response); err != nil {
+			t.Fatalf("%s: a client cannot read the review: %v", language, err)
+		}
+	}
 
 	response = turnsGet(app, "/api/v1/sessions/session-1/reviews?review=missing")
 	if response.Code != http.StatusNotFound {

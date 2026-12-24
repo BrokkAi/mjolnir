@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
@@ -775,6 +776,15 @@ func TestAWaitOnAClearedContextAnswersFromItsCommandResult(t *testing.T) {
 	}
 	if refused.Message == nil || *refused.Message != "the session is busy" {
 		t.Fatalf("message = %v", refused.Message)
+	}
+
+	// An interrupted clear says why in pieces, for the wait to word.
+	reason := l10n.Msg("worker restarted while the ACP command was in flight; it was not replayed")
+	interruptedClear := clearedContext(5, core.CommandResultKindFailed, ptr(reason.English()))
+	interruptedClear.Words = &reason
+	interrupted := observing(interruptedClear)
+	if stopped := requireDecision(t, &interrupted, &request, "an interrupted clear ends the wait"); stopped.MessageWords != &reason || *stopped.Message != reason.English() {
+		t.Fatalf("message = %v in the words %v", stopped.Message, stopped.MessageWords)
 	}
 
 	// A clear still running has no result, and nothing else answers for it.

@@ -520,9 +520,10 @@ func WaitDecisionFromCommandResult(result *core.CommandResult) WaitDecision {
 		outcome = WaitOutcomeError
 	}
 	return WaitDecision{
-		Outcome: outcome,
-		Message: result.Message,
-		TurnID:  result.AcceptedOrdinal,
+		Outcome:      outcome,
+		Message:      result.Message,
+		MessageWords: result.Words,
+		TurnID:       result.AcceptedOrdinal,
 	}
 }
 
