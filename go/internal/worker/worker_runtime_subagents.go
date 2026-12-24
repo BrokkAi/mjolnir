@@ -299,23 +299,23 @@ func subagentsArrayEntry(object *jsonvalue.Object, key string, invalid string) (
 	return array, nil
 }
 
-// configureDshNativeSubagents: DSH composes every profile over a home-level
-// `cordis.patch.yml`, the supported deployment seam for removing plugins. A
-// session whose delegation policy suppresses native sub-agents gets DSH's
-// native-delegation rows disabled there, so DSH never presents itself as the
-// root agent above Mjolnir's tree. A native session gets an empty patch, so
-// a retained home cannot keep an earlier launch's suppression.
+// configureDshHomePatch: DSH composes every profile over a home-level
+// `cordis.patch.yml`, the supported deployment seam for configuring and
+// removing plugins. Every session gets an instruction budget there that holds
+// the staged AGENTS.md whole. A session whose delegation policy suppresses
+// native sub-agents also gets DSH's native-delegation rows disabled, so DSH
+// never presents itself as the root agent above Mjolnir's tree.
 //
 // The worker writes this on every harness start, because an upgrade or
 // recovery replaces the launch configuration without restaging the profile.
 // A home that is not the session's private staged profile may be the
 // person's own and is left alone.
-func configureDshNativeSubagents(root string, sessionID string, home string, suppressNative bool) error {
+func configureDshHomePatch(root string, sessionID string, home string, suppressNative bool) error {
 	if !privateStagedHome(root, sessionID, home) {
 		return nil
 	}
 	path := filepath.Join(home, core.DshHomeDirectory, core.DshHomePatchFile)
-	patch := core.DshNativeSubagentsPatch(suppressNative)
+	patch := core.DshSessionHomePatch(suppressNative)
 	if err := core.AtomicWrite(path, []byte(patch)); err != nil {
 		return fmt.Errorf("write DSH home patch %s: %w", path, err)
 	}

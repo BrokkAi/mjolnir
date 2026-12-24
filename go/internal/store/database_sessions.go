@@ -2060,7 +2060,8 @@ func recordAdoptionFailureIfCurrentTo(path string, expected *core.SessionRecord,
 
 // FailUnreadySession applies either a live preparation failure or a dead
 // worker's startup failure only to the lifecycle state and revision that the
-// caller observed.
+// caller observed. It returns nil when the record moved on or belongs to an
+// unfinished create.
 func FailUnreadySession(sessionID string, cause string, observedState core.SessionState, observedUpdatedAt string) (*core.SessionRecord, error) {
 	return submitDatabaseWrite("fail_unready_session", func(connection *Connection) (*core.SessionRecord, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
@@ -2075,6 +2076,12 @@ func FailUnreadySession(sessionID string, cause string, observedState core.Sessi
 		if (observedState != core.SessionStateRunning && observedState != core.SessionStateDisconnected) ||
 			record.State != observedState || record.UpdatedAt != observedUpdatedAt {
 			return nil, nil
+		}
+		// An unfinished create owns its record, and settles its own failure.
+		if HoldsCreateIntent(record.State) {
+			if creating, err := hasCreateIntentWith(tx, sessionID); err != nil || creating {
+				return nil, err
+			}
 		}
 		record.State = core.SessionStateError
 		record.UpdatedAt = time.Now().UTC().Format("2006-01-02T15:04:05Z")
@@ -4044,19 +4051,6 @@ func SaveStartupCleanupOutcome(session *core.SessionRecord, archive bool) error 
 		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
 			return unitResult{}, err
 		}
-		if sessionCopy.State == core.SessionStateProvisioning {
-			// A retried child start continues its create. This branch is
-			// reached only after cleanup stopped the attempt's worker, so
-			// retire its restart intent in the same transaction: a new
-			// launch under the same operation must not be refused as a
-			// duplicate of a boot that no longer exists.
-			if err := deleteWorkerRestartIntentWith(tx, sessionCopy.ID); err != nil {
-				return unitResult{}, err
-			}
-			if err := restoreCreateIntentForRetry(tx, &sessionCopy); err != nil {
-				return unitResult{}, err
-			}
-		}
 		if archive {
 			if _, _, err := DiscardSessionDecisionsInTx(tx, sessionCopy.ID, core.EpochMillis()); err != nil {
 				return unitResult{}, err
@@ -4067,7 +4061,6 @@ func SaveStartupCleanupOutcome(session *core.SessionRecord, archive bool) error 
 			if _, err := prunePendingGithubNoticesForArchivedPrimariesWith(tx, &sessionCopy.ID); err != nil {
 				return unitResult{}, err
 			}
-			// Only the non-retry cleanup outcome owns final startup failure.
 			reason := "child startup failed and was archived; queued message was not delivered"
 			if failure := terminalParentMessageFailure(sessionCopy.State, sessionCopy.LastError, true); failure != nil {
 				reason = *failure

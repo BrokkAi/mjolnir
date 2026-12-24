@@ -550,16 +550,18 @@ func TestQuotaRetrySurvivesRestartAndADuplicateIsRefused(t *testing.T) {
 	submitRelay(relay, "quota-retry-2", command)
 }
 
-func TestQuotaRetryRequiresADueDeadlineAndIsCancelledByUserWork(t *testing.T) {
-	for _, action := range []string{"early", "unknown", "cancel", "prompt"} {
+// The daemon decides when the deadline has passed, so a worker whose clock is
+// behind still takes the retry. It refuses one with no deadline.
+func TestQuotaRetryRequiresAScheduledDeadlineAndIsCancelledByUserWork(t *testing.T) {
+	for _, action := range []string{"clock behind", "unknown", "cancel", "prompt"} {
 		relay := continuationOpen(t, t.TempDir())
 		submitRelay(relay, "user-request", prompt("Implement"))
 		continuationCompleted(t, relay, "user-request")
 		var reset *int64
 		switch action {
-		case "early":
-			now := core.EpochMillis()
-			reset = &now
+		case "clock behind":
+			later := core.EpochMillis() + 30*60_000
+			reset = &later
 		case "unknown":
 		default:
 			reset = continuationPastDeadline()
@@ -572,6 +574,9 @@ func TestQuotaRetryRequiresADueDeadlineAndIsCancelledByUserWork(t *testing.T) {
 			submitRelay(relay, "cancel-quota", relay.OperationalState().TurnControls.Interrupt)
 		case "prompt":
 			submitRelay(relay, "new-user", prompt("Stop; explain first"))
+		case "clock behind":
+			continuationAccepted(t, relay, "quota-retry", retry)
+			continue
 		}
 		continuationRefused(t, relay, "quota-retry", retry, action)
 		if (action == "cancel" || action == "prompt") && relay.snapshot.Continuation.QuotaRecovery != nil {
@@ -784,17 +789,33 @@ func continuationLimitedGoal(relay *DurableRelay, reason string) {
 }
 
 func TestADueRecoveryResumesAUsageLimitedGoalAndASpentBudgetBlocksEverything(t *testing.T) {
-	for _, reason := range []string{"usage", "budget"} {
+	// "undated" is a recovery whose reset time is unknown; "clock behind" is
+	// one the daemon finds due before this worker's clock reaches it.
+	for _, reason := range []string{"usage", "clock behind", "undated", "budget"} {
 		relay := continuationOpen(t, t.TempDir())
 		submitRelay(relay, "user-request", prompt("Implement"))
 		continuationCompleted(t, relay, "user-request")
 		continuationSelfStartedTurn(t, relay)
-		command := continuationQuotaSchedule(t, relay, continuationPastDeadline())
+		limit, reset := reason, continuationPastDeadline()
+		switch reason {
+		case "clock behind":
+			later := core.EpochMillis() + 30*60_000
+			limit, reset = "usage", &later
+		case "undated":
+			limit, reset = "usage", nil
+		}
+		command := continuationQuotaSchedule(t, relay, reset)
 		submitRelay(relay, "quota-schedule", command)
-		continuationLimitedGoal(relay, reason)
+		continuationLimitedGoal(relay, limit)
 		resume := core.RelayCommandGoalControl{Action: core.GoalControlActionResume}
 		id := fmt.Sprintf("%s7", core.QuotaGoalResumePrefix)
 		_, refusal := continuationSubmit(t, relay, id, resume)
+		if reason == "undated" {
+			if refusal == nil {
+				t.Fatal("a recovery with no deadline refuses the goal resume")
+			}
+			continue
+		}
 		if reason == "budget" {
 			if refusal == nil {
 				t.Fatal("a spent budget refuses the goal resume")

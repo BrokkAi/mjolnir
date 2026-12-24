@@ -464,7 +464,7 @@ func TestSessionInstructionsSystemPromptContractReplaysPinnedAdapters(t *testing
 			}
 			resumed := phase == "load" || phase == "resume" || phase == "unreadable-load" || phase == "fifo-load" || phase == "unsupported-adapter"
 			temp := t.TempDir()
-			nativeFile := harness == core.HarnessKindKimi || harness == core.HarnessKindOpenCode || harness == core.HarnessKindGrok
+			nativeFile := harness == core.HarnessKindKimi || harness == core.HarnessKindOpenCode || harness == core.HarnessKindGrok || harness == core.HarnessKindDsh
 			if nativeFile && (phase == "unsupported-adapter" || phase == "unsupported-brief-writer" ||
 				phase == "unsupported-reviewer" || phase == "unreadable-load" || phase == "fifo-load") {
 				continue

@@ -46,6 +46,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -3326,7 +3327,7 @@ func applyProfileConfiguration(
 			if stepCtx.Err() != nil {
 				return struct{}{}, errors.New("preparation cancelled before configuring the DSH profile")
 			}
-			return struct{}{}, configureDshNativeSubagents(root, sessionID, home, suppressNative)
+			return struct{}{}, configureDshHomePatch(root, sessionID, home, suppressNative)
 		}); err != nil {
 			return false, false, nil, fmt.Errorf("prepare DSH profile: %w", err)
 		}
@@ -3439,10 +3440,13 @@ func prepareHarnessPrivate(
 	status *async.WatchCell[preparationSnapshot],
 	recordLaunchBaseline bool,
 ) (*preparedHarnessEnvironment, error) {
-	return prepareHarnessPrivateWithLoginTimeout(ctx, root, config, relay, status, recordLaunchBaseline, localPreparationStepTimeout)
+	return prepareHarnessPrivateWith(ctx, root, config, relay, status, recordLaunchBaseline, localPreparationStepTimeout, resolveSessionDirectories)
 }
 
-func prepareHarnessPrivateWithLoginTimeout(
+// prepareHarnessPrivateWith is prepareHarnessPrivate with the login step's
+// limit and the directory lookup supplied, so a test can shorten the one and
+// stall the other.
+func prepareHarnessPrivateWith(
 	ctx context.Context,
 	root string,
 	config *core.WorkerLaunchConfig,
@@ -3450,6 +3454,7 @@ func prepareHarnessPrivateWithLoginTimeout(
 	status *async.WatchCell[preparationSnapshot],
 	recordLaunchBaseline bool,
 	loginTimeout time.Duration,
+	lookup func(*core.WorkerLaunchConfig, map[string]string) resolvedSessionDirectories,
 ) (_ *preparedHarnessEnvironment, err error) {
 	// setup is the launch's Git setup generation while this function holds
 	// it. Every exit but the successful return, which hands it to the
@@ -3751,16 +3756,19 @@ func prepareHarnessPrivateWithLoginTimeout(
 		return nil, err
 	}
 	setup, _ = freezeHandoff.take()
-	for _, notice := range preparedHarness.notices {
-		var recordErr error
+	recordNotice := func(notice l10n.Message) error {
+		var err error
 		relay.Write(func(guard *DurableRelay) {
 			// The line carries its words, so each reader sees it in their
 			// language.
-			_, recordErr = guard.RecordObservation(core.RelayObservationNotice{Message: notice.English(), Words: &notice})
+			_, err = guard.RecordObservation(core.RelayObservationNotice{Message: notice.English(), Words: &notice})
 		})
-		if recordErr != nil {
+		return err
+	}
+	for _, notice := range preparedHarness.notices {
+		if err := recordNotice(notice); err != nil {
 			preparedHarness.Release()
-			return nil, recordErr
+			return nil, err
 		}
 	}
 	if projectToolsRoots != nil && projectToolsApplied {
@@ -3784,32 +3792,41 @@ func prepareHarnessPrivateWithLoginTimeout(
 		}
 		applyEnvOverrides(preparedHarness.Spec.Environment, preparedHarness.environment)
 	}
+	writableBudget, err := preparationStep(ctx, root, status, "writable-directories", localPreparationStepTimeout)
+	if err != nil {
+		preparedHarness.Release()
+		return nil, err
+	}
+	checkCtx, stopChecking := context.WithDeadline(ctx, writableBudget.deadline)
+	existing, missing, err := existingDirectories(checkCtx, config.WritableDirectories, os.Stat)
+	stopChecking()
+	if err != nil {
+		preparedHarness.Release()
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w. Make sure its file system responds, or remove it from the runtime's writable directories in Settings if it is listed there, then start the session again", err)
+	}
+	config.WritableDirectories = existing
+	if len(missing) != 0 {
+		notice := l10n.CountMsg(len(missing),
+			"This writable directory is not available on the session's machine, so the agent was not given it: %s",
+			"These writable directories are not available on the session's machine, so the agent was not given them: %s",
+			strings.Join(missing, ", "))
+		if err := recordNotice(notice); err != nil {
+			preparedHarness.Release()
+			return nil, err
+		}
+	}
 	dirBudget, err := preparationStep(ctx, root, status, "session-directories", localPreparationStepTimeout)
 	if err != nil {
 		preparedHarness.Release()
 		return nil, err
 	}
-	dirConfig := *config
-	dirConfig.AdditionalDirectories = slices.Clone(config.AdditionalDirectories)
-	dirConfig.WritableDirectories = slices.Clone(config.WritableDirectories)
-	if config.ProjectMemory != nil {
-		memory := *config.ProjectMemory
-		dirConfig.ProjectMemory = &memory
-	}
-	dirEnvironment := maps.Clone(preparedHarness.environment)
-	sessionDirectories, err := boundedBlockingPreparationStep(ctx, &dirBudget, func(stepCtx context.Context) (resolvedSessionDirectories, error) {
-		if stepCtx.Err() != nil {
-			return resolvedSessionDirectories{}, errors.New("preparation cancelled before resolving session directories")
-		}
-		return resolveSessionDirectories(&dirConfig, dirEnvironment), nil
-	})
+	sessionDirectories, err := boundedSessionDirectories(ctx, &dirBudget, config, preparedHarness.environment, lookup)
 	if err != nil {
-		if ctx.Err() != nil {
-			preparedHarness.Release()
-			return nil, err
-		}
-		slog.Warn("could not resolve host mbx storage directories in time; continuing without extra mbx sandbox roots", "error", err)
-		sessionDirectories = resolveSessionDirectoriesWithHostMbx(config, preparedHarness.environment, false)
+		preparedHarness.Release()
+		return nil, err
 	}
 	accepted := setup
 	setup = nil
@@ -3821,6 +3838,42 @@ func prepareHarnessPrivateWithLoginTimeout(
 		subagentRole:        subagentRole,
 		projectToolsInstall: projectToolsPlanned,
 	}, nil
+}
+
+// boundedSessionDirectories resolves a launch's directories within the step's
+// budget. Past it the launch goes on without the host's mbx directories; the
+// error is only ever ctx's cancellation. lookup only reads, so it runs outside
+// the preparation's thread tracker: one that a stalled file system holds keeps
+// neither the preparation gate from the next reload nor a suspend waiting.
+// lookup may outlive this call, so it works on its own copies.
+func boundedSessionDirectories(
+	ctx context.Context,
+	budget *preparationStepBudget,
+	config *core.WorkerLaunchConfig,
+	environment map[string]string,
+	lookup func(*core.WorkerLaunchConfig, map[string]string) resolvedSessionDirectories,
+) (resolvedSessionDirectories, error) {
+	lookupConfig := *config
+	lookupConfig.AdditionalDirectories = slices.Clone(config.AdditionalDirectories)
+	lookupConfig.WritableDirectories = slices.Clone(config.WritableDirectories)
+	if config.ProjectMemory != nil {
+		memory := *config.ProjectMemory
+		lookupConfig.ProjectMemory = &memory
+	}
+	lookupEnvironment := maps.Clone(environment)
+	lookupCtx, stop := context.WithDeadline(ctx, budget.deadline)
+	defer stop()
+	directories, err := fileReadOffRuntime(lookupCtx, budget.step, func() (resolvedSessionDirectories, error) {
+		return lookup(&lookupConfig, lookupEnvironment), nil
+	})
+	if ctx.Err() != nil {
+		return resolvedSessionDirectories{}, fmt.Errorf("worker preparation step %s cancelled", budget.step)
+	}
+	if err != nil {
+		slog.Warn("could not resolve host mbx storage directories in time; continuing without extra mbx sandbox roots", "error", err)
+		return resolveSessionDirectoriesWithHostMbx(config, environment, false), nil
+	}
+	return directories, nil
 }
 
 // stepHandoff passes what a blocking step produced to the step's caller,

@@ -595,7 +595,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	// Shutdown closes the session gate before snapshotting this registry
 	// under the same owner lock. Cleanup must be registered before that
 	// snapshot or stay pending for the replacement daemon.
-	if kind == lifecycleKindCleanup && r.sessionGate().IsClosed() {
+	if (kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup) && r.sessionGate().IsClosed() {
 		return startedLifecycle{}, core.RefusalPreconditionf("daemon is shutting down; deferred cleanup remains pending").WithCode(core.HandoffRefusalCode)
 	}
 	var supersededRestartIntent *string
@@ -712,15 +712,14 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 	// The wait notice asks the lifecycle registry for the stage
 	// when it renders; the gate keeps no copy.
 	describer := &lifecycleHold{state: r, sessionID: sessionID, operationID: operationReference, kind: kind}
-	// Create and deferred cleanup restart from durable state.
-	// They take short admission only to settle their records.
-	resumable := kind == lifecycleKindCreate || kind == lifecycleKindCleanup
+	// Create, deferred cleanup and failed-startup cleanup restart from durable
+	// state, so a handoff interrupts them instead of waiting. Shutdown still
+	// joins them before the store closes.
+	resumable := kind == lifecycleKindCreate || kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup
 	admit := func() (*core.UpgradeWork, error) {
 		switch {
 		case deferrableAdmission != nil:
 			return core.UpgradeActivityUnlessDrainingDescribed(*deferrableAdmission, describer)
-		case kind == lifecycleKindStartupCleanup:
-			return core.UpgradeActivityUnlessDrainingDescribed("failed startup cleanup", describer)
 		case kind == lifecycleKindForceDestroy:
 			if queued || (origin == core.LifecycleOriginPerson && !holdsThroughDrain) {
 				return core.UpgradeDestroyActivityUnlessDraining(sessionID)
@@ -1184,8 +1183,17 @@ func (t *lifecycleTask) run() {
 		})
 	}
 	switch kind {
-	case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer, lifecycleKindCreate, lifecycleKindCleanup, lifecycleKindArchiveStopped:
+	case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer, lifecycleKindCleanup, lifecycleKindArchiveStopped:
 		handedOff = stoppedForShutdown()
+	case lifecycleKindCreate:
+		// A create a person cancelled ends here, even when shutdown stopped
+		// its cleanup.
+		handedOff = t.operationControl.cancelledForShutdown()
+	case lifecycleKindResume:
+		// Shutdown can also leave a partial or already started destination.
+		// Only a clean replacement rollback transfers the retry.
+		failure, failed := lifecycleFailureOfResult(result)
+		handedOff = failed && failure.replacementResumeHandedOff
 	case lifecycleKindPark, lifecycleKindStartupCleanup:
 		// One that finished anyway left nothing for the replacement.
 		handedOff = result.Err != nil && stoppedForShutdown()
@@ -1397,14 +1405,14 @@ func (t *lifecycleTask) run() {
 			reason = "Move was cancelled before destination delivery"
 		}
 		_, err := blocking(ctx, func() (struct{}, error) {
-			return struct{}{}, store.RejectPendingMoveStartupPrompts(sessionID, moveOrigin, reason)
+			return struct{}{}, store.RefusePendingMoveStartupPrompts(sessionID, moveOrigin, reason)
 		})
 		if err == nil {
 			state.pushNoticef(sessionID, "Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s", reason)
 		} else if errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) || core.IsRuntimeShuttingDown(err) {
 			slog.Debug("Move prompt disposition remains saved", "session_id", sessionID, "error", errorChainText(err))
 		} else {
-			slog.Error("Move prompt disposition remains saved", "session_id", sessionID, "error", errorChainText(err))
+			slog.Warn("could not return the Move's queued prompts; startup delivery will", "session_id", sessionID, "error", errorChainText(err))
 		}
 	}
 	// The notice's command identity is committed before the

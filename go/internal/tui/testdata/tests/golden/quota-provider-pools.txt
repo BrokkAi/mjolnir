@@ -1230,6 +1230,76 @@ background runs (x..end, colour):
 3: 0..1 Reset BOLD, 1..24 Reset NONE, 24..30 Reset BOLD
 4: 0..1 Reset BOLD, 1..7 Reset BOLD | REVERSED, 7..11 Reset REVERSED, 11..29 Reset NONE, 29..30 Reset BOLD
 5: 0..30 Reset BOLD
+=== accounts waiting for verification (60x34) ===
+╭ Profiles (refreshed 16s ago)─────────────────────────────╮
+│ANTHROPIC                                                 │
+│ + 14%*   ▉4h33m ⟲1▉ ▉ 20h33m▉  1d0h▉  1d14h▉  4d13h▉ 6d0h│
+│  1 profile not reporting                                 │
+│OPENAI                                                    │
+│ + week ~15%   ▉        1d4h▉      3d19h▉      5d20h▉6d10h│
+│ + 5H ~50%                     ▉                     4h43m│
+│GOOGLE                                                    │
+│ - 2 verification required                                │
+│> gemini: verification required                           │
+│  gemini2: verification required                          │
+│XAI                                                       │
+│ + Period ~96%                                         ▉  │
+│MOONSHOT                                                  │
+│ + Month 40%                ▉                         2d6h│
+│DEEPSEEK                                                  │
+│ + pay-per-use                                            │
+│META                                                      │
+│ + Rolling ~58%*                      ▉    30m▉1h▉ ▉ ▉ ▉3h│
+│  1 profile not reporting                                 │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+╰──────────────────────────────────────────────────────────╯
+background runs (x..end, colour):
+0: 0..1 Rgb(22, 27, 30) NONE, 1..30 Rgb(22, 27, 30) BOLD, 30..60 Rgb(22, 27, 30) NONE
+1: 0..1 Rgb(22, 27, 30) NONE, 1..10 Rgb(22, 27, 30) BOLD, 10..60 Rgb(22, 27, 30) NONE
+2: 0..4 Rgb(22, 27, 30) NONE, 4..11 Rgb(217, 119, 87) NONE, 11..12 Rgb(22, 27, 30) NONE, 12..20 Rgb(63, 42, 36) NONE, 20..21 Rgb(22, 27, 30) NONE, 21..22 Rgb(63, 42, 36) NONE, 22..23 Rgb(22, 27, 30) NONE, 23..30 Rgb(63, 42, 36) NONE, 30..31 Rgb(22, 27, 30) NONE, 31..37 Rgb(63, 42, 36) NONE, 37..38 Rgb(22, 27, 30) NONE, 38..45 Rgb(63, 42, 36) NONE, 45..46 Rgb(22, 27, 30) NONE, 46..53 Rgb(63, 42, 36) NONE, 53..54 Rgb(22, 27, 30) NONE, 54..59 Rgb(63, 42, 36) NONE, 59..60 Rgb(22, 27, 30) NONE
+3: 0..60 Rgb(22, 27, 30) NONE
+4: 0..1 Rgb(22, 27, 30) NONE, 1..7 Rgb(22, 27, 30) BOLD, 7..60 Rgb(22, 27, 30) NONE
+5: 0..9 Rgb(22, 27, 30) NONE, 9..16 Rgb(16, 163, 127) NONE, 16..17 Rgb(22, 27, 30) NONE, 17..29 Rgb(15, 53, 46) NONE, 29..30 Rgb(22, 27, 30) NONE, 30..41 Rgb(15, 53, 46) NONE, 41..42 Rgb(22, 27, 30) NONE, 42..53 Rgb(15, 53, 46) NONE, 53..54 Rgb(22, 27, 30) NONE, 54..59 Rgb(15, 53, 46) NONE, 59..60 Rgb(22, 27, 30) NONE
+6: 0..7 Rgb(22, 27, 30) NONE, 7..32 Rgb(16, 163, 127) NONE, 32..33 Rgb(22, 27, 30) NONE, 33..59 Rgb(15, 53, 46) NONE, 59..60 Rgb(22, 27, 30) NONE
+7: 0..1 Rgb(22, 27, 30) NONE, 1..7 Rgb(22, 27, 30) BOLD, 7..60 Rgb(22, 27, 30) NONE
+8: 0..60 Rgb(22, 27, 30) NONE
+9: 0..1 Rgb(22, 27, 30) NONE, 1..32 Rgb(42, 58, 57) BOLD, 32..60 Rgb(22, 27, 30) NONE
+10: 0..60 Rgb(22, 27, 30) NONE
+11: 0..1 Rgb(22, 27, 30) NONE, 1..4 Rgb(22, 27, 30) BOLD, 4..60 Rgb(22, 27, 30) NONE
+12: 0..11 Rgb(22, 27, 30) NONE, 11..56 Rgb(200, 200, 210) NONE, 56..57 Rgb(22, 27, 30) NONE, 57..59 Rgb(59, 62, 66) NONE, 59..60 Rgb(22, 27, 30) NONE
+13: 0..1 Rgb(22, 27, 30) NONE, 1..9 Rgb(22, 27, 30) BOLD, 9..60 Rgb(22, 27, 30) NONE
+14: 0..10 Rgb(22, 27, 30) NONE, 10..29 Rgb(150, 110, 230) NONE, 29..30 Rgb(22, 27, 30) NONE, 30..59 Rgb(47, 40, 70) NONE, 59..60 Rgb(22, 27, 30) NONE
+15: 0..1 Rgb(22, 27, 30) NONE, 1..9 Rgb(22, 27, 30) BOLD, 9..60 Rgb(22, 27, 30) NONE
+16: 0..60 Rgb(22, 27, 30) NONE
+17: 0..1 Rgb(22, 27, 30) NONE, 1..5 Rgb(22, 27, 30) BOLD, 5..60 Rgb(22, 27, 30) NONE
+18: 0..12 Rgb(22, 27, 30) NONE, 12..39 Rgb(0, 129, 251) NONE, 39..40 Rgb(22, 27, 30) NONE, 40..47 Rgb(11, 45, 75) NONE, 47..48 Rgb(22, 27, 30) NONE, 48..50 Rgb(11, 45, 75) NONE, 50..51 Rgb(22, 27, 30) NONE, 51..52 Rgb(11, 45, 75) NONE, 52..53 Rgb(22, 27, 30) NONE, 53..54 Rgb(11, 45, 75) NONE, 54..55 Rgb(22, 27, 30) NONE, 55..56 Rgb(11, 45, 75) NONE, 56..57 Rgb(22, 27, 30) NONE, 57..59 Rgb(11, 45, 75) NONE, 59..60 Rgb(22, 27, 30) NONE
+19: 0..60 Rgb(22, 27, 30) NONE
+20: 0..60 Rgb(22, 27, 30) NONE
+21: 0..60 Rgb(22, 27, 30) NONE
+22: 0..60 Rgb(22, 27, 30) NONE
+23: 0..60 Rgb(22, 27, 30) NONE
+24: 0..60 Rgb(22, 27, 30) NONE
+25: 0..60 Rgb(22, 27, 30) NONE
+26: 0..60 Rgb(22, 27, 30) NONE
+27: 0..60 Rgb(22, 27, 30) NONE
+28: 0..60 Rgb(22, 27, 30) NONE
+29: 0..60 Rgb(22, 27, 30) NONE
+30: 0..60 Rgb(22, 27, 30) NONE
+31: 0..60 Rgb(22, 27, 30) NONE
+32: 0..60 Rgb(22, 27, 30) NONE
+33: 0..60 Rgb(22, 27, 30) NONE
 === small balance and long profile at narrow width (60x40) ===
 ╭ Profiles (refreshed 16s ago)─────────────────────────────╮
 │ANTHROPIC                                                 │

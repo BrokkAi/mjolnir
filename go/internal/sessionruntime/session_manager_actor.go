@@ -210,11 +210,11 @@ func TerminalForReconnect(state core.SessionState) bool {
 // SessionHasEnded is whether a session's durable state means it has really
 // ended, as opposed to passing through a state on the way to running again.
 //
-// This is TerminalForReconnect without `StartupCleanup`: provisioning enters
-// that state before retrying a worker start that failed before it published
-// its socket, and the retry can end in `Running`. The relay actor may stop on
-// `StartupCleanup` (nothing answers on the socket meanwhile), but whoever
-// waits on the session's outcome must not treat it as ended.
+// This is TerminalForReconnect without `StartupCleanup`: the daemon is still
+// removing a failed start then, and a person can launch the session again from
+// that state. The relay actor may stop on `StartupCleanup` (nothing answers on
+// the socket meanwhile), but whoever waits on the session's outcome must not
+// treat it as ended.
 func SessionHasEnded(state core.SessionState) bool {
 	return state != core.SessionStateStartupCleanup && TerminalForReconnect(state)
 }
@@ -285,7 +285,12 @@ func storageWaitDetail(problem string, err error) string {
 // captureHarnessFailure binds a reported failure to the durable lifecycle
 // revision before applying it inside the actor loop. A later lifecycle write
 // rejects the transition.
-func captureHarnessFailure(ctx context.Context, target *sessiontypes.RelaySessionTarget, cause string) (*HarnessStartupFailure, error) {
+//
+// reported is whether the worker itself reported the failure, rather than the
+// actor's clock for old workers. A Disconnected record needs the report: it is
+// final for the worker, so an adoption still attaching cannot succeed, while
+// that adoption keeps its own deadline for a worker that only stays silent.
+func captureHarnessFailure(ctx context.Context, target *sessiontypes.RelaySessionTarget, cause string, reported bool) (*HarnessStartupFailure, error) {
 	id := target.SessionID
 	var expectedTarget core.TargetLocator
 	if target.WorkerRecovery != nil {
@@ -299,11 +304,13 @@ func captureHarnessFailure(ctx context.Context, target *sessiontypes.RelaySessio
 		if record == nil {
 			return async.Result[*HarnessStartupFailure]{}
 		}
-		if record.State != core.SessionStateRunning ||
+		settles := record.State == core.SessionStateRunning ||
+			(reported && record.State == core.SessionStateDisconnected)
+		if !settles ||
 			(expectedTarget != nil && !core.ValueEqual(record.Target, expectedTarget)) {
 			return async.Result[*HarnessStartupFailure]{}
 		}
-		return async.Result[*HarnessStartupFailure]{Value: &HarnessStartupFailure{Cause: cause, ObservedUpdatedAt: record.UpdatedAt}}
+		return async.Result[*HarnessStartupFailure]{Value: &HarnessStartupFailure{Cause: cause, ObservedState: record.State, ObservedUpdatedAt: record.UpdatedAt}}
 	})
 	captured, err := capturing.Join(ctx)
 	if err != nil {
@@ -440,12 +447,13 @@ type sessionActor struct {
 	harnessReadiness        HarnessStartupWatch
 	nextCPURead             time.Time
 	// lastRecoveryProbe is the zero time when no probe ran.
-	lastRecoveryProbe time.Time
-	lifecycle         ActorLifecycle
-	deferredSubmits   []DeferredSubmit
-	nextLeaseID       uint64
-	crashReports      *crashReportOwner
-	reviewerTasks     *async.JoinSet[struct{}]
+	lastRecoveryProbe       time.Time
+	recoverAfterParkRefusal bool
+	lifecycle               ActorLifecycle
+	deferredSubmits         []DeferredSubmit
+	nextLeaseID             uint64
+	crashReports            *crashReportOwner
+	reviewerTasks           *async.JoinSet[struct{}]
 	// reviewerConnections and reviewerTails are keyed by role.
 	reviewerConnections map[reviewerKey]*cachedRelayClient
 	reviewerTails       map[reviewerKey]*async.OneshotReceiver[struct{}]
@@ -1431,6 +1439,7 @@ func (a *sessionActor) tickSucceeded(tick tickSync) {
 		}
 	}
 	a.integrityWarned = false
+	a.recoverAfterParkRefusal = false
 	a.failures = 0
 	a.recoveryWaiting = nil
 	// A repair deferred by an owning lifecycle retries when that owner
@@ -1467,7 +1476,7 @@ func (a *sessionActor) tickSucceeded(tick tickSync) {
 func (a *sessionActor) recordHarnessFailure(cause string) {
 	id := a.target.SessionID
 	applied, err := func() (bool, error) {
-		failure, err := captureHarnessFailure(a.ctx, &a.target, cause)
+		failure, err := captureHarnessFailure(a.ctx, &a.target, cause, a.connection.OperationalState().HarnessPreparationFailed())
 		if err != nil {
 			return false, err
 		}
@@ -1489,7 +1498,8 @@ func (a *sessionActor) recordHarnessFailure(cause string) {
 	case applied:
 		a.harnessReadiness.Applied()
 	default:
-		slog.Warn("harness failure rejected by lifecycle or record revision; retrying after a later successful sync", "session_id", id)
+		// Another owner has the record, or it moved on: that is expected.
+		slog.Debug("harness failure rejected by lifecycle or record revision; retrying after a later successful sync", "session_id", id)
 	}
 }
 
@@ -1694,7 +1704,11 @@ func (a *sessionActor) recoverWorker(cause error) {
 	// Subscribe before deciding, so a release between refusal and the next
 	// event-loop iteration cannot be lost.
 	_, _ = a.ownerChanges.WaitFor(a.ctx, func([]string) bool { return true })
-	outcome, err := RecoverWorkerForSession(a.ctx, a.updates.SessionGate, plan, restartUnresponsive, &id)
+	var offer DeadWorkerPark
+	if !a.recoverAfterParkRefusal && a.updates.DeadWorkerPark != nil {
+		offer, _ = a.updates.DeadWorkerPark.Get()
+	}
+	outcome, err := RecoverWorkerForSession(a.ctx, a.updates.SessionGate, plan, restartUnresponsive, &id, offer)
 	if err != nil {
 		slog.Debug("automatic relay worker recovery failed safely", "session_id", id, "error", err.Error())
 		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; could not confirm the relay worker was dead, so it was not restarted: %v", cause, err)))
@@ -1702,7 +1716,14 @@ func (a *sessionActor) recoverWorker(cause error) {
 		return
 	}
 	switch outcome.Kind {
+	case WorkerRecoveryOutcomeKindOfferPark:
+		// No recovery admission or worker permit remains. A refusal gives the
+		// next recovery its normal restart path even if the stored facts persist.
+		a.recoverAfterParkRefusal = outcome.park(a.ctx)
+		a.lastRecoveryProbe = time.Time{}
+		a.schedule.after(a.reconnectDelayBase())
 	case WorkerRecoveryOutcomeKindRestartedDead, WorkerRecoveryOutcomeKindRestartedUnresponsive:
+		a.recoverAfterParkRefusal = false
 		a.failures = 0
 		recovery := "confirmed the relay worker was dead and restarted it"
 		if outcome.Kind == WorkerRecoveryOutcomeKindRestartedUnresponsive {

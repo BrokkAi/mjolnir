@@ -278,7 +278,7 @@ func WorkerUpgradeOutcomeBuild(self WorkerUpgradeOutcome) (string, bool) {
 // identity of the binary this controller would provision.
 //
 // A missing or different identity cannot establish compatibility.
-func workerRunsInstalledBuild(reported *string, installed string) bool {
+func WorkerRunsInstalledBuild(reported *string, installed string) bool {
 	return reported != nil && *reported == installed
 }
 
@@ -454,7 +454,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	installed := core.WorkerBuildID()
 	// Worker-binary maintenance has no authority over the container or
 	// its storage, regardless of the image a new session would use.
-	if workerRunsInstalledBuild(reportedBuild, installed) {
+	if WorkerRunsInstalledBuild(reportedBuild, installed) {
 		return WorkerUpgradeOutcomeAlreadyCurrent{Build: installed}, nil
 	}
 	owned, err := store.ContainerUpgradeOwnsTarget(sessionID)
@@ -619,7 +619,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	// Relay recovery may run beside preparation and restart the
 	// worker onto this build; replacing it again would only reload
 	// its native session.
-	if workerRunsInstalledBuild(reserved.WorkerBuild, installed) {
+	if WorkerRunsInstalledBuild(reserved.WorkerBuild, installed) {
 		return WorkerUpgradeOutcomeAlreadyCurrent{Build: installed}, nil
 	}
 	// The accepted swap records its target before touching a process. Once
@@ -670,7 +670,7 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 			connection.Close()
 		}
 	}()
-	if !workerRunsInstalledBuild(connection.Client.WorkerBuild(), installed) {
+	if !WorkerRunsInstalledBuild(connection.Client.WorkerBuild(), installed) {
 		return nil, errors.New("replacement worker reported an unexpected build")
 	}
 	if connection.OperationalState().CheckpointOnly != (launch.RunMode == core.WorkerRunModeCheckpointOnly) {
@@ -904,7 +904,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 				connection.Close()
 			}
 		}()
-		if !workerRunsInstalledBuild(connection.Client.WorkerBuild(), installed) {
+		if !WorkerRunsInstalledBuild(connection.Client.WorkerBuild(), installed) {
 			return withWorkerRestartLeftNoWorker(errors.New("replacement worker reported an unexpected build"))
 		}
 		if connection.OperationalState().CheckpointOnly != (launch.RunMode == core.WorkerRunModeCheckpointOnly) {
@@ -1208,11 +1208,8 @@ func (c *Controller) observeStartedWorker(ctx context.Context, sessionID string,
 	}
 	session := c.State.Sessions.GetShared(sessionID)
 	harness := core.HarnessKindCodex
-	var observedUpdatedAt *string
 	if session != nil {
 		harness = session.HarnessKind
-		updatedAt := session.UpdatedAt
-		observedUpdatedAt = &updatedAt
 	} else if restart.Launch != nil {
 		harness = restart.Launch.Harness
 	}
@@ -1256,12 +1253,9 @@ func (c *Controller) observeStartedWorker(ctx context.Context, sessionID string,
 	if readiness != nil {
 		readiness = markIfTransportDied(readiness)
 		readiness = enrichReadinessError(executor, restart.Backend, restart.WorkerRoot, sessionID, readiness)
-		var failure sessiontypes.HarnessPreparationFailure
-		if errors.As(readiness, &failure) && observedUpdatedAt != nil {
-			if err := c.persistHarnessPreparationFailure(ctx, sessionID, failure.Error(), *observedUpdatedAt); err != nil {
-				return sessionruntime.StandaloneSession{}, err
-			}
-		}
+		// The caller owns this failure: a resume repair replaces the worker, and
+		// a wake settles its own launch. A failure nobody handles is recorded by
+		// the session actor.
 		return sessionruntime.StandaloneSession{}, readiness
 	}
 	if restart.StagedAwsProfile == nil && session != nil && session.Target != nil {

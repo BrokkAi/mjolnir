@@ -101,6 +101,13 @@ func (c SuspendCapture) MatchesScope(checkout string, childSessions []string) bo
 	return maps.Equal(left, right)
 }
 
+// Equal reports whether both captures are for the same operation, scope and
+// checkout holder policy.
+func (c SuspendCapture) Equal(other SuspendCapture) bool {
+	return c.Operation == other.Operation && c.SkipCheckoutHolders == other.SkipCheckoutHolders &&
+		c.MatchesScope(other.Checkout, other.ChildSessions)
+}
+
 // AcceptedSuspend is the durable acceptance of a suspend (Rust's untagged
 // enum): a scoped one is a SuspendCapture, a legacy one is only the
 // operation's name. Exactly one of Scoped and Legacy is meaningful: Scoped

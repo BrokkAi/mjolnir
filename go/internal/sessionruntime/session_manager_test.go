@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -333,6 +334,81 @@ func TestAWorkersImminentTurnSurvivesClockSkew(t *testing.T) {
 				t.Fatalf("skew %v, imminent %v: dashboard = %+v", skew, imminent, got)
 			}
 		}
+	}
+}
+
+// The worker decides when a held child has waited long enough, so a clock far
+// from this host's neither ends the hold early nor keeps it open.
+func TestAWorkersHoldSurvivesClockSkew(t *testing.T) {
+	relay := &RelayClient{protocolVersion: core.RelayProtocolVersion}
+	for _, skew := range []time.Duration{40 * time.Minute, -40 * time.Minute} {
+		workerNow := time.Now().Add(skew).UnixMilli()
+		for _, waitedOut := range []bool{true, false} {
+			view := smViewAtOrdinal(7)
+			state := *view.Snapshot.Operational.Get()
+			state.WorkLiveness = &core.WorkLiveness{CompletedOrdinal: 20, Alive: 1, CheckedAtMs: uint64(workerNow), WaitedOut: &waitedOut}
+			attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, core.RelayResponsePayloadAttached{State: state, ThroughDigest: "digest"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			view.Snapshot.Operational = attachment.State
+			observation, ok := DelegationObservationFromView(&view)
+			if !ok {
+				t.Fatal("the view has no observation")
+			}
+			turn := core.MaterializedTurnOutcome{CommandID: core.HandbackReminderCommandID(10), CompletedOrdinal: 20, CompletedAtMs: workerNow,
+				Outcome: core.TurnOutcomeKindCompleted{StopReason: "end_turn"}}
+			held, ok := core.ReportStateOf(true, &core.SubagentReport{}, &turn, &core.Liveness{Known: true, Liveness: observation.WorkLiveness}, nil, core.EpochMillis()).(core.ReportStateHeld)
+			if !ok || (held.FollowUp != nil) != waitedOut {
+				t.Fatalf("skew %v, waited out %v: held = %+v", skew, waitedOut, held)
+			}
+		}
+	}
+}
+
+// An older worker publishes no end of the wait. The hold must end for it while
+// its state stays the same, 30 minutes after the turn ended even when some of
+// the processes exited, and were counted again, since then.
+func TestAnOlderWorkersHoldEndsWithoutANewState(t *testing.T) {
+	const child = "MJ_TEST_OLDER_HOLD_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestAnOlderWorkersHoldEndsWithoutANewState")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	now := core.EpochMillis()
+	turn := core.MaterializedTurnOutcome{CommandID: core.HandbackReminderCommandID(10), CompletedOrdinal: 20, CompletedAtMs: now,
+		Outcome: core.TurnOutcomeKindCompleted{StopReason: "end_turn"}}
+	session := &StandaloneSession{Materialized: core.MaterializedSessionEmpty("child"), Operational: core.NewSharedSnapshot(core.RelayOperationalState{})}
+	session.Materialized.LastTurnOutcome = &turn
+	received := core.NewSharedSnapshot(core.RelayOperationalState{
+		WorkLiveness: &core.WorkLiveness{CompletedOrdinal: 20, Alive: 1, CheckedAtMs: uint64(now)},
+	})
+	catchUp := RelayCatchUp{State: received, Frontier: core.RelayCursor{Digest: session.Materialized.AppliedEventDigest},
+		FirstPage: RelayEventPage{ThroughDigest: session.Materialized.AppliedEventDigest}}
+	sync := func() *core.RelayOperationalState {
+		t.Helper()
+		if err := session.applyCatchUp(t.Context(), catchUp); err != nil {
+			t.Fatal(err)
+		}
+		return session.Operational.Get()
+	}
+	waiting := sync()
+	if waiting.WorkLiveness.WaitedOut != nil || sync() != waiting {
+		t.Fatal("a wait that is not over changed the state")
+	}
+	// The wait passes; the last recount is still recent.
+	turn.CompletedAtMs = now - core.HoldGiveUpMs
+	over := sync()
+	if over.WorkLiveness.WaitedOut == nil || !*over.WorkLiveness.WaitedOut {
+		t.Fatal("the wait did not end")
+	}
+	if waiting.WorkLiveness.WaitedOut != nil || received.Get().WorkLiveness.WaitedOut != nil {
+		t.Fatal("the end of the wait changed a state already handed out")
+	}
+	if sync() != over {
+		t.Fatal("a wait that is over replaced the state again")
 	}
 }
 

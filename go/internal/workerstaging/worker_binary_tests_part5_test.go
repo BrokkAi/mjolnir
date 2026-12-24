@@ -217,7 +217,7 @@ func TestContainerAttachmentGuidanceMatchesEnginePermissionsAndHarnessInstructio
 			if err := AppendContainerStorageGuidance(harness, staged, &entry.target, nil, storage.ManagedTemporaryVolume, storage.Attachments); err != nil {
 				t.Fatal(err)
 			}
-			text := readFixture(t, filepath.Join(staged, harness.AgentInstructionsFile()))
+			text := readFixture(t, filepath.Join(staged, harness.StagedUserPath(harness.AgentInstructionsFile())))
 			if expected != nil {
 				if text != *expected {
 					t.Fatalf("%v: %s", harness, text)
@@ -659,7 +659,11 @@ func TestAStagedHomeGetsTheLoginAndSettingsAndNoNativeHistory(t *testing.T) {
 		var expected []string
 		for _, entry := range fixtureHomeEntries(kind) {
 			if entry.staged {
-				expected = append(expected, entry.path)
+				path := entry.path
+				if kind == core.HarnessKindDsh && !strings.HasPrefix(path, "dsh-home/") {
+					path = "dsh-home/" + path
+				}
+				expected = append(expected, path)
 			}
 		}
 		if kind == core.HarnessKindMcode {
@@ -832,7 +836,7 @@ func TestFixedDelegationGuidanceIsPrivateExactAndIdempotent(t *testing.T) {
 		} {
 			for _, offersSubtle := range []bool{true, false} {
 				stage := t.TempDir()
-				destination := filepath.Join(stage, harness.AgentInstructionsFile())
+				destination := filepath.Join(stage, harness.StagedUserPath(harness.AgentInstructionsFile()))
 				if err := CopyProfileEntry(source, destination); err != nil {
 					t.Fatal(err)
 				}
@@ -983,7 +987,7 @@ func TestGoldenSessionInstructionsAreAppendedOnceToEachFreshNativeStage(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, harness := range []core.HarnessKind{core.HarnessKindKimi, core.HarnessKindOpenCode, core.HarnessKindGrok, core.HarnessKindMuseNative} {
+	for _, harness := range []core.HarnessKind{core.HarnessKindKimi, core.HarnessKindOpenCode, core.HarnessKindGrok, core.HarnessKindMuseNative, core.HarnessKindDsh} {
 		source := t.TempDir()
 		const own = "User's own instructions without a final newline"
 		instructionPath := filepath.Join(source, harness.AgentInstructionsFile())
@@ -1059,7 +1063,7 @@ func TestGoldenSessionInstructionsAreAppendedOnceToEachFreshNativeStage(t *testi
 			if err := AppendComposedSessionInstructions(&launch, stage, index, false); err != nil {
 				t.Fatal(err)
 			}
-			actual := readFixture(t, filepath.Join(stage, harness.AgentInstructionsFile()))
+			actual := readFixture(t, filepath.Join(stage, harness.StagedUserPath(harness.AgentInstructionsFile())))
 			if strings.Count(actual, "<mj-project-memory>") != 1 {
 				t.Fatal(actual)
 			}
@@ -1078,7 +1082,7 @@ func TestGoldenSessionInstructionsAreAppendedOnceToEachFreshNativeStage(t *testi
 		if err := AppendComposedSessionInstructions(&launch, stage, "index <unavailable> & unreadable", true); err != nil {
 			t.Fatal(err)
 		}
-		actual := readFixture(t, filepath.Join(stage, harness.AgentInstructionsFile()))
+		actual := readFixture(t, filepath.Join(stage, harness.StagedUserPath(harness.AgentInstructionsFile())))
 		if !strings.Contains(actual, "index unavailable: index &lt;unavailable&gt; &amp; unreadable") ||
 			!strings.Contains(actual, core.MemoryGuidance) {
 			t.Fatal(actual)
@@ -1100,7 +1104,7 @@ func TestSessionStateInstructionsAreAppendedOnceForEveryHarness(t *testing.T) {
 	}
 	for _, harness := range core.HarnessKindAll {
 		stage := t.TempDir()
-		path := filepath.Join(stage, harness.AgentInstructionsFile())
+		path := filepath.Join(stage, harness.StagedUserPath(harness.AgentInstructionsFile()))
 		writeFixture(t, path, []byte("existing\n"))
 		for range 2 {
 			if err := AppendSessionStateInstructions(harness, stage); err != nil {

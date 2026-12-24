@@ -37,6 +37,7 @@ func (e *resumePresentEngine) Execute(c *core.CommandSpec) (core.CommandOutput, 
 		out.Status = e.status
 	case "inspect Mjolnir session container":
 		out.Stdout = []byte(`[{"Config":{"Labels":{"dev.mj.managed":"true","dev.mj.session":"0123456789abcdef0123456789abcdef"}},"State":{"Status":"running"}}]`)
+	case "probe running Mjolnir session container":
 	case "probe Mjolnir worker daemon liveness":
 		out.Stdout = []byte("dead\n")
 	case "probe retained environment directory":
@@ -91,12 +92,8 @@ func TestFailedResumeKeepsPresentAndUnknownEnvironmentsWithoutAnArchive(t *testi
 	state.Sessions.Insert(id, core.DeepClone(parent))
 	state.EnvironmentOwners.Insert(id, id)
 	c := controller.Controller{Config: controller.ResumeCompatibilityConfig(), State: state}
-	e := &resumePresentEngine{}
-	_, err = c.RollbackFailedResume(context.Background(), id, &parent, original, false, errors.New("failure before creating a destination"), e)
+	_, err = c.RollbackFailedResume(context.Background(), id, &parent, original, false, errors.New("failure before creating a destination"), false)
 	requireNoError(t, err)
-	if len(e.commands) != 0 {
-		t.Fatalf("commands: %v", e.commands)
-	}
 	env, err := store.SessionEnvironment(id)
 	requireNoError(t, err)
 	if env == nil || !reflect.DeepEqual(env.Placement.Target, original.Placement.Target) {
@@ -153,12 +150,14 @@ func TestFailedResumeKeepsPresentAndUnknownEnvironmentsWithoutAnArchive(t *testi
 	ctx := owner.ScopeBlocking(context.Background())
 	intent := store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: parent.Target}
 	requireNoError(t, store.BeginWorkerRestart(ctx, id, &intent))
-	e = &resumePresentEngine{}
-	_, err = c.RollbackFailedResume(ctx, id, &parent, nil, false, errors.New("lost startup acknowledgement"), e)
+	previous := parent
+	previous.State = core.SessionStateError
+	previous.Target = nil
+	_, err = c.RollbackFailedResume(ctx, id, &previous, nil, false, errors.New("lost startup acknowledgement"), true)
 	requireNoError(t, err)
 	current := c.State.Sessions.Index(id)
-	if len(e.commands) != 0 || current.State != core.SessionStateError || !reflect.DeepEqual(current.Target, parent.Target) {
-		t.Fatalf("rollback: %+v commands %v", current, e.commands)
+	if current.State != core.SessionStateError || !reflect.DeepEqual(current.Target, parent.Target) {
+		t.Fatalf("rollback: %+v", current)
 	}
 	requireNoError(t, store.FinishWorkerRestart(ctx, id, intent.OperationID))
 }

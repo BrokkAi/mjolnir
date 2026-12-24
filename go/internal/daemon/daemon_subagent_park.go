@@ -500,6 +500,10 @@ func (r *RuntimeState) idleParkRefusal(sessionID string) string {
 // daemon's memory knows is checked here, inside the operation that every wake
 // waits for.
 func (r *RuntimeState) ParkIdleSession(ctx context.Context, sessionID string, terms core.IdleParkTerms) (refused string, err error) {
+	return r.parkIdleSession(ctx, sessionID, controller.IdlePark{Terms: terms}, nil)
+}
+
+func (r *RuntimeState) parkIdleSession(ctx context.Context, sessionID string, park controller.IdlePark, target core.TargetLocator) (string, error) {
 	started := time.Now()
 	result, err := r.runHousekeepingPark(ctx, sessionID, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, sessionAdmission core.SessionAdmission) (_ daemonLifecycleResult, err error) {
 		// Only the daemon's shutdown stops this park, as in stopIdleSubagent.
@@ -517,8 +521,13 @@ func (r *RuntimeState) ParkIdleSession(ctx context.Context, sessionID string, te
 		// time a whole park may take.
 		ctx, cancel := context.WithTimeout(ctx, parkTimeout)
 		defer cancel()
-		outcome, refused, err := loaded.ParkIdleSession(ctx, &sessionAdmission, sessionID, controller.IdlePark{Terms: terms, Settle: state.settlePublishedSession},
-			executor.WithDeadline(parkTimeout), &state.sessionManager)
+		bounded := executor.WithDeadline(parkTimeout)
+		park.Settle = state.settlePublishedSession
+		park.TookIn = state.activity.tookIn
+		park.Recheck = func() (string, error) {
+			return state.replacementParkRefusal(ctx, &loaded, sessionID, target, park.Mode, bounded)
+		}
+		outcome, refused, err := loaded.ParkIdleSession(ctx, &sessionAdmission, sessionID, park, bounded, &state.sessionManager)
 		if err != nil {
 			return nil, err
 		}

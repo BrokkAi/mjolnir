@@ -137,6 +137,7 @@ case "$last" in
   *'"reset-root"'*) rm -f "$MJ_TEST_WINDOWS_AUDIT_STATE/published"; printf 'revoked\n'; exit 0;;
   *'"publish-launch"'*)
     printf '%s\n' "$last" | sed -n 's/.*"--operation-id" "\([^"]*\)".*/\1/p' > "$MJ_TEST_WINDOWS_AUDIT_STATE/published"
+    rm -f "$MJ_TEST_WINDOWS_AUDIT_STATE/accepted"
     printf 'published\n'; exit 0;;
   *'hel.exe" "--version"'*) printf '%s\n' "$MJ_TEST_WINDOWS_AUDIT_BUILD_ID"; exit 0;;
   *'"finish-cutover"'*) printf 'published\n'; exit 0;;

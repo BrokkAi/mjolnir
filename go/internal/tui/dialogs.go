@@ -972,32 +972,47 @@ func (d *DashboardState) handleWebEvent(event tea.Msg, dialog WebDialog) Dashboa
 	return action
 }
 
-func (d *DashboardState) beginProfileRename() {
-	var oldID string
-	found := false
+// selectedQuotaProfile is the profile the Profiles pane's selected row stands
+// for; false when the row stands for several.
+func (d *DashboardState) selectedQuotaProfile() (string, bool) {
 	switch row := d.selectedQuotaRow().(type) {
 	case QuotaRowLane:
-		oldID, found = row.ID, true
+		return row.ID, true
 	case QuotaRowProfile:
-		oldID, found = row.ID, true
+		return row.ID, true
 	case QuotaRowPool:
-	pools:
 		for _, provider := range d.quotaPools() {
 			for _, pool := range provider.Pools {
 				if pool.Key == row.Key && len(pool.Members) == 1 {
-					oldID, found = pool.Members[0].ID, true
-					break pools
+					return pool.Members[0].ID, true
 				}
 			}
 		}
 	case QuotaRowProviderText:
 		for _, provider := range d.quotaPools() {
 			if provider.Provider == row.Provider && len(provider.Text) == 1 {
-				oldID, found = provider.Text[0].ID, true
-				break
+				return provider.Text[0].ID, true
 			}
 		}
 	}
+	return "", false
+}
+
+// selectedVerificationURL is the page where the selected profile's account
+// must be verified, if the pane shows one that waits for it.
+func (d *DashboardState) selectedVerificationURL() (string, bool) {
+	if d.PaneSize(SupportPaneQuota) == core.PaneSizeMinimized {
+		return "", false
+	}
+	id, ok := d.selectedQuotaProfile()
+	if !ok || d.quotas[id].AccountVerificationURL == nil {
+		return "", false
+	}
+	return *d.quotas[id].AccountVerificationURL, true
+}
+
+func (d *DashboardState) beginProfileRename() {
+	oldID, found := d.selectedQuotaProfile()
 	if !found {
 		d.beginSettingsSection("profiles", nil)
 		return

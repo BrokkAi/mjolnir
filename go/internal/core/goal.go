@@ -281,6 +281,15 @@ func (s *GoalState) Active() bool { return s.Snapshot != nil && s.Snapshot.Activ
 
 func (s *GoalState) Running() bool { return s.Execution != nil && s.Execution.Status == "running" }
 
+// RunningTurn is the turn ID of the running execution; nil when none runs or
+// the adapter did not name it.
+func (s *GoalState) RunningTurn() *string {
+	if !s.Running() {
+		return nil
+	}
+	return s.Execution.TurnID
+}
+
 // LimitReason is why a limited goal stopped, as the adapter reports it:
 // usage for the account usage limit, budget for the goal's own token budget.
 func (s *GoalState) LimitReason() (string, bool) {
@@ -450,6 +459,40 @@ type GoalRecoveryContext struct {
 	State   GoalState
 	Request *string
 	Journal GoalJournal
+	// PromptExecution is the turn ID of the Codex execution the open prompt
+	// started, or nil while that is not known. codex-acp does not report it,
+	// so it is taken from the order of the updates. A goal turn that starts
+	// and ends just before the prompt's own turn is mistaken for it (#2274).
+	PromptExecution *string
+}
+
+// PromptSent forgets the last prompt's execution. A prompt sent while an
+// execution runs joins it.
+func (c *GoalRecoveryContext) PromptSent() { c.PromptExecution = c.State.RunningTurn() }
+
+// AnotherRuns is whether an execution the open prompt did not start runs now.
+func (c *GoalRecoveryContext) AnotherRuns() bool {
+	running := c.State.RunningTurn()
+	return running != nil && c.PromptExecution != nil && *running != *c.PromptExecution
+}
+
+// PlanApproved says the running execution goes on in a new one: Codex ends
+// the planning one and implements the approved plan inside the same prompt.
+func (c *GoalRecoveryContext) PlanApproved() {
+	if !c.AnotherRuns() {
+		c.PromptExecution = nil
+	}
+}
+
+// Apply applies a session update. The first execution that starts while the
+// prompt's is unknown is the prompt's.
+func (c *GoalRecoveryContext) Apply(update *acp.SessionUpdate) (bool, error) {
+	before := c.State.RunningTurn()
+	changed, err := c.State.Apply(update)
+	if now := c.State.RunningTurn(); c.PromptExecution == nil && now != nil && (before == nil || *before != *now) {
+		c.PromptExecution = now
+	}
+	return changed, err
 }
 
 func (c *GoalRecoveryContext) Asking() bool {
