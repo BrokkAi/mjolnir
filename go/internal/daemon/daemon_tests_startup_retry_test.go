@@ -363,6 +363,38 @@ func TestOnlyFailedDeliveriesUseUpAStartupStep(t *testing.T) {
 			startupTestWaitUntil(t, 5*time.Second, "the accepted step to finish", func() bool { return phaseOf(t, commandID) == "done" })
 		})
 	}
+	t.Run("cannot clear the sent draft", func(t *testing.T) {
+		const sent, commandID = "typed before attaching", "accepted-draft"
+		startupTestSeedDraft(t, "session-1", sent)
+		draft := sent
+		// Both writes fail, as they do while the store is unavailable.
+		endAcceptance := outage(t, refusePhase("accepted"), allowWrites)
+		endClear := outage(t, `CREATE TRIGGER refuse_clear BEFORE UPDATE OF draft_input ON sessions
+			WHEN NEW.draft_input='' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`, "DROP TRIGGER refuse_clear")
+		if err := state.queueStartupStepsWithIDs(t.Context(), "session-1", []struct {
+			V0 string
+			V1 store.StartupStep
+		}{{commandID, store.StartupStepPrompt{Text: sent, InheritedDraft: &draft}}}, nil, startupCancellation(t)); err != nil {
+			t.Fatal(err)
+		}
+		startupTestAccept(startupTestRecvSubmit(t, manager, 10*time.Second, commandID).Reply, 9)
+		outlastAttempts(t, commandID)
+		// The acceptance alone does not end the step while the draft remains.
+		endAcceptance()
+		retried := startupLogLines(logs, "DEBUG", "command_id="+commandID+" ")
+		startupTestWaitUntil(t, 10*time.Second, "the clear to be retried", func() bool {
+			return len(startupTestDeliveries(t)) == 0 || startupLogLines(logs, "DEBUG", "command_id="+commandID+" ") > retried+1
+		})
+		endClear()
+		startupTestWaitUntil(t, 5*time.Second, "the accepted step to finish", func() bool { return len(startupTestDeliveries(t)) == 0 })
+		waitForSessionDraftToMatchStore(t, state, "session-1")
+		if got := sessionDraftInput(t, state); got != "" {
+			t.Fatalf("the sent prompt is still in the draft: %q", got)
+		}
+		if !manager.noRequestWithin(50 * time.Millisecond) {
+			t.Fatal("the worker was asked again for a step it had accepted")
+		}
+	})
 	t.Run("cannot save the claim", func(t *testing.T) {
 		end := outage(t, refusePhase("delivering"), allowWrites)
 		queuePrompt(t, "unclaimed")

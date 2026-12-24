@@ -1484,7 +1484,6 @@ func (r *RuntimeState) runStartupStep(ctx context.Context, sessionID string, han
 		if err != nil {
 			return 0, false, err
 		}
-		r.clearStartupPromptDraft(ctx, sessionID, typed.InheritedDraft)
 		return ordinal, true, nil
 	case store.StartupStepConfigure:
 		sessionClient := handle.Client()
@@ -1494,7 +1493,7 @@ func (r *RuntimeState) runStartupStep(ctx context.Context, sessionID string, han
 		}
 		return ordinal, accepted, nil
 	case store.StartupStepApiPrompt:
-		ordinal, err := r.submitStartupPrompt(ctx, sessionID, handle, typed.Text, nil, nil, commandID)
+		ordinal, err := r.submitStartupPrompt(ctx, sessionID, handle, typed.Text, nil, commandID)
 		if err != nil {
 			return 0, false, err
 		}
@@ -1712,7 +1711,7 @@ func (r *RuntimeState) deliverQueuedSessionMessage(ctx context.Context, sessionI
 		return 0, false, nil
 	}
 	rendered := core.RenderMailboxEvent(&event)
-	ordinal, err := r.submitStartupPrompt(ctx, sessionID, handle, rendered, nil, nil, commandID)
+	ordinal, err := r.submitStartupPrompt(ctx, sessionID, handle, rendered, nil, commandID)
 	if err != nil {
 		return 0, false, err
 	}
@@ -1743,9 +1742,9 @@ func (r *RuntimeState) submitHumanPrompt(ctx context.Context, sessionID string, 
 	return ordinal, nil
 }
 
-// Submit one queued prompt and give it the history and draft handling a
-// prompt submitted from a live composer gets.
-func (r *RuntimeState) submitStartupPrompt(ctx context.Context, sessionID string, handle *sessionruntime.ManagedSessionHandle, text string, prompt *[]schema.ContentBlock, inheritedDraft *string, commandID string) (uint64, error) {
+// Submit one queued prompt and give it the history handling a prompt
+// submitted from a live composer gets.
+func (r *RuntimeState) submitStartupPrompt(ctx context.Context, sessionID string, handle *sessionruntime.ManagedSessionHandle, text string, prompt *[]schema.ContentBlock, commandID string) (uint64, error) {
 	store.EnqueueUserPrompt(sessionID, commandID, text)
 	blocks := []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: text}}}
 	if prompt != nil {
@@ -1755,21 +1754,7 @@ func (r *RuntimeState) submitStartupPrompt(ctx context.Context, sessionID string
 	if err != nil {
 		return 0, err
 	}
-	r.clearStartupPromptDraft(ctx, sessionID, inheritedDraft)
 	return ordinal, nil
-}
-
-func (r *RuntimeState) clearStartupPromptDraft(ctx context.Context, sessionID string, inheritedDraft *string) {
-	if inheritedDraft == nil {
-		return
-	}
-	expected := *inheritedDraft
-	if _, err := blocking(ctx, func() (struct{}, error) {
-		return struct{}{}, store.ClearSessionDraftInputIfMatches(sessionID, expected)
-	}); err != nil {
-		slog.Warn("the delivered prompt's draft could not be cleared", "session_id", sessionID, "error", errorChainText(err))
-	}
-	r.publishRevision()
 }
 
 func (r *RuntimeState) isSeededChildStartup(sessionID string, step *store.StartupDelivery) bool {
@@ -2173,15 +2158,28 @@ func (r *RuntimeState) acceptStartupStep(ctx context.Context, sessionID string, 
 		retry.accepted = &startupAcceptance{}
 	}
 	ordinal := retry.accepted.ordinal
+	// The draft the prompt was typed into, which would offer it again.
+	var sentDraft *string
+	if prompt, isPrompt := decoded.(store.StartupStepPrompt); isPrompt {
+		sentDraft = prompt.InheritedDraft
+	}
 	if _, err := blocking(ctx, func() (struct{}, error) {
 		if _, isAPIPrompt := decoded.(store.StartupStepApiPrompt); isAPIPrompt && ordinal != nil {
 			if err := store.RecordSubagentPrompt(sessionID, *ordinal); err != nil {
 				return struct{}{}, err
 			}
 		}
+		if sentDraft != nil {
+			if err := store.ClearSessionDraftInputIfMatches(sessionID, *sentDraft); err != nil {
+				return struct{}{}, fmt.Errorf("clear the sent draft: %w", err)
+			}
+		}
 		return struct{}{}, store.SetStartupDeliveryAccepted(step.CommandID, ordinal)
 	}); err != nil {
 		return fmt.Errorf("delivery accepted but settlement failed: %w", err)
+	}
+	if sentDraft != nil {
+		r.publishRevision()
 	}
 	return r.finishStartupStep(ctx, step, "done")
 }
