@@ -201,7 +201,7 @@ pattern = "/etc/**"
 `, []string{"/data/**", "/home/me/**"},
 		},
 		{
-			"DSH", core.HarnessKindDsh, core.DshSdkProfilePatchPath, `# mine
+			"DSH", core.HarnessKindDsh, core.HarnessKindDsh.StagedUserPath(core.DshSdkPatchFile), `# mine
 - id: cache
   config: {root: &scratch /scratch, roots: &roots [/shared, ./out]}
 - id: sandbox-policy
@@ -285,6 +285,62 @@ pattern = "/etc/**"
 				}
 			}
 		})
+	}
+}
+
+// Hard-won: #2269: a patch in DSH's own home, `~/.dsh`, never reached sessions,
+// which read only a `dsh-home` directory inside the profile home. Both places
+// give a session its patch, whole and never combined, and leave out the same
+// grants. The empty list that DSH generates does not hide the other place.
+func TestADshProfilePatchIsStagedFromEitherPlaceWithoutItsPathGrants(t *testing.T) {
+	const native, earlier = "profiles/sdk/cordis.patch.yml", "dsh-home/profiles/sdk/cordis.patch.yml"
+	const generated = "# Your patch layer for this dsh profile\n[]\n"
+	patch := func(name, root string) string {
+		return "- id: llm-deepseek\n  config: {baseURL: 'https://" + name + ".invalid'}\n" +
+			"- id: sandbox-policy\n  config: {additionalWritableRoots: [" + root + "./out]}\n"
+	}
+	ssh := core.SshTargetFromSshConnection(&core.SshConnection{Host: "host.test", Os: core.SshHostOsPosix})
+	for _, profileCase := range []struct {
+		files map[string]string
+		used  string
+	}{
+		{map[string]string{native: patch("native", "/data, ")}, "native"},
+		{map[string]string{earlier: patch("earlier", "/data, ")}, "earlier"},
+		{map[string]string{native: patch("native", "/data, "), earlier: patch("earlier", "/data, ")}, "native"},
+		{map[string]string{native: generated, earlier: patch("earlier", "/data, ")}, "earlier"},
+	} {
+		home := t.TempDir()
+		for place, text := range profileCase.files {
+			writeFixture(t, filepath.Join(home, place), []byte(text))
+		}
+		profile := core.NewHarnessProfile(core.HarnessKindDsh, home)
+		for _, test := range []struct {
+			backend core.TargetsTargetLocator
+			want    string
+		}{
+			{core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}, patch(profileCase.used, "/data, ")},
+			{core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalPodman}, patch(profileCase.used, "")},
+			{core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}, patch(profileCase.used, "")},
+		} {
+			staged := t.TempDir()
+			if err := StageProfile(&profile, core.SkillSources{}, staged); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := OmitProfilePathGrants(core.HarnessKindDsh, staged, &test.backend); err != nil {
+				t.Fatal(err)
+			}
+			if got := filesUnder(t, staged); !slices.Equal(got, []string{earlier}) {
+				t.Errorf("%q staged %q", profileCase.files, got)
+			}
+			if got := readFixture(t, filepath.Join(staged, earlier)); got != test.want {
+				t.Errorf("%q on %v staged:\n%s\nwant:\n%s", profileCase.files, test.backend.Kind, got, test.want)
+			}
+		}
+		for place, text := range profileCase.files {
+			if got := readFixture(t, filepath.Join(home, place)); got != text {
+				t.Errorf("the profile's own %s changed:\n%s", place, got)
+			}
+		}
 	}
 }
 

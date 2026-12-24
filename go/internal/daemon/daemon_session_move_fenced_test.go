@@ -14,6 +14,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -21,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +34,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 )
 
 // moveTestRuntime is `RuntimeState::move_test_runtime`: a runtime over the
@@ -424,14 +427,14 @@ func TestSourceStopRecoveryIgnoresHistoricalMovesAndRetainedSnapshots(t *testing
 			operation.Phase = phase
 			operation.QueueAdmissionFinished = phase == core.MovePhaseCancelled
 			fencedSaveMove(t, &operation)
-			if _, found, err := currentUnsettledSourceStop(core.LatchRelaySession); err != nil || found {
+			if _, found, err := currentUnsettledMove(core.LatchRelaySession); err != nil || found {
 				t.Fatalf("a %v Move is unsettled: found=%v err=%v", phase, found, err)
 			}
 		}
 		operation.Phase = core.MovePhaseCapturing
 		operation.QueueAdmissionFinished = false
 		fencedSaveMove(t, &operation)
-		if _, found, err := currentUnsettledSourceStop(core.LatchRelaySession); err != nil || !found {
+		if _, found, err := currentUnsettledMove(core.LatchRelaySession); err != nil || !found {
 			t.Fatalf("a Capturing Move is settled: found=%v err=%v", found, err)
 		}
 		operation.SourceSnapshot = &core.MoveSourceSnapshot{
@@ -443,7 +446,7 @@ func TestSourceStopRecoveryIgnoresHistoricalMovesAndRetainedSnapshots(t *testing
 			UncertainSteering: nil,
 		}
 		fencedSaveMove(t, &operation)
-		if _, found, err := currentUnsettledSourceStop(core.LatchRelaySession); err != nil || found {
+		if _, found, err := currentUnsettledMove(core.LatchRelaySession); err != nil || found {
 			t.Fatalf("a retained snapshot is unsettled: found=%v err=%v", found, err)
 		}
 	})
@@ -456,24 +459,24 @@ func TestSourceStopRecoveryDroppedAdmissionRearms(t *testing.T) {
 	installFencedWriter(t)
 	skipWhenUnported(t, func() {
 		state, _, channels := fencedFailingRuntime(t)
-		entries := state.sourceStopRecovery.Lock()
-		(*entries)[core.LatchRelaySession] = sourceStopRecoveryState{
+		entries := state.moveRetries.Lock()
+		(*entries)[core.LatchRelaySession] = moveRetryState{
 			operationID: "move",
 			generation:  1,
 			failures:    0,
 			inFlight:    true,
 		}
-		state.sourceStopRecovery.Unlock()
-		guard := &sourceStopAdmissionGuard{
+		state.moveRetries.Unlock()
+		guard := &moveRetryAdmissionGuard{
 			state:       state,
 			sessionID:   core.LatchRelaySession,
 			operationID: "move",
 			armed:       true,
 		}
 		guard.Drop()
-		entries = state.sourceStopRecovery.Lock()
+		entries = state.moveRetries.Lock()
 		entry, found := (*entries)[core.LatchRelaySession]
-		state.sourceStopRecovery.Unlock()
+		state.moveRetries.Unlock()
 		if !found {
 			t.Fatal("the dropped admission lost the recovery entry")
 		}
@@ -486,9 +489,9 @@ func TestSourceStopRecoveryDroppedAdmissionRearms(t *testing.T) {
 		if entry.generation != 2 {
 			t.Fatalf("generation = %d, want 2", entry.generation)
 		}
-		entries = state.sourceStopRecovery.Lock()
+		entries = state.moveRetries.Lock()
 		delete(*entries, core.LatchRelaySession)
-		state.sourceStopRecovery.Unlock()
+		state.moveRetries.Unlock()
 		fencedMustNoError(t, "shut the session manager down", channels.Shutdown.Shutdown(t.Context()))
 	})
 }
@@ -512,21 +515,21 @@ func TestSourceStopRecoveryStaleTimerPreservesNewMove(t *testing.T) {
 		operation.QueueAdmissionStarted = false
 		fencedSaveMove(t, &operation)
 		state, _, channels := fencedFailingRuntime(t)
-		state.armSourceStopRecovery(core.LatchRelaySession, "move-old", true)
-		admitted, err := state.recoverSourceStop(t.Context(), core.LatchRelaySession, "move-old", false)
+		state.armMoveRetry(core.LatchRelaySession, "move-old", true)
+		admitted, err := state.retryUnsettledMove(t.Context(), core.LatchRelaySession, "move-old", false)
 		fencedMustNoError(t, "recover the source stop", err)
 		if admitted {
 			t.Fatal("a stale timer admitted a recovery")
 		}
-		entries := state.sourceStopRecovery.Lock()
+		entries := state.moveRetries.Lock()
 		entry, found := (*entries)[core.LatchRelaySession]
-		state.sourceStopRecovery.Unlock()
+		state.moveRetries.Unlock()
 		if !found || entry.operationID != "move-new" {
 			t.Fatalf("recovery entry = %+v (found %v), want the new Move's", entry, found)
 		}
-		entries = state.sourceStopRecovery.Lock()
+		entries = state.moveRetries.Lock()
 		delete(*entries, core.LatchRelaySession)
-		state.sourceStopRecovery.Unlock()
+		state.moveRetries.Unlock()
 		fencedMustNoError(t, "shut the session manager down", channels.Shutdown.Shutdown(t.Context()))
 	})
 }
@@ -551,20 +554,20 @@ func TestSourceStopRecoveryRetriesAndDormantCancelWakesIt(t *testing.T) {
 		fencedSaveMove(t, &operation)
 		state, _, channels := fencedFailingRuntime(t)
 		core.UpgradeGate().BeginDraining()
-		state.armSourceStopRecovery(core.LatchRelaySession, operation.OperationID, true)
+		state.armMoveRetry(core.LatchRelaySession, operation.OperationID, true)
 		time.Sleep(sessionruntime.ReconnectDelay(0) + 50*time.Millisecond)
-		entries := state.sourceStopRecovery.Lock()
+		entries := state.moveRetries.Lock()
 		entry, found := (*entries)[core.LatchRelaySession]
-		state.sourceStopRecovery.Unlock()
+		state.moveRetries.Unlock()
 		if !found || entry.failures != 0 || entry.inFlight {
 			t.Fatalf("a draining handoff consumed an attempt: entry = %+v (found %v)", entry, found)
 		}
 		core.UpgradeGate().ExpireDrainForTest()
 		deadline := time.Now().Add(15 * time.Second)
 		for {
-			entries = state.sourceStopRecovery.Lock()
+			entries = state.moveRetries.Lock()
 			entry, found = (*entries)[core.LatchRelaySession]
-			state.sourceStopRecovery.Unlock()
+			state.moveRetries.Unlock()
 			if found && entry.failures > 0 && !entry.inFlight {
 				break
 			}
@@ -650,7 +653,7 @@ func TestSourceStopRecoveryRestoresRunningWithoutDaemonRestart(t *testing.T) {
 			core.WorkerSuspendWrite(root, core.WorkerSuspendAccepted, "suspend-operation"))
 		fencedMustNoError(t, "save the configuration", loaded.Config.Save())
 		state := moveTestRuntime(t, loaded, channels.Control)
-		state.armSourceStopRecovery(id, operation.OperationID, true)
+		state.armMoveRetry(id, operation.OperationID, true)
 		if mode == "cancel" {
 			outcome, err := state.cancelLifecycleOrDormantMove(t.Context(), id)
 			fencedMustNoError(t, "cancel the dormant Move", err)
@@ -688,6 +691,237 @@ func TestSourceStopRecoveryRestoresRunningWithoutDaemonRestart(t *testing.T) {
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
+	})
+}
+
+// pendingParkedMove is what an earlier daemon leaves when it stops after it
+// committed the wake of a parked session's Move: no worker runs, and the store
+// still holds the source.
+type pendingParkedMove struct {
+	loaded    controller.Controller
+	manager   sessionruntime.SessionManagerControl
+	source    core.SessionRecord
+	operation core.MoveOperation
+	root      string
+	// unreadable is a file that makes the worker's journal unreadable while
+	// it exists.
+	unreadable string
+}
+
+// newPendingParkedMove records the Move. The journal, once it can be read, does
+// not show it.
+func newPendingParkedMove(t *testing.T) *pendingParkedMove {
+	t.Helper()
+	id := core.LatchRelaySession
+	move := &pendingParkedMove{}
+	loaded, channels, _ := controller.CloseCutControllerPlaced(t, t.Context(), core.SessionStateParked, false,
+		func(session *core.SessionRecord, config *core.Config) {
+			if currentFencedPlacement(t) == fencedInContainer {
+				move.root = placeInStandInContainer(t, config, session)
+				return
+			}
+			project := t.TempDir()
+			session.ProjectDirectory = &project
+		})
+	if currentFencedPlacement(t) == fencedOnLocalBare {
+		move.root = filepath.Join(core.CurrentDataLayout().Root(), "workers", id)
+		loaded.Config.Targets["removed-local"] = core.TargetTemplateLocalBare{}
+	}
+	loaded.Config.Profiles["destination"] = loaded.Config.Profiles["codex"]
+	fencedMustNoError(t, "save the configuration", loaded.Config.Save())
+	move.source = *loaded.State.Sessions.GetShared(id)
+	move.operation = controller.InPlaceOperation(&loaded, "destination")
+	move.operation.Phase = core.MovePhaseDestinationStarting
+	fencedSaveMove(t, &move.operation)
+
+	backend, err := targets.BackendLocator(move.source.Target, &move.source, &loaded.Config)
+	fencedMustNoError(t, "locate the session", err)
+	launch, err := workerlaunch.CurrentWorkerLaunchConfig(&loaded.Config, &loaded.State, id, &backend)
+	fencedMustNoError(t, "make the launch configuration", err)
+	fencedMustNoError(t, "write the launch configuration", launch.Write(filepath.Join(move.root, "launch.json")))
+	move.unreadable = filepath.Join(move.root, "journal-unreadable")
+	fencedMustNoError(t, "make the journal unreadable", os.WriteFile(move.unreadable, nil, 0o600))
+	receipts, err := json.Marshal(map[string]any{"handled_commands": map[string]bool{
+		"parked-move:" + move.operation.OperationID:         false,
+		"parked-move-started:" + move.operation.OperationID: false,
+	}})
+	fencedMustNoError(t, "encode the receipts", err)
+	// The worker answers for the root, and never starts.
+	core.InstallScriptOnlyFake(move.root, "hel", fmt.Sprintf(`#!/bin/sh
+case " $* " in
+*" build-id "*) echo '%s' ;;
+*" liveness "*) echo dead ;;
+*" inspect-root "*) [ ! -e "${0%%/*}/journal-unreadable" ] || exit 1; echo '%s' ;;
+*) exit 1 ;;
+esac
+`, core.WorkerBuildID(), receipts))
+
+	owner, err := store.WorkerTestPermit(t.Context(), id, "the replaced daemon's parked Move")
+	fencedMustNoError(t, "own the worker", err)
+	destination := move.source
+	destination.LastProfile = "destination"
+	destination.State = core.SessionStateRunning
+	fencedMustNoError(t, "wake the session", store.BeginSessionUnpark(owner.ScopeBlocking(t.Context()), id,
+		&store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: move.source.Target}, &destination, nil))
+	owner.Release()
+	loaded.State, err = store.LoadState()
+	fencedMustNoError(t, "load the state", err)
+	move.loaded, move.manager = loaded, channels.Control
+	return move
+}
+
+func (m *pendingParkedMove) makeJournalReadable(t *testing.T) {
+	t.Helper()
+	fencedMustNoError(t, "make the journal readable", os.Remove(m.unreadable))
+}
+
+// recover runs what a daemon's startup runs for the Move.
+func (m *pendingParkedMove) recover(t *testing.T, state *RuntimeState) {
+	t.Helper()
+	_, err := state.recoverMoves(t.Context(), []core.MoveOperation{m.operation}, map[string]struct{}{}, map[string]struct{}{})
+	fencedMustNoError(t, "recover the Move", err)
+}
+
+// await waits until the stored session and Move satisfy done.
+func (m *pendingParkedMove) await(t *testing.T, failure string, done func(*core.SessionRecord, *core.MoveOperation) bool) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		current := fencedMustLoadMove(t)
+		record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
+		fencedMustNoError(t, "read the durable session", err)
+		if done(record, current) {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			detail := ""
+			if current.Error != nil {
+				detail = *current.Error
+			}
+			t.Fatalf("%s: session %s on %s, Move %s: %s", failure, record.State, record.LastProfile, current.Phase, detail)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// awaitPending waits until an attempt left the Move active on its destination.
+func (m *pendingParkedMove) awaitPending(t *testing.T) {
+	t.Helper()
+	m.await(t, "the first recovery did not leave the start pending", func(record *core.SessionRecord, current *core.MoveOperation) bool {
+		return current.Error != nil && current.IsActive() && record.State == core.SessionStateRunning
+	})
+}
+
+// parkedMoveRetryIsolated runs the calling test in a child for each placement
+// and mode, and returns the mode of this child, or false in the parent.
+func parkedMoveRetryIsolated(t *testing.T, modes ...string) (string, bool) {
+	t.Helper()
+	const modeKey = "MJ_PARKED_MOVE_RETRY_MODE"
+	if mode, isChild := os.LookupEnv(modeKey); isChild {
+		return mode, true
+	}
+	for _, placement := range fencedPlacements() {
+		for _, mode := range modes {
+			runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(fencedRecoveryModule, t.Name())).
+				Env(modeKey, mode).
+				Env(fencedPlacementKey, string(placement)).
+				Env("MJ_INSTANCE", "parked-move-retry-test").
+				IsolatedStore(t.TempDir()))
+		}
+	}
+	return "", false
+}
+
+// The first attempt of a daemon to settle the start of a parked session's Move
+// does not settle it, and a later one can. The Move owns that start, so the
+// same daemon has to settle it. The first attempt meets a target that does not
+// answer, ends in an error at startup or in the Move itself before it looks at
+// the target, or is cancelled before it begins.
+//
+// Hard-won: #2280: nothing retried the start of a parked Move whose target did not answer, until the next daemon.
+func TestUnsettledParkedMoveReturnsToItsSourceWithoutDaemonRestart(t *testing.T) {
+	mode, isChild := parkedMoveRetryIsolated(t, "unanswered", "unanswered-then-cancelled", "recovery-error", "move-error", "cancelled-before-start")
+	if !isChild {
+		return
+	}
+	installFencedWriter(t)
+	id := core.LatchRelaySession
+	move := newPendingParkedMove(t)
+	state := moveTestRuntime(t, move.loaded, move.manager)
+	cancel := func() cancelLifecycleOutcome {
+		t.Helper()
+		outcome, err := state.cancelMoveLifecycle(t.Context(), id, &move.operation.OperationID)
+		fencedMustNoError(t, "cancel the Move", err)
+		return outcome
+	}
+	failOnce := func() {
+		var failed atomic.Bool
+		load := state.controllerLoader
+		state.controllerLoader = func() (controller.Controller, error) {
+			if failed.CompareAndSwap(false, true) {
+				return controller.Controller{}, errors.New("injected controller load failure")
+			}
+			return load()
+		}
+	}
+	// An uncancelled Move would run once more, which needs a real worker.
+	cancelEarlier := func() {
+		t.Helper()
+		fencedMustNoError(t, "cancel the Move under the earlier daemon", store.RequestMoveCancellation(id))
+	}
+	switch mode {
+	case "unanswered":
+		cancelEarlier()
+		move.recover(t, state)
+		move.awaitPending(t)
+		move.makeJournalReadable(t)
+	case "unanswered-then-cancelled":
+		move.recover(t, state)
+		move.awaitPending(t)
+		move.makeJournalReadable(t)
+		if outcome := cancel(); outcome != cancelLifecycleOutcomeStartedDormantCancel && outcome != cancelLifecycleOutcomeCancelledActive {
+			t.Fatalf("outcome = %v, want the cancel to act", outcome)
+		}
+	case "recovery-error":
+		cancelEarlier()
+		move.makeJournalReadable(t)
+		failOnce()
+		move.recover(t, state)
+	case "move-error":
+		cancelEarlier()
+		move.makeJournalReadable(t)
+		failOnce()
+		request := core.MoveSessionRequest{Preparation: core.MovePreparation{
+			OperationID: move.operation.OperationID, Selection: move.operation.Selection, InPlace: true,
+		}}
+		started, err := state.admitMoveSession(t.Context(), request, nil, nil)
+		fencedMustNoError(t, "start the Move", err)
+		if _, err := runtimeStateWaitLifecycleResult(t.Context(), started.result); err == nil {
+			t.Fatal("the Move did not fail")
+		}
+	case "cancelled-before-start":
+		move.makeJournalReadable(t)
+		// A startup delivery is still under way. A recovery waits for it
+		// before it begins.
+		gate := state.startupDeliveryGate(id)
+		gate.Lock()
+		move.recover(t, state)
+		if outcome := cancel(); outcome != cancelLifecycleOutcomeCancelledActive {
+			t.Fatalf("outcome = %v, want the waiting recovery cancelled", outcome)
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for withOwner(state, func(owner *runtimeStateOwner) bool { _, found := owner.lifecycle[id]; return found }) {
+			if !time.Now().Before(deadline) {
+				t.Fatal("the cancelled recovery did not end")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		gate.Unlock()
+	default:
+		t.Fatalf("unknown mode %q", mode)
+	}
+	move.await(t, "the live daemon did not settle the start", func(record *core.SessionRecord, current *core.MoveOperation) bool {
+		return record.State == core.SessionStateParked && record.LastProfile == move.source.LastProfile && current.Phase == core.MovePhaseCancelled
 	})
 }
 

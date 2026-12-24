@@ -3,7 +3,8 @@
 // Process-wide graceful termination coordination.
 //
 // The first termination signal cancels all subscribers so callers can unwind
-// through their normal cleanup paths. A second signal exits immediately. On
+// through their normal cleanup paths. A second signal exits without waiting
+// for them, after the one function the installer named for that exit. On
 // Unix the immediate exit status follows the conventional `128 + signal`
 // convention (SIGINT 130, SIGHUP 129, SIGTERM 143); Windows uses 1.
 //
@@ -63,26 +64,35 @@ type Coordinator struct {
 	cancel      context.CancelFunc
 	signalsSeen *atomic.Uint32
 	login       bool
+	// beforeForcedExit runs before a repeated signal ends the process. It is
+	// set before the listener starts and never changes.
+	beforeForcedExit func()
 }
 
-func CoordinatorInstall() *Coordinator {
-	return coordinatorInstallMode(false)
+// CoordinatorInstall handles this process's termination signals.
+// beforeForcedExit, which may be nil, runs on the signal listener just before
+// a repeated signal ends the process, while the rest of the process still
+// runs, so it must not wait for work that may never end. A hangup does not run
+// it.
+func CoordinatorInstall(beforeForcedExit func()) *Coordinator {
+	return coordinatorInstallMode(false, beforeForcedExit)
 }
 
 // CoordinatorInstallLogin: login owns preparation groups and must unwind on
 // hangup, including repeated signals. The dashboard retains its immediate
 // hangup behavior.
 func CoordinatorInstallLogin() *Coordinator {
-	return coordinatorInstallMode(true)
+	return coordinatorInstallMode(true, nil)
 }
 
-func coordinatorInstallMode(login bool) *Coordinator {
+func coordinatorInstallMode(login bool, beforeForcedExit func()) *Coordinator {
 	token, cancel := context.WithCancel(context.Background())
 	coordinator := &Coordinator{
-		token:       token,
-		cancel:      cancel,
-		signalsSeen: &atomic.Uint32{},
-		login:       login,
+		token:            token,
+		cancel:           cancel,
+		signalsSeen:      &atomic.Uint32{},
+		login:            login,
+		beforeForcedExit: beforeForcedExit,
 	}
 	// installPlatformSignals is install_unix_signals on Unix and the
 	// Windows listener (with the login close handler) on Windows.
@@ -128,7 +138,8 @@ func (c *Coordinator) receivedSignal(signal terminationSignal) {
 	// SIGHUP means the controlling terminal is gone. A graceful cancel cannot
 	// work then: the UI may never observe the token on the dead tty and the
 	// process survives as a headless CPU spinner. Exit immediately; detached
-	// workers are unaffected and child proxies exit on EOF.
+	// workers are unaffected and child proxies exit on EOF. There is no
+	// terminal left to restore either, so beforeForcedExit does not run.
 	if signal == signalHangup {
 		os.Exit(exitCode(signal))
 	}
@@ -136,6 +147,9 @@ func (c *Coordinator) receivedSignal(signal terminationSignal) {
 	case signalActionGraceful:
 		c.cancel()
 	case signalActionForce:
+		if c.beforeForcedExit != nil {
+			c.beforeForcedExit()
+		}
 		os.Exit(exitCode(signal))
 	}
 }

@@ -260,7 +260,8 @@ func preparationPrompt(text string) []acpschema.ContentBlock {
 // An upgrade or recovery replaces the launch configuration without
 // restaging the profile, so the worker's own harness start must write the DSH
 // home patch for a session that has none, and must rewrite it when the
-// effective policy changes.
+// effective policy changes. DSH replaces a plugin's whole config with that of
+// the home patch, so the patch also carries the settings of the person's own.
 func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *testing.T) {
 	skipOnWindows(t, windowsLacksNativeDsh)
 	root := t.TempDir()
@@ -269,6 +270,10 @@ func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *te
 		t.Fatal(err)
 	}
 	patch := filepath.Join(home, "dsh-home", "cordis.patch.yml")
+	personal := []byte("- id: agent-instructions\n  config: {maxBytes: 1, projectRootMarkers: [.hg]}\n")
+	if err := core.AtomicWrite(filepath.Join(home, "dsh-home/profiles/sdk/cordis.patch.yml"), personal); err != nil {
+		t.Fatal(err)
+	}
 	config := launchConfig(home)
 	config.Harness = core.HarnessKindDsh
 	config.Environment = map[string]string{core.HarnessKindDsh.HomeEnv(): home}
@@ -294,7 +299,11 @@ func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *te
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := core.DshSessionHomePatch(policy.SuppressesNative()); string(written) != want {
+		want, err := core.DshSessionHomePatch(personal, policy.SuppressesNative())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(written) != want || !strings.Contains(want, "    projectRootMarkers: [\".hg\"]\n") {
 			t.Fatalf("%+v: patch %q, want %q", policy, written, want)
 		}
 	}

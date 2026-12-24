@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -500,6 +501,41 @@ func TestEscapesReachTheLoopAsCrosstermReportsThem(t *testing.T) {
 	}
 }
 
+// Hard-won: #2332: Ctrl+Shift+C, which copies in many terminals, counted as Ctrl-C and ended a quit that was still saving.
+func TestOnlyCtrlCAloneIsAnInterrupt(t *testing.T) {
+	terminal := newFakeTerminal(t, 80, 24, true)
+	events, err := terminal.enterGuard().startInput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The Kitty protocol sends one more than the sum of Shift 1, Alt 2,
+	// Ctrl 4, Super 8, Caps Lock 64 and Num Lock 128.
+	for _, key := range []struct {
+		sent      string
+		interrupt bool
+	}{
+		{"\x03", true},
+		{"\x1b[99;5u", true},
+		{"\x1b[99;69u", true},
+		{"\x1b[99;133u", true},
+		{"\x1b[99;197u", true},
+		{"\x1b[99;6u", false},
+		{"\x1b[99;70u", false},
+		{"\x1b[99;7u", false},
+		{"\x1b\x03", false},
+		{"\x1b[99;13u", false},
+	} {
+		terminal.typed(key.sent)
+		event := nextEvent(t, events)
+		if event.err != nil {
+			t.Fatal(event.err)
+		}
+		if got := isInterrupt(event.msg); got != key.interrupt {
+			t.Errorf("%q arrived as %v; interrupt = %t, want %t", key.sent, event.msg, got, key.interrupt)
+		}
+	}
+}
+
 // chunkedInput is a terminal whose reads return these chunks, one per read.
 type chunkedInput []string
 
@@ -574,6 +610,135 @@ func TestTheGuardIsGivenBackWhileTheLoopIsNotReading(t *testing.T) {
 	if got := terminal.state(); got != cooked {
 		t.Fatalf("the terminal is not back in its own modes:\n got %s\nwant %s", got, cooked)
 	}
+}
+
+// busyLoop draws frames that differ in every cell, one after another, until
+// stopping is set.
+type busyLoop struct {
+	frames   atomic.Int64
+	stopping atomic.Bool
+	stopped  chan struct{}
+}
+
+func startBusyLoop(t *testing.T, guard *terminalGuard) *busyLoop {
+	loop := &busyLoop{stopped: make(chan struct{})}
+	go func() {
+		defer close(loop.stopped)
+		for !loop.stopping.Load() {
+			letter := string(rune('a' + loop.frames.Load()%26))
+			if err := guard.draw(func(frame *chat.Frame) {
+				bounds := frame.Buffer().Bounds()
+				for y := range bounds.Dy() {
+					for x := range bounds.Dx() {
+						frame.Buffer().SetCell(x, y, uv.NewCell(ansi.WcWidth, letter))
+					}
+				}
+			}); err != nil {
+				t.Errorf("draw: %v", err)
+				return
+			}
+			loop.frames.Add(1)
+		}
+	}()
+	return loop
+}
+
+// waitFrames waits until the loop has drawn count more frames.
+func (l *busyLoop) waitFrames(t *testing.T, count int64) {
+	t.Helper()
+	want := l.frames.Load() + count
+	for deadline := time.Now().Add(10 * time.Second); l.frames.Load() < want; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the loop drew %d frames, want %d", l.frames.Load(), want)
+		}
+	}
+}
+
+// waitStopped waits until the loop has ended.
+func (l *busyLoop) waitStopped(t *testing.T) {
+	t.Helper()
+	select {
+	case <-l.stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the loop did not stop")
+	}
+}
+
+// enterGuardForExit is enterGuard for a test that ends the guard with
+// closeForExit, which leaves it locked.
+func (f *fakeTerminal) enterGuardForExit() *terminalGuard {
+	f.t.Helper()
+	guard, err := enterTerminalGuard(f.console, func(uv.Console) {})
+	if err != nil {
+		f.t.Fatalf("enter the terminal: %v", err)
+	}
+	return guard
+}
+
+// A forced exit restores the terminal while the loop is still drawing.
+func TestNothingIsDrawnAfterAForcedExitRestoresTheTerminal(t *testing.T) {
+	terminal := newFakeTerminal(t, 80, 24, false)
+	cooked := terminal.state()
+	guard := terminal.enterGuardForExit()
+	loop := startBusyLoop(t, guard)
+	loop.waitFrames(t, 20)
+	guard.closeForExit()
+	if got := terminal.state(); got != cooked {
+		t.Errorf("the terminal is not back in its own modes:\n got %s\nwant %s", got, cooked)
+	}
+	// The process would end here. In the test the loop has to end instead, so
+	// give it the lock: it still may not draw.
+	guard.mu.Unlock()
+	loop.waitFrames(t, 20)
+	loop.stopping.Store(true)
+	loop.waitStopped(t)
+	const left = wantLeaveModes + "\x1b[?25h"
+	written := terminal.waitWritten("the restored modes", func(w string) bool { return strings.Contains(w, left) })
+	if !strings.HasSuffix(written, endSynchronizedUpdate+left) {
+		t.Fatalf("the restore was not the last thing written, after a whole frame: %q", written[max(0, len(written)-200):])
+	}
+}
+
+// A terminal that takes no output blocks the loop inside a write. The exit
+// must not wait for that, and must still turn raw mode off.
+func TestAForcedExitDoesNotWaitForATerminalThatTakesNoOutput(t *testing.T) {
+	terminal := newFakeTerminal(t, 80, 24, false)
+	cooked := terminal.state()
+	guard := terminal.enterGuardForExit()
+	// The terminal cannot record what it reads, so it stops reading.
+	terminal.mu.Lock()
+	resume := sync.OnceFunc(terminal.mu.Unlock)
+	defer resume()
+	loop := startBusyLoop(t, guard)
+	deadline := time.Now().Add(20 * time.Second)
+	for drawn, since := int64(0), time.Now(); time.Since(since) < 300*time.Millisecond; time.Sleep(time.Millisecond) {
+		if now := loop.frames.Load(); now != drawn || now == 0 {
+			drawn, since = now, time.Now()
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the terminal never stopped taking output")
+		}
+	}
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		guard.closeForExit()
+	}()
+	select {
+	case <-returned:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the forced exit waited for the terminal")
+	}
+	if got := terminal.state(); got != cooked {
+		t.Errorf("the terminal is not back in its own modes:\n got %s\nwant %s", got, cooked)
+	}
+	// The process would end here. In the test the terminal goes on, which
+	// ends the blocked draw and lets the restore finish. The loop must not
+	// draw again, because the restore keeps the lock.
+	loop.stopping.Store(true)
+	resume()
+	loop.waitStopped(t)
+	terminal.waitWritten("the restored modes", func(w string) bool { return strings.HasSuffix(w, wantLeaveModes+"\x1b[?25h") })
 }
 
 // cellsMatch reports where the emulator's screen differs from frame: the

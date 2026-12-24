@@ -111,11 +111,17 @@ func (p *splashPlayback) render(frame *chat.Frame) {
 	})
 }
 
-// isInterrupt reports whether event is a Ctrl+C press. A repeat is not a
-// press, as crossterm reports it.
+// isInterrupt reports whether event is a press of Ctrl+C alone. With another
+// modifier it is a different key: Ctrl+Shift+C is Copy in many terminals. Lock
+// states do not count as modifiers. A repeat is not a press, as crossterm
+// reports it.
 func isInterrupt(event tea.Msg) bool {
 	key, ok := event.(tea.KeyPressMsg)
-	return ok && !key.IsRepeat && key.Mod.Contains(tea.ModCtrl) && key.Code == 'c'
+	if !ok || key.IsRepeat {
+		return false
+	}
+	code, modifiers := chat.NormalizeKey(chat.KeyPressCode(key), key.Mod)
+	return code == 'c' && modifiers == tea.ModCtrl
 }
 
 // terminalColumns is the terminal's width in columns, as
