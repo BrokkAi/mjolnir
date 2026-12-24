@@ -239,6 +239,7 @@ func TestRetainedInspectionReadsEachEnginesEntrypoint(t *testing.T) {
 			"/workspace/session-fixture",
 			"/var/lib/hel/workers/session-fixture",
 			map[string]struct{}{},
+			false,
 			retainedInspectionExecutor(string(encoded)),
 		)
 		if testCase.refusal == "" && err != nil {

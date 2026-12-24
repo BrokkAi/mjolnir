@@ -3,8 +3,9 @@
 # is the controller fixture. The host worker is real fixture data.
 set -eu
 cd "$MJ_TEST_REMOTE"
-# Wait for the test, or end with it when it failed and removed its directory.
-hold() { while [ ! -f "$1" ]; do [ -d "$MJ_TEST_REMOTE" ] || exit 1; sleep .02; done; }
+# Wait for the test, or end with it when it failed and removed its directory, or
+# was killed and could not.
+hold() { while [ ! -f "$1" ]; do [ -d "$MJ_TEST_REMOTE" ] && kill -0 $PPID 2>/dev/null || exit 1; sleep .02; done; }
 printf '%s\n' "$*" | tr '\n' ' ' | cut -c1-135 >>log
 case "$*" in
     exec*) if [ -f killed ] && [ ! -f replaced ]; then exit 1; fi ;;

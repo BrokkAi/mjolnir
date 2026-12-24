@@ -28,7 +28,7 @@ import (
 // upgrade is accepted, a daemon handoff ends the request whatever it waits for:
 // a stalled engine, a fence of the host, or the wake's launch.
 func TestParkedContainerUpgrade(t *testing.T) {
-	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching"} {
+	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-settings"} {
 		t.Run(mode, func(t *testing.T) { checkParkedContainerUpgrade(t, mode) })
 	}
 }
@@ -72,7 +72,7 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	must(err)
 	write("podman", string(podman))
 	write("release", "") // Uploads are not what this test orders.
-	if slices.Contains([]string{"parked-stopped", "parked-stale", "parked-stalled"}, mode) {
+	if slices.Contains([]string{"parked-stopped", "parked-stale", "parked-stalled", "parked-settings"}, mode) {
 		write("killed", "")
 	}
 	ctl, channels, handle := controller.CloseCutControllerPlaced(t, ctx, core.SessionStateParked, false, func(session *core.SessionRecord, config *core.Config) {
@@ -97,7 +97,10 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	}
 	state := moveTestRuntime(t, ctl, channels.Control)
 	defer func() {
-		write("continue", "")
+		// Nothing the fake engine holds may outlive the test.
+		for _, latch := range []string{"unstall", "resume", "continue"} {
+			write(latch, "")
+		}
 		startupTestWaitUntil(t, daemonTestWait, "end", func() bool { return !fencedLifecycleRunning(state, id) })
 		if t.Failed() {
 			log, _ := os.ReadFile(path("log"))
@@ -159,6 +162,9 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		}
 		engineStopped()
 	}
+	if mode == "parked-settings" {
+		selection.Settings = &core.ContainerSettingsChange{}
+	}
 	if mode == "parked-fenced" {
 		_, release, ok := state.reserveFenceGroup([]string{id})
 		if !ok {
@@ -194,6 +200,7 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		"parked-stalled":   handoff,
 		"parked-fenced":    handoff,
 		"parked-launching": handoff,
+		"parked-settings":  "review settings again",
 	}[mode]; refusal != "" {
 		if err := <-done; err == nil || !strings.Contains(err.Error(), refusal) {
 			t.Fatalf("the upgrade answered %v, want %q", err, refusal)

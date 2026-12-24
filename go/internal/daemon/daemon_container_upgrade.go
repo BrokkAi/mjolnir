@@ -230,8 +230,8 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			return nil
 		}
 		existing = &loaded.intent
-	} else {
-		if request.Selection.Settings == nil && !request.Selection.Available {
+	} else if settings == nil {
+		if !request.Selection.Available {
 			return errors.New("this container already uses the selected image")
 		}
 		// The upgrade reserves a live worker, and a parked session has none. Wake
@@ -254,16 +254,13 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			}) {
 				return struct{}{}, nil
 			}
-			// A stale confirmation is refused before it starts anything. The
-			// plan for a settings change needs the session awake.
-			if settings == nil {
-				current, err := controller.ControllerLoad()
-				if err != nil {
-					return struct{}{}, err
-				}
-				if _, err := planConfirmedImageUpgrade(&current, "preview", &request.Selection, executor); err != nil {
-					return struct{}{}, err
-				}
+			// A stale confirmation is refused before it starts anything.
+			current, err := controller.ControllerLoad()
+			if err != nil {
+				return struct{}{}, err
+			}
+			if _, err := planConfirmedImageUpgrade(&current, "preview", &request.Selection, executor); err != nil {
+				return struct{}{}, err
 			}
 			return struct{}{}, r.UnparkSession(ctx, sessionID)
 		}); err != nil {
