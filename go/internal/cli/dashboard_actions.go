@@ -1361,7 +1361,7 @@ func startCreateSessionPreflight(c *dashboardContext, launch tui.DashboardAction
 	if core.IsBareProjectTarget(target) {
 		// Raw local targets have no network source plan and are validated by
 		// the existing project-directory flow.
-		c.dashboard.FinishSessionMountPreflight()
+		c.dashboard.FinishLaunchCheck()
 		startSessionLaunch(c, launch)
 		return
 	}

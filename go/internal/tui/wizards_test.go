@@ -4918,7 +4918,7 @@ func TestALateSecondReadyIsDropped(t *testing.T) {
 		applied := deliverResumeCheckResult(dashboard, generation, func(dashboard *DashboardState) {
 			switch first {
 			case "Ready":
-				dashboard.FinishResumeRepositoryPreflight()
+				dashboard.FinishLaunchCheck()
 			case "RawConversion":
 				dashboard.ShowRawConversionConfirmation(launch, resumeReceipt(), rawConversionPreview())
 			case "MovedOrigin":
@@ -4935,7 +4935,7 @@ func TestALateSecondReadyIsDropped(t *testing.T) {
 		afterFirst := wzSnapshotMode(dashboard.mode)
 
 		late := deliverResumeCheckResult(dashboard, generation, func(dashboard *DashboardState) {
-			dashboard.FinishResumeRepositoryPreflight()
+			dashboard.FinishLaunchCheck()
 		})
 		if late {
 			t.Fatalf("%s: the late Ready was applied", first)
@@ -5013,7 +5013,7 @@ func TestResumeStartsANewCheckOnceTheFirstFailsOrTheWizardCloses(t *testing.T) {
 	readyKey(dashboard, key(tea.KeyEscape))
 	wzInDashboard(t, dashboard)
 	if deliverResumeCheckResult(dashboard, generation, func(dashboard *DashboardState) {
-		dashboard.FinishResumeRepositoryPreflight()
+		dashboard.FinishLaunchCheck()
 	}) {
 		t.Fatal("the closed wizard's result is dropped")
 	}

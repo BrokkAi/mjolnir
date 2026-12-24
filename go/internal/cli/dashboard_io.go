@@ -1368,7 +1368,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateCreateSession:
 		c.applyCreateSessionUpdate(update.update)
 	case dashboardIoUpdateRemotePreflight:
-		if update.generation != c.dashboard.SessionPreflightGeneration() {
+		if !c.dashboard.LaunchCheckCurrent(update.generation) {
 			return
 		}
 		if update.err != nil {
@@ -1389,7 +1389,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.ApplyRemoteSessionPreflight(update.generation, outcome.repositories, nil)
 		}
 	case dashboardIoUpdateRepositoryRemotesRepaired:
-		if update.generation != nil && *update.generation != c.dashboard.SessionPreflightGeneration() {
+		if update.generation != nil && !c.dashboard.LaunchCheckCurrent(*update.generation) {
 			return
 		}
 		c.dashboard.ClearNotice()
@@ -1919,7 +1919,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		action := c.dashboard.ApplyResolvedMountSource(update.context, update.source, update.resolved, update.forced, update.err)
 		startMovePreparation(c, action)
 	case dashboardIoUpdateSessionMountValidation:
-		if update.generation != c.dashboard.SessionPreflightGeneration() {
+		if !c.dashboard.LaunchCheckCurrent(update.generation) {
 			if errors.Is(update.err, context.Canceled) {
 				slog.Debug("cancelled mount preflight", "error", update.err)
 			} else if update.err != nil {
@@ -1950,12 +1950,12 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			if _, ok := update.launch.(tui.DashboardActionCreateSession); ok {
 				startCreateSessionPreflight(c, update.launch)
 			} else {
-				c.dashboard.FinishSessionMountPreflight()
+				c.dashboard.FinishLaunchCheck()
 				startSessionLaunch(c, update.launch)
 			}
 		}
 	case dashboardIoUpdateResumeRepositoryPreflight:
-		if update.generation != c.dashboard.SessionPreflightGeneration() {
+		if !c.dashboard.LaunchCheckCurrent(update.generation) {
 			if errors.Is(update.err, context.Canceled) {
 				slog.Debug("cancelled repository preflight", "error", update.err)
 			} else if update.err != nil {
@@ -1973,7 +1973,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 		switch preflight := update.apply.preflight.(type) {
 		case core.ResumeRepositorySourcePreflightReady:
-			c.dashboard.FinishResumeRepositoryPreflight()
+			c.dashboard.FinishLaunchCheck()
 			startPreflightedSessionLaunch(c, update.launch, preflight.Value)
 		case core.ResumeRepositorySourcePreflightConvertingRawCheckout:
 			c.dashboard.ShowRawConversionConfirmation(update.launch, preflight.Receipt, *preflight.Preview)

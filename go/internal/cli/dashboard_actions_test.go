@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -308,6 +310,9 @@ func TestArchiveRestoreRequestCarriesTheWizardsSizeAndDirectories(t *testing.T) 
 
 // A restore whose attached directories passed their check starts. The data
 // directory is unusable, so no daemon can start and the attempt reports back with the restore for Retry.
+//
+// Hard-won: #2442: a passing check closed the dialog over the wizard, and
+// launched after Settings had replaced the wizard
 func TestACheckedArchiveRestoreStarts(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
@@ -317,10 +322,40 @@ func TestACheckedArchiveRestoreStarts(t *testing.T) {
 	updates := async.NewUnbounded[dashboardIoUpdate]()
 	tracker, _ := client.NewCriticalOperationTracker()
 	c := dashboardContext{dashboard: actionsPopulatedDashboard(), dashboardIoTx: updates, criticalOperations: tracker}
-	c.applyDashboardIoUpdate(dashboardIoUpdateSessionMountValidation{
-		generation: c.dashboard.SessionPreflightGeneration(),
-		launch:     tui.DashboardActionRestoreArchivedSession{WikiID: "wiki-1"},
-	})
+	checked := func() {
+		c.applyDashboardIoUpdate(dashboardIoUpdateSessionMountValidation{
+			generation: c.dashboard.SessionPreflightGeneration(),
+			launch:     tui.DashboardActionRestoreArchivedSession{WikiID: "wiki-1"},
+		})
+	}
+	openWizard := func() {
+		c.dashboard.BeginGo(tui.GoMode{}, true, nil)
+		if !c.dashboard.ModalOpen() {
+			t.Fatal("no wizard")
+		}
+	}
+	// Settings, opened from a dialog over the wizard, stay open and nothing
+	// starts.
+	openWizard()
+	c.dashboard.ShowLaunchFailure("failed", nil)
+	c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyRight})
+	c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+	checked()
+	if !c.dashboard.ModalOpen() {
+		t.Fatal("the answer closed Settings")
+	}
+	c.dashboard.CancelModal()
+
+	openWizard()
+	c.dashboard.ShowLaunchFailure("failed", nil)
+	checked()
+	if !c.dashboard.ModalOpen() {
+		t.Fatal("the answer closed the dialog")
+	}
+	c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if c.dashboard.ModalOpen() {
+		t.Fatal("the wizard outlived its launch")
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	update, ok := updates.Recv(ctx)

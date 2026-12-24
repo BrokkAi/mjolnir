@@ -167,7 +167,13 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 
 // ApplyProviderProfileSelection: only the current provider request may
 // choose a profile or advance its page.
-func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profileID string, err error) DashboardAction {
+func (d *DashboardState) ApplyProviderProfileSelection(generation uint64, profileID string, err error) (action DashboardAction) {
+	action = DashboardActionNone{}
+	d.underConfirmations(func() { action = d.applyProviderProfileSelection(generation, profileID, err) })
+	return action
+}
+
+func (d *DashboardState) applyProviderProfileSelection(generation uint64, profileID string, err error) DashboardAction {
 	if mode, ok := d.mode.(ModeResume); ok && mode.moving {
 		wizard, picker := mode.ResumeWizard, &mode.picker
 		stamp := picker.profileSelectionRequest
