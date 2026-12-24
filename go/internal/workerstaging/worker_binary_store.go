@@ -885,7 +885,7 @@ func transferBinary(executor core.CommandExecutor, locator *core.TargetsTargetLo
 		// surrounding commands.
 		command := core.SSHCommand(core.SshTrafficClassBulk, locator.SSH, []string{
 			"sh", "-c", `umask 077; cat > "$1" && chmod -- 700 "$1"`, "mj-upload", destination,
-		}).GzipSSHStdin().WithPurpose("stage replacement Mjolnir worker")
+		}).GzipSSHStdin().WithPurpose("stage replacement Mjolnir worker").WithWritesPath(destination)
 		input, err := os.Open(source)
 		if err != nil {
 			return rustIOError(err)

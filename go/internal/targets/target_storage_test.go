@@ -106,6 +106,33 @@ func TestAFailedWriteMarksTheFilesystemItNamesUntilALaterMeasurement(t *testing.
 	storageMustHaveRoom(t, EnsureRoom(target, storageClone, 0, "restore"))
 }
 
+// A command knows which path it writes. Its own error, when it names a path,
+// knows better: the command can fail on another filesystem, such as /tmp.
+func TestAFailedWriteIsPlacedByItsErrorAndThenByItsCommand(t *testing.T) {
+	InstallNoSpaceObserver()
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	const written = "/home/jonathan/Projects/app/.mj/clones/abc/x"
+	for detail, full := range map[string]string{
+		"cat: write error: No space left on device":            "/home/jonathan/Projects",
+		"sh: cannot create /tmp/sh-1: No space left on device": "/",
+	} {
+		host := "placed-" + full
+		RecordSamples(storageSample(host, 20<<30, 20<<30), nowEpochSeconds())
+		if !core.ReportIfNoSpace(host, written, detail) {
+			t.Fatalf("%q is not a full disk", detail)
+		}
+		view, _ := View(host)
+		if view.UnattributedNoSpace != nil {
+			t.Fatalf("%q holds the whole host", detail)
+		}
+		for _, filesystem := range view.Filesystems {
+			if got := filesystem.Condition == core.StorageConditionFull; got != (filesystem.Mount == full) {
+				t.Errorf("%q: %s is %s, want only %s full", detail, filesystem.Mount, filesystem.Condition, full)
+			}
+		}
+	}
+}
+
 func TestAFailureNamingNoPathHoldsTheHostUntilMeasured(t *testing.T) {
 	host := "unattributed-3260"
 	target := storageSshBare(host)

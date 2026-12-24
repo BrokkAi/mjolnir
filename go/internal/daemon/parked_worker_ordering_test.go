@@ -111,7 +111,7 @@ case "$command" in
    # The fake worker just records its start. Let it finish before SSH exits.
    if [ -f restart ]; then command=$(printf '%s' "$command" | sed "s/ &'$/'/"); fi
    exec sh -c "$command";;
- *mj-upload*) step=upload;;
+ *"chmod -- 700"*mj-upload*) step=upload;;
  *mj-worker-promote*) step=promote;;
  *) exec sh -c "$command";;
 esac

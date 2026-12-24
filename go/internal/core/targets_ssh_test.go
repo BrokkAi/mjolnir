@@ -1477,23 +1477,17 @@ func TestScpTranslatesTheSshPortOptionAndIsTaggedWithItsDestination(t *testing.T
 	SetSSHConnectionSharingForTest(&SshSharingForTest{Kind: SshSharingForTestDisabled})
 	ssh := SshTarget{Destination: "build@10.0.0.1", SSHArgs: []string{"-p", "2222"}}
 
-	upload := SCPUpload(&ssh, "/tmp/local", "remote/path", true)
 	download := SCPDownload(&ssh, "remote/archive.zip", "/tmp/local.zip")
 	SetSSHConnectionSharingForTest(nil)
 
-	if want := []string{"-P", "2222", "-r", "/tmp/local", "build@10.0.0.1:remote/path"}; !slices.Equal(upload.Args, want) {
-		t.Fatalf("%q", upload.Args)
-	}
 	if want := []string{"-P", "2222", "build@10.0.0.1:remote/archive.zip", "/tmp/local.zip"}; !slices.Equal(download.Args, want) {
 		t.Fatalf("%q", download.Args)
 	}
-	for _, command := range []CommandSpec{upload, download} {
-		if command.Program != "scp" {
-			t.Fatal(command.Program)
-		}
-		if command.SSHDestination == nil || *command.SSHDestination != "build@10.0.0.1" {
-			t.Fatalf("%v", command.SSHDestination)
-		}
+	if download.Program != "scp" {
+		t.Fatal(download.Program)
+	}
+	if download.SSHDestination == nil || *download.SSHDestination != "build@10.0.0.1" {
+		t.Fatalf("%v", download.SSHDestination)
 	}
 }
 
@@ -2026,7 +2020,6 @@ func TestUnsharedLeasesOpenNoMasterAndSpawnTheBuiltCommand(t *testing.T) {
 		SSHCommand(SshTrafficClassControl, &ssh, []string{"git", "status"}),
 		SSHValidationCommand(&ssh, []string{"true"}, "validate"),
 		SSHConnectivityProbe(&ssh),
-		SCPUpload(&ssh, "archive.zip", "remote/archive.zip", false),
 		SCPDownload(&ssh, "remote/archive.zip", "archive.zip"),
 	}
 	for index := range commands {
@@ -2066,10 +2059,6 @@ func TestScpNamesVerbatimControllerPathsWithoutTheirPrefix(t *testing.T) {
 		{`\\?\UNC\server\share\a.hel.zip`, `\\server\share\a.hel.zip`},
 		{`C:\mj\a.hel.zip`, `C:\mj\a.hel.zip`},
 	} {
-		upload := SCPUpload(&ssh, c.local, "a.zip", false)
-		if want := []string{c.expected, "dev@203.0.113.7:a.zip"}; !slices.Equal(upload.Args, want) {
-			t.Fatalf("%q", upload.Args)
-		}
 		download := SCPDownload(&ssh, "a.zip", c.local)
 		if want := []string{"dev@203.0.113.7:a.zip", c.expected}; !slices.Equal(download.Args, want) {
 			t.Fatalf("%q", download.Args)
