@@ -3454,13 +3454,17 @@ func ReservedContainerCapacity(total HostContainerSize) HostContainerSize {
 
 // SessionOwnsContainer reports whether an active session owns a container
 // whose CPU and RAM are charged to its deployment host. A borrowed child
-// runs inside its parent's limit.
+// runs inside its parent's limit, and a session that is being provisioned on a
+// bare target or an EC2 instance of its own will have no container.
 func SessionOwnsContainer(session *SessionRecord) bool {
 	if !session.State.IsActive() {
 		return false
 	}
 	if session.Target != nil {
 		return session.Target.OwnsContainer()
+	}
+	if session.TargetRuntime != nil && !session.TargetRuntime.runsContainer() {
+		return false
 	}
 	return session.State == SessionStateProvisioning || session.State == SessionStateStartupCleanup
 }
@@ -3498,11 +3502,69 @@ func CountedContainerAllocation(session *SessionRecord) SessionResourceAllocatio
 	return AppliedContainerSettingsOf(session).ResourceAllocation
 }
 
-// RetainedContainerAllocation is one container owner for
-// ComputeHostContainerCapacity: its target and the size it is charged at
-// (nil when unknown). Rust passes these as (target id, allocation) pairs.
-type RetainedContainerAllocation struct {
-	TargetID   string
+// LocalCapacityHostID is the capacity host of this machine.
+const LocalCapacityHostID = "local"
+
+// SSHCapacityHostID is the capacity host of an SSH destination.
+func SSHCapacityHostID(host string) string { return "ssh:" + host }
+
+// ContainerPlacement is what a container draws its CPU and RAM from.
+type ContainerPlacement struct {
+	// HostID is the capacity host the container was created on.
+	HostID string
+	// Nitro is whether it is a Nitro sandbox, whose RAM comes from the pool
+	// its host set aside at boot. Every other container uses the rest.
+	Nitro bool
+}
+
+// ContainerPlacementOf is where a locator's container was created. False for a
+// locator that names no container.
+func ContainerPlacementOf(target TargetLocator) (ContainerPlacement, bool) {
+	if target == nil {
+		return ContainerPlacement{}, false
+	}
+	_, host, _, container := target.CpuContainerScope()
+	if !container {
+		return ContainerPlacement{}, false
+	}
+	if host == nil {
+		return ContainerPlacement{HostID: LocalCapacityHostID}, true
+	}
+	_, nitro := target.(TargetLocatorSshNitro)
+	return ContainerPlacement{HostID: SSHCapacityHostID(*host), Nitro: nitro}, true
+}
+
+// SessionContainerPlacement is what a session's container is charged to: where
+// it was created, or, while it is still being provisioned, where its recorded
+// target access reaches. A target that keeps its ID can be configured on
+// another host since. False when the session has recorded neither.
+func SessionContainerPlacement(session *SessionRecord) (ContainerPlacement, bool) {
+	if session.Target != nil {
+		return ContainerPlacementOf(session.Target)
+	}
+	runtime := session.TargetRuntime
+	if runtime == nil || !runtime.runsContainer() {
+		return ContainerPlacement{}, false
+	}
+	if connection, ssh := runtime.Connection.(TargetConnectionSsh); ssh {
+		return ContainerPlacement{
+			HostID: SSHCapacityHostID(connection.SSH.Host),
+			Nitro:  runtime.Kind == TargetTemplateSshNitro{}.KindName(),
+		}, true
+	}
+	return ContainerPlacement{HostID: LocalCapacityHostID}, true
+}
+
+// ContainerCharge is a container that ComputeHostContainerCapacity counts
+// besides those of the session records.
+type ContainerCharge struct {
+	ContainerPlacement
+	// SessionID is the session whose own container this one replaces. Until the
+	// old one is gone both can hold resources of a host, so a session is
+	// charged there once, at the larger size. Empty for a container that
+	// replaces none.
+	SessionID string
+	// Allocation is the size it is charged at, nil when unknown.
 	Allocation SessionResourceAllocation
 }
 
@@ -3513,9 +3575,16 @@ type RetainedContainerAllocation struct {
 // A new or resuming owner has no target locator while provisioning, so
 // those states reserve their requested size. Once a target exists, a
 // container child whose locator names a parent is skipped because it
-// already consumes the parent's allocation. Retained allocations account
-// for physical owners that have no typed session record.
-func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, targetIDs []string, sessions []*SessionRecord, retained []RetainedContainerAllocation) HostContainerCapacity {
+// already consumes the parent's allocation. Charges account for containers
+// that no session record in sessions stands for.
+//
+// targetIDs are the targets configured on the host now. They decide only for a
+// session that has recorded no placement: provisioning will use its target as
+// configured now.
+//
+// When the total is a Nitro pool, other containers on the host take CPU but
+// none of its RAM, so an unknown size of theirs does not hide what is left.
+func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, hostID string, targetIDs []string, sessions []*SessionRecord, charges []ContainerCharge) HostContainerCapacity {
 	// A pool set aside at boot is already net of the host's own needs.
 	reserved := HostContainerSize{}
 	if !memoryIsPool {
@@ -3539,23 +3608,39 @@ func ComputeHostContainerCapacity(total HostContainerSize, memoryIsPool bool, ta
 	}
 	var committed HostContainerSize
 	complete := true
-	active := make([]RetainedContainerAllocation, 0, len(sessions)+len(retained))
+	bySession := map[string]HostContainerSize{}
+	charge := func(sessionID string, nitro bool, allocation SessionResourceAllocation) {
+		container, known := allocation.(SessionResourceAllocationContainer)
+		if memoryIsPool && !nitro {
+			container.MemoryBytes = 0
+		} else if !known {
+			complete = false
+			return
+		}
+		held := bySession[sessionID]
+		if sessionID != "" {
+			bySession[sessionID] = HostContainerSize{Cpus: max(held.Cpus, container.Cpus), MemoryBytes: max(held.MemoryBytes, container.MemoryBytes)}
+		}
+		// Only what this container adds to the session's earlier one.
+		committed.Cpus = saturatingAdd(committed.Cpus, saturatingSub(container.Cpus, held.Cpus))
+		committed.MemoryBytes = saturatingAdd(committed.MemoryBytes, saturatingSub(container.MemoryBytes, held.MemoryBytes))
+	}
 	for _, session := range sessions {
-		if SessionOwnsContainer(session) {
-			active = append(active, RetainedContainerAllocation{session.TargetTemplateID, CountedContainerAllocation(session)})
+		if !SessionOwnsContainer(session) {
+			continue
+		}
+		placement, recorded := SessionContainerPlacement(session)
+		if !recorded && slices.Contains(targetIDs, session.TargetTemplateID) {
+			placement = ContainerPlacement{HostID: hostID, Nitro: memoryIsPool}
+		}
+		if placement.HostID == hostID {
+			charge(session.ID, placement.Nitro, CountedContainerAllocation(session))
 		}
 	}
-	for _, owner := range append(active, retained...) {
-		if !slices.Contains(targetIDs, owner.TargetID) {
-			continue
+	for _, other := range charges {
+		if other.HostID == hostID {
+			charge(other.SessionID, other.Nitro, other.Allocation)
 		}
-		container, ok := owner.Allocation.(SessionResourceAllocationContainer)
-		if !ok {
-			complete = false
-			continue
-		}
-		committed.Cpus = saturatingAdd(committed.Cpus, container.Cpus)
-		committed.MemoryBytes = saturatingAdd(committed.MemoryBytes, container.MemoryBytes)
 	}
 	if !complete {
 		committed = usable

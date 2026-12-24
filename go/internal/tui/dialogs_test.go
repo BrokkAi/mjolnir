@@ -1007,7 +1007,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		preflight core.SuspendPreflight
 	}{
 		{"suspend dialog with untracked files", core.SuspendPreflight{SessionID: "session-1", Untracked: untracked}},
-		{"suspend dialog with keep directories", core.SuspendPreflight{SessionID: "session-1", KeepDirs: []core.KeepDir{{Title: "This session"}, {Title: "Review changes"}}}},
+		{"suspend dialog with keep directories", core.SuspendPreflight{SessionID: "session-1", KeepDirs: []core.KeepDir{{SessionID: "session-1", Title: "This session", Path: "/repo/.mj/keep/session-1"}, {SessionID: "review", Title: "Review changes", Path: "/repo/.mj/keep/review"}}}},
 		{"suspend dialog with in-progress operation", core.SuspendPreflight{
 			SessionID: "session-1",
 			Operations: []core.GitOperation{{
@@ -1049,7 +1049,33 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 			CanPrompt:           true,
 		})
 		dashboard.mode = ModeConfirm{&dialog}
-		if action := dashboard.ApplySuspendPreflight(requestID, preflight.preflight); !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
+		action := dashboard.ApplySuspendPreflight(requestID, preflight.preflight)
+		if len(preflight.preflight.KeepDirs) > 0 {
+			appendDialogRender(&output, preflight.label, 80, 24, drawn(dashboard, 80, 24))
+			dashboard.HandleKey(key(tea.KeyTab))
+			request := dashboard.HandleKey(key(tea.KeyEnter)).(*DashboardActionListKeep)
+			total := uint64(164)
+			entries := make([]wiretypes.ListedEntry, 30)
+			for i := range entries {
+				entries[i] = wiretypes.ListedEntry{Name: fmt.Sprintf("report-%d.log", i), Kind: wiretypes.ListedKindFile, Size: 12345, Modified: optionalText("2026-12-23T13:00:00Z")}
+			}
+			entries[26] = wiretypes.ListedEntry{Name: "evidence", Kind: wiretypes.ListedKindDirectory, Modified: optionalText("2026-12-23T13:00:00Z")}
+			entries[28].Name = "ログ\n2026-12-23-long-build-report.log"
+			dashboard.ApplyKeepListing(request, wiretypes.SessionListing{Entries: entries, Total: &total}, nil)
+			drawn(dashboard, 80, 24)
+			dashboard.HandleKey(key(tea.KeyEnd))
+			// Also a terminal with room to spare, and one too short for the list.
+			for _, size := range [][2]int{{80, 24}, {100, 36}, {80, 9}} {
+				appendDialogRender(&output, preflight.label+", one open", size[0], size[1], drawn(dashboard, size[0], size[1]))
+			}
+			// All of the text must stay in reach when the list is not there.
+			for page := range 5 {
+				dashboard.HandleKey(key(tea.KeyPgDown))
+				appendDialogRender(&output, fmt.Sprintf("%s, page %d", preflight.label, page+2), 80, 9, drawn(dashboard, 80, 9))
+			}
+			continue
+		}
+		if !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
 			t.Fatalf("%s: action %#v, want None", preflight.label, action)
 		}
 		lines := drawn(dashboard, 100, 28)
@@ -2948,5 +2974,73 @@ func TestSuspendConfirmsDiscardAndAbortWithoutInterrupt(t *testing.T) {
 	}
 	if consent.Interrupt || consent.WithoutCheckpoint || consent.HistoryOnly {
 		t.Fatalf("%#v", consent)
+	}
+}
+
+func suspendWithKeep(t *testing.T) (*DashboardState, *DashboardActionListKeep) {
+	t.Helper()
+	d := dashboardWithSession(runningSession())
+	d.FocusSessions()
+	id := suspendPreflightRequest(t, d.DispatchCommand(CommandIdSuspendSession), "session-1")
+	a := d.ApplySuspendPreflight(id, core.SuspendPreflight{SessionID: "session-1", KeepDirs: []core.KeepDir{{SessionID: "session-1", Title: "This session", Path: "/repo/.mj/keep/session-1"}}})
+	drawn(d, 80, 24)
+	return d, a.(*DashboardActionListKeep)
+}
+
+func TestSuspendKeepDropsLateListings(t *testing.T) {
+	d, first := suspendWithKeep(t)
+	d.HandleKey(key(tea.KeyTab))
+	d.HandleKey(key(tea.KeyLeft))
+	if first.Context.Err() == nil {
+		t.Fatal("left directory without cancelling request")
+	}
+	second := d.HandleKey(key(tea.KeyEnter)).(*DashboardActionListKeep)
+	d.ApplyKeepListing(first, wiretypes.SessionListing{}, errors.New("stale"))
+	if lines := strings.Join(drawn(d, 80, 24), "\n"); !strings.Contains(lines, "Loading…") || strings.Contains(lines, "stale") {
+		t.Fatal(lines)
+	}
+	d.HandleKey(key(tea.KeyEscape))
+	d.ApplyKeepListing(second, wiretypes.SessionListing{}, errors.New("closed"))
+	if second.Context.Err() == nil || !isDashboardMode(d) {
+		t.Fatal("listing survived closing the dialog")
+	}
+}
+
+func TestSuspendKeepRepeatedNameAcrossPages(t *testing.T) {
+	d, first := suspendWithKeep(t)
+	total := uint64(102)
+	duplicate := wiretypes.ListedEntry{Name: "twice.txt", Kind: wiretypes.ListedKindFile}
+	d.ApplyKeepListing(first, wiretypes.SessionListing{Entries: []wiretypes.ListedEntry{duplicate}, Total: &total}, nil)
+	at := point(drawn(d, 80, 24), "... and 101 more")
+	more := paneControlsClick(d, at).(*DashboardActionListKeep)
+	d.ApplyKeepListing(more, wiretypes.SessionListing{Entries: []wiretypes.ListedEntry{duplicate, {Name: "once.txt", Kind: wiretypes.ListedKindFile}}, Total: &total}, nil)
+	lines := strings.Join(drawn(d, 80, 24), "\n")
+	if strings.Count(lines, "twice.txt") != 1 || !strings.Contains(lines, "once.txt") || !strings.Contains(lines, "... and 99 more") {
+		t.Fatal(lines)
+	}
+	d.HandleKey(key(tea.KeyEnd))
+	next := d.HandleKey(key(tea.KeyEnter)).(*DashboardActionListKeep)
+	if next.Offset != 3 || next.Limit != 100 {
+		t.Fatalf("wrong page after duplicate: %#v", next)
+	}
+	d.CancelModal()
+}
+
+func TestSuspendKeepFailureAllowsRetryAndSuspend(t *testing.T) {
+	d, first := suspendWithKeep(t)
+	failure := errors.New("listing failed")
+	d.ApplyKeepListing(first, wiretypes.SessionListing{}, failure)
+	if lines := strings.Join(drawn(d, 80, 24), "\n"); !strings.Contains(lines, "listing failed") || !strings.Contains(lines, "Retry") {
+		t.Fatal(lines)
+	}
+	d.HandleKey(key(tea.KeyTab))
+	retry := d.HandleKey(key(tea.KeyEnter)).(*DashboardActionListKeep)
+	if retry.Path != first.Path || retry.Offset != 0 || retry.Limit != 30 {
+		t.Fatalf("retry: %#v", retry)
+	}
+	d.ApplyKeepListing(retry, wiretypes.SessionListing{}, failure)
+	// The list still has the focus; the button's letter works from there.
+	if a, ok := d.HandleKey(key('d')).(DashboardActionSuspend); !ok || a.SessionID != "session-1" {
+		t.Fatalf("listing failure prevented suspend: %#v", a)
 	}
 }

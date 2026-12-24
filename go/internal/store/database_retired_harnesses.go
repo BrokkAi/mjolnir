@@ -294,9 +294,9 @@ func retiredRemoveSessionWith(connection *Connection, path string, id string) (b
 }
 
 // retiredContainerAllocations is Rust's ContainerAllocations: each
-// unreclaimed container environment's target, charged at the session's
+// unreclaimed container environment's placement, charged at the session's
 // recorded allocation.
-type retiredContainerAllocations = []core.RetainedContainerAllocation
+type retiredContainerAllocations = []core.ContainerCharge
 
 // RetiredContainerAllocations holds every retired session, including those
 // with no remaining container allocations.
@@ -318,7 +318,7 @@ func retiredContainerAllocationsWith(connection Queryer, sessionID string) (*ret
 	if err != nil {
 		return nil, err
 	}
-	rows, err := connection.Query(`SELECT w.target_template_id, w.worker_session_id, w.kind, w.host, w.resource_id, w.address, w.workspace,
+	rows, err := connection.Query(`SELECT w.worker_session_id, w.kind, w.host, w.resource_id, w.address, w.workspace,
                 w.worker_id, w.workspace_storage, w.borrowed_from, `+extra+`
          FROM environments e JOIN environment_workers w ON w.lease_id=e.target_lease_id
          WHERE e.owner_session_id=?1 AND e.phase<>'reclaimed' ORDER BY e.environment_id`, sessionID)
@@ -328,24 +328,20 @@ func retiredContainerAllocationsWith(connection Queryer, sessionID string) (*ret
 	defer rows.Close()
 	containers := retiredContainerAllocations{}
 	for rows.Next() {
-		row, err := scanSQLRow(rows, 11)
+		row, err := scanSQLRow(rows, 10)
 		if err != nil {
 			return nil, err
 		}
-		workerSessionID, err := sqlRowText(row, 1)
+		workerSessionID, err := sqlRowText(row, 0)
 		if err != nil {
 			return nil, err
 		}
-		target, err := decodeTarget(row, 2, workerSessionID)
+		target, err := decodeTarget(row, 1, workerSessionID)
 		if err != nil {
 			return nil, err
 		}
-		if target.OwnsContainer() {
-			targetID, err := sqlRowText(row, 0)
-			if err != nil {
-				return nil, err
-			}
-			containers = append(containers, core.RetainedContainerAllocation{TargetID: targetID, Allocation: allocation})
+		if placement, held := core.ContainerPlacementOf(target); held && target.OwnsContainer() {
+			containers = append(containers, core.ContainerCharge{ContainerPlacement: placement, Allocation: allocation})
 		}
 	}
 	if err := rows.Err(); err != nil {
