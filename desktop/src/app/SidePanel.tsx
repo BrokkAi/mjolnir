@@ -43,7 +43,7 @@ function Changes({ session }: { session: SessionRow }) {
 }
 
 function LiveChanges({ session }: { session: SessionRow }) {
-  const { index, text: patch, hasPatchRequest, loading, error, selectedPath: path, setSelectedPath: setPath, refresh } =
+  const { index, shown, hasPatchRequest, loading, error, selectedPath: path, setSelectedPath: setPath, refresh } =
     useSessionDiff(session.id, WHOLE_DIFF_FILE_LIMIT);
   const working = session.verdict.working;
   const wasWorking = useRef(working);
@@ -77,7 +77,7 @@ function LiveChanges({ session }: { session: SessionRow }) {
           </IconButton>
         </span>
       </div>
-      {index && <DiffWarning diff={index} />}
+      {index && <DiffWarning diff={shown ?? index} />}
       {error && <p role="alert" className="border-b border-danger/40 bg-danger/10 px-3 py-2 text-[12px] text-danger">{error}</p>}
       {loading && !index && <Empty><LoaderCircle className="mx-auto size-5 animate-spin" aria-hidden /></Empty>}
       {empty && !error && <Empty>{t('This session has not changed any files.')}</Empty>}
@@ -119,10 +119,10 @@ function LiveChanges({ session }: { session: SessionRow }) {
                   ? tn(tracked.length, '%d file changed. Pick one above to read its diff.', '%d files changed. Pick one above to read its diff.', tracked.length)
                   : t('Only untracked or binary files changed; there is no diff to show.')}
               </Empty>
-            ) : patch === undefined ? (
+            ) : !shown ? (
               !error && <Empty><LoaderCircle className="mx-auto size-5 animate-spin" aria-hidden /></Empty>
-            ) : patch ? (
-              <DiffView text={patch} />
+            ) : shown.diff ? (
+              <DiffView text={shown.diff} />
             ) : (
               <Empty>{path ? tf('No differences in %s.', path) : t('No differences in the changed files.')}</Empty>
             )}

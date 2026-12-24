@@ -64,7 +64,9 @@ export function useSessionDiff(sessionId: string, wholeDiffLimit = 0) {
   const patch = useDiffRequest(patchRequest, !indexResult.loading);
   return {
     index,
-    text: patchRequest ? patch.diff?.diff : index?.diff,
+    // The response on screen: its text, commits and ancestry belong together,
+    // because the list and a patch are read at different times.
+    shown: patchRequest ? patch.diff : index,
     hasPatchRequest: Boolean(patchRequest),
     loading: indexResult.loading || patch.loading,
     error: patch.error ?? indexResult.error,
@@ -91,9 +93,10 @@ export function untrackedLabel(diff: SessionDiff) {
 }
 
 export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) {
-  const { index: diff, text, loading, error, selectedPath, setSelectedPath, refresh } = useSessionDiff(sessionId);
+  const { index: diff, shown, loading, error, selectedPath, setSelectedPath, refresh } = useSessionDiff(sessionId);
   const tracked = diff?.tracked_files ?? [];
   const untracked = diff?.untracked_files ?? [];
+  const described = shown ?? diff;
 
   return (
     <OverlaySheet
@@ -104,10 +107,10 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
       footer={
         <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
           <span>
-            {diff ? (
+            {described ? (
               <>
-                <span className="font-mono">{diff.base || t('base')}</span> →{' '}
-                <span className="font-mono">{diff.head || t('working tree')}</span>
+                <span className="font-mono">{described.base || t('base')}</span> →{' '}
+                <span className="font-mono">{described.head || t('working tree')}</span>
               </>
             ) : (
               t('Loading…')
@@ -148,7 +151,7 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
       )}
       {diff && (
         <div className="space-y-4">
-          <DiffWarning diff={diff} />
+          <DiffWarning diff={shown ?? diff} />
 
           {tracked.length > 0 && (
             <section>
@@ -217,8 +220,8 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
 
           <section>
             <h3 className="mb-1 text-[11px] uppercase tracking-wide text-muted">{t('Diff')}</h3>
-            {text?.trim() ? (
-              <UnifiedDiffView text={text} />
+            {shown?.diff?.trim() ? (
+              <UnifiedDiffView text={shown.diff} />
             ) : loading ? t('Loading diff…') : error ? null : (
               <p className="rounded-md border border-line bg-surface px-3 py-2 text-[13px] text-muted">
                 {selectedPath ? t('No tracked changes for this file.') : t('No tracked changes.')}

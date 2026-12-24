@@ -1,7 +1,7 @@
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { jsonResponse, mockFetch } from '../../../test-utils';
-import { useSessionDiff } from '../SessionDiffSheet';
+import { SessionDiffSheet, useSessionDiff } from '../SessionDiffSheet';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -17,7 +17,7 @@ it('never requests the previous session’s files or keeps a failed patch after 
     },
   });
   const { result, rerender } = renderHook(id => useSessionDiff(id, 1), { initialProps: 'a' });
-  await waitFor(() => expect(result.current.text).toBe('a patch'));
+  await waitFor(() => expect(result.current.shown?.diff).toBe('a patch'));
   act(() => result.current.setSelectedPath('only-a'));
   rerender('b');
   expect(result.current.index).toBeUndefined();
@@ -26,7 +26,7 @@ it('never requests the previous session’s files or keeps a failed patch after 
   act(() => result.current.setSelectedPath('bad'));
   await waitFor(() => expect(result.current.error).toBeTruthy());
   act(() => result.current.setSelectedPath('good'));
-  await waitFor(() => expect(result.current.text).toBe('b patch'));
+  await waitFor(() => expect(result.current.shown?.diff).toBe('b patch'));
   expect(result.current.error).toBeUndefined();
 });
 
@@ -40,19 +40,19 @@ it('never revives a patch after the file disappears and changes again', async ()
     },
   });
   const { result } = renderHook(() => useSessionDiff('a', 1));
-  await waitFor(() => expect(result.current.text).toBe('old patch'));
+  await waitFor(() => expect(result.current.shown?.diff).toBe('old patch'));
 
   files = [];
   act(() => result.current.refresh());
-  expect(result.current.text).toBe('old patch');
+  expect(result.current.shown?.diff).toBe('old patch');
   await waitFor(() => expect(result.current.index?.tracked_files).toEqual([]));
-  expect(result.current.text).toBeUndefined();
+  expect(result.current.shown?.diff).toBeUndefined();
 
   files = ['one'];
   failPatch = true;
   act(() => result.current.refresh());
   await waitFor(() => expect(result.current.error).toBeTruthy());
-  expect(result.current.text).toBeUndefined();
+  expect(result.current.shown?.diff).toBeUndefined();
 });
 
 it('lets the user select another file in the retained index after a failed refresh', async () => {
@@ -69,15 +69,35 @@ it('lets the user select another file in the retained index after a failed refre
   const { result } = renderHook(() => useSessionDiff('a'));
   await waitFor(() => expect(result.current.index).toBeDefined());
   act(() => result.current.setSelectedPath('one'));
-  await waitFor(() => expect(result.current.text).toBe('one'));
+  await waitFor(() => expect(result.current.shown?.diff).toBe('one'));
 
   const index = result.current.index;
   failIndex = true;
   act(() => result.current.refresh());
   await waitFor(() => expect(result.current.error).toBeTruthy());
   expect(result.current.index).toBe(index);
-  expect(result.current.text).toBe('one');
+  expect(result.current.shown?.diff).toBe('one');
   act(() => result.current.setSelectedPath('two'));
-  expect(result.current.text).toBeUndefined();
-  await waitFor(() => expect(result.current.text).toBe('two'));
+  expect(result.current.shown?.diff).toBeUndefined();
+  await waitFor(() => expect(result.current.shown?.diff).toBe('two'));
+});
+
+it('describes the patch on screen when the branch was rebased after the list was read', async () => {
+  mockFetch({
+    '/api/v1/sessions/a/diff': url => jsonResponse(url.includes('path=')
+      ? { diff: 'the patch', base: 'base1', head: 'head2', head_descends_from_base: false }
+      : { tracked_files: [{ path: 'one' }], base: 'base1', head: 'head1', head_descends_from_base: true }),
+  });
+  render(<SessionDiffSheet sessionId="a" onClose={() => {}} />);
+  const file = await screen.findByRole('button', { name: /one/ });
+  expect(screen.getByText('head1')).toBeInTheDocument();
+  expect(screen.queryByText(/does not descend/)).toBeNull();
+
+  fireEvent.click(file);
+  expect(await screen.findByText('head2')).toBeInTheDocument();
+  expect(screen.getByText(/does not descend/)).toBeInTheDocument();
+
+  fireEvent.click(file);
+  expect(screen.getByText('head1')).toBeInTheDocument();
+  expect(screen.queryByText(/does not descend/)).toBeNull();
 });
