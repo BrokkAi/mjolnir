@@ -84,9 +84,7 @@ type WizardDraft interface {
 	// SelectionPending says a background profile selection holds the page;
 	// false for drafts that never make one.
 	SelectionPending() bool
-	// Target is the index in config.targets of the chosen target.
-	Target(dashboard *DashboardState) int
-	SetTarget(dashboard *DashboardState, index int)
+	SetTarget(id string)
 	// TargetID is the chosen target template's id.
 	TargetID(dashboard *DashboardState) string
 	LaunchError() (string, bool)
@@ -143,10 +141,6 @@ type WizardDraft interface {
 	// ApplyExtraFieldEdit edits a text field that only one wizard has. False
 	// hands the edit on to the shared attachment-editor fields.
 	ApplyExtraFieldEdit(dashboard *DashboardState, id WizardControl, edit chat.FieldEdit) bool
-	// PreparesTargetOnSelect reports whether selecting a target should
-	// recompute the size at once. Creation always does; a resume only does
-	// for a target the session can use.
-	PreparesTargetOnSelect(dashboard *DashboardState) bool
 	// ApplyExtraInteraction handles an interaction with a control that only
 	// one wizard has.
 	ApplyExtraInteraction(dashboard *DashboardState, interaction chat.Interaction[WizardControl])
@@ -262,18 +256,8 @@ func (w *NewWizard) SetProfile(dashboard *DashboardState, index int) {
 		w.setProfileChoice(choice)
 	}
 }
-func (w *NewWizard) SelectionPending() bool { return w.profileSelectionRequest != nil }
-func (w *NewWizard) Target(dashboard *DashboardState) int {
-	for index, id := range slices.Sorted(maps.Keys(dashboard.config.Get().Targets)) {
-		if id == w.target {
-			return index
-		}
-	}
-	return 0
-}
-func (w *NewWizard) SetTarget(dashboard *DashboardState, index int) {
-	w.target = nthKey(dashboard.config.Get().Targets, index)
-}
+func (w *NewWizard) SelectionPending() bool            { return w.profileSelectionRequest != nil }
+func (w *NewWizard) SetTarget(id string)               { w.target = id }
 func (w *NewWizard) TargetID(_ *DashboardState) string { return w.target }
 
 // Return: New session has one way to open, and nothing to name.
@@ -304,7 +288,7 @@ func (w *NewWizard) SizingBundle(dashboard *DashboardState) (string, bool) {
 	if w.step != WizardStepReview || core.IsBareProjectTarget(config.Targets[w.target]) {
 		return "", false
 	}
-	return nthBundleKey(config, dashboard.launchRecency, w.bundle), true
+	return w.bundle, true
 }
 
 func (w *NewWizard) StartsNewSession() bool { return true }
@@ -475,13 +459,6 @@ func (w *NewWizard) ApplyExtraFieldEdit(dashboard *DashboardState, id WizardCont
 	return false
 }
 
-// PreparesTargetOnSelect: every target is offered, and the size is prepared
-// for whichever one is picked; an unusable target is refused later, on
-// Next.
-func (w *NewWizard) PreparesTargetOnSelect(dashboard *DashboardState) bool {
-	return true
-}
-
 func (w *NewWizard) ApplyExtraInteraction(dashboard *DashboardState, interaction chat.Interaction[WizardControl]) {
 	if w.step == WizardStepTarget {
 		if toggle, ok := interaction.(chat.InteractionToggle[WizardControl]); ok && toggle.ID == WizardControlRememberContainerSize {
@@ -533,10 +510,11 @@ func (w *NewWizard) ApplyExtraInteraction(dashboard *DashboardState, interaction
 	case chat.InteractionSelect[WizardControl]:
 		switch interaction.ID {
 		case WizardControlBundleList:
-			if w.bundle != interaction.Index {
+			ids := bundleIDsByRecentCreation(dashboard.config.Get(), dashboard.launchRecency)
+			if interaction.Index >= 0 && interaction.Index < len(ids) && w.bundle != ids[interaction.Index] {
 				w.NoteDraftChange(dashboard, DraftChangeBundleSelected)
+				w.bundle = ids[interaction.Index]
 			}
-			w.bundle = interaction.Index
 		case WizardControlProjectResults:
 			w.projectPicker.selected = interaction.Index
 		case WizardControlNewBundleRepositories:
@@ -765,7 +743,7 @@ func (w *NewWizard) DeclareExtraStep(dashboard *DashboardState, form *chat.Dialo
 	case WizardStepBundle:
 		form.DeclareWithEnabled(
 			WizardControlBundleList,
-			chat.ControlKindChoiceList{Len: len(bundles), Selected: w.bundle},
+			chat.ControlKindChoiceList{Len: len(bundles), Selected: w.bundleRow(dashboard)},
 			len(bundles) > 0,
 		)
 		form.DeclareWithEnabled(WizardControlAdd, chat.ControlKindButton{}, true)
@@ -879,8 +857,7 @@ func (w *ResumeWizard) SetProfile(d *DashboardState, index int) {
 func (w *ResumeWizard) SelectionPending() bool {
 	return w.moving && w.picker.profileSelectionRequest != nil
 }
-func (w *ResumeWizard) Target(_ *DashboardState) int           { return w.target }
-func (w *ResumeWizard) SetTarget(_ *DashboardState, index int) { w.target = index }
+func (w *ResumeWizard) SetTarget(id string) { w.target = id }
 func (w *ResumeWizard) TargetID(dashboard *DashboardState) string {
 	if w.destinationLocked() {
 		return *w.retry.Selection.TargetTemplateID
@@ -890,7 +867,7 @@ func (w *ResumeWizard) TargetID(dashboard *DashboardState) string {
 			return id
 		}
 	}
-	return nthKey(dashboard.config.Get().Targets, w.target)
+	return w.target
 }
 
 // Return: which session or archive this wizard resumes, restores or moves,
@@ -1050,15 +1027,6 @@ func (w *ResumeWizard) Advance(dashboard *DashboardState) DashboardAction {
 // ApplyExtraFieldEdit: resume edits only the attachment editor's fields.
 func (w *ResumeWizard) ApplyExtraFieldEdit(dashboard *DashboardState, id WizardControl, edit chat.FieldEdit) bool {
 	return false
-}
-
-// PreparesTargetOnSelect: preparing the size for a target this session
-// cannot resume on would overwrite the size it already has with one it will
-// never use.
-func (w *ResumeWizard) PreparesTargetOnSelect(dashboard *DashboardState) bool {
-	targetID := nthKey(dashboard.config.Get().Targets, w.target)
-	_, rejected := dashboard.resumeTargetRejection(w.sessionID, targetID)
-	return !rejected
 }
 
 func (w *ResumeWizard) ApplyExtraInteraction(dashboard *DashboardState, interaction chat.Interaction[WizardControl]) {
