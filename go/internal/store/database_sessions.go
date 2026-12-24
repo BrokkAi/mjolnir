@@ -2056,8 +2056,8 @@ func recordAdoptionFailureIfCurrentTo(path string, expected *core.SessionRecord,
 // FailUnreadySession applies either a live preparation failure or a dead
 // worker's startup failure only to the lifecycle state and revision that the
 // caller observed. It returns nil when the record moved on, or when an
-// unfinished create, the session's own container upgrade or the Move of a
-// parked session owns it.
+// unfinished create, the session's own committed container upgrade or the Move
+// of a parked session owns it.
 func FailUnreadySession(sessionID string, cause string, observedState core.SessionState, observedUpdatedAt string) (*core.SessionRecord, error) {
 	return submitDatabaseWrite("fail_unready_session", func(connection *Connection) (*core.SessionRecord, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
@@ -2079,10 +2079,10 @@ func FailUnreadySession(sessionID string, cause string, observedState core.Sessi
 				return nil, err
 			}
 		}
-		// So does the session's own container upgrade, which stays the only way
-		// to finish or repair its environment, even after it failed. An upgrade
-		// of a session that shares the environment does not start this worker.
-		if intent, err := loadSessionRestartWith(tx, sessionID); err != nil || (intent != nil && intent.ContainerUpgrade != nil) {
+		// So does the session's own committed container upgrade, even after it
+		// failed. A pending one has not replaced this worker yet, and an upgrade
+		// of a session that shares the environment never starts this worker.
+		if intent, err := loadSessionRestartWith(tx, sessionID); err != nil || intent.IsCommittedContainerUpgrade() {
 			return nil, err
 		}
 		// So does the Move that is starting a parked session: a failed start

@@ -250,31 +250,70 @@ func TestFailedContainerPreparationCanBeCancelledAfterResultPublication(t *testi
 	state := testRuntimeState(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
 	defer cancel()
-	result, err := state.startOrJoinLifecycle(ctx, "session-1", lifecycleKindUpgradeContainer,
-		func(_ context.Context, state *RuntimeState, id string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
-			intent, err := store.BeginContainerUpgrade(id, "upgrade-test", control.Cancelled, targets.ContainerUpgradeTestPlan(id), nil)
-			if err != nil {
-				return nil, err
-			}
-			if err := state.bindRestartIntent(id, intent.OperationID); err != nil {
-				return nil, err
-			}
-			return nil, errors.New("fixture image preparation failure before stopping the worker")
-		})
-	if err != nil {
+	failPreparation := func(sessionID string) {
+		t.Helper()
+		result, err := state.startOrJoinLifecycle(ctx, sessionID, lifecycleKindUpgradeContainer,
+			func(_ context.Context, state *RuntimeState, id string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				intent, err := store.BeginContainerUpgrade(id, "upgrade-test", control.Cancelled, targets.ContainerUpgradeTestPlan(id), nil)
+				if err != nil {
+					return nil, err
+				}
+				if err := state.bindRestartIntent(id, intent.OperationID); err != nil {
+					return nil, err
+				}
+				return nil, errors.New("fixture image preparation failure before stopping the worker")
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runtimeStateWaitLifecycleResult(ctx, result); err == nil {
+			t.Fatal("the failed preparation reported success")
+		}
+		state.removeCompletedLifecycle(result)
+	}
+	requireCancellable := func(sessionID string) {
+		t.Helper()
+		cancellable := false
+		for _, view := range state.ActiveLifecycles() {
+			cancellable = cancellable || (view.SessionID == sessionID && view.Cancellable)
+		}
+		if !cancellable {
+			t.Fatalf("no cancellable lifecycle remains for %s: %+v", sessionID, state.ActiveLifecycles())
+		}
+	}
+
+	// The upgrade has replaced nothing yet, so a harness that fails now is the
+	// source's. Its failure is recorded, and Cancel leaves it for Resume.
+	source := runtimeTestSession("failing-source", core.DefaultWorkspaceID, core.SessionStateRunning)
+	source.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/isolated/failing-source")}
+	if err := store.SaveSession(&source); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runtimeStateWaitLifecycleResult(ctx, result); err == nil {
-		t.Fatal("the failed preparation reported success")
+	failPreparation(source.ID)
+	observed, err := store.LoadSessionRecord(source.ID)
+	if err != nil || observed == nil {
+		t.Fatalf("source record = %+v (%v)", observed, err)
 	}
-	state.removeCompletedLifecycle(result)
-	cancellable := false
-	for _, view := range state.ActiveLifecycles() {
-		cancellable = cancellable || (view.SessionID == "session-1" && view.Cancellable)
+	if failed, err := store.FailUnreadySession(source.ID, "the source's harness failed", observed.State, observed.UpdatedAt); err != nil || failed == nil {
+		t.Fatalf("a pending upgrade hid the source's failure: %+v (%v)", failed, err)
 	}
-	if !cancellable {
-		t.Fatalf("no cancellable lifecycle remains for session-1: %+v", state.ActiveLifecycles())
+	requireCancellable(source.ID)
+	if err := state.CancelContainerUpgrade(ctx, source.ID); err != nil {
+		t.Fatal(err)
 	}
+	failed, err := store.LoadSessionRecord(source.ID)
+	if err != nil || failed == nil || failed.State != core.SessionStateError {
+		t.Fatalf("source record after Cancel = %+v (%v), want error", failed, err)
+	}
+	var capture wiretypes.RuntimeProjection
+	capture.Records.Insert(source.ID, *failed)
+	verdProject(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
+	if verdict := verdictOf(t, &capture, source.ID); verdict.Resume != wiretypes.SessionOfferReady || verdict.Restart != wiretypes.SessionOfferHidden {
+		t.Fatalf("resume = %v, restart = %v; want Ready, Hidden", verdict.Resume, verdict.Restart)
+	}
+
+	failPreparation("session-1")
+	requireCancellable("session-1")
 	if err := state.CancelContainerUpgrade(ctx, "session-1"); err != nil {
 		t.Fatal(err)
 	}
@@ -511,36 +550,39 @@ func TestRecoveredContainerReplacementKeepsCommitAuthorityAfterFailure(t *testin
 }
 
 // A daemon before #2378 could record an error over a session whose upgrade was
-// retained. Resume is refused there, so recovery must make the retry available
-// again even when the upgrade fails once more.
-func TestARetainedUpgradeRecoversASessionAnOlderDaemonFailed(t *testing.T) {
+// committed. Resume is refused there, so recovery must make the retry available
+// again even when the upgrade fails once more. An error under a pending upgrade
+// is the source's own, and recovery must keep it.
+func TestUpgradeRecoveryRepairsAnErrorOnlyAfterTheReplacementCommitted(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
 	}
 	// No engine can run: the recovered upgrade fails while it prepares.
 	t.Setenv("PATH", t.TempDir())
-	resource, err := core.ResourceName("session-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	record := containerUpgradeTestSession(core.TargetLocatorLocalPodman{ContainerID: resource, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}, "podman")
-	if err := store.SaveSession(&record); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.BeginContainerUpgrade("session-1", "upgrade-test", new(atomic.Bool), targets.ContainerUpgradeTestPlan("session-1"), nil); err != nil {
-		t.Fatal(err)
-	}
-	if commit, err := store.TryCommitContainerUpgrade("session-1", "upgrade-test", nil); err != nil || !commit.IsCommitted() {
-		t.Fatalf("commit = %#v (%v), want committed", commit, err)
-	}
-	record.State = core.SessionStateError
-	cause := "the replacement's harness failed"
-	record.LastError = &cause
-	if err := store.SaveLifecycleSession(&record); err != nil {
-		t.Fatal(err)
-	}
 	state := testRuntimeState(t)
-	insertTestSession(state, record)
+	want := map[string]core.SessionState{"committed": core.SessionStateRunning, "uncommitted": core.SessionStateError}
+	for id := range want {
+		record := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
+		record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/isolated/" + id)}
+		if err := store.SaveSession(&record); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.BeginContainerUpgrade(id, "upgrade-"+id, new(atomic.Bool), targets.ContainerUpgradeTestPlan(id), nil); err != nil {
+			t.Fatal(err)
+		}
+		if id == "committed" {
+			if commit, err := store.TryCommitContainerUpgrade(id, "upgrade-"+id, nil); err != nil || !commit.IsCommitted() {
+				t.Fatalf("commit = %#v (%v), want committed", commit, err)
+			}
+		}
+		record.State = core.SessionStateError
+		cause := "the harness failed"
+		record.LastError = &cause
+		if err := store.SaveLifecycleSession(&record); err != nil {
+			t.Fatal(err)
+		}
+		insertTestSession(state, record)
+	}
 	intents, err := store.LoadSessionRestarts()
 	if err != nil {
 		t.Fatal(err)
@@ -548,19 +590,22 @@ func TestARetainedUpgradeRecoversASessionAnOlderDaemonFailed(t *testing.T) {
 	if _, err := state.recoverRestarts(t.Context(), intents); err != nil {
 		t.Fatal(err)
 	}
-	result := withOwner(state, func(owner *runtimeStateOwner) lifecycleWatch {
-		return owner.lifecycle["session-1"].result.Clone()
-	})
-	defer result.Close()
-	if _, err := runtimeStateWaitLifecycleResult(t.Context(), result); err == nil {
-		t.Fatal("the upgrade succeeded without an engine")
-	}
-	saved, err := store.LoadSessionRecord("session-1")
-	if err != nil || saved == nil || !saved.State.AdmitsRestart() {
-		t.Fatalf("saved record = %+v (%v), want one that offers the retry", saved, err)
-	}
-	if intent, err := store.LoadSessionRestart("session-1"); err != nil || intent == nil {
-		t.Fatalf("intent = %+v (%v), want the upgrade retained", intent, err)
+	for id, wantState := range want {
+		result := withOwner(state, func(owner *runtimeStateOwner) lifecycleWatch {
+			return owner.lifecycle[id].result.Clone()
+		})
+		_, upgradeErr := runtimeStateWaitLifecycleResult(t.Context(), result)
+		result.Close()
+		if upgradeErr == nil {
+			t.Fatalf("the %s upgrade succeeded without an engine", id)
+		}
+		saved, err := store.LoadSessionRecord(id)
+		if err != nil || saved == nil || saved.State != wantState {
+			t.Fatalf("%s: saved record = %+v (%v), want %s", id, saved, err, wantState)
+		}
+		if intent, err := store.LoadSessionRestart(id); err != nil || intent == nil {
+			t.Fatalf("%s: intent = %+v (%v), want the upgrade retained", id, intent, err)
+		}
 	}
 }
 

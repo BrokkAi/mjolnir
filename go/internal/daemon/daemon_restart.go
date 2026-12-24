@@ -204,7 +204,7 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 			kind = lifecycleKindUpgradeContainer
 		}
 		var phase lifecyclePhase = lifecyclePhaseExecuting{}
-		if intent.ContainerUpgrade != nil && intent.Phase == store.SessionRestartPhaseRecreatingContainer {
+		if intent.IsCommittedContainerUpgrade() {
 			phase = lifecyclePhaseRetiringContainer{}
 		}
 		result, err := r.admitLifecycle(ctx, sessionID, kind, lifecycleStart{
@@ -282,11 +282,12 @@ func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmissio
 	slog.Info("starting daemon-owned Restart", "session_id", sessionID, "operation_id", intent.OperationID, "phase", intent.Phase)
 
 	if intent.ContainerUpgrade != nil {
-		// The upgrade owns this environment until it finishes, so an error
+		// A committed upgrade owns this session until it finishes, so an error
 		// recorded over it is not the session's outcome. Older daemons recorded
-		// one when the replacement's harness failed. Resume is refused while
-		// the upgrade is retained, so the session must keep offering the retry.
-		if current := loaded.State.Sessions.GetMut(sessionID); current != nil && current.State == core.SessionStateError {
+		// one when the replacement's harness failed. Resume is refused from the
+		// commit on, so the session must keep offering the retry. An error under
+		// a pending upgrade is the source's own and stays.
+		if current := loaded.State.Sessions.GetMut(sessionID); current != nil && current.State == core.SessionStateError && intent.IsCommittedContainerUpgrade() {
 			current.State = core.SessionStateRunning
 			current.LastError = nil
 			current.UpdatedAt = core.FormatChronoRFC3339(time.Now())
