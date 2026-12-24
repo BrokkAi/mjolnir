@@ -1162,11 +1162,13 @@ func (r *RetainedContainer) Prepare(executor core.CommandExecutor) error {
 		if user == "" {
 			user = "0"
 		}
-		output, err := r.runImageCheck(&host, []string{"--user", user}, controlStateImageCheck, executor)
+		output, err := r.runImageCheck(&host, []string{"--user", user}, nil, controlStateImageCheck, executor)
 		if err != nil {
 			return err
 		}
-		if missing := strings.Fields(preflightLossy(output)); len(missing) != 0 {
+		// Only the first line is the check's answer: `mkdir` may print too.
+		answer, _, _ := strings.Cut(preflightLossy(output), "\n")
+		if missing := strings.Fields(answer); len(missing) != 0 {
 			return &MissingImageCommands{Image: r.TargetImage, Commands: missing}
 		}
 	}
@@ -1188,16 +1190,16 @@ mkdir -p /var/lib/hel && test -w /var/lib/hel || { echo "the container's user ca
 type MissingImageCommands struct {
 	Image    string
 	Commands []string
-	// SearchPath is the PATH from the old container that the check used, empty
-	// when it used the image's own.
-	SearchPath string
+	// SearchPath is the old container's PATH when the check searched that, and
+	// nil when it searched the image's own.
+	SearchPath *string
 	cause      error
 }
 
 func (m *MissingImageCommands) Error() string {
 	text := fmt.Sprintf("image %s has no working copy of: %s", m.Image, strings.Join(m.Commands, ", "))
-	if m.SearchPath != "" {
-		text += " (searched the old container's PATH: " + m.SearchPath + ")"
+	if m.SearchPath != nil {
+		text += fmt.Sprintf(" (searched the old container's PATH %q)", *m.SearchPath)
 	}
 	if m.cause != nil {
 		text += ": " + m.cause.Error()
@@ -1208,13 +1210,16 @@ func (m *MissingImageCommands) Error() string {
 // runImageCheck runs a shell script in a temporary container of the pinned
 // image. The script must print a line before anything in it can exit 127: an
 // engine exits 127 when the image has no `sh`, and the output tells the two
-// apart.
-func (r *RetainedContainer) runImageCheck(host *core.ImageHost, options []string, script string, executor core.CommandExecutor) ([]byte, error) {
+// apart. The check searches path, or the image's own PATH when path is nil.
+func (r *RetainedContainer) runImageCheck(host *core.ImageHost, options []string, path *string, script string, executor core.CommandExecutor) ([]byte, error) {
 	args := append([]string{"run", "--rm", "--entrypoint", "sh"}, options...)
+	if path != nil {
+		args = append(args, "--env", "PATH="+*path)
+	}
 	output, err := checked(host, append(args, *r.PreparedImage, "-c", script), executor)
 	if err != nil {
 		if output.Status == 127 && len(output.Stdout) == 0 {
-			return nil, &MissingImageCommands{Image: r.TargetImage, Commands: []string{"sh"}, cause: err}
+			return nil, &MissingImageCommands{Image: r.TargetImage, Commands: []string{"sh"}, SearchPath: path, cause: err}
 		}
 		return nil, err
 	}
@@ -1248,27 +1253,26 @@ func (r *RetainedContainer) RunInPreparedImage(script string, executor core.Comm
 		return nil, errors.New("container image has not been prepared")
 	}
 	options := []string{"--pull=never"}
-	path := r.SearchPath()
-	if path != "" {
-		options = append(options, "--env", "PATH="+path)
-	}
 	if r.user != "" {
 		options = append(options, "--user", r.user)
 	}
-	output, err := r.runImageCheck(&host, options, script, executor)
-	if missing, ok := err.(*MissingImageCommands); ok {
-		missing.SearchPath = path
-	}
-	return output, err
+	return r.runImageCheck(&host, options, r.retainedPath(), script, executor)
 }
 
-// SearchPath is the PATH that the replacement takes over from the old
-// container, empty when it has none and the image's own applies.
-func (r *RetainedContainer) SearchPath() string {
-	path := ""
+// MissingInPreparedImage is the error for a command that a script of
+// RunInPreparedImage did not find.
+func (r *RetainedContainer) MissingInPreparedImage(command string) error {
+	return &MissingImageCommands{Image: r.TargetImage, Commands: []string{command}, SearchPath: r.retainedPath()}
+}
+
+// retainedPath is the PATH that the replacement takes over from the old
+// container, even an empty one. It is nil when the old container set none, so
+// the image's own applies.
+func (r *RetainedContainer) retainedPath() *string {
+	var path *string
 	for _, assignment := range r.environment {
 		if value, found := strings.CutPrefix(assignment, "PATH="); found {
-			path = value
+			path = &value
 		}
 	}
 	return path

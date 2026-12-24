@@ -106,7 +106,7 @@ func WorkerInstallForPreparedImage(plan *targets.RetainedContainer, source *core
 	}
 	return workerInstallForImage(build, carried, func() (string, error) {
 		if strings.TrimSpace(platformText) == "" {
-			return "", &targets.MissingImageCommands{Image: plan.TargetImage, Commands: []string{"uname"}, SearchPath: plan.SearchPath()}
+			return "", plan.MissingInPreparedImage("uname")
 		}
 		platform, err := targets.TargetPlatformParse(platformText)
 		if err != nil {

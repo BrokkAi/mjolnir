@@ -26,7 +26,7 @@ case "$*" in
     "start "*) rm killed; touch started ;;
     "run --rm "*"uname -sm"*)
         case "$*" in *" --pull=never "*" sha256:target "*) ;; *) exit 1 ;; esac
-        case "$MJ_TEST_MODE" in no-uname|committed-image-without-uname) image_check "$@"; exit ;; esac
+        case "$MJ_TEST_MODE" in no-uname|old-path|empty-path|committed-image-without-uname) image_check "$@"; exit ;; esac
         case "$MJ_TEST_MODE" in architecture) echo Linux aarch64 ;; *) echo Linux x86_64 ;; esac
         case "$MJ_TEST_MODE" in
             release-image|development-image|no-host-worker|missing-worker) echo "$MJ_TEST_BUILD" ;;

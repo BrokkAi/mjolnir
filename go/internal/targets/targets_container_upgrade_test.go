@@ -381,13 +381,49 @@ func TestUpgradeShedsEnvironmentTheSessionNowDeliversFromASecretReference(t *tes
 	if text := strings.Join(args, " "); !strings.Contains(text, "--env PATH=/usr/bin ") || strings.Contains(text, "MODE") {
 		t.Fatalf("image check arguments %q", args)
 	}
-	// The image may have a command that this PATH hides, so a report names it.
-	_, err = retained.RunInPreparedImage("true", &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
-		return core.CommandOutput{Status: 127, Stderr: []byte("executable file `sh` not found in $PATH")}, nil
-	}})
-	var missing *MissingImageCommands
-	if !errors.As(err, &missing) || missing.SearchPath != "/usr/bin" || !strings.Contains(err.Error(), "/usr/bin") {
-		t.Fatalf("missing shell reported as %v", err)
+}
+
+// The replacement gets the old container's PATH, even an empty one, but the
+// check of the control state searches the image's own. A refusal must report
+// the PATH that its check searched.
+func TestImageChecksReportThePathTheySearched(t *testing.T) {
+	custom, empty := "/old/bin", ""
+	for _, retained := range []*string{nil, &empty, &custom} {
+		plan := ContainerUpgradeTestPlan("018f9dd2-a3b4-7c8d-9000-0123456789ab")
+		if retained != nil {
+			plan.environment = []string{"PATH=" + *retained}
+		}
+		var args []string
+		noShell := &testExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Args[0] != "run" {
+				return core.CommandOutput{}, nil
+			}
+			args = command.Args
+			return core.CommandOutput{Status: 127, Stderr: []byte("executable file `sh` not found in $PATH")}, nil
+		}}
+		check := func(err error, searched *string) {
+			t.Helper()
+			var missing *MissingImageCommands
+			if !errors.As(err, &missing) || !reflect.DeepEqual(missing.SearchPath, searched) {
+				t.Errorf("got %v, want a missing command searched in %v", err, searched)
+			}
+			sent := slices.IndexFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "PATH=") })
+			if (sent >= 0) != (searched != nil) || (searched != nil && args[sent] != "PATH="+*searched) {
+				t.Errorf("image check arguments %q, want PATH %v", args, searched)
+			}
+		}
+		check(plan.Prepare(noShell), nil)
+		_, err := plan.RunInPreparedImage("true", noShell)
+		check(err, retained)
+		check(plan.MissingInPreparedImage("uname"), retained)
+	}
+
+	// Output after the answer names no missing command.
+	plan := ContainerUpgradeTestPlan("018f9dd2-a3b4-7c8d-9000-0123456789ab")
+	if err := plan.Prepare(&testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{Stdout: []byte("\nmkdir: created directory '/var/lib/hel'\n")}, nil
+	}}); err != nil {
+		t.Error(err)
 	}
 }
 

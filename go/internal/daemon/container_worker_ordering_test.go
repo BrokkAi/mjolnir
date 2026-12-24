@@ -24,7 +24,7 @@ import (
 
 // Hard-won: #1991: the replacement uploaded a worker after stopping the source.
 func TestContainerWorkerUpload(t *testing.T) {
-	for _, mode := range []string{"custom", "release-image", "development-image", "no-host-worker", "architecture", "missing-worker", "committed", "committed-stopped", "committed-upload-error", "recovered", "cancel", "fail", "drain", "config", "restored-link", "no-tools", "no-sh", "no-uname", "committed-image-without-uname"} {
+	for _, mode := range []string{"custom", "release-image", "development-image", "no-host-worker", "architecture", "missing-worker", "committed", "committed-stopped", "committed-upload-error", "recovered", "cancel", "fail", "drain", "config", "restored-link", "no-tools", "no-sh", "no-uname", "old-path", "empty-path", "committed-image-without-uname"} {
 		// The isolated child's filter matches suffixes, so no mode may end with another.
 		t.Run(mode, func(t *testing.T) { checkContainerWorkerUpload(t, mode) })
 	}
@@ -74,6 +74,17 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 		{Arch: arch, Requirement: workerstaging.WorkerBinaryRequirementPortableLinux}: {Availability: source},
 	}})
 	plan := targets.ContainerUpgradeTestPlan(id)
+	oldPath := map[string]string{"old-path": "PATH=/old/bin:/usr/bin", "empty-path": "PATH="}[mode]
+	if oldPath != "" { // The replacement takes over the old container's environment.
+		saved, err := json.Marshal(plan)
+		must(err)
+		var fields map[string]any
+		must(json.Unmarshal(saved, &fields))
+		fields["environment"] = []string{oldPath}
+		saved, err = json.Marshal(fields)
+		must(err)
+		must(json.Unmarshal(saved, &plan))
+	}
 	t.Setenv("MJ_TEST_REMOTE", dir)
 	t.Setenv("MJ_TEST_ID", id)
 	t.Setenv("MJ_TEST_NAME", plan.Name)
@@ -159,12 +170,17 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 			t.Fatalf("wrong intent during upload: %+v", saved)
 		}
 	}
-	missing := map[string]string{"no-tools": "tar, flock, mkdir", "no-sh": "sh", "no-uname": "uname", "committed-image-without-uname": "uname"}[mode]
+	missing := map[string]string{"no-tools": "tar, flock, mkdir", "no-sh": "sh", "no-uname": "uname", "old-path": "uname", "empty-path": "uname", "committed-image-without-uname": "uname"}[mode]
 	if missing != "" {
 		startupTestWaitUntil(t, daemonTestWait, "refusal", func() bool { return !fencedLifecycleRunning(state, id) })
-		guidance := "The new image " + plan.TargetImage + " must contain a working copy of each of these commands: " + missing + ". A command that exists only on one of the session's mounts is not enough. Mjolnir looks for them only in the directories on the container's PATH, which can come from the session's old container. Cancel this upgrade, make the commands available there, then upgrade again"
-		if committed {
-			guidance = "In the new image " + plan.TargetImage + ", Mjolnir found no working copy of these commands: " + missing + ". Mjolnir looks for them only in the directories on the container's PATH, which can come from the session's old container. The replacement has already started, so this upgrade cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session"
+		guidance := "The new image " + plan.TargetImage + " must have a working copy of each of these commands on its PATH: " + missing + ". A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image, then upgrade again"
+		switch {
+		case committed:
+			guidance = "In the new image " + plan.TargetImage + ", Mjolnir found no working copy of these commands: " + missing + ". The replacement has already started, so this upgrade cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session"
+		case mode == "old-path":
+			guidance = "The new image " + plan.TargetImage + " must have a working copy of each of these commands: " + missing + ". The replacement keeps the PATH of the session's current container, so Mjolnir looks for them only in these directories of the image: /old/bin:/usr/bin. A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image in one of those directories, then upgrade again"
+		case mode == "empty-path":
+			guidance = "The replacement keeps the PATH of the session's current container, which is empty, so it cannot find these commands in the new image " + plan.TargetImage + ": " + missing + ". Cancel this upgrade to keep the current container, or create a new session to use the image"
 		}
 		reference := withOwner(state, func(owner *runtimeStateOwner) string { return owner.lifecycle[id].operationID })
 		completion, err := state.waitSessionLifecycle(ctx, client.LifecycleReceipt{SessionID: id, OperationID: reference})

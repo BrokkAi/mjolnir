@@ -459,9 +459,16 @@ func containerUpgradeGuidance(err error, phase store.SessionRestartPhase) error 
 	}
 	commands := strings.Join(missing.Commands, ", ")
 	if phase == store.SessionRestartPhaseRecreatingContainer {
-		return core.RefusalPreconditionf("In the new image %s, Mjolnir found no working copy of these commands: %s. Mjolnir looks for them only in the directories on the container's PATH, which can come from the session's old container. The replacement has already started, so this upgrade cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session", missing.Image, commands).Wrap(err)
+		return core.RefusalPreconditionf("In the new image %s, Mjolnir found no working copy of these commands: %s. The replacement has already started, so this upgrade cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session", missing.Image, commands).Wrap(err)
 	}
-	return core.RefusalPreconditionf("The new image %s must contain a working copy of each of these commands: %s. A command that exists only on one of the session's mounts is not enough. Mjolnir looks for them only in the directories on the container's PATH, which can come from the session's old container. Cancel this upgrade, make the commands available there, then upgrade again", missing.Image, commands).Wrap(err)
+	switch {
+	case missing.SearchPath == nil:
+		return core.RefusalPreconditionf("The new image %s must have a working copy of each of these commands on its PATH: %s. A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image, then upgrade again", missing.Image, commands).Wrap(err)
+	case *missing.SearchPath == "":
+		return core.RefusalPreconditionf("The replacement keeps the PATH of the session's current container, which is empty, so it cannot find these commands in the new image %s: %s. Cancel this upgrade to keep the current container, or create a new session to use the image", missing.Image, commands).Wrap(err)
+	default:
+		return core.RefusalPreconditionf("The new image %s must have a working copy of each of these commands: %s. The replacement keeps the PATH of the session's current container, so Mjolnir looks for them only in these directories of the image: %s. A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image in one of those directories, then upgrade again", missing.Image, commands, *missing.SearchPath).Wrap(err)
+	}
 }
 
 func (r *RuntimeState) upgradeContainerAdmitted(ctx context.Context, sessionAdmission *core.SessionAdmission, loaded *controller.Controller, control LifecycleControl, intent store.SessionRestartIntent, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
