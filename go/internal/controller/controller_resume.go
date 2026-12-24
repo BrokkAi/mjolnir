@@ -90,7 +90,7 @@ func ensureMirrorCheckoutOwned(source restoreSource, checkout core.Checkout) err
 }
 
 // Resolve inherited container-only settings once for both Move and Resume.
-func destinationSettings(target core.TargetTemplate, inheritedSize core.SessionResourceAllocation, inheritedMounts []core.AdditionalMount, requestedSize core.SessionResourceAllocation, requestedMounts *[]core.AdditionalMount) (core.SessionResourceAllocation, []core.AdditionalMount, *l10n.Message) {
+func destinationSettings(target core.TargetTemplate, inheritedSize core.SessionResourceAllocation, inheritedMounts []core.AdditionalMount, requestedSize core.SessionResourceAllocation, requestedMounts *[]core.AdditionalMount) (core.SessionResourceAllocation, []core.AdditionalMount, droppedSettings) {
 	return destinationSettingsOf(target, inheritedSize, inheritedMounts, requestedSize, requestedMounts)
 }
 
