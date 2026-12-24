@@ -401,6 +401,45 @@ exit $status`);
   assert.deepEqual(installed(f), every(f, 'new'));
 });
 
+test('whoever may write the install directory may write the lock file, whatever the umask of the installer', t => {
+  const f = installer(t);
+  const older = { FIXTURE: olderRelease(f).FIXTURE };
+  for (const [directory, lock, env] of [[0o775, 0o664, older], [0o755, 0o644, {}]]) {
+    rmSync(join(f.bin, lockName));
+    chmodSync(f.bin, directory);
+    const umask = process.umask(0o077);
+    const result = f.run(env);
+    process.umask(umask);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(statSync(join(f.bin, lockName)).mode & 0o777, lock);
+  }
+});
+
+test('installer waits for a lock that another user creates and takes just before it does', async t => {
+  const f = installer(t);
+  const lock = join(f.bin, lockName);
+  const held = join(f.dir, 'held');
+  rmSync(lock);
+  writeFileSync(held, '');
+  // Runs in place of the command that creates the file, and fails as that does
+  // when the file is another user's.
+  const bash = spawnSync('bash', ['-c', 'type -P bash'], { encoding: 'utf8' }).stdout.trim();
+  script(join(f.tools, 'bash'), `if [[ "$1" == -c && "\${@: -1}" == '${lock}' ]]; then
+  exec 8>>'${lock}'
+  flock 8
+  while [[ -e '${held}' ]]; do sleep 0.02; done >/dev/null 2>&1 &
+  exit 1
+fi
+exec '${bash}' "$@"`);
+  const running = f.start({ FIXTURE: olderRelease(f).FIXTURE });
+  await waits(running);
+  assert.deepEqual(installed(f), every(f, 'new'));
+  rmSync(held);
+  assert.equal(await running.done, 0, running.output);
+  assert.doesNotMatch(running.output, /cannot lock/);
+  assert.deepEqual(installed(f), every(f, 'old'));
+});
+
 // What each `flock` call ends with: -n, and then the one that waits. 65 is what
 // it has for a filesystem without locks, and 143 is SIGTERM.
 for (const [name, statuses, installs] of [['cannot be taken', [65], true], ['is held and cannot be waited for', [1, 65], false], ['was not tried because of a signal', [143], false]]) {

@@ -484,6 +484,7 @@ flock_fd9() {
 lock_install_dir() {
   # Shared with mj's own updater (updateLockName), which also leaves it in place.
   local lock="${INSTALL_DIR}/.mj-self-update.lock"
+  local mask=022
   local status
 
   command -v flock >/dev/null 2>&1 || command -v perl >/dev/null 2>&1 || return 1
@@ -492,11 +493,18 @@ lock_install_dir() {
     warn "${lock} is not a regular file"
     return 1
   fi
+  # Every user can read the file, and whoever may write the directory by its
+  # group can write the file, because `mj update` opens it for writing. The
+  # caller's umask does not decide that. #2516 has the cases this leaves out.
+  if [[ -n "$(find -H "$INSTALL_DIR" -prune -perm -020 2>/dev/null)" ]]; then
+    mask=002
+  fi
   # When this needs sudo, it asks for the password here, before anything waits
-  # for this installer. Every user must be able to open the file, whatever root's
-  # umask is.
+  # for this installer. It can fail because another user has created the file
+  # since the check, and that one serves as well.
   # shellcheck disable=SC2016 # expanded by the inner shell
-  in_install_dir bash -c '[[ -e "$1" ]] || { umask 022; : >>"$1"; }' bash "$lock" || return 1
+  in_install_dir bash -c '[[ -e "$2" ]] || { umask "$1"; : >>"$2"; }' bash "$mask" "$lock" ||
+    [[ -f "$lock" && ! -L "$lock" ]] || return 1
   # For writing where possible: NFS refuses an exclusive lock otherwise.
   if [[ -w "$lock" ]]; then
     exec 9<>"$lock" || return 1
