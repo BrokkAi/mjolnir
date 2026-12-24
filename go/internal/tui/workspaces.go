@@ -1060,7 +1060,7 @@ func (d *DashboardState) handleWorkspaceManagerEvent(event tea.Msg) DashboardAct
 		}
 	}
 handleForm:
-	result := manager.form.Handle(event)
+	result := manager.form.HandleAt(event, d.now())
 	d.lastEventConsumed = result.Consumed
 	switch interaction := result.Action.(type) {
 	case chat.InteractionCancel[WorkspaceControl]:
