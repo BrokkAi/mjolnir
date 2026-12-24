@@ -392,7 +392,7 @@ type bufferedSessionChunk struct {
 }
 
 // activeMailboxSteer leases pending events until ACP confirms delivery.
-// A refusal, turn end or restart leaves the events pending.
+// Explicit refusals leave the events pending. Uncertain sends retire their keys.
 type activeMailboxSteer struct {
 	leaseID        string
 	activePromptID string

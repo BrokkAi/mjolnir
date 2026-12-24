@@ -33,6 +33,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/acp-go/schema"
@@ -1965,8 +1966,12 @@ func steeringBridge(t *testing.T, stream io.ReadWriteCloser, observed chan<- any
 			case method == sessionSteeringMethod && steeringOutcome == "hold":
 				heldSteeringID, haveHeldSteering = id, true
 				continue
-			case method == sessionSteeringMethod && steeringOutcome == "rpcError":
-				response = map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32603, "message": "refused"}}
+			case method == sessionSteeringMethod && (steeringOutcome == "invalidParams" || steeringOutcome == "internalError"):
+				code := -32602
+				if steeringOutcome == "internalError" {
+					code = -32603
+				}
+				response = map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": code, "message": steeringOutcome}}
 			case method == sessionSteeringMethod:
 				response = acpTestsResult(id, map[string]any{"outcome": steeringOutcome})
 			default:
@@ -2005,7 +2010,10 @@ func TestMailboxSteeringReportsOnlyLeaseOutcomes(t *testing.T) {
 	}{
 		{"injected", core.RuntimeEventMailboxSteerApplied{LeaseID: "lease", ActivePromptID: "prompt"}},
 		{"promptRequired", core.RuntimeEventMailboxSteerReturned{LeaseID: "lease"}},
-		{"rpcError", core.RuntimeEventMailboxSteerRejected{LeaseID: "lease", ActivePromptID: "prompt"}},
+		{"failed", core.RuntimeEventMailboxSteerRejected{LeaseID: "lease", ActivePromptID: "prompt"}},
+		{"invalidParams", core.RuntimeEventMailboxSteerRejected{LeaseID: "lease", ActivePromptID: "prompt"}},
+		{"internalError", core.RuntimeEventMailboxSteerUnconfirmed{LeaseID: "lease", ActivePromptID: "prompt"}},
+		{"unknown", core.RuntimeEventMailboxSteerUnconfirmed{LeaseID: "lease", ActivePromptID: "prompt"}},
 	} {
 		t.Run(tc.outcome, func(t *testing.T) {
 			client, stream := acpTestsDuplex(64 * 1024)
@@ -2035,7 +2043,14 @@ func TestMailboxSteeringReportsOnlyLeaseOutcomes(t *testing.T) {
 			settled := false
 			waitForRuntimeEvent(t, events.rx, func(e core.RuntimeEvent) bool {
 				switch e.(type) {
-				case core.RuntimeEventMailboxSteerApplied, core.RuntimeEventMailboxSteerReturned, core.RuntimeEventMailboxSteerRejected:
+				case core.RuntimeEventMailboxSteerApplied, core.RuntimeEventMailboxSteerReturned, core.RuntimeEventMailboxSteerRejected, core.RuntimeEventMailboxSteerUnconfirmed:
+					if uncertain, ok := e.(core.RuntimeEventMailboxSteerUnconfirmed); ok {
+						if !strings.Contains(uncertain.Message, "will not be replayed") {
+							t.Fatalf("missing uncertainty diagnostic: %q", uncertain.Message)
+						}
+						uncertain.Message = ""
+						e = uncertain
+					}
 					if settled || e != tc.want {
 						t.Fatalf("unexpected mailbox response %#v", e)
 					}
@@ -2055,6 +2070,30 @@ func TestMailboxSteeringReportsOnlyLeaseOutcomes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMailboxSteerTimeoutAtTurnEndDropsRequestAndReportsUncertainty(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		events := newRuntimeEventQueue(1)
+		dropped := false
+		pending := &PendingSteer{
+			mailboxLeaseID:        "lease",
+			mailboxActivePromptID: "prompt",
+			response:              make(chan asyncResult[any]),
+			drop:                  func() { dropped = true },
+		}
+		if err := settleSteerAtTurnEnd(t.Context(), RuntimeEventSenderFrom(events), &pending); err != nil {
+			t.Fatal(err)
+		}
+		if !dropped || pending != nil {
+			t.Fatal("timed out mailbox request is still active")
+		}
+		event, _, _ := events.rx.TryRecv()
+		uncertain, ok := event.(core.RuntimeEventMailboxSteerUnconfirmed)
+		if !ok || uncertain.LeaseID != "lease" || uncertain.ActivePromptID != "prompt" || uncertain.Message == "" {
+			t.Fatalf("unexpected timeout event %#v", event)
+		}
+	})
 }
 
 func exerciseImageSteering(t *testing.T, withImages bool, steeringOutcome string) {

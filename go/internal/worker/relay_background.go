@@ -1228,6 +1228,9 @@ func (r *DurableRelay) retireAgentTerminalConnection(connectionID string) error 
 }
 
 func (r *DurableRelay) retireHarnessProcessState() error {
+	if err := r.RecordUnconfirmedMailboxSteer("", "", "Harness stopped before mailbox steering was confirmed; messages were not replayed."); err != nil {
+		return err
+	}
 	r.forgetHarnessProcesses()
 	return r.persistActivityTransition()
 }

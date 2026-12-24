@@ -3343,6 +3343,13 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 					return 0, err
 				}
 			}
+		case core.MaterializedMailboxDeliveryEventUnconfirmed:
+			for _, key := range delivery.EventKeys {
+				if _, err := p.transaction.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,explicitly_acknowledged,claimed_ordinal,updated_at_ms) VALUES (?1,?2,?3,0,?4,?5) ON CONFLICT(session_id,event_key) DO UPDATE SET delivery_path=excluded.delivery_path, explicitly_acknowledged=0, claimed_ordinal=excluded.claimed_ordinal, discarded_reason=NULL, updated_at_ms=excluded.updated_at_ms",
+					sessionID, key, mailboxPath(delivery.Path), int64(delivery.Ordinal), now); err != nil {
+					return 0, err
+				}
+			}
 		}
 	}
 	for _, pin := range mutation.FinishedKeyPins {
@@ -4298,13 +4305,14 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 		carrier         *string
 		acknowledged    bool
 		acceptedOrdinal *uint64
+		claimedOrdinal  *uint64
 		discarded       *string
 	}
 	stateRows, err := valuesQueryMap(connection,
-		"SELECT event_key,sender_session_id,from_parent,delivery_path,carrier_command_id,explicitly_acknowledged,accepted_ordinal,discarded_reason FROM mailbox_delivery_state WHERE session_id=?1 ORDER BY event_key",
+		"SELECT event_key,sender_session_id,from_parent,delivery_path,carrier_command_id,explicitly_acknowledged,accepted_ordinal,claimed_ordinal,discarded_reason FROM mailbox_delivery_state WHERE session_id=?1 ORDER BY event_key",
 		[]any{sessionID}, func(rows *sql.Rows) (stateRow, error) {
 			var row stateRow
-			err := rows.Scan(&row.eventKey, &row.senderSessionID, &row.fromParent, &row.path, &row.carrier, &row.acknowledged, &row.acceptedOrdinal, &row.discarded)
+			err := rows.Scan(&row.eventKey, &row.senderSessionID, &row.fromParent, &row.path, &row.carrier, &row.acknowledged, &row.acceptedOrdinal, &row.claimedOrdinal, &row.discarded)
 			return row, err
 		})
 	if err != nil {
@@ -4380,6 +4388,8 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 		case row.discarded != nil:
 			reason = row.discarded
 			status = core.ProjectedMailboxStatusFailed
+		case deliveryPath != nil && *deliveryPath == core.ProjectedMailboxPathSteering && row.claimedOrdinal != nil:
+			status = core.ProjectedMailboxStatusUnknown
 		case row.acceptedOrdinal != nil:
 			status = core.ProjectedMailboxStatusAccepted
 		default:
@@ -4530,6 +4540,65 @@ func ProjectedMailboxDeliveriesFrom(path, sessionID string) ([]ProjectedMailboxD
 	}
 	defer tx.Rollback()
 	return LoadProjectedMailboxDeliveries(tx, sessionID)
+}
+
+// TerminalOrDiscardedCommandIDs returns command IDs recorded in
+// materialized_accepted_commands for sessionID that are already terminal or
+// discarded at the current projection frontier.
+func TerminalOrDiscardedCommandIDs(sessionID string) (map[string]struct{}, error) {
+	return TerminalOrDiscardedCommandIDsFrom(DatabasePath(), sessionID)
+}
+
+func TerminalOrDiscardedCommandIDsFrom(path, sessionID string) (map[string]struct{}, error) {
+	reader, err := openReader(path)
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	ids, err := valuesQueryMap(reader,
+		"SELECT command_id FROM materialized_accepted_commands WHERE session_id=?1 AND (terminal_ordinal IS NOT NULL OR discarded!=0)",
+		[]any{sessionID}, func(rows *sql.Rows) (string, error) {
+			var id string
+			err := rows.Scan(&id)
+			return id, err
+		})
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		set[id] = struct{}{}
+	}
+	return set, nil
+}
+
+// CompletedTurnCommandIDs returns command IDs that already have a recorded
+// turn outcome in session_turn_usage for sessionID.
+func CompletedTurnCommandIDs(sessionID string) (map[string]struct{}, error) {
+	return CompletedTurnCommandIDsFrom(DatabasePath(), sessionID)
+}
+
+func CompletedTurnCommandIDsFrom(path, sessionID string) (map[string]struct{}, error) {
+	reader, err := openReader(path)
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	ids, err := valuesQueryMap(reader,
+		"SELECT command_id FROM session_turn_usage WHERE session_id=?1",
+		[]any{sessionID}, func(rows *sql.Rows) (string, error) {
+			var id string
+			err := rows.Scan(&id)
+			return id, err
+		})
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		set[id] = struct{}{}
+	}
+	return set, nil
 }
 
 // LoadChildReportView selects the latest substantive child turn, including

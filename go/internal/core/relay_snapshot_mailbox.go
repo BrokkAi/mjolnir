@@ -477,8 +477,12 @@ func (s *RelaySnapshot) ApplyMailboxHookLeaseReturned(leaseID string) error {
 // ApplyMailboxEventsDelivered folds a recorded mailbox delivery claim.
 // promptCommandID, hookEvent and leaseID are Rust's Options: nil for none.
 func (s *RelaySnapshot) ApplyMailboxEventsDelivered(eventKeys []string, path MailboxDeliveryPath, promptCommandID, hookEvent *string,
-	events []MailboxEvent, leaseID *string, steering *MailboxHookSteering, ordinal uint64, pins []FinishedKeyPin) error {
+	events []MailboxEvent, leaseID *string, steering *MailboxHookSteering, unconfirmed bool, ordinal uint64, pins []FinishedKeyPin) error {
 	snapshot := s
+
+	if unconfirmed && path != MailboxDeliveryPathSteering {
+		return errors.New("only steered mailbox deliveries can be unconfirmed")
+	}
 
 	if len(eventKeys) == 0 && steering == nil {
 		return errors.New("mailbox delivery claim has no event keys")
@@ -574,20 +578,22 @@ func (s *RelaySnapshot) ApplyMailboxEventsDelivered(eventKeys []string, path Mai
 		if promptCommandID == nil || hookEvent != nil || leaseID != nil || steering != nil {
 			return errors.New("steered mailbox claim requires an active prompt ID and no hook metadata")
 		}
-		if snapshot.ActivePrompt == nil || snapshot.ActivePrompt.CommandID != *promptCommandID {
+		if !unconfirmed && (snapshot.ActivePrompt == nil || snapshot.ActivePrompt.CommandID != *promptCommandID) {
 			return errors.New("steered mailbox claim does not match the active prompt")
 		}
 		var err error
 		if claimed, err = claimPending("steered mailbox claim names an event that is not pending"); err != nil {
 			return err
 		}
-		if snapshot.SteeredPromptContexts == nil {
-			snapshot.SteeredPromptContexts = map[string][]acpschema.ContentBlock{}
+		if !unconfirmed {
+			if snapshot.SteeredPromptContexts == nil {
+				snapshot.SteeredPromptContexts = map[string][]acpschema.ContentBlock{}
+			}
+			snapshot.SteeredPromptContexts[*promptCommandID] = append(
+				snapshot.SteeredPromptContexts[*promptCommandID],
+				relayTextBlock(RenderMailboxEvents(claimed)),
+			)
 		}
-		snapshot.SteeredPromptContexts[*promptCommandID] = append(
-			snapshot.SteeredPromptContexts[*promptCommandID],
-			relayTextBlock(RenderMailboxEvents(claimed)),
-		)
 	case MailboxDeliveryPathWake:
 		return errors.New("wake mailbox claims are recorded by MailboxWake commands")
 	default:
@@ -599,10 +605,12 @@ func (s *RelaySnapshot) ApplyMailboxEventsDelivered(eventKeys []string, path Mai
 	if leaseID != nil && !mailboxEventsEqual(events, claimed) {
 		return errors.New("leased hook delivery is missing its event details")
 	}
-	recordHandbackMailboxAssignments(snapshot, claimed)
-	// Prompt attachment is claimed only after CommandStarted, when the
-	// worker is about to send the owning prompt to the harness.
-	recordDelegatedMailboxInstructions(snapshot, claimed)
+	if !unconfirmed {
+		recordHandbackMailboxAssignments(snapshot, claimed)
+		// Prompt attachment is claimed only after CommandStarted, when the
+		// worker is about to send the owning prompt to the harness.
+		recordDelegatedMailboxInstructions(snapshot, claimed)
+	}
 	if path == MailboxDeliveryPathToolHook && leaseID != nil {
 		snapshot.MailboxHookLease = nil
 	} else {
@@ -616,7 +624,7 @@ func (s *RelaySnapshot) ApplyMailboxEventsDelivered(eventKeys []string, path Mai
 			return err
 		}
 	}
-	if path == MailboxDeliveryPathSteering {
+	if path == MailboxDeliveryPathSteering && !unconfirmed {
 		snapshot.NativeSessionUsed = true
 		snapshot.RecordNativeUse(NativeSessionUseUsed)
 	}

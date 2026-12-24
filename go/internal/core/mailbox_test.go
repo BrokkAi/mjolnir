@@ -684,12 +684,15 @@ func TestMailboxDeliveryPathSteeringRecordsContextAndInstructions(t *testing.T) 
 
 	// Mismatched active prompt or hook metadata must be rejected.
 	wrong := "other-prompt"
-	if err := snapshot.ApplyMailboxEventsDelivered([]string{event.Key}, MailboxDeliveryPathSteering, &wrong, nil, []MailboxEvent{event}, nil, nil, snapshot.LatestOrdinal+1, nil); err == nil {
+	if err := snapshot.ApplyMailboxEventsDelivered([]string{event.Key}, MailboxDeliveryPathSteering, &wrong, nil, []MailboxEvent{event}, nil, nil, false, snapshot.LatestOrdinal+1, nil); err == nil {
 		t.Fatal("expected mismatched active prompt error")
 	}
 	hook := "PostToolUse"
-	if err := snapshot.ApplyMailboxEventsDelivered([]string{event.Key}, MailboxDeliveryPathSteering, &activeID, &hook, []MailboxEvent{event}, nil, nil, snapshot.LatestOrdinal+1, nil); err == nil {
+	if err := snapshot.ApplyMailboxEventsDelivered([]string{event.Key}, MailboxDeliveryPathSteering, &activeID, &hook, []MailboxEvent{event}, nil, nil, false, snapshot.LatestOrdinal+1, nil); err == nil {
 		t.Fatal("expected hook metadata error")
+	}
+	if err := snapshot.ApplyMailboxEventsDelivered([]string{event.Key}, MailboxDeliveryPathToolHook, nil, &hook, []MailboxEvent{event}, nil, nil, true, snapshot.LatestOrdinal+1, nil); err == nil {
+		t.Fatal("expected unconfirmed non-steering error")
 	}
 
 	obs := RelayObservationMailboxEventsDelivered{
@@ -739,6 +742,79 @@ func TestMailboxDeliveryPathSteeringRecordsContextAndInstructions(t *testing.T) 
 	var decoded RelayEvent
 	if err := json.Unmarshal(encoded, &decoded); err != nil {
 		t.Fatalf("unmarshal relayEvent: %v", err)
+	}
+	recomputed, err := RelayEventDigest(&decoded)
+	if err != nil || recomputed != digest {
+		t.Fatalf("recomputed digest = %q (%v), want %q", recomputed, err, digest)
+	}
+}
+
+func TestMailboxDeliveryPathSteeringUnconfirmedRetiresWithoutReplayOrContext(t *testing.T) {
+	snapshot := NewRelaySnapshot("steer-unconfirmed")
+	activeID := "prompt-active"
+	applyTestObservation(t, &snapshot, RelayObservationCommandQueued{
+		CommandID:   activeID,
+		Command:     RelayCommandPrompt{Prompt: []acpschema.ContentBlock{relayTextBlock("work")}},
+		CreatedAtMs: 1,
+	})
+	applyTestObservation(t, &snapshot, RelayObservationCommandStarted{CommandID: activeID, StartedAtMs: 2})
+	event := MailboxEvent{
+		Key:         "parent-steer-unconfirmed",
+		Source:      "parent",
+		Wake:        true,
+		CreatedAtMs: 3,
+		Body:        MailboxEventBodyParentMessage{Text: "focus on tests"},
+	}
+	applyTestObservation(t, &snapshot, RelayObservationCommandQueued{
+		CommandID:   "deliver-1",
+		Command:     RelayCommandDeliverMailboxEvent{Event: event},
+		CreatedAtMs: 3,
+	})
+
+	reason := "Steering delivery unconfirmed after the turn ended"
+	obs := RelayObservationMailboxEventsDelivered{
+		EventKeys:       []string{event.Key},
+		Path:            MailboxDeliveryPathSteering,
+		PromptCommandID: &activeID,
+		Events:          []MailboxEvent{event},
+		Unconfirmed:     true,
+		Message:         &reason,
+	}
+	applyTestObservation(t, &snapshot, obs)
+
+	if len(snapshot.PendingMailboxEvents) != 0 {
+		t.Fatalf("pending = %#v, want empty", snapshot.PendingMailboxEvents)
+	}
+	if _, ok := snapshot.DeliveredMailboxEventKeys[event.Key]; !ok {
+		t.Fatalf("delivered keys missing %q", event.Key)
+	}
+	if len(snapshot.DelegatedParentInstructions) != 0 {
+		t.Fatalf("delegated parent instructions = %#v, want empty for unconfirmed steering", snapshot.DelegatedParentInstructions)
+	}
+	if len(snapshot.SteeredPromptContexts) != 0 {
+		t.Fatalf("steered prompt contexts = %#v, want empty for unconfirmed steering", snapshot.SteeredPromptContexts)
+	}
+	if snapshot.NativeSessionUsed {
+		t.Fatal("expected NativeSessionUsed to stay false for unconfirmed steering")
+	}
+
+	relayEvent := RelayEvent{Format: RelayEventFormatV2, Ordinal: 100, RecordedAtMs: 100, Observation: obs}
+	digest, err := RelayEventDigest(&relayEvent)
+	if err != nil {
+		t.Fatalf("RelayEventDigest failed: %v", err)
+	}
+	relayEvent.Digest = digest
+	encoded, err := json.Marshal(relayEvent)
+	if err != nil {
+		t.Fatalf("marshal relayEvent: %v", err)
+	}
+	var decoded RelayEvent
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("unmarshal relayEvent: %v", err)
+	}
+	gotObs, ok := decoded.Observation.(RelayObservationMailboxEventsDelivered)
+	if !ok || !gotObs.Unconfirmed || gotObs.Message == nil || *gotObs.Message != reason {
+		t.Fatalf("decoded observation = %#v", decoded.Observation)
 	}
 	recomputed, err := RelayEventDigest(&decoded)
 	if err != nil || recomputed != digest {

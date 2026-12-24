@@ -258,9 +258,19 @@ type MaterializedMailboxDeliveryEventExplicitlyAcknowledged struct {
 	Ordinal   uint64
 }
 
+// MaterializedMailboxDeliveryEventUnconfirmed: a direct ACP steering delivery
+// lost its acknowledgement; the events were not replayed and delivery status is
+// unknown.
+type MaterializedMailboxDeliveryEventUnconfirmed struct {
+	EventKeys []string
+	Path      ProjectedMailboxPath
+	Ordinal   uint64
+}
+
 func (MaterializedMailboxDeliveryEventAccepted) isMaterializedMailboxDeliveryEvent()               {}
 func (MaterializedMailboxDeliveryEventClaimedByCommand) isMaterializedMailboxDeliveryEvent()       {}
 func (MaterializedMailboxDeliveryEventExplicitlyAcknowledged) isMaterializedMailboxDeliveryEvent() {}
+func (MaterializedMailboxDeliveryEventUnconfirmed) isMaterializedMailboxDeliveryEvent()            {}
 
 // MaterializedConfigResult is one entry of
 // MaterializedSessionMutation.ConfigResults: Rust's (String, Option<String>).

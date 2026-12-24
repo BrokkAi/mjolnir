@@ -1372,6 +1372,41 @@ func TestDshMailboxSteersPendingEventsWithoutQueueing(t *testing.T) {
 	}
 }
 
+func TestUnconfirmedMailboxSteerRetiresKeysWithoutPromptContextOrReplay(t *testing.T) {
+	relay := rtMust(openRelayForHarness(t, t.TempDir(), session, "test", core.HarnessKindCodex, nil))
+	setVerdictHarness(t, relay, core.HarnessKindCodex)
+	relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
+	relay.SetSteeringSupported(rtBool(true))
+	relay.SetAutomaticSteering(true)
+	relay.setAcpReady(true)
+	queuePrompt(t, relay, "prompt-first", "work")
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	mail := mailboxFixtureEvent("parent-first", true)
+	submitRelay(relay, "deliver-first", core.RelayCommandDeliverMailboxEvent{Event: mail})
+	steer := rtMust(relay.ClaimPendingMailboxSteer(true))
+	if steer == nil {
+		t.Fatal("missing parent steer")
+	}
+	rtNoErr(relay.RecordUnconfirmedMailboxSteer(steer.LeaseID, steer.ActivePromptID, ""))
+	rtEqual(t, len(relay.snapshot.PendingMailboxEvents), 0)
+	if _, ok := relay.snapshot.DeliveredMailboxEventKeys[mail.Key]; !ok {
+		t.Fatal("unconfirmed mail is still eligible for replay")
+	}
+	rtEqual(t, len(relay.snapshot.SteeredPromptContexts), 0)
+	rtEqual(t, len(relay.snapshot.DelegatedParentInstructions), 0)
+	rtEqual(t, rtMust(relay.AckMailboxSteer(steer.LeaseID, steer.ActivePromptID)), false)
+	submitRelay(relay, "retry-first", core.RelayCommandDeliverMailboxEvent{Event: mail})
+	second := mailboxFixtureEvent("parent-second", true)
+	submitRelay(relay, "deliver-second", core.RelayCommandDeliverMailboxEvent{Event: second})
+	if rtMust(relay.ClaimPendingMailboxSteer(true)) != nil {
+		t.Fatal("retried steering on the same turn")
+	}
+	finishPrompt(relay, "prompt-first")
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	rtEqual(t, claimed[0].Command, core.RelayCommandMailboxWake{Events: []core.MailboxEvent{second}})
+}
+
 func TestClaudeAutomaticSteerIsDeliveredAndCompletedByPostToolBatch(t *testing.T) {
 	temp := t.TempDir()
 	relay := runningClaudeTurn(t, temp, true)
@@ -7123,6 +7158,17 @@ func TestQueueEditsPreserveRestartedMailboxWake(t *testing.T) {
 	event := mailboxFixtureEvent("wake", true)
 	submitRelay(relay, "deliver-wake-1", core.RelayCommandDeliverMailboxEvent{Event: event})
 	wake := rtMust(relay.ClaimPendingCommands(true))[0]
+	checkStart := func(commandID string) {
+		t.Helper()
+		for _, event := range retainedEvents(relay) {
+			if started, ok := event.Observation.(core.RelayObservationCommandStarted); ok && started.CommandID == commandID {
+				rtEqual(t, started.AcceptedOrdinal, &wake.AcceptedOrdinal)
+				return
+			}
+		}
+		t.Fatalf("missing start for %s", commandID)
+	}
+	checkStart(wake.CommandID)
 	submitRelay(relay, "user-prompt-1", prompt("later"))
 	relay.Shutdown()
 	relay = rtMust(openRelay(t, temp, session, "test"))
@@ -7142,6 +7188,7 @@ func TestQueueEditsPreserveRestartedMailboxWake(t *testing.T) {
 	claimed := rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, len(claimed), 1)
 	rtEqual(t, claimed[0].CommandID, recovery)
+	checkStart(recovery)
 	rtEqual(t, claimed[0].Command, core.RelayCommandMailboxWake{Events: []core.MailboxEvent{event}})
 }
 

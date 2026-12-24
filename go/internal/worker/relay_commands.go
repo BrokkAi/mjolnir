@@ -2115,8 +2115,8 @@ func (r *DurableRelay) automaticSteerTarget() (activePromptID, queuedPromptID st
 	return steer.ActivePromptID, steer.QueuedPromptID, true
 }
 
-// ClaimPendingMailboxSteer reserves waking mail for the running turn. Only
-// an acknowledgement removes the events from the durable pending list.
+// ClaimPendingMailboxSteer reserves waking mail for the running turn. An
+// uncertain delivery consumes the batch to avoid replaying a possible send.
 func (r *DurableRelay) ClaimPendingMailboxSteer(acpSessionConfigured bool) (*ClaimedMailboxSteer, error) {
 	if r.checkpointOnly || !acpSessionConfigured || r.snapshot.InPlaceMoveHold != nil ||
 		r.snapshot.CheckpointBarrier != nil || r.pendingCheckpointBarrier() || r.closeRequested() ||
@@ -2164,15 +2164,42 @@ func (r *DurableRelay) AckMailboxSteer(leaseID, activePromptID string) (bool, er
 		r.activeMailboxSteer = nil
 		return false, nil
 	}
+	err := r.recordMailboxSteer(lease, nil)
+	return err == nil, err
+}
+
+// RecordUnconfirmedMailboxSteer retires a possibly delivered batch without
+// treating it as confirmed prompt context. The lease owns the prompt identity.
+func (r *DurableRelay) RecordUnconfirmedMailboxSteer(leaseID, _ string, reason string) error {
+	lease := r.activeMailboxSteer
+	if lease == nil || (leaseID != "" && lease.leaseID != leaseID) {
+		return nil
+	}
+	if active := r.snapshot.ActivePrompt; active != nil && active.CommandID == lease.activePromptID {
+		r.mailboxSteerBlockedPromptID = lease.activePromptID
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "Steering delivery was not confirmed; mailbox messages were not replayed."
+	}
+	return r.recordMailboxSteer(lease, &reason)
+}
+
+func (r *DurableRelay) recordMailboxSteer(lease *activeMailboxSteer, unconfirmedReason *string) error {
 	events := slices.Clone(lease.events)
 	keys := make([]string, len(events))
 	for i, event := range events {
 		keys[i] = event.Key
 	}
+	promptID := lease.activePromptID
 	_, err := r.appendLeaseAck(nil, core.RelayObservationMailboxEventsDelivered{
-		EventKeys: keys, Path: core.MailboxDeliveryPathSteering, PromptCommandID: &activePromptID, Events: events,
+		EventKeys:       keys,
+		Path:            core.MailboxDeliveryPathSteering,
+		PromptCommandID: &promptID,
+		Events:          events,
+		Unconfirmed:     unconfirmedReason != nil,
+		Message:         unconfirmedReason,
 	}, leaseAckSteer)
-	return err == nil, err
+	return err
 }
 
 // ReleaseMailboxSteer leaves mail pending and suppresses retries on the

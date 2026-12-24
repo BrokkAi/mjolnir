@@ -238,6 +238,7 @@ func TestRuntimeEventMailboxSteerRoundTrip(t *testing.T) {
 		RuntimeEventMailboxSteerApplied{LeaseID: "mailbox-steer-1", ActivePromptID: "prompt-1"},
 		RuntimeEventMailboxSteerReturned{LeaseID: "mailbox-steer-2"},
 		RuntimeEventMailboxSteerRejected{LeaseID: "mailbox-steer-3", ActivePromptID: "prompt-3"},
+		RuntimeEventMailboxSteerUnconfirmed{LeaseID: "mailbox-steer-4", ActivePromptID: "prompt-4", Message: "lost ack"},
 	}
 	for _, want := range events {
 		encoded, err := json.Marshal(want)

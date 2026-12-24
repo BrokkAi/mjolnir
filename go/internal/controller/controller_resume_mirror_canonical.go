@@ -48,6 +48,53 @@ func restoreQueue(queuedPrompts *[]core.CanonicalQueuedPrompt, wakePrompts map[s
 	return droppedWakes
 }
 
+// Legacy mirrors kept wake payloads separately at the mirror cut. A wake
+// may already have left the queue by the projection frontier. Use the same
+// evidence when deciding whether a later wake lost its payload.
+func appendLegacyQueuedWakes(sessionID string, projection *core.MaterializedSession, activeToSettle, settledCommandID string,
+	queued *[]core.CanonicalQueuedPrompt, wakePrompts map[string][]json.RawMessage,
+) (func(string) bool, error) {
+	consumed, err := store.TerminalOrDiscardedCommandIDs(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	completedTurns, err := store.CompletedTurnCommandIDs(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(consumed, completedTurns)
+	if projection != nil {
+		for _, item := range projection.Transcript {
+			if id, ok := strings.CutPrefix(item.StableID, core.HarnessTurnItemPrefix); ok {
+				consumed[id] = struct{}{}
+			}
+		}
+		if outcome := projection.LastTurnOutcome; outcome != nil {
+			consumed[outcome.CommandID] = struct{}{}
+		}
+	}
+	wakeStillQueued := func(id string) bool {
+		if id == activeToSettle || id == settledCommandID {
+			return false
+		}
+		if projection != nil && projection.ActiveTurn != nil && projection.ActiveTurn.BelongsTo(id) {
+			return false
+		}
+		_, used := consumed[id]
+		return !used
+	}
+	for _, id := range slices.Sorted(maps.Keys(wakePrompts)) {
+		blocks := wakePrompts[id]
+		if len(blocks) == 0 || !wakeStillQueued(id) || slices.ContainsFunc(*queued, func(p core.CanonicalQueuedPrompt) bool {
+			return p.CommandID == id
+		}) {
+			continue
+		}
+		*queued = append(*queued, core.CanonicalQueuedPrompt{CommandID: id, Content: slices.Clone(blocks)})
+	}
+	return wakeStillQueued, nil
+}
+
 func readMirrorWorkerFields(sessionDir string, manifest *checkpoint.Manifest) (core.SyncWorkerFields, error) {
 	var file *checkpoint.ManifestFile
 	for index := range manifest.Files {
@@ -213,19 +260,12 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 	}
 	droppedWakes := restoreQueue(&canonical.QueuedPrompts, fields.Mailbox.WakePrompts)
 	seedMailbox := cloneCanonicalMailbox(fields.Mailbox.Mailbox)
+	var wakeStillQueued func(string) bool
 	if fields.QueuedPrompts == nil {
-		// Legacy mirrors recorded queued wakes separately. The projection
-		// now contains only the visible queue, so restore missing wakes here.
-		for _, id := range slices.Sorted(maps.Keys(fields.Mailbox.WakePrompts)) {
-			blocks := fields.Mailbox.WakePrompts[id]
-			if len(blocks) == 0 || slices.ContainsFunc(canonical.QueuedPrompts, func(p core.CanonicalQueuedPrompt) bool {
-				return p.CommandID == id
-			}) {
-				continue
-			}
-			canonical.QueuedPrompts = append(canonical.QueuedPrompts, core.CanonicalQueuedPrompt{
-				CommandID: id, Content: slices.Clone(blocks),
-			})
+		wakeStillQueued, err = appendLegacyQueuedWakes(sessionID, &projection, activeToSettle, settledCommandID,
+			&canonical.QueuedPrompts, fields.Mailbox.WakePrompts)
+		if err != nil {
+			return MirrorCanonical{}, err
 		}
 		if activeToSettle != "" && core.IsRestartContinuation(activeToSettle) {
 			// A legacy mirror may have captured context under an earlier
@@ -273,7 +313,7 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 			// A wake accepted after a legacy mirror's cut has no payload
 			// in that mirror and no queue entry in the projection.
 			_, dropped := droppedWakes[carrier]
-			late := fields.QueuedPrompts == nil && delivery.AcceptedOrdinal != nil && *delivery.AcceptedOrdinal > fields.Ordinal
+			late := fields.QueuedPrompts == nil && delivery.AcceptedOrdinal != nil && *delivery.AcceptedOrdinal > fields.Ordinal && wakeStillQueued(carrier)
 			if queued[carrier] || (!dropped && !late) {
 				continue
 			}

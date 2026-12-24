@@ -1129,6 +1129,16 @@ type RuntimeEventMailboxSteerRejected struct {
 	ActivePromptID string `json:"active_prompt_id"`
 }
 
+// RuntimeEventMailboxSteerUnconfirmed: the bridge lost or failed to
+// acknowledge a leased mid-turn mailbox steer (for example on a turn-end
+// timeout, unexpected RPC error, or bridge restart); the events are recorded
+// as unconfirmed and are not automatically replayed.
+type RuntimeEventMailboxSteerUnconfirmed struct {
+	LeaseID        string `json:"lease_id"`
+	ActivePromptID string `json:"active_prompt_id"`
+	Message        string `json:"message"`
+}
+
 type RuntimeEventCloseApplied struct {
 	RequestID string `json:"request_id"`
 }
@@ -1192,6 +1202,7 @@ func (RuntimeEventSteerReturned) isRuntimeEvent()                 {}
 func (RuntimeEventMailboxSteerApplied) isRuntimeEvent()           {}
 func (RuntimeEventMailboxSteerReturned) isRuntimeEvent()          {}
 func (RuntimeEventMailboxSteerRejected) isRuntimeEvent()          {}
+func (RuntimeEventMailboxSteerUnconfirmed) isRuntimeEvent()       {}
 func (RuntimeEventCloseApplied) isRuntimeEvent()                  {}
 func (RuntimeEventHarnessRestarting) isRuntimeEvent()             {}
 func (RuntimeEventStopped) isRuntimeEvent()                       {}
@@ -1419,6 +1430,11 @@ func (v RuntimeEventMailboxSteerRejected) MarshalJSON() ([]byte, error) {
 	return agentTaggedJSON("type", "mailbox_steer_rejected", body(v))
 }
 
+func (v RuntimeEventMailboxSteerUnconfirmed) MarshalJSON() ([]byte, error) {
+	type body RuntimeEventMailboxSteerUnconfirmed
+	return agentTaggedJSON("type", "mailbox_steer_unconfirmed", body(v))
+}
+
 func (v RuntimeEventCloseApplied) MarshalJSON() ([]byte, error) {
 	type body RuntimeEventCloseApplied
 	return agentTaggedJSON("type", "close_applied", body(v))
@@ -1516,6 +1532,8 @@ func UnmarshalRuntimeEvent(data []byte) (RuntimeEvent, error) {
 		return agentDecodeInto[RuntimeEventMailboxSteerReturned, RuntimeEvent](data)
 	case "mailbox_steer_rejected":
 		return agentDecodeInto[RuntimeEventMailboxSteerRejected, RuntimeEvent](data)
+	case "mailbox_steer_unconfirmed":
+		return agentDecodeInto[RuntimeEventMailboxSteerUnconfirmed, RuntimeEvent](data)
 	case "close_applied":
 		return agentDecodeInto[RuntimeEventCloseApplied, RuntimeEvent](data)
 	case "harness_restarting":

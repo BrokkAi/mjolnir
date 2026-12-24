@@ -4778,6 +4778,45 @@ func TestCheckpointWakeRecordsAlreadyQueuedRuntimeEventsFirst(t *testing.T) {
 	runtimeRelayJoinOk(t, coordinator, "relay coordinator")
 }
 
+func TestHarnessRestartRetiresUnconfirmedMailboxSteerBeforeRecovery(t *testing.T) {
+	durable := runtimeRelayOpen(t, t.TempDir(), "1.0.0")
+	durable.SetSteeringDeliveryMode(core.HarnessKindDsh, false)
+	durable.SetSteeringSupported(rtBool(true))
+	durable.SetAutomaticSteering(true)
+	durable.setAcpReady(true)
+	runtimeRelayTestsSubmit(t, durable, "turn-active-1", runtimeRelayTestsPrompt("work"))
+	inFlight := map[string]core.RelayCommand{}
+	runtimeRelayClaimInto(t, durable, inFlight)
+	mail := mailboxFixtureEvent("message", true)
+	runtimeRelayTestsSubmit(t, durable, "deliver-mail-1", core.RelayCommandDeliverMailboxEvent{Event: mail})
+	if rtMust(durable.ClaimPendingMailboxSteer(true)) == nil {
+		t.Fatal("missing mailbox steer before restart")
+	}
+	relay := newTestRelayCell(t, durable)
+	runtimeRelayRecord(t, relay, inFlight, core.RuntimeEventHarnessRestarting{Message: "bridge exited"})
+	events := runtimeRelayLockedEvents(t, relay)
+	if !slices.ContainsFunc(events, func(e core.RelayEvent) bool {
+		delivery, ok := e.Observation.(core.RelayObservationMailboxEventsDelivered)
+		return ok && delivery.Path == core.MailboxDeliveryPathSteering && delivery.Unconfirmed &&
+			delivery.Message != nil && slices.Equal(delivery.EventKeys, []string{mail.Key})
+	}) {
+		t.Fatal("restart did not journal the uncertain send")
+	}
+	runtimeRelayRecord(t, relay, inFlight, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
+	relay.Write(func(guard *DurableRelay) {
+		rtEqual(t, len(guard.snapshot.PendingMailboxEvents), 0)
+		if _, ok := guard.snapshot.DeliveredMailboxEventKeys[mail.Key]; !ok {
+			t.Fatal("missing mailbox deduplication key after restart")
+		}
+		claimed := rtMust(guard.ClaimPendingCommands(true))
+		rtEqual(t, len(claimed), 1)
+		rtEqual(t, claimed[0].CommandID, core.RestartContinuationID("turn-active-1"))
+		if claimed[0].HiddenPromptContext != nil || rtMust(guard.ClaimPendingMailboxSteer(true)) != nil {
+			t.Fatal("recovery replayed the uncertain mailbox send")
+		}
+	})
+}
+
 func TestMailboxSteerDispatchUsesOnePermitAndNoDurableCommand(t *testing.T) {
 	temp := t.TempDir()
 	durable := runtimeRelayOpen(t, temp, "1.0.0")

@@ -587,11 +587,21 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			if observation.Path == core.MailboxDeliveryPathSteering || observation.Steering != nil {
 				path = core.ProjectedMailboxPathSteering
 			}
-			mutation.MailboxDeliveries = append(mutation.MailboxDeliveries, core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
-				EventKeys: append([]string{}, observation.EventKeys...),
-				Path:      path,
-				Ordinal:   event.Ordinal,
-			})
+			keys := append([]string{}, observation.EventKeys...)
+			if observation.Unconfirmed {
+				mutation.MailboxDeliveries = append(mutation.MailboxDeliveries, core.MaterializedMailboxDeliveryEventUnconfirmed{
+					EventKeys: keys, Path: path, Ordinal: event.Ordinal,
+				})
+				text := "Mailbox steering delivery was not confirmed; messages were not replayed."
+				if observation.Message != nil && strings.TrimSpace(*observation.Message) != "" {
+					text = *observation.Message
+				}
+				pushSystem(mutation, event, text)
+			} else {
+				mutation.MailboxDeliveries = append(mutation.MailboxDeliveries, core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
+					EventKeys: keys, Path: path, Ordinal: event.Ordinal,
+				})
+			}
 		case core.MailboxDeliveryPathWake:
 		}
 		deliveredMessages(index, event, observation.Events, mutation)
@@ -843,9 +853,14 @@ func projectCommandStarted(
 			recordMessageTextAtMs(mutation, entry.QueuedAtMs)
 		}
 		setExecution(mutation, core.MaterializedExecutionStateRunning{StartedAtMs: startedAtMs})
+		acceptedOrdinal := entry.AcceptedOrdinal
+		if acceptedOrdinal == nil && core.CarriesMailboxWake(commandID) && observation.AcceptedOrdinal != nil {
+			ordinal := *observation.AcceptedOrdinal
+			acceptedOrdinal = &ordinal
+		}
 		turn := &core.MaterializedTurn{
 			CommandID:         commandID,
-			AcceptedOrdinal:   entry.AcceptedOrdinal,
+			AcceptedOrdinal:   acceptedOrdinal,
 			TurnStartPosition: event.Ordinal,
 			StartedAtMs:       startedAtMs,
 		}

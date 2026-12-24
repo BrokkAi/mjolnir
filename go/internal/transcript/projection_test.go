@@ -1711,6 +1711,66 @@ func TestMailboxWakeStartsWithoutVisibleQueueEntry(t *testing.T) {
 	}
 }
 
+func TestHiddenMailboxWakePreservesTurnID(t *testing.T) {
+	session := core.MaterializedSessionEmpty("session")
+	const id = "mailbox-wake-question"
+	message := projectionMailboxEvent("parent:1", "parent", true, 10, core.MailboxEventBodyParentMessage{Text: "Check the review."})
+	projectionApplyObservation(t, &session, projectionQueued(id, core.RelayCommandMailboxWake{Events: []core.MailboxEvent{message}}, 10))
+	accepted := session.AppliedEventOrdinal
+	projectionApplyObservation(t, &session, core.RelayObservationCommandStarted{
+		CommandID: id, StartedAtMs: 20, AcceptedOrdinal: &accepted,
+	})
+	if turn := session.ActiveTurn; turn == nil || turn.AcceptedOrdinal == nil || *turn.AcceptedOrdinal != accepted {
+		t.Fatalf("active turn = %#v, want acceptance %d", turn, accepted)
+	}
+	question := projectionEvent(t, &session, core.RelayObservationElicitationRequested{
+		Request: core.ElicitationRequest{ID: "question", Message: "Continue?", Fields: []core.ElicitationField{}},
+	})
+	mutation := projectionApply(t, &session, question)
+	if !slices.ContainsFunc(mutation.APIEvents, func(event core.ApiEventData) bool {
+		input, ok := event.(core.ApiEventDataInputRequired)
+		return ok && input.TurnID != nil && *input.TurnID == accepted
+	}) {
+		t.Fatalf("API events = %#v, want input for turn %d", mutation.APIEvents, accepted)
+	}
+	projectionApplyObservation(t, &session, projectionPromptCompleted(id, "end_turn"))
+	if outcome := session.LastTurnOutcome; outcome == nil || outcome.AcceptedOrdinal == nil || *outcome.AcceptedOrdinal != accepted {
+		t.Fatalf("turn outcome = %#v, want acceptance %d", outcome, accepted)
+	}
+}
+
+func TestUnconfirmedMailboxSteeringShowsMailAndWarning(t *testing.T) {
+	message := projectionMailboxEvent("parent:1", "parent", true, 10, core.MailboxEventBodyParentMessage{Text: "Check the review."})
+	for _, msg := range []string{"The worker lost the steering acknowledgement.", "  "} {
+		session := core.MaterializedSessionEmpty("session")
+		event := projectionEvent(t, &session, core.RelayObservationMailboxEventsDelivered{
+			Path: core.MailboxDeliveryPathSteering, EventKeys: []string{message.Key}, Events: []core.MailboxEvent{message},
+			Unconfirmed: true, Message: &msg,
+		})
+		mutation := projectionApply(t, &session, event)
+		want := core.MaterializedMailboxDeliveryEventUnconfirmed{
+			EventKeys: []string{message.Key}, Path: core.ProjectedMailboxPathSteering, Ordinal: event.Ordinal,
+		}
+		if len(mutation.MailboxDeliveries) != 2 || !reflect.DeepEqual(mutation.MailboxDeliveries[1], want) {
+			t.Fatalf("deliveries = %#v", mutation.MailboxDeliveries)
+		}
+		if projectionFindItem(&session, core.MessageItemID(message.Key)) == nil {
+			t.Fatalf("missing message in %#v", session.Transcript)
+		}
+		warning := msg
+		if strings.TrimSpace(msg) == "" {
+			warning = "Mailbox steering delivery was not confirmed; messages were not replayed."
+		}
+		if !slices.ContainsFunc(session.Transcript, func(item *core.TranscriptItem) bool {
+			text, ok := projectionSystemText(item)
+			return ok && text == warning
+		}) {
+			t.Fatalf("missing warning %q in %#v", warning, session.Transcript)
+		}
+		assertNoMailboxUserRows(t, &session)
+	}
+}
+
 func TestDirectMailboxSteeringKeepsTurnAndQueue(t *testing.T) {
 	session := core.MaterializedSessionEmpty("session")
 	projectionApplyObservation(t, &session, projectionStarted("mailbox-wake-first", 10))

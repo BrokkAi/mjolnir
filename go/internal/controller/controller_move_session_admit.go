@@ -455,6 +455,15 @@ func (c *Controller) moveMirrorQueue(operation *core.MoveOperation) ([]core.Cano
 		}
 	}
 	restoreQueue(&queued, fields.Mailbox.WakePrompts)
+	if fields.QueuedPrompts == nil && len(fields.Mailbox.WakePrompts) > 0 {
+		projection, _, err := store.LoadMaterializedSessionWithGeneration(id)
+		if err != nil {
+			return nil, nil, err
+		}
+		if _, err := appendLegacyQueuedWakes(id, projection, "", "", &queued, fields.Mailbox.WakePrompts); err != nil {
+			return nil, nil, err
+		}
+	}
 	mailbox := cloneCanonicalMailbox(fields.Mailbox.Mailbox)
 	if fields.QueuedPrompts != nil {
 		if !(operation.QueueAdmissionStarted && adoptConfirmedMirrorReplayIDs(operation.AcceptedPreparation, queued, &mailbox)) {
