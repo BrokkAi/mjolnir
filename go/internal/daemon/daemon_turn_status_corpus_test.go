@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -446,7 +447,7 @@ func TestTurnStatusCorpus(t *testing.T) {
 			if !ok {
 				t.Fatalf("%s: the viewer has no row %s", c.Name, id)
 			}
-			api := server.ApiSessionFromViewer(row)
+			api := server.ApiSessionFromViewer(row, l10n.Localizer{})
 			verdict := verdictOf(t, &runtime, id)
 			apiWire := map[string]json.RawMessage{}
 			if err := json.Unmarshal([]byte(jsonOf(api)), &apiWire); err != nil {

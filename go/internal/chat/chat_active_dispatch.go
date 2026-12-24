@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/cli/browser"
@@ -31,7 +32,7 @@ func (c *ActiveChat) HandleEvent(event tea.Msg) ChatEventOutcome {
 // conversation consumed it and whatever action it asks the host to take.
 func (c *ActiveChat) HandleEventResult(event tea.Msg) EventResult[ChatEventOutcome] {
 	c.selectElicitationSurface(ElicitationSurfaceConversation)
-	return c.handleSurfaceEvent(event)
+	return c.handleSurfaceEvent(event, time.Now())
 }
 
 // HandleTranscriptEventResult handles an event while the host's keyboard
@@ -59,18 +60,18 @@ func (c *ActiveChat) HandleTranscriptEventResult(event tea.Msg) EventResult[Chat
 }
 
 // HandleElicitationEvent: the host routes notification input through the
-// same action dispatcher.
-func (c *ActiveChat) HandleElicitationEvent(event tea.Msg) EventResult[ChatEventOutcome] {
+// same action dispatcher. now is the host's click clock.
+func (c *ActiveChat) HandleElicitationEvent(event tea.Msg, now time.Time) EventResult[ChatEventOutcome] {
 	// Geometry belongs to this dialog instance, so a newly arrived form
 	// cannot consume keys against the previous form's card rectangle.
 	if !c.ElicitationInputAvailableIn(ElicitationSurfaceNotification) {
 		return EventResult[ChatEventOutcome]{}
 	}
 	c.selectElicitationSurface(ElicitationSurfaceNotification)
-	return c.handleSurfaceEvent(event)
+	return c.handleSurfaceEvent(event, now)
 }
 
-func (c *ActiveChat) handleSurfaceEvent(event tea.Msg) EventResult[ChatEventOutcome] {
+func (c *ActiveChat) handleSurfaceEvent(event tea.Msg, now time.Time) EventResult[ChatEventOutcome] {
 	var action ChatAction
 	switch event := event.(type) {
 	case tea.KeyMsg:
@@ -78,12 +79,12 @@ func (c *ActiveChat) handleSurfaceEvent(event tea.Msg) EventResult[ChatEventOutc
 	case tea.PasteMsg:
 		action = c.handleTerminalPaste(event.Content)
 	case tea.MouseMsg:
-		action = c.HandleMouse(event)
+		action = c.handleMouseAt(event, now)
 	default:
 		// Resize and focus changes are handled by the host's geometry.
 		action = ChatActionNone{}
 	}
-	consumed := c.eventConsumed(event, action)
+	consumed := c.eventConsumed(event, action, now)
 	dispatched := c.dispatch(action)
 	c.dispatchComposerRequests()
 	c.dispatchEarlierHistory()
@@ -258,18 +259,19 @@ func (c *ActiveChat) dispatch(action ChatAction) ChatEventOutcome {
 			queueChatRemoteOperation(c.remote.operations(), operation, c.ChatState)
 		}
 	case ChatActionPrompt:
+		// Sending emptied the composer, so the prompt fits there again.
 		images := c.submittingImages
 		c.submittingImages = nil
 		files := c.submittingFiles
 		c.submittingFiles = nil
 		if len(images) > 0 && !c.promptImagesSupported {
-			restoreUnsentPrompt(c.ChatState, PromptPayload{Text: action.Text, Images: images, Files: files})
+			_ = restoreUnsentPrompt(c.ChatState, PromptPayload{Text: action.Text, Images: images, Files: files})
 			c.SetNotice(imageCapabilityNotice.T())
 			return ChatEventOutcomeHandled{}
 		}
 		commandID, ok := c.commandID("prompt")
 		if !ok {
-			restoreUnsentPrompt(c.ChatState, PromptPayload{Text: action.Text, Images: images, Files: files})
+			_ = restoreUnsentPrompt(c.ChatState, PromptPayload{Text: action.Text, Images: images, Files: files})
 			return ChatEventOutcomeHandled{}
 		}
 		queueChatRemoteOperation(c.remote.operations(), chatRemoteOperationPrompt{

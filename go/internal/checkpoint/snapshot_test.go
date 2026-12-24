@@ -495,6 +495,98 @@ func TestLiveCaptureKeepsAConflictedSubmodule(t *testing.T) {
 	}
 }
 
+// Hard-won: #2403: restoring a live copy of a raw checkout staged the deletion of every submodule.
+func TestLiveCaptureRestoresTheSubmodulesOfTheIndex(t *testing.T) {
+	t.Parallel()
+	edit := func(checkout string) {
+		snapMustDo(os.WriteFile(filepath.Join(checkout, "file"), []byte("edited\n"), 0o644))
+	}
+	for name, change := range map[string]struct {
+		make func(checkout, next string)
+		// ignored is whether .gitmodules tells Git to ignore the submodule.
+		ignored bool
+		// lost is whether a 3.15.0 capture left no trace of the change.
+		lost bool
+	}{
+		"unchanged":         {make: func(string, string) {}},
+		"file edited":       {make: func(checkout, _ string) { edit(checkout) }},
+		"submodule deleted": {make: func(checkout, _ string) { snapGit(checkout, "rm", "sub") }},
+		"only the gitlink deleted": {lost: true, make: func(checkout, _ string) {
+			snapGit(checkout, "rm", "--cached", "sub")
+		}},
+		"only the gitlink moved": {lost: true, make: func(checkout, next string) {
+			snapGit(checkout, "update-index", "--cacheinfo", "160000,"+next+",sub")
+		}},
+		// Git leaves an ignored submodule's change out of a stash it applies.
+		"ignored gitlink deleted and edit staged": {ignored: true, make: func(checkout, _ string) {
+			snapGit(checkout, "rm", "--cached", "sub")
+			edit(checkout)
+			snapGit(checkout, "add", "file")
+		}},
+	} {
+		for mode, capture := range map[string]struct{ managed, cutoff, old bool }{
+			"raw":                   {},
+			"raw, saved by 3.15.0":  {old: true},
+			"raw with a cutoff":     {cutoff: true},
+			"managed":               {managed: true},
+			"managed with a cutoff": {managed: true, cutoff: true},
+		} {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+				// Windows limits the length of a Git directory's path.
+				r := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+				module := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+				addSubmodule(r, module)
+				if change.ignored {
+					snapGit(r.checkout, "config", "-f", ".gitmodules", "submodule.sub.ignore", "all")
+					snapGit(r.checkout, "commit", "-am", "ignore the submodule")
+					snapGit(r.checkout, "push", "origin", "main")
+				}
+				snapGit(module.checkout, "commit", "--allow-empty", "-m", "next")
+				next := snapGit(module.checkout, "rev-parse", "HEAD")
+				snapGit(r.checkout, "worktree", "add", "--detach", "linked")
+				trees := []string{".", "linked"}
+				index := func(checkout string) string { return snapGit(checkout, "ls-files", "--stage") }
+				want := map[string]string{}
+				for _, tree := range trees {
+					checkout := filepath.Join(r.checkout, tree)
+					want[tree] = index(checkout)
+					change.make(checkout, next)
+					if !capture.old || !change.lost {
+						want[tree] = index(checkout)
+					}
+				}
+				var cutoff *[]string
+				if capture.cutoff {
+					cutoff = &[]string{snapGit(r.checkout, "rev-parse", "HEAD")}
+				}
+				snapshot := snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"),
+					nil, nil, cutoff, false, capture.managed))
+				if capture.old {
+					metadata := &snapshot.Metadata
+					metadata.IndexGitlinks, metadata.HasUncommittedState = nil, metadata.WorkingState != nil
+					for number := range metadata.Worktrees {
+						tree := &metadata.Worktrees[number]
+						tree.IndexGitlinks, tree.HasUncommittedState = nil, tree.WorkingState != nil
+					}
+				}
+				saved := snapMust(json.Marshal(snapshot.Metadata))
+				snapshot.Metadata = WorkspaceSnapshotMetadata{}
+				snapMustDo(json.Unmarshal(saved, &snapshot.Metadata))
+
+				restored := r.provision("restored")
+				snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored))
+
+				for _, tree := range trees {
+					if got := index(filepath.Join(restored, tree)); got != want[tree] {
+						t.Errorf("the restored index of %s:\n%s\nwant:\n%s", tree, got, want[tree])
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestLiveCaptureOriginExclusionsAndOfflineNotice(t *testing.T) {
 	t.Parallel()
 	r := newSnapRepo(t)

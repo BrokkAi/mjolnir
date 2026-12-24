@@ -954,6 +954,8 @@ type RuntimeEventClaudeTurnResult struct {
 
 type RuntimeEventElicitationRequested struct {
 	Request ElicitationRequest `json:"request"`
+	// Words is the request's texts in pieces, when Mjolnir asks it itself.
+	Words *ElicitationWords `json:"words,omitempty"`
 }
 
 type RuntimeEventGuardianReviewed struct {

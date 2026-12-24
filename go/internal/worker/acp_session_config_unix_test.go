@@ -6,6 +6,7 @@
 package worker
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -125,12 +127,25 @@ func TestWorkerOwnedModelRecoverySurvivesAdoptionUntilAnswerOrBridgeExit(t *test
 		if len(cut.Questions) != 1 || cut.Questions[0].ID != request.ID {
 			t.Fatalf("questions %+v", cut.Questions)
 		}
-		adopted, err := transcript.MaterializedSessionFromLiveBaseline(&cut)
+		// The daemon reads the cut from its JSON.
+		var read core.LiveSessionBaseline
+		if encoded, err := json.Marshal(cut); err != nil {
+			t.Fatal(err)
+		} else if err := json.Unmarshal(encoded, &read); err != nil {
+			t.Fatal(err)
+		}
+		adopted, err := transcript.MaterializedSessionFromLiveBaseline(&read)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(adopted.PendingElicitations) != 1 || adopted.PendingElicitations[0].ID != request.ID {
 			t.Fatalf("pending %+v", adopted.PendingElicitations)
+		}
+		// The words were on an event the adoption does not replay.
+		french := l10n.For("fr")
+		if shown := adopted.QuestionsIn(french).PendingElicitations[0]; *shown.Title != french.T("Choose a replacement") ||
+			*shown.Title == *request.Title || shown.Message == request.Message || *shown.Description == *request.Description {
+			t.Fatalf("the adopted question reads in French %+v", shown)
 		}
 		if answer {
 			sessionConfigAnswerRecovery(t, runtime.commands, request.ID, core.ElicitationResponse{

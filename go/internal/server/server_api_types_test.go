@@ -12,6 +12,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -22,7 +23,7 @@ func TestApiSessionExposesALaunchFailureReasonOnlyWhenTheSessionErrored(t *testi
 	// A running session that carries an internal error still only flags it;
 	// it never puts the raw text on the wire.
 	snapshot := ViewerSnapshotFromConfigState(&config, &state, 1)
-	running := ApiSessionFromViewer(firstSession(&snapshot))
+	running := ApiSessionFromViewer(firstSession(&snapshot), l10n.Localizer{})
 	if !running.HasError {
 		t.Fatal("the running session still flags an error")
 	}
@@ -41,7 +42,7 @@ func TestApiSessionExposesALaunchFailureReasonOnlyWhenTheSessionErrored(t *testi
 	// a client sees why instead of a bare state.
 	state.Sessions.GetMut("session-1").State = core.SessionStateError
 	snapshot = ViewerSnapshotFromConfigState(&config, &state, 1)
-	failed := ApiSessionFromViewer(firstSession(&snapshot))
+	failed := ApiSessionFromViewer(firstSession(&snapshot), l10n.Localizer{})
 	const reason = "secret-token at /highly/secret/codex"
 	if failed.Error == nil || *failed.Error != reason {
 		t.Fatalf("a failed launch surfaces its recorded reason: %v", failed.Error)

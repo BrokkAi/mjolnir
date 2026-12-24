@@ -249,6 +249,10 @@ func TestAWarningWithAFieldTheReaderDoesNotKnowVerifiesAndTravelsAsWritten(t *te
 			outcome, ok := completed.Outcome.(RelayCommandOutcomePrompt)
 			return ok && outcome.Diagnostic.Message == "disk is nearly full"
 		}},
+		{`{"type":"elicitation_requested","data":{"request":{"id":"form-1","message":"disk is nearly full","fields":[]},` + later + `}}`, func(read RelayObservation) bool {
+			asked, ok := read.(RelayObservationElicitationRequested)
+			return ok && asked.Request.Message == "disk is nearly full"
+		}},
 	} {
 		observationTravelsAsWritten(t, json.RawMessage(test.observation), test.read)
 	}
