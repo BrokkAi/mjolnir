@@ -1769,25 +1769,16 @@ func waitForStartedWorker(ctx context.Context, sessions client.SessionControl, s
 	if err != nil {
 		return &wakeNotReady{value: fmt.Sprintf("the restarted session did not reattach: %s", errorChainText(err))}
 	}
-	_, err = waitForReadyWorker(ctx, &handle, deadline)
-	return err
-}
-
-// waitForReadyWorker waits until the session's worker takes prompts, and
-// answers what it says of itself then.
-func waitForReadyWorker(ctx context.Context, handle *client.SessionHandle, deadline time.Time) (*core.RelayOperationalState, error) {
 	for {
 		view := handle.View()
-		if view.Connected && view.Snapshot != nil {
-			if operational := view.Snapshot.Operational.Get(); operational.NativeSessionIsReady() {
-				return operational, nil
-			}
+		if view.Connected && view.Snapshot != nil && view.Snapshot.Operational.Get().NativeSessionIsReady() {
+			return nil
 		}
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return err
 		}
 		if !time.Now().Before(deadline) {
-			return nil, &wakeNotReady{value: fmt.Sprintf("the session was not ready for a prompt within %d seconds", int64(unparkAttachTimeout/time.Second))}
+			return &wakeNotReady{value: fmt.Sprintf("the restarted session was not ready for a prompt within %d seconds", int64(unparkAttachTimeout/time.Second))}
 		}
 		changed, cancel := context.WithTimeout(ctx, startPoll)
 		_, _ = handle.Changed(changed)

@@ -644,8 +644,8 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 				session.PendingElicitations = append(session.PendingElicitations, question.SessionRequest())
 			}
 		}
-		// The agent of a parked session says whether it takes images once it
-		// runs; submitHumanPrompt checks the prompt then.
+		// Only a running agent says whether it takes images. An image wakes a
+		// parked session like any prompt, and its agent answers for itself.
 		session.PromptImagesSupported = live != nil && live.AcceptsPromptImages() ||
 			session.State == core.SessionStateParked.AsStr() && !controllerArg.State.IsSubagentSession(session.ID)
 		_, session.Waking = metadata.WakingSessions[session.ID]

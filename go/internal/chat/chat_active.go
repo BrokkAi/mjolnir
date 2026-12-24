@@ -824,8 +824,8 @@ func (c *ChatState) setParked(parked bool) {
 	if parked {
 		c.connectionFeedback = nil
 		c.setTranscriptLoading(false)
-		// The agent says whether it takes images once it runs. The daemon
-		// checks the prompt that starts it.
+		// Only a running agent says whether it takes images. An image wakes the
+		// session like any prompt, and its agent answers for itself.
 		c.setPromptImagesSupported(true)
 		c.clearContextSupported = false
 		c.acpSurface.SetAgentCommands(nil)

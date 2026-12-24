@@ -26299,7 +26299,6 @@
     },
     "this session does not support image prompts": {
       "in": [
-        "internal/daemon/daemon_state.go",
         "internal/server/server_handlers.go",
         "internal/server/server_validation.go"
       ]

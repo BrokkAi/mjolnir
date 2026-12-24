@@ -1667,17 +1667,6 @@ func (r *RuntimeState) deliverQueuedSessionMessage(ctx context.Context, sessionI
 }
 
 func (r *RuntimeState) submitHumanPrompt(ctx context.Context, sessionID string, handle *client.SessionHandle, commandID string, prompt []schema.ContentBlock, historyText *string, dismissPriorityItem *string) (uint64, error) {
-	if slices.ContainsFunc(prompt, func(block schema.ContentBlock) bool { return block.Image != nil }) {
-		// Only a running agent says whether it takes images, and the prompt may
-		// have been written while the session was parked.
-		operational, err := waitForReadyWorker(ctx, handle, time.Now().Add(unparkAttachTimeout))
-		if err != nil {
-			return 0, err
-		}
-		if !operational.AcceptsPromptImages() {
-			return 0, core.RefusalPreconditionf("this session does not support image prompts")
-		}
-	}
 	if historyText != nil {
 		store.EnqueueUserPrompt(sessionID, commandID, *historyText)
 	}
