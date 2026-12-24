@@ -408,7 +408,7 @@ func TestMoveRollbackRestoresReportPointerWithoutChangingDestinationLedger(t *te
 	destinationDir := "/destination/report"
 	must(RecordSubagentReportDir(owned.ID, sourceDir))
 	moving := moveTestOperation(&owned)
-	must(AcceptMoveOperation(&moving, true))
+	must(AcceptMoveOperation(&moving, true, nil))
 	loadedMove, err := LoadMoveOperation(owned.ID)
 	must(err)
 	if loadedMove == nil || loadedMove.SourceReport == nil || loadedMove.SourceReport.Directory == nil || *loadedMove.SourceReport.Directory != sourceDir {
@@ -489,14 +489,14 @@ func TestMoveRollbackRestoresReportPointerWithoutChangingDestinationLedger(t *te
 	})
 	must(err)
 	moving.SourceReport = nil
-	must(AcceptMoveOperation(&moving, true))
+	must(AcceptMoveOperation(&moving, true, nil))
 	loadedMove, err = LoadMoveOperation(owned.ID)
 	must(err)
 	if loadedMove.SourceReport == nil || loadedMove.SourceReport.Directory != nil {
 		t.Fatalf("saved nil source report = %+v", loadedMove.SourceReport)
 	}
 	moving.SourceReport = nil // An older retained Move has no saved field.
-	must(AcceptMoveOperation(&moving, false))
+	must(AcceptMoveOperation(&moving, false, nil))
 	loadedMove, err = LoadMoveOperation(owned.ID)
 	must(err)
 	if loadedMove.SourceReport != nil {
@@ -533,7 +533,7 @@ func TestSupersededMoveRestoresExactSourceReport(t *testing.T) {
 	must(RecordSubagentReportDir(owned.ID, "/source/historical"))
 	must(RecordSubagentReportDir(owned.ID, "/source/active"))
 	move := moveTestOperation(&owned)
-	must(AcceptMoveOperation(&move, true))
+	must(AcceptMoveOperation(&move, true, nil))
 	sourceRecord := owned
 	owned.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers/destination", owned.ID))}
 	must(SaveSession(&owned))

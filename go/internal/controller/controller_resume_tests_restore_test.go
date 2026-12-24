@@ -310,9 +310,7 @@ exit 0
 		source := store.CheckpointTestSession(sessionID)
 		source.ResourceAllocation = savedSize
 		source.AdditionalMounts = savedMounts
-		operation := SourceRecoveryOperation(&source)
-		operation.RecoverySession = &source
-		if notice, ok := moveDestinationNotice(core.TargetTemplateLocalBare{}, &operation); ok {
+		if notice, ok := moveDestinationNotice(core.TargetTemplateLocalBare{}, &source); ok {
 			moveNotice = append(moveNotice, notice)
 		}
 	}
