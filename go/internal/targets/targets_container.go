@@ -253,8 +253,9 @@ func InspectPodmanWorkspaceStorage(locator *core.TargetsTargetLocator, sessionID
 			if err != nil {
 				return core.TargetsPodmanWorkspaceLocator{}, err
 			}
+			// Podman reports the source without the `..` a configured root may have.
 			if configured.EffectiveKind() == core.TargetsPodmanWorkspaceLocatorHostPath &&
-				libSamePath(configured.Path, source) {
+				path.Clean(configured.Path) == source {
 				return configured, nil
 			}
 			return core.TargetsPodmanWorkspaceLocator{}, &UnmanagedWorkspaceDirectoryError{Path: source, Root: path.Dir(source)}

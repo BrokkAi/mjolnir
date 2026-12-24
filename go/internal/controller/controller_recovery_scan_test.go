@@ -1371,7 +1371,7 @@ func TestActingOnAnotherOrUnknownInstanceRequiresTheExplicitFlag(t *testing.T) {
 	requireNoError(t, requireInstanceAccess(&legacy, "qa", true))
 }
 
-// Hard-won: 4f38727b: orphan destruction left the Podman workspace volume behind
+// Hard-won: 4f38727b: removing a recovered worker left its Podman workspace volume behind
 func TestClosingAnAdoptedPodmanWorkerRemovesItsWorkspaceVolume(t *testing.T) {
 	// The target's settings no longer say that the workspace is in a volume;
 	// the container does (#2444).

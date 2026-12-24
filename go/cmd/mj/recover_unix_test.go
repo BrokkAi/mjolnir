@@ -68,7 +68,7 @@ func TestRecoverAdoptsARenamedTargetsWorkerAndSaysWhatItGuessed(t *testing.T) {
 			t.Parallel()
 			recover, mark, _ := recoverFixture(t, map[string]core.TargetTemplate{"box-a": test.first, "box-b": test.second})
 			// The first scan starts the daemon and names this instance.
-			stdout, _ := recover("scan", "--json")
+			stdout, _, _ := recover("scan", "--json")
 			var scan core.RecoveryScan
 			if err := json.Unmarshal([]byte(stdout), &scan); err != nil {
 				t.Fatal(err)
@@ -79,8 +79,8 @@ func TestRecoverAdoptsARenamedTargetsWorkerAndSaysWhatItGuessed(t *testing.T) {
 				metadata, adopt = "v1 resource; profile and bundle unknown", append(adopt, "--profile", "codex", "--bundle", "project")
 			}
 
-			stdout, stderr := recover("scan")
-			if want := sessionID + "\tbox-a\tthis instance\t" + metadata + "\n"; stdout != want {
+			stdout, stderr, ok := recover("scan")
+			if want := sessionID + "\tbox-a\tthis instance\t" + metadata + "\n"; !ok || stdout != want {
 				t.Errorf("scan printed %q, want %q", stdout, want)
 			}
 			warned, adopting := test.chosen, ""
@@ -91,8 +91,8 @@ func TestRecoverAdoptsARenamedTargetsWorkerAndSaysWhatItGuessed(t *testing.T) {
 			if stderr != warned {
 				t.Errorf("scan warned %q, want %q", stderr, warned)
 			}
-			stdout, stderr = recover(adopt...)
-			if want := "adopted worker " + sessionID + "\n"; stdout != want {
+			stdout, stderr, ok = recover(adopt...)
+			if want := "adopted worker " + sessionID + "\n"; !ok || stdout != want {
 				t.Errorf("adopt printed %q, want %q", stdout, want)
 			}
 			if want := "adopted worker " + sessionID + "; reattaching\n" + adopting; !strings.HasSuffix(stderr, want) {
@@ -139,7 +139,7 @@ func TestRecoverAdoptRecordsTheWorkspaceStorageItsContainerHas(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			recover, mark, root := recoverFixture(t, map[string]core.TargetTemplate{"box-a": test.target})
-			stdout, _ := recover("scan", "--json")
+			stdout, _, _ := recover("scan", "--json")
 			var scan core.RecoveryScan
 			if err := json.Unmarshal([]byte(stdout), &scan); err != nil {
 				t.Fatal(err)
@@ -149,7 +149,7 @@ func TestRecoverAdoptRecordsTheWorkspaceStorageItsContainerHas(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			stdout, stderr := recover("adopt", "--session", sessionID, "--target", "box-a")
+			stdout, stderr, ok := recover("adopt", "--session", sessionID, "--target", "box-a")
 
 			state, err := store.LoadStateFrom(filepath.Join(root, "data", "mj.sqlite3"))
 			if err != nil {
@@ -157,13 +157,13 @@ func TestRecoverAdoptRecordsTheWorkspaceStorageItsContainerHas(t *testing.T) {
 			}
 			record := state.Sessions.GetShared(sessionID)
 			if test.refusal != "" {
-				if stdout != "" || !strings.Contains(stderr, test.refusal) || record != nil {
+				if ok || stdout != "" || !strings.Contains(stderr, test.refusal) || record != nil {
 					t.Fatalf("adopt printed %q, %q and saved %+v", stdout, stderr, record)
 				}
 				return
 			}
-			if record == nil {
-				t.Fatalf("adopt saved nothing: %s", stderr)
+			if !ok || record == nil {
+				t.Fatalf("adopt failed or saved nothing: %s", stderr)
 			}
 			if got := record.Target.(core.TargetLocatorLocalPodman).WorkspaceStorage; !reflect.DeepEqual(got, test.want) {
 				t.Fatalf("recorded %#v, want %#v", got, test.want)
@@ -176,7 +176,7 @@ func TestRecoverAdoptRecordsTheWorkspaceStorageItsContainerHas(t *testing.T) {
 // `podman` that reach one worker, the stand-in relay. recover runs `mj recover`
 // and mark has the engine list the worker, with the marker of a target named
 // old-name when marked is set.
-func recoverFixture(t *testing.T, targets map[string]core.TargetTemplate) (recover func(args ...string) (string, string), mark func(instance string, marked bool), root string) {
+func recoverFixture(t *testing.T, targets map[string]core.TargetTemplate) (recover func(args ...string) (stdout, stderr string, ok bool), mark func(instance string, marked bool), root string) {
 	const sessionID = core.LatchRelaySession
 	storage := upgradeStorage(t)
 	tools := filepath.Join(storage.path(), "tools")
@@ -232,7 +232,7 @@ case "$*" in
 	if err := config.SaveTo(filepath.Join(storage.path(), "config/config.toml")); err != nil {
 		t.Fatal(err)
 	}
-	recover = func(args ...string) (string, string) {
+	recover = func(args ...string) (string, string, bool) {
 		t.Helper()
 		command := upgradeCommand(t, storage, append([]string{"recover"}, args...)...)
 		agentIsolationUnder(t, storage.path()).apply(command)
@@ -242,8 +242,9 @@ case "$*" in
 		output := runCaptured(t, command)
 		if !output.Status.Success() {
 			t.Logf("recover %v failed: %s", args, output.Stderr)
+			return string(output.Stdout), string(output.Stderr), false
 		}
-		return string(output.Stdout), string(output.Stderr)
+		return string(output.Stdout), string(output.Stderr), true
 	}
 	mark = func(instance string, marked bool) {
 		t.Helper()
