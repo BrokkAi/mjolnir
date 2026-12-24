@@ -175,6 +175,21 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		t.Fatalf("lease mismatch: %#v %v", skipped, err)
 	}
 	input.Workers = workers
+	stale := input
+	stale.ExpectedPhase = core.Ec2ReplacementPhaseSwappingTarget
+	if result, err := CommitEc2HostFenceGroup(stale); err != nil || !result.Skipped {
+		t.Fatalf("premature swap fence: %#v %v", result, err)
+	}
+	late := r
+	late.TargetName = "resuming"
+	late.Phase = core.Ec2ReplacementPhaseResumingSessions
+	if _, ok, err := ClaimEc2HostReplacement(late); err != nil || !ok {
+		t.Fatalf("claim resuming replacement: %v %v", ok, err)
+	}
+	stale.TargetName, stale.ExpectedPhase = late.TargetName, late.Phase
+	if result, err := CommitEc2HostFenceGroup(stale); err != nil || !result.Skipped {
+		t.Fatalf("fence during resume: %#v %v", result, err)
+	}
 	result, err := CommitEc2HostFenceGroup(input)
 	if err != nil || result.Skipped || len(result.Sessions) != 1 {
 		t.Fatalf("fence: %#v %v", result, err)
@@ -633,6 +648,103 @@ func TestEc2DelegationFinishSuppressionAndStaleVersionRejection(t *testing.T) {
 		}
 	}
 
+}
+
+func TestCommitEc2HostFenceGroupBorrowedStartupAndDetachedBindings(t *testing.T) {
+	const isolated = "MJ_EC2_BORROWER_STORE_TEST"
+	if os.Getenv(isolated) == "" {
+		targets.NewIsolatedTest(targets.TestName("store", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	identity := "/ec2/old/id_ed25519"
+	for _, tc := range []struct {
+		name         string
+		child, owner core.SessionState
+	}{
+		{"closed", core.SessionStateStopped, core.SessionStateRunning},
+		{"cleanup", core.SessionStateStartupCleanup, core.SessionStateRunning},
+		{"creating", core.SessionStateProvisioning, core.SessionStateRunning},
+		{"owner-cleanup", core.SessionStateProvisioning, core.SessionStateStartupCleanup},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := core.Ec2HostReplacementRecord{TargetName: tc.name, ReplacementID: tc.name, OldOperation: "old", Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
+			_, _, err := ClaimEc2HostReplacement(row)
+			dtOK(t, err)
+			owner := session(tc.name, "project")
+			owner.State = core.SessionStateRunning
+			owner.AdditionalMounts = nil
+			target := core.TargetLocatorSshPodman{Host: "host", ContainerID: tc.name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+			runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+			runtime.Kind = core.LocatorKindName(target)
+			runtime.Connection = core.TargetConnectionSsh{SSH: core.SshConnection{Host: "host", IdentityFile: &identity}}
+			owner.Target, owner.TargetRuntime = target, &runtime
+			dtOK(t, SaveSession(&owner))
+			_, err = PublishGeneration(owner.ID, 1, 1, "build", MirrorManifestSHA256([]byte("{}")), false)
+			dtOK(t, err)
+			child := session(tc.name+"-child", "project")
+			child.State = core.SessionStateProvisioning
+			target.BorrowedFrom = &owner.ID
+			child.Target, child.TargetRuntime = target, &runtime
+			relation := testSubagent(owner.ID, child.ID)
+			dtOK(t, SaveSubagentSession(&child, &relation))
+			if tc.child != child.State {
+				child.State = tc.child
+				if tc.child == core.SessionStateStopped {
+					child.Target = nil
+				}
+				dtOK(t, SaveLifecycleSession(&child))
+			}
+			if tc.owner != owner.State {
+				owner.State = tc.owner
+				dtOK(t, SaveLifecycleSession(&owner))
+			}
+			env, err := SessionEnvironment(owner.ID)
+			dtOK(t, err)
+			bound, err := SessionEnvironment(child.ID)
+			dtOK(t, err)
+			if bound == nil || bound.ID != env.ID {
+				t.Fatal("child not bound to owner")
+			}
+			workers, err := EnvironmentWorkers(env.ID)
+			dtOK(t, err)
+			members := []core.SessionRecord{owner}
+			if child.Target != nil {
+				members = append(members, child)
+			}
+			if exists, err := HasSessionCreateIntent(child.ID); err != nil || (tc.child == core.SessionStateProvisioning && !exists) {
+				t.Fatalf("initial create intent %v: %v", exists, err)
+			}
+			result, err := CommitEc2HostFenceGroup(Ec2HostFenceGroupCommit{TargetName: tc.name, ReplacementID: tc.name, IdentityPath: identity, EnvironmentID: env.ID, Members: members, Workers: workers, FailureWords: l10n.Msg("Host terminated")})
+			dtOK(t, err)
+			if result.Skipped != (tc.owner == core.SessionStateStartupCleanup) {
+				t.Fatalf("fence: %#v", result)
+			}
+			if result.Skipped {
+				return
+			}
+			replacement, err := LoadEc2HostReplacement(tc.name)
+			dtOK(t, err)
+			if len(replacement.SessionsToResume) != 1 || replacement.SessionsToResume[0].SessionID != owner.ID {
+				t.Fatalf("resume: %#v", replacement)
+			}
+			want := core.SessionStateLost
+			if child.Target == nil {
+				want = core.SessionStateStopped
+			}
+			for id, state := range map[string]core.SessionState{owner.ID: core.SessionStateError, child.ID: want} {
+				current, err := ReadDurableSessionRecord(id)
+				dtOK(t, err)
+				if current.State != state || current.Target != nil {
+					t.Fatalf("%s: %#v", id, current)
+				}
+			}
+			if exists, err := HasSessionCreateIntent(child.ID); err != nil || exists {
+				t.Fatalf("remaining intent %v: %v", exists, err)
+			}
+		})
+	}
 }
 
 func TestPendingEc2AutoResume(t *testing.T) {
