@@ -99,6 +99,10 @@ func SuspendPreflight(spec *core.WorkerSuspendPreflightSpec, git GitCommandRunne
 	result.Operations = items.Operations
 	result.KeepDirs, result.KeepDirBytes, result.SkipKeepSizes = keep.Dirs, keep.Bytes, keep.Skipped
 	if spec.DryRun {
+		result.KeepSizeGaps = core.KeepSizeGaps{
+			KeepDirBytesIncomplete:  keep.Incomplete,
+			IncompleteSkipKeepPaths: keep.IncompleteSkips,
+		}
 		result.DryRun = &core.DryRunEstimate{
 			GitDeltaBytes:             gitDeltaTotal,
 			GitDeltaUnavailableReason: gitDeltaUnavailable,

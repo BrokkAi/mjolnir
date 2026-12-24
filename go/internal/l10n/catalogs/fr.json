@@ -4613,6 +4613,7 @@
       "one": "archivée · %d message",
       "other": "archivée · %d messages"
     },
+    "at least %s": "au moins %s",
     "at most 32 attached directories are allowed": "32 répertoires attachés au maximum sont autorisés",
     "at most three --reviewer values are allowed": "au plus trois valeurs --reviewer sont autorisées",
     "attached directories are unsupported for bare targets": "les répertoires attachés ne sont pas pris en charge pour les cibles bare",
@@ -5561,6 +5562,7 @@
     "signed in": "connecté",
     "signed out": "déconnecté",
     "since is after until": "since est postérieur à until",
+    "size unknown": "taille inconnue",
     "sizing failed": "échec du dimensionnement",
     "skip": "passer",
     "skipped": "omise",
