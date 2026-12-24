@@ -14,9 +14,15 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/workerbin"
 )
 
 func TestMain(m *testing.M) {
+	// Fixtures install this test binary as a session's worker, so it runs
+	// worker commands as the worker does and never runs its suite for one.
+	if len(os.Args) >= 2 && os.Args[1] == "worker" {
+		os.Exit(workerbin.Main())
+	}
 	os.Exit(sessionruntime.RunWithAWSHelperFixture(m.Run))
 }
 
