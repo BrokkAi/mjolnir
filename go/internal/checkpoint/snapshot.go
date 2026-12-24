@@ -3929,14 +3929,17 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	for _, module := range gitlinks {
 		notices = append(notices, fmt.Sprintf("Submodule %s commits, including unpushed commits, were omitted.", module.Path))
 	}
+	primaryGitlinkChanges, err := stagedGitlinkChanges(runner, checkout)
+	if err != nil {
+		return WorkspaceSnapshot{}, err
+	}
+	// Restore checks out only the submodules of a managed checkout, and it
+	// cannot fetch them for a snapshot with a history cutoff. The index's
+	// gitlinks are recorded for every checkout.
 	inspectSubmodules := managed && !historyCutoff
 	var modules snapshotSubmoduleInspection
-	primaryGitlinkChanges := false
 	if inspectSubmodules {
 		if modules, err = inspectSnapshotSubmodules(runner, checkout, nil, false); err != nil {
-			return WorkspaceSnapshot{}, err
-		}
-		if primaryGitlinkChanges, err = stagedGitlinkChanges(runner, checkout); err != nil {
 			return WorkspaceSnapshot{}, err
 		}
 	}
@@ -3963,13 +3966,17 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		for _, path := range treeConflicts {
 			conflicts = append(conflicts, gitJoin(tree.RelativePath, path))
 		}
+		treeGitlinks, err := snapshotIndexGitlinks(runner, directory)
+		if err != nil {
+			return WorkspaceSnapshot{}, err
+		}
+		gitlinkChanges, err := stagedGitlinkChanges(runner, directory)
+		if err != nil {
+			return WorkspaceSnapshot{}, err
+		}
 		var treeModules snapshotSubmoduleInspection
-		gitlinkChanges := false
 		if inspectSubmodules {
 			if treeModules, err = inspectSnapshotSubmodules(runner, directory, nil, false); err != nil {
-				return WorkspaceSnapshot{}, err
-			}
-			if gitlinkChanges, err = stagedGitlinkChanges(runner, directory); err != nil {
 				return WorkspaceSnapshot{}, err
 			}
 		}
@@ -3980,7 +3987,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 			WorkingState:          state,
 			WorkingStateSkipped:   treeSkipped,
 			InitializedSubmodules: snapshotNonNil(treeModules.initialized),
-			IndexGitlinks:         snapshotNonNil(treeModules.indexGitlinks),
+			IndexGitlinks:         treeGitlinks,
 		})
 	}
 	moved, err := liveCutMoved(runner, checkout, cut)
@@ -4077,7 +4084,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 			WorkingStateSkipped:   skipped,
 			Worktrees:             worktrees,
 			InitializedSubmodules: snapshotNonNil(modules.initialized),
-			IndexGitlinks:         snapshotNonNil(modules.indexGitlinks),
+			IndexGitlinks:         gitlinks,
 			RemoteRefsStale:       exclusions.stale,
 			Prerequisites:         prerequisites,
 			HistoryCutoff:         historyCutoff,
@@ -5684,6 +5691,27 @@ func gitPresencePaths(runner GitCommandRunner, checkout string) ([]string, error
 	return paths, nil
 }
 
+// savedGitlinks is every gitlink the saved index held, or nil to keep those of
+// the restored HEAD.
+//
+// Through 3.15.0 a live capture of a raw checkout, or of one with a history
+// cutoff, recorded no gitlinks whatever its index held (#2403). So an empty
+// list is checked against the rest of the snapshot: a working state's second
+// parent is the whole index, and an index that differs from HEAD only in its
+// gitlinks has no working state but counts as uncommitted.
+func savedGitlinks(runner GitCommandRunner, checkout string, recorded []SnapshotGitlink, working *string, skipped bool, uncommitted bool) (*[]SnapshotGitlink, error) {
+	if skipped || len(recorded) == 0 && working == nil && !uncommitted {
+		return nil, nil
+	}
+	if len(recorded) == 0 && working != nil {
+		var err error
+		if recorded, err = snapshotTreeGitlinks(runner, checkout, *working+"^2"); err != nil {
+			return nil, err
+		}
+	}
+	return &recorded, nil
+}
+
 func restoreSubmodules(runner GitCommandRunner, checkout string, modules []SnapshotSubmodule, links *[]SnapshotGitlink, notices *[]string) error {
 	if links != nil {
 		// This is the superproject's own index, never flattened child
@@ -5953,20 +5981,14 @@ func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnaps
 			return nil, err
 		}
 	}
-	gitlinksFor := func(skipped bool, links []SnapshotGitlink) *[]SnapshotGitlink {
-		if skipped {
-			return nil
-		}
-		return &links
+	if metadata.HistoryCutoff && len(metadata.InitializedSubmodules) > 0 {
+		return nil, errors.New("history-cutoff snapshot cannot restore initialized submodules without fetching later history")
 	}
-	if metadata.HistoryCutoff {
-		if len(metadata.InitializedSubmodules) > 0 {
-			return nil, errors.New("history-cutoff snapshot cannot restore initialized submodules without fetching later history")
-		}
-		if err := restoreSubmodules(runner, destination, nil, gitlinksFor(metadata.WorkingStateSkipped, metadata.IndexGitlinks), &notices); err != nil {
-			return nil, err
-		}
-	} else if err := restoreSubmodules(runner, destination, metadata.InitializedSubmodules, gitlinksFor(metadata.WorkingStateSkipped, metadata.IndexGitlinks), &notices); err != nil {
+	gitlinks, err := savedGitlinks(runner, destination, metadata.IndexGitlinks, metadata.WorkingState, metadata.WorkingStateSkipped, metadata.HasUncommittedState)
+	if err != nil {
+		return nil, err
+	}
+	if err := restoreSubmodules(runner, destination, metadata.InitializedSubmodules, gitlinks, &notices); err != nil {
 		return nil, err
 	}
 	for _, tree := range metadata.Worktrees {
@@ -5989,14 +6011,14 @@ func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnaps
 				return nil, err
 			}
 		}
-		if metadata.HistoryCutoff {
-			if len(tree.InitializedSubmodules) > 0 {
-				return nil, errors.New("history-cutoff snapshot cannot restore initialized submodules without fetching later history")
-			}
-			if err := restoreSubmodules(runner, path, nil, gitlinksFor(tree.WorkingStateSkipped, tree.IndexGitlinks), &notices); err != nil {
-				return nil, err
-			}
-		} else if err := restoreSubmodules(runner, path, tree.InitializedSubmodules, gitlinksFor(tree.WorkingStateSkipped, tree.IndexGitlinks), &notices); err != nil {
+		if metadata.HistoryCutoff && len(tree.InitializedSubmodules) > 0 {
+			return nil, errors.New("history-cutoff snapshot cannot restore initialized submodules without fetching later history")
+		}
+		gitlinks, err := savedGitlinks(runner, path, tree.IndexGitlinks, tree.WorkingState, tree.WorkingStateSkipped, tree.HasUncommittedState)
+		if err != nil {
+			return nil, err
+		}
+		if err := restoreSubmodules(runner, path, tree.InitializedSubmodules, gitlinks, &notices); err != nil {
 			return nil, err
 		}
 	}

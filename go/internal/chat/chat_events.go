@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"slices"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/BrokkAi/acp-go/schema"
@@ -23,7 +24,7 @@ import (
 //
 // Events are Bubble Tea messages: tea.KeyPressMsg (IsRepeat for crossterm's
 // Repeat kind), tea.KeyReleaseMsg, tea.MouseMsg and tea.PasteMsg.
-func (s *ChatState) eventConsumed(event tea.Msg, action ChatAction) bool {
+func (s *ChatState) eventConsumed(event tea.Msg, action ChatAction, now time.Time) bool {
 	if action != nil {
 		if _, none := action.(ChatActionNone); !none {
 			return true
@@ -37,7 +38,7 @@ func (s *ChatState) eventConsumed(event tea.Msg, action ChatAction) bool {
 			(wheel.Button == tea.MouseWheelUp || wheel.Button == tea.MouseWheelDown) {
 			return true
 		}
-		return s.ComponentHandlesMouse(event)
+		return s.componentHandlesMouseAt(event, now)
 	case tea.KeyPressMsg:
 		// A repeat is crossterm's Repeat kind, not a press.
 		if event.IsRepeat {
