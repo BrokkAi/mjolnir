@@ -54,7 +54,7 @@ func (f *subagentFeed) Poll(endpoint *SubagentEndpoint, acknowledged *uint64) (c
 			}
 		}
 		if endpoint != nil {
-			if err := endpoint.acknowledgeReplies(receipts, false); err != nil {
+			if err := endpoint.acknowledgeReplies(receipts); err != nil {
 				return core.SubagentQueuePage{}, err
 			}
 		}

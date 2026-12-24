@@ -104,6 +104,9 @@ type WizardDraft interface {
 	ResourceAllocation() core.SessionResourceAllocation
 	ResourceEditor() *ResourceEditor
 	ResourceEditorMut() *ResourceEditor
+	// SizingBundle is the project whose own default size the session gets
+	// when none is chosen; false until the draft has a project.
+	SizingBundle(dashboard *DashboardState) (string, bool)
 	// RememberContainerSize is the explicit save-as-default checkbox, which
 	// only exists on new sessions.
 	RememberContainerSize() (bool, bool)
@@ -211,7 +214,7 @@ func declareReviewAttachments(form *chat.Dialog[WizardControl], mounts *MountWiz
 
 // targetAdvanceEnabled reports whether the target step's Next is enabled:
 // the draft must be able to use the selected target, and a sized target
-// must have a valid allocation.
+// must not have a size typed that is not valid.
 func targetAdvanceEnabled(dashboard *DashboardState, wizard WizardDraft) bool {
 	targets := dashboard.config.Get().Targets
 	targetID := wizard.TargetID(dashboard)
@@ -221,11 +224,14 @@ func targetAdvanceEnabled(dashboard *DashboardState, wizard WizardDraft) bool {
 	if _, rejected := wizard.TargetRejection(dashboard, targetID); rejected {
 		return false
 	}
-	if wizard.ResourceAllocation() != nil {
-		return true
-	}
-	target, ok := targets[targetID]
-	return !ok || !targetIsSized(target)
+	return !wizardSizingFailed(wizard, targets[targetID])
+}
+
+// wizardSizingFailed is whether a sized target's size keeps the draft from
+// going on. A draft without a size is fine: the daemon gives it the default.
+func wizardSizingFailed(wizard WizardDraft, target core.TargetTemplate) bool {
+	_, failure := wizard.SizingMut()
+	return *failure != nil && target != nil && targetIsSized(target)
 }
 
 func (w *NewWizard) Step() WizardStep { return w.step }
@@ -278,6 +284,17 @@ func (w *NewWizard) ResourceAllocation() core.SessionResourceAllocation {
 }
 func (w *NewWizard) ResourceEditor() *ResourceEditor    { return &w.resourceEditor }
 func (w *NewWizard) ResourceEditorMut() *ResourceEditor { return &w.resourceEditor }
+
+// SizingBundle: the project is chosen after the target, so the target step
+// does not know it yet.
+func (w *NewWizard) SizingBundle(dashboard *DashboardState) (string, bool) {
+	config := dashboard.config.Get()
+	if w.step != WizardStepReview || core.IsBareProjectTarget(config.Targets[w.target]) {
+		return "", false
+	}
+	return nthBundleKey(config, dashboard.launchRecency, w.bundle), true
+}
+
 func (w *NewWizard) RememberContainerSize() (bool, bool) {
 	return w.rememberContainerSize, true
 }
@@ -879,6 +896,14 @@ func (w *ResumeWizard) ResourceAllocation() core.SessionResourceAllocation {
 }
 func (w *ResumeWizard) ResourceEditor() *ResourceEditor    { return &w.resourceEditor }
 func (w *ResumeWizard) ResourceEditorMut() *ResourceEditor { return &w.resourceEditor }
+
+// SizingBundle: a session keeps the project it was created with.
+func (w *ResumeWizard) SizingBundle(dashboard *DashboardState) (string, bool) {
+	if session := dashboard.SessionRecord(w.sessionID); session != nil {
+		return session.BundleID, true
+	}
+	return "", false
+}
 
 // RememberContainerSize: the save-as-default checkbox only exists on new
 // sessions.

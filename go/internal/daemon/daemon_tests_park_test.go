@@ -968,6 +968,73 @@ func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T
 	}
 }
 
+// A failed start's cleanup has no deadline, so a handoff must not wait for it.
+// Each command it runs leaves a log line, so a slow one can be found.
+func TestAHandoffDoesNotWaitForAHungStartupCleanup(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*parkTestTimeout)
+	defer cancel()
+	config := core.DefaultConfig()
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("Hung cleanup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	const id = "66666666666666666666666666666666"
+	workerRoot, stopping := filepath.Join(root, id), filepath.Join(root, "stopping")
+	if err := os.MkdirAll(workerRoot, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	core.InstallScriptOnlyFake(workerRoot, "hel", "#!/bin/sh\nif [ \"$2\" = stop ]; then touch "+core.PosixQuote(stopping)+"; sleep 600; fi\nexit 0\n")
+	record := runtimeTestSession(id, workspace.ID, core.SessionStateStartupCleanup)
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	if err := state.startStartupCleanup(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	pollDaemonTest(t, parkTestTimeout, "the cleanup to hang in the worker's stop", func() bool {
+		_, err := os.Stat(stopping)
+		return err == nil
+	})
+	if !core.UpgradeGate().TryClose() {
+		t.Fatalf("the handoff waits for %v", core.UpgradeActiveLabels())
+	}
+	joinCtx, cancelJoin := context.WithTimeout(ctx, shutdownForceExitTimeout)
+	defer cancelJoin()
+	if err := state.cancelAndWaitLifecycles(joinCtx); err != nil {
+		t.Fatalf("shutdown did not end the hung cleanup: %s", errorChainText(err))
+	}
+	after, err := store.LoadSessionRecord(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.State != core.SessionStateStartupCleanup || after.Target == nil {
+		t.Fatalf("state = %q, target = %v; want the cleanup left to the next daemon", after.State, after.Target)
+	}
+	logged := false
+	for _, line := range strings.Split(logs.String(), "\n") {
+		logged = logged || strings.Contains(line, "command stage finished") && strings.Contains(line, "session_id="+id) && strings.Contains(line, "succeeded=false")
+	}
+	if !logged {
+		t.Fatalf("the stopped command left no log line:\n%s", logs.String())
+	}
+}
+
 // Hard-won: #2236: shutdown could not stop the rollback of a failed create, so a slow one ran into the forced exit.
 func TestShutdownInterruptsTheRollbackOfACreateAndTheNextDaemonFinishesIt(t *testing.T) {
 	skipLocalBareOnWindows(t)

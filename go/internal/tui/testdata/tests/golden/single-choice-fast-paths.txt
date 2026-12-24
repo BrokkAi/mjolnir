@@ -134,7 +134,7 @@ action: None
 │                 │ Profile: claude-1                                                                │                 │
 │  Priority — no  │ Project: hel                                                                     │                 │
 │                 │ Target: podman (local Podman)                                                    │                 │
-│No sessions yet  │ Compute: 4 CPU / 8.0G                                                            │                 │
+│No sessions yet  │ Compute: 4 CPU / 8.0G  (Mjolnir's default size)                                  │                 │
 │Create new work  │                                                                                  │                 │
 │                 │ Attached directories: 0                                                          │                 │
 │                 │                                                                                  │                 │

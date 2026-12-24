@@ -4282,6 +4282,10 @@ type RelayResponsePayloadAttached struct {
 	// RelayStateDigest of State, for a controller that negotiated protocol 57
 	// to name in its next attach.
 	StateDigest *string `json:"state_digest,omitempty"`
+	// WorkerTimeMs is the worker's clock when it answered. The controller
+	// converts the worker's times in this answer to its own clock with it. It
+	// is outside State, so it does not change the digest. Older workers omit it.
+	WorkerTimeMs *int64 `json:"worker_time_ms,omitempty"`
 }
 
 func (RelayResponsePayloadAttached) isRelayResponsePayload() {}
@@ -4320,6 +4324,8 @@ type RelayResponsePayloadAttachedWithKnownState struct {
 	Events         []RelayEvent `json:"events"`
 	ThroughOrdinal uint64       `json:"through_ordinal"`
 	ThroughDigest  string       `json:"through_digest"`
+	// WorkerTimeMs is as in RelayResponsePayloadAttached.
+	WorkerTimeMs *int64 `json:"worker_time_ms,omitempty"`
 }
 
 func (RelayResponsePayloadAttachedWithKnownState) isRelayResponsePayload() {}
@@ -5456,6 +5462,21 @@ func (v RelayErrorDetailElicitationNotPending) MarshalJSON() ([]byte, error) {
 	return relayInternalJSON("kind", "elicitation_not_pending", plain(v))
 }
 
+// RelayErrorDetailTurnChanged: Cancel on a permission form asked to stop a
+// turn that no longer runs, so the form is still open. PromptOpen is as in
+// TurnChanged.
+type RelayErrorDetailTurnChanged struct {
+	PromptOpen bool `json:"prompt_open"`
+}
+
+func (RelayErrorDetailTurnChanged) isRelayErrorDetail() {}
+
+// MarshalJSON writes the serde-tagged form of RelayErrorDetailTurnChanged.
+func (v RelayErrorDetailTurnChanged) MarshalJSON() ([]byte, error) {
+	type plain RelayErrorDetailTurnChanged
+	return relayInternalJSON("kind", "turn_changed", plain(v))
+}
+
 // ElicitationNotPending is the worker's refusal of an answer to an
 // elicitation that had already ended. Readers decide by the type.
 type ElicitationNotPending struct{ ElicitationID string }
@@ -5471,6 +5492,7 @@ var relayErrorDetailVariants = map[string]func(json.RawMessage) (RelayErrorDetai
 	"desynchronized":             relayInternalVariant[RelayErrorDetailDesynchronized, RelayErrorDetail]("kind", false),
 	"store_mismatch":             relayInternalVariant[RelayErrorDetailStoreMismatch, RelayErrorDetail]("kind", false),
 	"elicitation_not_pending":    relayInternalVariant[RelayErrorDetailElicitationNotPending, RelayErrorDetail]("kind", false),
+	"turn_changed":               relayInternalVariant[RelayErrorDetailTurnChanged, RelayErrorDetail]("kind", false),
 }
 
 // UnmarshalRelayErrorDetailJSON decodes the serde-tagged form of RelayErrorDetail.

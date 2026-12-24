@@ -108,7 +108,7 @@ Silence is different. A turn can send nothing at all for a long time and be perf
 
 For a running Codex goal, `Esc` and `mj interrupt-turn --session <id>` interrupt the current turn. Pause the goal to prevent another turn from starting. Between turns there is nothing to interrupt.
 
-If Mjolnir reports that the turn changed, check what’s running and interrupt again if needed. Codex receives the interrupt for the session, so a new turn that starts during delivery can receive it. An approval already sent can still take effect.
+If Mjolnir reports that the turn changed, check what’s running and interrupt again if needed. If the message tells you to wait for the previous prompt, Codex has already started another turn. Interrupt again once that prompt finishes. Codex receives the interrupt for the session, so a new turn that starts during delivery can receive it. An approval already sent can still take effect.
 
 An adapter can occasionally write its final message and commit, then fail to send the reply that closes the turn. After a long silence, when nothing is still running and the last reply reads like a handback, the Jev classifier (see below) can end the tracked turn. The harness connection stays open, so a late reply may still appear in the transcript. The `MJ_TURN_STALL_TIMEOUT_MS` option fails a turn with reason `harness_inactive` after the configured silence. It is off by default because it also ends healthy turns that are merely slow.
 

@@ -459,6 +459,10 @@ func InstallStagedWorkerBinary(owner *store.WorkerPermit, staging string, execut
 // copy; local bare targets run the binary directly with a private launch
 // config. The running worker is not stopped or replaced, so any failure
 // here leaves the quiet session attachable on its previous build.
+//
+// Every `worker prepare-harness` command keeps its input open: the worker
+// stops preparing when that input closes, so a daemon that dies leaves no
+// preparation behind.
 func PrepareManagedHarnessForUpgrade(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, worker WorkerInstall, launch *core.WorkerLaunchConfig) error {
 	if launch.RunMode == core.WorkerRunModeCheckpointOnly || !launch.RequiresHarnessPreparation() {
 		return nil
@@ -491,7 +495,7 @@ func PrepareManagedHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 	stagingRoot := workerRoot + "/" + id
 	stagingBinary := stagingRoot + "/hel"
 	stagingConfig := stagingRoot + "/settings.json"
-	staging, err := os.MkdirTemp("", ".tmp")
+	staging, err := core.CreateSecretStaging()
 	if err != nil {
 		return fmt.Errorf("create managed harness upgrade staging: %w", rustIOError(err))
 	}
@@ -521,7 +525,7 @@ func PrepareManagedHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 		}
 		_, err := targets.ExecuteChecked(executor, core.NewCommandSpec(workerBinary,
 			[]string{"worker", "prepare-harness", "--config", localConfig}).
-			WithPurpose("prepare exact managed harness"))
+			WithPurpose("prepare exact managed harness").WithKeepStdinOpen())
 		return err
 	}
 
@@ -563,7 +567,7 @@ func PrepareManagedHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 		_, err := targets.ExecuteChecked(executor,
 			core.SSHCommand(core.SshTrafficClassControl, ssh, []string{
 				stagingBinary, "worker", "prepare-harness", "--config", stagingConfig,
-			}).WithPurpose("prepare exact managed harness"))
+			}).WithPurpose("prepare exact managed harness").WithKeepStdinOpen())
 		return err
 	}()
 	// A failed remote exec may still be using its files. Retain them until
@@ -675,7 +679,7 @@ func prepareWindowsHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 		return err
 	}
 	command := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, executable,
-		[]string{"--hel-run", "prepare-harness", "--config", config}).WithPurpose("prepare exact managed harness")
+		[]string{"--hel-run", "prepare-harness", "--config", config}).WithPurpose("prepare exact managed harness").WithKeepStdinOpen()
 	output, err := runCandidate(&command)
 	if err != nil {
 		return fmt.Errorf("prepare harness: %w", err)
@@ -688,14 +692,9 @@ func prepareWindowsHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 // container fallbacks without touching the live worker's executable, launch
 // config, control connection, or idle state.
 func prepareContainerHarnessForUpgrade(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, worker WorkerInstall, launch *core.WorkerLaunchConfig) error {
-	staging, err := os.MkdirTemp("", "harness-prepare-")
+	name, err := core.NewCommandID("harness-prepare")
 	if err != nil {
-		return rustIOError(err)
-	}
-	defer core.RemoveAllLeftover(staging, core.LeftoverSecret)
-	name, ok := pathFileName(staging)
-	if !ok {
-		return errors.New("harness staging directory has no name")
+		return err
 	}
 	workerRoot, err := core.WorkerRoot(locator, sessionID)
 	if err != nil {
@@ -725,7 +724,7 @@ func prepareContainerHarnessForUpgrade(executor core.CommandExecutor, locator *c
 		_, err = targets.ExecuteChecked(executor,
 			core.LocatorCommand(core.SshTrafficClassControl, locator, []string{
 				stagingBinary, "worker", "prepare-harness", "--config", stagingConfig,
-			}).WithPurpose("prepare exact container harness before worker upgrade"))
+			}).WithPurpose("prepare exact container harness before worker upgrade").WithKeepStdinOpen())
 		return err
 	}()
 	// A lost exec connection does not prove that the target process stopped.
@@ -774,7 +773,7 @@ func PrepareInstalledManagedHarness(executor core.CommandExecutor, locator *core
 		_, prepared := targets.ExecuteChecked(executor, write.WithPurpose("stage private managed harness configuration"))
 		if prepared == nil {
 			command := windows.WorkerCommand(core.SshTrafficClassControl, workerRoot, []string{"prepare-harness", "--config", config})
-			_, prepared = targets.ExecuteChecked(executor, command.WithPurpose("prepare exact managed harness before worker startup"))
+			_, prepared = targets.ExecuteChecked(executor, command.WithPurpose("prepare exact managed harness before worker startup").WithKeepStdinOpen())
 		}
 		// The settings can hold credentials, so they are removed whether or
 		// not preparation succeeded; a failed write may have left part of them.
@@ -793,12 +792,14 @@ func PrepareInstalledManagedHarness(executor core.CommandExecutor, locator *core
 	}
 	// The input is private to this preparation and cannot be replaced by a reload.
 	// The settings can hold credentials, so the trap removes them on every exit.
+	// The input stays open after the settings, so the script reads their exact
+	// length and leaves the rest of the input to the worker.
 	script := "umask 077; config=$(mktemp " + core.PosixQuote(workerRoot+"/harness-config.XXXXXXXX") + ") || exit $?; " +
 		"trap 'rm -f -- \"$config\"' EXIT; " +
-		"cat > \"$config\" || exit $?; " + core.JoinRemoteCommand([]string{workerRoot + "/hel", "worker", "prepare-harness", "--config"}) +
+		"head -c " + strconv.Itoa(len(settings)) + " > \"$config\" || exit $?; " + core.JoinRemoteCommand([]string{workerRoot + "/hel", "worker", "prepare-harness", "--config"}) +
 		" \"$config\""
 	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).WithSensitiveStdin(settings).
-		WithPurpose("prepare exact managed harness before worker startup")
+		WithPurpose("prepare exact managed harness before worker startup").WithKeepStdinOpen()
 	_, err := targets.ExecuteChecked(executor, command)
 	return err
 }

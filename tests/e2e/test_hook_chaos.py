@@ -308,13 +308,36 @@ def published_mirror(lab: Lab, session_id: str) -> tuple[int, str] | None:
     return None
 
 
+def staged_directories(lab: Lab) -> set[pathlib.Path]:
+    """The directories in which the daemon now stages files with logins."""
+    try:
+        return set((lab.data / "staging").iterdir())
+    except FileNotFoundError:
+        return set()
+
+
+def wait_staging_cleared(lab: Lab, staged: set[pathlib.Path]) -> None:
+    """Wait until the running daemon removed what a crashed one staged."""
+    deadline = time.monotonic() + TIMEOUT
+    while left := staged & staged_directories(lab):
+        if time.monotonic() >= deadline:
+            raise ScenarioFailure(f"a crashed daemon's staged logins stayed on disk: {sorted(map(str, left))}")
+        time.sleep(0.05)
+    lab.record_action("staging-cleared", count=len(staged))
+
+
 def crash_and_restart_daemon(lab: Lab, hook: str, port: int, ordinal: int) -> object:
     pid = wait_hook(lab, hook)
     wait_slow_probe(lab)
+    staged = staged_directories(lab)
+    if not staged:
+        raise ScenarioFailure("the running slow probe has no staged directory")
     kill_hook_owner(lab, hook, pid)
     if lab.daemon_pid == pid:
         lab.daemon_pid = None
-    return restart_after_daemon_crash(lab, port, ordinal)
+    client = restart_after_daemon_crash(lab, port, ordinal)
+    wait_staging_cleared(lab, staged)
+    return client
 
 
 def run_hook(lab: Lab, hook: str) -> None:

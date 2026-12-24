@@ -29,6 +29,12 @@ func smTarget(program string) sessiontypes.RelaySessionTarget {
 // smViewAtOrdinal is Rust's `view_at_ordinal`: a connected view carrying a
 // conversation, so republishing it exercises the case a whole-transcript
 // comparison would have to walk.
+// smReply is payload answered at once.
+func smReply(payload core.RelayResponsePayload) RelayReply {
+	now := core.EpochMillis()
+	return RelayReply{Result: async.Result[core.RelayResponsePayload]{Value: payload}, sentMs: now, receivedMs: now}
+}
+
 func smViewAtOrdinal(ordinal uint64) client.ManagedSessionView {
 	digest := strings.Repeat("a", 64)
 	materialized := core.MaterializedSessionEmpty("session-1")

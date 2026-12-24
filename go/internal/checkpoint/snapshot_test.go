@@ -44,11 +44,12 @@ func prepareFileGit(command *GitCommand) *GitCommand {
 	return &prepared
 }
 
-// refusedRevListInput is whether Git before 2.42 refuses the command: its
-// `rev-list --stdin` takes no option lines. A blank line or `--` ends the
-// revisions.
-func refusedRevListInput(command *GitCommand) bool {
-	if !slices.Contains(command.Arguments, "rev-list") || !slices.Contains(command.Arguments, "--stdin") {
+// refusedRevisionInput is whether Git before 2.42 refuses the command: its
+// `rev-list --stdin` and `bundle create --stdin` take no option lines. A
+// blank line or `--` ends the revisions.
+func refusedRevisionInput(command *GitCommand) bool {
+	readsRevisions := slices.Contains(command.Arguments, "rev-list") || slices.Contains(command.Arguments, "bundle")
+	if !readsRevisions || !slices.Contains(command.Arguments, "--stdin") {
 		return false
 	}
 	for line := range strings.Lines(string(command.Stdin)) {
@@ -66,7 +67,7 @@ func refusedRevListInput(command *GitCommand) bool {
 // Run fails as the oldest supported Git does, whichever Git runs the tests
 // (#2256).
 func (fileGit) Run(path string, command *GitCommand) (GitOutput, error) {
-	if refusedRevListInput(command) {
+	if refusedRevisionInput(command) {
 		return GitOutput{Status: 128, Stderr: []byte("fatal: options not supported in --stdin mode\n")}, nil
 	}
 	return SystemGit{}.Run(path, prepareFileGit(command))

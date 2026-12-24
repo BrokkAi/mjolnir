@@ -644,38 +644,9 @@ func ViewerSnapshotFromConfigRecords(
 			viewerTarget.RequiresProjectDirectory = true
 		default:
 		}
-		var remembered *core.HostContainerSize
-		if host, ok := core.ContainerSizeHost(target); ok {
-			if size := state.ContainerSizes.GetShared(host); size != nil {
-				value := *size
-				remembered = &value
-			}
-		}
 		if reason, ok := core.ContainerMemoryHardLimitReason(target); ok {
 			explanation := reason.Explanation()
 			viewerTarget.ContainerMemoryHardLimitReason = &explanation
-		}
-		if core.IsContainerTarget(target) {
-			var templateDefault *core.HostContainerSize
-			if container := target.Container(); container != nil {
-				templateDefault = container.DefaultHostContainerSize()
-			}
-			// No session here, so no bundle default. The remembered size
-			// is reported only when it governs this target's default;
-			// a configured target size outranks it (see
-			// ResolveDefaultContainerSize).
-			resolved := core.ResolveDefaultContainerSize(core.ContainerSizeDefaults{
-				Target:     templateDefault,
-				Remembered: remembered,
-			})
-			if resolved.Source == core.ContainerSizeSourceRemembered {
-				viewerTarget.RememberedContainerSize = remembered
-			}
-			var allocation core.SessionResourceAllocation = core.SessionResourceAllocationContainer{
-				Cpus:        resolved.Size.Cpus,
-				MemoryBytes: resolved.Size.MemoryBytes,
-			}
-			viewerTarget.DefaultResourceAllocation = &allocation
 		}
 		if host, ok := core.ProjectHistoryHost(target); ok {
 			viewerTarget.RecentProjectDirectories = slices.Clone(state.ProjectDirectories(host))
@@ -1352,9 +1323,9 @@ type ViewerTarget struct {
 	// validation and the size picker.
 	ResourceAllocationKind   core.ResourceAllocationKind `json:"resource_allocation_kind" serde:"default"`
 	RequiresProjectDirectory bool                        `json:"requires_project_directory"`
-	// RememberedContainerSize is the size last selected for this target's
-	// physical container host, reported only when it governs this
-	// target's default (the target configures no size of its own).
+	// RememberedContainerSize is the size last saved for this target's
+	// physical container host. DefaultResourceAllocation already takes it
+	// into account; a size the target configures outranks it.
 	RememberedContainerSize *core.HostContainerSize `json:"remembered_container_size,omitempty" serde:"default"`
 	// ContainerHostLimits is the latest reported host CPU and memory totals,
 	// when available.
@@ -1366,9 +1337,13 @@ type ViewerTarget struct {
 	// ContainerMemoryHardLimitReason is why the target refuses to overcommit
 	// RAM, if it does.
 	ContainerMemoryHardLimitReason *string `json:"container_memory_hard_limit_reason,omitempty" serde:"default"`
-	// DefaultResourceAllocation is the shared default selected for this
-	// container target.
+	// DefaultResourceAllocation is the size a session gets on this container
+	// target when neither the launch nor its project sets one, to show: a
+	// launch that leaves the size out gets the daemon's current default.
 	DefaultResourceAllocation *core.SessionResourceAllocation `json:"default_resource_allocation,omitempty" serde:"default"`
+	// DefaultContainerSizeSource is where DefaultResourceAllocation came
+	// from: target, remembered or baseline.
+	DefaultContainerSizeSource core.ContainerSizeSource `json:"default_container_size_source,omitempty" serde:"default"`
 	// RuntimeMissing is whether the engine command is absent on the daemon
 	// host. HTTP admission checks this installation fact independently of the
 	// last probe.

@@ -15,7 +15,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
-	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -69,19 +68,13 @@ func testFailedWakeFencedExit(t *testing.T, matching, moving bool) {
 	ctx := owner.ScopeBlocking(context.Background())
 	source := *controller.State.Sessions.Index(core.LatchRelaySession)
 	target := source.Target
-	var move *struct {
-		V0 *core.SessionRecord
-		V1 core.ParkedMoveLaunch
-	}
+	boot := failedWakeBoot{ID: owner.OperationID()}
 	var destination *core.SessionRecord
 	if moving {
 		moved := source
 		moved.LastProfile = "destination"
 		destination = &moved
-		move = &struct {
-			V0 *core.SessionRecord
-			V1 core.ParkedMoveLaunch
-		}{V0: destination, V1: core.ParkedMoveLaunch{OperationID: "missing-directory-move"}}
+		boot.MoveOperationID = "missing-directory-move"
 	}
 	requireNoError(t, store.BeginSessionUnpark(ctx, core.LatchRelaySession, &store.WorkerRestartIntent{OperationID: owner.OperationID(), Target: target}, destination, nil))
 	launchID := "previous-launch"
@@ -97,7 +90,7 @@ func testFailedWakeFencedExit(t *testing.T, matching, moving bool) {
 	requireNoError(t, err)
 	requireNoError(t, os.WriteFile(filepath.Join(workerRoot, core.WorkerLaunchStateFile), stateBytes, 0600))
 	executor.fence.launch.With(func(record *worker.LaunchRecord) { *record = pending })
-	settled := controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, &source, move, workerlaunch.StagedWorkerProfile{}, executor, &backend, workerRoot)
+	_, settled := controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, boot, errors.New("connection failed"), executor, &backend, workerRoot)
 	state, known, err := store.LoadSessionState(core.LatchRelaySession)
 	requireNoError(t, err)
 	want := core.SessionStateParked
@@ -144,7 +137,7 @@ func TestFailedWakeAcceptedHeldRemainsRunning(t *testing.T) {
 	requireNoError(t, err)
 	requireNoError(t, os.WriteFile(filepath.Join(root, core.WorkerLaunchStateFile), stateBytes, 0600))
 	executor.fence.launch.With(func(record *worker.LaunchRecord) { *record = accepted })
-	_ = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, executor, &backend, root)
+	_, _ = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, failedWakeBoot{ID: owner.OperationID()}, errors.New("connection failed"), executor, &backend, root)
 	state, known, err := store.LoadSessionState(core.LatchRelaySession)
 	requireNoError(t, err)
 	if !known || state != core.SessionStateRunning {
@@ -182,7 +175,7 @@ func TestFailedWakeFencedExitPlaceholderNull(t *testing.T) {
 	var logs bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, executor, &backend, workerRoot)
+	_, err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, failedWakeBoot{ID: owner.OperationID()}, errors.New("connection failed"), executor, &backend, workerRoot)
 	slog.SetDefault(previous)
 	if err == nil || err.Error() != "connection failed" {
 		t.Fatalf("settle error = %v, want the observed failure", err)
@@ -215,7 +208,7 @@ func TestFailedWakeLegacyExit(t *testing.T) {
 	data := []byte(`{"reason":"startup failed","harness_startup_failure":{"message":"workspace disappeared","kind":"working_directory_unavailable"}}`)
 	requireNoError(t, os.WriteFile(filepath.Join(root, core.WorkerExitFile), data, 0600))
 	executor := newFenceFixtureExecutor(t, fencedWakeExecutor{})
-	_ = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, errors.New("connection failed"), &controller, nil, nil, workerlaunch.StagedWorkerProfile{}, executor, &backend, root)
+	_, _ = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, failedWakeBoot{ID: owner.OperationID()}, errors.New("connection failed"), executor, &backend, root)
 	state, known, err := store.LoadSessionState(core.LatchRelaySession)
 	requireNoError(t, err)
 	if !known || state != core.SessionStateError {
