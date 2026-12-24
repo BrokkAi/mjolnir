@@ -175,6 +175,21 @@ func TestCommitEc2HostFenceGroupAtomicityReplayAndLeaseRecheck(t *testing.T) {
 		t.Fatalf("lease mismatch: %#v %v", skipped, err)
 	}
 	input.Workers = workers
+	stale := input
+	stale.ExpectedPhase = core.Ec2ReplacementPhaseSwappingTarget
+	if result, err := CommitEc2HostFenceGroup(stale); err != nil || !result.Skipped {
+		t.Fatalf("premature swap fence: %#v %v", result, err)
+	}
+	late := r
+	late.TargetName = "resuming"
+	late.Phase = core.Ec2ReplacementPhaseResumingSessions
+	if _, ok, err := ClaimEc2HostReplacement(late); err != nil || !ok {
+		t.Fatalf("claim resuming replacement: %v %v", ok, err)
+	}
+	stale.TargetName, stale.ExpectedPhase = late.TargetName, late.Phase
+	if result, err := CommitEc2HostFenceGroup(stale); err != nil || !result.Skipped {
+		t.Fatalf("fence during resume: %#v %v", result, err)
+	}
 	result, err := CommitEc2HostFenceGroup(input)
 	if err != nil || result.Skipped || len(result.Sessions) != 1 {
 		t.Fatalf("fence: %#v %v", result, err)

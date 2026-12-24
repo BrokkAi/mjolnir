@@ -794,9 +794,13 @@ func (c *Controller) parkedTargetConfirmedEc2Terminated(session *core.SessionRec
 // closing, or while an upgrade replaces it. A close waits for this wake, and an
 // upgrade does not commit while the wake's lifecycle is running.
 func (c *Controller) startParkedTarget(sessionID string, backend *core.TargetsTargetLocator, executor core.CommandExecutor) error {
-	if c.parkedTargetConfirmedEc2Terminated(c.State.Sessions.GetShared(sessionID), backend) {
+	session := c.State.Sessions.GetShared(sessionID)
+	if c.parkedTargetConfirmedEc2Terminated(session, backend) {
 		if c.State.Subagents.ContainsKey(sessionID) {
 			return core.RefusalPreconditionf("The EC2 host for this sub-agent was terminated, so its worker cannot start. Close the sub-agent and start a new one if you still need it.")
+		}
+		if session == nil || !session.HasRecoveryCopy() {
+			return core.RefusalPreconditionf("The EC2 host for this session was terminated, and there is no recovery copy to resume from. Start a new session to continue the work.")
 		}
 		return core.RefusalPreconditionf("The EC2 host for this session was terminated, so its worker cannot start. Resume the session to continue from its latest recovery copy.")
 	}

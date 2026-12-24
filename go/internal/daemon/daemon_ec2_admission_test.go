@@ -468,8 +468,18 @@ func TestEc2RecordedAdmissionForBorrowedCreateAfterSwap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer release()
 	if !state.hasPreSwapAdmissionsForEc2Identity(next) || state.hasPreSwapAdmissionsForEc2Identity(old) {
 		t.Fatal("owner did not use the replacement identity")
+	}
+	release()
+	// Legacy borrowers may only have an identity on their environment owner.
+	loaded.State.Sessions.IndexMut(child.ID).TargetRuntime = nil
+	if _, err := state.acquireSessionCreateEc2AdmissionGuard(&loaded, child.ID); !errors.As(err, &refusal) {
+		t.Fatalf("borrower without runtime: %v", err)
+	}
+	loaded.State.Sessions.IndexMut(owner.ID).TargetRuntime = nil
+	state.markEc2OperationDead(next, "spot", strings.Repeat("b", 32), "confirmed")
+	if _, err := state.acquireSessionCreateEc2AdmissionGuard(&loaded, child.ID); !errors.As(err, &refusal) {
+		t.Fatalf("borrower without recorded identities: %v", err)
 	}
 }

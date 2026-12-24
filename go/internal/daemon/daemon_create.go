@@ -1166,8 +1166,14 @@ func (r *RuntimeState) acquireSessionCreateEc2AdmissionGuard(loaded *controller.
 	}
 	// A borrower still uses its owner's recorded host after the configured
 	// target has been swapped to a replacement.
-	if owns, known := loaded.State.OwnsEnvironment(sessionID); known && !owns {
-		return r.acquireRecordedEc2AdmissionGuard(recordedCreateIdentity(record))
+	if ownerID, known := loaded.State.EnvironmentOwnerID(sessionID); known && ownerID != sessionID {
+		identity, targetID := recordedCreateIdentity(record)
+		if identity == "" {
+			identity, targetID = recordedCreateIdentity(loaded.State.Sessions.GetShared(ownerID))
+		}
+		if identity != "" {
+			return r.acquireRecordedEc2AdmissionGuard(identity, targetID)
+		}
 	}
 	return r.acquireEc2AdmissionGuard(&loaded.Config, record.TargetTemplateID)
 }

@@ -662,23 +662,30 @@ func TestUnparkTerminatedEc2HostWithoutSSH(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	session := terminatedEc2ParkSession(t, core.SessionStateParked)
-	_, err := store.PublishGeneration(session.ID, 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false)
-	requireNoError(t, err)
-	controller := loadedParkController(t)
-	executor := newWakeTarget(t)
-	admission := store.SessionAdmission(session.ID)
-	err = controller.UnparkSession(t.Context(), &admission, session.ID, nil, executor, nil)
-	var refusal core.Refusal
-	if !errors.As(err, &refusal) || refusal.Kind() != core.RefusalKindPrecondition || errors.Is(err, errParkedContainerMissing) || !strings.Contains(err.Error(), "EC2 host for this session was terminated") || !strings.Contains(err.Error(), "Resume the session") {
-		t.Fatalf("wake: %v", err)
-	}
-	stored, err := store.ReadDurableSessionRecord(session.ID)
-	requireNoError(t, err)
-	if stored.State != core.SessionStateParked || stored.Target == nil || !core.Ec2AutoResumeEligible(stored, false) {
-		t.Fatalf("session after wake: %#v", stored)
-	}
-	if calls := executor.recordedPurposes(); len(calls) != 0 {
-		t.Fatalf("unexpected commands: %v", calls)
+	for _, tc := range []struct {
+		mirrored bool
+		advice   string
+	}{{false, "there is no recovery copy to resume from. Start a new session"}, {true, "Resume the session"}} {
+		if tc.mirrored {
+			_, err := store.PublishGeneration(session.ID, 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false)
+			requireNoError(t, err)
+		}
+		controller := loadedParkController(t)
+		executor := newWakeTarget(t)
+		admission := store.SessionAdmission(session.ID)
+		err := controller.UnparkSession(t.Context(), &admission, session.ID, nil, executor, nil)
+		var refusal core.Refusal
+		if !errors.As(err, &refusal) || refusal.Kind() != core.RefusalKindPrecondition || errors.Is(err, errParkedContainerMissing) || !strings.Contains(err.Error(), "EC2 host for this session was terminated") || !strings.Contains(err.Error(), tc.advice) {
+			t.Fatalf("wake: %v", err)
+		}
+		stored, err := store.ReadDurableSessionRecord(session.ID)
+		requireNoError(t, err)
+		if stored.State != core.SessionStateParked || stored.Target == nil || core.Ec2AutoResumeEligible(stored, false) != tc.mirrored {
+			t.Fatalf("session after wake: %#v", stored)
+		}
+		if calls := executor.recordedPurposes(); len(calls) != 0 {
+			t.Fatalf("unexpected commands: %v", calls)
+		}
 	}
 }
 

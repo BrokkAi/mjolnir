@@ -311,6 +311,7 @@ func HasActionableReferencesToEc2Identity(identityPath string) (bool, error) {
 // Workers must be those returned by EnvironmentWorkers;
 // their private lease IDs are retained to detect replacement of a lease.
 type Ec2HostFenceGroupCommit struct {
+	ExpectedPhase                                          core.Ec2HostReplacementPhase
 	TargetName, ReplacementID, IdentityPath, EnvironmentID string
 	Workers                                                []EnvironmentWorker
 	Members                                                []core.SessionRecord
@@ -345,7 +346,14 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 		if err != nil {
 			return skip, err
 		}
-		if !core.Ec2CASAllowed(replacement, input.TargetName, input.ReplacementID, core.Ec2ReplacementPhaseFencing) {
+		expectedPhase := input.ExpectedPhase
+		if expectedPhase == "" {
+			expectedPhase = core.Ec2ReplacementPhaseFencing
+		}
+		if expectedPhase != core.Ec2ReplacementPhaseFencing && expectedPhase != core.Ec2ReplacementPhaseSwappingTarget {
+			return skip, nil
+		}
+		if !core.Ec2CASAllowed(replacement, input.TargetName, input.ReplacementID, expectedPhase) {
 			return skip, nil
 		}
 		identity := filepath.Clean(input.IdentityPath)

@@ -145,24 +145,14 @@ func isDeadEc2HostDoomedLifecycle(kind lifecycleKind, borrowed bool) bool {
 func (r *RuntimeState) cancelDeadEc2HostLifecycles(ctx context.Context, groups []ec2FenceGroup) (bool, error) {
 	pending := withOwner(r, func(owner *runtimeStateOwner) []lifecycleWatch {
 		var pending []lifecycleWatch
-	groupsLoop:
+		// A queued operation may need this lifecycle to finish before it
+		// can run. The fence itself still respects every queue and close.
 		for _, group := range groups {
-			var doomed []string
 			for _, id := range group.ids {
-				if _, closing := owner.inProgressCloseKind(id); closing || len(owner.lifecycleIntents[id]) > 0 {
-					continue groupsLoop
-				}
 				active := owner.lifecycle[id]
-				if active == nil || (!active.isRunning() && active.restartIntent == nil) {
+				if active == nil || !active.isRunning() || active.restartIntent != nil || active.control.isCommitted() || !isDeadEc2HostDoomedLifecycle(active.kind, id != group.owner) {
 					continue
 				}
-				if active.restartIntent != nil || active.control.isCommitted() || !isDeadEc2HostDoomedLifecycle(active.kind, id != group.owner) {
-					continue groupsLoop
-				}
-				doomed = append(doomed, id)
-			}
-			for _, id := range doomed {
-				active := owner.lifecycle[id]
 				active.requestCancel(id, "EC2 Spot host was terminated")
 				pending = append(pending, active.result.Clone())
 			}
@@ -398,7 +388,7 @@ func (r *RuntimeState) fenceEc2Group(ctx context.Context, row core.Ec2HostReplac
 			if err != nil {
 				return empty, false, false, err
 			}
-			outcome, err := store.CommitEc2HostFenceGroup(store.Ec2HostFenceGroupCommit{TargetName: row.TargetName, ReplacementID: row.ReplacementID, IdentityPath: identity, EnvironmentID: envID, Workers: group.workers, Members: group.members, FailureWords: l10n.Msg("The EC2 host was interrupted."), MountSkipWords: l10n.Msg("The EC2 host was interrupted. Automatic resume was skipped because host bind mounts do not carry over to a new EC2 VM. For manual Podman Resume, provide replacement mounts or clear the mounts.")})
+			outcome, err := store.CommitEc2HostFenceGroup(store.Ec2HostFenceGroupCommit{ExpectedPhase: row.Phase, TargetName: row.TargetName, ReplacementID: row.ReplacementID, IdentityPath: identity, EnvironmentID: envID, Workers: group.workers, Members: group.members, FailureWords: l10n.Msg("The EC2 host was interrupted."), MountSkipWords: l10n.Msg("The EC2 host was interrupted. Automatic resume was skipped because host bind mounts do not carry over to a new EC2 VM. For manual Podman Resume, provide replacement mounts or clear the mounts.")})
 			admission.Release()
 			if err != nil {
 				return empty, false, false, fmt.Errorf("fence EC2 environment %s: %w", envID, err)
