@@ -67,20 +67,20 @@ func projectToolsApplyEnvironment(environment map[string]string, roots []string,
 	// $HOME/.rustup and $HOME/.cargo, the same HOME for this step and the
 	// harness, so an image's existing toolchain stays visible.
 	var trusted []string
-	for _, path := range toolCacheSplitPaths(environment["MISE_TRUSTED_CONFIG_PATHS"]) {
+	for _, path := range core.SplitPathListForTarget(environment["MISE_TRUSTED_CONFIG_PATHS"], core.ThisMachineOS()) {
 		if path != "" && !slices.ContainsFunc(roots, func(root string) bool { return workerRuntimePathEqual(root, path) }) {
 			trusted = append(trusted, path)
 		}
 	}
 	trusted = append(trusted, roots...)
-	trustedPaths, err := toolCacheJoinPaths(trusted)
+	trustedPaths, err := core.JoinPathListForTarget(trusted, core.ThisMachineOS())
 	if err != nil {
 		return err
 	}
 	environment["MISE_TRUSTED_CONFIG_PATHS"] = trustedPaths
 	environment["MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS"] = "rust,node,python,ruby,go"
 	shims := core.Join(data, "shims")
-	old := toolCacheSplitPaths(environment["PATH"])
+	old := core.SplitPathListForTarget(environment["PATH"], core.ThisMachineOS())
 	var wrappers []string
 	for _, name := range launcherBinEnvs {
 		if bin := environment[name]; bin != "" {
@@ -106,7 +106,7 @@ func projectToolsApplyEnvironment(environment map[string]string, roots []string,
 		}
 		entries = append(entries, entry)
 	}
-	path, err := toolCacheJoinPaths(entries)
+	path, err := core.JoinPathListForTarget(entries, core.ThisMachineOS())
 	if err != nil {
 		return err
 	}
