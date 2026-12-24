@@ -165,7 +165,8 @@ func (w *NewWizard) chooseProjectTab(dashboard *DashboardState, tab ProjectTab) 
 		picker.load(core.ProjectDiscoveryRequestGithub{Query: strings.TrimSpace(picker.query.Value())})
 	case ProjectTabUrl:
 	case ProjectTabNew:
-		w.newRepository.exists = false
+		// There is no folder here.
+		w.newRepository.dropUnnamedOffer()
 	}
 	if tab == ProjectTabGithub {
 		picker.focusResults = false
@@ -192,7 +193,7 @@ func (w *NewWizard) chooseProjectTab(dashboard *DashboardState, tab ProjectTab) 
 
 func (w *NewWizard) declareProjectControls(form *chat.Dialog[WizardControl]) {
 	picker := w.projectPicker
-	ready := !w.bundleCreationInFlight
+	ready := !w.creatingProject()
 	for _, id := range []WizardControl{WizardControlProjectRecent, WizardControlProjectGithub, WizardControlProjectUrl} {
 		form.DeclareWithEnabled(id, chat.ControlKindButton{}, ready)
 	}
@@ -416,7 +417,7 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 	popup := wizardModal(frame, surfaces, area)
 	inner := chat.DialogShellPaddedInner(popup)
 	layout := chat.DialogShellLayout(inner, 1)
-	ready := !wizard.bundleCreationInFlight
+	ready := !wizard.creatingProject()
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Choose a project"), chat.Title(true), ready)
 	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
 	var descriptionText string
@@ -482,14 +483,15 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 	retryRow := listRow + listHeight + 1
 	var statusLines []chat.Line
 	switch {
-	case wizard.bundleCreationInFlight:
+	case wizard.creatingProject():
 		statusLines = []chat.Line{chat.StyledLine(l10n.T("Preparing project…"), chat.Muted())}
 	case picker.truncated:
 		statusLines = []chat.Line{chat.StyledLine(l10n.T("Showing the first matches. Search or browse further to narrow the list."), chat.Muted())}
 	}
 	status := chat.WrapLines(statusLines, inner.Dx())
 	statusRow := listRow + listHeight + boolRows(listHeight > 0)
-	if errorText != nil {
+	offersExisting := picker.tab == ProjectTabNew && wizard.newRepository.exists
+	if errorText != nil || offersExisting {
 		statusRow = retryRow + 2
 	}
 	multipleRow := statusRow
@@ -610,11 +612,9 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 		}
 		chat.ChoiceListRender(frame, listArea, rows, picker.selected, &form.Form, WizardControlProjectResults)
 	}
-	if picker.tab == ProjectTabNew {
-		if wizard.newRepository.exists {
-			form.RenderActions(frame, row(retryRow), useExistingRepositoryAction(ready))
-		}
-	} else if errorText != nil {
+	if offersExisting {
+		form.RenderActions(frame, row(retryRow), useExistingRepositoryAction(ready))
+	} else if picker.tab != ProjectTabNew && errorText != nil {
 		form.RenderActions(frame, row(retryRow), []chat.ButtonSpec[WizardControl]{
 			{ID: WizardControlProjectRetry, Label: l10n.T("Retry"), Enabled: ready},
 		})
@@ -651,7 +651,7 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 	}
 	useLabel := l10n.T("Use project")
 	switch {
-	case wizard.bundleCreationInFlight:
+	case wizard.creatingProject():
 		useLabel = l10n.T("Preparing…")
 	case picker.tab == ProjectTabNew:
 		useLabel = l10n.T("Create project")

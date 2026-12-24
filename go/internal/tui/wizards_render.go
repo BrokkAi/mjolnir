@@ -495,7 +495,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 	}
 	if wizard.step == WizardStepBundle {
 		var feedback *string
-		if wizard.bundleRemovalInFlight {
+		if wizard.removingProject() {
 			removing := l10n.T("Removing project…")
 			feedback = &removing
 		} else {
@@ -584,7 +584,7 @@ func renderNewWizardProjectDirectory(
 	fieldRow := len(intro) + 1
 	// The new-repository choice sits between the folder and what is said
 	// about it: a checkbox, and the repository's own rows while it is ticked.
-	ready := !wizard.bundleCreationInFlight
+	ready := !wizard.creatingProject()
 	choiceRow := fieldRow + 2
 	nameRow := choiceRow + 3
 	existingRow := nameRow + newRepositoryRows + 1
@@ -597,7 +597,7 @@ func renderNewWizardProjectDirectory(
 	}
 	details := []chat.Line{chat.RawLine("")}
 
-	if wizard.bundleCreationInFlight {
+	if wizard.creatingProject() {
 		details = append(details, chat.StyledLine(l10n.T("Creating project…"), chat.Muted()), chat.RawLine(""))
 	}
 	if wizard.projectDirectoryError != nil {

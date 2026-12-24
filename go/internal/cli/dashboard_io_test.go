@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -243,6 +244,41 @@ func TestLifecycleQuitProtectsSubmissionButNotDaemonCompletion(t *testing.T) {
 	case failure := <-handlerFailures:
 		t.Fatalf("the daemon stand-in: %s", failure)
 	default:
+	}
+}
+
+// Hard-won: #2390: an answer that did not name its request, or the repository
+// it created, changed another wizard or let a second repository be created.
+func TestEveryProjectAnswerNamesItsRequest(t *testing.T) {
+	const asked = 7
+	directory, failed := "/work/fresh", errors.New("no")
+	saved := &core.SavedProject{BundleID: "fresh"}
+	for name, test := range map[string]struct{ got, want dashboardIoUpdate }{
+		"folder": {
+			createdProjectUpdate(asked, core.CreatedProject{Repository: "me/fresh", Directory: &directory}, nil),
+			dashboardIoUpdateCreatedProject{requestID: asked, repository: "me/fresh", directory: directory},
+		},
+		"saved project": {
+			createdProjectUpdate(asked, core.CreatedProject{Repository: "me/fresh", Project: saved}, nil),
+			dashboardIoUpdateCreatedBundle{requestID: asked, created: createdBundleUpdate{bundleID: "fresh"}},
+		},
+		"failure": {
+			createdProjectUpdate(asked, core.CreatedProject{}, failed),
+			dashboardIoUpdateCreatedProject{requestID: asked, err: failed},
+		},
+	} {
+		if !reflect.DeepEqual(test.got, test.want) {
+			t.Errorf("%s: %#v, want %#v", name, test.got, test.want)
+		}
+	}
+	// The feed may never confirm a saved change; the wizard is unlocked then too.
+	created, ok := runtimeWaitExpired(dashboardIoUpdateCreatedBundle{requestID: asked}).(dashboardIoUpdateCreatedBundle)
+	if !ok || created.requestID != asked || created.err == nil {
+		t.Errorf("expired creation: %#v", created)
+	}
+	removed, ok := runtimeWaitExpired(dashboardIoUpdateRemovedBundle{requestID: asked, bundleID: "fresh"}).(dashboardIoUpdateRemovedBundle)
+	if !ok || removed.requestID != asked || removed.err == nil {
+		t.Errorf("expired removal: %#v", removed)
 	}
 }
 

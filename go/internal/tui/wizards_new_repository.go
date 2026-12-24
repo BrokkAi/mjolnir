@@ -62,9 +62,28 @@ func useExistingRepositoryAction(ready bool) []chat.ButtonSpec[WizardControl] {
 }
 
 // newRepositoryChanged drops what was said about the repository as it was
-// named before. An empty name means the folder's, so a changed folder counts.
+// named before.
 func (w *NewWizard) newRepositoryChanged() {
 	w.newRepository.exists = false
+	w.clearProjectErrors()
+}
+
+// newRepositoryFolderChanged is newRepositoryChanged for a changed folder. An
+// empty name means the folder's; a repository named by itself is still there,
+// whichever folder it goes to.
+func (w *NewWizard) newRepositoryFolderChanged() {
+	w.newRepository.dropUnnamedOffer()
+	w.clearProjectErrors()
+}
+
+// dropUnnamedOffer withdraws an offer whose repository only the folder names.
+func (r *newRepositoryDraft) dropUnnamedOffer() {
+	if strings.TrimSpace(r.name.Value()) == "" {
+		r.exists = false
+	}
+}
+
+func (w *NewWizard) clearProjectErrors() {
 	w.projectDirectoryError = nil
 	w.projectPicker.creationError = nil
 }
@@ -117,29 +136,26 @@ func (d *DashboardState) submitNewRepository(wizard *NewWizard, useExisting bool
 	// repository is created.
 	d.invalidateNewRemotePreflight(wizard)
 	wizard.form.SetSubmissionPending(false)
-	wizard.bundleCreationInFlight = true
-	return DashboardActionCreateProject{Request: request}
+	return DashboardActionCreateProject{Request: request, RequestID: d.askProject(wizard, false)}
 }
 
 // ApplyCreatedProjectDirectory goes on to the review with the folder the new
-// repository was cloned into. TakePrerequisiteCheck then checks it like any
-// other project directory. After a reload moved the draft to another machine,
-// which does not have the folder, the draft offers the repository instead, so
-// it is not created a second time.
-func (d *DashboardState) ApplyCreatedProjectDirectory(directory string) {
-	if mode, ok := d.mode.(ModeNew); ok {
-		d.applyCreatedProjectDirectory(mode.NewWizard, directory)
-	}
+// repository, named owner/name, was cloned into. TakePrerequisiteCheck then
+// checks it like any other project directory. After a reload moved the draft to
+// another machine, which does not have the folder, the draft offers the
+// repository instead, so it is not created a second time.
+func (d *DashboardState) ApplyCreatedProjectDirectory(requestID uint64, repository, directory string) {
+	d.answerProject(requestID, func(wizard *NewWizard) {
+		d.applyCreatedProjectDirectory(wizard, repository, directory)
+	})
 	d.notices.Set(l10n.F("Created project in %s.", directory))
 }
 
-func (d *DashboardState) applyCreatedProjectDirectory(wizard *NewWizard, directory string) {
-	answered, onStep := wizard.finishProjectCreation()
-	if !answered {
-		return
-	}
+func (d *DashboardState) applyCreatedProjectDirectory(wizard *NewWizard, repository, directory string) {
 	asked, now := &wizard.newRepository, d.config.Get().Targets[wizard.target]
 	if asked.targetID != wizard.target || asked.target == nil || now == nil || !core.SameTargetMachine(asked.target, now) {
+		// The offer must name this repository whatever the folder is next.
+		asked.name.SetValue(repository)
 		asked.exists = true
 		return
 	}
@@ -148,7 +164,7 @@ func (d *DashboardState) applyCreatedProjectDirectory(wizard *NewWizard, directo
 	d.invalidateNewRemotePreflight(wizard)
 	// What an earlier check said about the folder was said of an empty one.
 	wizard.worktreeOptions = nil
-	if !onStep {
+	if !wizard.onProjectStep() {
 		return
 	}
 	wizard.step = WizardStepReview
@@ -160,16 +176,17 @@ func (d *DashboardState) applyCreatedProjectDirectory(wizard *NewWizard, directo
 
 // FailProjectCreation reopens the draft after its project could not be
 // created. exists says that the repository is on GitHub all the same.
-func (d *DashboardState) FailProjectCreation(reason string, exists bool) {
-	if mode, ok := d.mode.(ModeNew); ok {
-		if _, onStep := mode.finishProjectCreation(); onStep {
-			mode.newRepository.exists = exists
-			mode.refuseNewRepository(reason)
-			if exists {
-				declareWizardControls(d, mode.NewWizard)
-				mode.form.Focus(WizardControlNewRepositoryUseExisting)
-			}
+func (d *DashboardState) FailProjectCreation(requestID uint64, reason string, exists bool) {
+	d.answerProject(requestID, func(wizard *NewWizard) {
+		wizard.newRepository.exists = exists
+		if !wizard.onProjectStep() {
+			return
 		}
-	}
+		wizard.refuseNewRepository(reason)
+		if exists {
+			declareWizardControls(d, wizard)
+			wizard.form.Focus(WizardControlNewRepositoryUseExisting)
+		}
+	})
 	d.notices.Set(l10n.F("Could not create project: %s", reason))
 }

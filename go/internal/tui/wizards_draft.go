@@ -360,7 +360,7 @@ func (w *NewWizard) NoteDraftChange(dashboard *DashboardState, change DraftChang
 		w.bundleRemovalOutcome = nil
 	}
 	if change == DraftChangeTargetSelected {
-		w.newRepositoryChanged()
+		w.clearProjectErrors()
 	}
 	switch change {
 	case DraftChangeBundleSelected, DraftChangeResourcesAdjusted, DraftChangeTargetSelected,
@@ -403,7 +403,7 @@ func (w *NewWizard) ActivateExtra(dashboard *DashboardState, id WizardControl) (
 			if index < len(w.projectHistory) {
 				w.projectHistoryIndex = index
 				w.projectDirectory = chat.PathInputFromValue(w.projectHistory[index])
-				w.newRepositoryChanged()
+				w.newRepositoryFolderChanged()
 				w.form.Focus(WizardControlProjectDirectory)
 			}
 			return dashboard.keep(w), true
@@ -439,12 +439,12 @@ func (w *NewWizard) ApplyExtraFieldEdit(dashboard *DashboardState, id WizardCont
 					w.projectHistoryIndex = (w.projectHistoryIndex + 1) % len(w.projectHistory)
 				}
 				w.projectDirectory = chat.PathInputFromValue(w.projectHistory[w.projectHistoryIndex])
-				w.newRepositoryChanged()
+				w.newRepositoryFolderChanged()
 				return true
 			}
 		}
 		if chat.PathFieldApply(&w.projectDirectory, edit) == chat.EditOutcomeChanged {
-			w.newRepositoryChanged()
+			w.newRepositoryFolderChanged()
 			dashboard.recordEventHandled()
 		}
 		return true
@@ -462,7 +462,7 @@ func (w *NewWizard) ApplyExtraFieldEdit(dashboard *DashboardState, id WizardCont
 		}
 		return true
 	case WizardControlNewBundleSource:
-		if w.bundleCreationInFlight {
+		if w.creatingProject() {
 			return true
 		}
 		if chat.PathFieldApply(&w.newBundleSource, edit) == chat.EditOutcomeChanged {
@@ -774,9 +774,9 @@ func (w *NewWizard) DeclareExtraStep(dashboard *DashboardState, form *chat.Dialo
 	case WizardStepProjectDirectory:
 		form.DeclareWithEnabled(WizardControlProjectDirectory, w.projectDirectory.ControlKind(), true)
 		form.SetFieldUsesVerticalKeys(WizardControlProjectDirectory, len(w.projectHistory) > 0)
-		form.DeclareWithEnabled(WizardControlNewRepository, chat.ControlKindCheckbox{}, !w.bundleCreationInFlight)
+		form.DeclareWithEnabled(WizardControlNewRepository, chat.ControlKindCheckbox{}, !w.creatingProject())
 		if w.newRepository.enabled {
-			w.newRepository.declare(form, !w.bundleCreationInFlight)
+			w.newRepository.declare(form, !w.creatingProject())
 		}
 		for index := range min(len(w.projectHistory), 5) {
 			form.DeclareWithEnabled(WizardControlRecentProject(index), chat.ControlKindButton{}, true)
@@ -793,23 +793,37 @@ func (w *NewWizard) DeclareExtraStep(dashboard *DashboardState, form *chat.Dialo
 	}
 }
 
-// InputLocked: creating a bundle rewrites the config, so the form is frozen
-// until the daemon answers.
+// InputLocked freezes the form while its projectRequest waits for an answer.
 func (w *NewWizard) InputLocked() bool {
-	return w.bundleCreationInFlight || w.bundleRemovalInFlight
+	return w.projectRequest.id != 0
 }
 
-// finishProjectCreation unlocks the form once its project creation is
-// answered. answered is false when the draft waits for none. onStep says
-// whether the wizard is still on the step that asked, so the answer can move
-// it on: the lock keeps it there unless a config reload sent it back to choose
-// its profile or target again. What was created is the draft's either way.
-func (w *NewWizard) finishProjectCreation() (answered, onStep bool) {
-	if !w.bundleCreationInFlight {
-		return false, false
-	}
-	w.bundleCreationInFlight = false
-	return true, w.step != WizardStepProfile && w.step != WizardStepTarget
+// askProject makes the draft wait for a new project request and returns its
+// id.
+func (d *DashboardState) askProject(wizard *NewWizard, removal bool) uint64 {
+	d.nextProjectRequestID++
+	wizard.projectRequest = projectRequest{id: d.nextProjectRequestID, removal: removal}
+	return wizard.projectRequest.id
+}
+
+// answerProject unlocks the draft that waits for project request id, on screen
+// or under a confirmation, and gives it the answer. It does nothing when that
+// wizard has closed: another wizard must not take the answer for its own.
+func (d *DashboardState) answerProject(id uint64, answer func(*NewWizard)) {
+	d.underConfirmations(func() {
+		if mode, ok := d.mode.(ModeNew); ok && id != 0 && mode.projectRequest.id == id {
+			mode.projectRequest = projectRequest{}
+			answer(mode.NewWizard)
+		}
+	})
+}
+
+// onProjectStep says whether the wizard is still on the step that asked for a
+// project, so the answer can move it on: the lock keeps it there unless a
+// config reload sent it back to choose its profile or target again. What was
+// created is the draft's either way.
+func (w *NewWizard) onProjectStep() bool {
+	return w.step != WizardStepProfile && w.step != WizardStepTarget
 }
 
 // HandleStepEvent: the bundle creator and the project directory are all

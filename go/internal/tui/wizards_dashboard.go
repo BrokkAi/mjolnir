@@ -347,7 +347,7 @@ func (d *DashboardState) activateWizardControl(wizard WizardDraft, id WizardCont
 }
 
 func (d *DashboardState) activateNewBundleControl(wizard *NewWizard, id WizardControl) DashboardAction {
-	if wizard.bundleCreationInFlight {
+	if wizard.creatingProject() {
 		d.mode = ModeNew{wizard}
 		return DashboardActionNone{}
 	}
@@ -426,11 +426,11 @@ func (d *DashboardState) submitNewBundle(wizard *NewWizard) DashboardAction {
 		d.mode = ModeNew{wizard}
 		return DashboardActionNone{}
 	}
-	wizard.bundleCreationInFlight = true
+	id := d.askProject(wizard, false)
 	wizard.projectPicker.creationError = nil
 	d.notices.Set(l10n.T("Preparing project…"))
 	d.mode = ModeNew{wizard}
-	return DashboardActionCreateBundle{Sources: sources}
+	return DashboardActionCreateBundle{Sources: sources, RequestID: id}
 }
 
 func (d *DashboardState) handleWizardShortcut(key tea.KeyPressMsg, wizard WizardDraft) DashboardAction {
