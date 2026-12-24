@@ -1067,6 +1067,43 @@ func toolRowPresentation(entry *core.ChatEntry) (string, string, Style) {
 	return toolPresentation(status)
 }
 
+// roleHeading names who or what a row is from, in the interface's language:
+// the heading of the row in the conversation, where a tool adds its status, and
+// in the reader of earlier messages.
+func roleHeading(entry *core.ChatEntry) string {
+	switch entry.Role {
+	case core.ChatRoleUser:
+		return client.UserLabel(entry).In(l10n.Current())
+	case core.ChatRoleAgent:
+		return l10n.Tc("transcript role", "Agent")
+	case core.ChatRoleMessage:
+		if entry.IncomingMessage == nil {
+			panic("message entry metadata")
+		}
+		return entry.IncomingMessage.MessageLabel().In(l10n.Current())
+	case core.ChatRoleThought:
+		return l10n.Tc("transcript role", "Thinking")
+	case core.ChatRoleTool:
+		return l10n.Tc("transcript role", "Tool")
+	case core.ChatRolePlan:
+		return l10n.Tc("transcript role", "Plan")
+	case core.ChatRolePlanProposal:
+		return l10n.Tc("transcript role", "Proposed plan")
+	default:
+		return "Mjolnir" // the product's name, in every language
+	}
+}
+
+// storedRowHeading is roleHeading for a stored row, from who sent it alone: the
+// row's tool calls and terminal output are not decoded for it.
+func storedRowHeading(item *core.TranscriptItem) string {
+	entry := core.ChatEntry{Role: client.EntryRole(item), Source: core.TranscriptSource{Item: item}}
+	if message, ok := item.Body.(core.TranscriptBodyMessage); ok {
+		entry.IncomingMessage = message.Event
+	}
+	return roleHeading(&entry)
+}
+
 func entryVisual(entry *core.ChatEntry) EntryVisual {
 	palette := ThemePalette()
 	switch entry.Role {
@@ -1074,7 +1111,7 @@ func entryVisual(entry *core.ChatEntry) EntryVisual {
 		style := Style{}.Foreground(palette.Secondary)
 		return EntryVisual{
 			glyph:       roleGlyph(entry),
-			label:       client.UserLabel(entry),
+			label:       roleHeading(entry),
 			headerStyle: style,
 			bodyStyle:   Style{},
 			railStyle:   style,
@@ -1083,19 +1120,16 @@ func entryVisual(entry *core.ChatEntry) EntryVisual {
 		style := Style{}.Foreground(palette.Accent)
 		return EntryVisual{
 			glyph:       roleGlyph(entry),
-			label:       l10n.Tc("transcript role", "Agent"),
+			label:       roleHeading(entry),
 			headerStyle: style,
 			bodyStyle:   Style{},
 			railStyle:   Style{}.Foreground(palette.Border),
 		}
 	case core.ChatRoleMessage:
 		style := Style{}.Foreground(palette.Secondary)
-		if entry.IncomingMessage == nil {
-			panic("message entry metadata")
-		}
 		return EntryVisual{
 			glyph:       roleGlyph(entry),
-			label:       entry.IncomingMessage.DisplayMessageLabel(),
+			label:       roleHeading(entry),
 			headerStyle: style,
 			bodyStyle:   Style{},
 			railStyle:   style,
@@ -1104,7 +1138,7 @@ func entryVisual(entry *core.ChatEntry) EntryVisual {
 		style := Style{}.Foreground(palette.Muted).Add(ModifierItalic)
 		return EntryVisual{
 			glyph:       roleGlyph(entry),
-			label:       l10n.Tc("transcript role", "Thinking"),
+			label:       roleHeading(entry),
 			headerStyle: style,
 			bodyStyle:   style,
 			railStyle:   Style{}.Foreground(palette.Border),
@@ -1121,7 +1155,7 @@ func entryVisual(entry *core.ChatEntry) EntryVisual {
 		}
 		return EntryVisual{
 			glyph:       roleGlyph(entry),
-			label:       l10n.Tc("transcript role", "Tool") + ThemeGlyphs().FooterSeparator + label,
+			label:       roleHeading(entry) + ThemeGlyphs().FooterSeparator + label,
 			headerStyle: style,
 			bodyStyle:   bodyStyle,
 			railStyle:   Style{}.Foreground(palette.Border),
@@ -1130,7 +1164,7 @@ func entryVisual(entry *core.ChatEntry) EntryVisual {
 		style := Style{}.Foreground(palette.Secondary)
 		return EntryVisual{
 			glyph:       roleGlyph(entry),
-			label:       l10n.Tc("transcript role", "Plan"),
+			label:       roleHeading(entry),
 			headerStyle: style,
 			bodyStyle:   Style{},
 			railStyle:   style,
@@ -1139,7 +1173,7 @@ func entryVisual(entry *core.ChatEntry) EntryVisual {
 		style := Style{}.Foreground(palette.Secondary)
 		return EntryVisual{
 			glyph:       roleGlyph(entry),
-			label:       l10n.Tc("transcript role", "Proposed plan"),
+			label:       roleHeading(entry),
 			headerStyle: style,
 			bodyStyle:   Style{},
 			railStyle:   style,
@@ -1148,7 +1182,7 @@ func entryVisual(entry *core.ChatEntry) EntryVisual {
 		style := Style{}.Foreground(palette.Muted)
 		return EntryVisual{
 			glyph:       roleGlyph(entry),
-			label:       "Mjolnir", //l10n:ignore the product's name
+			label:       roleHeading(entry),
 			headerStyle: style,
 			bodyStyle:   style,
 			railStyle:   style,
