@@ -13,7 +13,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -1410,7 +1409,7 @@ func (d *DashboardState) liveFormBurstAbsorbsPress(chats map[string]*chat.Active
 	if _, captured := active.ElicitationPointerSurface(); captured {
 		return false
 	}
-	return active.AbsorbsLiveFormBurstClick(x, y, time.Now())
+	return active.AbsorbsLiveFormBurstClick(x, y, d.now())
 }
 
 // NotificationFormMouseOwnership reports (owned, true) when this
@@ -1505,7 +1504,7 @@ func (d *DashboardState) HandleNotificationFormEvent(
 	if !routed {
 		return none, false
 	}
-	return active.HandleElicitationEvent(event), true
+	return active.HandleElicitationEvent(event, d.now()), true
 }
 
 // notificationFormHandlesEvent routes only the form body here; the host
