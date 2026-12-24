@@ -69,6 +69,8 @@ type topLevelWakeTarget struct {
 	*wakeTarget
 	started     bool
 	failCapture bool
+	// recorded is the ordinal of the last event in the dead worker's journal.
+	recorded uint64
 }
 
 func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -98,6 +100,9 @@ func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOut
 		w.recordPurpose(command.Purpose)
 		w.started = true
 		return core.CommandOutput{}, nil
+	case "inspect stopped worker":
+		w.recordPurpose(command.Purpose)
+		return core.CommandOutput{Stdout: fmt.Appendf(nil, `{"present":true,"latest_ordinal":%d}`, w.recorded)}, nil
 	}
 	return w.wakeTarget.Execute(command)
 }
@@ -126,7 +131,15 @@ func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
 	executor.deadBeforeStart.Store(true)
 	executor.started = true
 	parkAdmission := store.SessionAdmission(core.LatchRelaySession)
-	outcome, why, err := controller.ParkIdleSession(t.Context(), &parkAdmission, session.ID, IdlePark{Mode: IdleParkDeadWorker, Recheck: func() (string, error) { return "", nil }}, executor, nil)
+	deadPark := IdlePark{Mode: IdleParkDeadWorker, Recheck: func() (string, error) { return "", nil }}
+	// It accepted something after the last event the daemon stored.
+	executor.recorded = 1
+	outcome, why, err := controller.ParkIdleSession(t.Context(), &parkAdmission, session.ID, deadPark, executor, nil)
+	if err != nil || outcome != ParkOutcomeBusy || !strings.Contains(why, "never read") {
+		t.Fatalf("dead worker with unread events: %v (%s), %v", outcome, why, err)
+	}
+	executor.recorded = 0
+	outcome, why, err = controller.ParkIdleSession(t.Context(), &parkAdmission, session.ID, deadPark, executor, nil)
 	requireNoError(t, err)
 	if outcome != ParkOutcomeParked || slices.Contains(executor.recordedPurposes(), "stop Mjolnir worker daemon") {
 		t.Fatalf("dead park %v (%s), commands %v", outcome, why, executor.recordedPurposes())

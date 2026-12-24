@@ -11,8 +11,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-// replacementParkRefusal decides from the daemon's last committed view. A
-// dead worker may have more events. Waking it replays those as usual.
+// replacementParkRefusal decides from the daemon's last committed view. That a
+// dead worker recorded nothing after it is checked by the park itself.
 func replacementParkRefusal(ctx context.Context, c *controller.Controller, id string, target core.TargetLocator, executor core.CommandExecutor) (string, error) {
 	limit, on := c.Config.Advanced.IdleParkLimit()
 	if !on {

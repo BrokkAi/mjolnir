@@ -312,6 +312,20 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 					refused = "worker death is no longer confirmed"
 					return ParkOutcomeBusy, nil
 				}
+				// The worker can have accepted a prompt or run a turn that the
+				// daemon never read. Only a restart shows that to a person.
+				read, _, _, err := store.MaterializedEventFrontier(sessionID)
+				if err != nil {
+					return ParkOutcomeNotRunning, err
+				}
+				recorded, err := workerstaging.StoppedWorkerLatestOrdinal(executor, &backend, sessionID, workerRoot)
+				if err != nil {
+					return ParkOutcomeNotRunning, fmt.Errorf("compare the dead worker's journal with the stored view: %w", err)
+				}
+				if recorded != read {
+					refused = "the dead worker recorded events that were never read"
+					return ParkOutcomeBusy, nil
+				}
 				if err := workerstaging.FenceDeadWorker(ctx, owner, executor, &backend, workerRoot); err != nil {
 					return ParkOutcomeNotRunning, err
 				}
@@ -383,7 +397,8 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 					refused = inquiry.ParkBlocker()
 					return ParkOutcomeBusy, nil
 				}
-				// Synchronizing the reservation may have revealed a newer turn.
+				// The reservation's sync stored every event up to the snapshot,
+				// so a turn that ended since the first check is seen here.
 				refused, err = request.idle.Recheck()
 				if err != nil || refused != "" {
 					return ParkOutcomeBusy, err

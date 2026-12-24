@@ -213,16 +213,53 @@ func probeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTar
 // worker or the daemon's staged control worker while the caller holds
 // lifecycle ownership for the root.
 func InspectWorkerReceipts(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string, commandIDs []string) (map[string]bool, error) {
-	args := []string{
-		"worker",
-		"inspect-root",
-		"--root",
-		workerRoot,
-		"--mode",
-		"receipt-check",
-	}
+	var args []string
 	for _, id := range commandIDs {
 		args = append(args, "--command-id", id)
+	}
+	output, err := inspectWorkerRoot(executor, locator, sessionID, workerRoot, "receipt-check", args...)
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		HandledCommands map[string]bool `json:"handled_commands"`
+	}
+	if err := core.SerdeDecodeStruct(output, &result, false); err != nil {
+		return nil, fmt.Errorf("parse relay receipt inspection: %w", err)
+	}
+	for _, id := range commandIDs {
+		if _, ok := result.HandledCommands[id]; !ok {
+			return nil, fmt.Errorf("inspection omitted receipt %s", id)
+		}
+	}
+	return result.HandledCommands, nil
+}
+
+// StoppedWorkerLatestOrdinal is the ordinal of the last event in a stopped
+// worker's journal, 0 when the root holds none. The caller holds lifecycle
+// ownership for the root.
+func StoppedWorkerLatestOrdinal(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (uint64, error) {
+	output, err := inspectWorkerRoot(executor, locator, sessionID, workerRoot, "summary")
+	if err != nil {
+		return 0, err
+	}
+	var result struct {
+		LatestOrdinal uint64 `json:"latest_ordinal"`
+	}
+	if err := core.SerdeDecodeStruct(output, &result, false); err != nil {
+		return 0, fmt.Errorf("parse stopped worker inspection: %w", err)
+	}
+	return result.LatestOrdinal, nil
+}
+
+func inspectWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot, mode string, options ...string) ([]byte, error) {
+	args := append([]string{"inspect-root", "--root", workerRoot, "--mode", mode}, options...)
+	if _, windows := targets.WindowsTargetOf(locator); windows {
+		output, err := ControlWorker{}.RunWindowsStoreOperation(executor, locator, args)
+		if err == nil && output.Status != 0 {
+			err = fmt.Errorf("inspect the stopped worker (status %d): %s", output.Status, output.Stderr)
+		}
+		return output.Stdout, err
 	}
 	sessionWorker := core.PosixQuote(core.Text(core.Join(workerRoot, "hel")))
 	controlWorker := core.PosixQuote(targets.ControlWorkerPath(workerRoot))
@@ -234,29 +271,15 @@ func InspectWorkerReceipts(executor core.CommandExecutor, locator *core.TargetsT
 		"else exit 78; fi\nexec \"$worker\" %s",
 		sessionWorker, sessionWorker, build, sessionWorker,
 		controlWorker, controlWorker, build, controlWorker,
-		core.JoinRemoteCommand(args))
+		core.JoinRemoteCommand(append([]string{"worker"}, args...)))
 	command := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
-		WithPurpose("inspect worker command receipts")
+		WithPurpose("inspect stopped worker")
 	output, err := RunControlCommand(executor, locator, sessionID, &command)
 	if err != nil {
 		return nil, err
 	}
 	output, err = core.CheckedCommandOutput(&command, output)
-	if err != nil {
-		return nil, err
-	}
-	var result struct {
-		HandledCommands map[string]bool `json:"handled_commands"`
-	}
-	if err := core.SerdeDecodeStruct(output.Stdout, &result, false); err != nil {
-		return nil, fmt.Errorf("parse relay receipt inspection: %w", err)
-	}
-	for _, id := range commandIDs {
-		if _, ok := result.HandledCommands[id]; !ok {
-			return nil, fmt.Errorf("inspection omitted receipt %s", id)
-		}
-	}
-	return result.HandledCommands, nil
+	return output.Stdout, err
 }
 
 // StopWorkerAfterTargetRecovery restores a stopped Podman target before

@@ -527,6 +527,7 @@ func TestDestroyingAParkedTopLevelSessionDoesNotStartItsWorker(t *testing.T) {
 }
 
 func TestDeadWorkerParkRechecksPendingWorkAndInput(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -537,6 +538,8 @@ func TestDeadWorkerParkRechecksPendingWorkAndInput(t *testing.T) {
 	if err := os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
 	}
+	// The dead worker's journal ends where the stored projection does.
+	core.InstallFakeWorker(root, "hel", "echo '{\"present\":true,\"latest_ordinal\":9}'\n")
 	record.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
 	native := "native-conversation"
 	record.NativeSessionID = &native
