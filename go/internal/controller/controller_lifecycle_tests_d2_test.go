@@ -493,6 +493,11 @@ func (f *remotePreflightStageFake) ExecuteWithStdin(command *core.CommandSpec, i
 		result := core.WorkerSuspendPreflightResult{
 			AcceptedOrigins: map[string]*string{},
 			Untracked:       []core.UntrackedPath{{Checkout: core.DefaultCheckoutKey(), Path: "scratch.txt"}},
+			// A Windows target's paths, read by a daemon on any system.
+			KeepDirs: []core.KeepDir{
+				{Checkout: core.DefaultCheckoutKey(), Path: `C:\repo\.mj\keep`},
+				{Checkout: core.DefaultCheckoutKey(), Path: `C:\repo\.mj\keep\` + spec.SessionID},
+			},
 		}
 		for _, repo := range spec.Repositories {
 			result.AcceptedOrigins[repo.ID] = nil
@@ -584,6 +589,9 @@ func TestRemoteSuspendPreflightStagesCurrentWorkerWhenInstalledBuildIsOlder(t *t
 	}
 	if preflight.Untracked[0].Path != "scratch.txt" {
 		t.Fatalf("untracked path = %q, want scratch.txt", preflight.Untracked[0].Path)
+	}
+	if len(preflight.KeepDirs) != 2 || preflight.KeepDirs[0].Title != "Loose files in .mj/keep" || preflight.KeepDirs[1].Title != "This session" {
+		t.Fatalf("keep directory titles: %+v", preflight.KeepDirs)
 	}
 }
 

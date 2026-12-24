@@ -1649,7 +1649,7 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 		dir := &preflight.KeepDirs[index]
 		id, _ := core.ProjectFileName(dir.Path)
 		switch {
-		case strings.HasSuffix(filepath.ToSlash(dir.Path), "/.mj/keep"):
+		case id == "keep": // the keep root itself, not a session's directory
 			msg := l10n.Msg("Loose files in .mj/keep")
 			dir.TitleMessage = &msg
 		case id == sessionID:

@@ -146,10 +146,30 @@ func (k *KeepInventory) scanSkipped(root string, dryRun bool) (bool, error) {
 	return found, nil
 }
 
-// Read in batches so finding a file doesn't require sorting or even listing
-// the rest of a large directory. Only a dry run needs file metadata.
+// scanKeepTree looks for a file anywhere below root and, for a dry run, adds up
+// the sizes. It closes each directory before it enters the next, so the depth
+// of the tree doesn't matter.
 func scanKeepTree(root string, dryRun bool, total *uint64) (bool, error) {
-	dir, err := os.Open(root)
+	found := false
+	pending := []string{root}
+	for len(pending) > 0 && (dryRun || !found) {
+		last := len(pending) - 1
+		directory := pending[last]
+		pending = pending[:last]
+		present, err := scanKeepDirectory(directory, dryRun, total, &pending)
+		if err != nil {
+			return false, err
+		}
+		found = found || present
+	}
+	return found, nil
+}
+
+// scanKeepDirectory reads in batches so finding a file doesn't require sorting
+// or even listing the rest of a large directory. Only a dry run needs file
+// metadata.
+func scanKeepDirectory(path string, dryRun bool, total *uint64, pending *[]string) (bool, error) {
+	dir, err := os.Open(path)
 	if err != nil {
 		return keepPresent(err)
 	}
@@ -166,27 +186,21 @@ func scanKeepTree(root string, dryRun bool, total *uint64) (bool, error) {
 		}
 		for _, child := range children {
 			if child.IsDir() {
-				present, err := scanKeepTree(filepath.Join(root, child.Name()), dryRun, total)
-				if err != nil {
-					return false, err
-				}
-				found = found || present
-			} else {
-				found = true
-				if dryRun {
-					info, err := child.Info()
-					if err != nil {
-						if _, err := keepPresent(err); err != nil {
-							return false, err
-						}
-						continue
-					}
-					*total = core.SaturatingAddUint64(*total, uint64(info.Size()))
-				}
+				*pending = append(*pending, filepath.Join(path, child.Name()))
+				continue
 			}
-			if found && !dryRun {
+			found = true
+			if !dryRun {
 				return true, nil
 			}
+			info, err := child.Info()
+			if err != nil {
+				if _, err := keepPresent(err); err != nil {
+					return false, err
+				}
+				continue
+			}
+			*total = core.SaturatingAddUint64(*total, uint64(info.Size()))
 		}
 	}
 }
