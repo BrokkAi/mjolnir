@@ -111,9 +111,22 @@ func (e *RemoteGitExecutor) ExecuteWithoutDeadline(command *core.CommandSpec) (c
 	return e.Executor.ExecuteWithoutDeadline(&remote)
 }
 
+// ExecuteWithStdin streams input to Git on a POSIX host. The Windows helper
+// takes its request as an argument and has no input stream.
+func (e *RemoteGitExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	if e.windowsHost() {
+		return e.CommandExecutorDefaults.ExecuteWithStdin(command, input)
+	}
+	remote := e.remote(command)
+	return e.Executor.ExecuteWithStdin(&remote, input)
+}
+
 func (e *RemoteGitExecutor) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
-	// Like ExecuteWithStdin, streamed input is not supported here.
-	return e.ExecuteWithStdin(command, input)
+	if e.windowsHost() {
+		return e.CommandExecutorDefaults.ExecuteWithStdin(command, input)
+	}
+	remote := e.remote(command)
+	return e.Executor.ExecuteWithStdinWithoutDeadline(&remote, input)
 }
 
 func (e *RemoteGitExecutor) CancellationRequested() bool {
