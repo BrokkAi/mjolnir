@@ -6,20 +6,34 @@
 package targets
 
 import (
+	"context"
 	"errors"
-	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // Hard-won: #1625: isolated tests leaked surviving process-group members on exit.
 func TestIsolatedTestTerminatesItsProcessGroupOnExit(t *testing.T) {
-	const name = "TestIsolatedTestTerminatesItsProcessGroupOnExit"
+	checkIsolatedProcessGroup(t, false)
+}
+
+// #2421: even a stopped child cannot outlive the parent test deadline.
+func TestIsolatedTestTerminatesItsProcessGroupOnTimeout(t *testing.T) {
+	checkIsolatedProcessGroup(t, true)
+}
+
+func checkIsolatedProcessGroup(t *testing.T, stop bool) {
+	t.Helper()
 	const socket = "MJ_TEST_ISOLATED_PGID_LEAK_SOCKET"
 	if socketPath, ok := os.LookupEnv(socket); ok {
 		stream, err := net.Dial("unix", socketPath)
@@ -37,6 +51,13 @@ func TestIsolatedTestTerminatesItsProcessGroupOnExit(t *testing.T) {
 		if err := command.Start(); err != nil {
 			t.Fatalf("spawn sleep in isolated process group: %v", err)
 		}
+		if stop {
+			fmt.Println("stopping child")
+			fmt.Fprintln(os.Stderr, "sleep started")
+			if err := syscall.Kill(os.Getpid(), syscall.SIGSTOP); err != nil {
+				t.Fatal(err)
+			}
+		}
 		return
 	}
 	socketPath := filepath.Join(core.ShortTempDir(t), "sentinel.sock")
@@ -45,22 +66,23 @@ func TestIsolatedTestTerminatesItsProcessGroupOnExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	accepted := make(chan net.Conn, 1)
-	go func() {
-		stream, err := listener.Accept()
-		if err != nil {
-			t.Errorf("accept sentinel: %v", err)
-			close(accepted)
-			return
+	test := NewIsolatedTest(t.Name()).Env(socket, socketPath)
+	if stop {
+		recorder := &fatalRecorder{T: t, deadline: time.Now().Add(1500 * time.Millisecond)}
+		failure := recorder.run(test)
+		if time.Now().After(recorder.deadline) || !strings.Contains(failure, context.DeadlineExceeded.Error()) ||
+			!strings.Contains(failure, "stopping child") || !strings.Contains(failure, "sleep started") {
+			t.Fatalf("expected hard timeout with child output before parent deadline, got %q", failure)
 		}
-		accepted <- stream
-	}()
-	NewIsolatedTest(TestName("targets::test_isolation::tests", name)).
-		Env(socket, socketPath).
-		Run(t)
-	sentinel, ok := <-accepted
-	if !ok {
-		t.FailNow()
+	} else {
+		test.Run(t)
+	}
+	if err := listener.(*net.UnixListener).SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	sentinel, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
 	}
 	defer sentinel.Close()
 	// The kernel closes all file descriptors of a killed process even if

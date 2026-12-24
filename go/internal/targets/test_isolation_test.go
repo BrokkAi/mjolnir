@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func isolatedChildEnv(test *IsolatedTest, name string) (string, bool) {
@@ -62,8 +63,16 @@ func TestIsolatedTestDoesNotInheritTheHostConfigDir(t *testing.T) {
 // fatalRecorder is a test that Run may fail: it keeps the message and ends its
 // goroutine, as a real one does.
 type fatalRecorder struct {
-	testing.TB
-	message string
+	*testing.T
+	deadline time.Time
+	message  string
+}
+
+func (r *fatalRecorder) Deadline() (time.Time, bool) {
+	if !r.deadline.IsZero() {
+		return r.deadline, true
+	}
+	return r.T.Deadline()
 }
 
 func (r *fatalRecorder) Fatalf(format string, args ...any) {
@@ -74,7 +83,10 @@ func (r *fatalRecorder) Fatalf(format string, args ...any) {
 // isolatedRunFailure is the message with which Run failed its test, or "".
 func isolatedRunFailure(t *testing.T, test *IsolatedTest) string {
 	t.Helper()
-	recorder := &fatalRecorder{TB: t}
+	return (&fatalRecorder{T: t}).run(test)
+}
+
+func (recorder *fatalRecorder) run(test *IsolatedTest) string {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -160,5 +172,19 @@ func TestIsolatedTestRejectsAMisspelledSubtestUnderARealParent(t *testing.T) {
 	output := NewIsolatedTest(parent+"/sub").Env(isolatedSelectionChild, "skipped-parent").Run(t)
 	if !strings.Contains(string(output.Stdout), "--- SKIP: "+parent) {
 		t.Fatalf("skipped parent output = %s", output.Stdout)
+	}
+}
+
+// #2421: a hung test should print its own stacks before its parent times out.
+func TestIsolatedTestReportsChildTimeout(t *testing.T) {
+	const child = "MJ_TEST_ISOLATED_HANG"
+	if os.Getenv(child) != "" {
+		time.Sleep(time.Minute)
+		return
+	}
+	recorder := &fatalRecorder{T: t, deadline: time.Now().Add(1500 * time.Millisecond)}
+	failure := recorder.run(NewIsolatedTest(t.Name()).Env(child, "1"))
+	if !strings.Contains(failure, "panic: test timed out") || !strings.Contains(failure, "."+t.Name()+"(") {
+		t.Fatalf("missing child timeout or stack:\n%s", failure)
 	}
 }
