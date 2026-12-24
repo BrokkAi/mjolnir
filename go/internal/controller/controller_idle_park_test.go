@@ -69,6 +69,8 @@ type topLevelWakeTarget struct {
 	*wakeTarget
 	started     bool
 	failCapture bool
+	// journal is what the dead worker's journal says.
+	journal core.RelayOperationalState
 }
 
 func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -98,6 +100,12 @@ func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOut
 		w.recordPurpose(command.Purpose)
 		w.started = true
 		return core.CommandOutput{}, nil
+	case "inspect stopped worker":
+		if w.failedBootJournal == nil {
+			w.recordPurpose(command.Purpose)
+			data, err := json.Marshal(map[string]any{"operational": w.journal})
+			return core.CommandOutput{Stdout: data}, err
+		}
 	}
 	return w.wakeTarget.Execute(command)
 }
@@ -116,6 +124,52 @@ func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
 		workerRoot = executor.container.path(workerRoot)
 	}
 	requireNoError(t, os.MkdirAll(workerRoot, 0700))
+	// Recovery found a dead worker. The park keeps the conversation its
+	// journal names, without ever asking the actor for a connection.
+	session := controller.State.Sessions.GetMut(core.LatchRelaySession)
+	native, replaced := "retained-conversation", "before-clear"
+	session.NativeSessionID = &replaced
+	session.State = core.SessionStateRunning
+	requireNoError(t, store.SaveSession(session))
+	executor.deadBeforeStart.Store(true)
+	executor.started = true
+	parkAdmission := store.SessionAdmission(core.LatchRelaySession)
+	deadPark := IdlePark{Mode: IdleParkDeadWorker, Recheck: func() (string, error) { return "", nil },
+		TookIn: func(_ string, notices *core.NotificationStack) bool { return len(notices.Entries) == 0 }}
+	idle := (&core.RelaySnapshot{Execution: core.RelayExecutionStateIdle, LatestDigest: core.RelayEventGenesisDigest}).OperationalState()
+	for _, test := range []struct {
+		reason string
+		change func(*core.RelayOperationalState)
+	}{
+		// It accepted something after the last event the daemon stored.
+		{"does not end with", func(s *core.RelayOperationalState) { s.LatestOrdinal = 1 }},
+		// It ends at the same place in another history.
+		{"does not end with", func(s *core.RelayOperationalState) { s.LatestDigest = strings.Repeat("2", 64) }},
+		{"not in the Activity feed", func(s *core.RelayOperationalState) {
+			s.NotificationStack.Entries = []core.NotificationStackEntry{{CompletedOrdinal: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{}}}
+		}},
+		{"a review", func(s *core.RelayOperationalState) { s.ReviewOpen = true }},
+		{"the nightly build", func(s *core.RelayOperationalState) {
+			s.ParkInquiry = &core.ParkInquiry{State: core.ParkStateWaiting, WaitingFor: "the nightly build"}
+		}},
+	} {
+		executor.journal = idle
+		test.change(&executor.journal)
+		outcome, why, err := controller.ParkIdleSession(t.Context(), &parkAdmission, session.ID, deadPark, executor, nil)
+		if err != nil || outcome != ParkOutcomeBusy || !strings.Contains(why, test.reason) {
+			t.Fatalf("dead worker, %s: %v (%s), %v", test.reason, outcome, why, err)
+		}
+	}
+	executor.journal = idle
+	executor.journal.NativeSessionID = &native
+	outcome, why, err := controller.ParkIdleSession(t.Context(), &parkAdmission, session.ID, deadPark, executor, nil)
+	requireNoError(t, err)
+	if outcome != ParkOutcomeParked || slices.Contains(executor.recordedPurposes(), "stop Mjolnir worker daemon") {
+		t.Fatalf("dead park %v (%s), commands %v", outcome, why, executor.recordedPurposes())
+	}
+	loaded := loadedParkController(t)
+	controller.State = loaded.State
+	executor = &topLevelWakeTarget{wakeTarget: newWakeTarget(t)}
 	notice := filepath.Join(workerRoot, core.DaemonReturnNoticeFile)
 	requireNoError(t, os.WriteFile(notice, []byte("notice"), 0600))
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -124,6 +178,12 @@ func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
 	requireNoError(t, controller.UnparkSession(ctx, &admission, core.LatchRelaySession, nil, executor, nil))
 	record, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
 	requireNoError(t, err)
+	var launch core.WorkerLaunchConfig
+	executor.settings.With(func(data *[]byte) { err = json.Unmarshal(*data, &launch) })
+	requireNoError(t, err)
+	if !sameOptionalText(launch.NativeSessionID, &native) {
+		t.Fatalf("woke with native session %v", launch.NativeSessionID)
+	}
 	if record.State != core.SessionStateRunning {
 		t.Fatalf("state = %v", record.State)
 	}
@@ -628,5 +688,35 @@ func TestAnIdleSessionWithAnOlderWorkerIsNotReserved(t *testing.T) {
 			t.Fatalf("unexpected requests: %v", requests)
 		}
 	}
+	// The same worker can answer the reservation an upgrade would take.
+	defer startTargetRefresher(t, channels, core.SessionStateParked)()
+	settled := false
+	executor := newIdleParkTarget(t, nil)
+	park := IdlePark{
+		Mode: IdleParkInsteadOfUpgrade, Recheck: func() (string, error) { return "", nil },
+		Settle: func(context.Context, string, uint64) error { settled = true; return nil },
+	}
+	outcome, why, err := controller.ParkIdleSession(ctx, &admission, core.LatchRelaySession, park, executor, &channels.Control)
+	if err != nil || outcome != ParkOutcomeParked || !settled || !slices.Contains(executor.recordedPurposes(), "stop Mjolnir worker daemon") || slices.Contains(executor.recordedPurposes(), "start detached Mjolnir worker") {
+		t.Fatalf("upgrade park %v (%s), settled %v, commands %v, error %v", outcome, why, settled, executor.recordedPurposes(), err)
+	}
 	shutdownLatchSessionManager(ctx, t, channels)
+
+	// A newer worker can say what it is waiting for. An upgrade must
+	// leave such a session running, even when its last turn is old.
+	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
+	const waitingFor = "the nightly build"
+	requireNoError(t, store.SaveSession(controller.State.Sessions.GetShared(core.LatchRelaySession)))
+	requireNoError(t, worker.MutateRelaySnapshot(root, core.LatchRelaySession, func(snapshot *core.RelaySnapshot) { snapshot.RecordParkAnswer(waitingFor) }))
+	channels = spawnLatchSessionManager(ctx, t)
+	sendLatchTargets(t, channels, LatchRelayTarget(root, nil, ReleaseSupportSupported, false))
+	waitUntilTheActorIsSafeToReplace(ctx, t, waitForLatchSession(ctx, t, channels), core.HarnessKindCodex)
+	defer shutdownLatchSessionManager(ctx, t, channels)
+	defer startTargetRefresher(t, channels, core.SessionStateParked)()
+	executor = newIdleParkTarget(t, nil)
+	settled = false
+	outcome, why, err = controller.ParkIdleSession(ctx, &admission, core.LatchRelaySession, park, executor, &channels.Control)
+	if err != nil || outcome != ParkOutcomeBusy || !strings.Contains(why, waitingFor) || settled || slices.Contains(executor.recordedPurposes(), "stop Mjolnir worker daemon") {
+		t.Fatalf("waiting session: outcome %v (%s), settled %v, commands %v, error %v", outcome, why, settled, executor.recordedPurposes(), err)
+	}
 }
