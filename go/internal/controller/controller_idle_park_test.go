@@ -143,11 +143,9 @@ func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
 // Without its container a parked session cannot start. It must not stay
 // parked, where every message would fail and nothing offers its recovery copy.
 func TestWakeOfATopLevelSessionWhoseContainerIsGoneOffersItsRecoveryCopy(t *testing.T) {
-	if !subagentParkInChild(t) {
+	// A bare target has no container to lose.
+	if !subagentParkInChild(t, parkInContainer) {
 		return
-	}
-	if currentParkPlacement(t) != parkInContainer {
-		t.Skip("a bare target has no container to lose")
 	}
 	installIsolatedWriter(t)
 	controller := wakingTopLevelController(t, t.TempDir())
@@ -159,7 +157,7 @@ func TestWakeOfATopLevelSessionWhoseContainerIsGoneOffersItsRecoveryCopy(t *test
 		advice     string
 	}{
 		{nil, core.SessionStateLost, "Start a new session"},
-		{&core.CheckpointMetadata{ArchivePath: "/archive", CreatedAt: parked.CreatedAt}, core.SessionStateError, "Resume the session"},
+		{&core.CheckpointMetadata{ArchivePath: "/archive", Sha256: strings.Repeat("a", 64), CreatedAt: parked.CreatedAt}, core.SessionStateError, "Resume the session"},
 	} {
 		record := parked
 		record.Checkpoint = test.checkpoint
