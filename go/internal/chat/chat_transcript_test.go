@@ -517,13 +517,13 @@ func TestAToolCardOwnsItsTerminalWhateverTheWorkersClock(t *testing.T) {
 		chat := ChatStateFromMaterialized(&session, nil, nil)
 		chat.setActiveAgentTerminals(
 			[]core.ActiveAgentTerminal{
-				{TerminalID: "term-a-1", Command: "claimed command", StartedAtMs: startedAtMs},
-				{TerminalID: "term-b-1", Command: "unclaimed command", StartedAtMs: startedAtMs},
+				{TerminalID: "term-a-1", Command: "make build", StartedAtMs: startedAtMs},
+				{TerminalID: "term-b-1", Command: "sleep 60", StartedAtMs: startedAtMs},
 			},
 			&session,
 		)
 		text := transcriptText(chat, 80)
-		if countContaining(text, "claimed command") != 1 || countContaining(text, "unclaimed command") != 1 {
+		if countContaining(text, "make build") != 0 || countContaining(text, "sleep 60") != 1 {
 			t.Fatalf("skew %v: only the unclaimed terminal needs a card: %#v", skew, text)
 		}
 	}
