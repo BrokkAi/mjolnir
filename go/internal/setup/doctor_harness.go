@@ -130,7 +130,7 @@ func awsScopeCheck(id string, profile *core.HarnessProfile, targetsArg map[strin
 	for _, targetID := range slices.Sorted(maps.Keys(targetsArg)) {
 		template := targetsArg[targetID]
 		environment := core.TargetRuntimeSettingsFromTemplate(template).Environment
-		reason, refused := targets.CredentialsWithheldFor(profile, targets.SessionHostFromTargetTemplate(template), environment)
+		reason, refused := targets.CredentialsWithheldFor(profile, targets.SessionHostFromTargetTemplate(template), template.HostOS(), environment)
 		if !refused {
 			receiving = append(receiving, targetID)
 		} else {

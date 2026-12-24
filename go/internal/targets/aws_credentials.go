@@ -17,7 +17,9 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-func hasCredentialSource(environment map[string]string) bool {
+// hasCredentialSource is whether a process on host finds AWS credentials in
+// environment.
+func hasCredentialSource(environment map[string]string, host core.SshHostOs) bool {
 	for _, key := range []string{
 		"AWS_ACCESS_KEY_ID",
 		"AWS_SECRET_ACCESS_KEY",
@@ -28,11 +30,11 @@ func hasCredentialSource(environment map[string]string) bool {
 		"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
 		"AWS_CONTAINER_CREDENTIALS_FULL_URI",
 	} {
-		if environment[key] != "" {
+		if value, _ := core.LookupEnvironmentForTarget(environment, key, host); value != "" {
 			return true
 		}
 	}
-	value, ok := environment["AWS_EC2_METADATA_DISABLED"]
+	value, ok := core.LookupEnvironmentForTarget(environment, "AWS_EC2_METADATA_DISABLED", host)
 	return ok && value == "false"
 }
 
@@ -78,10 +80,10 @@ func SessionHostFromTargetTemplate(template core.TargetTemplate) SessionHost {
 	}
 }
 
-func targetOverrides(targetEnvironment map[string]string) bool {
-	_, ownProfile := targetEnvironment["AWS_PROFILE"]
-	_, ownDefaultProfile := targetEnvironment["AWS_DEFAULT_PROFILE"]
-	return hasCredentialSource(targetEnvironment) || ownProfile || ownDefaultProfile
+func targetOverrides(targetEnvironment map[string]string, targetOS core.SshHostOs) bool {
+	_, ownProfile := core.LookupEnvironmentForTarget(targetEnvironment, "AWS_PROFILE", targetOS)
+	_, ownDefaultProfile := core.LookupEnvironmentForTarget(targetEnvironment, "AWS_DEFAULT_PROFILE", targetOS)
+	return hasCredentialSource(targetEnvironment, targetOS) || ownProfile || ownDefaultProfile
 }
 
 // CredentialsWithheld is why a session on this profile and host does not
@@ -123,12 +125,14 @@ func (w CredentialsWithheld) WhyARoleCannotApply() string {
 
 // CredentialsWithheldFor is why a session on this profile and host does not
 // receive AWS credentials; false means it does (Rust: credentials_withheld).
-func CredentialsWithheldFor(profile *core.HarnessProfile, host SessionHost, targetEnvironment map[string]string) (CredentialsWithheld, bool) {
-	return CredentialsWithheldForWithResolver(profile, host, targetEnvironment, nil)
+// targetOS is the system of the session's host. The harness there reads both
+// environments, so its rule decides the names in both.
+func CredentialsWithheldFor(profile *core.HarnessProfile, host SessionHost, targetOS core.SshHostOs, targetEnvironment map[string]string) (CredentialsWithheld, bool) {
+	return CredentialsWithheldForWithResolver(profile, host, targetOS, targetEnvironment, nil)
 }
 
-func CredentialsWithheldForWithResolver(profile *core.HarnessProfile, host SessionHost, targetEnvironment map[string]string, resolver *core.CodexProviderResolver) (CredentialsWithheld, bool) {
-	if !isBedrockWithResolver(profile, resolver) {
+func CredentialsWithheldForWithResolver(profile *core.HarnessProfile, host SessionHost, targetOS core.SshHostOs, targetEnvironment map[string]string, resolver *core.CodexProviderResolver) (CredentialsWithheld, bool) {
+	if !isBedrockWithResolver(profile, resolver, targetOS) {
 		return CredentialsWithheldNotBedrock, true
 	}
 	switch host {
@@ -138,10 +142,10 @@ func CredentialsWithheldForWithResolver(profile *core.HarnessProfile, host Sessi
 		return CredentialsWithheldEc2, true
 	case SessionHostIsolated:
 	}
-	if targetOverrides(targetEnvironment) {
+	if targetOverrides(targetEnvironment, targetOS) {
 		return CredentialsWithheldTargetEnvironment, true
 	}
-	if hasCredentialSource(profile.Environment.Resolved()) {
+	if hasCredentialSource(profile.Environment.Resolved(), targetOS) {
 		return CredentialsWithheldProfileEnvironment, true
 	}
 	return 0, false
@@ -156,11 +160,11 @@ func CredentialsWithheldForWithResolver(profile *core.HarnessProfile, host Sessi
 // minted, never whether a configured role withdraws the ones a session
 // holds.
 func IsBedrock(profile *core.HarnessProfile) bool {
-	return isBedrockWithResolver(profile, nil)
+	return isBedrockWithResolver(profile, nil, core.ThisMachineOS())
 }
 
-func isBedrockWithResolver(profile *core.HarnessProfile, resolver *core.CodexProviderResolver) bool {
-	if _, chain := profile.AuthSchemeWithResolver(resolver).(core.AuthSchemeAwsCredentialChain); chain {
+func isBedrockWithResolver(profile *core.HarnessProfile, resolver *core.CodexProviderResolver, targetOS core.SshHostOs) bool {
+	if _, chain := profile.AuthSchemeForTarget(resolver, targetOS).(core.AuthSchemeAwsCredentialChain); chain {
 		return true
 	}
 	_, unreadable := unreadableProviderWithResolver(profile, resolver)
@@ -182,16 +186,11 @@ func unreadableProviderWithResolver(profile *core.HarnessProfile, resolver *core
 	return "", false
 }
 
-func ReceivesSyncedCredentials(profile *core.HarnessProfile, host SessionHost, targetEnvironment map[string]string) bool {
-	_, withheld := CredentialsWithheldFor(profile, host, targetEnvironment)
-	return !withheld
-}
-
 // UnusedRoleNotice is what to tell the person when a profile has a
 // `[profiles.<id>.aws]` table that cannot apply to a session on this target,
 // and why. The session runs without it rather than being refused.
-func UnusedRoleNotice(profileID string, profile *core.HarnessProfile, host SessionHost, targetEnvironment map[string]string) (string, bool) {
-	withheld, ok := CredentialsWithheldFor(profile, host, targetEnvironment)
+func UnusedRoleNotice(profileID string, profile *core.HarnessProfile, host SessionHost, targetOS core.SshHostOs, targetEnvironment map[string]string) (string, bool) {
+	withheld, ok := CredentialsWithheldFor(profile, host, targetOS, targetEnvironment)
 	if !ok || profile.AWS == nil {
 		return "", false
 	}
@@ -206,7 +205,7 @@ func Source(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, ta
 }
 
 func sourceWithResolver(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, targetEnvironment map[string]string, resolver *core.CodexProviderResolver) (*core.AwsCredentialSource, error) {
-	if _, withheld := CredentialsWithheldForWithResolver(profile, SessionHostFromTargetLocator(backend), targetEnvironment, resolver); withheld {
+	if _, withheld := CredentialsWithheldForWithResolver(profile, SessionHostFromTargetLocator(backend), backend.HostOS(), targetEnvironment, resolver); withheld {
 		return nil, nil
 	}
 	source, err := SelectedSource(profile)
@@ -229,7 +228,7 @@ func SourceForStagedProfileWithResolver(profile *core.HarnessProfile, backend *c
 	if SessionHostFromTargetLocator(backend) != SessionHostIsolated {
 		return nil, nil
 	}
-	source := pinnedSource(profile, targetEnvironment, *stagedAwsProfile)
+	source := pinnedSource(profile, targetEnvironment, *stagedAwsProfile, backend.HostOS(), core.ThisMachineOS())
 	if !source.Mints {
 		return nil, nil
 	}
@@ -248,10 +247,10 @@ func SyncSource(profile *core.HarnessProfile, backend *core.TargetsTargetLocator
 		return nil, nil
 	}
 	if stagedAwsProfile != nil {
-		source := pinnedSource(profile, targetEnvironment, *stagedAwsProfile)
+		source := pinnedSource(profile, targetEnvironment, *stagedAwsProfile, backend.HostOS(), core.ThisMachineOS())
 		return &source, nil
 	}
-	if _, withheld := CredentialsWithheldFor(profile, host, targetEnvironment); !withheld {
+	if _, withheld := CredentialsWithheldFor(profile, host, backend.HostOS(), targetEnvironment); !withheld {
 		if source, err := SelectedSource(profile); err == nil {
 			return &source, nil
 		}
@@ -263,11 +262,14 @@ func SyncSource(profile *core.HarnessProfile, backend *core.TargetsTargetLocator
 	}, nil
 }
 
-func pinnedSource(profile *core.HarnessProfile, targetEnvironment map[string]string, pinned string) core.AwsCredentialSource {
+// pinnedSource is the source for the AWS profile already on the worker. The
+// session's host decides whether it brings credentials of its own; the
+// credential helper reads the source's environment on the controller.
+func pinnedSource(profile *core.HarnessProfile, targetEnvironment map[string]string, pinned string, targetOS, controllerOS core.SshHostOs) core.AwsCredentialSource {
 	environment := awsProfileEnvironment(profile)
-	mints := !targetOverrides(targetEnvironment) && !hasCredentialSource(environment)
-	delete(environment, "AWS_DEFAULT_PROFILE")
-	environment["AWS_PROFILE"] = pinned
+	mints := !targetOverrides(targetEnvironment, targetOS) && !hasCredentialSource(environment, targetOS)
+	core.RemoveEnvironmentForTarget(environment, "AWS_DEFAULT_PROFILE", controllerOS)
+	core.SetEnvironmentForTarget(environment, "AWS_PROFILE", pinned, controllerOS)
 	return core.AwsCredentialSource{
 		Environment: environment,
 		Role:        awsCloneRole(profile.AWS),
@@ -309,10 +311,14 @@ func awsParseTOMLValue(text string) (map[string]any, error) {
 // staging. Callers have already decided that the profile receives synced
 // credentials.
 func SelectedSource(profile *core.HarnessProfile) (core.AwsCredentialSource, error) {
+	return selectedSource(profile, core.ThisMachineOS())
+}
+
+func selectedSource(profile *core.HarnessProfile, controllerOS core.SshHostOs) (core.AwsCredentialSource, error) {
 	environment := awsProfileEnvironment(profile)
-	selected, ok := environment["AWS_PROFILE"]
+	selected, ok := core.LookupEnvironmentForTarget(environment, "AWS_PROFILE", controllerOS)
 	if !ok {
-		selected, ok = environment["AWS_DEFAULT_PROFILE"]
+		selected, ok = core.LookupEnvironmentForTarget(environment, "AWS_DEFAULT_PROFILE", controllerOS)
 	}
 	if !ok {
 		selected, ok = os.LookupEnv("AWS_PROFILE")
@@ -343,8 +349,8 @@ func SelectedSource(profile *core.HarnessProfile) (core.AwsCredentialSource, err
 			}
 		}
 	}
-	delete(environment, "AWS_DEFAULT_PROFILE")
-	environment["AWS_PROFILE"] = selected
+	core.RemoveEnvironmentForTarget(environment, "AWS_DEFAULT_PROFILE", controllerOS)
+	core.SetEnvironmentForTarget(environment, "AWS_PROFILE", selected, controllerOS)
 	return core.AwsCredentialSource{
 		Environment: environment,
 		Role:        awsCloneRole(profile.AWS),

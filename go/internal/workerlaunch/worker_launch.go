@@ -69,7 +69,7 @@ func AwsRoleNotice(config *core.Config, state *core.StateState, sessionID string
 		return "", false, err
 	}
 	profileID := state.Sessions.Index(sessionID).LastProfile
-	notice, ok = targets.UnusedRoleNotice(profileID, profile, targets.SessionHostFromTargetLocator(&backend), environment)
+	notice, ok = targets.UnusedRoleNotice(profileID, profile, targets.SessionHostFromTargetLocator(&backend), backend.HostOS(), environment)
 	return notice, ok, nil
 }
 
@@ -391,6 +391,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		session.LastProfile,
 		&profile,
 		targets.SessionHostFromTargetLocator(backend),
+		backend.HostOS(),
 		targetEnvironment,
 	); ok {
 		executor.NotifyNotice(notice)
