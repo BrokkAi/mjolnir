@@ -111,7 +111,7 @@ func configTestIdentity(t *testing.T, config Config) string {
 	environments := map[string]map[string]string{}
 	for id, profile := range config.Profiles {
 		resolved := map[string]string{}
-		for key, value := range profile.Environment.Resolved() {
+		for key, value := range profile.Environment.Resolved(ThisMachineOS()) {
 			resolved[key] = value
 		}
 		environments[id] = resolved
@@ -750,7 +750,7 @@ func TestAnOpencodeProfileInheritsTheProviderKeysOpencodeReads(t *testing.T) {
 		"GATEWAY_KEY":      "gateway-key",
 		"GATEWAY_URL":      "https://gateway.example",
 	}
-	if got := profile.Environment.Resolved(); !reflect.DeepEqual(got, want) {
+	if got := profile.Environment.Resolved(ThisMachineOS()); !reflect.DeepEqual(got, want) {
 		t.Fatalf("inherited %v", got)
 	}
 	// A substituted URL is not a login.

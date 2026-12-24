@@ -558,7 +558,7 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if refresh {
 		// A shared symlink stays live across boot. Only a copied login
 		// identifies the credentials staged for this specific launch.
-		if core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthScheme())).HoldsPullableCopy() &&
+		if core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthSchemeForTarget(nil, backend.HostOS()))).HoldsPullableCopy() &&
 			sharedLogin == nil {
 			stagedProfile.Login, err = core.LoginFingerprintReadFile(
 				profile.Kind,

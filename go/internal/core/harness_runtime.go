@@ -122,12 +122,13 @@ func LookupEnvironmentForTarget(environment map[string]string, name string, targ
 }
 
 // LookupEnvironmentKeyForTarget applies the target OS's environment rules.
-func LookupEnvironmentKeyForTarget(environment map[string]string, name string, target SshHostOs) (string, string, bool) {
+func LookupEnvironmentKeyForTarget[V any](environment map[string]V, name string, target SshHostOs) (string, V, bool) {
 	if !target.IsWindows() {
 		value, ok := environment[name]
 		return name, value, ok
 	}
-	var selected, value string
+	var selected string
+	var value V
 	var found bool
 	for key, candidate := range environment {
 		if strings.EqualFold(key, name) && (!found || key > selected) {
@@ -144,7 +145,7 @@ func SetEnvironmentForTarget(environment map[string]string, name, value string, 
 }
 
 // RemoveEnvironmentForTarget removes every matching key under target OS rules.
-func RemoveEnvironmentForTarget[V any](environment map[string]V, name string, target SshHostOs) {
+func RemoveEnvironmentForTarget(environment map[string]string, name string, target SshHostOs) {
 	if !target.IsWindows() {
 		delete(environment, name)
 		return

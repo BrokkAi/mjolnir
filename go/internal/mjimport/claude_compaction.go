@@ -584,7 +584,7 @@ func ResolveClaudePrintCompactionBackend(ctx context.Context, config *core.Confi
 			continue
 		}
 		environment := map[string]string{}
-		for name, value := range profile.Environment.Resolved() {
+		for name, value := range profile.Environment.Resolved(core.ThisMachineOS()) {
 			environment[name] = value
 		}
 		type prepared struct {

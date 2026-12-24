@@ -35,7 +35,7 @@ func (c *Controller) ReviewerLaunchConfig(sessionID string, profileID string, ge
 	// so its environment values are not recorded here: the record outlives
 	// a rotated secret and must not hold one. Only the names to remove are
 	// recorded.
-	environment := maps.Clone(profile.Environment.Resolved())
+	environment := maps.Clone(profile.Environment.Resolved(runtime.HostOS()))
 	if environment == nil {
 		environment = map[string]string{}
 	}

@@ -2605,7 +2605,7 @@ func quotaProviderFor(kind HarnessKind, profile *HarnessProfile) (QuotaProvider,
 		if profile == nil {
 			return nil, false
 		}
-		endpoints := MuseQuotaEndpointsOf(profile.Environment.Resolved())
+		endpoints := MuseQuotaEndpointsOf(profile.Environment.Resolved(ThisMachineOS()))
 		return quotaProviderFromEndpoint("meta", &endpoints.Mint), true
 	case HarnessKindOpenCode:
 		if profile == nil {
@@ -2834,7 +2834,7 @@ func (h HarnessProfile) AuthSchemeForTarget(resolver *CodexProviderResolver, tar
 		return AuthSchemeApiKey{EnvKey: envKey}
 	}
 	if h.Kind == HarnessKindClaude {
-		if auth, ok := ClaudeEnvironmentAuthFromForTarget(h.Environment.Resolved(), target); ok && auth.Kind == ClaudeEnvironmentAuthBedrock {
+		if auth, ok := ClaudeEnvironmentAuthFromForTarget(h.Environment.Resolved(target), target); ok && auth.Kind == ClaudeEnvironmentAuthBedrock {
 			return AuthSchemeAwsCredentialChain{}
 		}
 	}
@@ -2880,7 +2880,7 @@ func (h HarnessProfile) optionalTokenKey(target SshHostOs) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	if _, named := h.Environment.Sources()[envKey]; !named && !h.SuppliesAPIKey(envKey, target) {
+	if _, _, named := LookupEnvironmentKeyForTarget(h.Environment.Sources(), envKey, target); !named && !h.SuppliesAPIKey(envKey, target) {
 		return "", false
 	}
 	return envKey, true
@@ -2924,7 +2924,14 @@ func (h HarnessProfile) codexProviderAPIKeyFrom(provider CodexProvider, target S
 func (h HarnessProfile) AuthenticationMarker() string { return h.AuthenticationMarkerWithResolver(nil) }
 
 func (h HarnessProfile) AuthenticationMarkerWithResolver(resolver *CodexProviderResolver) string {
-	switch h.AuthSchemeWithResolver(resolver).(type) {
+	return h.AuthenticationMarkerForTarget(resolver, ThisMachineOS())
+}
+
+// AuthenticationMarkerForTarget is AuthenticationMarker for a harness that
+// runs on target.
+func (h HarnessProfile) AuthenticationMarkerForTarget(resolver *CodexProviderResolver, target SshHostOs) string {
+	scheme := h.AuthSchemeForTarget(resolver, target)
+	switch scheme.(type) {
 	case AuthSchemeApiKey:
 		// A harness that reads its key from its environment keeps no file
 		// that proves it; its kind's marker names where one would be. The
@@ -2941,7 +2948,7 @@ func (h HarnessProfile) AuthenticationMarkerWithResolver(resolver *CodexProvider
 	case AuthSchemeNativeLogin, AuthSchemeNativeLoginStore:
 		return HarnessAuthenticationMarker(h.Kind, h.Home)
 	}
-	panic(fmt.Sprintf("unclassified auth scheme %T", h.AuthSchemeWithResolver(resolver)))
+	panic(fmt.Sprintf("unclassified auth scheme %T", scheme))
 }
 
 // CredentialFreshness: see CredentialFreshness. An API key does not expire or
@@ -2973,7 +2980,7 @@ func (h HarnessProfile) validate(id string) error {
 		}
 		// The exact name, as for the variables below: the profile may launch on
 		// any host, and every launch replaces the spellings its host reads.
-		if _, ok := h.Environment.Resolved()["XDG_DATA_HOME"]; ok {
+		if _, ok := h.Environment.Get("XDG_DATA_HOME", SshHostOsPosix); ok {
 			return l10n.NewError("%s profile %s must not override its managed XDG_DATA_HOME", name, debugString(id))
 		}
 	}
@@ -3174,7 +3181,7 @@ func (h *HarnessProfile) resolveDshKey() {
 		slog.Warn("DSH credentials have problems", "problems", joinedReasons(problems), "home", home)
 	}
 	if key != nil {
-		h.Environment.supply(envKey, *key, ThisMachineOS())
+		h.Environment.supply(envKey, *key)
 		return
 	}
 	if h.SuppliesAPIKey(envKey, ThisMachineOS()) {
@@ -3186,7 +3193,7 @@ func (h *HarnessProfile) resolveDshKey() {
 			home, envKey))
 	}
 	if len(problems) > 0 {
-		h.Environment.refuse(envKey, joinedReasons(problems), ThisMachineOS())
+		h.Environment.refuse(envKey, joinedReasons(problems))
 	}
 }
 

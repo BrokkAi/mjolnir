@@ -341,7 +341,7 @@ func awsHarnessAuthenticationCheck(id string, profile *core.HarnessProfile, exec
 	if token, ok := profile.Environment.Get("AWS_BEARER_TOKEN_BEDROCK", core.ThisMachineOS()); ok && strings.TrimSpace(token) != "" {
 		return doctorCheckReady(checkID, title, l10n.T("An Amazon Bedrock API key is available."))
 	}
-	if err := targets.ProbeAWSIdentity(profile.Environment.Resolved(), executor); err != nil {
+	if err := targets.ProbeAWSIdentity(profile.Environment.Resolved(core.ThisMachineOS()), executor); err != nil {
 		if errors.Is(err, targets.ErrAWSProfileMFA) {
 			return awsProfileMFACheck(checkID, title)
 		}

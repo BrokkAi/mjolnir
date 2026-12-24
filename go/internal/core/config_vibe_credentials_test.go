@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"maps"
 	"os"
 	"testing"
@@ -77,19 +78,48 @@ func TestAProfilesKeyIsReadByTheNameRulesOfTheHostThatUsesIt(t *testing.T) {
 		t.Error("a POSIX host uses the stored login")
 	}
 
-	// A key Mjolnir supplies outranks the entry on a host that reads both
-	// names as one, where the last spelling would win.
-	for host, want := range map[SshHostOs]map[string]string{
-		SshHostOsWindows: {"DEEPSEEK_API_KEY": "stored"},
-		SshHostOsPosix:   {"DEEPSEEK_API_KEY": "stored", "DeepSeek_Api_Key": "entry"},
+	// An entry without a value still selects the token, so the person is told
+	// about it instead of the session using another login.
+	copilot.Environment = EnvironmentFromMap(map[string]string{"Copilot_GitHub_Token": " "})
+	if _, token := copilot.AuthSchemeForTarget(nil, SshHostOsWindows).(AuthSchemeApiKey); !token {
+		t.Error("a Windows host ignores the blank token")
+	}
+	if err := copilot.EnsureReadyForTarget("copilot", SshHostOsWindows); err == nil {
+		t.Error("a blank token is ready on a Windows host")
+	}
+	if err := copilot.EnsureReadyForTarget("copilot", SshHostOsPosix); err != nil {
+		t.Errorf("a POSIX host does not read the blank token: %v", err)
+	}
+
+	// The table loads before its host is known, so what Mjolnir supplies or
+	// refuses must not cost a POSIX host an entry in another case. On a
+	// Windows host both names are one, and the decision outranks the entry.
+	supplied, refused := dsh.Environment.Clone(), dsh.Environment.Clone()
+	supplied.supply("DEEPSEEK_API_KEY", "stored")
+	refused.refuse("DEEPSEEK_API_KEY", errors.New("unreadable"))
+	for _, test := range []struct {
+		name           string
+		environment    Environment
+		windows, posix map[string]string
+	}{
+		{"supplied", supplied, map[string]string{"DEEPSEEK_API_KEY": "stored"},
+			map[string]string{"DEEPSEEK_API_KEY": "stored", "DeepSeek_Api_Key": "entry"}},
+		{"refused", refused, map[string]string{}, map[string]string{"DeepSeek_Api_Key": "entry"}},
 	} {
-		environment := dsh.Environment.Clone()
-		environment.supply("DEEPSEEK_API_KEY", "stored", host)
-		if got := environment.Resolved(); !maps.Equal(got, want) {
-			t.Errorf("%v: supplied environment = %q, want %q", host, got, want)
+		for host, want := range map[SshHostOs]map[string]string{SshHostOsWindows: test.windows, SshHostOsPosix: test.posix} {
+			if got := test.environment.Resolved(host); !maps.Equal(got, want) {
+				t.Errorf("%q: %s environment = %q, want %q", host, test.name, got, want)
+			}
+			value, found := test.environment.Get("DEEPSEEK_API_KEY", host)
+			if wanted, ok := want["DEEPSEEK_API_KEY"]; value != wanted || found != ok {
+				t.Errorf("%q: the harness reads the %s key as %q, %v", host, test.name, value, found)
+			}
 		}
-		if got, _ := environment.Get("DEEPSEEK_API_KEY", host); got != "stored" {
-			t.Errorf("%v: the harness reads %q", host, got)
-		}
+	}
+	// An unrelated spelling whose reference did not resolve is still reported.
+	pending := EnvironmentFromSources(map[string]EnvironmentValue{"DeepSeek_Api_Key": EnvironmentValueFromSecret{Value: "absent"}})
+	pending.supply("DEEPSEEK_API_KEY", "stored")
+	if pending.EnsureResolved() == nil {
+		t.Error("supplying the key settled another name's reference")
 	}
 }

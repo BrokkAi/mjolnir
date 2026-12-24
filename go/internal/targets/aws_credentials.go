@@ -145,7 +145,7 @@ func CredentialsWithheldForWithResolver(profile *core.HarnessProfile, host Sessi
 	if targetOverrides(targetEnvironment, targetOS) {
 		return CredentialsWithheldTargetEnvironment, true
 	}
-	if hasCredentialSource(profile.Environment.Resolved(), targetOS) {
+	if hasCredentialSource(profile.Environment.Resolved(targetOS), targetOS) {
 		return CredentialsWithheldProfileEnvironment, true
 	}
 	return 0, false
@@ -256,7 +256,7 @@ func SyncSource(profile *core.HarnessProfile, backend *core.TargetsTargetLocator
 		}
 	}
 	return &core.AwsCredentialSource{
-		Environment: awsProfileEnvironment(profile),
+		Environment: awsProfileEnvironment(profile, core.ThisMachineOS()),
 		Role:        awsCloneRole(profile.AWS),
 		Mints:       false,
 	}, nil
@@ -266,8 +266,8 @@ func SyncSource(profile *core.HarnessProfile, backend *core.TargetsTargetLocator
 // session's host decides whether it brings credentials of its own; the
 // credential helper reads the source's environment on the controller.
 func pinnedSource(profile *core.HarnessProfile, targetEnvironment map[string]string, pinned string, targetOS, controllerOS core.SshHostOs) core.AwsCredentialSource {
-	environment := awsProfileEnvironment(profile)
-	mints := !targetOverrides(targetEnvironment, targetOS) && !hasCredentialSource(environment, targetOS)
+	environment := awsProfileEnvironment(profile, controllerOS)
+	mints := !targetOverrides(targetEnvironment, targetOS) && !hasCredentialSource(profile.Environment.Resolved(targetOS), targetOS)
 	core.RemoveEnvironmentForTarget(environment, "AWS_DEFAULT_PROFILE", controllerOS)
 	core.SetEnvironmentForTarget(environment, "AWS_PROFILE", pinned, controllerOS)
 	return core.AwsCredentialSource{
@@ -277,10 +277,10 @@ func pinnedSource(profile *core.HarnessProfile, targetEnvironment map[string]str
 	}
 }
 
-// awsProfileEnvironment is `profile.environment.resolved().clone()`: a
-// copy the source owns.
-func awsProfileEnvironment(profile *core.HarnessProfile) map[string]string {
-	environment := maps.Clone(profile.Environment.Resolved())
+// awsProfileEnvironment is a copy of the profile's environment that the
+// source owns, as the credential helper on the controller reads it.
+func awsProfileEnvironment(profile *core.HarnessProfile, controllerOS core.SshHostOs) map[string]string {
+	environment := maps.Clone(profile.Environment.Resolved(controllerOS))
 	if environment == nil {
 		environment = map[string]string{}
 	}
@@ -315,7 +315,7 @@ func SelectedSource(profile *core.HarnessProfile) (core.AwsCredentialSource, err
 }
 
 func selectedSource(profile *core.HarnessProfile, controllerOS core.SshHostOs) (core.AwsCredentialSource, error) {
-	environment := awsProfileEnvironment(profile)
+	environment := awsProfileEnvironment(profile, controllerOS)
 	selected, ok := core.LookupEnvironmentForTarget(environment, "AWS_PROFILE", controllerOS)
 	if !ok {
 		selected, ok = core.LookupEnvironmentForTarget(environment, "AWS_DEFAULT_PROFILE", controllerOS)

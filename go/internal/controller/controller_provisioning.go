@@ -493,7 +493,7 @@ func (c *Controller) withLoginRemedy(sessionID string, failure error) error {
 		return failure
 	}
 	original := alternateErrorText(failure)
-	text := launchFailureText(&c.Config, session.LastProfile, original, "retry the launch")
+	text := launchFailureText(&c.Config, session, original, "retry the launch")
 	if text == original {
 		return failure
 	}
@@ -1531,7 +1531,8 @@ func applyNewSessionProvisioningResult(state *core.StateState, sessionID string,
 
 // Add credential guidance when the ACP startup response identified an auth
 // failure. The original diagnostic is retained, including any log path.
-func launchFailureText(config *core.Config, profileID string, detail string, retry string) string {
+func launchFailureText(config *core.Config, session *core.SessionRecord, detail string, retry string) string {
+	profileID := session.LastProfile
 	profile, ok := config.Profiles[profileID]
 	if !ok {
 		return detail
@@ -1554,11 +1555,13 @@ func launchFailureText(config *core.Config, profileID string, detail string, ret
 	if !typed && !reported {
 		return detail
 	}
+	// The session's host decided which of the profile's variables counted.
+	target := session.HostOS(config)
 	updateKey := func(envKey string) string {
 		return fmt.Sprintf("Update %s in Settings > Agent Profiles > %s > Environment variables", envKey, profileID)
 	}
 	var remedy string
-	switch scheme := profile.AuthScheme().(type) {
+	switch scheme := profile.AuthSchemeForTarget(nil, target).(type) {
 	case core.AuthSchemeApiKey:
 		remedy = updateKey(scheme.EnvKey)
 	case core.AuthSchemeInlineApiKey:
@@ -1571,7 +1574,7 @@ func launchFailureText(config *core.Config, profileID string, detail string, ret
 	default:
 		var claudeAuth *core.ClaudeEnvironmentAuth
 		if profile.Kind == core.HarnessKindClaude {
-			if auth, ok := core.ClaudeEnvironmentAuthFrom(profile.Environment.Resolved()); ok {
+			if auth, ok := core.ClaudeEnvironmentAuthFromForTarget(profile.Environment.Resolved(target), target); ok {
 				claudeAuth = &auth
 			}
 		}

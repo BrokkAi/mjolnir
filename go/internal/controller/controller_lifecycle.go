@@ -2985,7 +2985,7 @@ func (c *Controller) failInterruptedLifecycleWith(sessionID string, cause string
 // Returns whether anything changed.
 func (c *Controller) FailUnreadySession(sessionID string, cause string, observedState core.SessionState, observedUpdatedAt string) (bool, error) {
 	if record := c.State.Sessions.GetShared(sessionID); record != nil {
-		cause = launchFailureText(&c.Config, record.LastProfile, cause, "resume the session in its existing environment")
+		cause = launchFailureText(&c.Config, record, cause, "resume the session in its existing environment")
 	}
 	record, err := store.FailUnreadySession(sessionID, cause, observedState, observedUpdatedAt)
 	if err != nil {
@@ -4138,6 +4138,7 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 			_, drained := sessionruntime.DrainRetiredLogins(
 				ctx,
 				client,
+				session.HostOS(&c.Config),
 				pending,
 				func(id string) (*core.HarnessProfile, bool) {
 					profile, ok := c.Config.Profiles[id]

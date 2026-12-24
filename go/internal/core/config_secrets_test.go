@@ -107,8 +107,8 @@ func TestSourceProjectionsNeedNoCredentialsAndPreserveReferencesForBackgroundRes
 		if projected.err != nil {
 			t.Fatal(projected.err)
 		}
-		if len(projected.environment.Resolved()) != 0 {
-			t.Fatalf("%v", projected.environment.Resolved())
+		if len(projected.environment.Resolved(ThisMachineOS())) != 0 {
+			t.Fatalf("%v", projected.environment.Resolved(ThisMachineOS()))
 		}
 		encoded, err := json.Marshal(projected.environment)
 		if err != nil {
@@ -125,8 +125,8 @@ func TestSourceProjectionsNeedNoCredentialsAndPreserveReferencesForBackgroundRes
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(resolved.Resolved()) != 1 {
-			t.Fatalf("%v", resolved.Resolved())
+		if len(resolved.Resolved(ThisMachineOS())) != 1 {
+			t.Fatalf("%v", resolved.Resolved(ThisMachineOS()))
 		}
 		if resolved.EnsureResolved() == nil {
 			t.Fatal("normal reads still resolve, and report what is missing")

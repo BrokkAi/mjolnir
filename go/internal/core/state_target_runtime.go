@@ -82,7 +82,7 @@ func (s *TargetRuntimeSettings) LaunchEnvironment() (map[string]string, error) {
 		if err := references.EnsureResolved(); err != nil {
 			return nil, err
 		}
-		ApplyEnvironmentForTarget(environment, references.IntoResolved(), s.HostOS())
+		ApplyEnvironmentForTarget(environment, references.Resolved(s.HostOS()), s.HostOS())
 	}
 	return environment, nil
 }

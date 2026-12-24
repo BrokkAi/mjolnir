@@ -579,7 +579,7 @@ func discoverWithProvenance(config *core.Config, profileID string, model *string
 	if err != nil {
 		return Discovery{}, err
 	}
-	environment := maps.Clone(profile.Environment.Resolved())
+	environment := maps.Clone(profile.Environment.Resolved(core.ThisMachineOS()))
 	if environment == nil {
 		environment = map[string]string{}
 	}

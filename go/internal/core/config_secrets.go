@@ -203,6 +203,11 @@ type Environment struct {
 	// unresolved holds each entry whose reference did not resolve, with what
 	// it needs. Such an entry has no resolved value.
 	unresolved map[string]error
+	// decided holds each name whose value, or lack of one, Mjolnir settled
+	// itself (supply, refuse). The maps above keep every name as written,
+	// because the system that will use the table is not known when it loads;
+	// Resolved lets these names win on a host that ignores case.
+	decided map[string]struct{}
 }
 
 func NewEnvironment() Environment { return Environment{} }
@@ -268,23 +273,31 @@ func environmentFromProcess(key string) (string, bool) {
 
 // supply gives key a value that outranks the table's own entry for it. The
 // value is not an entry, so a save never writes it, and it settles an entry
-// whose reference did not resolve. host is the system of the machine loading
-// the table: on Windows an entry in another case is an entry for key too.
-func (e *Environment) supply(key, value string, host SshHostOs) {
-	RemoveEnvironmentForTarget(e.unresolved, key, host)
+// whose reference did not resolve.
+func (e *Environment) supply(key, value string) {
+	delete(e.unresolved, key)
 	if e.resolved == nil {
 		e.resolved = map[string]string{}
 	}
-	SetEnvironmentForTarget(e.resolved, key, value, host)
+	e.resolved[key] = value
+	e.decide(key)
 }
 
 // refuse makes key unusable for reason, whatever the table says.
-func (e *Environment) refuse(key string, reason error, host SshHostOs) {
-	RemoveEnvironmentForTarget(e.resolved, key, host)
+func (e *Environment) refuse(key string, reason error) {
+	delete(e.resolved, key)
 	if e.unresolved == nil {
 		e.unresolved = map[string]error{}
 	}
 	e.unresolved[key] = reason
+	e.decide(key)
+}
+
+func (e *Environment) decide(key string) {
+	if e.decided == nil {
+		e.decided = map[string]struct{}{}
+	}
+	e.decided[key] = struct{}{}
 }
 
 // EnsureResolved fails, naming what each one needs, when any entry's
@@ -343,20 +356,30 @@ func (e Environment) InheritedNames() iter.Seq[string] {
 	}
 }
 
-// Resolved is the values the entries stand for, under the names as written.
-// Get reads one of them.
-func (e Environment) Resolved() map[string]string { return e.resolved }
-
-// Get is the resolved value a process on target reads as key. The same table
-// serves this machine and every session's host, and only Windows ignores the
-// case of a name, so the caller says which system will use the value.
-func (e Environment) Get(key string, target SshHostOs) (string, bool) {
-	return LookupEnvironmentForTarget(e.resolved, key, target)
+// Resolved is the values the entries stand for, under the names as written,
+// for a process on target. The same table serves this machine and every
+// session's host, and only Windows ignores the case of a name, so the caller
+// says which system will use the values: there, a name Mjolnir decided
+// replaces the entries that spell it in another case. The caller must not
+// change the map.
+func (e Environment) Resolved(target SshHostOs) map[string]string {
+	if !target.IsWindows() || len(e.decided) == 0 {
+		return e.resolved
+	}
+	resolved := maps.Clone(e.resolved)
+	for key := range e.decided {
+		RemoveEnvironmentForTarget(resolved, key, target)
+		if value, ok := e.resolved[key]; ok {
+			resolved[key] = value
+		}
+	}
+	return resolved
 }
 
-// IntoResolved is the values the entries stand for, for a caller that
-// consumes the table.
-func (e Environment) IntoResolved() map[string]string { return e.resolved }
+// Get is the resolved value a process on target reads as key.
+func (e Environment) Get(key string, target SshHostOs) (string, bool) {
+	return LookupEnvironmentForTarget(e.Resolved(target), key, target)
+}
 
 // Insert sets a literal entry, returning the value it replaced.
 func (e *Environment) Insert(key, value string) (string, bool) {
@@ -368,6 +391,7 @@ func (e *Environment) Insert(key, value string) (string, bool) {
 	}
 	e.sources[key] = EnvironmentValueLiteral{Value: value}
 	delete(e.unresolved, key)
+	delete(e.decided, key)
 	previous, had := e.resolved[key]
 	e.resolved[key] = value
 	return previous, had
@@ -376,6 +400,7 @@ func (e *Environment) Insert(key, value string) (string, bool) {
 func (e *Environment) Remove(key string) (string, bool) {
 	delete(e.sources, key)
 	delete(e.unresolved, key)
+	delete(e.decided, key)
 	previous, had := e.resolved[key]
 	delete(e.resolved, key)
 	return previous, had
@@ -393,6 +418,9 @@ func (e Environment) normalized() Environment {
 	if len(e.unresolved) == 0 {
 		e.unresolved = nil
 	}
+	if len(e.decided) == 0 {
+		e.decided = nil
+	}
 	return e
 }
 
@@ -409,6 +437,7 @@ func (e Environment) Clone() Environment {
 		sources:    maps.Clone(e.sources),
 		resolved:   maps.Clone(e.resolved),
 		unresolved: maps.Clone(e.unresolved),
+		decided:    maps.Clone(e.decided),
 	}
 }
 
@@ -416,6 +445,7 @@ func (e *Environment) Clear() {
 	e.sources = nil
 	e.resolved = nil
 	e.unresolved = nil
+	e.decided = nil
 }
 
 // MarshalJSON writes the entries as written.

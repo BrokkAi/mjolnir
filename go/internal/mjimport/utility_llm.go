@@ -1138,7 +1138,7 @@ func backendForProfile(profile *core.HarnessProfile) (anvilclient.LlmBackend, er
 				config.CustomHeaders.Set(name, value)
 			}
 		}
-		auth, err := accounts.NewKimiAuth(profile.Home, profile.Environment.Resolved())
+		auth, err := accounts.NewKimiAuth(profile.Home, profile.Environment.Resolved(core.ThisMachineOS()))
 		if err != nil {
 			return nil, err
 		}
