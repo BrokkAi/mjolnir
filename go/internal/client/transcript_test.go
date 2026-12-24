@@ -808,6 +808,36 @@ func TestASystemLineRecordedWithWordsKeepsThemInTheBrowserEntry(t *testing.T) {
 	}
 }
 
+// The reply to a question is worded for each reader like a system line, but it
+// is the user's own row: text in it that looks like a notice opens no
+// disclosure, and terminal controls a harness put in a label do not come back
+// with its words.
+func TestAnAnsweredQuestionIsWordedInTheBrowserEntry(t *testing.T) {
+	row := func(words l10n.Message, text string) BrowserTranscriptEntry {
+		content, err := json.Marshal(map[string]string{"type": "text", "text": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := MaterializedChatEntry(&core.TranscriptItem{
+			StableID: core.ElicitationReplyItemID(1, "accept"), Position: 1,
+			Body: core.TranscriptBodyUser{Content: []json.RawMessage{content}, Words: &words},
+		}, 0)
+		return BrowserEntry(&entry)
+	}
+	words := l10n.Msg("%s\n\n%s", "Mailbox events:", l10n.Msg("%s: %s", "  - \x1b[31mVerify", l10n.Msg("Yes")))
+	browser := row(words, words.English())
+	if want := []string{"Mailbox events:", "", "  - Verify: Yes"}; browser.Role != "user" || !slices.Equal(browser.Lines, want) {
+		t.Errorf("the %s row reads %q, want %q", browser.Role, browser.Lines, want)
+	}
+	french := browser.WordedIn(l10n.For("fr"))
+	if want := []string{"Mailbox events:", "", "  - Verify : Oui"}; !slices.Equal(french.Lines, want) || french.Disclosures != nil {
+		t.Errorf("for a French reader the row reads %q with disclosures %+v, want %q and none", french.Lines, french.Disclosures, want)
+	}
+	if stale := row(words, "Another text"); stale.Words != nil || !slices.Equal(stale.Lines, []string{"Another text"}) {
+		t.Errorf("a row whose words say something else reads %q with words %+v", stale.Lines, stale.Words)
+	}
+}
+
 func TestInlineToolProjectionKeepsThoughtsAndPreviewsOutput(t *testing.T) {
 	session := core.MaterializedSessionEmpty("inline-tools")
 	session.Transcript = append(session.Transcript,
