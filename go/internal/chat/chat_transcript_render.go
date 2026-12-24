@@ -1094,6 +1094,16 @@ func roleHeading(entry *core.ChatEntry) string {
 	}
 }
 
+// storedRowHeading is roleHeading for a stored row, from who sent it alone: the
+// row's tool calls and terminal output are not decoded for it.
+func storedRowHeading(item *core.TranscriptItem) string {
+	entry := core.ChatEntry{Role: client.EntryRole(item), Source: core.TranscriptSource{Item: item}}
+	if message, ok := item.Body.(core.TranscriptBodyMessage); ok {
+		entry.IncomingMessage = message.Event
+	}
+	return roleHeading(&entry)
+}
+
 func entryVisual(entry *core.ChatEntry) EntryVisual {
 	palette := ThemePalette()
 	switch entry.Role {

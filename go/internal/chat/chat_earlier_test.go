@@ -87,6 +87,7 @@ func TestEarlierMessagesAreHeadedInTheInterfacesLanguage(t *testing.T) {
 	}{
 		{"user:1", user, [4]string{"You", "Vous", "Tú", "Você"}},
 		{"user:quota-retry-1", user, [4]string{"Automatic · quota recovery", "Automatique · récupération de quota", "Automático · recuperación de cuota", "Automático · recuperação de cota"}},
+		{"user:note-1", core.TranscriptBodyUser{Content: []json.RawMessage{text("block", "[HARNESS NOTE: note body]")}}, [4]string{"Mjolnir", "Mjolnir", "Mjolnir", "Mjolnir"}},
 		{core.MessageItemID(decision.Key), core.TranscriptBodyMessage{Event: &decision}, [4]string{"You · Decision", "Vous · Décision", "Tú · Decisión", "Você · Decisão"}},
 		{core.MessageItemID(peer.Key), core.TranscriptBodyMessage{Event: &peer}, [4]string{"Message from Peer", "Message de Peer", "Mensaje de Peer", "Mensagem de Peer"}},
 		{"agent:1", core.TranscriptBodyAgent{Chunks: []json.RawMessage{text("chunk", "agent body")}}, [4]string{"Agent", "Agent", "Agente", "Agente"}},
@@ -143,8 +144,8 @@ func TestEarlierMessagesAreHeadedInTheInterfacesLanguage(t *testing.T) {
 		}
 		// The live conversation gives the answer the same label.
 		answer := core.ChatEntryDecisionResponse(2, &decision)
-		if label := entryVisual(&answer).label; label != rows[2].want[language] {
-			t.Errorf("%s: the live label is %q, want %q", code, label, rows[2].want[language])
+		if label := entryVisual(&answer).label; label != rows[3].want[language] {
+			t.Errorf("%s: the live label is %q, want %q", code, label, rows[3].want[language])
 		}
 		chat.earlierKey(tea.KeyEscape)
 		chat.dispatchEarlierHistory()

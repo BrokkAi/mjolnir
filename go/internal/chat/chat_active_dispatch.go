@@ -208,8 +208,7 @@ func (c *ActiveChat) dispatchEarlierHistory() {
 			result, err = core.SpawnBlocking(func() rendered {
 				var lines []Line
 				for i, entry := range client.HistoryEntries(&page, l10n.Current()) {
-					row := client.MaterializedChatEntry(page.Items[i], page.Frontier)
-					lines = append(lines, StyledLine(roleHeading(&row), Title(true)))
+					lines = append(lines, StyledLine(storedRowHeading(page.Items[i]), Title(true)))
 					for _, line := range rustStrLines(entry.Text) {
 						lines = append(lines, RawLine(sanitizeTerminalText(line)))
 					}
