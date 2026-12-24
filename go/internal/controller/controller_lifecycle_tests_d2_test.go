@@ -394,10 +394,10 @@ func TestWaitForStopRunsShutdownOnlyCommandsAfterCancellationOnNonLocalTarget(t 
 	if polls := targetFake.alivePolls.Load(); polls != 2 {
 		t.Fatalf("alive polls = %d, want 2", polls)
 	}
-	reason, present, err := attempt.restartReason(targetFake)
+	restartRecord, err := attempt.restartReason(targetFake)
 	requireNoError(t, err)
-	if !present || reason != "suspend was cancelled" {
-		t.Fatalf("restart reason = %q, present = %v; want \"suspend was cancelled\"", reason, present)
+	if restartRecord == nil || restartRecord.Reason != "suspend was cancelled" || !restartRecord.Cancelled {
+		t.Fatalf("unexpected restart record: %+v", restartRecord)
 	}
 
 	// Shutdown arriving after the person's cancel interrupts the wait at its
@@ -847,5 +847,53 @@ func TestParkingAQuiescentSessionYieldsAdmissionAndStopsBeforeAnyWrite(t *testin
 	}
 	if got := controller.State.Sessions.Index(sessionID).State; got != core.SessionStateClosing {
 		t.Fatalf("a refused readmission leaves the record for the next daemon: state = %q, want Closing", got)
+	}
+}
+
+func TestSuspendStartsStoppedErrorTargetBeforeAcceptance(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const id = "0123456789abcdef0123456789abcde2"
+	ctl := StoppedPodmanCleanupController(id)
+	ctl.State.Sessions.IndexMut(id).State = core.SessionStateError
+	PersistControllerFixture(&ctl)
+	admission := store.SessionAdmission(id)
+	for _, historyOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("historyOnly=%t", historyOnly), func(t *testing.T) {
+			wire := newPodmanContainerWireFake()
+			status := "stopped"
+			probed := false
+			executor := &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+				switch cmd.Purpose {
+				case "check for Mjolnir session container":
+					return core.CommandOutput{}, nil
+				case "inspect Mjolnir session container":
+					body := fmt.Sprintf(`[{"Config":{"Labels":{"dev.mj.managed":"true","dev.mj.session":"%s"}},"State":{"Status":"%s"}}]`, id, status)
+					return core.CommandOutput{Stdout: []byte(body)}, nil
+				case "start stopped Mjolnir session container":
+					status = "running"
+					return core.CommandOutput{}, nil
+				}
+				if status != "running" {
+					t.Fatalf("%s before target startup", cmd.Purpose)
+				}
+				switch cmd.Purpose {
+				case "probe running Mjolnir session container":
+					return core.CommandOutput{}, nil
+				case "probe retained environment directory":
+					probed = true
+					return core.CommandOutput{Stdout: []byte("absent")}, nil
+				}
+				return wire.Execute(cmd)
+			}}
+			_, err := ctl.PreflightOriginDeltaSuspension(t.Context(), &admission, id, &core.SuspendConsent{HistoryOnly: historyOnly}, executor)
+			requireNoError(t, err)
+			requireNoError(t, ctl.RecordOriginDeltaSuspendAcceptance(id, executor))
+			if _, ok := wire.files.get(core.WorkerSuspendAccepted); !ok || !probed {
+				t.Fatal("missing checkout was not probed and accepted")
+			}
+		})
 	}
 }

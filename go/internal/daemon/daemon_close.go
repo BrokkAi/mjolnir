@@ -928,24 +928,27 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	if record == nil {
 		return nil, errors.New("unknown session")
 	}
-	if (origin == core.LifecycleOriginPerson || invocation == suspendInvocationIdleParked) && !consent.WithoutCheckpoint && !consent.HistoryOnly {
-		if ownsEnvironment && record.Target != nil &&
-			(record.State == core.SessionStateRunning || record.State == core.SessionStateDisconnected ||
-				record.State == core.SessionStateCheckpointing || record.State == core.SessionStateParked) {
-			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
-			// Both the inventory and the acceptance record
-			// read and write the target, so both run with
-			// admission yielded: a handoff must not wait on a
-			// stalled target. The record is written whole or
-			// not at all, so a person's cancel must not cut it
-			// short (shutdown-only view); shutdown still does,
-			// and the next daemon recovers a leftover record.
-			origins, preflightErr := loaded.PreflightOriginDeltaSuspension(ctx, sessionAdmission, sessionID, &consent, &executor)
-			if preflightErr != nil {
-				return nil, preflightErr
-			}
-			acceptedOrigins = origins
+	// Parked and failed owners may have no relay. Even history-only
+	// needs a running target to record acceptance in that case.
+	offline := record.State == core.SessionStateParked || record.State == core.SessionStateError
+	recordAcceptance := (origin == core.LifecycleOriginPerson || invocation == suspendInvocationIdleParked) &&
+		!consent.WithoutCheckpoint && ownsEnvironment && record.Target != nil &&
+		(offline || !consent.HistoryOnly && (record.State == core.SessionStateRunning ||
+			record.State == core.SessionStateDisconnected || record.State == core.SessionStateCheckpointing))
+	if recordAcceptance {
+		executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+		// Both the inventory and the acceptance record
+		// read and write the target, so both run with
+		// admission yielded: a handoff must not wait on a
+		// stalled target. The record is written whole or
+		// not at all, so a person's cancel must not cut it
+		// short (shutdown-only view); shutdown still does,
+		// and the next daemon recovers a leftover record.
+		origins, preflightErr := loaded.PreflightOriginDeltaSuspension(ctx, sessionAdmission, sessionID, &consent, &executor)
+		if preflightErr != nil {
+			return nil, preflightErr
 		}
+		acceptedOrigins = origins
 	} else if consent.WithoutCheckpoint && !consent.ConfirmNoCheckpoint {
 		executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 		syncExclusion, err := state.sessionManager.HoldLiveSync(ctx, sessionID)
@@ -1080,10 +1083,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	defer releasePermanentCloseHold()
 	releaseStartupEnqueue()
 	runSuspendTestHook(ctx, &suspendAfterClosingTestHook)
-	if (origin == core.LifecycleOriginPerson || invocation == suspendInvocationIdleParked) && !consent.WithoutCheckpoint && !consent.HistoryOnly &&
-		ownsEnvironment && acceptedRecord.Target != nil &&
-		(acceptedRecord.State == core.SessionStateRunning || acceptedRecord.State == core.SessionStateDisconnected ||
-			acceptedRecord.State == core.SessionStateCheckpointing || acceptedRecord.State == core.SessionStateParked) {
+	if recordAcceptance {
 		executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 		// The accepted origins must survive a crash after the
 		// target records ACCEPTED, so the durable row comes first.

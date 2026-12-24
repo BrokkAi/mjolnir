@@ -1729,31 +1729,58 @@ func probeResumeEnvironment(ctx context.Context, controller *Controller, session
 	}
 }
 
-// missingCheckout reports absence only for a confirmed missing owned directory.
-func (c *Controller) missingCheckout(sessionID string, executor core.CommandExecutor) (string, bool, error) {
+// A missing primary does not make it safe to discard sibling checkouts.
+type missingWorkingDirectory struct {
+	path       string
+	hasSibling bool
+}
+
+func (m *missingWorkingDirectory) siblingRefusal() core.Refusal {
+	return core.RefusalPreconditionf("The working directory %s no longer exists. Restore it or run Suspend with --history-only. This option does not save Git changes in the other repositories.", m.path)
+}
+
+// missingCheckout returns nil unless the agent's directory is proven absent.
+// If a sibling probe fails, the primary is still known to be missing, but
+// automatic history-only capture is unsafe.
+func (c *Controller) missingCheckout(sessionID string, executor core.CommandExecutor) (*missingWorkingDirectory, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil || session.Target == nil {
-		return "", false, nil
+		return nil, nil
 	}
-	owns, _ := c.State.OwnsEnvironment(sessionID)
-	if !owns {
-		return "", false, nil
-	}
-	checkout, err := c.State.Checkout(sessionID)
-	if err != nil {
-		return "", false, err
+	if owns, _ := c.State.OwnsEnvironment(sessionID); !owns {
+		return nil, nil
 	}
 	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
 	if err != nil {
-		return "", false, err
+		return nil, err
 	}
-	path, ok := checkout.ProjectDirectory()
-	if !ok {
-		path = targets.WorkspaceRoot(&backend, session.ContainerWorkspace, sessionID)
+	path, err := resumeCheckoutDirectory(c, sessionID, &backend)
+	if err != nil {
+		return nil, err
 	}
 	if path == "" {
-		return "", false, errors.New("missing working directory path")
+		return nil, errors.New("missing working directory path")
 	}
-	present, err := directoryAvailable(&backend, path, executor)
-	return path, err == nil && !present, err
+	if present, err := directoryAvailable(&backend, path, executor); err != nil || present {
+		return nil, err
+	}
+	missing := &missingWorkingDirectory{path: path}
+	directories, err := resumeCheckoutDirectories(c, sessionID, &backend)
+	if err != nil {
+		return missing, err
+	}
+	for _, directory := range directories {
+		if directory == path {
+			continue
+		}
+		present, err := directoryAvailable(&backend, directory, executor)
+		if err != nil {
+			return missing, err
+		}
+		if present {
+			missing.hasSibling = true
+			break
+		}
+	}
+	return missing, nil
 }

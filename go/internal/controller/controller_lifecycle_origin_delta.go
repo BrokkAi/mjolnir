@@ -642,20 +642,25 @@ func (o *originDeltaSuspend) captureScope() core.SuspendCapture {
 	}
 }
 
-func (o *originDeltaSuspend) restartReason(executor core.CommandExecutor) (string, bool, error) {
-	receipt, present, err := readWire[core.SuspendReceipt](&o.backend, o.sessionID, o.root, core.WorkerSuspendRestart, executor)
-	if err != nil {
-		return "", false, err
+// suspendRestart belongs to the daemon. Legacy records store the reason
+// as a receipt and do not distinguish cancellation from a failed restart.
+type suspendRestart struct {
+	Operation string `json:"operation"`
+	Reason    string `json:"error"`
+	Cancelled bool   `json:"cancelled,omitempty"`
+}
+
+func (o *originDeltaSuspend) restartReason(executor core.CommandExecutor) (*suspendRestart, error) {
+	record, present, err := readWire[suspendRestart](&o.backend, o.sessionID, o.root, core.WorkerSuspendRestart, executor)
+	if err != nil || !present || record.Operation != o.operation || record.Reason == "" {
+		return nil, err
 	}
-	if !present || receipt.Operation != o.operation || receipt.Error == nil {
-		return "", false, nil
-	}
-	return *receipt.Error, true, nil
+	return &record, nil
 }
 
 // The restart reason (when `want_restart`) and this operation's receipt,
 // read together at the one decision that needs both.
-func (o *originDeltaSuspend) restartAndReceipt(executor core.CommandExecutor, wantRestart bool) (*string, *core.SuspendReceipt, error) {
+func (o *originDeltaSuspend) restartAndReceipt(executor core.CommandExecutor, wantRestart bool) (*suspendRestart, *core.SuspendReceipt, error) {
 	names := []string{core.WorkerSuspendReceipt}
 	if wantRestart {
 		names = []string{core.WorkerSuspendRestart, core.WorkerSuspendReceipt}
@@ -672,14 +677,14 @@ func (o *originDeltaSuspend) restartAndReceipt(executor core.CommandExecutor, wa
 		records = records[1:]
 		return record
 	}
-	var restart *string
+	var restart *suspendRestart
 	if wantRestart {
-		decoded, present, err := decodeWire[core.SuspendReceipt](o.root, core.WorkerSuspendRestart, next())
+		decoded, present, err := decodeWire[suspendRestart](o.root, core.WorkerSuspendRestart, next())
 		if err != nil {
 			return nil, nil, err
 		}
-		if present && decoded.Operation == o.operation {
-			restart = decoded.Error
+		if present && decoded.Operation == o.operation && decoded.Reason != "" {
+			restart = &decoded
 		}
 	}
 	decoded, present, err := decodeWire[core.SuspendReceipt](o.root, core.WorkerSuspendReceipt, next())
@@ -693,11 +698,18 @@ func (o *originDeltaSuspend) restartAndReceipt(executor core.CommandExecutor, wa
 	return restart, receipt, nil
 }
 
-func (o *originDeltaSuspend) recordRestart(errorArg error, executor core.CommandExecutor) error {
-	text := alternateErrorText(errorArg)
-	return writeWire(&o.backend, o.sessionID, o.root, core.WorkerSuspendRestart, core.SuspendReceipt{
+func (o *originDeltaSuspend) recordRestart(errorArg error, cancelled bool, executor core.CommandExecutor) error {
+	if !cancelled {
+		// Retrying the rollback after handoff must not overwrite the user's
+		// durable cancellation with a transient failure.
+		if existing, err := o.restartReason(executor); err != nil || existing != nil && existing.Cancelled {
+			return err
+		}
+	}
+	return writeWire(&o.backend, o.sessionID, o.root, core.WorkerSuspendRestart, suspendRestart{
 		Operation: o.operation,
-		Error:     &text,
+		Reason:    alternateErrorText(errorArg),
+		Cancelled: cancelled,
 	}, executor)
 }
 
@@ -915,11 +927,11 @@ func (o *originDeltaSuspend) requestAndRestart(executor core.CommandExecutor) (*
 	if len(records) != 2 {
 		return nil, false, errors.New("suspend record batch returned an unexpected count")
 	}
-	restartReceipt, hasRestart, err := decodeWire[core.SuspendReceipt](o.root, core.WorkerSuspendRestart, records[1])
+	restartReceipt, hasRestart, err := decodeWire[suspendRestart](o.root, core.WorkerSuspendRestart, records[1])
 	if err != nil {
 		return nil, false, err
 	}
-	restart := hasRestart && restartReceipt.Operation == o.operation && restartReceipt.Error != nil
+	restart := hasRestart && restartReceipt.Operation == o.operation && restartReceipt.Cancelled
 	expected := o.captureScope()
 	request, hasRequest, err := decodeWire[core.SuspendRequest](o.root, core.WorkerSuspendRequest, records[0])
 	if err != nil {
@@ -991,8 +1003,8 @@ func (o *originDeltaSuspend) waitForStopOutcome(ctx context.Context, executor co
 		if executor.ShutdownInterrupted() {
 			return errors.New("suspend process wait was handed off")
 		}
-		if executor.CancellationRequested() && !cancellationRecorded {
-			if err := o.recordRestart(core.OperationCancelled("suspend was cancelled"), cleanup); err != nil {
+		if !cancellationRecorded && executor.CancellationRequested() && !executor.ShutdownInterrupted() {
+			if err := o.recordRestart(errors.New("suspend was cancelled"), true, cleanup); err != nil {
 				return err
 			}
 			cancellationRecorded = true

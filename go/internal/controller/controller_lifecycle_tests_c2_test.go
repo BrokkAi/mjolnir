@@ -257,7 +257,7 @@ func TestInterruptedStoppedRawAndPlainSuspendsRollBack(t *testing.T) {
 		t.Fatalf("suspend generation = %v", generation)
 	}
 	requireNoError(t, os.Remove(fault))
-	requireNoError(t, attempt.recordRestart(errors.New("stop was cancelled"), core.ProcessExecutor{}))
+	requireNoError(t, attempt.recordRestart(errors.New("stop was cancelled"), true, core.ProcessExecutor{}))
 	_, err = controller.RecoverInterruptedCloseManaged(
 		ctx,
 		&admission,

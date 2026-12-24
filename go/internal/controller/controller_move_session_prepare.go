@@ -387,9 +387,9 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	captureSource := !keepsWorkspace && core.CrossTargetMoveCapturesSource(source.State) && source.Target != nil
 	var probeErr error
 	if captureSource && !retry {
-		path, missing, err := c.missingCheckout(source.ID, executor)
-		if missing {
-			return none, core.RefusalPreconditionf("Cannot move the session because %s no longer exists. Restore the working directory and retry Move.", path)
+		missing, err := c.missingCheckout(source.ID, executor)
+		if missing != nil {
+			return none, core.RefusalPreconditionf("Cannot move the session because %s no longer exists. Restore the working directory and retry Move.", missing.path)
 		}
 		probeErr = err
 	}

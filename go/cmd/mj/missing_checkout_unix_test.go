@@ -207,10 +207,8 @@ func TestRecoverSuspendMissingCheckout(t *testing.T) {
 	}
 	reason := "cannot change to deleted directory"
 	restart := core.SuspendReceipt{Operation: operation.Operation(), Error: &reason}
-	for _, name := range []string{core.WorkerSuspendRestart, core.WorkerSuspendReceipt} {
-		if err := core.WorkerSuspendWrite(l.workerRoot, name, restart); err != nil {
-			t.Fatal(err)
-		}
+	if err := core.WorkerSuspendWrite(l.workerRoot, core.WorkerSuspendRestart, restart); err != nil {
+		t.Fatal(err)
 	}
 	*l.hook = published
 	l.succeed("workspaces", "list", "--json")

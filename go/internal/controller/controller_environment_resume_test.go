@@ -399,3 +399,54 @@ func TestSuspendMissingCheckoutProbe(t *testing.T) {
 		}
 	})
 }
+
+func TestSuspendMissingCheckoutBundle(t *testing.T) {
+	if !isolatedResumeChild(t, "MJ_SUSPEND_CHECKOUT_BUNDLE", "controller::resume::tests") {
+		return
+	}
+	session := store.CheckpointTestSession("0123456789abcdef0123456789abcdef")
+	session.TargetTemplateID = "ssh-bare"
+	session.Target = core.TargetLocatorSshBare{Host: "builder", Workspace: "/workspace"}
+	session.ProjectDirectory = nil
+	session.Project = &core.ProjectBundleSnapshot{Bundle: core.ProjectBundle{
+		PrimaryRepo:  "main",
+		Repositories: []core.ProjectRepository{{ID: "main", Destination: "primary"}, {ID: "other", Destination: "secondary"}},
+	}}
+	controller := Controller{Config: ResumeCompatibilityConfig()}
+	controller.State.Sessions.Insert(session.ID, session)
+	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
+	for _, sibling := range []string{"present", "absent", "unknown"} {
+		t.Run(sibling, func(t *testing.T) {
+			executor := &checkpointTestsExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+				line := strings.Join(cmd.Args, " ")
+				switch {
+				case strings.Contains(line, "/primary"):
+					return core.CommandOutput{Stdout: []byte("absent")}, nil
+				case strings.Contains(line, "/secondary"):
+					return core.CommandOutput{Stdout: []byte(sibling)}, nil
+				default:
+					t.Fatalf("unexpected probe %s", line)
+					return core.CommandOutput{}, nil
+				}
+			}}
+			_, err := controller.checkOriginDeltaPreflight(session.ID, &core.SuspendConsent{}, nil, nil, executor)
+			switch sibling {
+			case "present":
+				if err == nil || !strings.Contains(err.Error(), "/primary") || !strings.Contains(err.Error(), "--history-only") || !strings.Contains(err.Error(), "Git") {
+					t.Fatalf("expected warning about other repositories: %v", err)
+				}
+				if _, err := controller.checkOriginDeltaPreflight(session.ID, &core.SuspendConsent{HistoryOnly: true}, nil, nil, executor); err != nil {
+					t.Fatal(err)
+				}
+			case "absent":
+				if err != nil {
+					t.Fatal(err)
+				}
+			case "unknown":
+				if err == nil || !strings.Contains(err.Error(), "unknown") {
+					t.Fatalf("expected probe failure: %v", err)
+				}
+			}
+		})
+	}
+}

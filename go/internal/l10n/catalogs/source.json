@@ -18715,12 +18715,27 @@
         "internal/controller/controller_lifecycle.go"
       ]
     },
+    "The working directory %s no longer exists. Could not check the other repositories: %s": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "The working directory %s no longer exists. Recreate it there (for a Git worktree, run `git worktree add`), then resume again.": {
       "in": [
         "internal/controller/controller_resume_session.go"
       ]
     },
+    "The working directory %s no longer exists. Restore it or run Suspend with --history-only. This option does not save Git changes in the other repositories.": {
+      "in": [
+        "internal/controller/controller_environment.go"
+      ]
+    },
     "The working directory %s no longer exists. Suspend again to save the conversation, or recreate the directory and resume.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
+    "The working directory %s no longer exists. The worker could not finish Suspend: %s": {
       "in": [
         "internal/controller/controller_lifecycle.go"
       ]
