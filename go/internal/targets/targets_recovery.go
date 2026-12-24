@@ -197,9 +197,9 @@ func containerRecoveryPlan(locator *core.TargetsTargetLocator, ownerID string) *
 	return &core.TargetRecoveryPlan{Exists: exists, Inspect: inspect, Start: start, SessionID: ownerID}
 }
 
-// ParkedContainer is the container a parked sub-agent's worker runs in, its
-// own or one it borrows. No worker runs there while the child is parked, so
-// nothing else restarts the container when it stops.
+// ParkedContainer is the container a parked session's worker runs in, its
+// own or one it borrows. No worker of it runs while it is parked, so nothing
+// else restarts the container when it stops.
 type ParkedContainer struct {
 	endpoint core.ContainerEndpoint
 	// plan is nil for an Apple container, which has no inspection plan.

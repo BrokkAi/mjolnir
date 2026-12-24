@@ -262,8 +262,8 @@ type runtimeStateOwner struct {
 	configKeys       map[string]string
 	lifecycle        map[string]*activeLifecycle
 	lifecycleIntents map[string][]*lifecycleTicket
-	// Children with input being routed to them, by count: a park refuses
-	// while one is held (HoldChildInput).
+	// Sessions with input being routed to them, by count: a park refuses
+	// while one is held (HoldSessionInput).
 	inputRouting map[string]int
 	sessionGate  *core.RecoveryGate
 	indexes      recordIndexes

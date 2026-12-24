@@ -283,13 +283,8 @@ func TestStartReturnsTheCreatedSessionAndHandsItsPromptToTheFollowup(t *testing.
 
 	response, request := startSessionAwaitingAction(t, app, server, startBody(
 		`,"prompt":"add a README line","no_github_events":true,"no_github_credentials":true,"remember_container_size":true`))
-	// A container session is never created without a limit. The Rust test's
-	// empty mounts and dirty acknowledgements are nil here: the handler leaves
-	// both unset.
-	allocation := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{
-		Cpus:        core.BaselineContainerCpus,
-		MemoryBytes: core.BaselineContainerMemoryBytes,
-	})
+	// The Rust test's empty mounts and dirty acknowledgements are nil here: the
+	// handler leaves both unset. The size is nil too: the daemon resolves it.
 	want := ControllerActionNew{
 
 		OracleChoice:          nil,
@@ -311,7 +306,7 @@ func TestStartReturnsTheCreatedSessionAndHandsItsPromptToTheFollowup(t *testing.
 		ProfileID:             "codex-1",
 		BundleID:              "hel",
 		TargetID:              "podman",
-		ResourceAllocation:    &allocation,
+		ResourceAllocation:    nil,
 		Title:                 nil,
 		ProjectDirectory:      nil,
 		AdditionalMounts:      nil,
@@ -717,7 +712,10 @@ func TestStartAnswersAnUnavailableSubagentModelWithACode(t *testing.T) {
 }
 
 // Hard-won: d91504f8: API-created container sessions had no CPU or memory limits.
-func TestStartSizesAContainerSessionFromTheHostDefaultAndOverrides(t *testing.T) {
+//
+// The daemon resolves the default when it admits the launch, so the API passes
+// on only what the caller named, whatever default the snapshot shows.
+func TestStartLeavesTheDefaultContainerSizeToTheDaemon(t *testing.T) {
 	host := core.HostContainerSize{Cpus: 16, MemoryBytes: 64 << 30}
 	app, server := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
 		for i := range snapshot.Targets {
@@ -733,22 +731,35 @@ func TestStartSizesAContainerSessionFromTheHostDefaultAndOverrides(t *testing.T)
 		panic("the sample snapshot has no podman target")
 	})
 
-	// One override keeps the default for the other dimension.
-	response, request := startSessionAwaitingAction(t, app, server, startBody(`,"cpus":4`))
-	action := requireNewAction(t, request)
-	want := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 48 << 30})
-	if action.ResourceAllocation == nil || !reflect.DeepEqual(*action.ResourceAllocation, want) {
-		t.Fatalf("resource allocation = %v, want %v", action.ResourceAllocation, want)
-	}
-	request.Reply.Send(acceptedSession("session-2"))
-	if got := response.Await(t).Code; got != http.StatusCreated {
-		t.Fatalf("status = %d, want 201", got)
+	four, memory := uint64(4), uint64(24<<30)
+	whole := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: four, MemoryBytes: memory})
+	for index, entry := range []struct {
+		fields     string
+		allocation *core.SessionResourceAllocation
+		override   core.ContainerSizeOverride
+	}{
+		{"", nil, core.ContainerSizeOverride{}},
+		{`,"cpus":4`, nil, core.ContainerSizeOverride{Cpus: &four}},
+		{fmt.Sprintf(`,"memory_bytes":%d`, memory), nil, core.ContainerSizeOverride{MemoryBytes: &memory}},
+		{fmt.Sprintf(`,"cpus":4,"memory_bytes":%d`, memory), &whole, core.ContainerSizeOverride{}},
+	} {
+		response, request := startSessionAwaitingAction(t, app, server, startBody(entry.fields))
+		action := requireNewAction(t, request)
+		if !reflect.DeepEqual(action.ResourceAllocation, entry.allocation) || !reflect.DeepEqual(action.ContainerSizeOverride, entry.override) {
+			t.Fatalf("%q: allocation = %v, override = %+v", entry.fields, action.ResourceAllocation, action.ContainerSizeOverride)
+		}
+		request.Reply.Send(acceptedSession(fmt.Sprintf("sized-%d", index)))
+		if got := response.Await(t).Code; got != http.StatusCreated {
+			t.Fatalf("%q: status = %d, want 201", entry.fields, got)
+		}
 	}
 
-	// A size the host cannot give is refused before anything is created.
-	tooLarge := startRequest(app, startBody(fmt.Sprintf(`,"memory_bytes":%d`, host.MemoryBytes+1)))
-	if tooLarge.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400: %s", tooLarge.Code, tooLarge.Body.String())
+	// A named field that no size can satisfy is refused before anything is
+	// created: over the host's totals, or under the minimum.
+	for _, fields := range []string{fmt.Sprintf(`,"memory_bytes":%d`, host.MemoryBytes+1), `,"cpus":1`} {
+		if refused := startRequest(app, startBody(fields)); refused.Code != http.StatusBadRequest {
+			t.Fatalf("%q: status = %d, want 400: %s", fields, refused.Code, refused.Body.String())
+		}
 	}
 
 	// A bare target has no container size to override.
@@ -761,47 +772,6 @@ func TestStartSizesAContainerSessionFromTheHostDefaultAndOverrides(t *testing.T)
 	}
 	if !noAction(server.actions) {
 		t.Fatal("no refused start reaches the controller")
-	}
-
-	// A bundle default outranks the target's snapshot default: with no
-	// override the bundle size is used whole, and a one-field override
-	// keeps the bundle's other field.
-	// The bundle size now comes from the backend's live-config read, not
-	// the snapshot: the snapshot deliberately carries no bundle size.
-	bundleBackend := &FakeBackend{bundleSizes: map[string]*core.HostContainerSize{
-		"hel": {Cpus: 8, MemoryBytes: 24 << 30},
-	}}
-	bundleApp, bundleServer := apiApp(t, bundleBackend, func(snapshot *ViewerSnapshot) {
-		for i := range snapshot.Targets {
-			if snapshot.Targets[i].ID != "podman" {
-				continue
-			}
-			limits := host
-			allocation := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 12, MemoryBytes: 48 << 30})
-			snapshot.Targets[i].ContainerHostLimits = &limits
-			snapshot.Targets[i].DefaultResourceAllocation = &allocation
-		}
-	})
-	response, request = startSessionAwaitingAction(t, bundleApp, bundleServer, startBody(""))
-	action = requireNewAction(t, request)
-	wantBundle := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 8, MemoryBytes: 24 << 30})
-	if action.ResourceAllocation == nil || !reflect.DeepEqual(*action.ResourceAllocation, wantBundle) {
-		t.Fatalf("bundle-sized allocation = %v, want %v", action.ResourceAllocation, wantBundle)
-	}
-	request.Reply.Send(acceptedSession("session-3"))
-	if got := response.Await(t).Code; got != http.StatusCreated {
-		t.Fatalf("status = %d, want 201", got)
-	}
-
-	response, request = startSessionAwaitingAction(t, bundleApp, bundleServer, startBody(`,"cpus":4`))
-	action = requireNewAction(t, request)
-	wantOverride := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 24 << 30})
-	if action.ResourceAllocation == nil || !reflect.DeepEqual(*action.ResourceAllocation, wantOverride) {
-		t.Fatalf("bundle-sized allocation with a cpus override = %v, want %v", action.ResourceAllocation, wantOverride)
-	}
-	request.Reply.Send(acceptedSession("session-4"))
-	if got := response.Await(t).Code; got != http.StatusCreated {
-		t.Fatalf("status = %d, want 201", got)
 	}
 }
 

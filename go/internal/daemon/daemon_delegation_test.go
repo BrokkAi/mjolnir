@@ -215,7 +215,7 @@ type delegationTestExports struct {
 	record func(string) (core.SessionRecord, bool)
 }
 
-func (delegationTestExports) HoldChildInput(string) func() { return func() {} }
+func (delegationTestExports) HoldSessionInput(string) func() { return func() {} }
 func (delegationTestExports) InProgressCloseKind(string) (core.CloseKind, bool) {
 	return "", false
 }
@@ -1418,7 +1418,7 @@ func TestTheParkStopsAToldChildsBackgroundTasksUnlessWorkIsWaiting(t *testing.T)
 		recordMailboxReceipt(t, event.Key, "command", 3)
 
 		// Routing input holds the precheck until delivery has finished.
-		release := held.state.HoldChildInput("child")
+		release := held.state.HoldSessionInput("child")
 		outcome, err = held.park()
 		if err != nil || outcome != controller.ParkOutcomeBusy || len(held.manager.stoppedTasks) != 0 {
 			t.Fatalf("held park = %v, %v; stopped %v", outcome, err, held.manager.stoppedTasks)

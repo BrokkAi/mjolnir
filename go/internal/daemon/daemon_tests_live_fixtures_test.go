@@ -127,7 +127,7 @@ func inIsolatedLiveParentTest(t *testing.T, name string) bool {
 		Env("HOME", home).
 		Env("XDG_DATA_HOME", filepath.Join(home, ".local/share")).
 		Env("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	if name != "close_refuses_worker_prompt_without_holding_barrier" && name != "work_complete_pre128_handoff" {
+	if name != "close_refuses_worker_prompt_without_holding_barrier" && name != "work_complete_pre128_handoff" && name != "idle_park_sweep" {
 		child = child.Env(core.LatchCheckpointOnly, "1")
 	}
 	switch name {
@@ -141,7 +141,8 @@ func inIsolatedLiveParentTest(t *testing.T, name string) bool {
 		"accepted_suspend_failure_is_published_without_an_observer",
 		"discarding_changes_since_a_checkpoint_stops_the_sub_agents",
 		"repeated_error_close_preserves_error_and_resume_repairs",
-		"close_refuses_worker_prompt_without_holding_barrier":
+		"close_refuses_worker_prompt_without_holding_barrier",
+		"idle_park_sweep":
 		child = child.Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10))
 	}
 	runIsolatedChild(t, child)

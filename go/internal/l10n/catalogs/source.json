@@ -17742,6 +17742,16 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The container of this session no longer exists, and there is no recovery copy to resume from. Start a new session to continue the work.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
+    "The container of this session no longer exists, so its worker cannot start. Resume the session to continue from its latest recovery copy.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
     "The container of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.": {
       "in": [
         "internal/controller/controller_subagent_park.go"
@@ -18545,6 +18555,11 @@
         "internal/tui/palette_workspace.go",
         "internal/tui/pane_controls.go",
         "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.": {
+      "in": [
+        "internal/daemon/daemon_resume.go"
       ]
     },
     "This session moved out of %s and into the %s target, where its checkout is on %s. Its branch %s stays in %s.": {
@@ -21059,6 +21074,7 @@
     },
     "container resource allocation exceeds this host's reported CPU or memory limit": {
       "in": [
+        "internal/daemon/daemon_capacity.go",
         "internal/server/server_validation.go"
       ]
     },
@@ -24966,6 +24982,11 @@
         "internal/cli/dashboard_io_spawn.go"
       ]
     },
+    "session %s is closing; its worker was not started": {
+      "in": [
+        "internal/daemon/daemon_lifecycle.go"
+      ]
+    },
     "session %s no longer exists": {
       "in": [
         "internal/server/server_api_mailbox.go"
@@ -25335,11 +25356,6 @@
         "internal/tui/palette.go"
       ]
     },
-    "sub-agent %s is closing; its worker was not started": {
-      "in": [
-        "internal/daemon/daemon_lifecycle.go"
-      ]
-    },
     "sub-agent creation failed: %v": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -25452,6 +25468,7 @@
     },
     "target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only": {
       "in": [
+        "internal/daemon/daemon_capacity.go",
         "internal/server/server_api_sessions.go"
       ]
     },
