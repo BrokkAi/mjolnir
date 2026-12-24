@@ -285,11 +285,8 @@ func MaterializedChatEntriesWithDiffstats(session *core.MaterializedSession, dif
 	return entries
 }
 
-// TailSeedItems is how many transcript items a freshly opened chat converts
-// on the caller's goroutine. Several screens of scrollback are ready in the
-// first frame, and the rest of the history is converted off the event loop;
-// a long session has thousands of items, and converting them all inline
-// costs seconds.
+// TailSeedItems is how much of its stored transcript a resumed session shows
+// until its first live view arrives: several screens of scrollback.
 const TailSeedItems = 256
 
 // MaterializedChatEntriesReusing rebuilds the entry list, keeping the
@@ -299,19 +296,10 @@ const TailSeedItems = 256
 // for items that were rebuilt with equal content, which is what a restore
 // from the canonical log produces.
 //
-// skip is the number of leading transcript items that are not converted
-// yet, so previous lines up with session.Transcript[skip:]. It is zero for a
-// complete projection.
-func MaterializedChatEntriesReusing(session *core.MaterializedSession, skip int, previous []core.ChatEntry) []core.ChatEntry {
-	entries := TranscriptEntriesReusing(session.Transcript[min(skip, len(session.Transcript)):], session.AppliedEventOrdinal, previous)
-	ApplyEntryListRules(entries, session.PendingElicitations)
-	return entries
-}
-
-// TranscriptEntriesReusing is MaterializedChatEntriesReusing for one run of
-// transcript items. The caller applies the list-wide rules once it has joined
-// the runs.
-func TranscriptEntriesReusing(items []*core.TranscriptItem, frontier uint64, previous []core.ChatEntry) []core.ChatEntry {
+// It only reads previous, and what an entry points to is never edited, so a
+// goroutine may run it on a copy of a list another one owns.
+func MaterializedChatEntriesReusing(session *core.MaterializedSession, previous []core.ChatEntry) []core.ChatEntry {
+	items, frontier := session.Transcript, session.AppliedEventOrdinal
 	next := 0
 	entries := make([]core.ChatEntry, 0, len(items))
 	for _, item := range items {
@@ -343,11 +331,11 @@ func TranscriptEntriesReusing(items []*core.TranscriptItem, frontier uint64, pre
 		}
 		entries = append(entries, MaterializedChatEntryWithDiffstats(item, frontier, nil))
 	}
+	ApplyEntryListRules(entries, session.PendingElicitations)
 	return entries
 }
 
-// ApplyEntryListRules updates list-wide presentation after a build or
-// splice, including reused rows. The session's pending requests own which
+// ApplyEntryListRules updates list-wide presentation after a build, including reused rows. The session's pending requests own which
 // permissions are open.
 func ApplyEntryListRules(entries []core.ChatEntry, pending []core.ElicitationRequest) {
 	open := map[string]struct{}{}
@@ -379,7 +367,7 @@ func ApplyEntryListRules(entries []core.ChatEntry, pending []core.ElicitationReq
 // what started the turn: the mail a wake delivered just before its own
 // marker, or the context compaction that is the turn's first row. Mail a hook
 // delivered during an earlier turn does not explain the next one. Raw mode
-// still shows every marker. The rule runs on every build and splice, so a
+// still shows every marker. The rule runs on every build, so a
 // marker hides once its compaction row arrives.
 func hideExplainedHarnessTurnMarkers(entries []core.ChatEntry) {
 	item := func(index int) *core.TranscriptItem {
@@ -1664,7 +1652,7 @@ func (p *BrowserTranscriptProjector) Project(session *core.MaterializedSession) 
 // output preview.
 func (p *BrowserTranscriptProjector) ProjectWithDisplay(session *core.MaterializedSession, display BrowserToolDisplay, loader BrowserToolDetailLoader) WebBrowserTranscript {
 	display = display.normalized()
-	p.entries = MaterializedChatEntriesReusing(session, 0, p.entries)
+	p.entries = MaterializedChatEntriesReusing(session, p.entries)
 	previews := make(map[browserToolPreviewKey]browserToolPreviewCache)
 	for i := range p.entries {
 		entry := &p.entries[i]

@@ -291,6 +291,23 @@ func TestGoldenDoctorReportsWhatAwsCredentialsBedrockSessionsReceive(t *testing.
 	unreadableProfile.AWS = newRole()
 	checks = append(checks, awsScopeCheck("codex-bedrock", &unreadableProfile, containers, alwaysFailingExecutor())...)
 
+	// Only a Windows target reads the switch and the AWS profile in another
+	// case, so each target is judged, and its login probed, by its own rules.
+	hosts := map[string]core.TargetTemplate{
+		"podman": containers["podman"],
+		"winbox": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "winbox", Os: core.SshHostOsWindows}},
+	}
+	t.Setenv("AWS_PROFILE", "ambient")
+	for _, environment := range []map[string]string{
+		{"claude_code_use_bedrock": "1", "aws_profile": "mixed"},
+		{"CLAUDE_CODE_USE_BEDROCK": "1", "aws_profile": "mixed"},
+	} {
+		mixedCase := profile(newRole())
+		mixedCase.Environment = core.EnvironmentFromMap(environment)
+		probes := newFakeExecutor(respond(failed(denied)), respond(failed(denied)))
+		checks = append(checks, awsScopeCheck("mixed-case", mixedCase, hosts, probes)...)
+	}
+
 	var rendered strings.Builder
 	if err := RenderHuman(checks, &rendered); err != nil {
 		t.Fatalf("render doctor checks: %v", err)

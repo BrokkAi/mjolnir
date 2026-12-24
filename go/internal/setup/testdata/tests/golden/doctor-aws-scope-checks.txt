@@ -20,3 +20,11 @@ invalid array
 expected `]`
 
   remediation: Fix the profile's Codex configuration or AWS_PROFILE setting.
+warning AWS credentials for profile mixed-case on target podman: [profiles.mixed-case.aws] names arn:aws:iam::123456789012:role/mj-bedrock, but the profile does not authenticate with the AWS credential chain (Amazon Bedrock), so it has no effect. Sessions run without role-scoped credentials.
+  remediation: Remove `[profiles.mixed-case.aws]`, or configure Bedrock (the AWS credential chain) for this profile.
+fixable AWS credentials for profile mixed-case: AWS refused AssumeRole: AccessDenied
+  remediation: Make the controller's AWS login (profile mixed) able to assume the role: allow sts:AssumeRole on it, and name the login in the role's trust policy. Sessions on this profile are refused until then.
+fixable AWS credentials for profile mixed-case on target podman: AWS refused AssumeRole: AccessDenied
+  remediation: Make the controller's AWS login (profile ambient) able to assume the role: allow sts:AssumeRole on it, and name the login in the role's trust policy. Sessions on this profile are refused until then.
+fixable AWS credentials for profile mixed-case on target winbox: AWS refused AssumeRole: AccessDenied
+  remediation: Make the controller's AWS login (profile mixed) able to assume the role: allow sts:AssumeRole on it, and name the login in the role's trust policy. Sessions on this profile are refused until then.

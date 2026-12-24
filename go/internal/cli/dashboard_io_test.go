@@ -487,7 +487,7 @@ func TestSetupSaveResolvesAPIKeyReferencesAndRejectsMissingKeysBeforeWriting(t *
 		if saved.Notify.Bell != !original.Notify.Bell {
 			t.Fatalf("bell %v, want %v", saved.Notify.Bell, !original.Notify.Bell)
 		}
-		key, ok := saved.Profiles["deepseek"].Environment.Get("MJ_TEST_SETUP_PROVIDER_KEY")
+		key, ok := saved.Profiles["deepseek"].Environment.Get("MJ_TEST_SETUP_PROVIDER_KEY", core.ThisMachineOS())
 		if !ok || key != "test-secret" {
 			t.Fatalf("provider key %q (present %v), want the resolved secret", key, ok)
 		}

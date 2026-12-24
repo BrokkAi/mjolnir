@@ -4176,6 +4176,17 @@ func (r *SessionRecord) TargetRuntimeSettings(config *Config) (*TargetRuntimeSet
 	return TargetRuntimeSettingsFor(r.ID, r.TargetTemplateID, r.MachineID, r.Target, r.TargetRuntime, config)
 }
 
+// HostOS is the system of this session's host, which decides how the names in
+// its profile's environment are read. A session whose target settings are
+// gone has no other answer than this machine's system.
+func (r *SessionRecord) HostOS(config *Config) SshHostOs {
+	runtime, err := r.TargetRuntimeSettings(config)
+	if err != nil {
+		return ThisMachineOS()
+	}
+	return runtime.HostOS()
+}
+
 // PublicError is the recorded failure that is safe to publish whatever
 // state this session is in, because the controller wrote it for the person
 // rather than copying an error chain into it.

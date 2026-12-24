@@ -8365,11 +8365,6 @@
         "internal/chat/chat_earlier.go"
       ]
     },
-    "Earlier messages failed to load: %v": {
-      "in": [
-        "internal/chat/chat_active.go"
-      ]
-    },
     "Earlier turns were compacted by the native harness.": {
       "in": [
         "internal/mjimport/import_adapter_transcript.go"
@@ -27394,7 +27389,8 @@
     },
     "transcript projection failed: %s": {
       "in": [
-        "internal/chat/chat_active.go"
+        "internal/chat/chat_active.go",
+        "internal/chat/chat_active_io.go"
       ]
     },
     "transfer route: %s": {

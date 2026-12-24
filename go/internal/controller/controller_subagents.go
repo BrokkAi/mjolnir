@@ -240,9 +240,6 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 	if request.ExpectedHarness != nil && profile.Kind != *request.ExpectedHarness {
 		return core.SubagentRecord{}, fmt.Errorf("sub-agent profile %s harness changed from %s to %s", request.ProfileID, *request.ExpectedHarness, profile.Kind)
 	}
-	if err := profile.EnsureReady(request.ProfileID); err != nil {
-		return core.SubagentRecord{}, err
-	}
 	if placement == nil && profile.Kind == core.HarnessKindMuse {
 		multipleRoots := len(core.AppliedContainerSettingsOf(&parent).AdditionalMounts) != 0
 		if !multipleRoots {
@@ -440,6 +437,9 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 		session.AdditionalMounts = session.AdditionalMounts[:0]
 		session.BuildCache = nil
 		session.NoGithubEvents = true
+	}
+	if err := profile.EnsureReadyForTarget(request.ProfileID, session.TargetRuntime.HostOS()); err != nil {
+		return core.SubagentRecord{}, err
 	}
 	startup, err := initialStartupDeliveries(&relation, request.FastMode)
 	if err != nil {
