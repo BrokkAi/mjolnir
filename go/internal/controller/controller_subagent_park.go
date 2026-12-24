@@ -202,12 +202,13 @@ func (c *Controller) IdleParkRefusal(session *core.SessionRecord) (string, error
 	if pending != nil {
 		return "a startup prompt is not delivered yet", nil
 	}
-	mail, err := store.SessionHasUndeliveredWakingMail(session.ID)
+	// A parked session does not start for input that its worker had accepted.
+	coming, err := store.SessionHasTurnToCome(session.ID)
 	if err != nil {
 		return "", err
 	}
-	if mail {
-		return "a message for it is not delivered yet", nil
+	if coming {
+		return "a turn or a message that starts one is pending", nil
 	}
 	return "", nil
 }

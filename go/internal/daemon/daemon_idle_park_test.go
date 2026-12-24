@@ -689,6 +689,44 @@ func TestDeadWorkerParkRechecksPendingWorkAndInput(t *testing.T) {
 	}
 	projection.ActiveTurn = nil
 	save()
+	// The worker accepted a message that starts a turn, and died before that.
+	const message = "accepted-message"
+	event, err := json.Marshal(core.MailboxEvent{Key: message, Source: "mjolnir", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyPlainText{Text: "continue"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnqueueTurnMailboxEvent(message, id, string(event), true); err != nil {
+		t.Fatal(err)
+	}
+	if begun, err := store.BeginMailboxAttempt(message, "deliver", "attempt"); err != nil || !begun {
+		t.Fatalf("attempt = %v, %v", begun, err)
+	}
+	if err := store.MarkMailboxEventAcceptedForAttempt(message, "deliver", 9, "attempt"); err != nil {
+		t.Fatal(err)
+	}
+	deliver := func(delivery core.MaterializedMailboxDeliveryEvent) {
+		t.Helper()
+		from, digest, _, err := store.MaterializedEventFrontier(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		generation, err := store.ReadProjectionGeneration(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.ApplyProjectionEvent(id, generation, from+1, digest, strings.Repeat("2", 64), &core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{delivery}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliver(core.MaterializedMailboxDeliveryEventAccepted{EventKey: message, Ordinal: 9})
+	if offer() != nil {
+		t.Fatal("offered a park that would leave an accepted message waiting")
+	}
+	deliver(core.MaterializedMailboxDeliveryEventClaimedByCommand{EventKeys: []string{message}, CarrierCommandID: "wake", Path: core.ProjectedMailboxPathWake, Ordinal: 9})
+	save()
+	if offer() == nil {
+		t.Fatal("a delivered message still forbids the park")
+	}
 	if why, err := state.parkIdleSession(t.Context(), id, controller.IdlePark{Mode: controller.IdleParkDeadWorker}, record.Target); why != "" || err != nil {
 		t.Fatalf("dead worker park: %s %v", why, err)
 	}
