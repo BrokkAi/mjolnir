@@ -43,9 +43,9 @@ type ContainerEditor struct {
 	mountIndex         int
 	suggestionIndex    int
 	error              *string
-	// pathCheck is the PathInputContext of the last path check. The form's
-	// pending submission says whether the editor still waits for it.
-	pathCheck string
+	// pathCheck is the path check the editor waits for, nil for none. The
+	// form's pending submission follows it.
+	pathCheck *containerPathCheck
 	// editingMount is the listed attachment the editor fields are editing,
 	// when they were loaded from one. Adding then replaces that entry
 	// instead of appending.
@@ -63,6 +63,25 @@ func (e *ContainerEditor) Clone() ContainerEditor {
 	clone.suggestions = append([]string(nil), e.suggestions...)
 	clone.form = e.form.Clone()
 	return clone
+}
+
+// containerPathCheck identifies a path check by its PathInputContext, and
+// holds the directory fields it was asked for.
+type containerPathCheck struct {
+	context   string
+	directory string
+}
+
+// directoryDraft is the text of the directory fields, for comparing with
+// itself.
+func (e *ContainerEditor) directoryDraft() string {
+	return fmt.Sprintf("%q:%q:%v", e.source.Value(), e.destination.Value(), e.access)
+}
+
+// waitForPath makes the editor wait for check, or for none.
+func (e *ContainerEditor) waitForPath(check *containerPathCheck) {
+	e.pathCheck = check
+	e.form.SetSubmissionPending(check != nil)
 }
 
 // ContainerEditFocus is a control of the container editor.
@@ -248,7 +267,7 @@ func (e *ContainerEditor) rows() []containerRow {
 	)
 	warning := chat.Style{}.Foreground(chat.ThemePalette().Warning)
 	switch {
-	case e.form.SubmissionPending():
+	case e.pathCheck != nil:
 		rows = append(rows, containerRowText{chat.StyledLine(l10n.T("Resolving attached directory…"), warning)})
 	case e.error != nil:
 		rows = append(rows, containerRowText{chat.StyledLine(*e.error, warning)})
@@ -534,9 +553,9 @@ func (d *DashboardState) beginContainerEdit() {
 
 // ContainerPathResolved takes the host's resolution of the attached
 // directory typed for context: the resolved path, or the error that stopped
-// it. The answer to a check that no longer describes the editor, because the
-// session's target now names another machine or is gone, ends the wait and says
-// so.
+// it. Only the check the editor waits for counts. When the session's target
+// meanwhile names another machine or is gone, the answer cannot be used, and
+// the editor says so.
 func (d *DashboardState) ContainerPathResolved(context string, path string, err error) {
 	d.underConfirmations(func() { d.containerPathResolved(context, path, err) })
 }
@@ -547,16 +566,16 @@ func (d *DashboardState) containerPathResolved(context string, path string, err 
 		return
 	}
 	editor := mode.ContainerEditor
-	if d.PathInputContext() != context {
-		if editor.form.SubmissionPending() && editor.pathCheck == context {
-			editor.form.SetSubmissionPending(false)
-			reason := d.containerTargetChanged(editor.sessionID)
-			editor.error = &reason
-			editor.prepare()
-		}
+	if editor.pathCheck == nil || editor.pathCheck.context != context {
 		return
 	}
-	editor.form.SetSubmissionPending(false)
+	editor.waitForPath(nil)
+	if d.PathInputContext() != context {
+		reason := d.containerTargetChanged(editor.sessionID)
+		editor.error = &reason
+		editor.prepare()
+		return
+	}
 	if err != nil {
 		message := err.Error()
 		editor.error = &message
@@ -584,7 +603,23 @@ func (d *DashboardState) containerTargetChanged(sessionID string) string {
 	return l10n.F("The configuration of %s changed. Check your choices before you continue.", session.TargetTemplateID)
 }
 
+// handleContainerEditEvent handles event and keeps the editor waiting for its
+// path check unless the event changed the directory fields. The form ends its
+// pending submission on any edit, but the size does not concern the check.
 func (d *DashboardState) handleContainerEditEvent(event tea.Msg, editor ContainerEditor) DashboardAction {
+	action := d.applyContainerEditEvent(event, editor)
+	if mode, ok := d.mode.(ModeEditContainer); ok && mode.pathCheck != nil {
+		if mode.pathCheck.directory == mode.directoryDraft() {
+			mode.waitForPath(mode.pathCheck)
+		} else {
+			mode.waitForPath(nil)
+			mode.prepare()
+		}
+	}
+	return action
+}
+
+func (d *DashboardState) applyContainerEditEvent(event tea.Msg, editor ContainerEditor) DashboardAction {
 	// Removing a directory is a domain operation on the focused list.
 	if !editor.form.ConfirmationOpen() {
 		if press, ok := event.(tea.KeyPressMsg); ok && !press.IsRepeat {
@@ -680,9 +715,9 @@ func (d *DashboardState) handleContainerEditEvent(event tea.Msg, editor Containe
 					Source:    editor.source.String(),
 				}
 				editor.error = nil
-				editor.form.SetSubmissionPending(true)
+				d.pathChecks++
 				d.mode = ModeEditContainer{&editor}
-				editor.pathCheck = d.PathInputContext()
+				editor.waitForPath(&containerPathCheck{context: d.PathInputContext(), directory: editor.directoryDraft()})
 				editor.prepare()
 				return action
 			}

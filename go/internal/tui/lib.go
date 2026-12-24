@@ -1753,6 +1753,9 @@ type DashboardState struct {
 	nextMovePreparationRequestID uint64
 	// nextProjectRequestID is the same for creating and removing projects.
 	nextProjectRequestID uint64
+	// pathChecks counts the path checks asked for. PathInputContext carries it,
+	// so an answer cannot match a later check of the same text.
+	pathChecks uint64
 	// archiveRestoresInFlight are archived transcripts, by wiki id, whose
 	// restore has been sent and has not reported back yet. The restore
 	// wizard closes as soon as it sends the restore, so this, not the

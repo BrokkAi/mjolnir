@@ -56,7 +56,10 @@ func TestContainerPathApplyWaitsForResolutionAndPreservesFailure(t *testing.T) {
 	if mounts := len(editor.mounts); mounts != original {
 		t.Fatalf("%d mounts", mounts)
 	}
-	dashboard.ContainerPathResolved(context, "/remote/cache", nil)
+	if _, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionResolveContainerPath); !ok {
+		t.Fatal("the failed source is not resolved again")
+	}
+	dashboard.ContainerPathResolved(dashboard.PathInputContext(), "/remote/cache", nil)
 	editor = containerEditor(t, dashboard)
 	if source := editor.mounts[len(editor.mounts)-1].Source; source != "/remote/cache" {
 		t.Fatalf("attached %q", source)
@@ -104,16 +107,26 @@ func TestContainerPathCheckEndsWhateverHappensToItsTarget(t *testing.T) {
 			editor := containerEditor(t, dashboard)
 			editor.source.SetValue("~/old")
 			editor.destination.SetValue("/mnt/cache")
+			// The same text is checked twice, and the first check, which the
+			// edit cancelled, answers during the second.
 			old := ask()
 			dashboard.HandleKey(key('x'))
+			dashboard.HandleKey(key(tea.KeyBackspace))
+			if containerEditor(t, dashboard).form.SubmissionPending() {
+				t.Fatal("an edited directory still waits")
+			}
 			context := ask()
+			dashboard.ContainerPathResolved(old, "", errors.New("machine request cancelled"))
 			lines := dialogsContainerDraw(dashboard, 100, 40)
 			if !dialogsContainsLine(lines, "Resolving attached directory…") || !dialogsContainsLine(lines, "Working…") {
 				t.Fatalf("the wait is not shown:\n%s", strings.Join(lines, "\n"))
 			}
-			// Save waits too, or it would leave the directory out.
+			// Save waits too, or it would leave the directory out. A new size
+			// does not end the wait.
+			containerEditor(t, dashboard).memory.SetValue("8")
 			containerEditor(t, dashboard).form.Focus(ContainerEditFocusCpus)
-			if action := dashboard.HandleKey(key(tea.KeyEnter)); !wizardActionIsNone(action) {
+			dashboard.HandleKey(key('4'))
+			if action := dashboard.HandleKey(key(tea.KeyEnter)); !wizardActionIsNone(action) || containerEditor(t, dashboard).cpus.Value() != "4" {
 				t.Fatalf("saved during the check: %#v", action)
 			}
 
@@ -121,8 +134,7 @@ func TestContainerPathCheckEndsWhateverHappensToItsTarget(t *testing.T) {
 				coverWizard(dashboard)
 			}
 			configure(test.target)
-			dashboard.ContainerPathResolved(old, "/remote/old", nil)
-			dashboard.ContainerPathResolved(context, "/remote/oldx", nil)
+			dashboard.ContainerPathResolved(context, "/remote/old", nil)
 			if test.covered {
 				uncoverWizard(dashboard)
 			}
@@ -132,12 +144,12 @@ func TestContainerPathCheckEndsWhateverHappensToItsTarget(t *testing.T) {
 				t.Fatalf("still waiting:\n%s", strings.Join(lines, "\n"))
 			}
 			if test.says == "" {
-				if len(editor.mounts) != 1 || editor.mounts[0].Source != "/remote/oldx" || editor.error != nil {
+				if len(editor.mounts) != 1 || editor.mounts[0].Source != "/remote/old" || editor.error != nil {
 					t.Fatalf("directories %v, error %v", editor.mounts, editor.error)
 				}
 				return
 			}
-			if len(editor.mounts) != 0 || editor.source.Value() != "~/oldx" || editor.error == nil || *editor.error != test.says {
+			if len(editor.mounts) != 0 || editor.source.Value() != "~/old" || editor.error == nil || *editor.error != test.says {
 				t.Fatalf("directories %v, source %q, error %v", editor.mounts, editor.source.Value(), editor.error)
 			}
 		})

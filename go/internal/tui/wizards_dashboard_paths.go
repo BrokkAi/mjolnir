@@ -359,12 +359,10 @@ func (d *DashboardState) pathInputContext() string {
 			target = pathContextTarget(config, session.TargetTemplateID)
 		}
 		draft = fmt.Sprintf(
-			"container:%s:%s:%q:%q:%v",
+			"container:%s:%s:%s",
 			e.sessionID,
 			target,
-			e.source.Value(),
-			e.destination.Value(),
-			e.access,
+			e.directoryDraft(),
 		)
 	case ModeRepositoryOrigin:
 		draft = fmt.Sprintf(
@@ -375,7 +373,7 @@ func (d *DashboardState) pathInputContext() string {
 		)
 	default:
 	}
-	return fmt.Sprintf("%d:%s", d.SessionPreflightGeneration(), draft)
+	return fmt.Sprintf("%d:%d:%s", d.SessionPreflightGeneration(), d.pathChecks, draft)
 }
 
 func (d *DashboardState) ApplyProjectDirectoryValidation(directory string, err error) {

@@ -3857,6 +3857,66 @@ func TestAPathCheckOutlivesInterruptions(t *testing.T) {
 	}
 }
 
+// Editing a path and typing it back asks for the same check again. The first
+// one was cancelled by the edit, and its answer must not end the second.
+func TestACancelledPathCheckDoesNotAnswerTheNext(t *testing.T) {
+	cancelled := errors.New("machine request cancelled")
+	configuration := config()
+	configuration.Targets["podman"] = containerTarget("alpha", "image")
+	for name, dashboard := range attachedWizards(t, configuration) {
+		t.Run("directory editor/"+name, func(t *testing.T) {
+			dashboard.activateWizardControl(dashboard.openWizard(), WizardControlAdd)
+			wizard := dashboard.openWizard()
+			wizard.MountsMut().source = chat.PathInputFromValue("/opt/other")
+			wizard.MountsMut().destination = chat.PathInputFromValue("/mnt/other")
+			ask := func() string {
+				t.Helper()
+				if action := dashboard.activateWizardControl(dashboard.openWizard(), WizardControlAdd); !isValidateMountSource(action) {
+					t.Fatalf("path check %s", wzDebug(action))
+				}
+				return dashboard.PathInputContext()
+			}
+			first := ask()
+			dashboard.openWizard().Form().Focus(WizardControlMountSource)
+			readyKey(dashboard, key('x'))
+			readyKey(dashboard, key(tea.KeyBackspace))
+			second := ask()
+			dashboard.ApplyResolvedMountSource(first, "/opt/other", "", nil, cancelled)
+			if wizard := dashboard.openWizard(); !wizard.Form().SubmissionPending() || wizard.Mounts().error != nil {
+				t.Fatalf("pending %t, error %v", wizard.Form().SubmissionPending(), wizard.Mounts().error)
+			}
+			dashboard.ApplyResolvedMountSource(second, "/opt/other", "/opt/other", nil, nil)
+			if mounts := dashboard.openWizard().Mounts().mounts; len(mounts) != 2 {
+				t.Fatalf("directories %v", mounts)
+			}
+		})
+	}
+	t.Run("project directory", func(t *testing.T) {
+		dashboard := wzNewDashboard(singleRawConfig(), core.NewStateState())
+		readyOpenNewWizard(dashboard)
+		typeSource(dashboard, "/work/p")
+		ask := func() string {
+			t.Helper()
+			action := activateProjectControl(dashboard, WizardControlNext)
+			wzAction(t, action, DashboardActionValidateProjectDirectory{TargetTemplateID: "local", Directory: "/work/p"})
+			return dashboard.PathInputContext()
+		}
+		first := ask()
+		focusProjectControl(dashboard, WizardControlProjectDirectory)
+		readyKey(dashboard, key('x'))
+		readyKey(dashboard, key(tea.KeyBackspace))
+		second := ask()
+		dashboard.ApplyResolvedProjectDirectory(first, "/work/p", "", core.ManagedWorktreeOptions{}, false, cancelled)
+		if wizard := newWizard(dashboard); !wizard.form.SubmissionPending() || wizard.projectDirectoryError != nil {
+			t.Fatalf("pending %t, error %v", wizard.form.SubmissionPending(), wizard.projectDirectoryError)
+		}
+		dashboard.ApplyResolvedProjectDirectory(second, "/work/p", "/work/p", core.ManagedWorktreeOptions{}, false, nil)
+		if step := newWizard(dashboard).step; step == WizardStepProjectDirectory {
+			t.Fatal("the second answer did not move the wizard on")
+		}
+	})
+}
+
 // A path check answered under a dialog can start a Move's preparation there,
 // so the preparation's own answer must reach the covered review too.
 func TestAMovePreparationReachesACoveredReview(t *testing.T) {
