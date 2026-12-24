@@ -44,6 +44,7 @@ func targetStepChoices[W WizardDraft](dashboard *DashboardState, wizard W, sizin
 	offered := dashboard.offeredTargetIndices()
 	selectedRow := dashboard.targetRow(wizard.Target(dashboard))
 	config := dashboard.config.Get()
+	size := dashboard.wizardSize(wizard)
 	var rows []PickerChoice
 	for index, id := range wizardsSortedTargetIDs(config) {
 		if !slices.Contains(offered, index) {
@@ -53,9 +54,9 @@ func targetStepChoices[W WizardDraft](dashboard *DashboardState, wizard W, sizin
 		selected := index == wizard.Target(dashboard)
 		rejection, rejected := wizard.TargetRejection(dashboard, id)
 		cpu, memory := "—", "—"
-		if allocation := wizard.ResourceAllocation(); allocation != nil && selected && targetIsSized(target) {
-			cpu = strconv.FormatUint(core.AllocationCpus(allocation), 10)
-			memory = memoryGibText(core.AllocationMemory(allocation))
+		if size != nil && selected && targetIsSized(target) {
+			cpu = strconv.FormatUint(core.AllocationCpus(size), 10)
+			memory = memoryGibText(core.AllocationMemory(size))
 		}
 		status := pickerCellBlank()
 		switch {
@@ -94,20 +95,18 @@ func targetStepChoices[W WizardDraft](dashboard *DashboardState, wizard W, sizin
 						),
 						chat.Muted(),
 					))
-					// The Host line already says when the RAM left is unknown.
-					if capacity.Complete {
-						if allocation := wizard.ResourceAllocation(); allocation != nil {
-							if message, ok := capacity.DisplayOvercommitWarning(allocation); ok {
-								help = append(help, chat.StyledLine(message, warning))
-							}
-						}
-					}
 				} else if dashboard.hostLimits(id) == nil {
 					help = append(help, chat.StyledLine(
 						l10n.T("Host totals unavailable; resource limits cannot be checked."),
 						warning,
 					))
 				}
+				if message := dashboard.wizardSizeWarning(wizard, size); message != "" && !rejected {
+					help = append(help, chat.StyledLine(message, warning))
+				}
+			}
+			if core.IsContainerTarget(target) && !rejected && !wizard.ResourceEditor().edited && dashboard.projectMayChangeSize(wizard) {
+				help = append(help, chat.StyledLine(projectSizeNote(), chat.Muted()))
 			}
 			if sizingError != nil && !rejected {
 				help = append(help, chat.StyledLine(l10n.F("Sizing: %s", *sizingError), warning))
@@ -388,6 +387,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 			submitLabel = l10n.T("Retry")
 		}
 		_, subagentError := wizard.subagents.error()
+		size := dashboard.wizardSize(wizard)
 		var reviewNotice *string
 		if rawProject && wizard.selectedReviewTurnsOff() {
 			notice := core.PlainDirectoryReviewOff
@@ -404,7 +404,9 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 				project:      project,
 				projectNote:  projectNote,
 				targetID:     targetID,
-				allocation:   wizard.resourceAllocation,
+				allocation:   size,
+				sizeNote:     dashboard.defaultSizeNote(wizard),
+				sizeWarning:  dashboard.wizardSizeWarning(wizard, size),
 				mounts:       &wizard.mounts,
 				title:        title,
 				submitLabel:  submitLabel,
@@ -860,7 +862,11 @@ type ReviewWizardView struct {
 	projectNote  string
 	targetID     string
 	// allocation is the chosen size; nil for none.
-	allocation         core.SessionResourceAllocation
+	allocation core.SessionResourceAllocation
+	// sizeNote says where a default allocation comes from, and sizeWarning
+	// that the host has no room for it; empty when there is nothing to say.
+	sizeNote           string
+	sizeWarning        string
 	mounts             *MountWizard
 	title              string
 	submitLabel        string
@@ -946,7 +952,11 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		chat.LineFrom(
 			chat.StyledSpan(l10n.T("Compute:")+" ", muted),
 			chat.RawSpan(resourceAllocationDescription(view.allocation)),
+			chat.StyledSpan(view.sizeNote, muted),
 		),
+	}
+	if view.sizeWarning != "" {
+		lines = append(lines, blank, chat.StyledLine(view.sizeWarning, warning))
 	}
 	if moving && view.crossHarness {
 		lines = append(lines, blank, chat.StyledLine(l10n.T("Lossy: text only; tool calls + reasoning dropped."), warning))
@@ -1658,8 +1668,11 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	if preparation != nil {
 		activeInterruption = preparation.Active
 	}
+	// A checked Move shows the size the daemon settled on.
+	size, sizeNote := dashboard.wizardSize(wizard), dashboard.defaultSizeNote(wizard)
 	var clearResourceAllocation bool
 	if preparation != nil {
+		size, sizeNote = preparation.Selection.ResourceAllocation, ""
 		clearResourceAllocation = preparation.Selection.ClearResourceAllocation
 	} else if wizard.moving {
 		record := dashboard.SessionRecord(wizard.sessionID)
@@ -1693,7 +1706,8 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			projectNote:       projectNote,
 			targetID:          targetID,
 			addMachineNote:    addMachineNote,
-			allocation:        wizard.resourceAllocation,
+			allocation:        size,
+			sizeNote:          sizeNote,
 			mounts:            &wizard.mounts,
 			title:             reviewTitle,
 			submitLabel:       submitLabel,

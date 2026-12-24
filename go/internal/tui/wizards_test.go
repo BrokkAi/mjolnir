@@ -3181,6 +3181,30 @@ func TestRestoringAnArchiveClosesTheWizardWhenRestoreIsPressed(t *testing.T) {
 	}
 }
 
+// The daemon finds an archive's project when it restores it, so the review
+// says that the default it shows is not final when some project sets a size.
+func TestArchiveRestoreReviewSaysAProjectMaySetAnotherSize(t *testing.T) {
+	for _, sized := range []bool{false, true} {
+		configuration := config()
+		if sized {
+			for id, bundle := range configuration.Bundles {
+				bundle.CPUs, bundle.Memory = wzPtr("16"), wzPtr("20g")
+				configuration.Bundles[id] = bundle
+			}
+		}
+		dashboard := wzNewDashboard(configuration, core.NewStateState())
+		wzAction(t, dashboard.beginArchiveRestore("wiki-1", "Pomegranate work", nil, nil), DashboardActionNone{})
+		readyKey(dashboard, key(tea.KeyEnter))
+		readyKey(dashboard, key(tea.KeyEnter))
+		screen := strings.Join(capturedDrawn(dashboard, 120, 30), "\n")
+		words := strings.Join(strings.FieldsFunc(screen, func(r rune) bool { return r == ' ' || r == '│' || r == '\n' }), " ")
+		wzContains(t, words, "4 CPU / 8.0G")
+		if qualified := strings.Contains(words, "A project that sets its own size"); qualified != sized {
+			t.Fatalf("says a project may set another size: %t, want %t:\n%s", qualified, sized, screen)
+		}
+	}
+}
+
 // Until a restore reports back, its archive cannot be restored again.
 // Opening it is refused with a notice; other archives are not held up.
 // Hard-won: 9332aae3: an archive could be restored again while its first restore was pending
@@ -3866,9 +3890,19 @@ func TestNewSessionDefaultsToTheLatestSizeOnItsHostAndClampsToCapacity(t *testin
 
 	readyOpenNewWizard(dashboard)
 	readyKey(dashboard, key(tea.KeyEnter))
-	if allocation := newWizard(dashboard).resourceAllocation; !wzEqual(allocation,
-		core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 12, MemoryBytes: 36 * gib})) {
-		t.Fatalf("allocation %s", wzDebugAllocation(allocation))
+	wzDefaultSizeIs(t, dashboard, core.HostContainerSize{Cpus: 12, MemoryBytes: 36 * gib})
+}
+
+// wzDefaultSizeIs fails t unless the draft shows want as its default size
+// while asking the daemon for none.
+func wzDefaultSizeIs(t *testing.T, dashboard *DashboardState, want core.HostContainerSize) {
+	t.Helper()
+	wizard := newWizard(dashboard)
+	if wizard.resourceAllocation != nil || wizard.sizingError != nil {
+		t.Fatalf("explicit allocation %s, error %v; want none", wzDebugAllocation(wizard.resourceAllocation), wizard.sizingError)
+	}
+	if shown := dashboard.wizardSize(wizard); !wzEqual(shown, core.SessionResourceAllocation(core.SessionResourceAllocationContainer(want))) {
+		t.Fatalf("shown size %s, want %+v", wzDebugAllocation(shown), want)
 	}
 }
 
@@ -3894,9 +3928,7 @@ func wzAppleContainerTarget() core.TargetTemplate {
 func TestNonAppleContainerOvercommitWarnsAndCanSubmit(t *testing.T) {
 	dashboard := wizardWithCapacity(config().Targets["podman"], core.HostContainerSize{Cpus: 2, MemoryBytes: 2 << 30})
 	wizard := newWizard(dashboard)
-	if wizard.resourceAllocation == nil || wizard.sizingError != nil {
-		t.Fatalf("allocation %s, error %v", wzDebugAllocation(wizard.resourceAllocation), wizard.sizingError)
-	}
+	wzDefaultSizeIs(t, dashboard, core.HostContainerSize{Cpus: 4, MemoryBytes: 8 << 30})
 	if !targetAdvanceEnabled(dashboard, wizard) {
 		t.Fatal("an overcommit only warns")
 	}
@@ -3914,9 +3946,7 @@ func TestNonAppleContainerOvercommitWarnsAndCanSubmit(t *testing.T) {
 func TestAppleContainerCpuOvercommitDoesNotWarnAndCanSubmit(t *testing.T) {
 	dashboard := wizardWithCapacity(wzAppleContainerTarget(), core.HostContainerSize{Cpus: 2, MemoryBytes: 48 << 30})
 	wizard := newWizard(dashboard)
-	if wizard.resourceAllocation == nil || wizard.sizingError != nil {
-		t.Fatalf("allocation %s, error %v", wzDebugAllocation(wizard.resourceAllocation), wizard.sizingError)
-	}
+	wzDefaultSizeIs(t, dashboard, core.HostContainerSize{Cpus: 4, MemoryBytes: 8 << 30})
 	if !targetAdvanceEnabled(dashboard, wizard) {
 		t.Fatal("a CPU overcommit can advance")
 	}
@@ -3943,6 +3973,41 @@ func TestHardRamOvercommitBlocksSubmissionWithTheTargetsReason(t *testing.T) {
 		{docker, "this target is configured to enforce RAM limits"},
 	} {
 		dashboard := wizardWithCapacity(c.target, core.HostContainerSize{Cpus: 12, MemoryBytes: 4 << 30})
+		// The default is the daemon's to refuse: the project may yet bring a
+		// smaller one. So the wizard only says that it does not fit.
+		wzDefaultSizeIs(t, dashboard, core.HostContainerSize{Cpus: 4, MemoryBytes: 8 << 30})
+		says := func(reason string) {
+			t.Helper()
+			screen := strings.Join(capturedDrawn(dashboard, 200, 40), " ")
+			words := strings.Join(strings.FieldsFunc(screen, func(r rune) bool { return r == ' ' || r == '│' }), " ")
+			wzContains(t, words, "This launch would be refused:")
+			wzContains(t, words, reason)
+			wzNotContains(t, words, "will still start")
+		}
+		says(c.reason)
+		readyKey(dashboard, key(tea.KeyEnter))
+		readyKey(dashboard, key(tea.KeyEnter))
+		if step := newWizard(dashboard).step; step != WizardStepReview {
+			t.Fatalf("step %v, want the review", step)
+		}
+		says(c.reason)
+
+		// With a container of unknown size on the host, every size is refused.
+		dashboard = wizardWithCapacity(c.target, core.HostContainerSize{Cpus: 12, MemoryBytes: 4 << 30})
+		setLocalContainerCapacity(dashboard,
+			core.HostContainerSize{Cpus: 12, MemoryBytes: 64 << 30},
+			core.HostContainerSize{Cpus: 12, MemoryBytes: 52 << 30},
+			core.HostContainerSize{}, false)
+		says("a live container on this host has no recorded RAM size")
+		if !targetAdvanceEnabled(dashboard, newWizard(dashboard)) {
+			t.Fatal("the default size is the daemon's to refuse")
+		}
+
+		// A size typed for this session is checked at once.
+		dashboard = wizardWithCapacity(c.target, core.HostContainerSize{Cpus: 12, MemoryBytes: 4 << 30})
+		readyKey(dashboard, key(tea.KeyTab))
+		readyKey(dashboard, key(tea.KeyBackspace))
+		readyKey(dashboard, key('2'))
 		wizard := newWizard(dashboard)
 		if wizard.resourceAllocation != nil {
 			t.Fatalf("allocation %s, want none", wzDebugAllocation(wizard.resourceAllocation))
@@ -3970,10 +4035,7 @@ func TestNewContainerSizeCheckboxIsExplicitAndReachesTheCreateAction(t *testing.
 		true)
 	readyOpenNewWizard(dashboard)
 	readyKey(dashboard, key(tea.KeyEnter))
-	if allocation := newWizard(dashboard).resourceAllocation; !wzEqual(allocation,
-		core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30})) {
-		t.Fatalf("allocation %s", wzDebugAllocation(allocation))
-	}
+	wzDefaultSizeIs(t, dashboard, core.HostContainerSize{Cpus: 4, MemoryBytes: 8 << 30})
 	if newWizard(dashboard).rememberContainerSize {
 		t.Fatal("saving the size is opt-in")
 	}
@@ -3991,29 +4053,200 @@ func TestNewContainerSizeCheckboxIsExplicitAndReachesTheCreateAction(t *testing.
 	}
 
 	action := dashboard.createSessionActionWithoutClosing(newWizard(dashboard))
-	if create, ok := action.(DashboardActionCreateSession); !ok || !create.RememberContainerSize {
-		t.Fatalf("action %s, want a creation that remembers the size", wzDebug(action))
+	if create, ok := action.(DashboardActionCreateSession); !ok || !create.RememberContainerSize || create.ResourceAllocation != nil {
+		t.Fatalf("action %s, want a creation that remembers the default size", wzDebug(action))
 	}
 }
 
-// A size configured on the target outranks the remembered host row in
-// the editor, even though the remembered row belongs to the host and
-// save-as-default stays offered for other targets on it.
-func TestConfiguredTargetSizeBeatsRememberedRowInTheEditor(t *testing.T) {
+// An unedited size stays the daemon's to resolve: the wizard sends none, and
+// shows what the daemon would pick from the configuration as it is now, the
+// chosen project's size included. A typed size starts from the one shown and
+// outlives a change of project.
+func TestUneditedContainerSizeIsShownFromTheCurrentDefaultsAndNeverSent(t *testing.T) {
 	const gib = uint64(1024 * 1024 * 1024)
 	configuration := config()
 	container := *configuration.Targets["podman"].Container()
-	container.CPUs = wzPtr("6")
-	container.Memory = wzPtr("12g")
-	configuration.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: container}
 	state := core.NewStateState()
 	state.ContainerSizes.Insert("local", core.HostContainerSize{Cpus: 24, MemoryBytes: 36 * gib})
 	dashboard := wzNewDashboard(configuration, state)
 	readyOpenNewWizard(dashboard)
 	readyKey(dashboard, key(tea.KeyEnter))
-	want := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 6, MemoryBytes: 12 * gib})
+	wzDefaultSizeIs(t, dashboard, core.HostContainerSize{Cpus: 24, MemoryBytes: 36 * gib})
+
+	// The configuration changes while the wizard is open.
+	container.CPUs, container.Memory = wzPtr("6"), wzPtr("12g")
+	configuration.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: container}
+	for id, bundle := range configuration.Bundles {
+		bundle.CPUs, bundle.Memory = wzPtr("16"), wzPtr("20g")
+		configuration.Bundles[id] = bundle
+	}
+	dashboard.SetConfig(configuration)
+	wzDefaultSizeIs(t, dashboard, core.HostContainerSize{Cpus: 6, MemoryBytes: 12 * gib})
+	wzContains(t, strings.Join(capturedDrawn(dashboard, 120, 30), "\n"), "A project that sets its own size uses that instead.")
+
+	readyKey(dashboard, key(tea.KeyEnter))
+	readyKey(dashboard, key(tea.KeyEnter))
+	wzDefaultSizeIs(t, dashboard, core.HostContainerSize{Cpus: 16, MemoryBytes: 20 * gib})
+	wzContains(t, strings.Join(capturedDrawn(dashboard, 120, 30), "\n"), "(the project's default size)")
+	if create, ok := dashboard.createSessionActionWithoutClosing(newWizard(dashboard)).(DashboardActionCreateSession); !ok || create.ResourceAllocation != nil {
+		t.Fatalf("creation %+v, want one without a size", create)
+	}
+
+	wizard := newWizard(dashboard)
+	wizard.step = WizardStepTarget
+	wizard.form.Focus(WizardControlResourceCpu)
+	capturedDrawn(dashboard, 120, 30)
+	// Moving the cursor chooses no size; typing goes in where it was left.
+	readyKey(dashboard, key(tea.KeyLeft))
+	wzDefaultSizeIs(t, dashboard, core.HostContainerSize{Cpus: 6, MemoryBytes: 12 * gib})
+	readyKey(dashboard, key('1'))
+	want := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 16, MemoryBytes: 12 * gib})
 	if allocation := newWizard(dashboard).resourceAllocation; !wzEqual(allocation, want) {
-		t.Fatalf("allocation %s, want the configured size", wzDebugAllocation(allocation))
+		t.Fatalf("typed allocation %s, want %s", wzDebugAllocation(allocation), wzDebugAllocation(want))
+	}
+	readyKey(dashboard, key(tea.KeyEnter))
+	readyKey(dashboard, key(tea.KeyEnter))
+	if create, ok := dashboard.createSessionActionWithoutClosing(newWizard(dashboard)).(DashboardActionCreateSession); !ok || !wzEqual(create.ResourceAllocation, want) {
+		t.Fatalf("creation %+v, want the typed size", create)
+	}
+}
+
+// Leaving the wizard asks before it discards a typed size. A default that
+// changed while it was open is not one, nor is a size dropped with its target.
+func TestOnlyATypedSizeIsADraftToDiscard(t *testing.T) {
+	configuration := config()
+	configuration.Targets["another"] = configuration.Targets["podman"]
+	open := func() *DashboardState {
+		dashboard := wzNewDashboard(configuration, core.NewStateState())
+		readyOpenNewWizard(dashboard)
+		readyKey(dashboard, key(tea.KeyEnter))
+		newWizard(dashboard).form.Focus(WizardControlResourceCpu)
+		capturedDrawn(dashboard, 120, 30)
+		readyKey(dashboard, key(tea.KeyLeft))
+		return dashboard
+	}
+	leavingAsks := func(dashboard *DashboardState) bool {
+		readyKey(dashboard, key(tea.KeyEscape))
+		return dashboard.dialogConfirmationOpen()
+	}
+
+	dashboard := open()
+	changed := config()
+	container := *config().Targets["podman"].Container()
+	container.CPUs, container.Memory = wzPtr("6"), wzPtr("12g")
+	changed.Targets["another"] = core.TargetTemplateLocalPodman{ContainerTemplate: container}
+	changed.Targets["podman"] = changed.Targets["another"]
+	dashboard.SetConfig(changed)
+	readyKey(dashboard, key(tea.KeyLeft))
+	wzDefaultSizeIs(t, dashboard, core.HostContainerSize{Cpus: 6, MemoryBytes: 12 * gib})
+	if leavingAsks(dashboard) {
+		t.Fatal("asks about a default size that changed")
+	}
+
+	dashboard = open()
+	readyKey(dashboard, key('1'))
+	if !leavingAsks(dashboard) {
+		t.Fatal("discards a typed size without asking")
+	}
+
+	// Typing the shown size back still chooses it: the project cannot change it now.
+	dashboard = open()
+	readyKey(dashboard, key('1'))
+	readyKey(dashboard, key(tea.KeyBackspace))
+	if allocation := newWizard(dashboard).resourceAllocation; allocation == nil {
+		t.Fatal("the retyped size is not chosen")
+	}
+	if !leavingAsks(dashboard) {
+		t.Fatal("discards a retyped size without asking")
+	}
+
+	dashboard = open()
+	readyKey(dashboard, key('1'))
+	wizard := newWizard(dashboard)
+	dashboard.selectWizardTarget(wizard, (wizard.Target(dashboard)+1)%len(configuration.Targets))
+	capturedDrawn(dashboard, 120, 30)
+	if leavingAsks(dashboard) {
+		t.Fatal("asks about a size dropped with its target")
+	}
+}
+
+// A session's own size typed back is the size it had.
+func TestRestoringASessionsOwnSizeLeavesNothingToDiscard(t *testing.T) {
+	session := stoppedSession()
+	session.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 16 * gib}
+	state := core.NewStateState()
+	state.Sessions.Insert(session.ID, session)
+	dashboard := wzNewDashboard(config(), state)
+	publishFixtureVerdicts(dashboard)
+	dashboard.BeginResumeFor("session-1")
+	readyKey(dashboard, key(tea.KeyEnter))
+	resumeWizard(dashboard).form.Focus(WizardControlResourceCpu)
+	capturedDrawn(dashboard, 120, 30)
+	readyKey(dashboard, key('1'))
+	readyKey(dashboard, key(tea.KeyBackspace))
+	readyKey(dashboard, key(tea.KeyEscape))
+	if dashboard.dialogConfirmationOpen() {
+		t.Fatal("asks about the size the session already had")
+	}
+}
+
+// The daemon also refuses a default below the minimum, on every host and
+// before it looks at the RAM left.
+func TestDefaultSizeBelowTheMinimumIsSaidToBeRefused(t *testing.T) {
+	configuration := config()
+	container := *configuration.Targets["podman"].Container()
+	container.CPUs, container.Memory = wzPtr("1"), wzPtr("8g")
+	configuration.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: container}
+	// No capacity reading has arrived.
+	dashboard := wzNewDashboard(configuration, core.NewStateState())
+	readyOpenNewWizard(dashboard)
+	readyKey(dashboard, key(tea.KeyEnter))
+	wzContains(t, strings.Join(capturedDrawn(dashboard, 120, 30), "\n"), "This launch would be refused: CPU must be at least 2.")
+
+	setLocalContainerCapacity(dashboard,
+		core.HostContainerSize{Cpus: 12, MemoryBytes: 64 << 30},
+		core.HostContainerSize{Cpus: 10, MemoryBytes: 50 << 30},
+		core.HostContainerSize{Cpus: 2, MemoryBytes: 2 << 30}, true)
+	readyKey(dashboard, key(tea.KeyEnter))
+	readyKey(dashboard, key(tea.KeyEnter))
+	screen := strings.Join(capturedDrawn(dashboard, 120, 30), "\n")
+	wzContains(t, screen, "This launch would be refused: CPU must be at least 2.")
+	wzNotContains(t, screen, "will still start")
+}
+
+// A resumed session may already be counted in what is left, so its wizard
+// predicts neither a refusal nor, where RAM is enforced, a start.
+func TestResumeOnAnEnforcedHostPromisesNothing(t *testing.T) {
+	for _, c := range []struct {
+		target   core.TargetTemplate
+		promised bool
+	}{
+		{wzAppleContainerTarget(), false},
+		{config().Targets["podman"], true},
+	} {
+		configuration := config()
+		configuration.Targets["podman"] = c.target
+		session := stoppedSession()
+		// Below the minimum for a new session, which this one may keep.
+		session.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 1, MemoryBytes: 16 * gib}
+		state := core.NewStateState()
+		state.Sessions.Insert(session.ID, session)
+		dashboard := wzNewDashboard(configuration, state)
+		setLocalContainerCapacity(dashboard,
+			core.HostContainerSize{Cpus: 12, MemoryBytes: 64 << 30},
+			core.HostContainerSize{Cpus: 10, MemoryBytes: 50 << 30},
+			core.HostContainerSize{Cpus: 2, MemoryBytes: 2 << 30}, true)
+		publishFixtureVerdicts(dashboard)
+		dashboard.BeginResumeFor("session-1")
+		readyKey(dashboard, key(tea.KeyEnter))
+		if step := resumeWizard(dashboard).step; step != WizardStepTarget {
+			t.Fatalf("step %v, want the target step", step)
+		}
+		screen := strings.Join(capturedDrawn(dashboard, 120, 30), "\n")
+		if promised := strings.Contains(screen, "will still start"); promised != c.promised {
+			t.Fatalf("says it will start: %t, want %t:\n%s", promised, c.promised, screen)
+		}
+		wzNotContains(t, screen, "would be refused")
 	}
 }
 
@@ -4036,9 +4269,7 @@ func TestUnknownLiveContainerCapacityWarnsInsteadOfBlockingNonAppleTargets(t *te
 	readyKey(dashboard, key(tea.KeyEnter))
 
 	wizard := newWizard(dashboard)
-	if wizard.resourceAllocation == nil || wizard.sizingError != nil {
-		t.Fatalf("allocation %s, error %v", wzDebugAllocation(wizard.resourceAllocation), wizard.sizingError)
-	}
+	wzDefaultSizeIs(t, dashboard, core.HostContainerSize{Cpus: 4, MemoryBytes: 8 << 30})
 	if !targetAdvanceEnabled(dashboard, wizard) {
 		t.Fatal("unknown capacity only warns")
 	}

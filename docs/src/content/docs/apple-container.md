@@ -47,11 +47,11 @@ The target accepts the common container fields:
 Apple container does not accept Podman's `workspace_storage` override. Each
 session gets an isolated workspace managed by the runtime.
 
-The TUI new-session wizard does not use `cpus` and `memory` as its initial
-selection. It starts with the allocation remembered for the Mac, or the
-4-CPU/8-GiB baseline when none has been remembered. Selecting **Save as default
-sizing** stores the chosen per-host default. The selected per-session
-allocation takes precedence over these target-level backend fallbacks.
+The TUI new-session wizard shows the default size until you type one: the
+project's configured size, else the target's `cpus` and `memory`, else the
+allocation remembered for the Mac, else 4 CPUs and 8 GiB. Selecting **Save as
+default sizing** remembers the session's size for the Mac. A size you type takes
+precedence over the default.
 
 Mjolnir budgets Apple containers against the Mac's physical CPU and RAM, not
 against each VM independently. It reserves one fifth of physical RAM for macOS
