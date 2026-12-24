@@ -837,6 +837,8 @@ func TestNestedSubmoduleNamesOnAnSSHHostKeepTheirBackslashes(t *testing.T) {
 		switch {
 		case strings.Contains(line, "ls-files"):
 			return core.CommandOutput{Stdout: []byte("160000 " + oid + " 0\ta/b\x00160000 " + oid + " 0\ta\\b\x00")}, nil
+		case strings.Contains(line, "mj-git-problems"):
+			return core.CommandOutput{Stdout: []byte{0}}, nil
 		case strings.Contains(line, "mj-list-path"):
 			listed = append(listed, line)
 		}
