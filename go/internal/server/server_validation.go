@@ -538,7 +538,7 @@ func requireWorkerSource(ctx context.Context, state *serverState, action Control
 }
 
 // restartRefusal is why a session without the Restart capability cannot take
-// one. The verdict hides Restart only for a state that does not admit it; a
+// one, or a container upgrade, which restarts the agent too. The verdict hides Restart only for a state that does not admit it; a
 // session changing state, or one whose environment a Move keeps, is not told
 // to resume.
 func restartRefusal(session *ViewerSession) *apiError {
@@ -550,7 +550,7 @@ func restartRefusal(session *ViewerSession) *apiError {
 	if session.State == "suspended" {
 		state = core.SessionStateStopped
 	}
-	return apiErrorWording(http.StatusBadRequest, core.RestartRefusal(session.ID, state, session.HasCheckpoint))
+	return apiErrorWording(http.StatusBadRequest, core.RestartRefusal(session.ID, state, session.HasResumeSource()))
 }
 
 // validateActionAgainst is the validation proper. liveConfigOptions is the
@@ -709,6 +709,9 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 			return err
 		}
 		settingsReplacement := typed.Request.Selection.Settings != nil && session.ContainerUpgradeSupported
+		if session.Verdict.Restart == wiretypes.SessionOfferHidden && !settingsReplacement {
+			return restartRefusal(session)
+		}
 		if !(session.Capabilities.Restart || settingsReplacement) || !typed.Request.AcknowledgeWritableLayerLoss {
 			return apiErrorBadRequestf("container upgrade is unavailable or writable-layer loss has not been acknowledged")
 		}

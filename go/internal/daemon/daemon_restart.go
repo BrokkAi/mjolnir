@@ -94,8 +94,8 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 			}
 			// Decided under this lifecycle's admission, so a suspend that
 			// finished while the request waited is seen here.
-			if session := loaded.State.Sessions.GetShared(sessionID); session != nil && !session.State.AdmitsRestart() {
-				return nil, core.RestartRefusal(sessionID, session.State, session.HasRecoveryCopy())
+			if err := refuseRestartOfState(ctx, loaded.State.Sessions.GetShared(sessionID)); err != nil {
+				return nil, err
 			}
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 			if err := loaded.RestartSessionWorker(ctx, &sessionAdmission, sessionID, &executor, &state.sessionManager, true, func() {
@@ -128,6 +128,20 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 		accepted.Close()
 	})
 	return operation, nil
+}
+
+// refuseRestartOfState refuses a session whose state does not admit replacing
+// its worker, and says what to do instead. A new container upgrade asks it too.
+// Call it under the session's admission.
+func refuseRestartOfState(ctx context.Context, session *core.SessionRecord) error {
+	if session == nil || session.State.AdmitsRestart() {
+		return nil
+	}
+	failedLaunch, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadFailedLaunchRecord(session.ID) })
+	if err != nil {
+		return err
+	}
+	return core.RestartRefusal(session.ID, session.State, failedLaunch != nil || session.HasResumeSource())
 }
 
 // refuseRestartDuringMove refuses while an unfinished Move holds the session's
@@ -268,6 +282,21 @@ func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmissio
 	slog.Info("starting daemon-owned Restart", "session_id", sessionID, "operation_id", intent.OperationID, "phase", intent.Phase)
 
 	if plan := intent.ContainerUpgrade; plan != nil {
+		// The upgrade owns this environment until it finishes, so an error
+		// recorded over it is not the session's outcome. Older daemons recorded
+		// one when the replacement's harness failed. Resume is refused while
+		// the upgrade is retained, so the session must keep offering the retry.
+		if current := loaded.State.Sessions.GetMut(sessionID); current != nil && current.State == core.SessionStateError {
+			current.State = core.SessionStateRunning
+			current.LastError = nil
+			current.UpdatedAt = core.FormatChronoRFC3339(time.Now())
+			if err := store.SaveLifecycleSession(current); err != nil {
+				return nil, err
+			}
+			if err := r.ReloadController(ctx); err != nil {
+				return nil, err
+			}
+		}
 		executor := newDaemonStageReportingExecutor(control.executor(), r, sessionID)
 		if err := executor.BeginResumableWork(); err != nil {
 			return nil, err

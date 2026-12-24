@@ -731,8 +731,8 @@ and `warning` (omitted when there is none). When the session resumes, its agent
 is told which sub-agents were stopped. `mj interrupt-turn` interrupts only the
 current turn and keeps the session available for another prompt. `mj restart
 --session <id>` restarts the session's agent harness in place without moving or
-rebuilding its checkout. A suspended session has no running agent; use
-`mj resume` for it.
+rebuilding its checkout. A suspended or failed session has no running
+agent; use `mj resume` for it.
 
 `mj purge-untracked` rewrites legacy (pre-origin-delta) checkpoints of stopped
 sessions to replace stored untracked-file payloads with empty archives while

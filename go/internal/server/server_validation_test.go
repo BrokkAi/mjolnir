@@ -80,6 +80,24 @@ func TestTerminalSessionActionsValidateAgainstTheirPublishedCapabilities(t *test
 	if refusal = validationRefusal(t, validateAction(restart, &snapshot)); strings.Contains(refusal.message, "mj resume") {
 		t.Fatalf("restart of a session changing state = %q, want no advice to resume", refusal.message)
 	}
+	// A failed session can be resumed from the environment it kept. A container
+	// upgrade restarts the agent too, so it is refused in the same words.
+	suspended.State, suspended.HasCheckpoint, suspended.RetainedTarget, suspended.Transitioning = "error", false, true, false
+	upgrade := ControllerActionUpgradeContainer{Request: core.ContainerUpgradeRequest{
+		Selection:                    core.ContainerUpgradePreview{SessionID: "session-1"},
+		AcknowledgeWritableLayerLoss: true,
+	}}
+	for name, action := range map[string]ControllerAction{"restart": restart, "container upgrade": upgrade} {
+		refusal = validationRefusal(t, validateAction(action, &snapshot))
+		if refusal.status != http.StatusBadRequest || !strings.Contains(refusal.message, "`mj resume --session session-1`") {
+			t.Fatalf("%s of a failed session = %d %q, want 400 naming Resume", name, refusal.status, refusal.message)
+		}
+	}
+	suspended.State, suspended.RetainedTarget = "provisioning", false
+	refusal = validationRefusal(t, validateAction(restart, &snapshot))
+	if refusal.status != http.StatusBadRequest || !strings.Contains(refusal.message, "still starting") {
+		t.Fatalf("restart of a starting session = %d %q, want 400 asking to wait", refusal.status, refusal.message)
+	}
 	*suspended = before
 	refusal = validationRefusal(t, validateAction(interruptAll, &snapshot))
 	if refusal.status != http.StatusConflict {

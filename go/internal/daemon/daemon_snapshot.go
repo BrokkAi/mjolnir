@@ -378,7 +378,6 @@ func (r *RuntimeState) failUnreadySession(ctx context.Context, sessionID string,
 		if !r.harnessFailureCurrent(sessionID, failure) {
 			return nil, nil
 		}
-		slog.Warn("runtime snapshot failed", "session_id", sessionID, "detail", cause)
 		state, err := store.LoadState()
 		if err != nil {
 			return nil, err
@@ -391,6 +390,7 @@ func (r *RuntimeState) failUnreadySession(ctx context.Context, sessionID string,
 		if !failed {
 			return nil, nil
 		}
+		slog.Warn("runtime snapshot failed", "session_id", sessionID, "detail", cause)
 		return loaded.State.Sessions.Index(sessionID).LastError, nil
 	})
 	if err != nil {

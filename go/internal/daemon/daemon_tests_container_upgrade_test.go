@@ -462,6 +462,10 @@ func TestRecoveredContainerReplacementKeepsCommitAuthorityAfterFailure(t *testin
 	if err != nil || saved == nil {
 		t.Fatalf("saved record = %+v (%v)", saved, err)
 	}
+	// The error state would refuse the retry that Resume then asks for.
+	if failed, err := store.FailUnreadySession("session-1", "the replacement's harness failed", saved.State, saved.UpdatedAt); err != nil || failed != nil {
+		t.Fatalf("a harness failure settled a session its upgrade owns: %+v (%v)", failed, err)
+	}
 	if !reflect.DeepEqual(saved.Target, record.Target) {
 		t.Fatalf("target = %+v, want %+v", saved.Target, record.Target)
 	}
@@ -503,6 +507,60 @@ func TestRecoveredContainerReplacementKeepsCommitAuthorityAfterFailure(t *testin
 	}
 	if _, deferred := upgrade.(controller.WorkerUpgradeOutcomeDeferred); !deferred {
 		t.Fatalf("upgrade outcome = %#v, want Deferred", upgrade)
+	}
+}
+
+// A daemon before #2378 could record an error over a session whose upgrade was
+// retained. Resume is refused there, so recovery must make the retry available
+// again even when the upgrade fails once more.
+func TestARetainedUpgradeRecoversASessionAnOlderDaemonFailed(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	// No engine can run: the recovered upgrade fails while it prepares.
+	t.Setenv("PATH", t.TempDir())
+	resource, err := core.ResourceName("session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := containerUpgradeTestSession(core.TargetLocatorLocalPodman{ContainerID: resource, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}, "podman")
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.BeginContainerUpgrade("session-1", "upgrade-test", new(atomic.Bool), targets.ContainerUpgradeTestPlan("session-1"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if commit, err := store.TryCommitContainerUpgrade("session-1", "upgrade-test", nil); err != nil || !commit.IsCommitted() {
+		t.Fatalf("commit = %#v (%v), want committed", commit, err)
+	}
+	record.State = core.SessionStateError
+	cause := "the replacement's harness failed"
+	record.LastError = &cause
+	if err := store.SaveLifecycleSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	insertTestSession(state, record)
+	intents, err := store.LoadSessionRestarts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.recoverRestarts(t.Context(), intents); err != nil {
+		t.Fatal(err)
+	}
+	result := withOwner(state, func(owner *runtimeStateOwner) lifecycleWatch {
+		return owner.lifecycle["session-1"].result.Clone()
+	})
+	defer result.Close()
+	if _, err := runtimeStateWaitLifecycleResult(t.Context(), result); err == nil {
+		t.Fatal("the upgrade succeeded without an engine")
+	}
+	saved, err := store.LoadSessionRecord("session-1")
+	if err != nil || saved == nil || !saved.State.AdmitsRestart() {
+		t.Fatalf("saved record = %+v (%v), want one that offers the retry", saved, err)
+	}
+	if intent, err := store.LoadSessionRestart("session-1"); err != nil || intent == nil {
+		t.Fatalf("intent = %+v (%v), want the upgrade retained", intent, err)
 	}
 }
 

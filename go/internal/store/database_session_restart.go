@@ -431,7 +431,7 @@ func RecoverCancelledSessionRestart(sessionID, operationID string) error {
 			}
 			if record != nil && record.State == core.SessionStateClosing {
 				record.State = core.SessionStateError
-				message := "Restart was cancelled; the environment was retained. Restart or suspend to continue."
+				message := "Restart was cancelled; the environment was retained. Resume or suspend to continue."
 				record.LastError = &message
 				record.UpdatedAt = sessionRestartNow()
 				if err := updateLifecycleFields(tx, record); err != nil {

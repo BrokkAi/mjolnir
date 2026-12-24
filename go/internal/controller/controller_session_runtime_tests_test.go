@@ -566,7 +566,7 @@ func harnessFailureReachesTheStore(t *testing.T, state core.SessionState, worker
 		t.Fatal("the failed session has no error text")
 	}
 	text := *record.LastError
-	if !strings.Contains(text, "Restart agent") {
+	if !strings.Contains(text, "resume the session") {
 		t.Fatalf("error = %q", text)
 	}
 	if workerDeadline {
