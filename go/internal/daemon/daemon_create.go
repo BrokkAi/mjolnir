@@ -391,8 +391,11 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	}
 	defer upgradeWork.Release()
 	relation, err := blocking(ctx, func() (core.SubagentRecord, error) {
-		loaded, err := controller.ControllerLoad()
+		loaded, err := r.controllerLoader()
 		if err != nil {
+			return core.SubagentRecord{}, err
+		}
+		if err := capacity.validateDestination(&loaded.Config, targetID); err != nil {
 			return core.SubagentRecord{}, err
 		}
 		var resolved *string
@@ -1349,6 +1352,14 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 					return nil, err
 				}
 			}
+			loadDestination := func() (controller.Controller, error) {
+				loaded, err := state.controllerLoader()
+				if err != nil {
+					return controller.Controller{}, err
+				}
+				preparedTargetForRecovery(prepared, sessionID, hosts).apply(&loaded.Config)
+				return loaded, nil
+			}
 			if err := func() error {
 				handoff, err := core.UpgradeActivityUnlessDraining("failed launch retry admission")
 				if err != nil {
@@ -1382,6 +1393,13 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 							}
 						}
 					}
+					loaded, err := loadDestination()
+					if err != nil {
+						return retryBegun{}, err
+					}
+					if err := capacity.validateDestination(&loaded.Config, record.TargetTemplateID); err != nil {
+						return retryBegun{}, err
+					}
 					operationID, err := store.BeginFailedLaunchRetry(record)
 					return retryBegun{operationID: operationID, firstPromptUnsent: firstPromptUnsent}, err
 				})
@@ -1409,11 +1427,19 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 			if err := state.ReloadController(ctx); err != nil {
 				return nil, err
 			}
-			loaded, err := blocking(ctx, controller.ControllerLoad)
+			loaded, err := blocking(ctx, loadDestination)
 			if err != nil {
 				return nil, err
 			}
-			preparedTargetForRecovery(prepared, sessionID, hosts).apply(&loaded.Config)
+			if err := capacity.validateDestination(&loaded.Config, record.TargetTemplateID); err != nil {
+				// Acceptance published a recoverable create. Settle it so a
+				// daemon restart cannot replay the refused launch.
+				executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+				if cleanupErr := loaded.FailInterruptedCreate(ctx, sessionID, err, &executor); cleanupErr != nil {
+					return nil, errors.Join(err, cleanupErr)
+				}
+				return nil, err
+			}
 			capacity.Drop()
 			return state.runAdmittedCreate(ctx, sessionID, cancelled, control, createInputs{preparedController: &loaded}, true, scheduledAt)
 		})

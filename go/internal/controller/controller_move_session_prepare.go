@@ -172,6 +172,10 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		// surface sealed. Only the destination's delegation policy can
 		// change on a failed pre-destination retry.
 		sealed := &retained.Selection
+		// Consent can be an answer to a question, which the repeated command
+		// line does not carry.
+		selection.Consent.DiscardUntracked = selection.Consent.DiscardUntracked || sealed.Consent.DiscardUntracked
+		selection.Consent.AbortOperations = selection.Consent.AbortOperations || sealed.Consent.AbortOperations
 		if selection.AdditionalMounts == nil {
 			selection.AdditionalMounts = prepareCloneMounts(sealed.AdditionalMounts)
 		}
