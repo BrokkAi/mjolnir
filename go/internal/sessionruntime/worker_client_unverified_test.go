@@ -5,12 +5,14 @@ package sessionruntime
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -495,6 +497,117 @@ func TestRepairDesyncClassifiesAsVerificationForOlderBuild(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "cannot catch up from ordinal 1") {
 		t.Fatalf("current-build error = %v, want the ordinary catch-up failure", err)
 	}
+}
+
+// Mail syncs before it is sent. When that sync finds damaged events and the
+// repair that follows then fails on the daemon's own store, the damage decides:
+// the connection goes, and no outage of the store begins.
+func TestMailAfterDamagedEventsAndAFailedRepairDropsTheConnection(t *testing.T) {
+	if !isolatedProjectionChild(t, "MJ_TEST_UNVERIFIED_MAIL_CHILD") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() { _ = writer.Shutdown() }()
+	RegisterLeasedRelaySession()
+	root := t.TempDir()
+	durable, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldBuild := "old-build"
+	durable.SetWorkerBuild(&oldBuild)
+	if _, err := durable.RecordObservation(core.RelayObservationWarning{Message: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	latestDigest := durable.OperationalState().LatestDigest
+
+	controller, peerConn := bufferedDuplex(t)
+	relayClient := duplexRelayClient(controller, core.LeasedRelaySession)
+	relayClient.workerBuild = &oldBuild
+	// Once damaged, the older worker refuses the daemon's cursor. It has kept
+	// its whole history, so it still takes the cursor a repair starts from. The
+	// store fails at that point: after the daemon has read its projection, and
+	// before the repair replaces it.
+	var damaged atomic.Bool
+	breakProjection := func() error {
+		database, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw&_pragma=busy_timeout(5000)")
+		if err != nil {
+			return err
+		}
+		defer database.Close()
+		_, err = database.Exec("ALTER TABLE materialized_sessions RENAME TO unreadable_materialized_sessions")
+		return err
+	}
+	peerDone := make(chan struct{})
+	go func() {
+		defer close(peerDone)
+		reader := bufio.NewReader(peerConn)
+		for {
+			line, err := reader.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			var request core.RelayRequestEnvelope
+			if err := json.Unmarshal(line, &request); err != nil {
+				t.Errorf("decode relay request: %v", err)
+				return
+			}
+			response := core.RelayResponseEnvelope{RequestID: request.RequestID, ProtocolVersion: request.ProtocolVersion}
+			attach, isAttach := request.Request.(core.RelayRequestAttach)
+			acknowledge, isAcknowledge := request.Request.(core.RelayRequestAcknowledge)
+			switch {
+			case isAttach && attach.AfterOrdinal > 0 && damaged.Load():
+				response.Body = core.RelayResponseBodyError{Error: core.RelayProtocolError{
+					Code:    core.RelayErrorCodeDesynchronized,
+					Message: "relay cursor is desynchronized",
+					Detail: core.RelayErrorDetailDesynchronized{
+						RequestedAfter:    attach.AfterOrdinal,
+						EarliestAvailable: attach.AfterOrdinal + 1,
+						EarliestDigest:    latestDigest,
+					},
+				}}
+			case isAttach && damaged.Load():
+				if err := breakProjection(); err != nil {
+					t.Errorf("break the projection table: %v", err)
+				}
+				response = durable.Handle(request)
+			case isAcknowledge:
+				response.Body = core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadAcknowledged(acknowledge)}
+			case isAwayRequest(request):
+				response.Body = core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadStatus{State: durable.OperationalState()}}
+			default:
+				response = durable.Handle(request)
+			}
+			if err := core.WriteRelayFrame(peerConn, response); err != nil {
+				return
+			}
+		}
+	}()
+	target := LeasedRelayTarget(root)
+	connection, err := connectStandaloneInner(t.Context(), &target, relayClient, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor, _, _ := unverifiedTestActor(t, target)
+	actor.connection = connection
+	event := smMailboxEvent(t, "mail-after-damage", "mail")
+	damaged.Store(true)
+
+	reply, response := async.NewOneshot[SubmitReply]()
+	actor.handleCommand(ActorCommandSubmit{QueuedAt: time.Now(), CommandID: store.MailboxCommandID(event.Key), Command: core.RelayCommandDeliverMailboxEvent{Event: event}, Reply: reply})
+	answer := smMustRecv(t, response, 30*time.Second, "the mail was answered")
+	// Both failures have to be in the answer, or this test shows nothing.
+	if answer.Failure == nil || !answer.Failure.localStore || !strings.Contains(answer.Failure.Failure.Message, "cannot catch up from ordinal") {
+		t.Fatalf("answer = %+v, want a repair that failed on the store", answer.Failure)
+	}
+	if actor.connection != nil {
+		t.Error("the connection with damaged events was kept")
+		actor.dropConnection()
+	}
+	if actor.storeFailures != 0 {
+		t.Error("damaged events began an outage of the store")
+	}
+	<-peerDone
 }
 
 func isAttachRequest(request core.RelayRequestEnvelope) bool {

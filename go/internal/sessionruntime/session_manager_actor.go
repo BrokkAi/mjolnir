@@ -2940,7 +2940,7 @@ func submissionDropsConnection(err error) bool {
 	var fenced SubmissionFenced
 	var checkFailed SubmissionCheckFailed
 	return !IsFinalRejection(err) &&
-		!store.IsLocalFailure(err) &&
+		!storeEndedSync(err) &&
 		!errors.As(err, &deferred) &&
 		!errors.As(err, &fenced) &&
 		!errors.As(err, &checkFailed)
