@@ -248,6 +248,63 @@ func TestAGitlinkInARepositoryWithoutCommitsIsUnregistered(t *testing.T) {
 	}
 }
 
+// checkoutWithUnsavedSubmodule is a checkout with a submodule at "module",
+// which .gitmodules does not register yet and which holds an unsaved file.
+func checkoutWithUnsavedSubmodule(t *testing.T) string {
+	t.Helper()
+	top := filepath.Join(t.TempDir(), "checkout")
+	initRepository(t, top)
+	module := filepath.Join(top, "module")
+	initRepository(t, module)
+	git(module, "commit", "-q", "--allow-empty", "-m", "module")
+	git(top, "add", "module")
+	git(top, "commit", "-q", "-m", "submodule")
+	checkpointWriteFile(t, filepath.Join(module, "unsaved.txt"), []byte("unsaved\n"))
+	return top
+}
+
+// Git prints a key with no value differently from one with an empty value.
+func TestASubmoduleURLWithNoValueDoesNotStopTheInspection(t *testing.T) {
+	t.Parallel()
+	top := checkoutWithUnsavedSubmodule(t)
+	checkpointWriteFile(t, filepath.Join(top, ".gitmodules"),
+		[]byte("[submodule \"unused\"]\n\turl\n[submodule \"module\"]\n\tpath = module\n\turl\n"))
+
+	inspection := checkpointMust(InspectSubmodules(SystemGit{}, top))(t)
+	if !checkpointSamePaths(inspection.Dirty, []string{"module"}) || len(inspection.Unregistered) != 0 {
+		t.Fatalf("inspection = %+v", inspection)
+	}
+}
+
+// Some Git commands report a blob they cannot parse as one with fewer entries,
+// which would pass over the unsaved file.
+func TestASideOfAGitmodulesConflictThatGitCannotParseIsAnError(t *testing.T) {
+	t.Parallel()
+	for name, broken := range map[string]string{
+		"at the start":   "<<<<<<<\n[submodule \"module\"]\n\tpath = module\n",
+		"after an entry": "[submodule \"other\"]\n\tpath = other\n=======\n[submodule \"module\"]\n\tpath = module\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			top := checkoutWithUnsavedSubmodule(t)
+			var entries []stageEntry
+			for index, content := range []string{"[submodule \"other\"]\n\tpath = other\n", broken} {
+				object := gitWithInput(t, top, content, "hash-object", "-w", "--stdin")
+				entries = append(entries, stageEntry{"100644", object, index + 2, ".gitmodules"})
+			}
+			recordIndexEntries(t, top, entries)
+
+			inspection, err := InspectSubmodules(SystemGit{}, top)
+			if err == nil {
+				t.Fatalf("inspection = %+v", inspection)
+			}
+			if !strings.Contains(err.Error(), ":3:.gitmodules") {
+				t.Fatalf("the error does not name the broken version: %v", err)
+			}
+		})
+	}
+}
+
 // Hard-won: #2386: Git cannot read conflict markers in .gitmodules, so the submodule check failed.
 func TestAConflictInGitmodulesKeepsTheSubmodulesOfBothSides(t *testing.T) {
 	t.Parallel()

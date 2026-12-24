@@ -535,7 +535,7 @@ func registeredSubmodules(runner GitCommandRunner, checkout string, everySide bo
 		if tracked.Status != 0 && tracked.Status != 1 {
 			return snapshotModulesConfig{}, fmt.Errorf("failed to inspect submodule registration: %s", checkpointLossy(tracked.Stderr))
 		}
-		config.untrackedRegistration = tracked.Status == 1 && len(config.paths)+len(config.urls) != 0
+		config.untrackedRegistration = tracked.Status == 1
 		return config, nil
 	}
 	// Match Git's registration fallback when working-tree deletion leaves
@@ -552,34 +552,37 @@ func registeredSubmodules(runner GitCommandRunner, checkout string, everySide bo
 		if err := ensureInspected(&found); err != nil {
 			return snapshotModulesConfig{}, err
 		}
-		return config, config.read(runner, checkout, "--blob", version)
+		err = config.read(runner, checkout, "--blob", version)
+		return config, err
 	}
 	return config, nil
 }
 
-// read adds the submodules that one version of .gitmodules registers.
+// read adds the submodules that one version of .gitmodules registers. It fails
+// only when Git cannot parse that version or a path has no value; whoever uses
+// a URL checks it. git config --get-regexp would report a blob that it cannot
+// parse as one with fewer entries, so this lists them all.
 func (c *snapshotModulesConfig) read(runner GitCommandRunner, checkout string, source string, name string) error {
-	command := gitCommand([]string{"config", source, name, "--null", "--get-regexp", `^submodule\..*\.(path|url)$`})
+	command := gitCommand([]string{"config", source, name, "--null", "--list"})
 	output, err := runner.Run(checkout, &command)
 	if err != nil {
 		return err
-	}
-	// git config exits 1 when no key matches.
-	if output.Status == 1 {
-		return nil
 	}
 	if err := ensureInspected(&output); err != nil {
 		return err
 	}
 	for _, entry := range snapshotNonEmptyFields(output.Stdout, 0) {
-		newline := bytes.IndexByte(entry, '\n')
-		if newline < 0 {
-			return errors.New("invalid submodule config")
-		}
-		key, value := entry[:newline], entry[newline+1:]
-		if !bytes.HasSuffix(key, []byte(".path")) {
+		// A key with no value has no newline.
+		key, value, hasValue := bytes.Cut(entry, []byte("\n"))
+		setting, found := bytes.CutPrefix(key, []byte("submodule."))
+		if found && hasValue && bytes.HasSuffix(setting, []byte(".url")) {
 			c.urls[string(key)] = string(value)
+		}
+		if !found || !bytes.HasSuffix(setting, []byte(".path")) {
 			continue
+		}
+		if !hasValue {
+			return fmt.Errorf("failed to inspect submodules: %s has no value in .gitmodules", checkpointLossy(key))
 		}
 		path, err := core.FromGitBytes(value)
 		if err != nil {
