@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -145,30 +146,9 @@ func InspectContainerStorageObserved(locator *core.TargetsTargetLocator, attachm
 		return storage, nil
 	}
 	container := locator.ContainerID
-	var output core.CommandOutput
-	if observed != nil {
-		output = core.CommandOutput{Status: 0, Stdout: slices.Clone(observed.mounts), Stderr: []byte{}}
-	} else {
-		command := core.NewCommandSpec(engine, []string{"container", "inspect", "--format", "{{json .Mounts}}", container}).
-			WithPurpose("inspect session container storage")
-		if ssh != nil {
-			command = core.CommandOverSSH(core.SshTrafficClassControl, command, ssh)
-		}
-		var err error
-		output, err = executor.Execute(&command)
-		if err != nil {
-			return ContainerStorage{}, err
-		}
-	}
-	if output.Status != 0 {
-		return ContainerStorage{}, fmt.Errorf("inspect session container storage failed: %s", lossyText(output.Stderr))
-	}
-	var mounts []containerInspectedMount
-	if err := json.Unmarshal(output.Stdout, &mounts); err != nil {
-		return ContainerStorage{}, fmt.Errorf("decode session container mounts: %w", err)
-	}
-	if err := requireMountDestinations(mounts, true); err != nil {
-		return ContainerStorage{}, fmt.Errorf("decode session container mounts: %w", err)
+	mounts, err := containerMounts(engine, ssh, container, observed, executor)
+	if err != nil {
+		return ContainerStorage{}, err
 	}
 	effective := make([]core.AdditionalMount, 0, len(attachments))
 	for _, attachment := range attachments {
@@ -191,10 +171,105 @@ func InspectContainerStorageObserved(locator *core.TargetsTargetLocator, attachm
 	}, nil
 }
 
+// containerMounts is the mounts a Podman or Docker container has: those
+// observed holds, or else what the engine on ssh, nil for this computer, says.
+func containerMounts(engine string, ssh *core.SshTarget, container string, observed *CreationObservation, executor core.CommandExecutor) ([]containerInspectedMount, error) {
+	var output core.CommandOutput
+	if observed != nil {
+		output = core.CommandOutput{Status: 0, Stdout: slices.Clone(observed.mounts), Stderr: []byte{}}
+	} else {
+		command := core.NewCommandSpec(engine, []string{"container", "inspect", "--format", "{{json .Mounts}}", container}).
+			WithPurpose("inspect session container storage")
+		if ssh != nil {
+			command = core.CommandOverSSH(core.SshTrafficClassControl, command, ssh)
+		}
+		var err error
+		output, err = executor.Execute(&command)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if output.Status != 0 {
+		return nil, fmt.Errorf("inspect session container storage failed: %s", lossyText(output.Stderr))
+	}
+	var mounts []containerInspectedMount
+	if err := json.Unmarshal(output.Stdout, &mounts); err != nil {
+		return nil, fmt.Errorf("decode session container mounts: %w", err)
+	}
+	if err := requireMountDestinations(mounts, true); err != nil {
+		return nil, fmt.Errorf("decode session container mounts: %w", err)
+	}
+	return mounts, nil
+}
+
+// UnmanagedWorkspaceDirectoryError says that a container's workspace is a host
+// directory that a helper made, and that the target's settings name no helper
+// for it.
+type UnmanagedWorkspaceDirectoryError struct {
+	// Path is the directory as the container host names it, Root its parent.
+	Path, Root string
+}
+
+func (e *UnmanagedWorkspaceDirectoryError) Error() string {
+	return fmt.Sprintf("the target's settings do not manage the workspace directory %s", e.Path)
+}
+
+// InspectPodmanWorkspaceStorage reads where an existing Podman container keeps
+// its session's workspace. Provisioning gives a workspace volume or directory
+// the name core.PodmanWorkspaceLocatorNamed derives from the container's, and
+// mounts it at the session's workspace or, for a session older than those, at
+// the shared one. A container without such a mount keeps its workspace in its
+// own layer, or in a directory or volume the user mounted there, which cleanup
+// must leave alone.
+//
+// The container does not record the helper that made a host directory. template
+// supplies it, and only when it describes the directory the container mounts.
+func InspectPodmanWorkspaceStorage(locator *core.TargetsTargetLocator, sessionID string, template *core.TargetsContainerTemplate, executor core.CommandExecutor) (core.TargetsPodmanWorkspaceLocator, error) {
+	name := locator.ContainerID
+	workspace, err := core.NewContainerWorkspace(sessionID)
+	if err != nil {
+		return core.TargetsPodmanWorkspaceLocator{}, err
+	}
+	mounts, err := containerMounts("podman", locator.SSH, name, nil, executor)
+	if err != nil {
+		return core.TargetsPodmanWorkspaceLocator{}, err
+	}
+	volume, err := core.PodmanWorkspaceLocatorNamed(&core.TargetsContainerTemplate{
+		WorkspaceStorage: core.TargetsPodmanWorkspaceStorage{Kind: core.TargetsPodmanWorkspaceStoragePodmanVolume},
+	}, name)
+	if err != nil {
+		return core.TargetsPodmanWorkspaceLocator{}, err
+	}
+	for _, mount := range mounts {
+		if !libSamePath(*mount.Destination, workspace) && !libSamePath(*mount.Destination, core.ContainerWorkspace) {
+			continue
+		}
+		source := path.Clean(mount.Source)
+		switch {
+		case mount.Kind == "volume" && mount.Name == volume.Name:
+			return volume, nil
+		case mount.Kind == "bind" && path.Base(source) == volume.Name:
+			configured, err := core.PodmanWorkspaceLocatorNamed(template, name)
+			if err != nil {
+				return core.TargetsPodmanWorkspaceLocator{}, err
+			}
+			// Podman reports the source without the `..` a configured root may have.
+			if configured.EffectiveKind() == core.TargetsPodmanWorkspaceLocatorHostPath &&
+				path.Clean(configured.Path) == source {
+				return configured, nil
+			}
+			return core.TargetsPodmanWorkspaceLocator{}, &UnmanagedWorkspaceDirectoryError{Path: source, Root: path.Dir(source)}
+		}
+	}
+	return core.TargetsPodmanWorkspaceLocator{Kind: core.TargetsPodmanWorkspaceLocatorContainerLayer}, nil
+}
+
 // containerInspectedMount is one mount an engine reports for a container, in its
 // PascalCase JSON.
 type containerInspectedMount struct {
+	Kind        string  `json:"Type"`
 	Name        string  `json:"Name"`
+	Source      string  `json:"Source"`
 	Destination *string `json:"Destination"`
 	Writable    *bool   `json:"RW"`
 }
