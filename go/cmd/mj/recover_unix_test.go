@@ -82,13 +82,21 @@ func TestRecoverAdoptsARenamedTargetsWorkerAndSaysWhatItGuessed(t *testing.T) {
 				t.Fatal(err)
 			}
 			mark(scan.InstanceID, !test.unmarked)
+			resource := ""
+			if _, podman := test.first.(core.TargetTemplateLocalPodman); podman {
+				container, err := core.ResourceName(sessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resource = "\t" + container
+			}
 			metadata, adopt := "ownership verified", []string{"adopt", "--session", sessionID, "--target", "box-b"}
 			if test.unmarked {
 				metadata, adopt = "v1 resource; profile and bundle unknown", append(adopt, "--profile", "codex", "--bundle", "project")
 			}
 
 			stdout, stderr, ok := recover("scan")
-			if want := sessionID + "\tbox-a\tthis instance\t" + metadata + "\n"; !ok || stdout != want {
+			if want := sessionID + "\tbox-a\tthis instance\t" + metadata + resource + "\n"; !ok || stdout != want {
 				t.Errorf("scan printed %q, want %q", stdout, want)
 			}
 			warned, adopting := test.chosen, ""
@@ -249,6 +257,87 @@ func TestRecoverAdoptRecordsTheWorkspaceStorageItsContainerHas(t *testing.T) {
 	}
 }
 
+// A moved session's container has a name of its own, and the recovery scan used
+// to look for the original name instead (#2556).
+func TestRecoverAdoptsAMovedSessionsContainer(t *testing.T) {
+	t.Parallel()
+	const sessionID = core.LatchRelaySession
+	moved, err := core.MoveResourceName(sessionID, "a-move")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused", PullPolicy: core.ImagePullPolicyNever, WorkspaceStorage: core.PodmanWorkspaceStorageContainerLayer{}}}
+	recover, mark, root := recoverFixture(t, map[string]core.TargetTemplate{"box-a": target})
+	stdout, _, _ := recover("scan", "--json")
+	var scan core.RecoveryScan
+	if err := json.Unmarshal([]byte(stdout), &scan); err != nil {
+		t.Fatal(err)
+	}
+	mark(scan.InstanceID, true)
+	original, err := core.ResourceName(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listContainers(t, root, scan.InstanceID, original, moved)
+	row := func(container string) string {
+		return sessionID + "\tbox-a\tthis instance\townership verified\t" + container + "\n"
+	}
+	if stdout, stderr, ok := recover("scan"); !ok || stdout != row(original)+row(moved) {
+		t.Fatalf("scan printed %q, %q", stdout, stderr)
+	}
+	adopt := []string{"adopt", "--session", sessionID, "--target", "box-a"}
+	// Neither command may choose a container by itself.
+	for _, command := range [][]string{adopt, {"destroy", "--session", sessionID, "--target", "box-a", "--confirm", sessionID}} {
+		stdout, stderr, ok := recover(command...)
+		if want := "Session " + sessionID + " has more than one worker on target box-a: " + original + ", " + moved +
+			". Nothing was changed. Run the command again and add --resource with the one you mean.\n"; ok || stdout != "" || !strings.HasSuffix(stderr, want) {
+			t.Fatalf("%s printed %q, %q, want %q", command[0], stdout, stderr, want)
+		}
+		if got := savedContainer(t, root); got != "" {
+			t.Fatalf("%s saved the container %q", command[0], got)
+		}
+	}
+	if _, stderr, ok := recover(append(adopt, "--resource", " ")...); ok || !strings.Contains(stderr, "--resource is blank") {
+		t.Fatalf("adopt took a blank resource: %q", stderr)
+	}
+	if stdout, stderr, ok := recover(append(adopt, "--resource", moved)...); !ok || savedContainer(t, root) != moved {
+		t.Fatalf("adopt printed %q, %q and saved %q", stdout, stderr, savedContainer(t, root))
+	}
+	// Only the other container is still a leftover, so it needs no --resource.
+	if stdout, stderr, ok := recover("scan"); !ok || strings.Contains(stdout, moved) || !strings.HasSuffix(stdout, "; destroy only\t"+original+"\n") {
+		t.Fatalf("scan printed %q, %q", stdout, stderr)
+	}
+	used := filepath.Join(root, "used")
+	if err := os.Remove(used); err != nil {
+		t.Fatal(err)
+	}
+	if stdout, stderr, ok := recover("destroy", "--session", sessionID, "--target", "box-a", "--confirm", sessionID); !ok {
+		t.Fatalf("destroy printed %q, %q", stdout, stderr)
+	}
+	stopped, err := os.ReadFile(used)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(stopped), original+"\n") {
+		t.Fatalf("destroy reached %q", stopped)
+	}
+}
+
+// savedContainer is the container that the fixture's session is saved with,
+// empty when the session is not saved.
+func savedContainer(t *testing.T, root string) string {
+	t.Helper()
+	state, err := store.LoadStateFrom(filepath.Join(root, "data", "mj.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := state.Sessions.GetShared(core.LatchRelaySession)
+	if record == nil {
+		return ""
+	}
+	return record.Target.(core.TargetLocatorLocalPodman).ContainerID
+}
+
 // recoverFixture is a configuration with targets, behind an `ssh` and a
 // `podman` that reach one worker, the stand-in relay. recover runs `mj recover`
 // and mark has the engine list the worker, with the marker of a target named
@@ -294,7 +383,24 @@ esac
 case "$*" in
   *"'find'"*) printf '.local/share/hel/workers/`+sessionID+`/ownership.json\n' ;;
 `+reach)
-	core.InstallFakeCommand(tools, "podman", `case "$*" in
+	// Like the real one, this engine refuses a container that it does not list.
+	// It records each command that names one, and a container with its own marker
+	// file answers with that marker.
+	core.InstallFakeCommand(tools, "podman", `named=
+for argument in "$@"; do
+  case "$argument" in mj-*) named=$argument ;; esac
+done
+if [ -n "$named" ]; then
+  if ! grep -qF "\"$named\"" `+core.PosixQuote(listing)+`; then
+    echo "Error: no container with name or ID \"$named\" found: no such container" >&2
+    exit 125
+  fi
+  printf '%s\n' "$named" >> `+core.PosixQuote(filepath.Join(storage.path(), "used"))+`
+  case "$*" in *ownership.json*)
+    if [ -e `+core.PosixQuote(marker)+`."$named" ]; then exec cat `+core.PosixQuote(marker)+`."$named"; fi ;;
+  esac
+fi
+case "$*" in
   ps*) cat `+core.PosixQuote(listing)+` ;;
   *" inspect "*) cat `+core.PosixQuote(filepath.Join(storage.path(), "mounts"))+` ;;
 `+reach)
@@ -341,10 +447,30 @@ case "$*" in
 		if _, podman := targets["box-a"].(core.TargetTemplateLocalPodman); !podman {
 			return
 		}
-		if err := os.WriteFile(listing, fmt.Appendf(nil,
-			`[{"Labels":{"dev.mj.managed":"true","dev.mj.session":%q,"dev.mj.instance":%q}}]`, sessionID, instance), 0o666); err != nil {
+		container, err := core.ResourceName(sessionID)
+		if err != nil {
 			t.Fatal(err)
 		}
+		listContainers(t, storage.path(), instance, container)
 	}
 	return recover, mark, storage.path()
+}
+
+// listContainers has recoverFixture's Podman list these containers of its
+// session.
+func listContainers(t *testing.T, root, instance string, containers ...string) {
+	t.Helper()
+	listed := []any{}
+	for _, container := range containers {
+		listed = append(listed, map[string]any{"Names": []string{container}, "Labels": map[string]string{
+			core.ManagedLabel: "true", core.SessionLabel: core.LatchRelaySession, core.InstanceLabel: instance,
+		}})
+	}
+	listing, err := json.Marshal(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "listing"), listing, 0o666); err != nil {
+		t.Fatal(err)
+	}
 }

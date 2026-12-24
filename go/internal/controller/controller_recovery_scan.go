@@ -6,6 +6,7 @@ package controller
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -202,19 +203,85 @@ func (c *Controller) finishOrphanScan(scan *core.RecoveryScan, allInstances bool
 		if order := strings.Compare(left.SessionID, right.SessionID); order != 0 {
 			return order
 		}
-		return strings.Compare(left.TargetTemplateID, right.TargetTemplateID)
-	})
-	// Compact each (session, target) before cross-target EC2 merging so
-	// every listed row (and OtherTargets entry) matches what a named
-	// ScanOrphanWorkersOnTarget rescan selects for that target.
-	scan.Candidates = slices.CompactFunc(scan.Candidates, func(right, left core.RecoveryCandidate) bool {
-		return left.SessionID == right.SessionID && left.TargetTemplateID == right.TargetTemplateID
+		return cmp.Or(strings.Compare(left.TargetTemplateID, right.TargetTemplateID), strings.Compare(left.Resource(), right.Resource()))
 	})
 	scan.Candidates = mergeRecoveryEC2(scan.Candidates, c.Config.Targets)
 	if !allInstances {
 		restrictToInstance(scan)
 	}
+	dropMisnamedContainers(scan)
 	c.settleBareWorkspaces(scan)
+}
+
+// dropMisnamedContainers leaves out containers that carry a session's labels
+// but not one of its names, which no session record can name. A tracked
+// session's container upgrade renames the container it replaces, and owns it,
+// so only another one is reported.
+func dropMisnamedContainers(scan *core.RecoveryScan) {
+	scan.Candidates = slices.DeleteFunc(scan.Candidates, func(candidate core.RecoveryCandidate) bool {
+		_, _, container, isContainer := candidate.Locator.CpuContainerScope()
+		if !isContainer {
+			return false
+		}
+		if belongs, err := core.ResourceNameBelongsTo(container, candidate.SessionID); err == nil && belongs {
+			return false
+		}
+		if candidate.TrackedSession == nil {
+			scan.Warnings = append(scan.Warnings, fmt.Sprintf("target %s: container %q is labelled for session %s but does not have one of that session's names, so it was ignored",
+				candidate.TargetTemplateID, container, candidate.SessionID))
+		}
+		return true
+	})
+}
+
+// chooseOrphan is the one worker on targetID that an adoption or a destroy of
+// the session acts on. resource names it when the caller did.
+//
+// A named target reaches every worker of its machine, also those a full scan
+// lists under another target or another instance. The caller means the ones that
+// a scan lists for it, when there are any. If more than one is left, only the
+// caller can say which one is the session's work, so nothing is chosen.
+func (c *Controller) chooseOrphan(scan *core.RecoveryScan, sessionID, targetID string, resource *string, allInstances bool) (core.RecoveryCandidate, error) {
+	var found []core.RecoveryCandidate
+	for _, candidate := range scan.Candidates {
+		if candidate.SessionID == sessionID && (resource == nil || candidate.Resource() == *resource) {
+			found = append(found, candidate)
+		}
+	}
+	if len(found) == 0 {
+		return core.RecoveryCandidate{}, noManagedOrphan(scan, sessionID, targetID, resource)
+	}
+	prefer := func(listed func(candidate *core.RecoveryCandidate) bool) {
+		var preferred []core.RecoveryCandidate
+		for index := range found {
+			if listed(&found[index]) {
+				preferred = append(preferred, found[index])
+			}
+		}
+		if len(preferred) != 0 {
+			found = preferred
+		}
+	}
+	prefer(func(candidate *core.RecoveryCandidate) bool {
+		return requireInstanceAccess(candidate, scan.InstanceID, allInstances) == nil
+	})
+	prefer(func(candidate *core.RecoveryCandidate) bool {
+		if candidate.Ownership == nil || candidate.Ownership.TargetTemplateID == targetID {
+			return true
+		}
+		_, configured := c.Config.Targets[candidate.Ownership.TargetTemplateID]
+		return !configured || !sharesRecoveryScan(&c.Config, targetID, candidate.Ownership.TargetTemplateID)
+	})
+	if len(found) > 1 {
+		names := make([]string, len(found))
+		for index := range found {
+			names[index] = found[index].Resource()
+		}
+		return core.RecoveryCandidate{}, core.RefusalPreconditionf(
+			"Session %s has more than one worker on target %s: %s. Nothing was changed. Run the command again and add --resource with the one you mean.",
+			sessionID, targetID, strings.Join(names, ", "))
+	}
+	return found[0], requireInstanceAccess(&found[0], scan.InstanceID, allInstances)
 }
 
 // Keep the best observation of each EC2 worker before counting hidden workers.
@@ -460,6 +527,9 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 	profileOverride := request.Profile
 	bundleOverride := request.Bundle
 	allInstances := request.AllInstances
+	if err := ValidateRecoveryResource(request.Resource); err != nil {
+		return err
+	}
 	var record core.SessionRecord
 	var newlyAdopted bool
 	if existing, tracked := c.State.Sessions.Get(sessionID); tracked {
@@ -483,6 +553,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		}{
 			{"profile", profileOverride, existing.LastProfile},
 			{"bundle", bundleOverride, existing.BundleID},
+			{"resource", request.Resource, core.RecoveryResource(existing.Target)},
 		} {
 			if check.requested != nil && *check.requested != check.adopted {
 				return fmt.Errorf("session %s was already adopted with %s %q; retry without --%s", sessionID, check.flag, check.adopted, check.flag)
@@ -498,14 +569,8 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		if err != nil {
 			return err
 		}
-		index := slices.IndexFunc(scan.Candidates, func(candidate core.RecoveryCandidate) bool {
-			return candidate.SessionID == sessionID && candidate.TargetTemplateID == targetID
-		})
-		if index < 0 {
-			return noManagedOrphan(&scan, sessionID, targetID)
-		}
-		candidate := scan.Candidates[index]
-		if err := requireInstanceAccess(&candidate, scan.InstanceID, allInstances); err != nil {
+		candidate, err := c.chooseOrphan(&scan, sessionID, targetID, request.Resource, allInstances)
+		if err != nil {
 			return err
 		}
 		var profileID string
@@ -686,7 +751,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 			}
 		}
 		needsAllInstances := created == nil || *created != identity.String()
-		unsupportedError := unsupportedOrphanAdoption(sessionID, targetID, needsAllInstances)
+		unsupportedError := unsupportedOrphanAdoption(sessionID, targetID, request.Resource, needsAllInstances)
 		if !newlyAdopted {
 			owner, err := adoptionRace(ctx, control, "adoption cancelled", "adoption cancelled for daemon handoff",
 				func(ctx context.Context) (*core.ForegroundAdmission, error) {
@@ -1033,24 +1098,30 @@ func ValidateRecoveryDestroyConfirmation(sessionID, confirmation string) error {
 	return nil
 }
 
+// ValidateRecoveryResource refuses a blank resource, which names nothing but
+// would match a bare machine's worker, whose resource is empty.
+func ValidateRecoveryResource(resource *string) error {
+	if resource != nil && strings.TrimSpace(*resource) == "" {
+		return core.RefusalPreconditionf("--resource is blank. Give it a container or EC2 instance that `mj recover scan` lists, or leave it out.")
+	}
+	return nil
+}
+
 // DestroyOrphanWorker takes the context carrying the session's worker permit
 // (Rust: the caller's worker-lifecycle scope), which its blocking work runs under.
-func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, targetID string, confirmation string, allInstances bool, executor core.CommandExecutor) error {
+func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, targetID string, resource *string, confirmation string, allInstances bool, executor core.CommandExecutor) error {
 	if err := ValidateRecoveryDestroyConfirmation(sessionID, confirmation); err != nil {
+		return err
+	}
+	if err := ValidateRecoveryResource(resource); err != nil {
 		return err
 	}
 	scan, err := c.ScanOrphanWorkersOnTarget(targetID, executor, true)
 	if err != nil {
 		return err
 	}
-	index := slices.IndexFunc(scan.Candidates, func(candidate core.RecoveryCandidate) bool {
-		return candidate.SessionID == sessionID && candidate.TargetTemplateID == targetID
-	})
-	if index < 0 {
-		return noManagedOrphan(&scan, sessionID, targetID)
-	}
-	candidate := scan.Candidates[index]
-	if err := requireInstanceAccess(&candidate, scan.InstanceID, allInstances); err != nil {
+	candidate, err := c.chooseOrphan(&scan, sessionID, targetID, resource, allInstances)
+	if err != nil {
 		return err
 	}
 	template, ok := c.Config.Targets[targetID]
@@ -1098,13 +1169,13 @@ func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, 
 	return err
 }
 
-func unsupportedOrphanAdoption(sessionID string, target string, allInstances bool) error {
+func unsupportedOrphanAdoption(sessionID string, target string, resource *string, allInstances bool) error {
 	return fmt.Errorf("the worker's history no longer reaches its start, and it predates live-cut recovery, so it cannot be adopted. The agent's work continues on the worker, and its harness session files remain on the target. When you are done, run: %s",
-		RecoveryDestroyCommand(sessionID, target, allInstances))
+		RecoveryDestroyCommand(sessionID, target, resource, allInstances))
 }
 
 // Choose advice from the current durable owner, including provisional retries.
-func AdoptionDestroyCommand(sessionID string, target string, allInstances bool) (string, error) {
+func AdoptionDestroyCommand(sessionID string, target string, resource *string, allInstances bool) (string, error) {
 	record, err := store.ReadDurableSessionRecord(sessionID)
 	if err != nil {
 		return "", err
@@ -1112,7 +1183,7 @@ func AdoptionDestroyCommand(sessionID string, target string, allInstances bool) 
 	if record != nil && record.Target != nil && record.TargetTemplateID == target {
 		return fmt.Sprintf("%s destroy --session %s", recoveryCLIPrefix(), core.PosixQuote(sessionID)), nil
 	}
-	return RecoveryDestroyCommand(sessionID, target, allInstances), nil
+	return RecoveryDestroyCommand(sessionID, target, resource, allInstances), nil
 }
 
 func recoveryCLIPrefix() string {
@@ -1123,12 +1194,15 @@ func recoveryCLIPrefix() string {
 	return "mj" + instance
 }
 
-func RecoveryDestroyCommand(sessionID string, target string, allInstances bool) string {
+func RecoveryDestroyCommand(sessionID string, target string, resource *string, allInstances bool) string {
 	id := core.PosixQuote(sessionID)
 	quotedTarget := core.PosixQuote(target)
 	scope := ""
+	if resource != nil {
+		scope = " --resource " + core.PosixQuote(*resource)
+	}
 	if allInstances {
-		scope = " --all-instances"
+		scope += " --all-instances"
 	}
 	return fmt.Sprintf("%s recover destroy --session %s --target %s --confirm %s%s", recoveryCLIPrefix(), id, quotedTarget, id, scope)
 }
@@ -1531,27 +1605,26 @@ func candidatesFromContainerJSON(targetID string, template core.TargetTemplate, 
 	var candidates []core.RecoveryCandidate
 	for _, managed := range sessions {
 		sessionID := managed.SessionID
-		generated, err := core.ResourceName(sessionID)
-		if err != nil {
+		if err := core.ValidateSessionID(sessionID); err != nil {
 			slog.Debug("recovery scan skipped an invalid managed session id", "session_id", sessionID, "error", err.Error())
 			continue
 		}
 		var locator core.TargetLocator
 		switch template := template.(type) {
 		case core.TargetTemplateLocalPodman:
-			locator = core.TargetLocatorLocalPodman{ContainerID: generated, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+			locator = core.TargetLocatorLocalPodman{ContainerID: managed.Container, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 		case core.TargetTemplateLocalDocker:
-			locator = core.TargetLocatorLocalDocker{ContainerID: generated}
+			locator = core.TargetLocatorLocalDocker{ContainerID: managed.Container}
 		case core.TargetTemplateAppleContainer:
-			locator = core.TargetLocatorAppleContainer{ContainerID: generated}
+			locator = core.TargetLocatorAppleContainer{ContainerID: managed.Container}
 		case core.TargetTemplateSshPodman:
-			locator = core.TargetLocatorSshPodman{Host: template.SSH.Host, ContainerID: generated, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+			locator = core.TargetLocatorSshPodman{Host: template.SSH.Host, ContainerID: managed.Container, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 		case core.TargetTemplateSshDocker:
-			locator = core.TargetLocatorSshDocker{Host: template.SSH.Host, ContainerID: generated}
+			locator = core.TargetLocatorSshDocker{Host: template.SSH.Host, ContainerID: managed.Container}
 		case core.TargetTemplateSshAppleContainer:
-			locator = core.TargetLocatorSshAppleContainer{Host: template.SSH.Host, ContainerID: generated}
+			locator = core.TargetLocatorSshAppleContainer{Host: template.SSH.Host, ContainerID: managed.Container}
 		case core.TargetTemplateSshNitro:
-			locator = core.TargetLocatorSshNitro{Host: template.SSH.Host, ContainerID: generated}
+			locator = core.TargetLocatorSshNitro{Host: template.SSH.Host, ContainerID: managed.Container}
 		default:
 			continue
 		}
@@ -1696,8 +1769,11 @@ func readRecoveryMarker(backend *core.TargetsTargetLocator, root, sessionID stri
 
 // noManagedOrphan says that a scan of one target did not find the worker, with
 // the scan's warnings, which can be the reason.
-func noManagedOrphan(scan *core.RecoveryScan, sessionID, targetID string) error {
+func noManagedOrphan(scan *core.RecoveryScan, sessionID, targetID string, resource *string) error {
 	message := fmt.Sprintf("no managed orphan %s was found on target %q", sessionID, targetID)
+	if resource != nil {
+		message = fmt.Sprintf("no managed orphan %s with the resource %q was found on target %q", sessionID, *resource, targetID)
+	}
 	return errors.New(strings.Join(append([]string{message}, scan.Warnings...), "; "))
 }
 

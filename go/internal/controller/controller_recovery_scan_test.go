@@ -345,9 +345,10 @@ func recoveryContainer(storage core.PodmanWorkspaceStorage) core.ContainerTempla
 func TestRecoveryContainerScanRequiresBothManagedAndSessionLabels(t *testing.T) {
 	template := core.TargetTemplateLocalPodman{ContainerTemplate: recoveryContainer(core.PodmanWorkspaceStoragePodmanVolume{})}
 	document, err := json.Marshal([]any{
-		map[string]any{"Labels": map[string]any{"dev.mj.managed": "true", "dev.mj.session": "0123456789abcdef0123456789abcdef", "dev.mj.instance": "qa0916"}},
+		map[string]any{"Names": []string{"/other/alias", "/mj-first"}, "Labels": map[string]any{"dev.mj.managed": "true", "dev.mj.session": "0123456789abcdef0123456789abcdef", "dev.mj.instance": "qa0916"}},
 		map[string]any{"Labels": map[string]any{"dev.mj.managed": "false", "dev.mj.session": "not-owned"}},
-		map[string]any{"configuration": map[string]any{"labels": "dev.mj.managed=true,dev.mj.session=abcdef0123456789abcdef0123456789"}},
+		// Apple's listing: https://github.com/apple/container, ManagedContainer.
+		map[string]any{"id": "mj-second", "configuration": map[string]any{"id": "mj-second", "labels": map[string]any{"dev.mj.managed": "true", "dev.mj.session": "abcdef0123456789abcdef0123456789"}}},
 	})
 	requireNoError(t, err)
 	candidates, err := candidatesFromContainerJSON("local", template, document)
@@ -360,6 +361,9 @@ func TestRecoveryContainerScanRequiresBothManagedAndSessionLabels(t *testing.T) 
 	}
 	if candidates[0].InstanceID == nil || *candidates[0].InstanceID != "qa0916" {
 		t.Fatalf("instance = %v", candidates[0].InstanceID)
+	}
+	if first, second := candidates[0].Resource(), candidates[1].Resource(); first != "mj-first" || second != "mj-second" {
+		t.Fatalf("the scan does not keep the listed names: %q, %q", first, second)
 	}
 	if candidates[1].InstanceID != nil {
 		t.Fatalf("a container without an instance label is of unknown origin: %v", *candidates[1].InstanceID)
@@ -424,11 +428,25 @@ func (l *recoveryListing) executor(t *testing.T) *ctlTestExecutor {
 	}}
 }
 
+// resourceName is the container name of a session that never moved.
+func resourceName(sessionID string) string {
+	name, err := core.ResourceName(sessionID)
+	if err != nil {
+		panic(err)
+	}
+	return name
+}
+
+// listedContainer is a container of the session in Podman's listing.
+func listedContainer(sessionID, name string) map[string]any {
+	return map[string]any{"Names": []string{name}, "Labels": map[string]any{"dev.mj.managed": "true", "dev.mj.session": sessionID}}
+}
+
 func podmanScanController(record core.SessionRecord) (Controller, *recoveryListing) {
 	config := core.DefaultConfig()
 	config.Targets["local"] = core.TargetTemplateLocalPodman{ContainerTemplate: recoveryContainer(core.PodmanWorkspaceStoragePodmanVolume{})}
 	listing, err := json.Marshal([]any{
-		map[string]any{"Labels": map[string]any{"dev.mj.managed": "true", "dev.mj.session": record.ID}},
+		listedContainer(record.ID, resourceName(record.ID)),
 	})
 	if err != nil {
 		panic(fmt.Sprintf("called unwrap on an error: %v", err))
@@ -544,7 +562,7 @@ func retiredHarnessDestroyRetries(t *testing.T, orphans []bool) {
 		destroy := func() error {
 			return store.WorkerTestScope(ctx, sessionID, func(ctx context.Context) error {
 				if orphan {
-					return controller.DestroyOrphanWorker(ctx, sessionID, "local", sessionID, true, executor)
+					return controller.DestroyOrphanWorker(ctx, sessionID, "local", nil, sessionID, true, executor)
 				}
 				_, err := controller.ForceDestroySession(ctx, sessionID, executor, BranchDispositionKeep)
 				return err
@@ -698,6 +716,126 @@ func TestAContainerASessionStillNamesIsNotAnOrphan(t *testing.T) {
 			t.Fatalf("a container the controller can still drive was offered for destruction: %+v", scan)
 		}
 	})
+}
+
+// A scan and the actions on its rows see every container of a moved session, and
+// act on one only when the caller's words or the scan's rows single it out
+// (#2556).
+func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	state := core.NewStateState()
+	requireNoError(t, store.SaveState(&state))
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	mine, original := identity.String(), resourceName(sessionID)
+	moved, err := core.MoveResourceName(sessionID, "first")
+	requireNoError(t, err)
+	again, err := core.MoveResourceName(sessionID, "second")
+	requireNoError(t, err)
+	layer := recoveryContainer(core.PodmanWorkspaceStorageContainerLayer{})
+	box := core.SshConnection{Host: "box.test"}
+	const ambiguous = "ambiguous"
+	type container struct{ name, marker, instance string }
+	for name, test := range map[string]struct {
+		// docker has the containers on Docker over SSH instead of local Podman.
+		docker     bool
+		containers []container
+		// tracked is the container that the session's record names.
+		tracked  string
+		resource string
+		// rows are "target container", and chosen is the container that a
+		// command for target "a" acts on.
+		rows     []string
+		chosen   string
+		warnings int
+	}{
+		"only the moved container":     {containers: []container{{moved, "a", mine}}, rows: []string{"a " + moved}, chosen: moved},
+		"only the moved Docker one":    {docker: true, containers: []container{{moved, "a", mine}}, rows: []string{"a " + moved}, chosen: moved},
+		"the original and a moved one": {containers: []container{{moved, "a", mine}, {original, "a", mine}}, rows: []string{"a " + original, "a " + moved}, chosen: ambiguous},
+		"two moved ones, named":        {containers: []container{{moved, "a", mine}, {again, "a", mine}}, resource: again, rows: []string{"a " + moved, "a " + again}, chosen: again},
+		"a stopped one, whose marker cannot be read": {containers: []container{{moved, "a", mine}, {original, "", mine}},
+			rows: []string{"a " + original, "a " + moved}, chosen: ambiguous},
+		"one created by each target": {containers: []container{{moved, "b", mine}, {original, "a", mine}},
+			rows: []string{"a " + original, "b " + moved}, chosen: original},
+		"another instance's":    {containers: []container{{moved, "a", mine}, {original, "a", "other"}}, rows: []string{"a " + moved}, chosen: moved},
+		"a name it cannot have": {containers: []container{{original + "-upgrade-1", "a", mine}}, warnings: 1},
+		"a tracked session's":   {containers: []container{{moved, "a", mine}, {original + "-upgrade-1", "a", mine}}, tracked: moved},
+		"left by a tracked session's Move": {containers: []container{{moved, "a", mine}, {original, "a", mine}}, tracked: moved,
+			rows: []string{"a " + original}, chosen: original},
+	} {
+		slices.SortFunc(test.rows, strings.Compare)
+		config := core.DefaultConfig()
+		config.Targets = map[string]core.TargetTemplate{"a": core.TargetTemplateLocalPodman{ContainerTemplate: layer}, "b": core.TargetTemplateLocalPodman{ContainerTemplate: layer}}
+		if test.docker {
+			config.Targets = map[string]core.TargetTemplate{"a": core.TargetTemplateSshDocker{SSH: box, ContainerTemplate: layer}}
+		}
+		for id, target := range config.Targets {
+			core.StoredTargetOf(id, target, config.Machines)
+		}
+		controller := Controller{Config: config, State: core.NewStateState()}
+		if test.tracked != "" {
+			record := erroredPodmanSession(t, sessionID)
+			record.State = core.SessionStateRunning
+			record.Target = core.TargetLocatorLocalPodman{ContainerID: test.tracked, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+			controller.State.Sessions.Insert(sessionID, record)
+		}
+		engine := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			line := strings.Join(command.Args, " ")
+			if !strings.Contains(line, "ownership.json") {
+				listing := []any{}
+				for _, container := range test.containers {
+					listed := listedContainer(sessionID, container.name)
+					listed["Labels"].(map[string]any)["dev.mj.instance"] = container.instance
+					listing = append(listing, listed)
+				}
+				output, err := json.Marshal(listing)
+				return core.CommandOutput{Stdout: output}, err
+			}
+			for _, container := range test.containers {
+				if container.marker != "" && slices.Contains(strings.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == '\'' }), container.name) {
+					return core.CommandOutput{Stdout: []byte(bareMarker(sessionID, container.marker, container.instance, ""))}, nil
+				}
+			}
+			return core.CommandOutput{Status: 1}, nil
+		}}
+
+		scan := controller.ScanOrphanWorkers(engine, false)
+
+		var rows []string
+		for _, candidate := range scan.Candidates {
+			rows = append(rows, candidate.TargetTemplateID+" "+candidate.Resource())
+		}
+		slices.Sort(rows)
+		if !slices.Equal(rows, test.rows) || len(scan.Warnings) != test.warnings {
+			t.Errorf("%s: rows %q, want %q, warnings %q", name, rows, test.rows, scan.Warnings)
+		}
+
+		named, err := controller.ScanOrphanWorkersOnTarget("a", engine, true)
+		requireNoError(t, err)
+		var resource *string
+		if test.resource != "" {
+			resource = &test.resource
+		}
+		chosen, err := controller.chooseOrphan(&named, sessionID, "a", resource, false)
+		switch test.chosen {
+		case "":
+			if err == nil {
+				t.Errorf("%s: chose %q", name, chosen.Resource())
+			}
+		case ambiguous:
+			if err == nil || !strings.Contains(err.Error(), original) || !strings.Contains(err.Error(), moved) || !strings.Contains(err.Error(), "--resource") {
+				t.Errorf("%s: chose %q: %v", name, chosen.Resource(), err)
+			}
+		default:
+			if err != nil || chosen.Resource() != test.chosen {
+				t.Errorf("%s: chose %q, want %q: %v", name, chosen.Resource(), test.chosen, err)
+			}
+		}
+	}
 }
 
 func TestAContainerBeingProvisionedIsNotAnOrphan(t *testing.T) {
@@ -999,7 +1137,7 @@ func destroyOrphanAfterAPrefixChange(t *testing.T, sessionID, throughTarget stri
 	}, &commands)
 
 	requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
-		return controller.DestroyOrphanWorker(ctx, sessionID, throughTarget, sessionID, false, host)
+		return controller.DestroyOrphanWorker(ctx, sessionID, throughTarget, nil, sessionID, false, host)
 	}))
 
 	environments, err := store.WorkerEnvironments(sessionID)
@@ -1051,7 +1189,7 @@ func (h *recoveryHosts) executor(t *testing.T) *ctlTestExecutor {
 		containers := []any{}
 		for _, sessionID := range slices.Sorted(maps.Keys(h.markers)) {
 			found.WriteString(".local/share/hel/workers/" + sessionID + "/ownership.json\n")
-			containers = append(containers, map[string]any{"Labels": map[string]any{
+			containers = append(containers, map[string]any{"Names": []string{resourceName(sessionID)}, "Labels": map[string]any{
 				"dev.mj.managed": "true", "dev.mj.session": sessionID, "dev.mj.instance": h.instance,
 			}})
 		}
@@ -1315,8 +1453,8 @@ aws_secret_access_key = fixture
 		{name: "first address missing", targets: []core.TargetTemplateAwsEc2{dns, template}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "ubuntu@", unmarked: true, address: "10.0.0.7"},
 		{name: "renamed target", targets: []core.TargetTemplateAwsEc2{template, admin, large, alias}, rows: []string{"a"}, describes: 3, reads: 3, marker: "old", others: []string{"b", "c", "d"}},
 		{name: "named scan", targets: []core.TargetTemplateAwsEc2{template, admin}, rows: []string{"a"}, describes: 1, reads: 1, failLogin: "ubuntu@", namedScan: true, unmarked: true},
-		{name: "duplicate session tag in one target", targets: []core.TargetTemplateAwsEc2{template}, rows: []string{"a"}, describes: 1, reads: 2, duplicateInstance: true, marker: "a"},
-		{name: "duplicate session tag across targets", targets: []core.TargetTemplateAwsEc2{template, admin}, rows: []string{"b"}, describes: 2, reads: 4, duplicateInstance: true, failLogin: "ubuntu@"},
+		{name: "duplicate session tag in one target", targets: []core.TargetTemplateAwsEc2{template}, rows: []string{"a", "a"}, describes: 1, reads: 2, duplicateInstance: true, marker: "a"},
+		{name: "duplicate session tag across targets", targets: []core.TargetTemplateAwsEc2{template, admin}, rows: []string{"b", "b"}, describes: 2, reads: 4, duplicateInstance: true, failLogin: "ubuntu@"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var described atomic.Int64
@@ -1408,7 +1546,7 @@ aws_secret_access_key = fixture
 			if test.duplicateInstance {
 				named, err := controller.ScanOrphanWorkersOnTarget(rows[0], hosts.executor(t), false)
 				requireNoError(t, err)
-				if len(named.Candidates) != 1 || named.Candidates[0].Locator.(core.TargetLocatorAwsEc2).InstanceID != scan.Candidates[0].Locator.(core.TargetLocatorAwsEc2).InstanceID {
+				if len(named.Candidates) != 2 || named.Candidates[0].Resource() != scan.Candidates[0].Resource() || named.Candidates[1].Resource() != scan.Candidates[1].Resource() {
 					t.Errorf("named rescan instance mismatch: full=%+v named=%+v", scan.Candidates, named.Candidates)
 				}
 			}
@@ -1519,7 +1657,9 @@ func TestClosingAnAdoptedPodmanWorkerRemovesItsWorkspaceVolume(t *testing.T) {
 func TestRecoveryDockerScanAcceptsJSONLinesAndBuildsADockerLocator(t *testing.T) {
 	template := core.TargetTemplateLocalDocker{ContainerTemplate: recoveryContainer(core.PodmanWorkspaceStoragePodmanVolume{})}
 	session := "0123456789abcdef0123456789abcdef"
-	output := fmt.Sprintf("{\"Labels\":\"dev.mj.managed=true,dev.mj.session=%s,dev.mj.instance=abc123\"}\n{\"Labels\":\"dev.mj.managed=false,dev.mj.session=ignored\"}\n", session)
+	container, err := core.MoveResourceName(session, "a-move")
+	requireNoError(t, err)
+	output := fmt.Sprintf("{\"Names\":\"other/alias, %s\",\"Labels\":\"dev.mj.managed=true,dev.mj.session=%s,dev.mj.instance=abc123\"}\n{\"Labels\":\"dev.mj.managed=false,dev.mj.session=ignored\"}\n", container, session)
 
 	candidates, err := candidatesFromContainerJSON("docker", template, []byte(output))
 	requireNoError(t, err)
@@ -1533,8 +1673,6 @@ func TestRecoveryDockerScanAcceptsJSONLinesAndBuildsADockerLocator(t *testing.T)
 	if candidates[0].InstanceID == nil || *candidates[0].InstanceID != "abc123" {
 		t.Fatalf("instance = %v", candidates[0].InstanceID)
 	}
-	container, err := core.ResourceName(session)
-	requireNoError(t, err)
 	docker, ok := candidates[0].Locator.(core.TargetLocatorLocalDocker)
 	if !ok || docker.ContainerID != container {
 		t.Fatalf("locator = %+v", candidates[0].Locator)

@@ -385,7 +385,7 @@ func (r *RuntimeState) streamAdoption(ctx context.Context, request client.Recove
 				err     error
 			}
 			prepared, err := core.SpawnBlocking(func() destroyAdvice {
-				command, err := controller.AdoptionDestroyCommand(advice.SessionID, advice.TargetID, advice.AllInstances)
+				command, err := controller.AdoptionDestroyCommand(advice.SessionID, advice.TargetID, advice.Resource, advice.AllInstances)
 				return destroyAdvice{command: command, err: err}
 			}).Join(ctx)
 			var destroyCommand *string

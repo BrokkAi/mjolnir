@@ -3939,6 +3939,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "--resource is blank. Give it a container or EC2 instance that `mj recover scan` lists, or leave it out.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "--subagent-model and --subagent-effort are retired; use --subagent-straightforward, --subagent-straightforward-effort, --subagent-subtle, and --subagent-subtle-effort": {
       "in": [
         "internal/cli/api_commands.go"
@@ -16277,6 +16282,11 @@
         "internal/core/state.go"
       ]
     },
+    "Session %s has more than one worker on target %s: %s. Nothing was changed. Run the command again and add --resource with the one you mean.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "Session %s has no recorded target access settings. Restore target %s in config.toml once, then retry.": {
       "in": [
         "internal/core/state.go"
@@ -18430,6 +18440,11 @@
     "The container of this sub-agent no longer exists, so its worker cannot start. Close the sub-agent and start a new one if you still need it.": {
       "in": [
         "internal/controller/controller_subagent_park.go"
+      ]
+    },
+    "The container or EC2 instance of the worker, as `mj recover scan` lists it. Needed only when the session has more than one on the target": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "The container user cannot change the uploaded worker's permissions. If using a custom image, try the standard Mjolnir agent image. Include the diagnostic below when reporting this problem.": {

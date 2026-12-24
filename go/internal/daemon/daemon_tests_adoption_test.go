@@ -182,7 +182,7 @@ func TestAdoptionDestroyAdviceFollowsDurableWorkerOwnership(t *testing.T) {
 	}
 	advice := func() string {
 		t.Helper()
-		command, err := controller.AdoptionDestroyCommand(record.ID, "bare", true)
+		command, err := controller.AdoptionDestroyCommand(record.ID, "bare", nil, true)
 		if err != nil {
 			t.Fatal(err)
 		}

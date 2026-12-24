@@ -5894,6 +5894,20 @@ type RecoveryCandidate struct {
 	OtherTargets []string `json:"other_targets,omitempty"`
 }
 
+// Resource is the name of the container, or the ID of the EC2 instance, that
+// the worker runs in. It tells a session's workers on one target apart. A bare
+// machine has one worker for each session, and no resource.
+func (c *RecoveryCandidate) Resource() string { return RecoveryResource(c.Locator) }
+
+// RecoveryResource is RecoveryCandidate.Resource for a locator.
+func RecoveryResource(locator TargetLocator) string {
+	if ec2, ok := locator.(TargetLocatorAwsEc2); ok {
+		return ec2.InstanceID
+	}
+	_, _, container, _ := locator.CpuContainerScope()
+	return container
+}
+
 func (c *RecoveryCandidate) UnmarshalJSON(data []byte) error {
 	type plain RecoveryCandidate
 	aux := struct {

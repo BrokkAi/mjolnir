@@ -339,6 +339,15 @@ Resources created before current ownership markers may also need `--profile`
 and `--bundle`. Adoption reconnects to the existing worker and its newer
 on-target journal; resuming only from an archive may be older.
 
+A session can have more than one container on a target, for example when a move
+was interrupted. `scan` then lists each one, with the container's name in the
+last column. `adopt` and `destroy` do not choose between them: they list the
+names and change nothing. Run the command again with the one you want:
+
+```console
+mj recover adopt --session <session-id> --target <target-id> --resource <name>
+```
+
 A worker is listed under the target that created it. If that target was renamed
 or removed, or the worker does not say which one it was, `scan` lists the worker
 under the first target that reaches it and names the others. Adopt it with the
