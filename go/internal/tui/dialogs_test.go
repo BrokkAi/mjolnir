@@ -110,9 +110,7 @@ func dialogsModesEqual(a, b Mode) bool {
 		left, right := a.ConfirmDialog, other.ConfirmDialog
 		namesEqual := (left.sessionName == nil) == (right.sessionName == nil) &&
 			(left.sessionName == nil || *left.sessionName == *right.sessionName)
-		return left.scroll == right.scroll &&
-			left.maxScroll == right.maxScroll &&
-			reflect.DeepEqual(left.confirmation, right.confirmation) &&
+		return reflect.DeepEqual(left.confirmation, right.confirmation) &&
 			namesEqual &&
 			left.form.Equal(&right.form)
 	default:

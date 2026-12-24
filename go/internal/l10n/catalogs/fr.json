@@ -1167,6 +1167,7 @@
     "AWS returned no instance type": "AWS n'a renvoyé aucun type d'instance",
     "AWS target template %s contains an empty optional value": "le modèle de cible AWS %s contient une valeur facultative vide",
     "AWS target template %s requires region, launch_template, and ssh_user": "le modèle de cible AWS %s exige region, launch_template et ssh_user",
+    "Abort Git operations in progress across this session? [y/N] ": "Abandonner les opérations Git en cours dans toute cette session ? [y/N] ",
     "Abort any in-progress Git operation (merge, rebase, cherry-pick, revert, am, bisect)": "Abandonner toute opération Git en cours (merge, rebase, cherry-pick, revert, am, bisect)",
     "Abort any in-progress Git operation before moving": "Abandonner toute opération Git en cours avant le déplacement",
     "Absolute project directory on the remote machine:": "Répertoire absolu du projet sur la machine distante :",
@@ -1922,6 +1923,7 @@
       "other": "Abandonner %d brouillons enregistrés et tout texte non envoyé de la zone de saisie."
     },
     "Discard all": "Tout abandonner",
+    "Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] ": "Abandonner tous les fichiers non suivis, dépôts imbriqués et stashes de cette session (tous les dépôts et arbres de travail liés), ainsi que les fichiers de conservation que ce déplacement n'emporte pas, y compris les fichiers illisibles ou récemment modifiés ? [y/N] ",
     "Discard and suspend": "Abandonner et suspendre",
     "Discard settings": "Abandonner les paramètres",
     "Discard unsaved changes?": "Abandonner les modifications non enregistrées ?",
@@ -4683,6 +4685,7 @@
     "cancelled pending container upgrade": "mise à niveau du conteneur en attente annulée",
     "cancelling the turn on %s": "annulation du tour sur %s",
     "cannot infer region from --zone": "impossible de déduire la région à partir de --zone",
+    "cannot move until these blockers are resolved:\n%s": "déplacement impossible tant que ces blocages ne sont pas résolus :\n%s",
     "cannot parse float from empty string": "impossible de lire un nombre décimal dans une chaîne vide",
     "cannot parse integer from empty string": "impossible d'analyser un entier à partir d'une chaîne vide",
     "cannot preserve storage of an auto-remove container": "impossible de préserver le stockage d'un conteneur à suppression automatique",

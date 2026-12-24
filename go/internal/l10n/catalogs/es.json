@@ -1167,6 +1167,7 @@
     "AWS returned no instance type": "AWS no devolvió ningún tipo de instancia",
     "AWS target template %s contains an empty optional value": "la plantilla de destino de AWS %s contiene un valor opcional vacío",
     "AWS target template %s requires region, launch_template, and ssh_user": "la plantilla de destino de AWS %s requiere region, launch_template y ssh_user",
+    "Abort Git operations in progress across this session? [y/N] ": "¿Cancelar las operaciones de Git en curso en toda esta sesión? [y/N] ",
     "Abort any in-progress Git operation (merge, rebase, cherry-pick, revert, am, bisect)": "Cancelar cualquier operación de Git en curso (merge, rebase, cherry-pick, revert, am, bisect)",
     "Abort any in-progress Git operation before moving": "Abortar cualquier operación de Git en curso antes del traslado",
     "Absolute project directory on the remote machine:": "Directorio absoluto del proyecto en la máquina remota:",
@@ -1922,6 +1923,7 @@
       "other": "Descartar %d borradores guardados y cualquier texto no enviado del cuadro de redacción."
     },
     "Discard all": "Descartar todo",
+    "Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] ": "¿Descartar todos los archivos sin seguimiento, repositorios anidados y stashes de esta sesión (todos los repositorios y árboles de trabajo vinculados), y los archivos de conservación que este traslado no lleve, incluidos los archivos ilegibles o modificados recientemente? [y/N] ",
     "Discard and suspend": "Descartar y suspender",
     "Discard settings": "Descartar la configuración",
     "Discard unsaved changes?": "¿Descartar los cambios sin guardar?",
@@ -4683,6 +4685,7 @@
     "cancelled pending container upgrade": "actualización del contenedor pendiente cancelada",
     "cancelling the turn on %s": "cancelando el turno en %s",
     "cannot infer region from --zone": "no se puede inferir la región a partir de --zone",
+    "cannot move until these blockers are resolved:\n%s": "no se puede trasladar hasta resolver estos bloqueos:\n%s",
     "cannot parse float from empty string": "no se puede leer un número decimal de una cadena vacía",
     "cannot parse integer from empty string": "no se puede analizar un entero a partir de una cadena vacía",
     "cannot preserve storage of an auto-remove container": "no se puede preservar el almacenamiento de un contenedor de eliminación automática",

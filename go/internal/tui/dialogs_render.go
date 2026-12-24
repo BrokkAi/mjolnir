@@ -8,6 +8,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -311,7 +312,7 @@ func renderImportProgress(frame *chat.Frame, area uv.Rectangle, progress *Import
 		progress.cancellable,
 	)
 	body := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), inner.Dy()-1)
-	viewport := renderScrollingModal(frame, form, popup, title, body, rows, nil)
+	viewport := renderScrollingModal(frame, form, popup, chat.Modal().WithTitle(title), body, rows, nil)
 	renderViewportText(frame, viewport, paragraph, 0, rows)
 	chat.ButtonRender(
 		frame,
@@ -394,7 +395,7 @@ func renderImportBundleConfirmation(frame *chat.Frame, area uv.Rectangle, confir
 	}
 	form.BeginFrame()
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Confirm import"), chat.Title(true), true)
-	viewport := renderScrollingModal(frame, form, popup, title, body, fields+fieldRows, focusedRows)
+	viewport := renderScrollingModal(frame, form, popup, chat.Modal().WithTitle(title), body, fields+fieldRows, focusedRows)
 	renderViewportText(frame, viewport, bodyParagraph, 0, textRows)
 	renderViewportText(frame, viewport, dialogsTextParagraph(l10n.T("Project root on daemon host:")), fields, 1)
 	chat.TextFieldRender(frame, viewport.Row(fields+1, 1), &confirmation.projectRoot, &form.Form, DialogControlField)
@@ -428,13 +429,14 @@ func renderTextPrompt(frame *chat.Frame, area uv.Rectangle, form *chat.Dialog[Di
 		clearDialogFormGeometry(form)
 		return
 	}
-	frame.RenderWidget(dialogsTextParagraph(FitSessionName(header, inner.Dx())), uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), 1))
-	field := uv.Rect(inner.Min.X, inner.Min.Y+2, inner.Dx(), 1)
-	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1)
+	body := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), inner.Dy()-1)
+	footer := uv.Rect(inner.Min.X, inner.Max.Y-1, inner.Dx(), 1)
 	form.BeginFrame()
 	titleLine := dismissibleModalTitle(&form.Form, popup, title, chat.Title(true), true)
-	frame.RenderWidget(chat.Modal().WithTitle(titleLine), popup)
-	chat.TextFieldRender(frame, field, value, &form.Form, DialogControlField)
+	// The header, a blank row and the field.
+	viewport := renderScrollingModal(frame, form, popup, chat.Modal().WithTitle(titleLine), body, 3, &chat.RowRange{Start: 2, End: 3})
+	frame.RenderWidget(dialogsTextParagraph(FitSessionName(header, inner.Dx())), viewport.Row(0, 1))
+	chat.TextFieldRender(frame, viewport.Row(2, 1), value, &form.Form, DialogControlField)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
 		{ID: DialogControlCancel, Label: l10n.T("Cancel"), Enabled: true},
 		{ID: DialogControlSave, Label: l10n.T("Save"), Enabled: true},
@@ -784,7 +786,7 @@ func renderTargetActions(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 	form.BeginFrame()
 	statusArea := uv.Rect(inner.Min.X, listArea.Max.Y+gap, inner.Dx(), max(shared-listHeight, 0))
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Target actions"), chat.Title(true), true)
-	viewport := renderScrollingModal(frame, form, popup, title, statusArea, statusRows, nil)
+	viewport := renderScrollingModal(frame, form, popup, chat.Modal().WithTitle(title), statusArea, statusRows, nil)
 	renderViewportText(frame, viewport, status, 0, statusRows)
 	if gap > 0 {
 		frame.RenderWidget(
@@ -957,6 +959,10 @@ func renderWebDialog(frame *chat.Frame, area uv.Rectangle, dialog *WebDialog, su
 	paragraph := dialogsParagraph(lines).WithWrap(chat.Wrap{Trim: false})
 	wrapped := min(paragraph.LineCount(max(boxWidth-2, 0)), dialogsMaxU16)
 	buttonRows := dialog.buttonRows()
+	if len(buttonRows) > 1 && len(buttonRows)+2 >= innerArea.Dy() {
+		// One row, which scrolls to the focused button, leaves room for the text.
+		buttonRows = [][]chat.ButtonSpec[DialogControl]{slices.Concat(buttonRows...)}
+	}
 	footerHeight := len(buttonRows)
 	boxHeight := min(wrapped+2+footerHeight, innerArea.Dy())
 	popup := centeredModalFixed(frame, surfaces, boxWidth, boxHeight, area)
@@ -966,11 +972,13 @@ func renderWebDialog(frame *chat.Frame, area uv.Rectangle, dialog *WebDialog, su
 		return
 	}
 	body := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(inner.Dy()-footerHeight, 0))
-	frame.RenderWidget(paragraph, body)
 	form := &dialog.form
 	form.BeginFrame()
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Web viewer"), chat.Title(true), true)
-	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
+	// The text ends in a blank row, which a full body gives up.
+	rows := max(wrapped-1, 0)
+	viewport := renderScrollingModal(frame, form, popup, chat.Modal().WithTitle(title), body, rows, nil)
+	renderViewportText(frame, viewport, paragraph, 0, rows)
 	footerTop := max(max(inner.Max.Y-footerHeight, 0), inner.Min.Y)
 	for index, buttons := range buttonRows {
 		y := footerTop + index
@@ -1467,7 +1475,7 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 	form := &dialog.form
 	form.BeginFrame()
 	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Repository history is missing"), chat.Title(true), true)
-	viewport := renderScrollingModal(frame, form, popup, title, text, total, nil)
+	viewport := renderScrollingModal(frame, form, popup, chat.Modal().WithTitle(title), text, total, nil)
 	renderViewportText(frame, viewport, bodyParagraph, 0, total)
 	fieldY := inner.Min.Y + text.Dy()
 	// The field starts one column after the label, however long the
@@ -1527,12 +1535,10 @@ func (dashboard *DashboardState) confirmationBody(confirmation Confirmation, ses
 		}
 		return l10n.T("Repair Git tracking?"), lines
 	case ConfirmationConfigurationRepair:
-		return l10n.T(" Configuration repair "), []chat.Line{
-			chat.RawLine(c.Error),
+		return l10n.T(" Configuration repair "), append(dialogsMessageLines(c.Error, chat.Style{}),
 			chat.RawLine(""),
 			chat.RawLine(l10n.T("Open settings to restore the named entries. The session and its history are retained.")),
-			chat.RawLine(l10n.T("PgUp/PgDn scroll the full details. Esc dismisses.")),
-		}
+		)
 	case ConfirmationLaunchFailed:
 		resolve := l10n.T("Dismiss, resolve the problem below, then select the failed session to retry or remove it.")
 		if c.Retry != nil {
@@ -1541,7 +1547,6 @@ func (dashboard *DashboardState) confirmationBody(confirmation Confirmation, ses
 		lines := []chat.Line{
 			chat.RawLine(l10n.T("The session could not start. This message stays until you dismiss it.")),
 			chat.RawLine(resolve),
-			chat.RawLine(l10n.T("PgUp/PgDn scroll the full details. Esc dismisses.")),
 			chat.RawLine(""),
 		}
 		if strings.Contains(c.Error, "Operation not permitted") && strings.Contains(c.Error, "chmod") {
@@ -1558,7 +1563,6 @@ func (dashboard *DashboardState) confirmationBody(confirmation Confirmation, ses
 		lines := []chat.Line{
 			chat.RawLine(l10n.T("The session was not imported.")),
 			chat.RawLine(l10n.T("Resolve the problem below, then import the session again.")),
-			chat.RawLine(l10n.T("PgUp/PgDn scroll the full details. Esc dismisses.")),
 			chat.RawLine(""),
 		}
 		for _, line := range dialogsLines(c.Error) {
@@ -1612,23 +1616,19 @@ func (dashboard *DashboardState) confirmationBody(confirmation Confirmation, ses
 			chat.RawLine(l10n.T("The managed clone and any unpublished work in its recovery copy will be removed.")),
 		}
 	case ConfirmationSuspendInterrupt:
-		lines := []chat.Line{
-			sessionLine(c.SessionID, sessionName, width),
-			chat.RawLine(""),
-			chat.StyledLine(l10n.F("Suspension refused: %s", c.Error), warning),
+		lines := []chat.Line{sessionLine(c.SessionID, sessionName, width), chat.RawLine("")}
+		lines = append(lines, dialogsMessageLines(l10n.F("Suspension refused: %s", c.Error), warning)...)
+		lines = append(lines,
 			chat.RawLine(""),
 			chat.RawLine(l10n.T("Wait for active work to finish and retry, or interrupt it and suspend now.")),
-		}
+		)
 		if c.Consent.DiscardUntracked || c.Consent.AbortOperations {
 			lines = append(lines, chat.RawLine(l10n.T("Previously confirmed workspace discard and operation consent is preserved.")))
 		}
 		return l10n.T(" Interrupt work to suspend? "), lines
 	case ConfirmationCloseFailed:
-		lines := []chat.Line{
-			sessionLine(c.SessionID, sessionName, width),
-			chat.RawLine(""),
-			chat.StyledLine(l10n.F("Suspension failed: %s", c.Error), warning),
-		}
+		lines := []chat.Line{sessionLine(c.SessionID, sessionName, width), chat.RawLine("")}
+		lines = append(lines, dialogsMessageLines(l10n.F("Suspension failed: %s", c.Error), warning)...)
 		if nestedRepositoryCheckpointFailure(c.Error) {
 			lines = append(lines,
 				chat.RawLine(""),
@@ -1712,7 +1712,7 @@ func (dashboard *DashboardState) confirmationBody(confirmation Confirmation, ses
 	case ConfirmationRecoverFailed:
 		lines := []chat.Line{sessionLine(c.SessionID, sessionName, width), chat.RawLine("")}
 		if c.Error != nil {
-			lines = append(lines, chat.StyledLine(l10n.F("Failed: %s", *c.Error), warning))
+			lines = append(lines, dialogsMessageLines(l10n.F("Failed: %s", *c.Error), warning)...)
 		} else {
 			lines = append(lines, chat.RawLine(l10n.T("This session failed without a recorded error.")))
 		}
@@ -1968,7 +1968,9 @@ func renderConfirmation(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	for _, label := range buttons {
 		buttonsWidth += chat.RawLine(label).Width() + 5
 	}
-	stacked := max(buttonsWidth-1, 0) > innerWidth
+	// Without room for a column and a row of text, the buttons share one row,
+	// which scrolls to the focused one.
+	stacked := buttonsWidth-1 > innerWidth && len(buttons)+2 < modalArea(area).Dy()
 	controlsHeight := 1
 	if stacked {
 		controlsHeight = len(buttons)
@@ -1988,28 +1990,26 @@ func renderConfirmation(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	body := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(inner.Dy()-controlsHeight, 0))
 	form := &dialog.form
 	form.BeginFrame()
+	var browser uv.Rectangle
 	if suspend.keep != nil {
 		suspend.keep.hidden = !suspend.keep.fits(body)
 		if suspend.keep.hidden {
 			// Scroll one text, so that no warning is out of reach.
 			paragraph = dialogsParagraph(suspend.keep.text(lines)).WithWrap(chat.Wrap{Trim: false})
 		} else {
-			body = suspend.keep.render(frame, body, form)
+			body, browser = suspend.keep.split(body)
 		}
 	}
-	maxScroll := max(min(paragraph.LineCount(max(body.Dx(), 1)), dialogsMaxU16)-body.Dy(), 0)
-	dialog.maxScroll = maxScroll
-	dialog.pageRows = min(max(body.Dy(), 1), 5)
-	frame.RenderWidget(paragraph.WithScroll(min(dialog.scroll, maxScroll), 0), body)
+	// The text ends in a blank row, which a full body gives up.
+	rows := min(paragraph.LineCount(max(body.Dx(), 1)), dialogsMaxU16) - 1
 	errorStyle := chat.Style{}.Foreground(chat.ThemePalette().Error).Bold()
 	titleLine := dismissibleModalTitle(&form.Form, popup, strings.TrimSpace(title), errorStyle, true)
-	frame.RenderWidget(
-		chat.Modal().
-			WithBorderStyle(chat.Style{}.Foreground(chat.ThemePalette().Error)).
-			WithTitleStyle(errorStyle).
-			WithTitle(titleLine),
-		popup,
-	)
+	modal := chat.Modal().WithBorderStyle(chat.Style{}.Foreground(chat.ThemePalette().Error)).WithTitle(titleLine)
+	viewport := renderScrollingModal(frame, form, popup, modal, body, rows, nil)
+	renderViewportText(frame, viewport, paragraph, 0, rows)
+	if !browser.Empty() {
+		suspend.keep.render(frame, browser, form)
+	}
 	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-controlsHeight, 0), inner.Dx(), controlsHeight)
 	actions := make([]chat.ButtonSpec[DialogControl], 0, len(buttons))
 	for index, label := range buttons {
