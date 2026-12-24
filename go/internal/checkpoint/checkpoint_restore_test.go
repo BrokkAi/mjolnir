@@ -1660,6 +1660,54 @@ func TestAnArchiveCarriesASystemLinesWordsUnderItsOwnSchema(t *testing.T) {
 	}
 }
 
+// The words of the user's reply to a question travel under a schema of their
+// own, because the builds that read a system line's words refuse them. It covers
+// an archive that holds both.
+func TestAnArchiveCarriesAReplysWordsUnderItsOwnSchema(t *testing.T) {
+	t.Parallel()
+	temp := t.TempDir()
+	spec, _ := checkpointFixture(t, temp)
+	line, reply := l10n.Msg("Settings"), l10n.MsgC("question reply", "Skipped")
+	spec.CanonicalSession.Transcript = append(spec.CanonicalSession.Transcript, core.CanonicalTranscriptItem{
+		StableID: "system:words",
+		Position: 1,
+		Body:     core.CanonicalTranscriptBodySystem{Text: line.English(), Words: &line},
+	}, core.CanonicalTranscriptItem{
+		StableID: core.ElicitationReplyItemID(1, "decline"),
+		Position: 1,
+		Body: core.CanonicalTranscriptBodyUser{
+			Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"Skipped"}`)}, Words: &reply,
+		},
+	})
+	checkpointMust(ExportCheckpoint(&spec))(t)
+	archive := checkpointMust(ReadArchiveVerified(spec.OutputPath))(t)
+	if archive.Manifest.SchemaVersion != core.ArchiveSchemaVersionReplyWords {
+		t.Fatalf("schema version = %d, want %d", archive.Manifest.SchemaVersion, core.ArchiveSchemaVersionReplyWords)
+	}
+	var read []string
+	for index := range archive.Manifest.Payloads {
+		descriptor := &archive.Manifest.Payloads[index]
+		if descriptor.Role.Kind != core.PayloadRoleCanonicalSession {
+			continue
+		}
+		var snapshot core.CanonicalSessionSnapshot
+		checkpointNoError(t, json.Unmarshal(checkpointMust(archive.Payload(descriptor))(t), &snapshot))
+		for _, item := range snapshot.Transcript {
+			if user, ok := item.Body.(core.CanonicalTranscriptBodyUser); ok && user.Words != nil {
+				read = append(read, user.Words.In(l10n.For("fr")))
+			}
+		}
+	}
+	if !slices.Equal(read, []string{"Ignoré"}) {
+		t.Fatalf("the archived replies' words read back as %q", read)
+	}
+	older := filepath.Join(temp, "reply-words-schema-19.zip")
+	copyArchiveWithSchema(t, spec.OutputPath, older, core.ArchiveSchemaVersionNoticeWords)
+	if _, err := ReadArchiveVerified(older); err == nil || !strings.Contains(err.Error(), "a reply's words require archive schema") {
+		t.Fatalf("a schema 19 archive with a reply's words read as %v", err)
+	}
+}
+
 func TestDestinationMemorySpecExcludesLaunchSecrets(t *testing.T) {
 	settings := []byte(`{"environment":{"TOKEN":"secret-env"},"mcp_servers":{"server":{"token":"secret-mcp"}},"project_memory":{"root":"/home/user/memory","baseline_root":"/home/user/base","history_socket":"secret-socket"}}`)
 	memory, err := DestinationMemoryFromSettings(settings)

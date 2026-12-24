@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { configureLanguage } from '../l10n';
-import { getPriorityActivityEntries, useActivitySinceViewed } from '../stores/activitySinceViewed';
+import { useActivitySinceViewed, useTrackedActivity } from '../stores/activitySinceViewed';
 import { useSessionStore } from '../stores/useSessionStore';
 import { useTranscriptStore } from '../stores/useTranscriptStore';
 import { useUiStore } from '../stores/useUiStore';
@@ -70,10 +70,11 @@ describe('App shell', () => {
       meta: state.meta ? { ...state.meta, priority_activity: priorityActivity([firstItem, secondItem], { read_through_seq: 1, high_water_seq: 2, unread_count: 1 }) } : state.meta,
     })));
     expect(result.current).toBe(1);
-    const ids = getPriorityActivityEntries().map(entry => entry.id);
+    const entries = renderHook(useTrackedActivity).result;
+    expect(entries.current).toEqual([firstItem, secondItem]);
     await act(async () => { await configureLanguage('fr'); });
     expect(result.current).toBe(1);
-    expect(getPriorityActivityEntries().map(entry => entry.id)).toEqual(ids);
+    expect(entries.current).toEqual([firstItem, secondItem]);
     act(() => useSessionStore.getState().handleSignedOut());
     expect(result.current).toBe(0);
     act(() => useSessionStore.setState({ auth: 'signed_in', sessionsById: { s1: first }, meta: snapshot([], { meta: { priority_activity: priorityActivity([firstItem]) } }) }));

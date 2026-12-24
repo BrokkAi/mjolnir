@@ -1050,6 +1050,8 @@ func prepareArchiveViewWithPartSize[T repositoryPayloadBody](input archiveInputV
 	}
 	var schemaVersion uint32
 	switch {
+	case carriesReplyWords(input.canonicalSession):
+		schemaVersion = core.ArchiveSchemaVersionReplyWords
 	case carriesNoticeWords(input.canonicalSession):
 		schemaVersion = core.ArchiveSchemaVersionNoticeWords
 	case input.canonicalSession.UncertainSteering != nil:
@@ -1323,6 +1325,15 @@ func carriesNoticeWords(snapshot *core.CanonicalSessionSnapshot) bool {
 		}
 	}
 	return false
+}
+
+// carriesReplyWords is whether any reply of the user's in the transcript holds
+// its words.
+func carriesReplyWords(snapshot *core.CanonicalSessionSnapshot) bool {
+	return slices.ContainsFunc(snapshot.Transcript, func(item core.CanonicalTranscriptItem) bool {
+		user, ok := item.Body.(core.CanonicalTranscriptBodyUser)
+		return ok && user.Words != nil
+	})
 }
 
 func carriesMessages(snapshot *core.CanonicalSessionSnapshot) bool {
@@ -2255,6 +2266,14 @@ func readVerifiedZipCancellable(path string, retention payloadRetention, cancell
 				return verifiedZipContents{}, fmt.Errorf("archive schema %d requires a system line with its words",
 					core.ArchiveSchemaVersionNoticeWords)
 			}
+			if manifest.SchemaVersion < core.ArchiveSchemaVersionReplyWords && carriesReplyWords(&snapshot) {
+				return verifiedZipContents{}, fmt.Errorf("a reply's words require archive schema %d",
+					core.ArchiveSchemaVersionReplyWords)
+			}
+			if manifest.SchemaVersion == core.ArchiveSchemaVersionReplyWords && !carriesReplyWords(&snapshot) {
+				return verifiedZipContents{}, fmt.Errorf("archive schema %d requires a reply with its words",
+					core.ArchiveSchemaVersionReplyWords)
+			}
 			if canonicalSession != nil {
 				return verifiedZipContents{}, errors.New("archive contains duplicate canonical session payloads")
 			}
@@ -2433,7 +2452,8 @@ func parseArchiveManifest(manifestBytes []byte) (core.ArchiveManifest, error) {
 		core.ArchiveSchemaVersionPromptContext,
 		core.ArchiveSchemaVersionQuotaInput,
 		core.ArchiveSchemaVersionUncertainSteering,
-		core.ArchiveSchemaVersionNoticeWords:
+		core.ArchiveSchemaVersionNoticeWords,
+		core.ArchiveSchemaVersionReplyWords:
 	default:
 		return core.ArchiveManifest{}, fmt.Errorf("incompatible Mjolnir archive schema %d; this build requires schema %d",
 			header.SchemaVersion, core.ArchiveSchemaVersion)
@@ -2546,6 +2566,7 @@ func validateManifest(manifest *core.ArchiveManifest) error {
 		schema == core.ArchiveSchemaVersionQuotaInput ||
 		schema == core.ArchiveSchemaVersionUncertainSteering ||
 		schema == core.ArchiveSchemaVersionNoticeWords ||
+		schema == core.ArchiveSchemaVersionReplyWords ||
 		schema == core.ArchiveSchemaVersionPromptContext ||
 		schema == core.ArchiveSchemaVersionNativeUse ||
 		schema == core.ArchiveSchemaVersionMailbox ||

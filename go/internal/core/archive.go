@@ -120,6 +120,12 @@ const ArchiveSchemaVersionUncertainSteering uint32 = 18
 // schema whatever else it carries.
 const ArchiveSchemaVersionNoticeWords uint32 = 19
 
+// ArchiveSchemaVersionReplyWords: the user's reply to a question carries its
+// words. Builds that read schema 19 decode the canonical user body strictly
+// and reject the field, so an archive that carries any such words declares
+// this schema whatever else it carries.
+const ArchiveSchemaVersionReplyWords uint32 = 20
+
 // MjolnirRefNamespace holds Mjolnir's private Git refs: review baselines,
 // review points and reviewed trees. They are bookkeeping, never pushed, and
 // some name a bare tree.
@@ -1035,6 +1041,9 @@ type CanonicalTranscriptBodyMessage struct {
 type CanonicalTranscriptBodyUser struct {
 	// Content holds ACP content blocks in their JSON representation.
 	Content []json.RawMessage `json:"content"`
+	// Words is the text in pieces, as TranscriptBodyUser keeps it. An archive
+	// that holds any declares ArchiveSchemaVersionReplyWords.
+	Words *l10n.Message `json:"words,omitempty"`
 }
 
 type CanonicalTranscriptBodyAgent struct {

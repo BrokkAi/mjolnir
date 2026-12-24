@@ -159,6 +159,12 @@
     "push destinations": {
       "none": "aucun"
     },
+    "question reply": {
+      "Accepted": "Accepté",
+      "Cancelled": "Annulé",
+      "Skipped": "Ignoré",
+      "[hidden]": "[masqué]"
+    },
     "queued command kind": {
       "config": "configuration",
       "prompt": "prompt"
@@ -768,6 +774,8 @@
       "other": "il y a %d s"
     },
     "%s": "%s",
+    "%s\n\n%s": "%s\n\n%s",
+    "%s\n%s": "%s\n%s",
     "%s\nRunning · %s": "%s\nEn cours · %s",
     "%s  %s  %s": "%s  %s  %s",
     "%s  %s  (choices: %s)": "%s  %s  (choix : %s)",
