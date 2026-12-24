@@ -4168,6 +4168,7 @@
     "This settings page no longer exists.": "Esta página de configuración ya no existe.",
     "This sub-agent has stopped; its conversation is read-only.": "Este subagente se detuvo; su conversación es de solo lectura.",
     "This sub-agent left no transcript.": "Este subagente no dejó ninguna transcripción.",
+    "This target cannot attach directories. The session starts without these: %s": "Este destino no puede adjuntar directorios. La sesión se inicia sin estos: %s",
     "This target kind cannot share a build cache.": "Este tipo de destino no puede compartir una caché de compilación.",
     "This transition is owned by the daemon; select another session.": "Esta transición pertenece al daemon; selecciona otra sesión.",
     "This worker does not support /clear; update the worker or start a new session": "Este worker no admite /clear; actualiza el worker o inicia una sesión nueva",
