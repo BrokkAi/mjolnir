@@ -71,3 +71,49 @@ func TestARuntimeWarningKeepsItsWordsInTheRelayJournal(t *testing.T) {
 		t.Errorf("the journal's warnings read in French %q", worded)
 	}
 }
+
+// A line whose text and words do not fit one event together keeps the whole
+// English text and no words; one whose text alone does not fit is shortened
+// as a line without words is.
+func TestAnOversizedLineIsRecordedInEnglishAlone(t *testing.T) {
+	relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
+	fits := strings.Repeat("x", core.RelayEventByteBudget*3/4) + " the end"
+	tooLong := strings.Repeat("y", core.RelayEventByteBudget*3/2) + " the end"
+	notice := l10n.Msg("prompt failed: %s", fits)
+	for _, observation := range []core.RelayObservation{
+		core.RelayWarningOf(l10n.Msg("prompt failed: %s", fits)),
+		core.RelayObservationNotice{Message: notice.English(), Words: &notice},
+		core.RelayWarningOf(l10n.Msg("prompt failed: %s", tooLong)),
+		core.RelayObservationWarning{Message: "prompt failed: " + tooLong},
+	} {
+		if _, err := relay.RecordObservation(observation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var lines []string
+	for _, event := range retainedEvents(relay) {
+		switch line := event.Observation.(type) {
+		case core.RelayObservationWarning:
+			if line.Words != nil {
+				t.Error("an oversized warning kept its words")
+			}
+			lines = append(lines, line.Message)
+		case core.RelayObservationNotice:
+			if line.Words != nil {
+				t.Error("an oversized notice kept its words")
+			}
+			lines = append(lines, line.Message)
+		}
+	}
+	if len(lines) != 4 {
+		t.Fatalf("the journal holds %d lines, want 4", len(lines))
+	}
+	for index, line := range lines[:2] {
+		if line != "prompt failed: "+fits {
+			t.Errorf("line %d holds %d bytes, want the whole text of %d", index, len(line), len("prompt failed: "+fits))
+		}
+	}
+	if lines[2] != lines[3] || !strings.Contains(lines[2], "mj truncated") {
+		t.Errorf("a line too long by itself holds %d bytes, want the %d a line without words keeps", len(lines[2]), len(lines[3]))
+	}
+}
