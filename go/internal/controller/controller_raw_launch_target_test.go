@@ -61,7 +61,7 @@ func TestWindowsRawLaunchCleanupUsesPublishedWorker(t *testing.T) {
 func TestWindowsLaunchControlAndDestroyKeepAPercentPath(t *testing.T) {
 	const isolated = "MJ_TEST_WINDOWS_PERCENT_PATH"
 	if os.Getenv(isolated) == "" {
-		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	digest := strings.Repeat("b", 64)
