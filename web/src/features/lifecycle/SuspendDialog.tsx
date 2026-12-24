@@ -370,7 +370,7 @@ export function SuspendDialog({
                       className="mt-0.5 size-4 shrink-0"
                     />
                     <span>
-                      {t('I understand these untracked files, nested repositories, stashes and keep files will be discarded.')}
+                      {t('I understand all untracked files, nested repositories, stashes and keep files across this session (all repositories and linked worktrees), including unreadable or newly changed files, will be discarded.')}
                     </span>
                   </label>
                 )}

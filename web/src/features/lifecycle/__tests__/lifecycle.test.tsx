@@ -162,7 +162,7 @@ describe('Session lifecycle dialogs', () => {
 
     fireEvent.click(
       screen.getByRole('checkbox', {
-        name: /untracked files, nested repositories, stashes and keep files will be discarded/,
+        name: /^I understand all untracked files/,
       }),
     );
     fireEvent.click(
@@ -197,7 +197,7 @@ describe('Session lifecycle dialogs', () => {
     await screen.findByText('/repo/scratch.txt');
     const button = screen.getByRole('button', { name: 'Suspend session' });
     expect(button).toBeDisabled();
-    fireEvent.click(screen.getByRole('checkbox', { name: /these untracked files, nested repositories/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /^I understand all untracked files/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will be aborted/ }));
     fireEvent.click(button);
     const retry = await screen.findByRole('button', { name: 'Interrupt & suspend' });
@@ -221,7 +221,7 @@ describe('Session lifecycle dialogs', () => {
     render(<SessionActionModal />);
     openModal('suspend');
     await screen.findByText('/repo/scratch.txt');
-    const checkbox = screen.getByRole('checkbox', { name: /these untracked files, nested repositories/ });
+    const checkbox = screen.getByRole('checkbox', { name: /^I understand all untracked files/ });
     fireEvent.click(checkbox);
     fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will be aborted/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
@@ -254,7 +254,7 @@ describe('Session lifecycle dialogs', () => {
     expect(screen.getByText('.claude/worktrees/x/scratch.txt (nested repository)')).toBeInTheDocument();
     expect(screen.getByText('This session')).toBeInTheDocument();
     expect(screen.getByText('Review')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('checkbox', { name: /these untracked files, nested repositories/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /^I understand all untracked files/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will be aborted/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /Interrupt active work/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
