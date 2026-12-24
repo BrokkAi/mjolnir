@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
@@ -78,7 +79,7 @@ func ownerTestStateWithReviewer(child core.SessionState) core.StateState {
 // session has not ended while it is there.
 // Hard-won: pre-push review of 2ac022d85/4aaf9274c: a reviewer whose worker start was being retried was reported ended
 func TestAReviewerChildPassingThroughStartupCleanupHasNotEnded(t *testing.T) {
-	step := func(from, to core.SessionState) (string, bool) {
+	step := func(from, to core.SessionState) (l10n.Message, bool) {
 		before := ownerTestStateWithReviewer(from)
 		after := ownerTestStateWithReviewer(to)
 		return reviewerChildEnd(&before, "child", after.Sessions.GetShared("child"))
@@ -90,7 +91,7 @@ func TestAReviewerChildPassingThroughStartupCleanupHasNotEnded(t *testing.T) {
 		t.Fatalf("StartupCleanup to Running ended the reviewer: %q", reason)
 	}
 	// Cleanup that gives up does end it.
-	if reason, ok := step(core.SessionStateStartupCleanup, core.SessionStateError); !ok || !strings.Contains(reason, "ended") {
+	if reason, ok := step(core.SessionStateStartupCleanup, core.SessionStateError); !ok || !strings.Contains(reason.English(), "ended") {
 		t.Fatalf("StartupCleanup to Error = %q, %v; want an ended reason", reason, ok)
 	}
 	if _, ok := step(core.SessionStateRunning, core.SessionStateStopped); !ok {
@@ -112,7 +113,7 @@ func TestCredentialStagingChangesAreObservedWithoutRecordChanges(t *testing.T) {
 	active := ownerTestSession("active", "workspace", core.SessionStateRunning)
 	active.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
 	state.Sessions.Insert(active.ID, active)
-	owner := ownerTestState(t, controller.Controller{Config: core.DefaultConfig(), State: state}, func(string, string) {})
+	owner := ownerTestState(t, controller.Controller{Config: core.DefaultConfig(), State: state}, func(string, l10n.Message) {})
 	inputs := owner.pollableWorkerInputs()
 	if staged := inputs.stagedCredentialsWithCache(nil, nil, false); len(staged) != 0 {
 		t.Fatalf("staged = %v, want none", staged)
@@ -146,7 +147,7 @@ func TestCredentialPreparationCannotInstallAfterOwnershipOrConfigChanges(t *test
 	active := ownerTestSession("active", "workspace", core.SessionStateRunning)
 	active.Target = core.TargetLocatorLocalBare{WorkerRoot: "/worker"}
 	state.Sessions.Insert(active.ID, active)
-	owner := ownerTestState(t, controller.Controller{Config: core.DefaultConfig(), State: state}, func(string, string) {})
+	owner := ownerTestState(t, controller.Controller{Config: core.DefaultConfig(), State: state}, func(string, l10n.Message) {})
 	inputs := owner.pollableWorkerInputs()
 	if inputs != owner.pollableWorkerInputs() {
 		t.Fatal("unchanged input records retain publication identity")
@@ -222,7 +223,7 @@ func TestCredentialFanoutRevalidatesOnlyTheSessionWhoseRecordChanged(t *testing.
 		record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/worker", id))}
 		state.Sessions.Insert(id, record)
 	}
-	owner := ownerTestState(t, controller.Controller{Config: core.DefaultConfig(), State: state}, func(string, string) {})
+	owner := ownerTestState(t, controller.Controller{Config: core.DefaultConfig(), State: state}, func(string, l10n.Message) {})
 	prepared := owner.pollableWorkerInputs()
 	closing := closingSnapshot{}
 	published := async.NewWatchCell([]core.CredentialSyncTarget{})
@@ -255,7 +256,7 @@ func TestPollingVisitsNoHistoricalRecordsAtAnyHistorySize(t *testing.T) {
 		active := ownerTestSession("active", "workspace", core.SessionStateRunning)
 		active.Target = core.TargetLocatorLocalBare{WorkerRoot: "/worker"}
 		state.Sessions.Insert(active.ID, active)
-		owner := ownerTestState(t, controller.Controller{Config: core.DefaultConfig(), State: state}, func(string, string) {})
+		owner := ownerTestState(t, controller.Controller{Config: core.DefaultConfig(), State: state}, func(string, l10n.Message) {})
 		sessionruntime.TakePollabilityVisits()
 		held := owner.pollableWorkerInputs()
 		if held != owner.pollableWorkerInputs() {
@@ -307,10 +308,10 @@ func TestAReviewerChildsEndIsReportedOnceAndOtherSessionsNever(t *testing.T) {
 	type ended struct{ id, reason string }
 	var mu sync.Mutex
 	var reported []ended
-	owner := ownerTestState(t, controller.Controller{Config: core.DefaultConfig(), State: state}, func(id string, reason string) {
+	owner := ownerTestState(t, controller.Controller{Config: core.DefaultConfig(), State: state}, func(id string, reason l10n.Message) {
 		mu.Lock()
 		defer mu.Unlock()
-		reported = append(reported, ended{id, reason})
+		reported = append(reported, ended{id, reason.English()})
 	})
 	stop := func(to core.SessionState) {
 		owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
@@ -353,7 +354,7 @@ func TestInPlaceMoveFencesCredentialSyncUntilRestartedOrCleared(t *testing.T) {
 	config.Targets["local-bare"] = core.TargetTemplateLocalBare{}
 	record.TargetTemplateID = "local-bare"
 	state.Sessions.Insert(core.LatchRelaySession, record)
-	owner := ownerTestState(t, controller.Controller{Config: config, State: state}, func(string, string) {})
+	owner := ownerTestState(t, controller.Controller{Config: config, State: state}, func(string, l10n.Message) {})
 	target := core.CredentialSyncTarget{
 		SessionID:    core.LatchRelaySession,
 		ProfileID:    "work",

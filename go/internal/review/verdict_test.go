@@ -40,7 +40,7 @@ func TestBlockedReportTakesPrecedenceOverPartialFindings(t *testing.T) {
 		"\n> **Review BLOCKED:** git hung\n- [P2] partial": "git hung\n- [P2] partial",
 		"`Review incomplete`: `git` hung":                  "`git` hung",
 	} {
-		if got := ReviewOutputVerdict(raw); got != (core.ReviewVerdictFailed{Reason: want}) {
+		if got, ok := ReviewOutputVerdict(raw).(core.ReviewVerdictFailed); !ok || got.Reason != want {
 			t.Errorf("%q: %#v", raw, got)
 		}
 	}

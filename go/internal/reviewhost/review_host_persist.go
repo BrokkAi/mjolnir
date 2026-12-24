@@ -211,14 +211,14 @@ func (s *HostState) StateSaved(sessionID string, completion PersistenceCompletio
 		}
 		delete(s.AwaitingCapturePersistence, key)
 		if result != nil {
-			s.Fail(key, result.Error())
+			s.Fail(key, l10n.Msg("%s", result))
 		} else {
 			s.Run(key, requests)
 		}
 	case PersistenceCompletionLaunchChild:
 		if result != nil {
 			if slot, held := s.Reviews[key]; held {
-				s.RoleFailed(sessionID, slot.Epoch, completion.Role, nil, result.Error())
+				s.RoleFailed(sessionID, slot.Epoch, completion.Role, nil, l10n.Msg("%s", result))
 			}
 			return
 		}

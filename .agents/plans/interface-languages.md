@@ -213,6 +213,10 @@ To see it today: set `language = "fr"` in `config.toml`, start `mj` (or open the
   Rationale: the last part of #2357. Both columns are nullable and form a compatible migration: what an older daemon writes has no language and no words, and reads in English. `Subscription` is decoded strictly by older readers, so the language is not in it.
   Date/Author: 2026-12-24, Claude.
 
+- Decision: why a reviewer failed is worded for the person who reads a finished review. A failure's reason is an `l10n.Message` from the code that finds it to the review driver, and `core.ReviewFailureOf` makes the verdict from it: `reason` stays the English text and `words` sits beside it, in the driver's saved state and in `review_reports.verdict`. `GET /sessions/{id}/reviews` answers with the reason in the caller's language and without the words (`core.ReviewVerdictIn`). An error's text and the reviewer's own words stay as they were reported. The verdict sent to an agent is English and carries no words.
+  Rationale: the first part of #2447. A verdict is decoded leniently wherever it is stored or sent, so an older reader ignores `words`. They are in the verdict's JSON and not beside the column because a daemon that takes over a running review writes the column again from the driver's saved state.
+  Date/Author: 2026-12-24, Claude.
+
 - Decision: the canonical (archive) transcript body does not carry `Words`. `CanonicalTranscriptBodySystem` is decoded strictly, and archives move between hosts that may run different builds, so adding a field there would make an older build refuse the archive. A conversation restored from an archive shows its recorded notices in English.
   Rationale: a one-way degradation of old history is better than an archive an older host cannot read; revisit when archives gain a versioned field.
   Date/Author: 2026-12-11, Claude.

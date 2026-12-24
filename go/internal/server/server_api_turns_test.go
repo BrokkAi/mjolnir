@@ -560,7 +560,7 @@ func TestFinishedReviewApiReturnsReviewerOutputAfterTheChildIsGone(t *testing.T)
 		UserMessages: []core.UserMessage{},
 		Declined:     []core.ReviewOverride{},
 		Brief:        nil,
-	}, "api-review", 1)
+	}, "api-review", 2)
 	baseCommit, headCommit, baselineTree := "basecommit", "headcommit", "before"
 	driver.DeltaCaptured([]core.RepoDelta{{
 		Root:         "/workspace/app",
@@ -572,6 +572,9 @@ func TestFinishedReviewApiReturnsReviewerOutputAfterTheChildIsGone(t *testing.T)
 	}})
 	command := driver.Snapshot().Roles[0].CommandID
 	driver.RoleTurnCompleted(command, child.ID, "The parser drops queued input.")
+	ended := l10n.Msg("the reviewer's session ended (%s): %s", "error", "the harness exited")
+	failedChild := "review-child-2"
+	driver.RoleFailed("reviewer-2", &failedChild, ended)
 	activeReview, model, effort := "api-review", "gpt-6-terra", "xhigh"
 	state := core.TurnReviewState{
 		OpenReviews: []core.OpenReview{{
@@ -582,7 +585,7 @@ func TestFinishedReviewApiReturnsReviewerOutputAfterTheChildIsGone(t *testing.T)
 					Profile:        "codex",
 					Main:           core.ReviewModelSettings{Model: &model, Effort: &effort, FastMode: false},
 					Autoconfigured: false,
-				}},
+				}, {Profile: "claude"}},
 				Registrations: []core.ReviewerRegistration{{
 					Role:           "reviewer-1",
 					RequestKey:     "review-key",
@@ -643,6 +646,24 @@ func TestFinishedReviewApiReturnsReviewerOutputAfterTheChildIsGone(t *testing.T)
 		if err := json.Unmarshal(getWith(app, "/api/v1/sessions/session-1/reviews", headers).Body.Bytes(), &response); err != nil {
 			t.Fatalf("%s: a client cannot read the review: %v", language, err)
 		}
+		// So does the verdict of a reviewer that failed.
+		failure := l10n.Msg("%s: %s", l10n.Msg("Reviewer %d (session %s)", 2, failedChild), ended).In(l10n.For(language))
+		turnsRequireJSON(t, worded, `{"verdict":"failed","reason":`+string(mustMarshal(t, failure))+`}`, "review", "roles", 1, "verdict")
+	}
+	// A verdict stored without its words, or whose words no longer say its
+	// reason, reads as it was stored.
+	for _, stored := range []string{
+		`{"verdict":"failed","reason":"stored reason"}`,
+		`{"verdict":"failed","reason":"stored reason","words":{"format":"the reviewer returned an empty report"}}`,
+	} {
+		connection, err := store.OpenConnection(database)
+		must(err)
+		_, err = connection.Exec("UPDATE review_reports SET verdict = ?1 WHERE role = 'reviewer-2'", stored)
+		must(err)
+		must(connection.Close())
+		headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": "fr"}
+		body := mustParse(t, getWith(app, "/api/v1/sessions/session-1/reviews", headers).Body.String())
+		turnsRequireJSON(t, body, `{"verdict":"failed","reason":"stored reason"}`, "review", "roles", 1, "verdict")
 	}
 
 	response = turnsGet(app, "/api/v1/sessions/session-1/reviews?review=missing")

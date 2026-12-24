@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -1186,7 +1187,7 @@ func settleChild(ctx context.Context, state *RuntimeState, backend *ApiBackend, 
 			err = state.ReviewHost().ReviewerFinished(ctx, relation.ParentSessionID, childID, answer)
 		} else {
 			err = state.ReviewHost().ReviewerEndedWithoutHandback(ctx, relation.ParentSessionID, childID,
-				fmt.Sprintf("the reviewer's turn ended (%s) without a handback", outcome.Outcome))
+				l10n.Msg("the reviewer's turn ended (%s) without a handback", outcome.Outcome))
 		}
 		if err != nil {
 			return nil, err
