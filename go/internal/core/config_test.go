@@ -192,7 +192,7 @@ func TestAContainerTargetWithoutAnImageUsesTheDefaultAndNamesUnknownKeys(t *test
 	if got := newlyUnknownTargetKeys("r4-unknown-keys", "podman", table); len(got) != 0 {
 		t.Fatalf("each unknown key is reported once: %v", got)
 	}
-	bare := map[string]any{"kind": "bare", "machine": "box", "permissions": "guardian"}
+	bare := map[string]any{"kind": "bare", "machine": "box", "permissions": "guardian", "writable_paths": []any{}}
 	if got := newlyUnknownTargetKeys("r4-bare", "bare", bare); len(got) != 0 {
 		t.Fatalf("bare unknown keys %v", got)
 	}
@@ -2140,6 +2140,44 @@ func TestRawSSHPermissionsAreRequiredAndPodmanRejectsThem(t *testing.T) {
 
 	configTestWrite(t, path, "version = 1\n[targets.builder]\nkind = \"ssh-podman\"\nhost = \"builder\"\npermissions = \"guardian\"\nimage = \"example.invalid/agent:latest\"\n")
 	configTestContains(t, configTestLoadError(t, path), "only applies to a bare runtime")
+}
+
+func TestWritablePathsBelongToBareRuntimesAndSurviveSaving(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	config := configTestSampleConfig()
+	prefix := defaultNamedMachinePrefix()
+	config.Targets = map[string]TargetTemplate{
+		"builder": TargetTemplateSshBare{SSH: SshConnection{Host: "builder"}, Permissions: PermissionModeGuardian,
+			WorkspacePrefix: prefix, WritablePaths: []string{"/srv/data", "~/.cache/tool"}},
+		"winbox": TargetTemplateSshBare{SSH: SshConnection{Host: "winbox", Os: SshHostOsWindows}, Permissions: PermissionModeGuardian,
+			WorkspacePrefix: prefix, WritablePaths: []string{`D:\data`, `\\server\share`, `~\cache`}},
+		"localhost": TargetTemplateLocalBare{WritablePaths: []string{"~/.cache/tool"}},
+	}
+	configTestSave(t, config, path)
+	loaded := configTestLoad(t, path)
+	if !reflect.DeepEqual(loaded.Targets, config.Targets) {
+		t.Fatalf("targets changed across a save:\n%#v\n%#v", loaded.Targets, config.Targets)
+	}
+
+	const machines = "\n[machines.builder]\nkind = \"ssh\"\nhost = \"builder\"\n[machines.winbox]\nkind = \"ssh\"\nhost = \"winbox\"\nos = \"windows\"\n"
+	for _, refused := range []struct{ machine, kind, path, want string }{
+		{"builder", "podman", "/srv/data", "only applies to a bare runtime"},
+		{"builder", "bare", "srv/data", "must be absolute"},
+		{"builder", "bare", "~", "must be absolute"},
+		{"builder", "bare", "~/", "must be absolute"},
+		{"builder", "bare", "~other/data", "must be absolute"},
+		{"builder", "bare", `D:\data`, "must be absolute"},
+		{"builder", "bare", `~\data`, "must be absolute"},
+		{"builder", "bare", "~/../other", "must not contain .."},
+		{"winbox", "bare", "/srv/data", "must be absolute"},
+		{"winbox", "bare", `D:\data\..\other`, "must not contain .."},
+	} {
+		configTestWrite(t, path, fmt.Sprintf("version = %d\n[targets.box]\nkind = %q\nmachine = %q\nwritable_paths = [%q]\n%s",
+			ConfigVersion, refused.kind, refused.machine, refused.path, machines))
+		if message := configTestLoadError(t, path); !strings.Contains(message, refused.want) {
+			t.Errorf("%s %s %q: %s", refused.machine, refused.kind, refused.path, message)
+		}
+	}
 }
 
 func TestMissingConfigUsesCleanV1Defaults(t *testing.T) {

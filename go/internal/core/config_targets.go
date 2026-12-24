@@ -1275,8 +1275,8 @@ type TargetTemplate interface {
 	// matter when a session is launched.
 	//
 	// Build cache settings are captured at provisioning. RAM admission
-	// policy is consulted for future launches. Both may be edited while a
-	// session is running.
+	// policy and writable paths are consulted for future launches. All may be
+	// edited while a session is running.
 	WithoutLaunchOnlySettings() TargetTemplate
 	ExecutionPolicy() ExecutionPolicy
 	// PermissionMode is the approval behavior of a target that runs the
@@ -1303,7 +1303,12 @@ type TargetTemplate interface {
 	MarshalJSON() ([]byte, error)
 }
 
-type TargetTemplateLocalBare struct{}
+type TargetTemplateLocalBare struct {
+	// WritablePaths is directories of the machine that an agent working
+	// under configured approvals may write beside its project: absolute, or
+	// starting with `~/` for the login's home there.
+	WritablePaths []string
+}
 
 type TargetTemplateLocalPodman struct {
 	ContainerTemplate ContainerTemplate
@@ -1332,6 +1337,8 @@ type TargetTemplateSshBare struct {
 	SSH             SshConnection
 	Permissions     PermissionMode
 	WorkspacePrefix string
+	// WritablePaths is described on TargetTemplateLocalBare.
+	WritablePaths []string
 }
 
 type TargetTemplateSshPodman struct {
@@ -1453,6 +1460,15 @@ func targetTemplateKindName(t TargetTemplate) string {
 }
 
 func targetTemplateWithoutLaunchOnlySettings(t TargetTemplate) TargetTemplate {
+	switch bare := t.(type) {
+	case TargetTemplateLocalBare:
+		bare.WritablePaths = nil
+		return bare
+	case TargetTemplateSshBare:
+		bare.WritablePaths = nil
+		return bare
+	default:
+	}
 	container := t.Container()
 	if container == nil {
 		return t
@@ -1461,6 +1477,35 @@ func targetTemplateWithoutLaunchOnlySettings(t TargetTemplate) TargetTemplate {
 	stripped.BuildCache = nil
 	stripped.MemoryHardLimit = nil
 	return t.withContainer(stripped)
+}
+
+// TargetWritablePaths is a bare target's writable_paths; nil for a target of
+// another kind, which has none.
+func TargetWritablePaths(t TargetTemplate) []string {
+	switch t := t.(type) {
+	case TargetTemplateLocalBare:
+		return t.WritablePaths
+	case TargetTemplateSshBare:
+		return t.WritablePaths
+	default:
+		return nil
+	}
+}
+
+// validateWritablePaths refuses a path that does not name one directory on a
+// machine running os.
+func validateWritablePaths(id string, os SshHostOs, paths []string) error {
+	for _, path := range paths {
+		rest, home := HomeRelativeForSSH(os, path)
+		if home && len(ComponentsForSSH(os, rest)) == 0 || !home && !IsAbsoluteIncludingUNCForSSH(os, path) {
+			return l10n.NewError("target %s: writable path %s must be absolute on that machine or start with ~/ and name a directory below the home directory",
+				debugString(id), debugString(path))
+		}
+		if slices.Contains(ComponentsForSSH(os, path), "..") {
+			return l10n.NewError("target %s: writable path %s must not contain ..", debugString(id), debugString(path))
+		}
+	}
+	return nil
 }
 
 func targetTemplateExecutionPolicy(t TargetTemplate) ExecutionPolicy {
@@ -1533,7 +1578,7 @@ func targetTemplateValidate(t TargetTemplate, id string) error {
 	}
 	switch t := t.(type) {
 	case TargetTemplateLocalBare:
-		return nil
+		return validateWritablePaths(id, t.HostOS(), t.WritablePaths)
 	case TargetTemplateLocalPodman:
 		if err := t.ContainerTemplate.validate(id); err != nil {
 			return err
@@ -1559,6 +1604,9 @@ func targetTemplateValidate(t TargetTemplate, id string) error {
 		return nil
 	case TargetTemplateSshBare:
 		if err := t.SSH.validate(id); err != nil {
+			return err
+		}
+		if err := validateWritablePaths(id, t.HostOS(), t.WritablePaths); err != nil {
 			return err
 		}
 		return validateWorkspacePrefix(t.WorkspacePrefix, "target template %s has an unsafe workspace prefix", debugString(id))
@@ -1617,6 +1665,7 @@ func marshalTargetTemplateJSON(t TargetTemplate) ([]byte, error) {
 	object.field("kind", t.KindName())
 	switch t := t.(type) {
 	case TargetTemplateLocalBare:
+		object.fieldUnless(len(t.WritablePaths) == 0, "writable_paths", t.WritablePaths)
 	case TargetTemplateLocalPodman:
 		object.flatten(t.ContainerTemplate)
 	case TargetTemplateLocalDocker:
@@ -1636,6 +1685,7 @@ func marshalTargetTemplateJSON(t TargetTemplate) ([]byte, error) {
 		object.flatten(t.SSH)
 		object.field("permissions", t.Permissions)
 		object.field("workspace_prefix", t.WorkspacePrefix)
+		object.fieldUnless(len(t.WritablePaths) == 0, "writable_paths", t.WritablePaths)
 	case TargetTemplateSshPodman:
 		object.flatten(t.SSH)
 		object.flatten(t.ContainerTemplate)
@@ -1668,6 +1718,13 @@ func UnmarshalTargetTemplateJSON(data []byte) (TargetTemplate, error) {
 		err := json.Unmarshal(data, &value)
 		return value, err
 	}
+	writablePaths := func() ([]string, error) {
+		var value struct {
+			WritablePaths []string `json:"writable_paths"`
+		}
+		err := json.Unmarshal(data, &value)
+		return value.WritablePaths, err
+	}
 	sshContainer := func() (SshConnection, ContainerTemplate, error) {
 		connection, err := ssh()
 		if err != nil {
@@ -1678,7 +1735,8 @@ func UnmarshalTargetTemplateJSON(data []byte) (TargetTemplate, error) {
 	}
 	switch kind {
 	case "local-bare":
-		return TargetTemplateLocalBare{}, nil
+		paths, err := writablePaths()
+		return TargetTemplateLocalBare{WritablePaths: paths}, err
 	case "local-podman":
 		value, err := container()
 		return TargetTemplateLocalPodman{ContainerTemplate: value}, err
@@ -1717,7 +1775,8 @@ func UnmarshalTargetTemplateJSON(data []byte) (TargetTemplate, error) {
 				return nil, err
 			}
 		}
-		return value, nil
+		value.WritablePaths, err = writablePaths()
+		return value, err
 	case "ssh-podman":
 		connection, value, err := sshContainer()
 		return TargetTemplateSshPodman{SSH: connection, ContainerTemplate: value}, err

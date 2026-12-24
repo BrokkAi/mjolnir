@@ -588,9 +588,8 @@ func reviewerWorkspaceDirectories(config *core.WorkerLaunchConfig) []string {
 }
 
 // acpAdditionalDirectories is the directories one ACP session may write, as
-// the bridge receives them: the launch's workspace roots, a borrowed child's
-// preserved owner roots (WritableDirectories, absent for Muse, which takes a
-// single root), and the project-memory replica.
+// the bridge receives them: the launch's workspace roots, its
+// WritableDirectories (absent for Muse, which takes a single root), and the project-memory replica.
 func acpAdditionalDirectories(config *core.WorkerLaunchConfig) []string {
 	directories := slices.Clone(config.AdditionalDirectories)
 	if config.Harness != core.HarnessKindMuse {
@@ -606,6 +605,20 @@ func acpAdditionalDirectories(config *core.WorkerLaunchConfig) []string {
 		directories = append(directories, config.ProjectMemory.Root)
 	}
 	return directories
+}
+
+// existingDirectories splits paths into the directories this machine has and
+// the paths it does not. An adapter can refuse a whole session over one
+// additional directory that does not exist (#1939).
+func existingDirectories(paths []string) (existing, missing []string) {
+	for _, path := range paths {
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
+			existing = append(existing, path)
+		} else {
+			missing = append(missing, path)
+		}
+	}
+	return existing, missing
 }
 
 func resolveRelativeWorkerRoot(root string, base string) string {

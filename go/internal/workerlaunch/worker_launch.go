@@ -344,16 +344,28 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	if err != nil {
 		return fail(err)
 	}
-	_, windowsTarget := targets.WindowsTargetOf(backend)
-	if windowsTarget && profile.Kind == core.HarnessKindCodex {
-		removed, err := workerstaging.FilterWindowsCodexFilesystemGrants(profileStage)
+	if profile.Kind == core.HarnessKindCodex {
+		removed, err := workerstaging.OmitCodexPathGrants(profileStage, backend)
 		if err != nil {
 			return fail(err)
 		}
 		if len(removed) > 0 {
-			slog.Info("omitted Linux filesystem grants from Windows Codex session", "session_id", sessionID, "paths", removed)
-			executor.NotifyNotice(l10n.F("Codex on Windows: omitted %d Linux filesystem grants (full list: daemon log): %s", len(removed), strings.Join(removed, ", ")))
+			slog.Info("omitted the profile's path grants, which name this machine's directories", "session_id", sessionID, "paths", removed)
+			// An unconstrained session is not limited by grants.
+			if launch.ExecutionPolicy == core.ExecutionPolicyConfiguredApprovals {
+				remedy := l10n.T("To allow a path there, add it to the runtime's writable directories in Settings.")
+				if _, container := backend.ContainerEndpoint(); container {
+					remedy = l10n.T("To give a container a directory, attach it to the session.")
+				}
+				executor.NotifyNotice(l10n.Count(len(removed),
+					"The Codex profile allows %d path on this machine, which does not apply to this session's runtime. %s Left out: %s",
+					"The Codex profile allows %d paths on this machine, which do not apply to this session's runtime. %s Left out: %s",
+					len(removed), remedy, strings.Join(removed, ", ")))
+			}
 		}
+	}
+	if paths := workerstaging.ConfiguredWritablePaths(config, session, launch.ExecutionPolicy); len(paths) > 0 && profile.Kind == core.HarnessKindMuse {
+		executor.NotifyNotice(l10n.F("Muse works in one directory, so it cannot use the runtime's writable directories: %s", strings.Join(paths, ", ")))
 	}
 	stagedProfile := StagedWorkerProfile{Settings: settings}
 	if awsSource != nil {

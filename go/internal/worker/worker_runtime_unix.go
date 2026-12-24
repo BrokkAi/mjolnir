@@ -46,6 +46,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -3751,16 +3752,19 @@ func prepareHarnessPrivateWithLoginTimeout(
 		return nil, err
 	}
 	setup, _ = freezeHandoff.take()
-	for _, notice := range preparedHarness.notices {
-		var recordErr error
+	recordNotice := func(notice l10n.Message) error {
+		var err error
 		relay.Write(func(guard *DurableRelay) {
 			// The line carries its words, so each reader sees it in their
 			// language.
-			_, recordErr = guard.RecordObservation(core.RelayObservationNotice{Message: notice.English(), Words: &notice})
+			_, err = guard.RecordObservation(core.RelayObservationNotice{Message: notice.English(), Words: &notice})
 		})
-		if recordErr != nil {
+		return err
+	}
+	for _, notice := range preparedHarness.notices {
+		if err := recordNotice(notice); err != nil {
 			preparedHarness.Release()
-			return nil, recordErr
+			return nil, err
 		}
 	}
 	if projectToolsRoots != nil && projectToolsApplied {
@@ -3797,12 +3801,21 @@ func prepareHarnessPrivateWithLoginTimeout(
 		dirConfig.ProjectMemory = &memory
 	}
 	dirEnvironment := maps.Clone(preparedHarness.environment)
-	sessionDirectories, err := boundedBlockingPreparationStep(ctx, &dirBudget, func(stepCtx context.Context) (resolvedSessionDirectories, error) {
+	type launchDirectories struct {
+		session           resolvedSessionDirectories
+		writable, missing []string
+	}
+	resolved, err := boundedBlockingPreparationStep(ctx, &dirBudget, func(stepCtx context.Context) (launchDirectories, error) {
 		if stepCtx.Err() != nil {
-			return resolvedSessionDirectories{}, errors.New("preparation cancelled before resolving session directories")
+			return launchDirectories{}, errors.New("preparation cancelled before resolving session directories")
 		}
-		return resolveSessionDirectories(&dirConfig, dirEnvironment), nil
+		var directories launchDirectories
+		directories.writable, directories.missing = existingDirectories(dirConfig.WritableDirectories)
+		dirConfig.WritableDirectories = directories.writable
+		directories.session = resolveSessionDirectories(&dirConfig, dirEnvironment)
+		return directories, nil
 	})
+	sessionDirectories := resolved.session
 	if err != nil {
 		if ctx.Err() != nil {
 			preparedHarness.Release()
@@ -3810,6 +3823,18 @@ func prepareHarnessPrivateWithLoginTimeout(
 		}
 		slog.Warn("could not resolve host mbx storage directories in time; continuing without extra mbx sandbox roots", "error", err)
 		sessionDirectories = resolveSessionDirectoriesWithHostMbx(config, preparedHarness.environment, false)
+	} else {
+		config.WritableDirectories = resolved.writable
+	}
+	if len(resolved.missing) != 0 {
+		notice := l10n.CountMsg(len(resolved.missing),
+			"This writable directory does not exist on the session's machine, so the agent was not given it: %s",
+			"These writable directories do not exist on the session's machine, so the agent was not given them: %s",
+			strings.Join(resolved.missing, ", "))
+		if err := recordNotice(notice); err != nil {
+			preparedHarness.Release()
+			return nil, err
+		}
 	}
 	accepted := setup
 	setup = nil

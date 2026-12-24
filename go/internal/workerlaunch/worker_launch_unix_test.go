@@ -167,10 +167,11 @@ func TestStageCandidatePreservesLiveFiles(t *testing.T) {
 	dir := t.TempDir()
 	source := filepath.Join(dir, "source")
 	workerLaunchMkdirAll(t, source)
-	workerLaunchWriteFile(t, filepath.Join(source, "config.toml"), "model = \"candidate\"\n")
+	workerLaunchWriteFile(t, filepath.Join(source, "config.toml"), "model = \"candidate\"\n[permissions.personal.filesystem]\n\"/home/user/cache\" = \"write\"\n")
 	workerLaunchWriteFile(t, filepath.Join(source, "auth.json"), `{"OPENAI_API_KEY":"test-key"}`)
 	config := core.DefaultConfig().WithLocalTargets()
 	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, source)
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{WritablePaths: []string{"~/cache/tool"}}
 	id := "55555555555555555555555555555555"
 	root := filepath.Join(dir, id)
 	workerLaunchMkdirAll(t, root)
@@ -259,6 +260,13 @@ func TestStageCandidatePreservesLiveFiles(t *testing.T) {
 	}
 	candidate := filepath.Join(root, core.ReloadCandidatesDir, "candidate")
 	launch := workerLaunchValue[core.WorkerLaunchConfig](t)(core.WorkerLaunchConfigRead(filepath.Join(candidate, "launch.json")))
+	// This machine's own paths apply to a session on it, a moved one included.
+	if staged := string(workerLaunchReadFile(t, filepath.Join(candidate, "profile", "config.toml"))); !strings.Contains(staged, "/home/user/cache") {
+		t.Fatalf("a local session lost its profile's path grant: %s", staged)
+	}
+	if want := workerLaunchValue[string](t)(core.ExpandLocal("~/cache/tool")); !slices.Equal(launch.WritableDirectories, []string{want}) {
+		t.Fatalf("writable directories = %q, want %q", launch.WritableDirectories, want)
+	}
 	memory := launch.ProjectMemory
 	if memory == nil {
 		t.Fatal("the candidate's launch has no project memory")
@@ -733,7 +741,10 @@ type windowsLaunchHost struct {
 	mu      sync.Mutex
 	archive []byte
 	launch  []byte
+	notices []string
 }
+
+func (h *windowsLaunchHost) NotifyNotice(message string) { h.notices = append(h.notices, message) }
 
 func (h *windowsLaunchHost) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	if command.Purpose == "inspect worker launch state" {
@@ -803,8 +814,12 @@ func (*windowsLaunchHost) PauseDeadline() *core.DeadlinePause { return core.Dead
 // A Windows worker binds no helper sockets, so a staged profile must not name
 // the Claude mailbox hook and Windows launch integration grants. Kimi history
 // registration remains gated until its live validation.
-func TestAWindowsSessionStagesMjolnirIntegrationsForClaudeOrKimi(t *testing.T) {
-	const test = "TestAWindowsSessionStagesMjolnirIntegrationsForClaudeOrKimi"
+//
+// Every harness is given the runtime's writable paths, with one below the home
+// directory left for the worker to resolve there. A Codex profile's grants on
+// this machine are left out, and the person is told.
+func TestAWindowsSessionStagesMjolnirIntegrationsAndItsOwnPaths(t *testing.T) {
+	const test = "TestAWindowsSessionStagesMjolnirIntegrationsAndItsOwnPaths"
 	const marker = "MJ_TEST_WINDOWS_STAGING"
 	if _, ok := os.LookupEnv(marker); !ok {
 		dir := t.TempDir()
@@ -817,13 +832,18 @@ func TestAWindowsSessionStagesMjolnirIntegrationsForClaudeOrKimi(t *testing.T) {
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
 	ctx := context.Background()
-	for index, kind := range []core.HarnessKind{core.HarnessKindClaude, core.HarnessKindKimi} {
+	for index, kind := range []core.HarnessKind{core.HarnessKindClaude, core.HarnessKindKimi, core.HarnessKindCodex} {
 		dir := t.TempDir()
 		profileHome := filepath.Join(dir, "profile")
 		workerLaunchMkdirAll(t, profileHome)
 		// The user's own settings and server list, which staging keeps.
 		workerLaunchWriteFile(t, filepath.Join(profileHome, "settings.json"), `{"model":"mine"}`)
 		workerLaunchWriteFile(t, filepath.Join(profileHome, "mcp.json"), `{"mcpServers":{"mine":{}}}`)
+		if kind == core.HarnessKindCodex {
+			workerLaunchWriteFile(t, filepath.Join(profileHome, "auth.json"), `{"OPENAI_API_KEY":"test-key"}`)
+			workerLaunchWriteFile(t, filepath.Join(profileHome, "config.toml"),
+				"model = \"mine\"\n[permissions.personal.filesystem]\n\"/home/user/cache\" = \"write\"\n")
+		}
 		config := core.DefaultConfig().WithLocalTargets()
 		config.Profiles["agent"] = core.NewHarnessProfile(kind, profileHome)
 		ssh := core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}
@@ -831,6 +851,7 @@ func TestAWindowsSessionStagesMjolnirIntegrationsForClaudeOrKimi(t *testing.T) {
 			SSH:             ssh,
 			Permissions:     core.PermissionModeGuardian,
 			WorkspacePrefix: ".local/share/hel/workspaces",
+			WritablePaths:   []string{"~/cache/tool", `D:\data`},
 		}
 		config.Targets["winbox"] = template
 		id := fmt.Sprintf("%02d666666666666666666666666666666", index)
@@ -896,6 +917,15 @@ func TestAWindowsSessionStagesMjolnirIntegrationsForClaudeOrKimi(t *testing.T) {
 		if kind == core.HarnessKindClaude {
 			own = unpacked["settings.json"]
 		}
+		if kind == core.HarnessKindCodex {
+			own = unpacked["config.toml"]
+			if strings.Contains(own, "/home/user/cache") {
+				t.Fatalf("the staged Codex config kept this machine's path: %s", own)
+			}
+			if len(host.notices) != 1 || !strings.Contains(host.notices[0], "/home/user/cache") {
+				t.Fatalf("notices = %q, want one naming the omitted path", host.notices)
+			}
+		}
 		if !strings.Contains(own, "mine") {
 			t.Fatalf("%v lost the user's own settings: %q", kind, own)
 		}
@@ -929,6 +959,9 @@ func TestAWindowsSessionStagesMjolnirIntegrationsForClaudeOrKimi(t *testing.T) {
 		}
 		if launch.HarnessRuntime != core.HarnessRuntimePolicyManaged {
 			t.Fatalf("%v: harness runtime %v", kind, launch.HarnessRuntime)
+		}
+		if want := []string{`cache\tool`, `D:\data`}; !slices.Equal(launch.WritableDirectories, want) {
+			t.Fatalf("%v: writable directories %q, want %q", kind, launch.WritableDirectories, want)
 		}
 		if launch.Cwd != `C:\Users\dev\repo` {
 			t.Fatalf("%v: cwd %q", kind, launch.Cwd)

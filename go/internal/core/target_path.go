@@ -237,6 +237,18 @@ func TextForSSH(os SshHostOs, path string) string {
 	panic("unclassified SSH host os " + string(os))
 }
 
+// HomeRelativeForSSH is what follows `~/` in a path below the login's home on
+// a target of the given operating system, or false for any other path. A
+// relative path in a worker's launch file names the same place, because the
+// worker starts in that home.
+func HomeRelativeForSSH(os SshHostOs, path string) (string, bool) {
+	rest, ok := strings.CutPrefix(path, "~/")
+	if !ok && os.IsWindows() {
+		rest, ok = strings.CutPrefix(path, `~\`)
+	}
+	return rest, ok
+}
+
 // ComponentsForSSH splits a target path without discarding dot components.
 // Empty components from roots and repeated separators are omitted.
 func ComponentsForSSH(os SshHostOs, path string) []string {
