@@ -344,6 +344,17 @@ or removed, or the worker does not say which one it was, `scan` lists the worker
 under the first target that reaches it and names the others. Adopt it with the
 `--target` whose settings match the ones it was created with.
 
+`scan` does not read where a Podman worker keeps its workspace, so `scan --json`
+always shows `container-layer` as its `workspace_storage`. `adopt` reads the
+container's mounts and records the volume or host directory it finds, whatever
+the target's current `workspace_storage` is. If it cannot read the mounts, it
+stops before it saves anything.
+
+A host directory made by a `host-helper` also needs its helper, which only the
+target's settings name. If `adopt` says that the target does not manage the
+workspace directory, run it again with a `--target` whose `workspace_storage` is
+a `host-helper` with the root the message names.
+
 Some workers on a bare SSH target do not record where their workspace is.
 `scan` and `adopt` then warn that Mjolnir assumes a path from the target's
 current `workspace_prefix`. If that setting has changed since the session was

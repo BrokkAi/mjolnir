@@ -152,7 +152,7 @@ func launchContainerDaemon(ctx context.Context, spec *containerSpec, priorUnpubl
 			slog.Info("kept existing container ports to preserve active workers or a pending daemon launch",
 				"container", spec.name, "pending_prior", pendingPrior)
 		} else {
-			removed, err := containerEngine(ctx, program, []string{"rm", "--force", containerID})
+			removed, err := changeContainer(ctx, program, []string{"rm", "--force", containerID}, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -554,7 +554,7 @@ func stopContainer(ctx context.Context, runtime core.DaemonRuntime, name string)
 	if !ok {
 		return errors.New("the daemon container has no engine") //l10n:ignore invariant: a container runtime always has an engine
 	}
-	output, err := containerEngine(ctx, program, []string{"stop", name})
+	output, err := changeContainer(ctx, program, []string{"stop", name}, nil)
 	if err != nil {
 		return err
 	}
@@ -890,16 +890,30 @@ func shortDigest(bytes []byte) string {
 	return core.LowerHex(digest[:])[:12]
 }
 
-// containerEngine runs the engine through core.RunBounded (Rust `engine`).
+// containerEngine runs an engine command that changes no container: one that
+// reads, or a pull. It ends with this process, however this process ends:
+// nobody would use its result, and a pull can go on for minutes.
 func containerEngine(ctx context.Context, program string, args []string) (core.ProcessOutput, error) {
-	return containerEngineWithEnv(ctx, program, args, nil)
+	return captureContainerEngine(program, args, nil, func(command *exec.Cmd) (core.ProcessOutput, error) {
+		return core.CaptureUntilOwnerExits(ctx, command, containerOutputLimit)
+	})
 }
 
-// containerEngineWithEnv is containerEngine with environment added (Rust
-// `engine_with_env`). It has no deadline of its own, because how long an
-// engine takes depends on the machine and the network: cancelling ctx stops
-// the command, and a slow one is announced.
-func containerEngineWithEnv(ctx context.Context, program string, args []string, environment [][2]string) (core.ProcessOutput, error) {
+// changeContainer runs an engine command that creates, starts, stops or
+// removes something, with environment added. It goes on when this process is
+// killed: Podman does this work in the command itself, and a container left
+// half started or half stopped can no longer be started.
+func changeContainer(ctx context.Context, program string, args []string, environment [][2]string) (core.ProcessOutput, error) {
+	return captureContainerEngine(program, args, environment, func(command *exec.Cmd) (core.ProcessOutput, error) {
+		return core.RunBounded(ctx, command, containerOutputLimit, time.Duration(math.MaxInt64))
+	})
+}
+
+// captureContainerEngine runs an engine command through capture. It has no
+// deadline of its own, because how long an engine takes depends on the machine
+// and the network: cancelling the caller's context stops the command, and a
+// slow one is announced.
+func captureContainerEngine(program string, args []string, environment [][2]string, capture func(*exec.Cmd) (core.ProcessOutput, error)) (core.ProcessOutput, error) {
 	command := exec.Command(program, args...)
 	if len(environment) > 0 {
 		command.Env = os.Environ()
@@ -911,7 +925,7 @@ func containerEngineWithEnv(ctx context.Context, program string, args []string, 
 		startupNotice(l10n.F("Mjolnir is still waiting for `%s`.", program+" "+args[0]))
 	})
 	defer slow.Stop()
-	output, err := core.RunBounded(ctx, command, containerOutputLimit, time.Duration(math.MaxInt64))
+	output, err := capture(command)
 	if err != nil {
 		return core.ProcessOutput{}, l10n.Errorf("run %s: %w", program, err)
 	}
@@ -961,7 +975,7 @@ func removeIdlePredecessors(ctx context.Context, program string, spec *container
 		if running && count > 1 {
 			return l10n.Errorf("an earlier daemon container %s still runs workers; finish or destroy those sessions before changing the daemon container", name)
 		}
-		removed, err := containerEngine(ctx, program, []string{"rm", "--force", id})
+		removed, err := changeContainer(ctx, program, []string{"rm", "--force", id}, nil)
 		if err != nil {
 			return err
 		}
@@ -1016,7 +1030,7 @@ func ensureContainerRunning(ctx context.Context, program string, spec *container
 		if running {
 			return nil
 		}
-		started, err := containerEngine(ctx, program, []string{"start", id})
+		started, err := changeContainer(ctx, program, []string{"start", id}, nil)
 		if err != nil {
 			return err
 		}
@@ -1027,7 +1041,7 @@ func ensureContainerRunning(ctx context.Context, program string, spec *container
 		slog.Info("restarted the daemon container", "container", spec.name)
 		return nil
 	}
-	volume, err := containerEngine(ctx, program, []string{"volume", "create", spec.volume})
+	volume, err := changeContainer(ctx, program, []string{"volume", "create", spec.volume}, nil)
 	if err != nil {
 		return err
 	}
@@ -1035,7 +1049,7 @@ func ensureContainerRunning(ctx context.Context, program string, spec *container
 		exit, stderr := engineExit(&volume)
 		return l10n.Errorf("%s could not create data volume %s (%s): %s", program, spec.volume, exit, stderr)
 	}
-	created, err := containerEngine(ctx, program, spec.runCommand())
+	created, err := changeContainer(ctx, program, spec.runCommand(), nil)
 	if err != nil {
 		return err
 	}
@@ -1093,7 +1107,7 @@ func execContainerDaemon(ctx context.Context, program string, spec *containerSpe
 		"-c",
 		script,
 	)
-	output, err := containerEngineWithEnv(ctx, program, args, environment)
+	output, err := changeContainer(ctx, program, args, environment)
 	if err != nil {
 		return err
 	}

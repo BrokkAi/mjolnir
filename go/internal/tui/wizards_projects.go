@@ -280,6 +280,10 @@ func (d *DashboardState) recentProjectEntries() []core.ProjectEntry {
 }
 
 func (d *DashboardState) ApplyProjectCatalogStatus(status core.ProjectCatalogStatus) {
+	d.underConfirmations(func() { d.applyProjectCatalogStatus(status) })
+}
+
+func (d *DashboardState) applyProjectCatalogStatus(status core.ProjectCatalogStatus) {
 	wizard, ok := d.mode.(ModeNew)
 	if !ok {
 		return
@@ -317,6 +321,10 @@ func (d *DashboardState) TakeProjectDiscovery() DashboardAction {
 // `Result<ProjectDiscovery, String>`: err set for Err) to the picker that
 // asked for it.
 func (d *DashboardState) ApplyProjectDiscovery(context string, result core.ProjectDiscovery, err error) {
+	d.underConfirmations(func() { d.applyProjectDiscovery(context, result, err) })
+}
+
+func (d *DashboardState) applyProjectDiscovery(context string, result core.ProjectDiscovery, err error) {
 	wizard, ok := d.mode.(ModeNew)
 	if !ok {
 		return

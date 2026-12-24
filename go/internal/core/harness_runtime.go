@@ -122,12 +122,13 @@ func LookupEnvironmentForTarget(environment map[string]string, name string, targ
 }
 
 // LookupEnvironmentKeyForTarget applies the target OS's environment rules.
-func LookupEnvironmentKeyForTarget(environment map[string]string, name string, target SshHostOs) (string, string, bool) {
+func LookupEnvironmentKeyForTarget[V any](environment map[string]V, name string, target SshHostOs) (string, V, bool) {
 	if !target.IsWindows() {
 		value, ok := environment[name]
 		return name, value, ok
 	}
-	var selected, value string
+	var selected string
+	var value V
 	var found bool
 	for key, candidate := range environment {
 		if strings.EqualFold(key, name) && (!found || key > selected) {

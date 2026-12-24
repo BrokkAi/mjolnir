@@ -2375,8 +2375,8 @@ func (f RuntimeFrame) In(l l10n.Localizer) RuntimeFrame {
 	return f
 }
 
-// in is the metadata with its notices, its alerts, the reviewers' questions and
-// the questions on its cards in l's language.
+// in is the metadata with its notices, its alerts, its reviews and the questions
+// on its cards in l's language.
 func (m RuntimeMetadata) in(l l10n.Localizer) RuntimeMetadata {
 	m.Notices = NoticesIn(m.Notices, l)
 	if slices.ContainsFunc(m.AlertEvents, func(event AlertEvent) bool { return event.Words != nil }) {
@@ -2395,21 +2395,9 @@ func (m RuntimeMetadata) in(l l10n.Localizer) RuntimeMetadata {
 			}
 		}
 	}
-	reviews := m.Reviews
-	for i := range reviews {
-		for j := range reviews[i].Questions {
-			question := &reviews[i].Questions[j]
-			if question.Request.Words == nil {
-				continue
-			}
-			if &m.Reviews[0] == &reviews[0] {
-				m.Reviews = slices.Clone(reviews)
-			}
-			if &m.Reviews[i].Questions[0] == &reviews[i].Questions[0] {
-				m.Reviews[i].Questions = slices.Clone(reviews[i].Questions)
-			}
-			m.Reviews[i].Questions[j].Request = question.Request.In(l)
-		}
+	m.Reviews = slices.Clone(m.Reviews)
+	for i, review := range m.Reviews {
+		m.Reviews[i] = review.In(l)
 	}
 	return m
 }

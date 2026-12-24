@@ -712,7 +712,9 @@ func openDashboardPty(t *testing.T, storage *daemonStorage, command *exec.Cmd) *
 	t.Cleanup(fixture.closeTerminal)
 	fixture.originalTermios = readTermios(t, slave)
 	command.Stdin, command.Stdout, command.Stderr = slave, slave, slave
-	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	if command.SysProcAttr == nil {
+		command.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	}
 	fixture.child = startReapChild(t, command)
 	fixture.reader = startPtyReader(master)
 	return fixture
@@ -1543,18 +1545,43 @@ done`
 }
 
 // A closed terminal hangs up on the dashboard and takes no more modes or
-// output. The dashboard must end then, not wait for either.
+// output. The dashboard must end then, not wait for either. One whose terminal
+// is not its controlling terminal gets no hangup, only the end of its input.
 func TestTheDashboardEndsWhenItsTerminalCloses(t *testing.T) {
-	for _, running := range []bool{false, true} {
-		t.Run(fmt.Sprintf("running=%t", running), func(t *testing.T) {
-			storage, command := dashboardPtyCommand(t, true, false, false, nil, nil, setupDone, nil)
+	for _, test := range []struct {
+		name                      string
+		running, quitting, hangup bool
+	}{
+		{"running=false", false, false, true},
+		{"running=true", true, false, true},
+		{"running=true, no hangup", true, false, false},
+		// The quit is waiting for work that has not finished.
+		{"quitting, no hangup", true, true, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			mode := setupDone
+			if test.quitting {
+				mode = setupAnswerHeld
+			}
+			storage, command := dashboardPtyCommand(t, true, false, false, nil, nil, mode, nil)
 			var fixture *dashboardPty
-			if running {
+			if !test.hangup {
+				command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			}
+			if test.running {
 				fixture = startDashboardPty(t, storage, command)
 				waitForReady(t, fixture.child.child, fixture.master, fixture.output, readyMarker)
 			} else {
 				fixture = openDashboardPty(t, storage, command)
 				fixture.waitForQuestion(t, backgroundQuery)
+			}
+			if test.quitting {
+				answer := holdSetupAnswer(t, fixture, fixture.output)
+				defer answer.Close()
+				if _, err := fixture.master.WriteString(quitKey); err != nil {
+					t.Fatal(err)
+				}
+				waitForScreen(t, fixture.master, fixture.output, "Waiting for first-run setup", time.Now().Add(ptyTimeout))
 			}
 			t.Cleanup(fixture.child.kill)
 			fixture.reader.close(fixture.master)

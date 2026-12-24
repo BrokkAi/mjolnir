@@ -50,7 +50,10 @@ func TestFramesWordTheirQuestionsForEachClientWithoutChangingTheSharedFrame(t *t
 	worded := core.ElicitationRequest{ID: "form-2", Message: message.English(), Fields: []core.ElicitationField{}, Words: &core.ElicitationWords{Message: &message}}
 	header := core.MaterializedSessionEmpty("asking")
 	header.PendingElicitations = []core.ElicitationRequest{plain, worded}
-	metadata := RuntimeMetadata{Reviews: []RuntimeReviewView{{}, {Questions: []ReviewerQuestion{{Request: plain}, {Request: worded}}}}}
+	metadata := RuntimeMetadata{Reviews: []RuntimeReviewView{{
+		Status: message.English(), StatusWords: &message, Roles: []core.RoleStatus{{Role: "reviewer-1", Label: "Reviewer 1"}, {Role: "reviewer-2", Label: "Renamed"}},
+		Verdict: &VerdictView{Kind: VerdictKindFailed, Text: message.English(), Words: &message},
+	}, {Questions: []ReviewerQuestion{{Request: plain}, {Request: worded}}}}}
 	snapshot := RuntimeFrame{Kind: RuntimeFrameSnapshot, Projection: &RuntimeProjection{Metadata: metadata}}
 	delta := RuntimeFrame{Kind: RuntimeFrameDelta, Changes: &RuntimeDelta{
 		Metadata:    &metadata,
@@ -59,7 +62,8 @@ func TestFramesWordTheirQuestionsForEachClientWithoutChangingTheSharedFrame(t *t
 	for _, test := range []struct {
 		language l10n.Language
 		want     string
-	}{{"fr", "Paramètres"}, {l10n.English, "Settings"}} {
+		role     string
+	}{{"fr", "Paramètres", "Relecteur 1"}, {l10n.English, "Settings", "Reviewer 1"}} {
 		in := l10n.For(test.language)
 		shown := map[string][]core.ElicitationRequest{
 			"tail":  SessionTailReply{Header: &header}.In(in).Header.PendingElicitations,
@@ -68,6 +72,10 @@ func TestFramesWordTheirQuestionsForEachClientWithoutChangingTheSharedFrame(t *t
 		for name, metadata := range map[string]RuntimeMetadata{
 			"snapshot's review": snapshot.In(in).Projection.Metadata, "delta's review": *delta.In(in).Changes.Metadata,
 		} {
+			review := metadata.Reviews[0]
+			if review.Status != test.want || review.Roles[0].Label != test.role || review.Roles[1].Label != "Renamed" || review.Verdict.Text != test.want {
+				t.Errorf("%s: %s reads %q, %q, %q, want %q", test.language, name, review.Status, review.Roles[0].Label, review.Verdict.Text, test.want)
+			}
 			for _, question := range metadata.Reviews[1].Questions {
 				shown[name] = append(shown[name], question.Request)
 			}

@@ -206,3 +206,32 @@ func TestAGitmodulesThatGitCannotOpenIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// Hard-won: #2476: Git refuses to record a path below a symbolic link, so the capture failed when a link had taken the place of a tracked directory.
+func TestALinkReplacesATrackedDirectoryInAnArchive(t *testing.T) {
+	t.Parallel()
+	links := map[string]string{"same": "target", "other": "elsewhere", "dangling": "nowhere", "edited": "target", "partly": "target", "a/b": "../target"}
+	lab := removedLab(t, map[string]string{
+		"same/bar": "bar\n", "other/bar": "bar\n", "dangling/bar": "bar\n", "edited/bar": "bar\n", "partly/bar": "bar\n", "partly/baz": "baz\n",
+		"a/b/c": "c\n", "target/bar": "behind the link\n", "elsewhere/x": "x\n",
+	}, func(checkout string) {
+		archiveWriteFile(t, filepath.Join(checkout, "edited/bar"), []byte("staged\n"))
+		git(checkout, "add", "edited/bar")
+		conflictPaths(t, checkout, "partly/bar")
+		for name, target := range links {
+			removedTestLink(t, target, filepath.Join(checkout, name))
+		}
+		archiveWriteFile(t, filepath.Join(checkout, "target/bar"), []byte("edited behind the link\r\n"))
+	})
+	restored, _ := conflictRoundTrip(t, lab, strictGit{})
+	for _, relative := range []string{"", "linked"} {
+		from, to := filepath.Join(lab.source, relative), filepath.Join(restored, relative)
+		if got, want := statusExcept(to, "partly/bar"), statusExcept(from, "partly/bar"); got != want {
+			t.Errorf("%q: status\n%s\nwant\n%s", relative, got, want)
+		}
+		for name := range links {
+			requireSameEntry(t, from, to, name)
+		}
+		requireSameFile(t, from, to, "target/bar")
+	}
+}

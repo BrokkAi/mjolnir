@@ -252,7 +252,7 @@ func prewarmHost(ctx context.Context, plan hostPlan, session core.SessionRecord,
 			// A profile that cannot launch a reviewer has nothing to warm;
 			// readiness reads its files, so it is decided here, off the runtime.
 			candidate, enabled := config.EnabledProfile(profile)
-			if !enabled || candidate.EnsureReady(profile) != nil {
+			if !enabled || candidate.EnsureReadyForTarget(profile, plan.ssh.Os) != nil {
 				continue
 			}
 			outcome, err := workerstaging.PrewarmProfileContent(&config, &session, profile, executor)

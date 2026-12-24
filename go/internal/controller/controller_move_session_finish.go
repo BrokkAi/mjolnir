@@ -607,6 +607,7 @@ func (c *Controller) drainMoveRetiredLogins(ctx context.Context, id string, oper
 	_, err = sessionruntime.DrainRetiredLogins(
 		ctx,
 		conn.Client,
+		c.State.Sessions.Index(id).HostOS(&c.Config),
 		pending,
 		func(profileID string) (*core.HarnessProfile, bool) {
 			profile, ok := c.Config.Profiles[profileID]
@@ -673,7 +674,7 @@ func (c *Controller) finishInPlaceDispatchReleasedOnRelay(ctx context.Context, o
 	}
 	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindDispatchReleaseCompleted})
 	operation.UpdatedAt = now()
-	if err := store.SaveMoveOperation(operation); err != nil {
+	if err := store.CompleteInPlaceMove(operation); err != nil {
 		return err
 	}
 	RestoreMoveQueueHold(operation)

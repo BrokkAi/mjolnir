@@ -182,11 +182,15 @@ func (w *ResumeWizard) moveSelection(d *DashboardState) core.MoveSelection {
 		if change := w.subagentChange(d); change != nil {
 			selection.Subagents = change
 		}
+		if w.consent.found != nil {
+			selection.Consent = w.consent.given
+		}
 		return selection
 	}
 	profile, target := w.destinationProfile(), w.TargetID(d)
 	size, mounts := core.RequestedContainerSettings(d.config.Get().Targets[target], w.resourceAllocation, w.mounts.mounts)
 	selection := core.MoveSelection{
+		Consent:            w.consent.given,
 		SessionID:          w.sessionID,
 		ProfileID:          &profile,
 		TargetTemplateID:   &target,
@@ -277,6 +281,10 @@ func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) Dash
 				return d.startMovePreparation(wizard)
 			}
 		}
+		if wizard.consent.missing() {
+			d.mode = ModeResume{wizard}
+			return DashboardActionNone{}
+		}
 		return d.submitPreparedMove(wizard)
 	}
 	if wizard.source == ResumeSourceArchive {
@@ -298,7 +306,8 @@ func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) Dash
 		// Only attached directories are checked, because the target may have
 		// changed since they were added.
 		if len(mounts) == 0 {
-			d.StartArchiveRestore(restore)
+			d.CancelModal()
+			d.claimArchiveRestore(restore.WikiID)
 			return restore
 		}
 		d.beginResumePreflight(wizard)
@@ -349,12 +358,12 @@ func (d *DashboardState) beginResumePreflight(wizard *ResumeWizard) {
 }
 
 // StartArchiveRestore closes the wizard and claims the archive for a restore
-// that has nothing left to check, as a live resume's wizard closes once its
-// launch starts. Answers false when a restore of it already started. The
-// dashboard loop shows "Launching …" when the session registers. A failure
-// opens the launch-failure dialog, whose Retry sends this restore again.
+// whose directories passed their check. Answers false when a restore of it
+// already started. The dashboard loop shows "Launching …" when the session
+// registers. A failure opens the launch-failure dialog, whose Retry sends this
+// restore again.
 func (d *DashboardState) StartArchiveRestore(restore DashboardActionRestoreArchivedSession) bool {
-	d.CancelModal()
+	d.FinishLaunchCheck()
 	return d.claimArchiveRestore(restore.WikiID)
 }
 
@@ -397,12 +406,13 @@ func (d *DashboardState) resumePreflightInFlight() bool {
 // FailResumePreflight keeps a failed check visible until the user explicitly
 // retries it.
 func (d *DashboardState) FailResumePreflight(message string) {
-	if mode, ok := d.mode.(ModeResume); ok {
-		failure := message
-		mode.preflightError = &failure
-		mode.form.Focus(WizardControlSubmit)
-		mode.form.SetSubmissionPending(false)
-	}
+	d.underConfirmations(func() {
+		if mode, ok := d.mode.(ModeResume); ok {
+			mode.preflightError = &message
+			mode.form.Focus(WizardControlSubmit)
+			mode.form.SetSubmissionPending(false)
+		}
+	})
 	d.notices.Set(message)
 	d.EndResumePreflight()
 }
@@ -454,9 +464,15 @@ func (d *DashboardState) applyMovePreparation(requestID uint64, preparation core
 		d.ShowContainerUpgradePreview(*preview, true)
 		return true
 	}
-	wizard.preparation = &preparation
 	wizard.preparing = false
 	wizard.preparationError = nil
+	wizard.consent.review(wizard, &preparation)
+	if preflight := preparation.SuspendPreflight; preflight != nil && preflight.HasBlockers() && !preparation.SourceUnavailable {
+		wizard.preparation = nil
+		wizard.preparationError = PreparationIssueBlocked{preflight}
+		return true
+	}
+	wizard.preparation = &preparation
 	return true
 }
 
@@ -539,7 +555,14 @@ func (d *DashboardState) TakeMovePreparation(sessionID string, expected *core.Mo
 	return preparation
 }
 
+// ApplySessionMountPreflightFailure opens the attached directory that failed
+// the check before a launch, in the wizard that asked.
 func (d *DashboardState) ApplySessionMountPreflightFailure(source string, message string) {
+	d.underConfirmations(func() { d.applySessionMountPreflightFailure(source, message) })
+	d.EndResumePreflight()
+}
+
+func (d *DashboardState) applySessionMountPreflightFailure(source string, message string) {
 	sameSource := func(mount core.AdditionalMount) bool {
 		return slices.Equal(resumePathComponents(mount.Source), resumePathComponents(source))
 	}
@@ -571,11 +594,32 @@ func (d *DashboardState) ApplySessionMountPreflightFailure(source string, messag
 		wizard.mounts.error = &mountFailure
 	default:
 	}
-	d.EndResumePreflight()
 }
 
-func (d *DashboardState) FinishSessionMountPreflight() {
-	d.CancelModal()
+// LaunchCheckCurrent reports whether what asked for the launch check of
+// generation still waits for it: the wizard, or the dialog that asked for a
+// moved origin in its place, on screen or under a confirmation. Opening
+// Settings from a dialog leaves the wizard, as Cancel does, and its check must
+// not launch anything or replace what is open now. Opening a wizard starts a
+// new generation, so the wizard found is the one that asked.
+func (d *DashboardState) LaunchCheckCurrent(generation uint64) (current bool) {
+	if generation != d.sessionPreflightGeneration {
+		return false
+	}
+	d.underConfirmations(func() {
+		switch d.mode.(type) {
+		case ModeNew, ModeResume, ModeRepositoryOrigin:
+			current = true
+		default:
+		}
+	})
+	return current
+}
+
+// FinishLaunchCheck closes what waited for a launch check that passed. A
+// confirmation over it stays on screen.
+func (d *DashboardState) FinishLaunchCheck() {
+	d.underConfirmations(d.CancelModal)
 }
 
 // BeginRemoteSessionPreflight marks the new-session review as waiting for
@@ -585,11 +629,13 @@ func (d *DashboardState) BeginRemoteSessionPreflight(generation uint64) {
 	if generation != d.SessionPreflightGeneration() {
 		return
 	}
-	if mode, ok := d.mode.(ModeNew); ok {
-		mode.remotePreflightInFlight = true
-		mode.remotePreflightError = nil
-		mode.remoteRepositories = nil
-	}
+	d.underConfirmations(func() {
+		if mode, ok := d.mode.(ModeNew); ok {
+			mode.remotePreflightInFlight = true
+			mode.remotePreflightError = nil
+			mode.remoteRepositories = nil
+		}
+	})
 }
 
 // ApplyRemoteSessionPreflight applies a completed network clone plan, or
@@ -599,11 +645,14 @@ func (d *DashboardState) ApplyRemoteSessionPreflight(generation uint64, reposito
 	if generation != d.SessionPreflightGeneration() {
 		return
 	}
-	mode, ok := d.mode.(ModeNew)
-	if !ok {
-		return
-	}
-	wizard := mode.NewWizard
+	d.underConfirmations(func() {
+		if mode, ok := d.mode.(ModeNew); ok {
+			mode.applyRemotePreflight(repositories, err)
+		}
+	})
+}
+
+func (wizard *NewWizard) applyRemotePreflight(repositories []RemoteRepositoryPreview, err error) {
 	wizard.remotePreflightInFlight = false
 	if err != nil {
 		wizard.remoteRepositories = nil

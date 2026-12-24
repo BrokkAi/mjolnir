@@ -2824,8 +2824,12 @@ func printTranscript(ctx context.Context, api *apiClient, args transcriptArgs, r
 	}
 	for _, item := range page.Items {
 		fmt.Printf("[%d] %s\n", item.Seq, item.Role)
-		if strings.TrimSpace(item.Text) != "" {
-			fmt.Println(core.SanitizeTerminalText(strings.TrimRight(item.Text, rustWhitespace)))
+		text := item.Text
+		if words := core.TranscriptBodyWords(item.Body); words != nil {
+			text = words.In(l10n.Current())
+		}
+		if strings.TrimSpace(text) != "" {
+			fmt.Println(core.SanitizeTerminalText(strings.TrimRight(text, rustWhitespace)))
 		}
 		fmt.Println()
 	}
@@ -3459,19 +3463,6 @@ func formatHumanBytesDown(bytes uint64) string {
 	return fmt.Sprintf("%d.%d %s", bytes/size, bytes%size*10/size, units[unit])
 }
 
-// keepSizeLabel is a size of keep files. An incomplete size leaves out files
-// that could not be read, so formatDown rounds it down.
-func keepSizeLabel(bytes uint64, incomplete bool, format, formatDown func(uint64) string) string {
-	switch {
-	case !incomplete:
-		return format(bytes)
-	case bytes == 0:
-		return l10n.T("size unknown")
-	default:
-		return l10n.F("at least %s", formatDown(bytes))
-	}
-}
-
 // formatSuspendDryRun is what `mj suspend --dry-run` prints without
 // `--json`.
 func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
@@ -3501,7 +3492,7 @@ func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 			out.WriteString(".mj/keep/: 0 B\n")
 		} else {
 			line(l10n.F(".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`",
-				keepSizeLabel(estimate.KeepDirBytes, preflight.KeepDirBytesIncomplete, formatHumanBytes, formatHumanBytesDown)))
+				core.KeepSizeLabel(estimate.KeepDirBytes, preflight.KeepDirBytesIncomplete, formatHumanBytes, formatHumanBytesDown)))
 		}
 		for _, dir := range preflight.KeepDirs {
 			fmt.Fprintf(&out, "  - %s\n", dir.Title)
@@ -3940,15 +3931,35 @@ func reviewLines(review *server.ViewerTurnReview) []string {
 	}
 	lines := []string{l10n.F("review: %s", review.Status)}
 	for _, role := range review.Roles {
-		lines = append(lines, fmt.Sprintf("  %s: %s", role.Label, role.State))
+		lines = append(lines, fmt.Sprintf("  %s: %s", role.Label, reviewStateWord(role.State)))
 	}
 	if verdict := review.Verdict; verdict != nil {
-		lines = append(lines, l10n.F("verdict: %s", verdict.Kind))
+		lines = append(lines, l10n.F("verdict: %s", reviewStateWord(verdict.Kind)))
 		if verdict.Text != "" {
 			lines = append(lines, "", verdict.Text)
 		}
 	}
 	return lines
+}
+
+// reviewStateWord names a reviewer's state or a verdict's kind, which the API
+// sends as a fixed English word.
+func reviewStateWord(state string) string {
+	switch state {
+	case "pending":
+		return l10n.Tc("review state", "pending")
+	case "running":
+		return l10n.Tc("review state", "running")
+	case "done":
+		return l10n.Tc("review state", "done")
+	case "clean":
+		return l10n.Tc("review state", "clean")
+	case "findings":
+		return l10n.Tc("review state", "findings")
+	case "failed":
+		return l10n.Tc("review state", "failed")
+	}
+	return state
 }
 
 // finishedReviewLines is a finished review as plain lines, including each

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -122,7 +123,7 @@ func TestAnUnreadableLegacyCodexConfigurationFailsLaunchButKeepsWithdrawal(t *te
 	if got := repaired.Environment["AWS_PROFILE"]; got != "team" {
 		t.Fatalf("repaired sync AWS_PROFILE = %q", got)
 	}
-	selected, err := SelectedSource(&profile)
+	selected, err := SelectedSource(&profile, core.SshHostOsPosix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,11 +373,11 @@ func TestARoleThatCannotApplyIsANoticeThatNamesWhyNotARefusal(t *testing.T) {
 	home := t.TempDir()
 	none := map[string]string{}
 	plain := core.NewHarnessProfile(core.HarnessKindClaude, home)
-	if notice, ok := UnusedRoleNotice("work", &plain, SessionHostIsolated, none); ok {
+	if notice, ok := UnusedRoleNotice("work", &plain, SessionHostIsolated, core.SshHostOsPosix, none); ok {
 		t.Fatalf("a profile without a role got a notice: %s", notice)
 	}
 	plain.AWS = awsNoticeRole()
-	notice, ok := UnusedRoleNotice("work", &plain, SessionHostIsolated, none)
+	notice, ok := UnusedRoleNotice("work", &plain, SessionHostIsolated, core.SshHostOsPosix, none)
 	if !ok {
 		t.Fatal("a non-Bedrock profile's role got no notice")
 	}
@@ -389,12 +390,12 @@ func TestARoleThatCannotApplyIsANoticeThatNamesWhyNotARefusal(t *testing.T) {
 
 	// A Bedrock profile: the reason depends on where the session runs.
 	profile := awsNoticeBedrock(home)
-	if notice, ok := UnusedRoleNotice("work", &profile, SessionHostIsolated, none); ok {
+	if notice, ok := UnusedRoleNotice("work", &profile, SessionHostIsolated, core.SshHostOsPosix, none); ok {
 		t.Fatalf("an isolated Bedrock session got a notice: %s", notice)
 	}
 	reason := func(host SessionHost, environment map[string]string) string {
 		t.Helper()
-		notice, ok := UnusedRoleNotice("work", &profile, host, environment)
+		notice, ok := UnusedRoleNotice("work", &profile, host, core.SshHostOsPosix, environment)
 		if !ok {
 			t.Fatal("no notice")
 		}
@@ -417,7 +418,7 @@ func TestARoleThatCannotApplyIsANoticeThatNamesWhyNotARefusal(t *testing.T) {
 	// Keys in the profile's own environment take precedence too.
 	withKeys := awsNoticeBedrock(home)
 	withKeys.Environment.Insert("AWS_ACCESS_KEY_ID", "AKIA")
-	notice, ok = UnusedRoleNotice("work", &withKeys, SessionHostIsolated, none)
+	notice, ok = UnusedRoleNotice("work", &withKeys, SessionHostIsolated, core.SshHostOsPosix, none)
 	if !ok || !strings.Contains(notice, "profile's environment sets its own AWS credentials") {
 		t.Fatalf("notice = %q", notice)
 	}
@@ -433,4 +434,80 @@ func cloneAwsCredentialSource(source *core.AwsCredentialSource) core.AwsCredenti
 	}
 	clone.Role = awsCloneRole(source.Role)
 	return clone
+}
+
+// The session's host decides which AWS profile the table names, as it decides
+// whether the session uses Bedrock. The controller's rules then make the
+// helper read that name and no other: Windows reads two spellings as one
+// variable and the last wins, so an Aws_Profile replaced the pinned
+// AWS_PROFILE there.
+func TestAwsProfileIsChosenByTheSessionsHostAndReadByTheControllersHelper(t *testing.T) {
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	profile.Environment.Insert("Aws_Profile", "edited")
+	profile.Environment.Insert("aws_default_profile", "fallback")
+	t.Setenv("AWS_PROFILE", "ambient")
+	const posix, windows = core.SshHostOsPosix, core.SshHostOsWindows
+	for _, test := range []struct {
+		controller, target core.SshHostOs
+		selected           string
+	}{
+		{posix, posix, "ambient"},
+		{posix, windows, "edited"},
+		{windows, posix, "ambient"},
+		{windows, windows, "edited"},
+	} {
+		source, err := selectedSource(&profile, test.target, test.controller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, got := range map[string]core.AwsCredentialSource{
+			test.selected: source,
+			"staged":      pinnedSource(&profile, nil, "staged", test.target, test.controller),
+		} {
+			want := []string{"AWS_PROFILE=" + name}
+			if test.controller == posix {
+				want = append(want, "Aws_Profile=edited", "aws_default_profile=fallback")
+			}
+			helper := core.ChildEnvironmentForTarget([]string{"AWS_PROFILE=ambient"}, got.Environment, nil, test.controller)
+			if !slices.Equal(helper, want) {
+				t.Errorf("controller %q, session %q: helper environment = %q, want %q", test.controller, test.target, helper, want)
+			}
+		}
+	}
+}
+
+// The harness on the session's host reads the credentials a target or profile
+// names, so that host decides whether they are there.
+func TestAwsCredentialsAreWithheldByTheSessionHostsNameRules(t *testing.T) {
+	withheld := func(profile, target map[string]string, targetOS core.SshHostOs) string {
+		harness := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+		harness.Environment = core.EnvironmentFromMap(profile)
+		reason, ok := CredentialsWithheldFor(&harness, SessionHostIsolated, targetOS, target)
+		if pinned := pinnedSource(&harness, target, "staged", targetOS, core.ThisMachineOS()); ok && reason != CredentialsWithheldNotBedrock && pinned.Mints {
+			t.Errorf("a pinned source mints on %v although credentials are withheld: %v", targetOS, reason)
+		}
+		if !ok {
+			return "receives"
+		}
+		return reason.WhyARoleCannotApply()
+	}
+	bedrock := map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}
+	keys := map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1", "Aws_Access_Key_Id": "AKIA"}
+	for _, test := range []struct {
+		name            string
+		profile, target map[string]string
+		windows, posix  string
+	}{
+		{"profile keys", keys, nil, CredentialsWithheldProfileEnvironment.WhyARoleCannotApply(), "receives"},
+		{"target profile", bedrock, map[string]string{"Aws_Profile": "team"}, CredentialsWithheldTargetEnvironment.WhyARoleCannotApply(), "receives"},
+		{"target metadata", bedrock, map[string]string{"aws_ec2_metadata_disabled": "false"}, CredentialsWithheldTargetEnvironment.WhyARoleCannotApply(), "receives"},
+		{"Bedrock switch", map[string]string{"Claude_Code_Use_Bedrock": "1"}, nil, "receives", CredentialsWithheldNotBedrock.WhyARoleCannotApply()},
+	} {
+		if got := withheld(test.profile, test.target, core.SshHostOsWindows); got != test.windows {
+			t.Errorf("%s on Windows: %s, want %s", test.name, got, test.windows)
+		}
+		if got := withheld(test.profile, test.target, core.SshHostOsPosix); got != test.posix {
+			t.Errorf("%s on POSIX: %s, want %s", test.name, got, test.posix)
+		}
+	}
 }

@@ -53,7 +53,8 @@ func PathFieldRender[K comparable](frame *Frame, area uv.Rectangle, input *PathI
 //go:noinline
 func pathFieldRenderWithin(frame *Frame, bounds uv.Rectangle, area uv.Rectangle, input *PathInput, form *formCore, id any) {
 	textFieldRenderWithKind(frame, area, &input.TextInput, input.ControlKind(), form, id)
-	if !form.IsFocused(id) {
+	// A field scrolled out of view has no row for its popup to hang from.
+	if !form.IsFocused(id) || area.Dy() == 0 {
 		return
 	}
 	if input.IsCompleting() {
