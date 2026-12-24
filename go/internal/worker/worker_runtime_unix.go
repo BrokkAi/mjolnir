@@ -695,8 +695,21 @@ func (b *preparationStepBudget) remaining() time.Duration {
 // deadlineError reports the step exceeding its deadline, with the timeout in
 // Rust's Duration Debug form.
 func (b *preparationStepBudget) deadlineError() error {
-	return fmt.Errorf("worker preparation step %s exceeded its %s deadline", b.step, preparationDurationDebug(b.timeout))
+	return preparationStepExceeded{step: b.step, timeout: b.timeout}
 }
+
+// preparationStepExceeded is the error of a step that ran out of time. It is
+// context.DeadlineExceeded, as the error of a read that did is.
+type preparationStepExceeded struct {
+	step    string
+	timeout time.Duration
+}
+
+func (e preparationStepExceeded) Error() string {
+	return fmt.Sprintf("worker preparation step %s exceeded its %s deadline", e.step, preparationDurationDebug(e.timeout))
+}
+
+func (preparationStepExceeded) Is(target error) bool { return target == context.DeadlineExceeded }
 
 // preparationDurationDebug formats a duration as Rust's `{:?}` does: "180s",
 // "200ms", "1.5s", "20µs".
@@ -3480,6 +3493,8 @@ type harnessPreparationReads struct {
 	readFile         func(string) ([]byte, error)
 	gitSandbox       gitSandboxLookup
 	sessionKeep      sessionKeepLookup
+	// reviewGit runs the review gate's Git commands until ctx ends.
+	reviewGit func(ctx context.Context) checkpoint.GitCommandRunner
 }
 
 // launchPreparationReads is what every launch prepares with.
@@ -3492,6 +3507,9 @@ func launchPreparationReads() harnessPreparationReads {
 		readFile:           os.ReadFile,
 		gitSandbox:         resolveGitSandboxAccess,
 		sessionKeep:        core.PlanSessionKeepDir,
+		reviewGit: func(ctx context.Context) checkpoint.GitCommandRunner {
+			return checkpoint.SystemGit{Context: ctx}
+		},
 	}
 }
 
@@ -3806,29 +3824,18 @@ func prepareHarnessPrivateWith(
 		}
 	}
 
-	if status != nil && config.PreparesReview() {
-		budget, err := preparationStep(ctx, root, status, "review-gate", localPreparationStepTimeout)
+	if status != nil {
+		notices, err := prepareReviewGate(ctx, root, config, status, reads)
 		if err != nil {
 			return nil, err
 		}
-		launch := *config
-		if _, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
-			if stepCtx.Err() != nil {
-				return struct{}{}, errors.New("review gate preparation cancelled")
-			}
-			notices, err := prepareReviewGate(&launch)
-			if err != nil {
-				return struct{}{}, err
-			}
-			return RelayWriteResult(relay, func(guard *DurableRelay) (struct{}, error) {
-
-				for _, message := range notices {
-					if _, err := guard.RecordObservation(core.RelayWarningOf(message)); err != nil {
-						return struct{}{}, err
-					}
+		if _, err := RelayWriteResult(relay, func(guard *DurableRelay) (struct{}, error) {
+			for _, message := range notices {
+				if _, err := guard.RecordObservation(core.RelayWarningOf(message)); err != nil {
+					return struct{}{}, err
 				}
-				return struct{}{}, nil
-			})
+			}
+			return struct{}{}, nil
 		}); err != nil {
 			return nil, err
 		}
@@ -4010,6 +4017,37 @@ func readDirectories[T any](
 			})
 			if errors.Is(result.err, context.DeadlineExceeded) {
 				result.stuckAt = cmp.Or(result.stuckAt, directory)
+			}
+		})
+	}
+	waiting.Wait()
+	return results
+}
+
+// writeDirectories is readDirectories for work that writes. A write that a
+// stalled file system holds is not left behind: it is counted as the
+// preparation's work, which keeps the preparation gate until it ends. ctx ends
+// for a write at the step's limit, which must stop the commands it runs.
+func writeDirectories[T any](
+	ctx context.Context,
+	budget *preparationStepBudget,
+	directories []string,
+	write func(ctx context.Context, index int) (T, error),
+) []directoryRead[T] {
+	results := make([]directoryRead[T], len(directories))
+	var waiting sync.WaitGroup
+	for index, directory := range directories {
+		waiting.Go(func() {
+			result := &results[index]
+			result.value, result.err = boundedBlockingPreparationStep(ctx, budget, func(ctx context.Context) (T, error) {
+				if ctx.Err() != nil {
+					var none T
+					return none, ctx.Err()
+				}
+				return write(ctx, index)
+			})
+			if errors.Is(result.err, context.DeadlineExceeded) {
+				result.stuckAt = directory
 			}
 		})
 	}

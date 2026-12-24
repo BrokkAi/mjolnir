@@ -63,7 +63,14 @@ func hookTestCheckout(t *testing.T, temp string) string {
 
 func hookTestInstall(t *testing.T, root string) HookInstall {
 	t.Helper()
-	installed, err := InstallPrePushHook(checkpoint.SystemGit{}, root)
+	directory, refused, err := PrePushHookDirectory(checkpoint.SystemGit{}, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refused != nil {
+		return refused
+	}
+	installed, err := InstallPrePushHook(directory)
 	if err != nil {
 		t.Fatal(err)
 	}
