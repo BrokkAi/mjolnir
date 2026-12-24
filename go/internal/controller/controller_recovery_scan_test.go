@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -851,15 +853,13 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 		want     string
 		warnings []string
 		hidden   int
-		// foreign is the workspace of a worker that only a scan of all
-		// instances lists.
-		foreign string
 		// guessed is whether the listed workspace comes from the prefix.
 		guessed bool
 	}{
 		"a prefix since changed":                {prefix: "/srv", instance: mine, recorded: "/old/" + sessionID, want: "/old/" + sessionID},
 		"an older reading of the prefix":        {prefix: "~//srv", instance: mine, recorded: "/srv/" + sessionID, want: "/srv/" + sessionID},
-		"a target since renamed":                {prefix: "/srv", instance: mine, markedTarget: "old-name", recorded: "/old/" + sessionID, hidden: 1, foreign: "/old/" + sessionID},
+		"a target since renamed":                {prefix: "/srv", instance: mine, markedTarget: "old-name", recorded: "/old/" + sessionID, want: "/old/" + sessionID},
+		"a renamed target and no record":        {prefix: "/srv", instance: mine, markedTarget: "old-name", want: "/srv/" + sessionID, guessed: true},
 		"a backslash in a POSIX name":           {prefix: "/srv", instance: mine, recorded: `\srv/` + sessionID, want: `\srv/` + sessionID},
 		"a marker from an older build":          {prefix: "/srv", instance: mine, want: "/srv/" + sessionID, guessed: true},
 		"a recorded path like the derived one":  {prefix: "/srv", instance: mine, recorded: "/srv/" + sessionID, want: "/srv/" + sessionID},
@@ -902,12 +902,6 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 			}
 			if guess := candidate.WorkspaceGuess; (guess != nil) != test.guessed || guess != nil && guess.PrefixPath != test.want {
 				t.Errorf("%s: the guess is %+v", name, guess)
-			}
-		}
-		if test.foreign != "" {
-			all := controller.ScanOrphanWorkers(host, true)
-			if len(all.Candidates) != 1 || all.Candidates[0].Locator.(core.TargetLocatorSshBare).Workspace != test.foreign {
-				t.Errorf("%s: scan of all instances: %+v", name, all)
 			}
 		}
 		if got != test.want || scan.HiddenOtherInstances != test.hidden || len(scan.Warnings) != len(test.warnings) {
@@ -978,7 +972,13 @@ func TestDestroyingABareSSHOrphanAfterAPrefixChangeRemovesItsEnvironment(t *test
 		return
 	}
 	installIsolatedWriter(t)
-	const sessionID = "0123456789abcdef0123456789abcdef"
+	destroyOrphanAfterAPrefixChange(t, "0123456789abcdef0123456789abcdef", "box")
+	// A command that names another target of the machine reaches it too.
+	destroyOrphanAfterAPrefixChange(t, "fedcba9876543210fedcba9876543210", "alias")
+}
+
+func destroyOrphanAfterAPrefixChange(t *testing.T, sessionID, throughTarget string) {
+	t.Helper()
 	created := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, WorkspacePrefix: "/old"}
 	record := adoptedSessionRecord(sessionID, "box", "codex", core.HarnessKindCodex, "project", core.DefaultWorkspaceID,
 		core.TargetLocatorSshBare{Host: "box.test", Workspace: "/old/" + sessionID})
@@ -991,7 +991,7 @@ func TestDestroyingABareSSHOrphanAfterAPrefixChangeRemovesItsEnvironment(t *test
 	config := core.DefaultConfig()
 	current := created
 	current.WorkspacePrefix = "/srv"
-	config.Targets["box"] = current
+	config.Targets["box"], config.Targets["alias"] = current, current
 	controller := Controller{Config: config, State: core.NewStateState()}
 	var commands []string
 	host := bareMarkerHost(map[string]string{
@@ -999,7 +999,7 @@ func TestDestroyingABareSSHOrphanAfterAPrefixChangeRemovesItsEnvironment(t *test
 	}, &commands)
 
 	requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
-		return controller.DestroyOrphanWorker(ctx, sessionID, "box", sessionID, false, host)
+		return controller.DestroyOrphanWorker(ctx, sessionID, throughTarget, sessionID, false, host)
 	}))
 
 	environments, err := store.WorkerEnvironments(sessionID)
@@ -1010,6 +1010,311 @@ func TestDestroyingABareSSHOrphanAfterAPrefixChangeRemovesItsEnvironment(t *test
 	ran := strings.Join(commands, "\n")
 	if !strings.Contains(ran, "rm -rf") || !strings.Contains(ran, "/old/"+sessionID) || strings.Contains(ran, "/srv/") {
 		t.Fatalf("the session's workspace was not removed: %s", ran)
+	}
+}
+
+// recoveryHosts answers a scan of several targets: every engine and host holds
+// the same workers, and each listing and marker read is recorded.
+type recoveryHosts struct {
+	// markers is each worker's marker text, by session.
+	markers  map[string]string
+	instance string
+	// failing makes every listing fail.
+	failing      bool
+	lists, reads []string
+}
+
+func (h *recoveryHosts) executor(t *testing.T) *ctlTestExecutor {
+	return &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		line := command.Program + " " + strings.Join(command.Args, " ")
+		if strings.Contains(line, "ownership.json") && strings.Contains(line, "cat") {
+			h.reads = append(h.reads, line)
+			for sessionID, marker := range h.markers {
+				container, err := core.ResourceName(sessionID)
+				requireNoError(t, err)
+				if strings.Contains(line, sessionID) || strings.Contains(line, container) {
+					return core.CommandOutput{Stdout: []byte(marker)}, nil
+				}
+			}
+			return core.CommandOutput{Status: 1}, nil
+		}
+		h.lists = append(h.lists, line)
+		if h.failing {
+			return core.CommandOutput{Status: 1, Stderr: []byte("unreachable")}, nil
+		}
+		var found strings.Builder
+		containers := []any{}
+		for _, sessionID := range slices.Sorted(maps.Keys(h.markers)) {
+			found.WriteString(".local/share/hel/workers/" + sessionID + "/ownership.json\n")
+			containers = append(containers, map[string]any{"Labels": map[string]any{
+				"dev.mj.managed": "true", "dev.mj.session": sessionID, "dev.mj.instance": h.instance,
+			}})
+		}
+		if strings.Contains(line, "find") {
+			return core.CommandOutput{Stdout: []byte(found.String())}, nil
+		}
+		listing, err := json.Marshal(containers)
+		requireNoError(t, err)
+		return core.CommandOutput{Stdout: listing}, nil
+	}}
+}
+
+// Two targets of one engine or machine used to give two rows for one worker,
+// one of them without its profile, and to count another instance's worker
+// twice. A renamed target's worker lost its profile, and was hidden on a bare
+// SSH machine (#2362, #2377).
+func TestAFullRecoveryScanReadsEachEngineOnce(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	state := core.NewStateState()
+	requireNoError(t, store.SaveState(&state))
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	const first, second = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+	mine := identity.String()
+	layer := recoveryContainer(core.PodmanWorkspaceStorageContainerLayer{})
+	volume := recoveryContainer(core.PodmanWorkspaceStoragePodmanVolume{})
+	broken := recoveryContainer(core.PodmanWorkspaceStorageHostHelper{Root: "relative"})
+	box := core.SshConnection{Host: "box.test"}
+	routed := func(name string) core.TargetTemplate {
+		return core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test", ExtraArgs: []string{"-o", "HostName=" + name}}, WorkspacePrefix: "/srv"}
+	}
+	bare := core.TargetTemplateSshBare{SSH: box, WorkspacePrefix: "/srv"}
+	type targetMap = map[string]core.TargetTemplate
+	for name, test := range map[string]struct {
+		targets targetMap
+		// markers is the target each session's marker names.
+		markers  map[string]string
+		instance string
+		failing  bool
+		// listings is how many the scan makes. It reads each worker's marker
+		// once for each listing.
+		listings int
+		// rows are "target session" with the Podman storage and the guess.
+		rows     []string
+		hidden   int
+		warnings []string
+	}{
+		"local Docker": {
+			targets:  targetMap{"a": core.TargetTemplateLocalDocker{ContainerTemplate: layer}, "b": core.TargetTemplateLocalDocker{ContainerTemplate: layer}},
+			markers:  map[string]string{first: "b", second: "a"},
+			listings: 1, rows: []string{"b " + first, "a " + second},
+		},
+		"local Podman with different storage": {
+			targets:  targetMap{"a": core.TargetTemplateLocalPodman{ContainerTemplate: layer}, "b": core.TargetTemplateLocalPodman{ContainerTemplate: volume}},
+			markers:  map[string]string{first: "b", second: "a"},
+			listings: 1, rows: []string{"b " + first + " volume", "a " + second + " layer"},
+		},
+		"a Podman target whose storage is broken": {
+			targets:  targetMap{"a": core.TargetTemplateLocalPodman{ContainerTemplate: broken}, "b": core.TargetTemplateLocalPodman{ContainerTemplate: volume}},
+			markers:  map[string]string{first: "b"},
+			listings: 1, rows: []string{"b " + first + " volume"},
+		},
+		"a renamed Podman target": {
+			targets:  targetMap{"a": core.TargetTemplateLocalPodman{ContainerTemplate: layer}, "b": core.TargetTemplateLocalPodman{ContainerTemplate: volume}},
+			markers:  map[string]string{first: "old"},
+			listings: 1, rows: []string{"a " + first + " layer created on old"},
+		},
+		"SSH Podman": {
+			targets:  targetMap{"a": core.TargetTemplateSshPodman{SSH: box, ContainerTemplate: layer}, "b": core.TargetTemplateSshPodman{SSH: box, ContainerTemplate: volume}},
+			markers:  map[string]string{first: "b"},
+			listings: 1, rows: []string{"b " + first + " volume"},
+		},
+		"SSH Docker": {
+			targets:  targetMap{"a": core.TargetTemplateSshDocker{SSH: box, ContainerTemplate: layer}, "b": core.TargetTemplateSshDocker{SSH: box, ContainerTemplate: layer}},
+			markers:  map[string]string{first: "b"},
+			listings: 1, rows: []string{"b " + first},
+		},
+		"bare SSH": {
+			targets:  targetMap{"a": bare, "b": bare},
+			markers:  map[string]string{first: "b", second: "a"},
+			listings: 1, rows: []string{"b " + first + " derived", "a " + second + " derived"},
+		},
+		"a renamed bare SSH target": {
+			targets:  targetMap{"a": bare, "b": bare},
+			markers:  map[string]string{first: "old"},
+			listings: 1, rows: []string{"a " + first + " derived"},
+		},
+		"an old name now used on another machine": {
+			targets:  targetMap{"a": bare, "b": core.TargetTemplateLocalBare{}},
+			markers:  map[string]string{first: "b"},
+			listings: 1, rows: []string{"a " + first + " derived"},
+		},
+		"two machines behind one host name": {
+			targets:  targetMap{"a": routed("one.test"), "b": routed("two.test")},
+			markers:  map[string]string{first: "b"},
+			listings: 2, rows: []string{"a " + first + " derived", "b " + first + " derived"},
+		},
+		"two engines on one machine": {
+			targets:  targetMap{"a": core.TargetTemplateSshDocker{SSH: box, ContainerTemplate: layer}, "b": core.TargetTemplateSshPodman{SSH: box, ContainerTemplate: layer}},
+			markers:  map[string]string{first: "b"},
+			listings: 2, rows: []string{"a " + first, "b " + first + " layer"},
+		},
+		"another instance's container": {
+			targets:  targetMap{"a": core.TargetTemplateLocalDocker{ContainerTemplate: layer}, "b": core.TargetTemplateLocalDocker{ContainerTemplate: layer}},
+			markers:  map[string]string{first: "b"},
+			instance: "another", listings: 1, hidden: 1,
+		},
+		"another instance's bare SSH worker": {
+			targets:  targetMap{"a": bare, "b": bare},
+			markers:  map[string]string{first: "b"},
+			instance: "another", listings: 1, hidden: 1,
+		},
+		"an engine that does not answer": {
+			targets: targetMap{"a": core.TargetTemplateLocalDocker{ContainerTemplate: layer}, "b": core.TargetTemplateLocalDocker{ContainerTemplate: layer}},
+			markers: map[string]string{first: "b"},
+			failing: true, listings: 1, warnings: []string{"targets a, b: scan managed container workers failed with status 1: unreachable"},
+		},
+	} {
+		config := core.DefaultConfig()
+		config.Targets = test.targets
+		for id, target := range test.targets {
+			core.StoredTargetOf(id, target, config.Machines)
+		}
+		controller := Controller{Config: config, State: core.NewStateState()}
+		instance := mine
+		if test.instance != "" {
+			instance = test.instance
+		}
+		hosts := &recoveryHosts{markers: map[string]string{}, instance: instance, failing: test.failing}
+		for sessionID, target := range test.markers {
+			hosts.markers[sessionID] = bareMarker(sessionID, target, instance, "-")
+		}
+
+		scan := controller.ScanOrphanWorkers(hosts.executor(t), false)
+
+		var rows []string
+		for _, candidate := range scan.Candidates {
+			row := candidate.TargetTemplateID + " " + candidate.SessionID
+			var storage core.PodmanWorkspaceLocator
+			switch locator := candidate.Locator.(type) {
+			case core.TargetLocatorLocalPodman:
+				storage = locator.WorkspaceStorage
+			case core.TargetLocatorSshPodman:
+				storage = locator.WorkspaceStorage
+			}
+			switch storage.(type) {
+			case core.PodmanWorkspaceLocatorVolume:
+				row += " volume"
+			case core.PodmanWorkspaceLocatorContainerLayer:
+				row += " layer"
+			}
+			if guess := candidate.WorkspaceGuess; guess != nil && guess.PrefixPath != "" {
+				row += " derived"
+			} else if guess != nil {
+				row += " created on " + guess.StorageCreatedOn
+			}
+			if candidate.Ownership == nil || candidate.Ownership.ProfileID != "codex" {
+				t.Errorf("%s: adoption would need the profile: %+v", name, candidate)
+			}
+			rows = append(rows, row)
+		}
+		reads := test.listings * len(test.markers)
+		if test.failing {
+			reads = 0
+		}
+		if len(hosts.lists) != test.listings || len(hosts.reads) != reads {
+			t.Errorf("%s: listings %q, marker reads %q", name, hosts.lists, hosts.reads)
+		}
+		if !slices.Equal(rows, test.rows) || scan.HiddenOtherInstances != test.hidden || !slices.Equal(scan.Warnings, test.warnings) {
+			t.Errorf("%s: rows %q, hidden %d, warnings %q", name, rows, scan.HiddenOtherInstances, scan.Warnings)
+		}
+		if test.hidden != 0 {
+			if all := controller.ScanOrphanWorkers(hosts.executor(t), true); len(all.Candidates) != test.hidden {
+				t.Errorf("%s: a scan of all instances lists %+v", name, all.Candidates)
+			}
+		}
+		if test.failing {
+			continue
+		}
+		// A command that names one target finds every worker there through
+		// that target, and through no other.
+		for _, targetID := range []string{"a", "b"} {
+			if _, local := test.targets[targetID].(core.TargetTemplateLocalBare); local || targetID == "a" && name == "a Podman target whose storage is broken" {
+				continue
+			}
+			hosts.lists = nil
+			named, err := controller.ScanOrphanWorkersOnTarget(targetID, hosts.executor(t), true)
+			requireNoError(t, err)
+			if len(hosts.lists) != 1 || len(named.Candidates) != len(test.markers) {
+				t.Errorf("%s: a scan of %s lists %+v with %q", name, targetID, named.Candidates, hosts.lists)
+			}
+			for _, candidate := range named.Candidates {
+				if candidate.TargetTemplateID != targetID || candidate.Ownership == nil {
+					t.Errorf("%s: a scan of %s lists %+v", name, targetID, candidate)
+				}
+				_, podman := candidate.Locator.(core.TargetLocatorLocalPodman)
+				if created := test.markers[candidate.SessionID]; podman && created != targetID &&
+					(candidate.WorkspaceGuess == nil || candidate.WorkspaceGuess.StorageCreatedOn != created) {
+					t.Errorf("%s: a scan of %s does not say that the storage is a guess: %+v", name, targetID, candidate)
+				}
+			}
+		}
+	}
+}
+
+// EC2 targets that differ only in what they launch ask one account the same
+// question. A target with its own SSH login stays separate, because the scan
+// reads the marker with it (#2362).
+func TestARecoveryScanAsksOneAwsAccountOnce(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	state := core.NewStateState()
+	requireNoError(t, store.SaveState(&state))
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	var described atomic.Int64
+	api := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		described.Add(1)
+		response.Header().Set("Content-Type", "text/xml")
+		tag := func(key, value string) string {
+			return "<item><key>" + key + "</key><value>" + value + "</value></item>"
+		}
+		fmt.Fprintf(response, `<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>i-0123456789abcdef0</instanceId><privateIpAddress>10.0.0.7</privateIpAddress><tagSet>%s%s%s</tagSet></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`,
+			tag(core.ManagedTag, "true"), tag(core.SessionTag, sessionID), tag(core.InstanceTag, identity.String()))
+	}))
+	defer api.Close()
+	settings := filepath.Join(t.TempDir(), "aws")
+	requireNoError(t, os.WriteFile(settings, []byte("[default]\naws_access_key_id = fixture\naws_secret_access_key = fixture\n"), 0o600))
+	t.Setenv("AWS_CONFIG_FILE", settings)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", settings)
+	t.Setenv("AWS_ENDPOINT_URL", api.URL)
+
+	template := core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "small", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePrivateIP}
+	large, named, other := template, template, template
+	large.LaunchTemplate = "large"
+	named.AWSProfile, named.LaunchTemplate = ctlStr("default"), "named"
+	other.SSHUser = "admin"
+	for name, test := range map[string]struct {
+		targets map[string]core.TargetTemplate
+		rows    []string
+	}{
+		"what they launch": {map[string]core.TargetTemplate{"a": template, "b": large, "c": named}, []string{"b"}},
+		"their SSH user":   {map[string]core.TargetTemplate{"a": template, "b": other}, []string{"a", "b"}},
+	} {
+		config := core.DefaultConfig()
+		config.Targets = test.targets
+		controller := Controller{Config: config, State: core.NewStateState()}
+		hosts := &recoveryHosts{markers: map[string]string{sessionID: bareMarker(sessionID, "b", identity.String(), "-")}}
+		described.Store(0)
+
+		scan := controller.ScanOrphanWorkers(hosts.executor(t), false)
+
+		var rows []string
+		for _, candidate := range scan.Candidates {
+			rows = append(rows, candidate.TargetTemplateID)
+			if candidate.Ownership == nil {
+				t.Errorf("targets that differ in %s: %+v", name, candidate)
+			}
+		}
+		if !slices.Equal(rows, test.rows) || int(described.Load()) != len(test.rows) || len(hosts.reads) != len(test.rows) || len(scan.Warnings) != 0 {
+			t.Errorf("targets that differ in %s: rows %q, %d requests, %d marker reads, warnings %q", name, rows, described.Load(), len(hosts.reads), scan.Warnings)
+		}
 	}
 }
 
@@ -1080,12 +1385,9 @@ func TestAPodmanOrphanDestroyPlanRemovesItsWorkspaceVolume(t *testing.T) {
 	// built from it. Those are what carried the container-layer default.
 	session := "0123456789abcdef0123456789abcdef"
 	template := core.TargetTemplateLocalPodman{ContainerTemplate: recoveryContainer(core.PodmanWorkspaceStoragePodmanVolume{})}
-	document, err := json.Marshal([]any{
-		map[string]any{"Labels": map[string]any{"dev.mj.managed": "true", "dev.mj.session": session}},
-	})
-	requireNoError(t, err)
-
-	candidates, err := candidatesFromContainerJSON("local", template, document)
+	controller, listing := podmanScanController(erroredPodmanSession(t, session))
+	controller.Config.Targets["local"] = template
+	candidates, err := scanTargetWorkers([]string{"local"}, controller.Config.Targets, listing.executor(t))
 	requireNoError(t, err)
 
 	if len(candidates) != 1 {

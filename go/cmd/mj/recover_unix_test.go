@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,10 +23,63 @@ func TestLatchRelayChildServesStdio(t *testing.T) {
 	worker.ServeLatchRelay()
 }
 
-// A bare SSH worker that recorded no workspace is adopted at a path derived
-// from the current workspace_prefix. Both commands say so, because `recover
-// adopt` can be run without reading a scan (#2377).
-func TestRecoverSaysWhenAWorkspaceIsAGuess(t *testing.T) {
+// A worker whose target was renamed is listed once and adopted without flags,
+// on either of two targets that reach it (#2362, #2377). Where its files are is
+// then partly a guess. Both commands say so, because `recover adopt` can be run
+// without reading a scan.
+func TestRecoverAdoptsARenamedTargetsWorkerAndSaysWhatItGuessed(t *testing.T) {
+	const sessionID = core.LatchRelaySession
+	for name, test := range map[string]struct {
+		first, second core.TargetTemplate
+		warning       string
+	}{
+		"bare SSH": {
+			first:  core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: "/srv"},
+			second: core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, Permissions: core.PermissionModeYolo, WorkspacePrefix: "/srv"},
+			warning: "warning: worker " + sessionID + " recorded no usable workspace. Mjolnir assumes /srv/" + sessionID +
+				", from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.\n",
+		},
+		"Podman": {
+			first:  core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused", PullPolicy: core.ImagePullPolicyNever, WorkspaceStorage: core.PodmanWorkspaceStorageContainerLayer{}}},
+			second: core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused", PullPolicy: core.ImagePullPolicyNever, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}},
+			warning: "warning: worker " + sessionID +
+				" was created on target old-name. Mjolnir assumes the current workspace_storage of target %s. If the worker uses other storage, closing the adopted session leaves its real workspace behind.\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			recover, mark := recoverFixture(t, map[string]core.TargetTemplate{"box-a": test.first, "box-b": test.second})
+			// The first scan starts the daemon and names this instance.
+			stdout, _ := recover("scan", "--json")
+			var scan core.RecoveryScan
+			if err := json.Unmarshal([]byte(stdout), &scan); err != nil {
+				t.Fatal(err)
+			}
+			mark(scan.InstanceID)
+
+			stdout, stderr := recover("scan")
+			if want := sessionID + "\tbox-a\tthis instance\townership verified\n"; stdout != want {
+				t.Errorf("scan printed %q, want %q", stdout, want)
+			}
+			if want := fmt.Sprintf(test.warning, "box-a") + "note: if a target's settings have changed, put the old ones back before you adopt the worker, or adopt it through the target it was created on\n"; stderr != want {
+				t.Errorf("scan warned %q, want %q", stderr, want)
+			}
+			stdout, stderr = recover("adopt", "--session", sessionID, "--target", "box-b")
+			if want := "adopted worker " + sessionID + "\n"; stdout != want {
+				t.Errorf("adopt printed %q, want %q", stdout, want)
+			}
+			if want := "adopted worker " + sessionID + "; reattaching\n" + fmt.Sprintf(test.warning, "box-b"); !strings.HasSuffix(stderr, want) {
+				t.Errorf("adopt warned %q, want %q", stderr, want)
+			}
+		})
+	}
+}
+
+// recoverFixture is a configuration with targets, behind an `ssh` and a
+// `podman` that reach one worker, the stand-in relay. recover runs `mj recover`
+// and mark gives the worker the marker of a target named old-name.
+func recoverFixture(t *testing.T, targets map[string]core.TargetTemplate) (recover func(args ...string) (string, string), mark func(instance string)) {
+	const sessionID = core.LatchRelaySession
 	storage := upgradeStorage(t)
 	tools := filepath.Join(storage.path(), "tools")
 	project := filepath.Join(storage.path(), "project")
@@ -46,18 +100,24 @@ func TestRecoverSaysWhenAWorkspaceIsAGuess(t *testing.T) {
 			t.Fatalf("git %v: %v: %s", args, err, output)
 		}
 	}
-	const sessionID = core.LatchRelaySession
 	marker := filepath.Join(storage.path(), "marker")
-	core.InstallFakeCommand(tools, "ssh", fmt.Sprintf(`case " $* " in *" -O "*) exit 0 ;; esac
-case "$*" in
-  *"'find'"*) printf '.local/share/hel/workers/%[1]s/ownership.json\n' ;;
-  *ownership.json*) cat %[2]s ;;
-  *proxy*) %[3]s ;;
+	listing := filepath.Join(storage.path(), "listing")
+	if err := os.WriteFile(listing, []byte("[]"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	reach := fmt.Sprintf(`  *ownership.json*) cat %s ;;
+  *proxy*) %s ;;
 esac
-`, sessionID, core.PosixQuote(marker), controller.LatchRelayProxyCommand(relay)))
-
-	// The scan also asks the engines of this machine's own targets.
-	for _, engine := range []string{"docker", "podman", "container"} {
+`, core.PosixQuote(marker), controller.LatchRelayProxyCommand(relay))
+	core.InstallFakeCommand(tools, "ssh", `case " $* " in *" -O "*) exit 0 ;; esac
+case "$*" in
+  *"'find'"*) printf '.local/share/hel/workers/`+sessionID+`/ownership.json\n' ;;
+`+reach)
+	core.InstallFakeCommand(tools, "podman", `case "$*" in
+  ps*) cat `+core.PosixQuote(listing)+` ;;
+`+reach)
+	// The scan also asks this machine's other engines.
+	for _, engine := range []string{"docker", "container"} {
 		core.InstallFakeCommand(tools, engine, "case \"$1\" in ps|list) echo '[]' ;; *) exit 1 ;; esac\n")
 	}
 
@@ -65,11 +125,11 @@ esac
 	config.Phone.Enabled = false
 	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(home, ".codex"))
 	config.Bundles["project"] = core.ProjectBundle{PrimaryRepo: "project", Repositories: []core.ProjectRepository{{ID: "project", Local: &project, Destination: "project"}}}
-	config.Targets["box"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: "/srv"}
+	maps.Copy(config.Targets, targets)
 	if err := config.SaveTo(filepath.Join(storage.path(), "config/config.toml")); err != nil {
 		t.Fatal(err)
 	}
-	recover := func(args ...string) (string, string) {
+	recover = func(args ...string) (string, string) {
 		t.Helper()
 		command := upgradeCommand(t, storage, append([]string{"recover"}, args...)...)
 		agentIsolationUnder(t, storage.path()).apply(command)
@@ -82,33 +142,21 @@ esac
 		}
 		return string(output.Stdout), string(output.Stderr)
 	}
-
-	// The first scan starts the daemon and names this instance.
-	stdout, _ := recover("scan", "--json")
-	var scan core.RecoveryScan
-	if err := json.Unmarshal([]byte(stdout), &scan); err != nil {
-		t.Fatal(err)
+	mark = func(instance string) {
+		t.Helper()
+		if err := os.WriteFile(marker, fmt.Appendf(nil,
+			`{"version":3,"workspace_id":"default","session_id":%[1]q,"profile_id":"codex","bundle_id":"project","target_template_id":"old-name","instance_id":%[2]q}{"session_id":%[1]q,"orchestrator":false,"oracle":false}`,
+			sessionID, instance), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		// Podman runs the worker only where the test's targets are Podman's.
+		if _, podman := targets["box-a"].(core.TargetTemplateLocalPodman); !podman {
+			return
+		}
+		if err := os.WriteFile(listing, fmt.Appendf(nil,
+			`[{"Labels":{"dev.mj.managed":"true","dev.mj.session":%q,"dev.mj.instance":%q}}]`, sessionID, instance), 0o666); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(marker, fmt.Appendf(nil,
-		`{"version":3,"workspace_id":"default","session_id":%[1]q,"profile_id":"codex","bundle_id":"project","target_template_id":"box","instance_id":%[2]q}{"session_id":%[1]q,"orchestrator":false,"oracle":false}`,
-		sessionID, scan.InstanceID), 0o666); err != nil {
-		t.Fatal(err)
-	}
-
-	warning := "warning: worker " + sessionID + " recorded no usable workspace. Mjolnir assumes /srv/" + sessionID +
-		", from the current workspace_prefix of target box. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.\n"
-	stdout, stderr := recover("scan")
-	if want := sessionID + "\tbox\tthis instance\townership verified\n"; stdout != want {
-		t.Errorf("scan printed %q, want %q", stdout, want)
-	}
-	if want := warning + "note: if a target's settings have changed, put the old ones back before you adopt the worker, or adopt it through the target it was created on\n"; stderr != want {
-		t.Errorf("scan warned %q, want %q", stderr, want)
-	}
-	stdout, stderr = recover("adopt", "--session", sessionID, "--target", "box")
-	if want := "adopted worker " + sessionID + "\n"; stdout != want {
-		t.Errorf("adopt printed %q, want %q", stdout, want)
-	}
-	if want := "adopted worker " + sessionID + "; reattaching\n" + warning; !strings.HasSuffix(stderr, want) {
-		t.Errorf("adopt warned %q, want %q", stderr, want)
-	}
+	return recover, mark
 }

@@ -81,12 +81,14 @@ func (c *Controller) ScanOrphanWorkers(executor core.CommandExecutor, allInstanc
 		scan.Warnings = append(scan.Warnings, fmt.Sprintf("cannot read Move resource ownership: %s", err))
 		return scan
 	}
-	// The configured targets are a sorted map in Rust; warnings follow its order.
-	for _, targetID := range slices.Sorted(maps.Keys(c.Config.Targets)) {
-		template := c.Config.Targets[targetID]
-		candidates, err := scanTargetWorkers(targetID, template, executor)
+	for _, group := range recoveryScanGroups(&c.Config) {
+		candidates, err := scanTargetWorkers(group, c.Config.Targets, executor)
 		if err != nil {
-			scan.Warnings = append(scan.Warnings, fmt.Sprintf("target %s: %s", targetID, err))
+			label := "target"
+			if len(group) > 1 {
+				label = "targets"
+			}
+			scan.Warnings = append(scan.Warnings, fmt.Sprintf("%s %s: %s", label, strings.Join(group, ", "), err))
 			continue
 		}
 		scan.Candidates = append(scan.Candidates, c.filterOrphanCandidates(candidates, moves)...)
@@ -95,13 +97,60 @@ func (c *Controller) ScanOrphanWorkers(executor core.CommandExecutor, allInstanc
 	return scan
 }
 
+// recoveryScanGroups is the configured targets in sorted order, with the ones
+// that share a scan together. A full scan reads each group once, so that one
+// worker is one row and one count, instead of reading it through every target
+// and choosing between the answers.
+func recoveryScanGroups(config *core.Config) [][]string {
+	var groups [][]string
+	for _, targetID := range slices.Sorted(maps.Keys(config.Targets)) {
+		index := slices.IndexFunc(groups, func(group []string) bool {
+			return sharesRecoveryScan(config, group[0], targetID)
+		})
+		if index < 0 {
+			groups = append(groups, []string{targetID})
+		} else {
+			groups[index] = append(groups[index], targetID)
+		}
+	}
+	return groups
+}
+
+// sharesRecoveryScan reports whether a scan runs the same commands for both
+// targets, so that either reads all there is to read for the other.
+//
+// The configured machine says which SSH targets share a host. Their host, user
+// and port do not: SSH options can send one host name to different machines.
+// An EC2 machine also names what it launches, which no scan asks about, so EC2
+// targets compare the account access and the login the scan uses.
+func sharesRecoveryScan(config *core.Config, left, right string) bool {
+	leftEC2, leftIsEC2 := config.Targets[left].(core.TargetTemplateAwsEc2)
+	rightEC2, rightIsEC2 := config.Targets[right].(core.TargetTemplateAwsEc2)
+	if leftIsEC2 || rightIsEC2 {
+		return leftIsEC2 && rightIsEC2 &&
+			recoveryAWSProfile(leftEC2) == recoveryAWSProfile(rightEC2) && leftEC2.Region == rightEC2.Region &&
+			leftEC2.AddressSource == rightEC2.AddressSource && leftEC2.SSHUser == rightEC2.SSHUser &&
+			slices.Equal(core.SSHArgsWithIdentity(leftEC2.SSHArgs, leftEC2.IdentityFile), core.SSHArgsWithIdentity(rightEC2.SSHArgs, rightEC2.IdentityFile))
+	}
+	leftMachine, leftKnown := config.TemplateMachineID(left)
+	rightMachine, rightKnown := config.TemplateMachineID(right)
+	return leftKnown && rightKnown && leftMachine == rightMachine &&
+		core.RuntimeKindName(config.Targets[left]) == core.RuntimeKindName(config.Targets[right])
+}
+
+func recoveryAWSProfile(template core.TargetTemplateAwsEc2) string {
+	if template.AWSProfile != nil {
+		return *template.AWSProfile
+	}
+	return "default"
+}
+
 // ScanOrphanWorkersOnTarget scans one configured target, returning its scan
 // error rather than only a warning, for a caller that must prepare the host
 // of a discovered orphan before admission.
 func (c *Controller) ScanOrphanWorkersOnTarget(targetID string, executor core.CommandExecutor, allInstances bool) (core.RecoveryScan, error) {
 	scan := core.RecoveryScan{Candidates: []core.RecoveryCandidate{}, Warnings: []string{}}
-	template, ok := c.Config.Targets[targetID]
-	if !ok {
+	if _, ok := c.Config.Targets[targetID]; !ok {
 		return scan, fmt.Errorf("target %s is not configured", targetID)
 	}
 	identity, err := store.OwnershipIdentity()
@@ -113,7 +162,7 @@ func (c *Controller) ScanOrphanWorkersOnTarget(targetID string, executor core.Co
 	if err != nil {
 		return scan, fmt.Errorf("cannot read Move resource ownership: %w", err)
 	}
-	candidates, err := scanTargetWorkers(targetID, template, executor)
+	candidates, err := scanTargetWorkers([]string{targetID}, c.Config.Targets, executor)
 	if err != nil {
 		return scan, fmt.Errorf("target %s: %w", targetID, err)
 	}
@@ -568,8 +617,8 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 			return err
 		}
 		var created *string
-		if template, ok := c.Config.Targets[targetID]; ok {
-			if candidates, err := scanTargetWorkers(targetID, template, executor); err == nil {
+		if _, ok := c.Config.Targets[targetID]; ok {
+			if candidates, err := scanTargetWorkers([]string{targetID}, c.Config.Targets, executor); err == nil {
 				for _, candidate := range candidates {
 					if sameResource(locator, candidate.Locator) {
 						created = candidate.InstanceID
@@ -1156,7 +1205,13 @@ func adoptionUnfinished(record *core.SessionRecord, targetID string) (bool, erro
 	return !intent, nil
 }
 
-func scanTargetWorkers(targetID string, template core.TargetTemplate, executor core.CommandExecutor) (_ []core.RecoveryCandidate, err error) {
+// scanTargetWorkers lists the workers that group reaches, reading through its
+// first target. The targets of a group share a scan (sharesRecoveryScan), or
+// group is the one target the caller named. Each worker is listed under the
+// target its marker names when that is in the group, else under the first.
+func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate, executor core.CommandExecutor) (_ []core.RecoveryCandidate, err error) {
+	targetID := group[0]
+	template := templates[targetID]
 	var candidates []core.RecoveryCandidate
 	managedFilter := "label=" + core.ManagedLabel + "=true"
 	psArguments := func(engine ...string) []string {
@@ -1192,10 +1247,7 @@ func scanTargetWorkers(targetID string, template core.TargetTemplate, executor c
 	case core.TargetTemplateSshAppleContainer:
 		candidates, err = remoteScan(&template.SSH, []string{"container", "list", "--all", "--format", "json"}, "scan remote Apple container workers")
 	case core.TargetTemplateAwsEc2:
-		profile := "default"
-		if template.AWSProfile != nil {
-			profile = *template.AWSProfile
-		}
+		profile := recoveryAWSProfile(template)
 		ctx, finish := core.CommandExecutorContext(context.Background(), executor, "EC2 recovery scan")
 		defer finish(&err)
 		cloud := NewEc2Cloud(&template.Region, &profile, executor).withContext(ctx)
@@ -1217,7 +1269,7 @@ func scanTargetWorkers(targetID string, template core.TargetTemplate, executor c
 			if listErr != nil {
 				err = listErr
 			} else {
-				return sshBareCandidates(targetID, template, []byte(strings.Join(markers, "\n")), executor), nil
+				return sshBareCandidates(group, template, []byte(strings.Join(markers, "\n")), executor), nil
 			}
 		} else {
 			var output core.CommandOutput
@@ -1225,7 +1277,7 @@ func scanTargetWorkers(targetID string, template core.TargetTemplate, executor c
 				sshSpec(&template.SSH, []string{"find", ".local/share/hel/workers", "-mindepth", "2", "-maxdepth", "2", "-name", "ownership.json", "-print"}),
 				"scan bare SSH worker markers")
 			if err == nil {
-				return sshBareCandidates(targetID, template, output.Stdout, executor), nil
+				return sshBareCandidates(group, template, output.Stdout, executor), nil
 			}
 		}
 	default:
@@ -1234,35 +1286,34 @@ func scanTargetWorkers(targetID string, template core.TargetTemplate, executor c
 	if err != nil {
 		return nil, err
 	}
-	for index := range candidates {
-		candidate := &candidates[index]
-		if marker, ok := readRecoveryOwnership(template, candidate, executor); ok {
-			if marker.TargetTemplateID != candidate.TargetTemplateID && isPodmanTemplate(template) {
-				candidate.WorkspaceGuess = &core.WorkspaceGuess{StorageCreatedOn: marker.TargetTemplateID}
-			}
-			applyRecoveryOwnership(candidate, marker)
+	placed := make([]core.RecoveryCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		if marker, ok := readRecoveryOwnership(template, &candidate, executor); ok {
+			applyRecoveryOwnership(&candidate, marker, group)
 		}
+		if err := placeWorkspaceStorage(&candidate, templates[candidate.TargetTemplateID]); err != nil {
+			slog.Debug("recovery scan could not derive the Podman workspace storage", "session_id", candidate.SessionID, "error", err.Error())
+			continue
+		}
+		placed = append(placed, candidate)
 	}
-	return candidates, nil
-}
-
-func isPodmanTemplate(template core.TargetTemplate) bool {
-	switch template.(type) {
-	case core.TargetTemplateLocalPodman, core.TargetTemplateSshPodman:
-		return true
-	default:
-		return false
-	}
+	return placed, nil
 }
 
 // applyRecoveryOwnership takes a candidate's metadata from its worker's marker,
-// when the marker names the target the candidate was found on.
-func applyRecoveryOwnership(candidate *core.RecoveryCandidate, marker core.WorkerOwnership) {
-	if marker.TargetTemplateID != candidate.TargetTemplateID {
-		slog.Debug("recovery worker ownership marker did not match the candidate",
-			"session_id", candidate.SessionID,
-			"marker_target_template_id", marker.TargetTemplateID)
-		return
+// and lists the candidate under the target the marker names when that is in
+// group. The marker comes from the worker's own root and names its session, so
+// it is believed whichever target it names: that one may have been renamed or
+// removed, and its name may now belong to a target elsewhere.
+func applyRecoveryOwnership(candidate *core.RecoveryCandidate, marker core.WorkerOwnership, group []string) {
+	if slices.Contains(group, marker.TargetTemplateID) {
+		candidate.TargetTemplateID = marker.TargetTemplateID
+	} else {
+		switch candidate.Locator.(type) {
+		case core.TargetLocatorLocalPodman, core.TargetLocatorSshPodman:
+			candidate.WorkspaceGuess = &core.WorkspaceGuess{StorageCreatedOn: marker.TargetTemplateID}
+		default:
+		}
 	}
 	candidate.Ownership = &marker
 	// The label is authoritative; the marker only fills in when the
@@ -1279,10 +1330,11 @@ func applyRecoveryOwnership(candidate *core.RecoveryCandidate, marker core.Worke
 // The workspace is the one the worker's files record, whatever the target's
 // workspace_prefix is now and whichever target the marker names: it is the
 // directory this worker uses. Only a worker without a usable record leaves it
-// to be derived from the prefix as configured now. When that is refused too,
+// to be derived from the prefix as configured now, which is the machine's and
+// so the same for every target of group. When that is refused too,
 // the locator's workspace is empty until settleBareWorkspaces reports the
 // worker.
-func sshBareCandidates(targetID string, template core.TargetTemplateSshBare, stdout []byte, executor core.CommandExecutor) []core.RecoveryCandidate {
+func sshBareCandidates(group []string, template core.TargetTemplateSshBare, stdout []byte, executor core.CommandExecutor) []core.RecoveryCandidate {
 	var candidates []core.RecoveryCandidate
 	ssh := core.SshTargetFromSshConnection(&template.SSH)
 	host := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
@@ -1320,7 +1372,7 @@ func sshBareCandidates(targetID string, template core.TargetTemplateSshBare, std
 		}
 		candidate := core.RecoveryCandidate{
 			SessionID:        sessionID,
-			TargetTemplateID: targetID,
+			TargetTemplateID: group[0],
 			Locator: core.TargetLocatorSshBare{
 				Host:      template.SSH.Host,
 				Workspace: workspace,
@@ -1333,7 +1385,7 @@ func sshBareCandidates(targetID string, template core.TargetTemplateSshBare, std
 			WorkspaceGuess:   guess,
 		}
 		if marked {
-			applyRecoveryOwnership(&candidate, marker)
+			applyRecoveryOwnership(&candidate, marker, group)
 		}
 		candidates = append(candidates, candidate)
 	}
@@ -1400,6 +1452,27 @@ func recoveryWorkspaceStorage(template core.TargetTemplate, sessionID string) (c
 	return core.PodmanWorkspaceLocatorFromTargetsPodmanWorkspaceLocator(locator), nil
 }
 
+// placeWorkspaceStorage gives a Podman candidate the workspace storage of
+// template, the target it is listed under. A Podman workspace may live in a
+// volume or a host directory, and destroying the container alone would leave it
+// behind. Another candidate is left alone.
+func placeWorkspaceStorage(candidate *core.RecoveryCandidate, template core.TargetTemplate) error {
+	var err error
+	switch locator := candidate.Locator.(type) {
+	case core.TargetLocatorLocalPodman:
+		locator.WorkspaceStorage, err = recoveryWorkspaceStorage(template, candidate.SessionID)
+		candidate.Locator = locator
+	case core.TargetLocatorSshPodman:
+		locator.WorkspaceStorage, err = recoveryWorkspaceStorage(template, candidate.SessionID)
+		candidate.Locator = locator
+	default:
+	}
+	return err
+}
+
+// candidatesFromContainerJSON is the managed workers in an engine's listing. A
+// Podman worker's workspace storage waits for placeWorkspaceStorage, because
+// the worker's marker decides whose storage it is.
 func candidatesFromContainerJSON(targetID string, template core.TargetTemplate, stdout []byte) ([]core.RecoveryCandidate, error) {
 	sessions, err := targets.ManagedSessionsFromContainerJSON(stdout)
 	if err != nil {
@@ -1413,29 +1486,16 @@ func candidatesFromContainerJSON(targetID string, template core.TargetTemplate, 
 			slog.Debug("recovery scan skipped an invalid managed session id", "session_id", sessionID, "error", err.Error())
 			continue
 		}
-		// A Podman workspace may live in a volume or a host directory, and
-		// destroying the container alone would leave it behind. The storage
-		// follows from the target template and the session id, so derive it
-		// here rather than recording the container layer by default.
-		var workspaceStorage core.PodmanWorkspaceLocator = core.PodmanWorkspaceLocatorContainerLayer{}
-		if isPodmanTemplate(template) {
-			storage, err := recoveryWorkspaceStorage(template, sessionID)
-			if err != nil {
-				slog.Debug("recovery scan could not derive the Podman workspace storage", "session_id", sessionID, "error", err.Error())
-				continue
-			}
-			workspaceStorage = storage
-		}
 		var locator core.TargetLocator
 		switch template := template.(type) {
 		case core.TargetTemplateLocalPodman:
-			locator = core.TargetLocatorLocalPodman{ContainerID: generated, WorkspaceStorage: workspaceStorage}
+			locator = core.TargetLocatorLocalPodman{ContainerID: generated, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 		case core.TargetTemplateLocalDocker:
 			locator = core.TargetLocatorLocalDocker{ContainerID: generated}
 		case core.TargetTemplateAppleContainer:
 			locator = core.TargetLocatorAppleContainer{ContainerID: generated}
 		case core.TargetTemplateSshPodman:
-			locator = core.TargetLocatorSshPodman{Host: template.SSH.Host, ContainerID: generated, WorkspaceStorage: workspaceStorage}
+			locator = core.TargetLocatorSshPodman{Host: template.SSH.Host, ContainerID: generated, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 		case core.TargetTemplateSshDocker:
 			locator = core.TargetLocatorSshDocker{Host: template.SSH.Host, ContainerID: generated}
 		case core.TargetTemplateSshAppleContainer:
@@ -1669,17 +1729,13 @@ func recoveryBackendLocator(template core.TargetTemplate, locator core.TargetLoc
 		}
 	case core.TargetTemplateAwsEc2:
 		if locator, ok := locator.(core.TargetLocatorAwsEc2); ok {
-			profile := "default"
-			if template.AWSProfile != nil {
-				profile = *template.AWSProfile
-			}
 			address := "unavailable.invalid"
 			if locator.Address != nil {
 				address = *locator.Address
 			}
 			return core.TargetsTargetLocator{
 				Kind:       core.TargetsTargetLocatorAwsEc2,
-				Profile:    profile,
+				Profile:    recoveryAWSProfile(template),
 				Region:     template.Region,
 				InstanceID: locator.InstanceID,
 				SSH: &core.SshTarget{
