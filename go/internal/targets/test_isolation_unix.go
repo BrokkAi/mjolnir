@@ -74,6 +74,8 @@ func (t *IsolatedTest) outputUnix() (core.ProcessOutput, error) {
 	}
 	stderrRead, stderrWrite, err := os.Pipe()
 	if err != nil {
+		_ = stdoutRead.Close()
+		_ = stdoutWrite.Close()
 		return core.ProcessOutput{}, fmt.Errorf("run isolated %s: %w", t.name, err)
 	}
 	command.Stdout = stdoutWrite
