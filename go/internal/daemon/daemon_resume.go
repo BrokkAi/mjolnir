@@ -498,18 +498,27 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 		key = "host-replacement:" + replacement.replacementID
 	}
 	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
-	result, err := r.admitPreparedLifecycle(ctx, sessionID, lifecycleKindResume,
+	accept := sync.OnceFunc(func() { accepted.SendReplace(&async.Result[struct{}]{}) })
+	var preparedDestination *core.TargetsTargetLocator
+	destinationChecked := false
+	result, err := r.admitLifecycleMode(ctx, sessionID, lifecycleKindResume,
 		lifecycleStartRequest(key, &workspaceID, &control),
-		acceptance,
-		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		acceptance, admissionModeFreshRequest, false,
+		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission, prepared *controller.PreparedWorker) (_ daemonLifecycleResult, passErr error) {
 			// Check local refusals under admission, then take the running no-op.
 			// Provisioning prepares its helper, rechecks the prepared destination
 			// after cleanup, and rebinds the workspace with its first durable
 			// resume write.
-			// The acceptance sender ends with the work, accepted or not.
-			defer accepted.Close()
-			defer hold.release()
-			defer releaseBorrowerHold()
+			// The holds and the acceptance sender end with the work, accepted or
+			// not. A pass that only asks for preparation keeps them for the next.
+			defer func() {
+				var request *lifecyclePreparation
+				if !errors.As(passErr, &request) {
+					releaseBorrowerHold()
+					hold.release()
+					accepted.Close()
+				}
+			}()
 			session, err := blocking(ctx, func() (*core.SessionRecord, error) { return store.ReadDurableSessionRecord(sessionID) })
 			if err != nil {
 				return nil, err
@@ -526,7 +535,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					return nil, err
 				}
 				if !eligible {
-					accepted.SendReplace(&async.Result[struct{}]{})
+					accept()
 					return daemonLifecycleResultDone{idleSkipped: true}, nil
 				}
 			}
@@ -556,7 +565,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					return nil, err
 				}
 				if !scheduled || session == nil || session.State != core.SessionStateStopped {
-					accepted.SendReplace(&async.Result[struct{}]{})
+					accept()
 					return daemonLifecycleResultDone{}, nil
 				}
 			}
@@ -604,7 +613,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			}
 			if session != nil && session.State == core.SessionStateRunning &&
 				(attached || !controller.RecordedPlacementIsRemote(session.Target)) {
-				accepted.SendReplace(&async.Result[struct{}]{})
+				accept()
 				if !fromAutoSuspended {
 					if err := state.resumeOwnedChildren(ctx, sessionID, &control); err != nil {
 						return nil, err
@@ -612,16 +621,16 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				}
 				return daemonLifecycleResultDone{}, nil
 			}
-			var preparedDestination *core.TargetsTargetLocator
-			if replacement == nil {
-				executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
-				if err := resumableOffWorker(&executor, "prepare Windows resume destination", func() error {
-					var err error
-					preparedDestination, err = prepareWindowsResumeDestination(ctx, sessionID, request.TargetTemplateID, &control)
-					return err
-				}); err != nil {
+			if replacement == nil && prepared == nil && !destinationChecked && windowsResumeDestination(&checked, sessionID, request.TargetTemplateID) != nil {
+				return nil, &lifecyclePreparation{prepare: func(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
+					control.Cancelled = cancelled
+					destination, err := prepareWindowsResumeDestination(ctx, sessionID, request.TargetTemplateID, &control)
+					if err == nil {
+						preparedDestination = destination
+						destinationChecked = true
+					}
 					return nil, err
-				}
+				}}
 			}
 			var loss *controller.ConfirmedTargetLoss
 			if session != nil && !attached &&
@@ -697,7 +706,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					return nil, err
 				}
 				if !eligible {
-					accepted.SendReplace(&async.Result[struct{}]{})
+					accept()
 					return daemonLifecycleResultDone{idleSkipped: true}, nil
 				}
 			}
@@ -708,6 +717,15 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 			}
 			// The replacement request retains the session's workspace, so no rebind is needed.
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+			prep := controller.ResumeWorker{Prepared: prepared}
+			if prepared == nil {
+				prep.Request = &lifecyclePreparation{prepare: func(ctx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
+					return prepareWindowsBeforeAdmission(ctx, control.shutdown, cancelled, 0, false, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
+						executor := newDaemonStageReportingExecutor(inner, state, sessionID)
+						return loaded.PrepareResumeWorker(ctx, sessionID, &executor), nil
+					})
+				}}
+			}
 			if _, err := loaded.ResumeSessionWithConfirmedLoss(
 				ctx,
 				sessionID,
@@ -723,8 +741,9 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				request.RepositoryPreflight,
 				loss,
 				&executor,
-				func() { accepted.SendReplace(&async.Result[struct{}]{}) },
+				accept,
 				resolvedAllocation,
+				prep,
 			); err != nil {
 				return nil, err
 			}

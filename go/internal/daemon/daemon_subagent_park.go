@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -322,6 +323,26 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 // session needs no start. It waits while another operation holds the session,
 // and stages again after one preempts it.
 func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context, timeout time.Duration) (*controller.PreparedWorker, error) {
+	return t.prepareWorker(ctx, func(prepCtx context.Context, cancelled *atomic.Bool) (*controller.PreparedWorker, error) {
+		// The operation this waited for may have changed the session.
+		loaded, err := blocking(prepCtx, controller.ControllerLoad)
+		if err != nil {
+			return nil, err
+		}
+		if session := loaded.State.Sessions.GetShared(t.sessionID); session == nil || session.State != core.SessionStateParked {
+			return nil, nil
+		}
+		// Start the command deadline after the wait. Transfers remain untimed (#1571).
+		return prepareWindowsBeforeAdmission(prepCtx, t.operationControl.shutdown, cancelled, timeout, false, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
+			executor := newDaemonStageReportingExecutor(inner, t.state, t.sessionID)
+			return loaded.PrepareWake(ctx, t.sessionID, &executor), nil
+		})
+	})
+}
+
+type workerPreparation func(context.Context, *atomic.Bool) (*controller.PreparedWorker, error)
+
+func (t *lifecycleTask) prepareWorker(ctx context.Context, prepare workerPreparation) (*controller.PreparedWorker, error) {
 	prepCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if shutdown := t.operationControl.shutdown; shutdown != nil {
@@ -351,19 +372,7 @@ func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context, timeout time.Du
 		}
 		prepared, err := func() (*controller.PreparedWorker, error) {
 			defer attempt.Release()
-			// The operation this waited for may have changed the session.
-			loaded, err := blocking(prepCtx, controller.ControllerLoad)
-			if err != nil {
-				return nil, err
-			}
-			if session := loaded.State.Sessions.GetShared(t.sessionID); session == nil || session.State != core.SessionStateParked {
-				return nil, nil
-			}
-			// Start the command deadline after the wait. Transfers remain untimed (#1571).
-			return prepareWindowsBeforeAdmission(prepCtx, t.operationControl.shutdown, attempt.Cancellation(), timeout, false, func(ctx context.Context, inner core.CancellableProcessExecutor) (*controller.PreparedWorker, error) {
-				executor := newDaemonStageReportingExecutor(inner, t.state, t.sessionID)
-				return loaded.PrepareWake(ctx, t.sessionID, &executor), nil
-			})
+			return prepare(prepCtx, attempt.Cancellation())
 		}()
 		// Whatever stopped the work decides how it ends, not the error of the
 		// step it interrupted.
@@ -380,7 +389,10 @@ func (t *lifecycleTask) prepareUnparkWorker(ctx context.Context, timeout time.Du
 	case <-draining:
 		return nil, core.UpgradeHandoffWaitingRefusal()
 	default:
-		return nil, core.OperationCancelled("parked worker preparation interrupted")
+		if t.kind == lifecycleKindUnpark {
+			return nil, core.OperationCancelled("parked worker preparation interrupted")
+		}
+		return nil, core.OperationCancelled("worker preparation interrupted")
 	}
 }
 
