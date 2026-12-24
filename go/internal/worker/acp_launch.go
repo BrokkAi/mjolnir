@@ -190,6 +190,13 @@ func (s *SubagentMcpSocket) toolNames() []string {
 	return slices.Clone(s.Role.ToolNames(s.Oracle, s.OrchestratorsEnabled))
 }
 
+// givesReviewTools reports whether harness gets the `mj-review` server through
+// this socket: from its profile, or over ACP when the profile did not register
+// it. Claude is never given Mjolnir's servers over ACP.
+func (s *SubagentMcpSocket) givesReviewTools(harness core.HarnessKind) bool {
+	return s != nil && s.ReviewTools && (s.ProfileRegistration || harness != core.HarnessKindClaude)
+}
+
 // launchSubagentPolicy is the sub-agent policy a launch configuration gives
 // the harness: none for a hand-back child, the configured one otherwise.
 func launchSubagentPolicy(config *core.WorkerLaunchConfig) core.SubagentPolicy {
