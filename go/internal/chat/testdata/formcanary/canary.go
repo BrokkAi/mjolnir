@@ -31,6 +31,7 @@ func UseForm[K comparable](form *chat.Form[K], id K, other K) any {
 	form.SetFieldUsesVerticalKeys(id, true)
 	form.SetDefaultAction(id)
 	form.SetListActivation(id, chat.ListActivationSingleClick)
+	form.SetListKeepsPageKeys(id)
 	form.SetListContents(id, []string{"a"})
 	form.SetListIdentity(id, "a")
 	form.SetSharedListIdentity(id, "a")
@@ -96,6 +97,7 @@ func UseDialog[K comparable](dialog *chat.Dialog[K], id K, other K) any {
 	_ = dialog.ConfirmationOpen()
 	_ = dialog.RequestDismissal(chat.InteractionCancel[K]{})
 	var event tea.Msg
+	_ = dialog.WithholdsInput(event)
 	_ = dialog.Handle(event)
 	dialog.RenderConfirmation(frame, area, nil)
 	dialog.DeclareActions([]chat.DialogAction[K]{{ID: id, Label: "a", Role: chat.ActionRoleCancel, Enabled: true}})

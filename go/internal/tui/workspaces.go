@@ -1721,7 +1721,6 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 	} else if dialog.success != nil {
 		messageColor = chat.ThemePalette().Success
 	}
-	frame.RenderWidget(chat.NewParagraph(chat.RawText(message)).WithStyle(chat.Style{}.Foreground(messageColor)), rows[0])
 	form := &dialog.form
 	form.BeginFrame()
 	// The actions form a column beside the page body rather than a footer
@@ -1731,6 +1730,7 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 		busyIs(WorkspaceMutationRecover)
 	titleLine := dismissibleModalTitle(&form.Form, popup, title, chat.Title(true), dismissEnabled)
 	frame.RenderWidget(chat.Modal().WithTitle(titleLine), popup)
+	frame.RenderWidget(chat.NewParagraph(chat.RawText(message)).WithStyle(chat.Style{}.Foreground(messageColor)), rows[0])
 	switch view := dialog.view.(type) {
 	case WorkspaceManagerViewList:
 		renderManagerList(frame, columns, dialog, form)
