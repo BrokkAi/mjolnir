@@ -1844,10 +1844,13 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 			}
 			utilSocket = launchUtilMcpSocket(root, launchConfig.GithubSubscribe, registered)
 		}
+		socket := launchSubagentMcpSocket(root, &launchConfig, action.capabilities.subagentRole, registered)
+		reviewTools := socket.givesReviewTools(launchConfig.Harness)
+		transition.reviewTools = &reviewTools
 		runtime = &AppliedReloadRuntime{
 			committed:         staged,
 			environment:       environment,
-			subagentMCPSocket: launchSubagentMcpSocket(root, &launchConfig, action.capabilities.subagentRole, registered),
+			subagentMCPSocket: socket,
 			utilMCPSocket:     utilSocket,
 			managedSubagent:   action.capabilities.managedSubagent,
 		}
@@ -1862,6 +1865,9 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 		guard.authenticationLoginPath = transition.claudeLoginPath
 		guard.SetSteeringDeliveryMode(transition.harness, transition.boundaryMailboxHookAvailable)
 		guard.updateMailboxDeliveryMode(transition.mailboxDeliveryMode)
+		if transition.reviewTools != nil {
+			guard.SetReviewTools(*transition.reviewTools)
+		}
 		guard.SetHarnessTurnPolicy(harnessTurnPolicyFor(transition.harness))
 		guard.SetBackgroundWorkPolicy(backgroundWorkPolicyFor(transition.harness))
 		err = guard.retireHarnessProcessState()

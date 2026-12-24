@@ -1085,6 +1085,10 @@ type RelayOperationalState struct {
 	// delivery the worker has not classified; absence never means tool
 	// boundary.
 	MailboxDelivery *MailboxDeliveryMode `json:"mailbox_delivery,omitempty"`
+	// ReviewTools is whether the running harness was given the `mj-review`
+	// tools, which its launch decided. The current review setting can differ.
+	// Absent before the launch is prepared and from older workers.
+	ReviewTools *bool `json:"review_tools,omitempty"`
 	// Actions decided by the worker against its ordered command queue.
 	TurnControls         *TurnControls                   `json:"turn_controls,omitempty"`
 	ConfigOptions        []acpschema.SessionConfigOption `json:"config_options"`

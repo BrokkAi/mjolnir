@@ -272,7 +272,7 @@ func (s *HostState) Deliver(key ReviewKey, approval Approval) {
 				SessionID:  key.SessionID,
 				Epoch:      epoch,
 				ReviewID:   key.ReviewID,
-				Events:     verdictEvents(key.SessionID, key.ReviewID, deltas, verdict, &state),
+				Events:     verdictEvents(key.SessionID, key.ReviewID, deltas, verdict, &state, s.reviewToolsUsable(key.SessionID)),
 				State:      state,
 				Runs:       runs,
 				Verdict:    verdict,
@@ -349,8 +349,9 @@ func sleep(ctx context.Context, delay time.Duration) bool {
 }
 
 // verdictEvents are the messages that tell the requester what a review
-// decided, one per repository.
-func verdictEvents(owner string, reviewID string, deltas []core.RepoDelta, verdict core.ReviewVerdict, state *core.TurnReviewState) []core.MailboxEvent {
+// decided, one per repository. toolsUsable is whether the requester can use
+// the review tools, which decides what the messages ask of it.
+func verdictEvents(owner string, reviewID string, deltas []core.RepoDelta, verdict core.ReviewVerdict, state *core.TurnReviewState, toolsUsable bool) []core.MailboxEvent {
 	events := make([]core.MailboxEvent, 0, len(deltas))
 	for _, delta := range deltas {
 		verdict := verdict
@@ -389,6 +390,8 @@ func verdictEvents(owner string, reviewID string, deltas []core.RepoDelta, verdi
 				HeadCommit: headCommit,
 				Tree:       delta.CurrentTree,
 				Verdict:    verdict,
+
+				ReviewToolsUnavailable: !toolsUsable,
 			},
 		})
 	}

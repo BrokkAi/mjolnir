@@ -650,7 +650,7 @@ func (s *HostState) view(event HostEventView) {
 			WorkerOpen: event.WorkerReviewOpen,
 		}
 	}
-	s.Observe(event.SessionID, event.Snapshot, event.Protocol)
+	s.Observe(event.SessionID, event.Snapshot, event.Protocol, event.ReviewTools)
 }
 
 // reviewOpenPublished records how a `SetReviewOpen` publication ended.
