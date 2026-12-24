@@ -3492,6 +3492,11 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Ignored files such as build output, .env, and node_modules are not copied.": {
+      "in": [
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
     "Important": {
       "in": [
         "desktop/src/app/model.ts",
@@ -3517,6 +3522,11 @@
     "In-flight %s in %s.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "In-progress Git operation (%s) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.": {
+      "in": [
+        "web/src/features/lifecycle/UntrackedLists.tsx"
       ]
     },
     "In-progress Git operations will be aborted": {
@@ -6366,6 +6376,11 @@
         "web/src/features/settings/GuardianStatsCard.tsx"
       ]
     },
+    "Staged and unstaged changes are copied into the container.": {
+      "in": [
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
     "Start Speaking": {
       "in": [
         "desktop/electron/main.ts"
@@ -7408,11 +7423,6 @@
         "web/src/features/usage/UsageView.tsx"
       ]
     },
-    "Tracked and untracked changes are copied into the container. Ignored files such as build output, .env, and node_modules are not.": {
-      "in": [
-        "web/src/features/resume/RawConversionPreview.tsx"
-      ]
-    },
     "Tracked files (%d)": {
       "in": [
         "web/src/features/conversation/SessionDiffSheet.tsx"
@@ -7547,6 +7557,16 @@
     "Untracked files (%d)": {
       "in": [
         "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "Untracked files are not copied and will be lost.": {
+      "in": [
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "Untracked files are not copied. They stay in the original checkout.": {
+      "in": [
+        "web/src/features/resume/RawConversionPreview.tsx"
       ]
     },
     "Untracked stashes": {

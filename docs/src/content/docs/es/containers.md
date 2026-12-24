@@ -43,11 +43,11 @@ máquina puede, aun así, moverse o reanudarse en un contenedor: Mjolnir vuelve 
 tomar una instantánea de esa copia de trabajo, el contenedor clona el propio
 remoto de red de la copia de trabajo y la instantánea restaura sobre el clon,
 en `/workspace/<session id>/<directory name>`, los commits sin push de la copia
-de trabajo y sus archivos preparados, sin preparar y sin seguimiento. Cada
+de trabajo y sus cambios preparados y sin preparar en archivos con seguimiento. Cada
 sesión obtiene su propio directorio en `/workspace`, de modo que dos sesiones en
 un mismo host nunca trabajan en la misma ruta; las sesiones cuyo contenedor se
 creó antes de esta versión conservan el `/workspace` compartido. Los archivos
-que Git ignora y todo lo que está fuera de la copia de trabajo no se trasladan,
+sin seguimiento, los que Git ignora y todo lo que está fuera de la copia de trabajo no se trasladan,
 y una copia de trabajo sin remoto de red no puede convertirse en un espacio de
 trabajo de contenedor. Consulta
 [Reanudar una sesión local en un contenedor](/es/sessions/#reanudar-una-sesión-local-en-un-contenedor).

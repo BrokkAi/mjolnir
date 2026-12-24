@@ -1711,12 +1711,8 @@ func moveSession(ctx context.Context, args moveArgs) error {
 			return refusal
 		}
 	}
-	if !args.json && preparation.DestinationChecks == core.DestinationChecksAfterProvisioning {
-		fmt.Fprintln(os.Stderr, core.EC2MovePreparationNotice)
-	}
-	if !args.json && len(preparation.SkipKeepSizes) > 0 {
-		fmt.Fprintln(os.Stderr, l10n.T("Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw checkout):"))
-		fmt.Fprint(os.Stderr, formatSkipKeepSizes(preparation.SkipKeepSizes, preparation.SuspendPreflight))
+	if !args.json {
+		fmt.Fprint(os.Stderr, formatMoveNotices(&preparation))
 	}
 	pending := len(preparation.QueuedCommands)
 	var queue *core.ResumeQueueDisposition
@@ -1745,7 +1741,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		queue = &chosen
 	}
 
-	printMoveConversion(&preparation)
+	fmt.Fprint(os.Stderr, moveConversionText(&preparation))
 	if !args.json {
 		printMoveDestinationSize(&preparation)
 	}
@@ -2074,19 +2070,17 @@ func promptQueueChoice(ctx context.Context, pending int) (core.ResumeQueueDispos
 	return core.ResumeQueueDispositionDiscard, nil
 }
 
-// printMoveConversion says what moving a local checkout into an isolated
-// workspace will do. This prints for `--yes` too: the checkout stays behind
-// and uncommitted work is copied, which a person should be able to read in
-// the transcript of the command afterwards.
-func printMoveConversion(preparation *core.MovePreparation) {
+// moveConversionText says what moving a local checkout into an isolated
+// workspace will do, or nothing when the Move does not. `--yes` prints it too:
+// a person should be able to read in the transcript of the command what was
+// copied and what was not.
+func moveConversionText(preparation *core.MovePreparation) string {
 	conversion := preparation.Conversion
 	if conversion == nil {
-		return
+		return ""
 	}
-	fmt.Fprintln(os.Stderr, conversion.SummaryLine())
-	for _, warning := range conversion.WarningLines() {
-		fmt.Fprintln(os.Stderr, warning)
-	}
+	lines := append([]string{conversion.SummaryLine()}, conversion.WarningLines()...)
+	return strings.Join(lines, "\n") + "\n"
 }
 
 // printMoveDestinationSize prints the size the destination container will
@@ -2187,6 +2181,25 @@ func readMoveAnswer(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	return strings.EqualFold(strings.TrimSpace(line), "y"), nil
+}
+
+// formatMoveNotices is what `mj move` says about a prepared Move without
+// asking anything.
+func formatMoveNotices(preparation *core.MovePreparation) string {
+	var out strings.Builder
+	if preparation.DestinationChecks == core.DestinationChecksAfterProvisioning {
+		fmt.Fprintln(&out, core.EC2MovePreparationNotice)
+	}
+	if found := preparation.SuspendPreflight; found != nil {
+		if notice, ok := found.DisplayOperationsLeftBehind(); ok {
+			out.WriteString(notice + "\n")
+		}
+	}
+	if len(preparation.SkipKeepSizes) > 0 {
+		out.WriteString(l10n.T("Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw checkout):") + "\n")
+		out.WriteString(formatSkipKeepSizes(preparation.SkipKeepSizes, preparation.SuspendPreflight))
+	}
+	return out.String()
 }
 
 // formatSkipKeepSizes is one line for each keep path a Move leaves out.
@@ -3211,7 +3224,10 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 				mu.Unlock()
 				fmt.Fprintln(os.Stderr, l10n.F("adopted worker %s; reattaching", event.SessionID))
 				if event.GuessedWorkspace != "" {
-					warnGuessedWorkspace(event.SessionID, command.target, event.GuessedWorkspace)
+					// The guess is the adoption's own: on a retry the setting can
+					// have changed since.
+					fmt.Fprintln(os.Stderr, l10n.F("warning: %s", l10n.F("worker %s recorded no usable workspace. Mjolnir assumed %s, from the workspace_prefix that target %s had when the worker was adopted. If the session was created with another prefix, closing it leaves its real workspace behind.",
+						event.SessionID, core.SanitizeTerminalText(event.GuessedWorkspace), command.target)))
 				}
 			}
 		})
@@ -3251,8 +3267,7 @@ func chosenTargetNote(candidate *core.RecoveryCandidate) string {
 		candidate.SessionID, core.SanitizeTerminalText(candidate.Ownership.TargetTemplateID), candidate.TargetTemplateID, others)
 }
 
-// warnGuessedWorkspace says that recovery assumed a worker's workspace, for
-// scan and adopt alike.
+// warnGuessedWorkspace says that a scan assumed a worker's workspace.
 func warnGuessedWorkspace(sessionID, targetID, workspace string) {
 	fmt.Fprintln(os.Stderr, l10n.F("warning: %s", l10n.F("worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.",
 		sessionID, core.SanitizeTerminalText(workspace), targetID)))

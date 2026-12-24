@@ -337,10 +337,14 @@
     },
     "transcript role": {
       "Agent": "Agente",
+      "Automatic · quota recovery": "Automático · recuperación de cuota",
+      "Automatic · server retry": "Automático · reintento del servidor",
       "Plan": "Plan",
       "Proposed plan": "Plan propuesto",
       "Thinking": "Razonamiento",
-      "Tool": "Herramienta"
+      "Tool": "Herramienta",
+      "You": "Tú",
+      "You · Decision": "Tú · Decisión"
     },
     "transfer route": {
       "daemon stream": "flujo a través del daemon",
@@ -495,8 +499,6 @@
     "\"%s\" (effort \"%s\")": "\"%s\" (esfuerzo \"%s\")",
     "$%s USD%s": "$%s USD%s",
     "%.0f%% left": "%.0f %% restante",
-    "%.1f KB": "%.1f KB",
-    "%.1f MB": "%.1f MB",
     "%.1fG": "%.1fG",
     "%.1fK": "%.1fK",
     "%.1fM": "%.1fM",
@@ -674,10 +676,6 @@
       "other": "%d shells"
     },
     "%d shell commands active\nOldest: %s\nRunning · %s": "%d comandos de shell activos\nEl más antiguo: %s\nEn ejecución · %s",
-    "%d staged, %d unstaged, and %d untracked file (%s) will be copied into the container. Ignored files such as build output, .env, and node_modules will not.": {
-      "one": "Archivos que se copiarán al contenedor: preparados %d, sin preparar %d, sin seguimiento %d (%s). Los archivos ignorados, como los resultados de compilación, .env y node_modules, no se copiarán.",
-      "other": "Archivos que se copiarán al contenedor: preparados %d, sin preparar %d, sin seguimiento %d (%s). Los archivos ignorados, como los resultados de compilación, .env y node_modules, no se copiarán."
-    },
     "%d started turns without a completion report": "%d turnos iniciados sin informe de finalización",
     "%d sub · %d/%d": "%d sub · %d/%d",
     "%d sub-agent has a turn running.": {
@@ -727,6 +725,14 @@
     "%d untracked file will not be kept (ignored files are never kept):": {
       "one": "%d archivo sin seguimiento no se conservará (los archivos ignorados nunca se conservan):",
       "other": "%d archivos sin seguimiento no se conservarán (los archivos ignorados nunca se conservan):"
+    },
+    "%d untracked item will not be copied into the container and will be lost.": {
+      "one": "%d elemento sin seguimiento no se copiará al contenedor y se perderá.",
+      "other": "%d elementos sin seguimiento no se copiarán al contenedor y se perderán."
+    },
+    "%d untracked item will not be copied into the container. It stays in the original checkout.": {
+      "one": "%d elemento sin seguimiento no se copiará al contenedor. Se queda en la copia de trabajo original.",
+      "other": "%d elementos sin seguimiento no se copiarán al contenedor. Se quedan en la copia de trabajo original."
     },
     "%d untracked item will not be kept": {
       "one": "%d elemento sin seguimiento no se conservará",
@@ -867,7 +873,6 @@
     "%s contains an invalid environment variable name": "%s contiene un nombre de variable de entorno no válido",
     "%s could not be read as an image: %v": "%s no se pudo leer como imagen: %v",
     "%s could not create %s (%s): %s": "%s no pudo crear %s (%s): %s",
-    "%s could not create data volume %s (%s): %s": "%s no pudo crear el volumen de datos %s (%s): %s",
     "%s could not inspect container %s (%s): %s": "%s no pudo inspeccionar el contenedor %s (%s): %s",
     "%s could not list containers matching %s (%s): %s": "%s no pudo listar los contenedores que coinciden con %s (%s): %s",
     "%s could not list daemon containers (%s): %s": "%s no pudo listar los contenedores del daemon (%s): %s",
@@ -2217,6 +2222,7 @@
     "Git source %s is host-only and needs a container host with the Git cache. Choose a target that can mount the cache or configure a reachable Git source.": "El origen Git %s es exclusivo del host y necesita un host de contenedores con la caché de Git. Elige un destino que pueda montar la caché o configura un origen Git accesible.",
     "Git source %s is reachable only from %s, and Move clones from the source. Keep the existing environment on %s for an in-place Move, or set the checkout's origin to a URL the destination can reach and retry.": "El origen Git %s solo es accesible desde %s, y Mover clona desde el origen. Conserva el entorno existente en %s para un traslado in situ, o establece el origin de la copia de trabajo en una URL que el destino pueda alcanzar y reintenta.",
     "Git tracking needs repair": "El seguimiento de Git necesita reparación",
+    "Git tracking repaired.": "Se reparó el seguimiento de Git.",
     "GitHub Copilot subscription": "Suscripción a GitHub Copilot",
     "GitHub accepted no SSH key (%s)": "GitHub no aceptó ninguna clave SSH (%s)",
     "GitHub access from target %s": "Acceso a GitHub desde el destino %s",
@@ -2302,6 +2308,7 @@
     "Ignore and Suspend omits untracked nested Git repositories from the recovery copy.": "Ignorar y suspender omite de la copia de recuperación los repositorios de Git anidados sin seguimiento.",
     "Ignore notifications": "Ignorar las notificaciones",
     "Ignore notifications for this session": "Ignorar las notificaciones de esta sesión",
+    "Ignored files such as build output, .env, and node_modules will not be copied.": "Los archivos ignorados, como los resultados de compilación, .env y node_modules, no se copiarán.",
     "Image %s is not present in Apple container storage on %s: %s": "La imagen %s no está presente en el almacenamiento del contenedor de Apple en %s: %s",
     "Image %s is not present in Docker storage.": "La imagen %s no está presente en el almacenamiento de Docker.",
     "Image %s is not present in local Podman storage.": "La imagen %s no está presente en el almacenamiento local de Podman.",
@@ -2337,6 +2344,7 @@
       "one": "El cambio de harness en el lugar mantuvo %d subagente conectado. Se interrumpió cualquier espera en curso; vuelve a ejecutar wait sin argumentos para recoger los informes. Consulta pending_messages en list_agents antes de reenviar un mensaje.",
       "other": "El cambio de harness en el lugar mantuvo %d subagentes conectados. Se interrumpió cualquier espera en curso; vuelve a ejecutar wait sin argumentos para recoger los informes. Consulta pending_messages en list_agents antes de reenviar un mensaje."
     },
+    "In-progress Git operation (%s) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.": "La operación de Git en curso (%s) permanece en la copia de trabajo sin aislamiento. Los cambios sin commit en los archivos con seguimiento de esa copia no viajan con la sesión.",
     "In-progress Git operation (%s) will be aborted, discarding conflict resolution.": "La operación de Git en curso (%s) se cancelará y se descartará la resolución de conflictos.",
     "Include disabled profiles, probing once for any without a report": "Incluir los perfiles desactivados, sondeando una vez los que no tienen informe",
     "Include sessions overlapping this lower time bound": "Incluir sesiones que se solapen con este límite temporal inferior",
@@ -3758,6 +3766,7 @@
     "Stable SSH destination that the new host can use to reach this host": "Dirección SSH estable que el nuevo host puede usar para llegar a este host",
     "Stable producer-chosen identity; repeat it after an ambiguous reply": "Identificador estable elegido por el productor; repítelo tras una respuesta ambigua",
     "Stage 2": "Etapa 2",
+    "Staged (%d) and unstaged (%d) changes will be copied into the container.": "Los cambios preparados (%d) y sin preparar (%d) se copiarán al contenedor.",
     "Start %d queued command after move": {
       "one": "Iniciar %d comando en cola después de mover",
       "other": "Iniciar %d comandos en cola después de mover"
@@ -5978,6 +5987,7 @@
     "week 0%": "semana 0 %",
     "withdrawing a prompt for session %s": "retirada de un prompt de la sesión %s",
     "work completion acknowledgement": "confirmación de trabajo completado",
+    "worker %s recorded no usable workspace. Mjolnir assumed %s, from the workspace_prefix that target %s had when the worker was adopted. If the session was created with another prefix, closing it leaves its real workspace behind.": "worker %s no registró ningún espacio de trabajo utilizable. Mjolnir supuso %s, según el workspace_prefix que tenía el destino %s cuando se adoptó el worker. Si la sesión se creó con otro prefijo, al cerrarla quedará sin eliminar su espacio de trabajo real.",
     "worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.": "worker %s no registró ningún espacio de trabajo utilizable. Mjolnir supone %s, según el workspace_prefix actual del destino %s. Si esa opción ha cambiado desde que se creó la sesión, al cerrar la sesión adoptada quedará sin eliminar su espacio de trabajo real.",
     "worker %s was created on target %s, but it is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.": "worker %s se creó en el destino %s, pero aparece en %s, el primer destino que llega a él. Otros destinos que llegan a él: %s. Usa --target para adoptarlo mediante uno de ellos.",
     "worker adopted; reattaching interrupted; check this instance's session state": "worker adoptado; se interrumpió la reconexión; revisa el estado de las sesiones de esta instancia",

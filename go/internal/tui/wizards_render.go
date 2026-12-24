@@ -1003,9 +1003,9 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		}
 	}
 	if conversion := view.conversion; conversion != nil && moving {
-		lines = append(lines, blank, chat.RawLine(conversion.SummaryLine()))
+		lines = append(lines, blank, chat.RawLine(conversion.SummaryLine()), blank)
 		for _, line := range conversion.WarningLines() {
-			lines = append(lines, blank, chat.StyledLine(line, warning))
+			lines = append(lines, chat.StyledLine(line, warning))
 		}
 	}
 	if moving {
@@ -1036,6 +1036,11 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	var rows, heights []int
 	lastConsentRow := 0
 	if consent := view.consent; consent != nil {
+		if consent.found != nil {
+			if notice, ok := consent.found.DisplayOperationsLeftBehind(); ok {
+				lines = append(lines, blank, chat.StyledLine(notice, warning))
+			}
+		}
 		for _, box := range consent.boxes() {
 			lines = append(append(lines, blank), consent.lossLines(box.id)...)
 			// The checkbox draws the first row of its label.

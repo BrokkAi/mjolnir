@@ -68,18 +68,16 @@ describe('SettingsView live settings', () => {
     expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
     await changeName('new');
     await screen.findByText('Unsaved changes');
-    const unload = new Event('beforeunload', { cancelable: true });
-    window.dispatchEvent(unload);
-    expect(unload.defaultPrevented).toBe(true);
+    // An effect adds and removes the listener after the text changes.
+    const warnsOnUnload = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+    await waitFor(() => expect(warnsOnUnload()).toBe(true));
     await changeName('old');
     await waitFor(() => expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument());
     await changeName('new');
     await screen.findByText('Unsaved changes');
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
     await waitFor(() => expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument());
-    const cleanUnload = new Event('beforeunload', { cancelable: true });
-    window.dispatchEvent(cleanUnload);
-    expect(cleanUnload.defaultPrevented).toBe(false);
+    await waitFor(() => expect(warnsOnUnload()).toBe(false));
   });
 
   it.each(['subagents', 'review'])('polls %s discovery until choices settle', async section => {

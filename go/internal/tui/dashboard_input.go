@@ -666,7 +666,7 @@ func (d *DashboardState) handleDashboardKey(key tea.KeyMsg) DashboardAction {
 		d.recordEventHandled()
 		return DashboardActionExitSubagentWorkspace{}
 	case code == tea.KeyEscape:
-		d.notices.Clear()
+		d.notices.ClearAny()
 		d.recordEventHandled()
 		return DashboardActionNone{}
 	}

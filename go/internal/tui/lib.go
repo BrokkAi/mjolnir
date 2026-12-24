@@ -1743,7 +1743,7 @@ type DashboardState struct {
 	// unreachableNotices is the unreachable-worker notice last shown for
 	// each session, so the notice can be withdrawn once the worker answers
 	// again.
-	unreachableNotices            map[string]string
+	unreachableNotices            map[string]chat.NoticeID
 	modalClickTransition          *modalClickTransition
 	suppressModalRelease          bool
 	spinnerSavePending            bool
@@ -1773,6 +1773,11 @@ type DashboardState struct {
 	// sent, its hold is the set above instead.
 	resumePreflightGeneration *uint64
 	notices                   chat.Notices
+	// openReport is the notice about the conversation opened last.
+	openReport openReport
+	// profileSelection is the provider selection asked for last and its notice.
+	// It outlives the draft that asked, so the reply can withdraw the notice.
+	profileSelection profileSelectionNotice
 	// workspaceName is the attached workspace name, used by the first-run
 	// screen.
 	workspaceName  string
@@ -1940,7 +1945,7 @@ func NewDashboardState(config core.Config, state core.StateState, quotas map[str
 		goContexts:                 map[string]client.DaemonResult[wiretypes.DaemonPair[string, string]]{},
 		gitStatus:                  map[string]client.DaemonResult[core.SessionGitStatus]{},
 		gitProbeAt:                 map[string]time.Time{},
-		unreachableNotices:         map[string]string{},
+		unreachableNotices:         map[string]chat.NoticeID{},
 		sessionOperations:          NewTracked(core.NewSnapshotMap[string, SessionOperationDisplay]()),
 		standbyPrompts:             map[string]*chat.ChatState{},
 		capacityDetails:            map[string]wiretypes.RuntimeHostCapacity{},

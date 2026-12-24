@@ -9,8 +9,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -318,15 +316,13 @@ func openSettingsFromLaunchFailure(dashboard *tui.DashboardState) {
 }
 
 // A repair of Git tracking that ends after Settings replaced its wizard has no
-// wizard or dialog to report in. The footer reports a failure. A success leaves
-// it alone, because its notice may be about a newer repair.
+// wizard or dialog to report in, so the footer reports how it ended.
 func TestARepairIsReportedAfterItsWizardIsGone(t *testing.T) {
-	const repairing = "Repairing Git tracking…"
 	for _, c := range []struct {
 		err  error
 		want string
 	}{
-		{nil, repairing},
+		{nil, "Git tracking repaired."},
 		{errors.New("remote refused"), "Could not repair Git tracking: remote refused"},
 	} {
 		dashboard := actionsPopulatedDashboard()
@@ -334,9 +330,10 @@ func TestARepairIsReportedAfterItsWizardIsGone(t *testing.T) {
 		dashboard.BeginGo(tui.GoMode{}, true, nil)
 		generation := dashboard.SessionPreflightGeneration()
 		openSettingsFromLaunchFailure(dashboard)
-		dashboard.ClearNotice()
-		dashboard.SetNotice(repairing)
+		emptyBar(dashboard)
+		notice := dashboard.SetNotice("Repairing Git tracking…")
 		context.applyDashboardIoUpdate(dashboardIoUpdateRepositoryRemotesRepaired{
+			notice:     notice,
 			generation: &generation,
 			retry:      tui.DashboardActionPreflightCreateSession{Launch: tui.DashboardActionCreateSession{}},
 			err:        c.err,
@@ -350,17 +347,89 @@ func TestARepairIsReportedAfterItsWizardIsGone(t *testing.T) {
 	}
 }
 
-// A restore whose attached directories passed their check starts. The data
-// directory is unusable, so no daemon can start and the attempt reports back with the restore for Retry.
+// Repairs of Git tracking may overlap each other and other work. The end of one
+// changes only the notice it put up, whether its wizard still waits or is gone.
+//
+// Hard-won: #2541: the end of a repair removed another operation's notice, and
+// a repair whose wizard had closed left its progress on screen
+func TestARepairOfGitTrackingChangesOnlyItsOwnNotice(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_REPAIR_NOTICE_CHILD") {
+		return
+	}
+	const repairing, repaired = "Repairing Git tracking…", "Git tracking repaired."
+	for _, test := range []struct {
+		name string
+		// wizardGone is whether Settings replaced the wizard meanwhile.
+		wizardGone bool
+		// other is a notice that something else sets while the repairs run.
+		other string
+		// afterFirst and afterSecond are the bar as each repair succeeds.
+		afterFirst, afterSecond string
+	}{
+		{name: "the wizard waits", afterFirst: repairing},
+		{name: "the wizard waits, other notice", other: "Copied.", afterFirst: "Copied.", afterSecond: "Copied."},
+		{name: "the wizard is gone", wizardGone: true, afterFirst: repairing, afterSecond: repaired},
+		{name: "the wizard is gone, other notice", wizardGone: true, other: "Copied.", afterFirst: "Copied.", afterSecond: "Copied."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			now := time.Now()
+			notices := chat.NewNoticesWithClock(func() time.Time { return now })
+			dashboard := actionsPopulatedDashboard()
+			dashboard.ShareNotices(notices)
+			updates := async.NewUnbounded[dashboardIoUpdate]()
+			tracker, _ := client.NewCriticalOperationTracker()
+			c := &dashboardContext{dashboard: dashboard, dashboardIoTx: updates, criticalOperations: tracker}
+			c.controller.Config = core.DefaultConfig()
+			c.controller.Config.Targets["podman"] = core.TargetTemplateLocalPodman{}
+			dashboard.BeginGo(tui.GoMode{}, true, nil)
+			if test.wizardGone {
+				openSettingsFromLaunchFailure(dashboard)
+				// The dialog's own failure notice has been read.
+				now = now.Add(chat.NoticeMinimumDisplay)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			var ended []dashboardIoUpdateRepositoryRemotesRepaired
+			for range 2 {
+				if err := applyDashboardAction(ctx, c, tui.DashboardActionRepairRepositoryRemotes{
+					Retry: tui.DashboardActionPreflightCreateSession{Launch: tui.DashboardActionCreateSession{TargetTemplateID: "podman"}},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				// No daemon can start here. The repair counts as done.
+				update, _ := updates.Recv(ctx)
+				repair, ok := update.(dashboardIoUpdateRepositoryRemotesRepaired)
+				if !ok {
+					t.Fatalf("update %#v, want the repair's end", update)
+				}
+				repair.err = nil
+				ended = append(ended, repair)
+			}
+			if test.wizardGone {
+				dashboard.CancelModal()
+			}
+			if test.other != "" {
+				notices.Set(test.other)
+			}
+			for index, want := range []string{test.afterFirst, test.afterSecond} {
+				c.applyDashboardIoUpdate(ended[index])
+				if notice, _ := notices.Current(); notice != want {
+					t.Errorf("repair %d ended: notice %q, want %q", index+1, notice, want)
+				}
+			}
+		})
+	}
+}
+
+// A restore whose attached directories passed their check starts. No daemon
+// can start, so the attempt reports back with the restore for Retry.
 //
 // Hard-won: #2442: a passing check closed the dialog over the wizard, and
 // launched after Settings had replaced the wizard
 func TestACheckedArchiveRestoreStarts(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "file")
-	if err := os.WriteFile(file, nil, 0o600); err != nil {
-		t.Fatal(err)
+	if rerunWithoutDaemon(t, "MJ_TEST_CHECKED_RESTORE_CHILD") {
+		return
 	}
-	t.Setenv("MJ_DATA_DIR", filepath.Join(file, "data"))
 	updates := async.NewUnbounded[dashboardIoUpdate]()
 	tracker, _ := client.NewCriticalOperationTracker()
 	c := dashboardContext{dashboard: actionsPopulatedDashboard(), dashboardIoTx: updates, criticalOperations: tracker}

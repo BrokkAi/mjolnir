@@ -25,10 +25,10 @@ func (c *LiveQueuedCommand) UnmarshalJSON(data []byte) error {
 		*plain
 		Command json.RawMessage `json:"command"`
 	}{plain: (*plain)(c)}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := relayUnmarshalRaw(data, &aux); err != nil {
 		return err
 	}
-	command, err := UnmarshalRelayCommandJSON(aux.Command)
+	command, err := unmarshalRelayCommandJSON(aux.Command)
 	if err != nil {
 		return err
 	}

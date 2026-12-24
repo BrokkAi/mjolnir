@@ -484,7 +484,7 @@ describe('resume and session history', () => {
     expect(screen.getByRole('button', { name: /Archived chat/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     await waitFor(() => expect(watches).toBe(2));
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
   });
 
   it('stops following the archive import when the page closes', async () => {
@@ -544,7 +544,9 @@ describe('resume and session history', () => {
     expect(await screen.findByText('needle')).toBeInTheDocument();
     expect(screen.getByText(/2 earlier messages omitted/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Restore session' }));
+    const restore = screen.getByRole('button', { name: 'Restore session' });
+    await waitFor(() => expect(restore).toBeEnabled());
+    fireEvent.click(restore);
     await waitFor(() => expect(restoreBodies).toHaveLength(1));
     expect(restoreBodies[0]).toEqual({
       workspace_id: 'w1',
@@ -574,4 +576,30 @@ it('shows captured checkout details without live counts', () => {
   expect(screen.getByText('Captured at noon; live counts unknown.')).toBeInTheDocument();
   expect(screen.queryByText('Unpushed commits')).not.toBeInTheDocument();
   expect(screen.queryByText('Host checkout retained')).not.toBeInTheDocument();
+});
+
+// Hard-won: #2570: the preview said that untracked files are copied into the container
+it('says which uncommitted work a converted checkout loses', () => {
+  const warnings = (preview: Partial<RawConversionPreview>) => {
+    const { container, unmount } = render(<Preview preview={{ ...CONVERSION, unpushed_commits: 0, ...preview }} />);
+    const text = [...container.querySelectorAll('p.text-xs')].map(line => line.textContent);
+    unmount();
+    return text;
+  };
+  const staysHere =
+    '/home/me/app stays on this machine but stops tracking this session. Push the branch or move the session back to bring changes home.';
+  const copied = 'Staged and unstaged changes are copied into the container.';
+  const ignored = 'Ignored files such as build output, .env, and node_modules are not copied.';
+
+  expect(warnings({})).toEqual([
+    copied,
+    'Untracked files are not copied. They stay in the original checkout.',
+    ignored,
+    staysHere,
+  ]);
+  expect(warnings({ staged_files: 0, unstaged_files: 0, host_checkout_retained: false })).toEqual([
+    'Untracked files are not copied and will be lost.',
+    ignored,
+  ]);
+  expect(warnings({ untracked_files: 0 })).toEqual([copied, ignored, staysHere]);
 });
