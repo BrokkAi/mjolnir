@@ -51,6 +51,13 @@ func TestGoldenMoveDryRunReportsSnapshotBlockers(t *testing.T) {
 		{Path: "build", Bytes: 1_999}, {Path: "cache", Bytes: 1_100}, {Path: "logs", Bytes: 1_000},
 		{Path: "models", Bytes: 1_999_999_999}, {Path: "open", Bytes: 1_999}, {Path: "sealed"},
 	}, &preflight)
+	output += "\n=== the Move cannot copy a keep file ===\n" + formatMoveDryRun(&route, nil, &core.SuspendPreflight{
+		Blockers: []core.SuspendBlocker{{
+			Kind:   core.SuspendBlockerUncopyableKeepFiles,
+			Paths:  []string{"/workspace/.mj/keep/session-1/sealed"},
+			Remedy: "let the session's user read each file, and list and search each directory, or leave it out of the Move with `mj move --skip <path>` (Skip path on the web Move page), where <path> is relative to /workspace/.mj/keep/session-1",
+		}},
+	})
 	core.AssertGolden(t, "testdata", "move-dry-run", output)
 }
 
