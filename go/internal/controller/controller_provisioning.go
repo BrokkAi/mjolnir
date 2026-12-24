@@ -266,10 +266,14 @@ func (c *Controller) RunCreate(ctx context.Context, sessionID string, executor c
 			return struct{}{}, err
 		}
 		child := c.State.Subagents.ContainsKey(sessionID)
+		// Teardown must still run after a person cancels the create. Every
+		// teardown below leaves a record that restarts it, so daemon shutdown
+		// may stop it.
+		cleanup := core.NewShutdownOnly(executor)
 		var previousFailure *string
 		start := func() (*string, error) {
 			if recovering {
-				if err := c.resetInterruptedCreate(ctx, sessionID, ownsEnvironment); err != nil {
+				if err := c.resetInterruptedCreate(ctx, sessionID, ownsEnvironment, cleanup); err != nil {
 					return nil, err
 				}
 			}
@@ -309,7 +313,10 @@ func (c *Controller) RunCreate(ctx context.Context, sessionID string, executor c
 				if result != nil && !ownsEnvironment && previousFailure == nil && !interrupted() && subagentStartIsRetryable(result) {
 					first := alternateErrorText(result)
 					previousFailure = &first
-					if err := c.recordChildStartupFailure(ctx, sessionID, result, true); err != nil {
+					noteNewSessionLaunchFailure(sessionID, result)
+					// The create stays unfinished throughout, so a daemon that
+					// stops here leaves the second attempt to the next one.
+					if err := c.resetInterruptedCreate(ctx, sessionID, ownsEnvironment, cleanup); err != nil {
 						return nil, err
 					}
 					continue
@@ -337,23 +344,10 @@ func (c *Controller) RunCreate(ctx context.Context, sessionID string, executor c
 			return struct{}{}, owner.FinishRestart(ctx)
 		}
 		failure := startErr
-		switch {
-		case child && !interrupted():
-			if previousFailure != nil {
-				failure = fmt.Errorf("attempt 1: %s; attempt 2: %s", *previousFailure, alternateErrorText(failure))
-			}
-			if cleanup := c.recordChildStartupFailure(ctx, sessionID, failure, false); cleanup != nil {
-				return struct{}{}, fmt.Errorf("startup cleanup remains pending: %s: %w", alternateErrorText(cleanup), failure)
-			}
-			return struct{}{}, failure
-		case child:
-			return struct{}{}, fmt.Errorf("the Mjolnir daemon stopped during this launch: %w", failure)
+		if previousFailure != nil {
+			failure = fmt.Errorf("attempt 1: %s; attempt 2: %s", *previousFailure, alternateErrorText(failure))
 		}
-		rolledBack, err := c.rollbackUnlessInterrupted(ctx, sessionID, failure, interrupted)
-		if err != nil {
-			return struct{}{}, err
-		}
-		return struct{}{}, rolledBack
+		return struct{}{}, c.failCreate(ctx, sessionID, failure, cleanup, interrupted)
 	})
 	return err
 }
@@ -451,22 +445,81 @@ func (c *Controller) prepareBorrowedCreate(ctx context.Context, sessionID string
 	return preparedWorkerPayload{backend: backend, workerRoot: workerRoot, settings: staged.Settings, stagedAwsProfile: staged.AwsProfile}, nil
 }
 
-func (c *Controller) recordChildStartupFailure(ctx context.Context, sessionID string, errorArg error, retry bool) error {
-	diagnostic := noteNewSessionLaunchFailure(sessionID, errorArg)
+// failCreate ends a create that did not reach Running and returns the failure
+// its caller reports.
+//
+// A create that daemon shutdown interrupted keeps its record and everything it
+// built: the durable create intent makes the next daemon retire that and
+// provision again. Any other failure is final. The decision is read at the
+// moment of failure from the one owner of the fact, the create's lifecycle
+// control.
+func (c *Controller) failCreate(ctx context.Context, sessionID string, failure error, cleanup core.CommandExecutor, interrupted func() bool) error {
+	if interrupted() {
+		slog.Info("session creation interrupted by daemon shutdown; the next daemon finishes it",
+			"session_id", sessionID, "error", alternateErrorText(failure))
+		return fmt.Errorf("the Mjolnir daemon stopped during this launch: %w", failure)
+	}
+	failure = c.withLoginRemedy(sessionID, failure)
+	if err := c.failStartup(ctx, sessionID, failure, cleanup); err != nil {
+		return fmt.Errorf("startup cleanup remains pending: %s: %w", alternateErrorText(err), failure)
+	}
+	return failure
+}
+
+// remediedLaunchFailure is a launch failure worded with the login step that
+// fixes it. It still matches the error it words.
+type remediedLaunchFailure struct {
+	text  string
+	cause error
+}
+
+func (e *remediedLaunchFailure) Error() string { return e.text }
+func (e *remediedLaunchFailure) Unwrap() error { return e.cause }
+
+// withLoginRemedy adds login instructions to a failure to authenticate, so the
+// record and the caller of the create both get them. A sub-agent's failure
+// goes to its parent agent as it is.
+func (c *Controller) withLoginRemedy(sessionID string, failure error) error {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil || c.State.Subagents.ContainsKey(sessionID) {
+		return failure
+	}
+	var startupFailure sessionruntime.WorkerStartupFailure
+	var preparationFailure sessiontypes.HarnessPreparationFailure
+	var harnessFailure core.WorkerHarnessStartupFailure
+	if !errors.As(failure, &startupFailure) && !errors.As(failure, &preparationFailure) && !errors.As(failure, &harnessFailure) {
+		return failure
+	}
+	original := alternateErrorText(failure)
+	text := launchFailureText(&c.Config, session.LastProfile, original, "retry the launch")
+	if text == original {
+		return failure
+	}
+	return &remediedLaunchFailure{text: text, cause: failure}
+}
+
+// failStartup records why a startup failed for good, then removes what it
+// built.
+//
+// The record comes first. Teardown can outlast a daemon that is stopping, and
+// `StartupCleanup` is what makes the next daemon finish it; any other state
+// would leave a record naming a worker that no longer exists.
+func (c *Controller) failStartup(ctx context.Context, sessionID string, errorArg error, cleanup core.CommandExecutor) error {
 	current := c.State.Sessions.GetShared(sessionID)
 	if current == nil {
 		return fmt.Errorf("unknown session %s", sessionID)
 	}
 	previous := *current
-	record := c.State.Sessions.GetMut(sessionID)
-	record.State = core.SessionStateStartupCleanup
-	record.UpdatedAt = now()
-	record.SetLastFailure("", "sub-agent startup failed: "+diagnostic)
+	prefix := "worker bootstrap failed: "
+	if c.State.Subagents.ContainsKey(sessionID) {
+		prefix = "sub-agent startup failed: "
+	}
+	cause := prefix + noteNewSessionLaunchFailure(sessionID, errorArg)
+	applyFailedStartup(&c.State, sessionID, cause)
 	if err := c.persistSessionTransitionOrRestore(sessionID, &previous, "record failed startup before teardown"); err != nil {
 		return err
 	}
-	executor := FailedLaunchCleanupExecutor()
-	return c.finishFailedStartupControlled(ctx, sessionID, &executor, retry)
+	return c.CleanupFailedStartupControlled(ctx, sessionID, cleanup)
 }
 
 // Return an interrupted create's record to its registered form after
@@ -477,7 +530,7 @@ func (c *Controller) recordChildStartupFailure(ctx context.Context, sessionID st
 // again, `podman run --name` fails when the container exists, a clone
 // refuses a populated workspace). Retirement is idempotent, so an attempt
 // that is interrupted again is reset again by the next daemon.
-func (c *Controller) resetInterruptedCreate(ctx context.Context, sessionID string, ownsEnvironment bool) error {
+func (c *Controller) resetInterruptedCreate(ctx context.Context, sessionID string, ownsEnvironment bool, cleanup core.CommandExecutor) error {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return fmt.Errorf("unknown session %s", sessionID)
@@ -486,12 +539,11 @@ func (c *Controller) resetInterruptedCreate(ctx context.Context, sessionID strin
 	if !store.HoldsCreateIntent(session.State) {
 		return fmt.Errorf("session %s is %s, not an unfinished create", sessionID, session.State.AsStr())
 	}
-	cleanup := FailedLaunchCleanupExecutor()
 	if ownsEnvironment {
-		if err := c.retireFailedCreateEnvironment(ctx, sessionID, &cleanup); err != nil {
+		if err := c.retireFailedCreateEnvironment(ctx, sessionID, cleanup); err != nil {
 			return err
 		}
-	} else if err := stopBorrower(ctx, sessionID, &c.Config, &cleanup); err != nil {
+	} else if err := stopBorrower(ctx, sessionID, &c.Config, cleanup); err != nil {
 		return fmt.Errorf("clean up the interrupted attempt's worker: %w", err)
 	}
 	record := c.State.Sessions.GetMut(sessionID)
@@ -536,10 +588,6 @@ func (c *Controller) retireFailedCreateEnvironment(ctx context.Context, sessionI
 
 // Finish a failed startup without reopening its relay or replaying work.
 func (c *Controller) CleanupFailedStartupControlled(ctx context.Context, sessionID string, executor core.CommandExecutor) error {
-	return c.finishFailedStartupControlled(ctx, sessionID, executor, false)
-}
-
-func (c *Controller) finishFailedStartupControlled(ctx context.Context, sessionID string, executor core.CommandExecutor, retryAfterStop bool) error {
 	_, err := store.RunBlocking(ctx, sessionID, "finish failed startup controlled", executor, func(ctx context.Context) (struct{}, error) {
 		current := c.State.Sessions.GetShared(sessionID)
 		if current == nil {
@@ -550,9 +598,6 @@ func (c *Controller) finishFailedStartupControlled(ctx context.Context, sessionI
 			return struct{}{}, errors.New("session is not awaiting startup cleanup")
 		}
 		child := c.State.Subagents.ContainsKey(sessionID)
-		if retryAfterStop && !child {
-			return struct{}{}, errors.New("only unaccepted child startup may retry")
-		}
 		ownsEnvironment, known := c.State.OwnsEnvironment(sessionID)
 		if !known {
 			return struct{}{}, errors.New("failed startup has no environment binding")
@@ -576,15 +621,8 @@ func (c *Controller) finishFailedStartupControlled(ctx context.Context, sessionI
 		}
 		cause, _, _ = strings.Cut(cause, "; startup cleanup failed:")
 		if outcome == nil {
-			if retryAfterStop {
-				record.State = core.SessionStateProvisioning
-			} else {
-				record.State = core.SessionStateError
-			}
-			record.LastError, record.LastFailure = nil, nil
-			if !retryAfterStop {
-				record.SetLastFailure("", cause)
-			}
+			record.State = core.SessionStateError
+			record.SetLastFailure("", cause)
 			if ownsEnvironment {
 				record.Target = nil
 			}
@@ -592,7 +630,7 @@ func (c *Controller) finishFailedStartupControlled(ctx context.Context, sessionI
 			failed := fmt.Sprintf("%s; startup cleanup failed: %s", cause, alternateErrorText(outcome))
 			record.SetLastFailure("", failed)
 		}
-		archive := outcome == nil && child && !retryAfterStop
+		archive := outcome == nil && child
 		if archive {
 			record.Archived = true
 		}
@@ -605,75 +643,15 @@ func (c *Controller) finishFailedStartupControlled(ctx context.Context, sessionI
 	return err
 }
 
-// A create the daemon's shutdown interrupted before it committed keeps
-// its record and everything it built: the durable create intent makes the
-// next daemon retire that and provision again. Any other failure rolls
-// back. The decision is read at the moment of failure from the one owner
-// of the fact, the create's lifecycle control.
 // FailInterruptedCreate settles a recovery that could not prepare its host.
-func (c *Controller) FailInterruptedCreate(ctx context.Context, sessionID string, cause error) error {
-	executor := FailedLaunchCleanupExecutor()
-	_, err := store.RunBlocking(ctx, sessionID, "fail interrupted create", &executor, func(ctx context.Context) (struct{}, error) {
-		if c.State.Subagents.ContainsKey(sessionID) {
-			return struct{}{}, c.recordChildStartupFailure(ctx, sessionID, cause, false)
-		}
-		_, err := c.rollbackFailedNewSessionWith(ctx, sessionID, cause, &executor)
-		return struct{}{}, err
-	})
+// Teardown that is still pending is not an error here: the record asks for it
+// and the daemon retries it.
+func (c *Controller) FailInterruptedCreate(ctx context.Context, sessionID string, cause error, executor core.CommandExecutor) error {
+	err := c.failStartup(ctx, sessionID, cause, core.NewShutdownOnly(executor))
+	if errors.Is(err, core.ErrRetryScheduled) {
+		return nil
+	}
 	return err
-}
-
-func (c *Controller) rollbackUnlessInterrupted(ctx context.Context, sessionID string, errorArg error, interrupted func() bool) (error, error) {
-	if interrupted() {
-		slog.Info("session creation interrupted by daemon shutdown; the next daemon finishes it",
-			"session_id", sessionID, "error", alternateErrorText(errorArg))
-		return fmt.Errorf("the daemon stopped during session creation: %w", errorArg), nil
-	}
-	return c.rollbackFailedNewSession(ctx, sessionID, errorArg)
-}
-
-func (c *Controller) rollbackFailedNewSession(ctx context.Context, sessionID string, errorArg error) (error, error) {
-	// Rollback must remain possible after the foreground operation's
-	// cancellation token has been set.
-	executor := FailedLaunchCleanupExecutor()
-	return c.rollbackFailedNewSessionWith(ctx, sessionID, errorArg, &executor)
-}
-
-func (c *Controller) rollbackFailedNewSessionWith(ctx context.Context, sessionID string, errorArg error, targetCleanupExecutor core.CommandExecutor) (error, error) {
-	current := c.State.Sessions.GetShared(sessionID)
-	if current == nil {
-		return nil, fmt.Errorf("unknown session %s", sessionID)
-	}
-	session := *current
-	// The failure goes on record before anything the record points at is
-	// removed. Removing the worker and its checkout can outlast a daemon
-	// that is stopping, and a daemon that exits partway would otherwise
-	// leave a record naming a worker that no longer exists, which every
-	// later daemon keeps reconnecting to. A failed record that still
-	// names its target is one Destroy knows how to clean up.
-	original := noteNewSessionLaunchFailure(sessionID, errorArg)
-	recorded := original
-	var startupFailure sessionruntime.WorkerStartupFailure
-	var preparationFailure sessiontypes.HarnessPreparationFailure
-	var harnessFailure core.WorkerHarnessStartupFailure
-	if errors.As(errorArg, &startupFailure) || errors.As(errorArg, &preparationFailure) || errors.As(errorArg, &harnessFailure) {
-		recorded = launchFailureText(&c.Config, session.LastProfile, original, "retry the launch")
-	}
-	applyFailedNewSessionLaunch(&c.State, sessionID, recorded)
-	if err := c.persistSessionTransitionOrRestore(sessionID, &session, "record the failed launch before removing its target"); err != nil {
-		return nil, fmt.Errorf("%s; its target was left in place because the failure could not be recorded: %w", recorded, err)
-	}
-	var cleanupError *string
-	if err := c.retireFailedCreateEnvironment(ctx, sessionID, targetCleanupExecutor); err != nil {
-		text := alternateErrorText(err)
-		cleanupError = &text
-		slog.Warn("new-session rollback cleanup reported failures", "session_id", sessionID, "error", text)
-	}
-	failure := applyFailedNewSessionRollback(&c.State, sessionID, recorded, cleanupError)
-	if err := c.persistSessionState(sessionID); err != nil {
-		return nil, err
-	}
-	return failure, nil
 }
 
 func (c *Controller) reserveProvisioningTarget(sessionID string, target core.TargetLocator) error {
@@ -704,11 +682,7 @@ func (c *Controller) provisionSessionWithFailureDisposition(ctx context.Context,
 	}
 	err = executeRepositorySetup(sessionID, &repositories, executor)
 	if err != nil && failureDisposition == provisioningFailureDispositionDiscard {
-		rolledBack, rollbackErr := c.rollbackFailedNewSession(ctx, sessionID, err)
-		if rollbackErr != nil {
-			return rollbackErr
-		}
-		return rolledBack
+		return c.failCreate(ctx, sessionID, err, core.NewShutdownOnly(executor), func() bool { return false })
 	}
 	return err
 }
@@ -739,7 +713,7 @@ func (c *Controller) provisionSessionTargetWithFailureDisposition(ctx context.Co
 		managedCheckout, err := c.prepareProvisioningPlan(sessionID, &session, executor, githubToken)
 		if err != nil {
 			if failureDisposition == provisioningFailureDispositionDiscard {
-				return c.discardProvisioning(ctx, sessionID, err, interrupted)
+				return repositorySetup{}, c.failCreate(ctx, sessionID, err, core.NewShutdownOnly(executor), interrupted)
 			}
 			return repositorySetup{}, err
 		}
@@ -766,7 +740,7 @@ func (c *Controller) provisionSessionTargetWithFailureDisposition(ctx context.Co
 			// reserved, goes through the one rollback: failure on record
 			// with the target still named, retirement on an executor the
 			// create's cancellation cannot stop, and only then `Error`.
-			return c.discardProvisioning(ctx, sessionID, resultErr, interrupted)
+			return repositorySetup{}, c.failCreate(ctx, sessionID, resultErr, core.NewShutdownOnly(executor), interrupted)
 		default:
 			createdContainer = created.creationObservation
 			backend, err := targets.BackendLocator(created.locator, c.State.Sessions.GetShared(sessionID), &c.Config)
@@ -827,7 +801,7 @@ func (c *Controller) provisionSessionTargetWithFailureDisposition(ctx context.Co
 			}
 		}
 		if resultErr != nil && failureDisposition == provisioningFailureDispositionDiscard {
-			return c.discardProvisioning(ctx, sessionID, resultErr, interrupted)
+			return repositorySetup{}, c.failCreate(ctx, sessionID, resultErr, core.NewShutdownOnly(executor), interrupted)
 		}
 		if resultErr == nil && rememberLaunchChoices {
 			if err := c.rememberLaunchDirectory(sessionID); err != nil {
@@ -842,16 +816,6 @@ func (c *Controller) provisionSessionTargetWithFailureDisposition(ctx context.Co
 		}
 		return repositorySetup{plan: plan, managedCheckout: managedCheckout, createdContainer: createdContainer}, nil
 	})
-}
-
-// discardProvisioning rolls a failed provisioning back and returns the
-// failure the caller reports (Rust: `return Err(self.rollback_unless_interrupted(..)?)`).
-func (c *Controller) discardProvisioning(ctx context.Context, sessionID string, errorArg error, interrupted func() bool) (repositorySetup, error) {
-	rolledBack, err := c.rollbackUnlessInterrupted(ctx, sessionID, errorArg, interrupted)
-	if err != nil {
-		return repositorySetup{}, err
-	}
-	return repositorySetup{}, rolledBack
 }
 
 // prepareProvisioningPlan is the `preparation` closure of
@@ -1618,29 +1582,13 @@ func launchFailureText(config *core.Config, profileID string, detail string, ret
 	return fmt.Sprintf("Authentication failed while starting profile %s. %s. Then %s.\n%s", profileID, remedy, retry, detail)
 }
 
-// Mark a new session's launch failed while it still names its target, so the
-// record is true while the rollback removes that target.
-func applyFailedNewSessionLaunch(state *core.StateState, sessionID string, recordedError string) {
+// Mark a startup failed while its record still names its target, so the record
+// is true while teardown removes that target.
+func applyFailedStartup(state *core.StateState, sessionID string, cause string) {
 	record := state.Sessions.GetMut(sessionID)
 	record.State = core.SessionStateStartupCleanup
 	record.UpdatedAt = now()
-	record.SetLastFailure("", "worker bootstrap failed: "+recordedError)
-}
-
-func applyFailedNewSessionRollback(state *core.StateState, sessionID string, recordedError string, cleanupError *string) error {
-	record := state.Sessions.GetMut(sessionID)
-	if cleanupError == nil {
-		record.State = core.SessionStateError
-		record.Target = nil
-		record.UpdatedAt = now()
-		record.SetLastFailure("", "worker bootstrap failed: "+recordedError)
-		return fmt.Errorf("%s; partial target removed and failed session retained", recordedError)
-	}
-	cleanup := "; cleanup of the failed session target failed: " + *cleanupError
-	record.State = core.SessionStateStartupCleanup
-	record.UpdatedAt = now()
-	record.SetLastFailure("", "worker bootstrap failed: "+recordedError+cleanup)
-	return errors.New(recordedError + cleanup)
+	record.SetLastFailure("", cause)
 }
 
 func installAttachedResources(state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor) error {

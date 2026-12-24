@@ -206,11 +206,12 @@ func HasParentDirForSSH(os SshHostOs, path string) bool {
 
 // IsAbsoluteForSSH is IsAbsolute for a target of the given operating system.
 // On Windows it accepts drive-absolute paths only; project admission and
-// cross-platform fetch rely on this restriction.
+// cross-platform fetch rely on this restriction. On POSIX `\` is an ordinary
+// character, also when this controller is Windows.
 func IsAbsoluteForSSH(os SshHostOs, path string) bool {
 	switch os {
 	case SshHostOsPosix:
-		return IsAbsolute(path)
+		return strings.HasPrefix(path, "/")
 	case SshHostOsWindows:
 		return IsWindowsAbsolute(path)
 	}
@@ -235,6 +236,29 @@ func TextForSSH(os SshHostOs, path string) string {
 		return strings.ReplaceAll(path, "/", `\`)
 	}
 	panic("unclassified SSH host os " + string(os))
+}
+
+// WritablePathForSSH reads one writable_paths entry for a machine running os;
+// ok is false for one that names no directory there. An absolute path is
+// returned as written. For one that starts with `~/`, belowHome is true and
+// path is relative to the login's home: it is built from its components, so it
+// is never empty and no later reader can take it for an absolute path.
+func WritablePathForSSH(os SshHostOs, entry string) (path string, belowHome, ok bool) {
+	if HasParentDirForSSH(os, entry) {
+		return "", false, false
+	}
+	rest, belowHome := strings.CutPrefix(entry, "~/")
+	if !belowHome && os.IsWindows() {
+		rest, belowHome = strings.CutPrefix(entry, `~\`)
+	}
+	if !belowHome {
+		return entry, false, IsAbsoluteIncludingUNCForSSH(os, entry)
+	}
+	components := slices.DeleteFunc(ComponentsForSSH(os, rest), func(component string) bool { return component == "." })
+	if len(components) == 0 || os.IsWindows() && strings.Contains(rest, ":") {
+		return "", false, false
+	}
+	return strings.Join(components, "/"), true, true
 }
 
 // ComponentsForSSH splits a target path without discarding dot components.

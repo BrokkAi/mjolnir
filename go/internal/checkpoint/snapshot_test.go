@@ -44,7 +44,31 @@ func prepareFileGit(command *GitCommand) *GitCommand {
 	return &prepared
 }
 
+// refusedRevListInput is whether Git before 2.42 refuses the command: its
+// `rev-list --stdin` takes no option lines. A blank line or `--` ends the
+// revisions.
+func refusedRevListInput(command *GitCommand) bool {
+	if !slices.Contains(command.Arguments, "rev-list") || !slices.Contains(command.Arguments, "--stdin") {
+		return false
+	}
+	for line := range strings.Lines(string(command.Stdin)) {
+		line = strings.TrimSuffix(line, "\n")
+		if line == "" || line == "--" {
+			return false
+		}
+		if strings.HasPrefix(line, "-") {
+			return true
+		}
+	}
+	return false
+}
+
+// Run fails as the oldest supported Git does, whichever Git runs the tests
+// (#2256).
 func (fileGit) Run(path string, command *GitCommand) (GitOutput, error) {
+	if refusedRevListInput(command) {
+		return GitOutput{Status: 128, Stderr: []byte("fatal: options not supported in --stdin mode\n")}, nil
+	}
 	return SystemGit{}.Run(path, prepareFileGit(command))
 }
 
@@ -646,6 +670,8 @@ func forEachSeed(t *testing.T, first, last uint64, body func(t *testing.T, seed 
 // repository. Some packaged Git 2.43 builds answer "Cannot save the current
 // status"; `git stash create` works there, but it cannot represent an
 // untracked stash, so the property matrix runs those seeds as SHA-1 instead.
+// Git 2.39 cannot build the fixture: it clones an empty SHA-256 repository as
+// SHA-1.
 var gitSupportsSHA256Stash = sync.OnceValue(func() bool {
 	directory, err := os.MkdirTemp("", "sha256-stash-probe")
 	if err != nil {
@@ -656,6 +682,10 @@ var gitSupportsSHA256Stash = sync.OnceValue(func() bool {
 	checkout := filepath.Join(directory, "source")
 	snapGit(directory, "init", "--bare", "--initial-branch=main", "--object-format=sha256", origin)
 	snapGit(directory, "clone", origin, checkout)
+	if snapGit(checkout, "rev-parse", "--show-object-format") != "sha256" {
+		fmt.Fprintln(os.Stderr, "this git cannot clone an empty SHA-256 repository; running those seeds as SHA-1")
+		return false
+	}
 	snapMustDo(os.WriteFile(filepath.Join(checkout, "file"), []byte("first\nsecond\nthird\n"), 0o644))
 	snapGit(checkout, "add", "file")
 	snapGit(checkout, "commit", "-m", "base")
