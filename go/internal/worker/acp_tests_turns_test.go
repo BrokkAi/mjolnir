@@ -177,7 +177,8 @@ func TestASilentHarnessFailsTheTurnWithAReason(t *testing.T) {
 	if finished.Diagnostic.Code == nil || *finished.Diagnostic.Code != turnStalledStopReason {
 		t.Fatalf("diagnostic code %v", finished.Diagnostic.Code)
 	}
-	if !strings.Contains(finished.Diagnostic.Message, "stopped responding") {
+	if !strings.Contains(finished.Diagnostic.Message, "stopped responding") ||
+		finished.DiagnosticWords == nil || finished.DiagnosticWords.English() != finished.Diagnostic.Message {
 		t.Fatalf("diagnostic %#v", finished.Diagnostic)
 	}
 

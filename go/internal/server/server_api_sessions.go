@@ -201,11 +201,11 @@ func getSession(ctx context.Context, state *serverState, r *http.Request) (*Resp
 			return nil, ApiFailureFromError(ctx, err)
 		}
 		if turn != nil && turn.LastTurnOutcome != nil {
-			if diagnostic := turn.LastTurnOutcome.Diagnostic; diagnostic != nil {
-				copied := *diagnostic
-				session.LastTurnDiagnostic = &copied
+			localizer := requestLocalizer(ctx)
+			if diagnostic := turn.LastTurnOutcome.DiagnosticIn(localizer); diagnostic != nil {
+				session.LastTurnDiagnostic = diagnostic
 			}
-			outcome := apiTurnOutcome(*turn.LastTurnOutcome)
+			outcome := apiTurnOutcome(*turn.LastTurnOutcome, localizer)
 			session.LastTurnOutcome = &outcome
 		}
 		handle, err := backend.SessionHandle(ctx, sessionID)
