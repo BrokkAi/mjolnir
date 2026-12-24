@@ -257,8 +257,8 @@ func (p *RawConversionPreview) SummaryLine() string {
 }
 
 // WarningLines is what a person needs to read before the checkout moves:
-// which uncommitted work travels, which commits travel, and what stays
-// behind.
+// which uncommitted work travels, which does not, which commits travel, and
+// what stays behind.
 //
 // Every surface renders these in its own warning style, so the wording
 // lives here rather than in each of the TUI, the CLI, and the browser. They
@@ -269,14 +269,26 @@ func (p *RawConversionPreview) WarningLines() []string {
 		return []string{*p.CaptureDescription}
 	}
 	var lines []string
-	dirty := p.StagedFiles + p.UnstagedFiles + p.UntrackedFiles
-	if dirty > 0 {
-		lines = append(lines, l10n.Count(dirty,
-			"%d staged, %d unstaged, and %d untracked file (%s) will be copied into the container. "+
-				"Ignored files such as build output, .env, and node_modules will not.",
-			"%d staged, %d unstaged, and %d untracked files (%s) will be copied into the container. "+
-				"Ignored files such as build output, .env, and node_modules will not.",
-			p.StagedFiles, p.UnstagedFiles, p.UntrackedFiles, formatConversionBytes(p.UntrackedBytes)))
+	if p.StagedFiles+p.UnstagedFiles > 0 {
+		lines = append(lines, l10n.F("Staged (%d) and unstaged (%d) changes will be copied into the container.",
+			p.StagedFiles, p.UnstagedFiles))
+	}
+	// An untracked directory counts as one item, as Git status shows it.
+	if p.UntrackedFiles > 0 {
+		if p.HostCheckoutRetained {
+			lines = append(lines, l10n.Count(p.UntrackedFiles,
+				"%d untracked item will not be copied into the container. It stays in the original checkout.",
+				"%d untracked items will not be copied into the container. They stay in the original checkout.",
+				p.UntrackedFiles))
+		} else {
+			lines = append(lines, l10n.Count(p.UntrackedFiles,
+				"%d untracked item will not be copied into the container and will be lost.",
+				"%d untracked items will not be copied into the container and will be lost.",
+				p.UntrackedFiles))
+		}
+	}
+	if p.StagedFiles+p.UnstagedFiles+p.UntrackedFiles > 0 {
+		lines = append(lines, l10n.T("Ignored files such as build output, .env, and node_modules will not be copied."))
 	}
 	if p.UnpushedCommits > 0 {
 		line := l10n.Count(p.UnpushedCommits, "%d commit not on %s travels in the checkpoint.",
@@ -292,19 +304,6 @@ func (p *RawConversionPreview) WarningLines() []string {
 			"push the branch or move the session back.", p.Checkout))
 	}
 	return lines
-}
-
-// formatConversionBytes is untracked size as a person reads it. Only KB and
-// MB appear: a checkout's untracked work is never usefully described in
-// bytes, and anything above a gigabyte is already a warning in megabytes.
-func formatConversionBytes(bytes uint64) string {
-	const kb = 1024.0
-	const mb = kb * 1024.0
-	value := float64(bytes)
-	if value < mb {
-		return l10n.F("%.1f KB", value/kb)
-	}
-	return l10n.F("%.1f MB", value/mb)
 }
 
 // EC2MovePreparationNotice tells a person when a Move to EC2 checks its

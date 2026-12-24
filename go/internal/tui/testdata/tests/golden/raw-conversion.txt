@@ -1,0 +1,139 @@
+=== resume_a_raw_checkout_into_a_container (100x44) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create   Open   Filter: _____________││                                                          │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││                                                          │
+│                                      ││                                                          │
+│hel ──────────────────────────────────││                                                          │
+│› ■ ACP pretty name                 ⋯ ││                                                          │
+│  Stopped                                                                                         │
+│  │ No mess                                                                                       │
+│  │          ╭ × Move this checkout into the target? ───────────────────────────────╮             │
+│             │Clone https://github.com/example/repo.git (default branch main) into  │             │
+│             │/workspace/repo on branch mj/session-1; push to                       │  on.        │
+│             │https://github.com/example/repo.git.                                  │             │
+│             │                                                                      │             │
+│             │Staged (1) and unstaged (1) changes will be copied into the container.│             │
+│             │3 untracked items will not be copied into the container. They stay in │             │
+│             │the original checkout.                                                │             │
+│             │Ignored files such as build output, .env, and node_modules will not be│             │
+│             │copied.                                                               │             │
+│             │2 commits not on https://github.com/example/repo.git travel in the    │             │
+│             │checkpoint.                                                           │             │
+│             │/work/repo stays on this machine and will no longer track this        │             │
+│             │session. Edits made in the container do not come back automatically;  │             │
+│             │push the branch or move the session back.                             │             │
+│             │                                                                      │             │
+│             │c Cancel  ·  o Confirm                                                │             │
+│             │                                                                      │  ───────────╯
+│             │  Cancel     Confirm                                                  │  ───────────╮
+│             ╰──────────────────────────────────────────────────────────────────────╯             │
+│                                                                                       o open.    │
+╰───────────                                                                            ───────────╯
+╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│  Host / fleet  Targets  CPU  RAM                                                     Add machine │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+action: None
+action: MoveSession { subagents: Some(None), oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: None, abort_operations: None, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "podman", additional_mounts: [], resource_allocation: None, clear_resource_allocation: false, preparation_request_id: Some(1), queue: Some(Discard) }
+=== move_a_raw_checkout_into_a_container (100x44) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create   Open   Filter: _____________││                                                          │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││                                                          │
+│                                      ││                                                          │
+│hel ─                                                                                             │
+│› · A                                                                                             │
+│  Idl  ╭ × Move · 3/3 confirm ────────────────────────────────────────────────────────────╮       │
+│  │ N  │                                                                                  │       │
+│  │    │ Profile: codex-1                                                                 │       │
+│       │ Project: hel                                                                     │       │
+│       │ Target: podman (local Podman)                                                    │       │
+│       │ Compute: fixed/default resources                                                 │       │
+│       │                                                                                  │       │
+│       │ Active work will be interrupted; the session is restored into a fresh            │       │
+│       │ environment.                                                                     │       │
+│       │                                                                                  │       │
+│       │ Clone https://github.com/example/repo.git (default branch main) into             │       │
+│       │ /workspace/repo on branch mj/session-1; push to                                  │       │
+│       │ https://github.com/example/repo.git.                                             │       │
+│       │                                                                                  │       │
+│       │ Staged (1) and unstaged (1) changes will be copied into the container.           │       │
+│       │ 3 untracked items will not be copied into the container. They stay in the        │       │
+│       │ original checkout.                                                               │       │
+│       │ Ignored files such as build output, .env, and node_modules will not be copied.   │       │
+│       │ 2 commits not on https://github.com/example/repo.git travel in the checkpoint.   │       │
+│       │ /work/repo stays on this machine and will no longer track this session. Edits    │  ─────╯
+│       │ made in the container do not come back automatically; push the branch or move    │  ─────╮
+│       │                                                                                  │       │
+│       │   Cancel     Back     Add directory…     Move                                    │  .    │
+╰─────  ╰──────────────────────────────────────────────────────────────────────────────────╯  ─────╯
+╭ Targ                                                                                           ▄ ╮
+│  Hos                                                                                        hine │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+action: None
+action: MoveSession { subagents: Some(None), oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: None, abort_operations: None, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "podman", additional_mounts: [], resource_allocation: None, clear_resource_allocation: false, preparation_request_id: Some(1), queue: Some(Discard) }
+=== move_a_managed_checkout_into_a_container (100x44) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ default                            ≡ ││                                                          │
+╰──────────────────────────────────────╯│                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create   Open   Filter: _____________││                                                          │
+│                                      ││                                                          │
+│  Priority — nothing needs you        ││                                                          │
+│                                      ││                                                          │
+│hel ─                                                                                             │
+│› · A                                                                                             │
+│  Idl  ╭ × Move · 3/3 confirm ────────────────────────────────────────────────────────────╮       │
+│  │ N  │                                                                                  │       │
+│  │    │ Profile: codex-1                                                                 │       │
+│       │ Project: hel                                                                     │       │
+│       │ Target: podman (local Podman)                                                    │       │
+│       │ Compute: fixed/default resources                                                 │       │
+│       │                                                                                  │       │
+│       │ Active work will be interrupted; the session is restored into a fresh            │       │
+│       │ environment.                                                                     │       │
+│       │                                                                                  │       │
+│       │ Clone https://github.com/example/repo.git (default branch main) into             │       │
+│       │ /workspace/repo on branch mj/session-1; push to                                  │       │
+│       │ https://github.com/example/repo.git.                                             │       │
+│       │                                                                                  │       │
+│       │ 1 untracked item will not be copied into the container and will be lost.         │       │
+│       │ Ignored files such as build output, .env, and node_modules will not be copied.   │       │
+│       │ 2 commits not on https://github.com/example/repo.git travel in the checkpoint.   │       │
+│       │                                                                                  │       │
+│       │ Attached directories: 0                                                          │       │
+│       │                                                                                  │  ─────╯
+│       │ Sub-agents                                                                       │  ─────╮
+│       │                                                                                  │       │
+│       │   Cancel     Back     Add directory…     Move                                    │  .    │
+╰─────  ╰──────────────────────────────────────────────────────────────────────────────────╯  ─────╯
+╭ Targ                                                                                           ▄ ╮
+│  Hos                                                                                        hine │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Profiles ▾ (not refreshed)──────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
+│OPENAI                                                                                            │
+│ + 2 refreshing…                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
