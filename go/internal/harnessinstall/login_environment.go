@@ -73,6 +73,11 @@ func InitializeFromParent() error {
 		}
 		environment[name] = value
 	}
+	return Initialize(environment)
+}
+
+// Initialize makes environment the one Resolve returns in this process.
+func Initialize(environment LoginEnvironmentEnvironment) error {
 	loginEnvironmentCache.mu.Lock()
 	defer loginEnvironmentCache.mu.Unlock()
 	if loginEnvironmentCache.set {
@@ -176,7 +181,26 @@ func carriesImageVariable(name string) bool {
 	return !strings.HasPrefix(name, "MJ_")
 }
 
-// PinMiseConfigDirectory exports MISE_CONFIG_DIR, so that every program a
+// ApplyTargetSettings puts a launch's target settings on top of the account's
+// environment, then pins the global mise configuration
+// (pinMiseConfigDirectory). A harness's staged home is not in either, so what
+// the result says about XDG_CONFIG_HOME and XDG_DATA_HOME is the account's.
+//
+// host is the system the worker runs on. containerHome is the HOME the
+// container was created with, or "" outside a container.
+func ApplyTargetSettings(host core.SshHostOs, environment, settings LoginEnvironmentEnvironment, containerHome string) {
+	// mise takes its home from HOME on Unix. On Windows it asks the system
+	// for the account's profile directory, so a USERPROFILE among the target
+	// settings does not move it.
+	home, _ := core.LookupEnvironmentForTarget(environment, "USERPROFILE", host)
+	core.ApplyEnvironmentForTarget(environment, settings, host)
+	if !host.IsWindows() {
+		home = environment["HOME"]
+	}
+	pinMiseConfigDirectory(host, environment, home, containerHome)
+}
+
+// pinMiseConfigDirectory exports MISE_CONFIG_DIR, so that every program a
 // session starts reads and writes the same global mise configuration. mise
 // otherwise finds it through XDG_CONFIG_HOME and HOME, and both vary inside a
 // session: some harnesses get a staged XDG_CONFIG_HOME, and a container's own
@@ -184,10 +208,10 @@ func carriesImageVariable(name string) bool {
 // HOME=/home/hel). Tools pinned only in the directory mise misses are then
 // reported as having no version (#1907).
 //
-// environment is the login environment with the target settings applied.
-// containerHome is the HOME the container was created with, or "" outside a
-// container. The directory is the login account's, unless that is missing or
-// empty and the container's is not. An explicit choice is kept.
+// environment is the login environment with the target settings applied, and
+// home is the directory mise takes as the account's home. The directory is
+// the login account's, unless that is missing or empty and the container's is
+// not. An explicit choice is kept.
 //
 // A leading "~" is expanded here as mise expands it, because this function
 // reads the directory. The rest of the path is not cleaned: ".." after a
@@ -199,19 +223,21 @@ func carriesImageVariable(name string) bool {
 // the project, and a rule here that missed one would take a working session's
 // pins away. Counting one too many leaves the session as it was before the
 // container's directory was considered, and the log names both.
-func PinMiseConfigDirectory(environment LoginEnvironmentEnvironment, containerHome string) {
-	if environment["MISE_CONFIG_DIR"] != "" || environment["MISE_GLOBAL_CONFIG_FILE"] != "" {
-		return
+func pinMiseConfigDirectory(host core.SshHostOs, environment LoginEnvironmentEnvironment, home, containerHome string) {
+	for _, name := range []string{"MISE_CONFIG_DIR", "MISE_GLOBAL_CONFIG_FILE"} {
+		if value, _ := core.LookupEnvironmentForTarget(environment, name, host); value != "" {
+			return
+		}
 	}
-	home, configHome := environment["HOME"], environment["XDG_CONFIG_HOME"]
+	configHome, _ := core.LookupEnvironmentForTarget(environment, "XDG_CONFIG_HOME", host)
 	if configHome == "" {
-		configHome = core.PathPush(home, ".config")
+		configHome = core.PathPushForSSH(host, home, ".config")
 	}
 	configHome, err := core.ExpandHome(configHome, &home)
-	if err != nil || !filepath.IsAbs(configHome) {
+	if err != nil || !core.IsAbsoluteIncludingUNCForSSH(host, configHome) {
 		return
 	}
-	directory := core.PathPush(configHome, "mise")
+	directory := core.PathPushForSSH(host, configHome, "mise")
 	container := filepath.Join(containerHome, ".config", "mise")
 	if filepath.IsAbs(container) && container != directory {
 		if entries, _ := os.ReadDir(container); len(entries) > 0 {
@@ -224,36 +250,37 @@ func PinMiseConfigDirectory(environment LoginEnvironmentEnvironment, containerHo
 			}
 		}
 	}
-	environment["MISE_CONFIG_DIR"] = directory
+	core.SetEnvironmentForTarget(environment, "MISE_CONFIG_DIR", directory, host)
 }
 
 // MiseDataDirectory is the MISE_DATA_DIR that makes mise keep an account's
 // installed tools and shims where it does when the variable is unset. account
 // is an environment whose XDG_DATA_HOME is still the account's, not a staged
-// harness home's. "" when the environment names no home.
+// harness home's, on a machine that runs host. "" when the environment names
+// no home.
 //
 // The account's part of the path is never judged or cleaned: only mise knows
 // what it means. mise expands a leading "~" itself, so cleaning
 // "~/../shared" would name another directory.
-func MiseDataDirectory(account LoginEnvironmentEnvironment) string {
-	names, homeName, leaf := []string{"XDG_DATA_HOME"}, "HOME", filepath.Join(".local", "share")
-	if runtime.GOOS == "windows" {
-		names, homeName, leaf = append(names, "LOCALAPPDATA"), "USERPROFILE", filepath.Join("AppData", "Local")
+func MiseDataDirectory(host core.SshHostOs, account LoginEnvironmentEnvironment) string {
+	names, homeName, leaf := []string{"XDG_DATA_HOME"}, "HOME", ".local/share"
+	if host.IsWindows() {
+		names, homeName, leaf = append(names, "LOCALAPPDATA"), "USERPROFILE", `AppData\Local`
 	}
 	dataHome := ""
 	for _, name := range names {
 		if dataHome == "" {
-			dataHome, _ = core.LookupEnvironment(account, name)
+			dataHome, _ = core.LookupEnvironmentForTarget(account, name, host)
 		}
 	}
 	if dataHome == "" {
-		home, _ := core.LookupEnvironment(account, homeName)
+		home, _ := core.LookupEnvironmentForTarget(account, homeName, host)
 		if home == "" {
 			return ""
 		}
-		dataHome = core.PathPush(home, leaf)
+		dataHome = core.PathPushForSSH(host, home, leaf)
 	}
-	return core.PathPush(dataHome, "mise")
+	return core.PathPushForSSH(host, dataHome, "mise")
 }
 
 // Bootstrap is the minimal account identity for recovery that must not

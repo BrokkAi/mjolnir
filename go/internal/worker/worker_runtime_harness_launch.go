@@ -188,7 +188,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 	if err != nil {
 		return nil, err
 	}
-	miseData := accountMiseData(harness, account, environment)
+	miseData := accountMiseData(core.ThisMachineOS(), harness, account, environment)
 	applyEnvOverrides(environment, miseData)
 	applyEnvOverrides(spec.Environment, miseData)
 	for _, name := range append([]string{core.WorkerTelemetryCapture, core.WorkerTelemetryConsent}, core.JevPrivateEnvironment...) {
@@ -394,14 +394,14 @@ func prepareNodeEntrypoints(ctx context.Context, launch *PreparedHarnessLaunch, 
 // tools' directory if it does. It goes into the launch and never into the
 // session's config, where a recipe added later would take it for the image's
 // choice.
-func accountMiseData(harness core.HarnessKind, account, environment map[string]string) map[string]string {
+func accountMiseData(host core.SshHostOs, harness core.HarnessKind, account, environment map[string]string) map[string]string {
 	if !harness.NestedHome() {
 		return nil
 	}
-	if directory, _ := core.LookupEnvironment(environment, "MISE_DATA_DIR"); directory != "" {
+	if directory, _ := core.LookupEnvironmentForTarget(environment, "MISE_DATA_DIR", host); directory != "" {
 		return nil
 	}
-	directory := harnessinstall.MiseDataDirectory(account)
+	directory := harnessinstall.MiseDataDirectory(host, account)
 	if directory == "" {
 		return nil
 	}

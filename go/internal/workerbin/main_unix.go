@@ -91,9 +91,8 @@ func bootstrapLoginEnvironmentReexec(ctx context.Context, command workerCommand,
 				}
 			}
 		}
-		targetEnvironment := launch.TargetEnvironment
-		if _, ok := targetEnvironment[core.SessionNitroMbxEnv]; ok {
-			delete(targetEnvironment, core.SessionNitroMbxEnv)
+		if _, ok := launch.TargetEnvironment[core.SessionNitroMbxEnv]; ok {
+			delete(launch.TargetEnvironment, core.SessionNitroMbxEnv)
 			delete(environment, "MJ_MBX_CONFIG_DIR")
 			// Drop settings inherited from login scripts and the image
 			// overlay, then restore only the engine's remote settings.
@@ -108,13 +107,7 @@ func bootstrapLoginEnvironmentReexec(ctx context.Context, command workerCommand,
 				}
 			}
 		}
-		for name, value := range targetEnvironment {
-			environment[name] = value
-		}
-		harnessinstall.PinMiseConfigDirectory(environment, containerHome)
-		if launch.NoGithubCredentials {
-			core.RemoveGithubAuthenticationEnvironment(environment)
-		}
+		applyLaunchSettings(environment, &launch, containerHome)
 	}
 	if push, ok := command.(workerCommandPushBranch); ok {
 		launch, err := branchExportSettings(push.root)
@@ -128,14 +121,7 @@ func bootstrapLoginEnvironmentReexec(ctx context.Context, command workerCommand,
 			return err
 		}
 	}
-	// The worker consumes this setting from its launch map. It never enters
-	// the process environment where subprocesses could inherit it.
-	for _, name := range core.JevPrivateEnvironment {
-		delete(environment, name)
-	}
-	delete(environment, core.WorkerTelemetryCapture)
-	delete(environment, core.WorkerTelemetryConsent)
-	delete(environment, core.SessionGitConfigIncludePath)
+	removePrivateSettings(environment)
 	// The reliability lab's crash hooks run inside the worker after this
 	// environment-isolating re-exec. Carry only those feature-gated test
 	// controls across; ordinary launcher variables must stay excluded.
