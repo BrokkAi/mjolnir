@@ -490,34 +490,14 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 		if err != nil {
 			return err
 		}
-		if saved.ReplacementTombstone {
-			return ec2RemoveLocalKeys(directory)
-		}
 		return os.RemoveAll(directory)
 	}
 	if saved != nil && saved.State != ec2RecordStateActive {
 		if (args.aws.region != nil && *args.aws.region != saved.Region) || (args.aws.awsProfile != nil && !ec2SameProfile(args.aws.awsProfile, saved.AwsProfile)) {
 			return l10n.Errorf("AWS region/profile differs from the saved host; use the recorded region/profile")
 		}
-		saved.DestroyRequested = true
-		if err := saved.Save(root); err != nil {
+		if err := controller.Ec2DestroyInactiveLocked(root, saved); err != nil {
 			return err
-		}
-		directory, err := saved.Directory(root)
-		if err != nil {
-			return err
-		}
-		if err := controller.RecordEc2HostTermination(saved); err != nil {
-			return err
-		}
-		if saved.ReplacementTombstone {
-			if err := ec2RemoveLocalKeys(directory); err != nil {
-				return err
-			}
-		} else {
-			if err := os.RemoveAll(directory); err != nil {
-				return err
-			}
 		}
 		fmt.Println(l10n.Fc("EC2 host", "Destroyed %s.", saved.Target))
 		return nil
@@ -545,10 +525,6 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 		if saved.Account != account {
 			return l10n.Errorf("AWS account %s differs from the host's account %s; select its original credentials", account, saved.Account)
 		}
-		saved.DestroyRequested = true
-		if err := saved.Save(root); err != nil {
-			return err
-		}
 		record = *saved
 	} else {
 		if location.instance == nil {
@@ -574,6 +550,10 @@ func ec2DestroyLocatedContext(ctx context.Context, args ec2CommandDestroy, root 
 		}
 		record.InstanceID = instance.InstanceId
 		record.SpotRequestID = instance.SpotInstanceRequestId
+	}
+	record.DestroyRequested = true
+	if err := record.Save(root); err != nil {
+		return err
 	}
 	if err := ec2CleanupRecordContext(ctx, cloud, &record, root); err != nil {
 		return err
@@ -620,10 +600,8 @@ func ec2EnsureInstanceNotRunning(record *ec2Record, args ec2AwsArgs) error {
 }
 
 func ec2CleanupRecordContext(ctx context.Context, cloud *controller.Ec2Cloud, record *ec2Record, root string) error {
-	return controller.Ec2CleanupReplacedRecordLocked(ctx, root, core.ConfigPath(), cloud, record, record.ReplacementTombstone)
+	return controller.Ec2CleanupReplacedRecordLocked(ctx, root, core.ConfigPath(), cloud, record)
 }
-
-var ec2RemoveLocalKeys = controller.Ec2RemoveLocalKeys
 
 // ec2Tune re-applies the tuning the bootstrap installs to a host that
 // already exists: the kernel limits land from the same script, over SSH,

@@ -88,7 +88,7 @@ func TestEc2ReplacementClaimAndReleaseEIP(t *testing.T) {
 		saved.Target = "persisted"
 		saved.Operation = op2
 		saved.InstanceTerminated = true
-		saved.ReplacementTombstone = true
+		resumeMust(t, controller.RecordEc2HostTermination(&saved))
 		saved.DestroyRequested = true
 		if err := os.MkdirAll(filepath.Dir(key2), 0700); err != nil {
 			t.Fatal(err)
@@ -189,8 +189,11 @@ func TestEc2ReplacementClaimAndReleaseEIP(t *testing.T) {
 		}) {
 			t.Fatal("old operation was not marked dead")
 		}
+		if dead, err := store.IsEc2OperationTerminated(op); err != nil || !dead {
+			t.Fatalf("missing termination proof: %v", err)
+		}
 		saved, found, err := controller.LoadEc2Record(root, op)
-		if err != nil || !found || !saved.InstanceTerminated || !saved.ReplacementTombstone {
+		if err != nil || !found || !saved.InstanceTerminated {
 			t.Fatalf("record: %+v %v", saved, err)
 		}
 	})
@@ -460,7 +463,7 @@ func TestEc2ReplacementClaimsBeforePlacementFailure(t *testing.T) {
 		t.Fatalf("claim: %+v %v", result, err)
 	}
 	saved, ok, err := controller.LoadEc2Record(root, op)
-	if err != nil || !ok || !saved.InstanceTerminated || !saved.ReplacementTombstone {
+	if err != nil || !ok || !saved.InstanceTerminated {
 		t.Fatalf("record: %+v %v", saved, err)
 	}
 	blocked := withOwner(r, func(o *runtimeStateOwner) bool {

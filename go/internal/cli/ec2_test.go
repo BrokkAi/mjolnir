@@ -69,38 +69,6 @@ func ec2TestRecords(t *testing.T, root string) []ec2Record {
 	return saved
 }
 
-func TestEc2TombstonesSurviveSaveAndDestroy(t *testing.T) {
-	t.Setenv("MJ_DATA_DIR", t.TempDir())
-	for _, state := range []ec2RecordState{ec2RecordStateActive, ec2RecordStateCleanedUp} {
-		t.Run(string(state), func(t *testing.T) {
-			root := t.TempDir()
-			old := ec2Record{Operation: strings.Repeat("a", 32), Target: "builder", Region: "us-east-1", Account: "123", State: state, ReplacementTombstone: true, InstanceTerminated: true}
-			check(t, ec2SaveAttempt(&old, root))
-			dir, err := old.Directory(root)
-			check(t, err)
-			check(t, os.WriteFile(filepath.Join(dir, "id_ed25519"), []byte("key"), 0o600))
-			newRecord := ec2Record{Operation: strings.Repeat("b", 32), Target: "builder", Region: "us-east-1", Account: "123", State: ec2RecordStatePreparing}
-			check(t, ec2SaveAttempt(&newRecord, root))
-			if state == ec2RecordStateCleanedUp {
-				check(t, ec2TestDestroy(root, old.Operation, false))
-			}
-			records := ec2TestRecords(t, root)
-			var found *ec2Record
-			for i := range records {
-				if records[i].Operation == old.Operation {
-					found = &records[i]
-				}
-			}
-			if found == nil || !found.ReplacementTombstone || found.State != state {
-				t.Fatalf("lost tombstone: %+v", found)
-			}
-			if state == ec2RecordStateCleanedUp && !found.DestroyRequested {
-				t.Fatal("destroy request was not saved")
-			}
-		})
-	}
-}
-
 func TestEc2AutoReplaceRejectsUnsupportedHosts(t *testing.T) {
 	for _, tc := range []struct {
 		spot    bool
@@ -136,7 +104,32 @@ func TestEc2FindRecordSelectsConfiguredOperation(t *testing.T) {
 	}
 }
 
-func TestEc2DestroyPreservesActiveTombstone(t *testing.T) {
+func TestEc2DestroyRemovesInFlightStandby(t *testing.T) {
+	if ec2FixtureChild(t, "") {
+		return
+	}
+	root := core.Ec2RecordsDir()
+	check(t, ec2Create(ec2TestCreateArgs(), root))
+	record := ec2TestLatest(t, root)
+	job := "job:0"
+	record.ReplacementJobID = &job
+	check(t, record.Save(root))
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	row := core.Ec2HostReplacementRecord{TargetName: record.Target, ReplacementID: "job", OldOperation: strings.Repeat("a", 32), CurrentAttemptOperation: &record.Operation, Phase: core.Ec2ReplacementPhasePreprovisioning, StartedAt: stamp, UpdatedAt: stamp}
+	if _, claimed, err := store.ClaimEc2HostReplacement(row); err != nil || !claimed {
+		t.Fatalf("claim: %v %v", claimed, err)
+	}
+	dir, err := record.Directory(root)
+	check(t, err)
+	check(t, ec2TestDestroy(root, record.Operation, false))
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("destroyed standby remains: %v", err)
+	}
+}
+
+func TestEc2DestroyPreservesTerminationProof(t *testing.T) {
 	if ec2FixtureChild(t, "") {
 		return
 	}
@@ -144,18 +137,11 @@ func TestEc2DestroyPreservesActiveTombstone(t *testing.T) {
 	check(t, ec2Create(ec2TestCreateArgs(), root))
 	record := ec2TestLatest(t, root)
 	check(t, store.InstallIsolatedTestWriter().Shutdown())
-	record.ReplacementTombstone = true
-	check(t, record.Save(root))
 	check(t, ec2TestDestroy(root, record.Operation, false))
-	got := ec2TestLatest(t, root)
-	if !got.ReplacementTombstone || !got.InstanceTerminated || !got.DestroyRequested || got.State != ec2RecordStateCleanedUp {
-		t.Fatalf("cleanup did not preserve tombstone: %+v", got)
-	}
-	dir, err := got.Directory(root)
+	dir, err := record.Directory(root)
 	check(t, err)
-	key := filepath.Join(dir, "id_ed25519")
-	if _, err := os.Stat(key); !os.IsNotExist(err) {
-		t.Fatalf("private key remains: %v", err)
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("operation directory remains: %v", err)
 	}
 	instance, found, err := store.LoadEc2TerminatedOperation(record.Operation)
 	check(t, err)
