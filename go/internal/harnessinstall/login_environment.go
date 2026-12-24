@@ -152,14 +152,7 @@ func WithOverrides(ctx context.Context, overrides LoginEnvironmentEnvironment) (
 	if err != nil {
 		return nil, err
 	}
-	environment := make(LoginEnvironmentEnvironment, len(resolved)+len(overrides))
-	for name, value := range resolved {
-		environment[name] = value
-	}
-	for name, value := range overrides {
-		environment[name] = value
-	}
-	return environment, nil
+	return core.LayerEnvironmentForTarget(nil, core.ThisMachineOS(), resolved, overrides), nil
 }
 
 // OverlayImageEnvironment restores the container image's declared

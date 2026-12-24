@@ -93,7 +93,7 @@ func spawnInProcessProxy(spec *core.CommandSpec, registration *InProcessRegistra
 	}
 	environ := os.Environ()
 	if spec.ClearEnv || len(spec.Env) > 0 || len(spec.EnvRemove) > 0 {
-		environ = proxyEnvironment(spec)
+		environ = spec.ChildEnvironment()
 	}
 	lookup := func(name string) (string, bool) {
 		value, found := "", false

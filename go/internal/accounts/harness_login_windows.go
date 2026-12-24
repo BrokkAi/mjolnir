@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"slices"
-	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
@@ -65,14 +63,7 @@ func loginExitStatus(state *os.ProcessState) string {
 // those explicitly so the same configured program works for `mj login` and
 // `claude setup-token`.
 func resolveHarnessProgram(program string, environment map[string]string) string {
-	var path string
-	pathOK := false
-	for _, key := range slices.Sorted(maps.Keys(environment)) {
-		if strings.EqualFold(key, "PATH") {
-			path, pathOK = environment[key], true
-			break
-		}
-	}
+	path, pathOK := core.LookupEnvironment(environment, "PATH")
 	if !pathOK {
 		path, pathOK = os.LookupEnv("PATH")
 	}
