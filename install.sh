@@ -10,6 +10,8 @@ TMP_DIR=""
 STAGE_DIR=""
 # The names of the installed files that STAGE_DIR/old has a copy of.
 KEPT=""
+# The descriptor of the lock on INSTALL_DIR while this run holds it.
+LOCK_FD=""
 OS_FAMILY=""
 ARCH=""
 RUST_TARGET=""
@@ -444,6 +446,11 @@ ensure_install_dir_on_path() {
 in_install_dir() {
   if [[ -w "$INSTALL_DIR" ]]; then
     "$@"
+  elif [[ -n "$LOCK_FD" ]]; then
+    # sudo closes every descriptor above 2 for the command. As its standard
+    # input, which none of them reads, the lock lasts until the command ends,
+    # even if this shell is killed.
+    sudo "$@" <&"$LOCK_FD"
   else
     sudo "$@"
   fi
@@ -469,7 +476,7 @@ flock_fd9() {
 }
 
 # lock_install_dir: wait until no other installer and no `mj update` works in
-# INSTALL_DIR, and keep them out until file descriptor 9 is closed. The lock
+# INSTALL_DIR, and keep them out until unlock_install_dir. The lock
 # belongs to the open file, not to the command that takes it, so the system
 # releases it when this shell and the command it was running are gone, however
 # they end. It fails when this system cannot lock the file, and ends the
@@ -486,9 +493,10 @@ lock_install_dir() {
     return 1
   fi
   # When this needs sudo, it asks for the password here, before anything waits
-  # for this installer.
+  # for this installer. Every user must be able to open the file, whatever root's
+  # umask is.
   # shellcheck disable=SC2016 # expanded by the inner shell
-  in_install_dir bash -c '[[ -e "$1" ]] || : >>"$1"' bash "$lock" || return 1
+  in_install_dir bash -c '[[ -e "$1" ]] || { umask 022; : >>"$1"; }' bash "$lock" || return 1
   # For writing where possible: NFS refuses an exclusive lock otherwise.
   if [[ -w "$lock" ]]; then
     exec 9<>"$lock" || return 1
@@ -497,6 +505,7 @@ lock_install_dir() {
   fi
 
   if flock_fd9 -n; then
+    LOCK_FD=9
     return 0
   else
     status=$?
@@ -504,6 +513,7 @@ lock_install_dir() {
   if ((status == 1)); then
     log "waiting for another install or update of mj to finish"
     if flock_fd9 -x; then
+      LOCK_FD=9
       return 0
     fi
   fi
@@ -516,12 +526,18 @@ lock_install_dir() {
   return 1
 }
 
+unlock_install_dir() {
+  exec 9>&-
+  LOCK_FD=""
+}
+
 # sweep_staging [new]: remove the staging directories in INSTALL_DIR, or only
-# the new files in them. The caller holds the lock, so no other run needs them.
+# the new files in them. Only a run that holds the lock gives them this name, and
+# the caller holds it now, so no other run needs them.
 sweep_staging() {
   local dir
 
-  for dir in "${INSTALL_DIR}"/.mj-install-??????; do
+  for dir in "${INSTALL_DIR}"/.mj-install-locked-??????; do
     if [[ -d "$dir" && ! -L "$dir" ]]; then
       in_install_dir rm -rf "${dir}${1:+/$1}" || true
     fi
@@ -688,16 +704,16 @@ install_from_asset() {
   # rename.
   [[ -w "$INSTALL_DIR" ]] || command -v sudo >/dev/null 2>&1 ||
     die "cannot write ${INSTALL_DIR}; set INSTALL_DIR to a writable directory"
-  local locked=""
+  local stage="${INSTALL_DIR}/.mj-install-XXXXXX"
   if lock_install_dir; then
-    locked=1
+    stage="${INSTALL_DIR}/.mj-install-locked-XXXXXX"
     # What a killed run left. Its old files can be the only copy of what was
     # installed, so they stay until this installation is complete.
     sweep_staging new
   else
     warn "cannot lock ${INSTALL_DIR}; installing without the lock. Do not run another install or update of mj until this one is done."
   fi
-  STAGE_DIR="$(in_install_dir mktemp -d "${INSTALL_DIR}/.mj-install-XXXXXX")"
+  STAGE_DIR="$(in_install_dir mktemp -d "$stage")"
   in_install_dir mkdir "${STAGE_DIR}/new" "${STAGE_DIR}/old"
   local name
   for name in $names; do
@@ -721,10 +737,10 @@ install_from_asset() {
   done
   mkdir -p "$(dirname "$record")"
   printf '%s\n' "$current" >"$record"
-  if [[ -n "$locked" ]]; then
+  if [[ -n "$LOCK_FD" ]]; then
     sweep_staging
     STAGE_DIR=""
-    exec 9>&-
+    unlock_install_dir
   fi
 }
 

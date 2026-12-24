@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, statSync, existsSync, symlinkSync, lstatSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, statSync, existsSync, symlinkSync, lstatSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -8,6 +8,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
 
 const root = resolve(import.meta.dirname, '..');
+// Another user runs some of the fixtures' programs, whatever the umask here is.
+process.umask(0o022);
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'mj-linux-release-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -67,12 +69,12 @@ case "$url" in
   *) exit 2;;
 esac`);
   if (onMove) script(join(tools, 'mv'), `dest="\${@: -1}"\n${onMove}\nPATH=/usr/bin:/bin exec mv "$@"`);
-  const environment = env => ({ ...process.env, HOME: dir, PROFILE: join(dir, 'profile'), PATH: `${tools}:${bin}:${process.env.PATH}`, MJOLNIR_INSTALL_DIR: bin, ...(pinned ? { MJOLNIR_VERSION: 'v9.9.9' } : {}), PREFIX: '', FIXTURE: dir, ...(implementation ? { MJOLNIR_IMPLEMENTATION: implementation } : {}), ...env });
+  const environment = env => ({ ...process.env, BASH_ENV: '', HOME: dir, PROFILE: join(dir, 'profile'), PATH: `${tools}:${bin}:${process.env.PATH}`, MJOLNIR_INSTALL_DIR: bin, ...(pinned ? { MJOLNIR_VERSION: 'v9.9.9' } : {}), PREFIX: '', FIXTURE: dir, ...(implementation ? { MJOLNIR_IMPLEMENTATION: implementation } : {}), ...env });
   const run = (env = {}) => spawnSync('bash', [join(root, 'install.sh')], { timeout: 30000, encoding: 'utf8', env: environment(env) });
   // Without waiting for it, and as `curl | bash` does: Bash reads the script
   // from its standard input.
-  const start = (env = {}) => {
-    const child = spawn('bash', [], { timeout: 30000, env: environment(env) });
+  const start = (env = {}, user = {}) => {
+    const child = spawn('bash', [], { timeout: 30000, env: environment(env), ...user });
     const running = { child, output: '' };
     for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { running.output += chunk; });
     // A shell that ended early closes its input; `done` reports that.
@@ -176,10 +178,12 @@ test('installing again repairs an installation that was killed part way', t => {
 
   // #2467: what the killed run staged. Until an installation succeeds, its old
   // files can be the only copy of what was installed.
-  const [stale] = readdirSync(f.bin).filter(name => name.startsWith('.mj-install-'));
+  const [stale] = readdirSync(f.bin).filter(name => name.startsWith('.mj-install-locked-'));
   const outside = join(f.dir, 'outside');
   mkdirSync(join(outside, 'new'), { recursive: true });
-  symlinkSync(outside, join(f.bin, '.mj-install-linked'));
+  symlinkSync(outside, join(f.bin, '.mj-install-locked-linked'));
+  // Of an earlier installer, or one that could not lock: it may still run.
+  mkdirSync(join(f.bin, '.mj-install-abcdef'));
   script(join(f.tools, 'mv'), '[[ "$*" == */new/mj\\ * ]] && exit 1\nPATH=/usr/bin:/bin exec mv "$@"');
   assert.notEqual(f.run().status, 0);
   assert.deepEqual(readdirSync(join(f.bin, stale)), ['old']);
@@ -189,10 +193,10 @@ test('installing again repairs an installation that was killed part way', t => {
   const again = f.run();
   assert.equal(again.status, 0, again.stdout + again.stderr);
   // A link is not ours, and neither is what it leads to.
-  assert.ok(lstatSync(join(f.bin, '.mj-install-linked')).isSymbolicLink());
+  assert.ok(lstatSync(join(f.bin, '.mj-install-locked-linked')).isSymbolicLink());
   assert.ok(existsSync(join(outside, 'new')));
-  rmSync(join(f.bin, '.mj-install-linked'));
-  assert.deepEqual(installed(f), every(f, 'new'));
+  rmSync(join(f.bin, '.mj-install-locked-linked'));
+  assert.deepEqual(installed(f), { ...every(f, 'new'), '.mj-install-abcdef': 'directory' });
   assert.equal(recordedArchive(f), f.checksum);
 });
 
@@ -323,14 +327,14 @@ function olderRelease(f) {
 
 // The first installer has replaced some files, and stops until `go` exists, or
 // until a failed test has removed its directory.
-async function pausedInstaller(f, env) {
+async function pausedInstaller(f, env, user) {
   script(join(f.tools, 'mv'), `if [[ -n "\${PAUSED:-}" && "$*" == */new/mj-worker-x86_64-unknown-* ]]; then
   echo $$ >"$PAUSED"
   while [[ -e "$PAUSED" && ! -e "$PAUSED.go" ]]; do sleep 0.02; done
 fi
 PATH=/usr/bin:/bin exec mv "$@"`);
   const paused = join(f.dir, 'paused');
-  const running = f.start({ ...env, PAUSED: paused });
+  const running = f.start({ ...env, PAUSED: paused }, user);
   await until('it paused', running, () => existsSync(paused) && readFileSync(paused, 'utf8').endsWith('\n'));
   return { ...running, output: () => running.output, mv: Number(readFileSync(paused, 'utf8')), go: () => writeFileSync(`${paused}.go`, '') };
 }
@@ -367,6 +371,36 @@ for (const locker of ['flock', 'perl']) {
   });
 }
 
+test('a sudo command that outlives a killed installer still keeps the next one out', async t => {
+  const f = installer(t);
+  const older = { FIXTURE: olderRelease(f).FIXTURE, TMPDIR: f.dir };
+  // sudo closes the descriptors above 2. This one also has the umask root can
+  // have, and changes a directory that its user cannot.
+  script(join(f.tools, 'sudo'), `for fd in 3 4 5 6 7 8 9; do eval "exec $fd>&-"; done
+umask 077
+chmod u+w "$MJOLNIR_INSTALL_DIR"
+"$@"
+status=$?
+[[ -n "\${PAUSED:-}" ]] && chmod u-w "$MJOLNIR_INSTALL_DIR"
+exit $status`);
+  rmSync(join(f.bin, lockName));
+  chmodSync(f.bin, 0o555);
+  // Root can write everywhere, so the installer would not use sudo.
+  const user = process.getuid() === 0 ? { uid: 65534, gid: 65534 } : {};
+  if (user.uid) assert.equal(spawnSync('chown', ['-R', `${user.uid}:${user.gid}`, f.dir]).status, 0);
+
+  const killed = await pausedInstaller(f, older, user);
+  assert.equal(statSync(join(f.bin, lockName)).mode & 0o777, 0o644);
+  const next = f.start({ TMPDIR: f.dir }, user);
+  await waits(next);
+  killed.child.kill('SIGKILL');
+  assert.equal(await killed.done, 'SIGKILL');
+  assert.equal(await Promise.race([next.done, sleep(200, 'waiting')]), 'waiting');
+  killed.go();
+  assert.equal(await next.done, 0, next.output);
+  assert.deepEqual(installed(f), every(f, 'new'));
+});
+
 // What each `flock` call ends with: -n, and then the one that waits. 65 is what
 // it has for a filesystem without locks, and 143 is SIGTERM.
 for (const [name, statuses, installs] of [['cannot be taken', [65], true], ['is held and cannot be waited for', [1, 65], false], ['was not tried because of a signal', [143], false]]) {
@@ -387,7 +421,7 @@ test('installer goes on without a lock, and sweeps nothing, when the lock is no 
   const lock = join(f.bin, lockName);
   const outside = join(f.dir, 'outside');
   const older = olderRelease(f);
-  const kept = join(f.bin, '.mj-install-abcdef');
+  const kept = join(f.bin, '.mj-install-locked-abcdef');
   mkdirSync(kept);
   const releases = [{ FIXTURE: older.FIXTURE }, {}];
   for (const [place, env] of [
@@ -402,7 +436,7 @@ test('installer goes on without a lock, and sweeps nothing, when the lock is no 
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stderr, /cannot lock .*; installing without the lock/);
     assert.doesNotMatch(result.stdout, /waiting for/);
-    assert.deepEqual(installed(f), { ...every(f, release.FIXTURE ? 'old' : 'new'), '.mj-install-abcdef': 'directory' });
+    assert.deepEqual(installed(f), { ...every(f, release.FIXTURE ? 'old' : 'new'), '.mj-install-locked-abcdef': 'directory' });
     assert.ok(!existsSync(outside));
   }
 });
