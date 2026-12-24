@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"slices"
@@ -30,11 +31,6 @@ type utilMCPMonitor struct {
 	events *atomic.Uint64
 	done   chan struct{}
 }
-
-// monitorPipeCapacity is the most a command can leave unread in its output
-// pipe when it exits: the default capacity on Linux (pipe(7)), the largest on
-// macOS, and more than the default on Windows.
-const monitorPipeCapacity = 64 * 1024
 
 // utilMCPTakeUTF8Chunk takes the batch's text, keeping back an incomplete
 // UTF-8 tail unless flushAll; invalid spans are taken (and replaced) too.
@@ -230,8 +226,10 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 				// Until the command exits, the reader waits for delivery, which
 				// holds the command back. Afterwards it reads what the pipe
 				// still holds without waiting, so the time allowed for that is
-				// not spent on delivery.
+				// not spent on delivery. What the command left there is at most
+				// the pipe's capacity.
 				var rest []byte
+				limit := math.MaxInt
 				defer func() {
 					for chunk := range slices.Chunk(rest, len(buffer)) {
 						select {
@@ -241,7 +239,7 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 						}
 					}
 				}()
-				for len(rest) < len(buffer)+monitorPipeCapacity {
+				for len(rest) < limit {
 					n, err := stdout.Read(buffer)
 					if n > 0 && len(rest) > 0 {
 						rest = append(rest, buffer[:n]...)
@@ -252,6 +250,7 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 							return
 						case <-exited:
 							rest = append(rest, buffer[:n]...)
+							limit = n + monitorPipeCapacity(stdout)
 						}
 					}
 					if err != nil {
