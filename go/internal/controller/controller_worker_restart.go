@@ -795,29 +795,26 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		}
 
 		if purpose == workerSwapPurposeRestart {
-			worker := swapOptions.worker
-			if worker.Prepared == nil {
-				return worker.Request
-			}
-			// The settings or how the target is reached may have changed since the
-			// preparation started. Prepare again then, even if the old one failed.
-			if launch = worker.Prepared.Launch; launch != nil {
-				current, err := c.currentWorkerLaunchConfig(sessionID, &backend)
-				if err != nil {
-					return err
-				}
-				same, err := workerLaunchConfigsEqual(&current, launch)
-				if err != nil {
-					return err
-				}
-				if !same || !reflect.DeepEqual(worker.Prepared.Backend, backend) {
-					return worker.Request
-				}
-			}
-			if err := worker.Prepared.Err; err != nil {
+			// A prepared result, worker or error, counts only for the settings and
+			// placement as they are now. Otherwise prepare for those.
+			current, err := c.currentWorkerLaunchConfig(sessionID, &backend)
+			if err != nil {
 				return err
 			}
-			staging = worker.Prepared.Candidate
+			prepared := swapOptions.worker.Prepared
+			matches := prepared != nil && prepared.Launch != nil && reflect.DeepEqual(prepared.Backend, backend)
+			if matches {
+				if matches, err = workerLaunchConfigsEqual(&current, prepared.Launch); err != nil {
+					return err
+				}
+			}
+			if !matches {
+				return swapOptions.worker.Request
+			}
+			if prepared.Err != nil {
+				return prepared.Err
+			}
+			launch, staging = &current, prepared.Candidate
 		}
 
 		handle, err := manager.WaitForSession(ctx, sessionID, upgradeLeaseTimeout)

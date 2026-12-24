@@ -28,6 +28,40 @@ func preparedRestart(t *testing.T, ctx context.Context, c *Controller, executor 
 	return LifecycleWorker{Prepared: p, Request: errors.New("unexpected restart preparation request")}
 }
 
+// A preparation can fail before it knows which settings it was for. Its error
+// says nothing about the settings as they are now, so Restart prepares again.
+func TestRestartSessionWorkerPreparesAgainAfterAFailureForUnknownSettings(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx := context.Background()
+	controller, channels, handle := CloseCutControllerWith(t, ctx, core.SessionStateRunning, false)
+	WaitUntilTheActorServesAgain(ctx, handle)
+	projectDirectory := filepath.Join(os.Getenv("MJ_DATA_DIR"), "project")
+	requireNoError(t, os.MkdirAll(projectDirectory, 0o777))
+	session := controller.State.Sessions.GetMut(core.LatchRelaySession)
+	session.ProjectDirectory = &projectDirectory
+	requireNoError(t, store.SaveSession(session))
+	executor := newRestartCheckpointExecutor(t, true, "")
+	backend, _, err := controller.workerPlacement(ctx, core.LatchRelaySession)
+	requireNoError(t, err)
+	admission := store.SessionAdmission(core.LatchRelaySession)
+	again := errors.New("prepare again")
+	err = controller.RestartSessionWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, true,
+		func() { t.Error("accepted without a prepared worker") },
+		LifecycleWorker{Prepared: &PreparedWorker{Backend: backend, Err: errors.New("session profile is missing")}, Request: again})
+	if !errors.Is(err, again) {
+		t.Fatalf("got %v, want another preparation", err)
+	}
+	pending, err := store.LoadWorkerRestart(core.LatchRelaySession)
+	requireNoError(t, err)
+	if pending != nil {
+		t.Fatalf("a worker restart was recorded: %+v", pending)
+	}
+}
+
 // Hard-won: #1769: `mj restart` refused busy workers with suspend-upgrade wording
 // and reused suspend's swap admission label.
 func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {

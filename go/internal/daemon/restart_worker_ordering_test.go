@@ -95,6 +95,19 @@ esac
 	if corrected || failed {
 		write("break", "")
 	}
+	// Without the session's profile its launch settings cannot be built.
+	unbuildable, broken := mode == "restart-unbuildable", mode == "restart-broken"
+	dropProfile := func() {
+		t.Helper()
+		edited, err := core.ConfigLoad()
+		must(err)
+		delete(edited.Profiles, "codex")
+		must(edited.Save())
+	}
+	if unbuildable {
+		dropProfile()
+	}
+	unprepared := unbuildable || mode == "restart-owned"
 	if mode == "restart-owned" {
 		claim()
 	}
@@ -130,7 +143,7 @@ esac
 			t.Fatalf("ended before %s: %+v", step, result.Borrow())
 		}
 	}
-	if mode != "restart-owned" {
+	if !unprepared {
 		wait("upload")
 		gate := state.sessionGate()
 		if labels := gate.ForegroundReservationLabels(id); len(labels) != 0 {
@@ -173,6 +186,8 @@ esac
 			remote.SSH.ExtraArgs = []string{"-oBatchMode=yes"}
 			edited.Targets["remote"] = remote
 			must(edited.Save())
+		case "restart-broken":
+			dropProfile()
 		case "restart-lost", "restart-recovered-lost":
 			record.State = core.SessionStateLost
 			lostMessage = core.RestartRefusal(id, record.State, record.HasRecoveryCopy()).Message()
@@ -210,6 +225,10 @@ esac
 		if err == nil || !strings.Contains(err.Error(), "container upgrade") {
 			t.Fatalf("upgrade refusal: %v", err)
 		}
+	case unbuildable || broken:
+		if err == nil || !strings.Contains(err.Error(), "session profile is missing") {
+			t.Fatalf("broken settings: %v", err)
+		}
 	case failed:
 		if err == nil || !strings.Contains(err.Error(), "upload broke") {
 			t.Fatalf("failed preparation: %v", err)
@@ -240,7 +259,7 @@ esac
 			t.Errorf("%s count %d want %d", name, got, want)
 		}
 	}
-	if mode == "restart-owned" {
+	if unprepared {
 		count("upload", 0)
 		count("prepare", 0)
 	} else if corrected {
@@ -267,7 +286,7 @@ esac
 	}
 	if corrected || mode == "restart-settings" {
 		count("prepare", 2)
-	} else if mode != "restart-owned" {
+	} else if !unprepared {
 		count("prepare", 1)
 	}
 	staged, err := filepath.Glob(path(root + "/hel.prepared-*"))

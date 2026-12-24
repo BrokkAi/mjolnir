@@ -32,7 +32,7 @@ func TestParkedWorkerUpload(t *testing.T) {
 
 // Hard-won: #1991: Restart held foreground admission and the worker permit during upload.
 func TestRestartWorkerUpload(t *testing.T) {
-	checkWorkerUploads(t, []string{"restart-live", "restart-settings", "restart-corrected", "restart-ssh", "restart-failed", "restart-cancel", "restart-handoff", "restart-owned", "restart-lost", "restart-taken", "restart-recovered", "restart-recovered-lost"})
+	checkWorkerUploads(t, []string{"restart-live", "restart-settings", "restart-corrected", "restart-ssh", "restart-failed", "restart-unbuildable", "restart-broken", "restart-cancel", "restart-handoff", "restart-owned", "restart-lost", "restart-taken", "restart-recovered", "restart-recovered-lost"})
 }
 
 // Hard-won: #1991: Resume uploaded a retained worker under foreground admission.

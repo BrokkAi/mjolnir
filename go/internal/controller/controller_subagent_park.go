@@ -857,7 +857,8 @@ func (c *Controller) reloadSession(sessionID string) error {
 // step that needs the worker reports it, after the checks only it can make.
 type PreparedWorker struct {
 	// Launch is the configuration Restart prepared for, also when Err is set.
-	// Restart prepares again if it or Backend has changed.
+	// It is nil if it could not be built. Restart prepares again unless it and
+	// Backend are still current.
 	Launch    *core.WorkerLaunchConfig
 	Err       error
 	Backend   core.TargetsTargetLocator
