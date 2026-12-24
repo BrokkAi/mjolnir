@@ -471,7 +471,7 @@ func CommitEc2HostFenceGroup(input Ec2HostFenceGroupCommit) (Ec2HostFenceGroupOu
 				return skip, nil
 			}
 			switch session.State {
-			case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateError, core.SessionStateParked:
+			case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateError, core.SessionStateParked, core.SessionStateLost:
 			case core.SessionStateStartupCleanup, core.SessionStateProvisioning:
 				if environmentOwner == "" || environmentOwner == session.ID {
 					return skip, nil

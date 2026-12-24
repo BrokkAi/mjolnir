@@ -378,7 +378,7 @@ func (r *RuntimeState) fenceEc2Group(ctx context.Context, row core.Ec2HostReplac
 					return empty, false, true, nil
 				}
 				switch session.State {
-				case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateError, core.SessionStateParked:
+				case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateError, core.SessionStateParked, core.SessionStateLost:
 				case core.SessionStateStartupCleanup, core.SessionStateProvisioning:
 					if group.environment == nil || group.owner == id {
 						return empty, false, true, nil
