@@ -156,7 +156,7 @@ func ensureLegacyWorktreeCrossTargetBaseOnOrigin(previous *core.SessionRecord, w
 			"this older session's starting commit exists only in %s on %s; resume it there, push, then move it",
 			worktree.SourceRepository,
 			previous.TargetTemplateID,
-		)
+		).Final()
 	}
 	if len(archiveManifest.Repositories) != 1 {
 		return refusal()

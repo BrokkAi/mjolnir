@@ -1479,13 +1479,13 @@ func RestartRefusal(sessionID string, state SessionState, canResume bool) Refusa
 	case state == SessionStateProvisioning:
 		return RefusalPreconditionf("This session is still starting, so it has no agent to restart yet. Wait for it to start, then retry.")
 	case canResume && (state == SessionStateError || state == SessionStateStartupCleanup):
-		return RefusalPreconditionf("This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID)
+		return RefusalPreconditionf("This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID).Final()
 	case canResume && state == SessionStateStopped:
-		return RefusalPreconditionf("This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID)
+		return RefusalPreconditionf("This session is suspended, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID).Final()
 	case canResume && state == SessionStateLost:
-		return RefusalPreconditionf("This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID)
+		return RefusalPreconditionf("This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID).Final()
 	default:
-		return RefusalPreconditionf("This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `mj destroy --session %s`.", sessionID)
+		return RefusalPreconditionf("This session is not running and cannot be resumed, so it has no agent to restart. Remove it with `mj destroy --session %s`.", sessionID).Final()
 	}
 }
 

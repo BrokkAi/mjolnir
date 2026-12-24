@@ -1016,6 +1016,7 @@
     "%s, committed %s, built %s": "%s, commit em %s, compilado em %s",
     "%s, or %s": "%s ou %s",
     "%s, pending: %s": "%s, pendentes: %s",
+    "%s.": "%s.",
     "%s. %s The daemon log records the reason under reference %s": "%s. %s O log do daemon registra o motivo sob a referência %s",
     "%s. A review is open now.": "%s. Há uma revisão aberta agora.",
     "%s. Follow this guidance, then retry the action.": "%s. Siga esta orientação e tente a ação novamente.",
