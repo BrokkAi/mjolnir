@@ -19,9 +19,10 @@ import (
 )
 
 // An upgrade wakes a parked session before it records anything, so a wake that
-// fails leaves no upgrade that would withdraw Restart and a second upgrade.
+// fails leaves no upgrade that would withdraw Restart and a second upgrade. A
+// confirmation that no longer matches the container wakes nothing.
 func TestParkedContainerUpgrade(t *testing.T) {
-	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken"} {
+	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale"} {
 		t.Run(mode, func(t *testing.T) { checkParkedContainerUpgrade(t, mode) })
 	}
 }
@@ -65,7 +66,7 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	must(err)
 	write("podman", string(engine))
 	write("release", "") // Uploads are not what this test orders.
-	if mode == "parked-stopped" {
+	if mode == "parked-stopped" || mode == "parked-stale" {
 		write("killed", "")
 	}
 	ctl, channels, handle := controller.CloseCutControllerPlaced(t, ctx, core.SessionStateParked, false, func(session *core.SessionRecord, config *core.Config) {
@@ -109,19 +110,28 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	// Nothing can run in a stopped container, so its preview cannot check tar.
 	selection, err := state.PreviewContainerUpgrade(ctx, id)
 	must(err)
+	if mode == "parked-stale" {
+		template := ctl.Config.Targets["podman"].(core.TargetTemplateLocalPodman)
+		template.ContainerTemplate.Image = "newer"
+		ctl.Config.Targets["podman"] = template
+		must(ctl.Config.Save())
+	}
 	done := make(chan error, 1)
 	go func() {
 		done <- state.UpgradeContainer(ctx, core.ContainerUpgradeRequest{Selection: selection, AcknowledgeWritableLayerLoss: true})
 	}()
-	if mode == "parked-broken" {
-		if err := <-done; err == nil || !strings.Contains(err.Error(), "no space left on device") {
-			t.Fatalf("the upgrade answered %v, want the failed wake", err)
+	if refusal := map[string]string{
+		"parked-broken": "no space left on device",
+		"parked-stale":  "refresh the upgrade preview",
+	}[mode]; refusal != "" {
+		if err := <-done; err == nil || !strings.Contains(err.Error(), refusal) {
+			t.Fatalf("the upgrade answered %v, want %q", err, refusal)
 		}
 		noUpgrade()
 		record, err := store.ReadDurableSessionRecord(id)
 		must(err)
-		if record.State != core.SessionStateParked || exists("replaced") {
-			t.Fatalf("the failed wake left the session %s", record.State)
+		if record.State != core.SessionStateParked || exists("started") || exists("replaced") {
+			t.Fatalf("the refused upgrade left the session %s, container started %v", record.State, exists("started"))
 		}
 		return
 	}
