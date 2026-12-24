@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { Ban, ChevronRight, ListOrdered, SquareTerminal, X } from 'lucide-react';
 import { apiFetch } from '../../api/client';
 import type { ViewerSession } from '../../api/types';
-import { useSessionStore } from '../../stores/useSessionStore';
+import { serverNow, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { describeError, formatSince } from './format';
 import { t, tc, tf } from '../../l10n';
@@ -59,6 +59,7 @@ export function LiveActivityBars({ session }: LiveActivityBarsProps) {
   const tasks = session.background_tasks ?? [];
   const queued = session.queued_prompts ?? [];
   const review = session.turn_review;
+  const now = serverNow();
 
   const openReviewer = (childId: string) => {
     useUiStore.getState().navigate({
@@ -172,7 +173,7 @@ export function LiveActivityBars({ session }: LiveActivityBarsProps) {
             <ul className="mt-1 space-y-1">
               {shells.map(shell => {
                 const key = `shell:${shell.id}`;
-                const elapsed = formatSince(shell.started_at_ms);
+                const elapsed = formatSince(shell.started_at_ms, now);
                 return (
                   <li key={shell.id} className="rounded-md border border-line bg-bg/50 px-2 py-1">
                     <div className="flex items-center gap-2">
@@ -230,7 +231,7 @@ export function LiveActivityBars({ session }: LiveActivityBarsProps) {
               <ul className="mt-1 space-y-1">
                 {tasks.map(task => {
                   const key = `task:${task.id}`;
-                  const elapsed = formatSince(task.started_at_ms);
+                  const elapsed = formatSince(task.started_at_ms, now);
                   return (
                     <li key={task.id} className="rounded-md border border-line bg-bg/50 px-2 py-1">
                       <div className="flex items-center gap-2">
