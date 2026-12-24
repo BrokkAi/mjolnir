@@ -492,6 +492,28 @@ func renderEntryTracking(entry *core.ChatEntry, width int, mode client.Transcrip
 		return out
 	}
 	visual := entryVisual(entry)
+	out, headerCopies := entryHeaderRows(entry, &visual, width, tool)
+	if track != nil {
+		track.Copies = append(track.Copies, headerCopies...)
+	}
+	headerRowCount := len(out)
+	out = append(out, entryBodyRowsInner(
+		entry,
+		width,
+		mode,
+		tool == (ToolViewExpanded{}),
+		track,
+		headerRowCount,
+	)...)
+	out = append(out, emptyRow())
+	if track != nil {
+		track.Copies = append(track.Copies, rowCopy{})
+	}
+	return out
+}
+
+// entryHeaderRows is the rows of an entry's mark, label and time.
+func entryHeaderRows(entry *core.ChatEntry, visual *EntryVisual, width int, tool ToolView) ([]Line, []rowCopy) {
 	timeText, hasTime := "", false
 	switch entry.Role {
 	case core.ChatRoleUser, core.ChatRoleAgent, core.ChatRoleMessage, core.ChatRoleSystem:
@@ -517,23 +539,7 @@ func renderEntryTracking(entry *core.ChatEntry, width int, mode client.Transcrip
 		}
 		out = append(out, line)
 	}
-	if track != nil {
-		track.Copies = append(track.Copies, headerCopies...)
-	}
-	headerRowCount := len(out)
-	out = append(out, entryBodyRowsInner(
-		entry,
-		width,
-		mode,
-		tool == (ToolViewExpanded{}),
-		track,
-		headerRowCount,
-	)...)
-	out = append(out, emptyRow())
-	if track != nil {
-		track.Copies = append(track.Copies, rowCopy{})
-	}
-	return out
+	return out, headerCopies
 }
 
 // estimatedEntryRows is the rows an entry is likely to take at width, worked
@@ -890,8 +896,10 @@ func entryLogicalLines(entry *core.ChatEntry, mode client.TranscriptRenderMode, 
 	}
 	source := entryBodySource(entry, mode, expandedTool)
 	var lines []logicalLine
-	switch mode {
-	case client.TranscriptRenderModeRaw:
+	switch {
+	// A compact tool row names a call, and what it names is not Markdown: a
+	// file may be called __init__.py.
+	case mode == client.TranscriptRenderModeRaw, entry.Role == core.ChatRoleTool && !expandedTool:
 		lines = rawLines(source, visual.bodyStyle)
 	default:
 		lines = markdownLines(source, visual.bodyStyle, visual.headerStyle, width)

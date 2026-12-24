@@ -25,7 +25,7 @@ class FakeNotification extends EventEmitter {
 
 const labels = () => ({ urgentDecisions: 'Urgent', readyForInput: 'Ready', completedSessions: 'Completed', acceptRecommendation: 'Accept', dismiss: 'Dismiss', dismissFailure: 'Dismiss failure', muteSession: 'Mute', reply: 'Reply' });
 const offer: NotificationOffer = {
-  context: { connectionId: 'daemon-a', epoch: 'epoch-a' }, incarnation: 'turn-1', target: { kind: 'priority', tab: 'notifications', decisionId: 'd1' }, category: 'decision',
+  context: { connectionId: 'daemon-a', epoch: 'epoch-a' }, target: { kind: 'priority', tab: 'notifications', decisionId: 'd1' }, category: 'decision',
   title: 'Title', body: 'Body', silent: true, sessionId: 's1', canMute: true,
   decision: { decisionId: 'd1', recommendedOptionId: 'o1', canReply: true, canDismiss: true },
 };
@@ -35,11 +35,11 @@ async function setup(platform: NodeJS.Platform = 'win32') {
   FakeNotification.history = [];
   FakeNotification.removed = [];
   const opened: [string, DeepLinkTarget][] = [];
-  const actions: [AttentionContext, string, NotificationIntent][] = [];
+  const actions: [AttentionContext, NotificationIntent][] = [];
   const errors: string[] = [];
   const manager = await NotificationManager.create(FakeNotification as unknown as Parameters<typeof NotificationManager.create>[0], platform, labels, {
     onOpen: (connectionId, target) => opened.push([connectionId, target]),
-    onAction: (context, incarnation, intent) => actions.push([context, incarnation, intent]),
+    onAction: (context, intent) => actions.push([context, intent]),
     onError: error => errors.push(error),
   });
   return { manager, opened, actions, errors };
@@ -60,7 +60,7 @@ test('replacement invalidates old events while preserving the creation connectio
   second.emit('action', { actionIndex: 0 });
   second.emit('reply', { reply: 'Yes' });
   assert.deepEqual(opened, [['daemon-a', offer.target]]);
-  assert.deepEqual(actions, [[offer.context, 'turn-1', { kind: 'accept', sessionId: 's1', decisionId: 'd1', optionId: 'o1' }]]);
+  assert.deepEqual(actions, [[offer.context, { kind: 'accept', sessionId: 's1', decisionId: 'd1', optionId: 'o1' }]]);
   second.emit('click');
   assert.equal(opened.length, 2);
   manager.clearConnection('daemon-a');
@@ -69,6 +69,25 @@ test('replacement invalidates old events while preserving the creation connectio
   assert.equal(opened.length, 2);
   assert.equal(actions.length, 1);
   assert.equal(second.closed, true);
+});
+
+test('a replacement that the focused app does not show still retires the outdated alert, and only that one', async () => {
+  const { manager, opened, actions } = await setup();
+  const session: NotificationOffer = { ...offer, target: { kind: 'session', sessionId: 's1' }, category: 'ready', decision: undefined };
+  const elsewhere = { ...session, context: { connectionId: 'daemon-b', epoch: 'epoch-b' } };
+  for (const shown of [session, offer, elsewhere]) manager.offer(shown);
+  const [outdated, ...others] = FakeNotification.instances;
+  manager.offer({ ...session, body: 'new' }, false);
+  assert.equal(FakeNotification.instances.length, 3);
+  assert.equal(outdated.closed, true);
+  outdated.emit('click');
+  outdated.emit('action', { actionIndex: 0 });
+  assert.deepEqual([opened, actions], [[], []]);
+  for (const other of others) {
+    assert.equal(other.closed, false);
+    other.emit('click');
+  }
+  assert.equal(opened.length, 2);
 });
 
 test('separates connections and maps only offered actions', async () => {
@@ -84,7 +103,7 @@ test('separates connections and maps only offered actions', async () => {
   session.emit('action', { actionIndex: 0 });
   session.emit('action', { actionIndex: 100 });
   other.emit('action', { actionIndex: 0 });
-  assert.deepEqual(actions, [[offer.context, 'turn-1', { kind: 'dismiss-failure', sessionId: 's1', failure: { generation: 42, state: 'error' } }], [{ connectionId: 'daemon-b', epoch: 'epoch-b' }, 'turn-1', { kind: 'mute', sessionId: 's1' }]]);
+  assert.deepEqual(actions, [[offer.context, { kind: 'dismiss-failure', sessionId: 's1', failure: { generation: 42, state: 'error' } }], [{ connectionId: 'daemon-b', epoch: 'epoch-b' }, { kind: 'mute', sessionId: 's1' }]]);
   manager.clearConnection('daemon-a');
   assert.equal(other.closed, false);
   manager.dispose();
@@ -113,10 +132,10 @@ test('failed notification reports failure and cannot deliver stale events', asyn
 });
 
 
-test('reply carries the offered epoch and incarnation, and dispatch is one-shot', async () => {
+test('reply carries the offered epoch, and dispatch is one-shot', async () => {
   const { manager, actions, opened } = await setup();
   const context = { connectionId: 'daemon-a', epoch: 'epoch-1' };
-  manager.offer({ ...offer, context, incarnation: 'generation-2' });
+  manager.offer({ ...offer, context });
   const native = FakeNotification.instances[0];
   context.epoch = 'changed';
   native.emit('reply', { reply: '   ' });
@@ -124,7 +143,7 @@ test('reply carries the offered epoch and incarnation, and dispatch is one-shot'
   native.emit('reply', { reply: 'Again' });
   native.emit('action', { actionIndex: 0 });
   native.emit('click');
-  assert.deepEqual(actions, [[{ connectionId: 'daemon-a', epoch: 'epoch-1' }, 'generation-2', { kind: 'reply', sessionId: 's1', decisionId: 'd1', text: 'Yes' }]]);
+  assert.deepEqual(actions, [[{ connectionId: 'daemon-a', epoch: 'epoch-1' }, { kind: 'reply', sessionId: 's1', decisionId: 'd1', text: 'Yes' }]]);
   assert.deepEqual(opened, [['daemon-a', offer.target]]);
 });
 
@@ -134,7 +153,7 @@ test('failure dismissal retains the identity offered when the toast was created'
   manager.offer({ ...offer, decision: undefined, failure });
   failure.generation = 99;
   FakeNotification.instances[0].emit('action', { actionIndex: 0 });
-  assert.deepEqual(actions, [[offer.context, 'turn-1', { kind: 'dismiss-failure', sessionId: 's1', failure: { generation: 42, state: 'error' } }]]);
+  assert.deepEqual(actions, [[offer.context, { kind: 'dismiss-failure', sessionId: 's1', failure: { generation: 42, state: 'error' } }]]);
 });
 
 test('resolved notices retire only for the daemon whose attention changed', async () => {
