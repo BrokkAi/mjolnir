@@ -285,8 +285,30 @@ func (s *utilMCPService) call(ctx context.Context, request core.UtilMcpRpcReques
 		return utilMCPCronDelete(s, id)
 	case "schedule_wakeup":
 		return s.schedule(arguments, 60*time.Second)
+	case core.ParkToolName:
+		return s.park(arguments)
 	}
 	return nil, errors.New("unknown tool")
+}
+
+// park records whether the agent waits for anything that stopping its session's
+// processes would end.
+func (s *utilMCPService) park(arguments any) (any, error) {
+	waitingFor := ""
+	if waiting := utilMCPGet(arguments, "waiting_for"); waiting != nil {
+		text, ok := waiting.(string)
+		if !ok || strings.TrimSpace(text) == "" {
+			return nil, errors.New("waiting_for must say what this session waits for; leave it out when nothing is pending")
+		}
+		waitingFor = strings.TrimSpace(text)
+	}
+	if err := RelayWriteValue(s.relay, func(guard *DurableRelay) error { return guard.recordParkAnswer(waitingFor) }); err != nil {
+		return nil, err
+	}
+	if waitingFor != "" {
+		return "Recorded. The session keeps running. Mjolnir asks again when it has been idle for another while.", nil
+	}
+	return "Recorded. The session may be stopped while it is idle and continues with the next message.", nil
 }
 
 func (s *utilMCPService) schedule(arguments any, minimum time.Duration) (any, error) {
@@ -398,26 +420,20 @@ func newUtilMCPController(root, cwd string, relay *RelayCell, dispatch *dispatch
 	return &UtilMCPController{root: root, cwd: cwd, relay: relay, dispatch: dispatch}
 }
 
-// reconcile starts, updates or stops the service for harness; it reports
-// whether the service runs.
-func (c *UtilMCPController) reconcile(harness core.HarnessKind, environment map[string]string, githubSubscribe bool, subagents *SubagentEndpoint) (bool, error) {
+// reconcile starts the service, or updates it for harness.
+func (c *UtilMCPController) reconcile(harness core.HarnessKind, environment map[string]string, githubSubscribe bool, subagents *SubagentEndpoint) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if core.UtilMcpCapabilitiesForLaunch(harness, githubSubscribe).IsEmpty() {
-		c.service.Shutdown()
-		c.service = nil
-		return false, nil
-	}
 	if c.service != nil {
 		c.service.updateRuntime(harness, environment, githubSubscribe, subagents)
-		return true, nil
+		return nil
 	}
 	service, err := utilMCPStartService(c.root, c.cwd, environment, harness, githubSubscribe, subagents, c.relay, c.dispatch)
 	if err != nil {
-		return false, err
+		return err
 	}
 	c.service = service
-	return true, nil
+	return nil
 }
 
 // stopMonitor stops one monitor through the service this controller

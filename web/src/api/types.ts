@@ -434,6 +434,7 @@ export type RelayCommand =
       type: 'hold_follow_up';
       data: { completed_command_id: string; completed_ordinal: number; kind: string; running: string[] };
     }
+  | { type: 'park_question'; data: { min_idle_ms: number } }
   | { type: 'deliver_mailbox_event'; data: { event: JsonObject } }
   | { type: 'mailbox_wake'; data: { events: JsonObject[] } }
   | {

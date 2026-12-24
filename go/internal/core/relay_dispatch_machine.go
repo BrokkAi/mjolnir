@@ -56,6 +56,10 @@ func QueuedTurnTarget(snapshot *RelaySnapshot, steer bool) RelayCommand {
 	if snapshot.ActivePrompt == nil || len(snapshot.QueuedPrompts) == 0 {
 		return nil
 	}
+	// Input that arrives during the park question starts the next turn.
+	if IsParkQuestion(snapshot.ActivePrompt.CommandID) {
+		return nil
+	}
 	active := snapshot.ActivePrompt.CommandID
 	queued := snapshot.QueuedPrompts[0].CommandID
 	if steer {
@@ -536,7 +540,7 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 			!context.HeldClaudeTurn &&
 			!(context.Antigravity && len(snapshot.PendingElicitations) != 0) &&
 			!context.HookTurnEnd &&
-			snapshot.ActivePrompt != nil && func() bool {
+			snapshot.ActivePrompt != nil && !IsParkQuestion(snapshot.ActivePrompt.CommandID) && func() bool {
 			prompt := snapshot.ActivePrompt
 			dispatch, ok := snapshot.Dispatches[prompt.CommandID]
 			if !ok || dispatch.State != RelayDispatchStateInFlight {
@@ -662,6 +666,8 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 		var continuationID *string
 		if event.Reason == OutcomeReasonWorkerRestarted && command == RelayCommandKindPrompt &&
 			dispatch.State == RelayDispatchStateInFlight &&
+			// The park question is dropped, never continued.
+			!IsParkQuestion(event.CommandID) &&
 			(snapshot.CancellingPromptID == nil || *snapshot.CancellingPromptID != event.CommandID) {
 			continuationID = ptrTo(snapshot.RestartContinuationID(event.CommandID))
 		}

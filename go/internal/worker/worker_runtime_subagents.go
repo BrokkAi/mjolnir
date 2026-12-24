@@ -145,9 +145,6 @@ func configureClaudeSubagentMCPWithGithub(root string, sessionID string, home st
 
 	err := editProfileJSON(configPath, "staged Claude configuration", func(config *jsonvalue.Object) error {
 		existing, hasServers := config.Get("mcpServers")
-		if role == nil && !githubSubscribe && !hasServers {
-			return nil
-		}
 		servers := jsonvalue.Object{}
 		if hasServers {
 			object, ok := existing.(jsonvalue.Object)
@@ -157,15 +154,12 @@ func configureClaudeSubagentMCPWithGithub(root string, sessionID string, home st
 			servers = object
 		}
 		defer func() { config.Set("mcpServers", servers) }()
-		servers.SwapDelete(core.UtilMCPServer)
 		servers.SwapDelete(core.LegacyClaudeMCPServer)
-		if githubSubscribe {
-			servers.Set(core.UtilMCPServer, jsonvalue.Object{
-				{Key: "type", Value: "stdio"},
-				{Key: "command", Value: workerRootExecutable(root)},
-				{Key: "args", Value: subagentsStringArray(core.UtilMcpServerArgs(filepath.Join(root, UtilMCPSocket), core.HarnessKindClaude, true))},
-			})
-		}
+		servers.Set(core.UtilMCPServer, jsonvalue.Object{
+			{Key: "type", Value: "stdio"},
+			{Key: "command", Value: workerRootExecutable(root)},
+			{Key: "args", Value: subagentsStringArray(core.UtilMcpServerArgs(filepath.Join(root, UtilMCPSocket), core.HarnessKindClaude, githubSubscribe))},
+		})
 		if role == nil {
 			servers.SwapDelete(core.SubagentMCPServer)
 			servers.SwapDelete(core.ReviewMCPServer)
@@ -211,9 +205,6 @@ func configureClaudeSubagentMCPWithGithub(root string, sessionID string, home st
 		return false, err
 	}
 
-	if _, err := os.Stat(settingsPath); role == nil && !githubSubscribe && err != nil {
-		return false, nil
-	}
 	// In any mode but Auto, Claude would otherwise ask a person before a
 	// child's mandatory `handback` or a parent's `spawn` (R11-1).
 	err = editProfileJSON(settingsPath, "staged Claude settings", func(settings *jsonvalue.Object) error {
@@ -227,8 +218,8 @@ func configureClaudeSubagentMCPWithGithub(root string, sessionID string, home st
 		if err != nil {
 			return err
 		}
-		// The utility tool's rule is written only while the launch offers
-		// it, so a stale one is dropped first.
+		// The subscription tools' rules are written only while the launch
+		// offers them, so stale ones are dropped first.
 		githubRules := make([]string, 0, len(core.GithubSubscribeTools))
 		for _, tool := range core.GithubSubscribeTools {
 			githubRules = append(githubRules, fmt.Sprintf("mcp__%s__%s", core.UtilMCPServer, tool))
@@ -248,8 +239,8 @@ func configureClaudeSubagentMCPWithGithub(root string, sessionID string, home st
 				rules = append(rules, fmt.Sprintf("mcp__%s__%s", core.ReviewMCPServer, tool))
 			}
 		}
-		if githubSubscribe {
-			rules = append(rules, githubRules...)
+		for _, tool := range core.UtilMcpCapabilitiesForLaunch(core.HarnessKindClaude, githubSubscribe).ToolNames() {
+			rules = append(rules, fmt.Sprintf("mcp__%s__%s", core.UtilMCPServer, tool))
 		}
 		for _, rule := range rules {
 			if !slices.ContainsFunc(allow, func(existing any) bool { return jsonvalue.Equal(existing, rule) }) {
@@ -263,7 +254,7 @@ func configureClaudeSubagentMCPWithGithub(root string, sessionID string, home st
 	if err != nil {
 		return false, err
 	}
-	return role != nil || githubSubscribe, nil
+	return true, nil
 }
 
 // subagentsStringArray is a string list as a JSON array value.
@@ -1219,7 +1210,7 @@ func configureCodexProfile(root string, sessionID string, home string, environme
 		return false, err
 	}
 	return configureCodexMCPProfile(root, sessionID, home, role, policy, subtleSubagents, reviewTools, managedSubagent,
-		!core.UtilMcpCapabilitiesForHarness(core.HarnessKindCodex).IsEmpty(), githubSubscribe, sandbox)
+		true, githubSubscribe, sandbox)
 }
 
 // configureCodexMailboxHook puts the mailbox hook in codex-acp's per-thread

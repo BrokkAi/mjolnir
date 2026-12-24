@@ -207,6 +207,63 @@ func TestTheObserversOwnGitIsNotReportedAsTheAgentsWork(t *testing.T) {
 	}
 }
 
+// The guardian's reviewer starts after the harness is ready and stays between
+// reviews. It and what it starts are Mjolnir's own, by process ID; the same
+// scan without that record reports both.
+func TestARunningGuardianReviewerIsNotTheAgentsWork(t *testing.T) {
+	observer := workFactsRealObserver(fmt.Sprintf("guardian-reviewer-%d", os.Getpid()))
+	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: core.EpochMillis() - 1, bridgeStart: workFactsFirstLaunch})
+	pids := filepath.Join(t.TempDir(), "pids")
+	spec := silentBridgeSpec(core.StallPolicy{})
+	spec.Harness = core.HarnessKindKimi
+	spec.Command = core.TestPython()
+	spec.Args = []string{"-u", "-c", `
+import json, os, subprocess, sys
+child = subprocess.Popen(["sleep", "305"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+with open(sys.argv[1], "w") as out: out.write(f"{os.getpid()} {child.pid}")
+for line in sys.stdin:
+    print(json.dumps({"jsonrpc": "2.0", "id": json.loads(line)["id"], "result": {"protocolVersion": 1}}), flush=True)
+child.kill()
+child.wait()
+`, pids}
+	spec.OwnChildren = observer.Children
+	host, err := reviewerHostStart(context.Background(), &spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.shutdown(context.Background())
+	text, err := os.ReadFile(pids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reviewer, child uint32
+	if _, err := fmt.Sscan(string(text), &reviewer, &child); err != nil {
+		t.Fatal(err)
+	}
+	reported := func(observer WorkObserver) int {
+		t.Helper()
+		facts := scanProcesses(&observer)
+		if facts.Value == nil {
+			t.Fatal(facts.Reason)
+		}
+		count := 0
+		for _, identity := range facts.Value.Identities {
+			if identity.Pid == reviewer || identity.Pid == child {
+				count++
+			}
+		}
+		return count
+	}
+	if count := reported(observer); count != 0 {
+		t.Fatalf("%d reviewer processes are reported as the agent's", count)
+	}
+	unrecorded := observer
+	unrecorded.Children = &ObserverChildren{}
+	if count := reported(unrecorded); count != 2 {
+		t.Fatalf("%d of 2 reviewer processes are visible without the record", count)
+	}
+}
+
 // A same-user process that forbids reading its environment (a process that
 // is not dumpable), found by the real reader.
 func TestTheLinuxReaderTellsUnreadableFromAbsent(t *testing.T) {

@@ -151,6 +151,7 @@ func mjolnirMCPTools(server string) []string {
 		tools = []string{
 			"web_fetch", "monitor", "monitor_stop", "monitor_list", "cron_create", "cron_list", "cron_delete",
 			"schedule_wakeup", "gh_subscribe", "gh_unsubscribe", "gh_subscriptions",
+			ParkToolName,
 		}
 	}
 	return tools

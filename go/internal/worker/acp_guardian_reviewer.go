@@ -798,7 +798,11 @@ func reviewerHostStart(ctx context.Context, spec *LaunchSpec) (*ReviewerHost, er
 	command.Stdin, command.Stdout, command.Stderr = stdinRead, stdoutWrite, stderrWrite
 	// Register the bridge with the worker's orphan reaper as it spawns, so
 	// the reaper never takes the exit status its owner awaits.
-	err = core.SpawnChild(command)
+	children := spec.OwnChildren
+	if children == nil {
+		children = &ObserverChildren{}
+	}
+	release, err := children.Start(ctx, command)
 	stdinRead.Close()   //nolint:errcheck // pipe end: closing it cannot lose data
 	stdoutWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 	stderrWrite.Close() //nolint:errcheck // pipe end: closing it cannot lose data
@@ -809,7 +813,11 @@ func reviewerHostStart(ctx context.Context, spec *LaunchSpec) (*ReviewerHost, er
 		return nil, fmt.Errorf("start the reviewer's %s bridge %s: %w", spec.Harness.DisplayName(), launch.command, err)
 	}
 	waited := make(chan error, 1)
-	go func() { waited <- command.Wait() }()
+	go func() {
+		err := command.Wait()
+		release()
+		waited <- err
+	}()
 
 	replies := &Replies{}
 	stopped, stop := context.WithCancel(context.Background())

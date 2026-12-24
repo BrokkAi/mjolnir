@@ -1118,6 +1118,7 @@ func TestRichSnapshotRoundTripAndSinglePartUpdate(t *testing.T) {
 	s.HarnessTurn = &core.StoredHarnessTurn{Autonomous: true, StartedAtMs: 5, FirstOrdinal: 4}
 	s.LastHarnessTurnStartedOrdinal = u64(4)
 	s.CancellingHarnessTurn = &core.HarnessTurnCancel{FirstOrdinal: 4, Applied: true}
+	s.ParkInquiry = &core.ParkInquiry{State: core.ParkStateAsked, Since: 4, WaitingFor: "a build", Worked: true, Reserved: true}
 	s.RetainedCommandReceipts = append(s.RetainedCommandReceipts, "receipt")
 	s.CancelledCommandAdmissions = append(s.CancelledCommandAdmissions, "cancelled")
 	s.FinishedKeyPins = map[string]string{"finished:child": "pin"}

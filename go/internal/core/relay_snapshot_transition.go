@@ -48,7 +48,8 @@ func RelayObservationStateful(observation RelayObservation) (StatefulObservation
 		RelayObservationElicitationsCleared, RelayObservationClosing, RelayObservationClosed:
 		mutatesState = true
 	case RelayObservationSessionUpdate:
-		mutatesState = observation.RatingItem != "" || SessionUpdateChangesState(&observation.Update)
+		mutatesState = observation.ParkWork != nil || observation.RatingItem != "" ||
+			(SessionUpdateChangesState(&observation.Update) && !observation.quietText())
 	case RelayObservationNativeAgent:
 		_, update := observation.Event.(NativeAgentEventUpdate)
 		mutatesState = !update
@@ -139,7 +140,7 @@ func (s *RelaySnapshot) ApplyStatefulObservation(stateful StatefulObservation, o
 			return err
 		}
 	case RelayObservationCommandInterrupted:
-		if observation.Command == RelayCommandKindPrompt {
+		if observation.Command == RelayCommandKindPrompt && !s.QuietParkQuestion() {
 			s.queueMessage()
 		}
 		if err := s.ApplyCommandInterrupted(observation.CommandID, observation.Command, observation.Message,

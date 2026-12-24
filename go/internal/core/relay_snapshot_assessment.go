@@ -487,7 +487,7 @@ func (s *RelaySnapshot) applyDeliveredCommandContext(id string, commandStarted b
 		}
 	}
 	switch dispatch.Command.(type) {
-	case RelayCommandHandbackReminder, RelayCommandHoldFollowUp:
+	case RelayCommandHandbackReminder, RelayCommandHoldFollowUp, RelayCommandParkQuestion:
 	default:
 		if prompt, ok := relayDispatchPrompt(snapshot, id); ok {
 			if !commandStarted {

@@ -695,7 +695,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		// see reports what was last known.
 		var connected *core.RelayOperationalState
 		if live != nil && view != nil && view.Connected {
-			connected = live
+			connected = live.WithoutParkQuestion()
 		}
 		var chatPhase core.RelayExecutionState
 		if connected != nil && !parked {

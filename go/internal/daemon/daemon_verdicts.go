@@ -369,7 +369,7 @@ func subagentWaitingForBackground(runtimeArg *wiretypes.RuntimeProjection, commi
 
 func projectedActivity(view *wiretypes.RuntimeSessionView) core.ActivityState {
 	if view != nil && view.Connected && view.Operational != nil {
-		return view.Operational.Get().ActivityState()
+		return view.Operational.Get().WithoutParkQuestion().ActivityState()
 	}
 	var execution core.MaterializedExecutionState = core.MaterializedExecutionStateIdle{}
 	var lastActivity *int64
@@ -455,10 +455,13 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 	if view != nil && view.Operational != nil {
 		live = view.Operational.Get()
 	}
+	// What the session's row says is about its own work; what an interrupt can
+	// reach is about the worker.
+	seen := live.WithoutParkQuestion()
 	form := hasWaitingForm(view)
 	running := false
 	if live != nil {
-		running = live.HasRunningTurnOrRetry()
+		running = seen.HasRunningTurnOrRetry()
 		if !running {
 			if tail := runtimeArg.Transcripts.GetShared(id); tail != nil && tail.Header.ActiveTurn != nil {
 				running = true
@@ -482,8 +485,8 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 		activeWork = running
 		if !activeWork && live != nil {
 			// Retained turn facts still inform interrupt and work ownership.
-			activity := live.ActivityState()
-			activeWork = live.HasWorkInFlight() || activity.HasWorkInFlight()
+			activity := seen.ActivityState()
+			activeWork = seen.HasWorkInFlight() || activity.HasWorkInFlight()
 		}
 	}
 	canInterrupt := !queueHeld && !form && state.HasLiveWorker()
@@ -524,7 +527,7 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 		facts := live.Facts()
 		neededBackgroundHiddenByInference = !form && facts.InferredIdleSinceMs != nil && (((facts.BackgroundNeeded == nil || *facts.BackgroundNeeded) && (facts.BackgroundCommands > 0 || facts.ActiveAgentTerminals > 0)) || core.BackgroundCommandMonitorCount(live.BackgroundCommands) > 0)
 	}
-	working := (connectedWorker && live != nil && (live.IsComputing(form) || neededBackgroundHiddenByInference)) || held || launching || reviewIsWorking
+	working := (connectedWorker && live != nil && (seen.IsComputing(form) || neededBackgroundHiddenByInference)) || held || launching || reviewIsWorking
 	stop := wiretypes.SessionOfferHidden
 	if state.IsActive() {
 		stop = operation

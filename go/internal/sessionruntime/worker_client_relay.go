@@ -2041,6 +2041,23 @@ func (c *RelayClient) ReserveIdleForPark(ctx context.Context, commandID string, 
 	return "", errors.New("relay returned an unexpected park reservation response")
 }
 
+// AskParkQuestion has the worker tell its agent that the session is about to be
+// parked, and ask what it waits for. since names the wait the question ends
+// (core.ParkInquiry.Since). refused is empty when the question was accepted,
+// now or by an earlier call for the same wait, and otherwise says why the worker
+// does not ask.
+func (c *RelayClient) AskParkQuestion(ctx context.Context, since uint64, terms core.IdleParkTerms) (refused string, err error) {
+	if c.protocolVersion < core.RelayIdleParkProtocol {
+		return "", ErrIdleParkUnsupported
+	}
+	_, err = c.Submit(ctx, core.ParkQuestionCommandID(since), core.RelayCommandParkQuestion{MinIdleMs: terms.MinIdleMs})
+	var rejected *RelayRejected
+	if errors.As(err, &rejected) && rejected.Err.Code == core.RelayErrorCodeInvalidState {
+		return rejected.Err.Message, nil
+	}
+	return "", err
+}
+
 // ErrIdleParkUnsupported: the session's worker was started by a build that
 // does not look for the processes a park would end, so it must not be parked.
 var ErrIdleParkUnsupported = errors.New("the session's worker predates idle parking")

@@ -264,6 +264,11 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		mutation.Configuration = &configuration
 	case core.RelayObservationSessionModesConfigured:
 	case core.RelayObservationSessionUpdate:
+		if work := observation.ParkWork; work != nil {
+			if err := projectParkWork(index, work, mutation); err != nil {
+				return err
+			}
+		}
 		if err := projectSessionUpdate(current, index, event, &observation.Update, mutation); err != nil {
 			return err
 		}
@@ -454,8 +459,9 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		}
 	case core.RelayObservationHarnessTurnStarted:
 		// Codex reports native execution starts for ordinary replies too.
-		// The user turn already supplies the transcript boundary and clock.
-		if current.ActiveTurn != nil {
+		// The user turn already supplies the transcript boundary and clock,
+		// and a park question that only answers has none.
+		if current.ActiveTurn != nil || ofParkQuestion(event) {
 			break
 		}
 		upsert(mutation, core.TranscriptItem{
@@ -628,6 +634,8 @@ func projectCommandQueued(
 	mutation.AcceptedCommands = append(mutation.AcceptedCommands, core.MaterializedAcceptedCommand{CommandID: commandID, AcceptedOrdinal: event.Ordinal, CommandDigest: digest})
 	mutation.FinishedKeyPins = append(mutation.FinishedKeyPins, observation.FinishedKeyPins...)
 	switch command := observation.Command.(type) {
+	case core.RelayCommandParkQuestion:
+		return nil
 	case core.RelayCommandInstallPromptContext:
 		if state, ok := ParseHandoff(command.Text); ok {
 			encoded, err := projectionJSON(state)
@@ -763,6 +771,10 @@ func projectCommandStarted(
 	mutation *core.MaterializedSessionMutation,
 ) error {
 	commandID := observation.CommandID
+	if core.IsParkQuestion(commandID) {
+		projectParkQuestionStarted(index, event, observation, mutation)
+		return nil
+	}
 	startedAtMs := observation.StartedAtMs
 	queueIndex := slices.IndexFunc(current.QueuedPrompts, func(queued core.MaterializedQueuedPrompt) bool {
 		return queued.CommandID == commandID
@@ -842,6 +854,10 @@ func projectCommandCompleted(
 	mutation *core.MaterializedSessionMutation,
 ) error {
 	commandID := observation.CommandID
+	if prompt, ok := observation.Outcome.(core.RelayCommandOutcomePrompt); ok && prompt.Quiet {
+		endParkQuestion(current, index, event, commandID, mutation)
+		return nil
+	}
 	mutation.CompletedCommands = append(mutation.CompletedCommands, core.MaterializedCompletedCommand{CommandID: commandID, TerminalOrdinal: event.Ordinal})
 	queue := slices.DeleteFunc(slices.Clone(current.QueuedPrompts), func(queued core.MaterializedQueuedPrompt) bool {
 		return queued.CommandID == commandID
@@ -992,6 +1008,10 @@ func projectCommandFailure(
 	mutation *core.MaterializedSessionMutation,
 ) {
 	commandID := failure.commandID
+	if core.IsParkQuestion(commandID) {
+		endParkQuestion(current, index, event, commandID, mutation)
+		return
+	}
 	mutation.CompletedCommands = append(mutation.CompletedCommands, core.MaterializedCompletedCommand{CommandID: commandID, TerminalOrdinal: event.Ordinal})
 	command := failure.command
 	message := failure.message

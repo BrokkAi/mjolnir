@@ -30,6 +30,12 @@ func SessionUpdateChangesState(update *acpschema.SessionUpdate) bool {
 	}
 }
 
+// quietText is whether the update is text with which the agent only answers the
+// park question.
+func (o *RelayObservationSessionUpdate) quietText() bool {
+	return o.Quiet && o.Update.Kind == acpschema.SessionUpdateKindAgentMessageChunk
+}
+
 // recordCatalogueMode: a catalogue and a legacy CurrentModeUpdate are both
 // ordered relay facts. Keep one effective value so a later recovery cut need
 // not guess precedence.
@@ -229,6 +235,9 @@ func (s *RelaySnapshot) ApplyConfigurationUpdated(key, value string) {
 // state.
 func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate, ordinal uint64, at int64) (bool, error) {
 	update := &event.Update
+	if event.ParkWork != nil {
+		s.parkQuestionWorked(event.ParkWork)
+	}
 	oldID, oldOrdinal, oldKnown := s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown
 	if event.RatingItem != "" {
 		s.observeMessage(event, ordinal, at)
@@ -254,7 +263,7 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 	default:
 	}
 
-	if update.Kind == acpschema.SessionUpdateKindAgentMessageChunk && update.AgentMessageChunk != nil {
+	if update.Kind == acpschema.SessionUpdateKindAgentMessageChunk && update.AgentMessageChunk != nil && !event.Quiet {
 		chunk := update.AgentMessageChunk
 		if s.Execution != RelayExecutionStateIdle && chunk.Content.Kind == acpschema.ContentBlockKindText && chunk.Content.Text != nil && strings.TrimSpace(chunk.Content.Text.Text) != "" {
 			if event.RatingItem != "" {
@@ -294,7 +303,7 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 		// Trailing chunks have no later turn-completion event.
 		s.queueMessage()
 	}
-	return oldID != s.LastReplyItemID || oldOrdinal != s.LastReplyItemOrdinal || oldKnown != s.LastReplyItemKnown || event.RatingItem != "" || SessionUpdateChangesState(update), nil
+	return oldID != s.LastReplyItemID || oldOrdinal != s.LastReplyItemOrdinal || oldKnown != s.LastReplyItemKnown || event.RatingItem != "" || event.ParkWork != nil || (SessionUpdateChangesState(update) && !event.quietText()), nil
 }
 
 func (s *RelaySnapshot) ApplyElicitationRequested(request *ElicitationRequest) {
