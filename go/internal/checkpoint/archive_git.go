@@ -2968,7 +2968,7 @@ func restoreGitSnapshotForSessionWithOptions(
 		return nil, err
 	}
 	if operation != nil {
-		notice, err := operationRestore(repository, operation, payloads)
+		notice, err := operationRestore(runner, repository, operation, payloads)
 		if err != nil {
 			return nil, err
 		}
@@ -3277,7 +3277,7 @@ func restoreLinkedWorktreeState(
 	switch operation, payloads := metadata.GitOperation, worktree.OperationPayloads; {
 	case operation == nil && payloads == nil:
 	case operation != nil && payloads != nil:
-		notice, err := operationRestore(directory, operation, payloads)
+		notice, err := operationRestore(runner, directory, operation, payloads)
 		if err != nil {
 			return nil, err
 		}

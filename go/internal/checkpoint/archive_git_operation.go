@@ -267,8 +267,17 @@ func operationCollect[B repositoryPayloadBody](runner GitCommandRunner, reposito
 	}
 
 	paths := uniquePaths(unmerged)
-	if err := refuseIndexEntriesBelow(runner, repository, paths); err != nil {
+	// A patch leaves out an excluded path together with everything below it, so
+	// an entry there would silently fall out of the staged patch, and a restore
+	// removes what HEAD holds there. Git's merge backend never leaves one: it
+	// moves the file aside instead, as `path~HEAD`.
+	below, err := indexEntriesBelow(runner, repository, paths)
+	if err != nil {
 		return nil, err
+	}
+	if len(below) > 0 {
+		return nil, fmt.Errorf("cannot checkpoint unmerged path '%s': the index also holds '%s' below it",
+			below[0].ancestor, below[0].path)
 	}
 	var missingWorktreePaths []string
 	conflictedWorktreeTar, err := payloads.write(func(output io.Writer) error {
@@ -366,27 +375,31 @@ func gitPaths(runner GitCommandRunner, repository string, names []string) ([][2]
 	return located, nil
 }
 
-// refuseIndexEntriesBelow fails when the index holds an entry below an
-// unmerged path. A patch leaves out an excluded path together with
-// everything below it, so such an entry would silently fall out of the
-// staged patch. Git's merge backend never leaves one: it moves the file
-// aside instead, as `path~HEAD`.
-func refuseIndexEntriesBelow(runner GitCommandRunner, repository string, unmerged []string) error {
+// indexEntryBelow is an index entry at path, below the unmerged path ancestor.
+type indexEntryBelow struct {
+	ancestor string
+	path     string
+}
+
+// indexEntriesBelow lists the index entries below an unmerged path, in index
+// order.
+func indexEntriesBelow(runner GitCommandRunner, repository string, unmerged []string) ([]indexEntryBelow, error) {
 	unmergedPaths := make(map[string]struct{}, len(unmerged))
 	for _, path := range unmerged {
 		unmergedPaths[gitComponentKey(path)] = struct{}{}
 	}
 	listed, err := gitBytes(runner, repository, []string{"ls-files", "-z"}, nil, "list the clone's index")
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var below []indexEntryBelow
 	for _, raw := range bytes.Split(listed, []byte{0}) {
 		if len(raw) == 0 {
 			continue
 		}
 		path, err := core.FromGitBytes(raw)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		// Path::ancestors after the path itself, nearest first. Git names
 		// index paths with `/`, so an ancestor is a `/`-joined prefix.
@@ -398,12 +411,40 @@ func refuseIndexEntriesBelow(runner GitCommandRunner, repository string, unmerge
 		for length := len(texts) - 1; length >= 1; length-- {
 			ancestor := strings.Join(texts[:length], "/")
 			if _, found := unmergedPaths[ancestor]; found {
-				return fmt.Errorf("cannot checkpoint unmerged path '%s': the index also holds '%s' below it",
-					ancestor, path)
+				below = append(below, indexEntryBelow{ancestor: ancestor, path: path})
+				break
 			}
 		}
 	}
-	return nil
+	return below, nil
+}
+
+// removeEntriesBelow removes the restored files and index entries below an
+// unmerged path. A capture refuses a checkout whose index holds one, so HEAD
+// holds these and the index did not. The staged patch says nothing about them,
+// because its exclusion of the unmerged path covers them too (#2327).
+func removeEntriesBelow(runner GitCommandRunner, repository string, unmerged []string) error {
+	below, err := indexEntriesBelow(runner, repository, unmerged)
+	if err != nil || len(below) == 0 {
+		return err
+	}
+	paths := make([]string, len(below))
+	for index, entry := range below {
+		paths[index] = entry.path
+	}
+	current, err := gitText(runner, repository, []string{"write-tree"})
+	if err != nil {
+		return err
+	}
+	without, err := TreeWithoutPaths(runner, repository, current, paths)
+	if err != nil {
+		return err
+	}
+	// Every other path is the same in both trees, so its staged and unstaged
+	// edits stay. Git refuses to remove a file that is not as it checked it out.
+	_, err = gitBytes(runner, repository, []string{"read-tree", "-m", "-u", "--no-recurse-submodules", current, without}, nil,
+		"remove what HEAD holds below the conflicted paths")
+	return err
 }
 
 // stateEntry is one Git-directory entry of an operation's state.
@@ -739,6 +780,7 @@ func todoCommit(line []byte) (string, bool) {
 // describing what was dropped and which conflicted working files were
 // preserved. (Rust: operation::restore.)
 func operationRestore(
+	runner GitCommandRunner,
 	repository string,
 	operation *core.SavedGitOperation,
 	payloads *GitOperationPayloads,
@@ -762,6 +804,9 @@ func operationRestore(
 			return "", fmt.Errorf("conflicted-file tar holds '%s', which is not unmerged", header.Name)
 		}
 		preserved[header.Name] = struct{}{}
+	}
+	if err := removeEntriesBelow(runner, repository, paths); err != nil {
+		return "", err
 	}
 	if err := restoreWorktreeTar(repository, payloads.ConflictedWorktreeTar, worktreeTarConflicted); err != nil {
 		return "", err
