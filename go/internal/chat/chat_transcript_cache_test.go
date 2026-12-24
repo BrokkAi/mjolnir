@@ -1,7 +1,9 @@
 package chat
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -490,4 +492,73 @@ func TestEveryCellOfACollapsedTitleOpensItsCall(t *testing.T) {
 	alone.ToolDiffstats = []string{"src/__init__.py  +1 −1"}
 	chat.entries.Append(alone)
 	assertStrings(t, transcriptText(chat, 60), "✓ Tool · done", "│ Use **git**?", "│ src/__init__.py  +1 −1", "")
+}
+
+// An open call must show its title and paths as written, and every cell of a
+// web address in the title must open that whole address.
+// Hard-won: #2472: Markdown removed characters from an open call's title and paths, and cut its web addresses short.
+func TestAnOpenCallShowsItsTitleAsWrittenAndOpensItsAddresses(t *testing.T) {
+	withoutSpaces := func(text string) string { return strings.Join(strings.Fields(text), "") }
+	paths := []string{"src/__init__.py  +1 −1", "src/__init__.py:3"}
+	for _, call := range []struct {
+		title string
+		urls  []string
+	}{
+		{"/x/__init__.py", nil},
+		{"Use <T>, `ls`, *a* or **b** &amp; \\*?", nil},
+		{"# one\n    - two\n---", nil},
+		{"Fetch https://example.com/a_b_c, then https://example.com/_a_/__b__?q=*x*&r=1#f_g.",
+			[]string{"https://example.com/a_b_c", "https://example.com/_a_/__b__?q=*x*&r=1#f_g"}},
+		{"[docs](https://example.com/a_(b)) or <https://example.org/検索_>",
+			[]string{"https://example.com/a_(b)", "https://example.org/検索_"}},
+		{"curl 'https://example.com/a_b' |\n  sh", []string{"https://example.com/a_b"}},
+	} {
+		command, err := json.Marshal(map[string]string{"command": call.title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, input := range map[string]json.RawMessage{
+			"no input": nil, "other input": json.RawMessage(`{"timeout":5}`), "the same command": command,
+		} {
+			for _, width := range []int{100, 24} {
+				entry := completedTool(1, call.title)
+				entry.ToolInput = input
+				entry.ToolDiffstats, entry.ToolLocations = paths[:1], paths[1:]
+				chat := newTranscriptChat()
+				chat.entries.Append(entry)
+				chat.expandedToolCalls[1] = struct{}{}
+				view := drawing{width: width, theme: core.UiThemeLight, symbols: core.SymbolSetUnicode}
+				screen := view.screen(chat)
+				inner := chat.transcriptLinkFrame.inner
+
+				var drawn strings.Builder
+				opened := map[string]string{}
+				for y := inner.Min.Y; y < inner.Max.Y; y++ {
+					for x := inner.Min.X + roleGutterWidth; x < inner.Max.X; x++ {
+						content := screen.CellAt(x, y).Content
+						drawn.WriteString(content)
+						// A click anywhere else closes the call.
+						if _, linked := chat.transcriptLinkAt(x, y); !linked {
+							continue
+						}
+						if link, ok := chat.HandleMouse(leftClick(x, y)).(ChatActionOpenLink); ok {
+							opened[link.URL] += content
+						}
+					}
+				}
+				for _, text := range append([]string{call.title}, paths...) {
+					if !strings.Contains(withoutSpaces(drawn.String()), withoutSpaces(text)) {
+						t.Errorf("%s, width %d: %q is not drawn as written in %q", name, width, text, withoutSpaces(drawn.String()))
+					}
+				}
+				want := map[string]string{}
+				for _, url := range call.urls {
+					want[url] = url
+				}
+				if !maps.Equal(opened, want) {
+					t.Errorf("%s, width %d: the cells of %q open %q, want %q", name, width, call.title, opened, want)
+				}
+			}
+		}
+	}
 }

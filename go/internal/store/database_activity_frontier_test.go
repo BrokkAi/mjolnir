@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func TestActivityFeedMigrationAndRestart(t *testing.T) {
@@ -28,13 +29,15 @@ func TestActivityFeedMigrationAndRestart(t *testing.T) {
 	}
 	after := *before
 	after.Revision++
-	after.HighWaterSeq = 2
+	after.HighWaterSeq = 3
 	after.ReadThroughSeq = 1
 	after.Cutoffs = maps.Clone(before.Cutoffs)
 	after.Cutoffs[s.ID] = 10
 	after.Rows = map[string]ActivityRow{"key": {State: ActivityRetained, ActivityFeedEntry: core.ActivityFeedEntry{Seq: 1, SessionID: s.ID, Kind: core.ActivityCompletion, Completion: &core.NotificationStackEntry{CompletedOrdinal: 10, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "message:10"}}}}}
-	prompt := "Which project?"
-	after.Rows["pending"] = ActivityRow{State: ActivityRetained, ActivityFeedEntry: core.ActivityFeedEntry{Kind: core.ActivityForm, SessionID: s.ID, Seq: 2, Holder: s.ID, RequestID: "a", FormMessage: &prompt}}
+	question := l10n.Msg("Review failed: %s", "the reviewer stopped")
+	prompt := question.English()
+	after.Rows["pending"] = ActivityRow{State: ActivityRetained, ActivityFeedEntry: core.ActivityFeedEntry{Kind: core.ActivityForm, SessionID: s.ID, Seq: 2, Holder: s.ID, RequestID: "a", FormMessage: &prompt, FormWords: &question}}
+	after.Rows["evicted"] = ActivityRow{State: ActivityEvicted, ActivityFeedEntry: core.ActivityFeedEntry{Kind: core.ActivityForm, SessionID: s.ID, Seq: 3, Holder: s.ID, RequestID: "b", FormMessage: &prompt, FormWords: &question}}
 	schemaTestMust(t, commitActivity(c, before, &after))
 	if err := commitActivity(c, before, &after); err == nil {
 		t.Fatal("stale update succeeded")
@@ -45,6 +48,10 @@ func TestActivityFeedMigrationAndRestart(t *testing.T) {
 	defer reader.Close()
 	got, err := loadActivityState(reader)
 	schemaTestMust(t, err)
+	// An evicted question keeps neither its text nor its words.
+	evicted := after.Rows["evicted"]
+	evicted.FormMessage, evicted.FormWords = nil, nil
+	after.Rows["evicted"] = evicted
 	if !reflect.DeepEqual(*got, after) {
 		t.Fatalf("reopen: %+v, want %+v", got, after)
 	}

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_VERSION="1.0.9"
+SCRIPT_VERSION="1.0.11"
 
 OWNER="${MJOLNIR_GITHUB_OWNER:-BrokkAi}"
 INSTALL_DIR="${MJOLNIR_INSTALL_DIR:-${INSTALL_DIR:-$HOME/.local/bin}}"
@@ -226,11 +226,52 @@ stored_checksum_path() {
 hash_file() {
   local file="$1"
 
+  # From standard input: with a name that has a backslash in it, sha256sum
+  # prints another one in front of the hash.
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$file" | awk '{print $1}'
+    sha256sum <"$file" | awk '{print $1}'
   else
-    shasum -a 256 "$file" | awk '{print $1}'
+    shasum -a 256 <"$file" | awk '{print $1}'
   fi
+}
+
+# install_record <archive checksum> <directory> <name>...: what the installer
+# remembers of an installation: the archive's checksum, then the checksum and
+# name of each file it installed, mj last. It fails when one of them is not a
+# file it can read.
+install_record() {
+  local dir="$2"
+  local name
+  local sum
+
+  printf '%s\n' "$1"
+  shift 2
+  for name in "$@"; do
+    [[ -f "${dir}/${name}" ]] && sum="$(hash_file "${dir}/${name}")" || return 1
+    printf '%s  %s\n' "$sum" "$name"
+  done
+}
+
+# is_installed <archive checksum> <name of mj>: whether that archive was the last
+# one installed here and every file is still the one it installed. The record
+# names the files, because releases differ in the workers they carry. One with
+# anything but the names of our programs, or without mj at its end, is of an
+# older installer, damaged or cut short.
+is_installed() {
+  local record
+  local names
+  local current
+
+  record="$(stored_checksum_path "$2")"
+  [[ -f "$record" ]] && record="$(cat "$record")" || return 1
+  names="$(LC_ALL=C awk 'NR > 1 {
+    if ($2 !~ /^mj(-voice-worker|-worker(-[A-Za-z0-9._-]+)?)?$/) exit 1
+    print $2
+  }' <<<"$record")" || return 1
+  [[ "${names##*$'\n'}" == "$2" ]] || return 1
+  # shellcheck disable=SC2086 # a list of names
+  current="$(install_record "$1" "$INSTALL_DIR" $names 2>/dev/null)" || return 1
+  [[ "$record" == "$current" ]]
 }
 
 verify_checksum() {
@@ -474,13 +515,28 @@ find_extracted_binary() {
   printf '%s\n' "$found"
 }
 
+# bundled_companions <directory>: the names of the programs the release has
+# beside mj, which finds them there without PATH probing. The archive decides:
+# releases differ in the workers they carry. `mj update` and install.ps1 take
+# the same names. It runs in a subshell, so the locale, which orders the names,
+# is set for it alone.
+bundled_companions() {
+  local file
+
+  LC_ALL=C
+  for file in "$1"/mj-voice-worker "$1"/mj-worker "$1"/mj-worker-*; do
+    if [[ -f "$file" ]]; then
+      printf '%s\n' "${file##*/}"
+    fi
+  done
+}
+
 install_from_asset() {
   local label="$1"
   local repo="$2"
   local bin_name="$3"
   local version="$4"
-  local companion_name="$5"
-  shift 5
+  shift 4
   local release_file="${TMP_DIR}/${repo}-release.json"
   local tag
   local asset_url
@@ -498,25 +554,14 @@ install_from_asset() {
   asset_url="$(select_asset "$release_file" "$label" "$tag" "$@")"
   asset_name="${asset_url##*/}"
 
-  # Skip only when the checksum matches and the installed CLI still starts.
   expected="$(fetch_checksum "$release_file" "$asset_name" || true)"
   [[ -n "$expected" ]] || die "release ${tag} is missing the checksum ${asset_name}.sha256"
-  local companions_present=1
-  local companion
-  for companion in $companion_name; do
-    [[ -f "${INSTALL_DIR}/${companion}" ]] || companions_present=0
-  done
-  if [[ -n "$expected" && -f "$dest" && "$companions_present" == 1 ]]; then
-    local stored_checksum_file
-    stored_checksum_file="$(stored_checksum_path "$bin_name")"
-    if [[ -f "$stored_checksum_file" ]]; then
-      local stored
-      stored="$(cat "$stored_checksum_file")"
-      if [[ "$expected" == "$stored" ]] && "$dest" --version >/dev/null 2>&1; then
-        log "${bin_name} ${tag} is already installed; skipping download"
-        return 0
-      fi
-    fi
+  # Skip only when this release was the last one installed here, every file is
+  # still the one it installed, and the CLI still starts. Something else may
+  # have replaced them, as `mj update` does (#2465).
+  if is_installed "$expected" "$bin_name" && "$dest" --version >/dev/null 2>&1; then
+    log "${bin_name} ${tag} is already installed; skipping download"
+    return 0
   fi
 
   asset_file="${TMP_DIR}/${asset_name}"
@@ -545,11 +590,10 @@ install_from_asset() {
   strip_quarantine "$extract_dir"
 
   # Resolve the complete bundle before changing an existing installation.
-  local -a companion_sources=()
   src="$(find_extracted_binary "$extract_dir" "$bin_name")"
-  for companion in $companion_name; do
-    companion_sources+=("$(find_extracted_binary "$extract_dir" "$companion")")
-  done
+  local bundle="${src%/*}"
+  local names
+  names="$(bundled_companions "$bundle") ${bin_name}"
   chmod 0755 "$src"
   local startup_output
   if ! startup_output="$("$src" --version 2>&1)"; then
@@ -567,47 +611,38 @@ install_from_asset() {
     die "cannot write ${INSTALL_DIR}; set INSTALL_DIR to a writable directory"
   STAGE_DIR="$(in_install_dir mktemp -d "${INSTALL_DIR}/.mj-install-XXXXXX")"
   in_install_dir mkdir "${STAGE_DIR}/new" "${STAGE_DIR}/old"
-  local index=0
-  for companion in $companion_name; do
-    stage_binary "${companion_sources[$index]}" "$companion"
-    index=$((index + 1))
+  local name
+  for name in $names; do
+    stage_binary "${bundle}/${name}" "$name"
   done
-  stage_binary "$src" "$bin_name"
 
-  # The stored checksum says that the whole archive is installed, so it goes
-  # before the first file is replaced and comes back after the last.
-  local checksum_record
-  checksum_record="$(stored_checksum_path "$bin_name")"
-  rm -f "$checksum_record"
-  # shellcheck disable=SC2086 # the companions are a list of names
-  replace_binaries $companion_name "$bin_name"
-  for companion in $companion_name "$bin_name"; do
-    log "installed ${companion} to ${INSTALL_DIR}/${companion}"
+  # The record says that the whole archive is installed, so it goes before the
+  # first file is replaced and comes back after the last. It is of the files
+  # unpacked here, not of those in INSTALL_DIR, which another process may have
+  # replaced by then.
+  local record
+  local current
+  record="$(stored_checksum_path "$bin_name")"
+  # shellcheck disable=SC2086 # a list of names
+  current="$(install_record "$expected" "$bundle" $names)"
+  rm -f "$record"
+  # shellcheck disable=SC2086 # a list of names
+  replace_binaries $names
+  for name in $names; do
+    log "installed ${name} to ${INSTALL_DIR}/${name}"
   done
-  mkdir -p "$(dirname "$checksum_record")"
-  printf '%s\n' "$expected" > "$checksum_record"
+  mkdir -p "$(dirname "$record")"
+  printf '%s\n' "$current" >"$record"
 }
 
 install_mjolnir() {
   local -a patterns=()
 
-  # Helpers install beside mj so the controller finds them without PATH
-  # probing. Every bundle carries static Linux workers for disposable targets;
-  # macOS additionally carries a native worker for local bare sessions.
-  local companion="mj-voice-worker mj-worker-x86_64-unknown-linux-musl mj-worker-aarch64-unknown-linux-musl"
-
-  if [[ "$OS_FAMILY" == "macos" ]]; then
-    companion="$companion mj-worker"
-  fi
-  if [[ "$OS_FAMILY" == "android" ]]; then
-    companion=""
-  fi
-
   # One archive per platform, named by target triple. macOS has one per CPU
   # architecture, so RUST_TARGET's <arch>-apple-darwin form already names the
   # asset the host needs.
   patterns+=("^brokk-mjolnir-v.*-${RUST_TARGET}[.]tar[.]gz$")
-  install_from_asset "mjolnir" "mjolnir" "mj" "${MJOLNIR_VERSION:-}" "$companion" "${patterns[@]}"
+  install_from_asset "mjolnir" "mjolnir" "mj" "${MJOLNIR_VERSION:-}" "${patterns[@]}"
 }
 
 main() {

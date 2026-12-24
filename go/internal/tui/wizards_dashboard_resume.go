@@ -426,7 +426,14 @@ func (d *DashboardState) EndResumePreflight() {
 	}
 }
 
-func (d *DashboardState) ApplyMovePreparation(requestID uint64, preparation core.MovePreparation) bool {
+// ApplyMovePreparation gives a finished preparation to the Move that asked for
+// it, on screen or under a confirmation, and reports whether one still waits.
+func (d *DashboardState) ApplyMovePreparation(requestID uint64, preparation core.MovePreparation) (applied bool) {
+	d.underConfirmations(func() { applied = d.applyMovePreparation(requestID, preparation) })
+	return applied
+}
+
+func (d *DashboardState) applyMovePreparation(requestID uint64, preparation core.MovePreparation) bool {
 	sessionID := preparation.Selection.SessionID
 	mode, ok := d.mode.(ModeResume)
 	if !ok {
@@ -459,7 +466,13 @@ func (d *DashboardState) ApplyMovePreparation(requestID uint64, preparation core
 	return true
 }
 
-func (d *DashboardState) SetMovePreparationFailed(sessionID string, requestID uint64, message string) bool {
+// SetMovePreparationFailed is ApplyMovePreparation for a failure.
+func (d *DashboardState) SetMovePreparationFailed(sessionID string, requestID uint64, message string) (applied bool) {
+	d.underConfirmations(func() { applied = d.setMovePreparationFailed(sessionID, requestID, message) })
+	return applied
+}
+
+func (d *DashboardState) setMovePreparationFailed(sessionID string, requestID uint64, message string) bool {
 	mode, ok := d.mode.(ModeResume)
 	if !ok {
 		return false
