@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -78,7 +79,8 @@ func PathExistsOnManagedTarget(executor core.CommandExecutor, target core.Manage
 
 // ListPathOnManagedTarget is the names in the directory at path, the path
 // itself when something else is there, such as a file or a link, or nothing when
-// nothing is there. It fails when that cannot be read.
+// nothing is there. It fails when that cannot be read. A name that holds a
+// newline comes back in parts from an SSH host.
 func ListPathOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, path string, purpose string) ([]string, error) {
 	var names []string
 	if isLocalManagedTarget(target) {
@@ -105,29 +107,74 @@ func ListPathOnManagedTarget(executor core.CommandExecutor, target core.ManagedW
 	if err != nil {
 		return nil, err
 	}
-	for name := range strings.SplitAfterSeq(string(output.Stdout), "\x00") {
-		if name, ended := strings.CutSuffix(name, "\x00"); ended {
-			names = append(names, name)
-		}
+	for name := range strings.Lines(string(output.Stdout)) {
+		names = append(names, strings.TrimSuffix(name, "\n"))
 	}
 	return names, nil
 }
 
-// A name can hold a newline, so each one ends with a NUL. The patterns say
-// nothing about a directory that cannot be read, so ls reports that first.
 const listPathScript = `if [ -L "$1" ]; then
-	printf '%s\0' "$1"
+	printf '%s\n' "$1"
 elif [ -d "$1" ]; then
-	ls -A -- "$1" >/dev/null || exit
-	CDPATH= cd -- "$1" || exit
-	for name in .[!.]* ..?* *; do
-		if [ -e "$name" ] || [ -L "$name" ]; then
-			printf '%s\0' "$name"
-		fi
-	done
+	exec ls -A -- "$1"
 elif [ -e "$1" ]; then
-	printf '%s\0' "$1"
+	printf '%s\n' "$1"
 fi`
+
+// GitDirsOnManagedTarget is every Git directory at or below root, relative to
+// root, which can be absent. Git reads HEAD as a file, so a directory that holds
+// a directory of that name is not one. It follows no links, and fails when any
+// directory below root cannot be read.
+func GitDirsOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, root string, purpose string) ([]string, error) {
+	var found []string
+	if isLocalManagedTarget(target) {
+		root = filepath.Clean(root)
+		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if path == root && errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if err != nil || path == root || entry.IsDir() || entry.Name() != "HEAD" {
+				return err
+			}
+			directory := filepath.Dir(path)
+			isDir := func(name string) bool {
+				info, err := os.Stat(filepath.Join(directory, name))
+				return err == nil && info.IsDir()
+			}
+			if !isDir("objects") || !isDir("refs") && !isDir("reftable") {
+				return nil
+			}
+			relative, err := filepath.Rel(root, directory)
+			found = append(found, relative)
+			return err
+		})
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", purpose, err)
+		}
+		return found, nil
+	}
+	output, err := ExecuteChecked(executor, ManagedTargetCommand(core.SshTrafficClassControl, target, "sh",
+		[]string{"-c", gitDirsScript, "mj-git-dirs", root}).WithPurpose(purpose))
+	if err != nil {
+		return nil, err
+	}
+	for directory := range strings.SplitAfterSeq(string(output.Stdout), "\x00") {
+		if directory, ended := strings.CutSuffix(directory, "\x00"); ended {
+			found = append(found, strings.TrimPrefix(directory, "./"))
+		}
+	}
+	return found, nil
+}
+
+// A name can hold a newline, so each one ends with a NUL.
+const gitDirsScript = `if [ -L "$1" ] || [ ! -d "$1" ]; then exit 0; fi
+CDPATH= cd -- "$1" || exit
+exec find . -name HEAD ! -type d -exec sh -c 'for head do
+	directory=${head%/HEAD}
+	if [ -d "$directory/objects" ] && { [ -d "$directory/refs" ] || [ -d "$directory/reftable" ]; }; then
+		printf "%s\\0" "$directory"
+	fi
+done' sh {} +`
 
 // isLocalManagedTarget is the exhaustive target-kind check for operations on
 // the controller's own filesystem.

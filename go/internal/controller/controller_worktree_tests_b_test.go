@@ -689,8 +689,10 @@ func onlyCopyInASubmoduleIsNotClean(t *testing.T, target core.ManagedWorktreeTar
 		{"a submodule with no remote, at a commit the source repository has", false, func(at checkouts) {
 			git(at.outer, "remote", "remove", "origin")
 		}},
-		{"a submodule named HEAD", false, func(at checkouts) {
-			git(at.worktree, "submodule", "add", "--name", "HEAD", at.upstream, "named")
+		{"submodules with the names Git uses in a repository", false, func(at checkouts) {
+			for _, name := range []string{"HEAD", "objects", "refs"} {
+				git(at.worktree, "submodule", "add", "--name", name, at.upstream, "named-"+name)
+			}
 			commit(at.worktree)
 		}},
 		{"a submodule that borrows the source repository's Git directory", false, func(at checkouts) {
@@ -746,6 +748,12 @@ func onlyCopyInASubmoduleIsNotClean(t *testing.T, target core.ManagedWorktreeTar
 			commit(at.worktree)
 		}},
 		{"a stash in a nested submodule", true, func(at checkouts) { stash(at.inner) }},
+		{"a stash in a submodule of a worktree of the submodule", true, func(at checkouts) {
+			side := filepath.Join(t.TempDir(), "side")
+			git(at.outer, "worktree", "add", "--detach", side, "HEAD")
+			git(side, "submodule", "update", "--init")
+			stash(filepath.Join(side, "in ner"))
+		}},
 		{"a commit only another branch of the parent records", true, func(at checkouts) {
 			commit(at.outer)
 			commit(at.worktree)

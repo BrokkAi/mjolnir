@@ -2652,36 +2652,22 @@ func joinOnManagedTarget(target core.ManagedWorktreeTarget, base, relative strin
 	return core.Join(base, relative)
 }
 
-// Whether a Git directory at `path`, or below it, holds commits or stashes that
-// are nowhere else. Git keeps submodule repositories in a `modules` directory,
-// by submodule name, and one stays there when its submodule is no longer
-// checked out. `source` is where the source repository keeps its own copy, or
-// empty when it has none.
-func gitDirsHoldUnsavedCommits(executor core.CommandExecutor, target core.ManagedWorktreeTarget, path, source string) (bool, error) {
-	names, err := targets.ListPathOnManagedTarget(executor, target, path, "list files in "+path)
+// Whether a Git directory at or below `root` holds commits or stashes that are
+// nowhere else. A submodule's repository stays below its parent's when it is no
+// longer checked out, and a submodule can have worktrees with submodules of
+// their own, so this looks at every one that is there. `source` is where the
+// source repository keeps the same ones, or empty when it has none.
+func gitDirsHoldUnsavedCommits(executor core.CommandExecutor, target core.ManagedWorktreeTarget, root, source string) (bool, error) {
+	gitDirs, err := targets.GitDirsOnManagedTarget(executor, target, root, "find Git directories in "+root)
 	if err != nil {
 		return false, err
 	}
-	// What Git looks for in a Git directory. One of these names alone can be a
-	// submodule's.
-	if slices.Contains(names, "HEAD") && slices.Contains(names, "objects") &&
-		(slices.Contains(names, "refs") || slices.Contains(names, "reftable")) {
-		unsaved, err := gitDirHoldsUnsavedCommits(executor, target, path, source)
-		if err != nil || unsaved {
-			return unsaved, err
-		}
-		names = []string{"modules"}
-	}
-	for _, name := range names {
-		if name == path {
-			// A file or a link, not a directory.
-			continue
-		}
-		sourceBelow := ""
+	for _, gitDir := range gitDirs {
+		sourceGitDir := ""
 		if source != "" {
-			sourceBelow = joinOnManagedTarget(target, source, name)
+			sourceGitDir = joinOnManagedTarget(target, source, gitDir)
 		}
-		unsaved, err := gitDirsHoldUnsavedCommits(executor, target, joinOnManagedTarget(target, path, name), sourceBelow)
+		unsaved, err := gitDirHoldsUnsavedCommits(executor, target, joinOnManagedTarget(target, root, gitDir), sourceGitDir)
 		if err != nil || unsaved {
 			return unsaved, err
 		}

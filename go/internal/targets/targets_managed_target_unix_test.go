@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"syscall"
 	"testing"
 
@@ -36,48 +35,65 @@ func (remoteShellExecutor) Execute(command *core.CommandSpec) (core.CommandOutpu
 	return core.CommandOutput{Status: status, Stdout: output.Stdout, Stderr: output.Stderr}, nil
 }
 
-func TestListingADirectoryOnAnSSHHostKeepsNamesWholeAndReportsFailure(t *testing.T) {
+func TestGitDirectoriesAreFoundWhateverTheirNames(t *testing.T) {
 	root := t.TempDir()
-	list := func(path string) ([]string, error) {
-		names, err := ListPathOnManagedTarget(remoteShellExecutor{}, core.ManagedWorktreeTargetSsh{Destination: "host.test"}, path, "list "+path)
-		slices.Sort(names)
-		return names, err
-	}
-	expect := func(path string, want ...string) {
+	repository := func(name string) string {
 		t.Helper()
-		names, err := list(path)
-		if err != nil || !slices.Equal(names, want) {
-			t.Fatalf("%q: %q, %v; want %q", path, names, err, want)
+		directory := filepath.Join(root, name)
+		for _, below := range []string{"objects", "refs/remotes/origin", "logs"} {
+			if err := os.MkdirAll(filepath.Join(directory, below), 0o755); err != nil {
+				t.Fatal(err)
+			}
 		}
+		for _, file := range []string{"HEAD", "logs/HEAD", "refs/remotes/origin/HEAD"} {
+			if err := os.WriteFile(filepath.Join(directory, file), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return name
 	}
+	want := []string{repository("HEAD"), repository("objects"), repository("refs"), repository("\nleading\n"), repository("foo"), repository("foo/src/modules/bar"), repository("foo/worktrees/side/modules/in ner")}
+	slices.Sort(want)
+	if err := os.Rename(filepath.Join(root, "objects/refs"), filepath.Join(root, "objects/reftable")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("foo", filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := filepath.Join(root, "foo", "hidden")
+	if err := os.Mkdir(unreadable, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The other user reads these, whatever this one's umask is.
 	for _, directory := range []string{filepath.Dir(root), root} {
-		if err := os.Chmod(directory, 0o755); err != nil {
-			t.Fatal(err)
+		if output, err := exec.Command("chmod", "-R", "a+rX", directory).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, output)
 		}
 	}
-
-	expect(root)
-	expect(filepath.Join(root, "missing"))
-	names := []string{"\nleading", "-n", "..two", ".hidden", "a\nb", "back\\slash", "plain"}
-	for _, name := range names {
-		if err := os.WriteFile(filepath.Join(root, name), nil, 0o644); err != nil {
-			t.Fatal(err)
+	find := func(target core.ManagedWorktreeTarget, path string) ([]string, error) {
+		found, err := GitDirsOnManagedTarget(remoteShellExecutor{}, target, path, "find")
+		slices.Sort(found)
+		return found, err
+	}
+	remote := core.ManagedWorktreeTargetSsh{Destination: "host.test"}
+	for _, target := range []core.ManagedWorktreeTarget{core.ManagedWorktreeTargetLocal{}, remote} {
+		for path, want := range map[string][]string{
+			root:                             want,
+			filepath.Join(root, "foo") + "/": {".", "src/modules/bar", "worktrees/side/modules/in ner"},
+			filepath.Join(root, "missing"):   nil,
+			filepath.Join(root, "link"):      nil,
+			filepath.Join(root, "foo/HEAD"):  nil,
+		} {
+			if found, err := find(target, path); err != nil || !slices.Equal(found, want) {
+				t.Fatalf("%T %q: %q, %v; want %q", target, path, found, err, want)
+			}
 		}
 	}
-	if err := os.Symlink("nowhere", filepath.Join(root, "~dangling")); err != nil {
+	if err := os.Chmod(unreadable, 0o111); err != nil {
 		t.Fatal(err)
 	}
-	expect(root, append(names, "~dangling")...)
-	for _, name := range []string{"a\nb", "~dangling"} {
-		expect(filepath.Join(root, name), filepath.Join(root, name))
-	}
-
-	// The names in it can be used, but not listed.
-	if err := os.Chmod(root, 0o111); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(root, 0o755) })
-	if names, err := list(root); err == nil || !strings.Contains(err.Error(), "ermission denied") {
-		t.Fatalf("an unreadable directory: %q, %v", names, err)
+	t.Cleanup(func() { _ = os.Chmod(unreadable, 0o755) })
+	if found, err := find(remote, root); err == nil {
+		t.Fatalf("a directory that cannot be read: %q", found)
 	}
 }
