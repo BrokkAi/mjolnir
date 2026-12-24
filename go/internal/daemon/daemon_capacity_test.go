@@ -15,6 +15,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -710,7 +711,12 @@ func TestJoinedLeaseCannotRemoveTheOwningReservation(t *testing.T) {
 func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
 	const host = "runtime-capacity-sharing"
 	isolateTestStore(t)
-	state := testRuntimeState(t)
+	config := core.DefaultConfig()
+	config.Targets = map[string]core.TargetTemplate{
+		"podman": core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image"}},
+	}
+	hosts := targets.CapacityHosts(&config, core.NewStateState().Sessions.Values())
+	state := testRuntimeStateWith(t, controller.Controller{Config: config, State: core.NewStateState()})
 	skipWhenUnported(t, func() {
 		target := core.DeploymentCapacityTarget{
 			ID:        "local",
@@ -826,7 +832,7 @@ func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
 		}
 		var publisher containerCapacityProjection
 		retired := store.RetiredContainerAllocations{}
-		projection := publisher.project(state, &sessions.Sessions, retired)
+		projection := publisher.project(state, hosts, &sessions.Sessions, retired)
 
 		if got, want := (*projection.Get())["local"].Capacity.Committed, (core.HostContainerSize{Cpus: 9, MemoryBytes: 18 << 30}); got != want {
 			t.Fatalf("committed = %+v, want %+v", got, want)
@@ -840,12 +846,12 @@ func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
 		for index := 0; index < 20; index++ {
 			sessions.Sessions.GetMut("history-000001").Title = fmt.Sprintf("history %d", index)
 			sessions.Sessions.GetMut(source.ID).Title = fmt.Sprintf("live %d", index)
-			if !projection.PtrEq(publisher.project(state, &sessions.Sessions, retired)) {
+			if !projection.PtrEq(publisher.project(state, hosts, &sessions.Sessions, retired)) {
 				t.Fatalf("title edit %d republished the capacity", index)
 			}
 		}
 		lease.Drop()
-		released := publisher.project(state, &sessions.Sessions, retired)
+		released := publisher.project(state, hosts, &sessions.Sessions, retired)
 		if got := (*released.Get())["local"].Capacity.Committed.Cpus; got != 8 {
 			t.Fatalf("committed cpus after the release = %d, want 8", got)
 		}
@@ -853,7 +859,7 @@ func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
 			t.Fatalf("held publication stays immutable: committed cpus = %d, want 9", got)
 		}
 		sessions.Sessions.GetMut(source.ID).State = core.SessionStateStopped
-		stopped := publisher.project(state, &sessions.Sessions, retired)
+		stopped := publisher.project(state, hosts, &sessions.Sessions, retired)
 		if got := (*stopped.Get())["local"].Capacity.Committed.Cpus; got != 0 {
 			t.Fatalf("committed cpus after the stop = %d, want 0", got)
 		}
@@ -862,13 +868,12 @@ func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
 			resized.LogicalCores = 12
 			reading.latest.Usage = &resized
 		})
-		resized := publisher.project(state, &sessions.Sessions, retired)
+		resized := publisher.project(state, hosts, &sessions.Sessions, retired)
 		if got := (*resized.Get())["local"].Capacity.Remaining.Cpus; got != 12 {
 			t.Fatalf("remaining cpus after the resize = %d, want 12", got)
 		}
-		probes.SendModify(func(inputs *capacityProbeSet) { inputs.targets = nil })
-		if got := *publisher.project(state, &sessions.Sessions, retired).Get(); len(got) != 0 {
-			t.Fatalf("a feed with no targets published %d hosts", len(got))
+		if got := *publisher.project(state, nil, &sessions.Sessions, retired).Get(); len(got) != 0 {
+			t.Fatalf("a configuration with no targets published %d hosts", len(got))
 		}
 	})
 }
@@ -1074,7 +1079,16 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 	targetsTx, _ := async.NewWatch(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target}})
 	statesTx, states := async.NewWatch(capacityReadings{"local": reading})
 	refresh, _ := async.NewWatch(uint64(0))
-	if !state.capacity.Set(capacityFeed{targets: targetsTx.Subscribe(), states: states, refresh: refresh}) {
+	unsampled := func(_ context.Context, target core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+		t.Errorf("sampled %s, which has a reading", target.ID)
+		return core.DeploymentCapacityUsage{}, false, errors.New("unexpected sample")
+	}
+	collect := unsampled
+	if !state.capacity.Set(capacityFeed{targets: targetsTx.Subscribe(), states: states, refresh: refresh,
+		collect: func(ctx context.Context, target core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+			return collect(ctx, target)
+		},
+	}) {
 		t.Fatal("the capacity feed was already set")
 	}
 	// An enforced limit gets the default clamped to the host.
@@ -1093,7 +1107,7 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 		t.Fatalf("a named size over the host's total: %v, want a refusal", err)
 	}
 	// The target moves to another host while the feed still lists it under the
-	// old one: the old host's totals neither clamp nor admit the launch.
+	// old one: the launch is sized from a sample of the new host.
 	config.Targets["strict"] = core.TargetTemplateSshPodman{
 		SSH:               core.SshConnection{Host: "elsewhere"},
 		ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image", MemoryHardLimit: &enforced},
@@ -1102,14 +1116,45 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 		t.Fatal(err)
 	}
 	moved := containerLaunch{targetID: "strict", defaultForBundle: ptrTo("sized")}
+	probed := func(target core.DeploymentCapacityTarget) string {
+		return target.ID + " " + strings.Join(target.TargetIDs, ",") + " " + target.StableIdentity.Connections[0].SSH.Destination
+	}
+	collect = func(_ context.Context, target core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+		if got := probed(target); got != "ssh:elsewhere strict elsewhere" || len(target.Probes) != 1 {
+			t.Errorf("sampled %q with %d probes, want the new host", got, len(target.Probes))
+		}
+		return core.DeploymentCapacityUsage{MemoryTotalBytes: 24 << 30, MemoryPool: true, LogicalCores: 3}, true, nil
+	}
+	sampled, err := state.admitContainerLaunch(t.Context(), moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sampled.Drop()
+	if want := container(3, 24<<30); sampled.allocation != want {
+		t.Fatalf("size on the new host = %#v, want %#v", sampled.allocation, want)
+	}
+	// A failed sample still refuses an enforced limit, and a cancelled launch
+	// does not wait for the sample.
+	collect = func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+		return core.DeploymentCapacityUsage{}, false, errors.New("unreachable")
+	}
 	if admission, err := state.admitContainerLaunch(t.Context(), moved); err == nil {
 		admission.Drop()
-		t.Fatalf("admitted %#v from the previous host's reading", admission.allocation)
-	} else if refusal, ok := core.RefusalOf(err); !ok {
-		t.Fatalf("a target the feed lists under its old host: %v, want a refusal", err)
-	} else if code, _ := refusal.Code(); code != "container-capacity-unavailable" {
-		t.Fatalf("code = %q", code)
+		t.Fatalf("admitted %#v without a reading of the new host", admission.allocation)
+	} else if _, refused := core.RefusalOf(err); !refused {
+		t.Fatalf("a new host that cannot be read: %v, want a refusal", err)
 	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	collect = func(ctx context.Context, _ core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+		cancel()
+		<-ctx.Done()
+		return core.DeploymentCapacityUsage{}, false, ctx.Err()
+	}
+	if admission, err := state.admitContainerLaunch(cancelled, moved); !errors.Is(err, context.Canceled) {
+		admission.Drop()
+		t.Fatalf("a cancelled launch: %v, want its cancellation", err)
+	}
+	collect = unsampled
 	elsewhere := defaultCapacityReading()
 	elsewhere.latest.Usage = &core.DeploymentCapacityUsage{
 		CPUPercent: ptrTo(uint8(0)), MemoryTotalBytes: 16 << 30, MemoryPool: true, LogicalCores: 2, Storage: []core.HostStorageSample{},

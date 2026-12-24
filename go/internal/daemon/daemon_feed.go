@@ -642,6 +642,9 @@ type ownerCapture struct {
 	browser      browserInputs
 	nativeOwners nativeOwners
 	committed    *store.CommittedState
+	// capacityHosts is the grouping of full.Metadata.Config, which every
+	// capacity row published with that configuration follows.
+	capacityHosts []core.DeploymentCapacityTarget
 }
 
 // runtimeCaptureInputs holds the immutable handles and small values read before
@@ -708,6 +711,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 		}
 		lifecycles, waking := runtimeStateActiveLifecyclesWith(owner)
 		records := owner.projectedRecords()
+		capacityHosts := targets.CapacityHosts(owner.configSnapshot.Get(), owner.activeRecords())
 		var browser browserInputs
 		r.browser.With(func(state *browserState) {
 			browser = state.capture(owner, &history.full, &records)
@@ -734,14 +738,16 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 					WakingSessions:        waking,
 					ContainerCapacities: history.capacity.project(
 						r,
+						capacityHosts,
 						&controllerView.State.Sessions,
 						retired,
 					),
 				},
 			},
-			browser:      browser,
-			nativeOwners: native,
-			committed:    owner.committedSnapshot(),
+			browser:       browser,
+			nativeOwners:  native,
+			committed:     owner.committedSnapshot(),
+			capacityHosts: capacityHosts,
 		}, nil
 	})
 	if err != nil {
@@ -819,7 +825,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 			projection := newHostCapacityProjection(feed)
 			history.hostCapacity = &projection
 		}
-		full.Metadata.HostCapacities, full.Metadata.Storage = history.hostCapacity.project()
+		full.Metadata.HostCapacities, full.Metadata.Storage = history.hostCapacity.project(captured.capacityHosts)
 	} else {
 		full.Metadata.Storage = targets.ViewsSnapshot()
 	}

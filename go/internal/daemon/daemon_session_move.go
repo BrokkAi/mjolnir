@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // moveRetryState is one Move this daemon runs again until it settles; see
@@ -245,12 +246,11 @@ func (r *RuntimeState) reserveContainerCapacityForMove(ctx context.Context, requ
 		}
 		var sourceCommitment *containerCapacityCommitment
 		if core.SessionOwnsContainer(source) {
-			if feed := r.capacityFeed(); feed != nil {
-				if target, found := feed.targetFor(source.TargetTemplateID); found && target.Kind == core.DeploymentCapacityKindHost {
-					sourceCommitment = &containerCapacityCommitment{
-						targetIDs:  target.TargetIDs,
-						allocation: core.CountedContainerAllocation(source),
-					}
+			hosts := targets.CapacityHosts(&controllerArg.Config, owner.activeRecords())
+			if host, found := capacityHostOf(hosts, source.TargetTemplateID); found && host.Kind == core.DeploymentCapacityKindHost {
+				sourceCommitment = &containerCapacityCommitment{
+					targetIDs:  host.TargetIDs,
+					allocation: core.CountedContainerAllocation(source),
 				}
 			}
 		}
@@ -391,7 +391,7 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 		panic("catalog installed before serving")
 	}
 	// The destination default is clamped to the destination host's latest
-	// published totals. An omitted target keeps the source target, matching
+	// totals. An omitted target keeps the source target, matching
 	// prepare's own resolution. Prepare never samples the host on demand:
 	// most Moves already carry a size, and capacity admission checks the
 	// sealed size against a real sample before provisioning.
@@ -399,7 +399,6 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 	if selection.TargetTemplateID != nil {
 		destinationTarget = *selection.TargetTemplateID
 	}
-	limits := r.containerHostLimits(destinationTarget)
 	preparation, err := blocking(ctx, func() (core.MovePreparation, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
@@ -410,6 +409,7 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 			return core.MovePreparation{}, err
 		}
 		defer release()
+		limits := r.containerHostLimits(&loaded.Config, destinationTarget)
 		return loaded.PrepareMoveSessionControlled(ctx, catalog, selection, core.ProcessExecutor{}, limits)
 	})
 	if err != nil {

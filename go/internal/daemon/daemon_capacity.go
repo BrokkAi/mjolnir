@@ -354,6 +354,7 @@ func (c *capacityReading) summary() (core.CapacityWindowSummary, bool) {
 // Host rows are retained in runtime history, so build them at most once per
 // input publication. These receivers track only what this projection has seen.
 type hostCapacityProjection struct {
+	hosts   []core.DeploymentCapacityTarget
 	targets *async.WatchReceiver[capacityProbeSet]
 	states  *async.WatchReceiver[capacityReadings]
 	rows    core.SharedSnapshot[[]wiretypes.RuntimeHostCapacity]
@@ -369,18 +370,20 @@ func newHostCapacityProjection(feed *capacityFeed) hostCapacityProjection {
 	return hostCapacityProjection{targets: probes, states: states}
 }
 
-func (h *hostCapacityProjection) project() (core.SharedSnapshot[[]wiretypes.RuntimeHostCapacity], core.SharedSnapshot[[]core.TargetStorageView]) {
+// project publishes one row per host in hosts, which is the grouping of the
+// configuration published beside the rows.
+func (h *hostCapacityProjection) project(hosts []core.DeploymentCapacityTarget) (core.SharedSnapshot[[]wiretypes.RuntimeHostCapacity], core.SharedSnapshot[[]core.TargetStorageView]) {
 	h.states.BorrowAndUpdateWith(func(states capacityReadings, statesChanged bool) {
 		h.targets.BorrowAndUpdateWith(func(inputs capacityProbeSet, probesChanged bool) {
 			// Keep the reading lock until the storage snapshot is captured. A
 			// sample updates both under that lock.
 			storage := targets.ViewsSnapshot()
-			if statesChanged || probesChanged || !storage.PtrEq(h.storage) {
-				rows := projectHostRows(&inputs, states, *storage.Get())
+			if statesChanged || probesChanged || !storage.PtrEq(h.storage) || !reflect.DeepEqual(h.hosts, hosts) {
+				rows := projectHostRows(&inputs, hosts, states, *storage.Get())
 				if !slices.EqualFunc(*h.rows.Get(), rows, func(a, b wiretypes.RuntimeHostCapacity) bool { return reflect.DeepEqual(a, b) }) {
 					h.rows = core.NewSharedSnapshot(rows)
 				}
-				h.storage = storage
+				h.hosts, h.storage = hosts, storage
 			}
 		})
 	})
@@ -399,41 +402,17 @@ type capacityFeed struct {
 	// probes holds a target whose probe task panicked, shared by the periodic
 	// poller and on-demand sampling from launch admission.
 	probes *capacityProbeState
+	// collect takes one on-demand reading: sampleCapacityTarget, except in
+	// tests.
+	collect func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error)
 }
 
 func (c *capacityFeed) sample(ctx context.Context, target core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
 	if c.probes == nil {
-		return sampleCapacityTarget(ctx, target)
+		return c.collect(ctx, target)
 	}
 	generation := c.targets.Borrow().refreshGeneration
-	return c.probes.sample(ctx, generation, target, sampleCapacityTarget)
-}
-
-// The deployment target containing `target_id`, even when no successful
-// reading has arrived yet.
-func (c *capacityFeed) targetFor(targetID string) (core.DeploymentCapacityTarget, bool) {
-	for _, target := range c.targets.Borrow().targets {
-		if slices.Contains(target.TargetIDs, targetID) {
-			return target, true
-		}
-	}
-	return core.DeploymentCapacityTarget{}, false
-}
-
-// Every host and fleet with its latest reading and storage verdicts.
-func (c *capacityFeed) hostRows() []core.HostCapacityRow {
-	var rows []wiretypes.RuntimeHostCapacity
-	c.states.BorrowWith(func(states capacityReadings) {
-		c.targets.BorrowWith(func(inputs capacityProbeSet) {
-			storage := targets.ViewsSnapshot()
-			rows = projectHostRows(&inputs, states, *storage.Get())
-		})
-	})
-	readings := make([]core.HostCapacityRow, len(rows))
-	for index := range rows {
-		readings[index] = rows[index].Reading
-	}
-	return readings
+	return c.probes.sample(ctx, generation, target, c.collect)
 }
 
 // Ask for a new reading of every host. The service coalesces requests
@@ -444,11 +423,41 @@ func (c *capacityFeed) requestRefresh() bool {
 	return !c.refresh.IsClosed()
 }
 
-func projectHostRows(inputs *capacityProbeSet, states capacityReadings, storage []core.TargetStorageView) []wiretypes.RuntimeHostCapacity {
+// groupedAs is the feed's probe definitions regrouped as hosts, the grouping
+// of the configuration a caller is publishing. The feed follows the
+// configuration a moment late, so it can still list a target under its old
+// host; a host the feed does not have yet is returned without probes.
+func (c *capacityProbeSet) groupedAs(hosts []core.DeploymentCapacityTarget) []core.DeploymentCapacityTarget {
+	grouped := slices.Clone(hosts)
+	for index := range grouped {
+		host := &grouped[index]
+		position := slices.IndexFunc(c.targets, func(known core.DeploymentCapacityTarget) bool { return known.ID == host.ID })
+		if position < 0 {
+			continue
+		}
+		targetIDs := host.TargetIDs
+		*host = c.targets[position]
+		host.TargetIDs = targetIDs
+	}
+	return grouped
+}
+
+// capacityHostOf is the host in hosts that targetID deploys to.
+func capacityHostOf(hosts []core.DeploymentCapacityTarget, targetID string) (core.DeploymentCapacityTarget, bool) {
+	for _, host := range hosts {
+		if slices.Contains(host.TargetIDs, targetID) {
+			return host, true
+		}
+	}
+	return core.DeploymentCapacityTarget{}, false
+}
+
+func projectHostRows(inputs *capacityProbeSet, hosts []core.DeploymentCapacityTarget, states capacityReadings, storage []core.TargetStorageView) []wiretypes.RuntimeHostCapacity {
 	empty := core.TargetCapacityState{}
-	rows := make([]wiretypes.RuntimeHostCapacity, 0, len(inputs.targets))
-	for index := range inputs.targets {
-		target := &inputs.targets[index]
+	grouped := inputs.groupedAs(hosts)
+	rows := make([]wiretypes.RuntimeHostCapacity, 0, len(grouped))
+	for index := range grouped {
+		target := &grouped[index]
 		entry, known := states[target.ID]
 		state := &empty
 		if known {
@@ -484,69 +493,77 @@ func (r *RuntimeState) capacityFeed() *capacityFeed {
 	return &feed
 }
 
-// containerHostLimits is the latest physical totals for the host
-// containing `target_id`, from the published projection — the same
-// reading the viewer snapshot and list_targets clamp defaults to. Nil
-// when no reading has arrived yet (or the projection cannot be captured);
-// callers then leave the size unclamped. It never probes: a Move
-// preparation or resume decision must not wait on a host sample.
-func (r *RuntimeState) containerHostLimits(targetID string) *core.HostContainerSize {
-	projection, err := r.runtimePublication()
-	if err != nil {
-		return nil
+// containerHost is the host that targetID deploys to in config, and the
+// host's last good reading, nil when it has none. config is the configuration
+// the caller is deciding for, which the feed follows a moment late.
+func (r *RuntimeState) containerHost(config *core.Config, targetID string) (core.DeploymentCapacityTarget, *core.DeploymentCapacityUsage, bool) {
+	feed, template := r.capacityFeed(), config.Targets[targetID]
+	if feed == nil || template == nil || !core.IsContainerTarget(template) {
+		return core.DeploymentCapacityTarget{}, nil, false
 	}
-	metadata := &projection.Metadata
-	host := hostCapacityForTarget(metadata, targetID)
-	if host == nil {
-		return nil
-	}
-	capacity, found := (*metadata.ContainerCapacities.Get())[host.Reading.ID]
+	active := r.activeControllerProjection()
+	host, found := capacityHostOf(targets.CapacityHosts(config, active.State.Sessions.Values()), targetID)
 	if !found {
-		return nil
+		return core.DeploymentCapacityTarget{}, nil, false
 	}
-	total := capacity.Capacity.Total
-	return &total
+	return host, feed.states.Borrow()[host.ID].latest.Usage, true
 }
 
-// The physical CPU and RAM totals for the host containing `target_id`.
-// A first launch may arrive before the periodic poll has produced a
-// reading, so this samples the existing deployment target on demand. A failed
-// probe leaves the last good reading in place, and that reading is used.
-//
-// The feed follows the configuration a moment late, so it can still list
-// `target_id` under the host an older configuration named. `template` is the
-// configuration the caller is deciding for: another host's totals are not
-// ready totals for it.
-func (r *RuntimeState) containerCapacityInput(ctx context.Context, targetID string, template core.TargetTemplate) (containerCapacityInput, bool, error) {
-	feed := r.capacityFeed()
-	if feed == nil {
+// containerHostLimits is the latest physical totals for the host that targetID
+// deploys to in config. Nil when no reading has arrived yet; callers then
+// leave the size unclamped. It never probes: a Move preparation must not wait
+// on a host sample.
+func (r *RuntimeState) containerHostLimits(config *core.Config, targetID string) *core.HostContainerSize {
+	_, usage, found := r.containerHost(config, targetID)
+	if !found || usage == nil {
+		return nil
+	}
+	return &core.HostContainerSize{Cpus: usage.LogicalCores, MemoryBytes: usage.MemoryTotalBytes}
+}
+
+// The physical CPU and RAM totals for the host that targetID deploys to in
+// config. A first launch may arrive before the periodic poll has produced a
+// reading, or just after the configuration changed, so this samples the host on
+// demand when it has none. A failed probe leaves the last good reading in
+// place, and that reading is used.
+func (r *RuntimeState) containerCapacityInput(ctx context.Context, config *core.Config, targetID string) (containerCapacityInput, bool, error) {
+	host, usage, found := r.containerHost(config, targetID)
+	if !found {
 		return containerCapacityInput{}, false, nil
 	}
-	target, found := feed.targetFor(targetID)
-	if !found || target.Kind != core.DeploymentCapacityKindHost {
-		return containerCapacityInput{}, false, nil
-	}
-	// An SSH host may itself be named "local".
-	host, sized := core.ContainerSizeHost(template)
-	if !sized || target.Host != host || target.Local != (template.SSHConnection() == nil) {
-		return containerCapacityInput{}, false, nil
-	}
-	usage := feed.states.Borrow()[target.ID].latest.Usage
 	if usage == nil {
-		sampled, answered, err := feed.sample(ctx, target)
+		sampled, err := r.sampleContainerHost(ctx, config, targetID)
 		if err != nil {
 			return containerCapacityInput{}, false, err
-		}
-		if !answered {
-			return containerCapacityInput{}, false, fmt.Errorf("no CPU and memory reading is available for target %s", core.RustDebugString(targetID))
 		}
 		usage = &sampled
 	}
 	return containerCapacityInput{
-		targetIDs:    target.TargetIDs,
+		targetIDs:    host.TargetIDs,
 		total:        core.HostContainerSize{Cpus: usage.LogicalCores, MemoryBytes: usage.MemoryTotalBytes},
 		memoryIsPool: usage.MemoryPool,
 	}, true, nil
+}
+
+// sampleContainerHost probes the host that targetID deploys to in config now.
+func (r *RuntimeState) sampleContainerHost(ctx context.Context, config *core.Config, targetID string) (core.DeploymentCapacityUsage, error) {
+	probe, err := blocking(ctx, func() (core.DeploymentCapacityTarget, error) {
+		probed := r.activeControllerProjection()
+		probed.Config = *config
+		host, found := capacityHostOf(probed.DeploymentCapacityTargets(), targetID)
+		if !found {
+			return core.DeploymentCapacityTarget{}, fmt.Errorf("target %s has no capacity host", core.RustDebugString(targetID))
+		}
+		return host, nil
+	})
+	if err != nil {
+		return core.DeploymentCapacityUsage{}, err
+	}
+	sampled, answered, err := r.capacityFeed().sample(ctx, probe)
+	if err == nil && !answered {
+		err = fmt.Errorf("no CPU and memory reading is available for target %s", core.RustDebugString(targetID))
+	}
+	return sampled, err
 }
 
 func (r *RuntimeState) containerCapacityReservations() map[string]containerCapacityReservation {
@@ -603,14 +620,8 @@ func (r *RuntimeState) validateContainerSettingsSize(ctx context.Context, sessio
 	if !found {
 		return fmt.Errorf("unknown session %s", sessionID)
 	}
-	template, found := withOwner2(r, func(owner *runtimeStateOwner) (core.TargetTemplate, bool) {
-		template, found := owner.controller().Config.Targets[record.TargetTemplateID]
-		return template, found
-	})
-	if !found {
-		return nil
-	}
-	input, found, err := r.containerCapacityInput(ctx, record.TargetTemplateID, template)
+	config := withOwner(r, func(owner *runtimeStateOwner) core.Config { return owner.controller().Config })
+	input, found, err := r.containerCapacityInput(ctx, &config, record.TargetTemplateID)
 	if err != nil {
 		return err
 	}
@@ -696,7 +707,7 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 		}
 		return nil
 	}
-	input, ready, err := r.containerCapacityInput(ctx, targetID, template.template)
+	input, ready, err := r.containerCapacityInput(ctx, &template.loaded.Config, targetID)
 	if err != nil || !ready {
 		switch {
 		case hardMemory && err != nil:
@@ -941,7 +952,9 @@ type containerCapacityProjection struct {
 	publication  core.SharedSnapshot[map[string]wiretypes.RuntimeContainerCapacity]
 }
 
-func (c *containerCapacityProjection) project(state *RuntimeState, records *core.SnapshotMap[string, core.SessionRecord], retired store.RetiredContainerAllocations) core.SharedSnapshot[map[string]wiretypes.RuntimeContainerCapacity] {
+// project publishes the headroom of each host in configured, which is the
+// grouping of the configuration published beside it.
+func (c *containerCapacityProjection) project(state *RuntimeState, configured []core.DeploymentCapacityTarget, records *core.SnapshotMap[string, core.SessionRecord], retired store.RetiredContainerAllocations) core.SharedSnapshot[map[string]wiretypes.RuntimeContainerCapacity] {
 	changed := false
 	for id, record := range c.records.Changes(*records, deepEqualValues[core.SessionRecord]) {
 		var owner *core.SessionRecord
@@ -968,7 +981,8 @@ func (c *containerCapacityProjection) project(state *RuntimeState, records *core
 	}
 	if feed := state.capacityFeed(); feed != nil {
 		states := feed.states.Borrow()
-		for _, target := range feed.targets.Borrow().targets {
+		inputs := feed.targets.Borrow()
+		for _, target := range inputs.groupedAs(configured) {
 			if target.Kind != core.DeploymentCapacityKindHost {
 				continue
 			}
@@ -1068,6 +1082,7 @@ func spawnCapacityService(state *RuntimeState, cancellation context.Context) *co
 		states:  statesRx,
 		refresh: refresh,
 		probes:  probes,
+		collect: sampleCapacityTarget,
 	}
 	if !state.capacity.Set(feed) {
 		slog.Error("the daemon capacity service was started twice")
