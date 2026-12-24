@@ -232,23 +232,31 @@ func InspectWorkerReceipts(executor core.CommandExecutor, locator *core.TargetsT
 }
 
 // InspectStoppedWorker is the state that a stopped worker's journal holds, nil
-// for a root without one. The caller holds lifecycle ownership for the root.
+// for a root without one, with its times on this host's clock
+// (core.RelayOperationalState.OnThisClock). The caller holds lifecycle
+// ownership for the root.
 func InspectStoppedWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*core.RelayOperationalState, error) {
+	sentMs := core.EpochMillis()
 	output, err := inspectWorkerRoot(executor, locator, sessionID, workerRoot, "summary", nil)
 	if err != nil {
 		return nil, err
 	}
+	receivedMs := core.EpochMillis()
 	var result struct {
 		Operational *core.RelayOperationalState `json:"operational"`
+		// Only this daemon's own build answers, so it always sends its time.
+		WorkerTimeMs int64 `json:"worker_time_ms"`
 	}
 	if err := core.SerdeDecodeStruct(output, &result, false); err != nil {
 		return nil, fmt.Errorf("parse stopped worker inspection: %w", err)
 	}
-	if result.Operational != nil {
-		// No harness of it can be waited for.
-		result.Operational.CheckpointOnly = true
+	if result.Operational == nil {
+		return nil, nil
 	}
-	return result.Operational, nil
+	operational := result.Operational.OnThisClock(core.NewWorkerClock(sentMs, result.WorkerTimeMs, receivedMs))
+	// No harness of it can be waited for.
+	operational.CheckpointOnly = true
+	return &operational, nil
 }
 
 func inspectWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot, mode string, commandIDs []string) ([]byte, error) {

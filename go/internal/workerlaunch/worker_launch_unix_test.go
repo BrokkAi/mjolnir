@@ -158,7 +158,7 @@ func TestStageCandidatePreservesLiveFiles(t *testing.T) {
 		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", test)).
 			Env(marker, "1").
 			IsolatedStore(dir).
-			Run()
+			Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -385,7 +385,7 @@ func TestCurrentWorkerLaunchConfigPreservesStagedAwsProfile(t *testing.T) {
 		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", test)).
 			Env(marker, "1").
 			IsolatedStore(dir).
-			Run()
+			Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -433,7 +433,7 @@ func TestReviewerLaunchRegeneratesASavedBuiltInScriptAfterAPinBump(t *testing.T)
 		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", test)).
 			Env(marker, "1").
 			IsolatedStore(dir).
-			Run()
+			Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -524,7 +524,7 @@ func TestOwnedChildLaunchUsesItsCheckoutAndReportWithoutParentPlacement(t *testi
 		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", test)).
 			Env(marker, "1").
 			IsolatedStore(dir).
-			Run()
+			Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -826,7 +826,7 @@ func TestAWindowsSessionStagesMjolnirIntegrationsAndItsOwnPaths(t *testing.T) {
 		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", test)).
 			Env(marker, "1").
 			IsolatedStore(dir).
-			Run()
+			Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -975,7 +975,7 @@ func TestAWindowsSessionStagesMjolnirIntegrationsAndItsOwnPaths(t *testing.T) {
 func TestWindowsBorrowedChildCapturedLaunchUsesTargetDirectory(t *testing.T) {
 	const marker = "MJ_TEST_WINDOWS_CAPTURED_CHILD"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run()
+		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -1018,7 +1018,7 @@ func TestWindowsBorrowedChildCapturedLaunchUsesTargetDirectory(t *testing.T) {
 func TestWindowsRefreshAndCandidateRequirePreparedSeedHelper(t *testing.T) {
 	const marker = "MJ_TEST_WINDOWS_UNPREPARED_SEED"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run()
+		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()

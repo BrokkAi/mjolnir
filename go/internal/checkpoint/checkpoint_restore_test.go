@@ -1625,7 +1625,7 @@ func TestAnArchiveCarriesASystemLinesWordsUnderItsOwnSchema(t *testing.T) {
 		ActivePromptID: "prompt-first",
 		QueuedPromptID: spec.CanonicalSession.QueuedPrompts[0].CommandID,
 	}
-	words := l10n.Msg("Settings")
+	words := l10n.Msg("warning: %s", l10n.Msg("Settings"))
 	spec.CanonicalSession.Transcript = append(spec.CanonicalSession.Transcript, core.CanonicalTranscriptItem{
 		StableID: "system:words",
 		Position: 1,
@@ -1650,7 +1650,7 @@ func TestAnArchiveCarriesASystemLinesWordsUnderItsOwnSchema(t *testing.T) {
 			}
 		}
 	}
-	if read == nil || read.In(l10n.For("fr")) != "Paramètres" {
+	if read == nil || read.In(l10n.For("fr")) != "avertissement : Paramètres" {
 		t.Fatalf("the archived line's words read back as %v", read)
 	}
 	older := filepath.Join(temp, "words-schema-18.zip")

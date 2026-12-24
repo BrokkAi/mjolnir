@@ -488,7 +488,7 @@ func TestRepairReleasesSettledFailedHoldButKeepsUnsettledStartedHold(t *testing.
 					t.Fatal("the legacy restart did not reconnect")
 				}
 			} else {
-				_, err := fixture.Controller.repairExistingEnvironment(ctx, core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil)
+				_, err := fixture.Controller.repairExistingEnvironment(ctx, core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, ResumeWorker{})
 				requireNoError(t, err)
 			}
 			hold := tbRelayHold(t, relayRoot)

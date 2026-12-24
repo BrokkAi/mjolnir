@@ -148,5 +148,5 @@ func TestQuotaCLISelectionSurvivesChildCwdAndInheritedHome(t *testing.T) {
 		Env("GROK_HOME", filepath.Join(root, "home")).
 		Env("PATH", filepath.Join(root, "empty")).
 		IsolatedStore(filepath.Join(root, "child-instance")).
-		Run()
+		Run(t)
 }

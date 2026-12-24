@@ -18,7 +18,7 @@ import type {
   ViewerQuota,
   ViewerQuotaWindow,
 } from '../../api/types';
-import { useSessionStore } from '../../stores/useSessionStore';
+import { useServerNow, useSessionStore } from '../../stores/useSessionStore';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
 import { internalPurposeLabels } from '../usage/usageMath';
 import { quotaRemainingPercent } from './quotaReading';
@@ -322,7 +322,7 @@ export default function QuotaView(_props: QuotaViewProps) {
   const [usage, setUsage] = useState<SessionUsageReport | null>(null);
 
   const profiles = meta?.profiles ?? [];
-  const nowMs = meta?.server_time_ms ?? Date.now();
+  const nowMs = useServerNow();
   const refreshed = profiles.filter(profile => profile.quota?.refreshed_at_epoch_seconds).length;
 
   const loadUsage = (signal?: AbortSignal) => {

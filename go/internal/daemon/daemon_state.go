@@ -541,6 +541,45 @@ func (r *RuntimeState) WikiSession(ctx context.Context, wikiID string) (client.W
 	return *info, true, nil
 }
 
+// wikiRestoreCreateRequest is the new session a restore of archived asks for.
+// Its project is the one the request names, or else the one the archived
+// session ran in, as a bundle. Only a bare target also works in the directory
+// itself; admission refuses a directory for any other.
+func wikiRestoreCreateRequest(ctx context.Context, request client.WikiRestoreRequest, archived *history.ArchivedSession) (client.CreateSessionRequest, error) {
+	project := request.ProjectDirectory
+	if project == nil {
+		project = archived.ProjectDirectory
+	}
+	if project == nil {
+		return client.CreateSessionRequest{}, errors.New("name a project directory: the archived session's own project is no longer on this machine")
+	}
+	created, err := blocking(ctx, func() (controller.QuickBundleCreation, error) {
+		return controller.CreateBundleFromSources([]string{*project})
+	})
+	if err != nil {
+		return client.CreateSessionRequest{}, fmt.Errorf("find or create a bundle for the restored session's project: %w", err)
+	}
+	if !core.IsBareProjectTarget(created.Config.Targets[request.TargetTemplateID]) {
+		project = nil
+	}
+	title := archived.Title
+	return client.CreateSessionRequest{
+		WorkspaceID:        request.WorkspaceID,
+		ProfileID:          request.ProfileID,
+		BundleID:           created.BundleID,
+		ProjectDirectory:   project,
+		TargetTemplateID:   request.TargetTemplateID,
+		AdditionalMounts:   request.AdditionalMounts,
+		ResourceAllocation: request.ResourceAllocation,
+		Title:              title,
+		// The harness names a session after its first message, and the
+		// first message here carries the hidden hand-off. Pinning the
+		// archived session's own title keeps that text out of every
+		// list the session appears in.
+		SessionTitleOverride: &title,
+	}, nil
+}
+
 // Start a new session carrying a hand-off compacted from an archived one.
 //
 // The session starts like any other; the hand-off is installed in the
@@ -558,45 +597,14 @@ func (r *RuntimeState) RestoreWikiSession(ctx context.Context, request client.Wi
 	if archived == nil {
 		return client.RegisteredSession{}, false, nil
 	}
-	var projectDirectory string
-	switch {
-	case request.ProjectDirectory != nil:
-		projectDirectory = *request.ProjectDirectory
-	case archived.ProjectDirectory != nil:
-		projectDirectory = *archived.ProjectDirectory
-	default:
-		return client.RegisteredSession{}, false, errors.New("name a project directory: the archived session's own project is no longer on this machine")
-	}
-	bundleID, err := blocking(ctx, func() (string, error) {
-		created, err := controller.CreateBundleFromSources([]string{projectDirectory})
-		if err != nil {
-			return "", err
-		}
-		return created.BundleID, nil
-	})
+	create, err := wikiRestoreCreateRequest(ctx, request, archived)
 	if err != nil {
-		return client.RegisteredSession{}, false, fmt.Errorf("find or create a bundle for the restored session's project: %w", err)
+		return client.RegisteredSession{}, false, err
 	}
 	// Keep queued user prompts behind the archive context even if another
 	// client observes the newly registered session before this call returns.
 	r.startupEnqueue.Lock()
 	defer r.startupEnqueue.Unlock()
-	title := archived.Title
-	create := client.CreateSessionRequest{
-		WorkspaceID:        request.WorkspaceID,
-		ProfileID:          request.ProfileID,
-		BundleID:           bundleID,
-		ProjectDirectory:   &projectDirectory,
-		TargetTemplateID:   request.TargetTemplateID,
-		AdditionalMounts:   request.AdditionalMounts,
-		ResourceAllocation: request.ResourceAllocation,
-		Title:              title,
-		// The harness names a session after its first message, and the
-		// first message here carries the hidden hand-off. Pinning the
-		// archived session's own title keeps that text out of every
-		// list the session appears in.
-		SessionTitleOverride: &title,
-	}
 	registered, err := r.startCreateSessionWithDefaults(ctx, create, createDefaultsHarness)
 	if err != nil {
 		return client.RegisteredSession{}, false, err

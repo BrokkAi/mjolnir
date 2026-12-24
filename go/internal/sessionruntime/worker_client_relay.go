@@ -344,32 +344,6 @@ func (c *RelayClient) receivedState(state core.RelayOperationalState) core.Relay
 	return state
 }
 
-// activityOnThisClock is state with the times the harness was last heard from
-// on this host's clock, which every surface subtracts them from to say how long
-// it has been silent. The silence reads short by at most the time the answer
-// took. An unchanged state is not sent again and keeps these times.
-func activityOnThisClock(state core.RelayOperationalState, clock client.WorkerClock) core.RelayOperationalState {
-	latest := func(at *int64) *int64 {
-		if at == nil {
-			return nil
-		}
-		local := clock.Latest(*at)
-		return &local
-	}
-	var converted func(core.ActivityState) core.ActivityState
-	converted = func(activity core.ActivityState) core.ActivityState {
-		activity.LastActivityAtMs = latest(activity.LastActivityAtMs)
-		if activity.LastKnown != nil {
-			known := converted(*activity.LastKnown)
-			activity.LastKnown = &known
-		}
-		return activity
-	}
-	state.LastACPActivityAtMs = latest(state.LastACPActivityAtMs)
-	state.Activity = converted(state.Activity)
-	return state
-}
-
 // turnImminentOf is the worker's own TurnImminent, or the answer for an older
 // worker that publishes only when the task settled. That time is from the
 // worker's clock and is compared with this host's, so clock skew can end the
@@ -406,12 +380,12 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, reply RelayRep
 		events         []core.RelayEvent
 		throughOrdinal uint64
 		throughDigest  string
-		clock          client.WorkerClock
+		clock          core.WorkerClock
 	)
 	switch response := reply.Value.(type) {
 	case core.RelayResponsePayloadAttached:
 		clock = reply.workerClock(response.WorkerTimeMs)
-		state = core.NewSharedSnapshot(activityOnThisClock(c.receivedState(response.State), clock))
+		state = core.NewSharedSnapshot(c.receivedState(response.State).OnThisClock(clock))
 		if response.StateDigest != nil {
 			c.knownState = &knownRelayState{Digest: *response.StateDigest, State: state}
 		} else {

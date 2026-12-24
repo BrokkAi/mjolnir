@@ -901,6 +901,66 @@ func (s *MaterializedSession) Validate() error {
 	return nil
 }
 
+// WorkerClock places the times in one answer of a worker on this host's clock.
+// The worker read its clock after this host made the request and before the
+// answer arrived, so each time is known only to within that exchange. Nothing
+// is carried from one answer to the next. The zero value, for a worker too old
+// to send its time, leaves every time as it is.
+type WorkerClock struct {
+	// earliest and latest are the bounds of this host's clock minus the
+	// worker's.
+	earliest, latest int64
+}
+
+// NewWorkerClock is the clock of a worker that read workerMs between sentMs
+// and receivedMs. A sentMs that is too early or a receivedMs that is too late
+// makes the bounds wider, never wrong.
+func NewWorkerClock(sentMs, workerMs, receivedMs int64) WorkerClock {
+	return WorkerClock{
+		earliest: SaturatingSubInt64(sentMs, workerMs),
+		latest:   SaturatingSubInt64(receivedMs, workerMs),
+	}
+}
+
+// Earliest is the earliest this host's time can have been at workerMs.
+func (c WorkerClock) Earliest(workerMs int64) int64 {
+	return SaturatingAddInt64(workerMs, c.earliest)
+}
+
+// Latest is the latest this host's time can have been at workerMs.
+func (c WorkerClock) Latest(workerMs int64) int64 {
+	return SaturatingAddInt64(workerMs, c.latest)
+}
+
+// OnThisClock is the state with the times that are judged against this host's
+// clock placed on it: when the harness was last heard from, and since when the
+// session is idle. Each is the latest it can have been, so a silence or an idle
+// time reads short by at most the time the answer took, never long. It is
+// applied once, where a worker's state arrives; a state that is not sent again
+// keeps its times.
+func (s RelayOperationalState) OnThisClock(clock WorkerClock) RelayOperationalState {
+	latest := func(at *int64) *int64 {
+		if at == nil {
+			return nil
+		}
+		local := clock.Latest(*at)
+		return &local
+	}
+	var converted func(ActivityState) ActivityState
+	converted = func(activity ActivityState) ActivityState {
+		activity.LastActivityAtMs = latest(activity.LastActivityAtMs)
+		if activity.LastKnown != nil {
+			known := converted(*activity.LastKnown)
+			activity.LastKnown = &known
+		}
+		return activity
+	}
+	s.LastACPActivityAtMs = latest(s.LastACPActivityAtMs)
+	s.IdleSinceMs = latest(s.IdleSinceMs)
+	s.Activity = converted(s.Activity)
+	return s
+}
+
 // ManagedSessionSnapshot is a materialized session paired with the live
 // worker's relay state. The session manager hands this to every reader that
 // needs both the durable projection and the connection's operational status.
@@ -910,6 +970,11 @@ type ManagedSessionSnapshot struct {
 	// live there. See ProjectionWindow.
 	Window      ProjectionWindow
 	Operational SharedSnapshot[RelayOperationalState]
+	// Clock places the times the worker recorded in Materialized on this
+	// host's clock. It is the clock of the attach answer the snapshot was
+	// caught up with, and it is not stored: every connection measures it
+	// again. A new measurement alone does not make a new view.
+	Clock WorkerClock
 	// LatestCredentialSyncSignal is the newest relay event observed by this
 	// live actor that asks for immediate credential reconciliation. This is
 	// intentionally ephemeral: it avoids retaining raw replay pages or

@@ -37,7 +37,7 @@ func TestWindowsClaudeProfileRegistersIntegrations(t *testing.T) {
 	config.GithubSubscribe = true
 	role := core.SubagentMcpRoleParent
 	registered, boundary, _, err := applyProfileConfiguration(context.Background(), root, &config,
-		profileCapabilities{subagentRole: &role, reviewTools: true}, map[string]string{}, nil, nil)
+		profileCapabilities{subagentRole: &role, reviewTools: true}, map[string]string{}, gitHarnessSandbox{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestWindowsCodexAndKimiProfilesRegisterIntegrations(t *testing.T) {
 			config.GithubSubscribe = true
 			role := core.SubagentMcpRoleParent
 			registered, boundary, _, err := applyProfileConfiguration(context.Background(), root, &config,
-				profileCapabilities{subagentRole: &role, reviewTools: true}, map[string]string{}, nil, nil)
+				profileCapabilities{subagentRole: &role, reviewTools: true}, map[string]string{}, gitHarnessSandbox{}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

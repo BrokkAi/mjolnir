@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -560,6 +561,13 @@ loop:
 			if isOperatorInput(event.msg) {
 				c.autoAfk.input()
 			}
+			// A quit waits for work that may never finish, and raw mode turns
+			// Ctrl-C into a key, so this is the way out. Every other key
+			// stays ignored: a stray one must not abandon a save that is
+			// about to finish.
+			if c.shutdownRequestedAt != nil && isInterrupt(event.msg) {
+				return nil, c.forceQuit(closeTerminal)
+			}
 			// Nothing behind the splash has been seen, so nothing there
 			// should act on input yet.
 			if c.shutdownRequestedAt != nil || c.splash != nil {
@@ -989,6 +997,36 @@ func (c *dashboardContext) runActions(ctx context.Context, chatOutcome chat.Chat
 	return nil
 }
 
+// forceQuit ends a quit that is still waiting. It hands the terminal back
+// and says what was abandoned. It waits for none of the dashboard's
+// background work, and the forcedExit it returns keeps the callers from
+// waiting for it either.
+func (c *dashboardContext) forceQuit(closeTerminal func()) error {
+	// Between two saves of one draft nothing is in flight, so the quit can be
+	// waiting while no operation is there to name.
+	message := l10n.T("Exited before the quit had finished. Changes may not have been saved.")
+	blockers := c.criticalOperations.Blockers()
+	if len(blockers) > 0 {
+		message = l10n.F("Exited without waiting for: %s. Changes may not have been saved.", strings.Join(blockers, ", "))
+	}
+	c.cancelBackgroundWork()
+	closeTerminal()
+	c.printSaveFailures()
+	slog.Warn("the dashboard was told to exit without waiting for its operations", "operations", blockers)
+	return &forcedExit{message: message}
+}
+
+// printSaveFailures reports the saves that failed on stderr, once the
+// terminal has been handed back.
+func (c *dashboardContext) printSaveFailures() {
+	for _, id := range sortedKeys(c.draftSaveFailures) {
+		fmt.Fprintln(os.Stderr, c.draftSaveFailures[id])
+	}
+	for _, id := range sortedKeys(c.readReceipts.failures) {
+		fmt.Fprintln(os.Stderr, l10n.F("Could not save read status for %s: %s", sessionNoticeName(&c.controller.State, id), c.readReceipts.failures[id]))
+	}
+}
+
 // finishDashboard tears the run down once the loop has ended: it hands the
 // terminal back, saves what is left within one budget, shuts the session
 // manager down, and says how the run ended.
@@ -1028,12 +1066,7 @@ func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget, clo
 		resume = &captured
 	}
 	closeTerminal()
-	for _, id := range sortedKeys(c.draftSaveFailures) {
-		fmt.Fprintln(os.Stderr, c.draftSaveFailures[id])
-	}
-	for _, id := range sortedKeys(c.readReceipts.failures) {
-		fmt.Fprintln(os.Stderr, l10n.F("Could not save read status for %s: %s", sessionNoticeName(&c.controller.State, id), c.readReceipts.failures[id]))
-	}
+	c.printSaveFailures()
 	// All final persistence shares one budget; independent saves run
 	// together.
 	deadline := time.Now().Add(saveAckTimeout)

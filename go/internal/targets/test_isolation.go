@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -46,12 +47,13 @@ const globalLogChildEnvironment = "MJ_GLOBAL_LOG_TEST_CHILD"
 // module and test name the test as TestName takes them; storeRoot is the
 // child's temporary store (Rust: a `tempfile::tempdir()`, which a Go test
 // takes from t.TempDir()).
-func GlobalLogInIsolatedChild(module string, test string, storeRoot string, handler slog.Handler) bool {
+func GlobalLogInIsolatedChild(t testing.TB, module string, test string, storeRoot string, handler slog.Handler) bool {
+	t.Helper()
 	if os.Getenv(globalLogChildEnvironment) == "" {
 		NewIsolatedTest(TestName(module, test)).
 			Env(globalLogChildEnvironment, "1").
 			IsolatedStore(storeRoot).
-			Run()
+			Run(t)
 		return false
 	}
 	slog.SetDefault(slog.New(handler))
@@ -199,7 +201,7 @@ func (t *IsolatedTest) removeConfigDir() {
 	}
 }
 
-// requireRan panics when the child exited successfully without running the
+// requireRan is an error when the child exited successfully without running the
 // selected test. Go's test binary exits 0 when -test.run matches nothing, so
 // a misspelled or renamed selection would otherwise skip the isolated body
 // without a trace. With -test.v every test that starts, even one that then
@@ -208,19 +210,19 @@ func (t *IsolatedTest) removeConfigDir() {
 // (or a subtest beneath it) counts. Both Output implementations end here, and
 // Run and every wrapper go through Output. A child that failed is left to the
 // caller: it did not skip quietly.
-func (t *IsolatedTest) requireRan(output core.ProcessOutput) core.ProcessOutput {
+func (t *IsolatedTest) requireRan(output core.ProcessOutput) (core.ProcessOutput, error) {
 	if output.Status == nil || !output.Status.Success() {
-		return output
+		return output, nil
 	}
 	if t.ran.Match(output.Stdout) {
-		return output
+		return output, nil
 	}
 	// A parent that skips before it calls t.Run never starts the subtest.
 	if t.skippedAncestor != nil && t.skippedAncestor.Match(output.Stdout) {
-		return output
+		return output, nil
 	}
-	panic(fmt.Sprintf("isolated %s ran no tests: -test.run=%s matched none in this test binary\nstdout:\n%s\nstderr:\n%s",
-		t.name, t.pattern, lossyText(output.Stdout), lossyText(output.Stderr)))
+	return output, fmt.Errorf("isolated %s ran no tests: -test.run=%s matched none in this test binary\nstdout:\n%s\nstderr:\n%s",
+		t.name, t.pattern, lossyText(output.Stdout), lossyText(output.Stderr))
 }
 
 // ranLine matches the "=== RUN" line of the test a literal selection names:
@@ -231,14 +233,17 @@ func ranLine(selected string) *regexp.Regexp {
 	return regexp.MustCompile(`(?m)^=== RUN   ` + regexp.QuoteMeta(name) + `(#\d+)?(/.*)?\r?$`)
 }
 
-// Run runs the child and fails this test with its output if it did not
-// pass.
-func (t *IsolatedTest) Run() core.ProcessOutput {
-	name := t.name
-	output := t.Output()
+// Run runs the child and fails tb with its output if it did not pass. Call it
+// from tb's own goroutine, as Fatalf requires.
+func (t *IsolatedTest) Run(tb testing.TB) core.ProcessOutput {
+	tb.Helper()
+	output, err := t.Output()
+	if err != nil {
+		tb.Fatalf("%v", err)
+	}
 	if output.Status == nil || !output.Status.Success() {
-		panic(fmt.Sprintf("isolated %s failed\nstdout:\n%s\nstderr:\n%s",
-			name, lossyText(output.Stdout), lossyText(output.Stderr)))
+		tb.Fatalf("isolated %s failed\nstdout:\n%s\nstderr:\n%s",
+			t.name, lossyText(output.Stdout), lossyText(output.Stderr))
 	}
 	return output
 }

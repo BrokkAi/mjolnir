@@ -15,8 +15,9 @@
 //     the whole line in a second pair of quotes fails.
 //   - A backslash directly before a closing quote escapes it, so trailing
 //     backslashes are doubled.
-//   - `%NAME%` expands inside double quotes, and `"` cannot be escaped, so
-//     both are rejected.
+//   - `%NAME%` expands inside double quotes, so each `%` of an argument is
+//     written between them as `^%` (see writeWindowsArgument).
+//   - `"` cannot be escaped, so it is rejected.
 
 package core
 
@@ -121,8 +122,8 @@ func rejectControlCharacters(what, value string) error {
 // WindowsDirectCommandLine is one `cmd.exe` command line that runs `args[0]`
 // with the remaining arguments, every one in double quotes.
 //
-// It rejects an empty argument list, `"`, `%`, a line break or NUL, a
-// trailing `\` on the program, and a line longer than WindowsCmdMaxChars.
+// It rejects an empty argument list, `"`, a line break or NUL, a trailing `\`
+// on the program, and a line longer than WindowsCmdMaxChars.
 func WindowsDirectCommandLine(args []string) (string, error) {
 	if len(args) == 0 || args[0] == "" {
 		return "", errors.New("a Windows command needs a program")
@@ -139,23 +140,37 @@ func WindowsDirectCommandLine(args []string) (string, error) {
 		if strings.Contains(arg, `"`) {
 			return "", fmt.Errorf("Windows command argument %s contains a double quote", debugString(arg))
 		}
-		if strings.Contains(arg, "%") {
-			return "", fmt.Errorf("Windows command argument %s contains a percent sign, which cmd.exe expands", debugString(arg))
-		}
 		if index > 0 {
 			line.WriteByte(' ')
 		}
-		line.WriteByte('"')
-		line.WriteString(arg)
-		// A backslash run before the closing quote would escape it.
-		trailing := len(arg) - len(strings.TrimRight(arg, `\`))
-		line.WriteString(strings.Repeat(`\`, trailing))
-		line.WriteByte('"')
+		writeWindowsArgument(&line, arg)
 	}
 	if count := utf8.RuneCountInString(line.String()); count > WindowsCmdMaxChars {
 		return "", fmt.Errorf("Windows command line is %d characters, over cmd.exe's limit of %d", count, WindowsCmdMaxChars)
 	}
 	return line.String(), nil
+}
+
+// writeWindowsArgument writes arg in double quotes, with each `%` outside them
+// as `^%`: `100% done` becomes `"100"^%" done"`.
+//
+// `cmd.exe` expands `%NAME%` before it reads quotes and carets. A `"` follows
+// every `%` written here, so the name it looks up starts with a quote, which
+// no variable's does, and a command line (unlike a batch file) keeps the text
+// of an unknown variable. `cmd.exe` then drops the caret, and the program's
+// argument parser joins the pieces into one argument.
+func writeWindowsArgument(line *strings.Builder, arg string) {
+	for index, piece := range strings.Split(arg, "%") {
+		if index > 0 {
+			line.WriteString("^%")
+		}
+		line.WriteByte('"')
+		line.WriteString(piece)
+		// A backslash run before the closing quote would escape it.
+		trailing := len(piece) - len(strings.TrimRight(piece, `\`))
+		line.WriteString(strings.Repeat(`\`, trailing))
+		line.WriteByte('"')
+	}
 }
 
 // powershellEncoded is script as PowerShell's `-EncodedCommand` takes it:
@@ -270,8 +285,8 @@ func SSHWindowsSystemTarCommandInHome(class SshTrafficClass, ssh *SshTarget, arg
 // WindowsDirectCommandLineInHome is WindowsDirectCommandLine after a change
 // into the profile directory.
 func WindowsDirectCommandLineInHome(args []string) (string, error) {
-	// The caller's arguments are validated (no `%`, `"` or line break) by the
-	// builder; the `%USERPROFILE%` here is the one expansion we want.
+	// The builder keeps `cmd.exe` from expanding the caller's arguments; the
+	// `%USERPROFILE%` here is the one expansion we want.
 	direct, err := WindowsDirectCommandLine(args)
 	if err != nil {
 		return "", err

@@ -1191,7 +1191,7 @@ func (c *Controller) ValidateMountSource(targetID string, source string, executo
 		default:
 			return "", false, fmt.Errorf("inspect resource source %s: %w", source, err)
 		}
-	case core.TargetTemplateSshPodman, core.TargetTemplateSshDocker, core.TargetTemplateSshAppleContainer, core.TargetTemplateSshNitro:
+	case core.TargetTemplateSshPodman, core.TargetTemplateSshDocker, core.TargetTemplateSshAppleContainer:
 		connection := templateSSH(target)
 		ssh := core.SshTargetFromSshConnection(&connection)
 		var err error
@@ -1199,6 +1199,10 @@ func (c *Controller) ValidateMountSource(targetID string, source string, executo
 		if err != nil {
 			return "", false, err
 		}
+	case core.TargetTemplateSshNitro:
+		// Provisioning starts a sandbox without its attached directories and
+		// says so (dropNitroHostDirectories), so none has to exist.
+		return "", false, nil
 	case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
 		return "", false, errors.New("resource attachments are unsupported for bare targets")
 	}

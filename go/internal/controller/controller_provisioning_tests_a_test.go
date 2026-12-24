@@ -232,6 +232,34 @@ func TestMacContainerAttachmentsAgreeInMountEditorAndLaunchPlan(t *testing.T) {
 	}
 }
 
+// A directory attached for a container target does not hold up a launch on a
+// Nitro target, whose host may not have it: nothing there reads it, and the
+// launch reports leaving it out.
+func TestNitroAcceptsAttachedDirectoriesItLeavesOut(t *testing.T) {
+	config := sshDockerRegistrationConfig()
+	docker, ok := config.Targets["docker"].(core.TargetTemplateSshDocker)
+	if !ok {
+		t.Fatalf("the docker target is %T", config.Targets["docker"])
+	}
+	config.Targets["nitro"] = core.TargetTemplateSshNitro{SSH: docker.SSH, ContainerTemplate: docker.ContainerTemplate}
+	controller := &Controller{Config: config, State: core.NewStateState()}
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{}, fmt.Errorf("unexpected command %s", command.Program)
+	}}
+	reason, found, err := controller.ValidateMountSource("nitro", "/opt/cache", executor)
+	if err != nil || found {
+		t.Fatalf("reason %q (%t), error %v", reason, found, err)
+	}
+
+	target, err := backendTarget(config.Targets["nitro"], nil, containerOverrides{})
+	requireNoError(t, err)
+	mounts := []core.AdditionalMount{{Source: "/opt/cache", Destination: "/mnt/cache", Access: core.MountAccessRo}}
+	notices := dropNitroHostDirectories(&target, &mounts)
+	if len(mounts) != 0 || len(notices) != 1 || !strings.Contains(notices[0], "/opt/cache") {
+		t.Fatalf("mounts %v, notices %q", mounts, notices)
+	}
+}
+
 func TestASourceThatCannotOverlayIsMountedReadOnlyAndReported(t *testing.T) {
 	skipWhereLocalPodmanSourcesAreNotProbed(t)
 	executor := probeExecutorAnswering("nfs")

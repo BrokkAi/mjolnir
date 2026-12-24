@@ -192,7 +192,7 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 					t.Fatal(err)
 				}
 			}
-			if err := core.AtomicWrite(filepath.Join(home, core.DshSdkProfilePatchPath), []byte(`- insert:
+			if err := core.AtomicWrite(filepath.Join(home, core.HarnessKindDsh.StagedUserPath(core.DshSdkPatchFile)), []byte(`- insert:
     - id: planted
       name: /workspace/planted.mjs
 - id: system-prompt
@@ -384,7 +384,7 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			}
 		case core.HarnessKindDsh:
 			var rows []map[string]any
-			data, err := os.ReadFile(filepath.Join(reviewer, core.DshSdkProfilePatchPath))
+			data, err := os.ReadFile(filepath.Join(reviewer, core.HarnessKindDsh.StagedUserPath(core.DshSdkPatchFile)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -409,7 +409,7 @@ func TestGuardianProfilesKeepLoginMaterialWithoutSessionHooksAndMCP(t *testing.T
 			// DSH runs a computed value as code, so it is refused, not copied.
 			for _, config := range []string{"{baseURL: !!js process.env.X}", "&self [*self]"} {
 				computed := t.TempDir()
-				if err := core.AtomicWrite(filepath.Join(computed, core.DshSdkProfilePatchPath),
+				if err := core.AtomicWrite(filepath.Join(computed, core.HarnessKindDsh.StagedUserPath(core.DshSdkPatchFile)),
 					[]byte("- id: llm-deepseek\n  config: "+config+"\n")); err != nil {
 					t.Fatal(err)
 				}

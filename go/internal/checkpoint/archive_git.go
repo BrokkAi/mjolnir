@@ -163,8 +163,12 @@ func HostGitArguments(arguments []string) []string {
 // by a native program as a glob, so `[` in a path made a pattern:
 // `git submodule update -- 'sub[0]'` initialized the module at sub0. Its
 // noglob option turns the expansion off.
+//
+// GIT_DIFF_OPTS is cleared because it overrides even an explicit number of
+// context lines, also in the patches `git stash apply` makes for itself, and
+// `git apply` refuses a patch without context.
 func hostGitEnvironment() []string {
-	environment := os.Environ()
+	environment := append(os.Environ(), "GIT_DIFF_OPTS=")
 	if runtime.GOOS != "windows" {
 		return environment
 	}
@@ -1750,19 +1754,48 @@ func selectGitHistory(runner GitCommandRunner, repository string, mode GitHistor
 // `git apply` accepts. The operation capture carries those paths, so both
 // patches leave them out and keep everything else, such as the files a merge
 // staged cleanly.
+//
+// Git reads the paths from standard input: as arguments, the names of a few
+// hundred outgrow the 32,767 characters Windows allows a command line
+// (#2308). It reads one path from each line and drops a carriage return at
+// the line's end, so a name it would change that way stays an argument.
+// Windows allows no such name.
 func patchCommand(arguments []string, unmergedPaths []string) GitCommand {
 	command := GitCommand{Arguments: slices.Clone(arguments)}
-	if len(unmergedPaths) > 0 {
-		command.Arguments = append(command.Arguments, "--")
+	if len(unmergedPaths) == 0 {
+		return command
 	}
+	var lines []byte
+	named := []string{"--"}
 	for _, path := range unmergedPaths {
-		command.Arguments = append(command.Arguments, ":(exclude,literal)"+path)
+		exclusion := ":(exclude,literal)" + path
+		if strings.Contains(path, "\n") || strings.HasSuffix(path, "\r") {
+			named = append(named, exclusion)
+		} else {
+			lines = append(lines, exclusion+"\n"...)
+		}
 	}
+	if len(lines) > 0 {
+		command.Arguments = append(command.Arguments, "--stdin")
+		command.Stdin = append([]byte("--\n"), lines...)
+	}
+	command.Arguments = append(command.Arguments, named...)
 	return command
 }
 
+// patchFormat is how both patches of a checkpoint are written, for
+// diff-index and diff-tree. `git diff` would follow the user's display
+// settings: diff.noprefix or color.ui=always make a patch `git apply`
+// refuses, and a textconv driver or diff.submodule=log one that restores
+// something else (#2315). The commands used here ignore those settings; the
+// flags cover submodule.<name>.ignore, which they do follow.
+var patchFormat = []string{"-p", "--binary", "--no-ext-diff", "--ignore-submodules=none"}
+
+// collectStagedPatch is the patch from HEAD to the index. As in `git diff`,
+// a file added with `git add -N` is not in the index yet.
 func collectStagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repository string, unmergedPaths []string, payloads capturePayloads[B]) (B, error) {
-	command := patchCommand([]string{"diff", "--binary", "--cached", "--no-ext-diff"}, unmergedPaths)
+	command := patchCommand(slices.Concat([]string{"diff-index", "--cached"}, patchFormat,
+		[]string{"-M", "--ita-invisible-in-index", "HEAD"}), unmergedPaths)
 	return payloads.git(runner, repository, command, "collect staged Git patch")
 }
 
@@ -1779,7 +1812,7 @@ func collectUnstagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repo
 	if err != nil {
 		return empty, err
 	}
-	command := GitCommand{Arguments: []string{"diff-tree", "-p", "--binary", "--no-renames", index, work}, Env: objects.env}
+	command := GitCommand{Arguments: slices.Concat([]string{"diff-tree"}, patchFormat, []string{"--no-renames", index, work}), Env: objects.env}
 	return payloads.git(runner, repository, command, "collect unstaged Git patch")
 }
 
@@ -1820,8 +1853,8 @@ func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []s
 	}
 	var changed []byte
 	for _, arguments := range [][]string{
-		{"diff", "--name-only", "-z", "--no-renames"},
-		{"diff", "--cached", "--name-only", "-z", "--no-renames"},
+		{"diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none"},
+		{"diff", "--cached", "--name-only", "-z", "--no-renames", "--ignore-submodules=none"},
 	} {
 		command := patchCommand(arguments, unmergedPaths)
 		listed, err := gitSuccess(runner, repository, &command, "list the changed tracked files")

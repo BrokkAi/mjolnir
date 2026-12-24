@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -281,8 +282,16 @@ func TestAWSCredentialProcessFixture(t *testing.T) {
 			os.Exit(1)
 		}
 		if release := os.Getenv("MJ_TEST_AWS_PROCESS_RELEASE"); release != "" {
-			for {
+			// The wait also ends once the directory or the test is gone.
+			owner, err := strconv.ParseUint(os.Getenv("MJ_TEST_AWS_PROCESS_OWNER"), 10, 32)
+			if err != nil {
+				os.Exit(1)
+			}
+			for client.ProcessIsAlive(uint32(owner)) {
 				if _, err := os.Stat(release); err == nil {
+					break
+				}
+				if _, err := os.Stat(filepath.Dir(release)); err != nil {
 					break
 				}
 				time.Sleep(10 * time.Millisecond)
@@ -417,7 +426,7 @@ func TestAWSCredentialProcessCancelledWait(t *testing.T) {
 	configPath, credentialsPath := awsProcessFixtureConfig(t)
 	dir := t.TempDir()
 	marker, release := filepath.Join(dir, "ran"), filepath.Join(dir, "release")
-	for key, value := range map[string]string{"AWS_CONFIG_FILE": configPath, "AWS_SHARED_CREDENTIALS_FILE": credentialsPath, "AWS_EC2_METADATA_DISABLED": "true", "AWS_ACCESS_KEY_ID": "", "AWS_SECRET_ACCESS_KEY": "", "AWS_SESSION_TOKEN": "", "MJ_TEST_MALFORMED_AWS_PROCESS": marker, "MJ_TEST_AWS_PROCESS_SUCCESS": "1", "MJ_TEST_AWS_PROCESS_RELEASE": release} {
+	for key, value := range map[string]string{"AWS_CONFIG_FILE": configPath, "AWS_SHARED_CREDENTIALS_FILE": credentialsPath, "AWS_EC2_METADATA_DISABLED": "true", "AWS_ACCESS_KEY_ID": "", "AWS_SECRET_ACCESS_KEY": "", "AWS_SESSION_TOKEN": "", "MJ_TEST_MALFORMED_AWS_PROCESS": marker, "MJ_TEST_AWS_PROCESS_SUCCESS": "1", "MJ_TEST_AWS_PROCESS_RELEASE": release, "MJ_TEST_AWS_PROCESS_OWNER": strconv.Itoa(os.Getpid())} {
 		t.Setenv(key, value)
 	}
 	profile := "process"
@@ -425,11 +434,21 @@ func TestAWSCredentialProcessCancelledWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = os.WriteFile(release, nil, 0600) }()
 	ownerCtx, cancelOwner := context.WithCancel(context.Background())
-	defer cancelOwner()
-	ownerDone := make(chan error, 1)
-	go func() { _, err := cfg.Credentials.Retrieve(ownerCtx); ownerDone <- err }()
+	// However the test ends, the retrievals and the processes they started end
+	// before the directory is removed.
+	var retrievals sync.WaitGroup
+	defer func() {
+		_ = os.WriteFile(release, nil, 0600)
+		cancelOwner()
+		retrievals.Wait()
+	}()
+	retrieve := func(ctx context.Context) <-chan error {
+		done := make(chan error, 1)
+		retrievals.Go(func() { _, err := cfg.Credentials.Retrieve(ctx); done <- err })
+		return done
+	}
+	ownerDone := retrieve(ownerCtx)
 	deadline := time.After(10 * time.Second)
 	var pid int
 	for {
@@ -448,8 +467,7 @@ func TestAWSCredentialProcessCancelledWait(t *testing.T) {
 		}
 	}
 	waiterCtx, cancelWaiter := context.WithCancel(context.Background())
-	waiterDone := make(chan error, 1)
-	go func() { _, err := cfg.Credentials.Retrieve(waiterCtx); waiterDone <- err }()
+	waiterDone := retrieve(waiterCtx)
 	cancelWaiter()
 	select {
 	case err := <-waiterDone:
@@ -462,8 +480,7 @@ func TestAWSCredentialProcessCancelledWait(t *testing.T) {
 	if !client.ProcessIsAlive(uint32(pid)) {
 		t.Fatal("cancelled waiter terminated the owner")
 	}
-	successorDone := make(chan error, 1)
-	go func() { _, err := cfg.Credentials.Retrieve(context.Background()); successorDone <- err }()
+	successorDone := retrieve(context.Background())
 	cancelOwner()
 	select {
 	case err := <-ownerDone:
@@ -521,8 +538,7 @@ func TestAWSCredentialProcessCancelledWait(t *testing.T) {
 	if err := os.Remove(release); err != nil {
 		t.Fatal(err)
 	}
-	refreshDone := make(chan error, 1)
-	go func() { _, err := cfg.Credentials.Retrieve(context.Background()); refreshDone <- err }()
+	refreshDone := retrieve(context.Background())
 	deadline = time.After(10 * time.Second)
 	for {
 		if _, err := os.Stat(marker); err == nil {
