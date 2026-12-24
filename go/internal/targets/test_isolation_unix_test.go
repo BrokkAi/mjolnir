@@ -57,7 +57,7 @@ func TestIsolatedTestTerminatesItsProcessGroupOnExit(t *testing.T) {
 	}()
 	NewIsolatedTest(TestName("targets::test_isolation::tests", name)).
 		Env(socket, socketPath).
-		Run()
+		Run(t)
 	sentinel, ok := <-accepted
 	if !ok {
 		t.FailNow()

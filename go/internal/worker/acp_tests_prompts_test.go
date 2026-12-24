@@ -238,12 +238,12 @@ func TestACodexUsageLimitEndsAsAQuotaStopWithAReadableWarning(t *testing.T) {
 	if stopReason != core.QuotaStopReason {
 		t.Fatalf("stop reason %q", stopReason)
 	}
-	if want := "prompt failed (usage limit reached): You’ve hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at Sep 29th, 2026 10:20 PM."; warning == nil || *warning != want {
+	if want := "prompt failed (usage limit reached): You’ve hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at Sep 29th, 2026 10:20 PM."; warning == nil || warning.English() != want {
 		t.Fatalf("warning %v, want %q", warning, want)
 	}
 	_, warning = promptErrorOutcome(core.HarnessKindCodex, limit, &diagnostic, diagnostic.Message)
 	if warning != nil {
-		t.Fatalf("duplicate warning %q", *warning)
+		t.Fatalf("duplicate warning %q", warning)
 	}
 
 	// Claude JSON-RPC errors use the same trusted provider diagnostic.
@@ -263,7 +263,7 @@ func TestACodexUsageLimitEndsAsAQuotaStopWithAReadableWarning(t *testing.T) {
 	if stopReason != promptErrorStopReason {
 		t.Fatalf("stop reason %q", stopReason)
 	}
-	if want := "prompt failed: Internal error (responseStreamDisconnected)"; warning == nil || *warning != want {
+	if want := "prompt failed: Internal error (responseStreamDisconnected)"; warning == nil || warning.English() != want {
 		t.Fatalf("warning %v, want %q", warning, want)
 	}
 
@@ -277,15 +277,15 @@ func TestACodexUsageLimitEndsAsAQuotaStopWithAReadableWarning(t *testing.T) {
 	if warning == nil {
 		t.Fatal("a warning that carries an auth code is never left out")
 	}
-	if !core.AuthFailureSignature(core.HarnessKindClaude, *warning) {
-		t.Fatal(*warning)
+	if !core.AuthFailureSignature(core.HarnessKindClaude, warning.English()) {
+		t.Fatal(warning)
 	}
 }
 
 func TestAnAuthRequiredPromptFailureCarriesTheCredentialMarker(t *testing.T) {
 	authErr := acpTestsRPCError(-32000, "Authentication required", nil)
 	authDiagnostic := core.TurnDiagnosticFromACP(core.HarnessKindClaude, authErr)
-	auth := promptFailureWarning(core.HarnessKindClaude, authErr, &authDiagnostic)
+	auth := promptFailureWarning(core.HarnessKindClaude, authErr, &authDiagnostic).English()
 	if !strings.Contains(auth, "prompt failed") {
 		t.Fatal(auth)
 	}
@@ -295,7 +295,7 @@ func TestAnAuthRequiredPromptFailureCarriesTheCredentialMarker(t *testing.T) {
 
 	otherErr := acpTestsRPCError(rpcCodeInternalError, "Internal error", nil)
 	otherDiagnostic := core.TurnDiagnosticFromACP(core.HarnessKindClaude, otherErr)
-	other := promptFailureWarning(core.HarnessKindClaude, otherErr, &otherDiagnostic)
+	other := promptFailureWarning(core.HarnessKindClaude, otherErr, &otherDiagnostic).English()
 	if !strings.Contains(other, "prompt failed") {
 		t.Fatal(other)
 	}
@@ -393,7 +393,7 @@ func TestAUsageLimitSentAsAuthRequiredIsLabelledAUsageLimit(t *testing.T) {
 		"purchase extra usage or upgrade your plan: "+
 		"https://www.kimi.com/membership/subscription?tab=quota", nil)
 	diagnostic := core.TurnDiagnosticFromACP(core.HarnessKindKimi, limit)
-	label := promptFailureWarning(core.HarnessKindKimi, limit, &diagnostic)
+	label := promptFailureWarning(core.HarnessKindKimi, limit, &diagnostic).English()
 	if !strings.HasPrefix(label, "prompt failed (usage limit reached): Authentication required: 403") {
 		t.Fatal(label)
 	}

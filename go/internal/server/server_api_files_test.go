@@ -105,7 +105,7 @@ func globalLogInIsolatedChild(t *testing.T, module, test string, handler slog.Ha
 		targets.NewIsolatedTest(targets.TestName(module, test)).
 			Env(globalLogChild, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return false
 	}
 	slog.SetDefault(slog.New(handler))

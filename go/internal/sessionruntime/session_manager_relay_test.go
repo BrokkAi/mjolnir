@@ -37,7 +37,7 @@ func smRunInIsolatedChild(t *testing.T, marker string, test string) {
 	targets.NewIsolatedTest(targets.TestName("session_manager::tests", test)).
 		Env(marker, "1").
 		IsolatedStore(t.TempDir()).
-		Run()
+		Run(t)
 }
 
 // smRelayRoot is a relay root for a test that drops or detaches its own

@@ -649,16 +649,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionLoadArchivedHits:
 		spawnWikiHits(action.WikiID, action.Query, action.UserOnly, c.dashboardIoTx)
 	case tui.DashboardActionRestoreArchivedSession:
-		c.dashboard.SetNotice(l10n.T("Restoring the archived session…"))
-		spawnDashboardRestoreSession(client.WikiRestoreRequest{
-			WikiID:             action.WikiID,
-			WorkspaceID:        action.WorkspaceID,
-			ProfileID:          action.ProfileID,
-			TargetTemplateID:   action.TargetTemplateID,
-			ProjectDirectory:   nil,
-			AdditionalMounts:   []core.AdditionalMount{},
-			ResourceAllocation: nil,
-		}, action, c.dashboardIoTx, c.lifecycleUpdatesTx, c.criticalOperations)
+		startArchiveRestore(c, action)
 	case tui.DashboardActionImportSession:
 		if _, ok := c.dashboard.ActiveWorkspaceID(); !ok {
 			c.dashboard.SetNotice(l10n.T("Select a workspace before importing a session."))
@@ -1410,6 +1401,23 @@ func failCreateSessionPreflight(c *dashboardContext, failure string) {
 	generation := c.dashboard.SessionPreflightGeneration()
 	c.dashboard.ApplyRemoteSessionPreflight(generation, nil, errors.New(failure))
 	c.dashboard.SetFailureNotice(failure)
+}
+
+func startArchiveRestore(c *dashboardContext, action tui.DashboardActionRestoreArchivedSession) {
+	c.dashboard.SetNotice(l10n.T("Restoring the archived session…"))
+	spawnDashboardRestoreSession(archiveRestoreRequest(action), action, c.dashboardIoTx, c.lifecycleUpdatesTx, c.criticalOperations)
+}
+
+func archiveRestoreRequest(action tui.DashboardActionRestoreArchivedSession) client.WikiRestoreRequest {
+	return client.WikiRestoreRequest{
+		WikiID:             action.WikiID,
+		WorkspaceID:        action.WorkspaceID,
+		ProfileID:          action.ProfileID,
+		TargetTemplateID:   action.TargetTemplateID,
+		ProjectDirectory:   nil,
+		AdditionalMounts:   action.AdditionalMounts,
+		ResourceAllocation: action.ResourceAllocation,
+	}
 }
 
 func startSessionLaunch(c *dashboardContext, action tui.DashboardAction) {

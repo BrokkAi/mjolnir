@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -40,7 +41,7 @@ func TestClaudeRecoveryChecksTheLaunchDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := testRuntimeStateLoadingTheStore(t)
-	decideWorkComplete(t, id, store.WorkCompleteStateOpen, 7)
+	decideWorkComplete(t, id, store.WorkCompleteStateOpen, 7, 2*time.Hour)
 	offer := func() bool {
 		return state.offerDeadWorkerPark(t.Context(), id, record.Target, core.ProcessExecutor{}) != nil
 	}

@@ -225,3 +225,29 @@ func TestRelayEventsVerifyAndTravelAsWrittenWhenAFloatRereadsDifferently(t *test
 		}
 	}
 }
+
+// A warning's words were added without a relay protocol gate, which holds only
+// while a reader that does not know an observation's field drops it, checks
+// the digest over the bytes it read, and passes those bytes on.
+func TestAWarningWithAFieldTheReaderDoesNotKnowVerifiesAndTravelsAsWritten(t *testing.T) {
+	observation := json.RawMessage(`{"type":"warning","data":{"message":"disk is nearly full","later":{"format":"disk is %s","args":[{"m":{"format":"nearly full"}}]}}}`)
+	event := RelayEvent{Format: RelayEventFormatV2, Ordinal: 1, RecordedAtMs: 100}
+	digest, err := relayEventDigestOver(&event, observation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := `{"format":2,"ordinal":1,"digest":"` + digest + `","recorded_at_ms":100,"observation":` + string(observation) + `}`
+	var read RelayEvent
+	if err := json.Unmarshal([]byte(written), &read); err != nil {
+		t.Fatal(err)
+	}
+	if warning, ok := read.Observation.(RelayObservationWarning); !ok || warning.Message != "disk is nearly full" {
+		t.Fatalf("the warning read back as %+v", read.Observation)
+	}
+	if err := ValidateRelayEventSelf(&read); err != nil {
+		t.Fatal(err)
+	}
+	if passed, err := json.Marshal(read); err != nil || string(passed) != written {
+		t.Fatalf("the event travels as %s (%v), want %s", passed, err, written)
+	}
+}

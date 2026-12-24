@@ -169,7 +169,7 @@ func (d *DashboardState) wizardSizeWarning(wizard WizardDraft, size core.Session
 		return ""
 	}
 	targetID := wizard.TargetID(d)
-	_, isNew := wizard.RememberContainerSize()
+	isNew := wizard.StartsNewSession()
 	refusal := ""
 	if isNew || !wizard.ResourceEditor().edited {
 		refusal = belowMinimumSize(container)

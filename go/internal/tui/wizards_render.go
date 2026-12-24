@@ -296,7 +296,7 @@ func stepCounter[W WizardDraft](position int, total int, targetHidden bool, wiza
 		return 0
 	}
 	profileHidden := wizard.ProfileStepSkipped()
-	reviewHidden := profileHidden && targetHidden
+	reviewHidden := profileHidden && targetHidden && !draftNeedsReview(wizard)
 	skipped := count(profileHidden) + count(targetHidden) + count(reviewHidden)
 	before := count(profileHidden && position > 1) + count(targetHidden && position > 2)
 	return fmt.Sprintf("%d/%d", position-before, total-skipped)
@@ -398,18 +398,19 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 			area,
 			dashboard,
 			ReviewWizardView{
-				worktree:     worktree,
-				profileID:    wizard.selectedProfileLabel(dashboard),
-				projectLabel: projectLabel,
-				project:      project,
-				projectNote:  projectNote,
-				targetID:     targetID,
-				allocation:   size,
-				sizeNote:     dashboard.defaultSizeNote(wizard),
-				sizeWarning:  dashboard.wizardSizeWarning(wizard, size),
-				mounts:       &wizard.mounts,
-				title:        title,
-				submitLabel:  submitLabel,
+				worktree:      worktree,
+				profileID:     wizard.selectedProfileLabel(dashboard),
+				projectLabel:  projectLabel,
+				project:       project,
+				projectNote:   projectNote,
+				targetID:      targetID,
+				allocation:    size,
+				sizeNote:      dashboard.defaultSizeNote(wizard),
+				sizeWarning:   dashboard.wizardSizeWarning(wizard, size),
+				mountsWarning: dashboard.leftOutMountsWarning(wizard),
+				mounts:        &wizard.mounts,
+				title:         title,
+				submitLabel:   submitLabel,
 				submitEnabled: (!rawProject || hasOptions || wizard.remotePreflightError != nil) &&
 					!subagentError,
 				subagents:               wizard.subagents,
@@ -865,8 +866,10 @@ type ReviewWizardView struct {
 	allocation core.SessionResourceAllocation
 	// sizeNote says where a default allocation comes from, and sizeWarning
 	// that the host has no room for it; empty when there is nothing to say.
-	sizeNote           string
-	sizeWarning        string
+	sizeNote    string
+	sizeWarning string
+	// mountsWarning names the attached directories this launch leaves out.
+	mountsWarning      string
 	mounts             *MountWizard
 	title              string
 	submitLabel        string
@@ -957,6 +960,9 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	}
 	if view.sizeWarning != "" {
 		lines = append(lines, blank, chat.StyledLine(view.sizeWarning, warning))
+	}
+	if view.mountsWarning != "" {
+		lines = append(lines, blank, chat.StyledLine(view.mountsWarning, warning))
 	}
 	if moving && view.crossHarness {
 		lines = append(lines, blank, chat.StyledLine(l10n.T("Lossy: text only; tool calls + reasoning dropped."), warning))
@@ -1708,6 +1714,7 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			addMachineNote:    addMachineNote,
 			allocation:        size,
 			sizeNote:          sizeNote,
+			mountsWarning:     dashboard.leftOutMountsWarning(wizard),
 			mounts:            &wizard.mounts,
 			title:             reviewTitle,
 			submitLabel:       submitLabel,

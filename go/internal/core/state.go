@@ -932,6 +932,35 @@ func (c WorkerClock) Latest(workerMs int64) int64 {
 	return SaturatingAddInt64(workerMs, c.latest)
 }
 
+// OnThisClock is the state with the times that are judged against this host's
+// clock placed on it: when the harness was last heard from, and since when the
+// session is idle. Each is the latest it can have been, so a silence or an idle
+// time reads short by at most the time the answer took, never long. It is
+// applied once, where a worker's state arrives; a state that is not sent again
+// keeps its times.
+func (s RelayOperationalState) OnThisClock(clock WorkerClock) RelayOperationalState {
+	latest := func(at *int64) *int64 {
+		if at == nil {
+			return nil
+		}
+		local := clock.Latest(*at)
+		return &local
+	}
+	var converted func(ActivityState) ActivityState
+	converted = func(activity ActivityState) ActivityState {
+		activity.LastActivityAtMs = latest(activity.LastActivityAtMs)
+		if activity.LastKnown != nil {
+			known := converted(*activity.LastKnown)
+			activity.LastKnown = &known
+		}
+		return activity
+	}
+	s.LastACPActivityAtMs = latest(s.LastACPActivityAtMs)
+	s.IdleSinceMs = latest(s.IdleSinceMs)
+	s.Activity = converted(s.Activity)
+	return s
+}
+
 // ManagedSessionSnapshot is a materialized session paired with the live
 // worker's relay state. The session manager hands this to every reader that
 // needs both the durable projection and the connection's operational status.

@@ -892,8 +892,10 @@ func TestHarnessReadsOneMiseConfigurationWhateverItsHomes(t *testing.T) {
 }
 
 // Hard-won: #2225: a staged XDG_DATA_HOME hid the account's mise tools from OpenCode and Muse sessions.
+// Hard-won: #2254: a container session read the pins under the container's own HOME but not the tools installed there.
 func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.T) {
 	const projectTools = "/var/lib/hel/mise"
+	const sharedInstalls = "container/.local/share/mise/installs"
 	empty, baked := "", "/opt/mise"
 	for _, test := range []struct {
 		name   string
@@ -903,6 +905,14 @@ func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.
 		image    *string
 		loginXDG string
 		want     string
+		// containerTools are mise's installed tools under the container's
+		// own HOME, which it finds through sharedInstalls.
+		containerTools bool
+		// imageShared is the image's MISE_SHARED_INSTALL_DIRS.
+		imageShared string
+		wantShared  string
+		// grok runs Grok, which has no staged XDG directories.
+		grok bool
 	}{
 		{name: "bare target", bare: true, want: "login/.local/share/mise"},
 		{name: "login data home", bare: true, loginXDG: "/data", want: "/data/mise"},
@@ -914,14 +924,36 @@ func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.
 		{name: "empty value with a recipe", recipe: true, image: &empty, want: projectTools},
 		{name: "image value", image: &baked, want: baked},
 		{name: "image value with a recipe", recipe: true, image: &baked, want: baked},
+		{name: "container tools", containerTools: true, want: "login/.local/share/mise", wantShared: sharedInstalls},
+		{name: "container tools for Grok", containerTools: true, grok: true, wantShared: sharedInstalls},
+		// mise would report the recipe's tools as present and never create
+		// the shims this session has on PATH.
+		{name: "container tools with a recipe", containerTools: true, recipe: true, want: projectTools},
+		{name: "container tools with an image value", containerTools: true, image: &baked, want: baked},
+		{name: "container tools with shared directories", containerTools: true, imageShared: "/shared",
+			want: "login/.local/share/mise", wantShared: "/shared"},
+		{name: "launcher home of a bare target", containerTools: true, bare: true, want: "login/.local/share/mise"},
+		{name: "login data home in the container's", containerTools: true, loginXDG: "container/.local/share",
+			want: "container/.local/share/mise"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
+			inRoot := func(path string) string {
+				if strings.HasPrefix(path, "login/") || strings.HasPrefix(path, "container/") {
+					return root + "/" + path
+				}
+				return path
+			}
 			home := filepath.Join(root, "staged", "opencode")
 			checkout, bin := filepath.Join(root, "checkout"), filepath.Join(root, "bin")
 			workerRoot := filepath.Join(root, "worker")
 			for _, directory := range []string{filepath.Join(root, "login"), home, checkout, bin, workerRoot} {
 				if err := os.MkdirAll(directory, 0o777); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.containerTools {
+				if err := os.MkdirAll(filepath.Join(inRoot(sharedInstalls), "jq", "1.7.1"), 0o777); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -939,10 +971,13 @@ func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.
 				"MJ_INSTANCE": "mise-data-2225", "HOME": filepath.Join(root, "login"), "PATH": bin + ":/usr/bin:/bin",
 			}
 			if test.loginXDG != "" {
-				target["XDG_DATA_HOME"] = test.loginXDG
+				target["XDG_DATA_HOME"] = inRoot(test.loginXDG)
 			}
-			environment := map[string]any{
-				"XDG_CONFIG_HOME": filepath.Join(root, "staged"), "XDG_DATA_HOME": filepath.Join(home, ".data"),
+			harness, stagedData := "open-code", filepath.Join(home, ".data")
+			environment := map[string]any{"XDG_CONFIG_HOME": filepath.Join(root, "staged"), "XDG_DATA_HOME": stagedData}
+			if test.grok {
+				harness, stagedData = "grok", ""
+				environment = map[string]any{"GROK_HOME": home}
 			}
 			if !test.bare {
 				roots, err := json.Marshal([]string{checkout})
@@ -954,18 +989,20 @@ func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.
 			seen := filepath.Join(root, "seen")
 			config := filepath.Join(root, "launch.json")
 			writeJSON(t, config, map[string]any{
-				"session_id": stopTestSession, "harness": "open-code",
+				"session_id": stopTestSession, "harness": harness,
 				"seed_image_environment": !test.bare,
 				"bridge_command":         "/bin/sh",
-				"bridge_args":            []string{"-c", `printf '%s\n%s\n' "$XDG_DATA_HOME" "$MISE_DATA_DIR" >"$1"`, "sh", seen},
-				"environment":            environment,
-				"target_environment":     target,
-				"cwd":                    checkout, "execution_policy": "configured_approvals",
+				"bridge_args": []string{"-c",
+					`printf '%s\n' "$XDG_DATA_HOME" "$MISE_DATA_DIR" "$MISE_SHARED_INSTALL_DIRS" "${MJ_CONTAINER_HOME-unset}" >"$1"`, "sh", seen},
+				"environment":        environment,
+				"target_environment": target,
+				"cwd":                checkout, "execution_policy": "configured_approvals",
 				"harness_home": home,
 			})
 			stageWorkers(t, workerRoot)
 			// Unset what this test's own shell may export.
-			arguments := []string{"-u", "XDG_DATA_HOME", "-u", "MISE_DATA_DIR", "HOME=" + filepath.Join(root, "container")}
+			arguments := []string{"-u", "XDG_DATA_HOME", "-u", "MISE_DATA_DIR", "MISE_SHARED_INSTALL_DIRS=" + test.imageShared,
+				"HOME=" + filepath.Join(root, "container")}
 			if test.image != nil {
 				arguments = append(arguments, "MISE_DATA_DIR="+*test.image)
 			}
@@ -980,8 +1017,9 @@ func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.
 			if err != nil {
 				t.Fatalf("the harness never started: %v: %s", err, output.Stderr)
 			}
-			want := strings.Replace(test.want, "login/", filepath.Join(root, "login")+"/", 1)
-			if expected := filepath.Join(home, ".data") + "\n" + want + "\n"; string(got) != expected {
+			// The container's HOME is the worker's own knowledge.
+			expected := strings.Join([]string{stagedData, inRoot(test.want), inRoot(test.wantShared), "unset", ""}, "\n")
+			if string(got) != expected {
 				t.Fatalf("harness environment %q, want %q", got, expected)
 			}
 		})
