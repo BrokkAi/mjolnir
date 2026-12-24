@@ -20,7 +20,11 @@ import (
 // stages anything itself, so every directory listed belonged to a daemon that
 // is gone.
 func leftoverStaging() []string {
-	directory := core.CurrentDataLayout().StagingDir()
+	directory, err := core.SecretStagingDir()
+	if err != nil {
+		slog.Warn("could not locate what an earlier daemon staged; the next start tries again", "error", err)
+		return nil
+	}
 	entries, err := os.ReadDir(directory)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
@@ -45,7 +49,7 @@ func removeLeftoverStaging(ctx context.Context, executor core.CommandExecutor, l
 	if len(leftovers) == 0 {
 		return
 	}
-	started, count := time.Now(), len(leftovers)
+	started, removed := time.Now(), 0
 	for delay := time.Second; ; delay = min(2*delay, time.Minute) {
 		running, ok := workerlaunch.RunningProcessArguments(executor)
 		if !ok {
@@ -56,11 +60,16 @@ func removeLeftoverStaging(ctx context.Context, executor core.CommandExecutor, l
 			if slices.ContainsFunc(running, func(arguments string) bool { return strings.Contains(arguments, path) }) {
 				return false
 			}
-			core.RemoveAllLeftover(path, core.LeftoverSecret)
+			// A failure is reported there, and the next start tries again.
+			if core.RemoveAllLeftover(path, core.LeftoverSecret) {
+				removed++
+			}
 			return true
 		})
 		if len(leftovers) == 0 {
-			slog.Info("cleared what an earlier daemon staged", "count", count, "elapsed", time.Since(started))
+			if removed > 0 {
+				slog.Info("cleared what an earlier daemon staged", "count", removed, "elapsed", time.Since(started))
+			}
 			return
 		}
 		slog.Debug("a process still uses what an earlier daemon staged", "count", len(leftovers), "retry_in", delay)

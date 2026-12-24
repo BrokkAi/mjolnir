@@ -123,6 +123,12 @@ func AntigravityUsageQuery(ctx context.Context, home string, environment map[str
 		"XDG_DATA_HOME="+filepath.Join(staged, "data"),
 	)
 	command.Dir = staged
+	if runtime.GOOS != "windows" {
+		// agy can outlive a daemon that is killed (#2272). Its name shows the
+		// next daemon that the staged home is still in use. On Windows it ends
+		// with the daemon's job object.
+		command.Args[0] = filepath.Join(staged, "agy")
+	}
 	output, err := core.Capture(ctx, command)
 	if err != nil {
 		return nil, fmt.Errorf("run agy /usage: %w", err)
