@@ -339,7 +339,11 @@ func TestAResultReportedUnderAFreshFailureIsLogged(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	dashboard.ShowLaunchFailure("failed", nil)
 	failure, _ := dashboard.Notice()
+	drawn := dashboard.notices.Generation()
 	dashboard.SetNotice("Imported codex session native.")
+	if dashboard.notices.Generation() == drawn {
+		t.Error("an open log is not drawn again")
+	}
 	if notice, _ := dashboard.Notice(); notice != failure {
 		t.Errorf("the bar shows %q", notice)
 	}

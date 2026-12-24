@@ -1785,9 +1785,8 @@ type NoticeSlot struct {
 	// lastID is the newest id given out; ids are never used again.
 	lastID            NoticeID
 	persistentFailure *string
-	// generation is bumped when the displayed text changes, so a dirty-gated
-	// renderer can tell that the bar moved without keeping a copy of its
-	// text.
+	// generation is bumped when the displayed text or the log changes, so a
+	// dirty-gated renderer can tell without keeping a copy of either.
 	generation uint64
 	// history is the last NoticeHistory notices, oldest first, so a burst of
 	// background failures that overwrote each other can still be read.
@@ -1899,6 +1898,8 @@ func (n Notices) Set(notice string) NoticeID {
 	defer unlock()
 	if slot.notice != nil && slot.notice.protected && n.Now().Sub(slot.notice.setAt) < NoticeMinimumDisplay {
 		slot.record(&Notice{text: text, setAt: n.Now()})
+		// An open log shows it.
+		slot.generation++
 		return 0
 	}
 	id := slot.nextID()
@@ -2068,8 +2069,8 @@ func (n Notices) SetPersistentFailure(err *string) {
 	slot.generation++
 }
 
-// Generation counts displayed-text changes to the shared slot. A renderer
-// that records this with each frame can tell that the bar changed since it
+// Generation counts changes to the shared slot's text and log. A renderer
+// that records this with each frame can tell that either changed since it
 // last drew, which is what keeps a notice set by background work from being
 // missed by a dirty-gated draw.
 func (n Notices) Generation() uint64 {
