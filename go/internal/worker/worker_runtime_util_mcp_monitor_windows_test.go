@@ -184,7 +184,7 @@ func TestWindowsBlockedMonitorResolutionDoesNotBlockStop(t *testing.T) {
 	}
 	defer guard.Shutdown()
 	arguments := jsonvalue.Object{{Key: "description", Value: "test"}, {Key: "command", Value: "while :; do :; done"}, {Key: "persistent", Value: true}}
-	first, err := utilMCPMonitorStart(guard.service, arguments)
+	first, err := utilMCPMonitorStart(guard.service.ctx, guard.service, arguments)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestWindowsBlockedMonitorResolutionDoesNotBlockStop(t *testing.T) {
 	guard.service.monitorBeforeResolve = gate
 	guard.service.monitorBeforeResolveMu.Unlock()
 	started := make(chan error, 1)
-	go func() { _, err := utilMCPMonitorStart(guard.service, arguments); started <- err }()
+	go func() { _, err := utilMCPMonitorStart(guard.service.ctx, guard.service, arguments); started <- err }()
 	select {
 	case <-gate.reached:
 	case <-time.After(10 * time.Second):
@@ -259,7 +259,7 @@ func TestWindowsMonitorDiscoveryDoesNotHoldCheckpointAndShutdownKillsIt(t *testi
 	t.Cleanup(guard.Shutdown)
 	started := make(chan error, 1)
 	go func() {
-		_, err := utilMCPMonitorStart(guard.service, jsonvalue.Object{{Key: "description", Value: "blocked"}, {Key: "command", Value: "echo hello"}})
+		_, err := utilMCPMonitorStart(guard.service.ctx, guard.service, jsonvalue.Object{{Key: "description", Value: "blocked"}, {Key: "command", Value: "echo hello"}})
 		started <- err
 	}()
 	deadline := time.After(10 * time.Second)

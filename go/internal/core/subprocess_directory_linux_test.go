@@ -34,6 +34,16 @@ pwd -P; cat; printf '%s\n' "$0" "$@"; ls /dev/fd/ | wc -l; ulimit -n; trap; env 
 		"is relative": func() *exec.Cmd { return exec.Command("./shell", "-c", describe) },
 		"has no env":  func() *exec.Cmd { c := exec.Command("/usr/bin/env"); c.Env = []string{}; return c },
 		"has own env": func() *exec.Cmd { c := exec.Command("/usr/bin/env"); c.Env = []string{"A=\xfe", "A=" + big}; return c },
+		"has a big env": func() *exec.Cmd {
+			c := exec.Command("/usr/bin/env")
+			c.Env = []string{"A=" + big, "B=" + big}
+			return c
+		},
+		"configures Go": func() *exec.Cmd {
+			c := exec.Command("/bin/sh", "-c", "env")
+			c.Env = []string{"GODEBUG=inittrace=1"}
+			return c
+		},
 		"is missing":  func() *exec.Cmd { return exec.Command(filepath.Join(directory, "missing")) },
 		"is no file":  func() *exec.Cmd { return exec.Command(directory) },
 		"nowhere":     func() *exec.Cmd { c := exec.Command("/bin/sh"); c.Dir = filepath.Join(directory, "gone"); return c },

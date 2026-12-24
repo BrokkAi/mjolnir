@@ -3,6 +3,7 @@ package core
 import (
 	"cmp"
 	"context"
+	"encoding/gob"
 	"fmt"
 	"io"
 	"io/fs"
@@ -16,8 +17,7 @@ import (
 )
 
 // enterDirectoryName is the argv[0] that makes this program, run again, enter
-// a directory and then become another program. It is not a variable, because
-// that program gets this process's environment as it is.
+// a directory and then become another program.
 const enterDirectoryName = "mj-enter-directory"
 
 // directoryEntered is what this program reports before it becomes the other
@@ -55,24 +55,40 @@ func SpawnChildInDirectory(ctx context.Context, command *exec.Cmd) error {
 		return err
 	}
 	defer reportRead.Close() //nolint:errcheck // pipe end: closing it cannot lose data
-	path, args, environment, directory, files := command.Path, command.Args, command.Env, command.Dir, command.ExtraFiles
+	environmentRead, environmentWrite, err := os.Pipe()
+	if err != nil {
+		_ = reportWrite.Close()
+		return err
+	}
+	path, args, asked, directory, files := command.Path, command.Args, command.Env, command.Dir, command.ExtraFiles
 	argv := args
 	if len(argv) == 0 {
 		argv = []string{path}
 	}
 	// Environ adds PWD where Start would, so it comes before Dir is cleared.
-	command.Env = command.Environ()
+	target := command.Environ()
+	// The command's variables, such as GODEBUG, must not change what this
+	// program does or prints, so they go through a pipe.
+	command.Env = []string{}
 	command.Args = append([]string{enterDirectoryName, strconv.Itoa(3 + len(files)), directory, path}, argv...)
 	command.Path, command.Dir = spawnDetachedProgram(), ""
-	command.ExtraFiles = append(slices.Clip(files), reportWrite)
+	command.ExtraFiles = append(slices.Clip(files), reportWrite, environmentRead)
 	err = SpawnChild(command)
-	command.Path, command.Args, command.Env, command.Dir, command.ExtraFiles = path, args, environment, directory, files
+	command.Path, command.Args, command.Env, command.Dir, command.ExtraFiles = path, args, asked, directory, files
 	_ = reportWrite.Close()
+	_ = environmentRead.Close()
 	if err != nil {
+		_ = environmentWrite.Close()
 		// Not wrapped: a caller must not take a missing helper for a missing
 		// command.
 		return fmt.Errorf("start the process that enters %s: %v", directory, err)
 	}
+	// The child reads all of it before it enters the directory. A child that
+	// ends earlier closes the pipe and reports, or is seen to have ended.
+	go func() {
+		_ = gob.NewEncoder(environmentWrite).Encode(target)
+		_ = environmentWrite.Close()
+	}()
 	defer context.AfterFunc(ctx, func() { _ = reportRead.SetReadDeadline(time.Now()) })()
 	report, err := io.ReadAll(reportRead)
 	if err != nil {
@@ -99,9 +115,17 @@ func runEnterDirectory() {
 		os.Exit(1)
 	}
 	directory, program, argv := os.Args[2], os.Args[3], os.Args[4:]
-	// The report ends when the command starts.
+	// The command gets neither pipe, so the report ends when it starts.
 	syscall.CloseOnExec(reportFD)
+	syscall.CloseOnExec(reportFD + 1)
 	report := os.NewFile(uintptr(reportFD), "enter directory report")
+	var environment []string
+	// gob keeps every byte of a variable; JSON would replace those that are not
+	// UTF-8.
+	if err := gob.NewDecoder(os.NewFile(uintptr(reportFD+1), "command environment")).Decode(&environment); err != nil {
+		reportSpawnFailure(report, fmt.Errorf("read the command's environment: %w", err))
+		os.Exit(1)
+	}
 	if err := os.Chdir(directory); err != nil {
 		reportSpawnFailure(report, err)
 		os.Exit(1)
@@ -111,7 +135,7 @@ func runEnterDirectory() {
 	if _, err := io.WriteString(report, directoryEntered); err != nil {
 		os.Exit(1)
 	}
-	err = syscall.Exec(program, argv, os.Environ())
+	err = syscall.Exec(program, argv, environment)
 	reportSpawnFailure(report, &fs.PathError{Op: "fork/exec", Path: program, Err: err})
 	os.Exit(1)
 }

@@ -126,7 +126,7 @@ func TestQuiescenceMonitorSpawnCrossingCutWaitsAndSpoilsIt(t *testing.T) {
 	}
 	startedMonitor := make(chan started, 1)
 	go func() {
-		result, err := utilMCPMonitorStart(guard.service, jsonvalue.Object{
+		result, err := utilMCPMonitorStart(guard.service.ctx, guard.service, jsonvalue.Object{
 			{Key: "description", Value: "cut race"},
 			{Key: "command", Value: "sleep 30"},
 			{Key: "persistent", Value: true},
@@ -197,7 +197,7 @@ func TestQuiescenceMonitorRefusesExistingBarrierAndClosedGate(t *testing.T) {
 		{Key: "command", Value: "touch should-not-exist"},
 		{Key: "persistent", Value: true},
 	}
-	if _, err := utilMCPMonitorStart(guard.service, arguments); err == nil || !strings.Contains(err.Error(), "checkpoint barrier is active") {
+	if _, err := utilMCPMonitorStart(guard.service.ctx, guard.service, arguments); err == nil || !strings.Contains(err.Error(), "checkpoint barrier is active") {
 		t.Fatalf("a monitor start behind a barrier: %v", err)
 	}
 	if !RelayReadValue(relay, func(state *DurableRelay) bool {
@@ -214,7 +214,7 @@ func TestQuiescenceMonitorRefusesExistingBarrierAndClosedGate(t *testing.T) {
 		state.setQuiescedOperation(&operation)
 		return struct{}{}
 	})
-	if _, err := utilMCPMonitorStart(guard.service, arguments); err == nil || !strings.Contains(err.Error(), "relay session is quiescing") {
+	if _, err := utilMCPMonitorStart(guard.service.ctx, guard.service, arguments); err == nil || !strings.Contains(err.Error(), "relay session is quiescing") {
 		t.Fatalf("a monitor start in a quiescing relay: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "should-not-exist")); err == nil {
@@ -237,7 +237,7 @@ func TestUtilMcpMonitorStopDrainsEscapedDescendantPipes(t *testing.T) {
 	root := t.TempDir()
 	guard := utilMCPTestService(t, root, utilMCPTestRelay(t, root), newDispatchWakeChannel())
 	defer guard.Shutdown()
-	result, err := utilMCPMonitorStart(guard.service, jsonvalue.Object{
+	result, err := utilMCPMonitorStart(guard.service.ctx, guard.service, jsonvalue.Object{
 		{Key: "description", Value: "escaped pipes"},
 		{Key: "command", Value: `python3 -c 'import os,time; os.setsid(); open("escaped.pid","w").write(str(os.getpid())); time.sleep(30)' & wait`},
 		{Key: "persistent", Value: true},
@@ -292,7 +292,7 @@ func TestUtilMcpMonitorStopAndDropKillDescendants(t *testing.T) {
 		if mode == 2 {
 			command = "sleep 30 & echo $! > descendant.pid"
 		}
-		result, err := utilMCPMonitorStart(guard.service, jsonvalue.Object{
+		result, err := utilMCPMonitorStart(guard.service.ctx, guard.service, jsonvalue.Object{
 			{Key: "description", Value: "descendant"},
 			{Key: "command", Value: command},
 			{Key: "persistent", Value: true},
@@ -355,7 +355,7 @@ func TestUtilMcpShutdownJoinsPersistentMonitorProcessGroups(t *testing.T) {
 	root := t.TempDir()
 	guard := utilMCPTestService(t, root, utilMCPTestRelay(t, root), newDispatchWakeChannel())
 	defer guard.Shutdown()
-	if _, err := utilMCPMonitorStart(guard.service, jsonvalue.Object{
+	if _, err := utilMCPMonitorStart(guard.service.ctx, guard.service, jsonvalue.Object{
 		{Key: "description", Value: "persistent"},
 		{Key: "command", Value: "echo $$ > leader.pid; exec tail -f /dev/null"},
 		{Key: "persistent", Value: true},
@@ -399,7 +399,7 @@ func TestUtilMcpShutdownEndsAMonitorThatIsNotListedYet(t *testing.T) {
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		if _, err := utilMCPMonitorStart(guard.service, jsonvalue.Object{
+		if _, err := utilMCPMonitorStart(guard.service.ctx, guard.service, jsonvalue.Object{
 			{Key: "description", Value: "late"},
 			{Key: "command", Value: "echo $$ > new.pid; mv new.pid leader.pid; exec tail -f /dev/null"},
 			{Key: "persistent", Value: true},

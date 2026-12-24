@@ -93,7 +93,11 @@ func utilMCPExitDebug(state *exec.ExitError, err error) string {
 	return "Ok(" + utilMCPSuccessStatusDebug + ")"
 }
 
-func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
+// utilMCPMonitorStart starts a monitor and answers its description, which has
+// the ID that stops it. starting ends with the service, and earlier when nobody
+// waits for that answer any more. The start then ends too. A monitor that has
+// started belongs to the service.
+func utilMCPMonitorStart(starting context.Context, s *utilMCPService, arguments any) (any, error) {
 	description, err := utilMCPRequired(arguments, "description")
 	if err != nil {
 		return nil, err
@@ -134,7 +138,7 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 			return nil, s.ctx.Err()
 		}
 	}
-	child, err := utilMCPMonitorCommand(s.ctx, s.environmentSnapshot(), command)
+	child, err := utilMCPMonitorCommand(starting, s.environmentSnapshot(), command)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +187,7 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 			return nil, errors.New("monitor test gate closed")
 		}
 	}
-	stdout, stderr, group, err := startUserShell(s.ctx, child)
+	stdout, stderr, group, err := startUserShell(starting, child)
 	if err != nil {
 		abandon()
 		return nil, err

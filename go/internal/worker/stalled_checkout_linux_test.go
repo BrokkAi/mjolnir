@@ -22,8 +22,9 @@ const stalledCheckoutVariable = "MJ_TEST_STALLED_CHECKOUT"
 
 // holdDirectoryChanges makes every later chdir of this process and of the
 // processes it starts wait, as one into a file system that does not answer
-// does. next waits for the next one to be held.
-func holdDirectoryChanges(t *testing.T) (next func()) {
+// does. next waits for the next one to be held and answers its ID. letGo lets
+// that one happen, unless its process has ended.
+func holdDirectoryChanges(t *testing.T) (next func() uint64, letGo func(uint64)) {
 	filter := []unix.SockFilter{
 		{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: 0},
 		{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jf: 1, K: unix.SYS_CHDIR},
@@ -42,20 +43,34 @@ func holdDirectoryChanges(t *testing.T) (next func()) {
 	if errno != 0 {
 		t.Fatalf("install the filter: %v", errno)
 	}
-	return func() {
-		// struct seccomp_notif, which has to be zero.
-		var notification [80]byte
+	next = func() uint64 {
+		// struct seccomp_notif, which has to be zero and starts with the ID.
+		var notification [10]uint64
 		for {
 			_, _, errno := unix.Syscall(unix.SYS_IOCTL, listener, unix.SECCOMP_IOCTL_NOTIF_RECV, uintptr(unsafe.Pointer(&notification)))
 			if errno == 0 {
-				return
+				return notification[0]
 			}
 			if !errors.Is(errno, unix.EINTR) && !errors.Is(errno, unix.ENOENT) {
 				t.Errorf("wait for a chdir: %v", errno)
-				return
+				return 0
 			}
 		}
 	}
+	letGo = func(id uint64) {
+		// struct seccomp_notif_resp.
+		response := struct {
+			id    uint64
+			value int64
+			errno int32
+			flags uint32
+		}{id: id, flags: unix.SECCOMP_USER_NOTIF_FLAG_CONTINUE}
+		_, _, errno := unix.Syscall(unix.SYS_IOCTL, listener, unix.SECCOMP_IOCTL_NOTIF_SEND, uintptr(unsafe.Pointer(&response)))
+		if errno != 0 && !errors.Is(errno, unix.ENOENT) {
+			t.Errorf("let a chdir happen: %v", errno)
+		}
+	}
+	return next, letGo
 }
 
 // Hard-won: #2384: a command started in a checkout whose file system did not
@@ -92,7 +107,7 @@ func TestACommandStuckEnteringTheCheckoutHoldsUpNothingElse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next := holdDirectoryChanges(t)
+	next, letGo := holdDirectoryChanges(t)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -127,18 +142,42 @@ func TestACommandStuckEnteringTheCheckoutHoldsUpNothingElse(t *testing.T) {
 		return err
 	})
 	start("monitor", func() error {
-		_, err := utilMCPMonitorStart(service.service, jsonvalue.Object{
+		_, err := utilMCPMonitorStart(service.service.ctx, service.service, jsonvalue.Object{
 			{Key: "description", Value: "stuck"}, {Key: "command", Value: "true"},
 		})
 		return err
 	})
 	// A second one, so the first does not keep the monitors.
 	start("second monitor", func() error {
-		_, err := utilMCPMonitorStart(service.service, jsonvalue.Object{
+		_, err := utilMCPMonitorStart(service.service.ctx, service.service, jsonvalue.Object{
 			{Key: "description", Value: "stuck"}, {Key: "command", Value: "true"},
 		})
 		return err
 	})
+	// The client of a monitor call gives up, and never learns the monitor's ID.
+	listed := func() int {
+		return RelayWriteValue(relay, func(state *DurableRelay) int { return len(state.activeMonitors) })
+	}
+	others := listed()
+	client, err := core.ConnectLocalStream(filepath.Join(checkout, UtilMCPSocket))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Write([]byte(`{"tool":"monitor","arguments":{"description":"given up","command":"touch ran"}}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	stuck := next()
+	if listed() != others+1 {
+		t.Errorf("%d monitors are registered, not %d", listed(), others+1)
+	}
+	client.Close() //nolint:errcheck // closing it is the point; nothing is unwritten
+	for deadline := time.Now().Add(10 * time.Second); listed() != others; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the monitor still starts after its client has gone")
+		}
+	}
+	letGo(stuck)
+
 	// The coordinator starts a user shell and must get back to its events.
 	shells.Start("shell", "true")
 	next()
@@ -172,5 +211,8 @@ func TestACommandStuckEnteringTheCheckoutHoldsUpNothingElse(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("a stuck command is still there")
 		}
+	}
+	if _, err := os.Stat(filepath.Join(checkout, "ran")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the command of the monitor nobody waited for ran: %v", err)
 	}
 }
