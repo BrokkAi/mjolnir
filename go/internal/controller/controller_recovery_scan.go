@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -237,51 +238,67 @@ func dropMisnamedContainers(scan *core.RecoveryScan) {
 // chooseOrphan is the one worker on targetID that an adoption or a destroy of
 // the session acts on. resource names it when the caller did.
 //
-// A named target reaches every worker of its machine, also those a full scan
-// lists under another target or another instance. The caller means the ones that
-// a scan lists for it, when there are any. If more than one is left, only the
-// caller can say which one is the session's work, so nothing is chosen.
+// A named target reaches every worker of its machine, also those of another
+// instance and those a full scan lists under another target. Neither is what
+// the caller means: the first need allInstances, and the second need their own
+// target or resource, even when the target has no worker of its own. If more
+// than one is left, only the caller can say which one is the session's work, so
+// nothing is chosen.
 func (c *Controller) chooseOrphan(scan *core.RecoveryScan, sessionID, targetID string, resource *string, allInstances bool) (core.RecoveryCandidate, error) {
-	var found []core.RecoveryCandidate
+	var none core.RecoveryCandidate
+	var refused error
+	var found, elsewhere []core.RecoveryCandidate
 	for _, candidate := range scan.Candidates {
-		if candidate.SessionID == sessionID && (resource == nil || candidate.Resource() == *resource) {
+		if candidate.SessionID != sessionID || (resource != nil && candidate.Resource() != *resource) {
+			continue
+		}
+		if err := requireInstanceAccess(&candidate, scan.InstanceID, allInstances); err != nil {
+			refused = cmp.Or(refused, err)
+		} else if resource == nil && c.listedElsewhere(&candidate, targetID) {
+			elsewhere = append(elsewhere, candidate)
+		} else {
 			found = append(found, candidate)
 		}
 	}
-	if len(found) == 0 {
-		return core.RecoveryCandidate{}, noManagedOrphan(scan, sessionID, targetID, resource)
-	}
-	prefer := func(listed func(candidate *core.RecoveryCandidate) bool) {
-		var preferred []core.RecoveryCandidate
-		for index := range found {
-			if listed(&found[index]) {
-				preferred = append(preferred, found[index])
-			}
-		}
-		if len(preferred) != 0 {
-			found = preferred
-		}
-	}
-	prefer(func(candidate *core.RecoveryCandidate) bool {
-		return requireInstanceAccess(candidate, scan.InstanceID, allInstances) == nil
-	})
-	prefer(func(candidate *core.RecoveryCandidate) bool {
-		if candidate.Ownership == nil || candidate.Ownership.TargetTemplateID == targetID {
-			return true
-		}
-		_, configured := c.Config.Targets[candidate.Ownership.TargetTemplateID]
-		return !configured || !sharesRecoveryScan(&c.Config, targetID, candidate.Ownership.TargetTemplateID)
-	})
-	if len(found) > 1 {
+	switch {
+	case len(found) == 1:
+		return found[0], nil
+	case len(found) > 1:
 		names := make([]string, len(found))
 		for index := range found {
 			names[index] = found[index].Resource()
 		}
-		return core.RecoveryCandidate{}, core.RefusalPreconditionf(
+		return none, core.RefusalPreconditionf(
 			"Session %s has more than one worker on target %s: %s. Nothing was changed. Run the command again and add --resource with the one you mean.",
 			sessionID, targetID, strings.Join(names, ", "))
+	case len(elsewhere) != 0:
+		var workers any
+		for index := range elsewhere {
+			worker := l10n.Msg("%s (target %s)", elsewhere[index].Resource(), elsewhere[index].Ownership.TargetTemplateID)
+			if index == 0 {
+				workers = worker
+			} else {
+				workers = l10n.Msg("%s, %s", workers, worker)
+			}
+		}
+		return none, core.RefusalPreconditionf(
+			"Target %s has no worker of session %s. Other targets that reach the same place have: %s. Nothing was changed. Run the command again with the --target of the one you mean, or keep this target and add --resource with its name.",
+			targetID, sessionID, workers)
+	case refused != nil:
+		return none, refused
 	}
-	return found[0], requireInstanceAccess(&found[0], scan.InstanceID, allInstances)
+	return none, noManagedOrphan(scan, sessionID, targetID, resource)
+}
+
+// listedElsewhere reports whether a full scan lists the worker under another
+// target than targetID, because its marker names one that shares the scan. A
+// bare machine has one worker for each session, which all its targets share.
+func (c *Controller) listedElsewhere(candidate *core.RecoveryCandidate, targetID string) bool {
+	if candidate.Ownership == nil || candidate.Ownership.TargetTemplateID == targetID || candidate.Resource() == "" {
+		return false
+	}
+	_, configured := c.Config.Targets[candidate.Ownership.TargetTemplateID]
+	return configured && sharesRecoveryScan(&c.Config, targetID, candidate.Ownership.TargetTemplateID)
 }
 
 // Keep the best observation of each EC2 worker before counting hidden workers.
@@ -1281,8 +1298,8 @@ func adoptedWorkspaceStorage(template core.TargetTemplate, locator core.TargetLo
 		storage, err := targets.InspectPodmanWorkspaceStorage(&backend, sessionID, target.Container, executor)
 		var unmanaged *targets.UnmanagedWorkspaceDirectoryError
 		if errors.As(err, &unmanaged) {
-			return nil, fmt.Errorf("worker %s keeps its workspace in %s, which the workspace_storage of target %q does not manage, so closing the adopted session would leave it behind; worker continues running; retry recover adopt with a --target whose workspace_storage is a host-helper with root %q",
-				sessionID, unmanaged.Path, targetID, unmanaged.Root)
+			return nil, fmt.Errorf("worker %s keeps its workspace in %s, which the workspace_storage of target %q does not manage, so closing the adopted session would leave it behind; worker continues running; retry recover adopt with --resource %s and a --target whose workspace_storage is a host-helper with root %q",
+				sessionID, unmanaged.Path, targetID, core.RecoveryResource(locator), unmanaged.Root)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("could not read where worker %s keeps its workspace; worker continues running; retry recover adopt: %w", sessionID, err)

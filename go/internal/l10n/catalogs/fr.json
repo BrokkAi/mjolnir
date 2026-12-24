@@ -812,6 +812,7 @@
     "%s (required)": "%s (obligatoire)",
     "%s (resolving)": "%s (résolution en cours)",
     "%s (stale)": "%s (périmé)",
+    "%s (target %s)": "%s (cible %s)",
     "%s (timed out)": "%s (délai dépassé)",
     "%s (unavailable)": "%s (indisponible)",
     "%s +%d line": {
@@ -3948,6 +3949,7 @@
     "Tank": "Solde",
     "Target %s clones the repository itself and takes no project directory.": "La cible %s clone elle-même le dépôt et n'accepte pas de répertoire de projet.",
     "Target %s environment": "Environnement de la cible %s",
+    "Target %s has no worker of session %s. Other targets that reach the same place have: %s. Nothing was changed. Run the command again with the --target of the one you mean, or keep this target and add --resource with its name.": "La cible %s n'a aucun worker de la session %s. D'autres cibles qui atteignent le même endroit ont : %s. Rien n'a été modifié. Relancez la commande avec le --target de celui que vous voulez, ou gardez cette cible et ajoutez --resource avec son nom.",
     "Target %s is no longer configured.": "La cible %s n'est plus configurée.",
     "Target access settings changed before provisioning. Destroy the session and create it again.": "Les paramètres d’accès à la cible ont changé avant le provisionnement. Détruisez la session et créez-la à nouveau.",
     "Target actions": "Actions de la cible",

@@ -2567,6 +2567,11 @@
         "internal/tui/render_quotas.go"
       ]
     },
+    "%s (target %s)": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "%s (timed out)": {
       "in": [
         "internal/tui/review_settings.go"
@@ -3538,6 +3543,7 @@
     },
     "%s, %s": {
       "in": [
+        "internal/controller/controller_recovery_scan.go",
         "internal/core/elicitation.go",
         "internal/core/state.go",
         "internal/profilecatalog/profile_catalog.go"
@@ -17945,6 +17951,11 @@
     "Target %s environment": {
       "in": [
         "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Target %s has no worker of session %s. Other targets that reach the same place have: %s. Nothing was changed. Run the command again with the --target of the one you mean, or keep this target and add --resource with its name.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "Target %s is no longer configured.": {

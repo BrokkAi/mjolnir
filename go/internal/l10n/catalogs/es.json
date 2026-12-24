@@ -812,6 +812,7 @@
     "%s (required)": "%s (obligatorio)",
     "%s (resolving)": "%s (resolviendo)",
     "%s (stale)": "%s (desactualizado)",
+    "%s (target %s)": "%s (destino %s)",
     "%s (timed out)": "%s (tiempo agotado)",
     "%s (unavailable)": "%s (no disponible)",
     "%s +%d line": {
@@ -3948,6 +3949,7 @@
     "Tank": "Saldo",
     "Target %s clones the repository itself and takes no project directory.": "El destino %s clona el repositorio por sí mismo y no admite un directorio de proyecto.",
     "Target %s environment": "Entorno del destino %s",
+    "Target %s has no worker of session %s. Other targets that reach the same place have: %s. Nothing was changed. Run the command again with the --target of the one you mean, or keep this target and add --resource with its name.": "El destino %s no tiene ningún worker de la sesión %s. Otros destinos que llegan al mismo lugar tienen: %s. No se cambió nada. Vuelve a ejecutar el comando con el --target del que quieras, o conserva este destino y añade --resource con su nombre.",
     "Target %s is no longer configured.": "El destino %s ya no está configurado.",
     "Target access settings changed before provisioning. Destroy the session and create it again.": "La configuración de acceso del destino cambió antes del aprovisionamiento. Destruye la sesión y vuelve a crearla.",
     "Target actions": "Acciones del destino",

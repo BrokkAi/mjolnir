@@ -749,8 +749,10 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 		resource string
 		// rows are "target container", and chosen is the container that a
 		// command for target "a" acts on.
-		rows     []string
-		chosen   string
+		rows   []string
+		chosen string
+		// refusal is what the command says when it acts on none.
+		refusal  []string
 		warnings int
 	}{
 		"only the moved container":     {containers: []container{{moved, "a", mine}}, rows: []string{"a " + moved}, chosen: moved},
@@ -764,12 +766,20 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 		"another instance's":    {containers: []container{{moved, "a", mine}, {original, "a", "other"}}, rows: []string{"a " + moved}, chosen: moved},
 		"a name it cannot have": {containers: []container{{original + "-upgrade-1", "a", mine}}, warnings: 1},
 		"a tracked session's":   {containers: []container{{moved, "a", mine}, {original + "-upgrade-1", "a", mine}}, tracked: moved},
+		// The scan that the caller read listed a worker under "a" too.
+		"another target's, after its own is gone": {containers: []container{{moved, "b", mine}}, rows: []string{"b " + moved},
+			refusal: []string{moved + " (target b)", "--target", "--resource"}},
+		"two other targets'": {containers: []container{{moved, "b", mine}, {original, "c", mine}}, rows: []string{"b " + moved, "c " + original},
+			refusal: []string{original + " (target c), " + moved + " (target b)", "--target", "--resource"}},
+		"another target's, named":              {containers: []container{{moved, "b", mine}}, resource: moved, rows: []string{"b " + moved}, chosen: moved},
+		"two of another instance's":            {containers: []container{{moved, "a", "other"}, {original, "a", "other"}}, refusal: []string{"--all-instances"}},
+		"another target's of another instance": {containers: []container{{moved, "b", "other"}}, refusal: []string{"--all-instances"}},
 		"left by a tracked session's Move": {containers: []container{{moved, "a", mine}, {original, "a", mine}}, tracked: moved,
 			rows: []string{"a " + original}, chosen: original},
 	} {
 		slices.SortFunc(test.rows, strings.Compare)
 		config := core.DefaultConfig()
-		config.Targets = map[string]core.TargetTemplate{"a": core.TargetTemplateLocalPodman{ContainerTemplate: layer}, "b": core.TargetTemplateLocalPodman{ContainerTemplate: layer}}
+		config.Targets = map[string]core.TargetTemplate{"a": core.TargetTemplateLocalPodman{ContainerTemplate: layer}, "b": core.TargetTemplateLocalPodman{ContainerTemplate: layer}, "c": core.TargetTemplateLocalPodman{ContainerTemplate: layer}}
 		if test.docker {
 			config.Targets = map[string]core.TargetTemplate{"a": core.TargetTemplateSshDocker{SSH: box, ContainerTemplate: layer}}
 		}
@@ -825,6 +835,15 @@ func TestRecoveryActsOnlyOnTheContainerTheCallerMeans(t *testing.T) {
 		case "":
 			if err == nil {
 				t.Errorf("%s: chose %q", name, chosen.Resource())
+				continue
+			}
+			for _, words := range test.refusal {
+				if !strings.Contains(err.Error(), words) {
+					t.Errorf("%s: the refusal does not say %q: %v", name, words, err)
+				}
+			}
+			if slices.Contains(test.refusal, "--all-instances") && strings.Contains(err.Error(), "--resource") {
+				t.Errorf("%s: the refusal asks for a flag that does not help: %v", name, err)
 			}
 		case ambiguous:
 			if err == nil || !strings.Contains(err.Error(), original) || !strings.Contains(err.Error(), moved) || !strings.Contains(err.Error(), "--resource") {

@@ -362,7 +362,9 @@ stops before it saves anything.
 A host directory made by a `host-helper` also needs its helper, which only the
 target's settings name. If `adopt` says that the target does not manage the
 workspace directory, run it again with a `--target` whose `workspace_storage` is
-a `host-helper` with the root the message names.
+a `host-helper` with the root the message names. Add the `--resource` that the
+message gives, which lets you use another target than the one that created the
+worker.
 
 Some workers on a bare SSH target do not record where their workspace is.
 `scan` and `adopt` then warn that Mjolnir assumes a path from the target's
