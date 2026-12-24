@@ -3,6 +3,8 @@
 # is the controller fixture. The host worker is real fixture data.
 set -eu
 cd "$MJ_TEST_REMOTE"
+# Wait for the test, or end with it when it failed and removed its directory.
+hold() { while [ ! -f "$1" ]; do [ -d "$MJ_TEST_REMOTE" ] || exit 1; sleep .02; done; }
 printf '%s\n' "$*" | tr '\n' ' ' | cut -c1-135 >>log
 case "$*" in
     exec*) if [ -f killed ] && [ ! -f replaced ]; then exit 1; fi ;;
@@ -61,12 +63,12 @@ case "$*" in
     *'df '*) echo 999999999 ;;
     "cp "*)
         echo x >>upload
-        while [ ! -f release ]; do sleep .02; done
+        hold release
         case "$MJ_TEST_MODE" in fail|committed-upload-error) exit 1 ;; esac
         cp "$2" pin ;;
     *'ln -sfn'*'/opt/mjolnir/mj-worker'*) ln -s source pin ;;
     *mj-worker-promote*)
         echo x >>promote
-        while [ ! -f continue ]; do sleep .02; done
+        hold continue
         mv -f pin hel ;;
 esac
