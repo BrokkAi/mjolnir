@@ -172,16 +172,16 @@ func TestFailedWakeFencedExitPlaceholderNull(t *testing.T) {
 	requireNoError(t, err)
 	requireNoError(t, os.WriteFile(filepath.Join(workerRoot, core.WorkerLaunchStateFile), stateBytes, 0600))
 	executor.fence.launch.With(func(record *worker.LaunchRecord) { *record = pending })
-	var logs bytes.Buffer
+	log := core.NewCapturedLog()
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	slog.SetDefault(slog.New(log))
 	_, err = controller.settleFailedUnpark(ctx, owner, core.LatchRelaySession, failedWakeBoot{ID: owner.OperationID()}, errors.New("connection failed"), executor, &backend, workerRoot)
 	slog.SetDefault(previous)
 	if err == nil || err.Error() != "connection failed" {
 		t.Fatalf("settle error = %v, want the observed failure", err)
 	}
-	if strings.Contains(logs.String(), "level=WARN") {
-		t.Fatalf("placeholder exit record logged at WARN: %s", logs.String())
+	if warnings := log.At(slog.LevelWarn); len(warnings) != 0 {
+		t.Fatalf("placeholder exit record logged at WARN: %q", warnings)
 	}
 	state, known, err := store.LoadSessionState(core.LatchRelaySession)
 	requireNoError(t, err)

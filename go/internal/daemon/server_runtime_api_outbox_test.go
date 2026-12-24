@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -37,9 +36,9 @@ func TestOutboxMarksUnreadableEventFailedOnceAndStopsSelectingIt(t *testing.T) {
 	if err != nil || len(deliverable) != 1 || deliverable[0].EventKey != key {
 		t.Fatalf("deliverable before delivery = %#v, %v", deliverable, err)
 	}
-	var logs bytes.Buffer
+	logs := &lifecycleLogBuffer{}
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
 	exports := newParkingTestExports(core.SessionStateRunning, nil, true)
@@ -302,9 +301,9 @@ func TestMailboxWaitingNoticesSurviveSweepsWithAnotherWaitingEvent(t *testing.T)
 		clear(*notices)
 		waitingNotices().Unlock()
 	})
-	var logs bytes.Buffer
+	logs := &lifecycleLogBuffer{}
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
 	manager := newTestRemoteManager(t, "child-1")
