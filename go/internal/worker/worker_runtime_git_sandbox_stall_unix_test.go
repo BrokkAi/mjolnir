@@ -62,20 +62,29 @@ func (s *stalledRead) ended() {
 func (s *stalledRead) reads() harnessPreparationReads {
 	reads := launchPreparationReads()
 	reads.stat = func(path string) (os.FileInfo, error) {
-		defer s.ended()
+		if path == s.path {
+			defer s.ended()
+		}
 		if !s.contentsOnly {
 			s.wait(path)
 		}
 		return os.Stat(path)
 	}
 	reads.readFile = func(path string) ([]byte, error) {
-		defer s.ended()
+		if path == s.path {
+			defer s.ended()
+		}
 		s.wait(path)
 		return os.ReadFile(path)
 	}
-	reads.gitSandbox = func(harness core.HarnessKind, roots gitSandboxRoots, reading func(string)) *gitSandboxAccess {
-		defer s.ended()
-		return resolveGitSandboxAccess(harness, roots, s.reading(reading))
+	reads.gitSandbox = func(ctx context.Context, passes gitSandboxPasses, harness core.HarnessKind, roots gitSandboxRoots) (*gitSandboxAccess, error) {
+		passes.reading = func(path string) {
+			if path == s.path {
+				defer s.ended()
+			}
+			s.wait(path)
+		}
+		return resolveGitSandboxAccess(ctx, passes, harness, roots)
 	}
 	reads.sessionKeep = func(ctx context.Context, cwd, sessionID string, reading func(string)) (*core.SessionKeepPlan, error) {
 		defer s.ended()
@@ -393,12 +402,15 @@ func TestALaunchWithoutAGitSandboxIgnoresAdditionalGitDirectories(t *testing.T) 
 	}
 	launch.AdditionalDirectories = []string{filepath.Join(t.TempDir(), "missing"), linked}
 	reads := launchPreparationReads()
-	reads.gitSandbox = func(core.HarnessKind, gitSandboxRoots, func(string)) *gitSandboxAccess {
+	reads.gitSandbox = func(context.Context, gitSandboxPasses, core.HarnessKind, gitSandboxRoots) (*gitSandboxAccess, error) {
 		t.Error("the launch looked up Git directories")
-		return nil
+		return nil, nil
 	}
+	var mu sync.Mutex
 	var read []string
 	reads.stat = func(path string) (os.FileInfo, error) {
+		mu.Lock()
+		defer mu.Unlock()
 		read = append(read, path)
 		return os.Stat(path)
 	}
@@ -407,7 +419,9 @@ func TestALaunchWithoutAGitSandboxIgnoresAdditionalGitDirectories(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer prepared.launch.Release()
-	if !slices.Equal(read, launch.AdditionalDirectories) {
+	slices.Sort(read)
+	want := slices.Sorted(slices.Values(launch.AdditionalDirectories))
+	if !slices.Equal(read, want) {
 		t.Errorf("read %q, want only the additional directories", read)
 	}
 }

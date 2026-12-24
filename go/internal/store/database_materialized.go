@@ -1192,12 +1192,9 @@ func readMaterializedTurnAndCommandResult(connection Queryer, sessionID string) 
 	if state.LastTurnOutcome, err = decodeLastTurnOutcome(last, sessionID); err != nil {
 		return nil, nil, err
 	}
-	var result *core.CommandResult
-	if command != nil {
-		result = new(core.CommandResult)
-		if err := json.Unmarshal([]byte(*command), result); err != nil {
-			return nil, nil, err
-		}
+	result, err := parseCommandResult(command)
+	if err != nil {
+		return nil, nil, err
 	}
 	return state, result, nil
 }
@@ -2721,11 +2718,8 @@ func readMaterializedSessionFields(connection Queryer, sessionID string) (*mater
 	}
 	// Rust's cfg(test) hook between the frontier and transcript reads.
 	afterMaterializedFrontierRead()
-	if lastCommandResultJSON != nil {
-		fields.lastCommandResult = new(core.CommandResult)
-		if err := json.Unmarshal([]byte(*lastCommandResultJSON), fields.lastCommandResult); err != nil {
-			return nil, err
-		}
+	if fields.lastCommandResult, err = parseCommandResult(lastCommandResultJSON); err != nil {
+		return nil, err
 	}
 	if fields.execution, err = parseMaterializedExecution(execution, runningStartedAtMs); err != nil {
 		return nil, err
@@ -3696,11 +3690,11 @@ func (p *ProjectionPage) Flush() error {
 		}
 	}
 	if p.pending.LastCommandResult != nil {
-		result, err := databaseMarshalJSON(p.pending.LastCommandResult)
+		result, err := commandResultColumn(p.pending.LastCommandResult)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec("UPDATE materialized_sessions SET last_command_result_json = ?2 WHERE session_id = ?1", sessionID, string(result)); err != nil {
+		if _, err := tx.Exec("UPDATE materialized_sessions SET last_command_result_json = ?2 WHERE session_id = ?1", sessionID, result); err != nil {
 			return err
 		}
 	}
