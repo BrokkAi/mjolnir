@@ -770,7 +770,7 @@ func TestUnparkTerminatedEc2HostWithoutSSH(t *testing.T) {
 		controller := loadedParkController(t)
 		executor := newWakeTarget(t)
 		admission := store.SessionAdmission(session.ID)
-		err := controller.UnparkSession(t.Context(), &admission, session.ID, nil, executor, nil)
+		err := controller.UnparkSession(t.Context(), &admission, session.ID, nil, executor, controller.PrepareWake(t.Context(), session.ID, executor))
 		var refusal core.Refusal
 		if !errors.As(err, &refusal) || refusal.Kind() != core.RefusalKindPrecondition || errors.Is(err, errParkedContainerMissing) || !strings.Contains(err.Error(), "EC2 host for this session was terminated") || !strings.Contains(err.Error(), tc.advice) {
 			t.Fatalf("wake: %v", err)
