@@ -36,7 +36,8 @@ func SecretStagingDir() (string, error) {
 // caller removes the directory with RemoveAllLeftover, and the next daemon of
 // this data directory removes what a daemon that died left behind. It leaves a
 // directory alone while the arguments of a running process name it, so a
-// program that uses the directory must have the path in its arguments.
+// program that uses the directory must have the path in its arguments, or run in
+// it under CaptureUntilOwnerExits, whose guard has.
 func CreateSecretStaging() (string, error) {
 	if err := EnsureMayControlStore(CurrentDataLayout().Root(), "stage credentials in this data directory"); err != nil {
 		return "", err

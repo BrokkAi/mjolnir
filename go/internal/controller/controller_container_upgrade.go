@@ -547,18 +547,18 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 		if err != nil {
 			return err
 		}
-		_, err = c.recoverMissingCheckout(ctx, sessionID, discardQueue, executor, &selection, rebindWorkspaceID, ResumeWorker{})
+		_, err = c.recoverMissingCheckout(ctx, sessionID, discardQueue, executor, &selection, rebindWorkspaceID, LifecycleWorker{})
 		return err
 	case resumeEnvironmentWorkerMissing:
 		if record.NativeSessionID == nil {
-			_, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerMissing{}, discardQueue, executor, rebindWorkspaceID, ResumeWorker{})
+			_, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerMissing{}, discardQueue, executor, rebindWorkspaceID, LifecycleWorker{})
 			return err
 		}
 	case resumeEnvironmentUnknown:
 		return fmt.Errorf("replacement storage was kept; retry Resume when its components are reachable: %w", environment.value)
 	default:
 	}
-	_, err = c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, ResumeWorker{})
+	_, err = c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, LifecycleWorker{})
 	return err
 }
 
