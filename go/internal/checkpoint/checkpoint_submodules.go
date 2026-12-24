@@ -149,14 +149,19 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 	return nil
 }
 
-// gitlinks are the gitlink paths in the checkout's index, sorted and
-// deduplicated as a Rust BTreeSet<PathBuf>. A conflicted gitlink has one
-// entry per stage, so the paths are collected as a set.
+// gitlinks are the gitlink paths in the checkout's index.
 func gitlinks(runner GitCommandRunner, checkout string) ([]string, error) {
 	listed, err := submoduleGit(runner, checkout, []string{"ls-files", "--stage", "-z"})
 	if err != nil {
 		return nil, err
 	}
+	return GitlinkPaths(listed)
+}
+
+// GitlinkPaths are the gitlink paths in the output of `git ls-files --stage
+// -z`, sorted and deduplicated as a Rust BTreeSet<PathBuf>. A conflicted
+// gitlink has one entry per stage, so the paths are collected as a set.
+func GitlinkPaths(listed []byte) ([]string, error) {
 	var links []string
 	for _, entry := range bytes.Split(listed, []byte{0}) {
 		if len(entry) == 0 {

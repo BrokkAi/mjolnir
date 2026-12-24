@@ -555,6 +555,59 @@ func TestAManagedWorktreeWithHiddenSubmoduleWorkIsDirty(t *testing.T) {
 	}
 }
 
+func TestAManagedWorktreeWithHiddenNestedSubmoduleWorkIsNotClean(t *testing.T) {
+	hiddenNestedSubmoduleWorkIsNotClean(t, core.ManagedWorktreeTargetLocal{})
+}
+
+// A submodule can hide the changes in a submodule of its own, and that Git
+// cannot read it. Cleanup must neither delete such work nor take the failure
+// for a clean checkout (#2410).
+func hiddenNestedSubmoduleWorkIsNotClean(t *testing.T, target core.ManagedWorktreeTarget) {
+	t.Helper()
+	inner, outer, repository := CommittedRepository(t), CommittedRepository(t), CommittedRepository(t)
+	store.TestGit(outer, []string{"-c", "protocol.file.allow=always", "submodule", "add", inner, "in ner"})
+	store.TestGit(outer, []string{"config", "-f", ".gitmodules", "submodule.in ner.ignore", "all"})
+	store.TestGit(outer, []string{"commit", "-a", "-m", "add an ignored submodule"})
+	store.TestGit(repository, []string{"-c", "protocol.file.allow=always", "submodule", "add", outer, "outer"})
+	store.TestGit(repository, []string{"commit", "-m", "add a submodule"})
+	worktree := core.ManagedWorktree{
+		Kind:                   core.ManagedCheckoutKindWorktree,
+		SourceProjectDirectory: repository,
+		SourceRepository:       repository,
+		WorktreeRoot:           filepath.Join(repository, ".mj/worktrees/nested"),
+		Branch:                 "mj/nested",
+		Target:                 target,
+	}
+	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean))
+	checked := filepath.Join(worktree.WorktreeRoot, "outer", "in ner")
+	expect := func(want bool, state string) {
+		t.Helper()
+		dirty, err := managedWorktreeCheckoutIsDirty(core.ProcessExecutor{}, &worktree)
+		requireNoError(t, err)
+		if dirty != want {
+			t.Fatalf("%s: dirty = %t", state, dirty)
+		}
+	}
+	expect(false, "no submodule checked out")
+	store.TestGit(worktree.WorktreeRoot, []string{"-c", "protocol.file.allow=always", "submodule", "update", "--init"})
+	expect(false, "nested submodule not checked out")
+	requireNoError(t, os.WriteFile(filepath.Join(checked, "new.txt"), []byte("unsaved\n"), 0o666))
+	expect(true, "a file where the nested submodule is not checked out")
+	requireNoError(t, os.Remove(filepath.Join(checked, "new.txt")))
+	store.TestGit(worktree.WorktreeRoot, []string{"-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive"})
+	expect(false, "everything checked out")
+	requireNoError(t, os.WriteFile(filepath.Join(checked, "new.txt"), []byte("unsaved\n"), 0o666))
+	expect(true, "a new file in the nested submodule")
+	requireNoError(t, os.Remove(filepath.Join(checked, "new.txt")))
+
+	// Git would answer for the outer submodule, which is clean.
+	requireNoError(t, os.Remove(filepath.Join(checked, ".git")))
+	requireNoError(t, os.Mkdir(filepath.Join(checked, ".git"), 0o777))
+	if dirty, err := managedWorktreeCheckoutIsDirty(core.ProcessExecutor{}, &worktree); err == nil {
+		t.Fatalf("a nested submodule with a damaged Git directory: dirty = %t, want an error", dirty)
+	}
+}
+
 func TestARawCheckoutOnAnSSHHostCannotConvert(t *testing.T) {
 	config := ResumeCompatibilityConfig()
 

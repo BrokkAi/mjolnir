@@ -76,6 +76,32 @@ func PathExistsOnManagedTarget(executor core.CommandExecutor, target core.Manage
 	return false, fmt.Errorf("check managed worktree path failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 }
 
+// ListDirectoryOnManagedTarget is the names in a directory, or an error when it
+// cannot be read. A name that holds a newline comes back in parts from an SSH
+// host.
+func ListDirectoryOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, path string, purpose string) ([]string, error) {
+	var names []string
+	if isLocalManagedTarget(target) {
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", purpose, err)
+		}
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		return names, nil
+	}
+	output, err := ExecuteChecked(executor, ManagedTargetCommand(core.SshTrafficClassControl, target, "ls", []string{"-A", "--", path}).
+		WithPurpose(purpose))
+	if err != nil {
+		return nil, err
+	}
+	for name := range strings.Lines(string(output.Stdout)) {
+		names = append(names, strings.TrimSuffix(name, "\n"))
+	}
+	return names, nil
+}
+
 // isLocalManagedTarget is the exhaustive target-kind check for operations on
 // the controller's own filesystem.
 func isLocalManagedTarget(target core.ManagedWorktreeTarget) bool {
