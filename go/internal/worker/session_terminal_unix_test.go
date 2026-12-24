@@ -14,6 +14,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -101,6 +102,12 @@ func TestSessionTerminalIsOneShellWhoseOutputAViewerCanRejoin(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("SHELL", "/bin/sh")
 	t.Setenv("ENV", "")
+	// As the worker does before it serves. A process that a script starts with
+	// `&` begins with SIGINT ignored, and so would every command below it;
+	// catching the signal gives the shell its default action back (#2227).
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	defer signal.Stop(interrupts)
 	directory := filepath.Join(home, "it's a dir")
 	if err := os.Mkdir(directory, 0o755); err != nil {
 		t.Fatal(err)
@@ -142,7 +149,13 @@ func TestSessionTerminalIsOneShellWhoseOutputAViewerCanRejoin(t *testing.T) {
 		}
 	}
 	jobs(0)
-	first.typeIn("sleep 600\n")
+	// The shell makes a job the foreground group before the job's process has
+	// dropped the shell's own SIGINT handler, and a Ctrl-C in between is lost
+	// (#2227). The job's own line says that it is past that. The typed line
+	// echoes `job=$$`; only the job's line has digits.
+	first.typeIn("sh -c 'echo job=$$; exec sleep 600'\n")
+	printed := regexp.MustCompile(`job=\d+\r?\n`)
+	first.until("the job's own line", func() bool { return printed.MatchString(first.text) })
 	jobs(1)
 	first.typeIn("\x03")
 	jobs(0)
