@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -511,36 +512,21 @@ func TestInstallMemorySeedLocksThroughPerlWhenFlockIsUnavailable(t *testing.T) {
 	}
 }
 
-// slowLink feeds the seed after a delay, as a slow link does, through a real
-// deadline-bearing executor (Rust's SlowLink).
+// slowLink starts each stream after a delay, as a slow link does, through a
+// real operation-deadline executor.
 type slowLink struct {
 	core.CancellableProcessExecutor
-}
-
-type delayedRead struct {
-	input io.Reader
 	delay time.Duration
-	done  bool
-}
-
-func (r *delayedRead) Read(buffer []byte) (int, error) {
-	if !r.done {
-		r.done = true
-		time.Sleep(r.delay)
-	}
-	return r.input.Read(buffer)
-}
-
-func (e slowLink) delayed(input io.Reader) io.Reader {
-	return &delayedRead{input: input, delay: 900 * time.Millisecond}
 }
 
 func (e slowLink) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
-	return e.CancellableProcessExecutor.ExecuteWithStdin(command, e.delayed(input))
+	time.Sleep(e.delay)
+	return e.CancellableProcessExecutor.ExecuteWithStdin(command, input)
 }
 
 func (e slowLink) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
-	return e.CancellableProcessExecutor.ExecuteWithStdinWithoutDeadline(command, e.delayed(input))
+	time.Sleep(e.delay)
+	return e.CancellableProcessExecutor.ExecuteWithStdinWithoutDeadline(command, input)
 }
 
 // shimSSH is an SSH target whose `ssh` is a shim that records the stream it
@@ -883,18 +869,23 @@ func TestInstallMemorySeedOutlivesAndDoesNotSpendTheOperationDeadline(t *testing
 		t.Fatal(err)
 	}
 	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: filepath.Join(temp, "session-1")}
-	executor := slowLink{core.CancellableProcessExecutorWithTimeout(400 * time.Millisecond)}
 
-	if err := InstallMemorySeed(executor, &locator, "session-1", seed, destination); err != nil {
-		t.Fatalf("a transfer slower than the operation deadline must finish: %v", err)
-	}
+	// Running the real commands barely moves the bubble's clock, so only the slow
+	// link can outlast the deadline, however loaded the machine is.
+	synctest.Test(t, func(t *testing.T) {
+		const deadline = time.Minute
+		executor := slowLink{core.CancellableProcessExecutorWithTimeout(deadline), 2 * deadline}
+		if err := InstallMemorySeed(executor, &locator, "session-1", seed, destination); err != nil {
+			t.Fatalf("a transfer slower than the operation deadline must finish: %v", err)
+		}
+		if executor.IsCancelled() {
+			t.Fatal("the transfer's wall time must not spend the operation's deadline")
+		}
+	})
 
 	note, err := os.ReadFile(filepath.Join(destination, "note.md"))
 	if err != nil || len(note) != 512*1024 {
 		t.Fatalf("%d bytes, %v", len(note), err)
-	}
-	if executor.IsCancelled() {
-		t.Fatal("the transfer's wall time must not spend the operation's deadline")
 	}
 }
 
