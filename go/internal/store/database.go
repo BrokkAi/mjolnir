@@ -74,7 +74,8 @@ const unfinishedTurnsRevision int64 = quietTurnUsageRevision + 1
 const parkedSourceRevision int64 = unfinishedTurnsRevision + 1
 const elicitationWordsRevision int64 = parkedSourceRevision + 1
 const pendingTreeRemovalsRevision int64 = elicitationWordsRevision + 1
-const schemaVersion int64 = pendingTreeRemovalsRevision
+const notificationWordsRevision int64 = pendingTreeRemovalsRevision + 1
+const schemaVersion int64 = notificationWordsRevision
 
 // closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind
 // before reading it: migration fixtures load historical schemas that lack it.

@@ -294,6 +294,8 @@ type DashboardActionGoLaunch struct {
 
 type DashboardActionGoPrepareProject struct {
 	TargetID string
+	// RequestID is as for DashboardActionCreateBundle.
+	RequestID uint64
 }
 
 type DashboardActionOpen struct {
@@ -448,8 +450,8 @@ type DashboardActionValidateSessionMounts struct {
 }
 
 type DashboardActionResolveContainerPath struct {
-	SessionID string
-	Source    string
+	TargetTemplateID string
+	Source           string
 }
 
 type DashboardActionResolveSetupPath struct {
@@ -567,16 +569,21 @@ type DashboardActionCancelOperation struct {
 }
 
 // DashboardActionCreateProject creates a GitHub repository for the draft.
+// RequestID here and in the two actions below goes back with the answer, which
+// only the wizard that asked may take.
 type DashboardActionCreateProject struct {
-	Request core.CreateProjectRequest
+	Request   core.CreateProjectRequest
+	RequestID uint64
 }
 
 type DashboardActionCreateBundle struct {
-	Sources []string
+	Sources   []string
+	RequestID uint64
 }
 
 type DashboardActionRemoveBundle struct {
-	BundleID string
+	BundleID  string
+	RequestID uint64
 }
 
 type DashboardActionResolveSuspendBlockers struct {
@@ -1700,12 +1707,11 @@ type DashboardState struct {
 	pendingAlerts             []PendingAlert
 	attentionNavigation       *AttentionNavigation
 	renderedFailureDismissals map[string]struct{}
-	// decisionCards are the daemon's open Decision Cards in the order it
-	// publishes them (see decision_cards.go). Tracked because the Sessions
-	// `?` badge derives from them.
-	decisionCards    Tracked[[]core.DecisionCard]
-	decisionSessions map[string]struct{}
-	inlineDecisions  inlineDecisionPane
+	// decisionCards are the daemon's open Decision Cards (see
+	// decision_cards.go). Tracked because the Sessions `?` badge derives from
+	// them.
+	decisionCards   Tracked[publishedDecisions]
+	inlineDecisions inlineDecisionPane
 	// lastRowClick is the pane, row index, and time of the most recent left
 	// click on a session row, so the next click can be recognized as a
 	// double click.
@@ -1744,6 +1750,11 @@ type DashboardState struct {
 	// preparation requests. This lives outside the wizard so a late reply
 	// cannot match a newly opened wizard.
 	nextMovePreparationRequestID uint64
+	// nextProjectRequestID is the same for creating and removing projects.
+	nextProjectRequestID uint64
+	// pathChecks counts the path checks asked for. PathInputContext carries it,
+	// so an answer cannot match a later check of the same text.
+	pathChecks uint64
 	// archiveRestoresInFlight are archived transcripts, by wiki id, whose
 	// restore has been sent and has not reported back yet. The restore
 	// wizard closes as soon as it sends the restore, so this, not the

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -92,7 +93,7 @@ func microvmMbxS3Connect(remote MicrovmMbxRemote) (*microvmMbxS3, error) {
 	var endpoint *url.URL
 	if value := os.Getenv("MBX_REMOTE_S3_ENDPOINT"); value != "" {
 		if endpoint, err = microvmParseAbsoluteURL(value); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("invalid MBX_REMOTE_S3_ENDPOINT: %w", err)
 		}
 	}
 	return microvmNewMbxS3(remote, region, provider.cache, endpoint)
@@ -128,7 +129,7 @@ func microvmNewMbxS3(remote MicrovmMbxRemote, region string, credentials *aws.Cr
 	// The SDK permits 307 and 308 redirects; signed requests must stay at the endpoint.
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	store := &microvmMbxS3{bucket: remote.Bucket, prefix: remote.Prefix}
-	store.client = s3.New(s3.Options{Region: region, HTTPClient: client, Credentials: credentials, UsePathStyle: endpoint != nil || strings.Contains(remote.Bucket, "."), BaseEndpoint: func() *string {
+	store.client = s3.New(s3.Options{Region: region, HTTPClient: core.HTTPSendClient{Client: client}, Credentials: credentials, UsePathStyle: endpoint != nil || strings.Contains(remote.Bucket, "."), BaseEndpoint: func() *string {
 		if endpoint == nil {
 			return nil
 		}
@@ -138,8 +139,12 @@ func microvmNewMbxS3(remote MicrovmMbxRemote, region string, credentials *aws.Cr
 	return store, nil
 }
 
+// errMicrovmMbxNoAnswer is a failed read whose cause get does not recognize.
+var errMicrovmMbxNoAnswer = errors.New("read S3: failed without an S3 answer (cause withheld)")
+
 // get reads an object; a nil response means S3 does not hold it. The
-// caller closes the response body.
+// caller closes the response body. Its errors do not hold the SDK's, which can
+// quote the object URL and what a credential provider said.
 func (s *microvmMbxS3) get(namespace string, route string) (*http.Response, error) {
 	key := namespace + route
 	if s.prefix != "" {
@@ -147,13 +152,22 @@ func (s *microvmMbxS3) get(namespace string, route string) (*http.Response, erro
 	}
 	output, err := s.client.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)})
 	if err != nil {
+		// The SDK also wraps a failed send in an S3 response error, with status 0.
+		var send *core.HTTPSendError
+		if errors.As(err, &send) {
+			return nil, errors.New("read S3: " + core.HTTPSendReason(send))
+		}
+		var role *microvmIMDSError
+		if errors.As(err, &role) {
+			return nil, errors.New("read S3: " + role.text)
+		}
 		var s3Error s3.ResponseError
 		if !errors.As(err, &s3Error) {
-			return nil, fmt.Errorf("read S3: %w", err)
+			return nil, errMicrovmMbxNoAnswer
 		}
 		var response *smithyhttp.ResponseError
 		if !errors.As(s3Error, &response) {
-			return nil, fmt.Errorf("read S3: %w", err)
+			return nil, errMicrovmMbxNoAnswer
 		}
 		var api smithy.APIError
 		var code *string
