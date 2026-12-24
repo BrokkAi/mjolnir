@@ -395,8 +395,8 @@ func yamlIsPlainData(node *yaml.Node) bool {
 // nothing in a file that parses can fail later.
 func reviewerStageOpencodeConfig(source, home, file string) error {
 	path := filepath.Join(source, file)
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
+	data, ok, err := reviewerReadOptional(path)
+	if err == nil && !ok {
 		return nil
 	}
 	skip := func(kind string) error {
@@ -419,16 +419,17 @@ func reviewerStageOpencodeConfig(source, home, file string) error {
 	return core.AtomicWrite(filepath.Join(home, file), document.Pack())
 }
 
-// reviewerReadOptional reads path; ok is false when it does not exist.
+// reviewerReadOptional reads path; ok is false when it does not exist. The
+// session can replace its files, so a FIFO there must not block the review.
 func reviewerReadOptional(path string) ([]byte, bool, error) {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, false, nil
+	kind, data, err := core.ReadRegularFile(path)
+	if err == nil && kind == core.RegularFileNotRegular {
+		err = errors.New("not a regular file")
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("read reviewer input %s: %w", path, err)
 	}
-	return data, true, nil
+	return data, kind == core.RegularFileBytes, nil
 }
 
 func reviewerCopyFile(source, home, file string) error {
