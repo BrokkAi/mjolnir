@@ -902,10 +902,11 @@ func WorkerBinaryProbeFailure(executor core.CommandExecutor, locator *core.Targe
 
 // WorkerProbe is what one probe of a starting or dead worker found.
 //
-// The probe script prints exactly this document: the worker's own startup
-// and exit records, inserted unchanged, and the live processes for its
-// root. All three facts come from one command, because on a container or
-// SSH target every probe costs a round trip.
+// The probe script prints the worker's own startup and exit records,
+// inserted unchanged, the live processes for its root, and the records
+// again, which UnmarshalJSON resolves into this one observation. It all comes
+// from one command, because on a container or SSH target every probe costs a
+// round trip.
 type WorkerProbe struct {
 	// Startup is `worker-startup.json`, when the worker wrote one.
 	Startup *WorkerStartupRecord `json:"startup"`
@@ -930,6 +931,11 @@ func (p *WorkerProbe) UnmarshalJSON(data []byte) error {
 		Pids        *[]uint32            `json:"pids"`
 		Holder      string               `json:"holder"`
 		HolderError string               `json:"holder_error"`
+		// Final holds the records read again after pids.
+		Final *struct {
+			Startup *WorkerStartupRecord `json:"startup"`
+			Exit    json.RawMessage      `json:"exit"`
+		} `json:"final"`
 	}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
@@ -937,15 +943,36 @@ func (p *WorkerProbe) UnmarshalJSON(data []byte) error {
 	if wire.Pids == nil {
 		return errors.New("missing field `pids`")
 	}
-	var exit *WorkerExitRecord
-	if len(wire.Exit) > 0 {
-		var err error
-		exit, err = ReadWorkerExitRecord(wire.Exit)
+	decodeExit := func(record json.RawMessage) (*WorkerExitRecord, error) {
+		if len(record) == 0 {
+			return nil, nil
+		}
+		return ReadWorkerExitRecord(record)
+	}
+	startup := wire.Startup
+	exit, err := decodeExit(wire.Exit)
+	if err != nil {
+		return err
+	}
+	// A worker writes its records before it releases the root's lock, so once
+	// the lock is free its records are final, but the first read may predate
+	// the last of them. Take the second read when either read shows that the
+	// launch it describes had started before the lock was seen free, or has
+	// recorded its exit. Any other launch claimed the root since and may be
+	// alive.
+	if final := wire.Final; final != nil && len(*wire.Pids) == 0 && wire.HolderError == "" && final.Startup != nil {
+		finalExit, err := decodeExit(final.Exit)
 		if err != nil {
 			return err
 		}
+		launch := final.Startup.LaunchID
+		if startup != nil && startup.LaunchID == launch ||
+			exit != nil && exit.LaunchID == launch ||
+			finalExit != nil && finalExit.LaunchID == launch {
+			startup, exit = final.Startup, finalExit
+		}
 	}
-	*p = WorkerProbe{Startup: wire.Startup, Exit: exit, Pids: *wire.Pids, Holder: wire.Holder, HolderError: wire.HolderError}
+	*p = WorkerProbe{Startup: startup, Exit: exit, Pids: *wire.Pids, Holder: wire.Holder, HolderError: wire.HolderError}
 	return nil
 }
 
@@ -1311,7 +1338,10 @@ func parseWorkerProbe(output *core.CommandOutput) (*WorkerProbe, error) {
 // DiagnoseWorkerReadOnly. The records are JSON the worker wrote, so they are
 // inserted as they are; everything else it prints is a number. The live pid
 // is the holder of the worker lock, the same fact the liveness probe
-// reports.
+// reports. The records are read before the holder, so that a worker still
+// starting is not judged by a record it wrote after the lock was seen free,
+// and again after it, so that a worker that has exited is judged by its last
+// ones.
 func workerProbeScriptWithRecords(workerRoot, startupFile, exitFile string) targets.ControlScript {
 	return targets.WorkerDaemonHolderScript(workerRoot).MapScript(func(holder string) string {
 		return "hel_root=" + core.PosixQuote(workerRoot) + "\n" +
@@ -1324,7 +1354,11 @@ func workerProbeScriptWithRecords(workerRoot, startupFile, exitFile string) targ
 			"hel_record \"$hel_root/" + exitFile + "\"\n" +
 			"printf ',\"pids\":['\n" +
 			holder + "\n" +
-			"printf ']}\\n'\n"
+			"printf '],\"final\":{\"exit\":'\n" +
+			"hel_record \"$hel_root/" + exitFile + "\"\n" +
+			"printf ',\"startup\":'\n" +
+			"hel_record \"$hel_root/" + startupFile + "\"\n" +
+			"printf '}}\\n'\n"
 	})
 }
 
