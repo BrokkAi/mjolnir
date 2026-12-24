@@ -70,15 +70,15 @@ func TestWorkerFilesOntoAFullForeignLanguageDiskAreRecorded(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			host := targets.NewFullDiskHost(t)
-			locator := host.Bare()
+			locator, full := host.Bare(), host.Home
 			if test.inContainer {
-				locator = host.Container()
+				locator, full = host.Container(), targets.WholeHost
 			}
 			root := host.Home + "/worker"
 			if err := os.Mkdir(root, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			host.CheckRecorded(t, test.upload(t, host, locator, root), test.inContainer)
+			host.CheckRecorded(t, test.upload(t, host, locator, root), full)
 		})
 	}
 }

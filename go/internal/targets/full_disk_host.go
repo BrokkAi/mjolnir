@@ -83,7 +83,7 @@ exit 1
 	RecordSamples([]core.HostStorageSample{{
 		Host: "build", Home: &host.Home, Filesystems: []core.FilesystemSpace{
 			space("/", core.TemporaryDirectory),
-			space("/storage", core.Join(host.Home, core.ContainerStoragePodman.Path())),
+			space(EngineStorageMount, core.Join(host.Home, core.ContainerStoragePodman.Path())),
 			space(host.Home, host.Home),
 		},
 	}}, core.EpochSeconds())
@@ -112,22 +112,28 @@ func (h *FullDiskHost) Container() *core.TargetsTargetLocator {
 	return &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshPodman, SSH: h.SSH, ContainerID: strings.Repeat("a", 64)}
 }
 
+// EngineStorageMount is the file system with the container engine's storage.
+const EngineStorageMount = "/storage"
+
+// WholeHost is what CheckRecorded expects when nothing says which file system
+// is full, as for a write in a container, whose paths are not the host's.
+const WholeHost = ""
+
 // CheckRecorded fails unless uploadErr is the full disk and the storage board
-// has recorded it: against Home's file system alone for a write on the host
-// itself, or against the whole host for a write in a container, whose paths
-// are not the host's.
-func (h *FullDiskHost) CheckRecorded(t testing.TB, uploadErr error, inContainer bool) {
+// has recorded it against the file system mounted at full alone, or against
+// WholeHost.
+func (h *FullDiskHost) CheckRecorded(t testing.TB, uploadErr error, full string) {
 	t.Helper()
-	if uploadErr == nil || !strings.Contains(uploadErr.Error(), "No space left on device") {
+	if uploadErr == nil || !core.ReportsNoSpace(uploadErr.Error()) {
 		t.Fatalf("error = %v, want the full disk in English", uploadErr)
 	}
 	view, _ := View("build")
-	if held := view.UnattributedNoSpace != nil; held != inContainer {
-		t.Errorf("the whole host is held: %v, want %v", held, inContainer)
+	if held := view.UnattributedNoSpace != nil; held != (full == WholeHost) {
+		t.Errorf("the whole host is held: %v, want %v", held, full == WholeHost)
 	}
 	for _, filesystem := range view.Filesystems {
 		want := core.StorageConditionOk
-		if inContainer || filesystem.Mount == h.Home {
+		if full == WholeHost || filesystem.Mount == full {
 			want = core.StorageConditionFull
 		}
 		if filesystem.Condition != want {

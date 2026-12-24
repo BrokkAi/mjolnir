@@ -364,8 +364,7 @@ func transferSameHost(source *core.TargetsTargetLocator, sourcePath string, dest
 	hostLocator := hostShellLocator(source)
 	spec := core.LocatorCommand(core.SshTrafficClassBulk, &hostLocator,
 		[]string{"bash", "-c", script, "mj-same-host-transfer"}).
-		WithPurpose("same-host archive pipe transfer").
-		WithWritesPathAt(destination, destinationPath)
+		WithPurpose("same-host archive pipe transfer")
 	output, err := executor.ExecuteWithoutDeadline(&spec)
 	if err != nil {
 		return err

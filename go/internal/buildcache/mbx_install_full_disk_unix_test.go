@@ -19,5 +19,5 @@ func TestMbxUploadOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := stageBinary(CacheHost{SSH: host.SSH}, host.Home, binary, core.Join(host.Home, ".local/bin/mbx"), core.ProcessExecutor{})
-	host.CheckRecorded(t, err, false)
+	host.CheckRecorded(t, err, host.Home)
 }
