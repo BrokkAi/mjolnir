@@ -391,8 +391,9 @@ const (
 	// RelayStateConnected: the daemon is attached to the worker and
 	// following its events.
 	RelayStateConnected RelayState = "connected"
-	// RelayStateDisconnected: not attached, with no error recorded yet:
-	// attaching, or between tries.
+	// RelayStateDisconnected: not following the worker's events, which is not
+	// known to be the worker's fault: attaching, between tries, or unable to use
+	// the daemon's own store, which the detail then says.
 	RelayStateDisconnected RelayState = "disconnected"
 	// RelayStateUnreachable: the worker could not be reached.
 	RelayStateUnreachable RelayState = "unreachable"
@@ -420,7 +421,7 @@ func RelayStateOf(connected bool, viewError *wiretypes.ViewError) RelayState {
 		case wiretypes.ViewErrorKindUnverifiedEvents:
 			return RelayStateUnverifiedEvents
 		case wiretypes.ViewErrorKindStoreFailed:
-			// Not a state of the relay: the detail says what failed.
+			// Not the worker's state: the detail says what failed.
 		}
 	}
 	if connected {

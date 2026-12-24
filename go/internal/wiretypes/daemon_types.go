@@ -228,8 +228,9 @@ const (
 	// alive; its history is not verifiable here.
 	ViewErrorKindUnverifiedEvents ViewErrorKind = "unverified_events"
 	// ViewErrorKindStoreFailed: the daemon could not use its own store, so the
-	// view is not kept current. That says nothing about the worker: the view's
-	// Connected still says whether the daemon is attached to it.
+	// view is not current and, like every view with an error, not connected.
+	// That says nothing about the worker, which the daemon may still be
+	// attached to.
 	ViewErrorKindStoreFailed ViewErrorKind = "store_failed"
 )
 

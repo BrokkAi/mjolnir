@@ -14,6 +14,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -41,9 +42,10 @@ func (l *smLockedLog) count(level, message string) int {
 	return found
 }
 
-// smRefuseInserts makes every insert into one store table fail, while reads
-// still work, until the returned function is called.
-func smRefuseInserts(t *testing.T, table string) (repair func()) {
+// smRefuseWrites makes every statement of one kind (INSERT, UPDATE) on one
+// store table fail, while reads still work, until the returned function is
+// called.
+func smRefuseWrites(t *testing.T, statement, table string) (repair func()) {
 	t.Helper()
 	run := func(statement string) {
 		t.Helper()
@@ -56,10 +58,10 @@ func smRefuseInserts(t *testing.T, table string) (repair func()) {
 			t.Fatal(err)
 		}
 	}
-	run("CREATE TRIGGER refuse_inserts BEFORE INSERT ON " + table + " BEGIN INSERT INTO missing_table VALUES (1); END")
+	run("CREATE TRIGGER refuse_writes BEFORE " + statement + " ON " + table + " BEGIN INSERT INTO missing_table VALUES (1); END")
 	return func() {
 		t.Helper()
-		run("DROP TRIGGER refuse_inserts")
+		run("DROP TRIGGER refuse_writes")
 	}
 }
 
@@ -113,8 +115,8 @@ func TestAStoreOutageIsNotAnUnreachableWorker(t *testing.T) {
 			repair = sync.OnceFunc(repair)
 			defer repair()
 			view := waitFor(t, actor, "failure", failed)
-			if view.Error.Kind != "store_failed" || !view.Connected || view.ConnectionGeneration != before.ConnectionGeneration {
-				t.Errorf("view = kind %s connected %v generation %d (was %d): %s", view.Error.Kind, view.Connected, view.ConnectionGeneration, before.ConnectionGeneration, view.Error.Message)
+			if view.Error.Kind != "store_failed" || view.Connected || view.Snapshot == nil {
+				t.Errorf("view = kind %s connected %v snapshot %v: %s", view.Error.Kind, view.Connected, view.Snapshot != nil, view.Error.Message)
 			}
 			time.Sleep(500 * time.Millisecond)
 			if n := logs.count("WARN", "worker is unreachable"); n != 0 {
@@ -144,7 +146,7 @@ func TestAStoreOutageIsNotAnUnreachableWorker(t *testing.T) {
 	t.Run("events that cannot be saved", func(t *testing.T) {
 		actor := smStartActorWithReconnect(t, target, 20*time.Millisecond)
 		before := waitFor(t, actor, "live view", live)
-		repair := sync.OnceFunc(smRefuseInserts(t, "materialized_transcript_items"))
+		repair := sync.OnceFunc(smRefuseWrites(t, "INSERT", "materialized_transcript_items"))
 		defer repair()
 		reply, answer := async.NewOneshot[SubmitReply]()
 		if err := actor.commands.Send(t.Context(), ActorCommandSubmit{QueuedAt: time.Now(), CommandID: "unsaved-prompt", Command: smPrompt("unsaved"), Reply: reply}); err != nil {
@@ -154,7 +156,7 @@ func TestAStoreOutageIsNotAnUnreachableWorker(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the worker did not take the prompt: %v", err)
 		}
-		if view := waitFor(t, actor, "failure", failed); view.Error.Kind != "store_failed" || !view.Connected {
+		if view := waitFor(t, actor, "failure", failed); view.Error.Kind != "store_failed" || view.Connected {
 			t.Errorf("view = %s connected %v: %s", view.Error.Kind, view.Connected, view.Error.Message)
 		}
 		repair()
@@ -211,5 +213,193 @@ func TestAStoreOutageIsNotAnUnreachableWorker(t *testing.T) {
 		if view := waitFor(t, actor, "failure", failed); view.Error.Kind != "unreachable" {
 			t.Errorf("view = %s, want unreachable", view.Error.Kind)
 		}
+	})
+}
+
+// Every command and event that can publish a view runs here during an outage,
+// each on its own, so a view that was wrong for a moment cannot be missed.
+func TestNoViewIsHealthyDuringAStoreOutage(t *testing.T) {
+	const child = "MJ_TEST_STORE_OUTAGE_VIEWS"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestNoViewIsHealthyDuringAStoreOutage")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	logs := &smLockedLog{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(previous)
+	actor, views := smActorWithoutLoop(t.Context(), t, smRelayRoot(t))
+	const answered = 30 * time.Second
+	_, actor.workerRecovery = async.NewWatch(&sessiontypes.WorkerRecoveryPlan{})
+
+	// breakSync stops every complete sync, which reads this table for a worker
+	// that can be restarted. A submission's own catch-up still works.
+	breakSync := func(t *testing.T) (repair func()) {
+		t.Helper()
+		repair = sync.OnceFunc(smBreakTable(t, "worker_restart_intents"))
+		t.Cleanup(repair)
+		return repair
+	}
+	syncNow := func() error {
+		reply, response := async.NewOneshot[error]()
+		actor.handleCommand(ActorCommandSync{Reply: reply})
+		return smMustRecv(t, response, answered, "the sync was answered")
+	}
+	// The stand-in worker refuses the request itself.
+	stopTask := func() error {
+		reply, response := async.NewOneshot[error]()
+		actor.handleCommand(ActorCommandStopBackgroundTask{BackgroundTaskID: "task", Reply: reply})
+		return smMustRecv(t, response, answered, "the operation was answered")
+	}
+	lease := func() error {
+		reply, response := async.NewOneshot[async.Result[*ManagedSessionLease]]()
+		actor.handleCommand(ActorCommandLease{Returns: actor.releases, Admission: store.RelayAdmission(core.LeasedRelaySession), Reply: reply, Mode: LeaseModeNormal{}})
+		return smMustRecv(t, response, answered, "the lease request was answered").Err
+	}
+	submit := func(t *testing.T, text string) uint64 {
+		t.Helper()
+		reply, response := async.NewOneshot[SubmitReply]()
+		actor.handleCommand(ActorCommandSubmit{QueuedAt: time.Now(), CommandID: smNewCommandID(t, "prompt"), Command: smPrompt(text), Reply: reply})
+		answer := smMustRecv(t, response, answered, "the submission was answered")
+		if answer.Failure != nil {
+			t.Fatalf("submission = %+v", answer.Failure)
+		}
+		return answer.Ordinal
+	}
+	installContext := func(t *testing.T) {
+		t.Helper()
+		reply, response := async.NewOneshot[error]()
+		actor.handleCommand(ActorCommandInstallPromptContext{Text: "context", Reply: reply})
+		if err := smMustRecv(t, response, answered, "the context was answered"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireOutage := func(t *testing.T, after string) {
+		t.Helper()
+		view := views.Borrow()
+		if view.Connected || view.Snapshot == nil || view.Error == nil || view.Error.Kind != "store_failed" {
+			t.Fatalf("after %s: view connected %v error %+v, want the store's failure", after, view.Connected, view.Error)
+		}
+		if actor.connection == nil {
+			t.Fatalf("after %s: the worker's connection was dropped", after)
+		}
+	}
+	requireLive := func(t *testing.T, after string) client.ManagedSessionView {
+		t.Helper()
+		view := views.Borrow()
+		if !view.Connected || view.Snapshot == nil || view.Error != nil {
+			t.Fatalf("after %s: view connected %v error %+v, want a live view", after, view.Connected, view.Error)
+		}
+		return view
+	}
+	reports := func() [2]int {
+		return [2]int{logs.count("WARN", "the daemon's store fails"), logs.count("INFO", "the daemon's store works again")}
+	}
+	requireReports := func(t *testing.T, before [2]int, failed, recovered int) {
+		t.Helper()
+		if now := reports(); now[0]-before[0] != failed || now[1]-before[1] != recovered {
+			t.Fatalf("%d warnings and %d recoveries, want %d and %d", now[0]-before[0], now[1]-before[1], failed, recovered)
+		}
+	}
+	requireLocal := func(t *testing.T, what string, err error) {
+		t.Helper()
+		if !store.IsLocalFailure(err) {
+			t.Fatalf("%s = %v, want the store's failure", what, err)
+		}
+	}
+
+	t.Run("one outage", func(t *testing.T) {
+		before, logged := requireLive(t, "the first tick"), reports()
+		repair := breakSync(t)
+		requireLocal(t, "sync", syncNow())
+		requireOutage(t, "a failed sync")
+		actor.handle(evPolicy{})
+		requireOutage(t, "a policy change")
+		installContext(t)
+		requireOutage(t, "installing context")
+		ordinal := submit(t, "during the outage")
+		requireOutage(t, "a submission")
+		if applied := actor.connection.Materialized.AppliedEventOrdinal; applied < ordinal {
+			t.Fatalf("applied %d, want the catch-up to reach %d", applied, ordinal)
+		}
+		requireLocal(t, "stopping a task", stopTask())
+		requireOutage(t, "a relay operation")
+		requireLocal(t, "lease", lease())
+		requireOutage(t, "a lease request")
+		actor.handle(evTick{})
+		requireOutage(t, "a tick")
+		requireReports(t, logged, 1, 0)
+		repair()
+		if err := syncNow(); err != nil {
+			t.Fatal(err)
+		}
+		after := requireLive(t, "a complete sync")
+		if after.ConnectionGeneration != before.ConnectionGeneration {
+			t.Error("the worker was reconnected")
+		}
+		// The submission caught up by itself, so this sync had nothing new.
+		if applied := after.Snapshot.Materialized.AppliedEventOrdinal; applied < ordinal {
+			t.Errorf("the view ends at %d, before the submission at %d", applied, ordinal)
+		}
+		requireReports(t, logged, 1, 1)
+	})
+	for _, first := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"tick", func(*testing.T) { actor.handle(evTick{}) }},
+		{"relay operation", func(t *testing.T) { requireLocal(t, "stopping a task", stopTask()) }},
+		{"lease request", func(t *testing.T) { requireLocal(t, "lease", lease()) }},
+	} {
+		t.Run("begins and ends without a sync command: "+first.name, func(t *testing.T) {
+			logged := reports()
+			repair := breakSync(t)
+			first.run(t)
+			requireOutage(t, first.name)
+			repair()
+			actor.handle(evTick{})
+			requireLive(t, "a complete tick")
+			requireReports(t, logged, 1, 1)
+		})
+	}
+	t.Run("submission that cannot be saved", func(t *testing.T) {
+		logged := reports()
+		repair := sync.OnceFunc(smRefuseWrites(t, "UPDATE", "materialized_sessions"))
+		defer repair()
+		ordinal := submit(t, "unsaved")
+		requireOutage(t, "a failed catch-up")
+		repair()
+		actor.handle(evTick{})
+		if applied := requireLive(t, "a complete tick").Snapshot.Materialized.AppliedEventOrdinal; applied < ordinal {
+			t.Errorf("the view ends at %d, before the submission at %d", applied, ordinal)
+		}
+		requireReports(t, logged, 1, 1)
+	})
+	// A lost connection says nothing about the store.
+	t.Run("connection lost during the outage", func(t *testing.T) {
+		before, logged := requireLive(t, "the last outage"), reports()
+		repair := breakSync(t)
+		requireLocal(t, "sync", syncNow())
+		repair()
+		actor.connection.Client.Close()
+		actor.handle(evTick{})
+		if actor.connection != nil {
+			t.Fatal("the lost connection was kept")
+		}
+		if views.Borrow().Connected {
+			t.Fatal("the view is connected without a connection")
+		}
+		requireReports(t, logged, 1, 0)
+		repair = breakSync(t)
+		requireLocal(t, "sync", syncNow())
+		requireReports(t, logged, 1, 0)
+		repair()
+		actor.handle(evTick{})
+		if after := requireLive(t, "a new connection"); after.ConnectionGeneration == before.ConnectionGeneration {
+			t.Error("the lost connection's generation was kept")
+		}
+		requireReports(t, logged, 1, 1)
 	})
 }

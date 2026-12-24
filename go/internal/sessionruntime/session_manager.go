@@ -43,10 +43,6 @@ const reconnectInterval = time.Second
 const reconnectBackoffCeiling = 30 * time.Second
 
 const unreachableFailureThreshold uint32 = 2
-
-// storeFailureThreshold is how many ticks in a row the daemon's own store ends
-// before the view says so: a store that is busy once is not an outage.
-const storeFailureThreshold uint32 = 2
 const workerRestartTimeout = 60 * time.Second
 const workerRestartCooldown = 60 * time.Second
 const sessionManagerShutdownGrace = 750 * time.Millisecond

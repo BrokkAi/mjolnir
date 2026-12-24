@@ -149,11 +149,11 @@ func (r *RuntimeState) queueStartupSessionMessage(ctx context.Context, sessionID
 // that could be refused for something the worker can do by now. The startup
 // queue tries a local failure again without using up the step's attempts, which
 // a readiness deadline would.
-func storeOutage(view client.ManagedSessionView) error {
-	if view.Error == nil || view.Error.Kind != wiretypes.ViewErrorKindStoreFailed {
+func storeOutage(viewError *wiretypes.ViewError) error {
+	if viewError == nil || viewError.Kind != wiretypes.ViewErrorKindStoreFailed {
 		return nil
 	}
-	return &store.LocalFailure{Cause: errors.New(view.Error.Detail())}
+	return &store.LocalFailure{Cause: errors.New(viewError.Detail())}
 }
 
 // configureStartup applies one startup configuration step. delivering says an
@@ -162,12 +162,14 @@ func storeOutage(view client.ManagedSessionView) error {
 func configureStartup(ctx context.Context, handle *client.SessionHandle, commandID string, key string, value string, optional bool, delivering bool) (uint64, bool, error) {
 	viewHandle := handle.Clone()
 	deadline := time.Now().Add(core.NativeSessionStartupTimeout)
+	var operational *core.RelayOperationalState
 	for {
 		view := viewHandle.View()
-		if err := storeOutage(view); err != nil {
+		if err := storeOutage(view.Error); err != nil {
 			return 0, false, err
 		}
 		if view.Connected && view.Snapshot != nil && view.Snapshot.Operational.Get().NativeSessionIsReady() {
+			operational = view.Snapshot.Operational.Get()
 			break
 		}
 		waitCtx, stopWait := context.WithDeadline(ctx, deadline)
@@ -200,12 +202,8 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 			return 0, false, nil
 		}
 	}
-	snapshot := handle.View().Snapshot
-	if snapshot == nil {
-		return 0, false, errors.New("session configuration is unavailable")
-	}
 	offered := false
-	for _, choice := range core.SessionConfigChoices(snapshot.Operational.Get().ConfigOptions, key) {
+	for _, choice := range core.SessionConfigChoices(operational.ConfigOptions, key) {
 		if choice.Value == value {
 			offered = true
 			break
@@ -265,6 +263,12 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 		// Accepted, but its result could not be learned (none arrived in
 		// time, or the connection dropped): the worker may still apply it, so
 		// the next round settles it from the worker's result.
+		var view *client.SessionViewFailed
+		if errors.As(err, &view) {
+			if outage := storeOutage(&view.Cause); outage != nil {
+				err = outage
+			}
+		}
 		return 0, false, err
 	}
 }

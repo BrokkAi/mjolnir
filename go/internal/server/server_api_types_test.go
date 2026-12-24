@@ -75,8 +75,6 @@ func TestRelayHealthNamesEachWayTheLiveViewCanBeUnusable(t *testing.T) {
 		{wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: "container gone"}, RelayStateTargetMissing},
 		{wiretypes.ViewError{Kind: wiretypes.ViewErrorKindProjectionIntegrity, Message: "digest mismatch"}, RelayStateProjectionIntegrity},
 		{wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnverifiedEvents, Message: "worker events failed verification: relay event 5236 digest is invalid"}, RelayStateUnverifiedEvents},
-		// The daemon's own store failed; the worker is as connected as before.
-		{wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "database disk image is malformed"}, RelayStateConnected},
 	} {
 		detail := attempt.err.Detail()
 		// Connected plus an error is what a relay that dropped mid-turn looks
@@ -87,5 +85,12 @@ func TestRelayHealthNamesEachWayTheLiveViewCanBeUnusable(t *testing.T) {
 		if got := RelayHealthFrom(&view); !reflect.DeepEqual(got, want) {
 			t.Fatalf("RelayHealthFrom(%s) = %+v, want %+v", attempt.expected, got, want)
 		}
+	}
+	// When the daemon's own store failed, nothing new is known of the worker:
+	// the detail says what failed.
+	storeFailed := wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "database disk image is malformed"}
+	detail := storeFailed.Detail()
+	if got, want := RelayHealthFrom(&client.ManagedSessionView{Error: &storeFailed}), (RelayHealth{State: RelayStateDisconnected, Detail: &detail}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("RelayHealthFrom(store_failed) = %+v, want %+v", got, want)
 	}
 }

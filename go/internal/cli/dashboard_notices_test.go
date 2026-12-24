@@ -95,7 +95,7 @@ func TestAStoreFailureIsShownUntilEverySessionRecovers(t *testing.T) {
 	failed := &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "disk I/O error"}
 	refused := feedNotice
 
-	view("session-1", true, failed)
+	view("session-1", false, failed)
 	view("session-2", false, failed)
 	requireNotice(t, dashboard, storeNotice)
 	view("session-1", true, nil)
@@ -106,14 +106,14 @@ func TestAStoreFailureIsShownUntilEverySessionRecovers(t *testing.T) {
 	// Another failure's protected notice does not hide the outage, and is
 	// still there after it.
 	dashboard.SetFailureNotice("Could not save the layout.")
-	view("session-1", true, failed)
+	view("session-1", false, failed)
 	requireNotice(t, dashboard, storeNotice)
 	view("session-1", true, nil)
 	requireNotice(t, dashboard, "Could not save the layout.")
 	dashboard.ClearNotice()
 
 	// The feed recovers first.
-	view("session-1", true, failed)
+	view("session-1", false, failed)
 	feed(&refused)
 	requireNotice(t, dashboard, feedNotice)
 	feed(nil)
@@ -126,7 +126,7 @@ func TestAStoreFailureIsShownUntilEverySessionRecovers(t *testing.T) {
 	requireNone("the feed and the store recovered")
 
 	// SQLite and the operating system word the detail.
-	view("session-1", true, &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "disk I/O error\n\x1b[31mat page 7\r"})
+	view("session-1", false, &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "disk I/O error\n\x1b[31mat page 7\r"})
 	if shown, ok := dashboard.Notice(); !ok || !strings.HasPrefix(shown, storeNotice) || strings.ContainsAny(shown, "\n\r\x1b") {
 		t.Fatalf("notice = %q (present %v), want one clean line", shown, ok)
 	}
@@ -134,8 +134,8 @@ func TestAStoreFailureIsShownUntilEverySessionRecovers(t *testing.T) {
 	requireNone("a failure with control characters ended")
 
 	// A session that ends cannot recover, so it must not hold the notice.
-	view("session-1", true, failed)
-	view("session-2", true, failed)
+	view("session-1", false, failed)
+	view("session-2", false, failed)
 	view("session-2", false, &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: "container gone"})
 	requireNotice(t, dashboard, storeNotice)
 	record := *state.Sessions.GetShared("session-1")

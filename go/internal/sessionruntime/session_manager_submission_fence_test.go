@@ -102,12 +102,15 @@ func smStartSubmissionActor(t *testing.T, target *sessiontypes.RelaySessionTarge
 			if !isSubmit {
 				continue
 			}
-			DeliverSubmit(ctx, target, connection, DeferredSubmit{
+			snapshot, _ := DeliverSubmit(ctx, target, connection, DeferredSubmit{
 				QueuedAt:  submit.QueuedAt,
 				CommandID: submit.CommandID,
 				Command:   submit.Command,
 				Reply:     submit.Reply,
-			}, viewTx, updates, &repairWaiting)
+			}, updates, &repairWaiting)
+			if snapshot != nil {
+				PublishView(target.SessionID, client.ManagedSessionView{Snapshot: snapshot, Connected: true}, viewTx, updates)
+			}
 		}
 		if *connection != nil {
 			if err := (*connection).Detach(context.Background()); err != nil {
@@ -449,7 +452,6 @@ func TestActorSubmissionCheckFailureKeepsConnection(t *testing.T) {
 	before := latest()
 	event := core.MailboxEvent{Key: "missing-event", Source: "test", Wake: false, CreatedAtMs: 1, Body: core.MailboxEventBodyPlainText{Text: "not sent"}}
 	updates, _ := CoalescedUpdateChannel()
-	viewTx, _ := async.NewWatch(client.ManagedSessionView{})
 	reply, response := async.NewOneshot[SubmitReply]()
 	var repairWaiting *core.RefusalCause
 	DeliverSubmit(ctx, &target, &connection, DeferredSubmit{
@@ -457,7 +459,7 @@ func TestActorSubmissionCheckFailureKeepsConnection(t *testing.T) {
 		CommandID: "missing-event",
 		Command:   core.RelayCommandDeliverMailboxEvent{Event: event},
 		Reply:     reply,
-	}, viewTx, updates, &repairWaiting)
+	}, updates, &repairWaiting)
 	answer, err := response.Recv(ctx)
 	if err != nil {
 		t.Fatal(err)

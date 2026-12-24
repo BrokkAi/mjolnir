@@ -100,12 +100,10 @@ func TestAnUnreadableStoreDoesNotRefuseStartupSteps(t *testing.T) {
 	handle, err := channels.Control.WaitForSession(t.Context(), id, 10*time.Second)
 	liveMust(t, err)
 
-	// tryUnreadable has a daemon deliver a saved step while the actor has no
-	// connection and cannot read what it reads before it connects, until done.
-	// The actor still says that the session is ready, but only until its own
-	// next attempts to connect fail. A step that is not done by then waits for
-	// the session, so it gets another daemon and a new connection to lose. done
-	// gets how often this daemon's delivery failed.
+	// tryUnreadable has a daemon deliver a saved step until done, first while
+	// the actor syncs but cannot read what a submission needs, so the session is
+	// ready, and then also while it cannot sync, so the session is not. done
+	// gets how often the delivery failed.
 	tryUnreadable := func(t *testing.T, commandID string, step store.StartupStep, done func(failures int) bool) (repair func()) {
 		t.Helper()
 		encoded, err := core.SerdeJSON(step)
@@ -117,30 +115,20 @@ func TestAnUnreadableStoreDoesNotRefuseStartupSteps(t *testing.T) {
 			prefix := "session_id=" + id + " command_id=" + commandID
 			return strings.Count(text, prefix+" error=") + strings.Count(text, prefix+" attempt=")
 		}
-		for deadline := time.Now().Add(3 * time.Minute); time.Now().Before(deadline); {
-			startupTestCancelAndJoin(t, state)
-			if repair != nil {
-				repair()
-			}
-			liveMust(t, handle.SyncNow(t.Context()))
-			repairSync, repairSubmit := startupUnreadable(t, "worker_restart_intents"), startupUnreadable(t, "subagent_sessions")
-			repair = func() { repairSync(); repairSubmit() }
-			if err := handle.SyncNow(t.Context()); err == nil || !strings.Contains(errorChainText(err), "worker_restart_intents") {
-				t.Fatalf("sync = %v, want the failed store read", err)
-			}
-			before := failures()
-			liveMust(t, state.restoreStartupDeliveries(t.Context(), startupCancellation(t)))
-			// done reads the store as well, so one slow read can outlast the
-			// window: it is asked once more after the window has ended.
-			for tried, ended := time.Now().Add(5*time.Second), false; !ended; time.Sleep(5 * time.Millisecond) {
-				ended = time.Now().After(tried)
-				if done(failures() - before) {
-					return repair
-				}
-			}
+		startupTestCancelAndJoin(t, state)
+		liveMust(t, handle.SyncNow(t.Context()))
+		repairSubmit := startupUnreadable(t, "subagent_sessions")
+		liveMust(t, state.restoreStartupDeliveries(t.Context(), startupCancellation(t)))
+		startupTestWaitUntil(t, time.Minute, commandID+" to be tried", func() bool { return done(failures()) })
+		repairSync := startupUnreadable(t, "worker_restart_intents")
+		if err := handle.SyncNow(t.Context()); err == nil || !strings.Contains(errorChainText(err), "worker_restart_intents") {
+			t.Fatalf("sync = %v, want the failed store read", err)
 		}
-		t.Fatalf("%s was not tried often enough", commandID)
-		return nil
+		if startupStorePhase(t, commandID) != "done" {
+			before := failures()
+			startupTestWaitUntil(t, time.Minute, commandID+" to be tried without a ready session", func() bool { return failures() > before+int(startupStepAttempts) })
+		}
+		return func() { repairSync(); repairSubmit() }
 	}
 	workerHas := func(commandID string) bool {
 		t.Helper()
@@ -372,7 +360,7 @@ func TestAStoreOutageEndsTheWaitForAReadySession(t *testing.T) {
 	insertStartingSession(t, state, "")
 	detached := client.ManagedSessionView{Error: &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindStoreFailed, Message: "disk I/O error"}}
 	attached := readyStartupView()
-	attached.Error = detached.Error
+	attached.Connected, attached.ConnectionGeneration, attached.Error = false, 0, detached.Error
 
 	configuration := func(t *testing.T, outage client.ManagedSessionView, optional bool) {
 		t.Helper()
@@ -400,6 +388,32 @@ func TestAStoreOutageEndsTheWaitForAReadySession(t *testing.T) {
 	// The kept snapshot does not offer the setting.
 	t.Run("required configuration", func(t *testing.T) { configuration(t, attached, false) })
 	t.Run("optional configuration", func(t *testing.T) { configuration(t, attached, true) })
+	// The worker took the setting, and the outage hides its answer.
+	t.Run("submitted configuration", func(t *testing.T) {
+		live := readyStartupView()
+		operational := *live.Snapshot.Operational.Get()
+		operational.ConfigOptions = []acpschema.SessionConfigOption{startupStoreChoice("model", "model-b", "model-a")}
+		live.Snapshot.Operational = core.NewSharedSnapshot(operational)
+		startupTestPublish(t, manager, "session-1", live)
+		handle, err := manager.control.Session(t.Context(), "session-1")
+		liveMust(t, err)
+		sessionClient := handle.Client()
+		ended := make(chan error, 1)
+		go func() {
+			_, _, err := configureStartup(t.Context(), &sessionClient, "submitted", "model", "model-a", false, false)
+			ended <- err
+		}()
+		startupTestAccept(startupTestRecvSubmit(t, manager, 30*time.Second, "the setting").Reply, 7)
+		startupTestPublish(t, manager, "session-1", attached)
+		select {
+		case err := <-ended:
+			if !store.IsLocalFailure(err) {
+				t.Fatalf("configuration = %v, want a failure of the daemon's own store", err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("the configuration still waits for the worker's answer")
+		}
+	})
 	t.Run("queue", func(t *testing.T) {
 		const commandID = "kept-prompt"
 		startupTestPublish(t, manager, "session-1", attached)

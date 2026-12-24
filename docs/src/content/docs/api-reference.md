@@ -808,11 +808,11 @@ response = json.loads(result.stdout)
   `state` is `connected`, `disconnected` (attaching, or between tries),
   `unreachable`, `target_missing`, or `projection_integrity`; `detail` is the
   view's own description of the problem. When the daemon cannot use its own
-  database, `state` still describes the connection and `detail` says what
-  failed. It is on every wait response, and it
-  never changes the outcome — it is how a `timeout` tells "the turn is still
-  working" from "the daemon cannot see the worker". A session with no live
-  actor carries no `relay` field rather than an invented reading.
+  database, `state` is `disconnected` and `detail` says what failed. It is on
+  every wait response, and it never changes the outcome — it is how a `timeout`
+  tells "the turn is still working" from "the daemon cannot see the worker". A
+  session with no live actor carries no `relay` field rather than an invented
+  reading.
 
 ### Read the transcript
 
