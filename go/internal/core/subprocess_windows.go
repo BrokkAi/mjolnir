@@ -52,6 +52,12 @@ type OwnedJob struct {
 // childJob is the job an executor starts a child in.
 type childJob = OwnedJob
 
+// SpawnOwnedChild starts command inside a kill-on-close Windows job object
+// before its primary thread resumes, so descendants cannot escape the job.
+func SpawnOwnedChild(command *exec.Cmd) (*OwnedJob, error) {
+	return spawnOwnedChild(command)
+}
+
 // spawnOwnedChild starts command inside a kill-on-close job. The child is
 // assigned to the job before it runs: Windows refuses to assign a process
 // that has already exited, so a quick command started first and assigned

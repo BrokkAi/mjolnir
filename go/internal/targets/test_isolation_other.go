@@ -1,6 +1,6 @@
 // Port of the non-Unix parts of mj-targets/src/test_isolation.rs.
 
-//go:build !unix
+//go:build !unix && !windows
 
 package targets
 
