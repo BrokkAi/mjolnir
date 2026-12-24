@@ -293,18 +293,6 @@ func MaterializedChatEntriesWithDiffstats(session *core.MaterializedSession, dif
 // costs seconds.
 const TailSeedItems = 256
 
-// MaterializedPrefixEntries is the entries for the transcript items in
-// items, which is a prefix of a session's transcript. Runs off the event
-// loop, so it takes the items rather than the session. List-wide rules run
-// after the caller splices these into the visible tail.
-func MaterializedPrefixEntries(items []*core.TranscriptItem, frontier uint64) []core.ChatEntry {
-	entries := make([]core.ChatEntry, 0, len(items))
-	for _, item := range items {
-		entries = append(entries, MaterializedChatEntryWithDiffstats(item, frontier, nil))
-	}
-	return entries
-}
-
 // MaterializedChatEntriesReusing rebuilds the entry list, keeping the
 // entries whose transcript item did not change. An unchanged item is the
 // same pointer as in the previous projection, so pointer identity settles
@@ -316,8 +304,16 @@ func MaterializedPrefixEntries(items []*core.TranscriptItem, frontier uint64) []
 // yet, so previous lines up with session.Transcript[skip:]. It is zero for a
 // complete projection.
 func MaterializedChatEntriesReusing(session *core.MaterializedSession, skip int, previous []core.ChatEntry) []core.ChatEntry {
+	entries := TranscriptEntriesReusing(session.Transcript[min(skip, len(session.Transcript)):], session.AppliedEventOrdinal, previous)
+	ApplyEntryListRules(entries, session.PendingElicitations)
+	return entries
+}
+
+// TranscriptEntriesReusing is MaterializedChatEntriesReusing for one run of
+// transcript items. The caller applies the list-wide rules once it has joined
+// the runs.
+func TranscriptEntriesReusing(items []*core.TranscriptItem, frontier uint64, previous []core.ChatEntry) []core.ChatEntry {
 	next := 0
-	items := session.Transcript[min(skip, len(session.Transcript)):]
 	entries := make([]core.ChatEntry, 0, len(items))
 	for _, item := range items {
 		// A bounded canonical tail slides forward as messages arrive. Align
@@ -327,18 +323,18 @@ func MaterializedChatEntriesReusing(session *core.MaterializedSession, skip int,
 			next++
 		}
 		if next >= len(previous) || previous[next].StartSeq != item.Position {
-			entries = append(entries, MaterializedChatEntryWithDiffstats(item, session.AppliedEventOrdinal, nil))
+			entries = append(entries, MaterializedChatEntryWithDiffstats(item, frontier, nil))
 			continue
 		}
 		entry := previous[next]
 		next++
 		if entry.Source.Is(item) {
-			entry.Seq = ItemUpdateOrdinal(item, session.AppliedEventOrdinal)
+			entry.Seq = ItemUpdateOrdinal(item, frontier)
 			entries = append(entries, entry)
 			continue
 		}
 		if EntryMatchesTranscriptItem(&entry, item) {
-			entry.Seq = ItemUpdateOrdinal(item, session.AppliedEventOrdinal)
+			entry.Seq = ItemUpdateOrdinal(item, frontier)
 			stableID := item.StableID
 			entry.StableID = &stableID
 			entry.ToolDetailTrimmed = core.TranscriptBodyHasTrimmedDetail(item.Body)
@@ -346,9 +342,8 @@ func MaterializedChatEntriesReusing(session *core.MaterializedSession, skip int,
 			entries = append(entries, entry)
 			continue
 		}
-		entries = append(entries, MaterializedChatEntryWithDiffstats(item, session.AppliedEventOrdinal, nil))
+		entries = append(entries, MaterializedChatEntryWithDiffstats(item, frontier, nil))
 	}
-	ApplyEntryListRules(entries, session.PendingElicitations)
 	return entries
 }
 
