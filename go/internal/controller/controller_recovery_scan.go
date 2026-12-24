@@ -80,7 +80,7 @@ func (c *Controller) ScanOrphanWorkers(executor core.CommandExecutor, allInstanc
 	// The configured targets are a sorted map in Rust; warnings follow its order.
 	for _, targetID := range slices.Sorted(maps.Keys(c.Config.Targets)) {
 		template := c.Config.Targets[targetID]
-		candidates, err := c.scanTargetWorkers(targetID, template, executor)
+		candidates, err := scanTargetWorkers(targetID, template, executor)
 		if err != nil {
 			scan.Warnings = append(scan.Warnings, fmt.Sprintf("target %s: %s", targetID, err))
 			continue
@@ -109,7 +109,7 @@ func (c *Controller) ScanOrphanWorkersOnTarget(targetID string, executor core.Co
 	if err != nil {
 		return scan, fmt.Errorf("cannot read Move resource ownership: %w", err)
 	}
-	candidates, err := c.scanTargetWorkers(targetID, template, executor)
+	candidates, err := scanTargetWorkers(targetID, template, executor)
 	if err != nil {
 		return scan, fmt.Errorf("target %s: %w", targetID, err)
 	}
@@ -163,8 +163,12 @@ func (c *Controller) finishOrphanScan(scan *core.RecoveryScan, allInstances bool
 }
 
 // listBareWorkersOnce keeps one candidate for each bare SSH worker that several
-// configured targets reach. It runs before other instances' workers are
-// counted, so that each of those counts once too.
+// targets of one configured machine reach. It runs before other instances'
+// workers are counted, so that each of those counts once too.
+//
+// The configuration decides which targets share a machine: it holds one machine
+// for each SSH connection. Two machines are never taken for one here, even when
+// they name the same host, because the way there can differ.
 //
 // The candidate kept is the one of the target the worker's marker names, or
 // else the first in target order. One whose marker could not be read gives way
@@ -181,29 +185,35 @@ func (c *Controller) listBareWorkersOnce(scan *core.RecoveryScan) {
 			return 2
 		}
 	}
+	type worker struct {
+		sessionID string
+		machine   core.MachineID
+		// target stands for the machine of a target that has none configured.
+		target string
+	}
+	listed := map[worker]int{}
 	kept := scan.Candidates[:0]
 	for _, candidate := range scan.Candidates {
-		listed := slices.IndexFunc(kept, func(other core.RecoveryCandidate) bool {
-			return other.SessionID == candidate.SessionID && c.reachSameBareWorkers(other.TargetTemplateID, candidate.TargetTemplateID)
-		})
-		switch {
-		case listed < 0:
+		if _, bare := candidate.Locator.(core.TargetLocatorSshBare); !bare {
 			kept = append(kept, candidate)
-		case preference(&candidate) > preference(&kept[listed]):
-			kept[listed] = candidate
+			continue
+		}
+		key := worker{sessionID: candidate.SessionID}
+		if machine, ok := c.Config.TemplateMachineID(candidate.TargetTemplateID); ok {
+			key.machine = machine
+		} else {
+			key.target = candidate.TargetTemplateID
+		}
+		index, seen := listed[key]
+		switch {
+		case !seen:
+			listed[key] = len(kept)
+			kept = append(kept, candidate)
+		case preference(&candidate) > preference(&kept[index]):
+			kept[index] = candidate
 		}
 	}
 	scan.Candidates = kept
-}
-
-// reachSameBareWorkers reports whether two configured targets are bare SSH
-// targets that find a session's worker in the same directory: the same login,
-// and the same worker root on it.
-func (c *Controller) reachSameBareWorkers(leftID, rightID string) bool {
-	left, leftBare := c.Config.Targets[leftID].(core.TargetTemplateSshBare)
-	right, rightBare := c.Config.Targets[rightID].(core.TargetTemplateSshBare)
-	return leftBare && rightBare && core.SameSSHPlace(left.SSH, right.SSH) &&
-		core.SshBareWorkerRoot(left.SSH.Os, "") == core.SshBareWorkerRoot(right.SSH.Os, "")
 }
 
 // settleBareWorkspaces reports what the scan could not learn about the
@@ -222,12 +232,11 @@ func (c *Controller) settleBareWorkspaces(scan *core.RecoveryScan) {
 			scan.Warnings = append(scan.Warnings, fmt.Sprintf("target %s: worker %s records the unsafe workspace %q, which was ignored",
 				candidate.TargetTemplateID, candidate.SessionID, *candidate.IgnoredWorkspace))
 		}
-		if isBare && bare.Workspace == "" {
-			targetID := c.bareWorkspaceTarget(candidate.TargetTemplateID, candidate.Ownership)
-			target := refused[targetID]
-			_, target.reason = c.configuredBareWorkspace(targetID, candidate.SessionID)
+		if template, ok := c.Config.Targets[candidate.TargetTemplateID].(core.TargetTemplateSshBare); ok && isBare && bare.Workspace == "" {
+			target := refused[candidate.TargetTemplateID]
+			_, target.reason = configuredBareWorkspace(template, candidate.SessionID)
 			target.workers++
-			refused[targetID] = target
+			refused[candidate.TargetTemplateID] = target
 			continue
 		}
 		kept = append(kept, candidate)
@@ -609,7 +618,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		}
 		var created *string
 		if template, ok := c.Config.Targets[targetID]; ok {
-			if candidates, err := c.scanTargetWorkers(targetID, template, executor); err == nil {
+			if candidates, err := scanTargetWorkers(targetID, template, executor); err == nil {
 				for _, candidate := range candidates {
 					if sameResource(locator, candidate.Locator) {
 						created = candidate.InstanceID
@@ -1190,7 +1199,7 @@ func adoptionUnfinished(record *core.SessionRecord, targetID string) (bool, erro
 	return !intent, nil
 }
 
-func (c *Controller) scanTargetWorkers(targetID string, template core.TargetTemplate, executor core.CommandExecutor) (_ []core.RecoveryCandidate, err error) {
+func scanTargetWorkers(targetID string, template core.TargetTemplate, executor core.CommandExecutor) (_ []core.RecoveryCandidate, err error) {
 	var candidates []core.RecoveryCandidate
 	managedFilter := "label=" + core.ManagedLabel + "=true"
 	psArguments := func(engine ...string) []string {
@@ -1251,7 +1260,7 @@ func (c *Controller) scanTargetWorkers(targetID string, template core.TargetTemp
 			if listErr != nil {
 				err = listErr
 			} else {
-				return c.sshBareCandidates(targetID, template, []byte(strings.Join(markers, "\n")), executor), nil
+				return sshBareCandidates(targetID, template, []byte(strings.Join(markers, "\n")), executor), nil
 			}
 		} else {
 			var output core.CommandOutput
@@ -1259,7 +1268,7 @@ func (c *Controller) scanTargetWorkers(targetID string, template core.TargetTemp
 				sshSpec(&template.SSH, []string{"find", ".local/share/hel/workers", "-mindepth", "2", "-maxdepth", "2", "-name", "ownership.json", "-print"}),
 				"scan bare SSH worker markers")
 			if err == nil {
-				return c.sshBareCandidates(targetID, template, output.Stdout, executor), nil
+				return sshBareCandidates(targetID, template, output.Stdout, executor), nil
 			}
 		}
 	default:
@@ -1301,13 +1310,13 @@ func applyRecoveryOwnership(candidate *core.RecoveryCandidate, marker core.Worke
 //
 // The workspace is the one the worker's files record, whatever the target's
 // workspace_prefix or name is now. Only a worker without a usable record leaves
-// it to be derived from a prefix as configured now. When that is refused too,
+// it to be derived from the prefix as configured now. When that is refused too,
 // the locator's workspace is empty until settleBareWorkspaces reports the
 // worker.
 //
 // The marker says whose worker this is, whichever target it names: the login
 // and the session ID identify the worker, and the target is only a way there.
-func (c *Controller) sshBareCandidates(targetID string, template core.TargetTemplateSshBare, stdout []byte, executor core.CommandExecutor) []core.RecoveryCandidate {
+func sshBareCandidates(targetID string, template core.TargetTemplateSshBare, stdout []byte, executor core.CommandExecutor) []core.RecoveryCandidate {
 	var candidates []core.RecoveryCandidate
 	ssh := core.SshTargetFromSshConnection(&template.SSH)
 	host := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
@@ -1327,10 +1336,6 @@ func (c *Controller) sshBareCandidates(targetID string, template core.TargetTemp
 			continue
 		}
 		marker, recorded, marked := readRecoveryMarker(&host, core.SshBareWorkerRoot(ssh.Os, sessionID), sessionID, executor)
-		var ownership *core.WorkerOwnership
-		if marked {
-			ownership = &marker
-		}
 		var workspace string
 		var ignored *string
 		if recorded != nil {
@@ -1341,7 +1346,7 @@ func (c *Controller) sshBareCandidates(targetID string, template core.TargetTemp
 			}
 		}
 		if workspace == "" {
-			if derived, err := c.configuredBareWorkspace(c.bareWorkspaceTarget(targetID, ownership), sessionID); err == nil {
+			if derived, err := configuredBareWorkspace(template, sessionID); err == nil {
 				workspace = derived
 			}
 		}
@@ -1358,28 +1363,18 @@ func (c *Controller) sshBareCandidates(targetID string, template core.TargetTemp
 			},
 			IgnoredWorkspace: ignored,
 		}
-		if ownership != nil {
-			applyRecoveryOwnership(&candidate, *ownership)
+		if marked {
+			applyRecoveryOwnership(&candidate, marker)
 		}
 		candidates = append(candidates, candidate)
 	}
 	return candidates
 }
 
-// bareWorkspaceTarget is the target whose prefix gives the workspace of a worker
-// that records none: the one its marker names while that still reaches the
-// worker, because the session was created there, or else the scanned one.
-func (c *Controller) bareWorkspaceTarget(scannedID string, ownership *core.WorkerOwnership) string {
-	if ownership != nil && c.reachSameBareWorkers(scannedID, ownership.TargetTemplateID) {
-		return ownership.TargetTemplateID
-	}
-	return scannedID
-}
-
 // configuredBareWorkspace is the workspace a session created on this target
 // now would own.
-func (c *Controller) configuredBareWorkspace(targetID, sessionID string) (string, error) {
-	backend, err := backendTarget(c.Config.Targets[targetID], nil, containerOverrides{})
+func configuredBareWorkspace(template core.TargetTemplateSshBare, sessionID string) (string, error) {
+	backend, err := backendTarget(template, nil, containerOverrides{})
 	if err != nil {
 		return "", err
 	}

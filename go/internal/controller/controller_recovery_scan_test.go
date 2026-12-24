@@ -853,31 +853,38 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 		tracked      bool
 		// others are further configured targets.
 		others map[string]core.TargetTemplate
+		// noMachines leaves out the machines that loading a configuration
+		// gives its targets.
+		noMachines bool
 		// want is the workspace of the listed worker, "" when none is listed,
 		// and on is the target it is listed under, "box" when empty.
-		want     string
-		on       string
-		warnings []string
-		hidden   int
+		want string
+		on   string
+		// elsewhere is the workspace of a worker also listed under the other
+		// target.
+		elsewhere string
+		warnings  []string
+		hidden    int
 	}{
 		"a prefix since changed":         {prefix: "/srv", instance: mine, recorded: "/old/" + sessionID, want: "/old/" + sessionID},
 		"an older reading of the prefix": {prefix: "~//srv", instance: mine, recorded: "/srv/" + sessionID, want: "/srv/" + sessionID},
 		"a target since renamed":         {prefix: "/srv", instance: mine, markedTarget: "old-name", recorded: "/old/" + sessionID, want: "/old/" + sessionID},
-		"a target sharing the login": {prefix: "/srv", instance: mine, recorded: "/old/" + sessionID, want: "/old/" + sessionID,
-			others: map[string]core.TargetTemplate{"a-twin": bare("box.test", "/twin")}},
-		"the other target sharing the login": {prefix: "/srv", instance: mine, markedTarget: "twin", recorded: "/old/" + sessionID, want: "/old/" + sessionID, on: "twin",
-			others: map[string]core.TargetTemplate{"twin": bare("box.test", "/twin")}},
-		"a renamed target sharing the login": {prefix: "/srv", instance: mine, markedTarget: "old-name", recorded: "/old/" + sessionID, want: "/old/" + sessionID,
-			others: map[string]core.TargetTemplate{"twin": bare("box.test", "/twin")}},
-		"another instance's worker on a shared login": {prefix: "/srv", instance: "another", recorded: "/old/" + sessionID, hidden: 1,
-			others: map[string]core.TargetTemplate{"twin": bare("box.test", "/twin")}},
+		"a second target of the machine": {prefix: "/srv", instance: mine, recorded: "/old/" + sessionID, want: "/old/" + sessionID,
+			others: map[string]core.TargetTemplate{"a-twin": bare("box.test", "/srv")}},
+		"the machine's other target": {prefix: "/srv", instance: mine, markedTarget: "twin", recorded: "/old/" + sessionID, want: "/old/" + sessionID, on: "twin",
+			others: map[string]core.TargetTemplate{"twin": bare("box.test", "/srv")}},
+		"a renamed target of a machine with two": {prefix: "/srv", instance: mine, markedTarget: "old-name", recorded: "/old/" + sessionID, want: "/old/" + sessionID,
+			others: map[string]core.TargetTemplate{"twin": bare("box.test", "/srv")}},
+		"another instance's worker on a machine with two targets": {prefix: "/srv", instance: "another", recorded: "/old/" + sessionID, hidden: 1,
+			others: map[string]core.TargetTemplate{"twin": bare("box.test", "/srv")}},
 		"a target name since given to another host": {prefix: "/srv", instance: mine, markedTarget: "moved", want: "/srv/" + sessionID,
 			others: map[string]core.TargetTemplate{"moved": bare("other.test", "/moved")}},
-		"an older marker naming the other target": {prefix: "/srv", instance: mine, markedTarget: "twin", want: "/twin/" + sessionID, on: "twin",
-			others: map[string]core.TargetTemplate{"twin": bare("box.test", "/twin")}},
-		"an older marker naming a target with a refused prefix": {prefix: "/srv", instance: mine, markedTarget: "twin",
-			others:   map[string]core.TargetTemplate{"twin": bare("box.test", "./")},
-			warnings: []string{`target twin: workspace_prefix "./" must name`}},
+		// Each machine has a worker of the session, from an older build.
+		"one host name for two machines": {prefix: "/srv", instance: mine, markedTarget: "routed", want: "/srv/" + sessionID, elsewhere: "/routed/" + sessionID,
+			others: map[string]core.TargetTemplate{"routed": core.TargetTemplateSshBare{
+				SSH: core.SshConnection{Host: "box.test", ExtraArgs: []string{"-o", "HostName=routed.test"}}, WorkspacePrefix: "/routed"}}},
+		"targets without a configured machine": {prefix: "/srv", instance: mine, recorded: "/old/" + sessionID, want: "/old/" + sessionID, elsewhere: "/old/" + sessionID,
+			others: map[string]core.TargetTemplate{"twin": bare("box.test", "/srv")}, noMachines: true},
 		"a backslash in a POSIX name":           {prefix: "/srv", instance: mine, recorded: `\srv/` + sessionID, want: `\srv/` + sessionID},
 		"a marker from an older build":          {prefix: "/srv", instance: mine, want: "/srv/" + sessionID},
 		"metadata from an older build":          {prefix: "/srv", instance: mine, recorded: "-", want: "/srv/" + sessionID},
@@ -896,6 +903,14 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 		config := core.DefaultConfig()
 		config.Targets["box"] = template
 		maps.Copy(config.Targets, test.others)
+		if !test.noMachines {
+			for _, id := range slices.Sorted(maps.Keys(config.Targets)) {
+				stored := core.StoredTargetOf(id, config.Targets[id], config.Machines)
+				resolved, err := core.ResolveTarget(id, stored, config.Machines)
+				requireNoError(t, err)
+				config.Targets[id] = resolved
+			}
+		}
 		controller := Controller{Config: config, State: core.NewStateState()}
 		if test.tracked {
 			record := adoptedSessionRecord(sessionID, "box", "codex", core.HarnessKindCodex, "project", core.DefaultWorkspaceID,
@@ -937,7 +952,7 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 		if err != nil || listed(onBox) != test.want {
 			t.Errorf("%s: scan of box alone: %+v, %v", name, onBox, err)
 		}
-		if got != test.want || scan.HiddenOtherInstances != test.hidden || len(scan.Warnings) != len(test.warnings) {
+		if got != test.want+test.elsewhere || scan.HiddenOtherInstances != test.hidden || len(scan.Warnings) != len(test.warnings) {
 			t.Errorf("%s: %+v", name, scan)
 			continue
 		}
