@@ -11,6 +11,7 @@ import (
 // system, and Linux and macOS set nothing.
 //
 // Hard-won: #1942: a restore wrote dirty files through Git's line-ending conversion, so LF came back as CRLF and CRLF as LF.
+// Hard-won: #2343: with core.safecrlf=true Git refused to convert a dirty file, so the capture failed.
 func TestDirtyFilesRestoreByteForByteWhateverTheLineEndingConfiguration(t *testing.T) {
 	t.Parallel()
 	// Each file differs from what the configuration's checkout writes.
@@ -29,6 +30,8 @@ func TestDirtyFilesRestoreByteForByteWhateverTheLineEndingConfiguration(t *testi
 	}{
 		{name: "autocrlf true", config: [][2]string{{"core.autocrlf", "true"}}},
 		{name: "autocrlf input", config: [][2]string{{"core.autocrlf", "input"}}},
+		{name: "autocrlf true with safecrlf", config: [][2]string{{"core.autocrlf", "true"}, {"core.safecrlf", "true"}}},
+		{name: "autocrlf input with safecrlf", config: [][2]string{{"core.autocrlf", "input"}, {"core.safecrlf", "true"}}},
 		{name: "gitattributes eol crlf", config: [][2]string{{"core.autocrlf", "false"}}, attributes: "* text eol=crlf\n"},
 		{name: "info attributes text with core.eol crlf", config: [][2]string{{"core.autocrlf", "false"}, {"core.eol", "crlf"}}, info: "* text\n"},
 	} {
@@ -44,8 +47,6 @@ func TestDirtyFilesRestoreByteForByteWhateverTheLineEndingConfiguration(t *testi
 			commitFile(t, origin, "crlf.txt", []byte("one\ntwo\n"), "base")
 			base := gitLine(origin, "rev-parse", "HEAD")
 			configure := func(repository string) {
-				// A mixed or converted file must not stop git add.
-				git(repository, "config", "core.safecrlf", "false")
 				for _, pair := range setting.config {
 					git(repository, "config", pair[0], pair[1])
 				}
@@ -55,24 +56,34 @@ func TestDirtyFilesRestoreByteForByteWhateverTheLineEndingConfiguration(t *testi
 			}
 			source := cloneRepository(t, directory, origin, "source")
 			configure(source)
-			for name, content := range dirty {
-				archiveWriteFile(t, filepath.Join(source, name), content)
+			git(source, "worktree", "add", "-q", "--detach", filepath.Join(source, "linked"))
+			// The clone itself and its linked worktree.
+			checkouts := []string{"", "linked"}
+			for _, relative := range checkouts {
+				checkout := filepath.Join(source, relative)
+				for name, content := range dirty {
+					archiveWriteFile(t, filepath.Join(checkout, name), content)
+				}
+				// core.safecrlf=true would stop git add here too.
+				git(checkout, "-c", "core.safecrlf=false", "add", "staged-lf.txt", "staged-crlf.txt")
 			}
-			git(source, "add", "staged-lf.txt", "staged-crlf.txt")
 
 			check := func(path string, destination string) {
 				t.Helper()
-				for name, content := range dirty {
-					if got := archiveReadFile(t, filepath.Join(destination, name)); !bytes.Equal(got, content) {
-						t.Fatalf("%s: %s = %q, want %q", path, name, got, content)
+				for _, relative := range checkouts {
+					from, to := filepath.Join(source, relative), filepath.Join(destination, relative)
+					for name, content := range dirty {
+						if got := archiveReadFile(t, filepath.Join(to, name)); !bytes.Equal(got, content) {
+							t.Fatalf("%s: %s = %q, want %q", path, filepath.Join(relative, name), got, content)
+						}
 					}
-				}
-				for _, arguments := range [][]string{
-					{"status", "--porcelain=v1", "-z"},
-					{"ls-files", "--stage", "-z"},
-				} {
-					if got, want := git(destination, arguments...), git(source, arguments...); !bytes.Equal(got, want) {
-						t.Fatalf("%s: %q = %q, want %q", path, arguments, got, want)
+					for _, arguments := range [][]string{
+						{"status", "--porcelain=v1", "-z"},
+						{"ls-files", "--stage", "-z"},
+					} {
+						if got, want := git(to, arguments...), git(from, arguments...); !bytes.Equal(got, want) {
+							t.Fatalf("%s: %q in %q = %q, want %q", path, arguments, relative, got, want)
+						}
 					}
 				}
 			}
