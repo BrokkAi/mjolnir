@@ -760,12 +760,12 @@ func (c *Controller) preflightVerifiedRepositorySources(sessionID string, verifi
 	outcomes := make([]outcome, len(verified.repositories))
 	var group sync.WaitGroup
 	var panicOnce sync.Once
-	var panicked any
+	var panicked *async.TaskPanic
 	for index := range verified.repositories {
 		group.Go(func() {
 			defer func() {
-				if value := recover(); value != nil {
-					panicOnce.Do(func() { panicked = value })
+				if captured := async.CapturePanic(recover()); captured != nil {
+					panicOnce.Do(func() { panicked = captured })
 				}
 			}()
 			archived := &verified.repositories[index]

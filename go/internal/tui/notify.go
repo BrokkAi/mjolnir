@@ -344,7 +344,7 @@ func (d *DashboardState) ReportSessionUnreachable(sessionID string) {
 	if _, reported := d.unreachableNotices[sessionID]; reported {
 		return
 	}
-	text := l10n.F("Session %s cannot be reached. The log has the worker's details.", d.sessionNoticeTitle(sessionID))
+	text := l10n.F("Session %s cannot be reached. The log has the worker's details.", d.SessionNoticeTitle(sessionID))
 	d.SetNotice(text)
 	if d.unreachableNotices == nil {
 		d.unreachableNotices = map[string]string{}
@@ -373,14 +373,14 @@ func (d *DashboardState) ReportSessionReachable(sessionID string) {
 		return
 	}
 	delete(d.unreachableNotices, sessionID)
-	d.ReplaceNoticeIf(text, l10n.F("Session %s is reachable again.", d.sessionNoticeTitle(sessionID)))
+	d.ReplaceNoticeIf(text, l10n.F("Session %s is reachable again.", d.SessionNoticeTitle(sessionID)))
 }
 
 // ReportOpenFailure reports that a session could not be opened, naming it,
 // so a failure from a restored pane says which of its sessions it was
 // about.
 func (d *DashboardState) ReportOpenFailure(sessionID string, errorText string) {
-	name := d.sessionNoticeTitle(sessionID)
+	name := d.SessionNoticeTitle(sessionID)
 	if key, ok := d.FirstKeyLabel(CommandIdQuitDetach); ok {
 		d.SetNotice(l10n.F("Could not open Session %s: %s. Press Enter in Sessions to retry, or select another session. %s quits.", name, errorText, key))
 		return
@@ -431,12 +431,12 @@ func (d *DashboardState) ReleaseSuspendedPane(pane PaneId, sessionID string) {
 // sessionNoticeName is "Session" and the shared notice name, cut to fit a
 // notice. See core's StateState.SessionNoticeName.
 func (d *DashboardState) sessionNoticeName(sessionID string) string {
-	return l10n.F("Session %s", d.sessionNoticeTitle(sessionID))
+	return l10n.F("Session %s", d.SessionNoticeTitle(sessionID))
 }
 
-// sessionNoticeTitle is the shared notice name alone, cut to fit a notice,
+// SessionNoticeTitle is the shared notice name alone, cut to fit a notice,
 // for a sentence that says "Session" itself so a translation can word it.
-func (d *DashboardState) sessionNoticeTitle(sessionID string) string {
+func (d *DashboardState) SessionNoticeTitle(sessionID string) string {
 	return FitSessionName(d.state.Get().SessionNoticeName(sessionID), NoticeNameCells)
 }
 
