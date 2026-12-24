@@ -459,7 +459,8 @@ func (s *teSourceStop) run() {
 			run, proxy))
 		previous := *controller.State.Sessions.Index(id)
 		restarted, err := store.RunAdmitted(ctx, admission, id, func(ctx context.Context) (bool, error) {
-			return controller.restartRetainedMoveSource(ctx, admission, id, &previous, executor)
+			operation := SourceRecoveryOperation(&previous)
+			return controller.restartRetainedMoveSource(ctx, admission, &operation, &previous, executor)
 		})
 		requireNoError(t, err)
 		if !restarted {

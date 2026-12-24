@@ -217,6 +217,7 @@ func (d *DashboardState) dialogLayerKey() string {
 
 func (d *DashboardState) prepareDialogState() {
 	d.showPendingWelcome()
+	d.settlePathCheck()
 	if modal := d.activeModalMut(); modal != nil {
 		modal.prepareDialogState()
 	}
