@@ -686,6 +686,8 @@ func TestAHandoffDoesNotWaitForASlowPathMoveCopy(t *testing.T) {
 
 // An in-place Move copies nothing and keeps its admission for its whole run,
 // so a handoff waits for it and then proceeds.
+//
+// Hard-won: #2333: the first background reader migrated the test's empty store while the finished Move's notice read held the handoff.
 func TestAHandoffWaitsForAFastPathMove(t *testing.T) {
 	const child = "MJ_TEST_FAST_MOVE_HANDOFF"
 	if _, isChild := os.LookupEnv(child); !isChild {
@@ -696,6 +698,11 @@ func TestAHandoffWaitsForAFastPathMove(t *testing.T) {
 		return
 	}
 	skipWhenUnported(t, func() {
+		// Migrate the store first, as the daemon does before it serves. A reader
+		// that finds no store migrates it under the store's init lock, and
+		// spawnPendingNoticeDelivery's read would wait for that lock while
+		// holding its "database operation" admission.
+		installIsolatedWriter(t)
 		directory := t.TempDir()
 		swap := admissionHeldCommand(directory, "swap the harness in place")
 		state := testRuntimeState(t)
