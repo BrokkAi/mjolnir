@@ -1008,22 +1008,17 @@ func reconcileSubagentReportDir(connection Queryer, childSessionID, environmentI
 // accepted at ordinal. It is recorded only for a sub-agent child, and never
 // moves backwards.
 func RecordSubagentPrompt(childSessionID string, ordinal uint64) error {
-	_, err := submitDatabaseWrite("record_subagent_prompt", func(*Connection) (unitResult, error) {
-		return unitResult{}, recordSubagentPromptTo(DatabasePath(), childSessionID, ordinal)
+	_, err := submitDatabaseWrite("record_subagent_prompt", func(connection *Connection) (unitResult, error) {
+		return unitResult{}, recordSubagentPromptWith(connection, childSessionID, ordinal)
 	})
 	return err
 }
 
-func recordSubagentPromptTo(path string, childSessionID string, ordinal uint64) error {
+func recordSubagentPromptWith(conn Queryer, childSessionID string, ordinal uint64) error {
 	if ordinal > math.MaxInt64 {
 		return errors.New("prompt ordinal exceeds the store's range")
 	}
-	connection, err := open(path)
-	if err != nil {
-		return err
-	}
-	defer connection.Close()
-	_, err = connection.Exec(`INSERT INTO subagent_handbacks(child_session_id, awaited_ordinal)
+	_, err := conn.Exec(`INSERT INTO subagent_handbacks(child_session_id, awaited_ordinal)
          SELECT ?1, ?2 WHERE EXISTS (
              SELECT 1 FROM subagent_sessions WHERE child_session_id = ?1
          )
@@ -4230,9 +4225,13 @@ func purgeBorrowedDescendantsInTx(tx *Transaction, rootSessionID string, exclude
 // erasing a newer client's edit.
 func ClearSessionDraftInputIfMatches(sessionID string, expected string) error {
 	_, err := submitDatabaseWrite("clear_session_draft_input_if_matches", func(connection *Connection) (unitResult, error) {
-		_, err := connection.Exec("UPDATE sessions SET draft_input = '' WHERE session_id = ?1 AND draft_input = ?2", sessionID, expected)
-		return unitResult{}, err
+		return unitResult{}, clearSessionDraftInputIfMatchesWith(connection, sessionID, expected)
 	})
+	return err
+}
+
+func clearSessionDraftInputIfMatchesWith(conn Queryer, sessionID, expected string) error {
+	_, err := conn.Exec("UPDATE sessions SET draft_input = '' WHERE session_id = ?1 AND draft_input = ?2", sessionID, expected)
 	return err
 }
 
