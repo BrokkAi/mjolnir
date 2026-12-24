@@ -5,6 +5,7 @@ package core
 import (
 	"encoding/json"
 	"maps"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -2455,6 +2456,86 @@ func TestTargetRuntimeFollowsTheRecordedMachineWhenItsTemplateIsGone(t *testing.
 	config.Machines[machineID] = machine("/keys/old")
 	if got := identity(&config); got == nil || *got != "/keys/old" {
 		t.Fatalf("a machine that reaches the placement is not overridden by the template: %v", got)
+	}
+}
+
+func TestTargetRuntimeSettingsForDoesNotCrossEc2Operations(t *testing.T) {
+	t.Setenv("MJOLNIR_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	root := Ec2RecordsDir()
+	opOld := "11111111111111111111111111111111"
+	opNew := "22222222222222222222222222222222"
+	keyOld := filepath.Join(root, opOld, "id_ed25519")
+	keyNew := filepath.Join(root, opNew, "id_ed25519")
+	keyManual := filepath.Join(t.TempDir(), "rotated_id_ed25519")
+	host := "198.51.100.10"
+	user := "ubuntu"
+
+	runtime := TargetRuntimeSettings{
+		Kind: "ssh-podman",
+		Connection: TargetConnectionSsh{SSH: SshConnection{
+			Host:         host,
+			User:         &user,
+			IdentityFile: &keyOld,
+			ExtraArgs:    []string{"-o", "IdentitiesOnly=yes"},
+		}},
+		ExecutionPolicy: ExecutionPolicyUnconstrained,
+	}
+	locator := TargetLocatorSshPodman{Host: host, ContainerID: "c1", WorkspaceStorage: PodmanWorkspaceLocatorContainerLayer{}}
+	machineID := MachineID("spot-box")
+	machine := func(key string, extra ...string) MachineSsh {
+		return MachineSsh{SSH: SshConnection{Host: host, User: &user, IdentityFile: &key, ExtraArgs: extra}}
+	}
+	template := func(key string, extra ...string) TargetTemplate {
+		return TargetTemplateSshPodman{
+			SSH:               SshConnection{Host: host, User: &user, IdentityFile: &key, ExtraArgs: extra},
+			ContainerTemplate: ContainerTemplate{Image: "test"},
+		}
+	}
+	resolve := func(cfg *Config, mid *MachineID) *TargetRuntimeSettings {
+		t.Helper()
+		got, err := TargetRuntimeSettingsFor("s1", "spot-box", mid, locator, &runtime, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	// Reusing the same host name AND Elastic IP for a new EC2 operation must
+	// never substitute the replacement operation's SSH key via machine or
+	// template fallback, and MachineHostsPlacement must return false.
+	cfg := DefaultConfig()
+	cfg.Machines[machineID] = machine(keyNew, "-o", "IdentitiesOnly=yes")
+	cfg.Targets["spot-box"] = template(keyNew, "-o", "IdentitiesOnly=yes")
+	if MachineHostsPlacement(cfg.Machines[machineID], &host, &runtime) {
+		t.Fatalf("MachineHostsPlacement matched a different EC2 operation")
+	}
+	for _, mid := range []*MachineID{&machineID, nil} {
+		got := resolve(&cfg, mid)
+		ssh := got.Connection.(TargetConnectionSsh).SSH
+		if ssh.IdentityFile == nil || *ssh.IdentityFile != keyOld {
+			t.Fatalf("different EC2 operation substituted key (mid=%v): got %v, want %s", mid, ssh.IdentityFile, keyOld)
+		}
+	}
+
+	// Same EC2 operation at the same host/user/port refreshes extra args.
+	cfg.Machines[machineID] = machine(keyOld, "-o", "IdentitiesOnly=yes", "-o", "ServerAliveInterval=30")
+	if !MachineHostsPlacement(cfg.Machines[machineID], &host, &runtime) {
+		t.Fatalf("MachineHostsPlacement rejected the same EC2 operation")
+	}
+	gotSame := resolve(&cfg, &machineID).Connection.(TargetConnectionSsh).SSH
+	if !slices.Contains(gotSame.ExtraArgs, "ServerAliveInterval=30") {
+		t.Fatalf("same EC2 operation did not refresh ExtraArgs: %v", gotSame.ExtraArgs)
+	}
+
+	// Hand key rotation on the same live EC2 host (non-managed key path) keeps
+	// refreshing SSH options via both machine and template fallback.
+	cfg.Machines[machineID] = machine(keyManual)
+	cfg.Targets["spot-box"] = template(keyManual)
+	for _, mid := range []*MachineID{&machineID, nil} {
+		got := resolve(&cfg, mid).Connection.(TargetConnectionSsh).SSH
+		if got.IdentityFile == nil || *got.IdentityFile != keyManual {
+			t.Fatalf("manual key rotation failed (mid=%v): got %v, want %s", mid, got.IdentityFile, keyManual)
+		}
 	}
 }
 
