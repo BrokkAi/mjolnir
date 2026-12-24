@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -170,6 +171,26 @@ func TestEc2ReplacementResumeFailureIsolated(t *testing.T) {
 		if got := persisted.Sessions.GetShared(id); got == nil || got.LastError == nil || *got.LastError != "Automatic resume failed: "+failure {
 			t.Fatalf("failure for %s: %+v", id, got)
 		}
+	}
+}
+
+func TestEc2ReplacementResumeSettlementErrorsPreserveSiblings(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	state := testRuntimeState(t)
+	row := claimResumeBatch(t, "one", "two", "three")
+	// Two distinct invalid outcomes expose a dropped result in any arrival order.
+	err := state.resumeEc2ReplacementSessions(t.Context(), row, func(_ context.Context, c core.Ec2ResumeCandidate, _, _, _ string) (ec2HostResumeOutcome, error) {
+		if c.SessionID == "three" {
+			return "resumed", nil
+		}
+		return ec2HostResumeOutcome("invalid-" + c.SessionID), nil
+	})
+	checkResumeBatch(t, core.Ec2ReplacementPhaseResumingSessions, map[string]string{"three": "resumed"})
+	if err == nil || !strings.Contains(err.Error(), "invalid-one") || !strings.Contains(err.Error(), "invalid-two") {
+		t.Fatalf("expected both settlement errors, got %v", err)
 	}
 }
 

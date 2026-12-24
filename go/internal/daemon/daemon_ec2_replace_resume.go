@@ -67,7 +67,9 @@ func (r *RuntimeState) resumeEc2ReplacementSessions(ctx context.Context, row cor
 		var phaseChanged bool
 		for range pending {
 			res := <-results
-			if fatalErr != nil || phaseChanged {
+			// A settlement error leaves only that candidate pending. A phase
+			// change ends our authority to settle the entire batch.
+			if phaseChanged {
 				continue
 			}
 			// A cancellation cannot undo a sibling's completed restore.
@@ -88,12 +90,12 @@ func (r *RuntimeState) resumeEc2ReplacementSessions(ctx context.Context, row cor
 				outcome = "failed"
 				words := l10n.Msg("Automatic resume failed: %s", res.err.Error())
 				if _, err := r.recordHostReplacementResumeFailure(ctx, res.candidate, words); err != nil {
-					fatalErr = err
+					fatalErr = errors.Join(fatalErr, err)
 					continue
 				}
 			}
 			if outcome != "resumed" && outcome != "skipped" && outcome != "failed" {
-				fatalErr = fmt.Errorf("invalid EC2 replacement resume outcome %q", outcome)
+				fatalErr = errors.Join(fatalErr, fmt.Errorf("invalid EC2 replacement resume outcome %q", outcome))
 				continue
 			}
 			_, changed, err := store.UpdateEc2HostReplacementCAS(row.TargetName, row.ReplacementID, core.Ec2ReplacementPhaseResumingSessions, func(current *core.Ec2HostReplacementRecord) error {
@@ -105,7 +107,7 @@ func (r *RuntimeState) resumeEc2ReplacementSessions(ctx context.Context, row cor
 				return nil
 			})
 			if err != nil {
-				fatalErr = err
+				fatalErr = errors.Join(fatalErr, err)
 				continue
 			}
 			if !changed {
