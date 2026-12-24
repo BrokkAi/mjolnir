@@ -3,6 +3,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func TestTranscriptPageAndOldUnsettledScanUseMetadataIndexes(t *testing.T) {
@@ -264,9 +266,11 @@ func TestLastCommandResultRoundTripsAndRewindClearsIt(t *testing.T) {
 	if err := SaveMaterializedSessionTo(path, &initial); err != nil {
 		t.Fatal(err)
 	}
-	result := core.CommandResultWorker("clear", core.RelayCommandKindClearContext, core.CommandResultKindSucceeded, nil, nil)
+	words := l10n.Msg("worker restarted while the ACP command was in flight; it was not replayed")
+	message := words.English()
+	result := core.CommandResultWorker("clear", core.RelayCommandKindClearContext, core.CommandResultKindFailed, nil, &message)
 	ordinal := uint64(1)
-	result.AcceptedOrdinal = &ordinal
+	result.AcceptedOrdinal, result.Words = &ordinal, &words
 	mutation := core.MaterializedSessionMutation{LastCommandResult: &result}
 	if _, err := applyProjectionPageTest(path, id, func(page *ProjectionPage) (struct{}, error) {
 		if _, err := page.Apply(1, core.RelayEventGenesisDigest, strings.Repeat("1", 64), &mutation); err != nil {
@@ -283,6 +287,30 @@ func TestLastCommandResultRoundTripsAndRewindClearsIt(t *testing.T) {
 	}
 	if saved == nil || !reflect.DeepEqual(saved.LastCommandResult, &result) {
 		t.Fatalf("saved = %+v, want %+v", saved, result)
+	}
+	// Saved whole, the result reads the same. The words are beside it in the
+	// column and not in the session's JSON, which older terminals read strictly.
+	if err := SaveMaterializedSessionTo(path, saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err = LoadMaterializedSessionFrom(path, id); err != nil || !reflect.DeepEqual(saved.LastCommandResult, &result) {
+		t.Fatalf("saved whole = %+v (%v), want %+v", saved, err, result)
+	}
+	if header, err := json.Marshal(saved); err != nil || strings.Contains(string(header), `"words"`) {
+		t.Fatalf("the session's JSON is %s (%v), want it without words", header, err)
+	}
+	// An older build that replaces the message leaves none of these words, and
+	// one that kept them beside another message does not make them count.
+	column, err := commandResultColumn(&result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := strings.Replace(column.(string), message, "another reason", 1)
+	unreadable := `{"owner":"worker","command_id":"clear","command_kind":"clear_context","outcome":"failed","message":"m","words":7}`
+	for _, body := range []string{stale, unreadable} {
+		if read, err := parseCommandResult(&body); err != nil || read.Words != nil || read.Message == nil {
+			t.Fatalf("%s reads %+v (%v), want its message and no words", body, read, err)
+		}
 	}
 	initial.LastCommandResult = nil
 	if err := SaveMaterializedSessionTo(path, &initial); err != nil {

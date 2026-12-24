@@ -1669,16 +1669,35 @@ func TestALaunchFailureForAnotherSessionIsNotThisSessionS(t *testing.T) {
 func TestAPendingQuestionIsWordedForTheCaller(t *testing.T) {
 	message := l10n.Msg("Review failed: %s", "the reviewer stopped")
 	question := inputRequest(t)
-	question.Message, question.Words = message.English(), &core.ElicitationWords{Message: &message}
+	field, chosen, other := l10n.Msg("Goal"), l10n.Msg("Resume goal"), l10n.Msg("Keep paused")
+	preselected := "resume"
+	question.Fields = []core.ElicitationField{{ID: "action", Title: field.English(), Kind: core.ElicitationFieldKindSingleSelect{
+		// The harness renamed the second option, so its words no longer say it.
+		Options: []core.ElicitationOption{{Value: "resume", Title: chosen.English()}, {Value: "pause", Title: "Not now"}}, Default: &preselected,
+	}}, {ID: "model", Title: "Model", Kind: core.ElicitationFieldKindText{}}}
+	question.Message, question.Words = message.English(), &core.ElicitationWords{Message: &message, Fields: map[string]core.ElicitationFieldWords{
+		"action": {Title: &field, Options: map[string]*l10n.Message{"resume": &chosen, "pause": &other}},
+	}}
+	asked := mustMarshal(t, question)
 	var asking ViewerSession
 	app, _ := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
 		firstSession(snapshot).PendingElicitations = []core.ElicitationRequest{question}
 		asking = *firstSession(snapshot)
 	})
 	const session = "/api/v1/sessions/session-1"
-	for _, language := range []l10n.Language{l10n.English, "fr"} {
+	for _, language := range []l10n.Language{"es", "fr", "pt-BR", l10n.English} {
 		headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": string(language)}
 		want := message.In(l10n.For(language))
+		if in := field.In(l10n.For(language)); (in == "Goal") != (language == l10n.English) {
+			t.Fatalf("%s: the field reads %q", language, in)
+		}
+		// The labels are worded; the values an answer carries are not.
+		wantField := question.Fields[0]
+		wantField.Title = field.In(l10n.For(language))
+		wantField.Kind = core.ElicitationFieldKindSingleSelect{
+			Options: []core.ElicitationOption{{Value: "resume", Title: chosen.In(l10n.For(language))}, {Value: "pause", Title: "Not now"}}, Default: &preselected,
+		}
+		wantFields := mustMarshal(t, []core.ElicitationField{wantField, question.Fields[1]})
 		decoded := func(text string) (value any) {
 			t.Helper()
 			if err := json.Unmarshal([]byte(text), &value); err != nil {
@@ -1705,9 +1724,18 @@ func TestAPendingQuestionIsWordedForTheCaller(t *testing.T) {
 				t.Errorf("%s: the %s has the questions %v, want %q", language, where, requests, want)
 				continue
 			}
+			var fields []core.ElicitationField
+			if err := json.Unmarshal([]byte(mustMarshal(t, waitBodyMember(listed[0], "fields"))), &fields); err != nil || string(mustMarshal(t, fields)) != string(wantFields) {
+				t.Errorf("%s: the %s has the fields %+v (%v), want %s", language, where, fields, err, wantFields)
+			}
 			if _, has := listed[0].(map[string]any)["words"]; has {
 				t.Errorf("%s: the %s carries the question's words: %v", language, where, listed[0])
 			}
 		}
+	}
+	// Every reader shares the session's question, so wording it for one must not
+	// change it.
+	if now := mustMarshal(t, asking.PendingElicitations[0]); string(now) != string(asked) {
+		t.Errorf("wording the question for a reader changed it to %s, want %s", now, asked)
 	}
 }
