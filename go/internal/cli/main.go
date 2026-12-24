@@ -3226,7 +3226,10 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 				mu.Unlock()
 				fmt.Fprintln(os.Stderr, l10n.F("adopted worker %s; reattaching", event.SessionID))
 				if event.GuessedWorkspace != "" {
-					warnGuessedWorkspace(event.SessionID, command.target, event.GuessedWorkspace)
+					// The guess is the adoption's own: on a retry the setting can
+					// have changed since.
+					fmt.Fprintln(os.Stderr, l10n.F("warning: %s", l10n.F("worker %s recorded no usable workspace. Mjolnir assumed %s, from the workspace_prefix that target %s had when the worker was adopted. If the session was created with another prefix, closing it leaves its real workspace behind.",
+						event.SessionID, core.SanitizeTerminalText(event.GuessedWorkspace), command.target)))
 				}
 			}
 		})
@@ -3266,8 +3269,7 @@ func chosenTargetNote(candidate *core.RecoveryCandidate) string {
 		candidate.SessionID, core.SanitizeTerminalText(candidate.Ownership.TargetTemplateID), candidate.TargetTemplateID, others)
 }
 
-// warnGuessedWorkspace says that recovery assumed a worker's workspace, for
-// scan and adopt alike.
+// warnGuessedWorkspace says that a scan assumed a worker's workspace.
 func warnGuessedWorkspace(sessionID, targetID, workspace string) {
 	fmt.Fprintln(os.Stderr, l10n.F("warning: %s", l10n.F("worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.",
 		sessionID, core.SanitizeTerminalText(workspace), targetID)))

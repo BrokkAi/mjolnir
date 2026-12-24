@@ -71,6 +71,10 @@ type BrowserTranscriptEntry struct {
 	// response to each request words the line in that request's language
 	// (WordedIn). Never sent.
 	Words *l10n.Message `json:"-"`
+	// LabelWords is Label in pieces, worded and withheld the same way. Zero
+	// for a tool row, whose label is made from ToolStatus, and for the
+	// product's name.
+	LabelWords l10n.Message `json:"-"`
 	// Disclosures are collapsed summaries and complete expanded bodies,
 	// interpreted before line clipping by the same presentation rules the
 	// terminal uses.
@@ -104,10 +108,13 @@ func (v BrowserTranscriptEntry) MarshalJSON() ([]byte, error) {
 	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
-// WordedIn is the entry as a reader of l's language sees it: a tool row's
-// generated label is worded again in l, and a line recorded with its words is
-// worded in l too; any other entry is returned as it is.
+// WordedIn is the entry as a reader of l's language sees it: its label is
+// worded in l, and so is a line recorded with its words. Text a person or an
+// agent wrote stays as it is.
 func (e BrowserTranscriptEntry) WordedIn(l l10n.Localizer) BrowserTranscriptEntry {
+	if !e.LabelWords.IsZero() {
+		e.Label = e.LabelWords.In(l)
+	}
 	if e.Role == "tool" && e.ToolStatus != nil {
 		if state, ok := toolStatusLabel(l, *e.ToolStatus); ok {
 			e.Label = l.Tc("transcript role", "Tool") + " · " + state

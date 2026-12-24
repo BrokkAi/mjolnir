@@ -129,7 +129,7 @@ func (r traceRecord) writeText(out io.Writer) error {
 	case *core.TranscriptItem:
 		// Keep chat previews short enough to scan between diagnostics.
 		// --json retains the whole item, including both timestamps.
-		preview := core.BoundedOneLine(transcripttext.TranscriptItemText(v), 160)
+		preview := core.BoundedOneLine(transcripttext.TranscriptItemTextIn(v, l10n.Current()), 160)
 		text = fmt.Sprintf("#%d %s %s", v.Position, core.TranscriptItemRole(v.Body), preview)
 		if v.LastChangedAtMs != v.CreatedAtMs {
 			text += fmt.Sprintf(" (+%dms)", v.LastChangedAtMs-v.CreatedAtMs)
