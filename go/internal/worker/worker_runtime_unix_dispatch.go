@@ -338,11 +338,6 @@ type taskMonitors struct {
 	refMonitor  *refMonitor
 	kimi        *KimiTaskMonitor
 	antigravity *AntigravityTaskMonitor
-	// abandonedScans are the scans of Antigravity monitors a reload
-	// replaced, still running. Rust aborts them and never waits; Go has no
-	// drop, so they stay here until a poll tick finds them finished, and
-	// close joins the rest.
-	abandonedScans []*core.JoinHandle[antigravityScan]
 }
 
 // watchGitRefs starts reporting root's Git ref changes, in place of any
@@ -371,9 +366,8 @@ func newTaskMonitors(harness core.HarnessKind, credentials credentialEndpointRes
 	return &taskMonitors{}
 }
 
-// close stops the monitors and joins the scans they started, including
-// those of replaced monitors, as the runtime joins Rust's blocking tasks
-// when the worker exits.
+// close stops the monitors when the worker exits. It waits for what they
+// still read, but not without a limit. A second close does nothing.
 func (m *taskMonitors) close() {
 	if m.refMonitor != nil {
 		m.refMonitor.close()
@@ -381,20 +375,16 @@ func (m *taskMonitors) close() {
 	}
 	if m.antigravity != nil {
 		m.antigravity.close()
+		m.antigravity = nil
 	}
-	joinAntigravityScans(m.abandonedScans)
-	m.abandonedScans = nil
 }
 
 // replace installs next in place of the current monitors without waiting
 // for them, as Rust drops its monitors: the replaced Antigravity monitor is
-// detached and its scans still running move to abandonedScans, which poll
-// ticks reap and close joins. Every replacement goes through here, so none
-// can lose a scan.
+// detached, and closes its connections by itself once its scan has ended.
 func (m *taskMonitors) replace(next *taskMonitors) {
-	abandoned := m.abandonedScans
 	if m.antigravity != nil {
-		abandoned = append(abandoned, m.antigravity.release()...)
+		m.antigravity.detach()
 	}
 	utilMCP := m.utilMCP
 	projectMemory := m.projectMemory
@@ -403,7 +393,6 @@ func (m *taskMonitors) replace(next *taskMonitors) {
 	m.utilMCP = utilMCP
 	m.projectMemory = projectMemory
 	m.refMonitor = refMonitor
-	m.abandonedScans = append(m.abandonedScans, abandoned...)
 }
 
 // projectMemoryEndpoint is the monitors' project memory endpoint; a
@@ -415,12 +404,6 @@ func (m *taskMonitors) projectMemoryEndpoint() projectMemoryEndpoint {
 		m.projectMemory = &endpoint
 	}
 	return *m.projectMemory
-}
-
-// reapAbandonedScans closes the followers of replaced monitors' scans that
-// have finished.
-func (m *taskMonitors) reapAbandonedScans() {
-	m.abandonedScans = reapAntigravityScans(m.abandonedScans)
 }
 
 func (m *taskMonitors) prepareEvent(ctx context.Context, relay *RelayCell, event *core.RuntimeEvent) error {
@@ -500,7 +483,7 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 	// The coordinator owns the receiving side of the dispatch wakes: once it
 	// stops, a sender sees the closed channel.
 	defer dispatchWakes.closeReceiver()
-	// The monitors are the coordinator's: it joins their scans on return.
+	// The monitors are the coordinator's: it closes them on return.
 	defer monitors.close()
 	// It owns the idle reservations' refresh requests the same way.
 	var antigravityRefreshes <-chan chan *uint64
@@ -835,8 +818,6 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 			if monitors.antigravity != nil {
 				antigravityC = antigravityTicker.C
 				antigravityScanC = monitors.antigravity.scanDone()
-			} else if len(monitors.abandonedScans) > 0 {
-				antigravityC = antigravityTicker.C
 			}
 		}
 		var verdictC <-chan verdictTaskResult
@@ -1032,13 +1013,6 @@ func runRelayCoordinatorWithQuiesce(ctx context.Context, relay *RelayCell, event
 			return false, dispatch()
 		}
 		onAntigravityPoll := func() (bool, error) {
-			// Each tick also closes the followers of replaced monitors' scans
-			// that have finished, so they hold their connections at most one
-			// tick.
-			monitors.reapAbandonedScans()
-			if monitors.antigravity == nil {
-				return false, nil
-			}
 			return false, monitors.antigravity.startPeriodicPoll(relay)
 		}
 		onAntigravityScan := func() (bool, error) {
