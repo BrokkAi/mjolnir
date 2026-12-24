@@ -373,6 +373,12 @@ func TestCutCheckedQuiescenceHandoffYieldsAdmissionAndPreservesPending(t *testin
 		lease, err := handle.LeaseConnection(ctx, &admission)
 		requireNoError(t, err)
 		var relay controllerRelayLease = controllerRelayLeaseManaged{handle: *handle.Clone(), lease: lease}
+		// The relay writes under the store's directory, which the parent
+		// removes as soon as this process exits.
+		defer func() {
+			dropHeldRelay(&relay)
+			shutdownLatchSessionManager(ctx, t, channels)
+		}()
 		snapshot, err := controllerRelayLeaseConnectionMut(&relay).Sync(ctx)
 		requireNoError(t, err)
 		cursor := core.RelayCursor{
