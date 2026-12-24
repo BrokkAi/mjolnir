@@ -38,8 +38,7 @@ func consentToMove(
 			given *core.DiscardConsent
 			text  func(*core.SuspendPreflight) string
 		}{
-			// A raw checkout stays as it is, so the daemon asks nothing for it.
-			{len(found.Operations) > 0 && !found.Raw, &consent.AbortOperations, abortOperationsQuestion},
+			{len(found.OperationsToAbort()) > 0, &consent.AbortOperations, abortOperationsQuestion},
 			{found.UntrackedDiscardCount() > 0, &consent.DiscardUntracked, discardUntrackedQuestion},
 		} {
 			if !question.loses || bool(*question.given) {
@@ -64,8 +63,9 @@ func consentToMove(
 }
 
 func abortOperationsQuestion(found *core.SuspendPreflight) string {
-	kinds := make([]string, 0, len(found.Operations))
-	for _, operation := range found.Operations {
+	operations := found.OperationsToAbort()
+	kinds := make([]string, 0, len(operations))
+	for _, operation := range operations {
 		kinds = append(kinds, core.SanitizeTerminalLine(operation.DisplayName()))
 	}
 	return l10n.F("In-progress Git operation (%s) will be aborted, discarding conflict resolution.", strings.Join(kinds, ", ")) + "\n" +

@@ -444,10 +444,15 @@ type dashboardContext struct {
 	// notices is one notifications bar for the whole process: the dashboard
 	// and every chat view opened from it report through this shared handle.
 	notices chat.Notices
-	// daemonRunningAgainSince is when the "daemon is running again" notice
-	// went up, so the clock tick can take it down again. Nothing else clears
-	// it on an idle dashboard.
-	daemonRunningAgainSince *time.Time
+	// daemonRunningAgain is the "daemon is running again" notice, so the clock
+	// tick can take it down again. Nothing else clears it on an idle dashboard.
+	daemonRunningAgain chat.NoticeID
+	// quotaRefresh is the progress notice of the refresh that
+	// manualQuotaRefreshCycles waits for.
+	quotaRefresh chat.NoticeID
+	// childWorkspaceLoading is the notice shown until the runtime state for a
+	// newly opened child workspace arrives.
+	childWorkspaceLoading chat.NoticeID
 	// events is the terminal input, which remains owned by this event loop,
 	// including during Setup. Nil while the setup dialog owns the terminal.
 	events terminalEvents
@@ -1238,7 +1243,7 @@ func enterDashboardScreen() (*dashboardScreen, error) {
 	// still end the process by their default action. If the modes cannot be
 	// read or set, taking the terminal below reports it.
 	if modes, err := term.GetState(os.Stdin.Fd()); err == nil {
-		_ = term.Restore(os.Stdin.Fd(), modes)
+		_ = setTerminalModes(func() error { return term.Restore(os.Stdin.Fd(), modes) })
 	}
 	terminal := &terminalGuard{console: uv.NewConsole(os.Stdin, os.Stdout, os.Environ())}
 	coordinator := targets.CoordinatorInstall(terminal.closeForExit, terminal.leaveRawModeForHangup)
@@ -1620,25 +1625,18 @@ const daemonRunningAgainNotice = "Mjolnir daemon is running again."
 // shorter than that, so a plain SetNotice was dropped and the stale failure
 // stayed up while the dashboard was live. The reconnect is exactly the event
 // that makes that failure false, so it replaces it directly, also when it is
-// shown inside a count of stacked failures.
-func showDaemonReattached(dashboard *tui.DashboardState) {
-	if !replaceStaleDaemonFailure(dashboard) {
-		dashboard.SetNotice(l10n.T(daemonRunningAgainNotice))
+// shown inside a count of stacked failures. Answers the reconnect notice, zero
+// when a fresh failure about something else kept the bar.
+func showDaemonReattached(dashboard *tui.DashboardState) chat.NoticeID {
+	if replaced := replaceStaleDaemonFailure(dashboard); replaced != 0 {
+		return replaced
 	}
+	return dashboard.SetNotice(l10n.T(daemonRunningAgainNotice))
 }
 
-// readsAs reports whether notice is message in some language. A notice keeps
-// the language it was posted in, and the language can change while it shows.
-func readsAs(notice string, message l10n.Text) bool {
-	for _, language := range l10n.Languages() {
-		if l10n.For(language).T(message) == notice {
-			return true
-		}
-	}
-	return false
-}
-
-// endsAs reports whether notice ends with message in some language.
+// endsAs reports whether notice ends with message in some language. A notice
+// keeps the language it was posted in, and the language can change while it
+// shows.
 func endsAs(notice string, message l10n.Text) bool {
 	for _, language := range l10n.Languages() {
 		if strings.HasSuffix(notice, l10n.For(language).T(message)) {
@@ -1649,54 +1647,36 @@ func endsAs(notice string, message l10n.Text) bool {
 }
 
 // replaceStaleDaemonFailure replaces a "daemon unavailable" or "daemon not
-// running" failure with the reconnect notice. Answers whether one was
-// showing.
-func replaceStaleDaemonFailure(dashboard *tui.DashboardState) bool {
-	current, ok := dashboard.Notice()
-	if !ok {
-		return false
-	}
+// running" failure with the reconnect notice. Answers that notice, zero when
+// no such failure was showing. The failure can come from any request, so its
+// text says what it reports; its id makes the replacement hit that notice only.
+func replaceStaleDaemonFailure(dashboard *tui.DashboardState) chat.NoticeID {
+	shown, current := dashboard.ShownNotice()
 	// A request that hit the stopped daemon reports its error text, which
 	// stays as the client wrote it.
 	stale := endsAs(current, daemonUnavailableNotice) || strings.HasSuffix(current, client.DaemonNotRunningMessage)
-	return stale && dashboard.ReplaceNoticeIf(current, l10n.T(daemonRunningAgainNotice))
+	if !stale || !dashboard.ReplaceNotice(shown, l10n.T(daemonRunningAgainNotice)) {
+		return 0
+	}
+	return shown
 }
 
 // reconcileDaemonFailure keeps the bar true to the keep-alive's current
 // state, not only to its transitions. A restart can leave the keep-alive
 // attached with the failure still showing, when the transition was missed
 // or the failure was posted after it, so the connection state also clears
-// it here on the clock tick. Answers whether the bar changed.
-func reconcileDaemonFailure(dashboard *tui.DashboardState, presence DaemonPresence, runningAgainSince **time.Time, now time.Time) bool {
-	if _, attached := presence.(DaemonPresenceAttached); attached && replaceStaleDaemonFailure(dashboard) {
-		*runningAgainSince = &now
-		return true
+// it here on the clock tick. Answers the reconnect notice it put up, zero
+// when the bar did not change.
+func reconcileDaemonFailure(dashboard *tui.DashboardState, presence DaemonPresence) chat.NoticeID {
+	if _, attached := presence.(DaemonPresenceAttached); !attached {
+		return 0
 	}
-	return false
+	return replaceStaleDaemonFailure(dashboard)
 }
 
+// daemonRunningAgainDisplay is how long the reconnect notice shows before the
+// clock tick takes it down.
 const daemonRunningAgainDisplay = 8 * time.Second
-
-// expireDaemonRunningAgain takes the reconnect notice down once it has been
-// readable for daemonRunningAgainDisplay. Only that notice expires here: if
-// something else has taken the bar since, it is left alone. since is a reading
-// of the bar's own clock. Answers whether the bar changed, so the caller can
-// draw the frame that shows the key hints.
-func expireDaemonRunningAgain(notices chat.Notices, since **time.Time) bool {
-	shownAt := *since
-	if shownAt == nil {
-		return false
-	}
-	if current, ok := notices.Current(); !ok || !readsAs(current, daemonRunningAgainNotice) {
-		*since = nil
-		return false
-	}
-	if notices.Now().Sub(*shownAt) < daemonRunningAgainDisplay {
-		return false
-	}
-	*since = nil
-	return notices.Dismiss()
-}
 
 func resumeProgressNotice(sessionName, profileID, targetID string) string {
 	return l10n.F("Preparing %s: verifying checkpoint, provisioning %s, and restoring %s…", sessionName, targetID, profileID)

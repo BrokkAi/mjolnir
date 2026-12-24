@@ -26,6 +26,7 @@ import (
 	"os/signal"
 	"runtime"
 	"sync"
+	"syscall"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -532,7 +533,10 @@ func (g *terminalGuard) enterRawMode() error {
 	if g.rawModeLeft {
 		return errTerminalEntryInterrupted
 	}
-	if _, err := g.console.MakeRaw(); err != nil {
+	if err := setTerminalModes(func() error {
+		_, err := g.console.MakeRaw()
+		return err
+	}); err != nil {
 		return l10n.Errorf("enable terminal raw mode: %w", err)
 	}
 	return nil
@@ -552,7 +556,33 @@ func (g *terminalGuard) leaveRawModeLocked() error {
 		return nil
 	}
 	g.rawModeLeft = true
-	return g.console.Restore()
+	return setTerminalModes(g.console.Restore)
+}
+
+// readRaw reads terminal input that has already arrived, for the questions of
+// the entry. It reports the end of the input once raw mode was turned off for
+// good. The terminal then gives input only by the line, so a read of what a
+// poll in raw mode found ready would block. rawMu keeps the mode from changing
+// between the check and the read.
+func (g *terminalGuard) readRaw(read func() (int, error)) (int, error) {
+	g.rawMu.Lock()
+	defer g.rawMu.Unlock()
+	if g.rawModeLeft {
+		return 0, nil
+	}
+	return read()
+}
+
+// setTerminalModes runs set, which changes the terminal's modes, until no
+// signal interrupts it. Linux restarts such a call by itself. macOS reports
+// EINTR, also when the signal is the one that stops a process in the
+// background for making the call, and the call then changed nothing.
+func setTerminalModes(set func() error) error {
+	for {
+		if err := set(); !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+	}
 }
 
 // terminalInput is what reads and decodes the terminal's input.

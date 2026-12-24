@@ -4,6 +4,7 @@ package core
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	"math"
 	"os"
 	"path/filepath"
@@ -20,8 +21,8 @@ type oldObservation struct {
 	fields any
 }
 
-func (o oldObservation) MarshalJSON() ([]byte, error) {
-	return relayAdjacentJSON("type", "data", o.name, o.fields)
+func (o oldObservation) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return relayWriteAdjacent(enc, "type", "data", o.name, o.fields)
 }
 
 // Hard-won: #1450 review: absent settlement metadata must preserve old digests.

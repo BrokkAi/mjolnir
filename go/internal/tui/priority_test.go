@@ -711,7 +711,7 @@ func TestRetiredPaneCommandsStayBindableAndChangeNothing(t *testing.T) {
 		if spec(id).available(dashboard) != (AvailabilityHidden{}) {
 			t.Fatalf("%v is offered", id)
 		}
-		dashboard.ClearNotice()
+		dashboard.notices.ClearAny()
 		requireDashboardAction(t, dashboard.DispatchCommand(id), DashboardActionNone{})
 		if notice, _ := dashboard.Notice(); !strings.Contains(notice, "retired") {
 			t.Fatalf("%v says %q", id, notice)

@@ -1130,7 +1130,7 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 	if text, ok := d.Notice(); !ok || !strings.Contains(text, "lost response") {
 		t.Fatalf("missing failure notice outside the scrolling card: %q", text)
 	}
-	d.ClearNotice()
+	d.notices.ClearAny()
 	retry, ok := tabDecisionAction(d, 1).(DashboardActionAskDecisionQuestion)
 	if !ok || retry.RequestID != ask.RequestID || retry.Question != ask.Question {
 		t.Fatalf("inline retry %#v", retry)
@@ -1145,7 +1145,7 @@ func TestGoldenSessionDecisionPane(t *testing.T) {
 		t.Fatalf("inline steer %#v", steer)
 	}
 	d.DecisionResponseFinished(steer.DecisionID, steer.CommandID, fmt.Errorf("not delivered"))
-	d.ClearNotice()
+	d.notices.ClearAny()
 	d.HandleKey(key(tea.KeyEscape))
 	lines = draw()
 	answer, ok := componentEventsClick(d, point(lines, "Confirm option 2")).(DashboardActionRespondDecision)

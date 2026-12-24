@@ -569,15 +569,8 @@ func PrepareManagedHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 			core.Text(core.Join(stagingName, "hel"))); err != nil {
 			return err
 		}
-		var upload core.CommandSpec
-		if locator.Kind == core.TargetsTargetLocatorSshHostBare {
-			upload = core.SCPUpload(ssh, localConfig, core.PosixQuote(stagingConfig), false)
-			upload.Args = slices.Insert(upload.Args, 0, "-O")
-		} else {
-			upload = core.SCPUpload(ssh, localConfig, stagingConfig, false)
-		}
-		upload = upload.WithPurpose("stage managed harness launch configuration")
-		if _, err := targets.ExecuteChecked(executor, upload); err != nil {
+		if err := UploadWorkerFile(executor, ssh, localConfig, stagingConfig,
+			"stage managed harness launch configuration"); err != nil {
 			return err
 		}
 		_, err := targets.ExecuteChecked(executor,
