@@ -111,6 +111,12 @@ def _open_palette_command(tmux: Any, query: str, marker: str) -> str:
     return _capture(tmux)
 
 
+def _shows_title(screen: str, title: str, previous: str) -> bool:
+    # The editor closes before the dashboard hears of the new title, and an
+    # editor opened in between starts from the previous one.
+    return title in screen and previous not in screen and "Rename session" not in screen
+
+
 def probe_rename(lab: Any, tmux: Any, evidence: Any) -> None:
     """Paste a temporary title, save it, then restore the fixture title."""
 
@@ -147,10 +153,11 @@ def probe_rename(lab: Any, tmux: Any, evidence: Any) -> None:
     tmux.send_key("Tab")
     tmux.send_key("Enter")
     tmux.wait_until(
-        lambda: _TEMP_TITLE in _capture(tmux) and "Rename session" not in _capture(tmux),
+        lambda: _shows_title(_capture(tmux), _TEMP_TITLE, original_title),
         "temporary rename is saved",
         timeout=8 * TIMEOUT_SCALE,
     )
+    lab.wait_snapshot(lambda value: value["sessions"][0]["title"] == _TEMP_TITLE, "temporary title persisted before reopening")
     _record(
         evidence,
         tmux,
@@ -171,10 +178,11 @@ def probe_rename(lab: Any, tmux: Any, evidence: Any) -> None:
     tmux.send_key("Tab")
     tmux.send_key("Enter")
     tmux.wait_until(
-        lambda: original_title in _capture(tmux) and "Rename session" not in _capture(tmux),
+        lambda: _shows_title(_capture(tmux), original_title, _TEMP_TITLE),
         "original session title is restored",
         timeout=8 * TIMEOUT_SCALE,
     )
+    lab.wait_snapshot(lambda value: value["sessions"][0]["title"] == original_title, "original title restored")
     _record(
         evidence,
         tmux,

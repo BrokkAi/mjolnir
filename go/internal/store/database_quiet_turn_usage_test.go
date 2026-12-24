@@ -202,3 +202,41 @@ func TestQuietTurnUsageMigrationKeepsRecordedTurns(t *testing.T) {
 		t.Fatalf("the usage after the upgrade is %+v", page)
 	}
 }
+
+// Hard-won: 5c511bda05: a store that recorded the withdrawn revision 218 never got session_quiet_turn_usage
+func TestStoresThatRecordedARenumberedRevisionGetEveryMigration(t *testing.T) {
+	const dropParkedSource = "ALTER TABLE worker_restart_intents DROP COLUMN parked_source_json;"
+	for name, was := range map[string]struct {
+		revision int64
+		undo     string
+	}{
+		"218 as the withdrawn oracle digest": {218, dropUnfinishedTurnsSQL + "DROP TABLE session_quiet_turn_usage;" + dropParkedSource +
+			"ALTER TABLE subagent_sessions ADD COLUMN oracle_instructions_digest TEXT;"},
+		"218 as quiet turns":                       {218, dropUnfinishedTurnsSQL + dropParkedSource},
+		"218 as parked source":                     {218, dropUnfinishedTurnsSQL + "DROP TABLE session_quiet_turn_usage;"},
+		"219 as parked source":                     {219, dropUnfinishedTurnsSQL},
+		"219 as parked source without quiet turns": {219, dropUnfinishedTurnsSQL + "DROP TABLE session_quiet_turn_usage;"},
+		"219 as unfinished turns":                  {219, dropParkedSource},
+		"220 as parked source":                     {220, ""},
+		"220 as parked source without the others":  {220, dropUnfinishedTurnsSQL + "DROP TABLE session_quiet_turn_usage;"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			connection := schemaTestWriter(t, dtDatabase(t, "renumbered.sqlite"))
+			shape := func() []string {
+				return schemaTestTexts(t, connection, `SELECT m.type || ' ' || m.name || ' ' || COALESCE(c.name, '') FROM sqlite_schema m
+                    LEFT JOIN pragma_table_info(m.name) c WHERE COALESCE(c.name, '')<>'oracle_instructions_digest' ORDER BY 1`)
+			}
+			fresh := shape()
+			schemaTestExec(t, connection, was.undo+fmt.Sprintf(`DELETE FROM schema_migrations WHERE version>=%[1]d;
+                INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, ''); PRAGMA user_version=%[1]d;`, was.revision))
+
+			schemaTestMust(t, migrateSchema(connection, nil))
+			if state := schemaTestState(t, connection); state.revision != schemaVersion {
+				t.Fatalf("revision %d, want %d", state.revision, schemaVersion)
+			}
+			if upgraded := shape(); !reflect.DeepEqual(upgraded, fresh) {
+				t.Fatalf("the upgraded schema is %q, want %q", upgraded, fresh)
+			}
+		})
+	}
+}
