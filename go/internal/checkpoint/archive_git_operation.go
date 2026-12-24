@@ -281,7 +281,7 @@ func operationCollect[B repositoryPayloadBody](runner GitCommandRunner, reposito
 	}
 	var missingWorktreePaths []string
 	conflictedWorktreeTar, err := payloads.write(func(output io.Writer) error {
-		missing, err := buildConflictedWorktreeTar(repository, paths, output)
+		missing, err := buildConflictedWorktreeTar(repository, unmerged, output)
 		missingWorktreePaths = missing
 		return err
 	})
@@ -790,7 +790,7 @@ func operationRestore(
 	for _, path := range paths {
 		unmerged[gitComponentKey(path)] = struct{}{}
 	}
-	preserved := map[string]struct{}{}
+	preserved, submodules := map[string]struct{}{}, []string{}
 	archive := tar.NewReader(bytes.NewReader(payloads.ConflictedWorktreeTar))
 	for {
 		header, err := archive.Next()
@@ -803,7 +803,11 @@ func operationRestore(
 		if !mapsContains(unmerged, gitComponentKey(header.Name)) {
 			return "", fmt.Errorf("conflicted-file tar holds '%s', which is not unmerged", header.Name)
 		}
-		preserved[header.Name] = struct{}{}
+		if header.Typeflag == tar.TypeDir {
+			submodules = append(submodules, header.Name)
+		} else {
+			preserved[header.Name] = struct{}{}
+		}
 	}
 	if err := removeEntriesBelow(runner, repository, paths); err != nil {
 		return "", err
@@ -827,13 +831,20 @@ func operationRestore(
 	if err != nil {
 		return "", err
 	}
-	if len(preserved) == 0 {
-		return fmt.Sprintf("Dropped saved in-progress %s state from this legacy archive.", kind), nil
+	notice := fmt.Sprintf("Dropped saved in-progress %s state from this legacy archive", kind)
+	if len(preserved) == 0 && len(submodules) == 0 {
+		return notice + ".", nil
 	}
-	list := slices.Sorted(maps.Keys(preserved))
-	return fmt.Sprintf(
-		"Dropped saved in-progress %s state from this legacy archive; preserved conflicted working files as unstaged edits: %s",
-		kind, strings.Join(list, ", ")), nil
+	if len(preserved) > 0 {
+		notice += "; preserved conflicted working files as unstaged edits: " +
+			strings.Join(slices.Sorted(maps.Keys(preserved)), ", ")
+	}
+	if len(submodules) > 0 {
+		slices.Sort(submodules)
+		notice += "; the archive does not hold the files or checked-out commits of these conflicted submodules: " +
+			strings.Join(submodules, ", ")
+	}
+	return notice, nil
 }
 
 func mapsContains(set map[string]struct{}, key string) bool {
