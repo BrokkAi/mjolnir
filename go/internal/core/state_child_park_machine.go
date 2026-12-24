@@ -563,7 +563,8 @@ const (
 	// and a plain wake would only repeat the failure: the child is Error.
 	ChildParkWakeFailureMarkError
 	// ChildParkWakeFailureLeaveForActor: the worker may be alive: leave
-	// Running and the intent for the actor.
+	// Running and the intent for the actor, or for Move recovery when the wake
+	// belongs to a Move.
 	ChildParkWakeFailureLeaveForActor
 )
 

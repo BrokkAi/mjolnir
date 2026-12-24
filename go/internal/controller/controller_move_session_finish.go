@@ -83,8 +83,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		return core.MoveOutcome{}, errors.New("Move session missing from controller")
 	}
 	record.State = latest.State
-	committedParkedBoot := operation.Phase == core.MovePhaseDestinationStarting &&
-		latest.State == core.SessionStateRunning
+	committedParkedBoot := operation.StartsParkedSession(latest.State)
 	record.ResourceAllocation = latest.ResourceAllocation
 	record.AdditionalMounts = latest.AdditionalMounts
 	if result.Err != nil &&

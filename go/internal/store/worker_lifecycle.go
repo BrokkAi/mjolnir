@@ -130,7 +130,8 @@ func AdoptReplacementNativeSession(ctx context.Context, sessionID, opened string
 
 // ObserveWorkerRestartOutcome observes a completed boot while holding
 // ownership through the snapshot read. A live swap retains its owner; an
-// abandoned failed boot can be retried.
+// abandoned failed boot can be retried. The boot of a parked session's Move is
+// left to Move recovery, whether it is ready or failed.
 func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator, snapshot *core.ManagedSessionSnapshot) error {
 	sessionID := owner.SessionID()
 	ctx := owner.ScopeBlocking(context.Background())
@@ -150,6 +151,9 @@ func ObserveWorkerRestartOutcome(owner *WorkerPermit, target core.TargetLocator,
 	// trigger a phase read or settle another target's intent.
 	if !core.WorkerRestartMachineIsObservable(workerLifecycleSameTarget(intent.Target, target), ready, failed) {
 		return nil
+	}
+	if owned, err := ParkedMoveOwnsBoot(sessionID); err != nil || owned {
+		return err
 	}
 	if failed {
 		failure, _ := operational.HarnessPreparation.(core.HarnessPreparationFailed)
