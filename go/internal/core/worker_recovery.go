@@ -1,8 +1,10 @@
 package core
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 )
@@ -38,18 +40,22 @@ func WorkerOwnershipMarkers(workersRoot string) ([]string, error) {
 
 // WorkerRecoveryRecords is a worker root's ownership marker followed by its
 // peer metadata, when it has any: what `cat` of the two files gives the POSIX
-// recovery scan.
+// recovery scan. The metadata is optional, so a problem with it never costs the
+// caller the ownership marker.
 func WorkerRecoveryRecords(root string) ([]byte, error) {
 	records, err := os.ReadFile(filepath.Join(root, "ownership.json"))
 	if err != nil {
 		return nil, err
 	}
 	peer, err := os.ReadFile(filepath.Join(root, WorkerPeerFile))
-	if errors.Is(err, fs.ErrNotExist) {
-		return records, nil
+	if err == nil {
+		err = json.Unmarshal(peer, new(json.RawMessage))
 	}
 	if err != nil {
-		return nil, err
+		if !errors.Is(err, fs.ErrNotExist) {
+			slog.Warn("could not read a worker's peer metadata; recovery uses its ownership marker alone", "error", err.Error())
+		}
+		return records, nil
 	}
 	return append(records, peer...), nil
 }

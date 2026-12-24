@@ -259,7 +259,7 @@ func (s *TargetRuntimeSettings) FollowingMachine(machine Machine) *TargetRuntime
 		return nil
 	}
 	recorded := recordedConnection.SSH
-	if !sameSSHPlace(recorded, ssh.SSH) {
+	if !SameSSHPlace(recorded, ssh.SSH) {
 		return nil
 	}
 	refreshed := *s
@@ -293,17 +293,17 @@ func MachineHostsPlacement(machine Machine, locatorHost *string, runtime *Target
 			return false
 		}
 		recorded, ok := runtime.Connection.(TargetConnectionSsh)
-		return ok && sameSSHPlace(recorded.SSH, machine.SSH)
+		return ok && SameSSHPlace(recorded.SSH, machine.SSH)
 	case MachineAwsEc2:
 		return false
 	}
 	panic(fmt.Sprintf("unknown machine %T", machine))
 }
 
-// sameSSHPlace reports whether two SSH connections reach the same place: the
+// SameSSHPlace reports whether two SSH connections reach the same place: the
 // same host, login user and port. The other options say how to connect, not
 // where.
-func sameSSHPlace(recorded, now SshConnection) bool {
+func SameSSHPlace(recorded, now SshConnection) bool {
 	location := func(ssh *SshConnection) ManagedWorktreeTargetSsh {
 		target := SshTargetFromSshConnection(ssh)
 		return ManagedWorktreeTargetSsh{Destination: target.Destination, SSHArgs: slices.Clone(ssh.ExtraArgs)}
@@ -333,7 +333,7 @@ func (s *TargetRuntimeSettings) WithCurrentSSHOptions(current *TargetRuntimeSett
 	if s.Kind != current.Kind || SSHConnectionEqual(recorded, now) {
 		return nil
 	}
-	if !sameSSHPlace(recorded, now) {
+	if !SameSSHPlace(recorded, now) {
 		return nil
 	}
 	refreshed := *s
