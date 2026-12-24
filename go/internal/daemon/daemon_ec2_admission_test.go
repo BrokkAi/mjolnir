@@ -103,16 +103,19 @@ func TestEc2ReplacementAdmissionBlockHydration(t *testing.T) {
 			t.Fatalf("phase %s: %v %v", name, ok, err)
 		}
 	}
-	record := controller.Ec2Record{Operation: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Target: "tombstone", Region: "region", Account: "account", State: controller.Ec2RecordStateCleanedUp, InstanceTerminated: true, ReplacementTombstone: true}
-	if err := os.MkdirAll(filepath.Join(core.Ec2RecordsDir(), record.Operation), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := record.Save(core.Ec2RecordsDir()); err != nil {
-		t.Fatal(err)
-	}
+	const legacyOp = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	path := filepath.Join(core.Ec2RecordsDir(), legacyOp, "resources.json")
+	resumeMust(t, os.MkdirAll(filepath.Dir(path), 0700))
+	resumeMust(t, os.WriteFile(path, []byte(`{"operation":"`+legacyOp+`","target":"tombstone","region":"region","account":"account","state":"cleaned_up","instance_terminated":true,"replacement_tombstone":true}`), 0600))
 	r := &RuntimeState{ownerField: async.NewMutex(newRuntimeStateOwner(controller.Controller{Config: cfg, State: core.NewStateState()}, func(string, l10n.Message) {}))}
 	if err := r.hydrateDeadConfiguredEc2Operations(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
+		t.Fatalf("legacy operation remains: %v", err)
+	}
+	if dead, err := store.IsEc2OperationTerminated(legacyOp); err != nil || !dead {
+		t.Fatalf("legacy termination import: %v", err)
 	}
 	for _, id := range []string{"row", "tombstone", "paused", "failed"} {
 		if _, err := r.acquireEc2AdmissionGuard(&cfg, id); err == nil {
@@ -150,7 +153,7 @@ func TestEc2ReplacementAdmissionBlockRecoveredCreate(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				record := controller.Ec2Record{Operation: operation, Target: "spot", Region: "region", Account: "account", State: controller.Ec2RecordStateCleanedUp, InstanceTerminated: true, ReplacementTombstone: true}
+				record := controller.Ec2Record{Operation: operation, Target: "spot", Region: "region", Account: "account", State: controller.Ec2RecordStateCleanedUp, InstanceTerminated: true}
 				if err := os.MkdirAll(filepath.Join(core.Ec2RecordsDir(), operation), 0700); err != nil {
 					t.Fatal(err)
 				}
@@ -292,14 +295,14 @@ func TestEc2AdmissionUnreadableRevalidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectRefusal("healthy", "is missing")
-	save := func(name string, dead bool) {
+	save := func(name string) {
 		t.Helper()
-		rec := controller.Ec2Record{Operation: ops[name], Target: name, Region: "region", State: controller.Ec2RecordStateActive, InstanceTerminated: dead, ReplacementTombstone: dead}
+		rec := controller.Ec2Record{Operation: ops[name], Target: name, Region: "region", State: controller.Ec2RecordStateActive}
 		if err := rec.Save(root); err != nil {
 			t.Fatal(err)
 		}
 	}
-	save("healthy", false)
+	save("healthy")
 	release, err := r.acquireEc2AdmissionGuard(&cfg, "healthy")
 	if err != nil {
 		t.Fatalf("healthy repair %v", err)
@@ -311,7 +314,8 @@ func TestEc2AdmissionUnreadableRevalidation(t *testing.T) {
 	s.wakes = newEc2ReplacementWakes(s.ctx, time.Second, func(_ context.Context, name string, _ bool) { woken <- name })
 	r.setEc2ReplacementService(s)
 	defer func() { r.setEc2ReplacementService(nil); s.stop() }()
-	save("terminated", true)
+	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: ops["terminated"], TargetName: "terminated"}))
+	resumeMust(t, os.RemoveAll(filepath.Join(root, ops["terminated"])))
 	expectRefusal("terminated", "terminated or replaced")
 	select {
 	case name := <-woken:
@@ -321,9 +325,9 @@ func TestEc2AdmissionUnreadableRevalidation(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("replacement recovery not woken")
 	}
-	save("row", false)
+	save("row")
 	expectRefusal("row", "terminated or replaced")
-	save("concurrent", false)
+	save("concurrent")
 	identity := filepath.Join(root, ops["concurrent"], "id_ed25519")
 	done := make(chan struct{})
 	go func() { r.markEc2OperationDead(identity, "concurrent", ops["concurrent"], "confirmed"); close(done) }()
@@ -484,6 +488,47 @@ func TestEc2RecordedAdmissionForBorrowedCreateAfterSwap(t *testing.T) {
 	state.markEc2OperationDead(next, "spot", strings.Repeat("b", 32), "confirmed")
 	if _, err := state.acquireSessionCreateEc2AdmissionGuard(&loaded, child.ID); !errors.As(err, &refusal) {
 		t.Fatalf("borrower without recorded identities: %v", err)
+	}
+}
+
+func TestHydrateEc2TerminatedOperations(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	root := core.Ec2RecordsDir()
+	state := testRuntimeState(t)
+	id := "i-terminated"
+	save := func(name, letter string, status controller.Ec2RecordState, terminated bool) string {
+		t.Helper()
+		rec := controller.Ec2Record{Operation: strings.Repeat(letter, 32), Target: name, Region: "region", Account: "123", State: status, InstanceTerminated: terminated}
+		if terminated {
+			rec.InstanceID = &id
+		}
+		resumeMust(t, rec.Save(root))
+		return rec.Operation
+	}
+	active := save("active", "a", controller.Ec2RecordStateActive, true)
+	history := save("history", "b", controller.Ec2RecordStateCleanedUp, false)
+	conflict := save("conflict", "c", controller.Ec2RecordStateCleanedUp, true)
+	busy := save("busy", "d", controller.Ec2RecordStateCleanedUp, true)
+	resumeMust(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: conflict, InstanceID: "i-other"}))
+	lock, err := controller.Ec2LockTargetContext(t.Context(), root, "busy")
+	resumeMust(t, err)
+	defer lock.Drop()
+	resumeMust(t, state.hydrateDeadConfiguredEc2Operations(t.Context()))
+	for _, op := range []string{active, history, conflict, busy} {
+		if _, found, err := controller.LoadEc2Record(root, op); err != nil || !found {
+			t.Fatalf("lost record %s: %v", op, err)
+		}
+	}
+	if proof, found, err := store.LoadEc2TerminatedOperation(busy); err != nil || !found || proof.InstanceID != id {
+		t.Fatalf("busy target import: %+v %v", proof, err)
+	}
+	resumeMust(t, lock.Release())
+	resumeMust(t, state.hydrateDeadConfiguredEc2Operations(t.Context()))
+	if _, err := os.Stat(filepath.Join(root, busy)); !os.IsNotExist(err) {
+		t.Fatalf("unlocked record remains: %v", err)
 	}
 }
 

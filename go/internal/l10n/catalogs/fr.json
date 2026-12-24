@@ -499,8 +499,6 @@
     "\"%s\" (effort \"%s\")": "« %s » (effort « %s »)",
     "$%s USD%s": "$%s USD%s",
     "%.0f%% left": "%.0f %% restant",
-    "%.1f KB": "%.1f Ko",
-    "%.1f MB": "%.1f Mo",
     "%.1fG": "%.1fG",
     "%.1fK": "%.1fK",
     "%.1fM": "%.1fM",
@@ -678,10 +676,6 @@
       "other": "%d shells"
     },
     "%d shell commands active\nOldest: %s\nRunning · %s": "%d commandes shell actives\nLa plus ancienne : %s\nEn cours · %s",
-    "%d staged, %d unstaged, and %d untracked file (%s) will be copied into the container. Ignored files such as build output, .env, and node_modules will not.": {
-      "one": "Fichiers copiés dans le conteneur : indexés %d, non indexés %d, non suivis %d (%s). Les fichiers ignorés, comme les résultats de compilation, .env et node_modules, ne seront pas copiés.",
-      "other": "Fichiers copiés dans le conteneur : indexés %d, non indexés %d, non suivis %d (%s). Les fichiers ignorés, comme les résultats de compilation, .env et node_modules, ne seront pas copiés."
-    },
     "%d started turns without a completion report": "%d tours démarrés sans rapport d'achèvement",
     "%d sub · %d/%d": "%d ss-ag. · %d/%d",
     "%d sub-agent has a turn running.": {
@@ -731,6 +725,14 @@
     "%d untracked file will not be kept (ignored files are never kept):": {
       "one": "%d fichier non suivi ne sera pas conservé (les fichiers ignorés ne le sont jamais) :",
       "other": "%d fichiers non suivis ne seront pas conservés (les fichiers ignorés ne le sont jamais) :"
+    },
+    "%d untracked item will not be copied into the container and will be lost.": {
+      "one": "%d élément non suivi ne sera pas copié dans le conteneur et sera perdu.",
+      "other": "%d éléments non suivis ne seront pas copiés dans le conteneur et seront perdus."
+    },
+    "%d untracked item will not be copied into the container. It stays in the original checkout.": {
+      "one": "%d élément non suivi ne sera pas copié dans le conteneur. Il reste dans la copie de travail d'origine.",
+      "other": "%d éléments non suivis ne seront pas copiés dans le conteneur. Ils restent dans la copie de travail d'origine."
     },
     "%d untracked item will not be kept": {
       "one": "%d élément non suivi ne sera pas conservé",
@@ -2306,6 +2308,7 @@
     "Ignore and Suspend omits untracked nested Git repositories from the recovery copy.": "Ignorer et suspendre omet de la copie de récupération les dépôts Git imbriqués non suivis.",
     "Ignore notifications": "Ignorer les notifications",
     "Ignore notifications for this session": "Ignorer les notifications de cette session",
+    "Ignored files such as build output, .env, and node_modules will not be copied.": "Les fichiers ignorés, comme les résultats de compilation, .env et node_modules, ne seront pas copiés.",
     "Image %s is not present in Apple container storage on %s: %s": "L'image %s n'est pas présente dans le stockage du conteneur Apple sur %s : %s",
     "Image %s is not present in Docker storage.": "L'image %s n'est pas présente dans le stockage Docker.",
     "Image %s is not present in local Podman storage.": "L'image %s n'est pas présente dans le stockage Podman local.",
@@ -3762,6 +3765,7 @@
     "Stable SSH destination that the new host can use to reach this host": "Destination SSH stable que le nouvel hôte peut utiliser pour joindre cet hôte",
     "Stable producer-chosen identity; repeat it after an ambiguous reply": "Identifiant stable choisi par le producteur ; répétez-le après une réponse ambiguë",
     "Stage 2": "Étape 2",
+    "Staged (%d) and unstaged (%d) changes will be copied into the container.": "Les modifications indexées (%d) et non indexées (%d) seront copiées dans le conteneur.",
     "Start %d queued command after move": {
       "one": "Lancer %d commande en file d'attente après le déplacement",
       "other": "Lancer %d commandes en file d'attente après le déplacement"

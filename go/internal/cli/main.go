@@ -1741,7 +1741,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		queue = &chosen
 	}
 
-	printMoveConversion(&preparation)
+	fmt.Fprint(os.Stderr, moveConversionText(&preparation))
 	if !args.json {
 		printMoveDestinationSize(&preparation)
 	}
@@ -2070,19 +2070,17 @@ func promptQueueChoice(ctx context.Context, pending int) (core.ResumeQueueDispos
 	return core.ResumeQueueDispositionDiscard, nil
 }
 
-// printMoveConversion says what moving a local checkout into an isolated
-// workspace will do. This prints for `--yes` too: the checkout stays behind
-// and uncommitted work is copied, which a person should be able to read in
-// the transcript of the command afterwards.
-func printMoveConversion(preparation *core.MovePreparation) {
+// moveConversionText says what moving a local checkout into an isolated
+// workspace will do, or nothing when the Move does not. `--yes` prints it too:
+// a person should be able to read in the transcript of the command what was
+// copied and what was not.
+func moveConversionText(preparation *core.MovePreparation) string {
 	conversion := preparation.Conversion
 	if conversion == nil {
-		return
+		return ""
 	}
-	fmt.Fprintln(os.Stderr, conversion.SummaryLine())
-	for _, warning := range conversion.WarningLines() {
-		fmt.Fprintln(os.Stderr, warning)
-	}
+	lines := append([]string{conversion.SummaryLine()}, conversion.WarningLines()...)
+	return strings.Join(lines, "\n") + "\n"
 }
 
 // printMoveDestinationSize prints the size the destination container will
