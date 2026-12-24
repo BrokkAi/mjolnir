@@ -92,9 +92,18 @@ func jsonGhRulesArrayValueOrCreate(object *hujson.Object, key string) (*hujson.A
 		array, ok := value.Value.(*hujson.Array)
 		return array, ok
 	}
+	array := &hujson.Array{}
+	jsonGhRulesAppendMember(object, key, array)
+	return array, true
+}
+
+// jsonGhRulesAppendMember is `CstObject::append(key, value)`: the member
+// becomes the last one, laid out like the members before it, and a trailing
+// comma is kept.
+func jsonGhRulesAppendMember(object *hujson.Object, key string, value hujson.ValueTrimmed) {
 	member := hujson.ObjectMember{
 		Name:  hujson.Value{Value: hujson.String(key)},
-		Value: hujson.Value{BeforeExtra: hujson.Extra(" "), Value: &hujson.Array{}},
+		Value: hujson.Value{BeforeExtra: hujson.Extra(" "), Value: value},
 	}
 	if count := len(object.Members); count > 0 {
 		last := &object.Members[count-1]
@@ -105,7 +114,6 @@ func jsonGhRulesArrayValueOrCreate(object *hujson.Object, key string) (*hujson.A
 		}
 	}
 	object.Members = append(object.Members, member)
-	return object.Members[len(object.Members)-1].Value.Value.(*hujson.Array), true
 }
 
 // jsonGhRulesSeparator is the space before an entry appended after one
@@ -300,8 +308,10 @@ var reviewerRules = [8]jsonGhRulesRule{
 // reviewer's hook, so the reviewer never drains the session's mailbox, and
 // with reviewerRules appended. The person's own plugins stay, since a
 // provider may need one to sign in; the reviewer's hook is registered after
-// them. A session launched without the guardian's plugin cannot have a
-// contained reviewer, so that is an error.
+// them. Automations are off: `opencode acp` also runs OpenCode's scheduler, on
+// the session's database, and a stored shell command runs without another
+// permission check. A session launched without the guardian's plugin cannot
+// have a contained reviewer, so that is an error.
 func opencodeReviewerEnvironment(environment map[string]string) (map[string]string, error) {
 	original, ok := core.LookupEnvironment(environment, opencodeContent)
 	if !ok {
@@ -361,6 +371,13 @@ func opencodeReviewerEnvironment(environment map[string]string) (map[string]stri
 			{"action", rule.action}, {"resource", rule.resource}, {"effect", rule.effect},
 		}))
 	}
+	// The setting is on when absent. This document overrides the person's own
+	// configuration files.
+	object.Members = slices.DeleteFunc(object.Members, func(member hujson.ObjectMember) bool {
+		name, ok := jsonGhRulesStringValue(&member.Name)
+		return ok && name == "automations"
+	})
+	jsonGhRulesAppendMember(object, "automations", hujson.Bool(false))
 	reviewer := maps.Clone(environment)
 	// OpenCode looks for a project configuration in every parent directory,
 	// past a `.git`. This setting turns that off, and wins over
