@@ -610,19 +610,16 @@ func sessionVerdictsEqual(a, b *wiretypes.SessionVerdict) bool { return a.Equal(
 
 // Revisit only changed inputs and their ancestors in both snapshots.
 func projectActivity(runtimeArg *wiretypes.RuntimeProjection, previous *wiretypes.RuntimeProjection, committed *store.CommittedState, previousCommitted *store.CommittedState) {
-	projectActivityWithChildren(runtimeArg, previous, committed, previousCommitted, nil, core.EpochMillis(), nil)
+	projectActivityWithChildren(runtimeArg, previous, committed, previousCommitted, nil, core.EpochMillis())
 }
 
-func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previous *wiretypes.RuntimeProjection, committed *store.CommittedState, previousCommitted *store.CommittedState, kids children, nowMs int64, forcedIDs map[string]struct{}) {
+func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previous *wiretypes.RuntimeProjection, committed *store.CommittedState, previousCommitted *store.CommittedState, kids children, nowMs int64) {
 	lifecycles := map[string]wiretypes.RuntimeLifecycleKind{}
 	for i := range runtimeArg.Metadata.Lifecycles {
 		view := &runtimeArg.Metadata.Lifecycles[i]
 		lifecycles[view.SessionID] = view.Kind
 	}
-	changed := maps.Clone(forcedIDs)
-	if changed == nil {
-		changed = map[string]struct{}{}
-	}
+	changed := map[string]struct{}{}
 	addChanged := func(ids iter.Seq[string]) {
 		for id := range ids {
 			changed[id] = struct{}{}
@@ -858,7 +855,7 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 		verdict.DescendantsBusy = descendantBusy
 		verdict.DescendantsDisconnected = descendantDisconnected
 		verdict.SubtreeIdle = subtree == core.DashboardIdleIdle
-		dashboards.Insert(id, wiretypes.DashboardIdleSnapshot{OwnState: ownDashboard.State, SubtreeState: subtree, OwnAgentBusy: ownDashboard.AgentBusy, SubtreeAgentBusy: ownDashboard.AgentBusy || descendantAgentBusy || verdict.ReviewWorking || own[id].held, Held: own[id].held, Blockers: ownDashboard.Blockers, TurnImminentUntilMs: ownDashboard.TurnImminentUntilMs})
+		dashboards.Insert(id, wiretypes.DashboardIdleSnapshot{OwnState: ownDashboard.State, SubtreeState: subtree, OwnAgentBusy: ownDashboard.AgentBusy, SubtreeAgentBusy: ownDashboard.AgentBusy || descendantAgentBusy || verdict.ReviewWorking || own[id].held, Held: own[id].held, Blockers: ownDashboard.Blockers})
 		verdict.Working = verdict.Working || verdict.WorkingDescendants > 0
 		verdict.InterruptCount = len(interruptTargets(id, runtimeArg, kids, ownOf))
 		verdict.InterruptAll = verdict.InterruptCount != 0

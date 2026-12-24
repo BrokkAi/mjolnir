@@ -601,9 +601,8 @@ type DurableRelay struct {
 	// diff does not count them twice.
 	kimiCountedTaskTerminations map[string]struct{}
 	// kimiTaskWindowDeadlineAtMs is the fixed deadline of the current
-	// unmatched-termination window. The public settle time is derived from
-	// this deadline, so a later turn ending inside the window cannot reset
-	// its expiry.
+	// unmatched-termination window, so a later turn ending inside the window
+	// cannot reset its expiry. See turnImminent.
 	kimiTaskWindowDeadlineAtMs *int64
 	// kimiActiveTaskIDs are the native task ids active at the previous scan,
 	// so a task that vanished from Kimi's task level is a termination rather
@@ -617,9 +616,8 @@ type DurableRelay struct {
 	verdictClient *VerdictClient
 	// taskSettledAtMs is when a Claude background task last completed or
 	// failed, until the harness turn that answers it opens. Claude Code
-	// always follows such a settle with a task-notification turn; publishing
-	// the settle time lets every quiet check treat the gap as a turn in
-	// flight.
+	// always follows such a settle with a task-notification turn; see
+	// turnImminent.
 	taskSettledAtMs *int64
 	// activeAgentTerminals: ACP terminals are connection-owned and disappear
 	// when that connection is torn down, so they belong in memory rather
@@ -1739,7 +1737,7 @@ func (r *DurableRelay) OperationalState() core.RelayOperationalState {
 	facts := r.ActivityFacts()
 	state.ExpectedContinuation = facts.ExpectedContinuation
 	state.InferredIdleSinceMs = facts.InferredIdleSinceMs
-	state.TaskSettledAtMs = facts.TaskSettledAtMs
+	state.TurnImminent = facts.TurnImminent
 	state.BackgroundNeeded = facts.BackgroundNeeded
 	state.Activity = core.Classify(&facts)
 	if count := len(facts.ToolsInFlight); count > 0 {
@@ -1943,24 +1941,6 @@ func (r *DurableRelay) ActivityFacts() core.ActivityFacts {
 	if at, ok := r.acpActivity.LastAtMs(); ok {
 		lastACPActivityAtMs = &at
 	}
-	// Kimi's unmatched-termination window publishes the actual fixed
-	// deadline: the public settle time is deadline - window, so a later turn
-	// ending inside the window cannot extend it. Claude's settle only counts
-	// until the turn it promised has started: no turn open now, and none
-	// started since the settle.
-	var taskSettledAtMs *int64
-	if deadline := r.kimiTaskWindowDeadlineAtMs; deadline != nil {
-		if r.snapshot.ActivePrompt == nil && r.snapshot.HarnessTurn == nil {
-			at := core.SaturatingSubInt64(*deadline, core.ImminentTurnWindowMs)
-			taskSettledAtMs = &at
-		}
-	} else if settled := r.taskSettledAtMs; settled != nil &&
-		r.snapshot.ActivePrompt == nil &&
-		r.snapshot.HarnessTurn == nil &&
-		(r.snapshot.ActivityTurnStartedAtMs == nil || *settled >= *r.snapshot.ActivityTurnStartedAtMs) {
-		at := *settled
-		taskSettledAtMs = &at
-	}
 	facts := core.ActivityFacts{
 		Execution:                  r.snapshot.Execution,
 		PromptStartedAtMs:          promptStartedAtMs,
@@ -1987,7 +1967,7 @@ func (r *DurableRelay) ActivityFacts() core.ActivityFacts {
 		LastAcpActivityAtMs:        lastACPActivityAtMs,
 		CurrentStepStartedAtMs:     r.stepClock.StartedAtMs(),
 		IdleSinceMs:                r.snapshot.IdleSinceMs,
-		TaskSettledAtMs:            taskSettledAtMs,
+		TurnImminent:               promptStartedAtMs == nil && harnessTurnStartedAtMs == nil && r.turnImminent(core.EpochMillis()),
 	}
 	runningAgents := []string{}
 	for _, id := range slices.Sorted(maps.Keys(r.snapshot.NativeAgents)) {
@@ -1999,6 +1979,26 @@ func (r *DurableRelay) ActivityFacts() core.ActivityFacts {
 	facts.ExpectedContinuation, facts.InferredIdleSinceMs, facts.BackgroundNeeded =
 		r.repliedVerdict.inference(r.turnContext.Generation(), &facts)
 	return facts
+}
+
+// turnImminent is whether nowMs falls in the window a settled background task
+// opens for the turn that answers it, which ends at a deadline fixed when the
+// window opened. Claude's settle only counts until the turn it promised has
+// started, so not when a turn has started since. The settle, the deadline and
+// nowMs all come from this process's clock; nobody else can judge them.
+func (r *DurableRelay) turnImminent(nowMs int64) bool {
+	var deadline int64
+	switch settled := r.taskSettledAtMs; {
+	case r.kimiTaskWindowDeadlineAtMs != nil:
+		deadline = *r.kimiTaskWindowDeadlineAtMs
+	case settled != nil && (r.snapshot.ActivityTurnStartedAtMs == nil || *settled >= *r.snapshot.ActivityTurnStartedAtMs):
+		deadline = core.SaturatingAddInt64(*settled, core.ImminentTurnWindowMs)
+	default:
+		return false
+	}
+	// More than a whole window left means the clock was set back.
+	remaining := core.SaturatingSubInt64(deadline, nowMs)
+	return remaining >= 0 && remaining <= core.ImminentTurnWindowMs
 }
 
 // activityIsIdle is whether the session's idle clock should be running: the

@@ -642,39 +642,21 @@ func TestADurationAgreesItsUnitWithTheCount(t *testing.T) {
 // --- the layered quiet rule -------------------------------------------------
 
 // Hard-won: 295a3f8: upgrade admission killed a Claude notification turn in the task-settle gap.
-func TestASettledBackgroundTaskIsAnImminentTurnForTheWindow(t *testing.T) {
+func TestAnImminentTurnIsWorkInFlight(t *testing.T) {
 	now := int64(5_000_000)
-	facts := activityFacts(func(f *ActivityFacts) { f.TaskSettledAtMs = agentI64(now - 1_000) })
-	if !TurnImminent(&facts, now) {
-		t.Fatal("not imminent")
-	}
+	facts := activityFacts(func(f *ActivityFacts) { f.TurnImminent = true })
 	if got := QuietAt(&facts, now); got != activityQuietNo("background task settled; its notification turn is about to start") {
 		t.Fatalf("quiet = %+v", got)
 	}
-	if !HasWorkInFlightAt(&facts, now) {
+	if !HasWorkInFlightAt(&facts, now) || !DriverPresentAt(&facts, now) {
 		t.Fatal("no work in flight")
 	}
-	// The window closes on its own.
-	if TurnImminent(&facts, now+ImminentTurnWindowMs+1) {
-		t.Fatal("window did not close")
-	}
-	if got := QuietAt(&facts, now+ImminentTurnWindowMs+1); got != (Quiet{Kind: QuietYes}) {
-		t.Fatalf("quiet = %+v", got)
-	}
 	// Once the turn the settle promised has opened, the turn itself is the
-	// reason, and the settle no longer counts on its own.
+	// reason.
 	turned := facts
 	turned.HarnessTurnStartedAtMs = agentI64(now)
-	if TurnImminent(&turned, now) {
-		t.Fatal("turned is imminent")
-	}
 	if got := QuietAt(&turned, now); got != activityQuietNo("turn in flight") {
 		t.Fatalf("quiet = %+v", got)
-	}
-	// A settle in the future (clock skew) does not count either.
-	skewed := activityFacts(func(f *ActivityFacts) { f.TaskSettledAtMs = agentI64(now + 10_000) })
-	if TurnImminent(&skewed, now) {
-		t.Fatal("skewed is imminent")
 	}
 }
 
@@ -721,7 +703,7 @@ func TestJevMayDischargeLeftoverProcessesButNeverATurnOrAShell(t *testing.T) {
 	if got := QuietAt(pending, now); got != activityQuietNo("tool call in flight") {
 		t.Fatalf("quiet = %+v", got)
 	}
-	if got := QuietAt(with(unneeded, func(f *ActivityFacts) { f.TaskSettledAtMs = agentI64(now - 500) }), now); got != activityQuietNo("background task settled; its notification turn is about to start") {
+	if got := QuietAt(with(unneeded, func(f *ActivityFacts) { f.TurnImminent = true }), now); got != activityQuietNo("background task settled; its notification turn is about to start") {
 		t.Fatalf("quiet = %+v", got)
 	}
 	if got := QuietAt(with(unneeded, func(f *ActivityFacts) { f.QueuedCommands = 1 }), now); got != activityQuietNo("queued command") {
@@ -831,7 +813,7 @@ func TestQuotaMoveKeepsForegroundAndProviderBlockers(t *testing.T) {
 			s.BackgroundCommands = []BackgroundCommand{BackgroundCommandAntigravity(id, now-1, "task")}
 			s.BackgroundNeeded = agentBool(false)
 		}},
-		{"imminent task notification", HarnessKindClaude, func(s *RelayOperationalState) { s.TaskSettledAtMs = &now }},
+		{"imminent task notification", HarnessKindClaude, func(s *RelayOperationalState) { s.TurnImminent = true }},
 		{"Kimi inventory unknown", HarnessKindKimi, func(s *RelayOperationalState) { s.BackgroundWorkKnown = nil }},
 		{"Kimi inventory unsynchronized", HarnessKindKimi, func(s *RelayOperationalState) { s.BackgroundWorkKnown = agentBool(false) }},
 		{"Antigravity inventory unsynchronized", HarnessKindAntigravity, func(s *RelayOperationalState) { s.BackgroundWorkKnown = agentBool(false) }},
@@ -983,8 +965,8 @@ func TestDashboardIdleShellAndImminentTurn(t *testing.T) {
 	state.InferredIdleSinceMs = nil
 	state.ActiveUserShells = nil
 	state.Activity = ActivityState{Kind: ActivityStateIdle}
-	state.TaskSettledAtMs = agentI64(activityNow)
-	if got := state.DashboardIdle(HarnessKindClaude, activityNow); got.State != DashboardIdleBusy || got.TurnImminentUntilMs == nil || *got.TurnImminentUntilMs != activityNow+ImminentTurnWindowMs+1 {
+	state.TurnImminent = true
+	if got := state.DashboardIdle(HarnessKindClaude, activityNow); got.State != DashboardIdleBusy {
 		t.Fatalf("imminent: %+v", got)
 	}
 }

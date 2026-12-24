@@ -103,13 +103,14 @@ type ActivityFacts struct {
 	// IdleSinceMs is the start of the current observed idle period, when the
 	// relay knows it.
 	IdleSinceMs *int64 `json:"idle_since_ms"`
-	// TaskSettledAtMs is when a background task the harness will follow up on
-	// last settled, while no turn has opened since. Claude Code answers every
-	// settled background command with a task-notification turn of its own;
-	// for ImminentTurnWindowMs after the settle the session is treated as
-	// having a turn in flight, because the process facts lag the queue by a
-	// second or so and that second is when a worker upgrade killed a turn.
-	TaskSettledAtMs *int64 `json:"task_settled_at_ms,omitempty"`
+	// TurnImminent: a background task the harness will follow up on has just
+	// settled, and the turn that answers it has not opened. Claude Code
+	// answers every settled background command with a task-notification turn
+	// of its own; for ImminentTurnWindowMs after the settle the session is
+	// treated as having a turn in flight, because the process facts lag the
+	// queue by a second or so and that second is when a worker upgrade killed
+	// a turn. The worker decides it on its own clock.
+	TurnImminent bool `json:"turn_imminent,omitempty"`
 	// BackgroundNeeded is Jev's confident judgment of whether anyone still
 	// depends on the background commands and agent terminals the session
 	// holds. false lets a `sleep infinity` stop counting as work; nil and
@@ -158,16 +159,6 @@ func DefaultActivityFacts() ActivityFacts {
 // generous because a missed turn costs a person a restart and a bounded wait
 // costs nothing.
 const ImminentTurnWindowMs int64 = 60_000
-
-// TurnImminent reports whether a settled background task means a harness
-// turn is about to open.
-func TurnImminent(facts *ActivityFacts, nowMs int64) bool {
-	if facts.PromptStartedAtMs != nil || facts.HarnessTurnStartedAtMs != nil || facts.TaskSettledAtMs == nil {
-		return false
-	}
-	age := SaturatingSubInt64(nowMs, *facts.TaskSettledAtMs)
-	return age >= 0 && age <= ImminentTurnWindowMs
-}
 
 // ActivityStateKind names an ActivityState variant; the values are the wire
 // tags.
@@ -681,7 +672,7 @@ func QuietAt(facts *ActivityFacts, nowMs int64) Quiet {
 	if state.Kind == ActivityStateTool {
 		return no("tool call in flight")
 	}
-	if TurnImminent(facts, nowMs) {
+	if facts.TurnImminent {
 		return no("background task settled; its notification turn is about to start")
 	}
 	if facts.Execution != RelayExecutionStateIdle {
@@ -775,7 +766,7 @@ func DriverPresentAt(facts *ActivityFacts, nowMs int64) bool {
 	state := Classify(facts)
 	return state.Kind == ActivityStateGoal ||
 		state.HasWorkInFlight() ||
-		TurnImminent(facts, nowMs)
+		facts.TurnImminent
 }
 
 // IsQuiet reports whether nothing at all is happening, including no
@@ -871,10 +862,9 @@ const (
 )
 
 type DashboardIdleResult struct {
-	State               DashboardIdleState
-	AgentBusy           bool
-	Blockers            []string
-	TurnImminentUntilMs *int64
+	State     DashboardIdleState
+	AgentBusy bool
+	Blockers  []string
 }
 
 func NewSuspendIdleContext(harness HarnessKind) IdleContext {

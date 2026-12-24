@@ -279,9 +279,6 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 			}
 			now := core.EpochMillis()
 			observation = buildObservationAt(&snapshot, viewerSession, live, durable, startStatus, now)
-			if end := turnImminentEnd(&observation, now); end != nil && (reportDeadline == nil || end.Before(*reportDeadline)) {
-				reportDeadline = end
-			}
 			if childReport != nil {
 				observation.WorkLiveness = childLiveness
 				observation.ApplySubagentReport(childReport.HasHandback, &childReport.Report, now)
@@ -431,20 +428,6 @@ func reminderGraceEnd(observation *sessionruntime.WaitObservation, report *core.
 	}
 	// One millisecond past the end, so the next pass reads it as over.
 	end := time.Now().Add(time.Duration(remaining+1) * time.Millisecond)
-	return &end
-}
-
-// turnImminentEnd is when a live worker's TurnImminent window expires.
-// Nothing is republished at that wall-clock instant, so an untargeted wait
-// wakes itself once the deadline passes. When the deadline has already passed
-// by the time this check runs, it returns an immediate wake time rather than
-// nil so the wait re-observes instead of stranding.
-func turnImminentEnd(observation *sessionruntime.WaitObservation, nowMs int64) *time.Time {
-	if observation.TurnImminentUntilMs == nil {
-		return nil
-	}
-	remaining := core.SaturatingSubInt64(*observation.TurnImminentUntilMs, nowMs)
-	end := time.Now().Add(time.Duration(remaining) * time.Millisecond)
 	return &end
 }
 
@@ -599,7 +582,6 @@ func buildObservationAt(
 			dash := operational.DashboardIdle(core.HarnessKind(session.HarnessKind), nowMs)
 			state := dash.State
 			observation.DashboardIdle = &state
-			observation.TurnImminentUntilMs = dash.TurnImminentUntilMs
 		} else {
 			observation.Activity = core.WhileDisconnected(worker.Materialized.Execution, worker.Materialized.GetLastActivityAtMs())
 			dash := core.DashboardIdleUnknown

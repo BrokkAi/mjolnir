@@ -37,29 +37,11 @@ type DelegationObservation struct {
 	// child's park waits for its report to leave this list, so its change is
 	// an observation of the parent.
 	UndeliveredMailboxEventKeys []string
-	// When a background task settled and a harness turn of the session's own
-	// may be about to open (see `mj_core::activity::turn_imminent`). While
-	// this is in the future, a held child's "processes exited" wake waits for
-	// that turn instead of racing it with a prompt. `None` when no such turn
-	// is expected.
-	TurnImminentUntilMs *int64
-}
-
-// TurnImminentUntilMs is when a harness turn of the session's own may be
-// about to open, from the worker's published facts: one millisecond past
-// `core.ImminentTurnWindowMs`, so a recheck at that time sees the window as
-// over. ok is false when no such turn is expected.
-//
-// The worker owns the fact (see `core.TurnImminent`); the daemon reads the
-// same derivation from the observation that decided a hold, and from the live
-// view when a submitted wake is refused on it.
-func TurnImminentUntilMs(operational *core.RelayOperationalState, nowMs int64) (int64, bool) {
-	facts := operational.Facts()
-	imminent := core.TurnImminent(&facts, nowMs)
-	if operational.TaskSettledAtMs == nil || !imminent {
-		return 0, false
-	}
-	return core.SaturatingAddInt64(core.SaturatingAddInt64(*operational.TaskSettledAtMs, core.ImminentTurnWindowMs), 1), true
+	// Whether a harness turn of the session's own may be about to open (see
+	// core.ActivityFacts.TurnImminent). While it may, a held child's
+	// "processes exited" wake waits for that turn instead of racing it with a
+	// prompt.
+	TurnImminent bool
 }
 
 // QueuedHandbacks are the handback requests this session's worker queue holds
@@ -121,10 +103,6 @@ func DelegationObservationFromView(view *client.ManagedSessionView) (*Delegation
 		copied := *operational.WorkLiveness
 		liveness = &copied
 	}
-	var imminent *int64
-	if until, ok := TurnImminentUntilMs(operational, core.EpochMillis()); ok {
-		imminent = &until
-	}
 	return &DelegationObservation{
 		Requests:                    snapshot.SubagentRequests,
 		PeerAccepted:                maps.Clone(*snapshot.SubagentPeerAcceptedRequests.Get()),
@@ -134,7 +112,7 @@ func DelegationObservationFromView(view *client.ManagedSessionView) (*Delegation
 		CredentialSignal:            signal,
 		WorkLiveness:                liveness,
 		UndeliveredMailboxEventKeys: append([]string{}, operational.UndeliveredMailboxEventKeys...),
-		TurnImminentUntilMs:         imminent,
+		TurnImminent:                operational.TurnImminent,
 	}, true
 }
 

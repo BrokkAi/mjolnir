@@ -998,8 +998,13 @@ type RelayOperationalState struct {
 	ExpectedContinuation *int64 `json:"expected_continuation,omitempty"`
 	// Process-local Jev inference, never recovered as proof of idle.
 	InferredIdleSinceMs *int64 `json:"inferred_idle_since_ms,omitempty"`
-	// When a background task the harness will follow up on settled, while no
-	// turn has opened since. See ActivityFacts.TaskSettledAtMs.
+	// Whether a settled background task means a harness turn is about to
+	// open, decided on the worker's clock and published only while it holds.
+	// See ActivityFacts.TurnImminent.
+	TurnImminent bool `json:"turn_imminent,omitempty"`
+	// Retired: older workers publish the settle time, on their own clock and
+	// with no end, instead of TurnImminent. Only RelayClient reads it, to
+	// answer TurnImminent for them.
 	TaskSettledAtMs *int64 `json:"task_settled_at_ms,omitempty"`
 	// Process-local Jev judgment of the leftover background processes.
 	// See ActivityFacts.BackgroundNeeded.
@@ -1316,7 +1321,7 @@ func (s *RelayOperationalState) Facts() ActivityFacts {
 		CapacityRetryArmed:     s.CapacityRetry != nil && !s.CapacityRetry.Submitted,
 		LastAcpActivityAtMs:    s.LastACPActivityAtMs,
 		CurrentStepStartedAtMs: s.CurrentStepStartedAtMs,
-		TaskSettledAtMs:        s.TaskSettledAtMs,
+		TurnImminent:           s.TurnImminent,
 		BackgroundNeeded:       s.BackgroundNeeded,
 		IdleSinceMs:            s.IdleSinceMs,
 	}
@@ -1448,10 +1453,6 @@ func (s *RelayOperationalState) DashboardIdle(harness HarnessKind, nowMs int64) 
 	activity := s.ActivityState()
 	pending := s.Assessment != nil && s.Assessment.Status == StatusPending
 	result := DashboardIdleResult{Blockers: verdict.Reasons()}
-	if TurnImminent(&facts, nowMs) {
-		deadline := SaturatingAddInt64(SaturatingAddInt64(*facts.TaskSettledAtMs, ImminentTurnWindowMs), 1)
-		result.TurnImminentUntilMs = &deadline
-	}
 	if verdict.IsIdle() && activity.IsIdle() && !pending {
 		result.State = DashboardIdleIdle
 		return result

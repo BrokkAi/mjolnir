@@ -122,27 +122,26 @@ func TestCapacityRetryWaitsForUncertainSteeringResolution(t *testing.T) {
 	}
 }
 
-func TestCapacityRetryUsesWallTimeAfterClockMovesBackwards(t *testing.T) {
+func TestCapacityRetryWaitsOutAnImminentNotificationTurn(t *testing.T) {
 	root := t.TempDir()
 	relay := capacityOpen(t, root)
 	retry := core.NewCapacityRetry(1, 7, 1_000_000)
 	deadline := retry.RetryAtMs
 	relay.snapshot.CapacityRetry = &retry
-	// The monotonic timer fired after the wall clock moved back; a background
-	// task has just settled on the new clock and may open a notification turn.
-	settled := int64(900_000)
+	// A background task has just settled and may open a notification turn.
+	settled := core.EpochMillis()
 	relay.taskSettledAtMs = &settled
-	if capacitySubmitDue(t, relay, deadline, settled+1) {
+	if capacitySubmitDue(t, relay, deadline, settled) {
 		t.Fatal("the retry was submitted while a notification turn was imminent")
 	}
 	if relay.snapshot.CapacityRetry.Submitted {
 		t.Fatal("the retry is marked submitted")
 	}
-	afterWindow := settled + core.ImminentTurnWindowMs + 1
-	if capacitySubmitDue(t, relay, deadline-1, afterWindow) {
+	settled -= core.ImminentTurnWindowMs + 1
+	if capacitySubmitDue(t, relay, deadline-1, deadline) {
 		t.Fatal("a timer for another deadline submitted the retry")
 	}
-	if !capacitySubmitDue(t, relay, deadline, afterWindow) {
+	if !capacitySubmitDue(t, relay, deadline, deadline) {
 		t.Fatal("the due retry was not submitted")
 	}
 }

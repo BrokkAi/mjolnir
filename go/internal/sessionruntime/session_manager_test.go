@@ -299,27 +299,90 @@ func TestPublishingRelayStateThatMovedWithoutTheFrontierNotifiesWatchers(t *test
 // turn of its own. A held child's wake waits for that turn, so the observation
 // carries the end of the window in which it can still open; once the window
 // has passed without one, nothing is imminent and the wake may go out.
-func TestASettledBackgroundTaskPublishesTheTurnItCanStillOpen(t *testing.T) {
-	now := core.EpochMillis()
-	view := smViewAtOrdinal(7)
-	view.Snapshot.Operational.Mut().TaskSettledAtMs = &now
-	observation, ok := DelegationObservationFromView(&view)
-	if !ok {
-		t.Fatal("observation")
+// The worker decides whether a turn is imminent, so a clock far from this
+// host's changes nothing the daemon concludes from it.
+func TestAWorkersImminentTurnSurvivesClockSkew(t *testing.T) {
+	for _, skew := range []time.Duration{10 * time.Minute, -10 * time.Minute} {
+		relay := &RelayClient{protocolVersion: core.RelayProtocolVersion}
+		workerNow := time.Now().Add(skew).UnixMilli()
+		for _, imminent := range []bool{true, false} {
+			view := smViewAtOrdinal(7)
+			state := *view.Snapshot.Operational.Get()
+			state.Goal = core.GoalState{Known: true, Execution: &core.GoalExecution{Status: "idle"}}
+			state.IdleSinceMs = &workerNow
+			state.LastACPActivityAtMs = &workerNow
+			state.TurnImminent = imminent
+			attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, core.RelayResponsePayloadAttached{State: state, ThroughDigest: "digest"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			view.Snapshot.Operational = attachment.State
+			observation, ok := DelegationObservationFromView(&view)
+			if !ok || observation.TurnImminent != imminent {
+				t.Fatalf("skew %v, imminent %v: observation = %+v", skew, imminent, observation)
+			}
+			upgrade := core.NewIdleContext(core.HarnessKindClaude, core.WorkerReplacementAutomaticUpgrade)
+			if idle := attachment.State.Get().IdleFor(&upgrade, core.EpochMillis()).IsIdle(); idle == imminent {
+				t.Fatalf("skew %v, imminent %v: replaceable = %v", skew, imminent, idle)
+			}
+			want := core.DashboardIdleIdle
+			if imminent {
+				want = core.DashboardIdleBusy
+			}
+			if got := attachment.State.Get().DashboardIdle(core.HarnessKindClaude, core.EpochMillis()); got.State != want {
+				t.Fatalf("skew %v, imminent %v: dashboard = %+v", skew, imminent, got)
+			}
+		}
 	}
-	want := now + core.ImminentTurnWindowMs + 1
-	if observation.TurnImminentUntilMs == nil || *observation.TurnImminentUntilMs != want {
-		t.Fatalf("turn imminent until = %v, want %d", observation.TurnImminentUntilMs, want)
-	}
+}
 
-	settled := now - core.ImminentTurnWindowMs - 2
-	view.Snapshot.Operational.Mut().TaskSettledAtMs = &settled
-	observation, ok = DelegationObservationFromView(&view)
-	if !ok {
-		t.Fatal("observation")
+// An older worker publishes only when the task settled, and never withdraws
+// it. The window must end for it while its state stays the same, and a settle
+// long past must not look recent to a new connection.
+func TestAnOlderWorkersSettleEndsWithoutANewState(t *testing.T) {
+	const digest = "state"
+	attached := func(relay *RelayClient, settled int64) *core.RelayOperationalState {
+		t.Helper()
+		stateDigest := digest
+		attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, core.RelayResponsePayloadAttached{
+			State:         core.RelayOperationalState{TaskSettledAtMs: &settled},
+			ThroughDigest: "digest",
+			StateDigest:   &stateDigest,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return attachment.State.Get()
 	}
-	if observation.TurnImminentUntilMs != nil {
-		t.Fatalf("turn imminent until = %d, want none", *observation.TurnImminentUntilMs)
+	unchanged := func(relay *RelayClient) *core.RelayOperationalState {
+		t.Helper()
+		known := digest
+		attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest", KnownStateDigest: &known},
+			core.RelayResponsePayloadAttachedWithKnownState{ThroughDigest: "digest"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return attachment.State.Get()
+	}
+	now := core.EpochMillis()
+	relay := &RelayClient{protocolVersion: core.RelayStateDigestProtocol}
+	if !attached(relay, now).TurnImminent {
+		t.Fatal("a fresh settle is an imminent turn")
+	}
+	first := unchanged(relay)
+	if !first.TurnImminent || unchanged(relay) != first {
+		t.Fatal("an unchanged state inside the window was replaced")
+	}
+	// The window passes.
+	*first.TaskSettledAtMs = now - core.ImminentTurnWindowMs - 1
+	if unchanged(relay).TurnImminent {
+		t.Fatal("the window did not end")
+	}
+	if !first.TurnImminent {
+		t.Fatal("the end of the window changed a state already handed out")
+	}
+	if attached(&RelayClient{protocolVersion: core.RelayStateDigestProtocol}, now-core.ImminentTurnWindowMs-1).TurnImminent {
+		t.Fatal("a stale settle looks recent to a new connection")
 	}
 }
 

@@ -1517,7 +1517,7 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		facts := r.ActivityFacts()
 		followUp, isFollowUp := command.(core.RelayCommandHoldFollowUp)
 		imminentTurn := isFollowUp && followUp.Kind == core.HoldFollowUpKindProcessesExited &&
-			core.TurnImminent(&facts, core.EpochMillis())
+			facts.TurnImminent
 		if _, closing := r.pendingCloseBarrierID(); imminentTurn || !core.CanSubmit(&facts) || closing {
 			return nil, relayProtocolRefusal(core.RelayErrorCodeInvalidState, "the worker cannot take a prompt right now", true), nil
 		}
