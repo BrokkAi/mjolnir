@@ -1140,11 +1140,6 @@ type RelayOperationalState struct {
 	// and Antigravity workers report it when they support native task
 	// tracking.
 	BackgroundWorkKnown *bool `json:"background_work_known,omitempty"`
-	// ArrivedAtMs is when this state reached the daemon, on the daemon's clock.
-	// The relay client sets it with the start times it puts on that clock, and
-	// an unchanged state keeps it. It stays in the daemon. Nil when the worker is
-	// too old to send its time, so that its times are still on its own clock.
-	ArrivedAtMs *int64 `json:"-"`
 }
 
 // UnmarshalJSON decodes HarnessPreparation through its variant table.

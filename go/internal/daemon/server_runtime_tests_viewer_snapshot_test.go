@@ -432,15 +432,15 @@ func TestTheWebActivityLabelIgnoresTheWorkersClock(t *testing.T) {
 					ActiveUserShells: []core.ActiveUserShell{{CommandID: "shell", StartedAtMs: at(120)}}}, 0},
 				{"BG 2m00s", core.RelayOperationalState{Execution: idle, LastACPActivityAtMs: at(180),
 					ActiveUserShells: []core.ActiveUserShell{{CommandID: "shell", StartedAtMs: at(120)}}}, day},
-				// The deadline stays on the worker's clock.
 				{"Provider unavailable · retrying in 1m00s", core.RelayOperationalState{Execution: idle,
-					CapacityRetry: &core.CapacityRetry{Attempt: 1, RetryAtMs: arrived + skew + 60_000}}, 0},
+					CapacityRetry: &core.CapacityRetry{Attempt: 1, RetryAtMs: *at(-60)}}, 0},
+				// The background work began after the last stored event.
+				{"Provider unavailable · retrying in 0m30s", core.RelayOperationalState{Execution: idle,
+					BackgroundCommands: []core.BackgroundCommand{{ID: "task", StartedAtMs: *at(0)}},
+					CapacityRetry:      &core.CapacityRetry{Attempt: 1, RetryAtMs: *at(-30)}}, -30_000},
 			} {
-				if older && c.storedAhead != 0 {
+				if older && c.storedAhead > 0 {
 					continue
-				}
-				if !older {
-					c.live.ArrivedAtMs = at(0)
 				}
 				c.live.SessionID = "session-1"
 				controllerArg := controllerWithProfiles("codex")
@@ -452,6 +452,9 @@ func TestTheWebActivityLabelIgnoresTheWorkersClock(t *testing.T) {
 				views.sessions = fixtureRuntimeSessionsS1(
 					map[string]core.SharedSnapshot[core.RelayOperationalState]{"session-1": core.NewSharedSnapshot(c.live)},
 					map[string]wiretypes.RuntimeMaterializedSession{"session-1": {LastActivityAtMs: &stored, Execution: core.MaterializedExecutionStateIdle{}}})
+				if !older {
+					views.sessions.GetMut("session-1").OperationalArrivedAtMs = at(0)
+				}
 				row := firstViewerRow(t, viewerSnapshot(&controllerArg, nil, map[string]wiretypes.ProfileQuota{}, &views, 1))
 				if row.Activity != c.want {
 					t.Errorf("skew %d ms, older worker %v, stored %d ms ahead: activity = %q, want %q", skew, older, c.storedAhead, row.Activity, c.want)

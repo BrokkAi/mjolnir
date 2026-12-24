@@ -934,9 +934,10 @@ func (c WorkerClock) Latest(workerMs int64) int64 {
 
 // OnThisClock is the state with the times that are judged against this host's
 // clock placed on it: when the harness was last heard from, since when the
-// session is idle, and when the turn, the step and the background work began.
-// Each is the latest it can have been, so an age reads short by at most the time
-// the answer took. It is applied once, where a worker's state arrives; a state that is not
+// session is idle, when the turn, the step and the background work began, and
+// when a provider retry is due. Each is the latest it can have been, so an age
+// reads short, and the wait for a retry long, by at most the time the answer
+// took. It is applied once, where a worker's state arrives; a state that is not
 // sent again keeps its times.
 func (s RelayOperationalState) OnThisClock(clock WorkerClock) RelayOperationalState {
 	latest := func(at *int64) *int64 {
@@ -971,6 +972,11 @@ func (s RelayOperationalState) OnThisClock(clock WorkerClock) RelayOperationalSt
 		turn.StartedAtMs = clock.Latest(turn.StartedAtMs)
 		s.HarnessTurn = &turn
 	}
+	if s.CapacityRetry != nil {
+		retry := *s.CapacityRetry
+		retry.RetryAtMs = clock.Latest(retry.RetryAtMs)
+		s.CapacityRetry = &retry
+	}
 	s.ActivityTurnStartedAtMs = latest(s.ActivityTurnStartedAtMs)
 	s.CurrentStepStartedAtMs = latest(s.CurrentStepStartedAtMs)
 	s.ForegroundToolStartedAtMs = latest(s.ForegroundToolStartedAtMs)
@@ -1002,6 +1008,11 @@ type ManagedSessionSnapshot struct {
 	// live there. See ProjectionWindow.
 	Window      ProjectionWindow
 	Operational SharedSnapshot[RelayOperationalState]
+	// OperationalArrivedAtMs is when Operational reached this host, on this
+	// host's clock, as its times are. Nil when the worker is too old to send its
+	// time, so that they are on its own clock. An equal state sent again keeps
+	// the first arrival, so this alone does not make a new view.
+	OperationalArrivedAtMs *int64
 	// Clock places the times the worker recorded in Materialized on this
 	// host's clock. It is the clock of the attach answer the snapshot was
 	// caught up with, and it is not stored: every connection measures it

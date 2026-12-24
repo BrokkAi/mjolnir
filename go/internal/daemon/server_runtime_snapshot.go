@@ -782,15 +782,10 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 			// The web viewer shows this label as it is, so measure it from when
 			// the worker's state arrived and not from now: a row nobody touched
 			// stays the same.
-			observations := []*int64{connected.ArrivedAtMs}
-			switch {
-			case activity.CapacityRetry != nil:
-				// The deadline is on the worker's clock, and so is the stored
-				// last activity.
-				observations = []*int64{session.LastActivityAtMs}
-			case connected.ArrivedAtMs == nil:
-				// Every time of a worker this old is on its own clock. The newest
-				// of them is the closest to when it reported.
+			observations := []*int64{view.OperationalArrivedAtMs}
+			if view.OperationalArrivedAtMs == nil {
+				// The worker sent no time, so every time is on its own clock. The
+				// newest of them is the closest to when it reported.
 				observations = []*int64{
 					activityDetails.LastActivityAtMs,
 					activityDetails.StepStartedAtMs,
