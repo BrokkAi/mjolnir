@@ -551,10 +551,7 @@ func (s *ec2ReplacementService) runImdsWatcher(ctx context.Context, name string,
 				}
 			}
 			if s.cfg.preprovisionNoticeTimeout > 0 && s.hasActivePreprovisionNotice(op) {
-				if untilExpiry := s.cfg.preprovisionNoticeTimeout - elapsed; untilExpiry < wait {
-					if untilExpiry < 0 {
-						untilExpiry = 0
-					}
+				if untilExpiry := s.cfg.preprovisionNoticeTimeout - elapsed; untilExpiry > 0 && untilExpiry < wait {
 					wait = untilExpiry
 					if untilExpiry < dispatchTimeout {
 						dispatchTimeout = untilExpiry
