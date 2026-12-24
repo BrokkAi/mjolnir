@@ -106,10 +106,7 @@ func targetStepChoices[W WizardDraft](dashboard *DashboardState, wizard W, sizin
 				}
 			}
 			if core.IsContainerTarget(target) && !rejected && !wizard.ResourceEditor().edited && dashboard.projectMayChangeSize(wizard) {
-				help = append(help, chat.StyledLine(
-					l10n.T("Default size. A project that sets its own size uses that instead."),
-					chat.Muted(),
-				))
+				help = append(help, chat.StyledLine(projectSizeNote(), chat.Muted()))
 			}
 			if sizingError != nil && !rejected {
 				help = append(help, chat.StyledLine(l10n.F("Sizing: %s", *sizingError), warning))

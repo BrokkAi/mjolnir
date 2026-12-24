@@ -3139,8 +3139,6 @@ func pressArchiveRestore(t testing.TB, dashboard *DashboardState, wikiID string)
 	if mode.step != WizardStepReview {
 		t.Fatalf("step %v, want Review", mode.step)
 	}
-	// The project, which may set its own size, is not known here.
-	wzNotContains(t, strings.Join(capturedDrawn(dashboard, 120, 30), "\n"), "default size)")
 	return readyKey(dashboard, key(tea.KeyEnter))
 }
 
@@ -3180,6 +3178,30 @@ func TestRestoringAnArchiveClosesTheWizardWhenRestoreIsPressed(t *testing.T) {
 	second := readyKey(dashboard, key(tea.KeyEnter))
 	if _, ok := second.(DashboardActionRestoreArchivedSession); ok {
 		t.Fatalf("a second restore: %s", wzDebug(second))
+	}
+}
+
+// The daemon finds an archive's project when it restores it, so the review
+// says that the default it shows is not final when some project sets a size.
+func TestArchiveRestoreReviewSaysAProjectMaySetAnotherSize(t *testing.T) {
+	for _, sized := range []bool{false, true} {
+		configuration := config()
+		if sized {
+			for id, bundle := range configuration.Bundles {
+				bundle.CPUs, bundle.Memory = wzPtr("16"), wzPtr("20g")
+				configuration.Bundles[id] = bundle
+			}
+		}
+		dashboard := wzNewDashboard(configuration, core.NewStateState())
+		wzAction(t, dashboard.beginArchiveRestore("wiki-1", "Pomegranate work", nil, nil), DashboardActionNone{})
+		readyKey(dashboard, key(tea.KeyEnter))
+		readyKey(dashboard, key(tea.KeyEnter))
+		screen := strings.Join(capturedDrawn(dashboard, 120, 30), "\n")
+		words := strings.Join(strings.FieldsFunc(screen, func(r rune) bool { return r == ' ' || r == '│' || r == '\n' }), " ")
+		wzContains(t, words, "4 CPU / 8.0G")
+		if qualified := strings.Contains(words, "A project that sets its own size"); qualified != sized {
+			t.Fatalf("says a project may set another size: %t, want %t:\n%s", qualified, sized, screen)
+		}
 	}
 }
 

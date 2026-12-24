@@ -138,6 +138,11 @@ func (d *DashboardState) projectMayChangeSize(wizard WizardDraft) bool {
 	return false
 }
 
+// projectSizeNote qualifies a default size shown while projectMayChangeSize.
+func projectSizeNote() string {
+	return l10n.T("Default size. A project that sets its own size uses that instead.")
+}
+
 // containerSizeRefusal is why the daemon would refuse a new container of this
 // size on a host that enforces its RAM budget.
 func (d *DashboardState) containerSizeRefusal(targetID string, size core.SessionResourceAllocation) (string, bool) {
@@ -191,11 +196,14 @@ func (d *DashboardState) wizardSizeWarning(wizard WizardDraft, size core.Session
 }
 
 // defaultSizeNote says where the review's default size comes from; empty for
-// a size chosen for this session, and while the project, which may set its own
-// size, is not known.
+// a size chosen for this session. An archive's project is found only when the
+// daemon restores it, so its review can only say the project may set another.
 func (d *DashboardState) defaultSizeNote(wizard WizardDraft) string {
-	if _, known := wizard.SizingBundle(d); !known || wizard.ResourceAllocation() != nil {
+	if wizard.ResourceAllocation() != nil {
 		return ""
+	}
+	if d.projectMayChangeSize(wizard) {
+		return "  " + projectSizeNote()
 	}
 	resolved, ok := d.wizardDefaultSize(wizard)
 	if !ok {

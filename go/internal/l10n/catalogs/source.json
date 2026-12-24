@@ -7341,7 +7341,7 @@
     },
     "Default size. A project that sets its own size uses that instead.": {
       "in": [
-        "internal/tui/wizards_render.go"
+        "internal/tui/wizards_resources.go"
       ]
     },
     "Delay before notifying (seconds)": {
