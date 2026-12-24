@@ -319,6 +319,9 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		}
 		peer.ReportDir = report.ReportDir
 	}
+	if bare, ok := target.(core.TargetLocatorSshBare); ok && bare.WorkerID == nil {
+		peer.Workspace = &bare.Workspace
+	}
 	peerBody, err := core.SerdeJSON(peer)
 	if err != nil {
 		return fail(err)
