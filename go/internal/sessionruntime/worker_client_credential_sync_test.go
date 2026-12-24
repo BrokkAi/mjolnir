@@ -280,7 +280,7 @@ func drainAuthorized(t *testing.T, client *RelayClient, authority *retiredLoginA
 	if err != nil {
 		t.Fatal(err)
 	}
-	return DrainRetiredLogins(context.Background(), client, pending,
+	return DrainRetiredLogins(context.Background(), client, core.SshHostOsPosix, pending,
 		authority.CredentialProfile,
 		func(id string) error { return authority.ClearPendingRetiredLogin("session", id) },
 		func(id string) (bool, error) {
@@ -358,7 +358,7 @@ func TestCredentialSyncAuthorizesEveryReceiptIdentityFieldBeforeAdoption(t *test
 		}
 		// Keep the legitimate Move active: no absent-record pruning.
 		writeReceipts(t, path, forged)
-		_, err := DrainRetiredLogins(ctx, client, []core.PendingRetiredLogin{authorize(login)},
+		_, err := DrainRetiredLogins(ctx, client, core.SshHostOsPosix, []core.PendingRetiredLogin{authorize(login)},
 			func(string) (*core.HarnessProfile, bool) { panic("forged receipt reached canonical store") },
 			func(string) error { panic("forged receipt acknowledged or active authority pruned") },
 			func(string) (bool, error) { return false, nil })
@@ -594,7 +594,7 @@ func TestCredentialSyncRetiredBacklogAdoptsLaterPagesDespiteAnEarlierFailure(t *
 	for _, login := range logins {
 		pending = append(pending, authorize(login))
 	}
-	_, err = DrainRetiredLogins(ctx, client, pending,
+	_, err = DrainRetiredLogins(ctx, client, core.SshHostOsPosix, pending,
 		func(id string) (*core.HarnessProfile, bool) {
 			home := goodHome
 			if id == "bad" {
@@ -679,7 +679,7 @@ func TestCredentialSyncRetiredGrantsRetryFailedAdoptionAndAckOnlyAfterInstall(t 
 		}
 		profile := core.NewHarnessProfile(kind, home)
 		drain := func() error {
-			_, err := DrainRetiredLogins(ctx, client, []core.PendingRetiredLogin{authorize(login)},
+			_, err := DrainRetiredLogins(ctx, client, core.SshHostOsPosix, []core.PendingRetiredLogin{authorize(login)},
 				func(string) (*core.HarnessProfile, bool) { return &profile, true },
 				func(string) error { return nil },
 				func(string) (bool, error) { return true, nil })
@@ -699,6 +699,14 @@ func TestCredentialSyncRetiredGrantsRetryFailedAdoptionAndAckOnlyAfterInstall(t 
 		requireEqual(t, []core.RetiredLoginSnapshot{login}, readReceipts(t, client), kind.ID())
 		if err := os.Remove(marker); err != nil {
 			t.Fatal(err)
+		}
+		if kind == core.HarnessKindClaude {
+			// Only a Windows host reads this name, so a session there never
+			// used the login; the drains below take it from a POSIX host.
+			profile.Environment = core.EnvironmentFromMap(map[string]string{"Claude_Code_Use_Bedrock": "1"})
+			if _, err := AdoptCopiedLogin(ctx, &profile, core.SshHostOsWindows, login.Bytes); err == nil {
+				t.Fatal("a Windows host's Bedrock session adopted a login")
+			}
 		}
 		if err := drain(); err != nil {
 			t.Fatalf("%s: %v", kind.ID(), err)
@@ -769,7 +777,7 @@ func TestCredentialSyncRetiredGrantsRetryFailedAdoptionAndAckOnlyAfterInstall(t 
 			t.Fatal(err)
 		}
 		writeReceipts(t, receipts, login)
-		if _, err := DrainRetiredLogins(ctx, client, []core.PendingRetiredLogin{authorize(login)},
+		if _, err := DrainRetiredLogins(ctx, client, core.SshHostOsPosix, []core.PendingRetiredLogin{authorize(login)},
 			func(string) (*core.HarnessProfile, bool) { return nil, false },
 			func(string) error { return nil },
 			func(string) (bool, error) { return true, nil }); err != nil {
@@ -787,7 +795,7 @@ func TestCredentialSyncRetiredGrantsRetryFailedAdoptionAndAckOnlyAfterInstall(t 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := DrainRetiredLogins(ctx, old, []core.PendingRetiredLogin{authorize(login)},
+		if _, err := DrainRetiredLogins(ctx, old, core.SshHostOsPosix, []core.PendingRetiredLogin{authorize(login)},
 			func(string) (*core.HarnessProfile, bool) { panic("old worker has no snapshots") },
 			func(string) error { panic("old worker cannot prove absence") },
 			func(string) (bool, error) { return true, nil }); err != nil {

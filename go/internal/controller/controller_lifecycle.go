@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -1612,6 +1613,7 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 	preflight.UntrackedStashes = workerResult.UntrackedStashes
 	preflight.KeepDirs = workerResult.KeepDirs
 	preflight.KeepDirBytes = workerResult.KeepDirBytes
+	preflight.KeepSizeGaps = workerResult.KeepSizeGaps
 	preflight.Operations = workerResult.Operations
 	preflight.Raw = workerResult.Raw
 	preflight.Blockers = make([]core.SuspendBlocker, 0, len(workerResult.Blockers))
@@ -3047,7 +3049,7 @@ func (c *Controller) failInterruptedLifecycleWith(sessionID string, cause string
 // Returns whether anything changed.
 func (c *Controller) FailUnreadySession(sessionID string, cause string, observedState core.SessionState, observedUpdatedAt string) (bool, error) {
 	if record := c.State.Sessions.GetShared(sessionID); record != nil {
-		cause = launchFailureText(&c.Config, record.LastProfile, cause, "resume the session in its existing environment")
+		cause = launchFailureText(&c.Config, record, cause, "resume the session in its existing environment")
 	}
 	record, err := store.FailUnreadySession(sessionID, cause, observedState, observedUpdatedAt)
 	if err != nil {
@@ -3578,15 +3580,18 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			if known && !owns {
 				return stopBorrower(ctx, sessionID, &c.Config, executor)
 			}
+			environment, err := store.SessionEnvironment(sessionID)
+			if err != nil {
+				return err
+			}
+			if environment != nil && environment.OwnerSessionID == sessionID && environment.Phase == store.EnvironmentPhaseReclaimed && environment.Placement.ManagedWorktree == nil {
+				return nil
+			}
 			loss, err := recordedPlacementLoss(&previous, &c.Config, executor)
 			if err != nil {
 				return err
 			}
 			if loss != nil {
-				environment, err := store.SessionEnvironment(sessionID)
-				if err != nil {
-					return err
-				}
 				if environment == nil || environment.OwnerSessionID != sessionID {
 					return errors.New("session has no owned environment to reclaim")
 				}
@@ -4177,7 +4182,11 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 			return DestroyOutcome{}, err
 		}
 		// Reachable workers may still hold the last refreshed source grant.
-		placementGone := loss != nil && loss.StillMatches(&session, &c.Config)
+		_, terminated, err := placementEc2Terminated(session.TargetRuntime)
+		if err != nil {
+			return DestroyOutcome{}, err
+		}
+		placementGone := terminated || loss != nil && loss.StillMatches(&session, &c.Config)
 		retired := func() error {
 			if placementGone {
 				return nil
@@ -4200,6 +4209,7 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 			_, drained := sessionruntime.DrainRetiredLogins(
 				ctx,
 				client,
+				session.HostOS(&c.Config),
 				pending,
 				func(id string) (*core.HarnessProfile, bool) {
 					profile, ok := c.Config.Profiles[id]
@@ -4358,6 +4368,10 @@ func RawLaunchRecordBackend(session *core.SessionRecord, config *core.Config) (c
 	if err != nil {
 		return core.TargetsTargetLocator{}, rawLaunchLookupError{cause: err}
 	}
+	return rawLaunchRecordBackend(session, config, environment)
+}
+
+func rawLaunchRecordBackend(session *core.SessionRecord, config *core.Config, environment *store.EnvironmentRecord) (core.TargetsTargetLocator, error) {
 	if environment != nil && environment.Placement.Target != nil {
 		placement := environment.Placement
 		return targets.RecordedBackendLocator(placement.Target, environment.OwnerSessionID, placement.TargetTemplateID, placement.Runtime, placement.MachineID, config)
@@ -4392,7 +4406,25 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 		return nil
 	}
 	projectDirectory := *session.ProjectDirectory
-	locator, err := RawLaunchRecordBackend(session, &c.Config)
+	environment, err := store.SessionEnvironment(session.ID)
+	if err != nil {
+		return rawLaunchLookupError{cause: err}
+	}
+	runtime := session.TargetRuntime
+	if environment != nil && environment.Placement.Target != nil {
+		runtime = environment.Placement.Runtime
+	}
+	if _, terminated, err := placementEc2Terminated(runtime); err != nil {
+		return rawLaunchLookupError{cause: err}
+	} else if terminated {
+		return nil
+	}
+	if op := placementEc2Operation(runtime); op != "" {
+		if _, found := core.LookupEc2HostForIdentity(filepath.Join(core.Ec2RecordsDir(), op, "id_ed25519"), core.Ec2RecordsDir()); !found {
+			return fmt.Errorf("EC2 record for operation %s is missing and cannot prove termination", op)
+		}
+	}
+	locator, err := rawLaunchRecordBackend(session, &c.Config, environment)
 	if err != nil {
 		return err
 	}

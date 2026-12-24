@@ -640,7 +640,7 @@ func (d *bridgeDriver) permission(ctx context.Context, turn *approvalTurn, reque
 			}
 		}
 	}
-	if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &form, action, human, permissionDecision); err != nil {
+	if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &form, nil, action, human, permissionDecision); err != nil {
 		slog.Debug("harness permission result receiver closed", "error", err)
 	}
 	if ctx.Err() != nil {
@@ -937,7 +937,7 @@ func (d *bridgeDriver) planReview(ctx context.Context, turn *approvalTurn, reque
 		default:
 		}
 	}
-	if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &review, action, human, permissionDecision); err != nil {
+	if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &review, nil, action, human, permissionDecision); err != nil {
 		slog.Debug("could not report permission response to relay coordinator",
 			"id", id, "operation", "elicitation_resolved", "error", err)
 	}
@@ -1169,7 +1169,7 @@ func (d *bridgeDriver) extRequest(ctx context.Context, method string, params jso
 			action = response.actionName()
 			human = response.human()
 		}
-		if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &request, action, human, nil); err != nil {
+		if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &request, nil, action, human, nil); err != nil {
 			slog.Debug("could not report elicitation response to relay coordinator",
 				"id", id, "operation", "elicitation_resolved", "error", err)
 		}
@@ -1213,7 +1213,7 @@ func (d *bridgeDriver) grokPlanReview(ctx context.Context, turn *approvalTurn, c
 		action = response.actionName()
 		human = response.human()
 	}
-	if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &review, action, human, nil); err != nil {
+	if err := emitElicitationResolution(d.taskCtx, d.events, d.spec.TurnContext, &review, nil, action, human, nil); err != nil {
 		slog.Debug("could not report plan review response to relay coordinator",
 			"id", id, "operation", "plan_review_resolved", "error", err)
 	}
@@ -2195,8 +2195,10 @@ func steeringSupportedFromMeta(meta schema.Meta) bool {
 // acknowledgement (Rust's PendingSteer with its PendingSteerMode): exactly
 // one of response, preparing and sent is set.
 type PendingSteer struct {
-	requestID       string
-	queuedCommandID string
+	mailboxLeaseID        string
+	mailboxActivePromptID string
+	requestID             string
+	queuedCommandID       string
 	// response is a `_session/steering` request's answer (Rpc).
 	response <-chan asyncResult[any]
 	// preparing is the steering prompt being prepared for a concurrent
@@ -2212,6 +2214,8 @@ type PendingSteer struct {
 // isRPC is whether the steer is a `_session/steering` request, as opposed to
 // a concurrent prompt.
 func (p *PendingSteer) isRPC() bool { return p.response != nil }
+
+func (p *PendingSteer) isMailbox() bool { return p.mailboxLeaseID != "" }
 
 // resolveAttachments loads the attachments a prompt references. The
 // attachment store reads prompts as the unstable ACP schema; the two schemas
@@ -2360,6 +2364,19 @@ func settleSteer(ctx context.Context, events *RuntimeEventSender, pending Pendin
 	if outcome.err == nil {
 		status, _ = jsonGetString(outcome.value, "outcome")
 	}
+	if pending.isMailbox() {
+		if status != nil && *status == "injected" {
+			return emitRuntimeEvent(ctx, events, core.RuntimeEventMailboxSteerApplied{
+				LeaseID: pending.mailboxLeaseID, ActivePromptID: pending.mailboxActivePromptID,
+			})
+		}
+		if status == nil || *status != "promptRequired" {
+			slog.Warn("ACP mailbox steering was not confirmed, leaving mail pending for the next turn", "response", steerOutcomeDebug(outcome))
+		}
+		return emitRuntimeEvent(ctx, events, core.RuntimeEventMailboxSteerReleased{
+			LeaseID: pending.mailboxLeaseID, ActivePromptID: pending.mailboxActivePromptID,
+		})
+	}
 	switch {
 	case status != nil && *status == "injected":
 		return emitRuntimeEvent(ctx, events, core.RuntimeEventSteerApplied{
@@ -2421,6 +2438,11 @@ func settleSteerAtTurnEnd(ctx context.Context, events *RuntimeEventSender, pendi
 		return settleSteer(ctx, events, *pending, outcome)
 	case <-timer.C:
 		pending.drop()
+		if pending.isMailbox() {
+			return emitRuntimeEvent(ctx, events, core.RuntimeEventMailboxSteerReleased{
+				LeaseID: pending.mailboxLeaseID, ActivePromptID: pending.mailboxActivePromptID,
+			})
+		}
 		return emitRuntimeEvent(ctx, events, core.RuntimeInterruptionOf(pending.requestID, core.OutcomeReasonRuntimeFailure,
 			l10n.Msg("Steering delivery unconfirmed after the turn ended; queued input is held for review")))
 	case <-ctx.Done():
@@ -2457,6 +2479,8 @@ func drainRequestsFromThePreviousBridge(requests *async.MpscReceiver[CommandRequ
 			variant, requestID = "CancelTurnFor", request.RequestID
 		case CommandRequestCancelUnpromptedTurn:
 			variant, requestID = "CancelUnpromptedTurn", request.RequestID
+		case CommandRequestSteerMailbox:
+			variant, requestID = "SteerMailbox", request.LeaseID
 		case CommandRequestSteer:
 			variant, requestID = "Steer", request.RequestID
 		case CommandRequestCancel:

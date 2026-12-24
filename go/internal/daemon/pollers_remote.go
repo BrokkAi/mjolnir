@@ -790,6 +790,9 @@ func QueuedPromptProjection(session *core.MaterializedSession) []core.QueuedProm
 func queuedPromptEntries(prompts []core.MaterializedQueuedPrompt) []core.QueuedPrompt {
 	entries := make([]core.QueuedPrompt, 0, len(prompts))
 	for _, prompt := range prompts {
+		if !core.IsUserVisibleQueuedPrompt(prompt.CommandID) {
+			continue
+		}
 		content := make([]json.RawMessage, 0, len(prompt.Content))
 		for _, value := range prompt.Content {
 			encoded, err := json.Marshal(value)

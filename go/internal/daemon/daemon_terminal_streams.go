@@ -138,7 +138,7 @@ func (r *RuntimeState) TerminalOpenLogin(request client.LoginTerminalRequest, sh
 	// The command starts from this process's environment, as portable_pty's
 	// builder does.
 	host := core.ThisMachineOS()
-	overrides := core.LayerEnvironmentForTarget(nil, host, profile.Environment.Resolved(), map[string]string{
+	overrides := core.LayerEnvironmentForTarget(nil, host, profile.Environment.Resolved(host), map[string]string{
 		"MJ_LOGIN_TERMINAL": "1",
 		"MJ_CONFIG_DIR":     core.CurrentConfigLayout().Root(),
 		"MJ_DATA_DIR":       core.CurrentDataLayout().Root(),
@@ -362,7 +362,7 @@ func (r *RuntimeState) streamAdoption(ctx context.Context, request client.Recove
 			if event.err == nil {
 				refreshRuntimeController(ctx, r)
 				sendAdoptionResult(ctx, output, cancellation.token,
-					client.AdoptionEventInstalled{SessionID: request.SessionID},
+					client.AdoptionEventInstalled{SessionID: request.SessionID, GuessedWorkspace: event.publication.GuessedWorkspace},
 					&event.publication.Admission, event.publication.Acknowledged)
 			}
 		case err := <-waitingChannel:

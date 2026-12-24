@@ -54,13 +54,13 @@ func HarnessIsAuthenticatedWith(profile *core.HarnessProfile, isDefaultHome bool
 	// A harness without a login reads its key from its environment, so no
 	// file can prove it; the key itself does.
 	if envKey, ok := kind.APIKeyVariable(); ok {
-		return profile.SuppliesAPIKey(envKey)
+		return profile.SuppliesAPIKey(envKey, core.ThisMachineOS())
 	}
 	// A token supplied in place of the harness's login proves it the same
 	// way (Copilot CLI's COPILOT_GITHUB_TOKEN).
 	if scheme, ok := profile.AuthScheme().(core.AuthSchemeApiKey); ok {
 		if envKey, optional := kind.OptionalTokenVariable(); optional && scheme.EnvKey == envKey {
-			return profile.SuppliesAPIKey(envKey)
+			return profile.SuppliesAPIKey(envKey, core.ThisMachineOS())
 		}
 	}
 	// Copilot CLI writes its `config.json` from the first launch on; only
@@ -187,7 +187,7 @@ func ReadClaudeKeychainLogin(executor core.CommandExecutor) (KeychainLogin, erro
 		"-s",
 		core.ClaudeKeychainService,
 		"-w",
-	}).WithPurpose("read Claude Code authentication from the macOS Keychain")
+	}).WithPurpose("read Claude Code authentication from the macOS Keychain").UntilOwnerExits()
 	command.SensitiveOutput = true
 	output, err := executor.Execute(&command)
 	if err != nil {

@@ -549,6 +549,28 @@
         ]
       }
     },
+    "question reply": {
+      "Accepted": {
+        "in": [
+          "internal/core/elicitation.go"
+        ]
+      },
+      "Cancelled": {
+        "in": [
+          "internal/core/elicitation.go"
+        ]
+      },
+      "Skipped": {
+        "in": [
+          "internal/core/elicitation.go"
+        ]
+      },
+      "[hidden]": {
+        "in": [
+          "internal/core/elicitation.go"
+        ]
+      }
+    },
     "queued command kind": {
       "config": {
         "in": [
@@ -2382,6 +2404,16 @@
         "internal/worker/worker_runtime_harness_launch.go"
       ]
     },
+    "%s\n\n%s": {
+      "in": [
+        "internal/core/elicitation.go"
+      ]
+    },
+    "%s\n%s": {
+      "in": [
+        "internal/core/elicitation.go"
+      ]
+    },
     "%s\nRunning · %s": {
       "in": [
         "internal/chat/chat_transcript.go"
@@ -3447,6 +3479,7 @@
     },
     "%s, %s": {
       "in": [
+        "internal/core/elicitation.go",
         "internal/core/state.go",
         "internal/profilecatalog/profile_catalog.go"
       ]
@@ -3544,6 +3577,7 @@
         "internal/client/settings_detection.go",
         "internal/client/settings_machine_check.go",
         "internal/controller/controller_lifecycle.go",
+        "internal/core/elicitation.go",
         "internal/daemon/review_host_controller_environment.go",
         "internal/review/driver.go",
         "internal/setup/doctor.go",
@@ -9940,6 +9974,11 @@
         "internal/setup/doctor_sshd.go"
       ]
     },
+    "In the new image %s, Mjolnir found no working copy of these commands: %s. This upgrade is already committed, so it cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session": {
+      "in": [
+        "internal/daemon/daemon_restart.go"
+      ]
+    },
     "In workspace %s: %s": {
       "in": [
         "internal/tui/dashboard_standby.go"
@@ -11127,6 +11166,11 @@
         "internal/controller/controller_resume_session.go"
       ]
     },
+    "Mjolnir could not tell which target created worker %s. It is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Mjolnir daemon %d is using an older development build; restarting it.": {
       "in": [
         "internal/cli/daemon.go"
@@ -11884,7 +11928,8 @@
     },
     "No": {
       "in": [
-        "internal/chat/chat_elicitation.go"
+        "internal/chat/chat_elicitation.go",
+        "internal/core/elicitation.go"
       ]
     },
     "No %s home was found in the default or environment-overridden locations.": {
@@ -18470,6 +18515,16 @@
         "internal/cli/dashboard_startup_prompts.go"
       ]
     },
+    "The new image %s must have a working copy of each of these commands on its PATH: %s. A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image, then upgrade again": {
+      "in": [
+        "internal/daemon/daemon_restart.go"
+      ]
+    },
+    "The new image %s must have a working copy of each of these commands: %s. The replacement keeps the PATH of the session's current container, so Mjolnir looks for them only in these directories of the image: %s. A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image in one of those directories, then upgrade again": {
+      "in": [
+        "internal/daemon/daemon_restart.go"
+      ]
+    },
     "The operation ended before the prompt was ready; the draft is kept.": {
       "in": [
         "internal/chat/chat_composer.go"
@@ -18575,6 +18630,11 @@
       "in": [
         "internal/controller/controller_resume_in_place.go",
         "internal/controller/controller_resume_session.go"
+      ]
+    },
+    "The replacement keeps the PATH of the session's current container, which is empty, so it cannot find these commands in the new image %s: %s. Cancel this upgrade to keep the current container, or create a new session to use the image": {
+      "in": [
+        "internal/daemon/daemon_restart.go"
       ]
     },
     "The reply remains in the Notifications pane and this notice.": {
@@ -20479,7 +20539,8 @@
     },
     "Yes": {
       "in": [
-        "internal/chat/chat_elicitation.go"
+        "internal/chat/chat_elicitation.go",
+        "internal/core/elicitation.go"
       ]
     },
     "You asked": {
@@ -21208,6 +21269,11 @@
         "internal/tui/resume.go"
       ],
       "other": "archived · %d messages"
+    },
+    "at least %s": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
     },
     "at most 32 attached directories are allowed": {
       "in": [
@@ -24202,7 +24268,13 @@
     },
     "note: %s": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
+    "note: if a target's workspace_prefix has changed, put the old value back before you adopt the worker": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "nothing needs you": {
@@ -25978,6 +26050,11 @@
     "since is after until": {
       "in": [
         "internal/server/server_api_turns.go"
+      ]
+    },
+    "size unknown": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "sizing failed": {
@@ -27860,6 +27937,16 @@
     "work completion acknowledgement": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "worker %s was created on target %s, but it is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "worker adopted; reattaching interrupted; check this instance's session state": {

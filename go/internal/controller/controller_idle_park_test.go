@@ -763,8 +763,7 @@ func terminatedEc2ParkSession(t *testing.T, state core.SessionState) core.Sessio
 	operation := strings.Repeat("b", 32)
 	instance := "i-1"
 	record := Ec2Record{Operation: operation, Target: "spot", Region: "region", InstanceID: &instance, State: Ec2RecordStateActive, InstanceTerminated: true}
-	requireNoError(t, os.MkdirAll(filepath.Join(root, operation), 0700))
-	requireNoError(t, record.Save(root))
+	requireNoError(t, RecordEc2HostTermination(&record))
 	identity := filepath.Join(root, operation, "id_ed25519")
 	session := store.CheckpointTestSession(core.LatchRelaySession)
 	session.State = state

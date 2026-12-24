@@ -30,13 +30,27 @@ type scopeExecutor struct {
 	teProcessBase
 	root      string
 	interrupt context.CancelFunc
+	// refuseStart refuses every start, for a rollback with no refused capture.
+	refuseStart bool
+	hold        workerBootHold
+}
+
+// workerBootHold keeps the first daemon's replacement worker booting, alive but
+// without its control socket, until the next daemon waits for it.
+type workerBootHold interface {
+	// AdmissionYielded reports each time an executor gives up or takes back the
+	// daemon's upgrade admission.
+	AdmissionYielded(yielded bool)
+	// Release lets the worker go on once the daemon waits without admission.
+	// It fails if the daemon does not do that.
+	Release(ctx context.Context) error
 }
 
 var errScopeHarnessStart = errors.New("the fixture has no harness to restore")
 
 func (e scopeExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	start := command.Purpose == "start detached Mjolnir worker"
-	if start && teExists(filepath.Join(e.root, core.WorkerSuspendRestart)) {
+	if start && (e.refuseStart || teExists(filepath.Join(e.root, core.WorkerSuspendRestart))) {
 		return core.CommandOutput{}, errScopeHarnessStart
 	}
 	output, err := e.teProcessBase.Execute(command)
@@ -46,18 +60,40 @@ func (e scopeExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, e
 	return output, err
 }
 
+func (e scopeExecutor) BeginResumableWork() error {
+	if e.hold != nil {
+		e.hold.AdmissionYielded(true)
+	}
+	return nil
+}
+
+func (e scopeExecutor) EndResumableWork(string) error {
+	if e.hold != nil {
+		e.hold.AdmissionYielded(false)
+	}
+	return nil
+}
+
 // A worker started while Move probes its source has no capture scope, so it
 // never checked who holds the checkout. The next daemon must not capture from
 // it, but must still let it finish a close it already accepted.
 func TestCaptureNeverReusesAWorkerThatDidNotCheckItsScope(t *testing.T) { //nolint:tparallel // the child runs serially with process-global state; only its parent runs subtests in parallel
 	skipLocalBareOnWindows(t)
+	runCaptureScopeModes(t, []string{"outside_holder", "no_holder", "unsettled_restart", "sealed"}, nil)
+}
+
+// runCaptureScopeModes runs each mode in its own process. holdBoot, when set,
+// keeps the first daemon's replacement worker booting.
+func runCaptureScopeModes(t *testing.T, modes []string, holdBoot func(t *testing.T, root string) workerBootHold) {
 	const child = "MJ_TEST_CAPTURE_SCOPE_CHILD"
-	if !teInChild(t, child, []string{"outside_holder", "no_holder", "unsettled_restart", "sealed"}, func(test *targets.IsolatedTest, _ string, _ string) {
+	if !teInChild(t, child, modes, func(test *targets.IsolatedTest, _ string, _ string) {
 		test.Env("MJ_WORKER_BINARY", core.TestWorkerExecutable())
 	}) {
 		return
 	}
 	mode := os.Getenv(child)
+	// The first daemon hands off before its restarted worker is ready.
+	unsettled := mode == "unsettled_restart" || holdBoot != nil
 	installIsolatedWriter(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -147,16 +183,20 @@ func TestCaptureNeverReusesAWorkerThatDidNotCheckItsScope(t *testing.T) { //noli
 	first := daemon()
 	admission := store.SessionAdmission(id)
 	probe := scopeExecutor{root: root}
+	var hold workerBootHold
+	if holdBoot != nil {
+		hold = holdBoot(t, root)
+	}
 	probeCtx, interrupt := context.WithCancel(ctx)
 	defer interrupt()
-	if mode == "unsettled_restart" {
+	if unsettled {
 		probe.interrupt = interrupt
 	}
 	var relay MoveSourceRelay
 	err = controller.prepareMoveSourceCheckpoint(probeCtx, &admission, id, probe, &first.Control, &operation, &relay, nil)
 	pending, loadErr := store.LoadWorkerRestart(id)
 	requireNoError(t, loadErr)
-	if mode == "unsettled_restart" {
+	if unsettled {
 		if err == nil || pending == nil {
 			t.Fatalf("the first daemon settled its worker restart: %v, %+v", err, pending)
 		}
@@ -220,12 +260,39 @@ func TestCaptureNeverReusesAWorkerThatDidNotCheckItsScope(t *testing.T) { //noli
 		return
 	}
 
-	if mode != "unsettled_restart" {
+	if !unsettled {
 		if _, scope := liveWorker(); scope != nil {
 			t.Fatalf("the probe worker has a capture scope: %+v", scope)
 		}
 	}
 	requireNoError(t, controller.recoverMoveSourceStop(ctx, &admission, &operation, executor, &second.Control))
+	if hold != nil {
+		launch, err := (&originDeltaSuspend{sessionID: id, backend: backend, root: root}).liveWorkerLaunch(core.ProcessExecutor{})
+		requireNoError(t, err)
+		if _, statErr := os.Stat(filepath.Join(root, "control.sock")); launch == nil || !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("the replacement is not booting: %+v, control.sock: %v", launch, statErr)
+		}
+		executor.hold = hold
+		releaseCtx, stop := context.WithCancel(ctx)
+		released := make(chan error, 1)
+		go func() { released <- hold.Release(releaseCtx) }()
+		defer func() {
+			stop()
+			requireNoError(t, <-released)
+		}()
+	}
+	if mode == "booting_rollback" {
+		executor.refuseStart = true
+		previous := *controller.State.Sessions.Index(id)
+		_, err := store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (bool, error) {
+			return controller.restartRetainedMoveSource(ctx, &admission, id, &previous, executor)
+		})
+		if !errors.Is(err, errScopeHarnessStart) {
+			t.Fatalf("the rollback did not reach the harness start: %v", err)
+		}
+		requireNoError(t, second.Shutdown.Shutdown(ctx))
+		return
+	}
 	_, err = controller.suspendSessionForMove(ctx, &admission, id, executor, &second.Control, &operation,
 		SourceTargetDispositionRetainForInPlaceSwap, MoveSourceRelay{})
 	pinned, loadErr := store.LoadSuspendGeneration(id)

@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -95,6 +96,31 @@ func TestCaptureWithStdoutFileReadsLargeOutputAndExitStatus(t *testing.T) {
 	}
 	if !bytes.Equal(output.Stderr, bytes.Repeat([]byte{'e'}, 262144)) {
 		t.Fatalf("stderr %d bytes", len(output.Stderr))
+	}
+}
+
+// A descendant can keep the output open long after the command has ended.
+func TestAGuardedCommandDoesNotWaitForADescendantThatKeepsTheOutput(t *testing.T) {
+	const role = "MJ_TEST_OUTPUT_KEEPER"
+	if os.Getenv(role) != "" {
+		keeper := exec.Command("ping", "-n", "60", "127.0.0.1")
+		keeper.Stdout = os.Stdout
+		if err := keeper.Start(); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Println("command-ended")
+		return
+	}
+	command := exec.Command(os.Args[0], "-test.run", "^TestAGuardedCommandDoesNotWaitForADescendantThatKeepsTheOutput$", "-test.v")
+	command.Env = append(os.Environ(), role+"=1")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	output, err := CaptureUntilOwnerExits(ctx, command, math.MaxInt)
+	if err != nil {
+		t.Fatalf("the capture waited for the descendant: %v", err)
+	}
+	if !output.Status.Success() || !strings.Contains(string(output.Stdout), "command-ended") {
+		t.Fatalf("%s: %s%s", output.Status, output.Stdout, output.Stderr)
 	}
 }
 

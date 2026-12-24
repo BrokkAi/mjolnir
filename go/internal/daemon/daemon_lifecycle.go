@@ -1328,11 +1328,23 @@ func (t *lifecycleTask) run() {
 		if !ok {
 			return true
 		}
-		// Input can be waiting on a wake without a receipt, so the
-		// conversation hears of every failed one.
 		accepted := active.acceptance.Borrow()
-		return kind == lifecycleKindUnpark || accepted != nil && accepted.Err == nil
+		return accepted != nil && accepted.Err == nil
 	})
+	// Input can be waiting on a wake without a receipt, so the conversation
+	// hears of every failed one, except when the daemon's store stopped it
+	// before its start was saved. A refusal or a cancellation decides instead
+	// when there is one. Whoever asked for such a wake is still waiting:
+	// queued input and mail try again and report that themselves, and anyone
+	// else gets the error.
+	unsavedWake := false
+	if failure, failed := lifecycleFailureOfResult(outcome); failed {
+		unsavedWake = failure.localStore && kind == lifecycleKindUnpark && !lifecycleWasAccepted &&
+			failure.refusal == nil && !cancelled && !cancelledForFailure && !stopped
+		// Every reader of the result gets this decision, not only this report.
+		failure.localStore = unsavedWake
+	}
+	lifecycleWasAccepted = lifecycleWasAccepted || kind == lifecycleKindUnpark
 	if failed && !handedOff && lifecycleWasAccepted {
 		switch kind {
 		case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer:
@@ -1402,6 +1414,8 @@ func (t *lifecycleTask) run() {
 			// an expected interruption here, even when a rollback turned
 			// the cancellation into text (#2050).
 			slog.Info("lifecycle operation stopped by daemon exit", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "error", outcomeFailure.detail)
+		case unsavedWake:
+			slog.Debug("a session wake could not use the daemon's store; its requester retries or is told", "session_id", sessionID, "reference", t.operationReference, "error", outcomeFailure.detail)
 		default:
 			slog.Error("lifecycle operation failed", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "cancel_cause", cancelCause, "error", outcomeFailure.detail)
 		}
@@ -1439,7 +1453,7 @@ func (t *lifecycleTask) run() {
 		}
 	}
 	var failureNotice *l10n.Message
-	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !handedOff && lifecycleWasAccepted {
+	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !handedOff && lifecycleWasAccepted && !unsavedWake {
 		notice := failure.publicWords(kind.failurePrefixWords(), t.operationReference)
 		failureNotice = &notice
 	} else if result.Err == nil && isMove && moved.value.Outcome == "failed" {

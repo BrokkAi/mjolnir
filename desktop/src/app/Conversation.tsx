@@ -2,7 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, type ReactNode } from
 import { AlertTriangle, ArrowLeft, Bot, Eye, FileDiff, GitBranch, LoaderCircle, Play, RefreshCw, X } from 'lucide-react';
 import { isSummaryRow } from '@/api/types';
 import type { SessionRow, ViewerSession } from '@/api/types';
-import { Composer } from '@/features/conversation/Composer';
+import { transitionLabel } from '@/features/dashboard/SessionCard';
+import { Composer, configSelection } from '@/features/conversation/Composer';
 import { LiveActivityBars } from '@/features/conversation/LiveActivityBars';
 import { TranscriptFeed } from '@/features/conversation/TranscriptFeed';
 import { selectStreamingEntryKey, sessionCanMarkRead, transcriptContentVersion } from '@/features/conversation/conversationData';
@@ -18,7 +19,7 @@ import { isHistoryOnly, useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
 import { FIND_SELECTION } from './FindBar';
-import { ATTENTION_LABEL, configValue, displayAttention, isSuspending, projectOf, targetKind } from './model';
+import { ATTENTION_LABEL, displayAttention, projectOf, targetKind } from './model';
 import { SessionMenuButton } from './SessionMenu';
 import { activateSession, canLeaveConversations, canNavigate, focusComposer, openPriority, sessionResumeAction } from './sessionNavigation';
 import { useDesktop } from './store';
@@ -76,14 +77,14 @@ function Header({ session, pane }: { session: SessionRow; pane: 'main' | 'split'
   const fromPriority = pane === 'main' ? mainFromPriority : splitFromPriority;
   const { set, closeSplit, focus } = useDesktop.getState();
   const transition = session.verdict.transition;
-  const status = transition ? transition
+  const status = transition ? transitionLabel(transition)
     : session.lifecycle === 'suspended' ? t('Suspended')
-    : isSuspending(session) ? t('Suspending')
     : ATTENTION_LABEL[session.attention]();
   const kids = (session.subagent_session_ids?.length ?? 0) +
     (session.detail === false ? 0 : session.native_subagents?.length ?? 0);
   const branch = session.detail === false ? undefined : session.branch;
-  const model = configValue(session, 'model');
+  const modelOption = session.detail === false ? undefined : session.config_options?.find(option => option.key === 'model');
+  const model = modelOption && configSelection(modelOption).label;
   const resume = sessionResumeAction(session);
   const showPanel = (panel: 'changes' | 'review' | 'agents' | 'info') => {
     focus(pane);

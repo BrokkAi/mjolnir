@@ -14,11 +14,15 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -355,4 +359,60 @@ func setSessionDraftInputAt(path string, sessionID string, draft string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// MeetMissingTables calls attempt with every table of the store missing and
+// puts back the table that stopped it, until attempt is done. It returns the
+// tables in the order the attempts met them, and an error for an attempt that
+// failed otherwise than by a local failure for a missing table. The store has
+// all its tables again afterwards.
+func MeetMissingTables(attempt func() (done bool, err error)) (met []string, err error) {
+	// Renaming a table makes SQLite parse the whole schema again, which takes
+	// seconds for all of them. A table is as missing while the schema does not
+	// list it.
+	database, err := sql.Open("sqlite", core.SQLiteFileURI(DatabasePath(), "mode=rw&_pragma=busy_timeout(5000)&_pragma=writable_schema(1)"))
+	if err != nil {
+		return nil, err
+	}
+	defer database.Close()
+	database.SetMaxOpenConns(1)
+	change := func(statement string) error {
+		var version int
+		if err := database.QueryRow("PRAGMA schema_version").Scan(&version); err != nil {
+			return err
+		}
+		// Other connections read the schema again when its version changes.
+		_, err := database.Exec(fmt.Sprintf("BEGIN IMMEDIATE; %s; PRAGMA schema_version = %d; COMMIT;", statement, version+1))
+		return err
+	}
+	if _, err := database.Exec(`CREATE TEMP TABLE missing AS SELECT rowid AS place, * FROM main.sqlite_schema
+		WHERE tbl_name IN (SELECT name FROM pragma_table_list WHERE schema='main' AND type='table' AND name NOT LIKE 'sqlite_%')`); err != nil {
+		return nil, err
+	}
+	putBack := func(tables string) error {
+		return change("INSERT INTO main.sqlite_schema SELECT type, name, tbl_name, rootpage, sql FROM missing WHERE " + tables +
+			" ORDER BY place; DELETE FROM missing WHERE " + tables)
+	}
+	if err := change("DELETE FROM main.sqlite_schema WHERE rowid IN (SELECT place FROM missing)"); err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, putBack("true")) }()
+	named := regexp.MustCompile(`no such table: (?:main\.)?(\w+)`)
+	for {
+		done, err := attempt()
+		if done {
+			return met, nil
+		}
+		if err == nil || !IsLocalFailure(err) {
+			return met, fmt.Errorf("after %q: not a local store failure: %w", met, err)
+		}
+		table := named.FindStringSubmatch(err.Error())
+		if table == nil || slices.Contains(met, table[1]) {
+			return met, fmt.Errorf("after %q: names no missing table: %w", met, err)
+		}
+		if err := putBack("tbl_name = '" + table[1] + "'"); err != nil {
+			return met, fmt.Errorf("put back %s: %w", table[1], err)
+		}
+		met = append(met, table[1])
+	}
 }

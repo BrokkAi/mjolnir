@@ -687,6 +687,9 @@ func (p PendingRelaySubmit) Wait(ctx context.Context) (uint64, error) {
 	}
 	failure := reply.Failure
 	result := errors.New(failure.Failure.Message)
+	if failure.localStore {
+		result = &store.LocalFailure{Cause: result}
+	}
 	if failure.submissionFenced {
 		result = fmt.Errorf("%w: %w", SubmissionFenced{}, result)
 	}

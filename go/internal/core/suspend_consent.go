@@ -598,6 +598,15 @@ func (s *WorkerSuspendPreflightSpec) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// KeepSizeGaps says which keep sizes a dry run reports are a minimum, because
+// part of `.mj/keep/` could not be read. SuspendPreflight carries it for a Move
+// too: an older client refuses a new field in DryRunEstimate or
+// MovePreparation, and a third element in a SkipKeepSize.
+type KeepSizeGaps struct {
+	KeepDirBytesIncomplete  bool     `json:"keep_dir_bytes_incomplete,omitempty"`
+	IncompleteSkipKeepPaths []string `json:"incomplete_skip_keep_paths,omitempty"`
+}
+
 // WorkerSuspendPreflightResult is serialized with deny_unknown_fields.
 type WorkerSuspendPreflightResult struct {
 	// Every requested repository is present. A null value means no origin.
@@ -608,10 +617,11 @@ type WorkerSuspendPreflightResult struct {
 	KeepDirs           []KeepDir               `json:"keep_dirs"`
 	KeepDirBytes       uint64                  `json:"keep_dir_bytes,omitempty"`
 	SkipKeepSizes      []SkipKeepSize          `json:"skip_keep_sizes,omitempty"`
-	Operations         []GitOperation          `json:"operations"`
-	Raw                bool                    `json:"raw"`
-	Blockers           []SuspendBlocker        `json:"blockers"`
-	DryRun             *DryRunEstimate         `json:"dry_run,omitempty"`
+	KeepSizeGaps
+	Operations []GitOperation   `json:"operations"`
+	Raw        bool             `json:"raw"`
+	Blockers   []SuspendBlocker `json:"blockers"`
+	DryRun     *DryRunEstimate  `json:"dry_run,omitempty"`
 }
 
 func (r WorkerSuspendPreflightResult) MarshalJSON() ([]byte, error) {
@@ -639,13 +649,14 @@ func (r *WorkerSuspendPreflightResult) UnmarshalJSON(data []byte) error {
 // confirm.
 type SuspendPreflight struct {
 	// AcceptedOrigins is never serialized.
-	AcceptedOrigins         map[string]AcceptedOrigin  `json:"-"`
-	SessionID               string                     `json:"session_id"`
-	Untracked               []UntrackedPath            `json:"untracked"`
-	NestedRepositories      []UntrackedPath            `json:"nested_repositories"`
-	UntrackedStashes        []SuspendUntrackedStash    `json:"untracked_stashes"`
-	KeepDirs                []KeepDir                  `json:"keep_dirs"`
-	KeepDirBytes            uint64                     `json:"keep_dir_bytes,omitempty"`
+	AcceptedOrigins    map[string]AcceptedOrigin `json:"-"`
+	SessionID          string                    `json:"session_id"`
+	Untracked          []UntrackedPath           `json:"untracked"`
+	NestedRepositories []UntrackedPath           `json:"nested_repositories"`
+	UntrackedStashes   []SuspendUntrackedStash   `json:"untracked_stashes"`
+	KeepDirs           []KeepDir                 `json:"keep_dirs"`
+	KeepDirBytes       uint64                    `json:"keep_dir_bytes,omitempty"`
+	KeepSizeGaps
 	Operations              []GitOperation             `json:"operations"`
 	Raw                     bool                       `json:"raw"`
 	Interrupting            bool                       `json:"interrupting"`

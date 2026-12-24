@@ -159,6 +159,12 @@
     "push destinations": {
       "none": "aucun"
     },
+    "question reply": {
+      "Accepted": "Accepté",
+      "Cancelled": "Annulé",
+      "Skipped": "Ignoré",
+      "[hidden]": "[masqué]"
+    },
     "queued command kind": {
       "config": "configuration",
       "prompt": "prompt"
@@ -768,6 +774,8 @@
       "other": "il y a %d s"
     },
     "%s": "%s",
+    "%s\n\n%s": "%s\n\n%s",
+    "%s\n%s": "%s\n%s",
     "%s\nRunning · %s": "%s\nEn cours · %s",
     "%s  %s  %s": "%s  %s  %s",
     "%s  %s  (choices: %s)": "%s  %s  (choix : %s)",
@@ -2305,6 +2313,7 @@
     "Importing": "Importation",
     "Importing session · progress %d/%s": "Importation de la session · progression %d/%s",
     "In an SSH connection to the host, run `set -- $SSH_CONNECTION; sudo sshd -T -C \"user=$(id -un),addr=$1,host=$1,laddr=$3,lport=$4\"` and check MaxSessions and MaxStartups; mj recommends 200 and 100:30:300 respectively.": "Dans une connexion SSH à l'hôte, exécutez `set -- $SSH_CONNECTION; sudo sshd -T -C \"user=$(id -un),addr=$1,host=$1,laddr=$3,lport=$4\"` et vérifiez MaxSessions et MaxStartups ; mj recommande respectivement 200 et 100:30:300.",
+    "In the new image %s, Mjolnir found no working copy of these commands: %s. This upgrade is already committed, so it cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session": "Dans la nouvelle image %s, Mjolnir n'a trouvé aucune copie fonctionnelle de ces commandes : %s. Cette mise à niveau est déjà validée : elle ne peut donc pas être annulée et une nouvelle tentative utilise la même image. Le stockage de la session a été conservé. Pour mettre fin à la mise à niveau, copiez les fichiers dont vous avez besoin et détruisez la session",
     "In workspace %s: %s": "Dans l'espace de travail %s : %s",
     "In-place harness swap kept %d sub-agent attached. Any wait in progress was interrupted; reissue wait without arguments to collect reports. Check list_agents for pending_messages before resending a message.": {
       "one": "L'échange de harness sur place a conservé %d sous-agent attaché. Toute attente en cours a été interrompue ; relancez wait sans arguments pour recueillir les rapports. Vérifiez pending_messages dans list_agents avant de renvoyer un message.",
@@ -2548,6 +2557,7 @@
     "Mjolnir configuration": "Configuration de Mjolnir",
     "Mjolnir could not read this host's CPU and RAM capacity; check the target and retry": "Mjolnir n'a pas pu lire la capacité CPU et RAM de cet hôte ; vérifiez la cible et réessayez",
     "Mjolnir could not remove the worktree at %s: %s. Remove it with `git worktree remove --force %s`.": "Mjolnir n'a pas pu retirer l'arbre de travail dans %s : %s. Retirez-le avec `git worktree remove --force %s`.",
+    "Mjolnir could not tell which target created worker %s. It is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.": "Mjolnir n'a pas pu déterminer quelle cible a créé le worker %s. Il est listé sous %s, la première cible qui y accède. Autres cibles qui y accèdent : %s. Utilisez --target pour l'adopter via l'une d'elles.",
     "Mjolnir daemon %d is using an older development build; restarting it.": "Le démon Mjolnir %d utilise un build de développement plus ancien ; redémarrage en cours.",
     "Mjolnir daemon %d runs build %s, not this build (%s). Another attached client started it. Close clients from the previous build, then run `mj daemon restart` again.": "Le démon Mjolnir %d exécute le build %s, et non ce build (%s). Un autre client connecté l'a démarré. Fermez les clients de l'ancien build, puis exécutez à nouveau `mj daemon restart`.",
     "Mjolnir daemon %s (version %s) started %s; %s; web viewer %s": "Démon Mjolnir %s (version %s) démarré %s ; %s ; visionneuse web %s",
@@ -4049,6 +4059,8 @@
     "The missing parent runtime was rebuilt from durable state; native history, current files and live children were kept.": "L'environnement d'exécution parent manquant a été reconstruit à partir de l'état durable ; l'historique natif, les fichiers actuels et les enfants actifs ont été conservés.",
     "The model each request names, such as clef-2.": "Le modèle que nomme chaque requête, comme clef-2.",
     "The move ended before this prompt was admitted; its draft is kept.": "Le déplacement s'est terminé avant l'admission de ce prompt ; son brouillon est conservé.",
+    "The new image %s must have a working copy of each of these commands on its PATH: %s. A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image, then upgrade again": "La nouvelle image %s doit avoir dans son PATH une copie fonctionnelle de chacune de ces commandes : %s. Il ne suffit pas qu'une commande existe uniquement sur l'un des montages de la session. Annulez cette mise à niveau, ajoutez les commandes à l'image, puis relancez la mise à niveau",
+    "The new image %s must have a working copy of each of these commands: %s. The replacement keeps the PATH of the session's current container, so Mjolnir looks for them only in these directories of the image: %s. A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image in one of those directories, then upgrade again": "La nouvelle image %s doit avoir une copie fonctionnelle de chacune de ces commandes : %s. Le conteneur de remplacement garde le PATH du conteneur actuel de la session : Mjolnir les cherche donc uniquement dans ces répertoires de l'image : %s. Il ne suffit pas qu'une commande existe uniquement sur l'un des montages de la session. Annulez cette mise à niveau, ajoutez les commandes à l'image dans l'un de ces répertoires, puis relancez la mise à niveau",
     "The operation ended before the prompt was ready; the draft is kept.": "L'opération s'est terminée avant que le prompt soit prêt ; le brouillon est conservé.",
     "The operation was saved, but the runtime feed has not confirmed it. Reconnect to refresh the view before retrying": "L'opération a été enregistrée, mais le flux d'exécution ne l'a pas confirmée. Reconnectez-vous pour actualiser la vue avant de réessayer",
     "The oracle (ask_oracle) requires Mjolnir delegation and is inactive for this session.": "L'oracle (ask_oracle) nécessite la délégation Mjolnir et est inactif pour cette session.",
@@ -4070,6 +4082,7 @@
     "The prompt was not admitted before closing this view.": "Le prompt n'a pas été admis avant la fermeture de cette vue.",
     "The provider of profile %s could not be determined (%s), so this session uses profile %s.": "Le fournisseur du profil %s n’a pas pu être déterminé (%s) ; cette session utilise donc le profil %s.",
     "The recovery copy did not restore these repositories: %s.": "La copie de récupération n'a pas restauré ces dépôts : %s.",
+    "The replacement keeps the PATH of the session's current container, which is empty, so it cannot find these commands in the new image %s: %s. Cancel this upgrade to keep the current container, or create a new session to use the image": "Le conteneur de remplacement garde le PATH du conteneur actuel de la session, qui est vide : il ne peut donc pas trouver ces commandes dans la nouvelle image %s : %s. Annulez cette mise à niveau pour garder le conteneur actuel, ou créez une nouvelle session pour utiliser l'image",
     "The reply remains in the Notifications pane and this notice.": "La réponse reste dans le volet Notifications et dans cet avis.",
     "The reply was withdrawn": "La réponse a été retirée",
     "The retained suspend target is missing. Resume the session to recover its runtime.": "La cible conservée de la suspension est introuvable. Reprenez la session pour récupérer son environnement d'exécution.",
@@ -4609,6 +4622,7 @@
       "one": "archivée · %d message",
       "other": "archivée · %d messages"
     },
+    "at least %s": "au moins %s",
     "at most 32 attached directories are allowed": "32 répertoires attachés au maximum sont autorisés",
     "at most three --reviewer values are allowed": "au plus trois valeurs --reviewer sont autorisées",
     "attached directories are unsupported for bare targets": "les répertoires attachés ne sont pas pris en charge pour les cibles bare",
@@ -5206,6 +5220,7 @@
       "other": "remarque : %d workers créés par d'autres instances ou par des instances inconnues n'ont pas été listés ; passez --all-instances pour les inclure"
     },
     "note: %s": "note : %s",
+    "note: if a target's workspace_prefix has changed, put the old value back before you adopt the worker": "remarque : si le workspace_prefix d'une cible a changé, rétablissez l'ancienne valeur avant d'adopter le worker",
     "nothing needs you": "rien ne demande votre attention",
     "nothing to recover": "rien à récupérer",
     "nothing to recover for this instance": "rien à récupérer pour cette instance",
@@ -5557,6 +5572,7 @@
     "signed in": "connecté",
     "signed out": "déconnecté",
     "since is after until": "since est postérieur à until",
+    "size unknown": "taille inconnue",
     "sizing failed": "échec du dimensionnement",
     "skip": "passer",
     "skipped": "omise",
@@ -5930,6 +5946,8 @@
     "week 0%": "semaine 0 %",
     "withdrawing a prompt for session %s": "retrait d'un prompt pour la session %s",
     "work completion acknowledgement": "acquittement de fin de travail",
+    "worker %s recorded no usable workspace. Mjolnir assumes %s, from the current workspace_prefix of target %s. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.": "le worker %s n'a enregistré aucun espace de travail utilisable. Mjolnir suppose %s, d'après le workspace_prefix actuel de la cible %s. Si ce réglage a changé depuis la création de la session, la fermeture de la session adoptée laissera son véritable espace de travail en place.",
+    "worker %s was created on target %s, but it is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.": "le worker %s a été créé sur la cible %s, mais il est listé sous %s, la première cible qui y accède. Autres cibles qui y accèdent : %s. Utilisez --target pour l'adopter via l'une d'elles.",
     "worker adopted; reattaching interrupted; check this instance's session state": "worker adopté ; le rattachement a été interrompu ; vérifiez l'état des sessions de cette instance",
     "worker relay is %s": "le relay du worker est %s",
     "worker restarted while the ACP command was in flight; it was not replayed": "le worker a redémarré pendant l'exécution de la commande ACP ; elle n'a pas été rejouée",

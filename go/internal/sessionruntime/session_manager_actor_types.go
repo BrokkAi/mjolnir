@@ -514,6 +514,9 @@ type SubmitFailure struct {
 	Code    *core.RelayErrorCode
 
 	submissionFenced bool
+	// localStore: this daemon could not use its own store. Whether the command
+	// may have been sent is Failure.Unconfirmed's to say.
+	localStore bool
 }
 
 // SubmitFailureFromClient is Rust's `From<client SubmitFailure>`: no code.

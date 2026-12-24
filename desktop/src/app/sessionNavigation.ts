@@ -1,3 +1,4 @@
+import type { PriorityTarget } from '../../electron/deeplink';
 import type { SessionRow } from '@/api/types';
 import { flushSync } from 'react-dom';
 import { useSessionStore } from '@/stores/useSessionStore';
@@ -70,7 +71,7 @@ export function sessionResumeAction(session: SessionRow): (() => void) | undefin
   };
 }
 
-export function openPriority(target?: { tab?: 'activity' | 'notifications' | null; decisionId?: string | null }, sentPane?: Pane): boolean {
+export function openPriority(target?: Partial<PriorityTarget>, sentPane?: Pane): boolean {
   if (!canLeaveConversations(sentPane)) return false;
   const desktop = useDesktop.getState();
   if (desktop.modal?.kind === 'palette' || desktop.modal?.kind === 'shortcuts') desktop.closeModal();

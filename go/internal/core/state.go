@@ -4176,6 +4176,17 @@ func (r *SessionRecord) TargetRuntimeSettings(config *Config) (*TargetRuntimeSet
 	return TargetRuntimeSettingsFor(r.ID, r.TargetTemplateID, r.MachineID, r.Target, r.TargetRuntime, config)
 }
 
+// HostOS is the system of this session's host, which decides how the names in
+// its profile's environment are read. A session whose target settings are
+// gone has no other answer than this machine's system.
+func (r *SessionRecord) HostOS(config *Config) SshHostOs {
+	runtime, err := r.TargetRuntimeSettings(config)
+	if err != nil {
+		return ThisMachineOS()
+	}
+	return runtime.HostOS()
+}
+
 // PublicError is the recorded failure that is safe to publish whatever
 // state this session is in, because the controller wrote it for the person
 // rather than copying an error chain into it.
@@ -5860,6 +5871,17 @@ type RecoveryCandidate struct {
 	// IgnoredWorkspace is the workspace the worker's files record when it is
 	// not a safe one for this session. The scan turns it into a warning.
 	IgnoredWorkspace *string `json:"-"`
+	// GuessedWorkspace is Locator's workspace when a bare SSH worker recorded
+	// no usable one and it was derived from its target's current
+	// workspace_prefix, else empty. That setting can differ from the one the
+	// session was created with, and closing the adopted session removes only
+	// the derived path.
+	GuessedWorkspace string `json:"guessed_workspace,omitempty"`
+	// OtherTargets is the other configured targets that reach the worker, when
+	// a full scan could not list it under the one that created it. Its marker
+	// then names none of them or could not be read, and TargetTemplateID is
+	// only the first.
+	OtherTargets []string `json:"other_targets,omitempty"`
 }
 
 func (c *RecoveryCandidate) UnmarshalJSON(data []byte) error {
