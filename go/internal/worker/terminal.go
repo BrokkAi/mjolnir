@@ -205,8 +205,8 @@ func NewTerminalRegistry(reports *RuntimeEventSender) (*TerminalRegistry, error)
 
 // Create spawns spawn in its own process group and registers it under a
 // fresh terminal id.
-func (r *TerminalRegistry) Create(spawn TerminalSpawn) (string, error) {
-	return r.createWithID(r.allocateID(), spawn)
+func (r *TerminalRegistry) Create(ctx context.Context, spawn TerminalSpawn) (string, error) {
+	return r.createWithID(ctx, r.allocateID(), spawn)
 }
 
 func (r *TerminalRegistry) connectionID() string { return r.connection }
@@ -229,9 +229,9 @@ func (r *TerminalRegistry) allocateID() string {
 
 // createWithID spawns and registers under terminalID, which the caller
 // registered with its relay owner before spawn.
-func (r *TerminalRegistry) createWithID(terminalID string, spawn TerminalSpawn) (string, error) {
+func (r *TerminalRegistry) createWithID(ctx context.Context, terminalID string, spawn TerminalSpawn) (string, error) {
 	line := ShellLine(spawn.Command, spawn.Args)
-	child, stdout, stderr, err := spawnTerminalShell(line, &spawn)
+	child, stdout, stderr, err := spawnTerminalShell(ctx, line, &spawn)
 	if err != nil {
 		return "", err
 	}

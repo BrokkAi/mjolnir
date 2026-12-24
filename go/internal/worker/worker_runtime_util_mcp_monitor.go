@@ -161,11 +161,16 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 		s.monitorsMu.Unlock()
 		return nil, errors.New("checkpoint barrier is active")
 	}
+	// Shutdown waits for this start from here on, and ends it.
+	s.supervisors.Add(1)
+	// Starting can wait for the checkout's file system, and the other monitors
+	// must not wait with it.
+	s.monitorsMu.Unlock()
 	// abandon undoes the registration on every failed start, so the relay
 	// never lists a monitor that has no supervisor to stop it.
 	abandon := func() {
 		s.relay.Write(func(relay *DurableRelay) { relay.unregisterMonitor(taskID) })
-		s.monitorsMu.Unlock()
+		s.supervisors.Done()
 	}
 	s.monitorBeforeSpawnMu.Lock()
 	gate := s.monitorBeforeSpawn
@@ -178,7 +183,7 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 			return nil, errors.New("monitor test gate closed")
 		}
 	}
-	stdout, stderr, group, err := startUserShell(child)
+	stdout, stderr, group, err := startUserShell(s.ctx, child)
 	if err != nil {
 		abandon()
 		return nil, err
@@ -188,6 +193,7 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 			slog.Warn("could not invalidate checkpoint cut after starting monitor", "error", err)
 		}
 	})
+	// Shutdown ends s.ctx, and so also a monitor that is not in s.monitors yet.
 	ctx, cancel := context.WithCancel(s.ctx)
 	events := &atomic.Uint64{}
 	done := make(chan struct{})
@@ -199,8 +205,8 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 		{Key: "timeout_ms", Value: timeout},
 		{Key: "persistent", Value: timeout == 0},
 	}
+	s.monitorsMu.Lock()
 	s.monitors[taskID] = &utilMCPMonitor{cancel: cancel, view: view.Clone(), events: events, done: done}
-	s.supervisors.Add(1)
 	s.monitorsMu.Unlock()
 	go func() {
 		defer s.supervisors.Done()

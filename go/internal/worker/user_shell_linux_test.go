@@ -33,12 +33,10 @@ func TestUserShellCompletesAtLeaderExitAndStopsADescendantHoldingThePipes(t *tes
 	events := eventsQueue.rx
 	shells := NewUserShellRegistry(cwd, map[string]string{}, RuntimeEventSenderFrom(eventsQueue))
 	defer shells.Close()
-	if err := shells.Start(
+	shells.Start(
 		"held-pipes",
 		"(sleep 0.5; echo during-drain; sleep 300; echo too-late) & echo $! > descendant; echo hi; exit 3",
-	); err != nil {
-		t.Fatal(err)
-	}
+	)
 	result := userShellFinished(t, events, 5*time.Second, "user shell did not finish")
 	if result.Status != core.UserShellStatusExited {
 		t.Fatalf("%+v", result)

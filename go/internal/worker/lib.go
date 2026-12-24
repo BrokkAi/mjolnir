@@ -17,6 +17,7 @@
 package worker
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -79,13 +80,15 @@ func childCommand(program string, args []string, environment map[string]string) 
 	return command
 }
 
-// startWithOutputPipes starts command with its stdout and stderr on pipes of
-// their own and returns the read ends. Unlike exec's StdoutPipe, Wait leaves
-// these ends open, so a reader may still be draining when the child is
-// reaped, as Rust's concurrent drain and wait require. Stdin stays the null
-// device.
-func startWithOutputPipes(command *exec.Cmd) (stdout, stderr *os.File, err error) {
-	return startWithOutputPipesUsing(command, core.SpawnChild)
+// startWithOutputPipes starts command in its directory, with its stdout and
+// stderr on pipes of their own, and returns the read ends. Unlike exec's
+// StdoutPipe, Wait leaves these ends open, so a reader may still be draining
+// when the child is reaped, as Rust's concurrent drain and wait require. Stdin
+// stays the null device.
+func startWithOutputPipes(ctx context.Context, command *exec.Cmd) (stdout, stderr *os.File, err error) {
+	return startWithOutputPipesUsing(command, func(command *exec.Cmd) error {
+		return core.SpawnChildInDirectory(ctx, command)
+	})
 }
 
 // startWithOutputPipesUsing is startWithOutputPipes with the caller's way of

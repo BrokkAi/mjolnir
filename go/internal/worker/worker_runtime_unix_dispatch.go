@@ -2663,28 +2663,7 @@ func dispatchUserShells(relay *RelayCell, userShells *UserShellRegistry) (uint64
 	for _, claimed := range claim.claimed {
 		switch command := claimed.Command.(type) {
 		case core.RelayCommandRunUserShell:
-			startErr := userShells.Start(claimed.CommandID, command.Command)
-			if startErr == nil {
-				continue
-			}
-			message := startErr.Error()
-			commandID := claimed.CommandID
-			shell := command.Command
-			observedOrdinal, err = RelayWriteResult(relay, func(guard *DurableRelay) (uint64, error) {
-				if _, err := guard.RecordCommandCompleted(commandID, core.RelayCommandOutcomeUserShell{
-					Result: core.UserShellResult{
-						Command: shell,
-						Status:  core.UserShellStatusFailed,
-						Error:   &message,
-					},
-				}); err != nil {
-					return 0, err
-				}
-				return guard.LatestOrdinal(), nil
-			})
-			if err != nil {
-				return 0, err
-			}
+			userShells.Start(claimed.CommandID, command.Command)
 		case core.RelayCommandCancelUserShell:
 			cancellation := userShells.Cancel(command.ShellCommandID)
 			commandID := claimed.CommandID

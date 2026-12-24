@@ -384,6 +384,73 @@ func TestUtilMcpShutdownJoinsPersistentMonitorProcessGroups(t *testing.T) {
 	}
 }
 
+// A monitor whose command started, but which Shutdown cannot find in the list
+// of monitors yet, ends with the service all the same.
+func TestUtilMcpShutdownEndsAMonitorThatIsNotListedYet(t *testing.T) {
+	root := t.TempDir()
+	relay := utilMCPTestRelay(t, root)
+	t.Cleanup(relay.Close)
+	guard := utilMCPTestService(t, root, relay, newDispatchWakeChannel())
+	defer guard.Shutdown()
+	gate := &utilMCPMonitorGate{reached: make(chan struct{}), release: make(chan struct{})}
+	guard.service.monitorBeforeSpawnMu.Lock()
+	guard.service.monitorBeforeSpawn = gate
+	guard.service.monitorBeforeSpawnMu.Unlock()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		if _, err := utilMCPMonitorStart(guard.service, jsonvalue.Object{
+			{Key: "description", Value: "late"},
+			{Key: "command", Value: "echo $$ > new.pid; mv new.pid leader.pid; exec tail -f /dev/null"},
+			{Key: "persistent", Value: true},
+		}); err != nil {
+			t.Errorf("start the monitor: %v", err)
+		}
+	}()
+	<-gate.reached
+	// The start needs the relay between its command and the list.
+	held, letGo := make(chan struct{}), make(chan struct{})
+	go relay.Write(func(*DurableRelay) { close(held); <-letGo })
+	<-held
+	gate.release <- struct{}{}
+	group := 0
+	for deadline := time.Now().Add(10 * time.Second); group == 0; time.Sleep(5 * time.Millisecond) {
+		if text, err := os.ReadFile(filepath.Join(root, "leader.pid")); err == nil {
+			if group, err = strconv.Atoi(strings.TrimSpace(string(text))); err != nil {
+				t.Fatal(err)
+			}
+		} else if time.Now().After(deadline) {
+			t.Fatal("the monitor's command never started")
+		}
+	}
+	stopped := make(chan struct{})
+	go func() {
+		guard.Shutdown()
+		close(stopped)
+	}()
+	<-guard.service.ctx.Done()
+	select {
+	case <-stopped:
+		t.Error("Shutdown returned while a monitor was still starting")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(letGo)
+	for name, done := range map[string]chan struct{}{"Shutdown": stopped, "the start": returned} {
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s did not return", name)
+		}
+	}
+	if err := syscall.Kill(-group, 0); err != syscall.ESRCH {
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+		t.Errorf("the monitor's process group %d outlived Shutdown: %v", group, err)
+	}
+	if left := RelayWriteValue(relay, func(state *DurableRelay) int { return len(state.activeMonitors) }); left != 0 {
+		t.Errorf("the relay still lists %d monitors", left)
+	}
+}
+
 // Shutdown joins a monitor whose output delivery already passed its
 // cancellation check, so the worker can close the relay right after it.
 func TestUtilMcpShutdownWaitsForAnOutputDeliveryInFlight(t *testing.T) {

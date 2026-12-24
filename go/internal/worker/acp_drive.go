@@ -344,7 +344,7 @@ func (d *bridgeDriver) handle(ctx context.Context, method string, params json.Ra
 		if err := decode(&request); err != nil {
 			return nil, err
 		}
-		return d.createTerminal(request)
+		return d.createTerminal(ctx, request)
 	case "terminal/output":
 		var request schema.TerminalOutputRequest
 		if err := decode(&request); err != nil {
@@ -993,7 +993,7 @@ func (d *bridgeDriver) planReview(ctx context.Context, turn *approvalTurn, reque
 	return answer, nil
 }
 
-func (d *bridgeDriver) createTerminal(request schema.CreateTerminalRequest) (any, error) {
+func (d *bridgeDriver) createTerminal(ctx context.Context, request schema.CreateTerminalRequest) (any, error) {
 	spec := d.spec
 	// observeRequest marked the request in wire order.
 	startedAtMs := core.EpochMillis()
@@ -1078,7 +1078,7 @@ func (d *bridgeDriver) createTerminal(request schema.CreateTerminalRequest) (any
 				return "", err
 			}
 		}
-		spawnedID, err := d.terminals.createWithID(terminalID, spawn)
+		spawnedID, err := d.terminals.createWithID(ctx, terminalID, spawn)
 		if err != nil {
 			return "", err
 		}

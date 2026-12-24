@@ -6,12 +6,14 @@
 package worker
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -82,7 +84,7 @@ func restoreToolCacheRoot(path string) error {
 	return err
 }
 
-func toolCachePrepare(cwd string, environment map[string]string) error {
+func toolCachePrepare(ctx context.Context, cwd string, environment map[string]string) error {
 	shared, ok := environment["MJ_TOOL_CACHE_DIR"]
 	if !ok {
 		return nil
@@ -205,7 +207,7 @@ func toolCachePrepare(cwd string, environment map[string]string) error {
 			return err
 		}
 		if found {
-			supported, err := supportsMbxExec(mbx, cwd, environment)
+			supported, err := supportsMbxExec(ctx, mbx, cwd, environment)
 			if err != nil {
 				return err
 			}
@@ -687,16 +689,17 @@ func toolCacheLines(text string) []string {
 	return lines
 }
 
-func supportsMbxExec(mbx string, cwd string, environment map[string]string) (bool, error) {
+func supportsMbxExec(ctx context.Context, mbx string, cwd string, environment map[string]string) (bool, error) {
 	command := exec.Command(mbx, "exec", "--help")
 	command.Dir = cwd
 	command.Env = workerRuntimeEnvironmentList(environment)
-	output, err := core.RunCapturingStdout(command)
+	output, err := core.CaptureUntilOwnerExits(ctx, command, math.MaxInt)
 	if err != nil {
 		return false, err
 	}
 	if !output.Status.Success() {
-		slog.Warn("C/C++ cache launchers need mbx with standalone exec support; upgrade the host mbx installation")
+		slog.Warn("C/C++ cache launchers need mbx with standalone exec support; upgrade the host mbx installation",
+			"stderr", strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
 	}
 	return output.Status.Success(), nil
 }

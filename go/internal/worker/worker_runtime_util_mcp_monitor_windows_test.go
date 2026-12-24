@@ -33,7 +33,7 @@ func TestWindowsMonitorRunsGitBashInOwnedJob(t *testing.T) {
 	if !strings.EqualFold(filepath.Base(command.Path), "bash.exe") {
 		t.Fatalf("shell = %s", command.Path)
 	}
-	stdout, stderr, job, err := startUserShell(command)
+	stdout, stderr, job, err := startUserShell(t.Context(), command)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestWindowsMonitorStopsItsChildProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stdout, stderr, job, err := startUserShell(command)
+	stdout, stderr, job, err := startUserShell(t.Context(), command)
 	if err != nil {
 		t.Fatal(err)
 	}

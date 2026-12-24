@@ -83,7 +83,7 @@ func startSupervisedBridge(ctx context.Context, spec *AcpSupervisorSpec) (*super
 		return nil, fmt.Errorf("launch supervised ACP bridge %s: %w", spec.Command, err)
 	}
 	command.Stdin, command.Stdout = stdinRead, stdoutWrite
-	err = core.SpawnChild(command)
+	err = core.SpawnChildInDirectory(ctx, command)
 	_ = stdinRead.Close()
 	_ = stdoutWrite.Close()
 	if err != nil {
