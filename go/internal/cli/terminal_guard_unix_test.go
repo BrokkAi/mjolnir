@@ -773,6 +773,97 @@ func TestAForcedExitWhileTheTerminalIsBeingTakenUndoesOnlyWhatWasTaken(t *testin
 	}
 }
 
+// stuckConsole is a console whose terminal accepts no output from the first
+// write that holds stuckAt until released.
+type stuckConsole struct {
+	uv.Console
+	stuckAt  string
+	once     sync.Once
+	stuck    chan struct{}
+	released chan struct{}
+}
+
+func (c *stuckConsole) Writer() io.Writer { return c }
+
+func (c *stuckConsole) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(c.stuckAt)) {
+		c.once.Do(func() {
+			close(c.stuck)
+			<-c.released
+		})
+	}
+	return c.Console.Writer().Write(p)
+}
+
+// The first signal must end the entry even when it is blocked in a write, and
+// the entry must take nothing more once the write ends.
+func TestASignalEndsAnEntryWhoseWriteIsBlocked(t *testing.T) {
+	const questions = fakeBackgroundQuery + fakeKeyboardQuery
+	for _, test := range []struct{ name, stuckAt, written string }{
+		{"background", fakeBackgroundQuery, fakeBackgroundQuery},
+		{"keyboard", fakeKeyboardQuery, questions},
+		// The modes were on their way, so they are undone.
+		{"screen", enterAlternateScreen, questions + "\x1b[>1u" + wantEnterModes + "\x1b[<1u" + wantLeaveModes + "\x1b[?25h"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			terminal := newFakeTerminal(t, 80, 24, true)
+			// An answer that comes after the exit would be echoed.
+			terminal.mu.Lock()
+			terminal.unanswered = test.stuckAt
+			terminal.mu.Unlock()
+			cooked := terminal.state()
+			console := &stuckConsole{Console: terminal.console, stuckAt: test.stuckAt, stuck: make(chan struct{}), released: make(chan struct{})}
+			release := sync.OnceFunc(func() { close(console.released) })
+			defer release()
+			guard := &terminalGuard{console: console}
+			termination, terminate := context.WithCancel(context.Background())
+			defer terminate()
+			returned := make(chan error, 1)
+			go func() {
+				_, err := guard.enterAndStartInput(termination, askFakeBackground)
+				returned <- err
+			}()
+			select {
+			case <-console.stuck:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the entry never reached the write")
+			}
+			terminate()
+			select {
+			case err := <-returned:
+				if !errors.Is(err, errTerminalEntryInterrupted) {
+					t.Fatalf("the entry ended with %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the signal did not end the entry")
+			}
+			if got := terminal.state(); got != cooked {
+				t.Errorf("the terminal is not back in its own modes:\n got %s\nwant %s", got, cooked)
+			}
+			// The write ends while the process is still on its way out.
+			release()
+			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+				guard.mu.Lock()
+				closed := guard.closed
+				guard.mu.Unlock()
+				if closed {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the entry never ended")
+				}
+			}
+			if written := terminal.waitWritten("the blocked write", func(w string) bool { return len(w) >= len(test.written) }); written != test.written {
+				t.Errorf("the terminal was sent %q, want %q", written, test.written)
+			}
+			if got := terminal.state(); got != cooked {
+				t.Errorf("the entry changed the restored modes:\n got %s\nwant %s", got, cooked)
+			}
+			claimTerminalNotices().Close()
+		})
+	}
+}
+
 // A hangup turns raw mode off without waiting for the entry, so it can come
 // at any point of it. Raw mode must not outlast it, or come back.
 func TestAHangupAtAnyPointOfTheEntryLeavesRawModeOff(t *testing.T) {

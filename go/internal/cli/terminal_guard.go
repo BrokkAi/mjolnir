@@ -34,6 +34,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
@@ -72,11 +73,11 @@ const terminalEventBuffer = 256
 // success without taking effect.
 const terminalInputStopWait = 500 * time.Millisecond
 
-// terminalExitWait is how long a forced exit waits for the terminal to be
-// restored before it leaves the rest undone. The restore stops the input
-// reader first, which may take terminalInputStopWait by itself, so the wait is
-// that long again for the writes. They take no time unless the terminal has
-// stopped accepting output.
+// terminalExitWait is how long a forced exit, or a termination signal during
+// the entry, waits for the terminal to be restored before it leaves the rest
+// undone. The restore stops the input reader first, which may take
+// terminalInputStopWait by itself, so the wait is that long again for the
+// writes. They take no time unless the terminal has stopped accepting output.
 const terminalExitWait = 2 * terminalInputStopWait
 
 // terminalGuard owns the terminal while a dashboard runs. The dashboard's
@@ -133,6 +134,47 @@ type terminalGuard struct {
 // termination signal arrived before it had taken the whole terminal.
 var errTerminalEntryInterrupted = errors.New("interrupted while taking the terminal") //l10n:ignore a sentinel the callers handle, never shown
 
+// enterAndStartInput takes the terminal and starts reading its input. When
+// termination ends first, the terminal is given back and the error is
+// errTerminalEntryInterrupted.
+//
+// A terminal that accepts no output blocks the entry inside a write, which
+// nothing can cancel. So the entry runs in a goroutine of its own, and after
+// a termination signal it has as long as a forced exit to give the terminal
+// back. After that only raw mode is turned off, which also refuses the entry
+// everything it might still do should the write end before the process does.
+func (g *terminalGuard) enterAndStartInput(termination context.Context, askBackground func(context.Context, *terminalGuard)) (terminalEvents, error) {
+	type entered struct {
+		events terminalEvents
+		err    error
+	}
+	entry := core.Spawn(func() entered {
+		if err := g.enter(termination, askBackground); err != nil {
+			return entered{err: err}
+		}
+		events, err := g.startInput()
+		if err != nil {
+			g.close()
+		}
+		return entered{events: events, err: err}
+	})
+	select {
+	case <-entry.Done():
+	case <-termination.Done():
+		select {
+		case <-entry.Done():
+		case <-time.After(terminalExitWait):
+			g.giveUpOnOutput()
+			return nil, errTerminalEntryInterrupted
+		}
+	}
+	result, err := entry.Join(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	return result.events, result.err
+}
+
 // enter takes the terminal (TerminalGuard::enter). termination ends at the
 // first termination signal, which stops the entry. The entry can wait seconds
 // for the terminal to answer, so the caller must handle signals before it
@@ -149,10 +191,15 @@ func (g *terminalGuard) enter(termination context.Context, askBackground func(co
 			g.close()
 		}
 	}()
-	if termination.Err() != nil {
-		return errTerminalEntryInterrupted
+	// Every step may have waited on the terminal, so the signal is looked for
+	// before the next one.
+	take := func(step func() error) error {
+		if termination.Err() != nil {
+			return errTerminalEntryInterrupted
+		}
+		return g.take(step)
 	}
-	if err := g.take(func() error {
+	if err := take(func() error {
 		g.noticeOwnership = claimTerminalNotices()
 		return g.enterRawMode()
 	}); err != nil {
@@ -168,12 +215,8 @@ func (g *terminalGuard) enter(termination context.Context, askBackground func(co
 	}
 	// Legacy terminal input encodes Ctrl+I as the same byte as Tab. Ask
 	// capable terminals to report them distinctly so both bindings work.
-	enhanceKeyboard := supportsKeyboardEnhancement(termination, g)
-	if termination.Err() != nil {
-		return errTerminalEntryInterrupted
-	}
-	if enhanceKeyboard {
-		if err := g.take(func() error {
+	if supportsKeyboardEnhancement(termination, g) {
+		if err := take(func() error {
 			g.keyboardEnhancement = true
 			return g.writeLocked(keyboardEnhancementPush)
 		}); err != nil {
@@ -185,11 +228,14 @@ func (g *terminalGuard) enter(termination context.Context, askBackground func(co
 	// slow on long sessions, and pane-scoped selection needs the button and
 	// drag reports too. Shift+drag still reaches the terminal's own
 	// selection.
-	if err := g.take(func() error {
+	if err := take(func() error {
 		g.screenTaken = true
 		return g.writeLocked(enterAlternateScreen + enableMouseCapture + enableBracketedPaste)
 	}); err != nil {
 		return l10n.Errorf("enter alternate screen and enable terminal input modes: %w", err)
+	}
+	if termination.Err() != nil {
+		return errTerminalEntryInterrupted
 	}
 	columns, rows, err := g.console.GetSize()
 	if err != nil {
@@ -218,10 +264,18 @@ func (g *terminalGuard) enter(termination context.Context, askBackground func(co
 func (g *terminalGuard) take(step func() error) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.closed {
+	if g.givenBackLocked() {
 		return errTerminalEntryInterrupted
 	}
 	return step()
+}
+
+// givenBackLocked is whether the terminal has been given back, or at least
+// its raw mode by an exit that did not wait for mu. The caller holds mu.
+func (g *terminalGuard) givenBackLocked() bool {
+	g.rawMu.Lock()
+	defer g.rawMu.Unlock()
+	return g.closed || g.rawModeLeft
 }
 
 // write sends s to the terminal in one write, or drops it once the terminal
@@ -229,6 +283,9 @@ func (g *terminalGuard) take(step func() error) error {
 func (g *terminalGuard) write(s string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.givenBackLocked() {
+		return nil
+	}
 	return g.writeLocked(s)
 }
 
@@ -391,11 +448,17 @@ func (g *terminalGuard) closeForExit() {
 	select {
 	case <-restored:
 	case <-time.After(terminalExitWait):
-		if err := g.leaveRawMode(); err != nil {
-			slog.Warn("could not disable terminal raw mode", "error", err)
-		}
-		slog.Warn("the terminal accepted no output, so the forced exit only turned its raw mode off")
+		g.giveUpOnOutput()
 	}
+}
+
+// giveUpOnOutput is what an exit does about a terminal that did not accept
+// output in time. It does not wait for mu, which the blocked write holds.
+func (g *terminalGuard) giveUpOnOutput() {
+	if err := g.leaveRawMode(); err != nil {
+		slog.Warn("could not disable terminal raw mode", "error", err)
+	}
+	slog.Warn("the terminal accepted no output, so the exit only turned its raw mode off")
 }
 
 // restoreLocked gives back what enter has taken of the terminal, unless that
@@ -465,6 +528,12 @@ func (g *terminalGuard) enterRawMode() error {
 
 // leaveRawMode puts the terminal's own input and output modes back, if raw
 // mode was turned on, and keeps it from being turned on again.
+//
+// Every way out of the dashboard comes through here, and must end the process
+// even in the background. When another job has the terminal, the modes are
+// that job's, so they are left alone: setting them would also stop this
+// process. It must not be stopped either if the terminal changes hands just
+// after the check, so the signal that would do that is blocked.
 func (g *terminalGuard) leaveRawMode() error {
 	g.rawMu.Lock()
 	defer g.rawMu.Unlock()
@@ -472,7 +541,10 @@ func (g *terminalGuard) leaveRawMode() error {
 		return nil
 	}
 	g.rawModeLeft = true
-	return g.console.Restore()
+	if anotherJobHasTheTerminal(g.console) {
+		return nil
+	}
+	return core.WithSIGTTOUBlocked(g.console.Restore)
 }
 
 // terminalInput is what reads and decodes the terminal's input.

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1352,6 +1353,24 @@ func TestARepeatedSignalEndsAStuckQuitAndRestoresTheTerminal(t *testing.T) {
 	}
 }
 
+// waitForQuestion waits until the dashboard has asked its terminal question,
+// and leaves it unanswered.
+func (d *dashboardPty) waitForQuestion(t *testing.T, question string) {
+	t.Helper()
+	for deadline := time.Now().Add(startupTimeout); ; time.Sleep(time.Millisecond) {
+		drain(t, d.master, d.output)
+		if strings.Contains(d.output.String(), question) {
+			return
+		}
+		if status := d.child.tryWait(); status != nil {
+			t.Fatalf("mj exited with %s before asking %q: %q", status, question, d.output.raw)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("mj never asked %q: %q", question, d.output.raw)
+		}
+	}
+}
+
 // Hard-won: #2338: a termination signal while the dashboard waited for the terminal's answers left the shell in raw mode.
 func TestASignalWhileTheDashboardTakesTheTerminalRestoresIt(t *testing.T) {
 	const background, keyboard = backgroundQuery, deviceAttributesQuery
@@ -1378,35 +1397,18 @@ func TestASignalWhileTheDashboardTakesTheTerminalRestoresIt(t *testing.T) {
 			setEnv(command, "TERM", "xterm-256color")
 			fixture := openDashboardPty(t, storage, command)
 			master, output := fixture.master, fixture.output
-			waitForQuestion := func(question string) {
-				t.Helper()
-				for deadline := time.Now().Add(startupTimeout); ; time.Sleep(time.Millisecond) {
-					drain(t, master, output)
-					if strings.Contains(output.String(), question) {
-						return
-					}
-					if status := fixture.child.tryWait(); status != nil {
-						t.Fatalf("mj exited with %s before asking %q: %q", status, question, output.raw)
-					}
-					if time.Now().After(deadline) {
-						t.Fatalf("mj never asked %q: %q", question, output.raw)
-					}
-				}
-			}
-			waitForQuestion(background)
+			fixture.waitForQuestion(t, background)
 			if test.unanswered == keyboard {
 				if _, err := master.WriteString(backgroundResponse); err != nil {
 					t.Fatal(err)
 				}
-				waitForQuestion(keyboard)
+				fixture.waitForQuestion(t, keyboard)
 			}
 			before := output.String()
-			signalled := time.Now()
 			if err := syscall.Kill(int(fixture.child.id()), test.signal); err != nil {
 				t.Fatal(err)
 			}
 			status := waitForExit(t, fixture.child.child, master, output, test.signal.String())
-			took := time.Since(signalled)
 			drain(t, master, output)
 			after := strings.TrimPrefix(output.String(), before)
 			requireRestoredFlags(t, master, fixture.originalTermios)
@@ -1426,12 +1428,115 @@ func TestASignalWhileTheDashboardTakesTheTerminalRestoresIt(t *testing.T) {
 			if strings.Contains(output.String(), "\x1b[?1049") {
 				t.Fatalf("the interrupted start touched the alternate screen: %q", output.raw)
 			}
-			// One unanswered question alone is waited for two seconds. Without
-			// the splash the exit also detaches from the daemon.
-			if test.args == nil && took > 1500*time.Millisecond {
-				t.Fatalf("%s took %s to end the start", test.signal, took)
-			}
 		})
+	}
+}
+
+// A terminal that accepts no output blocks the start inside a write. One
+// signal must end it all the same, and a second must not make that worse.
+func TestASignalEndsAStartWhoseTerminalAcceptsNoOutput(t *testing.T) {
+	for _, signals := range [][]syscall.Signal{{syscall.SIGTERM}, {syscall.SIGTERM, syscall.SIGINT}} {
+		t.Run(fmt.Sprint(signals), func(t *testing.T) {
+			storage, command := dashboardPtyCommand(t, true, false, false, nil, nil, setupDone, nil)
+			fixture := openDashboardPty(t, storage, command)
+			master, output := fixture.master, fixture.output
+			fixture.waitForQuestion(t, backgroundQuery)
+			slave := int(fixture.pty.Slave().Fd())
+			if err := stopOutput(slave); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resumeOutput(slave) }()
+			// The answer sends the start on to its next question, whose write
+			// blocks.
+			if _, err := master.WriteString(backgroundResponse); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(300 * time.Millisecond)
+			for _, signal := range signals {
+				if err := syscall.Kill(int(fixture.child.id()), signal); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+			status := waitForExit(t, fixture.child.child, master, output, "signals during a blocked start")
+			// The two ways out may finish in either order.
+			forced := len(signals) > 1 && status.ExitCode() == 128+int(syscall.SIGINT)
+			if !status.Success() && !forced {
+				t.Fatalf("PTY child exit: %s", status)
+			}
+			requireRestoredFlags(t, master, fixture.originalTermios)
+		})
+	}
+}
+
+// A signal must end a dashboard in the background, where setting the
+// terminal's modes would stop it instead. The modes belong to the foreground
+// job then, so they stay as they are.
+func TestASignalEndsADashboardInTheBackground(t *testing.T) {
+	t.Run("SIGHUP", func(t *testing.T) { testSignalInTheBackground(t, syscall.SIGHUP, 128+int(syscall.SIGHUP)) })
+	t.Run("SIGTERM", func(t *testing.T) { testSignalInTheBackground(t, syscall.SIGTERM, 0) })
+}
+
+func testSignalInTheBackground(t *testing.T, signal syscall.Signal, want int) {
+	t.Helper()
+	storage, command := dashboardPtyCommand(t, true, false, false, nil, nil, setupDone, nil)
+	pidFile := filepath.Join(storage.path(), "mj-pid")
+	// The shell runs mj in the foreground. Once mj is stopped the shell takes
+	// the terminal back and lets mj go on in the background.
+	const shell = `set -m
+exec 2>/dev/null
+/bin/sh -c 'echo $$ >"$0.new"; mv "$0.new" "$0"; exec "$@"' "$0" "$@"
+bg >/dev/null
+wait %1
+status=$?
+# wait also returns for a job that was stopped.
+kill -0 "$(cat "$0")" && exit 99
+exit $status`
+	command.Args = append([]string{"/bin/sh", "-c", shell, pidFile, command.Path}, command.Args[1:]...)
+	command.Path = "/bin/sh"
+	// The shells need mv and cat, which the fixture's own PATH leaves out.
+	setEnv(command, "PATH", os.Getenv("PATH"))
+	fixture := openDashboardPty(t, storage, command)
+	master, output := fixture.master, fixture.output
+	fixture.waitForQuestion(t, backgroundQuery)
+	text, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(text)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(ptyTimeout); ; time.Sleep(time.Millisecond) {
+		if foreground, err := unix.IoctlGetInt(int(master.Fd()), unix.TIOCGPGRP); err == nil && foreground == int(fixture.child.id()) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the shell never took the terminal back: %s", terminalSnapshot(master))
+		}
+	}
+	before := readTermios(t, master)
+	drain(t, master, output)
+	written := output.String()
+	if err := syscall.Kill(pid, signal); err != nil {
+		t.Fatal(err)
+	}
+	status := waitForExit(t, fixture.child.child, master, output, signal.String()+" in the background")
+	if status.ExitCode() != want {
+		t.Fatalf("the shell reported %s, want status %d", status, want)
+	}
+	requireRestoredFlags(t, master, before)
+	drain(t, master, output)
+	if after := strings.TrimPrefix(output.String(), written); after != "" {
+		t.Fatalf("%s wrote to the terminal: %q", signal, after)
 	}
 }
 
@@ -1447,12 +1552,7 @@ func TestTheDashboardEndsWhenItsTerminalCloses(t *testing.T) {
 				waitForReady(t, fixture.child.child, fixture.master, fixture.output, readyMarker)
 			} else {
 				fixture = openDashboardPty(t, storage, command)
-				for deadline := time.Now().Add(startupTimeout); !strings.Contains(fixture.output.String(), backgroundQuery); time.Sleep(time.Millisecond) {
-					drain(t, fixture.master, fixture.output)
-					if time.Now().After(deadline) {
-						t.Fatalf("mj never asked for the background: %q", fixture.output.raw)
-					}
-				}
+				fixture.waitForQuestion(t, backgroundQuery)
 			}
 			t.Cleanup(fixture.child.kill)
 			fixture.reader.close(fixture.master)

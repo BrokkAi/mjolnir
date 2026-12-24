@@ -1224,14 +1224,10 @@ func enterDashboardScreen() (*dashboardScreen, error) {
 	terminal := &terminalGuard{console: uv.NewConsole(os.Stdin, os.Stdout, os.Environ())}
 	termination := targets.CoordinatorInstall(terminal.closeForExit, terminal.leaveRawModeForHangup).Token()
 	// The first entry asks the terminal for its background.
-	if err := terminal.enter(termination, func(ctx context.Context, terminal *terminalGuard) {
+	events, err := terminal.enterAndStartInput(termination, func(ctx context.Context, terminal *terminalGuard) {
 		chat.TerminalBackgroundOrProbe(func() *chat.Rgb { return queryTerminalBackground(ctx, terminal) })
-	}); err != nil {
-		return nil, err
-	}
-	events, err := terminal.startInput()
+	})
 	if err != nil {
-		terminal.close()
 		return nil, err
 	}
 	return &dashboardScreen{

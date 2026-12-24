@@ -347,11 +347,18 @@ type ForegroundGroup struct {
 // foregroundGroup makes group the foreground process group of terminal fd,
 // with SIGTTOU blocked around the call.
 func foregroundGroup(fd uintptr, group int) error {
-	// The root is temporarily behind the interactive helper. Block SIGTTOU
-	// only around this ioctl.
+	// The root is temporarily behind the interactive helper.
+	return WithSIGTTOUBlocked(func() error {
+		return unix.IoctlSetPointerInt(int(fd), unix.TIOCSPGRP, group)
+	})
+}
+
+// WithSIGTTOUBlocked runs change, which changes a terminal's settings, so
+// that it cannot stop this process if another process group has the terminal.
+func WithSIGTTOUBlocked(change func() error) error {
 	restore := blockSIGTTOU()
 	defer restore()
-	return unix.IoctlSetPointerInt(int(fd), unix.TIOCSPGRP, group)
+	return change()
 }
 
 // foregroundGroupPrepare arranges for command's process group to take the
