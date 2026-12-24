@@ -222,8 +222,8 @@ type WorkLiveness struct {
 	CheckedAtMs uint64 `json:"checked_at_ms"`
 	// WaitedOut is whether HoldGiveUpMs has passed since that turn ended,
 	// decided on the worker's clock each time it publishes its state and
-	// never recorded in the journal. Older workers leave it nil; RelayClient
-	// then sets it once the time has passed.
+	// never recorded in the journal. Older workers leave it nil; the daemon's
+	// connection to the worker then sets it once the time has passed.
 	WaitedOut *bool `json:"waited_out,omitempty"`
 }
 

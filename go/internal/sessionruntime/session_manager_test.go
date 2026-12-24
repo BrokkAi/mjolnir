@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -365,43 +366,48 @@ func TestAWorkersHoldSurvivesClockSkew(t *testing.T) {
 	}
 }
 
-// An older worker says only when it last counted a held child's processes. The
-// hold must end for it while its state stays the same.
+// An older worker publishes no end of the wait. The hold must end for it while
+// its state stays the same, 30 minutes after the turn ended even when some of
+// the processes exited, and were counted again, since then.
 func TestAnOlderWorkersHoldEndsWithoutANewState(t *testing.T) {
-	digest := "state"
-	relay := &RelayClient{protocolVersion: core.RelayWorkLivenessProtocol}
-	checked := uint64(core.EpochMillis())
-	attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, core.RelayResponsePayloadAttached{
-		State:         core.RelayOperationalState{WorkLiveness: &core.WorkLiveness{CompletedOrdinal: 20, Alive: 1, CheckedAtMs: checked}},
-		ThroughDigest: "digest",
-		StateDigest:   &digest,
-	})
-	if err != nil {
-		t.Fatal(err)
+	const child = "MJ_TEST_OLDER_HOLD_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestAnOlderWorkersHoldEndsWithoutANewState")
+		return
 	}
-	first := attachment.State.Get()
-	unchanged := func() *core.RelayOperationalState {
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	now := core.EpochMillis()
+	turn := core.MaterializedTurnOutcome{CommandID: core.HandbackReminderCommandID(10), CompletedOrdinal: 20, CompletedAtMs: now,
+		Outcome: core.TurnOutcomeKindCompleted{StopReason: "end_turn"}}
+	session := &StandaloneSession{Materialized: core.MaterializedSessionEmpty("child"), Operational: core.NewSharedSnapshot(core.RelayOperationalState{})}
+	session.Materialized.LastTurnOutcome = &turn
+	received := core.NewSharedSnapshot(core.RelayOperationalState{
+		WorkLiveness: &core.WorkLiveness{CompletedOrdinal: 20, Alive: 1, CheckedAtMs: uint64(now)},
+	})
+	catchUp := RelayCatchUp{State: received, Frontier: core.RelayCursor{Digest: session.Materialized.AppliedEventDigest},
+		FirstPage: RelayEventPage{ThroughDigest: session.Materialized.AppliedEventDigest}}
+	sync := func() *core.RelayOperationalState {
 		t.Helper()
-		attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest", KnownStateDigest: &digest},
-			core.RelayResponsePayloadAttachedWithKnownState{ThroughDigest: "digest"})
-		if err != nil {
+		if err := session.applyCatchUp(t.Context(), catchUp); err != nil {
 			t.Fatal(err)
 		}
-		return attachment.State.Get()
+		return session.Operational.Get()
 	}
-	if first.WorkLiveness.WaitedOut != nil || unchanged() != first {
+	waiting := sync()
+	if waiting.WorkLiveness.WaitedOut != nil || sync() != waiting {
 		t.Fatal("a wait that is not over changed the state")
 	}
-	// The wait passes.
-	first.WorkLiveness.CheckedAtMs = checked - uint64(core.HoldGiveUpMs)
-	over := unchanged()
+	// The wait passes; the last recount is still recent.
+	turn.CompletedAtMs = now - core.HoldGiveUpMs
+	over := sync()
 	if over.WorkLiveness.WaitedOut == nil || !*over.WorkLiveness.WaitedOut {
 		t.Fatal("the wait did not end")
 	}
-	if first.WorkLiveness.WaitedOut != nil {
+	if waiting.WorkLiveness.WaitedOut != nil || received.Get().WorkLiveness.WaitedOut != nil {
 		t.Fatal("the end of the wait changed a state already handed out")
 	}
-	if unchanged() != over {
+	if sync() != over {
 		t.Fatal("a wait that is over replaced the state again")
 	}
 }
