@@ -24,7 +24,7 @@ func (e *spotFixtureExecutor) cloud(t *testing.T) *Ec2Cloud {
 		if err := r.ParseForm(); err != nil {
 			t.Fatal(err)
 		}
-		actions := map[string]string{"DescribeInstances": "describe-instances", "GetCallerIdentity": "get-caller-identity", "DescribeSpotInstanceRequests": "describe-spot-instance-requests", "DescribeAddresses": "describe-addresses", "ReleaseAddress": "release-address", "DescribeSecurityGroups": "describe-security-groups", "DescribeKeyPairs": "describe-key-pairs", "DescribeInstanceTypeOfferings": "describe-instance-type-offerings", "DescribeInstanceTypes": "describe-instance-types", "DescribeSubnets": "describe-subnets", "DescribeImages": "describe-images", "AuthorizeSecurityGroupIngress": "authorize-security-group-ingress", "RunInstances": "run-instances"}
+		actions := map[string]string{"DescribeInstances": "describe-instances", "GetCallerIdentity": "get-caller-identity", "DescribeSpotInstanceRequests": "describe-spot-instance-requests", "CancelSpotInstanceRequests": "cancel-spot-instance-requests", "DescribeAddresses": "describe-addresses", "ReleaseAddress": "release-address", "DescribeSecurityGroups": "describe-security-groups", "DescribeKeyPairs": "describe-key-pairs", "DescribeInstanceTypeOfferings": "describe-instance-type-offerings", "DescribeInstanceTypes": "describe-instance-types", "DescribeSubnets": "describe-subnets", "DescribeImages": "describe-images", "AuthorizeSecurityGroupIngress": "authorize-security-group-ingress", "RunInstances": "run-instances"}
 		op := actions[r.Form.Get("Action")]
 		if r.Header.Get("X-Amz-Target") == "AmazonSSM.GetParameter" {
 			op = "get-parameter"
@@ -226,24 +226,24 @@ func TestEc2StandbyRunningRequiresPositiveInventory(t *testing.T) {
 		return fmt.Sprintf(`<Response><reservationSet><item><instancesSet><item><instanceId>%s</instanceId><instanceState><name>%s</name></instanceState></item></instancesSet></item></reservationSet></Response>`, id, state)
 	}
 	for _, tc := range []struct {
-		name, reply                  string
-		running, terminated, wantErr bool
+		name, reply      string
+		running, wantErr bool
 	}{
-		{"running", instance(id, "running"), true, false, false},
-		{"shutting-down", instance(id, "shutting-down"), false, false, false},
-		{"stopped", instance(id, "stopped"), false, false, false},
-		{"terminated", instance(id, "terminated"), false, true, false},
-		{"missing", "ERROR:InvalidInstanceID.NotFound", false, true, false},
-		{"empty", `<Response><reservationSet/></Response>`, false, true, false},
-		{"wrong instance", instance("i-other", "running"), false, false, true},
-		{"expired", "ERROR:ExpiredToken", false, false, true},
-		{"transient", "ERROR:InternalError", false, false, true},
+		{"running", instance(id, "running"), true, false},
+		{"shutting-down", instance(id, "shutting-down"), false, false},
+		{"stopped", instance(id, "stopped"), false, false},
+		{"terminated", instance(id, "terminated"), false, false},
+		{"missing", "ERROR:InvalidInstanceID.NotFound", false, false},
+		{"empty", `<Response><reservationSet/></Response>`, false, false},
+		{"wrong instance", instance("i-other", "running"), false, true},
+		{"expired", "ERROR:ExpiredToken", false, true},
+		{"transient", "ERROR:InternalError", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := &spotFixtureExecutor{responses: map[string]string{"describe-instances": tc.reply}}
-			running, terminated, err := CheckEc2StandbyRunning(t.Context(), fixture.cloud(t), &id)
-			if running != tc.running || terminated != tc.terminated || (err != nil) != tc.wantErr {
-				t.Fatalf("running %v terminated %v error %v", running, terminated, err)
+			running, err := CheckEc2StandbyRunning(t.Context(), fixture.cloud(t), &id)
+			if running != tc.running || (err != nil) != tc.wantErr {
+				t.Fatalf("running %v error %v", running, err)
 			}
 			if tc.name == "expired" {
 				if _, ok := IsEc2AuthError(err); !ok {

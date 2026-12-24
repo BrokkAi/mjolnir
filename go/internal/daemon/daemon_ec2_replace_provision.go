@@ -389,30 +389,41 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 			lock.Drop()
 			return row, true, nil
 		}
-		if !pre && (disp == core.Ec2AttemptReady || deferred && attemptDecision.Effect == core.Ec2ProvisionLaunchOrContinue || attemptDecision.Effect == core.Ec2ProvisionReady) {
-			// Either type of standby can disappear before the old EIP is released.
-			// A terminated record may already have been saved before a crash.
-			running, terminated := false, rec.InstanceTerminated
-			if !terminated && (rec.HostReady || deferred) {
-				running, terminated, e = controller.CheckEc2StandbyRunning(ctx, d.cloudFactory(ctx, row), rec.InstanceID)
-				if e != nil {
-					lock.Drop()
-					if cancelled(e) {
-						wake("")
-						return row, false, nil
-					}
-					if _, auth := controller.IsEc2AuthError(e); auth {
-						return pause(op)
-					}
-					return row, false, e
+		if !pre && (attemptDecision.Effect == core.Ec2ProvisionReady || deferred && attemptDecision.Effect == core.Ec2ProvisionLaunchOrContinue) {
+			// Verify the AWS account and confirm the standby is still running before
+			// adopting it. Only the SQLite disposition changes here; cleanup owns
+			// resources.json termination fields.
+			cloud := d.cloudFactory(ctx, row)
+			gotAccount, e := cloud.Account(ctx)
+			if e != nil {
+				lock.Drop()
+				if cancelled(e) {
+					wake("")
+					return row, false, nil
 				}
+				if _, auth := controller.IsEc2AuthError(e); auth {
+					return pause(op)
+				}
+				return row, false, e
+			}
+			if gotAccount != row.Account {
+				lock.Drop()
+				return pause(op)
+			}
+			running, e := controller.CheckEc2StandbyRunning(ctx, cloud, rec.InstanceID)
+			if e != nil {
+				lock.Drop()
+				if cancelled(e) {
+					wake("")
+					return row, false, nil
+				}
+				if _, auth := controller.IsEc2AuthError(e); auth {
+					return pause(op)
+				}
+				return row, false, e
 			}
 			if !running {
 				lock.Drop()
-				// Persist RefusedCleaning in the replacement row before marking the
-				// standby record terminated so a restart between the two writes
-				// always enters cleanup and advances placement rather than treating
-				// a Launching+HostReady attempt as a cancelled non-standby.
 				next, changed, err := cas(func(next *core.Ec2HostReplacementRecord) {
 					cleaning := core.Ec2AttemptRefusedCleaning
 					next.CompletedNewOperation = nil
@@ -421,18 +432,6 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 				})
 				if err != nil || !changed {
 					return next, false, err
-				}
-				if updateLock, lockErr := controller.Ec2LockTargetContext(ctx, d.recordsRoot, row.TargetName); lockErr == nil {
-					if current, ok, loadErr := controller.LoadEc2Record(d.recordsRoot, op); loadErr == nil && ok {
-						current.HostReady = false
-						if terminated {
-							current.InstanceTerminated = true
-						}
-						if saveErr := current.Save(d.recordsRoot); saveErr != nil {
-							slog.Warn("could not update retired EC2 standby record before cleanup", "operation", op, "error", saveErr)
-						}
-					}
-					updateLock.Drop()
 				}
 				row = next
 				continue

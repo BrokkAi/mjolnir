@@ -165,9 +165,6 @@ func testEc2Preprovision(t *testing.T, mode string) {
 		if attempt.Operation == oldOp || cleanupFailure {
 			return fmt.Errorf("cleanup failed")
 		}
-		if reclaimed && (attempt.HostReady || !attempt.InstanceTerminated) {
-			return fmt.Errorf("standby not retired")
-		}
 		cleanups.Add(1)
 		if attempt.EipAllocationID != nil {
 			fake.mu.Lock()
@@ -948,8 +945,8 @@ func TestEc2PreprovisionLaunchingReadyStandbyReclaimAdvancesPlacement(t *testing
 			if err != nil || saved == nil || saved.CurrentAttemptDisposition == nil || *saved.CurrentAttemptDisposition != core.Ec2AttemptRefusedCleaning {
 				return fmt.Errorf("expected RefusedCleaning persisted before cleanup, got %+v err=%v", saved, err)
 			}
-			if rec.HostReady || !rec.InstanceTerminated {
-				return fmt.Errorf("expected standby record retired before cleanup: %+v", rec)
+			if !rec.HostReady || rec.InstanceTerminated {
+				return fmt.Errorf("expected standby record untouched before cleanup: %+v", rec)
 			}
 			cleaned.Add(1)
 			rec.State = controller.Ec2RecordStateCleanedUp
@@ -979,5 +976,105 @@ func TestEc2PreprovisionLaunchingReadyStandbyReclaimAdvancesPlacement(t *testing
 	}
 	if cleaned.Load() != 1 || launched.Load() != 1 || next.CurrentAttemptIndex != 1 {
 		t.Fatalf("unexpected cleanup/launch counts: cleaned=%d launched=%d index=%d", cleaned.Load(), launched.Load(), next.CurrentAttemptIndex)
+	}
+}
+
+func TestEc2PreprovisionStandbyAccountMismatchPausesUntouched(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newImdsRound2Fixture(t)
+	oldOp := f.newOp
+	old, found, err := controller.LoadEc2Record(f.root, oldOp)
+	if err != nil || !found {
+		t.Fatal(err)
+	}
+	oldID := "i-old"
+	old.InstanceID = &oldID
+	old.Region = "us-east-1"
+	old.InstanceTerminated = true
+	old.ReplacementTombstone = true
+	old.LaunchSpec.Zones = []string{"us-east-1a", "us-east-1b"}
+	old.LaunchSpec.InstanceTypes = []string{"c7i.large"}
+	if err := old.Save(f.root); err != nil {
+		t.Fatal(err)
+	}
+	standbyOp := "ffffffffffffffffffffffffffffffff"
+	job := "rep-acct-mismatch:0"
+	attempt, err := controller.Ec2PrepareInertAttemptLocked(f.root, standbyOp, "spot", "us-east-1", old.Account, nil, job, old.LaunchSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	standbyID := "i-new-1"
+	platform := "linux/amd64"
+	attempt.InstanceID = &standbyID
+	attempt.State = controller.Ec2RecordStateActive
+	attempt.LaunchAcknowledged = true
+	attempt.Platform = &platform
+	attempt.HostReady = true
+	if err := attempt.Save(f.root); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	ready := core.Ec2AttemptReady
+	row := core.Ec2HostReplacementRecord{
+		TargetName:                "spot",
+		ReplacementID:             "rep-acct-mismatch",
+		OldOperation:              oldOp,
+		OldInstanceID:             oldID,
+		Region:                    "us-east-1",
+		Account:                   "999999999999",
+		Phase:                     core.Ec2ReplacementPhaseProvisioning,
+		StartedAt:                 stamp,
+		UpdatedAt:                 stamp,
+		CurrentAttemptIndex:       0,
+		CurrentAttemptOperation:   &standbyOp,
+		CompletedNewOperation:     &standbyOp,
+		CurrentAttemptDisposition: &ready,
+		Placements: []core.Ec2PlacementAttempt{
+			{Zone: "us-east-1a", InstanceType: "c7i.large"},
+			{Zone: "us-east-1b", InstanceType: "c7i.large"},
+		},
+	}
+	if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	// Fake STS returns account "123", differing from row.Account "999999999999".
+	fake := &ec2FiveEIPExecutor{oldOp: oldOp, running: false, reclaimed: true, allocated: 4}
+	ec2ReplacementAWSFixture(t, fake)
+	r := testRuntimeStateFollowingStore(t)
+	var cleanups, launches atomic.Int32
+	pd := ec2ProvisionDeps{
+		recordsRoot: f.root,
+		configPath:  core.ConfigPath(),
+		cloudFactory: func(ctx context.Context, row core.Ec2HostReplacementRecord) *controller.Ec2Cloud {
+			return controller.NewEc2Cloud(&row.Region, row.AwsProfile, fake)
+		},
+		executorFactory: func(context.Context) core.CommandExecutor { return fake },
+		cleanupLocked: func(context.Context, string, string, *controller.Ec2Cloud, *controller.Ec2Record, bool) error {
+			cleanups.Add(1)
+			return nil
+		},
+		provisionLocked: func(context.Context, string, *controller.Ec2Cloud, core.CommandExecutor, controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error) {
+			launches.Add(1)
+			return controller.Ec2Record{}, nil
+		},
+	}
+	next, cont, err := runEc2ReplacementProvisionPhase(t.Context(), r, row, pd)
+	if err != nil || cont || next.Phase != core.Ec2ReplacementPhasePaused {
+		t.Fatalf("expected Paused on account mismatch, got phase=%s cont=%v err=%v", next.Phase, cont, err)
+	}
+	if next.CurrentAttemptDisposition == nil || *next.CurrentAttemptDisposition != core.Ec2AttemptReady {
+		t.Fatalf("disposition modified on account mismatch: %+v", next.CurrentAttemptDisposition)
+	}
+	if next.CompletedNewOperation == nil || *next.CompletedNewOperation != standbyOp {
+		t.Fatalf("CompletedNewOperation cleared on account mismatch: %+v", next.CompletedNewOperation)
+	}
+	if cleanups.Load() != 0 || launches.Load() != 0 {
+		t.Fatalf("unexpected cleanup/launch on account mismatch: cleanups=%d launches=%d", cleanups.Load(), launches.Load())
+	}
+	recAfter, ok, err := controller.LoadEc2Record(f.root, standbyOp)
+	if err != nil || !ok || !recAfter.HostReady || recAfter.InstanceTerminated {
+		t.Fatalf("standby record modified on account mismatch: %+v ok=%v err=%v", recAfter, ok, err)
 	}
 }
