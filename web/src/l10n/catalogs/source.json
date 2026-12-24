@@ -480,7 +480,8 @@
     },
     "%d file changed. Pick one above to read its diff.": {
       "in": [
-        "desktop/src/app/SidePanel.tsx"
+        "desktop/src/app/SidePanel.tsx",
+        "web/src/features/conversation/SessionDiffSheet.tsx"
       ],
       "other": "%d files changed. Pick one above to read its diff."
     },
