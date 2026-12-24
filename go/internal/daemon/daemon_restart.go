@@ -475,7 +475,7 @@ func containerUpgradeGuidance(err error, committed bool) error {
 	}
 	commands := strings.Join(missing.Commands, ", ")
 	if committed {
-		return core.RefusalPreconditionf("In the new image %s, Mjolnir found no working copy of these commands: %s. This upgrade is already committed, so it cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session", missing.Image, commands).Wrap(err)
+		return core.RefusalPreconditionf("In the new image %s, Mjolnir found no working copy of these commands: %s. This upgrade is already committed, so it cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session", missing.Image, commands).Final().Wrap(err)
 	}
 	switch {
 	case missing.SearchPath == nil:

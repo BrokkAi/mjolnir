@@ -725,6 +725,38 @@
         ]
       }
     },
+    "review state": {
+      "clean": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "done": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "failed": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "findings": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "pending": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      },
+      "running": {
+        "in": [
+          "internal/cli/api_commands.go"
+        ]
+      }
+    },
     "review turn": {
       "cancelled": {
         "in": [
@@ -3457,6 +3489,11 @@
       ],
       "other": "%s · %d reviews · Local %d%% · Stage 2 %d%% · %s"
     },
+    "%s · %s": {
+      "in": [
+        "internal/reviewhost/review_host_slots.go"
+      ]
+    },
     "%s · %s (%d) awaiting archive": {
       "in": [
         "internal/tui/setup_previews.go"
@@ -3528,6 +3565,11 @@
     "%s, pending: %s": {
       "in": [
         "internal/tui/render_quotas.go"
+      ]
+    },
+    "%s.": {
+      "in": [
+        "internal/server/server_actions.go"
       ]
     },
     "%s. %s The daemon log records the reason under reference %s": {
@@ -3658,6 +3700,7 @@
         "internal/core/profile_capabilities.go",
         "internal/core/state.go",
         "internal/profilecatalog/profile_catalog.go",
+        "internal/review/driver.go",
         "internal/setup/doctor.go",
         "internal/tui/session_cpu_report.go",
         "internal/worker/acp_launch.go"
@@ -5237,7 +5280,8 @@
     },
     "Brief writer": {
       "in": [
-        "internal/core/profile_capabilities.go"
+        "internal/core/profile_capabilities.go",
+        "internal/core/review_driver.go"
       ]
     },
     "Bringing your conversation into focus": {
@@ -12988,6 +13032,11 @@
         "internal/cli/migrate.go"
       ]
     },
+    "Overriding review…": {
+      "in": [
+        "internal/reviewhost/review_host_notices.go"
+      ]
+    },
     "PERMISSION": {
       "in": [
         "internal/chat/chat_elicitation.go",
@@ -13344,6 +13393,11 @@
     "Preparing repository %d/%d: %s": {
       "in": [
         "internal/cli/import_dashboard.go"
+      ]
+    },
+    "Preparing reviewer…": {
+      "in": [
+        "internal/reviewhost/review_host_notices.go"
       ]
     },
     "Preparing session launch…": {
@@ -15325,6 +15379,7 @@
     },
     "Reviewer %d": {
       "in": [
+        "internal/core/review_driver.go",
         "internal/review/driver.go",
         "internal/tui/review_settings.go"
       ]
@@ -21599,6 +21654,11 @@
         "internal/controller/controller_worker_restart.go"
       ]
     },
+    "capturing committed work…": {
+      "in": [
+        "internal/review/driver.go"
+      ]
+    },
     "change any setting advertised by the active agent": {
       "in": [
         "internal/chat/chat_autocomplete.go"
@@ -22264,6 +22324,11 @@
     "default model": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "delivering review verdict": {
+      "in": [
+        "internal/review/driver.go"
       ]
     },
     "destination must be a non-empty relative path": {
@@ -24038,6 +24103,11 @@
         "internal/chat/chat_history.go"
       ]
     },
+    "no material findings": {
+      "in": [
+        "internal/review/driver.go"
+      ]
+    },
     "no mbx on the host": {
       "in": [
         "internal/tui/setup_results.go"
@@ -25516,9 +25586,19 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "review cancelled": {
+      "in": [
+        "internal/review/driver.go"
+      ]
+    },
     "review committed work now, or report how review is configured": {
       "in": [
         "internal/chat/chat_autocomplete.go"
+      ]
+    },
+    "review complete": {
+      "in": [
+        "internal/review/driver.go"
       ]
     },
     "review persistence stopped": {
@@ -25569,6 +25649,11 @@
     "reviewer sessions cannot move to a different harness": {
       "in": [
         "internal/controller/controller_move_session_prepare.go"
+      ]
+    },
+    "reviewers are reading the change…": {
+      "in": [
+        "internal/review/driver.go"
       ]
     },
     "reviewers must name 1-3 plain-text models and optional efforts": {
@@ -26149,6 +26234,11 @@
     "starting": {
       "in": [
         "internal/client/daemon.go"
+      ]
+    },
+    "starting reviewers…": {
+      "in": [
+        "internal/review/driver.go"
       ]
     },
     "startup delivery gave up after %d attempts: %s": {
@@ -26896,6 +26986,11 @@
     "the request body is larger than this request accepts (%d bytes)": {
       "in": [
         "internal/server/server_errors.go"
+      ]
+    },
+    "the review failed: %s": {
+      "in": [
+        "internal/review/driver.go"
       ]
     },
     "the reviewer failed to start: %s": {
@@ -28014,6 +28109,11 @@
     "write the session diff: %w": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "writing a relation brief for the reviewers…": {
+      "in": [
+        "internal/review/driver.go"
       ]
     },
     "wrote %d bytes to %s": {

@@ -186,8 +186,12 @@ func SessionHasUndeliveredWakingMail(sessionID string) (bool, error) {
 		return false, err
 	}
 	defer connection.Close()
+	return sessionHasUndeliveredWakingMailWith(connection, sessionID)
+}
+
+func sessionHasUndeliveredWakingMailWith(conn Queryer, sessionID string) (bool, error) {
 	var waiting bool
-	err = connection.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE target_session_id=?1 AND accepted_at IS NULL AND wake=1)", sessionID).Scan(&waiting)
+	err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE target_session_id=?1 AND accepted_at IS NULL AND wake=1)", sessionID).Scan(&waiting)
 	return waiting, err
 }
 
