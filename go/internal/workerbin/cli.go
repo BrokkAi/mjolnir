@@ -978,7 +978,14 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				path(flags, &fetch.path, "path", "The file or directory to fetch")
 				repeated(flags, &fetch.roots, "roots", "root", "A directory the path may resolve inside; repeatable", true)
 				flag(flags, &fetch.temp, "temp", "Also allow this machine's temporary directory", false)
-				flag(flags, &fetch.list, "list", "List the path instead of reading it", false)
+				flag(flags, &fetch.mode.List, "list", "List the path instead of reading it", false)
+				optionalText(flags, &fetch.mode.Sort, "sort", "Use newest to list by modification time, newest first")
+				addClapArg(flags, clapOptionValue[uint64]{&fetch.mode.Offset, parseClapU64}, clapArgSpec{
+					id: "offset", long: "offset", action: clapSet, help: "Number of entries to skip",
+				})
+				addClapArg(flags, clapOptionValue[uint64]{&fetch.mode.Limit, parseClapU64}, clapArgSpec{
+					id: "limit", long: "limit", action: clapSet, help: "Maximum number of entries to list",
+				})
 			}, func() workerCommand { return fetch }),
 		leaf("read-lines", "Write one bounded text slice of a file, as JSON, to standard output, sliced on this target", false,
 			func(flags *pflag.FlagSet) {

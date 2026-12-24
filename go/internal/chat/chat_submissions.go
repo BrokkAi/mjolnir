@@ -422,8 +422,7 @@ func (s *ChatState) restoreSubmissions(pending []PendingSubmission) {
 		// restore from the timestamps of the available durable entries.
 		if pending.submittedAfter == nil {
 			var anchor uint64
-			for entryIndex := range s.entries {
-				entry := &s.entries[entryIndex]
+			for _, entry := range s.entries.All() {
 				if entry.RecordedAtMs != nil && *entry.RecordedAtMs <= pending.recordedAtMs {
 					anchor = max(anchor, entry.StartSeq)
 				}
@@ -432,9 +431,9 @@ func (s *ChatState) restoreSubmissions(pending []PendingSubmission) {
 		}
 		pending.represented = slices.ContainsFunc(s.queuedPrompts, func(queued QueuedPrompt) bool {
 			return queued.id == pending.id
-		}) || slices.ContainsFunc(s.entries, func(entry core.ChatEntry) bool {
+		}) || s.entryIndex(func(entry *core.ChatEntry) bool {
 			return entry.Source.Item != nil && representsSubmission(entry.Source.Item.StableID, pending.id)
-		})
+		}) >= 0
 	}
 	s.pendingSubmissions = slices.DeleteFunc(s.pendingSubmissions, func(pending PendingSubmission) bool {
 		return pending.represented
@@ -682,11 +681,7 @@ func (s *ChatState) syncInlineSubmissions() {
 		current := s.TranscriptPosition()
 		position = &current
 	}
-	previousLen := len(s.entries)
-	s.entries = slices.DeleteFunc(s.entries, func(entry core.ChatEntry) bool {
-		return isInlineSubmissionEntry(&entry)
-	})
-	removed := len(s.entries) != previousLen
+	removed := s.entryIndex(isInlineSubmissionEntry) >= 0
 	recoverable, hasRecoverable := s.recoverableSubmissionID()
 	var inline []core.ChatEntry
 	for index := range s.pendingSubmissions {
@@ -720,17 +715,22 @@ func (s *ChatState) syncInlineSubmissions() {
 		s.invalidateRenderCache()
 		return
 	}
-	for _, entry := range inline {
-		at, _ := slices.BinarySearchFunc(s.entries, entry.StartSeq, func(existing core.ChatEntry, startSeq uint64) int {
-			// partition_point(|existing| existing.start_seq <= start_seq)
-			if existing.StartSeq <= startSeq {
-				return -1
-			}
-			return 1
+	s.entries.Update(func(entries []core.ChatEntry) []core.ChatEntry {
+		entries = slices.DeleteFunc(entries, func(entry core.ChatEntry) bool {
+			return isInlineSubmissionEntry(&entry)
 		})
-		s.entries = slices.Insert(s.entries, at, entry)
-	}
-	s.invalidateRenderCache()
+		for _, entry := range inline {
+			at, _ := slices.BinarySearchFunc(entries, entry.StartSeq, func(existing core.ChatEntry, startSeq uint64) int {
+				// partition_point(|existing| existing.start_seq <= start_seq)
+				if existing.StartSeq <= startSeq {
+					return -1
+				}
+				return 1
+			})
+			entries = slices.Insert(entries, at, entry)
+		}
+		return entries
+	})
 	if position != nil {
 		s.RestoreTranscriptPosition(*position)
 	}

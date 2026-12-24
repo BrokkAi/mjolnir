@@ -587,6 +587,123 @@ func TestLiveCaptureRestoresTheSubmodulesOfTheIndex(t *testing.T) {
 	}
 }
 
+// captureAndRestore restores a stopped or a live capture of r into a new
+// clone that configure has set up.
+func captureAndRestore(r *snapRepo, live bool, configure func(checkout string)) (string, error) {
+	var snapshot WorkspaceSnapshot
+	if live {
+		snapshot = snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"),
+			nil, nil, nil, false, true))
+	} else {
+		snapshot = r.capture(CheckoutOwnershipManaged())
+	}
+	restored := r.provision("restored")
+	configure(restored)
+	_, err := RestoreWorkspaceSnapshot(fileGit{}, snapshot, restored)
+	return restored, err
+}
+
+// Hard-won: #2437: with a staged change to an ignored submodule and nothing else staged, git stash apply made an empty patch and refused it.
+func TestAStagedChangeToAnIgnoredSubmoduleRestoresWithAnUnstagedEdit(t *testing.T) {
+	t.Parallel()
+	const edited = "first\r\nsecond\nedited\n"
+	for change, stage := range map[string]func(checkout, next string){
+		"moved": func(checkout, next string) {
+			snapGit(checkout, "update-index", "--cacheinfo", "160000,"+next+",sub")
+		},
+		"removed": func(checkout, _ string) { snapGit(checkout, "rm", "--cached", "sub") },
+	} {
+		for _, tracked := range []bool{true, false} {
+			for _, live := range []bool{false, true} {
+				for _, autocrlf := range []string{"false", "true"} {
+					t.Run(fmt.Sprintf("%s/in .gitmodules=%t/live=%t/autocrlf=%s", change, tracked, live, autocrlf), func(t *testing.T) {
+						t.Parallel()
+						// Windows limits the length of a Git directory's path.
+						r := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+						module := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+						addSubmodule(r, module)
+						configure := func(checkout string) {
+							snapGit(checkout, "config", "core.autocrlf", autocrlf)
+							if !tracked {
+								snapGit(checkout, "config", "submodule.sub.ignore", "all")
+							}
+						}
+						if tracked {
+							snapGit(r.checkout, "config", "-f", ".gitmodules", "submodule.sub.ignore", "all")
+							snapGit(r.checkout, "commit", "-am", "ignore the submodule")
+							snapGit(r.checkout, "push", "origin", "main")
+						}
+						configure(r.checkout)
+						snapGit(module.checkout, "commit", "--allow-empty", "-m", "next")
+						snapGit(module.checkout, "push", "origin", "main")
+						next := snapGit(module.checkout, "rev-parse", "HEAD")
+						snapGit(r.checkout, "worktree", "add", "--detach", "linked")
+						trees := []string{".", "linked"}
+						state := func(checkout string) string {
+							return snapGit(checkout, "ls-files", "--stage") + "\n" +
+								snapGit(checkout, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all")
+						}
+						want := map[string]string{}
+						for _, tree := range trees {
+							checkout := filepath.Join(r.checkout, tree)
+							stage(checkout, next)
+							snapMustDo(os.WriteFile(filepath.Join(checkout, "file"), []byte(edited), 0o644))
+							want[tree] = state(checkout)
+						}
+
+						restored, err := captureAndRestore(r, live, configure)
+						if err != nil {
+							t.Fatal(err)
+						}
+
+						for _, tree := range trees {
+							checkout := filepath.Join(restored, tree)
+							if got := state(checkout); got != want[tree] {
+								t.Errorf("the restored index and status of %s:\n%s\nwant:\n%s", tree, got, want[tree])
+							}
+							if got := string(snapMust(os.ReadFile(filepath.Join(checkout, "file")))); got != edited {
+								t.Errorf("the restored file of %s = %q, want %q", tree, got, edited)
+							}
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// Hard-won: #2437: Git reports a committed CRLF file under eol=crlf as modified straight after checkout, so git stash apply refused an unstaged edit of it.
+func TestAnUnstagedEditOfACommittedCrlfFileRestores(t *testing.T) {
+	t.Parallel()
+	for _, live := range []bool{false, true} {
+		t.Run(fmt.Sprintf("live=%t", live), func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+			file := filepath.Join(r.checkout, "file")
+			snapGit(r.checkout, "config", "core.autocrlf", "false")
+			snapMustDo(os.WriteFile(file, []byte("first\r\nsecond\r\n"), 0o644))
+			snapGit(r.checkout, "commit", "-am", "commit CRLF")
+			snapMustDo(os.WriteFile(filepath.Join(r.checkout, ".gitattributes"), []byte("file text eol=crlf\n"), 0o644))
+			snapGit(r.checkout, "add", ".gitattributes")
+			snapGit(r.checkout, "commit", "-m", "attributes")
+			snapGit(r.checkout, "push", "origin", "main")
+			const edited = "first\r\nedited\r\n"
+			snapMustDo(os.WriteFile(file, []byte(edited), 0o644))
+
+			restored, err := captureAndRestore(r, live, func(string) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != edited {
+				t.Fatalf("the restored file = %q, want %q", got, edited)
+			}
+			if got, want := snapGit(restored, "status", "--porcelain"), snapGit(r.checkout, "status", "--porcelain"); got != want {
+				t.Fatalf("the restored status = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestLiveCaptureOriginExclusionsAndOfflineNotice(t *testing.T) {
 	t.Parallel()
 	r := newSnapRepo(t)
