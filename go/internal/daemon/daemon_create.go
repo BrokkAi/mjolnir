@@ -940,6 +940,11 @@ prepareDestination:
 		}
 		config = checked.Config
 	}
+	if core.TestHooksEnabled() {
+		if err := core.ReachTestHook("fresh_create_before_capacity"); err != nil {
+			return client.RegisteredSession{}, nil, nil, err
+		}
+	}
 	containerAdmission, err := r.admitContainerLaunch(ctx, containerLaunch{
 		targetID:         request.TargetTemplateID,
 		allocation:       request.ResourceAllocation,
@@ -987,16 +992,20 @@ prepareDestination:
 				return createRegistration{}, fmt.Errorf("profile %s harness changed from %s to %s", request.ProfileID, *expectedHarness, profile.Kind)
 			}
 		}
-		if current, found := loaded.Config.Targets[request.TargetTemplateID]; found && !containerAdmission.holdsFor(current) {
-			retryConfig = loaded.Config
-			return createRegistration{}, destinationChanged
-		}
+		// Registration uses the prepared Windows target if there is one, else
+		// the target as configured now, which must not need preparing.
+		destination, found := loaded.Config.Targets[request.TargetTemplateID]
+		unprepared := false
 		if preparedTarget != nil {
-			preparedTarget.apply(&loaded.Config)
-		} else if template, ok := loaded.Config.Targets[request.TargetTemplateID].(core.TargetTemplateSshBare); ok && template.SSH.Os.IsWindows() {
+			destination, found = preparedTarget.template, true
+		} else if template, ok := destination.(core.TargetTemplateSshBare); ok {
+			unprepared = template.SSH.Os.IsWindows()
+		}
+		if unprepared || (found && !containerAdmission.holdsFor(destination)) {
 			retryConfig = loaded.Config
 			return createRegistration{}, destinationChanged
 		}
+		preparedTarget.apply(&loaded.Config)
 		releaseEc2Admission, err := r.acquireEc2AdmissionGuard(&loaded.Config, request.TargetTemplateID)
 		if err != nil {
 			return createRegistration{}, err
