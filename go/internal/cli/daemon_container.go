@@ -31,7 +31,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1022,14 +1021,25 @@ func containerHoldsWork(ctx context.Context, program, id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(commands, func(command string) bool { return !isPlaceholder(command) }), nil
+	return !onlyPlaceholder(commands), nil
 }
 
-// isPlaceholder is whether command keeps the container alive and does nothing
-// else: the `sleep`, or the engine's init or the shell that starts it, whose
-// command lines end with the script.
-func isPlaceholder(command string) bool {
-	return command == "sleep infinity" || strings.HasSuffix(command, targets.KeepaliveScript)
+// onlyPlaceholder is whether commands are no more than a container's own
+// placeholder: one `sleep infinity`, or the engine's init and its one child,
+// which is that `sleep` or the shell about to become it. The command lines of
+// the init and the shell end with the script. Another `sleep infinity` is a
+// process that a session left running.
+func onlyPlaceholder(commands []string) bool {
+	sleeps := 0
+	for _, command := range commands {
+		switch {
+		case command == "sleep infinity":
+			sleeps++
+		case !strings.HasSuffix(command, targets.KeepaliveScript):
+			return false
+		}
+	}
+	return sleeps <= 1 && len(commands) <= 2
 }
 
 // ensureContainerRunning is Rust's `ensure_running`.

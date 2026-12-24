@@ -35,8 +35,9 @@ func TestDockerAndPodmanTopDistinguishDaemonsFromWorkers(t *testing.T) {
 }
 
 // Each engine has its own arguments for a process listing, and Docker refuses
-// one without the PID column. A container is idle when only its placeholder
-// and processes that have ended are left.
+// one without the PID column. A container is idle when only its own placeholder
+// and processes that have ended are left; a second `sleep infinity` is a
+// session's.
 func TestOnlyThePlaceholderAndEndedProcessesLeaveAContainerIdle(t *testing.T) {
 	ctx := context.Background()
 	for program, engine := range map[string]struct{ arguments, init string }{
@@ -59,6 +60,8 @@ esac
 			"1 Ss sleep infinity\n9 Z [git]":                  false,
 			"1 Ss sh -c " + targets.KeepaliveScript:           false,
 			placeholder + "\n9 S mj-worker":                   true,
+			placeholder + "\n9 S sleep infinity":              true,
+			"1 Ss sleep infinity\n9 S sleep infinity":         true,
 			placeholder + "\n9 S sh -c foo && sleep infinity": true,
 		} {
 			t.Setenv("MJ_TEST_PROCESSES", processes)
