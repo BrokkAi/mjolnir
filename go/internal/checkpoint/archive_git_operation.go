@@ -156,14 +156,20 @@ func (o *collectedOperation[B]) carryObjects(runner GitCommandRunner, repository
 	if err != nil {
 		return err
 	}
-	arguments := []string{"commit-tree", tree, "-m", "Mjolnir checkpoint: objects of an unfinished Git operation"}
-	for _, commit := range o.commits {
-		arguments = append(arguments, "-p", commit)
+	// The commit goes through standard input: a long rebase names more
+	// commits than fit as `git commit-tree` arguments on Windows (#2296).
+	// The fixed identity needs none configured in the clone, and keeps the
+	// wrapper the same for the same operation.
+	var commit strings.Builder
+	fmt.Fprintf(&commit, "tree %s\n", tree)
+	for _, parent := range o.commits {
+		fmt.Fprintf(&commit, "parent %s\n", parent)
 	}
-	// A clone need not have an identity configured, and a fixed one keeps
-	// the wrapper the same for the same operation.
-	wrapperOutput, err := gitSuccess(runner, repository, &GitCommand{Arguments: arguments, Env: syntheticGitCommitIdentity()},
-		"record the Git operation's commits")
+	const identity = "Mjolnir <mjolnir@localhost> 0 +0000"
+	fmt.Fprintf(&commit, "author %s\ncommitter %s\n\n", identity, identity)
+	commit.WriteString("Mjolnir checkpoint: objects of an unfinished Git operation\n")
+	wrapperOutput, err := gitBytes(runner, repository, []string{"hash-object", "-t", "commit", "-w", "--stdin"},
+		[]byte(commit.String()), "record the Git operation's commits")
 	if err != nil {
 		return err
 	}

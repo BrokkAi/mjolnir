@@ -3047,17 +3047,19 @@ func worktreeHeads(cut PinnedWorkspaceCut) []SnapshotHead {
 	return heads
 }
 
-// revisionInput is the standard input that makes `git rev-list --stdin` and
-// `git pack-objects --revs` walk from tips and stop at exclusions. Both are
-// full object names. Each exclusion is written `^<oid>` because rev-list
-// refuses a `--not` line before Git 2.42.
+// revisionInput is the standard input that makes `git rev-list --stdin`,
+// `git bundle create --stdin` and `git pack-objects --revs` walk from tips
+// and stop at exclusions. A tip is a full object name, a full ref name or
+// `HEAD`, never a short name: Git reads a line that begins with `-` as an
+// option. Each exclusion is written `^<revision>` because Git refuses a
+// `--not` line before 2.42.
 func revisionInput(tips []string, exclusions []string) []byte {
 	var input bytes.Buffer
-	for _, oid := range tips {
-		input.WriteString(oid + "\n")
+	for _, tip := range tips {
+		input.WriteString(tip + "\n")
 	}
-	for _, oid := range exclusions {
-		input.WriteString("^" + oid + "\n")
+	for _, exclusion := range exclusions {
+		input.WriteString("^" + exclusion + "\n")
 	}
 	return input.Bytes()
 }
