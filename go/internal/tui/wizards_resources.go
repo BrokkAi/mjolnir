@@ -80,12 +80,27 @@ func (d *DashboardState) wizardDefaultSize(wizard WizardDraft) (core.ResolvedCon
 	return core.DefaultContainerSize(target, bundle, d.state.Get().ContainerSizes, d.containerLimits(targetID))
 }
 
+// sizeChosen is whether the draft holds a size of its own, valid or not,
+// rather than showing the default.
+func sizeChosen(wizard WizardDraft) bool {
+	return wizard.ResourceAllocation() != nil || wizard.ResourceEditor().edited
+}
+
+// chosenSizeText is the draft's own size as its fields hold it, which leaving
+// the wizard would lose; nil while they show the default.
+func chosenSizeText(wizard WizardDraft) []string {
+	if !sizeChosen(wizard) {
+		return nil
+	}
+	return wizard.ResourceEditor().draftValues()
+}
+
 // wizardSize is the size this draft would start with, for display: the one
 // chosen for it, else the default. Nil when there is none, or while the
 // typed size is not valid.
 func (d *DashboardState) wizardSize(wizard WizardDraft) core.SessionResourceAllocation {
-	if allocation := wizard.ResourceAllocation(); allocation != nil || wizard.ResourceEditor().edited {
-		return allocation
+	if sizeChosen(wizard) {
+		return wizard.ResourceAllocation()
 	}
 	if resolved, ok := d.wizardDefaultSize(wizard); ok {
 		return core.SessionResourceAllocationContainer(resolved.Size)

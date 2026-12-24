@@ -4127,6 +4127,17 @@ func TestOnlyATypedSizeIsADraftToDiscard(t *testing.T) {
 		t.Fatal("discards a typed size without asking")
 	}
 
+	// Typing the shown size back still chooses it: the project cannot change it now.
+	dashboard = open()
+	readyKey(dashboard, key('1'))
+	readyKey(dashboard, key(tea.KeyBackspace))
+	if allocation := newWizard(dashboard).resourceAllocation; allocation == nil {
+		t.Fatal("the retyped size is not chosen")
+	}
+	if !leavingAsks(dashboard) {
+		t.Fatal("discards a retyped size without asking")
+	}
+
 	dashboard = open()
 	readyKey(dashboard, key('1'))
 	wizard := newWizard(dashboard)
@@ -4134,6 +4145,26 @@ func TestOnlyATypedSizeIsADraftToDiscard(t *testing.T) {
 	capturedDrawn(dashboard, 120, 30)
 	if leavingAsks(dashboard) {
 		t.Fatal("asks about a size dropped with its target")
+	}
+}
+
+// A session's own size typed back is the size it had.
+func TestRestoringASessionsOwnSizeLeavesNothingToDiscard(t *testing.T) {
+	session := stoppedSession()
+	session.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 16 * gib}
+	state := core.NewStateState()
+	state.Sessions.Insert(session.ID, session)
+	dashboard := wzNewDashboard(config(), state)
+	publishFixtureVerdicts(dashboard)
+	dashboard.BeginResumeFor("session-1")
+	readyKey(dashboard, key(tea.KeyEnter))
+	resumeWizard(dashboard).form.Focus(WizardControlResourceCpu)
+	capturedDrawn(dashboard, 120, 30)
+	readyKey(dashboard, key('1'))
+	readyKey(dashboard, key(tea.KeyBackspace))
+	readyKey(dashboard, key(tea.KeyEscape))
+	if dashboard.dialogConfirmationOpen() {
+		t.Fatal("asks about the size the session already had")
 	}
 }
 
