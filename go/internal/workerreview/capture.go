@@ -1663,6 +1663,11 @@ func RepositoryRoot(git checkpoint.GitCommandRunner, directory string) (string, 
 	if output.Status == 128 && bytes.Contains(output.Stderr, []byte("must be run in a work tree")) {
 		return "", false, nil
 	}
+	// Git names a directory here only when a .git file points to one that is
+	// gone, as in a linked worktree whose repository is not mounted.
+	if output.Status == 128 && bytes.Contains(output.Stderr, []byte("not a git repository: ")) {
+		return "", false, fmt.Errorf("resolve checkout %s: %s", directory, strings.TrimSpace(captureLossy(output.Stderr)))
+	}
 	root, found, err := core.InterpretCheckoutTopLevel(directory, &output.Status, output.Stdout, output.Stderr)
 	if err != nil || !found {
 		return "", false, err

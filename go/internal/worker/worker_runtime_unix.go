@@ -4035,37 +4035,6 @@ func readDirectories[T any](
 	return results
 }
 
-// writeDirectories is readDirectories for work that writes. A write that a
-// stalled file system holds is not left behind: it is counted as the
-// preparation's work, which keeps the preparation gate until it ends. ctx ends
-// for a write at the step's limit, which must stop the commands it runs.
-func writeDirectories[T any](
-	ctx context.Context,
-	budget *preparationStepBudget,
-	directories []string,
-	write func(ctx context.Context, index int) (T, error),
-) []directoryRead[T] {
-	results := make([]directoryRead[T], len(directories))
-	var waiting sync.WaitGroup
-	for index, directory := range directories {
-		waiting.Go(func() {
-			result := &results[index]
-			result.value, result.err = boundedBlockingPreparationStep(ctx, budget, func(ctx context.Context) (T, error) {
-				if ctx.Err() != nil {
-					var none T
-					return none, ctx.Err()
-				}
-				return write(ctx, index)
-			})
-			if errors.Is(result.err, context.DeadlineExceeded) {
-				result.stuckAt = directory
-			}
-		})
-	}
-	waiting.Wait()
-	return results
-}
-
 // allAnswered is the values of reads, for a step that needs every directory.
 // stuckAt names each path that did not answer in time, in the order of reads.
 // Any other failure comes first, because waiting longer would not change it.

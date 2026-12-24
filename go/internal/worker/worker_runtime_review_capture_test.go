@@ -170,11 +170,7 @@ func TestScopedPushCaptureIgnoresDirtyRootAndAcceptsLinkedWorktree(t *testing.T)
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	hooks, _, err := workerreview.PrePushHookDirectory(checkpoint.SystemGit{}, worktree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := new(workerreview.HookInstalls).Install(hooks).Err; err != nil {
+	if _, err := workerreview.InstallPrePushHook(checkpoint.SystemGit{}, worktree); err != nil {
 		t.Fatal(err)
 	}
 	remote := filepath.Join(tempRoot, "remote.git")

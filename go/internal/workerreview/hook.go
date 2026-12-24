@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -389,14 +388,12 @@ func (HookInstallRewritten) isHookInstall()                     {}
 func (HookInstallRefusedExistingBackup) isHookInstall()         {}
 func (HookInstallRefusedWorkTreeHooksDirectory) isHookInstall() {}
 
-// PrePushHookDirectory is where Git runs root's hooks. Repositories can share
-// it: linked worktrees do, and so do all repositories under one
-// core.hooksPath. refused is set when the gate must not be installed there. It
-// only reads.
-func PrePushHookDirectory(runner checkpoint.GitCommandRunner, root string) (directory string, refused HookInstall, err error) {
+// InstallPrePushHook installs the gate where Git runs hooks, preserving an
+// existing user hook.
+func InstallPrePushHook(runner checkpoint.GitCommandRunner, root string) (HookInstall, error) {
 	configured, err := captureRun(runner, root, []string{"config", "--path", "--get", "core.hooksPath"})
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	var directoryOutput []byte
 	switch configured.Status {
@@ -405,96 +402,50 @@ func PrePushHookDirectory(runner checkpoint.GitCommandRunner, root string) (dire
 	case 1:
 		directoryOutput, err = CheckedGit(runner, root, []string{"rev-parse", "--path-format=absolute", "--git-path", "hooks"})
 		if err != nil {
-			return "", nil, err
+			return nil, err
 		}
 	default:
-		return "", nil, fmt.Errorf("read core.hooksPath: %s", captureLossy(configured.Stderr))
+		return nil, fmt.Errorf("read core.hooksPath: %s", captureLossy(configured.Stderr))
 	}
 	workTree, err := hookGitOutputPath(runner, root, []string{"rev-parse", "--show-toplevel"})
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	directoryText, err := captureFromUTF8(directoryOutput)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	directory, err = core.ResolveGitPath(workTree, directoryText)
+	directory, err := core.ResolveGitPath(workTree, directoryText)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	if directory, err = canonicalHooksDirectory(directory); err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	common, err := hookGitOutputPath(runner, root, []string{"rev-parse", "--path-format=absolute", "--git-common-dir"})
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	hook := filepath.Join(directory, "pre-push")
 	if capturePathStartsWith(directory, workTree) && !capturePathStartsWith(directory, common) {
 		if !utf8.ValidString(hook) {
-			return "", nil, errors.New("decode the hook path")
+			return nil, errors.New("decode the hook path")
 		}
 		ignored, err := captureRun(runner, root, []string{"check-ignore", "-q", "--", hook})
 		if err != nil {
-			return "", nil, err
+			return nil, err
 		}
 		switch ignored.Status {
 		case 0:
 		case 1:
-			return "", HookInstallRefusedWorkTreeHooksDirectory{Path: directory}, nil
+			return HookInstallRefusedWorkTreeHooksDirectory{Path: directory}, nil
 		default:
-			return "", nil, fmt.Errorf("check whether the hook is ignored: %s", captureLossy(ignored.Stderr))
+			return nil, fmt.Errorf("check whether the hook is ignored: %s", captureLossy(ignored.Stderr))
 		}
 	}
-	return directory, nil, nil
-}
-
-// HookInstalls installs the gate for repositories that are prepared at the same
-// time. Several of them can use one hooks directory, and two installs there
-// would take each other's hook for the user's. So the first one to ask
-// installs for all. The directory's identity decides, not its path, which can
-// be spelled in several ways on a file system that ignores case.
-type HookInstalls struct {
-	mu       sync.Mutex
-	installs []*SharedHookInstall
-}
-
-// SharedHookInstall is the install in one directory. Installed and Err are set
-// once every HookInstalls.Install call has returned.
-type SharedHookInstall struct {
-	directory os.FileInfo
-	Installed HookInstall
-	Err       error
-}
-
-// Install installs the gate in directory, a PrePushHookDirectory, unless
-// another call does.
-func (h *HookInstalls) Install(directory string) *SharedHookInstall {
 	if err := os.MkdirAll(directory, 0o777); err != nil {
-		return &SharedHookInstall{Err: fmt.Errorf("create %s: %w", directory, err)}
+		return nil, fmt.Errorf("create %s: %w", directory, err)
 	}
-	info, err := os.Stat(directory)
-	if err != nil {
-		return &SharedHookInstall{Err: err}
-	}
-	h.mu.Lock()
-	for _, install := range h.installs {
-		if os.SameFile(install.directory, info) {
-			h.mu.Unlock()
-			return install
-		}
-	}
-	install := &SharedHookInstall{directory: info}
-	h.installs = append(h.installs, install)
-	h.mu.Unlock()
-	install.Installed, install.Err = installPrePushHook(directory)
-	return install
-}
-
-// installPrePushHook installs the gate in directory, which exists, preserving
-// an existing user hook.
-func installPrePushHook(directory string) (HookInstall, error) {
-	hook := filepath.Join(directory, "pre-push")
 	backup := filepath.Join(directory, "pre-push.before-mj")
 	var outcome HookInstall
 	contents, err := os.ReadFile(hook)

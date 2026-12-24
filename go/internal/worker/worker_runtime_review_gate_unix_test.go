@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -68,77 +68,85 @@ func reviewGatePrepared(t *testing.T, repository string) bool {
 	return gated
 }
 
-// Slow repositories that answer must all get their gate, and only those that
-// do not answer are named, in their order (#2479). Time is synctest's.
+// Slow repositories that answer must all get their gate, and a message names
+// only those that do not answer, in their order. Writes never overlap, because
+// repositories can share a ref store or a hooks directory (#2479). Time is
+// synctest's.
 func TestASlowRepositoryDoesNotUseUpTheTimeOfAnother(t *testing.T) {
-	for _, phase := range []struct{ name, command string }{{"lookup", "--show-toplevel"}, {"write", "update-ref"}} {
-		for _, test := range []struct {
-			name  string
-			waits []time.Duration
-			stuck []int
-		}{
-			{"slow but answering", []time.Duration{100 * time.Second, 170 * time.Second, 100 * time.Second}, nil},
-			{"one stalled", []time.Duration{time.Hour, 15 * time.Second, 15 * time.Second}, []int{0}},
-			{"several stalled", []time.Duration{2 * time.Hour, 170 * time.Second, time.Hour}, []int{0, 2}},
-		} {
-			t.Run(phase.name+"/"+test.name, func(t *testing.T) {
-				root, err := core.Canonicalize(t.TempDir())
-				if err != nil {
+	const lookup, write = "--show-toplevel", "update-ref"
+	for _, test := range []struct {
+		name     string
+		waitsAt  string
+		waits    []time.Duration
+		named    []int
+		prepared int
+	}{
+		{"lookup, slow but answering", lookup, []time.Duration{100 * time.Second, 170 * time.Second, 100 * time.Second}, nil, 3},
+		{"lookup, one stalled", lookup, []time.Duration{time.Hour, 15 * time.Second, 15 * time.Second}, []int{0}, 0},
+		{"lookup, several stalled", lookup, []time.Duration{2 * time.Hour, 170 * time.Second, time.Hour}, []int{0, 2}, 0},
+		{"write, slow but answering", write, []time.Duration{100 * time.Second, 170 * time.Second, 100 * time.Second}, nil, 3},
+		{"write, stalled", write, []time.Duration{170 * time.Second, time.Hour, time.Hour}, []int{1}, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, err := core.Canonicalize(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			repositories := reviewGateRepositories(t, root, "a", "b", "c")
+			launch := reviewGateLaunch(repositories)
+			synctest.Test(t, func(t *testing.T) {
+				var writing atomic.Int32
+				waited := make([]bool, len(repositories))
+				reads := launchPreparationReads()
+				reads.reviewGit = func(ctx context.Context) checkpoint.GitCommandRunner {
+					return waitingGit{checkpoint.SystemGit{Context: ctx}, func(ctx context.Context, repository string, arguments []string) error {
+						index := slices.Index(repositories, repository)
+						if !slices.Contains(arguments, test.waitsAt) || waited[index] {
+							return nil
+						}
+						waited[index] = true
+						if test.waitsAt == write {
+							if writing.Add(1) != 1 {
+								t.Errorf("%s is written to beside another repository", repository)
+							}
+							defer writing.Add(-1)
+						}
+						select {
+						case <-time.After(test.waits[index]):
+							return nil
+						case <-ctx.Done():
+							return ctx.Err()
+						}
+					}}
+				}
+				notices, err := prepareReviewGate(context.Background(), root, &launch, nil, reads)
+				synctest.Wait()
+				if len(notices) != 0 {
+					t.Errorf("notices = %q", english(notices))
+				}
+				var named []string
+				for _, index := range test.named {
+					named = append(named, repositories[index])
+				}
+				if named == nil && err != nil {
 					t.Fatal(err)
 				}
-				repositories := reviewGateRepositories(t, root, "a", "b", "c")
-				launch := reviewGateLaunch(repositories)
-				synctest.Test(t, func(t *testing.T) {
-					waited := make([]bool, len(repositories))
-					reads := launchPreparationReads()
-					reads.reviewGit = func(ctx context.Context) checkpoint.GitCommandRunner {
-						return waitingGit{checkpoint.SystemGit{Context: ctx}, func(ctx context.Context, repository string, arguments []string) error {
-							index := slices.Index(repositories, repository)
-							if waited[index] || !slices.Contains(arguments, phase.command) {
-								return nil
-							}
-							waited[index] = true
-							select {
-							case <-time.After(test.waits[index]):
-								return nil
-							case <-ctx.Done():
-								return ctx.Err()
-							}
-						}}
+				if named != nil && (!errors.Is(err, context.DeadlineExceeded) || !strings.HasPrefix(err.Error(), strings.Join(named, ", ")+" did not respond")) {
+					t.Errorf("error = %v, want the step's limit and %v", err, named)
+				}
+				for index, repository := range repositories {
+					if got := reviewGatePrepared(t, repository); got != (index < test.prepared) {
+						t.Errorf("%s prepared = %v", repository, got)
 					}
-					notices, err := prepareReviewGate(context.Background(), root, &launch, nil, reads)
-					synctest.Wait()
-					if len(notices) != 0 {
-						t.Errorf("notices = %v", notices)
-					}
-					if test.stuck == nil {
-						if err != nil {
-							t.Fatal(err)
-						}
-					} else if !errors.Is(err, context.DeadlineExceeded) {
-						t.Fatalf("error = %v, want the step's limit", err)
-					}
-					var named []string
-					for _, index := range test.stuck {
-						named = append(named, repositories[index])
-					}
-					if err != nil && !strings.HasPrefix(err.Error(), strings.Join(named, ", ")+" did not respond") {
-						t.Errorf("error = %v, want it to name %v", err, named)
-					}
-					for index, repository := range repositories {
-						want := !slices.Contains(test.stuck, index) && (test.stuck == nil || phase.name == "write")
-						if got := reviewGatePrepared(t, repository); got != want {
-							t.Errorf("%s prepared = %v, want %v", repository, got, want)
-						}
-					}
-				})
+				}
 			})
-		}
+		})
 	}
 }
 
 // The step ends at its limit, but a write that has not ended keeps the
-// preparation gate, so that no other preparation can write beside it (#2479).
+// preparation gate and starts no other repository, so that nothing can write
+// beside it (#2479).
 func TestAStalledReviewGateWriteKeepsThePreparationGate(t *testing.T) {
 	root, err := core.Canonicalize(t.TempDir())
 	if err != nil {
@@ -150,7 +158,7 @@ func TestAStalledReviewGateWriteKeepsThePreparationGate(t *testing.T) {
 		reads := launchPreparationReads()
 		reads.reviewGit = func(ctx context.Context) checkpoint.GitCommandRunner {
 			return waitingGit{checkpoint.SystemGit{Context: ctx}, func(_ context.Context, repository string, arguments []string) error {
-				if repository == repositories[1] && arguments[0] == "update-ref" {
+				if repository == repositories[0] && arguments[0] == "update-ref" {
 					// The system call does not end with ctx.
 					time.Sleep(time.Hour)
 				}
@@ -178,8 +186,10 @@ func TestAStalledReviewGateWriteKeepsThePreparationGate(t *testing.T) {
 		if waited := time.Since(started); waited != time.Hour {
 			t.Fatalf("the gate was released after %s", waited)
 		}
-		if reviewGatePrepared(t, repositories[1]) {
-			t.Fatal("the stalled write went on after its step ended")
+		for _, repository := range repositories {
+			if reviewGatePrepared(t, repository) {
+				t.Errorf("%s was written to after the step ended", repository)
+			}
 		}
 	})
 }
@@ -276,6 +286,11 @@ func TestTheReviewGateReportsARepositoryGitCannotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	repositories := reviewGateRepositories(t, root, "healthy", "broken")
+	// A linked worktree whose repository is gone, for example not mounted.
+	dangling := filepath.Join(root, "dangling")
+	if err := errors.Join(os.Mkdir(dangling, 0o755), os.WriteFile(filepath.Join(dangling, ".git"), []byte("gitdir: "+filepath.Join(root, "unmounted")+"\n"), 0o666)); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(repositories[1], ".git/config"), []byte("[broken\n"), 0o666); err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +302,7 @@ func TestTheReviewGateReportsARepositoryGitCannotRead(t *testing.T) {
 	// Git's messages decide, so they must not depend on the language.
 	t.Setenv("LC_ALL", "de_DE.UTF-8")
 	t.Setenv("LANGUAGE", "de")
-	launch := reviewGateLaunch([]string{plain, repositories[1], bare, filepath.Join(root, "gone"), file, filepath.Join(file, "below"), repositories[0]})
+	launch := reviewGateLaunch([]string{plain, repositories[1], bare, filepath.Join(root, "gone"), file, filepath.Join(file, "below"), dangling, repositories[0]})
 	notices, err := prepareReviewGate(context.Background(), root, &launch, nil, launchPreparationReads())
 	if err != nil {
 		t.Fatal(err)
@@ -295,9 +310,14 @@ func TestTheReviewGateReportsARepositoryGitCannotRead(t *testing.T) {
 	if !reviewGatePrepared(t, repositories[0]) {
 		t.Error("the healthy repository has no gate")
 	}
-	if len(notices) != 1 || !strings.HasPrefix(notices[0].English(), "Before-push review in "+repositories[1]+": ") ||
-		!strings.Contains(notices[0].English(), "bad config") {
-		t.Errorf("notices = %q, want one for %s", english(notices), repositories[1])
+	unreadable := []struct{ directory, reason string }{{repositories[1], "bad config"}, {dangling, "not a git repository: "}}
+	if len(notices) != len(unreadable) {
+		t.Fatalf("notices = %q, want one for each of %v", english(notices), unreadable)
+	}
+	for index, want := range unreadable {
+		if text := notices[index].English(); !strings.HasPrefix(text, "Before-push review in "+want.directory+": ") || !strings.Contains(text, want.reason) {
+			t.Errorf("notice = %q, want one for %v", text, want)
+		}
 	}
 }
 
@@ -309,8 +329,8 @@ func english(messages []l10n.Message) []string {
 	return texts
 }
 
-// Repositories that share a hooks directory are prepared at the same time. The
-// user's hook must survive that, and no repository may be refused (#2479).
+// Repositories that share a hooks directory, and linked worktrees that share a
+// ref store, must all be prepared and must keep the user's hook (#2479).
 func TestRepositoriesThatShareAHooksDirectoryKeepTheUsersHook(t *testing.T) {
 	for _, shared := range []string{"linked worktrees", "core.hooksPath"} {
 		t.Run(shared, func(t *testing.T) {
@@ -337,36 +357,20 @@ func TestRepositoriesThatShareAHooksDirectoryKeepTheUsersHook(t *testing.T) {
 			const users = "#!/bin/sh\nexit 0\n"
 			hook, backup := filepath.Join(hooks, "pre-push"), filepath.Join(hooks, "pre-push.before-mj")
 			launch := reviewGateLaunch(repositories)
-			// Two installs would meet only now and then.
-			for round := range 20 {
-				if err := errors.Join(os.RemoveAll(hooks), os.Mkdir(hooks, 0o755), os.WriteFile(hook, []byte(users), 0o755)); err != nil {
-					t.Fatal(err)
-				}
-				launch.SessionID = fmt.Sprintf("round-%d", round)
-				var together sync.WaitGroup
-				together.Add(len(repositories))
-				reads := launchPreparationReads()
-				reads.reviewGit = func(ctx context.Context) checkpoint.GitCommandRunner {
-					return waitingGit{checkpoint.SystemGit{Context: ctx}, func(_ context.Context, _ string, arguments []string) error {
-						if arguments[0] == "update-ref" {
-							together.Done()
-							together.Wait()
-						}
-						return nil
-					}}
-				}
-				notices, err := prepareReviewGate(context.Background(), root, &launch, nil, reads)
-				if err != nil || len(notices) != 0 {
-					t.Fatalf("notices = %q, error = %v", english(notices), err)
-				}
-				installed, installedErr := os.ReadFile(hook)
-				kept, keptErr := os.ReadFile(backup)
-				if installedErr != nil || keptErr != nil || !strings.Contains(string(installed), "# mj-review-gate") || string(kept) != users {
-					t.Fatalf("the user's hook was not kept: %v, %v", installedErr, keptErr)
-				}
+			if err := errors.Join(os.MkdirAll(hooks, 0o755), os.WriteFile(hook, []byte(users), 0o755)); err != nil {
+				t.Fatal(err)
+			}
+			notices, err := prepareReviewGate(context.Background(), root, &launch, nil, launchPreparationReads())
+			if err != nil || len(notices) != 0 {
+				t.Fatalf("notices = %q, error = %v", english(notices), err)
+			}
+			installed, installedErr := os.ReadFile(hook)
+			kept, keptErr := os.ReadFile(backup)
+			if installedErr != nil || keptErr != nil || !strings.Contains(string(installed), "# mj-review-gate") || string(kept) != users {
+				t.Fatalf("the user's hook was not kept: %v, %v", installedErr, keptErr)
 			}
 			starts := testSupportGit(repositories[0], "for-each-ref", "refs/mj/session-start")
-			if want := map[string]int{"linked worktrees": 20 * len(names), "core.hooksPath": 20}[shared]; len(strings.Split(starts, "\n")) != want {
+			if want := map[string]int{"linked worktrees": len(names), "core.hooksPath": 1}[shared]; len(strings.Split(starts, "\n")) != want {
 				t.Fatalf("session starts = %q, want %d", starts, want)
 			}
 		})
