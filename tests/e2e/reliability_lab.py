@@ -236,6 +236,13 @@ def render_terminal(raw: bytes, rows: int = 32, columns: int = 140) -> str:
     return "\n".join("".join(line).rstrip() for line in screen)
 
 
+def replace_present(text: str, old: str, new: str, count: int = -1) -> str:
+    """Replace fixture text, and fail when the text to replace is gone."""
+    if old not in text:
+        raise ScenarioFailure(f"the fixture no longer contains {old!r}")
+    return text.replace(old, new, count)
+
+
 class ScenarioFailure(RuntimeError):
     pass
 

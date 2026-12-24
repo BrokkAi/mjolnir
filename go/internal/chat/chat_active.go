@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"os"
 	"slices"
 	"strings"
@@ -24,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -81,22 +81,21 @@ type ChatIoUpdateEarlierMessages struct {
 	Err        error
 }
 
-// ChatIoUpdateTranscriptPrefix is the history a large session did not
-// convert when it opened, built off the event loop. Attempt counts the tries
-// so far, so a transcript that keeps changing under the conversion cannot
-// retry for ever.
-type ChatIoUpdateTranscriptPrefix struct {
-	Attempt   uint32
-	Entries   []core.ChatEntry
-	Diffstats []ToolDiffstatRequest
-	Err       error
+// ChatIoUpdateTranscriptHistory is the history a large session did not
+// convert when it opened, built off the event loop.
+type ChatIoUpdateTranscriptHistory struct {
+	Items   []*core.TranscriptItem
+	Entries []core.ChatEntry
+	// Again is whether this was the second conversion, which only had to
+	// convert what changed during the first.
+	Again bool
+	Err   error
 }
 
 type ChatIoUpdateToolDiffstats struct {
-	ToolCallID string
-	Revision   uint64
-	Diffstats  []string
-	Err        error
+	Item      *core.TranscriptItem
+	Diffstats []string
+	Err       error
 }
 
 type ChatIoUpdateSessionReconnected struct {
@@ -113,20 +112,14 @@ type ChatIoUpdateLinkOpenFailed struct {
 
 func (ChatIoUpdateToolCallDetail) isChatIoUpdate()     {}
 func (ChatIoUpdateEarlierMessages) isChatIoUpdate()    {}
-func (ChatIoUpdateTranscriptPrefix) isChatIoUpdate()   {}
+func (ChatIoUpdateTranscriptHistory) isChatIoUpdate()  {}
 func (ChatIoUpdateToolDiffstats) isChatIoUpdate()      {}
 func (ChatIoUpdateSessionReconnected) isChatIoUpdate() {}
 func (ChatIoUpdateLinkOpenFailed) isChatIoUpdate()     {}
 
-// maxPrefixConversionAttempts is how many times a refused prefix is rebuilt
-// before the view settles for its tail. Compaction rewriting the history
-// under a pending conversion is rare, and one rebuild against the current
-// snapshot normally lands.
-const maxPrefixConversionAttempts uint32 = 3
-
 func dispatchDiffstatRequests(chat *ChatState, updates *async.Unbounded[ChatIoUpdate], inFlight *int) {
 	available := max(maxDiffstatTasks-*inFlight, 0)
-	for _, request := range chat.takeDiffstatRequests(available) {
+	for _, item := range chat.takeDiffstatRequests(available) {
 		*inFlight++
 		core.Spawn(func() struct{} {
 			type computed struct {
@@ -134,17 +127,19 @@ func dispatchDiffstatRequests(chat *ChatState, updates *async.Unbounded[ChatIoUp
 				err       error
 			}
 			result, joinErr := core.SpawnBlocking(func() computed {
-				diffstats, err := request.compute()
-				return computed{diffstats: diffstats, err: err}
+				diffstats, ok := transcript.MaterializedToolDiffstats(item)
+				if !ok {
+					return computed{err: fmt.Errorf("tool %s no longer has a final diff", item.StableID)}
+				}
+				return computed{diffstats: diffstats}
 			}).Join(context.Background())
 			if joinErr != nil {
 				result = computed{err: fmt.Errorf("diff summary task failed: %w", joinErr)}
 			}
 			if err := updates.Send(ChatIoUpdateToolDiffstats{
-				ToolCallID: request.toolCallID,
-				Revision:   request.revision,
-				Diffstats:  result.diffstats,
-				Err:        result.err,
+				Item:      item,
+				Diffstats: result.diffstats,
+				Err:       result.err,
 			}); err != nil {
 				slog.Debug("tool diff summary dropped because the chat closed", "error", err)
 			}
@@ -153,48 +148,17 @@ func dispatchDiffstatRequests(chat *ChatState, updates *async.Unbounded[ChatIoUp
 	}
 }
 
-// PendingPrefix is the history a tail-first open still owes the view: the
-// transcript items in front of the loaded tail, and the frontier they are
-// converted against. Copying the item slice copies handles, not
-// conversations.
-type PendingPrefix struct {
-	items    []*core.TranscriptItem
-	frontier uint64
-}
-
-func pendingPrefixOf(session *core.MaterializedSession, length int) *PendingPrefix {
-	length = min(length, len(session.Transcript))
-	if length <= 0 {
-		return nil
-	}
-	return &PendingPrefix{
-		items:    slices.Clone(session.Transcript[:length]),
-		frontier: session.AppliedEventOrdinal,
-	}
-}
-
-// spawnTranscriptPrefix converts the unloaded history on a blocking thread
+// spawnTranscriptHistory converts the unloaded history on a blocking thread
 // and reports it back over the chat's I/O feed, including the failure of the
-// conversion itself.
-func spawnTranscriptPrefix(pending PendingPrefix, attempt uint32, updates *async.Unbounded[ChatIoUpdate]) {
+// conversion itself. previous is what an earlier conversion made of it.
+func spawnTranscriptHistory(items []*core.TranscriptItem, frontier uint64, previous []core.ChatEntry, updates *async.Unbounded[ChatIoUpdate]) {
 	core.Spawn(func() struct{} {
-		type converted struct {
-			entries   []core.ChatEntry
-			diffstats []ToolDiffstatRequest
-		}
-		result, err := core.SpawnBlocking(func() converted {
-			entries := client.MaterializedPrefixEntries(pending.items, pending.frontier)
-			var diffstats []ToolDiffstatRequest
-			for _, item := range pending.items {
-				if request, ok := toolDiffstatRequestFromItem(item); ok {
-					diffstats = append(diffstats, request)
-				}
-			}
-			return converted{entries: entries, diffstats: diffstats}
+		entries, err := core.SpawnBlocking(func() []core.ChatEntry {
+			return client.TranscriptEntriesReusing(items, frontier, previous)
 		}).Join(context.Background())
-		update := ChatIoUpdateTranscriptPrefix{Attempt: attempt, Entries: result.entries, Diffstats: result.diffstats}
+		update := ChatIoUpdateTranscriptHistory{Items: items, Entries: entries, Again: previous != nil}
 		if err != nil {
-			update = ChatIoUpdateTranscriptPrefix{Attempt: attempt, Err: fmt.Errorf("history conversion task failed: %w", err)}
+			update = ChatIoUpdateTranscriptHistory{Err: fmt.Errorf("history conversion task failed: %w", err)}
 		}
 		if sendErr := updates.Send(update); sendErr != nil {
 			slog.Debug("transcript conversion result dropped because the chat closed", "error", sendErr)
@@ -203,27 +167,7 @@ func spawnTranscriptPrefix(pending PendingPrefix, attempt uint32, updates *async
 	})
 }
 
-// PrefixRebuild is whether applying an update left history that still has
-// to be converted.
-//
-//sumtype:decl
-type PrefixRebuild interface {
-	isPrefixRebuild()
-}
-
-type PrefixRebuildNotNeeded struct{}
-
-// PrefixRebuildNeeded: the converted history no longer lines up with the
-// tail, so it has to be rebuilt from the session's current snapshot. Attempt
-// numbers the try.
-type PrefixRebuildNeeded struct {
-	Attempt uint32
-}
-
-func (PrefixRebuildNotNeeded) isPrefixRebuild() {}
-func (PrefixRebuildNeeded) isPrefixRebuild()    {}
-
-func applyChatIoUpdate(chat *ChatState, update ChatIoUpdate) PrefixRebuild {
+func applyChatIoUpdate(chat *ChatState, update ChatIoUpdate) {
 	switch update := update.(type) {
 	case ChatIoUpdateToolCallDetail:
 		chat.applyToolDetail(update.Generation, update.StableID, update.Revision, update.Entry, update.Err)
@@ -241,36 +185,22 @@ func applyChatIoUpdate(chat *ChatState, update ChatIoUpdate) PrefixRebuild {
 				reader.Error = &message
 			}
 		}
-	case ChatIoUpdateTranscriptPrefix:
+	case ChatIoUpdateTranscriptHistory:
 		if update.Err != nil {
 			slog.Warn("earlier chat history could not be converted", "error", update.Err)
 			chat.cancelTranscriptPositionRestore()
 			chat.SetNotice(l10n.F("Earlier messages failed to load: %v", update.Err))
 			break
 		}
-		if chat.spliceTranscriptPrefix(update.Entries) {
-			chat.queueDiffstatRequests(update.Diffstats)
-			return PrefixRebuildNotNeeded{}
-		}
-		if update.Attempt >= maxPrefixConversionAttempts {
-			chat.cancelTranscriptPositionRestore()
-			chat.SetNotice(l10n.T("Earlier messages could not be loaded; showing the recent history only."))
-			return PrefixRebuildNotNeeded{}
-		}
-		attempt := update.Attempt
-		if attempt < math.MaxUint32 {
-			attempt++
-		}
-		return PrefixRebuildNeeded{Attempt: attempt}
+		chat.spliceTranscriptHistory(update)
 	case ChatIoUpdateToolDiffstats:
-		chat.applyDiffstats(update.ToolCallID, update.Revision, update.Diffstats, update.Err)
+		chat.applyDiffstats(update.Item, update.Diffstats, update.Err)
 	case ChatIoUpdateLinkOpenFailed:
 		slog.Warn("browser launch for a transcript link failed", "url", update.URL, "error", update.Error)
 		chat.SetNotice(l10n.F("Could not open %s: %s", update.URL, update.Error))
 	case ChatIoUpdateSessionReconnected:
 		panic("session reconnects are applied by ActiveChat")
 	}
-	return PrefixRebuildNotNeeded{}
 }
 
 // applySessionView applies one session view (or the error that ended the
@@ -599,7 +529,6 @@ func activeChatFromPrepared(prepared PreparedChat, composer *LiveComposer) *Acti
 		state.steeringSupported = cloneBool(operational.SteeringSupported)
 		state.setSessionActivity(client.SessionActivityOf(operational))
 	}
-	pendingPrefix := pendingPrefixOf(materialized, state.unconvertedPrefix)
 	state.SetHistoryContext(prepared.bundleID)
 	state.SetSubagentCount(header.SubagentCount)
 	state.SetReviewerCounts(header.Reviewers)
@@ -619,8 +548,8 @@ func activeChatFromPrepared(prepared PreparedChat, composer *LiveComposer) *Acti
 	state.DispatchComposerRequests(func(context.Context) (client.SessionHandle, error) {
 		return session.Clone(), nil
 	}, persistence)
-	if pendingPrefix != nil {
-		spawnTranscriptPrefix(*pendingPrefix, 1, chatIo)
+	if len(state.pendingHistory) > 0 {
+		spawnTranscriptHistory(state.pendingHistory, state.latestSeq, nil, chatIo)
 	}
 	voiceUpdates := async.NewUnbounded[VoiceUpdate]()
 	remote := spawnChatRemoteSupervisor(session.Clone(), prepared.control)
