@@ -793,9 +793,13 @@ func TestWhyATurnEndedIsWordedForTheCaller(t *testing.T) {
 				if wait["message"] != want {
 					t.Errorf("%s: the wait says %v, want %q", language, wait["message"], want)
 				}
-				var wantDiagnostic any
+				// The reason is in the diagnostic, or in the outcome of a turn
+				// that has none.
+				var wantDiagnostic, wantOutcome any
 				if test.turn.Diagnostic != nil {
 					wantDiagnostic = want
+				} else {
+					wantOutcome = want
 				}
 				session := jsonBody(t, getWith(app, "/api/v1/sessions/session-1", headers))
 				for where, diagnostic := range map[string]any{
@@ -809,6 +813,12 @@ func TestWhyATurnEndedIsWordedForTheCaller(t *testing.T) {
 					}
 					if got != wantDiagnostic {
 						t.Errorf("%s: the %s has the diagnostic %v, want %v", language, where, got, wantDiagnostic)
+					}
+				}
+				for where, answered := range map[string]any{"wait's session": wait["session"], "session's query": session} {
+					outcome := waitBodyMember(waitBodyMember(answered, "last_turn_outcome"), "outcome")
+					if got := waitBodyMember(outcome, "message"); got != wantOutcome {
+						t.Errorf("%s: the %s has the outcome %v, want the message %v", language, where, outcome, wantOutcome)
 					}
 				}
 			}

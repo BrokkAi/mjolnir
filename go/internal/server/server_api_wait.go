@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
@@ -589,8 +590,12 @@ func buildObservation(
 
 // apiTurnOutcome: older v1 clients reject unknown fields inside this shared
 // turn type. Usage travels in the new top-level wait field and the dedicated
-// usage endpoint.
-func apiTurnOutcome(turn core.MaterializedTurnOutcome) core.MaterializedTurnOutcome {
+// usage endpoint. The reason of an interruption is worded for the client.
+func apiTurnOutcome(turn core.MaterializedTurnOutcome, localizer l10n.Localizer) core.MaterializedTurnOutcome {
+	if interrupted, ok := turn.Outcome.(core.TurnOutcomeKindInterrupted); ok && turn.Diagnostic == nil && turn.Words != nil {
+		interrupted.Message = turn.Words.In(localizer)
+		turn.Outcome = interrupted
+	}
 	turn.AnsweredThrough = nil
 	turn.Usage = nil
 	turn.Diagnostic = nil
@@ -632,7 +637,7 @@ func finishWait(
 	session.LastTurnDiagnostic = nil
 	if session.LastTurnOutcome != nil {
 		session.LastTurnDiagnostic = session.LastTurnOutcome.DiagnosticIn(localizer)
-		outcome := apiTurnOutcome(*session.LastTurnOutcome)
+		outcome := apiTurnOutcome(*session.LastTurnOutcome, localizer)
 		session.LastTurnOutcome = &outcome
 	}
 	// The published view is a step behind the live actor the decision was
