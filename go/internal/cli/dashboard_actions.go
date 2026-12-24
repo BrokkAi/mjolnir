@@ -1015,6 +1015,8 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			}))
 			return struct{}{}
 		})
+	case *tui.DashboardActionListKeep:
+		spawnKeepListing(c, action)
 	case tui.DashboardActionSuspendPreflight:
 		updates := c.dashboardIoTx
 		sessionID, requestID := action.SessionID, action.RequestID
@@ -1738,4 +1740,18 @@ func spawnPriorityAction(c *dashboardContext, action tui.DashboardActionPriority
 				err:         err,
 			}
 		})
+}
+
+func spawnKeepListing(c *dashboardContext, request *tui.DashboardActionListKeep) {
+	updates := c.dashboardIoTx
+	core.Spawn(func() struct{} {
+		ctx := request.Context
+		page, err := actionDaemonRequest(ctx, ConnectOrStart, func(api *client.DaemonClient) (wiretypes.SessionListing, error) {
+			return api.ListSessionFiles(ctx, request.SessionID, request.Path, "newest", request.Offset, request.Limit)
+		})
+		if ctx.Err() == nil {
+			report("listing keep directory", updates, dashboardIoUpdate(dashboardIoUpdateKeepListing{request, page, err}))
+		}
+		return struct{}{}
+	})
 }

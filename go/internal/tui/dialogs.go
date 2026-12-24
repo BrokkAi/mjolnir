@@ -67,6 +67,7 @@ const (
 	DialogControlSessionCpuReportHourly
 	DialogControlSessionCpuReportRecent
 	DialogControlSessionCpuReportClose
+	DialogControlKeep
 	// dialogControlConfirmButtonBase is ConfirmButton(0); ConfirmButton(n)
 	// follows it.
 	dialogControlConfirmButtonBase
@@ -503,6 +504,7 @@ type ConfirmationSuspendSession struct {
 	ChildWarningTitles  []string
 	Preflight           *core.SuspendPreflight
 	ViewingAllUntracked bool
+	keep                *keepBrowser
 	// CanPrompt says whether the session can take a prompt asking it to fix
 	// its blockers (it is neither stopped nor lost).
 	CanPrompt bool
@@ -746,6 +748,9 @@ func dialogForm(controls []DialogControl, initial DialogControl) chat.Dialog[Dia
 func confirmationForm(confirmation Confirmation) chat.Dialog[DialogControl] {
 	buttons := confirmationButtons(confirmation)
 	form := chat.NewDialog[DialogControl]()
+	if c, ok := confirmation.(ConfirmationSuspendSession); ok && c.keep != nil {
+		form.Declare(DialogControlKeep, c.keep.control())
+	}
 	for index := range buttons {
 		form.Declare(DialogControlConfirmButton(index), chat.ControlKindButton{})
 	}
@@ -1803,8 +1808,41 @@ func (d *DashboardState) handleImportBundleEvent(event tea.Msg, confirmation Imp
 }
 
 func (d *DashboardState) handleConfirmationEvent(event tea.Msg, dialog ConfirmDialog) DashboardAction {
-	// Every button has a letter, derived from its label by
-	// confirmationAccelerators, so a confirmation never needs Tab.
+	if c, ok := dialog.confirmation.(ConfirmationSuspendSession); ok && c.keep != nil {
+		b := c.keep
+		// Component dispatch takes the modal out of d.mode. Restore it so
+		// CancelModal can cancel the listing on every dismissal path.
+		d.mode = ModeConfirm{&dialog}
+		dialog.form.Declare(DialogControlKeep, b.control())
+		focused := dialog.form.IsFocused(DialogControlKeep)
+		if press, ok := event.(tea.KeyPressMsg); ok {
+			switch code := chat.KeyPressCode(press); code {
+			case tea.KeyUp, tea.KeyDown:
+				// Don't let a list boundary move Enter onto a destructive button.
+				if focused && ((code == tea.KeyUp && b.current().selected == 0) || (code == tea.KeyDown && b.current().selected == b.rows()-1)) {
+					d.lastEventConsumed = true
+					return DashboardActionNone{}
+				}
+			case tea.KeyTab:
+				d.lastEventConsumed = true
+				if focused {
+					dialog.form.Focus(DialogControlConfirmButton(0))
+				} else {
+					dialog.form.Focus(DialogControlKeep)
+				}
+				return DashboardActionNone{}
+			case tea.KeyLeft, tea.KeyBackspace:
+				if focused {
+					d.lastEventConsumed = true
+					b.up()
+					return DashboardActionNone{}
+				}
+			}
+		}
+		if focused {
+			return d.handleConfirmationControls(dialog, event)
+		}
+	}
 	if press, ok := event.(tea.KeyPressMsg); ok {
 		letter, modifiers := chat.NormalizeKey(chat.KeyPressCode(press), press.Mod)
 		if modifiers&(tea.ModCtrl|tea.ModAlt) == 0 && chat.IsCharKeyCode(letter) {
@@ -1880,7 +1918,19 @@ func (d *DashboardState) handleConfirmationControls(dialog ConfirmDialog, event 
 		default:
 			d.CancelModal()
 		}
+	case chat.InteractionSelect[DialogControl]:
+		if interaction.ID == DialogControlKeep {
+			dialog.confirmation.(ConfirmationSuspendSession).keep.current().selected = interaction.Index
+		}
+		d.mode = ModeConfirm{&dialog}
 	case chat.InteractionActivate[DialogControl]:
+		if interaction.ID == DialogControlKeep {
+			b := dialog.confirmation.(ConfirmationSuspendSession).keep
+			b.current().selected, _ = dialog.form.Selected(DialogControlKeep)
+			d.mode = ModeConfirm{&dialog}
+			return b.open()
+		}
+
 		if index, ok := interaction.ID.confirmButtonIndex(); ok {
 			return d.activateConfirmationButton(dialog.confirmation, index)
 		}
@@ -2016,6 +2066,9 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 			}
 			switch {
 			case fixable && index == 1:
+				if c.keep != nil {
+					c.keep.stop()
+				}
 				dialog := newConfirmDialog(ConfirmationSuspendSession{
 					SessionID:          c.SessionID,
 					RequestID:          c.RequestID,
@@ -2036,6 +2089,7 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 				CanPrompt:             c.CanPrompt,
 				ChildWarningTitles:    c.ChildWarningTitles,
 				ConfirmingHistoryOnly: true,
+				keep:                  c.keep,
 			})
 			d.mode = ModeConfirm{&dialog}
 			return DashboardActionNone{}

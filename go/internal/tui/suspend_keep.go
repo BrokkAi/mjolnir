@@ -1,0 +1,233 @@
+package tui
+
+import (
+	"context"
+	"time"
+
+	uv "github.com/charmbracelet/ultraviolet"
+
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+)
+
+// The request pointer identifies one generation, even on reopening the same path.
+type DashboardActionListKeep struct {
+	Context         context.Context
+	SessionID, Path string
+	Offset, Limit   uint64
+}
+
+func (*DashboardActionListKeep) isDashboardAction() {}
+
+type keepBrowser struct {
+	sessionID string
+	roots     []core.KeepDir
+	levels    []keepLevel // first level selects a root
+	pending   *DashboardActionListKeep
+	cancel    context.CancelFunc
+}
+
+type keepLevel struct {
+	path, title   string
+	selected      int
+	entries       []wiretypes.ListedEntry
+	seen          map[string]bool
+	offset, total uint64
+	failure       string
+}
+
+func (b *keepBrowser) current() *keepLevel { return &b.levels[len(b.levels)-1] }
+
+func (b *keepBrowser) start() DashboardAction {
+	b.levels = []keepLevel{{}}
+	for i, dir := range b.roots {
+		if name, _ := core.ProjectFileName(dir.Path); len(b.roots) == 1 || name == b.sessionID {
+			b.current().selected = i
+			return b.open()
+		}
+	}
+	return DashboardActionNone{}
+}
+
+func (b *keepBrowser) stop() {
+	if b.pending != nil {
+		b.cancel()
+		b.pending = nil
+	}
+}
+
+func (b *keepBrowser) up() {
+	if len(b.levels) > 1 {
+		b.stop()
+		b.levels = b.levels[:len(b.levels)-1]
+	}
+}
+
+func (b *keepBrowser) open() DashboardAction {
+	l := b.current()
+	var child keepLevel
+	switch {
+	case len(b.levels) == 1:
+		root := b.roots[l.selected]
+		child = keepLevel{path: root.Path, title: root.Title}
+	case l.selected < len(l.entries):
+		entry := l.entries[l.selected]
+		if entry.Kind != wiretypes.ListedKindDirectory {
+			return DashboardActionNone{}
+		}
+		os := core.SshHostOsPosix
+		if core.IsAbsoluteIncludingUNCForSSH(core.SshHostOsWindows, l.path) {
+			os = core.SshHostOsWindows
+		}
+		child = keepLevel{path: core.JoinForSSH(os, l.path, entry.Name), title: l.title + "/" + entry.Name}
+	case b.pending == nil && (l.failure != "" || l.offset < l.total):
+		return b.load()
+	default:
+		return DashboardActionNone{}
+	}
+	b.stop() // Opening a child can interrupt paging in its parent.
+	child.seen = make(map[string]bool)
+	b.levels = append(b.levels, child)
+	return b.load()
+}
+
+func (b *keepBrowser) load() DashboardAction {
+	l := b.current()
+	l.failure = ""
+	ctx, cancel := context.WithCancel(context.Background())
+	b.cancel = cancel
+	b.pending = &DashboardActionListKeep{Context: ctx, SessionID: b.sessionID, Path: l.path, Offset: l.offset, Limit: 30}
+	if l.offset > 0 {
+		b.pending.Limit = 100
+	}
+	return b.pending
+}
+
+func (d *DashboardState) ApplyKeepListing(request *DashboardActionListKeep, page wiretypes.SessionListing, err error) {
+	dialog, ok := d.mode.(ModeConfirm)
+	if !ok {
+		return
+	}
+	c, ok := dialog.confirmation.(ConfirmationSuspendSession)
+	if !ok || c.keep == nil || c.keep.pending != request || c.SessionID != request.SessionID {
+		return
+	}
+	b := c.keep
+	b.stop()
+	l := b.current()
+	if err != nil {
+		l.failure = err.Error()
+		return
+	}
+	// A changing directory can repeat entries. Advance past every returned
+	// slot, including duplicates, so we don't keep asking for the same page.
+	l.offset += uint64(len(page.Entries))
+	l.total = l.offset
+	if page.Total != nil && len(page.Entries) > 0 {
+		l.total = *page.Total
+	}
+	for _, e := range page.Entries {
+		if !l.seen[e.Name] {
+			l.seen[e.Name] = true
+			l.entries = append(l.entries, e)
+		}
+	}
+	l.selected = min(l.selected, b.rows()-1)
+}
+
+func (b *keepBrowser) control() chat.ControlKindChoiceList {
+	return chat.ControlKindChoiceList{Len: b.rows(), Selected: b.current().selected}
+}
+
+func (b *keepBrowser) rows() int {
+	if len(b.levels) == 1 {
+		return len(b.roots)
+	}
+	l := b.current()
+	n := len(l.entries)
+	if n == 0 || b.pending != nil || l.failure != "" || l.offset < l.total {
+		n++
+	}
+	return n
+}
+
+func (b *keepBrowser) row(i, width int) chat.Line {
+	l := b.current()
+	switch {
+	case len(b.levels) == 1:
+		return chat.RawLine(truncateToCells(core.SanitizeTerminalLine(b.roots[i].Title), width, TruncateSummary))
+	case i < len(l.entries):
+		entry := l.entries[i]
+		date := "—"
+		if entry.Modified != nil {
+			if t, err := time.Parse(time.RFC3339, *entry.Modified); err == nil {
+				date = t.Local().Format(time.DateOnly)
+			}
+		}
+		suffix, size := "", ""
+		switch entry.Kind {
+		case wiretypes.ListedKindDirectory:
+			suffix = "/"
+		case wiretypes.ListedKindFile:
+			size = core.FormatBytes(entry.Size)
+		case wiretypes.ListedKindSymlink, wiretypes.ListedKindOther:
+		}
+		const gap, dateWidth, sizeWidth = 2, 10, 12
+		nameWidth := max(width-gap-dateWidth-sizeWidth, 1)
+		name := truncateToCells(core.SanitizeTerminalLine(entry.Name), nameWidth-len(suffix), TruncateSummary) + suffix
+		return chat.RawLine(tableCell(name, nameWidth, false, TruncatePlain) +
+			"  " + tableCell(date, dateWidth, false, TruncatePlain) + tableCell(size, sizeWidth, true, TruncatePlain))
+	case b.pending != nil:
+		return chat.StyledLine(l10n.T("Loading…"), chat.Muted())
+	case l.failure != "":
+		return chat.StyledLine(truncateToCells(l10n.T("Retry")+" · "+core.SanitizeTerminalLine(l.failure), width, TruncateSummary), dialogsWarningStyle())
+	case l.offset < l.total:
+		more := l.total - uint64(len(l.entries))
+		return chat.RawLine(l10n.Count(more, "... and %d more", "... and %d more", more))
+	default:
+		return chat.StyledLine(l10n.T("Empty directory"), chat.Muted())
+	}
+}
+
+const keepVisibleRows = 8
+
+func keepWarning() chat.Paragraph {
+	return dialogsParagraph([]chat.Line{chat.StyledLine(l10n.T("Suspend deletes the keep directory without saving its contents."), dialogsWarningStyle())}).WithWrap(chat.Wrap{Trim: false})
+}
+
+// height is the room render uses when it has all it wants: the warning, the
+// path, the key hint and the list.
+func (b *keepBrowser) height(width int) int {
+	warning := keepWarning()
+	return warning.LineCount(max(width, 1)) + 2 + keepVisibleRows
+}
+
+// Reserve the warning and list above the buttons. Leave at least four
+// lines for the independently scrollable confirmation when space permits.
+func (b *keepBrowser) render(frame *chat.Frame, area uv.Rectangle, form *chat.Dialog[DialogControl]) uv.Rectangle {
+	warning := keepWarning()
+	h := warning.LineCount(max(area.Dx(), 1))
+	if area.Dy() < h+3 {
+		// The list does not fit. Still say what Suspend deletes.
+		h = min(h, area.Dy())
+		area.Max.Y -= h
+		frame.RenderWidget(warning, uv.Rect(area.Min.X, area.Max.Y, area.Dx(), h))
+		return area
+	}
+	rows := min(keepVisibleRows, max(area.Dy()-h-2-4, 1))
+	list := uv.Rect(area.Min.X, area.Max.Y-rows, area.Dx(), rows)
+	area.Max.Y = max(area.Min.Y, list.Min.Y-h-2)
+	frame.RenderWidget(warning, uv.Rect(area.Min.X, list.Min.Y-h-2, area.Dx(), h))
+	l := b.current()
+	path := ".mj/keep/"
+	if len(b.levels) > 1 {
+		path = core.SanitizeTerminalLine(l.title) + "/"
+	}
+	frame.RenderWidget(chat.RawLine(truncateToCells(path, area.Dx(), TruncateSummary)), uv.Rect(area.Min.X, list.Min.Y-2, area.Dx(), 1))
+	frame.RenderWidget(chat.StyledLine(l10n.T("Tab browse · Enter open · ← up"), chat.Muted()), uv.Rect(area.Min.X, list.Min.Y-1, area.Dx(), 1))
+	chat.ChoiceListRenderWindowed(frame, list, b.rows(), l.selected, func(i int) chat.Line { return b.row(i, list.Dx()) }, &form.Form, DialogControlKeep)
+	form.SetListActivation(DialogControlKeep, chat.ListActivationSingleClick)
+	return area
+}

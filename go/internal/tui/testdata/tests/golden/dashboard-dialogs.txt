@@ -59,35 +59,80 @@ action: Suspend { session_id: "session-1", consent: SuspendConsent { interrupt: 
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
 
-=== suspend dialog with keep directories (100x28) ===
+=== suspend dialog with keep directories (80x24) ===
+╭ Workspa                                                             ─────────╮
+│ default                                                                      │
+╰────────  ╭ × Suspend session? ───────────────────────────────────╮           │
+╭ Session  │Session: session-1                                     │           │
+│ Create   │Save a recovery copy and release the environment.      │  conversat│
+│          │You can resume this session later.                     │           │
+│  Priori  │                                                       │           │
+│          │c Cancel  ·  d Discard and suspend                     │           │
+│hel ────  │Suspend deletes the keep directory without saving its  │           │
+│› · ACP   │contents.                                              │  ─────────╯
+│  Idle    │This session/                                          │  ─────────╮
+│  │ No m  │Tab browse · Enter open · ← up                         │           │
+│  │       │report-23.log                    2026-12-23     12.3 KB│  Enter on │
+╰────────  │report-24.log                    2026-12-23     12.3 KB│  ─────────╯
+╭ Targets  │report-25.log                    2026-12-23     12.3 KB│  ── ▁   ▄ ╮
+│  Host /  │evidence/                        2026-12-23            │   machine │
+╰────────  │report-27.log                    2026-12-23     12.3 KB│  ─────────╯
+╭ Profile  │ロ グ  2026-12-23-long-build-rep…  2026-12-23     12.3 KB│  ── ▁   ▄ ╮
+│ANTHROPI  │report-29.log                    2026-12-23     12.3 KB│           │
+│ + refre  │... and 134 more                                       │           │
+│OPENAI    │  Cancel     Discard and suspend                       │           │
+│ + 2 ref  ╰───────────────────────────────────────────────────────╯           │
+╰────────                                                             ─────────╯
+Enter ope                                                             ? palette
+
+=== suspend dialog with keep directories (100x36) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
 │ default                            ≡ ││                                                          │
-╰───────────                                                                                       │
-╭ Sessions ─                                                                                       │
-│ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
-│             │Session: session-1                                                    │             │
-│  Priority   │Save a recovery copy and release the environment.                     │  on.        │
-│             │You can resume this session later.                                    │             │
-│hel ───────  │Suspend deletes the keep directory without saving its contents.       │             │
-│› · ACP pre  │  This session                                                        │             │
-│  Idle  pod  │  Review changes                                                      │             │
-│  │ No mess  │                                                                      │             │
-│  │          │c Cancel  ·  d Discard and suspend                                    │             │
-│             │                                                                      │  ───────────╯
-│             │                                                                      │  ───────────╮
+╰──────────────────────────────────────╯│                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create   Open   Filter: _____________││                                                          │
+│                                      ││                                                          │
+│  Priority                                                                                        │
+│                                                                                                  │
+│hel ───────  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
+│› · ACP pre  │Session: session-1                                                    │             │
+│  Idle  pod  │Save a recovery copy and release the environment.                     │  on.        │
+│  │ No mess  │You can resume this session later.                                    │             │
+│  │          │                                                                      │             │
+│             │c Cancel  ·  d Discard and suspend                                    │             │
 │             │                                                                      │             │
-│             │                                                                      │  o open.    │
-╰───────────  │                                                                      │  ───────────╯
-╭ Targets ▾   │                                                                      │  ──── ▁   ▄ ╮
-│  Host / fl  │                                                                      │  dd machine │
-╰───────────  │                                                                      │  ───────────╯
-╭ Profiles ▾  │  Cancel     Discard and suspend                                      │  ──── ▁   ▄ ╮
-│ANTHROPIC    ╰──────────────────────────────────────────────────────────────────────╯             │
-│ + refreshi                                                                                       │
+│             │Suspend deletes the keep directory without saving its contents.       │             │
+│             │This session/                                                         │             │
+│             │Tab browse · Enter open · ← up                                        │             │
+│             │report-23.log                                   2026-12-23     12.3 KB│             │
+│             │report-24.log                                   2026-12-23     12.3 KB│             │
+│             │report-25.log                                   2026-12-23     12.3 KB│             │
+│             │evidence/                                       2026-12-23            │  ───────────╯
+│             │report-27.log                                   2026-12-23     12.3 KB│  ───────────╮
+│             │ロ グ  2026-12-23-long-build-report.log           2026-12-23     12.3 KB│             │
+│             │report-29.log                                   2026-12-23     12.3 KB│  o open.    │
+╰───────────  │... and 134 more                                                      │  ───────────╯
+╭ Targets ▾   │  Cancel     Discard and suspend                                      │  ──── ▁   ▄ ╮
+│  Host / fl  ╰──────────────────────────────────────────────────────────────────────╯  dd machine │
+╰───────────                                                                            ───────────╯
+╭ Profiles ▾                                                                            ──── ▁   ▄ ╮
+│ANTHROPIC                                                                                         │
+│ + refreshing…                                                                                    │
 │OPENAI                                                                                            │
 │ + 2 refreshing…                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+
+=== suspend dialog with keep directories (80x9) ===
+
+
+           ╭ × Suspend session? ───────────────────────────────────╮
+           │Suspend deletes the keep directory without saving its  │
+           │contents.                                              │
+           │  Cancel     Discard and suspend                       │
+           ╰───────────────────────────────────────────────────────╯
+
+
 
 === suspend dialog with in-progress operation (100x28) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮

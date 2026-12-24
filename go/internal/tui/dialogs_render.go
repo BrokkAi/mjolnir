@@ -1757,17 +1757,6 @@ func (dashboard *DashboardState) confirmationBody(confirmation Confirmation, ses
 	panic(fmt.Sprintf("unknown confirmation %T", confirmation))
 }
 
-func suspendKeepDirs(dirs []core.KeepDir) []chat.Line {
-	if len(dirs) == 0 {
-		return nil
-	}
-	lines := []chat.Line{chat.StyledLine(l10n.T("Suspend deletes the keep directory without saving its contents."), dialogsWarningStyle())}
-	for _, dir := range dirs {
-		lines = append(lines, chat.RawLine("  "+dir.Title))
-	}
-	return lines
-}
-
 // suspendSessionBody is the body of the suspend confirmation.
 func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width int) []chat.Line {
 	warning := dialogsWarningStyle()
@@ -1865,7 +1854,6 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 				))
 			}
 		}
-		lines = append(lines, suspendKeepDirs(preflight.KeepDirs)...)
 	}
 	if warningText, ok := core.DisplayOwningChildrenSuspendWarning(preflight.OwningChildrenToSuspend); ok {
 		lines = append(lines, chat.StyledLine(warningText, warning))
@@ -1929,7 +1917,12 @@ func renderConfirmation(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	if stacked {
 		controlsHeight = len(buttons)
 	}
-	height := popupHeight(&paragraph, 72, nominal, area) + controlsHeight + 2
+	suspend, _ := confirmation.(ConfirmationSuspendSession)
+	keepHeight := 0
+	if suspend.keep != nil {
+		nominal, keepHeight = 0, suspend.keep.height(innerWidth)
+	}
+	height := popupHeight(&paragraph, 72, nominal, area) + keepHeight + controlsHeight + 2
 	popup := centeredModal(frame, surfaces, 72, height, area)
 	inner := dialogsInner(popup)
 	if inner.Dy() == 0 {
@@ -1937,11 +1930,14 @@ func renderConfirmation(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		return
 	}
 	body := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(inner.Dy()-controlsHeight, 0))
+	form := &dialog.form
+	form.BeginFrame()
+	if suspend.keep != nil {
+		body = suspend.keep.render(frame, body, form)
+	}
 	maxScroll := max(min(paragraph.LineCount(max(body.Dx(), 1)), dialogsMaxU16)-body.Dy(), 0)
 	dialog.maxScroll = maxScroll
 	frame.RenderWidget(paragraph.WithScroll(min(dialog.scroll, maxScroll), 0), body)
-	form := &dialog.form
-	form.BeginFrame()
 	errorStyle := chat.Style{}.Foreground(chat.ThemePalette().Error).Bold()
 	titleLine := dismissibleModalTitle(&form.Form, popup, strings.TrimSpace(title), errorStyle, true)
 	frame.RenderWidget(
