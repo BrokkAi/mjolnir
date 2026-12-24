@@ -13,9 +13,9 @@ export interface AttentionBaseline {
   awaiting: ReadonlySet<string>;
 }
 
-/** The sessions whose workers report an item. A decision is stored, so it needs none. */
+/** The sessions whose workers report an item. The daemon stores decisions and answers, and always lists them itself. */
 function reporters(item: PriorityItem): string[] {
-  return item.kind === 'decision' ? [] : [item.session_id, item.target_session_id || item.form?.holder || item.session_id];
+  return item.kind === 'decision' || item.reasons?.includes('answer') ? [] : [item.session_id, item.target_session_id || item.form?.holder || item.session_id];
 }
 
 /**

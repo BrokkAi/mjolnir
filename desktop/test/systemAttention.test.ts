@@ -52,6 +52,7 @@ const question = (group: string, request: string, holder = group): Row => ({
   form: { holder, request_id: request, message: request }, actions: {},
 });
 const answer = (id: string, reply: string): Row => ({ id: `reply:${id}:${reply}`, session_id: id, kind: 'follow_up', reasons: ['answer'], actions: { dismiss: true } });
+const complete = (id: string, reply: string): Row => ({ ...answer(id, reply), reasons: ['work_complete'] });
 const decision = (id: string, sessionId: string): Row => ({ id: `decision:${id}`, session_id: sessionId, kind: 'decision', decision_id: id, actions: { dismiss: true } });
 const card = (item: Row, recommended = 'yes'): Row => ({
   decision_id: item.decision_id, session_id: item.session_id, status: 'open', headline: item.id, options: [{ id: recommended, label: recommended, recommended: true }],
@@ -161,30 +162,30 @@ test('waiting items keep their alert and do not repeat it while workers reconnec
   const app = await desktop();
   const live = [session('s', 'idle'), session('u', 'idle'), session('muted', 'idle')];
   app.list(live, []);
-  const waiting = [question('s', 'q1'), answer('u', 'r1'), question('muted', 'q1'), decision('stored', 's'), decision('answered', 's')];
+  const waiting = [question('s', 'q1'), complete('u', 'r1'), question('muted', 'q1'), decision('stored', 's'), decision('answered', 's'), answer('s', 'dismissed')];
   assert.deepEqual(app.list(live, waiting), ids(...waiting));
   app.restart();
-  // Decisions do not come from a worker, so a missing one was answered.
+  // Decisions and answers do not come from a worker, so a missing one was settled.
   const muted = session('muted', 'unknown', { notifications_ignored: true });
   assert.deepEqual(app.list([...away('s', 'u'), muted], [decision('stored', 's')]), []);
-  assert.deepEqual(app.open(), ids(decision('stored', 's'), question('s', 'q1'), answer('u', 'r1')));
+  assert.deepEqual(app.open(), ids(decision('stored', 's'), question('s', 'q1'), complete('u', 'r1')));
   // Each worker reports; the update was read elsewhere and a second question is new.
   const now = [question('s', 'q1'), question('s', 'q2'), decision('stored', 's')];
   assert.deepEqual(app.list(live, now), ids(question('s', 'q2')));
   assert.deepEqual(app.open(), ids(...now));
 });
 
-test("a sub-agent's question and its parent's answer stay quiet whichever worker reconnects first", async () => {
+test("a sub-agent's question and its parent's finished work stay quiet whichever worker reconnects first", async () => {
   for (const first of ['parent', 'child']) {
     const app = await desktop();
     const live = [session('parent', 'needs_input'), session('child', 'needs_input', { notifications_ignored: true })];
     app.list(live, []);
-    const waiting = [question('parent', 'q1', 'child'), answer('parent', 'r1')];
+    const waiting = [question('parent', 'q1', 'child'), complete('parent', 'r1')];
     assert.deepEqual(app.list(live, waiting), ids(...waiting));
     app.restart();
     assert.deepEqual(app.list(away('parent', 'child'), []), []);
     const half = live.map(row => row.id === first ? row : session(row.id, 'unknown'));
-    assert.deepEqual(app.list(half, first === 'parent' ? [answer('parent', 'r1')] : []), []);
+    assert.deepEqual(app.list(half, first === 'parent' ? [complete('parent', 'r1')] : []), []);
     assert.deepEqual(app.open().sort(), ids(...waiting).sort());
     assert.deepEqual(app.list(live, waiting), []);
   }
