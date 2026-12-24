@@ -1348,6 +1348,25 @@ func TestEc2PreprovisionConfigChangePreservesRecordedSpotTermination(t *testing.
 	if err != nil || !changed {
 		t.Fatalf("reset to paused: changed=%v err=%v", changed, err)
 	}
+	wakes := make(chan string, 4)
+	s.wakes.stop()
+	s.wakes = newEc2ReplacementWakes(s.ctx, time.Hour, func(_ context.Context, target string, _ bool) {
+		select {
+		case wakes <- target:
+		default:
+		}
+	})
+	if err := s.runStartupRecovery(t.Context()); err != nil {
+		t.Fatalf("startup recovery: %v", err)
+	}
+	select {
+	case target := <-wakes:
+		if target != "spot" {
+			t.Fatalf("startup woke %q, want spot", target)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("startup did not wake paused replacement with recorded Spot loss after config change")
+	}
 	rechecked, handled, err := s.recheckPausedStandby(t.Context(), pausedRow)
 	if err != nil || !handled || rechecked.Phase != core.Ec2ReplacementPhaseFencing {
 		t.Fatalf("expected recheckPausedStandby to fence on recorded Spot loss after config change, got phase=%s handled=%v err=%v", rechecked.Phase, handled, err)

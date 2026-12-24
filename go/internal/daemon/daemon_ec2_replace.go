@@ -472,8 +472,18 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 		return err
 	}
 	for _, row := range attention {
-		if activeRecords[row.OldOperation] && configured[row.OldOperation] == row.TargetName && row.PausedBeforeFencing() {
-			toWake[row.TargetName] = struct{}{}
+		if activeRecords[row.OldOperation] && row.PausedBeforeFencing() {
+			wake := configured[row.OldOperation] == row.TargetName
+			if !wake {
+				terminated, e := store.IsEc2OperationTerminated(row.OldOperation)
+				if e != nil {
+					return e
+				}
+				wake = terminated
+			}
+			if wake {
+				toWake[row.TargetName] = struct{}{}
+			}
 		}
 		if row.LastError == nil || *row.LastError == "" {
 			continue
