@@ -1,14 +1,7 @@
 import type { FailureIdentity, SessionRow } from '../../../web/src/api/types.ts';
 
-/** What an alert was raised for. */
-export interface AttentionEntry {
-  /** The session's own failure or newest update; null when only a question waits. */
-  own: string | null;
-  /** The question shown, which the session or a sub-agent of it asked. */
-  question?: string;
-}
-
-export type AttentionBaseline = ReadonlyMap<string, AttentionEntry>;
+/** What each open alert shows, by session or decision. */
+export type AttentionBaseline = ReadonlyMap<string, string>;
 
 /**
  * The list to compare and show, given the one before it. After a daemon restart
@@ -28,18 +21,12 @@ export function withHeldAttention(
 }
 
 /**
- * The entries with something new since the list before, which may come from an
- * earlier daemon process: item identities are stored, so they survive a restart.
- * An item that cleared is not news about the others. A missing baseline is the
- * first list, not a set of new alerts.
+ * The entries that differ from the list before, which may come from an earlier
+ * daemon process: item identities are stored, so they survive a restart. A
+ * missing baseline is the first list, not a set of new alerts.
  */
 export function changedAttention(previous: AttentionBaseline | null, entries: AttentionBaseline): string[] {
-  if (!previous) return [];
-  return [...entries].filter(([id, entry]) => {
-    const before = previous.get(id);
-    return !before || (entry.own !== null && entry.own !== before.own) ||
-      (entry.question !== undefined && entry.question !== before.question);
-  }).map(([id]) => id);
+  return previous ? [...entries].filter(([id, value]) => previous.get(id) !== value).map(([id]) => id) : [];
 }
 
 export interface DecisionOfferControls {

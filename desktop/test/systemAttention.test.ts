@@ -105,6 +105,8 @@ async function desktop() {
   return {
     errors, sent,
     urgent: () => urgent,
+    /** What the newest alert for a session says. */
+    shown(id: string) { const { category, body } = alerts.findLast(item => item.sessionId === id)!; return { category, body }; },
     /** Show one daemon list and return what alerted. */
     list(incarnation: string, rows: Row[], cards: Row[] = []): string[] {
       const before = alerts.length;
@@ -213,24 +215,29 @@ test("a parent's own failure alerts while the sub-agent that asked is still reco
 test("a parent's own news alerts at once while the sub-agent that asked is still reconnecting", async () => {
   const app = await desktop();
   const child = session('child', 'needs_input', { notifications_ignored: true });
-  const ids = ['news', 'asks', 'same'];
+  const ids = ['news', 'asks'];
   app.list('a', [...ids.map(id => session(id, 'working')), child]);
   assert.deepEqual(app.list('a', [...ids.map(id => asked(id, 4)), child]), ids);
   app.list('b', [...ids, 'child'].map(id => session(id, 'unknown')));
-  const reconnected = [update('news', 5), question('asks', 'own'), update('same', 4), session('child', 'unknown')];
+  const reconnected = [update('news', 5), question('asks', 'own'), session('child', 'unknown')];
   assert.deepEqual(app.list('b', reconnected), ['news', 'asks']);
   assert.deepEqual(app.list('b', reconnected), []);
   assert.deepEqual(app.urgent(), ids);
 });
 
-test('an item that clears does not make the one that stays alert again', async () => {
+test('an alert is replaced when one of the two items it covers clears', async () => {
   const app = await desktop();
   const child = session('child', 'needs_input', { notifications_ignored: true });
   app.list('a', [session('answered', 'working'), session('read', 'working'), child]);
   assert.deepEqual(app.list('a', [asked('answered', 4), asked('read', 4), child]), ['answered', 'read']);
+  assert.deepEqual(app.shown('answered'), { category: 'ready', body: 'q1' });
   app.list('b', ['answered', 'read', 'child'].map(id => session(id, 'unknown')));
-  assert.deepEqual(app.list('b', [update('answered', 4), question('read', 'q1', 'child'), child]), []);
-  assert.deepEqual(app.list('b', [update('answered', 5), question('read', 'q2', 'child'), child]), ['answered', 'read']);
+  // The session stays listed, so only a new alert takes the answered question off the screen.
+  const now = [update('answered', 4), question('read', 'q1', 'child'), child];
+  assert.deepEqual(app.list('b', now), ['answered', 'read']);
+  assert.deepEqual(app.shown('answered'), { category: 'completed', body: 'The session needs you.' });
+  assert.deepEqual(app.shown('read'), { category: 'ready', body: 'q1' });
+  assert.deepEqual(app.list('b', now), []);
 });
 
 test('Mute is refused once its item has cleared, even before the page draws the new list', async () => {

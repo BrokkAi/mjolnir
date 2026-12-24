@@ -19,7 +19,7 @@ test('mute acts only on alerts that remain visible', () => {
 test('a decision whose controls change updates its alert once and review check-ins never offer Dismiss', () => {
   const card = { kind: 'decision', options: [{ id: 'a' }] };
   assert.deepEqual(decisionOfferControls(card), { canReply: true, canDismiss: true });
-  const list = (shown: typeof card) => new Map([['d1', { own: decisionAttentionIdentity(shown) }]]);
+  const list = (shown: typeof card) => new Map([['d1', decisionAttentionIdentity(shown)]]);
   assert.deepEqual(changedAttention(null, list(card)), []);
   assert.deepEqual(changedAttention(list(card), list(card)), []);
   const recommended = { ...card, options: [{ id: 'a', recommended: true }] };

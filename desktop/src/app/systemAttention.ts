@@ -9,7 +9,7 @@ import { useSessionStore } from '@/stores/useSessionStore';
 import { parseReviewerQuestionId, useUiStore } from '@/stores/useUiStore';
 import type { SessionRow } from '@/api/types';
 import { badgeImage } from './badge';
-import { changedAttention, decisionAttentionIdentity, decisionOfferControls, muteDisposition, failureIsCurrent, withHeldAttention, type AttentionBaseline, type AttentionEntry } from './attentionModel';
+import { changedAttention, decisionAttentionIdentity, decisionOfferControls, muteDisposition, failureIsCurrent, withHeldAttention, type AttentionBaseline } from './attentionModel';
 import { countsDecisionCard, isSuspending } from './model';
 import { bridge, type AttentionContext, type NotificationAction } from './bridge';
 import { openPriority } from './sessionNavigation';
@@ -23,21 +23,18 @@ function foregroundRelevant(sessionId: string): boolean {
   );
 }
 
-/** The sessions whose alerts are open, given those before, and what each alert is about. */
+/** The sessions whose alerts are open, given those before, and what each alert shows. */
 function openAttention(previous: AttentionBaseline | null, rows: Record<string, SessionRow>): AttentionBaseline {
-  const current = new Map(attentionSessions(Object.values(rows)).map((row): [string, AttentionEntry] => {
+  const current = new Map(attentionSessions(Object.values(rows)).map((row): [string, string] => {
     const card = row.notification_card;
     const form = card?.form;
-    const own = [
+    return [row.id, JSON.stringify([
       // A live failure, such as a lost worker, has no recorded identity.
       failureDismissalTarget(row) ?? (card ? null : row.attention),
-      card?.dismissal ?? null, card?.entries.at(-1)?.completed_ordinal ?? null,
-    ];
-    return [row.id, {
-      own: own.some(part => part !== null) ? JSON.stringify(own) : null,
+      card?.dismissal, card?.entries.at(-1)?.completed_ordinal,
       // A reviewer's question is named through its parent while its own worker is away.
-      question: form ? JSON.stringify([card.holder ?? row.id, parseReviewerQuestionId(form.request_id)?.inner ?? form.request_id, form.raised_at_ms]) : undefined,
-    }];
+      form && [card.holder ?? row.id, parseReviewerQuestionId(form.request_id)?.inner ?? form.request_id, form.raised_at_ms],
+    ])];
   }));
   return withHeldAttention(previous, current, rows);
 }
@@ -177,7 +174,7 @@ export function useSystemAttention(): void {
     if (auth !== 'signed_in' || stream !== 'live' || !cursor || !cardsCursor ||
         cursor.incarnation !== cardsCursor.incarnation || cursor.sequence !== cardsCursor.sequence) return;
     const decisions = cards.filter(card => countsDecisionCard(card, rows[card.session_id]));
-    const next = new Map(decisions.map(card => [card.decision_id, { own: decisionAttentionIdentity(card) }]));
+    const next = new Map(decisions.map(card => [card.decision_id, decisionAttentionIdentity(card)]));
     const changed = new Set(changedAttention(seenDecisions.current, next));
     for (const card of decisions) {
       if (!changed.has(card.decision_id)) continue;
