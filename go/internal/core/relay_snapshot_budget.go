@@ -291,6 +291,12 @@ func ClampObservation(observation RelayObservation, budget int) (RelayObservatio
 			line.Words = nil
 			return ClampObservation(line, budget)
 		}
+	case RelayObservationElicitationRequested:
+		if line.Words != nil {
+			slog.Warn("recorded an oversized question in English only", "original", size)
+			line.Words = nil
+			return ClampObservation(line, budget)
+		}
 	default:
 	}
 	// Only an observation that really has to shrink pays for the JSON tree

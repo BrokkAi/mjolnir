@@ -5753,6 +5753,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "Choose a replacement": {
+      "in": [
+        "internal/worker/acp_session_config.go"
+      ]
+    },
     "Choose a setup and also make it the default for other new projects": {
       "in": [
         "internal/cli/go.go"
@@ -12991,6 +12996,11 @@
     "Pick up a recent project, or find another on GitHub or by URL or path.": {
       "in": [
         "internal/tui/wizards_projects.go"
+      ]
+    },
+    "Pick what this session should use from now on. Declining keeps the current configuration.": {
+      "in": [
+        "internal/worker/acp_session_config.go"
       ]
     },
     "Pin as preferred": {
