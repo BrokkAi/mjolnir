@@ -19,7 +19,7 @@ func TestBackgroundUpgradeRecheckAdmitsAnUnverifiedDisconnectedSession(t *testin
 			Env(child, "1").
 			Env("MJ_INSTANCE", "background-recheck-unverified").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 

@@ -13,7 +13,7 @@ import (
 func TestWindowsBareSSHOrphanScanUsesPinnedHelper(t *testing.T) {
 	const marker = "MJ_TEST_WINDOWS_RECOVERY_SCAN"
 	if os.Getenv(marker) == "" {
-		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run()
+		targets.NewIsolatedTest(targets.TestName("controller::tests", t.Name())).IsolatedStore(t.TempDir()).Env(marker, "1").Run(t)
 		return
 	}
 	installIsolatedWriter(t)

@@ -3575,7 +3575,7 @@ func TestMoveCloseIntentMigrationPreservesOlderColumnWrites(t *testing.T) {
 		targets.NewIsolatedTest(targets.TestName("store::database::schema::reader_tests", name)).
 			IsolatedStore(directory).
 			Env(child, "1").
-			Run()
+			Run(t)
 		return
 	}
 	path := filepath.Join(core.CurrentDataLayout().Root(), "move-close-compat.sqlite3")
@@ -3656,7 +3656,7 @@ func TestCreateIntentMigrationKeepsOlderWritersWorkingAndSettlesWithTheSession(t
 		targets.NewIsolatedTest(targets.TestName("store::database::schema::reader_tests", name)).
 			IsolatedStore(directory).
 			Env(child, "1").
-			Run()
+			Run(t)
 		return
 	}
 	path := filepath.Join(core.CurrentDataLayout().Root(), "create-intent-compat.sqlite3")
@@ -4461,7 +4461,7 @@ func TestOperatorAwayMigrationRefusesPreviousReadersAndWriters(t *testing.T) {
 			"TestOperatorAwayMigrationRefusesPreviousReadersAndWriters")).
 			Env(child, "1").
 			IsolatedStore(directory).
-			Run()
+			Run(t)
 		return
 	}
 	root := t.TempDir()

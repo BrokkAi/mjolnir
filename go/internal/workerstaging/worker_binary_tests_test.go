@@ -131,7 +131,7 @@ func TestLocalWorkersInTheDaemonImageUseManagedHarnessesAndSeedEnvironment(t *te
 		targets.NewIsolatedTest(targets.TestName(testsModule, "TestLocalWorkersInTheDaemonImageUseManagedHarnessesAndSeedEnvironment")).
 			Env(child, "1").
 			Env(core.DaemonContainerEnv, "test-daemon").
-			Run()
+			Run(t)
 		return
 	}
 
@@ -259,7 +259,7 @@ func TestAStaleWorkerBinaryOverrideFailsInsteadOfFallingBack(t *testing.T) {
 			Env(child, "1").
 			Env("MJ_WORKER_BINARY", worker).
 			Env("MJ_WORKER_DIR", workers).
-			Run()
+			Run(t)
 		return
 	}
 	cache := core.CurrentDataLayout().PinnedWorkersDir()
@@ -289,7 +289,7 @@ func TestStalePinsAreReResolved(t *testing.T) {
 			Env(child, "1").
 			Env("MJ_WORKER_DIR", workers).
 			EnvRemove("MJ_WORKER_BINARY").
-			Run()
+			Run(t)
 		return
 	}
 	selected, err := WorkerBinaryPrerequisiteForArch("x86_64")

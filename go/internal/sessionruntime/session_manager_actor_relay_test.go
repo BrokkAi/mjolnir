@@ -752,7 +752,7 @@ func TestReconnectRetriesSubagentAdmissionAfterLostOpenReply(t *testing.T) {
 			Env(child, "1").
 			Env(core.DropAdmissionOpenReply, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -823,7 +823,7 @@ func TestReconnectRetriesMessageOnlyAdmissionAfterLostOpenReply(t *testing.T) {
 			Env(child, "1").
 			Env(core.DropAdmissionOpenReply, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
