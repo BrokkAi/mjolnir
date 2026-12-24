@@ -72,18 +72,37 @@ const terminalEventBuffer = 256
 // success without taking effect.
 const terminalInputStopWait = 500 * time.Millisecond
 
-// terminalGuard owns the terminal while a dashboard runs.
+// terminalExitWait is how long a forced exit waits for the terminal to be
+// restored before it leaves the rest undone. The restore stops the input
+// reader first, which may take terminalInputStopWait by itself, so the wait is
+// that long again for the writes. They take no time unless the terminal has
+// stopped accepting output.
+const terminalExitWait = 2 * terminalInputStopWait
+
+// terminalGuard owns the terminal while a dashboard runs. The dashboard's
+// loop calls it, except for closeForExit.
 type terminalGuard struct {
 	// noticeOwnership keeps notices off stderr for the whole life of the
 	// guard: claimed before raw mode is enabled, released after the terminal
 	// is restored.
 	noticeOwnership     *terminalNoticeOwnership
 	keyboardEnhancement bool
+
+	console uv.Console
+
+	// mu is held for each write to the terminal and while the terminal is
+	// given back, so nothing is written during the restore or after it. A
+	// frame is rendered without it, and then written whole. It guards title
+	// and closed.
+	mu sync.Mutex
 	// title is the window title last written, so it is only rewritten when
 	// it changes and cleared on exit only if it was ever set.
 	title *string
-
-	console uv.Console
+	// closed is whether the terminal has been given back.
+	closed bool
+	// rawModeLeft keeps the two that may turn raw mode off, the restore and a
+	// forced exit that stopped waiting for it, from doing so at once.
+	rawModeLeft sync.Once
 
 	// renderer diffs screen onto the terminal. Its output waits in pending
 	// until draw wraps it in a synchronized update and writes it at once.
@@ -97,8 +116,7 @@ type terminalGuard struct {
 	cursorKnown     bool
 	cursorIsVisible bool
 
-	input     *terminalInput
-	closeOnce sync.Once
+	input *terminalInput
 }
 
 // terminalGuardEnter takes the terminal (TerminalGuard::enter) on this
@@ -186,8 +204,19 @@ func enterTerminalGuard(console uv.Console, askBackground func(uv.Console)) (gua
 	return g, nil
 }
 
-// write sends s to the terminal in one write.
+// write sends s to the terminal in one write, or drops it once the terminal
+// has been given back.
 func (g *terminalGuard) write(s string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.writeLocked(s)
+}
+
+// writeLocked is write for a caller that holds mu.
+func (g *terminalGuard) writeLocked(s string) error {
+	if g.closed {
+		return nil
+	}
 	_, err := io.WriteString(g.console.Writer(), s)
 	return err
 }
@@ -267,7 +296,7 @@ func (g *terminalGuard) draw(render func(*chat.Frame)) error {
 	// The update ends even when the frame failed, or a supporting terminal
 	// keeps showing the old screen until it times the update out.
 	g.pending.WriteString(endSynchronizedUpdate)
-	if _, err := g.console.Writer().Write(g.pending.Bytes()); err != nil {
+	if err := g.write(g.pending.String()); err != nil {
 		return l10n.Errorf("draw the terminal frame: %w", err)
 	}
 	return nil
@@ -285,10 +314,12 @@ func (g *terminalGuard) ringBell() error {
 
 // setTitle sets the terminal window title, writing only when it changed.
 func (g *terminalGuard) setTitle(title string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	if g.title != nil && *g.title == title {
 		return nil
 	}
-	if err := g.write(setTitleSequence(title)); err != nil {
+	if err := g.writeLocked(setTitleSequence(title)); err != nil {
 		return l10n.Errorf("set the terminal title: %w", err)
 	}
 	g.title = &title
@@ -315,37 +346,76 @@ func (g *terminalGuard) copyToTerminalClipboard(text string) error {
 // again. Closing again does nothing, and a guard that never took the
 // terminal has nothing to restore.
 func (g *terminalGuard) close() {
-	g.closeOnce.Do(func() {
-		if g.console == nil {
-			if g.noticeOwnership != nil {
-				g.noticeOwnership.Close()
-			}
-			return
-		}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.restoreLocked()
+}
+
+// closeForExit restores the terminal for a process that is about to exit
+// whatever its loop is doing. Any goroutine may call it, once, and must then
+// end the process.
+//
+// It keeps mu, so the loop stops at its next write or close. The loop can
+// neither draw over the restored terminal nor report an exit of its own,
+// because every way out of the loop closes the terminal first.
+//
+// A write the terminal does not accept holds mu for as long as it blocks. The
+// exit does not wait for that: it turns raw mode off, which needs no output,
+// and gives up on the rest, which the terminal would not accept either.
+func (g *terminalGuard) closeForExit() {
+	restored := make(chan struct{})
+	go func() {
+		g.mu.Lock()
+		g.restoreLocked()
+		close(restored)
+	}()
+	select {
+	case <-restored:
+	case <-time.After(terminalExitWait):
+		g.leaveRawMode()
+		slog.Warn("the terminal accepted no output, so the forced exit only turned its raw mode off")
+	}
+}
+
+// restoreLocked gives the terminal back, unless that is already done. The
+// caller holds mu.
+func (g *terminalGuard) restoreLocked() {
+	if g.closed {
+		return
+	}
+	if g.console != nil {
 		// Nothing may read the terminal while its modes change back.
 		g.input.stop()
 		// A title this process set would otherwise outlive it in the tab.
 		if g.title != nil {
-			if err := g.write(setTitleSequence("")); err != nil {
+			if err := g.writeLocked(setTitleSequence("")); err != nil {
 				slog.Warn("could not clear the terminal title", "error", err)
 			}
 		}
 		if g.keyboardEnhancement {
-			if err := g.write(keyboardEnhancementPop); err != nil {
+			if err := g.writeLocked(keyboardEnhancementPop); err != nil {
 				slog.Warn("could not restore terminal keyboard enhancement flags", "error", err)
 			}
 		}
-		if err := g.write(disableBracketedPaste + disableMouseCapture + leaveAlternateScreen); err != nil {
+		if err := g.writeLocked(disableBracketedPaste + disableMouseCapture + leaveAlternateScreen); err != nil {
 			slog.Warn("could not restore terminal screen and input modes", "error", err)
 		}
-		if err := g.console.Restore(); err != nil {
-			slog.Warn("could not disable terminal raw mode", "error", err)
-		}
-		if err := g.write(ansi.ShowCursor); err != nil {
+		g.leaveRawMode()
+		if err := g.writeLocked(ansi.ShowCursor); err != nil {
 			slog.Warn("could not show terminal cursor", "error", err)
 		}
-		if g.noticeOwnership != nil {
-			g.noticeOwnership.Close()
+	}
+	if g.noticeOwnership != nil {
+		g.noticeOwnership.Close()
+	}
+	g.closed = true
+}
+
+// leaveRawMode puts the terminal's own input and output modes back.
+func (g *terminalGuard) leaveRawMode() {
+	g.rawModeLeft.Do(func() {
+		if err := g.console.Restore(); err != nil {
+			slog.Warn("could not disable terminal raw mode", "error", err)
 		}
 	})
 }

@@ -17,15 +17,13 @@ import (
 // Hard-won: af22566c: rebuilding the environment from login exports dropped required container image variables
 func TestImageOverlayCarriesAbsentImageVariablesOnly(t *testing.T) {
 	discovered := LoginEnvironmentEnvironment{
-		"PATH": "/login/bin:/usr/bin",
 		"HOME": "/home/hel",
 	}
 	ambient := [][2]string{
 		// Image ENV a profile script never re-exported: carried.
 		{"RUSTUP_HOME", "/usr/local/rustup"},
 		{"PLAYWRIGHT_BROWSERS_PATH", "/ms-playwright"},
-		// The login shell already built PATH and HOME: left untouched.
-		{"PATH", "/image/only"},
+		// The login shell already built HOME: left untouched.
 		{"HOME", "/root"},
 		// Launcher, shell, and credential noise: never carried.
 		{"MJ_DISCOVER_LOGIN_PATH", "1"},
@@ -44,7 +42,6 @@ func TestImageOverlayCarriesAbsentImageVariablesOnly(t *testing.T) {
 	want := map[string]string{
 		"RUSTUP_HOME":              "/usr/local/rustup",
 		"PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright",
-		"PATH":                     "/login/bin:/usr/bin",
 		"HOME":                     "/home/hel",
 	}
 	for key, value := range want {

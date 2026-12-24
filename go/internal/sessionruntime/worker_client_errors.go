@@ -23,9 +23,11 @@ type RelayEventPage struct {
 // RelayCatchUp is the first page of a catch-up and the fixed frontier it
 // runs to.
 type RelayCatchUp struct {
-	State     core.SharedSnapshot[core.RelayOperationalState]
-	Frontier  core.RelayCursor
-	FirstPage RelayEventPage
+	State core.SharedSnapshot[core.RelayOperationalState]
+	// StateArrivedAtMs is client.RelayAttachment.StateArrivedAtMs of State.
+	StateArrivedAtMs *int64
+	Frontier         core.RelayCursor
+	FirstPage        RelayEventPage
 }
 
 // RelayRejected is the relay's own protocol error returned for a request.

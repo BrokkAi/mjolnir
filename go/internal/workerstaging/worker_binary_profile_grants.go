@@ -30,11 +30,37 @@ import (
 // relative to the project, and when it is not known to be about a path. A file
 // with nothing to leave out is not written.
 func OmitProfilePathGrants(harness core.HarnessKind, home string, backend *core.TargetsTargetLocator) ([]string, error) {
+	removed, err := omitFromProfile(profileGrantFiles(harness, backend.HostOS()), "path rules", home, backend)
+	slices.Sort(removed)
+	return slices.Compact(removed), err
+}
+
+// OmitProfileFolderTrust removes from a session's staged profile the trust
+// given to folders of this machine, and returns how many entries it left out.
+//
+// A trusted folder's own settings, hooks and MCP servers can take effect, and
+// on any other target the same path is a folder nobody trusted. A session on
+// this machine itself keeps the trust, as it keeps path grants. A refusal to
+// trust a folder stays.
+//
+// The session's own project needs no entry in return: no harness asks for
+// trust over ACP. codex-acp and Muse trust the project themselves. Claude
+// ignores the project's own `permissions.allow` rules without trust, and
+// Copilot its MCP servers, which is what they do in any folder that is new to
+// them (checked with the pinned versions, #2251).
+func OmitProfileFolderTrust(harness core.HarnessKind, home string, backend *core.TargetsTargetLocator) (int, error) {
+	removed, err := omitFromProfile(profileTrustFiles(harness), "folder trust", home, backend)
+	return len(removed), err
+}
+
+// omitFromProfile leaves one kind of setting out of the staged files, unless
+// the session runs on the machine the profile belongs to.
+func omitFromProfile(files []profileGrantFile, setting, home string, backend *core.TargetsTargetLocator) ([]string, error) {
 	if backend.Kind == core.TargetsTargetLocatorLocalBare {
 		return nil, nil
 	}
 	var removed []string
-	for _, file := range profileGrantFiles(harness, backend.HostOS()) {
+	for _, file := range files {
 		path := filepath.Join(home, filepath.FromSlash(file.path))
 		data, err := os.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) || err == nil && len(bytes.TrimSpace(data)) == 0 {
@@ -47,7 +73,7 @@ func OmitProfilePathGrants(harness core.HarnessKind, home string, backend *core.
 		}
 		if err != nil {
 			// The harness may read a file Mjolnir cannot, or start without it.
-			slog.Warn("could not read the path rules of a profile's file, so the session gets it unchanged", "file", file.path, "error", err)
+			slog.Warn("could not read a profile's file to leave out settings written for this machine, so the session gets it unchanged", "file", file.path, "setting", setting, "error", err)
 			continue
 		}
 		if len(omitted) == 0 {
@@ -58,12 +84,11 @@ func OmitProfilePathGrants(harness core.HarnessKind, home string, backend *core.
 		}
 		removed = append(removed, omitted...)
 	}
-	slices.Sort(removed)
-	return slices.Compact(removed), nil
+	return removed, nil
 }
 
-// profileGrantFile is one staged file that can grant access to paths. omit
-// returns its text without those grants, and their paths.
+// profileGrantFile is one staged file that can grant access to paths or trust
+// folders. omit returns its text without those entries, and names each one.
 type profileGrantFile struct {
 	path string
 	omit func(data []byte) (output []byte, omitted []string, err error)
@@ -135,6 +160,50 @@ func profileGrantFiles(harness core.HarnessKind, hostOS core.SshHostOs) []profil
 		return []profileGrantFile{{harness.StagedUserPath(core.DshSdkPatchFile), omitDshWritableRoots}}
 	case core.HarnessKindMuse, core.HarnessKindMuseNative, core.HarnessKindMcode:
 		// No setting of these is known to grant access to a path.
+	}
+	return nil
+}
+
+// profileTrustFiles lists where each harness keeps the folders a person
+// trusted, among the files staging copies. The other harnesses keep trust in
+// files it does not copy, or have none.
+func profileTrustFiles(harness core.HarnessKind) []profileGrantFile {
+	anyPath := func(_ string, entry any) string { return fmt.Sprint(entry) }
+	switch harness {
+	case core.HarnessKindCodex:
+		return []profileGrantFile{{"config.toml", editTOML(omitCodexFolderTrust)}}
+	case core.HarnessKindClaude:
+		// The rest of a project's entry is not trust: its MCP servers, for
+		// example, are the person's own.
+		return []profileGrantFile{{".claude.json", omitFromJSON([]pathGrants{
+			{[]string{"projects", "*"}, func(key string, value any) string {
+				if value == true && (key == "hasTrustDialogAccepted" || key == "hasClaudeMdExternalIncludesApproved") {
+					return key
+				}
+				return ""
+			}},
+		})}}
+	case core.HarnessKindCopilot:
+		// Copilot reads both spellings.
+		return []profileGrantFile{{"config.json", omitFromJSON([]pathGrants{
+			{[]string{"trustedFolders"}, anyPath},
+			{[]string{"trusted_folders"}, anyPath},
+		})}}
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
+		return []profileGrantFile{{"trust.json", omitFromJSON([]pathGrants{
+			{[]string{"projects"}, func(path string, entry any) string {
+				if project, _ := entry.(map[string]any); project["decision"] == "trusted" {
+					return path
+				}
+				return ""
+			}},
+		})}}
+	case core.HarnessKindAntigravity:
+		return []profileGrantFile{{"antigravity-cli/settings.json", omitFromJSON([]pathGrants{
+			{[]string{"trustedWorkspaces"}, anyPath},
+		})}}
+	case core.HarnessKindDsh, core.HarnessKindGrok, core.HarnessKindKimi, core.HarnessKindMcode,
+		core.HarnessKindOpenCode, core.HarnessKindVibe:
 	}
 	return nil
 }
@@ -578,6 +647,25 @@ func omitCodexPathGrants(config map[string]any, hostOS core.SshHostOs) []string 
 			removed = append(removed, fmt.Sprint(root))
 		}
 		delete(sandbox, "writable_roots")
+	}
+	return removed
+}
+
+// omitCodexFolderTrust leaves out the trust of each project, and a project
+// that has no other setting. One marked untrusted stays.
+func omitCodexFolderTrust(config map[string]any) []string {
+	projects, _ := config["projects"].(map[string]any)
+	var removed []string
+	for path, value := range projects {
+		project, _ := value.(map[string]any)
+		if project["trust_level"] != "trusted" {
+			continue
+		}
+		removed = append(removed, path)
+		delete(project, "trust_level")
+		if len(project) == 0 {
+			delete(projects, path)
+		}
 	}
 	return removed
 }

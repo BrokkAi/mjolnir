@@ -370,33 +370,74 @@ func TestAWorkersHoldSurvivesClockSkew(t *testing.T) {
 // A worker that sends its time with each attach answer has its harness clock
 // read on this host's clock, so the time since the harness last sent anything
 // is the same however far apart the two clocks are.
-func TestHarnessSilenceSurvivesClockSkew(t *testing.T) {
+func TestActivityTimesSurviveClockSkew(t *testing.T) {
 	const silentMs = 5 * 60 * 1000
+	// withStarts is state with everything that can be running begun at at.
+	withStarts := func(state core.RelayOperationalState, at int64) core.RelayOperationalState {
+		state.ActivePrompt = &core.ActiveRelayPrompt{CommandID: "prompt", StartedAtMs: at}
+		state.HarnessTurn = &core.HarnessTurn{StartedAtMs: at}
+		// Not a start: a deadline, moved by the same amount.
+		state.CapacityRetry = &core.CapacityRetry{Attempt: 1, RetryAtMs: at}
+		state.ActivityTurnStartedAtMs = &at
+		state.CurrentStepStartedAtMs = &at
+		state.ForegroundToolStartedAtMs = &at
+		state.ToolsInFlight = []core.InFlightToolCall{{ToolCallID: "tool", StartedAtMs: at}}
+		state.BackgroundCommands = []core.BackgroundCommand{{ID: "task", StartedAtMs: at}}
+		state.ActiveAgentTerminals = []core.ActiveAgentTerminal{{TerminalID: "terminal", StartedAtMs: at}}
+		state.ActiveUserShells = []core.ActiveUserShell{{CommandID: "shell", StartedAtMs: &at}, {CommandID: "queued"}}
+		return state
+	}
+	starts := func(state core.RelayOperationalState) map[string]int64 {
+		activity := state.ActivityState()
+		times := map[string]int64{
+			"prompt": state.ActivePrompt.StartedAtMs, "harness turn": state.HarnessTurn.StartedAtMs,
+			"retry deadline": state.CapacityRetry.RetryAtMs,
+			"retained turn":  *state.ActivityTurnStartedAtMs, "step": *state.CurrentStepStartedAtMs,
+			"foreground tool": *state.ForegroundToolStartedAtMs, "tool": state.ToolsInFlight[0].StartedAtMs,
+			"background": state.BackgroundCommands[0].StartedAtMs, "terminal": state.ActiveAgentTerminals[0].StartedAtMs,
+			"shell": *state.ActiveUserShells[0].StartedAtMs, "activity": *activity.LastKnownState().StartedAtMs,
+		}
+		if state.ActiveUserShells[1].StartedAtMs != nil {
+			t.Fatal("a shell that has not started was given a start")
+		}
+		return times
+	}
 	digest := "state"
-	for _, skew := range []time.Duration{0, 20 * time.Minute, -20 * time.Minute} {
+	for _, skew := range []time.Duration{0, time.Hour, -time.Hour} {
 		relay := &RelayClient{protocolVersion: core.RelayProtocolVersion}
 		workerNow := time.Now().Add(skew).UnixMilli()
 		last := workerNow - silentMs
 		for _, activity := range []core.ActivityState{
-			{Kind: core.ActivityStateTurn, LastActivityAtMs: &last},
-			{Kind: core.ActivityStateUnknown, LastKnown: &core.ActivityState{Kind: core.ActivityStateTurn, LastActivityAtMs: &last}},
+			{Kind: core.ActivityStateTurn, StartedAtMs: &last, LastActivityAtMs: &last},
+			{Kind: core.ActivityStateUnknown, LastKnown: &core.ActivityState{Kind: core.ActivityStateTurn, StartedAtMs: &last, LastActivityAtMs: &last}},
 			// A worker that publishes no classification leaves it to the facts.
 			{},
 		} {
 			answer := core.RelayResponsePayloadAttached{
-				State: core.RelayOperationalState{Execution: core.RelayExecutionStateRunning, HarnessTurn: &core.HarnessTurn{StartedAtMs: last},
-					LastACPActivityAtMs: &last, Activity: activity},
+				State: withStarts(core.RelayOperationalState{Execution: core.RelayExecutionStateRunning,
+					LastACPActivityAtMs: &last, Activity: activity}, last),
 				ThroughDigest: "digest", StateDigest: &digest, WorkerTimeMs: &workerNow,
 			}
-			attachment, err := relay.decodeAttachment(relay.attachRequest(0, "digest"), smReply(answer))
+			reply := smReply(answer)
+			attachment, err := relay.decodeAttachment(relay.attachRequest(0, "digest"), reply)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if last != workerNow-silentMs {
-				t.Fatal("reading the answer changed it")
+			if at := attachment.StateArrivedAtMs; at == nil || *at != reply.receivedMs {
+				t.Fatalf("skew %v: the state arrived at %v, want %d", skew, at, reply.receivedMs)
+			}
+			for name, at := range starts(answer.State) {
+				if at != workerNow-silentMs {
+					t.Fatalf("reading the answer changed its %s", name)
+				}
 			}
 			check := func(state core.RelayOperationalState) {
 				t.Helper()
+				for name, at := range starts(state) {
+					if age := core.EpochMillis() - at; age < silentMs || age > silentMs+60_000 {
+						t.Fatalf("skew %v: %s is %d ms old, want about %d", skew, name, age, silentMs)
+					}
+				}
 				activity := state.ActivityState()
 				silent, ok := activity.SilentForMs(core.EpochMillis())
 				if !ok || silent < silentMs || silent > silentMs+60_000 {
@@ -408,13 +449,15 @@ func TestHarnessSilenceSurvivesClockSkew(t *testing.T) {
 			// An unchanged state is not sent again and keeps its times, however
 			// much later the answer that says so.
 			later := workerNow + time.Hour.Milliseconds()
-			attachment, err = relay.decodeAttachment(relay.attachRequest(0, "digest"),
-				smReply(core.RelayResponsePayloadAttachedWithKnownState{ThroughDigest: "digest", WorkerTimeMs: &later}))
+			unchanged := smReply(core.RelayResponsePayloadAttachedWithKnownState{ThroughDigest: "digest", WorkerTimeMs: &later})
+			unchanged.sentMs += time.Hour.Milliseconds()
+			unchanged.receivedMs += time.Hour.Milliseconds()
+			attachment, err = relay.decodeAttachment(relay.attachRequest(0, "digest"), unchanged)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !attachment.State.PtrEq(held) {
-				t.Fatal("an unchanged state was replaced")
+			if !attachment.State.PtrEq(held) || *attachment.StateArrivedAtMs != reply.receivedMs {
+				t.Fatal("an unchanged state was replaced or given a new arrival")
 			}
 		}
 	}
@@ -423,12 +466,20 @@ func TestHarnessSilenceSurvivesClockSkew(t *testing.T) {
 	relay := &RelayClient{protocolVersion: core.RelayProtocolVersion}
 	last := core.EpochMillis()
 	attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, smReply(core.RelayResponsePayloadAttached{
-		State: core.RelayOperationalState{LastACPActivityAtMs: &last}, ThroughDigest: "digest"}))
+		State: withStarts(core.RelayOperationalState{LastACPActivityAtMs: &last}, last), ThroughDigest: "digest"}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := *attachment.State.Get().LastACPActivityAtMs; got != last {
 		t.Fatalf("an older worker's time moved by %d ms", got-last)
+	}
+	if at := attachment.StateArrivedAtMs; at != nil {
+		t.Fatalf("an older worker's state arrived at %d on this host's clock", *at)
+	}
+	for name, at := range starts(*attachment.State.Get()) {
+		if at != last {
+			t.Fatalf("an older worker's %s moved by %d ms", name, at-last)
+		}
 	}
 }
 
@@ -664,6 +715,55 @@ func TestAStoredTurnIsPlacedByTheNewConnectionsClock(t *testing.T) {
 				t.Fatalf("the stored turn was placed %d ms from its end", at-want)
 			}
 		})
+	}
+}
+
+// A worker sends its state again after an acknowledgement. However long that
+// answer takes, the state keeps its times and its arrival, so no view is
+// published; a changed state brings its own.
+func TestAStateSentAgainAfterAnAcknowledgementIsUnchanged(t *testing.T) {
+	const child = "MJ_TEST_STATE_SENT_AGAIN_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestAStateSentAgainAfterAnAcknowledgementIsUnchanged")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	relay := &RelayClient{protocolVersion: core.RelayProtocolVersion}
+	session := &StandaloneSession{Client: relay, Materialized: core.MaterializedSessionEmpty("child"), Operational: core.NewSharedSnapshot(core.RelayOperationalState{})}
+	digest := session.Materialized.AppliedEventDigest
+	began := core.EpochMillis() + time.Hour.Milliseconds()
+	sync := func(stateDigest, acknowledged string, execution core.RelayExecutionState, delayMs int64) (client.ManagedSessionView, int64) {
+		t.Helper()
+		workerNow := began + 60_000
+		reply := smReply(core.RelayResponsePayloadAttached{
+			State: core.RelayOperationalState{Execution: execution, LatestDigest: digest, AcknowledgedDigest: acknowledged,
+				ActivePrompt: &core.ActiveRelayPrompt{CommandID: "prompt", StartedAtMs: began}, LastACPActivityAtMs: &began},
+			ThroughDigest: digest, StateDigest: &stateDigest, WorkerTimeMs: &workerNow,
+		})
+		reply.receivedMs += delayMs
+		attachment, err := relay.decodeAttachment(relay.attachRequest(0, digest), reply)
+		if err != nil {
+			t.Fatal(err)
+		}
+		catchUp, err := catchUpFromAttachment(0, digest, attachment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := session.applyCatchUp(t.Context(), catchUp); err != nil {
+			t.Fatal(err)
+		}
+		snapshot := session.Snapshot()
+		return client.ManagedSessionView{Snapshot: &snapshot, Connected: true}, reply.receivedMs
+	}
+	first, arrivedAtMs := sync("first", "before", core.RelayExecutionStateRunning, 0)
+	again, _ := sync("again", digest, core.RelayExecutionStateRunning, 500)
+	if !again.Snapshot.Operational.PtrEq(first.Snapshot.Operational) || *again.Snapshot.OperationalArrivedAtMs != arrivedAtMs || !ViewIsUnchanged(&first, &again) {
+		t.Fatal("a state sent again changed the view")
+	}
+	changed, arrivedAtMs := sync("changed", digest, core.RelayExecutionStateIdle, 900)
+	if view := client.RuntimeSessionViewFromManaged("child", changed); view.OperationalArrivedAtMs == nil || *view.OperationalArrivedAtMs != arrivedAtMs {
+		t.Fatalf("a changed state arrived at %v, want %d", view.OperationalArrivedAtMs, arrivedAtMs)
 	}
 }
 

@@ -348,6 +348,15 @@ func RecoveryHasReadyDestination(phase MovePhase, state SessionState) bool {
 		state == SessionStateRunning
 }
 
+// StartsParkedSession reports whether this Move has woken the parked session
+// it moves and has not settled how the destination's worker started. state is
+// the session's stored state. An in-place Move of a live session is fenced at
+// this phase, and settles through its worker's hold.
+func (o *MoveOperation) StartsParkedSession(state SessionState) bool {
+	return o.InPlace && o.Phase == MovePhaseDestinationStarting &&
+		state == SessionStateRunning && !o.InPlaceState.IsFenced()
+}
+
 // JoinDecision is the result of joining a lifecycle request to the existing
 // owner.
 type JoinDecision int

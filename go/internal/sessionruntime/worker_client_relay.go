@@ -344,6 +344,13 @@ func (c *RelayClient) receivedState(state core.RelayOperationalState) core.Relay
 	return state
 }
 
+// sameButForAcknowledgement reports whether two states a worker sent differ at
+// most in how far this host has acknowledged its journal.
+func sameButForAcknowledgement(a, b core.RelayOperationalState) bool {
+	a.AcknowledgedThrough, a.AcknowledgedDigest = b.AcknowledgedThrough, b.AcknowledgedDigest
+	return core.ValueEqual(a, b)
+}
+
 // turnImminentOf is the worker's own TurnImminent, or the answer for an older
 // worker that publishes only when the task settled. That time is from the
 // worker's clock and is compared with this host's, so clock skew can end the
@@ -381,13 +388,24 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, reply RelayRep
 		throughOrdinal uint64
 		throughDigest  string
 		clock          core.WorkerClock
+		arrivedAtMs    *int64
 	)
 	switch response := reply.Value.(type) {
 	case core.RelayResponsePayloadAttached:
 		clock = reply.workerClock(response.WorkerTimeMs)
-		state = core.NewSharedSnapshot(c.receivedState(response.State).OnThisClock(clock))
+		received, stateClock := c.receivedState(response.State), clock
+		if held := c.knownState; held != nil && sameButForAcknowledgement(held.Received, received) {
+			// The worker sends its state again after an acknowledgement. Measured
+			// again, its times would move by the difference between the two
+			// answers' delays, and the same state would look like a new one.
+			stateClock, arrivedAtMs = held.Clock, held.ArrivedAtMs
+		} else if response.WorkerTimeMs != nil {
+			receivedMs := reply.receivedMs
+			arrivedAtMs = &receivedMs
+		}
+		state = core.NewSharedSnapshot(received.OnThisClock(stateClock))
 		if response.StateDigest != nil {
-			c.knownState = &knownRelayState{Digest: *response.StateDigest, State: state}
+			c.knownState = &knownRelayState{Digest: *response.StateDigest, State: state, Received: received, Clock: stateClock, ArrivedAtMs: arrivedAtMs}
 		} else {
 			c.knownState = nil
 		}
@@ -397,7 +415,7 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, reply RelayRep
 			return client.RelayAttachment{}, errors.New("relay answered with a state this connection does not hold")
 		}
 		clock = reply.workerClock(response.WorkerTimeMs)
-		state = c.knownState.State
+		state, arrivedAtMs = c.knownState.State, c.knownState.ArrivedAtMs
 		// An older worker resends nothing when the window it opened ends.
 		if imminent := turnImminentOf(state.Get(), core.EpochMillis()); imminent != state.Get().TurnImminent {
 			operational := *state.Get()
@@ -430,11 +448,12 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, reply RelayRep
 	c.latestOrdinal = state.Get().LatestOrdinal
 	c.latestDigest = state.Get().LatestDigest
 	return client.RelayAttachment{
-		State:          state,
-		Events:         events,
-		ThroughOrdinal: throughOrdinal,
-		ThroughDigest:  throughDigest,
-		Clock:          clock,
+		State:            state,
+		StateArrivedAtMs: arrivedAtMs,
+		Events:           events,
+		ThroughOrdinal:   throughOrdinal,
+		ThroughDigest:    throughDigest,
+		Clock:            clock,
 	}, nil
 }
 
@@ -465,7 +484,7 @@ func catchUpFromAttachment(afterOrdinal uint64, afterDigest string, first client
 	if err != nil {
 		return RelayCatchUp{}, &RelayEventVerificationError{Ordinal: frontier.Ordinal, Err: err}
 	}
-	return RelayCatchUp{State: first.State, Frontier: frontier, FirstPage: firstPage}, nil
+	return RelayCatchUp{State: first.State, StateArrivedAtMs: first.StateArrivedAtMs, Frontier: frontier, FirstPage: firstPage}, nil
 }
 
 // NextCatchUpPage fetches the next bounded page without chasing events that

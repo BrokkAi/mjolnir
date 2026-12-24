@@ -477,6 +477,113 @@ func TestSessionUnparkAndItsRollbackAreAtomicForEitherRole(t *testing.T) {
 	}
 }
 
+// The reports a session actor makes about a worker that is connected or dead
+// race with the recovery of the Move that started it. They leave the start
+// alone while that Move is active, and settle it once the Move is over.
+//
+// Hard-won: #2280: a failed worker preparation retired the start of a parked Move with its source.
+func TestParkedMoveStartIgnoresActorReportsWhileTheMoveIsActive(t *testing.T) {
+	const childEnv = "MJ_TEST_PARKED_MOVE_START_OWNER"
+	if _, ok := os.LookupEnv(childEnv); !ok {
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_store::database::worker_restart::tests",
+			"TestParkedMoveStartIgnoresActorReportsWhileTheMoveIsActive",
+		)).
+			Env(childEnv, "1").
+			IsolatedStore(t.TempDir()).
+			Run(t)
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	thread := "native"
+	ready := core.RelayOperationalState{NativeSessionID: &thread}
+	failed := core.RelayOperationalState{HarnessPreparation: core.HarnessPreparationFailed{Step: "login", Error: "refused"}}
+	for _, report := range []struct {
+		name string
+		make func(owner *WorkerPermit, record *core.SessionRecord) error
+	}{
+		{"ready", func(owner *WorkerPermit, record *core.SessionRecord) error {
+			return ObserveWorkerRestartOutcome(owner, record.Target, &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(ready)})
+		}},
+		{"preparation-failed", func(owner *WorkerPermit, record *core.SessionRecord) error {
+			return ObserveWorkerRestartOutcome(owner, record.Target, &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(failed)})
+		}},
+		{"startup-failed", func(_ *WorkerPermit, record *core.SessionRecord) error {
+			_, err := FailUnreadySession(record.ID, "worker failed", record.State, record.UpdatedAt)
+			return err
+		}},
+	} {
+		t.Run(report.name, func(t *testing.T) {
+			record := session(report.name, "project")
+			record.State = core.SessionStateParked
+			if err := SaveSession(&record); err != nil {
+				t.Fatal(err)
+			}
+			operation := core.MoveOperation{
+				OperationID: "move-" + record.ID,
+				Selection:   core.MoveSelection{SessionID: record.ID},
+				Phase:       core.MovePhaseDestinationStarting,
+				InPlace:     true,
+				Queue:       core.ResumeQueueDispositionStart,
+			}
+			if err := SaveMoveOperation(&operation); err != nil {
+				t.Fatal(err)
+			}
+			owner, err := WorkerTestPermit(context.Background(), record.ID, "wake the session")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer owner.Release()
+			ctx := owner.ScopeBlocking(context.Background())
+			destination := record
+			destination.LastProfile = "destination"
+			intent := WorkerRestartIntent{OperationID: owner.OperationID(), Target: record.Target}
+			if err := BeginSessionUnpark(ctx, record.ID, &intent, &destination, nil); err != nil {
+				t.Fatal(err)
+			}
+			woken, err := LoadSessionRecord(record.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			started, err := LoadWorkerRestart(record.ID)
+			if err != nil || started == nil || !started.HasParkedSource {
+				t.Fatalf("start = %+v, %v", started, err)
+			}
+
+			if err := report.make(owner, woken); err != nil {
+				t.Fatal(err)
+			}
+			after, err := LoadWorkerRestart(record.ID)
+			if err != nil || !reflect.DeepEqual(after, started) {
+				t.Fatalf("start = %+v, %v, want %+v", after, err, started)
+			}
+			if stored, err := LoadSessionRecord(record.ID); err != nil || stored.State != core.SessionStateRunning {
+				t.Fatalf("session = %+v, %v", stored, err)
+			}
+
+			operation.Phase = core.MovePhaseFailed
+			if err := SaveMoveOperation(&operation); err != nil {
+				t.Fatal(err)
+			}
+			if err := report.make(owner, woken); err != nil {
+				t.Fatal(err)
+			}
+			after, err = LoadWorkerRestart(record.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored, err := LoadSessionRecord(record.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after != nil && stored.State != core.SessionStateError {
+				t.Fatalf("a start without a Move kept its owner: %+v on a %s session", after, stored.State)
+			}
+		})
+	}
+}
+
 // A Move that a daemon of the previous revision left mid-boot has no stored
 // source, so the upgraded store must say so and settling must keep its settings.
 func TestParkedSourceMigrationKeepsAnInFlightWakeWithoutASource(t *testing.T) {

@@ -1918,7 +1918,9 @@ func workingState(runner GitCommandRunner, checkout string, skipped bool) (*stri
 	defer temporary.remove()
 	env := append(syntheticGitCommitIdentity(), [2]string{"GIT_INDEX_FILE", temporary.path})
 	// Editing files needs no user identity; synthetic stash commits use ours.
-	output, err := runner.Run(checkout, &GitCommand{Arguments: []string{"stash", "create"}, Env: env})
+	// core.safecrlf=true refuses to store a file whose line endings do not
+	// survive the conversion. rawWorktreeTree keeps the bytes on disk.
+	output, err := runner.Run(checkout, &GitCommand{Arguments: []string{"-c", "core.safecrlf=false", "stash", "create"}, Env: env})
 	if err != nil {
 		return nil, err
 	}

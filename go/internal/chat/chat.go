@@ -794,7 +794,7 @@ type ChatState struct {
 	pendingQueueFiles     map[string][]PromptFile
 	activeUserShells      []string
 	activeAgentTerminals  []core.ActiveAgentTerminal
-	claimedAgentTerminals map[string]int64
+	claimedAgentTerminals map[string]struct{}
 	elicitation           *elicitationDialog
 	// pendingElicitations is the latest primary pending forms, retained while
 	// a reviewer form owns the display so the primary can surface immediately
@@ -992,7 +992,7 @@ func NewChatState(snapshot *core.WorkerSnapshot, events []core.SequencedEvent) *
 		pendingQueueRemovals:     map[string]struct{}{},
 		pendingQueueImages:       map[string][]PromptImage{},
 		pendingQueueFiles:        map[string][]PromptFile{},
-		claimedAgentTerminals:    map[string]int64{},
+		claimedAgentTerminals:    map[string]struct{}{},
 		reviewConfig:             core.ReviewConfig{},
 		goalState:                goalState,
 		goalPromptActive:         snapshot.ActivePrompt != nil && promptInvokesCommand(snapshot.ActivePrompt.Text, "goal"),
