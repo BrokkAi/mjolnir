@@ -351,7 +351,7 @@ test('a scoped action is refused if the selected connection changes during admis
     new Request('mj://app/api/v1/actions', { method: 'POST', headers: { 'x-mj-desktop-action': 'first' } }),
     connections,
     async (_url, init) => new Response(new Headers(init?.headers).get('x-mj-desktop-action') ?? 'stripped'),
-    { current: connections.selectionScope(), kind: 'presence' },
+    { current: connections.selectionScope() },
   );
   assert.equal(await accepted.text(), 'stripped');
 
@@ -371,7 +371,7 @@ test('a scoped action is refused if the selected connection changes during admis
       sends++;
       return new Response('sent');
     },
-    { current: () => connections.selectedId === 'remote-1', kind: 'presence' },
+    { current: () => connections.selectedId === 'remote-1' },
   );
 
   await started;
@@ -383,33 +383,21 @@ test('a scoped action is refused if the selected connection changes during admis
   assert.equal(sends, 0);
 });
 
-for (const [method, path, payload] of [
-  ['PUT', '/api/v1/operator/away', { away: true }],
-] as const) {
-  test(`a lost response cannot replay ${method} ${path}`, async () => {
-    const connections = new Connections({
-      fetch: async () => new Response(null, { status: 204 }), probe: unprobed,
-      findLocal: async () => { throw new Error('discovery unavailable'); },
-      env: process.env,
-      load: async () => ({ activeId: 'local', remotes: [] }),
-      save: async () => undefined,
-    });
-    await connections.start();
-    const local = { origin: 'http://localhost', cookie: null };
-    connections.target = () => local;
-    let sends = 0;
-    const response = await forward(
-      new Request('mj://app' + path, { method, body: JSON.stringify(payload) }),
-      connections,
-      async () => {
-        sends++;
-        throw new Error('connection reset after delivery');
-      },
-    );
-    assert.equal(response.status, 502);
-    assert.equal(sends, 1);
-  });
-}
+test('a lost POST reply refreshes local discovery without repeating the write', async t => {
+  const { daemon, mj, call, connections } = await setup(t);
+  const next = await startFakeDaemon('222222');
+  t.after(() => next.close());
+  await mj.point(next);
+  daemon.dropReply = true;
+  const payload = Buffer.alloc(200 * 1024, 'p');
+  const response = await call('/api/v1/echo', { method: 'POST', body: payload });
+  assert.equal(response.status, 502);
+  assert.deepEqual(daemon.received, [payload]);
+  assert.deepEqual(next.received, []);
+  assert.equal(connections.target()?.origin, next.origin);
+  assert.equal((await call('/api/v1/echo', { method: 'POST', body: 'next' })).status, 200);
+  assert.deepEqual(next.received.map(String), ['next']);
+});
 
 test('unlock expires a scoped renderer lock while daemon admission waits', async () => {
   const connections = new Connections({
@@ -429,7 +417,7 @@ test('unlock expires a scoped renderer lock while daemon admission waits', async
   let sends = 0;
   const result = forward(new Request('mj://app/api/v1/operator/away', { method: 'PUT', body: JSON.stringify({ away: true }) }), connections,
     async () => { sends++; return new Response(null, { status: 204 }); },
-    { current: () => lockId === 'first-lock' && selected(), kind: 'presence' });
+    { current: () => lockId === 'first-lock' && selected() });
   await entered;
   lockId = null;
   release();
@@ -476,7 +464,7 @@ test('a queued presence request cannot adopt a new daemon after selection change
   let sends = 0;
   const request = forward(new Request('mj://app/api/v1/operator/away', { method: 'PUT', body: '{}' }), connections,
     async () => { sends++; return new Response(null, { status: 204 }); },
-    { current: actionScope(contexts, original, true), kind: 'presence' });
+    { current: actionScope(contexts, original, true) });
   await started;
   contexts.invalidate();
   await connections.select('remote-2');
@@ -504,7 +492,7 @@ test('a scoped lock request expires if unlocked during admission', async () => {
   let sends = 0;
   const request = forward(new Request('mj://app/api/v1/operator/away', { method: 'PUT', body: '{}' }), connections,
     async () => { sends++; return new Response(null, { status: 204 }); },
-    { current: actionScope(contexts, contexts.capture(), true, () => locked), kind: 'presence' });
+    { current: actionScope(contexts, contexts.capture(), true, () => locked) });
   await started;
   locked = false;
   release();
@@ -563,19 +551,19 @@ test('document scope rejects queued old requests while permitting the new docume
   connections.settled = async () => { entered(); await waiting; };
   const calls: string[] = [];
   const fetch = async (url: string | URL | Request) => { calls.push(String(url)); return new Response(null, { status: 204 }); };
-  const request = forward(new Request('mj://app/api/v1/config', { method: 'PUT', body: '{}' }), connections, fetch, { current: old, kind: 'ordinary' });
+  const request = forward(new Request('mj://app/api/v1/config', { method: 'PUT', body: '{}' }), connections, fetch, { current: old });
   await started;
   active = false;
   contexts.invalidate();
   await connections.select('remote-2');
   const inactive = documentScope(contexts, active);
-  assert.equal((await forward(new Request('mj://app/api/v1/config'), connections, fetch, { current: inactive, kind: 'ordinary' })).status, 409);
+  assert.equal((await forward(new Request('mj://app/api/v1/config'), connections, fetch, { current: inactive })).status, 409);
   release();
   assert.equal((await request).status, 409);
   active = true;
   assert.equal(inactive(), false);
   const current = documentScope(contexts, active);
-  assert.equal((await forward(new Request('mj://app/api/v1/config'), connections, fetch, { current, kind: 'ordinary' })).status, 204);
+  assert.equal((await forward(new Request('mj://app/api/v1/config'), connections, fetch, { current })).status, 204);
   assert.deepEqual(calls, ['http://second.invalid/api/v1/config']);
 });
 
@@ -599,7 +587,7 @@ test('late same-origin response cannot replace the new selection cookie', async 
   const request = forward(new Request('mj://app/api/v1/config'), connections, async () => {
     entered(); await waiting;
     return new Response(null, { status: 204, headers: { 'set-cookie': 'mj_session=old; Path=/' } });
-  }, { current, kind: 'ordinary' });
+  }, { current });
   await started;
   contexts.invalidate();
   await connections.select('remote-2');
@@ -624,7 +612,7 @@ test('notification action 401 reports stale without replaying or renewing cookie
   const response = await forward(new Request('mj://app/api/v1/actions', { method: 'POST', body: '{}' }), connections, async () => {
     sends++;
     return new Response(null, { status: 401, headers: { 'set-cookie': 'mj_session=; Path=/' } });
-  }, { current: () => true, kind: 'notification' });
+  }, { current: () => true, notification: true });
   assert.equal(response.status, 409);
   assert.match(await response.text(), /notification is no longer current/i);
   assert.equal(sends, 1);
@@ -645,7 +633,7 @@ test('new document requests can wait for the initial saved selection', async () 
   const request = forward(new Request('mj://app/api/v1/config'), connections, async url => {
     calls.push(String(url));
     return new Response(null, { status: 204 });
-  }, { current: documentScope(contexts, true), kind: 'ordinary' });
+  }, { current: documentScope(contexts, true) });
   load({ activeId: 'remote-1', remotes: [{ id: 'remote-1', name: 'first', origin: 'http://first.invalid', cookie: null }] });
   assert.equal((await request).status, 204);
   assert.deepEqual(calls, ['http://first.invalid/api/v1/config']);
@@ -673,13 +661,27 @@ test('ordinary local transport recovery keeps its document guard through retry',
     const calls: string[] = [];
     const response = await forward(new Request('mj://app/api/v1/config', { method: 'PUT', body: '{}' }), connections, async url => {
       calls.push(String(url));
-      if (calls.length === 1) throw new Error('connection refused');
+      if (calls.length === 1) throw new Error('net::ERR_CONNECTION_REFUSED');
       return new Response(null, { status: 204 });
-    }, { current, kind: 'ordinary' });
+    }, { current });
     assert.equal(recoveries, 1);
     assert.equal(response.status, invalidate ? 409 : 204);
     assert.deepEqual(calls, invalidate ? ['http://old.invalid/api/v1/config'] : ['http://old.invalid/api/v1/config', 'http://new.invalid/api/v1/config']);
   }
+});
+
+test('a notification action refused by a stopped daemon is not sent to its replacement', async t => {
+  const { daemon, mj, connections } = await setup(t);
+  const next = await startFakeDaemon('222222');
+  t.after(() => next.close());
+  await mj.point(next);
+  await daemon.close();
+  const act = (notification: boolean) => forward(new Request('mj://app/api/v1/echo', { method: 'POST', body: 'mute' }), connections, fetch,
+    { current: () => true, notification });
+  assert.equal((await act(true)).status, 502);
+  assert.deepEqual(next.received, []);
+  assert.equal(connections.target()?.origin, next.origin);
+  assert.equal((await act(false)).status, 200);
 });
 
 test('remote notification action 401 keeps the ordinary signed-out response', async () => {
@@ -693,28 +695,8 @@ test('remote notification action 401 keeps the ordinary signed-out response', as
   await connections.start();
   const response = await forward(new Request('mj://app/api/v1/actions', { method: 'POST', body: '{}' }), connections,
     async () => new Response(null, { status: 401 }),
-    { current: () => true, kind: 'notification' });
+    { current: () => true, notification: true });
   assert.equal(response.status, 401);
-});
-
-test('a lost response cannot replay terminal input', async () => {
-  const connections = new Connections({
-    fetch: async () => new Response(null, { status: 204 }), probe: unprobed,
-    findLocal: async () => { throw new Error('discovery unavailable'); },
-    env: process.env,
-    load: async () => ({ activeId: 'local', remotes: [] }),
-    save: async () => undefined,
-  });
-  await connections.start();
-  connections.target = () => ({ origin: 'http://localhost', cookie: null });
-  let sends = 0;
-  const response = await forward(
-    new Request('mj://app/api/v1/viewer/sessions/session-1/terminal/shell-1/input', { method: 'POST', body: JSON.stringify({ Bytes: [120, 13] }) }),
-    connections,
-    async () => { sends++; throw new Error('connection reset after delivery'); },
-  );
-  assert.equal(response.status, 502);
-  assert.equal(sends, 1);
 });
 
 test('terminal input is not sent after its daemon selection changes away and back', async () => {

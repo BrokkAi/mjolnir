@@ -27,7 +27,7 @@ function FileBlock({ file, requests }: { file: DiffFile; requests: DiffHighlight
   const label = STATUS_LABEL[file.status]?.() ?? null;
   useEffect(() => {
     setHighlighted(null);
-    if (!requests || !open || !section.current || file.status === 'binary') return;
+    if (!requests || !open || !section.current || file.hunks.length === 0) return;
     let cancel = () => {};
     let active = true;
     const observer = new IntersectionObserver(entries => {
@@ -60,6 +60,7 @@ function FileBlock({ file, requests }: { file: DiffFile; requests: DiffHighlight
       </button>
       {open && (
         <div className="diff-syntax overflow-x-auto font-mono text-[12px] leading-[1.55]">
+          {file.modes.map(mode => <div key={mode} className="px-3 text-muted">{mode}</div>)}
           {file.status === 'binary' && <p className="px-3 py-2 font-sans text-muted">{t('Binary file; no text diff.')}</p>}
           <div className="min-w-max">
             {file.hunks.map((hunk, hunkIndex) => (

@@ -1388,6 +1388,22 @@ export interface SessionDiff {
   untracked_total?: number;
 }
 
+/** One line of the stream (`server.SessionTerminalFrame`). */
+export interface SessionTerminalFrame {
+  /** Where `data` begins in everything the shell has printed. */
+  offset: number;
+  /** Base64 of the output. */
+  data: string;
+  /** Output before `offset` was not kept: clear the screen first. */
+  reset?: boolean;
+  /** The shell's exit status; the last frame. */
+  exited?: number;
+  /** The shell named in the request no longer exists; the last frame. */
+  gone?: boolean;
+  /** On the first frame: how much the shell had printed when this page attached. Output before it is history. */
+  live_from?: number;
+}
+
 export interface ViewerClientState {
   draft: string;
   through_event_ordinal: number;

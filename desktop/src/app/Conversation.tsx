@@ -20,7 +20,7 @@ import { t, tf } from '@/l10n';
 import { FIND_SELECTION } from './FindBar';
 import { ATTENTION_LABEL, configValue, displayAttention, isSuspending, projectOf, targetKind } from './model';
 import { SessionMenuButton } from './SessionMenu';
-import { activateSession, canLeaveConversations, canNavigate, focusComposer, openPriority, openSessionResume } from './sessionNavigation';
+import { activateSession, canLeaveConversations, canNavigate, focusComposer, openPriority, sessionResumeAction } from './sessionNavigation';
 import { useDesktop } from './store';
 import { AttentionGlyph, Button, Chip, IconButton, TargetIcon, withElements } from './ui';
 
@@ -80,11 +80,11 @@ function Header({ session, pane }: { session: SessionRow; pane: 'main' | 'split'
     : session.lifecycle === 'suspended' ? t('Suspended')
     : isSuspending(session) ? t('Suspending')
     : ATTENTION_LABEL[session.attention]();
-  const kids = (session.subagent_session_ids?.length ?? 0) + (session.reviewer_session_ids?.length ?? 0) +
+  const kids = (session.subagent_session_ids?.length ?? 0) +
     (session.detail === false ? 0 : session.native_subagents?.length ?? 0);
   const branch = session.detail === false ? undefined : session.branch;
   const model = configValue(session, 'model');
-  const resumable = session.lifecycle === 'suspended' && session.capabilities.resume && session.workspace_id;
+  const resume = sessionResumeAction(session);
   const showPanel = (panel: 'changes' | 'review' | 'agents' | 'info') => {
     focus(pane);
     set({ panel });
@@ -97,8 +97,8 @@ function Header({ session, pane }: { session: SessionRow; pane: 'main' | 'split'
         <h1 title={session.title} className="min-w-0 flex-1 truncate text-[14px] font-semibold">{session.title || session.id}</h1>
         <span className="hidden shrink-0 text-[11px] capitalize text-muted @2xl:inline">{status}</span>
         <div className="flex shrink-0 items-center gap-1">
-          {resumable && (
-            <Button primary onClick={() => openSessionResume(session)}>
+          {resume && (
+            <Button primary onClick={resume}>
               <Play size={13} aria-hidden /> {t('Resume')}
             </Button>
           )}
