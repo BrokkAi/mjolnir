@@ -495,9 +495,9 @@ func ProjectRelayEventIndexed(current *core.MaterializedSession, index *Projecti
 	if err := projectObservation(current, index, event, &mutation); err != nil {
 		return ProjectedRelayEvent{}, err
 	}
-	if ofParkQuestion(event) {
+	if ofParkQuestion(event) && !parkQuestionWorks(current, *event.CommandID) && mutation.ActiveTurn == nil {
 		// Mjolnir asked, not the person: the session keeps its place in the
-		// list, and its title.
+		// list, and its title, until the agent does more than answer.
 		mutation.LastActivityAtMs, mutation.LastMessageAtMs, mutation.SessionTitle = nil, nil, nil
 	}
 	mutation.APIEvents = apiEventsDerive(current, index, event, &mutation)

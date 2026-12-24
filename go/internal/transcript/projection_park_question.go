@@ -18,6 +18,12 @@ func ofParkQuestion(event *core.RelayEvent) bool {
 	return event.CommandID != nil && core.IsParkQuestion(*event.CommandID)
 }
 
+// parkQuestionWorks is whether the running turn is a park question's in which
+// the agent did more than answer: only then does the question have a turn.
+func parkQuestionWorks(current *core.MaterializedSession, commandID string) bool {
+	return current.ActiveTurn != nil && current.ActiveTurn.BelongsTo(commandID)
+}
+
 func parkQuestionItemID(commandID string) string { return core.HarnessTurnItemPrefix + commandID }
 
 // projectParkQuestionStarted shows the question, on the marker of a turn that
@@ -55,19 +61,13 @@ func projectParkWork(index *ProjectionIndex, work *core.ParkWork, mutation *core
 }
 
 // endParkQuestion ends a question's turn that did nothing but answer, or that
-// failed. Nobody waits for it, so it leaves no outcome; the worker's log has the
-// failure.
-func endParkQuestion(current *core.MaterializedSession, index *ProjectionIndex, event *core.RelayEvent, commandID string, mutation *core.MaterializedSessionMutation) {
+// failed before it did more. Nobody waits for it, so it leaves no outcome; the
+// worker's log has the failure.
+func endParkQuestion(index *ProjectionIndex, event *core.RelayEvent, commandID string, mutation *core.MaterializedSessionMutation) {
 	mutation.CompletedCommands = append(mutation.CompletedCommands, core.MaterializedCompletedCommand{CommandID: commandID, TerminalOrdinal: event.Ordinal})
 	question := index.get(parkQuestionItemID(commandID))
 	if question == nil {
 		return
-	}
-	if current.ActiveTurn != nil && current.ActiveTurn.BelongsTo(commandID) {
-		clearActiveTurn(mutation)
-		if !goalRunning(&current.Configuration) {
-			setExecution(mutation, core.MaterializedExecutionStateIdle{})
-		}
 	}
 	start := question.Position
 	settleForegroundTools(index, mutation, &start, event)

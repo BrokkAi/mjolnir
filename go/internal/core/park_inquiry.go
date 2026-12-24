@@ -186,8 +186,7 @@ func (s *RelaySnapshot) parkQuestionEnded(answered bool, ordinal uint64) {
 }
 
 // parkQuestionAnswered reports whether a question's turn ended as a turn in
-// which the agent had its say does. An agent that asks the person something
-// back is not done.
+// which the agent had its say does.
 func parkQuestionAnswered(outcome RelayCommandOutcomePrompt) bool {
 	return outcome.Diagnostic == nil && ClassifyPromptCompletion(outcome.StopReason) == PromptCompletionFinished
 }

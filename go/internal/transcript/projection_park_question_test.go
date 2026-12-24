@@ -100,32 +100,22 @@ func TestAParkQuestionThatOnlyAnswersOrFailsLeavesTheSessionAsItWas(t *testing.T
 	interrupted := func(question string) core.RelayObservation {
 		return core.RelayObservationCommandInterrupted{CommandID: question, Command: core.RelayCommandKindPrompt, Message: "worker restarted"}
 	}
-	work := func(t *testing.T, session *core.MaterializedSession, question string) {
-		update := projectionUpdateJSON(t, `{"sessionUpdate":"tool_call","toolCallId":"bash-1","title":"ls","status":"in_progress"}`)
-		update.ParkWork = &core.ParkWork{CommandID: question, AcceptedOrdinal: 5, StartedAtMs: parkQuestionTestTime}
-		parkQuestionApply(t, session, update, question)
+	rejected := func(question string) core.RelayObservation {
+		return core.RelayObservationCommandRejected{CommandID: question, Command: core.RelayCommandKindPrompt, Message: "rate limited"}
 	}
-	for name, end := range map[string]func(*testing.T, *core.MaterializedSession, string) core.RelayObservation{
-		"answered": func(_ *testing.T, _ *core.MaterializedSession, question string) core.RelayObservation {
+	for name, end := range map[string]func(string) core.RelayObservation{
+		"answered": func(question string) core.RelayObservation {
 			return core.RelayObservationCommandCompleted{CommandID: question, Outcome: core.RelayCommandOutcomePrompt{StopReason: "end_turn", Quiet: true}}
 		},
-		"interrupted": func(_ *testing.T, _ *core.MaterializedSession, question string) core.RelayObservation {
-			return interrupted(question)
-		},
-		"rejected": func(_ *testing.T, _ *core.MaterializedSession, question string) core.RelayObservation {
-			return core.RelayObservationCommandRejected{CommandID: question, Command: core.RelayCommandKindPrompt, Message: "rate limited"}
-		},
-		"interrupted at work": func(t *testing.T, session *core.MaterializedSession, question string) core.RelayObservation {
-			work(t, session, question)
-			return interrupted(question)
-		},
+		"interrupted": interrupted,
+		"rejected":    rejected,
 	} {
 		t.Run(name, func(t *testing.T) {
 			before, session, question := parkQuestionTestSession(t)
 			if session.ActiveTurn != nil {
 				t.Fatalf("a question that only answers opened the turn %#v", session.ActiveTurn)
 			}
-			parkQuestionApply(t, &session, end(t, &session, question))
+			parkQuestionApply(t, &session, end(question))
 			// Codex may end its own turn after the prompt's.
 			parkQuestionApply(t, &session, core.RelayObservationHarnessTurnSettled{}, question)
 			parkQuestionApply(t, &session, parkQuestionQuiet(parkQuestionExecution(t, "idle")), question)
@@ -133,22 +123,49 @@ func TestAParkQuestionThatOnlyAnswersOrFailsLeavesTheSessionAsItWas(t *testing.T
 		})
 	}
 
-	// The turn that does more is an ordinary one that began with the question.
-	before, session, question := parkQuestionTestSession(t)
-	work(t, &session, question)
-	running, ok := session.Execution.(core.MaterializedExecutionStateRunning)
-	if !ok || running.StartedAtMs != parkQuestionTestTime || session.ActiveTurn == nil || !session.ActiveTurn.BelongsTo(question) {
-		t.Fatalf("the working question is not a turn: %#v %#v", session.Execution, session.ActiveTurn)
+	// The turn that does more is an ordinary one that began with the question:
+	// its reply is unread, it moves the session in the list, and the person
+	// learns how it ended.
+	for name, end := range map[string]func(string) core.RelayObservation{
+		"finished":            func(question string) core.RelayObservation { return projectionPromptCompleted(question, "end_turn") },
+		"interrupted at work": interrupted,
+		"rejected at work":    rejected,
+	} {
+		t.Run(name, func(t *testing.T) {
+			before, session, question := parkQuestionTestSession(t)
+			update := projectionUpdateJSON(t, `{"sessionUpdate":"tool_call","toolCallId":"bash-1","title":"ls","status":"in_progress"}`)
+			update.ParkWork = &core.ParkWork{CommandID: question, AcceptedOrdinal: 5, StartedAtMs: parkQuestionTestTime}
+			parkQuestionApply(t, &session, update, question)
+			running, ok := session.Execution.(core.MaterializedExecutionStateRunning)
+			if !ok || running.StartedAtMs != parkQuestionTestTime || session.ActiveTurn == nil || !session.ActiveTurn.BelongsTo(question) {
+				t.Fatalf("the working question is not a turn: %#v %#v", session.Execution, session.ActiveTurn)
+			}
+			if *session.LastActivityAtMs <= *before.LastActivityAtMs {
+				t.Fatal("the work is not the session's latest activity")
+			}
+			parkQuestionApply(t, &session, projectionAgentChunk("The job had failed; I restarted it.", "report"), question)
+			if session.LastMessageAtMs == nil || *session.LastMessageAtMs <= *before.LastMessageAtMs {
+				t.Fatal("the working turn's reply is not the session's latest message")
+			}
+			parkQuestionApply(t, &session, end(question))
+			outcome := session.LastTurnOutcome
+			if session.ActiveTurn != nil || outcome == nil || outcome.CommandID != question || outcome.TurnStartPosition == nil ||
+				*outcome.TurnStartPosition != before.AppliedEventOrdinal+2 {
+				t.Fatalf("the turn's outcome is %#v", outcome)
+			}
+			// Codex ends its own turn after the prompt's.
+			parkQuestionApply(t, &session, core.RelayObservationHarnessTurnSettled{})
+			parkQuestionApply(t, &session, parkQuestionExecution(t, "idle"))
+			if _, idle := session.Execution.(core.MaterializedExecutionStateIdle); !idle {
+				t.Fatalf("the session is still %#v", session.Execution)
+			}
+			if session.UnreadAgentMessagesAfter(before.AppliedEventOrdinal) != 1 {
+				t.Fatal("the working turn's reply is not unread")
+			}
+			last := session.Transcript[len(session.Transcript)-1]
+			if _, notice := last.Body.(core.TranscriptBodySystem); notice != (name != "finished") {
+				t.Fatalf("the conversation ends with %#v", last)
+			}
+		})
 	}
-	parkQuestionApply(t, &session, projectionAgentChunk("The job had failed; I restarted it.", "report"), question)
-	parkQuestionApply(t, &session, projectionPromptCompleted(question, "end_turn"))
-	outcome := session.LastTurnOutcome
-	if session.ActiveTurn != nil || outcome == nil || outcome.CommandID != question || outcome.TurnStartPosition == nil ||
-		*outcome.TurnStartPosition != before.AppliedEventOrdinal+2 {
-		t.Fatalf("the finished turn's outcome is %#v", outcome)
-	}
-	if session.UnreadAgentMessagesAfter(before.AppliedEventOrdinal) != 1 {
-		t.Fatal("the working turn's reply is not unread")
-	}
-	projectionAssertJSONEqual(t, session.LastActivityAtMs, before.LastActivityAtMs, "activity time")
 }

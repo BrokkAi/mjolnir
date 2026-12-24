@@ -855,7 +855,7 @@ func projectCommandCompleted(
 ) error {
 	commandID := observation.CommandID
 	if prompt, ok := observation.Outcome.(core.RelayCommandOutcomePrompt); ok && prompt.Quiet {
-		endParkQuestion(current, index, event, commandID, mutation)
+		endParkQuestion(index, event, commandID, mutation)
 		return nil
 	}
 	mutation.CompletedCommands = append(mutation.CompletedCommands, core.MaterializedCompletedCommand{CommandID: commandID, TerminalOrdinal: event.Ordinal})
@@ -1008,8 +1008,8 @@ func projectCommandFailure(
 	mutation *core.MaterializedSessionMutation,
 ) {
 	commandID := failure.commandID
-	if core.IsParkQuestion(commandID) {
-		endParkQuestion(current, index, event, commandID, mutation)
+	if core.IsParkQuestion(commandID) && !parkQuestionWorks(current, commandID) {
+		endParkQuestion(index, event, commandID, mutation)
 		return
 	}
 	mutation.CompletedCommands = append(mutation.CompletedCommands, core.MaterializedCompletedCommand{CommandID: commandID, TerminalOrdinal: event.Ordinal})

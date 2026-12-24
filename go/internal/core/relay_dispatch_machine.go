@@ -666,7 +666,8 @@ func DispatchStep(machine *DispatchMachine, event DispatchEvent) []DispatchEffec
 		var continuationID *string
 		if event.Reason == OutcomeReasonWorkerRestarted && command == RelayCommandKindPrompt &&
 			dispatch.State == RelayDispatchStateInFlight &&
-			// The park question is dropped, never continued.
+			// The park question is dropped, never continued. When its agent
+			// was at work, the conversation shows the interruption.
 			!IsParkQuestion(event.CommandID) &&
 			(snapshot.CancellingPromptID == nil || *snapshot.CancellingPromptID != event.CommandID) {
 			continuationID = ptrTo(snapshot.RestartContinuationID(event.CommandID))
