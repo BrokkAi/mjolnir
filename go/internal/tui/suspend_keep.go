@@ -265,4 +265,5 @@ func (b *keepBrowser) render(frame *chat.Frame, area uv.Rectangle, form *chat.Di
 	frame.RenderWidget(chat.StyledLine(l10n.T("Tab browse · Enter open · ← up"), chat.Muted()), uv.Rect(area.Min.X, list.Min.Y-1, area.Dx(), 1))
 	chat.ChoiceListRenderWindowed(frame, list, b.rows(), l.selected, func(i int) chat.Line { return b.row(i, list.Dx()) }, &form.Form, DialogControlKeep)
 	form.SetListActivation(DialogControlKeep, chat.ListActivationSingleClick)
+	form.SetListKeepsPageKeys(DialogControlKeep)
 }

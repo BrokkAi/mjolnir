@@ -386,6 +386,63 @@ func TestClipboardTextAskedForWhileADialogIsBusyIsDropped(t *testing.T) {
 	}
 }
 
+func TestHomeReturnsAConfirmationToItsFirstRow(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	dialog := newConfirmDialog(ConfirmationLaunchFailed{Error: strings.Repeat("a line of the failure\n", 60)})
+	dashboard.mode = ModeConfirm{&dialog}
+	top := drawn(dashboard, 80, 24)
+	// Several bodies down, so scrolling up by one body would not be enough.
+	for range 8 {
+		dashboard.HandleKey(key(tea.KeyPgDown))
+		drawn(dashboard, 80, 24)
+	}
+	if reflect.DeepEqual(drawn(dashboard, 80, 24), top) {
+		t.Fatal("Page Down did not scroll the failure")
+	}
+	dashboard.HandleKey(key(tea.KeyHome))
+	if got := drawn(dashboard, 80, 24); !reflect.DeepEqual(got, top) {
+		t.Errorf("Home did not return to the first row:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+func TestPageKeysMoveTheFocusedKeepListBesideTextThatScrolls(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	dashboard.FocusSessions()
+	id := suspendPreflightRequest(t, dashboard.DispatchCommand(CommandIdSuspendSession), "session-1")
+	var dirs []core.KeepDir
+	for index := range 40 {
+		name := fmt.Sprintf("dir-%d", index)
+		dirs = append(dirs, core.KeepDir{SessionID: name, Title: name, Path: "/keep/" + name})
+	}
+	dashboard.ApplySuspendPreflight(id, core.SuspendPreflight{SessionID: "session-1", KeepDirs: dirs})
+	screen := strings.Join(drawn(dashboard, 60, 24), "\n")
+	browser := func() *keepBrowser {
+		return dashboard.mode.(ModeConfirm).confirmation.(ConfirmationSuspendSession).keep
+	}
+	if browser().hidden || !strings.Contains(screen, "PgUp/PgDn scroll") {
+		t.Fatalf("the list is not beside text that scrolls:\n%s", screen)
+	}
+	text := func() string {
+		before, _, _ := strings.Cut(strings.Join(drawn(dashboard, 60, 24), "\n"), "Suspend deletes")
+		return before
+	}
+	dashboard.HandleKey(key(tea.KeyTab))
+	top := text()
+	dashboard.HandleKey(key(tea.KeyPgDown))
+	if browser().current().selected == 0 || text() != top {
+		t.Fatalf("Page Down on the list selected row %d and drew:\n%s", browser().current().selected, text())
+	}
+	dashboard.HandleKey(key(tea.KeyPgUp))
+	if selected := browser().current().selected; selected != 0 {
+		t.Fatalf("Page Up on the list selected row %d", selected)
+	}
+	dashboard.HandleKey(key(tea.KeyTab))
+	dashboard.HandleKey(key(tea.KeyPgDown))
+	if browser().current().selected != 0 || text() == top {
+		t.Fatalf("Page Down on a button did not scroll the text:\n%s", text())
+	}
+}
+
 // Hard-won: #2565: four confirmations ran the lines of an error together, as
 // in "access deniedfatal: could not fetch".
 func TestConfirmationsKeepTheLinesOfAnError(t *testing.T) {
