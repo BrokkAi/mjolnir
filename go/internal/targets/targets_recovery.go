@@ -171,7 +171,7 @@ func containerRecoveryPlan(locator *core.TargetsTargetLocator, ownerID string) *
 			WithWindowsHostSteps(core.HostContainerExists{Engine: "podman", Container: containerID})
 		inspect = core.NewCommandSpec("podman", []string{"container", "inspect", containerID}).
 			WithPurpose("inspect Mjolnir session container")
-		probeCmd := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"true"}).
+		probeCmd := core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", ":"}).
 			WithPurpose("probe running Mjolnir session container")
 		probe = &probeCmd
 		stopCmd := endpoint.HostCommand(core.SshTrafficClassControl,
@@ -437,6 +437,15 @@ func EnsureRecoveryTargetRunning(executor core.CommandExecutor, plan *core.Targe
 	}
 	if after != "running" {
 		return 0, fmt.Errorf("container session target reported %s after start", core.RustDebugString(after))
+	}
+	if plan.Probe != nil {
+		probed, err := probeRecoveryTarget(executor, plan.Probe)
+		if err != nil {
+			return 0, fmt.Errorf("verify container session target after starting it: %w", err)
+		}
+		if probed != recoveryInspectRunning {
+			return 0, errors.New("container session target reported running after start but is not accepting exec")
+		}
 	}
 	return core.TargetRecoveryOutcomeStarted, nil
 }

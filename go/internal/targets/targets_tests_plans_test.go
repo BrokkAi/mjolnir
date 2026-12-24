@@ -73,7 +73,7 @@ func TestPodmanTargetRecoveryUsesTheExactLocalOrRemoteContainer(t *testing.T) {
 	if !slices.Equal(local.Inspect.Args, []string{"container", "inspect", name}) {
 		t.Fatalf("%q", local.Inspect.Args)
 	}
-	if local.Probe == nil || local.Probe.Program != "podman" || !slices.Equal(local.Probe.Args, []string{"exec", "-i", name, "true"}) {
+	if local.Probe == nil || local.Probe.Program != "podman" || !slices.Equal(local.Probe.Args, []string{"exec", "-i", name, "sh", "-c", ":"}) {
 		t.Fatalf("local probe: %+v", local.Probe)
 	}
 	if local.Stop == nil || local.Stop.Program != "podman" || !slices.Equal(local.Stop.Args, []string{"stop", "--time", "0", name}) {
@@ -106,7 +106,7 @@ func TestPodmanTargetRecoveryUsesTheExactLocalOrRemoteContainer(t *testing.T) {
 	if remote.Probe == nil || remote.Probe.Program != "ssh" {
 		t.Fatalf("remote probe: %+v", remote.Probe)
 	}
-	if got := UnwrappedRemoteLine(lastArg(remote.Probe)); !strings.Contains(got, fmt.Sprintf("'podman' 'exec' '-i' '%s' 'true'", name)) {
+	if got := UnwrappedRemoteLine(lastArg(remote.Probe)); !strings.Contains(got, fmt.Sprintf("'podman' 'exec' '-i' '%s' 'sh' '-c' ':'", name)) {
 		t.Fatal(got)
 	}
 	if remote.Stop == nil || remote.Stop.Program != "ssh" {
@@ -131,13 +131,14 @@ func TestStoppedOwnedPodmanTargetIsStartedAndReinspected(t *testing.T) {
 		podmanInspection("exited", testSession, "true"),
 		podmanOutput("container-id\n"),
 		podmanInspection("running", testSession, "true"),
+		podmanOutput(""),
 	)
 
 	outcome, err := EnsureRecoveryTargetRunning(executor, plan)
 	if err != nil || outcome != core.TargetRecoveryOutcomeStarted {
 		t.Fatalf("%v %v", outcome, err)
 	}
-	if len(executor.seen) != 4 {
+	if len(executor.seen) != 5 {
 		t.Fatalf("%d commands", len(executor.seen))
 	}
 	for index, purpose := range []string{
@@ -145,6 +146,7 @@ func TestStoppedOwnedPodmanTargetIsStartedAndReinspected(t *testing.T) {
 		"inspect Mjolnir session container",
 		"start stopped Mjolnir session container",
 		"inspect Mjolnir session container",
+		"probe running Mjolnir session container",
 	} {
 		if executor.seen[index].Purpose != purpose {
 			t.Fatalf("%d: %s", index, executor.seen[index].Purpose)
@@ -311,6 +313,7 @@ func TestStaleRunningPodmanTargetIsStoppedAndRestarted(t *testing.T) {
 				podmanInspection("exited", testSession, "true"),
 				podmanOutput("container-id\n"),
 				podmanInspection("running", testSession, "true"),
+				podmanOutput(""),
 			)
 
 			outcome, err := EnsureRecoveryTargetRunning(executor, plan)
@@ -325,6 +328,7 @@ func TestStaleRunningPodmanTargetIsStoppedAndRestarted(t *testing.T) {
 				"inspect Mjolnir session container",
 				"start stopped Mjolnir session container",
 				"inspect Mjolnir session container",
+				"probe running Mjolnir session container",
 			}
 			if len(executor.seen) != len(want) {
 				t.Fatalf("got %d commands, want %d", len(executor.seen), len(want))
@@ -363,12 +367,52 @@ func TestStaleRunningPodmanTargetIsStoppedAndRestarted(t *testing.T) {
 			podmanInspection("stopped", testSession, "true"),
 			podmanOutput("container-id\n"),
 			podmanInspection("running", testSession, "true"),
+			podmanOutput(""),
 		)
 		if err := parked.Start(startExec); err != nil {
 			t.Fatalf("Start failed: %v", err)
 		}
-		if len(startExec.seen) != 7 {
-			t.Fatalf("got %d commands, want 7", len(startExec.seen))
+		if len(startExec.seen) != 8 {
+			t.Fatalf("got %d commands, want 8", len(startExec.seen))
+		}
+	})
+
+	t.Run("post-start probe failure rejects recovery", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			probe   core.CommandOutput
+			wantErr string
+		}{
+			{
+				name:    "conmon died again during start",
+				probe:   core.CommandOutput{Status: 255, Stderr: []byte("Error: OCI runtime error: crun: the container `84f944b60b4915baffae59f396d346335349024ae71327efa37ab6d395c540b1` is not running")},
+				wantErr: "not accepting exec",
+			},
+			{
+				name:    "post-start probe transport error",
+				probe:   core.CommandOutput{Status: 255, Stderr: []byte("ssh: connect to host example.test port 22: Connection refused")},
+				wantErr: "verify container session target after starting it",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				executor := newPodmanPreflightExecutor(
+					podmanOutput(""),
+					podmanInspection("running", testSession, "true"),
+					core.CommandOutput{Status: 255, Stderr: []byte("Error: OCI runtime error: crun: the container `84f944b60b4915baffae59f396d346335349024ae71327efa37ab6d395c540b1` is not running")},
+					core.CommandOutput{Status: 255, Stderr: []byte("Error: container 84f944b6 conmon exited prematurely: conmon process killed")},
+					podmanInspection("exited", testSession, "true"),
+					podmanOutput("container-id\n"),
+					podmanInspection("running", testSession, "true"),
+					tc.probe,
+				)
+				_, err := EnsureRecoveryTargetRunning(executor, plan)
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("got %v, want substring %q", err, tc.wantErr)
+				}
+				if len(executor.seen) != 8 {
+					t.Fatalf("got %d commands, want 8", len(executor.seen))
+				}
+			})
 		}
 	})
 }
@@ -590,11 +634,21 @@ func TestConcurrentStalePodmanRecoverySerializesAcrossSharedContainer(t *testing
 	}
 
 	// Start child A's recovery and pause it mid-stop.
+	var releaseOnce sync.Once
+	releaseStop := func() { releaseOnce.Do(func() { close(engine.releaseStop) }) }
+	defer releaseStop()
+
 	errA := make(chan error, 1)
 	go func() {
 		errA <- parkedA.Start(engine.newExecutor())
 	}()
-	<-engine.stopEntered
+	select {
+	case <-engine.stopEntered:
+	case err := <-errA:
+		t.Fatalf("child A Start finished before reaching stop: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for child A Start to reach stop")
+	}
 
 	// Concurrently wake sibling child B and recover the owning parent while A is
 	// mid-reconciliation, plus observe parked state.
@@ -636,13 +690,13 @@ func TestConcurrentStalePodmanRecoverySerializesAcrossSharedContainer(t *testing
 			break
 		}
 		if time.Now().After(deadline) {
-			close(engine.releaseStop)
+			releaseStop()
 			t.Fatalf("expected 4 serialized contenders on %q, got refs=%d", parentPlan.ContainerKey, refs)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	close(engine.releaseStop)
+	releaseStop()
 
 	if err := <-errA; err != nil {
 		t.Fatalf("child A Start: %v", err)
@@ -711,12 +765,22 @@ func TestContainerRecoveryLockHonorsCancellationAndPausesDeadline(t *testing.T) 
 		releaseStop:  make(chan struct{}),
 	}
 
+	var releaseOnce sync.Once
+	releaseStop := func() { releaseOnce.Do(func() { close(engine.releaseStop) }) }
+	defer releaseStop()
+
 	holderDone := make(chan error, 1)
 	go func() {
 		_, err := EnsureRecoveryTargetRunning(engine.newExecutor(), plan)
 		holderDone <- err
 	}()
-	<-engine.stopEntered
+	select {
+	case <-engine.stopEntered:
+	case err := <-holderDone:
+		t.Fatalf("holder recovery finished before reaching stop: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for holder recovery to reach stop")
+	}
 
 	waiterExec := &cancellingRecoveryExecutor{}
 	waiterExec.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -732,7 +796,7 @@ func TestContainerRecoveryLockHonorsCancellationAndPausesDeadline(t *testing.T) 
 	deadline := time.Now().Add(2 * time.Second)
 	for !waiterExec.paused.Load() {
 		if time.Now().After(deadline) {
-			close(engine.releaseStop)
+			releaseStop()
 			t.Fatal("contended waiter did not pause its deadline")
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -742,15 +806,15 @@ func TestContainerRecoveryLockHonorsCancellationAndPausesDeadline(t *testing.T) 
 	select {
 	case err := <-waiterDone:
 		if !errors.Is(err, core.ErrOperationCancelled) {
-			close(engine.releaseStop)
+			releaseStop()
 			t.Fatalf("expected ErrOperationCancelled, got %v", err)
 		}
 	case <-time.After(2 * time.Second):
-		close(engine.releaseStop)
+		releaseStop()
 		t.Fatal("cancelled waiter did not abort promptly")
 	}
 
-	close(engine.releaseStop)
+	releaseStop()
 	if err := <-holderDone; err != nil {
 		t.Fatalf("holder failed: %v", err)
 	}
