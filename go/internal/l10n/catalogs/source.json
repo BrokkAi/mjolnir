@@ -8268,11 +8268,6 @@
         "internal/chat/chat_earlier.go"
       ]
     },
-    "Earlier messages could not be loaded; showing the recent history only.": {
-      "in": [
-        "internal/chat/chat_active.go"
-      ]
-    },
     "Earlier messages failed to load: %v": {
       "in": [
         "internal/chat/chat_active.go"
