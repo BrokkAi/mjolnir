@@ -58,6 +58,9 @@ type inspectSummary struct {
 	NativeSessionID         *string                   `json:"native_session_id"`
 	LocallyReportedFinishes []core.LocalFinishReceipt `json:"locally_reported_finishes"`
 	HandledCommands         map[string]inspectReceipt `json:"handled_commands"`
+	// Operational is what the worker would report of this state. What lived
+	// only in its process, such as whether its harness was ready, is unset.
+	Operational *core.RelayOperationalState `json:"operational"`
 }
 
 type inspectEvents struct {
@@ -151,7 +154,7 @@ func InspectRoot(root, mode string, ids []string) ([]byte, error) {
 		}
 		return core.SerdeJSON(inspectReceiptCheck{Present: true, HandledCommands: handled})
 	case "summary":
-		execution := snapshot.Execution
+		execution, operational := snapshot.Execution, snapshot.OperationalState()
 		return core.SerdeJSON(inspectSummary{
 			Present:                 true,
 			Execution:               &execution,
@@ -159,6 +162,7 @@ func InspectRoot(root, mode string, ids []string) ([]byte, error) {
 			NativeSessionID:         snapshot.NativeSessionID,
 			LocallyReportedFinishes: snapshot.LocallyReportedFinishes,
 			HandledCommands:         receipts,
+			Operational:             &operational,
 		})
 	case "export-events":
 		return core.SerdeJSON(inspectEvents{Present: true, Events: events, HandledCommands: receipts})

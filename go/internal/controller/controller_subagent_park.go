@@ -312,18 +312,22 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 					refused = "worker death is no longer confirmed"
 					return ParkOutcomeBusy, nil
 				}
-				// The worker can have accepted a prompt or run a turn that the
-				// daemon never read. Only a restart shows that to a person.
 				read, _, _, err := store.MaterializedEventFrontier(sessionID)
 				if err != nil {
 					return ParkOutcomeNotRunning, err
 				}
-				recorded, err := workerstaging.StoppedWorkerLatestOrdinal(executor, &backend, sessionID, workerRoot)
-				if err != nil {
-					return ParkOutcomeNotRunning, fmt.Errorf("compare the dead worker's journal with the stored view: %w", err)
+				stopped, err := workerstaging.InspectStoppedWorker(executor, &backend, sessionID, workerRoot)
+				switch {
+				case err != nil:
+					refused = fmt.Sprintf("the dead worker's journal cannot be read: %v", err)
+				case stopped == nil || stopped.LatestOrdinal != read:
+					// A prompt it accepted or a turn it ran. Only a restart
+					// shows that to a person.
+					refused = "the dead worker's journal does not end with the last event that was read"
+				default:
+					refused = stopped.UnaskedParkBlocker(session.HarnessKind)
 				}
-				if recorded != read {
-					refused = "the dead worker recorded events that were never read"
+				if refused != "" {
 					return ParkOutcomeBusy, nil
 				}
 				if err := workerstaging.FenceDeadWorker(ctx, owner, executor, &backend, workerRoot); err != nil {
@@ -333,7 +337,7 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 					return ParkOutcomeNotRunning, err
 				}
 				// Recovery is running on this actor. It cannot wait for its own retirement.
-				return c.recordPark(ctx, session, &backend, executor, request, nil)
+				return c.recordPark(ctx, session, &backend, executor, request, stopped.NativeSessionID)
 			}
 		}
 		handle, err := manager.WaitForSession(ctx, sessionID, parkActorTimeout)
@@ -393,8 +397,7 @@ func (c *Controller) stopIdleWorker(ctx context.Context, admission *core.Session
 					refused = "worker already current"
 					return ParkOutcomeBusy, nil
 				}
-				if inquiry := snapshot.Operational.Get().ParkInquiry; inquiry != nil && inquiry.WaitingFor != "" {
-					refused = inquiry.ParkBlocker()
+				if refused = snapshot.Operational.Get().UnaskedParkBlocker(session.HarnessKind); refused != "" {
 					return ParkOutcomeBusy, nil
 				}
 				// The reservation's sync stored every event up to the snapshot,
@@ -431,10 +434,6 @@ func (c *Controller) recordPark(ctx context.Context, session *core.SessionRecord
 	}
 	record := *session
 	record.State = core.SessionStateParked
-	// A dead worker supplies no newer native identity. Leave its column alone.
-	if request.idle != nil && request.idle.Mode == IdleParkDeadWorker {
-		record.NativeSessionID = nil
-	}
 	record.LastError = nil
 	if failure != nil {
 		record.State = core.SessionStateError

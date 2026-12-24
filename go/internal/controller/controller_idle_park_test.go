@@ -69,8 +69,8 @@ type topLevelWakeTarget struct {
 	*wakeTarget
 	started     bool
 	failCapture bool
-	// recorded is the ordinal of the last event in the dead worker's journal.
-	recorded uint64
+	// journal is what the dead worker's journal says.
+	journal core.RelayOperationalState
 }
 
 func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -101,8 +101,11 @@ func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOut
 		w.started = true
 		return core.CommandOutput{}, nil
 	case "inspect stopped worker":
-		w.recordPurpose(command.Purpose)
-		return core.CommandOutput{Stdout: fmt.Appendf(nil, `{"present":true,"latest_ordinal":%d}`, w.recorded)}, nil
+		if w.failedBootJournal == nil {
+			w.recordPurpose(command.Purpose)
+			data, err := json.Marshal(map[string]any{"operational": w.journal})
+			return core.CommandOutput{Stdout: data}, err
+		}
 	}
 	return w.wakeTarget.Execute(command)
 }
@@ -121,25 +124,36 @@ func TestUnparkTopLevelStartsRetainedTargetAndPreservesNotice(t *testing.T) {
 		workerRoot = executor.container.path(workerRoot)
 	}
 	requireNoError(t, os.MkdirAll(workerRoot, 0700))
-	// Recovery found a dead worker and must preserve the stored native
-	// conversation without ever asking the actor for a connection.
+	// Recovery found a dead worker. The park keeps the conversation its
+	// journal names, without ever asking the actor for a connection.
 	session := controller.State.Sessions.GetMut(core.LatchRelaySession)
-	native := "retained-conversation"
-	session.NativeSessionID = &native
+	native, replaced := "retained-conversation", "before-clear"
+	session.NativeSessionID = &replaced
 	session.State = core.SessionStateRunning
 	requireNoError(t, store.SaveSession(session))
 	executor.deadBeforeStart.Store(true)
 	executor.started = true
 	parkAdmission := store.SessionAdmission(core.LatchRelaySession)
 	deadPark := IdlePark{Mode: IdleParkDeadWorker, Recheck: func() (string, error) { return "", nil }}
-	// It accepted something after the last event the daemon stored.
-	executor.recorded = 1
-	outcome, why, err := controller.ParkIdleSession(t.Context(), &parkAdmission, session.ID, deadPark, executor, nil)
-	if err != nil || outcome != ParkOutcomeBusy || !strings.Contains(why, "never read") {
-		t.Fatalf("dead worker with unread events: %v (%s), %v", outcome, why, err)
+	idle := (&core.RelaySnapshot{Execution: core.RelayExecutionStateIdle}).OperationalState()
+	for reason, change := range map[string]func(*core.RelayOperationalState){
+		// It accepted something after the last event the daemon stored.
+		"does not end with": func(s *core.RelayOperationalState) { s.LatestOrdinal = 1 },
+		"a review":          func(s *core.RelayOperationalState) { s.ReviewOpen = true },
+		"the nightly build": func(s *core.RelayOperationalState) {
+			s.ParkInquiry = &core.ParkInquiry{State: core.ParkStateWaiting, WaitingFor: "the nightly build"}
+		},
+	} {
+		executor.journal = idle
+		change(&executor.journal)
+		outcome, why, err := controller.ParkIdleSession(t.Context(), &parkAdmission, session.ID, deadPark, executor, nil)
+		if err != nil || outcome != ParkOutcomeBusy || !strings.Contains(why, reason) {
+			t.Fatalf("dead worker, %s: %v (%s), %v", reason, outcome, why, err)
+		}
 	}
-	executor.recorded = 0
-	outcome, why, err = controller.ParkIdleSession(t.Context(), &parkAdmission, session.ID, deadPark, executor, nil)
+	executor.journal = idle
+	executor.journal.NativeSessionID = &native
+	outcome, why, err := controller.ParkIdleSession(t.Context(), &parkAdmission, session.ID, deadPark, executor, nil)
 	requireNoError(t, err)
 	if outcome != ParkOutcomeParked || slices.Contains(executor.recordedPurposes(), "stop Mjolnir worker daemon") {
 		t.Fatalf("dead park %v (%s), commands %v", outcome, why, executor.recordedPurposes())

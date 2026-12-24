@@ -235,21 +235,24 @@ func InspectWorkerReceipts(executor core.CommandExecutor, locator *core.TargetsT
 	return result.HandledCommands, nil
 }
 
-// StoppedWorkerLatestOrdinal is the ordinal of the last event in a stopped
-// worker's journal, 0 when the root holds none. The caller holds lifecycle
-// ownership for the root.
-func StoppedWorkerLatestOrdinal(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (uint64, error) {
+// InspectStoppedWorker is the state that a stopped worker's journal holds, nil
+// for a root without one. The caller holds lifecycle ownership for the root.
+func InspectStoppedWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*core.RelayOperationalState, error) {
 	output, err := inspectWorkerRoot(executor, locator, sessionID, workerRoot, "summary")
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	var result struct {
-		LatestOrdinal uint64 `json:"latest_ordinal"`
+		Operational *core.RelayOperationalState `json:"operational"`
 	}
 	if err := core.SerdeDecodeStruct(output, &result, false); err != nil {
-		return 0, fmt.Errorf("parse stopped worker inspection: %w", err)
+		return nil, fmt.Errorf("parse stopped worker inspection: %w", err)
 	}
-	return result.LatestOrdinal, nil
+	if result.Operational != nil {
+		// No harness of it can be waited for.
+		result.Operational.CheckpointOnly = true
+	}
+	return result.Operational, nil
 }
 
 func inspectWorkerRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot, mode string, options ...string) ([]byte, error) {

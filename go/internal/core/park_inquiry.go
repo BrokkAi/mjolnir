@@ -88,6 +88,21 @@ func (p *ParkInquiry) ParkBlocker() string {
 	return "the agent has not been asked whether it waits for anything"
 }
 
+// UnaskedParkBlocker is why a session may not be parked although its agent
+// cannot be asked, because its worker is dead or about to be replaced, or "".
+// The verdict is the one for Suspend, as for any park: a new worker takes up an
+// armed retry or an open review at once, a parked session does not.
+func (s *RelayOperationalState) UnaskedParkBlocker(harness HarnessKind) string {
+	context := NewSuspendIdleContext(harness)
+	if reasons := s.IdleFor(&context).Reasons(); len(reasons) != 0 {
+		return reasons[0]
+	}
+	if s.ParkInquiry != nil && s.ParkInquiry.WaitingFor != "" {
+		return s.ParkInquiry.ParkBlocker()
+	}
+	return ""
+}
+
 // QuestionBlocker is why the park question may not be asked, or "". A nil
 // inquiry is a session that never had a turn: there is nothing to ask.
 func (p *ParkInquiry) QuestionBlocker() string {

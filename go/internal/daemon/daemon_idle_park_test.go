@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -539,7 +540,12 @@ func TestDeadWorkerParkRechecksPendingWorkAndInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The dead worker's journal ends where the stored projection does.
-	core.InstallFakeWorker(root, "hel", "echo '{\"present\":true,\"latest_ordinal\":9}'\n")
+	journal := (&core.RelaySnapshot{Execution: core.RelayExecutionStateIdle, LatestOrdinal: 9}).OperationalState()
+	summary, err := json.Marshal(map[string]any{"operational": journal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	core.InstallFakeWorker(root, "hel", "cat <<'EOF'\n"+string(summary)+"\nEOF\n")
 	record.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
 	native := "native-conversation"
 	record.NativeSessionID = &native
