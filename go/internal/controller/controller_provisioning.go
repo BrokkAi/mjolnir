@@ -314,6 +314,8 @@ func (c *Controller) RunCreate(ctx context.Context, sessionID string, executor c
 					first := alternateErrorText(result)
 					previousFailure = &first
 					noteNewSessionLaunchFailure(sessionID, result)
+					slog.Warn("sub-agent start failed; removing its worker and starting it once more",
+						"session_id", sessionID, "error", first)
 					// The create stays unfinished throughout, so a daemon that
 					// stops here leaves the second attempt to the next one.
 					if err := c.resetInterruptedCreate(ctx, sessionID, ownsEnvironment, cleanup); err != nil {
@@ -587,6 +589,10 @@ func (c *Controller) retireFailedCreateEnvironment(ctx context.Context, sessionI
 }
 
 // Finish a failed startup without reopening its relay or replaying work.
+//
+// No deadline bounds the commands: removing a large root takes as long as its
+// disk needs (#1921). Daemon shutdown stops them, and the record makes the next
+// daemon run them again.
 func (c *Controller) CleanupFailedStartupControlled(ctx context.Context, sessionID string, executor core.CommandExecutor) error {
 	_, err := store.RunBlocking(ctx, sessionID, "finish failed startup controlled", executor, func(ctx context.Context) (struct{}, error) {
 		current := c.State.Sessions.GetShared(sessionID)
@@ -602,6 +608,7 @@ func (c *Controller) CleanupFailedStartupControlled(ctx context.Context, session
 		if !known {
 			return struct{}{}, errors.New("failed startup has no environment binding")
 		}
+		started := time.Now()
 		var outcome error
 		if ownsEnvironment {
 			outcome = c.retireFailedCreateEnvironment(ctx, sessionID, executor)
@@ -613,6 +620,13 @@ func (c *Controller) CleanupFailedStartupControlled(ctx context.Context, session
 			// still asks for it, so the next daemon runs it at once.
 			return struct{}{}, core.RetryScheduled(outcome)
 		}
+		finished := []any{"session_id", sessionID, "elapsed_ms", time.Since(started).Milliseconds()}
+		if outcome == nil {
+			finished = append(finished, "outcome", "succeeded")
+		} else {
+			finished = append(finished, "outcome", "failed", "error", alternateErrorText(outcome))
+		}
+		slog.Info("failed startup cleanup finished", finished...)
 		record := c.State.Sessions.GetMut(sessionID)
 		record.UpdatedAt = now()
 		cause := "startup failed"
