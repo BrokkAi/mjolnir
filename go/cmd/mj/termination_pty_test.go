@@ -488,6 +488,14 @@ func spawnDashboardPtyWithSetup(t *testing.T, exitWhenIdle, pendingSession, loca
 
 func spawnDashboardPtyWithSetupAndArgs(t *testing.T, exitWhenIdle, pendingSession, localTarget bool, prefix *string, theme core.ThemeChoice, mode setup, args []string) *dashboardPty {
 	t.Helper()
+	storage, command := dashboardPtyCommand(t, exitWhenIdle, pendingSession, localTarget, prefix, theme, mode, args)
+	return startDashboardPty(t, storage, command)
+}
+
+// dashboardPtyCommand prepares an isolated installation and the command that
+// opens its dashboard.
+func dashboardPtyCommand(t *testing.T, exitWhenIdle, pendingSession, localTarget bool, prefix *string, theme core.ThemeChoice, mode setup, args []string) (*daemonStorage, *exec.Cmd) {
+	t.Helper()
 	root := newTempRoot(t, "mj-pty-")
 	configDirectory := filepath.Join(root, "config/hel")
 	dataDirectory := filepath.Join(root, "data/hel")
@@ -682,19 +690,22 @@ image = "ubuntu:24.04"
 		unsetEnv(command, "MJ_DAEMON_EXIT_WHEN_IDLE")
 		unsetEnv(command, "HEL_DAEMON_EXIT_WHEN_IDLE")
 	}
-	return startDashboardPty(t, storage, command)
+	return storage, command
 }
 
+// openDashboardPty runs command on a terminal of its own, which answers
+// nothing until the test does.
+//
 // Each dashboard owns its controlling terminal. On macOS a session leader's
 // exit can invalidate the slave descriptor, even when the daemon stays up.
-func startDashboardPty(t *testing.T, storage *daemonStorage, command *exec.Cmd) *dashboardPty {
+func openDashboardPty(t *testing.T, storage *daemonStorage, command *exec.Cmd) *dashboardPty {
 	t.Helper()
 	pty, err := xpty.NewUnixPty(ptyColumns, ptyRows)
 	if err != nil {
 		t.Fatalf("create PTY: %v", err)
 	}
 	master, slave := pty.Master(), pty.Slave()
-	fixture := &dashboardPty{pty: pty, master: master, storage: storage}
+	fixture := &dashboardPty{pty: pty, master: master, storage: storage, output: newPtyOutput()}
 	// newDaemonStorage registered its cleanup first, so all the dashboards
 	// using this instance are reaped before the store is removed.
 	t.Cleanup(fixture.closeTerminal)
@@ -703,17 +714,24 @@ func startDashboardPty(t *testing.T, storage *daemonStorage, command *exec.Cmd) 
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	fixture.child = startReapChild(t, command)
 	fixture.reader = startPtyReader(master)
+	return fixture
+}
+
+// startDashboardPty is openDashboardPty, answering the terminal's questions
+// until the dashboard's daemon runs.
+func startDashboardPty(t *testing.T, storage *daemonStorage, command *exec.Cmd) *dashboardPty {
+	t.Helper()
+	fixture := openDashboardPty(t, storage, command)
+	master, output := fixture.master, fixture.output
 	// The dashboard starts its daemon in the background. Handing this fixture
 	// over before that daemon owns the store would let teardown finish first,
 	// and the daemon would then recreate the storage that teardown removed.
 	// Meanwhile the fixture keeps acting as the terminal: the dashboard asks
 	// for the background before its daemon is ready, and waits two seconds.
-	output := newPtyOutput()
 	if !storage.waitUntilOwnedWhile(time.Now().Add(30*time.Second), func() { answerTerminal(t, master, output) }) {
 		t.Fatal("daemon never took the fixture store")
 	}
 	output.timeline.note("the daemon took the store")
-	fixture.output = output
 	return fixture
 }
 
@@ -1328,6 +1346,89 @@ func TestARepeatedSignalEndsAStuckQuitAndRestoresTheTerminal(t *testing.T) {
 			}
 			if disabled := lastIndex(t, text, mouseCaptureDisable); disabled >= left {
 				t.Fatalf("mouse capture off at %d, alternate screen left at %d: %q", disabled, left, text)
+			}
+		})
+	}
+}
+
+// Hard-won: #2338: a termination signal while the dashboard waited for the terminal's answers left the shell in raw mode.
+func TestASignalWhileTheDashboardTakesTheTerminalRestoresIt(t *testing.T) {
+	const background, keyboard = backgroundQuery, deviceAttributesQuery
+	for _, test := range []struct {
+		name       string
+		unanswered string
+		signal     syscall.Signal
+		args       []string
+	}{
+		{"background, SIGTERM", background, syscall.SIGTERM, nil},
+		{"background, SIGINT", background, syscall.SIGINT, nil},
+		{"background, SIGHUP", background, syscall.SIGHUP, nil},
+		{"keyboard, SIGTERM", keyboard, syscall.SIGTERM, nil},
+		{"keyboard, SIGINT", keyboard, syscall.SIGINT, nil},
+		{"keyboard, SIGHUP", keyboard, syscall.SIGHUP, nil},
+		// Without the splash the terminal is taken once the daemon runs and
+		// this client is attached to it.
+		{"no splash, SIGTERM", background, syscall.SIGTERM, []string{"--no-splash"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			storage, command := dashboardPtyCommand(t, true, false, false, nil, nil, setupDone, test.args)
+			// The splash needs a terminal that shows Unicode.
+			setEnv(command, "LC_ALL", "C.UTF-8")
+			setEnv(command, "TERM", "xterm-256color")
+			fixture := openDashboardPty(t, storage, command)
+			master, output := fixture.master, fixture.output
+			waitForQuestion := func(question string) {
+				t.Helper()
+				for deadline := time.Now().Add(startupTimeout); ; time.Sleep(time.Millisecond) {
+					drain(t, master, output)
+					if strings.Contains(output.String(), question) {
+						return
+					}
+					if status := fixture.child.tryWait(); status != nil {
+						t.Fatalf("mj exited with %s before asking %q: %q", status, question, output.raw)
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("mj never asked %q: %q", question, output.raw)
+					}
+				}
+			}
+			waitForQuestion(background)
+			if test.unanswered == keyboard {
+				if _, err := master.WriteString(backgroundResponse); err != nil {
+					t.Fatal(err)
+				}
+				waitForQuestion(keyboard)
+			}
+			before := output.String()
+			signalled := time.Now()
+			if err := syscall.Kill(int(fixture.child.id()), test.signal); err != nil {
+				t.Fatal(err)
+			}
+			status := waitForExit(t, fixture.child.child, master, output, test.signal.String())
+			took := time.Since(signalled)
+			drain(t, master, output)
+			after := strings.TrimPrefix(output.String(), before)
+			if test.signal == syscall.SIGHUP {
+				if want := 128 + int(syscall.SIGHUP); status.ExitCode() != want {
+					t.Fatalf("PTY child exit: %s, want status %d", status, want)
+				}
+				if after != "" {
+					t.Fatalf("a hangup wrote to the terminal: %q", after)
+				}
+				return
+			}
+			if !status.Success() {
+				t.Fatalf("PTY child exit: %s", status)
+			}
+			requireRestoredFlags(t, master, fixture.originalTermios)
+			// The alternate screen was not entered, so it is not left either.
+			if strings.Contains(output.String(), "\x1b[?1049") {
+				t.Fatalf("the interrupted start touched the alternate screen: %q", output.raw)
+			}
+			// One unanswered question alone is waited for two seconds. Without
+			// the splash the exit also detaches from the daemon.
+			if test.args == nil && took > 1500*time.Millisecond {
+				t.Fatalf("%s took %s to end the start", test.signal, took)
 			}
 		})
 	}

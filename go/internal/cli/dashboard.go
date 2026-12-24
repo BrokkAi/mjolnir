@@ -37,6 +37,7 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
@@ -1213,11 +1214,19 @@ type dashboardScreen struct {
 	splash *splashPlayback
 }
 
-// enterDashboardScreen takes the terminal and starts reading its input
-// (DashboardScreen::enter).
+// enterDashboardScreen takes this process's terminal and starts reading its
+// input (DashboardScreen::enter). A termination signal that arrives before the
+// terminal is taken is errTerminalEntryInterrupted.
+//
+// Signals are handled before the terminal is touched, so none can end the
+// process with the terminal half taken.
 func enterDashboardScreen() (*dashboardScreen, error) {
-	terminal, err := terminalGuardEnter()
-	if err != nil {
+	terminal := &terminalGuard{console: uv.NewConsole(os.Stdin, os.Stdout, os.Environ())}
+	termination := targets.CoordinatorInstall(terminal.closeForExit).Token()
+	// The first entry asks the terminal for its background.
+	if err := terminal.enter(termination, func(ctx context.Context, terminal *terminalGuard) {
+		chat.TerminalBackgroundOrProbe(func() *chat.Rgb { return queryTerminalBackground(ctx, terminal) })
+	}); err != nil {
 		return nil, err
 	}
 	events, err := terminal.startInput()
@@ -1228,7 +1237,7 @@ func enterDashboardScreen() (*dashboardScreen, error) {
 	return &dashboardScreen{
 		terminal:    terminal,
 		events:      events,
-		termination: targets.CoordinatorInstall(terminal.closeForExit).Token(),
+		termination: termination,
 	}, nil
 }
 
