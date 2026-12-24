@@ -259,9 +259,10 @@ func (d *DashboardState) resumeWizardSelection() *wiretypes.DaemonPair[*string, 
 // reselectResumeWizard keeps an open resume wizard on the profile and
 // runtime it had chosen, by id. Resume replaces an unavailable profile;
 // Move retains it until the user chooses another. The wizard returns to the
-// affected step before anything launches. A Move already submitted keeps its
-// choices and is left to its own preflight. A wizard left with nothing to
-// offer, before it launches, closes with the reason.
+// affected step before anything launches. A confirmed Move keeps its choices
+// until it is handed over, which checks them again, but only while its target
+// is still configured. A wizard left with nothing to offer, before it
+// launches, closes with the reason.
 //
 // A Resume in Launching has only skipped its review and waits for its checks.
 // As in reconcileNewWizard, a choice that is merely unavailable now is left to
@@ -277,7 +278,7 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 	}
 	if mode.destinationLocked() {
 		// The retry owns a fixed destination. Never replace it with another offer.
-		if !mode.form.SubmissionPending() {
+		if _, configured := d.config.Get().Targets[targetID]; !configured || !mode.form.SubmissionPending() {
 			d.ensureMoveAccount(mode.ResumeWizard)
 		}
 		return
@@ -286,7 +287,6 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 	for _, profile := range d.resumeWizardProfiles(mode.ResumeWizard) {
 		profiles = append(profiles, profile.ID)
 	}
-	submitted := mode.launchSubmitted()
 	checking := mode.step == WizardStepLaunching
 	config := d.config.Get()
 	targetKeys := availabilityTargetKeys(config)
@@ -302,6 +302,8 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 	if lockedTarget {
 		targetID = sourceTarget
 	}
+	targetIndex := slices.Index(targetKeys, targetID)
+	submitted := mode.launchSubmitted() && targetIndex >= 0
 	profileGone := profileID == nil || !slices.Contains(profiles, *profileID)
 	if checking && profileID != nil {
 		_, enabled := config.EnabledProfile(*profileID)
@@ -320,7 +322,6 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 			profileGone = !mode.picker.moveAccountEligible(d)
 		}
 	}
-	targetIndex := slices.Index(targetKeys, targetID)
 	target := -1
 	if targetIndex >= 0 && (lockedTarget || checking || d.targetOffered(targetID)) {
 		target = targetIndex
@@ -373,7 +374,7 @@ func (d *DashboardState) reselectResumeWizard(selected *wiretypes.DaemonPair[*st
 		if returned, moved := returnToChangedStep(&mode.step, profileGone, target < 0); moved {
 			gone = &returned
 		}
-	} else if targetIndex >= 0 {
+	} else {
 		mode.target = targetIndex
 	}
 
@@ -533,18 +534,38 @@ type wizardChoices struct {
 	target   core.TargetTemplate
 }
 
-func (d *DashboardState) openWizardChoices() wizardChoices {
-	wizard := d.openWizard()
-	if wizard == nil {
-		return wizardChoices{}
+func (d *DashboardState) openWizardChoices() (choices wizardChoices) {
+	d.underConfirmations(func() {
+		wizard := d.openWizard()
+		if wizard == nil {
+			return
+		}
+		targetID := wizard.TargetID(d)
+		choices = wizardChoices{
+			resume:   d.resumeWizardSelection(),
+			step:     wizard.Step(),
+			targetID: targetID,
+			target:   d.config.Get().Targets[targetID],
+		}
+	})
+	return choices
+}
+
+// underConfirmations runs run on the mode a confirmation will return to, and
+// leaves the confirmation on screen. A reload must reach a wizard there too:
+// it is shown again without another reload.
+func (d *DashboardState) underConfirmations(run func()) {
+	confirm, ok := d.mode.(ModeConfirm)
+	if !ok {
+		run()
+		return
 	}
-	targetID := wizard.TargetID(d)
-	return wizardChoices{
-		resume:   d.resumeWizardSelection(),
-		step:     wizard.Step(),
-		targetID: targetID,
-		target:   d.config.Get().Targets[targetID],
-	}
+	confirm.updatePrevious(func(previous Mode) Mode {
+		d.mode = previous
+		d.underConfirmations(run)
+		return d.mode
+	})
+	d.mode = confirm
 }
 
 // openWizard is the session wizard on screen, nil for none.

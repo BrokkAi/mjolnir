@@ -3598,6 +3598,15 @@ func TestARedefinedTargetReturnsTheWizardToItsTargetStep(t *testing.T) {
 	reload := func(dashboard *DashboardState, podman core.TargetTemplate) {
 		dashboard.SetRuntimeConfig(configuration(podman), core.SharedSnapshot[wiretypes.RuntimeAvailability]{})
 	}
+	// A failure elsewhere can cover the wizard while the reload arrives.
+	reloadCovered := func(dashboard *DashboardState, podman core.TargetTemplate) {
+		dashboard.ShowLaunchFailure("failed", DashboardActionNone{})
+		dashboard.ShowImportFailure("failed")
+		reload(dashboard, podman)
+		capturedDrawn(dashboard, 120, 30)
+		dashboard.HandleKey(key(tea.KeyEsc))
+		dashboard.HandleKey(key(tea.KeyEsc))
+	}
 	stages := map[string]func(*testing.T, *DashboardState){
 		"review": func(*testing.T, *DashboardState) {},
 		"check running": func(t *testing.T, dashboard *DashboardState) {
@@ -3630,12 +3639,21 @@ func TestARedefinedTargetReturnsTheWizardToItsTargetStep(t *testing.T) {
 		"another host":      {containerTarget("alpha", "image"), containerTarget("beta", "image")},
 	} {
 		for stage, enter := range stages {
+			opened := attachedWizards(t, configuration(templates[0]))
 			for name, dashboard := range attachedWizards(t, configuration(templates[0])) {
+				opened["covered "+name] = dashboard
+			}
+			for name, dashboard := range opened {
 				t.Run(change+"/"+stage+"/"+name, func(t *testing.T) {
 					enter(t, dashboard)
 					capturedDrawn(dashboard, 120, 30)
 					generation, context := dashboard.SessionPreflightGeneration(), dashboard.PathInputContext()
-					reload(dashboard, templates[1])
+					name, covered := strings.CutPrefix(name, "covered ")
+					if covered {
+						reloadCovered(dashboard, templates[1])
+					} else {
+						reload(dashboard, templates[1])
+					}
 					capturedDrawn(dashboard, 120, 30)
 
 					wizard := dashboard.openWizard()
@@ -3865,6 +3883,9 @@ func TestAReloadDuringAnUnreviewedResumeAsksForAReview(t *testing.T) {
 			}
 			if step := resumeWizard(dashboard).step; step != test.want {
 				t.Fatalf("step %v, want %v", step, test.want)
+			}
+			if test.want == WizardStepReview {
+				wzContains(t, strings.Join(capturedDrawn(dashboard, 100, 30), "\n"), "1/1 review")
 			}
 		})
 	}
@@ -9165,6 +9186,7 @@ func TestBorrowedMoveRemovedLastTargetKeepsVisibleRefusal(t *testing.T) {
 		t.Fatal("missing locked target must stay visible without fallback")
 	}
 	capturedDrawn(d, 120, 30)
+	d.SetContainerCapacities(map[string]wiretypes.RuntimeContainerCapacity{})
 	if action := d.advanceResumeWizard(w); !wizardActionIsNone(action) {
 		t.Fatalf("missing target prepared %#v", action)
 	}
@@ -9269,9 +9291,15 @@ func TestMoveDeferredSubmissionCannotTakeLaterConfirmation(t *testing.T) {
 }
 
 func TestMoveHandoffRevalidatesCurrentAccountAndTarget(t *testing.T) {
-	for _, change := range []string{"account", "disabled target", "removed target"} {
+	for _, change := range []string{"account", "disabled target", "removed target", "removed last target", "target removed at handoff"} {
 		t.Run(change, func(t *testing.T) {
 			d, w := openAutomaticMoveReview(t)
+			withDocker := *d.config.Get()
+			withDocker.Targets = maps.Clone(withDocker.Targets)
+			withDocker.Targets["docker"] = core.TargetTemplateLocalDocker{ContainerTemplate: withDocker.Targets["podman"].(core.TargetTemplateLocalPodman).ContainerTemplate}
+			if change == "removed last target" {
+				d.SetConfig(withDocker)
+			}
 			action := readyKey(d, key(tea.KeyEnter))
 			move, ok := action.(DashboardActionMoveSession)
 			if !ok {
@@ -9284,18 +9312,26 @@ func TestMoveHandoffRevalidatesCurrentAccountAndTarget(t *testing.T) {
 				p := config.Profiles["codex-2"]
 				p.Enabled = false
 				config.Profiles["codex-2"] = p
-			case "disabled target", "removed target":
-				config.Targets = maps.Clone(config.Targets)
-				source := config.Targets["podman"].(core.TargetTemplateLocalPodman)
-				config.Targets["docker"] = core.TargetTemplateLocalDocker{ContainerTemplate: source.ContainerTemplate}
-				if change == "disabled target" {
-					config.DisabledTargets = map[string]struct{}{"podman": {}}
-				} else {
-					delete(config.Targets, "podman")
-				}
+			case "disabled target":
+				config = withDocker
+				config.DisabledTargets = map[string]struct{}{"podman": {}}
+			default:
+				config.Targets = map[string]core.TargetTemplate{"docker": withDocker.Targets["docker"]}
 			}
-			d.SetConfig(config)
-			if !w.form.SubmissionPending() || w.preparation != move.PreparedMove {
+			// A confirmed Move cannot wait on a target that is gone, so a reload
+			// ends it at once. The handoff checks the target itself too.
+			ended := change == "removed target" || change == "removed last target"
+			if change == "target removed at handoff" {
+				d.config.Set(config)
+			} else {
+				d.SetConfig(config)
+				capturedDrawn(d, 120, 30)
+			}
+			if ended {
+				if w.form.SubmissionPending() || w.preparation != nil || w.step != WizardStepTarget || w.TargetID(d) != "docker" {
+					t.Fatalf("after the reload: step %v on %s, pending %t", w.step, w.TargetID(d), w.form.SubmissionPending())
+				}
+			} else if !w.form.SubmissionPending() || w.preparation != move.PreparedMove {
 				t.Fatal("accepted review should remain sealed until handoff")
 			}
 			if got := d.TakeMovePreparation(w.sessionID, move.PreparedMove); got != nil {
@@ -9317,6 +9353,33 @@ func TestMoveHandoffRevalidatesCurrentAccountAndTarget(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Without another target the wizard closes, also for a retry, which never
+// takes another destination.
+func TestAConfirmedMoveClosesWhenItsOnlyTargetIsRemoved(t *testing.T) {
+	for _, retry := range []bool{false, true} {
+		d, w := openAutomaticMoveReview(t)
+		if retry {
+			w.retry = &core.MoveOperation{Selection: w.preparation.Selection, Phase: core.MovePhaseFailed, QueueAdmissionStarted: true}
+			if !w.destinationLocked() {
+				t.Fatal("the retry does not hold its destination")
+			}
+		}
+		move := readyKey(d, key(tea.KeyEnter)).(DashboardActionMoveSession)
+		config := *d.config.Get()
+		config.Targets = map[string]core.TargetTemplate{}
+		if retry {
+			config.Targets["docker"] = core.TargetTemplateLocalBare{}
+		}
+		d.SetConfig(config)
+		if _, open := d.mode.(ModeResume); open || d.TakeMovePreparation(w.sessionID, move.PreparedMove) != nil {
+			t.Fatalf("retry %t: the Move goes on without its target", retry)
+		}
+		if notice, _ := d.Notice(); !strings.Contains(notice, "No runtime is available here.") {
+			t.Fatalf("retry %t: notice %q", retry, notice)
+		}
 	}
 }
 

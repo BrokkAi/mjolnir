@@ -906,11 +906,11 @@ func (w *ResumeWizard) destinationLocked() bool {
 	return w.retry != nil && w.retry.HoldsRetryState()
 }
 
-// launchSubmitted reports whether the launch was handed over: the wizard waits
-// on it and its choices no longer change. Only a Move keeps its wizard open for
-// that. Resume closes it, so a Resume in Launching has skipped its review and
-// waits on the checks before the launch. The directory editor waits for its own
-// check, which is not a launch either.
+// launchSubmitted reports whether the person confirmed the launch and the
+// dashboard has not taken it yet. Only a Move waits like that, until
+// TakeMovePreparation checks it again and closes the wizard. A Resume in
+// Launching has skipped its review and waits on the checks before the launch.
+// The directory editor waits for its own check, which is not a launch either.
 func (w *ResumeWizard) launchSubmitted() bool {
 	return w.moving && w.step != WizardStepMounts && w.form.SubmissionPending()
 }

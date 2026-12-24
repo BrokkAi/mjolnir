@@ -286,7 +286,8 @@ func targetStepHidden[W WizardDraft](dashboard *DashboardState, wizard W) bool {
 
 // stepCounter is a step's place in its wizard's title, such as `2/4`.
 // position and total count every step, with the target step second; a
-// hidden target step is taken out of both.
+// hidden target step is taken out of both, and so is a review the wizard
+// skips.
 func stepCounter[W WizardDraft](position int, total int, targetHidden bool, wizard W) string {
 	// count is Rust's usize::from(bool).
 	count := func(value bool) int {
@@ -296,7 +297,7 @@ func stepCounter[W WizardDraft](position int, total int, targetHidden bool, wiza
 		return 0
 	}
 	profileHidden := wizard.ProfileStepSkipped()
-	reviewHidden := profileHidden && targetHidden && !draftNeedsReview(wizard)
+	reviewHidden := wizard.SkipsReview()
 	skipped := count(profileHidden) + count(targetHidden) + count(reviewHidden)
 	before := count(profileHidden && position > 1) + count(targetHidden && position > 2)
 	return fmt.Sprintf("%d/%d", position-before, total-skipped)
