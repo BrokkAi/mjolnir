@@ -1986,7 +1986,6 @@
     "EC2 selector changed targets while waiting for its lock": "O seletor do EC2 mudou de destino enquanto esperava o bloqueio dele",
     "EC2 still lists instance %s; run destroy without --forget-uncertain": "O EC2 ainda lista a instância %s; execute destroy sem --forget-uncertain",
     "Earlier messages": "Mensagens anteriores",
-    "Earlier messages failed to load: %v": "O carregamento das mensagens anteriores falhou: %v",
     "Earlier turns were compacted by the native harness.": "Os turnos anteriores foram compactados pelo harness nativo.",
     "Earliest action start (use session overlap if unknown)": "Início mais cedo da ação (se desconhecido, usar a sobreposição da sessão)",
     "Edit CPU, memory, and mounts for the next time the container is created.": "Editar CPU, memória e montagens para a próxima vez que o contêiner for criado.",

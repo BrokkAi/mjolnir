@@ -14,7 +14,7 @@ import (
 
 func turnControlTestChat() *ChatState {
 	session := core.MaterializedSessionEmpty("owner")
-	return ChatStateFromMaterializedTail(&session, nil, nil)
+	return ChatStateFromMaterialized(&session, nil, nil)
 }
 
 func turnControlTestState() core.RelayOperationalState {

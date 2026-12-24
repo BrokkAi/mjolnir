@@ -2120,6 +2120,7 @@ func (c *dashboardContext) applyChatOpened(update dashboardIoUpdateChatOpened) {
 		)
 	}
 	opened.ShareElicitationSubmissions(c.dashboard.ElicitationSubmissions())
+	c.dropChat(sessionID)
 	c.chats[sessionID] = opened
 	// The context travelled with the attach, which is asynchronous; anything
 	// the surface learned while it was in flight is handed over now.
@@ -2306,10 +2307,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 		// scheduled poll ask the usage endpoint.
 	case daemonfeed.LifecycleSuccessResumed:
 		// Seed the conversation from the tail rather than from a transcript
-		// shipped back through the daemon reply. The view keeps
-		// chat.TailSeedItems and discards everything before it, so reading
-		// the whole projection was work proportional to history for a result
-		// that was thrown away.
+		// shipped back through the daemon reply.
 		if _, shown := c.dashboard.PaneForSession(sessionID); shown {
 			c.requestTranscriptTailSeed(sessionID)
 		}
