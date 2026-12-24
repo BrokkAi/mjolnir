@@ -199,7 +199,7 @@ func TestTheParkedStateMigrationKeepsEverySessionAndRefusesOlderBuilds(t *testin
 		)).
 			Env(child, "1").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	database := dtDatabase(t, "parked-migration.sqlite3")
@@ -448,7 +448,7 @@ func TestCommittedProfilePreferencesTrackInsertOverwriteRenameRollbackAndDelete(
 		)).
 			Env(child, "1").
 			IsolatedStore(directory).
-			Run()
+			Run(t)
 		return
 	}
 
@@ -1294,7 +1294,7 @@ func TestSuspendSettlementRollsBackTranscriptDeletesAndTemporaryClosePreservesTh
 		)).
 			Env(child, "1").
 			IsolatedStore(directory).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -2282,7 +2282,7 @@ func TestReportMailFollowsTheCurrentFinishNotAnOlderCorrection(t *testing.T) {
 		)).
 			Env(childEnv, "1").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -2397,7 +2397,7 @@ func TestAStaleReconciliationNeverReinsertsAFinishAlreadyAdvisedByItsCorrection(
 		)).
 			Env(childEnv, "1").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -2622,7 +2622,7 @@ func TestSupersededProtocolAndToolSpillLeaveReplacementStateIntact(t *testing.T)
 			"TestSupersededProtocolAndToolSpillLeaveReplacementStateIntact")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	_ = InstallIsolatedTestWriter()
@@ -2655,7 +2655,7 @@ func TestRecordPermanentChildCloseIntentPreservesLiveStatesAndParks(t *testing.T
 			"TestRecordPermanentChildCloseIntentPreservesLiveStatesAndParks")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	_ = InstallIsolatedTestWriter()
@@ -2717,7 +2717,7 @@ func TestPermanentCloseLeavesParkedTopLevelBorrowerParked(t *testing.T) {
 			"TestPermanentCloseLeavesParkedTopLevelBorrowerParked")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	_ = InstallIsolatedTestWriter()

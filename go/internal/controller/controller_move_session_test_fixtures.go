@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
+	"testing"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -36,7 +37,8 @@ const MoveQueueSessionID = "0123456789abcdef0123456789abcdef"
 //
 // `test_name` selects the Go test of the calling binary, as `targets.TestName`
 // builds it.
-func IsolatedTestChild(testName string, marker string) bool {
+func IsolatedTestChild(t testing.TB, testName string, marker string) bool {
+	t.Helper()
 	if _, set := os.LookupEnv(marker); set {
 		return true
 	}
@@ -47,7 +49,7 @@ func IsolatedTestChild(testName string, marker string) bool {
 		Env(marker, "1").
 		IsolatedStore(directory).
 		Env("MJ_WORKER_BINARY", core.TestWorkerExecutable()).
-		Run()
+		Run(t)
 	return false
 }
 

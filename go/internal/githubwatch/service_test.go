@@ -126,7 +126,7 @@ func runIsolatedChild(t *testing.T) bool {
 	targets.NewIsolatedTest(targets.TestName("mj_github_watch::service::tests", t.Name())).
 		Env(isolatedChildEnv, "1").
 		IsolatedStore(root).
-		Run()
+		Run(t)
 	return false
 }
 

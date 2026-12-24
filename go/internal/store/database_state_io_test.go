@@ -85,7 +85,7 @@ func TestReadMountHistoryDeduplicatesLocationsPerHost(t *testing.T) {
 func TestWindowsProjectLocationSurvivesWriterPublicationAndReload(t *testing.T) {
 	const child = "MJ_TEST_WINDOWS_PROJECT_LOCATION"
 	if _, ok := os.LookupEnv(child); !ok {
-		targets.NewIsolatedTest(targets.TestName("database::state_io::tests", "TestWindowsProjectLocationSurvivesWriterPublicationAndReload")).Env(child, "1").IsolatedStore(t.TempDir()).Run()
+		targets.NewIsolatedTest(targets.TestName("database::state_io::tests", "TestWindowsProjectLocationSurvivesWriterPublicationAndReload")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
 		return
 	}
 	owner := InstallIsolatedTestWriter()

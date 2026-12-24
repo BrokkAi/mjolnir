@@ -113,7 +113,7 @@ func TestRequestMoveCancellationCoversAFencedFailedMove(t *testing.T) {
 			Env(child, "1").
 			Env("MJ_INSTANCE", "fenced-failed-cancel").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -223,7 +223,7 @@ func TestMoveCancellationAndCloseIntentAreScopedToOneOperation(t *testing.T) {
 			Env(child, "1").
 			Env("MJ_INSTANCE", "scoped-move-cancel").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -485,7 +485,7 @@ func TestBorrowedMoveAndContainerUpgradeAreTransactionallyExclusive(t *testing.T
 		targets.NewIsolatedTest(targets.TestName("mj_store::database::session_move::tests", name)).
 			Env(marker, "1").
 			IsolatedStore(directory).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()
@@ -524,7 +524,7 @@ func TestMoveDestinationFencePurgesOnlySourceAndHistoricalClosedBorrowers(t *tes
 		targets.NewIsolatedTest(targets.TestName("mj_store::database::session_move::tests", name)).
 			Env(child, "1").
 			IsolatedStore(directory).
-			Run()
+			Run(t)
 		return
 	}
 	writer := InstallIsolatedTestWriter()

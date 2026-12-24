@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"testing"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -126,7 +127,8 @@ func PersistControllerFixture(controller *Controller) {
 
 // Run `test` alone in a child with its own store; true in that child.
 // `module_path` is the calling test module's `module_path`.
-func InIsolatedStoreAt(modulePath string, test string) bool {
+func InIsolatedStoreAt(t testing.TB, modulePath string, test string) bool {
+	t.Helper()
 	if _, ok := os.LookupEnv(IsolatedStoreChild); ok {
 		return true
 	}
@@ -136,6 +138,6 @@ func InIsolatedStoreAt(modulePath string, test string) bool {
 	targets.NewIsolatedTest(targets.TestName(modulePath, test)).
 		Env(IsolatedStoreChild, "1").
 		IsolatedStore(directory).
-		Run()
+		Run(t)
 	return false
 }

@@ -415,7 +415,7 @@ func TestUnsavedProfileDiscoveryReadsTheOwnedCacheWithoutSavingSettings(t *testi
 			Env(child, "1").
 			Env("MJ_INSTANCE", "unsaved-profile-discovery-test").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -672,7 +672,7 @@ func TestRuntimeShutdownCancelsAProbesBlockingJobEvenIfItsSupervisorIsDropped(t 
 		targets.NewIsolatedTest(targets.TestName(
 			"mj_profile_catalog::profile_config::tests",
 			"TestRuntimeShutdownCancelsAProbesBlockingJobEvenIfItsSupervisorIsDropped",
-		)).Env(marker, "1").Run()
+		)).Env(marker, "1").Run(t)
 		return
 	}
 	started := make(chan struct{})
@@ -981,7 +981,7 @@ func TestMuseWorkerObservationsAreCachedLikeOtherHarnesses(t *testing.T) {
 			Env(child, "1").
 			Env("MJ_INSTANCE", "muse-observations-cached-test").
 			IsolatedStore(root).
-			Run()
+			Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()
@@ -1161,7 +1161,7 @@ func TestDiscoveryFailureSummariesNeverCarryRawBridgeStderr(t *testing.T) {
 
 func TestDirectDiscoveryReportsReturnedAndCachedProbeFailuresOnce(t *testing.T) {
 	log := core.NewCapturedLog()
-	if !targets.GlobalLogInIsolatedChild("profile_config::tests", "TestDirectDiscoveryReportsReturnedAndCachedProbeFailuresOnce", t.TempDir(), log) {
+	if !targets.GlobalLogInIsolatedChild(t, "profile_config::tests", "TestDirectDiscoveryReportsReturnedAndCachedProbeFailuresOnce", t.TempDir(), log) {
 		return
 	}
 	failure := func() error {

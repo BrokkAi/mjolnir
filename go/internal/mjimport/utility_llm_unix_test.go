@@ -22,7 +22,7 @@ func TestUtilityQuotaUsesOnlyFreshStoredReports(t *testing.T) {
 		targets.NewIsolatedTest(targets.TestName("utility_llm::tests", "TestUtilityQuotaUsesOnlyFreshStoredReports")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 
