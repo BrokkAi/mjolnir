@@ -1007,7 +1007,9 @@ type ResumeWizard struct {
 	step             WizardStep
 
 	picker profilePicker
-	target int
+	// target is the chosen target template, by id. TargetID also applies the
+	// destination a retry or a sub-agent's Move is held to.
+	target string
 	// targetStepSkipped says the draft passed the target step without
 	// showing it, because that step offered one target and nothing else to
 	// decide. Back and the step numbers in the title then leave that step

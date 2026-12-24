@@ -83,7 +83,7 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 		}
 		target, ok := config.Targets[targetTemplateID]
 		if !ok {
-			panic("selected target index is present in config")
+			panic("selected target is present in config")
 		}
 		if wizardSizingFailed(wizard, target) {
 			d.notices.Set(*wizard.sizingError)

@@ -2911,7 +2911,7 @@ func TestResumeRefusesATargetTheSessionCannotUseAndSaysWhy(t *testing.T) {
 	openResumeWizard(dashboard)
 	readyKey(dashboard, key(tea.KeyEnter))
 	readyKey(dashboard, key(tea.KeyUp))
-	if target := nthKey(dashboard.config.Get().Targets, resumeWizard(dashboard).target); target != "bare" {
+	if target := resumeWizard(dashboard).target; target != "bare" {
 		t.Fatalf("target %q, want bare", target)
 	}
 
@@ -3455,7 +3455,7 @@ func TestDirectoriesATargetCannotAttachAreLeftOutAndNamed(t *testing.T) {
 		}
 	}
 	choose := func(dashboard *DashboardState, wizard WizardDraft, target string) {
-		dashboard.selectWizardTarget(wizard, slices.Index(slices.Sorted(maps.Keys(configuration.Targets)), target))
+		dashboard.selectWizardTarget(wizard, target)
 	}
 	for _, target := range []string{"bare", "nitro"} {
 		t.Run("restore on "+target, func(t *testing.T) {
@@ -4050,7 +4050,7 @@ func TestResumeAndMoveOntoABareTargetLeaveDirectoriesOut(t *testing.T) {
 					t.Helper()
 					dashboard.activateWizardControl(resumeWizard(dashboard), WizardControlBack)
 					readyKey(dashboard, key(tea.KeyUp))
-					dashboard.selectWizardTarget(resumeWizard(dashboard), slices.Index(slices.Sorted(maps.Keys(configuration.Targets)), target))
+					dashboard.selectWizardTarget(resumeWizard(dashboard), target)
 					resumeWizard(dashboard).form.Focus(WizardControlTargetList)
 					action := readyKey(dashboard, key(tea.KeyEnter))
 					if step := resumeWizard(dashboard).step; step != WizardStepReview {
@@ -4625,7 +4625,7 @@ func TestACreatedRepositoryIsStillOfferedForAnotherDestination(t *testing.T) {
 			t.Helper()
 			for range 3 {
 				if newWizard(dashboard).step == WizardStepTarget {
-					dashboard.selectWizardTarget(newWizard(dashboard), slices.Index(slices.Sorted(maps.Keys(dashboard.config.Get().Targets)), target))
+					dashboard.selectWizardTarget(newWizard(dashboard), target)
 				}
 				if newWizard(dashboard).step == want {
 					return
@@ -4729,7 +4729,7 @@ func TestTheOfferedRepositoryIsTheOneGithubReported(t *testing.T) {
 	choose := func(dashboard *DashboardState, target string) {
 		wizard := newWizard(dashboard)
 		wizard.step = WizardStepTarget
-		dashboard.selectWizardTarget(wizard, slices.Index(slices.Sorted(maps.Keys(dashboard.config.Get().Targets)), target))
+		dashboard.selectWizardTarget(wizard, target)
 		dashboard.advanceNewWizardStep(newWizard(dashboard))
 	}
 	offered := func(dashboard *DashboardState) bool {
@@ -5684,10 +5684,185 @@ func TestOnlyATypedSizeIsADraftToDiscard(t *testing.T) {
 	dashboard = open()
 	readyKey(dashboard, key('1'))
 	wizard := newWizard(dashboard)
-	dashboard.selectWizardTarget(wizard, (wizard.Target(dashboard)+1)%len(configuration.Targets))
+	other := map[string]string{"another": "podman", "podman": "another"}[wizard.target]
+	dashboard.selectWizardTarget(wizard, other)
 	capturedDrawn(dashboard, 120, 30)
 	if leavingAsks(dashboard) {
 		t.Fatal("asks about a size dropped with its target")
+	}
+}
+
+// A typed size and its errors belong to the target they were typed for. A
+// reload that removes that target selects another one, and must then start the
+// size over as choosing a row does: the daemon refuses a size on a bare target.
+func TestReplacingATargetOnReloadDropsItsTypedSize(t *testing.T) {
+	saved := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 16 * gib})
+	replacements := map[string]core.TargetTemplate{
+		"local bare":        core.TargetTemplateLocalBare{},
+		"remote bare":       core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "alpha"}},
+		"another container": core.TargetTemplateLocalDocker{ContainerTemplate: *config().Targets["podman"].Container()},
+	}
+	for _, kind := range []string{"new", "restore", "resume", "move"} {
+		for name, replacement := range replacements {
+			for _, covered := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/covered %t", kind, name, covered), func(t *testing.T) {
+					// The replacement sorts after podman, so a target kept as a
+					// position in the list would also have pointed past its end.
+					configuration := config()
+					configuration.Targets["spare"] = replacement
+					var dashboard *DashboardState
+					switch kind {
+					case "new":
+						dashboard = wzNewDashboard(configuration, core.NewStateState())
+						readyOpenNewWizard(dashboard)
+					case "restore":
+						dashboard = wzNewDashboard(configuration, core.NewStateState())
+						dashboard.beginArchiveRestore("wiki-1", "Pomegranate work", nil, wzPtr("podman"))
+					default:
+						session := stoppedSession()
+						if kind == "move" {
+							session = runningSession()
+						}
+						session.ResourceAllocation = saved
+						dashboard = dashboardWithSession(session)
+						dashboard.SetConfig(configuration)
+						if kind == "move" {
+							dashboard.FocusSessions()
+							dashboard.beginMove()
+						} else {
+							dashboard.BeginResumeFor(session.ID)
+						}
+					}
+					readyKey(dashboard, key(tea.KeyEnter))
+					wizard := dashboard.openWizard()
+					wizard.FormMut().Focus(WizardControlResourceCpu)
+					capturedDrawn(dashboard, 120, 30)
+					readyKey(dashboard, key(tea.KeyLeft))
+					readyKey(dashboard, key('1'))
+					typed := wizard.ResourceAllocation()
+					if wizard.TargetID(dashboard) != "podman" || typed == nil || wzEqual(typed, saved) {
+						t.Fatalf("size %s on %s, want a typed one on podman", wzDebugAllocation(typed), wizard.TargetID(dashboard))
+					}
+					wizard.MountsMut().mounts = []core.AdditionalMount{{Source: "/opt/cache", Destination: "/mnt/cache", Access: core.MountAccessRo}}
+					if covered {
+						coverWizard(dashboard)
+					}
+
+					reloaded := configuration
+					reloaded.Targets = map[string]core.TargetTemplate{"spare": replacement}
+					dashboard.SetConfig(reloaded)
+					capturedDrawn(dashboard, 120, 40)
+					if covered {
+						uncoverWizard(dashboard)
+					}
+
+					container := name == "another container"
+					// A resumed or moved session starts from its own size again.
+					var want core.SessionResourceAllocation
+					if container && (kind == "resume" || kind == "move") {
+						want = saved
+					}
+					if id := wizard.TargetID(dashboard); id != "spare" || !wzEqual(wizard.ResourceAllocation(), want) {
+						t.Fatalf("draft size %s on %s, want %s on spare", wzDebugAllocation(wizard.ResourceAllocation()), id, wzDebugAllocation(want))
+					}
+					var size core.SessionResourceAllocation
+					var mounts []core.AdditionalMount
+					switch wizard := wizard.(type) {
+					case *NewWizard:
+						launch := dashboard.createSessionActionWithoutClosing(wizard).(DashboardActionCreateSession)
+						size, mounts = launch.ResourceAllocation, launch.AdditionalMounts
+					case *ResumeWizard:
+						if kind == "restore" {
+							action := dashboard.preflightResumeSessionAction(wizard)
+							if check, ok := action.(DashboardActionValidateSessionMounts); ok {
+								action = check.Launch
+							}
+							launch := action.(DashboardActionRestoreArchivedSession)
+							size, mounts = launch.ResourceAllocation, launch.AdditionalMounts
+							break
+						}
+						selection := wizard.moveSelection(dashboard)
+						size = selection.ResourceAllocation
+						if selection.AdditionalMounts != nil {
+							mounts = *selection.AdditionalMounts
+						}
+					}
+					if !wzEqual(size, want) || (len(mounts) != 0) != container {
+						t.Fatalf("the request asks for size %s and directories %v", wzDebugAllocation(size), mounts)
+					}
+				})
+			}
+		}
+	}
+}
+
+// `mj go` opens the wizard on its recipe. The recipe's size is for the recipe's
+// target, so another target starts without it.
+func TestAGoRecipesSizeStaysWithItsTarget(t *testing.T) {
+	size := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 * gib})
+	for _, target := range []string{"podman", "removed"} {
+		configuration := config()
+		configuration.Targets["localhost"] = core.TargetTemplateLocalBare{}
+		dashboard := wzNewDashboard(configuration, core.NewStateState())
+		dashboard.goMode = &GoMode{Directory: "/work/p", Recipe: &core.GoRecipe{ProfileID: "claude-1", TargetID: target, ResourceAllocation: size}}
+		dashboard.changeGoSetup()
+		wantTarget, want := target, size
+		if target == "removed" {
+			wantTarget, want = "localhost", nil
+		}
+		launch := dashboard.createSessionActionWithoutClosing(newWizard(dashboard)).(DashboardActionCreateSession)
+		if launch.TargetTemplateID != wantTarget || !wzEqual(launch.ResourceAllocation, want) {
+			t.Fatalf("recipe for %s: size %s on %s", target, wzDebugAllocation(launch.ResourceAllocation), launch.TargetTemplateID)
+		}
+	}
+}
+
+// A configuration can arrive with the answer to a project change that another
+// wizard asked for. It must not move an open Resume to another target.
+func TestResumeKeepsItsTargetWhenTheTargetListChanges(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.BeginResumeFor("session-1")
+	more := config()
+	more.Targets["docker"] = core.TargetTemplateLocalDocker{ContainerTemplate: *more.Targets["podman"].Container()}
+	dashboard.ApplyRemovedBundle(999, more, "other")
+	if id := resumeWizard(dashboard).TargetID(dashboard); id != "podman" {
+		t.Fatalf("Resume names %s, want podman", id)
+	}
+	fewer := more
+	fewer.Targets = map[string]core.TargetTemplate{"docker": more.Targets["docker"]}
+	resumeWizard(dashboard).step = WizardStepReview
+	dashboard.ApplyRemovedBundle(999, fewer, "other")
+	capturedDrawn(dashboard, 120, 40)
+	if wizard := resumeWizard(dashboard); wizard.TargetID(dashboard) != "docker" || wizard.step != WizardStepTarget {
+		t.Fatalf("step %v on %s, want the target step on docker", wizard.step, wizard.TargetID(dashboard))
+	}
+}
+
+// A provider selection on the profile step does not depend on the target, so
+// replacing the target asks for it again instead of dropping it.
+func TestReplacingATargetOnReloadKeepsAPendingProviderSelection(t *testing.T) {
+	configuration := config()
+	configuration.Targets["spare"] = core.TargetTemplateLocalBare{}
+	dashboard := wzNewDashboard(configuration, core.NewStateState())
+	dashboard.quotaProviders.settle()
+	openNewSessionWizard(dashboard)
+	wizard := newWizard(dashboard)
+	for range wizard.ProfileListLen(dashboard) {
+		if wizard.selectedProvider(dashboard) != nil {
+			break
+		}
+		readyKey(dashboard, key(tea.KeyDown))
+	}
+	asked, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+	if !ok {
+		t.Fatal("no provider selection was asked for")
+	}
+	configuration.Targets = map[string]core.TargetTemplate{"spare": configuration.Targets["spare"]}
+	dashboard.SetConfig(configuration)
+	again, _ := dashboard.TakePrerequisiteCheck()
+	repeated, ok := again.(DashboardActionSelectProviderProfile)
+	if !ok || repeated.Generation == asked.Generation || repeated.Request.Provider != asked.Request.Provider || wizard.target != "spare" {
+		t.Fatalf("after the reload: %s on %s", wzDebug(again), wizard.target)
 	}
 }
 
@@ -8148,12 +8323,8 @@ func resumeReviewAllowsMjolnirGuardianOnRawHosts(t *testing.T) {
 	action := dashboard.BeginResumeFor("session-1")
 	captureAction(action)
 	answerTargetChecks(dashboard, nil)
-	localhost := slices.Index(slices.Sorted(maps.Keys(dashboard.config.Get().Targets)), "localhost")
-	if localhost < 0 {
-		t.Fatal("the fixture has localhost")
-	}
 	wizard := resumeWizard(dashboard)
-	wizard.target = localhost
+	wizard.target = "localhost"
 	wizard.profileStepSkipped = false
 	wizard.targetStepSkipped = false
 	wizard.step = WizardStepReview
@@ -8665,7 +8836,7 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 		for id := range configuration.Targets {
 			configuration.DisabledTargets[id] = struct{}{}
 		}
-		if offered := dashboard.offeredTargetIndices(); len(offered) != 0 {
+		if offered := dashboard.offeredTargets(); len(offered) != 0 {
 			t.Fatalf("offered targets %v", offered)
 		}
 		state = *dashboard.state.Get()
@@ -8677,7 +8848,7 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 		dashboard.SetState(state)
 		dashboard.FocusSessions()
 		wzAction(t, dashboard.beginMove(), DashboardActionNone{})
-		if target := nthKey(dashboard.config.Get().Targets, resumeWizard(dashboard).target); target != "podman" {
+		if target := resumeWizard(dashboard).target; target != "podman" {
 			t.Fatalf("orchestrator %v: target %q", orchestrator, target)
 		}
 		move, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionMoveSession)
@@ -8751,7 +8922,7 @@ func TestStandaloneOrchestratorMoveChoosesItsTarget(t *testing.T) {
 	if session.TargetTemplateID == destination {
 		destination = "podman"
 	}
-	dashboard.selectWizardTarget(wizard, slices.Index(slices.Sorted(maps.Keys(dashboard.config.Get().Targets)), destination))
+	dashboard.selectWizardTarget(wizard, destination)
 	move, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionMoveSession)
 	if !ok {
 		t.Fatalf("the target step prepares the Move; mode %T, notice %v", dashboard.mode, dashboard.notices)
@@ -8766,7 +8937,7 @@ func TestStandaloneOrchestratorMoveChoosesItsTarget(t *testing.T) {
 	if wizard.step != WizardStepTarget {
 		t.Fatalf("step after back %v", wizard.step)
 	}
-	dashboard.selectWizardTarget(wizard, slices.Index(slices.Sorted(maps.Keys(dashboard.config.Get().Targets)), "builder"))
+	dashboard.selectWizardTarget(wizard, "builder")
 	move, ok = readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionMoveSession)
 	if !ok || *move.TargetTemplateID != "builder" || !move.ClearResourceAllocation {
 		t.Fatalf("bare destination: ok %v, target %q, clear %v", ok, *move.TargetTemplateID, move.ClearResourceAllocation)
@@ -9671,7 +9842,7 @@ func TestMoveAddMachineRetainsSoleAutomaticChoice(t *testing.T) {
 	}
 	profile := config.Profiles["codex-2"]
 	d.quotaProviders.resolved["codex-2"] = ResolvedProvider{Profile: profile, Provider: core.QuotaProviderOther{Value: "proxy"}, Generation: d.quotaProviders.generation}
-	d.reselectResumeWizard(d.resumeWizardSelection())
+	d.reconcileResumeWizard()
 	if w.step != WizardStepProfile || !w.picker.profile.Invalid || w.ProfileAdvanceEnabled(d) {
 		t.Fatal("provider change after reopening must require a fresh choice")
 	}
@@ -9829,7 +10000,7 @@ func TestMoveFocusedProviderDiscoveryDoesNotLatchUnknown(t *testing.T) {
 		p := config.Profiles[id]
 		d.quotaProviders.resolved[id] = ResolvedProvider{Profile: p, Provider: core.QuotaProviderOpenAI{}, Generation: d.quotaProviders.generation}
 	}
-	d.reselectResumeWizard(d.resumeWizardSelection())
+	d.reconcileResumeWizard()
 	if w.picker.profile.Invalid || !w.ProfileAdvanceEnabled(d) {
 		t.Fatal("the same provider should be selectable after discovery")
 	}
@@ -9966,7 +10137,7 @@ func TestBorrowedMoveRefreshKeepsLockedTarget(t *testing.T) {
 			if mode, ok := d.mode.(ModeResume); !ok || mode.ResumeWizard != w {
 				t.Fatal("refresh dismissed the Move")
 			}
-			if w.step != WizardStepReview || !w.targetStepSkipped || w.TargetID(d) != "localhost" || nthKey(d.config.Get().Targets, w.target) != "localhost" || w.preparation == nil {
+			if w.step != WizardStepReview || !w.targetStepSkipped || w.TargetID(d) != "localhost" || w.target != "localhost" || w.preparation == nil {
 				t.Fatal("refresh changed the locked target or discarded valid preparation")
 			}
 			confirmed := d.preflightResumeSessionAction(w)
@@ -10012,7 +10183,7 @@ func TestBorrowedMoveRemovedTargetRefusesWithoutFallback(t *testing.T) {
 	original := config.Targets["localhost"]
 	delete(config.Targets, "localhost")
 	d.SetConfig(config)
-	if _, ok := d.mode.(ModeResume); !ok || w.step != WizardStepProfile || w.target != -1 || w.TargetID(d) != "localhost" || w.preparation != nil {
+	if _, ok := d.mode.(ModeResume); !ok || w.step != WizardStepProfile || w.TargetID(d) != "localhost" || w.preparation != nil {
 		t.Fatal("removed locked target must not fall back")
 	}
 	notice, _ := d.notices.Current()
@@ -10049,7 +10220,7 @@ func TestBorrowedMoveRemovedLastTargetKeepsVisibleRefusal(t *testing.T) {
 	config := *d.config.Get()
 	config.Targets = map[string]core.TargetTemplate{}
 	d.SetConfig(config)
-	if _, ok := d.mode.(ModeResume); !ok || w.target != -1 || w.TargetID(d) != "podman" {
+	if _, ok := d.mode.(ModeResume); !ok || w.TargetID(d) != "podman" {
 		t.Fatal("missing locked target must stay visible without fallback")
 	}
 	capturedDrawn(d, 120, 30)
@@ -10087,7 +10258,7 @@ func TestBorrowedMoveSourceTargetChangeInvalidatesPreparation(t *testing.T) {
 	session.TargetTemplateID = "docker"
 	state.Sessions.Insert(session.ID, session)
 	d.SetState(state)
-	if w.step != WizardStepProfile || w.preparation != nil || w.TargetID(d) != "docker" || nthKey(d.config.Get().Targets, w.target) != "docker" {
+	if w.step != WizardStepProfile || w.preparation != nil || w.TargetID(d) != "docker" || w.target != "docker" {
 		t.Fatal("new locked source target must invalidate the old preparation")
 	}
 	action := d.advanceResumeWizard(w)

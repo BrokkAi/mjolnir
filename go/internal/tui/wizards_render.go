@@ -41,17 +41,14 @@ func targetStepChoices[W WizardDraft](dashboard *DashboardState, wizard W, sizin
 	warning := chat.Style{}.Foreground(chat.ThemePalette().Warning)
 	var help []chat.Line
 	// Only what is there is listed; what is not is named under the table.
-	offered := dashboard.offeredTargetIndices()
-	selectedRow := dashboard.targetRow(wizard.Target(dashboard))
+	targetID := wizard.TargetID(dashboard)
+	selectedRow := dashboard.targetRow(targetID)
 	config := dashboard.config.Get()
 	size := dashboard.wizardSize(wizard)
 	var rows []PickerChoice
-	for index, id := range wizardsSortedTargetIDs(config) {
-		if !slices.Contains(offered, index) {
-			continue
-		}
+	for _, id := range dashboard.offeredTargets() {
 		target := config.Targets[id]
-		selected := index == wizard.Target(dashboard)
+		selected := id == targetID
 		rejection, rejected := wizard.TargetRejection(dashboard, id)
 		cpu, memory := "—", "—"
 		if size != nil && selected && targetIsSized(target) {
@@ -156,16 +153,6 @@ func targetStepActions() []chat.ButtonSpec[WizardControl] {
 	return []chat.ButtonSpec[WizardControl]{
 		{ID: WizardControlAddMachine, Label: l10n.T("Add machine…"), Enabled: true},
 	}
-}
-
-// wizardsSortedTargetIDs is the configured target ids in BTreeMap order.
-func wizardsSortedTargetIDs(config *core.Config) []string {
-	ids := make([]string, 0, len(config.Targets))
-	for id := range config.Targets {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	return ids
 }
 
 // missingProfileHelp is the lines under a profile list naming each enabled
@@ -433,7 +420,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		return
 	}
 	if wizard.step == WizardStepMounts {
-		renderMountWizard(frame, area, dashboard, wizard.Target(dashboard), &wizard.mounts, form, l10n.T("Add attached directory"), surfaces)
+		renderMountWizard(frame, area, dashboard, wizard.TargetID(dashboard), &wizard.mounts, form, l10n.T("Add attached directory"), surfaces)
 		form.EndFrame(initial)
 		return
 	}
@@ -1344,12 +1331,11 @@ func renderAccessCombo[K comparable](frame *chat.Frame, bounds uv.Rectangle, fie
 
 // renderMountWizard draws the attached-directories step. Domain mount data,
 // navigation, and the shared form are separate inputs.
-func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, targetIndex int, mounts *MountWizard, form *chat.Dialog[WizardControl], title string, surfaces *chat.FrameSurfaces) {
+func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, targetID string, mounts *MountWizard, form *chat.Dialog[WizardControl], title string, surfaces *chat.FrameSurfaces) {
 	config := dashboard.config.Get()
-	targetID := nthKey(config.Targets, targetIndex)
 	target, ok := config.Targets[targetID]
 	if !ok {
-		panic("selected target index is present in config")
+		panic("selected target is present in config")
 	}
 	var protection string
 	switch target.(type) {
@@ -1520,7 +1506,7 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		return
 	}
 	if wizard.step == WizardStepMounts {
-		renderMountWizard(frame, area, dashboard, wizard.target, &wizard.mounts, form, l10n.T("Add attached directory"), surfaces)
+		renderMountWizard(frame, area, dashboard, wizard.TargetID(dashboard), &wizard.mounts, form, l10n.T("Add attached directory"), surfaces)
 		form.EndFrame(initial)
 		return
 	}

@@ -135,7 +135,7 @@ func (d *DashboardState) beginNewWizard() DashboardAction {
 		}
 		return DashboardActionNone{}
 	}
-	if len(d.offeredTargetIndices()) == 0 {
+	if len(d.offeredTargets()) == 0 {
 		d.beginSettingsSection("targets", nil)
 		var missing []string
 		for _, line := range d.missingTargetLines() {
@@ -159,7 +159,7 @@ func (d *DashboardState) beginNewWizard() DashboardAction {
 	if ids := bundleIDsByRecentCreation(config, d.launchRecency); recent == nil && len(ids) > 0 {
 		bundle = ids[0]
 	}
-	target := nthKey(config.Targets, d.offeredTargetIndexOrFirst(wantedTarget))
+	target := d.offeredTargetOrFirst(wantedTarget)
 	profileID := profile.ID
 	if profile.AutoPrimary {
 		profileID = ""
@@ -237,7 +237,7 @@ func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID st
 	}
 	d.wantAvailabilityCheck()
 	compatible := d.compatibleProfiles(session.ID)
-	if len(compatible) == 0 || len(d.offeredTargetIndices()) == 0 {
+	if len(compatible) == 0 || len(d.offeredTargets()) == 0 {
 		notice, ok := d.missingProfilesNotice()
 		if !ok {
 			notice = l10n.T("Resume needs a profile and a target template.")
@@ -248,7 +248,7 @@ func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID st
 	profile := max(slices.IndexFunc(compatible, func(candidate CompatibleProfile) bool {
 		return candidate.ID == session.LastProfile
 	}), 0)
-	target := d.offeredTargetIndexOrFirst(session.TargetTemplateID)
+	target := d.offeredTargetOrFirst(session.TargetTemplateID)
 	var policy core.SubagentPolicy
 	if session.Subagents != nil {
 		policy = *session.Subagents
@@ -284,7 +284,7 @@ func (d *DashboardState) beginArchiveRestore(wikiID string, title string, profil
 		anyProfile = true
 		break
 	}
-	if !anyProfile || len(d.offeredTargetIndices()) == 0 {
+	if !anyProfile || len(d.offeredTargets()) == 0 {
 		notice, ok := d.missingProfilesNotice()
 		if !ok {
 			notice = l10n.T("Restoring needs a profile and a target template.")
@@ -314,10 +314,10 @@ func (d *DashboardState) beginArchiveRestore(wikiID string, title string, profil
 			position++
 		}
 	}
-	target := 0
+	target := availabilityTargetKeys(d.config.Get())[0]
 	if targetID != nil {
-		if index := slices.Index(slices.Sorted(maps.Keys(d.config.Get().Targets)), *targetID); index >= 0 {
-			target = index
+		if _, ok := d.config.Get().Targets[*targetID]; ok {
+			target = *targetID
 		}
 	}
 	workspaceID := ""
@@ -358,12 +358,12 @@ func (d *DashboardState) beginMoveOf(session core.SessionRecord) DashboardAction
 
 func (d *DashboardState) beginMoveOfWithChoice(session core.SessionRecord, retained *ProfileChoice) DashboardAction {
 	d.wantAvailabilityCheck()
-	lockedID, locked := d.fixedMoveTargetID(session.ID)
-	lockedTarget := slices.Index(slices.Sorted(maps.Keys(d.config.Get().Targets)), lockedID)
+	target, locked := d.fixedMoveTargetID(session.ID)
 	compatible := d.moveProfiles(session.ID)
-	noTarget := len(d.offeredTargetIndices()) == 0
+	noTarget := len(d.offeredTargets()) == 0
 	if locked {
-		noTarget = lockedTarget < 0
+		_, configured := d.config.Get().Targets[target]
+		noTarget = !configured
 	}
 	if (len(compatible) == 0 && retained == nil) || noTarget {
 		notice, ok := d.missingProfilesNotice()
@@ -382,11 +382,8 @@ func (d *DashboardState) beginMoveOfWithChoice(session core.SessionRecord, retai
 	}
 	picker := profilePicker{moveSessionID: session.ID, profile: choice}
 	picker.observeMoveAccount(d)
-	var target int
-	if locked {
-		target = lockedTarget
-	} else {
-		target = d.offeredTargetIndexOrFirst(session.TargetTemplateID)
+	if !locked {
+		target = d.offeredTargetOrFirst(session.TargetTemplateID)
 	}
 	// A fresh Move with all boxes clear requests no delegation, including
 	// for legacy Native sessions. Recovery uses the accepted selection.
@@ -473,8 +470,7 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 		d.SetFailureNotice(l10n.F("Move profile %s is no longer configured.", profileID))
 		return
 	}
-	target := slices.Index(slices.Sorted(maps.Keys(d.config.Get().Targets)), targetID)
-	if target < 0 {
+	if _, ok := d.config.Get().Targets[targetID]; !ok {
 		d.SetFailureNotice(l10n.F("Move target %s is no longer configured.", targetID))
 		return
 	}
@@ -506,7 +502,6 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 	wizard.title = session.ListedTitle()
 	wizard.workspaceID = workspaceID
 	wizard.step = step
-	wizard.target = target
 	wizard.mounts = mountWizardWithMounts(nil, slices.Clone(mounts))
 	wizard.resourceAllocation = allocation
 	wizard.form = chat.NewDialog[WizardControl]()
@@ -537,6 +532,12 @@ func (d *DashboardState) moveRecoveryReview(operation *core.MoveOperation) Resum
 		picker:       profilePicker{moveSessionID: selection.SessionID, profile: profileChoiceProfile(profile)},
 		retry:        operation,
 		discardQueue: operation.Queue == core.ResumeQueueDispositionDiscard,
+	}
+	if selection.TargetTemplateID != nil {
+		wizard.target = *selection.TargetTemplateID
+	}
+	if fixed, locked := d.fixedMoveTargetID(selection.SessionID); locked && !wizard.destinationLocked() {
+		wizard.target = fixed
 	}
 	d.updateMoveChoices(&wizard)
 	return wizard

@@ -207,9 +207,10 @@ func (d *DashboardState) changeGoSetup() DashboardAction {
 			}
 			if recipeTarget != nil {
 				wizard.target = *recipeTarget
+				// The size was chosen for that target.
+				wizard.resourceAllocation = recipe.ResourceAllocation
 			}
 			wizard.createManagedWorktree = recipe.CreateManagedWorktree != nil && *recipe.CreateManagedWorktree
-			wizard.resourceAllocation = recipe.ResourceAllocation
 			wizard.mounts.mounts = slices.Clone(recipe.AdditionalMounts)
 			if revealProvider != nil {
 				if wizard.expandedProviders == nil {

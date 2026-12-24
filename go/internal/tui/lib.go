@@ -2003,19 +2003,6 @@ func moveIndex(index *int, length int, delta int) {
 	*index = min(*index+delta, length-1)
 }
 
-// nthKey is the index-th key of map in sorted (BTreeMap) order.
-func nthKey[T any](m map[string]T, index int) string {
-	keys := make([]string, 0, len(m))
-	for key := range m {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	if index < 0 || index >= len(keys) {
-		panic("wizard is only opened for non-empty configuration")
-	}
-	return keys[index]
-}
-
 func isPasteShortcut(key tea.KeyMsg) bool {
 	pressed := key.Key()
 	return pressed.Code == 'v' && pressed.Mod&(tea.ModCtrl|tea.ModSuper) != 0

@@ -938,7 +938,7 @@ func (d *DashboardState) installConfig(config core.Config) {
 func (d *DashboardState) reconcileWizardConfig(before wizardChoices) {
 	d.observeMoveWizardReturn()
 	d.underConfirmations(func() {
-		d.reselectResumeWizard(before.resume)
+		d.reconcileResumeWizard()
 		d.reconcileNewWizard(before.projects)
 		d.returnToRedefinedTarget(before)
 		// The step left behind may have been editing a directory or waiting for a
@@ -964,10 +964,6 @@ type ingestChangedRecord struct {
 }
 
 func (d *DashboardState) SetState(state core.StateState) {
-	var moveSelection *wiretypes.DaemonPair[*string, string]
-	if mode, ok := d.mode.(ModeResume); ok && mode.moving {
-		moveSelection = d.resumeWizardSelection()
-	}
 	// The published mirror time reaches the records through the daemon's
 	// verdict, which sees the committed mirror owner.
 	for id, verdict := range d.sessionVerdicts.Get().All() {
@@ -1019,10 +1015,7 @@ func (d *DashboardState) SetState(state core.StateState) {
 	}
 	state.Sessions = rows
 	d.state.Set(state)
-	d.observeMoveWizardReturn()
-	if moveSelection != nil {
-		d.reselectResumeWizard(moveSelection)
-	}
+	d.observeMoveChoices()
 	d.applyOperationProjection()
 	activeWorkspaceID := *d.activeWorkspaceID.Get()
 	if d.navigation.retainSessions(func(id string) bool {
