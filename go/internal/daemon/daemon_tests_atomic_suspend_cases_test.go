@@ -68,7 +68,7 @@ func TestCloseInterruptStillRequiresUntrackedConsent(t *testing.T) {
 }
 
 // Hard-won: #1765: unreadable files participate in pre-stop consent checks.
-func TestSuspendShownUnreadableFileStillRefusesNewKeepBeforeStop(t *testing.T) {
+func TestSuspendRefusesUnreadableFileAndNewKeepBeforeStop(t *testing.T) {
 	atomicSuspendStandInCase(t, "unreadable")
 }
 

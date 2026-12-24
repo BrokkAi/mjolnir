@@ -1463,13 +1463,6 @@ export function checkoutLabel(checkout: CheckoutKey, label: string): string {
   return checkout.checkout_path ? `${checkout.checkout_path}: ${label}` : label;
 }
 
-/** Default externally tagged: PascalCase variant names. */
-export type UntrackedItem =
-  | { Path: { checkout: CheckoutKey; path: string } }
-  | { NestedRepository: { checkout: CheckoutKey; path: string } }
-  | { Stash: { checkout: CheckoutKey; commit: string; message: string } }
-  | { KeepDir: { checkout: CheckoutKey } };
-
 export type GitOperationKind = 'Merge' | 'Rebase' | 'CherryPick' | 'Revert' | 'Am' | 'Bisect';
 
 export interface GitOperation {
@@ -1477,8 +1470,8 @@ export interface GitOperation {
   kind: GitOperationKind;
 }
 
-export type UntrackedConsent = 'None' | 'Any' | { Shown: UntrackedItem[] };
-export type OperationConsent = 'None' | 'Any' | { Shown: GitOperation[] };
+export type UntrackedConsent = 'None' | 'Any';
+export type OperationConsent = 'None' | 'Any';
 
 /** `go/internal/core/suspend_consent.go` `SuspendConsent`. */
 export interface SuspendConsent {

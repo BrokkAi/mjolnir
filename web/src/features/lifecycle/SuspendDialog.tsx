@@ -6,7 +6,6 @@ import type {
   ControllerAction,
   ExistingCheckpointSummary,
   SuspendPreflight,
-  UntrackedItem,
   ViewerSession,
 } from '../../api/types';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
@@ -17,35 +16,6 @@ import { DialogButton, ModalFrame } from './ModalFrame';
 const INTERRUPT_REFUSAL_HINT = 'pass --interrupt';
 export function isInterruptSuspendRefusal(message: string): boolean {
   return message.includes(INTERRUPT_REFUSAL_HINT);
-}
-
-/** The exact externally tagged `UntrackedConsent::Shown` items for a preflight. */
-export function shownUntrackedItems(preflight: SuspendPreflight): UntrackedItem[] {
-  const items: UntrackedItem[] = [];
-  for (const entry of preflight.untracked) {
-    items.push({
-      Path: { checkout: entry.checkout, path: entry.path },
-    });
-  }
-  for (const entry of preflight.nested_repositories) {
-    items.push({
-      NestedRepository: { checkout: entry.checkout, path: entry.path },
-    });
-  }
-  for (const entry of preflight.untracked_stashes) {
-    items.push({
-      Stash: { checkout: entry.checkout, commit: entry.commit, message: entry.message },
-    });
-  }
-  const seen = new Set<string>();
-  for (const { checkout } of preflight.keep_dirs) {
-    const key = JSON.stringify([checkout.repository_id, checkout.checkout_path]);
-    if (!seen.has(key)) {
-      seen.add(key);
-      items.push({ KeepDir: { checkout } });
-    }
-  }
-  return items;
 }
 
 export function formatBytes(bytes: number): string {
@@ -163,10 +133,13 @@ export function SuspendDialog({
     };
   }, [session.id, withoutCheckpoint, historyOnly, reloadKey]);
 
-  const untrackedItems = preflight ? shownUntrackedItems(preflight) : [];
+  const untrackedCount = preflight
+    ? preflight.untracked.length + preflight.nested_repositories.length + preflight.untracked_stashes.length +
+      new Set(preflight.keep_dirs.map(({ checkout }) => JSON.stringify([checkout.repository_id, checkout.checkout_path]))).size
+    : 0;
   const operations = preflight?.operations ?? [];
   const blockers = preflight?.blockers ?? [];
-  const needsUntracked = untrackedItems.length > 0 && !preflight?.raw;
+  const needsUntracked = untrackedCount > 0 && !preflight?.raw;
   const needsOperations = operations.length > 0;
   const blocked = blockers.length > 0 && !historyOnly;
   const confirmationMissing =
@@ -184,8 +157,8 @@ export function SuspendDialog({
       session_id: session.id,
     };
     if (shouldInterrupt) action.interrupt = true;
-    if (needsUntracked) action.discard_untracked = { Shown: untrackedItems };
-    if (needsOperations) action.abort_operations = { Shown: operations };
+    if (needsUntracked) action.discard_untracked = 'Any';
+    if (needsOperations) action.abort_operations = 'Any';
     if (withoutCheckpoint) {
       action.without_checkpoint = true;
       action.confirm_no_checkpoint = true;
@@ -290,21 +263,21 @@ export function SuspendDialog({
               </Section>
             )}
 
-            {untrackedItems.length > 0 && (
+            {untrackedCount > 0 && (
               <Section
                 title={
                   preflight.raw
                     ? tn(
-                        untrackedItems.length,
+                        untrackedCount,
                         '%d untracked item will stay in the raw checkout',
                         '%d untracked items will stay in the raw checkout',
-                        untrackedItems.length,
+                        untrackedCount,
                       )
                     : tn(
-                        untrackedItems.length,
+                        untrackedCount,
                         '%d untracked item will not be kept',
                         '%d untracked items will not be kept',
-                        untrackedItems.length,
+                        untrackedCount,
                       )
                 }
                 tone={preflight.raw ? 'normal' : 'danger'}

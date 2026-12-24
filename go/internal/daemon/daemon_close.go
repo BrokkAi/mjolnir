@@ -1339,7 +1339,7 @@ func (r *RuntimeState) suspendOwnedChildren(ctx context.Context, sessionID strin
 		func(ctx context.Context, childID string) error {
 			consent := core.SuspendConsent{
 				Interrupt:        true,
-				DiscardUntracked: core.UntrackedConsent{Kind: core.ConsentAny},
+				DiscardUntracked: true,
 			}
 			started, err := r.startSuspendSessionOrigin(ctx, childID, consent, NewLifecycleControl(), suspendInvocationParent)
 			if err != nil {
@@ -1532,7 +1532,7 @@ func (r *RuntimeState) closeOrchestrator(ctx context.Context, sessionID string) 
 	}
 	consent := core.SuspendConsent{
 		Interrupt:        true,
-		DiscardUntracked: core.UntrackedConsent{Kind: core.ConsentAny},
+		DiscardUntracked: true,
 	}
 	started, err := r.startSuspendSessionOrigin(ctx, sessionID, consent, NewLifecycleControl(), suspendInvocationPermanentClose)
 	if err != nil {

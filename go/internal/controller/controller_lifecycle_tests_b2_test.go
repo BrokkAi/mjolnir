@@ -672,7 +672,7 @@ func TestSuspendPreflightInventoriesOriginDeltaCutoffAndKeepDir(t *testing.T) {
 	}
 }
 
-func TestSuspendPreflightManagedWorktreeShownConsentMatchesCaptureRepositoryID(t *testing.T) {
+func TestSuspendPreflightManagedWorktreeUsesCaptureRepositoryID(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
@@ -760,9 +760,6 @@ func TestSuspendPreflightManagedWorktreeShownConsentMatchesCaptureRepositoryID(t
 		t.Fatalf("operation checkout = %+v", preflight.Operations[0].Checkout)
 	}
 
-	// Passing `preflight.ShownConsent()` directly into capture using the
-	// layout's repository id must succeed without refusing mismatched ids.
-	shown := preflight.ShownConsent()
 	input, err := checkpoint.ManagedCloneSnapshotInput(
 		expectedRepositoryID,
 		cloneRoot,
@@ -771,17 +768,14 @@ func TestSuspendPreflightManagedWorktreeShownConsentMatchesCaptureRepositoryID(t
 		nil,
 	)
 	requireNoError(t, err)
+	consent := preflight.ShownConsent()
 	captureConsent := checkpoint.SessionCaptureConsent{
 		Repositories: map[string]checkpoint.CaptureConsent{
-			expectedRepositoryID: {
-				MoveKeep:   nil,
-				Untracked:  shown.DiscardUntracked,
-				Operations: shown.AbortOperations,
-			},
+			expectedRepositoryID: consent.CaptureConsent(),
 		},
 	}
 	if _, err := checkpoint.CaptureSessionSnapshot(checkpoint.SystemGit{}, []checkpoint.RepositoryInput{input}, captureConsent); err != nil {
-		t.Fatalf("preflight.shown_consent() must match capture repository id: %v", err)
+		t.Fatalf("capture with consent: %v", err)
 	}
 }
 

@@ -248,7 +248,7 @@ func TestSuspendWithoutCheckpointRefusalDoesNotInvokeBeforeClose(t *testing.T) {
 	}
 }
 
-func TestSuspendPreflightAndCaptureAlignSessionKeepDirShownConsent(t *testing.T) {
+func TestSuspendPreflightAndCaptureAlignSessionKeepDirConsent(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
@@ -340,7 +340,7 @@ func TestSuspendPreflightAndCaptureAlignSessionKeepDirShownConsent(t *testing.T)
 		t.Fatal("the cutoff input has no keep dir")
 	}
 	if err := checkpoint.CheckKeepDirConsent(checkout, *input.KeepDir, consent.Untracked, nil); err != nil {
-		t.Fatalf("capture check_keep_dir_consent must accept Shown consent built from preflight: %v", err)
+		t.Fatalf("capture check_keep_dir_consent must accept session consent: %v", err)
 	}
 	_, err = checkpoint.CaptureSessionSnapshot(
 		checkpoint.SystemGit{},
@@ -351,9 +351,10 @@ func TestSuspendPreflightAndCaptureAlignSessionKeepDirShownConsent(t *testing.T)
 	if !strings.Contains(lifecycleCLossyChain(refused), ".mj/keep/") {
 		t.Fatalf("expected keep directory in refusal: %s", lifecycleCLossyChain(refused))
 	}
+	requireNoError(t, os.WriteFile(filepath.Join(repo, "after-preflight.txt"), []byte("late"), 0o600))
 	sessionConsent := checkpoint.SessionCaptureConsent{Repositories: map[string]core.CaptureConsent{"workspace": consent}}
 	if _, err := checkpoint.CaptureSessionSnapshot(checkpoint.SystemGit{}, []checkpoint.RepositoryInput{input}, sessionConsent); err != nil {
-		t.Fatalf("capture_session_snapshot must succeed with Shown consent built from preflight: %v", err)
+		t.Fatalf("capture_session_snapshot must succeed with session consent: %v", err)
 	}
 }
 
@@ -452,7 +453,7 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 	// The preview can fail to load. The final source-side check still has
 	// to reject an invalid exclusion before accepting the stop.
 	invalid := core.MoveKeepSpec{Directory: sourceKeepDirectory, Skipped: []string{"../outside"}}
-	_, err = controller.checkOriginDeltaPreflight(name, &core.SuspendConsent{DiscardUntracked: core.UntrackedConsent{Kind: core.ConsentAny}}, &invalid, nil, core.ProcessExecutor{})
+	_, err = controller.checkOriginDeltaPreflight(name, &core.SuspendConsent{DiscardUntracked: true}, &invalid, nil, core.ProcessExecutor{})
 	if err == nil || !strings.Contains(err.Error(), "../outside") {
 		t.Fatalf("invalid Move exclusion: %v", err)
 	}
@@ -489,11 +490,7 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 	shown := preflight.ShownConsent()
 	requireNoError(t, os.WriteFile(filepath.Join(repo, "arrived-after-consent.txt"), []byte("late work"), 0o666))
 	_, err = controller.checkOriginDeltaPreflight(name, &shown, &keep, nil, core.ProcessExecutor{})
-	late := lifecycleCError(t, err, "the Move preflight accepted a file that arrived after consent")
-	if !strings.Contains(lifecycleCLossyChain(late), "arrived-after-consent.txt") {
-		t.Fatalf("%s", lifecycleCLossyChain(late))
-	}
-	requireNoError(t, os.Remove(filepath.Join(repo, "arrived-after-consent.txt")))
+	requireNoError(t, err)
 	currentWorker := shown.CaptureConsent()
 	moveKeep := keep
 	currentWorker.MoveKeep = &moveKeep

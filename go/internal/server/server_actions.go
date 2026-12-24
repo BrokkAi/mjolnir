@@ -587,13 +587,13 @@ type ControllerActionCancelShell struct {
 }
 
 type ControllerActionSuspend struct {
-	SessionID           string                `json:"session_id"`
-	Interrupt           bool                  `json:"interrupt,omitempty" serde:"default"`
-	DiscardUntracked    core.UntrackedConsent `json:"discard_untracked" serde:"default"`
-	AbortOperations     core.OperationConsent `json:"abort_operations" serde:"default"`
-	WithoutCheckpoint   bool                  `json:"without_checkpoint" serde:"default"`
-	ConfirmNoCheckpoint bool                  `json:"confirm_no_checkpoint,omitempty" serde:"default"`
-	HistoryOnly         bool                  `json:"history_only,omitempty" serde:"default"`
+	SessionID           string              `json:"session_id"`
+	Interrupt           bool                `json:"interrupt,omitempty" serde:"default"`
+	DiscardUntracked    core.DiscardConsent `json:"discard_untracked" serde:"default"`
+	AbortOperations     core.DiscardConsent `json:"abort_operations" serde:"default"`
+	WithoutCheckpoint   bool                `json:"without_checkpoint" serde:"default"`
+	ConfirmNoCheckpoint bool                `json:"confirm_no_checkpoint,omitempty" serde:"default"`
+	HistoryOnly         bool                `json:"history_only,omitempty" serde:"default"`
 }
 
 // ControllerActionDestroy destroys a session without checkpointing it: the

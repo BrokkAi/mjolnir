@@ -5,10 +5,9 @@ package core
 import (
 	"encoding/json"
 	"reflect"
-	"strconv"
+
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -101,31 +100,6 @@ func TestSuspendConsentInterruptWireCompatibility(t *testing.T) {
 	}
 	if !reflect.DeepEqual(decoded, enabled) {
 		t.Fatalf("decoded %+v, want %+v", decoded, enabled)
-	}
-}
-
-func TestSuspendConsentLargeInventoryPreservesComponentEquality(t *testing.T) {
-	items := make([]UntrackedItem, 100000)
-	current := make([]UntrackedItem, len(items))
-	for i := range items {
-		items[i] = UntrackedItem{Kind: UntrackedItemPath, Checkout: CheckoutKey{"repo", "work//tree"}, Path: "dir/./" + strconv.Itoa(i)}
-		current[i] = UntrackedItem{Kind: UntrackedItemPath, Checkout: CheckoutKey{"repo", "work/tree"}, Path: "dir/" + strconv.Itoa(i)}
-	}
-	current[0].Path = "dir/other/../0"
-	current[1].Path = `dir\1`
-	current[2].Checkout.CheckoutPath = `work\tree`
-	consent := UntrackedConsent{Kind: ConsentShown, Shown: items}
-	start := time.Now()
-	missing := consent.Uncovered(current)
-	t.Logf("checked %d paths in %s", len(current), time.Since(start))
-	if !reflect.DeepEqual(missing, current[:3]) {
-		t.Fatalf("unexpected uncovered paths: %d", len(missing))
-	}
-	op := ShownOperation{Kind: GitOperationKindMerge, Checkout: items[2].Checkout}
-	operations := OperationConsent{Kind: ConsentShown, Shown: []ShownOperation{op}}
-	op.Checkout = current[2].Checkout
-	if operations.Covers(&op) {
-		t.Fatal("backslash in a Git worktree name matched a slash")
 	}
 }
 

@@ -1042,6 +1042,18 @@ func TestInPlaceIntentRoundTripsAndALegacyRowWithoutItReadsAsAFreshEnvironment(t
 	if restored := moveTestLoad(t, connection, record.ID); restored == nil || !reflect.DeepEqual(*restored, intent) {
 		t.Fatalf("restored = %+v", restored)
 	}
+	legacyConsent := strings.Replace(stored, `"discard_untracked":"None"`, `"discard_untracked":{"Shown":[{"Path":{"path":"notes"}}]}`, 1)
+	legacyConsent = strings.Replace(legacyConsent, `"abort_operations":"None"`, `"abort_operations":{"Shown":[{"kind":"Merge"}]}`, 1)
+	schemaTestExec(t, connection, "UPDATE session_moves SET operation_json=?1 WHERE session_id=?2", legacyConsent, record.ID)
+	restored := moveTestLoad(t, connection, record.ID)
+	if restored == nil || !bool(restored.Consent.DiscardUntracked && restored.Consent.AbortOperations) {
+		t.Fatalf("legacy move consent: %+v", restored)
+	}
+	moveTestSave(t, connection, restored)
+	var saved string
+	if err := connection.QueryRow("SELECT operation_json FROM session_moves WHERE session_id=?1", record.ID).Scan(&saved); err != nil || !strings.Contains(saved, `"discard_untracked":"Any"`) || !strings.Contains(saved, `"abort_operations":"Any"`) {
+		t.Fatalf("saved move %s: %v", saved, err)
+	}
 	legacyValue, err := jsonvalue.Parse([]byte(stored))
 	if err != nil {
 		t.Fatal(err)

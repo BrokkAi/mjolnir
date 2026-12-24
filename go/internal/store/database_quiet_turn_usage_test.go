@@ -184,13 +184,12 @@ func TestQuietTurnUsageMigrationKeepsRecordedTurns(t *testing.T) {
 	floor := *schemaTestState(t, connection).minimumCompatible
 	body := schemaTestText(t, connection, "SELECT body FROM session_turn_usage")
 	schemaTestExec(t, connection, dropUnfinishedTurnsSQL)
-	schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", mirrorManifestRevision)
 	schemaTestExec(t, connection, fmt.Sprintf("DROP TABLE session_quiet_turn_usage; DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d;",
 		quietTurnUsageRevision-1))
 
 	schemaTestMust(t, migrateSchema(connection, nil))
 	state := schemaTestState(t, connection)
-	if state.revision != schemaVersion || *state.minimumCompatible != floor || floor != minimumCompatibleVersion {
+	if state.revision != schemaVersion || *state.minimumCompatible != floor || floor >= quietTurnUsageRevision {
 		t.Fatalf("revision %d with floor %d, want %d and %d", state.revision, *state.minimumCompatible, schemaVersion, floor)
 	}
 	if upgraded := schemaTestTexts(t, connection, "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name"); !reflect.DeepEqual(upgraded, fresh) {
@@ -228,7 +227,6 @@ func TestStoresThatRecordedARenumberedRevisionGetEveryMigration(t *testing.T) {
                     LEFT JOIN pragma_table_info(m.name) c WHERE COALESCE(c.name, '')<>'oracle_instructions_digest' ORDER BY 1`)
 			}
 			fresh := shape()
-			schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", mirrorManifestRevision)
 			schemaTestExec(t, connection, was.undo+fmt.Sprintf(`DELETE FROM schema_migrations WHERE version>=%[1]d;
                 INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, ''); PRAGMA user_version=%[1]d;`, was.revision))
 

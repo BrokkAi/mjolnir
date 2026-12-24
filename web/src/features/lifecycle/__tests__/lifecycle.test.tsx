@@ -131,7 +131,7 @@ describe('Session lifecycle dialogs', () => {
     await waitFor(() => expect(actions).toEqual([{ action: 'suspend', session_id: 's1' }]));
   });
 
-  it('runs suspend preflight and sends PascalCase shown consent', async () => {
+  it('runs suspend preflight and sends session-wide consent', async () => {
     const actions: ControllerAction[] = [];
     const fetchMock = mockFetch({
       '/api/v1/sessions/s1/suspend-preflight': () => jsonResponse(preflight),
@@ -174,24 +174,8 @@ describe('Session lifecycle dialogs', () => {
     expect(actions[0]).toEqual({
       action: 'suspend',
       session_id: 's1',
-      discard_untracked: {
-        Shown: [
-          {
-            Path: {
-              checkout: { repository_id: 'r1', checkout_path: '/repo' },
-              path: 'scratch.txt',
-            },
-          },
-        ],
-      },
-      abort_operations: {
-        Shown: [
-          {
-            checkout: { repository_id: 'r1', checkout_path: '/repo' },
-            kind: 'Rebase',
-          },
-        ],
-      },
+      discard_untracked: 'Any',
+      abort_operations: 'Any',
     });
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
@@ -253,7 +237,7 @@ describe('Session lifecycle dialogs', () => {
     expect(screen.getByRole('button', { name: 'Suspend session' })).toBeEnabled();
   });
 
-  it('sends shown and interrupt for an active managed checkout', async () => {
+  it('sends consent and interrupt for an active managed checkout', async () => {
     const actions: ControllerAction[] = [];
     const entry = { ...preflight.untracked[0], checkout: { ...preflight.untracked[0].checkout, checkout_path: '.claude/worktrees/x' } };
     const keep_dirs = ['This session', 'Review'].map(title => ({ checkout: entry.checkout, path: '/repo/.mj/keep/' + title, title }));
@@ -275,7 +259,7 @@ describe('Session lifecycle dialogs', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: /Interrupt active work/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
     await waitFor(() => expect(actions).toHaveLength(1));
-    expect(actions[0]).toMatchObject({ interrupt: true, discard_untracked: { Shown: [{ Path: entry }, { NestedRepository: entry }, { KeepDir: { checkout: entry.checkout } }] }, abort_operations: { Shown: preflight.operations } });
+    expect(actions[0]).toMatchObject({ interrupt: true, discard_untracked: 'Any', abort_operations: 'Any' });
   });
 
   it('does not request discard for raw checkouts', async () => {

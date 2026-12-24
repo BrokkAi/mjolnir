@@ -2599,7 +2599,7 @@ func TestGoldenSuspendRefusalAndDryRunOutput(t *testing.T) {
 	})
 	dryRunRebase := formatSuspendDryRun(&core.SuspendPreflight{
 		SessionID:  "session-2",
-		Operations: []core.ShownOperation{{Checkout: core.DefaultCheckoutKey(), Kind: core.GitOperationKindRebase}},
+		Operations: []core.GitOperation{{Checkout: core.DefaultCheckoutKey(), Kind: core.GitOperationKindRebase}},
 		DryRun: &core.DryRunEstimate{
 			GitDeltaUnavailableReason: stringPointer("Git size estimate unavailable during rebase"),
 			KeepDirBytes:              0,

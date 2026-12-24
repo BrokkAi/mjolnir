@@ -1603,33 +1603,21 @@ func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.S
 	if preflight.HasBlockers() {
 		return nil, core.RefusalPrecondition(core.FormatSuspendBlockers(preflight.Blockers))
 	}
-	for index := range preflight.Operations {
-		operation := &preflight.Operations[index]
-		if !consent.AbortOperations.Covers(operation) {
-			return nil, core.RefusalPreconditionf("in-progress %s requires `--abort-operation` consent before suspending", operation.DisplayName())
-		}
+	if !consent.AbortOperations && len(preflight.Operations) != 0 {
+		return nil, core.RefusalPreconditionf("in-progress %s requires `--abort-operation` consent before suspending", preflight.Operations[0].DisplayName())
 	}
-	var uncoveredPaths []string
-	for _, item := range consent.DiscardUntracked.Uncovered(preflight.ShownUntrackedConsent().Shown) {
-		var display string
-		switch item.Kind {
-		case core.UntrackedItemPath, core.UntrackedItemNestedRepository:
-			display = item.Checkout.DisplayPath(item.Path)
-		case core.UntrackedItemKeepDir:
-			display = ".mj/keep/"
-		case core.UntrackedItemStash:
-			display = item.Checkout.DisplayLabel(fmt.Sprintf("stash %s (%s)", item.Commit[:min(len(item.Commit), 8)], item.Message))
-		}
-		uncoveredPaths = append(uncoveredPaths, display)
+	if consent.DiscardUntracked || preflight.UntrackedDiscardCount() == 0 {
+		return preflight.AcceptedOrigins, nil
 	}
-	if len(uncoveredPaths) != 0 {
-		formatRefusal := core.FormatUntrackedRefusal
-		if moveKeep != nil {
-			formatRefusal = core.FormatMoveUntrackedRefusal
-		}
-		return nil, core.RefusalPrecondition(formatRefusal(len(uncoveredPaths), uncoveredPaths))
+	paths := preflight.UntrackedDisplayPaths()
+	if len(preflight.KeepDirs) > 0 {
+		paths = append(paths, ".mj/keep/")
 	}
-	return preflight.AcceptedOrigins, nil
+	formatRefusal := core.FormatUntrackedRefusal
+	if moveKeep != nil {
+		formatRefusal = core.FormatMoveUntrackedRefusal
+	}
+	return nil, core.RefusalPrecondition(formatRefusal(len(paths), paths))
 }
 
 func (c *Controller) RecordOriginDeltaSuspendAcceptance(sessionID string, executor core.CommandExecutor) error {

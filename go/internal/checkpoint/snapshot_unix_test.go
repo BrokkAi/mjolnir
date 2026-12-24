@@ -5,7 +5,6 @@
 package checkpoint
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -137,21 +136,8 @@ func TestUntrackedRawInventoryNamesUnreadableEntries(t *testing.T) {
 	}
 }
 
-// untrackedItems is every untracked path and nested repository of the
-// inventory as the items a person's consent names.
-func untrackedItems(inventory *WorkspaceInventory) []UntrackedItem {
-	var items []UntrackedItem
-	for _, item := range inventory.Untracked {
-		items = append(items, core.UntrackedItem{Kind: core.UntrackedItemPath, Checkout: item.Checkout, Path: item.Path})
-	}
-	for _, item := range inventory.NestedRepositories {
-		items = append(items, core.UntrackedItem{Kind: core.UntrackedItemNestedRepository, Checkout: item.Checkout, Path: item.Path})
-	}
-	return items
-}
-
 // Hard-won: #1765: unreadable untracked files must be discardable with explicit consent.
-func TestUntrackedUnreadableFileAcceptsShownConsent(t *testing.T) {
+func TestUntrackedUnreadableFileAcceptsConsent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		mode   os.FileMode
@@ -174,26 +160,25 @@ func TestUntrackedUnreadableFileAcceptsShownConsent(t *testing.T) {
 			return
 		}
 		inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
-		items := untrackedItems(&inventory)
-		if len(items) == 0 {
+		if len(inventory.Untracked)+len(inventory.NestedRepositories) == 0 {
 			t.Fatal("no untracked items")
 		}
-		capture := func(untracked UntrackedConsent) error {
+		capture := func(untracked core.DiscardConsent) error {
 			_, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
 				filepath.Join(root.temp, "unreadable-pack"),
-				CaptureConsent{Untracked: untracked, Operations: OperationConsent{Kind: core.ConsentNone}}, nil)
+				CaptureConsent{Untracked: untracked, Operations: false}, nil)
 			return err
 		}
-		if _, ok := refusedAs[SnapshotRefusedUntracked](capture(UntrackedConsent{})); !ok {
+		if _, ok := refusedAs[SnapshotRefusedUntracked](capture(false)); !ok {
 			t.Fatal("accepted without consent")
 		}
-		snapMustDo(capture(UntrackedConsent{Kind: core.ConsentShown, Shown: items}))
-		snapMustDo(capture(UntrackedConsent{Kind: core.ConsentAny}))
+
+		snapMustDo(capture(true))
 		snapMustDo(os.Chmod(path, 0o600))
 	}
 }
 
-func TestUntrackedNestedRepositoryUnreadableDirectoryAcceptsShownConsent(t *testing.T) {
+func TestUntrackedNestedRepositoryUnreadableDirectoryAcceptsConsent(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []os.FileMode{0o000, 0o444} {
 		root := newSnapRepo(t)
@@ -223,21 +208,20 @@ func TestUntrackedNestedRepositoryUnreadableDirectoryAcceptsShownConsent(t *test
 			return
 		}
 		inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
-		items := untrackedItems(&inventory)
-		if len(items) == 0 {
+		if len(inventory.Untracked)+len(inventory.NestedRepositories) == 0 {
 			t.Fatal("no untracked items")
 		}
-		capture := func(untracked UntrackedConsent) error {
+		capture := func(untracked core.DiscardConsent) error {
 			_, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
 				filepath.Join(root.temp, "unreadable-dir-pack"),
-				CaptureConsent{Untracked: untracked, Operations: OperationConsent{Kind: core.ConsentNone}}, nil)
+				CaptureConsent{Untracked: untracked, Operations: false}, nil)
 			return err
 		}
-		if _, ok := refusedAs[SnapshotRefusedUntracked](capture(UntrackedConsent{})); !ok {
+		if _, ok := refusedAs[SnapshotRefusedUntracked](capture(false)); !ok {
 			t.Fatal("accepted without consent")
 		}
-		snapMustDo(capture(UntrackedConsent{Kind: core.ConsentShown, Shown: items}))
-		snapMustDo(capture(UntrackedConsent{Kind: core.ConsentAny}))
+
+		snapMustDo(capture(true))
 	}
 }
 
@@ -264,30 +248,10 @@ func TestUnreadableKeepDirectoryNeedsConsentButDoesNotBlock(t *testing.T) {
 				t.Fatalf("mode %o, dry run %v: %+v", mode, dryRun, keep.Dirs)
 			}
 		}
-		if _, ok := refusedAs[SnapshotRefusedUntracked](CheckKeepDirConsent(checkout, keepDir, UntrackedConsent{}, nil)); !ok {
+		if _, ok := refusedAs[SnapshotRefusedUntracked](CheckKeepDirConsent(checkout, keepDir, false, nil)); !ok {
 			t.Fatal("accepted without consent")
 		}
 	}
-}
-
-func TestUntrackedSymlinkTargetChangePreservesShownDiscardConsent(t *testing.T) {
-	t.Parallel()
-	root := newSnapRepo(t)
-	path := filepath.Join(root.checkout, "link")
-	snapMustDo(os.Symlink("first", path))
-	inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
-	item := inventory.Untracked[0]
-	consent := CaptureConsent{
-		Untracked: UntrackedConsent{Kind: core.ConsentShown, Shown: []UntrackedItem{{
-			Kind: core.UntrackedItemPath, Checkout: item.Checkout, Path: item.Path,
-		}}},
-		Operations: OperationConsent{Kind: core.ConsentNone},
-	}
-	snapMustDo(os.Remove(path))
-	snapMustDo(os.Symlink("other", path))
-	_, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(),
-		filepath.Join(root.temp, "symlink-pack"), consent, nil)
-	snapMustDo(err)
 }
 
 func TestRecordedOriginResolutionPreservesFileURLDotSegments(t *testing.T) {
@@ -384,36 +348,5 @@ func TestKeepDirScanPreservesParentAfterLink(t *testing.T) {
 	keep.Scan(core.DefaultCheckoutKey(), root, true)
 	if len(keep.Dirs) != 1 || keep.Dirs[0].Path != root+"/session" || keep.Bytes != 4 {
 		t.Fatalf("wrong checkout: %+v", keep)
-	}
-}
-
-// Consent travels as JSON, which cannot carry these names as they are.
-func TestShownPathsStayDistinctWhenNamesAreNotUTF8(t *testing.T) {
-	t.Parallel()
-	if runtime.GOOS != "linux" {
-		t.Skip("the file system may refuse names that are not UTF-8")
-	}
-	root := newSnapRepo(t)
-	shown := filepath.Join(root.checkout, "n-\xff")
-	snapMustDo(os.WriteFile(shown, []byte("scratch"), 0o600))
-	spec := core.WorkerSuspendPreflightSpec{SessionID: "s", Repositories: []core.WorkerPreflightRepo{{ID: "workspace", Path: root.checkout}}}
-	result := snapMust(SuspendPreflight(&spec, fileGit{}))
-	preflight := core.SuspendPreflight{Untracked: result.Untracked}
-	consent := preflight.ShownConsent()
-	encoded := snapMust(json.Marshal(consent.CaptureConsent()))
-	var received CaptureConsent
-	snapMustDo(json.Unmarshal(encoded, &received))
-	capture := func() error {
-		_, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(), filepath.Join(root.temp, "snapshot"), received, nil)
-		return err
-	}
-	snapMustDo(capture())
-	for _, name := range []string{"n-\xfe", "n-\uFFFD", `"n-\xFF"`} {
-		other := filepath.Join(root.checkout, name)
-		snapMustDo(os.Rename(shown, other))
-		if _, ok := refusedAs[SnapshotRefusedUntracked](capture()); !ok {
-			t.Fatalf("consent for n-\\xff also covered %q", name)
-		}
-		snapMustDo(os.Rename(other, shown))
 	}
 }
