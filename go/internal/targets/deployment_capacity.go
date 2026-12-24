@@ -45,7 +45,7 @@ func CapacityHosts(config *core.Config, activeRecords iter.Seq[*core.SessionReco
 		host := core.DeploymentCapacityTarget{Kind: core.DeploymentCapacityKindHost}
 		switch template.(type) {
 		case core.TargetTemplateLocalBare, core.TargetTemplateLocalPodman, core.TargetTemplateLocalDocker, core.TargetTemplateAppleContainer:
-			host.ID, host.Host, host.Local = "local", "local", true
+			host.ID, host.Host, host.Local = core.LocalCapacityHostID, "local", true
 		case core.TargetTemplateSshBare, core.TargetTemplateSshPodman, core.TargetTemplateSshDocker,
 			core.TargetTemplateSshAppleContainer, core.TargetTemplateSshNitro:
 			ssh := TemplateSSH(template)
@@ -54,7 +54,7 @@ func CapacityHosts(config *core.Config, activeRecords iter.Seq[*core.SessionReco
 			if ssh.Os.IsWindows() {
 				continue
 			}
-			host.ID, host.Host = "ssh:"+ssh.Host, ssh.Host
+			host.ID, host.Host = core.SSHCapacityHostID(ssh.Host), ssh.Host
 		case core.TargetTemplateAwsEc2:
 			host.ID, host.Host, host.Kind = "aws:"+targetID, targetID, core.DeploymentCapacityKindAwsFleet
 		case nil:
