@@ -430,7 +430,7 @@ func collectGitSnapshotInto[B repositoryPayloadBody](
 	snapshot, captured := func() (RepositorySnapshotOf[B], error) {
 		var history gitHistorySelection
 		if cloneState != nil {
-			history = cloneState.history.clone()
+			history = cloneState.history
 		} else {
 			selected, err := selectGitHistory(runner, repository, spec.History, identity.headCommit)
 			if err != nil {
@@ -1460,15 +1460,63 @@ func NumstatBetweenTrees(runner GitCommandRunner, repository string, base string
 type gitHistorySelection struct {
 	// baseCommit is informational only; an empty string for session deltas.
 	baseCommit string
-	// bundleArguments are the arguments for the bundle command, or nil when
-	// nothing has to be sent.
-	bundleArguments []string
+	// bundle is what the committed bundle holds. Without tips, nothing has
+	// to be sent.
+	bundle gitRevisions
 }
 
-// clone copies the selection so the copy's arguments can be changed alone
-// (Rust: #[derive(Clone)]).
-func (s gitHistorySelection) clone() gitHistorySelection {
-	return gitHistorySelection{baseCommit: s.baseCommit, bundleArguments: slices.Clone(s.bundleArguments)}
+// gitRevisions are the commits and objects reachable from tips and from no
+// exclusion. A checkout can have thousands of refs, so Git reads the names
+// from standard input: as arguments they outgrow the 32,767 characters
+// Windows allows a command line (#2296).
+type gitRevisions struct {
+	// tips are `HEAD` and full ref names. A bundle lists them by these names.
+	tips []string
+	// branchesAndTags adds every local branch and tag to the tips.
+	branchesAndTags bool
+	// exclusions are commits.
+	exclusions []string
+	// beyondOrigin also excludes what origin's remote-tracking refs reach.
+	beyondOrigin bool
+}
+
+// command is the Git command `verb` over the revisions.
+func (r gitRevisions) command(verb ...string) GitCommand {
+	arguments := append(slices.Clone(verb), "--stdin")
+	if r.branchesAndTags {
+		arguments = append(arguments, "--branches", "--tags")
+	}
+	if r.beyondOrigin {
+		arguments = append(arguments, "--not", "--remotes=origin")
+	}
+	return GitCommand{Arguments: arguments, Stdin: revisionInput(r.tips, r.exclusions)}
+}
+
+func (r gitRevisions) bundleCommand() GitCommand {
+	return r.command("bundle", "create", "-")
+}
+
+// count is how many commits the revisions hold. Git counts 0 for an empty
+// list of tips, which would read as "no commits to save", so that is an
+// error here.
+func (r gitRevisions) count(runner GitCommandRunner, repository string, action string) (uint64, error) {
+	if len(r.tips) == 0 {
+		return 0, fmt.Errorf("%s: no revisions to count", action)
+	}
+	command := r.command("rev-list", "--count")
+	counted, err := gitSuccess(runner, repository, &command, action)
+	if err != nil {
+		return 0, err
+	}
+	text, err := gitDecodeUTF8(counted)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", action, err)
+	}
+	count, err := gitParseUint(strings.TrimSpace(text), 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", action, err)
+	}
+	return count, nil
 }
 
 func collectReviewRefs(runner GitCommandRunner, repository string) (map[string]string, error) {
@@ -1498,16 +1546,7 @@ func includeReviewHistory(history *gitHistorySelection, refs map[string]string) 
 	if len(refs) == 0 {
 		return
 	}
-	if history.bundleArguments == nil {
-		history.bundleArguments = []string{"bundle", "create", "-"}
-	}
-	// Before --not: these are positive tips even for SessionDelta bundles.
-	names := make([]string, 0, len(refs))
-	for name := range refs {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	history.bundleArguments = slices.Insert(slices.Clip(history.bundleArguments), 3, names...)
+	history.bundle.tips = append(gitSortedKeys(refs), history.bundle.tips...)
 }
 
 type cloneRefState[B repositoryPayloadBody] struct {
@@ -1530,7 +1569,7 @@ func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, reposito
 	}
 	listRefs := []string{
 		"for-each-ref",
-		"--format=%(refname) %(objectname)",
+		"--format=%(refname) %(objectname) %(objecttype)",
 		"refs/heads",
 		"refs/tags",
 		"refs/notes",
@@ -1548,10 +1587,17 @@ func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, reposito
 		return cloneRefState[B]{}, err
 	}
 	var savedRefs map[string]string
+	// A bundle must hold an annotated tag, or a tag of a tree or blob, even
+	// when it holds no commit beyond the base.
+	nonCommitTip := operation != nil && operation.carriesTags()
 	for _, line := range gitLines(lines) {
-		name, oid, found := strings.Cut(line, " ")
+		name, object, found := strings.Cut(line, " ")
 		if !found {
 			return cloneRefState[B]{}, errors.New("malformed saved Git ref")
+		}
+		oid, kind, found := strings.Cut(object, " ")
+		if !found || kind == "" {
+			return cloneRefState[B]{}, fmt.Errorf("saved Git ref %s has no object type", name)
 		}
 		if oid == "" {
 			return cloneRefState[B]{}, fmt.Errorf("saved Git ref %s has no object", name)
@@ -1563,6 +1609,7 @@ func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, reposito
 			savedRefs = map[string]string{}
 		}
 		savedRefs[name] = oid
+		nonCommitTip = nonCommitTip || kind != "commit"
 	}
 	stashPresent, err := runGit(runner, repository, []string{"show-ref", "--verify", "--quiet", "refs/stash"}, nil)
 	if err != nil {
@@ -1610,34 +1657,14 @@ func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, reposito
 		tips := []string{"HEAD"}
 		tips = append(tips, refNames...)
 		tips = append(tips, temporaryRefs...)
-		countArguments := append([]string{"rev-list", "--count"}, tips...)
-		countArguments = append(countArguments, "^"+base)
-		counted, err := gitBytesOwned(runner, repository, countArguments, "count clone-owned commits")
+		revisions := gitRevisions{tips: tips, exclusions: []string{base}}
+		count, err := revisions.count(runner, repository, "count clone-owned commits")
 		if err != nil {
 			return gitHistorySelection{}, err
 		}
-		countText, err := gitDecodeUTF8(counted)
-		if err != nil {
-			return gitHistorySelection{}, err
-		}
-		count, err := gitParseUint(strings.TrimSpace(countText), 64)
-		if err != nil {
-			return gitHistorySelection{}, fmt.Errorf("count clone-owned commits: %w", err)
-		}
-		kinds := make([]string, 0, len(refNames))
-		for _, name := range refNames {
-			kind, err := gitText(runner, repository, []string{"cat-file", "-t", savedRefs[name]})
-			if err != nil {
-				return gitHistorySelection{}, err
-			}
-			kinds = append(kinds, kind)
-		}
-		nonCommitTip := slices.ContainsFunc(kinds, func(kind string) bool { return kind != "commit" }) ||
-			(operation != nil && operation.carriesTags())
 		selection := gitHistorySelection{baseCommit: base}
 		if count > 0 || nonCommitTip {
-			selection.bundleArguments = append([]string{"bundle", "create", "-"}, tips...)
-			selection.bundleArguments = append(selection.bundleArguments, "^"+base)
+			selection.bundle = revisions
 		}
 		return selection, nil
 	}()
@@ -1684,19 +1711,15 @@ func selectGitHistory(runner GitCommandRunner, repository string, mode GitHistor
 		if !hasOrigin {
 			return gitHistorySelection{}, errors.New("repository has no origin refs to delta against")
 		}
-		counted, err := gitText(runner, repository, []string{"rev-list", "--count", "HEAD", "--not", "--remotes=origin"})
+		revisions := gitRevisions{tips: []string{"HEAD"}, beyondOrigin: true}
+		count, err := revisions.count(runner, repository, "count committed delta")
 		if err != nil {
 			return gitHistorySelection{}, err
 		}
-		count, err := gitParseUint(counted, 64)
-		if err != nil {
-			return gitHistorySelection{}, fmt.Errorf("parse committed delta count: %w", err)
+		if count == 0 {
+			return gitHistorySelection{}, nil
 		}
-		var arguments []string
-		if count > 0 {
-			arguments = []string{"bundle", "create", "-", "HEAD", "--not", "--remotes=origin"}
-		}
-		return gitHistorySelection{bundleArguments: arguments}, nil
+		return gitHistorySelection{bundle: revisions}, nil
 	case GitHistoryModeDeltaFrom:
 		baseCommit, err := mergeBase(runner, repository, string(mode))
 		if err != nil {
@@ -1705,19 +1728,16 @@ func selectGitHistory(runner GitCommandRunner, repository string, mode GitHistor
 		if baseCommit == nil {
 			return gitHistorySelection{}, fmt.Errorf("delta base %s is unresolvable", string(mode))
 		}
-		counted, err := gitText(runner, repository, []string{"rev-list", "--count", *baseCommit + "..HEAD"})
+		revisions := gitRevisions{tips: []string{"HEAD"}, exclusions: []string{*baseCommit}}
+		count, err := revisions.count(runner, repository, "count committed delta")
 		if err != nil {
 			return gitHistorySelection{}, err
 		}
-		count, err := gitParseUint(counted, 64)
-		if err != nil {
-			return gitHistorySelection{}, fmt.Errorf("parse committed delta count: %w", err)
-		}
-		var arguments []string
+		selection := gitHistorySelection{baseCommit: *baseCommit}
 		if count > 0 {
-			arguments = []string{"bundle", "create", "-", "HEAD", "^" + *baseCommit}
+			selection.bundle = revisions
 		}
-		return gitHistorySelection{baseCommit: *baseCommit, bundleArguments: arguments}, nil
+		return selection, nil
 	case GitHistoryModeNoBundle:
 		return gitHistorySelection{baseCommit: headCommit}, nil
 	default:
@@ -1869,9 +1889,9 @@ func collectGitContents[B repositoryPayloadBody](
 	var bundleErr, stagedErr, unstagedErr, untrackedErr error
 	var group sync.WaitGroup
 	group.Go(func() {
-		if history.bundleArguments != nil {
+		if len(history.bundle.tips) > 0 {
 			committedBundle, bundleErr = payloads.git(runner, repository,
-				GitCommand{Arguments: slices.Clone(history.bundleArguments)}, "create committed delta bundle")
+				history.bundle.bundleCommand(), "create committed delta bundle")
 		}
 	})
 	group.Go(func() { stagedPatch, stagedErr = collectStagedPatch(runner, repository, unmergedPaths, payloads) })
@@ -2386,43 +2406,31 @@ func includeWorktreeHistory[B repositoryPayloadBody](
 	if len(worktrees) == 0 {
 		return nil
 	}
-	var exclusions []string
+	revisions := gitRevisions{tips: tips}
 	switch mode.(type) {
 	case GitHistoryModeSessionDelta:
-		exclusions = []string{"--not", "--remotes=origin"}
+		revisions.beyondOrigin = true
 	case GitHistoryModeCloneFrom, GitHistoryModeDeltaFrom:
-		exclusions = []string{"^" + history.baseCommit}
+		revisions.exclusions = []string{history.baseCommit}
 	case GitHistoryModeNoBundle:
 		// Origin serves all committed history.
 		return nil
 	default:
 		return fmt.Errorf("unknown Git history mode %T", mode)
 	}
-	if history.bundleArguments != nil {
-		// Before any exclusion: these are positive tips.
-		history.bundleArguments = slices.Insert(slices.Clip(history.bundleArguments), 3, tips...)
+	if len(history.bundle.tips) > 0 {
+		history.bundle.tips = slices.Concat(tips, history.bundle.tips)
 		return nil
 	}
-	countArguments := append([]string{"rev-list", "--count"}, tips...)
-	countArguments = append(countArguments, exclusions...)
-	counted, err := gitBytesOwned(runner, repository, countArguments, "count linked worktree commits")
+	count, err := revisions.count(runner, repository, "count linked worktree commits")
 	if err != nil {
 		return err
-	}
-	countText, err := gitDecodeUTF8(counted)
-	if err != nil {
-		return err
-	}
-	count, err := gitParseUint(strings.TrimSpace(countText), 64)
-	if err != nil {
-		return fmt.Errorf("count linked worktree commits: %w", err)
 	}
 	carriesTags := slices.ContainsFunc(worktrees, func(worktree preparedWorktree[B]) bool {
 		return worktree.operation != nil && worktree.operation.carriesTags()
 	})
 	if count > 0 || carriesTags {
-		arguments := append([]string{"bundle", "create", "-"}, tips...)
-		history.bundleArguments = append(arguments, exclusions...)
+		history.bundle = revisions
 	}
 	return nil
 }
@@ -4317,7 +4325,7 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 	if exportErr != nil {
 		return nil, exportErr
 	}
-	var exclusion []string
+	var revisions gitRevisions
 	var noneMessage string
 	switch {
 	case recorded != nil:
@@ -4325,7 +4333,7 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 		if exportErr != nil {
 			return nil, exportErr
 		}
-		exclusion = []string{"^" + resolved}
+		revisions.exclusions = []string{resolved}
 		noneMessage = "no commits beyond the session base; use `mj export --kind patch` for uncommitted edits"
 	case fallbackOrigin:
 		hasOrigin, err := HasOriginRefs(runner, topLevel)
@@ -4336,7 +4344,7 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 			return nil, SessionExportErrorRefused(
 				"no session base is recorded and the checkout has no origin refs to bundle against; use `mj export --kind patch` for uncommitted edits")
 		}
-		exclusion = []string{"--not", "--remotes=origin"}
+		revisions.beyondOrigin = true
 		noneMessage = "no commits beyond origin; use `mj export --kind patch` for uncommitted edits"
 	default:
 		return nil, SessionExportErrorRefused("no session base recorded")
@@ -4370,30 +4378,22 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 			return failed(gitFailure("read the checked-out branch", &branch))
 		}
 	}
-	selection := func(verb ...string) []string {
-		if ownRefs == nil {
-			return slices.Concat(verb, []string{"HEAD", "--branches", "--tags"}, exclusion)
-		}
+	revisions.tips = []string{"HEAD"}
+	if ownRefs == nil {
+		revisions.branchesAndTags = true
+	} else {
 		// A BTreeSet in Rust: each ref once, in byte order.
-		refs := slices.Compact(slices.Sorted(slices.Values(ownRefs)))
-		return slices.Concat(verb, []string{"HEAD"}, refs, exclusion)
+		revisions.tips = append(revisions.tips, slices.Compact(slices.Sorted(slices.Values(ownRefs)))...)
 	}
-	counted, err := gitBytesOwned(runner, topLevel, selection("rev-list", "--count"), "count commits beyond the session base")
+	count, err := revisions.count(runner, topLevel, "count commits beyond the session base")
 	if err != nil {
 		return failed(err)
-	}
-	countText, err := gitDecodeUTF8(counted)
-	if err != nil {
-		return failed(fmt.Errorf("decode the commit count: %w", err))
-	}
-	count, err := gitParseUint(strings.TrimSpace(countText), 64)
-	if err != nil {
-		return failed(fmt.Errorf("parse the commit count: %w", err))
 	}
 	if count == 0 {
 		return nil, SessionExportErrorRefused(noneMessage)
 	}
-	bundle, err := gitBytesOwned(runner, topLevel, selection("bundle", "create", "-"), "create the session bundle")
+	command := revisions.bundleCommand()
+	bundle, err := gitSuccess(runner, topLevel, &command, "create the session bundle")
 	if err != nil {
 		return failed(err)
 	}

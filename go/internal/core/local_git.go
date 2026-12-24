@@ -140,31 +140,21 @@ func (c *ChangedFile) Kind() string {
 // ParseGitStatus reads. Both are `-z` so git prints names as they are, not
 // C-quoted with octal escapes.
 var NumstatArgs = [5]string{"--no-optional-locks", "diff", "--numstat", "-z", "HEAD"}
-var StatusArgs = [5]string{
+var StatusArgs = [6]string{
 	"--no-optional-locks",
 	"status",
 	"--porcelain",
+	"--branch",
 	"-z",
 	"--untracked-files=normal",
 }
 
-// ParseGitStatus builds a SessionGitStatus from the raw output of four git
-// commands: `rev-parse --abbrev-ref HEAD`, `rev-list --left-right --count
-// @{upstream}...HEAD` (or nil when there is no upstream), `diff --numstat -z
-// HEAD`, and `status --porcelain -z`. Pure, so the parsing has tests that
-// need no repository.
-func ParseGitStatus(checkout string, branch string, aheadBehind *string, numstat string, porcelain string) SessionGitStatus {
-	var ahead, behind *uint32
-	if aheadBehind != nil {
-		parts := strings.Fields(*aheadBehind)
-		if len(parts) >= 2 {
-			left, leftOK := parseUint32(parts[0])
-			right, rightOK := parseUint32(parts[1])
-			if leftOK && rightOK {
-				behind, ahead = &left, &right
-			}
-		}
-	}
+// ParseGitStatus builds a SessionGitStatus from the raw output of two git
+// commands: `status --porcelain --branch -z` and `diff --numstat -z HEAD`.
+// Pure, so the parsing has tests that need no repository.
+func ParseGitStatus(checkout string, status string, numstat string) SessionGitStatus {
+	header, porcelain, _ := strings.Cut(status, "\x00")
+	branch, ahead, behind := parseBranchHeader(header)
 	type counts struct{ added, removed *uint32 }
 	optional := func(text string) *uint32 {
 		if value, ok := parseUint32(text); ok {
@@ -212,11 +202,48 @@ func ParseGitStatus(checkout string, branch string, aheadBehind *string, numstat
 	}
 	return SessionGitStatus{
 		Checkout: checkout,
-		Branch:   strings.TrimSpace(branch),
+		Branch:   branch,
 		Ahead:    ahead,
 		Behind:   behind,
 		Changed:  changed,
 	}
+}
+
+// parseBranchHeader reads the `## ` line of `git status --porcelain --branch`:
+//
+//	## main
+//	## main...origin/main [ahead 1, behind 2]
+//	## No commits yet on main
+//	## HEAD (no branch)
+//
+// The counts are nil when there is no upstream, or its ref is gone. A ref name
+// cannot contain a space, `[` or `..`, so the separators are unambiguous.
+func parseBranchHeader(header string) (branch string, ahead, behind *uint32) {
+	text := strings.TrimPrefix(header, "## ")
+	if text == "HEAD (no branch)" {
+		return "detached HEAD", nil, nil
+	}
+	// Older versions of git say "Initial commit on".
+	for _, unborn := range []string{"No commits yet on ", "Initial commit on "} {
+		text = strings.TrimPrefix(text, unborn)
+	}
+	refs, tracking, _ := strings.Cut(text, " [")
+	branch, _, tracked := strings.Cut(refs, "...")
+	if !tracked || tracking == "gone]" {
+		return branch, nil, nil
+	}
+	ahead, behind = new(uint32), new(uint32)
+	for _, part := range strings.Split(strings.TrimSuffix(tracking, "]"), ", ") {
+		side, count, _ := strings.Cut(part, " ")
+		value, _ := parseUint32(count)
+		switch side {
+		case "ahead":
+			*ahead = value
+		case "behind":
+			*behind = value
+		}
+	}
+	return branch, ahead, behind
 }
 
 // nonEmptyRecords is the NUL-separated records of a `-z` listing.

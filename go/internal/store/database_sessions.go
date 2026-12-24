@@ -2060,7 +2060,8 @@ func recordAdoptionFailureIfCurrentTo(path string, expected *core.SessionRecord,
 
 // FailUnreadySession applies either a live preparation failure or a dead
 // worker's startup failure only to the lifecycle state and revision that the
-// caller observed.
+// caller observed. It returns nil when the record moved on or belongs to an
+// unfinished create.
 func FailUnreadySession(sessionID string, cause string, observedState core.SessionState, observedUpdatedAt string) (*core.SessionRecord, error) {
 	return submitDatabaseWrite("fail_unready_session", func(connection *Connection) (*core.SessionRecord, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
@@ -2075,6 +2076,12 @@ func FailUnreadySession(sessionID string, cause string, observedState core.Sessi
 		if (observedState != core.SessionStateRunning && observedState != core.SessionStateDisconnected) ||
 			record.State != observedState || record.UpdatedAt != observedUpdatedAt {
 			return nil, nil
+		}
+		// An unfinished create owns its record, and settles its own failure.
+		if HoldsCreateIntent(record.State) {
+			if creating, err := hasCreateIntentWith(tx, sessionID); err != nil || creating {
+				return nil, err
+			}
 		}
 		record.State = core.SessionStateError
 		record.UpdatedAt = time.Now().UTC().Format("2006-01-02T15:04:05Z")
@@ -3130,6 +3137,7 @@ func renameProfileReferencesAt(path string, oldID string, newID string) (int, er
 	for _, statement := range []string{
 		"UPDATE session_contexts SET profile_id = ?2 WHERE profile_id = ?1",
 		"UPDATE session_turn_selections SET profile = ?2 WHERE profile = ?1",
+		renameParkedSourceSQL("last_profile"),
 		// The source wins on a rename. A retry after commit finds no source
 		// row.
 		`INSERT INTO subagent_preference(profile_id, policy)
@@ -3185,6 +3193,9 @@ func renameSessionReferenceAt(path string, column string, oldID string, newID st
 	defer tx.Rollback()
 	changed, err := changedRows(tx.Exec(fmt.Sprintf("UPDATE sessions SET %s = ?2 WHERE %s = ?1", column, column), oldID, newID))
 	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(renameParkedSourceSQL(column), oldID, newID); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {

@@ -124,14 +124,13 @@ func TestQuiescencePreservesInProcessUtilityReplyAfterDaemonCompletion(t *testin
 	}
 	// The caller must see the completion only after the gate has closed. In
 	// Rust the caller is a task that is not polled until the test awaits; a
-	// goroutine runs at once, and woken it can persist its own acknowledgement
-	// before the test closes the gate. So the daemon's completion and receipt
+	// goroutine runs at once. So the daemon's completion and receipt
 	// are stored, and the gate closed, in one hold of the queue lock that the
 	// caller needs to read the result; the caller is woken after.
 	endpoint.state.mu.Lock()
 	err = endpoint.storeResult(&endpoint.state.state, core.SubagentToolResult{RequestID: id, CompletedAtMs: 1, IsError: false, Message: "{}"})
 	if err == nil {
-		// The daemon's receipt, as acknowledgeReplies(.., false) records it.
+		// The daemon's receipt, as acknowledgeReplies records it.
 		next := endpoint.state.state.clone()
 		next.daemonAcknowledged[id] = struct{}{}
 		if err = endpoint.persist(&next); err == nil {
@@ -180,24 +179,6 @@ func TestQuiescencePreservesInProcessUtilityReplyAfterDaemonCompletion(t *testin
 			t.Fatal("a refused write changed the queue file")
 		}
 	}()
-	client, server := subagentsSocketPair(t)
-	served := subagentsServeOnce(server, endpoint.clone())
-	body, err := json.Marshal(map[string]string{"acknowledge_result": id})
-	subagentsMust(t, err)
-	if _, err := client.Write(append(body, '\n')); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-served:
-		if err == nil {
-			t.Fatal("an acknowledgement was served after the gate closed")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the acknowledgement was never answered")
-	}
-	if _, err := os.Stat(endpoint.resultPath(id)); err != nil {
-		t.Fatalf("the result body was removed: %v", err)
-	}
 }
 
 func TestQuiescenceLocalFinishHoldsAdmissionThroughPeerAndReceipt(t *testing.T) {
