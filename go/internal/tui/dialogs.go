@@ -510,9 +510,6 @@ type ConfirmationSuspendSession struct {
 	ResolvingBlockers bool
 	// ConfirmingHistoryOnly is the second step of a history-only suspend.
 	ConfirmingHistoryOnly bool
-	// ConfirmingDiscardAllUntracked is the second step of discarding every
-	// untracked file when some could not be read to verify their contents.
-	ConfirmingDiscardAllUntracked bool
 }
 
 // ConfirmationInterruptWork is stop or restart asked for while the agent is
@@ -1999,7 +1996,7 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 			return DashboardActionNone{}
 		}
 	case ConfirmationSuspendSession:
-		if c.ConfirmingHistoryOnly && !c.ConfirmingDiscardAllUntracked {
+		if c.ConfirmingHistoryOnly {
 			switch index {
 			case 1:
 				d.CancelModal()
@@ -2040,25 +2037,6 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 				ChildWarningTitles:    c.ChildWarningTitles,
 				ConfirmingHistoryOnly: true,
 			})
-			d.mode = ModeConfirm{&dialog}
-			return DashboardActionNone{}
-		}
-		if c.ConfirmingDiscardAllUntracked && c.Preflight != nil && index == 1 {
-			d.CancelModal()
-			consent := c.Preflight.ShownConsent()
-			consent.DiscardUntracked = core.UntrackedConsent{Kind: core.ConsentAny}
-			return DashboardActionSuspend{SessionID: c.SessionID, Consent: consent}
-		}
-		if c.ConfirmingDiscardAllUntracked && index == 0 {
-			c.ConfirmingDiscardAllUntracked = false
-			dialog := newConfirmDialog(c)
-			d.mode = ModeConfirm{&dialog}
-			return DashboardActionNone{}
-		}
-		if c.Preflight != nil && !c.ConfirmingDiscardAllUntracked && index == 1 &&
-			!c.Preflight.HasBlockers() && c.Preflight.HasUnreadableUntracked() {
-			c.ConfirmingDiscardAllUntracked = true
-			dialog := newConfirmDialog(c)
 			d.mode = ModeConfirm{&dialog}
 			return DashboardActionNone{}
 		}

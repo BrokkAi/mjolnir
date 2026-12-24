@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -477,6 +478,72 @@ func TestMigrationPreconditionsCarryTerminalMovesAndBlockActiveOrOwnedMoves(t *t
 	}
 }
 
+// Acceptance removes the settings and queues the line that says so together: a
+// refused one leaves the settings saved and says nothing.
+func TestMoveAcceptanceDropsSettingsAndQueuesTheirNoticeTogether(t *testing.T) {
+	const name = "TestMoveAcceptanceDropsSettingsAndQueuesTheirNoticeTogether"
+	const marker = "MJ_TEST_MOVE_DROPPED_SETTINGS"
+	if _, ok := os.LookupEnv(marker); !ok {
+		targets.NewIsolatedTest(targets.TestName("mj_store::database::session_move::tests", name)).
+			Env(marker, "1").
+			IsolatedStore(t.TempDir()).
+			Run(t)
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := session("parent-session", "project")
+	parent.State = core.SessionStateRunning
+	dtOK(t, SaveSession(&parent))
+	child := session("borrower-session", "project")
+	child.State = core.SessionStateParked
+	child.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
+	child.AdditionalMounts = []core.AdditionalMount{{Source: "/saved/library", Destination: "/library", Access: core.MountAccessRo}}
+	relation := testSubagent(parent.ID, child.ID)
+	dtOK(t, SaveSubagentSession(&child, &relation))
+	moving := moveTestOperation(&child)
+	moving.InPlace = true
+	moving.Selection.ClearResourceAllocation = true
+	words := l10n.Msg("Dropped %s.", "/saved/library")
+	stored := func() (core.SessionResourceAllocation, []core.AdditionalMount, []SessionNotice) {
+		t.Helper()
+		record := dtMust(LoadSessionRecord(child.ID))
+		return record.ResourceAllocation, record.AdditionalMounts, dtMust(LoadSessionNotices(child.ID))
+	}
+
+	dtMust(BeginContainerUpgrade(parent.ID, "upgrade", new(atomic.Bool), targets.ContainerUpgradeTestPlan(parent.ID), nil))
+	if !dtMust(TryCommitContainerUpgrade(parent.ID, "upgrade", nil)).IsCommitted() {
+		t.Fatal("the upgrade did not commit")
+	}
+	if err := AcceptMoveOperation(&moving, true, &words); err == nil {
+		t.Fatal("a Move was accepted during the upgrade")
+	}
+	if size, mounts, notices := stored(); size != child.ResourceAllocation || !reflect.DeepEqual(mounts, child.AdditionalMounts) || len(notices) != 0 {
+		t.Fatalf("a refused Move left %+v, %+v and %+v", size, mounts, notices)
+	}
+	// A write that fails after the notice is queued takes the notice with it.
+	broken := moving.Selection
+	writable := core.AdditionalMount{Source: "/other", Destination: "/other", Access: core.MountAccessRw}
+	twice := []core.AdditionalMount{writable, writable}
+	broken.AdditionalMounts = &twice
+	if err := AcceptUnchangedMove("move-broken", &broken, &words); err == nil {
+		t.Fatal("the same directory was attached twice")
+	}
+	if size, mounts, notices := stored(); size != child.ResourceAllocation || !reflect.DeepEqual(mounts, child.AdditionalMounts) || len(notices) != 0 {
+		t.Fatalf("a failed Move left %+v, %+v and %+v", size, mounts, notices)
+	}
+
+	// Repeating an acceptance whose answer was lost queues nothing more.
+	for range 2 {
+		dtOK(t, AcceptUnchangedMove(moving.OperationID, &moving.Selection, &words))
+		size, mounts, notices := stored()
+		want := []SessionNotice{{CommandID: "move-one-settings-notice", SessionID: child.ID, Text: "Dropped /saved/library.", Words: &words}}
+		if size != nil || len(mounts) != 0 || !reflect.DeepEqual(notices, want) {
+			t.Fatalf("the Move left %+v, %+v and %+v", size, mounts, notices)
+		}
+	}
+}
+
 func TestBorrowedMoveAndContainerUpgradeAreTransactionallyExclusive(t *testing.T) {
 	const name = "TestBorrowedMoveAndContainerUpgradeAreTransactionallyExclusive"
 	const marker = "MJ_TEST_MOVE_UPGRADE_FENCE"
@@ -499,7 +566,7 @@ func TestBorrowedMoveAndContainerUpgradeAreTransactionallyExclusive(t *testing.T
 	dtOK(t, SaveSubagentSession(&child, &relation))
 	moving := moveTestOperation(&child)
 	moving.InPlace = true
-	dtOK(t, AcceptMoveOperation(&moving, true))
+	dtOK(t, AcceptMoveOperation(&moving, true, nil))
 	dtMust(BeginContainerUpgrade(parent.ID, "upgrade", new(atomic.Bool), targets.ContainerUpgradeTestPlan(parent.ID), nil))
 	if dtMust(TryCommitContainerUpgrade(parent.ID, "upgrade", nil)).IsCommitted() {
 		t.Fatal("the upgrade committed across an active borrowed Move")
@@ -510,7 +577,7 @@ func TestBorrowedMoveAndContainerUpgradeAreTransactionallyExclusive(t *testing.T
 		t.Fatal("the upgrade did not commit once the Move completed")
 	}
 	moving.Phase = core.MovePhaseCapturing
-	err := AcceptMoveOperation(&moving, true)
+	err := AcceptMoveOperation(&moving, true, nil)
 	if err == nil || !strings.Contains(err.Error(), "being upgraded") {
 		t.Fatalf("accepting a Move during the upgrade: %v", err)
 	}
@@ -1042,6 +1109,38 @@ func TestInPlaceIntentRoundTripsAndALegacyRowWithoutItReadsAsAFreshEnvironment(t
 	if restored := moveTestLoad(t, connection, record.ID); restored == nil || !reflect.DeepEqual(*restored, intent) {
 		t.Fatalf("restored = %+v", restored)
 	}
+	legacyConsent := strings.Replace(stored, `"discard_untracked":"None"`, `"discard_untracked":{"Shown":[{"Path":{"path":"notes"}}]}`, 1)
+	legacyConsent = strings.Replace(legacyConsent, `"abort_operations":"None"`, `"abort_operations":{"Shown":[{"kind":"Merge"}]}`, 1)
+	schemaTestExec(t, connection, "UPDATE session_moves SET operation_json=?1 WHERE session_id=?2", legacyConsent, record.ID)
+	restored := moveTestLoad(t, connection, record.ID)
+	if restored == nil || !bool(restored.Consent.DiscardUntracked && restored.Consent.AbortOperations) {
+		t.Fatalf("legacy move consent: %+v", restored)
+	}
+	moveTestSave(t, connection, restored)
+	var saved string
+	if err := connection.QueryRow("SELECT operation_json FROM session_moves WHERE session_id=?1", record.ID).Scan(&saved); err != nil || !strings.Contains(saved, `"discard_untracked":"Any"`) || !strings.Contains(saved, `"abort_operations":"Any"`) {
+		t.Fatalf("saved move %s: %v", saved, err)
+	}
+	// Older builds stored the preflight the user was shown, in their own form.
+	shown := core.MovePreparation{Selection: intent.Selection, SuspendPreflight: &core.SuspendPreflight{SessionID: record.ID}}
+	accepted := intent
+	core.MoveMachineStep(&accepted, core.MoveMachineEventAccepted(&shown, false))
+	encoded, err := json.Marshal(accepted)
+	schemaTestMust(t, err)
+	if strings.Contains(string(encoded), "suspend_preflight") {
+		t.Fatalf("an accepted Move stores what the user was shown: %s", encoded)
+	}
+	accepted.AcceptedPreparation = &shown
+	encoded, err = json.Marshal(accepted)
+	schemaTestMust(t, err)
+	olderPreflight := strings.Replace(string(encoded), `"keep_dirs":[]`, `"keep_dir_entries":[{"checkout":{"repository_id":"workspace","checkout_path":""},"path":"a","identity":"abc","bytes":1}],"keep_dir_bytes":1`, 1)
+	if olderPreflight == string(encoded) {
+		t.Fatalf("no preflight in %s", encoded)
+	}
+	schemaTestExec(t, connection, "UPDATE session_moves SET operation_json=?1 WHERE session_id=?2", olderPreflight, record.ID)
+	if restored := moveTestLoad(t, connection, record.ID); restored == nil || restored.AcceptedPreparation == nil {
+		t.Fatalf("a Move accepted by an older build was lost: %+v", restored)
+	}
 	legacyValue, err := jsonvalue.Parse([]byte(stored))
 	if err != nil {
 		t.Fatal(err)
@@ -1324,7 +1423,7 @@ func TestDestinationRecordInstallKeepsDraftsAndTitlesEditedDuringMove(t *testing
 			t.Fatal(err)
 		}
 		defer tx.Rollback()
-		if err := updateMoveRequests(tx, &selection); err != nil {
+		if err := updateMoveRequests(tx, "move", &selection, nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(); err != nil {

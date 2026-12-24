@@ -105,10 +105,11 @@ var RunnerGitEnv = [...][2]string{
 
 // SystemGit runs the host's `git` executable.
 //
-// With a Context, each command runs in its own process group, and ending the
-// Context kills that group (Git and any helper it started) and reaps it
-// before the call returns with the Context's error. A zero SystemGit is not
-// cancellable and leaves Git in the caller's process group.
+// With a Context, each command runs in its own process group. Ending the
+// Context stops that group (Git and any helper it started), with time for Git
+// to remove its lock files, and reaps Git before the call returns with the
+// Context's error. A zero SystemGit is not cancellable and leaves Git in the
+// caller's process group.
 type SystemGit struct {
 	Context context.Context
 }

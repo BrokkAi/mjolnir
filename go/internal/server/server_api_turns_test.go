@@ -234,8 +234,8 @@ func TestSuspendForwardsTypedConsentWithoutPublication409(t *testing.T) {
 	want := ControllerActionSuspend{
 		Interrupt:           false,
 		SessionID:           "session-1",
-		DiscardUntracked:    core.UntrackedConsent{Kind: core.ConsentAny},
-		AbortOperations:     core.OperationConsent{Kind: core.ConsentNone},
+		DiscardUntracked:    true,
+		AbortOperations:     false,
 		WithoutCheckpoint:   false,
 		ConfirmNoCheckpoint: false,
 		HistoryOnly:         false,
@@ -259,8 +259,8 @@ func TestSuspendForwardsTypedConsentWithoutPublication409(t *testing.T) {
 	want = ControllerActionSuspend{
 		Interrupt:           false,
 		SessionID:           "session-1",
-		DiscardUntracked:    core.UntrackedConsent{Kind: core.ConsentNone},
-		AbortOperations:     core.OperationConsent{Kind: core.ConsentNone},
+		DiscardUntracked:    false,
+		AbortOperations:     false,
 		WithoutCheckpoint:   false,
 		ConfirmNoCheckpoint: false,
 		HistoryOnly:         false,

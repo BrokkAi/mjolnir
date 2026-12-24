@@ -66,9 +66,6 @@ func confirmationButtons(confirmation Confirmation) []string {
 	case ConfirmationCloseFailed:
 		return []string{l10n.T("Cancel"), l10n.T("Retry suspension"), l10n.T("Suspend without checkpoint…")}
 	case ConfirmationSuspendSession:
-		if c.ConfirmingDiscardAllUntracked {
-			return []string{l10n.T("Back"), l10n.T("Discard all untracked and suspend")}
-		}
 		if c.ConfirmingHistoryOnly {
 			return []string{l10n.T("Back"), l10n.T("Suspend with history only")}
 		}
@@ -87,8 +84,8 @@ func confirmationButtons(confirmation Confirmation) []string {
 			buttons = append(buttons, l10n.T("Suspend (history only)…"))
 			return buttons
 		}
-		if preflight.HasUnreadableUntracked() {
-			return []string{l10n.T("Cancel"), l10n.T("Discard all untracked…")}
+		if !preflight.Raw && len(preflight.KeepDirs) > 0 {
+			return []string{l10n.T("Cancel"), l10n.T("Discard and suspend")}
 		}
 		if untracked := preflight.UntrackedDiscardCount(); untracked > 0 {
 			return []string{l10n.T("Cancel"), l10n.Count(untracked, "Discard %d file and continue", "Discard %d files and continue", untracked)}
@@ -1581,7 +1578,7 @@ func (dashboard *DashboardState) confirmationBody(confirmation Confirmation, ses
 			chat.RawLine(""),
 			chat.RawLine(l10n.T("Wait for active work to finish and retry, or interrupt it and suspend now.")),
 		}
-		if c.Consent.DiscardUntracked.Kind != core.ConsentNone || c.Consent.AbortOperations.Kind != core.ConsentNone {
+		if c.Consent.DiscardUntracked || c.Consent.AbortOperations {
 			lines = append(lines, chat.RawLine(l10n.T("Previously confirmed workspace discard and operation consent is preserved.")))
 		}
 		return l10n.T(" Interrupt work to suspend? "), lines
@@ -1760,17 +1757,22 @@ func (dashboard *DashboardState) confirmationBody(confirmation Confirmation, ses
 	panic(fmt.Sprintf("unknown confirmation %T", confirmation))
 }
 
+func suspendKeepDirs(dirs []core.KeepDir) []chat.Line {
+	if len(dirs) == 0 {
+		return nil
+	}
+	lines := []chat.Line{chat.StyledLine(l10n.T("Suspend deletes the keep directory without saving its contents."), dialogsWarningStyle())}
+	for _, dir := range dirs {
+		lines = append(lines, chat.RawLine("  "+dir.Title))
+	}
+	return lines
+}
+
 // suspendSessionBody is the body of the suspend confirmation.
 func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width int) []chat.Line {
 	warning := dialogsWarningStyle()
 	lines := []chat.Line{sessionLine(c.SessionID, sessionName, width)}
 	preflight := c.Preflight
-	if c.ConfirmingDiscardAllUntracked {
-		lines = append(lines,
-			chat.RawLine(l10n.T("Some untracked files could not be read to verify their contents.")),
-			chat.RawLine(l10n.T("Confirming discards all untracked files across this session (all repositories, linked worktrees, and files changed since preflight) while saving your Git checkpoint.")),
-		)
-	}
 	if c.ConfirmingHistoryOnly {
 		lines = append(lines,
 			chat.RawLine(l10n.T("Discard workspace Git changes and save session history only?")),
@@ -1814,14 +1816,7 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 			}
 			lines = append(lines, chat.RawLine(l10n.F("  Fix: %s", blocker.Remedy)))
 		}
-	case c.ConfirmingDiscardAllUntracked:
 	default:
-		if preflight.HasUnreadableUntracked() {
-			lines = append(lines, chat.StyledLine(
-				l10n.T("Some untracked files could not be read, so their contents cannot be verified before discarding."),
-				chat.Style{}.Foreground(chat.ThemePalette().Warning),
-			))
-		}
 		lines = append(lines,
 			chat.RawLine(l10n.T("Save a recovery copy and release the environment.")),
 			chat.RawLine(l10n.T("You can resume this session later.")),
@@ -1835,7 +1830,7 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 		if len(preflight.Operations) > 0 {
 			kinds := make([]string, 0, len(preflight.Operations))
 			for _, operation := range preflight.Operations {
-				kinds = append(kinds, operation.Kind.String())
+				kinds = append(kinds, operation.DisplayName())
 			}
 			lines = append(lines, chat.StyledLine(
 				l10n.F("In-progress Git operation (%s) will be aborted, discarding conflict resolution.", strings.Join(kinds, ", ")),
@@ -1870,12 +1865,7 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 				))
 			}
 		}
-		if preflight.KeepDirBytes > 0 {
-			lines = append(lines, chat.RawLine(l10n.Count(preflight.KeepDirBytes,
-				".mj/keep/ size: %d byte (not saved on suspend)",
-				".mj/keep/ size: %d bytes (not saved on suspend)",
-				preflight.KeepDirBytes)))
-		}
+		lines = append(lines, suspendKeepDirs(preflight.KeepDirs)...)
 	}
 	if warningText, ok := core.DisplayOwningChildrenSuspendWarning(preflight.OwningChildrenToSuspend); ok {
 		lines = append(lines, chat.StyledLine(warningText, warning))

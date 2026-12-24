@@ -1,59 +1,23 @@
 import { AlertTriangle, CheckCircle2, LoaderCircle, RefreshCw } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { suspendPreflight } from '../../api/client';
+import { checkoutLabel } from '../../api/types';
 import type {
   ControllerAction,
   ExistingCheckpointSummary,
   SuspendPreflight,
-  UntrackedItem,
   ViewerSession,
 } from '../../api/types';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { DialogButton, ModalFrame } from './ModalFrame';
+import { UntrackedLists, countUntracked, pathList } from './UntrackedLists';
 
 const INTERRUPT_REFUSAL_HINT = 'pass --interrupt';
-const UNREADABLE_IDENTITY_PREFIX = 'unreadable:';
 
 export function isInterruptSuspendRefusal(message: string): boolean {
   return message.includes(INTERRUPT_REFUSAL_HINT);
-}
-
-export function hasUnreadableUntracked(preflight: SuspendPreflight): boolean {
-  return !preflight.raw && [
-    ...preflight.untracked, ...preflight.nested_repositories, ...preflight.keep_dir_entries,
-  ].some(entry => entry.identity.startsWith(UNREADABLE_IDENTITY_PREFIX));
-}
-
-function unreadable(identity: string): boolean {
-  return identity.startsWith(UNREADABLE_IDENTITY_PREFIX);
-}
-
-/** The exact externally tagged `UntrackedConsent::Shown` items for a preflight. */
-export function shownUntrackedItems(preflight: SuspendPreflight): UntrackedItem[] {
-  const items: UntrackedItem[] = [];
-  for (const entry of preflight.untracked) {
-    items.push({
-      Path: { checkout: entry.checkout, path: entry.path, identity: entry.identity },
-    });
-  }
-  for (const entry of preflight.nested_repositories) {
-    items.push({
-      NestedRepository: { checkout: entry.checkout, path: entry.path, identity: entry.identity },
-    });
-  }
-  for (const entry of preflight.untracked_stashes) {
-    items.push({
-      Stash: { checkout: entry.checkout, commit: entry.commit, message: entry.message },
-    });
-  }
-  for (const entry of preflight.keep_dir_entries) {
-    items.push({
-      KeepDirFile: { checkout: entry.checkout, path: entry.path, identity: entry.identity },
-    });
-  }
-  return items;
 }
 
 export function formatBytes(bytes: number): string {
@@ -69,21 +33,14 @@ export function formatBytes(bytes: number): string {
   return `${shown.toLocaleString(activeLocale(), { useGrouping: false })} ${units[unit]}`;
 }
 
-function pathList(paths: string[], empty: string) {
-  if (paths.length === 0) return <p className="text-xs text-muted">{empty}</p>;
-  const shown = paths.slice(0, 20);
+function KeepDirectories({ dirs }: { dirs: SuspendPreflight['keep_dirs'] }) {
+  if (!dirs.length) return null;
   return (
-    <div className="flex flex-col gap-1">
+    <div>
+      <p className="text-xs text-warn">{t('Suspend deletes the keep directory without saving its contents.')}</p>
       <ul className="ml-4 list-disc break-all text-xs text-fg">
-        {shown.map((path, index) => (
-          <li key={`${path}-${index}`}>{path}</li>
-        ))}
+        {dirs.map(dir => <li key={dir.path}>{dir.title}</li>)}
       </ul>
-      {paths.length > shown.length && (
-        <p className="text-xs text-muted">
-          {tn(paths.length - shown.length, 'and %d more', 'and %d more', paths.length - shown.length)}
-        </p>
-      )}
     </div>
   );
 }
@@ -124,7 +81,6 @@ export function SuspendDialog({
   const [withoutCheckpoint, setWithoutCheckpoint] = useState(false);
   const [historyOnly, setHistoryOnly] = useState(false);
   const [acknowledgeUntracked, setAcknowledgeUntracked] = useState(false);
-  const [acknowledgeDiscardAllUntracked, setAcknowledgeDiscardAllUntracked] = useState(false);
   const [lastSubmittedInterrupt, setLastSubmittedInterrupt] = useState(false);
   const [acknowledgeOperations, setAcknowledgeOperations] = useState(false);
 
@@ -132,10 +88,11 @@ export function SuspendDialog({
     const controller = new AbortController();
     let cancelled = false;
     setLoading(true);
+    setAcknowledgeUntracked(false);
+    setAcknowledgeOperations(false);
     setInterruptActiveWork(false);
     setError(null);
     setLastSubmittedInterrupt(false);
-    setAcknowledgeDiscardAllUntracked(false);
     suspendPreflight(
       session.id,
       { without_checkpoint: withoutCheckpoint, history_only: historyOnly },
@@ -145,10 +102,7 @@ export function SuspendDialog({
         if (cancelled) return;
         setPreflight(result);
         setInterruptActiveWork(false);
-        setAcknowledgeUntracked(false);
-        setAcknowledgeDiscardAllUntracked(false);
         setLastSubmittedInterrupt(false);
-        setAcknowledgeOperations(false);
         setLoading(false);
       })
       .catch(failure => {
@@ -162,15 +116,14 @@ export function SuspendDialog({
     };
   }, [session.id, withoutCheckpoint, historyOnly, reloadKey]);
 
-  const untrackedItems = preflight ? shownUntrackedItems(preflight) : [];
+  const untrackedCount = preflight ? countUntracked(preflight) : 0;
   const operations = preflight?.operations ?? [];
   const blockers = preflight?.blockers ?? [];
-  const needsUntracked = untrackedItems.length > 0 && !preflight?.raw;
-  const discardAll = preflight ? hasUnreadableUntracked(preflight) : false;
+  const needsUntracked = untrackedCount > 0 && !preflight?.raw;
   const needsOperations = operations.length > 0;
   const blocked = blockers.length > 0 && !historyOnly;
   const confirmationMissing =
-    (needsUntracked && !(discardAll ? acknowledgeDiscardAllUntracked : acknowledgeUntracked)) || (needsOperations && !acknowledgeOperations);
+    (needsUntracked && !acknowledgeUntracked) || (needsOperations && !acknowledgeOperations);
   const canSubmit = Boolean(preflight) && !loading && !busy && !blocked && !confirmationMissing;
 
   const submit = async (options?: { interrupt?: boolean }) => {
@@ -184,8 +137,8 @@ export function SuspendDialog({
       session_id: session.id,
     };
     if (shouldInterrupt) action.interrupt = true;
-    if (needsUntracked) action.discard_untracked = discardAll ? 'Any' : { Shown: untrackedItems };
-    if (needsOperations) action.abort_operations = { Shown: operations };
+    if (needsUntracked) action.discard_untracked = 'Any';
+    if (needsOperations) action.abort_operations = 'Any';
     if (withoutCheckpoint) {
       action.without_checkpoint = true;
       action.confirm_no_checkpoint = true;
@@ -214,7 +167,7 @@ export function SuspendDialog({
           </DialogButton>
           <DialogButton tone="danger" onClick={() => void submit()} disabled={!canSubmit}>
             {busy && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
-            {discardAll ? t('Discard all untracked and suspend') : t('Suspend session')}
+            {t('Suspend session')}
           </DialogButton>
         </>
       }
@@ -290,110 +243,43 @@ export function SuspendDialog({
               </Section>
             )}
 
-            {untrackedItems.length > 0 && (
+            {untrackedCount > 0 && (
               <Section
                 title={
                   preflight.raw
                     ? tn(
-                        untrackedItems.length,
+                        untrackedCount,
                         '%d untracked item will stay in the raw checkout',
                         '%d untracked items will stay in the raw checkout',
-                        untrackedItems.length,
+                        untrackedCount,
                       )
                     : tn(
-                        untrackedItems.length,
+                        untrackedCount,
                         '%d untracked item will not be kept',
                         '%d untracked items will not be kept',
-                        untrackedItems.length,
+                        untrackedCount,
                       )
                 }
                 tone={preflight.raw ? 'normal' : 'danger'}
               >
                 {needsUntracked && <p className="text-xs text-muted">{t('Ignored files are never kept.')}</p>}
-                {preflight.untracked.length > 0 && (
-                  <div>
-                    <p className="text-xs font-medium text-fg">{t('Files')}</p>
-                    {pathList(
-                      preflight.untracked.map(entry =>
-                        unreadable(entry.identity) ? tf('%s (unreadable)', entry.path) : entry.path,
-                      ),
-                      tc('file list', 'None'),
-                    )}
-                  </div>
-                )}
-                {preflight.nested_repositories.length > 0 && (
-                  <div>
-                    <p className="text-xs font-medium text-fg">{t('Nested repositories')}</p>
-                    {pathList(
-                      preflight.nested_repositories.map(entry =>
-                        unreadable(entry.identity)
-                          ? tf('%s (nested repository, unreadable)', entry.path)
-                          : tf('%s (nested repository)', entry.path),
-                      ),
-                      tc('file list', 'None'),
-                    )}
-                  </div>
-                )}
-                {preflight.untracked_stashes.length > 0 && (
-                  <div>
-                    <p className="text-xs font-medium text-fg">{t('Untracked stashes')}</p>
-                    {pathList(
-                      preflight.untracked_stashes.map(entry =>
-                        tf('stash %s (%s)', entry.commit.slice(0, 8), entry.message),
-                      ),
-                      tc('file list', 'None'),
-                    )}
-                  </div>
-                )}
-                {preflight.keep_dir_entries.length > 0 && (
-                  <div>
-                    <p className="text-xs font-medium text-fg">{t('Keep directory files')}</p>
-                    {pathList(
-                      preflight.keep_dir_entries.map(entry => {
-                        const path = `.mj/keep/${entry.path}`;
-                        return unreadable(entry.identity) ? tf('%s (unreadable)', path) : path;
-                      }),
-                      tc('file list', 'None'),
-                    )}
-                  </div>
-                )}
-                {discardAll && (
-                  <p className="text-xs text-danger">
-                    {t(
-                      'Some untracked files could not be read, so their contents cannot be verified before discarding. Suspending requires discarding all untracked files across this session (all repositories and linked worktrees), including files changed or added since this check.',
-                    )}
-                  </p>
-                )}
+                <UntrackedLists preflight={preflight} />
+                <KeepDirectories dirs={preflight.keep_dirs} />
                 {needsUntracked && (
                   <label className="mt-1 flex items-start gap-2 rounded-lg bg-danger/5 p-2 text-xs text-fg">
                     <input
                       type="checkbox"
-                      checked={discardAll ? acknowledgeDiscardAllUntracked : acknowledgeUntracked}
+                      checked={acknowledgeUntracked}
                       disabled={busy || loading}
-                      onChange={event => discardAll ? setAcknowledgeDiscardAllUntracked(event.target.checked) : setAcknowledgeUntracked(event.target.checked)}
+                      onChange={event => setAcknowledgeUntracked(event.target.checked)}
                       className="mt-0.5 size-4 shrink-0"
                     />
                     <span>
-                      {discardAll
-                        ? t(
-                            'I understand all untracked files, nested repositories, stashes and keep files across this session (all repositories and linked worktrees), including unreadable or newly changed files, will be discarded.',
-                          )
-                        : t(
-                            'I understand these untracked files, nested repositories, stashes and keep files will be discarded.',
-                          )}
+                      {t('I understand all untracked files, nested repositories, stashes and keep files across this session (all repositories and linked worktrees), including unreadable or newly changed files, will be discarded.')}
                     </span>
                   </label>
                 )}
               </Section>
-            )}
-
-            {preflight.keep_dir_bytes > 0 && (
-              <p className="text-xs text-warn">
-                {tf(
-                  'The keep directory holds %s that will not be saved on suspend.',
-                  formatBytes(preflight.keep_dir_bytes),
-                )}
-              </p>
             )}
 
             {operations.length > 0 && (
@@ -401,7 +287,7 @@ export function SuspendDialog({
                 <p className="text-xs text-fg">
                   {tf(
                     '%s: conflict resolution is discarded.',
-                    operations.map(operation => operation.kind).join(', '),
+                    operations.map(operation => checkoutLabel(operation.checkout, operation.kind)).join(', '),
                   )}
                 </p>
                 <label className="flex items-start gap-2 rounded-lg bg-danger/5 p-2 text-xs text-fg">

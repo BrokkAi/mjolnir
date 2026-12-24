@@ -410,7 +410,7 @@ func (m crossTargetModel) InitStates() []crossTargetState {
 				acceptedOrigin = durableOriginURLA
 			}
 		}
-		anyConsent := SuspendConsent{DiscardUntracked: UntrackedConsent{Kind: ConsentAny}}
+		anyConsent := SuspendConsent{DiscardUntracked: true}
 		acceptedConsent := mmConsentEqual(&accepted.Selection.Consent, &anyConsent)
 		stage := uint8(0)
 		if quotaChild {
@@ -840,7 +840,7 @@ func (m crossTargetModel) NextState(s crossTargetState, action crossTargetAction
 		case durableOriginMissing:
 		}
 		if !s.store.acceptedConsent {
-			accepted.Selection.Consent.DiscardUntracked = UntrackedConsent{Kind: ConsentNone}
+			accepted.Selection.Consent.DiscardUntracked = false
 		}
 		observedOperation := accepted
 		observedOperation.Selection = accepted.Selection
@@ -849,7 +849,7 @@ func (m crossTargetModel) NextState(s crossTargetState, action crossTargetAction
 			observedOperation.AcceptedOrigins[repository] = origin
 		}
 		if s.world.sourceOriginChanged {
-			observedOperation.Selection.Consent.DiscardUntracked = UntrackedConsent{Kind: ConsentNone}
+			observedOperation.Selection.Consent.DiscardUntracked = false
 			observedOperation.AcceptedOrigins["repo"] = AcceptedOrigin{Kind: AcceptedOriginKindURL, URL: "origin-b"}
 		}
 		observed := MoveMachineCaptureAuthorization(&observedOperation, nil)
@@ -859,7 +859,7 @@ func (m crossTargetModel) NextState(s crossTargetState, action crossTargetAction
 		} else {
 			actual = MoveMachineCaptureAuthorization(&accepted, &observed)
 		}
-		consent := SuspendConsent{DiscardUntracked: UntrackedConsent{Kind: ConsentAny}}
+		consent := SuspendConsent{DiscardUntracked: true}
 		expectedOrigin := AcceptedOrigin{Kind: AcceptedOriginKindURL, URL: "origin-a"}
 		if s.evidence.expectedNoOrigin {
 			expectedOrigin = AcceptedOrigin{Kind: AcceptedOriginKindNoOrigin}
@@ -3102,7 +3102,7 @@ func acceptedFixture(noOrigin bool, operationID string) MoveOperation {
 		panic(err)
 	}
 	preparation.OperationID = operationID
-	preparation.Selection.Consent.DiscardUntracked = UntrackedConsent{Kind: ConsentAny}
+	preparation.Selection.Consent.DiscardUntracked = true
 	var preflight SuspendPreflight
 	if err := json.Unmarshal([]byte(`{"session_id":"s"}`), &preflight); err != nil {
 		panic(err)

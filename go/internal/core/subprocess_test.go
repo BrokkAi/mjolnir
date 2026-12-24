@@ -114,6 +114,45 @@ func TestCaptureWithInputCancellationKillsItsProcessGroup(t *testing.T) {
 	}
 }
 
+// A cancelled capture lets its child clean up, even when that writes more than
+// the pipes hold, and still ends when the child ignores the request (#2487).
+func TestCaptureWithInputCancellationGivesItsChildTimeToCleanUp(t *testing.T) {
+	for _, test := range []struct {
+		name, script string
+		cleansUp     bool
+	}{
+		{"the child cleans up",
+			`trap 'head -c 262144 /dev/zero; head -c 262144 /dev/zero >&2; : > "$2"; exit' TERM; echo $$ > "$1"; while :; do sleep 0.05; done`, true},
+		{"the child ignores the request", `trap '' TERM; echo $$ > "$1"; while :; do sleep 0.05; done`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			temp := t.TempDir()
+			pidFile, cleaned := filepath.Join(temp, "pid"), filepath.Join(temp, "cleaned")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			result := make(chan error, 1)
+			go func() {
+				_, err := CaptureWithInput(ctx, exec.Command("sh", "-c", test.script, "fixture", pidFile, cleaned), nil)
+				result <- err
+			}()
+			pid := subprocessReadPID(t, pidFile)
+			cancel()
+			select {
+			case err := <-result:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("the capture was not cancelled: %v", err)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("the cancelled capture did not return")
+			}
+			subprocessWaitGone(t, pid)
+			if _, err := os.Stat(cleaned); (err == nil) != test.cleansUp {
+				t.Fatalf("cleaned up: %v", err)
+			}
+		})
+	}
+}
+
 func TestCaptureWithStdoutFileReadsLargeOutputAndExitStatus(t *testing.T) {
 	output, err := CaptureWithStdoutFile(context.Background(), exec.Command("python3", "-c",
 		"import os, sys; os.write(1, b'o'*262144); os.write(2, b'e'*262144); sys.exit(23)"))

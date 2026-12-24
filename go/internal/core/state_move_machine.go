@@ -500,6 +500,9 @@ func MoveMachineStep(operation *MoveOperation, event MoveMachineEvent) {
 	switch event.Kind {
 	case MoveMachineEventKindAccepted:
 		preparation := *event.Preparation
+		// Only the confirmation dialog reads the preflight. It can list every
+		// untracked file, so it is not stored.
+		preparation.SuspendPreflight = nil
 		operation.AcceptedPreparation = &preparation
 		operation.AcknowledgeInterruption = event.AcknowledgeInterruption
 	case MoveMachineEventKindCaptureStarted:
@@ -1291,7 +1294,7 @@ func MoveMachineAccept(image Acceptance) MoveOperation {
 		AcceptedPreparation:          nil,
 		AcknowledgeInterruption:      false,
 		TransferRoute:                nil,
-		Consent:                      cloneSuspendConsent(selection.Consent),
+		Consent:                      selection.Consent,
 		SkipKeepPaths:                slices.Clone(selection.SkipKeepPaths),
 		GrantedKeys:                  image.CarriedKeys,
 		GrantedEc2Rules:              []GrantedEc2Rule{},
@@ -1326,11 +1329,4 @@ func MoveMachineAccept(image Acceptance) MoveOperation {
 		UpdatedAt:                    image.Timestamp,
 		Error:                        nil,
 	}
-}
-
-// cloneSuspendConsent is SuspendConsent::clone: the shown lists are copied.
-func cloneSuspendConsent(consent SuspendConsent) SuspendConsent {
-	consent.DiscardUntracked.Shown = slices.Clone(consent.DiscardUntracked.Shown)
-	consent.AbortOperations.Shown = slices.Clone(consent.AbortOperations.Shown)
-	return consent
 }
