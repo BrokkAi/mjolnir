@@ -26,9 +26,7 @@ func (d *DashboardState) validateNewProject(wizard *NewWizard) DashboardAction {
 	} else {
 		targetTemplateID := wizard.target
 		wizard.projectDirectoryError = nil
-		wizard.form.SetSubmissionPending(true)
-		d.startPathCheck(&wizard.projectDirectory)
-		d.mode = ModeNew{wizard}
+		d.startWizardPathCheck(wizard, &wizard.projectDirectory)
 		return DashboardActionValidateProjectDirectory{
 			TargetTemplateID: targetTemplateID,
 			Directory:        directory,
@@ -430,7 +428,7 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 		}
 		directory := strings.TrimSpace(wizard.projectDirectory.Value())
 		wizard.remotePreflightInFlight = true
-		d.startPathCheck(&wizard.projectDirectory)
+		d.startWizardPathCheck(wizard, &wizard.projectDirectory)
 		return DashboardActionValidateProjectDirectory{
 			TargetTemplateID: targetTemplateID,
 			Directory:        directory,
