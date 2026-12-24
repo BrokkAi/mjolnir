@@ -317,6 +317,9 @@ func TestRestartLeavesTheParkedSourceOfAFailedMove(t *testing.T) {
 	if err := state.RestartSession(t.Context(), record.ID, false); err == nil || !strings.Contains(err.Error(), "a Move still owns this environment") {
 		t.Fatalf("restart of a held Move source: %v", err)
 	}
+	if kind, ok := activeLifecycleKind(state, record.ID); ok {
+		t.Fatalf("the refused restart ran as %v, which can start the parked target", kind)
+	}
 	stored, err := store.ReadDurableSessionRecord(record.ID)
 	if err != nil {
 		t.Fatal(err)

@@ -160,7 +160,11 @@ fi
 		defer acceptance.Close()
 		go func() { _, err := waitStartedLifecycle(t.Context(), started); done <- err }()
 	} else if strings.HasPrefix(mode, "restart") {
-		go func() { done <- state.RestartSessionControlled(t.Context(), id, false, nil) }()
+		started, err := state.startRestartSession(t.Context(), id, false, nil)
+		fencedMustNoError(t, "start restart", err)
+		acceptance = started.acceptance.Clone()
+		defer acceptance.Close()
+		go func() { _, err := started.accepted(t.Context()); done <- err }()
 	} else {
 		go func() { done <- state.UnparkSession(t.Context(), id) }()
 	}
@@ -224,6 +228,9 @@ fi
 	if mode == "drain" || mode == "restart-drain" {
 		// A handoff stops the upload, and the wake says that is why it ended.
 		wait("upload")
+		if acceptance != nil && acceptance.Borrow() != nil {
+			t.Fatal("a restart was accepted before its start was durable")
+		}
 		core.UpgradeGate().BeginDraining()
 		defer core.UpgradeGate().ExpireDrainForTest()
 		select {

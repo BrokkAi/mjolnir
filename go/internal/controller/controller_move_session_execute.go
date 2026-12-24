@@ -127,7 +127,7 @@ func (c *Controller) executeParkedInPlaceMove(ctx context.Context, admission *co
 	wake := c.UnparkSession(ctx, admission, id, &struct {
 		V0 *core.SessionRecord
 		V1 core.ParkedMoveLaunch
-	}{V0: &destination, V1: parkedMove}, executor, preparedWake)
+	}{V0: &destination, V1: parkedMove}, nil, executor, preparedWake)
 	held = executor.EndResumableWork("finish parked Move")
 	if wake != nil {
 		return wake

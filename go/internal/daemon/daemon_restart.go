@@ -77,7 +77,7 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 	key := string(encoded)
 	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
 	start := lifecycleStartRequest(key, &workspaceID, control)
-	start.whenParked = restartParkedWork
+	start.wakesParked = true
 	operation, err := r.admitPreparedLifecycle(ctx, sessionID, lifecycleKindRestart,
 		start,
 		acceptance,
@@ -126,7 +126,8 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 }
 
 // refuseRestartDuringMove refuses while an unfinished Move holds the session's
-// source environment for a retry. Call it under the session's worker permit.
+// source environment for a retry. Call it under the session's worker permit, or
+// under the owner lock while no lifecycle runs.
 func refuseRestartDuringMove(sessionID string) error {
 	operation, err := store.LoadMoveOperation(sessionID)
 	if err != nil {
@@ -136,18 +137,6 @@ func refuseRestartDuringMove(sessionID string) error {
 		return errors.New("a Move still owns this environment; retry Move on its recorded destination")
 	}
 	return nil
-}
-
-// restartParkedWork is the Restart of a parked session, which has no worker to
-// replace: its wake installs the current worker and login and starts it (#2340).
-// Move recovery never owns the boot of a parked session
-// (store.ParkedMoveOwnsBoot), and a session that something else has started by
-// now is left alone.
-func restartParkedWork(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, admission core.SessionAdmission, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {
-	if err := refuseRestartDuringMove(sessionID); err != nil {
-		return nil, err
-	}
-	return unparkWork(ctx, state, sessionID, control, admission, prepared)
 }
 
 // Recover an accepted Restart after a daemon replacement. Its durable

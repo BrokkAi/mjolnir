@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -451,11 +452,26 @@ func unparkWork(ctx context.Context, state *RuntimeState, sessionID string, cont
 	if err != nil {
 		return nil, err
 	}
-	if err := loaded.UnparkSession(ctx, &sessionAdmission, sessionID, nil, &executor, prepared); err != nil {
+	accept := func() { state.acceptWake(sessionID) }
+	if err := loaded.UnparkSession(ctx, &sessionAdmission, sessionID, nil, accept, &executor, prepared); err != nil {
 		return nil, err
 	}
+	// A session that something else has started needs no launch.
+	accept()
 	slog.Info("parked session started", "session_id", sessionID, "elapsed_ms", time.Since(started).Milliseconds())
 	return daemonLifecycleResultDone{}, nil
+}
+
+// acceptWake confirms the session's running wake to whoever waits for its
+// receipt. Before this, a handoff refuses the request instead, and the client
+// sends it to the next daemon.
+func (r *RuntimeState) acceptWake(sessionID string) {
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+		if active := owner.lifecycle[sessionID]; active != nil && active.kind == lifecycleKindUnpark && active.wakeAccepted != nil {
+			active.wakeAccepted.SendReplace(&async.Result[struct{}]{})
+		}
+		return struct{}{}
+	})
 }
 
 // EnsureSessionAwakeForInput is what every path calls that hands input to a
