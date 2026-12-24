@@ -496,19 +496,20 @@ func recoveryTargetDetailedState(executor core.CommandExecutor, plan *core.Targe
 	return 0, fmt.Errorf("container session target reported unexpected state %s", core.RustDebugString(status))
 }
 
-var podmanContainerNotRunningPattern = regexp.MustCompile(`(?i)\bcontainer\s+(?:[` + "`" + `'"][0-9a-zA-Z_.-]+[` + "`" + `'"]|mj-[0-9a-zA-Z_.-]+|[0-9a-f]{12,64})\s+is not running\b`)
+var ociContainerNotRunningPattern = regexp.MustCompile(`(?i)\bcontainer\s+(?:[` + "`" + `'"][0-9a-zA-Z_.-]+[` + "`" + `'"]|mj-[0-9a-zA-Z_.-]+|[0-9a-f]{12,64})\s+is not running\b`)
 
-// isPodmanContainerNotRunning reports whether a failed `podman exec` stderr
-// proves the container itself is not running (e.g. crun/runc rejecting exec
-// after conmon died without writing an exit file, or Podman observing the
-// container exited before exec). Transport failures, PIDs exhaustion, and
-// host/machine errors return false so recovery never stops a live container.
-func isPodmanContainerNotRunning(stderr string) bool {
+// isOciContainerNotRunning reports whether a failed `podman exec` stderr
+// carries direct OCI runtime (crun/runc) proof that the container process is
+// dead while Podman's DB still reports "running" (for example after conmon
+// died without writing an exit file). Generic Podman state errors such as
+// "can only create exec sessions on running containers: container state
+// improper" are intentionally excluded because Podman emits them for paused
+// containers too; transport failures, PIDs exhaustion, and host/machine errors
+// also return false so recovery never force-stops a live or paused container.
+func isOciContainerNotRunning(stderr string) bool {
 	lower := strings.ToLower(stderr)
 	for _, needle := range []string{
-		"can only create exec sessions on running containers",
-		"can only start exec sessions when their container is running",
-		"container state improper",
+		"cannot exec in a stopped container",
 		"cannot exec in a container that has stopped",
 		"cannot exec in a stopped state",
 		"container not running",
@@ -517,7 +518,7 @@ func isPodmanContainerNotRunning(stderr string) bool {
 			return true
 		}
 	}
-	return podmanContainerNotRunningPattern.MatchString(stderr)
+	return ociContainerNotRunningPattern.MatchString(stderr)
 }
 
 func probeRecoveryTarget(executor core.CommandExecutor, probe *core.CommandSpec) (recoveryInspectState, error) {
@@ -528,7 +529,7 @@ func probeRecoveryTarget(executor core.CommandExecutor, probe *core.CommandSpec)
 	if output.Status == 0 {
 		return recoveryInspectRunning, nil
 	}
-	if isPodmanContainerNotRunning(core.LossyUTF8(output.Stderr)) {
+	if isOciContainerNotRunning(core.LossyUTF8(output.Stderr)) {
 		return recoveryInspectStaleRunning, nil
 	}
 	if _, err := core.CheckedCommandOutput(probe, output); err != nil {

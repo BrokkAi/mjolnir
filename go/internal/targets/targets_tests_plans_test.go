@@ -294,12 +294,12 @@ func TestStaleRunningPodmanTargetIsStoppedAndRestarted(t *testing.T) {
 			stderr: "Error: OCI runtime error: crun: the container `84f944b60b4915baffae59f396d346335349024ae71327efa37ab6d395c540b1` is not running",
 		},
 		{
-			name:   "runc stopped",
-			stderr: "Error: OCI runtime error: runc: cannot exec in a container that has stopped",
+			name:   "runc stopped container",
+			stderr: "Error: OCI runtime error: runc: exec failed: cannot exec in a stopped container",
 		},
 		{
-			name:   "podman state improper race",
-			stderr: "Error: can only create exec sessions on running containers: container state improper",
+			name:   "runc legacy stopped",
+			stderr: "Error: OCI runtime error: runc: cannot exec in a container that has stopped",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -385,6 +385,10 @@ func TestRunningPodmanProbeUnrelatedFailureNeverStopsContainer(t *testing.T) {
 		"Error: cannot connect to Podman: podman-machine-default is not running",
 		"Error: container daemon is not running",
 		"Error: no such container",
+		"Error: can only create exec sessions on running containers: container state improper",
+		"Error: can only start exec sessions when their container is running: container state improper",
+		"Error: OCI runtime error: crun: the container `84f944b60b4915baffae59f396d346335349024ae71327efa37ab6d395c540b1` is paused",
+		"Error: OCI runtime error: runc: cannot exec in a paused container (use --ignore-paused to override)",
 	} {
 		executor := newPodmanPreflightExecutor(
 			podmanOutput(""),
