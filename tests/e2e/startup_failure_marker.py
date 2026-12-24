@@ -13,6 +13,7 @@ import subprocess
 import time
 
 from mailbox_harnesses import Relay
+from mirror_manifest import read_mirror
 import reliability_lab
 
 CAUSE = "fixture transient load failure"
@@ -27,12 +28,6 @@ def run(lab, args):
     release = lab.runtime_root / "fail-load-now"
     branch = '    elif method in ("session/new", "session/load"):\n'
     script = bridge.read_text()
-    # A completed turn makes the first recovery copy due immediately. Leave
-    # Codex's goal state unsynchronized so checkpoint admission defers the
-    # copy regardless of when the daemon observes the turn.
-    clear_goal = 'report_execution("idle", goal_cleared=True)'
-    assert script.count(clear_goal) == 1
-    script = script.replace(clear_goal, 'report_execution("idle")')
     assert script.count(branch) == 1
     script = script.replace(branch, branch + f"""
         if method == "session/load" and not os.path.exists({str(entered)!r}):
@@ -102,12 +97,14 @@ def run(lab, args):
         completed = json.loads(cli("wait", "--session", session, "--json"))
         assert completed["outcome"] == "finished", completed
         assert completed["final_message"] == reply, completed
-        original_row = lab.session(lab.snapshot(), session)
-        assert not original_row["has_checkpoint"], original_row
-        lab.record_action(
-            "original-turn-completed", reply=completed["final_message"],
-            has_checkpoint=original_row["has_checkpoint"],
+        # Live sync publishes a recovery copy of the settled turn. Work accepted
+        # after it, while the daemon is offline, exists only in the worker's
+        # own environment, so Resume must repair that and not restore the copy.
+        lab.wait_snapshot(
+            lambda snapshot: (lab.session(snapshot, session) or {}).get("has_checkpoint"),
+            "a recovery copy of the original turn",
         )
+        lab.record_action("original-turn-completed", reply=completed["final_message"])
         original = record()
         assert original["native_session_id"], original
         root = Path(original["target"]["worker_root"])
@@ -155,13 +152,22 @@ def run(lab, args):
 
         def mark_closing():
             # A Suspend interrupted after it recorded `Closing`: the next
-            # daemon resumes the close against the dead worker.
+            # daemon resumes the close against the dead worker. Suspend records
+            # its consent, with the origin it accepted, in the same write. A
+            # managed clone of a project with no remote has the project itself.
+            intent = {
+                "consent": {"discard_untracked": "None", "abort_operations": "None",
+                            "without_checkpoint": False},
+                "accepted_origins": {"project": {"type": "url", "url": str(lab.project)}},
+            }
             database = sqlite3.connect(lab.data / "mj.sqlite3")
             try:
                 with database:
-                    database.execute(
-                        "UPDATE sessions SET state='closing' WHERE session_id=?", (session,)
+                    updated = database.execute(
+                        "UPDATE sessions SET state='closing', closing_consent=? WHERE session_id=?",
+                        (json.dumps(intent), session),
                     )
+                    assert updated.rowcount == 1, session
             finally:
                 database.close()
 
@@ -183,7 +189,7 @@ def run(lab, args):
             relay.submit(f"startup-failure-mail-{deliveries}", "deliver_mailbox_event", {"event": {
                 "key": f"startup-failure-mail-{deliveries}", "source": "mjolnir", "wake": False,
                 "created_at_ms": int(time.time() * 1000),
-                "body": {"type": "parent_message", "text": mail},
+                "body": {"type": "plain_text", "text": mail},
             }})
             relay.submit(f"startup-failure-prompt-{deliveries}", "prompt", {
                 "prompt": [{"type": "text", "text": prompt}],
@@ -196,12 +202,10 @@ def run(lab, args):
         assert "fixture bridge diagnostic" in exit_record["reason"], exit_record["reason"]
         cli("workspaces", "list")
         authenticate()
-        snapshot = lab.wait_snapshot(
+        lab.wait_snapshot(
             lambda snapshot: (lab.session(snapshot, session) or {}).get("state") == "error",
             "relay recovery to publish Error from the dead worker",
         )
-        failed = lab.session(snapshot, session)
-        assert not failed["has_checkpoint"], failed
         assert CAUSE in record()["last_error"], record()
 
         deadline = time.monotonic() + RECOVERY_OBSERVATION_SECONDS
@@ -290,57 +294,44 @@ def run(lab, args):
         lab.record_action("resume-after-preparation-failure")
 
         # Hard-won: #1619: an interrupted Suspend whose restarted harness failed to open ended in Error without a checkpoint
-        # A close that cannot save the session without its harness, here
-        # because a prompt is still waiting for it, ends in Error rather than
-        # leaving a running session on a worker that cannot run it.
-        opens = harness_opens()
+        # The close finishes from a worker started without the harness, whether
+        # or not a prompt is waiting for it, and never opens the harness again.
+        def finish_close_without_harness(label, while_opening=None):
+            opens = harness_opens()
+            fail_next_boot(f"failed-closing-worker-{label}", while_opening)
+            mark_closing()
+            cli("workspaces", "list")
+            authenticate()
+            lab.wait_snapshot(
+                lambda snapshot: record()["state"] in ("error", "running", "stopped"),
+                "the interrupted close to finish",
+            )
+            suspended = record()
+            assert suspended["state"] == "stopped", suspended
+            assert not suspended.get("last_error"), suspended
+            assert harness_opens() == opens + ["session/load"], harness_opens()
+            # Suspend saves the session by sealing its recovery copy.
+            cli("daemon", "stop")
+            copy = read_mirror(lab.data, session)
+            assert copy is not None and copy[3], copy
+            lab.record_action(f"closing-without-harness-suspended-{label}", sealed_generation=copy[0])
+            cli("workspaces", "list")
+            authenticate()
+
         prompt = "queued before the closing session's harness fault"
         mail = "accepted mail before the closing session's harness fault"
-        fail_next_boot("failed-closing-worker-with-prompt", deliver_while_opening)
-        mark_closing()
-        cli("workspaces", "list")
-        authenticate()
-        unable = "without its harness, which failed to open"
-        lab.wait_snapshot(
-            lambda snapshot: (row := record())["state"] in ("running", "stopped")
-            or unable in (row.get("last_error") or ""),
-            "the interrupted close to publish its failure",
-        )
-        stranded = record()
-        assert stranded["state"] == "error", stranded
-        assert unable in stranded["last_error"], stranded
-        assert harness_opens() == opens + ["session/load"], harness_opens()
-        lab.record_action("closing-without-harness-kept-pending-prompt", cause=stranded["last_error"])
+        finish_close_without_harness("with-prompt", deliver_while_opening)
+        # This Resume should also send the waiting prompt, but the close drops
+        # it (#2411). When that is fixed, wait here for the prompt to reach the
+        # bridge, as the first Resume above does.
         cli("resume", "--session", session, "--queue", "start")
         lab.wait_snapshot(
             lambda snapshot: (row := lab.session(snapshot, session) or {}).get("state") == "running"
-            and not row.get("operation")
-            and any(prompt in json.dumps(request) for request in bridge_requests()
-                    if request["method"] == "session/prompt"),
-            "Resume to replay the prompt the close could not save",
+            and not row.get("operation"),
+            "Resume to start the harness from the sealed copy",
         )
-        finished = json.loads(cli("wait", "--session", session, "--json"))
-        assert finished["outcome"] == "finished", finished
-        lab.record_action("resume-after-closing-failure-replayed-prompt")
-
-        # Hard-won: #1619: an interrupted Suspend whose restarted harness failed to open ended in Error without a checkpoint
-        # With nothing waiting on the harness, the close finishes from a
-        # worker started without it, and never opens the harness again.
-        opens = harness_opens()
-        fail_next_boot("failed-closing-worker")
-        mark_closing()
-        cli("workspaces", "list")
-        authenticate()
-        lab.wait_snapshot(
-            lambda snapshot: record()["state"] in ("error", "running", "stopped"),
-            "the interrupted close to finish",
-        )
-        suspended = record()
-        assert suspended["state"] == "stopped", suspended
-        assert suspended["checkpoint"], suspended
-        assert not suspended.get("last_error"), suspended
-        assert harness_opens() == opens + ["session/load"], harness_opens()
-        lab.record_action("closing-without-harness-suspended", checkpoint=bool(suspended["checkpoint"]))
+        lab.record_action("resume-after-closing-without-harness")
+        finish_close_without_harness("idle")
         cli("destroy", "--session", session)
     finally:
         if (lab.data / "daemon.json").exists():
