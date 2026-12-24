@@ -89,9 +89,9 @@ const staleAuthorizationRetryReason = "New authorization arrived while the previ
 // cfg(test)).
 var reviewerExitGrace = 5 * time.Second
 
-// reviewerSupervisorSpec is the reviewer's supervisor spec, beside the
-// session's.
-const reviewerSupervisorSpec = "acp-supervisor-guardian.json"
+// reviewerSupervisorSpec is the reviewer's supervisor spec, in its own
+// directory.
+const reviewerSupervisorSpec = "acp-supervisor.json"
 
 // HostSlot is a held lock on a guardian's reviewer host (Rust a tokio
 // MutexGuard over `Option<Arc<ReviewerHost>>`). Release it when done.
@@ -512,7 +512,7 @@ type ReviewerLaunch struct {
 	args        []string
 	environment map[string]string
 	// directory is the reviewer's own directory, removed once the reviewer
-	// is gone. It holds the private home and cwd.
+	// is gone. It holds the supervisor spec, the private home and cwd.
 	directory string
 	// cwd is the empty directory the reviewer works in: the working directory
 	// of its supervisor, its harness and its sessions. Harnesses load
@@ -523,7 +523,7 @@ type ReviewerLaunch struct {
 
 // reviewerLaunch is the session's launch, narrowed for a reviewer. The bridge
 // is the worker's ACP supervisor, which takes the harness environment from its
-// spec file, so the reviewer gets a spec of its own beside the session's.
+// spec file, so the reviewer gets a spec of its own.
 func reviewerLaunch(spec *LaunchSpec) (ReviewerLaunch, error) {
 	root, ok := spec.workerRoot()
 	if !ok {
@@ -563,7 +563,7 @@ func reviewerLaunch(spec *LaunchSpec) (ReviewerLaunch, error) {
 		return ReviewerLaunch{}, err
 	}
 	supervisor.Cwd = cwd
-	reviewerPath := filepath.Join(root, reviewerSupervisorSpec)
+	reviewerPath := filepath.Join(directory, reviewerSupervisorSpec)
 	if err = reviewerStageHome(directory, spec, supervisor.Environment, supervisor.Args); err == nil {
 		err = supervisor.writeSpec(reviewerPath)
 	}

@@ -483,6 +483,10 @@ func TestKimiGuardianReviewerIsolatesSupervisorProfile(t *testing.T) {
 	if len(launch.args) == 0 {
 		t.Fatal("reviewer did not stage its own supervisor profile")
 	}
+	// The spec holds the harness's API keys, so it goes when the directory does.
+	if filepath.Dir(launch.args[len(launch.args)-1]) != launch.directory {
+		t.Fatalf("the reviewer's supervisor spec %q would outlive %q", launch.args[len(launch.args)-1], launch.directory)
+	}
 	staged, err := AcpSupervisorSpecRead(launch.args[len(launch.args)-1])
 	if err != nil {
 		t.Fatal(err)
