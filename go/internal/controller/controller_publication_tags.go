@@ -33,10 +33,16 @@ func verifySourceTags(executor core.CommandExecutor, checkout *core.ManagedWorkt
 	}
 	// Read the raw object ID (including the annotation) and force Git to
 	// inspect the object and its target without replacements or lazy fetches.
-	listing, err := managedGitStdout(executor, checkout.Target, proof.Repository, []string{
-		"--no-lazy-fetch", "--no-replace-objects", "for-each-ref",
+	// Matches accepted only a clone on this machine.
+	list := storedObjectsGit(checkout.Target, proof.Repository, []string{
+		"for-each-ref",
 		"--format=%(refname)%09%(objectname)%09%(objecttype)%09%(*objecttype)%09%(*objectname)%09%(symref)%09%(type)", "refs/tags/",
 	}, "check independent source tags")
+	output, err := executor.Execute(&list)
+	if err != nil {
+		return err
+	}
+	listing, err := commandStdout(output, list.Purpose)
 	if err != nil {
 		return err
 	}

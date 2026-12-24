@@ -87,8 +87,17 @@ func TestUtilMcpSocketTimersSessionCronAndMonitorPipes(t *testing.T) {
 	if jobs := utilMCPTestRPC(t, path, "cron_list", map[string]any{})["jobs"].([]any); len(jobs) != 1 {
 		t.Fatalf("%v", jobs)
 	}
-	monitor := utilMCPTestRPC(t, path, "monitor", map[string]any{"description": "pipes", "command": "head -c 131072 /dev/zero & head -c 131072 /dev/zero >&2; wait"})
+	// Each wake rewrites a mailbox that holds all the output so far, so
+	// reloading and comparing the snapshot after every commit is quadratic.
+	// Compare once at the end instead. The output is text because each NUL
+	// would be six bytes of JSON.
+	relay.Write(func(durable *DurableRelay) { durable.db.skipVerify = true })
+	monitor := utilMCPTestRPC(t, path, "monitor", map[string]any{"description": "pipes", "command": "head -c 131072 /dev/zero | tr '\\0' x & head -c 131072 /dev/zero >&2; wait"})
 	utilMCPTestWaitGone(t, guard, monitor["task_id"].(string), 10*time.Second)
+	relay.Write(func(durable *DurableRelay) {
+		durable.db.skipVerify = false
+		durable.db.verifyCommittedSnapshot(durable.db.committedSnapshot())
+	})
 	guard.Shutdown()
 
 	guard = utilMCPTestService(t, root, relay, wake)

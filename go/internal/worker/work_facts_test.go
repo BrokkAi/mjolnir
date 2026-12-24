@@ -74,10 +74,9 @@ func workFactsBusyTable() []ProcRow {
 }
 
 func workFactsContext(own string) ScanContext {
-	age := int64(700_000)
 	return ScanContext{
 		WorkerPID:        workFactsWorker,
-		HarnessAgeMs:     &age,
+		HarnessAgeMs:     700_000,
 		Launch:           workFactsFirstLaunch,
 		ResolutionMs:     0,
 		OwnExe:           &own,
@@ -124,14 +123,32 @@ func TestProcessesExcludeHelpersAndKeepExactCountsBeyondWhatIsShown(t *testing.T
 	}
 }
 
-func TestNothingIsAgentWorkBeforeTheHarnessIsConfigured(t *testing.T) {
-	scan := workFactsContext("/bin/hel")
-	scan.HarnessAgeMs = nil
-	facts := selectProcesses(workFactsBusyTable(), &scan, workFactsDescribe)
-	// Only the process outside the harness tree remains.
-	if facts.Running != 1 || facts.Shown[0].Pid != 300 {
-		t.Fatalf("%+v", facts)
+// "Unknown" is not "none": without a configured agent program nothing tells
+// its own processes from its work, whether none was configured yet or its
+// bridge died and left a job running.
+func TestProcessesAreUnknownWhileNoAgentProgramIsConfigured(t *testing.T) {
+	relay := rtMust(openRelay(t, t.TempDir(), session, "1.0.0"))
+	observer := workFactsTestObserver("no-agent-program", workFactsWorker)
+	observer.HarnessLaunch = relay.HarnessLaunchClock()
+	render := func() string {
+		facts := core.WorkFacts{
+			Processes: scanProcessesFrom(&observer, func(string) (ProcessTable, error) {
+				return ProcessTable{
+					Rows:      []ProcRow{workFactsRow(107, workFactsWorker, 30_000, true)},
+					Reader:    newProcessReader(workFactsDescribe),
+					SampledMs: core.EpochMillis() + 60_000,
+				}, nil
+			}),
+			Worktree: core.ObservedUnavailable[core.WorktreeFacts]("not read"),
+		}
+		return facts.RenderLines()[0]
 	}
+	const unknown = "Running processes: unavailable (the agent is not ready, so its processes cannot be told from its work)"
+	rtEqual(t, render(), unknown)
+	relay.setAcpReady(true)
+	rtEqual(t, render(), "Running processes found in the worker's process tree or carrying this session's marker: 1")
+	relay.ClearAcpReadiness()
+	rtEqual(t, render(), unknown)
 }
 
 func TestLongCommandsAreRedactedAndCut(t *testing.T) {
@@ -229,7 +246,7 @@ func TestRenamesAndPathsWithSpacesAreOneChangeEach(t *testing.T) {
 
 // workFactsTestObserver is an observer whose Git must never run.
 func workFactsTestObserver(session string, worker uint32) WorkObserver {
-	return WorkObserver{
+	observer := WorkObserver{
 		SessionID:     session,
 		WorkerPID:     worker,
 		Directory:     "/nonexistent",
@@ -237,6 +254,8 @@ func workFactsTestObserver(session string, worker uint32) WorkObserver {
 		HarnessLaunch: new(atomic.Pointer[harnessLaunchRecord]),
 		Children:      &ObserverChildren{},
 	}
+	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: core.EpochMillis(), bridgeStart: workFactsFirstLaunch})
+	return observer
 }
 
 func workFactsShownPids(processes *core.ProcessFacts) []uint32 {
@@ -501,10 +520,9 @@ func TestHarnessOwnedHelpersAreNotTheAgentsWork(t *testing.T) {
 		workFactsRow(300, 1, 20_000, true),
 	}
 	describe := func(row *ProcRow) Described { return described[row.Pid] }
-	harnessAge := int64(700_000)
 	scan := ScanContext{
 		WorkerPID:        workFactsWorker,
-		HarnessAgeMs:     &harnessAge,
+		HarnessAgeMs:     700_000,
 		Launch:           workFactsFirstLaunch,
 		HarnessRoot:      root,
 		HarnessHelpers:   []string{"codex-code-mode-host"},

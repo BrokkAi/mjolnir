@@ -599,7 +599,7 @@ esac
 		}
 	})
 	go func() {
-		registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil, false)
+		registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil, false, core.ContainerSizeOverride{})
 		result <- createResult{registered, err}
 	}()
 	pollDaemonTest(t, daemonTestWait, "old host upload", func() bool { _, err := os.Stat(filepath.Join(root, "upload-old")); return err == nil })
@@ -787,11 +787,15 @@ func TestFreshCreateRepointedDuringCapacity(t *testing.T) {
 		name    string
 		windows bool
 		missing int
+		// container repoints a prepared Windows target to a container, before
+		// admission reads the configuration.
+		container bool
 	}{
-		{"posix-to-posix", false, 0},
-		{"posix-to-windows", true, 0},
-		{"windows-helper-evicted", true, 1},
-		{"windows-helper-evicted-twice", true, 2},
+		{"posix-to-posix", false, 0, false},
+		{"posix-to-windows", true, 0, false},
+		{"windows-helper-evicted", true, 1, false},
+		{"windows-helper-evicted-twice", true, 2, false},
+		{"windows-to-container", false, 0, true},
 	} {
 		name, windows := scenario.name, scenario.windows
 		t.Run(name, func(t *testing.T) {
@@ -808,7 +812,11 @@ func TestFreshCreateRepointedDuringCapacity(t *testing.T) {
 			t.Setenv("MJ_TEST_CREATE_MISSING_GIT", fmt.Sprint(scenario.missing))
 			core.EnableTestHooks()
 			t.Setenv("MJ_CHAOS_ISOLATED", "1")
-			t.Setenv("MJ_TEST_HOOK", "fresh_create_after_capacity")
+			hook := "fresh_create_after_capacity"
+			if scenario.container {
+				hook = "fresh_create_before_capacity"
+			}
+			t.Setenv("MJ_TEST_HOOK", hook)
 			t.Setenv("MJ_TEST_HOOK_DIR", root)
 			script := `#!/bin/sh
 printf 'MJOLNIR-SSH-SESSION-STARTED\n'
@@ -865,6 +873,11 @@ esac
 			config := core.DefaultConfig()
 			config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "profile"))
 			template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "old.test", Os: core.SshHostOsPosix}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+			if scenario.container {
+				template.SSH.Os = core.SshHostOsWindows
+				github := "https://github.com/example/app.git"
+				config.Bundles["app"] = core.ProjectBundle{PrimaryRepo: "app", Repositories: []core.ProjectRepository{{ID: "app", Github: &github, Destination: "app"}}}
+			}
 			config.Targets["box"] = template
 			if err := config.Save(); err != nil {
 				t.Fatal(err)
@@ -887,6 +900,9 @@ esac
 				project = `C:\checkout`
 			}
 			request := client.CreateSessionRequest{WorkspaceID: workspace.ID, ProfileID: "codex", BundleID: core.RawProjectContextID(project), ProjectDirectory: &project, TargetTemplateID: "box", Subagents: &policy, AdditionalMounts: []core.AdditionalMount{}, Title: name}
+			if scenario.container {
+				request.BundleID, request.ProjectDirectory = "app", nil
+			}
 			publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 			defer publisher.Drop()
 			control := NewLifecycleControl()
@@ -896,11 +912,11 @@ esac
 			}
 			result := make(chan createResult, 1)
 			go func() {
-				registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil, false)
+				registered, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil, false, core.ContainerSizeOverride{})
 				result <- createResult{registered, err}
 			}()
 			pollDaemonTest(t, daemonTestWait, "capacity admission", func() bool {
-				_, err := os.Stat(filepath.Join(root, "fresh_create_after_capacity.reached"))
+				_, err := os.Stat(filepath.Join(root, hook+".reached"))
 				return err == nil
 			})
 			template.SSH.Host = "new.test"
@@ -908,10 +924,13 @@ esac
 				template.SSH.Os = core.SshHostOsWindows
 			}
 			config.Targets["box"] = template
+			if scenario.container {
+				config.Targets["box"] = core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image"}}
+			}
 			if err := config.Save(); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(root, "fresh_create_after_capacity.continue"), nil, 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(root, hook+".continue"), nil, 0600); err != nil {
 				t.Fatal(err)
 			}
 			select {
@@ -940,6 +959,18 @@ esac
 					if err != nil || strings.Count(string(commands), `"publish"`) != 2 {
 						t.Fatalf("helper should be published twice after eviction: %v, %s", err, commands)
 					}
+				}
+				if scenario.container {
+					want := container(core.BaselineContainerCpus, core.BaselineContainerMemoryBytes)
+					if got.registered.Session.ResourceAllocation != want {
+						t.Fatalf("container size = %#v, want %#v", got.registered.Session.ResourceAllocation, want)
+					}
+					control.RequestCancel("test complete")
+					publisher.Drop()
+					ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+					defer cancel()
+					state.waitCreateOutcome(ctx, got.registered.Session.ID)
+					return
 				}
 				if got.registered.Session.TargetRuntime == nil {
 					t.Fatal("missing registered target runtime")
@@ -1125,7 +1156,7 @@ func TestFreshWindowsCreateRejectsMalformedProjectBeforeHostContact(t *testing.T
 	request := client.CreateSessionRequest{WorkspaceID: workspace.ID, ProfileID: "codex", BundleID: core.RawProjectContextID(path), ProjectDirectory: &path, TargetTemplateID: "winbox", Subagents: &policy, AdditionalMounts: []core.AdditionalMount{}, Title: "invalid"}
 	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 	defer publisher.Drop()
-	_, _, _, err = state.StartCreateSessionControlled(t.Context(), request, NewLifecycleControl(), publication, nil, false)
+	_, _, _, err = state.StartCreateSessionControlled(t.Context(), request, NewLifecycleControl(), publication, nil, false, core.ContainerSizeOverride{})
 	if err == nil || !strings.Contains(err.Error(), "absolute") {
 		t.Fatalf("invalid project: %v", err)
 	}

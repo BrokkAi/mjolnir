@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -211,7 +212,7 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 		allocation := func(memoryGiB uint64) core.SessionResourceAllocation {
 			return container(4, memoryGiB<<30)
 		}
-		initial, err := state.admitContainerLaunch(ctx, "apple", allocation(24), nil, map[string]struct{}{}, nil)
+		initial, err := state.admitContainerLaunch(ctx, containerLaunch{targetID: "apple", allocation: allocation(24)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -244,7 +245,7 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 				if sessionID != nil && *sessionID == "move" {
 					replaced["move"] = struct{}{}
 				}
-				admission, err := state.admitContainerLaunch(ctx, entry.target, allocation(16), sessionID, replaced, nil)
+				admission, err := state.admitContainerLaunch(ctx, containerLaunch{targetID: entry.target, allocation: allocation(16), sessionID: sessionID, replaced: replaced})
 				if err == nil {
 					admission.Drop()
 					t.Fatalf("RAM overcommit must refuse create, resume and move on %s", entry.target)
@@ -358,7 +359,7 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 				case <-ctx.Done():
 					return nil, ctx.Err()
 				}
-				admission, err := state.admitContainerLaunch(ctx, "podman", allocation(16), &id, map[string]struct{}{}, nil)
+				admission, err := state.admitContainerLaunch(ctx, containerLaunch{targetID: "podman", allocation: allocation(16), sessionID: &id})
 				if err != nil {
 					admitted <- fmt.Errorf("%s", errorChainText(err))
 					return nil, err
@@ -419,7 +420,7 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 		}
 
 		launch := "podman-launch"
-		held, err := state.admitContainerLaunch(ctx, "podman", allocation(16), &launch, map[string]struct{}{}, nil)
+		held, err := state.admitContainerLaunch(ctx, containerLaunch{targetID: "podman", allocation: allocation(16), sessionID: &launch})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -435,7 +436,7 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 			t.Fatalf("the launch warning was not noticed: %q", text)
 		}
 		_, noticeCount := lastNotice()
-		joined, err := state.admitContainerLaunch(ctx, "podman", allocation(16), &launch, map[string]struct{}{}, nil)
+		joined, err := state.admitContainerLaunch(ctx, containerLaunch{targetID: "podman", allocation: allocation(16), sessionID: &launch})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -444,11 +445,11 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 		}
 		// A soft-budget launch must never lend its admission to an Apple
 		// request, even if both templates share the physical host.
-		if lent, err := state.admitContainerLaunch(ctx, "apple", allocation(16), &launch, map[string]struct{}{}, nil); err == nil {
+		if lent, err := state.admitContainerLaunch(ctx, containerLaunch{targetID: "apple", allocation: allocation(16), sessionID: &launch}); err == nil {
 			lent.Drop()
 			t.Fatal("a Podman launch lent its admission to an Apple request")
 		}
-		if resized, err := state.admitContainerLaunch(ctx, "podman", allocation(4), &launch, map[string]struct{}{}, nil); err == nil {
+		if resized, err := state.admitContainerLaunch(ctx, containerLaunch{targetID: "podman", allocation: allocation(4), sessionID: &launch}); err == nil {
 			resized.Drop()
 			t.Fatal("a launch with another size joined the reservation")
 		}
@@ -458,7 +459,7 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 		}
 		joined.Drop()
 		appleCPU := "apple-cpu"
-		admission, err := state.admitContainerLaunch(ctx, "apple", allocation(4), &appleCPU, map[string]struct{}{}, nil)
+		admission, err := state.admitContainerLaunch(ctx, containerLaunch{targetID: "apple", allocation: allocation(4), sessionID: &appleCPU})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -473,7 +474,7 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 			t.Fatal(err)
 		}
 		for _, target := range []string{"apple", "strict-podman", "strict-docker"} {
-			refused, err := state.admitContainerLaunch(ctx, target, allocation(4), nil, map[string]struct{}{}, nil)
+			refused, err := state.admitContainerLaunch(ctx, containerLaunch{targetID: target, allocation: allocation(4)})
 			if err == nil {
 				refused.Drop()
 				t.Fatalf("an incomplete budget must refuse %s", target)
@@ -489,7 +490,7 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 				t.Fatalf("message %q", refusal.Message())
 			}
 		}
-		warned, err := state.admitContainerLaunch(ctx, "podman", allocation(4), nil, map[string]struct{}{}, nil)
+		warned, err := state.admitContainerLaunch(ctx, containerLaunch{targetID: "podman", allocation: allocation(4)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -499,11 +500,11 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 		warned.Drop()
 		// No successful reading exists on this separate runtime.
 		unavailable := testRuntimeState(t)
-		if refused, err := unavailable.admitContainerLaunch(ctx, "apple", allocation(4), nil, map[string]struct{}{}, nil); err == nil {
+		if refused, err := unavailable.admitContainerLaunch(ctx, containerLaunch{targetID: "apple", allocation: allocation(4)}); err == nil {
 			refused.Drop()
 			t.Fatal("a hard-limit target without a reading must refuse")
 		}
-		allowed, err := unavailable.admitContainerLaunch(ctx, "podman", allocation(4), nil, map[string]struct{}{}, nil)
+		allowed, err := unavailable.admitContainerLaunch(ctx, containerLaunch{targetID: "podman", allocation: allocation(4)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -941,7 +942,7 @@ func TestRetiredHarnessCapacityTracksOwnedContainersThroughReclamation(t *testin
 		}
 
 		active := capacity()
-		if admission, err := runtime.admitContainerLaunch(t.Context(), "podman", container(2, 14<<30), nil, nil, nil); err == nil {
+		if admission, err := runtime.admitContainerLaunch(t.Context(), containerLaunch{targetID: "podman", allocation: container(2, 14<<30)}); err == nil {
 			admission.Drop()
 			t.Fatalf("%s: admission ignored the retired container", entry.id)
 		}
@@ -975,7 +976,7 @@ func TestRetiredHarnessCapacityTracksOwnedContainersThroughReclamation(t *testin
 		if reclaimed.Remaining != input.total {
 			t.Fatalf("%s: remaining = %+v, want %+v", entry.id, reclaimed.Remaining, input.total)
 		}
-		admission, err := runtime.admitContainerLaunch(t.Context(), "podman", container(2, 14<<30), nil, nil, nil)
+		admission, err := runtime.admitContainerLaunch(t.Context(), containerLaunch{targetID: "podman", allocation: container(2, 14<<30)})
 		if err != nil {
 			t.Fatalf("%s: admission after reclamation: %v", entry.id, err)
 		}
@@ -984,10 +985,199 @@ func TestRetiredHarnessCapacityTracksOwnedContainersThroughReclamation(t *testin
 	publication := runtime.committed.Borrow()
 	runtime.committed.SendReplace(store.CommittedPublication{Err: "test publication failure"})
 	defer runtime.committed.SendReplace(publication)
-	if admission, err := runtime.admitContainerLaunch(t.Context(), "podman", container(2, 4<<30), nil, nil, nil); err == nil {
+	if admission, err := runtime.admitContainerLaunch(t.Context(), containerLaunch{targetID: "podman", allocation: container(2, 4<<30)}); err == nil {
 		admission.Drop()
 		t.Fatal("admission ignored the publication failure")
 	} else if !strings.Contains(err.Error(), "test publication failure") {
 		t.Fatalf("admission publication error = %v", err)
+	}
+}
+
+// A create that names no size, or only part of one, is sized inside admission
+// from admission's own capacity sample, and the session records that size.
+func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, core.CurrentDataLayout().Root()+"/unused-size-profile")
+	enforced := true
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image"}}
+	config.Targets["strict"] = core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image", MemoryHardLimit: &enforced}}
+	config.Targets["bare"] = core.TargetTemplateLocalBare{}
+	bundleCPUs, bundleMemory, github := "20", "64g", "https://github.com/example/p1.git"
+	config.Bundles["sized"] = core.ProjectBundle{
+		PrimaryRepo:  "app",
+		Repositories: []core.ProjectRepository{{ID: "app", Github: &github, Destination: "app"}},
+		CPUs:         &bundleCPUs,
+		Memory:       &bundleMemory,
+	}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("default sizes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateFollowingStore(t)
+	state.profileCatalog.Set(profilecatalog.NewProfileCatalog(t.Context()))
+
+	create := func(target string, override core.ContainerSizeOverride) (core.SessionResourceAllocation, error) {
+		t.Helper()
+		// The held publication keeps the launch from provisioning.
+		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
+		defer publisher.Drop()
+		control := NewLifecycleControl()
+		registered, _, _, err := state.StartCreateSessionControlled(t.Context(), client.CreateSessionRequest{
+			RememberContainerSize: true,
+			Subagents:             &core.SubagentPolicy{Mode: core.SubagentPolicyNone},
+			WorkspaceID:           workspace.ID,
+			ProfileID:             "codex",
+			BundleID:              "sized",
+			TargetTemplateID:      target,
+			AdditionalMounts:      []core.AdditionalMount{},
+			Title:                 "default size",
+		}, control, publication, nil, false, override)
+		if err != nil {
+			return nil, err
+		}
+		control.RequestCancel("the size is recorded")
+		publisher.Drop()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		state.waitCreateOutcome(ctx, registered.Session.ID)
+		return registered.Session.ResourceAllocation, nil
+	}
+	expect := func(target string, override core.ContainerSizeOverride, want core.SessionResourceAllocation) {
+		t.Helper()
+		got, err := create(target, override)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Fatalf("%s: recorded size = %#v, want %#v", target, got, want)
+		}
+	}
+
+	// No reading and no hard limit: the default is recorded unclamped, never
+	// left out for the engine to take from the target's own settings.
+	expect("podman", core.ContainerSizeOverride{}, container(20, 64<<30))
+
+	target := core.DeploymentCapacityTarget{
+		ID: "local", Host: "local", TargetIDs: []string{"podman", "strict"}, Kind: core.DeploymentCapacityKindHost, Local: true,
+	}
+	reading := defaultCapacityReading()
+	reading.latest.Usage = &core.DeploymentCapacityUsage{
+		CPUPercent: ptrTo(uint8(0)), MemoryTotalBytes: 40 << 30, MemoryPool: true, LogicalCores: 4, Storage: []core.HostStorageSample{},
+	}
+	targetsTx, _ := async.NewWatch(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target}})
+	statesTx, states := async.NewWatch(capacityReadings{"local": reading})
+	refresh, _ := async.NewWatch(uint64(0))
+	if !state.capacity.Set(capacityFeed{targets: targetsTx.Subscribe(), states: states, refresh: refresh}) {
+		t.Fatal("the capacity feed was already set")
+	}
+	// An enforced limit gets the default clamped to the host.
+	expect("strict", core.ContainerSizeOverride{}, container(4, 40<<30))
+	expect("podman", core.ContainerSizeOverride{Cpus: ptrTo(uint64(2))}, container(2, 40<<30))
+	remembered, err := store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size, _ := remembered.ContainerSizes.Get("local"); size != (core.HostContainerSize{Cpus: 2, MemoryBytes: 40 << 30}) {
+		t.Fatalf("remembered size = %+v, want the resolved size", size)
+	}
+	_, err = create("podman", core.ContainerSizeOverride{Cpus: ptrTo(uint64(5))})
+	if _, refused := core.RefusalOf(err); !refused {
+		t.Fatalf("a named size over the host's total: %v, want a refusal", err)
+	}
+	// The target moves to another host while the feed still lists it under the
+	// old one: the old host's totals neither clamp nor admit the launch.
+	config.Targets["strict"] = core.TargetTemplateSshPodman{
+		SSH:               core.SshConnection{Host: "elsewhere"},
+		ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image", MemoryHardLimit: &enforced},
+	}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	moved := containerLaunch{targetID: "strict", defaultForBundle: ptrTo("sized")}
+	if admission, err := state.admitContainerLaunch(t.Context(), moved); err == nil {
+		admission.Drop()
+		t.Fatalf("admitted %#v from the previous host's reading", admission.allocation)
+	} else if refusal, ok := core.RefusalOf(err); !ok {
+		t.Fatalf("a target the feed lists under its old host: %v, want a refusal", err)
+	} else if code, _ := refusal.Code(); code != "container-capacity-unavailable" {
+		t.Fatalf("code = %q", code)
+	}
+	elsewhere := defaultCapacityReading()
+	elsewhere.latest.Usage = &core.DeploymentCapacityUsage{
+		CPUPercent: ptrTo(uint8(0)), MemoryTotalBytes: 16 << 30, MemoryPool: true, LogicalCores: 2, Storage: []core.HostStorageSample{},
+	}
+	statesTx.SendReplace(capacityReadings{"local": reading, "ssh:elsewhere": elsewhere})
+	target.TargetIDs = []string{"podman"}
+	targetsTx.SendReplace(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target, {
+		ID: "ssh:elsewhere", Host: "elsewhere", TargetIDs: []string{"strict"}, Kind: core.DeploymentCapacityKindHost,
+	}}})
+	admission, err := state.admitContainerLaunch(t.Context(), moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admission.Drop()
+	if want := container(2, 16<<30); admission.allocation != want {
+		t.Fatalf("size on the new host = %#v, want %#v", admission.allocation, want)
+	}
+
+	_, err = create("bare", core.ContainerSizeOverride{Cpus: ptrTo(uint64(2))})
+	if refusal, refused := core.RefusalOf(err); !refused || !strings.Contains(refusal.Message(), "not a container target") {
+		t.Fatalf("a named size on a target that takes none: %v, want a refusal", err)
+	}
+
+	// The RAM limit becomes enforced between admission and registration: the
+	// launch is admitted again under the new rule and refused.
+	busy := runtimeTestSession("busy", workspace.ID, core.SessionStateProvisioning)
+	busy.TargetTemplateID = "podman"
+	busy.Target = nil
+	busy.ResourceAllocation = container(2, 24<<30)
+	if err := store.SaveSession(&busy); err != nil {
+		t.Fatal(err)
+	}
+	const hook = "fresh_create_after_capacity"
+	hooks := t.TempDir()
+	core.EnableTestHooks()
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	t.Setenv("MJ_TEST_HOOK", hook)
+	t.Setenv("MJ_TEST_HOOK_DIR", hooks)
+	before, err := store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := make(chan error, 1)
+	go func() {
+		_, err := create("podman", core.ContainerSizeOverride{})
+		refused <- err
+	}()
+	pollDaemonTest(t, daemonTestWait, "capacity admission", func() bool {
+		_, err := os.Stat(filepath.Join(hooks, hook+".reached"))
+		return err == nil
+	})
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image", MemoryHardLimit: &enforced}}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hooks, hook+".continue"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = <-refused
+	if refusal, ok := core.RefusalOf(err); !ok {
+		t.Fatalf("the reconfigured target: %v, want a refusal", err)
+	} else if code, _ := refusal.Code(); code != "container-capacity-exceeded" {
+		t.Fatalf("code = %q", code)
+	}
+	after, err := store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Sessions.Len() != before.Sessions.Len() {
+		t.Fatal("a refused launch registered a session")
 	}
 }
