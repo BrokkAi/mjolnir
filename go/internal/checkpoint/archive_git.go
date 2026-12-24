@@ -1867,7 +1867,9 @@ func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []s
 	if len(changed) == 0 {
 		return index, index, nil
 	}
-	if _, err := private([]string{"update-index", "-z", "--add", "--remove", "--stdin"}, changed,
+	// core.safecrlf=true refuses to store a file whose line endings do not
+	// survive the conversion. rawWorktreeTree keeps the bytes on disk.
+	if _, err := private([]string{"-c", "core.safecrlf=false", "update-index", "-z", "--add", "--remove", "--stdin"}, changed,
 		"record the changed tracked files"); err != nil {
 		return "", "", err
 	}
