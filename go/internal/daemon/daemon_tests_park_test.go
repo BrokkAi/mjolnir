@@ -925,7 +925,7 @@ func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T
 		_, err := state.ParkIdleSession(ctx, topLevel, core.IdleParkTerms{})
 		parks <- err
 	}()
-	if err := state.startStartupCleanup(ctx, cleanup); err != nil {
+	if err := state.startStartupCleanup(ctx, cleanup, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitUntilHung := time.Now().Add(parkTestTimeout)
@@ -1012,7 +1012,7 @@ func TestAHandoffDoesNotWaitForAHungStartupCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := testRuntimeStateLoadingTheStore(t)
-	if err := state.startStartupCleanup(ctx, id); err != nil {
+	if err := state.startStartupCleanup(ctx, id, nil); err != nil {
 		t.Fatal(err)
 	}
 	pollDaemonTest(t, parkTestTimeout, "the cleanup to hang in the worker's stop", func() bool {

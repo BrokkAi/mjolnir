@@ -243,8 +243,8 @@ func hostCacheFileMode(t *testing.T, path string) os.FileMode {
 	return info.Mode().Perm()
 }
 
-// Destroying an EC2 host forgets exactly the cache rows reached with its
-// key, whichever way the key is spelled, and never creates a store.
+// Destroying an EC2 host forgets exactly the cache rows of the machine whose
+// own key it is, and never creates a store.
 func TestRetiringADestroyedHostsCacheRowsLeavesEveryOtherHost(t *testing.T) {
 	if !hostCacheInIsolatedStore(t, "MJ_HOST_CACHE_RETIRE_CHILD") {
 		return
@@ -263,16 +263,19 @@ func TestRetiringADestroyedHostsCacheRowsLeavesEveryOtherHost(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 
-	key := func(destination string, sshArgs []string) string {
-		return HostCacheKey(hostCacheSSHBare(core.SshTarget{Destination: destination, SSHArgs: sshArgs}, "/work", nil))
+	key := func(identity *string, extraArgs ...string) string {
+		return HostCacheKey(hostCacheSSHBare(core.SshTarget{Destination: "a@1.example", SSHArgs: core.SSHArgsWithIdentity(extraArgs, identity)}, "/work", nil))
 	}
+	otherKey, sameName := "/records/bbbb/id_ed25519", destroyed+".pub"
 	at := hostCacheNow()
 	for _, entry := range []struct{ session, host string }{
-		{"sess-spaced", key("a@1.example", []string{"-i", "/records/aaaa/id_ed25519"})},
-		{"sess-glued", key("a@1.example", []string{"-p", "22", "-i/records/aaaa/id_ed25519"})},
-		{"sess-other-key", key("a@1.example", []string{"-i", "/records/bbbb/id_ed25519"})},
-		{"sess-same-name", key("a@1.example", []string{"-i", "/records/aaaa/id_ed25519.pub"})},
-		{"sess-no-key", key("a@1.example", []string{})},
+		{"sess-own-key", key(&destroyed)},
+		{"sess-own-key-with-options", key(&destroyed, "-p", "22")},
+		{"sess-other-key", key(&otherKey)},
+		{"sess-extra-key", key(&otherKey, "-i", destroyed)},
+		{"sess-extra-key-glued", key(nil, "-i"+destroyed)},
+		{"sess-same-name", key(&sameName)},
+		{"sess-no-key", key(nil)},
 		{"sess-local", "local"},
 	} {
 		_, err := store.RecordHostSnapshotCacheEntry(entry.session, entry.host, "sha", "/cache/archive.hel.zip", at)
@@ -290,7 +293,7 @@ func TestRetiringADestroyedHostsCacheRowsLeavesEveryOtherHost(t *testing.T) {
 	for _, entry := range entries {
 		remaining = append(remaining, entry.SessionID)
 	}
-	if want := []string{"sess-other-key", "sess-same-name", "sess-no-key", "sess-local"}; !slices.Equal(remaining, want) {
+	if want := []string{"sess-other-key", "sess-extra-key", "sess-extra-key-glued", "sess-same-name", "sess-no-key", "sess-local"}; !slices.Equal(remaining, want) {
 		t.Fatalf("remaining = %v, want %v", remaining, want)
 	}
 }

@@ -282,7 +282,9 @@ type runtimeStateOwner struct {
 	relaySessions      map[string]struct{}
 	backgroundPolicies map[string]backgroundPolicyState
 	pendingDiscards    members
-	completed          []struct {
+	// startupCleanups holds the retry of each session awaiting startup cleanup.
+	startupCleanups map[string]*startupCleanupRetry
+	completed       []struct {
 		V0 string
 		V1 string
 	}
@@ -789,6 +791,7 @@ func newRuntimeStateOwner(controllerArg controller.Controller, reviewerEnded rev
 		indexes:               indexes,
 		relaySessions:         map[string]struct{}{},
 		backgroundPolicies:    map[string]backgroundPolicyState{},
+		startupCleanups:       map[string]*startupCleanupRetry{},
 		store:                 storeStateBootstrap{},
 		reviewerEnded:         reviewerEnded,
 		quotaReserveRefresh:   async.NewNotify(),
