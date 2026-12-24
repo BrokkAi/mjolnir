@@ -45,9 +45,19 @@ func guardianReservationDriver(t *testing.T, endpoint *GuardianEndpoint, events 
 		taskCtx:            context.Background(),
 		guardian:           guardian,
 		pending:            &pending,
-		permissionIDPrefix: toolPermissionIDPrefix + "reservation-",
+		permissionIDPrefix: core.ToolPermissionIDPrefix + "reservation-",
 		nativeAgents:       NewShared(NativeAgentRouter{}),
 	}, &spec
+}
+
+// stopTestTurn stops the bridge's current turn, which no reply may be holding.
+func stopTestTurn(t *testing.T, pending *PendingElicitations) *approvalTurn {
+	t.Helper()
+	turn, _, written, err := pending.tryStop("", nil)
+	if err != nil || written != nil {
+		t.Fatalf("the turn did not stop: reply being written %t, error %v", written != nil, err)
+	}
+	return turn
 }
 
 func guardianReservationRequest() *schema.RequestPermissionRequest {
@@ -65,7 +75,7 @@ func guardianReservationRequest() *schema.RequestPermissionRequest {
 func startGuardianReservationReview(d *bridgeDriver) <-chan guardianReservationOutcome {
 	done := make(chan guardianReservationOutcome, 1)
 	go func() {
-		answer, _, _, answered, err := d.guardianReview(context.Background(), guardianReservationRequest(),
+		answer, _, _, answered, err := d.guardianReview(context.Background(), d.pending.approvalTurn(), guardianReservationRequest(),
 			map[string]any{"command": "make deploy"})
 		done <- guardianReservationOutcome{answer: answer, answered: answered, err: err}
 	}()
@@ -128,7 +138,7 @@ func TestAGuardianVerdictIsRecordedOnlyWithItsEventSlot(t *testing.T) {
 		done := startGuardianReservationReview(d)
 		allowGuardianReview(t, endpoint)
 		awaitReservationWait(t)
-		d.pending.withdrawToolPermissions()
+		stopTestTurn(t, d.pending).cancelSent()
 		outcome := awaitGuardianReservationOutcome(t, done)
 		if outcome.err != nil || !outcome.answered || !reflect.DeepEqual(outcome.answer, cancelled) {
 			t.Fatalf("answer %#v, answered %t, error %v", outcome.answer, outcome.answered, outcome.err)
@@ -150,9 +160,9 @@ func TestAGuardianVerdictIsRecordedOnlyWithItsEventSlot(t *testing.T) {
 		d, spec := guardianReservationDriver(t, endpoint, events)
 		done := startGuardianReservationReview(d)
 		request := guardianWaitForRequest(t, endpoint)
-		// Marks the turn withdrawn without cancelling the review, as a cancel
-		// does before it tells the agent: only the settle sees it.
-		d.pending.beginWithdrawal()
+		// Stopped, but session/cancel is not sent yet, so the review has not
+		// been told: only the commit sees it.
+		stopTestTurn(t, d.pending)
 		endpoint.Complete(core.GuardianReviewResult{
 			RequestID: request.RequestID,
 			Decision:  core.GuardianReviewOutcomeAllow{Stage: "utility_llm"},
