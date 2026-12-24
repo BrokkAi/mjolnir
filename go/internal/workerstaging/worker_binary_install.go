@@ -488,7 +488,8 @@ func ContainerUploadOwnershipArgs(engine string, containerID string, workerRoot 
 // links every mbx lookup to it. The snapshot is replaced atomically, so a
 // reader sees the whole old or whole new document; links follow the
 // replacement.
-const mbxConfigScript = `set -eu
+const mbxConfigScript = `export LC_ALL=C
+set -eu
 directory=$1
 shift
 mkdir -p -- "$directory"
@@ -1427,12 +1428,14 @@ func InstallReloadCandidate(executor core.CommandExecutor, locator *core.Targets
 		_, err = core.CheckedCommandOutput(&command, output)
 		return WindowsPrivateWriteError(err)
 	}
+	destination := root + "/manifest.json"
 	command, err := core.CommandOnLocator(core.SshTrafficClassBulk, locator, sessionID, []string{
-		"sh", "-c", "umask 077; exec cat > \"$1\"", "mj-reload-manifest", root + "/manifest.json",
+		"sh", "-c", "export LC_ALL=C; umask 077; exec cat > \"$1\"", "mj-reload-manifest", destination,
 	}, "upload reload candidate manifest")
 	if err != nil {
 		return err
 	}
+	command = command.WithWritesPathAt(locator, destination)
 	input, err := os.Open(manifest)
 	if err != nil {
 		return rustIOError(err)

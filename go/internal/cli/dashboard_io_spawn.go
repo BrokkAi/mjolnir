@@ -1496,7 +1496,7 @@ func spawnCapacityRefreshRequest(updates *async.Unbounded[dashboardIoUpdate]) {
 // spawnQuotaProbeRequest asks the daemon to probe one profile's quota now,
 // even a disabled profile's. The answer arrives through the runtime feed
 // like any other.
-func spawnQuotaProbeRequest(profileID string, updates *async.Unbounded[dashboardIoUpdate]) {
+func spawnQuotaProbeRequest(progress progressNotice, profileID string, updates *async.Unbounded[dashboardIoUpdate]) {
 	completion := profileID
 	spawnBackgroundAsync(
 		fmt.Sprintf("asking the daemon to refresh %s's quota", profileID),
@@ -1508,7 +1508,7 @@ func spawnQuotaProbeRequest(profileID string, updates *async.Unbounded[dashboard
 			})
 		},
 		func(_ struct{}, err error) dashboardIoUpdate {
-			return dashboardIoUpdateQuotaProbeRequested{profileID: completion, err: err}
+			return dashboardIoUpdateQuotaProbeRequested{progressNotice: progress, profileID: completion, err: err}
 		},
 	)
 }
@@ -1523,6 +1523,7 @@ type containerSettingsRequest struct {
 }
 
 func spawnDashboardContainerSettings(
+	progress progressNotice,
 	request containerSettingsRequest,
 	sessionName string,
 	updates *async.Unbounded[dashboardIoUpdate],
@@ -1559,6 +1560,7 @@ func spawnDashboardContainerSettings(
 		},
 		func(outcome containerSettingsOutcome, err error) dashboardIoUpdate {
 			return dashboardIoUpdateContainerSettings{
+				progressNotice: progress,
 				sessionID:      sessionID,
 				metadata:       outcome.metadata,
 				upgradePreview: outcome.upgradePreview,
@@ -1644,13 +1646,13 @@ func spawnReadReceiptPersist(
 	)
 }
 
-func spawnClipboardRead(target tui.DashboardPasteTarget, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
+func spawnClipboardRead(progress progressNotice, target tui.DashboardPasteTarget, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
 	return spawnIO(
 		"read clipboard",
 		updates,
 		chat.ReadText,
 		func(text string, err error) dashboardIoUpdate {
-			return dashboardIoUpdateClipboardText{target: target, text: text, err: err}
+			return dashboardIoUpdateClipboardText{progressNotice: progress, target: target, text: text, err: err}
 		},
 	)
 }
@@ -1682,6 +1684,7 @@ func spawnOpenVerification(url string, updates *async.Unbounded[dashboardIoUpdat
 }
 
 func spawnCreateBundle(
+	progress progressNotice,
 	requestID uint64,
 	sources []string,
 	updates *async.Unbounded[dashboardIoUpdate],
@@ -1702,7 +1705,7 @@ func spawnCreateBundle(
 			})
 		},
 		func(created createdBundleUpdate, err error) dashboardIoUpdate {
-			return dashboardIoUpdateCreatedBundle{requestID: requestID, created: created, err: err}
+			return dashboardIoUpdateCreatedBundle{progressNotice: progress, requestID: requestID, created: created, err: err}
 		},
 	)
 }
@@ -1712,6 +1715,7 @@ func spawnCreateBundle(
 const createProjectWait = 90 * time.Second
 
 func spawnCreateProject(
+	progress progressNotice,
 	requestID uint64,
 	request core.CreateProjectRequest,
 	updates *async.Unbounded[dashboardIoUpdate],
@@ -1728,25 +1732,25 @@ func spawnCreateProject(
 			})
 		},
 		func(created core.CreatedProject, err error) dashboardIoUpdate {
-			return createdProjectUpdate(requestID, created, err)
+			return createdProjectUpdate(progress, requestID, created, err)
 		},
 	)
 }
 
 // createdProjectUpdate is the daemon's answer to project request requestID as
 // the dashboard takes it.
-func createdProjectUpdate(requestID uint64, created core.CreatedProject, err error) dashboardIoUpdate {
+func createdProjectUpdate(progress progressNotice, requestID uint64, created core.CreatedProject, err error) dashboardIoUpdate {
 	switch {
 	case err != nil:
-		return dashboardIoUpdateCreatedProject{requestID: requestID, err: err}
+		return dashboardIoUpdateCreatedProject{progressNotice: progress, requestID: requestID, err: err}
 	case created.Project != nil:
-		return dashboardIoUpdateCreatedBundle{requestID: requestID, created: createdBundleUpdate{
+		return dashboardIoUpdateCreatedBundle{progressNotice: progress, requestID: requestID, created: createdBundleUpdate{
 			bundle: created.Project.Project.Bundle, bundleID: created.Project.BundleID,
 		}}
 	case created.Directory != nil:
-		return dashboardIoUpdateCreatedProject{requestID: requestID, repository: created.Repository, directory: *created.Directory}
+		return dashboardIoUpdateCreatedProject{progressNotice: progress, requestID: requestID, repository: created.Repository, directory: *created.Directory}
 	}
-	return dashboardIoUpdateCreatedProject{requestID: requestID, err: errors.New("the created project names neither a project nor a directory")} //l10n:ignore internal invariant that never reaches a person
+	return dashboardIoUpdateCreatedProject{progressNotice: progress, requestID: requestID, err: errors.New("the created project names neither a project nor a directory")} //l10n:ignore internal invariant that never reaches a person
 }
 
 func spawnRemoveBundle(

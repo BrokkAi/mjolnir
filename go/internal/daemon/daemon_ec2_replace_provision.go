@@ -26,10 +26,17 @@ type ec2ProvisionDeps struct {
 	cloudFactory             func(context.Context, core.Ec2HostReplacementRecord) *controller.Ec2Cloud
 	executorFactory          func(context.Context) core.CommandExecutor
 	provisionLocked          func(context.Context, string, *controller.Ec2Cloud, core.CommandExecutor, controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error)
-	cleanupLocked            func(context.Context, string, string, *controller.Ec2Cloud, *controller.Ec2Record, bool) error
+	cleanupLocked            func(context.Context, string, string, *controller.Ec2Cloud, *controller.Ec2Record) error
 	newID                    func() (string, error)
 	nowFunc                  func() time.Time
 	notify                   func(string)
+}
+
+func (d ec2ProvisionDeps) cleanupAttempt(ctx context.Context, cloud *controller.Ec2Cloud, rec *controller.Ec2Record) error {
+	if d.cleanupLocked == nil {
+		d.cleanupLocked = controller.Ec2CleanupReplacedRecordLocked
+	}
+	return d.cleanupLocked(ctx, d.recordsRoot, d.configPath, cloud, rec)
 }
 
 func ec2ProvisionCheckOld(d ec2ProvisionDeps, row core.Ec2HostReplacementRecord) (controller.Ec2Record, bool, error) {
@@ -49,7 +56,7 @@ func ec2ProvisionCheckOld(d ec2ProvisionDeps, row core.Ec2HostReplacementRecord)
 }
 
 func ec2ProvisionRemoveInert(root string, rec *controller.Ec2Record) (bool, error) {
-	if rec.State != controller.Ec2RecordStatePreparing || rec.InstanceID != nil || rec.SpotRequestID != nil || rec.LaunchUncertain || rec.LaunchAcknowledged || rec.EipAllocationPending || rec.EipAllocationID != nil || rec.PublicIP != nil || rec.Platform != nil || rec.LocalNVMe || len(rec.Attempts) != 0 || rec.HostReady || rec.InstanceTerminated || rec.InstanceMissing || rec.SpotRequestResolved || rec.ReplacementTombstone {
+	if rec.State != controller.Ec2RecordStatePreparing || rec.InstanceID != nil || rec.SpotRequestID != nil || rec.LaunchUncertain || rec.LaunchAcknowledged || rec.EipAllocationPending || rec.EipAllocationID != nil || rec.PublicIP != nil || rec.Platform != nil || rec.LocalNVMe || len(rec.Attempts) != 0 || rec.HostReady || rec.InstanceTerminated || rec.InstanceMissing || rec.SpotRequestResolved {
 		return false, nil
 	}
 	dir, err := rec.Directory(root)
@@ -89,9 +96,6 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 	}
 	if d.provisionLocked == nil {
 		d.provisionLocked = controller.Ec2ProvisionPlacementLocked
-	}
-	if d.cleanupLocked == nil {
-		d.cleanupLocked = controller.Ec2CleanupReplacedRecordLocked
 	}
 	if d.nowFunc == nil {
 		d.nowFunc = time.Now
@@ -299,7 +303,7 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 				cloud := d.cloudFactory(ctx, row)
 				e = account(cloud)
 				if e == nil {
-					e = d.cleanupLocked(ctx, d.recordsRoot, d.configPath, cloud, rec, false)
+					e = d.cleanupAttempt(ctx, cloud, rec)
 				}
 			}
 			lock.Drop()
@@ -333,6 +337,9 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 		}
 		if !exists {
 			lock.Drop()
+			if pre {
+				return row, true, nil
+			}
 			return pause(op)
 		}
 		old, matches, e := ec2ProvisionCheckOld(d, row)
@@ -365,7 +372,7 @@ func runEc2ReplacementProvisionPhase(ctx context.Context, r *RuntimeState, row c
 				cloud := d.cloudFactory(ctx, row)
 				e = account(cloud)
 				if e == nil {
-					e = d.cleanupLocked(ctx, d.recordsRoot, d.configPath, cloud, rec, false)
+					e = d.cleanupAttempt(ctx, cloud, rec)
 				}
 			}
 			lock.Drop()

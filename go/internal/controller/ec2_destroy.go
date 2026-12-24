@@ -28,14 +28,8 @@ func RecordEc2HostTermination(record *Ec2Record) error {
 
 // Ec2CleanupReplacedRecordLocked deletes everything the record owns. The caller owns the
 // target lock. Keys and configuration disappear only after cloud cleanup.
-func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string, cloud *Ec2Cloud, record *Ec2Record, retainTombstone bool) error {
+func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string, cloud *Ec2Cloud, record *Ec2Record) error {
 	cloud = cloud.withContext(ctx)
-	if retainTombstone && !record.ReplacementTombstone {
-		record.ReplacementTombstone = true
-		if err := record.Save(root); err != nil {
-			return err
-		}
-	}
 	directory, err := record.Directory(root)
 	if err != nil {
 		return err
@@ -147,12 +141,17 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 			return err
 		}
 		if len(listed) == 0 {
-			// EC2's instance inventory is eventually consistent, so a launch
-			// this build acknowledged can be absent for a short time. Older
-			// records and discovered hosts never had that window: their launch
-			// predates this check, so an empty result means EC2 has forgotten
-			// a terminated VM and cleanup may finish.
-			if (record.LaunchAcknowledged || record.InstanceMissing) && !record.InstanceTerminated {
+			// A recent launch can be absent from inventory briefly. Spot
+			// confirmation commits to SQLite before saving resources.json.
+			uncertain := (record.LaunchAcknowledged || record.InstanceMissing) && !record.InstanceTerminated
+			if uncertain {
+				terminated, err := store.IsEc2OperationTerminated(record.Operation)
+				if err != nil {
+					return err
+				}
+				uncertain = !terminated
+			}
+			if uncertain {
 				if !record.InstanceMissing {
 					progress.InstanceMissing = true
 					if err := progress.Save(root); err != nil {
@@ -161,8 +160,9 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 				}
 				return l10n.Errorf("saved instance %s is not visible in EC2; a recent launch can be absent from inventory briefly. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys", id)
 			}
-			if !progress.InstanceTerminated {
+			if !record.InstanceTerminated {
 				progress.InstanceTerminated = true
+				progress.InstanceMissing = false
 				if err := progress.Save(root); err != nil {
 					return err
 				}
@@ -245,28 +245,29 @@ func Ec2CleanupReplacedRecordLocked(ctx context.Context, root, configPath string
 	if err := ec2RemoveConfiguration(ctx, record, root, configPath); err != nil {
 		return err
 	}
-	if record.ReplacementTombstone {
-		if err := Ec2RemoveLocalKeys(directory); err != nil {
-			return err
-		}
-		progress.State = Ec2RecordStateCleanedUp
-		return progress.Save(root)
-	}
-	if _, err := os.Stat(directory); err == nil {
-		if err := os.RemoveAll(directory); err != nil {
-			return l10n.Errorf("remove local EC2 keys %s: %w", directory, err)
-		}
-	}
-	return nil
+	return os.RemoveAll(directory)
 }
 
-func Ec2RemoveLocalKeys(directory string) error {
-	for _, name := range []string{"id_ed25519", "id_ed25519.pub", "known_hosts", "known_hosts.old"} {
-		if err := os.Remove(filepath.Join(directory, name)); err != nil && !os.IsNotExist(err) {
-			return err
-		}
+// Ec2DestroyInactiveLocked disarms a local operation with no cloud cleanup left.
+func Ec2DestroyInactiveLocked(root string, record *Ec2Record) error {
+	record.DestroyRequested = true
+	if err := record.Save(root); err != nil {
+		return err
 	}
-	return nil
+	return Ec2RemoveInactiveRecordLocked(root, record)
+}
+
+// Ec2RemoveInactiveRecordLocked retires an inactive record after saving any
+// termination evidence. The caller holds the target lock.
+func Ec2RemoveInactiveRecordLocked(root string, record *Ec2Record) error {
+	directory, err := record.Directory(root)
+	if err != nil {
+		return err
+	}
+	if err := RecordEc2HostTermination(record); err != nil {
+		return err
+	}
+	return os.RemoveAll(directory)
 }
 
 // ec2TerminateRecord terminates an instance the record owns. The confirmed
@@ -377,21 +378,7 @@ func Ec2Destroy(ctx context.Context, root, configPath, operation string, cloud *
 		return fmt.Errorf("AWS profile differs from recorded EC2 host")
 	}
 	if current.State != Ec2RecordStateActive {
-		current.DestroyRequested = true
-		if err := current.Save(root); err != nil {
-			return err
-		}
-		directory, err := current.Directory(root)
-		if err != nil {
-			return err
-		}
-		if err := RecordEc2HostTermination(current); err != nil {
-			return err
-		}
-		if current.ReplacementTombstone {
-			return Ec2RemoveLocalKeys(directory)
-		}
-		return os.RemoveAll(directory)
+		return Ec2DestroyInactiveLocked(root, current)
 	}
 	resolved := NewEc2Cloud(&current.Region, current.AwsProfile, cloud.Executor)
 	resolved.loadConfig = cloud.loadConfig
@@ -407,5 +394,5 @@ func Ec2Destroy(ctx context.Context, root, configPath, operation string, cloud *
 	if err := current.Save(root); err != nil {
 		return err
 	}
-	return Ec2CleanupReplacedRecordLocked(ctx, root, configPath, cloud, current, current.ReplacementTombstone)
+	return Ec2CleanupReplacedRecordLocked(ctx, root, configPath, cloud, current)
 }

@@ -187,7 +187,7 @@ func HistoryEntries(page *core.TranscriptHistoryPage, l l10n.Localizer) []Histor
 		if message, ok := item.Body.(core.TranscriptBodyMessage); ok && message.Event.IsDecisionResponse() {
 			entry.Role = "user"
 			entry.Text = core.SanitizeTerminalText(core.FormatDecisionResponseTranscriptText(message.Event))
-			label := "You · Decision"
+			label := decisionResponseLabel.In(l)
 			entry.Label = &label
 			recordedAt := item.CreatedAtMs
 			entry.RecordedAtMs = &recordedAt
@@ -197,12 +197,21 @@ func HistoryEntries(page *core.TranscriptHistoryPage, l l10n.Localizer) []Histor
 				panic("message entry metadata")
 			}
 			entry.Text = core.SanitizeTerminalText(text)
-			label := message.Event.MessageLabel()
+			label := message.Event.MessageLabel().In(l)
 			entry.Label = &label
 			recordedAt := item.CreatedAtMs
 			entry.RecordedAtMs = &recordedAt
 		} else {
 			entry.Text = transcript.TranscriptItemTextIn(item, l)
+			if _, ok := item.Body.(core.TranscriptBodyUser); ok {
+				// Mjolnir sends some prompts itself: the label says who sent
+				// this one, as the live conversation does.
+				label := userItemLabel(item).In(l)
+				if EntryRole(item) == core.ChatRoleSystem {
+					label = "Mjolnir"
+				}
+				entry.Label = &label
+			}
 		}
 		entries = append(entries, entry)
 	}
@@ -776,20 +785,30 @@ func ToolDetailPatches(call *core.OpaqueToolCall) []core.DiffPatch {
 	return patches
 }
 
-func UserLabel(entry *core.ChatEntry) string {
+// decisionResponseLabel is the label of the user's answer to a Decision Card.
+var decisionResponseLabel = l10n.MsgC("transcript role", "You · Decision")
+
+// UserLabel is the label of a user's row, for each surface to word for its
+// reader.
+func UserLabel(entry *core.ChatEntry) l10n.Message {
 	if entry.IncomingMessage != nil && entry.IncomingMessage.IsDecisionResponse() {
-		return "You · Decision"
+		return decisionResponseLabel
 	}
-	item := entry.Source.Item
+	return userItemLabel(entry.Source.Item)
+}
+
+// userItemLabel is the label of a stored user row, which can be a retry
+// Mjolnir sent. An entry not stored yet has no item: the person just sent it.
+func userItemLabel(item *core.TranscriptItem) l10n.Message {
 	if item != nil && strings.HasPrefix(item.StableID, "user:quota-retry-") {
-		return "Automatic · quota recovery"
+		return l10n.MsgC("transcript role", "Automatic · quota recovery")
 	}
 	if item != nil {
 		if commandID, ok := strings.CutPrefix(item.StableID, "user:"); ok && core.IsCapacityRetryCommand(commandID) {
-			return "Automatic · server retry"
+			return l10n.MsgC("transcript role", "Automatic · server retry")
 		}
 	}
-	return "You"
+	return l10n.MsgC("transcript role", "You")
 }
 
 func BrowserEntry(entry *core.ChatEntry) BrowserTranscriptEntry {
@@ -806,26 +825,30 @@ func toolDisplaySource(entry *core.ChatEntry) string {
 func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, previewFor func(*core.ChatEntry) *BrowserToolPreview) BrowserTranscriptEntry {
 	display = display.normalized()
 	var role, label string
+	var labelWords l10n.Message
 	switch entry.Role {
 	case core.ChatRoleUser:
-		role, label = "user", UserLabel(entry)
+		role, labelWords = "user", UserLabel(entry)
 	case core.ChatRoleMessage:
 		if entry.IncomingMessage == nil {
 			panic("message entry metadata")
 		}
-		role, label = "message", entry.IncomingMessage.MessageLabel()
+		role, labelWords = "message", entry.IncomingMessage.MessageLabel()
 	case core.ChatRoleAgent:
-		role, label = "agent", "Agent"
+		role, labelWords = "agent", l10n.MsgC("transcript role", "Agent")
 	case core.ChatRoleThought:
-		role, label = "thought", "Thinking"
+		role, labelWords = "thought", l10n.MsgC("transcript role", "Thinking")
 	case core.ChatRoleTool:
 		role, label = "tool", "Tool · "+ToolStateName(entry)
 	case core.ChatRolePlan:
-		role, label = "plan", "Plan"
+		role, labelWords = "plan", l10n.MsgC("transcript role", "Plan")
 	case core.ChatRolePlanProposal:
-		role, label = "plan-proposal", "Proposed plan"
+		role, labelWords = "plan-proposal", l10n.MsgC("transcript role", "Proposed plan")
 	default:
 		role, label = "system", "Mjolnir"
+	}
+	if !labelWords.IsZero() {
+		label = labelWords.English()
 	}
 	var source []string
 	switch entry.Role {
@@ -920,6 +943,7 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 	}
 	return BrowserTranscriptEntry{
 		Words:             words,
+		LabelWords:        labelWords,
 		Disclosures:       disclosures,
 		CommandID:         commandID,
 		StableID:          stableID,

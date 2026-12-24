@@ -5,6 +5,7 @@ package cli
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -66,6 +67,25 @@ func rerunInIsolatedChildWith(t *testing.T, childVar string, configure func(comm
 		t.Fatalf("isolated run of %s did not run it\nstdout:\n%s\nstderr:\n%s", t.Name(), output.Stdout, output.Stderr)
 	}
 	return true
+}
+
+// rerunWithoutDaemon is rerunInIsolatedChild for a test that starts dashboard
+// operations and needs no daemon to answer them: none is configured, and none
+// can start, because the child's data directory lies under a regular file. The
+// child starts with that environment and never changes it. An operation reads
+// it only when it runs, which can be after the test that started it has ended.
+func rerunWithoutDaemon(t *testing.T, childVar string) bool {
+	t.Helper()
+	return rerunInIsolatedChildWith(t, childVar, func(command *exec.Cmd, directory string) {
+		file := filepath.Join(directory, "file")
+		check(t, os.WriteFile(file, nil, 0o600))
+		command.Env = append(command.Env,
+			"MJ_DATA_DIR="+filepath.Join(file, "data"),
+			// A paste must not wait for the desktop's clipboard.
+			"DISPLAY=",
+			"WAYLAND_DISPLAY=",
+		)
+	})
 }
 
 // check is Rust's unwrap of a unit result.

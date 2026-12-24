@@ -3107,6 +3107,38 @@ func TestARawConversionResumeLaunchesOnlyAfterItIsConfirmed(t *testing.T) {
 	wzAction(t, confirmed, DashboardActionConfirmRawConversion{Launch: launch, Receipt: receipt})
 }
 
+// Both dialogs that turn a local checkout into a container workspace say which
+// uncommitted work travels, and where untracked files end up.
+// Hard-won: #2570: the dialogs said that untracked files are copied into the container
+func TestGoldenRawConversion(t *testing.T) {
+	move := func(kept bool) func(*testing.T) {
+		return func(t *testing.T) {
+			dashboard := dashboardWithSession(runningSession())
+			requestID := openMoveReview(t, dashboard)
+			preparation, conversion := movePreparation(), rawConversionPreview()
+			conversion.HostCheckoutRetained = kept
+			if !kept {
+				conversion.StagedFiles, conversion.UnstagedFiles, conversion.UntrackedFiles = 0, 0, 1
+			}
+			preparation.Conversion = &conversion
+			if !dashboard.ApplyMovePreparation(requestID, preparation) {
+				t.Fatal("the preparation applies")
+			}
+			capturedDrawn(dashboard, 100, 44)
+		}
+	}
+	wzCaptureGolden(t, "raw-conversion", []wzScenario{
+		{"resume_a_raw_checkout_into_a_container", func(*testing.T) {
+			dashboard := dashboardWithSession(stoppedSession())
+			openResumeWizard(dashboard)
+			dashboard.ShowRawConversionConfirmation(wzResumeLaunchFixture(), resumeReceipt(), rawConversionPreview())
+			capturedDrawn(dashboard, 100, 44)
+		}},
+		{"move_a_raw_checkout_into_a_container", move(true)},
+		{"move_a_managed_checkout_into_a_container", move(false)},
+	})
+}
+
 // Hard-won: 16e952f7: same-harness resumes incorrectly displayed a Lossy warning
 func TestResumeProfileStepMarksCrossHarnessProfilesAsLossy(t *testing.T) {
 	dashboard := dashboardWithSession(stoppedSession())

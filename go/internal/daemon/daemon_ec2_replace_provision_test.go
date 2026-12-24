@@ -127,7 +127,7 @@ func TestEc2ReplacementUncertainLaunchNeverCreatesDuplicatePaidVm(t *testing.T) 
 		}
 		return *rec, context.Canceled
 	}
-	d.cleanupLocked = func(_ context.Context, root, _ string, _ *controller.Ec2Cloud, rec *controller.Ec2Record, _ bool) error {
+	d.cleanupLocked = func(_ context.Context, root, _ string, _ *controller.Ec2Cloud, rec *controller.Ec2Record) error {
 		return os.RemoveAll(filepath.Join(root, rec.Operation))
 	}
 	got, _, err := runEc2ReplacementProvisionPhase(t.Context(), nil, row, d)
@@ -229,7 +229,7 @@ func TestEc2ReplacementProvisioningCrashRecoveryAndAccountGuard(t *testing.T) {
 			return controller.Ec2Record{}, controller.ErrEc2ProvisionPostLaunch
 		}
 		cleaned := false
-		d.cleanupLocked = func(_ context.Context, root, _ string, _ *controller.Ec2Cloud, rec *controller.Ec2Record, _ bool) error {
+		d.cleanupLocked = func(_ context.Context, root, _ string, _ *controller.Ec2Cloud, rec *controller.Ec2Record) error {
 			cleaned = true
 			return os.RemoveAll(filepath.Join(root, rec.Operation))
 		}

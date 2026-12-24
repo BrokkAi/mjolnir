@@ -2484,7 +2484,20 @@ func TranscriptItemTextIn(item *core.TranscriptItem, l l10n.Localizer) string {
 	if words := core.TranscriptBodyWords(item.Body); words != nil {
 		return core.SanitizeTerminalText(words.In(l))
 	}
+	if message, ok := item.Body.(core.TranscriptBodyMessage); ok {
+		return receivedMessageText(message.Event, l)
+	}
 	return TranscriptItemText(item)
+}
+
+// receivedMessageText is a received message under its sender's label, which is
+// worded in l; the message is the sender's own text.
+func receivedMessageText(event *core.MailboxEvent, l l10n.Localizer) string {
+	text, ok := event.MessageText()
+	if !ok {
+		panic("message entry metadata")
+	}
+	return event.MessageLabel().In(l) + "\n\n" + core.SanitizeTerminalText(text)
 }
 
 func TranscriptItemTextWithOutputs(item *core.TranscriptItem, outputs *core.TerminalOutputs[core.TerminalOutputRecord]) string {
@@ -2492,11 +2505,7 @@ func TranscriptItemTextWithOutputs(item *core.TranscriptItem, outputs *core.Term
 	case core.TranscriptBodyUser:
 		return core.SanitizeTerminalText(core.MaterializedContentText(body.Content))
 	case core.TranscriptBodyMessage:
-		text, ok := body.Event.MessageText()
-		if !ok {
-			panic("message entry metadata")
-		}
-		return body.Event.MessageLabel() + "\n\n" + core.SanitizeTerminalText(text)
+		return receivedMessageText(body.Event, l10n.For(l10n.English))
 	case core.TranscriptBodyAgent:
 		return core.MaterializedChunksText(body.Chunks)
 	case core.TranscriptBodyThought:

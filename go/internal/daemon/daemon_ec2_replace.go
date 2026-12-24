@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -34,7 +35,7 @@ type ec2ReplacementServiceConfig struct {
 	cloudFactory                                             func(context.Context, string, *string) *controller.Ec2Cloud
 	executorFactory                                          func(context.Context) core.CommandExecutor
 	provisionLocked                                          func(context.Context, string, *controller.Ec2Cloud, core.CommandExecutor, controller.Ec2ProvisionPlacementOptions) (controller.Ec2Record, error)
-	cleanupLocked                                            func(context.Context, string, string, *controller.Ec2Cloud, *controller.Ec2Record, bool) error
+	cleanupLocked                                            func(context.Context, string, string, *controller.Ec2Cloud, *controller.Ec2Record) error
 	resumeFunc                                               func(context.Context, core.Ec2ResumeCandidate, string, string, string) (ec2HostResumeOutcome, error)
 	prestageFunc                                             func(context.Context, core.Ec2HostReplacementRecord)
 	isAttached                                               func(context.Context, string) (bool, error)
@@ -43,21 +44,23 @@ type ec2ReplacementServiceConfig struct {
 	notify                                                   func(string)
 }
 type ec2ReplacementService struct {
-	state               *RuntimeState
-	cfg                 ec2ReplacementServiceConfig
-	ctx                 context.Context
-	cancel              context.CancelFunc
-	wakes               *ec2ReplacementWakes
-	wg                  sync.WaitGroup
-	mu                  sync.Mutex
-	suppressed          map[string]struct{}
-	retryAttempts       map[string]int
-	imdsWatchers        map[ec2ImdsWatcherKey]*ec2ImdsWatcher
-	interruptionNoticed map[string]struct{}
-	preprovisionNoticed map[string]bool
-	lastNoticeDetail    map[string]string
-	abortedNoticeDetail map[string]string
-	interruptionAt      map[string]time.Time
+	state                  *RuntimeState
+	cfg                    ec2ReplacementServiceConfig
+	ctx                    context.Context
+	cancel                 context.CancelFunc
+	wakes                  *ec2ReplacementWakes
+	wg                     sync.WaitGroup
+	mu                     sync.Mutex
+	deadHostRetirementWake *async.Notify
+	pendingDeadHosts       map[string]map[string]struct{}
+	suppressed             map[string]struct{}
+	retryAttempts          map[string]int
+	imdsWatchers           map[ec2ImdsWatcherKey]*ec2ImdsWatcher
+	interruptionNoticed    map[string]struct{}
+	preprovisionNoticed    map[string]bool
+	lastNoticeDetail       map[string]string
+	abortedNoticeDetail    map[string]string
+	interruptionAt         map[string]time.Time
 }
 
 func spawnEc2ReplacementService(r *RuntimeState, ctx context.Context) *ec2ReplacementService {
@@ -121,6 +124,10 @@ func newEc2ReplacementServiceWithConfig(r *RuntimeState, parent context.Context,
 	}
 	ctx, cancel := context.WithCancel(parent)
 	s := &ec2ReplacementService{state: r, cfg: c, ctx: ctx, cancel: cancel, suppressed: map[string]struct{}{}, retryAttempts: map[string]int{}, imdsWatchers: map[ec2ImdsWatcherKey]*ec2ImdsWatcher{}, interruptionNoticed: map[string]struct{}{}, preprovisionNoticed: map[string]bool{}, lastNoticeDetail: map[string]string{}, abortedNoticeDetail: map[string]string{}, interruptionAt: map[string]time.Time{}}
+	s.deadHostRetirementWake = async.NewNotify()
+	s.pendingDeadHosts = make(map[string]map[string]struct{})
+	s.wg.Add(1)
+	go func() { defer s.wg.Done(); s.runDeadHostRetirement() }()
 	s.wakes = newEc2ReplacementWakes(ctx, c.debounce, s.runTarget)
 	if r != nil && r.ec2ImdsReconcile != nil && c.imdsExecutorFactory != nil {
 		s.wg.Add(1)
@@ -172,7 +179,7 @@ func (s *ec2ReplacementService) notifySpotHint(n string) {
 }
 func (s *ec2ReplacementService) emitNotice(m string) { s.cfg.notify(m) }
 func (s *ec2ReplacementService) claimEIPDeps() ec2ClaimEIPDeps {
-	return ec2ClaimEIPDeps{preprovisionNoticed: s.hasPreprovisionNotice, recordsRoot: s.cfg.recordsRoot, configPath: s.cfg.configPath, cloudFactory: s.cfg.cloudFactory, executorFactory: s.cfg.executorFactory, isAttached: s.cfg.isAttached, newID: s.cfg.newID, nowFunc: s.cfg.nowFunc, notify: s.emitNotice, scheduleRecheck: s.wakes.schedule, isSuppressed: func(op string) bool { s.mu.Lock(); defer s.mu.Unlock(); _, ok := s.suppressed[op]; return ok }, suppress: func(op string) { s.mu.Lock(); defer s.mu.Unlock(); s.suppressed[op] = struct{}{} }}
+	return ec2ClaimEIPDeps{preprovisionNoticed: s.hasPreprovisionNotice, preprovisionNoticeTime: s.preprovisionNoticeTime, recordsRoot: s.cfg.recordsRoot, configPath: s.cfg.configPath, cloudFactory: s.cfg.cloudFactory, executorFactory: s.cfg.executorFactory, isAttached: s.cfg.isAttached, newID: s.cfg.newID, nowFunc: s.cfg.nowFunc, notify: s.emitNotice, scheduleRecheck: s.wakes.schedule, isSuppressed: func(op string) bool { s.mu.Lock(); defer s.mu.Unlock(); _, ok := s.suppressed[op]; return ok }, suppress: func(op string) { s.mu.Lock(); defer s.mu.Unlock(); s.suppressed[op] = struct{}{} }}
 }
 func (s *ec2ReplacementService) prestage(ctx context.Context, row core.Ec2HostReplacementRecord) {
 	s.wg.Add(1)
@@ -250,6 +257,7 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 		s.scheduleRetry(ctx, name, hint)
 		return
 	}
+	s.trackReleasedFence(row)
 	if row != nil && row.PausedBeforeFencing() {
 		next, handled, e := s.recheckPausedStandby(ctx, *row)
 		if e != nil {
@@ -325,6 +333,7 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 					if reloaded.Phase != prevPhase || reloaded.UpdatedAt != prevUpdatedAt {
 						s.resetRetry(name)
 					}
+					s.trackReleasedFence(reloaded)
 					row = reloaded
 					continue
 				}
@@ -333,7 +342,8 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 			return
 		case core.Ec2ReplacementPhaseCleaningOldHost:
 			var updated core.Ec2HostReplacementRecord
-			updated, err = runEc2ReplacementCleanOldHostPhase(ctx, s.state, *row, sd)
+			updated, err = runEc2ReplacementCleanOldHostPhase(ctx, *row, sd)
+			s.trackReleasedFence(&updated)
 			s.logError(ctx, name, err)
 			if err == nil && updated.Phase == core.Ec2ReplacementPhaseCompleted && updated.CompletedNewOperation != nil {
 				s.ensureImdsWatcher(name, *updated.CompletedNewOperation)
@@ -342,6 +352,7 @@ func (s *ec2ReplacementService) runTarget(ctx context.Context, name string, hint
 		default:
 			return
 		}
+		s.trackReleasedFence(&next)
 		if next.ReplacementID != "" && (next.Phase != prevPhase || next.UpdatedAt != prevUpdatedAt) {
 			s.resetRetry(name)
 		}
@@ -387,6 +398,13 @@ func ec2ConfiguredOperations(cfg core.Config, recordsRoot string) map[string]str
 }
 
 func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
+	released, err := store.ListReleasedEc2ReplacementOldOperations()
+	if err != nil {
+		return err
+	}
+	for _, op := range released {
+		s.trackDeadHostRetirement(filepath.Join(s.cfg.recordsRoot, op, "id_ed25519"))
+	}
 	rows, err := store.ListInFlightEc2HostReplacements()
 	if err != nil {
 		return err
@@ -430,9 +448,6 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 		return err
 	}
 	configured := ec2ConfiguredOperations(cfg, s.cfg.recordsRoot)
-	if err := sweepUnreferencedEc2ReplacementTombstones(s.state, s.cfg.recordsRoot); err != nil {
-		slog.Warn("EC2 replacement tombstone sweep failed", "error", err)
-	}
 	records, failures, err := controller.Ec2RecordsTolerant(s.cfg.recordsRoot)
 	if err != nil {
 		return err
@@ -440,10 +455,33 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 	for _, failure := range failures {
 		slog.Warn("could not scan EC2 record", "operation", failure.Operation, "path", failure.Path, "error", failure.Err)
 	}
-	activeRecords := map[string]struct{}{}
+	// Records awaiting cleanup still warrant notices, but only an armed
+	// host can be woken for a new Spot claim.
+	activeRecords := map[string]bool{}
 	for _, rec := range records {
-		if rec.State != controller.Ec2RecordStateCleanedUp {
-			activeRecords[rec.Operation] = struct{}{}
+		if rec.State == controller.Ec2RecordStateCleanedUp {
+			continue
+		}
+		op := rec.Operation
+		activeRecords[op] = !rec.DestroyRequested && rec.State == controller.Ec2RecordStateActive
+		name, ok := configured[op]
+		if !ok || !activeRecords[op] {
+			continue
+		}
+		terminated, e := store.IsEc2OperationTerminated(op)
+		if e != nil {
+			return e
+		}
+		if !terminated {
+			continue
+		}
+		replacingOldOps[op] = struct{}{}
+		existing, e := store.LoadEc2HostReplacement(name)
+		if e != nil {
+			return e
+		}
+		if existing == nil || existing.OldOperation != op || existing.Phase == core.Ec2ReplacementPhasePreprovisionAborted {
+			toWake[name] = struct{}{}
 		}
 	}
 	surfacedOps := map[string]struct{}{}
@@ -452,8 +490,18 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 		return err
 	}
 	for _, row := range attention {
-		if configured[row.OldOperation] == row.TargetName && row.PausedBeforeFencing() {
-			toWake[row.TargetName] = struct{}{}
+		if activeRecords[row.OldOperation] && row.PausedBeforeFencing() {
+			wake := configured[row.OldOperation] == row.TargetName
+			if !wake {
+				terminated, e := store.IsEc2OperationTerminated(row.OldOperation)
+				if e != nil {
+					return e
+				}
+				wake = terminated
+			}
+			if wake {
+				toWake[row.TargetName] = struct{}{}
+			}
 		}
 		if row.LastError == nil || *row.LastError == "" {
 			continue
@@ -481,15 +529,6 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 		if configuredHere && ec2ImdsTargetConfig(cfg, name, filepath.Join(s.cfg.recordsRoot, rec.Operation, "id_ed25519")) && ec2ImdsRecordEligible(&rec) {
 			if _, replacing := replacingOldOps[rec.Operation]; !replacing {
 				s.ensureImdsWatcher(name, rec.Operation)
-			}
-		}
-		if configuredHere && rec.Spot && rec.AutoReplace && !rec.DestroyRequested && rec.LaunchSpec != nil && rec.LaunchSpec.Runtime == controller.Ec2Runtime("podman") && rec.State == controller.Ec2RecordStateActive && rec.InstanceTerminated && rec.ReplacementTombstone {
-			existing, e := store.LoadEc2HostReplacement(name)
-			if e != nil {
-				return e
-			}
-			if existing == nil || existing.OldOperation != rec.Operation || existing.Phase == core.Ec2ReplacementPhasePreprovisionAborted {
-				toWake[name] = struct{}{}
 			}
 		}
 		if rec.State != controller.Ec2RecordStateCleanedUp && !configuredHere {

@@ -19,3 +19,23 @@ Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw che
 Untracked files: 0, nested repositories: 0, untracked stashes: 0
 Keep directory contents to discard (at least 12.0 MB):
   - This session
+
+=== the Move cannot copy a keep file ===
+Route: direct host-to-host (or daemon stream fallback)
+Untracked files: 0, nested repositories: 0, untracked stashes: 0
+Blockers:
+  .mj/keep files that cannot be copied
+    - /workspace/.mj/keep/session-1/sealed
+    fix: let the session's user read each file, and list and search each directory, or leave it out of the Move with `mj move --skip <path>` (Skip path on the web Move page), where <path> is relative to /workspace/.mj/keep/session-1
+
+=== Git operations in progress ===
+Route: direct host-to-host (or daemon stream fallback)
+Untracked files: 0, nested repositories: 0, untracked stashes: 0
+in-progress operations (would be aborted):
+  - rebase (workspace)
+  - linked: merge (workspace)
+
+=== Git operations in progress in a raw checkout ===
+Route: direct host-to-host (or daemon stream fallback)
+Untracked files: 0, nested repositories: 0, untracked stashes: 0
+In-progress Git operation (rebase, linked: merge) stays in the raw checkout. Uncommitted changes to tracked files there do not travel with the session.

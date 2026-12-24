@@ -962,9 +962,9 @@ func writeLaunchConfigCommand(locator *core.TargetsTargetLocator, installed stri
 
 	stagedArg := core.JoinRemoteCommand([]string{installed + ".next"})
 	installedArg := core.JoinRemoteCommand([]string{installed})
-	script := fmt.Sprintf("umask 077; cat > %s && mv -f -- %s %s", stagedArg, stagedArg, installedArg)
+	script := fmt.Sprintf("export LC_ALL=C; umask 077; cat > %s && mv -f -- %s %s", stagedArg, stagedArg, installedArg)
 	return core.LocatorCommand(core.SshTrafficClassBulk, locator, []string{"sh", "-c", script}).
-		WithSensitiveStdin(body)
+		WithSensitiveStdin(body).WithWritesPathAt(locator, installed)
 }
 
 // WorkerBinaryRefreshPlan plans a refresh without resolving or hashing a
