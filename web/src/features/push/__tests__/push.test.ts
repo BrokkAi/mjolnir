@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { configureLanguage } from '../../../l10n';
 import { reconcilePendingPush } from '../useWebPush';
 
 const registration = { active: {}, pushManager: {} } as unknown as ServiceWorkerRegistration;
@@ -16,7 +17,7 @@ function installBrowser(registrationResult: ServiceWorkerRegistration | undefine
 function installMjPush(state: { enabled: boolean; endpoints: string[] }) {
   const api = {
     state: vi.fn(async () => state),
-    reconcile: vi.fn(async () => true),
+    reconcile: vi.fn(async (..._args: unknown[]) => true),
     dismiss: vi.fn(),
     setEnabled: vi.fn(),
   };
@@ -61,7 +62,22 @@ describe('reconcilePendingPush', () => {
     installBrowser(registration);
     const api = installMjPush(state);
     await reconcilePendingPush();
-    expect(api.reconcile).toHaveBeenCalledWith(registration);
+    expect(api.reconcile).toHaveBeenCalledWith(registration, undefined, 'en');
+  });
+
+  // The configured language arrives after the first reconcile has started.
+  it('reports the language again when it changes while a reconcile is running', async () => {
+    installBrowser(registration);
+    const api = installMjPush({ enabled: true, endpoints: ['https://push/e1'] });
+    try {
+      const first = reconcilePendingPush();
+      const joined = reconcilePendingPush();
+      await configureLanguage('fr');
+      await Promise.all([first, joined, reconcilePendingPush()]);
+      expect(api.reconcile.mock.calls).toEqual([[registration, undefined, 'en'], [registration, undefined, 'fr']]);
+    } finally {
+      await configureLanguage('en');
+    }
   });
 
   it('reports a failed reconcile as a warning instead of throwing', async () => {
