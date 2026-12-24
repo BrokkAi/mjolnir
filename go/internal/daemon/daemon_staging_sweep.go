@@ -57,7 +57,10 @@ func removeLeftoverStaging(ctx context.Context, executor core.CommandExecutor, l
 			return
 		}
 		leftovers = slices.DeleteFunc(leftovers, func(path string) bool {
-			if slices.ContainsFunc(running, func(arguments string) bool { return strings.Contains(arguments, path) }) {
+			// The earlier daemon may have spelled the data directory in another
+			// way, through a link for example. The random name is the same.
+			name := filepath.Join(filepath.Base(filepath.Dir(path)), filepath.Base(path))
+			if slices.ContainsFunc(running, func(arguments string) bool { return strings.Contains(arguments, name) }) {
 				return false
 			}
 			// A failure is reported there, and the next start tries again.

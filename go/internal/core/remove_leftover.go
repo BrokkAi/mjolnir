@@ -38,6 +38,9 @@ func SecretStagingDir() (string, error) {
 // directory alone while the arguments of a running process name it, so a
 // program that uses the directory must have the path in its arguments.
 func CreateSecretStaging() (string, error) {
+	if err := EnsureMayControlStore(CurrentDataLayout().Root(), "stage credentials in this data directory"); err != nil {
+		return "", err
+	}
 	parent, err := SecretStagingDir()
 	if err != nil {
 		return "", err

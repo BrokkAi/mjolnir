@@ -164,7 +164,7 @@ func startOwner(t *testing.T, root, pids, environment string, arguments ...strin
 	}
 	t.Cleanup(func() { _ = log.Close() })
 	command := exec.Command(self, append([]string{workerExecutable}, arguments...)...)
-	command.Env = append(os.Environ(), environment)
+	command.Env = append(os.Environ(), environment, "MJ_DATA_DIR="+t.TempDir())
 	command.Stderr = log
 	return &workOwner{command: command, child: startReaped(t, command), log: log.Name(), pids: pids}
 }

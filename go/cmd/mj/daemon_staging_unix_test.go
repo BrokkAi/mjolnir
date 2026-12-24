@@ -80,7 +80,13 @@ environment = { XDG_CACHE_HOME = %q }
 	held := filepath.Join(staging, "0-held")
 	mustMkdirAll(t, held)
 	mustWrite(t, filepath.Join(held, "login"), []byte(login), 0o600)
-	holder := spawn(t, exec.Command("tail", "-f", filepath.Join(held, "login")))
+	// The holder names it through a link, as a process of a daemon that was
+	// started with another spelling of the data directory does.
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(filepath.Join(root, "data"), link); err != nil {
+		t.Fatal(err)
+	}
+	holder := spawn(t, exec.Command("tail", "-f", filepath.Join(link, "staging", "0-held", "login")))
 
 	sendSignal(t, int(first.Pid), syscall.SIGKILL)
 	waitForDaemonExit(t, func() bool { return !client.ProcessIsAlive(first.Pid) }, "the killed daemon did not exit")

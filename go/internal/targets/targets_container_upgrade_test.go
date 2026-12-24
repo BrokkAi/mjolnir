@@ -383,6 +383,7 @@ func TestRetainedContainerRejectsASecurityOptionTheReplacementWouldDrop(t *testi
 }
 
 func TestReplacementDropsOnlyTheLimitsTheDestinationCannotEnforce(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	sessionID := "55555555555555555555555555555555"
 	for _, testCase := range []struct {
 		engine  string
@@ -683,6 +684,7 @@ func trimCapPrefixes(capability string) string {
 
 // Hard-won: #1898: a parked sub-agent's wake that starts the source by name just before it is renamed must not leave every retry of the upgrade refused.
 func TestReplacementStopsASourceThatAWakeRestartedBeforeTheRename(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	session := "0123456789abcdef0123456789abcdef"
 	plan := ContainerUpgradeTestPlan(session)
 	names := map[string]string{plan.Name: plan.SourceID}
