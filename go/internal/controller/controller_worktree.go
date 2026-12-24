@@ -2017,14 +2017,15 @@ func splitNonEmptyNUL(data []byte) [][]byte {
 	return records
 }
 
-// Count what `git status` reports, one entry per path. A rename's second
-// record names the original path, so it is consumed rather than counted.
+// Count what `git status` reports, one entry per path, whatever the user's
+// configuration hides. A rename's second record names the original path, so it
+// is consumed rather than counted.
 func worktreeDirtyFileCounts(executor core.CommandExecutor, checkoutPath string) (dirtyFileCounts, error) {
 	command := managedGitCommand(
 		core.SshTrafficClassControl,
 		core.ManagedWorktreeTargetLocal{},
 		checkoutPath,
-		[]string{"status", "--porcelain=v1", "-z"},
+		[]string{"status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=none"},
 		"read checkout status",
 	)
 	output, err := executor.Execute(&command)
@@ -2609,7 +2610,7 @@ func managedWorktreeCheckoutIsDirty(executor core.CommandExecutor, worktree *cor
 		executor,
 		worktree.Target,
 		worktree.WorktreeRoot,
-		[]string{"status", "--porcelain=v1", "--untracked-files=all"},
+		[]string{"status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"},
 		"inspect managed worktree changes",
 	)
 	if err != nil {
@@ -2643,7 +2644,7 @@ func createManagedWorktree(executor core.CommandExecutor, worktree *core.Managed
 			executor,
 			worktree.Target,
 			worktree.SourceRepository,
-			[]string{"status", "--porcelain=v1", "--untracked-files=all"},
+			[]string{"status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"},
 			"inspect primary checkout changes",
 		)
 		if err != nil {

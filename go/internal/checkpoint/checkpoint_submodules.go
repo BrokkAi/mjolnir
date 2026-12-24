@@ -114,7 +114,11 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 		if !checkpointExists(core.Join(submodule, ".git")) {
 			continue
 		}
-		status, err := submoduleGit(runner, submodule, []string{"status", "--porcelain"})
+		// The user's configuration, or an ignore setting in .gitmodules, must
+		// not hide a file the snapshot leaves behind.
+		status, err := submoduleGit(runner, submodule, []string{
+			"status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none",
+		})
 		if err != nil {
 			return err
 		}
