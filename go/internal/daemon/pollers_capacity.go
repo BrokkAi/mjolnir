@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"runtime"
 	"slices"
@@ -99,6 +100,10 @@ type capacityOutage struct {
 	// reported.
 	failures   int
 	skipRounds int
+	// answering are the instances of a fleet that answered when last probed.
+	// Rounds the fleet sits out still measure their storage, because the wait
+	// is for the instances that do not answer.
+	answering map[string]struct{}
 }
 
 // failureLog reports each distinct failure of one operation once until the
@@ -117,17 +122,18 @@ func (l *failureLog) level(text string) slog.Level {
 	return slog.LevelWarn
 }
 
-// admitRound reports whether a timer round probes the target, and counts the
-// round against its wait when it does not.
-func (s *capacityProbeState) admitRound(targetID string) bool {
+// admitRound reports whether a timer round probes the target. When it does
+// not, the round counts against the target's wait, and answering names the
+// instances whose storage the round still measures.
+func (s *capacityProbeState) admitRound(targetID string) (admitted bool, answering map[string]struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	outage := s.outages[targetID]
 	if outage == nil || outage.skipRounds == 0 {
-		return true
+		return true, nil
 	}
 	outage.skipRounds--
-	return false
+	return false, maps.Clone(outage.answering)
 }
 
 // restartWait makes the next timer round probe the target: a launch is about
@@ -144,9 +150,31 @@ func (s *capacityProbeState) restartWait(targetID string) {
 	}
 }
 
+// settleStorage records which of the probed instances of a fleet answered a
+// storage probe. The fleet's own wait and reported failures stay as they are:
+// its next probe reports an instance that still does not answer.
+func (s *capacityProbeState) settleStorage(targetID string, probed, answered map[string]struct{}, err error) {
+	if err != nil {
+		slog.Debug("fleet storage probe failed", "target_id", targetID, "error", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	outage := s.outages[targetID]
+	if outage == nil {
+		return
+	}
+	for host := range probed {
+		delete(outage.answering, host)
+	}
+	if outage.answering == nil {
+		outage.answering = map[string]struct{}{}
+	}
+	maps.Copy(outage.answering, answered)
+}
+
 // settle records how the poller's probe of a configured target ended, and
-// reports it.
-func (s *capacityProbeState) settle(target core.DeploymentCapacityTarget, generation uint64, err error) {
+// reports it. answered are the machines that did answer a failed probe.
+func (s *capacityProbeState) settle(target core.DeploymentCapacityTarget, generation uint64, answered map[string]struct{}, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	outage := s.outages[target.ID]
@@ -161,6 +189,7 @@ func (s *capacityProbeState) settle(target core.DeploymentCapacityTarget, genera
 		outage = &capacityOutage{target: target, generation: generation, since: time.Now()}
 		s.outages[target.ID] = outage
 	}
+	outage.answering = answered
 	// The first failure that answers a refresh restarts the wait. One probe
 	// runs at a time, so a failure from before the refresh came earlier.
 	if generation > outage.generation {
@@ -285,10 +314,14 @@ func (s *capacityProbeState) sample(ctx context.Context, generation uint64, targ
 
 // Sample one deployment host now. The periodic poller and launch admission
 // share this path so both apply the same timeout and local/remote rules.
+//
+// A failed probe of a fleet still returns the storage of the instances that
+// answered, and nothing else in the usage.
 func (s *capacityProbeState) sampleTarget(ctx context.Context, target core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
-	if target.ProbeError != nil {
-		return core.DeploymentCapacityUsage{}, false, fmt.Errorf("capacity probe is unavailable: %s", *target.ProbeError)
-	}
+	return s.sampleTargetWith(ctx, target, executeResourceCommand)
+}
+
+func (s *capacityProbeState) sampleTargetWith(ctx context.Context, target core.DeploymentCapacityTarget, run capacityResourceRunner) (core.DeploymentCapacityUsage, bool, error) {
 	if target.Local {
 		usage, err := collectLocalCapacityWith(ctx, collectLocalCapacity)
 		if err != nil {
@@ -311,7 +344,7 @@ func (s *capacityProbeState) sampleTarget(ctx context.Context, target core.Deplo
 	defer cancel()
 	// The probe runs as a task whose panic the join reports.
 	probe := core.Spawn(func() collected {
-		usage, found, err := collectCapacity(probeCtx, &target)
+		usage, found, err := collectCapacityWith(probeCtx, &target, run)
 		return collected{usage: usage, found: found, err: err}
 	})
 	timeout := time.NewTimer(resourcePollTimeout)
@@ -330,9 +363,11 @@ func (s *capacityProbeState) sampleTarget(ctx context.Context, target core.Deplo
 		// The probe is abandoned and told to stop; it is awaited so nothing
 		// outlives this call.
 		cancel()
-		if _, _, err := finished(); err != nil {
+		usage, _, err := finished()
+		answered := core.DeploymentCapacityUsage{Storage: usage.Storage}
+		if err != nil {
 			if panicInfo, ok := capacityProbePanicOf(err); ok {
-				return core.DeploymentCapacityUsage{}, false, &capacityProbeFailure{
+				return answered, false, &capacityProbeFailure{
 					err:      errors.New("capacity probe timed out: deadline has elapsed"),
 					cause:    panicInfo.cause,
 					timedOut: true,
@@ -340,7 +375,7 @@ func (s *capacityProbeState) sampleTarget(ctx context.Context, target core.Deplo
 			}
 			slog.Debug("an abandoned capacity probe ended", "target_id", target.ID, "error", err)
 		}
-		return core.DeploymentCapacityUsage{}, false, errors.New("capacity probe timed out: deadline has elapsed")
+		return answered, false, errors.New("capacity probe timed out: deadline has elapsed")
 	case <-ctx.Done():
 		cancel()
 		if _, _, err := finished(); err != nil {
@@ -356,7 +391,7 @@ func (s *capacityProbeState) sampleTarget(ctx context.Context, target core.Deplo
 // spawnCapacityPollerWith is the capacity poller over collect: one probe task
 // per target, started on the interval, on a refresh, on a report that the
 // target's disk is full and on a changed target, and never two at once for one
-// target.
+// target. For a fleet, a full disk probes only the instances that reported it.
 func spawnCapacityPollerWith(collect func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error)) (*async.WatchSender[capacityProbeSet], *targets.FullHostReports, *async.MpscReceiver[capacityPollUpdate]) {
 	return spawnCapacityPollerWithState(collect, newCapacityProbeState())
 }
@@ -396,27 +431,24 @@ loop:
 			}
 		case <-reports.Ready():
 			fullHosts = reports.Take()
-			for _, probe := range samples.running {
-				probe.diskFull = probe.diskFull || writesToAny(&probe.target, fullHosts)
-			}
 		case <-samples.tasks.Ready():
 			joined, ok := samples.tasks.TryJoinNext()
 			if !ok {
 				continue
 			}
-			var result async.Result[*core.DeploymentCapacityUsage]
+			outcome := joined.Value
 			if joined.Err != nil {
-				result.Err = &capacityProbeFailure{
+				outcome = capacityProbeOutcome{}
+				outcome.Err = &capacityProbeFailure{
 					err:   fmt.Errorf("capacity probe task failed: %w", joined.Err),
 					cause: joined.Err,
 				}
-			} else {
-				result = joined.Value
 			}
 			running := samples.running[joined.ID]
 			delete(samples.running, joined.ID)
 			sampled, refreshGeneration := running.target, running.generation
-			panicInfo, panicked := capacityProbePanicOf(result.Err)
+			storageOnly := running.storageOf != nil
+			panicInfo, panicked := capacityProbePanicOf(outcome.Err)
 			permit, err := updates.Reserve(ctx)
 			if err != nil {
 				break loop
@@ -435,36 +467,53 @@ loop:
 			current := latest.targets[index]
 			targetChanged := !current.SameScheduleIdentity(&sampled)
 			if panicked {
-				if targetChanged || latest.refreshGeneration != refreshGeneration {
+				// A storage probe holds nothing: the fleet's own probe finds the
+				// same panic, and publishes it.
+				if targetChanged || storageOnly || latest.refreshGeneration != refreshGeneration {
 					logCapacityProbePanic(sampled.ID, panicInfo.cause, panicInfo.timedOut)
 				} else {
-					probes.recordPanic(sampled, refreshGeneration, result.Err, panicInfo.cause, panicInfo.timedOut)
+					probes.recordPanic(sampled, refreshGeneration, outcome.Err, panicInfo.cause, panicInfo.timedOut)
 				}
 			}
+			answered := outcome.answered()
 			if !targetChanged {
-				if !panicked {
-					probes.settle(sampled, refreshGeneration, result.Err)
+				update := capacityPollUpdate{
+					target:                       sampled,
+					SampledAtEpochSeconds:        core.EpochSeconds(),
+					Storage:                      outcome.storage,
+					StorageSampledAtEpochSeconds: running.startedAtEpochSeconds,
+					RefreshGeneration:            refreshGeneration,
 				}
-				permit.Send(capacityPollUpdate{
-					target:                sampled,
-					Result:                result,
-					SampledAtEpochSeconds: core.EpochSeconds(),
-					RefreshGeneration:     refreshGeneration,
-				})
+				if storageOnly {
+					probes.settleStorage(sampled.ID, running.storageOf, answered, outcome.Err)
+				} else {
+					update.Result = &outcome.Result
+					if !panicked {
+						probes.settle(sampled, refreshGeneration, answered, outcome.Err)
+					}
+				}
+				permit.Send(update)
 			} else {
 				permit.Drop()
 			}
 			// A busy probe cannot answer a newer refresh or host identity.
 			// If changed() already ran, it skipped this target while
-			// the old probe was busy, so start the follow-up here. A failed
-			// probe cannot answer a full-disk report that arrived while it
-			// ran either, and its wait would keep writes refused.
-			if (targetChanged || latest.refreshGeneration > refreshGeneration || running.diskFull && result.Err != nil) &&
+			// the old probe was busy, so start the follow-up here. A machine
+			// that did not answer leaves a full-disk report that arrived
+			// while the probe ran unanswered too, and a wait would keep writes
+			// refused.
+			whole := targetChanged || latest.refreshGeneration > refreshGeneration || running.wholeDue
+			var unanswered map[string]struct{}
+			if !whole && (storageOnly || outcome.Err != nil) {
+				unanswered = hostsWrittenTo(&current, running.storageDue)
+				maps.DeleteFunc(unanswered, func(host string, _ struct{}) bool { _, ok := answered[host]; return ok })
+			}
+			if (whole || len(unanswered) != 0) &&
 				inputs.refreshGeneration == latest.refreshGeneration &&
 				slices.ContainsFunc(inputs.targets, func(known core.DeploymentCapacityTarget) bool {
 					return known.SameScheduleIdentity(&current)
 				}) {
-				samples.schedule([]core.DeploymentCapacityTarget{current}, latest.refreshGeneration, collect)
+				samples.start(current, latest.refreshGeneration, unanswered, collect)
 			}
 			continue
 		}
@@ -473,18 +522,27 @@ loop:
 		// and consume it here so changed() cannot schedule it a second time.
 		latest := targetsRx.BorrowAndUpdate()
 		probes.reconcile(latest.targets, latest.refreshGeneration)
-		var due []core.DeploymentCapacityTarget
 		for _, target := range latest.targets {
-			if writesToAny(&target, fullHosts) ||
-				latest.refreshGeneration != inputs.refreshGeneration ||
+			storageOf := hostsWrittenTo(&target, fullHosts)
+			whole := latest.refreshGeneration != inputs.refreshGeneration ||
 				!slices.ContainsFunc(inputs.targets, func(known core.DeploymentCapacityTarget) bool {
 					return known.SameScheduleIdentity(&target)
-				}) ||
-				round && probes.admitRound(target.ID) {
-				due = append(due, target)
+				})
+			if round && !whole {
+				whole, storageOf = probes.admitRound(target.ID)
 			}
+			if whole {
+				storageOf = nil
+			} else if len(storageOf) == 0 {
+				continue
+			}
+			if busy := samples.of(target.ID); busy != nil {
+				busy.wholeDue = busy.wholeDue || whole && busy.storageOf != nil
+				maps.Copy(busy.storageDue, storageOf)
+				continue
+			}
+			samples.start(target, latest.refreshGeneration, storageOf, collect)
 		}
-		samples.schedule(due, latest.refreshGeneration, collect)
 		inputs = capacityProbeSet{targets: slices.Clone(latest.targets), refreshGeneration: latest.refreshGeneration}
 	}
 	samples.tasks.AbortAll()
@@ -506,17 +564,39 @@ type capacitySamples struct {
 	// ctx is the parent of every probe's task.
 	ctx     context.Context
 	probes  *capacityProbeState
-	tasks   *async.JoinSet[async.Result[*core.DeploymentCapacityUsage]]
+	tasks   *async.JoinSet[capacityProbeOutcome]
 	running map[uint64]*runningCapacityProbe
+}
+
+// capacityProbeOutcome is how a probe ended, and the free space of every
+// machine that answered, whether or not the probe succeeded.
+type capacityProbeOutcome struct {
+	async.Result[*core.DeploymentCapacityUsage]
+	storage []core.HostStorageSample
+}
+
+func (o *capacityProbeOutcome) answered() map[string]struct{} {
+	hosts := map[string]struct{}{}
+	for _, sample := range o.storage {
+		hosts[sample.Host] = struct{}{}
+	}
+	return hosts
 }
 
 type runningCapacityProbe struct {
 	target core.DeploymentCapacityTarget
 	// generation is the refresh count taken before the probe began.
-	generation uint64
-	// diskFull is set when a disk of the target was reported full while the
-	// probe ran.
-	diskFull bool
+	generation            uint64
+	startedAtEpochSeconds uint64
+	// storageOf names the instances of a fleet that a storage probe measures.
+	// It is nil for a probe of the whole target.
+	storageOf map[string]struct{}
+	// storageDue are the target's machines whose storage was asked for while
+	// the probe ran: their disk was reported full, or a round came.
+	storageDue map[string]struct{}
+	// wholeDue is set when a probe of the whole fleet became due while a
+	// storage probe ran.
+	wholeDue bool
 }
 
 // Rust: `CapacitySamples::new`.
@@ -524,60 +604,77 @@ func newCapacitySamples(ctx context.Context, probes *capacityProbeState) capacit
 	return capacitySamples{
 		ctx:     ctx,
 		probes:  probes,
-		tasks:   async.NewJoinSet[async.Result[*core.DeploymentCapacityUsage]](),
+		tasks:   async.NewJoinSet[capacityProbeOutcome](),
 		running: map[uint64]*runningCapacityProbe{},
 	}
 }
 
-func (c *capacitySamples) schedule(targetsArg []core.DeploymentCapacityTarget, generation uint64, collect func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error)) {
-	for _, target := range targetsArg {
-		if _, held := c.probes.held(&target, generation); held {
-			continue
+// of is the running probe of a target, nil when it has none.
+func (c *capacitySamples) of(targetID string) *runningCapacityProbe {
+	for _, running := range c.running {
+		if running.target.ID == targetID {
+			return running
 		}
-		busy := false
-		for _, running := range c.running {
-			if running.target.ID == target.ID {
-				busy = true
-				break
-			}
-		}
-		if busy {
-			continue
-		}
-		sampled := target
-		handle := c.tasks.Spawn(c.ctx, func(ctx context.Context) async.Result[*core.DeploymentCapacityUsage] {
-			started := time.Now()
-			usage, found, err := collect(ctx, sampled)
-			slog.Debug("capacity probe completed",
-				"target_id", sampled.ID,
-				"elapsed_ms", uint64(time.Since(started)/time.Millisecond),
-				"success", err == nil)
-			if err != nil {
-				resultErr := errors.New(errorChainText(err))
-				if panicInfo, panicked := capacityProbePanicOf(err); panicked {
-					resultErr = &capacityProbeFailure{err: resultErr, cause: panicInfo.cause, timedOut: panicInfo.timedOut}
-				}
-				return async.Result[*core.DeploymentCapacityUsage]{Err: resultErr}
-			}
-			if !found {
-				return async.Result[*core.DeploymentCapacityUsage]{}
-			}
-			return async.Result[*core.DeploymentCapacityUsage]{Value: &usage}
+	}
+	return nil
+}
+
+// start probes a target that has no running probe. For a fleet, storageOf
+// limits the probe to the storage of those instances. A host has one reading,
+// so it is always probed whole.
+func (c *capacitySamples) start(target core.DeploymentCapacityTarget, generation uint64, storageOf map[string]struct{}, collect func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error)) {
+	if _, held := c.probes.held(&target, generation); held {
+		return
+	}
+	if target.Kind != core.DeploymentCapacityKindAwsFleet {
+		storageOf = nil
+	}
+	sampled := target
+	if storageOf != nil {
+		// An instance that cannot be probed yet does not concern these.
+		sampled.ProbeError = nil
+		sampled.Probes = slices.DeleteFunc(slices.Clone(target.Probes), func(probe core.CommandSpec) bool {
+			_, wanted := storageOf[probeStorageHost(&probe)]
+			return !wanted
 		})
-		c.running[handle.ID()] = &runningCapacityProbe{target: target, generation: generation}
+		if len(sampled.Probes) == 0 {
+			return
+		}
+	}
+	started := time.Now()
+	handle := c.tasks.Spawn(c.ctx, func(ctx context.Context) capacityProbeOutcome {
+		usage, found, err := collect(ctx, sampled)
+		slog.Debug("capacity probe completed",
+			"target_id", sampled.ID,
+			"elapsed_ms", uint64(time.Since(started)/time.Millisecond),
+			"storage_only", storageOf != nil,
+			"success", err == nil)
+		outcome := capacityProbeOutcome{storage: usage.Storage}
+		if err != nil {
+			outcome.Err = errors.New(errorChainText(err))
+			if panicInfo, panicked := capacityProbePanicOf(err); panicked {
+				outcome.Err = &capacityProbeFailure{err: outcome.Err, cause: panicInfo.cause, timedOut: panicInfo.timedOut}
+			}
+		} else if found {
+			outcome.Value = &usage
+		}
+		return outcome
+	})
+	c.running[handle.ID()] = &runningCapacityProbe{
+		target:                target,
+		generation:            generation,
+		startedAtEpochSeconds: core.EpochSeconds(),
+		storageOf:             storageOf,
+		storageDue:            map[string]struct{}{},
 	}
 }
 
 type capacityResourceRunner func(context.Context, *core.CommandSpec) (core.CommandOutput, error)
 
-func collectCapacity(ctx context.Context, target *core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
-	return collectCapacityWith(ctx, target, executeResourceCommand)
-}
-
+// collectCapacityWith probes a target's machines with run. A fleet has totals
+// only when every instance answered. When one did not, the usage beside the
+// error holds the storage of those that did and nothing else.
 func collectCapacityWith(ctx context.Context, target *core.DeploymentCapacityTarget, run capacityResourceRunner) (core.DeploymentCapacityUsage, bool, error) {
-	if target.ProbeError != nil {
-		return core.DeploymentCapacityUsage{}, false, fmt.Errorf("capacity probe is unavailable: %s", *target.ProbeError)
-	}
 	switch target.Kind {
 	case core.DeploymentCapacityKindHost:
 		var lastError error
@@ -599,8 +696,12 @@ func collectCapacityWith(ctx context.Context, target *core.DeploymentCapacityTar
 		}
 		return core.DeploymentCapacityUsage{}, false, lastError
 	default:
+		var fleetErr error
+		if target.ProbeError != nil {
+			fleetErr = fmt.Errorf("capacity probe is unavailable: %s", *target.ProbeError)
+		}
 		if len(target.Probes) == 0 {
-			return core.DeploymentCapacityUsage{}, false, nil
+			return core.DeploymentCapacityUsage{}, false, fleetErr
 		}
 		type probed struct {
 			usage core.DeploymentCapacityUsage
@@ -618,9 +719,11 @@ func collectCapacityWith(ctx context.Context, target *core.DeploymentCapacityTar
 				return probed{usage: usage, err: err}
 			})
 		}
-		usages := []core.DeploymentCapacityUsage{}
+		usages, storage := []core.DeploymentCapacityUsage{}, []core.HostStorageSample{}
 		for {
-			joined, ok := tasks.JoinNext(ctx)
+			// The end of ctx ends the probes still running; what the others
+			// measured is kept.
+			joined, ok := tasks.JoinNext(context.Background())
 			if !ok {
 				break
 			}
@@ -639,23 +742,26 @@ func collectCapacityWith(ctx context.Context, target *core.DeploymentCapacityTar
 				failure = joined.Value.err
 			}
 			if failure != nil {
-				// Dropping the set aborts what is still running.
-				tasks.AbortAll()
-				for {
-					if _, more := tasks.JoinNext(context.Background()); !more {
-						break
-					}
+				// A panic decides whether the target is probed again, so it is
+				// the failure reported.
+				_, panicked := capacityProbePanicOf(failure)
+				if _, reported := capacityProbePanicOf(fleetErr); fleetErr == nil || panicked && !reported {
+					fleetErr = failure
 				}
-				return core.DeploymentCapacityUsage{}, false, failure
+				continue
 			}
 			usages = append(usages, joined.Value.usage)
+			storage = append(storage, joined.Value.usage.Storage...)
 		}
-		if err := ctx.Err(); err != nil {
-			return core.DeploymentCapacityUsage{}, false, err
+		if err := ctx.Err(); err != nil && fleetErr == nil {
+			fleetErr = err
+		}
+		if fleetErr != nil {
+			return core.DeploymentCapacityUsage{Storage: storage}, false, fleetErr
 		}
 		total, err := AggregateAwsCapacity(usages)
 		if err != nil {
-			return core.DeploymentCapacityUsage{}, false, err
+			return core.DeploymentCapacityUsage{Storage: storage}, false, err
 		}
 		return total, true, nil
 	}
@@ -734,19 +840,24 @@ func probeStorageHost(command *core.CommandSpec) string {
 	return core.StorageHostOfDestination(command.SSHDestination)
 }
 
-// writesToAny reports whether target's probe measures the storage of one of
-// hosts. It names them the way the probe names its own samples, because a
-// target's ID and Host differ from that: an SSH host can be configured with
-// its user, and an EC2 fleet has one host per instance.
-func writesToAny(target *core.DeploymentCapacityTarget, hosts map[string]struct{}) bool {
-	if target.Local {
-		_, reported := hosts[core.LocalStorageHost]
-		return reported
+// hostsWrittenTo is those of hosts whose storage target's probe measures. It
+// names them the way the probe names its own samples, because a target's ID
+// and Host differ from that: an SSH host can be configured with its user, and
+// an EC2 fleet has one host per instance.
+func hostsWrittenTo(target *core.DeploymentCapacityTarget, hosts map[string]struct{}) map[string]struct{} {
+	written := map[string]struct{}{}
+	add := func(host string) {
+		if _, reported := hosts[host]; reported {
+			written[host] = struct{}{}
+		}
 	}
-	return slices.ContainsFunc(target.Probes, func(probe core.CommandSpec) bool {
-		_, reported := hosts[probeStorageHost(&probe)]
-		return reported
-	})
+	if target.Local {
+		add(core.LocalStorageHost)
+	}
+	for index := range target.Probes {
+		add(probeStorageHost(&target.Probes[index]))
+	}
+	return written
 }
 
 // Measure local free space over the local target's storage paths. A failed
