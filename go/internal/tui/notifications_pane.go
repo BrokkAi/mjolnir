@@ -13,7 +13,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -94,10 +93,9 @@ type NotificationsPane struct {
 	// selection surface; it changes with the message and not with the stream.
 	formTextGeneration uint64
 	textRows           *chat.SelectableText
-	// textSignature and textSignatureWidth identify the stream textRows was
-	// built from, so a redraw that changes neither reuses it untouched.
+	// textSignature identifies the text textRows was built from, so a redraw
+	// that does not change it reuses the rows untouched.
 	textSignature      uint64
-	textSignatureWidth int
 	textSignatureValid bool
 	// textSelection pins the stream text rows a Priority drag started on.
 	textSelection *priorityTextSelection
@@ -1411,7 +1409,7 @@ func (d *DashboardState) liveFormBurstAbsorbsPress(chats map[string]*chat.Active
 	if _, captured := active.ElicitationPointerSurface(); captured {
 		return false
 	}
-	return active.AbsorbsLiveFormBurstClick(x, y, time.Now())
+	return active.AbsorbsLiveFormBurstClick(x, y, d.now())
 }
 
 // NotificationFormMouseOwnership reports (owned, true) when this
@@ -1506,7 +1504,7 @@ func (d *DashboardState) HandleNotificationFormEvent(
 	if !routed {
 		return none, false
 	}
-	return active.HandleElicitationEvent(event), true
+	return active.HandleElicitationEvent(event, d.now()), true
 }
 
 // notificationFormHandlesEvent routes only the form body here; the host

@@ -775,16 +775,11 @@ func readHeldLogin(ctx context.Context, endpoint *CredentialEndpoint, loginIdent
 	type held struct {
 		snapshot core.CredentialSnapshot
 		bytes    []byte
-		err      error
 	}
-	read, joinErr := core.SpawnBlocking(func() held {
+	read, err := fileReadOffRuntime(ctx, "credential read-back", func() (held, error) {
 		snapshot, bytes, err := core.ReadCredentialFile(kind, marker)
-		return held{snapshot, bytes, err}
-	}).Join(ctx)
-	err := read.err
-	if joinErr != nil {
-		err = fmt.Errorf("credential read-back task stopped: %w", joinErr)
-	}
+		return held{snapshot, bytes}, err
+	})
 	var fingerprint *string
 	if kind == core.HarnessKindClaude {
 		if err == nil {

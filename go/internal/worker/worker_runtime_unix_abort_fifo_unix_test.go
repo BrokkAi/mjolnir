@@ -109,7 +109,7 @@ func TestAnAbortedAntigravityStopSampleLeavesTheRelayAlone(t *testing.T) {
 		FullyIdle:         new(false),
 		TerminationReason: new("NO_TOOL_CALL"),
 	})
-	awaitGoroutineParkedIn(t, "the Stop to wait for the summary sample", "worker.handleAntigravityStop(", "(*JoinHandle[...]).Join(")
+	awaitGoroutineParkedIn(t, "the Stop to wait for the summary sample", "worker.handleAntigravityStop(", "worker.fileReadOffRuntime[")
 	releases, ordinal := relayReleaseCount(relay), observedOrdinal(relay)
 
 	server.abort()

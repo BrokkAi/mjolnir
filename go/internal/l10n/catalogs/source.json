@@ -3967,12 +3967,13 @@
     },
     "A prompt can contain at most %d files": {
       "in": [
-        "internal/chat/chat_input.go",
+        "internal/chat/chat_composer.go",
         "internal/chat/chat_input_state.go"
       ]
     },
     "A prompt can contain at most %d images": {
       "in": [
+        "internal/chat/chat_composer.go",
         "internal/chat/chat_input_state.go"
       ]
     },
@@ -13651,7 +13652,8 @@
     },
     "Prompt was not sent: %s": {
       "in": [
-        "internal/chat/chat_remote.go"
+        "internal/chat/chat_remote.go",
+        "internal/chat/chat_submissions.go"
       ]
     },
     "Prompt was not sent: %s\n%s": {

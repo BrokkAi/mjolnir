@@ -1110,6 +1110,7 @@ func TestPriorityNotificationsDrawsAnInlinePermissionWithoutAnInnerFrame(t *test
 
 func TestDecisionCardAbsorbsReflowedButtonClicks(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
+	advance := stopClickClock(dashboard)
 	request := question("session-1")
 	preview := strings.Repeat("preview content ", 18)
 	request.Fields[0].Required = true
@@ -1172,7 +1173,7 @@ func TestDecisionCardAbsorbsReflowedButtonClicks(t *testing.T) {
 		t.Fatal("nearby clicks left the pending card")
 	}
 	noAnswer(t, answers)
-	time.Sleep(chat.DoubleClickInterval + 25*time.Millisecond)
+	advance(chat.DoubleClickInterval + time.Millisecond)
 	route(leftButtonDown, target)
 	route(leftButtonUp, target)
 	if dashboard.ViewingPriority() {
@@ -1242,6 +1243,7 @@ func TestDecisionCardAbsorbsReflowedButtonClicks(t *testing.T) {
 
 func TestNextPageChangeArmsBurstGuardForPriorityControls(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
+	advance := stopClickClock(dashboard)
 	request := question("session-1")
 	options := make([]core.ElicitationOption, 3)
 	for i := range options {
@@ -1315,7 +1317,7 @@ func TestNextPageChangeArmsBurstGuardForPriorityControls(t *testing.T) {
 		t.Fatal("quick second click activated the reflowed Go to Session control")
 	}
 	noAnswer(t, answers)
-	time.Sleep(chat.DoubleClickInterval + 25*time.Millisecond)
+	advance(chat.DoubleClickInterval + time.Millisecond)
 	route(leftButtonDown, target)
 	route(leftButtonUp, target)
 	if dashboard.ViewingPriority() {
@@ -1378,7 +1380,7 @@ func TestPriorityBurstReleaseFlowsToCapturedFormControl(t *testing.T) {
 	// must flow to the captured control even though the old click is still
 	// within the burst window, so the control is not left capturing the pointer.
 	outside := uv.Pos(form.Min.X-1, clickAt.Y)
-	if !active.AbsorbsLiveFormBurstClick(outside.X, outside.Y, time.Now()) {
+	if !active.AbsorbsLiveFormBurstClick(outside.X, outside.Y, dashboard.now()) {
 		t.Fatal("fixture release cell is not near the armed burst")
 	}
 	routePriorityBurstMouse(dashboard, chats, &selection, leftButtonUp, outside)
@@ -1393,6 +1395,7 @@ func TestPriorityBurstReleaseFlowsToCapturedFormControl(t *testing.T) {
 
 func TestPriorityBurstPressDecisionPersistsThroughDragAndExpiry(t *testing.T) {
 	dashboard, chats, _, answers, terminal := priorityEdgeOptionForm(t)
+	advance := stopClickClock(dashboard)
 	lines := terminal.drawCombined(dashboard, chats)
 	form := *dashboard.notifications.formArea
 	alpha := point(lines, "Alpha")
@@ -1407,7 +1410,7 @@ func TestPriorityBurstPressDecisionPersistsThroughDragAndExpiry(t *testing.T) {
 		t.Fatal("nearby press was not absorbed")
 	}
 	terminal.drawCombined(dashboard, chats)
-	time.Sleep(chat.DoubleClickInterval + 25*time.Millisecond)
+	advance(chat.DoubleClickInterval + time.Millisecond)
 	if !dashboard.AbsorbsLiveFormBurstClick(chats, mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, cancel)) {
 		t.Fatal("absorbed press did not keep its drag")
 	}
@@ -2542,8 +2545,9 @@ func sidebarPriorityRows(t *testing.T, dashboard *DashboardState, width int) (fi
 
 // The band counts cards and previews the first decision.
 func TestThePrioritySidebarRowSaysWhatIsNewest(t *testing.T) {
-	now := time.Now().UnixMilli()
 	dashboard := priorityDashboard()
+	stopClickClock(dashboard)
+	now := dashboard.now().UnixMilli()
 	cards := []core.DecisionCard{decisionAt("dec_a", "d1", now-4*60*1000), decisionAt("dec_b", "d1", now-9*60*1000)}
 	setDecisionCardsForTest(dashboard, cards)
 	// Everything so far has been seen: the Activity tab was open.
@@ -5224,5 +5228,83 @@ func TestWorkCompleteActivityTracksEpisodeChanges(t *testing.T) {
 	projectTestPriority(d)
 	if hasLiveEpisode() {
 		t.Fatal("cleared episode still live in Activity")
+	}
+}
+
+// Hard-won: #2395: a kept row copied the wrong columns after a message changed to one with the same text but another wrap indent.
+func TestPriorityCopyAfterMessageChangeMatchesAFreshDraw(t *testing.T) {
+	surfaces := map[string]func(r *priorityReuseRig){
+		"activity":  func(r *priorityReuseRig) { r.d.SetPriorityTab(PriorityTabActivity) },
+		"decisions": func(r *priorityReuseRig) { r.d.SetPriorityTab(PriorityTabNotifications) },
+		"conversation": func(r *priorityReuseRig) {
+			r.conversation = true
+			r.d.ShowSession()
+			r.d.SelectActiveSession("d1")
+		},
+	}
+	// open is a dashboard of one answer and one Decision Card.
+	open := func(surface func(r *priorityReuseRig)) *priorityReuseRig {
+		r := newPriorityReuseRig()
+		r.w = 16
+		isAnswer := func(item core.PriorityItem) bool { return item.ID == "p0" }
+		isDecision := func(item core.PriorityItem) bool { return item.ID == core.PriorityDecisionItemID("da") }
+		r.act = r.act[slices.IndexFunc(r.act, isAnswer):][:1]
+		r.dec = r.dec[slices.IndexFunc(r.dec, isDecision):][:1]
+		r.cards = r.cards[:1]
+		r.publish()
+		surface(r)
+		return r
+	}
+	show := func(r *priorityReuseRig, message string) {
+		r.d.notifications.messages[notificationMessageKey{sessionID: "i1", item: "m0", ordinal: 1}] = notificationMessage{text: &message}
+		r.cards[0].Summary = message
+		r.publish()
+		r.frame()
+	}
+	// copies is what each cell copies alone, and with all that follows it up to
+	// the end of the next row.
+	copies := func(r *priorityReuseRig) []string {
+		rows := r.d.notifications.textRows
+		if rows == nil {
+			t.Fatal("nothing can be selected")
+		}
+		var all []string
+		for row := range rows.Rows() {
+			for col := range r.w {
+				start := chat.ContentPos{Row: row, Col: col}
+				for _, end := range []chat.ContentPos{start, {Row: row + 1, Col: r.w - 1}} {
+					text := rows.SelectionText(&chat.SelectionRange{Start: start, End: end})
+					all = append(all, fmt.Sprintf("%v to %v: %q", start, end, text))
+				}
+			}
+		}
+		return all
+	}
+	for name, surface := range surfaces {
+		for _, pair := range [][2]string{
+			{"- ab cd ef gh ij kl", "• ab cd ef gh ij kl"},
+			{"1. ab cd ef gh ij kl", "1\\. ab cd ef gh ij kl"},
+			{"- 界界界界界界界界界界", "• 界界界界界界界界界界"},
+			{"- abcdefghijklmnopqrstuvwxyz", "• abcdefghijklmnopqrstuvwxyz"},
+			// The accent joins its letter only when one span holds both.
+			{"ab e**\u0301x** cd ef", "ab e\u0301x cd ef"},
+		} {
+			for _, change := range [][2]string{pair, {pair[1], pair[0]}} {
+				kept, fresh := open(surface), open(surface)
+				show(kept, change[0])
+				show(kept, change[1])
+				show(fresh, change[1])
+				got, want := copies(kept), copies(fresh)
+				if len(got) != len(want) {
+					t.Fatalf("%s: %q to %q: %d copies, want %d", name, change[0], change[1], len(got), len(want))
+				}
+				for i := range want {
+					if got[i] != want[i] {
+						t.Errorf("%s: %q to %q: copied %s, want %s", name, change[0], change[1], got[i], want[i])
+						break
+					}
+				}
+			}
+		}
 	}
 }
