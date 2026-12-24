@@ -997,6 +997,8 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 	receipt, syncErr := manager.FinalLiveSync(ctx, sessionID, operation, repositories, historyOnly, &selection)
 	// The saved copy has no new Git, and pinning it lets teardown remove the
 	// checkout. Go on only if the checkout is still certainly gone.
+	// Like the final capture of an ordinary Suspend, this is the last look at
+	// a managed checkout: teardown removes what appears there later (#2579).
 	var changed error
 	if syncErr == nil && missing != nil {
 		if still := c.missingCheckout(sessionID, executor); still == nil {

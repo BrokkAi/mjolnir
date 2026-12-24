@@ -226,7 +226,8 @@ func TestSuspendMissingCheckoutReappears(t *testing.T) {
 				if err := json.Unmarshal(l.succeed("sessions", "--session", l.session, "--json"), &view); err != nil {
 					t.Fatal(err)
 				}
-				return view.State != "suspending"
+				// The session returns to running before its error is saved.
+				return view.State != "suspending" && (view.State != "running" || view.Error != "")
 			}, "Suspend never settled")
 			if view.State != "running" || !strings.Contains(view.Error, "is available again") {
 				t.Fatalf("session after its directory came back: %+v", view)
