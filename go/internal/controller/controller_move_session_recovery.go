@@ -331,6 +331,36 @@ func (m *moveKeyCleanupGuard) Drop() {
 	moveKeyCleanupRunning.Store(false)
 }
 
+// cleanupPendingMoveKeys tries once to revoke every key left on a finished Move
+// and returns how many remain. A key is forgotten only when it was revoked, or
+// when its EC2 instance is confirmed terminated. A host that left the
+// configuration can still be running with the key installed, so it is retried.
+func cleanupPendingMoveKeys(executor core.CommandExecutor, failures *core.FailureLog) (int, error) {
+	operations, err := store.LoadMoveOperations()
+	if err != nil {
+		return 0, err
+	}
+	var pending []core.MoveOperation
+	for _, operation := range operations {
+		if !operation.IsActive() && len(operation.GrantedKeys) != 0 {
+			pending = append(pending, operation)
+		}
+	}
+	if len(pending) == 0 {
+		return 0, nil
+	}
+	controller, err := ControllerLoad()
+	if err != nil {
+		return 0, err
+	}
+	remaining := 0
+	for index := range pending {
+		controller.CleanupMoveGrantedKeys(&pending[index], executor, failures)
+		remaining += len(pending[index].GrantedKeys)
+	}
+	return remaining, nil
+}
+
 // Spawn a non-admitted background exponential-backoff retry task that revokes
 // any ephemeral Move SSH credentials (`granted_keys`) left behind on finished
 // or failed moves when a remote host was transiently unreachable.
@@ -345,6 +375,7 @@ func SpawnMoveKeyCleanupBackground() {
 	spawnMoveBackground("ephemeral Move SSH credential cleanup", func() {
 		guard := moveKeyCleanupGuard{}
 		defer guard.Drop()
+		var failures core.FailureLog
 		backoff := moveBackgroundInitialBackoff
 		for {
 			type outcome struct {
@@ -352,30 +383,8 @@ func SpawnMoveKeyCleanupBackground() {
 				err       error
 			}
 			joined, joinErr := core.SpawnBlocking(func() outcome {
-				operations, err := store.LoadMoveOperations()
-				if err != nil {
-					return outcome{err: err}
-				}
-				var pending []core.MoveOperation
-				for _, operation := range operations {
-					if !operation.IsActive() && len(operation.GrantedKeys) != 0 {
-						pending = append(pending, operation)
-					}
-				}
-				if len(pending) == 0 {
-					return outcome{}
-				}
-				controller, err := ControllerLoad()
-				if err != nil {
-					return outcome{err: err}
-				}
-				executor := core.ProcessExecutor{}
-				remaining := 0
-				for index := range pending {
-					controller.CleanupMoveGrantedKeys(&pending[index], executor)
-					remaining += len(pending[index].GrantedKeys)
-				}
-				return outcome{remaining: remaining}
+				remaining, err := cleanupPendingMoveKeys(core.ProcessExecutor{}, &failures)
+				return outcome{remaining, err}
 			}).Join(context.Background())
 			switch {
 			case joinErr != nil:
@@ -385,11 +394,11 @@ func SpawnMoveKeyCleanupBackground() {
 				slog.Debug("ephemeral Move SSH credential cleanup settled")
 				return
 			case joined.err == nil:
-				slog.Info("ephemeral Move SSH credential cleanup has unreachable hosts; retrying",
+				slog.Debug("ephemeral Move SSH credential cleanup has unreachable hosts; retrying",
 					"remaining_keys", joined.remaining,
 					"backoff_secs", int64(backoff/time.Second))
 			default:
-				slog.Warn("ephemeral Move SSH credential cleanup error; retrying",
+				slog.Log(context.Background(), failures.Level(joined.err.Error()), "ephemeral Move SSH credential cleanup error; retrying",
 					"error", joined.err,
 					"backoff_secs", int64(backoff/time.Second))
 			}
