@@ -431,24 +431,40 @@ func (r *RuntimeState) UnparkSession(ctx context.Context, sessionID string) erro
 
 // unparkSession also reports whether the session had to be started.
 func (r *RuntimeState) unparkSession(ctx context.Context, sessionID string) (started bool, err error) {
+	life, waking, err := r.settleBeforeWake(ctx, sessionID)
+	switch {
+	case err != nil:
+		return false, err
+	case waking:
+		return r.wakeParkedSession(ctx, sessionID)
+	case life == core.ChildLifeAutoSuspended:
+		return true, r.resumeAutoSuspendedChild(ctx, sessionID)
+	}
+	return false, nil
+}
+
+// settleBeforeWake waits for a park, a fence or an automatic suspension that is
+// still running, then says what is left: waking reports a parked session, or
+// one being started from there.
+func (r *RuntimeState) settleBeforeWake(ctx context.Context, sessionID string) (life core.ChildLife, waking bool, err error) {
 	// A park still finishing would otherwise refuse this as a second
 	// lifecycle operation; waiting for it keeps input that raced the park from
 	// failing.
 	r.waitForPark(ctx, sessionID)
 	r.CancelOrWaitIdleAutoSuspend(ctx, sessionID)
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return life, false, err
 	}
-	life, waking := withOwner2(r, func(owner *runtimeStateOwner) (core.ChildLife, bool) {
+	life, waking = withOwner2(r, func(owner *runtimeStateOwner) (core.ChildLife, bool) {
 		_, life, waking := owner.unparkable(sessionID)
 		return life, waking
 	})
-	if !waking {
-		if life == core.ChildLifeAutoSuspended {
-			return true, r.resumeAutoSuspendedChild(ctx, sessionID)
-		}
-		return false, nil
-	}
+	return life, waking, nil
+}
+
+// wakeParkedSession starts a parked session or joins its start. It never
+// resumes a suspended one.
+func (r *RuntimeState) wakeParkedSession(ctx context.Context, sessionID string) (started bool, err error) {
 	watch, err := r.startOrJoinLifecycleControlledWork(ctx, sessionID, lifecycleKindUnpark, nil, nil, nil, unparkWork)
 	if err != nil {
 		return false, err

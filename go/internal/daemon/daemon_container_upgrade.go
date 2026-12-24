@@ -244,15 +244,8 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 		// stops all of it that comes before acceptance. A wake it leaves behind
 		// goes on by itself.
 		if _, err := prepareWindowsBeforeAdmission(ctx, nil, nil, 0, false, func(ctx context.Context, executor core.CancellableProcessExecutor) (struct{}, error) {
-			r.waitForPark(ctx, sessionID)
-			if err := ctx.Err(); err != nil {
+			if _, waking, err := r.settleBeforeWake(ctx, sessionID); err != nil || !waking {
 				return struct{}{}, err
-			}
-			if !withOwner(r, func(owner *runtimeStateOwner) bool {
-				_, _, waking := owner.unparkable(sessionID)
-				return waking
-			}) {
-				return struct{}{}, nil
 			}
 			// A stale confirmation is refused before it starts anything.
 			current, err := controller.ControllerLoad()
@@ -262,7 +255,13 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			if _, err := planConfirmedImageUpgrade(&current, "preview", &request.Selection, executor); err != nil {
 				return struct{}{}, err
 			}
-			return struct{}{}, r.UnparkSession(ctx, sessionID)
+			// The wake would release a failed Move's hold on this container, and
+			// with it the capture that a retry of the Move restores.
+			if err := refuseRestartDuringMove(sessionID); err != nil {
+				return struct{}{}, err
+			}
+			_, err = r.wakeParkedSession(ctx, sessionID)
+			return struct{}{}, err
 		}); err != nil {
 			return err
 		}
@@ -289,7 +288,10 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 					if err != nil {
 						return struct{}{}, err
 					}
-					return struct{}{}, controller.RefuseRestartOfState(current)
+					if err := controller.RefuseRestartOfState(current); err != nil {
+						return struct{}{}, err
+					}
+					return struct{}{}, refuseRestartDuringMove(sessionID)
 				}); err != nil {
 					return nil, err
 				}
