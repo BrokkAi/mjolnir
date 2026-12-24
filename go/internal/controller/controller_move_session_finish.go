@@ -469,12 +469,15 @@ func (c *Controller) CleanupMoveGrantedKeys(operation *core.MoveOperation, execu
 				revoked = append(revoked, key)
 			}
 		}
-		operation.GrantedKeys = remaining
 		timestamp := now()
+		if err := store.RemoveRevokedMoveGrantedKeys(id, revoked, timestamp); err != nil {
+			// The keys are still recorded, so they still count as remaining.
+			// Revoking a key again is harmless.
+			slog.Log(context.Background(), failures.Level(err.Error()), "could not record revoked Move SSH grants; keeping them for the next cleanup", "session_id", id, "error", err)
+			return
+		}
+		operation.GrantedKeys = remaining
 		operation.UpdatedAt = timestamp
-		// Rust: `let _ = ...`; a failed removal leaves the keys for the next
-		// cleanup pass.
-		_ = store.RemoveRevokedMoveGrantedKeys(id, revoked, timestamp)
 	}
 }
 

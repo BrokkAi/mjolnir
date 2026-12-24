@@ -114,6 +114,21 @@ func saveGrants(t *testing.T, grants map[string][]string) string {
 	return session.ID
 }
 
+// refuseWrites makes the store fail one kind of write until allow is called.
+func refuseWrites(t *testing.T, write string) (allow func()) {
+	t.Helper()
+	exec := func(statement string) {
+		t.Helper()
+		connection, err := sql.Open("sqlite", store.DatabasePath())
+		requireNoError(t, err)
+		defer connection.Close()
+		_, err = connection.Exec(statement)
+		requireNoError(t, err)
+	}
+	exec("CREATE TRIGGER refuse_writes BEFORE " + write + " BEGIN SELECT RAISE(ABORT, 'refused'); END")
+	return func() { exec("DROP TRIGGER refuse_writes") }
+}
+
 func remainingGrants(t *testing.T, sessionID string) []string {
 	t.Helper()
 	granted, err := store.LoadMoveGrantedKeys(sessionID)
@@ -172,6 +187,10 @@ func TestMoveGrantCleanupForgetsOnlyRevokedAndTerminatedHosts(t *testing.T) {
 	pass("live-ec2.test")
 	terminateEc2Operation(t, "live")
 	contacts := hosts.count("live-ec2.test")
+	// Until the store records that, the grant still counts as remaining.
+	allowWrites := refuseWrites(t, "UPDATE ON session_moves")
+	pass("live-ec2.test")
+	allowWrites()
 	pass()
 	if got := hosts.count("live-ec2.test"); got != contacts {
 		t.Errorf("a terminated instance was sent %d more commands", got-contacts)
@@ -253,15 +272,31 @@ func TestSnapshotCacheSweepForgetsOnlyTerminatedHosts(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	clearHostSweepBackoffForTest()
+	logs := cleanupLogs(t)
 	start := time.Now()
 	hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{"live-ec2.test": false, "gone.test": false}}
 	for host, sshArgs := range map[string][]string{"live-ec2.test": ec2CleanupArgs("live", "-i", ec2CleanupKey("gone")), "gone.test": ec2CleanupArgs("gone")} {
-		_, err := store.RecordHostSnapshotCacheEntry(host, HostCacheKey(hostCacheSSHBare(core.SshTarget{Destination: "u@" + host, SSHArgs: sshArgs}, "/work", nil)), "sha", "/cache/archive.hel.zip", core.FormatChronoRFC3339(start.Add(-49*time.Hour)))
-		requireNoError(t, err)
+		for _, archive := range []string{"/cache/a.hel.zip", "/cache/b.hel.zip"} {
+			_, err := store.RecordHostSnapshotCacheEntry(host, HostCacheKey(hostCacheSSHBare(core.SshTarget{Destination: "u@" + host, SSHArgs: sshArgs}, "/work", nil)), archive, archive, core.FormatChronoRFC3339(start.Add(-49*time.Hour)))
+			requireNoError(t, err)
+		}
 	}
 	terminateEc2Operation(t, "gone")
+
+	// A refused deletion is not reported as done.
+	allowWrites := refuseWrites(t, "DELETE ON host_snapshot_cache")
 	SweepExpiredHostSnapshotCache(hosts.executor(), start, func() bool { return false })
-	for host, want := range map[string][2]int{"live-ec2.test": {1, 1}, "gone.test": {0, 0}} {
+	allowWrites()
+	if rows, reports := leftoverRows(t, "gone.test"), logs.count("forgot snapshot cache copies"); rows != 2 || reports != 0 {
+		t.Fatalf("refused deletions left %d rows and %d reports, want 2 and 0", rows, reports)
+	}
+	// A stop between rows leaves the rest for the next sweep.
+	SweepExpiredHostSnapshotCache(hosts.executor(), start, func() bool { return leftoverRows(t, "gone.test") == 1 })
+	if rows, reports := leftoverRows(t, "gone.test"), logs.count("forgot snapshot cache copies", "rows=1"); rows != 1 || reports != 1 {
+		t.Fatalf("a stopped sweep left %d rows and %d reports of one, want 1 and 1", rows, reports)
+	}
+	SweepExpiredHostSnapshotCache(hosts.executor(), start, func() bool { return false })
+	for host, want := range map[string][2]int{"live-ec2.test": {1, 2}, "gone.test": {0, 0}} {
 		if got := [2]int{hosts.count(host), leftoverRows(t, host)}; got != want {
 			t.Errorf("%s: calls and rows = %v, want %v", host, got, want)
 		}

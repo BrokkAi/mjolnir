@@ -1160,7 +1160,7 @@ func cleanupInterruptedMoveCredentials(operationID string, grantedKeys []core.Gr
 		if terminated {
 			// The grant and its files ended with the instance, and another
 			// machine can hold the address now.
-			slog.Info("forgot a Move SSH grant on a terminated EC2 host", "operation_id", operationID, "host", key.Host)
+			slog.Info("the host of a Move SSH grant is a terminated EC2 instance; nothing to revoke", "operation_id", operationID, "host", key.Host)
 			continue
 		}
 		var host *core.TargetsTargetLocator
