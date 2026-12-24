@@ -151,6 +151,7 @@ def probe_rename(lab: Any, tmux: Any, evidence: Any) -> None:
         "temporary rename is saved",
         timeout=8 * TIMEOUT_SCALE,
     )
+    lab.wait_snapshot(lambda value: value["sessions"][0]["title"] == _TEMP_TITLE, "temporary title persisted before reopening")
     _record(
         evidence,
         tmux,
@@ -175,6 +176,7 @@ def probe_rename(lab: Any, tmux: Any, evidence: Any) -> None:
         "original session title is restored",
         timeout=8 * TIMEOUT_SCALE,
     )
+    lab.wait_snapshot(lambda value: value["sessions"][0]["title"] == original_title, "original title restored")
     _record(
         evidence,
         tmux,
