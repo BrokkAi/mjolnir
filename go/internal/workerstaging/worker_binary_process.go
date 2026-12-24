@@ -960,13 +960,18 @@ func (p *WorkerProbe) UnmarshalJSON(data []byte) error {
 	// launch it describes had started before the lock was seen free, or has
 	// recorded its exit. Any other launch claimed the root since and may be
 	// alive.
-	if final := wire.Final; final != nil && len(*wire.Pids) == 0 && wire.HolderError == "" && final.Startup != nil {
+	if final := wire.Final; final != nil && len(*wire.Pids) == 0 && wire.HolderError == "" {
 		finalExit, err := decodeExit(final.Exit)
 		if err != nil {
 			return err
 		}
-		launch := final.Startup.LaunchID
-		if startup != nil && startup.LaunchID == launch ||
+		if final.Startup == nil {
+			// The worker failed before its first startup step, or a later
+			// launch has cleared the step since.
+			if finalExit != nil {
+				exit = finalExit
+			}
+		} else if launch := final.Startup.LaunchID; startup != nil && startup.LaunchID == launch ||
 			exit != nil && exit.LaunchID == launch ||
 			finalExit != nil && finalExit.LaunchID == launch {
 			startup, exit = final.Startup, finalExit
@@ -1341,12 +1346,15 @@ func parseWorkerProbe(output *core.CommandOutput) (*WorkerProbe, error) {
 // reports. The records are read before the holder, so that a worker still
 // starting is not judged by a record it wrote after the lock was seen free,
 // and again after it, so that a worker that has exited is judged by its last
-// ones.
+// ones. A launch that claims the root removes the old records, so one that
+// goes away before cat opens it is no record; one that cannot be read fails
+// the probe.
 func workerProbeScriptWithRecords(workerRoot, startupFile, exitFile string) targets.ControlScript {
 	return targets.WorkerDaemonHolderScript(workerRoot).MapScript(func(holder string) string {
 		return "hel_root=" + core.PosixQuote(workerRoot) + "\n" +
 			"hel_record() {\n" +
-			"    if [ -s \"$1\" ]; then cat \"$1\"; else printf null; fi\n" +
+			"    if [ ! -s \"$1\" ]; then printf null; return; fi\n" +
+			"    cat \"$1\" || { [ ! -e \"$1\" ] && printf null; } || exit 1\n" +
 			"}\n" +
 			"printf '{\"startup\":'\n" +
 			"hel_record \"$hel_root/" + startupFile + "\"\n" +

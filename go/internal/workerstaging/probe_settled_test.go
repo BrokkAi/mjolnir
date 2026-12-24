@@ -5,6 +5,8 @@ package workerstaging
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -47,6 +49,10 @@ func TestProbingAWorkerThatExitsDuringTheProbeReadsItsLastRecords(t *testing.T) 
 		"starts and exits after both reads": {
 			duringStartup: startup("a", lastStep), duringExit: exit("a"),
 			launch: "a", step: lastStep, exitLaunch: "a",
+		},
+		"exits before its first startup step": {
+			duringExit: exit("a"),
+			exitLaunch: "a",
 		},
 		// Reporting a launch that claimed the root after the holder answered
 		// would call a worker that is starting dead.
@@ -105,6 +111,52 @@ func TestProbingAWorkerThatExitsDuringTheProbeReadsItsLastRecords(t *testing.T) 
 		}
 		requireProbeRecords(t, &probe, "a", "durable-relay", "")
 	})
+}
+
+// A launch that claims the root removes the records of the one before it. A
+// fake cat removes them between the script's check and its read.
+func TestProbingAWorkerWhoseRecordsAreRemovedDuringTheProbe(t *testing.T) {
+	const session = "0123456789abcdef0123456789abcdef"
+	realCat, err := exec.LookPath("cat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, test := range map[string]struct {
+		cat     string // runs for each read after the holder answered
+		failure string
+	}{
+		"removed":    {cat: "rm \"$1\"\n"},
+		"unreadable": {cat: "echo 'record is unreadable' >&2; exit 1\n", failure: "record is unreadable"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			directory := t.TempDir()
+			root := filepath.Join(directory, session)
+			answered := core.PosixQuote(filepath.Join(directory, "answered"))
+			writeFixture(t, filepath.Join(root, core.WorkerLaunchStateFile), []byte(`{}`))
+			writeFixture(t, filepath.Join(root, core.FencedWorkerStartupFile), []byte(`{"launch_id":"a","step":"serving"}`))
+			writeFixture(t, filepath.Join(root, core.FencedWorkerExitFile), []byte(`{"launch_id":"a","reason":"stopped"}`))
+			writeStampedWorkerScript(t, filepath.Join(root, "hel"),
+				"#!/bin/sh\n[ \"$2 $3\" = 'holder --root' ] && : > "+answered+"\nexit 0\n")
+			bin := filepath.Join(directory, "bin")
+			writeStampedWorkerScript(t, filepath.Join(bin, "cat"),
+				"#!/bin/sh\nif [ -e "+answered+" ]; then\n"+test.cat+"fi\nexec "+core.PosixQuote(realCat)+" \"$@\"\n")
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+
+			probe, err := ProbeWorker(core.ProcessExecutor{}, &locator, session, root)
+			if _, statErr := os.Stat(filepath.Join(directory, "answered")); statErr != nil {
+				t.Fatal(statErr)
+			}
+			if test.failure != "" {
+				requireErrorContains(t, err, test.failure)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireProbeRecords(t, probe, "a", "serving", "a")
+		})
+	}
 }
 
 func requireProbeRecords(t *testing.T, probe *WorkerProbe, launch, step, exitLaunch string) {
