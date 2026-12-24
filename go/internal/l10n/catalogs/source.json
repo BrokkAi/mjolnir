@@ -4285,6 +4285,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "After this long without activity, Mjolnir asks the session's agent whether it waits for anything. If not, it stops the session's processes to free memory. The session stays in the list and starts again when you send a message. 0 turns this off. Blank uses the default.": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "Agent Profiles": {
       "in": [
         "internal/client/settings_schema.go"
@@ -7817,7 +7822,7 @@
         "internal/client/settings_page.go"
       ]
     },
-    "Display options, activity clocks, session order, symbols, tool calls, and automatic AFK.": {
+    "Display options, clocks, session order, symbols, tool calls, automatic AFK, and parking.": {
       "in": [
         "internal/client/settings_schema.go"
       ]
@@ -12617,6 +12622,11 @@
     "Panes": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Park sessions after (minutes)": {
+      "in": [
+        "internal/client/settings_schema.go"
       ]
     },
     "Parked": {
@@ -23714,6 +23724,11 @@
     "panes": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "parks after %d min": {
+      "in": [
+        "internal/client/settings_schema.go"
       ]
     },
     "parse Codex configuration %s: %s": {
