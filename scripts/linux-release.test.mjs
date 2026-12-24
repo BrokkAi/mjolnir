@@ -64,7 +64,7 @@ case "$url" in
   *) exit 2;;
 esac`);
   if (onMove) script(join(tools, 'mv'), `dest="\${@: -1}"\n${onMove}\nPATH=/usr/bin:/bin exec mv "$@"`);
-  const run = () => spawnSync('bash', [join(root, 'install.sh')], { timeout: 30000, encoding: 'utf8', env: { ...process.env, HOME: dir, PROFILE: join(dir, 'profile'), PATH: `${tools}:${bin}:${process.env.PATH}`, MJOLNIR_INSTALL_DIR: bin, ...(pinned ? { MJOLNIR_VERSION: 'v9.9.9' } : {}), PREFIX: '', FIXTURE: dir, ...(implementation ? { MJOLNIR_IMPLEMENTATION: implementation } : {}) } });
+  const run = (env = {}) => spawnSync('bash', [join(root, 'install.sh')], { timeout: 30000, encoding: 'utf8', env: { ...process.env, HOME: dir, PROFILE: join(dir, 'profile'), PATH: `${tools}:${bin}:${process.env.PATH}`, MJOLNIR_INSTALL_DIR: bin, ...(pinned ? { MJOLNIR_VERSION: 'v9.9.9' } : {}), PREFIX: '', FIXTURE: dir, ...(implementation ? { MJOLNIR_IMPLEMENTATION: implementation } : {}), ...env } });
   const result = run();
   return { result, run, tools, dir, bin, cache, old, checksum, companions, asset };
 }
@@ -193,6 +193,31 @@ test('installing a release again replaces the files of the one mj update install
 // beside newer companions.
 test('installing a release again repairs what a killed mj update left', t => {
   reinstall(t, f => script(join(f.bin, f.companions[0]), 'echo "of v9.9.10"'));
+});
+
+test('installing a release again replaces a companion that is not a regular file', t => {
+  // Reading a named pipe that nothing writes to would never end.
+  reinstall(t, f => {
+    rmSync(join(f.bin, f.companions[0]));
+    assert.equal(spawnSync('mkfifo', [join(f.bin, f.companions[0])]).status, 0);
+  });
+});
+
+test('a file that cannot be hashed does not count as installed', t => {
+  // The record is that of an earlier installer: the archive's checksum alone.
+  reinstall(t, f => {
+    writeFileSync(join(f.cache, 'mj.sha256'), `${f.checksum}\n`);
+    for (const name of f.companions) rmSync(join(f.bin, name));
+    script(join(f.tools, 'sha256sum'), '[[ "$(readlink /proc/self/fd/0)" == "$MJOLNIR_INSTALL_DIR"/mj ]] && exit 1\nPATH=/usr/bin:/bin exec sha256sum "$@"');
+  });
+});
+
+test('an installation in a directory with a backslash in its name is recognized', t => {
+  const f = installer(t);
+  const env = { MJOLNIR_INSTALL_DIR: join(f.dir, 'back\\slash') };
+  const first = f.run(env);
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  assert.match(f.run(env).stdout, /already installed; skipping download/);
 });
 
 test('an installer leaves the files of another one that is still running alone', t => {

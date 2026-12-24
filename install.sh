@@ -226,22 +226,25 @@ stored_checksum_path() {
 hash_file() {
   local file="$1"
 
+  # From standard input: with a name that has a backslash in it, sha256sum
+  # prints another one in front of the hash.
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$file" | awk '{print $1}'
+    sha256sum <"$file" | awk '{print $1}'
   else
-    shasum -a 256 "$file" | awk '{print $1}'
+    shasum -a 256 <"$file" | awk '{print $1}'
   fi
 }
 
 # install_record <archive checksum> <file>...: what the installer remembers of an
-# installation: the archive's checksum, then that of each file it installed.
+# installation: the archive's checksum, then that of each file it installed. It
+# fails when one of them is not a file it can read.
 install_record() {
   local file
 
   printf '%s\n' "$1"
   shift
   for file in "$@"; do
-    hash_file "$file"
+    [[ -f "$file" ]] && hash_file "$file" || return 1
   done
 }
 
@@ -522,8 +525,9 @@ install_from_asset() {
   for companion in $companion_name "$bin_name"; do
     installed+=("${INSTALL_DIR}/${companion}")
   done
-  if [[ -f "$record" && "$(cat "$record")" == "$(install_record "$expected" "${installed[@]}" 2>/dev/null)" ]] &&
-    "$dest" --version >/dev/null 2>&1; then
+  local current
+  if [[ -f "$record" ]] && current="$(install_record "$expected" "${installed[@]}" 2>/dev/null)" &&
+    [[ "$(cat "$record")" == "$current" ]] && "$dest" --version >/dev/null 2>&1; then
     log "${bin_name} ${tag} is already installed; skipping download"
     return 0
   fi
