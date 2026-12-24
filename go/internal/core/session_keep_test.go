@@ -3,6 +3,7 @@
 package core
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,7 +12,7 @@ import (
 
 func sessionKeepGitOK(t *testing.T, cwd string, args ...string) string {
 	t.Helper()
-	output, err := sessionKeepGit(cwd, args, "test")
+	output, err := sessionKeepGit(context.Background(), cwd, args, "test")
 	if err != nil {
 		t.Fatal(err)
 	}

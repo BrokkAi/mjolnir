@@ -1228,7 +1228,9 @@ func defaultNamedMachinePrefix() string { return LegacyWorkspacePrefix }
 
 // validateWorkspacePrefix rejects a remote workspace directory that would
 // escape the login home or name the home itself. Shared by SSH machines and
-// the targets that resolve from them so both report the same rule.
+// the targets that resolve from them so both report the same rule. It is the
+// rule for loading a file, looser than the one for creating a session;
+// Config.ValidateEditFrom holds a changed prefix to that one.
 func validateWorkspacePrefix(workspacePrefix string, format l10n.Text, args ...any) error {
 	unsafe := workspacePrefix == ""
 	for _, component := range pathComponents(workspacePrefix) {
