@@ -18,6 +18,18 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 	retained := sourceRelay.owner()
 	_, err := store.RunWithOwner(ctx, admission, sessionID, "prepare move source checkpoint", executor, retained,
 		func(ctx context.Context) (struct{}, error) {
+			backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
+			if err != nil {
+				return struct{}{}, err
+			}
+			plan, err := targets.ReconnectPlan(&backend, sessionID)
+			if err != nil {
+				return struct{}{}, err
+			}
+			if len(plan.Commands) == 0 {
+				return struct{}{}, errors.New("reconnect plan is empty")
+			}
+			reconnect := plan.Commands[0]
 			var snapshot core.ManagedSessionSnapshot
 			var held bool
 			if sourceRelay.isHeld() {
@@ -27,6 +39,10 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 				}
 				snapshot, held = synced, ok
 			} else {
+				// A source worker that is still booting is not unavailable.
+				if err := c.settlePendingCheckpointBoot(ctx, sessionID, executor, &backend, workerRoot, &reconnect); err != nil {
+					return struct{}{}, err
+				}
 				lease, err := moveSourceRelayLease(ctx, admission, manager, sessionID)
 				if err != nil {
 					return struct{}{}, err
@@ -58,18 +74,6 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 				return struct{}{}, err
 			}
 			executor.NotifyNotice("Recovering source data without starting its old harness")
-			backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
-			if err != nil {
-				return struct{}{}, err
-			}
-			plan, err := targets.ReconnectPlan(&backend, sessionID)
-			if err != nil {
-				return struct{}{}, err
-			}
-			if len(plan.Commands) == 0 {
-				return struct{}{}, errors.New("reconnect plan is empty")
-			}
-			reconnect := plan.Commands[0]
 			launch, err := c.currentWorkerLaunchConfig(sessionID, &backend)
 			if err != nil {
 				return struct{}{}, err
