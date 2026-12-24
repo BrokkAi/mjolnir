@@ -1676,6 +1676,12 @@ func (k HarnessKind) ExecutionEnforcement(policy ExecutionPolicy) (ExecutionEnfo
 	panic(fmt.Sprintf("unknown harness kind %q", string(k)))
 }
 
+// DshReadOnlyEnforcement is the policy of a DSH guardian reviewer: `deny` is
+// dsh-acp's read-only preset, which refuses every write and still reads.
+func DshReadOnlyEnforcement() ExecutionEnforcement {
+	return ExecutionEnforcement{label: "permission-deny", acpSetting: &[2]string{"permission_mode", "deny"}}
+}
+
 // staticString is a pointer to a copy of value, for the optional fields of
 // ExecutionEnforcement.
 func staticString(value string) *string { return &value }

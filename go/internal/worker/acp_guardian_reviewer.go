@@ -28,7 +28,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -516,16 +515,12 @@ type ReviewerLaunch struct {
 	profile string
 }
 
-func reviewerStagesProfile(harness core.HarnessKind) bool {
-	return runtime.GOOS != "windows" || harness == core.HarnessKindKimi || harness == core.HarnessKindOpenCode || harness == core.HarnessKindVibe
-}
-
 // reviewerLaunch is the session's launch, narrowed for a reviewer. A
 // production bridge is the worker's ACP supervisor, which takes the harness
 // environment from its spec file, so the reviewer gets a spec of its own
 // beside the session's.
 func reviewerLaunch(spec *LaunchSpec) (ReviewerLaunch, error) {
-	if root, ok := spec.workerRoot(); ok && reviewerStagesProfile(spec.Harness) {
+	if root, ok := spec.workerRoot(); ok {
 		args := slices.Clone(spec.Args)
 		value := slices.Index(args, "--spec") + 1
 		if value == 0 || value >= len(args) {
@@ -992,6 +987,18 @@ func reviewerHostUntilExit[T any](ctx context.Context, host *ReviewerHost, work 
 	return result.value, result.err
 }
 
+// reviewerEnforcement is the execution policy a reviewer session runs under:
+// the reviewed session's, so whatever would ask there asks here and is
+// refused. DSH's `ask` lets writes and commands change its working directory
+// without asking, so its reviewer takes the read-only preset instead.
+func reviewerEnforcement(spec *LaunchSpec) *core.ExecutionEnforcement {
+	if spec.Harness == core.HarnessKindDsh {
+		enforcement := core.DshReadOnlyEnforcement()
+		return &enforcement
+	}
+	return sessionEnforcement(spec)
+}
+
 // openSession opens a reviewer session configured like the reviewed one.
 func (h *ReviewerHost) openSession(ctx context.Context, spec *LaunchSpec) (*ReviewerSession, error) {
 	request := schema.NewSessionRequest{Cwd: spec.Cwd, MCPServers: []schema.McpServer{}}
@@ -1014,10 +1021,8 @@ func (h *ReviewerHost) openSession(ctx context.Context, spec *LaunchSpec) (*Revi
 		return nil, err
 	}
 	modes := created.Modes
-	// The reviewed session's policy, so whatever would ask there asks here
-	// and is refused.
 	refusal, err := reassertExecutionPolicy(ctx, h.connection, session.id, spec.Harness,
-		sessionEnforcement(spec), &options, modes, PolicySyncAlways)
+		reviewerEnforcement(spec), &options, modes, PolicySyncAlways)
 	if err != nil {
 		session.Close()
 		return nil, err

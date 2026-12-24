@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BurntSushi/toml"
 	"github.com/tailscale/hujson"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -64,6 +65,27 @@ var opencodeReviewerDroppedConfig = []string{
 	"formatter", "lsp",
 }
 
+// mcodeReviewerConfig follows the provider settings in a reviewer's mcode
+// config.yaml. `tools` is the only default-deny mcode 0.8.8 has: a tool it does
+// not list is not registered, while a wildcard deny rule matches nothing. PTC
+// would register run_code beside the list.
+const mcodeReviewerConfig = `agents:
+  default:
+    tools: [read, glob, grep]
+    builtinTools: []
+    skills: []
+    features: {webSearch: false, delegation: false, mavis: false}
+beta: {ptc: false}
+askUser: {enabled: false}
+memory: {enabled: false}
+skills: {external: {enabled: false}}
+`
+
+// dshReviewerPatchRows are the rows of DSH's SDK profile patch that configure
+// the model provider dsh-acp uses, such as a custom endpoint. Every other row
+// can carry prompts, tools, permissions or code.
+var dshReviewerPatchRows = []string{"llm-deepseek", "llm-retry"}
+
 // reviewerHomesDirectory holds the private homes of a worker's reviewers,
 // under the worker root: whatever removes a stopped worker's root removes
 // them with it, however the worker ended.
@@ -78,12 +100,9 @@ func clearReviewerHomes(root string) {
 // root, from the session's: the login and provider settings, without
 // the session's hooks, permission exceptions, or MCP registrations. It
 // points environment and args at the new home and returns its directory,
-// which the caller removes once the reviewer is gone; "" when the harness
-// keeps no staged home to copy.
+// which the caller removes once the reviewer is gone; "" when the environment
+// names no harness home.
 func reviewerProfileStage(root string, harness core.HarnessKind, environment map[string]string, args []string) (string, error) {
-	if harness == core.HarnessKindDsh || harness == core.HarnessKindMcode {
-		return "", nil
-	}
 	value, ok := core.LookupEnvironment(environment, harness.HomeEnv())
 	if !ok {
 		// Standalone bridges can supply a self-contained command instead of
@@ -219,8 +238,21 @@ func reviewerProfileStage(root string, harness core.HarnessKind, environment map
 			"hooks", "allowedUrls", "extraKnownMarketplaces", "enabledPlugins", "sessionManagementTools"); err != nil {
 			return "", err
 		}
+	case core.HarnessKindDsh:
+		if err := reviewerStageDshHome(source, home); err != nil {
+			return "", err
+		}
+		// DSH also reads the person's ~/.agents unless this names another
+		// directory; the private one has none.
+		applyEnvOverrides(environment, map[string]string{"DSH_AGENTS_HOME": core.Text(filepath.Join(home, "agents"))})
+	case core.HarnessKindMcode:
+		// Written afresh, because the session can edit its own copy. The key
+		// is in the environment.
+		if err := core.WriteMcodeHome(home, core.McodeProviderConfig+mcodeReviewerConfig); err != nil {
+			return "", err
+		}
 	default:
-		panic("unreachable: DSH and MiniMax Code stage no reviewer home")
+		panic(fmt.Sprintf("unknown harness kind %q", string(harness)))
 	}
 	data, hasData := core.LookupEnvironment(environment, "XDG_DATA_HOME")
 	harness.ConfigureStagedHomeEnvironment(home, environment)
@@ -236,6 +268,68 @@ func reviewerProfileStage(root string, harness core.HarnessKind, environment map
 	}
 	staged = true
 	return profile, nil
+}
+
+// reviewerStageDshHome writes the reviewer's DSH home: no native sub-agents,
+// and only the provider rows of the profile's patch. DSH's key and model list
+// come from the environment, so nothing else is needed.
+func reviewerStageDshHome(source, home string) error {
+	if err := core.AtomicWrite(filepath.Join(home, core.DshHomeDirectory, core.DshHomePatchFile),
+		[]byte(core.DshNativeSubagentsPatch(true))); err != nil {
+		return err
+	}
+	data, ok, err := reviewerReadOptional(filepath.Join(source, core.DshSdkProfilePatchPath))
+	if err != nil || !ok {
+		return err
+	}
+	var entries []yaml.Node
+	if err := yaml.Unmarshal(data, &entries); err != nil {
+		return fmt.Errorf("parse staged reviewer %s: %w", core.DshSdkProfilePatchPath, err)
+	}
+	type row struct {
+		ID     string `yaml:"id"`
+		Config any    `yaml:"config"`
+	}
+	rows := []row{}
+	for index := range entries {
+		// Only `id` and `config` are read, so an `insert`, which loads code,
+		// cannot come along.
+		var entry struct {
+			ID     string    `yaml:"id"`
+			Config yaml.Node `yaml:"config"`
+		}
+		if entries[index].Decode(&entry) != nil || entry.Config.IsZero() || !slices.Contains(dshReviewerPatchRows, entry.ID) {
+			continue
+		}
+		// Decoding comes first: it refuses an alias that contains itself.
+		kept := row{ID: entry.ID}
+		if err := entry.Config.Decode(&kept.Config); err != nil {
+			return fmt.Errorf("parse staged reviewer %s: %w", core.DshSdkProfilePatchPath, err)
+		}
+		if !yamlIsPlainData(&entry.Config) {
+			return fmt.Errorf("the DSH reviewer cannot use the computed values of %s in %s", entry.ID, core.DshSdkProfilePatchPath)
+		}
+		rows = append(rows, kept)
+	}
+	encoded, err := yaml.Marshal(rows)
+	if err != nil {
+		return err
+	}
+	return core.AtomicWrite(filepath.Join(home, core.DshSdkProfilePatchPath), encoded)
+}
+
+// yamlIsPlainData reports whether node holds only YAML's own types. DSH
+// evaluates a `!!js` value as code when it starts.
+func yamlIsPlainData(node *yaml.Node) bool {
+	switch node.ShortTag() {
+	case "!!map", "!!seq", "!!str", "!!int", "!!float", "!!bool", "!!null", "!!merge", "!!timestamp":
+	default:
+		return false
+	}
+	if node.Alias != nil && !yamlIsPlainData(node.Alias) {
+		return false
+	}
+	return !slices.ContainsFunc(node.Content, func(child *yaml.Node) bool { return !yamlIsPlainData(child) })
 }
 
 // reviewerStageOpencodeConfig writes the reviewer's copy of one of the
