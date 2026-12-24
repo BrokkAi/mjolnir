@@ -1,8 +1,10 @@
 package controller
 
 import (
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +59,57 @@ func TestPublicationUsesOnlyAvailableAdvertisedTips(t *testing.T) {
 	delete(refs, "refs/heads/master")
 	if check(saved) == nil {
 		t.Fatal("unadvertised local branch proved publication")
+	}
+}
+
+// sshHostExecutor runs an SSH command's remote line on this machine.
+type sshHostExecutor struct{ core.ProcessExecutor }
+
+func (e sshHostExecutor) local(command *core.CommandSpec) *core.CommandSpec {
+	line := core.NewCommandSpec("sh", []string{"-c", command.Args[len(command.Args)-1]})
+	return &line
+}
+
+func (e sshHostExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.ProcessExecutor.Execute(e.local(command))
+}
+
+func (e sshHostExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return e.ProcessExecutor.ExecuteWithStdin(e.local(command), input)
+}
+
+// Hard-won: #2241: Git 2.43 rejects --no-lazy-fetch, so no publication check could finish.
+func TestPublicationCheckNeverFetchesFromAPromisorRemote(t *testing.T) {
+	origin := CommittedRepository(t)
+	saved := store.TestGit(origin, []string{"rev-parse", "HEAD"})
+	store.TestGit(origin, []string{"config", "uploadpack.allowFilter", "true"})
+	store.TestGit(origin, []string{"config", "uploadpack.allowAnySHA1InWant", "true"})
+	store.TestGit(origin, []string{"commit", "--allow-empty", "-m", "fetched tip"})
+	fetched := store.TestGit(origin, []string{"rev-parse", "HEAD"})
+	clone := filepath.Join(t.TempDir(), "clone")
+	store.TestGit(origin, []string{"clone", "--no-checkout", "--filter=blob:none", "file://" + filepath.ToSlash(origin), clone})
+	// A repository may allow the protocol explicitly.
+	store.TestGit(clone, []string{"config", "protocol.file.allow", "always"})
+	store.TestGit(origin, []string{"commit", "--allow-empty", "-m", "tip the clone never fetched"})
+	absent := store.TestGit(origin, []string{"rev-parse", "HEAD"})
+	refs := map[string]string{"refs/heads/master": fetched, "refs/heads/new": absent}
+	packs := func() int {
+		found, err := filepath.Glob(filepath.Join(clone, ".git/objects/pack/*.pack"))
+		requireNoError(t, err)
+		return len(found)
+	}
+	before := packs()
+	check := func(executor core.CommandExecutor, target core.ManagedWorktreeTarget) {
+		t.Helper()
+		_, err := verifyPublishedRefs(executor, []publicationEvidence{{heads: []string{saved}}}, refs, target, clone)
+		requireNoError(t, err)
+		if packs() != before {
+			t.Fatal("the publication check downloaded objects")
+		}
+	}
+	check(core.ProcessExecutor{}, core.ManagedWorktreeTargetLocal{})
+	if runtime.GOOS != "windows" {
+		check(sshHostExecutor{}, core.ManagedWorktreeTargetSsh{Destination: "host.test"})
 	}
 }
 
