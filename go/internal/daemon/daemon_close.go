@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"reflect"
 	"slices"
@@ -1939,29 +1940,50 @@ func (r *RuntimeState) startDeferredCleanup(ctx context.Context, sessionID strin
 	return callerResult, nil
 }
 
+const startupCleanupRetryDelay = 30 * time.Second
+
+// startupCleanupRetry paces and reports the cleanup attempts of one session.
+// An attempt can fail before anything is saved on the session, so the session's
+// own timestamp does not always show when it was last tried.
+type startupCleanupRetry struct {
+	tried    time.Time
+	failures core.FailureLog
+}
+
 // Recovery is teardown only: never reconnect or reprovision a failed worker.
 func (r *RuntimeState) resumeStartupCleanups(ctx, shutdown context.Context, immediately bool) {
 	r.resumeMoveDestinationCleanups(ctx, immediately)
-	ids := withOwner(r, func(owner *runtimeStateOwner) []string {
-		var ids []string
+	attempts := withOwner(r, func(owner *runtimeStateOwner) map[string]*startupCleanupRetry {
+		attempts := map[string]*startupCleanupRetry{}
+		pending := make(map[string]*startupCleanupRetry, len(owner.startupCleanups))
 		for id := range owner.indexes.startupCleanup.Keys() {
+			retry := owner.startupCleanups[id]
+			if retry == nil {
+				retry = &startupCleanupRetry{}
+			}
+			pending[id] = retry
 			session := owner.controller().State.Sessions.Index(id)
 			if operation, ok := owner.lifecycle[session.ID]; ok && operation.isRunning() {
 				continue
 			}
 			if !immediately {
+				if time.Since(retry.tried) < startupCleanupRetryDelay {
+					continue
+				}
 				// An unparseable time counts as old enough.
-				if updated, err := time.Parse(time.RFC3339Nano, session.UpdatedAt); err == nil && time.Since(updated) < 30*time.Second {
+				if updated, err := time.Parse(time.RFC3339Nano, session.UpdatedAt); err == nil && time.Since(updated) < startupCleanupRetryDelay {
 					continue
 				}
 			}
-			ids = append(ids, session.ID)
+			retry.tried = time.Now()
+			attempts[session.ID] = retry
 		}
-		return ids
+		owner.startupCleanups = pending
+		return attempts
 	})
 	// The records are keyed, and a BTreeMap iterates by key.
-	slices.Sort(ids)
-	for _, sessionID := range ids {
+	for _, sessionID := range slices.Sorted(maps.Keys(attempts)) {
+		failures := &attempts[sessionID].failures
 		windows := withOwner(r, func(owner *runtimeStateOwner) bool {
 			session := owner.controller().State.Sessions.GetShared(sessionID)
 			if session == nil {
@@ -1974,7 +1996,7 @@ func (r *RuntimeState) resumeStartupCleanups(ctx, shutdown context.Context, imme
 			return ok && template.HostOS().IsWindows()
 		})
 		if !windows {
-			_ = r.startStartupCleanup(ctx, sessionID)
+			_ = r.startStartupCleanup(ctx, sessionID, failures)
 			continue
 		}
 		attempt, refusal := r.sessionGate().TryStart(sessionID, core.BackgroundWorkWorkerPreparation)
@@ -1989,23 +2011,23 @@ func (r *RuntimeState) resumeStartupCleanups(ctx, shutdown context.Context, imme
 					return err
 				}
 				executor := core.NewCancellableProcessExecutor(attempt.Cancellation()).WithCancellation(recoveryCtx)
-				if err := prepareWindowsCleanupHostsUsing(recoveryCtx, hosts, executor); err != nil {
+				if err := prepareWindowsCleanupHostsReporting(recoveryCtx, hosts, executor, failures); err != nil {
 					return err
 				}
 				if attempt.Cancelled() || recoveryCtx.Err() != nil || shutdown.Err() != nil {
 					return context.Canceled
 				}
 				attempt.Release()
-				return r.startStartupCleanup(recoveryCtx, sessionID)
+				return r.startStartupCleanup(recoveryCtx, sessionID, failures)
 			})
 			if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, core.ErrOperationCancelled) && !attempt.Cancelled() && shutdown.Err() == nil {
-				slog.Warn("Windows startup cleanup preparation failed; retry in 30s", "session_id", sessionID, "error", err)
+				slog.Log(ctx, failures.Level(err.Error()), "Windows startup cleanup preparation failed; retry in 30s", "session_id", sessionID, "error", err)
 			}
 		})
 	}
 }
 
-func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string) error {
+func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string, failures *core.FailureLog) error {
 	// The controller reports a failure it saved on the record, once per cause.
 	var reported atomic.Bool
 	result, err := r.startAutomaticLifecycle(ctx, sessionID, lifecycleKindStartupCleanup,
@@ -2053,7 +2075,7 @@ func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string
 			case checkErr != nil:
 				slog.Warn("could not check whether the failed startup cleanup remains pending", "session_id", sessionID, "error", errorChainText(err), "check_error", errorChainText(checkErr))
 			case pending:
-				slog.Warn("failed startup cleanup remains pending; retry in 30s", "session_id", sessionID, "error", errorChainText(err))
+				slog.Log(context.Background(), failures.Level(errorChainText(err)), "failed startup cleanup remains pending; retry in 30s", "session_id", sessionID, "error", errorChainText(err))
 			}
 		}
 		state.removeCompletedLifecycle(completed)

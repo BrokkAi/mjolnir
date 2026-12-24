@@ -1,0 +1,311 @@
+package controller
+
+import (
+	"bytes"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+type cleanupLogBuffer struct {
+	mu   sync.Mutex
+	text bytes.Buffer
+}
+
+func (b *cleanupLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.text.Write(p)
+}
+
+func (b *cleanupLogBuffer) count(parts ...string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	count := 0
+	for line := range strings.Lines(b.text.String()) {
+		if !slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(line, part) }) {
+			count++
+		}
+	}
+	return count
+}
+
+func cleanupLogs(t *testing.T) *cleanupLogBuffer {
+	t.Helper()
+	logs := &cleanupLogBuffer{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return logs
+}
+
+// cleanupHosts is the commands each host was sent. A host answers when up.
+type cleanupHosts struct {
+	mu    sync.Mutex
+	calls map[string]int
+	up    map[string]bool
+}
+
+func (h *cleanupHosts) executor() *transportTestExecutor {
+	return &transportTestExecutor{run: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		line := strings.Join(command.Args, " ")
+		for host, up := range h.up {
+			if strings.Contains(line, "u@"+host) {
+				h.calls[host]++
+				if up {
+					return core.CommandOutput{}, nil
+				}
+				return core.CommandOutput{}, errors.New("no route to " + host)
+			}
+		}
+		return core.CommandOutput{}, fmt.Errorf("unexpected host: %s", line)
+	}}
+}
+
+func (h *cleanupHosts) count(host string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.calls[host]
+}
+
+// ec2CleanupArgs is how a machine whose own key is an EC2 operation's connects.
+func ec2CleanupArgs(operation string, extraArgs ...string) []string {
+	key := ec2CleanupKey(operation)
+	return core.SSHArgsWithIdentity(extraArgs, &key)
+}
+
+// ec2CleanupKey is the key of an EC2 operation, which names its instance.
+func ec2CleanupKey(operation string) string {
+	return filepath.Join(core.Ec2RecordsDir(), operation, "id_ed25519")
+}
+
+func terminateEc2Operation(t *testing.T, operation string) {
+	t.Helper()
+	requireNoError(t, store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: operation, InstanceID: "i-" + operation}))
+}
+
+func saveGrants(t *testing.T, grants map[string][]string) string {
+	t.Helper()
+	session := boxSession(t)
+	requireNoError(t, store.SaveSession(&session))
+	operation := sampleCurrentOp(core.MovePhaseCompleted)
+	operation.Selection.SessionID = session.ID
+	operation.QueueAdmissionFinished = true
+	for host, sshArgs := range grants {
+		operation.GrantedKeys = append(operation.GrantedKeys, core.GrantedMoveKey{
+			Host: "10.0.0.1", Comment: "mj-move-" + host, PrivateKeyPath: ctlStr("/home/u/key"),
+			AuthorizedKeysPath: ctlStr("/home/u/.ssh/authorized_keys"), WorkerBin: ctlStr("/home/u/hel"),
+			SSHTarget: &core.SshTarget{Destination: "u@" + host, SSHArgs: sshArgs},
+		})
+	}
+	requireNoError(t, store.SaveMoveOperation(&operation))
+	return session.ID
+}
+
+// refuseWrites makes the store fail one kind of write until allow is called.
+func refuseWrites(t *testing.T, write string) (allow func()) {
+	t.Helper()
+	exec := func(statement string) {
+		t.Helper()
+		connection, err := sql.Open("sqlite", store.DatabasePath())
+		requireNoError(t, err)
+		defer connection.Close()
+		_, err = connection.Exec(statement)
+		requireNoError(t, err)
+	}
+	exec("CREATE TRIGGER refuse_writes BEFORE " + write + " BEGIN SELECT RAISE(ABORT, 'refused'); END")
+	return func() { exec("DROP TRIGGER refuse_writes") }
+}
+
+func remainingGrants(t *testing.T, sessionID string) []string {
+	t.Helper()
+	granted, err := store.LoadMoveGrantedKeys(sessionID)
+	requireNoError(t, err)
+	hosts := []string{}
+	for _, key := range granted.Keys {
+		hosts = append(hosts, strings.TrimPrefix(key.Comment, "mj-move-"))
+	}
+	slices.Sort(hosts)
+	return hosts
+}
+
+func TestMoveGrantCleanupForgetsOnlyRevokedAndTerminatedHosts(t *testing.T) {
+	if !isolatedEnvironmentChild(t, "MJ_TEST_MOVE_GRANT_CLEANUP") {
+		return
+	}
+	installIsolatedWriter(t)
+	logs := cleanupLogs(t)
+	// The configuration names none of these hosts, which proves nothing.
+	hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{
+		"up.test": true, "offline.test": false, "live-ec2.test": false, "gone.test": false,
+	}}
+	session := saveGrants(t, map[string][]string{
+		"up.test": nil, "offline.test": nil,
+		"live-ec2.test": ec2CleanupArgs("live"),
+		"gone.test":     ec2CleanupArgs("gone"),
+	})
+	terminateEc2Operation(t, "gone")
+	var failures core.FailureLog
+	pass := func(want ...string) {
+		t.Helper()
+		remaining, err := cleanupPendingMoveKeys(hosts.executor(), &failures)
+		requireNoError(t, err)
+		if got := remainingGrants(t, session); remaining != len(want) || !slices.Equal(got, want) {
+			t.Fatalf("%d grants to retry, stored %v, want %v", remaining, got, want)
+		}
+	}
+	for range 3 {
+		pass("live-ec2.test", "offline.test")
+	}
+	// Two commands for each attempt: the key entry, then the staged files.
+	for host, want := range map[string]int{"up.test": 2, "offline.test": 6, "live-ec2.test": 6, "gone.test": 0} {
+		if got := hosts.count(host); got != want {
+			t.Errorf("commands sent to %s = %d, want %d", host, got, want)
+		}
+	}
+	for _, host := range []string{"offline.test", "live-ec2.test"} {
+		if got := logs.count("level=WARN", "no route to "+host); got != 2 {
+			t.Errorf("%d warnings for %s, want one for each command", got, host)
+		}
+	}
+
+	// A host that returns is cleaned, and one terminated since then is
+	// forgotten without another command.
+	hosts.up["offline.test"] = true
+	pass("live-ec2.test")
+	terminateEc2Operation(t, "live")
+	contacts := hosts.count("live-ec2.test")
+	// Until the store records that, the grant still counts as remaining.
+	allowWrites := refuseWrites(t, "UPDATE ON session_moves")
+	pass("live-ec2.test")
+	allowWrites()
+	pass()
+	if got := hosts.count("live-ec2.test"); got != contacts {
+		t.Errorf("a terminated instance was sent %d more commands", got-contacts)
+	}
+}
+
+func TestMoveGrantCleanupKeepsAGrantWhenTerminationCannotBeChecked(t *testing.T) {
+	if !isolatedEnvironmentChild(t, "MJ_TEST_MOVE_GRANT_UNCHECKED") {
+		return
+	}
+	installIsolatedWriter(t)
+	hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{"gone.test": false}}
+	session := saveGrants(t, map[string][]string{"gone.test": ec2CleanupArgs("gone")})
+	terminateEc2Operation(t, "gone")
+	connection, err := sql.Open("sqlite", store.DatabasePath())
+	requireNoError(t, err)
+	defer connection.Close()
+	_, err = connection.Exec("DROP TABLE ec2_terminated_operations")
+	requireNoError(t, err)
+	if _, err := cleanupPendingMoveKeys(hosts.executor(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := remainingGrants(t, session); !slices.Equal(got, []string{"gone.test"}) {
+		t.Fatalf("grants = %v, want the unchecked one kept", got)
+	}
+}
+
+// Another machine's termination must never drop the record of a key that is
+// still installed.
+func TestOnlyTheGrantsOwnMachineKeyProvesItsHostIsGone(t *testing.T) {
+	if !hostCacheInIsolatedStore(t, "MJ_GRANT_TERMINATION_PROOF_CHILD") {
+		return
+	}
+	installIsolatedWriter(t)
+	terminateEc2Operation(t, "gone")
+	goneKey, ordinaryKey := ec2CleanupKey("gone"), "/home/u/.ssh/id_ed25519"
+	for _, test := range []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"own key", ec2CleanupArgs("gone"), true},
+		{"own key after other options", ec2CleanupArgs("gone", "-p", "2222", "-i", ordinaryKey), true},
+		{"extra_args name it beside a live host's key", ec2CleanupArgs("live", "-i", goneKey), false},
+		{"extra_args name it beside an ordinary key", core.SSHArgsWithIdentity([]string{"-i", goneKey}, &ordinaryKey), false},
+		{"extra_args name it and the machine has no key", core.SSHArgsWithIdentity([]string{"-i", goneKey}, nil), false},
+	} {
+		hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{"box.test": false}}
+		target := core.SshTarget{Destination: "u@box.test", SSHArgs: test.args}
+		key := core.GrantedMoveKey{Host: "box.test", Comment: "mj-move-op", WorkerBin: ctlStr("/home/u/hel"), AuthorizedKeysPath: ctlStr("/home/u/.ssh/authorized_keys"), SSHTarget: &target}
+		kept := len(cleanupInterruptedMoveCredentials("op", []core.GrantedMoveKey{key}, nil, hosts.executor(), nil)) == 1
+		if contacted := hosts.count("box.test") != 0; kept == test.want || contacted == test.want {
+			t.Errorf("%s: grant kept = %t, host contacted = %t", test.name, kept, contacted)
+		}
+
+		_, err := store.RecordHostSnapshotCacheEntry(test.name, HostCacheKey(hostCacheSSHBare(target, "/work", nil)), "sha", "/cache/archive.hel.zip", hostCacheNow())
+		requireNoError(t, err)
+	}
+	// Destroying the host uses the same rule for its snapshot cache rows.
+	retired, err := RetireHostSnapshotCacheForSSHIdentity(goneKey)
+	requireNoError(t, err)
+	if retired != 2 {
+		t.Errorf("destroying the host forgot %d rows, want its own 2", retired)
+	}
+
+	// A grant without its own target is matched to a machine by name only.
+	hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{"box.test": false}}
+	namesake := transportSSHBare("u@box.test")
+	namesake.SSH.SSHArgs = ec2CleanupArgs("gone")
+	legacy := core.GrantedMoveKey{Host: "box.test", Comment: "mj-move-op", WorkerBin: ctlStr("/home/u/hel"), AuthorizedKeysPath: ctlStr("/home/u/.ssh/authorized_keys")}
+	if kept := cleanupInterruptedMoveCredentials("op", []core.GrantedMoveKey{legacy}, []*core.TargetsTargetLocator{&namesake}, hosts.executor(), nil); len(kept) != 1 || hosts.count("box.test") == 0 {
+		t.Errorf("a grant without a target: %d kept, %d commands sent", len(kept), hosts.count("box.test"))
+	}
+}
+
+func TestSnapshotCacheSweepForgetsOnlyTerminatedHosts(t *testing.T) {
+	if !hostCacheInIsolatedStore(t, "MJ_HOST_SWEEP_GONE_CHILD") {
+		return
+	}
+	installIsolatedWriter(t)
+	clearHostSweepBackoffForTest()
+	logs := cleanupLogs(t)
+	start := time.Now()
+	hosts := &cleanupHosts{calls: map[string]int{}, up: map[string]bool{"live-ec2.test": false, "gone.test": false}}
+	for host, sshArgs := range map[string][]string{"live-ec2.test": ec2CleanupArgs("live", "-i", ec2CleanupKey("gone")), "gone.test": ec2CleanupArgs("gone")} {
+		for _, archive := range []string{"/cache/a.hel.zip", "/cache/b.hel.zip"} {
+			_, err := store.RecordHostSnapshotCacheEntry(host, HostCacheKey(hostCacheSSHBare(core.SshTarget{Destination: "u@" + host, SSHArgs: sshArgs}, "/work", nil)), archive, archive, core.FormatChronoRFC3339(start.Add(-49*time.Hour)))
+			requireNoError(t, err)
+		}
+	}
+	terminateEc2Operation(t, "gone")
+
+	never := func() bool { return false }
+	minute := func(minutes int) time.Time { return start.Add(time.Duration(minutes) * time.Minute) }
+	// A refused deletion keeps its row, backs off and is reported once.
+	allowWrites := refuseWrites(t, "DELETE ON host_snapshot_cache")
+	for minutes := range 4 {
+		if swept := SweepExpiredHostSnapshotCache(hosts.executor(), minute(minutes), never); swept.Count != 0 {
+			t.Fatalf("a refused deletion counted %d copies", swept.Count)
+		}
+	}
+	allowWrites()
+	if rows, warnings := leftoverRows(t, "gone.test"), logs.count("level=WARN", "gone.test"); rows != 2 || warnings != 2 {
+		t.Fatalf("refused deletions left %d rows and %d warnings, want 2 and one for each row", rows, warnings)
+	}
+	// A stop between rows leaves the rest for the next sweep.
+	swept := SweepExpiredHostSnapshotCache(hosts.executor(), minute(60), func() bool { return leftoverRows(t, "gone.test") == 1 })
+	if rows := leftoverRows(t, "gone.test"); rows != 1 || swept.Count != 1 {
+		t.Fatalf("a stopped sweep left %d rows and counted %d, want 1 and 1", rows, swept.Count)
+	}
+	SweepExpiredHostSnapshotCache(hosts.executor(), minute(120), never)
+	if calls, rows := hosts.count("gone.test"), leftoverRows(t, "gone.test"); calls != 0 || rows != 0 {
+		t.Errorf("the terminated host was sent %d commands and has %d rows, want none", calls, rows)
+	}
+	if calls, rows := hosts.count("live-ec2.test"), leftoverRows(t, "live-ec2.test"); calls == 0 || rows != 2 {
+		t.Errorf("the live host was sent %d commands and has %d rows, want some and 2", calls, rows)
+	}
+}

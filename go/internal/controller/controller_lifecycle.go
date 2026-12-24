@@ -1666,10 +1666,15 @@ func (c *Controller) checkPreflightForPolicy(sessionID string, consent *core.Sus
 		return nil, err
 	}
 	policy := *capture.policy
+	moveKeep := capture.V0
 	if policy != checkpointExportPolicyOriginDelta && policy != checkpointExportPolicyOriginDeltaCutoff {
+		// A Move was accepted without blockers, so one that appeared since
+		// must refuse it before the source stops.
+		if moveKeep != nil && preflight.HasBlockers() {
+			return nil, core.RefusalPrecondition(core.FormatSuspendBlockers(preflight.Blockers))
+		}
 		return preflight.AcceptedOrigins, nil
 	}
-	moveKeep := capture.V0
 	if preflight.HasBlockers() {
 		return nil, core.RefusalPrecondition(core.FormatSuspendBlockers(preflight.Blockers))
 	}
@@ -4031,7 +4036,7 @@ func (c *Controller) revokeRetiredMoveCredentials(retired *store.RetiredHarnessS
 			}
 		}
 	}
-	remaining := cleanupInterruptedMoveCredentials(operationID, grantedKeys, candidates, executor)
+	remaining := cleanupInterruptedMoveCredentials(operationID, grantedKeys, candidates, executor, nil)
 	var revoked []core.GrantedMoveKey
 	for _, key := range grantedKeys {
 		if !slices.ContainsFunc(remaining, func(left core.GrantedMoveKey) bool { return reflect.DeepEqual(left, key) }) {

@@ -27,7 +27,7 @@ import {
   logout,
 } from '../api/client';
 import { ViewerEventStream, type StreamStatus } from '../api/events';
-import { t, tf } from '../l10n';
+import { onLanguageChange, t, tf } from '../l10n';
 import {
   isSummaryRow,
   resolveSessionInterned,
@@ -984,6 +984,11 @@ function startStream(): void {
   });
   stream.start();
 }
+
+// The daemon words the rows, notices and questions it streams in the language
+// the connection asked for, so a change of language needs a new connection
+// and everything already received again.
+onLanguageChange(() => stream?.restartFresh());
 
 /**
  * The time now on the daemon's clock. Compare the daemon's timestamps with

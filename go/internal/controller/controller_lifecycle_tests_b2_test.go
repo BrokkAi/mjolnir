@@ -390,6 +390,20 @@ func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t 
 	if _, err := os.Stat(scratch); err != nil {
 		t.Fatalf("the preflight removed the scratch file: %v", err)
 	}
+	// A path that stopped being copyable after the Move was accepted must refuse
+	// the Move before the source stops. Suspend does not copy it.
+	keep := core.MoveKeepSpec{Directory: filepath.Join(t.TempDir(), ".mj", "keep", "raw-session")}
+	requireNoError(t, os.MkdirAll(keep.Directory, 0o777))
+	_, err = sshController.checkOriginDeltaPreflight("raw-session", &core.SuspendConsent{}, &keep, nil, newPreflightHereExecutor())
+	requireNoError(t, err)
+	requireNoError(t, os.Remove(keep.Directory))
+	requireNoError(t, os.WriteFile(keep.Directory, nil, 0o666))
+	_, err = sshController.checkOriginDeltaPreflight("raw-session", &core.SuspendConsent{DiscardUntracked: true}, &keep, nil, newPreflightHereExecutor())
+	if err == nil || !strings.Contains(err.Error(), keep.Directory) {
+		t.Fatalf("the Move preflight accepted a keep directory it cannot copy: %v", err)
+	}
+	_, err = sshController.checkOriginDeltaPreflight("raw-session", &core.SuspendConsent{}, nil, nil, newPreflightHereExecutor())
+	requireNoError(t, err)
 	policy, err = controller.explicitSuspendExportPolicy("plain-session")
 	requireNoError(t, err)
 	if policy != checkpointExportPolicyReuseUnchangedArchive {

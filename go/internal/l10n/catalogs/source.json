@@ -4007,6 +4007,11 @@
       ],
       "other": "... and %d more"
     },
+    ".mj/keep files that cannot be copied": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ]
+    },
     ".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`": {
       "in": [
         "internal/cli/api_commands.go"
@@ -16329,7 +16334,7 @@
         "internal/daemon/daemon_resume.go"
       ]
     },
-    "Session %s was lost because its managed target no longer exists; its record was removed. Its checkout has uncommitted changes, so it was kept at %s.": {
+    "Session %s was lost because its managed target no longer exists; its record was removed. Its checkout has uncommitted changes, or commits or stashes in a submodule that are nowhere else, so it was kept at %s.": {
       "in": [
         "internal/daemon/daemon_resume.go"
       ]
@@ -24094,6 +24099,11 @@
     "no checkpoint · %s": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "no commits yet": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "no compiled DSN": {
