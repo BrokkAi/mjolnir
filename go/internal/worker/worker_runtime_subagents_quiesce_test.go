@@ -156,9 +156,6 @@ func TestQuiescencePreservesInProcessUtilityReplyAfterDaemonCompletion(t *testin
 		endpoint.state.mu.Lock()
 		defer endpoint.state.mu.Unlock()
 		state := &endpoint.state.state
-		if _, acknowledged := state.callerAcknowledged[id]; acknowledged {
-			t.Fatal("the caller acknowledgement outlived the gate")
-		}
 		if _, acknowledged := state.daemonAcknowledged[id]; !acknowledged {
 			t.Fatal("the daemon acknowledgement was lost")
 		}
@@ -167,6 +164,11 @@ func TestQuiescencePreservesInProcessUtilityReplyAfterDaemonCompletion(t *testin
 		}
 		before, err := os.ReadFile(endpoint.path)
 		subagentsMust(t, err)
+		var saved queueState
+		subagentsMust(t, json.Unmarshal(before, &saved))
+		if _, acknowledged := saved.callerAcknowledged[id]; acknowledged {
+			t.Fatal("the caller's receipt was written after the gate closed")
+		}
 		changed := state.clone()
 		changed.callerAcknowledged[id] = struct{}{}
 		if err := endpoint.persist(&changed); err == nil {
