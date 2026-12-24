@@ -748,9 +748,12 @@ loop:
 		}
 	}
 	exit, err = c.finishDashboard(restartExecutable, closeTerminal)
-	if err == nil && inputEnded && c.shutdownRequestedAt == nil {
+	if err == nil && inputEnded && restartExecutable == nil {
 		// Input ends only when the terminal is gone. The hangup that says so
 		// too may not have been handled yet, so this exit fails by itself.
+		// That includes a quit still waiting for its saves, which this cut
+		// short; a quit that has finished leaves the loop by its own way out.
+		// A restart goes on to the upgraded executable.
 		return nil, errors.New("the terminal closed while the dashboard was open") //l10n:ignore the terminal that would show it is gone
 	}
 	return exit, err

@@ -1549,15 +1549,21 @@ done`
 // is not its controlling terminal gets no hangup, only the end of its input.
 func TestTheDashboardEndsWhenItsTerminalCloses(t *testing.T) {
 	for _, test := range []struct {
-		name            string
-		running, hangup bool
+		name                      string
+		running, quitting, hangup bool
 	}{
-		{"running=false", false, true},
-		{"running=true", true, true},
-		{"running=true, no hangup", true, false},
+		{"running=false", false, false, true},
+		{"running=true", true, false, true},
+		{"running=true, no hangup", true, false, false},
+		// The quit is waiting for work that has not finished.
+		{"quitting, no hangup", true, true, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			storage, command := dashboardPtyCommand(t, true, false, false, nil, nil, setupDone, nil)
+			mode := setupDone
+			if test.quitting {
+				mode = setupAnswerHeld
+			}
+			storage, command := dashboardPtyCommand(t, true, false, false, nil, nil, mode, nil)
 			var fixture *dashboardPty
 			if !test.hangup {
 				command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -1568,6 +1574,14 @@ func TestTheDashboardEndsWhenItsTerminalCloses(t *testing.T) {
 			} else {
 				fixture = openDashboardPty(t, storage, command)
 				fixture.waitForQuestion(t, backgroundQuery)
+			}
+			if test.quitting {
+				answer := holdSetupAnswer(t, fixture, fixture.output)
+				defer answer.Close()
+				if _, err := fixture.master.WriteString(quitKey); err != nil {
+					t.Fatal(err)
+				}
+				waitForScreen(t, fixture.master, fixture.output, "Waiting for first-run setup", time.Now().Add(ptyTimeout))
 			}
 			t.Cleanup(fixture.child.kill)
 			fixture.reader.close(fixture.master)
