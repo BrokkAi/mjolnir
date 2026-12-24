@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -255,6 +256,89 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 	}
 	if len(executor.notices) != 1 || !strings.Contains(executor.notices[0], dir) {
 		t.Fatalf("notices %q do not name %s", executor.notices, dir)
+	}
+}
+
+// A session on a bare target can keep a size and directories for a later
+// container. They are not part of what runs there, so a Move that stays on the
+// target stays in place. A Move to a container still takes them over.
+func TestMoveOnABareTargetIgnoresTheSavedContainerSettings(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !taInChild(t, "MJ_BARE_SAVED_SETTINGS_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	dir := t.TempDir()
+	store.TestGit(dir, []string{"init", "-q"})
+	store.TestGit(dir, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "initial"})
+	config := core.DefaultConfig()
+	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindCodex, dir)
+	config.Profiles["other"] = core.NewHarnessProfile(core.HarnessKindCodex, dir)
+	config.Targets["bare"] = core.TargetTemplateLocalBare{}
+	config.Bundles["project"] = store.LocalBundle(dir)
+	size := core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
+	mounts := []core.AdditionalMount{{Source: dir, Destination: "/attached", Access: core.MountAccessRo}}
+	parent := store.CheckpointTestSession("parent")
+	requireNoError(t, store.SaveSession(&parent))
+	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
+	bare, container, other := "bare", "podman", "other"
+	for name, change := range map[string]func(*core.SessionRecord){
+		"nothing":     func(*core.SessionRecord) {},
+		"size":        func(session *core.SessionRecord) { session.ResourceAllocation = size },
+		"directories": func(session *core.SessionRecord) { session.AdditionalMounts = mounts },
+		"both":        func(session *core.SessionRecord) { session.ResourceAllocation, session.AdditionalMounts = size, mounts },
+	} {
+		for _, child := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/child=%t", name, child), func(t *testing.T) {
+				session := store.CheckpointTestSession(fmt.Sprintf("bare-%s-%t", name, child))
+				session.State = core.SessionStateRunning
+				session.HarnessKind = core.HarnessKindCodex
+				session.LastProfile = "source"
+				session.TargetTemplateID = "bare"
+				session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(dir, "worker", session.ID)}
+				session.ProjectDirectory = &dir
+				change(&session)
+				requireNoError(t, store.SaveSession(&session))
+				controller := Controller{Config: config, State: core.NewStateState()}
+				controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
+				controller.State.Sessions.Insert(session.ID, session)
+				if child {
+					var relation core.SubagentRecord
+					requireNoError(t, json.Unmarshal(taSubagentJSON(session.ID, "parent", session.ID, session.ID, session.CreatedAt), &relation))
+					requireNoError(t, store.SaveSubagentSession(&session, &relation))
+					controller.State.Subagents.Insert(session.ID, core.SubagentMetadataFrom(&relation))
+				}
+				prepare := func(selection core.MoveSelection) core.MovePreparation {
+					t.Helper()
+					selection.SessionID, selection.ProfileID, selection.SkipKeepPaths = session.ID, &other, []string{}
+					preparation, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, core.ProcessExecutor{}, nil)
+					if err != nil {
+						t.Fatal(alternateErrorText(err))
+					}
+					return preparation
+				}
+				for _, selection := range []core.MoveSelection{
+					{},
+					{TargetTemplateID: &bare, ClearResourceAllocation: true},
+				} {
+					if !prepare(selection).InPlace {
+						t.Fatalf("a Move with %+v leaves the target", selection)
+					}
+				}
+				if child {
+					return
+				}
+				operation := core.MoveOperation{Selection: core.MoveSelection{TargetTemplateID: &container}}
+				operation.CaptureContainerSettings(&session)
+				if operation.SourceResourceAllocation != nil || len(operation.SourceAdditionalMounts) != 0 {
+					t.Fatalf("the bare source is recorded with %v and %v", operation.SourceResourceAllocation, operation.SourceAdditionalMounts)
+				}
+				destination := operation.DestinationContainerSettings()
+				if destination.ResourceAllocation != session.ResourceAllocation || !slices.Equal(destination.AdditionalMounts, session.AdditionalMounts) {
+					t.Fatalf("the container gets %+v", destination)
+				}
+			})
+		}
 	}
 }
 

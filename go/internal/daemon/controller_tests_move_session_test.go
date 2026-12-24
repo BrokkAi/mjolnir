@@ -1177,6 +1177,20 @@ func TestQuotaMovePreservesIdleActiveGoalAtBothAdmissionGates(t *testing.T) {
 		moveSessionMust(t, channels.Shutdown.Shutdown(ctx))
 		return
 	}
+	// Accepting a Move on a bare target removes what the session keeps for a
+	// later container. Nobody is asked before an automatic switch, so it does
+	// not run.
+	if race == "idle" {
+		original := *ctl.State.Sessions.Index(core.LatchRelaySession)
+		saved := original
+		saved.AdditionalMounts = []core.AdditionalMount{{Source: "/saved", Destination: "/saved", Access: core.MountAccessRo}}
+		moveSessionMust(t, store.SaveSession(&saved))
+		_, err := state.prepareQuotaMove(ctx, core.LatchRelaySession, controller.InPlaceDestinationProfile, &quota)
+		if text := moveSessionRequireError(t, err, "prepare the quota Move"); !strings.HasSuffix(text, "Cannot switch profiles automatically: the Move would remove the session's saved container settings") {
+			t.Fatal(text)
+		}
+		moveSessionMust(t, store.SaveSession(&original))
+	}
 	moveSessionMust(t, requestErr)
 	if request.Preparation.Active {
 		t.Fatal("the quota Move preparation is active")
