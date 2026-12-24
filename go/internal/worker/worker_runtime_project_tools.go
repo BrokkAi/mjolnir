@@ -182,7 +182,7 @@ func readCheckoutRecipes(
 ) ([]projectRecipe, error) {
 	recipes, stuckAt, err := readProjectRecipes(ctx, workerRoot, status, step, checkouts, reads)
 	if errors.Is(err, context.DeadlineExceeded) {
-		err = projectRecipesStalled{path: cmp.Or(stuckAt, strings.Join(checkouts, ", ")), err: err}
+		err = projectRecipesStalled{path: stuckAt, err: err}
 	}
 	return recipes, err
 }
@@ -224,16 +224,9 @@ func readProjectRecipes(
 	if err != nil {
 		return nil, "", err
 	}
-	return boundedWorkspaceRead(ctx, &budget, func(readCtx context.Context, reading func(string)) ([]projectRecipe, error) {
-		recipes := make([]projectRecipe, len(roots))
-		for index, root := range roots {
-			var err error
-			if recipes[index], err = readProjectRecipe(readCtx, root, reads, reading); err != nil {
-				return nil, err
-			}
-		}
-		return recipes, nil
-	})
+	return allAnswered(readDirectories(ctx, &budget, roots, func(ctx context.Context, root string, reading func(string)) (projectRecipe, error) {
+		return readProjectRecipe(ctx, root, reads, reading)
+	}))
 }
 
 // readProjectRecipe names each path before it touches it, and touches none once
@@ -543,19 +536,9 @@ func projectToolsPlan(ctx context.Context, workerRoot string, recipes []projectR
 	}
 	// A command may outlive this call, so it works on its own copy.
 	commandEnvironment := maps.Clone(environment)
-	// The checkouts are asked at the same time, so that a slow one leaves the
-	// others their share of the step's time.
-	reported := make([]projectToolsMissing, len(roots))
-	failures := make([]error, len(roots))
-	var asking sync.WaitGroup
-	for index, root := range roots {
-		asking.Go(func() {
-			reported[index], _, failures[index] = boundedWorkspaceRead(ctx, &budget, func(readCtx context.Context, _ func(string)) (projectToolsMissing, error) {
-				return projectToolsStatusIn(readCtx, mise, root, commandEnvironment)
-			})
-		})
-	}
-	asking.Wait()
+	reported := readDirectories(ctx, &budget, roots, func(ctx context.Context, root string, _ func(string)) (projectToolsMissing, error) {
+		return projectToolsStatusIn(ctx, mise, root, commandEnvironment)
+	})
 	install := &projectToolsInstall{
 		mise:        mise,
 		environment: maps.Clone(environment),
@@ -566,7 +549,7 @@ func projectToolsPlan(ctx context.Context, workerRoot string, recipes []projectR
 	var answered []int
 	var unanswered []string
 	for index, root := range roots {
-		err := failures[index]
+		err := reported[index].err
 		if err != nil && ctx.Err() != nil {
 			return nil, err
 		}
@@ -578,7 +561,7 @@ func projectToolsPlan(ctx context.Context, workerRoot string, recipes []projectR
 		}
 		if err != nil {
 			failure := err.Error()
-			reported[index] = projectToolsMissing{root: root, statusFailure: &failure}
+			reported[index].value = projectToolsMissing{root: root, statusFailure: &failure}
 		}
 		answered = append(answered, index)
 	}
@@ -596,7 +579,7 @@ func projectToolsPlan(ctx context.Context, workerRoot string, recipes []projectR
 	// Read at most once, also when that fails.
 	image := sync.OnceValues(func() (projectRecipe, error) { return readImageRecipe(ctx, workerRoot, status, reads) })
 	for _, index := range answered {
-		found := reported[index]
+		found := reported[index].value
 		found.files = recipes[index].names()
 		if found.isEmpty() {
 			if found.hook, err = pendingPostinstallHook(recipes[index], image); err != nil {
