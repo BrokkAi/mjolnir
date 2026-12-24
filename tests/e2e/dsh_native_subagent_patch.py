@@ -27,7 +27,8 @@ DSH runtime that
   6. DSH applies a person's own `profiles/sdk/cordis.patch.yml` before the home
      patch and replaces a row's whole config, so the home patch Mjolnir writes
      for one (`DshSessionHomePatch`) leaves the plugin loaded with the person's
-     settings, and the staged `AGENTS.md` still arrives whole.
+     settings, and the staged `AGENTS.md` still arrives whole, also when the
+     person's lists of instruction files do not name it.
 
 The row ids and the patch text come from go/internal/core/harness_runtime.go,
 not from a copy here, so an edit there fails this check. No login, quota, or
@@ -541,6 +542,15 @@ def main() -> None:
     body, _ = run_acp_scenario(node, dsh_acp_bin, native_patch, root_file)
     assert "PROJECT-ROOT-INSTRUCTIONS" not in json.dumps(body), "the settings under test are DSH's defaults"
     print("a person's agent-instructions settings apply beside Mjolnir's budget")
+
+    # Those lists choose files in project directories only.
+    for names in ("[]", '["OTHER.md"]'):
+        lists = f"    instructionFileCandidates: {names}\n    localInstructionFileCandidates: {names}\n"
+        body, _ = run_acp_scenario(node, dsh_acp_bin, native_patch + lists, {"data/dsh-home/AGENTS.md": filled("STAGED")})
+        request = json.dumps(body)
+        for marker in ("STAGED-HEAD", "STAGED-TAIL"):
+            assert marker in request, f"{marker} did not reach the model with instruction file lists {names}"
+    print("the staged AGENTS.md arrives whatever instruction files the person lists")
 
 
 if __name__ == "__main__":

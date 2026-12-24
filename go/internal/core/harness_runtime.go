@@ -515,11 +515,6 @@ const DshSdkPatchFile = "profiles/sdk/cordis.patch.yml"
 // (#2269).
 var dshSdkPatchSources = [2]string{DshSdkPatchFile, DshHomeDirectory + "/" + DshSdkPatchFile}
 
-// dshEmptyPatchLimit is the most bytes DshSdkPatchSource reads to see whether
-// a patch is an empty list. The file DSH generates has 217, and a longer one
-// is the person's own.
-const dshEmptyPatchLimit = 4096
-
 // DshSdkPatchSource is the SDK patch of the profile in home. DSH's own place
 // counts first, also when the file there is invalid or cannot be read, so that
 // this is reported rather than passed over. The other place counts only when
@@ -530,19 +525,14 @@ func DshSdkPatchSource(home string) string {
 	if _, err := os.Stat(earlier); errors.Is(err, fs.ErrNotExist) {
 		return own
 	}
-	info, err := os.Stat(own)
-	if errors.Is(err, fs.ErrNotExist) {
-		return earlier
-	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() > dshEmptyPatchLimit {
-		return own
-	}
 	kind, text, err := ReadRegularFile(own)
-	if err != nil || kind != RegularFileBytes {
+	if err != nil || kind == RegularFileNotRegular {
 		return own
 	}
-	if entries, err := dshPatchEntries(text); err != nil || len(entries) > 0 {
-		return own
+	if kind == RegularFileBytes {
+		if entries, err := dshPatchEntries(text); err != nil || len(entries) > 0 {
+			return own
+		}
 	}
 	return earlier
 }

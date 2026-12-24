@@ -685,17 +685,15 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 		configTestContains(t, err.Error(), patch+" must hold one YAML list")
 	}
 
-	// DSH generates an empty list, which does not hide the earlier place. A
-	// file too long to be that is not read to find out.
+	// DSH generates an empty list, which does not hide the earlier place,
+	// however long the comments above it are.
 	generated := "# Your patch layer for this dsh profile\n[]\n"
-	configTestWrite(t, patch, generated)
-	if err = profile.EnsureReady("dsh"); err == nil {
-		t.Fatal("an empty list hid the invalid file in the earlier place")
-	}
-	configTestContains(t, err.Error(), earlier)
-	configTestWrite(t, patch, strings.Repeat("# mine\n", dshEmptyPatchLimit)+"[]\n")
-	if err := profile.EnsureReady("dsh"); err != nil {
-		t.Fatalf("a long file was passed over: %v", err)
+	for _, text := range []string{strings.Repeat("# mine\n", 16*1024) + "[]\n", generated} {
+		configTestWrite(t, patch, text)
+		if err = profile.EnsureReady("dsh"); err == nil {
+			t.Fatalf("an empty list in %d bytes hid the invalid file in the earlier place", len(text))
+		}
+		configTestContains(t, err.Error(), earlier)
 	}
 	if err := os.Rename(earlier, earlier+".old"); err != nil {
 		t.Fatal(err)
