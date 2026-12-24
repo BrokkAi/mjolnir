@@ -3576,6 +3576,7 @@
         "internal/cli/main.go",
         "internal/client/settings_detection.go",
         "internal/client/settings_machine_check.go",
+        "internal/controller/controller_lifecycle.go",
         "internal/core/elicitation.go",
         "internal/daemon/review_host_controller_environment.go",
         "internal/review/driver.go",
@@ -3932,6 +3933,12 @@
       "in": [
         "internal/cli/ec2_create.go"
       ]
+    },
+    "... and %d more": {
+      "in": [
+        "internal/tui/suspend_keep.go"
+      ],
+      "other": "... and %d more"
     },
     ".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`": {
       "in": [
@@ -8454,6 +8461,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Empty directory": {
+      "in": [
+        "internal/tui/suspend_keep.go"
+      ]
+    },
     "Empty keeps the target's value.": {
       "in": [
         "internal/tui/dialogs_container.go"
@@ -10732,7 +10744,8 @@
     },
     "Loading…": {
       "in": [
-        "internal/chat/chat_transcript_render.go"
+        "internal/chat/chat_transcript_render.go",
+        "internal/tui/suspend_keep.go"
       ]
     },
     "Local (Wolf)": {
@@ -15095,6 +15108,7 @@
       "in": [
         "internal/tui/dialogs.go",
         "internal/tui/dialogs_render.go",
+        "internal/tui/suspend_keep.go",
         "internal/tui/wizards_projects.go",
         "internal/tui/wizards_render.go"
       ]
@@ -17454,7 +17468,7 @@
     },
     "Suspend deletes the keep directory without saving its contents.": {
       "in": [
-        "internal/tui/dialogs_render.go"
+        "internal/tui/suspend_keep.go"
       ]
     },
     "Suspend every active session first, saving a recovery copy of each, then stop the daemon. A session that does not suspend keeps the daemon running and is named": {
@@ -17754,6 +17768,11 @@
     "TYPE": {
       "in": [
         "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "Tab browse · Enter open · ← up": {
+      "in": [
+        "internal/tui/suspend_keep.go"
       ]
     },
     "Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions": {

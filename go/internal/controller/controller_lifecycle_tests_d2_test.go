@@ -497,6 +497,7 @@ func (f *remotePreflightStageFake) ExecuteWithStdin(command *core.CommandSpec, i
 			KeepDirs: []core.KeepDir{
 				{Checkout: core.DefaultCheckoutKey(), Path: `C:\repo\.mj\keep`},
 				{Checkout: core.DefaultCheckoutKey(), SessionID: spec.SessionID, Path: `C:\repo\.mj\keep\` + spec.SessionID},
+				{Checkout: core.CheckoutKey{RepositoryID: "docs"}, SessionID: spec.SessionID, Path: `C:\docs\.mj\keep\` + spec.SessionID},
 			},
 		}
 		for _, repo := range spec.Repositories {
@@ -590,7 +591,8 @@ func TestRemoteSuspendPreflightStagesCurrentWorkerWhenInstalledBuildIsOlder(t *t
 	if preflight.Untracked[0].Path != "scratch.txt" {
 		t.Fatalf("untracked path = %q, want scratch.txt", preflight.Untracked[0].Path)
 	}
-	if len(preflight.KeepDirs) != 2 || preflight.KeepDirs[0].Title != "Loose files in .mj/keep" || preflight.KeepDirs[1].Title != "This session" {
+	if len(preflight.KeepDirs) != 3 || preflight.KeepDirs[0].Title != "workspace: Loose files in .mj/keep" ||
+		preflight.KeepDirs[1].Title != "workspace: This session" || preflight.KeepDirs[2].Title != "docs: This session" {
 		t.Fatalf("keep directory titles: %+v", preflight.KeepDirs)
 	}
 }

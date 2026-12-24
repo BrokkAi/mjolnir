@@ -1086,6 +1086,10 @@
     "--workspace NAME (this instance has none yet. Create one with `mj workspaces create NAME`)": "--workspace NAME (cette instance n'en a pas encore. Créez-en un avec `mj workspaces create NAME`)",
     "--workspace cannot be combined with --session or --parent": "--workspace ne peut pas être combiné avec --session ou --parent",
     "--zfs-cache is not available for Nitro hosts": "--zfs-cache n'est pas disponible pour les hôtes Nitro",
+    "... and %d more": {
+      "one": "... et %d de plus",
+      "other": "... et %d de plus"
+    },
     ".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`": ".mj/keep/ : %s, non enregistré par la suspension ; copiez d'abord ce dont vous avez besoin, par exemple avec `mj fetch`",
     "/%s is not a Mjolnir or agent command; it was not sent": "/%s n'est pas une commande de Mjolnir ni de l'agent ; elle n'a pas été envoyée",
     "/clear requires an idle session with no queued work": "/clear nécessite une session inactive sans travail en file d'attente",
@@ -2001,6 +2005,7 @@
     "Email:": "E-mail :",
     "Emit a machine-readable array of prerequisite checks": "Émettre un tableau lisible par machine des vérifications des prérequis",
     "Emit exactly one JSON object containing control credentials": "Émettre exactement un objet JSON contenant les identifiants de contrôle",
+    "Empty directory": "Dossier vide",
     "Empty keeps the target's value.": "Laisser vide pour garder la valeur de la cible.",
     "Enable orchestrators (requires Mjolnir delegation)": "Activer les orchestrateurs (nécessite la délégation de Mjolnir)",
     "Enable the profile before signing in.": "Activez le profil avant de vous connecter.",
@@ -3902,6 +3907,7 @@
     "TLS certificate file": "Fichier du certificat TLS",
     "TLS private key file": "Fichier de la clé privée TLS",
     "TYPE": "TYPE",
+    "Tab browse · Enter open · ← up": "Tab parcourir · Enter ouvrir · ← remonter",
     "Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions": "Tab contrôles · ↑/↓ choisir · Space basculer · Enter répondre · Alt+←/→ questions",
     "Tab moves": "Tab changer de champ",
     "Tab to Ask or Steer · Alt+1-9 choose": "Tab pour Demander ou Guider · Alt+1-9 choisir",
