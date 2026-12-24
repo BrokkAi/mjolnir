@@ -94,15 +94,23 @@
 @utility pb-keyboard {
   padding-bottom: max(var(--mj-keyboard-inset, 0px), env(safe-area-inset-bottom, 0px));
 }
-/* The composer's text box: 10rem where there is room, down to one line in a
-   short conversation. 100cqh is the height below the conversation header, and
-   the 12rem kept back is the rest of the composer (about 4rem) and 8rem for the
-   transcript or a pending question. The keyboard term matches pb-keyboard. */
+/* How a short conversation shares its height. 100cqh is the height below the
+   conversation header; the keyboard term matches pb-keyboard. The composer's
+   text box gives way first, down to one line: the 15rem kept back is the rest of
+   the composer, a strip of live activity, and 8rem for the transcript or a
+   pending question. Live activity scrolls once the 25rem that a full text box
+   and those need would be cut into. */
 @utility max-h-composer-input {
   max-height: clamp(
-    2.25rem,
-    calc(100cqh - max(var(--mj-keyboard-inset, 0px), env(safe-area-inset-bottom, 0px)) - 12rem),
+    2.375rem,
+    calc(100cqh - max(var(--mj-keyboard-inset, 0px), env(safe-area-inset-bottom, 0px)) - 15rem),
     10rem
+  );
+}
+@utility max-h-live-activity {
+  max-height: max(
+    3rem,
+    calc(100cqh - max(var(--mj-keyboard-inset, 0px), env(safe-area-inset-bottom, 0px)) - 25rem)
   );
 }
 

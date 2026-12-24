@@ -246,9 +246,10 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
         />
       )}
 
-      {/* The size container that `max-h-composer-input` measures. Overlays that
-          are `fixed` to the window stay outside it or use a portal: in some
-          browsers a size container also contains fixed descendants. */}
+      {/* The size container that `max-h-composer-input` and
+          `max-h-live-activity` measure. Overlays that are `fixed` to the window
+          stay outside it or use a portal: in some browsers a size container
+          also contains fixed descendants. */}
       <div className="flex min-h-0 flex-1 flex-col [container-type:size]">
         {body}
 

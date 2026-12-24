@@ -136,8 +136,11 @@ test('the card is one scroll container with rendered Markdown, previews and wide
 
 // Hard-won: #2029: a long unsent draft took the whole of a short conversation, hiding the question.
 test('a long draft leaves a short conversation room for the question, then the transcript', async ({ browser }) => {
-  // The Interrupt row makes the composer taller while the agent waits for the answer.
-  server.setSnapshot(snapshotWith(markdownSelectRequest(), { verdict: { working: true, interrupt: true } }));
+  // The Interrupt row and the queued prompts also want room while the agent waits for the answer.
+  server.setSnapshot(snapshotWith(markdownSelectRequest(), {
+    verdict: { working: true, interrupt: true },
+    queued_prompts: ['one', 'two', 'three'].map(name => ({ id: `queued-${name}`, text: `queued prompt ${name}` })),
+  }));
   const { context, page, guards } = await guardedPage(browser, {
     viewport: { width: 1000, height: 800 },
     allowSignedOut401: true,
@@ -156,9 +159,12 @@ test('a long draft leaves a short conversation room for the question, then the t
 
     for (const viewport of [{ width: 1000, height: 300 }, { width: 390, height: 300 }]) {
       await page.setViewportSize(viewport);
-      await expect.poll(() => height(card)).toBeGreaterThanOrEqual(80);
+      await expect.poll(() => height(card)).toBeGreaterThanOrEqual(50);
       await expect(composer).toBeInViewport({ ratio: 1 });
       await expect(composer.getByRole('button', { name: 'Send', exact: true })).toBeInViewport({ ratio: 1 });
+      const lastQueued = page.getByRole('button', { name: 'Remove queued prompt 3' });
+      await lastQueued.scrollIntoViewIfNeeded();
+      await expect(lastQueued).toBeInViewport({ ratio: 1 });
       // The end of the draft is where typing continues.
       await message.press('Control+End');
       await message.press('!');
@@ -177,7 +183,7 @@ test('a long draft leaves a short conversation room for the question, then the t
     await expect(message).toHaveValue(`${draft}!!`);
 
     const feed = page.locator('.transcript-scroll');
-    expect(await height(feed)).toBeGreaterThanOrEqual(80);
+    expect(await height(feed)).toBeGreaterThanOrEqual(50);
     expect(await feed.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
     await guards.assertClean();
   } finally {
