@@ -850,9 +850,24 @@ func RetryMoveOperation(operation *MoveOperation, source *SessionRecord, request
 		(operation.RetryRetained() || source.LifecycleGenerationPinned)
 }
 
+// CancelledMoveLeftSourceIntact: a cancelled Move that never sealed its
+// source, or that returned a parked sub-agent to its source profile, has
+// nothing left to settle.
+func CancelledMoveLeftSourceIntact(operation *MoveOperation, state SessionState, hasGeneration bool) bool {
+	if operation.Phase != MovePhaseCancelled || operation.QueueAdmissionStarted {
+		return false
+	}
+	if operation.InPlace {
+		return state == SessionStateParked && !operation.InPlaceState.IsFenced()
+	}
+	return operation.RecoverySession == nil &&
+		(operation.PreparedDestination == nil || !operation.PreparedDestination.OwnsResource()) &&
+		!hasGeneration &&
+		(state == SessionStateRunning || state == SessionStateDisconnected)
+}
+
 func FailedMoveHasOnlyItsSource(operation *MoveOperation) bool {
-	return !operation.InPlace &&
-		operation.HoldsSourceEnvironment() &&
+	return operation.HoldsSourceEnvironment() &&
 		(operation.Phase == MovePhaseFailed || operation.Phase == MovePhaseCancelled) &&
 		operation.DestinationTarget == nil &&
 		(operation.PreparedDestination == nil || !operation.PreparedDestination.OwnsResource())
@@ -883,7 +898,7 @@ func CompletedReceiptIsSuperseded(activeRunning, freshRequest, sameKind, sameKey
 func OutcomeFailsClosingSource(operation *MoveOperation, sessionState SessionState, failed, settledCancellation bool) bool {
 	return failed &&
 		!settledCancellation &&
-		((!operation.InPlace && operation.HoldsSourceEnvironment()) ||
+		(operation.HoldsSourceEnvironment() ||
 			(operation.InPlace && !operation.QueueAdmissionStarted)) &&
 		sessionState == SessionStateClosing
 }

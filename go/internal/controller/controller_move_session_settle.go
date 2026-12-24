@@ -381,8 +381,7 @@ func (c *Controller) SettleSupersededMoveForClose(ctx context.Context, sessionAd
 	if closeRefusedByUnsealedMove(operation) {
 		return false, sessiontypes.LifecycleFailureReasonUnsealedMoveSource
 	}
-	if operation.RecoverySession == nil {
-		// Unsealed and not refused above: an in-place Move.
+	if operation.InPlace {
 		reconciled, err := c.ReconcileCancelledInPlaceMove(ctx, sessionAdmission, operation, executor, manager, true)
 		if err != nil {
 			return false, err
@@ -439,100 +438,91 @@ func (c *Controller) SettleSupersededMoveForClose(ctx context.Context, sessionAd
 		return false, withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonCleanup)
 	}
 	if retainedSource {
-		if operation.InPlace {
-			reason := error(sessiontypes.LifecycleFailureReasonRetainedMoveSource)
-			if _, err := c.retainFailedInPlaceMoveWithPersist(ctx, sessionID, &source, reason, func(record *core.SessionRecord) error {
-				return settleSupersededMoveSource(record, nil, operation.OperationID, settlement)
-			}); err != nil {
-				return false, err
+		sourceEnvironment, err := store.MoveSourceEnvironment(operation.OperationID)
+		if err != nil {
+			return false, err
+		}
+		if sourceEnvironment == nil {
+			return false, errors.New("superseded Move has no durable source environment")
+		}
+		sourceTarget := source.Target
+		if sourceTarget == nil {
+			return false, errors.New("Move source has no target")
+		}
+		if !(sourceEnvironment.OwnerSessionID == sessionID &&
+			sourceEnvironment.Phase == store.EnvironmentPhaseActive &&
+			sourceEnvironment.Placement.Target != nil &&
+			sourceEnvironment.Placement.Target.SameResource(sourceTarget)) {
+			return false, errors.New("superseded Move no longer owns its retained source")
+		}
+		var currentDestination core.TargetLocator
+		if current.Target != nil && !current.Target.SameResource(sourceTarget) {
+			currentDestination = current.Target
+		}
+		// A crash after creating a destination checkout (even before
+		// runtime provisioning sets `current.target`) leaves the
+		// session bound to a distinct provisional environment in the
+		// ledger. Retire it before rebinding the session to the
+		// retained source.
+		var provisionalDestination *store.EnvironmentRecord
+		destination, err := store.SessionEnvironment(sessionID)
+		if err != nil {
+			return false, err
+		}
+		if destination != nil && destination.ID != sourceEnvironment.ID {
+			if destination.OwnerSessionID != sessionID {
+				return false, errors.New("superseded Move no longer owns its provisional destination")
 			}
-		} else {
-			sourceEnvironment, err := store.MoveSourceEnvironment(operation.OperationID)
-			if err != nil {
-				return false, err
-			}
-			if sourceEnvironment == nil {
-				return false, errors.New("superseded Move has no durable source environment")
-			}
-			sourceTarget := source.Target
-			if sourceTarget == nil {
-				return false, errors.New("Move source has no target")
-			}
-			if !(sourceEnvironment.OwnerSessionID == sessionID &&
-				sourceEnvironment.Phase == store.EnvironmentPhaseActive &&
-				sourceEnvironment.Placement.Target != nil &&
-				sourceEnvironment.Placement.Target.SameResource(sourceTarget)) {
-				return false, errors.New("superseded Move no longer owns its retained source")
-			}
-			var currentDestination core.TargetLocator
-			if current.Target != nil && !current.Target.SameResource(sourceTarget) {
-				currentDestination = current.Target
-			}
-			// A crash after creating a destination checkout (even before
-			// runtime provisioning sets `current.target`) leaves the
-			// session bound to a distinct provisional environment in the
-			// ledger. Retire it before rebinding the session to the
-			// retained source.
-			var provisionalDestination *store.EnvironmentRecord
-			destination, err := store.SessionEnvironment(sessionID)
-			if err != nil {
-				return false, err
-			}
-			if destination != nil && destination.ID != sourceEnvironment.ID {
-				if destination.OwnerSessionID != sessionID {
+			if currentDestination != nil {
+				if destination.Placement.Target == nil || !destination.Placement.Target.SameResource(currentDestination) {
 					return false, errors.New("superseded Move no longer owns its provisional destination")
 				}
-				if currentDestination != nil {
-					if destination.Placement.Target == nil || !destination.Placement.Target.SameResource(currentDestination) {
-						return false, errors.New("superseded Move no longer owns its provisional destination")
-					}
-				} else if destination.Placement.Target != nil && destination.Placement.Target.SameResource(sourceTarget) {
-					return false, errors.New("provisional Move destination still names the retained source")
-				}
-				provisionalDestination = destination
-			} else if currentDestination != nil {
-				return false, errors.New("superseded Move has no durable destination environment")
+			} else if destination.Placement.Target != nil && destination.Placement.Target.SameResource(sourceTarget) {
+				return false, errors.New("provisional Move destination still names the retained source")
 			}
-			if provisionalDestination != nil {
-				sourceWorktree := sourceEnvironment.Placement.ManagedWorktree
-				destinationWorktree := provisionalDestination.Placement.ManagedWorktree
-				if sourceWorktree != nil && destinationWorktree != nil &&
-					!(sourceWorktree.WorktreeRoot != destinationWorktree.WorktreeRoot ||
-						!sourceWorktree.Target.SameLocation(destinationWorktree.Target)) {
-					return false, errors.New("provisional Move destination still names the source checkout")
-				}
-				if _, _, err := retireOwnedEnvironment(ctx, *provisionalDestination, &c.Config, executor, BranchDispositionKeep, CheckoutDispositionRemove); err != nil {
-					return false, withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonCleanup)
-				}
-			}
-			backend, err := targets.BackendLocator(sourceTarget, &source, &c.Config)
-			if err != nil {
-				return false, err
-			}
-			// Stop any surviving or sealed source worker before resolving
-			// the Move so a failed stop keeps the operation retryable and
-			// Resume cannot reattach to a sealed relay.
-			if err := stopRetainedSourceWorker(&backend, sessionID, executor); err != nil {
-				return false, err
-			}
-			// Clear any OriginDelta quiescence wire files left by the
-			// abandoned Move so a later Suspend on the resumed source
-			// cannot adopt the Move's old request or receipt.
-			if err := clearSuspendRecordsAtTarget(&backend, sessionID, executor); err != nil {
-				return false, fmt.Errorf("clear retained Move source suspend records before retry: %w", err)
-			}
-			retained := source
-			retained.ResourceAllocation = current.ResourceAllocation
-			retained.AdditionalMounts = current.AdditionalMounts
-			retained.State = core.SessionStateError
-			lastError := sessiontypes.LifecycleFailureReasonRetainedMoveSource.String()
-			retained.LastError = &lastError
-			retained.UpdatedAt = now()
-			if err := settleSupersededMoveSource(&retained, &sourceEnvironment.ID, operation.OperationID, settlement); err != nil {
-				return false, err
-			}
-			c.State.Sessions.Insert(sessionID, retained)
+			provisionalDestination = destination
+		} else if currentDestination != nil {
+			return false, errors.New("superseded Move has no durable destination environment")
 		}
+		if provisionalDestination != nil {
+			sourceWorktree := sourceEnvironment.Placement.ManagedWorktree
+			destinationWorktree := provisionalDestination.Placement.ManagedWorktree
+			if sourceWorktree != nil && destinationWorktree != nil &&
+				!(sourceWorktree.WorktreeRoot != destinationWorktree.WorktreeRoot ||
+					!sourceWorktree.Target.SameLocation(destinationWorktree.Target)) {
+				return false, errors.New("provisional Move destination still names the source checkout")
+			}
+			if _, _, err := retireOwnedEnvironment(ctx, *provisionalDestination, &c.Config, executor, BranchDispositionKeep, CheckoutDispositionRemove); err != nil {
+				return false, withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonCleanup)
+			}
+		}
+		backend, err := targets.BackendLocator(sourceTarget, &source, &c.Config)
+		if err != nil {
+			return false, err
+		}
+		// Stop any surviving or sealed source worker before resolving
+		// the Move so a failed stop keeps the operation retryable and
+		// Resume cannot reattach to a sealed relay.
+		if err := stopRetainedSourceWorker(&backend, sessionID, executor); err != nil {
+			return false, err
+		}
+		// Clear any OriginDelta quiescence wire files left by the
+		// abandoned Move so a later Suspend on the resumed source
+		// cannot adopt the Move's old request or receipt.
+		if err := clearSuspendRecordsAtTarget(&backend, sessionID, executor); err != nil {
+			return false, fmt.Errorf("clear retained Move source suspend records before retry: %w", err)
+		}
+		retained := source
+		retained.ResourceAllocation = current.ResourceAllocation
+		retained.AdditionalMounts = current.AdditionalMounts
+		retained.State = core.SessionStateError
+		lastError := sessiontypes.LifecycleFailureReasonRetainedMoveSource.String()
+		retained.LastError = &lastError
+		retained.UpdatedAt = now()
+		if err := settleSupersededMoveSource(&retained, &sourceEnvironment.ID, operation.OperationID, settlement); err != nil {
+			return false, err
+		}
+		c.State.Sessions.Insert(sessionID, retained)
 	} else {
 		// The environment ledger owns both identities, even when the
 		// failed provisioning left only a partial destination checkout.
