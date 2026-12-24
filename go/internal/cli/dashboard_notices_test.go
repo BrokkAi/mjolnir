@@ -11,8 +11,6 @@ package cli
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -154,18 +152,10 @@ func TestTheDaemonRunningAgainNoticeExpiresByItself(t *testing.T) {
 	requireNotice(t, dashboard, "Could not save the layout.")
 }
 
-// noticeOperations is a dashboard whose operations cannot reach a daemon: each
-// one reports back at once, and the test puts the daemon's answer in its place.
-func noticeOperations(t *testing.T) *dashboardContext {
-	t.Helper()
-	file := filepath.Join(t.TempDir(), "file")
-	if err := os.WriteFile(file, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("MJ_DATA_DIR", filepath.Join(file, "data"))
-	// The clipboard is not there to be read either.
-	t.Setenv("DISPLAY", "")
-	t.Setenv("WAYLAND_DISPLAY", "")
+// noticeOperations is a dashboard that can start operations. In a test under
+// rerunWithoutDaemon each one reports back at once, and the test puts the
+// daemon's answer in its place.
+func noticeOperations() *dashboardContext {
 	updates := async.NewUnbounded[dashboardIoUpdate]()
 	tracker, _ := client.NewCriticalOperationTracker()
 	c := &dashboardContext{
@@ -188,7 +178,7 @@ func noticeOperations(t *testing.T) *dashboardContext {
 // for the wizard that asked. A newer notice stays, also when it reads the same
 // because a second operation of the kind set it.
 func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
-	if rerunInIsolatedChild(t, "MJ_TEST_ENDED_OPERATION_CHILD") {
+	if rerunWithoutDaemon(t, "MJ_TEST_ENDED_OPERATION_CHILD") {
 		return
 	}
 	launch := tui.DashboardActionCreateSession{WorkspaceID: core.DefaultWorkspaceID, TargetTemplateID: "podman", BundleID: "hel"}
@@ -312,7 +302,7 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 	} {
 		for _, newer := range []string{"nothing newer", "another report", "the same operation again"} {
 			t.Run(test.name+"/"+newer, func(t *testing.T) {
-				c := noticeOperations(t)
+				c := noticeOperations()
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
 				if test.open != nil {
@@ -360,7 +350,7 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 // does that of its cancellation, which lasts until the suspension ends. The
 // daemon's answer to the cancellation only says that it was asked.
 func TestARefusedSuspensionTakesItsProgressDown(t *testing.T) {
-	if rerunInIsolatedChild(t, "MJ_TEST_REFUSED_SUSPENSION_CHILD") {
+	if rerunWithoutDaemon(t, "MJ_TEST_REFUSED_SUSPENSION_CHILD") {
 		return
 	}
 	for _, test := range []struct {
@@ -374,7 +364,7 @@ func TestARefusedSuspensionTakesItsProgressDown(t *testing.T) {
 		{name: "cancelled, other notice", cancel: true, progress: "Cancelling suspending for First…", other: "Copied."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			c := noticeOperations(t)
+			c := noticeOperations()
 			c.controller.State.Sessions.Insert("session-1", core.SessionRecord{ID: "session-1", Title: "First"})
 			ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
 			defer stop()
@@ -418,7 +408,7 @@ func TestARefusedSuspensionTakesItsProgressDown(t *testing.T) {
 // wait goes when the feed does, though the wizard that asked has closed.
 func TestTheWaitForTheRuntimeViewTakesItsNoticeDown(t *testing.T) {
 	for _, other := range []string{"", "Copied."} {
-		c := noticeOperations(t)
+		c := noticeOperations()
 		bundle := core.ProjectBundle{PrimaryRepo: "fresh"}
 		c.applyDashboardIoUpdate(dashboardIoUpdateCreatedBundle{requestID: 7, created: createdBundleUpdate{bundleID: "fresh", bundle: bundle}})
 		requireNotice(t, c.dashboard, "Saved; waiting for the runtime view…")
