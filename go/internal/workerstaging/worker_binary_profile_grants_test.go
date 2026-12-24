@@ -69,7 +69,7 @@ func TestProfilePathGrantsStayOnTheProfilesOwnMachine(t *testing.T) {
   "timeout": {env:TIMEOUT},
   "permission": {
     "read": {"*": "ask", "/tmp/*": "allow", "src/*": "allow", "~/.ssh/*": "deny"},
-    "external_directory": {"$HOME/share/*": "allow", "local:C:/data/*": "allow", "{env:HOME}/x/*": "allow"},
+    "external_directory": {"$HOME/share/*": "allow", "local:C:/data/*": "allow", "{env:DATA_DIR}/*": "allow", "/maybe/*": "{env:ACCESS}"},
     "bash": {"cat /tmp/*": "allow"},
     "edit": "allow",
   },
@@ -88,7 +88,7 @@ func TestProfilePathGrantsStayOnTheProfilesOwnMachine(t *testing.T) {
   "timeout": {env:TIMEOUT},
   "permission": {
     "read": {"*": "ask", "src/*": "allow", "~/.ssh/*": "deny"},
-    "external_directory": {},
+    "external_directory": { "/maybe/*": "{env:ACCESS}"},
     "bash": {"cat /tmp/*": "allow"},
     "edit": "allow",
   },
@@ -101,7 +101,7 @@ func TestProfilePathGrantsStayOnTheProfilesOwnMachine(t *testing.T) {
   "agents": {"plan": {"permissions": []}},
   "mode": {"plan": {"permission": {"patch": {}}}}
 }
-`, []string{"$HOME/share/*", "/data/*", "/out/*", "/patches/*", "/tmp/*", "local:C:/data/*", "{env:HOME}/x/*", "~/plans/*"},
+`, []string{"$HOME/share/*", "/data/*", "/out/*", "/patches/*", "/tmp/*", "local:C:/data/*", "{env:DATA_DIR}/*", "~/plans/*"},
 		},
 		{
 			"Antigravity settings", core.HarnessKindAntigravity, "antigravity-cli/settings.json",
@@ -117,9 +117,9 @@ func TestProfilePathGrantsStayOnTheProfilesOwnMachine(t *testing.T) {
 		},
 		{
 			"Copilot", core.HarnessKindCopilot, "settings.json",
-			`{"sandbox":{"userPolicy":{"filesystem":{"readwritePaths":["~/cache","./out"],"readonlyPaths":["/ro"],"deniedPaths":["/no"],"platforms":{"linux":{"enumeratePaths":["${HOME}/x"],"deniedPaths":["/no"]}}}}}}`,
+			`{"sandbox":{"userPolicy":{"filesystem":{"readwritePaths":["~/cache","./out"],"readonlyPaths":["/ro"],"deniedPaths":["/no"],"platforms":{"linux":{"enumeratePaths":["${XDG_CACHE_HOME}/x"],"deniedPaths":["/no"]}}}}}}`,
 			`{"sandbox":{"userPolicy":{"filesystem":{"readwritePaths":["./out"],"readonlyPaths":["/ro"],"deniedPaths":["/no"],"platforms":{"linux":{"enumeratePaths":[],"deniedPaths":["/no"]}}}}}}`,
-			[]string{"${HOME}/x", "~/cache"},
+			[]string{"${XDG_CACHE_HOME}/x", "~/cache"},
 		},
 		{
 			"Vibe", core.HarnessKindVibe, "config.toml", `
@@ -198,25 +198,31 @@ pattern = "/etc/**"
 		{
 			"DSH", core.HarnessKindDsh, core.DshSdkProfilePatchPath, `# mine
 - id: cache
-  config: {root: &scratch /scratch}
+  config: {root: &scratch /scratch, roots: &roots [/shared, ./out]}
 - id: sandbox-policy
   config:
     additionalWritableRoots: [&data /data, !!js "process.env.CACHE", *scratch]
+- insert:
+    - id: sandbox-policy
+      config: {additionalWritableRoots: *roots}
 - id: other
   config:
     root: *data
     additionalWritableRoots: [/kept]
 `, `# mine
 - id: cache
-  config: {root: &scratch /scratch}
+  config: {root: /scratch, roots: [/shared, ./out]}
 - id: sandbox-policy
   config:
     additionalWritableRoots: [!!js "process.env.CACHE"]
+- insert:
+    - id: sandbox-policy
+      config: {additionalWritableRoots: [./out]}
 - id: other
   config:
     root: /data
     additionalWritableRoots: [/kept]
-`, []string{"/data", "/scratch"},
+`, []string{"/data", "/scratch", "/shared"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

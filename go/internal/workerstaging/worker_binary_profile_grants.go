@@ -9,7 +9,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -132,15 +131,13 @@ func profileGrantFiles(harness core.HarnessKind, hostOS core.SshHostOs) []profil
 }
 
 // machinePath is whether path names a place on the machine it was written
-// for, whichever system that is, rather than one below a project. The last
-// spelling of a home is OpenCode's.
+// for, whichever system that is, rather than one below a project. A path that
+// starts with a variable counts: Mjolnir gives a session the values of this
+// machine for the variables an OpenCode file names.
 func machinePath(path string) bool {
-	for _, home := range []string{"~", "$HOME", "${HOME}", "{env:HOME}"} {
-		if rest, ok := strings.CutPrefix(path, home); ok && (rest == "" || rest[0] == '/' || rest[0] == '\\') {
-			return true
-		}
-	}
-	return core.IsAbsoluteForSSH(core.SshHostOsPosix, path) || core.IsAbsoluteIncludingUNCForSSH(core.SshHostOsWindows, path)
+	return path == "~" || strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) ||
+		strings.HasPrefix(path, "$") || strings.HasPrefix(path, "{env:") ||
+		core.IsAbsoluteForSSH(core.SshHostOsPosix, path) || core.IsAbsoluteIncludingUNCForSSH(core.SshHostOsWindows, path)
 }
 
 // pathGrants is a list or table of rules in a profile. at is its place, where
@@ -204,17 +201,14 @@ func claudeSandboxPath(key string, entry any) string {
 // are earlier names for edit.
 var opencodePathActions = []string{"read", "edit", "external_directory", "write", "patch", "apply_patch"}
 
-// opencodeReference is text OpenCode replaces, anywhere in the file, with the
-// value of an environment variable before it reads the JSON.
-var opencodeReference = regexp.MustCompile(`\{env:[^}]+\}`)
-
-// omitFromOpencode reads the file with a number in the place of each
-// reference, which is valid both as a value and within a string, and puts the
-// references back afterwards.
+// omitFromOpencode reads a file in which OpenCode replaces every {env:NAME}
+// before it reads the JSON. A number stands in for each reference, which is
+// valid both as a value and within a string, and the references are put back
+// afterwards. A rule whose effect is a reference stays: it may be a denial.
 func omitFromOpencode(data []byte) ([]byte, []string, error) {
 	var references []string
 	number := func(index int) string { return fmt.Sprintf("90817263545%06d", index) }
-	data = opencodeReference.ReplaceAllFunc(data, func(reference []byte) []byte {
+	data = core.OpenCodeEnvironmentReference.ReplaceAllFunc(data, func(reference []byte) []byte {
 		references = append(references, string(reference))
 		return []byte(number(len(references) - 1))
 	})
@@ -454,30 +448,23 @@ func editTOML(omit func(config map[string]any) (omitted []string)) func([]byte) 
 // roots of DSH's sandbox policy. A value DSH computes has a tag of its own and
 // stays.
 func omitDshWritableRoots(data []byte) ([]byte, []string, error) {
-	var document yaml.Node
-	if err := yaml.Unmarshal(data, &document); err != nil {
+	var written yaml.Node
+	if err := yaml.Unmarshal(data, &written); err != nil {
 		return nil, nil, err
 	}
+	// Decoding refuses a node that refers to itself, which has no copy.
+	var values any
+	if err := written.Decode(&values); err != nil {
+		return nil, nil, err
+	}
+	document := withoutAliases(&written)
 	member := func(node *yaml.Node, name string) *yaml.Node {
 		for index := 0; node != nil && node.Kind == yaml.MappingNode && index+1 < len(node.Content); index += 2 {
-			if value := node.Content[index+1]; node.Content[index].Value == name {
-				if value.Kind == yaml.AliasNode {
-					return value.Alias
-				}
-				return value
+			if node.Content[index].Value == name {
+				return node.Content[index+1]
 			}
 		}
 		return nil
-	}
-	// inline replaces the references to a node that is left out with its text.
-	var inline func(node, target *yaml.Node)
-	inline = func(node, target *yaml.Node) {
-		if node.Kind == yaml.AliasNode && node.Alias == target {
-			*node = yaml.Node{Kind: target.Kind, Tag: target.Tag, Style: target.Style, Value: target.Value}
-		}
-		for _, child := range node.Content {
-			inline(child, target)
-		}
 	}
 	var omitted []string
 	var visit func(node *yaml.Node)
@@ -485,18 +472,11 @@ func omitDshWritableRoots(data []byte) ([]byte, []string, error) {
 		if id := member(node, "id"); id != nil && id.Value == "sandbox-policy" {
 			if roots := member(member(node, "config"), "additionalWritableRoots"); roots != nil {
 				roots.Content = slices.DeleteFunc(roots.Content, func(root *yaml.Node) bool {
-					value := root
-					if root.Kind == yaml.AliasNode {
-						value = root.Alias
+					literal := root.Kind == yaml.ScalarNode && root.Tag == "!!str" && machinePath(root.Value)
+					if literal {
+						omitted = append(omitted, root.Value)
 					}
-					if value.Kind != yaml.ScalarNode || value.Tag != "!!str" || !machinePath(value.Value) {
-						return false
-					}
-					omitted = append(omitted, value.Value)
-					if root.Anchor != "" {
-						inline(&document, root)
-					}
-					return true
+					return literal
 				})
 			}
 		}
@@ -504,9 +484,24 @@ func omitDshWritableRoots(data []byte) ([]byte, []string, error) {
 			visit(child)
 		}
 	}
-	visit(&document)
-	output, err := yaml.Marshal(&document)
+	visit(document)
+	output, err := yaml.Marshal(document)
 	return output, omitted, err
+}
+
+// withoutAliases is a copy of node with every alias written out, so that a
+// change to one part of it cannot reach another that shared the text.
+func withoutAliases(node *yaml.Node) *yaml.Node {
+	if node.Kind == yaml.AliasNode {
+		node = node.Alias
+	}
+	written := *node
+	written.Anchor = ""
+	written.Content = make([]*yaml.Node, len(node.Content))
+	for index, child := range node.Content {
+		written.Content[index] = withoutAliases(child)
+	}
+	return &written
 }
 
 // omitCodexPathGrants leaves out every path rule but the denials the target

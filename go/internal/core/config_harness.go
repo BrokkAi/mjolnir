@@ -3564,15 +3564,15 @@ func openCodeEnvironmentRead(home string) openCodeEnvironment {
 	return environment
 }
 
-// openCodeEnvironmentReference matches an `{env:NAME}` substitution.
-var openCodeEnvironmentReference = regexp.MustCompile(`\{env:([^}]+)\}`)
+// OpenCodeEnvironmentReference matches an `{env:NAME}` substitution.
+var OpenCodeEnvironmentReference = regexp.MustCompile(`\{env:([^}]+)\}`)
 
 func (e *openCodeEnvironment) addConfiguration(text string) {
 	configuration, ok := opencodeConfiguration(text)
 	if !ok {
 		return
 	}
-	for _, reference := range openCodeEnvironmentReference.FindAllStringSubmatch(text, -1) {
+	for _, reference := range OpenCodeEnvironmentReference.FindAllStringSubmatch(text, -1) {
 		e.references[reference[1]] = struct{}{}
 	}
 	object, _ := configuration.(map[string]any)

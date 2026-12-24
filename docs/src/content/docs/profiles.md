@@ -811,9 +811,10 @@ to the machine that holds the profile.
 A session on a `bare` runtime on that same machine keeps them. For every other
 runtime (containers, SSH machines and EC2) Mjolnir leaves them out of the
 session's copy of the profile, because the same path there is missing or holds
-something else. This includes paths that start with `~/` or `$HOME`. Your own
-file is not changed. When the session asks for approvals, a notice names the
-paths that were left out; the daemon log always lists them.
+something else. This includes paths that start with `~/` or with a variable,
+such as `$HOME` or OpenCode's `{env:NAME}`. Your own file is not changed. When
+the session asks for approvals, a notice names the paths that were left out;
+the daemon log always lists them.
 
 | Harness | Left out of the session's copy |
 | --- | --- |
@@ -835,6 +836,10 @@ These stay:
   `:workspace_roots`.
 - Rules for commands, even when the command names a path.
 - Copilot's `readonlyPaths`, because they also prevent writes.
+- OpenCode rules whose effect comes from a variable, such as
+  `"/data/*": "{env:ACCESS}"`, because they may deny access.
+- Settings you pass in `[profiles.<id>.environment]`, such as
+  `OPENCODE_CONFIG_CONTENT`. Every runtime gets those as you wrote them.
 - Everything in a Muse or MiniMax Code profile: neither has a setting known to
   allow a path.
 
