@@ -1881,6 +1881,34 @@ func TestSystemGitChildrenCannotStopOnAPrompt(t *testing.T) {
 	}
 }
 
+// Callers read a nonzero status as an answer about the repository, so a
+// repository Git cannot enter must not look like one that has, say, no origin.
+// Git reports both with status 128.
+func TestSystemGitReportsOnlyARepositoryItCannotEnterAsAnError(t *testing.T) {
+	t.Parallel()
+	temp := t.TempDir()
+	plain, file := filepath.Join(temp, "plain"), filepath.Join(temp, "file")
+	if err := os.Mkdir(plain, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	archiveWriteFile(t, file, nil)
+	command := &GitCommand{
+		Arguments: []string{"rev-parse", "--git-dir"},
+		Env:       [][2]string{{"LC_ALL", "C"}, {"GIT_CEILING_DIRECTORIES", temp}},
+	}
+	for _, runner := range []SystemGit{{}, {Context: t.Context()}} {
+		for _, path := range []string{filepath.Join(temp, "missing"), file} {
+			if output, err := runner.Run(path, command); err == nil || !strings.Contains(err.Error(), "cannot change to") {
+				t.Errorf("%s: status %d, error %v", path, output.Status, err)
+			}
+		}
+		output, err := runner.Run(plain, command)
+		if err != nil || output.Status != 128 || !strings.Contains(string(output.Stderr), "not a git repository") {
+			t.Errorf("a directory without a repository: status %d, stderr %q, error %v", output.Status, output.Stderr, err)
+		}
+	}
+}
+
 func TestMetadataSnapshotRequiresGitHeadButOmitsRepositoryContents(t *testing.T) {
 	t.Parallel()
 	repository := t.TempDir()
