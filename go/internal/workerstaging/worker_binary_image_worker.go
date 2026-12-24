@@ -93,7 +93,8 @@ func WorkerInstallForPreparedImage(plan *targets.RetainedContainer, source *core
 		build, carried := ImageWorkerLabel(inspection)
 		return workerInstallForImage(build, carried, func() (string, error) { return WorkerBinaryFor(source, executor) })
 	}
-	output, err := plan.RunInPreparedImage("uname -sm; "+imageWorkerBuildScript, executor)
+	// The first line stays the platform's, even if `uname` prints nothing.
+	output, err := plan.RunInPreparedImage("uname -sm || echo; "+imageWorkerBuildScript, executor)
 	if err != nil {
 		return nil, err
 	}

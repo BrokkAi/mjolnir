@@ -5,13 +5,18 @@ set -eu
 cd "$MJ_TEST_REMOTE"
 printf '%s\n' "$*" | tr '\n' ' ' | cut -c1-135 >>log
 case "$*" in
+    exec*) if [ -f killed ] && [ ! -f replaced ]; then exit 1; fi ;;
+esac
+case "$*" in
+    "container ls "*) echo "source-container $MJ_TEST_NAME" ;;
     "container inspect "*)
         current=source-container
-        running=true
-        if [ -f killed ]; then running=false; fi
-        if [ -f replaced ]; then current=new; running=true; fi
-        echo '[{"Name":"test","Image":"sha256:source","ImageName":"source","HostConfig":{},"Mounts":[],"Id":"'"$current"'","Config":{"Image":"source","Labels":{"dev.mj.managed":"true","dev.mj.session":"'"$MJ_TEST_ID"'","dev.mj.container-upgrade":"'"$(cat replaced 2>/dev/null)"'"}},"State":{"Running":'"$running"'}}]' ;;
+        running=true status=running
+        if [ -f killed ]; then running=false status=exited; fi
+        if [ -f replaced ]; then current=new running=true status=running; fi
+        echo '[{"Name":"test","Image":"sha256:source","ImageName":"source","HostConfig":{},"Mounts":[],"Id":"'"$current"'","Config":{"Image":"source","Labels":{"dev.mj.managed":"true","dev.mj.session":"'"$MJ_TEST_ID"'","dev.mj.container-upgrade":"'"$(cat replaced 2>/dev/null)"'"}},"State":{"Running":'"$running"',"Status":"'"$status"'"}}]' ;;
     "kill "*) touch killed ;;
+    "start "*) rm killed; touch started ;;
     "run --rm "*"uname -sm"*)
         case "$*" in *" --pull=never "*" sha256:target "*) ;; *) exit 1 ;; esac
         case "$MJ_TEST_MODE" in architecture) echo Linux aarch64 ;; *) echo Linux x86_64 ;; esac
@@ -29,7 +34,7 @@ case "$*" in
         echo '{"state":"revoked"}' >launch
         # End at the launch boundary. The random fixture is not executable.
         exit 1 ;;
-    *liveness*) if [ -f replaced ]; then echo dead; else echo alive; fi ;;
+    *liveness*) if [ -f replaced ] || [ -f started ]; then echo dead; else echo alive; fi ;;
     *" stop "*) touch stopped ;;
     *"restore.lock"*) echo x >>restore ;;
     *" inspect "*|inspect*) echo true ;;
@@ -57,7 +62,7 @@ case "$*" in
     "cp "*)
         echo x >>upload
         while [ ! -f release ]; do sleep .02; done
-        [ "$MJ_TEST_MODE" != fail ] || exit 1
+        case "$MJ_TEST_MODE" in fail|committed-upload-error) exit 1 ;; esac
         cp "$2" pin ;;
     *'ln -sfn'*'/opt/mjolnir/mj-worker'*) ln -s source pin ;;
     *mj-worker-promote*)

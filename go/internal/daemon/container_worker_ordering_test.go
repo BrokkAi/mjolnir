@@ -23,7 +23,7 @@ import (
 
 // Hard-won: #1991: the replacement uploaded a worker after stopping the source.
 func TestContainerWorkerUpload(t *testing.T) {
-	for _, mode := range []string{"custom", "release-image", "development-image", "no-host-worker", "architecture", "missing-worker", "recovered", "cancel", "fail", "drain", "config", "restored-link"} {
+	for _, mode := range []string{"custom", "release-image", "development-image", "no-host-worker", "architecture", "missing-worker", "committed", "committed-stopped", "committed-upload-error", "recovered", "cancel", "fail", "drain", "config", "restored-link"} {
 		// The isolated child's filter matches suffixes, so no mode may end with another.
 		t.Run(mode, func(t *testing.T) { checkContainerWorkerUpload(t, mode) })
 	}
@@ -39,6 +39,8 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 	}
 	const id = core.LatchRelaySession
 	recovered := mode == "recovered" || mode == "restored-link"
+	// The previous daemon stopped after the commit. The source still exists.
+	committed := strings.HasPrefix(mode, "committed")
 	// The replacement lacks the worker that its image reported.
 	late := mode == "missing-worker"
 	uploads := mode != "release-image" && mode != "no-host-worker" && mode != "restored-link"
@@ -72,6 +74,7 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 	plan := targets.ContainerUpgradeTestPlan(id)
 	t.Setenv("MJ_TEST_REMOTE", dir)
 	t.Setenv("MJ_TEST_ID", id)
+	t.Setenv("MJ_TEST_NAME", plan.Name)
 	t.Setenv("MJ_TEST_MODE", mode)
 	t.Setenv("MJ_TEST_BUILD", core.WorkerBuildID())
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
@@ -108,9 +111,12 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 			must(os.Remove(path("hel")))
 		}
 	}
+	if mode == "committed-stopped" {
+		write("killed", "")
+	}
 	_, err = store.BeginContainerUpgrade(id, plan.OperationID, new(atomic.Bool), plan, nil)
 	must(err)
-	if recovered {
+	if recovered || committed {
 		commit, err := store.TryCommitContainerUpgrade(id, plan.OperationID, nil)
 		must(err)
 		if !commit.IsCommitted() {
@@ -147,7 +153,7 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 		waitForUploadWithoutHandoffAdmission(t)
 		saved, err := store.LoadSessionRestart(id)
 		must(err)
-		if saved == nil || saved.OperationID != plan.OperationID || (saved.Phase == store.SessionRestartPhaseRecreatingContainer) != (recovered || late) || saved.ContainerUpgrade.ControlStateRestored != (recovered || late) {
+		if saved == nil || saved.OperationID != plan.OperationID || (saved.Phase == store.SessionRestartPhaseRecreatingContainer) != (recovered || late || committed) || saved.ContainerUpgrade.ControlStateRestored != (recovered || late) {
 			t.Fatalf("wrong intent during upload: %+v", saved)
 		}
 	}
@@ -171,7 +177,7 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 		}
 	}
 	write("release", "")
-	aborted := mode == "cancel" || mode == "fail"
+	aborted := mode == "cancel" || mode == "fail" || mode == "committed-upload-error"
 	if !aborted && mode != "restored-link" {
 		wait("promote")
 		if len(gate.ForegroundReservationLabels(id)) == 0 {
@@ -190,7 +196,11 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 		if exists("stopped") || exists("killed") || exists("promote") || exists("replaced") || exists("start") {
 			t.Fatal("source disturbed")
 		}
-		if mode == "cancel" && saved != nil || mode == "fail" && (saved == nil || saved.Phase != store.SessionRestartPhaseStopping) {
+		phase := store.SessionRestartPhaseStopping
+		if committed {
+			phase = store.SessionRestartPhaseRecreatingContainer
+		}
+		if mode == "cancel" && saved != nil || mode != "cancel" && (saved == nil || saved.Phase != phase) {
 			t.Fatalf("unexpected intent %+v", saved)
 		}
 		return
@@ -219,6 +229,9 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 		count("replace", 0)
 	} else {
 		count("replace", 1)
+	}
+	if mode == "committed-stopped" && !exists("started") {
+		t.Error("the stopped source was not started for preparation")
 	}
 	count("restore", 1)
 	count("start", 1)

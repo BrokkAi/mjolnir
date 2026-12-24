@@ -82,9 +82,6 @@ func (c *Controller) UpgradeContainerWorker(ctx context.Context, admission *core
 	if worker.Prepared != nil && worker.Prepared.Err != nil {
 		return worker.Prepared.Err
 	}
-	if !recovering && worker.Prepared == nil {
-		return worker.Request
-	}
 	record := c.State.Sessions.GetShared(sessionID)
 	if record == nil {
 		return errors.New("session missing")
@@ -165,6 +162,11 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 			if _, err := targets.EnsureRecoveryTargetRunning(executor, recovery); err != nil {
 				return false, err
 			}
+		}
+		// Prepare while the source can still run, also when a previous daemon
+		// committed the upgrade and stopped. Staging needs a running container.
+		if worker.Prepared == nil {
+			return false, worker.Request
 		}
 		liveness, err := workerstaging.ProbeWorkerLiveness(executor, backend, sessionID, root)
 		if err != nil {
