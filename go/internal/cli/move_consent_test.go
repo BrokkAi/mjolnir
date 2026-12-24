@@ -11,7 +11,9 @@ import (
 
 // The daemon refuses a Move whose preparation carries other consent than it
 // was submitted with, and files can change while a person answers. So every
-// answer must reach a new preparation, and no question may be asked twice.
+// answer must reach a new preparation, and no question may be asked twice. What
+// the command then says about the checkout must match the answers.
+// Hard-won: #2570: after a yes to discarding untracked files, Move said they would be copied into the container
 func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 	path := func(name string) core.UntrackedPath {
 		return core.UntrackedPath{Checkout: core.DefaultCheckoutKey(), Path: name}
@@ -33,6 +35,12 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 	blocked.Blockers = []core.SuspendBlocker{{Kind: "dirty_submodule", Paths: []string{"vendor/module"}, Remedy: "commit or discard the changes in vendor/module"}}
 	raw := both
 	raw.Raw = true
+	managed := core.RawConversionPreview{
+		Checkout: "/work/repo", Destination: "/workspace/session-1/repo", DefaultBranch: "main",
+		FetchURL: "https://github.com/example/repo.git", UntrackedFiles: 3, UntrackedBytes: 2_621_440,
+	}
+	kept := managed
+	kept.StagedFiles, kept.UnstagedFiles, kept.UntrackedFiles, kept.HostCheckoutRetained = 1, 2, 1, true
 	discard, abort := core.SuspendConsent{DiscardUntracked: true}, core.SuspendConsent{AbortOperations: true}
 
 	var golden strings.Builder
@@ -43,6 +51,8 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 		answers string
 		fails   bool
 		lost    bool // the last preparation finds the source gone
+		// converts is the local checkout the Move turns into a container workspace.
+		converts *core.RawConversionPreview
 	}{
 		{name: "untracked, accepted, and another file appears", finds: []*core.SuspendPreflight{&untracked, &more}, answers: "y"},
 		{name: "untracked, declined", finds: []*core.SuspendPreflight{&untracked}, answers: "n"},
@@ -56,6 +66,8 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 		{name: "--discard-untracked", given: discard, finds: []*core.SuspendPreflight{&untracked}},
 		{name: "--abort-operation", given: abort, finds: []*core.SuspendPreflight{&both, &both}, answers: "y"},
 		{name: "raw checkout", finds: []*core.SuspendPreflight{&raw}},
+		{name: "a managed checkout moves into a container", finds: []*core.SuspendPreflight{&untracked, &untracked}, answers: "y", converts: &managed},
+		{name: "a raw checkout moves into a container", finds: []*core.SuspendPreflight{&raw}, converts: &kept},
 		{name: "in place", finds: []*core.SuspendPreflight{nil}},
 	} {
 		fmt.Fprintf(&golden, "=== %s ===\n", tc.name)
@@ -73,6 +85,7 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 				Selection:              core.MoveSelection{SessionID: "session-1", Consent: consent},
 				SourceTargetTemplateID: "podman",
 				SuspendPreflight:       found,
+				Conversion:             tc.converts,
 			}
 			if tc.lost && len(finds) == 0 {
 				preparation.SourceUnavailable = true
@@ -102,6 +115,7 @@ func TestGoldenInteractiveMoveAsksOnceForWhatItWouldLose(t *testing.T) {
 		case err != nil:
 			fmt.Fprintf(&golden, "failed: %s\n\n", err)
 		default:
+			golden.WriteString(moveConversionText(&settled))
 			consent := settled.Selection.Consent
 			fmt.Fprintf(&golden, "submitted: discard %t, abort %t\n\n", consent.DiscardUntracked, consent.AbortOperations)
 		}

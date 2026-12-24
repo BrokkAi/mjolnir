@@ -118,6 +118,28 @@ submitted: discard true, abort true
 === raw checkout ===
 submitted: discard false, abort false
 
+=== a managed checkout moves into a container ===
+4 untracked items will not be kept
+  scratch.txt
+  evil name.txt
+  vendor/tool (nested repository)
+  stash 01234567 (WIP)
+Keep directory contents to discard (at least 12.0 MB):
+  Loose files in .mj/keep
+Discard all untracked files, nested repositories and stashes across this session (all repositories and linked worktrees), and any keep files this Move does not carry, including unreadable or newly changed files? [y/N] y
+Clone https://github.com/example/repo.git (default branch main) into /workspace/session-1/repo on a detached head; push to https://github.com/example/repo.git.
+3 untracked items will not be copied into the container and will be lost.
+Ignored files such as build output, .env, and node_modules will not be copied.
+submitted: discard true, abort false
+
+=== a raw checkout moves into a container ===
+Clone https://github.com/example/repo.git (default branch main) into /workspace/session-1/repo on a detached head; push to https://github.com/example/repo.git.
+Staged (1) and unstaged (2) changes will be copied into the container.
+1 untracked item will not be copied into the container. It stays in the original checkout.
+Ignored files such as build output, .env, and node_modules will not be copied.
+/work/repo stays on this machine and will no longer track this session. Edits made in the container do not come back automatically; push the branch or move the session back.
+submitted: discard false, abort false
+
 === in place ===
 submitted: discard false, abort false
 

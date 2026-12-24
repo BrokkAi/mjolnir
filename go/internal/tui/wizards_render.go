@@ -1003,9 +1003,9 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		}
 	}
 	if conversion := view.conversion; conversion != nil && moving {
-		lines = append(lines, blank, chat.RawLine(conversion.SummaryLine()))
+		lines = append(lines, blank, chat.RawLine(conversion.SummaryLine()), blank)
 		for _, line := range conversion.WarningLines() {
-			lines = append(lines, blank, chat.StyledLine(line, warning))
+			lines = append(lines, chat.StyledLine(line, warning))
 		}
 	}
 	if moving {

@@ -511,15 +511,16 @@ stopped, and asks you to confirm it:
 - how many commits are not on the remote yet, because those travel inside the
   checkpoint;
 - staged and unstaged changes to tracked files, which travel with that Git state;
-- that untracked files and Git-ignored files are not kept;
+- that untracked files and Git-ignored files are not copied;
 - whether the checkout stays behind on this machine.
 
 What travels is the checkout's Git state: commits on no remote branch, staged
 and unstaged changes to tracked files, and linked worktrees inside the
 checkout. `$MJ_KEEP_DIR` travels when the session is moved to another machine;
-suspend does not save it. Untracked files are lost unless they are `git add`ed
-first. Git-ignored files—build output, `.env` files, `node_modules`—are never
-kept, and anything outside the checkout stays behind. Install steps and files
+suspend does not save it. Untracked files do not travel unless they are
+`git add`ed first. They stay in your own checkout, and are lost with a managed
+clone or worktree. Git-ignored files—build output, `.env` files,
+`node_modules`—never travel, and anything outside the checkout stays behind. Install steps and files
 elsewhere on the host are not migrated. An in-place move keeps the environment,
 so those files stay on disk.
 
@@ -605,8 +606,9 @@ automatically.
 
 Moving a local session into a container shows the same preview and warnings
 that [resuming one](#resume-a-local-session-into-a-container) does: the remote
-that is cloned, the branch, the unpushed commits, the uncommitted files that are
-copied in, and whether the checkout stays behind. `mj move` prints those lines
+that is cloned, the branch, the unpushed commits, the staged and unstaged
+changes that are copied in, the untracked files that are not, and whether the
+checkout stays behind. `mj move` prints those lines
 before its prompt, and with `--yes` as well.
 
 The viewer keeps the source workspace's resource sizing and attached

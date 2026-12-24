@@ -575,3 +575,29 @@ it('shows captured checkout details without live counts', () => {
   expect(screen.queryByText('Unpushed commits')).not.toBeInTheDocument();
   expect(screen.queryByText('Host checkout retained')).not.toBeInTheDocument();
 });
+
+// Hard-won: #2570: the preview said that untracked files are copied into the container
+it('says which uncommitted work a converted checkout loses', () => {
+  const warnings = (preview: Partial<RawConversionPreview>) => {
+    const { container, unmount } = render(<Preview preview={{ ...CONVERSION, unpushed_commits: 0, ...preview }} />);
+    const text = [...container.querySelectorAll('p.text-xs')].map(line => line.textContent);
+    unmount();
+    return text;
+  };
+  const staysHere =
+    '/home/me/app stays on this machine but stops tracking this session. Push the branch or move the session back to bring changes home.';
+  const copied = 'Staged and unstaged changes are copied into the container.';
+  const ignored = 'Ignored files such as build output, .env, and node_modules are not copied.';
+
+  expect(warnings({})).toEqual([
+    copied,
+    'Untracked files are not copied. They stay in the original checkout.',
+    ignored,
+    staysHere,
+  ]);
+  expect(warnings({ staged_files: 0, unstaged_files: 0, host_checkout_retained: false })).toEqual([
+    'Untracked files are not copied and will be lost.',
+    ignored,
+  ]);
+  expect(warnings({ untracked_files: 0 })).toEqual([copied, ignored, staysHere]);
+});
