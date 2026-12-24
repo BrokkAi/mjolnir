@@ -174,6 +174,9 @@ func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *Worker
 			if err := clearSubagentAutoSuspendAndParkedAt(tx, sessionID); err != nil {
 				return struct{}{}, err
 			}
+			if err := releaseWokenMoveSource(tx, sessionID); err != nil {
+				return struct{}{}, err
+			}
 		}
 		if destination != nil {
 			if err := updateMovedSettings(tx, sessionID, parkedSourceOf(destination)); err != nil {
@@ -182,6 +185,30 @@ func beginWorkerRestartFor(ctx context.Context, sessionID string, intent *Worker
 		}
 		return struct{}{}, tx.Commit()
 	})
+	return err
+}
+
+// releaseWokenMoveSource ends a finished Move's hold on the source this wake
+// puts back into service. A running Move is not finished with its capture; an
+// in-place Move, whose destination this wake may be starting, holds none; and
+// a destination still admitting its queue reads it from the generation.
+func releaseWokenMoveSource(tx Queryer, sessionID string) error {
+	operation, err := loadMoveOperationWith(tx, sessionID)
+	if err != nil || operation == nil || operation.IsActive() || !operation.HoldsSourceEnvironment() {
+		return err
+	}
+	return releaseMoveSource(tx, operation)
+}
+
+// releaseMoveSource drops what a Move captured from a source that goes back
+// into service in this transaction. The capture is older than anything the
+// source does from here on, so no retry may restore it.
+func releaseMoveSource(tx Queryer, operation *core.MoveOperation) error {
+	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindSourceReleased})
+	if err := saveMoveOperationWith(tx, operation); err != nil {
+		return err
+	}
+	_, err := tx.Exec("DELETE FROM session_suspend_generations WHERE session_id=?1", operation.Selection.SessionID)
 	return err
 }
 

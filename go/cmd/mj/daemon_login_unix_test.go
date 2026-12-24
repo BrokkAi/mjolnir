@@ -150,8 +150,15 @@ import os, socket, subprocess
 # Say who started this helper. The login's own Node probe is the login's to
 # stop; the daemon probes Node too wherever it asks the Claude CLI for usage
 # (macOS), and those are the daemon's.
-parent = subprocess.run(['ps', '-o', 'pid=,ppid=,pgid=,command=', '-p', str(os.getppid())],
-                        capture_output=True, text=True).stdout.strip()
+def process(pid):
+    return subprocess.run(['ps', '-o', 'pid=,ppid=,pgid=,command=', '-p', str(pid)],
+                          capture_output=True, text=True).stdout.strip()
+parent = process(os.getppid())
+# A probe runs under a guard (core.CaptureUntilOwnerExits), whose parent is the
+# process that asked for it.
+fields = parent.split()
+if len(fields) >= 4 and fields[3] == 'mj-child-guard':
+    parent = process(fields[1])
 owner = 'login' if ' login ' in parent + ' ' else 'other'
 open({trace}, 'a').write('helper pid=%d pgid=%d owner=%s parent: %s\n' % (os.getpid(), os.getpgid(0), owner, parent))
 s = socket.create_connection(('127.0.0.1', {port}))
