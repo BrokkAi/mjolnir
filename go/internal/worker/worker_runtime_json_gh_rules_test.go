@@ -544,10 +544,17 @@ func scriptedProvider(listener net.Listener, scripts map[string][]jsonGhRulesScr
 			messages, _ := request["messages"].([]any)
 			user := 0
 			for index := len(messages) - 1; index >= 0; index-- {
-				if message, ok := messages[index].(map[string]any); ok && message["role"] == "user" {
-					user = index
-					break
+				message, ok := messages[index].(map[string]any)
+				if !ok || message["role"] != "user" {
+					continue
 				}
+				// OpenCode 2.5.1 reports a changed AGENTS.md in a user
+				// message of its own, which starts no new script.
+				if content, _ := message["content"].(string); strings.HasPrefix(content, "<system-update>") {
+					continue
+				}
+				user = index
+				break
 			}
 			text := ""
 			if user < len(messages) {
