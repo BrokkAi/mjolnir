@@ -223,7 +223,10 @@ type NewWizard struct {
 	// attached-directory validation, then network source resolution.
 	remotePreflightInFlight bool
 	remotePreflightError    *string
-	form                    chat.Dialog[WizardControl]
+	// pathCheck is the PathInputContext of the path check this draft waits for,
+	// empty for none. Only that check's answer counts.
+	pathCheck string
+	form      chat.Dialog[WizardControl]
 }
 
 // profilePicker owns the provider and account choice shared by Create and Move.
@@ -665,6 +668,7 @@ func (w *NewWizard) equal(other *NewWizard) bool {
 		wizardOptionalStringsEqual(w.sizingError, other.sizingError) &&
 		w.resourceEditor.Equal(&other.resourceEditor) &&
 		wizardRemoteRepositoriesEqual(w.remoteRepositories, other.remoteRepositories) &&
+		w.pathCheck == other.pathCheck &&
 		w.remotePreflightInFlight == other.remotePreflightInFlight &&
 		wizardOptionalStringsEqual(w.remotePreflightError, other.remotePreflightError)
 }
@@ -1027,7 +1031,9 @@ type ResumeWizard struct {
 	sizingError        *string
 	resourceEditor     ResourceEditor
 	discardQueue       bool
-	form               chat.Dialog[WizardControl]
+	// pathCheck is as in NewWizard.
+	pathCheck string
+	form      chat.Dialog[WizardControl]
 }
 
 // equal is Rust's PartialEq for ResumeWizard: every field but the form.
@@ -1041,6 +1047,7 @@ func (w *ResumeWizard) equal(other *ResumeWizard) bool {
 		reflect.DeepEqual(w.preparation, other.preparation) &&
 		w.preparing == other.preparing &&
 		wizardOptionalEqual(w.preparationRequestID, other.preparationRequestID) &&
+		w.pathCheck == other.pathCheck &&
 		wizardOptionalStringsEqual(w.preflightError, other.preflightError) &&
 		w.preparationError == other.preparationError &&
 		w.step == other.step &&

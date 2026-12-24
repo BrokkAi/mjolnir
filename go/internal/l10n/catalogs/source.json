@@ -7062,6 +7062,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "Could not repair Git tracking: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Could not report dashboard input: %v": {
       "in": [
         "internal/cli/dashboard_auto_afk.go"

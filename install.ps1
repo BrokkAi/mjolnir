@@ -95,9 +95,28 @@ function Install-MjBinaries($binaries, [string] $installDir) {
     New-Item -ItemType Directory -Path $installDir -Force | Out-Null
     # The lock file of mj's own updater (updateLockName), which also leaves it
     # in place. It is shared, so that an updater can open it and wait as well.
-    $lock = [IO.File]::Open((Join-Path $installDir '.mj-self-update.lock'), 'OpenOrCreate', 'ReadWrite', 'ReadWrite, Delete')
+    $path = Join-Path $installDir '.mj-self-update.lock'
+    $refused = $null
     try {
-        Wait-MjInstallLock $lock
+        $lock = [IO.File]::Open($path, 'OpenOrCreate', 'ReadWrite', 'ReadWrite, Delete')
+    } catch [UnauthorizedAccessException] {
+        # The file can be read-only or another user's (#2526). It is only
+        # locked, so reading is enough.
+        if (-not [IO.File]::Exists($path)) { throw }
+        $refused = "$($_.Exception.GetBaseException().Message) If no install or update is running, the owner of the directory can delete this file."
+        try {
+            $lock = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete')
+        } catch {
+            throw "cannot open ${path} to read: $($_.Exception.GetBaseException().Message) Nor to write: $refused"
+        }
+    }
+    try {
+        try {
+            Wait-MjInstallLock $lock
+        } catch {
+            if ($refused) { throw "cannot lock ${path}: $($_.Exception.GetBaseException().Message) Opened read-only: $refused" }
+            throw
+        }
         Update-MjBinaries $binaries $installDir
     } finally {
         $lock.Dispose()
