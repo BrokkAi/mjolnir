@@ -86,7 +86,10 @@ type ChatIoUpdateEarlierMessages struct {
 type ChatIoUpdateTranscriptHistory struct {
 	Items   []*core.TranscriptItem
 	Entries []core.ChatEntry
-	Err     error
+	// Again is whether this was the second conversion, which only had to
+	// convert what changed during the first.
+	Again bool
+	Err   error
 }
 
 type ChatIoUpdateToolDiffstats struct {
@@ -153,7 +156,7 @@ func spawnTranscriptHistory(items []*core.TranscriptItem, frontier uint64, previ
 		entries, err := core.SpawnBlocking(func() []core.ChatEntry {
 			return client.TranscriptEntriesReusing(items, frontier, previous)
 		}).Join(context.Background())
-		update := ChatIoUpdateTranscriptHistory{Items: items, Entries: entries}
+		update := ChatIoUpdateTranscriptHistory{Items: items, Entries: entries, Again: previous != nil}
 		if err != nil {
 			update = ChatIoUpdateTranscriptHistory{Err: fmt.Errorf("history conversion task failed: %w", err)}
 		}
@@ -189,7 +192,7 @@ func applyChatIoUpdate(chat *ChatState, update ChatIoUpdate) {
 			chat.SetNotice(l10n.F("Earlier messages failed to load: %v", update.Err))
 			break
 		}
-		chat.spliceTranscriptHistory(update.Items, update.Entries)
+		chat.spliceTranscriptHistory(update)
 	case ChatIoUpdateToolDiffstats:
 		chat.applyDiffstats(update.Item, update.Diffstats, update.Err)
 	case ChatIoUpdateLinkOpenFailed:

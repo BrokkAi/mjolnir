@@ -1495,15 +1495,16 @@ func (s *ChatState) invalidateRenderCache() {
 }
 
 // spliceTranscriptHistory puts the history converted off the event loop in
-// front of the entries this view opened with. items is what was converted. If
-// that is no longer the pending history, nothing happens: the caller converts
-// again, reusing the entries whose items did not change.
-func (s *ChatState) spliceTranscriptHistory(items []*core.TranscriptItem, converted []core.ChatEntry) {
-	if len(s.pendingHistory) == 0 || !slices.Equal(items, s.pendingHistory) {
+// front of the entries this view opened with. If the pending history changed
+// during the first conversion, nothing happens: the caller converts again,
+// reusing the entries whose items did not change. The second conversion is
+// always used, so a history that keeps changing still arrives. What changed
+// during it is converted here, as any update of a loaded entry is.
+func (s *ChatState) spliceTranscriptHistory(converted ChatIoUpdateTranscriptHistory) {
+	if len(s.pendingHistory) == 0 || !converted.Again && !slices.Equal(converted.Items, s.pendingHistory) {
 		return
 	}
-	// Every item is unchanged, so this only brings the update cursors forward.
-	history := client.TranscriptEntriesReusing(items, s.latestSeq, converted)
+	history := client.TranscriptEntriesReusing(s.pendingHistory, s.latestSeq, converted.Entries)
 	s.pendingHistory = nil
 	s.entries = append(history, s.entries...)
 	client.ApplyEntryListRules(s.entries, s.pendingElicitations)

@@ -1996,3 +1996,63 @@ func TestRowEstimatesFollowEveryTranscriptChangeAndOutliveTheOthers(t *testing.T
 		t.Fatalf("one new message measured the entries at %v", measured)
 	}
 }
+
+func TestOlderHistoryArrivesWhileOneOfItsMessagesKeepsChanging(t *testing.T) {
+	for _, step := range []struct {
+		name string
+		// top is the item the reader is at.
+		top int
+	}{
+		{name: "reading a loaded message", top: TailSeedItems + 21},
+		{name: "reopened at an older message", top: 1},
+		{name: "reopened at the changing message", top: 5},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			session := longMaterializedSession(2 * uint64(TailSeedItems))
+			fixture := client.NewReplacementSessionTestFixture(session.SessionID, 12)
+			fixture.ReplacementView.SendReplace(managedView(*session))
+			handle, err := fixture.Control.Session(context.Background(), session.SessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			active := activeOpenChat(t, handle, nil, fixture.Control, SessionHeaderIdentity{}, "")
+			top := session.Transcript[step.top].StableID
+			saved := ChatStateFromMaterialized(session, nil, nil)
+			saved.setAnchor(TranscriptAnchorRow{Entry: step.top, Row: 0})
+			active.RestoreTranscriptPosition(saved.TranscriptPosition())
+
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			conversions := 0
+			for len(active.pendingHistory) > 0 {
+				update, ok := active.chatIo.Recv(ctx)
+				if !ok {
+					t.Fatal("the older history never arrived")
+				}
+				if _, history := update.(ChatIoUpdateTranscriptHistory); history {
+					if conversions++; conversions > 2 {
+						t.Fatal("the older history was converted a third time")
+					}
+					// The message changes after every conversion, before its
+					// result is applied.
+					changing := session.Transcript[5]
+					session.Transcript = slices.Clone(session.Transcript)
+					session.Transcript[5] = agentMessageItem(changing.StableID, changing.Position, fmt.Sprintf("version %d", conversions))
+					session.AppliedEventOrdinal++
+					active.ApplyMaterialized(session, nil, nil)
+				}
+				active.applyIoUpdate(update)
+			}
+			if !chatEntriesEqual(t, active.entries, client.MaterializedChatEntries(session)) {
+				t.Fatal("the entries do not match the transcript")
+			}
+			if rows := drawnTranscript(active.ChatState, 60, 24); shows(rows, "Loading") {
+				t.Fatalf("the view still waits for history:\n%s", strings.Join(rows, "\n"))
+			}
+			anchor, ok := active.anchor.(TranscriptAnchorRow)
+			if !ok || *active.entries[anchor.Entry].StableID != top {
+				t.Fatalf("anchor %#v, want %s", active.anchor, top)
+			}
+		})
+	}
+}
