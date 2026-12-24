@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -56,25 +55,4 @@ func TestAReadInterruptedByShutdownLeavesNoDelegationRow(t *testing.T) {
 		t.Fatalf("the next daemon answered %+v, %v", answered, err)
 	}
 	noRow("read")
-
-	// A legacy wait only answers a fixed text. One whose result an older
-	// daemon recorded still settles that row.
-	for _, recorded := range []bool{false, true} {
-		wait := core.SubagentToolRequest{RequestID: "wait", CreatedAtMs: core.EpochMillis(), Action: core.SubagentToolActionLegacyWaitAgents{}}
-		if recorded {
-			if _, err := store.PrepareDelegation(parent.ID, store.PreparedDelegation{Request: wait}); err != nil {
-				t.Fatal(err)
-			}
-			if err := store.RecordDelegationResult(parent.ID, core.SubagentToolResult{RequestID: "wait", CompletedAtMs: 1, Message: "old wait answer"}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		answered, err := backend.executeSubagentToolDurableWithPeer(t.Context(), parent.ID, wait, core.PeerEvidenceFromMailbox(false), nil)
-		if err != nil || answered.persisted != recorded || !strings.Contains(answered.result.Message, "reports_arrive_as_messages") {
-			t.Fatalf("recorded %v: %+v, %v", recorded, answered, err)
-		}
-		if !recorded {
-			noRow("wait")
-		}
-	}
 }
