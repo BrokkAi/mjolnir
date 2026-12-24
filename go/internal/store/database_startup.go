@@ -696,19 +696,60 @@ func loadStartupGroupWith(conn Queryer, sessionID string, groupID *string) ([]St
 	return deliveries, nil
 }
 
+// SetStartupDeliveryAccepted records that the worker has a step, at ordinal
+// when it took a turn. What follows from that commits with it: the draft a
+// prompt was typed into is cleared, and a child's prompt is the turn its
+// parent waits for. An error therefore changed nothing and the caller can ask
+// again, while a step that is already accepted is left as it is, so nothing
+// is applied to what came after.
 func SetStartupDeliveryAccepted(commandID string, ordinal *uint64) error {
 	_, err := submitDatabaseWrite("record startup acceptance", func(connection *Connection) (struct{}, error) {
-		changed, err := startupRowsAffected(connection.Exec("UPDATE startup_steps SET phase='accepted',accepted_ordinal=?2,error=NULL WHERE command_id=?1 AND phase IN ('delivering','accepted')",
-			commandID, startupOptionalOrdinal(ordinal)))
+		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
 			return struct{}{}, err
 		}
-		if changed != 1 {
-			return struct{}{}, errors.New("startup delivery disappeared")
+		defer tx.Rollback()
+		if err := acceptStartupDeliveryWith(tx, commandID, ordinal); err != nil {
+			return struct{}{}, err
 		}
-		return struct{}{}, nil
+		return struct{}{}, tx.Commit()
 	})
 	return err
+}
+
+func acceptStartupDeliveryWith(conn Queryer, commandID string, ordinal *uint64) error {
+	var sessionID, stepJSON, phase string
+	found, err := valuesOptional(conn.QueryRow(`SELECT session_id,step_json,phase FROM startup_steps
+             WHERE command_id=?1 AND phase IN ('delivering','accepted')`, commandID).Scan(&sessionID, &stepJSON, &phase))
+	switch {
+	case err != nil:
+		return err
+	case !found:
+		return errors.New("startup delivery disappeared")
+	case phase == "accepted":
+		return nil
+	}
+	if _, err := conn.Exec("UPDATE startup_steps SET phase='accepted',accepted_ordinal=?2,error=NULL WHERE command_id=?1",
+		commandID, startupOptionalOrdinal(ordinal)); err != nil {
+		return err
+	}
+	if ordinal == nil {
+		return nil
+	}
+	step, err := UnmarshalStartupStep([]byte(stepJSON))
+	if err != nil {
+		return fmt.Errorf("read the accepted startup step: %w", err)
+	}
+	switch step := step.(type) {
+	case StartupStepPrompt:
+		if step.InheritedDraft != nil {
+			return clearSessionDraftInputIfMatchesWith(conn, sessionID, *step.InheritedDraft)
+		}
+	case StartupStepApiPrompt:
+		return recordSubagentPromptWith(conn, sessionID, *ordinal)
+	case StartupStepInstallHandoff, StartupStepPreparedHandoff, StartupStepConfigure, StartupStepSessionMessage:
+	}
+	return nil
 }
 
 func FailStartupGroup(sessionID, groupID, err string) error {

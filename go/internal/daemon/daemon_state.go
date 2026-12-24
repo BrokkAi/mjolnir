@@ -2017,7 +2017,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 		case workerInitial && step.Phase == "delivering":
 			// The child went on without this setting. Proceed to observing
 			// the seeded brief without resubmitting it.
-			return r.acceptStartupStep(ctx, sessionID, step, decoded, retry)
+			return r.acceptStartupStep(ctx, step, retry)
 		}
 		retry.uncertain = true
 		return errors.New("child worker already accepted work; startup rejection held")
@@ -2032,7 +2032,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 		return settleErr
 	}
 	if retry.accepted != nil {
-		return r.acceptStartupStep(ctx, sessionID, step, decoded, retry)
+		return r.acceptStartupStep(ctx, step, retry)
 	}
 	if step.Phase == "rejecting" {
 		// Written by builds that refused a step and settled it separately.
@@ -2148,39 +2148,23 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 	if accepted {
 		retry.accepted.ordinal = &ordinal
 	}
-	return r.acceptStartupStep(ctx, sessionID, step, decoded, retry)
+	return r.acceptStartupStep(ctx, step, retry)
 }
 
 // acceptStartupStep records that the worker has the step, and finishes it.
 // The answer is in retry.accepted until the step's phase holds it.
-func (r *RuntimeState) acceptStartupStep(ctx context.Context, sessionID string, step *store.StartupDelivery, decoded store.StartupStep, retry *startupRetry) error {
+func (r *RuntimeState) acceptStartupStep(ctx context.Context, step *store.StartupDelivery, retry *startupRetry) error {
 	if retry.accepted == nil {
 		retry.accepted = &startupAcceptance{}
 	}
 	ordinal := retry.accepted.ordinal
-	// The draft the prompt was typed into, which would offer it again.
-	var sentDraft *string
-	if prompt, isPrompt := decoded.(store.StartupStepPrompt); isPrompt {
-		sentDraft = prompt.InheritedDraft
-	}
 	if _, err := blocking(ctx, func() (struct{}, error) {
-		if _, isAPIPrompt := decoded.(store.StartupStepApiPrompt); isAPIPrompt && ordinal != nil {
-			if err := store.RecordSubagentPrompt(sessionID, *ordinal); err != nil {
-				return struct{}{}, err
-			}
-		}
-		if sentDraft != nil {
-			if err := store.ClearSessionDraftInputIfMatches(sessionID, *sentDraft); err != nil {
-				return struct{}{}, fmt.Errorf("clear the sent draft: %w", err)
-			}
-		}
 		return struct{}{}, store.SetStartupDeliveryAccepted(step.CommandID, ordinal)
 	}); err != nil {
 		return fmt.Errorf("delivery accepted but settlement failed: %w", err)
 	}
-	if sentDraft != nil {
-		r.publishRevision()
-	}
+	// The session's draft may have been cleared.
+	r.publishRevision()
 	return r.finishStartupStep(ctx, step, "done")
 }
 
