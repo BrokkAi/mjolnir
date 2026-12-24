@@ -7069,6 +7069,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "Could not repair Git tracking: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Could not report dashboard input: %v": {
       "in": [
         "internal/cli/dashboard_auto_afk.go"
@@ -8370,11 +8375,6 @@
     "Earlier messages": {
       "in": [
         "internal/chat/chat_earlier.go"
-      ]
-    },
-    "Earlier messages failed to load: %v": {
-      "in": [
-        "internal/chat/chat_active.go"
       ]
     },
     "Earlier turns were compacted by the native harness.": {
@@ -27441,7 +27441,8 @@
     },
     "transcript projection failed: %s": {
       "in": [
-        "internal/chat/chat_active.go"
+        "internal/chat/chat_active.go",
+        "internal/chat/chat_active_io.go"
       ]
     },
     "transfer route: %s": {

@@ -353,7 +353,7 @@ func TestAGeneratedReviewPromptRendersAsHelsOwnLine(t *testing.T) {
 	session.Transcript = []*core.TranscriptItem{item, typed}
 	session.AppliedEventOrdinal = 2
 
-	entries := client.MaterializedChatEntriesReusing(&session, 0, nil)
+	entries := client.MaterializedChatEntriesReusing(&session, nil)
 	if entries[0].Role != core.ChatRoleSystem {
 		t.Fatalf("role %v", entries[0].Role)
 	}
@@ -362,7 +362,7 @@ func TestAGeneratedReviewPromptRendersAsHelsOwnLine(t *testing.T) {
 	}
 
 	// Rebuilding reuses the entries rather than flipping their roles.
-	again := client.MaterializedChatEntriesReusing(&session, 0, slices.Clone(entries))
+	again := client.MaterializedChatEntriesReusing(&session, slices.Clone(entries))
 	if again[0].Role != core.ChatRoleSystem {
 		t.Fatalf("role %v", again[0].Role)
 	}
@@ -602,7 +602,7 @@ func userTranscriptItem(position uint64, text string) *core.TranscriptItem {
 	}
 }
 
-// fixtureMs: transcript items for the tail-first tests. Every item carries
+// fixtureMs: transcript items for the render cache tests. Every item carries
 // the same timestamps, so entries share a revision and a row cached at one
 // position would be served at any other position the cache still believes
 // in.
@@ -732,53 +732,10 @@ func longMaterializedSession(items uint64) *core.MaterializedSession {
 	return materializedSessionFrom(1, items)
 }
 
-func entryTexts(entries []core.ChatEntry) []string {
-	texts := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		texts = append(texts, entry.Text)
-	}
-	return texts
-}
-
-// convertedHistory is the result of the conversion the view waits for.
-func convertedHistory(chat *ChatState) ChatIoUpdateTranscriptHistory {
-	return ChatIoUpdateTranscriptHistory{
-		Items:   chat.pendingHistory,
-		Entries: client.TranscriptEntriesReusing(chat.pendingHistory, chat.latestSeq, nil),
-	}
-}
-
-// Hard-won: 2b229f70: opening a large session blocked the dashboard for seconds.
-func TestOpeningALongSessionConvertsOnlyTheTail(t *testing.T) {
-	items := uint64(TailSeedItems) + 400
-	session := longMaterializedSession(items)
-
-	chat := ChatStateFromMaterializedTail(session, nil, nil)
-
-	if chat.entries.Len() != TailSeedItems {
-		t.Fatalf("entries %d", chat.entries.Len())
-	}
-	if len(chat.pendingHistory) != 400 {
-		t.Fatalf("unconverted prefix %d", len(chat.pendingHistory))
-	}
-	eager := client.MaterializedChatEntries(session)
-	if !chatEntriesEqual(t, chat.entries.Range(0, chat.entries.Len()), eager[400:]) {
-		t.Fatal("the tail matches the eager conversion")
-	}
-	shortSession := longMaterializedSession(uint64(TailSeedItems))
-	shortChat := ChatStateFromMaterializedTail(shortSession, nil, nil)
-	if len(shortChat.pendingHistory) != 0 {
-		t.Fatalf("unconverted prefix %d", len(shortChat.pendingHistory))
-	}
-	if !chatEntriesEqual(t, shortChat.entries.Range(0, shortChat.entries.Len()), client.MaterializedChatEntries(shortSession)) {
-		t.Fatal("the threshold keeps shorter conversations fully available")
-	}
-}
-
 // Hard-won: 509af374e: grouped completed tools hid open permission requests.
-func TestPermissionMarksFollowOpenRequestsAcrossPrefixSpliceAndRenderCache(t *testing.T) {
+func TestPermissionMarksFollowOpenRequestsAndRenderCache(t *testing.T) {
 	session := longMaterializedSession(uint64(TailSeedItems) + 300)
-	chat := ChatStateFromMaterializedTail(session, nil, nil)
+	chat := ChatStateFromMaterialized(session, nil, nil)
 	tail := strconv.FormatUint((uint64(len(session.Transcript))/6)*6, 10)
 	permission := func(id string) core.ElicitationRequest {
 		request, err := core.ElicitationRequestFromACPParams(
@@ -803,11 +760,8 @@ func TestPermissionMarksFollowOpenRequestsAcrossPrefixSpliceAndRenderCache(t *te
 		}
 		return marked
 	}
-	prefix := convertedHistory(chat)
 	session.PendingElicitations = []core.ElicitationRequest{permission(tail), permission("6")}
 	chat.ApplyMaterialized(session, nil, nil)
-	assertStrings(t, marks(chat), transcript.ToolItemID(tail))
-	applyChatIoUpdate(chat, prefix)
 	assertStrings(t, marks(chat), "tool:6", transcript.ToolItemID(tail))
 	session.PendingElicitations = nil
 	chat.ApplyMaterialized(session, nil, nil)
@@ -850,62 +804,6 @@ func TestPermissionMarksFollowOpenRequestsAcrossPrefixSpliceAndRenderCache(t *te
 		if got := drawnTranscript(chat, 100, 24); !slices.Equal(got, closed) {
 			t.Fatalf("got %#v, want %#v", got, closed)
 		}
-	}
-}
-
-func TestAnUpdateWhileThePrefixIsPendingKeepsTheTailAndStillSplices(t *testing.T) {
-	session := longMaterializedSession(uint64(TailSeedItems) + 300)
-	chat := ChatStateFromMaterializedTail(session, nil, nil)
-	prefix := convertedHistory(chat)
-	pending := len(chat.pendingHistory)
-
-	appended := uint64(len(session.Transcript)) + 1
-	session.Transcript = append(session.Transcript, fixtureUserItem(appended), fixtureAgentItem(appended+1))
-	session.AppliedEventOrdinal = appended + 2
-	chat.ApplyMaterialized(session, nil, nil)
-
-	if len(chat.pendingHistory) != pending {
-		t.Fatalf("unconverted prefix %d, want %d", len(chat.pendingHistory), pending)
-	}
-	if chat.entries.Len() != len(session.Transcript)-pending {
-		t.Fatalf("entries %d", chat.entries.Len())
-	}
-	assertStrings(t, entryTexts(chat.entries.Range(0, chat.entries.Len())), entryTexts(client.MaterializedChatEntries(session)[pending:])...)
-
-	applyChatIoUpdate(chat, prefix)
-	assertStrings(t, entryTexts(chat.entries.Range(0, chat.entries.Len())), entryTexts(client.MaterializedChatEntries(session))...)
-	for index := 1; index < chat.entries.Len(); index++ {
-		if chat.entries.At(index-1).StartSeq >= chat.entries.At(index).StartSeq {
-			t.Fatalf("entries %d and %d are out of order", index-1, index)
-		}
-	}
-}
-
-func TestSplicingThePrefixDropsRenderRowsCachedAtTheOldPositions(t *testing.T) {
-	session := longMaterializedSession(uint64(TailSeedItems) + 120)
-	chat := ChatStateFromMaterializedTail(session, nil, nil)
-	prefix := convertedHistory(chat)
-	// Fill the cache while the entries still stand for the tail only.
-	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: 0}
-	tailTop := drawnTranscript(chat, 60, 24)
-	if !shows(tailTop, "question 121") {
-		t.Fatalf("%#v", tailTop)
-	}
-
-	applyChatIoUpdate(chat, prefix)
-	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: 0}
-	splicedTop := drawnTranscript(chat, 60, 24)
-
-	eager := ChatStateFromMaterialized(session, nil, nil)
-	eager.anchor = TranscriptAnchorRow{Entry: 0, Row: 0}
-	if want := drawnTranscript(eager, 60, 24); !slices.Equal(splicedTop, want) {
-		t.Fatalf("got %#v, want %#v", splicedTop, want)
-	}
-	if !shows(splicedTop, "question 1") {
-		t.Fatalf("%#v", splicedTop)
-	}
-	if shows(splicedTop, "question 121") {
-		t.Fatalf("%#v", splicedTop)
 	}
 }
 
@@ -2063,25 +1961,10 @@ func TestAReopenedTailDoesNotRepeatTheOpeningReveal(t *testing.T) {
 	}
 }
 
-func TestQuestionTargetResolvesAfterOlderHistoryLoadAndMissingTargetFallsBack(t *testing.T) {
+func TestAMissingQuestionTargetFallsBack(t *testing.T) {
 	session := longMaterializedSession(uint64(TailSeedItems) + 120)
-	full := ChatStateFromMaterialized(session, nil, nil)
-	full.RestoreTranscriptPosition(TranscriptPositionAtStableID("agent:2"))
-	expected := drawnTranscript(full, 60, 24)
-
-	reopened := ChatStateFromMaterializedTail(session, nil, nil)
-	prefix := convertedHistory(reopened)
-	reopened.RestoreTranscriptPosition(TranscriptPositionAtStableID("agent:2"))
-	if rows := drawnTranscript(reopened, 60, 24); !shows(rows, "Loading") {
-		t.Fatalf("%#v", rows)
-	}
-	applyChatIoUpdate(reopened, prefix)
-	if got := drawnTranscript(reopened, 60, 24); !slices.Equal(got, expected) {
-		t.Fatalf("got %#v, want %#v", got, expected)
-	}
-
 	// A target the conversation does not have is not waited for.
-	missing := ChatStateFromMaterializedTail(session, nil, nil)
+	missing := ChatStateFromMaterialized(session, nil, nil)
 	missing.RestoreTranscriptPosition(TranscriptPositionAtStableID("missing"))
 	drawnTranscript(missing, 60, 24)
 	if !anchorIsBottom(missing.anchor) {
@@ -2090,7 +1973,7 @@ func TestQuestionTargetResolvesAfterOlderHistoryLoadAndMissingTargetFallsBack(t 
 }
 
 // Hard-won: 2b229f70: a saved full-history index was restored against the tail.
-func TestAReopenedScrollSurvivesTailFirstHistoryLoadingInEitherOrder(t *testing.T) {
+func TestAReopenedScrollShowsTheSameRows(t *testing.T) {
 	session := longMaterializedSession(uint64(TailSeedItems) + 120)
 	for _, entry := range []int{1, 121} {
 		chat := ChatStateFromMaterialized(session, nil, nil)
@@ -2105,69 +1988,19 @@ func TestAReopenedScrollSurvivesTailFirstHistoryLoadingInEitherOrder(t *testing.
 			t.Fatal(err)
 		}
 		// Fixed previous-build handoff shape: legacy indexes refer to the full
-		// transcript, even when the new view has only loaded its tail.
+		// transcript.
 		var legacy TranscriptPosition
 		if err := json.Unmarshal([]byte(fmt.Sprintf(`{"Row":{"entry":%d,"row":3}}`, entry)), &legacy); err != nil {
 			t.Fatal(err)
 		}
 
 		for _, saved := range []TranscriptPosition{position, legacy} {
-			for _, drawBeforeHistory := range []bool{false, true} {
-				reopened := ChatStateFromMaterializedTail(session, nil, nil)
-				prefix := convertedHistory(reopened)
-				reopened.RestoreTranscriptPosition(saved)
-				if drawBeforeHistory {
-					rows := drawnTranscript(reopened, 60, 24)
-					if entry < len(reopened.pendingHistory) {
-						if !shows(rows, "Loading") {
-							t.Fatalf("%#v", rows)
-						}
-						if reopened.FrameSurfaces().Surface(SurfaceIdTranscript{}) != nil {
-							t.Fatal("a loading transcript registers no surface")
-						}
-						if _, ok := reopened.transcriptScrollbar.pointer.Geometry(); ok {
-							t.Fatal("a loading transcript has no scrollbar")
-						}
-					}
-					// Switching away again while history loads must keep the
-					// original position, rather than save a temporary viewport.
-					saved := reopened.TranscriptPosition()
-					reopened.RestoreTranscriptPosition(saved)
-				}
-				applyChatIoUpdate(reopened, prefix)
-				if got := drawnTranscript(reopened, 60, 24); !slices.Equal(got, expected) {
-					t.Fatalf("entry %d, draw before history %v, saved %#v: got %#v, want %#v",
-						entry, drawBeforeHistory, saved, got, expected)
-				}
+			reopened := ChatStateFromMaterialized(session, nil, nil)
+			reopened.RestoreTranscriptPosition(saved)
+			if got := drawnTranscript(reopened, 60, 24); !slices.Equal(got, expected) {
+				t.Fatalf("entry %d, saved %#v: got %#v, want %#v", entry, saved, got, expected)
 			}
 		}
-	}
-
-	// Saving from a partial view must use the same entry identity after
-	// arriving messages move the next open's tail-loading boundary.
-	partial := ChatStateFromMaterializedTail(session, nil, nil)
-	partial.anchor = TranscriptAnchorRow{Entry: 1, Row: 3}
-	drawnTranscript(partial, 60, 24)
-	saved := partial.TranscriptPosition()
-	newer := cloneMaterializedSession(session)
-	next := uint64(len(newer.Transcript)) + 1
-	for position := next; position < next+20; position++ {
-		newer.Transcript = append(newer.Transcript, fixtureUserItem(position))
-	}
-	newer.AppliedEventOrdinal += 20
-	expectedChat := ChatStateFromMaterialized(newer, nil, nil)
-	expectedChat.anchor = TranscriptAnchorRow{Entry: 121, Row: 3}
-	expected := drawnTranscript(expectedChat, 60, 24)
-
-	reopened := ChatStateFromMaterializedTail(newer, nil, nil)
-	prefix := convertedHistory(reopened)
-	reopened.RestoreTranscriptPosition(saved)
-	if rows := drawnTranscript(reopened, 60, 24); !shows(rows, "Loading") {
-		t.Fatalf("%#v", rows)
-	}
-	applyChatIoUpdate(reopened, prefix)
-	if got := drawnTranscript(reopened, 60, 24); !slices.Equal(got, expected) {
-		t.Fatalf("got %#v, want %#v", got, expected)
 	}
 }
 

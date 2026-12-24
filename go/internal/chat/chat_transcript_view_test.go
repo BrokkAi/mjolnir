@@ -1184,9 +1184,6 @@ func TestAHeldScrollbarThumbMovesOnlyWithThePointer(t *testing.T) {
 		name   string
 		update func(chat *ChatState, session *core.MaterializedSession)
 	}{
-		{"older history arrives", func(chat *ChatState, session *core.MaterializedSession) {
-			applyChatIoUpdate(chat, convertedHistory(chat))
-		}},
 		{"a message arrives", func(chat *ChatState, _ *core.MaterializedSession) {
 			apply(chat, append(slices.Clone(items), reply(601, strings.Repeat("new\n", 80))))
 		}},
@@ -1203,8 +1200,7 @@ func TestAHeldScrollbarThumbMovesOnlyWithThePointer(t *testing.T) {
 		{"messages below the view go", func(chat *ChatState, _ *core.MaterializedSession) {
 			apply(chat, slices.Delete(slices.Clone(items), 560, 590))
 		}},
-		{"older history arrives, the thumb moves, and messages above the view go", func(chat *ChatState, session *core.MaterializedSession) {
-			applyChatIoUpdate(chat, convertedHistory(chat))
+		{"the thumb moves, and messages above the view go", func(chat *ChatState, session *core.MaterializedSession) {
 			geometry := transcriptScrollbarGeometry(t, chat)
 			scrollbarMouse(chat, tea.MouseMotionMsg{}, geometry.Track.Min.X, geometry.Track.Min.Y)
 			apply(chat, slices.Delete(slices.Clone(items), 350, 440))
@@ -1214,9 +1210,10 @@ func TestAHeldScrollbarThumbMovesOnlyWithThePointer(t *testing.T) {
 		for _, drawFirst := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, drawn first %v", step.name, drawFirst), func(t *testing.T) {
 				session := core.MaterializedSessionEmpty("drag")
-				session.Transcript = items
+				// Every update below also brings the older messages.
+				session.Transcript = items[344:]
 				session.AppliedEventOrdinal = 600
-				chat := ChatStateFromMaterializedTail(&session, nil, nil)
+				chat := ChatStateFromMaterialized(&session, nil, nil)
 				drawnTranscript(chat, 60, 24)
 				geometry := transcriptScrollbarGeometry(t, chat)
 				middle := geometry.Track.Min.Y + geometry.Track.Dy()/2
@@ -1275,7 +1272,7 @@ func TestAHeldScrollbarThumbMovesOnlyWithThePointer(t *testing.T) {
 // "loading", and history that kept changing was never loaded.
 // Hard-won: 93fa5d9a: a same-size compaction rewrite let stale history match
 // the current transcript.
-func TestUpdatesWhileOlderHistoryLoadsKeepTheViewAndTheHistory(t *testing.T) {
+func TestUpdatesKeepTheViewAndTheHistory(t *testing.T) {
 	tool := func(position uint64, status, newText string) *core.TranscriptItem {
 		return fixtureItem(position, fmt.Sprintf("item %04d", position), core.TranscriptBodyTool{
 			Call: core.OpaqueToolCallFromValue(json.RawMessage(fmt.Sprintf(
@@ -1369,7 +1366,7 @@ func TestUpdatesWhileOlderHistoryLoadsKeepTheViewAndTheHistory(t *testing.T) {
 			// Opening starts the conversion. Its result waits for the pump below.
 			active := activeOpenChat(t, handle, nil, fixture.Control, SessionHeaderIdentity{}, "")
 			chat := active.ChatState
-			chat.setAnchor(TranscriptAnchorRow{Entry: 0, Row: 0})
+			chat.setAnchor(TranscriptAnchorRow{Entry: 256, Row: 0})
 			drawnTranscript(chat, 60, 24)
 			geometry := transcriptScrollbarGeometry(t, chat)
 			scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Thumb.Min.X, geometry.Thumb.Min.Y)
@@ -1416,7 +1413,7 @@ func TestUpdatesWhileOlderHistoryLoadsKeepTheViewAndTheHistory(t *testing.T) {
 			want := client.MaterializedChatEntriesWithDiffstats(&session, diffstats)
 			activePumpUntil(t, active, 30*time.Second, func() bool {
 				check("while the history arrives")
-				return len(chat.pendingHistory) == 0 && chatEntriesEqual(t, chat.entries.Range(0, chat.entries.Len()), want)
+				return chatEntriesEqual(t, chat.entries.Range(0, chat.entries.Len()), want)
 			}, "the older history or its diff summaries never matched the transcript")
 			if notice, ok := chat.Notice(); ok {
 				t.Fatalf("notice %q", notice)
@@ -1447,13 +1444,9 @@ func TestAReopenedViewWhoseMessageIsGoneShowsTheNextOne(t *testing.T) {
 		{name: "gone while it waits", opened: 0, updated: 5},
 	} {
 		t.Run(step.name, func(t *testing.T) {
-			reopened := ChatStateFromMaterializedTail(without(step.opened), nil, nil)
+			reopened := ChatStateFromMaterialized(without(step.opened), nil, nil)
 			reopened.RestoreTranscriptPosition(saved)
-			if rows := drawnTranscript(reopened, 60, 24); !shows(rows, "Loading") {
-				t.Fatalf("%#v", rows)
-			}
 			reopened.ApplyMaterialized(without(step.updated), nil, nil)
-			applyChatIoUpdate(reopened, convertedHistory(reopened))
 			drawnTranscript(reopened, 60, 24)
 			if want := (TranscriptAnchorRow{Entry: 0, Row: 0}); reopened.anchor != TranscriptAnchor(want) {
 				t.Fatalf("anchor %#v, want %#v", reopened.anchor, want)
@@ -1556,36 +1549,6 @@ func TestTheScrollbarPassesOverHiddenEntriesWhereMessagesWereRemoved(t *testing.
 				t.Fatalf("drawn first %v, drag %v: anchor %#v", drawFirst, drag, chat.anchor)
 			}
 		}
-	}
-}
-
-func TestADragTellsMessagesOfOneDeliveryApartWhenHistoryArrives(t *testing.T) {
-	session := core.MaterializedSessionEmpty("delivery")
-	for index := range client.TailSeedItems + 1 {
-		// The first two messages share a position. Only the second is in
-		// the tail the view opens on.
-		session.Transcript = append(session.Transcript,
-			agentMessageItem(fmt.Sprintf("message %d", index), uint64(max(index, 1)), strings.Repeat("a line\n", 8)))
-	}
-	session.AppliedEventOrdinal = 300
-	chat := ChatStateFromMaterializedTail(&session, nil, nil)
-	drawnTranscript(chat, 60, 24)
-	geometry := transcriptScrollbarGeometry(t, chat)
-	top := func() string {
-		scrollbarMouse(chat, tea.MouseMotionMsg{}, geometry.Track.Min.X, geometry.Track.Min.Y)
-		anchor, ok := chat.anchor.(TranscriptAnchorRow)
-		if !ok {
-			t.Fatalf("anchor %#v", chat.anchor)
-		}
-		return *chat.entries.At(anchor.Entry).StableID
-	}
-	scrollbarMouse(chat, tea.MouseClickMsg{}, geometry.Thumb.Min.X, geometry.Thumb.Min.Y)
-	if got := top(); got != "message 1" {
-		t.Fatalf("the drag reached %q", got)
-	}
-	applyChatIoUpdate(chat, convertedHistory(chat))
-	if got := top(); got != "message 1" {
-		t.Fatalf("the same pointer row shows %q", got)
 	}
 }
 
@@ -2097,65 +2060,5 @@ func TestRowEstimatesFollowEveryTranscriptChangeAndOutliveTheOthers(t *testing.T
 	}
 	if !slices.Contains(measured, position) || len(measured) > 3 {
 		t.Fatalf("one new message measured the entries at %v", measured)
-	}
-}
-
-func TestOlderHistoryArrivesWhileOneOfItsMessagesKeepsChanging(t *testing.T) {
-	for _, step := range []struct {
-		name string
-		// top is the item the reader is at.
-		top int
-	}{
-		{name: "reading a loaded message", top: TailSeedItems + 21},
-		{name: "reopened at an older message", top: 1},
-		{name: "reopened at the changing message", top: 5},
-	} {
-		t.Run(step.name, func(t *testing.T) {
-			session := longMaterializedSession(2 * uint64(TailSeedItems))
-			fixture := client.NewReplacementSessionTestFixture(session.SessionID, 12)
-			fixture.ReplacementView.SendReplace(managedView(*session))
-			handle, err := fixture.Control.Session(context.Background(), session.SessionID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			active := activeOpenChat(t, handle, nil, fixture.Control, SessionHeaderIdentity{}, "")
-			top := session.Transcript[step.top].StableID
-			saved := ChatStateFromMaterialized(session, nil, nil)
-			saved.setAnchor(TranscriptAnchorRow{Entry: step.top, Row: 0})
-			active.RestoreTranscriptPosition(saved.TranscriptPosition())
-
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			conversions := 0
-			for len(active.pendingHistory) > 0 {
-				update, ok := active.chatIo.Recv(ctx)
-				if !ok {
-					t.Fatal("the older history never arrived")
-				}
-				if _, history := update.(ChatIoUpdateTranscriptHistory); history {
-					if conversions++; conversions > 2 {
-						t.Fatal("the older history was converted a third time")
-					}
-					// The message changes after every conversion, before its
-					// result is applied.
-					changing := session.Transcript[5]
-					session.Transcript = slices.Clone(session.Transcript)
-					session.Transcript[5] = agentMessageItem(changing.StableID, changing.Position, fmt.Sprintf("version %d", conversions))
-					session.AppliedEventOrdinal++
-					active.ApplyMaterialized(session, nil, nil)
-				}
-				active.applyIoUpdate(update)
-			}
-			if !chatEntriesEqual(t, active.entries.Range(0, active.entries.Len()), client.MaterializedChatEntries(session)) {
-				t.Fatal("the entries do not match the transcript")
-			}
-			if rows := drawnTranscript(active.ChatState, 60, 24); shows(rows, "Loading") {
-				t.Fatalf("the view still waits for history:\n%s", strings.Join(rows, "\n"))
-			}
-			anchor, ok := active.anchor.(TranscriptAnchorRow)
-			if !ok || *active.entries.At(anchor.Entry).StableID != top {
-				t.Fatalf("anchor %#v, want %s", active.anchor, top)
-			}
-		})
 	}
 }

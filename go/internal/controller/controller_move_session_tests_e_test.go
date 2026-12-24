@@ -386,7 +386,7 @@ func teSourceStopRemoteProbeCase(t *testing.T, restart bool, parked bool) {
 		if parked {
 			var restarted bool
 			restarted, err = store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (bool, error) {
-				return controller.restartRetainedMoveSource(ctx, &admission, id, &previous, probe)
+				return controller.restartRetainedMoveSource(ctx, &admission, &operation, &previous, probe)
 			})
 			if err != nil || !restarted || !probe.stopped || !probe.cleared {
 				t.Fatalf("parked rollback: restarted=%v stopped=%v cleared=%v err=%v", restarted, probe.stopped, probe.cleared, err)
@@ -424,7 +424,7 @@ func teSourceStopRemoteProbeCase(t *testing.T, restart bool, parked bool) {
 			}
 			return
 		} else if restart {
-			_, err = controller.restartRetainedMoveSource(ctx, &admission, id, &previous, probe)
+			_, err = controller.restartRetainedMoveSource(ctx, &admission, &operation, &previous, probe)
 		} else {
 			err = controller.recoverMoveSourceStop(ctx, &admission, &operation, probe, &channels.Control)
 		}
@@ -580,4 +580,101 @@ func TestLegacyCancelledSourceStopSettlesDeadAndLiveWorkers(t *testing.T) { //no
 			t.Fatal("the Move still awaits source stop reconciliation")
 		}
 	})
+}
+
+// Hard-won: #2353: a Move refused after its capture returned the source to Parked, yet kept its hold and told the person to destroy the session
+func TestAReturnedMoveSourceIsNoLongerHeld(t *testing.T) {
+	t.Parallel()
+	const child = "MJ_TEST_RETURNED_MOVE_SOURCE"
+	if !teInChild(t, child, []string{"refused", "crash_capturing", "crash_restoring", "crash_running"}, nil) {
+		return
+	}
+	mode := os.Getenv(child)
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	t.Cleanup(cancel)
+	controller, channels, _ := CloseCutControllerWith(t, ctx, core.SessionStateClosing, false)
+	id := core.LatchRelaySession
+	checkout := "/remote/origin/.mj/clones/" + id
+	template := core.TargetTemplateSshBare{
+		SSH:             core.SshConnection{Host: "test.example", ExtraArgs: []string{}},
+		Permissions:     core.PermissionModeGuardian,
+		WorkspacePrefix: "/remote",
+	}
+	session := controller.State.Sessions.GetMut(id)
+	session.TargetTemplateID = "remote"
+	settings := core.TargetRuntimeSettingsFromTemplate(template)
+	session.TargetRuntime = &settings
+	workerID := id
+	session.Target = core.TargetLocatorSshBare{Host: "test.example", Workspace: checkout, WorkerID: &workerID}
+	session.ProjectDirectory = &checkout
+	session.ManagedWorktree = &core.ManagedWorktree{
+		SourceRepository:       "/remote/origin",
+		SourceProjectDirectory: "/remote/origin",
+		WorktreeRoot:           checkout,
+		Branch:                 "main",
+		Kind:                   core.ManagedCheckoutKindClone,
+		Target:                 core.ManagedWorktreeTargetSsh{Destination: "test.example", SSHArgs: []string{}},
+	}
+	requireNoError(t, store.SaveLifecycleSession(session))
+	controller.Config.Targets["remote"] = template
+	publishTestGeneration(t, id, 1, "capture", "{}")
+	requireNoError(t, store.RecordSuspendGeneration(id, 1, false))
+	source := *session
+	source.State = core.SessionStateParked
+	operation := SourceRecoveryOperation(session)
+	operation.RecoverySession = &source
+	requireNoError(t, store.SaveMoveSourceCut(&operation))
+
+	// The destination is refused after the capture, so the source goes back.
+	probe := &teRemoteProbe{t: t, origin: true, checkout: checkout, parked: true}
+	admission := store.SessionAdmission(id)
+	refused := "removed-target"
+	operation.Selection.TargetTemplateID = &refused
+	_, runErr := store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, controller.executeCrossTargetMove(ctx, &admission, &operation, nil, probe, &channels.Control, &MoveSourceRelay{})
+	})
+	if runErr == nil || !probe.cleared {
+		t.Fatalf("the source was not returned: cleared=%v err=%v", probe.cleared, runErr)
+	}
+	state, phase := core.SessionStateParked, core.MovePhaseFailed
+	if mode == "refused" {
+		_, err := controller.FinishMoveResult(&operation, async.Result[struct{}]{Err: runErr}, core.ProcessExecutor{})
+		requireNoError(t, err)
+	} else {
+		// The daemon died before it saved the Move beside the returned source.
+		stored, err := store.LoadMoveOperation(id)
+		requireNoError(t, err)
+		var executor core.CommandExecutor = probe
+		switch mode {
+		case "crash_capturing":
+			// The Move starts over, and is cancelled before it captures again.
+			executor = suspendCancellingFailingExecutor{}
+			phase = core.MovePhaseCancelled
+		case "crash_restoring":
+			stored.Phase = core.MovePhaseRestoring
+		case "crash_running":
+			// A Move that changes only the size names the source's own profile
+			// and target, so nothing but the hold tells the two apart.
+			stored.Phase = core.MovePhaseDestinationStarting
+			record := controller.State.Sessions.GetMut(id)
+			state, record.State = core.SessionStateRunning, core.SessionStateRunning
+			requireNoError(t, store.SaveLifecycleSession(record))
+			profile, target := record.LastProfile, record.TargetTemplateID
+			stored.Selection.ProfileID, stored.Selection.TargetTemplateID = &profile, &target
+		}
+		requireNoError(t, store.SaveMoveOperation(stored))
+		_, err = controller.RecoverMoveManagedControlled(ctx, &admission, *stored, executor, &channels.Control, LifecycleWorker{})
+		requireNoError(t, err)
+	}
+	saved, err := store.LoadMoveOperation(id)
+	requireNoError(t, err)
+	record, err := store.LoadSessionRecord(id)
+	requireNoError(t, err)
+	if record.State != state || saved.Phase != phase || saved.QueueAdmissionStarted || closeRefusedByUnsealedMove(saved) || saved.HoldsSourceEnvironment() {
+		t.Fatalf("session %s, Move phase %v, source held %v: %v", record.State, saved.Phase, saved.HoldsSourceEnvironment(), record.LastError)
+	}
+	if record.LastError == nil || strings.Contains(*record.LastError, "destroy the session") {
+		t.Fatalf("guidance = %v", record.LastError)
+	}
 }

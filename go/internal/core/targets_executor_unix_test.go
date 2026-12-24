@@ -462,3 +462,139 @@ func TestStreamedStdinReadErrorKillsLocalDescendantBeforeEOF(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Cancelling a local Git command while it holds a lock must not leave the lock
+// behind, or the next command that needs it fails (#2509). `git worktree add`
+// holds the index lock in a child of its own.
+func TestCancellingAGitCommandLeavesNoLock(t *testing.T) {
+	// The host's configuration could name another hooks directory.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	for _, test := range []struct {
+		name, lock string
+		args       []string
+	}{
+		{"ref", ".git/refs/heads/topic.lock", []string{"update-ref", "refs/heads/topic", "HEAD"}},
+		{"index", ".git/index.lock", []string{"add", "slow"}},
+		{"index of a new worktree", ".git/worktrees/linked/index.lock", []string{"worktree", "add", "--detach", "../linked", "HEAD"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			repository, held := filepath.Join(root, "repository"), filepath.Join(root, "held")
+			git := func(args ...string) CommandSpec {
+				return NewCommandSpec("git", append([]string{"-C", repository, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...))
+			}
+			run := func(command CommandSpec) {
+				t.Helper()
+				if output, err := (ProcessExecutor{}).Execute(&command); err != nil || output.Status != 0 {
+					t.Fatalf("%v: status %d, %v: %s", command.Args, output.Status, err, output.Stderr)
+				}
+			}
+			run(NewCommandSpec("git", []string{"init", "--quiet", repository}))
+			for name, content := range map[string]string{".gitattributes": "slow filter=slow\n", "slow": "content\n"} {
+				if err := os.WriteFile(filepath.Join(repository, name), []byte(content), 0o666); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run(git("add", "--all"))
+			run(git("commit", "--quiet", "--message=first"))
+			// Git runs the hook while it holds the locks of the refs it updates,
+			// and a filter while it holds the index lock.
+			wait := fmt.Sprintf(": > '%s'; exec sleep 60", held)
+			run(git("config", "filter.slow.clean", wait))
+			run(git("config", "filter.slow.smudge", wait))
+			if test.name == "ref" {
+				hook := filepath.Join(repository, ".git/hooks/reference-transaction")
+				if err := os.MkdirAll(filepath.Dir(hook), 0o777); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(hook, []byte("#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\n"+wait+"\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(repository, "slow"), []byte("changed\n"), 0o666); err != nil {
+				t.Fatal(err)
+			}
+			cancelled := new(atomic.Bool)
+			result := make(chan error, 1)
+			go func() {
+				command := git(test.args...)
+				_, err := NewCancellableProcessExecutor(cancelled).Execute(&command)
+				result <- err
+			}()
+			for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+				if _, err := os.Stat(held); err == nil {
+					break
+				}
+				if len(result) != 0 || time.Now().After(deadline) {
+					cancelled.Store(true)
+					t.Fatalf("Git never took the lock: %v", <-result)
+				}
+			}
+			lock := filepath.Join(repository, test.lock)
+			if _, err := os.Stat(lock); err != nil {
+				t.Fatalf("Git does not hold the lock: %v", err)
+			}
+			cancelled.Store(true)
+			if err := <-result; !errors.Is(err, ErrOperationCancelled) {
+				t.Fatalf("error = %v, want the cancellation", err)
+			}
+			if _, err := os.Stat(lock); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the cancelled command left its lock: %v", err)
+			}
+		})
+	}
+}
+
+// A cancelled command can clean up even when that writes more than the pipes
+// hold, does not see its input end while it does, and still ends when it does
+// not stop by itself (#2509).
+func TestCancelledCommandHasTimeToCleanUp(t *testing.T) {
+	const cleansUp = `trap 'head -c 262144 /dev/zero; head -c 262144 /dev/zero >&2; : > "$2"; exit' TERM; echo $$ > "$1"; while :; do sleep 0.05; done`
+	// The shell ends at once, and the command it runs takes longer.
+	const descendantCleansUp = `sh -c 'trap "sleep 0.2; : > \"$2\"; exit" TERM; echo $$ > "$1"; while :; do sleep 0.05; done' child "$1" "$2"; echo next`
+	const waitsForInput = `trap 'cat <&3 >/dev/null; : > "$2"; exit' TERM; exec 3<&0; echo $$ > "$1"; while :; do sleep 0.05; done`
+	execute := func(executor CancellableProcessExecutor, command *CommandSpec) error {
+		_, err := executor.Execute(command)
+		return err
+	}
+	stream := func(executor CancellableProcessExecutor, command *CommandSpec) error {
+		reader, writer := io.Pipe()
+		_, err := executor.ExecuteWithAbortableStdin(command, reader, func() { _ = writer.Close() })
+		return err
+	}
+	for _, test := range []struct {
+		name, script string
+		run          func(CancellableProcessExecutor, *CommandSpec) error
+		cleansUp     bool
+	}{
+		{"captured", cleansUp, execute, true},
+		{"streamed", cleansUp, stream, true},
+		{"captured descendant", descendantCleansUp, execute, true},
+		{"streamed descendant", descendantCleansUp, stream, true},
+		{"its input stays open", waitsForInput, stream, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			temp := t.TempDir()
+			pidFile, cleaned := filepath.Join(temp, "pid"), filepath.Join(temp, "cleaned")
+			command := NewCommandSpec("sh", []string{"-c", test.script, "fixture", pidFile, cleaned})
+			cancelled := new(atomic.Bool)
+			result := make(chan error, 1)
+			go func() { result <- test.run(NewCancellableProcessExecutor(cancelled), &command) }()
+			pid := subprocessReadPID(t, pidFile)
+			cancelled.Store(true)
+			select {
+			case err := <-result:
+				if !errors.Is(err, ErrOperationCancelled) {
+					t.Fatalf("the command was not cancelled: %v", err)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("the cancelled command did not return")
+			}
+			subprocessWaitGone(t, pid)
+			if _, err := os.Stat(cleaned); (err == nil) != test.cleansUp {
+				t.Fatalf("cleaned up: %v", err)
+			}
+		})
+	}
+}
