@@ -71,7 +71,7 @@ func TestUnavailableHistoryIsRetiredAndRenamedRepositoriesKeepMemory(t *testing.
 		targets.NewIsolatedTest(targets.TestName("project_catalog::tests", "TestUnavailableHistoryIsRetiredAndRenamedRepositoriesKeepMemory")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	root := t.TempDir()
@@ -281,7 +281,7 @@ func TestDiscoverySeedsTenSessionsOnceAndRefreshesOnlyMjolnirChanges(t *testing.
 		targets.NewIsolatedTest(targets.TestName("project_catalog::tests", "TestDiscoverySeedsTenSessionsOnceAndRefreshesOnlyMjolnirChanges")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	root := t.TempDir()
@@ -444,7 +444,7 @@ func TestDiscoveryFindsAManagedCheckoutsSourceAfterItsSessionIsDeleted(t *testin
 		targets.NewIsolatedTest(targets.TestName("project_catalog::tests", "TestDiscoveryFindsAManagedCheckoutsSourceAfterItsSessionIsDeleted")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	root := t.TempDir()
@@ -559,7 +559,7 @@ func TestAliasConsolidationPreservesTheAliasBundleSizing(t *testing.T) {
 		targets.NewIsolatedTest(targets.TestName("project_catalog::tests", "TestAliasConsolidationPreservesTheAliasBundleSizing")).
 			Env(child, "1").
 			IsolatedStore(t.TempDir()).
-			Run()
+			Run(t)
 		return
 	}
 	writer := store.InstallIsolatedTestWriter()

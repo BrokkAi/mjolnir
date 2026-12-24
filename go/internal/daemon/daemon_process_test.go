@@ -33,7 +33,10 @@ func TestShutdownWatchdogNamesBlockedWriterBeforeExit(t *testing.T) {
 	const child = "MJ_TEST_SHUTDOWN_WATCHDOG"
 	if os.Getenv(child) == "" {
 		root := t.TempDir()
-		output := targets.NewIsolatedTest(t.Name()).IsolatedStore(root).Env(child, "1").Output()
+		output, err := targets.NewIsolatedTest(t.Name()).IsolatedStore(root).Env(child, "1").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
 		const want = "shut down database writer"
 		if output.Status.ExitCode() != 1 || !strings.Contains(string(output.Stderr), want) {
 			t.Fatalf("watchdog exit: %v\n%s\n%s", output.Status, output.Stdout, output.Stderr)
