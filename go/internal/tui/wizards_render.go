@@ -863,6 +863,7 @@ type ReviewWizardView struct {
 	destinationLocked  bool
 	preparing          bool
 	preparationError   PreparationIssue
+	consent            *moveConsent
 	submitEnabled      bool
 	activeInterruption bool
 	crossHarness       bool
@@ -1011,19 +1012,41 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		if view.preparing {
 			lines = append(lines, blank, chat.StyledLine(l10n.T("Checking move destination…"), mutedForeground))
 		} else if view.preparationError != nil {
-			var message string
+			lines = append(lines, blank)
 			switch issue := view.preparationError.(type) {
 			case PreparationIssueFailed:
-				message = l10n.F("Move preparation failed: %s", string(issue))
+				lines = append(lines, chat.StyledLine(l10n.F("Move preparation failed: %s", string(issue)), errorStyle))
 			case PreparationIssueRecoveryHint:
-				message = string(issue)
+				lines = append(lines, chat.StyledLine(string(issue), errorStyle))
+			case PreparationIssueBlocked:
+				lines = append(lines, chat.StyledLine(l10n.T("Blockers:"), errorStyle))
+				lines = append(lines, suspendBlockerLines(issue.preflight.Blockers, view.consent.viewingAll)...)
 			}
 			lines = append(lines,
 				blank,
-				chat.StyledLine(message, errorStyle),
-				blank,
 				chat.StyledLine(l10n.T("Press Retry to check the destination again."), mutedForeground),
 			)
+		}
+	}
+	popup := wizardModal(frame, surfaces, area)
+	width := max(popup.Dx()-4, 0)
+	// Every checkbox in the summary, the row it is drawn on and how many rows
+	// its label takes.
+	var boxes []delegationCheckbox
+	var rows, heights []int
+	lastConsentRow := 0
+	if consent := view.consent; consent != nil {
+		for _, box := range consent.boxes() {
+			lines = append(append(lines, blank), consent.lossLines(box.id)...)
+			// The checkbox draws the first row of its label.
+			label := chat.WrapLines([]chat.Line{chat.RawLine(box.label)}, max(width-2, 1))
+			box.label = label[0].String()
+			boxes, rows, heights = append(boxes, box), append(rows, len(lines)), append(heights, len(label))
+			lines = append(lines, blank)
+			for _, rest := range label[1:] {
+				lines = append(lines, chat.RawLine("  "+rest.String()))
+			}
+			lastConsentRow = len(lines)
 		}
 	}
 	switch {
@@ -1074,14 +1097,11 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		), blank)
 	}
 
-	var boxes []delegationCheckbox
-	var rows []int
-	lastControlRow := worktreeRow + 1
+	lastControlRow := max(lastConsentRow, worktreeRow+1)
 	if subagents := view.subagents; subagents != nil {
 		lines = append(lines, chat.StyledLine(l10n.T("Sub-agents"), muted))
-		boxes = subagents.boxes()
-		for range boxes {
-			rows = append(rows, len(lines))
+		for _, box := range subagents.boxes() {
+			boxes, rows, heights = append(boxes, box), append(rows, len(lines)), append(heights, 1)
 			lines = append(lines, blank)
 		}
 		lastControlRow = len(lines)
@@ -1094,8 +1114,6 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			lines = lines[:len(lines)-1]
 		}
 	}
-	popup := wizardModal(frame, surfaces, area)
-	width := max(popup.Dx()-4, 0)
 	var wrapped []chat.Line
 	offsets := make([]int, 0, len(lines))
 	for _, line := range lines {
@@ -1126,15 +1144,16 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	titleLine := dismissibleModalTitle(&form.Form, popup, strings.TrimSpace(view.title), chat.Title(true), true)
 	frame.RenderWidget(chat.Modal().WithTitle(titleLine), popup)
 	body := chat.DialogShellLayout(inner, 1).Body
-	focusedRow := -1
+	focusedRow, focusedHeight := -1, 1
 	if focused, ok := form.Focused(); ok {
 		switch focused {
 		case WizardControlCreateManagedWorktree:
 			focusedRow = worktreeRow
-		case WizardControlWorkers, WizardControlOrchestrators, WizardControlOracle:
+		case WizardControlWorkers, WizardControlOrchestrators, WizardControlOracle,
+			WizardControlDiscardUntracked, WizardControlAbortOperations:
 			for i, box := range boxes {
 				if box.id == focused {
-					focusedRow = rows[i]
+					focusedRow, focusedHeight = rows[i], heights[i]
 				}
 			}
 		case WizardControlReviewAttachments:
@@ -1146,7 +1165,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	}
 	var focusedBlock *chat.RowRange
 	if focusedRow >= 0 {
-		focusedBlock = &chat.RowRange{Start: focusedRow, End: focusedRow + 1}
+		focusedBlock = &chat.RowRange{Start: focusedRow, End: focusedRow + focusedHeight}
 	}
 	viewport := form.Viewport(body, totalHeight, focusedBlock)
 	for index, line := range wrapped {
@@ -1691,24 +1710,24 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 		area,
 		dashboard,
 		ReviewWizardView{
-			profileID:         profileID,
-			projectLabel:      projectLabel,
-			project:           project,
-			projectNote:       projectNote,
-			targetID:          targetID,
-			addMachineNote:    addMachineNote,
-			allocation:        size,
-			sizeNote:          sizeNote,
-			mountsWarnings:    dashboard.leftOutMountsWarnings(wizard),
-			mounts:            &wizard.mounts,
-			title:             reviewTitle,
-			submitLabel:       submitLabel,
-			moving:            wizard.moving,
-			destinationLocked: wizard.destinationLocked(),
-			preparing:         wizard.preparing,
-			preparationError:  wizard.preparationError,
-			submitEnabled: !wizard.invalidDelegation(dashboard) &&
-				(!wizard.moving || (wizard.picker.profileSelectionRequest == nil && wizard.picker.focusedProvider == nil && wizard.picker.moveAccountEligible(dashboard) && (preparation != nil || wizard.preparationError != nil))),
+			profileID:          profileID,
+			projectLabel:       projectLabel,
+			project:            project,
+			projectNote:        projectNote,
+			targetID:           targetID,
+			addMachineNote:     addMachineNote,
+			allocation:         size,
+			sizeNote:           sizeNote,
+			mountsWarnings:     dashboard.leftOutMountsWarnings(wizard),
+			mounts:             &wizard.mounts,
+			title:              reviewTitle,
+			submitLabel:        submitLabel,
+			moving:             wizard.moving,
+			destinationLocked:  wizard.destinationLocked(),
+			preparing:          wizard.preparing,
+			preparationError:   wizard.preparationError,
+			submitEnabled:      wizard.submitEnabled(dashboard),
+			consent:            &wizard.consent,
 			sourceUnavailable:  preparation != nil && preparation.SourceUnavailable,
 			sourceRecovery:     sourceRecoveryOf(preparation),
 			subagents:          subagents,

@@ -182,11 +182,15 @@ func (w *ResumeWizard) moveSelection(d *DashboardState) core.MoveSelection {
 		if change := w.subagentChange(d); change != nil {
 			selection.Subagents = change
 		}
+		if w.consent.found != nil {
+			selection.Consent = w.consent.given
+		}
 		return selection
 	}
 	profile, target := w.destinationProfile(), w.TargetID(d)
 	size, mounts := core.RequestedContainerSettings(d.config.Get().Targets[target], w.resourceAllocation, w.mounts.mounts)
 	selection := core.MoveSelection{
+		Consent:            w.consent.given,
 		SessionID:          w.sessionID,
 		ProfileID:          &profile,
 		TargetTemplateID:   &target,
@@ -276,6 +280,10 @@ func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard) Dash
 				wizard.preparation = nil
 				return d.startMovePreparation(wizard)
 			}
+		}
+		if wizard.consent.missing() {
+			d.mode = ModeResume{wizard}
+			return DashboardActionNone{}
 		}
 		return d.submitPreparedMove(wizard)
 	}
@@ -456,9 +464,15 @@ func (d *DashboardState) applyMovePreparation(requestID uint64, preparation core
 		d.ShowContainerUpgradePreview(*preview, true)
 		return true
 	}
-	wizard.preparation = &preparation
 	wizard.preparing = false
 	wizard.preparationError = nil
+	wizard.consent.review(wizard, &preparation)
+	if preflight := preparation.SuspendPreflight; preflight != nil && preflight.HasBlockers() && !preparation.SourceUnavailable {
+		wizard.preparation = nil
+		wizard.preparationError = PreparationIssueBlocked{preflight}
+		return true
+	}
+	wizard.preparation = &preparation
 	return true
 }
 

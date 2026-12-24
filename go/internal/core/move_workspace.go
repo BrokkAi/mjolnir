@@ -13,6 +13,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 type WorkspacePath struct {
@@ -60,6 +62,19 @@ func FormatBytesDown(bytes uint64) string {
 		bytes -= bytes % 100
 	}
 	return FormatBytes(bytes)
+}
+
+// KeepSizeLabel is a size of keep files. An incomplete size leaves out files
+// that could not be read, so formatDown rounds it down.
+func KeepSizeLabel(bytes uint64, incomplete bool, format, formatDown func(uint64) string) string {
+	switch {
+	case !incomplete:
+		return format(bytes)
+	case bytes == 0:
+		return l10n.T("size unknown")
+	default:
+		return l10n.F("at least %s", formatDown(bytes))
+	}
 }
 
 // RetainedMoveSource is a stopped source retained because the user excluded

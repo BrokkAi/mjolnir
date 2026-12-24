@@ -1776,6 +1776,63 @@ func (dashboard *DashboardState) confirmationBody(confirmation Confirmation, ses
 	panic(fmt.Sprintf("unknown confirmation %T", confirmation))
 }
 
+// suspendBlockerLines lists what stops a checkpoint and how to fix it.
+func suspendBlockerLines(blockers []core.SuspendBlocker, all bool) []chat.Line {
+	var lines []chat.Line
+	for index := range blockers {
+		blocker := &blockers[index]
+		if index > 0 {
+			lines = append(lines, chat.RawLine(""))
+		}
+		lines = append(lines, chat.StyledLine(
+			l10n.Count(len(blocker.Paths), "%d. %s (%d item)", "%d. %s (%d items)", index+1, blocker.DisplayTitle(), len(blocker.Paths)),
+			dialogsWarningStyle(),
+		))
+		limit := len(blocker.Paths)
+		if !all {
+			limit = min(limit, 5)
+		}
+		for _, path := range blocker.Paths[:limit] {
+			lines = append(lines, chat.RawLine("  - "+path))
+		}
+		if more := len(blocker.Paths) - limit; more > 0 {
+			lines = append(lines, chat.RawLine(l10n.Count(more, "  and %d more (v to view all)", "  and %d more (v to view all)", more)))
+		}
+		lines = append(lines, chat.RawLine(l10n.F("  Fix: %s", blocker.Remedy)))
+	}
+	return lines
+}
+
+func abortedOperationsLine(operations []core.GitOperation) chat.Line {
+	kinds := make([]string, 0, len(operations))
+	for _, operation := range operations {
+		kinds = append(kinds, operation.DisplayName())
+	}
+	return chat.StyledLine(
+		l10n.F("In-progress Git operation (%s) will be aborted, discarding conflict resolution.", strings.Join(kinds, ", ")),
+		dialogsWarningStyle(),
+	)
+}
+
+// untrackedPathLines lists paths, only the first few unless all.
+func untrackedPathLines(paths []string, all bool) []chat.Line {
+	limit := len(paths)
+	if !all {
+		limit = min(limit, 5)
+	}
+	lines := make([]chat.Line, 0, limit+1)
+	for _, path := range paths[:limit] {
+		lines = append(lines, chat.RawLine("  "+path))
+	}
+	if more := len(paths) - limit; more > 0 {
+		lines = append(lines, chat.StyledLine(
+			l10n.Count(more, "  and %d more (v to view all)", "  and %d more (v to view all)", more),
+			chat.Style{}.Foreground(chat.ThemePalette().Muted),
+		))
+	}
+	return lines
+}
+
 // suspendSessionBody is the body of the suspend confirmation.
 func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width int) []chat.Line {
 	warning := dialogsWarningStyle()
@@ -1802,28 +1859,7 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 			l10n.T("Cannot suspend until these blockers are resolved:"),
 			chat.Style{}.Foreground(chat.ThemePalette().Error),
 		))
-		for index := range preflight.Blockers {
-			blocker := &preflight.Blockers[index]
-			if index > 0 {
-				lines = append(lines, chat.RawLine(""))
-			}
-			lines = append(lines, chat.StyledLine(
-				l10n.Count(len(blocker.Paths), "%d. %s (%d item)", "%d. %s (%d items)", index+1, blocker.DisplayTitle(), len(blocker.Paths)),
-				chat.Style{}.Foreground(chat.ThemePalette().Warning),
-			))
-			limit := 5
-			if c.ViewingAllUntracked {
-				limit = len(blocker.Paths)
-			}
-			for _, path := range blocker.Paths[:min(limit, len(blocker.Paths))] {
-				lines = append(lines, chat.RawLine("  - "+path))
-			}
-			if len(blocker.Paths) > limit {
-				more := len(blocker.Paths) - limit
-				lines = append(lines, chat.RawLine(l10n.Count(more, "  and %d more (v to view all)", "  and %d more (v to view all)", more)))
-			}
-			lines = append(lines, chat.RawLine(l10n.F("  Fix: %s", blocker.Remedy)))
-		}
+		lines = append(lines, suspendBlockerLines(preflight.Blockers, c.ViewingAllUntracked)...)
 	default:
 		lines = append(lines,
 			chat.RawLine(l10n.T("Save a recovery copy and release the environment.")),
@@ -1836,14 +1872,7 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 			))
 		}
 		if len(preflight.Operations) > 0 {
-			kinds := make([]string, 0, len(preflight.Operations))
-			for _, operation := range preflight.Operations {
-				kinds = append(kinds, operation.DisplayName())
-			}
-			lines = append(lines, chat.StyledLine(
-				l10n.F("In-progress Git operation (%s) will be aborted, discarding conflict resolution.", strings.Join(kinds, ", ")),
-				warning,
-			))
+			lines = append(lines, abortedOperationsLine(preflight.Operations))
 		}
 		if untrackedPaths := preflight.UntrackedDisplayPaths(); len(untrackedPaths) > 0 {
 			count := len(untrackedPaths)
@@ -1858,20 +1887,7 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 					count)
 			}
 			lines = append(lines, chat.StyledLine(heading, warning))
-			limit := 5
-			if c.ViewingAllUntracked {
-				limit = len(untrackedPaths)
-			}
-			for _, path := range untrackedPaths[:min(limit, len(untrackedPaths))] {
-				lines = append(lines, chat.RawLine("  "+path))
-			}
-			if !c.ViewingAllUntracked && len(untrackedPaths) > limit {
-				more := len(untrackedPaths) - limit
-				lines = append(lines, chat.StyledLine(
-					l10n.Count(more, "  and %d more (v to view all)", "  and %d more (v to view all)", more),
-					chat.Style{}.Foreground(chat.ThemePalette().Muted),
-				))
-			}
+			lines = append(lines, untrackedPathLines(untrackedPaths, c.ViewingAllUntracked)...)
 		}
 	}
 	if warningText, ok := core.DisplayOwningChildrenSuspendWarning(preflight.OwningChildrenToSuspend); ok {
