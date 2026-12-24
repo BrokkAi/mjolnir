@@ -1179,6 +1179,44 @@ func (r *RetainedContainer) Prepare(executor core.CommandExecutor) error {
 	return nil
 }
 
+// InspectPreparedImage reads the pinned image of a Nitro replacement.
+func (r *RetainedContainer) InspectPreparedImage(executor core.CommandExecutor) ([]byte, error) {
+	host, _, err := hostAndName(&r.Locator)
+	if err != nil {
+		return nil, err
+	}
+	if r.PreparedImage == nil {
+		return nil, errors.New("container image has not been prepared")
+	}
+	out, err := checked(&host, []string{"image", "inspect", trimSha256Prefixes(*r.PreparedImage)}, executor)
+	return out.Stdout, err
+}
+
+// RunInPreparedImage runs a shell script in a temporary container of the
+// pinned image, with the replacement's user and PATH. It does not have the
+// session's mounts, which its running container still uses, so it cannot find
+// a command that exists only on one of them (#2407).
+func (r *RetainedContainer) RunInPreparedImage(script string, executor core.CommandExecutor) ([]byte, error) {
+	host, _, err := hostAndName(&r.Locator)
+	if err != nil {
+		return nil, err
+	}
+	if r.PreparedImage == nil {
+		return nil, errors.New("container image has not been prepared")
+	}
+	args := []string{"run", "--rm", "--pull=never", "--entrypoint", "sh"}
+	if r.user != "" {
+		args = append(args, "--user", r.user)
+	}
+	for _, assignment := range r.environment {
+		if strings.HasPrefix(assignment, "PATH=") {
+			args = append(args, "--env", assignment)
+		}
+	}
+	out, err := checked(&host, append(args, *r.PreparedImage, "-c", script), executor)
+	return out.Stdout, err
+}
+
 // pullTargetImage downloads the target image and records its immutable
 // identity, holding the image's pull gate for the download (Rust holds the
 // guard for the rest of the `if` block in Prepare).

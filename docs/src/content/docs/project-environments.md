@@ -58,6 +58,12 @@ directory, so the agent can repair the recipe and rerun `mise install`. A
 failure also shows a notice in the session; the session itself is
 unaffected. Closing the session stops the install.
 
+If mise does not answer within three minutes in a checkout, the worker installs
+nothing there. The session starts anyway, and a notice and a message to the
+agent name the checkout and the two commands to run. If the checkout's own file
+system does not answer, the session does not start, and the error names the file
+that did not respond.
+
 System packages need root, which Podman sessions have; on Docker and Apple
 container the image user needs root or passwordless `sudo`. Sessions on bare
 targets never run this step: system packages would otherwise be installed on
