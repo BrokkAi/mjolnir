@@ -31,11 +31,15 @@ func (s *ChatState) setActiveUserShells(shells []core.ActiveUserShell) {
 	}
 }
 
+// setActiveAgentTerminals records the live terminals and which of them a
+// transcript tool shows. The match is by id alone: ids do not repeat, and the
+// transcript's times are on the worker's clock while the terminals' are on this
+// host's.
 func (s *ChatState) setActiveAgentTerminals(terminals []core.ActiveAgentTerminal, session *core.MaterializedSession) {
-	claims := map[string]int64{}
-	unresolved := make(map[string]int64, len(terminals))
+	claims := map[string]struct{}{}
+	unresolved := make(map[string]struct{}, len(terminals))
 	for _, terminal := range terminals {
-		unresolved[terminal.TerminalID] = terminal.StartedAtMs
+		unresolved[terminal.TerminalID] = struct{}{}
 	}
 	// Claims are normally on the newest item, so walking backward stops
 	// immediately. The full-history path is reserved for the uncommon
@@ -47,12 +51,8 @@ func (s *ChatState) setActiveAgentTerminals(terminals []core.ActiveAgentTerminal
 			continue
 		}
 		for _, terminalID := range tool.TerminalRefs {
-			startedAtMs, ok := unresolved[terminalID]
-			if !ok {
-				continue
-			}
-			if item.LastChangedAtMs >= startedAtMs {
-				claims[terminalID] = item.LastChangedAtMs
+			if _, ok := unresolved[terminalID]; ok {
+				claims[terminalID] = struct{}{}
 				delete(unresolved, terminalID)
 			}
 		}

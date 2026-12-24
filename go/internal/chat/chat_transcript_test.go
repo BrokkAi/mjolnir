@@ -493,49 +493,81 @@ func TestLongConversationTitlesUseTheHeaderWidthWhileWorking(t *testing.T) {
 	}
 }
 
-func TestRealToolClaimSuppressesOnlyTheMatchingTerminalIncarnation(t *testing.T) {
-	claimedAtMs := core.EpochMillis()
-	session := core.MaterializedSessionEmpty("session-terminal-claim")
-	session.AppliedEventOrdinal = 1
-	session.AppliedEventDigest = strings.Repeat("a", 64)
-	session.Transcript = []*core.TranscriptItem{{
-		StableID:        "tool:shell",
-		Position:        1,
-		CreatedAtMs:     claimedAtMs,
-		LastChangedAtMs: claimedAtMs,
-		Body: core.TranscriptBodyTool{
-			Call: core.OpaqueToolCallFromValue(json.RawMessage(
-				`{"toolCallId":"shell","title":"Shell","status":"in_progress","content":[{"type":"terminal","terminalId":"term-1"}]}`,
-			)),
-			TerminalRefs: []string{"term-1"},
-		},
-	}}
-	chat := ChatStateFromMaterialized(&session, nil, nil)
-	chat.setActiveAgentTerminals(
-		[]core.ActiveAgentTerminal{{
-			TerminalID:  "term-1",
-			Command:     "hidden fallback command",
-			StartedAtMs: claimedAtMs,
-		}},
-		&session,
-	)
+// The tool's time is from the worker's clock and the terminal's is on this
+// host's, so a worker running behind has a tool older than its own terminal.
+func TestAToolCardOwnsItsTerminalWhateverTheWorkersClock(t *testing.T) {
+	startedAtMs := core.EpochMillis()
+	for _, skew := range []time.Duration{0, time.Hour, -time.Hour} {
+		toolAtMs := startedAtMs + skew.Milliseconds()
+		session := core.MaterializedSessionEmpty("session-terminal-claim")
+		session.AppliedEventOrdinal = 1
+		session.AppliedEventDigest = strings.Repeat("a", 64)
+		session.Transcript = []*core.TranscriptItem{{
+			StableID:        "tool:shell",
+			Position:        1,
+			CreatedAtMs:     toolAtMs,
+			LastChangedAtMs: toolAtMs,
+			Body: core.TranscriptBodyTool{
+				Call: core.OpaqueToolCallFromValue(json.RawMessage(
+					`{"toolCallId":"shell","title":"Shell","status":"in_progress","content":[{"type":"terminal","terminalId":"term-a-1"}]}`,
+				)),
+				TerminalRefs: []string{"term-a-1"},
+			},
+		}}
+		chat := ChatStateFromMaterialized(&session, nil, nil)
+		chat.setActiveAgentTerminals(
+			[]core.ActiveAgentTerminal{
+				{TerminalID: "term-a-1", Command: "claimed command", StartedAtMs: startedAtMs},
+				{TerminalID: "term-b-1", Command: "unclaimed command", StartedAtMs: startedAtMs},
+			},
+			&session,
+		)
+		text := transcriptText(chat, 80)
+		if countContaining(text, "claimed command") != 1 || countContaining(text, "unclaimed command") != 1 {
+			t.Fatalf("skew %v: only the unclaimed terminal needs a card: %#v", skew, text)
+		}
+	}
+}
 
-	claimed := transcriptText(chat, 80)
-	if countContaining(claimed, "hidden fallback command") != 0 {
-		t.Fatalf("the ACP tool card owns its live terminal: %#v", claimed)
+// A stored turn keeps the worker's clock. The header counts from the live
+// report beside it, which is on this host's.
+func TestHeaderClocksAgreeWhateverTheWorkersClock(t *testing.T) {
+	const now = 1_700_000_000
+	at := func(ago int64) *int64 {
+		ms := (now - ago) * 1_000
+		return &ms
+	}
+	for _, skew := range []int64{0, 3_600, -3_600} {
+		session := core.MaterializedSessionEmpty("session-clock")
+		session.Execution = core.MaterializedExecutionStateRunning{StartedAtMs: *at(600 - skew)}
+		chat := ChatStateFromMaterialized(&session, nil, nil)
+		chat.SetHeaderSummary("podman", "profile", "title")
+		chat.SetDetailedActivityClocks(true)
+		chat.setCurrentStepStart(at(300))
+		live := core.RelayOperationalState{
+			Execution:              core.RelayExecutionStateRunning,
+			ActivePrompt:           &core.ActiveRelayPrompt{CommandID: "prompt", StartedAtMs: *at(600)},
+			CurrentStepStartedAtMs: at(300),
+			LastACPActivityAtMs:    at(120),
+		}
+		chat.setSessionActivity(client.SessionActivityOf(&live))
+		if title := transcriptTitle(chat, now).String(); !strings.Contains(title, "T 10m00s S 5m00s Q 2m00s") {
+			t.Errorf("skew %ds: header = %q", skew, title)
+		}
 	}
 
-	chat.setActiveAgentTerminals(
-		[]core.ActiveAgentTerminal{{
-			TerminalID:  "term-1",
-			Command:     "new bridge command",
-			StartedAtMs: claimedAtMs + 1,
-		}},
-		&session,
-	)
-	reused := transcriptText(chat, 80)
-	if countContaining(reused, "new bridge command") == 0 {
-		t.Fatalf("an old claim cannot hide a reused id after restart: %#v", reused)
+	// A prompt sent while an earlier turn's background work runs starts its own
+	// clock before the worker reports it.
+	chat := newTranscriptChat()
+	chat.SetHeaderSummary("podman", "profile", "title")
+	chat.SetDetailedActivityClocks(true)
+	started := core.EpochMillis() - time.Hour.Milliseconds()
+	live := core.RelayOperationalState{Execution: core.RelayExecutionStateIdle, ActivityTurnStartedAtMs: &started,
+		BackgroundCommands: []core.BackgroundCommand{{ID: "task", StartedAtMs: started}}}
+	chat.setSessionActivity(client.SessionActivityOf(&live))
+	chat.markPromptSubmitted("continue")
+	if title := transcriptTitle(chat, core.EpochSeconds()).String(); !strings.Contains(title, "T ") || strings.Contains(title, "T 1h") {
+		t.Errorf("header after a send = %q", title)
 	}
 }
 

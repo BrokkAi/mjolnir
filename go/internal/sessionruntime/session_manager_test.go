@@ -370,33 +370,67 @@ func TestAWorkersHoldSurvivesClockSkew(t *testing.T) {
 // A worker that sends its time with each attach answer has its harness clock
 // read on this host's clock, so the time since the harness last sent anything
 // is the same however far apart the two clocks are.
-func TestHarnessSilenceSurvivesClockSkew(t *testing.T) {
+func TestActivityTimesSurviveClockSkew(t *testing.T) {
 	const silentMs = 5 * 60 * 1000
+	// withStarts is state with everything that can be running begun at at.
+	withStarts := func(state core.RelayOperationalState, at int64) core.RelayOperationalState {
+		state.ActivePrompt = &core.ActiveRelayPrompt{CommandID: "prompt", StartedAtMs: at}
+		state.HarnessTurn = &core.HarnessTurn{StartedAtMs: at}
+		state.ActivityTurnStartedAtMs = &at
+		state.CurrentStepStartedAtMs = &at
+		state.ForegroundToolStartedAtMs = &at
+		state.ToolsInFlight = []core.InFlightToolCall{{ToolCallID: "tool", StartedAtMs: at}}
+		state.BackgroundCommands = []core.BackgroundCommand{{ID: "task", StartedAtMs: at}}
+		state.ActiveAgentTerminals = []core.ActiveAgentTerminal{{TerminalID: "terminal", StartedAtMs: at}}
+		state.ActiveUserShells = []core.ActiveUserShell{{CommandID: "shell", StartedAtMs: &at}, {CommandID: "queued"}}
+		return state
+	}
+	starts := func(state core.RelayOperationalState) map[string]int64 {
+		activity := state.ActivityState()
+		times := map[string]int64{
+			"prompt": state.ActivePrompt.StartedAtMs, "harness turn": state.HarnessTurn.StartedAtMs,
+			"retained turn": *state.ActivityTurnStartedAtMs, "step": *state.CurrentStepStartedAtMs,
+			"foreground tool": *state.ForegroundToolStartedAtMs, "tool": state.ToolsInFlight[0].StartedAtMs,
+			"background": state.BackgroundCommands[0].StartedAtMs, "terminal": state.ActiveAgentTerminals[0].StartedAtMs,
+			"shell": *state.ActiveUserShells[0].StartedAtMs, "activity": *activity.LastKnownState().StartedAtMs,
+		}
+		if state.ActiveUserShells[1].StartedAtMs != nil {
+			t.Fatal("a shell that has not started was given a start")
+		}
+		return times
+	}
 	digest := "state"
-	for _, skew := range []time.Duration{0, 20 * time.Minute, -20 * time.Minute} {
+	for _, skew := range []time.Duration{0, time.Hour, -time.Hour} {
 		relay := &RelayClient{protocolVersion: core.RelayProtocolVersion}
 		workerNow := time.Now().Add(skew).UnixMilli()
 		last := workerNow - silentMs
 		for _, activity := range []core.ActivityState{
-			{Kind: core.ActivityStateTurn, LastActivityAtMs: &last},
-			{Kind: core.ActivityStateUnknown, LastKnown: &core.ActivityState{Kind: core.ActivityStateTurn, LastActivityAtMs: &last}},
+			{Kind: core.ActivityStateTurn, StartedAtMs: &last, LastActivityAtMs: &last},
+			{Kind: core.ActivityStateUnknown, LastKnown: &core.ActivityState{Kind: core.ActivityStateTurn, StartedAtMs: &last, LastActivityAtMs: &last}},
 			// A worker that publishes no classification leaves it to the facts.
 			{},
 		} {
 			answer := core.RelayResponsePayloadAttached{
-				State: core.RelayOperationalState{Execution: core.RelayExecutionStateRunning, HarnessTurn: &core.HarnessTurn{StartedAtMs: last},
-					LastACPActivityAtMs: &last, Activity: activity},
+				State: withStarts(core.RelayOperationalState{Execution: core.RelayExecutionStateRunning,
+					LastACPActivityAtMs: &last, Activity: activity}, last),
 				ThroughDigest: "digest", StateDigest: &digest, WorkerTimeMs: &workerNow,
 			}
 			attachment, err := relay.decodeAttachment(relay.attachRequest(0, "digest"), smReply(answer))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if last != workerNow-silentMs {
-				t.Fatal("reading the answer changed it")
+			for name, at := range starts(answer.State) {
+				if at != workerNow-silentMs {
+					t.Fatalf("reading the answer changed its %s", name)
+				}
 			}
 			check := func(state core.RelayOperationalState) {
 				t.Helper()
+				for name, at := range starts(state) {
+					if age := core.EpochMillis() - at; age < silentMs || age > silentMs+60_000 {
+						t.Fatalf("skew %v: %s is %d ms old, want about %d", skew, name, age, silentMs)
+					}
+				}
 				activity := state.ActivityState()
 				silent, ok := activity.SilentForMs(core.EpochMillis())
 				if !ok || silent < silentMs || silent > silentMs+60_000 {
@@ -423,12 +457,17 @@ func TestHarnessSilenceSurvivesClockSkew(t *testing.T) {
 	relay := &RelayClient{protocolVersion: core.RelayProtocolVersion}
 	last := core.EpochMillis()
 	attachment, err := relay.decodeAttachment(core.RelayRequestAttach{AfterDigest: "digest"}, smReply(core.RelayResponsePayloadAttached{
-		State: core.RelayOperationalState{LastACPActivityAtMs: &last}, ThroughDigest: "digest"}))
+		State: withStarts(core.RelayOperationalState{LastACPActivityAtMs: &last}, last), ThroughDigest: "digest"}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := *attachment.State.Get().LastACPActivityAtMs; got != last {
 		t.Fatalf("an older worker's time moved by %d ms", got-last)
+	}
+	for name, at := range starts(*attachment.State.Get()) {
+		if at != last {
+			t.Fatalf("an older worker's %s moved by %d ms", name, at-last)
+		}
 	}
 }
 

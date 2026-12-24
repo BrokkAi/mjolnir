@@ -402,6 +402,39 @@ func TestPhoneSnapshotProjectsActivityAndCapabilityGatedCommandsWithProvenance(t
 	}
 }
 
+// The stored last activity keeps the worker's clock, so the label must not
+// measure live start times against it.
+func TestTheWebActivityLabelIgnoresTheWorkersClock(t *testing.T) {
+	const now = int64(1_700_000_000_000)
+	started, step, last := now-600_000, now-300_000, now
+	for _, skew := range []int64{0, 3_600_000, -3_600_000} {
+		for _, c := range []struct {
+			want string
+			live core.RelayOperationalState
+		}{
+			{"Turn 10m00s  Step 5m00s", core.RelayOperationalState{Execution: core.RelayExecutionStateRunning,
+				ActivePrompt: &core.ActiveRelayPrompt{CommandID: "prompt", StartedAtMs: started}, CurrentStepStartedAtMs: &step}},
+			{"BG 10m00s", core.RelayOperationalState{Execution: core.RelayExecutionStateIdle,
+				BackgroundCommands: []core.BackgroundCommand{{ID: "task", StartedAtMs: started}}}},
+		} {
+			controllerArg := controllerWithProfiles("codex")
+			record := phoneSessionS1("session-1", 0)
+			record.State = core.SessionStateRunning
+			insertSessionFixtureS1(&controllerArg, record, nil)
+			c.live.SessionID, c.live.LastACPActivityAtMs = "session-1", &last
+			stored := last + skew
+			views := viewerTestViews()
+			views.sessions = fixtureRuntimeSessionsS1(
+				map[string]core.SharedSnapshot[core.RelayOperationalState]{"session-1": core.NewSharedSnapshot(c.live)},
+				map[string]wiretypes.RuntimeMaterializedSession{"session-1": {LastActivityAtMs: &stored, Execution: core.MaterializedExecutionStateIdle{}}})
+			row := firstViewerRow(t, viewerSnapshot(&controllerArg, nil, map[string]wiretypes.ProfileQuota{}, &views, 1))
+			if row.Activity != c.want {
+				t.Errorf("skew %d ms: activity = %q, want %q", skew, row.Activity, c.want)
+			}
+		}
+	}
+}
+
 // Hard-won: #1209: losing contact with an idle worker left the cached session looking ready.
 func TestDisconnectedWorkerNeverProjectsCachedIdleAsReady(t *testing.T) {
 	const id = "session-1"

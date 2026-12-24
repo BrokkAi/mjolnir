@@ -781,6 +781,8 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 			session.ActivityDetails = &details
 			// Keep the legacy label tied to worker observations. Current
 			// viewers use the timestamps above to render their own clocks.
+			// Every time here is live, so all are on this host's clock; the
+			// stored last activity is on the worker's.
 			var observedAt uint64
 			for _, ms := range []*int64{
 				activityDetails.LastActivityAtMs,
@@ -788,7 +790,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 				activityDetails.TurnStartedAtMs,
 				activityDetails.BackgroundStartedAtMs,
 				activityDetails.IdleSinceMs,
-				session.LastActivityAtMs,
+				connected.LastACPActivityAtMs,
 			} {
 				if ms != nil && *ms >= 0 {
 					observedAt = max(observedAt, uint64(*ms))
