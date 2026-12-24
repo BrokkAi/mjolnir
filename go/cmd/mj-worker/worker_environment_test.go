@@ -900,7 +900,9 @@ func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.
 		want     string
 	}{
 		{name: "bare target", bare: true, want: "login/.local/share/mise"},
-		{name: "login data home", bare: true, loginXDG: "data", want: "data/mise"},
+		{name: "login data home", bare: true, loginXDG: "/data", want: "/data/mise"},
+		// mise expands this spelling itself, in either variable.
+		{name: "login data home under ~", bare: true, loginXDG: "~/data", want: "~/data/mise"},
 		{name: "container without a recipe", want: "login/.local/share/mise"},
 		{name: "container with a recipe", recipe: true, want: projectTools},
 		{name: "empty value with a recipe", recipe: true, image: &empty, want: projectTools},
@@ -931,7 +933,7 @@ func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.
 				"MJ_INSTANCE": "mise-data-2225", "HOME": filepath.Join(root, "login"), "PATH": bin + ":/usr/bin:/bin",
 			}
 			if test.loginXDG != "" {
-				target["XDG_DATA_HOME"] = filepath.Join(root, test.loginXDG)
+				target["XDG_DATA_HOME"] = test.loginXDG
 			}
 			environment := map[string]any{
 				"XDG_CONFIG_HOME": filepath.Join(root, "staged"), "XDG_DATA_HOME": filepath.Join(home, ".data"),
@@ -972,10 +974,7 @@ func TestHarnessKeepsTheAccountsMiseToolsUnlessTheCheckoutHasARecipe(t *testing.
 			if err != nil {
 				t.Fatalf("the harness never started: %v: %s", err, output.Stderr)
 			}
-			want := test.want
-			if !filepath.IsAbs(want) {
-				want = filepath.Join(root, want)
-			}
+			want := strings.Replace(test.want, "login/", filepath.Join(root, "login")+"/", 1)
 			if expected := filepath.Join(home, ".data") + "\n" + want + "\n"; string(got) != expected {
 				t.Fatalf("harness environment %q, want %q", got, expected)
 			}

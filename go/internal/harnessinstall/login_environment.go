@@ -221,25 +221,27 @@ func PinMiseConfigDirectory(environment LoginEnvironmentEnvironment, containerHo
 	environment["MISE_CONFIG_DIR"] = directory
 }
 
-// MiseDataDirectory is where mise keeps an account's installed tools and shims
-// when MISE_DATA_DIR is unset, by mise's own rules. account is an environment
-// whose XDG_DATA_HOME is still the account's, not a staged harness home's.
-// False when the environment names no absolute directory.
-func MiseDataDirectory(account LoginEnvironmentEnvironment) (string, bool) {
-	dataHome, _ := core.LookupEnvironment(account, "XDG_DATA_HOME")
-	if dataHome == "" && runtime.GOOS == "windows" {
-		dataHome, _ = core.LookupEnvironment(account, "LOCALAPPDATA")
+// MiseDataDirectory is the MISE_DATA_DIR that makes mise keep an account's
+// installed tools and shims where it does when the variable is unset. account
+// is an environment whose XDG_DATA_HOME is still the account's, not a staged
+// harness home's. The value is passed on as the account spells it, "~"
+// included, because mise reads both variables by the same rules. "" when the
+// environment names no home.
+func MiseDataDirectory(account LoginEnvironmentEnvironment) string {
+	names, homeName, leaf := []string{"XDG_DATA_HOME"}, "HOME", filepath.Join(".local", "share")
+	if runtime.GOOS == "windows" {
+		names, homeName, leaf = append(names, "LOCALAPPDATA"), "USERPROFILE", filepath.Join("AppData", "Local")
 	}
-	if dataHome == "" {
-		if runtime.GOOS == "windows" {
-			home, _ := core.LookupEnvironment(account, "USERPROFILE")
-			dataHome = filepath.Join(home, "AppData", "Local")
-		} else {
-			dataHome = filepath.Join(account["HOME"], ".local", "share")
+	for _, name := range names {
+		if directory, _ := core.LookupEnvironment(account, name); directory != "" {
+			return filepath.Join(directory, "mise")
 		}
 	}
-	directory := filepath.Join(dataHome, "mise")
-	return directory, filepath.IsAbs(directory)
+	home, _ := core.LookupEnvironment(account, homeName)
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, leaf, "mise")
 }
 
 // Bootstrap is the minimal account identity for recovery that must not

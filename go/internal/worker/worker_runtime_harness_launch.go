@@ -401,8 +401,8 @@ func accountMiseData(harness core.HarnessKind, account, environment map[string]s
 	if directory, _ := core.LookupEnvironment(environment, "MISE_DATA_DIR"); directory != "" {
 		return nil
 	}
-	directory, ok := harnessinstall.MiseDataDirectory(account)
-	if !ok {
+	directory := harnessinstall.MiseDataDirectory(account)
+	if directory == "" {
 		return nil
 	}
 	return map[string]string{"MISE_DATA_DIR": directory}
