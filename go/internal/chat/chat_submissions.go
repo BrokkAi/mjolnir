@@ -329,6 +329,13 @@ func (s *ChatState) RetainStartupReceipt(prompt StartupPrompt, inheritedDraft *s
 	s.syncInlineSubmissions()
 }
 
+// RetainUnsentPrompt keeps a prompt that was never sent, and why, as a receipt
+// that only the user can send. It must have no startup receipt.
+func (s *ChatState) RetainUnsentPrompt(prompt StartupPrompt, reason string) {
+	s.beginSubmission(prompt.CommandID, SubmissionKindPrompt, prompt.Payload, pendingSending)
+	s.unconfirmSubmission(prompt.CommandID, reason)
+}
+
 func (s *ChatState) StartupRetryPrompts() []StartupRetryPrompt {
 	var prompts []StartupRetryPrompt
 	for index := range s.pendingSubmissions {

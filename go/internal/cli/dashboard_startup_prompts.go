@@ -236,7 +236,10 @@ type trackedPromptRefused struct {
 	inheritedDraft *string
 	order          uint64
 	reason         string
-	composer       chat.ComposerVersion
+	// offered is whether the daemon was asked to queue the prompt, and so
+	// knows it was refused. It never heard of one that was still held.
+	offered  bool
+	composer chat.ComposerVersion
 	// failure is why it did not fit, as last shown.
 	failure string
 }
@@ -509,6 +512,9 @@ func (p *startupPrompts) flushHeld(state *core.StateState, updates *async.Unboun
 	}
 }
 
+// retainUnconfirmed saves every prompt that is not settled with its composer's
+// draft as the terminal closes. A startup receipt is queued again when the
+// session is next opened.
 func (p *startupPrompts) retainUnconfirmed(dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) {
 	for _, sessionID := range p.sortedPending() {
 		entries := p.pending[sessionID]
@@ -524,6 +530,16 @@ func (p *startupPrompts) retainUnconfirmed(dashboard *tui.DashboardState, chats 
 				// the session, and the next view of the session drops it. The
 				// receipt may be the only copy of this prompt.
 				clearFromComposer(sessionID, id, dashboard, chats)
+				if !entry.offered {
+					// The daemon would take this one as new and send it.
+					if active := composerChat(dashboard, chats, sessionID); active != nil {
+						active.RetainUnsentPrompt(prompt, entry.reason)
+					} else {
+						dashboard.RetainUnsentPrompt(sessionID, prompt, entry.reason)
+					}
+					p.settle(sessionID, id)
+					continue
+				}
 			case trackedPromptSettled:
 				continue
 			}
@@ -1045,12 +1061,14 @@ func (p *startupPrompts) settleInComposer(sessionID, commandID string, dashboard
 // refuse takes a prompt that will not be sent and gives it back to its
 // composer, now or once it fits there.
 func (p *startupPrompts) refuse(sessionID string, waiting *trackedPromptWaiting, reason string, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) {
+	offered := waiting.held == nil
 	waiting.retire()
 	refused := &trackedPromptRefused{
 		prompt:         waiting.prompt,
 		inheritedDraft: waiting.inheritedDraft,
 		order:          waiting.order,
 		reason:         reason,
+		offered:        offered,
 	}
 	p.pending[sessionID][waiting.prompt.CommandID] = refused
 	p.restoreRefused(sessionID, refused, dashboard, chats)

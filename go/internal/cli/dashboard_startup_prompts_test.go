@@ -882,8 +882,19 @@ func TestARefusedPromptThatDoesNotFitWaitsForTheComposerToChange(t *testing.T) {
 		// and the draft is saved again.
 		view := core.MaterializedSessionEmpty("session")
 		conversation.ApplyMaterialized(&view, nil, nil)
-		if ids := keptReceipts(conversation.Draft()); !slices.Equal(ids, []string{held.CommandID}) {
-			t.Fatalf("kept receipts = %q, want the held prompt", ids)
+		saved := conversation.Draft()
+		if !strings.Contains(saved, held.CommandID) {
+			t.Fatalf("the saved draft lost the held prompt: %q", saved)
+		}
+		if ids := keptReceipts(saved); len(ids) != 0 {
+			t.Fatalf("opening the session again queues %q, which was refused", ids)
+		}
+		// Only the user can send it now.
+		reopened := actionsOpenChat("session")
+		reopened.SetDraft(saved)
+		key := tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl | tea.ModAlt}
+		if resend, ok := reopened.HandleKey(key).(chat.ChatActionResendSubmission); !ok || resend.CommandID != held.CommandID {
+			t.Fatalf("resend = %#v, want the held prompt", resend)
 		}
 	})
 }

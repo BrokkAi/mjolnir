@@ -350,6 +350,10 @@ func (d *DashboardState) RetainStartupReceipt(sessionID string, prompt chat.Star
 	d.standbyPromptMut(sessionID).RetainStartupReceipt(prompt, inheritedDraft)
 }
 
+func (d *DashboardState) RetainUnsentPrompt(sessionID string, prompt chat.StartupPrompt, reason string) {
+	d.standbyPromptMut(sessionID).RetainUnsentPrompt(prompt, reason)
+}
+
 func (d *DashboardState) SettleStartupPreview(sessionID string, commandID string) {
 	if standby, ok := d.standbyPrompts[sessionID]; ok {
 		standby.SettleStartupPreview(commandID)
